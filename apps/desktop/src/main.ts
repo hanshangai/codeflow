@@ -82,6 +82,28 @@ type DesktopErrorContext = {
   registrationRequestId?: string;
 };
 
+let startupWindow: BrowserWindow | null = null;
+
+/** 独立启动页窗口：固定小尺寸、居中、无边框；不承载业务桥。 */
+function createStartupWindow(): BrowserWindow {
+  const splash = new BrowserWindow({
+    width: 420, height: 320, show: false, frame: false, resizable: false,
+    backgroundColor: nativeTheme.shouldUseDarkColors ? "#1f1e1d" : "#faf9f5",
+    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+  });
+  startupWindow = splash;
+  splash.once("ready-to-show", () => { if (!splash.isDestroyed()) splash.show(); });
+  splash.on("closed", () => { if (startupWindow === splash) startupWindow = null; });
+  return splash;
+}
+
+/** 主窗口显示即结束启动页，避免两个窗口并存；启动失败时也由调用方关闭。 */
+function closeStartupWindow(): void {
+  const splash = startupWindow;
+  startupWindow = null;
+  if (splash && !splash.isDestroyed()) splash.destroy();
+}
+
 /** 创建沙箱窗口，并将外部页面交给系统浏览器。 */
 function createDefaultWindow(webEntry: string, onError: (error: unknown) => void): BrowserWindow {
   const created = new BrowserWindow({
@@ -119,6 +141,7 @@ function createDefaultWindow(webEntry: string, onError: (error: unknown) => void
     openExternal(url);
     return { action: "deny" };
   });
+  created.on("show", closeStartupWindow);
   return created;
 }
 
@@ -836,12 +859,17 @@ if (process.versions.electron) {
             });
             return normalWindow;
           },
-          /** 内置启动页与已验证的 Web 复用同一沙箱窗口。 */
-          loadStartup: window => loadStartupWeb(window as BrowserWindow),
+          /** 启动页在独立小窗显示，主窗口保持隐藏直到业务就绪。 */
+          startupWindowManaged: true,
+          loadStartup: () => loadStartupWeb(createStartupWindow()),
           /** 启动页进度失败只记录，不阻断启动或更新。 */
-          updateStartupStatus: (window, status) => updateStartupWeb(window as BrowserWindow, status).catch(error => {
-            logError(error, { errorCode: readDesktopErrorCode(error, "DESKTOP_STARTUP_STATUS_FAILED"), requestId: "startup-status" });
-          }),
+          updateStartupStatus: (_window, status) => {
+            const splash = startupWindow;
+            if (!splash || splash.isDestroyed()) return;
+            return updateStartupWeb(splash, status).catch(error => {
+              logError(error, { errorCode: readDesktopErrorCode(error, "DESKTOP_STARTUP_STATUS_FAILED"), requestId: "startup-status" });
+            });
+          },
           onUpgradeDiagnostic: facts => appendDesktopStartupDiagnostic(dataDir, `${JSON.stringify({ at: new Date().toISOString(),
             event: "desktop_upgrade_stage", requestId: facts.requestId, releaseId: facts.releaseId, phase: facts.phase,
             outcome: facts.outcome, durationMs: facts.durationMs, errorCode: facts.errorCode,
@@ -964,6 +992,7 @@ if (process.versions.electron) {
       }
       application.startAutomaticUpdates();
     }).catch((error) => {
+      closeStartupWindow();
       const maintenance = error instanceof DesktopMaintenanceStartupError ? {
         maintenanceRequestId: error.maintenanceRequestId ?? maintenanceRequest?.requestId, clientId: error.clientId ?? maintenanceRecord?.clientId,
         oldDeviceId: error.oldDeviceId ?? maintenanceRecord?.oldDeviceId, nextDeviceId: error.nextDeviceId ?? maintenanceRecord?.nextDeviceId,

@@ -329,6 +329,24 @@ test("慢Client启动前已显示启动页，业务就绪复用同一窗口", as
   assert.equal(windows, 1);
 });
 
+test("独立启动页窗口接管显示时主窗口在业务就绪后才显示", async t => {
+  const f = await fixture(t);
+  let release!: () => void, entered!: () => void;
+  const preparing = new Promise<void>(resolve => { entered = resolve; });
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  f.host.startupWindowManaged = true;
+  f.host.loadStartup = async () => { f.actions.push("startup-page"); };
+  f.runtime.start = async () => { f.actions.push("start"); entered(); await gate; };
+  const app = createDesktopApplication({ dataDir: f.dataDir, initialReleaseDir: f.dataDir, host: f.host, createRuntime: () => f.runtime });
+  const starting = app.start();
+  await preparing;
+  try {
+    assert.ok(f.actions.includes("startup-page"));
+    assert.equal(f.actions.includes("show"), false);
+  } finally { release(); await starting; await app.exit(); }
+  assert.ok(f.actions.indexOf("show") > f.actions.indexOf("start"));
+});
+
 test("壳启动页加载失败显式失败并清理，不继续启动Client", async t => {
   const f = await fixture(t), failure = new Error("STARTUP_PAGE_FAILED");
   f.host.loadStartup = async () => { throw failure; };

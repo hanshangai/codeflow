@@ -51,6 +51,8 @@ export type DesktopHost = {
   createWindow(): DesktopWindow;
   /** 可选壳内静态启动页；不能读取待验证资源或开放业务桥。 */
   loadStartup?(window: DesktopWindow): Promise<void>;
+  /** 宿主用独立启动页窗口接管显示时，启动页阶段不提前显示主窗口。 */
+  startupWindowManaged?: boolean;
   /** 页面先导航展示，本地启动任务收口后再开始页面就绪预算。 */
   loadWeb(window: DesktopWindow, releaseDir: string, options?: { beforeReady?: () => Promise<void>; requestId?: string; releaseId?: string;
     onTrace?: (event: WebLoadTrace) => void }): Promise<void>;
@@ -1614,7 +1616,8 @@ export function createDesktopApplication(input: {
         if (!continuation && input.host.loadStartup) {
           await input.host.loadStartup(ensureWindow());
           assertStartupRunning();
-          window!.show();
+          // 独立启动页窗口由宿主负责显示，主窗口在业务就绪后再显示。
+          if (!input.host.startupWindowManaged) window!.show();
           await reportStartup("正在读取本地版本信息…");
         }
         identity = await loadOrCreateDeviceIdentity(input.dataDir);
