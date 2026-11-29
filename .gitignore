@@ -1,6 +1,8 @@
 node_modules/
 dist/
 release/
+docs/
+codeflow-docs/
 *.log
 *.tsbuildinfo
 .DS_Store
@@ -25,4 +27,3 @@ apps/desktop/release-trust.json
 *.pfx
 !**/tests/**
 !**/LICENSE
-codeflow-docs/
