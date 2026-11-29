@@ -219,7 +219,7 @@ test("publishes a full Windows release payload without changing the launch selec
   const shells = path.join(installation, "shells"), selector = path.join(installation, "shell-launch.ini");
   await fs.cp(releasePayload, input, { recursive: true, force: false, errorOnExist: true });
   const built = await buildShellInstaller({ candidateDirectory: input, shellId: "fixture-release",
-    outputDir: path.join(root, "release-output"), fastCompress: true });
+    outputDir: path.join(root, "release-output"), cacheDir: path.join(root, "release-cache"), fastCompress: true });
   await fs.mkdir(shells, { recursive: true });
   await fs.writeFile(selector, "unchanged", "utf8");
   const result = await runInstaller(built.executablePath, ["--codeflow-candidate-install", "--installation-root", installation,
