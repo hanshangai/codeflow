@@ -1262,7 +1262,15 @@ async function main(options?: { apiKeyOverride?: unknown }) {
     if (recoveredTasks.length) db.writeWorkspaceLog(workspaceId, { level: "info", tag: "chat-workflow", message: "chat workflow starts reconciled", data: {
       code: "CHAT_WORKFLOW_STARTS_RECOVERED", requestId: `startup:${workspaceId}:card-recovery`, workspaceId, recoveredTasks,
     } });
-    backfillEventOutputOnce(scoped, { keepFullOutput: keepFullEventOutput });
+    await backfillEventOutputOnce(scoped, { keepFullOutput: keepFullEventOutput,
+      onProgress: desktopRequestId ? async progress => {
+        if (!process.send) throw new Error("EVENT_OUTPUT_BACKFILL_PARENT_DISCONNECTED");
+        await new Promise<void>((resolve, reject) => {
+          process.send!({ t: "desktop.startup.progress", requestId: desktopRequestId,
+            phase: "event-output-backfill", table: progress.phase, cursor: progress.cursor }, error => error ? reject(error) : resolve());
+        });
+      } : undefined,
+    });
   }
 
   logger.info("client", "effective workspaces ready", {

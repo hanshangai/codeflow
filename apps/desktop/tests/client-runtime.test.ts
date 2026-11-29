@@ -625,6 +625,52 @@ test("only a matching runtime health receipt makes the selected release ready", 
   await runtime.drain();
 });
 
+test("matching backfill progress extends the idle wait without granting readiness", async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "codeflow-progress-runtime-"));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const child = new FakeChild();
+  const runtime = createClientRuntime({ entry: "client/index.cjs", dataDir, spawn: () => child });
+  await runtime.start();
+  const waiting = runtime.waitReady(200, { allowStartupProgress: true });
+  await new Promise(resolve => setTimeout(resolve, 130));
+  child.emit("message", { t: "desktop.startup.progress", requestId: runtime.snapshot().requestId,
+    phase: "event-output-backfill", table: "raw", cursor: 200 });
+  assert.equal(runtime.snapshot().status, "running");
+  await new Promise(resolve => setTimeout(resolve, 130));
+  child.emit("message", { t: "desktop.ready", requestId: runtime.snapshot().requestId,
+    health: { protocolVersion: 1, clientVersion: "1.0.0", dbSchemaVersion: 94, database: "ready" } });
+  await waiting;
+  assert.equal(runtime.snapshot().status, "ready");
+  await runtime.drain();
+});
+
+test("stale progress cannot extend the Client readiness deadline", async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "codeflow-stale-progress-"));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const child = new FakeChild();
+  const runtime = createClientRuntime({ entry: "client/index.cjs", dataDir, spawn: () => child });
+  await runtime.start();
+  const waiting = runtime.waitReady(60);
+  child.emit("message", { t: "desktop.startup.progress", requestId: "old-request",
+    phase: "event-output-backfill", table: "raw", cursor: 200 });
+  await assert.rejects(waiting, /CLIENT_READY_TIMEOUT/);
+  await runtime.drain();
+});
+
+test("explicit candidate readiness deadline ignores even matching backfill progress", async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "codeflow-candidate-progress-"));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const child = new FakeChild();
+  const runtime = createClientRuntime({ entry: "client/index.cjs", dataDir, spawn: () => child });
+  await runtime.start();
+  const waiting = runtime.waitReady(80);
+  await new Promise(resolve => setTimeout(resolve, 45));
+  child.emit("message", { t: "desktop.startup.progress", requestId: runtime.snapshot().requestId,
+    phase: "event-output-backfill", table: "raw", cursor: 200 });
+  await assert.rejects(waiting, /CLIENT_READY_TIMEOUT/);
+  await runtime.drain();
+});
+
 test("rejects missing or incompatible health without allowing a later receipt to hide the failure", async (t) => {
   const health = { protocolVersion: 1, clientVersion: "1.0.0", dbSchemaVersion: 88, database: "ready" };
   for (const [invalid, code] of [[undefined, "CLIENT_HEALTH_INVALID"], [{ ...health, protocolVersion: 2 }, "CLIENT_HEALTH_PROTOCOL_MISMATCH"],

@@ -371,7 +371,7 @@ test("历史实例补录要求可信W，同instanceId的图和事件在同一W�
   assert.equal(b!.orchEvents.listByInstance(instanceId).length, 0);
 });
 
-test("输出整理逐W提交，B损坏JSON显式失败且不标完成、不处理C", t => {
+test("输出整理逐W提交，B损坏JSON显式失败且不标完成、不处理C", async t => {
   const f = fixture(t), originals: string[] = [];
   for (const [i, view] of f.views.entries()) {
     const threadId = "same-thread" as never;
@@ -382,7 +382,7 @@ test("输出整理逐W提交，B损坏JSON显式失败且不标完成、不处�
     view.db.prepare("INSERT INTO conversation_events(seq,thread_id,workspace_id,engine,type,event_json,ts) VALUES(1,?,?, 'codex','item.tool.outputDelta',?,1)")
       .run(threadId, view.workspaceId, event);
   }
-  assert.throws(() => backfillEventOutputOnce(f.db), /EVENT_OUTPUT_BACKFILL_ROW_INVALID/);
+  await assert.rejects(backfillEventOutputOnce(f.db), /EVENT_OUTPUT_BACKFILL_ROW_INVALID/);
   const [a, b, c] = f.views;
   assert.notEqual((a!.db.prepare("SELECT event_json FROM conversation_events WHERE seq=1").get() as { event_json: string }).event_json, originals[0]);
   assert.ok(a!.db.prepare("SELECT value FROM meta WHERE key='event_output_backfill_v2_tool_only'").get());
@@ -391,9 +391,9 @@ test("输出整理逐W提交，B损坏JSON显式失败且不标完成、不处�
   assert.equal(f.db.applicationDb.prepare("SELECT value FROM meta WHERE key='event_output_backfill_v2_tool_only'").get(), undefined);
 });
 
-test("输出整理日志逐可信W落盘且应用无同条", t => {
+test("输出整理日志逐可信W落盘且应用无同条", async t => {
   const f = fixture(t), application = t.mock.method(logger, "info", () => {});
-  backfillEventOutputOnce(f.db);
+  await backfillEventOutputOnce(f.db);
   for (const view of f.views) {
     const directory = path.join(f.db.workspaces.get(view.workspaceId!)!.path, ".codeflowai");
     const logs = fs.readdirSync(directory).filter(name => name.endsWith(".log"))
@@ -405,20 +405,20 @@ test("输出整理日志逐可信W落盘且应用无同条", t => {
   assert.equal(application.mock.callCount(), 0);
 });
 
-test("输出整理完成日志失败保留真实完成标记并停止后续W", t => {
+test("输出整理完成日志失败保留真实完成标记并停止后续W", async t => {
   const f = fixture(t), [a, b, c] = f.views;
   const failure = { diagnostic: "writer-failed" }, original = b!.writeWorkspaceLog;
   t.mock.method(b!, "writeWorkspaceLog", (workspaceId: WorkspaceId, entry: WorkspaceLogEntry) => {
     if (entry.message === "startup backfill finished") throw failure;
     original(workspaceId, entry);
   });
-  assert.throws(() => backfillEventOutputOnce(f.db), error => error === failure);
+  await assert.rejects(backfillEventOutputOnce(f.db), error => error === failure);
   for (const view of [a!, b!]) assert.ok(view.db.prepare("SELECT value FROM meta WHERE key='event_output_backfill_v2_tool_only'").get());
   assert.equal(c!.db.prepare("SELECT value FROM meta WHERE key='event_output_backfill_v2_tool_only'").get(), undefined);
-  assert.equal(backfillEventOutputOnce(b!).skippedReason, "already_done");
+  assert.equal((await backfillEventOutputOnce(b!)).skippedReason, "already_done");
 });
 
-test("输出整理业务和日志双错不执行未知getter且保留两原值", t => {
+test("输出整理业务和日志双错不执行未知getter且保留两原值", async t => {
   const f = fixture(t), view = f.views[0]!;
   let reads = 0;
   const business = Object.create(null, { code: { get() { reads++; throw new Error("must not read"); } },
@@ -426,7 +426,7 @@ test("输出整理业务和日志双错不执行未知getter且保留两原值",
   t.mock.method(view.db, "prepare", () => { throw business; });
   const writer = { diagnostic: "writer-failed" };
   t.mock.method(view, "writeWorkspaceLog", () => { throw writer; });
-  assert.throws(() => backfillEventOutputOnce(view), error => {
+  await assert.rejects(backfillEventOutputOnce(view), error => {
     assert.ok(error instanceof AggregateError);
     assert.deepEqual(error.errors, [business, writer]);
     assert.equal(error.cause, business);

@@ -2,11 +2,13 @@ import type { ConversationEventEnvelope, RawEngineEventEnvelope } from "@codeflo
 import { randomUUID } from "node:crypto";
 
 import type { ClientDb } from "../db/clientDb.js";
-import { engineDiagnosticCause, engineDiagnosticField, writeEngineWorkspaceLog } from "../engines/threadSession.js";
+import { engineDiagnosticCause, engineDiagnosticField } from "../engines/threadSession.js";
 import { sanitizeConversationEvent, sanitizeRawEvent } from "./eventOutputPolicy.js";
 
 const EVENT_OUTPUT_BACKFILL_META_KEY = "event_output_backfill_v2_tool_only";
+const EVENT_OUTPUT_BACKFILL_PROGRESS_KEY = `${EVENT_OUTPUT_BACKFILL_META_KEY}_progress`;
 const BACKFILL_BATCH_SIZE = 200;
+const PROGRESS_REPORT_INTERVAL_MS = 2_000;
 const RAW_SOURCE_CODEX = "codex.app-server.msg";
 const RAW_SOURCE_CLAUDE = "claude.stream-json.stdout";
 
@@ -16,12 +18,17 @@ export type EventOutputBackfillSummary = {
   conversation: { scanned: number; updated: number };
   raw: { scanned: number; updated: number };
 };
+type BackfillPhase = "conversation" | "raw";
+type BackfillCursor = { cursor: number; scanned: number; updated: number };
+type BackfillProgress = { phase: BackfillPhase; conversation: BackfillCursor; raw: BackfillCursor };
+type BackfillCompletion = { conversation?: { cursor?: number }; raw?: { cursor?: number } };
+type BackfillOptions = { keepFullOutput?: boolean; onProgress?: (progress: { phase: BackfillPhase; cursor: number }) => void | Promise<void> };
 
 /** 根入口逐W保留原批次事务和各自完成标记；任一失败即停止后续W。 */
-export function backfillEventOutputOnce(
+export async function backfillEventOutputOnce(
   db: ClientDb,
-  opts?: { keepFullOutput?: boolean },
-): EventOutputBackfillSummary {
+  opts?: BackfillOptions,
+): Promise<EventOutputBackfillSummary> {
   if (opts?.keepFullOutput) {
     return {
       applied: false,
@@ -34,7 +41,7 @@ export function backfillEventOutputOnce(
   if (db.forWorkspace && !db.workspaceId) {
     const summary: EventOutputBackfillSummary = { applied: false, conversation: { scanned: 0, updated: 0 }, raw: { scanned: 0, updated: 0 } };
     for (const workspace of db.workspaces.list()) {
-      const result = backfillEventOutputOnce(db.forWorkspace(workspace.id), opts);
+      const result = await backfillEventOutputOnce(db.forWorkspace(workspace.id), opts);
       summary.applied ||= result.applied;
       summary.conversation.scanned += result.conversation.scanned;
       summary.conversation.updated += result.conversation.updated;
@@ -47,10 +54,38 @@ export function backfillEventOutputOnce(
 
   const startedAt = Date.now();
   const requestId = `event-output-backfill:${process.pid}:${randomUUID()}`;
-  let metaValue: string | null;
-  try { metaValue = getMetaValue(db, EVENT_OUTPUT_BACKFILL_META_KEY); }
+  let progress: BackfillProgress;
+  let alreadyDone = false;
+  try {
+    const savedProgress = getMetaValue(db, EVENT_OUTPUT_BACKFILL_PROGRESS_KEY);
+    progress = savedProgress ? readProgress(db) : emptyProgress();
+    if (!savedProgress) {
+      const completionValue = getMetaValue(db, EVENT_OUTPUT_BACKFILL_META_KEY);
+      if (completionValue) {
+        let completion: BackfillCompletion;
+        try { completion = JSON.parse(completionValue) as BackfillCompletion; }
+        catch (cause) { throw new Error("EVENT_OUTPUT_BACKFILL_COMPLETION_INVALID", { cause }); }
+        const conversationCursor = completion?.conversation?.cursor;
+        const rawCursor = completion?.raw?.cursor;
+        if (conversationCursor !== undefined || rawCursor !== undefined) {
+          if (!validCount(conversationCursor) || !validCount(rawCursor)) {
+            throw new Error("EVENT_OUTPUT_BACKFILL_COMPLETION_INVALID");
+          }
+          progress.conversation.cursor = conversationCursor;
+          progress.raw.cursor = rawCursor;
+          alreadyDone = !hasEventTail(db, progress);
+        }
+        if (!alreadyDone) {
+          db.db.transaction(() => {
+            setProgress(db, progress);
+            db.db.prepare("DELETE FROM meta WHERE key = ?").run(EVENT_OUTPUT_BACKFILL_META_KEY);
+          })();
+        }
+      }
+    }
+  }
   catch (cause) { logBackfillFailure(db, requestId, cause); throw cause; }
-  if (metaValue) {
+  if (alreadyDone) {
     return {
       applied: false,
       skippedReason: "already_done",
@@ -61,54 +96,72 @@ export function backfillEventOutputOnce(
 
   if (db.workspaceId === null) throw new Error("EVENT_OUTPUT_BACKFILL_WORKSPACE_REQUIRED");
   const workspaceId = db.workspaceId;
-  writeEngineWorkspaceLog(db.writeWorkspaceLog, workspaceId, () => ({
+  db.writeWorkspaceLog(workspaceId, {
     level: "info", tag: "event-output-backfill", message: "startup backfill started", data: {
-      code: "EVENT_OUTPUT_BACKFILL_STARTED", requestId,
+      code: "EVENT_OUTPUT_BACKFILL_STARTED", requestId, workspaceId,
       metaKey: EVENT_OUTPUT_BACKFILL_META_KEY, batchSize: BACKFILL_BATCH_SIZE,
     },
-  }));
+  });
 
   let summary: EventOutputBackfillSummary;
   try {
-    const conversation = backfillConversationEvents(db);
-    const raw = backfillRawEvents(db);
+    let lastReportAt = 0;
+    const report = async (phase: BackfillPhase, cursor: number): Promise<void> => {
+      if (!opts?.onProgress || Date.now() - lastReportAt < PROGRESS_REPORT_INTERVAL_MS) return;
+      await opts.onProgress({ phase, cursor });
+      lastReportAt = Date.now();
+    };
+    await report(progress.phase, progress[progress.phase].cursor);
+    // 旧 Client 可能在两次启动之间追加会话事件；即使原始事件阶段已开始，也要补扫会话尾部。
+    const conversation = await backfillConversationEvents(db, progress, report);
+    if (progress.phase === "conversation") {
+      progress.phase = "raw";
+      setProgress(db, progress);
+    }
+    const raw = await backfillRawEvents(db, progress, report);
 
     summary = { applied: true, conversation, raw };
-    setMetaValue(db, EVENT_OUTPUT_BACKFILL_META_KEY, JSON.stringify({
-      completedAt: new Date().toISOString(), conversation, raw,
-    }));
+    db.db.transaction(() => {
+      setMetaValue(db, EVENT_OUTPUT_BACKFILL_META_KEY, JSON.stringify({
+        completedAt: new Date().toISOString(), conversation: progress.conversation, raw: progress.raw,
+      }));
+      db.db.prepare("DELETE FROM meta WHERE key = ?").run(EVENT_OUTPUT_BACKFILL_PROGRESS_KEY);
+    })();
   } catch (cause) {
     logBackfillFailure(db, requestId, cause);
     throw cause;
   }
   // 完成标记已提交；诊断失败直接拒绝，不伪装成业务回滚或自动重跑。
-  writeEngineWorkspaceLog(db.writeWorkspaceLog, workspaceId, () => ({
+  db.writeWorkspaceLog(workspaceId, {
     level: "info", tag: "event-output-backfill", message: "startup backfill finished", data: {
-      code: "EVENT_OUTPUT_BACKFILL_FINISHED", requestId, metaKey: EVENT_OUTPUT_BACKFILL_META_KEY,
+      code: "EVENT_OUTPUT_BACKFILL_FINISHED", requestId, workspaceId, metaKey: EVENT_OUTPUT_BACKFILL_META_KEY,
       durationMs: Date.now() - startedAt, conversation: summary.conversation, raw: summary.raw,
     },
-  }));
+  });
   return summary;
 }
 
 /** 只描述自有字段；诊断与固定写同处保因边界，绝不输出历史事件正文。 */
 function logBackfillFailure(db: ClientDb, requestId: string, cause: unknown): void {
   if (db.workspaceId === null) throw new Error("EVENT_OUTPUT_BACKFILL_WORKSPACE_REQUIRED", { cause });
-  writeEngineWorkspaceLog(db.writeWorkspaceLog, db.workspaceId, () => {
+  const entry = (() => {
     const code = engineDiagnosticField(cause, "code");
     const table = engineDiagnosticField(cause, "table");
     const seq = engineDiagnosticField(cause, "seq");
     const rootCause = engineDiagnosticField(cause, "cause");
-    return { level: "error", tag: "event-output-backfill", message: "startup backfill failed", data: {
-      code: typeof code === "string" ? code : "EVENT_OUTPUT_BACKFILL_FAILED", requestId,
+    return { level: "error" as const, tag: "event-output-backfill", message: "startup backfill failed", data: {
+      code: typeof code === "string" ? code : "EVENT_OUTPUT_BACKFILL_FAILED", requestId, workspaceId: db.workspaceId,
       table: typeof table === "string" ? table : null, seq: typeof seq === "number" ? seq : null,
       rootCause: engineDiagnosticCause(cause), persistedEventCause: engineDiagnosticCause(rootCause),
     } };
-  }, { reason: cause });
+  })();
+  try { db.writeWorkspaceLog(db.workspaceId, entry); }
+  catch (logError) { throw new AggregateError([cause, logError], "EVENT_OUTPUT_BACKFILL_LOG_FAILED", { cause }); }
 }
 
 /** 保留原有有界分页和每批原子更新，解析失败不得标记整库完成。 */
-function backfillConversationEvents(db: ClientDb): { scanned: number; updated: number } {
+async function backfillConversationEvents(db: ClientDb, progress: BackfillProgress,
+  report: (phase: BackfillPhase, cursor: number) => Promise<void>): Promise<{ scanned: number; updated: number }> {
   const selectStmt = db.db.prepare(
     [
       "SELECT seq, event_json",
@@ -124,11 +177,10 @@ function backfillConversationEvents(db: ClientDb): { scanned: number; updated: n
     for (const row of rows) {
       updateStmt.run(row.eventJson, row.seq);
     }
+    setProgress(db, progress);
   });
 
-  let scanned = 0;
-  let updated = 0;
-  let cursor = 0;
+  let { scanned, updated, cursor } = progress.conversation;
   while (true) {
     const rows = selectStmt.all(cursor, BACKFILL_BATCH_SIZE) as Array<{ seq: number; event_json: string }>;
     if (!rows.length) break;
@@ -143,17 +195,19 @@ function backfillConversationEvents(db: ClientDb): { scanned: number; updated: n
       }
     }
 
-    if (changed.length) {
-      updateManyTx(changed);
-      updated += changed.length;
-    }
+    updated += changed.length;
+    progress.conversation = { cursor, scanned, updated };
+    updateManyTx(changed);
+    await report("conversation", cursor);
+    await new Promise<void>(resolve => setImmediate(resolve));
   }
 
   return { scanned, updated };
 }
 
 /** 原始trace沿同一W分页，任意损坏行显式中止本轮。 */
-function backfillRawEvents(db: ClientDb): { scanned: number; updated: number } {
+async function backfillRawEvents(db: ClientDb, progress: BackfillProgress,
+  report: (phase: BackfillPhase, cursor: number) => Promise<void>): Promise<{ scanned: number; updated: number }> {
   const selectStmt = db.db.prepare(
     [
       "SELECT seq, event_json",
@@ -169,11 +223,10 @@ function backfillRawEvents(db: ClientDb): { scanned: number; updated: number } {
     for (const row of rows) {
       updateStmt.run(row.eventJson, row.seq);
     }
+    setProgress(db, progress);
   });
 
-  let scanned = 0;
-  let updated = 0;
-  let cursor = 0;
+  let { scanned, updated, cursor } = progress.raw;
   while (true) {
     const rows = selectStmt.all(cursor, RAW_SOURCE_CODEX, RAW_SOURCE_CLAUDE, BACKFILL_BATCH_SIZE) as Array<{ seq: number; event_json: string }>;
     if (!rows.length) break;
@@ -188,10 +241,11 @@ function backfillRawEvents(db: ClientDb): { scanned: number; updated: number } {
       }
     }
 
-    if (changed.length) {
-      updateManyTx(changed);
-      updated += changed.length;
-    }
+    updated += changed.length;
+    progress.raw = { cursor, scanned, updated };
+    updateManyTx(changed);
+    await report("raw", cursor);
+    await new Promise<void>(resolve => setImmediate(resolve));
   }
 
   return { scanned, updated };
@@ -229,6 +283,43 @@ function getMetaValue(db: ClientDb, key: string): string | null {
   if (!row) return null;
   const value = String(row.value ?? "").trim();
   return value || null;
+}
+
+function readProgress(db: ClientDb): BackfillProgress {
+  const value = getMetaValue(db, EVENT_OUTPUT_BACKFILL_PROGRESS_KEY);
+  if (!value) return emptyProgress();
+  let progress: BackfillProgress;
+  try { progress = JSON.parse(value) as BackfillProgress; }
+  catch (cause) { throw new Error("EVENT_OUTPUT_BACKFILL_PROGRESS_INVALID", { cause }); }
+  if (!progress || !["conversation", "raw"].includes(progress.phase)
+    || !validCount(progress.conversation?.cursor) || !validCount(progress.conversation?.scanned) || !validCount(progress.conversation?.updated)
+    || !validCount(progress.raw?.cursor) || !validCount(progress.raw?.scanned) || !validCount(progress.raw?.updated)
+    || progress.conversation.updated > progress.conversation.scanned || progress.raw.updated > progress.raw.scanned) {
+    throw new Error("EVENT_OUTPUT_BACKFILL_PROGRESS_INVALID");
+  }
+  return progress;
+}
+
+function emptyProgress(): BackfillProgress {
+  return { phase: "conversation", conversation: { cursor: 0, scanned: 0, updated: 0 }, raw: { cursor: 0, scanned: 0, updated: 0 } };
+}
+
+function validCount(count: unknown): count is number {
+  return Number.isSafeInteger(count) && Number(count) >= 0;
+}
+
+function hasEventTail(db: ClientDb, progress: BackfillProgress): boolean {
+  const conversation = db.db.prepare(
+    "SELECT 1 FROM conversation_events WHERE seq > ? AND type IN ('item.tool.outputDelta', 'item.tool.completed', 'item.subagent.childEvent') LIMIT 1",
+  ).get(progress.conversation.cursor);
+  const raw = db.db.prepare(
+    "SELECT 1 FROM raw_engine_events WHERE seq > ? AND source IN (?, ?) LIMIT 1",
+  ).get(progress.raw.cursor, RAW_SOURCE_CODEX, RAW_SOURCE_CLAUDE);
+  return !!(conversation || raw);
+}
+
+function setProgress(db: ClientDb, progress: BackfillProgress): void {
+  setMetaValue(db, EVENT_OUTPUT_BACKFILL_PROGRESS_KEY, JSON.stringify(progress));
 }
 
 /** 全部批次成功后才持久标记，不提前宣布完成。 */
