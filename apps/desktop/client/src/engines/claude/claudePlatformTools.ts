@@ -20,7 +20,10 @@ type ClaudePlatformToolSpec = {
 
 export type ClaudePlatformToolBridge = {
   mcpConfigPath: string;
+  mcpServers: Record<string, unknown>;
   toolNames: string[];
+  waitUntilReady: (timeoutMs: number) => Promise<void>;
+  setExecutionEnabled: (enabled: boolean) => void;
   isPlatformToolName: (name: string) => boolean;
   /** 更新长驻 Claude session 当前回合使用的 host tool 执行上下文。 */
   updateExecutionContext: (input: {
@@ -118,23 +121,25 @@ export async function createClaudePlatformToolBridge(opts: {
     token,
     onFatalError: opts.onFatalError,
   });
+  let mcpServers: Record<string, unknown>;
 
   try {
     const bridgeUrl = await bridge.listen();
-    await fsp.writeFile(registryPath, JSON.stringify({ tools: toolSpecs }, null, 2), "utf8");
-    await fsp.writeFile(configPath, JSON.stringify({
-      mcpServers: {
-        [CLAUDE_PLATFORM_MCP_SERVER_NAME]: {
-          command: process.execPath,
-          args: [scriptPath],
-          env: {
-            ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: "1" } : {}),
-            CODEFLOWAI_PLATFORM_TOOLS_REGISTRY_PATH: registryPath,
-            CODEFLOWAI_PLATFORM_TOOLS_BRIDGE_URL: bridgeUrl,
-            CODEFLOWAI_PLATFORM_TOOLS_BRIDGE_TOKEN: token,
-          },
+    mcpServers = {
+      [CLAUDE_PLATFORM_MCP_SERVER_NAME]: {
+        command: process.execPath,
+        args: [scriptPath],
+        env: {
+          ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: "1" } : {}),
+          CODEFLOWAI_PLATFORM_TOOLS_REGISTRY_PATH: registryPath,
+          CODEFLOWAI_PLATFORM_TOOLS_BRIDGE_URL: bridgeUrl,
+          CODEFLOWAI_PLATFORM_TOOLS_BRIDGE_TOKEN: token,
         },
       },
+    };
+    await fsp.writeFile(registryPath, JSON.stringify({ tools: toolSpecs }, null, 2), "utf8");
+    await fsp.writeFile(configPath, JSON.stringify({
+      mcpServers,
     }, null, 2), "utf8");
   } catch (error) {
     const cleanupErrors: string[] = [];
@@ -157,7 +162,10 @@ export async function createClaudePlatformToolBridge(opts: {
   const toolNames = toolSpecs.map((tool) => tool.name);
   return {
     mcpConfigPath: configPath,
+    mcpServers,
     toolNames,
+    waitUntilReady: (timeoutMs) => bridge.waitUntilReady(timeoutMs),
+    setExecutionEnabled: (enabled) => bridge.setExecutionEnabled(enabled),
     isPlatformToolName: (name: string) => isClaudePlatformToolName(name, toolNames),
     updateExecutionContext: (input) => {
       bridge.updateExecutionContext(input);
@@ -189,6 +197,9 @@ class PlatformToolHttpBridge {
   private readonly toolIdByName: Map<string, string>;
   private readonly failureCounts = new Map<string, number>();
   private fatal = false;
+  private executionEnabled = false;
+  private readyResolve!: () => void;
+  private readonly readyPromise = new Promise<void>(resolve => { this.readyResolve = resolve; });
 
   constructor(
     private readonly opts: {
@@ -258,7 +269,30 @@ class PlatformToolHttpBridge {
     });
   }
 
+  /** Waits for the configured MCP child to acknowledge initialization. */
+  waitUntilReady(timeoutMs: number): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("Claude 平台工具 MCP bridge 初始化确认超时。")), timeoutMs);
+      this.readyPromise.then(() => { clearTimeout(timer); resolve(); }, error => { clearTimeout(timer); reject(error); });
+    });
+  }
+
+  /** Opens the per-turn host executor only after the provider confirms this bridge. */
+  setExecutionEnabled(enabled: boolean): void {
+    this.executionEnabled = enabled;
+  }
+
   private async handleRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    if (req.method === "POST" && req.url === "/ready") {
+      const auth = String(req.headers.authorization ?? "").trim();
+      if (auth !== `Bearer ${this.opts.token}`) {
+        writeJson(res, 401, { ok: false, message: "unauthorized", code: "UNAUTHORIZED" });
+        return;
+      }
+      this.readyResolve();
+      writeJson(res, 200, { ok: true });
+      return;
+    }
     if (req.method !== "POST" || req.url !== "/call") {
       writeJson(res, 404, { ok: false, message: "not found", code: "NOT_FOUND" });
       return;
@@ -287,6 +321,9 @@ class PlatformToolHttpBridge {
   }
 
   private async callTool(body: BridgeRequestBody): Promise<HostToolExecutionResult> {
+    if (!this.executionEnabled) {
+      return { ok: false, code: "PLATFORM_TOOL_NOT_READY", message: "本轮平台工具尚未通过引擎就绪校验。" };
+    }
     const toolName = String(body.name ?? "").trim();
     const toolId = this.toolIdByName.get(toolName) ?? "";
     if (!toolId) {

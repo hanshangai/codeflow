@@ -3081,6 +3081,7 @@ async function continueThreadTurnWithManagedServices(
             userMessage: runtimeUserMessage,
             systemMessage,
             developerMessage,
+            additionalContext: workspaceKnowledge.systemRule,
             toolRegistryJson: enablePlatformTool && toolRegistry ? JSON.stringify(toolRegistry) : null,
             toolRegistry: enablePlatformTool ? toolRegistry : null,
             executeHostTool: enablePlatformTool

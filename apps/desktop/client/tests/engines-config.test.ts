@@ -6,6 +6,7 @@ import {
   buildCodexAppServerConfigArgs,
   withCodexConfigWriteLock,
 } from "../src/enginesConfig.ts";
+import { buildClaudeArgs } from "../src/engines/claude/claudeCli.ts";
 import {
   buildThreadResumeRequestParams,
   buildThreadStartRequestParams,
@@ -66,6 +67,24 @@ test("Codex 新建和恢复会话均开启普通模式提问且保留上下文�
     assert.deepEqual(buildThreadStartRequestParams(options).config, expected);
     assert.deepEqual(buildThreadResumeRequestParams({ ...options, threadId: "provider-thread" }).config, expected);
   }
+});
+
+test("Codex 新建和恢复时将本轮 MCP 配置合并进会话配置", () => {
+  const mcpServers = { aidt_runtime: { command: "node", args: ["bridge.cjs"], enabled: true } };
+  const options = { cwd: "Z:/code/aidt-code", accessMode: "current" as const, mcpServers };
+  assert.deepEqual((buildThreadStartRequestParams(options).config as any).mcp_servers, mcpServers);
+  assert.deepEqual((buildThreadResumeRequestParams({ ...options, threadId: "provider-thread" }).config as any).mcp_servers, mcpServers);
+});
+
+test("Codex 当前规格走 turn/start application 上下文", async () => {
+  const { buildTurnStartParams } = await import("../src/engines/codex-app-server/codexAppServerProtocol.ts");
+  const params = buildTurnStartParams({ threadId: "provider-thread", cwd: "Z:/code", text: "继续", images: [], accessMode: "current", additionalContext: "当前正式规格" });
+  assert.deepEqual(params.additionalContext, { application: "当前正式规格" });
+});
+
+test("Claude 恢复旧 session 时禁用旧系统提示快照", () => {
+  const args = buildClaudeArgs({ text: "继续", sessionId: "old-session" as any, planMode: false, accessMode: "current", inputFormat: "stream-json" });
+  assert.ok(args.some((arg, index) => arg === "--system-prompt-snapshot" && args[index + 1] === "off"));
 });
 
 test("Codex 配置写入锁按提交顺序执行", async () => {

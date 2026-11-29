@@ -252,7 +252,7 @@ export function buildClaudeArgs(opts: {
   if (model) args.push("--model", model);
   const effort = resolveClaudeLaunchEffort(opts.model, opts.effort);
   if (effort) args.push("--effort", effort);
-  if (opts.sessionId) args.push("--resume", opts.sessionId);
+  if (opts.sessionId) args.push("--resume", opts.sessionId, "--system-prompt-snapshot", "off");
 
   // AIDT 模式规则注入：优先通过文件注入，避免 Windows 命令行长度限制。
   // 不污染 user message，避免对话历史中每条消息都重复规则块、浪费 token 并影响压缩效果。

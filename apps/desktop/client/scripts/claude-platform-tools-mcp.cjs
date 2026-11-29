@@ -54,6 +54,10 @@ async function handleLine(line) {
   const id = Object.prototype.hasOwnProperty.call(message, "id") ? message.id : undefined;
   const method = String(message.method || "").trim();
   if (id === undefined) {
+    if (method === "notifications/initialized") {
+      const response = await fetch(`${bridgeUrl}/ready`, { method: "POST", headers: { authorization: `Bearer ${bridgeToken}` } });
+      if (!response.ok) throw new Error(`MCP bridge readiness rejected: HTTP ${response.status}`);
+    }
     return;
   }
 

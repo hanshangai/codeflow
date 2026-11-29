@@ -4,10 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { resolveWorkspaceKnowledgeChatContext } from "../src/app/workspaceKnowledgeChatContext.ts";
+import { renderWorkspaceKnowledgeChatPrompt, resolveWorkspaceKnowledgeChatContext, resolveWorkspaceKnowledgeReadiness } from "../src/app/workspaceKnowledgeChatContext.ts";
 import { KnowledgeAssetStore, knowledgeCategoryNodes } from "../src/knowledge/knowledgeAssetStore.ts";
 import { defaultCodeflowaiConfig, writeCodeflowaiConfig } from "../src/codeflowai/codeflowaiConfig.js";
-import { logger } from "../src/logger.ts";
 
 test("普通会话知识入口和提示词随文档根配置变化", t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "knowledge-context-config-"));
@@ -39,6 +38,7 @@ test("未初始化项目不注入知识工具", () => {
   try {
     const context = createContext(workspacePath);
     assert.equal(context.status, "not_initialized");
+    assert.match(context.systemRule ?? "", /历史回合中的项目规格不再适用/);
     assert.equal(context.reasonCode, "KNOWLEDGE_NOT_INITIALIZED");
     assert.deepEqual(context.requiredWorkspaceSkills, []);
     assert.equal(context.knowledgeAssetTools, undefined);
@@ -74,36 +74,26 @@ test("资产树就绪但没有已采用知识文档时不自动注入知识工�
     }] }, null);
     const context = createContext(workspacePath);
     assert.equal(context.status, "ready");
-    assert.equal(context.systemRule, null);
+    assert.match(context.systemRule ?? "", /历史回合中的项目规格不再适用/);
     assert.equal(context.knowledgeAssetTools, undefined);
   } finally {
     fs.rmSync(workspacePath, { recursive: true, force: true });
   }
 });
 
-test("项目资产文件损坏时返回不可用状态并降级记录日志", () => {
+test("项目资产文件损坏时知识上下文显式失败", () => {
   const workspacePath = fs.mkdtempSync(path.join(os.tmpdir(), "codeflow-knowledge-context-broken-"));
-  const warnings: Array<{ tag: string; message: string; data?: unknown }> = [];
-  const originalWarn = logger.warn;
   try {
     const knowledgeRoot = path.join(workspacePath, "codeflow-docs", "规格知识库");
     fs.mkdirSync(knowledgeRoot, { recursive: true });
     fs.writeFileSync(path.join(knowledgeRoot, "knowledge.json"), "{\"schemaVersion\":1,\"id\":\"kb_test\"}", "utf8");
     fs.writeFileSync(path.join(knowledgeRoot, "tree.json"), "不是有效 JSON", "utf8");
-    logger.warn = (tag: string, message: string, data?: unknown) => { warnings.push({ tag, message, data }); };
-    const context = createContext(workspacePath);
-    assert.equal(context.status, "unavailable");
-    assert.equal(context.reasonCode, "KNOWLEDGE_READINESS_UNAVAILABLE");
-    assert.deepEqual(context.requiredWorkspaceSkills, []);
-    assert.equal(context.systemRule, null);
-    assert.equal(context.knowledgeAssetTools, undefined);
-    assert.ok(warnings.some(entry => entry.message === "[workspace-knowledge.auto-inject.skipped]"), "必须记录可检索的降级日志");
-    const skipped = warnings.find(entry => entry.message === "[workspace-knowledge.auto-inject.skipped]")!;
-    const payload = skipped.data as Record<string, unknown>;
-    assert.equal(payload.code, "KNOWLEDGE_READINESS_UNAVAILABLE");
-    assert.equal(Object.values(payload).some(value => typeof value === "string" && value.includes(workspacePath)), false, "日志不能包含工作区绝对路径");
+    const readiness = resolveWorkspaceKnowledgeReadiness({ workspacePath, engine: "codex" });
+    assert.equal(readiness.status, "unavailable");
+    assert.equal(readiness.reasonCode, "KNOWLEDGE_READINESS_UNAVAILABLE");
+    assert.throws(() => renderWorkspaceKnowledgeChatPrompt(readiness), /项目规格知识状态读取失败/);
+    assert.throws(() => createContext(workspacePath), /项目规格知识状态读取失败/);
   } finally {
-    logger.warn = originalWarn;
     fs.rmSync(workspacePath, { recursive: true, force: true });
   }
 });

@@ -59,6 +59,9 @@ export function resolveWorkspaceKnowledgeChatContext(input: {
   logContext?: WorkspaceKnowledgeLogContext;
 }): WorkspaceKnowledgeChatContext {
   const readiness = resolveWorkspaceKnowledgeReadiness(input);
+  if (readiness.status === "unavailable") {
+    throw new Error(`项目规格知识状态读取失败：${readiness.issues.map(issue => issue.message).join("；")}`);
+  }
   return {
     ...readiness,
     ...renderWorkspaceKnowledgeChatPrompt(readiness, input.paths, input.logContext),
@@ -112,24 +115,23 @@ export function resolveWorkspaceKnowledgeReadiness(input: {
 
 /**
  * 规格确定加载，其他知识按需导航；存在任一已采用知识文档即自动启用。
- * 降级：规格库不可用、规格文件损坏或总量超限时跳过注入并记录日志，保证普通会话可继续；
- * 影响仅限本回合系统提示与知识工具，不修改规格资产或已提交代码；修复规格库后新回合自动恢复。
- * 日志标识 [workspace-knowledge.auto-inject.skipped] 携带 requestId/workspaceId/threadId/原因。
+ * 规格读取失败时记录上下文并抛错，阻止在缺少当前规格的情况下派发回合。
  */
 export function renderWorkspaceKnowledgeChatPrompt(
   readiness: WorkspaceKnowledgeReadiness,
   paths: string[] = [],
   logContext: WorkspaceKnowledgeLogContext = {},
 ): WorkspaceKnowledgeChatPrompt {
-  if (readiness.status !== "ready") {
-    if (readiness.status === "unavailable") {
-      logKnowledgeInjectionSkip(readiness, logContext, readiness.reasonCode ?? "KNOWLEDGE_READINESS_UNAVAILABLE", readiness.issues.map(issue => issue.message).join("；"));
-    }
-    return { systemRule: null, requiredWorkspaceSkills: [] };
+  if (readiness.status === "unavailable") {
+    const reason = readiness.issues.map(issue => issue.message).join("；");
+    logKnowledgeInjectionFailure(readiness, logContext, readiness.reasonCode ?? "KNOWLEDGE_READINESS_UNAVAILABLE", reason);
+    throw new Error(`项目规格知识状态读取失败：${reason}`);
   }
+  if (readiness.status === "not_initialized") return { systemRule: "当前项目尚未建立正式知识库；历史回合中的项目规格不再适用。", requiredWorkspaceSkills: [] };
+  if (readiness.status !== "ready") return { systemRule: null, requiredWorkspaceSkills: [] };
   const store = new KnowledgeAssetStore(readiness.workspacePath);
   try {
-    if (!store.hasAdoptedKnowledge()) return { systemRule: null, requiredWorkspaceSkills: [] };
+    if (!store.hasAdoptedKnowledge()) return { systemRule: "当前项目没有已采用的正式知识文档；历史回合中的项目规格不再适用。", requiredWorkspaceSkills: [] };
     const specifications = store.rules(paths);
     return {
       specifications,
@@ -140,8 +142,7 @@ export function renderWorkspaceKnowledgeChatPrompt(
       knowledgeAssetTools: { tools: [...buildKnowledgeAssetReadTools(true).tools, buildKnowledgeChangeTool(), buildKnowledgeAcceptanceTool()] },
     };
   } catch (error) {
-    logKnowledgeInjectionSkip(readiness, logContext, knowledgeErrorCode(error), errorMessage(error));
-    return { systemRule: null, requiredWorkspaceSkills: [] };
+    throw new Error(`项目正式规格读取失败：${errorMessage(error)}`, { cause: error });
   }
 }
 
@@ -152,13 +153,13 @@ function knowledgeErrorCode(error: unknown): string {
 }
 
 /** 记录自动注入降级事实；日志标识稳定可检索，根因中的工作区绝对路径先脱敏。 */
-function logKnowledgeInjectionSkip(
+function logKnowledgeInjectionFailure(
   readiness: WorkspaceKnowledgeReadiness,
   logContext: WorkspaceKnowledgeLogContext,
   reasonCode: string,
   reason: string,
 ): void {
-  logger.warn("workspace-knowledge", "[workspace-knowledge.auto-inject.skipped]", {
+  logger.error("workspace-knowledge", "[workspace-knowledge.auto-inject.failed]", {
     code: reasonCode,
     requestId: logContext.requestId ?? null,
     turnId: logContext.turnId ?? null,

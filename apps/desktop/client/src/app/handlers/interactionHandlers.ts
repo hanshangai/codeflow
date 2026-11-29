@@ -449,6 +449,7 @@ async function startThreadFollowUpTurn(ctx: ApiHandlerContext, input: {
         userItemId,
         text: promptText,
         systemMessage: buildDefaultChatSystemPrompt([knowledgeTurn ? null : workspaceKnowledge.systemRule]),
+        additionalContext: workspaceKnowledge.systemRule,
         developerMessage: knowledgeTurn?.instructions,
         requiredWorkspaceSkills: knowledgeTurn ? [] : workspaceKnowledge.requiredWorkspaceSkills,
         toolRegistry: enableKnowledgeTools ? knowledgeToolRegistry : null,

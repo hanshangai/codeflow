@@ -13,10 +13,16 @@ import { ClaudeThreadSession } from "../src/engines/claude/claudeThreadSession.j
 import { initializeLocalEngineModelCatalog, resetEngineModelCatalogRuntimeForTest } from "../src/engines/engineModelCatalogRuntime.js";
 import type { SendMessageInput } from "../src/engines/threadSession.js";
 
+/** 生成可应答 initialize/mcp_status 的隔离 Claude 测试子进程。 */
+function createPreflightProviderCode(setup: { url: string; token: string; tools: string[] } | null, ready: boolean, sessionId: string): string {
+  return String.raw`let buffer='';const setup=${JSON.stringify(setup)};const ready=${JSON.stringify(ready)};const sessionId=${JSON.stringify(sessionId)};process.stdin.on('data',chunk=>{buffer+=chunk;let i;while((i=buffer.indexOf('\n'))>=0){const m=JSON.parse(buffer.slice(0,i));buffer=buffer.slice(i+1);if(m.type==='control_request'){const response=m.request.subtype==='mcp_status'?{mcpServers:setup?[{name:'aidt_runtime',status:ready?'connected':'failed',tools:setup.tools.map(name=>({name}))}]:[]}:{};process.stdout.write(JSON.stringify({type:'control_response',response:{subtype:'success',request_id:m.request_id,response}})+'\n');}else if(m.type==='user'){process.stdout.write(JSON.stringify({type:'system',subtype:'init',session_id:sessionId})+'\n');process.stdout.write(JSON.stringify({type:'result',subtype:'success',is_error:false,result:'ok'})+'\n');process.stdin.end();}}});if(setup)fetch(setup.url+'/ready',{method:'POST',headers:{authorization:'Bearer '+setup.token}}).catch(error=>{throw error});`;
+}
+
 /** 在真实准备边界插入门闩；provider 只运行测试拥有的 Node 进程。 */
 async function fixture(t: test.TestContext, stage: "prompt" | "bridge" | "stdin" | "stdin-no-prompt", failCleanup = false,
   termination?: { failure: boolean }, complete = false,
-  providerOptions: { outputBeforeInput?: boolean; descendant?: boolean; failBridgeCleanup?: boolean; localImage?: boolean; passThroughStdin?: boolean } = {}) {
+  providerOptions: { outputBeforeInput?: boolean; descendant?: boolean; failBridgeCleanup?: boolean; localImage?: boolean; passThroughStdin?: boolean;
+    preflight?: boolean; mcpReady?: boolean; initialSessionId?: string | null; actualSessionId?: string } = {}) {
   const root = await fsp.mkdtemp(path.join(os.tmpdir(), "claude-start-interrupt-"));
   const imagePath = path.join(root, "input.png");
   if (providerOptions.localImage) await fsp.writeFile(imagePath, Buffer.from([0, 1, 2, 3, 4]));
@@ -75,7 +81,19 @@ async function fixture(t: test.TestContext, stage: "prompt" | "bridge" | "stdin"
       return spawn(command, args, options);
     }
     spawns++;
-    const providerCode = complete
+    let preflightSetup: { url: string; token: string; tools: string[] } | null = null;
+    if (providerOptions.preflight) {
+      const configIndex = args.indexOf("--mcp-config");
+      if (configIndex >= 0) {
+        const config = JSON.parse(fs.readFileSync(String(args[configIndex + 1]), "utf8"));
+        const server = config.mcpServers.aidt_runtime;
+        const registry = JSON.parse(fs.readFileSync(server.env.CODEFLOWAI_PLATFORM_TOOLS_REGISTRY_PATH, "utf8"));
+        preflightSetup = { url: server.env.CODEFLOWAI_PLATFORM_TOOLS_BRIDGE_URL, token: server.env.CODEFLOWAI_PLATFORM_TOOLS_BRIDGE_TOKEN, tools: registry.tools.map((tool: any) => tool.name) };
+      }
+    }
+    const providerCode = providerOptions.preflight
+      ? createPreflightProviderCode(preflightSetup, providerOptions.mcpReady !== false, providerOptions.actualSessionId ?? providerOptions.initialSessionId ?? "new-session")
+      : complete
       ? `process.stdin.once('data',()=>{process.stdout.write(JSON.stringify({type:'result',subtype:'success',is_error:false,result:'ok'})+'\\n');process.stdin.destroy();});`
       : "process.stdin.resume();setInterval(()=>{},1000)";
     const startup = providerOptions.descendant
@@ -95,13 +113,19 @@ async function fixture(t: test.TestContext, stage: "prompt" | "bridge" | "stdin"
         else void gate.then(callback);
         return true;
       });
+    } else {
+      const write = child.stdin!.write.bind(child.stdin!);
+      t.mock.method(child.stdin!, "write", (line: string, encoding: BufferEncoding, callback: (error?: Error | null) => void) => {
+        stdinWrites.push(line);
+        return write(line, encoding, callback);
+      });
     }
     return child;
   });
   syncBuiltinESMExports();
   resetEngineModelCatalogRuntimeForTest();
   initializeLocalEngineModelCatalog();
-  const session = new ClaudeThreadSession({ workspacePath: root, workspaceId: "start:workspace", threadId: "starting-thread", initialSessionId: null,
+  const session = new ClaudeThreadSession({ workspacePath: root, workspaceId: "start:workspace", threadId: "starting-thread", initialSessionId: (providerOptions.initialSessionId ?? null) as any,
     onSessionId() {}, onEngineProcessSnapshot: () => false, writeWorkspaceLog() {},
     hasConfiguredProviderCredentials: () => true,
     readProviderCredentials: () => ({ apiKey: "synthetic-test-key", baseUrl: "http://invalid.local" }),
@@ -164,6 +188,35 @@ test("Claude完整图片 trace 与实际 stdin 复用同一份编码内容", { t
   f.release();
   const result = await f.outcome;
   assert.equal(result.ok, true, result.ok ? undefined : String(result.error));
+});
+
+test("Claude 恢复前先确认 initialize 和 MCP bridge 就绪，再写用户消息", { timeout: 12_000 }, async t => {
+  const f = await fixture(t, "bridge", false, undefined, true, { preflight: true, mcpReady: true });
+  f.release();
+  const result = await f.outcome;
+  assert.equal(result.ok, true, result.ok ? undefined : String(result.error));
+  const messages = f.stdinWrites.map(line => JSON.parse(line));
+  assert.deepEqual(messages.map(message => message.type === "control_request" ? message.request.subtype : message.type), ["initialize", "mcp_status", "user"]);
+  assert.equal(f.session.getSessionId(), "new-session");
+});
+
+test("Claude 必需 MCP 失败时不写用户消息", { timeout: 12_000 }, async t => {
+  const f = await fixture(t, "bridge", false, undefined, true, { preflight: true, mcpReady: false });
+  f.release();
+  const result = await f.outcome;
+  assert.equal(result.ok, false);
+  assert.deepEqual(f.stdinWrites.map(line => JSON.parse(line).type === "control_request" ? JSON.parse(line).request.subtype : JSON.parse(line).type), ["initialize", "mcp_status"]);
+  assert.equal(f.session.getSessionId(), null);
+});
+
+test("Claude 恢复后的 system.init 会校验原 session ID", { timeout: 12_000 }, async t => {
+  const f = await fixture(t, "stdin-no-prompt", false, undefined, true, { preflight: true, passThroughStdin: true, initialSessionId: "bound-session", actualSessionId: "other-session" });
+  f.release();
+  const result = await f.outcome;
+  assert.equal(result.ok, false);
+  assert.equal(f.session.getSessionId(), "bound-session");
+  const users = f.stdinWrites.map(line => JSON.parse(line)).filter(message => message.type === "user");
+  assert.equal(users.length, 1, "不确定的已写入用户消息不得自动重发");
 });
 
 for (const stage of ["prompt", "bridge", "stdin", "stdin-no-prompt"] as const) test(`Claude ${stage} 准备窗口终止等待原 owner 释放，禁止迟到启动`, { timeout: 12_000 }, async t => {

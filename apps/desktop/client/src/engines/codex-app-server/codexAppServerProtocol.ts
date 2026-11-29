@@ -91,6 +91,7 @@ export function buildThreadStartRequestParams(opts: {
   modelProvider?: string | null;
   dynamicTools?: CodexDynamicToolSpec[] | null;
   developerInstructions?: string | null;
+  mcpServers?: Record<string, unknown> | null;
 }): Record<string, unknown> {
   const configOverrides = resolveCodexThreadConfigOverrides(opts);
   const config: Record<string, unknown> = { "features.default_mode_request_user_input": true };
@@ -104,7 +105,7 @@ export function buildThreadStartRequestParams(opts: {
     cwd: opts.cwd,
     approvalPolicy: resolveApprovalPolicy(opts.accessMode),
     ...(String(opts.modelProvider ?? "").trim() ? { modelProvider: String(opts.modelProvider).trim() } : {}),
-    config,
+    config: opts.mcpServers ? { ...config, mcp_servers: opts.mcpServers } : config,
     ...(opts.dynamicTools?.length ? { dynamicTools: opts.dynamicTools } : {}),
     ...(opts.developerInstructions !== undefined
       ? { developerInstructions: opts.developerInstructions }
@@ -121,6 +122,7 @@ export function buildThreadResumeRequestParams(opts: {
   autoCompactPct?: number | null;
   modelProvider?: string | null;
   developerInstructions?: string | null;
+  mcpServers?: Record<string, unknown> | null;
 }): Record<string, unknown> {
   const configOverrides = resolveCodexThreadConfigOverrides(opts);
   const config: Record<string, unknown> = { "features.default_mode_request_user_input": true };
@@ -136,7 +138,7 @@ export function buildThreadResumeRequestParams(opts: {
     cwd: opts.cwd,
     approvalPolicy: resolveApprovalPolicy(opts.accessMode),
     ...(String(opts.modelProvider ?? "").trim() ? { modelProvider: String(opts.modelProvider).trim() } : {}),
-    config,
+    config: opts.mcpServers ? { ...config, mcp_servers: opts.mcpServers } : config,
     ...(opts.developerInstructions !== undefined
       ? { developerInstructions: opts.developerInstructions }
       : {}),
@@ -157,6 +159,7 @@ export function buildTurnStartParams(opts: {
   serviceTier?: CodexServiceTier | null;
   /** 可选：协作模式（输入侧的 Plan 模式开关）：`plan | default`。与 todolist(update_plan) 工具产物解耦。 */
   collaborationMode?: Record<string, unknown> | null;
+  additionalContext?: string | null;
 }): Record<string, unknown> {
   const input = buildCodexUserInput({
     text: opts.text,
@@ -181,6 +184,7 @@ export function buildTurnStartParams(opts: {
     ...(opts.effort != null ? { effort: opts.effort } : {}),
     serviceTier: opts.serviceTier ?? null,
     ...(opts.collaborationMode ? { collaborationMode: opts.collaborationMode } : {}),
+    ...(opts.additionalContext ? { additionalContext: { application: opts.additionalContext } } : {}),
   };
 }
 

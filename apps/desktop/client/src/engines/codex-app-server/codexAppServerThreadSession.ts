@@ -1678,6 +1678,7 @@ export class CodexAppServerThreadSession implements ThreadEngineSession {
             effort: input.effort,
             serviceTier: input.serviceTier ?? null,
             collaborationMode,
+            additionalContext: input.additionalContext,
           }),
           clientUserMessageId: startingTurn.clientUserMessageId,
         };

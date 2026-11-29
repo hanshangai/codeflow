@@ -46,6 +46,7 @@ import {
   type ClaudeControlMode,
 } from "./claudeApproval.js";
 import {
+  CLAUDE_PLATFORM_MCP_SERVER_NAME,
   createClaudePlatformToolBridge,
   isClaudePlatformToolName,
   type ClaudePlatformToolBridge,
@@ -122,6 +123,8 @@ function cancelClaudeStdoutDrain(drain: (deadline: number) => void): void {
 
 type ActiveTurn = {
   turnId: TurnId;
+  expectedSessionId: SessionId | null;
+  sessionIdentityConfirmed: boolean;
   child: ChildProcessWithoutNullStreams;
   stdinLifecycle: ClaudeStdinLifecycle;
   sharedWorkspaceToolContext: SharedWorkspaceToolExecutionContext | null;
@@ -129,7 +132,7 @@ type ActiveTurn = {
   manualInterruptError: (Error & { code?: string; terminationKind?: "manual_interrupt" }) | null;
   killReason: ClaudeKillReason | null;
   failed: boolean;
-  fail: (error: unknown) => void;
+  fail: (error: unknown, handled?: boolean) => void;
   drainStdout: () => Promise<void>;
 };
 
@@ -407,6 +410,7 @@ export class ClaudeThreadSession implements ThreadEngineSession {
     this.assistantLifecycle.startTurn(input.turnId);
 
     const rawText = String(input.userMessage ?? input.text ?? "");
+    const expectedSessionId = this.sessionId;
     const effectiveInputKind = input.inputKind ?? resolveLegacyEffectiveInputKind(rawText, input.images);
     const providerSlash = effectiveInputKind === "provider-slash";
     if (
@@ -438,6 +442,7 @@ export class ClaudeThreadSession implements ThreadEngineSession {
     let childFacts: ClaudeChildFacts | null = null;
     let providerChild: ChildProcessWithoutNullStreams | null = null;
     let drainReceivedStdout: (() => Promise<void>) | undefined;
+    let sessionIdentityFailure: Error | null = null;
     /** 每次异步准备后复核同一发送 owner，无提示回合同样禁止取消后派发。 */
     const assertDispatchCurrent = () => {
       if (boundary.cancellation) throw boundary.cancellation;
@@ -612,6 +617,8 @@ export class ClaudeThreadSession implements ThreadEngineSession {
     let stopStdoutAfterFailure: ((error: unknown) => void) | undefined;
     const activeTurn: ActiveTurn = {
       turnId: input.turnId,
+      expectedSessionId,
+      sessionIdentityConfirmed: !expectedSessionId,
       child,
       stdinLifecycle,
       sharedWorkspaceToolContext: input.sharedWorkspaceToolContext ?? null,
@@ -620,9 +627,11 @@ export class ClaudeThreadSession implements ThreadEngineSession {
       killReason: null,
       failed: false,
       /** 异步事件失败留在原回合收尾中；停止该进程后由 send/dispose 消费。 */
-      fail: (error) => {
-        this.callbackFailed = true;
-        secondaryErrors.push(error);
+      fail: (error, handled = false) => {
+        if (!handled) {
+          this.callbackFailed = true;
+          secondaryErrors.push(error);
+        }
         if (activeTurn.failed) return;
         activeTurn.failed = true;
         stopStdoutAfterFailure?.(error);
@@ -682,6 +691,7 @@ export class ClaudeThreadSession implements ThreadEngineSession {
     let unflushedStdoutLines = 0, unflushedStdoutBytes = 0;
     let stdoutFailure: { error: unknown } | undefined;
     const stdoutWaiters = new Set<{ resolve(): void; reject(error: unknown): void }>();
+    const controlWaiters = new Map<string, { resolve(value: Record<string, unknown>): void; reject(error: Error): void; timer: NodeJS.Timeout }>();
     /** 仅在当前 turn 已接收行完成或失败后交还排空 owner。 */
     const settleStdoutWaiters = (): void => {
       if (!stdoutFailure && (stdoutDraining || stdoutHead < stdoutLines.length)) return;
@@ -718,10 +728,30 @@ export class ClaudeThreadSession implements ThreadEngineSession {
       };
 
       const rawType = rawEvent ? String((rawEvent as any).type ?? "").trim() : "";
+      if (rawType === "result" && activeTurn.expectedSessionId && !activeTurn.sessionIdentityConfirmed) {
+        throw Object.assign(new Error("Claude 恢复后未确认原 session_id；本轮输入不自动重发。"), { code: "CLAUDE_SESSION_IDENTITY_UNCONFIRMED" });
+      }
+      if (rawType === "control_response" && rawEvent) {
+        const response = (rawEvent as any).response;
+        const waiter = controlWaiters.get(String(response?.request_id ?? ""));
+        if (waiter) {
+          controlWaiters.delete(String(response.request_id));
+          clearTimeout(waiter.timer);
+          if (response?.subtype === "success") waiter.resolve(response.response && typeof response.response === "object" ? response.response : {});
+          else waiter.reject(new Error(`Claude 控制预检失败：${String(response?.error ?? response?.subtype ?? "unknown")}`));
+        }
+      }
       const newRootResult = activeTurn.stdinLifecycle.observe(rawEvent);
       const known = rawType ? knownRawTypes.has(rawType) : false;
       if (rawType === "system" && String((rawEvent as any)?.subtype ?? "") === "init") {
         const initSessionId = String((rawEvent as any)?.session_id ?? "").trim();
+        if (!initSessionId || (activeTurn.expectedSessionId && initSessionId !== activeTurn.expectedSessionId)) {
+          sessionIdentityFailure = Object.assign(new Error("Claude 恢复后的 session_id 与原绑定不一致；本轮已停止。"), {
+            code: "CLAUDE_SESSION_IDENTITY_MISMATCH", expectedSessionId: activeTurn.expectedSessionId, actualSessionId: initSessionId || null,
+          });
+          throw sessionIdentityFailure;
+        }
+        activeTurn.sessionIdentityConfirmed = true;
         if (initSessionId) this.setSessionId(initSessionId as SessionId, bufferedEmit);
         this.observeInputActionCatalog(rawEvent, runToken);
       }
@@ -1066,7 +1096,7 @@ export class ClaudeThreadSession implements ThreadEngineSession {
           stdoutHead = 0;
           if (stdoutPaused) { stdoutPaused = false; if (!stdoutReadlineClosed) rl.resume(); }
         }
-      } catch (error) { activeTurn.fail(error); }
+      } catch (error) { activeTurn.fail(error, error === sessionIdentityFailure); }
       finally { finishStdoutBatch(); }
     };
     /** 仅接收时校验代次；已接收行不会因 dispose 换代而被丢弃。 */
@@ -1182,6 +1212,53 @@ export class ClaudeThreadSession implements ThreadEngineSession {
     this.activeTurnSettled = settled.then(() => undefined, () => undefined);
     // 先建立原始事件接收与关闭屏障，再等待初始写入，保证该窗口终止也能排空输出。
     try {
+      if (expectedSessionId || platformToolBridge) {
+        const requestControl = async (subtype: "initialize" | "mcp_status", timeoutMs: number): Promise<Record<string, unknown>> => {
+          const controlId = `codeflow-preflight:${randomUUID()}`;
+          const response = new Promise<Record<string, unknown>>((resolve, reject) => {
+            const timer = setTimeout(() => {
+              controlWaiters.delete(controlId);
+              reject(new Error(`Claude ${subtype} 预检超时。`));
+            }, timeoutMs);
+            controlWaiters.set(controlId, { resolve, reject, timer });
+          });
+          try {
+            await writeClaudeStdinLine(child, JSON.stringify({ type: "control_request", request_id: controlId, request: { subtype } }));
+          } catch (error) {
+            const waiter = controlWaiters.get(controlId);
+            if (waiter) { clearTimeout(waiter.timer); controlWaiters.delete(controlId); }
+            throw error;
+          }
+          return response;
+        };
+        await Promise.race([
+          requestControl("initialize", STARTUP_TIMEOUT_MS),
+          childFacts.error.then(fact => { throw fact.error; }),
+          childFacts.close.then(() => { throw new Error("Claude 在初始化预检期间退出。"); }),
+        ]);
+        if (platformToolBridge) {
+          const deadline = Date.now() + STARTUP_TIMEOUT_MS;
+          let server: any;
+          do {
+            const status = await Promise.race([
+              requestControl("mcp_status", Math.max(1, deadline - Date.now())),
+              childFacts.error.then(fact => { throw fact.error; }),
+              childFacts.close.then(() => { throw new Error("Claude 在 MCP 预检期间退出。"); }),
+            ]);
+            const servers = Array.isArray(status.mcpServers) ? status.mcpServers : [];
+            server = servers.find((item: any) => String(item?.name ?? "") === CLAUDE_PLATFORM_MCP_SERVER_NAME);
+            if (server?.status !== "pending") break;
+            await new Promise(resolve => setTimeout(resolve, Math.min(100, Math.max(1, deadline - Date.now()))));
+          } while (Date.now() < deadline);
+          const available = new Set((Array.isArray(server?.tools) ? server.tools : []).map((tool: any) => String(tool?.name ?? "")));
+          const missing = platformToolBridge.toolNames.filter(name => !available.has(name));
+          if (server?.status !== "connected" || missing.length) {
+            throw new Error(`Claude MCP 工具未就绪：status=${String(server?.status ?? "missing")}, missing=${missing.join(",")}`);
+          }
+          await platformToolBridge.waitUntilReady(Math.max(1, deadline - Date.now()));
+          platformToolBridge.setExecutionEnabled(true);
+        }
+      }
       stage = "initial_stdin";
       await Promise.race([
         writeClaudeStdinLine(child, stdinLine),
@@ -1194,9 +1271,7 @@ export class ClaudeThreadSession implements ThreadEngineSession {
       if (error !== boundary.cancellation) {
         timeoutController.stop();
         clearTimeout(startupTimer);
-        if (!appendSystemPromptFile) {
-          try { child.kill(); } catch (killError) { secondaryErrors.push(killError); }
-        }
+        try { await this.stopStartingProcess(boundary); } catch (stopError) { secondaryErrors.push(stopError); }
         throw error;
       }
     }
@@ -1221,6 +1296,8 @@ export class ClaudeThreadSession implements ThreadEngineSession {
             + " 可尝试：1) 新建会话（不使用 --resume）；2) 检查网络连接；3) 查看调试面板中的 stderr 事件。";
       postExitError = withErrorCode(new Error(hint), "startup_timeout");
       this.writeEngineLog("error", `startup timeout (${STARTUP_TIMEOUT_MS}ms, no stdout)`, { stderr, command: cli.command, args: fullArgs, cwd: this.opts.workspacePath }, { reason: postExitError });
+    } else if (sessionIdentityFailure) {
+      postExitError = sessionIdentityFailure;
     } else if (observedRequiredSkillFailure) {
       postExitError = observedRequiredSkillFailure;
     } else if (timeoutError) {
@@ -1302,7 +1379,9 @@ export class ClaudeThreadSession implements ThreadEngineSession {
     }
     if (drainReceivedStdout) {
       try { await drainReceivedStdout(); }
-      catch (error) { if (primaryFailure?.error !== error && !secondaryErrors.includes(error)) secondaryErrors.push(error); }
+      catch (error) {
+        if (error !== sessionIdentityFailure && primaryFailure?.error !== error && !secondaryErrors.includes(error)) secondaryErrors.push(error);
+      }
     }
     if (providerChild && childFacts?.closed && this.active?.child === providerChild) {
       this.active = null;
@@ -1962,6 +2041,9 @@ export class ClaudeThreadSession implements ThreadEngineSession {
   }
 
   private setSessionId(sessionId: SessionId, emit: ConversationEmitFn): void {
+    if (this.active?.expectedSessionId && this.active.expectedSessionId !== sessionId) {
+      throw Object.assign(new Error("Claude session_id 与当前回合原绑定不一致。"), { code: "CLAUDE_SESSION_IDENTITY_MISMATCH" });
+    }
     if (this.sessionId === sessionId) return;
     this.inputActionCatalog = null;
     this.sessionId = sessionId;
