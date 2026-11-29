@@ -720,6 +720,23 @@ test("relay stays idle without scopes and advances only the matching complete de
   assert.equal(sent.length, 1);
 });
 
+test("relay delivers the complete stored conversation payload unchanged", async t => {
+  const f = setup(t);
+  const full = { ...event(10), type: "item.tool.completed", payload: {
+    itemId: "tool-1", toolName: "commandExecution", status: "completed",
+    output: { stdout: "complete tool output", nested: { marker: "preserve relay body" } },
+  } } as ConversationEventEnvelope;
+  f.view.conversationEvents.appendEnvelope(full);
+  const sent: any[] = [];
+  const relay = createLocalEventRelay({ ...relayPolicy, db: f.db, serverUrl: "wss://server.test",
+    send(message) { sent.push(message); return { accepted: true }; } });
+  t.after(() => relay.dispose());
+  await activateDemand(relay, [scope], 1);
+  await relay.flush();
+  assert.equal(sent[0]?.t, "conversation.event.relay");
+  assert.deepEqual(sent[0].events, [full]);
+});
+
 test("reconnect invalidates the old flight and sends durable cleanup before retained events", async (t) => {
   const f = setup(t);
   f.view.conversationEvents.appendEnvelopes([event(10), event(20)]);

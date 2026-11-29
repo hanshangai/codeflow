@@ -65,11 +65,19 @@ test("已派发共享回合断云后仍提交 canonical/raw，远程响应和新
   const event = { workspaceId: f.workspaceId, threadId: f.threadId, engine: "codex", ts: Date.now() };
   assert.equal(f.ctx.isTaskAdmissionPaused(), false);
   f.retire();
-  assert.equal(f.ctx.send({ t: "conversation.event", event: { ...event, type: "turn.completed", payload: { turnId: "in-flight" } } }).accepted, true);
-  assert.equal(f.ctx.send({ t: "raw.event", event: { ...event, source: "codex", data: { type: "turn/completed" }, handled: true, action: "mapped", emittedTypes: [] } }).accepted, true);
+  const conversationEvent = { ...event, type: "item.tool.completed", payload: { turnId: "in-flight", itemId: "tool-1",
+    toolName: "commandExecution", status: "completed", output: { stdout: "complete tool output", nested: { marker: "keep all event data" } } } };
+  const rawEvent = { ...event, source: "codex.app-server.msg", data: { method: "item/completed",
+    params: { item: { type: "commandExecution", output: "complete raw engine output" } } }, handled: true, action: "mapped", emittedTypes: [] };
+  assert.equal(f.ctx.send({ t: "conversation.event", event: conversationEvent }).accepted, true);
+  assert.equal(f.ctx.send({ t: "raw.event", event: rawEvent }).accepted, true);
   const db = f.db.forWorkspace(f.workspaceId);
   assert.equal(db.db.prepare("SELECT COUNT(*) AS count FROM conversation_events").get()?.count, 1);
   assert.equal(db.db.prepare("SELECT COUNT(*) AS count FROM raw_engine_events").get()?.count, 1);
+  const persistedConversation = JSON.parse((db.db.prepare("SELECT event_json FROM conversation_events WHERE thread_id = ?").get(f.threadId) as any).event_json);
+  const persistedRaw = JSON.parse((db.db.prepare("SELECT event_json FROM raw_engine_events WHERE thread_id = ?").get(f.threadId) as any).event_json);
+  assert.deepEqual(persistedConversation.payload, conversationEvent.payload);
+  assert.deepEqual(persistedRaw.data, rawEvent.data);
   assert.equal(f.applied.length, 2);
   assert.deepEqual(f.published, []);
   assert.throws(() => f.ctx.send({ t: "api.res", id: "old-request", status: 200, body: { ok: true } }), error => error === f.stale);

@@ -79,10 +79,8 @@ import {
 } from "./update/clientUpgradePackage.js";
 import { redactClientStartupText, safeClientServerUrl } from "./startup/clientStartupStatus.js";
 import { createConversationEventAckBuffer } from "./diagnostics/conversationEventAckBuffer.js";
-import { backfillEventOutputOnce } from "./diagnostics/eventOutputBackfill.js";
 import { startEventLoopLagMonitor, type EventLoopLagSnapshot } from "./diagnostics/eventLoopLagMonitor.js";
 import { createEventFlowMonitor } from "./diagnostics/eventFlowMonitor.js";
-import { readKeepFullEventOutputFlag, sanitizeClientToServerMessage } from "./diagnostics/eventOutputPolicy.js";
 import { createRawEventAckBuffer } from "./diagnostics/rawEventAckBuffer.js";
 import { createRawEventRetentionWorker } from "./diagnostics/rawEventRetention.js";
 import { createThreadTouchBuffer } from "./diagnostics/threadTouchBuffer.js";
@@ -479,7 +477,6 @@ async function main(options?: { apiKeyOverride?: unknown }) {
     desktopBuiltinBundles = readDesktopBuiltinAssetBundles(builtinDirectory);
   }
   const selfUpgrade = !process.env.CODEFLOWAI_DESKTOP_REQUEST_ID && !isClientSourceRun();
-  const keepFullEventOutput = readKeepFullEventOutputFlag();
   const dbStartupContext = await resolveClientDbStartupContext({ config, clientVersion: selfVersion, desktop: Boolean(desktopLifecycle) });
   const dbPath = dbStartupContext.dbPath;
   const logRetentionDays = resolveClientLogRetentionDays();
@@ -496,7 +493,6 @@ async function main(options?: { apiKeyOverride?: unknown }) {
     accountNamespace: dbStartupContext.accountNamespace,
     explicitDbPath: dbStartupContext.explicitDbPath,
     configuredWorkspaceCount: config.workspaces.length,
-    keepFullEventOutput,
     logRetentionDays,
   });
   logClientStep(logCleanup.errors.length ? "warn" : "info", "startup.log_retention_cleanup", logCleanup.errors.length ? "warn" : "success", "client log retention cleanup finished", {
@@ -539,7 +535,6 @@ async function main(options?: { apiKeyOverride?: unknown }) {
   logClientStep("info", "startup.config_loaded", "success", "startup config loaded", {
     target: { clientId: config.clientId },
     serverWsUrl: config.serverWsUrl,
-    keepFullEventOutput,
     configuredWorkspaces: config.workspaces.map((workspace) => ({
       id: workspace.id,
       path: workspace.path,
@@ -984,7 +979,6 @@ async function main(options?: { apiKeyOverride?: unknown }) {
     target: { clientId: config.clientId },
     rawEventRetentionMs: RAW_EVENT_RETENTION_MS,
     rawEventRetentionCheckMs: RAW_EVENT_RETENTION_CHECK_MS,
-    keepFullEventOutput,
   });
   const eventFlowMonitor = createEventFlowMonitor({
     onFlush: (snapshot) => {
@@ -1020,7 +1014,7 @@ async function main(options?: { apiKeyOverride?: unknown }) {
   };
   /** 桌面事实先本地提交；relay来源明确走远程投递，避免个人清理通知被本机分支截获。 */
   const sendToServer = (message: ClientToServerMessage, fromRelay = false): WsSendJsonResult => {
-    const outbound = sanitizeClientToServerMessage(message, { keepFullOutput: keepFullEventOutput });
+    const outbound = message;
     if (outbound.t === "conversation.event" || outbound.t === "raw.event") assertWorkspacePersistenceAvailable(outbound.event.workspaceId);
     if (outbound.t === "conversation.event" || outbound.t === "raw.event") {
       try {
@@ -1262,15 +1256,6 @@ async function main(options?: { apiKeyOverride?: unknown }) {
     if (recoveredTasks.length) db.writeWorkspaceLog(workspaceId, { level: "info", tag: "chat-workflow", message: "chat workflow starts reconciled", data: {
       code: "CHAT_WORKFLOW_STARTS_RECOVERED", requestId: `startup:${workspaceId}:card-recovery`, workspaceId, recoveredTasks,
     } });
-    await backfillEventOutputOnce(scoped, { keepFullOutput: keepFullEventOutput,
-      onProgress: desktopRequestId ? async progress => {
-        if (!process.send) throw new Error("EVENT_OUTPUT_BACKFILL_PARENT_DISCONNECTED");
-        await new Promise<void>((resolve, reject) => {
-          process.send!({ t: "desktop.startup.progress", requestId: desktopRequestId,
-            phase: "event-output-backfill", table: progress.phase, cursor: progress.cursor }, error => error ? reject(error) : resolve());
-        });
-      } : undefined,
-    });
   }
 
   logger.info("client", "effective workspaces ready", {

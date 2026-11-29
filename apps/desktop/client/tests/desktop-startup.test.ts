@@ -1,4 +1,4 @@
-import assert from "node:assert/strict";
+﻿import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -175,6 +175,63 @@ test("ER01 F1 原 helper 显式验证预期非零后 finally stop 复用实际 c
   await client.ready; await client.waitClosed(1); await client.stop();
 });
 
+test("desktop startup preserves stored tool and raw event output without backfill metadata", async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "codeflow-desktop-event-output-startup-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  await fs.writeFile(path.join(directory, "device-identity.json"), JSON.stringify({ deviceId: crypto.randomUUID(), createdAt: new Date().toISOString() }), "utf8");
+  const server = createServer((_request, response) => response.writeHead(503).end());
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())));
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const serverUrl = `ws://127.0.0.1:${address.port}/ws/client`;
+  const workspacePath = path.join(directory, "project");
+  await fs.mkdir(workspacePath);
+
+  const initial = await startDesktopClient(directory, serverUrl);
+  let workspaceId: WorkspaceId;
+  try {
+    await initial.ready;
+    const created = await initial.request({ method: "workspaces.upsert", body: { title: "Event output project", path: workspacePath } });
+    assert.equal(created.status, 200);
+    workspaceId = (created.body as any).workspace.id;
+  } finally { await initial.stop(); }
+
+  const threadId = "full-tool-history" as ThreadId;
+  const expectedConversation = { schema: 1, seq: 1, ts: 1, workspaceId, threadId, engine: "codex" as const,
+    type: "item.tool.completed", payload: { itemId: "tool-1", toolName: "commandExecution", status: "completed", output: { stdout: "complete tool output", nested: { tokenLikeText: "preserve event payload" } } } };
+  const alreadyOmittedConversation = { schema: 1, seq: 2, ts: 2, workspaceId, threadId, engine: "codex" as const,
+    type: "item.tool.completed", payload: { itemId: "tool-2", toolName: "commandExecution", status: "completed",
+      output: { omitted: true, reason: "non-assistant-output", originalType: "object", originalBytes: 24, preview: "old preview" } } };
+  const expectedRaw = { schema: 1, seq: 1, ts: 2, workspaceId, threadId, engine: "codex" as const,
+    source: "codex.app-server.msg", data: { method: "item/completed", params: { item: { type: "commandExecution", output: "complete raw engine output" } } },
+    handled: false, action: "pending", emittedTypes: [] };
+  const alreadyOmittedRaw = { schema: 1, seq: 2, ts: 3, workspaceId, threadId, engine: "codex" as const,
+    source: "codex.app-server.msg", data: { method: "item/completed", params: { item: { type: "commandExecution",
+      output: "… bytes=9000 preview=old preview" } } }, handled: false, action: "pending", emittedTypes: [] };
+  const seed = openClientDb({ dbPath: path.join(directory, "codeflowai.db") });
+  try {
+    const scoped = seed.forWorkspace(workspaceId);
+    scoped.threads.create({ id: threadId, workspaceId, engine: "codex", title: "Full output history" });
+    scoped.conversationEvents.appendEnvelopes([expectedConversation, alreadyOmittedConversation] as any);
+    scoped.rawEvents.appendEnvelopes([expectedRaw, alreadyOmittedRaw] as any);
+  } finally { seed.close(); }
+
+  const client = await startDesktopClient(directory, serverUrl);
+  try {
+    await client.ready;
+  } finally { await client.stop(); }
+
+  const verify = openClientDb({ dbPath: path.join(directory, "codeflowai.db") });
+  try {
+    const scoped = verify.forWorkspace(workspaceId);
+    const conversation = scoped.conversationEvents.listByThread(threadId, { limit: 10 });
+    const raw = scoped.rawEvents.listByThreadFromSeq(threadId, { fromSeqInclusive: 1, limit: 10 });
+    assert.deepEqual(conversation, [expectedConversation, alreadyOmittedConversation]);
+    assert.deepEqual(raw, [expectedRaw, alreadyOmittedRaw]);
+    assert.equal(scoped.db.prepare("SELECT value FROM meta WHERE key LIKE 'event_output_backfill_v2_tool_only%'").get(), undefined);
+  } finally { verify.close(); }
+});
 test("desktop initializes and replays persisted history after restart without a key or any Server request", async (t) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "codeflow-desktop-startup-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));

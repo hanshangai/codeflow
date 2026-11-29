@@ -4,7 +4,7 @@ import type { EngineType } from "./engine";
  * 引擎调用追踪（用于排障与复现）。
  * - 绑定到 user message item 下展示“完整参数”
  * - 事件会随 `EngineEventEnvelope` 落库（Client SQLite）
- * - 为避免 DB 膨胀：`stream-json` 的图片 base64 会被脱敏为占位符
+ * - stdin trace 保留发送给引擎的原始内容，便于完整复现
  */
 export type EngineCallTrace =
   | EngineCallTraceSpawn
@@ -24,9 +24,8 @@ export type EngineCallStdinTrace =
   | { kind: "text"; text: string }
   | {
       kind: "stream-json";
-      /** 单行 JSON（图片 base64 会被替换为占位符，便于落库与复制）。 */
+      /** 单行 JSON，与发送给引擎的 stdin 内容一致。 */
       line: string;
-      redacted: boolean;
     };
 
 export type EngineCallTraceJsonRpc = {

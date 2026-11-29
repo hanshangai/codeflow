@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
+import fs from "node:fs";
 import { once } from "node:events";
 import fsp from "node:fs/promises";
 import http from "node:http";
@@ -15,14 +16,25 @@ import type { SendMessageInput } from "../src/engines/threadSession.js";
 /** 在真实准备边界插入门闩；provider 只运行测试拥有的 Node 进程。 */
 async function fixture(t: test.TestContext, stage: "prompt" | "bridge" | "stdin" | "stdin-no-prompt", failCleanup = false,
   termination?: { failure: boolean }, complete = false,
-  providerOptions: { outputBeforeInput?: boolean; descendant?: boolean; failBridgeCleanup?: boolean } = {}) {
+  providerOptions: { outputBeforeInput?: boolean; descendant?: boolean; failBridgeCleanup?: boolean; localImage?: boolean; passThroughStdin?: boolean } = {}) {
   const root = await fsp.mkdtemp(path.join(os.tmpdir(), "claude-start-interrupt-"));
+  const imagePath = path.join(root, "input.png");
+  if (providerOptions.localImage) await fsp.writeFile(imagePath, Buffer.from([0, 1, 2, 3, 4]));
   const open = fsp.open, unlink = fsp.unlink, rm = fsp.rm, createServer = http.createServer, spawn = childProcess.spawn;
   let reached!: () => void, release!: () => void;
   const entered = new Promise<void>(resolve => { reached = resolve; });
   const gate = new Promise<void>(resolve => { release = resolve; });
   const servers: http.Server[] = [], children: childProcess.ChildProcess[] = [];
   const rawEvents: RawEngineEventInput[] = [];
+  const conversationEvents: any[] = [], stdinWrites: string[] = [];
+  let imageReadCount = 0;
+  if (providerOptions.localImage) {
+    const readFileSync = fs.readFileSync;
+    t.mock.method(fs, "readFileSync", (...args: Parameters<typeof readFileSync>) => {
+      if (String(args[0]) === imagePath) imageReadCount++;
+      return readFileSync(...args);
+    });
+  }
   let outputReady: Promise<unknown> | undefined;
   let spawns = 0, rejectCleanup = failCleanup;
   const cleanupError = Object.assign(new Error("synthetic prompt unlink failure"), { code: "EPERM" });
@@ -74,11 +86,16 @@ async function fixture(t: test.TestContext, stage: "prompt" | "bridge" | "stdin"
     const child = spawn(process.execPath, ["-e", startup + providerCode], options);
     children.push(child);
     if (providerOptions.outputBeforeInput || providerOptions.descendant) outputReady = Promise.all([once(child.stdout!, "data"), once(child.stderr!, "data")]);
-    if (stage.startsWith("stdin")) t.mock.method(child.stdin!, "write", (_line: string, _encoding: string, callback: () => void) => {
-      reached();
-      void gate.then(callback);
-      return true;
-    });
+    if (stage.startsWith("stdin")) {
+      const write = child.stdin!.write.bind(child.stdin!);
+      t.mock.method(child.stdin!, "write", (line: string, encoding: BufferEncoding, callback: (error?: Error | null) => void) => {
+        stdinWrites.push(line);
+        reached();
+        if (providerOptions.passThroughStdin) void gate.then(() => write(line, encoding, callback));
+        else void gate.then(callback);
+        return true;
+      });
+    }
     return child;
   });
   syncBuiltinESMExports();
@@ -90,13 +107,13 @@ async function fixture(t: test.TestContext, stage: "prompt" | "bridge" | "stdin"
     readProviderCredentials: () => ({ apiKey: "synthetic-test-key", baseUrl: "http://invalid.local" }),
   });
   const input: SendMessageInput = { turnId: "starting-turn", userItemId: "user", assistantItemId: "assistant", reasoningItemId: "reasoning",
-    text: "synthetic", images: [], systemMessage: stage === "bridge" || stage === "stdin-no-prompt" ? null : "synthetic system prompt",
+    text: "synthetic", images: providerOptions.localImage ? [imagePath] : [], systemMessage: stage === "bridge" || stage === "stdin-no-prompt" ? null : "synthetic system prompt",
     ...(stage === "bridge" ? { toolRegistry: { tools: [{ toolsetId: "test", toolsetName: "Test", toolId: "test", name: "Test",
       description: "test", runtime: "node" as const, code: "", permissions: { requiresWrite: false } }] },
     executeHostTool: async () => { throw new Error("provider tool must not run"); } } : {}),
     timeoutPolicy: { mode: "legacy-turn", timeoutMs: 5_000, startupTimeoutMs: 2_000 },
   };
-  const outcome = session.sendMessage(input, { conversation() {}, raw(event) { rawEvents.push(event); } })
+  const outcome = session.sendMessage(input, { conversation(event) { conversationEvents.push(event); }, raw(event) { rawEvents.push(event); } })
     .then(value => ({ ok: true as const, value }), error => ({ ok: false as const, error }));
   t.after(async () => {
     release();
@@ -118,17 +135,36 @@ async function fixture(t: test.TestContext, stage: "prompt" | "bridge" | "stdin"
     await outcome;
     await session.dispose();
     for (const server of servers) if (server.listening) await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    if (providerOptions.localImage) await fsp.unlink(imagePath);
     resetEngineModelCatalogRuntimeForTest();
     await fsp.rmdir(root);
   });
   await Promise.race([entered, outcome.then(result => { throw new Error(`preparation did not reach gate: ${JSON.stringify(result)}`); })]);
-  return { session, outcome, release, root, servers, cleanupError, bridgeCleanupError, rawEvents,
+  return { session, outcome, release, root, servers, cleanupError, bridgeCleanupError, rawEvents, conversationEvents, stdinWrites,
+    get imageReadCount() { return imageReadCount; },
     /** 仅观测测试 provider 已输出，不消费或解析实际 session 的原始事件。 */
     waitForOutput() { assert.ok(outputReady); return outputReady; },
     get spawns() { return spawns; }, get provider() { return children[0]; }, allowCleanup() { rejectCleanup = false; },
     get bridgeCleanupAttempts() { return bridgeCleanupAttempts; }, allowBridgeCleanup() { rejectBridgeCleanup = false; },
   };
 }
+
+test("Claude完整图片 trace 与实际 stdin 复用同一份编码内容", { timeout: 12_000 }, async t => {
+  const f = await fixture(t, "stdin", false, undefined, true, { localImage: true, passThroughStdin: true });
+  const trace = f.conversationEvents.find(event => event.type === "item.userMessage.engineCall.created")?.payload.call.stdin;
+  assert.equal(trace?.kind, "stream-json");
+  assert.equal(trace?.redacted, undefined);
+  assert.equal(f.imageReadCount, 1, "本地图片只应读取和编码一次");
+  assert.equal(f.stdinWrites.length, 1);
+  assert.equal(f.stdinWrites[0], `${trace.line}\n`);
+  const input = JSON.parse(trace.line);
+  assert.deepEqual(input.message.content.find((block: any) => block.type === "image")?.source, {
+    type: "base64", media_type: "image/png", data: Buffer.from([0, 1, 2, 3, 4]).toString("base64"),
+  });
+  f.release();
+  const result = await f.outcome;
+  assert.equal(result.ok, true, result.ok ? undefined : String(result.error));
+});
 
 for (const stage of ["prompt", "bridge", "stdin", "stdin-no-prompt"] as const) test(`Claude ${stage} 准备窗口终止等待原 owner 释放，禁止迟到启动`, { timeout: 12_000 }, async t => {
   const f = await fixture(t, stage);

@@ -68,7 +68,7 @@ type ClientRuntimeDeps = {
 
 export type ClientRuntime = {
   start(): Promise<void>;
-  waitReady(timeoutMs?: number, options?: { allowStartupProgress?: boolean }): Promise<void>;
+  waitReady(timeoutMs?: number): Promise<void>;
   stop(reason?: "exit" | "update"): Promise<void>;
   drain(timeoutMs?: number, options?: { force: boolean }): Promise<void>;
   snapshot(): ClientRuntimeSnapshot;
@@ -77,7 +77,6 @@ export type ClientRuntime = {
 };
 
 const DEFAULT_DRAIN_TIMEOUT_MS = 30_000;
-const MAX_STARTUP_PROGRESS_MS = 15 * 60_000;
 const EXIT_DRAIN_TIMEOUT_MS = 10_000;
 const FORCE_STOP_TIMEOUT_MS = 5_000;
 
@@ -328,9 +327,8 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
     },
 
     /** 有界等待初始化；主动停止与失败分开，不能把正常退出写成启动故障。 */
-    async waitReady(timeoutMs?: number, options?: { allowStartupProgress?: boolean }): Promise<void> {
-      const idleTimeoutMs = timeoutMs ?? DEFAULT_DRAIN_TIMEOUT_MS;
-      const allowStartupProgress = options?.allowStartupProgress ?? timeoutMs === undefined;
+    async waitReady(timeoutMs?: number): Promise<void> {
+      const readyTimeoutMs = timeoutMs ?? DEFAULT_DRAIN_TIMEOUT_MS;
       if (stopping && !lastFailure && state.status !== "failed") throw startupStopReason;
       if (state.status === "ready") return;
       if (!child || state.status !== "running") return raise(lastFailure ?? new Error(state.errorCode ?? "CLIENT_NOT_RUNNING"));
@@ -344,32 +342,13 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
             currentChild.removeListener("error", onError);
             error ? reject(error) : resolve();
           };
-          const startedAt = Date.now();
-          let timer: ReturnType<typeof setTimeout>;
-          const armTimer = (): void => {
-            clearTimeout(timer);
-            if (!allowStartupProgress) {
-              timer = setTimeout(() => finish(new Error("CLIENT_READY_TIMEOUT")), idleTimeoutMs);
-              return;
-            }
-            const remaining = MAX_STARTUP_PROGRESS_MS - (Date.now() - startedAt);
-            if (remaining <= 0) { finish(new Error("CLIENT_STARTUP_PROGRESS_TIMEOUT")); return; }
-            timer = setTimeout(() => finish(new Error(remaining <= idleTimeoutMs
-              ? "CLIENT_STARTUP_PROGRESS_TIMEOUT" : "CLIENT_READY_TIMEOUT")), Math.min(idleTimeoutMs, remaining));
-          };
-          const onMessage = (message: unknown): void => {
+          const timer = setTimeout(() => finish(new Error("CLIENT_READY_TIMEOUT")), readyTimeoutMs);
+          const onMessage = (_message: unknown): void => {
             if (state.status === "ready") finish();
             else if (state.status === "failed") finish(lastFailure ?? new Error("CLIENT_HEALTH_FAILED"));
-            else {
-              const progress = message as { t?: unknown; requestId?: unknown; phase?: unknown; table?: unknown; cursor?: unknown } | null;
-              if (allowStartupProgress && progress?.t === "desktop.startup.progress" && progress.requestId === state.requestId
-                && progress.phase === "event-output-backfill" && ["conversation", "raw"].includes(String(progress.table))
-                && Number.isSafeInteger(progress.cursor) && Number(progress.cursor) >= 0) armTimer();
-            }
           };
           const onExit = (): void => finish(lastFailure ?? (stopping ? startupStopReason : new Error("CLIENT_EXIT_BEFORE_READY")));
           const onError = (error: Error): void => finish(error);
-          armTimer();
           currentChild.on("message", onMessage);
           currentChild.once("exit", onExit);
           currentChild.once("error", onError);

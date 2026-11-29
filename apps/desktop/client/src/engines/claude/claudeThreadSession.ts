@@ -520,6 +520,7 @@ export class ClaudeThreadSession implements ThreadEngineSession {
         mcpConfigPath: platformToolBridge?.mcpConfigPath ?? null,
       });
 
+    const stdinLine = buildClaudeStreamJsonInput({ text: rawText, images: input.images, inputKind: input.inputKind });
     const call: EngineCallTrace = {
       kind: "spawn",
       engine: "claude",
@@ -528,8 +529,7 @@ export class ClaudeThreadSession implements ThreadEngineSession {
       args: [...cli.argsPrefix, ...args],
       stdin: {
         kind: "stream-json",
-        line: buildClaudeStreamJsonTraceLine({ text: rawText, images: input.images, inputKind: input.inputKind }),
-        redacted: true,
+        line: stdinLine,
       },
     };
       stage = "engine_call";
@@ -1183,9 +1183,8 @@ export class ClaudeThreadSession implements ThreadEngineSession {
     // 先建立原始事件接收与关闭屏障，再等待初始写入，保证该窗口终止也能排空输出。
     try {
       stage = "initial_stdin";
-      const line = buildClaudeStreamJsonInput({ text: rawText, images: input.images, inputKind: input.inputKind });
       await Promise.race([
-        writeClaudeStdinLine(child, line),
+        writeClaudeStdinLine(child, stdinLine),
         childFacts.error.then(fact => { throw fact.error; }),
         childFacts.close.then(() => { throw boundary.cancellation ?? Object.assign(new Error("Claude 初始输入未确认前已退出"), { requestOutcomeUnknown: true }); }),
       ]);
@@ -1354,8 +1353,7 @@ export class ClaudeThreadSession implements ThreadEngineSession {
       args: [...cli.argsPrefix, "<active-stream-json-stdin>"],
       stdin: {
         kind: "stream-json",
-        line: buildClaudeStreamJsonTraceLine({ text: rawText, images: input.images }),
-        redacted: true,
+        line,
       },
     };
     this.tool.claudeResultReceived = false;
@@ -2294,72 +2292,6 @@ function mergePromptBlocks(blocks: Array<string | null | undefined>): string | n
     .map((block) => String(block ?? "").trim())
     .filter(Boolean);
   return parts.length ? parts.join("\n\n") : null;
-}
-
-/** 生成 Claude `--input-format stream-json` 的“脱敏单行 JSON”（仅用于排障展示与落库）。 */
-function buildClaudeStreamJsonTraceLine(opts: {
-  text: string;
-  images: string[];
-  inputKind?: SendMessageInput["inputKind"];
-}): string {
-  const rawText = String(opts.text ?? "");
-  const effectiveInputKind = opts.inputKind ?? resolveLegacyEffectiveInputKind(rawText, opts.images);
-  if (effectiveInputKind === "provider-slash") {
-    const text = opts.inputKind === "provider-slash" ? rawText : rawText.trim();
-    return JSON.stringify({ type: "user", message: { role: "user", content: text } });
-  }
-  const content: Array<Record<string, unknown>> = [];
-
-  for (const img of opts.images) {
-    const trimmed = String(img ?? "").trim();
-    if (!trimmed) continue;
-
-    const dataUrl = parseDataUrlHead(trimmed);
-    if (dataUrl) {
-      content.push({
-        type: "image",
-        source: { type: "base64", media_type: dataUrl.mediaType, data: `<base64 omitted chars=${dataUrl.base64Chars}>` },
-      });
-      continue;
-    }
-
-    if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
-      content.push({ type: "image", source: { type: "url", url: trimmed } });
-      continue;
-    }
-
-    content.push({
-      type: "image",
-      source: { type: "base64", media_type: guessMediaTypeFromPath(trimmed), data: `<file omitted path=${trimmed}>` },
-    });
-  }
-
-  const text = String(opts.text ?? "").trim();
-  if (text) content.push({ type: "text", text });
-
-  return JSON.stringify({ type: "user", message: { role: "user", content } });
-}
-
-/** 解析 data URL 的 mediaType 与 base64 长度（仅用于脱敏展示）。 */
-function parseDataUrlHead(dataUrl: string): { mediaType: string; base64Chars: number } | null {
-  if (!dataUrl.startsWith("data:")) return null;
-  const idx = dataUrl.indexOf(",");
-  if (idx < 0) return null;
-  const head = dataUrl.slice(5, idx);
-  const base64Data = dataUrl.slice(idx + 1);
-  if (!/;base64$/i.test(head)) return null;
-  const mediaType = head.replace(/;base64$/i, "").trim() || "image/png";
-  return { mediaType, base64Chars: base64Data.length };
-}
-
-/** 根据文件后缀猜测图片 media type（用于脱敏展示，不影响真实发送）。 */
-function guessMediaTypeFromPath(filePath: string): string {
-  const ext = path.extname(filePath).toLowerCase().replace(".", "");
-  if (ext === "png") return "image/png";
-  if (ext === "jpg" || ext === "jpeg") return "image/jpeg";
-  if (ext === "gif") return "image/gif";
-  if (ext === "webp") return "image/webp";
-  return "image/png";
 }
 
 type ClaudeCredentialReader = (providerId: EngineModelProviderId) => EngineCredentialConfig | null;
