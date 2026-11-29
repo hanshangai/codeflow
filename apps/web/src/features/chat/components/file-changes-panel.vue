@@ -468,21 +468,18 @@ function cancelPreviewRequest(reason: AbortKind): void {
     class="fc-bar-wrap"
     :class="{ 'fc-bar-wrap--expanded': props.expanded, 'fc-bar-wrap--toolbar': isToolbarMode }"
   >
-    <button
-      v-if="isToolbarMode"
-      type="button"
-      class="fc-bar__chip"
-      :aria-expanded="props.expanded"
-      aria-label="切换文件"
-      @click="toggleExpanded"
-    >
-      <FileTextOutlined class="fc-bar__chip-icon" />
-      <span class="fc-bar__chip-count">{{ props.items.length }}</span>
-      <span class="fc-bar__chip-toggle">
-        <CaretDownOutlined v-if="props.expanded" />
-        <CaretUpOutlined v-else />
-      </span>
-    </button>
+    <a-tooltip v-if="isToolbarMode" :title="`文件变更 ${props.items.length} 个 · 点击${props.expanded ? '收起' : '展开'}`" placement="top">
+      <button
+        type="button"
+        class="fc-bar__chip"
+        :aria-expanded="props.expanded"
+        aria-label="切换文件"
+        @click="toggleExpanded"
+      >
+        <FileTextOutlined class="fc-bar__chip-icon" />
+        <span class="fc-bar__chip-count">{{ props.items.length }}</span>
+      </button>
+    </a-tooltip>
     <button v-if="props.expanded && !isToolbarMode" type="button" class="fc-bar__backdrop" aria-label="关闭文件" @click="emit('expandedChange', false)" />
     <div
       v-if="!isToolbarMode || props.expanded"

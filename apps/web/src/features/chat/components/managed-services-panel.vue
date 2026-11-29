@@ -167,22 +167,18 @@ onBeforeUnmount(() => {
     class="fc-bar-wrap svc-bar-wrap"
     :class="{ 'fc-bar-wrap--expanded': props.expanded, 'fc-bar-wrap--toolbar': isToolbarMode }"
   >
-    <button
-      v-if="isToolbarMode"
-      type="button"
-      class="fc-bar__chip"
-      :aria-expanded="props.expanded"
-      aria-label="切换进程"
-      @click="toggleExpanded"
-    >
-      <CloudServerOutlined class="fc-bar__chip-icon" />
-      <span class="fc-bar__chip-title">进程</span>
-      <span class="fc-bar__chip-count">{{ totalCount }}</span>
-      <span class="fc-bar__chip-toggle">
-        <CaretDownOutlined v-if="props.expanded" />
-        <CaretUpOutlined v-else />
-      </span>
-    </button>
+    <a-tooltip v-if="isToolbarMode" :title="`后台进程 ${totalCount} 个 · 点击${props.expanded ? '收起' : '展开'}`" placement="top">
+      <button
+        type="button"
+        class="fc-bar__chip"
+        :aria-expanded="props.expanded"
+        aria-label="切换进程"
+        @click="toggleExpanded"
+      >
+        <CloudServerOutlined class="fc-bar__chip-icon" />
+        <span class="fc-bar__chip-count">{{ totalCount }}</span>
+      </button>
+    </a-tooltip>
     <button
       v-if="props.expanded && !isToolbarMode"
       type="button"
