@@ -299,7 +299,11 @@ async function emitMenuAction(action: "open-account" | "open-redemption" | "open
 </style>
 
 <style>
+/* 头像贴近窗口右边缘时，弹层会按剩余可用宽度收缩导致中文菜单折行；固定按内容单行展开。 */
 .account-menu-dropdown .ant-dropdown-menu {
+  min-width: 132px;
+  width: max-content;
+  max-width: min(calc(100vw - 24px), 220px);
   background: var(--app-panel-bg);
   border: 1px solid var(--app-border);
   box-shadow: 0 18px 42px rgba(15, 23, 42, 0.14);
@@ -307,6 +311,7 @@ async function emitMenuAction(action: "open-account" | "open-redemption" | "open
 
 .account-menu-dropdown .ant-dropdown-menu-item,
 .account-menu-dropdown .ant-dropdown-menu-title-content {
+  white-space: nowrap;
   color: var(--app-text);
 }
 

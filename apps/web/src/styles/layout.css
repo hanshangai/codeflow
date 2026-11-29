@@ -2629,9 +2629,10 @@
   gap: 4px;
 }
 
-/* 为 macOS 原生红绿灯留出左侧空间。 */
+/* 为 macOS 原生红绿灯留出左侧空间；右侧无窗口控制按钮，保留与普通顶栏一致的内边距。 */
 .app-topbar--desktop.app-topbar--mac .app-topbar__row {
   padding-left: 82px;
+  padding-right: 14px;
 }
 
 .app-topbar--desktop .app-topbar__brand {
