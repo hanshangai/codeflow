@@ -369,5 +369,3 @@ test("历史实例补录要求可信W，同instanceId的图和事件在同一W�
   assert.equal(b!.orchInstances.get(instanceId)?.assetRuntimeSnapshot, null);
   assert.equal(b!.orchEvents.listByInstance(instanceId).length, 0);
 });
-
-\n
