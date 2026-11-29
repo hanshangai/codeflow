@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 type ProcessIdentity = { pid: number; created: string; executable: string; parentPid: number; commandLine: string };
 const { queryProcesses, stopOwned } = await import(new URL("./electron-packaged-storage-failure.smoke.mjs", import.meta.url).href) as {
@@ -96,10 +97,36 @@ async function runInstaller(executable: string, args: string[], root: string, st
   } finally { clearTimeout(timer); }
 }
 
-test("builds and actually installs a full small payload only into a new compiled shell directory", { timeout: 300_000 }, async () => {
+/** 编译同一份安装器，夹具只在改名前持有不共享删除权限的候选目录句柄。 */
+async function buildPublishLockFixture(root: string, cacheDir: string) {
+  const compilers: string[] = [];
+  for await (const compiler of fs.glob("nsis-*/nsis-*/makensis.exe", { cwd: cacheDir })) compilers.push(compiler);
+  const [compiler] = compilers;
+  assert.ok(compiler && compilers.length === 1, "expected one NSIS compiler in the fixture cache");
+  const executable = path.join(root, "publish-lock.exe"), payload = path.join(root, "publish-lock.nsh");
+  await fs.writeFile(payload, [
+    `System::Call 'kernel32::CreateFileW(w "$target", i 1, i 3, p 0, i 3, i 0x02000000, p 0)p.r0 ?e'`,
+    "Pop $win32Error",
+    '${If} $0 == -1',
+    '  StrCpy $failure "TEST_LOCK_FAILED"',
+    '  Goto failed',
+    '${EndIf}',
+    '',
+  ].join("\n"), "utf8");
+  const compilerPath = path.join(cacheDir, compiler);
+  const source = fileURLToPath(new URL("../build/shell-installer.nsi", import.meta.url));
+  execFileSync(compilerPath, ["/V2", `/DOUTPUT_FILE=${executable}`, `/DPAYLOAD_FILE=${payload}`, "/DSHELL_ID=fixture-locked",
+    "/DMAX_PAYLOAD_PATH=32", "/INPUTCHARSET", "UTF8", source], {
+    cwd: root, env: { ...process.env, NSISDIR: path.dirname(compilerPath) }, windowsHide: true, timeout: 30_000,
+  });
+  return executable;
+}
+
+test("builds and actually installs a full small payload only into a new compiled shell directory", { timeout: 300_000 }, async t => {
   const f = await fixture(), { buildShellInstaller } = await builder();
+  const cacheDir = path.join(f.root, "cache");
   const built = await buildShellInstaller({ candidateDirectory: f.candidateDirectory, shellId: "fixture-01",
-    outputDir: path.join(f.root, "output $候选 ${SHELL_ID}"), cacheDir: path.join(f.root, "cache") });
+    outputDir: path.join(f.root, "output $候选 ${SHELL_ID}"), cacheDir });
   assert.equal(built.shellId, "fixture-01");
   assert.deepEqual(built.files, Object.entries(f.files).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
     .map(([file, content]) => ({ path: file, size: Buffer.byteLength(content), sha256: crypto.createHash("sha256").update(content).digest("hex") })));
@@ -161,6 +188,50 @@ test("builds and actually installs a full small payload only into a new compiled
     assert.equal(result.code, 1);
     assert.equal(JSON.parse(result.stderr).rootCause, "ROOT_INVALID");
   }
+
+  await t.test("stops at the retry deadline when Windows keeps the candidate locked", async () => {
+    const lockedInstaller = await buildPublishLockFixture(f.root, cacheDir);
+    const lockedRoot = path.join(f.root, "locked-installation"), shells = path.join(lockedRoot, "shells");
+    const selector = path.join(lockedRoot, "shell-launch.ini"), requestId = crypto.randomUUID();
+    await fs.mkdir(shells, { recursive: true });
+    await fs.writeFile(selector, "unchanged", "utf8");
+    const started = performance.now();
+    const result = await runInstaller(lockedInstaller, ["--codeflow-candidate-install", "--installation-root", lockedRoot,
+      "--request-id", requestId], f.root, true, 45_000);
+    assert.equal(result.code, 1);
+    assert.deepEqual(JSON.parse(result.stderr), { errorCode: "DESKTOP_SHELL_INSTALL_FAILED", requestId, shellId: "fixture-locked",
+      stage: "publish-target", win32Error: 32, rootCause: "TARGET_PUBLISH_FAILED" });
+    assert.ok(performance.now() - started >= 29_500, "installer exited before the retry deadline");
+    assert.deepEqual(await fs.readdir(shells), [`.candidate-${requestId}`]);
+    assert.equal(await fs.readFile(selector, "utf8"), "unchanged");
+  });
+});
+
+const releasePayload = process.env.CF_SHELL_INSTALL_REGRESSION_PAYLOAD;
+
+test("publishes a full Windows release payload without changing the launch selector", {
+  skip: releasePayload ? false : "set CF_SHELL_INSTALL_REGRESSION_PAYLOAD to an extracted Windows shell payload",
+  timeout: 300_000,
+}, async () => {
+  assert.ok(releasePayload);
+  const { root } = await fixture(), { buildShellInstaller } = await builder();
+  const input = path.join(root, "release-input"), installation = path.join(root, "release-installation");
+  const shells = path.join(installation, "shells"), selector = path.join(installation, "shell-launch.ini");
+  await fs.cp(releasePayload, input, { recursive: true, force: false, errorOnExist: true });
+  const built = await buildShellInstaller({ candidateDirectory: input, shellId: "fixture-release",
+    outputDir: path.join(root, "release-output"), fastCompress: true });
+  await fs.mkdir(shells, { recursive: true });
+  await fs.writeFile(selector, "unchanged", "utf8");
+  const result = await runInstaller(built.executablePath, ["--codeflow-candidate-install", "--installation-root", installation,
+    "--request-id", crypto.randomUUID()], root, true, 120_000);
+  assert.deepEqual(result, { code: 0, stderr: "", stdout: "" });
+  assert.deepEqual(await fs.readdir(shells), [built.shellId]);
+  for (const file of built.files) {
+    const contents = await fs.readFile(path.join(shells, built.shellId, file.path));
+    assert.equal(contents.length, file.size, file.path);
+    assert.equal(crypto.createHash("sha256").update(contents).digest("hex"), file.sha256, file.path);
+  }
+  assert.equal(await fs.readFile(selector, "utf8"), "unchanged");
 });
 
 test("timeout closes only the installer process owned by this test", { timeout: 30_000 }, async () => {

@@ -14,6 +14,8 @@ OutFile "${OUTPUT_FILE}"
 SetOverwrite on
 
 !include "LogicLib.nsh"
+!define SHELL_PUBLISH_WAIT_MS 30000
+!define SHELL_PUBLISH_RETRY_MS 250
 !if ${NSIS_PTR_SIZE} != 4
   !error "Candidate installer requires the existing x86 NSIS stub"
 !endif
@@ -248,6 +250,39 @@ Function CopyPayloadFile
   ${EndIf}
 FunctionEnd
 
+; Retry transient access errors on the complete candidate while the destination is absent.
+Function PublishCandidate
+  StrCpy $2 ""
+  System::Call 'kernel32::GetTickCount()i.r3'
+  publish_retry:
+    System::Call 'kernel32::MoveFileExW(w "$target", w "$finalTarget", i 8)i.r0 ?e'
+    Pop $win32Error
+    StrCmp $0 0 +2
+      Return
+    ${If} $win32Error != 5
+    ${AndIf} $win32Error != 32
+      Goto publish_failed
+    ${EndIf}
+    System::Call 'kernel32::GetFileAttributesW(w "$finalTarget")i.r0 ?e'
+    Pop $1
+    ${If} $0 != -1
+    ${OrIf} $1 != 2
+      Goto publish_failed
+    ${EndIf}
+    ${If} $2 == ""
+      StrCpy $2 $win32Error
+    ${EndIf}
+    Sleep ${SHELL_PUBLISH_RETRY_MS}
+    System::Call 'kernel32::GetTickCount()i.r1'
+    IntOp $1 $1 - $3
+    ${If} $1 < ${SHELL_PUBLISH_WAIT_MS}
+      Goto publish_retry
+    ${EndIf}
+    StrCpy $win32Error $2
+  publish_failed:
+    StrCpy $failure "TARGET_PUBLISH_FAILED"
+FunctionEnd
+
 ; Only fixed ASCII fields and validated IDs reach stderr; no paths or arbitrary arguments are logged.
 Function Fail
   Call FreeArguments
@@ -339,12 +374,8 @@ Section
   StrCpy $stage "extract"
   !include "${PAYLOAD_FILE}"
   StrCpy $stage "publish-target"
-  System::Call 'kernel32::MoveFileExW(w "$target", w "$finalTarget", i 8)i.r0 ?e'
-  Pop $win32Error
-  ${If} $0 == 0
-    StrCpy $failure "TARGET_PUBLISH_FAILED"
-    Goto failed
-  ${EndIf}
+  Call PublishCandidate
+  StrCmp $failure "" 0 failed
   SetErrorLevel 0
   Quit
   payload_temp_failed:
