@@ -7,7 +7,12 @@ import { openClientDb } from './db/clientDb.js';
 import { EngineKeyRepo, type PersistedEngineKey } from './db/repos/engineKeyRepo.js';
 import { openSqliteDb, type SqliteDb } from './db/sqliteDb.js';
 import { assertExistingDesktopClientDbStorage } from './security/clientDbSecurity.js';
-import { createCredentialStore, type CredentialStore } from './security/credentialStore.js';
+import {
+  closeCredentialStore,
+  configureCredentialStoreDbPath,
+  createCredentialStore,
+  type CredentialStore,
+} from './security/credentialStore.js';
 import { clearLegacyMigrationCredentials, rebindLegacyMigrationForReinstall } from './legacy-migration/legacyClientMigration.js';
 
 export type DesktopUninstallRequest = {
@@ -147,6 +152,8 @@ export function runDesktopUninstallCleanup(value: unknown, dependencies: Cleanup
   dependencies.onStage?.('preflight');
   const input = parseDesktopUninstallRequest(value), dataDir = path.resolve(input.dataDir);
   const dbPath = path.join(dataDir, 'codeflowai.db'), configPath = path.join(dataDir, 'config.json');
+  const credentialsPath = path.join(dataDir, 'credentials.db');
+  configureCredentialStoreDbPath(credentialsPath);
   assertPrivatePath(dataDir, true);
   for (const file of [dbPath, `${dbPath}.meta.json`, configPath]) assertPrivatePath(file);
   for (const suffix of ['-wal', '-shm', '-journal']) if (fs.existsSync(`${dbPath}${suffix}`)) assertPrivatePath(`${dbPath}${suffix}`);
@@ -166,7 +173,7 @@ export function runDesktopUninstallCleanup(value: unknown, dependencies: Cleanup
     dependencies.onStage?.('block_managed_scopes');
     repo.beginDesktopUninstallCredentialCleanup();
     const refs = [...new Set(keys.flatMap(key => key.secretRef === null ? [] : [key.secretRef]))];
-    const store = refs.length ? dependencies.credentialStore ?? createCredentialStore({ requireOs: true }) : undefined;
+    const store = refs.length ? dependencies.credentialStore ?? createCredentialStore({ requireDatabase: true }) : undefined;
     dependencies.onStage?.('credential_store');
     for (const ref of refs) {
       // 原 missing 合同允许同一 ref 重试，其他 store 异常必须中止。
@@ -198,6 +205,13 @@ export function runDesktopUninstallCleanup(value: unknown, dependencies: Cleanup
     if (readDesktopConfigForMaintenance(configPath, input.clientId).apiKey !== '') throw new Error('DESKTOP_UNINSTALL_VERIFY_FAILED');
     dependencies.onStage?.('verification_close');
   });
+  if (!dependencies.credentialStore) {
+    closeCredentialStore();
+    for (const suffix of ['', '-wal', '-shm', '-journal']) {
+      const file = `${credentialsPath}${suffix}`;
+      if (fs.existsSync(file)) fs.rmSync(file);
+    }
+  }
   return { cleanedKeys };
 }
 

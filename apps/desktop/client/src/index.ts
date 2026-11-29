@@ -58,6 +58,8 @@ import { executeDesktopApiRequest } from "./app/executeDesktopApiRequest.js";
 import { executeDesktopAccountTaskRequest } from "./app/executeDesktopAccountTaskRequest.js";
 import { createDesktopCloudAccount, type DesktopCloudAccount, type DesktopCloudAccountOwner } from "./runtime/desktopCloudAccount.js";
 import { createBuiltInRelayCredentialService } from "./security/builtInRelayCredentialService.js";
+import { closeCredentialStore, configureCredentialStoreDbPath, createCredentialStore, createLegacyKeyringReader } from "./security/credentialStore.js";
+import { migrateLegacyBuiltinRelayCredentials } from "./security/legacyKeyringCredentialMigration.js";
 import { runPosixClientUpgrade, ClientUpgradeLifecycleError } from "./update/clientUpgradeLifecycle.js";
 import {
   assertClientUninstallCompleted,
@@ -573,6 +575,39 @@ async function main(options?: { apiKeyOverride?: unknown }) {
         // 事务中只排队，下一批按已提交事实复核；未激活范围不扫描。
         onRelayInvalidation: scopeKey => localEventRelay?.scheduleFlush(true, scopeKey) });
       dbOpened = true;
+      // 凭据默认落在独立 credentials.db；旧钥匙串仅在迁移期读取，读取失败不阻断启动。
+      try {
+        configureCredentialStoreDbPath(path.join(path.dirname(dbPath), "credentials.db"));
+        const credentialStore = createCredentialStore();
+        let legacyKeyring: ReturnType<typeof createLegacyKeyringReader> | null = null;
+        try { legacyKeyring = createLegacyKeyringReader(); }
+        catch (error) {
+          logClientStep("error", "startup.credential_store_legacy", "fail", "legacy keyring unavailable", {
+            target: { clientId: config.clientId }, error: toErrorLogValue(error),
+          });
+        }
+        const migration = legacyKeyring ? migrateLegacyBuiltinRelayCredentials({
+          store: credentialStore,
+          secretRefs: db.engineKeys.list().filter(key => key.source === "builtin" && key.secretRef).map(key => key.secretRef!),
+          readLegacy: legacyKeyring.get,
+        }) : { migrated: 0, skipped: 0, failed: [] };
+        logClientStep("info", "startup.credential_store", "success", "credential store ready", {
+          target: { clientId: config.clientId }, migrated: migration.migrated,
+          skipped: migration.skipped, failed: migration.failed.length, mcpCredentialsRequireReentry: true,
+        });
+        if (migration.failed.length) {
+          logger.error("client-runtime", "credential migration failed for some entries", {
+            entry: "client.runtime",
+            event: { category: "client_runtime", action: "startup.credential_store", outcome: "fail" },
+            code: "CREDENTIAL_MIGRATION_FAILED", failures: migration.failed,
+          });
+        }
+      } catch (error) {
+        logClientStep("error", "startup.credential_store", "fail", "credential store initialization failed", {
+          target: { clientId: config.clientId }, error: toErrorLogValue(error),
+        });
+        throw error;
+      }
       // 工作区运行目录与配置目录合并；必须在任何工作区库打开前完成。
       try {
         migrateLegacyWorkspaceRuntimeDirectories(db.workspaces.list().map(workspace => workspace.path));
@@ -703,6 +738,15 @@ async function main(options?: { apiKeyOverride?: unknown }) {
           error: toErrorLogValue(cleanupError),
         });
       }
+    }
+    try {
+      closeCredentialStore();
+    } catch (cleanupError) {
+      cleanupErrors.push(cleanupError);
+      logClientStep("error", "startup.credential_store_close", "fail", "credential store cleanup failed", {
+        target: { clientId: config.clientId },
+        error: toErrorLogValue(cleanupError),
+      });
     }
     try {
       clientProcessLock.release();

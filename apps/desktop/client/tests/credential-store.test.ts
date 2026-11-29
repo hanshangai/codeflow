@@ -4,12 +4,26 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { createCredentialStore, FileCredentialStore } from "../src/security/credentialStore.ts";
+import {
+  closeCredentialStore,
+  configureCredentialStoreDbPath,
+  createCredentialStore,
+  FileCredentialStore,
+} from "../src/security/credentialStore.ts";
 
 function tempFile(t: test.TestContext): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "codeflow-credential-store-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return path.join(dir, "credentials.json");
+}
+
+function tempDbPath(t: test.TestContext): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "codeflow-credential-db-"));
+  t.after(() => {
+    closeCredentialStore();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  return path.join(dir, "credentials.db");
 }
 
 test("FileCredentialStore persists, reads, and deletes credentials", (t) => {
@@ -30,6 +44,23 @@ test("FileCredentialStore fails on invalid persisted JSON", (t) => {
 
   const store = new FileCredentialStore(filePath);
   assert.throws(() => store.get("device-id"), /Invalid credential store file/);
+});
+
+test("SQLite credential store persists values across reopen", (t) => {
+  const dbPath = tempDbPath(t);
+  configureCredentialStoreDbPath(dbPath);
+
+  const store = createCredentialStore({ requireDatabase: true });
+  store.set("builtin-relay:test", "secret");
+  assert.equal(store.get("builtin-relay:test"), "secret");
+  assert.equal(store.get("missing"), null);
+
+  closeCredentialStore();
+  const reopened = createCredentialStore({ requireDatabase: true });
+  assert.equal(reopened.get("builtin-relay:test"), "secret");
+  reopened.delete("builtin-relay:test");
+  assert.equal(reopened.get("builtin-relay:test"), null);
+  if (process.platform !== "win32") assert.equal(fs.statSync(dbPath).mode & 0o777, 0o600);
 });
 
 test("createCredentialStore uses explicit file mode", (t) => {
@@ -54,9 +85,10 @@ function restoreEnv(name: string, value: string | undefined): void {
   else process.env[name] = value;
 }
 
-test('builtin credentials cannot use the explicit headless file mode', t => {
+test("builtin credentials cannot use the explicit headless file mode", t => {
   const previous = process.env.CODEFLOWAI_CLIENT_CREDENTIAL_STORE;
-  t.after(() => restoreEnv('CODEFLOWAI_CLIENT_CREDENTIAL_STORE', previous));
-  process.env.CODEFLOWAI_CLIENT_CREDENTIAL_STORE = 'file';
-  assert.throws(() => createCredentialStore({ requireOs: true }), /OS Credential Store required/);
+  t.after(() => restoreEnv("CODEFLOWAI_CLIENT_CREDENTIAL_STORE", previous));
+  process.env.CODEFLOWAI_CLIENT_CREDENTIAL_STORE = "file";
+  assert.throws(() => createCredentialStore({ requireDatabase: true }), /SQLite credential store required/);
+  assert.throws(() => createCredentialStore({ requireOs: true }), /SQLite credential store required/);
 });

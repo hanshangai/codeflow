@@ -33,8 +33,8 @@ export function createBuiltInRelayCredentialService(input: {
     return input.withLegacyDatabase ? input.withLegacyDatabase(requestId, operation) : operation();
   }
 
-  /** 延迟创建且只允许 OS store；测试可显式注入隔离边界。 */
-  function credentialStore(): CredentialStore { return store ??= createCredentialStore({ requireOs: true }); }
+  /** 延迟创建且只允许 SQLite store；测试可显式注入隔离边界。 */
+  function credentialStore(): CredentialStore { return store ??= createCredentialStore({ requireDatabase: true }); }
 
   /** 稳定错误只携安全定位信息，绝不携带秘密或 HTTP 原文。 */
   function denied(code: string, keyId?: string): Error {
