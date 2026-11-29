@@ -6,8 +6,12 @@ export type KnowledgeExecutionRecord = { kind: "provided"; rules: Rule[]; paths:
 export function parseKnowledgeExecutionRecord(toolType: string, output?: string): KnowledgeExecutionRecord | null {
   if (!["项目规格已提供", "规格验证依据"].includes(toolType)) return null;
   try {
-    const data = JSON.parse(output ?? "") as Record<string, unknown>;
+    const raw = String(output ?? "").trim();
+    if (!raw) return { kind: "error", message: "规格记录读取失败：记录内容尚未加载或未被保留" };
+    const data = JSON.parse(raw) as Record<string, unknown>;
     if (!data || typeof data !== "object") throw new Error("记录不是对象");
+    /** 历史事件可能被输出策略省略；明确提示，避免误报为规格元数据缺失。 */
+    if (data.omitted === true) return { kind: "error", message: "规格记录读取失败：历史工具输出未被保留（非 DEBUG 模式），无法核对范围与版本" };
     if (toolType === "项目规格已提供") {
       if (!Array.isArray(data.rules) || !Array.isArray(data.paths)) throw new Error("缺少规格范围或版本记录");
       const pendingScoped = data.pendingScoped === undefined ? [] : data.pendingScoped;

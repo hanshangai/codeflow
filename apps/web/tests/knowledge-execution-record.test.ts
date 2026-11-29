@@ -31,3 +31,17 @@ test("损坏的专用记录显式返回错误，普通工具不进入规格渲�
     ] }))?.kind, "error");
   }
 });
+
+test("省略的工具输出给出明确提示，不误报规格元数据缺失", () => {
+  const record = parseKnowledgeExecutionRecord("项目规格已提供", JSON.stringify({ omitted: true, reason: "non-assistant-output" }));
+  assert.equal(record?.kind, "error");
+  if (record?.kind !== "error") assert.fail("应返回错误");
+  assert.match(record.message, /工具输出未被保留/);
+});
+
+test("未加载的记录给出明确提示", () => {
+  const record = parseKnowledgeExecutionRecord("项目规格已提供", undefined);
+  assert.equal(record?.kind, "error");
+  if (record?.kind !== "error") assert.fail("应返回错误");
+  assert.match(record.message, /尚未加载/);
+});

@@ -12,6 +12,8 @@ const RAW_MAX_STRING_BYTES = 2 * 1024;
 const PREVIEW_MAX_CHARS = 240;
 const CODEX_SKILL_PATH_PLACEHOLDER = "[Codex Skill path omitted]";
 const CODEX_SKILL_INSTRUCTIONS_PLACEHOLDER = "[Codex Skill instructions omitted]";
+/** 知识记录工具的输出是业务元数据而非原始工具日志，省略后历史记录无法回放。 */
+const KNOWLEDGE_RECORD_TOOL_NAMES = new Set(["项目规格已提供", "规格验证依据"]);
 
 type SanitizeOptions = {
   keepFullOutput?: boolean;
@@ -156,7 +158,8 @@ function sanitizeConversationPayload(type: string, payload: unknown): unknown {
         changed = true;
       }
 
-      if (Object.prototype.hasOwnProperty.call(next, "output")) {
+      if (Object.prototype.hasOwnProperty.call(next, "output")
+        && !KNOWLEDGE_RECORD_TOOL_NAMES.has(String(next.toolName ?? ""))) {
         const sanitizedOutput = sanitizeOpaqueOutputValue(next.output);
         if (sanitizedOutput !== next.output) {
           next.output = sanitizedOutput;
