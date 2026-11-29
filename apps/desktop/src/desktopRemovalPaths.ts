@@ -3,4 +3,4 @@ export const GENERATED_FILES = ["crash-reports.jsonl", "crash-session.json", "cr
   "legacy-client-migration-account.json", "legacy-client-migration-journal.json"];
 export const REMOVE_FILES = ["shell-update-attempt.json", "config.json", "codeflowai.db", "codeflowai.db.meta.json", "codeflowai.db-wal", "codeflowai.db-shm", "codeflowai.db-journal",
   "active-release.json", "previous-release.json", "errors.jsonl", "update-receipts.jsonl", ...GENERATED_FILES, "pending-release.json", "update-database-backup.json"];
-export const REMOVE_DIRECTORIES = ["releases", ".staging", "logs", "legacy-client-migration", "cli-runtime", "update-database-backups", ".shell-update-file-auth"];
+export const REMOVE_DIRECTORIES = ["releases", ".staging", "logs", "legacy-client-migration", "cli-runtime", "update-database-backups", ".shell-update-file-auth", "credentials"];

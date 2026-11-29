@@ -1,8 +1,20 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 
-import type { CredentialStore } from "../src/security/credentialStore.ts";
+import { SqliteCredentialStore, closeCredentialStore, configureCredentialStoreDbPath, type CredentialStore } from "../src/security/credentialStore.ts";
 import { migrateLegacyBuiltinRelayCredentials } from "../src/security/legacyKeyringCredentialMigration.ts";
+
+function tempDbPath(t: test.TestContext): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "codeflow-credential-migration-"));
+  t.after(() => {
+    closeCredentialStore();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  return path.join(dir, "credentials", "credentials.db");
+}
 
 /** 最小内存 store，隔离迁移逻辑本身。 */
 function memoryStore(initial: Record<string, string> = {}): CredentialStore & { values: Map<string, string> } {
@@ -48,4 +60,18 @@ test("迁移幂等：重复执行不会重复写入", () => {
   assert.equal(second.migrated, 0);
   assert.equal(second.skipped, 1);
   assert.equal(store.get("builtin-relay:a"), "secret");
+});
+
+test("真实 SQLite store 迁移后可重开，重复启动不覆盖", (t) => {
+  const dbPath = tempDbPath(t);
+  configureCredentialStoreDbPath(dbPath);
+  const store = new SqliteCredentialStore(dbPath);
+  const input = { store, secretRefs: ["builtin-relay:sqlite"], readLegacy: () => "secret" };
+  assert.equal(migrateLegacyBuiltinRelayCredentials(input).migrated, 1);
+  assert.equal(migrateLegacyBuiltinRelayCredentials(input).migrated, 0);
+  store.close();
+
+  const reopened = new SqliteCredentialStore(dbPath);
+  assert.equal(reopened.get("builtin-relay:sqlite"), "secret");
+  reopened.close();
 });

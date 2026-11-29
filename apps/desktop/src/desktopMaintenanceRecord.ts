@@ -358,7 +358,8 @@ const UPDATE_PATHS = ["pending-release.json", "update-database-backup.json", "up
 const RETIRED_UPDATE_ARCHIVE = /^shell-update-retired-(?:[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}|install-[A-Za-z0-9][A-Za-z0-9._+-]{0,127}(?:-[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})?)\.json$/u;
 const AUTHORIZED_PATHS = [...REMOVE_FILES, ...REMOVE_DIRECTORIES].map(name => `dataDir/${name}`).concat("userDataDir/desktop-data-location.json");
 // 历史清单保持原值；新增更新状态与备份目录只由本次新授权删除。
-const PRE_UPDATE_AUTHORIZED_PATHS = AUTHORIZED_PATHS.filter(value => !UPDATE_PATHS.some(name => value === `dataDir/${name}`));
+/** 历史授权兼容清单不随新增删除目录（如 credentials）扩展。 */
+const PRE_UPDATE_AUTHORIZED_PATHS = AUTHORIZED_PATHS.filter(value => value !== "dataDir/credentials" && !UPDATE_PATHS.some(name => value === `dataDir/${name}`));
 const PREVIOUS_AUTHORIZED_PATHS = PRE_UPDATE_AUTHORIZED_PATHS.filter(value => value !== "dataDir/cli-runtime");
 const LEGACY_AUTHORIZED_PATHS = PREVIOUS_AUTHORIZED_PATHS.filter(value => value !== "dataDir/legacy-client-migration"
   && !GENERATED_FILES.some(name => value === `dataDir/${name}`));

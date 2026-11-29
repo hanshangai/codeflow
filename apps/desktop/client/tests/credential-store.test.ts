@@ -9,6 +9,7 @@ import {
   configureCredentialStoreDbPath,
   createCredentialStore,
   FileCredentialStore,
+  SqliteCredentialStore,
 } from "../src/security/credentialStore.ts";
 
 function tempFile(t: test.TestContext): string {
@@ -23,8 +24,19 @@ function tempDbPath(t: test.TestContext): string {
     closeCredentialStore();
     fs.rmSync(dir, { recursive: true, force: true });
   });
-  return path.join(dir, "credentials.db");
+  return path.join(dir, "credentials", "credentials.db");
 }
+
+test("SQLite store rejects a non-private existing directory", (t) => {
+  if (process.platform === "win32") return t.skip("POSIX permissions only");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "codeflow-credential-shared-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.chmodSync(dir, 0o755);
+  assert.throws(
+    () => new SqliteCredentialStore(path.join(dir, "credentials.db")),
+    /must not be group or world accessible/,
+  );
+});
 
 test("FileCredentialStore persists, reads, and deletes credentials", (t) => {
   const filePath = tempFile(t);
@@ -61,6 +73,22 @@ test("SQLite credential store persists values across reopen", (t) => {
   reopened.delete("builtin-relay:test");
   assert.equal(reopened.get("builtin-relay:test"), null);
   if (process.platform !== "win32") assert.equal(fs.statSync(dbPath).mode & 0o777, 0o600);
+});
+
+test("explicit database path env wins over the configured client path", (t) => {
+  const previous = process.env.CODEFLOWAI_CLIENT_CREDENTIAL_DB_PATH;
+  const envPath = tempDbPath(t);
+  t.after(() => restoreEnv("CODEFLOWAI_CLIENT_CREDENTIAL_DB_PATH", previous));
+  process.env.CODEFLOWAI_CLIENT_CREDENTIAL_DB_PATH = envPath;
+
+  const overridePath = path.join(path.dirname(envPath), "override", "credentials.db");
+  configureCredentialStoreDbPath(overridePath);
+  const store = createCredentialStore({ requireDatabase: true });
+  store.set("env-path", "value");
+  closeCredentialStore();
+
+  assert.equal(fs.existsSync(envPath), true);
+  assert.equal(fs.existsSync(overridePath), false);
 });
 
 test("createCredentialStore uses explicit file mode", (t) => {

@@ -58,7 +58,7 @@ import { executeDesktopApiRequest } from "./app/executeDesktopApiRequest.js";
 import { executeDesktopAccountTaskRequest } from "./app/executeDesktopAccountTaskRequest.js";
 import { createDesktopCloudAccount, type DesktopCloudAccount, type DesktopCloudAccountOwner } from "./runtime/desktopCloudAccount.js";
 import { createBuiltInRelayCredentialService } from "./security/builtInRelayCredentialService.js";
-import { closeCredentialStore, configureCredentialStoreDbPath, createCredentialStore, createLegacyKeyringReader } from "./security/credentialStore.js";
+import { closeCredentialStore, configureCredentialStoreDbPath, createCredentialStore, createLegacyKeyringReader, SqliteCredentialStore } from "./security/credentialStore.js";
 import { migrateLegacyBuiltinRelayCredentials } from "./security/legacyKeyringCredentialMigration.js";
 import { runPosixClientUpgrade, ClientUpgradeLifecycleError } from "./update/clientUpgradeLifecycle.js";
 import {
@@ -575,38 +575,46 @@ async function main(options?: { apiKeyOverride?: unknown }) {
         // 事务中只排队，下一批按已提交事实复核；未激活范围不扫描。
         onRelayInvalidation: scopeKey => localEventRelay?.scheduleFlush(true, scopeKey) });
       dbOpened = true;
-      // 凭据默认落在独立 credentials.db；旧钥匙串仅在迁移期读取，读取失败不阻断启动。
+      // 凭据默认落在独立 credentials.db；旧钥匙串仅在迁移期读取，失败不阻断 Client 启动。
       try {
-        configureCredentialStoreDbPath(path.join(path.dirname(dbPath), "credentials.db"));
+        configureCredentialStoreDbPath(path.join(path.dirname(dbPath), "credentials", "credentials.db"));
         const credentialStore = createCredentialStore();
-        let legacyKeyring: ReturnType<typeof createLegacyKeyringReader> | null = null;
-        try { legacyKeyring = createLegacyKeyringReader(); }
-        catch (error) {
+        const sqliteStore = credentialStore instanceof SqliteCredentialStore;
+        const secretRefs = db.engineKeys.list()
+          .filter(key => key.source === "builtin" && key.secretRef)
+          .map(key => key.secretRef!);
+        let migrated = 0, skipped = 0;
+        const failed: Array<{ secretRef: string; code: string; message: string }> = [];
+        let legacyKeyringError: unknown = null;
+        if (sqliteStore && secretRefs.length) {
+          try {
+            const legacyKeyring = createLegacyKeyringReader();
+            const migration = migrateLegacyBuiltinRelayCredentials({ store: credentialStore, secretRefs, readLegacy: legacyKeyring.get });
+            migrated = migration.migrated; skipped = migration.skipped; failed.push(...migration.failed);
+          } catch (error) { legacyKeyringError = error; }
+        }
+        const partial = failed.length > 0 || legacyKeyringError !== null;
+        logClientStep(partial ? "warn" : "info", "startup.credential_store", partial ? "fail" : "success", "credential store ready", {
+          target: { clientId: config.clientId }, sqlite: sqliteStore, migrated, skipped,
+          failed: failed.length, mcpCredentialsRequireReentry: sqliteStore,
+        });
+        if (legacyKeyringError) {
           logClientStep("error", "startup.credential_store_legacy", "fail", "legacy keyring unavailable", {
-            target: { clientId: config.clientId }, error: toErrorLogValue(error),
+            target: { clientId: config.clientId }, error: toErrorLogValue(legacyKeyringError),
           });
         }
-        const migration = legacyKeyring ? migrateLegacyBuiltinRelayCredentials({
-          store: credentialStore,
-          secretRefs: db.engineKeys.list().filter(key => key.source === "builtin" && key.secretRef).map(key => key.secretRef!),
-          readLegacy: legacyKeyring.get,
-        }) : { migrated: 0, skipped: 0, failed: [] };
-        logClientStep("info", "startup.credential_store", "success", "credential store ready", {
-          target: { clientId: config.clientId }, migrated: migration.migrated,
-          skipped: migration.skipped, failed: migration.failed.length, mcpCredentialsRequireReentry: true,
-        });
-        if (migration.failed.length) {
+        if (failed.length) {
           logger.error("client-runtime", "credential migration failed for some entries", {
             entry: "client.runtime",
             event: { category: "client_runtime", action: "startup.credential_store", outcome: "fail" },
-            code: "CREDENTIAL_MIGRATION_FAILED", failures: migration.failed,
+            code: "CREDENTIAL_MIGRATION_FAILED", failures: failed,
           });
         }
       } catch (error) {
         logClientStep("error", "startup.credential_store", "fail", "credential store initialization failed", {
           target: { clientId: config.clientId }, error: toErrorLogValue(error),
         });
-        throw error;
+        // 凭据库不可用只禁用内置中转/MCP 凭据能力；Client 本身继续启动。
       }
       // 工作区运行目录与配置目录合并；必须在任何工作区库打开前完成。
       try {
@@ -1361,6 +1369,16 @@ async function main(options?: { apiKeyOverride?: unknown }) {
     assertOwner: owner => { if (!desktopCloudAccount) throw new Error("DESKTOP_CLOUD_ACCOUNT_REQUIRED"); desktopCloudAccount.assertOwner(owner); },
     requestEnsure: (owner, request) => { if (!desktopCloudAccount) throw new Error("DESKTOP_CLOUD_ACCOUNT_REQUIRED"); return desktopCloudAccount.requestEnsure(owner, request); },
     releaseOwnerSessions: (owner, keyId) => sessions.releaseInvalidatedBuiltInSessions(owner, keyId),
+    deleteLegacySecret: secretRef => {
+      try { createLegacyKeyringReader().delete(secretRef); }
+      catch (error) {
+        logger.error("client-runtime", "legacy keyring delete failed", {
+          entry: "client.runtime",
+          event: { category: "client_runtime", action: "credential.legacy_delete", outcome: "fail" },
+          code: "CREDENTIAL_LEGACY_DELETE_FAILED", secretRef, error: toErrorLogValue(error),
+        });
+      }
+    },
   });
   /** Session 回调沿原内存执行 owner 取可信工作区，禁止裸 ID 扫库。 */
   const requireRuntimeWorkspace = (threadId: ThreadId): WorkspaceId => {
@@ -3232,6 +3250,10 @@ async function main(options?: { apiKeyOverride?: unknown }) {
     runCleanupStep("db_close", () => {
       if (!resourcesDrained) throw Object.assign(new Error("Client 资源未确认排空，保留数据库和进程锁"), { code: "CLIENT_RESOURCES_NOT_DRAINED" });
       try { db.close(); }
+      catch (error) { resourcesDrained = false; throw error; }
+    });
+    runCleanupStep("credential_store_close", () => {
+      try { closeCredentialStore(); }
       catch (error) { resourcesDrained = false; throw error; }
     });
     if (resourcesDrained) runCleanupStep("process_lock_release", () => clientProcessLock.release());

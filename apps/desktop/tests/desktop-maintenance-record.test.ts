@@ -24,7 +24,7 @@ const GENERATED_FILES = ["crash-reports.jsonl", "crash-session.json", "crash-ses
   "legacy-client-migration-account.json", "legacy-client-migration-journal.json"];
 const PRE_UPDATE_AUTHORIZED_PATHS = [...LEGACY_AUTHORIZED_PATHS, ...GENERATED_FILES.map(name => `dataDir/${name}`), "dataDir/legacy-client-migration", "dataDir/cli-runtime"];
 const UPDATE_PATHS = ["pending-release.json", "update-database-backup.json", "update-database-backups"];
-const AUTHORIZED_PATHS = [...PRE_UPDATE_AUTHORIZED_PATHS, ...UPDATE_PATHS.map(name => `dataDir/${name}`)];
+const AUTHORIZED_PATHS = [...PRE_UPDATE_AUTHORIZED_PATHS, "dataDir/credentials", ...UPDATE_PATHS.map(name => `dataDir/${name}`)];
 const REMOVAL_ROOTS = { dataDir: { dev: "1", ino: "2", birthtimeNs: "3" }, userDataDir: { dev: "1", ino: "4", birthtimeNs: "5" } };
 
 /** 隔离记录与项目哨兵，门禁必须只读且不能创建业务目录。 */

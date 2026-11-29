@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import type { EngineModelProviderId, EngineType } from '@codeflowai/shared';
 
+import { logger } from '../logger.js';
+
 import { runEngineKeyMutationExclusive } from '../app/handlers/engineKeyHandlers.js';
 import { assertEngineKeySourceVerified, type EngineKeyRepo, type PersistedEngineKey } from '../db/repos/engineKeyRepo.js';
 import type { EngineCredentialConfig } from '../enginesConfig.js';
@@ -21,6 +23,8 @@ export function createBuiltInRelayCredentialService(input: {
   requestEnsure: (owner: DesktopCloudAccountOwner, request: { providerId: string; reset?: boolean; requestId: string }) => Promise<BuiltInRelayEnsureResponse>;
   releaseOwnerSessions?: (owner: DesktopCloudAccountOwner, keyId?: string) => Promise<void>;
   credentialStore?: CredentialStore;
+  /** 迁移期清理钥匙串中的旧条目；失败由注入方记录，不阻塞业务。 */
+  deleteLegacySecret?: (secretRef: string) => void;
   withLegacyDatabase?: <T>(requestId: string, operation: () => T) => Promise<T>;
 }) {
   const permissions = new Map<string, Permission>();
@@ -120,14 +124,13 @@ export function createBuiltInRelayCredentialService(input: {
       const ref = `builtin-relay:${crypto.createHash('sha256').update(snapshot.serverOrigin + ':' + snapshot.ownerUserId).digest('hex')}:${response.keyId}:${crypto.randomUUID()}`;
       input.assertOwner(snapshot);
       credentialStore().set(ref, response.rawKey);
+      let activated: PersistedEngineKey;
       try {
-        return await database(request.requestId, () => {
+        activated = await database(request.requestId, () => {
         input.assertOwner(snapshot);
         const key = input.repo.saveBuiltIn({ ...(existing ? { id: existing.id } : {}), label: `CodeFlow 内置中转（${request.engine === 'codex' ? 'Codex' : 'Claude'}）`, engine: request.engine, providerId: request.providerId, baseUrl: response.baseUrl, serverOrigin: snapshot.serverOrigin, ownerUserId: snapshot.ownerUserId, keyId: response.keyId, secretRef: ref });
         input.assertOwner(snapshot);
-        const activated = input.repo.activate(key.id);
-        input.assertOwner(snapshot);
-        if (existing?.secretRef && existing.secretRef !== ref) credentialStore().delete(existing.secretRef);
+        const next = input.repo.activate(key.id);
         input.assertOwner(snapshot);
         input.repo.clearNativeFallbackBlock(request.engine, request.providerId);
         const prior = permissions.get(key.id);
@@ -135,13 +138,27 @@ export function createBuiltInRelayCredentialService(input: {
         const permit: Permission = { owner: snapshot, config: { apiKey: response.rawKey, baseUrl: response.baseUrl, credentialIdentity: { keyId: key.id, serverOrigin: snapshot.serverOrigin, ownerUserId: snapshot.ownerUserId, accountSessionId: snapshot.accountSessionId, generation: snapshot.generation } }, valid: true, leases: new Set(), drained: new Set() };
         permissions.set(key.id, permit); allPermissions.add(permit);
         blockedScopes.delete(`${request.engine}:${request.providerId}`);
-        return activated;
+        return next;
         });
       } catch (cause) {
         try { credentialStore().delete(ref); }
         catch (cleanupCause) { throw new AggregateError([cause, cleanupCause], '内置凭据持久化失败且秘密清理失败', { cause }); }
         throw cause;
       }
+      // 旧引用在 client DB 提交后清理，避免独立凭据库先删而后 DB 回滚。
+      if (existing?.secretRef && existing.secretRef !== ref) {
+        try {
+          credentialStore().delete(existing.secretRef);
+          input.deleteLegacySecret?.(existing.secretRef);
+        } catch (cleanupError) {
+          logger.error('client-runtime', 'stale builtin credential cleanup failed', {
+            entry: 'client.runtime', event: { category: 'client_runtime', action: 'credential.cleanup', outcome: 'fail' },
+            code: 'CREDENTIAL_STALE_CLEANUP_FAILED', secretRef: existing.secretRef,
+            rootCause: cleanupError instanceof Error ? cleanupError.message : String(cleanupError),
+          });
+        }
+      }
+      return activated;
     });
   }
 
@@ -206,9 +223,20 @@ export function createBuiltInRelayCredentialService(input: {
       await Promise.all(previous.filter(permit => permit.leases.size).map(permit => new Promise<void>(resolve => permit.drained.add(resolve))));
       await database(requestId, () => {
         ownedKey(keyId, snapshot);
-        if (current.secretRef) credentialStore().delete(current.secretRef);
         input.assertOwner(snapshot); input.repo.deleteBuiltIn(keyId); permissions.delete(keyId);
       });
+      if (current.secretRef) {
+        try {
+          credentialStore().delete(current.secretRef);
+          input.deleteLegacySecret?.(current.secretRef);
+        } catch (cleanupError) {
+          logger.error('client-runtime', 'deleted builtin credential cleanup failed', {
+            entry: 'client.runtime', event: { category: 'client_runtime', action: 'credential.cleanup', outcome: 'fail' },
+            code: 'CREDENTIAL_STALE_CLEANUP_FAILED', secretRef: current.secretRef,
+            rootCause: cleanupError instanceof Error ? cleanupError.message : String(cleanupError),
+          });
+        }
+      }
       for (const permit of previous) allPermissions.delete(permit);
     });
   }

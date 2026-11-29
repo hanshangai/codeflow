@@ -187,10 +187,10 @@ export async function rebindDesktopInstallRoot(location: DesktopStorageLocation)
 
 type StorageEntryKind = "file" | "directory";
 /** 空存储允许项：仅默认 workspace 目录。 */
-const EMPTY_STORAGE_ENTRIES: ReadonlyMap<string, StorageEntryKind> = new Map([["workspace", "directory"]]);
+const EMPTY_STORAGE_ENTRIES: ReadonlyMap<string, StorageEntryKind> = new Map([["workspace", "directory"], ["credentials", "directory"]]);
 /** 身份未登记时应用自身可能创建的条目；仅默认 runtime 允许。 */
 const UNREGISTERED_RUNTIME_ENTRIES: ReadonlyMap<string, StorageEntryKind> = new Map([
-  ["workspace", "directory"], ["logs", "directory"], [".shell-update-file-auth", "directory"],
+  ["workspace", "directory"], ["logs", "directory"], [".shell-update-file-auth", "directory"], ["credentials", "directory"],
   ["device-identity.json", "file"], ["errors.jsonl", "file"], ["update-receipts.jsonl", "file"],
   ...GENERATED_FILES.map(name => [name, "file"] as const),
 ]);

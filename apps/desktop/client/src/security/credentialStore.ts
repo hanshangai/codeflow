@@ -25,8 +25,11 @@ type KeyringEntry = {
   deletePassword: () => void;
 };
 
-/** Minimal legacy OS keyring reader; only used to migrate existing secrets. */
-export type LegacyKeyringReader = { get: (account: string) => string | null };
+/** Minimal legacy OS keyring reader; only used to migrate and clean existing secrets. */
+export type LegacyKeyringReader = {
+  get: (account: string) => string | null;
+  delete: (account: string) => void;
+};
 
 export type CredentialStore = {
   get: (key: string) => string | null;
@@ -80,8 +83,14 @@ export class SqliteCredentialStore implements CredentialStore {
   constructor(dbPath = resolveCredentialDbPath()) {
     this.dbPath = path.resolve(dbPath);
     const directory = path.dirname(this.dbPath);
-    fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-    if (process.platform !== "win32") fs.chmodSync(directory, 0o700);
+    const created = !fs.existsSync(directory);
+    if (created) fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+    if (process.platform !== "win32") {
+      if (created) fs.chmodSync(directory, 0o700);
+      else if ((fs.statSync(directory).mode & 0o077) !== 0) {
+        throw new Error("credential database directory must not be group or world accessible");
+      }
+    }
     this.db = openSqliteDb(this.dbPath, { busyTimeoutMs: 5_000 });
     try {
       this.db.pragma("journal_mode = WAL");
@@ -184,7 +193,7 @@ export class FileCredentialStore implements CredentialStore {
 export function createCredentialStore(options: { requireDatabase?: boolean; requireOs?: boolean } = {}): CredentialStore {
   const mode = readCredentialStoreMode();
   const requireDatabase = options.requireDatabase ?? options.requireOs ?? false;
-  if (requireDatabase && mode !== "sqlite") throw new Error("SQLite credential store required for built-in relay credentials");
+  if (requireDatabase && mode !== "sqlite") throw new Error("SQLite credential store required for managed credentials");
   if (mode === "file") return new FileCredentialStore();
   return sqliteCredentialStore(resolveCredentialDbPath());
 }
@@ -203,12 +212,12 @@ export function configureCredentialStoreDbPath(dbPath: string): void {
 
 /** Resolve the credentials database path without opening it. */
 export function resolveCredentialDbPath(): string {
-  if (credentialDbPathOverride) return credentialDbPathOverride;
   const configured = String(process.env[STORE_DB_ENV] ?? "").trim();
   if (configured) return path.resolve(configured);
+  if (credentialDbPathOverride) return credentialDbPathOverride;
   const clientDbPath = String(process.env.CODEFLOWAI_CLIENT_DB_PATH ?? "").trim();
-  if (clientDbPath) return path.join(path.dirname(path.resolve(clientDbPath)), "credentials.db");
-  return path.join(os.homedir(), ".codeflowai", "credentials.db");
+  if (clientDbPath) return path.join(path.dirname(path.resolve(clientDbPath)), "credentials", "credentials.db");
+  return path.join(os.homedir(), ".codeflowai", "credentials", "credentials.db");
 }
 
 /** Close the shared SQLite store before uninstall deletes its files. */
@@ -217,7 +226,7 @@ export function closeCredentialStore(): void {
   defaultSqliteStore = null;
 }
 
-/** Reads legacy keyring entries for the one-time migration into SQLite. */
+/** Reads and deletes legacy keyring entries during the SQLite migration window. */
 export function createLegacyKeyringReader(): LegacyKeyringReader {
   const require = createRequire(resolveCreateRequireBase());
   const mod = require("@napi-rs/keyring") as { Entry?: new (service: string, account: string) => KeyringEntry };
@@ -227,6 +236,10 @@ export function createLegacyKeyringReader(): LegacyKeyringReader {
     get(account: string): string | null {
       const value = new Entry(SERVICE_NAME, normalizeCredentialKey(account)).getPassword();
       return typeof value === "string" && value.trim() ? value : null;
+    },
+    delete(account: string): void {
+      const entry = new Entry(SERVICE_NAME, normalizeCredentialKey(account));
+      if (entry.getPassword() !== null) entry.deletePassword();
     },
   };
 }
@@ -244,7 +257,7 @@ function sqliteCredentialStore(dbPath: string): SqliteCredentialStore {
 /** Reads the store mode and fails on unknown values to avoid silent downgrade. */
 function readCredentialStoreMode(): "sqlite" | "file" {
   const raw = String(process.env[STORE_MODE_ENV] ?? "").trim().toLowerCase();
-  if (!raw || ["sqlite", "database", "db", "os", "keyring", "system"].includes(raw)) return "sqlite";
+  if (!raw || ["sqlite", "database", "db"].includes(raw)) return "sqlite";
   if (raw === "file" || raw === "local_file" || raw === "headless") return "file";
   throw new Error(`Unsupported ${STORE_MODE_ENV}: ${raw}`);
 }
