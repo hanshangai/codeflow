@@ -981,8 +981,7 @@ test.describe("项目知识库资产协作", () => {
     expect(button.y - bounds.y).toBeGreaterThanOrEqual(12);
     expect(bounds.y + bounds.height - button.y - button.height).toBeGreaterThanOrEqual(12);
     await expect(header.getByRole("button", { name: "搜索", exact: true })).toHaveCount(0);
-    await expect(tree.getByLabel("规格库所属项目", { exact: true })).toBeVisible();
-    await expect(header.getByLabel("规格库所属项目", { exact: true })).toHaveCount(0);
+    await expect(page.getByLabel("规格库所属项目", { exact: true })).toHaveCount(0);
     const updates = tree.getByRole("button", { name: /^待确认更新/u });
     await updates.click();
     await expect(updates).toHaveAttribute("aria-pressed", "true");
@@ -1295,7 +1294,6 @@ test.describe("项目知识库资产协作", () => {
     await expect.poll(() => waiting).toBe(true);
     await page.locator(".ws-compact-trigger").click();
     await page.locator(".ws-compact-option").filter({ hasText: "新的规格项目" }).click();
-    await expect(page.getByLabel("规格库所属项目", { exact: true })).toHaveText("新的规格项目");
     await page.getByTestId("knowledge-tree").getByRole("button", { name: "项目概览", exact: true }).click();
     // 在真实组件内设置连接已完成的边界状态，避免把 B 的引擎回放夹具混入跨工作区隔离断言。
     const before = await page.evaluate(({ nextWorkspace, nextThreadId, nextConversation }) => {
@@ -3852,10 +3850,8 @@ test.describe("项目知识库资产协作", () => {
     await page.locator(".ws-compact-trigger").click();
     await page.locator(".ws-compact-option").filter({ hasText: "新知识项目" }).click();
     await expect.poll(() => new URL(page.url()).searchParams.get("workspaceId")).toBe(nextWorkspace);
-    await expect(page.getByLabel("规格库所属项目", { exact: true })).toHaveText("新知识项目");
     expect(new URL(page.url()).searchParams.has("threadId")).toBe(false);
     await page.reload();
-    await expect(page.getByLabel("规格库所属项目", { exact: true })).toHaveText("新知识项目");
     expect(new URL(page.url()).searchParams.get("workspaceId")).toBe(nextWorkspace);
     await showKnowledgeAssistant(page);
     await expect(page.getByTestId("knowledge-assistant").locator(".composer__textarea")).toHaveCount(0);

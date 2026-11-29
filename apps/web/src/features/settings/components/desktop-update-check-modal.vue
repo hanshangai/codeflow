@@ -340,7 +340,7 @@ onBeforeUnmount(() => {
         </div>
         <div class="update-check__copy">
           <h2>{{ presentation.title }}</h2>
-          <p>{{ presentation.detail }}</p>
+          <p v-if="presentation.detail">{{ presentation.detail }}</p>
         </div>
       </section>
       <section v-if="targetRows.length > 0" class="update-check__versions" aria-label="版本">

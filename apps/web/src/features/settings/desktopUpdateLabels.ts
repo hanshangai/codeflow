@@ -30,7 +30,7 @@ export function resolveDesktopUpdateOutcome(input: {
       : phase && !["discovery", "read-active"].includes(phase) ? "正在准备更新" : "正在检查更新";
     return { tone: failure ? "warning" : "info", title, detail: failure
       ? "部分更新失败：" + describeUserFacingError(failure.rootCause, "请在更新设置查看诊断。") + "其他更新仍在继续。"
-      : "你可以继续使用 CodeFlow，更新会在后台继续。" };
+      : "" };
   }
   const applied = value?.bundle.result === "healthy" ? "应用内容已更新，桌面壳更新未完成。" : "";
   if (failure) return { tone: "error", title: "更新未完成", detail: applied

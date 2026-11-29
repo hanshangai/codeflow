@@ -2603,7 +2603,6 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
           <div class="panel-heading">
             <h2 :title="`${treeTitle} · ${visibleTreeCount} 个节点`">{{ treeTitle }} <small class="node-count">{{ visibleTreeCount }} 个节点</small></h2>
           </div>
-          <div class="tree-workspace" :title="workspaceId" aria-label="规格库所属项目">{{ workspaceName }}</div>
         </div>
         <a-button class="overview-link" type="text" :aria-pressed="overviewOpen" :disabled="busy || updatesBusy" @click="openOverview">项目概览</a-button>
         <a-button class="overview-link" type="text" :aria-pressed="showUpdates" :disabled="busy || updatesBusy" @click="openUpdates(null)">待确认更新 <a-badge :count="visibleWorkTree.targetCount" :show-zero="true" :overflow-count="99" color="var(--app-muted)" /></a-button>
@@ -2938,7 +2937,6 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
 .tree-head h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .overview-link.ant-btn { flex: 0 0 auto; margin: 0 10px 8px; text-align: left; color: var(--app-muted); }
 .overview-link[aria-pressed="true"] { color: var(--app-accent); background: var(--app-sidebar-hover-bg); }
-.tree-workspace { padding: 0 12px 12px; color: var(--app-muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .all-work-link { padding: 0; color: var(--app-muted); }
 .tree footer { flex: 0 0 auto; display: flex; flex-wrap: wrap; gap: 8px; border-top: 1px solid var(--app-divider); padding: 8px 12px; color: var(--app-muted); font-size: 12px; }
 .tree footer > span { display: flex; align-items: center; gap: 5px; }
