@@ -47,6 +47,18 @@ pnpm release --test --scope all       # 先 Server/Web，再当前桌面平台
 
 当前支持 `win32/x64 + darwin/x64 + darwin/arm64`。Intel Mac 资源必须在 Intel Mac 或 x64 macOS CI（例如 `macos-15-intel`）上构建，Apple Silicon 资源在 arm64 Mac 上构建。测试发布可以使用平台子集；Server 生产发布要求三平台齐全。
 
+## 测试环境共享资源（schema 3）
+
+测试环境可以在 Windows 上只构建一次资源，三平台安装器复用同一归档：
+
+```bash
+pnpm release:desktop build --plan <plan.json> --platform win --mode resources \
+  --private-key <private.pem> --trust <trust.json> \
+  --shared-targets win32/x64,darwin/x64,darwin/arm64
+```
+
+此时清单为 schema 3，用 `targets` 声明全部可安装目标；`client/desktop-runtime.json` 改为 schema 2 的 `targets + nodeMajor + modules`，不再写单平台字段。Mac CI 下载同一份 `resources/` 与 `bundle/` 后，用 `--resource-dir <共享目录>/resources` 只构建 DMG，不再重新构建资源。schema 3 只有新客户端能解析，旧客户端不参与该测试通道；生产仍按平台生成 schema 2 清单。共享目录中的 `bundle/manifest.json` 必须与 `resources/baseline-release-manifest.json` 字节一致。
+
 ## 本地桌面候选工件
 
 先完成 shared、Web、Client、壳构建，并用既有 `prepare:resources` 装配完整资源。基础壳版本取 `apps/desktop/package.json`，主版本统一为两位，普通资源发布保持 `1.0`。electron-builder 内部要求三段版本时自动补为 `1.0.0`，不影响对外展示版本。

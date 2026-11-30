@@ -11,7 +11,7 @@ import { copyNpmPackage } from "./cli-runtime-resources.mjs";
 const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 /** 用目标壳内置 Node 校验包内依赖与运行时，并返回可签名的兼容事实。 */
-export async function verifyDesktopClientRuntime({ clientDir, runtimeExecutable, expectedClientVersion }) {
+export async function verifyDesktopClientRuntime({ clientDir, runtimeExecutable, expectedClientVersion, targets }) {
   const directory = await fs.realpath(clientDir);
   const executable = runtimeExecutable ?? createRequire(import.meta.url)("electron");
   const probe = `
@@ -53,11 +53,36 @@ export async function verifyDesktopClientRuntime({ clientDir, runtimeExecutable,
         { code: "DESKTOP_CLIENT_VERSION_MISMATCH" });
     }
   }
-  let marker;
-  try { marker = await fs.readFile(path.join(directory, "desktop-runtime.json")); }
+  const normalizedTargets = targets === undefined ? undefined : [...targets];
+  if (normalizedTargets !== undefined) {
+    if (!normalizedTargets.length || new Set(normalizedTargets).size !== normalizedTargets.length
+      || normalizedTargets.some(target => !/^(?:win32|darwin)\/(?:x64|arm64)$/u.test(target) || target === "win32/arm64")
+      || !normalizedTargets.includes(`${process.platform}/${process.arch}`)) {
+      throw Object.assign(new Error("DESKTOP_CLIENT_RUNTIME_TARGETS_INVALID"), { code: "DESKTOP_CLIENT_RUNTIME_TARGETS_INVALID" });
+    }
+  }
+  const expected = normalizedTargets === undefined ? runtime : { schemaVersion: 2, targets: normalizedTargets,
+    nodeMajor: runtime.nodeMajor, modules: runtime.modules };
+  let markerBytes;
+  try { markerBytes = await fs.readFile(path.join(directory, "desktop-runtime.json")); }
   catch (error) { if (error.code !== "ENOENT") throw error; }
-  if (marker) assert.deepEqual(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(marker)), runtime, "DESKTOP_CLIENT_RUNTIME_INCOMPATIBLE");
-  return runtime;
+  const marker = markerBytes === undefined ? null : JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(markerBytes));
+  if (normalizedTargets !== undefined) {
+    if (marker) assert.deepEqual(marker, expected, "DESKTOP_CLIENT_RUNTIME_INCOMPATIBLE");
+    return expected;
+  }
+  if (!marker) return runtime;
+  if (marker.schemaVersion === 1) {
+    assert.deepEqual(marker, runtime, "DESKTOP_CLIENT_RUNTIME_INCOMPATIBLE");
+    return runtime;
+  }
+  // 安装复验没有 targets 参数时，按既有共享标记校验宿主是否在声明范围内。
+  const hostTarget = `${process.platform}/${process.arch}`;
+  if (marker.schemaVersion !== 2 || !Array.isArray(marker.targets) || !marker.targets.includes(hostTarget)
+    || marker.nodeMajor !== runtime.nodeMajor || marker.modules !== runtime.modules) {
+    throw Object.assign(new Error("DESKTOP_CLIENT_RUNTIME_INCOMPATIBLE"), { code: "DESKTOP_CLIENT_RUNTIME_INCOMPATIBLE" });
+  }
+  return marker;
 }
 
 /** 清单校验失败统一错误码；与打包预检的其他错误保持同一 code 语义。 */
@@ -155,7 +180,7 @@ async function copyClientPackageDirectory(directory, target) {
 
 /** 组装完整资源与独立信任根；包目录或归档必须二选一，当前源码 dist 始终后装。 */
 export async function prepareDesktopResources({ archive, clientPackageDir, clientDir, webDir, outputDir, trustedReleaseKeysFile, baselineReleaseManifestFile,
-  updateServerOrigin, npmPackageDir, cliRuntimeManifestFile, runtimeExecutable, expectedClientVersion }) {
+  updateServerOrigin, npmPackageDir, cliRuntimeManifestFile, runtimeExecutable, expectedClientVersion, targets }) {
   const packageSource = archive ?? clientPackageDir;
   if ((archive === undefined) === (clientPackageDir === undefined) || typeof packageSource !== "string" || !packageSource.length) {
     throw new Error("DESKTOP_CLIENT_PACKAGE_SOURCE_INVALID");
@@ -205,7 +230,7 @@ export async function prepareDesktopResources({ archive, clientPackageDir, clien
     assert.equal(packagedManifest.name, "@codeflowai/client", "DESKTOP_CLIENT_PACKAGE_INVALID");
     assert.deepEqual(packagedManifest.dependencies, sourceManifest.dependencies, "DESKTOP_CLIENT_DEPENDENCIES_MISMATCH");
     await fs.cp(path.join(clientDir, "dist"), path.join(clientOutput, "dist"), { recursive: true, errorOnExist: true, force: false });
-    const runtime = await verifyDesktopClientRuntime({ clientDir: clientOutput, runtimeExecutable, expectedClientVersion });
+    const runtime = await verifyDesktopClientRuntime({ clientDir: clientOutput, runtimeExecutable, expectedClientVersion, targets });
     await fs.writeFile(path.join(clientOutput, "desktop-runtime.json"), `${JSON.stringify(runtime)}\n`, { encoding: "utf8", flag: "wx" });
     readDesktopBuiltinAssetBundles(path.join(clientOutput, "dist", "orchestration-builtin"));
     await fs.cp(webDir, path.join(stagingDir, "web"), { recursive: true, errorOnExist: true, force: false });
@@ -227,8 +252,10 @@ export async function prepareDesktopResources({ archive, clientPackageDir, clien
     if (baselineReleaseManifestFile !== undefined) {
       const proof = await fs.readFile(baselineReleaseManifestFile);
       const manifest = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(proof));
-      await verifyReleaseBundlePayload({ directory: stagingDir, manifest, trustedKeys, requireHeldStartup: true });
-      await verifyDesktopClientRuntime({ clientDir: clientOutput, runtimeExecutable, expectedClientVersion: manifest.clientVersion });
+      const [proofPlatform, proofArch] = targets?.length ? targets[0].split("/") : [process.platform, process.arch];
+      await verifyReleaseBundlePayload({ directory: stagingDir, manifest, trustedKeys, platform: proofPlatform, arch: proofArch,
+        requireHeldStartup: true });
+      await verifyDesktopClientRuntime({ clientDir: clientOutput, runtimeExecutable, expectedClientVersion: manifest.clientVersion, targets });
       await fs.writeFile(path.join(stagingDir, "baseline-release-manifest.json"), proof, { flag: "wx" });
     }
     for (let attempt = 0; ; attempt++) {

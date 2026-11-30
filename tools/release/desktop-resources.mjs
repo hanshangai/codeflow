@@ -1,3 +1,5 @@
+import crypto from "node:crypto";
+import { createReadStream } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
@@ -105,11 +107,68 @@ async function ensureNpmRuntime(root) {
   return path.dirname(packageFile);
 }
 
-/** 构建当前平台的签名资源包；资源模式不生成安装器，安装器/DMG 由独立命令追加。 */
+/** 流式计算归档摘要；共享资源和待发布 bundle 必须指向同一份字节。 */
+async function digestFile(file) {
+  const hash = crypto.createHash("sha256");
+  let size = 0;
+  for await (const chunk of createReadStream(file)) { hash.update(chunk); size += chunk.length; }
+  return { sha256: hash.digest("hex"), size };
+}
+
+/** 复验外部共享资源及其基线清单；安装器只消费已签名且覆盖目标平台的资源。 */
+export async function verifySharedResourceBaseline({ resourcesDir, plan, trustFile, target }) {
+  const requireShared = createRequire(new URL("../../packages/shared/package.json", import.meta.url));
+  const { assertTrustedReleaseKeys, verifyReleaseBundlePayload } = await import(
+    pathToFileURL(requireShared.resolve("@codeflowai/shared/desktop-release-signing")).href);
+  const proofBytes = await fs.readFile(path.join(resourcesDir, "baseline-release-manifest.json"));
+  const proof = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(proofBytes));
+  const trustedKeys = assertTrustedReleaseKeys(JSON.parse(await fs.readFile(trustFile, "utf8")));
+  const manifest = await verifyReleaseBundlePayload({ directory: resourcesDir, manifest: proof, trustedKeys,
+    platform: target.platform, arch: target.arch, requireHeldStartup: true, requireFresh: true });
+  if (manifest.releaseId !== plan.releaseId || manifest.version !== plan.version || manifest.webVersion !== plan.webVersion
+    || manifest.clientVersion !== plan.clientVersion || manifest.protocolVersion !== plan.protocolVersion
+    || manifest.capabilityVersion !== plan.capabilityVersion || manifest.dbSchemaVersion !== plan.dbSchemaVersion
+    || manifest.keyId !== plan.keyId || (manifest.schemaVersion === 3 && JSON.stringify(manifest.targets) !== JSON.stringify(plan.platformSet))) {
+    throw new Error(`DESKTOP_SHARED_RESOURCE_PLAN_MISMATCH: ${target.key}`);
+  }
+  if (manifest.schemaVersion === 3 && plan.environment !== "test") throw new Error("DESKTOP_SHARED_RESOURCES_TEST_ONLY");
+  if (manifest.schemaVersion === 3) {
+    // 共享资源必须与同目录 bundle 的清单/归档一致，避免安装器嵌入 A 而服务器发布 B。
+    const bundleDir = path.join(path.dirname(resourcesDir), "bundle");
+    const bundleManifest = await fs.readFile(path.join(bundleDir, "manifest.json")).catch(error => {
+      if (error.code === "ENOENT") throw new Error("DESKTOP_SHARED_RESOURCE_BUNDLE_MISSING");
+      throw error;
+    });
+    if (!bundleManifest.equals(proofBytes)) throw new Error("DESKTOP_SHARED_RESOURCE_MANIFEST_MISMATCH");
+    const archive = await digestFile(path.join(bundleDir, "bundle.tar.gz"));
+    if (archive.sha256 !== manifest.archiveSha256 || archive.size !== manifest.archiveSize) {
+      throw new Error("DESKTOP_SHARED_RESOURCE_ARCHIVE_MISMATCH");
+    }
+    const runtime = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(await fs.readFile(path.join(resourcesDir, "client", "desktop-runtime.json"))));
+    const runtimeTargets = runtime?.schemaVersion === 1 ? [`${runtime.platform}/${runtime.arch}`]
+      : runtime?.schemaVersion === 2 && Array.isArray(runtime.targets) ? runtime.targets : [];
+    if (!runtime || manifest.targets.some(target => !runtimeTargets.includes(target))
+      || !Number.isSafeInteger(runtime.nodeMajor) || runtime.nodeMajor <= 0
+      || typeof runtime.modules !== "string" || !/^[1-9]\d*$/u.test(runtime.modules)) {
+      throw new Error("DESKTOP_SHARED_RESOURCE_RUNTIME_INCOMPATIBLE");
+    }
+  }
+  return manifest;
+}
+
+/** 构建签名资源包；提供 sharedTargets 时生成一份多平台共享资源，否则保持单平台。 */
 export async function buildDesktopResources({ root, plan, outputDir, privateKeyFile, trustedReleaseKeysFile, updateServerOrigin = undefined, build = true, npmPackageDir = null,
-  clientArchive = null, cacheDir = defaultDesktopBuildCacheDir() }) {
+  clientArchive = null, sharedTargets = null, cacheDir = defaultDesktopBuildCacheDir() }) {
   const target = currentDesktopPlatform();
   if (!plan.platformSet.includes(target.key)) throw new Error(`DESKTOP_PLAN_PLATFORM_MISSING: ${target.key}`);
+  if (sharedTargets !== null) {
+    if (plan.environment !== "test") throw new Error("DESKTOP_SHARED_RESOURCES_TEST_ONLY");
+    if (!Array.isArray(sharedTargets) || !sharedTargets.length) throw new Error(`DESKTOP_SHARED_TARGETS_INVALID: ${target.key}`);
+    const canonical = ["win32/x64", "darwin/x64", "darwin/arm64"].filter(key => sharedTargets.includes(key));
+    if (!sharedTargets.includes(target.key) || sharedTargets.length !== plan.platformSet.length
+      || sharedTargets.some(key => !plan.platformSet.includes(key))
+      || JSON.stringify(sharedTargets) !== JSON.stringify(canonical)) throw new Error(`DESKTOP_SHARED_TARGETS_INVALID: ${target.key}`);
+  }
   await fs.access(privateKeyFile);
   await fs.access(trustedReleaseKeysFile);
   await fs.mkdir(outputDir, { recursive: true });
@@ -156,6 +215,7 @@ export async function buildDesktopResources({ root, plan, outputDir, privateKeyF
     const common = {
       ...(clientArchive ? { archive: clientArchive } : { clientPackageDir }), clientDir: path.join(root, "apps/desktop/client"), webDir: path.join(root, "apps/web/dist"),
       npmPackageDir: npmDir, trustedReleaseKeysFile, updateServerOrigin, expectedClientVersion: plan.clientVersion,
+      ...(sharedTargets === null ? {} : { targets: sharedTargets }),
     };
     const resourcesDir = path.join(outputDir, "resources");
     await phase("prepare-resources", () => prepareDesktopResources({ ...common, outputDir: resourcesDir }));
@@ -166,7 +226,8 @@ export async function buildDesktopResources({ root, plan, outputDir, privateKeyF
       metadata: {
         releaseId: plan.releaseId, version: plan.version, webVersion: plan.webVersion, clientVersion: plan.clientVersion,
         protocolVersion: plan.protocolVersion, capabilityVersion: plan.capabilityVersion, dbSchemaVersion: plan.dbSchemaVersion,
-        platform: target.platform, arch: target.arch, keyId: plan.keyId, createdAt: new Date().toISOString(), expiresAt: plan.expiresAt,
+        ...(sharedTargets === null ? { platform: target.platform, arch: target.arch } : { targets: sharedTargets }),
+        keyId: plan.keyId, createdAt: new Date().toISOString(), expiresAt: plan.expiresAt,
       },
     }));
     await phase("baseline-proof", async () => {
@@ -177,7 +238,7 @@ export async function buildDesktopResources({ root, plan, outputDir, privateKeyF
       await fs.writeFile(path.join(resourcesDir, "baseline-release-manifest.json"), proof, { flag: "wx" });
     });
     await fs.rm(work, { recursive: true, force: true });
-    return { target, outputDir, bundleDir: bundle.outputDir, resourcesDir };
+    return { target, targets: sharedTargets, outputDir, bundleDir: bundle.outputDir, resourcesDir };
   } catch (error) {
     try { await fs.rm(work, { recursive: true, force: true }); }
     catch (cleanupError) { throw new AggregateError([error, cleanupError], "DESKTOP_BUILD_CLEANUP_FAILED"); }

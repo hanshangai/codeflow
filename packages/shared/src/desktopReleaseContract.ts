@@ -1,6 +1,5 @@
 export type ReleaseBundleFile = { path: string; size: number; sha256: string };
-export type ReleaseBundlePayload = {
-  schemaVersion: 2;
+type ReleaseBundleBase = {
   releaseId: string;
   version: string;
   webVersion: string;
@@ -8,8 +7,6 @@ export type ReleaseBundlePayload = {
   protocolVersion: 1;
   capabilityVersion: 1;
   dbSchemaVersion: number;
-  platform: "win32" | "darwin";
-  arch: "x64" | "arm64";
   webSha256: string;
   clientSha256: string;
   packageSha256: string;
@@ -20,6 +17,15 @@ export type ReleaseBundlePayload = {
   expiresAt: string;
   keyId: string;
 };
+/** 旧单平台清单；继续读取已安装资源和历史发布。 */
+export type ReleaseBundlePayloadV2 = ReleaseBundleBase & {
+  schemaVersion: 2;
+  platform: "win32" | "darwin";
+  arch: "x64" | "arm64";
+};
+/** 共享资源清单：一个归档声明可安装的目标平台/架构集合。 */
+export type ReleaseBundlePayloadV3 = ReleaseBundleBase & { schemaVersion: 3; targets: string[] };
+export type ReleaseBundlePayload = ReleaseBundlePayloadV2 | ReleaseBundlePayloadV3;
 export type ReleaseBundleManifest = ReleaseBundlePayload & { signature: string };
 
 export type DesktopReleaseEnvironment = "production" | "test";
@@ -42,6 +48,16 @@ export function assertDesktopReleasePlatforms(platforms: readonly string[], envi
   if (environment === "production" && platforms.length !== DESKTOP_RELEASE_PLATFORMS.length) throw new Error("DESKTOP_PUBLICATION_THREE_PLATFORMS_REQUIRED");
 }
 
+/** 清单一律以 platform/arch 规范化目标；schema 2 视为单元素集合。 */
+export function releaseBundleTargets(manifest: ReleaseBundlePayload): readonly string[] {
+  return manifest.schemaVersion === 2 ? [`${manifest.platform}/${manifest.arch}`] : manifest.targets;
+}
+
+/** 目标是否被清单声明；调用方仍须独立完成验签和归档校验。 */
+export function releaseBundleSupportsTarget(manifest: ReleaseBundlePayload, platform: string, arch: string): boolean {
+  return releaseBundleTargets(manifest).includes(`${platform}/${arch}`);
+}
+
 export const DESKTOP_STARTUP_CAPABILITY_PATH = "client/dist/desktop-startup-capability.json";
 export type DesktopStartupCapability = { schemaVersion: 1; heldStartupProtocol: 1; clientEntrySha256: string };
 
@@ -61,8 +77,10 @@ export function assertDesktopStartupCapability(input: unknown): DesktopStartupCa
   return { schemaVersion, heldStartupProtocol, clientEntrySha256 };
 }
 
-const PAYLOAD_FIELDS = ["schemaVersion", "releaseId", "version", "webVersion", "clientVersion", "protocolVersion", "capabilityVersion",
+const PAYLOAD_FIELDS_V2 = ["schemaVersion", "releaseId", "version", "webVersion", "clientVersion", "protocolVersion", "capabilityVersion",
   "dbSchemaVersion", "platform", "arch", "webSha256", "clientSha256", "packageSha256", "files", "archiveSha256", "archiveSize", "createdAt", "expiresAt", "keyId"];
+const PAYLOAD_FIELDS_V3 = ["schemaVersion", "releaseId", "version", "webVersion", "clientVersion", "protocolVersion", "capabilityVersion",
+  "dbSchemaVersion", "targets", "webSha256", "clientSha256", "packageSha256", "files", "archiveSha256", "archiveSize", "createdAt", "expiresAt", "keyId"];
 
 /** 版本目录只允许单个可移植路径段。 */
 export function assertReleaseId(input: unknown): string {
@@ -80,7 +98,7 @@ export function assertReleaseFilePath(input: unknown): string {
   return input;
 }
 
-/** 校验唯一 schema 2 签名清单；未知字段和不完整资源清单均显式失败。 */
+/** 校验 schema 2/3 签名清单；未知字段和不完整资源清单均显式失败。 */
 export function assertReleaseBundleManifest(input: unknown): ReleaseBundleManifest {
   const payload = readPayload(input, true);
   const signature = (input as Record<string, unknown>).signature;
@@ -98,16 +116,52 @@ export function assertReleaseBundlePayload(input: unknown): ReleaseBundlePayload
   return readPayload(input, false);
 }
 
-/** 逐字段构造独立快照，保持所有调用方的签名序列化口径一致。 */
+/** 按 schemaVersion 选择固定字段集合，禁止旧清单与共享清单混用字段。 */
 function readPayload(input: unknown, signed: boolean): ReleaseBundlePayload {
   if (!isRecord(input)) invalid("必须是对象");
-  const fields = signed ? [...PAYLOAD_FIELDS, "signature"] : PAYLOAD_FIELDS;
+  if (input.schemaVersion === 2) return readPayloadV2(input, signed);
+  if (input.schemaVersion === 3) return readPayloadV3(input, signed);
+  return invalid("schemaVersion");
+}
+
+function readPayloadV2(input: Record<string, unknown>, signed: boolean): ReleaseBundlePayloadV2 {
+  const fields = signed ? [...PAYLOAD_FIELDS_V2, "signature"] : PAYLOAD_FIELDS_V2;
   for (const field of Object.keys(input)) if (!fields.includes(field)) invalid(field);
-  if (input.schemaVersion !== 2) invalid("schemaVersion");
   if (input.protocolVersion !== 1) invalid("protocolVersion");
   if (input.capabilityVersion !== 1) invalid("capabilityVersion");
   if (input.platform !== "win32" && input.platform !== "darwin") invalid("platform");
   if (input.arch !== "x64" && !(input.platform === "darwin" && input.arch === "arm64")) invalid("arch");
+  const common = readCommon(input);
+  return { schemaVersion: 2, releaseId: common.releaseId, version: common.version,
+    webVersion: common.webVersion, clientVersion: common.clientVersion, protocolVersion: 1, capabilityVersion: 1,
+    dbSchemaVersion: common.dbSchemaVersion, platform: input.platform, arch: input.arch,
+    webSha256: common.webSha256, clientSha256: common.clientSha256, packageSha256: common.packageSha256,
+    files: common.files, archiveSha256: common.archiveSha256, archiveSize: common.archiveSize,
+    createdAt: common.createdAt, expiresAt: common.expiresAt, keyId: common.keyId };
+}
+
+function readPayloadV3(input: Record<string, unknown>, signed: boolean): ReleaseBundlePayloadV3 {
+  const fields = signed ? [...PAYLOAD_FIELDS_V3, "signature"] : PAYLOAD_FIELDS_V3;
+  for (const field of Object.keys(input)) if (!fields.includes(field)) invalid(field);
+  if (input.protocolVersion !== 1) invalid("protocolVersion");
+  if (input.capabilityVersion !== 1) invalid("capabilityVersion");
+  if (!Array.isArray(input.targets) || !input.targets.length || input.targets.length > DESKTOP_RELEASE_PLATFORMS.length
+    || input.targets.some(target => typeof target !== "string" || !DESKTOP_RELEASE_PLATFORMS.includes(target))
+    || new Set(input.targets).size !== input.targets.length) invalid("targets");
+  // 目标按固定平台顺序声明，避免同一集合出现多种签名原文。
+  const targets = input.targets as string[];
+  if (JSON.stringify(targets) !== JSON.stringify(DESKTOP_RELEASE_PLATFORMS.filter(target => targets.includes(target)))) invalid("targets");
+  const common = readCommon(input);
+  return { schemaVersion: 3, releaseId: common.releaseId, version: common.version,
+    webVersion: common.webVersion, clientVersion: common.clientVersion, protocolVersion: 1, capabilityVersion: 1,
+    dbSchemaVersion: common.dbSchemaVersion, targets: [...targets],
+    webSha256: common.webSha256, clientSha256: common.clientSha256, packageSha256: common.packageSha256,
+    files: common.files, archiveSha256: common.archiveSha256, archiveSize: common.archiveSize,
+    createdAt: common.createdAt, expiresAt: common.expiresAt, keyId: common.keyId };
+}
+
+/** 两种清单共用的字段校验；返回独立快照供按固定顺序组装。 */
+function readCommon(input: Record<string, unknown>): ReleaseBundleBase {
   if (!Number.isSafeInteger(input.dbSchemaVersion) || (input.dbSchemaVersion as number) <= 0) invalid("dbSchemaVersion");
   if (!Number.isSafeInteger(input.archiveSize) || (input.archiveSize as number) <= 0) invalid("archiveSize");
   const createdAt = isoTime(input.createdAt, "createdAt");
@@ -131,11 +185,12 @@ function readPayload(input: unknown, signed: boolean): ReleaseBundlePayload {
     for (let index = 1; index < parts.length; index += 1) if (paths.has(parts.slice(0, index).join("/"))) invalid("files.path");
   }
   if (!files.some(file => file.path === "web/index.html") || !files.some(file => file.path === "client/dist/index.cjs")) invalid("files.entries");
-  return { schemaVersion: 2, releaseId: assertReleaseId(input.releaseId), version: text(input.version, "version"),
+  return { releaseId: assertReleaseId(input.releaseId), version: text(input.version, "version"),
     webVersion: text(input.webVersion, "webVersion"), clientVersion: text(input.clientVersion, "clientVersion"),
-    protocolVersion: 1, capabilityVersion: 1, dbSchemaVersion: input.dbSchemaVersion as number, platform: input.platform, arch: input.arch,
-    webSha256: digest(input.webSha256, "webSha256"), clientSha256: digest(input.clientSha256, "clientSha256"), packageSha256: digest(input.packageSha256, "packageSha256"),
-    files, archiveSha256: digest(input.archiveSha256, "archiveSha256"), archiveSize: input.archiveSize as number,
+    protocolVersion: 1, capabilityVersion: 1, dbSchemaVersion: input.dbSchemaVersion as number,
+    webSha256: digest(input.webSha256, "webSha256"), clientSha256: digest(input.clientSha256, "clientSha256"),
+    packageSha256: digest(input.packageSha256, "packageSha256"), files,
+    archiveSha256: digest(input.archiveSha256, "archiveSha256"), archiveSize: input.archiveSize as number,
     createdAt, expiresAt, keyId: assertReleaseId(input.keyId) };
 }
 

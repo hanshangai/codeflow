@@ -624,15 +624,18 @@ function eventDiagnosticContext(event?: DesktopEvent): Record<string, string | n
   return result;
 }
 
-/** 新资源的签名事实须匹配内置 Node；旧资源继续由原启动与真实健康门禁判断。 */
+/** 新资源标记可声明多平台目标；旧资源继续按单平台事实校验，缺失标记仍放行。 */
 function assertClientRuntimeCompatibility(entry: string): void {
   const marker = path.resolve(path.dirname(entry), "..", "desktop-runtime.json");
   let bytes: Buffer;
   try { bytes = fs.readFileSync(marker); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
   const value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
-  if (!value || value.schemaVersion !== 1 || value.platform !== process.platform || value.arch !== process.arch
-    || value.nodeMajor !== Number(process.versions.node.split(".")[0]) || value.modules !== process.versions.modules) {
+  const target = `${process.platform}/${process.arch}`;
+  const targetSupported = value?.schemaVersion === 1
+    ? value.platform === process.platform && value.arch === process.arch
+    : value?.schemaVersion === 2 && Array.isArray(value.targets) && value.targets.includes(target);
+  if (!value || !targetSupported || value.nodeMajor !== Number(process.versions.node.split(".")[0]) || value.modules !== process.versions.modules) {
     throw Object.assign(new Error("CLIENT_RUNTIME_INCOMPATIBLE"), { code: "CLIENT_RUNTIME_INCOMPATIBLE" });
   }
 }

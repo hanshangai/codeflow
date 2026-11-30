@@ -2,10 +2,11 @@ import crypto, { type KeyObject } from "node:crypto";
 import { constants, type Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { assertReleaseBundleManifest, assertReleaseBundlePayload, assertReleaseFilePath, assertReleaseId, serializeReleaseBundlePayload,
-  assertDesktopStartupCapability, DESKTOP_STARTUP_CAPABILITY_PATH,
+import { assertReleaseBundleManifest, assertReleaseBundlePayload, assertReleaseFilePath, assertReleaseId, releaseBundleSupportsTarget,
+  serializeReleaseBundlePayload, assertDesktopStartupCapability, DESKTOP_STARTUP_CAPABILITY_PATH,
   type ReleaseBundleFile, type ReleaseBundleManifest } from "./desktopReleaseContract.js";
 
+export { releaseBundleSupportsTarget, releaseBundleTargets } from "./desktopReleaseContract.js";
 export type TrustedReleaseKeys = Readonly<Record<string, string | KeyObject>>;
 
 /** 只使用显式传入的 Ed25519 私钥；不读取环境、生成密钥或打印材料。 */
@@ -27,7 +28,7 @@ export function verifyReleaseBundleSignature(input: unknown, trustedKeys: Truste
   if (!crypto.verify(null, Buffer.from(serializeReleaseBundlePayload(manifest)), key, Buffer.from(manifest.signature, "base64"))) {
     throw new Error(`DESKTOP_RELEASE_SIGNATURE_INVALID: ${manifest.releaseId}`);
   }
-  if (options && (manifest.platform !== (options.platform ?? process.platform) || manifest.arch !== (options.arch ?? process.arch))) {
+  if (options && !releaseBundleSupportsTarget(manifest, options.platform ?? process.platform, options.arch ?? process.arch)) {
     throw new Error("DESKTOP_RELEASE_PLATFORM_MISMATCH");
   }
   if (options?.requireFresh && Date.parse(manifest.expiresAt) <= (options.now?.() ?? Date.now())) throw new Error("DESKTOP_RELEASE_EXPIRED");

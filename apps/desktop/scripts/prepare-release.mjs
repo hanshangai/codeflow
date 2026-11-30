@@ -4,7 +4,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { formatDesktopVersion } from "@codeflowai/shared";
-import { assertTrustedReleaseKeys, readReleaseBundleFiles, verifyReleaseBundlePayload } from "@codeflowai/shared/desktop-release-signing";
+import { assertTrustedReleaseKeys, readReleaseBundleFiles, releaseBundleSupportsTarget, verifyReleaseBundlePayload } from "@codeflowai/shared/desktop-release-signing";
 import releaseVersioning from "../../../tools/release/release-versioning.cjs";
 import { buildReleaseBundle } from "./build-release-bundle.mjs";
 import { readDesktopReleasePlan } from "../../../tools/release/desktop-release-plan.mjs";
@@ -128,7 +128,7 @@ async function buildInstaller({ resourcesDir, outputDir, desktopDir, planFile, a
 /** 默认重验实际壳 Node/ABI；原资源准备入口拥有具体原生依赖规则。 */
 async function verifyRuntime(input) {
   const { verifyDesktopClientRuntime } = await import("./prepare-resources.mjs");
-  return await verifyDesktopClientRuntime({ clientDir: path.join(input.resourcesDir, "client") });
+  return await verifyDesktopClientRuntime({ clientDir: path.join(input.resourcesDir, "client"), targets: input.targets });
 }
 
 /** 安装器构建前和完整复验共用同一资源、签名、压缩包及日志检查。 */
@@ -138,7 +138,9 @@ async function verifyCandidatePayload(directory, record) {
   const trustedKeys = assertTrustedReleaseKeys(await readJson(path.join(resourcesDir, "release-trust.json")));
   await verifyReleaseBundlePayload({ directory: resourcesDir, manifest, trustedKeys, platform: record.metadata.platform,
     arch: record.metadata.arch, requireHeldStartup: true, requireFresh: true });
-  if (Object.entries(record.metadata).some(([key, value]) => manifest[key] !== value)
+  if (!releaseBundleSupportsTarget(manifest, record.metadata.platform, record.metadata.arch)
+    || Object.entries(record.metadata).some(([key, value]) => key !== "platform" && key !== "arch"
+      && JSON.stringify(manifest[key]) !== JSON.stringify(value))
     || JSON.stringify(await readJson(path.join(resourcesDir, "baseline-release-manifest.json"))) !== JSON.stringify(manifest)) {
     throw new Error("DESKTOP_CANDIDATE_MANIFEST_MISMATCH");
   }
@@ -167,15 +169,26 @@ export async function prepareRelease({ resourcesDir, outputRoot, metadata, priva
   if (!metadata || typeof metadata !== "object" || Array.isArray(metadata) || reservedMetadata.some(key => Object.hasOwn(metadata, key))) {
     throw new Error("DESKTOP_CANDIDATE_METADATA_RESERVED");
   }
+  const sharedTargets = Array.isArray(metadata.targets) ? metadata.targets : null;
+  if (sharedTargets) {
+    const canonical = ["win32/x64", "darwin/x64", "darwin/arm64"].filter(target => sharedTargets.includes(target));
+    if (!sharedTargets.length || new Set(sharedTargets).size !== sharedTargets.length
+      || sharedTargets.some(target => typeof target !== "string" || !canonical.includes(target))
+      || JSON.stringify(sharedTargets) !== JSON.stringify(canonical)
+      || !sharedTargets.includes("win32/x64")) throw new Error("DESKTOP_CANDIDATE_SHARED_TARGETS_INVALID");
+  }
   if (!(now instanceof Date) || !Number.isFinite(now.getTime())) throw new Error("DESKTOP_CANDIDATE_DATE_INVALID");
-  if (metadata.platform !== "win32" || metadata.arch !== "x64") throw new Error("DESKTOP_CANDIDATE_WINDOWS_X64_REQUIRED");
+  const candidatePlatform = sharedTargets ? "win32" : metadata.platform;
+  const candidateArch = sharedTargets ? "x64" : metadata.arch;
+  if (!sharedTargets && (metadata.platform !== "win32" || metadata.arch !== "x64")) throw new Error("DESKTOP_CANDIDATE_WINDOWS_X64_REQUIRED");
   resourcesDir = await fs.realpath(resourcesDir); desktopDir = await fs.realpath(desktopDir);
   outputRoot = await resolveOutput(outputRoot); privateKeyFile = await fs.realpath(privateKeyFile);
   if (contains(resourcesDir, privateKeyFile)) throw new Error("DESKTOP_RELEASE_PRIVATE_KEY_INSIDE_RESOURCES");
   if ([desktopDir, outputRoot].some(directory => contains(directory, privateKeyFile))) throw new Error("DESKTOP_CANDIDATE_PRIVATE_KEY_INSIDE_INPUT_OR_OUTPUT");
   if ([resourcesDir, desktopDir].some(input => contains(input, outputRoot) || contains(outputRoot, input))) throw new Error("DESKTOP_CANDIDATE_OUTPUT_OVERLAP");
   const plan = planFile ? await readDesktopReleasePlan({ root: planRoot ?? path.resolve(desktopDir, "../.."), file: planFile, allowDirty }) : undefined;
-  if (plan && (plan.keyId !== metadata.keyId || !plan.platformSet.includes(`${metadata.platform}/${metadata.arch}`))) throw new Error("DESKTOP_CANDIDATE_PLAN_METADATA_MISMATCH");
+  if (plan && (plan.keyId !== metadata.keyId || !plan.platformSet.includes(`${candidatePlatform}/${candidateArch}`)
+    || (sharedTargets && JSON.stringify(sharedTargets) !== JSON.stringify(plan.platformSet)))) throw new Error("DESKTOP_CANDIDATE_PLAN_METADATA_MISMATCH");
   const shellVersion = plan?.shellVersion ?? (await readJson(path.join(desktopDir, "package.json"))).version;
   if (typeof shellVersion !== "string" || !/^\d+\.\d+(?:\.\d+)?$/.test(shellVersion)) throw new Error("DESKTOP_SHELL_VERSION_INVALID");
   const resources = await resourceInputs(resourcesDir), shell = await shellInputs(desktopDir), notes = await fileDigest(notesFile);
@@ -187,7 +200,7 @@ export async function prepareRelease({ resourcesDir, outputRoot, metadata, priva
   const key = crypto.createPrivateKey(keyBytes), publicKey = crypto.createPublicKey(key);
   if (key.asymmetricKeyType !== "ed25519" || !trustedKeys[metadata.keyId]
     || !publicKey.equals(trustedKeys[metadata.keyId])) throw new Error("DESKTOP_CANDIDATE_SIGNING_KEY_MISMATCH");
-  await validateRuntime({ resourcesDir });
+  await validateRuntime({ resourcesDir, targets: sharedTargets ?? undefined });
   const inputFingerprint = crypto.createHash("sha256").update(JSON.stringify(canonical({ resources, shell, notes, metadata, plan,
     publicKey: publicKey.export({ type: "spki", format: "pem" }) }))).digest("hex");
   baselineVersion ??= (await readJson(new URL("../../../package.json", import.meta.url))).version;
@@ -214,7 +227,8 @@ export async function prepareRelease({ resourcesDir, outputRoot, metadata, priva
       const version = plan?.version ?? releaseVersioning.computeNextReleaseVersion(baseline, now);
       record = { schemaVersion: 1, inputFingerprint, shellVersion,
         ...(plan ? { sourceCommit: plan.sourceCommit, shellInputFingerprint: plan.shellInputFingerprint } : {}),
-        metadata: { ...metadata, ...(plan ? { webVersion: plan.webVersion, clientVersion: plan.clientVersion, dbSchemaVersion: plan.dbSchemaVersion } : {}),
+        metadata: { ...metadata, ...(sharedTargets ? { platform: candidatePlatform, arch: candidateArch } : {}),
+          ...(plan ? { webVersion: plan.webVersion, clientVersion: plan.clientVersion, dbSchemaVersion: plan.dbSchemaVersion } : {}),
           releaseId: `desktop-${version}`, version, createdAt: plan?.createdAt ?? now.toISOString() }, resources, notes, installer: null };
       directory = path.join(outputRoot, version);
       await fs.mkdir(directory);
@@ -224,9 +238,13 @@ export async function prepareRelease({ resourcesDir, outputRoot, metadata, priva
     await log({ code: "DESKTOP_CANDIDATE_STARTED", releaseId: record.metadata.releaseId });
     if (record.installer) return await verifyPreparedRelease({ directory });
     const bundleDir = path.join(directory, "bundle");
-    if (!await exists(bundleDir)) await buildReleaseBundle({ resourcesDir, outputDir: bundleDir, metadata: record.metadata, privateKeyFile, requireHeldStartup: true });
+    if (!await exists(bundleDir)) {
+      const bundleMetadata = sharedTargets ? { ...record.metadata, targets: sharedTargets } : record.metadata;
+      if (sharedTargets) { delete bundleMetadata.platform; delete bundleMetadata.arch; }
+      await buildReleaseBundle({ resourcesDir, outputDir: bundleDir, metadata: bundleMetadata, privateKeyFile, requireHeldStartup: true });
+    }
     const manifest = await readJson(path.join(bundleDir, "manifest.json"));
-    await verifyReleaseBundlePayload({ directory: resourcesDir, manifest, trustedKeys, platform: metadata.platform, arch: metadata.arch,
+    await verifyReleaseBundlePayload({ directory: resourcesDir, manifest, trustedKeys, platform: candidatePlatform, arch: candidateArch,
       requireHeldStartup: true, requireFresh: true });
     const installationResources = path.join(directory, "installation-resources");
     if (!await exists(installationResources)) {

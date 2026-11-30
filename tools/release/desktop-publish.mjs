@@ -47,9 +47,17 @@ async function readJson(file) {
   return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(await fs.readFile(file)));
 }
 
+/** 资源运行时标记允许多平台目标；旧标记仍按单平台事实匹配。 */
+function runtimeSupportsTarget(runtime, platform, arch) {
+  if (!runtime || !Number.isSafeInteger(runtime.nodeMajor) || runtime.nodeMajor <= 0
+    || typeof runtime.modules !== "string" || !/^[1-9]\d*$/u.test(runtime.modules)) return false;
+  if (runtime.schemaVersion === 1) return runtime.platform === platform && runtime.arch === arch;
+  return runtime.schemaVersion === 2 && Array.isArray(runtime.targets) && runtime.targets.includes(`${platform}/${arch}`);
+}
+
 /** 校验一个平台资源包，返回已验签 manifest。 */
 async function verifyBundle({ bundleDir, trustFile, plan, platform, arch }) {
-  const { assertTrustedReleaseKeys, verifyReleaseBundlePayload, verifyReleaseBundleSignature, extractReleaseBundle } = await loadSigning();
+  const { assertTrustedReleaseKeys, releaseBundleSupportsTarget, verifyReleaseBundlePayload, verifyReleaseBundleSignature, extractReleaseBundle } = await loadSigning();
   const manifestPath = path.join(bundleDir, "manifest.json");
   const archivePath = path.join(bundleDir, "bundle.tar.gz");
   const trustedKeys = assertTrustedReleaseKeys(await readJson(trustFile));
@@ -58,7 +66,7 @@ async function verifyBundle({ bundleDir, trustFile, plan, platform, arch }) {
     || manifest.webVersion !== plan.webVersion || manifest.clientVersion !== plan.clientVersion
     || manifest.protocolVersion !== plan.protocolVersion || manifest.capabilityVersion !== plan.capabilityVersion
     || manifest.dbSchemaVersion !== plan.dbSchemaVersion || manifest.keyId !== plan.keyId
-    || manifest.platform !== platform || manifest.arch !== arch) throw new Error(`DESKTOP_RESOURCE_PLAN_MISMATCH: ${platform}/${arch}`);
+    || !releaseBundleSupportsTarget(manifest, platform, arch)) throw new Error(`DESKTOP_RESOURCE_PLAN_MISMATCH: ${platform}/${arch}`);
   const archive = await digestFile(archivePath);
   if (archive.sha256 !== manifest.archiveSha256 || archive.size !== manifest.archiveSize) throw new Error(`DESKTOP_RESOURCE_ARCHIVE_MISMATCH: ${platform}/${arch}`);
   const scratch = await fs.mkdtemp(path.join(os.tmpdir(), "codeflow-resource-verify-"));
@@ -67,7 +75,7 @@ async function verifyBundle({ bundleDir, trustFile, plan, platform, arch }) {
     await verifyReleaseBundlePayload({ directory: scratch, manifest, trustedKeys, platform, arch,
       requireFresh: true, requireHeldStartup: true });
     const runtime = await readJson(path.join(scratch, "client/desktop-runtime.json"));
-    if (!runtime || runtime.platform !== platform || runtime.arch !== arch) throw new Error(`DESKTOP_RESOURCE_RUNTIME_MISMATCH: ${platform}/${arch}`);
+    if (!runtimeSupportsTarget(runtime, platform, arch)) throw new Error(`DESKTOP_RESOURCE_RUNTIME_MISMATCH: ${platform}/${arch}`);
   } finally {
     await fs.rm(scratch, { recursive: true, force: true });
   }
@@ -76,7 +84,7 @@ async function verifyBundle({ bundleDir, trustFile, plan, platform, arch }) {
 
 /** 在 publication 目录上复验资源包；登记前不信任本地生成结果。 */
 export async function verifyResourcePublication({ outputDir, trustFile, trustedKeysFile, plan: expectedPlan = null }) {
-  const { assertTrustedReleaseKeys, verifyReleaseBundlePayload, verifyReleaseBundleSignature, extractReleaseBundle } = await loadSigning();
+  const { assertTrustedReleaseKeys, releaseBundleSupportsTarget, verifyReleaseBundlePayload, verifyReleaseBundleSignature, extractReleaseBundle } = await loadSigning();
   const trustPath = trustFile ?? trustedKeysFile;
   const plan = await readJson(path.join(outputDir, "desktop-release-plan.json"));
   const input = await readJson(path.join(outputDir, "publish-input.json"));
@@ -95,10 +103,11 @@ export async function verifyResourcePublication({ outputDir, trustFile, trustedK
     const target = path.join(outputDir, "artifacts", variant.archiveSha256);
     const manifest = verifyReleaseBundleSignature(await readJson(path.join(target, "manifest.json")), trustedKeys,
       { platform, arch, requireFresh: true });
+    if (manifest.schemaVersion === 3 && plan.environment !== "test") throw new Error("DESKTOP_SHARED_RESOURCES_TEST_ONLY");
     if (manifest.releaseId !== plan.releaseId || manifest.version !== plan.version || manifest.webVersion !== plan.webVersion
       || manifest.clientVersion !== plan.clientVersion || manifest.protocolVersion !== plan.protocolVersion
       || manifest.capabilityVersion !== plan.capabilityVersion || manifest.dbSchemaVersion !== plan.dbSchemaVersion
-      || manifest.keyId !== plan.keyId || manifest.platform !== platform || manifest.arch !== arch
+      || manifest.keyId !== plan.keyId || !releaseBundleSupportsTarget(manifest, platform, arch)
       || manifest.archiveSha256 !== variant.archiveSha256) {
       throw new Error(`DESKTOP_RESOURCE_PUBLICATION_PLAN_MISMATCH: ${key}`);
     }
@@ -124,24 +133,47 @@ export async function verifyResourcePublication({ outputDir, trustFile, trustedK
 }
 
 /** 汇总各平台资源包，生成无安装包的 resource publication。 */
-export async function prepareResourcePublication({ plan, artifactsRoot, outputDir, trustFile, publishedAt = Date.now() }) {
+export async function prepareResourcePublication({ plan, artifactsRoot, outputDir, trustFile, sharedBundleDir = null, sharedResourcesDir = null,
+  publishedAt = Date.now() }) {
   await fs.access(trustFile);
   try { await fs.access(outputDir); throw new Error(`DESKTOP_RESOURCE_PUBLICATION_EXISTS: ${outputDir}`); }
   catch (error) { if (error.code !== "ENOENT") throw error; }
+  if (Boolean(sharedBundleDir) !== Boolean(sharedResourcesDir)) throw new Error("DESKTOP_RESOURCE_SHARED_ARGUMENTS_INVALID");
+  if (sharedBundleDir && sharedResourcesDir) {
+    // 共享资源目录与待发布 bundle 必须来自同一份基线，避免安装器和在线资源错配。
+    const baseline = await fs.readFile(path.join(sharedResourcesDir, "baseline-release-manifest.json")).catch(error => {
+      if (error.code === "ENOENT") throw new Error("DESKTOP_RESOURCE_SHARED_BASELINE_MISSING");
+      throw error;
+    });
+    const manifest = await fs.readFile(path.join(sharedBundleDir, "manifest.json")).catch(error => {
+      if (error.code === "ENOENT") throw new Error("DESKTOP_RESOURCE_SHARED_BUNDLE_MISSING");
+      throw error;
+    });
+    if (!baseline.equals(manifest)) throw new Error("DESKTOP_RESOURCE_SHARED_MANIFEST_MISMATCH");
+  }
   await fs.mkdir(path.dirname(outputDir), { recursive: true });
   const staging = await fs.mkdtemp(`${outputDir}.build-`);
   try {
-    const variants = [];
+    const variants = [], materialized = new Map();
     for (const key of plan.platformSet) {
       const [platform, arch] = key.split("/");
-      const bundleDir = path.join(artifactsRoot, platformDirectory(key), "bundle");
+      const bundleDir = sharedBundleDir ?? path.join(artifactsRoot, platformDirectory(key), "bundle");
       try { await fs.access(path.join(bundleDir, "manifest.json")); await fs.access(path.join(bundleDir, "bundle.tar.gz")); }
       catch (error) { if (error.code === "ENOENT") throw new Error(`DESKTOP_RESOURCE_ARTIFACTS_MISSING: ${key}`); throw error; }
       const verified = await verifyBundle({ bundleDir, trustFile, plan, platform, arch });
+      if (verified.manifest.schemaVersion === 3 && plan.environment !== "test") throw new Error("DESKTOP_SHARED_RESOURCES_TEST_ONLY");
       const target = path.join(staging, "artifacts", verified.manifest.archiveSha256);
-      await fs.mkdir(target, { recursive: true });
-      for (const name of ["manifest.json", "bundle.tar.gz"]) await fs.copyFile(path.join(bundleDir, name), path.join(target, name));
-      await copyBuildOrigin(bundleDir, target);
+      if (materialized.has(verified.manifest.archiveSha256)) {
+        // 共享归档必须对应同一份清单字节，不能用一个平台清单覆盖另一个平台。
+        const existingManifest = await fs.readFile(path.join(target, "manifest.json"));
+        const incomingManifest = await fs.readFile(path.join(bundleDir, "manifest.json"));
+        if (!existingManifest.equals(incomingManifest)) throw new Error(`DESKTOP_RESOURCE_PUBLICATION_MANIFEST_CONFLICT: ${key}`);
+      } else {
+        await fs.mkdir(target, { recursive: true });
+        for (const name of ["manifest.json", "bundle.tar.gz"]) await fs.copyFile(path.join(bundleDir, name), path.join(target, name));
+        await copyBuildOrigin(bundleDir, target);
+        materialized.set(verified.manifest.archiveSha256, key);
+      }
       variants.push({ platform, arch, archiveSha256: verified.manifest.archiveSha256 });
     }
     const input = { releaseId: plan.releaseId, publishedAt, variants: plan.platformSet.map(key => {

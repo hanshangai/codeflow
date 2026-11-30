@@ -4,7 +4,7 @@ import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { desktopDeviceRequestTarget } from "@codeflowai/shared/desktop-device-auth";
 import { verifyReleaseBundleSignature, type TrustedReleaseKeys } from "@codeflowai/shared/desktop-release-signing";
-import { assertReleaseBundleManifest, type ReleaseBundleManifest } from "@codeflowai/shared";
+import { assertReleaseBundleManifest, releaseBundleSupportsTarget, type ReleaseBundleManifest } from "@codeflowai/shared";
 import type { createDesktopUpdateTransport } from "./updateTransport.js";
 import { preserveUpdateNetworkCancellation, type UpdateNetworkRetry } from "./updateNetworkRetry.js";
 
@@ -58,7 +58,7 @@ export function verifyDownloadManifest(input: Pick<DownloadOptions, "manifestByt
       ? /^(DESKTOP_RELEASE_(?:UNTRUSTED_KEY|SIGNATURE_INVALID|PUBLIC_KEY_INVALID))(?:$|:)/.exec(cause.message)?.[1] : undefined;
     throw new DownloadError(code ?? "DESKTOP_RELEASE_MANIFEST_INVALID", requestId, code ? new Error(code) : cause);
   }
-  if (manifest.platform !== (input.platform ?? process.platform) || manifest.arch !== (input.arch ?? process.arch)) {
+  if (!releaseBundleSupportsTarget(manifest, input.platform ?? process.platform, input.arch ?? process.arch)) {
     throw new DownloadError("DESKTOP_RELEASE_PLATFORM_MISMATCH", requestId);
   }
   if (Date.parse(manifest.expiresAt) <= (input.now?.() ?? Date.now())) throw new DownloadError("DESKTOP_RELEASE_EXPIRED", requestId);

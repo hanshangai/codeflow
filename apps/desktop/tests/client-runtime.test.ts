@@ -200,6 +200,23 @@ test("runtime rejects signed Node or ABI incompatibility before spawning and log
   child.emit("exit", 0, null);
 });
 
+test("runtime accepts schema 2 shared marker only when host target and ABI match", async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "codeflow-runtime-shared-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const entry = path.join(root, "client", "dist", "index.cjs"), dataDir = path.join(root, "data");
+  await fs.mkdir(path.dirname(entry), { recursive: true });
+  const marker = { schemaVersion: 2, targets: [`${process.platform}/${process.arch}`],
+    nodeMajor: Number(process.versions.node.split(".")[0]), modules: process.versions.modules };
+  await fs.writeFile(path.join(root, "client", "desktop-runtime.json"), JSON.stringify(marker), "utf8");
+  const child = new FakeChild(false), runtime = createClientRuntime({ entry, dataDir, spawn: () => child });
+  await runtime.start(); child.emit("exit", 0, null);
+  for (const mutation of [{ targets: ["win32/arm64"] }, { nodeMajor: marker.nodeMajor + 1 }, { modules: "0" }]) {
+    await fs.writeFile(path.join(root, "client", "desktop-runtime.json"), JSON.stringify({ ...marker, ...mutation }), "utf8");
+    const blocked = createClientRuntime({ entry, dataDir, spawn() { assert.fail("incompatible shared runtime spawned"); } });
+    await assert.rejects(blocked.start(), /CLIENT_RUNTIME_INCOMPATIBLE/u);
+  }
+});
+
 test("start waits for the child spawn event", async (t) => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "codeflow-desktop-runtime-"));
   t.after(() => fs.rm(dataDir, { recursive: true, force: true }));

@@ -32,13 +32,17 @@ export async function buildReleaseBundle({ resourcesDir, outputDir, metadata, pr
     runTar(["-czf", archivePath, "-C", staging, "web", "client"], { stdio: ["ignore", "pipe", "pipe"] });
     const archive = await fs.readFile(archivePath);
     const privateKey = await fs.readFile(keyPath);
-    const manifest = signReleaseBundleManifest({ ...metadata, schemaVersion: 2, webSha256, clientSha256,
+    const manifest = signReleaseBundleManifest({ ...metadata, schemaVersion: Array.isArray(metadata.targets) ? 3 : 2, webSha256, clientSha256,
       packageSha256: computeReleasePackageSha256(webSha256, clientSha256), files,
       archiveSha256: crypto.createHash("sha256").update(archive).digest("hex"), archiveSize: archive.byteLength,
     }, privateKey);
-    if (requireHeldStartup) await verifyReleaseBundlePayload({ directory: staging, manifest,
-      trustedKeys: { [manifest.keyId]: crypto.createPublicKey(privateKey) }, platform: manifest.platform, arch: manifest.arch,
-      requireHeldStartup: true, requireFresh: true });
+    if (requireHeldStartup) {
+      const [platform, arch] = manifest.schemaVersion === 2
+        ? [manifest.platform, manifest.arch] : manifest.targets[0].split("/");
+      await verifyReleaseBundlePayload({ directory: staging, manifest,
+        trustedKeys: { [manifest.keyId]: crypto.createPublicKey(privateKey) }, platform, arch,
+        requireHeldStartup: true, requireFresh: true });
+    }
     await fs.writeFile(path.join(staging, "manifest.json"), `${JSON.stringify(manifest)}\n`, "utf8");
     /** Windows 索引/杀毒会短暂占用新目录；有界重试，超时后保留原始失败。 */
     for (let attempt = 0; ; attempt++) {

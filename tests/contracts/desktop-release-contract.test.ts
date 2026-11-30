@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { generateKeyPairSync } from "node:crypto";
 
-import { assertReleaseBundleManifest, serializeReleaseBundlePayload } from "../../packages/shared/src/desktopReleaseContract.js";
+import { assertReleaseBundleManifest, releaseBundleSupportsTarget, serializeReleaseBundlePayload } from "../../packages/shared/src/desktopReleaseContract.js";
 import { assertTrustedReleaseKeys, signReleaseBundleManifest, verifyReleaseBundleSignature } from "../../packages/shared/src/desktopReleaseSigning.js";
 
 /** 固定合同样本不依赖磁盘、现有发布或生产签名材料。 */
@@ -26,6 +26,29 @@ test("schema 2 has one canonical signature payload independent of object inserti
   assert.equal(serializeReleaseBundlePayload(manifest), serializeReleaseBundlePayload(value));
 });
 
+/** 同一份资源归档由 schema 3 清单声明全部可安装目标。 */
+function sharedPayload() {
+  const { platform: _platform, arch: _arch, ...rest } = payload();
+  return { ...rest, schemaVersion: 3 as const, targets: ["win32/x64", "darwin/x64", "darwin/arm64"] };
+}
+
+test("schema 3 shares one archive across targets while keeping schema 2 readable", () => {
+  const value = sharedPayload();
+  assert.equal(serializeReleaseBundlePayload(value),
+    serializeReleaseBundlePayload(Object.fromEntries(Object.entries(value).reverse())));
+  assert.match(serializeReleaseBundlePayload(value), /"dbSchemaVersion":88,"targets":\["win32\/x64","darwin\/x64","darwin\/arm64"\]/u);
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const manifest = signReleaseBundleManifest(value, privateKey);
+  const verified = verifyReleaseBundleSignature(manifest, { fixture: publicKey }, { platform: "darwin", arch: "arm64" });
+  assert.equal(releaseBundleSupportsTarget(verified, "darwin", "arm64"), true);
+  assert.equal(releaseBundleSupportsTarget(verified, "win32", "arm64"), false);
+  assert.throws(() => verifyReleaseBundleSignature(manifest, { fixture: publicKey }, { platform: "win32", arch: "arm64" }), /PLATFORM_MISMATCH/);
+  for (const targets of [[], ["darwin/arm64", "win32/x64"], ["win32/x64", "win32/x64"], ["linux/x64"], ["win32/arm64"]]) {
+    assert.throws(() => assertReleaseBundleManifest({ ...manifest, targets }), /targets/);
+  }
+  assert.throws(() => assertReleaseBundleManifest({ ...manifest, platform: "win32" }), /完整绑定包/);
+});
+
 test("real Ed25519 rejects tampering, unknown keys and an unrelated signature", () => {
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
   const manifest = signReleaseBundleManifest(payload(), privateKey);
@@ -45,7 +68,11 @@ test("rejects old schemas, unknown fields, unsupported capabilities and platform
     { createdAt: "2026-10-24" }, { expiresAt: "2026-10-23T00:00:00.000Z" }]) {
     assert.throws(() => assertReleaseBundleManifest({ ...manifest, ...change }), /完整绑定包/);
   }
-  for (const arch of ["x64", "arm64"]) assert.equal(assertReleaseBundleManifest({ ...manifest, platform: "darwin", arch }).arch, arch);
+  for (const arch of ["x64", "arm64"]) {
+    const parsed = assertReleaseBundleManifest({ ...manifest, platform: "darwin", arch });
+    assert.equal(parsed.schemaVersion, 2);
+    if (parsed.schemaVersion === 2) assert.equal(parsed.arch, arch);
+  }
 });
 
 test("file inventory is exact, portable, ordered and contains both runtime entries", () => {

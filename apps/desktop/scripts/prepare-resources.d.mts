@@ -12,10 +12,13 @@ export function prepareDesktopResources(input: {
   cliRuntimeManifestFile?: string;
   runtimeExecutable?: string;
   expectedClientVersion?: string;
+  targets?: string[];
 }): Promise<void>;
 
 export function verifyDesktopClientRuntime(input: {
   clientDir: string;
   runtimeExecutable?: string;
   expectedClientVersion?: string;
-}): Promise<{ schemaVersion: number; platform: string; arch: string; nodeMajor: number; modules: string }>;
+  targets?: string[];
+}): Promise<{ schemaVersion: 1; platform: string; arch: string; nodeMajor: number; modules: string }
+  | { schemaVersion: 2; targets: string[]; nodeMajor: number; modules: string }>;

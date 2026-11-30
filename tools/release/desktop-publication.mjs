@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url";
 import { createRequire } from "node:module";
 
 const requireShared = createRequire(new URL("../../packages/shared/package.json", import.meta.url));
-const { assertTrustedReleaseKeys, verifyReleaseBundlePayload, verifyReleaseBundleSignature } =
+const { assertTrustedReleaseKeys, releaseBundleSupportsTarget, releaseBundleTargets, verifyReleaseBundlePayload, verifyReleaseBundleSignature } =
   await import(pathToFileURL(requireShared.resolve("@codeflowai/shared/desktop-release-signing")).href);
 const { extractReleaseBundle } = await import(pathToFileURL(requireShared.resolve("@codeflowai/shared/desktop-release-extract")).href);
 const { assertDesktopReleasePlatforms, DESKTOP_RELEASE_PLATFORMS, formatDesktopVersion, readDesktopReleaseEnvironment } =
@@ -73,22 +73,28 @@ function same(left, right) {
 
 /** 按目标环境核实际平台，只产生原 publish 合同，不推导设备或放量策略。 */
 function publishInput(manifests, publishedAt, environment) {
-  const selected = manifests.map(item => `${item.platform}/${item.arch}`);
+  const selected = manifests.flatMap(item => releaseBundleTargets(item));
   // 正式入口保留原三平台失败码；测试入口仍拒绝空集合、重复和未知平台。
-  if (environment === "production" && (selected.length !== 3 || platforms.some(key => selected.filter(item => item === key).length !== 1))) {
+  if (environment === "production" && (selected.length !== 3 || platforms.some(key => !selected.includes(key)))) {
     throw new Error("DESKTOP_PUBLICATION_THREE_PLATFORMS_REQUIRED");
   }
   assertDesktopReleasePlatforms(selected, environment);
-  // Server按归档摘要定位唯一manifest，不能把两个平台写到同一摘要目录。
-  if (new Set(manifests.map(item => item.archiveSha256)).size !== manifests.length) throw new Error("DESKTOP_PUBLICATION_ARCHIVE_IDENTITY_CONFLICT");
+  // 同一归档只能对应同一份清单；共享资源允许三个平台复用同一摘要。
+  const byArchive = new Map();
+  for (const manifest of manifests) {
+    const existing = byArchive.get(manifest.archiveSha256);
+    if (existing && JSON.stringify(existing) !== JSON.stringify(manifest)) throw new Error("DESKTOP_PUBLICATION_ARCHIVE_IDENTITY_CONFLICT");
+    byArchive.set(manifest.archiveSha256, manifest);
+  }
   const first = manifests[0];
   if (!/^\d{4}\.\d{2}\.\d{2}\.\d+$/u.test(first.version) || manifests.some(item => item.releaseId !== first.releaseId || item.version !== first.version
     || item.webVersion !== first.webVersion || item.clientVersion !== first.clientVersion || item.dbSchemaVersion !== first.dbSchemaVersion
     || item.protocolVersion !== first.protocolVersion || item.capabilityVersion !== first.capabilityVersion)) throw new Error("DESKTOP_PUBLICATION_VERSION_MISMATCH");
   if (!Number.isSafeInteger(publishedAt) || publishedAt <= 0) throw new Error("DESKTOP_PUBLICATION_TIME_INVALID");
   return { releaseId: first.releaseId, publishedAt, variants: platforms.filter(key => selected.includes(key)).map(key => {
-    const manifest = manifests.find(item => `${item.platform}/${item.arch}` === key);
-    return { platform: manifest.platform, arch: manifest.arch, archiveSha256: manifest.archiveSha256 };
+    const [platform, arch] = key.split("/");
+    const manifest = manifests.find(item => releaseBundleSupportsTarget(item, platform, arch));
+    return { platform, arch, archiveSha256: manifest.archiveSha256 };
   }) };
 }
 
@@ -99,13 +105,16 @@ async function verifyArchive(directory, trustedKeys, requiredRuntime) {
   let failure;
   try {
     await extractReleaseBundle({ archivePath: path.join(directory, "bundle.tar.gz"), stagingDir: scratch, manifest });
-    await verifyReleaseBundlePayload({ directory: scratch, manifest, trustedKeys, platform: manifest.platform, arch: manifest.arch,
+    const [platform, arch] = releaseBundleTargets(manifest)[0].split("/");
+    await verifyReleaseBundlePayload({ directory: scratch, manifest, trustedKeys, platform, arch,
       requireFresh: true, requireHeldStartup: true });
     const runtime = await readJson(path.join(scratch, "client/desktop-runtime.json"));
-    if (!runtime || runtime.schemaVersion !== 1 || runtime.platform !== manifest.platform || runtime.arch !== manifest.arch
+    const runtimeTargets = runtime?.schemaVersion === 1 ? [`${runtime.platform}/${runtime.arch}`]
+      : runtime?.schemaVersion === 2 && Array.isArray(runtime.targets) ? runtime.targets : [];
+    if (!runtime || releaseBundleTargets(manifest).some(target => !runtimeTargets.includes(target))
       || !Number.isSafeInteger(runtime.nodeMajor) || runtime.nodeMajor <= 0 || typeof runtime.modules !== "string" || !/^[1-9]\d*$/u.test(runtime.modules)
       || requiredRuntime && (runtime.nodeMajor !== requiredRuntime.nodeMajor || runtime.modules !== requiredRuntime.modules)) {
-      throw new Error(`DESKTOP_CLIENT_RUNTIME_INCOMPATIBLE: ${manifest.releaseId} ${manifest.platform}/${manifest.arch}; expected Node=${requiredRuntime?.nodeMajor}, ABI=${requiredRuntime?.modules}; actual ${runtime?.platform}/${runtime?.arch}, Node=${runtime?.nodeMajor}, ABI=${runtime?.modules}`);
+      throw new Error(`DESKTOP_CLIENT_RUNTIME_INCOMPATIBLE: ${manifest.releaseId}; expected targets=${releaseBundleTargets(manifest).join(",")}, Node=${requiredRuntime?.nodeMajor}, ABI=${requiredRuntime?.modules}; actual targets=${runtimeTargets.join(",")}, Node=${runtime?.nodeMajor}, ABI=${runtime?.modules}`);
     }
     return { manifest, runtime };
   } catch (error) { failure = error; throw error; }
@@ -127,15 +136,16 @@ export async function verifyPreparedPublication({ outputDir, trustedKeysFile, en
   let requiredRuntime;
   for (const variant of input.variants) {
     const { manifest, runtime } = await verifyArchive(path.join(outputDir, "artifacts", variant.archiveSha256), trustedKeys, requiredRuntime);
-    if (manifest.archiveSha256 !== variant.archiveSha256 || manifest.platform !== variant.platform || manifest.arch !== variant.arch) throw new Error("DESKTOP_PUBLICATION_VARIANT_MISMATCH");
+    if (manifest.schemaVersion === 3 && environment !== "test") throw new Error("DESKTOP_SHARED_RESOURCES_TEST_ONLY");
+    if (manifest.archiveSha256 !== variant.archiveSha256 || !releaseBundleSupportsTarget(manifest, variant.platform, variant.arch)) throw new Error("DESKTOP_PUBLICATION_VARIANT_MISMATCH");
     requiredRuntime ??= runtime;
-    manifests.push(manifest);
+    if (!manifests.some(item => JSON.stringify(item) === JSON.stringify(manifest))) manifests.push(manifest);
   }
   const expected = publishInput(manifests, input.publishedAt, environment);
-  const windows = manifests.find(item => item.platform === "win32" && item.arch === "x64");
+  const windows = manifests.find(item => releaseBundleSupportsTarget(item, "win32", "x64"));
   if (!windows || !same(input, expected) || candidate.metadata.releaseId !== input.releaseId || candidate.metadata.version !== manifests[0].version
     || candidate.metadata.platform !== "win32" || candidate.metadata.arch !== "x64"
-    || Object.entries(candidate.metadata).some(([key, value]) => windows[key] !== value)) throw new Error("DESKTOP_PUBLICATION_INPUT_MISMATCH");
+    || Object.entries(candidate.metadata).some(([key, value]) => key !== "platform" && key !== "arch" && !same(windows[key], value))) throw new Error("DESKTOP_PUBLICATION_INPUT_MISMATCH");
   const registration = { schemaVersion: 1, kind: "full-installer", releaseId: input.releaseId, version: candidate.metadata.version,
     platform: "win32", arch: "x64", size: candidate.installer.size, sha256: candidate.installer.sha256, publishedAt: input.publishedAt };
   /** 新导出使用展示版本；旧发布目录仍接受内部版本名，保证相同命令可复验历史材料。 */
@@ -162,13 +172,21 @@ export async function preparePublication({ candidateDir, additionalBundleDirs = 
   const sources = [path.join(candidateDir, "bundle"), ...await Promise.all(additionalBundleDirs.map(directory => fs.realpath(directory)))];
   if ([candidateDir, trustedKeysFile, ...sources].some(input => contains(input, outputDir) || contains(outputDir, input))) throw new Error("DESKTOP_PUBLICATION_OUTPUT_OVERLAP");
   const candidate = await verifyPreparedRelease({ directory: candidateDir }), trustedKeys = assertTrustedReleaseKeys(await readJson(trustedKeysFile));
-  const manifests = [];
+  const verifiedSources = [], byArchive = new Map();
   let requiredRuntime;
   for (const source of sources) {
     const { manifest, runtime } = await verifyArchive(source, trustedKeys, requiredRuntime);
+    if (manifest.schemaVersion === 3 && environment !== "test") throw new Error("DESKTOP_SHARED_RESOURCES_TEST_ONLY");
     requiredRuntime ??= runtime;
-    manifests.push(manifest);
+    const existing = byArchive.get(manifest.archiveSha256);
+    if (existing) {
+      if (JSON.stringify(existing.manifest) !== JSON.stringify(manifest)) throw new Error("DESKTOP_PUBLICATION_ARCHIVE_IDENTITY_CONFLICT");
+      // schema 3 共享清单可被多个安装器来源复用；schema 2 重复平台保留原有报错路径。
+      if (manifest.schemaVersion === 3) continue;
+    } else byArchive.set(manifest.archiveSha256, { manifest, source });
+    verifiedSources.push({ manifest, source });
   }
+  const manifests = verifiedSources.map(item => item.manifest);
   if (await exists(outputDir)) {
     const existing = await verifyPreparedPublication({ outputDir, trustedKeysFile, environment });
     if (!same(existing.publishInput, publishInput(manifests, publishedAt ?? existing.publishInput.publishedAt, environment))
@@ -179,9 +197,12 @@ export async function preparePublication({ candidateDir, additionalBundleDirs = 
   await fs.mkdir(path.dirname(outputDir), { recursive: true });
   const staging = await fs.mkdtemp(`${outputDir}.build-`);
   try {
-    for (const [index, manifest] of manifests.entries()) {
+    const copied = new Set();
+    for (const { manifest, source } of verifiedSources) {
+      if (copied.has(manifest.archiveSha256)) continue;
       const target = path.join(staging, "artifacts", manifest.archiveSha256); await fs.mkdir(target, { recursive: true });
-      for (const name of ["manifest.json", "bundle.tar.gz"]) await fs.copyFile(path.join(sources[index], name), path.join(target, name));
+      for (const name of ["manifest.json", "bundle.tar.gz"]) await fs.copyFile(path.join(source, name), path.join(target, name));
+      copied.add(manifest.archiveSha256);
     }
     const fullInstaller = { schemaVersion: 1, kind: "full-installer", releaseId: input.releaseId, version: candidate.metadata.version,
       platform: "win32", arch: "x64", fileName: `CodeFlowAI-${publicVersion(candidate)}-win32-x64.exe`,
