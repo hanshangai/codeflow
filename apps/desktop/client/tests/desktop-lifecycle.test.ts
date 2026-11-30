@@ -1304,15 +1304,13 @@ test(`D09 control causes retain ${method} ${String(original)} and ${boundary} fa
   await assert.rejects(lifecycle.drainRequests(), cause => cause === stopped);
 });
 
-test("desktop lifecycle publishes terminal events and rejects malformed ownership", async () => {
-  const channel = createChannel(), sent: unknown[] = [];
-  channel.send = (message, callback) => { sent.push(message); callback(null); };
+test("desktop lifecycle rejects removed terminal events", async () => {
+  const channel = createChannel();
+  channel.send = (_message, callback) => { callback(null); };
   const lifecycle = createDesktopLifecycle(channel, "terminal-events", { abortStartup: () => assert.fail("unexpected abort") });
   await lifecycle.ready(() => {}, healthy);
   const event = { t: "terminal.output" as const, clientId: "local-client", workspaceId: "local:workspace", terminalId: "term-1", data: "ok" };
-  lifecycle.publishEvent(event);
-  assert.deepEqual(sent[1], { t: "desktop.event", requestId: "terminal-events", event });
-  assert.throws(() => lifecycle.publishEvent({ ...event, workspaceId: "" } as any), /DESKTOP_EVENT_INVALID/u);
+  assert.throws(() => lifecycle.publishEvent(event), /DESKTOP_EVENT_INVALID/u);
 });
 
 test("desktop lifecycle refuses terminal events before ready", () => {

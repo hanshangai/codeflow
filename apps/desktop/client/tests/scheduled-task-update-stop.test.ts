@@ -126,7 +126,6 @@ async function fixture(run: (f: {
   const control = createDesktopUpdateControl({
     context, requestId: "script-update", timeoutMs: 4_000, scheduledTaskScheduler: scheduler,
     queueDispatcher: { hasInFlightWork: () => false, assertNoFailure() {}, resumeWorkspace: () => {} },
-    terminalManager: { hasRunningTerminals: () => false, stopAllForUpdate: async () => {} },
     hasBlockingTransaction: () => false, hasKnowledgeWork: () => false, stopKnowledgeWork: async () => {},
     hasAssetDraftWork: () => false, stopAssetDraftWork: async () => {}, interruptTurn: async () => {},
   });

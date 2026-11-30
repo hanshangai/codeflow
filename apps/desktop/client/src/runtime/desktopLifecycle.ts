@@ -1,5 +1,5 @@
 import type { DesktopApiRequest, DesktopApiRequestMessage, DesktopApiResponse, DesktopApiResponseMessage, DesktopClientHealth, DesktopClientReadyMessage, DesktopEvent, DesktopEventMessage, DesktopRuntimeRequest, DesktopUpdateControlRequest, DesktopStartupMode, DesktopStartupControlRequest } from "@codeflowai/shared";
-import { isConversationChangedMessage, isDesktopTerminalEvent, snapshotDesktopStartupMode, toConversationDisplayMessage } from "@codeflowai/shared";
+import { isConversationChangedMessage, snapshotDesktopStartupMode, toConversationDisplayMessage } from "@codeflowai/shared";
 import type { DesktopStartupHooks } from "./desktopStartupRecovery.js";
 import type { SqliteDb } from "../db/sqliteTypes.js";
 import { describeWorkspaceProfileFailure } from "../db/clientDb.js";
@@ -346,9 +346,7 @@ export function createDesktopLifecycle(channel: DesktopChannel, requestId: strin
     /** 发布已提交事实；过程正文在桥发送前替换为合并版本通知。 */
     publishEvent(event: DesktopEvent): void {
       if (!publishingEvents || channel.connected === false) throw new Error("DESKTOP_EVENT_NOT_READY");
-      if (isDesktopTerminalEvent(event)) {
-        // 终端事件形状与 clientId/workspaceId 归属已由共享契约严格校验。
-      } else if (event?.t === "engineKeys.changed") {
+      if (event?.t === "engineKeys.changed") {
         if (Object.keys(event).some(key => key !== "t")) throw new Error("DESKTOP_EVENT_INVALID");
       } else if (event?.t === "reminders.changed") {
         if (typeof event.workspaceId !== "string" || !event.workspaceId.trim()
@@ -393,8 +391,7 @@ export function createDesktopLifecycle(channel: DesktopChannel, requestId: strin
         : event.t === "orchestration.event" ? { workspaceId: event.workspaceId, instanceId: event.event.instanceId }
         : event.t === "thread.queue.changed" ? { workspaceId: event.workspaceId, threadId: event.threadId }
         : event.t === "reminders.changed" ? { workspaceId: event.workspaceId }
-        : isDesktopTerminalEvent(event) ? { workspaceId: event.t === "terminal.created" ? event.terminal.workspaceId : event.workspaceId,
-          terminalId: event.t === "terminal.created" ? event.terminal.id : "terminalId" in event ? event.terminalId ?? null : null } : {};
+        : {};
       const pending = send({ t: "desktop.event", requestId, event });
       trackDelivery(pending, { requestId: `${requestId}:event:${event.t}`, ...metadata }, true);
     },

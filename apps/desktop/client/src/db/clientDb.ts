@@ -14,7 +14,6 @@ import { FileBlobRepo } from "./repos/fileBlobRepo.js";
 import { TurnFileChangeRepo } from "./repos/turnFileChangeRepo.js";
 import { ThreadRollbackRepo } from "./repos/threadRollbackRepo.js";
 import { ThreadStateBindingRepo } from "./repos/threadStateBindingRepo.js";
-import { TerminalConfigRepo } from "./repos/terminalConfigRepo.js";
 import { WorkspacePrefsRepo } from "./repos/workspacePrefsRepo.js";
 import { EngineKeyRepo } from "./repos/engineKeyRepo.js";
 import { EngineCustomModelRepo } from "./repos/engineCustomModelRepo.js";
@@ -157,7 +156,6 @@ export type ClientDb = {
   fileChanges: TurnFileChangeRepo;
   rollbacks: ThreadRollbackRepo;
   threadStateBindings: ThreadStateBindingRepo;
-  terminalConfigs: TerminalConfigRepo;
   threadDrafts: ThreadDraftRepo;
   threadMessageQueue: ThreadMessageQueueRepo;
   threadQueueStates: ThreadQueueStateRepo;
@@ -803,7 +801,6 @@ export function openClientDb(opts?: {
   const fileChanges = new TurnFileChangeRepo(db, blobs);
   const rollbacks = new ThreadRollbackRepo(db);
   const threadStateBindings = new ThreadStateBindingRepo(db);
-  const terminalConfigs = new TerminalConfigRepo(db);
   const threadDrafts = new ThreadDraftRepo(db, blobs);
   const threadMessageQueue = new ThreadMessageQueueRepo(db, blobs);
   const threadQueueStates = new ThreadQueueStateRepo(db);
@@ -893,7 +890,6 @@ export function openClientDb(opts?: {
       withWorkspaceCoreRepos: (target, operation) => target === workspaceId && !readonly
         ? scoped.withConnection(() => operation(coreRepos))
         : withWorkspaceCoreRepos(target, operation),
-      terminalConfigs: new TerminalConfigRepo(scoped),
       controlledExperiments: new ControlledExperimentRepo(scoped), orchAssigneeTemplates: new OrchAssigneeTemplateRepo(scoped),
       orchWorkflowExecutionDefaults: new OrchWorkflowExecutionDefaultRepo(scoped),
     };
@@ -930,7 +926,7 @@ export function openClientDb(opts?: {
       const version = database.prepare("SELECT value FROM meta WHERE key='workspace_core_schema_version'").get() as { value: string } | undefined;
       if (version?.value !== "1") throw new Error("WORKSPACE_CORE_SCHEMA_VERSION_UNSUPPORTED");
       const view: ClientDb = { ...client, ...buildWorkspaceCoreRepos(database), workspaceId,
-        controlledExperiments: new ControlledExperimentRepo(database), terminalConfigs: new TerminalConfigRepo(database) };
+        controlledExperiments: new ControlledExperimentRepo(database) };
       return database.transaction(() => synchronousTaskResult(operation(view)))();
     }, { readonly: true, operationId, core: true, includeDeleted: true, whenMissing: () => synchronousTaskResult(operation(null)) });
   /** 兼容既有队列入口，但只检查指定工作区，绝不按裸 ID 扫描其他库。 */
@@ -1027,7 +1023,6 @@ export function openClientDb(opts?: {
     fileChanges,
     rollbacks,
     threadStateBindings,
-    terminalConfigs,
     threadDrafts,
     threadMessageQueue,
     threadQueueStates,

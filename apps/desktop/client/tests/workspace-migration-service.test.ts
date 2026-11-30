@@ -526,7 +526,6 @@ async function seedPublishIntentOperation(ctx: TestContext, operationId: string)
       excludedDependencyDirectoryCount: sourceScan.summary.excludedDependencyDirectoryCount,
       excludedDependencyDirectories: sourceScan.summary.excludedDependencyDirectories,
       sourceManifestHash: sourceScan.summary.manifestHash,
-      terminalCwdSnapshot: {},
     },
     now: 5,
   });
@@ -1151,7 +1150,7 @@ test("源目录事件经清单复核未发现内容变化时继续迁移", async
   }
 });
 
-test("完整迁移复制文件、原子切换 path 与终端 cwd，并保留源目录", async () => {
+test("完整迁移复制文件、原子切换 path，并保留源目录", async () => {
   const ctx = setup();
   try {
     fs.mkdirSync(path.join(ctx.sourcePath, "apps", "docs", "node_modules", "@multica", "ui"), { recursive: true });
@@ -1163,13 +1162,6 @@ test("完整迁移复制文件、原子切换 path 与终端 cwd，并保留源�
     fs.mkdirSync(path.join(ctx.sourcePath, "service", "target"), { recursive: true });
     fs.writeFileSync(path.join(ctx.sourcePath, "service", "pom.xml"), "<project />\n", "utf8");
     fs.writeFileSync(path.join(ctx.sourcePath, "service", "target", "app.jar"), "generated\n", "utf8");
-    ctx.db.terminalConfigs.insert({
-      id: "terminal-1",
-      workspaceId: ctx.workspaceId,
-      label: "Terminal",
-      shell: null,
-      cwd: path.join(ctx.sourcePath, "nested"),
-    });
     const gate = ctx.gate;
     const workspaces = new Map<WorkspaceId, string>([[ctx.workspaceId, ctx.sourcePath]]);
     const realWorker = new WorkspaceMigrationFileWorkerClient();
@@ -1215,7 +1207,6 @@ test("完整迁移复制文件、原子切换 path 与终端 cwd，并保留源�
     assert.equal(completed.indexRebuildStatus, "not_applicable");
     assert.equal(ctx.db.workspaces.get(ctx.workspaceId)?.path, ctx.targetPath);
     assert.equal(workspaces.get(ctx.workspaceId), ctx.targetPath);
-    assert.equal(ctx.db.terminalConfigs.listByWorkspace(ctx.workspaceId)[0]?.cwd, "nested");
     assert.equal(fs.readFileSync(path.join(ctx.targetPath, "nested", "data.txt"), "utf8"), "content\n");
     assert.equal(fs.existsSync(path.join(ctx.targetPath, "apps", "docs", "node_modules")), false);
     assert.equal(fs.existsSync(path.join(ctx.targetPath, "node_modules")), false);
@@ -2009,7 +2000,6 @@ test("finalizing pending 启动恢复发现 root owner 冲突时先隔离且不�
       operationId: operation.operationId,
       expectedState: "target_ready",
       expectedStateVersion: operation.stateVersion,
-      terminalCwdTargets: {},
       now: 10,
     });
     operation = ctx.db.workspaceDirectoryMigrations.transitionState({

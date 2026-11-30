@@ -312,12 +312,11 @@ export class WorkspaceDirectoryMigrationRepo {
     return this.require(input.operationId);
   }
 
-  /** 在同一 SQLite 事务提交 workspace path、终端 cwd 和 path_committed 状态。 */
+  /** 在同一 SQLite 事务提交 workspace path 和 path_committed 状态。 */
   commitPath(input: {
     operationId: string;
     expectedState: Extract<WorkspaceDirectoryMigrationState, "target_ready" | "recovery_required">;
     expectedStateVersion: number;
-    terminalCwdTargets: Record<string, string | null>;
     now: number;
   }): WorkspaceDirectoryMigrationRecord {
     const current = this.require(input.operationId);
@@ -329,16 +328,7 @@ export class WorkspaceDirectoryMigrationRepo {
     ) {
       throw stateConflict(input.operationId, current.state, "path_committed");
     }
-    const terminalCwdSnapshot = current.terminalCwdSnapshot;
     if (current.workspaceDbSnapshot?.state === "pending") throw stateConflict(input.operationId, current.state, "path_committed");
-    if (terminalCwdSnapshot === null) {
-      throw new WorkspaceDirectoryMigrationRepoError(
-        "WORKSPACE_MIGRATION_STATE_CONFLICT",
-        `路径提交缺少终端 cwd 快照：operationId=${input.operationId}`,
-        { operationId: input.operationId },
-      );
-    }
-    assertTerminalTargetKeys(terminalCwdSnapshot, input.terminalCwdTargets, input.operationId);
 
     return this.db.transaction(() => {
       const workspaceChanged = this.db.prepare(`
@@ -346,25 +336,6 @@ export class WorkspaceDirectoryMigrationRepo {
          WHERE id = ? AND path = ? AND is_deleted = 0
       `).run(current.targetPath, input.now, String(current.workspaceId), current.sourcePath);
       assertSingleChange(workspaceChanged.changes, input.operationId, "提交 workspace path");
-
-      const persistedTerminals = this.db.prepare(`
-        SELECT id, cwd FROM terminal_configs WHERE workspace_id = ? ORDER BY id
-      `).all(String(current.workspaceId)) as Array<{ id?: string | null; cwd?: string | null }>;
-      assertTerminalSnapshotMatches(terminalCwdSnapshot, persistedTerminals, input.operationId);
-      const updateTerminal = this.db.prepare(`
-        UPDATE terminal_configs SET cwd = ?, updated_at = ?
-         WHERE id = ? AND workspace_id = ? AND cwd IS ?
-      `);
-      for (const [terminalId, originalCwd] of Object.entries(terminalCwdSnapshot)) {
-        const changed = updateTerminal.run(
-          input.terminalCwdTargets[terminalId] ?? null,
-          input.now,
-          terminalId,
-          String(current.workspaceId),
-          originalCwd,
-        );
-        assertSingleChange(changed.changes, input.operationId, `提交终端 cwd:${terminalId}`);
-      }
 
       const operationChanged = this.db.prepare(`
         UPDATE workspace_directory_migrations
@@ -1003,41 +974,6 @@ function validateExcludedDependencyDirectories(value: unknown, field: string): s
     throw new Error(`目录迁移排除路径不允许重复：${field}`);
   }
   return paths;
-}
-
-/** 目标 cwd 必须逐项覆盖快照，避免提交时遗漏终端。 */
-function assertTerminalTargetKeys(
-  snapshot: Record<string, string | null>,
-  targets: Record<string, string | null>,
-  operationId: string,
-): void {
-  const snapshotKeys = Object.keys(snapshot).sort();
-  const targetKeys = Object.keys(targets).sort();
-  if (snapshotKeys.length === targetKeys.length && snapshotKeys.every((key, index) => key === targetKeys[index])) return;
-  throw new WorkspaceDirectoryMigrationRepoError(
-    "WORKSPACE_MIGRATION_STATE_CONFLICT",
-    `终端 cwd 目标与快照不一致：operationId=${operationId}`,
-    { operationId, snapshotTerminalIds: snapshotKeys, targetTerminalIds: targetKeys },
-  );
-}
-
-/** 提交前确认终端 cwd 未在快照后被其他流程改写。 */
-function assertTerminalSnapshotMatches(
-  snapshot: Record<string, string | null>,
-  persisted: Array<{ id?: string | null; cwd?: string | null }>,
-  operationId: string,
-): void {
-  const actual = Object.fromEntries(persisted.map((row) => [String(row.id ?? ""), row.cwd ?? null]));
-  const expectedKeys = Object.keys(snapshot).sort();
-  const actualKeys = Object.keys(actual).sort();
-  const matches = expectedKeys.length === actualKeys.length
-    && expectedKeys.every((key, index) => key === actualKeys[index] && snapshot[key] === actual[key]);
-  if (matches) return;
-  throw new WorkspaceDirectoryMigrationRepoError(
-    "WORKSPACE_MIGRATION_STATE_CONFLICT",
-    `终端 cwd 在路径提交前发生变化：operationId=${operationId}`,
-    { operationId, expectedTerminalIds: expectedKeys, actualTerminalIds: actualKeys },
-  );
 }
 
 function parseJson(value: unknown, field: string, operationId: string): unknown | null {

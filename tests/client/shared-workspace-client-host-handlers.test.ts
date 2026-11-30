@@ -269,69 +269,6 @@ test("client shared workspace host command fails while local workspace is migrat
   }
 });
 
-test("client shared workspace host handler exposes terminal read and locked terminal actions", async () => {
-  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "aidt-shared-workspace-host-terminal-"));
-  const workspaceId = "workspace_host" as WorkspaceId;
-  const db = openClientDb({ dbPath: path.join(tempDir, "client.db") });
-  const messages: ClientToServerMessage[] = [];
-  const created: unknown[] = [];
-  const writes: Array<{ terminalId: string; data: string }> = [];
-  const terminalManager = {
-    list: () => created,
-    restoreAll: () => [],
-    create: (input: unknown) => {
-      const terminal = { id: `term_${created.length + 1}`, label: (input as any).label ?? "Terminal", status: "running" };
-      created.push(terminal);
-      return terminal;
-    },
-    write: (terminalId: string, data: string) => writes.push({ terminalId, data }),
-    resize: () => undefined,
-    rename: () => true,
-    close: () => true,
-  };
-
-  try {
-    db.workspaces.upsert({ id: workspaceId, title: "host", path: tempDir });
-    const workspaceDb = db.forWorkspace(workspaceId);
-    const ctx = {
-      db: workspaceDb,
-      workspaces: new Map([[workspaceId, tempDir]]),
-      terminalManager,
-      send: (msg: ClientToServerMessage) => messages.push(msg),
-    } as any;
-
-    await handleSharedWorkspaceCommand(ctx, makeEnvelope({
-      operationId: "op-terminal-create",
-      operationKey: "terminal.action",
-      payload: { action: "create", label: "Shared terminal" },
-    }));
-    await handleSharedWorkspaceCommand(ctx, makeEnvelope({
-      operationId: "op-terminal-read",
-      operationKey: "terminal.session.read",
-      payload: {},
-      lockToken: null,
-      lockVersion: null,
-    }));
-    await handleSharedWorkspaceCommand(ctx, makeEnvelope({
-      operationId: "op-terminal-input",
-      operationKey: "terminal.action",
-      payload: { action: "input", terminalId: "term_1", data: "pwd\r" },
-    }));
-
-    const createResult = findRouteResult(messages, "op-terminal-create");
-    const readResult = findRouteResult(messages, "op-terminal-read");
-    const inputResult = findRouteResult(messages, "op-terminal-input");
-    assert.equal(createResult?.message.status, "succeeded");
-    assert.equal(readResult?.message.status, "succeeded");
-    assert.equal(inputResult?.message.status, "succeeded");
-    assert.deepEqual(writes, [{ terminalId: "term_1", data: "pwd\r" }]);
-    assert.equal(((readResult?.message.result as any).terminals ?? []).length, 1);
-  } finally {
-    db.close();
-    fs.rmSync(tempDir, { recursive: true, force: true });
-  }
-});
-
 test("client shared workspace personal AI route rejects write tool intent before host execution", async () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "aidt-shared-workspace-host-ai-"));
   const workspaceId = "workspace_host" as WorkspaceId;

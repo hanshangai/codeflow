@@ -180,7 +180,7 @@ for (const ownerChange of ["user", "token"]) test(`关联恢复后再次失败�
 test("已登录但关联失败时仍能打开真实状态面板入口", () => {
   const source = readFileSync(new URL("../src/components/app-shell/app-topbar.vue", import.meta.url), "utf8");
   const start = source.indexOf("const showDesktopLocalPopover = computed(");
-  const end = source.indexOf("const desktopClientVersionLabel", start);
+  const end = source.indexOf("const desktopAppVersionLabel", start);
   assert.ok(start >= 0 && end > start);
   const config = { isDesktop: true, hasActiveSession: true };
   const props = { shell: { config, desktopAccountFailureDescription: "设备认证未通过" as string | null } };

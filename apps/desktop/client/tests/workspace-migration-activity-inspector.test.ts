@@ -104,12 +104,6 @@ test("活动检查器汇总现有持久化和运行时事实，不把 pending �
   const inspector = new WorkspaceMigrationActivityInspector({
     db,
     gate,
-    terminalManager: {
-      list: () => [
-        { id: "term-running", status: "running" },
-        { id: "term-exited", status: "exited" },
-      ],
-    } as any,
     orchEngine: {
       listManagedServicesForThread: () => [
         { serviceId: "service-ready", status: "ready" },
@@ -135,7 +129,6 @@ test("活动检查器汇总现有持久化和运行时事实，不把 pending �
     { type: "queue_dispatch", count: 2, resourceIds: ["queue-sending", "thread:thread-1"] },
     { type: "rollback", count: 1, resourceIds: [THREAD_ID] },
     { type: "scheduled_task", count: 1, resourceIds: ["run-1"] },
-    { type: "terminal", count: 1, resourceIds: ["term-running"] },
     { type: "test_background_activity", count: 1, resourceIds: ["sync-1"] },
     { type: "turn", count: 1, resourceIds: [`${THREAD_ID}:turn-1`] },
   ]);

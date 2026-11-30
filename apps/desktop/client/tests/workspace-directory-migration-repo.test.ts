@@ -47,7 +47,7 @@ test("D18 原 operation pending 证据不授权路径提交且旧 null 仍可提
       JSON.stringify({ formatVersion: 1, state: "pending" }), operation.operationId);
     operation = ctx.repo.require(operation.operationId);
     assert.throws(() => ctx.repo.commitPath({ operationId: operation.operationId, expectedState: "target_ready",
-      expectedStateVersion: operation.stateVersion, terminalCwdTargets: {}, now: 10_000 }), { code: "WORKSPACE_MIGRATION_STATE_CONFLICT" });
+      expectedStateVersion: operation.stateVersion, now: 10_000 }), { code: "WORKSPACE_MIGRATION_STATE_CONFLICT" });
     assert.equal(new WorkspaceRepo(ctx.db).get(ctx.workspaceIds[0])?.path, "C:\\work\\ws-1");
   } finally { ctx.close(); }
 });
@@ -64,7 +64,7 @@ test("D18 交接证据只允许 target_ready pending 同 owner CAS 一次，不�
     operation = ctx.repo.updateCurrentState({ operationId: operation.operationId, expectedState: "target_ready", expectedStateVersion: operation.stateVersion, patch: { workspaceDbSnapshot: absent }, now: 10_000 });
     assert.deepEqual(operation.workspaceDbSnapshot, absent);
     assert.throws(() => ctx.repo.updateCurrentState({ operationId: operation.operationId, expectedState: "target_ready", expectedStateVersion: operation.stateVersion, patch: { workspaceDbSnapshot: { formatVersion: 1, state: "pending" } }, now: 10_001 }));
-    const committed = ctx.repo.commitPath({ operationId: operation.operationId, expectedState: "target_ready", expectedStateVersion: operation.stateVersion, terminalCwdTargets: {}, now: 10_002 });
+    const committed = ctx.repo.commitPath({ operationId: operation.operationId, expectedState: "target_ready", expectedStateVersion: operation.stateVersion, now: 10_002 });
     assert.equal(committed.state, "path_committed");
     assert.deepEqual(committed.workspaceDbSnapshot, absent);
   } finally { ctx.close(); }
@@ -490,11 +490,7 @@ test("Client 重启会原子生成 fenced cancelled tombstone，ACK 后清除", 
 test("completed 索引 pending/failed 阻断下一次迁移，ready 后解除", () => {
   const ctx = setup();
   try {
-    ctx.db.prepare(`
-      INSERT INTO terminal_configs (id, workspace_id, label, shell, cwd, sort_order, created_at, updated_at)
-      VALUES ('terminal-1', ?, 'Terminal', NULL, 'C:\\work\\ws-1\\src', 0, 1, 1)
-    `).run(String(ctx.workspaceIds[0]));
-    let operation = advanceToTargetReady(ctx, { "terminal-1": "C:\\work\\ws-1\\src" });
+    let operation = advanceToTargetReady(ctx, {});
     assert.throws(
       () => ctx.repo.transitionState({
         operationId: operation.operationId,
@@ -509,11 +505,9 @@ test("completed 索引 pending/failed 阻断下一次迁移，ready 后解除", 
       operationId: operation.operationId,
       expectedState: "target_ready",
       expectedStateVersion: operation.stateVersion,
-      terminalCwdTargets: { "terminal-1": "D:\\projects\\ws-1\\src" },
       now: operation.updatedAt + 1,
     });
     assert.equal((ctx.db.prepare("SELECT path FROM workspaces WHERE id = ?").get(String(ctx.workspaceIds[0])) as { path: string }).path, "D:\\projects\\ws-1");
-    assert.equal((ctx.db.prepare("SELECT cwd FROM terminal_configs WHERE id = 'terminal-1'").get() as { cwd: string }).cwd, "D:\\projects\\ws-1\\src");
     operation = ctx.repo.transitionState({
       operationId: operation.operationId,
       expectedState: "path_committed",
@@ -613,32 +607,6 @@ test("completed 索引 pending/failed 阻断下一次迁移，ready 后解除", 
     operation = completedIndex.operation;
     assert.equal(operation.indexRebuildStatus, "ready");
     assert.equal(createOperation(ctx, { key: "idem-next", now: operation.updatedAt + 5 }).state, "scanning");
-  } finally {
-    ctx.close();
-  }
-});
-
-test("path_committed 事务在终端快照冲突时回滚 workspace path 和状态", () => {
-  const ctx = setup();
-  try {
-    ctx.db.prepare(`
-      INSERT INTO terminal_configs (id, workspace_id, label, shell, cwd, sort_order, created_at, updated_at)
-      VALUES ('terminal-conflict', ?, 'Terminal', NULL, 'C:\\work\\ws-1\\actual', 0, 1, 1)
-    `).run(String(ctx.workspaceIds[0]));
-    const targetReady = advanceToTargetReady(ctx, { "terminal-conflict": "C:\\work\\ws-1\\stale" });
-    assert.throws(
-      () => ctx.repo.commitPath({
-        operationId: targetReady.operationId,
-        expectedState: "target_ready",
-        expectedStateVersion: targetReady.stateVersion,
-        terminalCwdTargets: { "terminal-conflict": "D:\\projects\\ws-1\\stale" },
-        now: targetReady.updatedAt + 1,
-      }),
-      hasCode("WORKSPACE_MIGRATION_STATE_CONFLICT"),
-    );
-    assert.equal((ctx.db.prepare("SELECT path FROM workspaces WHERE id = ?").get(String(ctx.workspaceIds[0])) as { path: string }).path, "C:\\work\\ws-1");
-    assert.equal(ctx.repo.require(targetReady.operationId).state, "target_ready");
-    assert.equal((ctx.db.prepare("SELECT cwd FROM terminal_configs WHERE id = 'terminal-conflict'").get() as { cwd: string }).cwd, "C:\\work\\ws-1\\actual");
   } finally {
     ctx.close();
   }

@@ -144,7 +144,7 @@ async function fixture(t: test.TestContext, legacy = false) {
     boundary: { createNetwork: () => network,
       async install() { actions.push("install"); if (control.fail === "install") throw new Error("install failed"); return { manifest, candidateDirectory: path.join(installationDir, "shells", "new") }; },
       async health() { actions.push("health"); if (control.fail === "health") throw new Error("health failed"); return { schemaVersion: 1 as const, requestId: crypto.randomUUID(), candidateShellId: "new", temporaryRoot: temporaryParentDir, status: "passed" as const,
-        checks: [{ role: "baseline" as const, releaseId: "installation", releaseDir: initialReleaseDir, health, native: { loaded: [], credentialsAccessed: false as const, ptyCreated: false as const }, web: { files: [] }, database: { integrity: "ok" as const, schemaVersion: 7 }, childClosed: true as const }], phase: "completed" }; },
+        checks: [{ role: "baseline" as const, releaseId: "installation", releaseDir: initialReleaseDir, health, native: { loaded: [], credentialsAccessed: false as const }, web: { files: [] }, database: { integrity: "ok" as const, schemaVersion: 7 }, childClosed: true as const }], phase: "completed" }; },
       async snapshot() { return [main, ...(!control.drained ? [client] : []), ...(control.spawned && !control.closed ? [helper] : [])]; },
       spawnHelper() { actions.push("spawn"); control.spawned = true; return channel as unknown as ChildProcess; },
       async stop() { actions.push("stop"); control.closed = true; queueMicrotask(() => channel.emit("close", null, "SIGTERM")); }
@@ -189,10 +189,10 @@ test("a prepared shell attempt rebinds to newly healthy resources without downlo
   f.input.boundary.snapshot = async () => [main, client];
   f.input.boundary.health = async () => ({ schemaVersion: 1, requestId: crypto.randomUUID(), candidateShellId: "new", temporaryRoot: f.input.facts.temporaryParentDir,
     status: "passed", phase: "completed", checks: [{ role: "baseline", releaseId: "installation", releaseDir: f.input.initialReleaseDir,
-      health: { protocolVersion: 1, clientVersion: "1", dbSchemaVersion: 7, database: "ready" }, native: { loaded: [], credentialsAccessed: false, ptyCreated: false },
+      health: { protocolVersion: 1, clientVersion: "1", dbSchemaVersion: 7, database: "ready" }, native: { loaded: [], credentialsAccessed: false },
       web: { files: [] }, database: { integrity: "ok", schemaVersion: 7 }, childClosed: true }, { role: "active", releaseId: manifest.releaseId,
       releaseDir: path.join(f.input.dataDir, "releases", manifest.releaseId), health: { protocolVersion: 1, clientVersion: "2", dbSchemaVersion: 8, database: "ready" },
-      native: { loaded: [], credentialsAccessed: false, ptyCreated: false },
+      native: { loaded: [], credentialsAccessed: false },
       web: { files: [] }, database: { integrity: "ok", schemaVersion: 8 }, childClosed: true }] } as any);
 
   const resumed = await h.runShellUpdateOperation(f.input);

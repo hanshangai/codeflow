@@ -37,7 +37,6 @@ function fixture() {
     context: ctx, requestId: "update-request", timeoutMs: 100,
     queueDispatcher: { hasInFlightWork: () => queue, assertNoFailure() {}, resumeWorkspace: (id: string) => { calls.push(`queue:${id}`); } },
     scheduledTaskScheduler: { hasInFlightWork: () => scheduler, beginUpdateStop: () => {}, stopForUpdate: async () => {}, resumeAfterUpdate: () => { calls.push("scheduler"); } },
-    terminalManager: { hasRunningTerminals: () => false, stopAllForUpdate: async () => { calls.push("terminals"); } },
     hasBlockingTransaction: () => transaction,
     hasKnowledgeWork: () => knowledge,
     stopKnowledgeWork: async () => { calls.push("knowledge"); knowledge = false; },
@@ -167,21 +166,11 @@ test("队列已结算失败在更新准备直接保因，不等待活动模型�
   assert.deepEqual(f.calls, []);
 });
 
-test("队列在停止期间结算失败时保原错，不以最终busy超时替代", async () => {
-  const f = fixture(), cause = new Error("QUEUE_STOP_FAILURE");
-  let failed = false;
-  f.input.queueDispatcher.assertNoFailure = () => { if (failed) throw cause; };
-  f.input.terminalManager.stopAllForUpdate = async () => { f.calls.push("terminals"); failed = true; f.queue(true); };
-  await assert.rejects(f.control().interrupt(), error => error === cause);
-  assert.equal(f.calls.at(-1), "terminals");
-});
-
 test("确认后沿严格入口停止并复查，停止失败不继续清理", async () => {
   const f = fixture(), cause = new Error("provider-refused");
   f.turns.push({ workspaceId: "ws", threadId: "thread", turnId: "turn" });
   f.input.interruptTurn = async () => { f.calls.push("interrupt-failed"); throw cause; };
   await assert.rejects(f.control().interrupt(), error => error === cause);
-  assert.equal(f.calls.includes("terminals"), false);
   assert.equal(f.calls.some(value => value.startsWith("dispose:")), false);
 });
 
@@ -206,23 +195,21 @@ test("停止后仍有调度在途则明确忙碌，不伪装可以切换", async
   await assert.rejects(f.control().interrupt(), { code: "DESKTOP_UPDATE_BUSY" });
 });
 
-test("知识、实验、终端及托管服务单独活动均需确认", async () => {
-  for (const kind of ["knowledge", "experiments", "terminal", "service"]) {
+test("知识、实验及托管服务单独活动均需确认", async () => {
+  for (const kind of ["knowledge", "experiments", "service"]) {
     const f = fixture();
     if (kind === "knowledge") f.knowledge(true);
     if (kind === "experiments") f.ctx.controlledExperiments.hasInFlightWork = () => true;
-    if (kind === "terminal") f.input.terminalManager.hasRunningTerminals = () => true;
     if (kind === "service") f.services.push({ serviceId: "service", status: "ready" });
     assert.equal((await f.control().prepare()).hasRunningSessions, true, kind);
     assert.deepEqual(f.calls, []);
   }
 });
 
-test("服务拒绝停止后不处理终端，保留原失败", async () => {
+test("服务拒绝停止后保留原失败", async () => {
   const f = fixture();
   f.services.push({ serviceId: "service", status: "ready", stopSupported: false });
   await assert.rejects(f.control().interrupt(), { code: "DESKTOP_UPDATE_SERVICE_STOP_FAILED" });
-  assert.equal(f.calls.includes("terminals"), false);
   assert.equal(f.services.length, 1);
 });
 
@@ -243,15 +230,14 @@ test("稍后恢复沿用本次控制请求ID，不复用启动ID", async () => {
   assert.deepEqual(requests, ["precise-cancel"]);
 });
 
-test("已结算的调度恢复失败仍阻止更新，不再停止后续终端", async () => {
+test("已结算的调度恢复失败仍阻止更新，不再继续停止后续资源", async () => {
   const f = fixture(), cause = new Error("scheduler-resume-failed");
   f.input.scheduledTaskScheduler.stopForUpdate = async () => { throw cause; };
   assert.equal((await f.control().prepare()).hasRunningSessions, false);
   await assert.rejects(f.control().interrupt(), error => error === cause);
-  assert.equal(f.calls.includes("terminals"), false);
 });
 
-test("确认后以本次请求停止脚本，真实收口前不停止后续终端", async () => {
+test("确认后以本次请求停止脚本，真实收口前不继续停止后续资源", async () => {
   const f = fixture(), control = f.control();
   let release!: () => void;
   const pending = new Promise<void>(resolve => { release = resolve; });
@@ -267,10 +253,8 @@ test("确认后以本次请求停止脚本，真实收口前不停止后续终�
   const stopping = control.interrupt({ requestId: "script-stop-request", signal: new AbortController().signal });
   await new Promise(setImmediate);
   assert.deepEqual(requests, [{ requestId: "script-stop-request", timeoutMs: 100 }]);
-  assert.equal(f.calls.includes("terminals"), false);
   release();
   await stopping;
-  assert.equal(f.calls.includes("terminals"), true);
 });
 
 test("活动读取失败保持原异常，不能当作静默更新", async () => {
@@ -346,9 +330,8 @@ test("停止动作使用本次控制请求关联，不复用进程启动ID", asy
   f.input.stopKnowledgeWork = async (operation: unknown) => { contexts.push(operation); };
   f.input.stopAssetDraftWork = async (operation: unknown) => { contexts.push(operation); };
   f.ctx.controlledExperiments.stopForUpdate = async (operation: unknown) => { contexts.push(operation); };
-  f.input.terminalManager.stopAllForUpdate = async (operation: unknown) => { contexts.push(operation); };
   await f.control().interrupt({ requestId: "precise-interrupt", signal: controller.signal });
-  assert.deepEqual(contexts.map(operation => operation.requestId), Array(4).fill("precise-interrupt"));
+  assert.deepEqual(contexts.map(operation => operation.requestId), Array(3).fill("precise-interrupt"));
 });
 
 test("普通回合数据库已终态但原清理尾链仍在时需要确认并等待真实owner", async () => {

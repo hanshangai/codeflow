@@ -147,7 +147,7 @@ export const WORKSPACE_CORE_TABLES = `threads thread_turns turn_file_changes con
   orch_asset_drafts orch_asset_versions orch_roles orch_workflows orch_knowledge_bundles orch_toolsets
   orch_skills orch_skill_files orch_asset_groups orch_asset_group_assignments`.trim().split(/\s+/);
 
-export const WORKSPACE_ADDITIONAL_TABLES = ["terminal_configs", "orch_assignee_templates",
+export const WORKSPACE_ADDITIONAL_TABLES = ["orch_assignee_templates",
   "orch_workflow_execution_defaults", "controlled_experiment_snapshots", "controlled_experiment_runs"] as const;
 
 /** 幂等补齐其他工作区运行数据；保持原表职责和本地 FK。 */
@@ -756,6 +756,7 @@ function applyV5(db: SqliteDb): void {
   ensureColumn(db, "turn_file_changes", "accepted_blob_id", "TEXT NULL");
 }
 
+/** v6 创建终端配置休眠表；终端模块已移除，不再读写，但保留表结构避免旧库和工具校验失败。 */
 function applyV6(db: SqliteDb): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS terminal_configs (

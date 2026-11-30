@@ -7,7 +7,7 @@ import type { ClientCapabilitySnapshot, ThreadId, ThreadSummary, WorkspaceId } f
 import { useViewport } from "./useViewport";
 import { useApiContext } from "./useApiContext";
 import { WS_CLIENT_KEY, createWebSocketClient } from "../services/ws";
-import { isDesktopWorkspace, isLocalDesktopTerminalMode, subscribeDesktopEvents } from "../services/desktop";
+import { isDesktopWorkspace, subscribeDesktopEvents } from "../services/desktop";
 import { APP_MODALS_KEY } from "../services/appModals";
 import { createCancelledRequestError, isCancelledRequestError, requestJson, type AbortKind } from "../api/request";
 import { pushLoginRoute as navigateToLoginRoute } from "../features/account/loginRedirect";
@@ -36,7 +36,6 @@ import { usePresenceStore } from "../store/presence";
 import { useRequirementAnalysisStore } from "../store/requirementAnalysis";
 import { useReminderStore } from "../store/reminders";
 import { useSharedWorkspacesStore } from "../store/sharedWorkspaces";
-import { useTerminalStore } from "../store/terminal";
 import { useThreadQueueStore } from "../store/threadQueue";
 import { useEngineKeysStore } from "../store/engineKeys";
 import { useUiStore } from "../store/ui";
@@ -50,7 +49,7 @@ import {
   resolveStickyWorkspaceSelection,
   workspaceIdsContainMatch,
 } from "../utils/workspaceId";
-import { isWorkspaceClientOfflineError } from "../utils/clientOfflineNotice";
+import { handleWorkspaceClientOffline, isWorkspaceClientOfflineError } from "../utils/clientOfflineNotice";
 
 
 export type StatusClientVersionInfo = {
@@ -112,8 +111,6 @@ export function useAppShell() {
   const composer = useComposerStore();
   const engine = useEngineStore();
   const presence = usePresenceStore();
-  const terminalStore = useTerminalStore();
-  let terminalListTimeout: ReturnType<typeof setTimeout> | null = null;
   const ui = useUiStore();
   const workspaces = useWorkspacesStore();
   const explorer = useExplorerStore();
@@ -156,7 +153,6 @@ export function useAppShell() {
   /** 桌面设置弹窗只保留模型配置，其它端仍从工作区页进入。 */
   const defaultSettingsTab = () => config.isDesktop ? "engine-keys" : "workspaces";
   const settingsActiveTab = ref(defaultSettingsTab());
-  const terminalOpen = ref(false);
   const explorerOpen = ref(false);
   const workspaceManagerOpen = ref(false);
   const threadUrlTick = ref(0);
@@ -194,12 +190,14 @@ export function useAppShell() {
     sharedWorkspaces,
     ui,
     workspaces,
-    terminal: terminalStore,
     explorer,
     threadQueue,
     engineKeys,
     quickPhrases,
-    onError: (msg) => message.error(msg),
+    onError: (msg) => {
+      if (handleWorkspaceClientOffline(msg, { scope: "ws.onError" })) return;
+      message.error(msg);
+    },
     onClientPreemptRequested: (req) => {
       if (clientPreemptModals.has(req.requestId)) return;
       const seconds = Math.max(0, Math.floor((req.expiresAt - Date.now()) / 1000));
@@ -256,20 +254,6 @@ export function useAppShell() {
     return AVAILABLE_SETTINGS_TABS.has(normalized) ? normalized : defaultSettingsTab();
   }
 
-  /** 打开账号级终端中心；共享工作区和无工作区缓存场景仍允许只读/跨区使用。 */
-  function openTerminal(): void {
-    if (!config.workspaceId && terminalStore.terminals.length === 0) {
-      message.warning("请先创建或选择工作区后再使用终端");
-      return;
-    }
-    if (mode.value === "mobile") terminalOpen.value = true;
-    else ui.toggleRightPanel("terminal");
-    trackProductEvent("feature_open", {
-      feature: "terminal",
-      source: "app_shell",
-    });
-  }
-
   provide(WS_CLIENT_KEY, ws);
   provide(APP_MODALS_KEY, {
     openDesktopAuth: () => {
@@ -324,19 +308,10 @@ export function useAppShell() {
         source: "app_shell",
       });
     },
-    openTerminal,
     logout,
     toggleTheme: () => { ui.toggleThemeMode(); },
   });
 
-  const canUseTerminal = computed(() => {
-    if (terminalStore.terminals.length > 0) return true;
-    const workspaceId = String(config.workspaceId ?? "").trim();
-    if (!workspaceId || isSharedWorkspaceSelection(workspaceId)) return false;
-    // 未关联账号的本机工作区由桌面本机终端通道提供能力。
-    if (isLocalDesktopTerminalMode(config, workspaceId)) return true;
-    return config.connected && presence.isCurrentWorkspaceClientOnline;
-  });
   const maxPreviewZ = computed(() => ui.explorerPreviewWindows.reduce((m, w) => Math.max(m, w.zIndex), 0));
 
   const connectionLabel = computed(() => {
@@ -842,6 +817,7 @@ export function useAppShell() {
   function observeAuxiliaryRefresh(operation: string, task: Promise<void>, workspaceId: string): void {
     void task.catch(error => {
       if (isCancelledRequestError(error)) return;
+      if (handleWorkspaceClientOffline(error, { scope: "appShell.auxiliary-refresh", workspaceId, operation }, { notify: false })) return;
       if (error !== null && (typeof error === "object" || typeof error === "function")) {
         const scopes = auxiliaryRefreshFailures.get(error) ?? new Set<string>();
         if (scopes.has(workspaceId)) return;
@@ -1172,7 +1148,6 @@ export function useAppShell() {
     // 草稿含文件内容，退出账号/断开会话时必须清除；普通工作区切换保留各自草稿。
     if (reason === "disconnect") clearFileEditorDrafts();
     admin.$reset();
-    terminalStore.$reset();
     presence.$reset();
     account.resetRuntimeState();
     quickPhrases.resetRuntimeState();
@@ -1345,6 +1320,7 @@ export function useAppShell() {
       })
       .catch((error) => {
         if (isCancelledRequestError(error)) return;
+        if (handleWorkspaceClientOffline(error, { scope: "appShell.workspace-list-refresh", workspaceId: config.workspaceId }, { notify: false })) return;
         const failure = error as { code?: string; details?: { requestId?: string } };
         const rootCause = error instanceof Error ? error.message : String(error);
         console.error("[appShell.workspace_list_refresh_failed]", { code: failure.code ?? "WORKSPACE_LIST_REFRESH_FAILED",
@@ -1455,7 +1431,6 @@ export function useAppShell() {
       document.removeEventListener("visibilitychange", refreshEngineStatusAfterVisible);
     }
     stopEngineStatusAutoRefresh();
-    if (terminalListTimeout) clearTimeout(terminalListTimeout);
   });
   watch(
     () => [config.canConnectServer, config.connected, isPaymentVerificationRoute.value, logoutInProgress.value] as const,
@@ -1709,77 +1684,6 @@ export function useAppShell() {
     },
   );
 
-  watch(
-    () => [
-      config.connected,
-      config.localRuntimeReady,
-      config.desktopCloudAccountLinked,
-      config.desktopClient?.clientId ?? "",
-      config.workspaceId,
-      presence.online.onlineClients
-        .map((client) => `${client.clientId}:${[...client.workspaceIds].sort().join(",")}`)
-        .sort()
-        .join("|"),
-    ] as const,
-    ([connected]) => {
-      const localClientId = String(config.desktopClient?.clientId ?? "").trim();
-      const localTerminalMode = isLocalDesktopTerminalMode(config, String(config.workspaceId ?? ""));
-      const onlineClientIds = presence.online.onlineClients.map((client) => client.clientId);
-      if (config.localRuntimeReady && localClientId && !onlineClientIds.includes(localClientId)) onlineClientIds.push(localClientId);
-      terminalStore.syncOnlineClients(onlineClientIds);
-      if (terminalListTimeout) {
-        clearTimeout(terminalListTimeout);
-        terminalListTimeout = null;
-      }
-      if (!connected && !localTerminalMode) {
-        if (terminalStore.listRequestId) terminalStore.failListAll(terminalStore.listRequestId, "终端列表连接已断开");
-        return;
-      }
-      const requestId = `terminal-list-all-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-      terminalStore.beginListAll(requestId);
-      if (!ws.sendTerminal({ t: "terminal.listAll", requestId })) {
-        terminalStore.failListAll(requestId, "终端列表请求发送失败：WebSocket 未连接");
-        return;
-      }
-      terminalListTimeout = setTimeout(() => {
-        terminalStore.failListAll(requestId, "终端列表请求超时");
-        terminalListTimeout = null;
-      }, 10_000);
-    },
-    { immediate: true },
-  );
-
-  watch(
-    () => [
-      workspaces.loading,
-      workspaces.lastLoadedAt,
-      workspaces.workspaces
-        .filter((workspace) => workspace.kind !== "shared" && !workspace.shared)
-        .map((workspace) => `${String(workspace.ownerClientId ?? "").trim()}\u0000${String(workspace.id)}`)
-        .sort()
-        .join("|"),
-    ] as const,
-    () => {
-      if (workspaces.loading || workspaces.lastLoadedAt <= 0) return;
-      const localWorkspaces = workspaces.workspaces.filter((workspace) => workspace.kind !== "shared" && !workspace.shared);
-      if (localWorkspaces.some((workspace) => !String(workspace.ownerClientId ?? "").trim())) return;
-      terminalStore.reconcileKnownTargets(localWorkspaces.map((workspace) => ({
-        clientId: String(workspace.ownerClientId).trim(),
-        workspaceId: String(workspace.id),
-      })));
-    },
-    { immediate: true },
-  );
-
-  watch(
-    () => config.workspaceId,
-    (workspaceId) => {
-      if (workspaceId && !isSharedWorkspaceSelection(workspaceId)) {
-        const ownerClientId = String(workspaces.byId.get(workspaceId as WorkspaceId)?.ownerClientId ?? "").trim();
-        terminalStore.restoreWorkspaceActiveTerminal(workspaceId, ownerClientId || undefined);
-      }
-    },
-  );
 
   watch(
     () => [
@@ -1864,7 +1768,6 @@ export function useAppShell() {
     presence,
     reminders,
     sharedWorkspaces,
-    terminalStore,
     ui,
     workspaces,
     explorer,
@@ -1880,10 +1783,8 @@ export function useAppShell() {
     feedbackSource,
     desktopAuthModalOpen,
     settingsActiveTab,
-    terminalOpen,
     explorerOpen,
     workspaceManagerOpen,
-    canUseTerminal,
     maxPreviewZ,
     connectionLabel,
     connectionTagColor,
@@ -1903,7 +1804,6 @@ export function useAppShell() {
     closeDesktopAuthModal,
     previewWindowFileName,
     openSettingsOrWizard,
-    openTerminal,
   });
 }
 

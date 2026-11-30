@@ -119,10 +119,12 @@ function composerRolesHarness() {
     roleOptionsScopeEpoch: ref(0),
     localReady: ref(false), roleSelectorVisible: ref(true), roleOptions: ref<unknown[]>([]), roleOptionsLoading: ref(false), ctx: { value: ctx },
     presence: reactive({
+      isCurrentWorkspaceClientOnline: true,
       online: { onlineClients: [{ connectedAt: 1, workspaceIds: ["workspace-a", "workspace-b"] }] },
       /** 与真实 store 一样读取在线数组，快照替换会重新求值。 */
       clientForWorkspace(workspaceId: string) { return this.online.onlineClients.find(client => client.workspaceIds.includes(workspaceId)) ?? null; } }),
     loadComposerRoleOptions: (_ctx: unknown, workspaceId: string) => new Promise((resolve, reject) => requests.push({ workspaceId, resolve, reject })),
+    handleWorkspaceClientOffline: () => false,
     message: { error: (value: unknown) => errors.push(value) },
     console: { warn: (...args: unknown[]) => warnings.push(args) },
     onUnmounted: (callback: () => void) => { unmounted = callback; },

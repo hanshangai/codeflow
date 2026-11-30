@@ -97,16 +97,17 @@ test("主动推荐开关失败路径保留 code 与 requestId 供排障", async 
       props: { workspaceId: "workspace", threadId: "thread", workflowToggleVisible: true },
       composerConnected: { value: true }, composerWriteBlocked: { value: false }, ctx: { value: {} },
       getChatWorkflow: async () => result, setChatWorkflowEnabled: async () => result,
+      handleWorkspaceClientOffline: () => false,
       console: {
         /** 捕获业务边界日志，核对 API 错误上下文。 */
         warn(marker: string, details: Record<string, unknown>) { logs.push({ marker, details }); },
         /** 捕获切换失败日志，不影响真实异常转换逻辑。 */
         error(marker: string, details: Record<string, unknown>) { logs.push({ marker, details }); },
       },
-      message: { error: (notice: string) => { notices.push(notice); } },
+      message: { error: (notice: string) => { notices.push(notice); }, warning: (notice: string) => { notices.push(notice); } },
     });
     vm.runInContext(code, context);
-    if (action === "read") await assert.rejects(context.refreshWorkflowPreference(), isApiResultError);
+    if (action === "read") await context.refreshWorkflowPreference();
     else await context.toggleWorkflowRecommendation();
     assert.equal(recommendationEnabled.value, true, "失败不改动原开关状态");
     assert.equal(workflowToggleBusy.value, false, "失败后释放忙碌状态");

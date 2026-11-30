@@ -25,19 +25,13 @@ import { createApiResultError, createCancelledRequestError, isCancelledRequestEr
 defineOptions({ name: "AppShellModals" });
 
 /**
- * 首屏不会实例化的低频弹窗/面板改为按需加载，避免其重依赖（diff-viewer、终端包等）进入首屏模块图。
+ * 首屏不会实例化的低频弹窗/面板改为按需加载，避免其重依赖（diff-viewer 等）进入首屏模块图。
  * 这些组件均由 v-if / portal 懒渲染控住，首屏不实例化，因此不会成为整壳 Suspense 的异步依赖。
  */
 const WorkspaceManager = defineAsyncComponent(() => import("../../features/workspaces/components/workspace-manager.vue"));
 const EngineKeysPanel = defineAsyncComponent(() => import("../../features/settings/components/engine-keys-panel.vue"));
 const ExplorerPanel = defineAsyncComponent(() => import("../../features/explorer/components/explorer-panel.vue"));
 const ExplorerPreviewWindow = defineAsyncComponent(() => import("../../features/explorer/components/explorer-preview-window.vue"));
-
-/** 移动端首屏会实例化终端弹窗；关闭 suspensible，避免终端包阻塞整壳 Suspense。 */
-const TerminalModal = defineAsyncComponent({
-  loader: () => import("../../features/terminal/components/terminal-modal.vue"),
-  suspensible: false,
-});
 
 const props = defineProps<{
   shell: AppShellBindings;
@@ -447,7 +441,6 @@ async function handleExportEnterpriseAudit(filters: AuditLogFilters) {
 
   <ClientUpgradeModal v-model:open="shell.clientUpgradeOpen" />
   <ClientManagementModal v-model:open="shell.clientManagementOpen" />
-  <TerminalModal v-if="shell.isMobileModalViewport" v-model:open="shell.terminalOpen" />
 
   <a-modal
     :open="shell.explorerOpen"

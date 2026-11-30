@@ -57,9 +57,9 @@ function fixture(t: test.TestContext, options: { workspaces?: number; failure?: 
     } };
   const feedback = { error: () => events.push("error") };
   const diagnostics = { error: (...args: unknown[]) => { logs.push(args); }, warn: (...args: unknown[]) => { logs.push(args); } };
-  const refreshWorkspaceList = new Function("config", "workspaces", "ctx", "ensureWorkspaceSelectionStable", "fetchClientVersionInfo", "isCancelledRequestError", "console", "message", "desktopStartupComplete", "presence",
+  const refreshWorkspaceList = new Function("config", "workspaces", "ctx", "ensureWorkspaceSelectionStable", "fetchClientVersionInfo", "isCancelledRequestError", "handleWorkspaceClientOffline", "console", "message", "desktopStartupComplete", "presence",
     ts.transpile(`${refreshAfterConnect.getText(ast)}\nreturn refreshWorkspaceListAfterConnect;`, { target: ts.ScriptTarget.ES2022 }))(
-    config, workspaces, { value: {} }, () => {}, async () => {}, isCancelledRequestError, diagnostics, feedback, startupComplete, presence);
+    config, workspaces, { value: {} }, () => {}, async () => {}, isCancelledRequestError, () => false, diagnostics, feedback, startupComplete, presence);
   let poll!: () => void;
   let dispose!: () => void;
   const intervals: number[] = [];
@@ -67,7 +67,7 @@ function fixture(t: test.TestContext, options: { workspaces?: number; failure?: 
   new Function("config", "onMounted", "subscribeDesktopEvents", "ws", "syncDesktopAccount", "workspaces", "ctx", "openSettingsOrWizard",
     "message", "setInterval", "clearInterval", "window", "document", "handleThreadUrlChanged", "THREAD_URL_CHANGED_EVENT", "handleWorkspaceUrlSync", "WORKSPACE_URL_SYNC_EVENT",
     "refreshEngineStatusAfterVisible", "console", "desktopStartupComplete", "isCancelledRequestError", "refreshWorkspaceListAfterConnect", "onUnmounted", "stopEngineStatusAutoRefresh",
-    `let stopDesktopEvents = null, desktopStatusTimer = null, desktopStatusDisposed = false, terminalListTimeout = null;\n${code}`)(
+    `let stopDesktopEvents = null, desktopStatusTimer = null, desktopStatusDisposed = false;\n${code}`)(
     config, (fn: () => void) => fn(), () => () => {}, { receiveDesktopEvent() {}, replaceLocalWorkspaceSubscription() {} }, async () => { if (config.localRuntimeReady) events.push("sync-account"); await options.account; },
     workspaces,
     { value: {} }, () => events.push("settings"), { error: () => events.push("error") }, (fn: () => void, ms: number) => { intervals.push(ms); poll = fn; return 1; }, () => {},

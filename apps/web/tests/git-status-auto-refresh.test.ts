@@ -87,5 +87,5 @@ test("断线时取消待执行的 Git 刷新", () => {
 
 /** 自动刷新依赖 explorer store，必须由应用外壳注入。 */
 test("应用外壳把 explorer store 注入 WebSocket 客户端", () => {
-  assert.match(shellSource, /terminal: terminalStore,\s*\n\s*explorer,/u);
+  assert.match(shellSource, /workspaces,\s*\n\s*explorer,/u);
 });

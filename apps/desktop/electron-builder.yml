@@ -40,7 +40,7 @@ mac:
   category: public.app-category.developer-tools
   # Electron 44+ 要求 macOS 13 Ventura；显式写入 Info.plist 的 LSMinimumSystemVersion。
   minimumSystemVersion: "13.0"
-  # 资源树按构建机架构生成（desktop-runtime.json 与 node-pty prebuilds），只打当前架构。
+  # 资源树按构建机架构生成（desktop-runtime.json），只打当前架构。
   target:
     - dmg
   hardenedRuntime: true

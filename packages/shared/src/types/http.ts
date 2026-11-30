@@ -20,7 +20,6 @@ import type { RawEngineEventEnvelope } from "./rawEvents";
 import type { TextFileAttachment } from "./attachments";
 import type { WorkspacePathReference } from "./pathReferences";
 import type { CodexSkillMentionBinding, ThreadInputKind } from "../inputActions";
-import type { TerminalAction, TerminalShellOption } from "./terminal";
 import type { WorkspaceDirectoryMigrationHostMaintenance } from "./workspaceDirectoryMigration";
 import type { OrchAssetBundle, OrchAssetBundleImportCounts, OrchAssetBundleImportMode, OrchAssetBundleWarning } from "../orchestration/assetBundle.js";
 import type {
@@ -1257,13 +1256,6 @@ export type GetSkillSuitesResponseBody = {
   /** true 表示当前仅返回公共市场目录，未读取当前账号/Client 的安装状态。 */
   catalogOnly?: boolean;
 };
-
-// ── Terminal Actions ─────────────────────────────────────────────
-
-export type ListTerminalActionsResponseBody = { actions: TerminalAction[] };
-export type SaveTerminalActionsRequestBody = { workspaceId: WorkspaceId; actions: TerminalAction[] };
-export type SaveTerminalActionsResponseBody = { actions: TerminalAction[] };
-export type ListTerminalShellsResponseBody = { shells: TerminalShellOption[] };
 
 // ── Thread Prefs（会话级偏好持久化） ─────────────────────────
 export type ThreadPrefs = {

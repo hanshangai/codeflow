@@ -6,7 +6,7 @@ import ProductScreenshot from "../ProductScreenshot.vue";
 const steps = [
   { label: "01 明确规格", title: "先把需求、约束和验收标准写清楚", description: "例如为现有列表增加导出功能：把目标、项目规范、验收标准与代码上下文放进规格，明确范围后再开始。", image: "workbench", alt: "CodeFlow 规格与项目工作区" },
   { label: "02 按工作流开发", title: "用内置或自定义工作流推进开发与验证", description: "选择 Harness、Loop 或 TDD 等工作流，按任务切换模型；开发、验证与确认在同一工作台衔接。", image: "models", alt: "CodeFlow 工作流与模型选择" },
-  { label: "03 度量与回看", title: "用度量、差异与记录确认结果", description: "检查文件变更、Git 状态、终端输出与任务度量，确认结果符合规格，再提交或继续调整。", image: "changes", alt: "CodeFlow 文件差异与执行记录" },
+  { label: "03 度量与回看", title: "用度量、差异与记录确认结果", description: "检查文件变更、Git 状态与任务度量，确认结果符合规格，再提交或继续调整。", image: "changes", alt: "CodeFlow 文件差异与执行记录" },
 ];
 const selected = ref(0);
 

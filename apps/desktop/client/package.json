@@ -12,14 +12,13 @@
   "scripts": {
     "dev": "node --env-file-if-exists=../../../env/.env --env-file-if-exists=../../../env/.env.local --conditions development --enable-source-maps --import tsx src/index.ts --foreground",
     "build": "tsc -p tsconfig.json --noEmit && node ../../../tools/release/clean-dist.cjs dist && node ./scripts/build-bundle.mjs",
-    "postinstall": "node ./scripts/verify-bundled-native.mjs node-pty @napi-rs/keyring && node ./scripts/postinstall-prune.mjs",
+    "postinstall": "node ./scripts/verify-bundled-native.mjs @napi-rs/keyring && node ./scripts/postinstall-prune.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
     "@napi-rs/keyring": "1.3.0",
     "cfb": "1.2.2",
     "diff": "9.0.0",
-    "node-pty": "1.1.0",
     "pino": "^10.3.1",
     "pino-roll": "^4.0.0",
     "ppt-codec": "2.2.23",

@@ -453,7 +453,6 @@ export class WorkspaceMigrationService {
         requireManifestHash(verification.sourceSummary.manifestHash, initial.operationId, "source"),
         requireManifestHash(verification.targetSummary.manifestHash, initial.operationId, "target"),
       );
-      const terminalPlan = (await this.withDatabase(() => buildTerminalCwdPlan(this.options.db, initial, this.platform, initial.operationId)));
       (await this.withDatabase(() => this.assertTargetWorkspaceRootAvailable({
         requestId: input.requestId,
         workspaceId: initial.workspaceId,
@@ -469,7 +468,6 @@ export class WorkspaceMigrationService {
         operationId: initial.operationId,
         expectedState: "recovery_required",
         expectedStateVersion: initial.stateVersion,
-        terminalCwdTargets: terminalPlan.targets,
         now: this.now(),
       })));
       this.options.workspaces.set(committed.workspaceId, committed.targetPath);
@@ -552,7 +550,6 @@ export class WorkspaceMigrationService {
     this.runtimes.set(initial.operationId, runtime);
     try {
       assertPathAbsent(initial.targetPath, "WORKSPACE_MIGRATION_TARGET_CONFLICT");
-      (await this.withDatabase(() => assertWorkspaceTerminalCwds(this.options.db, initial, this.platform, null)));
       const storage = await this.storageClassifier.assertSupportedTarget(initial.targetParentPath);
       assertTargetDirectoryNameCompatible(initial, storage.fileSystemType, this.platform);
       let probe = await this.runProbe(initial, false);
@@ -641,8 +638,6 @@ export class WorkspaceMigrationService {
         { storage, probe },
         requireManifestHash(sourceScan.summary.manifestHash, initial.operationId, "source"),
       );
-      const terminalPlan = (await this.withDatabase(() => buildTerminalCwdPlan(this.options.db, initial, this.platform, initial.operationId)));
-
       let current = (await this.withDatabase(() => this.options.db.workspaceDirectoryMigrations.updateCurrentState({
         operationId: initial.operationId,
         expectedState: "preparing",
@@ -655,7 +650,6 @@ export class WorkspaceMigrationService {
           excludedDependencyDirectoryCount: sourceScan.summary.excludedDependencyDirectoryCount,
           excludedDependencyDirectories: sourceScan.summary.excludedDependencyDirectories,
           sourceManifestHash: requireManifestHash(sourceScan.summary.manifestHash, initial.operationId, "source"),
-          terminalCwdSnapshot: terminalPlan.snapshot,
         },
         now: this.now(),
       })));
@@ -752,7 +746,6 @@ export class WorkspaceMigrationService {
       if (snapshotEvidence) await this.assertRuntimeClean(current, runtime, { storage, probe },
         requireManifestHash(finalVerification.sourceSummary.manifestHash, current.operationId, "source"),
         requireManifestHash(finalVerification.targetSummary.manifestHash, current.operationId, "target"));
-      (await this.withDatabase(() => assertWorkspaceTerminalCwds(this.options.db, current, this.platform, current.operationId)));
       this.assertCommitRuntime(current, runtime);
       if (snapshotEvidence) {
         assertSnapshotMetadata(current, snapshotEvidence);
@@ -763,7 +756,6 @@ export class WorkspaceMigrationService {
         operationId: current.operationId,
         expectedState: "target_ready",
         expectedStateVersion: current.stateVersion,
-        terminalCwdTargets: terminalPlan.targets,
         now: this.now(),
       })));
       this.options.workspaces.set(current.workspaceId, current.targetPath);
@@ -1780,7 +1772,6 @@ async function recoverTargetReady(input: {
         targetCaseSensitive: context.probe.caseSensitive,
       })),
     });
-    const terminalPlan = buildTerminalCwdPlan(input.db, operation, input.platform);
     assertMigrationTargetWorkspaceRootAvailable({
       workspaces: buildWorkspaceRootOwnerView(input.db),
       requestId: input.requestId,
@@ -1797,7 +1788,6 @@ async function recoverTargetReady(input: {
       operationId: operation.operationId,
       expectedState: "target_ready",
       expectedStateVersion: operation.stateVersion,
-      terminalCwdTargets: terminalPlan.targets,
       now: input.now(),
     });
   } catch (error) {
@@ -2147,59 +2137,6 @@ function assertTargetPathComponent(name: string, targetFileSystemType: string, p
       { reason: "target_root_name_too_long" },
     );
   }
-}
-
-/** 只读核验 W 终端可搬运性；绝对路径必须显式拒绝，禁止快照后补写 W。 */
-function assertWorkspaceTerminalCwds(
-  db: ClientDb,
-  operation: WorkspaceDirectoryMigrationRecord,
-  platform: NodeJS.Platform,
-  operationId: string | null,
-): void {
-  const pathApi = pathFor(platform);
-  db.withWorkspaceCoreSnapshot(operation.workspaceId, operationId, view => {
-    for (const config of view?.terminalConfigs.listByWorkspace(operation.workspaceId) ?? []) {
-      if (config.cwd === null) continue;
-      const relative = pathApi.relative(operation.sourcePath, pathApi.resolve(operation.sourcePath, config.cwd));
-      if (pathApi.isAbsolute(config.cwd) || path.win32.isAbsolute(config.cwd) || path.posix.isAbsolute(config.cwd)
-        || relative === ".." || relative.startsWith(`..${pathApi.sep}`) || pathApi.isAbsolute(relative)) {
-        throw new WorkspaceMigrationServiceError("WORKSPACE_MIGRATION_TARGET_INVALID",
-          `工作区终端 cwd 必须使用工作区内相对路径：terminalId=${config.id}`,
-          { reason: "workspace_terminal_cwd_not_relative", terminalId: config.id, workspaceId: operation.workspaceId, operationId: operation.operationId });
-      }
-    }
-  });
-}
-
-/** app legacy 终端快照仍由原 app 事务 CAS 改写，W 配置只读校验。 */
-function buildTerminalCwdPlan(
-  db: ClientDb,
-  operation: WorkspaceDirectoryMigrationRecord,
-  platform: NodeJS.Platform,
-  operationId: string | null = null,
-): { snapshot: Record<string, string | null>; targets: Record<string, string | null> } {
-  assertWorkspaceTerminalCwds(db, operation, platform, operationId);
-  const pathApi = pathFor(platform);
-  const snapshot: Record<string, string | null> = {};
-  const targets: Record<string, string | null> = {};
-  for (const config of db.terminalConfigs.listByWorkspace(operation.workspaceId)) {
-    snapshot[config.id] = config.cwd;
-    if (config.cwd === null || !pathApi.isAbsolute(config.cwd)) {
-      targets[config.id] = config.cwd;
-      continue;
-    }
-    const relative = pathApi.relative(operation.sourcePath, config.cwd);
-    if (relative === "" || (!relative.startsWith(`..${pathApi.sep}`) && relative !== ".." && !pathApi.isAbsolute(relative))) {
-      targets[config.id] = relative || ".";
-      continue;
-    }
-    throw new WorkspaceMigrationServiceError(
-      "WORKSPACE_MIGRATION_TARGET_INVALID",
-      `终端配置 cwd 位于源工作区之外：terminalId=${config.id}`,
-      { reason: "legacy_terminal_cwd_external", terminalId: config.id },
-    );
-  }
-  return { snapshot, targets };
 }
 
 async function renamePublishedTarget(

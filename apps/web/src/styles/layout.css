@@ -226,10 +226,6 @@
   white-space: nowrap;
 }
 
-.app-topbar .app-topbar__terminal-btn {
-  gap: var(--app-topbar-icon-gap);
-}
-
 .app-topbar__view-tab:hover {
   color: var(--app-text);
   background: rgba(0, 0, 0, 0.03);

@@ -114,7 +114,7 @@ watch(
           <article class="contact-page__capability-item">
             <span class="contact-page__capability-icon"><Laptop :size="22" aria-hidden="true" /></span>
             <h3>代码与工具贴近本地</h3>
-            <p>Host Client 在受控工作区内连接代码仓库、文件、终端和 Git，让关键研发操作在客户实际工程环境中完成。</p>
+            <p>Host Client 在受控工作区内连接代码仓库、文件与 Git，让关键研发操作在客户实际工程环境中完成。</p>
           </article>
         </div>
       </section>

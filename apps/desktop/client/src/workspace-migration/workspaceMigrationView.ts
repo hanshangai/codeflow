@@ -210,7 +210,6 @@ function describeActivityBlocker(blocker: { type: string; count: number }): stri
     turn: "会话",
     orchestration_instance: "流程",
     queue_dispatch: "消息队列任务",
-    terminal: "终端",
     managed_service: "后台服务",
     controlled_experiment: "受控实验",
     asset_generation_job: "资产生成任务",

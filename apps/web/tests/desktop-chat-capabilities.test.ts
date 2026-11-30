@@ -28,7 +28,7 @@ function evaluate(component: Component, names: string[], context: Record<string,
     assert.ok(node, `缺少实际声明 ${name}`);
     return node.getText(ast);
   });
-  const sandbox = { computed: vue.computed, ref: vue.ref, isComposerInputActionsEnabled, ...context, result: {} };
+  const sandbox = { computed: vue.computed, ref: vue.ref, isComposerInputActionsEnabled, handleWorkspaceClientOffline: () => false, ...context, result: {} };
   vm.runInNewContext(ts.transpileModule(`${statements.join("\n")}\nglobalThis.result = { ${names.join(",")} };`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
   }).outputText, sandbox);
@@ -201,17 +201,17 @@ test("路径校验失败停止引用处理并保留 requestId，不发送残缺�
   assert.equal(logs[0]?.threadId, "thread");
 });
 
-test("工作流偏好读取失败明确拒绝并提示，不把上次启用状态改为关闭", async () => {
+test("工作流偏好读取失败明确提示并保持上次启用状态", async () => {
   const failure = createApiResultError({ ok: false, code: "CLIENT_ERROR", message: "读取工作流失败", details: { requestId: "workflow-request" } });
   const errors: string[] = [], logs: Record<string, unknown>[] = [];
   const enabled = vue.ref(true);
   const values = evaluate("composer", ["describeWorkflowFailure", "refreshWorkflowPreference"], {
     workflowPrefVersion: 0, props: { workspaceId: "local:ws", threadId: "thread", workflowToggleVisible: true }, composerConnected: vue.ref(true),
     recommendationEnabled: enabled, ctx: vue.ref({}), createApiResultError, isApiResultError,
-    getChatWorkflow: async () => { throw failure; }, message: { error: (value: string) => errors.push(value) },
+    getChatWorkflow: async () => { throw failure; }, message: { error: (value: string) => errors.push(value), warning: (value: string) => errors.push(value) },
     console: { warn: (_label: string, details: Record<string, unknown>) => logs.push(details) },
   });
-  await assert.rejects(values.refreshWorkflowPreference(), error => error === failure);
+  await values.refreshWorkflowPreference();
   assert.equal(enabled.value, true);
   assert.equal(errors.length, 1);
   assert.equal(logs[0]?.requestId, "workflow-request");
@@ -230,6 +230,7 @@ test("辅助资源失败向上拒绝，零条数据时仍展示失败和重试�
   await assert.rejects(values.prefetchManagedServices("thread"), error => error === failure);
   assert.equal(values.fileChangeCount.value, 0);
   const context = { effectiveAssistantMode: false, fileChangeCount: 0, fileChangesState: files.value,
+    visibleFileChangesError: files.value.error, visibleManagedServicesError: services.value.error,
     managedServiceCount: 0, managedServicesVisible: true, managedServicesState: services.value, refreshFileChanges() {}, refreshManagedServices() {} };
   for (const label of ["文件变更加载失败", "进程加载失败"]) {
     const node = renderEntry("panel", label, context)[0]!;
@@ -238,6 +239,28 @@ test("辅助资源失败向上拒绝，零条数据时仍展示失败和重试�
     const button = actions.action()[0]!;
     assert.equal(typeof button.props?.onClick, "function");
   }
+});
+
+test("离线时资源错误条不展示，非离线错误仍保留", () => {
+  const offline = vue.ref(true);
+  const fileState = vue.ref({ items: [], error: "Client 离线" });
+  const serviceState = vue.ref({ items: [], error: "Client 离线" });
+  const isOffline = (value: unknown) => String(value).includes("Client 离线");
+  const values = evaluate("panel", ["visibleFileChangesError", "visibleManagedServicesError"], {
+    workspaceClientOffline: offline, fileChangesState: fileState, managedServicesState: serviceState,
+    isWorkspaceClientOfflineError: isOffline,
+  });
+  assert.equal(values.visibleFileChangesError.value, null);
+  assert.equal(values.visibleManagedServicesError.value, null);
+  offline.value = false;
+  fileState.value = { items: [], error: "读取失败" };
+  serviceState.value = { items: [], error: "读取失败" };
+  assert.equal(values.visibleFileChangesError.value, "读取失败");
+  assert.equal(values.visibleManagedServicesError.value, "读取失败");
+  fileState.value = { items: [], error: "Client 离线" };
+  serviceState.value = { items: [], error: "Client 离线" };
+  assert.equal(values.visibleFileChangesError.value, null);
+  assert.equal(values.visibleManagedServicesError.value, null);
 });
 
 test("本机消息维护入口恢复，助手和只读会话保持禁用", () => {
@@ -265,6 +288,7 @@ test("本机进程详情在断云时沿原连接状态轮询", async () => {
     config: { connected: false }, chatConnected: vue.ref(true), activeThreadId: vue.ref("thread"), managedServicesScopeKey: vue.ref("thread"),
     managedServicesPanelVisible: vue.ref(true), managedServicesExpanded: vue.ref(true), managedServicesModalOpen: vue.ref(false),
     managedServicesHasLiveItems: vue.ref(true), selectedThreadSettled: vue.ref(true), effectiveAssistantMode: vue.ref(false),
+    workspaceClientOffline: vue.ref(false),
     managedServiceDetailPollTimer: null, setInterval: (callback: () => void) => { tick = callback; return 1; }, clearInterval() {},
     prefetchManagedServices: async () => { refreshes++; }, showAsyncError(error: unknown) { throw error; },
     watch: (source: () => unknown[], callback: (values: unknown[]) => void) => callback(source()),

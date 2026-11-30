@@ -10,6 +10,7 @@ import { usePresenceStore } from "../src/store/presence.ts";
 import { useWorkspacesStore } from "../src/store/workspaces.ts";
 import type { DesktopRuntimeState } from "@codeflowai/shared";
 import {
+  handleWorkspaceClientOffline,
   isWorkspaceClientOfflineError,
   notifyWorkspaceClientOffline,
   resolveWorkspaceRuntimeUnavailableMessage,
@@ -109,6 +110,9 @@ test("陈旧的本机 Client presence 不能冒充远端在线", t => {
 test("workspace Client offline errors are recognized and active notices are throttled", () => {
   assert.equal(isWorkspaceClientOfflineError(new Error("CLIENT_OFFLINE: 该工作区对应的 client 未连接")), true);
   assert.equal(isWorkspaceClientOfflineError(new Error("client 未连接")), true);
+  assert.equal(isWorkspaceClientOfflineError(new Error("Client 离线")), true);
+  assert.equal(isWorkspaceClientOfflineError(new Error("客户端已离线")), true);
+  assert.equal(isWorkspaceClientOfflineError({ code: "SHARED_WORKSPACE_HOST_UNAVAILABLE", message: "共享工作区不可用" }), true);
   assert.equal(isWorkspaceClientOfflineError(new Error("读取文件失败")), false);
 
   const originalInfo = message.info;
@@ -122,6 +126,32 @@ test("workspace Client offline errors are recognized and active notices are thro
     notifyWorkspaceClientOffline("当前工作区 Client 未连接，请启动 Client 后重试。", 15_000);
     notifyWorkspaceClientOffline("当前工作区 Client 未连接，请启动 Client 后重试。", 20_000);
     assert.equal(notices.length, 2);
+  } finally {
+    message.info = originalInfo;
+  }
+});
+
+test("handleWorkspaceClientOffline 静默自动刷新并合并用户提示", () => {
+  const originalInfo = message.info;
+  const notices: unknown[] = [];
+  message.info = ((config: unknown) => {
+    notices.push(config);
+    return (() => undefined) as any;
+  }) as typeof message.info;
+  try {
+    // 清空上一用例留下的冷却时间，避免测试顺序影响提示次数。
+    notifyWorkspaceClientOffline("warmup", 1);
+    notices.length = 0;
+    assert.equal(handleWorkspaceClientOffline(new Error("读取文件失败"), { scope: "test" }), false);
+    assert.equal(handleWorkspaceClientOffline({ code: "CLIENT_OFFLINE", message: "服务暂时不可用" }, { scope: "test" }, { notify: false }), true);
+    assert.equal(handleWorkspaceClientOffline({ code: "SHARED_WORKSPACE_HOST_UNAVAILABLE", message: "共享工作区不可用" }, { scope: "test" }, { notify: false }), true);
+    assert.equal(handleWorkspaceClientOffline(new Error("host client 未在线"), { scope: "test" }, { notify: false }), true);
+    assert.equal(handleWorkspaceClientOffline(new Error("CLIENT_OFFLINE: 该工作区对应的 client 未连接"), { scope: "test" }, { notify: false }), true);
+    assert.equal(notices.length, 0);
+    assert.equal(handleWorkspaceClientOffline(new Error("CLIENT_OFFLINE: 该工作区对应的 client 未连接"), { scope: "test" }), true);
+    assert.equal(notices.length, 1);
+    assert.equal(handleWorkspaceClientOffline(new Error("CLIENT_OFFLINE: 该工作区对应的 client 未连接"), { scope: "test" }), true);
+    assert.equal(notices.length, 1);
   } finally {
     message.info = originalInfo;
   }

@@ -5,7 +5,6 @@ import ChatPanel from "../../features/chat/components/chat-panel.vue";
 import OrchestrationLayout from "../../features/orchestration/components/orchestration-layout.vue";
 import InspectorPanel from "../../features/inspector/components/inspector-panel.vue";
 import ExplorerRightPanel from "../../features/explorer/components/explorer-right-panel.vue";
-import TerminalModal from "../../features/terminal/components/terminal-modal.vue";
 import AdminLayout from "../../features/admin/components/admin-layout.vue";
 import ClientStartupBanner from "../../components/app-shell/ClientStartupBanner.vue";
 import { useClientStartupBanner } from "../../components/app-shell/useClientStartupBanner";
@@ -35,7 +34,6 @@ let layoutResizeObserver: ResizeObserver | null = null;
 
 const activeRightPanelWidth = computed(() => {
   if (ui.rightPanelMode === "explorer") return ui.explorerPanelWidth;
-  if (ui.rightPanelMode === "terminal") return ui.terminalPanelWidth;
   return ui.inspectorPanelWidth;
 });
 
@@ -93,7 +91,7 @@ const showClientStartupGuide = computed(() =>
 function onResizeStart(e: MouseEvent) {
   e.preventDefault();
   if (!ui.rightPanelMode) return;
-  const mode: "inspector" | "explorer" | "terminal" = ui.rightPanelMode;
+  const mode: "inspector" | "explorer" = ui.rightPanelMode;
   isResizing.value = true;
   const startX = e.clientX;
   const startWidth = activeRightPanelWidth.value;
@@ -221,11 +219,6 @@ onBeforeUnmount(() => {
     <div v-else-if="ui.rightPanelMode === 'explorer' && config.workspaceId" class="layout__inspector" data-testid="desktop-right-panel" :style="rightPanelStyle">
       <div class="layout__resize-handle" @mousedown="onResizeStart" />
       <ExplorerRightPanel :workspace-id="config.workspaceId" />
-    </div>
-    <!-- Terminal 面板（账号级，可跨本地工作区） -->
-    <div v-else-if="ui.rightPanelMode === 'terminal'" class="layout__inspector" data-testid="desktop-right-panel" :style="rightPanelStyle">
-      <div class="layout__resize-handle" @mousedown="onResizeStart" />
-      <TerminalModal embedded workbench :open="true" />
     </div>
   </div>
 </template>

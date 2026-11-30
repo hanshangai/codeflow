@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, inject, onUnmounted, ref, watch } from "vue";
-import { BarChartOutlined, BellOutlined, BookOutlined, CloseOutlined, ClusterOutlined, CodeOutlined, DesktopOutlined, FolderOutlined, MessageOutlined, NodeIndexOutlined, SettingOutlined } from "@ant-design/icons-vue";
+import { BarChartOutlined, BellOutlined, BookOutlined, CloseOutlined, ClusterOutlined, DesktopOutlined, FolderOutlined, MessageOutlined, NodeIndexOutlined, SettingOutlined } from "@ant-design/icons-vue";
 import { message, Modal } from "ant-design-vue";
 import type { AccountMeSummaryResponseBody, ActiveInAppNoticeItem, PackageSummary, ReminderItem, WorkspaceId } from "@codeflowai/shared";
 import {
@@ -1055,21 +1055,6 @@ function openInAppNotice(notice: ActiveInAppNoticeItem): void {
       <button v-if="canShowExplorerToggle" class="app-topbar__view-tab" :class="{ 'app-topbar__view-tab--active': shell.ui.explorerPanelVisible }" title="文件" aria-label="文件" @click="shell.ui.toggleExplorerPanel()">
         <FolderOutlined style="font-size: 13px" />
         文件
-      </button>
-      <button
-        class="app-topbar__view-tab app-topbar__terminal-btn"
-        :class="{ 'app-topbar__view-tab--active': shell.ui.rightPanelMode === 'terminal' }"
-        :disabled="!shell.canUseTerminal"
-        :title="shell.terminalStore.hasOnlineRunningTerminal ? '终端运行中' : shell.terminalStore.hasOfflineCachedTerminal ? shell.terminalStore.onlineClientIds.length ? '部分 Client 离线，可查看终端历史' : 'Client 离线，可查看终端历史' : '终端'"
-        aria-label="终端"
-        @click="shell.openTerminal()"
-      >
-        <span class="app-topbar__terminal-icon">
-          <CodeOutlined style="font-size: 13px" />
-          <span v-if="shell.terminalStore.hasOnlineRunningTerminal" class="app-topbar__terminal-state app-topbar__terminal-state--running" />
-          <span v-else-if="shell.terminalStore.hasOfflineCachedTerminal" class="app-topbar__terminal-state app-topbar__terminal-state--offline" />
-        </span>
-        终端
       </button>
       <div v-if="shell.config.isDesktop || shell.config.connected" class="app-topbar__client-group">
         <a-popover

@@ -18,7 +18,6 @@ import type {
   SharedWorkspaceTopicEvent,
   SharedWorkspaceUnsubscribeMessage,
 } from "./sharedWorkspace";
-import type { AccountTerminalInfo, TerminalInfo } from "./terminal";
 import type { ThreadQueueChangedReason } from "./threadQueue";
 import type { RelayPricingCatalogSnapshot } from "./relayPricing";
 import type {
@@ -27,29 +26,6 @@ import type {
 } from "./workspaceDirectoryMigration";
 
 export const ROLLBACK_EVIDENCE_FENCE_SOURCE = "codeflow.rollback.evidence-fence.v1";
-
-type LegacyClientTerminalInfo = Omit<TerminalInfo, "workspaceId"> & { workspaceId?: string };
-
-/** 本机终端事件：clientId 由 Client 可信边界注入，workspaceId 必须属于已注册本机工作区。 */
-export type TerminalRuntimeEventMessage =
-  | { t: "terminal.created"; clientId: string; terminal: TerminalInfo; requestId?: string }
-  | { t: "terminal.output"; clientId: string; workspaceId: string; terminalId: string; data: string }
-  | { t: "terminal.exited"; clientId: string; workspaceId: string; terminalId: string; exitCode: number | null }
-  | { t: "terminal.closed"; clientId: string; workspaceId: string; terminalId: string }
-  | { t: "terminal.listed"; clientId: string; workspaceId: string; requestId?: string; terminals: Array<TerminalInfo & { scrollback?: string }> }
-  | { t: "terminal.renamed"; clientId: string; workspaceId: string; terminalId: string; label: string }
-  | { t: "terminal.foregroundChanged"; clientId: string; workspaceId: string; terminalId: string; foregroundProcess: string | null }
-  | { t: "terminal.error"; clientId: string; workspaceId: string; terminalId?: string; requestId?: string; message: string };
-
-/** 本机终端控制面方法；只经桌面 API 桥接，不进入 Server 通用分发。 */
-export type TerminalApiMethod =
-  | "terminal.create"
-  | "terminal.input"
-  | "terminal.resize"
-  | "terminal.rename"
-  | "terminal.close"
-  | "terminal.list"
-  | "terminal.runAction";
 
 export type ClientPreemptRequest = {
   requestId: string;
@@ -153,15 +129,7 @@ export type ClientToServerMessage =
     throughSeq: number;
     delivery?: ConversationRelayDelivery;
     invalidationId?: string;
-  }
-  | { t: "terminal.created"; terminal: LegacyClientTerminalInfo; requestId?: string }
-  | { t: "terminal.output"; terminalId: string; workspaceId?: string; data: string }
-  | { t: "terminal.exited"; terminalId: string; workspaceId?: string; exitCode: number | null }
-  | { t: "terminal.closed"; terminalId: string; workspaceId?: string }
-  | { t: "terminal.listed"; requestId?: string; workspaceId?: string; terminals: Array<LegacyClientTerminalInfo & { scrollback?: string }> }
-  | { t: "terminal.renamed"; terminalId: string; workspaceId?: string; label: string }
-  | { t: "terminal.foregroundChanged"; terminalId: string; workspaceId?: string; foregroundProcess: string | null }
-  | { t: "terminal.error"; terminalId?: string; workspaceId?: string; requestId?: string; message: string };
+  };
 
 export type ServerToClientMessage =
   | {
@@ -193,14 +161,7 @@ export type ServerToClientMessage =
   | { t: "server.workspaceDirectoryMigrationStartFenceAck"; operationId: string; startAttemptId: string; stateVersion: number; acknowledgedAt: number }
   | { t: "api.req"; id: string; method: string; path: string; body: unknown }
   | { t: "sharedWorkspace.host.registerAck"; ack: SharedWorkspaceHostRegisterAck }
-  | { t: "sharedWorkspace.command"; envelope: SharedWorkspaceCommandEnvelope }
-  | { t: "terminal.create"; workspaceId: string; requestId?: string; label?: string; shell?: string; cwd?: string }
-  | { t: "terminal.input"; terminalId: string; workspaceId?: string; data: string }
-  | { t: "terminal.resize"; terminalId: string; workspaceId?: string; cols: number; rows: number }
-  | { t: "terminal.close"; terminalId: string; workspaceId?: string }
-  | { t: "terminal.rename"; terminalId: string; workspaceId?: string; label: string }
-  | { t: "terminal.list"; workspaceId: string; requestId?: string }
-  | { t: "terminal.runAction"; workspaceId: string; actionId: string; requestId?: string };
+  | { t: "sharedWorkspace.command"; envelope: SharedWorkspaceCommandEnvelope };
 
 /** Host 通过 HTTP long-poll 领取的普通 RPC 命令。 */
 export type HostRpcHttpCommandMessage = Extract<ServerToClientMessage, {
@@ -228,15 +189,7 @@ export type WebToServerMessage =
   | { t: "web.subscribeReplace"; workspaceId: WorkspaceId | null; sinceSeq?: number; requestId: string }
   | { t: "client.preempt.respond"; requestId: string; decision: "accept" | "decline" }
   | { t: "sharedWorkspace.subscribe"; message: SharedWorkspaceSubscribeMessage }
-  | { t: "sharedWorkspace.unsubscribe"; message: SharedWorkspaceUnsubscribeMessage }
-  | { t: "terminal.create"; workspaceId: string; requestId?: string; label?: string; shell?: string; cwd?: string }
-  | { t: "terminal.input"; terminalId: string; clientId?: string; workspaceId?: string; data: string }
-  | { t: "terminal.resize"; terminalId: string; clientId?: string; workspaceId?: string; cols: number; rows: number }
-  | { t: "terminal.close"; terminalId: string; clientId?: string; workspaceId?: string }
-  | { t: "terminal.rename"; terminalId: string; clientId?: string; workspaceId?: string; label: string }
-  | { t: "terminal.list"; workspaceId: string; clientId?: string; requestId?: string }
-  | { t: "terminal.listAll"; requestId: string }
-  | { t: "terminal.runAction"; workspaceId: string; actionId: string; requestId?: string };
+  | { t: "sharedWorkspace.unsubscribe"; message: SharedWorkspaceUnsubscribeMessage };
 
 export type ServerToWebMessage =
   | import("../conversation/presentation.js").ConversationChangedMessage
@@ -280,13 +233,4 @@ export type ServerToWebMessage =
   | { t: "presence.event"; event: PresenceEvent }
   | { t: "sharedWorkspace.subscribeAck"; ack: SharedWorkspaceSubscribeAck }
   | { t: "sharedWorkspace.event"; event: SharedWorkspaceTopicEvent }
-  | { t: "error"; message: string; requestId?: string; errorCode?: string }
-  | { t: "terminal.created"; terminal: AccountTerminalInfo; requestId?: string }
-  | { t: "terminal.output"; clientId: string; workspaceId: string; terminalId: string; data: string }
-  | { t: "terminal.exited"; clientId: string; workspaceId: string; terminalId: string; exitCode: number | null }
-  | { t: "terminal.closed"; clientId: string; workspaceId: string; terminalId: string }
-  | { t: "terminal.listed"; clientId: string; workspaceId: string; requestId?: string; terminals: Array<AccountTerminalInfo & { scrollback?: string }> }
-  | { t: "terminal.listAll.result"; requestId: string; targets: Array<{ clientId: string; workspaceId: string }>; terminals: Array<AccountTerminalInfo & { scrollback?: string }>; failures: Array<{ clientId: string; workspaceId: string; message: string }> }
-  | { t: "terminal.renamed"; clientId: string; workspaceId: string; terminalId: string; label: string }
-  | { t: "terminal.foregroundChanged"; clientId: string; workspaceId: string; terminalId: string; foregroundProcess: string | null }
-  | { t: "terminal.error"; clientId?: string; workspaceId?: string; terminalId?: string; requestId?: string; message: string };
+  | { t: "error"; message: string; requestId?: string; errorCode?: string };

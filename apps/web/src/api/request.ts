@@ -340,7 +340,7 @@ function isAbortLikeError(error: unknown): boolean {
     && (error as { name?: unknown }).name === "AbortError";
 }
 
-/** Keep any deployment base path, but remove the WebSocket terminal path suffix. */
+/** Keep any deployment base path, but remove the WebSocket path suffix. */
 function stripWsWebSuffix(pathname: string): string {
   const normalizedPath = String(pathname ?? "").trim().replace(/\/+$/, "");
   if (!normalizedPath) return "";

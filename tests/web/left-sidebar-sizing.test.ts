@@ -32,14 +32,3 @@ test("文件面板打开时先收敛右栏，再保护主区和左栏最小宽�
   assert.equal(sizing.effectiveLeftMaxWidth, 460);
 });
 
-test("终端组合在临界桌面视口保持主区可用", () => {
-  const sizing = resolveDesktopPanelSizing({
-    containerWidth: 1200,
-    leftPreference: 360,
-    rightMode: "terminal",
-    rightPreference: 560,
-  });
-  assert.equal(sizing.effectiveLeftWidth, 320);
-  assert.equal(sizing.effectiveRightWidth, 480);
-  assert.equal(sizing.mainWidth, 400);
-});

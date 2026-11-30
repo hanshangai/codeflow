@@ -28,7 +28,7 @@ export type MainView =
   | "payment-verification"
   | "prototype-offline-notes-phase1";
 export type ThemeMode = "light" | "dark" | "auto";
-export type RightPanelMode = "inspector" | "explorer" | "terminal" | null;
+export type RightPanelMode = "inspector" | "explorer" | null;
 export type ThreadFilterTab = ThreadListScope;
 export type MobilePageType = "chat" | "thread-history" | "thread-preferences" | "debug" | "explorer-preview" | "settings" | "best-practices" | "contact" | "upgrade" | "admin";
 
@@ -75,7 +75,6 @@ export type UiState = {
   rightPanelMode: RightPanelMode;
   inspectorPanelWidth: number;
   explorerPanelWidth: number;
-  terminalPanelWidth: number;
   leftSidebarWidth: number;
   leftSidebarCollapsed: boolean;
   explorerPreviewWindows: PreviewWindow[];
@@ -95,7 +94,6 @@ const DEDICATED_H5_ENTRY_PREFIXES = ["/h5", "/office-h5"] as const;
 export const INSPECTOR_PANEL_MIN_WIDTH = 280;
 /** 拖拽写入与持久化收敛用的文件面板最小宽度；必须与 desktop-panel-sizing 的 RIGHT_PANEL_MIN_WIDTH.explorer 同值，否则拖到下限会被弹回。 */
 export const EXPLORER_PANEL_MIN_WIDTH = 300;
-export const TERMINAL_PANEL_MIN_WIDTH = 480;
 const RIGHT_PANEL_MAX_WIDTH = 700;
 
 const uiStorageErrorKeys = new Set<string>();
@@ -208,7 +206,6 @@ export const useUiStore = defineStore("ui", {
     rightPanelMode: "explorer",
     inspectorPanelWidth: 400,
     explorerPanelWidth: 400,
-    terminalPanelWidth: 560,
     leftSidebarWidth: LEFT_SIDEBAR_DEFAULT_WIDTH,
     leftSidebarCollapsed: false,
     explorerPreviewWindows: [],
@@ -227,7 +224,6 @@ export const useUiStore = defineStore("ui", {
       "rightPanelMode",
       "inspectorPanelWidth",
       "explorerPanelWidth",
-      "terminalPanelWidth",
       "leftSidebarWidth",
       "leftSidebarCollapsed",
       "threadFilterTab",
@@ -304,14 +300,9 @@ export const useUiStore = defineStore("ui", {
     },
     /** 分别保存各右侧面板宽度，避免切换内容时互相覆盖。 */
     setRightPanelWidth(mode: Exclude<RightPanelMode, null>, width: number) {
-      const minWidth = mode === "terminal"
-        ? TERMINAL_PANEL_MIN_WIDTH
-        : mode === "explorer"
-          ? EXPLORER_PANEL_MIN_WIDTH
-          : INSPECTOR_PANEL_MIN_WIDTH;
+      const minWidth = mode === "explorer" ? EXPLORER_PANEL_MIN_WIDTH : INSPECTOR_PANEL_MIN_WIDTH;
       const normalized = Math.round(Math.min(RIGHT_PANEL_MAX_WIDTH, Math.max(minWidth, width)));
-      if (mode === "terminal") this.terminalPanelWidth = normalized;
-      else if (mode === "explorer") this.explorerPanelWidth = normalized;
+      if (mode === "explorer") this.explorerPanelWidth = normalized;
       else this.inspectorPanelWidth = normalized;
     },
     setLeftSidebarWidth(width: number) {
@@ -416,7 +407,7 @@ export function migrateUiRightPanelState(storage: Pick<Storage, "getItem" | "set
   }
   const legacyWidth = Number(persisted.inspectorWidth ?? 400);
   const normalizedLegacyWidth = Number.isFinite(legacyWidth) ? legacyWidth : 400;
-  const validModes: RightPanelMode[] = ["inspector", "explorer", "terminal", null];
+  const validModes: RightPanelMode[] = ["inspector", "explorer", null];
   persisted.rightPanelMode = validModes.includes(persisted.rightPanelMode as RightPanelMode)
     ? persisted.rightPanelMode
     : persisted.inspectorVisible === true
@@ -426,12 +417,12 @@ export function migrateUiRightPanelState(storage: Pick<Storage, "getItem" | "set
         : null;
   persisted.inspectorPanelWidth = normalizePersistedPanelWidth(persisted.inspectorPanelWidth, normalizedLegacyWidth, INSPECTOR_PANEL_MIN_WIDTH);
   persisted.explorerPanelWidth = normalizePersistedPanelWidth(persisted.explorerPanelWidth, normalizedLegacyWidth, EXPLORER_PANEL_MIN_WIDTH);
-  persisted.terminalPanelWidth = normalizePersistedPanelWidth(persisted.terminalPanelWidth, 560, TERMINAL_PANEL_MIN_WIDTH);
   persisted.leftSidebarWidth = normalizeLeftSidebarWidth(persisted.leftSidebarWidth);
   persisted.leftSidebarCollapsed = persisted.leftSidebarCollapsed === true;
   delete persisted.inspectorVisible;
   delete persisted.explorerPanelVisible;
   delete persisted.inspectorWidth;
+  delete persisted.terminalPanelWidth;
   try {
     storage.setItem("ui", JSON.stringify(persisted));
   } catch (error) {

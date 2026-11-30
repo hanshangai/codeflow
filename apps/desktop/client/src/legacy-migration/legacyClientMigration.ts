@@ -75,7 +75,7 @@ const WORKSPACE_TABLES = [...new Set([...WORKSPACE_CORE_TABLES, ...WORKSPACE_ADD
 const RETIRED_TABLES = ['notes', 'orch_asset_bundle_sync', 'orch_asset_cache_entries', 'orch_asset_cache_group_assignments',
   'orch_asset_cache_groups', 'orch_asset_cache_skill_files', 'orch_asset_cache_state', 'orch_asset_cache_sync_pages',
   'orch_asset_cache_sync_runs', 'orch_asset_legacy_authority_state', 'orch_asset_migration_lock_state',
-  'engine_events', 'conversation_items'];
+  'engine_events', 'conversation_items', 'terminal_configs'];
 const REFERENCE_KEYS = new Set(['workspaceId', 'workspace_id', 'workspaceScopeId', 'workspace_scope_id',
   'sourceWorkspaceId', 'targetWorkspaceId', 'localWorkspaceId', 'hostWorkspaceId']);
 
@@ -1305,14 +1305,17 @@ function referenceHighWater(db: SqliteDb): number {
   return maximum;
 }
 
-/** 用户可产生的业务表；系统内置资产、默认模板与实验配置不阻止迁移。 */
+/**
+ * 用户可产生的业务表；系统内置资产、默认模板与实验配置不阻止迁移。
+ * 终端模块已移除，terminal_configs 不计入用户数据：仅含终端配置的旧工作区按空库迁移且不复制该表。
+ */
 const WORKSPACE_USER_DATA_TABLES = new Set([
   'threads', 'thread_turns', 'turn_file_changes', 'conversation_events', 'raw_engine_events',
   'conversation_diff_snapshots', 'conversation_message_deletions', 'knowledge_conversations', 'thread_drafts',
   'thread_draft_attachments', 'thread_message_queue', 'thread_message_queue_attachments', 'thread_queue_states',
   'thread_reminder_states', 'thread_rollbacks', 'thread_state_bindings', 'file_blobs', 'thread_groups',
   'reminder_receipts', 'reminder_ignores', 'dingtalk_reminder_notifications', 'wecom_reminder_notifications',
-  'code_attribution_outbox', 'code_attribution_retention_tasks', 'terminal_configs', 'workspace_execution_profiles',
+  'code_attribution_outbox', 'code_attribution_retention_tasks', 'workspace_execution_profiles',
   'workspace_prefs', 'scheduled_task_configs', 'scheduled_task_runs', 'scheduled_task_account_configs',
   'scheduled_task_runtime_states', 'chat_workflow_tasks', 'chat_workflow_actions', 'chat_workflow_settings',
   'orch_requirement_analysis_sessions', 'orch_requirement_analysis_messages', 'orch_requirement_candidate_drafts',

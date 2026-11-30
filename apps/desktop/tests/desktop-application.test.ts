@@ -1616,7 +1616,7 @@ async function shellApplicationFixture(t: test.TestContext, hotUpdate = false, r
   }), async install() { return { manifest: shellManifest, candidateDirectory: path.join(installationDir, "shells", "new") }; },
     /** 健康报告只列实际活动资源，准备候选不进入壳绑定。 */
     async health() { await control.holdHealth?.(); const activeReleaseId = await readActivePointer(f.dataDir);
-      const check = { role: "baseline" as const, releaseId: "installation", releaseDir: initialReleaseDir, health, native: { loaded: [], credentialsAccessed: false as const, ptyCreated: false as const }, web: { files: [] }, database: { integrity: "ok" as const, schemaVersion: 88 }, childClosed: true as const }; return { schemaVersion: 1, requestId: crypto.randomUUID(), candidateShellId: "new", temporaryRoot: f.dataDir, status: "passed", phase: "completed",
+      const check = { role: "baseline" as const, releaseId: "installation", releaseDir: initialReleaseDir, health, native: { loaded: [], credentialsAccessed: false as const }, web: { files: [] }, database: { integrity: "ok" as const, schemaVersion: 88 }, childClosed: true as const }; return { schemaVersion: 1, requestId: crypto.randomUUID(), candidateShellId: "new", temporaryRoot: f.dataDir, status: "passed", phase: "completed",
       checks: [check, ...(activeReleaseId ? [{ ...check, role: "active" as const, releaseId: activeReleaseId, releaseDir: path.join(f.dataDir, "releases", activeReleaseId) }] : [])] }; },
     async snapshot() { return [main, ...(!control.drained ? [client] : []), ...(control.spawned && !control.closed ? [helper] : [])]; },
     spawnHelper() { control.spawned = true; return channel as unknown as ChildProcess; }, async stop() { channel.disconnect(); } };

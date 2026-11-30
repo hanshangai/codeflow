@@ -31,7 +31,6 @@ test("shared workspace operation policy covers the DGN operation keys", () => {
     "workspace.fs.write",
     "workspace.git.status",
     "workspace.git.write",
-    "terminal.session.read",
     "terminal.action",
     "context.thread.create",
     "context.thread.acl.sync",
@@ -367,7 +366,6 @@ test("host private routing fields are stripped from web public host view", () =>
     capabilitySnapshot: {
       fs: true,
       git: true,
-      terminal: true,
       ai: true,
       orchestration: true,
       skills: true,

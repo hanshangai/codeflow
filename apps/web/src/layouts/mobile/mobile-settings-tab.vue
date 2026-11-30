@@ -9,7 +9,6 @@ import {
   BulbOutlined,
   ClusterOutlined,
   ClockCircleOutlined,
-  CodeOutlined,
   KeyOutlined,
   LinkOutlined,
   LogoutOutlined,
@@ -251,18 +250,6 @@ const connect = async () => {
         <span class="mobile-action-item__desc">当前：{{ themeLabel }}</span>
         <span class="mobile-action-item__arrow">→</span>
       </button>
-    </div>
-
-    <div class="mobile-action-list">
-      <div class="mobile-action-list__title">工具</div>
-
-      <button class="mobile-action-item" :disabled="!config.connected || !hasWorkspace || isCurrentSharedWorkspace" @click="emit('navigate', { type: 'settings', context: { tab: 'terminal' } })">
-        <CodeOutlined class="mobile-action-item__icon" />
-        <span class="mobile-action-item__label">终端</span>
-        <span class="mobile-action-item__desc">{{ !hasWorkspace ? '请先创建或选择工作区' : isCurrentSharedWorkspace ? '共享工作区不可使用终端' : '管理和操作终端' }}</span>
-        <span class="mobile-action-item__arrow">→</span>
-      </button>
-
     </div>
 
     <div class="mobile-action-list">

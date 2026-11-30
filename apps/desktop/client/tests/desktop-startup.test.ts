@@ -480,7 +480,7 @@ test("bundled desktop Client uses only its own builtin payload and rejects its r
   const { build } = await import("esbuild");
   await build({ entryPoints: [fileURLToPath(new URL("../src/index.ts", import.meta.url))], outfile: entry,
     bundle: true, platform: "node", format: "cjs", target: "node22", conditions: ["development"], logLevel: "silent",
-    external: ["node-pty", "@napi-rs/keyring", "pino", "pino-roll", "word-extractor", "unpdf", "ppt-codec"] });
+    external: ["@napi-rs/keyring", "pino", "pino-roll", "word-extractor", "unpdf", "ppt-codec"] });
   await fs.copyFile(fileURLToPath(new URL("../assets/orchestration-builtin/defaultAssetBundle.v1.json", import.meta.url)),
     path.join(payload, "orchestration-builtin", "builtin.json"));
   let requests = 0;

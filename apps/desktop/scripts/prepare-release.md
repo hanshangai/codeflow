@@ -109,7 +109,7 @@ node --conditions=development --import tsx scripts/prepare-publication.mjs <Wind
 
 ## macOS 本地安装包
 
-macOS 包只在 macOS 构建机生成：先构建 Web、Client 与壳，并使用同一构建机上的 Electron 执行 `prepare:resources`，确保 `client/desktop-runtime.json` 与 `node-pty` prebuilds 对应当前架构。当前 Electron 45 要求最低 macOS 13 Ventura，打包配置会写入 `LSMinimumSystemVersion=13.0`；macOS 12 Monterey 及以下不支持。
+macOS 包只在 macOS 构建机生成：先构建 Web、Client 与壳，并使用同一构建机上的 Electron 执行 `prepare:resources`，确保 `client/desktop-runtime.json` 对应当前架构。当前 Electron 45 要求最低 macOS 13 Ventura，打包配置会写入 `LSMinimumSystemVersion=13.0`；macOS 12 Monterey 及以下不支持。
 
 ```bash
 pnpm -C apps/desktop package:local:mac -- <完整资源目录> <新独占输出目录> --target dir

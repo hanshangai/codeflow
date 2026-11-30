@@ -118,7 +118,6 @@ async function fixture(run: (f: {
   const control = createDesktopUpdateControl({
     context, requestId: "workflow-update", timeoutMs: 200, scheduledTaskScheduler: scheduler,
     queueDispatcher: { hasInFlightWork: () => false, assertNoFailure() {}, resumeWorkspace: () => {} },
-    terminalManager: { hasRunningTerminals: () => false, stopAllForUpdate: async () => { calls.push("terminal"); await hooks.terminal?.(); } },
     hasBlockingTransaction: () => false, hasKnowledgeWork: () => false, stopKnowledgeWork: async () => { calls.push("knowledge"); await hooks.knowledge?.(); },
     hasAssetDraftWork: () => false, stopAssetDraftWork: async () => {}, interruptTurn: async () => {},
   });
@@ -139,9 +138,8 @@ async function fixture(run: (f: {
 
 test("running ACK 在取消快照之后释放时零新实例且明确上报更新中断", async () => {
   await fixture(async f => {
-    const ack = f.gate(), terminal = f.gate(), reachedTerminal = f.gate();
+    const ack = f.gate();
     f.hooks.report = async run => { if (run.status === "running") await ack.promise; };
-    f.hooks.terminal = async () => { reachedTerminal.resolve(); await terminal.promise; };
     const running = f.run();
     await waitFor(() => f.reports.some(run => run.status === "running"));
     f.pause(true); assert.deepEqual(await f.control.prepare(), { hasRunningSessions: true });
@@ -155,13 +153,13 @@ test("running ACK 在取消快照之后释放时零新实例且明确上报更�
     assert.equal(result.workflowInstanceId, null);
     assert.equal(f.db.orchInstances.listByWorkspace("workflow-update-workspace").length, 0);
     assert.deepEqual(f.starts, []); assert.deepEqual(f.cancels, []);
-    await waitFor(() => reachedTerminal.settled); terminal.resolve(); await stopping;
+    await stopping;
     assert.equal(f.scheduler.hasInFlightWork(), false);
   }, true);
 });
 
 
-test("已建实例只沿 control 取消一次，原启动与最终上报收口后才停止终端", async () => {
+test("已建实例只沿 control 取消一次，原启动与最终上报收口后才完成更新", async () => {
   await fixture(async f => {
     const start = f.gate(), cancelled = f.gate(), cancelCleanup = f.gate(), reported = f.gate(), report = f.gate();
     f.hooks.start = () => start.promise;
@@ -172,17 +170,17 @@ test("已建实例只沿 control 取消一次，原启动与最终上报收口�
     let done = false;
     const stopping = f.control.interrupt().then(() => { done = true; });
     await waitFor(() => cancelled.settled && reported.settled);
-    assert.equal(done, false); assert.equal(f.calls.includes("terminal"), false);
+    assert.equal(done, false);
     assert.deepEqual(f.cancels, f.starts);
     cancelCleanup.resolve();
     await new Promise<void>(resolve => setImmediate(resolve));
-    assert.equal(f.calls.includes("terminal"), false);
+    assert.equal(done, false);
     report.resolve(); await stopping;
     const result = await running;
     assert.equal(result.status, "failed"); assert.match(result.errorMessage ?? "", /SCHEDULED_TASK_INTERRUPTED_FOR_UPDATE/);
     assert.equal(result.workflowInstanceId, f.starts[0]);
     assert.equal(f.db.orchInstances.get(f.starts[0])?.status, "cancelled");
-    assert.equal(f.cancels.length, 1); assert.equal(f.calls.at(-1), "terminal");
+    assert.equal(f.cancels.length, 1);
   });
 });
 

@@ -1814,9 +1814,13 @@ export const useChatStore = defineStore("chat", {
         } catch (error) {
           if (localChat) throw error;
           if (isCancelledRequestError(error)) throw error;
-          message.warning(error instanceof Error
-            ? `未能读取最近会话配置，已按默认配置创建：${error.message}`
-            : "未能读取最近会话配置，已按默认配置创建");
+          if (isWorkspaceClientOfflineError(error)) {
+            console.debug("[chat.latest-prefs.clientOffline]", { workspaceId: body.workspaceId, engine: body.engine });
+          } else {
+            message.warning(error instanceof Error
+              ? `未能读取最近会话配置，已按默认配置创建：${error.message}`
+              : "未能读取最近会话配置，已按默认配置创建");
+          }
         }
       }
 
@@ -1867,7 +1871,11 @@ export const useChatStore = defineStore("chat", {
         keyLoadError: keyRefreshError,
       });
       if (keyRefreshError && availableProviderIds?.length) {
-        message.warning(`无法读取大模型 Key 配置，已按 Host Client 引擎状态创建：${keyRefreshError}`);
+        if (isWorkspaceClientOfflineError(keyRefreshError)) {
+          console.debug("[chat.engine-keys.clientOffline]", { workspaceId: body.workspaceId, engine: body.engine });
+        } else {
+          message.warning(`无法读取大模型 Key 配置，已按 Host Client 引擎状态创建：${keyRefreshError}`);
+        }
       }
       const catalogModels = engineStatus?.models ?? [];
       if (catalogModels.length === 0) {
@@ -2909,7 +2917,7 @@ export const useChatStore = defineStore("chat", {
             this.fileChangesByThreadId[key] = { ...state, loading: true, error: null };
             try {
               const res = await listThreadFileChanges(ctx, { workspaceId: body.workspaceId, threadId: body.threadId }, { signal });
-              if (!res.ok) throw new Error(res.message);
+              if (!res.ok) throw createApiResultError(res);
               assertThreadReadScope(scope, { resource: true });
               const nextItems = Array.isArray(res.items) ? res.items : [];
               const contentChanged = hasFileChangesStructuralChange(state.items ?? [], nextItems);
@@ -3209,7 +3217,7 @@ export const useChatStore = defineStore("chat", {
             this.managedServicesByThreadId[ownerThreadId] = { ...state, loading: true, error: null };
             try {
               const res = await listThreadManagedServices(ctx, { workspaceId: body.workspaceId, threadId: body.threadId }, { signal });
-              if (!res.ok) throw new Error(res.message);
+              if (!res.ok) throw createApiResultError(res);
               assertManagedServicesScope(scope);
               managedServiceLastRefreshAtByThreadId.set(ownerThreadId, Date.now());
               const nextItems = Array.isArray(res.items) ? res.items : [];

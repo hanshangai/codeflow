@@ -19,7 +19,6 @@ import {
   type WorkspaceId,
 } from "@codeflowai/shared";
 import { handleApiRequest, scopeApiHandlerContext, isWorkspaceCoreApiRequest, isThreadHistoryReadApiRequest, isWorkspacePersistenceRecoveryApiRequest, describeWorkspaceApiFailure, WorkspaceApiRequestFailure, type ApiHandlerContext, type ApiRequestMessage } from "./handleApiRequest.js";
-import { handleTerminalRuntimeApi } from "./handlers/terminalHandlers.js";
 import { canInterruptRuntimeTurnWithoutDatabase } from "./turnInterrupt.js";
 import { logger } from "../logger.js";
 import { prepareCodexKeySwitch } from "./handlers/engineKeyHandlers.js";
@@ -256,16 +255,6 @@ const ALLOWED_FIELDS = {
   "fs.uploadChunk": ["workspaceId", "uploadId", "offset", "base64"],
   "fs.uploadComplete": ["workspaceId", "uploadId"],
   "fs.uploadCancel": ["workspaceId", "uploadId"],
-  "terminal.shells.list": ["workspaceId"],
-  "terminal.actions.list": ["workspaceId"],
-  "terminal.actions.save": ["workspaceId", "actions"],
-  "terminal.create": ["workspaceId", "requestId", "label", "shell", "cwd"],
-  "terminal.input": ["workspaceId", "terminalId", "data"],
-  "terminal.resize": ["workspaceId", "terminalId", "cols", "rows"],
-  "terminal.rename": ["workspaceId", "terminalId", "label"],
-  "terminal.close": ["workspaceId", "terminalId"],
-  "terminal.list": ["workspaceId", "requestId"],
-  "terminal.runAction": ["workspaceId", "actionId", "requestId"],
   "git.status": ["workspaceId", "repositoryPath"],
   "git.diff": ["workspaceId", "repositoryPath", "path", "staged"],
   "git.diffFiles": ["workspaceId", "repositoryPath", "path", "staged"],
@@ -281,11 +270,6 @@ const ALLOWED_FIELDS = {
   "git.branch.switch": ["workspaceId", "repositoryPath", "name"],
   "git.branch.delete": ["workspaceId", "repositoryPath", "name", "force"],
 } satisfies Record<Exclude<DesktopApiRequest["method"], `knowledge.assets.${string}`>, readonly string[] | null>;
-
-/** 本机终端控制面方法；只由桌面未关联账号模式分发。 */
-const TERMINAL_RUNTIME_METHODS = new Set<DesktopApiRequest["method"]>([
-  "terminal.create", "terminal.input", "terminal.resize", "terminal.rename", "terminal.close", "terminal.list", "terminal.runAction",
-]);
 
 /** 只将可判定的输入错误翻译为失败响应；运行异常交给生命周期边界记录。 */
 class DesktopRequestError extends Error {
@@ -381,27 +365,6 @@ export async function executeDesktopApiRequest(ctx: ApiHandlerContext, request: 
     if (key.engine === "codex" && key.providerId === "openai" && runtimeAvailable) ctx.desktopCloudAccount.markBuiltInRelayReady(owner);
     const { secretRef: _secretRef, ...entry } = key;
     return { status: 200, body: { ok: true, key: { ...entry, apiKey: "", runtimeAvailable }, accountGeneration: ctx.desktopCloudAccount.snapshot().generation } };
-  }
-  if (TERMINAL_RUNTIME_METHODS.has(request.method)) {
-    const responses: DesktopApiResponse[] = [];
-    let responded = false;
-    const terminalContext: ApiHandlerContext = { ...ctx,
-      localWorkspaceOnly: true,
-      /** 终端控制面只截获本请求的 api.res；其他消息仍交原传输边界。 */
-      send(message) {
-        if (message.t !== "api.res" || message.id !== input.requestId) return ctx.send(message);
-        if (responded) throw new Error("DESKTOP_API_RESPONSE_INVALID: repeated terminal api.res");
-        responded = true;
-        responses.push({ status: message.status, body: message.body });
-      },
-    };
-    await handleTerminalRuntimeApi(terminalContext, { t: "api.req", id: input.requestId, method: request.method, path: "/desktop", body } as ApiRequestMessage);
-    if (!responded || responses.length !== 1) throw new Error("DESKTOP_API_RESPONSE_INVALID: expected one matching terminal api.res");
-    const response = responses[0]!;
-    if (response.status >= 400) {
-      await recordDesktopRequestFailure(ctx, { ...request, body } as DesktopApiRequest, input.requestId, response.status, response.body, "DESKTOP_OPERATION_REJECTED", true);
-    }
-    return response;
   }
   if (request.method === "runtime.info") {
     if (!input.clientVersion?.trim()) throw new Error("DESKTOP_CLIENT_VERSION_REQUIRED");
@@ -632,12 +595,6 @@ function prepareRequestBody(ctx: ApiHandlerContext, request: DesktopApiRequest):
       const uploadId = assetIdentity(body.uploadId, "uploadId"), uploadPath = getUploadWorkspacePath(uploadId);
       if (!uploadPath || path.resolve(uploadPath) !== path.resolve(ctx.workspaces.get(workspaceId)!)) throw new DesktopRequestError(403, "上传不属于当前本机工作区");
     }
-    return { ...body, workspaceId };
-  }
-  if (request.method.startsWith("terminal.")) {
-    const workspaceId = requiredText(body.workspaceId, "workspaceId") as WorkspaceId;
-    if (!isLocalWorkspaceId(ctx, workspaceId) || !ctx.workspaces.has(workspaceId)) throw new DesktopRequestError(403, "终端仅支持已知本机工作区");
-    requireHostedWorkspace(ctx, workspaceId);
     return { ...body, workspaceId };
   }
   if (request.method.startsWith("engineKeys.") || request.method.startsWith("engineCustomModels.") || request.method === "engines.status") {

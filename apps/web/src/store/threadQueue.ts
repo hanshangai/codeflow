@@ -12,6 +12,7 @@ import type {
 } from "@codeflowai/shared";
 
 import { createApiResultError, type ApiRequestContext } from "../api/request";
+import { handleWorkspaceClientOffline } from "../utils/clientOfflineNotice";
 import {
   appendThreadQueueItem,
   clearThreadQueue,
@@ -175,6 +176,7 @@ export const useThreadQueueStore = defineStore("threadQueue", {
     async moveUp(ctx: ApiRequestContext, workspaceId: WorkspaceId, threadId: ThreadId, queueItemId: string): Promise<void> {
       const result = await moveThreadQueueItem(ctx, { workspaceId, threadId, queueItemId, direction: "up" });
       if (!result.ok) {
+        if (handleWorkspaceClientOffline(result, { scope: "thread-queue.move-up", workspaceId, threadId })) return;
         message.error(result.message);
         return;
       }
@@ -185,6 +187,7 @@ export const useThreadQueueStore = defineStore("threadQueue", {
     async moveDown(ctx: ApiRequestContext, workspaceId: WorkspaceId, threadId: ThreadId, queueItemId: string): Promise<void> {
       const result = await moveThreadQueueItem(ctx, { workspaceId, threadId, queueItemId, direction: "down" });
       if (!result.ok) {
+        if (handleWorkspaceClientOffline(result, { scope: "thread-queue.move-down", workspaceId, threadId })) return;
         message.error(result.message);
         return;
       }
@@ -195,6 +198,7 @@ export const useThreadQueueStore = defineStore("threadQueue", {
     async remove(ctx: ApiRequestContext, workspaceId: WorkspaceId, threadId: ThreadId, queueItemId: string): Promise<void> {
       const result = await removeThreadQueueItem(ctx, { workspaceId, threadId, queueItemId });
       if (!result.ok) {
+        if (handleWorkspaceClientOffline(result, { scope: "thread-queue.remove", workspaceId, threadId })) return;
         message.error(result.message);
         return;
       }
@@ -207,6 +211,7 @@ export const useThreadQueueStore = defineStore("threadQueue", {
     async clear(ctx: ApiRequestContext, workspaceId: WorkspaceId, threadId: ThreadId): Promise<void> {
       const result = await clearThreadQueue(ctx, { workspaceId, threadId });
       if (!result.ok) {
+        if (handleWorkspaceClientOffline(result, { scope: "thread-queue.clear", workspaceId, threadId })) return;
         message.error(result.message);
         return;
       }
@@ -216,6 +221,7 @@ export const useThreadQueueStore = defineStore("threadQueue", {
     async resume(ctx: ApiRequestContext, workspaceId: WorkspaceId, threadId: ThreadId): Promise<void> {
       const result = await resumeThreadQueue(ctx, { workspaceId, threadId });
       if (!result.ok) {
+        if (handleWorkspaceClientOffline(result, { scope: "thread-queue.resume", workspaceId, threadId })) return;
         message.error(result.message);
         return;
       }
@@ -232,6 +238,7 @@ export const useThreadQueueStore = defineStore("threadQueue", {
     ): Promise<void> {
       const result = await pauseThreadQueue(ctx, { workspaceId, threadId, reason });
       if (!result.ok) {
+        if (handleWorkspaceClientOffline(result, { scope: "thread-queue.pause", workspaceId, threadId })) return;
         message.error(result.message);
         return;
       }

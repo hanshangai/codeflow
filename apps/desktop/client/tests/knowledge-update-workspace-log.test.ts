@@ -55,7 +55,6 @@ function control(f: ReturnType<typeof fixture>) {
     controlledExperiments: { hasInFlightWork: () => false, stopForUpdate: async () => { calls.push("experiments"); } },
   }, queueDispatcher: { hasInFlightWork: () => false, assertNoFailure() {}, resumeWorkspace() {} },
     scheduledTaskScheduler: { hasInFlightWork: () => false, beginUpdateStop() {}, stopForUpdate: async () => { calls.push("scheduler"); }, resumeAfterUpdate() {} },
-    terminalManager: { hasRunningTerminals: () => false, stopAllForUpdate: async () => { calls.push("terminals"); } },
     hasBlockingTransaction: () => hasActiveKnowledgeUpdate(f.a), hasKnowledgeWork: () => false,
     stopKnowledgeWork: async () => { calls.push("knowledge"); }, hasAssetDraftWork: () => false,
     stopAssetDraftWork: async () => { calls.push("assets"); }, interruptTurn: async () => { assert.fail("意外中断"); },

@@ -2,17 +2,15 @@ import type { InjectionKey } from "vue";
 import type {
   ClientPreemptRequest,
   ConversationChangedMessage,
-  DesktopApiRequest,
   DesktopEvent,
   EngineEventEnvelope,
   OnlineClientInfo,
   ServerToWebMessage,
-  TerminalInfo,
   ThreadId,
   WebToServerMessage,
   WorkspaceId,
 } from "@codeflowai/shared";
-import { compressConversationEvents, isDesktopTerminalEvent, makeSharedWorkspaceSelectionId, parseSharedWorkspaceSelectionId } from "@codeflowai/shared";
+import { compressConversationEvents, makeSharedWorkspaceSelectionId, parseSharedWorkspaceSelectionId } from "@codeflowai/shared";
 
 import { createCancelledRequestError, isAuthSessionErrorMessage, isCancelledRequestError, type AbortKind, type ApiRequestContext, wsOriginToHttpOrigin } from "../api/request";
 import type { ChatStore } from "../store/chat";
@@ -27,7 +25,6 @@ import type { PresenceStore } from "../store/presence";
 import type { useRequirementAnalysisStore } from "../store/requirementAnalysis";
 import type { ReminderStore } from "../store/reminders";
 import type { useSharedWorkspacesStore } from "../store/sharedWorkspaces";
-import type { TerminalStore } from "../store/terminal";
 import type { UiStore } from "../store/ui";
 import type { WorkspacesStore } from "../store/workspaces";
 import { buildWorkspacesRefreshScopeKey } from "../store/workspaces";
@@ -37,7 +34,7 @@ import { isSharedWorkspaceSelectionId, resolveStickyWorkspaceSelection, workspac
 import { createReminderRefreshCoordinator } from "./reminderRefreshCoordinator";
 import { shouldRefreshWorkspacesForPresence } from "./workspaceRefreshPolicy";
 import { coalesceLiveConversationEvents } from "./liveConversationEventBatch";
-import { getDesktopBridge, isDesktopWorkspace, isLocalDesktopTerminalMode, requestDesktopApi } from "./desktop";
+import { isDesktopWorkspace } from "./desktop";
 
 /** Git 状态自动刷新的去抖窗口：同一回合内连续的工具完成只触发一次刷新。 */
 const GIT_STATUS_REFRESH_DEBOUNCE_MS = 400;
@@ -56,7 +53,6 @@ export function createWebSocketClient(deps: {
   sharedWorkspaces?: ReturnType<typeof useSharedWorkspacesStore>;
   ui?: UiStore;
   workspaces?: WorkspacesStore;
-  terminal?: TerminalStore;
   /** 会话内的命令/写文件工具完成后，按需刷新右侧 Git 视图。 */
   explorer?: ExplorerStore;
   threadQueue?: ReturnType<typeof useThreadQueueStore>;
@@ -300,125 +296,6 @@ export function createWebSocketClient(deps: {
     }, 180);
   }
 
-  /** 终端事件的应用逻辑由 Server 实时消息与本机 desktop.event 共用。 */
-  const applyTerminalMessage = (msg: TerminalWireMessage): void => {
-    if (terminalMessageRequiresOwnership(msg.t) && (!String((msg as { clientId?: unknown }).clientId ?? "").trim() || !String((msg as { workspaceId?: unknown }).workspaceId ?? "").trim())) {
-      deps.terminal?.onTerminalError(undefined, undefined, (msg as { terminalId?: string }).terminalId, (msg as { requestId?: string }).requestId,
-        "终端事件缺少 Client 或工作区归属，请升级并重启 Server/Client 后重试");
-      return;
-    }
-    if (msg.t === "terminal.created") { deps.terminal?.onTerminalCreated(msg.terminal, msg.requestId); return; }
-    if (msg.t === "terminal.output") { deps.terminal?.onTerminalOutput(msg.clientId, msg.workspaceId, msg.terminalId, msg.data); return; }
-    if (msg.t === "terminal.exited") { deps.terminal?.onTerminalExited(msg.clientId, msg.workspaceId, msg.terminalId, msg.exitCode); return; }
-    if (msg.t === "terminal.closed") { deps.terminal?.onTerminalClosed(msg.clientId, msg.workspaceId, msg.terminalId); return; }
-    if (msg.t === "terminal.listed") { deps.terminal?.onTerminalListed(msg.clientId, msg.workspaceId, msg.requestId, msg.terminals); return; }
-    if (msg.t === "terminal.listAll.result") { deps.terminal?.onTerminalListAllResult(msg); return; }
-    if (msg.t === "terminal.renamed") { deps.terminal?.onTerminalRenamed(msg.clientId, msg.workspaceId, msg.terminalId, msg.label); return; }
-    if (msg.t === "terminal.foregroundChanged") { deps.terminal?.onTerminalForegroundChanged(msg.clientId, msg.workspaceId, msg.terminalId, msg.foregroundProcess); return; }
-    deps.terminal?.onTerminalError(msg.clientId, msg.workspaceId, msg.terminalId, msg.requestId, msg.message);
-  };
-
-  /** 本机事件补上 Client 归属后复用同一应用逻辑。 */
-  const toTerminalWireMessage = (event: Extract<DesktopEvent, { t: `terminal.${string}` }>): TerminalWireMessage => {
-    if (event.t === "terminal.created") {
-      return { t: "terminal.created", terminal: { ...event.terminal, clientId: event.clientId },
-        ...(event.requestId ? { requestId: event.requestId } : {}) };
-    }
-    if (event.t === "terminal.listed") {
-      return { t: "terminal.listed", clientId: event.clientId, workspaceId: event.workspaceId,
-        ...(event.requestId ? { requestId: event.requestId } : {}),
-        terminals: event.terminals.map((terminal) => ({ ...terminal, clientId: event.clientId })) };
-    }
-    return event;
-  };
-
-  /** 本机终端控制面逐条串行执行；失败只报告，不回退到 Server 通道。 */
-  const reportLocalTerminalFailure = (message: TerminalSendMessage, error: unknown): void => {
-    const workspaceId = String(("workspaceId" in message ? message.workspaceId : undefined) ?? deps.config.workspaceId ?? "").trim();
-    const terminalId = "terminalId" in message ? message.terminalId : undefined;
-    const requestId = "requestId" in message ? message.requestId : undefined;
-    const reason = error instanceof Error ? error.message : String(error);
-    const failure = error as { code?: string; details?: { requestId?: string } };
-    if (message.t === "terminal.listAll") deps.terminal?.failListAll(message.requestId, reason);
-    deps.terminal?.onTerminalError(String(deps.config.desktopClient?.clientId ?? "").trim() || undefined, workspaceId || undefined,
-      terminalId, requestId, reason);
-    console.warn("[ws.terminal.localFailure]", { errorCode: failure?.code ?? "TERMINAL_LOCAL_REQUEST_FAILED", messageType: message.t,
-      clientId: deps.config.desktopClient?.clientId, workspaceId, terminalId, requestId, sourceRequestId: failure?.details?.requestId, reason });
-  };
-
-  /** Web 终端控制消息映射为本机 API；clientId 不进入请求体。 */
-  const toLocalTerminalRequest = (message: Exclude<TerminalSendMessage, { t: "terminal.listAll" }>): DesktopApiRequest => {
-    const workspaceId = String(message.workspaceId ?? "").trim();
-    if (message.t === "terminal.create") {
-      return { method: "terminal.create", body: { workspaceId, ...(message.requestId ? { requestId: message.requestId } : {}),
-        ...(message.label ? { label: message.label } : {}), ...(message.shell ? { shell: message.shell } : {}), ...(message.cwd ? { cwd: message.cwd } : {}) } };
-    }
-    if (message.t === "terminal.input") return { method: "terminal.input", body: { workspaceId, terminalId: message.terminalId, data: message.data } };
-    if (message.t === "terminal.resize") return { method: "terminal.resize", body: { workspaceId, terminalId: message.terminalId, cols: message.cols, rows: message.rows } };
-    if (message.t === "terminal.close") return { method: "terminal.close", body: { workspaceId, terminalId: message.terminalId } };
-    if (message.t === "terminal.rename") return { method: "terminal.rename", body: { workspaceId, terminalId: message.terminalId, label: message.label } };
-    if (message.t === "terminal.runAction") {
-      return { method: "terminal.runAction", body: { workspaceId, actionId: message.actionId, ...(message.requestId ? { requestId: message.requestId } : {}) } };
-    }
-    return { method: "terminal.list", body: { workspaceId, ...(message.requestId ? { requestId: message.requestId } : {}) } };
-  };
-
-  /** 本机控制复用原 API；迟到列表不得覆盖切换后的工作区。 */
-  const runLocalTerminal = async (message: TerminalSendMessage, workspaceId: string): Promise<void> => {
-    const localClientId = String(deps.config.desktopClient?.clientId ?? "").trim();
-    if (message.t === "terminal.listAll") {
-      if (!localClientId || !workspaceId || !isLocalDesktopTerminalMode(deps.config, workspaceId)) {
-        throw new Error("当前工作区不是本机终端工作区");
-      }
-      const result = await requestDesktopApi<{ terminals: Array<TerminalInfo & { scrollback?: string }> }>({
-        method: "terminal.list", body: { workspaceId, requestId: message.requestId },
-      });
-      if (!result.ok) throw Object.assign(new Error(result.message), result);
-      if (!Array.isArray(result.terminals)) throw new Error("本机终端列表响应缺少 terminals");
-      if (deps.config.workspaceId !== workspaceId) throw new Error("终端列表所属工作区已切换");
-      syncTerminalOnlineClients(deps.config.connected ? deps.terminal?.onlineClientIds ?? [] : []);
-      deps.terminal?.onTerminalListAllResult({ t: "terminal.listAll.result", requestId: message.requestId,
-        targets: [{ clientId: localClientId, workspaceId }],
-        terminals: result.terminals.map((terminal) => ({ ...terminal, clientId: localClientId })), failures: [] });
-      return;
-    }
-    if (!localClientId || !workspaceId) throw new Error("本机终端缺少 Client 或工作区归属");
-    const result = await requestDesktopApi(toLocalTerminalRequest(message));
-    if (!result.ok) throw Object.assign(new Error(result.message), result);
-    if (message.t === "terminal.list") {
-      const terminals = (result as { terminals?: Array<TerminalInfo & { scrollback?: string }> }).terminals;
-      if (!Array.isArray(terminals)) throw new Error("本机终端列表响应缺少 terminals");
-      deps.terminal?.onTerminalListed(localClientId, workspaceId, message.requestId,
-        terminals.map((terminal) => ({ ...terminal, clientId: localClientId })));
-    }
-  };
-
-  let localTerminalQueue: Promise<void> = Promise.resolve();
-
-  /** 云在线事实与本机就绪事实独立，本机不随 Web WS 断连离线。 */
-  const syncTerminalOnlineClients = (clientIds: string[]): void => {
-    const localClientId = deps.config.localRuntimeReady ? String(deps.config.desktopClient?.clientId ?? "").trim() : "";
-    deps.terminal?.syncOnlineClients(localClientId ? [...clientIds, localClientId] : clientIds);
-  };
-
-  /** 按目标归属走本机控制；在线账号聚合及远端操作保留 WebSocket。 */
-  const sendTerminal = (message: TerminalSendMessage): boolean => {
-    const workspaceId = String(("workspaceId" in message ? message.workspaceId : undefined) ?? deps.config.workspaceId ?? "").trim();
-    const localClientId = String(deps.config.desktopClient?.clientId ?? "").trim();
-    if (message.t === "terminal.listAll" && deps.config.connected && deps.config.desktopCloudAccountLinked) return send(message);
-    if ("clientId" in message && message.clientId && message.clientId !== localClientId) return send(message);
-    if (!isLocalDesktopTerminalMode(deps.config, workspaceId)) return send(message);
-    if (!getDesktopBridge() || !String(deps.config.desktopClient?.clientId ?? "").trim()) {
-      reportLocalTerminalFailure(message, new Error("本机终端通道不可用"));
-      return false;
-    }
-    localTerminalQueue = localTerminalQueue.then(() => runLocalTerminal(message, workspaceId)).catch((error: unknown) => {
-      // 此请求显式进入失败态；后续独立输入仍保留原串行次序。
-      reportLocalTerminalFailure(message, error);
-    });
-    return true;
-  };
-
   /** 本机订阅无需云端握手，历史由后续 threads.load 读取 SQLite。 */
   const replaceLocalWorkspaceSubscription = (workspaceId: WorkspaceId | null): void => {
     if (workspaceId && !isDesktopWorkspace(deps.config, workspaceId)) throw new Error("DESKTOP_WORKSPACE_NOT_LOCAL");
@@ -438,13 +315,6 @@ export function createWebSocketClient(deps: {
   const receiveDesktopEvent = (message: DesktopEvent): void => {
     const workspaceId = localSubscribedWorkspaceId;
     if (!workspaceId || !isDesktopWorkspace(deps.config, workspaceId) || deps.config.workspaceId !== workspaceId) return;
-    if (isDesktopTerminalEvent(message)) {
-      const eventWorkspaceId = message.t === "terminal.created" ? message.terminal.workspaceId : message.workspaceId;
-      const localClientId = String(deps.config.desktopClient?.clientId ?? "").trim();
-      if (eventWorkspaceId !== workspaceId || (localClientId && message.clientId !== localClientId)) return;
-      applyTerminalMessage(toTerminalWireMessage(message));
-      return;
-    }
     if (message.t === "engineKeys.changed") refreshEngineKeysAfterChanged();
     if (message.t === "conversation.event" && message.event.workspaceId === workspaceId) enqueueConversationEvent(message.event);
     if (message.t === "conversation.changed" && message.workspaceId === workspaceId) enqueuePresentationChange(message);
@@ -760,7 +630,6 @@ export function createWebSocketClient(deps: {
     clearEngineEventBuffer();
     // 新连接在权威 presence 到达前不得继续复用旧在线数快照。
     deps.presence.ready = false;
-    syncTerminalOnlineClients([]);
     activeSubscriptionRequestId = null;
     currentSubscribedWorkspaceId = null;
     rejectWorkspaceSubscriptionWaiter("disconnect");
@@ -797,7 +666,6 @@ export function createWebSocketClient(deps: {
 
     socket.onclose = (event) => {
       clearEngineEventBuffer();
-      syncTerminalOnlineClients([]);
       rejectWorkspaceSubscriptionWaiter("disconnect");
       if (ws === socket) ws = null;
       else return;
@@ -828,7 +696,7 @@ export function createWebSocketClient(deps: {
       if (ws !== socket || openTenantEpoch !== tenantEpoch || openConnectionEpoch !== connectionEpoch) return;
       const msg = safeParse(rawEvent.data);
       if (!msg) return;
-      if (!msg.t.startsWith("terminal.") && localSubscribedWorkspaceId && (("workspaceId" in msg && msg.workspaceId === localSubscribedWorkspaceId)
+      if (localSubscribedWorkspaceId && (("workspaceId" in msg && msg.workspaceId === localSubscribedWorkspaceId)
         || (msg.t === "conversation.event" && msg.event.workspaceId === localSubscribedWorkspaceId))) return;
 
       if (msg.t === "web.helloAck") {
@@ -1053,7 +921,6 @@ export function createWebSocketClient(deps: {
               else clearWorkspacesIfNeeded();
             }
           }
-          syncTerminalOnlineClients(msg.event.payload.onlineClients.map((client) => client.clientId));
         }
         deps.presence.applyPresenceEvent(msg.event, {
           activeWorkspaceId: currentSubscribedWorkspaceId,
@@ -1067,16 +934,6 @@ export function createWebSocketClient(deps: {
           : null;
         if (!activeSharedWorkspaceId || String(msg.event.sharedWorkspaceId) !== String(activeSharedWorkspaceId)) return;
         deps.sharedWorkspaces?.applyTopicEvent(msg.event);
-        return;
-      }
-      if (msg.t.startsWith("terminal.")) {
-        const terminalMessage = msg as TerminalWireMessage;
-        if (terminalMessage.t !== "terminal.listAll.result") {
-          const target = terminalMessage.t === "terminal.created" ? terminalMessage.terminal : terminalMessage;
-          if (target.clientId === deps.config.desktopClient?.clientId && target.workspaceId === localSubscribedWorkspaceId
-            && target.workspaceId === deps.config.workspaceId && isLocalDesktopTerminalMode(deps.config, target.workspaceId)) return;
-        }
-        applyTerminalMessage(msg as TerminalWireMessage);
         return;
       }
       if (msg.t === "error") {
@@ -1166,7 +1023,6 @@ export function createWebSocketClient(deps: {
     clearEngineEventBuffer();
     clearGitStatusRefreshTimer();
     deps.presence.ready = false;
-    syncTerminalOnlineClients([]);
     reminderRefreshCoordinator.cancel();
     activeSubscriptionRequestId = null;
     currentSubscribedWorkspaceId = null;
@@ -1240,31 +1096,12 @@ export function createWebSocketClient(deps: {
     connect,
     disconnect,
     send,
-    sendTerminal,
     replaceWorkspaceSubscription,
     replaceLocalWorkspaceSubscription,
     receiveDesktopEvent,
     subscribeSharedWorkspace,
     unsubscribeSharedWorkspace,
   };
-}
-
-type TerminalWireMessage = Extract<ServerToWebMessage, { t:
-  | "terminal.created" | "terminal.output" | "terminal.exited" | "terminal.closed" | "terminal.listed"
-  | "terminal.listAll.result" | "terminal.renamed" | "terminal.foregroundChanged" | "terminal.error" }>;
-
-type TerminalSendMessage = Extract<WebToServerMessage, { t:
-  | "terminal.create" | "terminal.input" | "terminal.resize" | "terminal.close"
-  | "terminal.rename" | "terminal.list" | "terminal.listAll" | "terminal.runAction" }>;
-
-/** 标识必须携带 Server 可信终端归属的实时消息。 */
-function terminalMessageRequiresOwnership(type: ServerToWebMessage["t"]): boolean {
-  return type === "terminal.output"
-    || type === "terminal.exited"
-    || type === "terminal.closed"
-    || type === "terminal.listed"
-    || type === "terminal.renamed"
-    || type === "terminal.foregroundChanged";
 }
 
 function getOnlineClientsSignature(clients: Array<{ clientId: string; workspaceIds: string[] }>): string {

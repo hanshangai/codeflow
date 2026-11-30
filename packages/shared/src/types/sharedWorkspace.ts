@@ -407,7 +407,6 @@ export const SHARED_WORKSPACE_OPERATION_KEYS = [
   "workspace.fs.write",
   "workspace.git.status",
   "workspace.git.write",
-  "terminal.session.read",
   "terminal.action",
   "context.thread.create",
   "context.thread.acl.sync",
@@ -470,7 +469,6 @@ export type SharedWorkspaceOperationType =
   | "fs.write"
   | "git.read"
   | "git.write"
-  | "terminal.read"
   | "terminal.write"
   | "context.write"
   | "ai.write"
@@ -492,7 +490,6 @@ export type SharedWorkspaceAuditAction =
   | "shared_workspace.fs_write"
   | "shared_workspace.git_read"
   | "shared_workspace.git_write"
-  | "shared_workspace.terminal_read"
   | "shared_workspace.terminal_action"
   | "shared_workspace.context_create"
   | "shared_workspace.context_acl_sync"
@@ -549,7 +546,6 @@ export type SharedWorkspaceHostHandlerId =
   | "fs.write"
   | "git.status"
   | "git.write"
-  | "terminal.read"
   | "terminal.action"
   | "thread.create"
   | "thread.acl.sync"
@@ -680,19 +676,6 @@ export const SHARED_WORKSPACE_OPERATION_POLICIES = {
     handlerId: "git.write",
     toolPolicyKey: null,
     assetEffect: "shared_write_side_effect",
-    maintenanceDefinitionRequired: false,
-    cloneToPrivateDisabled: false,
-  },
-  "terminal.session.read": {
-    operationKey: "terminal.session.read",
-    operationType: "terminal.read",
-    lockRequired: false,
-    effectiveLockRequired: false,
-    usageRequired: false,
-    auditAction: "shared_workspace.terminal_read",
-    handlerId: "terminal.read",
-    toolPolicyKey: null,
-    assetEffect: "none",
     maintenanceDefinitionRequired: false,
     cloneToPrivateDisabled: false,
   },
@@ -1721,7 +1704,6 @@ export type SharedWorkspaceInviteCandidate = {
 export type SharedWorkspaceHostCapabilitySnapshot = {
   fs?: boolean;
   git?: boolean;
-  terminal?: boolean;
   ai?: boolean;
   orchestration?: boolean;
   skills?: boolean;

@@ -57,6 +57,7 @@ function pollingHarness() {
   let timerId = 0;
   const context = {
     AbortController, createApiResultError, isCancelledRequestError, chatWorkflowPollDelay,
+    handleWorkspaceClientOffline: () => false,
     document: {
       hidden: false,
       /** 记录面板实际注册的可见性监听，供前后台测试触发。 */

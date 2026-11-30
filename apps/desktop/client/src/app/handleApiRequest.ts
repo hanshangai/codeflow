@@ -76,7 +76,6 @@ import {
   type TurnTimeoutPolicy,
 } from "../engines/threadSession.js";
 import { emitTurnTerminalWithAssistantReconcile } from "../engines/turnTerminalEmitter.js";
-import type { TerminalManager } from "../terminal/terminalManager.js";
 import type { OrchestrationEngine } from "../orchestration/orchestrationEngine.js";
 import type { OrchAssetAuthorityRuntimeReadService, OrchAssetRuntimeRoot } from "../orchestration/orchAssetAuthorityRuntimeReadService.js";
 import { isDesktopLocalThreadAssetExecution } from "../orchestration/orchAssetAuthorityRuntimeReadService.js";
@@ -106,7 +105,6 @@ import { handleEngineCustomModelsDelete, handleEngineCustomModelsList, handleEng
 import { handleMcpConfigure, handleMcpEnable, handleMcpImport, handleMcpInstall, handleMcpTest, handleMcpUnconfigure, handleMcpUninstall, handleMcpUpdate, handleSkillsInstall, handleSkillsSuites, handleSkillsUninstall } from "./handlers/skillsHandlers.js";
 import { handleClientExit, handleClientUpgrade, handleNpmInstall, handleSoftwareUpdateStatus } from "./handlers/softwareUpdateHandlers.js";
 import { handleClientLogsDownload, handleClientLogsFiles, handleClientLogsTail } from "./handlers/clientLogHandlers.js";
-import { handleTerminalActionsList, handleTerminalActionsSave, handleTerminalShellsList } from "./handlers/terminalHandlers.js";
 import { buildPromptText, normalizeTextFiles } from "./utils/promptWithAttachments.js";
 import { buildDefaultChatSystemPrompt } from "./defaultChatSystemPrompt.js";
 import { resolveWorkspaceKnowledgeChatContext } from "./workspaceKnowledgeChatContext.js";
@@ -335,7 +333,6 @@ const WORKSPACE_MIGRATION_GATED_API_METHODS = new Set([
   "threads.fileChanges.accept",
   "threads.fileChanges.undo",
   "threads.rollback",
-  "terminal.actions.save",
   "orch.requirementAnalysis.messages.send",
   "orch.requirementAnalysis.createIntakes",
   "orch.assetDrafts.generate",
@@ -435,10 +432,6 @@ export type ApiHandlerContext = {
   threads: ThreadStore;
   sessions: ThreadSessionManager;
   controlledExperiments: ControlledExperimentExecutor;
-  /** Host 本机终端管理器；共享工作区远程 terminal route 复用同一安全边界。 */
-  terminalManager?: TerminalManager;
-  /** 本机未登录模式的终端事件发布边界；由桌面 Host 可信装配，事件归属已由 Client 注入。 */
-  publishTerminalEvent?: (event: import("@codeflowai/shared").DesktopTerminalEvent) => void;
   orchEngine: OrchestrationEngine;
   /** 在工作区事务中读取本地内置与自定义资产。 */
   orchAssetRuntimeRead?: OrchAssetAuthorityRuntimeReadService;
@@ -904,9 +897,6 @@ export async function handleApiRequest(ctx: ApiHandlerContext, req: ApiRequestMe
     if (req.method === "threads.rollback") return await handleThreadsRollback(ctx, req);
     if (req.method === "threads.rollback.preview") return await handleThreadsRollbackPreview(ctx, req);
     if (req.method === "turns.interrupt") return await onTurnsInterrupt(ctx, req);
-    if (req.method === "terminal.shells.list") return await handleTerminalShellsList(ctx, req);
-    if (req.method === "terminal.actions.list") return await database(() => handleTerminalActionsList(ctx, req));
-    if (req.method === "terminal.actions.save") return await database(() => handleTerminalActionsSave(ctx, req));
     if (req.method === "workspacePrefs.get") return await database(() => handleWorkspacePrefsGet(ctx, req));
     if (req.method === "workspacePrefs.save") return await database(() => handleWorkspacePrefsSave(ctx, req));
     if (req.method.startsWith("knowledge.assets.")) return handleKnowledgeAssetRequest(ctx, req);

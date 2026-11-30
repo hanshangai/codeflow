@@ -146,6 +146,7 @@ async function fixture(t: test.TestContext, options?: {
     },
     isDesktopWorkspace, shouldUseThreadOnlyActivationForRouteChange, AbortController,
     createCancelledRequestError, isCancelledRequestError, isWorkspaceClientOfflineError: () => false,
+    handleWorkspaceClientOffline: () => false,
     trackProductEvent: () => {}, message: { error: (error: unknown) => errors.push(error) },
   };
   vm.runInNewContext(ts.transpileModule(`let workspaceActivationTask = null;

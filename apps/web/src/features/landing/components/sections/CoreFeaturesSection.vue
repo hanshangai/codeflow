@@ -7,7 +7,7 @@ const features = [
   { icon: BarChart3, title: "研发度量体系", description: "从会话、任务与执行记录汇总效率、成本与交付观察。" },
   { icon: Cpu, title: "多模型一键切换", description: "Claude Code 与 Codex 按任务切换模型，平衡能力、速度与成本。", href: "#models" },
   { icon: Blocks, title: "可视化自定义", description: "在画布中编排工作流、Agent、Skill 与 MCP，把团队方法沉淀为资产。", href: "#custom" },
-  { icon: GitBranch, title: "研发操作一体", description: "会话、文件、终端与 Git 在同一工作台衔接，改动与验证可追踪。", href: "#changes" },
+  { icon: GitBranch, title: "研发操作一体", description: "会话、文件与 Git 在同一工作台衔接，改动与验证可追踪。", href: "#changes" },
 ];
 </script>
 

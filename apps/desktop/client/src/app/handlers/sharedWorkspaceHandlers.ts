@@ -27,7 +27,6 @@ import { handleApiRequest, scopeApiHandlerContext, isWorkspacePersistenceRecover
 import { resolveThreadRunningState, resolveThreadRunningStateMap, resolveThreadWorkflowStateMap } from "../threadRunningState.js";
 import type { ClientToServerMessage } from "../../protocol/messages.js";
 import type { WorkspacePathIndexChange } from "../../fs/workspacePathIndexService.js";
-import { readTerminalActions } from "../../terminal/terminalActionsConfig.js";
 import { SharedThreadAclWorkspaceMismatchError } from "../../db/repos/threadRepo.js";
 import { logger } from "../../logger.js";
 import { knowledgeTaskOwnerThreadIds } from "../../knowledge/knowledgeConversationService.js";
@@ -66,7 +65,6 @@ const PERSONAL_AI_READ_TOOL_ALLOWLIST = new Set<SharedWorkspaceOperationKey>([
   "workspace.fs.tree",
   "workspace.fs.read",
   "workspace.git.status",
-  "terminal.session.read",
   "orch.asset.read",
   "skills.read",
   "toolset.read",
@@ -298,10 +296,6 @@ async function executeSharedWorkspaceOperation(
       return await executeGitRead(ctx, workspaceId, payload);
     case "workspace.git.write":
       return await executeGitWrite(ctx, workspaceId, payload);
-    case "terminal.session.read":
-      return await withSharedDatabase(ctx, envelope.operationId, () => readTerminalSession(ctx, workspaceId));
-    case "terminal.action":
-      return await withSharedDatabase(ctx, envelope.operationId, () => executeTerminalAction(ctx, workspaceId, payload));
     case "context.thread.create":
       return await invokeApi(ctx, "threads.create", {
         ...payload,
@@ -491,99 +485,6 @@ function buildSharedQueueAppendContext(envelope: SharedWorkspaceCommandEnvelope)
     sharedWorkspaceLockVersion: envelope.lockVersion ?? null,
     sharedWorkspaceAllowSharedUpgrade: Boolean(envelope.allowSharedUpgrade),
   };
-}
-
-function readTerminalSession(ctx: ApiHandlerContext, workspaceId: string): Record<string, unknown> {
-  const terminalManager = ctx.terminalManager;
-  if (!terminalManager) {
-    throw new SharedWorkspaceHostError("SHARED_WORKSPACE_HOST_UNAVAILABLE", "host terminal manager 未启用", 409);
-  }
-  const workspacePath = ctx.workspaces.get(workspaceId as any);
-  if (!workspacePath) {
-    throw new SharedWorkspaceHostError("SHARED_WORKSPACE_HOST_UNAVAILABLE", "未知 host workspace", 409);
-  }
-  let terminals = terminalManager.list(workspaceId);
-  if (!terminals.length) {
-    const restored = terminalManager.restoreAll(workspaceId);
-    if (restored.length) terminals = terminalManager.list(workspaceId);
-  }
-  return {
-    ok: true,
-    terminals,
-    actions: readTerminalActions(workspacePath),
-  };
-}
-
-function executeTerminalAction(ctx: ApiHandlerContext, workspaceId: string, payload: Record<string, unknown>): Record<string, unknown> {
-  const terminalManager = ctx.terminalManager;
-  if (!terminalManager) {
-    throw new SharedWorkspaceHostError("SHARED_WORKSPACE_HOST_UNAVAILABLE", "host terminal manager 未启用", 409);
-  }
-  const workspacePath = ctx.workspaces.get(workspaceId as any);
-  if (!workspacePath) {
-    throw new SharedWorkspaceHostError("SHARED_WORKSPACE_HOST_UNAVAILABLE", "未知 host workspace", 409);
-  }
-  const action = String(payload.action ?? payload.kind ?? "").trim();
-  if (action === "create") {
-    const terminal = terminalManager.create({
-      workspaceId,
-      label: optionalString(payload.label) ?? undefined,
-      shell: optionalString(payload.shell) ?? undefined,
-      cwd: optionalString(payload.cwd) ?? undefined,
-    });
-    return { ok: true, action, terminal };
-  }
-  if (action === "input" || action === "write") {
-    const terminalId = requiredString(payload.terminalId, "terminalId");
-    terminalManager.write(terminalId, String(payload.data ?? ""));
-    return { ok: true, action: "input", terminalId };
-  }
-  if (action === "resize") {
-    const terminalId = requiredString(payload.terminalId, "terminalId");
-    terminalManager.resize(terminalId, positiveInt(payload.cols, 120), positiveInt(payload.rows, 30));
-    return { ok: true, action, terminalId };
-  }
-  if (action === "rename") {
-    const terminalId = requiredString(payload.terminalId, "terminalId");
-    const renamed = terminalManager.rename(terminalId, requiredString(payload.label, "label"));
-    if (!renamed) throw new SharedWorkspaceHostError("SHARED_WORKSPACE_HOST_UNAVAILABLE", "终端不存在", 409);
-    return { ok: true, action, terminalId };
-  }
-  if (action === "close") {
-    const terminalId = requiredString(payload.terminalId, "terminalId");
-    const closed = terminalManager.close(terminalId);
-    if (!closed) throw new SharedWorkspaceHostError("SHARED_WORKSPACE_HOST_UNAVAILABLE", "终端不存在", 409);
-    return { ok: true, action, terminalId };
-  }
-  if (action === "runAction") {
-    const actionId = requiredString(payload.actionId, "actionId");
-    const savedAction = readTerminalActions(workspacePath).find((item) => item.id === actionId);
-    if (!savedAction) throw new SharedWorkspaceHostError("SHARED_WORKSPACE_OPERATION_UNKNOWN", `未知 terminal action：${actionId}`, 400);
-    const terminal = terminalManager.create({
-      workspaceId,
-      label: savedAction.label,
-      shell: savedAction.shell || undefined,
-      cwd: savedAction.cwd || undefined,
-    });
-    if (savedAction.command) {
-      setTimeout(() => terminalManager.write(terminal.id, `${savedAction.command}\r`), 500);
-    }
-    return { ok: true, action, actionId, terminal };
-  }
-  const command = optionalString(payload.command);
-  if (action === "runCommand" || command) {
-    const terminal = terminalManager.create({
-      workspaceId,
-      label: optionalString(payload.label) ?? "Shared terminal",
-      shell: optionalString(payload.shell) ?? undefined,
-      cwd: optionalString(payload.cwd) ?? undefined,
-    });
-    if (command) {
-      setTimeout(() => terminalManager.write(terminal.id, `${command}\r`), 500);
-    }
-    return { ok: true, action: "runCommand", terminal };
-  }
-  throw new SharedWorkspaceHostError("SHARED_WORKSPACE_OPERATION_UNKNOWN", "不支持的 terminal.action", 400);
 }
 
 /** Executes a shared Host RPC by method, leaving shared auth decisions to the server envelope. */

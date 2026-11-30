@@ -58,7 +58,7 @@ function fixture(opts: { clearFailures?: number } = {}) {
     cancelDraftSave() {}, skipNextDraftWatch: false, draftDirty: true, currentDraftVersion: ref(1),
     preserveInputContractTextMutation: false, inputKind: ref(undefined),
     closeInputActionPicker() {}, closeImagePreview() {}, closeTextFilePreview() {}, clearAttachments() {},
-    isApiResultError: () => false, isCancelledRequestError: () => false, describeWorkflowFailure: () => ({}), settingsOpen: ref(false),
+    isApiResultError: () => false, isCancelledRequestError: () => false, handleWorkspaceClientOffline: () => false, describeWorkflowFailure: () => ({}), settingsOpen: ref(false),
     console: { error: (...args: unknown[]) => { errors.push(args); }, warn: () => {} },
     message: { error: (error: unknown) => { errors.push(error); messageErrors.push(error); }, warning: (notice: string) => { notices.push(notice); } },
     setTimeout: (fn: () => void) => setImmediate(fn),
@@ -219,6 +219,7 @@ test("输出保存失败仍可点击终止，已有保存中或断线状态保�
   const context = vm.createContext({ computed, props: { runningTurnId: "turn", workspaceId: "workspace", threadId: "thread" },
     primaryActionIsStop: ref(true), composerConnected: ref(true), interrupting: ref(false), turnDraining: ref(false), turnSaveFailed: ref(true),
     canSend: ref(false), ctx: ref({}), chat: { async interruptTurn() { calls++; } },
+    handleWorkspaceClientOffline: () => false,
     message: { info() {}, success() {} }, console,
   });
   vm.runInContext(ts.transpileModule(selected.map(node => node.getText(ast)).join("\n"), {

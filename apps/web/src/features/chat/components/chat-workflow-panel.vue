@@ -3,6 +3,7 @@ import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted,
 import { useRouter } from "vue-router";
 import { ExternalLink, Play, Pause, Square, Check, RotateCcw, FileText, LoaderCircle, Circle, X, Ban, ChevronDown, ChevronUp, EyeOff, Trash2 } from "lucide-vue-next";
 import { message } from "ant-design-vue";
+import { handleWorkspaceClientOffline } from "../../../utils/clientOfflineNotice";
 import { FullscreenExitOutlined, FullscreenOutlined } from "@ant-design/icons-vue";
 import type { ChatWorkflowActionInput, ChatWorkflowSnapshot, ChatWorkflowTodo, ChatWorkflowView, NodeExecutionState, OrchestrationId, WorkflowNode, WorkspaceId, ThreadId } from "@codeflowai/shared";
 import { CHAT_WORKFLOW_ACTIVE_STATUSES } from "@codeflowai/shared";
@@ -310,6 +311,13 @@ async function refresh(scope = generation): Promise<void> {
   } catch (cause) {
     if (scope !== generation || sequence !== refreshSequence || controller.signal.aborted) return;
     if (isCancelledRequestError(cause)) return;
+    // 离线期间不展示面板错误条，恢复后由下一轮轮询自动刷新。
+    if (handleWorkspaceClientOffline(cause, { scope: "chat-workflow.refresh", workspaceId: props.workspaceId, threadId: props.threadId }, { notify: false })) {
+      failures++;
+      failureCode = "CLIENT_OFFLINE";
+      error.value = "";
+      return;
+    }
     failures++;
     failureCode = typeof (cause as { code?: unknown })?.code === "string" ? (cause as { code: string }).code : null;
     error.value = cause instanceof Error ? cause.message : String(cause);
@@ -383,9 +391,15 @@ async function action(view: ChatWorkflowView, actionName: ChatWorkflowActionInpu
   const scope = generation;
   try {
     const result = await actOnChatWorkflow(ctx.value, { workspaceId: props.workspaceId, threadId: props.threadId, taskId: view.task.id, requestId: createBrowserUuid(), expectedVersion: view.task.version, resultVersion: view.resultVersion ?? undefined, action: actionName, ...extras });
-    if (!result.ok) throw new Error(result.message);
+    if (!result.ok) throw createApiResultError(result);
     await refresh(scope);
-  } catch (cause) { if (scope === generation) { message.error(cause instanceof Error ? cause.message : String(cause)); await refresh(scope); } }
+  } catch (cause) {
+    if (scope === generation) {
+      if (handleWorkspaceClientOffline(cause, { scope: "chat-workflow.action", workspaceId: props.workspaceId, threadId: props.threadId })) return;
+      message.error(cause instanceof Error ? cause.message : String(cause));
+      await refresh(scope);
+    }
+  }
   finally { if (scope === generation) busy.value = false; }
 }
 /** 待办动作的提交负载；忽略门禁属高风险动作，模板里先做危险确认再调用同一个 action()。 */
@@ -400,9 +414,15 @@ async function removeCard(view: ChatWorkflowView): Promise<void> {
   const scope = generation;
   try {
     const result = await deleteChatWorkflow(ctx.value, { workspaceId: props.workspaceId, threadId: props.threadId, taskId: view.task.id, expectedVersion: view.task.version, requestId: createBrowserUuid() });
-    if (!result.ok) throw new Error(result.message);
+    if (!result.ok) throw createApiResultError(result);
     await refresh(scope);
-  } catch (cause) { if (scope === generation) { message.error(cause instanceof Error ? cause.message : String(cause)); await refresh(scope); } }
+  } catch (cause) {
+    if (scope === generation) {
+      if (handleWorkspaceClientOffline(cause, { scope: "chat-workflow.remove-card", workspaceId: props.workspaceId, threadId: props.threadId })) return;
+      message.error(cause instanceof Error ? cause.message : String(cause));
+      await refresh(scope);
+    }
+  }
   finally { if (scope === generation) busy.value = false; }
 }
 /** 等待编排工作区首屏需求列表加载完成，避免列表刷新把刚落下的选择清掉。 */
@@ -431,7 +451,10 @@ async function openDetails(view: ChatWorkflowView) {
     // 用实例上冻结的需求快照兜底，列表未收录该需求时消费端守卫也能通过。
     orch.selectedIntakeSnapshot = instance.intakeSnapshot;
     orch.dispatchUiIntent({ kind: "open_monitor", intakeId: intakeId as any, instanceId: instanceId as any, nodeId: null });
-  } catch (cause) { message.error(cause instanceof Error ? cause.message : String(cause)); }
+  } catch (cause) {
+    if (handleWorkspaceClientOffline(cause, { scope: "chat-workflow.open-details", workspaceId: props.workspaceId, threadId: props.threadId })) return;
+    message.error(cause instanceof Error ? cause.message : String(cause));
+  }
 }
 /**
  * 同一节点的同一产物只保留最新版本：节点重跑是「INSERT 新行 + version 递增」，后端会全量返回历史行。
@@ -460,7 +483,10 @@ async function openArtifact(id: string, title: string) {
     if (!artifactResult.artifact) throw new Error("产物不存在或已被清理，请刷新后重试");
     artifactTitle.value = title;
     artifactPreview.value = buildArtifactPresentation(artifactResult.artifact, filesResult.files);
-  } catch (cause) { message.error(cause instanceof Error ? cause.message : String(cause)); }
+  } catch (cause) {
+    if (handleWorkspaceClientOffline(cause, { scope: "chat-workflow.artifact", workspaceId: props.workspaceId, threadId: props.threadId })) return;
+    message.error(cause instanceof Error ? cause.message : String(cause));
+  }
 }
 /** 切换产物预览弹框的全屏态。 */
 function toggleArtifactPreviewFullscreen() { artifactPreviewFullscreen.value = !artifactPreviewFullscreen.value; }
@@ -481,10 +507,13 @@ async function prepareRework() {
   busy.value = true;
   try {
     const result = await planChatWorkflowRework(ctx.value, { workspaceId: props.workspaceId, threadId: props.threadId, taskId: reworkTask.value.task.id, nodeId: reworkNode.value, reason: reworkReason.value });
-    if (!result.ok) throw new Error(result.message);
+    if (!result.ok) throw createApiResultError(result);
     reworkTask.value = null;
     await refresh();
-  } catch (cause) { message.error(cause instanceof Error ? cause.message : String(cause)); }
+  } catch (cause) {
+    if (handleWorkspaceClientOffline(cause, { scope: "chat-workflow.rework", workspaceId: props.workspaceId, threadId: props.threadId })) return;
+    message.error(cause instanceof Error ? cause.message : String(cause));
+  }
   finally { busy.value = false; }
 }
 </script>

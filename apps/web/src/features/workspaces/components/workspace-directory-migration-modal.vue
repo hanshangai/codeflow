@@ -52,7 +52,7 @@ const MIGRATION_FAILURE_FALLBACKS: Record<WorkspaceDirectoryMigrationErrorCode, 
   WORKSPACE_MIGRATION_INDEX_NOT_READY: "工作区文件索引尚未就绪，请等待索引完成后重试。",
   WORKSPACE_MIGRATION_IDEMPOTENCY_CONFLICT: "同一请求标识对应了不同目标目录，请重新发起迁移。",
   WORKSPACE_MIGRATION_STATE_CONFLICT: "迁移状态已变化，请重新查询最新状态后继续。",
-  WORKSPACE_MIGRATION_ACTIVE_RESOURCES: "工作区仍有运行中的任务、终端或后台资源，请停止后重试。",
+  WORKSPACE_MIGRATION_ACTIVE_RESOURCES: "工作区仍有运行中的任务或后台资源，请停止后重试。",
   WORKSPACE_MIGRATION_IN_PROGRESS: "工作区正在迁移，当前操作暂不可执行。",
   WORKSPACE_MIGRATION_TARGET_INVALID: "目标路径不符合迁移要求，请检查路径、名称和目录关系。",
   WORKSPACE_MIGRATION_TARGET_STORAGE_UNSUPPORTED: "目标不属于允许的本机固定磁盘，或位于同步、移动、网络存储中。",
@@ -804,7 +804,7 @@ function resolveStep(phase: WorkspaceDirectoryMigrationOperation["phase"]): numb
           type="warning"
           show-icon
           message="迁移前请先停止工作区活动"
-          description="请检查并停止此工作区内正在执行的会话、流程、终端和后台任务，未停止的活动会在迁移过程中修改工作区文件，导致迁移校验失败。"
+          description="请检查并停止此工作区内正在执行的会话、流程和后台任务，未停止的活动会在迁移过程中修改工作区文件，导致迁移校验失败。"
         />
         <a-form layout="vertical">
           <a-form-item label="目标父目录">

@@ -533,10 +533,10 @@ async function healthyScenario(paths, report) {
   assert.equal(health.checks[1].releaseId, paths.manifest.releaseId); assert.equal(path.resolve(health.checks[1].releaseDir), fixture.releaseDir);
   const databases = [];
   for (const [index, check] of health.checks.entries()) {
-    assert.equal(check.childClosed, true); assert.equal(check.native.credentialsAccessed, false); assert.equal(check.native.ptyCreated, false);
+    assert.equal(check.childClosed, true); assert.equal(check.native.credentialsAccessed, false);
     assert.equal(check.health.database, "ready"); assert.equal(check.health.dbSchemaVersion, 92); assert.equal(check.database.integrity, "ok"); assert.equal(check.database.schemaVersion, 92);
     assert.ok(check.web.files.length > 0);
-    for (const name of ["keyring.win32-x64-msvc.node", "pty.node", "conpty.node", "conpty_console_list.node"]) assert.ok(check.native.loaded.some(file => path.basename(file) === name));
+    for (const name of ["keyring.win32-x64-msvc.node"]) assert.ok(check.native.loaded.some(file => path.basename(file) === name));
     for (const file of check.native.loaded) {
       const relative = path.relative(path.join(check.releaseDir, "client/node_modules"), file);
       assert.ok(relative && relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative), prefix + "_NATIVE_OUTSIDE_PACKAGE");

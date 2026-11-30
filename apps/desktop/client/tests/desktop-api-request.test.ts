@@ -8,8 +8,7 @@ import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { execFileSync } from "node:child_process";
 
-import { createDefaultRoleExecutionConfig, makeWorkspaceIdFromPathDigest, normalizeWorkspacePathForDerivedId, type ApiErrorCode, type ClientToServerMessage, type DesktopApiRequest, type DesktopTerminalEvent, type SharedWorkspaceId, type TerminalAction, type TerminalInfo, type ThreadId, type WorkspaceId } from "@codeflowai/shared";
-import { writeTerminalActions } from "../src/terminal/terminalActionsConfig.js";
+import { createDefaultRoleExecutionConfig, makeWorkspaceIdFromPathDigest, normalizeWorkspacePathForDerivedId, type ApiErrorCode, type ClientToServerMessage, type DesktopApiRequest, type SharedWorkspaceId, type ThreadId, type WorkspaceId } from "@codeflowai/shared";
 import { executeDesktopApiRequest } from "../src/app/executeDesktopApiRequest.js";
 import { trackOrdinaryTurnExecution, waitForOrdinaryTurnExecution } from "../src/app/ordinaryTurnExecution.js";
 import { getWorkspaceApiRequestFailureDetails, isWorkspaceApiRequestFailure, type ApiHandlerContext } from "../src/app/handleApiRequest.js";
@@ -1402,93 +1401,3 @@ test('non-desktop status without credential service never advertises managed unk
   }
 });
 
-/** 本机终端的桌面控制面夹具；只替换 manager 和事件发布边界，其余仍走真实入口。 */
-function terminalFixture(t: test.TestContext, options: { linked?: boolean } = {}) {
-  const f = fixture(t), workspaceId = `local-client:${crypto.randomUUID()}` as WorkspaceId;
-  f.ctx.workspaces.set(workspaceId, f.root);
-  f.db.workspaces.upsert({ id: workspaceId, title: "Terminal", path: f.root });
-  const calls: Array<[string, unknown[]]> = [], events: DesktopTerminalEvent[] = [];
-  const info = (id: string): TerminalInfo => ({ id, workspaceId, label: `Terminal ${id}`, shell: "bash", cwd: f.root,
-    status: "running", exitCode: null, createdAt: 1, foregroundProcess: null });
-  let created: TerminalInfo | null = null;
-  const terminalManager = {
-    create(input: Record<string, unknown>) { calls.push(["create", [input]]); created = { ...info("term-1"), label: String(input.label ?? "Terminal 1") }; return created; },
-    get(id: string) { return id === "term-1" ? created ?? info("term-1") : null; },
-    write(id: string, data: string) { calls.push(["write", [id, data]]); },
-    resize(id: string, cols: number, rows: number) { calls.push(["resize", [id, cols, rows]]); },
-    rename(id: string, label: string) { calls.push(["rename", [id, label]]); return true; },
-    close(id: string) { calls.push(["close", [id]]); return true; },
-    list() { calls.push(["list", []]); return [{ ...info("term-1"), scrollback: "hello" }]; },
-    restoreAll() { calls.push(["restoreAll", []]); return [info("term-2")]; },
-    scheduleCommand(id: string, command: string, delay: number) { calls.push(["scheduleCommand", [id, command, delay]]); },
-  } as any;
-  f.ctx.terminalManager = terminalManager;
-  f.ctx.publishTerminalEvent = (event) => { events.push(event); };
-  if (options.linked) f.ctx.desktopCloudAccount = { getOwner: () => ({ ownerUserId: "owner" }) } as any;
-  return { ...f, workspaceId, events, calls, terminalManager };
-}
-
-test("desktop terminal control API covers create/input/resize/rename/close/list/runAction", async t => {
-  const f = terminalFixture(t);
-  const created = await f.call({ method: "terminal.create", body: { workspaceId: f.workspaceId, requestId: "create-1", label: "Build", shell: "bash" } });
-  assert.equal(created.status, 200);
-  assert.deepEqual(f.calls[0], ["create", [{ workspaceId: f.workspaceId, requestId: "create-1", label: "Build", shell: "bash", cwd: undefined }]]);
-
-  assert.equal((await f.call({ method: "terminal.input", body: { workspaceId: f.workspaceId, terminalId: "term-1", data: "echo hi" } })).status, 200);
-  assert.equal((await f.call({ method: "terminal.resize", body: { workspaceId: f.workspaceId, terminalId: "term-1", cols: 100, rows: 40 } })).status, 200);
-
-  const renamed = await f.call({ method: "terminal.rename", body: { workspaceId: f.workspaceId, terminalId: "term-1", label: "Renamed" } });
-  assert.equal(renamed.status, 200);
-  assert.deepEqual(f.events.at(-1), { t: "terminal.renamed", clientId: "local-client", workspaceId: f.workspaceId, terminalId: "term-1", label: "Renamed" });
-
-  const closed = await f.call({ method: "terminal.close", body: { workspaceId: f.workspaceId, terminalId: "term-1" } });
-  assert.equal(closed.status, 200);
-  assert.deepEqual(f.events.at(-1), { t: "terminal.closed", clientId: "local-client", workspaceId: f.workspaceId, terminalId: "term-1" });
-
-  const listed = await f.call({ method: "terminal.list", body: { workspaceId: f.workspaceId, requestId: "list-1" } });
-  assert.equal(listed.status, 200);
-  const listBody = listed.body as { clientId: string; requestId: string; terminals: Array<TerminalInfo & { clientId: string; scrollback?: string }> };
-  assert.equal(listBody.clientId, "local-client");
-  assert.equal(listBody.requestId, "list-1");
-  assert.deepEqual(listBody.terminals.map((terminal) => terminal.clientId), ["local-client"]);
-  assert.equal(listBody.terminals[0]!.scrollback, "hello");
-
-  const action: TerminalAction = { id: "run", label: "Run", command: "echo hi", shell: null, cwd: null,
-    icon: null, color: null, order: 0, autoRun: false, enabled: true };
-  writeTerminalActions(f.root, [action]);
-  const ran = await f.call({ method: "terminal.runAction", body: { workspaceId: f.workspaceId, actionId: "run", requestId: "action-1" } });
-  assert.equal(ran.status, 200);
-  assert.ok(f.calls.some(([method, args]) => method === "scheduleCommand" && args[0] === "term-1" && args[1] === "echo hi"));
-});
-
-test("desktop terminal list restores persisted terminals under the workspace write gate", async t => {
-  const f = terminalFixture(t), listed: TerminalInfo[][] = [];
-  f.terminalManager.list = () => { const next = listed.shift() ?? []; f.calls.push(["list", [next.length]]); return next; };
-  listed.push([], [{ id: "term-2", workspaceId: f.workspaceId, label: "Restored", shell: "bash", cwd: f.root,
-    status: "running", exitCode: null, createdAt: 2, foregroundProcess: null, scrollback: "restored" } as any]);
-  const result = await f.call({ method: "terminal.list", body: { workspaceId: f.workspaceId, requestId: "list-restore" } });
-  assert.equal(result.status, 200);
-  assert.ok(f.calls.some(([method]) => method === "restoreAll"));
-  assert.deepEqual((result.body as any).terminals.map((terminal: any) => [terminal.id, terminal.clientId]), [["term-2", "local-client"]]);
-});
-
-test("desktop terminal control API allows linked accounts and rejects unknown terminals without publishing success", async t => {
-  const linked = terminalFixture(t, { linked: true });
-  const listed = await linked.call({ method: "terminal.list", body: { workspaceId: linked.workspaceId } });
-  assert.equal(listed.status, 200);
-  assert.deepEqual(linked.calls.map(([method]) => method), ["list"]);
-  assert.deepEqual(linked.events, []);
-
-  const f = terminalFixture(t);
-  const missing = await f.call({ method: "terminal.close", body: { workspaceId: f.workspaceId, terminalId: "missing" } });
-  assert.equal(missing.status, 404);
-  assert.deepEqual(f.events, []);
-  assert.ok(!f.calls.some(([method]) => method === "close"));
-});
-
-test("desktop terminal control API rejects workspaces outside the local client scope", async t => {
-  const f = terminalFixture(t);
-  const result = await f.call({ method: "terminal.list", body: { workspaceId: "other-client:workspace" } });
-  assert.equal(result.status, 403);
-  assert.equal(f.calls.length, 0);
-});

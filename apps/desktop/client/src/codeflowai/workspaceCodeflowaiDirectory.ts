@@ -225,7 +225,7 @@ export function cleanupLegacyWorkspaceCodeflowaiDirectory(workspacePath: string,
   const legacy = inspectExistingWorkspaceCodeflowaiDirectory(workspacePath, LEGACY_WORKSPACE_CODEFLOWAI_DIRECTORY);
   if (!legacy) return;
   const nameSet = new Set(fs.readdirSync(legacy.directoryPath));
-  const copied = new Set(["codeflowai.json", "terminal-actions.json", "file-index-ignore.txt"]);
+  const copied = new Set(["codeflowai.json", "file-index-ignore.txt"]);
   // 旧目录索引库只是可重建缓存；仅在新主库已存在时随目录一起清理。
   const indexArtifacts = new Set(["file-index.db", "file-index.db-wal", "file-index.db-shm", "file-index.db-journal"]);
   if (nameSet.size === 0) {

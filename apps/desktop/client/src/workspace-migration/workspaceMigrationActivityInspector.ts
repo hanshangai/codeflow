@@ -10,7 +10,6 @@ import type { ClientDb } from "../db/clientDb.js";
 import type { ClientDbCleanupService } from "../db/clientDbCleanupService.js";
 import type { OrchestrationEngine } from "../orchestration/orchestrationEngine.js";
 import type { ScheduledTaskScheduler } from "../scheduled-tasks/scheduledTaskScheduler.js";
-import type { TerminalManager } from "../terminal/terminalManager.js";
 import type { WorkspaceOperationGate } from "./workspaceOperationGate.js";
 
 const ACTIVE_ORCHESTRATION_NODE_STATUSES = new Set<NodeExecutionStatus>([
@@ -47,7 +46,6 @@ export class WorkspaceMigrationActivityInspector {
   constructor(private readonly input: {
     db: ClientDb;
     gate: WorkspaceOperationGate;
-    terminalManager?: TerminalManager | null;
     orchEngine?: OrchestrationEngine | null;
     queueRuntime?: WorkspaceMigrationQueueRuntime | null;
     scheduledTaskScheduler?: ScheduledTaskScheduler | null;
@@ -99,10 +97,6 @@ export class WorkspaceMigrationActivityInspector {
       : inspectPersistent(this.input.db);
     for (const inFlight of this.input.queueRuntime?.listInFlightByWorkspace(workspaceId) ?? []) {
       add("queue_dispatch", inFlight.resourceId);
-    }
-
-    for (const terminal of this.input.terminalManager?.list(workspaceId) ?? []) {
-      if (terminal.status === "running") add("terminal", terminal.id);
     }
 
     if (orchEngine) {

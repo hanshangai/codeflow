@@ -91,6 +91,7 @@ import {
 import { getSoftwareUpdateStatus, npmInstall } from "../../../api/software";
 import { canLoadSoftwareUpdateStatus, resolveSoftwareUpdateWorkspaceId } from "../../settings/softwareUpdateScope";
 import { isSharedWorkspaceSelectionId } from "../../../utils/workspaceId";
+import { handleWorkspaceClientOffline } from "../../../utils/clientOfflineNotice";
 import ImagePreview from "../../../shared/components/ImagePreview.vue";
 import { hasDirtyPreviewWindows } from "../../explorer/previewWindowEditor";
 import HtmlPreview from "../../explorer/components/html-preview.vue";
@@ -387,6 +388,7 @@ async function refreshEngineKeysForComposer(): Promise<void> {
     await engineKeys.refresh(ctx.value, config.workspaceId);
   } catch (error) {
     if (isCancelledRequestError(error)) return;
+    if (handleWorkspaceClientOffline(error, { scope: "composer.engine-keys", workspaceId: config.workspaceId }, { notify: false })) return;
     message.warning(error instanceof Error ? `无法读取大模型 Key 配置：${error.message}` : "无法读取大模型 Key 配置");
   }
 }
@@ -1177,6 +1179,7 @@ async function persistDraft(
   } catch (e) {
     if (opts.propagateError) throw e;
     if (isCancelledRequestError(e)) return;
+    if (handleWorkspaceClientOffline(e, { scope: "composer.draft-save", workspaceId, threadId }, { notify: false })) return;
     console.error("[composer.draft.save.failed]", { ...describeWorkflowFailure(e), workspaceId, threadId,
       rootCause: e instanceof Error ? e.message : String(e) });
     message.error(e instanceof Error ? e.message : String(e));
@@ -1314,6 +1317,7 @@ async function loadThreadDraft(
   } catch (e) {
     if (isCancelledRequestError(e)) return;
     if (token !== draftLoadToken) return;
+    if (handleWorkspaceClientOffline(e, { scope: "composer.draft-load", workspaceId, threadId }, { notify: false })) return;
     currentDraftVersion.value = null;
     draftScopeHydrated.value = false;
     applyDraft(null);
@@ -1324,6 +1328,20 @@ async function loadThreadDraft(
     endDraftRemoteMutation();
   }
 }
+
+/** Client 恢复在线后重载离线期间未完成的草稿，避免输入区一直未就绪。 */
+watch(() => presence.isCurrentWorkspaceClientOnline, (online, wasOnline) => {
+  if (!online || wasOnline || draftScopeHydrated.value || draftHydrating.value) return;
+  const workspaceId = props.workspaceId, threadId = props.threadId;
+  if (!workspaceId || !threadId || !composerConnected.value) return;
+  if (props.disabled && !props.allowDraftWhenDisabled) return;
+  if (props.activationManaged) {
+    const activation = chat.threadActivationForThread(threadId);
+    if (activation.threadId !== threadId) return;
+    if (activation.phase !== "settled" && activation.phase !== "invalidated") return;
+  }
+  void loadThreadDraft(workspaceId, threadId, ++draftLoadToken, { silent: true, force: true });
+});
 
 /** 将 mutation 期间延迟的草稿版本信号重新加载为当前输入框内容。 */
 function reconcileDraftVersionSignal(nextVersion: number | null): boolean {
@@ -1710,17 +1728,18 @@ watch(roleOwnerScope, () => {
 }, { flush: "sync" });
 
 watch(
-  () => [roleSelectorVisible.value, props.workspaceId, composerConnected.value, roleOwnerScope(), roleOptionsScopeEpoch.value] as const,
-  ([visible, workspaceId, connected, ownerScope, scopeEpoch], previous) => {
+  () => [roleSelectorVisible.value, props.workspaceId, composerConnected.value, presence.isCurrentWorkspaceClientOnline, roleOwnerScope(), roleOptionsScopeEpoch.value] as const,
+  ([visible, workspaceId, connected, clientOnline, ownerScope, scopeEpoch], previous) => {
     const visibleChanged = !previous || visible !== previous[0];
     const workspaceChanged = !previous || workspaceId !== previous[1];
     const connectedChanged = !previous || connected !== previous[2];
-    const ownerChanged = !previous || ownerScope !== previous[3];
-    const scopeChanged = !previous || scopeEpoch !== previous[4];
-    const contextChanged = visibleChanged || workspaceChanged || connectedChanged || ownerChanged || scopeChanged;
+    const clientOnlineChanged = !previous || clientOnline !== previous[3];
+    const ownerChanged = !previous || ownerScope !== previous[4];
+    const scopeChanged = !previous || scopeEpoch !== previous[5];
+    const contextChanged = visibleChanged || workspaceChanged || connectedChanged || clientOnlineChanged || ownerChanged || scopeChanged;
     if (!contextChanged) return;
     if (ownerChanged) roleOptions.value = [];
-    if (!visible || !connected) {
+    if (!visible || !connected || !clientOnline) {
       roleOptionsRefreshVersion += 1;
       roleOptions.value = [];
       roleOptionsLoading.value = false;
@@ -1735,6 +1754,7 @@ watch(
     const refreshVersion = roleOptionsRefreshVersion;
     void request.catch((error) => {
       if (refreshVersion !== roleOptionsRefreshVersion) return;
+      if (handleWorkspaceClientOffline(error, { scope: "composer.roles", workspaceId, threadId: props.threadId }, { notify: false })) return;
       const details = (error as { details?: { requestId?: unknown; serverRequestId?: unknown } })?.details;
       console.warn("[composer.roles.failed]", { code: (error as { code?: unknown })?.code ?? "COMPOSER_ROLES_FAILED",
         requestId: details?.serverRequestId ?? details?.requestId ?? null, workspaceId, threadId: props.threadId,
@@ -1776,6 +1796,7 @@ async function refreshWorkflowPreference(): Promise<void> {
     recommendationEnabled.value = result.recommendationEnabled;
   } catch (error) {
     if (version !== workflowPrefVersion || workspaceId !== props.workspaceId || threadId !== props.threadId) return;
+    if (handleWorkspaceClientOffline(error, { scope: "composer.workflow-preference", workspaceId, threadId }, { notify: false })) return;
     console.warn("[chat-recommendation.read.failed]", { ...describeWorkflowFailure(error), workspaceId, threadId, error });
     message.warning(error instanceof Error ? `工作流状态读取失败：${error.message}` : "工作流状态读取失败");
   }
@@ -1795,6 +1816,7 @@ async function toggleWorkflowRecommendation(): Promise<void> {
     recommendationEnabled.value = result.recommendationEnabled;
   } catch (error) {
     if (version !== workflowPrefVersion || workspaceId !== props.workspaceId || threadId !== props.threadId) return;
+    if (handleWorkspaceClientOffline(error, { scope: "composer.workflow-toggle", workspaceId, threadId })) return;
     console.error("[chat-recommendation.toggle.failed]", { ...describeWorkflowFailure(error), workspaceId, threadId, error });
     message.error(error instanceof Error ? `主动推荐开关更新失败：${error.message}` : "主动推荐开关更新失败");
   } finally {
@@ -1993,7 +2015,7 @@ function isSameThreadPrefsSaveScope(left: ThreadPrefsSaveScope, right: ThreadPre
 
 /** 记录可检索的保存失败上下文，并向用户明确反馈。 */
 function reportThreadPrefsSaveFailure(scope: ThreadPrefsSaveScope, error: unknown): void {
-  void scope;
+  if (handleWorkspaceClientOffline(error, { scope: "composer.thread-prefs", workspaceId: scope.workspaceId, threadId: scope.threadId })) return;
   message.error(error instanceof Error ? `会话配置保存失败：${error.message}` : "会话配置保存失败");
 }
 
@@ -2488,6 +2510,7 @@ async function clearRemoteDraftAfterSubmit(
         });
         return;
       }
+      if (handleWorkspaceClientOffline(error, { scope: "composer.draft-clear", workspaceId: String(input.workspaceId), threadId: String(input.threadId) }, { notify: false })) return;
       if (attempt === 0) {
         await new Promise((resolve) => setTimeout(resolve, 2_000));
         continue;
@@ -2761,11 +2784,9 @@ async function executeCodexHostAction(
     case "model":
       return focusHostActionSelect(modelSelectRef, modelSelectOpen, "模型");
     case "ide": {
-      if (typeof window !== "undefined" && window.innerWidth <= 767 && appModals) {
-        return {
-          successMessage: "已打开终端入口",
-          postClear: () => appModals.openTerminal(),
-        };
+      // 移动端没有右侧面板，提示从底部文件页签查看，避免设置无效的 rightPanelMode。
+      if (typeof window !== "undefined" && window.innerWidth <= 767) {
+        return { successMessage: "请在底部文件页签查看文件", noticeType: "info" };
       }
       ui.openRightPanel("explorer");
       return {
@@ -3181,6 +3202,7 @@ const send = async () => {
       // Host action 执行失败时不追加成功提示。
       successMessage = "";
       postClear = null;
+      if (handleWorkspaceClientOffline(error, { scope: "composer.host-action", workspaceId: sendWorkspaceId, threadId: sendThreadId })) return;
       message.error(error instanceof Error ? error.message : String(error));
     } finally {
       sending.value = false;
@@ -3199,6 +3221,7 @@ const send = async () => {
           rootCause,
         });
         successMessage = "";
+        if (handleWorkspaceClientOffline(error, { scope: "composer.host-action-post-clear", workspaceId: sendWorkspaceId, threadId: sendThreadId }, { notify: false })) return;
         message.error(rootCause);
       }
     }
@@ -3313,6 +3336,7 @@ const send = async () => {
       successLabel: "消息已发送",
     });
   } catch (e) {
+    if (handleWorkspaceClientOffline(e, { scope: "composer.send", workspaceId: sendWorkspaceId, threadId: sendThreadId })) return;
     console.error("[composer.send.failed]", { ...describeWorkflowFailure(e), workspaceId: sendWorkspaceId,
       threadId: sendThreadId, rootCause: e instanceof Error ? e.message : String(e) });
     message.error(e instanceof Error ? e.message : String(e));
@@ -3429,6 +3453,7 @@ async function handleCompactContext(): Promise<void> {
     });
     message.success("已发送 /compact，请等待 Claude 完成压缩");
   } catch (e) {
+    if (handleWorkspaceClientOffline(e, { scope: "composer.compact", workspaceId: props.workspaceId, threadId: props.threadId })) return;
     message.error(e instanceof Error ? e.message : String(e));
   }
 }
@@ -3438,7 +3463,10 @@ function handleResetContext(): void {
   if (contextActionsDisabled.value) return;
   chat.clearThread(ctx.value, { workspaceId: props.workspaceId, threadId: props.threadId, resetSession: true })
     .then(() => message.success("已重置上下文"))
-    .catch((e) => message.error(e instanceof Error ? e.message : String(e)));
+    .catch((e) => {
+      if (handleWorkspaceClientOffline(e, { scope: "composer.reset-context", workspaceId: props.workspaceId, threadId: props.threadId })) return;
+      message.error(e instanceof Error ? e.message : String(e));
+    });
 }
 
 /** 保证自定义换行后的 textarea 内部滚动能覆盖到光标所在行。 */
@@ -3672,6 +3700,7 @@ const interrupt = async () => {
     else message.success("已停止");
   } catch (e) {
     interrupting.value = false;
+    if (handleWorkspaceClientOffline(e, { scope: "composer.interrupt", workspaceId: props.workspaceId, threadId: props.threadId, turnId })) return;
     console.error("[composer.interrupt.failed]", { ...describeWorkflowFailure(e), workspaceId: props.workspaceId,
       threadId: props.threadId, turnId, rootCause: e instanceof Error ? e.message : String(e) });
     message.error(e instanceof Error ? e.message : String(e));
@@ -3813,6 +3842,7 @@ async function repairEngineCli(): Promise<void> {
     }
   } catch (error) {
     if (isCancelledRequestError(error)) return;
+    if (handleWorkspaceClientOffline(error, { scope: "composer.cli-install", workspaceId: props.workspaceId, threadId: props.threadId })) return;
     message.error(error instanceof Error ? error.message : "安装/修复失败，请重试");
   } finally {
     cliRepairBusy.value = false;

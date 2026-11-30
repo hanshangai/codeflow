@@ -738,7 +738,6 @@ function publicCompletionUpdateFixture(t: TestContext) {
   const control = createDesktopUpdateControl({ context, requestId: "natural-completion-update", timeoutMs: 2_000,
     queueDispatcher: { hasInFlightWork: () => false, assertNoFailure() {}, resumeWorkspace: id => { resumes.push(`queue:${id}`); } },
     scheduledTaskScheduler: { hasInFlightWork: () => false, beginUpdateStop() {}, async stopForUpdate() {}, resumeAfterUpdate() { resumes.push("scheduler"); } },
-    terminalManager: { hasRunningTerminals: () => false, async stopAllForUpdate() {} },
     hasBlockingTransaction: () => false, hasKnowledgeWork: () => false, async stopKnowledgeWork() {},
     hasAssetDraftWork: () => false, async stopAssetDraftWork() {},
     async interruptTurn() { assert.fail("自然完成的 turn 不应被再次中断"); },

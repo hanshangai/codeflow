@@ -3,15 +3,13 @@ export const LEFT_SIDEBAR_DEFAULT_WIDTH = 360;
 export const LEFT_SIDEBAR_MAX_WIDTH = 520;
 export const LEFT_SIDEBAR_COLLAPSED_RAIL_WIDTH = 0;
 export const DESKTOP_WORK_MAIN_MIN_WIDTH = 440;
-export const DESKTOP_TERMINAL_MAIN_MIN_WIDTH = 400;
 
-export type DesktopRightPanelMode = "inspector" | "explorer" | "terminal" | null;
+export type DesktopRightPanelMode = "inspector" | "explorer" | null;
 
 /** 渲染时 clamp 用的右面板最小宽度；explorer 必须与 store/ui.ts 的 EXPLORER_PANEL_MIN_WIDTH 同值，否则拖到下限会被弹回。 */
 const RIGHT_PANEL_MIN_WIDTH: Record<Exclude<DesktopRightPanelMode, null>, number> = {
   inspector: 280,
   explorer: 300,
-  terminal: 480,
 };
 
 const RIGHT_PANEL_MAX_WIDTH = 700;
@@ -65,9 +63,7 @@ export function resolveDesktopPanelSizing(input: {
   }
 
   const rightMinWidth = RIGHT_PANEL_MIN_WIDTH[input.rightMode];
-  const mainMinWidth = input.rightMode === "terminal"
-    ? DESKTOP_TERMINAL_MAIN_MIN_WIDTH
-    : DESKTOP_WORK_MAIN_MIN_WIDTH;
+  const mainMinWidth = DESKTOP_WORK_MAIN_MIN_WIDTH;
   const rightPreference = Number.isFinite(Number(input.rightPreference))
     ? Math.round(Number(input.rightPreference))
     : rightMinWidth;

@@ -180,7 +180,7 @@ async function electronProbe() {
     const manifestPath = path.join(clientDir, "package.json");
     const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
     assert.equal(manifest.name, "@codeflowai/client");
-    assert.ok(manifest.dependencies?.["node-pty"] && manifest.dependencies?.["@napi-rs/keyring"], "DESKTOP_NATIVE_DEPENDENCIES_REQUIRED");
+    assert.ok(manifest.dependencies?.["@napi-rs/keyring"] && !manifest.dependencies?.["node-pty"], "DESKTOP_NATIVE_DEPENDENCIES_REQUIRED");
     await fs.access(path.join(resources, "web", "index.html"));
     await fs.access(path.join(clientDir, "dist", "index.cjs"));
     const trust = JSON.parse(await fs.readFile(path.join(resources, "release-trust.json"), "utf8"));
@@ -199,13 +199,12 @@ async function electronProbe() {
       await import(pathToFileURL(resolved).href);
       report.dependencies.push({ dependency, resolved });
     }
-    const native = spawnSync(process.execPath, [path.join(clientDir, "scripts", "verify-bundled-native.mjs"), "node-pty", "@napi-rs/keyring"],
+    const native = spawnSync(process.execPath, [path.join(clientDir, "scripts", "verify-bundled-native.mjs"), "@napi-rs/keyring"],
       { cwd: clientDir, env: process.env, encoding: "utf8", windowsHide: true, timeout: 25_000, maxBuffer: 1024 * 1024 });
     report.native = { code: native.status, signal: native.signal, stdout: native.stdout, stderr: native.stderr,
       electronRunAsNode: process.env.ELECTRON_RUN_AS_NODE, verifier: "package/scripts/verify-bundled-native.mjs", credentialContentsAccessed: false };
     if (native.error) throw native.error;
     assert.equal(native.status, 0, `DESKTOP_BUNDLED_NATIVE_FAILED: ${native.stderr}`);
-    report.native.ptyCreated = true;
     report.native.keyringLoaded = true;
     const probeDb = path.join(root, "sqlite-probe.db");
     withDatabase(probeDb, db => {

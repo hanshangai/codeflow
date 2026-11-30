@@ -6,10 +6,18 @@ const WORKSPACE_CLIENT_OFFLINE_NOTICE = "当前工作区 Client 未连接，连�
 const WORKSPACE_CLIENT_OFFLINE_NOTICE_COOLDOWN_MS = 10_000;
 let lastWorkspaceClientOfflineNoticeAt = Number.NEGATIVE_INFINITY;
 
-/** 判断错误是否来自当前工作区 Client 离线，供自动刷新链路降噪使用。 */
+const WORKSPACE_OFFLINE_CODE = /^(?:CLIENT_OFFLINE|SHARED_WORKSPACE_HOST_UNAVAILABLE)$/u;
+const WORKSPACE_OFFLINE_TEXT = /CLIENT_OFFLINE|SHARED_WORKSPACE_HOST_UNAVAILABLE|client 未连接|client 未在线|请先连接 client|client\s*已?离线|客户端已离线|host client 未在线|host client 在请求下发前已切换/iu;
+
+/** 判断错误是否来自当前工作区执行端不可用，供自动刷新链路降噪使用。 */
 export function isWorkspaceClientOfflineError(error: unknown): boolean {
-  const text = error instanceof Error ? error.message : String(error ?? "");
-  return /CLIENT_OFFLINE|client 未连接|Client 未连接|Client 未在线|请先连接 Client/.test(text);
+  if (error && typeof error === "object") {
+    const code = (error as { code?: unknown }).code;
+    if (typeof code === "string" && WORKSPACE_OFFLINE_CODE.test(code)) return true;
+    const message = (error as { message?: unknown }).message;
+    return typeof message === "string" && WORKSPACE_OFFLINE_TEXT.test(message);
+  }
+  return WORKSPACE_OFFLINE_TEXT.test(String(error ?? ""));
 }
 
 /** 按当前工作区运行态生成不可用提示；共享工作区只描述 Host，不引导成员安装 Client。 */
@@ -34,4 +42,23 @@ export function notifyWorkspaceClientOffline(messageText = WORKSPACE_CLIENT_OFFL
     content: messageText,
     duration: 3,
   });
+}
+
+/**
+ * 统一收口工作区 Client 离线：自动刷新静默跳过，用户操作按冷却合并提示。
+ * 返回 true 表示调用方应停止后续错误提示与副作用。
+ */
+export function handleWorkspaceClientOffline(
+  error: unknown,
+  context: Record<string, unknown> = {},
+  options: { notify?: boolean } = {},
+): boolean {
+  if (!isWorkspaceClientOfflineError(error)) return false;
+  console.debug("[workspace.clientOffline]", {
+    ...context,
+    code: (error as { code?: unknown } | null)?.code ?? null,
+    reason: error instanceof Error ? error.message : String(error ?? ""),
+  });
+  if (options.notify !== false) notifyWorkspaceClientOffline();
+  return true;
 }

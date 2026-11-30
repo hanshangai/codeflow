@@ -6,7 +6,6 @@ import OrchestrationLayout from "../../features/orchestration/components/orchest
 import AdminLayout from "../../features/admin/components/admin-layout.vue";
 import InspectorPanel from "../../features/inspector/components/inspector-panel.vue";
 import ExplorerRightPanel from "../../features/explorer/components/explorer-right-panel.vue";
-import TerminalModal from "../../features/terminal/components/terminal-modal.vue";
 import ClientStartupBanner from "../../components/app-shell/ClientStartupBanner.vue";
 import { useClientStartupBanner } from "../../components/app-shell/useClientStartupBanner";
 import {
@@ -26,11 +25,9 @@ const chat = useChatStore();
 const presence = usePresenceStore();
 const ui = useUiStore();
 const rightPanelStyle = computed(() => {
-  const preferred = ui.rightPanelMode === "terminal"
-    ? ui.terminalPanelWidth
-    : ui.rightPanelMode === "explorer"
-      ? ui.explorerPanelWidth
-      : ui.inspectorPanelWidth;
+  const preferred = ui.rightPanelMode === "explorer"
+    ? ui.explorerPanelWidth
+    : ui.inspectorPanelWidth;
   return { width: `min(${preferred}px, 44vw)` };
 });
 
@@ -95,9 +92,6 @@ const showClientStartupGuide = computed(() =>
     </div>
     <div v-else-if="ui.rightPanelMode === 'explorer' && config.workspaceId" class="layout__inspector layout__inspector--tablet" :style="rightPanelStyle">
       <ExplorerRightPanel :workspace-id="config.workspaceId" />
-    </div>
-    <div v-else-if="ui.rightPanelMode === 'terminal'" class="layout__inspector layout__inspector--tablet" :style="rightPanelStyle">
-      <TerminalModal embedded workbench :open="true" />
     </div>
   </div>
 </template>

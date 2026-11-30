@@ -1,4 +1,4 @@
-import type { ServerToWebMessage, TerminalApiMethod, TerminalRuntimeEventMessage } from "./rpc.js";
+import type { ServerToWebMessage } from "./rpc.js";
 import type { AccountLoginResponseBody, AccountUserSummary } from "./account.js";
 import type { KnowledgeAssetAction } from "./knowledgeAssets.js";
 import type { DesktopUpdateFailureRecord } from "../desktopUpdateFailure.js";
@@ -351,10 +351,6 @@ export type DesktopApiMethod =
   | "fs.uploadChunk"
   | "fs.uploadComplete"
   | "fs.uploadCancel"
-  | "terminal.shells.list"
-  | "terminal.actions.list"
-  | "terminal.actions.save"
-  | TerminalApiMethod
   | "git.status"
   | "git.diff"
   | "git.diffFiles"
@@ -403,48 +399,8 @@ export type DesktopApiResponseMessage = {
   response: DesktopApiResponse;
 };
 
-/** 本机终端事件复用 desktop.event 通道；clientId 与工作区归属由 Client 注入。 */
-export type DesktopTerminalEvent = TerminalRuntimeEventMessage;
-
-/** 本机推送承载已提交 canonical、队列/提醒脏标记与终端事实；raw 由 Inspector 分页读取。 */
-export type DesktopEvent = Extract<ServerToWebMessage, { t: "conversation.event" | "conversation.changed" | "thread.queue.changed" | "orchestration.event" | "engineKeys.changed" | "reminders.changed" }>
-  | DesktopTerminalEvent;
-
-/** 严格识别本机终端事件形状；未知类型和缺失归属一律拒绝。 */
-export function isDesktopTerminalEvent(value: unknown): value is DesktopTerminalEvent {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const event = value as Record<string, unknown>;
-  const nonEmpty = (input: unknown): input is string => typeof input === "string" && Boolean(input.trim());
-  if (!nonEmpty(event.clientId)) return false;
-  if (event.t === "terminal.created") {
-    const terminal = event.terminal as Record<string, unknown> | undefined;
-    if (!terminal || typeof terminal !== "object" || Array.isArray(terminal)) return false;
-    return nonEmpty(terminal.id) && nonEmpty(terminal.workspaceId) && nonEmpty(terminal.label)
-      && (terminal.status === "running" || terminal.status === "stopped" || terminal.status === "exited")
-      && Number.isSafeInteger(terminal.createdAt)
-      && (event.requestId === undefined || nonEmpty(event.requestId));
-  }
-  if (!nonEmpty(event.workspaceId)) return false;
-  if (event.t === "terminal.output") return nonEmpty(event.terminalId) && typeof event.data === "string";
-  if (event.t === "terminal.exited") return nonEmpty(event.terminalId) && (event.exitCode === null || Number.isSafeInteger(event.exitCode));
-  if (event.t === "terminal.closed") return nonEmpty(event.terminalId);
-  if (event.t === "terminal.renamed") return nonEmpty(event.terminalId) && nonEmpty(event.label);
-  if (event.t === "terminal.foregroundChanged") return nonEmpty(event.terminalId)
-    && (event.foregroundProcess === null || nonEmpty(event.foregroundProcess));
-  if (event.t === "terminal.error") return nonEmpty(event.message)
-    && (event.terminalId === undefined || nonEmpty(event.terminalId))
-    && (event.requestId === undefined || nonEmpty(event.requestId));
-  if (event.t !== "terminal.listed") return false;
-  return (event.requestId === undefined || nonEmpty(event.requestId))
-    && Array.isArray(event.terminals)
-    && event.terminals.every((terminal: unknown) => {
-      if (!terminal || typeof terminal !== "object" || Array.isArray(terminal)) return false;
-      const item = terminal as Record<string, unknown>;
-      return nonEmpty(item.id) && item.workspaceId === event.workspaceId && nonEmpty(item.label)
-        && (item.status === "running" || item.status === "stopped" || item.status === "exited")
-        && Number.isSafeInteger(item.createdAt) && (item.scrollback === undefined || typeof item.scrollback === "string");
-    });
-}
+/** 本机推送承载已提交 canonical、队列/提醒脏标记；raw 由 Inspector 分页读取。 */
+export type DesktopEvent = Extract<ServerToWebMessage, { t: "conversation.event" | "conversation.changed" | "thread.queue.changed" | "orchestration.event" | "engineKeys.changed" | "reminders.changed" }>;
 
 export type DesktopEventMessage = {
   t: "desktop.event";

@@ -122,12 +122,12 @@ export async function preflight(args) {
   const resources = path.join(artifact, "resources"), asarFile = path.join(resources, "app.asar");
   for (const file of [executable, asarFile, path.join(resources, "client/dist/index.cjs"), path.join(resources, "web/index.html"),
     path.join(resources, "client/dist/desktopUninstallWorker.cjs"),
-    path.join(resources, "client/node_modules/node-pty/prebuilds/win32-x64/pty.node"),
     path.join(resources, "client/node_modules/@napi-rs/keyring/keyring.win32-x64-msvc.node")]) {
     await noLinks(file);
     const stat = await fs.lstat(file);
     assert.ok(stat.isFile() && stat.nlink === 1, prefix + "_COMPLETE_PACKAGE_REQUIRED");
   }
+  assert.equal(await exists(path.join(resources, "client/node_modules/node-pty")), false, prefix + "_NODE_PTY_MUST_BE_ABSENT");
   const require = createRequire(new URL("../package.json", import.meta.url));
   const builderRequire = createRequire(require.resolve("electron-builder"));
   const asar = createRequire(builderRequire.resolve("app-builder-lib"))("@electron/asar");

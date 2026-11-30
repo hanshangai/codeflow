@@ -84,7 +84,6 @@ const DesktopUpdatePanel = defineAsyncComponent(() => import("../../features/set
 const ClientUpgradeModal = defineAsyncComponent(() => import("../../features/settings/components/client-upgrade-modal.vue"));
 const ClientManagementModal = defineAsyncComponent(() => import("../../features/settings/components/client-management-modal.vue"));
 const WorkspaceManager = defineAsyncComponent(() => import("../../features/workspaces/components/workspace-manager.vue"));
-const TerminalModal = defineAsyncComponent(() => import("../../features/terminal/components/terminal-modal.vue"));
 const ExplorerPreviewWindow = defineAsyncComponent(() => import("../../features/explorer/components/explorer-preview-window.vue"));
 const AdminSettingsPanel = defineAsyncComponent(() => import("../../features/admin/components/admin-settings-panel.vue"));
 const AdminEngineKeysPanel = defineAsyncComponent(() => import("../../features/admin/components/admin-engine-keys-panel.vue"));
@@ -298,7 +297,6 @@ const settingsPageTitle = computed(() => {
     "software-update": "大模型CLI",
     "client-upgrade": "客户端升级",
     "client-management": "设备与运行状态",
-    terminal: "终端管理",
   };
   return map[settingsPageTab.value] ?? "设置";
 });
@@ -960,16 +958,6 @@ function confirmDelete(): void {
               <ClientUpgradeModal v-else-if="settingsPageTab === 'client-upgrade'" embedded :open="true" />
               <ClientManagementModal v-else-if="settingsPageTab === 'client-management'" embedded :open="true" />
             </div>
-            <!-- 工具面板：撑满可用空间 -->
-            <TerminalModal v-else-if="settingsPageTab === 'terminal' && hasWorkspace" embedded :open="true" />
-            <a-alert
-              v-else-if="settingsPageTab === 'terminal'"
-              type="info"
-              show-icon
-              message="请先创建或选择工作区"
-              description="终端需要绑定到本地工作区后才能使用。"
-              style="margin: 16px"
-            />
           </div>
         </template>
 

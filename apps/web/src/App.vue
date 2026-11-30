@@ -174,12 +174,6 @@ defineOptions({ name: "App" });
   cursor: pointer;
 }
 
-.app-topbar__terminal-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
 .app-topbar__terminal-badge {
   display: inline-flex;
   align-items: center;
@@ -207,31 +201,6 @@ defineOptions({ name: "App" });
     transform: scale(1.08);
     box-shadow: 0 0 0 5px color-mix(in srgb, var(--app-accent) 8%, transparent);
   }
-}
-
-.app-topbar__terminal-icon {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.app-topbar__terminal-state {
-  position: absolute;
-  top: -3px;
-  right: -4px;
-  width: 7px;
-  height: 7px;
-  border: 1px solid var(--app-panel-bg);
-  border-radius: 50%;
-}
-
-.app-topbar__terminal-state--running {
-  background: var(--app-success);
-}
-
-.app-topbar__terminal-state--offline {
-  background: var(--app-muted);
 }
 
 .topbar-client-popover__hint {
@@ -402,7 +371,6 @@ defineOptions({ name: "App" });
 }
 
 .settings-modal.ant-modal-wrap,
-.terminal-modal.ant-modal-wrap,
 .workspace-manager-modal.ant-modal-wrap,
 .explorer-modal.ant-modal-wrap {
   display: flex;
@@ -410,7 +378,6 @@ defineOptions({ name: "App" });
   justify-content: center;
 }
 .settings-modal .ant-modal,
-.terminal-modal .ant-modal,
 .workspace-manager-modal .ant-modal,
 .explorer-modal .ant-modal {
   top: 0;
@@ -447,7 +414,6 @@ defineOptions({ name: "App" });
     padding: 12px;
   }
   .settings-modal.ant-modal-wrap,
-  .terminal-modal.ant-modal-wrap,
   .workspace-manager-modal.ant-modal-wrap,
   .explorer-modal.ant-modal-wrap,
   .explorer-preview-modal.ant-modal-wrap {
@@ -466,7 +432,6 @@ defineOptions({ name: "App" });
   }
 
   .settings-modal .ant-modal,
-  .terminal-modal .ant-modal,
   .workspace-manager-modal .ant-modal,
   .explorer-modal .ant-modal,
   .explorer-preview-modal .ant-modal {
@@ -485,7 +450,6 @@ defineOptions({ name: "App" });
   }
 
   .settings-modal .ant-modal > div:first-child,
-  .terminal-modal .ant-modal > div:first-child,
   .workspace-manager-modal .ant-modal > div:first-child,
   .explorer-modal .ant-modal > div:first-child,
   .explorer-preview-modal .ant-modal > div:first-child {
@@ -495,7 +459,6 @@ defineOptions({ name: "App" });
   }
 
   .settings-modal .ant-modal-content,
-  .terminal-modal .ant-modal-content,
   .workspace-manager-modal .ant-modal-content,
   .explorer-modal .ant-modal-content,
   .explorer-preview-modal .ant-modal-content {
@@ -511,7 +474,6 @@ defineOptions({ name: "App" });
   }
 
   .settings-modal .ant-modal-body,
-  .terminal-modal .ant-modal-body,
   .workspace-manager-modal .ant-modal-body,
   .explorer-modal .ant-modal-body,
   .explorer-preview-modal .ant-modal-body {
@@ -531,11 +493,6 @@ defineOptions({ name: "App" });
   .workspace-manager-modal .ant-modal-body {
     padding: 12px;
   }
-  .terminal-modal .ant-modal-body {
-    max-height: none !important;
-    overflow: hidden !important;
-  }
-  .terminal-modal .ant-modal-body,
   .explorer-modal .ant-modal-body,
   .explorer-preview-modal .ant-modal-body {
     padding: 0;

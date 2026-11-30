@@ -12,7 +12,6 @@ type UpdateControlInput = {
   timeoutMs?: number;
   queueDispatcher: { hasInFlightWork(): boolean; assertNoFailure(): void; resumeWorkspace(workspaceId: WorkspaceId): void };
   scheduledTaskScheduler: { hasInFlightWork(): boolean; beginUpdateStop(requestId: string): void; stopForUpdate(input: { requestId: string; timeoutMs?: number }): Promise<void>; resumeAfterUpdate(requestId: string): void };
-  terminalManager: { hasRunningTerminals(): boolean; stopAllForUpdate(input: { requestId: string; timeoutMs?: number }): Promise<void> };
   hasBlockingTransaction(): boolean | Promise<boolean>;
   hasKnowledgeWork(): boolean;
   stopKnowledgeWork(operation: DesktopUpdateOperation): Promise<void>;
@@ -98,7 +97,7 @@ export function createDesktopUpdateControl(input: UpdateControlInput): DesktopUp
     runningTurns().length > 0 || unfinishedInstances().length > 0 || hasOrdinaryTurnExecutions(ctx.sessions) || ctx.orchEngine.hasInFlightWork())
     || input.hasKnowledgeWork() || await input.hasAssetDraftWork() || ctx.controlledExperiments.hasInFlightWork()
     || await database(operation, () => [...ctx.workspaces.keys()].some(workspaceId => ctx.db.forWorkspace(workspaceId).controlledExperiments.listRunningForSessionGate().length > 0))
-    || input.terminalManager.hasRunningTerminals() || await database(operation, () => runningServices().length > 0)
+    || await database(operation, () => runningServices().length > 0)
     || input.queueDispatcher.hasInFlightWork() || input.scheduledTaskScheduler.hasInFlightWork();
   return {
     /** 冻结后的事务安全点重新读取真实活动，空闲由壳静默切换。 */
@@ -166,7 +165,6 @@ export function createDesktopUpdateControl(input: UpdateControlInput): DesktopUp
       assertPrepared(operation);
       await input.scheduledTaskScheduler.stopForUpdate({ requestId: operation.requestId, timeoutMs });
       assertPrepared(operation);
-      await input.terminalManager.stopAllForUpdate({ requestId: operation.requestId, timeoutMs });
       await waitUntil(async () => { input.queueDispatcher.assertNoFailure(); return await input.hasBlockingTransaction() || await hasRunningSessions(operation); }, operation);
     },
     /** 生命周期解除围栏后恢复队列与原后台调度，控制响应不等待网络同步。 */

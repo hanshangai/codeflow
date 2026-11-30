@@ -73,7 +73,7 @@ function shutdownFixture(failStep: string, configure?: (dependencies: Record<str
     drainOrdinaryTurnExecutions: async (_sessions: object) => {},
     retiredCredentialDrains: [], retiredCredentialFailures: [], workspaceMigrationIndexCoordinator: resource("migrationIndex"),
     workspacePathIndex: resource("pathIndex"), codeAttributionSyncWorker: null, codeAttributionRetentionWorker: null,
-    openedClientDbReader: resource("reader"), controlledExperiments: resource("experiments"), terminalManager: resource("terminal"),
+    openedClientDbReader: resource("reader"), controlledExperiments: resource("experiments"),
     db: { close() { released.push("database"); } }, clientProcessLock: { release() { released.push("lock"); } },
     exitAfterLogFlush: async (exitCode: number) => exitCode,
   };
@@ -105,7 +105,7 @@ for (const owner of ["desktop", "migration", "pathIndex"]) {
     if (owner === "migration") f.dependencies.workspaceMigrationService.stopAndDrain = async () => { throw failure; };
     if (owner === "pathIndex") f.dependencies.workspacePathIndex.dispose = () => { throw failure; };
     assert.equal(await f.run("test", 0), 1);
-    for (const name of ["sessions", "reader", "terminal"]) assert.ok(f.released.includes(name), name);
+    for (const name of ["sessions", "reader"]) assert.ok(f.released.includes(name), name);
     assert.equal(f.released.includes("database"), false); assert.equal(f.released.includes("lock"), false);
   });
 }
@@ -117,12 +117,6 @@ test("数据库关闭失败保留进程锁，避免未退出时允许第二个wr
   assert.equal(f.released.includes("lock"), false);
 });
 
-test("终端物理释放未确认时仍保留数据库和进程锁，避免旧PTY越过关闭边界", async () => {
-  const f = shutdownFixture("none");
-  f.dependencies.terminalManager.dispose = () => { throw false; };
-  assert.equal(await f.run("test", 0), 1);
-  assert.equal(f.released.includes("database"), false); assert.equal(f.released.includes("lock"), false);
-});
 
 for (const step of ["shutdown.begin", "shutdown.complete"]) {
   test(`真实关闭入口 ${step} 诊断失败只告警，仍正常释放资源并退出`, async () => {

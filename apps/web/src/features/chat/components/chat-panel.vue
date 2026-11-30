@@ -21,6 +21,8 @@ import ThreadQueueBar from "./thread-queue-bar.vue";
 import ChatWorkflowPanel from "./chat-workflow-panel.vue";
 import UserMessageFloat from "./user-message-float.vue";
 import { useThreadQueueStore } from "../../../store/threadQueue";
+import { usePresenceStore } from "../../../store/presence";
+import { handleWorkspaceClientOffline, isWorkspaceClientOfflineError } from "../../../utils/clientOfflineNotice";
 import ManagedServicesModal from "./managed-services-drawer.vue";
 import ChatComposer from "../../composer/components/chat-composer.vue";
 import KnowledgeThreadContext from "../../project-knowledge/components/knowledge-thread-context.vue";
@@ -599,19 +601,32 @@ const hasComposerGuardContent = computed(() =>
 const composerBlocked = computed(() => Boolean(props.composerDisabled
   || primaryKnowledgeThread.value && (knowledgeReady.value.threadId !== activeThreadId.value || !knowledgeReady.value.canContinue)));
 
+const presence = usePresenceStore();
+const workspaceRuntimeKey = computed(() => {
+  const runtime = presence.runtimeStateForWorkspace(props.workspaceId);
+  return `${runtime.kind}:${runtime.status}`;
+});
+/** 当前工作区执行端不可用时，运行态与错误条统一让位给全局离线提示。 */
+const workspaceClientOffline = computed(() => {
+  const [kind, status] = workspaceRuntimeKey.value.split(":");
+  if (kind === "local") return status === "offline";
+  if (kind === "shared") return status === "offline" || status === "unbound" || status === "forbidden";
+  return false;
+});
 const pendingInteractionItems = computed(() => getPendingInteractionItems(displayConversation.value));
 const hasPendingInteractionHelper = computed(() => pendingInteractionItems.value.length > 0);
 const hasAssistantHelperShell = computed(() => hasAssistantHelperContent.value);
 const pendingInteraction = computed(() => getPendingInteractionState(displayConversation.value));
-const showTypingIndicator = computed(() => isConversationActivelyProcessing(displayConversation.value));
+const showTypingIndicator = computed(() => !workspaceClientOffline.value && isConversationActivelyProcessing(displayConversation.value));
 const showPendingIndicator = computed(() =>
-  isConversationAwaitingInteraction(displayConversation.value) && !hasPendingInteractionHelper.value && !hasAssistantHelperContent.value,
+  !workspaceClientOffline.value
+  && isConversationAwaitingInteraction(displayConversation.value) && !hasPendingInteractionHelper.value && !hasAssistantHelperContent.value,
 );
 /** 历史已加载且无消息或待处理内容时，显示首条消息引导。 */
 const showEmptyConversation = computed(() => Boolean(
   activeThreadId.value && chat.loadedThreads[String(activeThreadId.value)]
   && !showBlockingThreadLoading.value && !loadMeta.value?.hasMore
-  && displayItems.value.length === 0 && !conversation.value?.invalidated
+  && displayItems.value.length === 0 && !conversation.value?.invalidated && !workspaceClientOffline.value
   && !showTypingIndicator.value && !showPendingIndicator.value
   && !hasPendingInteractionHelper.value && !hasAssistantHelperShell.value,
 ));
@@ -660,6 +675,23 @@ const managedServicesHasLiveItems = computed(() =>
 const managedServicesPanelVisible = computed(() => managedServicesVisible.value && managedServiceCount.value > 0);
 const managedServicesRefreshTick = computed(() => managedServicesState.value.refreshTick);
 const managedServicesStale = computed(() => managedServicesState.value.stale);
+/** 离线错误由全局状态承担，页面内不再重复展示资源错误条。 */
+const visibleFileChangesError = computed(() => {
+  if (workspaceClientOffline.value) return null;
+  const error = fileChangesState.value.error;
+  return error && !isWorkspaceClientOfflineError(error) ? error : null;
+});
+const visibleManagedServicesError = computed(() => {
+  if (workspaceClientOffline.value) return null;
+  const error = managedServicesState.value.error;
+  return error && !isWorkspaceClientOfflineError(error) ? error : null;
+});
+const visiblePresentationError = computed(() => {
+  if (workspaceClientOffline.value) return null;
+  const id = activeThreadId.value;
+  const error = id ? chat.threadPresentationErrorByThreadId[String(id)] : null;
+  return error && !isWorkspaceClientOfflineError(error) ? error : null;
+});
 const activeThreadReminderItems = computed(() =>
   reminders.currentItems.filter((item) =>
     item.sourceType === "chat"
@@ -721,6 +753,7 @@ watch(
     if (!threadId || !settled || !reminderSignature) return;
     void reminders.consumeItems(ctx.value, activeThreadReminderItems.value).catch((error: unknown) => {
       if (isCancelledRequestError(error)) return;
+      if (handleWorkspaceClientOffline(error, { scope: "chat-panel.reminders", workspaceId: props.workspaceId, threadId }, { notify: false })) return;
       message.error(error instanceof Error ? error.message : String(error));
     });
   },
@@ -761,9 +794,38 @@ async function refreshManagedServices(): Promise<void> {
   }
 }
 
-/** 资源失败由原 store 错误态展示；此边界补充可检索日志与操作反馈。 */
-function showAsyncError(error: unknown): void {
+/** 执行端恢复在线后补齐离线期间跳过的刷新，避免用户手动重试。 */
+watch(() => [props.workspaceId, workspaceRuntimeKey.value] as const, ([workspaceId, key], previous) => {
+  if (!previous) return;
+  const [previousWorkspaceId, previousKey] = previous;
+  if (workspaceId !== previousWorkspaceId || key === previousKey) return;
+  if (key !== "local:online" && key !== "shared:online") return;
+  if (!/:(?:offline|unbound|forbidden|unknown)$/u.test(previousKey)) return;
+  const threadId = activeThreadId.value;
+  if (!threadId || !chat.loadedThreads[String(threadId)]) return;
+  retryThreadPresentation();
+  void threadQueueStore.refresh(ctx.value, props.workspaceId, threadId).catch((error) => {
+    if (isCancelledRequestError(error)) return;
+    if (handleWorkspaceClientOffline(error, { scope: "chat-panel.thread-queue-recovery", workspaceId: props.workspaceId, threadId }, { notify: false })) return;
+    console.warn("[ChatPanel] queue recovery failed:", error);
+  });
+  if (isSharedWorkspace.value) return;
+  void chat.refreshThreadFileChanges(ctx.value, { workspaceId: props.workspaceId, threadId, force: true }).catch((error) => {
+    if (isCancelledRequestError(error)) return;
+    if (handleWorkspaceClientOffline(error, { scope: "chat-panel.file-changes-recovery", workspaceId: props.workspaceId, threadId }, { notify: false })) return;
+    console.warn("[ChatPanel] file changes recovery failed:", error);
+  });
+  void chat.refreshThreadManagedServices(ctx.value, { workspaceId: props.workspaceId, threadId, force: true }).catch((error) => {
+    if (isCancelledRequestError(error)) return;
+    if (handleWorkspaceClientOffline(error, { scope: "chat-panel.managed-services-recovery", workspaceId: props.workspaceId, threadId }, { notify: false })) return;
+    console.warn("[ChatPanel] managed services recovery failed:", error);
+  });
+});
+
+/** 资源失败由原 store 错误态展示；自动刷新静默，用户操作保留一次合并提示。 */
+function showAsyncError(error: unknown, options: { notify?: boolean } = {}): void {
   if (isCancelledRequestError(error)) return;
+  if (handleWorkspaceClientOffline(error, { scope: "chat-panel.async", workspaceId: props.workspaceId, threadId: activeThreadId.value }, { notify: options.notify !== false })) return;
   const rootCause = error instanceof Error ? error.message : String(error);
   const details = isApiResultError(error) ? error.details as { requestId?: unknown } | undefined : undefined;
   // 会话删除后迟到的资源刷新属于预期竞态；记录日志，不再逐条打扰用户。
@@ -1013,6 +1075,7 @@ watch(
     if (wsId && threadId) {
       void threadQueueStore.refresh(ctx.value, wsId, threadId).catch((error) => {
         if (isCancelledRequestError(error)) return;
+        if (handleWorkspaceClientOffline(error, { scope: "chat-panel.thread-queue", workspaceId: wsId, threadId }, { notify: false })) return;
         const details = isApiResultError(error) ? error.details as { requestId?: unknown } | undefined : undefined;
         const rootCause = error instanceof Error ? error.message : String(error);
         console.warn("[ChatPanel] refreshThreadQueue failed:", {
@@ -1142,7 +1205,7 @@ async function ensureInitialHistoryVisibility(): Promise<void> {
       await chat.loadThreadPage(ctx.value, { workspaceId: props.workspaceId, threadId });
     }
   } catch (e) {
-    showAsyncError(e);
+    showAsyncError(e, { notify: false });
   } finally {
     if (runId !== initialHistoryAutofillRunId) return;
     isAutofillingInitialHistory.value = false;
@@ -1190,9 +1253,9 @@ watch(
     }
     if (prevRunning && !running && activeThreadId.value && selectedThreadSettled.value) {
       const id = activeThreadId.value;
-      void prefetchFileChanges(id, { force: true }).catch(showAsyncError);
+      void prefetchFileChanges(id, { force: true }).catch((error) => showAsyncError(error, { notify: false }));
       // 延迟重试：Client 端的 captureAfter 可能尚未写入 SQLite（事件回执与 API 查询竞态）。
-      setTimeout(() => { if (activeThreadId.value === id) void prefetchFileChanges(id, { force: true }).catch(showAsyncError); }, 800);
+      setTimeout(() => { if (activeThreadId.value === id) void prefetchFileChanges(id, { force: true }).catch((error) => showAsyncError(error, { notify: false })); }, 800);
     }
     if (!running) return;
     timer = setInterval(() => {
@@ -1221,7 +1284,7 @@ watch(
     fileChangeDebounceTimer = setTimeout(() => {
       fileChangeDebounceTimer = null;
       if (activeThreadId.value === threadId && fileChangesStale.value) {
-        void prefetchFileChanges(threadId, { force: true }).catch(showAsyncError);
+        void prefetchFileChanges(threadId, { force: true }).catch((error) => showAsyncError(error, { notify: false }));
       }
     }, 500);
   },
@@ -1240,7 +1303,7 @@ watch(
       key: activationKey,
       owner: "embedded",
     }).catch((e) => {
-      showAsyncError(e);
+      showAsyncError(e, { notify: false });
     });
   },
   { immediate: true },
@@ -1331,7 +1394,7 @@ watch(
     const fileChangesFetchKey = `${String(threadId)}:${contentEpoch}:${phase}`;
     if (lastFileChangesSettledFetchKey.value !== fileChangesFetchKey) {
       lastFileChangesSettledFetchKey.value = fileChangesFetchKey;
-      void prefetchFileChanges(threadId, { force: true }).catch(showAsyncError);
+      void prefetchFileChanges(threadId, { force: true }).catch((error) => showAsyncError(error, { notify: false }));
     }
     const contentKey = `${String(threadId)}:${contentEpoch}`;
     if (lastInitialHistoryContentKey === contentKey) return;
@@ -1348,7 +1411,7 @@ watch(
     const fetchKey = `${String(threadId)}:${scopeKey}`;
     if (lastManagedServicesSettledFetchKey.value === fetchKey) return;
     lastManagedServicesSettledFetchKey.value = fetchKey;
-    void prefetchManagedServices(threadId, { force: true }).catch(showAsyncError);
+    void prefetchManagedServices(threadId, { force: true }).catch((error) => showAsyncError(error, { notify: false }));
   },
   { immediate: true },
 );
@@ -1357,7 +1420,7 @@ watch(
   () => [activeThreadId.value, managedServicesScopeKey.value, managedServicesVisible.value, selectedThreadSettled.value, effectiveAssistantMode.value, managedServicesRefreshTick.value] as const,
   ([threadId, scopeKey, visible, settled, assistantMode]) => {
     if (!threadId || !scopeKey || !visible || assistantMode || !settled || !managedServicesStale.value) return;
-    void prefetchManagedServices(threadId, { force: true }).catch(showAsyncError);
+    void prefetchManagedServices(threadId, { force: true }).catch((error) => showAsyncError(error, { notify: false }));
   },
   { immediate: true },
 );
@@ -1373,16 +1436,17 @@ watch(
     selectedThreadSettled.value,
     effectiveAssistantMode.value,
     chatConnected.value,
+    workspaceClientOffline.value,
   ] as const,
-  ([threadId, scopeKey, visible, expanded, modalOpen, hasLiveItems, settled, assistantMode, connected]) => {
+  ([threadId, scopeKey, visible, expanded, modalOpen, hasLiveItems, settled, assistantMode, connected, offline]) => {
     if (managedServiceDetailPollTimer) {
       clearInterval(managedServiceDetailPollTimer);
       managedServiceDetailPollTimer = null;
     }
-    if (!threadId || !scopeKey || !visible || (!expanded && !modalOpen) || !hasLiveItems || !settled || assistantMode || !connected) return;
+    if (!threadId || !scopeKey || !visible || (!expanded && !modalOpen) || !hasLiveItems || !settled || assistantMode || !connected || offline) return;
     managedServiceDetailPollTimer = setInterval(() => {
-      if (activeThreadId.value === threadId && managedServicesScopeKey.value === scopeKey && chatConnected.value) {
-        void prefetchManagedServices(threadId).catch(showAsyncError);
+      if (!workspaceClientOffline.value && activeThreadId.value === threadId && managedServicesScopeKey.value === scopeKey && chatConnected.value) {
+        void prefetchManagedServices(threadId).catch((error) => showAsyncError(error, { notify: false }));
       }
     }, 5_000);
   },
@@ -1400,10 +1464,10 @@ watch(
         code: "CHAT_HISTORY_SYNC_FAILED", requestId: `chat-history-${String(threadId)}-${chat.workspaceSubscriptionAckTick}`,
         workspaceId: props.workspaceId, threadId, rootCause: error instanceof Error ? error.message : String(error),
       });
-      showAsyncError(error);
+      showAsyncError(error, { notify: false });
     });
-    void prefetchFileChanges(threadId, { force: true }).catch(showAsyncError);
-    void prefetchManagedServices(threadId, { force: true }).catch(showAsyncError);
+    void prefetchFileChanges(threadId, { force: true }).catch((error) => showAsyncError(error, { notify: false }));
+    void prefetchManagedServices(threadId, { force: true }).catch((error) => showAsyncError(error, { notify: false }));
   },
 );
 
@@ -1540,10 +1604,10 @@ defineExpose({ locateMessage, prepareThreadSwitch });
               show-icon
             />
             <a-alert
-              v-if="activeThreadId && chat.threadPresentationErrorByThreadId[activeThreadId]"
+              v-if="visiblePresentationError"
               type="error"
               message="会话摘要更新失败"
-              :description="chat.threadPresentationErrorByThreadId[activeThreadId]"
+              :description="visiblePresentationError"
               show-icon
             >
               <template #action><a-button size="small" @click="retryThreadPresentation">重试</a-button></template>
@@ -1598,22 +1662,22 @@ defineExpose({ locateMessage, prepareThreadSwitch });
 
         <div ref="composerHostEl" class="chat-panel__composer">
           <a-alert
-            v-if="!effectiveAssistantMode && fileChangeCount === 0 && fileChangesState.error"
+            v-if="!effectiveAssistantMode && fileChangeCount === 0 && visibleFileChangesError"
             class="chat-panel__invalidated-banner"
             type="error"
             show-icon
             aria-label="文件变更加载失败"
-            :message="fileChangesState.error"
+            :message="visibleFileChangesError"
           >
             <template #action><a-button size="small" @click="refreshFileChanges">重试</a-button></template>
           </a-alert>
           <a-alert
-            v-if="managedServicesVisible && managedServiceCount === 0 && managedServicesState.error"
+            v-if="managedServicesVisible && managedServiceCount === 0 && visibleManagedServicesError"
             class="chat-panel__invalidated-banner"
             type="error"
             show-icon
             aria-label="进程加载失败"
-            :message="managedServicesState.error"
+            :message="visibleManagedServicesError"
           >
             <template #action><a-button size="small" @click="refreshManagedServices">重试</a-button></template>
           </a-alert>
@@ -1633,7 +1697,7 @@ defineExpose({ locateMessage, prepareThreadSwitch });
                 v-if="!effectiveAssistantMode && managedServicesPanelVisible"
                 :loading="managedServicesState.loading"
                 :items="managedServicesState.items"
-                :error="managedServicesState.error"
+                :error="visibleManagedServicesError"
                 :disabled="!canWrite || maintenanceBusy"
                 :expanded="managedServicesExpanded"
                 @refresh="refreshManagedServices"
@@ -1647,7 +1711,7 @@ defineExpose({ locateMessage, prepareThreadSwitch });
                 :thread-id="thread.id"
                 :loading="fileChangesState.loading"
                 :items="fileChangesState.items"
-                :error="fileChangesState.error"
+                :error="visibleFileChangesError"
                 :disabled="!canWrite || maintenanceBusy"
                 :expanded="fileChangesExpanded"
                 @refresh="refreshFileChanges"
@@ -1715,7 +1779,7 @@ defineExpose({ locateMessage, prepareThreadSwitch });
                     v-if="!effectiveAssistantMode && managedServicesPanelVisible"
                     :loading="managedServicesState.loading"
                     :items="managedServicesState.items"
-                    :error="managedServicesState.error"
+                    :error="visibleManagedServicesError"
                     :disabled="!canWrite || maintenanceBusy"
                     mode="toolbar"
                     :expanded="managedServicesExpanded"
@@ -1730,7 +1794,7 @@ defineExpose({ locateMessage, prepareThreadSwitch });
                     :thread-id="thread.id"
                     :loading="fileChangesState.loading"
                     :items="fileChangesState.items"
-                    :error="fileChangesState.error"
+                    :error="visibleFileChangesError"
                     :disabled="!canWrite || maintenanceBusy"
                     mode="toolbar"
                     :expanded="fileChangesExpanded"
@@ -1766,7 +1830,7 @@ defineExpose({ locateMessage, prepareThreadSwitch });
         :loading="managedServicesState.loading"
         :items="managedServicesState.items"
         :selected-service-id="managedServicesSelectedServiceId"
-        :error="managedServicesState.error"
+        :error="visibleManagedServicesError"
         :disabled="!canWrite || maintenanceBusy"
         @update:open="managedServicesModalOpen = $event"
         @refresh="refreshManagedServices"

@@ -196,9 +196,8 @@ async function scenario(paths, runner, mode) {
       for (const check of result.product.checks) {
         assert.equal(check.health.database, "ready"); assert.equal(check.health.dbSchemaVersion, 92);
         assert.equal(check.childClosed, true); assert.equal(check.database.integrity, "ok"); assert.equal(check.database.schemaVersion, 92);
-        assert.equal(check.native.credentialsAccessed, false); assert.equal(check.native.ptyCreated, false);
+        assert.equal(check.native.credentialsAccessed, false);
         assert.ok(check.native.loaded.some(file => file.endsWith("keyring.win32-x64-msvc.node")), prefix + "_KEYRING_NOT_LOADED");
-        for (const module of ["pty.node", "conpty.node", "conpty_console_list.node"]) assert.ok(check.native.loaded.some(file => path.basename(file) === module), prefix + "_PTY_NATIVE_NOT_LOADED");
         assert.ok(check.native.loaded.every(file => !path.relative(path.join(check.releaseDir, "client/node_modules"), file).startsWith("..")), prefix + "_NATIVE_OUTSIDE_RELEASE");
         assert.ok(check.web.files.length > 0);
       }

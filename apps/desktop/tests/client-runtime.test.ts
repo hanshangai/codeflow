@@ -880,20 +880,3 @@ test("explicit workspace configuration suppresses the first-start default", asyn
   child.emit("exit", 0, null);
 });
 
-test("runtime forwards terminal business payloads without duplicating Client ownership validation", async t => {
-  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "codeflow-terminal-event-"));
-  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
-  const child = new FakeChild(false), received: DesktopEvent[] = [];
-  const runtime = createClientRuntime({ entry: "client/index.cjs", dataDir, spawn: () => child });
-  runtime.onEvent(event => { received.push(event); });
-  await runtime.start();
-  const requestId = runtime.snapshot().requestId;
-  child.emit("message", { t: "desktop.ready", requestId, health: { protocolVersion: 1, clientVersion: "1.0.0", dbSchemaVersion: 90, database: "ready" } });
-  const event = { t: "terminal.output", clientId: "local-client", workspaceId: "local-client:workspace", terminalId: "term-1", data: "ok" };
-  child.emit("message", { t: "desktop.event", requestId, event });
-  assert.deepEqual(received, [event]);
-  child.emit("message", { t: "desktop.event", requestId, event: { ...event, revision: 2 } });
-  assert.deepEqual(received, [event, { ...event, revision: 2 }]);
-  assert.equal(runtime.snapshot().status, "ready");
-  child.emit("exit", 0, null);
-});

@@ -147,9 +147,6 @@ import {
 } from "./startup/clientStartupGuards.js";
 import { readClaudeSessionFileByteLen, resolveClaudeSessionFilePath } from "./engines/claude/claudeSessionStore.js";
 import { analyzeUnifiedDiffPaths, extractToolPaths, isFileChangeLikeTool, normalizeChanges, normalizeToolNameKey, normalizeWorkspaceRelativePosixPath } from "./engines/toolFilePaths.js";
-import { TerminalManager } from "./terminal/terminalManager.js";
-import { publishTerminalRuntimeMessage } from "./terminal/localTerminalEvents.js";
-import { handleDesktopCloudTerminalMessage, handleTerminalMessage, handleTerminalActionsList, handleTerminalActionsSave } from "./app/handlers/terminalHandlers.js";
 import {
   OrchestrationEngine,
   shouldRecoverPersistedOrchestrationInstance,
@@ -1477,70 +1474,6 @@ async function main(options?: { apiKeyOverride?: unknown }) {
     workspaceCount: workspaces.size,
     sessionIdleCleanup: config.sessionIdleCleanup,
   });
-  /** 发布失败写入原工作区日志并中止该终端，不伪造已送达。 */
-  const publishLocalTerminalEvent = (event: import("@codeflowai/shared").DesktopTerminalEvent): void => {
-    if (!desktopLifecycle) throw new Error("DESKTOP_TERMINAL_LOCAL_CHANNEL_REQUIRED");
-    const workspaceId = event.t === "terminal.created" ? event.terminal.workspaceId : event.workspaceId;
-    const terminalId = event.t === "terminal.created" ? event.terminal.id : "terminalId" in event ? event.terminalId ?? null : null;
-    try { desktopLifecycle.publishEvent(event); }
-    catch (cause) {
-      try {
-        db.writeWorkspaceLog(workspaceId as WorkspaceId, { level: "error", tag: "terminal", message: "terminal local event publish failed",
-          data: { errorCode: "TERMINAL_LOCAL_EVENT_PUBLISH_FAILED", messageType: event.t, workspaceId, terminalId,
-            requestId: "requestId" in event ? event.requestId ?? null : null, rootCause: toErrorLogValue(cause) } });
-      } catch (logError) { throw new AggregateError([cause, logError], "TERMINAL_LOCAL_EVENT_PUBLISH_FAILED", { cause }); }
-      throw Object.assign(new Error("终端本机事件发布失败", { cause }), { code: "TERMINAL_LOCAL_EVENT_PUBLISH_FAILED" });
-    }
-  };
-  /** 桌面终端始终直达本机；云端副本失败通过既有账号边界断开并保留诊断。 */
-  const publishDesktopTerminalMessage = (message: ClientToServerMessage): void => {
-    const cloud = desktopCloudAccount?.getOwner() ? desktopCloudAccount : undefined;
-    publishTerminalRuntimeMessage(message, { clientId: config.clientId, publishLocal: publishLocalTerminalEvent,
-      ...(cloud ? { cloud: { send: sendToServer, fail(error: Error) {
-        const failure = error as Error & { workspaceId: string; terminalId?: string; requestId?: string; code: string; reason?: string };
-        cloud.disconnect(error);
-        db.writeWorkspaceLog(failure.workspaceId as WorkspaceId, { level: "error", tag: "terminal", message: "terminal cloud event rejected",
-          data: { errorCode: failure.code, requestId: failure.requestId ?? `terminal-cloud:${failure.terminalId ?? failure.workspaceId}`,
-            clientId: config.clientId, workspaceId: failure.workspaceId, terminalId: failure.terminalId, reason: failure.reason, rootCause: toErrorLogValue(error) } });
-      } } } : {}),
-    });
-  };
-  /** 终端投递被拒绝时交还原 PTY owner，禁止把未接受的消息当成已发送。 */
-  const sendTerminalMessage = (message: ClientToServerMessage, terminal: { id: string; workspaceId: string }): void => {
-    if (desktopLifecycle) {
-      publishDesktopTerminalMessage(message);
-      return;
-    }
-    const result = sendToServer(message);
-    if (!result.accepted) throw Object.assign(new Error("终端消息未被接受"), {
-      code: "TERMINAL_MESSAGE_REJECTED", terminalId: terminal.id, workspaceId: terminal.workspaceId, reason: result.reason,
-    });
-  };
-  const terminalManager = new TerminalManager({
-    workspaces,
-    writeWorkspaceLog: (workspaceId, entry) => db.writeWorkspaceLog(workspaceId as WorkspaceId, entry),
-    onError: (error, terminal) => {
-      try { sendTerminalMessage({ t: "terminal.error", terminalId: terminal.id, workspaceId: terminal.workspaceId,
-        message: "终端执行失败，请重新创建终端" }, terminal); }
-      catch (deliveryError) { throw new AggregateError([error, deliveryError], "终端失败通知未被接受", { cause: error }); }
-    },
-    isTaskAdmissionPaused: () => desktopLifecycle?.isTaskAdmissionPaused() ?? false,
-    onOutput: (terminal, data) => sendTerminalMessage({ t: "terminal.output", terminalId: terminal.id, workspaceId: terminal.workspaceId, data }, terminal),
-    onCreated: (terminal, requestId) => sendTerminalMessage({ t: "terminal.created", terminal, requestId }, terminal),
-    onExited: (terminal, exitCode) => sendTerminalMessage({ t: "terminal.exited", terminalId: terminal.id, workspaceId: terminal.workspaceId, exitCode }, terminal),
-    onForegroundProcessChanged: (terminal, foregroundProcess) => sendTerminalMessage({ t: "terminal.foregroundChanged", terminalId: terminal.id, workspaceId: terminal.workspaceId, foregroundProcess }, terminal),
-    persistence: {
-      save: (cfg) => db.forWorkspace(cfg.workspaceId).terminalConfigs.insert(cfg),
-      remove: (id, wid) => db.forWorkspace(wid).terminalConfigs.delete(id),
-      updateLabel: (id, label, wid) => db.forWorkspace(wid).terminalConfigs.updateLabel(id, label),
-      listByWorkspace: (wid) => db.forWorkspace(wid).terminalConfigs.listByWorkspace(wid),
-    },
-  });
-  logClientStep("info", "startup.terminal_ready", "success", "terminal manager initialized", {
-    target: { clientId: config.clientId },
-    workspaceCount: workspaces.size,
-  });
-
   let relayPricingCatalog: RelayPricingCatalogSnapshot | null = null;
   /** 单调应用 Server 价格目录，拒绝旧消息回退或同版本内容冲突。 */
   const applyRelayPricingCatalog = (value: unknown): void => {
@@ -1866,7 +1799,6 @@ async function main(options?: { apiKeyOverride?: unknown }) {
     threads,
     sessions,
     controlledExperiments,
-    terminalManager,
     orchEngine,
     orchAssetRuntimeRead,
     orchAssetLaunchSnapshot,
@@ -2028,7 +1960,6 @@ async function main(options?: { apiKeyOverride?: unknown }) {
   };
   const desktopApiHandlerContext: ApiHandlerContext = desktopLifecycle ? {
     ...apiHandlerContext,
-    publishTerminalEvent: publishDesktopTerminalMessage,
     deviceId: deviceIdentity.deviceId,
     /** 本机执行不依赖账号；旧共享缓存授权不能转为本机权限。 */
     assertAssetExecution(input) {
@@ -2077,7 +2008,6 @@ async function main(options?: { apiKeyOverride?: unknown }) {
   const workspaceMigrationActivityInspector = new WorkspaceMigrationActivityInspector({
     db,
     gate: workspaceOperationGate,
-    terminalManager,
     orchEngine,
     queueRuntime: queueDispatcher,
     scheduledTaskScheduler,
@@ -2627,11 +2557,6 @@ async function main(options?: { apiKeyOverride?: unknown }) {
           if (await localEventRelay.acceptAck(message, owner.generation)) flushLocalEventRelay(); return;
         }
         if (message.t === "relay.pricing.updated") { applyRelayPricingCatalog(message.catalog); return; }
-        if (message.t.startsWith("terminal.")) {
-          handleDesktopCloudTerminalMessage({ terminalManager, workspaces, workspaceOperationGate,
-            assertOwner: () => desktopCloudAccount!.assertOwner(owner), send: publishDesktopTerminalMessage }, message);
-          return;
-        }
         if (message.t === "api.req") {
           const result = await executeDesktopAccountTaskRequest(desktopApiHandlerContext, message, { owner, clientVersion: selfVersion, startedAt: runtimeStartedAt });
           desktopCloudAccount!.assertOwner(owner);
@@ -2958,13 +2883,6 @@ async function main(options?: { apiKeyOverride?: unknown }) {
         if (msg.t === "raw.eventAck") {
           throw new Error("CLIENT_REMOTE_EVENT_RENUMBERING_FORBIDDEN");
         }
-        if (msg.t.startsWith("terminal.")) {
-          await withDatabase("terminal:message", () => handleTerminalMessage(
-            { terminalManager, workspaces, workspaceOperationGate, send: (m) => desktopLifecycle ? publishDesktopTerminalMessage(m) : sendToServer(m) },
-            msg,
-          ));
-          return;
-        }
         if (msg.t === "api.req") {
           await handleApiRequest(apiHandlerContext, msg);
           return;
@@ -3242,10 +3160,6 @@ async function main(options?: { apiKeyOverride?: unknown }) {
     if (codeAttributionRetentionWorker) await runAsyncCleanupStep("code_attribution_retention_stop", () => codeAttributionRetentionWorker.stop());
     await runAsyncCleanupStep("client_db_reader_close", () => openedClientDbReader.close());
     await runAsyncCleanupStep("event_writer_close", async () => { await databaseWriter?.close(); });
-    runCleanupStep("terminal_dispose", () => {
-      try { terminalManager.dispose(); }
-      catch (error) { resourcesDrained = false; throw error; }
-    });
     // 未确认释放时保留连接与进程锁到失败退出，独立资源仍已逐项清理。
     runCleanupStep("db_close", () => {
       if (!resourcesDrained) throw Object.assign(new Error("Client 资源未确认排空，保留数据库和进程锁"), { code: "CLIENT_RESOURCES_NOT_DRAINED" });
@@ -3300,7 +3214,7 @@ async function main(options?: { apiKeyOverride?: unknown }) {
     }
   };
   const desktopUpdateControl = desktopLifecycle ? createDesktopUpdateControl({
-    context: desktopApiHandlerContext, requestId: desktopRequestId!, queueDispatcher, scheduledTaskScheduler, terminalManager,
+    context: desktopApiHandlerContext, requestId: desktopRequestId!, queueDispatcher, scheduledTaskScheduler,
     /** 后台文件事务等原安全边界；只等待，不在更新中另造恢复策略。 */
     hasBlockingTransaction: () => withDatabase("desktop-update:blocking", () => workspaceOperationGate.hasActiveWrites() || Boolean(dbCleanup?.isRunning()) || listActiveRollbackMutationThreadIds().length > 0
       || db.workspaceDirectoryMigrations.listActive().some(operation => operation.state !== "awaiting_confirmation" || operation.startDisposition === "prepared")

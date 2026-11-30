@@ -24,14 +24,12 @@ test("右侧面板使用单一模式互斥切换并支持再次点击关闭", ()
   assert.equal(store.rightPanelMode, null);
 });
 
-test("文件、终端和 Inspector 分别记忆并限制宽度", () => {
+test("文件和 Inspector 分别记忆并限制宽度", () => {
   const store = createStore();
   store.setRightPanelWidth("explorer", 500);
-  store.setRightPanelWidth("terminal", 300);
   store.setRightPanelWidth("inspector", 900);
 
   assert.equal(store.explorerPanelWidth, 500);
-  assert.equal(store.terminalPanelWidth, 480);
   assert.equal(store.inspectorPanelWidth, 700);
 });
 
@@ -47,14 +45,13 @@ test("旧 Inspector 优先迁移为统一模式并删除旧字段", () => {
   assert.equal(migrated.rightPanelMode, "inspector");
   assert.equal(migrated.inspectorPanelWidth, 320);
   assert.equal(migrated.explorerPanelWidth, 320);
-  assert.equal(migrated.terminalPanelWidth, 560);
   assert.equal("inspectorVisible" in migrated, false);
   assert.equal("explorerPanelVisible" in migrated, false);
   assert.equal("inspectorWidth" in migrated, false);
   assert.equal(migrated.themeMode, "dark");
 });
 
-test("已有新右侧面板状态会保留并归一化异常宽度", () => {
+test("已移除的终端模式回落为空并归一化异常宽度", () => {
   let value = JSON.stringify({ rightPanelMode: "terminal", terminalPanelWidth: "620", explorerPanelWidth: 9999 });
   const storage = {
     getItem: () => value,
@@ -63,8 +60,8 @@ test("已有新右侧面板状态会保留并归一化异常宽度", () => {
 
   migrateUiRightPanelState(storage);
   const migrated = JSON.parse(value);
-  assert.equal(migrated.rightPanelMode, "terminal");
-  assert.equal(migrated.terminalPanelWidth, 620);
+  assert.equal(migrated.rightPanelMode, null);
+  assert.equal(migrated.terminalPanelWidth, undefined);
   assert.equal(migrated.explorerPanelWidth, 700);
 });
 

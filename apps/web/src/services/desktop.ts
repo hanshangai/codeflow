@@ -303,14 +303,6 @@ export function isDesktopWorkspace(config: { localRuntimeReady: boolean; desktop
     && !isSharedWorkspaceSelectionId(workspaceId) && workspaceId.startsWith(`${config.desktopClient!.clientId}:`);
 }
 
-/** 本机终端按实际归属选路，账号关联不改变本机控制资格。 */
-export function isLocalDesktopTerminalMode(config: {
-  isDesktop: boolean;
-  desktopCloudAccountLinked: boolean;
-} & Parameters<typeof isDesktopWorkspace>[0], workspaceId: string): boolean {
-  return config.isDesktop && isDesktopWorkspace(config, workspaceId);
-}
-
 /** 本机资产、Skill 和 MCP 请求复用 Client 入口；共享和其他机器继续走 Server。 */
 export function resolveDesktopApiRequest(input: { method: string; path: string; body?: unknown }, localClientId?: string | null): DesktopApiRequest | null {
   const body = input.body && typeof input.body === "object" && !Array.isArray(input.body) ? input.body as Record<string, unknown> : {};
@@ -523,17 +515,6 @@ export function resolveDesktopApiRequest(input: { method: string; path: string; 
     const workspaceId = String(body.workspaceId ?? "").trim();
     if (!workspaceId || isRemoteWorkspace(workspaceId, localClientId)) return null;
     return { method: gitExtraMethods[pathname as keyof typeof gitExtraMethods], body: localBody };
-  }
-  const terminalPath = /^\/api\/terminal\/(shells|actions)$/u.exec(pathname);
-  if (terminalPath) {
-    const query = Object.fromEntries(new URLSearchParams(input.path.split("?")[1] ?? ""));
-    const workspaceId = String(input.method === "POST" ? body.workspaceId ?? "" : query.workspaceId ?? "").trim();
-    if (!workspaceId || isRemoteWorkspace(workspaceId, localClientId)) return null;
-    if (input.method === "GET") {
-      return { method: terminalPath[1] === "shells" ? "terminal.shells.list" : "terminal.actions.list", body: query };
-    }
-    if (input.method === "POST" && terminalPath[1] === "actions") return { method: "terminal.actions.save", body: localBody };
-    return null;
   }
   const reminderPath = /^\/api\/reminders\/(workspaces|items|mark-read|ignore)$/u.exec(pathname);
   if (reminderPath) {

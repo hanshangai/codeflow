@@ -54,7 +54,7 @@ export async function verifyDesktopClientRuntime({ clientDir, runtimeExecutable,
     }
   }
   const manifest = JSON.parse(await fs.readFile(path.join(directory, "package.json"), "utf8"));
-  const nativeDependencies = ["node-pty", "@napi-rs/keyring"].filter(dependency => dependency in (manifest.dependencies ?? {}));
+  const nativeDependencies = ["@napi-rs/keyring"].filter(dependency => dependency in (manifest.dependencies ?? {}));
   if (nativeDependencies.length) run([path.join(directory, "scripts", "verify-bundled-native.mjs"), ...nativeDependencies]);
   let marker;
   try { marker = await fs.readFile(path.join(directory, "desktop-runtime.json")); }

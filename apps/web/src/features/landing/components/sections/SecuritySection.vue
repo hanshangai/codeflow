@@ -7,7 +7,7 @@ defineOptions({ name: "SecuritySection" });
 const items = [
   { icon: Code2, title: "代码透明，可审查", desc: "桌面版源码开放，实现与变更可查看；具体授权范围以源码仓库许可证为准。" },
   { icon: KeyRound, title: "数据边界，清楚可见", desc: "本地工作区与私有 Key 沿现有方式保存使用。模型请求会向选定服务发送必要上下文，远程操作经授权链路传输。" },
-  { icon: ShieldCheck, title: "操作权限，由你掌握", desc: "文件、终端与流程动作遵循访问权限和确认机制，改动与执行记录可检查。" },
+  { icon: ShieldCheck, title: "操作权限，由你掌握", desc: "文件与流程动作遵循访问权限和确认机制，改动与执行记录可检查。" },
 ];
 </script>
 

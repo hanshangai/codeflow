@@ -69,7 +69,6 @@ await build({
   entryPoints: [path.join(clientDir, "src/index.ts")],
   outfile: path.join(distDir, "index.cjs"),
   external: [
-    "node-pty",
     "@napi-rs/keyring",
     "pino",
     "pino-roll",
