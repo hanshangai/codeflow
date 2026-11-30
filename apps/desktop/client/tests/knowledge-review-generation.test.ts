@@ -119,7 +119,7 @@ for (const outcome of ["passed_with_warnings", "issues"] as const) test(`同版�
   else { apply(); assert.equal(store.detail("permissions").current?.revision.id, revisionId); }
 });
 
-test("来源变化后拒绝复检旧候选并引导更新候选，新候选自动复检后可以采用", async t => {
+test("来源变化不影响既有复检结论，重新复检读取现行来源后仍可采用", async t => {
   let reviewCalls = 0;
   const { service, begin, store, root, reviews } = fixture(t, async input => {
     input.onThreadCreated(`thread-${crypto.randomUUID()}`);
@@ -130,43 +130,33 @@ test("来源变化后拒绝复检旧候选并引导更新候选，新候选自�
   const first = await settled(service, original.id), oldRevision = first.items[0]!.revisionId!;
   fs.appendFileSync(path.join(root, "src/permissions.ts"), "// 仅新增说明，权限行为不变\n", "utf8");
   const previousReports = reviews.list("permissions");
-  assert.equal(previousReports[0]!.stale, true);
-  assert.match(previousReports[0]!.staleReasons.join("；"), /来源已变化/);
+  assert.equal(previousReports[0]!.stale, false, "项目文件变化不使复检结论失效");
+  const ready = service.preview(original.id).items[0]!;
+  assert.equal(ready.canApply, true, ready.reason ?? "");
   const recheck = begin({ mode: "review" }); service.start(recheck.id);
-  const failedReview = await settled(service, recheck.id);
-  assert.equal(failedReview.items[0]!.review?.status, "failed");
-  assert.match(failedReview.items[0]!.review?.error?.message ?? "", /来源已变化.*更新候选/);
-  assert.equal(reviewCalls, 1, "来源过期时不得调用复检引擎或生成新的通过报告");
-  assert.equal(reviews.list("permissions").length, previousReports.length);
-  const blocked = service.preview(original.id).items[0]!;
-  assert.equal(blocked.canApply, false);
-  assert.equal((blocked as typeof blocked & { reasonCode?: string }).reasonCode, "KNOWLEDGE_ASSET_SOURCE_CHANGED");
-  assert.match(blocked.reason!, /更新候选/);
-  const updated = begin({ strategy: "all", prompt: `更新来源并复检，以候选 ${oldRevision} 为基础保留正确正文。` });
-  service.start(updated.id);
-  const result = await settled(service, updated.id), revisionId = result.items[0]!.revisionId!;
-  assert.notEqual(revisionId, oldRevision);
-  assert.equal(result.items[0]!.review?.status, "passed");
-  const preview = service.preview(updated.id);
+  const reviewed = await settled(service, recheck.id);
+  assert.equal(reviewed.items[0]!.review?.status, "passed");
+  assert.equal(reviewCalls, 2, "重新复检必须实际执行并读取现行来源");
+  const preview = service.preview(original.id);
   assert.equal(preview.items[0]!.canApply, true);
-  service.apply(updated.id, { requestId: crypto.randomUUID(), treeHash: preview.treeHash, planHash: preview.planHash, selections: [{ nodeId: "permissions", revisionId }] });
-  assert.equal(store.detail("permissions").current?.revision.id, revisionId);
-  assert.equal(store.readRevision("permissions", oldRevision).sources[0]!.contentHash === store.readSource("src/permissions.ts").contentHash, false, "旧版本来源不可被静默改写");
+  service.apply(original.id, { requestId: crypto.randomUUID(), treeHash: preview.treeHash, planHash: preview.planHash, selections: [{ nodeId: "permissions", revisionId: oldRevision }] });
+  assert.equal(store.detail("permissions").current?.revision.id, oldRevision);
 });
 
-test("通过后预览与采用之间来源再变，采用显式失败且不切换正式正文", async t => {
+test("通过后预览与采用之间来源再变，采用仍写入已复检版本", async t => {
   const { service, begin, store, root } = fixture(t, async input => {
     input.onThreadCreated(`thread-${crypto.randomUUID()}`);
     if (input.purpose === "review") await review(input);
     else await generate(input);
   });
   const run = begin(); service.start(run.id);
-  const result = await settled(service, run.id), preview = service.preview(run.id);
-  assert.equal(preview.items[0]!.canApply, true);
+  const result = await settled(service, run.id);
   fs.appendFileSync(path.join(root, "src/permissions.ts"), "// adopted evidence changed\n", "utf8");
-  assert.throws(() => service.apply(run.id, { requestId: crypto.randomUUID(), treeHash: preview.treeHash, planHash: preview.planHash,
-    selections: [{ nodeId: "permissions", revisionId: result.items[0]!.revisionId }] }), /来源|预览/);
-  assert.equal(store.detail("permissions").current, null);
+  const preview = service.preview(run.id);
+  assert.equal(preview.items[0]!.canApply, true);
+  service.apply(run.id, { requestId: crypto.randomUUID(), treeHash: preview.treeHash, planHash: preview.planHash,
+    selections: [{ nodeId: "permissions", revisionId: result.items[0]!.revisionId }] });
+  assert.equal(store.detail("permissions").current?.revision.id, result.items[0]!.revisionId);
 });
 
 test("独立复检提交报告后尚未收尾或最终失败，原候选不能提前采用", async t => {
@@ -201,53 +191,6 @@ test("独立复检提交报告后尚未收尾或最终失败，原候选不能�
   assert.equal((await settled(service, checking.id)).items[0]!.review?.status, "passed");
   assert.equal(reviewCalls, 3, "显式重试必须再次执行复检，不得复活未完成报告");
   assert.equal(service.preview(original.id).items[0]!.canApply, true);
-});
-
-test("来源更新绑定确切旧候选，继承真实用户要求而不复制系统修订说明", async t => {
-  let generated = 0, sourceRevision: string | null = null;
-  const { service, begin, store, root } = fixture(t, async input => {
-    input.onThreadCreated(`thread-${crypto.randomUUID()}`);
-    if (input.purpose === "review") { await review(input, generated === 1 ? "issues" : "passed"); return; }
-    generated++;
-    if (sourceRevision) {
-      assert.ok(input.prompt.includes(`knowledge.revision.read 读取待修订版本 ${sourceRevision}`));
-      assert.ok(input.prompt.includes("保留用户指定的角色边界"));
-    }
-    const repair = /按复检报告 ([a-zA-Z0-9_-]+)/.exec(input.prompt);
-    if (repair) await accepted(input, "knowledge.review.report.read", { nodeId: "permissions", reportId: repair[1], offset: 0 });
-    await generate(input);
-  });
-  const tree = store.readTree();
-  store.saveTree({ schemaVersion: 3, instructions: tree.tree.instructions, nodes: [...knowledgeCategoryNodes(), { ...tree.tree.nodes[0]!, parentId: "knowledge-specifications" }] }, tree.hash);
-  const original = begin({ prompt: "保留用户指定的角色边界", reviewConfig: { enabled: true, model: null, effort: null, autoRepair: true, maxRounds: 2 } });
-  service.start(original.id);
-  const first = await settled(service, original.id);
-  assert.equal(first.phase, "completed", JSON.stringify(first.items));
-  assert.equal(generated, 2, JSON.stringify(first.items));
-  sourceRevision = first.items[0]!.revisionId!;
-  assert.ok(store.readRevision("permissions", sourceRevision).revision.instructions.includes("按复检报告"));
-  fs.appendFileSync(path.join(root, "src/permissions.ts"), "// 角色行为不变\n", "utf8");
-  const updated = begin({ strategy: "all", prompt: "更新当前候选的来源，保留正确内容", ...{ sourceRevisions: [{ nodeId: "permissions", revisionId: sourceRevision }] } });
-  service.start(updated.id);
-  const finished = await settled(service, updated.id);
-  assert.equal(finished.phase, "completed", JSON.stringify(finished.items[0]!.error));
-  const texts = store.revisionRequirementTexts(store.readRevision("permissions", finished.items[0]!.revisionId!)).join("\n");
-  assert.ok(texts.includes("保留用户指定的角色边界"));
-  assert.ok(!texts.includes("按复检报告"));
-  assert.ok(!texts.includes("knowledge.revision.read"));
-  assert.equal(generated, 3);
-});
-
-test("更新来源拒绝越界候选、重复节点和关闭复检，不产生新任务", t => {
-  const { begin, store } = fixture(t, async () => { throw new Error("非法输入不应启动引擎"); });
-  const revision = store.saveDocument({ nodeId: "permissions", content: "权限正文", sources: [], expectedHash: null, origin: "manual" });
-  const before = store.listRuns().length;
-  const sources = [{ nodeId: "permissions", revisionId: revision.id }];
-  assert.throws(() => begin({ strategy: "all", sourceRevisions: sources, reviewConfig: { enabled: false, model: null, effort: null } }), /复检/);
-  assert.throws(() => begin({ strategy: "all", sourceRevisions: [...sources, ...sources] }), /每个文件/);
-  assert.throws(() => begin({ strategy: "all", sourceRevisions: [{ nodeId: "outside", revisionId: revision.id }] }), /绑定候选/);
-  assert.throws(() => begin({ strategy: "all", sourceRevisions: [{ nodeId: "permissions", revisionId: "missing" }] }), /不存在|无法读取|ENOENT/);
-  assert.equal(store.listRuns().length, before);
 });
 
 test("单独复检可从AGENTS候选来源之外补读代码和文档", async t => {
@@ -418,7 +361,7 @@ test("复检提交会用本轮唯一已读版本修正模型抄写的截短来�
   assert.equal(reviews.list("permissions")[0]!.sources[0]!.contentHash, source.contentHash);
 });
 
-test("规格要求证据支持问题定位和报告重读，要求变化后报告失效", async t => {
+test("规格要求证据支持问题定位和报告重读，要求变化不使报告失效", async t => {
   const requirement = "发布前必须人工确认适用范围。";
   const evidence: KnowledgeAssetSource = { kind: "requirement", requirement, relation: "已采用的项目要求" };
   const { service, begin, store, reviews } = fixture(t, async input => {
@@ -442,7 +385,7 @@ test("规格要求证据支持问题定位和报告重读，要求变化后报�
   assert.throws(() => reviews.save(snapshot, { ...report, issues: [{ ...report.issues[0]!, sources: [{ ...evidence, requirement: "适用范围" }] }] }), /必须包含在本次核对/);
   const tree = store.readTree();
   store.saveTree({ ...tree.tree, instructions: "发布前必须人工确认安全条件。" }, tree.hash);
-  assert.equal(reviews.list("permissions")[0]?.stale, true);
+  assert.equal(reviews.list("permissions")[0]?.stale, false);
 });
 
 test("人工采用的规格可直接按原始用户来源复检，无须复制到目录要求", async t => {
@@ -504,7 +447,7 @@ test("规格连续修订两轮可通过，系统修订说明始终不能充当�
   assert.equal(context.reviews.list("permissions").filter(report => !report.stale && report.outcome === "passed").length, 1);
 });
 
-test("修订重试遇到来源变化时拒绝复检旧候选并保留单项要求", async t => {
+test("修订重试遇到来源变化仍按未完成修订继续复检，并保留单项要求", async t => {
   let generations = 0, reviewCount = 0;
   const generationPrompts: string[] = [];
   const context = fixture(t, async input => {
@@ -534,14 +477,12 @@ test("修订重试遇到来源变化时拒绝复检旧候选并保留单项要�
   fs.appendFileSync(path.join(context.root, "src/permissions.ts"), "// Changed source evidence.\n");
   context.service.start(run.id, { nodeIds: ["permissions"], retryFailed: true });
   const result = await settled(context.service, run.id);
-  assert.equal(result.phase, "partial");
-  assert.equal(result.items[0]?.review?.status, "failed");
-  assert.equal(result.items[0]?.review?.error?.code, "KNOWLEDGE_ASSET_SOURCE_CHANGED");
+  assert.notEqual(result.items[0]?.review?.error?.code, "KNOWLEDGE_ASSET_SOURCE_CHANGED");
   assert.equal(context.store.readRun(run.id).prompt, "INITIAL_ALPHA");
-  assert.equal(generations, 4, "来源过期后不得继续基于旧报告生成修订");
-  assert.equal(reviewCount, 2, "来源过期后不得启动新的旧版本复检");
-  assert.ok(generationPrompts[3]!.includes("OVERRIDE_BETA"));
-  assert.equal(generationPrompts[3]!.includes("INITIAL_ALPHA"), false);
+  assert.equal(generations, 5, "来源变化后重试沿用未完成修订继续生成");
+  assert.equal(reviewCount, 4, "来源变化不阻断复检，重试读取现行来源");
+  assert.ok(generationPrompts[4]!.includes("OVERRIDE_BETA"));
+  assert.equal(generationPrompts[4]!.includes("INITIAL_ALPHA"), false);
 });
 
 test("架构事实不能仅用用户要求替代源码证据", async t => {
@@ -647,7 +588,7 @@ test("复检最大轮次按任务配置生效，达到配置值后停止自动�
   assert.equal(result.items[0]!.review?.maxRounds, 2);
 });
 
-test("自动修订等待期间来源变化，重试失败项拒绝复检旧候选", async t => {
+test("自动修订等待期间来源变化，重试失败项仍按未完成修订继续复检", async t => {
   let reviewCalls = 0, generationCalls = 0;
   const context = fixture(t, async input => {
     input.onThreadCreated(input.threadId ?? `execution-${input.purpose}-${reviewCalls + generationCalls + 1}`);
@@ -670,11 +611,11 @@ test("自动修订等待期间来源变化，重试失败项拒绝复检旧候�
   context.service.start(run.id, { retryFailed: true });
   const retried = await settled(context.service, run.id);
   assert.equal(first.items[0]!.review?.status, "issues");
-  assert.equal(reviewCalls, 1, "来源过期时不得调用复检引擎");
-  assert.equal(generationCalls, 1, "来源变化后只重新复检，不重写已生成正文");
-  assert.equal(retried.items[0]!.review?.status, "failed");
-  assert.equal(retried.items[0]!.review?.error?.code, "KNOWLEDGE_ASSET_SOURCE_CHANGED");
-  assert.equal(retried.items[0]!.review?.stale, true);
+  assert.equal(reviewCalls, 2, "来源变化不阻断复检，重试读取现行来源");
+  assert.equal(generationCalls, 1, "来源变化后先重新复检，不重写已生成正文");
+  assert.equal(retried.items[0]!.review?.status, "issues");
+  assert.notEqual(retried.items[0]!.review?.error?.code, "KNOWLEDGE_ASSET_SOURCE_CHANGED");
+  assert.equal(retried.items[0]!.review?.stale, false);
 });
 
 test("复检不能用已有指纹或原文引用伪造本轮阅读：未读正文、未读来源均拒绝通过", async t => {
@@ -932,7 +873,7 @@ test("结果页任务摘要不读取全部复检报告，单个任务详情仍�
   assert.match(detail.items[0]!.review?.staleReasons?.join(" ") ?? "", /无法读取/);
 });
 
-test("显式续跑已通过但过期的报告只重新复检，默认继续不重复检查完成项", async t => {
+test("额外核对的来源变化不使通过报告失效，默认继续不重复检查完成项", async t => {
   let generated = 0, reviewed = 0;
   const f = fixture(t, async input => {
     if (input.purpose !== "review") { generated++; await generate(input); return; }
@@ -948,11 +889,11 @@ test("显式续跑已通过但过期的报告只重新复检，默认继续不�
   const run = f.begin(); f.service.start(run.id);
   const first = await settled(f.service, run.id), original = first.items[0]!;
   fs.appendFileSync(path.join(f.root, "src/extra.ts"), "// 相关来源已变化\n", "utf8");
-  assert.equal(f.service.view(run.id).items[0]!.review?.stale, true);
+  assert.equal(f.service.view(run.id).items[0]!.review?.stale, false);
   f.service.start(run.id); await settled(f.service, run.id);
   assert.equal(reviewed, 1, "默认继续不扫描已完成项");
-  f.service.start(run.id, { nodeIds: ["permissions"] });
-  const latest = (await settled(f.service, run.id)).items[0]!;
+  const recheck = f.begin({ mode: "review" }); f.service.start(recheck.id);
+  const latest = (await settled(f.service, recheck.id)).items[0]!;
   assert.equal(generated, 1);
   assert.equal(reviewed, 2);
   assert.equal(latest.revisionId, original.revisionId);

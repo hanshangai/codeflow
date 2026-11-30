@@ -54,7 +54,7 @@ export function knowledgeOverview(snapshot: KnowledgeAssetsSnapshot | null, runs
       if (item.error) issues.push({ id: `item:${run.id}:${item.id}`, kind: "generation_failed", nodeId: item.nodeId, title: `${item.title}生成失败`, detail: item.error.message });
       const review = item.review;
       if (!review || (item.reviewConfig ?? run.reviewConfig)?.enabled === false) continue;
-      if (review.stale) issues.push({ id: `review:${run.id}:${item.id}`, kind: "review_stale", nodeId: item.nodeId, title: `${item.title}复检依据需核对`, detail: review.staleReasons?.join("；") || "正文或来源已变化，旧复检结论需要重新核对。" });
+      if (review.stale) issues.push({ id: `review:${run.id}:${item.id}`, kind: "review_stale", nodeId: item.nodeId, title: `${item.title}复检依据需核对`, detail: review.staleReasons?.join("；") || "版本已被更新或报告不可用，旧复检结论需要重新核对。" });
       else if (review.status === "failed") issues.push({ id: `review:${run.id}:${item.id}`, kind: "review_failed", nodeId: item.nodeId, title: `${item.title}复检失败`, detail: review.error?.message || "复检尚未完成，请查看任务记录。" });
       else if (review.status === "issues") issues.push({ id: `review:${run.id}:${item.id}`, kind: "review_issues", nodeId: item.nodeId, title: `${item.title}有复检问题`, detail: "复检报告发现需要处理的问题；请查看具体依据与修订建议。" });
       else if (!run.active && (review.status === "pending" || review.status === "repairing")) issues.push({ id: `review:${run.id}:${item.id}`, kind: "review_pending", nodeId: item.nodeId, title: `${item.title}复检尚未完成`, detail: "任务已停止，正文仍需完成复检；可查看候选并继续原任务。" });

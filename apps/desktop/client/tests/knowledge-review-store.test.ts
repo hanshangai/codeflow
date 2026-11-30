@@ -77,17 +77,18 @@ test("采用正在被复检的同一版本允许提交，后续新版本使旧�
   assert.equal(history.find(item => item.revisionId === revision.id)?.stale, true);
 });
 
-test("继承要求改变使报告过期，并拒绝复检中途的配置漂移", t => {
+test("继承要求改变不使既有复检结论失效", t => {
   const { store, reviews, snapshot, input } = project(t);
   reviews.save(snapshot, input);
   const tree = store.readTree();
   tree.tree.nodes[0]!.instructions = "新增失败反馈要求";
   store.saveTree(tree.tree, tree.hash);
-  assert.throws(() => reviews.save(snapshot, input), isCode("KNOWLEDGE_ASSET_CONFLICT"));
-  assert.match(reviews.list("permissions")[0]!.staleReasons.join(" "), /有效要求/);
+  assert.equal(reviews.list("permissions")[0]!.stale, false);
+  // 复检只绑定版本正文；旧快照仍可提交，要求变化不阻断复检。
+  reviews.save(snapshot, input);
 });
 
-test("来源范围配置改变使报告过期，无关节点标题调整不会过期", t => {
+test("来源范围配置改变不使复检结论失效，无关节点标题调整也不会过期", t => {
   const { store, reviews, snapshot, input } = project(t);
   reviews.save(snapshot, input);
   let tree = store.readTree();
@@ -97,16 +98,15 @@ test("来源范围配置改变使报告过期，无关节点标题调整不会�
   tree = store.readTree();
   tree.tree.nodes[0]!.sourceScope = ["src/permissions.ts"];
   store.saveTree(tree.tree, tree.hash);
-  assert.throws(() => reviews.save(snapshot, input), isCode("KNOWLEDGE_ASSET_CONFLICT"));
-  assert.match(reviews.list("permissions")[0]!.staleReasons.join(" "), /来源范围/);
+  assert.equal(reviews.list("permissions")[0]!.stale, false);
 });
 
-test("源码变化拒绝旧快照；重新读取现行源码后可记录有依据的问题", t => {
+test("旧快照仍要求证据指纹一致；重新读取现行源码后可记录有依据的问题", t => {
   const { root, store, reviews, snapshot, input, revision, issue } = project(t);
   reviews.save(snapshot, input);
   fs.writeFileSync(path.join(root, "src", "permissions.ts"), "export function allowed(role: string) {\n  return role === 'owner' || role === 'admin';\n}\n");
   assert.throws(() => reviews.save(snapshot, input), isCode("KNOWLEDGE_ASSET_SOURCE_CHANGED"));
-  assert.match(reviews.list("permissions")[0]!.staleReasons.join(" "), /来源已变化/);
+  assert.equal(reviews.list("permissions")[0]!.stale, false);
   const source = { ...input.sources[0]!, contentHash: store.readSource("src/permissions.ts").contentHash };
   reviews.save(reviews.snapshot("permissions", revision.id), { ...input, outcome: "issues", sources: [source], issues: [{ ...issue, sources: [source] }] });
   const current = reviews.list("permissions").find(report => report.outcome === "issues")!;
@@ -114,15 +114,15 @@ test("源码变化拒绝旧快照；重新读取现行源码后可记录有依�
   assert.equal(current.sourceHashes[0]!.contentHash, source.contentHash);
 });
 
-test("额外核对文档的变更也会使复检结论过期", t => {
+test("额外核对文档的变更不使复检结论失效", t => {
   const { root, store, reviews, snapshot, input } = project(t);
   const other = { kind: "document" as const, path: "README.md", contentHash: store.readSource("README.md").contentHash, startLine: 1, endLine: 2, relation: "跨文档权限说明" };
   reviews.save(snapshot, { ...input, sources: [...input.sources, other] });
   fs.appendFileSync(path.join(root, "README.md"), "管理员也可写。\n");
-  assert.match(reviews.list("permissions")[0]!.staleReasons.join(" "), /README\.md/);
+  assert.equal(reviews.list("permissions")[0]!.stale, false);
 });
 
-test("缺失来源会记录缺失状态，来源恢复后需重新复检", t => {
+test("缺失来源记录缺失状态，来源恢复不使已有结论失效", t => {
   const { root, store, reviews, input, revision, issue } = project(t);
   fs.unlinkSync(path.join(root, "src", "permissions.ts"));
   const snapshot = reviews.snapshot("permissions", revision.id);
@@ -131,7 +131,7 @@ test("缺失来源会记录缺失状态，来源恢复后需重新复检", t => 
   reviews.save(snapshot, { ...input, outcome: "issues", sources: [other], issues: [{ ...issue, sources: [other] }] });
   assert.equal(reviews.list("permissions")[0]!.stale, false);
   fs.writeFileSync(path.join(root, "src", "permissions.ts"), "export const allowed = false;\n");
-  assert.equal(reviews.list("permissions")[0]!.stale, true);
+  assert.equal(reviews.list("permissions")[0]!.stale, false);
 });
 
 test("正文在文件系统被修改时拒绝提交，并将历史报告显示为过期", t => {
@@ -187,13 +187,12 @@ test("损坏的复检报告不能被当成有效通过结论", t => {
   }
 });
 
-test("证据不再是可读文本时，历史报告显示过期而非沿用通过结论", t => {
+test("证据不再是可读文本时不改动历史复检结论，重新复检会显式失败", t => {
   const { root, reviews, snapshot, input } = project(t);
   reviews.save(snapshot, input);
   fs.writeFileSync(path.join(root, "src", "permissions.ts"), Buffer.from([0, 1, 2]));
-  const report = reviews.list("permissions")[0]!;
-  assert.equal(report.stale, true);
-  assert.match(report.staleReasons.join(" "), /无法读取/);
+  assert.equal(reviews.list("permissions")[0]!.stale, false);
+  assert.throws(() => reviews.snapshot("permissions", snapshot.revisionId), isCode("KNOWLEDGE_ASSET_FILE_INVALID"));
 });
 
 test("归档资产保留已有报告，但拒绝新报告", t => {

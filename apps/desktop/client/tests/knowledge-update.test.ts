@@ -83,6 +83,39 @@ async function settled(f: ReturnType<typeof fixture>) {
   return view;
 }
 
+test("定时维护交付与已采用正文一致时不进入待确认，下次检查也不重复生成", async t => {
+  let generated = 0;
+  const f = fixture(t, async input => {
+    input.onThreadCreated(`execution-${input.purpose}-${generated}`);
+    const accepted = async (toolId: string, toolInput: unknown) => {
+      const result = await input.execute({ toolId, toolInput, accessMode: "read-only" });
+      assert.equal(result.ok, true, JSON.stringify(result));
+      return result.ok ? result.output as Record<string, unknown> : {};
+    };
+    if (input.purpose === "review") await accepted("knowledge.review.read", { startLine: 1, count: 500 });
+    const evidence = await accepted("knowledge.source.read", { path: "src/feature.ts", startLine: 1, count: 1 });
+    const sources = [{ kind: "code", path: "src/feature.ts", contentHash: evidence.contentHash, startLine: 1, endLine: 1, relation: "功能状态" }];
+    if (input.purpose === "review") { await accepted("knowledge.review.submit", { outcome: "passed", summary: "已对照代码确认", sources, issues: [] }); return; }
+    generated++;
+    await accepted("knowledge.asset.submit", { content: "# changed", summary: "功能说明", sources });
+  });
+  f.document("changed");
+  f.save({ selectedNodeIds: ["changed"] });
+  f.start(); assert.equal((await settled(f)).lastCheck?.outcome, "unchanged");
+  fs.writeFileSync(path.join(f.root, "src/feature.ts"), "export const enabled = false;\n", "utf8");
+  f.start();
+  const view = await settled(f);
+  assert.equal(view.lastCheck?.outcome, "started");
+  assert.equal(generated, 1);
+  const item = f.generation.view(view.run!.id).items[0]!;
+  assert.equal(item.review?.status, "passed");
+  assert.equal(f.generation.preview(view.run!.id).items[0]?.dismissed, true);
+  assert.equal(f.store.readRun(view.run!.id).dismissals?.[0]?.userId, "定时更新");
+  assert.deepEqual(await f.updates.selectTargets(f.updates.schedule()!), { nodeIds: [], deferredCount: 0 });
+  f.start(); assert.equal((await settled(f)).lastCheck?.outcome, "unchanged");
+  assert.equal(generated, 1);
+});
+
 test("归类后的历史产品正文只观察原资料，变化不会重复生成或触发项目发现", async t => {
   const f = fixture(t);
   const current = f.store.readTree();

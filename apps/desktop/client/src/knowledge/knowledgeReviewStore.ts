@@ -76,17 +76,6 @@ export class KnowledgeReviewStore {
     return snapshot;
   }
 
-  /** 旧生成来源已过期时阻止复检候选，避免通过报告误导用户继续尝试采用。 */
-  assertCandidateSourcesCurrent(snapshot: KnowledgeReviewSnapshot): void {
-    if (snapshot.document.revision.origin !== "ai" || !this.store.detail(snapshot.nodeId).drafts.some(draft => draft.id === snapshot.revisionId)) return;
-    const currentSources = new Map(snapshot.sourceHashes.map(source => [source.path, source.contentHash]));
-    for (const source of snapshot.document.sources) {
-      if (source.path && currentSources.get(source.path) !== source.contentHash) {
-        throw new KnowledgeAssetError("KNOWLEDGE_ASSET_SOURCE_CHANGED", `生成时引用的来源已变化：${source.path}；请更新候选并复检，单独复检不会更新旧版本来源`);
-      }
-    }
-  }
-
   /** 保存绑定版本的报告，要求证据与文件证据分别校验，不接受未核对的来源。 */
   save(snapshot: KnowledgeReviewSnapshot, input: KnowledgeReviewSubmission): KnowledgeReviewReport {
     return this.store.files.mutate(() => {
@@ -208,22 +197,13 @@ export class KnowledgeReviewStore {
       instructionsHash: knowledgeHash(knowledgeJson([effectiveInstructions, document.revision.instructions, ...(specification ? [texts] : [])])) };
   }
 
-  /** 提交前重读正文、配置与确认要求，拒绝复检期间漂移的证据。 */
+  /** 只绑定被复检版本的不可变正文；要求、来源范围或项目文件的变化不使复检结论失效。 */
   private assertSnapshot(snapshot: KnowledgeReviewSnapshot): void {
     const document = this.store.readRevision(snapshot.nodeId, snapshot.revisionId);
-    const tree = this.store.readTree().tree;
-    const scopes = this.store.ancestry(snapshot.nodeId, tree).map(node => ({ nodeId: node.id, sourceScope: node.sourceScope }));
     if (document.revision.contentHash !== snapshot.document.revision.contentHash
       || document.revision.sourcesHash !== snapshot.document.revision.sourcesHash
-      || this.targetRevisionId(snapshot.nodeId) !== snapshot.targetRevisionId
-      || this.instructionsState(snapshot.nodeId, document, tree).instructionsHash !== snapshot.instructionsHash
-      || knowledgeHash(knowledgeJson(scopes)) !== snapshot.sourceScopeHash) {
-      throw new KnowledgeAssetError("KNOWLEDGE_ASSET_CONFLICT", "复检期间文档或生成要求已变化，请重新复检");
-    }
-    for (const source of snapshot.sourceHashes) {
-      if (this.sourceHash(source.path) !== source.contentHash) {
-        throw new KnowledgeAssetError("KNOWLEDGE_ASSET_SOURCE_CHANGED", `复检期间来源已变化，请重新核对：${source.path}`);
-      }
+      || this.targetRevisionId(snapshot.nodeId) !== snapshot.targetRevisionId) {
+      throw new KnowledgeAssetError("KNOWLEDGE_ASSET_CONFLICT", "复检期间文档版本已变化，请重新复检");
     }
   }
 
@@ -315,7 +295,7 @@ export class KnowledgeReviewStore {
     }
   }
 
-  /** 要求变化由版本快照判断，只有文件证据需要重新读取内容指纹。 */
+  /** 只有版本被取代、正文损坏或复检未完成才判失效；项目文件变化不在复检结论上提示。 */
   private freshness(report: KnowledgeReviewReport): { stale: boolean; staleReasons: string[] } {
     const reasons: string[] = [];
     if (this.store.files.exists(`${this.store.root}/runs/${report.runId}/plan.json`)) {
@@ -324,25 +304,12 @@ export class KnowledgeReviewStore {
       if (!item?.review || item.review.reportId !== report.id || item.review.status === "pending" || item.review.status === "failed" || item.review.error) reasons.push("复检执行未完成，请重试复检");
     }
     try {
-      const target = this.targetRevisionId(report.nodeId);
-      if (target !== report.revisionId) reasons.push("知识已有新的当前版本或待采用版本");
-      const snapshot = this.snapshot(report.nodeId, report.revisionId);
-      if (snapshot.document.revision.contentHash !== report.contentHash || snapshot.document.revision.sourcesHash !== report.sourcesHash) reasons.push("被复检文档或来源关联已变化");
-      if (snapshot.instructionsHash !== report.instructionsHash) reasons.push("项目或目录的有效要求已变化");
-      if (snapshot.sourceScopeHash !== report.sourceScopeHash) reasons.push("项目或目录的来源范围已变化");
+      if (this.targetRevisionId(report.nodeId) !== report.revisionId) reasons.push("知识已有新的当前版本或待采用版本");
+      const document = this.store.readRevision(report.nodeId, report.revisionId);
+      if (document.revision.contentHash !== report.contentHash || document.revision.sourcesHash !== report.sourcesHash) reasons.push("被复检文档或来源关联已变化");
     } catch (error) {
-      if (error instanceof KnowledgeAssetError && error.code === "KNOWLEDGE_ASSET_SOURCE_CHANGED") reasons.push(error.message);
-      else if ((error as NodeJS.ErrnoException).code === "ENOENT" || (error instanceof KnowledgeAssetError && ["KNOWLEDGE_ASSET_CONFLICT", "KNOWLEDGE_ASSET_FILE_INVALID", "KNOWLEDGE_ASSET_PATH_INVALID"].includes(error.code))) reasons.push("被复检文档或证据文件缺失、被修改或无法读取");
+      if ((error as NodeJS.ErrnoException).code === "ENOENT" || (error instanceof KnowledgeAssetError && ["KNOWLEDGE_ASSET_CONFLICT", "KNOWLEDGE_ASSET_FILE_INVALID", "KNOWLEDGE_ASSET_PATH_INVALID"].includes(error.code))) reasons.push("被复检文档缺失、被修改或无法读取");
       else throw error;
-    }
-    for (const source of [...report.sourceHashes, ...report.sources]) {
-      if ("kind" in source && source.kind === "requirement") continue;
-      try {
-        if (this.sourceHash(source.path!) !== source.contentHash) reasons.push(`来源已变化：${source.path}`);
-      } catch (error) {
-        if (error instanceof KnowledgeAssetError && ["KNOWLEDGE_ASSET_FILE_INVALID", "KNOWLEDGE_ASSET_PATH_INVALID"].includes(error.code)) reasons.push(`来源已无法读取：${source.path}`);
-        else throw error;
-      }
     }
     const staleReasons = [...new Set(reasons)];
     return { stale: staleReasons.length > 0, staleReasons };

@@ -1401,45 +1401,6 @@ test.describe("项目知识库资产协作", () => {
     expect(scenario.writes).toHaveLength(0);
   });
 
-  test("PK-source-refresh 来源变化直接沿用原任务配置更新候选并自动复检，不弹配置框", async ({ page }) => {
-    await installSession(page);
-    const scenario = await installKnowledgeScenario(page, { reviewState: "failed" });
-    const sourceError = { code: "KNOWLEDGE_ASSET_SOURCE_CHANGED", message: "生成时引用的来源已变化：AGENTS.md；请更新候选并复检，单独复检不会更新旧版本来源" };
-    scenario.setRun({ schemaVersion: 1, id: "batch-e2e", createdAt: "2026-11-27T12:25:29Z", mode: "review", nodeId: null,
-      phase: "partial", active: false, proposedTree: null, ownerThreadId: scenario.threadId, engine: "codex", model: "gpt-test", effort: "high", gaps: [],
-      items: [{ id: "item-root", nodeId: "root", title: "功能说明", status: "completed", revisionId: "revision-root",
-        review: { status: "failed", reportId: null, error: sourceError } }],
-    });
-    await page.evaluate(workspaceId => localStorage.setItem(`codeflow:knowledge-build-prefs:${workspaceId}`, JSON.stringify({ engine: "codex", model: "unavailable-model", effort: "high" })), WORKSPACE_ID);
-    await page.route("**/api/knowledge/assets/run.preview?**", route => route.fulfill({ json: { ok: true, data: {
-      runId: "batch-e2e", tree: { schemaVersion: 1, instructions: "", nodes: [assetNode()] }, treeHash: "a".repeat(64), planHash: "b".repeat(64),
-      items: [{ nodeId: "root", revisionId: "revision-root", canApply: false, applied: false, reasonCode: "KNOWLEDGE_ASSET_SOURCE_CHANGED", reason: "来源已变化，请重新读取：AGENTS.md；请更新候选并复检" }],
-    } } }));
-    await openKnowledge(page);
-    const preview = page.getByTestId("knowledge-build-preview");
-    const notice = preview.getByTestId("knowledge-review-notice");
-    await expect(notice).toContainText("AGENTS.md");
-    await expect(preview.getByRole("button", { name: "重试复检", exact: true })).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "继续处理全部未完成项", exact: true })).toHaveCount(0);
-    await expect(page.getByTestId("knowledge-updates").getByRole("button", { name: "采用此版本", exact: true })).toBeDisabled();
-    let failModels = true;
-    await page.route("**/api/engines/status**", route => failModels ? route.fulfill({ status: 503, json: { ok: false, code: "INTERNAL_ERROR", message: "模型目录暂不可用" } }) : route.fallback());
-    await notice.getByRole("button", { name: "更新候选并复检", exact: true }).click();
-    await expect(page.locator(".page-error").filter({ hasText: "模型目录暂不可用" })).toBeVisible();
-    await expect(page.getByRole("dialog", { name: "更新候选并复检", exact: true })).toHaveCount(0);
-    expect(scenario.calls.creates).toHaveLength(0);
-    expect(scenario.calls.generates).toHaveLength(0);
-    expect(scenario.calls.starts).toHaveLength(0);
-    failModels = false;
-    await preview.getByRole("button", { name: "更新候选并复检", exact: true }).click();
-    await expect.poll(() => scenario.calls.starts.length).toBe(1);
-    await expect(page.getByRole("dialog", { name: "更新候选并复检", exact: true })).toHaveCount(0);
-    expect(scenario.calls.generates[0]).toMatchObject({ mode: "batch", selectedNodeIds: ["root"], includeDescendants: false, strategy: "all", engine: "codex", model: "gpt-test", effort: "high", reviewConfig: { enabled: true, autoRepair: true, maxRounds: 2 } });
-    expect(scenario.calls.generates[0]!.sourceRevisions).toEqual([{ nodeId: "root", revisionId: "revision-root" }]);
-    expect(scenario.calls.generates[0]!.prompt).not.toContain("knowledge.revision.read");
-    expect(scenario.calls.applies).toBe(0);
-  });
-
   test("PK-review-ready 提醒不阻断采用，候选明确显示可采用", async ({ page }) => {
     await installSession(page);
     await installKnowledgeScenario(page, { reviewState: "issues" });
@@ -1457,51 +1418,6 @@ test.describe("项目知识库资产协作", () => {
     await expect(notice).toContainText("可采用");
     await expect(notice).toContainText("提醒不阻断");
     await expect(page.getByTestId("knowledge-updates").getByRole("button", { name: "采用此版本", exact: true })).toBeEnabled();
-  });
-
-  test("PK-source-refresh-result 主动更新后跟随本次任务交付新版本，旧候选保留且不自动采用", async ({ page }) => {
-    await installSession(page);
-    const scenario = await installUnifiedUpdatesScenario(page, { multiple: true });
-    const base = scenario.runs.find(run => run.id === "run-a-new")!;
-    let refreshed: Run | null = null;
-    const revision = { schemaVersion: 1, id: "source-refresh-v2", nodeId: "doc-a", createdAt: "2026-11-23T12:00:00Z", origin: "ai", instructions: "", summary: "", baseHash: "formal-a", contentHash: "d".repeat(64), sourcesHash: "e".repeat(64), runId: "source-refresh-run" };
-    const tree = { schemaVersion: 3, instructions: "", nodes: scenario.nodes };
-    await page.route("**/api/knowledge/assets/**", route => {
-      const url = new URL(route.request().url()), action = url.pathname.split("/").at(-1);
-      const body = (route.request().postDataJSON() ?? {}) as RequestBody;
-      const reply = (data: unknown) => route.fulfill({ json: { ok: true, data } });
-      if (action === "generate") {
-        scenario.calls.generates.push(body);
-        refreshed = { ...base, ...body, schemaVersion: 1, id: "source-refresh-run", createdAt: "2026-11-23T12:00:00Z", mode: "batch", nodeId: null, phase: "planned", active: false, proposedTree: null,
-          items: [{ ...(base.items as RequestBody[])[0], id: "refreshed-item", revisionId: null, status: "pending" }] };
-        return reply(refreshed);
-      }
-      if (action === "run.start" && body.runId === "source-refresh-run") {
-        scenario.calls.starts.push(body); refreshed = { ...refreshed!, active: true, phase: "generating" }; return reply(refreshed);
-      }
-      if (action === "runs") return reply([...scenario.runs, ...(refreshed ? [refreshed] : [])]);
-      if (action === "run" && url.searchParams.get("runId") === refreshed?.id) return reply(refreshed);
-      if (action === "run.preview") {
-        const id = url.searchParams.get("runId");
-        if (id === base.id) return reply({ runId: id, tree, treeHash: "a".repeat(64), planHash: "b".repeat(64), items: [{ nodeId: "doc-a", revisionId: "candidate-a-new", canApply: false, applied: false, reasonCode: "KNOWLEDGE_ASSET_SOURCE_CHANGED", reason: "来源已变化：AGENTS.md，请更新候选并复检" }] });
-        if (id === refreshed?.id) return reply({ runId: id, tree, treeHash: "a".repeat(64), planHash: "b".repeat(64), items: [{ nodeId: "doc-a", revisionId: revision.id, canApply: true, applied: false, reason: null }] });
-      }
-      if (action === "revision" && url.searchParams.get("revisionId") === revision.id) return reply({ revision, content: "# 新来源候选\nsource-refresh-v2", sources: [], path: "codeflow-docs/知识库/assets/doc-a/content.md" });
-      return route.fallback();
-    });
-    await openKnowledge(page);
-    await page.getByRole("button", { name: /待确认更新/ }).click();
-    const updates = page.getByTestId("knowledge-updates"), preview = page.getByTestId("knowledge-build-preview");
-    await updates.getByRole("button", { name: /项目约定/ }).first().click();
-    await preview.getByRole("button", { name: "更新候选并复检", exact: true }).click();
-    await expect(page.getByRole("dialog", { name: "更新候选并复检", exact: true })).toHaveCount(0);
-    await expect.poll(() => scenario.calls.starts.length).toBe(1);
-    await expect(updates).toContainText("生成中");
-    refreshed = { ...refreshed!, active: false, phase: "completed", items: [{ ...(base.items as RequestBody[])[0], id: "refreshed-item", revisionId: revision.id, status: "completed" }] };
-    await expect(preview.locator(".revision-diff .editor.modified")).toContainText("source-refresh-v2", { timeout: 12000 });
-    await expect(updates.getByRole("button", { name: "采用此版本", exact: true })).toBeEnabled();
-    await expect(updates.locator(".update-row")).toHaveCount(0);
-    expect(scenario.writes).toHaveLength(0);
   });
 
   test("PK-navigation-directory-actions 目录菜单限定批量范围，不受当前正文选择影响", async ({ page }) => {

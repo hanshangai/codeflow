@@ -301,8 +301,6 @@ export type KnowledgeGenerationRun = {
   concurrency?: number;
   reviewConfig?: KnowledgeReviewConfig;
   repairReports?: Array<{ nodeId: string; reportId: string }>;
-  /** 用户主动更新来源时冻结旧候选身份，不将执行提示当成用户要求。 */
-  sourceRevisions?: Array<{ nodeId: string; revisionId: string }>;
   treeHash: string | null;
   proposedTree: KnowledgeAssetTree | null;
   baseTree?: KnowledgeAssetTree;

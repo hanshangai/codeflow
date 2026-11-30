@@ -34,7 +34,7 @@ import KnowledgeOverview from "./knowledge-overview.vue";
 import KnowledgeChangeInbox from "./knowledge-change-inbox.vue";
 import { knowledgeNodeHasBody, knowledgeSelectedNodes } from "../knowledgeTreeModel";
 import { knowledgeDocumentSession, knowledgeLibraryTree, type KnowledgeDocumentContext } from "../knowledgeWorkTreeModel";
-import { knowledgeDocumentReviewActivity, knowledgeItemNeedsReview, knowledgeItemNeedsRunWork, knowledgeReviewLabel, knowledgeReviewNeedsSourceRefresh } from "../knowledgeReviewModel";
+import { knowledgeDocumentReviewActivity, knowledgeItemNeedsReview, knowledgeItemNeedsRunWork, knowledgeReviewLabel } from "../knowledgeReviewModel";
 import { clearKnowledgePageCache, readKnowledgeNode, readKnowledgeSnapshot, rememberKnowledgeNode, rememberKnowledgeSnapshot } from "../knowledgePageCache";
 
 defineOptions({ name: "ProjectKnowledgePage" });
@@ -111,7 +111,6 @@ const quickGenerateError = ref<string | null>(null);
 type PendingGeneration = { input: KnowledgeAssetInput<"generate">; runId: string | null };
 const pendingBuild = shallowRef<PendingGeneration | null>(null), pendingBatch = shallowRef<PendingGeneration | null>(null);
 const batchRevisionRunId = ref<string | null>(null);
-const batchSourceContext = shallowRef<KnowledgeDocumentContext | null>(null);
 const batchLocked = computed(() => busy.value || batchReviewLoading.value || !buildSettingsMode.value && Boolean(pendingBatch.value));
 const buildSettingsMode = ref(false);
 const pendingBuildIds = ref<string[] | null>(null);
@@ -350,18 +349,18 @@ function adjustableRunItems(run: KnowledgeGenerationRunView): KnowledgeGeneratio
   const ids = new Set(nodes.filter(node => !node.archived && knowledgeNodeHasBody(node)).map(node => node.id));
   const pending = run.items.filter(item => ids.has(item.nodeId) && item.status !== "completed");
   if (pending.length) return pending;
-  return run.items.filter(item => ids.has(item.nodeId) && item.status === "completed" && !knowledgeReviewNeedsSourceRefresh(item)
+  return run.items.filter(item => ids.has(item.nodeId) && item.status === "completed"
     && (item.reviewConfig ?? run.reviewConfig)?.enabled !== false
     && (item.review?.status === "pending" || item.review?.status === "failed"
       || knowledgeItemNeedsRunWork(item, run.mode as "batch" | "review" | "build", run.reviewConfig)));
 }
 /** 仅对可续跑的批任务展示恢复动作，已完成版本不重复执行。 */
 const summaryUnfinished = computed(() => summaryRun.value && ["batch", "review", "build"].includes(summaryRun.value.mode) && !summaryRun.value.active
-  && ((!summaryRun.value.items.length || summaryRun.value.items.some(item => !knowledgeReviewNeedsSourceRefresh(item))) && ["planned", "partial", "interrupted", "failed"].includes(summaryRun.value.phase ?? "")
+  && (["planned", "partial", "interrupted", "failed"].includes(summaryRun.value.phase ?? "")
     || summaryRun.value.items.some(item => knowledgeItemNeedsRunWork(item, summaryRun.value!.mode as "batch" | "review" | "build", summaryRun.value!.reviewConfig))));
 /** 调整入口仅面向原任务中确实存在的未完成知识。 */
 const summaryAdjustable = computed(() => Boolean(summaryRun.value && summaryUnfinished.value && adjustableRunItems(summaryRun.value).length));
-const summaryFailed = computed(() => summaryRun.value?.items.some(item => !knowledgeReviewNeedsSourceRefresh(item) && (item.status === "failed" || item.review?.status === "failed")) ?? false);
+const summaryFailed = computed(() => summaryRun.value?.items.some(item => item.status === "failed" || item.review?.status === "failed") ?? false);
 const readyCount = computed(() => snapshot.value?.tree.nodes.filter(item => !item.archived && (statesById.value.get(item.id)?.revisionId || item.contentMode === "reference")).length ?? 0);
 const draftCount = computed(() => visibleWorkTree.value.pendingCount);
 const emptyCount = computed(() => {
@@ -1512,7 +1511,6 @@ async function load(): Promise<void> {
   readController?.abort(); stopPoll(); if (snapshotStatesTimer) clearTimeout(snapshotStatesTimer); snapshotStatesTimer = null; runRequestVersion += 1; pollInFlight = false; nodeEpoch += 1; revisionEpoch += 1; importEpoch += 1;
   snapshot.value = null; snapshotStatesError.value = null; detail.value = null; selectedId.value = null; activeRun.value = null;
   executionSessionEpoch++; executionSession.value = null; executionSessionLoading.value = false; executionSessionError.value = null; hydratedExecutionThreadId.value = null; updatePreview.value = null; showProjectConversation.value = false;
-  batchSourceContext.value = null;
   previewDocument.value = null; previewRevisionId.value = null; documentReadError.value = null; nodeReports.value = []; reportsReadError.value = null; revisionLoading.value = false; reportsLoading.value = false;
   assistantThreadId.value = null; bindingReady.value = false; boundNodeId.value = null; bindingError.value = null;
   conversationLoading.value = false;
@@ -1971,7 +1969,6 @@ async function disconnectConversation(): Promise<void> {
 /** 全局入口按勾选或全项目初始化，文件入口显式传入范围；确认前不切换会话。 */
 async function openBatch(ids = checkedIds.value.length ? checkedIds.value : snapshot.value?.tree.nodes.filter(n => n.parentId === null && !n.archived).map(n => n.id) ?? [], includeDescendants = true, mode: "batch" | "review" = "batch"): Promise<void> {
   if (updatesBusy.value || executionThreadRunning.value) return;
-  batchSourceContext.value = null;
   batchRevisionRunId.value = null;
   if (pendingBatch.value) {
     const input = pendingBatch.value.input, review = input.reviewConfig as typeof batchReviewConfig.value;
@@ -1982,8 +1979,6 @@ async function openBatch(ids = checkedIds.value.length ? checkedIds.value : snap
     batchReviewEnabled.value = review.enabled;
     batchReviewAutoRepair.value = review.enabled && (review.autoRepair ?? true); batchReviewMaxRounds.value = review.maxRounds ?? 1;
     batchRepairReports.value = (input.repairReports as typeof batchRepairReports.value | undefined)?.map(report => ({ ...report })) ?? [];
-    const source = (input.sourceRevisions as Array<{ nodeId: string; revisionId: string }> | undefined)?.[0];
-    if (source) batchSourceContext.value = { ...source, runId: null };
     buildSettingsMode.value = false; batchOpen.value = true;
     return;
   }
@@ -2053,8 +2048,8 @@ async function changeBatchDescendants(include: boolean): Promise<void> {
   if (batchMode.value !== "review" || pendingBatch.value || batchRevisionRunId.value) return;
   await inheritReviewExecution();
 }
-/** 关闭确认框取消准备资格，避免来源更新身份污染下一次任务。 */
-watch(batchOpen, open => { if (!open) { reviewExecutionRequest++; batchReviewLoading.value = false; batchSourceContext.value = null; } }, { flush: "sync" });
+/** 关闭确认框取消准备资格，避免旧读取结果污染下一次任务。 */
+watch(batchOpen, open => { if (!open) { reviewExecutionRequest++; batchReviewLoading.value = false; } }, { flush: "sync" });
 /** 调整原任务尚未完成项的配置，保存时仍使用原任务和冻结选区。 */
 async function reviseBatch(run: KnowledgeGenerationRunView): Promise<void> {
   if (!summaryAdjustable.value || busy.value || updatesBusy.value) return;
@@ -2088,52 +2083,6 @@ function changeBatchEngineEvent(event: Event): void {
 }
 /** 复用现有确认面板，复检范围与所选知识一致。 */
 async function openReview(ids?: string[], includeDescendants = true): Promise<void> { await openBatch(ids, includeDescendants, "review"); }
-/** 以用户正在查看的确切候选更新证据，直接沿用原任务配置和固定复检，不弹确认框。 */
-async function refreshCandidateSources(context: KnowledgeDocumentContext): Promise<void> {
-  const pendingSource = (pendingBatch.value?.input.sourceRevisions as Array<{ nodeId: string; revisionId: string }> | undefined)?.[0];
-  if (!canWrite.value || busy.value || updatesBusy.value || executionThreadRunning.value
-    || (pendingBatch.value && (pendingSource?.nodeId !== context.nodeId || pendingSource?.revisionId !== context.revisionId))
-    || !context.runId || !context.revisionId || activelyProcessedNodeIds.value.has(context.nodeId)) return;
-  if (!snapshotStatesReady.value) { message.info("正在读取知识状态，请稍候再更新候选"); return; }
-  const scope = workspaceId.value, epoch = scopeEpoch;
-  const owner = taskList.value.find(run => run.id === context.runId);
-  const item = owner?.items.find(item => item.nodeId === context.nodeId && item.revisionId === context.revisionId);
-  try {
-    if (!owner || !item) throw new Error("候选版本已变化，请重新选择需要更新的版本");
-    const execution = item.executionConfig ?? owner;
-    dismissError();
-    batchSourceContext.value = { ...context };
-    batchMode.value = "batch"; batchSelectedIds.value = [context.nodeId]; batchIncludeDescendants.value = false;
-    batchStrategy.value = "all"; batchRepairReports.value = []; batchRevisionRunId.value = null; buildSettingsMode.value = false;
-    batchEngine.value = owner.engine; batchModelId.value = execution.model ?? ""; batchEffort.value = execution.effort ?? "";
-    batchReviewEnabled.value = true; batchReviewAutoRepair.value = true; batchReviewMaxRounds.value = 2;
-    batchConcurrency.value = Math.max(1, Math.min(activeRun.value?.concurrency ?? activeRun.value?.scheduler?.limit ?? 5, MAX_BATCH_CONCURRENCY));
-    batchPrompt.value = "根据最新项目来源更新所选候选，保留仍然正确的内容，只修订受变化影响的部分。新版本复检通过后仍由用户确认采用。";
-    batchError.value = null;
-    if (!batchTargets.value.length) throw new Error("候选版本已变化，请重新选择需要更新的版本");
-    if (!await refreshBatchModels() || !isCurrent(epoch, scope)) {
-      if (isCurrent(epoch, scope)) {
-        if (batchError.value) errorText.value = batchError.value;
-        // 已创建待启动任务时只能沿原请求重试，回到既有恢复入口。
-        if (pendingBatch.value) batchOpen.value = true;
-        else { batchSourceContext.value = null; batchError.value = null; }
-      }
-      return;
-    }
-    await submitBatch();
-    if (isCurrent(epoch, scope)) {
-      if (batchError.value) errorText.value = batchError.value;
-      if (pendingBatch.value) batchOpen.value = true;
-      else { batchSourceContext.value = null; batchError.value = null; }
-    }
-  } catch (error) {
-    if (isCurrent(epoch, scope)) {
-      errorText.value = reportError(error, "KNOWLEDGE_SOURCE_REFRESH_PREPARE_FAILED", { ...context });
-      if (pendingBatch.value) batchOpen.value = true;
-      else { batchSourceContext.value = null; batchError.value = null; }
-    }
-  }
-}
 /** 修订绑定报告版本，活动任务或恢复中的原请求不能被新修订覆盖。 */
 async function repairReport(report: KnowledgeReviewReportView): Promise<void> {
   if (report.stale || !report.issues.length || !canWrite.value || busy.value || updatesBusy.value || threadRunning.value || executionThreadRunning.value || activeRun.value?.active || pendingBatch.value) return;
@@ -2209,7 +2158,6 @@ function normalizeBatchConcurrency(): number | null {
 /** 批量生成和复检后台创建项目会话，启动失败沿原请求重试。 */
 async function submitBatch(): Promise<void> {
   if (!batchTargets.value.length || busy.value || batchReviewLoading.value || !canWrite.value || threadRunning.value) return;
-  if (batchSourceContext.value && !pendingBatch.value && (batchError.value || batchCatalog.value?.loading)) return;
   // 复检只避开正被处理的知识；其他模式仍不允许与活动任务并行。
   const reviewTargetBusy = batchMode.value === "review" && batchTargets.value.some(node => activelyProcessedNodeIds.value.has(node.id));
   if (reviewTargetBusy || (batchMode.value !== "review" && activeRun.value?.active)) {
@@ -2234,7 +2182,7 @@ async function submitBatch(): Promise<void> {
         ...(batchHasGeneration.value ? { prompt: batchPrompt.value, model: batchModel.value.model, effort: batchModel.value.effort } : {}),
         reviewConfig: batchReviewConfig.value }, { method: "POST" }));
     } else {
-      const frozen = { workspaceId: scope, requestId: crypto.randomUUID(), mode: batchMode.value, selectedNodeIds: [...batchSelectedIds.value], includeDescendants: batchIncludeDescendants.value, strategy: batchMode.value === "review" ? "all" : batchStrategy.value, prompt: batchPrompt.value, treeHash: snapshot.value?.treeHash ?? null, concurrency, ...batchModel.value, reviewConfig: { ...batchReviewConfig.value }, ...(batchRepairReports.value.length ? { repairReports: batchRepairReports.value.map(report => ({ ...report })) } : {}), ...(batchSourceContext.value ? { sourceRevisions: [{ nodeId: batchSourceContext.value.nodeId, revisionId: batchSourceContext.value.revisionId! }] } : {}) };
+      const frozen = { workspaceId: scope, requestId: crypto.randomUUID(), mode: batchMode.value, selectedNodeIds: [...batchSelectedIds.value], includeDescendants: batchIncludeDescendants.value, strategy: batchMode.value === "review" ? "all" : batchStrategy.value, prompt: batchPrompt.value, treeHash: snapshot.value?.treeHash ?? null, concurrency, ...batchModel.value, reviewConfig: { ...batchReviewConfig.value }, ...(batchRepairReports.value.length ? { repairReports: batchRepairReports.value.map(report => ({ ...report })) } : {}) };
       const owner = await createTaskConversation(batchEngine.value, frozen.model, frozen.effort, scope);
       if (!isCurrent(epoch, scope)) return;
       pendingBatch.value = { runId: null, input: { ...frozen, ownerThreadId: owner.threadId } };
@@ -2243,13 +2191,7 @@ async function submitBatch(): Promise<void> {
       run = started; pendingBatch.value = null;
     }
     if (!isCurrent(epoch, scope)) return;
-    const sourceContext = batchSourceContext.value;
     receiveRun(run); batchOpen.value = false; batchRevisionRunId.value = null; poll(); await refreshRuns();
-    if (sourceContext && isCurrent(epoch, scope)) {
-      await openUpdateResult(run);
-      if (isCurrent(epoch, scope) && updatesTarget.value) updatesTarget.value = { scopeNodeId: sourceContext.nodeId, focusRunId: run.id };
-      batchSourceContext.value = null;
-    }
     if (isCurrent(epoch, scope)) message.success("任务已开始，完成后可在主页面查看结果");
   } catch (error) { if (isCurrent(epoch, scope)) batchError.value = reportError(error, "KNOWLEDGE_BATCH_START_FAILED"); }
   finally { if (isCurrent(epoch, scope)) busy.value = false; }
@@ -2257,13 +2199,6 @@ async function submitBatch(): Promise<void> {
 /** 继续或重试使用原任务 ID；指定节点时仅恢复该范围，失败保留结果与重试入口。 */
 async function resumeGeneration(run: KnowledgeGenerationRunView, retryFailed = false, nodeIds?: string[]): Promise<void> {
   if (!canWrite.value || busy.value || updatesBusy.value || run.active || threadRunning.value || executionThreadRunning.value) return;
-  if (run.items.some(knowledgeReviewNeedsSourceRefresh)) {
-    const requested = nodeIds ? new Set(nodeIds) : null;
-    nodeIds = run.items.filter(item => !knowledgeReviewNeedsSourceRefresh(item)
-      && (requested?.has(item.nodeId) ?? knowledgeItemNeedsRunWork(item, run.mode as "batch" | "review" | "build", run.reviewConfig))
-      && (!retryFailed || item.status === "failed" || item.review?.status === "failed")).map(item => item.nodeId);
-    if (!nodeIds.length) return;
-  }
   const scope = workspaceId.value, epoch = scopeEpoch, flight = ++knowledgeActionFlight;
   busy.value = true;
   try {
@@ -2654,7 +2589,7 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
           <section class="reading-document">
         <!-- 采用至结果定位完成前持续加载，保留组件执行请求和失败恢复。 -->
         <div v-if="showUpdates && updatesBusy" class="node-loading" role="status" aria-live="polite" aria-busy="true"><a-spin aria-hidden="true" /><span>加载中</span></div>
-        <KnowledgeUpdates v-if="showUpdates" v-show="!updatesBusy" :workspace-id="workspaceId" :context="ctx()" :nodes="visibleTreeNodes" :formal-nodes="snapshot?.tree.nodes ?? []" :runs="taskList" :updates="visibleWorkTree.updates" :index-loading="resultsLoading" :index-error="resultsLoadError" :scope-node-id="updatesScopeNodeId" :change-id="updatesTarget?.changeId" :focus-id="updatesTarget?.focusId" :focus-run-id="updatesTarget?.focusRunId" v-model:view="candidateView" :recovery-run-id="updatesTarget?.recoveryRunId" :retry-index="retryUpdatesIndex" :after-apply="afterApply" @stop-run="stopGeneration($event)" @focus="rememberUpdateFocus" @preview="updatePreview = $event" :can-write="canWrite" :actions-busy="busy || threadRunning || executionThreadRunning || Boolean(pendingBatch)" @recheck="recheckKnowledgeChange" @review="openReview([$event], false)" @refresh-sources="refreshCandidateSources" @resume-review="resumeCandidateReview" @repair="repairReport" @repair-issue="repairIssue" @return-to-generation="returnToGeneration" @close="closeUpdates" @changed="updatesChanged" @open-file="openWorkspaceFile" @busy="handleUpdatesBusy" @error="(cause, context) => errorText = reportError(cause, 'KNOWLEDGE_UPDATES_FAILED', context)" />
+        <KnowledgeUpdates v-if="showUpdates" v-show="!updatesBusy" :workspace-id="workspaceId" :context="ctx()" :nodes="visibleTreeNodes" :formal-nodes="snapshot?.tree.nodes ?? []" :runs="taskList" :updates="visibleWorkTree.updates" :index-loading="resultsLoading" :index-error="resultsLoadError" :scope-node-id="updatesScopeNodeId" :change-id="updatesTarget?.changeId" :focus-id="updatesTarget?.focusId" :focus-run-id="updatesTarget?.focusRunId" v-model:view="candidateView" :recovery-run-id="updatesTarget?.recoveryRunId" :retry-index="retryUpdatesIndex" :after-apply="afterApply" @stop-run="stopGeneration($event)" @focus="rememberUpdateFocus" @preview="updatePreview = $event" :can-write="canWrite" :actions-busy="busy || threadRunning || executionThreadRunning || Boolean(pendingBatch)" @recheck="recheckKnowledgeChange" @review="openReview([$event], false)" @resume-review="resumeCandidateReview" @repair="repairReport" @repair-issue="repairIssue" @return-to-generation="returnToGeneration" @close="closeUpdates" @changed="updatesChanged" @open-file="openWorkspaceFile" @busy="handleUpdatesBusy" @error="(cause, context) => errorText = reportError(cause, 'KNOWLEDGE_UPDATES_FAILED', context)" />
         <KnowledgeOverview v-else-if="overviewOpen" :snapshot="snapshot" :runs="taskList" :changes="pendingChangeNodes" :loading="loading || Boolean(snapshot && !snapshotStatesReady && !snapshotStatesError)" :state-error="snapshotStatesError" :run-error="resultsLoadError" :can-write="canWrite" :busy="busy || updatesBusy || buildStarting || binding || conversationLoading || taskList.some(run => run.active)" @improve="openQuickGenerate" @discuss="openSpecificationConversation" @updates="openUpdates(null)" @select="selectTreeNode" @retry="retryOverview" @policy="policyOpen = true" />
         <!-- 尚未确定正式正文或候选预览时保持加载，避免先渲染普通正文页。 -->
         <div v-else-if="documentReadError" class="empty" role="alert"><h3>文档读取失败</h3><p>{{ documentReadError.message }}</p><a-button :disabled="busy || updatesBusy" @click="retryReadDocument">重新读取文档</a-button></div>
@@ -2805,11 +2740,10 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
         </div>
       </div>
     </a-modal>
-    <a-modal v-model:open="batchOpen" :title="buildSettingsMode ? '规格库构建设置' : batchSourceContext ? '更新候选并复检' : batchMode === 'review' ? '复检已有文档' : batchRepairReports.length ? '根据报告生成修订版' : '确认批量生成'" :z-index="1100" :closable="!busy && !binding" :mask-closable="!busy && !binding" :keyboard="!busy && !binding" :footer="null" width="min(680px, calc(100vw - 24px))" :style="{ top: '56px' }">
+    <a-modal v-model:open="batchOpen" :title="buildSettingsMode ? '规格库构建设置' : batchMode === 'review' ? '复检已有文档' : batchRepairReports.length ? '根据报告生成修订版' : '确认批量生成'" :z-index="1100" :closable="!busy && !binding" :mask-closable="!busy && !binding" :keyboard="!busy && !binding" :footer="null" width="min(680px, calc(100vw - 24px))" :style="{ top: '56px' }">
       <div class="batch-scroll" :aria-busy="batchReviewLoading">
       <p v-if="buildSettingsMode" class="batch-explanation">目标项目：{{ workspaceName }}</p>
       <p class="batch-explanation">{{ buildSettingsMode ? '保存后同步规格对话及后续构建配置；切换引擎会新建会话并保留草稿。已创建任务保留原配置。默认复检，发现阻断问题时修订一次并再检，结果由你确认采用。' : '本次任务在后台执行，无需打开或切换规格会话。' }}</p>
-      <p v-if="batchSourceContext" class="batch-explanation">只更新当前文件：读取所选候选和最新来源，保留正确内容，提交新版本后自动复检。旧版本保留，新结果仍需你确认采用。</p>
       <section v-if="batchMode !== 'review' || buildSettingsMode" class="batch-model-settings" aria-label="本批次引擎配置">
         <div class="batch-model-heading"><strong>执行引擎</strong></div>
         <div class="batch-model-fields">
@@ -2833,26 +2767,26 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
       <p v-if="batchReviewLoading" class="batch-model-note" role="status">正在读取原生成配置…</p>
       <section v-if="!buildSettingsMode" class="batch-model-settings" aria-label="本批次复检配置">
         <label v-if="batchMode === 'review'" class="review-auto-repair"><span><strong>发现阻断问题后自动修订</strong><small>开启后修订一次并再检；仅提醒不触发修订，新版本仍需确认采用。</small></span><a-switch :checked="batchReviewAutoRepair" aria-label="发现阻断问题后自动修订" :disabled="batchLocked" @update:checked="batchReviewAutoRepair = $event" /></label>
-        <label v-else class="review-auto-repair"><span><strong>{{ batchReviewToggleLabel }}</strong><small>{{ batchIncludesProduct ? '生成后执行复检，但保留产品原文；发现问题后请修订原始资料。' : batchReviewEnabled && !batchReviewAutoRepair ? '生成后复检，但不会自动修改正文。' : '先复检；发现阻断问题时自动修订一次并再检。仅提醒不触发修订，新版本仍需你确认采用。' }}</small></span><a-switch :checked="batchReviewEnabled" :aria-label="batchIncludesProduct ? '生成后复检' : batchReviewToggleLabel" :disabled="batchLocked || Boolean(batchSourceContext)" @update:checked="setPostGenerationReview" /></label>
+        <label v-else class="review-auto-repair"><span><strong>{{ batchReviewToggleLabel }}</strong><small>{{ batchIncludesProduct ? '生成后执行复检，但保留产品原文；发现问题后请修订原始资料。' : batchReviewEnabled && !batchReviewAutoRepair ? '生成后复检，但不会自动修改正文。' : '先复检；发现阻断问题时自动修订一次并再检。仅提醒不触发修订，新版本仍需你确认采用。' }}</small></span><a-switch :checked="batchReviewEnabled" :aria-label="batchIncludesProduct ? '生成后复检' : batchReviewToggleLabel" :disabled="batchLocked" @update:checked="setPostGenerationReview" /></label>
         <p class="batch-model-note">{{ batchMode === 'review' ? '复检已有文档；开启自动修订时，仅阻断问题触发一次修订和再检。' : batchReviewEnabled ? batchIncludesProduct ? '生成后复检；产品资料只报告问题并保留原文。' : '开启后复检并自动修订阻断问题，最多复检两次；提醒不会触发修订，新版本仍需你确认采用。' : '关闭后跳过自动复检，生成内容仍可随后单独复检。' }}</p>
         <p v-if="batchMode === 'review' && batchCatalog?.lastError" class="batch-model-note" role="alert">模型列表读取失败：{{ batchCatalog.lastError }} <a-button type="link" size="small" @click="refreshBatchModels">重试</a-button></p>
       </section>
       <div v-if="!buildSettingsMode" class="batch-settings">
         <div class="batch-settings-grid">
-          <label><span>包含所选目录的后代</span><a-switch :checked="batchIncludeDescendants" :disabled="batchLocked || Boolean(batchSourceContext)" aria-label="包含所选目录的后代" @update:checked="changeBatchDescendants" /></label>
+          <label><span>包含所选目录的后代</span><a-switch :checked="batchIncludeDescendants" :disabled="batchLocked" aria-label="包含所选目录的后代" @update:checked="changeBatchDescendants" /></label>
           <label><span>同时处理知识</span><input v-model.number="batchConcurrency" type="number" min="1" :max="MAX_BATCH_CONCURRENCY" step="1" inputmode="numeric" aria-label="批次并发数" :disabled="batchLocked" @change="normalizeBatchConcurrency" /></label>
         </div>
-        <a-radio-group v-if="batchMode === 'batch' && !batchRepairReports.length && !batchSourceContext" v-model:value="batchStrategy" :disabled="batchLocked"><a-radio value="all">按要求处理选中知识</a-radio><a-radio value="missing">只补齐空白</a-radio></a-radio-group>
+        <a-radio-group v-if="batchMode === 'batch' && !batchRepairReports.length" v-model:value="batchStrategy" :disabled="batchLocked"><a-radio value="all">按要求处理选中知识</a-radio><a-radio value="missing">只补齐空白</a-radio></a-radio-group>
       </div>
       <h3 v-if="!buildSettingsMode" class="batch-section-title">本次范围 · {{ batchTargets.length }} 项</h3>
       <div v-if="!buildSettingsMode" class="batch-preview">
         <div v-for="item in batchTargets" :key="item.id">{{ pathTitle(item) }}</div>
       </div>
-      <a-textarea v-if="!buildSettingsMode && !batchSourceContext && !(batchRevisionRunId && batchMode === 'review')" v-model:value="batchPrompt" :disabled="batchLocked" :rows="3" :placeholder="batchMode === 'review' ? '本次复检重点；自动对照项目和目录要求' : '告诉 AI 目标即可：已有知识会修改补充，没有知识会生成；目录调整会先形成计划'" aria-label="批量生成要求" />
-      <p v-if="batchError" class="page-error" role="alert">{{ batchError }}<a-button v-if="batchSourceContext && !pendingBatch" type="link" size="small" @click="refreshBatchModels">重新读取模型</a-button></p>
+      <a-textarea v-if="!buildSettingsMode && !(batchRevisionRunId && batchMode === 'review')" v-model:value="batchPrompt" :disabled="batchLocked" :rows="3" :placeholder="batchMode === 'review' ? '本次复检重点；自动对照项目和目录要求' : '告诉 AI 目标即可：已有知识会修改补充，没有知识会生成；目录调整会先形成计划'" aria-label="批量生成要求" />
+      <p v-if="batchError" class="page-error" role="alert">{{ batchError }}</p>
       <p v-if="pendingBatch" class="batch-model-note">重试沿用原请求；需要调整时可放弃本次恢复，已有任务与产物保留在任务记录中。<a-button size="small" :disabled="busy" @click="resetPendingGeneration('batch')">重新配置</a-button></p>
       </div>
-      <div class="batch-submit"><a-button :disabled="busy || binding" @click="batchOpen = false">取消</a-button><a-button v-if="buildSettingsMode" type="primary" :loading="binding" :disabled="modelSettingsBlocked || batchCatalog?.loading" @click="saveBuildSettings">{{ pendingBuildIds ? '保存并开始生成' : '保存构建设置' }}</a-button><a-button v-else type="primary" :loading="busy" :disabled="!batchTargets.length || !canWrite || threadRunning || (batchMode !== 'review' && Boolean(activeRun?.active)) || batchCatalog?.loading || batchReviewLoading || (batchMode === 'review' || batchSourceContext && !pendingBatch) && Boolean(batchError)" @click="submitBatch">{{ pendingBatch ? '重试原任务' : batchSourceContext ? '更新候选并复检' : batchMode === 'review' ? '开始复检' : batchRepairReports.length ? '开始生成修订版' : '开始生成' }}</a-button></div>
+      <div class="batch-submit"><a-button :disabled="busy || binding" @click="batchOpen = false">取消</a-button><a-button v-if="buildSettingsMode" type="primary" :loading="binding" :disabled="modelSettingsBlocked || batchCatalog?.loading" @click="saveBuildSettings">{{ pendingBuildIds ? '保存并开始生成' : '保存构建设置' }}</a-button><a-button v-else type="primary" :loading="busy" :disabled="!batchTargets.length || !canWrite || threadRunning || (batchMode !== 'review' && Boolean(activeRun?.active)) || batchCatalog?.loading || batchReviewLoading || batchMode === 'review' && Boolean(batchError)" @click="submitBatch">{{ pendingBatch ? '重试原任务' : batchMode === 'review' ? '开始复检' : batchRepairReports.length ? '开始生成修订版' : '开始生成' }}</a-button></div>
     </a-modal>
 
     <a-modal v-model:open="changeHistoryOpen" title="修改记录" width="min(1100px, calc(100vw - 24px))" :style="{ top: '56px' }" :body-style="{ height: 'min(680px, calc(100dvh - 180px))', display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' }"><p class="batch-explanation">查看会话提出的修改、审批结果和历史依据，按状态筛选后核对具体差异。</p>

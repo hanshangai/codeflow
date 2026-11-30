@@ -122,7 +122,6 @@ export type KnowledgeGenerateInput = {
   concurrency?: number;
   reviewConfig?: KnowledgeReviewConfig;
   repairReports?: Array<{ nodeId: string; reportId: string }>;
-  sourceRevisions?: Array<{ nodeId: string; revisionId: string }>;
   changePaths?: string[];
   maintenance?: boolean;
   maintenanceRequirementNodeIds?: string[];
@@ -232,9 +231,6 @@ export class KnowledgeGenerationService {
     const reviewConfig = this.reviewConfig(input.reviewConfig, { enabled: true, model, effort, ...(input.mode === "build" ? { autoRepair: true, maxRounds: 2 } : {}) });
     if (input.mode === "review" && !reviewConfig.enabled) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "复检任务必须启用复检", 400);
     const repairReports = this.repairReports(input.repairReports);
-    const sourceRevisions = this.sourceRevisions(input.sourceRevisions);
-    if (sourceRevisions.length && (input.mode !== "batch" || input.strategy !== "all" || input.includeDescendants || repairReports.length)) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "更新来源须明确选择待更新候选，不能混用目录扩展或报告修订", 400);
-    if (sourceRevisions.length && !reviewConfig.enabled) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "更新来源必须启用复检", 400);
     if (repairReports.length && (input.mode !== "batch" || input.strategy !== "all")) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "按报告修订须选择更新知识", 400);
     const id = `run_${knowledgeHash(knowledgeId(input.requestId)).slice(0, 32)}`;
     const owner = this.assertOwner(ownerThreadId);
@@ -243,7 +239,7 @@ export class KnowledgeGenerationService {
     if (!Array.isArray(changePaths) || changePaths.length > 10000) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "变更路径清单无效", 400);
     const paths = [...new Set(changePaths.map(value => this.store.sourcePath(value)))].sort();
     const maintenanceRequirementNodeIds = [...new Set((input.maintenanceRequirementNodeIds ?? []).map(knowledgeId))].sort();
-    const requestHash = knowledgeHash(knowledgeJson({ mode: input.mode, ownerThreadId, prompt, strategy: input.strategy, includeDescendants: input.includeDescendants, selectedNodeIds, engine: input.engine, model, effort, concurrency, reviewConfig, repairReports, ...(sourceRevisions.length ? { sourceRevisions } : {}) }));
+    const requestHash = knowledgeHash(knowledgeJson({ mode: input.mode, ownerThreadId, prompt, strategy: input.strategy, includeDescendants: input.includeDescendants, selectedNodeIds, engine: input.engine, model, effort, concurrency, reviewConfig, repairReports }));
     if (this.store.files.exists(`${this.store.root}/runs/${id}/plan.json`)) {
       const previous = this.view(id);
       if (previous.requestHash ? previous.requestHash !== requestHash : previous.mode !== input.mode || previous.ownerThreadId !== ownerThreadId || previous.prompt !== prompt || previous.strategy !== input.strategy || previous.includeDescendants !== input.includeDescendants || knowledgeJson(previous.selectedNodeIds) !== knowledgeJson(selectedNodeIds) || previous.engine !== input.engine || previous.model !== model || previous.effort !== effort || (previous.concurrency ?? 1) !== concurrency || knowledgeJson(previous.reviewConfig) !== knowledgeJson(reviewConfig) || knowledgeJson(previous.repairReports ?? []) !== knowledgeJson(repairReports)) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_CONFLICT", "同一生成请求 ID 已用于不同要求");
@@ -261,17 +257,18 @@ export class KnowledgeGenerationService {
       for (const node of input.includeDescendants ? this.store.scope(id, tree) : [this.store.node(id, tree)]) ids.add(node.id);
     }
     const nodes = tree.nodes.filter(n => ids.has(n.id) && n.contentMode !== "directory" && n.contentMode !== "reference" && (input.mode === "review" || this.store.category(n.id, tree) !== "product") && (input.mode === "review" ? this.reviewTarget(n.id) !== null : input.strategy === "all" || this.reviewTarget(n.id) === null));
-    if (sourceRevisions.some(source => !nodes.some(node => node.id === source.nodeId)) || sourceRevisions.length && nodes.length !== sourceRevisions.length) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_SCOPE_INVALID", "更新来源只能处理明确绑定候选的文档");
     if (!nodes.length && input.mode !== "build") throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", input.mode === "review" ? "所选范围没有可复检的文档" : "所选范围没有待生成知识", 400);
     const run: KnowledgeGenerationRun = {
       schemaVersion: 1, id, createdAt: new Date().toISOString(), mode: input.mode, nodeId: null,
       ownerThreadId, selectedNodeIds, includeDescendants: input.includeDescendants, strategy: input.strategy,
-      prompt, engine: input.engine, model, effort, concurrency, reviewConfig, repairReports, ...(sourceRevisions.length ? { sourceRevisions } : {}), requestHash, treeHash: hash, proposedTree: null,
+      prompt, engine: input.engine, model, effort, concurrency, reviewConfig, repairReports, requestHash, treeHash: hash, proposedTree: null,
       rationale: input.mode === "build" ? "已固定构建范围，待检查已有资料并确定需要生成的内容。" : `已固定 ${nodes.length} 个知识，${input.mode === "review" ? "复检已有文档" : input.strategy === "missing" ? "仅补齐空白文档" : "按当前要求处理已有或空白知识"}；新增目录不会自动加入本任务。`,
       gaps: [], items: [], phase: "planned", error: null,
       baseTree: tree,
-      ...(input.mode === "build" ? { changePaths: paths, maintenance: input.maintenance === true,
+      ...(input.mode === "build" ? { changePaths: paths,
         ...(maintenanceRequirementNodeIds.length ? { maintenanceRequirementNodeIds } : {}) } : {}),
+      // 定时维护标记同时用于批量交付的同内容去重，不随任务模式丢失。
+      ...(input.maintenance === true ? { maintenance: true } : {}),
     };
     run.items = input.mode === "build" ? [] : this.makeItems(run, nodes, tree);
     for (const repair of repairReports) {
@@ -437,13 +434,8 @@ export class KnowledgeGenerationService {
       const actualScopes = this.store.ancestry(nodeId, tree).map(node => ({ id: node.id, sourceScope: node.sourceScope }));
       if (knowledgeJson(generatedScopes) !== knowledgeJson(actualScopes)) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_CONFLICT", "来源范围已变化，请重新生成或复检");
     }
-    try { scoped.parseSources(document.sources, true); }
-    catch (error) {
-      if (error instanceof KnowledgeAssetError && error.code === "KNOWLEDGE_ASSET_SOURCE_CHANGED") {
-        throw new KnowledgeAssetError(error.code, `${error.message}；请更新候选并复检，单独复检不会更新此版本的生成来源`);
-      }
-      throw error;
-    }
+    // 源文件后续变化不再阻断采用；漂移交给生成或定时更新重新核对。
+    scoped.parseSources(document.sources, false);
     if ((item.reviewConfig ?? run.reviewConfig)?.enabled) {
       const report = new KnowledgeReviewStore(scoped).latest(nodeId, revisionId);
       if (!report) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_CONFLICT", "文档尚未复检，请完成复检后采用");
@@ -887,15 +879,6 @@ export class KnowledgeGenerationService {
     if (new Set(result.map(item => item.nodeId)).size !== result.length) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "同一知识只能选择一份修订报告", 400);
     return result;
   }
-  /** 解析确切旧候选列表；节点去重，文档存在和选区由创建任务入口验证。 */
-  private sourceRevisions(raw: unknown): Array<{ nodeId: string; revisionId: string }> {
-    if (raw === undefined) return [];
-    if (!Array.isArray(raw) || raw.length > 200) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "待更新候选列表无效", 400);
-    const result = raw.map(value => { const item = knowledgeRecord(value); return { nodeId: knowledgeId(item.nodeId), revisionId: knowledgeId(item.revisionId) }; }).sort((a, b) => a.nodeId.localeCompare(b.nodeId));
-    if (new Set(result.map(item => item.nodeId)).size !== result.length) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "每个文件只能更新一个候选版本", 400);
-    return result;
-  }
-
   private reviewTarget(nodeId: string, store = this.store): string | null {
     const detail = store.detail(nodeId);
     return detail.drafts[0]?.id ?? detail.current?.revision.id ?? null;
@@ -1011,15 +994,12 @@ export class KnowledgeGenerationService {
       activities.delete(key);
     });
   }
-  /** 冻结生成范围和要求；来源更新只继承旧候选可追溯的用户要求及身份。 */
+  /** 冻结生成范围、用户要求和源文件基线。 */
   private makeItems(run: KnowledgeGenerationRun, nodes: KnowledgeAssetNode[], tree: KnowledgeAssetTree): KnowledgeGenerationItem[] {
     return nodes.map(n => {
       const inheritedInstructions = this.store.effectiveInstructions(n.id, tree);
-      const source = run.sourceRevisions?.find(source => source.nodeId === n.id);
-      const requirements = source ? this.store.revisionRequirementTexts(this.store.readRevision(n.id, source.revisionId)) : [];
       return { id: `item_${crypto.randomUUID()}`, nodeId: n.id, title: n.title, expectedHash: this.store.currentHash(n.id), inheritedInstructions,
-        instructions: [inheritedInstructions, run.prompt, ...requirements.filter(text => !inheritedInstructions.includes(text) && text !== run.prompt)].filter(Boolean).join("\n\n"), status: run.mode === "review" ? "completed" as const : "pending" as const,
-        ...(source ? { repairRevisionId: source.revisionId } : {}),
+        instructions: [inheritedInstructions, run.prompt].filter(Boolean).join("\n\n"), status: run.mode === "review" ? "completed" as const : "pending" as const,
         revisionId: run.mode === "review" ? this.reviewTarget(n.id) : null, executionThreadId: null, error: null,
         ...(run.reviewConfig && this.store.category(n.id, tree) === "product" ? { reviewConfig: { ...run.reviewConfig, autoRepair: false } } : {}),
         ...(run.reviewConfig?.enabled ? { review: { status: "pending" as const, reportId: null, round: 0, maxRounds: run.reviewConfig.maxRounds ?? KNOWLEDGE_MAX_REVIEW_ROUNDS, error: null } } : {}) };
@@ -1414,6 +1394,22 @@ export class KnowledgeGenerationService {
     this.store.saveRun(run);
   }
 
+  /** 定时维护交付与已采用正文一致时不算变更：登记不采用回执，避免待确认提示和次日重复生成。 */
+  private dismissUnchangedMaintenanceItem(run: KnowledgeGenerationRun, item: KnowledgeGenerationItem): void {
+    if (!run.maintenance || item.status !== "completed" || !item.revisionId || item.error) return;
+    if (!["passed", "passed_with_warnings"].includes(item.review?.status ?? "")) return;
+    // 新目录节点还没有正式正文，不存在“无变化”判断。
+    if (!this.store.readTree().tree.nodes.some(node => node.id === item.nodeId)) return;
+    const current = this.store.detail(item.nodeId).current;
+    if (!current || this.context(run).readRevision(item.nodeId, item.revisionId).content !== current.content) return;
+    if (run.dismissals?.some(receipt => receipt.nodeId === item.nodeId && receipt.revisionId === item.revisionId)) return;
+    run.dismissals = [...(run.dismissals ?? []), {
+      nodeId: item.nodeId, revisionId: item.revisionId, baseHash: item.expectedHash ?? null,
+      fingerprint: item.maintenanceFingerprint ?? knowledgeHash(`untracked:${run.id}:${item.revisionId}`),
+      userId: "定时更新", createdAt: Date.now(),
+    }];
+  }
+
   /** 执行单项生成和复检；提交后失败保留版本，并等待显式恢复后再复检。 */
   private async processItem(run: KnowledgeGenerationRun, item: KnowledgeGenerationItem, activity: Activity): Promise<void> {
     this.assertActive(activity);
@@ -1496,6 +1492,7 @@ export class KnowledgeGenerationService {
         }
       }
       this.assertActive(activity);
+      this.dismissUnchangedMaintenanceItem(run, item);
       this.store.saveRun(run);
     } finally {
       activity.activeItemIds.delete(item.id);

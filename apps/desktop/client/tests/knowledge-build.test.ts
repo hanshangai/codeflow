@@ -1024,7 +1024,7 @@ test("空项目的明确长期要求完成规划、生成和默认独立复检�
   const adopted = store.readTree();
   store.saveTree({ ...adopted.tree, instructions: updatedRequirement }, adopted.hash);
   const latestReviews = new KnowledgeReviewStore(store);
-  assert.equal(latestReviews.list("new-rule")[0]?.stale, true);
+  assert.equal(latestReviews.list("new-rule")[0]?.stale, false, "项目要求变化不使既有复检结论失效");
   const updatedSnapshot = latestReviews.snapshot("new-rule", result.items[0]!.revisionId!);
   assert.equal(latestReviews.requirementEvidence(updatedSnapshot, { ...evidence, requirement: updatedRequirement }).requirement, updatedRequirement);
 });
@@ -1111,10 +1111,11 @@ test("规格生成和复检拒绝候选计划自拟要求，真实祖先要求�
   const reviews = new KnowledgeReviewStore(store.forRun(run.id));
   const snapshot = reviews.snapshot("new-rule", result.items[0]!.revisionId!);
   const report = { runId: run.id, engine: "codex" as const, model: null, effort: null, outcome: "passed" as const, summary: "核对已确认要求", issues: [], sources: [evidence] };
+  const prior = reviews.list("new-rule")[0]!;
   const adopted = store.readTree();
   store.saveTree({ ...adopted.tree, instructions: "新的正式项目要求" }, adopted.hash);
-  assert.throws(() => reviews.save(snapshot, report), /复检期间文档或生成要求已变化/);
-  assert.equal(reviews.list("new-rule")[0]?.stale, true);
+  reviews.save(snapshot, report);
+  assert.equal(reviews.list("new-rule").find(candidate => candidate.id === prior.id)?.stale, false);
 });
 
 test("更新已采用规格可保留原用户来源，采用新版本不使同版复检过期", async t => {
@@ -1224,17 +1225,17 @@ test("原文引用只采用关系，预览后来源漂移必须重新确认", as
   assert.equal(store.detail("original").reference?.state, "unchanged");
 });
 
-test("整批只读检查不跨请求缓存，生成来源变化后预览阻断且旧预览不能采用", async t => {
+test("生成来源变化不再阻断预览，仍按已复检版本采用", async t => {
   const { service, store, root, begin } = fixture(t, engine([node("a"), node("b")]));
   const run = begin(); service.start(run.id); await settle(service, run.id);
   const preview = service.preview(run.id);
   assert.ok(preview.items.every(item => item.canApply));
   fs.writeFileSync(path.join(root, "src", "a.ts"), "export const allowed = false;\n", "utf8");
   const changed = service.preview(run.id);
-  assert.ok(changed.items.every(item => !item.canApply && item.reason?.includes("来源已变化")));
-  assert.throws(() => service.apply(run.id, adoption(preview)), /预览后/);
-  assert.equal(store.currentRevisionId("a"), null);
-  assert.equal(store.currentRevisionId("b"), null);
+  assert.ok(changed.items.every(item => item.canApply));
+  service.apply(run.id, adoption(preview));
+  assert.equal(store.currentRevisionId("a"), preview.items.find(item => item.nodeId === "a")?.revisionId);
+  assert.equal(store.currentRevisionId("b"), preview.items.find(item => item.nodeId === "b")?.revisionId);
 });
 
 test("采用校验确切版本，原生成会话失效不阻断项目维护入口", async t => {
@@ -1373,7 +1374,7 @@ test("不采用只处理本版本，不吞掉生成之后的新来源变化", as
   assert.equal(service.preview(run.id).items[0]?.dismissed, true);
 });
 
-test("未写入来源漂移后可终止采用，保留可见结果并解除项目采用门禁", async t => {
+test("未写入项失败后可终止采用，保留可见结果并解除项目采用门禁", async t => {
   for (const existing of [false, true]) {
     const generated = [node("a"), node("b")];
     const execute = engine(generated);
@@ -1400,7 +1401,6 @@ test("未写入来源漂移后可终止采用，保留可见结果并解除项�
     assert.throws(() => service.apply(run.id, input), /磁盘错误/);
     const aVersion = store.currentRevisionId("a");
     fs.appendFileSync(path.join(root, "src", "b.ts"), "// 仅未写入来源变化\n", "utf8");
-    assert.throws(() => service.apply(run.id, input), /来源.*变化|来源已变化/);
     const result = service.cancelAdoption(run.id, input.requestId, "owner");
     assert.equal(result.adoptions?.[0]?.cancelled, true);
     assert.equal(result.adoptions?.[0]?.completed, false);

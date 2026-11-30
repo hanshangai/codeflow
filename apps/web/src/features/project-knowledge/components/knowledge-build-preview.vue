@@ -10,10 +10,10 @@ import DiffViewer from "../../chat/components/diff-viewer.vue";
 import KnowledgeReviewReport from "./knowledge-review-report.vue";
 import { knowledgeAdoptionSelection, knowledgeSelectedNodes, knowledgeTreeRows } from "../knowledgeTreeModel";
 import type { KnowledgeDocumentContext } from "../knowledgeWorkTreeModel";
-import { knowledgeDocumentReviewActivity, knowledgeItemNeedsReview, knowledgeReviewNeedsSourceRefresh } from "../knowledgeReviewModel";
+import { knowledgeDocumentReviewActivity, knowledgeItemNeedsReview } from "../knowledgeReviewModel";
 
 const props = withDefaults(defineProps<{ workspaceId: string; context: ApiRequestContext; run: KnowledgeGenerationRunView; runs?: KnowledgeGenerationRunView[]; nodes?: KnowledgeAssetNode[]; canWrite: boolean; actionsBusy?: boolean; canStartTask?: boolean; embedded?: boolean; recoveryOnly?: boolean; suppliedPreview?: KnowledgeGenerationPreview | null; restrictionReason?: string | null; allowAdoption?: boolean; scopeNodeId?: string | null; focus?: { nodeId: string; revisionId?: string | null; selectOnly?: boolean } | null }>(), { allowAdoption: true, canStartTask: true });
-const emit = defineEmits<{ changed: [run: KnowledgeGenerationRunView]; busy: [value: boolean]; openFile: [path: string]; review: [nodeId: string]; refreshSources: [context: KnowledgeDocumentContext]; resumeReview: [context: KnowledgeDocumentContext]; repair: [report: KnowledgeReviewReportView]; repairIssue: [report: KnowledgeReviewReportView, issue: KnowledgeReviewIssue]; returnToGeneration: [report: KnowledgeReviewReportView, runId: string]; error: [error: unknown, context: { runId: string; nodeId: string | null }] }>();
+const emit = defineEmits<{ changed: [run: KnowledgeGenerationRunView]; busy: [value: boolean]; openFile: [path: string]; review: [nodeId: string]; resumeReview: [context: KnowledgeDocumentContext]; repair: [report: KnowledgeReviewReportView]; repairIssue: [report: KnowledgeReviewReportView, issue: KnowledgeReviewIssue]; returnToGeneration: [report: KnowledgeReviewReportView, runId: string]; error: [error: unknown, context: { runId: string; nodeId: string | null }] }>();
 const preview = shallowRef<KnowledgeGenerationPreview | null>(null);
 const selected = ref<string[]>([]), selectedId = ref<string | null>(null);
 const detail = shallowRef<KnowledgeAssetDetail | null>(null), document = shallowRef<KnowledgeAssetDocument | null>(null);
@@ -60,21 +60,17 @@ const productDocument = computed(() => {
 const currentItem = computed(() => selectedId.value ? items.value.get(selectedId.value) : null);
 const executionItem = computed(() => props.run.items.find(item => item.nodeId === selectedId.value && item.revisionId === document.value?.revision.id));
 const latestReport = computed(() => [...reports.value].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id))[0]);
-/** 生成证据已过期时必须交付新候选，单独复检不能更新不可变版本。 */
-const sourceRefreshRequired = computed(() => Boolean(document.value && !productDocument.value
-  && (currentItem.value ? currentItem.value.reasonCode === "KNOWLEDGE_ASSET_SOURCE_CHANGED" : knowledgeReviewNeedsSourceRefresh(executionItem.value))));
 const readyToAdopt = computed(() => Boolean(currentItem.value?.canApply && !currentItem.value.applied && !currentItem.value.dismissed));
 const readyMessage = computed(() => latestReport.value?.outcome === "passed_with_warnings" ? "复检通过，可采用此版本；提醒不阻断采用。" : "此版本已就绪，可确认采用。");
 const documentActivity = computed(() => node.value && document.value ? knowledgeDocumentReviewActivity(props.runs ?? [props.run], node.value.id, document.value.revision.id) : null);
 const reviewBusy = computed(() => saving.value || props.actionsBusy || props.run.active || Boolean(documentActivity.value) || Boolean(pendingApply.value));
 /** 重新复检只避开本文档正被处理的情况，原任务处理其他知识时不阻塞。 */
 const restartReviewBusy = computed(() => saving.value || props.actionsBusy || Boolean(documentActivity.value) || Boolean(pendingApply.value));
-const canResumeReview = computed(() => !sourceRefreshRequired.value && ["build", "batch", "review"].includes(props.run.mode) && Boolean(executionItem.value && knowledgeItemNeedsReview(executionItem.value)));
+const canResumeReview = computed(() => ["build", "batch", "review"].includes(props.run.mode) && Boolean(executionItem.value && knowledgeItemNeedsReview(executionItem.value)));
 const canReviewVersion = computed(() => document.value?.revision.id === (detail.value?.drafts[0]?.id ?? detail.value?.current?.revision.id));
 /** 用简短状态指引当前候选的下一步，具体问题保留在复检报告。 */
 const reviewGuidance = computed(() => {
-  if (!document.value || !(currentItem.value?.reason || props.restrictionReason || sourceRefreshRequired.value) || currentItem.value?.applied || currentItem.value?.dismissed) return null;
-  if (sourceRefreshRequired.value) return currentItem.value?.reason ?? "生成来源已变化，请更新候选并复检；原版本会保留。";
+  if (!document.value || !(currentItem.value?.reason || props.restrictionReason) || currentItem.value?.applied || currentItem.value?.dismissed) return null;
   if (reportsLoading.value) return "正在读取复检结果…";
   if (reportsReadError.value) return "复检报告读取失败，请重新读取报告。";
   const report = latestReport.value;
@@ -480,14 +476,13 @@ defineExpose({ hasRecovery: () => Boolean(pendingApply.value || maintenancePendi
             <p v-if="specificationPaths !== null" class="specification-scope" :title="specificationPaths.join('、')">规格适用范围：{{ specificationPaths.length ? specificationPaths.join('、') : '整个项目' }}</p>
             <span v-if="currentItem?.applied">已采用</span>
           </div>
-          <a-alert v-if="documentActivity || readyToAdopt || (currentItem?.reason || restrictionReason || sourceRefreshRequired) && !currentItem?.applied" class="review-notice" :type="documentActivity ? 'info' : readyToAdopt ? 'success' : 'warning'" :role="documentActivity || readyToAdopt ? 'status' : 'alert'" :aria-busy="Boolean(documentActivity)" show-icon data-testid="knowledge-review-notice">
+          <a-alert v-if="documentActivity || readyToAdopt || (currentItem?.reason || restrictionReason) && !currentItem?.applied" class="review-notice" :type="documentActivity ? 'info' : readyToAdopt ? 'success' : 'warning'" :role="documentActivity || readyToAdopt ? 'status' : 'alert'" :aria-busy="Boolean(documentActivity)" show-icon data-testid="knowledge-review-notice">
             <template v-if="documentActivity" #icon><LoadingOutlined spin aria-hidden="true" /></template>
             <template #message>
               <div class="review-notice-row">
                 <span class="review-notice-text" :title="reportsReadError ?? executionItem?.review?.error?.message ?? currentItem?.reason ?? undefined">{{ documentActivity ?? (readyToAdopt ? readyMessage : reviewGuidance ?? currentItem?.reason ?? restrictionReason) }}</span>
-                <a-space v-if="!documentActivity && reviewGuidance && document" wrap :size="6">
-                  <a-button v-if="sourceRefreshRequired && canStartTask" type="primary" size="small" :disabled="!canWrite || reviewBusy" @click="emit('refreshSources', { nodeId: node.id, runId: run.id, revisionId: document.revision.id })">更新候选并复检</a-button>
-                  <a-button v-else-if="canResumeReview" type="primary" size="small" :disabled="!canWrite || reviewBusy || reportsLoading || Boolean(reportsReadError)" @click="emit('resumeReview', { nodeId: node.id, runId: run.id, revisionId: document.revision.id })">{{ executionItem?.review?.status === 'failed' ? '重试复检' : '继续复检' }}</a-button>
+                <a-space v-if="!documentActivity && reviewGuidance && document && canResumeReview" wrap :size="6">
+                  <a-button type="primary" size="small" :disabled="!canWrite || reviewBusy || reportsLoading || Boolean(reportsReadError)" @click="emit('resumeReview', { nodeId: node.id, runId: run.id, revisionId: document.revision.id })">{{ executionItem?.review?.status === 'failed' ? '重试复检' : '继续复检' }}</a-button>
                 </a-space>
               </div>
             </template>
@@ -500,7 +495,7 @@ defineExpose({ hasRecovery: () => Boolean(pendingApply.value || maintenancePendi
               <div class="preview-body"><MarkdownContent :text="document.content" :workspace-id="workspaceId" /></div>
             </div>
             <div v-else class="preview-pane">
-              <div class="preview-body"><a-spin v-if="reportsLoading" aria-label="正在加载复检报告" /><template v-else-if="reportsReadError"><a-alert type="error" show-icon message="复检报告读取失败" :description="reportsReadError" /><a-button size="small" @click="retryReports">重新读取报告</a-button></template><KnowledgeReviewReport v-else :reports="reports" :loading="false" :busy="reviewBusy" :restart-busy="restartReviewBusy || reportsLoading || Boolean(reportsReadError)" :can-write="canWrite" :can-start-task="canStartTask" :can-review-version="canReviewVersion" :can-repair="!productDocument" :source-refresh-required="sourceRefreshRequired" :pending="canResumeReview && executionItem?.review?.status === 'pending'" :failure="executionItem?.review?.error?.message" :generation-thread-id="executionItem?.executionThreadId" @review="emit('review', node.id)" @repair="emit('repair', $event)" @repair-issue="(report, issue) => emit('repairIssue', report, issue)" @return-to-generation="emit('returnToGeneration', $event, run.id)" /></div>
+              <div class="preview-body"><a-spin v-if="reportsLoading" aria-label="正在加载复检报告" /><template v-else-if="reportsReadError"><a-alert type="error" show-icon message="复检报告读取失败" :description="reportsReadError" /><a-button size="small" @click="retryReports">重新读取报告</a-button></template><KnowledgeReviewReport v-else :reports="reports" :loading="false" :busy="reviewBusy" :restart-busy="restartReviewBusy || reportsLoading || Boolean(reportsReadError)" :can-write="canWrite" :can-start-task="canStartTask" :can-review-version="canReviewVersion" :can-repair="!productDocument" :pending="canResumeReview && executionItem?.review?.status === 'pending'" :failure="executionItem?.review?.error?.message" :generation-thread-id="executionItem?.executionThreadId" @review="emit('review', node.id)" @repair="emit('repair', $event)" @repair-issue="(report, issue) => emit('repairIssue', report, issue)" @return-to-generation="emit('returnToGeneration', $event, run.id)" /></div>
             </div>
           </template>
           <div v-else class="preview-body">
