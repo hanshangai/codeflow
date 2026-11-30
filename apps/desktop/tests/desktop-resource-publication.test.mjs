@@ -47,7 +47,7 @@ async function fixture(t) {
 }
 
 /** 构造一份 schema 3 共享资源；三平台共用同一归档和清单。 */
-async function sharedFixture(t) {
+async function sharedFixture(t, environment = "test") {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "desktop-shared-resource-publication-"));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const keys = crypto.generateKeyPairSync("ed25519");
@@ -68,7 +68,7 @@ async function sharedFixture(t) {
   }
   await fs.writeFile(privateKeyFile, keys.privateKey.export({ format: "pem", type: "pkcs8" }));
   await fs.writeFile(trustFile, JSON.stringify({ fixture: keys.publicKey.export({ format: "pem", type: "spki" }) }));
-  const plan = { schemaVersion: 1, environment: "test", releaseId: "desktop-2026.11.11.02", version: "2026.11.11.02",
+  const plan = { schemaVersion: 1, environment, releaseId: "desktop-2026.11.11.02", version: "2026.11.11.02",
     webVersion: "2026.11.11.02", clientVersion: "2026.11.11.02", protocolVersion: 1, capabilityVersion: 1, dbSchemaVersion: 103,
     platformSet: targets, sourceCommit: "0".repeat(40), keyId: "fixture",
     createdAt: "2026-11-11T00:00:00.000Z", expiresAt: "2099-01-01T00:00:00.000Z" };
@@ -83,6 +83,16 @@ async function sharedFixture(t) {
   return { root, plan, trustFile, artifactsRoot, sharedBundleDir: platformDir, sharedResourcesDir: resources,
     outputDir: path.join(root, "publication") };
 }
+
+test("production schema 3 publication reuses one archive for every target", async t => {
+  const f = await sharedFixture(t, "production");
+  const result = await prepareResourcePublication({ plan: f.plan, artifactsRoot: f.artifactsRoot, outputDir: f.outputDir,
+    trustFile: f.trustFile, sharedBundleDir: f.sharedBundleDir, sharedResourcesDir: f.sharedResourcesDir });
+  assert.deepEqual(result.publishInput.variants.map(item => `${item.platform}/${item.arch}`),
+    ["win32/x64", "darwin/x64", "darwin/arm64"]);
+  assert.equal(new Set(result.publishInput.variants.map(item => item.archiveSha256)).size, 1);
+  assert.equal((await verifyResourcePublication({ outputDir: f.outputDir, trustFile: f.trustFile })).publishInput.variants.length, 3);
+});
 
 test("shared schema 3 publication reuses one archive for every target", async t => {
   const f = await sharedFixture(t);

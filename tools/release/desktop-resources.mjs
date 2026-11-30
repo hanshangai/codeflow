@@ -131,7 +131,7 @@ export async function verifySharedResourceBaseline({ resourcesDir, plan, trustFi
     || manifest.keyId !== plan.keyId || (manifest.schemaVersion === 3 && JSON.stringify(manifest.targets) !== JSON.stringify(plan.platformSet))) {
     throw new Error(`DESKTOP_SHARED_RESOURCE_PLAN_MISMATCH: ${target.key}`);
   }
-  if (manifest.schemaVersion === 3 && plan.environment !== "test") throw new Error("DESKTOP_SHARED_RESOURCES_TEST_ONLY");
+  if (plan.environment === "production" && manifest.schemaVersion !== 3) throw new Error("DESKTOP_SHARED_RESOURCE_SCHEMA_REQUIRED");
   if (manifest.schemaVersion === 3) {
     // 共享资源必须与同目录 bundle 的清单/归档一致，避免安装器嵌入 A 而服务器发布 B。
     const bundleDir = path.join(path.dirname(resourcesDir), "bundle");
@@ -162,7 +162,6 @@ export async function buildDesktopResources({ root, plan, outputDir, privateKeyF
   const target = currentDesktopPlatform();
   if (!plan.platformSet.includes(target.key)) throw new Error(`DESKTOP_PLAN_PLATFORM_MISSING: ${target.key}`);
   if (sharedTargets !== null) {
-    if (plan.environment !== "test") throw new Error("DESKTOP_SHARED_RESOURCES_TEST_ONLY");
     if (!Array.isArray(sharedTargets) || !sharedTargets.length) throw new Error(`DESKTOP_SHARED_TARGETS_INVALID: ${target.key}`);
     const canonical = ["win32/x64", "darwin/x64", "darwin/arm64"].filter(key => sharedTargets.includes(key));
     if (!sharedTargets.includes(target.key) || sharedTargets.length !== plan.platformSet.length

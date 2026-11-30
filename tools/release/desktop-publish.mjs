@@ -84,7 +84,7 @@ async function verifyBundle({ bundleDir, trustFile, plan, platform, arch }) {
 
 /** 在 publication 目录上复验资源包；登记前不信任本地生成结果。 */
 export async function verifyResourcePublication({ outputDir, trustFile, trustedKeysFile, plan: expectedPlan = null }) {
-  const { assertTrustedReleaseKeys, releaseBundleSupportsTarget, verifyReleaseBundlePayload, verifyReleaseBundleSignature, extractReleaseBundle } = await loadSigning();
+  const { assertTrustedReleaseKeys, releaseBundleSupportsTarget, releaseBundleTargets, verifyReleaseBundlePayload, verifyReleaseBundleSignature, extractReleaseBundle } = await loadSigning();
   const trustPath = trustFile ?? trustedKeysFile;
   const plan = await readJson(path.join(outputDir, "desktop-release-plan.json"));
   const input = await readJson(path.join(outputDir, "publish-input.json"));
@@ -103,7 +103,6 @@ export async function verifyResourcePublication({ outputDir, trustFile, trustedK
     const target = path.join(outputDir, "artifacts", variant.archiveSha256);
     const manifest = verifyReleaseBundleSignature(await readJson(path.join(target, "manifest.json")), trustedKeys,
       { platform, arch, requireFresh: true });
-    if (manifest.schemaVersion === 3 && plan.environment !== "test") throw new Error("DESKTOP_SHARED_RESOURCES_TEST_ONLY");
     if (manifest.releaseId !== plan.releaseId || manifest.version !== plan.version || manifest.webVersion !== plan.webVersion
       || manifest.clientVersion !== plan.clientVersion || manifest.protocolVersion !== plan.protocolVersion
       || manifest.capabilityVersion !== plan.capabilityVersion || manifest.dbSchemaVersion !== plan.dbSchemaVersion
@@ -121,6 +120,11 @@ export async function verifyResourcePublication({ outputDir, trustFile, trustedK
       await extractReleaseBundle({ archivePath, stagingDir: scratch, manifest });
       await verifyReleaseBundlePayload({ directory: scratch, manifest, trustedKeys, platform, arch,
         requireFresh: true, requireHeldStartup: true });
+      const runtime = await readJson(path.join(scratch, "client/desktop-runtime.json"));
+      if (!releaseBundleTargets(manifest).every(target => {
+        const [targetPlatform, targetArch] = target.split("/");
+        return runtimeSupportsTarget(runtime, targetPlatform, targetArch);
+      })) throw new Error(`DESKTOP_RESOURCE_RUNTIME_MISMATCH: ${key}`);
     } finally {
       await fs.rm(scratch, { recursive: true, force: true });
     }
@@ -161,7 +165,6 @@ export async function prepareResourcePublication({ plan, artifactsRoot, outputDi
       try { await fs.access(path.join(bundleDir, "manifest.json")); await fs.access(path.join(bundleDir, "bundle.tar.gz")); }
       catch (error) { if (error.code === "ENOENT") throw new Error(`DESKTOP_RESOURCE_ARTIFACTS_MISSING: ${key}`); throw error; }
       const verified = await verifyBundle({ bundleDir, trustFile, plan, platform, arch });
-      if (verified.manifest.schemaVersion === 3 && plan.environment !== "test") throw new Error("DESKTOP_SHARED_RESOURCES_TEST_ONLY");
       const target = path.join(staging, "artifacts", verified.manifest.archiveSha256);
       if (materialized.has(verified.manifest.archiveSha256)) {
         // 共享归档必须对应同一份清单字节，不能用一个平台清单覆盖另一个平台。

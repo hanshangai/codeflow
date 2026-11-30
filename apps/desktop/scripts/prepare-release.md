@@ -47,9 +47,9 @@ pnpm release --test --scope all       # 先 Server/Web，再当前桌面平台
 
 当前支持 `win32/x64 + darwin/x64 + darwin/arm64`。Intel Mac 资源必须在 Intel Mac 或 x64 macOS CI（例如 `macos-15-intel`）上构建，Apple Silicon 资源在 arm64 Mac 上构建。测试发布可以使用平台子集；Server 生产发布要求三平台齐全。
 
-## 测试环境共享资源（schema 3）
+## 共享资源（schema 3）
 
-测试环境可以在 Windows 上只构建一次资源，三平台安装器复用同一归档：
+测试与生产都可以在 Windows 上只构建一次资源，三平台安装器复用同一归档：
 
 ```bash
 pnpm release:desktop build --plan <plan.json> --platform win --mode resources \
@@ -57,7 +57,7 @@ pnpm release:desktop build --plan <plan.json> --platform win --mode resources \
   --shared-targets win32/x64,darwin/x64,darwin/arm64
 ```
 
-此时清单为 schema 3，用 `targets` 声明全部可安装目标；`client/desktop-runtime.json` 改为 schema 2 的 `targets + nodeMajor + modules`，不再写单平台字段。Mac CI 下载同一份 `resources/` 与 `bundle/` 后，用 `--resource-dir <共享目录>/resources` 只构建 DMG，不再重新构建资源。schema 3 只有新客户端能解析，旧客户端不参与该测试通道；生产仍按平台生成 schema 2 清单。共享目录中的 `bundle/manifest.json` 必须与 `resources/baseline-release-manifest.json` 字节一致。
+此时清单为 schema 3，用 `targets` 声明全部可安装目标；`client/desktop-runtime.json` 改为 schema 2 的 `targets + nodeMajor + modules`，不再写单平台字段。Mac CI 下载同一份 `resources/` 与 `bundle/` 后，用 `--resource-dir <共享目录>/resources` 只构建 DMG，不再重新构建资源。schema 3 只有新客户端能解析；生产启用共享资源后，旧客户端将无法接收生产资源更新，发布前必须确认生产客户端已升级。共享目录中的 `bundle/manifest.json` 必须与 `resources/baseline-release-manifest.json` 字节一致。
 
 ## 本地桌面候选工件
 
@@ -72,7 +72,7 @@ pnpm prepare:release --verify <候选根目录/2026.11.09.01>
 
 输出目录必须与资源目录、`apps/desktop` 相互独立，例如仓库根的 `release/desktop-candidates`；私钥必须在资源、壳和候选目录之外，不得混入任何打包输入或用作更新日志。工具不生成签名密钥，不上传、不变更公开下载或正式日志。
 
-`metadata.json` 沿用资源清单字段：
+`metadata.json` 使用单平台字段，或使用共享资源的 `targets`：
 
 ```json
 {
@@ -81,12 +81,13 @@ pnpm prepare:release --verify <候选根目录/2026.11.09.01>
   "protocolVersion": 1,
   "capabilityVersion": 1,
   "dbSchemaVersion": 96,
-  "platform": "win32",
-  "arch": "x64",
+  "targets": ["win32/x64", "darwin/x64", "darwin/arm64"],
   "expiresAt": "2027-11-09T00:00:00.000Z",
   "keyId": "已安装信任根中的密钥标识"
 }
 ```
+
+单平台候选使用 `platform` + `arch`；共享候选不能同时填写这两项。
 
 Web/Client 版本和数据库结构版本须填写已构建工件的实际事实；到期时间须晚于创建时间。工具自动生成 `releaseId`、内部版本和创建时间，不允许元数据覆盖。它复用根发布脚本的 `YYYY.MM.DD.NN` 编号和本地根版本基线；不会改写任何源码版本。
 
@@ -100,7 +101,7 @@ Web/Client 版本和数据库结构版本须填写已构建工件的实际事实
 
 ## 同候选发布准备与登记
 
-Windows 候选加上同 `releaseId`、内部版本、Web/Client 版本和协议/数据库结构的两份已签名 Mac 资源包，组成原 Server 要求的完整三平台。Mac 工件沿原 `build-release-bundle.mjs` 生成，元数据取候选的 `candidate.json.metadata`，仅改实际平台为 `darwin` 和架构为 `x64` / `arm64`。缺任一平台或内容损坏直接失败，不用 Windows 包填充 Mac 平台。Server 按归档摘要定位唯一清单，不同平台若共用同一归档摘要会明确拒绝，避免覆盖清单。
+共享生产使用一份 schema 3 候选 bundle，`targets` 覆盖三平台，由私有发布入口汇总 Windows 安装器与两份 Mac DMG；三平台可以复用同一归档，Server 按 `(releaseId, platform, arch)` 登记，归档摘要相同不会覆盖清单。旧的逐平台 `prepare-publication` 路径仍按三平台目录输入，只用于兼容旧材料，不作为共享生产发布入口。
 
 在 `apps/desktop` 运行离线导出，`trust.json` 是独立核对的已安装公钥信任根：
 
@@ -108,7 +109,7 @@ Windows 候选加上同 `releaseId`、内部版本、Web/Client 版本和协议/
 node --conditions=development --import tsx scripts/prepare-publication.mjs <Windows候选> <Mac-x64资源包> <Mac-arm64资源包> <全新发布准备目录> <trust.json>
 ```
 
-导出和复验逐份验签、安全解包并核对 held 能力和完整库存，再检查已签名 `client/desktop-runtime.json` 的平台、架构与各自清单一致，Node 主版本和 modules ABI 与 Windows 候选目标壳一致。缺少运行时事实或不兼容直接失败；Mac 包仍须在目标平台沿资源准备入口完成真实依赖与原生模块自检，导出工具不跨平台执行 Mac 二进制。准备目录包含：
+导出和复验逐份验签、安全解包并核对 held 能力和完整库存；schema 3 共享资源要求 `client/desktop-runtime.json` 的 `targets` 覆盖清单全部目标，并保持 Node 主版本和 modules ABI 与目标壳一致。缺少运行时事实或不兼容直接失败；Mac 包仍须在目标平台沿资源准备入口完成真实依赖与原生模块自检，导出工具不跨平台执行 Mac 二进制。准备目录包含：
 
 - `artifacts/<archiveSha256>/manifest.json` 与 `bundle.tar.gz`：原 Server 桌面资源目录布局。
 - `installers/<sha256>/CodeFlowAI-<展示版本>-win32-x64.exe` 与 `full-installer.json`：原完整安装包独立登记格式；展示版本与桌面端界面共用 `formatDesktopVersion`，例如内部版本 `2026.11.09.01` 对应 `1.0.1109`。
@@ -130,6 +131,6 @@ pnpm -C apps/desktop package:local:mac -- <完整资源目录> <新独占输出�
 
 命令关闭官方 Developer ID 签名与 hardened runtime，但在 `afterPack` 阶段对 `.app` 做 ad-hoc 签名并执行 `codesign --verify`；DMG 使用拖拽到 Applications 的布局。ad-hoc 签名只能降低 Apple Silicon 直接判损坏的概率，不能替代 Developer ID 签名和公证。资源目录没有签名基线时，输出会携带 `desktop-unsigned-local.json`，应用仅跳过打包态基线要求，并在启动日志中记录 `DESKTOP_UNSIGNED_LOCAL_BASELINE_SKIPPED`；该标记不能替代签名、公证或正式发布材料。提供 `baseline-release-manifest.json` 时可用 `--require-baseline-proof` 先复验完整 held payload。
 
-CI 或无交互构建可使用 `bash tools/ci/build-macos-dmg.sh <新独占输出目录>`；脚本会构建资源、安装固定 npm 12.2.2、生成 Client 归档并调用上述 DMG 打包入口。`.github/workflows/desktop-dmg.yml` 在 `macos-15`（arm64）和 `macos-15-intel`（x64）分别产出 DMG。
+CI 或无交互构建可使用 `bash tools/ci/build-macos-dmg.sh <新独占输出目录>`；脚本会构建资源、安装固定 npm 12.2.2、生成 Client 归档并调用上述 DMG 打包入口。arm64 与 x64 需分别在对应架构的 macOS 上构建。
 
 macOS 应用内托盘提供“卸载 CodeFlow…”：确认后停止 Client，清理授权数据与缓存，保留默认工作区与未知文件，再把 `.app` 移入废纸篓。卸载结果写入 `~/Library/Logs/CodeFlow/macos-uninstall.log`。

@@ -136,7 +136,6 @@ export async function verifyPreparedPublication({ outputDir, trustedKeysFile, en
   let requiredRuntime;
   for (const variant of input.variants) {
     const { manifest, runtime } = await verifyArchive(path.join(outputDir, "artifacts", variant.archiveSha256), trustedKeys, requiredRuntime);
-    if (manifest.schemaVersion === 3 && environment !== "test") throw new Error("DESKTOP_SHARED_RESOURCES_TEST_ONLY");
     if (manifest.archiveSha256 !== variant.archiveSha256 || !releaseBundleSupportsTarget(manifest, variant.platform, variant.arch)) throw new Error("DESKTOP_PUBLICATION_VARIANT_MISMATCH");
     requiredRuntime ??= runtime;
     if (!manifests.some(item => JSON.stringify(item) === JSON.stringify(manifest))) manifests.push(manifest);
@@ -165,7 +164,7 @@ export async function preparePublication({ candidateDir, additionalBundleDirs = 
   // 仅生产候选时加载桌面构建入口；离线校验不加载安装器或 Desktop dist。
   const { verifyPreparedRelease } = await import("../../apps/desktop/scripts/prepare-release.mjs");
   environment = readDesktopReleaseEnvironment(environment);
-  if (!Array.isArray(additionalBundleDirs) || additionalBundleDirs.length > 2 || environment === "production" && additionalBundleDirs.length !== 2) {
+  if (!Array.isArray(additionalBundleDirs) || additionalBundleDirs.length > 2) {
     throw new Error("DESKTOP_PUBLICATION_THREE_PLATFORMS_REQUIRED");
   }
   candidateDir = await fs.realpath(candidateDir); outputDir = await resolveOutput(outputDir); trustedKeysFile = await fs.realpath(trustedKeysFile);
@@ -176,7 +175,6 @@ export async function preparePublication({ candidateDir, additionalBundleDirs = 
   let requiredRuntime;
   for (const source of sources) {
     const { manifest, runtime } = await verifyArchive(source, trustedKeys, requiredRuntime);
-    if (manifest.schemaVersion === 3 && environment !== "test") throw new Error("DESKTOP_SHARED_RESOURCES_TEST_ONLY");
     requiredRuntime ??= runtime;
     const existing = byArchive.get(manifest.archiveSha256);
     if (existing) {

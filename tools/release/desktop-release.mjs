@@ -143,10 +143,20 @@ async function publish(options) {
   const outputDir = path.resolve(options["publication-output"] ?? options.output ?? path.join(root, "release", "desktop-publication", plan.version));
   // 分步 publish 也必须识别共享目标，不能退回按平台目录读旧清单。
   const sharedTargets = resolveSharedTargets(options["shared-targets"]);
-  if (sharedTargets && plan.environment !== "test") throw new Error("DESKTOP_SHARED_RESOURCES_TEST_ONLY");
   if (sharedTargets && JSON.stringify(sharedTargets) !== JSON.stringify(plan.platformSet)) throw new Error("DESKTOP_SHARED_TARGETS_PLAN_MISMATCH");
-  const sharedBundleDir = options["shared-bundle-dir"] ? path.resolve(options["shared-bundle-dir"])
+  let sharedBundleDir = options["shared-bundle-dir"] ? path.resolve(options["shared-bundle-dir"])
     : sharedTargets ? path.join(root, "release", "desktop", plan.version, "shared", "bundle") : null;
+  if (sharedTargets && !options["shared-bundle-dir"]) {
+    // 分步 publish 必须从 --artifacts 推导共享 bundle，不能静默使用同版本旧目录。
+    const candidates = [path.join(artifactsRoot, "shared", "bundle"), path.join(artifactsRoot, "bundle")];
+    const existing = [];
+    for (const candidate of candidates) {
+      try { await fs.access(path.join(candidate, "manifest.json")); existing.push(candidate); }
+      catch (error) { if (error.code !== "ENOENT") throw error; }
+    }
+    if (existing.length !== 1) throw new Error(existing.length ? "DESKTOP_SHARED_BUNDLE_AMBIGUOUS" : "DESKTOP_SHARED_BUNDLE_MISSING");
+    sharedBundleDir = existing[0];
+  }
   const sharedResourcesDir = sharedBundleDir ? path.join(path.dirname(sharedBundleDir), "resources") : null;
   let result;
   try {
