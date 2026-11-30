@@ -20,7 +20,6 @@
     "package:local:mac": "node scripts/package-local-mac.mjs",
     "prepare:release": "node scripts/prepare-release.mjs",
     "test:packaged": "node tests/electron-packaged-app.smoke.mjs",
-    "test:packaged:native": "node tests/electron-packaged-native.smoke.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "devDependencies": {

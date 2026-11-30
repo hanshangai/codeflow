@@ -118,5 +118,4 @@ test("builtin credentials cannot use the explicit headless file mode", t => {
   t.after(() => restoreEnv("CODEFLOWAI_CLIENT_CREDENTIAL_STORE", previous));
   process.env.CODEFLOWAI_CLIENT_CREDENTIAL_STORE = "file";
   assert.throws(() => createCredentialStore({ requireDatabase: true }), /SQLite credential store required/);
-  assert.throws(() => createCredentialStore({ requireOs: true }), /SQLite credential store required/);
 });

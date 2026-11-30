@@ -11,7 +11,6 @@ import {
   closeCredentialStore,
   configureCredentialStoreDbPath,
   createCredentialStore,
-  createLegacyKeyringReader,
   type CredentialStore,
 } from './security/credentialStore.js';
 import { clearLegacyMigrationCredentials, rebindLegacyMigrationForReinstall } from './legacy-migration/legacyClientMigration.js';
@@ -181,15 +180,12 @@ export function runDesktopUninstallCleanup(value: unknown, dependencies: Cleanup
     repo.beginDesktopUninstallCredentialCleanup();
     const refs = [...new Set(keys.flatMap(key => key.secretRef === null ? [] : [key.secretRef]))];
     const store = refs.length ? dependencies.credentialStore ?? createCredentialStore({ requireDatabase: true }) : undefined;
-    const legacyKeyring = refs.length && !dependencies.credentialStore ? createLegacyKeyringReader() : null;
     dependencies.onStage?.('credential_store');
     for (const ref of refs) {
       // 原 missing 合同允许同一 ref 重试，其他 store 异常必须中止。
       if (store!.get(ref) !== null) store!.delete(ref);
       if (store!.get(ref) !== null) throw new Error('DESKTOP_UNINSTALL_SECRET_DELETE_FAILED');
     }
-    // 迁移期钥匙串副本也必须清理；missing 容忍，读取或删除失败显式中止。
-    if (legacyKeyring) for (const ref of refs) legacyKeyring.delete(ref);
     dependencies.onStage?.('database_secrets');
     repo.finishDesktopUninstallCredentialCleanup(refs);
     dependencies.onStage?.('config');

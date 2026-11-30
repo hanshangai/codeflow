@@ -27,7 +27,7 @@
   "pnpm": {
     "patchedDependencies": { "undici@7.30.1": "patches/undici@7.30.1.patch" },
     "overrides": { "pino>thread-stream": "4.2.0", "thread-stream@4.2.0>real-require": "1.0.0" },
-    "onlyBuiltDependencies": ["esbuild", "core-js", "@napi-rs/keyring"]
+    "onlyBuiltDependencies": ["esbuild", "core-js"]
   },
   "devDependencies": { "@types/node": "25.2.2", "playwright": "^1.61.1", "tsx": "^4.19.0", "typescript": "^5.8.3" }
 }

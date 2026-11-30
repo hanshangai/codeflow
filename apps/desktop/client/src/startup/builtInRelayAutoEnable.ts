@@ -26,6 +26,10 @@ export type BuiltInRelayAutoEnableGate = {
   codexActiveKeyExists: boolean;
   claudeActiveKeyExists: boolean;
   builtInRelayKeyExists: boolean;
+  /** 内置中转行仍在但凭据缺失；允许重建，忽略一次性标记。 */
+  builtInRelaySecretMissing?: boolean;
+  /** 存在用户手工配置的活跃 Key；此时不自动重建，避免覆盖用户选择。 */
+  userActiveKeyExists?: boolean;
   alreadyAttempted: boolean;
 };
 
@@ -57,6 +61,7 @@ export function isBuiltInRelayCodexKeyRow(row: { engine: string; providerId: str
 export function resolveBuiltInRelayAutoEnableSkipReason(
   gate: BuiltInRelayAutoEnableGate,
 ): BuiltInRelayAutoEnableSkipReason | null {
+  if (gate.builtInRelaySecretMissing === true) return gate.userActiveKeyExists === true ? "active-key-exists" : null;
   if (gate.alreadyAttempted) return "already-attempted";
   if (gate.codexActiveKeyExists || gate.claudeActiveKeyExists) return "active-key-exists";
   if (gate.builtInRelayKeyExists) return "built-in-key-exists";
@@ -130,6 +135,8 @@ export async function requestBuiltInRelayKey(input: {
 export async function enableBuiltInRelayOnStartup(input: {
   target: BuiltInRelayAutoEnableDb;
   ensureCredential?: () => Promise<void>;
+  /** 三态探查：true=存在，false=确定缺失，null=无法判断（不得触发重建）。 */
+  hasBuiltInRelaySecret?: (secretRef: string) => boolean | null;
   /** 仅非桌面旧 Client 显式传入；与可信桌面回调互斥。 */
   requestKey?: () => Promise<BuiltInRelayEnsureResult>;
   /** 本地写入成功后通知 Web 刷新引擎 Key 列表；跳过与失败都不调用。 */
@@ -143,10 +150,19 @@ export async function enableBuiltInRelayOnStartup(input: {
   try {
     const skipReason = await database(() => {
       if (target.engineKeys.isNativeFallbackBlocked(BUILT_IN_RELAY_ENGINE, BUILT_IN_RELAY_PROVIDER_ID)) return "explicitly-disabled" as const;
+      const rows = target.engineKeys.list();
+      const builtInRow = rows.find(isBuiltInRelayCodexKeyRow);
+      // 先判用户手工 Key，避免无意义地打开凭据库；存在时不自动重建。
+      const userActiveKeyExists = rows.some(row => row.isActive && row.source !== 'builtin');
+      const builtInCredentialMissing = !userActiveKeyExists && Boolean(builtInRow && (builtInRow.secretRef
+        ? input.hasBuiltInRelaySecret?.(builtInRow.secretRef) === false
+        : !String(builtInRow.apiKey ?? "").trim()));
       return resolveBuiltInRelayAutoEnableSkipReason({
       codexActiveKeyExists: target.engineKeys.hasActiveKeysForEngine("codex"),
       claudeActiveKeyExists: target.engineKeys.hasActiveKeysForEngine("claude"),
-      builtInRelayKeyExists: hasBuiltInRelayKeyRow(target),
+      builtInRelayKeyExists: Boolean(builtInRow),
+      builtInRelaySecretMissing: builtInCredentialMissing,
+      userActiveKeyExists,
       alreadyAttempted: hasBuiltInRelayAutoEnableAttempted(target),
       });
     });
@@ -175,9 +191,4 @@ export async function enableBuiltInRelayOnStartup(input: {
       markerPersisted: true, stage, cause,
     };
   }
-}
-
-/** 判断本地是否已存在内置中转 Codex 行（无论启用与否）。 */
-function hasBuiltInRelayKeyRow(target: BuiltInRelayAutoEnableDb): boolean {
-  return target.engineKeys.list().some((row) => isBuiltInRelayCodexKeyRow(row));
 }

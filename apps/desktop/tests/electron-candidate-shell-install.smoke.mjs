@@ -536,11 +536,7 @@ async function healthyScenario(paths, report) {
     assert.equal(check.childClosed, true); assert.equal(check.native.credentialsAccessed, false);
     assert.equal(check.health.database, "ready"); assert.equal(check.health.dbSchemaVersion, 92); assert.equal(check.database.integrity, "ok"); assert.equal(check.database.schemaVersion, 92);
     assert.ok(check.web.files.length > 0);
-    for (const name of ["keyring.win32-x64-msvc.node"]) assert.ok(check.native.loaded.some(file => path.basename(file) === name));
-    for (const file of check.native.loaded) {
-      const relative = path.relative(path.join(check.releaseDir, "client/node_modules"), file);
-      assert.ok(relative && relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative), prefix + "_NATIVE_OUTSIDE_PACKAGE");
-    }
+    assert.deepEqual(check.native.loaded, [], prefix + "_NATIVE_NOT_EMPTY");
     const data = path.join(health.temporaryRoot, "client-" + index), original = await inventory(data);
     const counts = database(path.join(data, "codeflowai.db"), { readOnly: true }, db => ({ tasks: db.prepare("SELECT COUNT(*) AS count FROM scheduled_task_configs").get().count,
       runs: db.prepare("SELECT COUNT(*) AS count FROM scheduled_task_runs").get().count, schema: db.prepare("PRAGMA user_version").get().user_version }));

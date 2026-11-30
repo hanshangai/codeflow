@@ -69,7 +69,6 @@ await build({
   entryPoints: [path.join(clientDir, "src/index.ts")],
   outfile: path.join(distDir, "index.cjs"),
   external: [
-    "@napi-rs/keyring",
     "pino",
     "pino-roll",
     "word-extractor",
@@ -128,7 +127,7 @@ await build({
   ...commonBuildOptions,
   entryPoints: [path.join(clientDir, "src/desktopUninstallWorker.ts")],
   outfile: path.join(distDir, "desktopUninstallWorker.cjs"),
-  external: ["@napi-rs/keyring", "pino", "pino-roll"],
+  external: ["pino", "pino-roll"],
 });
 
 await build({

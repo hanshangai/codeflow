@@ -1,11 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createRequire } from "node:module";
-import { resolveCreateRequireBase } from "../utils/createRequireBase.js";
 import { openSqliteDb, type SqliteDb } from "../db/sqliteDb.js";
 
-const SERVICE_NAME = "codeflowai-client";
 const STORE_MODE_ENV = "CODEFLOWAI_CLIENT_CREDENTIAL_STORE";
 const STORE_FILE_ENV = "CODEFLOWAI_CLIENT_CREDENTIAL_STORE_FILE";
 const STORE_DB_ENV = "CODEFLOWAI_CLIENT_CREDENTIAL_DB_PATH";
@@ -19,60 +16,11 @@ const CREDENTIAL_TABLE_SQL = `CREATE TABLE IF NOT EXISTS ${CREDENTIAL_TABLE} (
 let credentialDbPathOverride: string | null = null;
 let defaultSqliteStore: { path: string; store: SqliteCredentialStore } | null = null;
 
-type KeyringEntry = {
-  getPassword: () => string | null;
-  setPassword: (password: string) => void;
-  deletePassword: () => void;
-};
-
-/** Minimal legacy OS keyring reader; only used to migrate and clean existing secrets. */
-export type LegacyKeyringReader = {
-  get: (account: string) => string | null;
-  delete: (account: string) => void;
-};
-
 export type CredentialStore = {
   get: (key: string) => string | null;
   set: (key: string, value: string) => void;
   delete: (key: string) => void;
 };
-
-/** Minimal OS credential store wrapper; unavailable storage must fail explicitly. */
-export class OsCredentialStore implements CredentialStore {
-  private readonly Entry: new (service: string, account: string) => KeyringEntry;
-
-  /** Loads the native keyring module lazily so file mode does not require it. */
-  constructor() {
-    const require = createRequire(resolveCreateRequireBase());
-    const mod = require("@napi-rs/keyring") as { Entry?: new (service: string, account: string) => KeyringEntry };
-    if (!mod.Entry) throw new Error("@napi-rs/keyring Entry export missing");
-    this.Entry = mod.Entry;
-  }
-
-  /** Reads one credential key and lets native storage errors bubble up. */
-  get(key: string): string | null {
-    const value = this.entry(key).getPassword();
-    return typeof value === "string" && value.trim() ? value : null;
-  }
-
-  /** Writes one credential key; empty values indicate caller state corruption. */
-  set(key: string, value: string): void {
-    const text = String(value ?? "");
-    if (!text) throw new Error(`credential value is empty: ${key}`);
-    this.entry(key).setPassword(text);
-  }
-
-  /** Deletes one credential key for rotation or recovery flows. */
-  delete(key: string): void {
-    this.entry(key).deletePassword();
-  }
-
-  /** Builds a stable service/account pair for the OS keyring entry. */
-  private entry(key: string): KeyringEntry {
-    const account = normalizeCredentialKey(key);
-    return new this.Entry(SERVICE_NAME, account);
-  }
-}
 
 /** SQLite-backed store; plaintext stays inside a 0600 private database file. */
 export class SqliteCredentialStore implements CredentialStore {
@@ -189,10 +137,9 @@ export class FileCredentialStore implements CredentialStore {
 }
 
 /** Creates the configured store; SQLite is the default, file mode is explicit. */
-/** `requireOs` 为旧参数名，现与 `requireDatabase` 等价：只允许 SQLite。 */
-export function createCredentialStore(options: { requireDatabase?: boolean; requireOs?: boolean } = {}): CredentialStore {
+export function createCredentialStore(options: { requireDatabase?: boolean } = {}): CredentialStore {
   const mode = readCredentialStoreMode();
-  const requireDatabase = options.requireDatabase ?? options.requireOs ?? false;
+  const requireDatabase = options.requireDatabase ?? false;
   if (requireDatabase && mode !== "sqlite") throw new Error("SQLite credential store required for managed credentials");
   if (mode === "file") return new FileCredentialStore();
   return sqliteCredentialStore(resolveCredentialDbPath());
@@ -224,24 +171,6 @@ export function resolveCredentialDbPath(): string {
 export function closeCredentialStore(): void {
   defaultSqliteStore?.store.close();
   defaultSqliteStore = null;
-}
-
-/** Reads and deletes legacy keyring entries during the SQLite migration window. */
-export function createLegacyKeyringReader(): LegacyKeyringReader {
-  const require = createRequire(resolveCreateRequireBase());
-  const mod = require("@napi-rs/keyring") as { Entry?: new (service: string, account: string) => KeyringEntry };
-  if (!mod.Entry) throw new Error("@napi-rs/keyring Entry export missing");
-  const Entry = mod.Entry;
-  return {
-    get(account: string): string | null {
-      const value = new Entry(SERVICE_NAME, normalizeCredentialKey(account)).getPassword();
-      return typeof value === "string" && value.trim() ? value : null;
-    },
-    delete(account: string): void {
-      const entry = new Entry(SERVICE_NAME, normalizeCredentialKey(account));
-      if (entry.getPassword() !== null) entry.deletePassword();
-    },
-  };
 }
 
 /** Reuses one connection per path; switching paths closes the previous store. */

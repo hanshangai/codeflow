@@ -135,7 +135,7 @@ async function electronProbe() {
   const path = require("node:path");
   const { createRequire } = require("node:module");
   const { pathToFileURL } = require("node:url");
-  const { spawn, spawnSync, execFileSync } = require("node:child_process");
+  const { spawn, execFileSync } = require("node:child_process");
   const { DatabaseSync } = require("node:sqlite");
   const [root, runtimeModule, identityModule] = process.argv.slice(2);
   const reportPath = path.join(root, "verification.json");
@@ -180,7 +180,8 @@ async function electronProbe() {
     const manifestPath = path.join(clientDir, "package.json");
     const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
     assert.equal(manifest.name, "@codeflowai/client");
-    assert.ok(manifest.dependencies?.["@napi-rs/keyring"] && !manifest.dependencies?.["node-pty"], "DESKTOP_NATIVE_DEPENDENCIES_REQUIRED");
+    assert.equal(manifest.dependencies?.["@napi-rs/keyring"], undefined, "DESKTOP_KEYRING_DEPENDENCY_REMOVED");
+    assert.equal(manifest.dependencies?.["node-pty"], undefined, "DESKTOP_NODE_PTY_DEPENDENCY_REMOVED");
     await fs.access(path.join(resources, "web", "index.html"));
     await fs.access(path.join(clientDir, "dist", "index.cjs"));
     const trust = JSON.parse(await fs.readFile(path.join(resources, "release-trust.json"), "utf8"));
@@ -199,13 +200,7 @@ async function electronProbe() {
       await import(pathToFileURL(resolved).href);
       report.dependencies.push({ dependency, resolved });
     }
-    const native = spawnSync(process.execPath, [path.join(clientDir, "scripts", "verify-bundled-native.mjs"), "@napi-rs/keyring"],
-      { cwd: clientDir, env: process.env, encoding: "utf8", windowsHide: true, timeout: 25_000, maxBuffer: 1024 * 1024 });
-    report.native = { code: native.status, signal: native.signal, stdout: native.stdout, stderr: native.stderr,
-      electronRunAsNode: process.env.ELECTRON_RUN_AS_NODE, verifier: "package/scripts/verify-bundled-native.mjs", credentialContentsAccessed: false };
-    if (native.error) throw native.error;
-    assert.equal(native.status, 0, `DESKTOP_BUNDLED_NATIVE_FAILED: ${native.stderr}`);
-    report.native.keyringLoaded = true;
+    report.native = { removed: true, credentialContentsAccessed: false };
     const probeDb = path.join(root, "sqlite-probe.db");
     withDatabase(probeDb, db => {
       db.exec("CREATE VIRTUAL TABLE probe USING fts5(body)");

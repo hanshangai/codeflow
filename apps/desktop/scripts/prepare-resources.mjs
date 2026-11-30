@@ -10,7 +10,7 @@ import { copyNpmPackage } from "./cli-runtime-resources.mjs";
 
 const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-/** 用目标壳内置 Node 实际加载包内依赖，复用现有原生自检并返回可签名的兼容事实。 */
+/** 用目标壳内置 Node 校验包内依赖与运行时，并返回可签名的兼容事实。 */
 export async function verifyDesktopClientRuntime({ clientDir, runtimeExecutable, expectedClientVersion }) {
   const directory = await fs.realpath(clientDir);
   const executable = runtimeExecutable ?? createRequire(import.meta.url)("electron");
@@ -53,9 +53,6 @@ export async function verifyDesktopClientRuntime({ clientDir, runtimeExecutable,
         { code: "DESKTOP_CLIENT_VERSION_MISMATCH" });
     }
   }
-  const manifest = JSON.parse(await fs.readFile(path.join(directory, "package.json"), "utf8"));
-  const nativeDependencies = ["@napi-rs/keyring"].filter(dependency => dependency in (manifest.dependencies ?? {}));
-  if (nativeDependencies.length) run([path.join(directory, "scripts", "verify-bundled-native.mjs"), ...nativeDependencies]);
   let marker;
   try { marker = await fs.readFile(path.join(directory, "desktop-runtime.json")); }
   catch (error) { if (error.code !== "ENOENT") throw error; }

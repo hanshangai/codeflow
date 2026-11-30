@@ -379,7 +379,7 @@ test("a successful report must cover the exact baseline and signed active select
     { role: "active" as const, releaseId: "binding-1", releaseDir: path.join(f.sourceDataDir, "releases", "binding-1") }];
   const checks = selections.map(selected => ({ ...selected, childClosed: true as const,
     health: { protocolVersion: 1, clientVersion: "1", dbSchemaVersion: 92, database: "ready" as const },
-    native: { loaded: ["a.node", "b.node", "c.node", "keyring.node"], credentialsAccessed: false as const },
+    native: { loaded: [], credentialsAccessed: false as const },
     web: { files: ["codeflow://desktop/"] }, database: { integrity: "ok" as const, schemaVersion: 92 } }));
   const report = { schemaVersion: 1, requestId: input.requestId, candidateShellId: input.candidateShellId,
     temporaryRoot: input.temporaryRoot, status: "passed", checks, phase: "complete" };
@@ -416,7 +416,7 @@ for (const failedStage of ["native", "client"]) test(`an active ${failedStage} f
         const input = JSON.parse(await fs.readFile(args[1]!, "utf8"));
         const baseline = { role: "baseline", releaseId: "installation", releaseDir: path.join(f.installationDir, "shells", "baseline", "resources"), childClosed: true,
           health: { protocolVersion: 1, clientVersion: "1", dbSchemaVersion: 92, database: "ready" },
-          native: { loaded: ["a.node", "b.node", "c.node", "keyring.node"], credentialsAccessed: false },
+          native: { loaded: [], credentialsAccessed: false },
           web: { files: ["codeflow://desktop/"] }, database: { integrity: "ok", schemaVersion: 92 } };
         await fs.writeFile(path.join(input.temporaryRoot, "report.json"), JSON.stringify({ schemaVersion: 1, requestId: input.requestId,
           candidateShellId: input.candidateShellId, temporaryRoot: input.temporaryRoot, status: "failed", checks: [baseline], phase: `active:${failedStage}`,
@@ -492,7 +492,7 @@ for (const identityFailure of [false, true]) test(identityFailure ? "active iden
     validateRequest: () => input, assertCandidateShellHealthEnvironment: () => undefined,
     captureSources: async () => ({}), selectReleases: async () => selections,
     checkWeb: async () => ({ files: ["codeflow://desktop/"] }),
-    checkNative: async () => ({ loaded: ["a.node", "b.node", "c.node", "keyring.node"], credentialsAccessed: false }),
+    checkNative: async () => ({ loaded: [], credentialsAccessed: false }),
     loadOrCreateDeviceIdentity, createClientRuntime, samePath: (left: string, right: string) => path.relative(left, right) === "",
     /** 只替换外部进程；真实 runtime 启动时按 Client 合同读取已经存在的身份。 */
     spawn: (_file: string, _args: string[], options: { cwd: string; env: NodeJS.ProcessEnv }) => {

@@ -23,8 +23,6 @@ export function createBuiltInRelayCredentialService(input: {
   requestEnsure: (owner: DesktopCloudAccountOwner, request: { providerId: string; reset?: boolean; requestId: string }) => Promise<BuiltInRelayEnsureResponse>;
   releaseOwnerSessions?: (owner: DesktopCloudAccountOwner, keyId?: string) => Promise<void>;
   credentialStore?: CredentialStore;
-  /** 迁移期清理钥匙串中的旧条目；失败由注入方记录，不阻塞业务。 */
-  deleteLegacySecret?: (secretRef: string) => void;
   withLegacyDatabase?: <T>(requestId: string, operation: () => T) => Promise<T>;
 }) {
   const permissions = new Map<string, Permission>();
@@ -149,7 +147,6 @@ export function createBuiltInRelayCredentialService(input: {
       if (existing?.secretRef && existing.secretRef !== ref) {
         try {
           credentialStore().delete(existing.secretRef);
-          input.deleteLegacySecret?.(existing.secretRef);
         } catch (cleanupError) {
           logger.error('client-runtime', 'stale builtin credential cleanup failed', {
             entry: 'client.runtime', event: { category: 'client_runtime', action: 'credential.cleanup', outcome: 'fail' },
@@ -228,7 +225,6 @@ export function createBuiltInRelayCredentialService(input: {
       if (current.secretRef) {
         try {
           credentialStore().delete(current.secretRef);
-          input.deleteLegacySecret?.(current.secretRef);
         } catch (cleanupError) {
           logger.error('client-runtime', 'deleted builtin credential cleanup failed', {
             entry: 'client.runtime', event: { category: 'client_runtime', action: 'credential.cleanup', outcome: 'fail' },

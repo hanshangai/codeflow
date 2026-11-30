@@ -128,6 +128,72 @@ test("门禁：本地已存在内置中转 Codex 行时跳过（含被用户停�
   assert.equal(meta.values.has(BUILT_IN_RELAY_AUTO_ENABLE_MARKER_KEY), false);
 });
 
+test("内置中转行存在但凭据缺失时重新自动启用", async () => {
+  const meta = createFakeMeta();
+  meta.values.set(BUILT_IN_RELAY_AUTO_ENABLE_MARKER_KEY, "1");
+  const engineKeys = createFakeEngineKeys({
+    rows: [engineKeyRow({ label: BUILT_IN_RELAY_KEY_LABEL, isActive: true, source: 'builtin', secretRef: 'builtin-relay:test' })],
+  });
+  let requests = 0;
+  const result = await startAutoEnable({
+    target: { db: meta.db, engineKeys: engineKeys.repo },
+    ensureCredential: async () => { requests += 1; },
+    hasBuiltInRelaySecret: () => false,
+  });
+  assert.deepEqual(result, { outcome: "success", markerPersisted: true });
+  assert.equal(requests, 1);
+});
+
+test("内置凭据缺失但存在用户手工 Key 时不自动重建", async () => {
+  const meta = createFakeMeta();
+  const engineKeys = createFakeEngineKeys({
+    rows: [
+      engineKeyRow({ label: BUILT_IN_RELAY_KEY_LABEL, isActive: true, source: 'builtin', secretRef: 'builtin-relay:test' }),
+      engineKeyRow({ isActive: true, source: 'user_configured' }),
+    ],
+  });
+  let requests = 0, probes = 0;
+  const result = await startAutoEnable({
+    target: { db: meta.db, engineKeys: engineKeys.repo },
+    ensureCredential: async () => { requests += 1; },
+    hasBuiltInRelaySecret: () => { probes += 1; return false; },
+  });
+  assert.deepEqual(result, { outcome: "skipped", reason: "active-key-exists" });
+  assert.equal(requests, 0);
+  assert.equal(probes, 0);
+});
+
+test("内置行 secretRef 为空且无明文时重新自动启用", async () => {
+  const meta = createFakeMeta();
+  const engineKeys = createFakeEngineKeys({
+    rows: [engineKeyRow({ label: BUILT_IN_RELAY_KEY_LABEL, isActive: true, source: 'builtin', secretRef: null, apiKey: '' })],
+  });
+  let requests = 0, probes = 0;
+  const result = await startAutoEnable({
+    target: { db: meta.db, engineKeys: engineKeys.repo },
+    ensureCredential: async () => { requests += 1; },
+    hasBuiltInRelaySecret: () => { probes += 1; return false; },
+  });
+  assert.deepEqual(result, { outcome: "success", markerPersisted: true });
+  assert.equal(requests, 1);
+  assert.equal(probes, 0);
+});
+
+test("探针无法判断时保守跳过，不触发重建", async () => {
+  const meta = createFakeMeta();
+  const engineKeys = createFakeEngineKeys({
+    rows: [engineKeyRow({ label: BUILT_IN_RELAY_KEY_LABEL, isActive: false, source: 'builtin', secretRef: 'builtin-relay:test' })],
+  });
+  let requests = 0;
+  const result = await startAutoEnable({
+    target: { db: meta.db, engineKeys: engineKeys.repo },
+    ensureCredential: async () => { requests += 1; },
+    hasBuiltInRelaySecret: () => null,
+  });
+  assert.deepEqual(result, { outcome: "skipped", reason: "built-in-key-exists" });
+  assert.equal(requests, 0);
+});
+
 test("门禁：一次性机会已消耗时不再尝试", async () => {
   const meta = createFakeMeta();
   meta.values.set(BUILT_IN_RELAY_AUTO_ENABLE_MARKER_KEY, "1");
@@ -294,6 +360,8 @@ test("门禁判定只依赖四项输入，且跳过原因与判定同源", () =>
   assert.equal(resolveBuiltInRelayAutoEnableSkipReason({ ...allowed, claudeActiveKeyExists: true }), "active-key-exists");
   assert.equal(resolveBuiltInRelayAutoEnableSkipReason({ ...allowed, codexActiveKeyExists: true }), "active-key-exists");
   assert.equal(resolveBuiltInRelayAutoEnableSkipReason({ ...allowed, builtInRelayKeyExists: true }), "built-in-key-exists");
+  assert.equal(resolveBuiltInRelayAutoEnableSkipReason({ ...allowed, builtInRelaySecretMissing: true, alreadyAttempted: true, codexActiveKeyExists: true }), null);
+  assert.equal(resolveBuiltInRelayAutoEnableSkipReason({ ...allowed, builtInRelaySecretMissing: true, userActiveKeyExists: true }), "active-key-exists");
 });
 
 /** 构造最小 fetch 替身，用于断言请求形状与响应解析。 */

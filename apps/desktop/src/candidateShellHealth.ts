@@ -281,18 +281,18 @@ async function checkWeb(releaseDir: string): Promise<CandidateShellHealthCheck["
   return { files: [...urls] };
 }
 
-/** 候选 Electron Node 直接加载包内 native；绝不创建 keyring Entry 或实际终端。 */
+/** 候选 Electron Node 不再加载包内原生模块；出现 .node 视为异常，绝不访问系统凭据。 */
 async function checkNative(releaseDir: string, request: CandidateShellHealthRequest): Promise<CandidateShellHealthCheck["native"]> {
   const client = path.join(releaseDir, "client"), packageFile = path.join(client, "package.json");
-  assertOrdinary(packageFile, false); const require = createRequire(packageFile), modules = path.join(client, "node_modules");
+  assertOrdinary(packageFile, false); const modules = path.join(client, "node_modules");
   assertOrdinary(modules, true);
-  const files = [require.resolve("@napi-rs/keyring")];
-  for (const file of files) { assertOrdinary(file, false); if (!within(modules, canonical(file, false))) fail("NATIVE_OUTSIDE_PACKAGE"); }
-  const script = probeScript("const fs=require('node:fs'),path=require('node:path');const input=JSON.parse(process.argv[1]);for(const file of input.files)require(file);const loaded=Object.keys(require.cache).filter(file=>file.endsWith('.node')).map(file=>fs.realpathSync(file));if(!loaded.length||loaded.some(file=>{const r=path.relative(input.modules,file);return r==='..'||r.startsWith('..'+path.sep)||path.isAbsolute(r)}))throw Object.assign(new Error('native outside package'),{code:'DESKTOP_SHELL_HEALTH_NATIVE_OUTSIDE_PACKAGE'});process.stdout.write(JSON.stringify({loaded,credentialsAccessed:false}));");
-  const result = await runOwned(request.candidateExecutablePath, ["-e", script, JSON.stringify({ files, modules })],
+  const nativeFiles = (await fsp.readdir(modules, { recursive: true })).filter(name => String(name).endsWith(".node"));
+  if (nativeFiles.length || fs.existsSync(path.join(modules, "@napi-rs"))) fail("NATIVE_PRESENT");
+  const script = probeScript("const fs=require('node:fs'),path=require('node:path');const loaded=Object.keys(require.cache).filter(file=>file.endsWith('.node')).map(file=>fs.realpathSync(file));if(loaded.length)throw Object.assign(new Error('unexpected native'),{code:'DESKTOP_SHELL_HEALTH_NATIVE_INVALID'});process.stdout.write(JSON.stringify({loaded,credentialsAccessed:false}));");
+  const result = await runOwned(request.candidateExecutablePath, ["-e", script],
     { cwd: request.temporaryRoot, env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, timeoutMs: Math.min(request.timeoutMs, 30_000), capture: true });
   const value = JSON.parse(result.stdout);
-  if (!Array.isArray(value.loaded) || value.loaded.length < 1 || value.credentialsAccessed !== false) fail("NATIVE_INVALID");
+  if (!Array.isArray(value.loaded) || value.loaded.length !== 0 || value.credentialsAccessed !== false) fail("NATIVE_INVALID");
   return value;
 }
 
@@ -413,7 +413,7 @@ export function validateCandidateShellHealthReport(input: unknown, request: Cand
     if (!["baseline", "active"].includes(check.role) || typeof check.releaseId !== "string" || !path.isAbsolute(check.releaseDir)
       || check.childClosed !== true || check.health?.database !== "ready" || check.database?.integrity !== "ok"
       || check.database.schemaVersion !== check.health.dbSchemaVersion || check.native?.credentialsAccessed !== false
-      || !Array.isArray(check.native.loaded) || check.native.loaded.length < 1 || !Array.isArray(check.web?.files) || !check.web.files.length) fail("REPORT_INVALID");
+      || !Array.isArray(check.native.loaded) || check.native.loaded.length !== 0 || !Array.isArray(check.web?.files) || !check.web.files.length) fail("REPORT_INVALID");
   }
   return value;
 }

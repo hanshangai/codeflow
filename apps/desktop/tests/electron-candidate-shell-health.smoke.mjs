@@ -129,7 +129,7 @@ export async function run(args) {
   const before = await inventory(inputRoots);
   await fs.mkdir(paths.root);
   const report = { status: "running", requestId: crypto.randomUUID(), root: paths.root, sourceBefore: before, scenarios: [],
-    boundary: "current candidate Desktop/shared with frozen real Client/Web/native; synthetic source-task sentinel; unsigned local Windows package; no installation or activation" };
+    boundary: "current candidate Desktop/shared with frozen real Client/Web and no native modules; synthetic source-task sentinel; unsigned local Windows package; no installation or activation" };
   let knownError;
   try {
     const installation = path.join(paths.root, "installation"), candidate = path.join(installation, "shells/candidate");
@@ -144,7 +144,7 @@ export async function run(args) {
     const context = { ...paths, installation, candidate, baseline, source, temporaryParentDir };
     const module = await import("../src/candidateShellHealth.ts");
     report.scenarios.push(await scenario(context, module.runCandidateShellHealth, "healthy"));
-    for (const mode of ["signature", "web", "native", "ready", "exit"]) report.scenarios.push(await scenario(context, module.runCandidateShellHealth, mode));
+    for (const mode of ["signature", "web", "ready", "exit"]) report.scenarios.push(await scenario(context, module.runCandidateShellHealth, mode));
     report.malformedRequest = await malformedScenario(context, module.createCandidateShellHealthEnvironment);
     report.invalidEnvironment = await malformedScenario(context, module.createCandidateShellHealthEnvironment, "environment");
     await assertNoProcesses(paths.root);
@@ -167,14 +167,10 @@ async function scenario(paths, runner, mode) {
   if (mode === "signature") target = path.join(paths.source.releaseDir, "manifest.json");
   if (mode === "web") target = path.join(paths.baseline, "resources/web/index.html");
   if (mode === "ready" || mode === "exit") target = path.join(paths.baseline, "resources/client/dist/index.cjs");
-  if (mode === "native") {
-    target = path.join(paths.baseline, "resources/client/node_modules/@napi-rs/keyring/keyring.win32-x64-msvc.node");
-  }
   if (target) {
     original = await fs.readFile(target);
     if (mode === "signature") { const manifest = JSON.parse(original); manifest.signature = Buffer.alloc(64).toString("base64"); await fs.writeFile(target, JSON.stringify(manifest), "utf8"); }
     if (mode === "web") await fs.writeFile(target, '<!doctype html><script src="/does-not-exist-d13.js"></script>', "utf8");
-    if (mode === "native") await fs.writeFile(target, "invalid native fixture", "ascii");
     if (mode === "ready") await fs.writeFile(target, "process.exit(7);\n", "ascii");
     if (mode === "exit") await fs.writeFile(target, Buffer.concat([original, Buffer.from("\nprocess.on('exit', () => { process.exitCode = 7; });\n", "ascii")]));
   }
@@ -197,8 +193,7 @@ async function scenario(paths, runner, mode) {
         assert.equal(check.health.database, "ready"); assert.equal(check.health.dbSchemaVersion, 92);
         assert.equal(check.childClosed, true); assert.equal(check.database.integrity, "ok"); assert.equal(check.database.schemaVersion, 92);
         assert.equal(check.native.credentialsAccessed, false);
-        assert.ok(check.native.loaded.some(file => file.endsWith("keyring.win32-x64-msvc.node")), prefix + "_KEYRING_NOT_LOADED");
-        assert.ok(check.native.loaded.every(file => !path.relative(path.join(check.releaseDir, "client/node_modules"), file).startsWith("..")), prefix + "_NATIVE_OUTSIDE_RELEASE");
+        assert.deepEqual(check.native.loaded, [], prefix + "_NATIVE_NOT_EMPTY");
         assert.ok(check.web.files.length > 0);
       }
       result.freshDatabases = [];
@@ -230,9 +225,8 @@ async function scenario(paths, runner, mode) {
       assert.equal(rejection.code, "DESKTOP_SHELL_HEALTH_FAILED");
       result.productFailure = JSON.parse(await fs.readFile(rejection.reportPath, "utf8"));
       assert.equal(result.productFailure.status, "failed"); assert.deepEqual(result.productFailure.checks, []);
-      assert.equal(result.productFailure.phase, mode === "web" ? "baseline:web" : mode === "native" ? "baseline:native" : "baseline:client");
+      assert.equal(result.productFailure.phase, mode === "web" ? "baseline:web" : "baseline:client");
       if (mode === "web") assert.ok(hasSafeCode(result.productFailure.error, "ENOENT"), prefix + "_WEB_RESOURCE_CAUSE_REQUIRED");
-      if (mode === "native") assert.ok(hasSafeCode(result.productFailure.error, "DESKTOP_SHELL_HEALTH_PROCESS_EXIT_FAILED"), prefix + "_NATIVE_FAILURE_CAUSE_REQUIRED");
       if (mode === "ready" || mode === "exit") assert.ok(hasSafeCode(result.productFailure.error, "CLIENT_EXIT_7"), prefix + "_CLIENT_EXIT_CAUSE_REQUIRED");
       const errors = (await fs.readFile(path.join(rejection.temporaryRoot, "health-errors.jsonl"), "utf8")).trim().split(/\r?\n/u).map(line => JSON.parse(line));
       assert.equal(errors.length, 1); assert.equal(errors[0].errorCode, "DESKTOP_SHELL_HEALTH_FAILED");

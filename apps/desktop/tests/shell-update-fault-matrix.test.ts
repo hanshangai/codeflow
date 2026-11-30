@@ -124,7 +124,7 @@ function healthFixture(): { request: CandidateShellHealthRequest; selections: Ar
   ];
   const checks: CandidateShellHealthCheck[] = selections.map(selected => ({ ...selected, childClosed: true,
     health: { protocolVersion: 1, clientVersion: "1", dbSchemaVersion: 92, database: "ready" },
-    native: { loaded: ["a.node", "b.node", "c.node", "keyring.node"], credentialsAccessed: false },
+    native: { loaded: [], credentialsAccessed: false },
     web: { files: ["codeflow://desktop/"] }, database: { integrity: "ok", schemaVersion: 92 } }));
   return { request, selections, report: { schemaVersion: 1, requestId: request.requestId, candidateShellId: request.candidateShellId,
     temporaryRoot: request.temporaryRoot, status: "passed", checks, phase: "complete" } };
