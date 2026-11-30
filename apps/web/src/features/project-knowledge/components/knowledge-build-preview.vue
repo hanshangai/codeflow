@@ -479,7 +479,6 @@ defineExpose({ hasRecovery: () => Boolean(pendingApply.value || maintenancePendi
             <h3 :title="node.title">{{ node.title }}</h3>
             <p v-if="specificationPaths !== null" class="specification-scope" :title="specificationPaths.join('、')">规格适用范围：{{ specificationPaths.length ? specificationPaths.join('、') : '整个项目' }}</p>
             <span v-if="currentItem?.applied">已采用</span>
-            <a-button v-if="embedded && document && node.contentMode !== 'reference'" size="small" type="link" class="candidate-reading-action" @click="view = view === 'document' ? 'diff' : 'document'">{{ view === 'document' ? '返回对比' : '查看候选全文' }}</a-button>
           </div>
           <a-alert v-if="documentActivity || readyToAdopt || (currentItem?.reason || restrictionReason || sourceRefreshRequired) && !currentItem?.applied" class="review-notice" :type="documentActivity ? 'info' : readyToAdopt ? 'success' : 'warning'" :role="documentActivity || readyToAdopt ? 'status' : 'alert'" :aria-busy="Boolean(documentActivity)" show-icon data-testid="knowledge-review-notice">
             <template v-if="documentActivity" #icon><LoadingOutlined spin aria-hidden="true" /></template>
@@ -530,7 +529,6 @@ defineExpose({ hasRecovery: () => Boolean(pendingApply.value || maintenancePendi
 .preview-content { display: flex; flex-direction: column; overflow: hidden; overflow-wrap: anywhere; }
 .preview-content > :not(.preview-body):not(.preview-pane) { flex-shrink: 0; }
 .preview-pane { display: flex; flex: 1 1 0; flex-direction: column; min-height: 0; min-width: 0; }
-.candidate-reading-action { margin-inline-start: auto; }
 .preview-body { flex: 1 1 0; min-height: 0; min-width: 0; overflow: auto; padding: 12px 16px; }
 .preview-body.showing-diff { display: flex; overflow: hidden; padding: 0; }
 .preview-row { display: flex; align-items: center; gap: 6px; padding: 4px 10px; min-width: 0; }

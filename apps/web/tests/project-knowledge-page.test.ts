@@ -67,10 +67,18 @@ test("批量生成提供并发配置，页面保留状态并按需刷新", () =>
   assert.match(pageSource, /async function stopGeneration/u);
 });
 
-test("生成入口集中顶部，待确认导航位于左侧并复用已有多选范围", () => {
+test("阅读文档时不展示批次续跑提示，继续复检由当前文档承担", () => {
+  assert.match(pageSource, /summaryUnfinished && !readingNodeId/u);
+  assert.doesNotMatch(pageSource, /summaryUnfinished && !readingAdoptedDocument/u);
+});
+
+test("生成入口集中顶部，规格变更导航位于左侧并复用已有多选范围", () => {
   assert.match(pageSource, /@click="openQuickGenerate">一键生成规格/u);
   assert.match(pageSource, /quickScopeLabel/u);
-  assert.match(pageSource, /@click="openUpdates\(null\)">待确认更新/u);
+  assert.match(pageSource, /@click="openUpdates\(null\)">规格变更/u);
+  assert.match(pageSource, /id="knowledge-document-tab-node"/u);
+  assert.match(pageSource, /id="knowledge-document-tab-sources"/u);
+  assert.doesNotMatch(pageSource, /document-view-tabs/u);
   assert.doesNotMatch(pageSource, /data-testid="tree-batch-actions"/u);
   assert.match(pageSource, /@improve="openQuickGenerate"/u);
   assert.match(pageSource, /KnowledgeUpdates/u);

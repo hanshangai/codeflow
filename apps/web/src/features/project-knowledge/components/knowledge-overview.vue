@@ -20,7 +20,7 @@ const labels = { state_error: "读取失败", generation_failed: "生成失败",
 </script>
 
 <template>
-  <section class="knowledge-overview" data-testid="knowledge-overview" aria-label="项目规格概览">
+  <section class="knowledge-overview" data-testid="knowledge-overview" aria-label="规格概览">
     <header class="overview-intro"><div><span class="eyebrow">项目规格</span><h2>{{ overview.initialized ? '要求有归处，研发有依据' : '建立项目的研发依据' }}</h2><p>把项目要求沉淀为可维护的规格，让 AI 在设计、编码和交付时有据可查，减少反复说明和偏离。</p></div><a-tag v-if="snapshot && !canWrite">只读</a-tag></header>
     <p class="overview-guide">整理或补充要求 → 核对并采用 → 研发会话自动使用。<a-button type="link" size="small" @click="emit('policy')">了解使用原则</a-button></p>
     <a-alert v-if="stateError || runError" type="error" show-icon :message="stateError || runError"><template #description><p>读取失败的部分尚不能判断，请重试后再核对。</p><a-button size="small" @click="emit('retry')">重新读取状态</a-button></template></a-alert>
@@ -35,7 +35,7 @@ const labels = { state_error: "读取失败", generation_failed: "生成失败",
       <div v-if="!overview.adoptedCount && !overview.pendingCount && !overview.generatingCount" class="overview-actions">
         <a-button :disabled="!canWrite || busy" @click="emit('improve')"><strong>从项目完善</strong><span>使用顶部所示范围，生成更新草稿。</span></a-button>
         <a-button :disabled="!canWrite || busy" @click="emit('discuss')"><strong>通过对话补充</strong><span>直接说明要求，确认内容和适用范围。</span></a-button>
-        <a-button @click="emit('updates')"><strong>核对待确认更新</strong><span>查看差异和依据，决定是否生效。</span></a-button>
+        <a-button @click="emit('updates')"><strong>核对规格变更</strong><span>查看差异和依据，决定是否生效。</span></a-button>
       </div>
       <section class="overview-section"><div class="overview-section-head"><h3>当前需要处理</h3><span>具体问题，不以字数或篇数评分</span></div>
         <div v-if="overview.issues.length" class="overview-issues">
@@ -50,7 +50,7 @@ const labels = { state_error: "读取失败", generation_failed: "生成失败",
 </template>
 
 <style scoped>
-.knowledge-overview { flex: 1; min-height: 0; overflow: auto; width: min(1100px, 100%); margin: 0 auto; padding: 28px; box-sizing: border-box; color: var(--app-text); }
+.knowledge-overview { flex: 1; min-height: 0; overflow: auto; width: 100%; padding: 24px 28px; box-sizing: border-box; color: var(--app-text); }
 .overview-intro { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 24px; }
 .eyebrow { color: var(--app-accent); font-size: 11px; letter-spacing: 1px; }
 h2 { margin: 8px 0; font-size: 24px; line-height: 1.45; } h3 { margin: 0; font-size: 14px; }

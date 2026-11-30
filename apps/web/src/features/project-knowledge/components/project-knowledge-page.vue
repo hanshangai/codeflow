@@ -953,7 +953,7 @@ async function selectNode(id: string, preserveLink = false): Promise<boolean> {
   return isCurrent(epoch, scope) && selectedId.value === targetId && ticket === nodeEpoch;
 }
 
-/** 返回项目概览时清理文档定位，保留现有会话与后台任务。 */
+/** 返回规格概览时清理文档定位，保留现有会话与后台任务。 */
 async function openOverview(): Promise<void> {
   if (!await guardEdits()) return;
   const query: LocationQueryRaw = { ...route.query, view: "overview" };
@@ -1031,6 +1031,11 @@ async function guardEdits(): Promise<boolean> {
 
 /** 来源和复检属于当前正文的次级查看，切换前同样保护未保存编辑。 */
 async function setContentView(value: "node" | "sources" | "review"): Promise<void> {
+  // 文档内切换内容时退出变更/复检视图，保持文档标题和标签栏不变。
+  if (showUpdates.value) {
+    await closeUpdates();
+    if (showUpdates.value) return;
+  }
   if (await guardEdits()) viewTab.value = value;
 }
 
@@ -1118,7 +1123,7 @@ async function afterApply(context: KnowledgeDocumentContext, count: number): Pro
   if (!isCurrent(epoch, scope)) return true;
   const refreshed = await refreshPendingChanges(scope, epoch);
   if (!isCurrent(epoch, scope)) return true;
-  if (!refreshed) throw new Error("内容已采用，但待确认更新读取失败，请重试。");
+  if (!refreshed) throw new Error("内容已采用，但规格变更读取失败，请重试。");
   const ids = scopeNodeId ? new Set(knowledgeSelectedNodes(visibleTreeNodes.value, [scopeNodeId], true).map(node => node.id)) : null;
   const remaining = visibleWorkTree.value.updates.some(update => !ids || ids.has(update.nodeId)) || pendingChangeNodes.value.some(change => !ids || ids.has(change.nodeId));
   if ((!scopeNodeId || nodeMap.value.get(scopeNodeId)?.contentMode === "directory") && remaining) {
@@ -2177,7 +2182,7 @@ async function returnToGeneration(report: KnowledgeReviewReportView, runId?: str
 async function resumeCandidateReview(context: KnowledgeDocumentContext): Promise<void> {
   const run = taskList.value.find(run => run.id === context.runId);
   const item = run?.items.find(item => item.nodeId === context.nodeId && item.revisionId === context.revisionId);
-  if (!run || !item || !knowledgeItemNeedsReview(item)) { message.info("此候选的复检状态已变化，请重新打开待确认更新"); return; }
+  if (!run || !item || !knowledgeItemNeedsReview(item)) { message.info("此候选的复检状态已变化，请重新打开规格变更"); return; }
   await resumeGeneration(run, false, [item.nodeId]);
 }
 /** 模型读取失败沿批任务错误区域显式失败，调用方据返回值停止后续配置。 */
@@ -2310,7 +2315,7 @@ async function adopt(id: string, confirmed = false): Promise<void> {
       const run = taskList.value.find(item => item.id === revision.runId) ?? unwrap(await requestKnowledgeAsset(ctx(), "run", { workspaceId: scope, runId: revision.runId }));
       if (!isCurrent(epoch, scope) || readingNodeId.value !== nodeId) return;
       if (usesUnifiedPreview(run)) {
-        if (!run.items.some(item => item.nodeId === nodeId && item.revisionId === id)) throw new Error("此版本已被后续修订替代，请重新打开对应文档的待确认更新");
+        if (!run.items.some(item => item.nodeId === nodeId && item.revisionId === id)) throw new Error("此版本已被后续修订替代，请重新打开对应文档的规格变更");
         receiveRun(run);
         if (!await openUpdates(nodeId) || !isCurrent(epoch, scope)) return;
         if (updatesTarget.value) updatesTarget.value = { ...updatesTarget.value, focusId: `${run.id}:${nodeId}:${id}` };
@@ -2604,21 +2609,32 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
             <h2 :title="`${treeTitle} · ${visibleTreeCount} 个节点`">{{ treeTitle }} <small class="node-count">{{ visibleTreeCount }} 个节点</small></h2>
           </div>
         </div>
-        <a-button class="overview-link" type="text" :aria-pressed="overviewOpen" :disabled="busy || updatesBusy" @click="openOverview">项目概览</a-button>
-        <a-button class="overview-link" type="text" :aria-pressed="showUpdates" :disabled="busy || updatesBusy" @click="openUpdates(null)">待确认更新 <a-badge :count="visibleWorkTree.targetCount" :show-zero="true" :overflow-count="99" color="var(--app-muted)" /></a-button>
+        <a-button class="overview-link" type="text" :aria-pressed="overviewOpen" :disabled="busy || updatesBusy" @click="openOverview">规格概览</a-button>
+        <a-button class="overview-link" type="text" :aria-pressed="showUpdates && !updatesScopeNodeId" :disabled="busy || updatesBusy" @click="openUpdates(null)">规格变更 <a-badge :count="visibleWorkTree.targetCount" :show-zero="true" :overflow-count="99" color="var(--app-muted)" /></a-button>
         <a-skeleton v-if="treeLoading" active :paragraph="{ rows: 7 }" />
         <KnowledgeAssetTree v-else :nodes="visibleTreeNodes" :states="snapshot?.states ?? []" :selected-id="selectedId" :workspace-key="treeStorageKey()" :legacy-workspace-key="conversationStorageKey()" :can-write="canWrite && !busy && !updatesBusy" :busy="busy || updatesBusy" :counts="visibleWorkTree.documentCounts" :structure-counts="visibleWorkTree.structureCounts" :generating-counts="visibleWorkTree.generatingCounts" :new-node-ids="visibleWorkTree.newIds" :empty-text="treeEmptyText" :selection-reset-key="selectionResetKey" @select="selectTreeNode" @checked-change="checkedIds = $event" @generate="startBuild([$event])" @review="openReview([$event], true)" @updates="openUpdates($event)" />
         <footer aria-label="规格库统计"><a-button v-if="snapshotStatesError" type="text" size="small" :disabled="resultsLoading || Boolean(activeRun?.active)" :title="snapshotStatesError" @click="refreshSnapshotStates(workspaceId, scopeEpoch, snapshot?.treeHash ?? null)">状态读取失败，重试</a-button><a-spin v-else-if="snapshot && !snapshotStatesReady" size="small" /><template v-else><span><i class="legend-dot ready" />已有 {{ readyCount }}</span><span><i class="legend-dot" />待生成 {{ emptyCount }}</span><span v-if="visibleWorkTree.generatingCount"><i class="legend-dot generating" />生成中 {{ visibleWorkTree.generatingCount }}</span><span><i class="legend-dot draft" />待确认 {{ draftCount }}</span></template></footer>
       </aside>
 
       <main class="main">
-        <div class="workspace-tabs" role="tablist" aria-label="知识库工作区" @keydown="moveTabFocus">
-          <button id="knowledge-document-tab" type="button" role="tab" aria-controls="knowledge-workspace-panel" :aria-selected="!showUpdates && viewTab !== 'review'" :tabindex="!showUpdates && viewTab !== 'review' ? 0 : -1" :class="{ active: !showUpdates && viewTab !== 'review' }" @click="setWorkspaceView('document')">文档</button>
-          <button id="knowledge-updates-tab" type="button" role="tab" aria-controls="knowledge-workspace-panel" :aria-selected="showUpdates && candidateView !== 'report'" :tabindex="showUpdates && candidateView !== 'report' ? 0 : -1" :class="{ active: showUpdates && candidateView !== 'report' }" @click="setWorkspaceView('diff')">变更</button>
-          <button v-if="showUpdates || (node && knowledgeNodeHasBody(node))" id="knowledge-review-tab" type="button" role="tab" aria-controls="knowledge-workspace-panel" :aria-selected="showUpdates ? candidateView === 'report' : viewTab === 'review'" :tabindex="(showUpdates ? candidateView === 'report' : viewTab === 'review') ? 0 : -1" :class="{ active: showUpdates ? candidateView === 'report' : viewTab === 'review' }" @click="setWorkspaceView('report')">复检报告</button>
+        <div v-if="!overviewOpen" class="workspace-tabs-bar">
+          <div class="workspace-tabs" role="tablist" aria-label="知识库工作区" @keydown="moveTabFocus">
+            <button v-if="node && (!showUpdates || updatesScopeNodeId) && viewTab !== 'review'" id="knowledge-document-tab-node" type="button" role="tab" aria-controls="knowledge-document-view-panel" :aria-selected="!showUpdates && viewTab === 'node'" :tabindex="!showUpdates && viewTab === 'node' ? 0 : -1" :class="{ active: !showUpdates && viewTab === 'node' }" @click="setContentView('node')">正文</button>
+            <button id="knowledge-updates-tab" type="button" role="tab" aria-controls="knowledge-workspace-panel" :aria-selected="showUpdates && candidateView !== 'report'" :tabindex="showUpdates && candidateView !== 'report' ? 0 : -1" :class="{ active: showUpdates && candidateView !== 'report' }" @click="setWorkspaceView('diff')">变更</button>
+            <button v-if="showUpdates || (node && knowledgeNodeHasBody(node))" id="knowledge-review-tab" type="button" role="tab" aria-controls="knowledge-workspace-panel" :aria-selected="showUpdates ? candidateView === 'report' : viewTab === 'review'" :tabindex="(showUpdates ? candidateView === 'report' : viewTab === 'review') ? 0 : -1" :class="{ active: showUpdates ? candidateView === 'report' : viewTab === 'review' }" @click="setWorkspaceView('report')">复检报告</button>
+            <button v-if="node && (!showUpdates || updatesScopeNodeId) && viewTab !== 'review'" id="knowledge-document-tab-sources" type="button" role="tab" aria-controls="knowledge-document-view-panel" :aria-selected="!showUpdates && viewTab === 'sources'" :tabindex="!showUpdates && viewTab === 'sources' ? 0 : -1" :class="{ active: !showUpdates && viewTab === 'sources' }" @click="setContentView('sources')">来源依据</button>
+          </div>
+          <div v-if="node && (!showUpdates || updatesScopeNodeId)" class="workspace-tabs__actions">
+            <a-tag :color="statusColor">{{ statusLabel }}</a-tag>
+            <template v-if="!showUpdates && viewTab === 'node' && documentText && node.contentMode !== 'reference'">
+              <a-button v-if="!editing && !previewIsDraft" size="small" :disabled="!canWrite" @click="editing = true">编辑文档</a-button>
+              <template v-else-if="editing"><a-button size="small" @click="editing = false; editContent = documentText">取消</a-button><a-button size="small" type="primary" :loading="busy" :disabled="!canWrite" @click="saveManual">保存到项目</a-button></template>
+            </template>
+            <a-dropdown :trigger="['click']"><a-button size="small" :aria-label="`${node.title}更多操作`">更多</a-button><template #overlay><a-menu><a-menu-item :disabled="!canWrite || busy || !formalNodeIds.has(node.id)" @click="startBuild([node!.id])">重新生成</a-menu-item><a-menu-item :disabled="!canWrite || busy || !formalNodeIds.has(node.id)" @click="openReview([node!.id], false)">重新复检</a-menu-item></a-menu></template></a-dropdown>
+          </div>
         </div>
-        <div id="knowledge-workspace-panel" class="workspace-panel" role="tabpanel" :aria-labelledby="(showUpdates ? candidateView === 'report' : viewTab === 'review') ? 'knowledge-review-tab' : showUpdates ? 'knowledge-updates-tab' : 'knowledge-document-tab'">
-        <div v-if="summaryRun && ((!selectedId && !showUpdates && !readingPending) || summaryRun.active || summaryUnfinished || summaryRun.id === maintenanceRunId || summaryRun.adoptions?.some(receipt => !receipt.completed && !receipt.cancelled))" class="task-summary" role="status">
+        <div id="knowledge-workspace-panel" class="workspace-panel" role="tabpanel" :aria-labelledby="(showUpdates ? candidateView === 'report' : viewTab === 'review') ? 'knowledge-review-tab' : showUpdates ? 'knowledge-updates-tab' : undefined">
+        <div v-if="summaryRun && ((!selectedId && !showUpdates && !readingPending) || summaryRun.active || (summaryUnfinished && !readingNodeId) || summaryRun.id === maintenanceRunId || summaryRun.adoptions?.some(receipt => !receipt.completed && !receipt.cancelled))" class="task-summary" role="status">
           <div><strong>{{ summaryRun.active ? '文档生成中' : summaryRun.id === maintenanceRunId ? '内容已采用，维护设置尚未保存' : summaryRun.adoptions?.some(receipt => !receipt.completed && !receipt.cancelled) ? '有未完成采用，需恢复或终止' : '文档生成需要处理' }}</strong><span>{{ summaryIssue ?? (summaryRun.mode === 'conversation' ? `已交付 ${summaryRun.items.filter(item => item.status === 'completed').length} 份文档` : `已保存 ${summaryRun.items.filter(item => item.status === 'completed').length} / ${summaryRun.items.length} 篇`) }}</span></div>
           <a-button v-if="summaryRun.id === maintenanceRunId || summaryRun.adoptions?.some(receipt => !receipt.completed && !receipt.cancelled)" size="small" :disabled="busy || updatesBusy" @click="openRecovery(summaryRun)">恢复未完成操作</a-button>
           <template v-else-if="summaryUnfinished">
@@ -2645,19 +2661,6 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
         <div v-else-if="readingPending" class="node-loading" role="status" aria-live="polite" aria-busy="true"><a-spin aria-hidden="true" /><span>加载中</span></div>
         <div v-else-if="snapshotStatesError && !snapshotStatesReady && (!node || node.contentMode === 'directory')" class="empty" role="alert"><h3>知识状态读取失败</h3><p>{{ snapshotStatesError }}</p><a-button :disabled="resultsLoading || Boolean(activeRun?.active)" @click="refreshSnapshotStates(workspaceId, scopeEpoch, snapshot?.treeHash ?? null)">重新读取状态</a-button></div>
         <template v-else-if="node">
-          <div class="main-head">
-            <div class="document-title"><h2 :title="pathTitle(node)">{{ pathTitle(node) }}</h2><a-tag :color="statusColor">{{ statusLabel }}</a-tag><small v-if="specificationPaths?.length" :title="specificationPaths.join('、')">适用：{{ specificationPaths.join('、') }}</small></div>
-            <div class="file-tools">
-              <template v-if="viewTab === 'node' && documentText && node.contentMode !== 'reference'">
-                <a-button v-if="!editing && !previewIsDraft" size="small" :disabled="!canWrite" @click="editing = true">编辑文档</a-button>
-                <template v-else-if="editing"><a-button size="small" @click="editing = false; editContent = documentText">取消</a-button><a-button size="small" type="primary" :loading="busy" :disabled="!canWrite" @click="saveManual">保存到项目</a-button></template>
-              </template>
-              <a-dropdown :trigger="['click']"><a-button size="small" :aria-label="`${node.title}更多操作`">更多</a-button><template #overlay><a-menu><a-menu-item :disabled="!canWrite || busy || !formalNodeIds.has(node.id)" @click="startBuild([node!.id])">重新生成此文档</a-menu-item><a-menu-item :disabled="!canWrite || busy || !formalNodeIds.has(node.id)" @click="openReview([node!.id], false)">复检此文档</a-menu-item></a-menu></template></a-dropdown>
-            </div>
-          </div>
-          <div v-if="viewTab !== 'review'" class="document-view-tabs" role="tablist" :aria-label="`${node.title}文档视图`" @keydown="moveTabFocus">
-            <button v-for="tab in [{ key: 'node', title: '正文' }, { key: 'sources', title: '来源依据' }]" :id="`knowledge-document-tab-${tab.key}`" :key="tab.key" type="button" role="tab" aria-controls="knowledge-document-view-panel" :aria-selected="viewTab === tab.key" :tabindex="viewTab === tab.key ? 0 : -1" :class="{ active: viewTab === tab.key }" @click="setContentView(tab.key as 'node' | 'sources')">{{ tab.title }}</button>
-          </div>
           <div id="knowledge-document-view-panel" :role="viewTab === 'review' ? undefined : 'tabpanel'" :aria-labelledby="viewTab === 'review' ? undefined : `knowledge-document-tab-${viewTab}`" class="content" :class="{ 'editing-content': editing && viewTab === 'node', 'document-loading': documentLoading }">
             <div v-if="documentLoading" class="node-loading" role="status" aria-live="polite" aria-busy="true"><a-spin aria-hidden="true" /><span>加载中</span></div>
             <template v-else>
@@ -2769,7 +2772,7 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
                 <p class="scope-description">围绕项目规格与支撑文档交流，目录与多选只限定本次任务。</p>
                 <p v-if="buildPrefs?.model">新建会话模型：{{ buildPrefs.model }}</p>
                 <div class="conversation-connect"><a-button type="primary" :disabled="quickGenerateDisabled" @click="openQuickGenerate">一键生成规格</a-button></div>
-                <p class="scope-description">纯讨论请从项目概览的「通过对话补充」进入。</p>
+                <p class="scope-description">纯讨论请从规格概览的「通过对话补充」进入。</p>
                 <p v-if="buildPrefsError" role="alert">{{ buildPrefsError }}</p>
                 <div v-if="recentConversation" class="recent-conversation"><span :title="conversationDescription(recentConversation)">{{ recentConversation.title }}</span><a-button type="text" size="small" :disabled="binding || loading" @click="createConversation(startNodeId)">新建独立会话</a-button></div>
                 <div v-if="conversations.length" class="conversation-history"><div class="history-heading"><span class="start-label">历史会话</span></div><a-select :options="conversationOptions" placeholder="选择规格会话" aria-label="选择历史规格会话" class="conversation-picker" :disabled="binding" @change="connectConversation(String($event))"><template #option="option"><div class="conversation-option"><strong>{{ option.label }}</strong><small>{{ option.description }}</small></div></template></a-select></div>
@@ -2948,11 +2951,14 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
 .collapsed-rail:hover { background: var(--app-sidebar-hover-bg); color: var(--app-accent); }
 .assistant-rail { border-left: 1px solid var(--app-divider); }
 .main { background: var(--app-bg); }
-.workspace-tabs, .document-view-tabs { display: flex; flex: 0 0 auto; align-items: stretch; gap: 14px; min-width: 0; padding: 0 16px; border-bottom: 1px solid var(--app-divider); }
+.workspace-tabs-bar { display: flex; align-items: center; gap: 12px; flex: 0 0 auto; min-width: 0; padding: 0 16px; border-bottom: 1px solid var(--app-divider); }
+.workspace-tabs { display: flex; align-items: stretch; gap: 14px; min-width: 0; flex: 1 1 auto; }
+.workspace-tabs__actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+.workspace-tabs__actions :deep(.ant-tag) { margin-inline-end: 0; }
 .workspace-panel { display: flex; flex: 1 1 0; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
-.workspace-tabs button, .document-view-tabs button { position: relative; display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 2px; border: 0; background: transparent; color: var(--app-muted); font: inherit; font-size: 12px; cursor: pointer; }
-.workspace-tabs button.active, .document-view-tabs button.active { color: var(--app-accent); font-weight: 600; }
-.workspace-tabs button.active::after, .document-view-tabs button.active::after { position: absolute; right: 0; bottom: -1px; left: 0; height: 2px; background: var(--app-accent); content: ""; }
+.workspace-tabs button { position: relative; display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 2px; border: 0; background: transparent; color: var(--app-muted); font: inherit; font-size: 12px; cursor: pointer; }
+.workspace-tabs button.active { color: var(--app-accent); font-weight: 600; }
+.workspace-tabs button.active::after { position: absolute; right: 0; bottom: -1px; left: 0; height: 2px; background: var(--app-accent); content: ""; }
 .workspace-tabs button span { min-width: 18px; padding: 0 5px; border-radius: 10px; background: var(--app-sidebar-active-bg); color: var(--app-muted); text-align: center; font-size: 10px; line-height: 18px; }
 .task-summary, .updates-summary { display: flex; flex: 0 0 auto; align-items: center; flex-wrap: wrap; gap: 6px 10px; padding: 6px 12px; border-bottom: 1px solid var(--app-divider); font-size: 12px; }
 .task-summary > div { display: flex; flex: 1; flex-wrap: wrap; gap: 8px; }.task-summary span { color: var(--app-muted); }
@@ -2960,18 +2966,12 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
 .reading-layout { flex: 1 1 0; display: grid; grid-template-columns: minmax(0, 1fr); min-height: 0; min-width: 0; overflow: hidden; }
 .reading-document { display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; }
 .node-loading { display: flex; flex: 1 1 0; min-height: 0; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: var(--app-muted); font-size: 12px; }
-.file-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .reference-status { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin-bottom: 8px; font-size: 12px; }
 .reference-status code { min-width: 0; overflow-wrap: anywhere; }
 .reference-status span { color: var(--app-muted); }
 .search-hit-preview { max-height: 240px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0 0; }
 .page-nav { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; min-width: 0; background: var(--app-bg); }
 .page-nav strong { font-size: 15px; white-space: nowrap; }
-.main-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; padding: 8px 16px; border-bottom: 1px solid var(--app-divider); flex: 0 0 auto; min-width: 0; }
-.document-title { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 160px; }
-.document-title h2 { margin: 0; min-width: 0; font-size: 16px; line-height: 1.5; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.document-title small { min-width: 0; color: var(--app-muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.document-title .ant-tag { flex-shrink: 0; }
 .content { flex: 1; min-height: 0; min-width: 0; overflow: auto; padding: 12px 16px; }
 .editing-content { display: flex; flex-direction: column; overflow: hidden; }
 .content.document-loading { display: flex; flex-direction: column; }
@@ -3112,7 +3112,7 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
 @media (max-width: 1200px) {
   .layout { --tree-width: 200px; --assistant-width: 296px; }
   .layout.assistant-collapsed { --assistant-width: 40px; }
-  .main-nav, .main-head, .content { padding-inline: 16px; }
+  .main-nav, .content { padding-inline: 16px; }
 }
 @media (max-width: 1100px) {
   .layout { grid-template-columns: minmax(0, 1fr); position: relative; }
@@ -3138,7 +3138,10 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
   .knowledge-search { grid-column: 2; grid-row: 1; width: 100%; max-width: none; min-width: 0; }
   .search-results-popover { top: 72px; width: calc(100% - 24px); }
   .conversation-start { padding: 24px; }
-  .main-nav, .main-head, .content { padding-inline: 12px; }
+  .main-nav, .content { padding-inline: 12px; }
+  .workspace-tabs-bar { flex-wrap: wrap; padding-bottom: 6px; }
+  .workspace-tabs { flex-wrap: wrap; }
+  .workspace-tabs__actions { width: 100%; justify-content: flex-end; }
   .page-empty { padding: 24px; }
   .page-empty h2 { font-size: 18px; }
 }
