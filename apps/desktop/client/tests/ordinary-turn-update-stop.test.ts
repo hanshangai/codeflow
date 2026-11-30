@@ -31,7 +31,7 @@ function deferred<T>() {
 function continuationFixture() {
   const prepare = deferred<unknown[]>(), prepared = deferred<void>();
   let current = true, paused = false, sends = 0, transports = 0, released = 0;
-  let knowledgeTurn: any = null, directoryRelease = () => {};
+  let knowledgeTurn: any = null, directoryRelease = () => {}, workspaceKnowledgeTools: any = null;
   const turn: any = { workspaceId: "workspace", threadId: "thread", turnId: "turn", status: "started" };
   const input: any = { ...turn, workspacePath: ".", engine: "claude", userItemId: "user", assistantItemId: "assistant", reasoningItemId: "reasoning",
     promptText: "任务", displayText: "任务", preparedInputActions: null, roleId: null, images: [], workMode: null,
@@ -54,8 +54,9 @@ function continuationFixture() {
     reserveChatWorkflowDirectory: () => () => directoryRelease(), resolveChatRoleRuntime: () => null,
     prepareChatRoleSkills: async () => { prepared.resolve(); return await prepare.promise; },
     createKnowledgeConversationTurn: () => knowledgeTurn,
-    KnowledgeAssetStore: class {}, ChatWorkflowService: class {},
-    resolveWorkspaceKnowledgeChatContext: () => ({ systemRule: null, requiredWorkspaceSkills: [], knowledgeAssetTools: null }),
+    KnowledgeAssetStore: class {}, ChatWorkflowService: class { snapshot() { return null; } }, buildChatWorkflowToolRegistry: () => null,
+    KnowledgeAssetError: class extends Error { code: string; constructor(code: string, message: string) { super(message); this.code = code; } },
+    resolveWorkspaceKnowledgeChatContext: () => ({ systemRule: null, requiredWorkspaceSkills: [], knowledgeAssetTools: workspaceKnowledgeTools }),
     mergeExecutableToolRegistries: () => null, createKnowledgeSuggestionTurn: () => null,
     buildDefaultChatSystemPrompt: () => "system", buildThreadExecutionProfileSystemRule: () => null,
     buildManagedServiceDeveloperMessage: () => null, buildNativeDynamicToolDeveloperMessageForChat: () => null,
@@ -66,7 +67,9 @@ function continuationFixture() {
   vm.runInContext(code, context);
   return { ctx, input, turn, prepare, prepared, run: () => context.continueThreadTurnWithManagedServices(ctx, input) as Promise<unknown>,
     setCurrent(value: boolean) { current = value; }, setPaused(value: boolean) { paused = value; },
-    useKnowledge(value: unknown) { knowledgeTurn = value; }, releaseDirectory(value: () => void) { directoryRelease = value;
+    useKnowledge(value: unknown) { knowledgeTurn = value; },
+    useWorkspaceKnowledgeTools(value: unknown) { workspaceKnowledgeTools = value; },
+    releaseDirectory(value: () => void) { directoryRelease = value;
       ctx.db.threads.get = () => ({ workspaceId: "workspace", threadType: "chat", threadSubtype: null }); },
     sends: () => sends, transports: () => transports, released: () => released };
 }
@@ -149,6 +152,41 @@ test("Codex binding旋转前冻结，稍后恢复后沿原turn只重试一次", 
   await running;
   assert.equal(rotations, 1);
   assert.equal(attempts, 2);
+});
+
+test("普通 Codex 自动重建成功后取消，不再发第二次消息", async () => {
+  const f = continuationFixture();
+  const mismatch = Object.assign(new Error("BINDING_MISMATCH"), { code: "codex_thread_capability_incompatible" });
+  let attempts = 0, rotations = 0;
+  f.releaseDirectory(() => {});
+  f.useWorkspaceKnowledgeTools({ tools: [] });
+  f.input.engine = "codex";
+  f.input.session.getSessionId = () => "provider-thread";
+  f.input.session.resetDynamicToolBinding = () => { rotations++; f.turn.status = "error"; return true; };
+  f.input.session.sendMessage = async () => { attempts++; throw mismatch; };
+  f.prepare.resolve([]);
+  await assert.rejects(f.run(), { code: MANUAL_TURN_INTERRUPT_CODE, terminationKind: "manual_interrupt" });
+  assert.equal(rotations, 1);
+  assert.equal(attempts, 1);
+});
+
+test("普通 Codex 自动重建遇到已消费的 Skill 准备态时直接要求新建会话", async () => {
+  const f = continuationFixture();
+  const mismatch = Object.assign(new Error("BINDING_MISMATCH"), { code: "codex_thread_capability_incompatible" });
+  let attempts = 0, rotations = 0;
+  f.releaseDirectory(() => {});
+  f.useWorkspaceKnowledgeTools({ tools: [] });
+  f.input.engine = "codex";
+  f.input.preparedInputActions = {
+    kind: "codex-skills", reservationId: "reservation", turnId: "turn", userItemId: "user", processGeneration: 1, skills: [],
+  };
+  f.input.session.getSessionId = () => "provider-thread";
+  f.input.session.resetDynamicToolBinding = () => { rotations++; return true; };
+  f.input.session.sendMessage = async () => { attempts++; throw mismatch; };
+  f.prepare.resolve([]);
+  await assert.rejects(f.run(), (error: any) => error.code === "KNOWLEDGE_TOOLS_REQUIRE_NEW_SESSION" && /Skill 输入/u.test(error.message));
+  assert.equal(rotations, 0);
+  assert.equal(attempts, 1);
 });
 
 test("binding重试间取消，不旋转provider绑定或再次send", async () => {

@@ -3071,7 +3071,6 @@ async function continueThreadTurnWithManagedServices(
             userMessage: runtimeUserMessage,
             systemMessage,
             developerMessage,
-            additionalContext: workspaceKnowledge.systemRule,
             toolRegistryJson: enablePlatformTool && toolRegistry ? JSON.stringify(toolRegistry) : null,
             toolRegistry: enablePlatformTool ? toolRegistry : null,
             executeHostTool: enablePlatformTool
@@ -3132,30 +3131,70 @@ async function continueThreadTurnWithManagedServices(
             },
           });
         } catch (error) {
-          if (!knowledgeTurn && workspaceKnowledge.knowledgeAssetTools && input.engine === "codex" && String((error as { code?: unknown } | null)?.code ?? "").trim() === "codex_thread_capability_incompatible") {
-            const providerThreadId = input.session.getSessionId();
-            await writeWorkspaceTurnLog(ctx, "error", "knowledge-assets", "ordinary chat knowledge tools require a new provider session", {
-              code: "KNOWLEDGE_TOOLS_REQUIRE_NEW_SESSION", requestId: input.requestId,
-              workspaceId: input.workspaceId, threadId: input.threadId, providerThreadId,
-              turnId: input.turnId, responseAttempted: true, responseDelivered: true,
-            }, { errors: [error] });
-            throw Object.assign(new KnowledgeAssetError("KNOWLEDGE_TOOLS_REQUIRE_NEW_SESSION", "当前 Codex 会话无法追加本轮知识库工具，请新建会话后重试。"), { cause: error, providerThreadId, preserveBinding: true });
-          }
-          if (!knowledgeTurn || bindingReset || input.engine !== "codex" || String((error as { code?: unknown } | null)?.code ?? "").trim() !== "codex_thread_capability_incompatible") throw error;
-          await waitForOrdinaryTurnDispatch(ctx, input);
+          const bindingMismatch = String((error as { code?: unknown } | null)?.code ?? "").trim() === "codex_thread_capability_incompatible";
+          if (input.engine !== "codex" || !bindingMismatch) throw error;
           const staleProviderThreadId = input.session.getSessionId();
+          /** 普通会话自动重建失败时仍要求新建会话，避免在旧 binding 上重复投递。 */
+          const rejectOrdinaryRebuild = async (cause: unknown, failureCode: string): Promise<never> => {
+            await writeWorkspaceTurnLog(ctx, "error", "knowledge-assets", "ordinary chat Codex dynamic tool binding rebuild failed", {
+              code: "KNOWLEDGE_TOOLS_REQUIRE_NEW_SESSION", requestId: input.requestId,
+              workspaceId: input.workspaceId, threadId: input.threadId, providerThreadId: staleProviderThreadId,
+              turnId: input.turnId, failureCode, responseAttempted: true, responseDelivered: true,
+            }, { errors: [error, cause] });
+            throw Object.assign(new KnowledgeAssetError("KNOWLEDGE_TOOLS_REQUIRE_NEW_SESSION", "当前 Codex 会话无法更新本轮平台工具绑定，自动重建引擎会话失败，请新建会话后重试。"), { cause, providerThreadId: staleProviderThreadId, preserveBinding: true });
+          };
+          // 已重建仍不兼容时不得再次旋转；普通会话回到明确的新建会话提示。
+          if (!knowledgeTurn && bindingReset) await rejectOrdinaryRebuild(error, "KNOWLEDGE_CODEX_TOOL_BINDING_RETRY_MISMATCH");
+          if (bindingReset) throw error;
+          // Skill 输入在首次发送时已消费 reservation，重建后无法用同一准备态重放。
+          if (!knowledgeTurn && input.preparedInputActions) {
+            await writeWorkspaceTurnLog(ctx, "error", "knowledge-assets", "ordinary chat Codex rebuild cannot replay prepared input actions", {
+              code: "KNOWLEDGE_TOOLS_REQUIRE_NEW_SESSION", requestId: input.requestId,
+              workspaceId: input.workspaceId, threadId: input.threadId, providerThreadId: staleProviderThreadId,
+              turnId: input.turnId, failureCode: "CODEX_SKILL_PREPARED_INPUT_RETRY_UNSUPPORTED", responseAttempted: true, responseDelivered: true,
+            }, { errors: [error] });
+            throw Object.assign(new KnowledgeAssetError("KNOWLEDGE_TOOLS_REQUIRE_NEW_SESSION", "当前回合包含 Skill 输入，旧 Codex 会话无法自动重建，请新建会话后重试。"), { cause: error, providerThreadId: staleProviderThreadId, preserveBinding: true });
+          }
+          await waitForOrdinaryTurnDispatch(ctx, input);
           let rotated = false;
           try { rotated = input.session.resetDynamicToolBinding?.() === true; }
           catch (rotationError) {
+            if (!knowledgeTurn) await rejectOrdinaryRebuild(rotationError, "KNOWLEDGE_CODEX_TOOL_BINDING_ROTATION_FAILED");
             await writeWorkspaceTurnLog(ctx, "error", "knowledge-assets", "interactive Codex dynamic tool binding rotation failed", { code: "KNOWLEDGE_CODEX_TOOL_BINDING_ROTATION_FAILED", requestId: input.requestId, workspaceId: input.workspaceId, threadId: input.threadId, turnId: input.turnId, providerThreadId: staleProviderThreadId, activeTurnId: input.session.getActiveTurnId?.() ?? null, responseAttempted: true, responseDelivered: true }, { errors: [error, rotationError] });
             throw rotationError;
           }
           if (!rotated) {
+            if (!knowledgeTurn) await rejectOrdinaryRebuild(error, "KNOWLEDGE_CODEX_TOOL_BINDING_ROTATION_REJECTED");
             await writeWorkspaceTurnLog(ctx, "error", "knowledge-assets", "interactive Codex dynamic tool binding cannot be rotated safely", { code: "KNOWLEDGE_CODEX_TOOL_BINDING_ROTATION_REJECTED", requestId: input.requestId, workspaceId: input.workspaceId, threadId: input.threadId, turnId: input.turnId, providerThreadId: staleProviderThreadId, activeTurnId: input.session.getActiveTurnId?.() ?? null, responseAttempted: true, responseDelivered: true }, { errors: [error] });
             throw error;
           }
           bindingReset = true;
-          await writeWorkspaceTurnLog(ctx, "warn", "knowledge-assets", "stale Codex dynamic tool binding rotated for interactive knowledge turn", { code: "KNOWLEDGE_CODEX_TOOL_BINDING_ROTATED", requestId: input.requestId, workspaceId: input.workspaceId, threadId: input.threadId, turnId: input.turnId, providerThreadId: staleProviderThreadId, responseAttempted: true, responseDelivered: true }, { errors: [error] });
+          await writeWorkspaceTurnLog(ctx, "warn", "knowledge-assets", knowledgeTurn ? "stale Codex dynamic tool binding rotated for interactive knowledge turn" : "stale Codex dynamic tool binding rebuilt for ordinary chat", { code: "KNOWLEDGE_CODEX_TOOL_BINDING_ROTATED", requestId: input.requestId, workspaceId: input.workspaceId, threadId: input.threadId, turnId: input.turnId, providerThreadId: staleProviderThreadId, responseAttempted: true, responseDelivered: true }, { errors: [error] });
+          if (!knowledgeTurn) {
+            // 提示是咨询性副作用，投递失败只记录，不能阻断已完成的安全重建与重试。
+            try {
+              emitConversation(ctx, {
+                ts: Date.now(), workspaceId: input.workspaceId, threadId: input.threadId, engine: input.engine,
+                type: "system.notice",
+                payload: { level: "warning", text: "当前 Codex 会话的工具绑定已变化，已自动重建引擎会话，正在重试；此前的模型上下文不再保留，历史消息仍可查看。" },
+              } satisfies ConversationEventInput);
+            } catch (noticeError) {
+              try {
+                await writeWorkspaceTurnLog(ctx, "warn", "knowledge-assets", "Codex rebuild notice delivery failed; retry continues", {
+                  code: "KNOWLEDGE_CODEX_REBUILD_NOTICE_FAILED", requestId: input.requestId,
+                  workspaceId: input.workspaceId, threadId: input.threadId, turnId: input.turnId,
+                  providerThreadId: staleProviderThreadId,
+                }, { errors: [noticeError] });
+              } catch (logError) {
+                logger.warn("knowledge-assets", "Codex rebuild notice delivery and log both failed; retry continues", {
+                  code: "KNOWLEDGE_CODEX_REBUILD_NOTICE_FAILED", requestId: input.requestId,
+                  workspaceId: input.workspaceId, threadId: input.threadId, turnId: input.turnId,
+                  rootCause: noticeError instanceof Error ? noticeError.message : String(noticeError),
+                  logRootCause: logError instanceof Error ? logError.message : String(logError),
+                });
+              }
+            }
+          }
         }
       }
     };

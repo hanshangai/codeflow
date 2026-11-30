@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import type { AccessMode, ConversationEventInput, EngineType, ItemId, ThreadId, TurnId, WorkspaceId } from "@codeflowai/shared";
+import { MANUAL_TURN_INTERRUPT_CODE, type AccessMode, type ConversationEventInput, type EngineType, type ItemId, type ThreadId, type TurnId, type WorkspaceId } from "@codeflowai/shared";
 import { createTurnErrorEventInput, createTurnErrorEventInputFromError } from "../../errors/turnErrors.js";
 
 import { describeWorkspaceApiFailure, isWorkspaceApiRequestFailure, WorkspaceApiRequestFailure, type ApiHandlerContext, type ApiRequestMessage } from "../handleApiRequest.js";
@@ -449,7 +449,6 @@ async function startThreadFollowUpTurn(ctx: ApiHandlerContext, input: {
         userItemId,
         text: promptText,
         systemMessage: buildDefaultChatSystemPrompt([knowledgeTurn ? null : workspaceKnowledge.systemRule]),
-        additionalContext: workspaceKnowledge.systemRule,
         developerMessage: knowledgeTurn?.instructions,
         requiredWorkspaceSkills: knowledgeTurn ? [] : workspaceKnowledge.requiredWorkspaceSkills,
         toolRegistry: enableKnowledgeTools ? knowledgeToolRegistry : null,
@@ -508,37 +507,46 @@ async function startThreadFollowUpTurn(ctx: ApiHandlerContext, input: {
           emitRaw(ctx, event);
         },
       };
-  // 普通会话保留原 binding；独立知识执行会话仍沿用既有的安全旋转入口。
+  // 普通会话与独立知识执行会话都只旋转一次旧 binding；普通会话额外提示模型上下文已重建。
   /** 续跑沿普通回合 owner 登记派发，失败不重复投递未知状态的输入。 */
   const sendKnowledgeMessage = async (execution: OrdinaryTurnExecutionControl) => {
     let bindingReset = false;
     while (true) {
       try {
         execution.assertNotCancelled();
+        // 重建窗口内用户停止或切换线程后，不得再用新 binding 派发第二次消息。
+        if (!isActive()) throw Object.assign(new Error("普通回合已中断"), {
+          code: MANUAL_TURN_INTERRUPT_CODE, terminationKind: "manual_interrupt",
+          workspaceId: input.workspaceId, threadId: input.threadId, turnId,
+        });
         execution.markProviderDispatch();
          const result = await session.sendMessage(sendInput, sendEmitters);
          specificationTurn?.provided();
          return result;
       } catch (error) {
         if (isWorkspaceApiRequestFailure(error) || isEngineWorkspaceLogFailure(error)) throw error;
-        if (!knowledgeTurn && workspaceKnowledge.knowledgeAssetTools && thread.engine === "codex" && isCodexDynamicToolBindingMismatch(error)) {
-          const providerThreadId = session.getSessionId();
-          await logInteraction(ctx, { id: turnId, method: "approvals.respond" }, "error", "knowledge-assets", "follow-up knowledge tools require a new provider session", () => ({
-            code: "KNOWLEDGE_TOOLS_REQUIRE_NEW_SESSION", requestId: turnId,
-            workspaceId: input.workspaceId, threadId: input.threadId, providerThreadId,
-            rootCause: engineDiagnosticCause(error),
-          }), { reason: error });
-          throw Object.assign(new KnowledgeAssetError("KNOWLEDGE_TOOLS_REQUIRE_NEW_SESSION", "当前 Codex 会话无法追加本轮知识库工具，请新建会话后重试。"), { cause: error, providerThreadId, preserveBinding: true });
-        }
         // 资产生成/复检执行线程的工具集合会在不同阶段变化；Codex provider
         // thread 的 dynamic tools 是启动时固定的，准入失败时只能旋转旧 generation，
         // 不能把同一条消息重复投递到旧 binding。
-        if (!knowledgeTurn || bindingReset || thread.engine !== "codex" || !isCodexDynamicToolBindingMismatch(error)) throw error;
+        if (thread.engine !== "codex" || !isCodexDynamicToolBindingMismatch(error)) throw error;
         const staleProviderThreadId = session.getSessionId();
+        /** 普通会话自动重建失败时仍要求新建会话，避免在旧 binding 上重复投递。 */
+        const rejectOrdinaryRebuild = async (cause: unknown, failureCode: string): Promise<never> => {
+          await logInteraction(ctx, { id: turnId, method: "approvals.respond" }, "error", "knowledge-assets", "follow-up Codex dynamic tool binding rebuild failed", () => ({
+            code: "KNOWLEDGE_TOOLS_REQUIRE_NEW_SESSION", requestId: turnId,
+            workspaceId: input.workspaceId, threadId: input.threadId, providerThreadId: staleProviderThreadId,
+            failureCode, rootCause: engineDiagnosticCause(cause), mismatch: engineDiagnosticCause(error),
+          }), { reason: cause });
+          throw Object.assign(new KnowledgeAssetError("KNOWLEDGE_TOOLS_REQUIRE_NEW_SESSION", "当前 Codex 会话无法更新本轮平台工具绑定，自动重建引擎会话失败，请新建会话后重试。"), { cause, providerThreadId: staleProviderThreadId, preserveBinding: true });
+        };
+        // 已重建仍不兼容时不得再次旋转；普通会话回到明确的新建会话提示。
+        if (!knowledgeTurn && bindingReset) await rejectOrdinaryRebuild(error, "KNOWLEDGE_CODEX_TOOL_BINDING_RETRY_MISMATCH");
+        if (bindingReset) throw error;
         let rotated = false;
         try {
           rotated = session.resetDynamicToolBinding?.() === true;
         } catch (rotationError) {
+          if (!knowledgeTurn) await rejectOrdinaryRebuild(rotationError, "KNOWLEDGE_CODEX_TOOL_BINDING_ROTATION_FAILED");
           await logInteraction(ctx, { id: turnId, method: "approvals.respond" }, "error", "knowledge-assets", "interactive Codex dynamic tool binding rotation failed", () => ({
             code: "KNOWLEDGE_CODEX_TOOL_BINDING_ROTATION_FAILED",
             requestId: turnId,
@@ -552,6 +560,7 @@ async function startThreadFollowUpTurn(ctx: ApiHandlerContext, input: {
           throw rotationError;
         }
         if (!rotated) {
+          if (!knowledgeTurn) await rejectOrdinaryRebuild(error, "KNOWLEDGE_CODEX_TOOL_BINDING_ROTATION_REJECTED");
           await logInteraction(ctx, { id: turnId, method: "approvals.respond" }, "error", "knowledge-assets", "interactive Codex dynamic tool binding cannot be rotated safely", () => ({
             code: "KNOWLEDGE_CODEX_TOOL_BINDING_ROTATION_REJECTED",
             requestId: turnId,
@@ -564,7 +573,7 @@ async function startThreadFollowUpTurn(ctx: ApiHandlerContext, input: {
           throw error;
         }
         bindingReset = true;
-        await logInteraction(ctx, { id: turnId, method: "approvals.respond" }, "warn", "knowledge-assets", "stale Codex dynamic tool binding rotated for interactive knowledge turn", () => ({
+        await logInteraction(ctx, { id: turnId, method: "approvals.respond" }, "warn", "knowledge-assets", knowledgeTurn ? "stale Codex dynamic tool binding rotated for interactive knowledge turn" : "stale Codex dynamic tool binding rebuilt for ordinary chat follow-up", () => ({
           code: "KNOWLEDGE_CODEX_TOOL_BINDING_ROTATED",
           requestId: turnId,
           workspaceId: input.workspaceId,
@@ -572,6 +581,29 @@ async function startThreadFollowUpTurn(ctx: ApiHandlerContext, input: {
           providerThreadId: staleProviderThreadId,
           rootCause: engineDiagnosticCause(error),
         }), { reason: error });
+        if (!knowledgeTurn) {
+          // 提示是咨询性副作用，投递失败只记录，不能阻断已完成的安全重建与重试。
+          try {
+            emitConversation(ctx, {
+              ts: Date.now(), workspaceId: input.workspaceId, threadId: input.threadId, engine: thread.engine,
+              type: "system.notice",
+              payload: { level: "warning", text: "当前 Codex 会话的工具绑定已变化，已自动重建引擎会话，正在重试；此前的模型上下文不再保留，历史消息仍可查看。" },
+            } satisfies ConversationEventInput);
+          } catch (noticeError) {
+            try {
+              await logInteraction(ctx, { id: turnId, method: "approvals.respond" }, "warn", "knowledge-assets", "Codex rebuild notice delivery failed; retry continues", () => ({
+                code: "KNOWLEDGE_CODEX_REBUILD_NOTICE_FAILED", requestId: turnId,
+                workspaceId: input.workspaceId, threadId: input.threadId, providerThreadId: staleProviderThreadId,
+              }), { reason: noticeError });
+            } catch (logError) {
+              logger.warn("knowledge-assets", "Codex rebuild notice delivery and log both failed; retry continues", {
+                code: "KNOWLEDGE_CODEX_REBUILD_NOTICE_FAILED", requestId: turnId,
+                workspaceId: input.workspaceId, threadId: input.threadId,
+                rootCause: engineDiagnosticCause(noticeError), logRootCause: engineDiagnosticCause(logError),
+              });
+            }
+          }
+        }
       }
     }
   };

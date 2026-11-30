@@ -76,12 +76,6 @@ test("Codex 新建和恢复时将本轮 MCP 配置合并进会话配置", () => 
   assert.deepEqual((buildThreadResumeRequestParams({ ...options, threadId: "provider-thread" }).config as any).mcp_servers, mcpServers);
 });
 
-test("Codex 当前规格走 turn/start application 上下文", async () => {
-  const { buildTurnStartParams } = await import("../src/engines/codex-app-server/codexAppServerProtocol.ts");
-  const params = buildTurnStartParams({ threadId: "provider-thread", cwd: "Z:/code", text: "继续", images: [], accessMode: "current", additionalContext: "当前正式规格" });
-  assert.deepEqual(params.additionalContext, { application: "当前正式规格" });
-});
-
 test("Claude 恢复旧 session 时禁用旧系统提示快照", () => {
   const args = buildClaudeArgs({ text: "继续", sessionId: "old-session" as any, planMode: false, accessMode: "current", inputFormat: "stream-json" });
   assert.ok(args.some((arg, index) => arg === "--system-prompt-snapshot" && args[index + 1] === "off"));

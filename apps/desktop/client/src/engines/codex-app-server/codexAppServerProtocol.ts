@@ -159,7 +159,6 @@ export function buildTurnStartParams(opts: {
   serviceTier?: CodexServiceTier | null;
   /** 可选：协作模式（输入侧的 Plan 模式开关）：`plan | default`。与 todolist(update_plan) 工具产物解耦。 */
   collaborationMode?: Record<string, unknown> | null;
-  additionalContext?: string | null;
 }): Record<string, unknown> {
   const input = buildCodexUserInput({
     text: opts.text,
@@ -184,7 +183,6 @@ export function buildTurnStartParams(opts: {
     ...(opts.effort != null ? { effort: opts.effort } : {}),
     serviceTier: opts.serviceTier ?? null,
     ...(opts.collaborationMode ? { collaborationMode: opts.collaborationMode } : {}),
-    ...(opts.additionalContext ? { additionalContext: { application: opts.additionalContext } } : {}),
   };
 }
 

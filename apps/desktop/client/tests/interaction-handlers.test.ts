@@ -12,6 +12,7 @@ import { openClientDb } from "../src/db/clientDb.ts";
 import { ThreadStore } from "../src/threads/threadStore.ts";
 import { KnowledgeAssetStore, knowledgeCategoryNodes } from "../src/knowledge/knowledgeAssetStore.ts";
 import type { SendMessageInput } from "../src/engines/threadSession.ts";
+import { resetEngineModelCatalogRuntimeForTest, setEngineModelCatalogCustomModels } from "../src/engines/engineModelCatalogRuntime.ts";
 import { trackOrdinaryTurnExecution, waitForOrdinaryTurnExecution } from "../src/app/ordinaryTurnExecution.ts";
 
 const WORKSPACE_ID = "client-test:approval-follow-up" as WorkspaceId;
@@ -56,7 +57,14 @@ async function waitFor(predicate: () => boolean, message: string): Promise<void>
 }
 
 /** 构造审批续跑的真实 SQLite 夹具，并同步模拟 canonical 事件索引。 */
-function setupApprovalFollowUpHarness(options: { adoptedSpecifications?: boolean; toolTransport?: "native-dynamic" | "protocol"; staleDynamicBinding?: boolean } = {}) {
+function setupApprovalFollowUpHarness(options: {
+  adoptedSpecifications?: boolean;
+  toolTransport?: "native-dynamic" | "protocol";
+  staleDynamicBinding?: boolean;
+  retryBindingMismatch?: boolean;
+  bindingRotation?: "reset" | "reject" | "throw";
+  stopDuringRotation?: boolean;
+} = {}) {
   const workspacePath = fs.mkdtempSync(path.join(os.tmpdir(), "codeflowai-approval-follow-up-"));
   const application = openClientDb({ dbPath: path.join(workspacePath, "client.db") });
   application.workspaces.upsert({ id: WORKSPACE_ID, title: "审批续跑测试", path: workspacePath });
@@ -68,6 +76,8 @@ function setupApprovalFollowUpHarness(options: { adoptedSpecifications?: boolean
   let followUpTurnId: TurnId | null = null;
   let resolveFollowUp: ((result: { responseText: string }) => void) | null = null;
   let followUpInput: SendMessageInput | null = null;
+  let followUpAttempts = 0;
+  let bindingResets = 0;
   const transportRequirements: SendMessageInput["platformToolTransportRequirement"][] = [];
   const engine = options.staleDynamicBinding ? "codex" : "claude";
 
@@ -90,6 +100,8 @@ function setupApprovalFollowUpHarness(options: { adoptedSpecifications?: boolean
     enabled: true,
   });
   db.threads.updatePrefs(THREAD_ID, { model: "claude-approval-follow-up-test", effort: "high" });
+  /** 夹具自包含：自定义模型必须同步到运行时目录，否则独立运行测试时会按已移除模型拒绝。 */
+  setEngineModelCatalogCustomModels(db.engineCustomModels.list());
   db.turns.insertStarted({
     workspaceId: WORKSPACE_ID,
     threadId: THREAD_ID,
@@ -140,10 +152,19 @@ function setupApprovalFollowUpHarness(options: { adoptedSpecifications?: boolean
       transportRequirements.push(requirement);
       return options.toolTransport ?? "native-dynamic";
     },
+    resetDynamicToolBinding() {
+      bindingResets += 1;
+      if (options.stopDuringRotation && followUpTurnId) {
+        db.turns.setEnded(followUpTurnId, { status: "error", endedAt: Date.now(), endEventSeq: seq + 1 });
+      }
+      if (options.bindingRotation === "throw") throw new Error("rotation-failed");
+      return options.bindingRotation !== "reject";
+    },
     async sendMessage(input: SendMessageInput) {
       followUpTurnId = input.turnId;
       followUpInput = input;
-      if (options.staleDynamicBinding) {
+      followUpAttempts += 1;
+      if ((options.staleDynamicBinding && followUpAttempts === 1) || options.retryBindingMismatch) {
         throw Object.assign(new Error("动态工具绑定不一致"), { code: "codex_thread_capability_incompatible" });
       }
       return await new Promise<{ responseText: string }>((resolve) => {
@@ -217,11 +238,18 @@ function setupApprovalFollowUpHarness(options: { adoptedSpecifications?: boolean
     get followUpTurnId() {
       return followUpTurnId;
     },
+    get followUpAttempts() {
+      return followUpAttempts;
+    },
+    get bindingResets() {
+      return bindingResets;
+    },
     completeFollowUp() {
       if (!resolveFollowUp) throw new Error("follow-up 尚未启动");
       resolveFollowUp({ responseText: "已完成后续实现" });
     },
     cleanup() {
+      resetEngineModelCatalogRuntimeForTest();
       application.close();
       fs.rmSync(workspacePath, { recursive: true, force: true });
     },
@@ -412,21 +440,73 @@ test("普通会话审批后知识工具不可用时回合明确失败，不发�
   } finally { harness.cleanup(); }
 });
 
-test("普通 Codex 审批续跑缺少知识工具绑定时提示新建会话", async () => {
+test("普通 Codex 审批续跑缺少知识工具绑定时自动重建并继续", async () => {
   const harness = setupApprovalFollowUpHarness({ adoptedSpecifications: true, staleDynamicBinding: true });
   try {
     await handleApprovalsRespond(harness.ctx, {
       t: "api.req", id: "req-approval-stale", method: "approvals.respond", path: "/approvals/respond",
       body: { workspaceId: WORKSPACE_ID, threadId: THREAD_ID, requestId: "approval-stale", decision: "accept" },
     } as ApiRequestMessage);
-    await waitFor(() => harness.followUpTurnId !== null && harness.db.turns.get(harness.followUpTurnId)?.status === "error", "旧绑定续跑缺少错误终态");
+    await waitFor(() => harness.followUpAttempts === 2, "续跑未完成自动重建重试");
+    assert.equal(harness.bindingResets, 1);
+    assert.ok(harness.sent.some(message => message.t === "conversation.event"
+      && message.event.type === "system.notice"
+      && /已自动重建引擎会话/u.test(String((message.event.payload as { text?: string }).text ?? ""))));
+    harness.completeFollowUp();
+    await waitFor(() => harness.db.turns.get(harness.followUpTurnId!)?.status === "completed", "自动重建后的续跑未完成");
+  } finally { harness.cleanup(); }
+});
+
+for (const rotation of ["reject", "throw"] as const) {
+  test(`普通 Codex 审批续跑自动重建${rotation === "reject" ? "不可用" : "抛错"}时回退新建会话`, async () => {
+    const harness = setupApprovalFollowUpHarness({ adoptedSpecifications: true, staleDynamicBinding: true, bindingRotation: rotation });
+    try {
+      await handleApprovalsRespond(harness.ctx, {
+        t: "api.req", id: `req-approval-stale-${rotation}`, method: "approvals.respond", path: "/approvals/respond",
+        body: { workspaceId: WORKSPACE_ID, threadId: THREAD_ID, requestId: `approval-stale-${rotation}`, decision: "accept" },
+      } as ApiRequestMessage);
+      await waitFor(() => harness.followUpTurnId !== null && harness.db.turns.get(harness.followUpTurnId)?.status === "error", "自动重建失败缺少错误终态");
+      assert.equal(harness.followUpAttempts, 1);
+      assert.equal(harness.bindingResets, 1);
+      const error = harness.db.conversationEvents.listByThread(THREAD_ID).find(event => event.type === "turn.error")!;
+      const payload = error.payload as { code?: string; error?: string; preserveBinding?: boolean };
+      assert.equal(payload.code, "KNOWLEDGE_TOOLS_REQUIRE_NEW_SESSION");
+      assert.match(payload.error ?? "", /自动重建引擎会话失败/u);
+      assert.equal(payload.preserveBinding, true);
+      assert.equal(harness.db.conversationEvents.listByThread(THREAD_ID).some(event => event.type === "system.notice"), false);
+    } finally { harness.cleanup(); }
+  });
+}
+
+test("普通 Codex 审批续跑重建成功后停止，不再第二次派发", async () => {
+  const harness = setupApprovalFollowUpHarness({ adoptedSpecifications: true, staleDynamicBinding: true, stopDuringRotation: true });
+  try {
+    await handleApprovalsRespond(harness.ctx, {
+      t: "api.req", id: "req-approval-stale-stop", method: "approvals.respond", path: "/approvals/respond",
+      body: { workspaceId: WORKSPACE_ID, threadId: THREAD_ID, requestId: "approval-stale-stop", decision: "accept" },
+    } as ApiRequestMessage);
+    await waitFor(() => harness.followUpAttempts === 1 && harness.db.turns.get(harness.followUpTurnId!)?.status === "error", "停止后仍发生第二次派发");
+    assert.equal(harness.followUpAttempts, 1);
+    assert.equal(harness.bindingResets, 1);
+  } finally { harness.cleanup(); }
+});
+
+test("普通 Codex 审批续跑自动重试仍不兼容时只旋转一次并回退新建会话", async () => {
+  const harness = setupApprovalFollowUpHarness({ adoptedSpecifications: true, staleDynamicBinding: true, retryBindingMismatch: true });
+  try {
+    await handleApprovalsRespond(harness.ctx, {
+      t: "api.req", id: "req-approval-stale-retry", method: "approvals.respond", path: "/approvals/respond",
+      body: { workspaceId: WORKSPACE_ID, threadId: THREAD_ID, requestId: "approval-stale-retry", decision: "accept" },
+    } as ApiRequestMessage);
+    await waitFor(() => harness.followUpAttempts === 2 && harness.db.turns.get(harness.followUpTurnId!)?.status === "error", "重试不兼容缺少错误终态");
+    assert.equal(harness.bindingResets, 1);
     const error = harness.db.conversationEvents.listByThread(THREAD_ID).find(event => event.type === "turn.error")!;
-    const payload = error.payload as { code?: string; error?: string; providerThreadId?: string };
+    const payload = error.payload as { code?: string; error?: string; preserveBinding?: boolean };
     assert.equal(payload.code, "KNOWLEDGE_TOOLS_REQUIRE_NEW_SESSION");
-    assert.match(payload.error ?? "", /请新建会话后重试/);
-    assert.equal(payload.providerThreadId, "follow-up-provider-session");
-    await assert.rejects(waitForOrdinaryTurnExecution(harness.ctx.sessions, { workspaceId: WORKSPACE_ID, threadId: THREAD_ID,
-      turnId: harness.followUpTurnId! }), /请新建会话后重试/);
+    assert.match(payload.error ?? "", /自动重建引擎会话失败/u);
+    assert.equal(payload.preserveBinding, true);
+    const notice = harness.db.conversationEvents.listByThread(THREAD_ID).find(event => event.type === "system.notice");
+    assert.match((notice?.payload as { text?: string } | undefined)?.text ?? "", /正在重试/u);
   } finally { harness.cleanup(); }
 });
 

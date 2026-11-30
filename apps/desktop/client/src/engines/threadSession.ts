@@ -249,8 +249,6 @@ export type SendMessageInput = {
   systemMessage?: string | null;
   /** 可选：运行时装配后的 developer/runtime policy message。 */
   developerMessage?: string | null;
-  /** 可选：仅向本轮 Codex turn 提供的应用上下文，不写入会话级提示快照。 */
-  additionalContext?: string | null;
   /** 可选：供 provider adapter 记录/降级映射的工具注册表快照。 */
   toolRegistryJson?: string | null;
   /** 可选：当前回合真实可调用的平台工具清单。 */

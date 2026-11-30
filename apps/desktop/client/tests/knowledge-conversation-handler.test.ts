@@ -93,7 +93,16 @@ setEngineModelCatalogCustomModels([
 test.after(() => resetEngineModelCatalogRuntimeForTest());
 
 /** 使用迁移后的工作区 DB 和 API 分发；仅替换不调用真实 AI 的引擎 session。 */
-function setupHarness(options: { ordinary?: boolean; staleDynamicBinding?: boolean; adoptedSpecifications?: boolean; toolTransport?: "native-dynamic" | "protocol"; validateEvidence?: boolean } = {}) {
+function setupHarness(options: {
+  ordinary?: boolean;
+  staleDynamicBinding?: boolean;
+  retryBindingMismatch?: boolean;
+  bindingRotation?: "reset" | "reject" | "throw";
+  failRebuildNotice?: boolean;
+  adoptedSpecifications?: boolean;
+  toolTransport?: "native-dynamic" | "protocol";
+  validateEvidence?: boolean;
+} = {}) {
   const workspacePath = fs.mkdtempSync(path.join(os.tmpdir(), "codeflowai-knowledge-handler-"));
   const application = openClientDb({ dbPath: path.join(workspacePath, "client.db") });
   application.workspaces.upsert({ id: WORKSPACE_ID, title: "项目知识接入测试", path: workspacePath });
@@ -131,7 +140,7 @@ function setupHarness(options: { ordinary?: boolean; staleDynamicBinding?: boole
       sendCount += 1;
       engineInputs.push(input);
       activeTurnId = input.turnId;
-      if (options.staleDynamicBinding && sendCount === 1) {
+      if ((options.staleDynamicBinding && sendCount === 1) || options.retryBindingMismatch) {
         activeTurnId = null;
         throw Object.assign(new Error("动态工具绑定不一致"), { code: "codex_thread_capability_incompatible" });
       }
@@ -158,7 +167,8 @@ function setupHarness(options: { ordinary?: boolean; staleDynamicBinding?: boole
     },
     resetDynamicToolBinding() {
       bindingResets += 1;
-      return true;
+      if (options.bindingRotation === "throw") throw new Error("rotation-failed");
+      return options.bindingRotation !== "reject";
     },
   };
   const ctx = {
@@ -180,6 +190,7 @@ function setupHarness(options: { ordinary?: boolean; staleDynamicBinding?: boole
       if (message.t === "raw.event") db.rawEvents.appendEnvelope({ ...message.event, schema: 1, seq: ++seq } as any);
     },
     onBeforeEmitConversationEvent(event: ConversationEventInput) {
+      if (options.failRebuildNotice && event.type === "system.notice") throw new Error("notice-delivery-failed");
       const envelope = { ...event, schema: 1, seq: ++seq };
       db.conversationEvents.appendEnvelope(envelope as any);
       const turnId = (event.payload as { turnId?: TurnId }).turnId;
@@ -327,24 +338,78 @@ test("普通会话开启知识库但工具传输不可用时明确失败，不�
   } finally { h.cleanup(); }
 });
 
-test("普通旧 Codex 会话缺少知识工具时提示新建会话，保留绑定且不旋转重发", async () => {
+test("普通旧 Codex 会话缺少知识工具时自动重建并继续", async () => {
   const h = setupHarness({ ordinary: true, staleDynamicBinding: true });
   const turnId = "turn-ordinary-knowledge-stale-binding" as TurnId;
   try {
     await h.request("send-stale", "threads.sendMessage", {
       workspaceId: WORKSPACE_ID, threadId: THREAD_ID, turnId, text: "查询项目知识", inputKind: "message", model: "gpt-test", effort: "high",
+      accessMode: "full-access", knowledgeConversationActorContext: { userId: ACTOR.userId, permissionScope: ACTOR.permissionScope },
+    });
+    assert.equal((await h.waitTerminal(turnId)).status, "completed");
+    assert.equal(h.sendCount, 2);
+    assert.equal(h.bindingResets, 1);
+    const notice = h.db.conversationEvents.listByThread(THREAD_ID).find(event => event.type === "system.notice");
+    assert.match((notice?.payload as { text?: string } | undefined)?.text ?? "", /已自动重建引擎会话/);
+    assert.match(h.engineInputs[1]!.systemMessage ?? "", /项目知识实际目录/u);
+    assert.equal((h.toolResult as { ok?: boolean } | undefined)?.ok, true);
+    assert.equal(new KnowledgeChangeStore(h.store).list().items.length, 1);
+  } finally { h.cleanup(); }
+});
+
+for (const [rotation, failureCode] of [["reject", "KNOWLEDGE_CODEX_TOOL_BINDING_ROTATION_REJECTED"], ["throw", "KNOWLEDGE_CODEX_TOOL_BINDING_ROTATION_FAILED"]] as const) {
+  test(`普通旧 Codex 会话自动重建${rotation === "reject" ? "不可用" : "抛错"}时回退新建会话`, async () => {
+    const h = setupHarness({ ordinary: true, staleDynamicBinding: true, bindingRotation: rotation });
+    const turnId = `turn-ordinary-knowledge-rotation-${rotation}` as TurnId;
+    try {
+      await h.request(`send-rotation-${rotation}`, "threads.sendMessage", {
+        workspaceId: WORKSPACE_ID, threadId: THREAD_ID, turnId, text: "查询项目知识", inputKind: "message", model: "gpt-test", effort: "high",
+      });
+      assert.equal((await h.waitTerminal(turnId)).status, "error");
+      assert.equal(h.sendCount, 1);
+      assert.equal(h.bindingResets, 1);
+      const error = h.db.conversationEvents.listByThread(THREAD_ID).find(event => event.type === "turn.error");
+      const payload = error?.payload as { code?: string; error?: string; preserveBinding?: boolean } | undefined;
+      assert.equal(payload?.code, "KNOWLEDGE_TOOLS_REQUIRE_NEW_SESSION");
+      assert.match(payload?.error ?? "", /自动重建引擎会话失败/u);
+      assert.equal(payload?.preserveBinding, true);
+      assert.equal(h.db.conversationEvents.listByThread(THREAD_ID).some(event => event.type === "system.notice"), false, failureCode);
+    } finally { h.cleanup(); }
+  });
+}
+
+test("自动重建提示投递失败不阻断重试", async () => {
+  const h = setupHarness({ ordinary: true, staleDynamicBinding: true, failRebuildNotice: true });
+  const turnId = "turn-ordinary-knowledge-notice-failure" as TurnId;
+  try {
+    await h.request("send-notice-failure", "threads.sendMessage", {
+      workspaceId: WORKSPACE_ID, threadId: THREAD_ID, turnId, text: "查询项目知识", inputKind: "message", model: "gpt-test", effort: "high",
+    });
+    assert.equal((await h.waitTerminal(turnId)).status, "completed");
+    assert.equal(h.sendCount, 2);
+    assert.equal(h.bindingResets, 1);
+    assert.equal(h.db.conversationEvents.listByThread(THREAD_ID).some(event => event.type === "system.notice"), false);
+  } finally { h.cleanup(); }
+});
+
+test("自动重试仍不兼容时只旋转一次并回退新建会话", async () => {
+  const h = setupHarness({ ordinary: true, staleDynamicBinding: true, retryBindingMismatch: true });
+  const turnId = "turn-ordinary-knowledge-retry-mismatch" as TurnId;
+  try {
+    await h.request("send-retry-mismatch", "threads.sendMessage", {
+      workspaceId: WORKSPACE_ID, threadId: THREAD_ID, turnId, text: "查询项目知识", inputKind: "message", model: "gpt-test", effort: "high",
     });
     assert.equal((await h.waitTerminal(turnId)).status, "error");
-    assert.equal(h.sendCount, 1);
-    assert.equal(h.bindingResets, 0);
-    const errors = h.db.conversationEvents.listByThread(THREAD_ID).filter(event => event.type === "turn.error");
-    assert.equal(errors.length, 1);
-    const error = errors[0]!.payload as { code?: string; error?: string; providerThreadId?: string; preserveBinding?: boolean };
-    assert.equal(error.code, "KNOWLEDGE_TOOLS_REQUIRE_NEW_SESSION");
-    assert.match(error.error ?? "", /请新建会话后重试/);
-    assert.equal(error.providerThreadId, "existing-provider-session");
-    assert.equal(error.preserveBinding, true);
-    assert.equal(new KnowledgeChangeStore(h.store).list().items.length, 0);
+    assert.equal(h.sendCount, 2);
+    assert.equal(h.bindingResets, 1);
+    const error = h.db.conversationEvents.listByThread(THREAD_ID).find(event => event.type === "turn.error");
+    const payload = error?.payload as { code?: string; error?: string; preserveBinding?: boolean } | undefined;
+    assert.equal(payload?.code, "KNOWLEDGE_TOOLS_REQUIRE_NEW_SESSION");
+    assert.match(payload?.error ?? "", /自动重建引擎会话失败/u);
+    assert.equal(payload?.preserveBinding, true);
+    const notice = h.db.conversationEvents.listByThread(THREAD_ID).find(event => event.type === "system.notice");
+    assert.match((notice?.payload as { text?: string } | undefined)?.text ?? "", /正在重试/u);
+    assert.doesNotMatch((notice?.payload as { text?: string } | undefined)?.text ?? "", /继续发送/u);
   } finally { h.cleanup(); }
 });
 
