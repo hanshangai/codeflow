@@ -15,7 +15,7 @@ import { ConversationEventRepo } from '../src/db/repos/eventRepo.js';
 import { hashOrchNodeAttemptSubmission } from '../src/db/repos/orchNodeAttemptRepo.js';
 import { serializeCodeAttributionOutboxPayload, hashCodeAttributionOutboxPayload } from '../src/db/repos/codeAttributionOutboxRepo.js';
 import { OrchInstanceSummaryProjectionReader, parseOrchInstanceSummarySourceRow, upsertOrchInstanceSummaryProjection } from '../src/db/orchInstanceSummaryProjection.js';
-import { OrchInstanceRepo } from '../src/db/repos/orchInstanceRepo.js';
+import { isLocalOrchestrationExecutionFacts, OrchInstanceRepo } from '../src/db/repos/orchInstanceRepo.js';
 import { OrchIntakeListStateRepo } from '../src/db/repos/orchIntakeListStateRepo.js';
 import { OrchIntakeRepo } from '../src/db/repos/orchIntakeRepo.js';
 import { OrchProposalRepo } from '../src/db/repos/orchProposalRepo.js';
@@ -501,6 +501,52 @@ test('工作流本机执行范围随 workspace ID 改写，共享执行范围保
     assert.equal(strict?.workspaceId, targetId);
     assert.equal(strict.intakeSnapshot.workspaceScope?.scopeId, row.id === 'instance' ? targetId : sharedScope.scopeId);
   }
+});
+
+test('旧 Web 需求缺少 workspaceScope 时迁移补齐本机范围', async t => {
+  const f = fixture(t), { discoverLegacyClientMigration, migrateLegacyClientMigration } = await service();
+  orchestrationHistory(f.db);
+  const oldId = 'old-client:one';
+  f.db.prepare("UPDATE orch_instances SET runtime_config_json=? WHERE id='instance'")
+    .run(JSON.stringify({ executionProfileScope: { scopeType: 'local_workspace', scopeId: oldId } }));
+  const intake = { id: 'intake', workspaceId: oldId, triggerMode: 'manual', taskType: 'feature', title: '旧需求', goal: '迁移后仍可见', createdAt: 1, updatedAt: 2 };
+  const sharedIntake = { ...intake, id: 'shared-intake', sharedContext: { sharedWorkspaceId: 'shared:one' } };
+  f.db.prepare("INSERT INTO orch_intakes(id,workspace_id,intake_json,created_at,updated_at) VALUES('intake',?,?,1,2)")
+    .run(oldId, JSON.stringify(intake));
+  f.db.prepare("INSERT INTO orch_intakes(id,workspace_id,intake_json,created_at,updated_at) VALUES('shared-intake',?,?,1,2)")
+    .run(oldId, JSON.stringify(sharedIntake));
+  f.db.prepare(`INSERT INTO orch_instances(id,workspace_id,workflow_id,workflow_snapshot_json,intake_snapshot_json,runtime_config_json,status,created_at,updated_at)
+    VALUES('shared-instance',?,'workflow',?,?,?,'completed',1,2)`)
+    .run(oldId, JSON.stringify({ id: 'workflow', nodes: [], edges: [] }), JSON.stringify(sharedIntake),
+      JSON.stringify({ executionProfileScope: { scopeType: 'shared_workspace', scopeId: 'shared:one' } }));
+  upsertOrchInstanceSummaryProjection(f.db, parseOrchInstanceSummarySourceRow(
+    f.db.prepare("SELECT * FROM orch_instances WHERE id='shared-instance'").get() as Record<string, unknown>));
+  f.db.prepare("INSERT INTO orch_proposals(id,workspace_id,intake_id,proposal_json,created_at,updated_at) VALUES('proposal',?,'intake',?,1,2)")
+    .run(oldId, JSON.stringify({ id: 'proposal', workspaceId: oldId, intakeId: 'intake', status: 'confirmed', intakeSnapshot: intake, createdAt: 1, updatedAt: 2 }));
+  f.db.prepare("INSERT INTO threads(id,workspace_id,engine,title,created_at,updated_at) VALUES('requirement',?,'codex','需求分析',1,2)").run(oldId);
+  f.db.prepare(`INSERT INTO orch_requirement_analysis_sessions(id,workspace_id,title,workspace_scope_json,runtime_thread_id,last_message_at,created_at,updated_at)
+    VALUES('requirement',?,'需求分析',NULL,'requirement',1,1,2)`).run(oldId);
+  new OrchIntakeListStateRepo(f.db, new OrchInstanceSummaryProjectionReader(f.db))
+    .refreshIntake({ workspaceId: oldId as WorkspaceId, intakeId: 'intake' });
+  new OrchIntakeListStateRepo(f.db, new OrchInstanceSummaryProjectionReader(f.db))
+    .refreshIntake({ workspaceId: oldId as WorkspaceId, intakeId: 'shared-intake' as any });
+  const candidate = await discoverLegacyClientMigration(f.input, f.dependencies);
+  await migrateLegacyClientMigration({ ...f.input, candidateId: candidate.candidateId!, migrationId: crypto.randomUUID() }, f.dependencies);
+  const targetId = `${targetClientId}:one` as WorkspaceId, work = f.open(path.join(f.workspacePath, '.codeflow', 'workspace.db'));
+  const summaries = new OrchInstanceSummaryProjectionReader(work), listStates = new OrchIntakeListStateRepo(work, summaries);
+  assert.deepEqual(new OrchIntakeRepo(work, listStates).get('intake' as any)?.workspaceScope, { scopeType: 'local_workspace', scopeId: targetId });
+  const sharedIntakeRecord = new OrchIntakeRepo(work, listStates).get('shared-intake' as any);
+  assert.ok(sharedIntakeRecord);
+  assert.equal(sharedIntakeRecord.workspaceScope ?? null, null);
+  assert.deepEqual(new OrchProposalRepo(work).get('proposal' as any, { strictScope: true })?.intakeSnapshot.workspaceScope, { scopeType: 'local_workspace', scopeId: targetId });
+  const instance = new OrchInstanceRepo(work, listStates, summaries).get('instance' as any, { strictScope: true });
+  assert.deepEqual(instance?.intakeSnapshot.workspaceScope, { scopeType: 'local_workspace', scopeId: targetId });
+  assert.equal(instance && isLocalOrchestrationExecutionFacts(instance), true);
+  const sharedInstance = new OrchInstanceRepo(work, listStates, summaries).get('shared-instance' as any, { strictScope: true });
+  assert.equal(sharedInstance?.intakeSnapshot.workspaceScope ?? null, null);
+  assert.equal(sharedInstance && isLocalOrchestrationExecutionFacts(sharedInstance), false);
+  assert.deepEqual(new OrchRequirementAnalysisSessionRepo(work).listWorkspaceScopeRows(targetId)[0]?.workspaceScope, { scopeType: 'local_workspace', scopeId: targetId });
+  assert.equal(new OrchInstanceRepo(work, listStates, summaries).listByWorkspace(targetId, { strictScope: true }).some(row => row.id === 'instance'), true);
 });
 
 test('严格工作流归属验收在发布前拒绝无法映射的本机范围', async t => {

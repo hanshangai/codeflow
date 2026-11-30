@@ -520,8 +520,9 @@ async function convertSnapshots(input: Input, journal: Journal, dependencies: Le
     assertKnownTables(app);
     if ((app.prepare("SELECT operation_id FROM workspace_directory_migrations WHERE state NOT IN ('completed','cancelled','failed') LIMIT 1").get())) fail('SOURCE_WORKSPACE_MOVE_ACTIVE');
     const mapping = new Map(journal.source.workspaces.map(work => [String(work.id), mappedWorkspaceId(work.id, journal.source.sourceClientId, input.targetClientId)]));
+    const targetWorkspaceIds = new Set(mapping.values());
     for (const [oldId, newId] of mapping) new WorkspaceRepo(app).migrateWorkspaceId(oldId as WorkspaceId, newId as WorkspaceId);
-    await rewriteBusinessReferences(app, mapping, report, dependencies);
+    await rewriteBusinessReferences(app, mapping, targetWorkspaceIds, report, dependencies);
     let highWater = validCounter(metaValue(app, 'event_seq'));
     for (let index = 0; index < journal.source.workspaces.length; index++) {
       checkpoint(dependencies);
@@ -546,7 +547,7 @@ async function convertSnapshots(input: Input, journal: Journal, dependencies: Le
             assertKnownTables(previous); assertWorkspaceOwnership(previous, source.id);
             dropRetiredTables(previous);
             migrateClientDb(previous, { scope: 'workspace' }); ensureWorkspaceCoreQueueTables(previous); ensureWorkspaceAdditionalTables(previous);
-            await rewriteBusinessReferences(previous, mapping, report, dependencies);
+            await rewriteBusinessReferences(previous, mapping, targetWorkspaceIds, report, dependencies);
             for (const table of listTables(previous)) {
               const cols = columns(previous, table);
               if (cols.includes('workspace_id')) previous.prepare(`UPDATE ${quote(table)} SET workspace_id=? WHERE workspace_id=?`).run(id, source.id);
@@ -755,9 +756,35 @@ function cleanApplicationWorkspaceRows(db: SqliteDb, mapping: Map<string, string
   })(); } finally { db.pragma('foreign_keys = ON'); }
 }
 
+/** 汇总同需求实例的冻结范围；没有实例证据的旧需求保持未知，不能据此认领本机。 */
+function collectIntakeScopeEvidence(db: SqliteDb): Map<string, { local: boolean; shared: boolean }> {
+  const evidence = new Map<string, { local: boolean; shared: boolean }>();
+  if (!hasTable(db, 'orch_instances')) return evidence;
+  const classify = (scope: any): 'local' | 'shared' | null => scope?.scopeType === 'local_workspace' ? 'local'
+    : scope?.scopeType === 'shared_workspace' ? 'shared' : null;
+  const parse = (raw: unknown): any => {
+    if (typeof raw !== 'string' || !raw) return null;
+    try { return JSON.parse(raw); } catch { return null; }
+  };
+  for (const row of db.prepare('SELECT intake_snapshot_json,runtime_config_json FROM orch_instances').all() as Row[]) {
+    const snapshot = parse(row.intake_snapshot_json);
+    const id = String(snapshot?.id ?? '').trim();
+    if (!id || typeof snapshot !== 'object' || Array.isArray(snapshot)) continue;
+    const runtimeScope = parse(row.runtime_config_json)?.executionProfileScope;
+    const current = evidence.get(id) ?? { local: false, shared: false };
+    if (snapshot.sharedContext?.sharedWorkspaceId
+      || classify(snapshot.workspaceScope) === 'shared' || classify(runtimeScope) === 'shared') current.shared = true;
+    if (classify(snapshot.workspaceScope) === 'local' || classify(runtimeScope) === 'local') current.local = true;
+    evidence.set(id, current);
+  }
+  return evidence;
+}
+
 /** 结构化 ID 字段才改写；原始 trace、提示词和自由正文保留原字节语义。 */
-async function rewriteBusinessReferences(db: SqliteDb, mapping: Map<string, string>, report: ConversionReport,
+async function rewriteBusinessReferences(db: SqliteDb, mapping: Map<string, string>, targetWorkspaceIds: ReadonlySet<string>, report: ConversionReport,
   dependencies: LegacyClientMigrationDependencies): Promise<void> {
+  // 旧 intake/proposal 不持久化 sharedContext；用同需求实例的冻结范围作为本机/共享证据。
+  const intakeScopeEvidence = collectIntakeScopeEvidence(db);
   for (const table of listTables(db)) {
     if (CACHE_TABLES.includes(table) || table.endsWith('_fts') || table.includes('_fts_')) continue;
     const jsonColumns = columns(db, table).filter(column => column.endsWith('_json'));
@@ -785,7 +812,7 @@ async function rewriteBusinessReferences(db: SqliteDb, mapping: Map<string, stri
             if (value && mapping.has(value.workspaceId)) value.workspaceId = mapping.get(value.workspaceId);
           } else {
             rewriteJson(value, mapping);
-            rewriteLocalOrchestrationScope(table, column, value, mapping);
+            rewriteLocalOrchestrationScope(table, column, value, mapping, targetWorkspaceIds, row, intakeScopeEvidence);
           }
           const changed = JSON.stringify(value);
           if (changed !== JSON.stringify(JSON.parse(raw))) {
@@ -811,16 +838,62 @@ async function rewriteBusinessReferences(db: SqliteDb, mapping: Map<string, stri
     if (hasTable(db, 'scheduled_task_configs')) db.prepare('UPDATE scheduled_task_configs SET workspace_scope_id=? WHERE workspace_scope_id=?').run(newId, oldId);
     if (hasTable(db, 'workspace_execution_profiles')) db.prepare("UPDATE workspace_execution_profiles SET scope_id=? WHERE scope_type='local_workspace' AND scope_id=?").run(newId, oldId);
   }
+  backfillRequirementAnalysisScopes(db, mapping, targetWorkspaceIds);
+}
+
+/** 旧需求分析会话的 scope 列可能为空；按对应线程共享标记补齐本机/共享范围。 */
+function backfillRequirementAnalysisScopes(db: SqliteDb, mapping: Map<string, string>, targetWorkspaceIds: ReadonlySet<string>): void {
+  if (!hasTable(db, 'orch_requirement_analysis_sessions') || !hasTable(db, 'threads')) return;
+  const rows = db.prepare(`SELECT s.id,s.workspace_id,s.workspace_scope_json,s.runtime_thread_id,t.id AS thread_id,t.shared_workspace_id
+    FROM orch_requirement_analysis_sessions s
+    LEFT JOIN threads t ON t.id=COALESCE(NULLIF(TRIM(s.runtime_thread_id),''),s.id) AND t.workspace_id=s.workspace_id`).all() as Row[];
+  const update = db.prepare("UPDATE orch_requirement_analysis_sessions SET workspace_scope_json=? WHERE id=?");
+  for (const row of rows) {
+    const raw = row.workspace_scope_json;
+    if (typeof raw === 'string' && raw) {
+      try { if (JSON.parse(raw) !== null) continue; } catch { continue; }
+    }
+    const targetId = mapping.get(String(row.workspace_id)) ?? (targetWorkspaceIds.has(String(row.workspace_id)) ? String(row.workspace_id) : null);
+    if (!targetId) continue;
+    const sharedWorkspaceId = String(row.shared_workspace_id ?? '').trim();
+    if (!sharedWorkspaceId && row.thread_id == null) continue;
+    update.run(JSON.stringify(sharedWorkspaceId
+      ? { scopeType: 'shared_workspace', scopeId: sharedWorkspaceId }
+      : { scopeType: 'local_workspace', scopeId: targetId }), row.id);
+  }
 }
 
 /** 只按编排持久化字段改写本机范围；共享范围和自由业务 JSON 中的 scopeId 保持原值。 */
-function rewriteLocalOrchestrationScope(table: string, column: string, value: any, mapping: Map<string, string>): void {
+function rewriteLocalOrchestrationScope(table: string, column: string, value: any, mapping: Map<string, string>,
+  targetWorkspaceIds: ReadonlySet<string>, row: Row | undefined, intakeScopeEvidence: ReadonlyMap<string, { local: boolean; shared: boolean }>): void {
   let scope;
   if (table === 'orch_instances' && column === 'runtime_config_json') scope = value?.executionProfileScope;
   else if (table === 'orch_instances' && column === 'intake_snapshot_json' || table === 'orch_intakes' && column === 'intake_json') scope = value?.workspaceScope;
   else if (table === 'orch_proposals' && column === 'proposal_json') scope = value?.intakeSnapshot?.workspaceScope;
   else if (table === 'orch_requirement_analysis_sessions' && column === 'workspace_scope_json') scope = value;
-  if (scope?.scopeType === 'local_workspace' && mapping.has(scope.scopeId)) scope.scopeId = mapping.get(scope.scopeId);
+  if (scope?.scopeType === 'local_workspace' && mapping.has(scope.scopeId)) { scope.scopeId = mapping.get(scope.scopeId); return; }
+  if (scope != null) return;
+  // 旧 Web 新建需求可能从未写入 workspaceScope；只对已迁入本机工作区、且无共享证据的快照补齐。
+  const intakeSnapshot = table === 'orch_instances' && column === 'intake_snapshot_json'
+      || table === 'orch_intakes' && column === 'intake_json'
+    ? value
+    : table === 'orch_proposals' && column === 'proposal_json' ? value?.intakeSnapshot : null;
+  if (!intakeSnapshot || typeof intakeSnapshot !== 'object' || Array.isArray(intakeSnapshot)
+    || intakeSnapshot.sharedContext?.sharedWorkspaceId) return;
+  const workspaceId = String(intakeSnapshot.workspaceId ?? '').trim();
+  if (!workspaceId || !targetWorkspaceIds.has(workspaceId)) return;
+  const evidence = intakeScopeEvidence.get(String(intakeSnapshot.id ?? '').trim());
+  if (evidence?.shared) return;
+  if (table === 'orch_instances') {
+    let runtime: any = null;
+    try { runtime = typeof row?.runtime_config_json === 'string' ? JSON.parse(row.runtime_config_json) : null; }
+    catch { return; }
+    const runtimeScope = runtime?.executionProfileScope;
+    if (runtimeScope?.scopeType === 'shared_workspace') return;
+    // 没有 runtime 本机范围时，必须由同需求实例的冻结范围提供正向本机证据。
+    if (runtimeScope?.scopeType !== 'local_workspace' && !evidence?.local) return;
+  } else if (!evidence?.local) return;
+  intakeSnapshot.workspaceScope = { scopeType: 'local_workspace', scopeId: workspaceId };
 }
 
 /** 仅递归已声明的业务 ID 键及 ID 数组，不替换文本内容或原始协议载荷。 */
