@@ -37,6 +37,18 @@ type ApplicationDiscoveryOptions = { requestId?: string; signal?: AbortSignal };
 type DownloadedRelease = Awaited<ReturnType<typeof downloadReleaseBundle>>;
 type CombinedUpdateDiscovery = { resource: { manifest: DownloadedRelease['manifest']; manifestBytes: Uint8Array } | null;
   shell: ShellDiscovery; resourceError?: Error; shellError?: Error };
+type ClientExitFacts = { exitCode: number | null; signal: string | null; expected: boolean };
+type ClientTarget = { releaseDir: string; expectedRelease?: ClientRuntimeExpectation };
+type ClientRecovery = { runtime: ClientRuntime; requestId: string; facts: ClientExitFacts; pid: number | null; releaseId: string | null };
+type ClientRecoveryDiagnostic = Omit<ClientRecovery, "runtime" | "facts"> & ClientExitFacts & {
+  phase: "waiting" | "starting" | "retrying" | "ready" | "failed" | "cancelled";
+  attempt: number; error?: unknown; stopReason?: string;
+};
+
+const CLIENT_RECOVERY_DELAYS_MS = [2_000, 5_000, 15_000];
+const CLIENT_RECOVERY_STABLE_MS = 10 * 60_000;
+const CLIENT_RECOVERY_CANCELLED = new Error("DESKTOP_CLIENT_RECOVERY_CANCELLED");
+
 type DesktopWindow = {
   show(): void;
   focus(): void;
@@ -62,7 +74,11 @@ export type DesktopHost = {
   updateStartupStatus?(window: DesktopWindow, status: StartupStatus): Promise<void> | void;
   /** 将已结束启动阶段的实测耗时写入本地诊断日志。 */
   onStartupStage?(facts: { requestId: string; stage: string; durationMs: number }): void;
-  createTray(open: () => void, exit: () => Promise<void>, checkForUpdates?: () => void): { destroy(): void };
+  createTray(open: () => void, exit: () => Promise<void>, checkForUpdates?: () => void, retryClient?: () => void): {
+    destroy(): void; setClientRecovery?(phase: ClientRecoveryDiagnostic["phase"]): void;
+  };
+  /** 记录当前 Client 的恢复阶段及根因。 */
+  onClientRecovery?(facts: ClientRecoveryDiagnostic): void;
   registerBridge(bridge: DesktopBridgeApi, window: DesktopWindow): () => void;
   /** 仅在存在运行中会话时确认是否中断并更新。 */
   /** 后台失败由主进程展示或记录；logOnly仅预记首错，不提前展示UI。 */
@@ -119,14 +135,15 @@ export function createDesktopApplication(input: {
   /** 运行时版本和身份就绪后更新后续崩溃报告上下文。 */
   onRuntimeFacts?: (facts: { deviceId: string; versions: { webVersion: string; clientVersion: string; releaseId: string } }) => void;
   /** Client 子进程退出观察；主动停止由 expected 标记。 */
-  onClientExit?: (facts: { exitCode: number | null; signal: string | null; expected: boolean }) => void;
+  onClientExit?: (facts: ClientExitFacts) => void;
   /** 主动销毁窗口和运行时前通知崩溃捕获，避免退出期误报。 */
   onShutdown?: () => void;
   startupContinuation?: { continuationId: string; authorizeReady(facts: DesktopStartupReadyFacts): Promise<void> };
   /** 宿主提供实际profile与main事实；未接宿主时不创建第二更新入口。 */
   shellUpdate?: ({ facts: ShellUpdateHostFacts } | { readFacts(): Promise<ShellUpdateHostFacts | undefined>; facts?: never })
     & { boundary?: Partial<ShellUpdateOperationBoundary>; timeoutMs?: number };
-  createRuntime?: (entry: string, expectedRelease?: ClientRuntimeExpectation, startup?: DesktopStartupMode) => ClientRuntime;
+  createRuntime?: (entry: string, expectedRelease?: ClientRuntimeExpectation, startup?: DesktopStartupMode,
+    onExit?: (facts: ClientExitFacts) => void) => ClientRuntime;
   /** 固定资源选择完成后创建迁移 owner；换壳接续不改变原授权路径。 */
   createMigration?: (facts: { releaseDir: string; identity: DeviceIdentity }) => LegacyClientMigration | undefined;
 }) {
@@ -144,24 +161,44 @@ export function createDesktopApplication(input: {
   }
   let initialStartup: DesktopStartupMode = continuation ? { mode: "held", continuationId: continuation.continuationId } : { mode: "automatic" };
   /** 只在资源选定后读取该版本的 CLI 文件，未启动的占位运行时只供前置状态查询。 */
-  const createRuntime = (entry: string, expectedRelease?: ClientRuntimeExpectation, startup?: DesktopStartupMode, resolveCli = true): ClientRuntime =>
-    input.createRuntime ? input.createRuntime(entry, expectedRelease, startup)
+  const createRuntime = (entry: string, expectedRelease?: ClientRuntimeExpectation, startup?: DesktopStartupMode, resolveCli = true): ClientRuntime => {
+    /** 退出事实绑定本次运行时，迟到回调不得作用于后继进程。 */
+    const onExit = (facts: ClientExitFacts): void => {
+      const expected = facts.expected || recoveryStopped || systemSession !== "open" || shellDrainedRuntime === created;
+      input.onClientExit?.({ ...facts, expected });
+      if (!facts.expected) observeClientExit(created, facts);
+    };
+    const created = input.createRuntime ? input.createRuntime(entry, expectedRelease, startup, onExit)
       : createClientRuntime({ entry, expectedRelease, startup, dataDir: input.dataDir,
         cliRuntime: resolveCli && typeof input.cliRuntime === "function" ? input.cliRuntime(path.resolve(entry, "../../.."))
           : typeof input.cliRuntime === "function" ? undefined : input.cliRuntime,
-        onExit: facts => input.onClientExit?.(facts) });
+        onExit });
+    return created;
+  };
   /** Client 保持现有完整 npm 包结构，以复用原生依赖与 worker 相对路径。 */
   const clientEntry = (releaseDir: string): string => path.join(releaseDir, "client", "dist", "index.cjs");
   let runtime = createRuntime(clientEntry(input.initialReleaseDir), undefined, initialStartup, false);
   let window: DesktopWindow | null = null;
-  let tray: { destroy(): void } | null = null;
+  let tray: ReturnType<DesktopHost["createTray"]> | null = null;
   let unregister: (() => void) | null = null;
   let unsubscribeRuntime: (() => void) | null = null;
   const eventListeners = new Set<(event: DesktopEvent) => void>();
-  let operation: "idle" | "starting" | "exiting" | "checking" | "updating" | "downloading" | "flushing" = "idle";
+  let operation: "idle" | "starting" | "exiting" | "checking" | "updating" | "downloading" | "flushing" | "recovering" = "idle";
+  let runtimeTarget: ClientTarget = { releaseDir: input.initialReleaseDir };
+  let desktopReady = false;
+  let recoveryStopped = false;
+  let systemSession: "open" | "pending" | "ending" = "open";
+  let resumeRecovery: (() => void) | undefined;
+  let clientRecovery: ClientRecovery | undefined;
+  let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
+  let recoveryFlight: Promise<void> | undefined;
+  let recoveryAttempts = 0;
+  let recoveryExhausted = false;
+  let clientReadyAt: number | undefined;
   let automaticUpdates = false;
   let updatesSuppressed = false;
   let stoppingUpdates = false;
+  let finishExitWait: (() => void) | undefined;
   let updateTimer: ReturnType<typeof setTimeout> | undefined;
   let presenceTimer: ReturnType<typeof setInterval> | undefined;
   let presenceTransport: ReturnType<typeof createDesktopUpdateTransport> | undefined;
@@ -411,7 +448,7 @@ export function createDesktopApplication(input: {
       receiptDeliveryFailure = { errorCode: readReceiptErrorCode(error), requestId: readReceiptErrorRequestId(error) ?? receipt.requestId };
       throw error;
     }
-    finally { operation = "idle"; }
+    finally { finishMaintenance(); }
   };
   /** 诊断只读真实身份的原日志；错误保留根因和设备，交原 IPC 边界记录。 */
   const getUpdateDiagnostics = async (): Promise<DesktopUpdateDiagnostics> => {
@@ -428,7 +465,8 @@ export function createDesktopApplication(input: {
   const getUpdateState = async (): Promise<DesktopUpdateState> => {
     try {
       if (!identity) throw Object.assign(new Error("DESKTOP_DEVICE_IDENTITY_NOT_READY"), { code: "DESKTOP_DEVICE_IDENTITY_NOT_READY" });
-      return { deviceId: identity.deviceId, operation, checking: updateFlight !== undefined, transportConfigured: transport !== undefined,
+      return { deviceId: identity.deviceId, operation: operation === "recovering" ? "starting" : operation,
+        checking: updateFlight !== undefined, transportConfigured: transport !== undefined,
         automaticUpdates, updatesSuppressed, stoppingUpdates, shellOwned: shellOwner !== undefined,
         updateCheckFailure: snapshotUpdateStateFailure(updateCheckFailure),
         shellUpdateFailure: snapshotUpdateStateFailure(shellUpdateFailure, true),
@@ -514,22 +552,129 @@ export function createDesktopApplication(input: {
   const bindRuntimeEvents = (): void => {
     unsubscribeRuntime?.();
     unsubscribeRuntime = runtime.onEvent((event) => {
+      if (operation === "recovering" || recoveryStopped || systemSession !== "open") return;
       for (const listener of [...eventListeners]) listener(event);
     });
   };
 
   /** 确认旧进程已清理后才交接运行时引用，防止遗留失控子进程。 */
-  const restartClient = async (releaseDir: string, expectedRelease?: ClientRuntimeExpectation): Promise<void> => {
+  const restartClient = async (releaseDir: string, expectedRelease?: ClientRuntimeExpectation, beforeStart?: () => void): Promise<void> => {
     if (shellDrainedRuntime !== runtime) await runtime.drain(undefined, { force: true });
+    beforeStart?.();
+    if (!beforeStart) cancelClientRecovery("runtime-handoff");
     unsubscribeRuntime?.();
     unsubscribeRuntime = null;
     runtime = createRuntime(clientEntry(releaseDir), expectedRelease, startupHeldId ? { mode: "held", continuationId: startupHeldId } : undefined);
+    runtimeTarget = { releaseDir, expectedRelease };
     shellDrainedRuntime = undefined;
     bindRuntimeEvents();
     await runtime.start();
     await runtime.waitReady();
     runtimeStarted = true;
+    clientReadyAt = Date.now();
   };
+
+  /** 将恢复状态发送给宿主，保留最初退出的 PID、版本与原因。 */
+  function reportClientRecovery(recovery: ClientRecovery, phase: ClientRecoveryDiagnostic["phase"], error?: unknown, stopReason?: string): void {
+    const { requestId, pid, releaseId, facts } = recovery;
+    input.host.onClientRecovery?.({ ...facts, requestId, pid, releaseId, phase, attempt: recoveryAttempts, error, stopReason });
+    tray?.setClientRecovery?.(phase);
+  }
+
+  /** 清掉该代待恢复任务，唤醒等待会话结果的启动任务。 */
+  function cancelClientRecovery(reason: string): void {
+    clearTimeout(recoveryTimer);
+    recoveryTimer = undefined;
+    const pending = clientRecovery;
+    clientRecovery = undefined;
+    recoveryExhausted = false;
+    resumeRecovery?.();
+    if (pending) reportClientRecovery(pending, "cancelled", undefined, reason);
+    recoveryAttempts = 0;
+  }
+
+  /** 记录当前已放行的 Client 意外退出，忙碌期间保留到既有操作结束。 */
+  function observeClientExit(exited: ClientRuntime, facts: ClientExitFacts): void {
+    if (exited !== runtime || !desktopReady || recoveryStopped || recoveryFlight || clientRecovery
+      || stoppingUpdates || shellOwner || shellDrainedRuntime === exited) return;
+    if (clientReadyAt !== undefined && Date.now() - clientReadyAt >= CLIENT_RECOVERY_STABLE_MS) recoveryAttempts = 0;
+    clientReadyAt = undefined;
+    const { pid, releaseId } = exited.snapshot();
+    clientRecovery = { runtime: exited, requestId: crypto.randomUUID(), facts, pid, releaseId: releaseId ?? currentReleaseId };
+    if (recoveryAttempts >= CLIENT_RECOVERY_DELAYS_MS.length) {
+      recoveryExhausted = true;
+      reportClientRecovery(clientRecovery, "failed", new Error("DESKTOP_CLIENT_RECOVERY_EXHAUSTED"));
+      return;
+    }
+    reportClientRecovery(clientRecovery, "waiting");
+    scheduleClientRecovery();
+  }
+
+  /** 独立维护操作收口后，把生命周期交给已接受的退出请求，否则恢复空闲。 */
+  function finishMaintenance(): void {
+    operation = stoppingUpdates ? "exiting" : "idle";
+    finishExitWait?.();
+    scheduleClientRecovery();
+  }
+
+  /** 在生命周期空闲时安排一次尝试，定时器触发时再次检查运行时所有权。 */
+  function scheduleClientRecovery(): void {
+    const pending = clientRecovery;
+    if (!pending || pending.runtime !== runtime || recoveryTimer || recoveryFlight || recoveryExhausted
+      || recoveryStopped || stoppingUpdates || shellOwner || systemSession !== "open" || operation !== "idle") return;
+    recoveryTimer = setTimeout(() => {
+      recoveryTimer = undefined;
+      if (clientRecovery !== pending || runtime !== pending.runtime || recoveryStopped || stoppingUpdates
+        || shellOwner || systemSession !== "open" || operation !== "idle") return;
+      recoveryFlight = recoverClient(pending).finally(() => {
+        recoveryFlight = undefined;
+        operation = "idle";
+        scheduleClientRecovery();
+      });
+    }, CLIENT_RECOVERY_DELAYS_MS[recoveryAttempts]);
+    recoveryTimer.unref?.();
+  }
+
+  /** 复用原交接入口，只有旧运行时已收口且许可有效才启动同一资源。 */
+  async function recoverClient(pending: ClientRecovery): Promise<void> {
+    operation = "recovering";
+    let starting = false;
+    try {
+      await restartClient(runtimeTarget.releaseDir, runtimeTarget.expectedRelease, () => {
+        if (recoveryStopped || systemSession !== "open" || clientRecovery !== pending) throw CLIENT_RECOVERY_CANCELLED;
+        recoveryAttempts++;
+        starting = true;
+        reportClientRecovery(pending, "starting");
+      });
+      // Windows can start a new session query before cancellation of the previous one wakes recovery.
+      while (systemSession === "pending" && !recoveryStopped) {
+        await new Promise<void>(resolve => { resumeRecovery = resolve; });
+        resumeRecovery = undefined;
+      }
+      if (recoveryStopped || clientRecovery !== pending) return;
+      if (runtime.snapshot().status !== "ready") throw new Error("DESKTOP_CLIENT_EXIT_BEFORE_RECOVERY");
+      clientRecovery = undefined;
+      clientReadyAt = Date.now();
+      reportClientRecovery(pending, "ready");
+    } catch (error) {
+      if (error === CLIENT_RECOVERY_CANCELLED) return;
+      let cleanupFailed = !starting;
+      if (starting) {
+        try { await runtime.drain(undefined, { force: true }); }
+        catch (cause) {
+          cleanupFailed = true;
+          error = new AggregateError([error, cause], "DESKTOP_CLIENT_RECOVERY_CLEANUP_FAILED");
+        }
+      }
+      if (recoveryStopped) {
+        reportClientRecovery(pending, "cancelled", error, "shutdown");
+        return;
+      }
+      pending.runtime = runtime;
+      recoveryExhausted = cleanupFailed || recoveryAttempts >= CLIENT_RECOVERY_DELAYS_MS.length;
+      reportClientRecovery(pending, recoveryExhausted ? "failed" : "retrying", error);
+    }
+  }
 
   /** 壳失败独立于hot事实；主进程边界按原请求/设备记录，调用者仍收到拒绝。 */
   const reportShellFailure = (error: unknown, requestId: string, options: { logOnly?: boolean } = {}): unknown => {
@@ -623,6 +768,7 @@ export function createDesktopApplication(input: {
         async drain() {
           interrupted = true;
           await currentRuntime.drain(undefined, { force: true }); shellDrainedRuntime = currentRuntime;
+          cancelClientRecovery("shell-handoff");
         },
         /** 原生失败重启同一运行时，保留实际资源、schema 和启动参数，不退回首装基线。 */
         async resume() {
@@ -728,7 +874,10 @@ export function createDesktopApplication(input: {
       failureDeliveryFailure = { errorCode: readFailureErrorCode(error), requestId, deviceId: identity.deviceId };
       throw error;
     } finally {
-      if (!detached) operation = previousOperation;
+      if (!detached) {
+        if (previousOperation === "idle") finishMaintenance();
+        else operation = previousOperation;
+      }
     }
   };
 
@@ -1021,7 +1170,7 @@ export function createDesktopApplication(input: {
     if (operation !== "idle" || !window) throw new Error("DESKTOP_OPERATION_IN_PROGRESS");
     operation = "downloading";
     try { return conditional ? await downloadDiscoveredReleaseInternal(options, true) : await downloadDiscoveredReleaseInternal(options, false); }
-    finally { operation = "idle"; }
+    finally { finishMaintenance(); }
   }
 
   /** 内部切换不重入生命周期锁；已下载尝试继续沿原协调器、准入和回退入口。 */
@@ -1458,6 +1607,7 @@ export function createDesktopApplication(input: {
       checkDiscoveries = undefined;
       switchCommitted = false;
       operation = stoppingUpdates ? "exiting" : "idle";
+      scheduleClientRecovery();
       scheduleUpdateCheck();
       // 已准备的资源有自己的重启提醒，壳通道失败时仍按原节流规则展示。
       if (!stoppingUpdates && (preparedUpdate || !shellUpdateFailure && !updateCheckFailure)) void notifyPreparedUpdate(seenInManualCheck);
@@ -1477,6 +1627,35 @@ export function createDesktopApplication(input: {
   };
 
   const application = {
+    /** Windows can cancel a session query. Once shutdown is committed, nothing reopens recovery. */
+    setSystemSessionEnding(state: "pending" | "cancelled" | "ending"): void {
+      if (systemSession === "ending") return;
+      if (state === "cancelled") {
+        if (systemSession !== "pending") return;
+        systemSession = "open";
+        resumeRecovery?.();
+        scheduleClientRecovery();
+        return;
+      }
+      systemSession = state;
+      if (state === "ending") {
+        recoveryStopped = true;
+        cancelClientRecovery("system-session");
+      } else {
+        clearTimeout(recoveryTimer);
+        recoveryTimer = undefined;
+      }
+    },
+    /** An explicit retry opens a fresh budget only when the current shell can safely take ownership. */
+    retryClient(): void {
+      if (!clientRecovery || !recoveryExhausted || recoveryStopped || stoppingUpdates || shellOwner
+        || systemSession !== "open" || operation !== "idle") throw new Error("DESKTOP_CLIENT_RETRY_UNAVAILABLE");
+      clientRecovery.requestId = crypto.randomUUID();
+      recoveryAttempts = 0;
+      recoveryExhausted = false;
+      reportClientRecovery(clientRecovery, "waiting");
+      scheduleClientRecovery();
+    },
     /** 仅供宿主存储/生命周期校验读取真实健康；页面getState继续遵守启动围栏。 */
     getRuntimeState(): ClientRuntimeSnapshot { return runtime.snapshot(); },
     /** 固定 origin 装配完成后才暴露网络更新可用性。 */
@@ -1566,9 +1745,7 @@ export function createDesktopApplication(input: {
       } catch (error) {
         receiptDeliveryFailure = { errorCode: readReceiptErrorCode(error), requestId: readReceiptErrorRequestId(error) ?? requestId };
         throw error;
-      } finally {
-        operation = "idle";
-      }
+      } finally { finishMaintenance(); }
     },
     /** 显式补报已有错误日志；缺少 Server origin 时失败且不改变本地证据。 */
     async flushFailures(): Promise<void> {
@@ -1581,9 +1758,7 @@ export function createDesktopApplication(input: {
       operation = "downloading";
       try {
         return await downloadReleaseInternal(options);
-      } finally {
-        operation = "idle";
-      }
+      } finally { finishMaintenance(); }
     },
     /** 自行发现唯一授权清单并下载；下载器完成验签前不会请求归档或写暂存。 */
     async downloadAvailableReleaseBundle(options: ApplicationDiscoveryOptions = {}): Promise<DownloadedRelease> {
@@ -1753,11 +1928,12 @@ export function createDesktopApplication(input: {
           else if (baselineRelease) syncActiveRelease({ releaseId: baselineRelease.manifest.releaseId, manifest: baselineRelease.manifest });
         }
         if ((!recoveryCandidate || input.createRuntime) && (!input.createRuntime || startupActiveRelease || baselineRelease || pending)) {
-          runtime = createRuntime(clientEntry(releaseDir), startupActiveRelease?.manifest ?? baselineRelease?.manifest, initialStartup);
+          runtimeTarget = { releaseDir, expectedRelease: startupActiveRelease?.manifest ?? baselineRelease?.manifest };
+          runtime = createRuntime(clientEntry(releaseDir), runtimeTarget.expectedRelease, initialStartup);
         }
         bindRuntimeEvents();
         // 托盘入口始终可用；更新源未配置时由渲染器弹框明确提示，而不是把菜单项置灰。
-        tray = input.host.createTray(application.openWindow, application.exit, () => {});
+        tray = input.host.createTray(application.openWindow, application.exit, () => {}, application.retryClient);
         migration = !continuation ? input.createMigration?.({ releaseDir, identity }) : undefined;
         /** 迁移屏障内不启动 Client；就绪后按已验签的实际资源登记发布身份。 */
         const startRuntime = async (): Promise<void> => {
@@ -1790,7 +1966,10 @@ export function createDesktopApplication(input: {
           /** Client健康与业务放行分开；页面仅在原启动围栏解除后执行首次业务初始化。 */
           getState: () => {
             const state = runtime.snapshot();
-            return state.status === "ready" && (operation === "starting" || startupHeldId) ? { ...state, status: "starting" as const } : state;
+            if (recoveryExhausted) return { ...state, status: "failed" as const, errorCode: "DESKTOP_CLIENT_RECOVERY_FAILED" };
+            if (clientRecovery || operation === "recovering") return { ...state, status: "starting" as const };
+            return state.status === "ready" && (operation === "starting" || startupHeldId || recoveryStopped
+              || systemSession !== "open") ? { ...state, status: "starting" as const } : state;
           }, openWindow: application.openWindow, exit: application.exit,
           platform: process.platform === "darwin" ? "darwin" : process.platform === "win32" ? "win32" : "linux",
           /** preload固定暴露能力；无迁移的held启动也必须提供明确的就绪事实。 */
@@ -1832,8 +2011,12 @@ export function createDesktopApplication(input: {
             if (String(request?.method).startsWith("runtime.startup.")) throw new Error("DESKTOP_STARTUP_CONTROL_FORBIDDEN");
             if (startupHeldId || continuation && operation === "starting") throw new Error("DESKTOP_STARTUP_HELD");
             // 退出中返回结构化状态，让渲染进程识别为正常收尾而不是弹出 IPC 错误。
-            if (operation === "exiting") {
+            if (operation === "exiting" || recoveryStopped || systemSession === "ending") {
               return { status: 503, body: { ok: false, code: "APP_SHUTTING_DOWN", message: "CodeFlow 正在退出" } };
+            }
+            if (clientRecovery || operation === "recovering" || systemSession === "pending") {
+              return { status: 503, body: { ok: false, code: recoveryExhausted ? "DESKTOP_CLIENT_RECOVERY_FAILED" : "DESKTOP_CLIENT_RECOVERING",
+                message: recoveryExhausted ? "本地服务恢复失败，请从托盘菜单重试" : "本地服务暂不可用" } };
             }
             if (shellOwner || ((operation === "updating" || operation === "checking")
               && ["workspaces.upsert", "workspaces.delete", "workspaceExecutionProfile.update"].includes(request?.method))) {
@@ -1968,6 +2151,9 @@ export function createDesktopApplication(input: {
         }
         window.show();
         await reportStartup("启动完成");
+        if (runtime.snapshot().status !== "ready") throw new Error("CLIENT_NOT_READY");
+        desktopReady = true;
+        clientReadyAt = Date.now();
         scheduleTelemetry();
         if (resumePreparedShellAfterStartup) setTimeout(() => {
           void beginUpdateCheck(false, true).catch(error => {
@@ -2012,8 +2198,12 @@ export function createDesktopApplication(input: {
     /** 显式退出有界等待 Client；失败保留窗口和托盘以便重试。 */
     async exit(): Promise<void> {
       if (exitFlight) return await exitFlight;
-      if (operation !== "idle" && operation !== "checking" && !(operation === "starting" && (migration || window)) || stoppingUpdates) throw new Error("DESKTOP_OPERATION_IN_PROGRESS");
+      const waitForMaintenance = operation === "downloading" || operation === "flushing";
+      if (stoppingUpdates || (!waitForMaintenance && operation !== "idle" && operation !== "checking" && operation !== "recovering"
+        && !(operation === "starting" && (migration || window)))) throw new Error("DESKTOP_OPERATION_IN_PROGRESS");
       stoppingUpdates = true;
+      recoveryStopped = true;
+      cancelClientRecovery("application-exit");
       const restartAutomaticChecks = automaticUpdates;
       if (telemetryTimer) clearTimeout(telemetryTimer);
       telemetryTimer = undefined;
@@ -2028,6 +2218,11 @@ export function createDesktopApplication(input: {
       /** 启动取消与启动失败共享这一退出结果，清理失败不能被 STOPPED 掩盖。 */
       const closing = (async (): Promise<void> => {
         try {
+          if (waitForMaintenance) {
+            await new Promise<void>(resolve => { finishExitWait = resolve; });
+            finishExitWait = undefined;
+          }
+          if (recoveryFlight) await recoveryFlight;
           if (shellOwner && shellUpdateFailure) throw shellUpdateFailure.error;
           if (updateFlight) {
             if (!switchCommitted) updateController?.abort(updateStopReason);
@@ -2075,9 +2270,7 @@ export function createDesktopApplication(input: {
       operation = "updating";
       try {
         return await applyReleaseInternal(packageDir, options);
-      } finally {
-        operation = "idle";
-      }
+      } finally { finishMaintenance(); }
     },
   };
   return application;

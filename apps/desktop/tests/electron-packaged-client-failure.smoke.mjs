@@ -9,7 +9,8 @@ import { spawnSync } from "node:child_process";
 const [input, output, ...extra] = process.argv.slice(2);
 if (!input || !output || extra.length) throw new Error("用法：electron-packaged-client-failure.smoke.mjs <exe> <不存在的仓库外报告目录>");
 const repository = fileURLToPath(new URL("../../..", import.meta.url));
-const root = path.resolve(output);
+const requestedOutput = path.resolve(output);
+const root = path.join(await fs.realpath(path.dirname(requestedOutput)), path.basename(requestedOutput));
 const report = { requestId: crypto.randomUUID(), status: "running", root, runs: [], scope: "windows_packaged_idle_client_exit" };
 const observedPids = new Set();
 let application, child;
@@ -19,11 +20,10 @@ function outsideRepository(target) {
   const relative = path.relative(repository, target);
   assert.ok(relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative), "DESKTOP_CLIENT_FAILURE_OUTSIDE_REPOSITORY_REQUIRED");
 }
+outsideRepository(requestedOutput);
 outsideRepository(root);
-const realOutput = path.join(await fs.realpath(path.dirname(root)), path.basename(root));
-outsideRepository(realOutput);
 const artifactDirectory = path.dirname(await fs.realpath(path.resolve(input)));
-assertSeparateDirectories(artifactDirectory, realOutput);
+assertSeparateDirectories(artifactDirectory, root);
 await fs.mkdir(root);
 const reportPath = path.join(root, "verification.json");
 
@@ -149,10 +149,18 @@ try {
     observedPids.add(child.pid);
     child.stdout.resume();
     child.stderr.setEncoding("utf8").on("data", chunk => { run.stderr = (run.stderr + chunk).slice(-65_536); });
-    const page = await application.firstWindow({ timeout: 60_000 });
-    await page.waitForURL("codeflow://desktop/**", { timeout: 60_000 });
-    const initial = await bounded(page.evaluate(() => window.codeflowDesktop.getState()), 15_000, "DESKTOP_CLIENT_FAILURE_STATE_TIMEOUT");
-    assert.equal(initial.status, "ready");
+    let page;
+    await waitUntil(() => {
+      page = application.windows().find(candidate => candidate.url().startsWith("codeflow://desktop/"));
+      return Boolean(page);
+    }, 60_000, "DESKTOP_CLIENT_FAILURE_WORKBENCH_TIMEOUT");
+    await page.waitForLoadState("load", { timeout: 15_000 });
+    let initial;
+    await waitUntil(async () => {
+      initial = await page.evaluate(() => window.codeflowDesktop.getState());
+      if (initial.pid) observedPids.add(initial.pid);
+      return initial.status === "ready" && await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length === 1);
+    }, 60_000, "DESKTOP_CLIENT_FAILURE_READY_TIMEOUT");
     assert.equal(initial.health.database, "ready");
     assert.ok(Number.isSafeInteger(initial.pid) && initial.pid > 0 && initial.pid !== child.pid);
     observedPids.add(initial.pid);
@@ -170,62 +178,66 @@ try {
     assert.equal(facts.pids.includes(initial.pid), false);
     assert.deepEqual(facts.preferences, { sandbox: true, contextIsolation: true, nodeIntegration: false });
     run.facts = facts;
+    // 首次自动更新检查可能短暂拦截工作区写入，等既有操作空闲再注入 Client 故障。
+    await waitUntil(() => page.evaluate(async () => {
+      const state = await window.codeflowDesktop.getUpdateState();
+      return state.operation === "idle" && !state.checking && (!state.transportConfigured || state.automaticUpdates);
+    }), 60_000, "DESKTOP_CLIENT_FAILURE_UPDATE_BUSY");
     const runtime = await request(page, "runtime.info");
     if (attempt === 1) {
       clientId = runtime.body.client.clientId;
       assert.ok(typeof clientId === "string" && clientId.trim());
-      assert.deepEqual((await request(page, "workspaces.list")).body.workspaces, []);
+      assert.equal((await request(page, "workspaces.list")).body.workspaces.some(workspace => workspace.path === project), false);
       const created = await request(page, "workspaces.upsert", { workspaceId: "client-failure", title: "故障验收", path: project });
       workspaceId = created.body.workspace.id;
       // 新隔离目录只创建工作区，未创建会话或任务；只杀受限桥声明的本次 Client。
       assert.equal(process.kill(initial.pid, "SIGKILL"), true);
-      await waitUntil(async () => (await page.evaluate(() => window.codeflowDesktop.getState())).status === "failed",
-        10_000, "DESKTOP_CLIENT_FAILURE_FAILED_STATE_TIMEOUT");
-      run.failed = await bounded(page.evaluate(() => window.codeflowDesktop.getState()), 5_000, "DESKTOP_CLIENT_FAILURE_STATE_TIMEOUT");
-      assert.equal(run.failed.pid, null);
-      assert.equal(run.failed.requestId, initial.requestId);
-      assert.match(run.failed.errorCode, /^CLIENT_EXIT_/u);
+      await waitUntil(async () => {
+        const state = await page.evaluate(() => window.codeflowDesktop.getState());
+        if (state.pid && state.pid !== initial.pid) observedPids.add(state.pid);
+        if (state.status !== "ready" || state.pid === initial.pid) return false;
+        run.recovered = state;
+        return true;
+      }, 60_000, "DESKTOP_CLIENT_FAILURE_RECOVERY_TIMEOUT");
+      assert.ok(Number.isSafeInteger(run.recovered.pid) && run.recovered.pid > 0);
+      assert.equal(run.recovered.health.database, "ready");
+      assert.notEqual(run.recovered.requestId, initial.requestId);
       assert.equal(alive(initial.pid), false);
       assert.equal(alive(child.pid), true);
-      await assert.rejects(() => request(page, "runtime.info"), /CLIENT_NOT_READY/u);
-      run.requestRejected = true;
+      assert.equal((await request(page, "runtime.info")).body.client.clientId, clientId);
+      assert.equal((await request(page, "workspaces.list")).body.workspaces.find(workspace => workspace.id === workspaceId)?.path, project);
       errorEvidence = await runtimeErrors();
-      const exits = errorEvidence.filter(entry => entry.errorCode === run.failed.errorCode);
+      const exits = errorEvidence.filter(entry => /^CLIENT_EXIT_/u.test(entry.errorCode) && entry.requestId === initial.requestId);
       assert.equal(exits.length, 1);
-      assert.equal(exits[0].requestId, initial.requestId);
       assert.equal(exits[0].pid, initial.pid);
-      assert.equal(exits[0].rootCause, run.failed.errorCode);
-      // UI 后台只读请求也可能在退出时失败；逐项验真并原样留存，禁止忽略其他错误。
-      for (const entry of errorEvidence.filter(entry => entry !== exits[0])) {
-        assert.equal(entry.errorCode, "DESKTOP_API_FAILED");
-        assert.equal(entry.rootCause, "DESKTOP_API_CLIENT_EXIT");
-        assert.equal(entry.pid, initial.pid);
-        assert.ok(typeof entry.requestId === "string" && entry.requestId.trim());
-        assert.ok(typeof entry.method === "string" && entry.method.trim());
-      }
+      assert.equal(exits[0].rootCause, exits[0].errorCode);
       run.errorEvidence = errorEvidence;
-      await assert.rejects(() => bounded(page.evaluate(() => window.codeflowDesktop.exit()), 5_000, "DESKTOP_CLIENT_FAILURE_EXIT_TIMEOUT"), error => {
-        run.firstExitError = failure(error);
-        // Electron 包装保留，原失败码必须完整匹配，不能被另一退出错误冒充。
-        return error.message.split(/\r?\n/u)[0].endsWith(`Error invoking remote method 'desktop:exit': Error: ${run.failed.errorCode}`);
-      });
-      run.firstExitRejected = true;
-      assert.equal(alive(child.pid), true);
       assert.equal(await bounded(application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length),
         5_000, "DESKTOP_CLIENT_FAILURE_WINDOW_TIMEOUT"), 1);
     } else {
       assert.equal(runtime.body.client.clientId, clientId);
-      const workspaces = (await request(page, "workspaces.list")).body.workspaces;
-      assert.equal(workspaces.length, 1);
-      assert.equal(workspaces[0].id, workspaceId);
-      assert.equal(workspaces[0].path, project);
-      assert.deepEqual(await runtimeErrors(), errorEvidence);
-      run.restored = { clientId, workspaceId, errorEvidenceUnchanged: true };
+      const workspace = (await request(page, "workspaces.list")).body.workspaces.find(workspace => workspace.id === workspaceId);
+      assert.equal(workspace?.path, project);
+      assert.deepEqual((await runtimeErrors()).slice(0, errorEvidence.length), errorEvidence);
+      run.restored = { clientId, workspaceId, originalErrorEvidencePreserved: true };
+      assert.equal(process.kill(initial.pid, "SIGKILL"), true);
+      await waitUntil(async () => {
+        const state = await page.evaluate(() => window.codeflowDesktop.getState());
+        if (state.pid && state.pid !== initial.pid) observedPids.add(state.pid);
+        return state.status === "starting" && (!state.pid || state.pid === initial.pid);
+      }, 5_000, "DESKTOP_CLIENT_FAILURE_BACKOFF_NOT_OBSERVED");
     }
     await Promise.all([application.waitForEvent("close", { timeout: 40_000 }),
       bounded(page.evaluate(() => { void window.codeflowDesktop.exit(); }), 5_000, "DESKTOP_CLIENT_FAILURE_EXIT_REQUEST_TIMEOUT")]);
     await waitUntil(() => [...observedPids].every(pid => !alive(pid)), 5_000, "DESKTOP_CLIENT_FAILURE_PROCESSES_REMAINED");
     assert.equal(child.exitCode, 0);
+    if (attempt === 2) {
+      const text = await fs.readFile(path.join(root, "runtime/logs/desktop-errors.jsonl"), "utf8");
+      const phases = text.trim().split(/\r?\n/u).map(line => JSON.parse(line))
+        .filter(entry => entry.clientRecovery?.pid === initial.pid).map(entry => entry.phase);
+      assert.deepEqual(phases, ["waiting", "cancelled"]);
+      run.cancelledRecovery = true;
+    }
     run.exitCode = child.exitCode;
     run.observedPids = [...observedPids];
     application = undefined;

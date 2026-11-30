@@ -40,6 +40,35 @@ test("drain retains the child owner until close and rejects a successor after ex
   assert.equal(f.runtime.snapshot().status, "stopped");
 });
 
+test("a crashed Client cannot hand off while its worker is still alive after close", { timeout: 25_000 }, async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "cf-client-orphan-"));
+  const entry = path.join(dataDir, "client.cjs");
+  let workerPid: number | undefined;
+  t.after(async () => {
+    if (workerPid) process.kill(workerPid);
+    await fs.rm(dataDir, { recursive: true });
+  });
+  await fs.writeFile(entry, [
+    "const { spawn } = require('node:child_process');",
+    "const fs = require('node:fs');",
+    "const worker = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore', windowsHide: true, detached: process.platform === 'win32' });",
+    "worker.once('spawn', () => { fs.writeFileSync('worker.pid', String(worker.pid)); process.exit(7); });",
+  ].join('\n'));
+  let exited!: () => void;
+  const exit = new Promise<void>(resolve => { exited = resolve; });
+  const runtime = createClientRuntime({ entry, dataDir, onExit: exited });
+  await runtime.start();
+  await exit;
+  workerPid = Number(await fs.readFile(path.join(dataDir, "worker.pid"), "utf8"));
+  assert.ok(Number.isSafeInteger(workerPid) && workerPid > 0);
+  assert.equal(process.kill(workerPid, 0), true);
+  await assert.rejects(runtime.drain(1_000, { force: true }), /CLIENT_EXIT_TREE_UNCONFIRMED/u);
+  await assert.rejects(runtime.start(), /CLIENT_EXIT_TREE_UNCONFIRMED/u);
+  process.kill(workerPid);
+  workerPid = undefined;
+  await runtime.drain(1_000, { force: true });
+});
+
 test("drain called after exit only waits for the original close without sending shutdown", async t => {
   const f = await fixture(t);
   f.child.emit("exit", 0, null);

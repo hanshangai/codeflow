@@ -6,6 +6,7 @@ import path from "node:path";
 import { snapshotDesktopStartupMode, snapshotDesktopStartupReady, type DesktopStartupMode, type DesktopClientReadyMessage, type DesktopRuntimeRequest, type DesktopApiResponse, type DesktopApiResponseMessage, type DesktopClientHealth, type DesktopEvent } from "@codeflowai/shared";
 import type { DesktopRuntimeState, ReleaseBundleManifest } from "./contracts.js";
 import { augmentMacOSGuiPath } from "./macosPath.js";
+import { processSnapshot } from "./windowsProcessIdentity.js";
 
 export type ClientRuntimeSnapshot = DesktopRuntimeState & {
   pid: number | null;
@@ -89,6 +90,7 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
   const spawnClient = deps.spawn ?? defaultSpawn;
   let child: ClientChild | null = null;
   let childExited = false;
+  let exitedTreePid: number | undefined;
   let stopping = false;
   let childClosed: Promise<void> = Promise.resolve();
   let lastFailure: Error | null = null;
@@ -181,6 +183,7 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
   const handleExit = (currentChild: ClientChild, code: number | null, signal: NodeJS.Signals | null): void => {
     if (child !== currentChild) return;
     childExited = true;
+    if (!stopping && !deps.spawn) exitedTreePid = currentChild.pid;
     detachMessages?.();
     detachMessages = null;
     const processFailure = lastFailure;
@@ -200,6 +203,7 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
       if (forceStopFailure) throw forceStopFailure;
       if (child) throw new Error("CLIENT_RUNTIME_ALREADY_RUNNING");
       if (drainFlight || forceTermination) throw new Error("CLIENT_RUNTIME_STOPPING");
+      if (exitedTreePid !== undefined) throw new Error("CLIENT_EXIT_TREE_UNCONFIRMED");
       const requestId = crypto.randomUUID();
       lastFailure = null; stopping = false;
       state = { ...state, status: "starting", requestId, errorCode: null, health: null, startup: undefined };
@@ -428,7 +432,16 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
           if (!currentChild) return raise(failure);
           raise(fail(error instanceof Error ? error.message : "CLIENT_DRAIN_FAILED", failure, currentChild.pid ?? null));
         }
-      })();
+      })().then(async () => {
+        if (exitedTreePid === undefined) return;
+        try {
+          await confirmExitedClientTree(exitedTreePid);
+        } catch (cause) {
+          const code = "CLIENT_EXIT_TREE_UNCONFIRMED";
+          raise(fail(code, Object.assign(new AggregateError([cause], code), { code }), exitedTreePid));
+        }
+        exitedTreePid = undefined;
+      });
       drainFlight = flight;
       try { await flight; }
       finally { if (drainFlight === flight) drainFlight = null; }
@@ -506,6 +519,30 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
   };
 }
 
+/** 根已退出时，仅核对仍可识别的进程；未知归属的 PID 不作强杀。 */
+async function confirmExitedClientTree(pid: number): Promise<void> {
+  const remaining = process.platform === "win32"
+    ? (await processSnapshot({ known: [], timeoutMs: FORCE_STOP_TIMEOUT_MS })).filter(row => row.parentPid === pid)
+    : (await unixProcessSnapshot(FORCE_STOP_TIMEOUT_MS)).filter(row => row.group === pid && !row.state.startsWith("Z"));
+  if (remaining.length) throw new Error("CLIENT_EXIT_TREE_REMAINS: " + remaining.map(row => row.pid).join(","));
+}
+
+/** 查询 Unix 进程归属，只读 PID、父 PID、组号与进程状态。 */
+function unixProcessSnapshot(timeoutMs: number): Promise<Array<{ pid: number; parent: number; group: number; state: string }>> {
+  return new Promise((resolve, reject) => {
+    execFile("/bin/ps", ["-axo", "pid=,ppid=,pgid=,stat="], { timeout: timeoutMs, maxBuffer: 2 * 1024 * 1024 }, (error, stdout) => {
+      if (error) { reject(error); return; }
+      const rows = stdout.trim().split(/\r?\n/u).filter(Boolean).map(line => {
+        const [id, parent, group, state] = line.trim().split(/\s+/u);
+        return { pid: Number(id), parent: Number(parent), group: Number(group), state: state ?? "" };
+      });
+      if (rows.some(row => !Number.isSafeInteger(row.pid) || row.pid < 0 || !Number.isSafeInteger(row.parent) || row.parent < 0
+        || !Number.isSafeInteger(row.group) || row.group < 0 || !row.state)) { reject(new Error("CLIENT_PROCESS_TREE_INVALID")); return; }
+      resolve(rows);
+    });
+  });
+}
+
 /** 正常停止超时仅终止所持 Client 树；独立任务进程组按父链枚举，不能扩大到宿主的其它进程。 */
 async function forceTerminateClient(child: ClientChild): Promise<void> {
   const pid = child.pid;
@@ -523,19 +560,8 @@ async function forceTerminateClient(child: ClientChild): Promise<void> {
     });
   } else {
     const deadline = Date.now() + FORCE_STOP_TIMEOUT_MS;
-    /** 只读取 PID/父 PID/组号/状态，不采集命令行或凭据；查询失败显式阻断交接。 */
-    const snapshot = async () => await new Promise<Array<{ pid: number; parent: number; group: number; state: string }>>((resolve, reject) => {
-      execFile("/bin/ps", ["-axo", "pid=,ppid=,pgid=,stat="], { timeout: Math.max(1, deadline - Date.now()), maxBuffer: 2 * 1024 * 1024 }, (error, stdout) => {
-        if (error) { reject(error); return; }
-        const rows = stdout.trim().split(/\r?\n/u).filter(Boolean).map(line => {
-          const [id, parent, group, state] = line.trim().split(/\s+/u);
-          return { pid: Number(id), parent: Number(parent), group: Number(group), state: state ?? "" };
-        });
-        if (rows.some(row => !Number.isSafeInteger(row.pid) || row.pid < 0 || !Number.isSafeInteger(row.parent) || row.parent < 0
-          || !Number.isSafeInteger(row.group) || row.group < 0 || !row.state)) { reject(new Error("CLIENT_PROCESS_TREE_INVALID")); return; }
-        resolve(rows);
-      });
-    });
+    /** 强制停止的所有进程查询共享同一超时预算。 */
+    const snapshot = () => unixProcessSnapshot(Math.max(1, deadline - Date.now()));
     const rows = await snapshot(), owned = new Set<number>([pid!]);
     let added = true;
     while (added) {

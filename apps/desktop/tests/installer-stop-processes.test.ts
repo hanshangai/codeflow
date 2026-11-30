@@ -39,10 +39,12 @@ function Get-Process { return $global:candidate }
 for (const { sideBySide, terminationDenied } of [
   { sideBySide: false, terminationDenied: null },
   { sideBySide: true, terminationDenied: null },
+  { sideBySide: true, terminationDenied: "parent-exits" },
   { sideBySide: true, terminationDenied: "exiting" },
   { sideBySide: true, terminationDenied: "alive" },
 ]) {
 const scenario = terminationDenied === "exiting" ? "installation tree whose root exits after termination is denied"
+  : terminationDenied === "parent-exits" ? "installation tree whose root exits after its Client is deferred"
   : sideBySide ? "side-by-side installation tree" : "root installation tree";
 const name = terminationDenied === "alive" ? "installer reports Win32 access denied when the held process stays alive"
   : `installer stops only its ${scenario} and preserves data`;
@@ -101,12 +103,12 @@ class Fixture { static void Main(string[] args) {
     for (const child of children) if (child.exitCode === null) {
       try { execFileSync("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" }); } catch {}
     }
-    for (const processId of foreignIds) {
+    for (const processId of [...engineIds, ...foreignIds]) {
       try { execFileSync("taskkill.exe", ["/PID", String(processId), "/T", "/F"], { windowsHide: true, stdio: "ignore" }); } catch {}
     }
     await fs.rm(root, { recursive: true, force: true });
   });
-  const target = await start(binary, terminationDenied === "exiting" ? exitSignal : undefined);
+  const target = await start(binary, terminationDenied === "exiting" || terminationDenied === "parent-exits" ? exitSignal : undefined);
   const unrelated = await start(path.join(other, "CodeFlowAI.exe"));
   let log = path.join(root, "stop.jsonl");
   let program = powershell;
@@ -125,7 +127,22 @@ class Fixture { static void Main(string[] args) {
       const nativeCall = "System::Call 'kernel32::TerminateProcess(p $d16StopHandle, i 0) i.r0 ?e'";
       assert.ok(script.includes(nativeCall));
       // 只替换目标进程的 Win32 返回，保留真实句柄、退出等候与重新枚举。
-      await fs.writeFile(stopScript, script.replace(nativeCall,
+      if (terminationDenied === "parent-exits") {
+        const defer = '      StrCpy $d16StopDeferred 1';
+        assert.ok(script.includes(defer));
+        // Wait for the retained parent only after the installer has deferred this child.
+        await fs.writeFile(stopScript, script.replace(defer, [defer,
+          `\${If} $d16StopPid == ${engineIds[0]}`,
+          `FileOpen $0 "${quote(exitSignal)}" w`,
+          "FileClose $0",
+          "System::Call '*$4(p .r0, i .r1, p .r2)'",
+          "System::Call 'kernel32::WaitForSingleObject(p r2, i 5000) i.r3'",
+          "${If} $3 != 0", "Abort", "${EndIf}", "${EndIf}",
+        ].join('\n')).replace('    StrCpy $d16StopProgress 1', [
+          // Other fixture descendants must not mask the zero-progress case for this pair.
+          `\${If} $d16StopPid == ${engineIds[0]}`, "StrCpy $d16StopProgress 1", "${EndIf}",
+        ].join('\n')));
+      } else await fs.writeFile(stopScript, script.replace(nativeCall,
         `\${If} $d16StopPid == ${target.pid}\n      FileOpen $0 "${quote(exitSignal)}" w\n      FileClose $0\n      StrCpy $0 0\n      Push 5\n    \${Else}\n      ${nativeCall}\n    \${EndIf}`));
       stopInclude = `!define CODEFLOW_STOP_INSTALLED_INCLUDE "${quote(stopScript)}"\n`;
     }
@@ -169,6 +186,15 @@ class Fixture { static void Main(string[] args) {
   assert.equal(await fs.readFile(path.join(install, "user-data.db"), "utf8"), "preserve-me");
   const entries = stopLog.trim().split(/\r?\n/u).map(line => JSON.parse(line));
   assert.ok(entries.some(entry => entry.code === "DESKTOP_INSTALL_PROCESS_FORCED"));
+  if (sideBySide && process.env.CF_NSIS_COMPILER) {
+    const forced = entries.filter(entry => entry.code === "DESKTOP_INSTALL_PROCESS_FORCED").map(entry => entry.processId);
+    assert.ok(forced.includes(engineIds[0]));
+    if (terminationDenied === "parent-exits") assert.ok(!forced.includes(target.pid));
+    else {
+      assert.ok(forced.includes(target.pid));
+      assert.ok(forced.indexOf(target.pid) < forced.indexOf(engineIds[0]), "wait for the owning shell before forcing its Client");
+    }
+  }
   assert.equal(entries.at(-1).code, "DESKTOP_INSTALL_PROCESSES_STOPPED");
   assert.ok(entries.every(entry => entry.requestId));
   let repeated: Buffer;

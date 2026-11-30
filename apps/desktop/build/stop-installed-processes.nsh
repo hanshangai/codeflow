@@ -16,6 +16,10 @@ Var d16StopEntry
 Var d16StopPath
 Var d16StopName
 Var d16StopParent
+Var d16StopParentPid
+Var d16StopDeferred
+Var d16StopProgress
+Var d16StopRecheck
 Var d16StopTimes
 Var d16StopInfo
 Var d16StopAdded
@@ -185,7 +189,7 @@ Function ${D16_STOP_PREFIX}D16CaptureProcess
       Goto capture_close
     ${EndIf}
   ${EndIf}
-  System::Call 'kernel32::GlobalAlloc(i 0x40, p 44) p.r0'
+  System::Call 'kernel32::GlobalAlloc(i 0x40, p 48) p.r0'
   ${If} $0 == 0
     StrCpy $d16StopFailure PROCESS_ALLOCATION_FAILED
     Goto capture_close
@@ -193,6 +197,8 @@ Function ${D16_STOP_PREFIX}D16CaptureProcess
   System::Call '*$0(p $d16StopList, i $d16StopPid, p $d16StopHandle)'
   IntOp $1 $0 + 12
   System::Call 'kernel32::RtlMoveMemory(p r1, p $d16StopTimes, p 32)'
+  IntOp $1 $0 + 44
+  System::Call '*$1(i $d16StopParentPid)'
   StrCpy $d16StopList $0
   StrCpy $d16StopAdded 1
   StrCpy $d16StopFound 1
@@ -232,6 +238,7 @@ Function ${D16_STOP_PREFIX}D16FindInstalledProcesses
     StrCpy $d16StopPid $2
     IntOp $1 $d16StopEntry + 24
     System::Call '*$1(i .r3)'
+    StrCpy $d16StopParentPid $3
     IntOp $1 $d16StopEntry + 36
     System::Call 'kernel32::lstrcpynW(w .r4, p r1, i 260) p'
     StrCpy $d16StopName $4
@@ -249,7 +256,7 @@ Function ${D16_STOP_PREFIX}D16FindInstalledProcesses
         Goto snapshot_close
       ${EndIf}
     ${EndIf}
-    ${If} $1 == $3
+    ${If} $1 == $d16StopParentPid
     ${AndIf} $d16StopParent == 0
       StrCpy $d16StopParent $d16StopNode
     ${EndIf}
@@ -290,7 +297,8 @@ Function ${D16_STOP_PREFIX}D16CloseInstalledWindows
     IntCmp $1 $3 0 close_window_owner close_window_owner
     System::Call 'kernel32::WaitForSingleObject(p r2, i 0) i.r0'
     IntCmp $0 0 close_window_next
-    System::Call 'user32::PostMessageW(p $d16StopWindow, i 16, p 0, p 0) i.r0 ?e'
+    ; WM_CLOSE carries the maintenance marker read by the desktop window. Older shells receive ordinary WM_CLOSE.
+    System::Call 'user32::PostMessageW(p $d16StopWindow, i 16, p 0x43464c57, p 0) i.r0 ?e'
     Pop $d16StopError
     ${If} $0 == 0
       System::Call 'kernel32::WaitForSingleObject(p r2, i 0) i.r0'
@@ -319,6 +327,37 @@ Function ${D16_STOP_PREFIX}D16CloseInstalledWindows
     Sleep 100
     Goto close_wait_pass
   close_wait_done:
+FunctionEnd
+
+; Force only after the retained parent has exited. Start times distinguish an unrelated reused PID.
+Function ${D16_STOP_PREFIX}D16HasLiveStopParent
+  IntOp $0 $d16StopNode + 44
+  System::Call '*$0(i .r3)'
+  StrCpy $4 $d16StopList
+  inspect_stop_parent:
+    StrCmp $4 0 no_stop_parent
+    System::Call '*$4(p .r0, i .r1, p .r2)'
+    StrCmp $1 $3 0 next_stop_parent
+    StrCmp $4 $d16StopNode next_stop_parent
+    System::Call 'kernel32::WaitForSingleObject(p r2, i 0) i.r5 ?e'
+    Pop $d16StopError
+    StrCmp $5 0 next_stop_parent
+    ${If} $5 != 258
+      StrCpy $d16StopFailure PROCESS_PARENT_WAIT_FAILED
+      Return
+    ${EndIf}
+    IntOp $1 $4 + 12
+    IntOp $2 $d16StopNode + 12
+    System::Call 'kernel32::CompareFileTime(p r1, p r2) i.r5'
+    ${If} $5 <= 0
+      StrCpy $5 1
+      Return
+    ${EndIf}
+    next_stop_parent:
+    StrCpy $4 $0
+    Goto inspect_stop_parent
+  no_stop_parent:
+    StrCpy $5 0
 FunctionEnd
 
 ; Stop retained instances and wait on their handles; PID reuse can never change a termination target.
@@ -351,10 +390,13 @@ Function ${D16_STOP_PREFIX}D16StopNativeProcesses
   Call ${D16_STOP_PREFIX}D16FindInstalledProcesses
   StrCmp $d16StopFailure "" 0 stop_cleanup
   StrCpy $d16StopPass 0
+  StrCpy $d16StopRecheck 0
   stop_pass:
+  StrCpy $d16StopDeferred 0
+  StrCpy $d16StopProgress 0
   StrCpy $d16StopNode $d16StopList
   stop_process:
-    StrCmp $d16StopNode 0 stop_verify
+    StrCmp $d16StopNode 0 stop_pass_done
     System::Call '*$d16StopNode(p .r0, i .r1, p .r2)'
     StrCpy $d16StopPid $1
     StrCpy $d16StopHandle $2
@@ -363,6 +405,12 @@ Function ${D16_STOP_PREFIX}D16StopNativeProcesses
     ${If} $3 != 258
       StrCpy $d16StopFailure PROCESS_WAIT_FAILED
       Goto stop_cleanup
+    ${EndIf}
+    Call ${D16_STOP_PREFIX}D16HasLiveStopParent
+    StrCmp $d16StopFailure "" 0 stop_cleanup
+    ${If} $5 == 1
+      StrCpy $d16StopDeferred 1
+      Goto stop_next
     ${EndIf}
     StrCpy $d16StopError 0
     StrCpy $0 DESKTOP_INSTALL_PROCESS_FORCED
@@ -385,11 +433,27 @@ Function ${D16_STOP_PREFIX}D16StopNativeProcesses
       ${EndIf}
       Goto stop_cleanup
     ${EndIf}
+    StrCpy $d16StopProgress 1
   stop_next:
     System::Call '*$d16StopNode(p .r0)'
     StrCpy $d16StopNode $0
     Goto stop_process
+  stop_pass_done:
+    ${If} $d16StopDeferred == 1
+      ${If} $d16StopProgress == 0
+        ; A deferred child's parent can signal exit later in the same pass. Recheck retained handles once.
+        ${If} $d16StopRecheck == 1
+          StrCpy $d16StopFailure PROCESS_PARENT_STOP_ORDER_INVALID
+          Goto stop_cleanup
+        ${EndIf}
+        StrCpy $d16StopRecheck 1
+      ${Else}
+        StrCpy $d16StopRecheck 0
+      ${EndIf}
+      Goto stop_pass
+    ${EndIf}
   stop_verify:
+    StrCpy $d16StopRecheck 0
     Call ${D16_STOP_PREFIX}D16FindInstalledProcesses
     StrCmp $d16StopFailure "" 0 stop_cleanup
     StrCmp $d16StopFound 0 stop_cleanup

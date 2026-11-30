@@ -87,6 +87,7 @@ test("successful shell recovery releases the application owner before the next e
     restartRequested: false, shellDrainedRuntime: undefined, shellUpdateFailure: null,
     shellOwner: { check() { throw failure; }, async recover() { return failure; } },
     runtime: { async drain() {} }, input: { host: { quit() { quits++; } } },
+    recoveryStopped: false, recoveryFlight: undefined, cancelClientRecovery() {},
     destroyShell() {}, cancelCloudLinkPreparation() {}, readReceiptErrorRequestId: () => "request",
     reportShellFailure: (error: unknown) => error, scheduleUpdateCheck() {},
     Error, Object,
@@ -122,6 +123,7 @@ test("native shell executor failure restarts only its original Client", async ()
     input: { shellUpdate: { facts: {}, boundary: {} }, dataDir: "data", initialReleaseDir: "installation/schema88", host: {} },
     runtime, identity: { deviceId: "device" }, initialExpectation: { dbSchemaVersion: 88 }, startupHeldId: undefined,
     shellDrainedRuntime: undefined, shellDetails: {}, shellOwner: undefined, switchCommitted: false,
+    cancelClientRecovery() {},
     async resolveActiveRelease() { throw new Error("shell preparation must not require business resources"); },
     async discoverUpdatesInternal() { return {}; },
     async readPendingRelease() { return null; }, async clearPendingRelease() {},
@@ -1302,6 +1304,203 @@ async function fixture(t: test.TestContext) {
   return { dataDir, actions, window, runtime, host, eventListeners };
 }
 
+/** Drives the application with real lifecycle methods and a Client whose exits are controlled by the test. */
+async function clientRecoveryFixture(t: test.TestContext) {
+  const f = await fixture(t);
+  const runtimes: Array<{ crash: (expected?: boolean) => void; runtime: ClientRuntime; entry: string }> = [];
+  const diagnostics: string[] = [];
+  let bridge!: DesktopBridgeApi;
+  const controls = { drain: async () => {}, ready: async () => {}, receipt: async () => {}, calls: 0 };
+  f.host.registerBridge = value => { bridge = value; return () => {}; };
+  const host: DesktopHost = { ...f.host, onClientRecovery: state => { diagnostics.push(state.phase); } };
+  const app = createDesktopApplication({ dataDir: f.dataDir, initialReleaseDir: f.dataDir, host, reportReceipt: () => controls.receipt(),
+    createRuntime(entry, _release, _startup, onExit) {
+      let exited = false;
+      const runtime: ClientRuntime = { ...f.runtime,
+        start: async () => { controls.calls++; }, waitReady: () => controls.ready(), drain: () => controls.drain(),
+        snapshot: () => ({ ...f.runtime.snapshot(), ...(exited ? { status: 'failed' as const } : {}) }),
+        request: async () => ({ status: 200, body: { ok: true } }),
+      };
+      runtimes.push({ entry, runtime, crash(expected = false) { exited = true; onExit?.({ exitCode: 0, signal: null, expected }); } });
+      return runtime;
+    },
+  });
+  await app.start();
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  return { app, f, controls, diagnostics, runtimes, bridge };
+}
+
+test('an unexpected zero exit relaunches the same Client after backoff', async t => {
+  const { app, controls, diagnostics, runtimes, bridge } = await clientRecoveryFixture(t);
+  runtimes[0]!.crash();
+  t.mock.timers.tick(1_999);
+  assert.equal(controls.calls, 1);
+  t.mock.timers.tick(1);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(controls.calls, 2);
+  assert.equal(runtimes[1]!.entry, runtimes[0]!.entry);
+  assert.equal(diagnostics.at(-1), 'ready');
+  assert.equal((await bridge.request({ method: 'workspaces.list' })).status, 200);
+  await app.exit();
+});
+
+test('session cancellation resumes a pending crash, while explicit quit cancels it', async t => {
+  const { app, controls, runtimes } = await clientRecoveryFixture(t);
+  runtimes[0]!.crash();
+  app.setSystemSessionEnding('pending');
+  t.mock.timers.tick(30_000);
+  assert.equal(controls.calls, 1);
+  app.setSystemSessionEnding('cancelled');
+  t.mock.timers.tick(2_000);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(controls.calls, 2);
+  runtimes[1]!.crash();
+  await app.exit();
+  t.mock.timers.tick(30_000);
+  assert.equal(controls.calls, 2);
+});
+
+for (const stop of ['quit', 'system-session'] as const) test(`Client recovery never goes ready during ${stop}`, async t => {
+  const { app, controls, diagnostics, runtimes, bridge } = await clientRecoveryFixture(t);
+  let ready!: () => void;
+  const readiness = new Promise<void>(resolve => { ready = resolve; });
+  controls.ready = () => readiness;
+  runtimes[0]!.crash();
+  t.mock.timers.tick(2_000);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(controls.calls, 2);
+  if (stop === 'system-session') {
+    app.setSystemSessionEnding('ending');
+    app.setSystemSessionEnding('cancelled');
+  }
+  const exiting = app.exit();
+  assert.match(JSON.stringify(await bridge.request({ method: 'workspaces.list' })), /APP_SHUTTING_DOWN/u);
+  ready();
+  await exiting;
+  assert.deepEqual(diagnostics, ['waiting', 'starting', 'cancelled']);
+  t.mock.timers.tick(30_000);
+  assert.equal(controls.calls, 2);
+});
+
+test('a new Windows session query keeps a ready recovery fenced after an older query is cancelled', async t => {
+  const { app, controls, diagnostics, runtimes } = await clientRecoveryFixture(t);
+  let ready!: () => void;
+  const readiness = new Promise<void>(resolve => { ready = resolve; });
+  controls.ready = () => readiness;
+  runtimes[0]!.crash();
+  t.mock.timers.tick(2_000);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  app.setSystemSessionEnding('pending');
+  ready();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  app.setSystemSessionEnding('cancelled');
+  app.setSystemSessionEnding('pending');
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(diagnostics, ['waiting', 'starting']);
+  app.setSystemSessionEnding('cancelled');
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(diagnostics.at(-1), 'ready');
+  assert.equal(controls.calls, 2);
+  await app.exit();
+});
+
+test('three launch failures exhaust recovery and a manual retry opens a new budget', async t => {
+  const { app, controls, diagnostics, runtimes, bridge } = await clientRecoveryFixture(t);
+  controls.ready = async () => { throw new Error('fixture startup failure'); };
+  runtimes[0]!.crash();
+  for (const delay of [2_000, 5_000, 15_000]) {
+    t.mock.timers.tick(delay);
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+  assert.equal(diagnostics.at(-1), 'failed');
+  t.mock.timers.tick(30_000);
+  assert.equal(controls.calls, 4);
+  assert.match(JSON.stringify(await bridge.request({ method: 'workspaces.list' })), /DESKTOP_CLIENT_RECOVERY_FAILED/u);
+  controls.ready = async () => {};
+  app.retryClient();
+  t.mock.timers.tick(2_000);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(controls.calls, 5);
+  assert.equal(diagnostics.at(-1), 'ready');
+  await app.exit();
+});
+
+test('unconfirmed Client cleanup blocks recovery before spawning', async t => {
+  const { app, controls, diagnostics, runtimes } = await clientRecoveryFixture(t);
+  controls.drain = async () => { throw new Error('fixture cleanup failure'); };
+  runtimes[0]!.crash();
+  t.mock.timers.tick(2_000);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  t.mock.timers.tick(30_000);
+  assert.equal(diagnostics.at(-1), 'failed');
+  assert.equal(controls.calls, 1);
+  await assert.rejects(app.exit(), /fixture cleanup failure/u);
+});
+
+test('a crash waits for receipt delivery to release the lifecycle', { timeout: 5_000 }, async t => {
+  const { app, f, controls, diagnostics, runtimes } = await clientRecoveryFixture(t);
+  const receipt = createDesktopUpdateReceipt({ schemaVersion: 1, deviceId: (await loadOrCreateDeviceIdentity(f.dataDir)).deviceId,
+    requestId: crypto.randomUUID(), releaseId: 'release-1', archiveSha256: 'a'.repeat(64), stage: 'received',
+    at: new Date().toISOString(), errorCode: null, errorId: null });
+  let release!: () => void, entered!: () => void;
+  const delivery = new Promise<void>(resolve => { entered = resolve; });
+  controls.receipt = () => new Promise<void>(resolve => { release = resolve; entered(); });
+  const reporting = app.reportReceipt(receipt);
+  await Promise.race([reporting, delivery]);
+  runtimes[0]!.crash();
+  t.mock.timers.tick(30_000);
+  assert.equal(controls.calls, 1);
+  release();
+  await reporting;
+  t.mock.timers.tick(2_000);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(controls.calls, 2);
+  assert.equal(diagnostics.at(-1), 'ready');
+  await app.exit();
+});
+
+test('quit during receipt delivery cancels recovery before the busy operation settles', { timeout: 5_000 }, async t => {
+  const { app, f, controls, diagnostics, runtimes, bridge } = await clientRecoveryFixture(t);
+  const receipt = createDesktopUpdateReceipt({ schemaVersion: 1, deviceId: (await loadOrCreateDeviceIdentity(f.dataDir)).deviceId,
+    requestId: crypto.randomUUID(), releaseId: 'release-1', archiveSha256: 'a'.repeat(64), stage: 'received',
+    at: new Date().toISOString(), errorCode: null, errorId: null });
+  let release!: () => void, entered!: () => void;
+  const delivery = new Promise<void>(resolve => { entered = resolve; });
+  controls.receipt = () => new Promise<void>(resolve => { release = resolve; entered(); });
+  const reporting = app.reportReceipt(receipt);
+  await Promise.race([reporting, delivery]);
+  const exiting = app.exit();
+  assert.equal(f.actions.includes('quit'), false);
+  runtimes[0]!.crash();
+  release();
+  await reporting;
+  await exiting;
+  assert.match(JSON.stringify(await bridge.request({ method: 'workspaces.list' })), /APP_SHUTTING_DOWN/u);
+  t.mock.timers.tick(30_000);
+  assert.equal(controls.calls, 1);
+  assert.deepEqual(diagnostics, []);
+  assert.ok(f.actions.includes('quit'));
+});
+
+test('only a full stable interval replenishes the Client recovery budget', async t => {
+  const { app, controls, runtimes } = await clientRecoveryFixture(t);
+  for (const [generation, delay] of [2_000, 5_000, 2_000].entries()) {
+    if (generation === 1) t.mock.timers.tick(599_999);
+    if (generation === 2) t.mock.timers.tick(600_000);
+    runtimes[generation]!.crash();
+    t.mock.timers.tick(delay - 1);
+    assert.equal(controls.calls, generation + 1);
+    t.mock.timers.tick(1);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(controls.calls, generation + 2);
+  }
+  runtimes[0]!.crash();
+  runtimes[3]!.crash(true);
+  t.mock.timers.tick(30_000);
+  assert.equal(controls.calls, 4, 'stale and expected exits never schedule recovery');
+  await app.exit();
+});
+
 test('exit drain returns a structured shutdown response and keeps the exit fence', async t => {
   const f = await fixture(t); let bridge!: DesktopBridgeApi, release!: () => void, entered!: () => void;
   const draining = new Promise<void>(resolve => { entered = resolve; });
@@ -2348,10 +2547,11 @@ test("failure flush owns the lifecycle until delivery finishes", async t => {
     clientVersion: "1", requestId: "failure-request", releaseId: "release-2", phase: "prepare", recovery: "not_needed", error: new Error("EIO") });
   const flushing = app.flushFailures();
   await new Promise(resolve => setImmediate(resolve));
-  await assert.rejects(() => app.exit(), /DESKTOP_OPERATION_IN_PROGRESS/);
+  const exiting = app.exit();
+  assert.ok(!f.actions.includes("quit"));
   releaseRegister();
   await assert.rejects(() => flushing);
-  await app.exit();
+  await exiting;
 });
 
 test("public receipt reporting rejects while failure delivery owns the lifecycle", async t => {
@@ -2409,12 +2609,13 @@ test("public receipt reporting owns the lifecycle before journal I/O yields", as
   });
   const reporting = app.reportReceipt(receipt);
   await new Promise(resolve => setImmediate(resolve));
-  await assert.rejects(() => app.exit(), /DESKTOP_OPERATION_IN_PROGRESS/);
+  const exiting = app.exit();
+  assert.ok(!f.actions.includes("quit"));
   await assert.rejects(() => app.flushFailures(), /DESKTOP_OPERATION_IN_PROGRESS/);
   await assert.rejects(() => app.downloadReleaseBundle({ manifestBytes: new Uint8Array(), archivePath: "/api/software/desktop/releases/archive" }), /DESKTOP_OPERATION_IN_PROGRESS/);
   releaseOpen();
   await assert.rejects(() => reporting, /DESKTOP_UPDATE_UNAVAILABLE/);
-  await app.exit();
+  await exiting;
 });
 
 test("explicit receipt flush owns the lifecycle until delivery finishes", async t => {
@@ -2445,10 +2646,11 @@ test("explicit receipt flush owns the lifecycle until delivery finishes", async 
   await app.start();
   const flushing = app.flushReceipts();
   await new Promise(resolve => setImmediate(resolve));
-  await assert.rejects(() => app.exit(), /DESKTOP_OPERATION_IN_PROGRESS/);
+  const exiting = app.exit();
+  assert.ok(!f.actions.includes("quit"));
   releaseRegister();
   await flushing;
-  await app.exit();
+  await exiting;
 });
 
 test("receipt flush reports the requestId of the first failed pending receipt", async t => {
@@ -2996,7 +3198,6 @@ test("Server discovery owns the lifecycle and invalid manifest failure leaves Cl
   const requestId = crypto.randomUUID();
   const pending = app.downloadAvailableReleaseBundle({ requestId });
   await started;
-  await assert.rejects(() => app.exit(), /DESKTOP_OPERATION_IN_PROGRESS/);
   await assert.rejects(() => app.flushReceipts(), /DESKTOP_OPERATION_IN_PROGRESS/);
   finishDiscovery();
   await assert.rejects(() => pending, error => {

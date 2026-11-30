@@ -5,7 +5,7 @@ import { describeUserFacingError } from "@codeflowai/shared";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, Tray, protocol, shell, session } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, Tray, powerMonitor, protocol, shell, session } from "electron";
 import type { DesktopApiRequest, DesktopUpdateClientErrorReport } from "@codeflowai/shared";
 import { assertTrustedReleaseKeys, type TrustedReleaseKeys } from "@codeflowai/shared/desktop-release-signing";
 
@@ -80,6 +80,7 @@ type DesktopErrorContext = {
   channel?: string; method?: string;
   updateRequestId?: string;
   registrationRequestId?: string;
+  clientRecovery?: { pid: number | null; exitCode: number | null; signal: string | null; attempt: number; stopReason?: string };
 };
 
 let startupWindow: BrowserWindow | null = null;
@@ -147,7 +148,7 @@ function createDefaultWindow(webEntry: string, onError: (error: unknown) => void
 
 /** 托盘命令交给应用唯一 owner；失败保留应用并展示原因。 */
 function createTray(open: () => void, exit: () => Promise<void>, onExitError: (error: unknown) => void, checkForUpdates?: () => void, openFeedback?: () => void,
-  uninstall?: () => void): Tray {
+  uninstall?: () => void, retryClient?: () => void) {
   const iconPath = app.isPackaged ? path.join(process.resourcesPath, "shell-icon.png")
     : path.resolve(currentDirectory, "../build/icon.png");
   const image = nativeImage.createFromPath(iconPath);
@@ -156,17 +157,24 @@ function createTray(open: () => void, exit: () => Promise<void>, onExitError: (e
   // 菜单栏随系统明暗切换，按模板图渲染避免深色模式下不可见。
   if (process.platform === "darwin") icon.setTemplateImage(true);
   const tray = new Tray(icon);
-  tray.setToolTip("CodeFlow");
-  tray.setContextMenu(Menu.buildFromTemplate([
-    { label: "打开窗口", click: open },
-    { label: "意见反馈", click: openFeedback ?? (() => {}) },
-    { label: "检查更新", enabled: !!checkForUpdates, click: checkForUpdates },
-    { type: "separator" },
-    ...(uninstall ? [{ label: "卸载 CodeFlow…", click: uninstall }] : []),
-    { label: "退出应用", click: () => { void exit().catch(onExitError); } },
-  ]));
+  /** 恢复状态在托盘可见，失败时展示手动重试。 */
+  const setClientRecovery = (phase: "waiting" | "starting" | "retrying" | "ready" | "failed" | "cancelled"): void => {
+    const status = phase === "failed" ? "本地服务恢复失败" : ["waiting", "starting", "retrying"].includes(phase) ? "正在恢复本地服务" : undefined;
+    tray.setToolTip(status ? `CodeFlow · ${status}` : "CodeFlow");
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: "打开窗口", click: open },
+      { label: "意见反馈", click: openFeedback ?? (() => {}) },
+      { label: "检查更新", enabled: !!checkForUpdates, click: checkForUpdates },
+      ...(status ? [{ label: status, enabled: false }] : []),
+      ...(phase === "failed" && retryClient ? [{ label: "重试本地服务", click: retryClient }] : []),
+      { type: "separator" },
+      ...(uninstall ? [{ label: "卸载 CodeFlow…", click: uninstall }] : []),
+      { label: "退出应用", click: () => { void exit().catch(onExitError); } },
+    ]));
+  };
+  setClientRecovery("ready");
   tray.on("click", open);
-  return tray;
+  return { destroy: () => tray.destroy(), setClientRecovery };
 }
 
 /** 在唯一 IPC 边界校验窗口与主 frame，并把失败交给调用方。 */
@@ -826,6 +834,17 @@ if (process.versions.electron) {
         host: {
           createWindow: () => {
             normalWindow = createDefaultWindow(webEntry, showError);
+            if (process.platform === "win32") {
+              normalWindow.on("query-session-end", () => application?.setSystemSessionEnding("pending"));
+              // WM_ENDSESSION 分辨会话已结束和其他应用取消关机。窗口隐藏时仍接收消息。
+              normalWindow.hookWindowMessage(0x0016, wParam => application?.setSystemSessionEnding(wParam.readUInt32LE(0) ? "ending" : "cancelled"));
+              // 原生安装器通过带标记的 WM_CLOSE 声明计划停机，普通关闭仍隐藏到托盘。
+              normalWindow.hookWindowMessage(0x0010, wParam => {
+                if (wParam.readUInt32LE(0) !== 0x43464c57) return;
+                application?.setSystemSessionEnding("ending");
+                void requestQuit();
+              });
+            }
             const contents = normalWindow.webContents;
             contents.on("did-start-navigation", (_event, url, _inPlace, isMainFrame) => {
               if (isMainFrame) {
@@ -886,10 +905,21 @@ if (process.versions.electron) {
             await loadWeb(window as BrowserWindow, resolveDesktopInitialEntry(webEntry), { requireReady: true, ...options });
             loadedFrame = true;
           },
-          createTray: (open, _exit, checkForUpdates) => createTray(open, () => requestQuit(), showQuitError, checkForUpdates
+          createTray: (open, _exit, checkForUpdates, retryClient) => createTray(open, () => requestQuit(), showQuitError, checkForUpdates
             ? () => { open(); requestRendererUpdateCheck(); }
             : undefined, () => { open(); requestRendererFeedback(); },
-            process.platform === "darwin" && app.isPackaged ? () => { void uninstallMacOSApplication().catch(showError); } : undefined),
+            process.platform === "darwin" && app.isPackaged ? () => { void uninstallMacOSApplication().catch(showError); } : undefined,
+            retryClient ? () => { try { retryClient(); } catch (error) { showError(error); } } : undefined),
+          /** 每个恢复周期保留退出事实。终态失败通过原生对话框告知手动入口。 */
+          onClientRecovery: ({ requestId, releaseId, phase, error, expected: _expected, ...clientRecovery }) => {
+            const code = `DESKTOP_CLIENT_RECOVERY_${phase.toUpperCase()}`;
+            const context = { errorCode: readDesktopErrorCode(error, code), requestId, releaseId, phase, clientRecovery };
+            if (phase === "failed") showDesktopError(dataDir, "本地服务恢复失败，请从托盘菜单重试", error, context);
+            else {
+              try { recordDesktopError(dataDir, error ?? new Error(code), context); }
+              catch (cause) { console.error("DESKTOP_CLIENT_RECOVERY_LOG_FAILED", { requestId, phase, cause }); }
+            }
+          },
           /** 保留原状态读取，只有运行时ready后才固化安装身份与定位。 */
           registerBridge: (bridge, window) => {
             const target = window as BrowserWindow;
@@ -1057,6 +1087,7 @@ if (process.versions.electron) {
         else exitApplication(1);
       }
     });
+    if (process.platform === "darwin") powerMonitor.on("shutdown", () => application?.setSystemSessionEnding("ending"));
     app.on("before-quit", (event) => {
       if (quitAllowed) return;
       if (lifecycleRunning) { event.preventDefault(); return; }
@@ -1386,6 +1417,7 @@ function recordDesktopError(dataDir: string, error: unknown, context?: DesktopEr
     channel: context?.channel, method: context?.method, updateRequestId: context?.updateRequestId, registrationRequestId: context?.registrationRequestId,
     deviceId: context?.deviceId, releaseId: context?.releaseId, recoveredReleaseId: context?.recoveredReleaseId,
     retry: context?.retry, delayMs: context?.delayMs,
+    clientRecovery: context?.clientRecovery,
     shellAttemptRequestId: context?.shellAttemptRequestId, continuationId: context?.continuationId,
     shellId: context?.shellId ?? safe.shellId, revision: context?.revision ?? safe.revision, phase: context?.phase ?? safe.phase, installerRequestId: safe.installerRequestId,
     rootCause: safe.causeCodes[0], causeCodes: safe.causeCodes, diagnostic: safe.diagnostic, processIdentityConflicts: safe.processIdentityConflicts,
