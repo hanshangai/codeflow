@@ -452,7 +452,6 @@ Function ${D16_STOP_PREFIX}D16StopNativeProcesses
       ${EndIf}
       Goto stop_pass
     ${EndIf}
-  stop_verify:
     StrCpy $d16StopRecheck 0
     Call ${D16_STOP_PREFIX}D16FindInstalledProcesses
     StrCmp $d16StopFailure "" 0 stop_cleanup
