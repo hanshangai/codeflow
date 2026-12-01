@@ -140,4 +140,4 @@ test("desktop profile keeps local entries first and one icon per settings row", 
   assert.match(panelSource, /from "lucide-vue-next"/u);
   assert.match(layoutSource, /orders: "支付订单"/u);
 });
-
+
