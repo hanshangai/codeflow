@@ -1,10 +1,15 @@
 import { testEngineWorkspaceLog } from "./engine-workspace-log-fixture.js";
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import type { ConversationEventInput, SessionId, TurnId, WorkspaceId } from "@codeflowai/shared";
+import type { ConversationEventInput, SessionId, ThreadId, TurnId, WorkspaceId } from "@codeflowai/shared";
 
 import { buildCodexDeveloperInstructions, CodexAppServerThreadSession } from "../src/engines/codex-app-server/codexAppServerThreadSession.ts";
+import { openClientDb } from "../src/db/clientDb.js";
+import { ClientDbWriterService } from "../src/db/clientDbWriterService.js";
 import * as catalog from "../src/engines/engineModelCatalogRuntime.ts";
 import { buildCodexDynamicToolNameByToolId } from '../src/engines/codex-app-server/codexAppServerProtocol.js';
 
@@ -46,6 +51,69 @@ test("数据库许可覆盖Codex凭据准入，失败原因保持原值且不启
     () => session.respondApproval("approval", "accept"),
     () => session.respondUserInput("question", {}),
   ]) await assert.rejects(operation, error => error === denied);
+});
+
+test("Codex 旧动态工具绑定清理通过真实 Client DB Writer 许可", async t => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "codex-binding-rotation-"));
+  const dbPath = path.join(directory, "client.db");
+  const db = openClientDb({ dbPath });
+  const threadId = "thread-binding-rotation" as ThreadId;
+  const workspaceId = "ws-binding-rotation" as WorkspaceId;
+  const oldSessionId = "provider-old" as SessionId;
+  db.workspaces.upsert({ id: workspaceId, title: "binding rotation", path: directory });
+  db.threads.create({ id: threadId, workspaceId, engine: "codex", title: "binding rotation" });
+  db.threads.setSessionBinding(threadId, oldSessionId, null);
+  const writer = new ClientDbWriterService({ dbPath, db, onFatalError: error => { throw error; } });
+  t.after(async () => {
+    await writer.close();
+    db.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  await writer.ready();
+
+  let clearAttempts = 0, rollbackPending = false;
+  const rollbackFailure = new Error("rollback_reconciliation_required");
+  const session = new CodexAppServerThreadSession({ writeWorkspaceLog: testEngineWorkspaceLog,
+    manager: { getOrCreate() { assert.fail("绑定清理不得启动 provider"); } },
+    workspacePath: directory, workspaceId, threadId,
+    initialSessionId: oldSessionId, initialSessionCapabilities: null,
+    onEngineProcessSnapshot: () => false, onSessionBinding() {},
+    onSessionBindingDropped(expectedSessionId) {
+      assert.equal(expectedSessionId, oldSessionId);
+      assert.deepEqual(db.threads.clearSessionBindingIfMatches(threadId, oldSessionId), { kind: "cleared" });
+      clearAttempts++;
+    },
+    onStartAttempt() {},
+    assertMutationAllowed() {
+      assert.equal(db.threads.get(threadId)?.sessionId, oldSessionId);
+      if (rollbackPending) throw rollbackFailure;
+    },
+    withLegacyDatabase: (requestId, operation) => writer.withLegacyDatabase(requestId, operation),
+  });
+
+  const cancellation = new Error("回合在等待许可期间已取消");
+  let cancelled = false;
+  const queuedRotation = session.resetDynamicToolBinding(oldSessionId, () => {
+    if (cancelled) throw cancellation;
+  });
+  cancelled = true;
+  await assert.rejects(queuedRotation, error => error === cancellation);
+  assert.equal(await session.resetDynamicToolBinding(oldSessionId, () => false), "paused");
+  assert.equal(await session.resetDynamicToolBinding("provider-stale" as SessionId), false);
+  rollbackPending = true;
+  await assert.rejects(session.resetDynamicToolBinding(oldSessionId), error => error === rollbackFailure);
+  rollbackPending = false;
+  assert.equal(clearAttempts, 0);
+  assert.equal(session.getSessionId(), oldSessionId);
+  assert.equal(await writer.withLegacyDatabase("verify-binding-retained", () => db.threads.get(threadId)?.sessionId), oldSessionId);
+
+  assert.deepEqual(await Promise.all([
+    session.resetDynamicToolBinding(oldSessionId),
+    session.resetDynamicToolBinding(oldSessionId),
+  ]), [true, false]);
+  assert.equal(clearAttempts, 1);
+  assert.equal(session.getSessionId(), null);
+  assert.equal(await writer.withLegacyDatabase("verify-binding-clear", () => db.threads.get(threadId)?.sessionId), null);
 });
 
 test("Codex等待数据库许可时立即停止沿原call等待释放且不派发provider", async () => {

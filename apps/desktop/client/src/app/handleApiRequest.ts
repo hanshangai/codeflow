@@ -69,6 +69,7 @@ import { extractSafeClaudeSlashCommandName } from "../engines/claude/claudeInput
 import { getUploadWorkspacePath } from "../fs/fsService.js";
 import {
   ACTIVE_TURN_CONFLICT_MESSAGE,
+  engineDiagnosticField,
   isEngineWorkspaceLogFailure,
   type HostToolExecutionResult,
   type PreparedCodexSkillInput,
@@ -2864,7 +2865,30 @@ function hasCompactThreadCapability(
   return typeof session.compactThread === "function";
 }
 
-/** 已受理回合可逆等待更新准入；失效或缺失的精确 turn 沿原手动中断结束。 */
+/** 在同步数据库许可内确认回合仍可执行派发或绑定清理。 */
+function assertOrdinaryTurnDispatchCurrent(
+  ctx: Pick<ApiHandlerContext, "db">,
+  input: { workspaceId: WorkspaceId; threadId: ThreadId; turnId: TurnId; isThreadLifecycleCurrent: () => boolean; execution: OrdinaryTurnExecutionControl },
+): void {
+  input.execution.assertNotCancelled();
+  const turn = ctx.db.turns.get(input.turnId);
+  if (!input.isThreadLifecycleCurrent() || !turn || turn.status !== "started"
+    || turn.workspaceId !== input.workspaceId || turn.threadId !== input.threadId || turn.turnId !== input.turnId) {
+    throw Object.assign(new Error("普通回合已中断"), { code: MANUAL_TURN_INTERRUPT_CODE,
+      terminationKind: "manual_interrupt", workspaceId: input.workspaceId, threadId: input.threadId, turnId: input.turnId });
+  }
+}
+
+/** 在实际副作用前复核资产授权，调用方负责持有同步数据库许可。 */
+function assertOrdinaryTurnAssetExecution(ctx: Pick<ApiHandlerContext, "assertAssetExecution">,
+  input: { workspaceId: WorkspaceId; threadId: ThreadId; roleId?: RoleId | null;
+    executionAuthorization?: OrchAssetExecutionAuthorization; sharedWorkspaceToolContext?: SharedWorkspaceToolExecutionContext | null }): void {
+  ctx.assertAssetExecution?.({ workspaceId: input.workspaceId, threadId: input.threadId,
+    ...(input.roleId ? { root: { assetType: "role", assetId: input.roleId } } : {}),
+    ...(input.executionAuthorization ? { authorization: input.executionAuthorization } : {}), toolContext: input.sharedWorkspaceToolContext });
+}
+
+/** 等待派发准入，每次只持有同步数据库许可。 */
 async function waitForOrdinaryTurnDispatch(
   ctx: Pick<ApiHandlerContext, "db" | "withDatabase" | "isTaskAdmissionPaused" | "assertAssetExecution">,
   input: { workspaceId: WorkspaceId; threadId: ThreadId; turnId: TurnId; isThreadLifecycleCurrent: () => boolean; execution: OrdinaryTurnExecutionControl;
@@ -2872,16 +2896,9 @@ async function waitForOrdinaryTurnDispatch(
 ): Promise<void> {
   while (true) {
     input.execution.assertNotCancelled();
-    const turn = await withApiDatabase(ctx, `ordinary-dispatch:${input.turnId}`, () => ctx.db.turns.get(input.turnId));
-    if (!input.isThreadLifecycleCurrent() || !turn || turn.status !== "started"
-      || turn.workspaceId !== input.workspaceId || turn.threadId !== input.threadId || turn.turnId !== input.turnId) {
-      throw Object.assign(new Error("普通回合已中断"), { code: MANUAL_TURN_INTERRUPT_CODE,
-        terminationKind: "manual_interrupt", workspaceId: input.workspaceId, threadId: input.threadId, turnId: input.turnId });
-    }
+    await withApiDatabase(ctx, `ordinary-dispatch:${input.turnId}`, () => assertOrdinaryTurnDispatchCurrent(ctx, input));
     if (!ctx.isTaskAdmissionPaused?.()) {
-      await withApiDatabase(ctx, `ordinary-dispatch:${input.turnId}`, () => ctx.assertAssetExecution?.({ workspaceId: input.workspaceId, threadId: input.threadId,
-        ...(input.roleId ? { root: { assetType: "role", assetId: input.roleId } } : {}),
-        ...(input.executionAuthorization ? { authorization: input.executionAuthorization } : {}), toolContext: input.sharedWorkspaceToolContext }));
+      await withApiDatabase(ctx, `ordinary-dispatch:${input.turnId}`, () => assertOrdinaryTurnAssetExecution(ctx, input));
       return;
     }
     await new Promise<void>(resolve => setTimeout(resolve, 25));
@@ -3131,9 +3148,11 @@ async function continueThreadTurnWithManagedServices(
             },
           });
         } catch (error) {
-          const bindingMismatch = String((error as { code?: unknown } | null)?.code ?? "").trim() === "codex_thread_capability_incompatible";
+          const bindingMismatch = engineDiagnosticField(error, "code") === "codex_thread_capability_incompatible";
           if (input.engine !== "codex" || !bindingMismatch) throw error;
-          const staleProviderThreadId = input.session.getSessionId();
+          input.execution.markProviderDispatchRejected();
+          const providerThreadId = engineDiagnosticField(error, "providerThreadId");
+          const staleProviderThreadId = typeof providerThreadId === "string" ? providerThreadId : input.session.getSessionId();
           /** 普通会话自动重建失败时仍要求新建会话，避免在旧 binding 上重复投递。 */
           const rejectOrdinaryRebuild = async (cause: unknown, failureCode: string): Promise<never> => {
             await writeWorkspaceTurnLog(ctx, "error", "knowledge-assets", "ordinary chat Codex dynamic tool binding rebuild failed", {
@@ -3155,15 +3174,34 @@ async function continueThreadTurnWithManagedServices(
             }, { errors: [error] });
             throw Object.assign(new KnowledgeAssetError("KNOWLEDGE_TOOLS_REQUIRE_NEW_SESSION", "当前回合包含 Skill 输入，旧 Codex 会话无法自动重建，请新建会话后重试。"), { cause: error, providerThreadId: staleProviderThreadId, preserveBinding: true });
           }
-          await waitForOrdinaryTurnDispatch(ctx, input);
-          let rotated = false;
-          try { rotated = input.session.resetDynamicToolBinding?.() === true; }
-          catch (rotationError) {
-            if (!knowledgeTurn) await rejectOrdinaryRebuild(rotationError, "KNOWLEDGE_CODEX_TOOL_BINDING_ROTATION_FAILED");
-            await writeWorkspaceTurnLog(ctx, "error", "knowledge-assets", "interactive Codex dynamic tool binding rotation failed", { code: "KNOWLEDGE_CODEX_TOOL_BINDING_ROTATION_FAILED", requestId: input.requestId, workspaceId: input.workspaceId, threadId: input.threadId, turnId: input.turnId, providerThreadId: staleProviderThreadId, activeTurnId: input.session.getActiveTurnId?.() ?? null, responseAttempted: true, responseDelivered: true }, { errors: [error, rotationError] });
-            throw rotationError;
-          }
-          if (!rotated) {
+          let rotated: boolean | "paused" | undefined;
+          do {
+            await waitForOrdinaryTurnDispatch(ctx, input);
+            let admissionFailure: { error: unknown } | undefined;
+            try {
+              rotated = await input.session.resetDynamicToolBinding?.(staleProviderThreadId, () => {
+                try {
+                  assertOrdinaryTurnDispatchCurrent(ctx, input);
+                  if (ctx.isTaskAdmissionPaused?.()) return false;
+                  assertOrdinaryTurnAssetExecution(ctx, input);
+                  for (const authorization of historicalSources) {
+                    ctx.assertAssetExecution!({ workspaceId: input.workspaceId, threadId: input.threadId, authorization,
+                      toolContext: input.sharedWorkspaceToolContext });
+                  }
+                } catch (cause) {
+                  admissionFailure = { error: cause };
+                  throw cause;
+                }
+              });
+            } catch (rotationError) {
+              if (admissionFailure && Object.is(admissionFailure.error, rotationError)) throw rotationError;
+              if (isEngineWorkspaceLogFailure(rotationError) || engineDiagnosticField(rotationError, "code") === "rollback_reconciliation_required") throw rotationError;
+              if (!knowledgeTurn) await rejectOrdinaryRebuild(rotationError, "KNOWLEDGE_CODEX_TOOL_BINDING_ROTATION_FAILED");
+              await writeWorkspaceTurnLog(ctx, "error", "knowledge-assets", "interactive Codex dynamic tool binding rotation failed", { code: "KNOWLEDGE_CODEX_TOOL_BINDING_ROTATION_FAILED", requestId: input.requestId, workspaceId: input.workspaceId, threadId: input.threadId, turnId: input.turnId, providerThreadId: staleProviderThreadId, activeTurnId: input.session.getActiveTurnId?.() ?? null, responseAttempted: true, responseDelivered: true }, { errors: [error, rotationError] });
+              throw rotationError;
+            }
+          } while (rotated === "paused");
+          if (rotated !== true) {
             if (!knowledgeTurn) await rejectOrdinaryRebuild(error, "KNOWLEDGE_CODEX_TOOL_BINDING_ROTATION_REJECTED");
             await writeWorkspaceTurnLog(ctx, "error", "knowledge-assets", "interactive Codex dynamic tool binding cannot be rotated safely", { code: "KNOWLEDGE_CODEX_TOOL_BINDING_ROTATION_REJECTED", requestId: input.requestId, workspaceId: input.workspaceId, threadId: input.threadId, turnId: input.turnId, providerThreadId: staleProviderThreadId, activeTurnId: input.session.getActiveTurnId?.() ?? null, responseAttempted: true, responseDelivered: true }, { errors: [error] });
             throw error;
@@ -3419,7 +3457,7 @@ function isTurnStillStarted(ctx: Pick<ApiHandlerContext, "db">, turnId: TurnId):
 }
 
 /** provider同步回调只读原运行态；终态判定另在flush后经数据库许可复验。 */
-function isRuntimeTurnCurrent(ctx: Pick<ApiHandlerContext, "db" | "withDatabase" | "getActiveThreadTurn">,
+export function isRuntimeTurnCurrent(ctx: Pick<ApiHandlerContext, "db" | "withDatabase" | "getActiveThreadTurn">,
   input: { workspaceId: WorkspaceId; threadId: ThreadId; turnId: TurnId }): boolean {
   if (!ctx.withDatabase) return isTurnStillStarted(ctx, input.turnId);
   if (!ctx.getActiveThreadTurn) throw new Error("ORDINARY_TURN_RUNTIME_OWNER_REQUIRED");

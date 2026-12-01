@@ -95,10 +95,10 @@ onMounted(() => {
   --landing-shadow-raised: 0 22px 48px color-mix(in srgb, #000 14%, transparent);
   --landing-shadow-window: 0 0 0 1px color-mix(in srgb, #000 8%, transparent), 0 4px 12px color-mix(in srgb, #000 8%, transparent), 0 16px 32px color-mix(in srgb, #000 10%, transparent);
   width: 100%;
-  flex: 0 0 auto;
-  min-height: 100vh;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-x: clip;
-  overflow-y: visible;
+  overflow-y: auto;
   background: var(--landing-bg);
   color: var(--landing-text, var(--app-text, #171511));
 }

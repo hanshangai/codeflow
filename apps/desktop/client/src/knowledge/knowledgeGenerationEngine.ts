@@ -272,13 +272,20 @@ export function createKnowledgeGenerationExecutor(deps: KnowledgeGenerationEngin
         } catch (error) {
           if (bindingReset || input.engine !== "codex" || !isCodexDynamicToolBindingMismatch(error)) throw error;
           dispatched = false;
-          while (deps.isTaskAdmissionPaused?.()) await waitForAdmissionRetry(input.signal);
-          if (input.signal.aborted) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INTERRUPTED", "知识任务已停止");
-          const staleProviderThreadId = session.getSessionId();
-          let rotated = false;
+          const providerThreadId = knowledgeGenerationOwn(error, "providerThreadId");
+          const staleProviderThreadId = typeof providerThreadId === "string" ? providerThreadId : session.getSessionId();
+          let rotated: boolean | "paused" | undefined;
           try {
-            rotated = session.resetDynamicToolBinding?.() === true;
+            do {
+              while (deps.isTaskAdmissionPaused?.()) await waitForAdmissionRetry(input.signal);
+              if (input.signal.aborted) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INTERRUPTED", "知识任务已停止");
+              rotated = await session.resetDynamicToolBinding?.(staleProviderThreadId, () => {
+                if (input.signal.aborted) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INTERRUPTED", "知识任务已停止");
+                return !deps.isTaskAdmissionPaused?.();
+              });
+            } while (rotated === "paused");
           } catch (rotationError) {
+            if (rotationError instanceof KnowledgeAssetError && rotationError.code === "KNOWLEDGE_ASSET_INTERRUPTED") throw rotationError;
             const combined = combineKnowledgeGenerationFailure(error, rotationError);
             await database(input.runId, () => writeKnowledgeGenerationLog(deps.db, input.workspaceId, () => ({ level: "error", tag: "knowledge-assets", message: "stale Codex dynamic tool binding rotation failed", data: {
               code: "KNOWLEDGE_CODEX_TOOL_BINDING_ROTATION_FAILED",
@@ -294,7 +301,7 @@ export function createKnowledgeGenerationExecutor(deps: KnowledgeGenerationEngin
             } }), { reason: combined }));
             throw combined;
           }
-          if (!rotated) {
+          if (rotated !== true) {
             await database(input.runId, () => writeKnowledgeGenerationLog(deps.db, input.workspaceId, () => ({ level: "error", tag: "knowledge-assets", message: "stale Codex dynamic tool binding cannot be rotated safely", data: {
               code: "KNOWLEDGE_CODEX_TOOL_BINDING_ROTATION_REJECTED",
               requestId: input.runId,

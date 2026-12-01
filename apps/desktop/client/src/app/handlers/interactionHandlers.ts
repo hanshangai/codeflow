@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import { MANUAL_TURN_INTERRUPT_CODE, type AccessMode, type ConversationEventInput, type EngineType, type ItemId, type ThreadId, type TurnId, type WorkspaceId } from "@codeflowai/shared";
 import { createTurnErrorEventInput, createTurnErrorEventInputFromError } from "../../errors/turnErrors.js";
 
-import { describeWorkspaceApiFailure, isWorkspaceApiRequestFailure, WorkspaceApiRequestFailure, type ApiHandlerContext, type ApiRequestMessage } from "../handleApiRequest.js";
+import { describeWorkspaceApiFailure, isRuntimeTurnCurrent, isWorkspaceApiRequestFailure, WorkspaceApiRequestFailure, type ApiHandlerContext, type ApiRequestMessage } from "../handleApiRequest.js";
 import { emitTurnTerminalWithAssistantReconcile } from "../../engines/turnTerminalEmitter.js";
 import { logger } from "../../logger.js";
 import { engineDiagnosticCause, engineDiagnosticField, isEngineWorkspaceLogFailure } from "../../engines/threadSession.js";
@@ -101,7 +101,7 @@ export async function handleApprovalsRespond(ctx: ApiHandlerContext, req: ApiReq
   }
   if (ctx.db.workspaceId === null) ctx = { ...ctx, db: await withInteractionDatabase(ctx, req.id, () => ctx.db.forWorkspace(thread.workspaceId)) };
 
-  const session = ctx.sessions.getOrCreate(thread);
+  const session = await withInteractionDatabase(ctx, req.id, () => ctx.sessions.getOrCreate(thread));
   const responder = session as any;
   if (typeof responder.respondApproval !== "function") {
     ctx.send({ t: "api.res", id: req.id, status: 501, body: { ok: false, message: "当前引擎不支持 approval.respond" } });
@@ -171,7 +171,7 @@ async function expireApprovalAndRunningTurn(
   if (!runningTurn) return;
   const thread = await withInteractionDatabase(ctx, input.threadId, () => getThreadRuntime(ctx, input.threadId));
   await emitTurnTerminalWithAssistantReconcile({
-    session: thread ? ctx.sessions.getOrCreate(thread) : null,
+    session: thread ? await withInteractionDatabase(ctx, input.threadId, () => ctx.sessions.getOrCreate(thread)) : null,
     turnId: runningTurn.turnId,
     outcome: "error",
     emitConversation: (event) => emitConversation(ctx, event),
@@ -217,7 +217,7 @@ export async function handleUserInputRespond(ctx: ApiHandlerContext, req: ApiReq
   if (ctx.db.workspaceId === null) ctx = { ...ctx, db: await withInteractionDatabase(ctx, req.id, () => ctx.db.forWorkspace(thread.workspaceId)) };
 
   if (thread.engine === "codex" && await respondAsyncUserInput(ctx, req)) return;
-  const session = ctx.sessions.getOrCreate(thread);
+  const session = await withInteractionDatabase(ctx, req.id, () => ctx.sessions.getOrCreate(thread));
   const responder = session as any;
   if (typeof responder.respondUserInput !== "function") {
     await logInteraction(ctx, req, "warn", "userInput", "engine does not support user input response", () => ({ errorCode: "USER_INPUT_RESPONSE_UNSUPPORTED", providerRequestId: requestId, threadId, engine: thread.engine, rootCause: "engine does not support userInput.respond" }));
@@ -409,8 +409,12 @@ async function startThreadFollowUpTurn(ctx: ApiHandlerContext, input: {
 
   let knowledgeTurn: ReturnType<typeof createKnowledgeConversationTurn> = null;
   try {
-  const session = ctx.sessions.getOrCreate(thread);
-  const isActive = () => isThreadLifecycleCurrent() && (!ctx.db.turns.get(turnId) || ctx.db.turns.get(turnId)?.status === "started");
+  const session = await withInteractionDatabase(ctx, turnId, () => ctx.sessions.getOrCreate(thread));
+  /** 在数据库许可内核对续跑会话和回合仍归当前请求。 */
+  const isActive = () => {
+    const turn = ctx.db.turns.get(turnId);
+    return isThreadLifecycleCurrent() && (!turn || turn.status === "started" && turn.workspaceId === input.workspaceId && turn.threadId === input.threadId);
+  };
   knowledgeTurn = await withInteractionDatabase(ctx, turnId, () => createKnowledgeConversationTurn({
     db: ctx.db, store: new KnowledgeAssetStore(workspacePath), workspaceId: input.workspaceId, threadId: input.threadId,
     turnId, engine: thread.engine, model: persistedThread?.model ?? null, effort: persistedThread?.effort ?? null,
@@ -427,7 +431,8 @@ async function startThreadFollowUpTurn(ctx: ApiHandlerContext, input: {
      store: new KnowledgeAssetStore(workspacePath), specifications: workspaceKnowledge.specifications,
      workspaceId: input.workspaceId, threadId: input.threadId, turnId, engine: thread.engine,
      userRequirements: await withInteractionDatabase(ctx, turnId, () => [input.text, ...ctx.db.conversationEvents.listByThreadType(input.threadId, "item.userMessage.created", { limit: 100 }).map(event => (event.payload as { text?: string }).text ?? "")].join("\n\n")),
-     isActive, emit: event => emitConversation(ctx, event),
+     isActive: () => isThreadLifecycleCurrent() && isRuntimeTurnCurrent(ctx, { ...input, turnId }),
+     emit: event => emitConversation(ctx, event),
    }) : null;
    const suggestions = createKnowledgeSuggestionTurn({
     store: new KnowledgeAssetStore(workspacePath), workspaceId: input.workspaceId, threadId: input.threadId,
@@ -510,15 +515,18 @@ async function startThreadFollowUpTurn(ctx: ApiHandlerContext, input: {
   // 普通会话与独立知识执行会话都只旋转一次旧 binding；普通会话额外提示模型上下文已重建。
   /** 续跑沿普通回合 owner 登记派发，失败不重复投递未知状态的输入。 */
   const sendKnowledgeMessage = async (execution: OrdinaryTurnExecutionControl) => {
+    /** 续跑发送及绑定清理前复核取消和回合归属。 */
+    const assertCurrent = () => {
+      execution.assertNotCancelled();
+      if (!isActive()) throw Object.assign(new Error("普通回合已中断"), {
+        code: MANUAL_TURN_INTERRUPT_CODE, terminationKind: "manual_interrupt",
+        workspaceId: input.workspaceId, threadId: input.threadId, turnId,
+      });
+    };
     let bindingReset = false;
     while (true) {
       try {
-        execution.assertNotCancelled();
-        // 重建窗口内用户停止或切换线程后，不得再用新 binding 派发第二次消息。
-        if (!isActive()) throw Object.assign(new Error("普通回合已中断"), {
-          code: MANUAL_TURN_INTERRUPT_CODE, terminationKind: "manual_interrupt",
-          workspaceId: input.workspaceId, threadId: input.threadId, turnId,
-        });
+        await withInteractionDatabase(ctx, turnId, assertCurrent);
         execution.markProviderDispatch();
          const result = await session.sendMessage(sendInput, sendEmitters);
          specificationTurn?.provided();
@@ -529,7 +537,9 @@ async function startThreadFollowUpTurn(ctx: ApiHandlerContext, input: {
         // thread 的 dynamic tools 是启动时固定的，准入失败时只能旋转旧 generation，
         // 不能把同一条消息重复投递到旧 binding。
         if (thread.engine !== "codex" || !isCodexDynamicToolBindingMismatch(error)) throw error;
-        const staleProviderThreadId = session.getSessionId();
+        execution.markProviderDispatchRejected();
+        const providerThreadId = engineDiagnosticField(error, "providerThreadId");
+        const staleProviderThreadId = typeof providerThreadId === "string" ? providerThreadId : session.getSessionId();
         /** 普通会话自动重建失败时仍要求新建会话，避免在旧 binding 上重复投递。 */
         const rejectOrdinaryRebuild = async (cause: unknown, failureCode: string): Promise<never> => {
           await logInteraction(ctx, { id: turnId, method: "approvals.respond" }, "error", "knowledge-assets", "follow-up Codex dynamic tool binding rebuild failed", () => ({
@@ -544,8 +554,10 @@ async function startThreadFollowUpTurn(ctx: ApiHandlerContext, input: {
         if (bindingReset) throw error;
         let rotated = false;
         try {
-          rotated = session.resetDynamicToolBinding?.() === true;
+          rotated = await session.resetDynamicToolBinding?.(staleProviderThreadId, assertCurrent) === true;
         } catch (rotationError) {
+          const rotationCode = engineDiagnosticField(rotationError, "code");
+          if (isEngineWorkspaceLogFailure(rotationError) || rotationCode === MANUAL_TURN_INTERRUPT_CODE || rotationCode === "rollback_reconciliation_required") throw rotationError;
           if (!knowledgeTurn) await rejectOrdinaryRebuild(rotationError, "KNOWLEDGE_CODEX_TOOL_BINDING_ROTATION_FAILED");
           await logInteraction(ctx, { id: turnId, method: "approvals.respond" }, "error", "knowledge-assets", "interactive Codex dynamic tool binding rotation failed", () => ({
             code: "KNOWLEDGE_CODEX_TOOL_BINDING_ROTATION_FAILED",

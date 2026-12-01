@@ -64,6 +64,7 @@ function setupApprovalFollowUpHarness(options: {
   retryBindingMismatch?: boolean;
   bindingRotation?: "reset" | "reject" | "throw";
   stopDuringRotation?: boolean;
+  emitFollowUpEvent?: boolean;
 } = {}) {
   const workspacePath = fs.mkdtempSync(path.join(os.tmpdir(), "codeflowai-approval-follow-up-"));
   const application = openClientDb({ dbPath: path.join(workspacePath, "client.db") });
@@ -160,13 +161,17 @@ function setupApprovalFollowUpHarness(options: {
       if (options.bindingRotation === "throw") throw new Error("rotation-failed");
       return options.bindingRotation !== "reject";
     },
-    async sendMessage(input: SendMessageInput) {
+    async sendMessage(input: SendMessageInput, emitters: { conversation(event: ConversationEventInput): void }) {
       followUpTurnId = input.turnId;
       followUpInput = input;
       followUpAttempts += 1;
       if ((options.staleDynamicBinding && followUpAttempts === 1) || options.retryBindingMismatch) {
         throw Object.assign(new Error("动态工具绑定不一致"), { code: "codex_thread_capability_incompatible" });
       }
+      if (options.emitFollowUpEvent) emitters.conversation({
+        ts: Date.now(), workspaceId: WORKSPACE_ID, threadId: THREAD_ID, engine,
+        type: "item.tool.started", payload: { itemId: "follow-up-command", toolName: "exec_command", input: { cmd: "test" } },
+      });
       return await new Promise<{ responseText: string }>((resolve) => {
         resolveFollowUp = resolve;
       });
@@ -487,6 +492,37 @@ test("普通 Codex 审批续跑重建成功后停止，不再第二次派发", a
     } as ApiRequestMessage);
     await waitFor(() => harness.followUpAttempts === 1 && harness.db.turns.get(harness.followUpTurnId!)?.status === "error", "停止后仍发生第二次派发");
     assert.equal(harness.followUpAttempts, 1);
+    assert.equal(harness.bindingResets, 1);
+  } finally { harness.cleanup(); }
+});
+
+test("Codex 审批重建后规格事件使用运行态，provider 回调无须数据库许可", async t => {
+  const harness = setupApprovalFollowUpHarness({ adoptedSpecifications: true, staleDynamicBinding: true, emitFollowUpEvent: true });
+  let permitted = false;
+  harness.ctx.withDatabase = async (_requestId, operation) => {
+    permitted = true;
+    try { return operation(); }
+    finally { permitted = false; }
+  };
+  harness.ctx.getActiveThreadTurn = ({ includeDb }) => {
+    assert.equal(includeDb, false);
+    return harness.followUpTurnId ? { turnId: harness.followUpTurnId, startedAt: 1 } : null;
+  };
+  const getTurn = harness.db.turns.get.bind(harness.db.turns);
+  t.mock.method(harness.db.turns, "get", (turnId: TurnId) => {
+    if (!permitted) throw new Error("CLIENT_DB_LEGACY_ACCESS_REQUIRED");
+    return getTurn(turnId);
+  });
+  try {
+    await handleApprovalsRespond(harness.ctx, {
+      t: "api.req", id: "req-approval-writer-specs", method: "approvals.respond", path: "/approvals/respond",
+      body: { workspaceId: WORKSPACE_ID, threadId: THREAD_ID, requestId: "approval-writer-specs", decision: "accept" },
+    });
+    await waitFor(() => harness.db.conversationEvents.listByThread(THREAD_ID).some(event => event.type === "item.tool.started"), "未收到续跑的工具事件");
+    harness.completeFollowUp();
+    const turnId = harness.followUpTurnId!;
+    await waitForOrdinaryTurnExecution(harness.ctx.sessions, { workspaceId: WORKSPACE_ID, threadId: THREAD_ID, turnId });
+    assert.equal(getTurn(turnId)?.status, "completed");
     assert.equal(harness.bindingResets, 1);
   } finally { harness.cleanup(); }
 });

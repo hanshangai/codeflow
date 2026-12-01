@@ -1,7 +1,7 @@
 {
   "schemaVersion": "orch-asset-bundle/v1",
   "bundleId": "codeflow-default-assets",
-  "bundleVersion": 99,
+  "bundleVersion": 100,
   "title": "CodeFlow 默认编排资产包（三库目录 + 唯一功能交付入口 / v90)",
   "description": "默认开发流程 v90：轻量 Loop 自动化开发流程固定为方案设计 → 全栈开发 → 代码评审 → E2E 集成测试 → 代码提交；Loop 全栈开发按方案逐任务实现、自测、评审并由 subagent 复核，Loop 代码评审通过 Open Code Review Delegation Mode 补充自动化规则评审并统一去重，Loop E2E 缺少组件时自动安装后重跑；Loop 专用 Agent 统一归入轻量Loop Agent 分组。交付路径规则改为平台可解析 token（主题、编号、日期由平台渲染），模型不再自行拼接目录。",
   "generatedAt": 1793773296913,
@@ -2194,8 +2194,8 @@
             "id": "codeflowai-config",
             "kind": "workspace-file",
             "title": "编排工作区配置",
-            "description": "当前工作区的 codeflowai/codeflowai.json，用于解析文档根目录和阶段目录名。",
-            "ref": "codeflowai/codeflowai.json",
+            "description": "当前工作区的 .codeflowai/codeflowai.json，用于解析文档根目录和阶段目录名。",
+            "ref": ".codeflowai/codeflowai.json",
             "inlineBody": null,
             "enabled": true
           }

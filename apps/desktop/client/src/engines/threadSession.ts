@@ -373,8 +373,8 @@ export interface ThreadEngineSession {
     toolRegistry: ExecutableToolRegistry | null,
     requirement?: PlatformToolTransportRequirement,
   ): "protocol" | "native-dynamic";
-  /** 清理与当前回合工具集合不兼容的 Codex provider binding；不改变本地 thread 身份。 */
-  resetDynamicToolBinding?(): boolean;
+  /** 在 Writer 许可内复核回合与准入，暂停时由调用方等待后重试清理。 */
+  resetDynamicToolBinding?(expectedSessionId: SessionId | null, checkAdmission?: () => boolean | void): boolean | "paused" | Promise<boolean | "paused">;
   /**
    * 在发出 turn terminal 事件前，补齐缺失的 assistant item completed。
    * 返回值中的事件必须先于 `turn.completed` / `turn.error` 发射。

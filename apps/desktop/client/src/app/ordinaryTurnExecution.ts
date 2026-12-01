@@ -1,7 +1,7 @@
 import { MANUAL_TURN_INTERRUPT_CODE, type ThreadId, type TurnId, type WorkspaceId } from "@codeflowai/shared";
 
 export type OrdinaryTurnExecutionScope = { workspaceId: WorkspaceId; threadId: ThreadId; turnId: TurnId };
-export type OrdinaryTurnExecutionControl = { assertNotCancelled(): void; isCancellation(error: unknown): boolean; markProviderDispatch(): void };
+export type OrdinaryTurnExecutionControl = { assertNotCancelled(): void; isCancellation(error: unknown): boolean; markProviderDispatch(): void; markProviderDispatchRejected(): void };
 type ExecutionOwner = { scope: OrdinaryTurnExecutionScope; promise: Promise<PromiseSettledResult<void>>;
   localWorkspaceOnly: boolean; providerDispatched: boolean; cancellation: Error | null; result?: PromiseSettledResult<void> };
 const executions = new WeakMap<object, Map<string, ExecutionOwner>>();
@@ -31,6 +31,8 @@ export function trackOrdinaryTurnExecution(sessions: object, scope: OrdinaryTurn
     isCancellation(error) { return owner.cancellation !== null && error === owner.cancellation; },
     /** 与调用 provider 同步登记，交接后只能沿原 provider 入口确认停止。 */
     markProviderDispatch() { control.assertNotCancelled(); owner.providerDispatched = true; },
+    /** 仅用于确认在 provider 变更前拒绝的发送，恢复本地可取消状态。 */
+    markProviderDispatchRejected() { owner.providerDispatched = false; },
   };
   owner.promise = Promise.resolve().then(() => run(control)).then(() => {
     const result: PromiseFulfilledResult<void> = { status: "fulfilled", value: undefined };

@@ -899,27 +899,22 @@ export class CodexAppServerThreadSession implements ThreadEngineSession {
    * Codex provider thread 的动态工具集合是启动时固定的；知识执行线程若遗留旧绑定，
    * 清除 provider generation 后由下一轮在同一本地 thread 上重新 thread/start。
    *
-   * sendMessage 会在进入 ensureThreadSession 前登记 startingTurn。能力不兼容发生在
-   * ensureThreadSession 的准入检查阶段，此时没有发出 turn/start，仍然可以安全旋转；
+   * 能力不兼容发生在准入检查阶段，sendMessage 清理 startingTurn 后才能旋转；
    * 一旦已经发出 provider mutation，就必须保留 binding，交给 ownership/recovery 链收口。
+   * 等待 Writer 许可后重新检查会话，再同步执行 CAS 清理。
    */
-  resetDynamicToolBinding(): boolean {
-    this.assertProviderInputImagesReleased();
-    const sessionId = this.sessionId;
-    if (!sessionId || this.active || this.historyRollbackInProgress || this.pendingSessionBindingDrop) return false;
-    if (this.hasPendingProviderMutationFence()) return false;
-    const startingTurn = this.startingTurn;
-    if (startingTurn && (
-      startingTurn.startRequestSent
-      || startingTurn.pendingStartRequestAttemptId !== null
-      || startingTurn.providerThreadId
-      || startingTurn.providerTurnId
-      || startingTurn.providerLifecycleTurnId
-      || startingTurn.providerObservedTurnId
-      || startingTurn.providerOwnershipConflict
-    )) return false;
-    this.detachProviderGeneration(sessionId);
-    return true;
+  async resetDynamicToolBinding(expectedSessionId: SessionId | null, checkAdmission?: () => boolean | void): Promise<boolean | "paused"> {
+    if (!expectedSessionId) return false;
+    return this.withDatabase(() => {
+      if (checkAdmission?.() === false) return "paused";
+      this.assertProviderInputImagesReleased();
+      if (this.disposed || this.sessionId !== expectedSessionId || this.getActiveTurnId()
+        || this.historyRollbackInProgress || this.pendingSessionBindingDrop || this.pendingConfigRefreshUnsubscribe) return false;
+      if (this.hasPendingProviderMutationFence()) return false;
+      this.opts.assertMutationAllowed?.();
+      this.detachProviderGeneration(expectedSessionId);
+      return true;
+    });
   }
 
   /** 复用精确 turn 快照补正文与异步问题，重复问题由统一 reducer 保留提交状态。 */
@@ -4416,6 +4411,10 @@ export class CodexAppServerThreadSession implements ThreadEngineSession {
     didThreadResume: boolean;
   }> {
     if (this.disposed) throw createManualInterruptError();
+    // 未决 unsubscribe 属于原绑定，必须先结算再决定是否需要轮换。
+    if (this.pendingConfigRefreshUnsubscribe) {
+      await this.unloadThreadForConfigRefresh(ws);
+    }
     // 动态工具只能在 thread/start 注册；必需工具必须已绑定，关闭工具不清除旧会话上下文。
     if (
       this.sessionId
@@ -4439,11 +4438,6 @@ export class CodexAppServerThreadSession implements ThreadEngineSession {
     }
     let didThreadStart = false;
     let didThreadResume = false;
-    // 未决 unsubscribe 是此前已经发出的配置刷新 mutation，只能先等待其结算。
-    // 对仍持有 binding 的普通配置变化，不得在恢复前 unsubscribe；resume(E) 自身携带新 config。
-    if (this.pendingConfigRefreshUnsubscribe) {
-      await this.unloadThreadForConfigRefresh(ws);
-    }
     const boundConfigChanged = Boolean(
       this.sessionId
       && (

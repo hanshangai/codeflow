@@ -15,6 +15,7 @@ import { ThreadStore } from "../src/threads/threadStore.js";
 import { createLocalEventPersistence, createLocalEventPipeline } from "../src/runtime/localEventPersistence.js";
 import { ClientDbWriterService } from "../src/db/clientDbWriterService.js";
 import { resetEngineModelCatalogRuntimeForTest } from "../src/engines/engineModelCatalogRuntime.js";
+import { engineDiagnosticField, isEngineWorkspaceLogFailure } from "../src/engines/threadSession.js";
 import { logger } from "../src/logger.js";
 import { OrchAssetAuthorityRuntimeReadService, createClientDbOrchAssetLegacyRuntimeReader } from "../src/orchestration/orchAssetAuthorityRuntimeReadService.js";
 import { createDefaultRoleExecutionConfig, createDefaultRoleInputDefinition, createDefaultRoleOutputDefinition } from "@codeflowai/shared";
@@ -37,7 +38,7 @@ function continuationFixture() {
     promptText: "任务", displayText: "任务", preparedInputActions: null, roleId: null, images: [], workMode: null,
     planMode: false, accessMode: "read-only", model: null, effort: null, contextWindow: null, autoCompactPct: null, serviceTier: null,
     isThreadLifecycleCurrent: () => current,
-    execution: { assertNotCancelled() {}, isCancellation() { return false; }, markProviderDispatch() {} },
+    execution: { assertNotCancelled() {}, isCancellation() { return false; }, markProviderDispatch() {}, markProviderDispatchRejected() {} },
     session: { engine: "claude", resolvePlatformToolTransport() { transports++; return "native-dynamic"; },
       async sendMessage() { sends++; return { responseText: "完成" }; }, releasePreparedInputActions() { released++; } },
   };
@@ -47,9 +48,10 @@ function continuationFixture() {
   };
   const source = fs.readFileSync(new URL("../src/app/handleApiRequest.ts", import.meta.url), "utf8");
   const parsed = ts.createSourceFile("handler.ts", source, ts.ScriptTarget.Latest, true);
-  const names = new Set(["continueThreadTurnWithManagedServices", "withApiDatabase", "isRuntimeTurnCurrent", "isTurnStillStarted", "joinDeveloperMessages", "waitForOrdinaryTurnDispatch", "shouldPreserveTurnRunningState", "aggregateOrdinaryTurnFailures", "isSkillRuntimeDiagnosticFailure"]);
-  const selected = parsed.statements.filter(node => ts.isFunctionDeclaration(node) && names.has(node.name?.text ?? "")).map(node => node.getText(parsed)).join("\n");
-  const context = vm.createContext({ setTimeout, clearTimeout, MANUAL_TURN_INTERRUPT_CODE,
+  const names = new Set(["continueThreadTurnWithManagedServices", "withApiDatabase", "isRuntimeTurnCurrent", "isTurnStillStarted", "joinDeveloperMessages", "assertOrdinaryTurnDispatchCurrent", "assertOrdinaryTurnAssetExecution", "waitForOrdinaryTurnDispatch", "shouldPreserveTurnRunningState", "aggregateOrdinaryTurnFailures", "isSkillRuntimeDiagnosticFailure"]);
+  const selected = parsed.statements.filter(node => ts.isFunctionDeclaration(node) && names.has(node.name?.text ?? ""))
+    .map(node => node.getText(parsed).replace(/^export /u, "")).join("\n");
+  const context = vm.createContext({ setTimeout, clearTimeout, MANUAL_TURN_INTERRUPT_CODE, engineDiagnosticField, isEngineWorkspaceLogFailure,
     readExistingCodeflowaiConfig: () => ({ config: { paths: { workflowDocsRoot: "codeflow-docs" } } }),
     reserveChatWorkflowDirectory: () => () => directoryRelease(), resolveChatRoleRuntime: () => null,
     prepareChatRoleSkills: async () => { prepared.resolve(); return await prepare.promise; },
@@ -168,6 +170,95 @@ test("普通 Codex 自动重建成功后取消，不再发第二次消息", asyn
   await assert.rejects(f.run(), { code: MANUAL_TURN_INTERRUPT_CODE, terminationKind: "manual_interrupt" });
   assert.equal(rotations, 1);
   assert.equal(attempts, 1);
+});
+
+test("Writer 异步拒绝 Codex 绑定轮换后不重试发送", async () => {
+  const f = continuationFixture();
+  const mismatch = Object.assign(new Error("BINDING_MISMATCH"), {
+    code: "codex_thread_capability_incompatible", providerThreadId: "stale-provider",
+  });
+  const denied = new Error("CLIENT_DB_WRITER_CLOSED");
+  let sends = 0;
+  f.releaseDirectory(() => {});
+  f.useWorkspaceKnowledgeTools({ tools: [] });
+  f.input.engine = "codex";
+  f.input.session.getSessionId = () => "new-binding";
+  f.input.session.resetDynamicToolBinding = async (expectedSessionId: string) => {
+    assert.equal(expectedSessionId, "stale-provider");
+    throw denied;
+  };
+  f.input.session.sendMessage = async () => { sends++; throw mismatch; };
+  f.prepare.resolve([]);
+  await assert.rejects(f.run(), (error: any) => error.code === "KNOWLEDGE_TOOLS_REQUIRE_NEW_SESSION" && error.cause === denied);
+  assert.equal(sends, 1);
+});
+
+test("Codex 首次派发被拒后，Writer 排队期间允许停止且不清理旧绑定", async () => {
+  const f = continuationFixture();
+  const sessions = {};
+  const queued = deferred<void>(), permit = deferred<void>();
+  let sends = 0, clears = 0;
+  f.input.engine = "codex";
+  f.input.session.getSessionId = () => "provider-thread";
+  f.input.session.sendMessage = async () => {
+    sends++;
+    throw Object.assign(new Error("BINDING_MISMATCH"), { code: "codex_thread_capability_incompatible" });
+  };
+  f.input.session.resetDynamicToolBinding = async (_expected: string, checkAdmission: () => void) => {
+    queued.resolve();
+    await permit.promise;
+    checkAdmission();
+    clears++;
+    return true;
+  };
+  owners.trackOrdinaryTurnExecution(sessions, f.turn, async execution => {
+    f.input.execution = execution;
+    await f.run();
+  });
+  const settlement = owners.waitForOrdinaryTurnExecution(sessions, f.turn).catch(error => error);
+  f.prepare.resolve([]);
+  await queued.promise;
+  const stopped = owners.cancelOrdinaryTurnBeforeDispatch(sessions, f.turn);
+  permit.resolve();
+  await settlement;
+  assert.equal(stopped, true);
+  assert.equal(clears, 0);
+  assert.equal(sends, 1);
+});
+
+test("Codex Writer 排队时暂停会延后清理，并在清理前重新核对授权", async () => {
+  const f = continuationFixture();
+  const skipped = deferred<void>();
+  const denied = new Error("ASSET_REVOKED");
+  let sends = 0, rotationChecks = 0, clears = 0, revoked = false;
+  f.input.engine = "codex";
+  f.input.session.getSessionId = () => "stale-provider";
+  f.ctx.db.turns.getAssetExecutionAuthorizations = () => [];
+  f.ctx.assertAssetExecution = () => { if (revoked) throw denied; };
+  f.input.session.sendMessage = async () => {
+    sends++;
+    throw Object.assign(new Error("BINDING_MISMATCH"), { code: "codex_thread_capability_incompatible" });
+  };
+  f.input.session.resetDynamicToolBinding = async (_expected: string, checkAdmission: () => boolean | void) => {
+    if (++rotationChecks === 1) f.setPaused(true);
+    else revoked = true;
+    if (checkAdmission() === false) {
+      skipped.resolve();
+      return "paused";
+    }
+    clears++;
+    return true;
+  };
+  f.prepare.resolve([]);
+  const rejection = assert.rejects(f.run(), error => error === denied);
+  await Promise.race([skipped.promise, rejection.then(() => assert.fail("应先等待暂停解除"))]);
+  assert.equal(clears, 0);
+  assert.equal(sends, 1);
+  f.setPaused(false);
+  await rejection;
+  assert.equal(rotationChecks, 2);
+  assert.equal(clears, 0);
+  assert.equal(sends, 1);
 });
 
 test("普通 Codex 自动重建遇到已消费的 Skill 准备态时直接要求新建会话", async () => {

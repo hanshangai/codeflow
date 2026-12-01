@@ -131,9 +131,10 @@ function changePage(nextOffset: number): void {
   offset.value = nextOffset;
 }
 
-/** 将桌面窗口或移动内层滚动容器复位到页面顶部。 */
+/** 官网使用页面自身的滚动区，嵌入模式由移动端外层滚动。 */
 function scrollPageToTop(): void {
-  pageRef.value?.scrollIntoView({ behavior: "auto", block: "start" });
+  if (props.embedded) pageRef.value?.scrollIntoView({ behavior: "auto", block: "start" });
+  else pageRef.value?.scrollTo({ top: 0 });
 }
 
 watch(
@@ -185,13 +186,16 @@ onUnmounted(() => {
 <style scoped>
 .best-practice-page {
   width: 100%;
-  min-height: 100dvh;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-x: clip;
+  overflow-y: auto;
   background: var(--app-bg);
   color: var(--app-text);
 }
 
 .best-practice-page--embedded {
   min-height: 100%;
+  overflow-y: visible;
 }
 </style>

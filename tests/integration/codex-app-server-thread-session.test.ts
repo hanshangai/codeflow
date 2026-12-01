@@ -8193,7 +8193,8 @@ for (const cleanupFails of [false, true]) {
         () => session.applyPreparedRollbackHistory({} as any)]) {
         await assert.rejects(operation(), error => (error as NodeJS.ErrnoException).code === "codex_image_cleanup_failed");
       }
-      assert.throws(() => session.resetDynamicToolBinding(), error => (error as NodeJS.ErrnoException).code === "codex_image_cleanup_failed");
+      await assert.rejects(session.resetDynamicToolBinding(session.getSessionId()),
+        error => (error as NodeJS.ErrnoException).code === "codex_image_cleanup_failed");
       await assert.rejects(session.dispose(), error => (error as NodeJS.ErrnoException).code === "codex_image_cleanup_failed");
       assert.equal(session.canIdleDispose(), false);
     } else {
@@ -11189,8 +11190,9 @@ test("CodexAppServerThreadSession required 工具绑定匹配时正常 resume，
 
 test("CodexAppServerThreadSession 能在准入不兼容后安全旋转旧 dynamic tool binding", async () => {
   const droppedSessionIds: Array<string | null> = [];
-  const bindingVersion = buildCodexDynamicToolBindingVersion(createRequiredDynamicToolRegistry());
-  const { session } = createSendHarness("session-legacy", {
+  const registry = createRequiredDynamicToolRegistry();
+  const bindingVersion = buildCodexDynamicToolBindingVersion(registry);
+  const { session, requests } = createSendHarness("session-legacy", {
     initialSessionCapabilities: {
       codexDynamicToolIds: ["runtime.submitRequirementAnalysisTurnResult"],
       codexDynamicToolBindingVersion: `${bindingVersion}-old`,
@@ -11199,12 +11201,14 @@ test("CodexAppServerThreadSession 能在准入不兼容后安全旋转旧 dynami
       droppedSessionIds.push(expectedSessionId);
     },
     async request(method) {
-      if (method === "thread/resume") return {};
-      assert.fail(`dynamic tool binding 不兼容时不应发送其他 RPC：${method}`);
+      assert.deepEqual(droppedSessionIds, ["session-legacy"]);
+      if (method === "thread/start") return { thread: { id: "session-rebuilt" } };
+      if (method === "turn/start") return { turn: { id: "turn-provider-rebuilt" } };
+      assert.fail(`旧绑定轮换后出现意外 RPC：${method}`);
     },
   });
 
-  await assert.rejects(session.sendMessage({
+  const send = () => session.sendMessage({
     turnId: "turn-client-rotation" as any,
     userItemId: "item-user-rotation" as any,
     text: "旋转旧工具绑定",
@@ -11212,16 +11216,23 @@ test("CodexAppServerThreadSession 能在准入不兼容后安全旋转旧 dynami
     assistantItemId: "item-assistant-rotation",
     reasoningItemId: "item-reasoning-rotation",
     responseFormat: "text",
-    toolRegistry: createRequiredDynamicToolRegistry(),
+    toolRegistry: registry,
     platformToolTransportRequirement: "required",
     conversationProfile: "orchestration",
-  }, { conversation() {}, raw() {} }), (cause: any) => cause?.code === "codex_thread_capability_incompatible");
+  }, { conversation() {}, raw() {} });
+  await assert.rejects(send(), (cause: any) => cause?.code === "codex_thread_capability_incompatible");
+  assert.deepEqual(requests, []);
 
   // 能力不兼容在 turn/start 之前发生，旧 provider thread 可以明确摘除；
   // 下一次发送将走 thread/start，而不会把旧能力集合继续带入。
-  assert.equal(session.resetDynamicToolBinding(), true);
+  assert.equal(await session.resetDynamicToolBinding("session-legacy"), true);
   assert.equal(session.getSessionId(), null);
   assert.deepEqual(droppedSessionIds, ["session-legacy"]);
+  const retry = send();
+  await completePendingSend(session);
+  await retry;
+  assert.deepEqual(requests.map(request => request.method), ["thread/start", "turn/start"]);
+  assert.equal(session.getSessionId(), "session-rebuilt");
 });
 
 test("CodexAppServerThreadSession dynamic tool capabilities 持久化失败时保留 provider ownership fence", async () => {

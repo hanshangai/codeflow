@@ -46,6 +46,43 @@ test("首页滚动时保持导航和内容区块可用", async ({ page }) => {
   await expect(page.locator(".security").getByRole("heading", { name: "系统开源，安全可控", exact: true })).toBeVisible();
 });
 
+test("桌面首页鼠标滚轮滚动首页容器", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+
+  const landing = page.locator(".landing");
+  await expect.poll(() => landing.evaluate(element => element.scrollHeight > element.clientHeight)).toBe(true);
+  await landing.hover();
+  await page.mouse.wheel(0, 600);
+
+  await expect.poll(() => landing.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
+  await expect(page.locator(".productivity")).toBeInViewport();
+});
+
+test("桌面最佳实践支持滚轮浏览，打开文章时回到顶部", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 600 });
+  const items = Array.from({ length: 10 }, (_, index) => ({
+    slug: `practice-${index}`, title: `最佳实践 ${index + 1}`, summary: "用于验证滚动和导航的摘要",
+    publishedAt: 1760000000000, updatedAt: 1760000000000,
+  }));
+  await page.route("**/api/public/best-practice-articles?*", route => route.fulfill({
+    json: { ok: true, items, total: items.length, limit: 10, offset: 0 },
+  }));
+  await page.route("**/api/public/best-practice-articles/practice-9", route => route.fulfill({
+    json: { ok: true, article: { ...items[9], bodyMarkdown: "文章正文。\n\n".repeat(40) } },
+  }));
+  await page.goto("/best-practices");
+  const root = page.locator(".best-practice-page");
+  const lastArticle = root.locator('a[href="/best-practices/practice-9"]');
+  await expect(lastArticle).toBeVisible();
+  await page.mouse.move(720, 400);
+  await page.mouse.wheel(0, 600);
+  await expect.poll(() => root.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
+  await lastArticle.click();
+  await expect(page.getByRole("heading", { name: "最佳实践 10", exact: true })).toBeInViewport();
+  await expect.poll(() => root.evaluate(element => element.scrollTop)).toBe(0);
+});
+
 test("图片加载失败明确显示错误，正文保持可读", async ({ page }) => {
   await page.route("**/images/landing/desktop-workbench.png", route => route.abort("failed"));
   await page.goto("/");
