@@ -18,8 +18,15 @@ import {
 import type { AppendTurnInput, AppendTurnResult, ThreadDisposeOptions, ThreadEngineSession, ThreadInterruptOptions } from "./threadSession.js";
 import { createEngineWorkspaceLogFailure, engineDiagnosticCause, engineDiagnosticField, isEngineWorkspaceLogFailure, writeEngineWorkspaceLog, type EngineWorkspaceLogWriter } from "./threadSession.js";
 import type { WorkspaceLogEntry } from "../logger.js";
+import { redactClientStartupText } from "../startup/clientStartupStatus.js";
 import type { BuiltInRelayCredentialService, EngineCredentialLease } from '../security/builtInRelayCredentialService.js';
 import type { DesktopCloudAccountOwner } from '../runtime/desktopCloudAccount.js';
+
+/** 仅记录经凭据脱敏且限长的异常文本，保留本地排障所需根因。 */
+function safeDiagnosticMessage(error: unknown): string | null {
+  const message = typeof error === "string" ? error : engineDiagnosticField(error, "message");
+  return typeof message === "string" ? redactClientStartupText(message).slice(0, 500) : null;
+}
 
 export type CodexDanglingTurnFailureResult = {
   kind: "error" | "pending";
@@ -384,6 +391,7 @@ export class ThreadSessionManager {
         threadId,
         providerThreadId: expectedSessionId,
         rootCause: engineDiagnosticCause(cause),
+        rootCauseMessage: safeDiagnosticMessage(cause),
       }), { reason: cause });
       throw cause;
     }
@@ -615,7 +623,8 @@ export class ThreadSessionManager {
       result = this.opts.clearPersistedSessionBinding?.(threadId, expectedSessionId as SessionId, workspaceId);
     } catch (cause) {
       const error = cause instanceof Error ? cause : new Error(String(cause));
-      this.logExpectedCodexSessionBindingClearFailure(threadId, expectedSessionId, runtimeSessionId, "persisted_clear_failed", error, undefined, workspaceId);
+      this.logExpectedCodexSessionBindingClearFailure(threadId, expectedSessionId, runtimeSessionId, "persisted_clear_failed", error, undefined, workspaceId,
+        safeDiagnosticMessage(error));
       throw error;
     }
     if (this.opts.clearPersistedSessionBinding && !result) {
@@ -651,6 +660,7 @@ export class ThreadSessionManager {
     error: Error,
     actualPersistedSessionId?: SessionId,
     workspaceId?: WorkspaceId,
+    rootCauseMessage?: string | null,
   ): void {
     if (!workspaceId) throw new AggregateError([error, new Error(`Missing workspace scope: threadId=${threadId}`)], "Codex binding 清理失败且缺少工作区身份", { cause: error });
     this.log(workspaceId, "error", "Codex expected session binding clear failed", () => ({
@@ -662,6 +672,7 @@ export class ThreadSessionManager {
       actualPersistedSessionId: actualPersistedSessionId ?? null,
       reason,
       rootCause: engineDiagnosticCause(error),
+      ...(rootCauseMessage ? { rootCauseMessage } : {}),
     }), { reason: error });
   }
 

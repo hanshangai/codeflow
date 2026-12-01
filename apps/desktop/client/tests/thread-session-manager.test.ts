@@ -2801,6 +2801,32 @@ test("ThreadSessionManager getOrCreate 会自动补清失败的持久化 binding
   assert.deepEqual(cleanupOrder, ["persist-clear", "persist-clear", "persist-clear", "runtime-drop"]);
 });
 
+test("ThreadSessionManager 会记录持久化 binding 清理异常的脱敏根因", () => {
+  const workspaceId = "client-test:ws-thread-session-clear-error-log" as WorkspaceId;
+  const threadId = "thread-session-clear-error-log" as ThreadId;
+  const runtime = createThreadRuntime({ workspaceId, threadId });
+  const logEntries: Array<{ level: string; tag: string; message: string; data?: any }> = [];
+  const error = Object.assign(new Error("SQLITE_BUSY: token=private-value database is locked"), { code: "SQLITE_BUSY" });
+  const manager = new ThreadSessionManager({
+    writeWorkspaceLog(_candidateWorkspaceId, entry) {
+      logEntries.push(entry);
+    },
+    workspaces: new Map([[workspaceId, "Z:/code/aidt-code"]]),
+    threads: { get() { return runtime; }, setSessionId() {}, setSessionBinding() {}, dropSessionBinding() {} } as any,
+    clearPersistedSessionBinding() {
+      throw error;
+    },
+  });
+  const session = manager.getOrCreate(runtime);
+
+  assert.throws(() => (session as any).dropSessionBinding(), /SQLITE_BUSY/);
+
+  const failureLog = logEntries.find(entry => entry.data?.reason === "persisted_clear_failed");
+  assert.ok(failureLog);
+  assert.equal(failureLog.data.rootCause.code, "SQLITE_BUSY");
+  assert.equal(failureLog.data.rootCauseMessage, "SQLITE_BUSY: token=[REDACTED] database is locked");
+});
+
 test("ThreadSessionManager pending binding drop 不会误清已换代的 runtime binding", () => {
   const workspaceId = "client-test:ws-thread-session-detach-cas" as WorkspaceId;
   const threadId = "thread-session-detach-cas" as ThreadId;
@@ -2989,13 +3015,17 @@ test("ThreadSessionManager capability CAS 拒绝或抛错时不污染内存", ()
     codexDynamicToolIds: ["runtime.submitNodeResult"],
     codexDynamicToolBindingVersion: "binding-v1",
   };
+  const logEntries: Array<{ level: string; tag: string; message: string; data?: any }> = [];
+  const error = Object.assign(new Error("capability CAS failed; password=private-value"), { code: "SQLITE_BUSY" });
   let mode: "mismatch" | "throw" = "mismatch";
   const manager = new ThreadSessionManager({
-    writeWorkspaceLog: testEngineWorkspaceLog,
+    writeWorkspaceLog(_candidateWorkspaceId, entry) {
+      logEntries.push(entry);
+    },
     workspaces: new Map([[workspaceId, "Z:/code/aidt-code"]]),
     threads,
     persistSessionCapabilitiesIfMatches() {
-      if (mode === "throw") throw new Error("capability CAS failed");
+      if (mode === "throw") throw error;
       return { kind: "session_mismatch", actualSessionId: "provider-successor" as any };
     },
   });
@@ -3011,6 +3041,9 @@ test("ThreadSessionManager capability CAS 拒绝或抛错时不污染内存", ()
   );
   assert.equal(runtime.sessionId, providerThreadId);
   assert.equal(runtime.sessionCapabilities, null);
+  const failureLog = logEntries.find(entry => entry.data?.code === "codex_session_capability_restore_failed");
+  assert.ok(failureLog);
+  assert.equal(failureLog.data.rootCauseMessage, "capability CAS failed; password=[REDACTED]");
 });
 
 test("ThreadSessionManager 业务终态只释放同一 Codex binding 的 recovery fence", () => {
