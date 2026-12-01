@@ -280,7 +280,7 @@ const snapshotStatesReady = computed(() => {
   const current = snapshot.value;
   return Boolean(current && (current.tree.nodes.length === 0 || current.states.length === current.tree.nodes.length));
 });
-const visibleWorkTree = computed(() => knowledgeLibraryTree(snapshot.value?.tree.nodes ?? [], snapshot.value?.states ?? [], taskList.value, pendingChangeNodes.value, snapshot.value?.latestRevisionIds));
+const visibleWorkTree = computed(() => knowledgeLibraryTree(snapshot.value?.tree.nodes ?? [], snapshot.value?.states ?? [], taskList.value, pendingChangeNodes.value, snapshot.value?.latestRevisionIds, { pendingReady: snapshotStatesReady.value }));
 const visibleTreeNodes = computed(() => visibleWorkTree.value.nodes);
 const nodeMap = computed(() => new Map(visibleTreeNodes.value.map(item => [item.id, item])));
 /** 生成范围只接受正式树节点，待采用候选保留阅读和原任务修订入口。 */

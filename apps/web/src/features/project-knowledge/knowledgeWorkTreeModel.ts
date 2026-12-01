@@ -149,7 +149,8 @@ export function knowledgeDocumentSession(runs: KnowledgeGenerationRunView[], con
 }
 
 /** 正式结构优先；已处理的最新正文仍占据版本位置，旧版不会回到待确认。 */
-export function knowledgeLibraryTree(nodes: KnowledgeAssetNode[], states: KnowledgeAssetNodeState[], runs: KnowledgeGenerationRunView[], changes: KnowledgePendingChangeNode[], latestRevisionIds?: Record<string, string>) {
+export function knowledgeLibraryTree(nodes: KnowledgeAssetNode[], states: KnowledgeAssetNodeState[], runs: KnowledgeGenerationRunView[], changes: KnowledgePendingChangeNode[], latestRevisionIds?: Record<string, string>, options?: { pendingReady?: boolean }) {
+  const pendingReady = options?.pendingReady !== false;
   const official = new Map(nodes.filter(node => !node.archived).map(node => [node.id, node]));
   const all = new Map(official), updates: KnowledgeLibraryUpdate[] = [];
   const resultRuns = knowledgeResultRuns(runs).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -164,6 +165,14 @@ export function knowledgeLibraryTree(nodes: KnowledgeAssetNode[], states: Knowle
       generating.add(item.nodeId);
       generatingUpdates.add(`${run.id}:${item.nodeId}`);
     }
+  }
+  if (!pendingReady) {
+    const indexed = knowledgeWorkTree([...all.values()], []);
+    const generatingIds = [...generating].filter(id => all.has(id) && all.get(id)?.contentMode !== "directory" && !all.get(id)?.archived);
+    const generatingCounts = knowledgeWorkTree([...all.values()], generatingIds.map(nodeId => ({ nodeId, title: all.get(nodeId)!.title, count: 1 }))).counts;
+    return { nodes: [...all.values()], updates: [], aliases: new Map<string, string>(), counts: indexed.counts, targetCount: 0,
+      documentCounts: {}, structureCounts: {}, documentCount: 0, structureCount: 0,
+      generatingIds, generatingCounts, generatingCount: generatingIds.length, pendingCount: 0, newIds: [] };
   }
   const seen = new Map<string, string>(), aliases = new Map<string, string>();
   const dismissals = runs.flatMap(run => run.dismissals?.filter(item => item.revisionId !== null) ?? []);

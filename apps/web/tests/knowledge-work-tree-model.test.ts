@@ -7,6 +7,18 @@ const nodes = [node("root"), node("pending", "root"), node("done", "root"), node
 const item = (nodeId: string, status: KnowledgeGenerationItem["status"]): KnowledgeGenerationItem => ({ id: nodeId, nodeId, title: nodeId, status, expectedHash: null, inheritedInstructions: "", instructions: "", revisionId: status === "completed" ? `revision-${nodeId}` : null, error: null });
 const run = (items: KnowledgeGenerationItem[], date = "2026-09-24"): KnowledgeGenerationRunView => ({ schemaVersion: 1, id: date, createdAt: date, mode: "batch", nodeId: null, engine: "codex", model: null, effort: null, prompt: "", treeHash: null, proposedTree: null, rationale: "", gaps: [], phase: "completed", active: false, activeItemId: null, items, error: null });
 
+test("节点状态未就绪时不把历史候选渲染成变更，但保留生成中状态", () => {
+  const pendingResult = knowledgeLibraryTree(nodes, [], [run([item("pending", "completed")])], [], undefined, { pendingReady: false });
+  assert.equal(pendingResult.updates.length, 0);
+  assert.equal(pendingResult.targetCount, 0);
+  assert.equal(pendingResult.documentCount, 0);
+  assert.equal(pendingResult.documentCounts.pending, undefined);
+  const active = { ...run([item("pending", "pending")]), active: true, activeItemId: "pending" };
+  const generating = knowledgeLibraryTree(nodes, [], [active], [], undefined, { pendingReady: false });
+  assert.equal(generating.generatingCount, 1);
+  assert.equal(generating.generatingCounts.pending, 1);
+});
+
 test("文件会话按确切候选和版本映射，多候选未选择时不猜测", () => {
   const first = { ...run([{ ...item("pending", "completed"), revisionId: "r1", executionThreadId: "work-1" }]), id: "run-1" };
   const second = { ...run([{ ...item("pending", "completed"), revisionId: "r2", executionThreadId: "work-2" }]), id: "run-2" };
