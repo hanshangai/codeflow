@@ -308,7 +308,7 @@ async function installKnowledgeScenario(page: Page, options: { empty?: boolean; 
     await json(route, { ok: true, data });
   });
   return {
-    threadId, ordinaryThreadId, calls, longTitle, summaries, savedDraftByThreadId,
+    threadId, ordinaryThreadId, calls, longTitle, summaries, savedDraftByThreadId, prefsByThreadId,
     setRun: (value: Run) => { run = value; },
     /** 文件会话已收到真实运行态，后续发送只追加用户消息。 */
     startFileTurn: (id: string) => {
@@ -813,6 +813,25 @@ test.describe("项目知识库资产协作", () => {
     await expect(page.getByTestId("knowledge-session-restriction")).toHaveCount(0);
     await expect(assistant.getByRole("button", { name: "添加附件", exact: true })).toBeEnabled();
     await expect(assistant.getByRole("button", { name: "终止", exact: true })).toBeEnabled();
+    await assistant.getByRole("button", { name: "设置", exact: true }).click();
+    const settings = page.getByRole("tooltip");
+    await expect(settings.getByText("交互模式", { exact: true })).toBeVisible();
+    const accessMode = settings.locator(".composer__access-select");
+    await expect(accessMode).not.toHaveClass(/ant-select-disabled/u);
+    await accessMode.locator(".ant-select-selector").click();
+    const accessOptions = page.locator(".ant-select-dropdown:not(.ant-select-dropdown-hidden)");
+    await expect(accessOptions).toBeVisible();
+    await accessOptions.getByText("自动执行", { exact: true }).click();
+    await expect(accessMode).toContainText("自动执行");
+    const planMode = settings.getByRole("switch", { name: "计划模式", exact: true });
+    await expect(planMode).toBeEnabled();
+    await planMode.click();
+    await expect(planMode).toBeChecked();
+    await expect.poll(() => scenario.calls.prefs.some(prefs => prefs.threadId === "knowledge-generation-root"
+      && (prefs.prefs as RequestBody)?.accessMode === null
+      && (prefs.prefs as RequestBody)?.planMode === true)).toBe(true);
+    await expect(settings.getByText("上下文", { exact: true })).toBeVisible();
+    await assistant.getByRole("button", { name: "设置", exact: true }).click();
     await input.fill("请修订报告中的错误，保留其他正确内容");
     await expect(page.locator(".composer__send-btn")).toBeEnabled();
     await expect(page.getByTestId("knowledge-updates").getByTestId("knowledge-adoption-restriction")).toContainText("本批任务");
@@ -4780,7 +4799,7 @@ test.describe("项目知识库资产协作", () => {
     await page.getByRole("tablist", { name: "知识库工作区" }).getByRole("tab", { name: "变更", exact: true }).click();
     await expect(preview.locator(".revision-diff")).toBeVisible();
     expect((await preview.boundingBox())!.height).toBe(previewHeight);
-    await expect(preview).toContainText("复检发现 1 个阻断问题");
+    await expect(preview).toContainText("复检发现 1 个阻断问题，请按“复检报告”修订");
     await expect(updates.getByRole("button", { name: "采用此版本", exact: true })).toBeDisabled();
     expect(scenario.calls.adopts).toHaveLength(0);
     expect(scenario.calls.applies).toBe(0);
@@ -4830,7 +4849,7 @@ test.describe("项目知识库资产协作", () => {
     await openKnowledge(page, scenario.threadId);
     await page.getByTestId("knowledge-tree").getByRole("button", { name: "功能说明", exact: true }).click();
     const updates = page.getByTestId("knowledge-updates"), preview = page.getByTestId("knowledge-build-preview");
-    await expect(preview).toContainText("复检发现 1 个阻断问题");
+    await expect(preview).toContainText("复检发现 1 个阻断问题，请按“复检报告”修订");
     await expect(updates.getByRole("button", { name: "采用此版本", exact: true })).toBeDisabled();
     await page.getByRole("tablist", { name: "知识库工作区" }).getByRole("tab", { name: "复检报告", exact: true }).click();
     const report = preview.getByTestId("knowledge-review-report");

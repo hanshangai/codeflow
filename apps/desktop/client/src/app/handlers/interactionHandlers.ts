@@ -366,6 +366,9 @@ async function startThreadFollowUpTurn(ctx: ApiHandlerContext, input: {
 
   const persistedThread = await withInteractionDatabase(ctx, input.threadId, () => {
   const persistedThread = ctx.db.threads.get(input.threadId);
+  const knowledgeThread = persistedThread?.threadSubtype === "knowledge-conversation" || persistedThread?.threadSubtype === "knowledge-assets";
+  const accessMode = knowledgeThread ? persistedThread?.accessMode ?? "read-only" : input.accessMode;
+  const planMode = knowledgeThread && Boolean(persistedThread?.planMode);
   assertClientReasoningEffortSupported(
     ctx.db,
     thread.engine,
@@ -375,13 +378,13 @@ async function startThreadFollowUpTurn(ctx: ApiHandlerContext, input: {
   ctx.db.threads.updatePrefs(input.threadId, {
     model: persistedThread?.model ?? null,
     effort: persistedThread?.effort ?? null,
-    accessMode: input.accessMode,
-    planMode: false,
+    accessMode,
+    planMode,
     autoCompactPct: persistedThread?.autoCompactPct ?? null,
     contextWindow: persistedThread?.contextWindow ?? null,
     serviceTier: persistedThread?.serviceTier ?? null,
   });
-  return persistedThread;
+  return persistedThread ? { ...persistedThread, accessMode, planMode } : null;
   });
 
   const turnId = `turn_${crypto.randomUUID()}` as TurnId;
@@ -418,6 +421,7 @@ async function startThreadFollowUpTurn(ctx: ApiHandlerContext, input: {
   knowledgeTurn = await withInteractionDatabase(ctx, turnId, () => createKnowledgeConversationTurn({
     db: ctx.db, store: new KnowledgeAssetStore(workspacePath), workspaceId: input.workspaceId, threadId: input.threadId,
     turnId, engine: thread.engine, model: persistedThread?.model ?? null, effort: persistedThread?.effort ?? null,
+    accessMode: persistedThread?.accessMode ?? "read-only", planMode: Boolean(persistedThread?.planMode),
     prompt: input.text, isActive, sharedContext: input.sharedContext, trustedActor: input.trustedActor,
   }));
    // 审批续跑沿用普通研发会话边界；节点讨论等子类型不自动注入知识。
@@ -487,9 +491,9 @@ async function startThreadFollowUpTurn(ctx: ApiHandlerContext, input: {
           }
           : null,
         workMode,
-        planMode: false,
+        planMode: Boolean(persistedThread?.planMode),
         images: [],
-        accessMode: persistedThread?.threadSubtype === "knowledge-conversation" ? "read-only" : input.accessMode,
+        accessMode: persistedThread?.accessMode ?? input.accessMode,
         model: persistedThread?.model ?? undefined,
         effort: persistedThread?.effort ?? undefined,
         autoCompactPct: persistedThread?.autoCompactPct ?? undefined,

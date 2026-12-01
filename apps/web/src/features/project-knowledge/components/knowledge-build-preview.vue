@@ -82,7 +82,7 @@ const reviewGuidance = computed(() => {
   if (productDocument.value && report?.outcome === "issues" && !report.stale) return "原文有问题，请更新资料后重新导入并复检。";
   if (!canReviewVersion.value && (report?.stale || report?.outcome !== "issues")) return "已有更新的待采用版本，请选择最新版本复检。";
   if (report?.stale) return "复检依据已变化，请重新复检。";
-  if (report?.outcome === "issues") return `复检发现 ${report.issues.filter(issue => issue.severity === "error").length} 个阻断问题，请按报告修订。`;
+  if (report?.outcome === "issues") return `复检发现 ${report.issues.filter(issue => issue.severity === "error").length} 个阻断问题，请按“复检报告”修订。`;
   if (failure) return "复检未完成，请重新复检。";
   return "文档尚未复检，通过后可采用。";
 });

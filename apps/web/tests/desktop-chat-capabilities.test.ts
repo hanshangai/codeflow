@@ -89,6 +89,36 @@ test("本机离线普通会话开放附件、Slash/技能和文件提示，受�
   assert.equal(values.composerPlaceholder.value, "输入消息");
 });
 
+test("知识会话设置复用主会话交互控件并应用权限与计划模式", () => {
+  const lock = (isNodeDiscussionThread: boolean, isKnowledgeSession: boolean) => evaluate("composer", ["accessModeLocked"], {
+    isNodeDiscussionThread: vue.ref(isNodeDiscussionThread), isKnowledgeSession: vue.ref(isKnowledgeSession),
+  }).accessModeLocked.value;
+  assert.equal(lock(false, true), false);
+  assert.equal(lock(true, false), true);
+  const updates: unknown[] = [];
+  const prefs = vue.ref({ accessMode: "full-access", planMode: true });
+  const values = evaluate("composer", ["accessMode", "planMode"], {
+    effectiveThreadPrefs: prefs, isKnowledgeSession: vue.ref(true), accessModeLocked: vue.ref(false),
+    PRODUCT_DEFAULT_THREAD_PREFS: { accessMode: "current", planMode: false },
+    patchThreadPrefs: (patch: unknown) => updates.push(patch), notifyModelPrefsChange() {},
+  });
+  assert.equal(values.accessMode.value, "full-access");
+  assert.equal(values.planMode.value, true);
+  values.accessMode.value = "read-only";
+  values.planMode.value = false;
+  assert.deepEqual(JSON.parse(JSON.stringify(updates)), [{ accessMode: "read-only" }, { planMode: null }]);
+
+  const controls = renderEntry("composer", "composer__settings-group", {
+    accessModeLocked: false, composerWriteBlocked: false,
+    settingsHelp: { accessMode: "访问模式", planMode: "计划模式" },
+    accessModeOptions: [], accessMode: "full-access", planMode: true,
+  });
+  const access = controls.find(node => node.type === "a-select");
+  const plan = controls.find(node => node.type === "a-switch");
+  assert.equal(access?.props?.disabled, false);
+  assert.equal(plan?.props?.disabled, false);
+});
+
 test("本机附件和上下文入口真实渲染，并保留只读与 H5 条件", () => {
   const base = { props: { surface: "default" }, localChatReady: true, composerWriteBlocked: false, handleOpenFilePicker() {},
     engine: "codex", stableTokenUsage: null, effectiveContextWindow: 200000, contextActionsDisabled: false, handleCompactContext() {}, handleResetContext() {} };
@@ -314,7 +344,7 @@ test("真实发送分支允许本机空云会话执行维护命令，远程仍�
         snapshotDraft: () => ({ text: `/${action}` }), currentComposerInputSubmission: vue.ref({ mode: "host-action", action, rawText: `/${action}` }),
         imageAttachments: vue.ref([]), textFileAttachments: vue.ref([]), pathReferences: vue.ref([]), skillMentions: vue.ref([]),
         threadQueueStore: { itemCountFor: () => 0 }, resolveRoleIdForSend: () => null, validateComposerActionSubmission: () => null,
-        composerWriteBlocked: vue.ref(false), composerWriteBlockedReason: vue.ref(""), sending: vue.ref(false), sendingViaQueue: vue.ref(false), currentClientItemId: vue.ref("draft"),
+        canSubmitDuringTurn: vue.ref(true), composerWriteBlocked: vue.ref(false), composerWriteBlockedReason: vue.ref(""), sending: vue.ref(false), sendingViaQueue: vue.ref(false), currentClientItemId: vue.ref("draft"),
         executeCodexHostAction: async (submission: { action: string }) => { commands.push(submission.action); return { successMessage: "命令已执行" }; },
         clearSubmittedDraftAfterSuccess() {}, message: { warning: (value: string) => warnings.push(value), success() {}, error(error: unknown) { throw error; } },
       });

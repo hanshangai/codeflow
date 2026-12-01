@@ -42,7 +42,8 @@ import { assertClientReasoningEffortSupported } from "../../engines/engineModelC
 import { resolveRuntimeThreadPrefsWithCatalogDefaults } from "../../engines/engineModelCatalogRuntime.js";
 import { hasExplicitThreadInputContract } from "../../engines/threadInputActions.js";
 import { logger } from "../../logger.js";
-import { knowledgeTaskOwnerThreadIds } from "../../knowledge/knowledgeConversationService.js";
+import { isKnowledgeExecutionThreadActive, knowledgeTaskOwnerThreadIds } from "../../knowledge/knowledgeConversationService.js";
+import { KnowledgeAssetStore } from "../../knowledge/knowledgeAssetStore.js";
 import { retryPendingTurnTerminal, settleTerminatedCodexTurnOnce } from "../turnInterrupt.js";
 import type { ThreadDeletionTask } from "../../db/repos/threadRepo.js";
 import type { WorkspaceWriteLease } from "../../workspace-migration/workspaceOperationGate.js";
@@ -1775,7 +1776,7 @@ function normalizeInitialThreadPrefs(threadSubtype: ThreadSubtype | null, raw: u
     serviceTier: prefs.serviceTier === undefined ? undefined : prefs.serviceTier === "fast" ? "fast" : null,
     roleId: threadSubtype == null ? normalizeRoleId(prefs.roleId) : null,
   };
-  if (threadSubtype === "node-discussion" || threadSubtype === "knowledge-assets") {
+  if (threadSubtype === "node-discussion" || threadSubtype === "knowledge-review") {
     normalized.accessMode = "read-only";
     normalized.planMode = false;
   }
@@ -1857,9 +1858,11 @@ function normalizeLockedThreadPrefs(
   if (has("contextWindow")) normalized.contextWindow = normalizeContextWindow(prefs.contextWindow);
   if (has("serviceTier")) normalized.serviceTier = prefs.serviceTier === "fast" ? "fast" : null;
   if (thread.threadSubtype == null && has("roleId")) normalized.roleId = normalizeRoleId(prefs.roleId);
-  if (thread.threadSubtype === "node-discussion" || thread.threadSubtype === "knowledge-conversation" || thread.threadSubtype === "knowledge-assets") {
+  if (thread.threadSubtype === "node-discussion" || thread.threadSubtype === "knowledge-review") {
     normalized.accessMode = "read-only";
     normalized.planMode = false;
+  }
+  if (thread.threadSubtype === "node-discussion" || thread.threadSubtype === "knowledge-conversation" || thread.threadSubtype === "knowledge-assets") {
     normalized.knowledgeEnabled = false;
   }
   return normalized;
@@ -2011,7 +2014,11 @@ export async function handleThreadsUpdatePrefs(ctx: ApiHandlerContext, req: ApiR
   if (explicitPlanMode || explicitAccessMode) {
     const session = ctx.sessions.getExisting(thread.id);
     const applyPermissionPrefs = session?.applyPermissionPrefs?.bind(session);
-    if (applyPermissionPrefs && session?.hasActiveTurn()) {
+    const workspacePath = ctx.workspaces.get(thread.workspaceId);
+    if (thread.threadSubtype === "knowledge-assets" && session?.hasActiveTurn() && workspacePath
+      && isKnowledgeExecutionThreadActive(new KnowledgeAssetStore(workspacePath), thread.id)) {
+      permissionModeWarning = "偏好已保存；后台任务按启动时的权限与计划模式完成，设置将在任务结束后的新回合生效。";
+    } else if (applyPermissionPrefs && session?.hasActiveTurn()) {
       try {
         await applyPermissionPrefs({
           ...(explicitPlanMode ? { planMode: normalizedPrefs.planMode ?? false } : {}),

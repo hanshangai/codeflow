@@ -1901,8 +1901,8 @@ async function onThreadsSendMessage(ctx: ApiHandlerContext, req: ApiRequestMessa
   // 无运行中的回合时，新输入解除中断造成的队列暂停。
   await resumeInterruptedQueueForNewInput(ctx, { workspaceId, threadId });
 
-  const effectivePlanMode = persistedThread?.threadSubtype === "node-discussion" || isKnowledgeChatThread || isKnowledgeExecutionThread ? false : planMode;
-  let effectiveAccessMode = persistedThread?.threadSubtype === "node-discussion" || isKnowledgeChatThread || isKnowledgeExecutionThread
+  const effectivePlanMode = persistedThread?.threadSubtype === "node-discussion" ? false : planMode;
+  let effectiveAccessMode = persistedThread?.threadSubtype === "node-discussion"
     ? "read-only"
     : (accessMode ?? persistedThread?.accessMode ?? null);
   if (persistedThread?.threadType === "chat" && !persistedThread.threadSubtype) {
@@ -3000,6 +3000,8 @@ async function continueThreadTurnWithManagedServices(
       engine: input.engine,
       model: input.model,
       effort: input.effort,
+      accessMode: input.accessMode,
+      planMode: input.planMode,
       prompt: input.displayText,
       sharedContext: input.sharedWorkspaceToolContext,
       trustedActor: input.knowledgeConversationActor,

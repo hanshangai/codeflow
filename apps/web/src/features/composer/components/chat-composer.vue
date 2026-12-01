@@ -1636,15 +1636,15 @@ const effort = computed({
 });
 
 const accessMode = computed<AccessMode>({
-  get: () => isKnowledgeSession.value ? "read-only" : (effectiveThreadPrefs.value?.accessMode ?? PRODUCT_DEFAULT_THREAD_PREFS.accessMode),
-  set: (v: AccessMode) => { if (!isKnowledgeSession.value) patchThreadPrefs({
+  get: () => effectiveThreadPrefs.value?.accessMode ?? PRODUCT_DEFAULT_THREAD_PREFS.accessMode,
+  set: (v: AccessMode) => { if (!accessModeLocked.value) patchThreadPrefs({
     accessMode: v === PRODUCT_DEFAULT_THREAD_PREFS.accessMode ? null : v,
   }); },
 });
 
 const planMode = computed<boolean>({
-  get: () => !isKnowledgeSession.value && Boolean(effectiveThreadPrefs.value?.planMode ?? PRODUCT_DEFAULT_THREAD_PREFS.planMode),
-  set: (v: boolean) => { if (!isKnowledgeSession.value) patchThreadPrefs({ planMode: v ? true : null }); },
+  get: () => Boolean(effectiveThreadPrefs.value?.planMode ?? PRODUCT_DEFAULT_THREAD_PREFS.planMode),
+  set: (v: boolean) => { if (!accessModeLocked.value) patchThreadPrefs({ planMode: v ? true : null }); },
 });
 const fastModeAvailable = computed(() => !isKnowledgeSession.value && engine.value === "codex" && resolvedModelInfo.value?.supportsFastMode === true);
 const fastModeCapabilityKnown = computed(() => engine.value !== "codex" || resolvedModelInfo.value != null);
@@ -1672,9 +1672,7 @@ const selectedRoleId = computed<RoleId | undefined>({
     patchThreadPrefs({ roleId: value ? (String(value).trim() as RoleId) : null }, { immediateSave: true });
   },
 });
-const accessModeLocked = computed(() => isNodeDiscussionThread.value || isKnowledgeSession.value);
-/** 交互模式设置组可见性：节点讨论和知识会话的执行/计划模式由宿主强制锁定，整组不展示。 */
-const interactionSettingsVisible = computed(() => !accessModeLocked.value);
+const accessModeLocked = computed(() => isNodeDiscussionThread.value);
 
 /** 只提交当前作用域的最新 Agent 结果；恢复、切换和卸载会使旧请求失效。 */
 async function refreshComposerRoles(): Promise<void> {
@@ -1895,11 +1893,6 @@ const showAutoCompactControl = computed(() =>
 const showContextSettings = computed(() =>
   showAutoCompactControl.value || showContextWindowInfo.value
 );
-/** 设置弹出层是否有内容可显示（避免空 popover） */
-const hasSettingsContent = computed(() =>
-  interactionSettingsVisible.value || showContextSettings.value
-);
-
 const autoCompactMin = 50;
 const autoCompactMax = 99;
 
@@ -3965,7 +3958,7 @@ defineExpose({ prefill, appendText, attachTextFile, sendExternalText, canAcceptE
               placement="topLeft"
               placeholder="Effort"
             />
-            <!-- 执行/计划模式已统一放入设置弹层；知识与节点讨论会话由 interactionSettingsVisible 隐藏。 -->
+            <!-- 执行/计划模式统一放入完整设置弹层。 -->
             <span v-if="fastModeAvailable" class="composer__toolbar-sep" />
 
             <a-tooltip v-if="fastModeAvailable" :title="settingsHelp.fastMode" placement="top" color="var(--app-panel-bg)"
@@ -4028,10 +4021,10 @@ defineExpose({ prefill, appendText, attachTextFile, sendExternalText, canAcceptE
           <a-button v-else size="small" type="text" :disabled="true" aria-label="常用提示词" title="登录账号后使用常用提示词"><SnippetsOutlined /></a-button>
           <RelayBalanceReminder v-if="!localChatReady" ref="relayBalanceReminderRef" :engine="engine" :provider-id="selectedModelProviderId" />
 
-          <a-popover v-if="hasSettingsContent" :open="settingsOpen" trigger="click" placement="topRight" @open-change="onSettingsVisibleChange">
+          <a-popover :open="settingsOpen" trigger="click" placement="topRight" @open-change="onSettingsVisibleChange">
             <template #content>
               <div class="composer__settings">
-                <div v-if="interactionSettingsVisible" class="composer__settings-group">
+                <div class="composer__settings-group">
                   <div class="composer__settings-group-title">交互模式</div>
                   <div class="composer__settings-row">
                     <div class="composer__settings-label">
@@ -4046,7 +4039,7 @@ defineExpose({ prefill, appendText, attachTextFile, sendExternalText, canAcceptE
                       size="small"
                       class="composer__access-select"
                       :options="accessModeOptions"
-                      :disabled="composerWriteBlocked || planMode"
+                      :disabled="composerWriteBlocked || accessModeLocked"
                       popup-class-name="composer__access-dropdown"
                       :dropdown-match-select-width="false"
                       placement="topLeft"
@@ -4066,7 +4059,7 @@ defineExpose({ prefill, appendText, attachTextFile, sendExternalText, canAcceptE
                     <a-switch
                       v-model:checked="planMode"
                       size="small"
-                      :disabled="composerWriteBlocked"
+                      :disabled="composerWriteBlocked || accessModeLocked"
                       aria-label="计划模式"
                     />
                   </div>

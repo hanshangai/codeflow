@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { extractTurnErrorMetadata, type ConversationEventInput, type EngineType, type KnowledgeGenerationRun, type KnowledgeConversationSummary, type ThreadId, type TurnId, type WorkspaceId, type SharedWorkspaceId, type KnowledgeAssetActorContext } from "@codeflowai/shared";
+import { extractTurnErrorMetadata, type AccessMode, type ConversationEventInput, type EngineType, type KnowledgeGenerationRun, type KnowledgeConversationSummary, type ThreadId, type TurnId, type WorkspaceId, type SharedWorkspaceId, type KnowledgeAssetActorContext } from "@codeflowai/shared";
 import type { ClientDb } from "../db/clientDb.js";
 import type { PersistedThread } from "../db/repos/threadRepo.js";
 import type { SharedWorkspaceToolExecutionContext } from "../app/sharedWorkspaceToolPolicy.js";
@@ -47,6 +47,14 @@ function* knowledgeExecutionBindings(store: KnowledgeAssetStore, threadId: strin
       else if (item.review?.executionThreadId === threadId) yield { run, item, kind: "review" };
     }
   }
+}
+/** 识别当前会话是否归属仍在执行的后台生成、复检或规划任务。 */
+export function isKnowledgeExecutionThreadActive(store: KnowledgeAssetStore, threadId: string): boolean {
+  return store.listRuns().some(run => {
+    const bound = run.planningThreadId === threadId || run.items.some(item => item.executionThreadId === threadId
+      || item.review?.executionThreadId === threadId || item.review?.parentThreadId === threadId);
+    return bound && store.isRunExecuting(run.id);
+  });
 }
 function allowed(input: ConversationInput, thread: PersistedThread, conversation: ConversationRecord): boolean {
   if (thread.workspaceId !== input.workspaceId || thread.threadType !== "chat" || thread.threadSubtype !== "knowledge-conversation" || thread.archived) return false;
@@ -109,7 +117,7 @@ export function requireKnowledgeConversationOwner(input: ConversationInput & { t
 
 type TurnInput = {
   db: ClientDb; store: KnowledgeAssetStore; workspaceId: string; threadId: string; turnId: string;
-  engine: EngineType; model: string | null; effort: string | null; prompt: string;
+  engine: EngineType; model: string | null; effort: string | null; accessMode: AccessMode; planMode: boolean; prompt: string;
   isActive: () => boolean; sharedContext?: SharedWorkspaceToolExecutionContext | null;
   trustedActor?: KnowledgeConversationActor | null;
 };
@@ -287,12 +295,15 @@ export function createKnowledgeConversationTurn(input: TurnInput) {
       boundNodeShape,
       "围绕专题问题归纳有直接证据的事实；完成后删除重复和无依据内容，不引入新事实，不按固定章节补齐全文。",
       "文档用 knowledge.asset.submit 提交；先读节点取得 currentHash 作为 expectedHash，来源使用 source.read 返回的完整指纹。批量资产按节点逐次提交，停止前已提交的资产会保留；已有正文的新版本等待采用。",
-      "不得直接修改知识文件或业务源码。普通文字不算已交付；工具成功后解释交付物。已有正文的新版本等待采用，不可宣称已覆盖。",
+      `当前访问模式为 ${input.accessMode}，按该模式使用主会话提供的工作区能力。${input.accessMode === "read-only" ? "当前会话不得写入工作区文件。" : "知识库正式正文仍须通过 knowledge.asset.submit 提交，以保留来源和版本记录。"}${input.planMode ? "当前计划模式开启，只分析和规划，不执行写入。" : ""}普通文字不算知识资产交付；工具成功后解释交付物。已有正文的新版本等待采用，不可宣称已覆盖。`,
       "用户明确要求保存目录要求时通过计划提交节点 instructions；保存项目默认要求时在项目根范围提交 projectInstructions。区分事实、推断和缺口，引用直接证据。",
     ].join("\n"),
     execute(toolId: string, raw: unknown): HostToolExecutionResult {
       assertActive();
       if (!registry.tools.some(t => String(t.toolId) === toolId)) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_TOOL_UNKNOWN", "未注册的知识工具", 400);
+      if (input.planMode && toolId === "knowledge.asset.submit") {
+        throw new KnowledgeAssetError("KNOWLEDGE_ASSET_PLAN_MODE", "计划模式下不能提交知识正文，请关闭计划模式后重新发送");
+      }
       if (toolId === "knowledge.plan.read") {
         const offset = knowledgeRecord(raw).offset ?? 0;
         if (!Number.isSafeInteger(offset) || Number(offset) < 0) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "计划分页位置无效", 400);

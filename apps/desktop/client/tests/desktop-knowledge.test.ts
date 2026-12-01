@@ -100,13 +100,71 @@ test("本机知识讨论和文件工作会话可保存偏好及草稿，隐藏�
   for (const [threadType, threadSubtype] of [["chat", "knowledge-conversation"], ["orchestration", "knowledge-assets"]] as const) {
     const threadId = `local-${threadSubtype}` as ThreadId;
     f.db.threads.create({ id: threadId, workspaceId: f.workspaceId, title: "规格会话", engine: "codex", threadType, threadSubtype });
-    const response = await f.call("threads.updatePrefs", { threadId, prefs: { accessMode: "read-only" } });
+    const response = await f.call("threads.updatePrefs", { threadId, prefs: { accessMode: "full-access", planMode: true } });
     assert.equal(response.status, 200, JSON.stringify(response.body));
+    assert.equal(f.db.threads.get(threadId)?.accessMode, "full-access");
+    assert.equal(f.db.threads.get(threadId)?.planMode, true);
     assert.equal((await f.call("threads.draft.save", { threadId, draft: { text: "继续核对", images: [], files: [] } })).status, 200);
   }
   const threadId = "review" as ThreadId;
   f.db.threads.create({ id: threadId, workspaceId: f.workspaceId, title: "复检", engine: "codex", threadType: "orchestration", threadSubtype: "knowledge-review" });
   assert.equal((await f.call("threads.updatePrefs", { threadId, prefs: { accessMode: "full-access" } })).status, 400);
+});
+
+test("知识会话应用用户选择的访问模式和计划模式到实际回合", async t => {
+  const f = fixture(t);
+  const created = await f.call("knowledge.assets.conversation.create", { nodeId: null, engine: "codex" });
+  const threadId = (created.body as any).data.threadId as ThreadId;
+  await f.call("knowledge.assets.conversation.connect", { threadId });
+  const prefs = await f.call("threads.updatePrefs", { threadId, prefs: { accessMode: "full-access", planMode: true } });
+  assert.equal(prefs.status, 200, JSON.stringify(prefs.body));
+
+  let actual: { accessMode?: string; planMode?: boolean } | undefined;
+  let planWrite: { ok: boolean; code?: string } | undefined;
+  f.setProvider(async input => {
+    actual = input;
+    planWrite = await input.executeHostTool({ toolId: "knowledge.asset.submit", accessMode: input.accessMode, toolInput: {
+      content: "# 不应提交", sources: [{ kind: "requirement", requirement: "事实依据", relation: "用户要求" }],
+    } });
+  });
+  const sent = await f.call("threads.sendMessage", { threadId, text: "先给计划，不要修改文件", accessMode: "full-access", planMode: true });
+  assert.equal(sent.status, 200, JSON.stringify(sent.body));
+  const turnId = (sent.body as any).turnId;
+  await waitFor(() => Boolean(f.db.turns.get(turnId) && f.db.turns.get(turnId)?.status !== "started"));
+  assert.equal(f.db.turns.get(turnId)?.status, "completed");
+  assert.equal(actual?.accessMode, "full-access");
+  assert.equal(actual?.planMode, true);
+  assert.equal(planWrite?.ok, false);
+  assert.equal(planWrite?.code, "KNOWLEDGE_ASSET_PLAN_MODE");
+});
+
+test("后台知识任务保存新权限偏好但不切换当前执行回合", async t => {
+  const f = fixture(t);
+  const node = { id: "feature", parentId: null, title: "功能规格", orderKey: "1", summary: "", tags: [], instructions: "", sourceScope: [] };
+  f.store.saveTree({ schemaVersion: 1, instructions: "", nodes: [node] }, null);
+  const owner = (await f.call("knowledge.assets.conversation.create", { nodeId: null, engine: "codex" })).body as any;
+  const workThread = "active-work" as ThreadId;
+  f.db.threads.create({ id: workThread, workspaceId: f.workspaceId, title: "功能规格", engine: "codex", threadType: "orchestration", threadSubtype: "knowledge-assets" });
+  const generated = await f.call("knowledge.assets.generate", { requestId: "active-prefs", mode: "batch", ownerThreadId: owner.data.threadId,
+    selectedNodeIds: [node.id], includeDescendants: false, strategy: "all", prompt: "", treeHash: f.store.readTree().hash, engine: "codex" });
+  assert.equal(generated.status, 200, JSON.stringify(generated.body));
+  const run = f.store.readRun((generated.body as any).data.id);
+  run.items[0]!.executionThreadId = workThread;
+  f.store.saveRun(run);
+  const release = f.store.claimRunExecution(run.id);
+  let applied: unknown = null;
+  f.ctx.sessions.hasActiveTurn = threadId => threadId === workThread;
+  f.ctx.sessions.getExisting = () => ({ hasActiveTurn: () => true, applyPermissionPrefs: async prefs => { applied = prefs; } }) as any;
+  try {
+    const updated = await f.call("threads.updatePrefs", { threadId: workThread, prefs: { accessMode: "full-access", planMode: true } });
+    assert.equal(updated.status, 200, JSON.stringify(updated.body));
+    assert.equal((updated.body as any).permissionModeWarning, "偏好已保存；后台任务按启动时的权限与计划模式完成，设置将在任务结束后的新回合生效。");
+    assert.equal(f.db.threads.get(workThread)?.accessMode, "full-access");
+    assert.equal(f.db.threads.get(workThread)?.planMode, true);
+    assert.equal(applied, null, "当前后台生成回合保留启动时权限");
+  } finally {
+    release();
+  }
 });
 
 test("文件会话的补充消息送入当前生成或复检回合，重试不重复追加", async t => {

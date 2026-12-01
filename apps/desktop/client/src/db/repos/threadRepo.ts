@@ -1936,14 +1936,14 @@ function normalizeThreadPrefsInput(
     serviceTier: prefs.serviceTier === undefined ? undefined : normalizeServiceTier(prefs.serviceTier),
     roleId: threadSubtype == null ? normalizeRoleId(prefs.roleId) : null,
   };
-  if (threadSubtype === "node-discussion" || threadSubtype === "knowledge-conversation" || threadSubtype === "knowledge-assets" || threadSubtype === "knowledge-review") {
+  if (threadSubtype === "node-discussion" || threadSubtype === "knowledge-review") {
     normalized.accessMode = "read-only";
     normalized.planMode = false;
   }
   return normalized;
 }
 
-/** 内部知识执行始终只读，模型偏好沿用现有目录解析入口。 */
+/** 后台复检与节点讨论固定只读；交互知识会话沿用用户保存的权限模式。 */
 function resolvePersistedThreadPrefs(
   engine: EngineType,
   threadSubtype: ThreadSubtype | null,
@@ -1955,8 +1955,8 @@ function resolvePersistedThreadPrefs(
   if (models === null) {
     return {
       ...(normalizedInput ?? {}),
-      accessMode: threadSubtype === "node-discussion" ? "read-only" : normalizedInput?.accessMode ?? null,
-      planMode: threadSubtype === "node-discussion" ? false : normalizedInput?.planMode ?? null,
+      accessMode: threadSubtype === "node-discussion" || threadSubtype === "knowledge-review" ? "read-only" : normalizedInput?.accessMode ?? null,
+      planMode: threadSubtype === "node-discussion" || threadSubtype === "knowledge-review" ? false : normalizedInput?.planMode ?? null,
       knowledgeEnabled,
     };
   }
@@ -1972,7 +1972,7 @@ function resolvePersistedThreadPrefs(
     serviceTier: resolved.serviceTier,
     roleId: normalizedInput?.roleId ?? null,
   };
-  if (threadSubtype === "node-discussion" || threadSubtype === "knowledge-conversation" || threadSubtype === "knowledge-assets" || threadSubtype === "knowledge-review") {
+  if (threadSubtype === "node-discussion" || threadSubtype === "knowledge-review") {
     persisted.accessMode = "read-only";
     persisted.planMode = false;
   }
