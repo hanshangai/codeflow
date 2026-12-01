@@ -34,6 +34,21 @@ test("SendIdempotencyCache: TTL 过期后命中变 null", async () => {
   assert.equal(cache.lookup(THREAD_A, "cid-1"), null);
 });
 
+test("SendIdempotencyCache: 追加在途时占位不随 TTL 或容量淘汰", () => {
+  const expired = new SendIdempotencyCache(0);
+  const turnId = "turn_in_flight" as TurnId;
+  expired.remember(THREAD_A, "pending", turnId, "pending");
+  assert.equal(expired.lookupEntry(THREAD_A, "pending")?.appendState, "pending");
+
+  const crowded = new SendIdempotencyCache();
+  crowded.remember(THREAD_A, "pending", turnId, "pending");
+  for (let index = 0; index < 100; index++) crowded.remember(THREAD_A, String(index), turnId);
+  assert.equal(crowded.lookupEntry(THREAD_A, "pending")?.appendState, "pending");
+
+  expired.remember(THREAD_A, "pending", turnId, "completed");
+  assert.equal(expired.lookupEntry(THREAD_A, "pending"), null);
+});
+
 test("SendIdempotencyCache: 空 / 空白 cid 直接返回 null + remember 不写入", () => {
   const cache = new SendIdempotencyCache();
   cache.remember(THREAD_A, "", "turn_x" as TurnId);

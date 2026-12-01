@@ -1416,7 +1416,7 @@ export class ClaudeThreadSession implements ThreadEngineSession {
   async appendInput(input: AppendTurnInput): Promise<AppendTurnResult> {
     (await this.withDatabase(() => this.assertNewOperationCredential()));
     const active = this.active;
-    if (!active || active.turnId !== input.turnId) throw new Error("当前 thread 没有可追加的 active turn");
+    if (!active || active.turnId !== input.turnId) throw new ActiveTurnInputClosedError();
     const child = active.child;
     if (!this.canAppendInput()) throw new ActiveTurnInputClosedError();
 

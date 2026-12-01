@@ -38,11 +38,7 @@ export function resolveKnowledgeThreadContext(
     break;
   }
   if (!result) return null;
-  result.busy = runs.some(run => run.adoptions?.some(receipt => !receipt.completed && !receipt.cancelled)) || runs.some(run => {
-    const related = result.kind === "规格讨论"
-      ? (run.ownerThreadId ?? run.threadId) === threadId
-      : run.planningThreadId === threadId || run.threadId === threadId || run.items.some(item => item.executionThreadId === threadId || item.review?.executionThreadId === threadId);
-    return related && run.active;
-  });
+  result.busy = runs.some(run => run.adoptions?.some(receipt => !receipt.completed && !receipt.cancelled))
+    || result.kind === "知识规划" && runs.some(run => run.planningThreadId === threadId && run.active);
   return result;
 }

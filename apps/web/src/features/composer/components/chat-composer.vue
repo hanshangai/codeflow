@@ -140,8 +140,6 @@ type Props = {
   allowQueue?: boolean;
   /** 嵌入页临时校验绑定时保留同一会话尚未发送的输入。 */
   preserveDraftOnDisable?: boolean;
-  /** 有写权限但暂不能发送的嵌入会话，仅放行文本草稿编辑与保存。 */
-  allowDraftWhenDisabled?: boolean;
   /** 主动推荐开关的可见性，由会话面板按工作流面板同源条件下发；H5 不渲染该开关。 */
   workflowToggleVisible?: boolean;
   /** H5 使用紧凑输入栏，运行参数统一由会话设置页维护。 */
@@ -152,7 +150,6 @@ const props = withDefaults(defineProps<Props>(), {
   surface: "default",
   allowQueue: true,
   preserveDraftOnDisable: false,
-  allowDraftWhenDisabled: false,
   workflowToggleVisible: false,
 });
 
@@ -285,11 +282,6 @@ const composerWriteBlocked = computed(() => (
   || !modelCatalogLoaded.value
   || workspaceSwitchFlushInProgress.value
   || sending.value
-));
-/** 草稿编辑独立于发送锁，连接和运行环境限制仍然生效。 */
-const draftInputBlocked = computed(() => (
-  props.disabled && !props.allowDraftWhenDisabled
-  || !composerConnected.value || !modelCatalogLoaded.value || workspaceSwitchFlushInProgress.value || sending.value
 ));
 const composerWriteBlockedReason = computed(() => {
   if (props.disabled) return "当前会话为只读状态";
@@ -1244,7 +1236,7 @@ async function prepareThreadSwitch(): Promise<ThreadDraftPayload> {
 
 /** 尾随防抖保存草稿，连续输入时最多等待固定上限。 */
 function scheduleDraftSave(): void {
-  if (draftHydrating.value || props.disabled && !props.allowDraftWhenDisabled || !composerConnected.value) return;
+  if (draftHydrating.value || props.disabled || !composerConnected.value) return;
   clearDraftSaveTimer();
   const now = Date.now();
   if (!draftDirtySince) draftDirtySince = now;
@@ -1282,7 +1274,7 @@ async function loadThreadDraft(
   token: number,
   opts?: { silent?: boolean; force?: boolean },
 ): Promise<void> {
-  if (props.disabled && !props.allowDraftWhenDisabled) {
+  if (props.disabled) {
     if (token !== draftLoadToken) return;
     currentDraftVersion.value = null;
     draftScopeHydrated.value = false;
@@ -1334,7 +1326,7 @@ watch(() => presence.isCurrentWorkspaceClientOnline, (online, wasOnline) => {
   if (!online || wasOnline || draftScopeHydrated.value || draftHydrating.value) return;
   const workspaceId = props.workspaceId, threadId = props.threadId;
   if (!workspaceId || !threadId || !composerConnected.value) return;
-  if (props.disabled && !props.allowDraftWhenDisabled) return;
+  if (props.disabled) return;
   if (props.activationManaged) {
     const activation = chat.threadActivationForThread(threadId);
     if (activation.threadId !== threadId) return;
@@ -1351,7 +1343,7 @@ function reconcileDraftVersionSignal(nextVersion: number | null): boolean {
     if (activation.threadId !== props.threadId) return false;
     if (activation.phase !== "settled" && activation.phase !== "invalidated") return false;
   }
-  if (props.disabled && !props.allowDraftWhenDisabled || !composerConnected.value) return false;
+  if (props.disabled || !composerConnected.value) return false;
   draftLoadToken += 1;
   void loadThreadDraft(props.workspaceId, props.threadId, draftLoadToken, { silent: true, force: true });
   return true;
@@ -1387,7 +1379,7 @@ watch(
     draftAuthorizationWorkspaceId = nextWorkspaceId;
     draftAuthorizationThreadId = nextThreadId;
     if (prevState) {
-      draftWriteAuthorized = (!props.disabled || props.allowDraftWhenDisabled) && composerConnected.value;
+      draftWriteAuthorized = !props.disabled && composerConnected.value;
     }
     draftScopeHydrated.value = false;
     draftVersionReloadDeferred = false;
@@ -1402,7 +1394,7 @@ watch(
     } else {
       applyDraft(null);
     }
-    if (!props.activationManaged && (!props.disabled || props.allowDraftWhenDisabled)) {
+    if (!props.activationManaged && !props.disabled) {
       draftLoadToken += 1;
       void loadThreadDraft(nextWorkspaceId, nextThreadId, draftLoadToken, { silent: true, force: true });
     }
@@ -1472,7 +1464,7 @@ watch(
     if (prefsTask) void prefsTask.catch((error) => reportThreadPrefsSaveFailure(captureThreadPrefsSaveScope(), error));
     const consumedDeferredReload = flushDeferredDraftVersionReload();
     if (!props.activationManaged) {
-      if (props.disabled && !props.allowDraftWhenDisabled) return;
+      if (props.disabled) return;
       if (consumedDeferredReload) return;
       draftLoadToken += 1;
       void loadThreadDraft(props.workspaceId, props.threadId, draftLoadToken, { silent: true, force: true });
@@ -1481,7 +1473,7 @@ watch(
 );
 
 watch(
-  () => props.disabled && !props.allowDraftWhenDisabled,
+  () => props.disabled,
   (disabled) => {
     cancelDraftSave();
     draftLoadToken += 1;
@@ -1521,7 +1513,6 @@ const isKnowledgeSession = computed(() => thread.value?.threadSubtype === "knowl
 const engine = computed<EngineType>(() => (thread.value?.engine ?? "codex") as EngineType);
 /** 按输入表面和会话引擎展示真实可用的命令入口；手机端无物理键盘，省略按键提示。 */
 const composerPlaceholder = computed(() => {
-  if (props.disabled && props.allowDraftWhenDisabled) return "可先编写修订草稿，任务结束后再发送";
   if (props.surface === "h5") return "输入消息";
   if (isKnowledgeSession.value) return "";
   const actionHint = engine.value === "claude" ? "/ 命令或技能" : "/ 命令, $ 技能";
@@ -2126,6 +2117,8 @@ watch(
   },
 );
 
+/** 文件工作会话走直发，由 Client 将补充消息交给对应的运行回合。 */
+const canSubmitDuringTurn = computed(() => props.allowQueue || thread.value?.threadSubtype === "knowledge-assets");
 /** 节点线程始终入队；其他线程在运行中或队列非空时入队；队列因中断暂停时走直发以继续会话。 */
 const enqueueMode = computed(() => {
   if (!props.allowQueue) return false;
@@ -2310,14 +2303,14 @@ const canSend = computed(() => {
     hasSelectedModel: Boolean(model.value),
     hasContent: hasComposerPayload.value,
     runningTurnId: props.runningTurnId,
-    allowDuringRunning: props.allowQueue,
+    allowDuringRunning: canSubmitDuringTurn.value,
   });
 });
 
 const sendButtonLabel = computed(() => {
   if (pendingReads.value) return "读取附件中";
   if (sending.value) return isNodeExecutionThread.value ? "发送中" : (sendingViaQueue.value ? "入队中" : "发送中");
-  if (props.disabled) return props.allowDraftWhenDisabled ? "待任务结束" : "不可发送";
+  if (props.disabled) return "不可发送";
   if (!composerConnected.value || (!localChatReady.value && !config.webSessionId)) return "未连接";
   if (currentComposerInputSubmission.value.mode !== "host-action" && engineCliMissing.value) return "CLI 未安装";
   if (currentComposerInputSubmission.value.mode !== "host-action" && localModelSetupActive.value) return "请配置 Key";
@@ -2332,7 +2325,7 @@ const sendButtonLabel = computed(() => {
 const sendButtonTitle = computed(() => {
   if (pendingReads.value) return "正在读取附件，请稍候";
   if (sending.value) return "正在发送";
-  if (props.disabled) return props.allowDraftWhenDisabled ? "可先编写草稿，任务结束后再发送" : "当前状态下不可发送";
+  if (props.disabled) return "当前状态下不可发送";
   if (!composerConnected.value || (!localChatReady.value && !config.webSessionId)) return "连接成功后才能发送";
   if (currentComposerInputSubmission.value.mode !== "host-action" && engineCliMissingIssue.value) return engineCliMissingIssue.value;
   if (currentComposerInputSubmission.value.mode !== "host-action" && localModelSetupActive.value) {
@@ -2347,7 +2340,7 @@ const sendButtonTitle = computed(() => {
 /** 终止操作不受写入状态限制。 */
 const primaryActionIsStop = computed(() => Boolean(
   props.runningTurnId
-  && (turnDraining.value || turnSaveFailed.value || !props.allowQueue || !hasComposerPayload.value)
+  && (turnDraining.value || turnSaveFailed.value || !canSubmitDuringTurn.value || !hasComposerPayload.value)
   && !props.disabled,
 ));
 const primaryActionLabel = computed(() => {
@@ -3130,7 +3123,7 @@ async function executeCodexHostAction(
 
 /** 附件读取结束后冻结输入，再分流本机或已认证远程动作、普通发送及队列。 */
 const send = async () => {
-  if (!props.allowQueue && props.runningTurnId) return;
+  if (!canSubmitDuringTurn.value && props.runningTurnId) return;
   // 等待同一输入事件的 watcher 收敛，避免 Slash 选中后立即执行时误判草稿代际已切换。
   await nextTick();
   if (pendingReads.value) {
@@ -3606,7 +3599,7 @@ function onInputKeydown(ev: KeyboardEvent): void {
     metaKey: ev.metaKey,
     altKey: ev.altKey,
     runningTurnId: props.runningTurnId,
-    allowDuringRunning: props.allowQueue,
+    allowDuringRunning: canSubmitDuringTurn.value,
   })) {
     return;
   }
@@ -3713,7 +3706,6 @@ watch(
     () => props.threadId,
     () => config.workspaceId,
     () => props.disabled,
-    () => props.allowDraftWhenDisabled,
     () => composerConnected.value,
   ],
   () => {
@@ -3721,7 +3713,7 @@ watch(
       && props.threadId === draftAuthorizationThreadId
       && String(props.workspaceId) === String(config.workspaceId);
     if (!scopeMatches) return;
-    draftWriteAuthorized = (!props.disabled || props.allowDraftWhenDisabled) && composerConnected.value;
+    draftWriteAuthorized = !props.disabled && composerConnected.value;
   },
   { immediate: true, flush: "sync" },
 );
@@ -4207,7 +4199,7 @@ defineExpose({ prefill, appendText, attachTextFile, sendExternalText, canAcceptE
         ref="textareaRef"
         v-model:value="text"
         class="composer__textarea"
-        :disabled="draftInputBlocked"
+        :disabled="composerWriteBlocked"
         :bordered="false"
         :auto-size="{ minRows: isMobile ? 1 : 2, maxRows: 10 }"
         :placeholder="composerPlaceholder"

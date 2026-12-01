@@ -8,6 +8,7 @@ const MAX_KEYS_PER_THREAD = 100;
 type Entry = {
   turnId: TurnId;
   expireAt: number;
+  appendState?: "pending" | "completed" | "failed";
 };
 
 /**
@@ -24,6 +25,11 @@ export class SendIdempotencyCache {
 
   /** 命中返回原 turnId（若未过期）；未命中返回 null。 */
   lookup(threadId: ThreadId, clientItemId: string): TurnId | null {
+    return this.lookupEntry(threadId, clientItemId)?.turnId ?? null;
+  }
+
+  /** 读取原回合及追加投递状态，重试时不误启动新回合。 */
+  lookupEntry(threadId: ThreadId, clientItemId: string): Readonly<Entry> | null {
     const tid = String(threadId);
     const cid = String(clientItemId).trim();
     if (!cid) return null;
@@ -31,27 +37,35 @@ export class SendIdempotencyCache {
     if (!slot) return null;
     const entry = slot.get(cid);
     if (!entry) return null;
-    if (entry.expireAt <= Date.now()) {
+    if (entry.appendState !== "pending" && entry.expireAt <= Date.now()) {
       slot.delete(cid);
       if (slot.size === 0) this.byThread.delete(tid);
       return null;
     }
-    return entry.turnId;
+    return entry;
   }
 
-  /** 记录一次成功的 send；同 clientItemId 在 TTL 内的后续请求都会命中。 */
-  remember(threadId: ThreadId, clientItemId: string, turnId: TurnId): void {
+  /** 在 TTL 内保留已发送回合或追加输入的投递状态。 */
+  remember(threadId: ThreadId, clientItemId: string, turnId: TurnId, appendState?: Entry["appendState"]): void {
     const tid = String(threadId);
     const cid = String(clientItemId).trim();
     if (!cid) return;
     const slot = this.byThread.get(tid) ?? new Map<string, Entry>();
-    slot.set(cid, { turnId, expireAt: Date.now() + this.ttlMs });
+    slot.set(cid, { turnId, expireAt: Date.now() + this.ttlMs, appendState });
     // LRU 淘汰：插入位置已是最新，删除最早的项即可
-    if (slot.size > MAX_KEYS_PER_THREAD) {
-      const oldestKey = slot.keys().next().value;
-      if (oldestKey !== undefined) slot.delete(oldestKey);
+    // 在途请求仍可能收到引擎确认，保留占位直到它实际收口。
+    for (const [key, entry] of slot) {
+      if (slot.size <= MAX_KEYS_PER_THREAD) break;
+      if (key !== cid && entry.appendState !== "pending") slot.delete(key);
     }
     this.byThread.set(tid, slot);
+  }
+
+  /** 已确认没有投递时释放本次占位，允许安全重试。 */
+  forget(threadId: ThreadId, clientItemId: string): void {
+    const slot = this.byThread.get(threadId);
+    slot?.delete(clientItemId.trim());
+    if (slot?.size === 0) this.byThread.delete(threadId);
   }
 
   /** 测试用：清空缓存。 */

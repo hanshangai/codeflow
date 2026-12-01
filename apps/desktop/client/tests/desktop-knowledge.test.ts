@@ -3,9 +3,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import type { DesktopApiRequest, ThreadId, WorkspaceId } from "@codeflowai/shared";
+import type { DesktopApiRequest, ThreadId, TurnId, WorkspaceId } from "@codeflowai/shared";
 import { executeDesktopApiRequest } from "../src/app/executeDesktopApiRequest.js";
 import type { ApiHandlerContext } from "../src/app/handleApiRequest.js";
+import { SendIdempotencyCache } from "../src/app/sendIdempotencyCache.js";
 import { openClientDb } from "../src/db/clientDb.js";
 import { ThreadStore } from "../src/threads/threadStore.js";
 import { KnowledgeAssetStore } from "../src/knowledge/knowledgeAssetStore.js";
@@ -32,7 +33,7 @@ function fixture(t: test.TestContext) {
   initializeLocalEngineModelCatalog();
   const orchEngine = { forWorkspace: () => orchEngine, buildManagedServiceToolRegistry: () => null };
   const ctx = { db: application, workspaces: new Map([[workspaceId, root]]), clientId: "local", threads: new ThreadStore(),
-    sessions: { hasActiveTurn: () => false, beginThreadOperation: () => () => {}, getActiveTurnId: () => null },
+    sessions: { hasActiveTurn: () => false, beginThreadOperation: () => () => {}, getActiveTurnId: () => null, getExisting: () => null, disposeThread: async () => {} },
     orchEngine,
     send() { assert.fail("不得连接 Server"); },
   } as unknown as ApiHandlerContext;
@@ -55,7 +56,11 @@ function fixture(t: test.TestContext) {
         ctx.threads.setSessionId(runtime.threadId, "local-provider" as any);
         return { resolvePlatformToolTransport: () => "native-dynamic", hasActiveTurn: () => false, getSessionId: () => "local-provider",
           prepareAssistantTerminalEvents: async () => ({ events: [], latestAssistantText: null }),
-          sendMessage: (input: any, emitters: any) => send({ ...input, threadId: runtime.threadId }, emitters), interrupt: async () => true,
+          sendMessage: async (input: any, emitters: any) => {
+            await send({ ...input, threadId: runtime.threadId }, emitters);
+            return { responseText: "" };
+          },
+          interrupt: async () => true,
         };
       }) as any;
     },
@@ -102,6 +107,69 @@ test("本机知识讨论和文件工作会话可保存偏好及草稿，隐藏�
   const threadId = "review" as ThreadId;
   f.db.threads.create({ id: threadId, workspaceId: f.workspaceId, title: "复检", engine: "codex", threadType: "orchestration", threadSubtype: "knowledge-review" });
   assert.equal((await f.call("threads.updatePrefs", { threadId, prefs: { accessMode: "full-access" } })).status, 400);
+});
+
+test("文件会话的补充消息送入当前生成或复检回合，重试不重复追加", async t => {
+  const f = fixture(t);
+  f.ctx.sendIdempotencyCache = new SendIdempotencyCache();
+  f.store.saveTree({ schemaVersion: 1, instructions: "", nodes: [{ id: "feature", parentId: null, title: "功能规格", orderKey: "1", summary: "", tags: [], instructions: "", sourceScope: [] }] }, null);
+  const owner = (await f.call("knowledge.assets.conversation.create", { nodeId: null, engine: "codex" })).body as any;
+  const work = "work-session" as ThreadId, review = "review-session" as ThreadId;
+  for (const [id, threadSubtype] of [[work, "knowledge-assets"], [review, "knowledge-review"]] as const) {
+    f.db.threads.create({ id, workspaceId: f.workspaceId, title: "规格会话", engine: "codex", threadType: "orchestration", threadSubtype });
+  }
+  const generated = await f.call("knowledge.assets.generate", { requestId: "supplement-generation", mode: "batch", ownerThreadId: owner.data.threadId,
+    selectedNodeIds: ["feature"], includeDescendants: false, strategy: "all", prompt: "", treeHash: f.store.readTree().hash, engine: "codex", model: null, effort: null });
+  assert.equal(generated.status, 200, JSON.stringify(generated.body));
+  const run = f.store.readRun((generated.body as any).data.id);
+  run.items[0]!.executionThreadId = work;
+  run.items[0]!.status = "completed";
+  run.items[0]!.review = { status: "pending", reportId: null, round: 1, maxRounds: 1, executionThreadId: review, parentThreadId: work, error: null };
+  f.store.saveRun(run);
+
+  let active = new Set<ThreadId>();
+  const turnId = "active-provider-turn" as TurnId;
+  const delivered: Array<{ threadId: ThreadId; turnId: TurnId; text: string }> = [];
+  f.ctx.sessions.getActiveTurnId = id => active.has(id) ? turnId : null;
+  f.ctx.sessions.hasActiveTurn = id => active.has(id);
+  f.ctx.sessions.appendInput = async (id, input) => {
+    delivered.push({ threadId: id, turnId: input.turnId, text: input.text });
+    return {};
+  };
+  const releaseBatch = f.store.claimRunExecution(run.id);
+  try {
+    const starting = await f.call("threads.sendMessage", { threadId: work, text: "复检正在启动时补充", clientItemId: "starting-review" });
+    assert.equal(starting.status, 409, JSON.stringify(starting.body));
+    assert.equal((starting.body as any).code, "KNOWLEDGE_SUPPLEMENT_STARTING");
+  } finally {
+    releaseBatch();
+  }
+  for (const target of [work, review]) {
+    active = target === work ? new Set([work]) : new Set([work, review]);
+    const body = { threadId: work, text: "补充检查失败路径", clientItemId: `supplement-${target}` };
+    const sent = await f.call("threads.sendMessage", body);
+    assert.equal(sent.status, 200, JSON.stringify(sent.body));
+    assert.equal((sent.body as any).turnId, turnId);
+    assert.equal((sent.body as any).activeTurnAppend, true);
+    const replay = await f.call("threads.sendMessage", body);
+    assert.equal(replay.status, 200, JSON.stringify(replay.body));
+    assert.equal((replay.body as any).activeTurnAppend, true);
+  }
+  assert.deepEqual(delivered, [work, review].map(threadId => ({ threadId, turnId, text: "补充检查失败路径" })));
+  assert.equal(f.db.turns.get(turnId), null, "追加输入不会再启动一个回合");
+  const originalAppend = f.ctx.sessions.appendInput;
+  const retryBody = { threadId: work, text: "重新提交未投递的补充", clientItemId: "ended-before-append" };
+  f.ctx.sessions.appendInput = async () => null;
+  const notDelivered = await f.call("threads.sendMessage", retryBody);
+  assert.equal(notDelivered.status, 409);
+  assert.equal((notDelivered.body as any).code, "KNOWLEDGE_SUPPLEMENT_TURN_ENDED");
+  f.ctx.sessions.appendInput = originalAppend;
+  assert.equal((await f.call("threads.sendMessage", retryBody)).status, 200);
+
+  assert.equal((await f.call("knowledge.assets.conversation.end", { threadId: owner.data.threadId })).status, 200);
+  const ended = await f.call("threads.sendMessage", { threadId: work, text: "结束后的消息", clientItemId: "ended" });
+  assert.equal(ended.status, 409);
+  assert.equal(delivered.length, 3);
 });
 
 test("本机上传复用既有临时文件服务，越界和跨工作区上传明确失败", async t => {
@@ -168,11 +236,71 @@ test("本机知识生成、采用及文件续聊走真实工具，结束协作�
   assert.equal(calls, 2, JSON.stringify(f.db.conversationEvents.listByThread(threadId as ThreadId).filter(event => event.type === "turn.error")));
   assert.equal(f.store.detail("feature").drafts.length, 1);
   assert.ok(f.db.rawEvents.listByThreadFromSeq(threadId as ThreadId, { fromSeqInclusive: 0 }).length > 0);
+  const originalRun = f.store.readRun(runId);
+  const previousRevisionId = originalRun.items[0]!.revisionId;
+  originalRun.items[0]!.reviewConfig = { enabled: true, model: null, effort: null };
+  f.store.saveRun(originalRun);
+  const releaseBatch = f.store.claimRunExecution(runId);
+  try {
+    const concurrent = await f.call("threads.sendMessage", { threadId, text: "其他文件还在生成时也继续核对" });
+    assert.equal(concurrent.status, 200, JSON.stringify(concurrent.body));
+    const turnId = (concurrent.body as any).turnId;
+    await waitFor(() => Boolean(f.db.turns.get(turnId) && f.db.turns.get(turnId)?.status !== "started"));
+    assert.equal(f.db.turns.get(turnId)?.status, "completed", JSON.stringify(f.db.conversationEvents.listByThread(threadId as ThreadId).filter(event => event.type === "turn.error")));
+    assert.equal(f.store.readRun(runId).items[0]!.revisionId, previousRevisionId);
+    const latestDraft = f.store.detail("feature").drafts[0];
+    assert.ok(latestDraft);
+    assert.notEqual(latestDraft.runId, runId);
+    assert.notEqual(latestDraft.id, previousRevisionId);
+    const candidate = f.store.readRun(latestDraft.runId!);
+    assert.equal(candidate.items[0]?.reviewConfig?.enabled, true);
+    const candidatePreview = await f.call("knowledge.assets.run.preview", { runId: candidate.id });
+    assert.equal(candidatePreview.status, 200, JSON.stringify(candidatePreview.body));
+    assert.match((candidatePreview.body as any).data.items[0].reason, /尚未复检/u);
+  } finally {
+    releaseBatch();
+  }
   assert.equal((await f.call("knowledge.assets.conversation.end", { threadId: owner.data.threadId })).status, 200);
   const denied = await f.call("threads.sendMessage", { threadId, text: "不应继续生成" });
   if (denied.status === 200) await waitFor(() => f.db.turns.get((denied.body as any).turnId)?.status === "error");
   else assert.ok(denied.status >= 400);
-  assert.equal(calls, 2);
+  assert.equal(calls, 3);
+});
+
+test("未采用目录的文件会话可以交流，并行续聊不会写出脱离目录的候选", async t => {
+  const f = fixture(t);
+  const node = { id: "base", parentId: null, title: "已存在的规格", orderKey: "1", summary: "", tags: [], instructions: "", sourceScope: [] };
+  f.store.saveTree({ schemaVersion: 1, instructions: "", nodes: [node] }, null);
+  const owner = (await f.call("knowledge.assets.conversation.create", { nodeId: null, engine: "codex" })).body as any;
+  const generated = await f.call("knowledge.assets.generate", { requestId: "unadopted-node", mode: "batch", ownerThreadId: owner.data.threadId,
+    selectedNodeIds: [node.id], includeDescendants: false, strategy: "all", prompt: "", treeHash: f.store.readTree().hash, engine: "codex" });
+  assert.equal(generated.status, 200);
+  const threadId = "unadopted-file-work" as ThreadId;
+  f.db.threads.create({ id: threadId, workspaceId: f.workspaceId, title: "文件工作会话", engine: "codex", threadType: "orchestration", threadSubtype: "knowledge-assets" });
+  const run = f.store.readRun((generated.body as any).data.id);
+  const pending = { ...node, id: "pending", title: "未采用的规格", orderKey: "2" };
+  run.mode = "build";
+  run.proposedTree = { ...f.store.readTree().tree, nodes: [node, pending] };
+  Object.assign(run.items[0]!, { nodeId: pending.id, title: pending.title, executionThreadId: threadId, status: "completed", review: undefined });
+  f.store.saveRun(run);
+  let toolResult: { ok: boolean; code?: string } | undefined;
+  f.setProvider(async input => {
+    toolResult = await input.executeHostTool({ toolId: "knowledge.asset.submit", accessMode: "read-only", toolInput: {
+      content: "# 修订正文", summary: "并行修订", sources: [{ kind: "requirement", requirement: "核对适用范围", relation: "用户要求" }],
+    } });
+  });
+  const releaseBatch = f.store.claimRunExecution(run.id);
+  try {
+    const response = await f.call("threads.sendMessage", { threadId, text: "继续核对，并说明何时可以提交" });
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    const turnId = (response.body as any).turnId;
+    await waitFor(() => Boolean(f.db.turns.get(turnId) && f.db.turns.get(turnId)?.status !== "started"));
+    assert.equal(f.db.turns.get(turnId)?.status, "completed");
+    assert.equal(toolResult?.code, "KNOWLEDGE_ASSET_SCOPE_INVALID");
+    assert.equal(f.store.forRun(run.id).detail(pending.id).drafts.length, 0);
+  } finally {
+    releaseBatch();
+  }
 });
 
 test("桌面定时规格检查直接进入本机服务，保留可读取的检查结果", async t => {

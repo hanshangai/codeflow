@@ -39,7 +39,7 @@ import type {
   ThreadInterruptOptions,
 } from "../threadSession.js";
 import type { WorkspaceLogEntry } from "../../logger.js";
-import { createEngineWorkspaceLogFailure, engineDiagnosticCause, engineDiagnosticField, isEngineWorkspaceLogFailure, ThreadEventFlushError, withThreadEventFlush, writeEngineWorkspaceLog, type EngineWorkspaceLogWriter } from "../threadSession.js";
+import { ActiveTurnInputClosedError, createEngineWorkspaceLogFailure, engineDiagnosticCause, engineDiagnosticField, isEngineWorkspaceLogFailure, ThreadEventFlushError, withThreadEventFlush, writeEngineWorkspaceLog, type EngineWorkspaceLogWriter } from "../threadSession.js";
 import { redactClientStartupText } from "../../startup/clientStartupStatus.js";
 import { normalizeTurnTimeoutPolicy, TurnTimeoutController, type EngineTimeoutError } from "../turnTimeoutController.js";
 import {
@@ -2312,7 +2312,7 @@ export class CodexAppServerThreadSession implements ThreadEngineSession {
       if (startingTurn.interruptRequested) throw createManualInterruptError();
     }
     const active = this.active;
-    if (!active || active.clientTurnId !== input.turnId) throw new Error("当前 thread 没有可追加的 active turn");
+    if (!active || active.clientTurnId !== input.turnId) throw new ActiveTurnInputClosedError();
     if (!this.sessionId) {
       throw buildCodexProviderThreadRecoveryError({
         code: "codex_thread_resume_unconfirmed",
@@ -2328,11 +2328,9 @@ export class CodexAppServerThreadSession implements ThreadEngineSession {
     await ws.ensureStarted();
     (await this.withDatabase(() => this.assertNewOperationCredential()));
     if (this.disposed) throw createManualInterruptError();
-    if (this.active !== active || this.sessionId !== providerThreadId) {
-      throw new Error("Codex active turn 在追加输入前已变化");
-    }
+    if (this.active !== active || this.sessionId !== providerThreadId) throw new ActiveTurnInputClosedError();
     if (active.manualInterruptRequested) throw createManualInterruptError();
-    if (active.providerTerminalStatus) throw new Error("Codex active turn 已进入终态，无法追加输入");
+    if (active.providerTerminalStatus) throw new ActiveTurnInputClosedError();
     if (!active.codexTurnId) throw new Error("Codex active turn 尚未绑定 provider turnId，无法追加输入");
 
     const clientUserMessageId = String(input.userItemId);

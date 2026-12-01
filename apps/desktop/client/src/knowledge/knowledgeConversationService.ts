@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { extractTurnErrorMetadata, type ConversationEventInput, type EngineType, type KnowledgeGenerationRun, type KnowledgeConversationSummary, type ThreadId, type WorkspaceId, type SharedWorkspaceId, type KnowledgeAssetActorContext } from "@codeflowai/shared";
+import { extractTurnErrorMetadata, type ConversationEventInput, type EngineType, type KnowledgeGenerationRun, type KnowledgeConversationSummary, type ThreadId, type TurnId, type WorkspaceId, type SharedWorkspaceId, type KnowledgeAssetActorContext } from "@codeflowai/shared";
 import type { ClientDb } from "../db/clientDb.js";
 import type { PersistedThread } from "../db/repos/threadRepo.js";
 import type { SharedWorkspaceToolExecutionContext } from "../app/sharedWorkspaceToolPolicy.js";
@@ -39,14 +39,14 @@ function assertWriter(actor: KnowledgeConversationActor): void {
 function record(db: ClientDb, threadId: string): ConversationRecord | null {
   return db.db.prepare("SELECT * FROM knowledge_conversations WHERE thread_id = ?").get(threadId) as ConversationRecord | undefined ?? null;
 }
-function findKnowledgeExecutionBinding(store: KnowledgeAssetStore, threadId: string): KnowledgeExecutionBinding | null {
+/** 按任务时间查找同一文件会话的工作与复检记录，保留历史绑定供续聊。 */
+function* knowledgeExecutionBindings(store: KnowledgeAssetStore, threadId: string): Generator<KnowledgeExecutionBinding, void> {
   for (const run of store.listRuns()) {
     for (const item of run.items) {
-      if (item.executionThreadId === threadId) return { run, item, kind: "generation" };
-      if (item.review?.executionThreadId === threadId) return { run, item, kind: "review" };
+      if (item.executionThreadId === threadId || item.review?.parentThreadId === threadId) yield { run, item, kind: "generation" };
+      else if (item.review?.executionThreadId === threadId) yield { run, item, kind: "review" };
     }
   }
-  return null;
 }
 function allowed(input: ConversationInput, thread: PersistedThread, conversation: ConversationRecord): boolean {
   if (thread.workspaceId !== input.workspaceId || thread.threadType !== "chat" || thread.threadSubtype !== "knowledge-conversation" || thread.archived) return false;
@@ -114,28 +114,81 @@ type TurnInput = {
   trustedActor?: KnowledgeConversationActor | null;
 };
 
+/** 续聊和运行中补充共用资产会话、协作归属与知识范围的授权。 */
+function requireExecutionOwner(input: ConversationInput, thread: PersistedThread, execution: KnowledgeExecutionBinding, sharedContext?: SharedWorkspaceToolExecutionContext | null) {
+  if (thread.archived || thread.workspaceId !== input.workspaceId) {
+    throw new KnowledgeAssetError("KNOWLEDGE_ASSET_PERMISSION_DENIED", "知识工作会话已失效", 403);
+  }
+  if (thread.sharedWorkspaceId && (thread.sharedWorkspaceId !== input.sharedWorkspaceId
+    || thread.ownerUserId !== input.actor.userId && !thread.sharedParticipantUserIds.includes(input.actor.userId))) {
+    throw new KnowledgeAssetError("KNOWLEDGE_ASSET_PERMISSION_DENIED", "只能访问自己拥有或参与的知识工作会话", 403);
+  }
+  if (thread.sharedWorkspaceId && sharedContext?.toolPolicyKey !== "ai.shared.write" && sharedContext?.operationKey !== "ai.thread.send.shared") {
+    throw new KnowledgeAssetError("KNOWLEDGE_ASSET_PERMISSION_DENIED", "维护共享知识需要共享写入会话上下文", 403);
+  }
+  const ownerThreadId = execution.run.ownerThreadId ?? execution.run.threadId;
+  if (!ownerThreadId) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_PERMISSION_DENIED", "资产执行缺少可核验的所属知识会话", 403);
+  const owner = requireKnowledgeConversationOwner({ ...input, threadId: ownerThreadId });
+  if (!input.store.forRun(execution.run.id).scope(owner.nodeId).some(node => node.id === execution.item.nodeId)) {
+    throw new KnowledgeAssetError("KNOWLEDGE_ASSET_SCOPE_INVALID", "资产执行超出原会话范围", 403);
+  }
+  return owner;
+}
+
+/** 查找文件当前运行的生成回合或独立复检子回合，提交前核对原协作归属。 */
+export function resolveKnowledgeExecutionSupplement(input: Pick<TurnInput, "db" | "store" | "workspaceId" | "threadId" | "trustedActor" | "sharedContext"> & {
+  activeTurnId: (threadId: ThreadId) => TurnId | null;
+}) {
+  const threadId = input.threadId as ThreadId;
+  const thread = input.db.threads.get(threadId);
+  const workTurnId = input.activeTurnId(threadId);
+  const bindings = [...knowledgeExecutionBindings(input.store, threadId)];
+  let liveReview: { binding: KnowledgeExecutionBinding; threadId: ThreadId; turnId: TurnId } | undefined;
+  for (const binding of bindings) {
+    const child = binding.item.review?.executionThreadId as ThreadId | null | undefined;
+    const turnId = child && child !== threadId ? input.activeTurnId(child) : null;
+    if (child && turnId) {
+      liveReview = { binding, threadId: child, turnId };
+      break;
+    }
+  }
+  const starting = !liveReview && !workTurnId
+    ? bindings.find(({ run, item }) => (item.status === "pending" || item.review?.status === "pending" || item.review?.status === "repairing")
+      && input.store.isRunExecuting(run.id))
+    : undefined;
+  if (!liveReview && !workTurnId && !starting) return null;
+
+  const execution = liveReview?.binding ?? starting ?? bindings[0];
+  if (!thread || thread.threadSubtype !== "knowledge-assets" || !execution || !input.trustedActor) {
+    throw new KnowledgeAssetError("KNOWLEDGE_ASSET_PERMISSION_DENIED", "知识工作会话缺少可核验的所属任务或可信身份", 403);
+  }
+  requireExecutionOwner({ ...input, actor: input.trustedActor, sharedWorkspaceId: input.sharedContext?.sharedWorkspaceId }, thread, execution, input.sharedContext);
+  if (liveReview) {
+    const review = input.db.threads.get(liveReview.threadId);
+    if (review?.threadSubtype !== "knowledge-review" || review.workspaceId !== input.workspaceId
+      || review.sharedWorkspaceId !== thread.sharedWorkspaceId || review.ownerUserId !== thread.ownerUserId
+      || review.archived || review.sharedWorkspaceId && review.ownerUserId !== input.trustedActor.userId
+        && !review.sharedParticipantUserIds.includes(input.trustedActor.userId)) {
+      throw new KnowledgeAssetError("KNOWLEDGE_ASSET_PERMISSION_DENIED", "复检子会话已失效", 403);
+    }
+    return { threadId: review.id, turnId: liveReview.turnId, engine: review.engine };
+  }
+  if (workTurnId) return { threadId, turnId: workTurnId, engine: thread.engine };
+  throw new KnowledgeAssetError("KNOWLEDGE_SUPPLEMENT_STARTING", "当前文件的任务正在启动，草稿已保留，请稍后重试");
+}
+
 /** 专属会话固定权限与范围；资产续聊沿用绑定节点及本轮正文基线，不依赖旧引擎补参数。 */
 export function createKnowledgeConversationTurn(input: TurnInput) {
   const thread = input.db.threads.get(input.threadId as ThreadId);
-  const execution = thread?.threadSubtype === "knowledge-assets" ? findKnowledgeExecutionBinding(input.store, input.threadId) : null;
+  const execution = thread?.threadSubtype === "knowledge-assets" ? knowledgeExecutionBindings(input.store, input.threadId).next().value : null;
   const isExecution = Boolean(execution);
   if (thread?.threadSubtype !== "knowledge-conversation" && !isExecution) return null;
   if (!input.trustedActor) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_PERMISSION_DENIED", "知识会话缺少当前回合可信身份", 403);
   const ownerInput = { ...input, actor: input.trustedActor, sharedWorkspaceId: input.sharedContext?.sharedWorkspaceId };
   const owner = isExecution ? null : requireKnowledgeConversationOwner(ownerInput);
-  const executionOwnerId = execution?.run.ownerThreadId ?? execution?.run.threadId;
-  const executionOwner = executionOwnerId ? requireKnowledgeConversationOwner({ ...ownerInput, threadId: executionOwnerId }) : null;
-  if (isExecution && !executionOwner) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_PERMISSION_DENIED", "资产执行缺少可核验的所属知识会话", 403);
-  if (isExecution && (!thread || thread.archived || thread.workspaceId !== input.workspaceId || !execution)) {
-    throw new KnowledgeAssetError("KNOWLEDGE_ASSET_PERMISSION_DENIED", "知识工作会话已失效", 403);
-  }
-  if (isExecution && thread?.sharedWorkspaceId) {
-    const related = thread.ownerUserId === input.trustedActor.userId || thread.sharedParticipantUserIds.includes(input.trustedActor.userId);
-    if (!related || input.sharedContext?.sharedWorkspaceId !== thread.sharedWorkspaceId) {
-      throw new KnowledgeAssetError("KNOWLEDGE_ASSET_PERMISSION_DENIED", "只能访问自己拥有或参与的知识工作会话", 403);
-    }
-  }
-  if (thread?.sharedWorkspaceId && input.sharedContext?.toolPolicyKey !== "ai.shared.write" && input.sharedContext?.operationKey !== "ai.thread.send.shared") {
+  const executionOwner = execution && thread ? requireExecutionOwner(ownerInput, thread, execution, input.sharedContext) : null;
+  const executionOwnerId = executionOwner?.threadId;
+  if (!isExecution && thread?.sharedWorkspaceId && input.sharedContext?.toolPolicyKey !== "ai.shared.write" && input.sharedContext?.operationKey !== "ai.thread.send.shared") {
     throw new KnowledgeAssetError("KNOWLEDGE_ASSET_PERMISSION_DENIED", "维护共享知识需要共享写入会话上下文", 403);
   }
   const executionRecord = isExecution ? record(input.db, input.threadId) : null;
@@ -199,6 +252,11 @@ export function createKnowledgeConversationTurn(input: TurnInput) {
     if (isExecution && nodeId !== binding.nodeId) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_SCOPE_INVALID", "资产执行会话只能读写绑定知识", 403);
     if (!store.scope(binding.nodeId).some(n => n.id === nodeId)) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_SCOPE_INVALID", "只能提交当前知识范围内的知识");
   };
+  // 整批正在处理其他文件时，本轮仍可协作。新候选单独保存，避免覆盖后台任务的交付。
+  const amendOriginal = execution?.kind === "generation" && !store.isRunExecuting(execution.run.id);
+  const deliveryRunId = amendOriginal ? execution.run.id : run.id;
+  const independentRevision = !amendOriginal && execution?.kind === "generation";
+  const deliveryReview = independentRevision ? execution.item.reviewConfig ?? execution.run.reviewConfig : undefined;
   const releases: Array<() => void> = [];
   /** 释放本轮及原资产任务的占用；各次释放失败均显式上报。 */
   const releaseExecutions = () => {
@@ -209,7 +267,7 @@ export function createKnowledgeConversationTurn(input: TurnInput) {
     if (failures.length) throw new AggregateError(failures, `知识会话执行占用释放失败：${run.id}`);
   };
   try {
-    if (execution) releases.push(store.claimRunExecution(execution.run.id));
+    if (amendOriginal) releases.push(store.claimRunExecution(execution.run.id));
     releases.push(store.claimRunExecution(run.id));
     store.saveRun(run);
   } catch (error) {
@@ -275,14 +333,19 @@ export function createKnowledgeConversationTurn(input: TurnInput) {
         const data = knowledgeRecord(raw), nodeId = knowledgeId(data.nodeId === undefined && execution?.kind === "generation" ? binding.nodeId : data.nodeId);
         store.assertTreeHash(run.treeHash);
         inScope(nodeId);
+        if (independentRevision && !input.store.readTree(false).tree.nodes.some(node => node.id === nodeId)) {
+          throw new KnowledgeAssetError("KNOWLEDGE_ASSET_SCOPE_INVALID", "当前目录尚未采用。可继续讨论，独立修订需等待该节点加入正式目录");
+        }
         if (store.category(nodeId) === "product") throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "产品文档保留原文，请导入或更新原始资料，不通过AI改写正文", 400);
         if (!Array.isArray(data.sources) || !data.sources.length) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "知识必须包含直接来源", 400);
         const expectedHash = data.expectedHash === undefined && execution?.kind === "generation" && nodeId === binding.nodeId ? boundDocumentHash
           : data.expectedHash === null ? null : knowledgeText(data.expectedHash, 64, true);
         const instructions = [store.effectiveInstructions(nodeId), run.prompt].filter(Boolean).join("\n\n");
-        const revision = store.saveDocument({ nodeId, content: knowledgeText(data.content, 2_000_000, true), sources: data.sources, expectedHash, origin: "ai", instructions, userInstructions: instructions, summary: knowledgeText(data.summary, 4000), runId: execution?.run.id ?? run.id, ...(isExecution || store.category(nodeId) === "specifications" ? { adopt: false } : {}) });
-        run.items.push({ id: `item_${crypto.randomUUID()}`, nodeId, title: store.node(nodeId).title, expectedHash, inheritedInstructions: store.effectiveInstructions(nodeId), instructions, status: "completed", revisionId: revision.id, error: null });
-        if (execution?.kind === "generation") {
+        const revision = store.saveDocument({ nodeId, content: knowledgeText(data.content, 2_000_000, true), sources: data.sources, expectedHash, origin: "ai", instructions, userInstructions: instructions, summary: knowledgeText(data.summary, 4000), runId: deliveryRunId, ...(isExecution || store.category(nodeId) === "specifications" ? { adopt: false } : {}) });
+        run.items.push({ id: `item_${crypto.randomUUID()}`, nodeId, title: store.node(nodeId).title, expectedHash, inheritedInstructions: store.effectiveInstructions(nodeId), instructions, status: "completed", revisionId: revision.id, error: null,
+          ...(deliveryReview ? { reviewConfig: deliveryReview, ...(deliveryReview.enabled ? { review: { status: "pending", reportId: null, error: null } } : {}) } : {}),
+        });
+        if (amendOriginal) {
           const original = store.readRun(execution.run.id);
           const originalItem = original.items.find(item => item.id === execution.item.id);
           if (originalItem) {
@@ -304,7 +367,7 @@ export function createKnowledgeConversationTurn(input: TurnInput) {
         run.phase = run.proposedTree ? "planned" : "generating";
         run.rationale = `已保存 ${run.items.length} 份知识版本。`;
         store.saveRun(run);
-        return { ok: true, output: { accepted: true, runId: execution?.run.id ?? run.id, nodeId, revisionId: revision.id, adopted: !isExecution && store.category(nodeId) !== "specifications" && expectedHash === null } };
+        return { ok: true, output: { accepted: true, runId: deliveryRunId, nodeId, revisionId: revision.id, adopted: !isExecution && store.category(nodeId) !== "specifications" && expectedHash === null } };
       }
       const readInput = knowledgeRecord(raw);
       if (isExecution) {

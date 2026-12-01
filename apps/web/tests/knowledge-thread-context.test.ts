@@ -31,11 +31,11 @@ test("规格讨论与文件工作沿用原宿主、节点及授权；无关任�
   assert.equal(resolveKnowledgeThreadContext("ordinary", [owner], [run()]), null);
 });
 
-test("批任务和本线程续聊都锁定修订，结束或缺失授权不会自动恢复", () => {
-  assert.equal(resolveKnowledgeThreadContext("generation", [owner], [run(true)])?.busy, true);
-  assert.equal(resolveKnowledgeThreadContext("owner", [owner], [run(true)])?.busy, true);
+test("生成和复检期间可继续交互，采用中或缺失授权仍保留原边界", () => {
+  assert.equal(resolveKnowledgeThreadContext("generation", [owner], [run(true)])?.busy, false);
+  assert.equal(resolveKnowledgeThreadContext("owner", [owner], [run(true)])?.busy, false);
   const followUp = { ...run(true), mode: "conversation" as const, threadId: "generation", ownerThreadId: "generation", items: [] };
-  assert.equal(resolveKnowledgeThreadContext("generation", [owner], [followUp, run()])?.busy, true);
+  assert.equal(resolveKnowledgeThreadContext("generation", [owner], [followUp, run()])?.busy, false);
   assert.equal(resolveKnowledgeThreadContext("generation", [{ ...owner, active: false }], [run()])?.active, false);
   assert.equal(resolveKnowledgeThreadContext("generation", [], [run()])?.active, false);
   const adopting: KnowledgeGenerationRunView = { ...run(), ownerThreadId: "other", items: [], adoptions: [{

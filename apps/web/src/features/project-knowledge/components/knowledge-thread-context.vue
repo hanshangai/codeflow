@@ -34,12 +34,12 @@ const statusText = computed(() => {
   if (errorText.value) return "状态读取失败，暂停续聊";
   if (!canWrite.value) return "当前仅可查看";
   if (context.value?.kind === "知识规划") return context.value.busy ? "知识任务执行中，规划过程仅可查看" : "规划过程仅可查看，请在规格知识库管理或继续任务";
-  if (context.value?.busy) return "后台任务执行或采用中，结束后可继续交流";
+  if (context.value?.busy) return "正在处理采用结果，结束后可继续交流";
   if (!context.value?.active) return "协作已结束，恢复后可继续交流";
   return context.value?.kind === "复检" ? "可追问复检依据，修改正文请打开文件工作会话" : "可继续交流，修订版本需确认采用";
 });
 
-/** 只有当前线程已核对范围、权限和任务占用时才开放输入。 */
+/** 核对当前线程范围、权限与采用状态后开放输入。 */
 watch([canContinue, () => props.thread.id], () => emit("ready", { threadId: props.thread.id, canContinue: canContinue.value && workspaceAvailable.value }), { immediate: true });
 
 /** 记录拥有完整会话上下文的失败，并在当前面板显式阻止后续写入。 */

@@ -69,6 +69,7 @@ import { extractSafeClaudeSlashCommandName } from "../engines/claude/claudeInput
 import { getUploadWorkspacePath } from "../fs/fsService.js";
 import {
   ACTIVE_TURN_CONFLICT_MESSAGE,
+  ActiveTurnInputClosedError,
   engineDiagnosticField,
   isEngineWorkspaceLogFailure,
   type HostToolExecutionResult,
@@ -113,7 +114,7 @@ import { handleKnowledgeAssetRequest } from "./handlers/knowledgeAssetHandlers.j
 import { createKnowledgeSuggestionTurn } from "../knowledge/knowledgeChangeTools.js";
 import { createKnowledgeSpecificationTurn } from "../knowledge/knowledgeSpecificationTurn.js";
 import { KnowledgeAssetStore } from "../knowledge/knowledgeAssetStore.js";
-import { createKnowledgeConversationTurn, readKnowledgeConversationActor, settleKnowledgeConversationEvent, type KnowledgeConversationActor } from "../knowledge/knowledgeConversationService.js";
+import { createKnowledgeConversationTurn, readKnowledgeConversationActor, resolveKnowledgeExecutionSupplement, settleKnowledgeConversationEvent, type KnowledgeConversationActor } from "../knowledge/knowledgeConversationService.js";
 import { KnowledgeAssetError, knowledgeFailure } from "../knowledge/knowledgeAssetFiles.js";
 import {
   buildNativeDynamicToolDeveloperMessageForChat,
@@ -1835,7 +1836,15 @@ async function onThreadsSendMessage(ctx: ApiHandlerContext, req: ApiRequestMessa
   }
   // 幂等重试也必须先收口未决回滚，避免返回已经被裁剪的旧 turn。
   if (clientItemId && ctx.sendIdempotencyCache) {
-    const cachedTurnId = ctx.sendIdempotencyCache.lookup(threadId, clientItemId);
+    const cachedSend = ctx.sendIdempotencyCache.lookupEntry(threadId, clientItemId);
+    const cachedTurnId = cachedSend?.turnId;
+    if (cachedSend?.appendState && cachedSend.appendState !== "completed") {
+      const pending = cachedSend.appendState === "pending";
+      ctx.send({ t: "api.res", id: req.id, status: 409, body: { ok: false,
+        code: pending ? "KNOWLEDGE_SUPPLEMENT_PENDING" : "KNOWLEDGE_SUPPLEMENT_FAILED",
+        message: pending ? "补充消息正在投递，请稍后核对会话记录" : "上次补充消息投递未确认，请先核对会话记录" } });
+      return;
+    }
     const reconciledRollbackRemovedCachedTurn = Boolean(cachedTurnId)
       && initialRollbackReconciliation.kind === "success"
       && !await withApiDatabase(ctx, req.id, () => ctx.db.turns.get(cachedTurnId as TurnId));
@@ -1849,6 +1858,7 @@ async function onThreadsSendMessage(ctx: ApiHandlerContext, req: ApiRequestMessa
           turnId: cachedTurnId,
           dispatchMode: "chat_turn",
           idempotent: true,
+          ...(cachedSend?.appendState === "completed" ? { activeTurnAppend: true } : {}),
           ...(initialRollbackReconciliation.kind === "success" ? { rollbackReconciled: true } : {}),
           ...(initialRollbackEventSeqBarrier != null ? { rollbackEventSeqBarrier: initialRollbackEventSeqBarrier } : {}),
         },
@@ -1862,12 +1872,6 @@ async function onThreadsSendMessage(ctx: ApiHandlerContext, req: ApiRequestMessa
   mergeRollbackApiResponseMetadata(rollbackResponseMetadata, postTerminalRollbackReconciliation);
   const rollbackReconciled = rollbackResponseMetadata.rollbackReconciled;
   const rollbackEventSeqBarrier = rollbackResponseMetadata.rollbackEventSeqBarrier;
-  if (hasActiveThreadTurn(ctx, { workspaceId, threadId })) {
-    ctx.send({ t: "api.res", id: req.id, status: 409, body: { ok: false, message: ACTIVE_TURN_CONFLICT_MESSAGE } });
-    return;
-  }
-  // 无运行中的 turn 才轮到"用户主动发送 = 继续会话"：解除中断带来的队列暂停并投递待发送项。
-  await resumeInterruptedQueueForNewInput(ctx, { workspaceId, threadId });
   let normalizedFiles: ReturnType<typeof normalizeTextFiles>;
   try {
     normalizedFiles = normalizeTextFiles(files);
@@ -1884,6 +1888,18 @@ async function onThreadsSendMessage(ctx: ApiHandlerContext, req: ApiRequestMessa
     ctx.send({ t: "api.res", id: req.id, status: 400, body: { ok: false, message: msg } });
     return;
   }
+
+  if (isKnowledgeExecutionThread && await appendKnowledgeExecutionInput(ctx, req, {
+    workspaceId, workspacePath, threadId, text: displayText, files: normalizedFiles, images, pathReferences, clientItemId,
+    actor: readKnowledgeConversationActor(body.knowledgeConversationActorContext), sharedContext: sharedWorkspaceToolContext,
+    rollbackReconciled, rollbackEventSeqBarrier,
+  })) return;
+  if (hasActiveThreadTurn(ctx, { workspaceId, threadId })) {
+    ctx.send({ t: "api.res", id: req.id, status: 409, body: { ok: false, message: ACTIVE_TURN_CONFLICT_MESSAGE } });
+    return;
+  }
+  // 无运行中的回合时，新输入解除中断造成的队列暂停。
+  await resumeInterruptedQueueForNewInput(ctx, { workspaceId, threadId });
 
   const effectivePlanMode = persistedThread?.threadSubtype === "node-discussion" || isKnowledgeChatThread || isKnowledgeExecutionThread ? false : planMode;
   let effectiveAccessMode = persistedThread?.threadSubtype === "node-discussion" || isKnowledgeChatThread || isKnowledgeExecutionThread
@@ -3637,6 +3653,74 @@ function emitConversation(ctx: ApiHandlerContext, event: ConversationEventInput,
 
 function emitRaw(ctx: ApiHandlerContext, event: RawEngineEventInput): void {
   ctx.send({ t: "raw.event", event });
+}
+
+/** 将补充消息送入文件当前的引擎回合，收到确认并保存事件后才回复成功。 */
+async function appendKnowledgeExecutionInput(ctx: ApiHandlerContext, req: ApiRequestMessage, input: {
+  workspaceId: WorkspaceId; workspacePath: string; threadId: ThreadId; text: string; images: string[];
+  files: ReturnType<typeof normalizeTextFiles>; pathReferences: WorkspacePathReference[]; clientItemId?: string;
+  actor: KnowledgeConversationActor | null; sharedContext: SharedWorkspaceToolExecutionContext | null;
+  rollbackReconciled: boolean; rollbackEventSeqBarrier: number | null | undefined;
+}): Promise<boolean> {
+  const { workspaceId, workspacePath, threadId, text, images, files, pathReferences, clientItemId } = input;
+  let target: ReturnType<typeof resolveKnowledgeExecutionSupplement> = null;
+  let dispatched = false;
+  try {
+    target = await withApiDatabase(ctx, req.id, () => resolveKnowledgeExecutionSupplement({
+      db: ctx.db, store: new KnowledgeAssetStore(workspacePath), workspaceId, threadId,
+      trustedActor: input.actor, sharedContext: input.sharedContext, activeTurnId: id => ctx.sessions.getActiveTurnId(id),
+    }));
+    if (clientItemId && ctx.sendIdempotencyCache?.lookupEntry(threadId, clientItemId)) {
+      throw new KnowledgeAssetError("KNOWLEDGE_SUPPLEMENT_PENDING", "当前补充消息已提交，请稍后核对会话记录");
+    }
+    if (!target) return false;
+    const budget = validateInlineThreadPayload({ text, images, files, pathReferences }, { contextLabel: "补充消息" });
+    if (!budget.ok) throw new KnowledgeAssetError("KNOWLEDGE_SUPPLEMENT_INVALID", budget.message, 400);
+    const userMessage = buildPromptText({ text, files, pathReferences });
+    const targetThreadId = target.threadId, targetTurnId = target.turnId, engine = target.engine;
+    if (clientItemId) ctx.sendIdempotencyCache?.remember(threadId, clientItemId, targetTurnId, "pending");
+    const itemId = `item_user_${crypto.randomUUID()}` as ItemId;
+    dispatched = true;
+    const result = await ctx.sessions.appendInput(targetThreadId, { turnId: targetTurnId, userItemId: itemId, text, userMessage, images });
+    if (!result) throw new ActiveTurnInputClosedError();
+    const payload = { turnId: targetTurnId, itemId, activeTurnAppend: true, text, images, files, pathReferences };
+    await withApiDatabase(ctx, req.id, () => {
+      const emitted = emitConversation(ctx, { ts: Date.now(), workspaceId, threadId: targetThreadId, engine, type: "item.userMessage.created", payload });
+      if (emitted?.accepted === false) throw emitted;
+      if (targetThreadId !== threadId) {
+        // 父会话只投影复检补充消息，运行态仍归复检子会话。
+        const projected = emitConversation(ctx, { ts: Date.now(), workspaceId, threadId, engine, type: "item.userMessage.created", payload: { ...payload, turnId: undefined } });
+        if (projected?.accepted === false) throw projected;
+      }
+      if (result.engineCall) {
+        const traced = emitConversation(ctx, { ts: Date.now(), workspaceId, threadId: targetThreadId, engine, type: "item.userMessage.engineCall.created", payload: { itemId, call: result.engineCall } });
+        if (traced?.accepted === false) throw traced;
+      }
+    });
+    await ctx.flushLocalEvents?.(workspaceId, targetThreadId);
+    if (targetThreadId !== threadId) await ctx.flushLocalEvents?.(workspaceId, threadId);
+    if (clientItemId) ctx.sendIdempotencyCache?.remember(threadId, clientItemId, targetTurnId, "completed");
+  } catch (error) {
+    const inputClosed = error instanceof ActiveTurnInputClosedError;
+    if (dispatched && target && clientItemId) {
+      if (inputClosed) ctx.sendIdempotencyCache?.forget(threadId, clientItemId);
+      else ctx.sendIdempotencyCache?.remember(threadId, clientItemId, target.turnId, "failed");
+    }
+    if (isWorkspaceApiRequestFailure(error)) throw error;
+    const failure = error instanceof KnowledgeAssetError ? error : inputClosed
+      ? new KnowledgeAssetError("KNOWLEDGE_SUPPLEMENT_TURN_ENDED", "本轮刚结束，补充消息未投递，请重新发送")
+      : new KnowledgeAssetError("KNOWLEDGE_SUPPLEMENT_FAILED", "未能确认补充消息的投递结果，请核对会话记录", 502);
+    await writeWorkspaceTurnLog(ctx, "error", "knowledge-assets", "knowledge execution supplement failed", {
+      code: failure.code, requestId: req.id, workspaceId, threadId, targetThreadId: target?.threadId, turnId: target?.turnId,
+    }, { errors: [error] });
+    ctx.onApiFailureLogged?.();
+    ctx.send({ t: "api.res", id: req.id, status: failure.status, body: { ok: false, code: failure.code, message: failure.message } });
+    return true;
+  }
+  ctx.send({ t: "api.res", id: req.id, status: 200, body: { ok: true, turnId: target.turnId, dispatchMode: "chat_turn", activeTurnAppend: true,
+    ...(input.rollbackReconciled ? { rollbackReconciled: true } : {}),
+    ...(input.rollbackEventSeqBarrier != null ? { rollbackEventSeqBarrier: input.rollbackEventSeqBarrier } : {}) } });
+  return true;
 }
 
 /** 按可信入口装配服务，沿原 emitConversation 保留通知投递结果。 */

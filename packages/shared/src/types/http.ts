@@ -352,6 +352,8 @@ export type SendMessageRequestBody = {
 export type SendMessageResponseBody = {
   turnId?: TurnId | null;
   dispatchMode?: "chat_turn" | "orchestration_feedback";
+  /** 消息已追加到已有回合，无需创建新的本地运行状态。 */
+  activeTurnAppend?: boolean;
   result?: unknown;
   /** 当 clientItemId 命中近期已 send 时为 true。 */
   idempotent?: boolean;

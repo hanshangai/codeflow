@@ -319,20 +319,10 @@ const displayedExecutionSession = computed(() => executionSession.value ?? docum
 const executionThreadRunning = computed(() => Boolean(chat.threadDisplayRunningStateForThread(displayedExecutionSession.value?.threadId ?? null)?.runningTurnId));
 /** 正文或实时引用就绪即结束文档加载展示，复检报告仍按原入口独立读取。 */
 const documentLoading = computed(() => !documentReadError.value && (nodeLoading.value || revisionLoading.value) && !previewDocument.value && !detail.value?.reference);
-/** 文件会话的原任务仍持有整批执行锁，停止入口与发送限制使用同一归属。 */
-const executionActiveRun = computed(() => displayedExecutionSession.value ? taskList.value.find(run => run.active && run.items.some(item =>
-  item.executionThreadId === displayedExecutionSession.value!.threadId || item.review?.executionThreadId === displayedExecutionSession.value!.threadId
-  || run.mode === "conversation" && run.threadId === displayedExecutionSession.value!.threadId)) ?? null : null);
-const executionRunActive = computed(() => Boolean(executionActiveRun.value));
-/** 在会话输入区就近说明限制，草稿可写不代表获准发送或采用。 */
+/** 输入区仅说明只读权限或正在处理的采用操作。 */
 const executionInputRestriction = computed(() => {
   if (!canWrite.value) return "当前为只读状态，不能编辑或发送。";
-  if (executionActiveRun.value) {
-    const item = executionActiveRun.value.items.find(item => item.executionThreadId === displayedExecutionSession.value?.threadId || item.review?.executionThreadId === displayedExecutionSession.value?.threadId);
-    const activity = item ? knowledgeDocumentReviewActivity(taskList.value, item.nodeId, item.revisionId) : null;
-    return `${activity ?? '本批任务运行中。'}可先写草稿，任务结束后发送，或停止任务后继续。`;
-  }
-  return updatesBusy.value ? "正在处理采用结果，请稍候，原草稿已保留。" : busy.value ? "正在处理操作，请稍候，原草稿已保留。" : null;
+  return updatesBusy.value ? "正在处理采用结果，请稍候，原草稿已保留。" : null;
 });
 /** 独立正文就绪即展示；任务候选仍沿原入口等待节点判定，避免闪现普通正文页。 */
 const readingPending = computed(() => nodeLoading.value && !detail.value?.current && !detail.value?.reference && (!previewDocument.value || currentUpdatesCount.value > 0)
@@ -2685,8 +2675,10 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
             <div v-if="executionSessionLoading || documentLoading || resultsLoading && !displayedExecutionSession" class="conversation-start conversation-start--loading"><a-spin size="small" /><span>正在加载文件会话…</span></div>
             <div v-else-if="executionSessionError" class="binding-error" role="alert"><span>{{ executionSessionError }}</span><a-button size="small" @click="hydrateExecutionSession">重试</a-button></div>
             <template v-else-if="displayedExecutionSession && hydratedExecutionThreadId === displayedExecutionSession.threadId">
-              <ChatPanel :key="displayedExecutionSession.threadId" :workspace-id="workspaceId" :thread-id="displayedExecutionSession.threadId as ThreadId" :interaction-active="assistantOpen" assistant-mode :allow-queue="false" :composer-disabled="!canWrite || executionRunActive || busy || updatesBusy" :allow-draft-when-disabled="canWrite && executionRunActive && !busy && !updatesBusy" preserve-draft-on-disable>
-                <template #composer-notice><a-alert v-if="executionInputRestriction" class="execution-input-restriction" type="info" show-icon :message="executionInputRestriction" data-testid="knowledge-session-restriction"><template v-if="executionActiveRun && canWrite" #action><a-button size="small" :loading="busy" :disabled="updatesBusy" @click="stopGeneration(executionActiveRun)">停止任务后继续</a-button></template></a-alert></template>
+              <ChatPanel :key="displayedExecutionSession.threadId" :workspace-id="workspaceId" :thread-id="displayedExecutionSession.threadId as ThreadId" :interaction-active="assistantOpen" assistant-mode :allow-queue="false" :composer-disabled="!canWrite || updatesBusy" preserve-draft-on-disable>
+                <template #composer-notice>
+                  <a-alert v-if="executionInputRestriction" class="execution-input-restriction" type="info" show-icon :message="executionInputRestriction" data-testid="knowledge-session-restriction" />
+                </template>
               </ChatPanel>
             </template>
             <div v-else class="conversation-start"><p>{{ showUpdates && !updatePreview && !updatesScopeNodeId ? '选择文档可查看对应的工作会话。' : '当前文件版本尚无可用的生成会话记录。' }}</p></div>

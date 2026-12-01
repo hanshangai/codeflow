@@ -2717,11 +2717,13 @@ export const useChatStore = defineStore("chat", {
         auto_compact_set: body.autoCompactPct != null,
         service_tier: body.serviceTier ?? null,
       });
+      const activeTurnAppend = res.activeTurnAppend === true
+        || typeof res.result === "object" && res.result !== null && "activeTurnAppend" in res.result && res.result.activeTurnAppend === true;
       const skipOptimisticRunningState = summary?.threadType === "orchestration" && summary?.threadSubtype === "node";
-      if (res.dispatchMode === "chat_turn" && res.turnId) {
+      if (!activeTurnAppend && res.dispatchMode === "chat_turn" && res.turnId) {
         this.setThreadPendingDispatch(body.threadId, String(res.turnId));
       }
-      if (res.dispatchMode === "chat_turn" && res.turnId && (this.loadedThreads[threadKey] || this.conversations[threadKey])) {
+      if (!activeTurnAppend && res.dispatchMode === "chat_turn" && res.turnId && (this.loadedThreads[threadKey] || this.conversations[threadKey])) {
         const state = this.ensureConversation(body.threadId);
         const pendingEvent = buildLocalPendingUserMessageEvent({
           workspaceId: body.workspaceId,
@@ -2745,7 +2747,7 @@ export const useChatStore = defineStore("chat", {
           authoritativeUserMessageItemIdsBeforeSend,
         );
       }
-      if (res.dispatchMode === "chat_turn"
+      if (!activeTurnAppend && res.dispatchMode === "chat_turn"
         && res.turnId
         && !skipOptimisticRunningState
         && (this.loadedThreads[threadKey] || this.conversations[threadKey])) {

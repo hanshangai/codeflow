@@ -358,7 +358,11 @@ test("后台普通失败日志成功仍持久化，saveRun 与 release 后续失
 
 test("复检读取日志成功后才去重，诊断拒写再次读取仍显式失败", async t => {
   const { store, db, begin, service } = projectFixture(t), readError = new Error("review-read"), logError = new Error("review-log");
+  const source = store.readSource("source.ts");
+  const revision = store.saveDocument({ nodeId: "a", content: "# 已复检正文", origin: "manual", expectedHash: null,
+    sources: [{ kind: "code", path: "source.ts", contentHash: source.contentHash, startLine: 1, endLine: 1, relation: "实现" }] });
   const run = begin({ selectedNodeIds: ["a"] });
+  run.items[0]!.revisionId = revision.id;
   run.items[0]!.review = { status: "passed", reportId: "missing", error: null };
   store.saveRun(run);
   t.mock.method(KnowledgeReviewStore.prototype, "list", () => { throw readError; });

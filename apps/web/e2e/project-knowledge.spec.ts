@@ -163,6 +163,10 @@ async function installKnowledgeScenario(page: Page, options: { empty?: boolean; 
   await page.route("**/api/threads/send", async route => {
     const body = route.request().postDataJSON() as RequestBody;
     calls.sends.push(body);
+    if (activeTurnId && eventThreadId === body.threadId && eventThreadId.startsWith("knowledge-generation-")) {
+      emit("item.userMessage.created", { turnId: activeTurnId, itemId: `supplement-${calls.sends.length}`, activeTurnAppend: true, text: body.text });
+      return json(route, { ok: true, turnId: activeTurnId, dispatchMode: "chat_turn", result: { activeTurnAppend: true } });
+    }
     eventThreadId = String(body.threadId);
     activeTurnId = `turn-${calls.sends.length}`;
     const turnId = activeTurnId;
@@ -306,6 +310,12 @@ async function installKnowledgeScenario(page: Page, options: { empty?: boolean; 
   return {
     threadId, ordinaryThreadId, calls, longTitle, summaries, savedDraftByThreadId,
     setRun: (value: Run) => { run = value; },
+    /** 文件会话已收到真实运行态，后续发送只追加用户消息。 */
+    startFileTurn: (id: string) => {
+      eventThreadId = id;
+      activeTurnId = "active-file-turn";
+      emit("turn.started", { turnId: activeTurnId });
+    },
     /** 模拟正文尚未交付，调整弹窗可以修改原任务要求。 */
     setPendingItem: () => {
       if (!run) throw new Error("测试任务尚未创建");
@@ -782,7 +792,7 @@ test.describe("项目知识库资产协作", () => {
     }
   });
 
-  for (const width of [1366, 390]) test(`PK-execution-draft-running-${width} 整批运行可保存草稿，发送受限并就近停止恢复`, async ({ page }, testInfo) => {
+  for (const width of [1366, 390]) test(`PK-execution-draft-running-${width} 整批运行时工具栏可用并可向原回合追加消息`, async ({ page }) => {
     await page.setViewportSize({ width, height: 844 });
     await installSession(page);
     const scenario = await installKnowledgeScenario(page, { reviewState: "issues", children: 1 });
@@ -793,35 +803,35 @@ test.describe("项目知识库资产协作", () => {
         { id: "item-root", nodeId: "root", title: "功能说明", status: "completed", revisionId: "revision-root", expectedHash: null, inheritedInstructions: "目录要求", instructions: "记录日志规范", executionThreadId: "knowledge-generation-root", error: null, review: { status: "issues", reportId: "review-root", round: 1, maxRounds: 1, error: null } },
         { id: "item-other", nodeId: "child-0", title: "其他文档", status: "pending", revisionId: null, expectedHash: null, inheritedInstructions: "", instructions: "", executionThreadId: "knowledge-generation-other", error: null },
       ] });
+    scenario.startFileTurn("knowledge-generation-root");
     await page.goto(`/knowledge?workspaceId=${WORKSPACE_ID}&nodeId=root`);
     if (width === 390) await page.getByRole("button", { name: "会话面板", exact: true }).click();
     else await showKnowledgeAssistant(page);
     const input = page.locator(".composer__textarea");
     await expect(input).toBeEnabled();
-    const restriction = page.getByTestId("knowledge-session-restriction");
-    await expect(restriction).toContainText("草稿");
+    const assistant = page.getByTestId("knowledge-assistant");
+    await expect(page.getByTestId("knowledge-session-restriction")).toHaveCount(0);
+    await expect(assistant.getByRole("button", { name: "添加附件", exact: true })).toBeEnabled();
+    await expect(assistant.getByRole("button", { name: "终止", exact: true })).toBeEnabled();
     await input.fill("请修订报告中的错误，保留其他正确内容");
-    await input.press("Enter");
-    expect(scenario.calls.sends).toHaveLength(0);
-    expect(scenario.calls.queued).toHaveLength(0);
-    await expect(page.locator(".composer__send-btn")).toBeDisabled();
+    await expect(page.locator(".composer__send-btn")).toBeEnabled();
     await expect(page.getByTestId("knowledge-updates").getByTestId("knowledge-adoption-restriction")).toContainText("本批任务");
-    await expectNoHorizontalOverflow(page.getByTestId("knowledge-assistant"));
-    await page.screenshot({ animations: "disabled", path: testInfo.outputPath(`knowledge-execution-draft-${width}.png`) });
+    await expectNoHorizontalOverflow(assistant);
     await expect.poll(() => scenario.savedDraftByThreadId.get("knowledge-generation-root")?.text).toBe("请修订报告中的错误，保留其他正确内容");
     await page.reload();
     if (width === 390 && !await page.getByTestId("knowledge-assistant").isVisible()) await page.getByRole("button", { name: "会话面板", exact: true }).click();
     else if (width > 390) await showKnowledgeAssistant(page);
     await expect(input).toHaveValue("请修订报告中的错误，保留其他正确内容");
-    await restriction.getByRole("button", { name: "停止任务后继续", exact: true }).click();
-    await expect.poll(() => scenario.calls.stops.length).toBe(1);
-    await expect(page.locator(".composer__send-btn")).toBeEnabled();
-    await expect(input).toHaveValue("请修订报告中的错误，保留其他正确内容");
-    expect(scenario.calls.sends).toHaveLength(0);
-    await expect(page.getByTestId("knowledge-updates").getByTestId("knowledge-adoption-restriction")).toContainText("复检");
+    await page.locator(".composer__send-btn").click();
+    await expect.poll(() => scenario.calls.sends.length).toBe(1);
+    expect(scenario.calls.sends[0]).toMatchObject({ threadId: "knowledge-generation-root", text: "请修订报告中的错误，保留其他正确内容" });
+    expect(scenario.calls.queued).toHaveLength(0);
+    expect(scenario.calls.stops).toHaveLength(0);
+    await expect(assistant.locator(".chat-panel__messages").getByText("请修订报告中的错误，保留其他正确内容", { exact: true })).toBeVisible();
+    await expect(assistant.getByRole("button", { name: "终止", exact: true })).toBeEnabled();
   });
 
-  test("PK-execution-draft-stop-failed 当前文档复检中可写草稿，停止失败仍禁止发送", async ({ page }) => {
+  test("PK-execution-draft-stop-failed 停止失败后仍可在文件会话补充要求", async ({ page }) => {
     await installSession(page);
     const scenario = await installKnowledgeScenario(page, { reviewState: "queued" });
     await page.route("**/api/knowledge/assets/run.stop", route => route.fulfill({ status: 409, json: { ok: false, code: "KNOWLEDGE_STOP_FAILED", message: "停止失败，请重试", details: { requestId: "stop-draft-failed" } } }));
@@ -830,13 +840,13 @@ test.describe("项目知识库资产协作", () => {
     const input = page.locator(".composer__textarea");
     await expect(input).toBeEnabled();
     await input.fill("复检后请核对适用范围");
-    const restriction = page.getByTestId("knowledge-session-restriction");
-    await restriction.getByRole("button", { name: "停止任务后继续", exact: true }).click();
+    await page.getByTestId("knowledge-updates").getByRole("button", { name: "停止任务后处理", exact: true }).click();
     await expect(page.locator(".page-error")).toContainText("stop-draft-failed");
-    await expect(restriction).toContainText("草稿");
     await expect(input).toHaveValue("复检后请核对适用范围");
-    await expect(page.locator(".composer__send-btn")).toBeDisabled();
-    expect(scenario.calls.sends).toHaveLength(0);
+    await expect(page.locator(".composer__send-btn")).toBeEnabled();
+    await input.press("Enter");
+    await expect.poll(() => scenario.calls.sends.length).toBe(1);
+    expect(scenario.calls.sends[0].text).toBe("复检后请核对适用范围");
   });
 
   test("PK-execution-draft-readonly 只读文件会话不能通过草稿模式编辑或停止任务", async ({ page }) => {
@@ -851,7 +861,7 @@ test.describe("项目知识库资产协作", () => {
     await expect(page.locator(".composer__textarea")).toBeDisabled();
     const restriction = page.getByTestId("knowledge-session-restriction");
     await expect(restriction).toContainText("只读");
-    await expect(restriction.getByRole("button", { name: "停止任务后继续", exact: true })).toHaveCount(0);
+    await expect(page.getByTestId("knowledge-updates").getByRole("button", { name: "停止任务后处理", exact: true })).toHaveCount(0);
     await expect(page.getByTestId("knowledge-updates").getByTestId("knowledge-adoption-restriction")).toContainText("维护权限");
     expect(scenario.savedDraftByThreadId.size).toBe(0);
   });
@@ -5597,15 +5607,12 @@ test.describe("项目知识库资产协作", () => {
     expect(new URL(page.url()).searchParams.has("executionThreadId")).toBe(false);
   });
 
-  test("PK-direct-work 文件工作会话直开，后台完成后可续聊并定位文档", async ({ page }) => {
+  test("PK-direct-work 文件工作会话直开，后台复检时可续聊并定位文档", async ({ page }) => {
     await installSession(page);
     const scenario = await installKnowledgeScenario(page, { reviewState: "queued" });
     await page.goto(`/chat?workspaceId=${WORKSPACE_ID}&threadId=knowledge-generation-root`);
     const context = page.getByTestId("knowledge-thread-context");
     await expect(context).toContainText("文件工作 · 功能说明");
-    await expect(context).toContainText("后台任务执行或采用中");
-    await expect(page.locator(".composer__textarea")).toBeDisabled();
-    scenario.setRun({ schemaVersion: 1, id: "finished-work", createdAt: "2026-10-22", mode: "batch", nodeId: null, ownerThreadId: scenario.threadId, proposedTree: null, active: false, phase: "completed", items: [{ id: "work", nodeId: "root", title: "功能说明", executionThreadId: "knowledge-generation-root", status: "completed", revisionId: "revision-root" }] });
     await expect(page.locator(".composer__textarea")).toBeEnabled({ timeout: 10000 });
     await page.locator(".composer__textarea").fill("补充失败处理的证据");
     await page.locator(".composer__textarea").press("Enter");
@@ -5614,7 +5621,7 @@ test.describe("项目知识库资产协作", () => {
     expect(scenario.calls.generates).toHaveLength(0);
     await context.getByRole("button", { name: "查看对应文档" }).click();
     await expect(page).toHaveURL(/\/knowledge\?.*nodeId=root/u);
-    await expect(page.getByRole("main").getByRole("heading", { name: "功能说明", exact: true })).toBeVisible();
+    await expect(page.getByTestId("knowledge-assistant").getByRole("heading", { name: "知识工作会话 · 功能说明" })).toBeVisible();
   });
 
   test("PK-direct-error 状态读取失败明确报错并阻止续聊，重试后恢复", async ({ page }) => {
