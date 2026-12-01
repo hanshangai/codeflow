@@ -1,4 +1,4 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 import { useRouter } from "vue-router";
 
 import {
@@ -75,7 +75,7 @@ const router = useRouter();
 }
 
 .security-page__main {
-  width: min(980px, calc(100% - 48px));
+  width: min(1180px, calc(100% - 48px));
   margin: 0 auto;
   padding: 26px 0 58px;
 }

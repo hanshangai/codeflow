@@ -126,7 +126,7 @@ function changePage(direction: -1 | 1): void {
 
 <style scoped>
 .best-practice-list {
-  width: min(980px, calc(100% - 48px));
+  width: min(1180px, calc(100% - 48px));
   margin: 0 auto;
   padding: 16px 0 88px;
   color: var(--app-text);
@@ -322,7 +322,7 @@ function changePage(direction: -1 | 1): void {
 
 @media (max-width: 767px) {
   .best-practice-list {
-    width: min(calc(100% - 32px), 980px);
+    width: min(calc(100% - 32px), 1180px);
     padding: 16px 0 56px;
   }
 

@@ -140,7 +140,7 @@ function headingLevelClass(level: number): string {
   grid-template-columns: minmax(0, 820px) 220px;
   justify-content: center;
   gap: 72px;
-  width: min(1160px, calc(100% - 48px));
+  width: min(1180px, calc(100% - 48px));
   margin: 0 auto;
   padding: 16px 0 96px;
 }

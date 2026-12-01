@@ -83,6 +83,10 @@ const themeMode = computed<ThemeMode>({
 .admin-settings-panel {
   display: grid;
   align-content: start;
+  width: 100%;
+  max-width: none;
+  justify-self: stretch;
+  align-self: stretch;
   min-width: 0;
 }
 
@@ -93,7 +97,9 @@ const themeMode = computed<ThemeMode>({
 }
 
 .admin-settings-panel__surface {
+  width: 100%;
   min-width: 0;
+  box-sizing: border-box;
   padding: 16px 18px 18px;
   border: 1px solid var(--app-border);
   border-radius: 16px;
@@ -107,6 +113,7 @@ const themeMode = computed<ThemeMode>({
 
 .admin-settings-panel__pane {
   display: grid;
+  width: 100%;
   gap: 12px;
   min-height: 240px;
   min-width: 0;
