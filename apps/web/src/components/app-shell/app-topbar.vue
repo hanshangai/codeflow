@@ -996,7 +996,7 @@ function openInAppNotice(notice: ActiveInAppNoticeItem): void {
           @click="toggleAssetsEntry"
         >
           <ClusterOutlined style="font-size: 13px" />
-          资产库
+          资产
         </button>
 
         <button
