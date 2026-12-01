@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360" role="img" aria-label="浏览器下载提示示意：选择保留文件">
+  <rect width="640" height="360" fill="#f2f4f7"/>
+  <rect x="20" y="18" width="600" height="324" rx="12" fill="#ffffff" stroke="#d9dee5"/>
+  <path d="M20 60h600" stroke="#e6e9ee"/>
+  <circle cx="44" cy="39" r="5" fill="#ff5f57"/>
+  <circle cx="62" cy="39" r="5" fill="#febc2e"/>
+  <circle cx="80" cy="39" r="5" fill="#28c840"/>
+  <rect x="110" y="28" width="430" height="22" rx="11" fill="#f2f4f7"/>
+  <text x="124" y="43" fill="#8a929e" font-size="12" font-family="Microsoft YaHei, PingFang SC, sans-serif">codeflowai.cn/download</text>
+  <rect x="40" y="86" width="190" height="14" rx="7" fill="#e8ebf0"/>
+  <rect x="40" y="112" width="280" height="10" rx="5" fill="#eef1f5"/>
+  <rect x="40" y="132" width="230" height="10" rx="5" fill="#eef1f5"/>
+  <rect x="40" y="164" width="250" height="44" rx="10" fill="#f8f9fb" stroke="#e6e9ee"/>
+  <rect x="56" y="178" width="130" height="10" rx="5" fill="#e2e6ec"/>
+  <rect x="318" y="86" width="260" height="122" rx="12" fill="#f7f5f2"/>
+  <rect x="336" y="104" width="76" height="86" rx="8" fill="#efe4dc"/>
+  <rect x="426" y="108" width="132" height="12" rx="6" fill="#ded5cd"/>
+  <rect x="426" y="132" width="104" height="10" rx="5" fill="#e7dfd8"/>
+  <rect x="426" y="152" width="118" height="10" rx="5" fill="#e7dfd8"/>
+  <rect x="20" y="246" width="600" height="96" fill="#ffffff"/>
+  <path d="M20 246h600" stroke="#e1e5eb"/>
+  <path d="M52 278l16 30H36z" fill="#f3b544"/>
+  <path d="M52 286v10" stroke="#ffffff" stroke-width="3" stroke-linecap="round"/>
+  <circle cx="52" cy="303" r="2" fill="#ffffff"/>
+  <text x="86" y="282" fill="#20242b" font-size="14" font-weight="600" font-family="Microsoft YaHei, PingFang SC, sans-serif">CodeFlowAI-1.34.1201.5-win32-x64.exe</text>
+  <text x="86" y="304" fill="#7a828e" font-size="12" font-family="Microsoft YaHei, PingFang SC, sans-serif">此文件不常下载，可能有害。请确认来源后保留。</text>
+  <rect x="444" y="278" width="62" height="30" rx="7" fill="#ffffff" stroke="#d9dee5"/>
+  <text x="462" y="298" fill="#5c6470" font-size="12" font-family="Microsoft YaHei, PingFang SC, sans-serif">删除</text>
+  <rect x="516" y="278" width="72" height="30" rx="7" fill="#c96442"/>
+  <text x="534" y="298" fill="#ffffff" font-size="12" font-weight="600" font-family="Microsoft YaHei, PingFang SC, sans-serif">保留</text>
+  <rect x="508" y="270" width="88" height="46" rx="10" fill="none" stroke="#c96442" stroke-width="2" stroke-dasharray="6 5"/>
+</svg>

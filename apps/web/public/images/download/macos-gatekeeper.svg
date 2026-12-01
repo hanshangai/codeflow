@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360" role="img" aria-label="macOS 无法验证开发者提示示意">
+  <rect width="640" height="360" fill="#eceef1"/>
+  <rect x="24" y="24" width="592" height="312" rx="14" fill="#f6f7f9" stroke="#dfe3e8"/>
+  <rect x="24" y="24" width="592" height="34" rx="14" fill="#e9ecef"/>
+  <rect x="24" y="44" width="592" height="14" fill="#e9ecef"/>
+  <circle cx="48" cy="41" r="5" fill="#ff5f57"/>
+  <circle cx="66" cy="41" r="5" fill="#febc2e"/>
+  <circle cx="84" cy="41" r="5" fill="#28c840"/>
+  <rect x="150" y="64" width="340" height="238" rx="16" fill="#ffffff" stroke="#d8dde3"/>
+  <circle cx="320" cy="112" r="30" fill="#f0d8cb"/>
+  <circle cx="320" cy="112" r="17" fill="#c96442"/>
+  <text x="320" y="164" text-anchor="middle" fill="#1f2328" font-size="18" font-weight="700" font-family="Microsoft YaHei, PingFang SC, sans-serif">无法打开“CodeFlow”</text>
+  <text x="320" y="192" text-anchor="middle" fill="#5f6670" font-size="12" font-family="Microsoft YaHei, PingFang SC, sans-serif">Apple 无法验证“CodeFlow”是否包含可能危害 Mac 的恶意软件。</text>
+  <text x="320" y="214" text-anchor="middle" fill="#5f6670" font-size="12" font-family="Microsoft YaHei, PingFang SC, sans-serif">如果确认安装包来自本站，仍要打开吗？</text>
+  <rect x="238" y="252" width="86" height="32" rx="7" fill="#ffffff" stroke="#cfd5dc"/>
+  <text x="281" y="273" text-anchor="middle" fill="#4b5563" font-size="12" font-family="Microsoft YaHei, PingFang SC, sans-serif">取消</text>
+  <rect x="336" y="252" width="86" height="32" rx="7" fill="#c96442"/>
+  <text x="379" y="273" text-anchor="middle" fill="#ffffff" font-size="12" font-weight="600" font-family="Microsoft YaHei, PingFang SC, sans-serif">打开</text>
+  <rect x="324" y="240" width="110" height="56" rx="10" fill="none" stroke="#c96442" stroke-width="2" stroke-dasharray="6 5"/>
+  <text x="320" y="326" text-anchor="middle" fill="#7c8796" font-size="11" font-family="Microsoft YaHei, PingFang SC, sans-serif">示意图：macOS 未签名应用的系统拦截提示</text>
+</svg>

@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360" role="img" aria-label="macOS 隐私与安全性设置示意：仍要打开">
+  <rect width="640" height="360" fill="#e9ecef"/>
+  <rect x="20" y="20" width="600" height="320" rx="14" fill="#f7f8fa" stroke="#d9dee4"/>
+  <rect x="20" y="20" width="600" height="34" rx="14" fill="#e6e9ed"/>
+  <rect x="20" y="40" width="600" height="14" fill="#e6e9ed"/>
+  <circle cx="44" cy="37" r="5" fill="#ff5f57"/>
+  <circle cx="62" cy="37" r="5" fill="#febc2e"/>
+  <circle cx="80" cy="37" r="5" fill="#28c840"/>
+  <text x="320" y="42" text-anchor="middle" fill="#5c6470" font-size="12" font-family="Microsoft YaHei, PingFang SC, sans-serif">系统设置</text>
+  <rect x="20" y="54" width="164" height="286" fill="#eef1f4"/>
+  <rect x="38" y="76" width="126" height="28" rx="7" fill="#ffffff"/>
+  <text x="52" y="95" fill="#2b3138" font-size="12" font-weight="600" font-family="Microsoft YaHei, PingFang SC, sans-serif">隐私与安全性</text>
+  <rect x="38" y="116" width="108" height="10" rx="5" fill="#dbe0e6"/>
+  <rect x="38" y="138" width="120" height="10" rx="5" fill="#dbe0e6"/>
+  <rect x="38" y="160" width="96" height="10" rx="5" fill="#dbe0e6"/>
+  <text x="212" y="92" fill="#20252b" font-size="20" font-weight="700" font-family="Microsoft YaHei, PingFang SC, sans-serif">隐私与安全性</text>
+  <text x="212" y="124" fill="#6a727c" font-size="12" font-family="Microsoft YaHei, PingFang SC, sans-serif">安全性</text>
+  <rect x="212" y="138" width="378" height="96" rx="10" fill="#ffffff" stroke="#e0e4e9"/>
+  <text x="230" y="164" fill="#3c434c" font-size="12" font-family="Microsoft YaHei, PingFang SC, sans-serif">已阻止使用“CodeFlow”，因为来自身份不明的开发者。</text>
+  <text x="230" y="188" fill="#7a828c" font-size="11" font-family="Microsoft YaHei, PingFang SC, sans-serif">在确认安装包来源后，可以允许此应用运行。</text>
+  <rect x="230" y="200" width="86" height="26" rx="6" fill="#c96442"/>
+  <text x="273" y="217" text-anchor="middle" fill="#ffffff" font-size="11" font-weight="600" font-family="Microsoft YaHei, PingFang SC, sans-serif">仍要打开</text>
+  <rect x="220" y="190" width="106" height="46" rx="9" fill="none" stroke="#c96442" stroke-width="2" stroke-dasharray="6 5"/>
+  <text x="212" y="266" fill="#6a727c" font-size="12" font-family="Microsoft YaHei, PingFang SC, sans-serif">允许从以下位置下载的应用程序</text>
+  <rect x="212" y="278" width="378" height="34" rx="8" fill="#ffffff" stroke="#e0e4e9"/>
+  <text x="228" y="299" fill="#4c545e" font-size="11" font-family="Microsoft YaHei, PingFang SC, sans-serif">App Store 与已认可的开发者</text>
+  <text x="320" y="332" text-anchor="middle" fill="#7c8796" font-size="10" font-family="Microsoft YaHei, PingFang SC, sans-serif">示意图：macOS 13 及以上“隐私与安全性”页面</text>
+</svg>

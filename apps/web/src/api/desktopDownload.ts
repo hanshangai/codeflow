@@ -7,9 +7,12 @@ export type DesktopDownloadPackage = {
 
 export type DesktopDownloadInfo = { packages: DesktopDownloadPackage[] };
 
-/** 浏览器从页面同源下载，避免跳到 WS 端口；桌面自定义协议继续使用配置的 Server。 */
+const isViteDev = (import.meta as ImportMeta & { env?: { DEV?: boolean } }).env?.DEV === true;
+
+/** 浏览器从页面同源下载，避免跳到 WS 端口；Vite 开发页与桌面自定义协议继续使用配置的 Server。 */
 export function resolveDesktopDownloadBase(serverWsOrigin: string, desktop = false): string {
-  if (!desktop && typeof window !== "undefined" && (window.location.protocol === "http:" || window.location.protocol === "https:")) {
+  if (!desktop && !isViteDev && typeof window !== "undefined"
+    && (window.location.protocol === "http:" || window.location.protocol === "https:")) {
     return window.location.origin;
   }
   return wsOriginToHttpOrigin(serverWsOrigin);

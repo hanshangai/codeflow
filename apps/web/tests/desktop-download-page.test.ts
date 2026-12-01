@@ -63,6 +63,10 @@ for (const [version, displayVersion, expected] of [
     assert.ok(html.includes(`${expected} ·`), html);
     assert.ok(!html.includes(`版本 ${version} ·`), html);
     assert.ok(html.includes("http://downloads.test/api/public/desktop-download/windows-x64"));
+    assert.ok(html.includes("CodeFlow 是开源系统"));
+    assert.ok(html.includes('role="tab"'));
+    assert.ok(html.includes("/images/download/windows-smartscreen.svg"));
+    assert.ok(html.includes("/images/download/macos-privacy-settings.svg"));
     assert.ok(html.includes("Apple Silicon"));
     assert.ok(html.includes("Intel"));
     assert.ok(html.includes("准备中"));
