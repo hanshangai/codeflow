@@ -2748,6 +2748,24 @@ test.describe("项目知识库资产协作", () => {
     expect((await reading.locator(".content").boundingBox())!.height).toBeCloseTo(content.height, 0);
   });
 
+  test("PK-formal-review-tabs 正式版本复检报告保持四个阅读标签", async ({ page }) => {
+    await installSession(page);
+    await installKnowledgeScenario(page, { currentDocument: true, reviewState: "issues", noKnowledge: true });
+    await openKnowledge(page);
+    await page.getByTestId("knowledge-tree").getByRole("button", { name: "功能说明", exact: true }).click();
+    const tabs = page.getByRole("tablist", { name: "知识库工作区" });
+    const labels = ["正文", "变更", "复检报告", "来源依据"];
+    await expect(tabs.getByRole("tab")).toHaveText(labels);
+    await tabs.getByRole("tab", { name: "复检报告", exact: true }).click();
+    await expect(page.getByTestId("knowledge-review-report")).toBeVisible();
+    await expect(tabs.getByRole("tab")).toHaveText(labels);
+    await expect(tabs.getByRole("tab", { selected: true })).toHaveText("复检报告");
+    await tabs.getByRole("tab", { name: "来源依据", exact: true }).click();
+    await expect(page.locator(".reading-document .source")).toContainText("统一日志入口");
+    await tabs.getByRole("tab", { name: "正文", exact: true }).click();
+    await expect(page.locator("div.document")).toContainText("错误日志规范");
+  });
+
   // 未改动的编辑态可以直接查看来源和复检，长内容仍由阅读容器滚动。
   test("PK-editor-secondary 编辑后切换来源与复检，长内容可滚动且返回正文保留原内容", async ({ page }) => {
     await page.setViewportSize({ width: 1366, height: 540 });

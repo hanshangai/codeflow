@@ -9,6 +9,7 @@ export * from "./types/officeH5.js";
 export * from "./types/deployment.js";
 export * from "./types/desktopCrashReport.js";
 export * from "./types/feedback.js";
+export * from "./types/completionHook.js";
 export type * from "./types/desktop.js";
 export { snapshotDesktopStartupMode, snapshotDesktopStartupReady } from "./types/desktop.js";
 export * from "./desktopReleaseContract.js";

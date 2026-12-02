@@ -46,13 +46,13 @@ export function collectReminderNotificationAdditions(input: {
 export function buildReminderNotificationBatch(items: ReminderItem[]): ReminderNotificationBatch | null {
   if (!items.length) return null;
   if (items.length > 1) {
-    return { kind: "list", title: "CodeFlow · 任务提醒", body: `有 ${items.length} 个任务有新进展，点击查看。` };
+    return { kind: "list", title: "任务提醒", body: `有 ${items.length} 个任务有新进展，点击查看。` };
   }
   const item = items[0]!;
   if (isReminderActionItem(item)) {
-    return { kind: "item", reminderId: item.id, title: "CodeFlow · 待处理",
+    return { kind: "item", reminderId: item.id, title: "待处理",
       body: truncate([item.title, item.statusLabel].filter(Boolean).join(" · ") || "有待处理的提醒，点击查看。", BODY_MAX) };
   }
-  return { kind: "item", reminderId: item.id, title: `CodeFlow · ${truncate(item.title || "会话", 60)}`,
+  return { kind: "item", reminderId: item.id, title: truncate(item.title || "会话", 60),
     body: truncate(item.summary || item.statusLabel || "有新进展，点击查看结果。", BODY_MAX) };
 }

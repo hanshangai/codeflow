@@ -227,6 +227,17 @@ const connect = async () => {
       </button>
 
       <button
+        v-if="config.isDesktop || isDesktopWorkspace(config, config.workspaceId)"
+        class="mobile-action-item"
+        @click="emit('navigate', { type: 'admin', context: { panel: 'completion-hook' } })"
+      >
+        <ToolOutlined class="mobile-action-item__icon" />
+        <span class="mobile-action-item__label">会话钩子</span>
+        <span class="mobile-action-item__desc">任务结束后执行本机脚本</span>
+        <span class="mobile-action-item__arrow">→</span>
+      </button>
+
+      <button
         class="mobile-action-item"
         :disabled="!config.connected"
         @click="emit('navigate', { type: 'settings', context: { tab: 'client-management' } })"

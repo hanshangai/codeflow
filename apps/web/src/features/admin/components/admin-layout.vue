@@ -25,6 +25,7 @@ import AccountRelayUsagePanel from "./account-relay-usage-panel.vue";
 import AdminMobileSettingsPanel from "./admin-mobile-settings-panel.vue";
 import AdminScheduledTasksPanel from "./AdminScheduledTasksPanel.vue";
 import DesktopScheduledTasksPanel from "../../settings/components/desktop-scheduled-tasks-panel.vue";
+import CompletionHookPanel from "../../settings/components/completion-hook-panel.vue";
 import SharedWorkspacePanel from "./shared-workspace-panel.vue";
 import RelayPricingReadonlyPanel from "./relay-pricing-readonly-panel.vue";
 import AdminSessionsPanel from "./admin-sessions-panel.vue";
@@ -299,6 +300,12 @@ watch(
         <AdminSettingsPanel v-if="admin.activePanel === 'settings'" key="settings" view="settings" />
         <AdminSettingsPanel v-else-if="admin.activePanel === 'workspaces'" key="workspaces" view="workspaces" />
         <AdminEngineKeysPanel v-else-if="admin.activePanel === 'engine-keys'" key="engine-keys" />
+        <CompletionHookPanel
+          v-else-if="admin.activePanel === 'completion-hook'"
+          key="completion-hook"
+          :active="admin.activePanel === 'completion-hook'"
+          :workspace-id="config.workspaceId"
+        />
         <AccountRelayUsagePanel v-else-if="admin.activePanel === 'relay-self-usage' && hasServerSession" key="relay-self-usage" />
         <AdminMobileSettingsPanel v-else-if="admin.activePanel === 'message-notifications' && hasServerSession" key="message-notifications" />
         <DesktopScheduledTasksPanel v-else-if="admin.activePanel === 'scheduled-tasks' && config.isDesktop" key="scheduled-tasks-desktop" />

@@ -17,7 +17,7 @@ export type SystemPanelAvailability = {
 };
 
 /** 桌面未登录时仍由本机数据驱动的面板，其余面板需要 Server 账号数据。 */
-export const LOCAL_DESKTOP_PANELS = ["settings", "workspaces", "engine-keys", "scheduled-tasks"] as const;
+export const LOCAL_DESKTOP_PANELS = ["settings", "workspaces", "engine-keys", "scheduled-tasks", "completion-hook"] as const;
 
 /** 面板是否属于桌面本机能力范围。 */
 export function isLocalDesktopPanel(panel: AdminPanel): boolean {
@@ -36,6 +36,7 @@ const PANEL_META: Partial<Record<AdminPanel, SystemPanelMeta>> = {
   settings: { key: "settings", label: "基础设置", group: "settings" },
   workspaces: { key: "workspaces", label: "工作区", group: "settings" },
   "engine-keys": { key: "engine-keys", label: "模型配置", group: "settings" },
+  "completion-hook": { key: "completion-hook", label: "会话钩子", group: "settings" },
   "scheduled-tasks": { key: "scheduled-tasks", label: "定时任务", group: "settings" },
   "relay-self-usage": { key: "relay-self-usage", label: "流量统计", group: "settings" },
   "message-notifications": { key: "message-notifications", label: "待办通知", group: "settings" },
@@ -51,9 +52,9 @@ const PANEL_META: Partial<Record<AdminPanel, SystemPanelMeta>> = {
 };
 
 const PANELS_BY_SCOPE: Record<Exclude<SystemScope, "super_admin">, AdminPanel[]> = {
-  enterprise_admin: ["settings", "workspaces", "engine-keys", "relay-self-usage", "relay-price-config", "message-notifications", "scheduled-tasks", "orchestration-metrics", "enterprise-member-management", "enterprise-token", "shared-workspaces", "sessions", "packages", "payment-orders", "enterprise-audit"],
-  enterprise_member: ["settings", "workspaces", "engine-keys", "relay-self-usage", "relay-price-config", "message-notifications", "scheduled-tasks", "orchestration-metrics", "shared-workspaces", "payment-orders"],
-  personal_user: ["settings", "workspaces", "engine-keys", "relay-self-usage", "relay-price-config", "message-notifications", "scheduled-tasks", "orchestration-metrics", "payment-orders"],
+  enterprise_admin: ["settings", "workspaces", "engine-keys", "relay-self-usage", "relay-price-config", "message-notifications", "scheduled-tasks", "completion-hook", "orchestration-metrics", "enterprise-member-management", "enterprise-token", "shared-workspaces", "sessions", "packages", "payment-orders", "enterprise-audit"],
+  enterprise_member: ["settings", "workspaces", "engine-keys", "relay-self-usage", "relay-price-config", "message-notifications", "scheduled-tasks", "completion-hook", "orchestration-metrics", "shared-workspaces", "payment-orders"],
+  personal_user: ["settings", "workspaces", "engine-keys", "relay-self-usage", "relay-price-config", "message-notifications", "scheduled-tasks", "completion-hook", "orchestration-metrics", "payment-orders"],
 };
 
 const BASE_SYSTEM_GROUP_LABELS: Record<SystemPanelGroup, string> = {

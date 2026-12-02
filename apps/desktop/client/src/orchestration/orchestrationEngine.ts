@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { evaluateSharedWorkspaceHostToolPolicy, sharedWorkspaceToolDeniedResult, type SharedWorkspaceToolExecutionContext } from "../app/sharedWorkspaceToolPolicy.js";
+import type { CompletionHookEvent, CompletionHookRunner } from "../notifications/completionHookRunner.js";
 import fs from "node:fs";
 import path from "node:path";
 import type {
@@ -202,6 +203,8 @@ export type OrchestrationEngineContext = {
   resolveChatWorkflowBinding?: (instanceId: OrchestrationId, workspaceId?: WorkspaceId) => { threadId: string; taskId: string } | null;
   /** 编排完成并派生待查收时上报 Server 通知事件。 */
   reminderCompletionNotifier?: ReminderCompletionNotifier | null;
+  /** 本机全局会话钩子；未注入时不派发编排终态。 */
+  completionHookRunner?: CompletionHookRunner;
   /** 返回 Server 最近确认的 Relay 价格目录；断线或旧版 Server 下为空。 */
   getRelayPricingCatalog?: () => RelayPricingCatalogSnapshot | null;
   /** 为历史非终态实例补录完整运行图；缺失或失败时禁止继续推进。 */
@@ -551,6 +554,8 @@ export class OrchestrationEngine {
   private cancellationPromises = new Map<OrchestrationId, CancellationOwner>();
   private pendingContinuationActivities = new Map<OrchestrationId, { count: number; release: () => void }>();
   private instanceControlVersions = new Map<OrchestrationId, number>();
+  /** 取消是否属于用户主动操作；桌面更新触发的取消显式排除。 */
+  private readonly instanceCancelHookEligibility = new Map<OrchestrationId, boolean>();
   private stopping = false;
   private readonly workspaceEngines = new Map<WorkspaceId, OrchestrationEngine>();
 
@@ -1277,7 +1282,7 @@ export class OrchestrationEngine {
   }
 
   /** 同步记录取消终态，异步中断与清理归同一次取消，供等待入口确认。 */
-  cancel(instanceId: OrchestrationId, options: { requestId?: string } = {}): void {
+  cancel(instanceId: OrchestrationId, options: { requestId?: string; completionHookEligible?: boolean } = {}): void {
     const previous = this.cancellationPromises.get(instanceId);
     if (previous && !previous.result) return;
     const pending: Promise<unknown>[] = [];
@@ -1356,6 +1361,8 @@ export class OrchestrationEngine {
         }
         this.emitOrchEvent(instance, "orchestration.cancelled", { instanceId });
       }
+      // 只有用户主动取消才触发会话钩子；更新/关闭引起的取消在此之前已标记为不可触发。
+      this.instanceCancelHookEligibility.set(instanceId, options.completionHookEligible !== false);
       this.updateInstanceStatus(instanceId, "cancelled");
       // fence 诊断失败也必须尝试本次必要释放，归原取消 owner 收齐。
       try { if (instance) this.releaseCodexRecoveryFences(instance, recoveryBindings, "cancel-instance"); }
@@ -1686,7 +1693,7 @@ export class OrchestrationEngine {
   }
 
   /** 等待 live 中断及节点/资源结果；detached provider 须由调用方先走精确 turn 补偿。 */
-  async cancelAndWait(instanceId: OrchestrationId, options: { requestId?: string } = {}): Promise<void> {
+  async cancelAndWait(instanceId: OrchestrationId, options: { requestId?: string; completionHookEligible?: boolean } = {}): Promise<void> {
     let synchronousFailure: unknown;
     let hasSynchronousFailure = false;
     try { if (this.cancellationPromises.get(instanceId)?.result?.status !== "rejected") await this.withDatabase(() => this.cancel(instanceId, options)); }
@@ -4848,10 +4855,54 @@ export class OrchestrationEngine {
   private updateInstanceStatus(instanceId: OrchestrationId, status: OrchestrationInstance["status"]): void {
     const before = this.ctx.db.orchInstances.get(instanceId);
     this.ctx.db.orchInstances.updateStatus(instanceId, status);
-    if (!before) return;
+    if (!before) {
+      this.instanceCancelHookEligibility.delete(instanceId);
+      return;
+    }
     this.notifyReminderChangedForInstanceStatus(before.workspaceId, before.status, status);
     this.notifyOrchestrationCompletionIfNeeded(before, status);
     this.notifyChatWorkflowStatusChanged(before, status);
+    if (before.status !== status) this.scheduleOrchestrationCompletionHook(instanceId, status);
+  }
+
+  /**
+   * 实例首次进入完成/失败/取消时派发会话钩子。
+   * 延迟到同步事务结束后再读取实例，事务回滚或状态变化则放弃，避免误执行。
+   */
+  private scheduleOrchestrationCompletionHook(instanceId: OrchestrationId, status: OrchestrationInstance["status"]): void {
+    if (status !== "completed" && status !== "failed" && status !== "cancelled") return;
+    const eligible = status === "cancelled" ? this.instanceCancelHookEligibility.get(instanceId) !== false : true;
+    this.instanceCancelHookEligibility.delete(instanceId);
+    if (!eligible) return;
+    setImmediate(() => {
+      try {
+        const runner = this.ctx.completionHookRunner;
+        if (!runner) return;
+        const instance = this.ctx.db.orchInstances.get(instanceId);
+        if (!instance || instance.status !== status) return;
+        const title = String(instance.intakeSnapshot?.title ?? instance.intakeSnapshot?.goal ?? "").trim() || "未命名需求";
+        const summary = status === "completed" ? "编排执行完成" : status === "failed" ? "编排执行失败" : "编排已取消";
+        const event: CompletionHookEvent = {
+          source: "orchestration",
+          entityId: String(instance.id),
+          workspaceId: instance.workspaceId,
+          workspacePath: this.ctx.workspaces.get(instance.workspaceId) ?? null,
+          status,
+          title,
+          summary,
+          instanceId: String(instance.id),
+        };
+        const config = runner.prepare(event);
+        if (config) runner.dispatch(event, config);
+      } catch (error) {
+        // 钩子派发失败不影响编排终态；诊断写入再失败时不再扩散到进程边界。
+        try {
+          this.writeLifecycleLog(instanceId, "orchestration completion hook dispatch failed", "ORCHESTRATION_COMPLETION_HOOK_FAILED", "completion_hook", {}, { error });
+        } catch {
+          /* 钩子诊断本身失败，保留原终态事实。 */
+        }
+      }
+    });
   }
 
   /**

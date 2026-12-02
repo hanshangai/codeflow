@@ -40,6 +40,14 @@ import { supersedeDesktopInstallationAttempt } from "./installationRepair.js";
 
 const currentDirectory = path.dirname(fileURLToPath(import.meta.url));
 
+/** 系统通知沿用应用图标；资源缺失时退回平台默认图标，不阻断通知。 */
+function notificationIconPath(): string | undefined {
+  const candidate = app.isPackaged ? path.join(process.resourcesPath, "shell-icon.png")
+    : path.resolve(currentDirectory, "../build/icon.png");
+  try { return fs.statSync(candidate).isFile() ? candidate : undefined; }
+  catch { return undefined; }
+}
+
 /** 仅本地未签名 macOS 包携带该标记；它只跳过打包态基线要求，不参与签名或更新校验。 */
 function readUnsignedLocalMarker(): boolean {
   if (process.platform !== "darwin" || !app.isPackaged) return false;
@@ -492,7 +500,10 @@ if (process.versions.electron) {
   /** 应用级待办通知：点击先缓冲再广播，窗口重建后可由页面取走。 */
   const reminderNotifications = createReminderNotificationCenter({
     supported: () => Notification.isSupported(),
-    createNotification: ({ title, body }) => new Notification({ title, body }),
+    createNotification: ({ title, body }) => {
+      const icon = notificationIconPath();
+      return new Notification({ title, body, ...(icon ? { icon } : {}) });
+    },
     focusWindow: () => application?.openWindow(),
     broadcastClick: click => {
       // 系统通知点击需把整个应用带到前台，而不只是显示窗口。
@@ -543,7 +554,8 @@ if (process.versions.electron) {
   function notifyDesktopUpdate(title: string, body: string, dataDir: string): void {
     try {
       if (!Notification.isSupported()) return;
-      new Notification({ title, body }).show();
+      const icon = notificationIconPath();
+      new Notification({ title, body, ...(icon ? { icon } : {}) }).show();
     } catch (error) {
       try {
         recordDesktopError(dataDir, error, { errorCode: readDesktopErrorCode(error, "DESKTOP_UPDATE_NOTIFICATION_FAILED"),

@@ -12,7 +12,8 @@ import { logger } from "../src/logger.js";
 function functions() {
   const source = fs.readFileSync(new URL("../src/index.ts", import.meta.url), "utf8");
   const tree = ts.createSourceFile("index.ts", source, ts.ScriptTarget.Latest, true);
-  const names = ["logClientStep", "createEventIndexRuntime", "notifyThreadCompletionReminder"];
+  // createEventIndexRuntime 的尾链诊断会调用 describeClientErrorTree，提取闭包必须包含它。
+  const names = ["logClientStep", "describeClientErrorTree", "createEventIndexRuntime", "notifyThreadCompletionReminder"];
   const declarations = tree.statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name?.text ?? ""));
   assert.equal(declarations.length, names.length);
   const code = ts.transpileModule(declarations.map(node => node.getText(tree)).join("\n"), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
@@ -55,7 +56,9 @@ test("完成提醒保留未结束尾链，所属W与索引边界各记诊断并�
   assert.deepEqual(application[0], ["client-runtime", "event index background task failed", {
     entry: "client.runtime", event: { category: "client_runtime", action: "event_index.background", outcome: "fail" },
     errorCode: "EVENT_INDEX_BACKGROUND_FAILED", task: "reminder-completion",
-    errorMessage: describeWorkspaceApiFailure(undefined).message, rootCause: describeWorkspaceApiFailure(undefined).rootCause,
+    errorMessage: describeWorkspaceApiFailure(undefined).message,
+    // trackWork 用 describeClientErrorTree 记录根因，在脱敏根因上附带 message。
+    rootCause: { ...describeWorkspaceApiFailure(undefined).rootCause, message: describeWorkspaceApiFailure(undefined).message },
   }]);
 });
 

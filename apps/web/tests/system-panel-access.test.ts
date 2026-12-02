@@ -150,11 +150,11 @@ test("relay usage stays visible in every scope", () => {
   }
 });
 
-test("personal scope exposes nine allowed panels while the sidebar keeps metrics in the topbar entry", () => {
+test("personal scope exposes ten allowed panels while the sidebar keeps metrics in the topbar entry", () => {
   setActivePinia(createPinia());
 
   const expected = ["settings", "workspaces", "engine-keys", "relay-self-usage", "relay-price-config",
-    "message-notifications", "scheduled-tasks", "orchestration-metrics", "payment-orders"];
+    "message-notifications", "scheduled-tasks", "completion-hook", "orchestration-metrics", "payment-orders"];
   assert.deepEqual(resolveAllowedSystemPanels("personal_user"), expected);
 
   const menu = resolveAvailableSystemPanels("personal_user").map((panel) => panel.key);
@@ -163,14 +163,14 @@ test("personal scope exposes nine allowed panels while the sidebar keeps metrics
 });
 
 test("local desktop panels cover only server-free settings and tasks", () => {
-  assert.deepEqual([...LOCAL_DESKTOP_PANELS], ["settings", "workspaces", "engine-keys", "scheduled-tasks"]);
-  for (const panel of ["settings", "workspaces", "engine-keys", "scheduled-tasks"] as const) {
+  assert.deepEqual([...LOCAL_DESKTOP_PANELS], ["settings", "workspaces", "engine-keys", "scheduled-tasks", "completion-hook"]);
+  for (const panel of ["settings", "workspaces", "engine-keys", "scheduled-tasks", "completion-hook"] as const) {
     assert.equal(isLocalDesktopPanel(panel), true);
   }
   for (const panel of ["relay-self-usage", "payment-orders", "orchestration-metrics", "marketplace"] as const) {
     assert.equal(isLocalDesktopPanel(panel), false);
   }
-  assert.deepEqual([...PUBLIC_PANELS], ["settings", "workspaces", "engine-keys", "scheduled-tasks", "relay-price-config"]);
+  assert.deepEqual([...PUBLIC_PANELS], ["settings", "workspaces", "engine-keys", "scheduled-tasks", "completion-hook", "relay-price-config"]);
   for (const panel of PUBLIC_PANELS) assert.equal(isPublicPanel(panel), true);
   for (const panel of ["relay-self-usage", "payment-orders", "orchestration-metrics", "marketplace"] as const) {
     assert.equal(isPublicPanel(panel), false);

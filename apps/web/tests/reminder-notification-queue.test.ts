@@ -49,7 +49,7 @@ test("单条回执通知携带提醒 ID 与完成文案", () => {
   assert.deepEqual(batch, {
     kind: "item",
     reminderId: "thread:demo:receipt:turn-1",
-    title: "CodeFlow · 已完成会话",
+    title: "已完成会话",
     body: "会话已完成，等待您查看结果。",
   });
 });
@@ -60,7 +60,7 @@ test("待处理项使用独立标题并限制正文长度", () => {
     reminder({ displayKind: "action", isActionRequired: true, title: "待审批", statusLabel: "需要确认", summary: long }),
   ]);
   assert.equal(batch?.kind, "item");
-  assert.equal(batch?.title, "CodeFlow · 待处理");
+  assert.equal(batch?.title, "待处理");
   assert.match(String(batch?.body), /^待审批 · 需要确认/u);
   assert.ok([...String(batch?.body)].length <= 240);
 });
@@ -73,7 +73,7 @@ test("多条新增聚合为清单通知，不再逐条堆叠", () => {
   ]);
   assert.deepEqual(batch, {
     kind: "list",
-    title: "CodeFlow · 任务提醒",
+    title: "任务提醒",
     body: "有 3 个任务有新进展，点击查看。",
   });
   assert.equal(buildReminderNotificationBatch([]), null);

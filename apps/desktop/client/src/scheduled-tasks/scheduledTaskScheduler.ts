@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -27,6 +27,7 @@ import {
 
 import type { ClientConfig } from "../config.js";
 import type { ApiHandlerContext } from "../app/handleApiRequest.js";
+import type { CompletionHookRunner } from "../notifications/completionHookRunner.js";
 import type { LocalScheduledTaskRepos, AccountScheduledTaskRepos } from "../db/clientDb.js";
 import { createScheduledWorkflowInstance } from "../app/handlers/orchestrationHandlers.js";
 import { terminateCliProcessTree } from "../app/handlers/engineHandlers.js";
@@ -38,6 +39,7 @@ import {
 } from "../db/repos/scheduledTaskRuntimeStateRepo.js";
 import { logger } from "../logger.js";
 import { buildClientChildProcessEnv } from "../runtime/clientProcessEnv.js";
+import { buildShellCommand, runChildScript } from "../runtime/childScriptRunner.js";
 import { WorkspaceOperationGateError } from "../workspace-migration/workspaceOperationGate.js";
 import { isDesktopLocalAssetWorkspace } from "../orchestration/desktopBuiltinAssetService.js";
 import { ScheduledTaskRunError, assertScheduledTaskAccountOwner, type ScheduledTaskAccountOwner } from "../db/repos/scheduledTaskRunRepo.js";
@@ -46,7 +48,6 @@ import { validateAccountTaskSnapshot } from "./scheduledTaskAccountSnapshot.js";
 import { effectiveAccountTask, ScheduledTaskAccountConfigError } from "../db/repos/scheduledTaskAccountConfigRepo.js";
 
 const TICK_INTERVAL_MS = 60_000;
-const OUTPUT_EXCERPT_LIMIT = 16 * 1024;
 const isolatedLocalConfigScan = Symbol("isolatedLocalConfigScan");
 const accountRequestFailure = Symbol("accountRequestFailure");
 const isolatedAccountRequestScan = Symbol("isolatedAccountRequestScan");
@@ -107,6 +108,8 @@ export class ScheduledTaskScheduler {
     config: ClientConfig;
     deviceId: string;
     apiContext: ApiHandlerContext;
+    /** 本机全局会话钩子；只对脚本任务的终态派发。 */
+    completionHookRunner?: CompletionHookRunner;
     /** 同步数据库段独立取得写入协调许可，禁止跨网络或引擎等待持有。 */
     withLegacyDatabase?<T>(requestId: string, operation: () => T): Promise<T>;
     /** 只由桌面主入口装配，固定本机资产和执行权威。 */
@@ -1314,12 +1317,16 @@ export class ScheduledTaskScheduler {
         repos.runtime.markFinished({ taskId: key, runId, finishedAt: finalRun!.finishedAt! });
         if (repos.runtime.get(key)?.runningRunId !== null) throw new ScheduledTaskRunError("SCHEDULED_TASK_RUN_STORAGE_FAILED", task.id, runId, "runtime_finish");
       }, true)));
-      else if (durableAccount) {
-        this.assertAccountCurrent(durableAccount);
-        await this.syncExclusive("account_terminal");
-        const saved = (await this.withDatabase(() => ctx.db.getAccountScheduledTaskRun(runId, durableAccount)))?.run;
-        if (!saved?.reportSettlement) throw Object.assign(new Error("账号任务结果尚未确认"), { code: "SCHEDULED_TASK_REPORT_PENDING", taskId: task.id, runId });
-      } else await this.reportRun(finalRun, account!);
+      // 本地终态已提交（或账号任务仅有内存执行事实）后再派发；上报结果不影响触发。
+      this.maybeDispatchScriptCompletionHook(task, finalRun!, owner);
+      if (!isLocalTask(task)) {
+        if (durableAccount) {
+          this.assertAccountCurrent(durableAccount);
+          await this.syncExclusive("account_terminal");
+          const saved = (await this.withDatabase(() => ctx.db.getAccountScheduledTaskRun(runId, durableAccount)))?.run;
+          if (!saved?.reportSettlement) throw Object.assign(new Error("账号任务结果尚未确认"), { code: "SCHEDULED_TASK_REPORT_PENDING", taskId: task.id, runId });
+        } else await this.reportRun(finalRun, account!);
+      }
     } catch (error) {
       let failure = account ? Object.assign(this.accountFailure(error, account, task.id, runId, "execution_settlement"), { workspaceId: owner.workspaceId }) : error;
       if (account) {
@@ -1341,6 +1348,29 @@ export class ScheduledTaskScheduler {
     await this.runQueuedTaskIfNeeded(task, account ?? undefined);
     if (!finalRun) throw new Error(`定时任务运行结果未生成：${task.id}`);
     return finalRun;
+  }
+
+  /** 脚本任务终态派发会话钩子；workflow 类型交给编排完成，更新中断不触发。 */
+  private maybeDispatchScriptCompletionHook(task: ExecutableTask, run: ScheduledTaskRun, owner: ScheduledRunOwner): void {
+    const runner = this.input.completionHookRunner;
+    if (!runner || task.taskType !== "script" || owner.updateRequestId) return;
+    const status = run.status === "success" ? "success" : run.status === "timeout" ? "timeout" : run.status === "failed" ? "failed" : null;
+    if (!status) return;
+    const workspaceId = run.workspaceId;
+    const event = {
+      source: "scheduled_task" as const,
+      entityId: run.id,
+      workspaceId,
+      workspacePath: workspaceId ? this.input.apiContext.workspaces.get(workspaceId) ?? null : null,
+      status,
+      title: task.name,
+      summary: run.summary,
+      errorCode: run.errorMessage,
+      taskId: task.id,
+      runId: run.id,
+    };
+    const config = runner.prepare(event);
+    if (config) runner.dispatch(event, config);
   }
 
   /** 捕获物理位置上的同步事务；应用 b8 的历史与 runtime 仍共享原连接。 */
@@ -1927,43 +1957,12 @@ async function runScript(input: {
   timeoutMs: number;
   owner: ScheduledRunOwner;
 }): Promise<{ exitCode: number | null; timedOut: boolean; errorMessage: string | null; outputExcerpt: string | null }> {
-  const cwd = resolveScriptCwd(input.payload, input.workspaces);
-  const command = buildShellCommand(input.payload);
-  const env = buildScriptEnv(input.payload);
-  return await new Promise((resolve, reject) => {
-    let settled = false;
-    let timedOut = false;
-    let processError: Error | null = null;
-    let output = "";
-    const child = spawn(command.file, command.args, { cwd, env, windowsHide: true, detached: process.platform !== "win32" });
-    input.owner.child = child;
-    const append = (chunk: unknown) => {
-      output = truncatePreserveTail(output + Buffer.from(chunk as any).toString("utf8"), OUTPUT_EXCERPT_LIMIT);
-    };
-    const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill("SIGTERM");
-    }, Math.max(1_000, input.timeoutMs));
-    timer.unref?.();
-    child.stdout.on("data", append);
-    child.stderr.on("data", append);
-    child.on("error", (error) => {
-      if (settled) return;
-      processError = error;
-      clearTimeout(timer);
-    });
-    child.on("close", (code, signal) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (processError) { reject(processError); return; }
-      resolve({
-        exitCode: code,
-        timedOut,
-        errorMessage: timedOut ? `脚本超时并已终止：${input.timeoutMs}ms` : code === 0 ? null : `脚本退出码 ${code ?? "unknown"}${signal ? `，signal=${signal}` : ""}`,
-        outputExcerpt: output || null,
-      });
-    });
+  return await runChildScript({
+    command: buildShellCommand({ shell: input.payload.shell, command: input.payload.command }),
+    cwd: resolveScriptCwd(input.payload, input.workspaces),
+    env: buildScriptEnv(input.payload),
+    timeoutMs: input.timeoutMs,
+    owner: input.owner,
   });
 }
 
@@ -1979,13 +1978,6 @@ function resolveScriptCwd(payload: ScheduledTaskScriptPayload, workspaces: Map<W
     throw new Error(`脚本 cwd 越界：${payload.cwdRelative ?? "."}`);
   }
   return cwd;
-}
-
-function buildShellCommand(payload: ScheduledTaskScriptPayload): { file: string; args: string[] } {
-  if (payload.shell === "powershell") return { file: "powershell.exe", args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", payload.command] };
-  if (payload.shell === "cmd") return { file: "cmd.exe", args: ["/d", "/s", "/c", payload.command] };
-  if (payload.shell === "bash") return { file: "bash", args: ["-lc", payload.command] };
-  return { file: "sh", args: ["-lc", payload.command] };
 }
 
 function buildScriptEnv(payload: ScheduledTaskScriptPayload): NodeJS.ProcessEnv {
@@ -2032,10 +2024,6 @@ function toHttpBaseFromWsUrl(wsUrl: string): string {
   url.search = "";
   url.hash = "";
   return url.toString().replace(/\/$/, "");
-}
-
-function truncatePreserveTail(value: string, maxLength: number): string {
-  return value.length <= maxLength ? value : value.slice(value.length - maxLength);
 }
 
 /** 处理边界只投影安全关联字段和指纹；正文留在内部 cause，至多三层。 */

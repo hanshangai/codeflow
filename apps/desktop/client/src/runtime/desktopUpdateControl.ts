@@ -147,7 +147,8 @@ export function createDesktopUpdateControl(input: UpdateControlInput): DesktopUp
         if (!engine) throw Object.assign(new Error("更新缺少工作区流程owner"), {
           code: "DESKTOP_UPDATE_ORCHESTRATION_OWNER_MISSING", requestId: operation.requestId, workspaceId, instanceId: instance.id,
         });
-        await engine.cancelAndWait(instance.id, { requestId: operation.requestId });
+        // 更新引起的取消不算用户主动操作，不触发会话钩子。
+        await engine.cancelAndWait(instance.id, { requestId: operation.requestId, completionHookEligible: false });
       }
       assertPrepared(operation);
       for (const { engine, threadId, service } of await database(operation, runningServices)) {

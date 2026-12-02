@@ -1,4 +1,6 @@
 import { MANUAL_TURN_INTERRUPT_CODE, type ConversationEventInput, type EngineType, type InterruptTurnResponseBody, type SessionId, type ThreadId, type TurnId, type WorkspaceId } from "@codeflowai/shared";
+
+import { markUserInitiatedTurnInterrupt } from "./turnInterruptRegistry.js";
 import { createTurnErrorEventInput } from "../errors/turnErrors.js";
 
 import { emitTurnTerminalWithAssistantReconcile } from "../engines/turnTerminalEmitter.js";
@@ -24,6 +26,8 @@ type InterruptTurnOptions = {
   ensureTerminalEvent?: boolean;
   /** 只在精确 provider/准备 owner 停止已确认时通知，完整 Promise 仍代表收尾。 */
   onStopConfirmed?: () => void;
+  /** 用户点击停止的入口；用于会话钩子区分系统中断。 */
+  userInitiated?: boolean;
 };
 type InterruptTarget = { turnId: TurnId; source: "active" | "db" | "pending" | "input" };
 type TurnTerminalOutcome = "emitted" | "already_terminal";
@@ -385,6 +389,7 @@ export async function interruptTurnBestEffort(
   // 先做 compare-and-cancel，再执行任何终态重试或 provider 中断。旧标签页针对 A 的迟到停止
   // 请求绝不能借由“当前 active 是 B”被静默改写成停止 B。
   const target = await accessDatabase(ctx, () => resolveAuthoritativeInterruptTurnId(ctx, input));
+  if (opts.userInitiated) markUserInitiatedTurnInterrupt(target.turnId);
   cancelledBeforeDispatch ||= cancelOrdinaryTurnBeforeDispatch(ctx.sessions, input);
   if (opts.onStopConfirmed && await accessDatabase(ctx, () => resolveThreadRunningState(ctx, input)?.phase === "draining")) confirmStop();
   if (existingProgress?.stopConfirmed) {

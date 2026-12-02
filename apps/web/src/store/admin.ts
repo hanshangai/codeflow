@@ -8,6 +8,7 @@ export type AdminPanel =
   | "workspaces"
   | "account-settings"
   | "engine-keys"
+  | "completion-hook"
   | "relay-self-usage"
   | "marketplace"
   | "message-notifications"

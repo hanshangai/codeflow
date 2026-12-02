@@ -14,6 +14,7 @@ import {
   selectLatestRelayPricingCatalogSnapshot,
 } from "@codeflowai/shared";
 import type {
+  CompletionHookConfigView,
   ConversationEventEnvelope,
   ConversationEventInput,
   EngineType,
@@ -196,6 +197,8 @@ import { WorkspacePathIndexService } from "./fs/workspacePathIndexService.js";
 import { createServerReminderNotifier, createReminderDeliveryOwner } from "./notifications/serverReminderNotifier.js";
 import type { ReminderCompletionNotifier } from "./notifications/reminderNotificationTypes.js";
 import { shouldSendThreadCompletionNotification } from "./notifications/threadCompletionNotificationPolicy.js";
+import { CompletionHookRunner, type CompletionHookEvent } from "./notifications/completionHookRunner.js";
+import { isUserInitiatedTurnInterrupt } from "./app/turnInterruptRegistry.js";
 import {
   confirmPlainClientDbInitialized,
   prepareClientDbSecurity,
@@ -1479,9 +1482,14 @@ async function main(options?: { apiKeyOverride?: unknown }) {
       shutdown("controlled_experiment_persistence_failed", 1);
     },
   });
+  /** 本机全局会话钩子执行器；恢复遗留投递后清理过期记录。 */
+  const completionHookRunner = new CompletionHookRunner(db);
+  completionHookRunner.recoverPending();
+  completionHookRunner.cleanup();
   let orchAssetLegacyInstanceBackfill: OrchAssetLegacyInstanceBackfillService | null = null;
   let desktopOrchAssetLegacyInstanceBackfill: OrchAssetLegacyInstanceBackfillService | null = null;
   const orchEngine = new OrchestrationEngine({
+    completionHookRunner,
     withLegacyDatabase: withDatabase,
     isTaskAdmissionPaused: () => desktopLifecycle?.isTaskAdmissionPaused() ?? false,
     /** 本地定义可执行；历史云端缓存快照始终拒绝恢复或新派发。 */
@@ -1961,7 +1969,10 @@ async function main(options?: { apiKeyOverride?: unknown }) {
   }, withDatabase);
   apiHandlerContext.queueDispatcher = queueDispatcher;
   desktopApiHandlerContext.queueDispatcher = queueDispatcher;
+  apiHandlerContext.completionHookRunner = completionHookRunner;
+  desktopApiHandlerContext.completionHookRunner = completionHookRunner;
   const scheduledTaskScheduler = new ScheduledTaskScheduler({
+    completionHookRunner,
     withLegacyDatabase: withDatabase,
     config,
     deviceId: deviceIdentity.deviceId,
@@ -2085,7 +2096,8 @@ async function main(options?: { apiKeyOverride?: unknown }) {
   });
 
   /** 复用 canonical 索引；本地已提交事件不再进入远程 ACK 缓冲。 */
-  const applyConversationEventAck = (event: ConversationEventEnvelope, alreadyPersisted = false, databaseIndexed = false): void => {
+  const applyConversationEventAck = (event: ConversationEventEnvelope, alreadyPersisted = false, databaseIndexed = false,
+    hookDispatches?: CompletionHookDispatch[]): void => {
     assertWorkspacePersistenceAvailable(event.workspaceId);
     persistConversationEventAck({
       db: db.forWorkspace(event.workspaceId),
@@ -2099,6 +2111,8 @@ async function main(options?: { apiKeyOverride?: unknown }) {
       markReminderDirty,
       reminderCompletionNotifier,
       desktopCloudAccount,
+      completionHookRunner,
+      hookDispatches,
       alreadyPersisted,
       databaseIndexed,
     }, event);
@@ -3256,16 +3270,19 @@ async function main(options?: { apiKeyOverride?: unknown }) {
         if (desktopLifecycle && !receipt.localThreadIds) throw new Error("LOCAL_EVENT_PUBLICATION_SCOPE_REQUIRED");
         const localThreads = new Set(receipt.localThreadIds ?? []);
         const hasEffects = receipt.indexedCount < receipt.messages.length && receipt.messages.some(hasLocalEventOwnerEffects);
+        /** 事务内只领取投递，事务提交后再执行脚本。 */
+        const hookDispatches: CompletionHookDispatch[] = [];
         // 文件/进程副作用开始前取得排他锁，独立诊断读者只延迟准入，不触发业务重放。
         if (hasEffects) await databaseWriter!.withExclusiveWorkspaceDatabase(`event-effects:${receipt.batchId}`, workspaceId, () => {
           const scoped = db.forWorkspace(workspaceId);
           persistence.applyBatchEffects(workspaceId, receipt.batchId, message => {
             if (message.t === "conversation.event" && hasLocalEventOwnerEffects(message)) {
-              applyConversationEventAck(message.event, true, true);
+              applyConversationEventAck(message.event, true, true, hookDispatches);
               if (message.event.type === "turn.started") resolveActiveStepKey({ db: scoped, workspaces, runtime }, message.event.threadId, message.event.payload.turnId);
             }
           }, true);
         }, receipt.batchId);
+        for (const pending of hookDispatches) completionHookRunner.dispatch(pending.event, pending.config);
         batchPublicationScopes.set(receipt.batchId, localThreads);
       },
       publish() { throw new Error("LOCAL_EVENT_BATCH_PUBLISH_OWNER_REQUIRED"); },
@@ -3794,6 +3811,8 @@ function persistConversationEventAck(
     markReminderDirty: (workspaceId: WorkspaceId) => void;
     reminderCompletionNotifier: ReminderCompletionNotifier;
     desktopCloudAccount?: DesktopCloudAccount;
+    completionHookRunner?: CompletionHookRunner;
+    hookDispatches?: CompletionHookDispatch[];
     threadTouchBuffer: { enqueue: (threadId: ThreadId, updatedAt: number, opts?: { urgent?: boolean; workspaceId?: WorkspaceId }) => void };
     conversationEventAckBuffer: { enqueue: (event: ConversationEventEnvelope) => void };
     alreadyPersisted?: boolean;
@@ -3943,6 +3962,8 @@ function applyTurnIndexEvent(
     orchEngine: OrchestrationEngine;
     reminderCompletionNotifier: ReminderCompletionNotifier;
     desktopCloudAccount?: DesktopCloudAccount;
+    completionHookRunner?: CompletionHookRunner;
+    hookDispatches?: CompletionHookDispatch[];
   },
   event: ConversationEventEnvelope,
   databaseIndexed = false,
@@ -4033,6 +4054,8 @@ function applyTurnIndexEvent(
       if (reminderChanged) {
         notifyThreadCompletionReminder(ctx, event, turnId);
       }
+      // 会话钩子独立于提醒状态：用户正在会话页时也按配置触发。
+      queueThreadCompletionHook(ctx, event, turnId);
       if (event.engine === "claude") {
         tryCaptureClaudeTurnCheckpoint(ctx, { threadId: event.threadId, workspaceId: event.workspaceId, turnId });
       }
@@ -4079,6 +4102,8 @@ function applyTurnIndexEvent(
       ctx.db.turns.setEnded(turnId, { status: "error", endedAt: Number(event.ts ?? Date.now()), endEventSeq: Number(event.seq ?? 0) || null });
     }
     reminderChanged = databaseIndexed || applyThreadReminderStateEvent(ctx.db, event);
+    // 失败/用户主动中断独立派发；transient_cleanup 在事件转换时排除。
+    queueThreadCompletionHook(ctx, event, turnId);
     clearActiveThreadTurnIfMatches(ctx.runtime.activeTurnByThreadId, event.threadId, turnId);
     ctx.runtime.pendingCodexProviderTurnByClientTurnId.delete(turnId);
     cleanupPendingTools(ctx.runtime, { threadId: event.threadId, turnId });
@@ -4164,6 +4189,59 @@ type ThreadCompletionReminderRouting = {
   sharedWorkspaceId?: string | null;
   recipientUserIds?: string[] | null;
 };
+
+/** 业务事务成功后派发的会话钩子；config 在事务前已领取。 */
+type CompletionHookDispatch = { event: CompletionHookEvent; config: CompletionHookConfigView };
+
+/** 会话终态转钩子事件；manual_interrupt 只认用户主动停止，transient_cleanup 不触发。 */
+function resolveThreadCompletionHookEvent(
+  ctx: { db: ClientDb; workspaces: Map<WorkspaceId, string> },
+  event: ConversationEventEnvelope,
+  turnId: TurnId,
+): CompletionHookEvent | null {
+  const workspacePath = ctx.workspaces.get(event.workspaceId) ?? null;
+  const thread = ctx.db.threads.get(event.threadId);
+  const base = {
+    source: "turn" as const,
+    entityId: String(turnId),
+    workspaceId: event.workspaceId,
+    workspacePath,
+    threadId: event.threadId,
+    turnId,
+    engine: event.engine,
+    title: String(thread?.title ?? "").trim() || "未命名会话",
+  };
+  if (event.type === "turn.completed") {
+    return { ...base, status: "completed", summary: "会话已完成" };
+  }
+  if (event.type !== "turn.error") return null;
+  const payload = event.payload as Record<string, unknown>;
+  const terminationKind = String(payload.terminationKind ?? "");
+  if (terminationKind === "manual_interrupt") {
+    return isUserInitiatedTurnInterrupt(String(turnId))
+      ? { ...base, status: "interrupted", summary: "用户已停止会话", errorCode: String(payload.code ?? "") || null }
+      : null;
+  }
+  if (terminationKind === "error") {
+    return { ...base, status: "error", summary: "会话执行失败", errorCode: String(payload.code ?? "") || null };
+  }
+  return null;
+}
+
+/** 事务内领取投递；事务提交后由调用方统一派发。 */
+function queueThreadCompletionHook(
+  ctx: { db: ClientDb; workspaces: Map<WorkspaceId, string>; completionHookRunner?: CompletionHookRunner; hookDispatches?: CompletionHookDispatch[] },
+  event: ConversationEventEnvelope,
+  turnId: TurnId,
+): void {
+  const runner = ctx.completionHookRunner;
+  const dispatches = ctx.hookDispatches;
+  if (!runner || !dispatches) return;
+  const hookEvent = resolveThreadCompletionHookEvent(ctx, event, turnId);
+  if (!hookEvent) return;
+  const config = runner.prepare(hookEvent);
+  if (config) dispatches.push({ event: hookEvent, config });
+}
 
 /** 普通会话首次派生待查收时上报 Server，由 Server 按目标用户配置发送外部通知。 */
 function notifyThreadCompletionReminder(

@@ -138,7 +138,8 @@ test("reminder notification crosses Client lifecycle and shell without a cloud s
   assert.equal(runtime.snapshot().status, "ready");
   assert.throws(() => lifecycle.publishEvent({ ...event, workspaceId: "" }), /DESKTOP_EVENT_INVALID/);
   assert.throws(() => lifecycle.publishEvent({ ...event, privateData: "invalid" } as any), /DESKTOP_EVENT_INVALID/);
-  child.emit("message", { t: "desktop.event", requestId: runtime.snapshot().requestId, event: { ...event, privateData: "invalid" } });
+  // 父进程专用前缀伪装业务事件，由运行时信封校验拒绝。
+  child.emit("message", { t: "desktop.event", requestId: runtime.snapshot().requestId, event: { ...event, t: "runtime.invalid" } });
   assert.equal(runtime.snapshot().status, "failed");
   assert.deepEqual(received, [event]);
 });

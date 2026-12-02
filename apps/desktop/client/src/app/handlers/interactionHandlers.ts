@@ -597,29 +597,6 @@ async function startThreadFollowUpTurn(ctx: ApiHandlerContext, input: {
           providerThreadId: staleProviderThreadId,
           rootCause: engineDiagnosticCause(error),
         }), { reason: error });
-        if (!knowledgeTurn) {
-          // 提示是咨询性副作用，投递失败只记录，不能阻断已完成的安全重建与重试。
-          try {
-            emitConversation(ctx, {
-              ts: Date.now(), workspaceId: input.workspaceId, threadId: input.threadId, engine: thread.engine,
-              type: "system.notice",
-              payload: { level: "warning", text: "当前 Codex 会话的工具绑定已变化，已自动重建引擎会话，正在重试；此前的模型上下文不再保留，历史消息仍可查看。" },
-            } satisfies ConversationEventInput);
-          } catch (noticeError) {
-            try {
-              await logInteraction(ctx, { id: turnId, method: "approvals.respond" }, "warn", "knowledge-assets", "Codex rebuild notice delivery failed; retry continues", () => ({
-                code: "KNOWLEDGE_CODEX_REBUILD_NOTICE_FAILED", requestId: turnId,
-                workspaceId: input.workspaceId, threadId: input.threadId, providerThreadId: staleProviderThreadId,
-              }), { reason: noticeError });
-            } catch (logError) {
-              logger.warn("knowledge-assets", "Codex rebuild notice delivery and log both failed; retry continues", {
-                code: "KNOWLEDGE_CODEX_REBUILD_NOTICE_FAILED", requestId: turnId,
-                workspaceId: input.workspaceId, threadId: input.threadId,
-                rootCause: engineDiagnosticCause(noticeError), logRootCause: engineDiagnosticCause(logError),
-              });
-            }
-          }
-        }
       }
     }
   };

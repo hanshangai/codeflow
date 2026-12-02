@@ -60,6 +60,7 @@ import { DingTalkReminderNotificationRepo } from "./repos/dingTalkReminderNotifi
 import { WeComReminderNotificationRepo } from "./repos/weComReminderNotificationRepo.js";
 import { ControlledExperimentRepo } from "./repos/controlledExperimentRepo.js";
 import { WorkspaceDirectoryMigrationRepo } from "./repos/workspaceDirectoryMigrationRepo.js";
+import { CompletionHookRepo } from "./repos/completionHookRepo.js";
 import { CodeAttributionOutboxRepo } from "./repos/codeAttributionOutboxRepo.js";
 import { CodeAttributionRetentionTaskRepo } from "./repos/codeAttributionRetentionTaskRepo.js";
 import { openSqliteDb } from "./sqliteDb.js";
@@ -161,6 +162,8 @@ export type ClientDb = {
   threadQueueStates: ThreadQueueStateRepo;
   engineKeys: EngineKeyRepo;
   engineCustomModels: EngineCustomModelRepo;
+  /** 本机全局会话钩子配置与投递记录，始终落在应用库。 */
+  completionHook: CompletionHookRepo;
   orchRoles: OrchRoleRepo;
   orchWorkflows: OrchWorkflowRepo;
   orchAssigneeTemplates: OrchAssigneeTemplateRepo;
@@ -936,6 +939,7 @@ export function openClientDb(opts?: {
   };
   const engineKeys = new EngineKeyRepo(db);
   const engineCustomModels = new EngineCustomModelRepo(db);
+  const completionHook = new CompletionHookRepo(db);
   const orchRoles = new OrchRoleRepo(db);
   const orchWorkflows = new OrchWorkflowRepo(db);
   const orchAssigneeTemplates = new OrchAssigneeTemplateRepo(db);
@@ -1028,6 +1032,7 @@ export function openClientDb(opts?: {
     threadQueueStates,
     engineKeys,
     engineCustomModels,
+    completionHook,
     orchRoles,
     orchWorkflows,
     orchAssigneeTemplates,

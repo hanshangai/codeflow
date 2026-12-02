@@ -193,6 +193,9 @@ import {
   handleReminderWorkspaceSummaries,
 } from "./handlers/reminderHandlers.js";
 import { handleWorkspacePrefsGet, handleWorkspacePrefsSave } from "./handlers/workspacePrefsHandlers.js";
+import { handleCompletionHookGet, handleCompletionHookSave, handleCompletionHookTest } from "./handlers/completionHookHandlers.js";
+import type { CompletionHookRunner } from "../notifications/completionHookRunner.js";
+import { markUserInitiatedTurnInterrupt } from "./turnInterruptRegistry.js";
 import {
   emitQueueChanged,
   onThreadQueueAppend,
@@ -457,6 +460,8 @@ export type ApiHandlerContext = {
   onBeforeEmitConversationEvent?: (event: ConversationEventInput) => void;
   takeApiResponseDispatch?: (id: string) => WsSendJsonResult | null;
   /** 运行中输入队列调度器；P0-2 注入。未注入时 resume handler 仅写状态，不触发消费。 */
+  /** 本机全局会话钩子执行器；未装配时测试运行显式返回不可用。 */
+  completionHookRunner?: CompletionHookRunner;
   queueDispatcher?: ThreadQueueKickAdapter;
   /** Client 定时任务调度器；用于处理 Server 手动运行请求。 */
   scheduledTaskScheduler?: ScheduledTaskScheduler;
@@ -901,6 +906,10 @@ export async function handleApiRequest(ctx: ApiHandlerContext, req: ApiRequestMe
     if (req.method === "turns.interrupt") return await onTurnsInterrupt(ctx, req);
     if (req.method === "workspacePrefs.get") return await database(() => handleWorkspacePrefsGet(ctx, req));
     if (req.method === "workspacePrefs.save") return await database(() => handleWorkspacePrefsSave(ctx, req));
+    if (req.method === "completionHook.get") return await database(() => handleCompletionHookGet(ctx, req));
+    if (req.method === "completionHook.save") return await database(() => handleCompletionHookSave(ctx, req));
+    // 测试运行会启动外部进程，不占用数据库写队列。
+    if (req.method === "completionHook.test") return await handleCompletionHookTest(ctx, req);
     if (req.method.startsWith("knowledge.assets.")) return handleKnowledgeAssetRequest(ctx, req);
     if (req.method === "orch.intakes.list") return await handleOrchIntakesList(ctx, req);
     if (req.method === "orch.intakes.create") return await database(() => handleOrchIntakesCreate(ctx, req));
@@ -3226,31 +3235,6 @@ async function continueThreadTurnWithManagedServices(
           }
           bindingReset = true;
           await writeWorkspaceTurnLog(ctx, "warn", "knowledge-assets", knowledgeTurn ? "stale Codex dynamic tool binding rotated for interactive knowledge turn" : "stale Codex dynamic tool binding rebuilt for ordinary chat", { code: "KNOWLEDGE_CODEX_TOOL_BINDING_ROTATED", requestId: input.requestId, workspaceId: input.workspaceId, threadId: input.threadId, turnId: input.turnId, providerThreadId: staleProviderThreadId, responseAttempted: true, responseDelivered: true }, { errors: [error] });
-          if (!knowledgeTurn) {
-            // 提示是咨询性副作用，投递失败只记录，不能阻断已完成的安全重建与重试。
-            try {
-              emitConversation(ctx, {
-                ts: Date.now(), workspaceId: input.workspaceId, threadId: input.threadId, engine: input.engine,
-                type: "system.notice",
-                payload: { level: "warning", text: "当前 Codex 会话的工具绑定已变化，已自动重建引擎会话，正在重试；此前的模型上下文不再保留，历史消息仍可查看。" },
-              } satisfies ConversationEventInput);
-            } catch (noticeError) {
-              try {
-                await writeWorkspaceTurnLog(ctx, "warn", "knowledge-assets", "Codex rebuild notice delivery failed; retry continues", {
-                  code: "KNOWLEDGE_CODEX_REBUILD_NOTICE_FAILED", requestId: input.requestId,
-                  workspaceId: input.workspaceId, threadId: input.threadId, turnId: input.turnId,
-                  providerThreadId: staleProviderThreadId,
-                }, { errors: [noticeError] });
-              } catch (logError) {
-                logger.warn("knowledge-assets", "Codex rebuild notice delivery and log both failed; retry continues", {
-                  code: "KNOWLEDGE_CODEX_REBUILD_NOTICE_FAILED", requestId: input.requestId,
-                  workspaceId: input.workspaceId, threadId: input.threadId, turnId: input.turnId,
-                  rootCause: noticeError instanceof Error ? noticeError.message : String(noticeError),
-                  logRootCause: logError instanceof Error ? logError.message : String(logError),
-                });
-              }
-            }
-          }
         }
       }
     };
@@ -3438,12 +3422,13 @@ async function onTurnsInterrupt(ctx: ApiHandlerContext, req: ApiRequestMessage):
     ctx.send({ t: "api.res", id: req.id, status: 400, body: { ok: false, message: "参数错误：workspaceId/threadId/turnId" } });
     return;
   }
+  markUserInitiatedTurnInterrupt(turnId);
   let responded = false;
   try {
     const result = await interruptTurnBestEffort(
       ctx,
       { workspaceId, threadId, turnId: turnId as TurnId },
-      { ensureTerminalEvent: true, onStopConfirmed() {
+      { ensureTerminalEvent: true, userInitiated: true, onStopConfirmed() {
         if (responded) return;
         const active = ctx.getActiveThreadTurn?.({ workspaceId, threadId, includeDb: false });
         ctx.send({ t: "api.res", id: req.id, status: 200, body: { ok: true, phase: "draining", running: {

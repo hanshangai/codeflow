@@ -454,9 +454,7 @@ test("普通 Codex 审批续跑缺少知识工具绑定时自动重建并继续"
     } as ApiRequestMessage);
     await waitFor(() => harness.followUpAttempts === 2, "续跑未完成自动重建重试");
     assert.equal(harness.bindingResets, 1);
-    assert.ok(harness.sent.some(message => message.t === "conversation.event"
-      && message.event.type === "system.notice"
-      && /已自动重建引擎会话/u.test(String((message.event.payload as { text?: string }).text ?? ""))));
+    assert.equal(harness.sent.some(message => message.t === "conversation.event" && message.event.type === "system.notice"), false);
     harness.completeFollowUp();
     await waitFor(() => harness.db.turns.get(harness.followUpTurnId!)?.status === "completed", "自动重建后的续跑未完成");
   } finally { harness.cleanup(); }
@@ -541,8 +539,7 @@ test("普通 Codex 审批续跑自动重试仍不兼容时只旋转一次并回�
     assert.equal(payload.code, "KNOWLEDGE_TOOLS_REQUIRE_NEW_SESSION");
     assert.match(payload.error ?? "", /自动重建引擎会话失败/u);
     assert.equal(payload.preserveBinding, true);
-    const notice = harness.db.conversationEvents.listByThread(THREAD_ID).find(event => event.type === "system.notice");
-    assert.match((notice?.payload as { text?: string } | undefined)?.text ?? "", /正在重试/u);
+    assert.equal(harness.db.conversationEvents.listByThread(THREAD_ID).some(event => event.type === "system.notice"), false);
   } finally { harness.cleanup(); }
 });
 

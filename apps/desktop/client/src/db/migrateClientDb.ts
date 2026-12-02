@@ -78,7 +78,7 @@ export function migrateClientDb(db: SqliteDb, options?: { scope: "application" |
     [72, applyV72],
     [76, applyV76], [77, applyV77], [78, applyV78], [79, applyV79], [80, applyV80], [81, applyV81],
     [82, applyV82], [83, applyV83], [84, applyV84], [84, createChatWorkflowTables],
-    [85, createWorkflowExecutionDefaultTables], [86, applyV86], [87, applyV87], [88, applyV88], [89, applyV89], [90, applyV90], [91, applyV91], [92, applyV92], [93, applyV93], [94, applyV94], [95, applyV95], [96, applyV96], [97, applyV97], [98, applyV98], [99, applyV99], [100, applyV100], [101, applyV101], [102, applyV102], [103, applyV103],
+    [85, createWorkflowExecutionDefaultTables], [86, applyV86], [87, applyV87], [88, applyV88], [89, applyV89], [90, applyV90], [91, applyV91], [92, applyV92], [93, applyV93], [94, applyV94], [95, applyV95], [96, applyV96], [97, applyV97], [98, applyV98], [99, applyV99], [100, applyV100], [101, applyV101], [102, applyV102], [103, applyV103], [104, applyV104],
   ];
   applyClientDbMigrations(db, migrations.filter(([version]) => current < version));
   repairKnownSchemaDrift(db);
@@ -411,6 +411,45 @@ function applyV103(db: SqliteDb): void {
       AND label NOT LIKE 'CodeFlow 内置中转%'`).run();
 }
 
+/** v104：本机全局「会话钩子」配置与投递幂等记录；不随工作区库迁移。 */
+function applyV104(db: SqliteDb): void {
+  createCompletionHookTables(db);
+}
+
+/** 幂等建表：配置单行 + 投递记录；投递键只按来源和实体，保证一个任务一次钩子。 */
+function createCompletionHookTables(db: SqliteDb): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS completion_hook_config (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+      command TEXT NOT NULL DEFAULT '',
+      args_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(args_json)),
+      shell TEXT NULL CHECK (shell IS NULL OR shell IN ('powershell', 'cmd', 'bash', 'sh')),
+      timeout_ms INTEGER NOT NULL DEFAULT 30000 CHECK (timeout_ms BETWEEN 1000 AND 120000),
+      triggers_json TEXT NOT NULL DEFAULT '{"turn":{"completed":true,"error":true,"interrupted":true},"orchestration":{"completed":true,"failed":true,"cancelled":true},"scheduledTask":{"success":true,"failed":true,"timeout":true}}'
+        CHECK (json_valid(triggers_json)),
+      updated_at INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS completion_hook_deliveries (
+      id INTEGER PRIMARY KEY,
+      source TEXT NOT NULL CHECK (source IN ('turn', 'orchestration', 'scheduled_task')),
+      entity_id TEXT NOT NULL CHECK (length(trim(entity_id)) > 0),
+      workspace_id TEXT NULL,
+      terminal_status TEXT NOT NULL CHECK (length(trim(terminal_status)) > 0),
+      state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'delivered', 'failed', 'interrupted')),
+      attempts INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      settled_at INTEGER NULL,
+      error_code TEXT NULL,
+      exit_code INTEGER NULL,
+      duration_ms INTEGER NULL,
+      UNIQUE (source, entity_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_completion_hook_deliveries_created_at
+      ON completion_hook_deliveries(created_at);
+  `);
+}
+
 /** v99：账号快照按完整owner隔离，固定物理工作区且水位不借用配置CAS。 */
 function applyV99(db: SqliteDb): void {
   db.exec(`CREATE TABLE IF NOT EXISTS scheduled_task_account_configs (
@@ -524,6 +563,7 @@ function applyClientDbMigrationBatch(
 /** 既有 schema owner 幂等补齐当前结构，含可重建会话展示索引。 */
 function repairKnownSchemaDrift(db: SqliteDb): void {
   createConversationPresentationTables(db);
+  createCompletionHookTables(db);
   applyV99(db);
   applyV100(db);
   applyV101(db);

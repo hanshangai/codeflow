@@ -145,6 +145,9 @@ const ALLOWED_FIELDS = {
   "orch.chat.delete": ["workspaceId", "threadId", "taskId", "expectedVersion", "requestId"],
   "workspacePrefs.get": ["workspaceId"],
   "workspacePrefs.save": ["workspaceId", "prefs"],
+  "completionHook.get": [],
+  "completionHook.save": ["config"],
+  "completionHook.test": ["config", "workspaceId"],
   "orch.roles.list": ["workspaceId"],
   "orch.roles.upsert": ["workspaceId", "role"],
   "orch.roles.delete": ["workspaceId", "roleId"],
@@ -580,6 +583,8 @@ function prepareRequestBody(ctx: ApiHandlerContext, request: DesktopApiRequest):
     if (assetMethod) return prepareAssetRequestBody(ctx, request.method, body);
     return prepareOrchestrationRequestBody(ctx, request.method, body);
   }
+  // 会话钩子只处理本机全局配置，不绑定工作区；字段白名单已在 ALLOWED_FIELDS 收紧。
+  if (request.method.startsWith("completionHook.")) return { ...body };
   if (request.method === "workspacePrefs.get" || request.method === "workspacePrefs.save") {
     const workspaceId = assetIdentity(body.workspaceId, "workspaceId") as WorkspaceId;
     if (!isLocalWorkspaceId(ctx, workspaceId)) throw new DesktopRequestError(400, "仅支持本机工作区的精确 ID");

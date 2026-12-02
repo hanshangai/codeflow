@@ -11,6 +11,7 @@ test("desktop settings modal keeps only model config while browser keeps side ta
   assert.match(source, /settings-modal__single/u);
   assert.match(source, /<EngineKeysPanel :active="shell\.settingsOpen" \/>/u);
   assert.doesNotMatch(source, /key="app-update"/u);
+  assert.doesNotMatch(source, /key="completion-hook"/u);
   assert.match(source, /tab-position="left"/u);
   assert.match(source, /key="workspaces"/u);
   assert.match(source, /key="engine-keys"/u);
