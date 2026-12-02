@@ -123,8 +123,10 @@ test("handleWorkspacesUpsert 等待工作区变更回调并暴露本地内置资
   const harness = setup();
   try {
     let callbackReason = "";
-    harness.ctx.onWorkspacesChanged = async (reason) => {
+    let callbackWorkspaceId = "";
+    harness.ctx.onWorkspacesChanged = async (reason, workspaceId) => {
       callbackReason = String(reason ?? "");
+      callbackWorkspaceId = String(workspaceId ?? "");
       throw new Error("default bundle unavailable");
     };
 
@@ -142,6 +144,7 @@ test("handleWorkspacesUpsert 等待工作区变更回调并暴露本地内置资
 
     const response = harness.sent.find((message) => message.t === "api.res" && message.id === "req-sync-failed") as any;
     assert.equal(callbackReason, "create");
+    assert.equal(callbackWorkspaceId, "client-test:new-workspace");
     assert.equal(response?.status, 500);
     assert.match(String(response?.body?.message ?? ""), /本地内置资产安装失败/);
     assert.match(String(response?.body?.message ?? ""), /default bundle unavailable/);

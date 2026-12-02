@@ -429,7 +429,7 @@ export type ApiHandlerContext = {
   /** 读取当前工作区活动资源，生成迁移 operation 的 blockers 投影。 */
   workspaceMigrationActivityInspector?: WorkspaceMigrationActivityInspector;
   /** 工作区变更后通知 Server；迁移只刷新路径，不在独占期重新准备资产。 */
-  onWorkspacesChanged?: (reason?: "create" | "update" | "delete" | "migration") => void | Promise<void>;
+  onWorkspacesChanged?: (reason?: "create" | "update" | "delete" | "migration", workspaceId?: WorkspaceId) => void | Promise<void>;
   timeoutPolicy: TurnTimeoutPolicy;
   threads: ThreadStore;
   sessions: ThreadSessionManager;

@@ -77,7 +77,7 @@ export async function handleWorkspacesUpsert(ctx: ApiHandlerContext, req: ApiReq
   const { existing, workspace } = registered;
   await withWorkspaceDatabase(ctx, req.id, () => ctx.workspacePathIndex?.upsertWorkspace(workspaceId, workspace.path, { requestId: req.id }));
   try {
-    await ctx.onWorkspacesChanged?.(existing ? "update" : "create");
+    await ctx.onWorkspacesChanged?.(existing ? "update" : "create", workspaceId);
   } catch (error) {
     ctx.send({ t: "api.res", id: req.id, status: 500, body: { ok: false,
       message: `工作区已创建，但本地内置资产安装失败：${error instanceof Error ? error.message : String(error)}` } });
@@ -172,7 +172,7 @@ export async function handleWorkspacesDelete(ctx: ApiHandlerContext, req: ApiReq
   ctx.workspaces.delete(workspaceId);
   await withWorkspaceDatabase(ctx, req.id, () => ctx.workspacePathIndex?.deleteWorkspace(workspaceId));
   ctx.send({ t: "api.res", id: req.id, status: 200, body: { ok: true } });
-  await ctx.onWorkspacesChanged?.("delete");
+  await ctx.onWorkspacesChanged?.("delete", workspaceId);
 }
 
 /** 读取当前用户在指定工作区范围内的执行 Profile。 */

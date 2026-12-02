@@ -48,8 +48,35 @@ function writeState(skillsRoot: string, state: CommunityInstallState): void {
 function removeStateFile(skillsRoot: string, suiteId: string): void {
   try {
     fs.unlinkSync(stateFilePath(skillsRoot, suiteId));
-  } catch {
-    // ignore
+  } catch (error) {
+    // 状态文件本就不存在时保持幂等，其余删除失败必须显式抛出。
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+}
+
+/** 手动卸载后保留退出标记，阻止启动与新建工作区的自动安装重新装回。 */
+function optOutFilePath(skillsRoot: string, suiteId: string): string {
+  return path.join(skillsRoot, COMMUNITY_STATE_DIR, `${suiteId}.opt-out.json`);
+}
+
+/** 读取目标目录是否带有该套件的手动卸载标记。 */
+export function isCommunitySkillsOptedOut(skillsRoot: string, suiteId: string): boolean {
+  return fs.existsSync(optOutFilePath(skillsRoot, suiteId));
+}
+
+function writeOptOutMarker(skillsRoot: string, suiteId: string): void {
+  const dir = path.join(skillsRoot, COMMUNITY_STATE_DIR);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(optOutFilePath(skillsRoot, suiteId), JSON.stringify({ suiteId, optedOutAt: Date.now() }, null, 2), "utf8");
+}
+
+/** 显式安装即重新启用自动安装，清除退出标记。 */
+function clearOptOutMarker(skillsRoot: string, suiteId: string): void {
+  try {
+    fs.unlinkSync(optOutFilePath(skillsRoot, suiteId));
+  } catch (error) {
+    // 标记原本不存在属正常路径，其余删除失败显式抛出，避免安装后仍被自动安装跳过。
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
 }
 
@@ -410,6 +437,8 @@ export async function installCommunitySkills(args: {
       const skillsRoot = path.resolve(target.resolveSkillsRoot(workspacePath));
 
       try {
+        // 显式安装重新启用自动安装。
+        clearOptOutMarker(skillsRoot, normalizedSuite.suiteId);
         // 先清理旧安装
         const prevState = readState(skillsRoot, normalizedSuite.suiteId);
         if (prevState) {
@@ -492,6 +521,8 @@ export async function uninstallCommunitySkills(args: {
         await fs.promises.rm(entryPath, { recursive: true, force: true });
       }
       removeStateFile(skillsRoot, suiteId);
+      // 手动卸载是显式选择，保留退出标记供自动安装判定。
+      writeOptOutMarker(skillsRoot, suiteId);
       results.push({ targetId, ok: true });
     } catch (e) {
       results.push({ targetId, ok: false, message: e instanceof Error ? e.message : String(e) });

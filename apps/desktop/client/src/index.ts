@@ -1288,21 +1288,27 @@ async function main(options?: { apiKeyOverride?: unknown }) {
       workspacePath,
     })),
   });
-  // 启动补齐只操作本次固定集合；安装活动阻止目录迁移并发复制。
+  /** 按工作区补齐 Superpowers；安装活动阻止目录迁移并发复制。 */
+  const installSuperpowersForWorkspace = async (workspaceId: WorkspaceId, workspacePath: string, requestId: string): Promise<{ installed: number; skipped: number; failed: number }> => {
+    const release = workspaceOperationGate.beginActivity(workspaceId, { type: "startup_skill_install", resourceId: requestId });
+    try {
+      const result = await installSuperpowersIfMissing({ workspaces: new Map([[workspaceId, workspacePath]]) });
+      if (result.failed) throw Object.assign(new Error("技能安装未全部成功"), { code: "SUPERPOWERS_INSTALL_FAILED", workspaceId });
+      return result;
+    } finally { release(); }
+  };
+  // 启动补齐只操作本次固定集合。
   const startupSkillWorkspaces = new Map(workspaces);
   const superpowersInstallTimer = setTimeout(() => {
     if (shutdownRequested) return;
     runtime.trackWork(async () => {
       try {
         for (const [workspaceId, workspacePath] of startupSkillWorkspaces) {
-          const release = workspaceOperationGate.beginActivity(workspaceId, { type: "startup_skill_install", resourceId: `startup:${process.pid}` });
-          try {
-            const result = await installSuperpowersIfMissing({ workspaces: new Map([[workspaceId, workspacePath]]) });
-            if (result.failed) throw Object.assign(new Error("启动技能安装未全部成功"), { code: "SUPERPOWERS_INSTALL_FAILED", workspaceId });
-            logClientStep("info", "startup.superpowers_install", "success", "startup skills installation completed", {
-              requestId: `startup:${process.pid}`, target: { clientId: config.clientId, workspaceId }, ...result,
-            });
-          } finally { release(); }
+          const requestId = `startup:${process.pid}`;
+          const result = await installSuperpowersForWorkspace(workspaceId, workspacePath, requestId);
+          logClientStep("info", "startup.superpowers_install", "success", "startup skills installation completed", {
+            requestId, target: { clientId: config.clientId, workspaceId }, ...result,
+          });
         }
       } catch (error) {
         logClientStep("error", "startup.superpowers_install", "fail", "superpowers skills silent install failed", {
@@ -1313,6 +1319,25 @@ async function main(options?: { apiKeyOverride?: unknown }) {
     }, () => markCurrentClientDaemonStartup("degraded"), "superpowers-install");
   }, 30_000);
   superpowersInstallTimer.unref?.();
+  /** 新建工作区创建请求返回后后台补齐技能；失败显式记录并降级，不阻断创建。 */
+  const scheduleSuperpowersInstall = (workspaceId: WorkspaceId): void => {
+    const workspacePath = workspaces.get(workspaceId);
+    if (!workspacePath || shutdownRequested) return;
+    const requestId = `workspace-create:${workspaceId}`;
+    runtime.trackWork(async () => {
+      try {
+        const result = await installSuperpowersForWorkspace(workspaceId, workspacePath, requestId);
+        logClientStep("info", "workspace.superpowers_install", "success", "workspace skills installation completed", {
+          requestId, target: { clientId: config.clientId, workspaceId }, ...result,
+        });
+      } catch (error) {
+        logClientStep("error", "workspace.superpowers_install", "fail", "workspace superpowers install failed", {
+          requestId, target: { clientId: config.clientId, workspaceId }, code: "SUPERPOWERS_WORKSPACE_INSTALL_FAILED", error: toErrorLogValue(error),
+        });
+        throw error;
+      }
+    }, () => markCurrentClientDaemonStartup("degraded"), "workspace-superpowers-install");
+  };
   const workspacePathIndex = new WorkspacePathIndexService({ ...config.workspacePathIndex, writeWorkspaceLog: (workspaceId, entry) => db.writeWorkspaceLog(workspaceId, entry) });
   let workspacePathIndexWarmupQueued = false;
   /** 预热失败保在原索引/事件尾链，标记未就绪并交关闭owner消费。 */
@@ -1726,8 +1751,8 @@ async function main(options?: { apiKeyOverride?: unknown }) {
     loadServerDefaultBundles: async () => desktopBuiltinBundles!,
     clientId: config.clientId,
     workspacePathIndex,
-    /** 新工作区安装随包资产，目录变更通知继续沿现有连接发送。 */
-    onWorkspacesChanged: async (reason) => {
+    /** 新工作区安装随包资产并补齐技能，目录变更通知继续沿现有连接发送。 */
+    onWorkspacesChanged: async (reason, workspaceId) => {
       if (reason !== "migration") workspacePathIndex.syncWorkspaces(workspaces);
       logClientStep("info", "runtime.workspaces_changed", "success", "workspace list changed", {
         target: { clientId: config.clientId },
@@ -1736,6 +1761,7 @@ async function main(options?: { apiKeyOverride?: unknown }) {
         workspaceIds: Array.from(workspaces.keys()),
       });
       if (reason !== "delete" && reason !== "migration") await withDatabase("workspace:builtin-install", installLocalBuiltinAssets);
+      if (reason === "create" && workspaceId) scheduleSuperpowersInstall(workspaceId);
       if (desktopLifecycle) {
         // 已关联账号时同步本机工作区清单，供同账号其他设备发现；未关联由下次 hello 携带。
         if (desktopCloudAccount?.snapshot().status === "linked") {

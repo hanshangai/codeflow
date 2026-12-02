@@ -1,6 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { normalizeSkillSuiteInfo } from "../src/skills/communitySkillsInstaller.ts";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import {
+  installCommunitySkills,
+  isCommunitySkillsOptedOut,
+  normalizeSkillSuiteInfo,
+  uninstallCommunitySkills,
+} from "../src/skills/communitySkillsInstaller.ts";
 
 test("normalizeSkillSuiteInfo 按安装类型校验来源字段", () => {
   // github（默认类型）
@@ -46,4 +55,40 @@ test("normalizeSkillSuiteInfo 保留来源字段用于状态往返回读", () =>
   assert.equal(roundtrip?.installType, "git");
   assert.equal(roundtrip?.gitUrl, "https://g/org");
   assert.equal(roundtrip?.source, "custom");
+});
+
+test("手动卸载写入退出标记，显式安装重新启用自动安装", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "community-skills-opt-out-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const source = path.join(root, "source");
+  fs.mkdirSync(path.join(source, "brainstorming"), { recursive: true });
+  fs.writeFileSync(path.join(source, "brainstorming", "SKILL.md"), "# Brainstorming\n", "utf8");
+  const workspacePath = path.join(root, "workspace");
+  fs.mkdirSync(workspacePath);
+  const suite = normalizeSkillSuiteInfo({ suiteId: "local-suite", name: "Local", installType: "local", localPath: source });
+  assert.ok(suite);
+  const skillsRoot = path.join(workspacePath, ".codex", "skills");
+
+  const installed = await installCommunitySkills({ suite, workspacePath, targets: ["codex"] });
+  assert.equal(installed[0]?.ok, true);
+  assert.equal(isCommunitySkillsOptedOut(skillsRoot, "local-suite"), false);
+
+  const uninstalled = await uninstallCommunitySkills({ suiteId: "local-suite", workspacePath, targets: ["codex"] });
+  assert.equal(uninstalled[0]?.ok, true);
+  assert.equal(isCommunitySkillsOptedOut(skillsRoot, "local-suite"), true);
+
+  const reinstalled = await installCommunitySkills({ suite, workspacePath, targets: ["codex"] });
+  assert.equal(reinstalled[0]?.ok, true);
+  assert.equal(isCommunitySkillsOptedOut(skillsRoot, "local-suite"), false);
+});
+
+test("未安装时卸载保持无副作用，不写退出标记", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "community-skills-noop-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const workspacePath = path.join(root, "workspace");
+  fs.mkdirSync(workspacePath);
+  const results = await uninstallCommunitySkills({ suiteId: "local-suite", workspacePath, targets: ["codex"] });
+  assert.equal(results[0]?.ok, true);
+  assert.equal(results[0]?.message, "未安装");
+  assert.equal(isCommunitySkillsOptedOut(path.join(workspacePath, ".codex", "skills"), "local-suite"), false);
 });
