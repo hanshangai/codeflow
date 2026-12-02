@@ -12,7 +12,7 @@ export class CodexAppServerLineReader {
   private failed = false;
 
   constructor(
-    private readonly onLine: (line: string) => void,
+    private readonly onLine: ((line: string) => void) | { onFrame(chunks: Buffer[], bytes: number): void },
     private readonly onLineTooLarge: (error: CodexAppServerLineLimitError) => void,
     private readonly maxLineBytes = CODEX_APP_SERVER_MAX_LINE_BYTES,
   ) {}
@@ -24,10 +24,10 @@ export class CodexAppServerLineReader {
     let offset = 0;
     for (let newlineAt = chunk.indexOf(0x0a, offset); newlineAt >= 0; newlineAt = chunk.indexOf(0x0a, offset)) {
       if (!this.append(chunk.subarray(offset, newlineAt))) return;
-      const line = Buffer.concat(this.chunks, this.bufferedBytes).toString("utf8").replace(/\r$/, "");
+      const chunks = this.chunks.splice(0), bytes = this.bufferedBytes;
       this.chunks.length = 0;
       this.bufferedBytes = 0;
-      this.onLine(line);
+      this.emit(chunks, bytes);
       if (this.failed) return;
       offset = newlineAt + 1;
     }
@@ -38,9 +38,9 @@ export class CodexAppServerLineReader {
   /** Emits a final line at EOF and releases buffered chunks. */
   end(): void {
     if (this.failed) return;
-    const line = this.bufferedBytes ? Buffer.concat(this.chunks, this.bufferedBytes).toString("utf8").replace(/\r$/, "") : null;
+    const chunks = this.chunks.splice(0), bytes = this.bufferedBytes;
     this.close();
-    if (line !== null) this.onLine(line);
+    if (bytes) this.emit(chunks, bytes);
   }
 
   /** Releases partial output when its child process has failed or closed. */
@@ -48,6 +48,12 @@ export class CodexAppServerLineReader {
     this.failed = true;
     this.chunks.length = 0;
     this.bufferedBytes = 0;
+  }
+
+  /** 字节消费者负责解码，主线程分帧不再必须拼接或创建大字符串。 */
+  private emit(chunks: Buffer[], bytes: number): void {
+    if (typeof this.onLine === "function") this.onLine(Buffer.concat(chunks, bytes).toString("utf8").replace(/\r$/, ""));
+    else this.onLine.onFrame(chunks, bytes);
   }
 
   /** Buffers a partial line or reports its first byte-limit violation. */

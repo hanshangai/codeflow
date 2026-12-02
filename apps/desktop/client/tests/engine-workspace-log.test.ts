@@ -83,6 +83,28 @@ test("Codex独占进程诊断按构造W落盘，payload不能改写日志归属"
   assert.equal(fs.existsSync(path.join(f.workspaces.get("engine:a" as WorkspaceId)!, ".codeflowai")), false);
 });
 
+test("Codex进程故障固定日志保留原异常链、进程代次及流阶段，解析正文不入日志", async t => {
+  const entries: any[] = [];
+  const manager = new CodexAppServerManager({ writeWorkspaceLog(_workspaceId, entry) { entries.push(entry); },
+    clientInfo: { name: "test", title: "test", version: "0" } });
+  const workspace = manager.forThread("fault-thread" as ThreadId).getOrCreate("engine:trusted" as WorkspaceId, "D:/isolated");
+  const raw = Object.assign(new Error("database is locked"), { code: "ERR_SQLITE_ERROR", errcode: 5 });
+  const failure = new Error("stream handler failed", { cause: raw });
+  (workspace as any).opts.onProcessFault({ code: "codex_app_server_process_error", message: failure.message, cause: failure,
+    requestId: "process:42:stdout", method: "protocol-line", phase: "protocol-line", processGeneration: 3, pid: 42, stream: "stdout" });
+  const data = entries.find(entry => entry.message === "process fault")?.data;
+  assert.equal(data.rootCause.cause.code, "ERR_SQLITE_ERROR");
+  assert.equal(data.rootCause.cause.sqliteCode, 5);
+  assert.equal(data.processGeneration, 3);
+  assert.equal(data.pid, 42);
+  assert.equal(data.stream, "stdout");
+  assert.equal(data.phase, "protocol-line");
+  (workspace as any).opts.onProcessFault({ code: "codex_app_server_process_error", message: "stream parsing failed",
+    cause: new SyntaxError('Unexpected token PRIVATE_PROTOCOL_JSON in JSON at position 0'), requestId: "parse", method: "protocol-line" });
+  assert.doesNotMatch(JSON.stringify(entries), /PRIVATE_PROTOCOL_JSON/);
+  await manager.killAllWorkspaces();
+});
+
 test("Codex晚回调日志失败不阻止新请求、idle检查或正常dispose", async () => {
   let killed = 0, sent = 0;
   const session = new CodexAppServerThreadSession({ writeWorkspaceLog() { throw undefined; },

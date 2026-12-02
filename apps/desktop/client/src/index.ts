@@ -80,6 +80,7 @@ import {
   ClientUpgradePackageError, type PreparedClientUpgradePackage, type ClientUpgradePreparationProgress,
 } from "./update/clientUpgradePackage.js";
 import { redactClientStartupText, safeClientServerUrl } from "./startup/clientStartupStatus.js";
+import { markWorkspacePersistenceFailure } from "./runtime/workspacePersistenceFailure.js";
 import { createConversationEventAckBuffer } from "./diagnostics/conversationEventAckBuffer.js";
 import { startEventLoopLagMonitor, type EventLoopLagSnapshot } from "./diagnostics/eventLoopLagMonitor.js";
 import { createEventFlowMonitor } from "./diagnostics/eventFlowMonitor.js";
@@ -3299,6 +3300,9 @@ async function main(options?: { apiKeyOverride?: unknown }) {
       onFailure(error, batch) {
         batchPublicationScopes.delete(batch.batchId);
         markCurrentClientDaemonStartup("degraded");
+        markWorkspacePersistenceFailure(error, { workspaceId: batch.workspaceId, batchId: batch.batchId,
+          requestId: typeof (error as { requestId?: unknown })?.requestId === "string" ? (error as { requestId: string }).requestId : undefined,
+          phase: typeof (error as { phase?: unknown })?.phase === "string" ? (error as { phase: string }).phase : undefined });
         db.writeWorkspaceLog(batch.workspaceId, { level: "error", tag: "event-writer", message: "event batch failed; workspace persistence unavailable", data: {
           code: "LOCAL_EVENT_BATCH_FAILED", requestId: batch.batchId, workspaceId: batch.workspaceId,
           threadId: batch.events[0]?.event.threadId, turnId: batch.turnId, rootCause: describeWorkspaceApiFailure(error).rootCause,

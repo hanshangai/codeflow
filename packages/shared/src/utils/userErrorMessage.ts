@@ -83,6 +83,7 @@ const codePattern = /\b(?:[A-Z][A-Z0-9]*_)+[A-Z0-9_]+\b/gu;
 /** 按公开故障类别给出描述；未知代码由调用入口提供操作描述。 */
 function describeCode(code: string): string | undefined {
   if (Object.hasOwn(messages, code)) return messages[code];
+  if (/^(?:CLIENT_DB_WRITER_|WORKSPACE_PERSISTENCE_)/u.test(code)) return "本地数据保存失败，相关更新已暂停。请查看故障详情，处理后重启应用并检查恢复状态。";
   if (/^(?:CLIENT_|DESKTOP_CLIENT_)/u.test(code)) return "本机运行环境启动失败或连接已中断，请重启 CodeFlow 后重试。";
   if (/^DESKTOP_STORAGE_/u.test(code)) return "应用数据目录无法使用，请检查目录权限、磁盘空间和原有数据完整性。";
   if (/^DESKTOP_UPDATE_.*_UNAVAILABLE$/u.test(code)) return "当前桌面版本不支持此更新操作，请使用完整安装包升级。";

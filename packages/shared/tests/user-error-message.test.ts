@@ -3,6 +3,14 @@ import test from "node:test";
 import { describeUserFacingError } from "../src/utils/userErrorMessage.ts";
 import { toUpdateDiagnosticCause, toShellUpdateDiagnosticCause } from "../src/desktopUpdateFailure.ts";
 
+test("写入与工作区持久化失败不误报为本机启动或断线", () => {
+  for (const code of ["CLIENT_DB_WRITER_OPERATION_FAILED", "WORKSPACE_PERSISTENCE_FAILED"]) {
+    const text = describeUserFacingError({ code });
+    assert.match(text, /数据|写入|保存/);
+    assert.doesNotMatch(text, /启动失败|连接已中断/);
+  }
+});
+
 test("数据库升级失败解释保留数据与修复路径，并在诊断中保留固定错误码", () => {
   const code = "DESKTOP_DB_SCHEMA_FORWARD_ONLY";
   const error = Object.assign(new Error(code), { code, requestId: "repair-attempt" });

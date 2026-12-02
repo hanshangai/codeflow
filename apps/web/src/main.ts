@@ -1,3 +1,4 @@
+import "./utils/errorFeedback";
 import { createApp } from "vue";
 import "ant-design-vue/dist/reset.css";
 

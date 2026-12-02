@@ -1,6 +1,8 @@
 import type { ThreadId, WorkspaceId } from "@codeflowai/shared";
 import type { LocalEventBatch, LocalEventCommitReceipt } from "../runtime/localEventPersistence.js";
 import type { SqliteDiagnosticsSnapshot } from "./sqliteDiagnostics.js";
+import type { SqliteErrorDiagnostics } from "./sqliteDiagnostics.js";
+import type { SessionFailureCause } from "../diagnostics/sessionFailure.js";
 
 export type { LocalEventBatch, LocalEventCommitReceipt };
 export const CLIENT_DB_WRITER_PROTOCOL_VERSION = 2;
@@ -24,7 +26,8 @@ export type ClientDbWriterCommand =
   | { type: "close"; commandId: string };
 
 export type ClientDbWriterFailure = { code: string; message: string; requestId?: string; workspaceId?: WorkspaceId; batchId?: string;
-  rootCause?: { name: string; message: string | null } };
+  commandType?: ClientDbWriterCommand["type"]; phase?: string; sqliteCode?: number;
+  sqliteFailure?: SqliteErrorDiagnostics | null; rootCause?: SessionFailureCause };
 export type ClientDbWriterMessage =
   (| { type: "ready"; protocolVersion: number }
   | { type: "result"; commandId: string; receipt?: LocalEventCommitReceipt; readyThroughSeq?: number; localThreadIds?: ThreadId[] }

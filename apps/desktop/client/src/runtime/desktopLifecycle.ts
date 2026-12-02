@@ -300,10 +300,11 @@ export function createDesktopLifecycle(channel: DesktopChannel, requestId: strin
           if (code && "value" in code && ["GIT_STATUS_METADATA_LOG_FAILED", "GIT_READ_REQUEST_LOG_FAILED", "GIT_READ_RESPONSE_FAILED"].includes(code.value)) gitReadFailure = error;
         }
         const rootCause = error instanceof Error ? error.message : String(error);
-        persistenceFailure = describeWorkspacePersistenceFailure(error, message.id);
+        const requestWorkspaceId = (message.request?.body as { workspaceId?: unknown } | undefined)?.workspaceId;
+        persistenceFailure = describeWorkspacePersistenceFailure(error, message.id, typeof requestWorkspaceId === "string" ? requestWorkspaceId : undefined);
         if (persistenceFailure) persistenceCause = error;
-        response = persistenceFailure ? { status: 503, body: { ok: false, code: "CLIENT_DB_LOCK_TIMEOUT",
-          message: "等待工作区数据库锁超时", details: persistenceFailure } }
+        response = persistenceFailure ? { status: 503, body: { ok: false, code: persistenceFailure.failureKind === "persistence" ? "WORKSPACE_PERSISTENCE_FAILED" : "CLIENT_DB_LOCK_TIMEOUT",
+          message: persistenceFailure.failureKind === "persistence" ? "工作区数据保存失败，相关更新已暂停。请查看故障详情并在处理后检查恢复状态。" : "等待工作区数据库锁超时", details: persistenceFailure } }
           : { status: 500, body: { ok: false, code: isUpdateControl(message.request) ? "DESKTOP_UPDATE_CONTROL_FAILED" : "DESKTOP_API_REQUEST_FAILED",
             message: isUpdateControl(message.request) ? "更新控制失败，请重试并查看诊断" : rootCause } };
       }

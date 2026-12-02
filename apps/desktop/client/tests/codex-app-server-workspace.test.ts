@@ -271,6 +271,93 @@ test("进程故障回调失败先结算所有请求并在关闭返回原诊断�
   await assert.rejects(fixture.workspace.kill());
 });
 
+test("流处理失败保留原异常到故障诊断和各pending请求，不混入协议正文", async () => {
+  const fixture = createWorkspaceFixture();
+  const raw = Object.assign(new Error("database is locked"), { code: "ERR_SQLITE_ERROR", errcode: 5 });
+  const pending = fixture.workspace.request("turn/start", {}, { timeoutMs: 2_000 });
+  const rejected = pending.then(() => assert.fail("request must fail"), error => error);
+  await Promise.resolve();
+  (fixture.workspace as any).failOutputReader(fixture.child, 1, "stdout", raw);
+  const error = await rejected;
+  assert.equal(error.cause?.cause, raw);
+  const fault = fixture.processFaults[0];
+  assert.equal(fault.cause?.cause, raw);
+  assert.equal(fault.processGeneration, 1);
+  assert.equal(fault.pid, 42_424);
+  assert.equal(fault.stream, "stdout");
+  assert.equal(fault.phase, "protocol-line");
+  await fixture.workspace.kill();
+});
+
+test("损坏stdout协议立即结算pending并保留解析原因，不等待RPC超时", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const fixture = createWorkspaceFixture();
+  const request = fixture.workspace.request("turn/start", {}, { timeoutMs: 2_000 });
+  const rejected = request.then(() => assert.fail("invalid protocol must fail"), error => error);
+  await Promise.resolve();
+  // 与真实data回调一致，协议解析抛错交给既有流失败owner处理。
+  try { (fixture.workspace as any).onStdoutLine('{"prompt":"PRIVATE_PROMPT",invalid'); }
+  catch (cause) { (fixture.workspace as any).failOutputReader(fixture.child, 1, "stdout", cause); }
+  assert.equal(fixture.processFaults.length, 1);
+  const error = await rejected;
+  assert.equal(error.code, "codex_app_server_process_error");
+  assert.ok(error.cause?.cause instanceof SyntaxError);
+  assert.equal((fixture.workspace as any).pending.size, 0);
+  assert.equal(fixture.requestTimeouts.length, 0);
+  await fixture.workspace.kill();
+});
+
+test("真实流owner先排空大帧末响应再处理进程close，原始与业务背压各自生效", async () => {
+  const f = createWorkspaceFixture();
+  const child = Object.assign(new EventEmitter(), f.child, { stdout: new PassThrough(), stderr: new PassThrough() });
+  (f.workspace as any).child = child;
+  (f.workspace as any).attachOutputReaders(child, 1);
+  const request = f.workspace.request("thread/read", {}, { timeoutMs: 5000 });
+  await Promise.resolve();
+  const id = JSON.parse(child.written[0]!).id;
+  const value = "x".repeat(9 * 1024 * 1024);
+  child.stdout.end(JSON.stringify({ id, result: { value } }));
+  child.stderr.end();
+  child.exitCode = 0; child.emit("close", 0, null);
+  const result = await request as { value: string };
+  assert.equal(result.value.length, value.length);
+  for (let index = 0; index < 10 && (f.workspace as any).child; index++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal((f.workspace as any).pending.size, 0);
+  assert.equal((f.workspace as any).child, null);
+  await f.workspace.kill();
+});
+
+test("主动释放即使管道没有EOF也等待旧代解码Worker退出，不能遗留后台线程", async () => {
+  const f = createWorkspaceFixture();
+  const child = Object.assign(new EventEmitter(), f.child, { stdout: new PassThrough(), stderr: new PassThrough() });
+  (f.workspace as any).child = child;
+  (f.workspace as any).attachOutputReaders(child, 1);
+  child.stdout.write(JSON.stringify({ method: "thread/started", params: { text: "x".repeat(1_000_000) } }) + "\n");
+  const readers = (f.workspace as any).outputReaders?.get(child);
+  assert.ok(readers, "流资源必须由原进程owner登记");
+  const worker = readers.stdout.worker;
+  assert.ok(worker);
+  await f.workspace.kill();
+  assert.equal(worker.threadId, -1);
+  assert.equal((f.workspace as any).outputReaders.size, 0);
+  child.stdout.destroy(); child.stderr.destroy();
+});
+
+test("持久化分发失败与协议解码失败使用不同诊断阶段", async () => {
+  const fixture = createWorkspaceFixture(), failure = Object.assign(new Error("event persistence failed"), { code: "CLIENT_DB_WRITER_OPERATION_FAILED" });
+  let dispatched: { onFailure?: (cause: unknown) => void } | undefined;
+  (fixture.workspace as any).opts.scheduleThreadMessage = (task: typeof dispatched) => { dispatched = task; };
+  (fixture.workspace as any).onStdoutLine(JSON.stringify({ method: "thread/started", params: { threadId: "provider-thread" } }), undefined, fixture.child, 1);
+  assert.ok(dispatched?.onFailure);
+  dispatched.onFailure(failure);
+  const fault = fixture.processFaults[0];
+  assert.equal(fault.phase, "notification-dispatch");
+  assert.equal(fault.method, "thread/started");
+  assert.equal(fault.cause?.cause, failure);
+  assert.doesNotMatch(fault.message, /parsing failed/);
+  await fixture.workspace.kill();
+});
+
 test("thread/start 和 thread/resume 会携带当前运行时 provider", async () => {
   const fixture = createWorkspaceFixture(() => ({ baseUrl: "https://switchbase.example/v1" }));
   const resume = fixture.workspace.request("thread/resume", { threadId: "provider-current" }, { timeoutMs: 2_000 });

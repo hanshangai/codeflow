@@ -2,6 +2,7 @@ import type { ThreadId, WorkspaceId } from "@codeflowai/shared";
 import { performance } from "node:perf_hooks";
 
 import { engineDiagnosticCause, writeEngineWorkspaceLog, type EngineWorkspaceLogWriter } from "../threadSession.js";
+import { describeSessionFailure } from "../../diagnostics/sessionFailure.js";
 import type { CodexRuntimeConfig } from "../../enginesConfig.js";
 import { CodexAppServerWorkspace } from "./codexAppServerWorkspace.js";
 
@@ -492,7 +493,11 @@ export class CodexAppServerManager {
           code: fault.code,
           requestId: fault.requestId ?? null,
           method: fault.method ?? null,
-          rootCause: engineDiagnosticCause(fault.message),
+          rootCause: fault.cause === undefined ? engineDiagnosticCause(fault.message) : describeSessionFailure(fault.cause),
+          pid: fault.pid ?? null,
+          processGeneration: fault.processGeneration ?? null,
+          stream: fault.stream ?? null,
+          phase: fault.phase ?? fault.method ?? null,
         } }));
       },
       scheduleThreadMessage: (task) => this.stdoutDispatcher.enqueue(threadId, task),

@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
 import test from "node:test";
 import { openClientDb } from "../src/db/clientDb.js";
 import { ClientDbReaderService } from "../src/db/clientDbReaderService.js";
@@ -45,6 +47,32 @@ function batch(workspaceId: string, batchId = "batch-1", count = 1) {
       action: "mapped" as const, emittedTypes: [] },
   })) };
 }
+
+test("已提交回执发送失败属于Worker传输故障，重启恢复相同批次不重复写入", async t => {
+  const f = fixture(t), Writer = await writerClass();
+  const workerPath = path.join(f.root, "writer-ack-failure.cjs");
+  const require = createRequire(import.meta.url);
+  fs.writeFileSync(workerPath, `const {parentPort}=require('node:worker_threads');
+const original=parentPort.postMessage.bind(parentPort); let injected=false;
+parentPort.postMessage=message=>{if(message.type==='result'&&!injected){injected=true;throw Object.assign(new Error('ack transport failed'),{code:'EIO'});}return original(message);};
+(async()=>{const {tsImport}=await import(${JSON.stringify(pathToFileURL(require.resolve("tsx/esm/api")).href)});await tsImport(${JSON.stringify(new URL("../src/db/clientDbWriterWorker.ts", import.meta.url).href)},${JSON.stringify(pathToFileURL(workerPath).href)});})();`, "utf8");
+  const fatals: Error[] = [];
+  const writer = new Writer({ dbPath: f.dbPath, db: f.db, workerPath, onFatalError(error) { fatals.push(error); } });
+  f.own({ async close() { await assert.rejects(writer.close()); } });
+  await writer.ready();
+  const input = batch(f.workspaceId, "ack-send-failure");
+  await assert.rejects(writer.submit(input), { message: "CLIENT_DB_WRITER_WORKER_FAILED" });
+  assert.equal(fatals.length, 1);
+  assert.equal((fatals[0]!.cause as NodeJS.ErrnoException).code, "EIO");
+  await assert.rejects(writer.close());
+  const recovered = new Writer({ dbPath: f.dbPath, db: f.db, onFatalError(error) { throw error; } });
+  f.own(recovered); await recovered.ready();
+  const receipt = await recovered.submit(input);
+  assert.equal(receipt.messages.length, 1);
+  await recovered.completeIndexes(f.workspaceId, input.batchId, 1);
+  const row = await recovered.withLegacyDatabase("verify-ack-recovery", () => f.db.forWorkspace(f.workspaceId).db.prepare("SELECT COUNT(*) AS count FROM raw_engine_events").get());
+  assert.equal(row.count, 1);
+});
 
 test("确认回执只保最近128条，回收的旧批次与旧epoch不得再次分号", async t => {
   const f = fixture(t);
@@ -318,6 +346,27 @@ test("Worker在同W索引后沿既有权限入口回传本机线程集合", asyn
   await writer.completeIndexes(f.workspaceId, input.batchId, 1);
   await writer.confirmBatch(f.workspaceId, input.batchId);
   assert.deepEqual(indexed?.localThreadIds, ["thread"]);
+});
+
+test("Writer原生失败在请求拒绝前落盘命令阶段、SQLite码和安全原因链", async t => {
+  const f = fixture(t), Writer = await writerClass();
+  const native = openSqliteDb(path.join(f.root, ".codeflowai", "workspace.db"));
+  try {
+    native.exec("CREATE TRIGGER reject_synthetic_raw BEFORE INSERT ON raw_engine_events BEGIN SELECT RAISE(ABORT, 'synthetic-write-rejected'); END");
+  } finally { native.close(); }
+  const logged: Array<Record<string, unknown>> = [];
+  t.mock.method(logger, "error", (_tag, _message, data) => { logged.push(data as Record<string, unknown>); });
+  const writer = new Writer({ db: f.db, dbPath: f.dbPath, onFatalError() {} }); f.own(writer);
+  await writer.ready();
+  await assert.rejects(writer.submit(batch(f.workspaceId, "synthetic-rejection")), (error: any) => {
+    assert.equal(error.code, "CLIENT_DB_WRITER_OPERATION_FAILED");
+    assert.equal(error.commandType, "commit");
+    assert.equal(typeof error.sqliteCode, "number");
+    assert.match(JSON.stringify(error.rootCause), /synthetic-write-rejected/);
+    assert.ok(logged.some(row => row.commandType === "commit" && row.batchId === "synthetic-rejection" && row.sqliteFailure));
+    assert.doesNotMatch(JSON.stringify(logged), /事件 0/);
+    return true;
+  });
 });
 
 test("同一Writer的各工作区首批身份不同，不能误合并回执", async t => {
@@ -618,6 +667,43 @@ test("独立reader短暂持锁时原批副作用异步等待且仅执行一次�
     if (!released && releaseReader) reader.exec("ROLLBACK");
     reader.close();
   }
+});
+
+test("A锁等待释放全局Writer槽，B提交和读屏障先完成，A后继及无作用域回调不得越过", async t => {
+  const f = fixture(t), Writer = await writerClass();
+  const otherRoot = path.join(f.root, "other"); fs.mkdirSync(otherRoot);
+  const otherId = "writer:other";
+  f.db.workspaces.upsert({ id: otherId, title: "其他工作区", path: otherRoot });
+  f.db.forWorkspace(otherId).threads.create({ id: "thread", workspaceId: otherId, engine: "claude", title: "其他会话" });
+  const writer = new Writer({ dbPath: f.dbPath, db: f.db, lockTimeoutMs: 1000, onFatalError(error) { throw error; } }); f.own(writer);
+  await writer.ready();
+  const reader = openSqliteDb(path.join(f.root, ".codeflowai", "workspace.db"), { readonly: true, busyTimeoutMs: 0 });
+  reader.exec("BEGIN"); reader.prepare("SELECT COUNT(*) FROM threads").get();
+  let waiting!: () => void;
+  const started = new Promise<void>(resolve => { waiting = resolve; });
+  t.mock.method(logger, "warn", () => waiting());
+  const order: string[] = [];
+  const first = writer.withExclusiveWorkspaceDatabase("A-effects", f.workspaceId, () => { order.push("A-first"); });
+  const settled = first.then(() => null, error => error);
+  try {
+    await started;
+    const second = writer.withExclusiveWorkspaceDatabase("A-next", f.workspaceId, () => { order.push("A-next"); });
+    const legacy = writer.withLegacyDatabase("unscoped", () => { order.push("legacy"); });
+    const coordinator = writer.createReaderCoordinator();
+    const sameReader = coordinator.run("A-read", f.workspaceId, async () => { order.push("A-read"); });
+    const receipt = await writer.submit(batch(otherId, "other-batch"));
+    await writer.indexDatabase(otherId, receipt.batchId);
+    await writer.completeIndexes(otherId, receipt.batchId, receipt.messages.length);
+    const ready = await writer.readReadyThroughSeq(otherId);
+    assert.ok(ready > 0);
+    await coordinator.run("B-read", otherId, async () => { assert.deepEqual(order, []); });
+    assert.deepEqual(order, []);
+    assert.equal(await Promise.race([settled.then(() => true), Promise.resolve(false)]), false);
+    reader.exec("ROLLBACK");
+    await Promise.all([first, second, legacy, sameReader]);
+    assert.ok(order.indexOf("A-first") < order.indexOf("A-next"));
+    assert.ok(order.indexOf("A-first") < order.indexOf("legacy"));
+  } finally { if (reader.isTransaction) reader.exec("ROLLBACK"); reader.close(); }
 });
 
 test("exclusive副作用长锁有界失败，释放后可再准入且不伪造已执行", async t => {

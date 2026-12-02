@@ -12,10 +12,8 @@ import {
   readCodexTurnHistoryPage,
   type CodexHistoryProjection,
 } from "./codexAppServerHistory.js";
-import {
-  CodexAppServerLineReader,
-  type CodexAppServerLineLimitError,
-} from "./codexAppServerLineReader.js";
+import { type CodexAppServerLineLimitError } from "./codexAppServerLineReader.js";
+import { CodexAppServerProtocolReader, parseCodexProtocolLine } from "./codexAppServerProtocolReader.js";
 import { resolveCodexCli } from "./codexAppServerCli.js";
 import {
   buildCodexAppServerConfigArgs,
@@ -157,6 +155,7 @@ export class CodexAppServerWorkspace {
   private readonly inFlightRecoveryRequests = new Map<string, Promise<unknown>>();
   private readonly threadHandlers = new Map<string, ThreadHandlerRegistration>();
   private readonly faultedChildren = new WeakSet<ChildProcessWithoutNullStreams>();
+  private readonly outputReaders = new Map<ChildProcessWithoutNullStreams, { stdout: CodexAppServerProtocolReader; stderr: CodexAppServerProtocolReader; closing?: Promise<void> }>();
 
   constructor(
     private readonly opts: {
@@ -175,6 +174,11 @@ export class CodexAppServerWorkspace {
         message: string;
         method?: string;
         requestId?: string | number;
+        cause?: unknown;
+        pid?: number;
+        processGeneration?: number;
+        stream?: "stdout" | "stderr";
+        phase?: string;
       }) => void;
       terminateProcessTree?: (
         child: ChildProcessWithoutNullStreams,
@@ -592,18 +596,39 @@ export class CodexAppServerWorkspace {
     this.child = child;
     this.processGeneration += 1;
     const processGeneration = this.processGeneration;
+    this.attachOutputReaders(child, processGeneration);
 
-    const stdoutReader = new CodexAppServerLineReader(
-      (line) => {
+    // 初始化必须在流owner安装后写出，不能等待自身startPromise。
+    await this.requestStarted("initialize", {
+      clientInfo: this.opts.clientInfo,
+      capabilities: { experimentalApi: true },
+    }, { timeoutMs: 15_000 });
+    this.notifyStarted("initialized");
+  }
+
+  /** 每个进程代拥有独立解码与背压，EOF排空后才结算进程关闭。 */
+  private attachOutputReaders(child: ChildProcessWithoutNullStreams, processGeneration: number): void {
+    let decoderPaused = false, dispatcherPaused = false;
+    /** 原始解码与业务通知分别拥有背压，任一未释放都不能擅自恢复管道。 */
+    const syncStdoutFlow = (): void => { if (decoderPaused || dispatcherPaused) child.stdout.pause(); else child.stdout.resume(); };
+    const stdoutFlow = { pause() { dispatcherPaused = true; syncStdoutFlow(); return child.stdout; }, resume() { dispatcherPaused = false; syncStdoutFlow(); return child.stdout; } };
+    /** 保留原超长帧故障码，其余解码失败由原流owner收口。 */
+    const outputFailure = (stream: "stdout" | "stderr", cause: unknown): void => {
+      const limit = cause as Error & CodexAppServerLineLimitError;
+      if (limit?.message === "codex_app_server_protocol_line_too_large" && typeof limit.lineBytes === "number") this.failOversizedLine(child, processGeneration, stream, limit);
+      else this.failOutputReader(child, processGeneration, stream, cause);
+    };
+    const stdoutReader = new CodexAppServerProtocolReader({
+      onMessage: (message, bytes) => {
         if (this.child !== child || this.processGeneration !== processGeneration || this.faultedChildren.has(child)) return;
-        this.onStdoutLine(line, child.stdout, child, processGeneration);
+        this.onStdoutMessage(message, bytes, stdoutFlow, child, processGeneration);
       },
-      (limit) => this.failOversizedLine(child, processGeneration, "stdout", limit),
-    );
+      onFailure: cause => outputFailure("stdout", cause),
+      onBackpressure: paused => { decoderPaused = paused; syncStdoutFlow(); },
+    });
     child.stdout.on("data", (chunk: Buffer) => {
       if (this.child !== child || this.processGeneration !== processGeneration) return;
       if (this.faultedChildren.has(child)) {
-        stdoutReader.close();
         return;
       }
       try {
@@ -612,8 +637,8 @@ export class CodexAppServerWorkspace {
         this.failOutputReader(child, processGeneration, "stdout", cause);
       }
     });
-    const stderrReader = new CodexAppServerLineReader(
-      (line) => {
+    const stderrReader = new CodexAppServerProtocolReader({
+      onText: (line) => {
         if (
           this.child !== child
           || this.processGeneration !== processGeneration
@@ -634,12 +659,13 @@ export class CodexAppServerWorkspace {
           });
         }
       },
-      (limit) => this.failOversizedLine(child, processGeneration, "stderr", limit),
-    );
+      onFailure: cause => outputFailure("stderr", cause),
+      onBackpressure: paused => { if (paused) child.stderr.pause(); else child.stderr.resume(); },
+    });
+    this.outputReaders.set(child, { stdout: stdoutReader, stderr: stderrReader });
     child.stderr.on("data", (chunk: Buffer) => {
       if (this.child !== child || this.processGeneration !== processGeneration) return;
       if (this.faultedChildren.has(child)) {
-        stderrReader.close();
         return;
       }
       try {
@@ -650,23 +676,21 @@ export class CodexAppServerWorkspace {
     });
 
     child.on("close", (code, signal) => {
-      try { this.handleChildClose(child, processGeneration, code, signal); }
-      catch (cause) { this.retainDiagnosticFailure(cause); }
-      finally { stdoutReader.close(); stderrReader.close(); }
+      void (async () => {
+        // EOF排空先于进程关闭结算，最后一个在途RPC响应不能被异步解码超车。
+        try { await Promise.all([stdoutReader.end(), stderrReader.end()]); }
+        catch (cause) { this.retainDiagnosticFailure(cause, false); }
+        try { this.handleChildClose(child, processGeneration, code, signal); }
+        catch (cause) { this.retainDiagnosticFailure(cause); }
+        try { await this.closeOutputReaders(child); }
+        catch (cause) { this.retainDiagnosticFailure(cause); }
+      })();
     });
     child.stdout.on("end", () => {
-      try {
-        stdoutReader.end();
-      } catch (cause) {
-        this.failOutputReader(child, processGeneration, "stdout", cause);
-      }
+      void stdoutReader.end().then(() => stdoutReader.close(), () => stdoutReader.close()).catch(cause => this.retainDiagnosticFailure(cause));
     });
     child.stderr.on("end", () => {
-      try {
-        stderrReader.end();
-      } catch (cause) {
-        this.failOutputReader(child, processGeneration, "stderr", cause);
-      }
+      void stderrReader.end().then(() => stderrReader.close(), () => stderrReader.close()).catch(cause => this.retainDiagnosticFailure(cause));
     });
 
     child.on("error", (error) => {
@@ -687,12 +711,6 @@ export class CodexAppServerWorkspace {
       });
     });
 
-    // initialize handshake（对齐 CodeMoss）；这里不能再调用 public request，避免等待自身 startPromise。
-    await this.requestStarted("initialize", {
-      clientInfo: this.opts.clientInfo,
-      capabilities: { experimentalApi: true },
-    }, { timeoutMs: 15_000 });
-    this.notifyStarted("initialized");
   }
 
   /** Fails only the owning CodeFlow thread when the provider sends an unbounded JSON-RPC line. */
@@ -717,21 +735,22 @@ export class CodexAppServerWorkspace {
     });
   }
 
-  /** Converts synchronous stream-decoder errors into an explicit workspace process fault. */
+  /** 收口输出读取或通知分发异常；阶段单独记录，避免把持久化失败误报为解析失败。 */
   private failOutputReader(
     child: ChildProcessWithoutNullStreams,
     processGeneration: number,
     stream: "stdout" | "stderr",
     cause: unknown,
+    context: { phase: "notification-dispatch"; method: string } | undefined = undefined,
   ): void {
     const requestId = `codex-app-server:${child.pid ?? "unknown"}:${processGeneration}:${stream}`;
     const error = createCodexAppServerError(
       "codex_app_server_process_error",
-      `Codex app-server ${stream} stream parsing failed: requestId=${requestId}`,
-      "protocol-line",
-      { requestId, processGeneration },
+      context ? `Codex app-server notification dispatch failed: requestId=${requestId}`
+        : `Codex app-server ${stream} stream parsing failed: requestId=${requestId}`,
+      context?.method ?? "protocol-line",
+      { requestId, processGeneration, cause, stream, phase: context?.phase ?? "protocol-line" },
     );
-    Object.defineProperty(error, "cause", { value: cause, configurable: true });
     this.failWorkspace(error, {
       child,
       processGeneration,
@@ -747,9 +766,14 @@ export class CodexAppServerWorkspace {
     sourceChild: ChildProcessWithoutNullStreams | null = this.child,
     sourceGeneration: number = this.processGeneration,
   ): void {
-    const msg = safeJson(line);
+    const msg = parseCodexProtocolLine(line);
     if (!msg) return;
+    this.onStdoutMessage(msg, Buffer.byteLength(line), stdout, sourceChild, sourceGeneration);
+  }
 
+  /** 解码后的帧保留原线序和字节预算，RPC即时结算，通知沿原公平调度器。 */
+  private onStdoutMessage(msg: CodexAppServerMessage, bytes: number, stdout?: Pick<NodeJS.ReadableStream, "pause" | "resume">,
+    sourceChild: ChildProcessWithoutNullStreams | null = this.child, sourceGeneration = this.processGeneration): void {
     const id = msg.id;
     const method = typeof msg.method === "string" ? msg.method : null;
     const hasResultOrError = "result" in msg || "error" in msg;
@@ -792,9 +816,9 @@ export class CodexAppServerWorkspace {
       run,
       onFailure: cause => {
         this.retainDiagnosticFailure(cause, false);
-        this.failOutputReader(sourceChild!, sourceGeneration, "stdout", cause);
+        this.failOutputReader(sourceChild!, sourceGeneration, "stdout", cause, { phase: "notification-dispatch", method });
       },
-      bytes: Buffer.byteLength(line),
+      bytes,
       ...(stdout
         ? {
             pause: () => stdout.pause(),
@@ -958,6 +982,11 @@ export class CodexAppServerWorkspace {
           message: error.message,
           method: error.method,
           requestId: error.requestId,
+          cause: error,
+          pid: opts.child?.pid,
+          processGeneration: opts.processGeneration,
+          stream: error.stream,
+          phase: error.phase ?? error.method,
         });
       } catch (cause) { diagnosticFailure = this.retainDiagnosticFailure(new AggregateError([error, cause], error.message, { cause: error })); }
     }
@@ -970,6 +999,9 @@ export class CodexAppServerWorkspace {
         requestId,
         processGeneration: p.processGeneration,
         processExit: error.processExit,
+        cause: error,
+        stream: error.stream,
+        phase: error.phase,
       });
       requestError.requestOutcomeUnknown = true;
       p.reject(diagnosticFailure ?? requestError);
@@ -995,6 +1027,11 @@ export class CodexAppServerWorkspace {
               message: "Codex app-server fault handler failed",
               method: error.method,
               requestId: error.requestId,
+              cause: new AggregateError([error, handlerError], "Codex fault handler failed", { cause: error }),
+              pid: opts.child?.pid,
+              processGeneration: opts.processGeneration,
+              stream: error.stream,
+              phase: "fault-handler",
             });
           } catch (cause) { failure = new AggregateError([handlerError, cause], "Codex fault handler 与诊断均失败", { cause: handlerError }); }
           this.retainDiagnosticFailure(failure);
@@ -1023,6 +1060,8 @@ export class CodexAppServerWorkspace {
       rejectOperation = reject;
     });
     this.termination = { child, processGeneration, promise: operation };
+    // 立即退休旧解码，即便后代仍持有stdout而没有EOF，回收也不会遗留Worker。
+    const outputCleanup = this.closeOutputReaders(child).then(() => null, error => ({ error }));
     let processTermination: CodexProcessTreeTerminationHandle;
     try {
       // 终止门禁已建立；在同一调用栈启动异步回收，避免旧进程继续接收请求。
@@ -1103,12 +1142,16 @@ export class CodexAppServerWorkspace {
       }
     };
     void processTermination.completion.then(
-      settleCompletion,
-      (cause) => settleCompletion({
-        status: "failed",
-        error: cause instanceof Error ? cause : new Error(String(cause)),
-      }),
-    );
+      completion => completion,
+      cause => ({ status: "failed" as const, error: cause instanceof Error ? cause : new Error(String(cause)) }),
+    ).then(async completion => {
+      const cleanupFailure = await outputCleanup;
+      if (!cleanupFailure) { settleCompletion(completion); return; }
+      const error = completion.status === "failed"
+        ? new AggregateError([completion.error, cleanupFailure.error], "Codex process and decoder cleanup failed", { cause: completion.error })
+        : new Error("Codex decoder cleanup failed", { cause: cleanupFailure.error });
+      settleCompletion({ status: "failed", error });
+    });
     return operation;
   }
 
@@ -1151,8 +1194,18 @@ export class CodexAppServerWorkspace {
   /** 仅在 child 与进程代际仍匹配时清理当前运行态。 */
   private clearCurrentProcess(child: ChildProcessWithoutNullStreams | null, processGeneration: number): void {
     if (this.child !== child || this.processGeneration !== processGeneration) return;
+    if (child) void this.closeOutputReaders(child).catch(cause => this.retainDiagnosticFailure(cause));
     this.child = null;
     this.startPromise = null;
+  }
+
+  /** 每代输出资源只关闭一次；调用方等待真实退出，失败保留给终止或关闭owner。 */
+  private closeOutputReaders(child: ChildProcessWithoutNullStreams): Promise<void> {
+    const readers = this.outputReaders.get(child);
+    if (!readers) return Promise.resolve();
+    return readers.closing ??= Promise.all([readers.stdout.close(), readers.stderr.close()]).then(() => {
+      if (this.outputReaders.get(child) === readers) this.outputReaders.delete(child);
+    });
   }
 
   /** 异步终止当前 child 及其后代；测试可注入替身。 */
@@ -1189,7 +1242,8 @@ export class CodexAppServerWorkspace {
     try {
       this.opts.onProcessFault?.({ code: "codex_app_server_process_tree_termination_failed",
         message: failure instanceof Error ? failure.message : "Codex process termination failed", method,
-        requestId: failure && typeof failure === "object" ? Object.getOwnPropertyDescriptor(failure, "requestId")?.value : undefined });
+        requestId: failure && typeof failure === "object" ? Object.getOwnPropertyDescriptor(failure, "requestId")?.value : undefined,
+        cause: failure, pid: this.child?.pid, processGeneration: this.processGeneration, phase: "process-termination" });
     } catch (cause) { return this.retainDiagnosticFailure(new AggregateError([failure, cause], "Codex 进程回收和诊断均失败", { cause: failure })); }
     return failure instanceof Error ? failure : new Error("Codex process termination failed", { cause: failure });
   }
@@ -1448,16 +1502,6 @@ function isProcessAlive(pid: number): boolean {
   }
 }
 
-function safeJson(line: string): CodexAppServerMessage | null {
-  try {
-    const v = JSON.parse(String(line ?? ""));
-    if (typeof v === "object" && v) return v as CodexAppServerMessage;
-    return null;
-  } catch {
-    return null;
-  }
-}
-
 /** 为恢复请求生成不抛异常的参数键；异常参数只会失去去重，不影响 RPC 本身。 */
 function safeStableJson(value: unknown): string {
   try {
@@ -1481,6 +1525,8 @@ function extractThreadId(msg: CodexAppServerMessage): string | null {
 }
 
 type CodexAppServerRuntimeError = Error & {
+  stream?: "stdout" | "stderr";
+  phase?: string;
   code: CodexAppServerFaultCode;
   method?: string;
   requestId?: string | number;
@@ -1519,15 +1565,21 @@ function createCodexAppServerError(
     requestId?: string | number;
     processGeneration?: number;
     processExit?: CodexAppServerRuntimeError["processExit"];
+    cause?: unknown;
+    stream?: "stdout" | "stderr";
+    phase?: string;
   },
 ): CodexAppServerRuntimeError {
   const error = new Error(message) as CodexAppServerRuntimeError;
+  if (context && Object.hasOwn(context, "cause")) Object.defineProperty(error, "cause", { value: context.cause, configurable: true });
   error.code = code;
   error.terminationKind = "error";
   if (method) error.method = method;
   if (context?.requestId != null) error.requestId = context.requestId;
   if (context?.processGeneration != null) error.processGeneration = context.processGeneration;
   if (context?.processExit) error.processExit = { ...context.processExit };
+  if (context?.stream) error.stream = context.stream;
+  if (context?.phase) error.phase = context.phase;
   return error;
 }
 
@@ -1548,6 +1600,9 @@ function cloneCodexAppServerError(error: CodexAppServerRuntimeError): CodexAppSe
     requestId: error.requestId,
     processGeneration: error.processGeneration,
     processExit: error.processExit,
+    cause: error.cause,
+    stream: error.stream,
+    phase: error.phase,
   });
   if (error.requestOutcomeUnknown) cloned.requestOutcomeUnknown = true;
   return cloned;

@@ -4,9 +4,9 @@ import { openClientDb, type ClientDb } from "./clientDb.js";
 import { createLocalEventPersistence } from "../runtime/localEventPersistence.js";
 import { createLocalEventDatabaseIndex } from "../runtime/localEventIndex.js";
 import { isDesktopLocalThreadAssetExecution } from "../orchestration/orchAssetAuthorityRuntimeReadService.js";
-import { getSqliteDiagnostics, withSqliteDiagnosticContext } from "./sqliteDiagnostics.js";
+import { getSqliteDiagnostics, getSqliteErrorDiagnostics, withSqliteDiagnosticContext } from "./sqliteDiagnostics.js";
+import { describeSessionFailure } from "../diagnostics/sessionFailure.js";
 import type { ThreadId } from "@codeflowai/shared";
-import { sanitizeClientDbReaderRootCauseMessage } from "./clientDbReaderProtocol.js";
 import { CLIENT_DB_WRITER_PROTOCOL_VERSION, type ClientDbWriterCommand, type ClientDbWriterFailure,
   type ClientDbWriterMessage, type ClientDbWriterWorkerData } from "./clientDbWriterProtocol.js";
 
@@ -23,8 +23,14 @@ let lastDiagnosticAt = 0;
 function failure(cause: unknown, command?: ClientDbWriterCommand): ClientDbWriterFailure {
   const raw = cause instanceof Error ? cause.message : "";
   const code = /^[A-Z][A-Z0-9_]{0,95}$/u.test(raw) ? raw : "CLIENT_DB_WRITER_OPERATION_FAILED";
-  return { code, message: code, requestId: command?.commandId,
-    rootCause: { name: cause instanceof Error ? cause.name : "NonError", message: sanitizeClientDbReaderRootCauseMessage(raw) },
+  const rootCause = describeSessionFailure(cause);
+  const sqliteFailure = getSqliteErrorDiagnostics(cause);
+  let sqliteCause = rootCause;
+  while (sqliteCause.sqliteCode === undefined && sqliteCause.cause) sqliteCause = sqliteCause.cause;
+  return { code, message: code, requestId: command?.commandId, commandType: command?.type,
+    phase: sqliteFailure?.operation ?? command?.type ?? "initialization",
+    ...(sqliteCause.sqliteCode === undefined ? {} : { sqliteCode: sqliteCause.sqliteCode }),
+    rootCause, sqliteFailure,
     ...(command && "workspaceId" in command ? { workspaceId: command.workspaceId } : {}),
     ...(command?.type === "commit" ? { workspaceId: command.batch.workspaceId, batchId: command.batch.batchId } : {}) };
 }
@@ -47,12 +53,13 @@ function handleCommand(command: ClientDbWriterCommand): void {
 /** 原命令仍独占同一同步阶段，诊断只继承当前上下文、不新增数据库调度。 */
 function executeCommand(command: ClientDbWriterCommand): void {
   if (closed) return;
+  let response: ClientDbWriterMessage;
   try {
     if (!command || typeof command.commandId !== "string" || !command.commandId || !db || !persistence) throw new Error("CLIENT_DB_WRITER_PROTOCOL_INVALID");
     if (command.type !== "close") verifyApplicationIdentity?.();
     if (command.type === "commit") {
       const receipt = persistence.commitBatch(command.batch);
-      post({ type: "result", commandId: command.commandId, receipt });
+      response = { type: "result", commandId: command.commandId, receipt };
     } else if (command.type === "indexDatabase") {
       const scoped = db.forWorkspace(command.workspaceId);
       const localThreadIds = scoped.withWorkspaceCoreRepos(command.workspaceId, () => {
@@ -65,23 +72,25 @@ function executeCommand(command: ClientDbWriterCommand): void {
         return [...new Set(messages.map(message => message.event.threadId as ThreadId))]
           .filter(threadId => isDesktopLocalThreadAssetExecution(clientId, workspaces, scoped, threadId));
       });
-      post({ type: "result", commandId: command.commandId, localThreadIds });
+      response = { type: "result", commandId: command.commandId, localThreadIds };
     } else if (command.type === "indexed") {
       const readyThroughSeq = persistence.completeBatchIndexes(command.workspaceId, command.batchId, command.indexedCount);
-      post({ type: "result", commandId: command.commandId, readyThroughSeq });
+      response = { type: "result", commandId: command.commandId, readyThroughSeq };
     } else if (command.type === "confirmed") {
       persistence.confirmBatch(command.workspaceId, command.batchId);
-      post({ type: "result", commandId: command.commandId });
+      response = { type: "result", commandId: command.commandId };
     } else if (command.type === "readySeq") {
-      post({ type: "result", commandId: command.commandId, readyThroughSeq: persistence.readReadyThroughSeq(command.workspaceId) });
+      response = { type: "result", commandId: command.commandId, readyThroughSeq: persistence.readReadyThroughSeq(command.workspaceId) };
     } else if (command.type === "drainWorkspace" || command.type === "invalidate") {
       db.closeWorkspaceConnections(command.type === "drainWorkspace" ? command.workspaceId : undefined);
-      post({ type: "result", commandId: command.commandId });
+      response = { type: "result", commandId: command.commandId };
     } else if (command.type === "close") {
       db.close(); db = null; closed = true;
-      post({ type: "closed", commandId: command.commandId }); port.close();
+      response = { type: "closed", commandId: command.commandId };
     } else throw new Error("CLIENT_DB_WRITER_PROTOCOL_INVALID");
-  } catch (cause) { post({ type: "failed", commandId: command.commandId, error: failure(cause, command) }); }
+  } catch (cause) { response = { type: "failed", commandId: command.commandId, error: failure(cause, command) }; }
+  post(response);
+  if (response.type === "closed") port.close();
 }
 
 /** 打开唯一 A owner，W 连接受原物理身份/schema/scope 检查保护。 */

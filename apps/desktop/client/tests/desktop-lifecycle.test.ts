@@ -19,6 +19,7 @@ import { WorkspaceExecutionProfileRepo } from "../src/db/repos/workspaceExecutio
 import { executeDesktopApiRequest } from "../src/app/executeDesktopApiRequest.js";
 import type { ApiHandlerContext } from "../src/app/handleApiRequest.js";
 import type { WorkspaceId } from "@codeflowai/shared";
+import { markWorkspacePersistenceFailure } from "../src/runtime/workspacePersistenceFailure.js";
 import { ScheduledTaskConfigRepo } from "../src/db/repos/scheduledTaskConfigRepo.js";
 
 const { createDesktopLifecycle } = desktopLifecycle;
@@ -234,6 +235,47 @@ test("同一工作区锁故障经不同桌面请求仍保留原码及首次故�
     assert.deepEqual(response.body.details, { workspaceId: root.workspaceId, faultId: root.requestId, originRequestId: root.requestId,
       requestId: id, phase: "exclusive-acquire", sqliteCode: 5, batchId: "batch-1" });
     assert.doesNotMatch(JSON.stringify(response), /private|stack/);
+  }
+  await lifecycle.drainRequests();
+});
+
+test("只有owner确认冻结的Writer普通失败进入统一故障，保留原错身份", async t => {
+  const channel = createChannel(), sent: any[] = [];
+  channel.send = (message, callback) => { sent.push(message); callback(null); };
+  const error = Object.assign(new Error("CLIENT_DB_WRITER_OPERATION_FAILED"), { code: "CLIENT_DB_WRITER_OPERATION_FAILED" });
+  const recorded = markWorkspacePersistenceFailure(error, { workspaceId: "local:workspace", batchId: "frozen-batch", requestId: "worker-command", phase: "commit" });
+  assert.equal(recorded, error);
+  t.mock.method(logger, "error", () => {});
+  const lifecycle = createDesktopLifecycle(channel, "generic-failure", { abortStartup() {} });
+  await lifecycle.ready(() => assert.fail("isolated W failure"), healthy, async () => { throw error; });
+  channel.emit("message", { t: "desktop.api.req", requestId: "generic-failure", id: "read", request: { method: "threads.load", body: { workspaceId: "local:workspace" } } });
+  await new Promise(setImmediate);
+  const result = sent.find(row => row.id === "read").response;
+  assert.equal(result.status, 503);
+  assert.equal(result.body.code, "WORKSPACE_PERSISTENCE_FAILED");
+  assert.equal(result.body.details.faultId, "frozen-batch");
+  assert.equal(result.body.details.sourceCode, error.code);
+  await lifecycle.drainRequests();
+});
+
+test("同一Writer故障冻结多个工作区时按请求归属返回各自批次", async t => {
+  const channel = createChannel(), sent: any[] = [];
+  channel.send = (message, callback) => { sent.push(message); callback(null); };
+  const error = Object.assign(new Error("CLIENT_DB_WRITER_WORKER_FAILED"), { code: "CLIENT_DB_WRITER_WORKER_FAILED" });
+  for (const workspaceId of ["workspace-A", "workspace-B"]) {
+    markWorkspacePersistenceFailure(error, { workspaceId, batchId: `batch-${workspaceId}` });
+  }
+  t.mock.method(logger, "error", () => {});
+  const lifecycle = createDesktopLifecycle(channel, "multi-workspace-failure", { abortStartup() {} });
+  await lifecycle.ready(() => {}, healthy, async () => { throw error; });
+  for (const workspaceId of ["workspace-A", "workspace-B"]) {
+    channel.emit("message", { t: "desktop.api.req", requestId: "multi-workspace-failure", id: workspaceId,
+      request: { method: "threads.load", body: { workspaceId } } });
+    await new Promise(setImmediate);
+    const response = sent.find(row => row.id === workspaceId)?.response;
+    assert.equal(response?.status, 503);
+    assert.equal(response.body.details.workspaceId, workspaceId);
+    assert.equal(response.body.details.batchId, `batch-${workspaceId}`);
   }
   await lifecycle.drainRequests();
 });

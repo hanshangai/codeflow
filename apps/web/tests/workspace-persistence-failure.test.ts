@@ -43,6 +43,18 @@ test("同工作区十一类请求合并为一处故障，后续不发桥且仍�
   assert.equal(state?.requests[0]?.requestId, "read-1");
 });
 
+test("owner确认的普通写入故障同样暂停重复查询，未知Writer业务错误不误判冻结", async t => {
+  const f = fixture(t);
+  f.respond(() => ({ status: 503, body: { ok: false, code: "WORKSPACE_PERSISTENCE_FAILED",
+    message: "工作区数据保存失败", details: { workspaceId: "local:ws", faultId: "batch-36", requestId: "read-1", sourceCode: "CLIENT_DB_WRITER_OPERATION_FAILED" } } }));
+  await requestDesktopApi({ method: "threads.load", body: { workspaceId: "local:ws", threadId: "thread" } });
+  const result = await requestDesktopApi({ method: "threads.draft.get", body: { workspaceId: "local:ws", threadId: "thread" } });
+  assert.equal(result.ok, false);
+  assert.equal(f.calls.length, 1);
+  assert.equal(getWorkspacePersistenceFailure("local:ws")?.code, "WORKSPACE_PERSISTENCE_FAILED");
+  assert.equal(rememberWorkspacePersistenceFailure({ code: "CLIENT_DB_WRITER_OPERATION_FAILED", message: "business request failed" }, "local:other", "test"), false);
+});
+
 test("HTTP映射本机入口与直接桥接共用故障状态，其他工作区不受影响", async t => {
   const f = fixture(t);
   await requestDesktopApi({ method: "threads.load", body: { workspaceId: "local:ws", threadId: "thread" } });

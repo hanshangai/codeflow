@@ -35,7 +35,7 @@ async function checkRecovery(): Promise<void> {
 <template>
   <a-alert v-if="failure" type="error" show-icon :closable="false" message="工作区数据处理已暂停" role="alert">
     <template #description>
-      <div>数据库锁等待超时，队列、草稿和会话更新已暂停，现有内容可能不是最新。请处理占用程序并重启应用，再检查恢复状态。</div>
+      <div>{{ failure.code === 'CLIENT_DB_LOCK_TIMEOUT' ? '数据库锁等待超时' : '工作区数据保存失败' }}，队列、草稿和会话更新已暂停，现有内容可能不是最新。请查看故障详情，处理后重启应用，再检查恢复状态。</div>
       <div v-if="checkError">{{ checkError }}</div>
       <a-button type="link" size="small" @click="expanded = !expanded">{{ expanded ? '收起详情' : '查看详情' }}</a-button>
     </template>

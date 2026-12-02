@@ -112,6 +112,12 @@ await build({
 
 await build({
   ...commonBuildOptions,
+  entryPoints: [path.join(clientDir, "src/engines/codex-app-server/codexAppServerDecodeWorker.ts")],
+  outfile: path.join(distDir, "codexAppServerDecodeWorker.cjs"),
+});
+
+await build({
+  ...commonBuildOptions,
   entryPoints: [path.join(clientDir, "src/db/clientDbWriterWorker.ts")],
   outfile: path.join(distDir, "clientDbWriterWorker.cjs"),
   external: ["pino", "pino-roll"],

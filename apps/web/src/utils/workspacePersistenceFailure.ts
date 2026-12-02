@@ -51,7 +51,7 @@ function describeFailure(value: unknown): { code: string; message: string; detai
   if (!value || typeof value !== "object") return null;
   const result = value as { code?: unknown; message?: unknown; details?: unknown };
   if (typeof result.message !== "string" || typeof result.code !== "string") return null;
-  if (result.code !== "CLIENT_DB_LOCK_TIMEOUT"
+  if (result.code !== "CLIENT_DB_LOCK_TIMEOUT" && result.code !== "WORKSPACE_PERSISTENCE_FAILED"
     && !(result.code === "DESKTOP_API_REQUEST_FAILED" && result.message === LOCK_TIMEOUT_MESSAGE)) return null;
   return { code: result.code, message: result.message,
     details: result.details && typeof result.details === "object" && !Array.isArray(result.details) ? result.details as Record<string, unknown> : {} };

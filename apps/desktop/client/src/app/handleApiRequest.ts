@@ -5,6 +5,7 @@ import { readExistingCodeflowaiConfig } from "../codeflowai/codeflowaiConfig.js"
 import { ChatWorkflowService, CHAT_WORKFLOW_TOOL_ID, buildChatWorkflowToolRegistry, executeChatWorkflowTool } from "../orchestration/chatWorkflowService.js";
 import { trackOrdinaryTurnExecution, type OrdinaryTurnExecutionControl } from "./ordinaryTurnExecution.js";
 import { redactClientStartupText } from "../startup/clientStartupStatus.js";
+import { describeSessionFailure } from "../diagnostics/sessionFailure.js";
 import type {
   AccessMode,
   CodexServiceTier,
@@ -722,7 +723,7 @@ export function getWorkspaceApiRequestFailureDetails(error: unknown): WorkspaceA
   return WorkspaceApiRequestFailure.details(error);
 }
 
-/** 仅描述自有data字段；正文只参与指纹，反射失败交调用者与原因一起保留。 */
+/** 仅描述自有data字段，运行错误保留脱敏原因链；反射失败仍由原owner保留。 */
 export function describeWorkspaceApiFailure(error: unknown): { message: string; code?: string; rootCause: Record<string, unknown> } {
   const type = error === null ? "null" : typeof error;
   const own = (key: string): unknown => {
@@ -734,7 +735,10 @@ export function describeWorkspaceApiFailure(error: unknown): { message: string; 
   const text = typeof value === "string" ? value : ["string", "number", "boolean", "undefined", "bigint", "symbol"].includes(type) ? String(error) : "API 请求失败";
   const code = typeof rawCode === "string" && /^[A-Z][A-Z0-9_]{0,95}$/u.test(rawCode) ? rawCode : undefined;
   return { message: redactClientStartupText(text).slice(0, 1_000), code,
-    rootCause: { type, ...(code ? { code } : {}), fingerprint: crypto.createHash("sha256").update(text).digest("hex") } };
+    rootCause: { type, ...(code ? { code } : {}), fingerprint: crypto.createHash("sha256").update(text).digest("hex"),
+      failure: describeSessionFailure(error),
+      ...(own("rootCause") && typeof own("rootCause") === "object" ? { workerCause: describeSessionFailure(own("rootCause")) } : {}),
+    } };
 }
 
 /** 已核工作区的回合诊断固定落原W；保所有原因，日志失败禁止继续副作用。 */
