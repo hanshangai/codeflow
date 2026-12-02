@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onActivated, onUnmounted, reactive, ref, watch } from "vue";
 import { message, Modal } from "ant-design-vue";
-import { DeleteOutlined, EditOutlined, HistoryOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined } from "@ant-design/icons-vue";
+import { DeleteOutlined, EditOutlined, HistoryOutlined, InfoCircleOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined } from "@ant-design/icons-vue";
 import type {
   OrchestrationStatus,
   ApiResult,
@@ -991,8 +991,44 @@ function workflowStatusLabel(status: OrchestrationStatus): string {
 <template>
   <section class="scheduled-tasks">
     <div class="scheduled-tasks__toolbar">
-      <div>
+      <div class="scheduled-tasks__title">
         <h2>{{ isDesktopAccount ? '账号任务 · 这台电脑' : '定时任务' }}</h2>
+        <a-popover
+          trigger="click"
+          placement="bottomRight"
+          :overlay-style="{ width: '560px', maxWidth: 'calc(100vw - 32px)' }"
+        >
+          <template #content>
+            <div class="scheduled-tasks__guide-body" :style="{ maxHeight: '60vh', overflow: 'auto' }">
+              <p><strong>任务类型</strong></p>
+              <ul>
+                <li>工作流：按 Cron 在本机启动一个编排实例；</li>
+                <li>脚本：按 Cron 在本机执行 Shell 命令（PowerShell / CMD / Bash / sh）。</li>
+              </ul>
+              <p><strong>调度设置</strong></p>
+              <ul>
+                <li>Cron 使用 5 段表达式（分 时 日 月 周），例如 <code>0 9 * * *</code> 表示每天 9:00；</li>
+                <li>时区使用 IANA 名称，例如 <code>Asia/Shanghai</code>；</li>
+                <li>超时分钟限制单次任务的最长执行时间。</li>
+              </ul>
+              <p><strong>执行位置</strong></p>
+              <p>任务绑定到已登记的 Client 设备，由该设备在本机执行。脚本命令在所选工作区目录执行；未选择工作区时使用 <code>~/.codeflowai/scheduled-tasks</code>。</p>
+              <p><strong>跳过策略</strong></p>
+              <p>默认在上一轮流程仍处于 pending / running / paused / waiting-* 时跳过本次调度，避免重复实例；勾选「已完成」后，流程完成后也不会再自动调度。</p>
+              <p><strong>运行记录</strong></p>
+              <p>每次运行都会记录开始/结束时间、状态、耗时与错误摘要，可在「运行记录」页查看。</p>
+              <p><strong>限制</strong></p>
+              <ul>
+                <li>脚本任务继承 Client 进程的环境变量；</li>
+                <li>任务失败会记录并在运行记录中显示，不会伪造成功；</li>
+                <li>桌面更新或工作区迁移期间暂停新调度。</li>
+              </ul>
+            </div>
+          </template>
+          <a-button type="text" size="small" class="scheduled-tasks__info" aria-label="使用说明">
+            <InfoCircleOutlined />
+          </a-button>
+        </a-popover>
       </div>
       <div class="scheduled-tasks__actions">
         <template v-if="activeView === 'tasks'">
@@ -1157,16 +1193,16 @@ function workflowStatusLabel(status: OrchestrationStatus): string {
               />
             </a-form-item>
             <a-form-item label="任务名称">
-              <a-input v-model:value="form.name" name="codeflow-scheduled-task-name" autocomplete="new-password" />
+              <a-input v-model:value="form.name" name="codeflow-scheduled-task-name" autocomplete="new-password" placeholder="例如：每日构建检查" />
             </a-form-item>
             <a-form-item label="说明">
-              <a-textarea v-model:value="form.description" :rows="2" name="codeflow-scheduled-task-description" autocomplete="off" />
+              <a-textarea v-model:value="form.description" :rows="2" name="codeflow-scheduled-task-description" autocomplete="off" placeholder="可选，简要说明任务用途" />
             </a-form-item>
           </section>
 
           <section class="scheduled-tasks__section">
             <div class="scheduled-tasks__section-title">调度设置</div>
-            <a-row :gutter="16">
+            <a-row :gutter="12">
               <a-col :xs="24" :sm="16">
                 <a-form-item label="任务类型">
                   <a-segmented v-model:value="form.taskType" :options="[{ label: '工作流', value: 'workflow', disabled: workspaceEditing && !boundWorkspace }, { label: '脚本', value: 'script' }]" />
@@ -1178,20 +1214,20 @@ function workflowStatusLabel(status: OrchestrationStatus): string {
                 </a-form-item>
               </a-col>
             </a-row>
-            <a-row :gutter="16">
+            <a-row :gutter="12">
               <a-col :xs="24" :sm="10">
                 <a-form-item label="Cron">
-                  <a-input v-model:value="form.cronExpr" name="codeflow-scheduled-task-cron" autocomplete="off" />
+                  <a-input v-model:value="form.cronExpr" name="codeflow-scheduled-task-cron" autocomplete="off" placeholder="例如：0 9 * * *" />
                 </a-form-item>
               </a-col>
               <a-col :xs="24" :sm="8">
                 <a-form-item label="时区">
-                  <a-input v-model:value="form.timezone" name="codeflow-scheduled-task-timezone" autocomplete="off" />
+                  <a-input v-model:value="form.timezone" name="codeflow-scheduled-task-timezone" autocomplete="off" placeholder="例如：Asia/Shanghai" />
                 </a-form-item>
               </a-col>
               <a-col :xs="24" :sm="6">
                 <a-form-item label="超时分钟">
-                  <a-input-number v-model:value="form.timeoutMinutes" :min="1" :max="1440" style="width: 100%" />
+                  <a-input-number v-model:value="form.timeoutMinutes" :min="1" :max="1440" style="width: 100%" placeholder="60" />
                 </a-form-item>
               </a-col>
             </a-row>
@@ -1206,7 +1242,7 @@ function workflowStatusLabel(status: OrchestrationStatus): string {
           <section class="scheduled-tasks__section">
             <div class="scheduled-tasks__section-title">执行内容</div>
             <template v-if="form.taskType === 'workflow'">
-              <a-row :gutter="16">
+              <a-row :gutter="12">
                 <a-col :xs="24" :sm="12">
                   <a-form-item label="工作区">
                     <a-select
@@ -1253,7 +1289,7 @@ function workflowStatusLabel(status: OrchestrationStatus): string {
             </template>
 
             <template v-else>
-              <a-row :gutter="16">
+              <a-row :gutter="12">
                 <a-col :xs="24" :sm="8">
                   <a-form-item label="Shell">
                     <a-select
@@ -1276,13 +1312,13 @@ function workflowStatusLabel(status: OrchestrationStatus): string {
                 </a-col>
               </a-row>
               <a-form-item label="命令">
-                <a-textarea v-model:value="form.scriptCommand" :rows="4" name="codeflow-scheduled-task-command" autocomplete="off" />
+                <a-textarea v-model:value="form.scriptCommand" :rows="3" name="codeflow-scheduled-task-command" autocomplete="off" placeholder="例如：npm run build" />
               </a-form-item>
               <a-form-item label="相对目录">
-                <a-input v-model:value="form.scriptCwdRelative" name="codeflow-scheduled-task-cwd" autocomplete="off" />
+                <a-input v-model:value="form.scriptCwdRelative" name="codeflow-scheduled-task-cwd" autocomplete="off" placeholder="例如：scripts（相对工作区根目录）" />
               </a-form-item>
               <a-form-item label="环境变量名">
-                <a-textarea v-model:value="form.scriptEnvRefs" :rows="3" name="codeflow-scheduled-task-env-refs" autocomplete="off" />
+                <a-textarea v-model:value="form.scriptEnvRefs" :rows="2" name="codeflow-scheduled-task-env-refs" autocomplete="off" placeholder="每行一个环境变量名，例如 PATH" />
               </a-form-item>
             </template>
           </section>
@@ -1313,10 +1349,39 @@ function workflowStatusLabel(status: OrchestrationStatus): string {
   width: 100%;
 }
 
+.scheduled-tasks__title {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
 .scheduled-tasks__toolbar h2 {
   margin: 0;
   font-size: 18px;
   font-weight: 600;
+}
+
+.scheduled-tasks__info {
+  color: var(--app-muted);
+}
+
+.scheduled-tasks__guide-body {
+  color: var(--app-muted);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.scheduled-tasks__guide-body p {
+  margin: 0 0 6px;
+}
+
+.scheduled-tasks__guide-body ul {
+  margin: 0 0 10px;
+  padding-left: 18px;
+}
+
+.scheduled-tasks__guide-body code {
+  font-size: 11px;
 }
 
 .scheduled-tasks__toolbar p,
@@ -1340,17 +1405,17 @@ function workflowStatusLabel(status: OrchestrationStatus): string {
 }
 
 .scheduled-tasks__modal-body :deep(.ant-form-item) {
-  margin-bottom: 16px;
+  margin-bottom: 10px;
 }
 
 .scheduled-tasks__section + .scheduled-tasks__section {
-  margin-top: 2px;
-  padding-top: 16px;
+  margin-top: 0;
+  padding-top: 10px;
   border-top: 1px solid var(--app-divider);
 }
 
 .scheduled-tasks__section-title {
-  margin-bottom: 10px;
+  margin-bottom: 8px;
   color: var(--app-text-secondary);
   font-size: 12px;
   font-weight: 600;

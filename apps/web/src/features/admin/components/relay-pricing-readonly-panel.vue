@@ -48,26 +48,25 @@ onMounted(async () => { await load(); });
 <template>
   <section class="relay-pricing-readonly-panel">
     <div class="relay-pricing-readonly-panel__heading">
-      <h2>模型价格</h2>
-      <a-button size="small" :loading="loading" @click="load">刷新</a-button>
+      <h2>模型价格<span class="relay-pricing-readonly-panel__unit">（计价单位：元/百万 Token）</span></h2>
     </div>
     <a-alert v-if="errorText" type="error" show-icon :message="errorText" />
     <a-table v-else :loading="loading" :data-source="rows" row-key="id" :pagination="false" :scroll="{ x: 1294 }" size="small">
-      <a-table-column title="模型供应商">
+      <a-table-column title="模型供应商" :width="140">
         <template #default="{ record }">{{ providerLabel(record.providerId) }}</template>
       </a-table-column>
-      <a-table-column title="供应商" data-index="supplier" />
-      <a-table-column title="模型版本" data-index="modelVersion" />
-      <a-table-column title="多模态">
+      <a-table-column title="供应商" data-index="supplier" :width="110" />
+      <a-table-column title="模型版本" data-index="modelVersion" :width="160" />
+      <a-table-column title="多模态" :width="90">
         <template #default="{ record }">{{ record.multimodal ? "是" : "否" }}</template>
       </a-table-column>
-      <a-table-column title="输入价格（命中缓存，元/百万 Token）">
+      <a-table-column title="输入命中缓存" :width="130">
         <template #default="{ record }">{{ (record.inputCachedPriceMilliYuanPerMillionTokens / 1000).toFixed(3) }}</template>
       </a-table-column>
-      <a-table-column title="输入价格（未命中缓存，元/百万 Token）">
+      <a-table-column title="输入未命中缓存" :width="150">
         <template #default="{ record }">{{ (record.inputUncachedPriceMilliYuanPerMillionTokens / 1000).toFixed(3) }}</template>
       </a-table-column>
-      <a-table-column title="输出（元/百万 Token）">
+      <a-table-column title="输出" :width="90">
         <template #default="{ record }">{{ (record.outputPriceMilliYuanPerMillionTokens / 1000).toFixed(3) }}</template>
       </a-table-column>
       <a-table-column title="备注" data-index="remark" />
@@ -77,6 +76,14 @@ onMounted(async () => { await load(); });
 
 <style scoped>
 .relay-pricing-readonly-panel { min-height: 0; padding: 16px; overflow: auto; }
-.relay-pricing-readonly-panel__heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+.relay-pricing-readonly-panel__heading { display: flex; align-items: center; margin-bottom: 12px; }
 .relay-pricing-readonly-panel__heading h2 { margin: 0; font-size: 18px; }
+.relay-pricing-readonly-panel__unit {
+  margin-left: 6px;
+  color: var(--app-muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+/* 价格表头第二行为口径说明，保留显式换行。 */
+.relay-pricing-readonly-panel :deep(.ant-table-thead th) { white-space: pre-line; }
 </style>
