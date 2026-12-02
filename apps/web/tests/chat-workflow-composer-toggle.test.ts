@@ -4,6 +4,7 @@ import test from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
 import { createApiResultError, isApiResultError } from "../src/api/request.ts";
+import { handleWorkspacePersistenceFailure } from "../src/utils/workspacePersistenceFailure.ts";
 
 const composerSource = fs.readFileSync("apps/web/src/features/composer/components/chat-composer.vue", "utf8");
 const chatPanelSource = fs.readFileSync("apps/web/src/features/chat/components/chat-panel.vue", "utf8");
@@ -97,7 +98,7 @@ test("主动推荐开关失败路径保留 code 与 requestId 供排障", async 
       props: { workspaceId: "workspace", threadId: "thread", workflowToggleVisible: true },
       composerConnected: { value: true }, composerWriteBlocked: { value: false }, ctx: { value: {} },
       getChatWorkflow: async () => result, setChatWorkflowEnabled: async () => result,
-      handleWorkspaceClientOffline: () => false,
+      handleWorkspaceClientOffline: () => false, handleWorkspacePersistenceFailure,
       console: {
         /** 捕获业务边界日志，核对 API 错误上下文。 */
         warn(marker: string, details: Record<string, unknown>) { logs.push({ marker, details }); },

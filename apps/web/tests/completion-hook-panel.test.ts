@@ -32,6 +32,8 @@ test("会话钩子面板支持列表、新建编辑与运行记录", () => {
   assert.match(source, /deleteCompletionHook/);
   assert.match(source, /listCompletionHookRuns/);
   assert.match(source, /记录/);
+  // Ant Alert 只渲染 message/description 插槽，输出必须放在 description 才能显示。
+  assert.match(source, /<template #description>[\s\S]*completion-hook__output/u);
 });
 
 test("系统设置面板提供会话钩子菜单与渲染", () => {

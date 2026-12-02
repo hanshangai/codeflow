@@ -92,6 +92,7 @@ import { getSoftwareUpdateStatus, npmInstall } from "../../../api/software";
 import { canLoadSoftwareUpdateStatus, resolveSoftwareUpdateWorkspaceId } from "../../settings/softwareUpdateScope";
 import { isSharedWorkspaceSelectionId } from "../../../utils/workspaceId";
 import { handleWorkspaceClientOffline } from "../../../utils/clientOfflineNotice";
+import { handleWorkspacePersistenceFailure } from "../../../utils/workspacePersistenceFailure";
 import ImagePreview from "../../../shared/components/ImagePreview.vue";
 import { hasDirtyPreviewWindows } from "../../explorer/previewWindowEditor";
 import HtmlPreview from "../../explorer/components/html-preview.vue";
@@ -381,6 +382,7 @@ async function refreshEngineKeysForComposer(): Promise<void> {
   } catch (error) {
     if (isCancelledRequestError(error)) return;
     if (handleWorkspaceClientOffline(error, { scope: "composer.engine-keys", workspaceId: config.workspaceId }, { notify: false })) return;
+    if (handleWorkspacePersistenceFailure(error, { workspaceId: config.workspaceId, operation: "composer.engine-keys" })) return;
     message.warning(error instanceof Error ? `无法读取大模型 Key 配置：${error.message}` : "无法读取大模型 Key 配置");
   }
 }
@@ -1174,7 +1176,7 @@ async function persistDraft(
     if (handleWorkspaceClientOffline(e, { scope: "composer.draft-save", workspaceId, threadId }, { notify: false })) return;
     console.error("[composer.draft.save.failed]", { ...describeWorkflowFailure(e), workspaceId, threadId,
       rootCause: e instanceof Error ? e.message : String(e) });
-    message.error(e instanceof Error ? e.message : String(e));
+    if (!handleWorkspacePersistenceFailure(e, { workspaceId, operation: "composer.draft-save" })) message.error(e instanceof Error ? e.message : String(e));
   } finally {
     if (applyLocalProjection) endDraftRemoteMutation();
   }
@@ -1315,7 +1317,7 @@ async function loadThreadDraft(
     applyDraft(null);
     console.error("[composer.draft.load.failed]", { ...describeWorkflowFailure(e), workspaceId, threadId,
       rootCause: e instanceof Error ? e.message : String(e) });
-    if (!opts?.silent || localChatReady.value) message.error(e instanceof Error ? e.message : String(e));
+    if ((!opts?.silent || localChatReady.value) && !handleWorkspacePersistenceFailure(e, { workspaceId, operation: "composer.draft-load" })) message.error(e instanceof Error ? e.message : String(e));
   } finally {
     endDraftRemoteMutation();
   }
@@ -1748,7 +1750,7 @@ watch(
       console.warn("[composer.roles.failed]", { code: (error as { code?: unknown })?.code ?? "COMPOSER_ROLES_FAILED",
         requestId: details?.serverRequestId ?? details?.requestId ?? null, workspaceId, threadId: props.threadId,
         rootCause: error instanceof Error ? error.message : String(error) });
-      message.error(error instanceof Error ? `Agent 列表加载失败：${error.message}` : "Agent 列表加载失败");
+      if (!handleWorkspacePersistenceFailure(error, { workspaceId, operation: "composer.roles" })) message.error(error instanceof Error ? `Agent 列表加载失败：${error.message}` : "Agent 列表加载失败");
     });
   },
   { immediate: true },
@@ -1787,7 +1789,7 @@ async function refreshWorkflowPreference(): Promise<void> {
     if (version !== workflowPrefVersion || workspaceId !== props.workspaceId || threadId !== props.threadId) return;
     if (handleWorkspaceClientOffline(error, { scope: "composer.workflow-preference", workspaceId, threadId }, { notify: false })) return;
     console.warn("[chat-recommendation.read.failed]", { ...describeWorkflowFailure(error), workspaceId, threadId, error });
-    message.warning(error instanceof Error ? `工作流状态读取失败：${error.message}` : "工作流状态读取失败");
+    if (!handleWorkspacePersistenceFailure(error, { workspaceId, operation: "composer.workflow-preference" })) message.warning(error instanceof Error ? `工作流状态读取失败：${error.message}` : "工作流状态读取失败");
   }
 }
 
@@ -1807,7 +1809,7 @@ async function toggleWorkflowRecommendation(): Promise<void> {
     if (version !== workflowPrefVersion || workspaceId !== props.workspaceId || threadId !== props.threadId) return;
     if (handleWorkspaceClientOffline(error, { scope: "composer.workflow-toggle", workspaceId, threadId })) return;
     console.error("[chat-recommendation.toggle.failed]", { ...describeWorkflowFailure(error), workspaceId, threadId, error });
-    message.error(error instanceof Error ? `主动推荐开关更新失败：${error.message}` : "主动推荐开关更新失败");
+    if (!handleWorkspacePersistenceFailure(error, { workspaceId, operation: "composer.workflow-update" })) message.error(error instanceof Error ? `主动推荐开关更新失败：${error.message}` : "主动推荐开关更新失败");
   } finally {
     if (version === workflowPrefVersion) workflowToggleBusy.value = false;
   }
@@ -2000,7 +2002,7 @@ function isSameThreadPrefsSaveScope(left: ThreadPrefsSaveScope, right: ThreadPre
 /** 记录可检索的保存失败上下文，并向用户明确反馈。 */
 function reportThreadPrefsSaveFailure(scope: ThreadPrefsSaveScope, error: unknown): void {
   if (handleWorkspaceClientOffline(error, { scope: "composer.thread-prefs", workspaceId: scope.workspaceId, threadId: scope.threadId })) return;
-  message.error(error instanceof Error ? `会话配置保存失败：${error.message}` : "会话配置保存失败");
+  if (!handleWorkspacePersistenceFailure(error, { workspaceId: scope.workspaceId, operation: "composer.preferences" })) message.error(error instanceof Error ? `会话配置保存失败：${error.message}` : "会话配置保存失败");
 }
 
 /** 立即保存指定 scope 的 pending prefs；失败由调用方决定是否提示或阻断切换。 */
@@ -3325,7 +3327,7 @@ const send = async () => {
     if (handleWorkspaceClientOffline(e, { scope: "composer.send", workspaceId: sendWorkspaceId, threadId: sendThreadId })) return;
     console.error("[composer.send.failed]", { ...describeWorkflowFailure(e), workspaceId: sendWorkspaceId,
       threadId: sendThreadId, rootCause: e instanceof Error ? e.message : String(e) });
-    message.error(e instanceof Error ? e.message : String(e));
+    if (!handleWorkspacePersistenceFailure(e, { workspaceId: sendWorkspaceId, operation: "composer.send" })) message.error(e instanceof Error ? e.message : String(e));
   } finally {
     sending.value = false;
   }

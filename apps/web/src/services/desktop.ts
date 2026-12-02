@@ -1,5 +1,6 @@
 import { isSharedWorkspaceSelectionId, type ApiResult, type DesktopApiRequest, type DesktopBridgeApi, type DesktopEvent, type DesktopUpdateClientErrorReport, type DesktopUpdateDetails, type DesktopUpdateDiagnostics, type DesktopUpdateNotice, type DesktopUpdateNoticeDismissAction, type DesktopUpdateProgress, type DesktopUpdateState } from "@codeflowai/shared";
 import { createApiResultError } from "../api/request";
+import { cachedWorkspacePersistenceFailure, captureWorkspacePersistenceRequest, rememberWorkspacePersistenceFailure } from "../utils/workspacePersistenceFailure";
 
 declare global {
   interface Window { codeflowDesktop?: DesktopBridgeApi; }
@@ -279,6 +280,9 @@ export async function getDesktopUpdateDiagnostics(): Promise<DesktopUpdateDiagno
 export async function requestDesktopApi<T extends object>(request: DesktopApiRequest): Promise<ApiResult<T>> {
   const bridge = getDesktopBridge();
   if (!bridge) throw new Error("DESKTOP_BRIDGE_REQUIRED");
+  const cached = cachedWorkspacePersistenceFailure(request);
+  if (cached) return cached;
+  const scope = captureWorkspacePersistenceRequest(typeof request.body?.workspaceId === "string" ? request.body.workspaceId : "");
   const snapshot = JSON.parse(JSON.stringify(request)) as DesktopApiRequest;
   const response = await bridge.request(snapshot);
   const body = response.body as ApiResult<T> | null;
@@ -287,6 +291,7 @@ export async function requestDesktopApi<T extends object>(request: DesktopApiReq
     || (!body.ok && (typeof body.code !== "string" || typeof body.message !== "string"))) {
     throw new Error("DESKTOP_API_RESPONSE_INVALID");
   }
+  if (!body.ok && typeof snapshot.body?.workspaceId === "string") rememberWorkspacePersistenceFailure(body, snapshot.body.workspaceId, snapshot.method, scope);
   return body;
 }
 

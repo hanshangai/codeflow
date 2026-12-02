@@ -9,12 +9,15 @@ import type { ClientDb } from "./clientDb.js";
 import type { ClientDbReaderService } from "./clientDbReaderService.js";
 import type { WorkspaceOperationGate, WorkspaceWriteLease } from "../workspace-migration/workspaceOperationGate.js";
 import { logger } from "../logger.js";
+import { getSqliteDiagnosticContext, getSqliteDiagnostics, getSqliteErrorDiagnostics, readSqliteDiagnostics,
+  withSqliteDiagnosticContext, type SqliteDiagnosticsSnapshot } from "./sqliteDiagnostics.js";
 import { scopeLocalEventWriterEpoch } from "../runtime/localEventPersistence.js";
 import { CLIENT_DB_WRITER_PROTOCOL_VERSION, type ClientDbReadCoordinator, type ClientDbWriterCommand,
   type ClientDbWriterMessage, type LocalEventBatch, type LocalEventCommitReceipt } from "./clientDbWriterProtocol.js";
 
 type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void; reject: (cause: unknown) => void };
-type Job = { lane: string; workspaceId?: WorkspaceId; batchId?: string; run: () => Promise<unknown>; resolve: (value: any) => void; reject: (cause: unknown) => void };
+type Job = { lane: string; workspaceId?: WorkspaceId; batchId?: string; queuedAt: number; startedAt?: number;
+  run: () => Promise<unknown>; resolve: (value: any) => void; reject: (cause: unknown) => void };
 type BatchState = { batch: LocalEventBatch; bytes: number; committed: Promise<LocalEventCommitReceipt>;
   indexed: Deferred<void>; receipt?: LocalEventCommitReceipt; release: (() => void) & Partial<Pick<WorkspaceWriteLease, "run">>; counted: boolean };
 type WriterResult = Extract<ClientDbWriterMessage, { type: "result" | "closed" }>;
@@ -69,6 +72,7 @@ export class ClientDbWriterService {
   private readonly maxBatchBytes: number;
   private readonly readyTimer: ReturnType<typeof setTimeout>;
   private readonly unregisterDrain: (() => void) | undefined;
+  private lastWorkerDiagnostics: SqliteDiagnosticsSnapshot | null = null;
 
   /** 主线程连接在 Worker 创建前启用许可断言，未准入路径立即显式失败。 */
   constructor(private readonly options: ClientDbWriterServiceOptions) {
@@ -216,19 +220,22 @@ export class ClientDbWriterService {
 
   /** 只在所有 Worker 操作之间授予短同步 A/W 许可，thenable 一律拒绝。 */
   withLegacyDatabase<T>(requestId: string, operation: () => T): Promise<T> {
+    const context = { ...getSqliteDiagnosticContext(), requestId };
     return this.enqueue("legacy", async () => {
       if (!requestId) throw new Error("CLIENT_DB_LEGACY_REQUEST_ID_REQUIRED");
-      return this.synchronous(operation);
+      return withSqliteDiagnosticContext(context, () => this.synchronous(operation));
     });
   }
 
   /** 重试前复核生命周期与预算；原批次凭据允许在迁移预留后完成同步副作用。 */
   withExclusiveWorkspaceDatabase<T>(requestId: string, workspaceId: WorkspaceId, operation: () => T, batchId?: string): Promise<T> {
+    const context = { ...getSqliteDiagnosticContext(), requestId, workspaceId, batchId, operation: "workspace.effects" };
     return this.enqueue("legacy:exclusive", async () => {
       if (!requestId) throw new Error("CLIENT_DB_LEGACY_REQUEST_ID_REQUIRED");
       const deadline = Date.now() + this.lockTimeoutMs;
       let waitingReported = false;
       let lastLock: { cause: unknown; errcode: number } | null = null;
+      let attempts = 0, synchronousAttemptMs = 0, retryYieldMs = 0, requestedRetryDelayMs = 0;
       while (true) {
         if (this.fatal) throw this.fatal;
         if (this.closed || this.terminating) throw new Error("CLIENT_DB_WRITER_CLOSED");
@@ -238,6 +245,9 @@ export class ClientDbWriterService {
             logger.error("event-writer", "workspace database lock wait timed out", {
               errorCode: "CLIENT_DB_LOCK_TIMEOUT", requestId, workspaceId, phase: "exclusive-acquire",
               sqliteCode: lastLock.errcode, waitingMs, timeoutMs: this.lockTimeoutMs,
+              faultId: requestId, batchId: batchId ?? null, lockOwner: "unknown",
+              attempts, synchronousAttemptMs, retryYieldMs, requestedRetryDelayMs, sqliteFailure: getSqliteErrorDiagnostics(lastLock.cause),
+              rootCause: { code: "ERR_SQLITE_ERROR", errcode: lastLock.errcode },
               coordinator: this.databaseCoordinatorSnapshot(workspaceId),
             });
           } catch (diagnosticError) {
@@ -245,23 +255,33 @@ export class ClientDbWriterService {
           }
           throw Object.assign(new Error("等待工作区数据库锁超时", { cause: lastLock.cause }), {
             code: "CLIENT_DB_LOCK_TIMEOUT", requestId, workspaceId, phase: "exclusive-acquire", sqliteCode: lastLock.errcode,
+            faultId: requestId, batchId, lockOwner: "unknown",
           });
         }
         const batch = batchId ? this.batches.get(batchId) : undefined;
         if (batchId && (!batch?.receipt || batch.batch.workspaceId !== workspaceId)) throw new Error("CLIENT_DB_WRITER_INDEX_OWNER_INVALID");
         let entered = false;
+        const attemptedAt = Date.now();
+        attempts++;
         try {
-          const execute = () => this.synchronous(() => {
+          const execute = () => withSqliteDiagnosticContext(context, () => this.synchronous(() => {
             const scoped = this.options.db.forWorkspace(workspaceId);
             return scoped.withWorkspaceCoreRepos(workspaceId, () => scoped.db.transaction(() => {
               entered = true;
+              synchronousAttemptMs += Math.max(0, Date.now() - attemptedAt);
+              if (waitingReported) logger.info("event-writer", "workspace lock acquired before effects", {
+                errorCode: "CLIENT_DB_LOCK_ACQUIRED", requestId, workspaceId, batchId: batchId ?? null,
+                attempts, waitingMs: Math.max(0, Date.now() - (deadline - this.lockTimeoutMs)),
+                synchronousAttemptMs, retryYieldMs, requestedRetryDelayMs, coordinator: this.databaseCoordinatorSnapshot(workspaceId),
+              });
               return this.synchronous(operation) as T & (T extends PromiseLike<unknown> ? never : unknown);
             }, { mode: "exclusive", requireOutermost: true })());
-          }) as T;
+          })) as T;
           return batch?.release.run ? batch.release.run(execute) : execute();
         } catch (error) {
           const lock = !entered ? sqliteLockBeforeCallback(error) : null;
           if (!lock) throw error;
+          synchronousAttemptMs += Math.max(0, Date.now() - attemptedAt);
           lastLock = { cause: error, errcode: lock.errcode };
           if (!waitingReported) {
             waitingReported = true;
@@ -270,6 +290,8 @@ export class ClientDbWriterService {
                 errorCode: "CLIENT_DB_LOCK_WAIT", requestId, workspaceId, phase: "exclusive-acquire",
                 rootCause: { code: "ERR_SQLITE_ERROR", errcode: lock.errcode }, sqliteCode: lock.errcode,
                 waitingMs: Math.max(0, Date.now() - (deadline - this.lockTimeoutMs)), timeoutMs: this.lockTimeoutMs,
+                faultId: requestId, batchId: batchId ?? null, lockOwner: "unknown",
+                attempts, synchronousAttemptMs, retryYieldMs, requestedRetryDelayMs, sqliteFailure: getSqliteErrorDiagnostics(error),
                 coordinator: this.databaseCoordinatorSnapshot(workspaceId),
               });
             } catch (diagnosticError) {
@@ -277,7 +299,13 @@ export class ClientDbWriterService {
             }
           }
           const remaining = deadline - Date.now();
-          if (remaining > 0) await new Promise<void>(resolve => setTimeout(resolve, Math.min(25, remaining)));
+          if (remaining > 0) {
+            const yieldedAt = Date.now();
+            const delayMs = Math.min(25, remaining);
+            requestedRetryDelayMs += delayMs;
+            await new Promise<void>(resolve => setTimeout(resolve, delayMs));
+            retryYieldMs += Math.max(0, Date.now() - yieldedAt);
+          }
         }
       }
     });
@@ -291,7 +319,7 @@ export class ClientDbWriterService {
         const failed = this.workspaceFailures.get(workspaceId);
         if (failed) throw failed;
         await this.request({ type: "readySeq", commandId: crypto.randomUUID(), workspaceId });
-        return await operation();
+        return await withSqliteDiagnosticContext({ requestId, workspaceId, operation: "reader.coordinator" }, operation);
       }, workspaceId),
       synchronous: operation => {
         if (this.active?.lane !== "reader") throw new Error("CLIENT_DB_READER_ACCESS_REQUIRED");
@@ -343,15 +371,25 @@ export class ClientDbWriterService {
   private databaseCoordinatorSnapshot(workspaceId: WorkspaceId): Record<string, unknown> {
     const active = this.active;
     return {
-      active: active ? { lane: active.lane, workspaceId: active.workspaceId ?? null, batchId: active.batchId ?? null } : null,
-      queued: [...this.jobs].flatMap(([lane, jobs]) => {
+      active: active ? { lane: active.lane, workspaceId: active.workspaceId ?? (active.lane === "legacy:exclusive" ? workspaceId : null), batchId: active.batchId ?? null,
+        queueWaitMs: (active.startedAt ?? Date.now()) - active.queuedAt, activeMs: active.startedAt === undefined ? 0 : Math.max(0, Date.now() - active.startedAt) } : null,
+      sqlite: getSqliteDiagnostics(),
+      writerWorker: { pendingCommands: this.pending.size, lastSnapshot: this.lastWorkerDiagnostics,
+        snapshotAgeMs: this.lastWorkerDiagnostics ? Math.max(0, Date.now() - this.lastWorkerDiagnostics.capturedAt) : null },
+      readerWorker: this.options.reader?.diagnostics() ?? null,
+      coverage: "wrapper connections only; worker snapshots are historical; external lock owner unknown",
+      queuedLaneCount: this.jobs.size,
+      queued: [...this.jobs].slice(0, 16).flatMap(([lane, jobs]) => {
         const matching = jobs.filter(job => job.workspaceId === workspaceId || job.workspaceId == null);
         return matching.length ? [{ lane, count: matching.length,
-          batchIds: matching.flatMap(job => job.batchId ? [job.batchId] : []) }] : [];
+          batchIds: matching.flatMap(job => job.batchId ? [job.batchId] : []).slice(0, 16) }] : [];
       }),
+      pendingBatchCount: this.batches.size,
       pendingBatches: [...this.batches.values()]
-        .filter(state => state.batch.workspaceId === workspaceId)
-        .map(state => ({ batchId: state.batch.batchId, eventCount: state.batch.events.length, indexed: Boolean(state.receipt) })),
+        .filter(state => state.batch.workspaceId === workspaceId).slice(0, 16)
+        .map(state => ({ batchId: state.batch.batchId, threadId: state.batch.events[0]?.event.threadId, turnId: state.batch.turnId,
+          eventCount: state.batch.events.length, eventTypes: [...new Set(state.batch.events.map(message => message.t === "conversation.event" ? message.event.type : "raw.event"))],
+          committed: Boolean(state.receipt), indexedCount: state.receipt?.indexedCount ?? 0 })),
       workspacePendingBatchId: this.workspacePending.get(workspaceId) ?? null,
       workspaceFailed: this.workspaceFailures.has(workspaceId),
     };
@@ -362,7 +400,7 @@ export class ClientDbWriterService {
     if (this.fatal || this.closed) return Promise.reject(this.fatal ?? new Error("CLIENT_DB_WRITER_CLOSED"));
     return new Promise<T>((resolve, reject) => {
       const queue = this.jobs.get(lane) ?? [];
-      queue.push({ lane, run, resolve, reject, workspaceId, batchId }); this.jobs.set(lane, queue); this.schedule();
+      queue.push({ lane, run, resolve, reject, workspaceId, batchId, queuedAt: Date.now() }); this.jobs.set(lane, queue); this.schedule();
     });
   }
 
@@ -381,6 +419,7 @@ export class ClientDbWriterService {
       if (blocking && blocking !== job.batchId && !this.workspaceFailures.has(job.workspaceId!)) continue;
       queue.shift(); this.jobs.delete(lane); if (queue.length) this.jobs.set(lane, queue);
       this.active = job;
+      job.startedAt = Date.now();
       try { await this.ready(); job.resolve(await job.run()); }
       catch (cause) { job.reject(cause); }
       finally { this.active = null; this.schedule(); }
@@ -402,6 +441,10 @@ export class ClientDbWriterService {
   /** 只接受当前命令回执；未知或畸形消息使服务显式失败。 */
   private onMessage(message: ClientDbWriterMessage): void {
     if (!message || typeof message !== "object") { this.fail(new Error("CLIENT_DB_WRITER_PROTOCOL_INVALID")); return; }
+    if (message.sqliteDiagnostics !== undefined) {
+      try { this.lastWorkerDiagnostics = readSqliteDiagnostics(message.sqliteDiagnostics); }
+      catch (cause) { this.fail(new Error("CLIENT_DB_WRITER_DIAGNOSTIC_PROTOCOL_INVALID", { cause })); return; }
+    }
     if (message.type === "ready") {
       if (message.protocolVersion !== CLIENT_DB_WRITER_PROTOCOL_VERSION) { this.fail(new Error("CLIENT_DB_WRITER_PROTOCOL_INVALID")); return; }
       clearTimeout(this.readyTimer); this.readyState.resolve(null); return;

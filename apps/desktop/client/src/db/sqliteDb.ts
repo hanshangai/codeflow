@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
+import { SqliteConnectionDiagnostics, describeSqliteStatement } from "./sqliteDiagnostics.js";
 
 export type SqliteRunResult = {
   changes?: number | bigint;
@@ -51,6 +52,7 @@ class NodeSqliteDb implements SqliteDb {
   private accessGuard: (() => void) | null;
   private readonly statements = new Map<string, SqliteStatement>();
   private readonly statementCacheSize: number;
+  private readonly diagnostics: SqliteConnectionDiagnostics;
 
   /** 创建连接并设置选项；初始化失败先关闭原生连接，双错一并抛出。 */
   constructor(filename: string, options?: SqliteOpenOptions) {
@@ -58,11 +60,16 @@ class NodeSqliteDb implements SqliteDb {
     this.statementCacheSize = options?.statementCacheSize ?? 0;
     assertExistingSqliteFile(filename, options);
     this.inner = new DatabaseSync(filename, { readOnly: options?.readonly === true });
+    this.diagnostics = new SqliteConnectionDiagnostics(filename, options?.readonly === true,
+      () => this.closed || this.inner.isOpen === false ? false : typeof this.inner.isTransaction === "boolean" ? this.inner.isTransaction : null,
+      () => this.closed ? false : typeof this.inner.isOpen === "boolean" ? this.inner.isOpen : null, normalizeBusyTimeoutMs(options?.busyTimeoutMs));
     try {
-      this.inner.exec(`PRAGMA busy_timeout = ${normalizeBusyTimeoutMs(options?.busyTimeoutMs)}`);
+      this.executeScript(`PRAGMA busy_timeout = ${normalizeBusyTimeoutMs(options?.busyTimeoutMs)}`);
     } catch (error) {
       try {
         this.inner.close();
+        this.closed = true;
+        this.diagnostics.closed();
       } catch (closeError) {
         try { options?.onInitializationCleanupFailure?.(() => this.close()); }
         catch (handoffError) { throw new AggregateError([error, closeError, handoffError], "SQLITE_OPEN_CLEANUP_HANDOFF_FAILED", { cause: error }); }
@@ -72,12 +79,14 @@ class NodeSqliteDb implements SqliteDb {
     }
   }
 
-  /** 编译 SQL，返回项目同步调用所需的 statement 适配器。 */
+  /** 编译或复用语句，仅为诊断保留SQL指纹和原生连接身份。 */
   prepare(sql: string): SqliteStatement {
     this.assertAccess();
     const existing = this.statements.get(sql);
     if (existing) return existing;
-    const statement = new NodeSqliteStatement(this.inner.prepare(sql), () => this.assertAccess());
+    const description = describeSqliteStatement(sql);
+    const native = this.diagnostics.observe("prepare", description, () => this.inner.prepare(sql));
+    const statement = new NodeSqliteStatement(native, () => this.assertAccess(), this.diagnostics, description);
     if (this.statementCacheSize > 0) {
       this.statements.set(sql, statement);
       if (this.statements.size > this.statementCacheSize) this.statements.delete(this.statements.keys().next().value!);
@@ -88,13 +97,15 @@ class NodeSqliteDb implements SqliteDb {
   /** 执行一段 SQL 脚本。 */
   exec(sql: string): void {
     this.assertAccess();
-    this.inner.exec(sql);
+    this.executeScript(sql);
     this.statements.clear();
   }
 
   /** 执行 PRAGMA；simple 模式返回第一行第一列。 */
   pragma(sql: string, options?: { simple?: boolean }): unknown {
     const rows = this.prepare(`PRAGMA ${sql}`).all();
+    const timeout = /^busy_timeout\s*=\s*(\d+)\s*$/iu.exec(sql.trim());
+    if (timeout) this.diagnostics.setBusyTimeoutMs(Number(timeout[1]));
     if (!options?.simple) return rows;
     const first = rows[0];
     if (!first || typeof first !== "object") return undefined;
@@ -112,8 +123,8 @@ class NodeSqliteDb implements SqliteDb {
   /** 幂等关闭底层连接，保持旧驱动允许重复 cleanup 的兼容语义。 */
   close(): void {
     if (this.closed) return;
-    this.inner.close();
-    this.closed = true;
+    this.diagnostics.observe("close", describeSqliteStatement("CLOSE"), () => { this.inner.close(); this.closed = true; });
+    this.diagnostics.closed();
     this.statements.clear();
   }
 
@@ -122,6 +133,11 @@ class NodeSqliteDb implements SqliteDb {
 
   /** 每次实际 SQLite 操作都复核当前同步许可。 */
   private assertAccess(): void { this.accessGuard?.(); }
+
+  /** 脚本和事务控制共用原生执行边界，诊断不额外访问数据库。 */
+  private executeScript(sql: string, operation = "exec"): void {
+    this.diagnostics.observe(operation, describeSqliteStatement(sql), () => this.inner.exec(sql));
+  }
 
   /** 写锁模式只能在最外层选择；EXCLUSIVE 在回调前同时排除独立读连接。 */
   private runTransaction<T>(fn: () => T, options?: SqliteTransactionOptions): T {
@@ -133,11 +149,11 @@ class NodeSqliteDb implements SqliteDb {
       throw Object.assign(new Error("SQLITE_TRANSACTION_MODE_NESTED"), { code: "SQLITE_TRANSACTION_MODE_NESTED" });
     }
     const savepoint = this.transactionDepth > 0 ? `cf_tx_${++this.savepointSeq}` : null;
-    this.inner.exec(savepoint ? `SAVEPOINT ${savepoint}` : options?.mode === "exclusive" ? "BEGIN EXCLUSIVE" : options?.mode === "immediate" ? "BEGIN IMMEDIATE" : "BEGIN");
+    this.executeScript(savepoint ? `SAVEPOINT ${savepoint}` : options?.mode === "exclusive" ? "BEGIN EXCLUSIVE" : options?.mode === "immediate" ? "BEGIN IMMEDIATE" : "BEGIN", "transaction.begin");
     this.transactionDepth += 1;
     try {
       const result = fn();
-      this.inner.exec(savepoint ? `RELEASE SAVEPOINT ${savepoint}` : "COMMIT");
+      this.executeScript(savepoint ? `RELEASE SAVEPOINT ${savepoint}` : "COMMIT", "transaction.commit");
       return result;
     } catch (error) {
       this.rollbackTransaction(savepoint, error);
@@ -151,10 +167,10 @@ class NodeSqliteDb implements SqliteDb {
   private rollbackTransaction(savepoint: string | null, originalError: unknown): void {
     try {
       if (savepoint) {
-        this.inner.exec(`ROLLBACK TO SAVEPOINT ${savepoint}`);
-        this.inner.exec(`RELEASE SAVEPOINT ${savepoint}`);
+        this.executeScript(`ROLLBACK TO SAVEPOINT ${savepoint}`, "transaction.rollback");
+        this.executeScript(`RELEASE SAVEPOINT ${savepoint}`, "transaction.rollback");
       } else {
-        this.inner.exec("ROLLBACK");
+        this.executeScript("ROLLBACK", "transaction.rollback");
       }
     } catch (rollbackError) {
       throw Object.assign(new AggregateError([originalError, rollbackError], "SQLITE_TRANSACTION_ROLLBACK_FAILED", {
@@ -168,35 +184,39 @@ class NodeSqliteDb implements SqliteDb {
 
 class NodeSqliteStatement implements SqliteStatement {
   /** 保存底层 StatementSync，并启用无前缀命名参数兼容。 */
-  constructor(private readonly inner: StatementSync, private readonly assertAccess: () => void) {
+  constructor(private readonly inner: StatementSync, private readonly assertAccess: () => void,
+    private readonly diagnostics: SqliteConnectionDiagnostics, private readonly description: ReturnType<typeof describeSqliteStatement>) {
     this.inner.setAllowBareNamedParameters(true);
   }
 
   /** 查询单行并转换为普通对象。 */
   get(...params: unknown[]): unknown {
     this.assertAccess();
-    return normalizeRow((this.inner as any).get(...normalizeParams(params)));
+    return this.diagnostics.observe("get", this.description, () => normalizeRow((this.inner as any).get(...normalizeParams(params))));
   }
 
   /** 查询多行并转换为普通对象。 */
   all(...params: unknown[]): unknown[] {
     this.assertAccess();
-    return ((this.inner as any).all(...normalizeParams(params)) as unknown[]).map(normalizeRow);
+    return this.diagnostics.observe("all", this.description, () => ((this.inner as any).all(...normalizeParams(params)) as unknown[]).map(normalizeRow));
   }
 
   /** 执行写入语句并返回 changes / lastInsertRowid。 */
   run(...params: unknown[]): SqliteRunResult {
     this.assertAccess();
-    return (this.inner as any).run(...normalizeParams(params)) as SqliteRunResult;
+    return this.diagnostics.observe("run", this.description, () => (this.inner as any).run(...normalizeParams(params)) as SqliteRunResult);
   }
 
-  /** 流式遍历查询结果并转换每一行。 */
+  /** 流式读取保持原IteratorClose语义；未完成游标仅登记计数，不逐行收集诊断。 */
   *iterate(...params: unknown[]): IterableIterator<unknown> {
     this.assertAccess();
-    for (const row of (this.inner as any).iterate(...normalizeParams(params)) as Iterable<unknown>) {
-      this.assertAccess();
-      yield normalizeRow(row);
-    }
+    const end = this.diagnostics.beginIterator();
+    try {
+      const rows = this.diagnostics.observe("iterate", this.description, () => (this.inner as any).iterate(...normalizeParams(params)) as Iterable<unknown>);
+      for (const row of rows) { this.assertAccess(); yield normalizeRow(row); }
+    } catch (error) {
+      this.diagnostics.observe("iterate", this.description, () => { throw error; });
+    } finally { end(); }
   }
 }
 

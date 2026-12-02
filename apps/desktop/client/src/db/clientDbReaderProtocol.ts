@@ -1,6 +1,7 @@
 import type { OrchIntakesListResponseBody, WorkspaceId } from "@codeflowai/shared";
 
 import type { OrchIntakeListSnapshotInput } from "./orchIntakeListSnapshot.js";
+import type { SqliteDiagnosticsSnapshot } from "./sqliteDiagnostics.js";
 
 export { CLIENT_DB_SCHEMA_VERSION as CLIENT_DB_READER_SCHEMA_VERSION } from "./clientDbSchemaVersion.js";
 export const CLIENT_DB_READER_ROOT_CAUSE_MESSAGE_MAX_LENGTH = 256;
@@ -95,7 +96,7 @@ export type ClientDbReaderCloseCommand = {
 export type ClientDbReaderCommand = ClientDbReaderListIntakesCommand | ClientDbReaderCloseCommand;
 
 export type ClientDbReaderWorkerMessage =
-  | { type: "ready"; schemaVersion: number }
+  (| { type: "ready"; schemaVersion: number }
   | {
       type: "result";
       commandId: string;
@@ -113,7 +114,7 @@ export type ClientDbReaderWorkerMessage =
   | { type: "init.failed"; error: ClientDbReaderErrorData }
   | { type: "fatal"; error: ClientDbReaderErrorData }
   | { type: "closed"; commandId: string }
-  | { type: "close.failed"; commandId: string; error: ClientDbReaderErrorData };
+  | { type: "close.failed"; commandId: string; error: ClientDbReaderErrorData }) & { sqliteDiagnostics?: SqliteDiagnosticsSnapshot };
 
 export type ClientDbReaderListIntakesResult = OrchIntakesListResponseBody;
 export type { OrchIntakeListSnapshotInput };

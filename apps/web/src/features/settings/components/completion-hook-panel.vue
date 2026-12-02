@@ -617,9 +617,11 @@ macOS:  bash /Users/me/hooks/notify.sh</pre>
           :type="testResult.timedOut || testResult.exitCode !== 0 ? 'warning' : 'success'"
           show-icon
           :message="testResult.timedOut ? '测试运行超时' : testResult.exitCode === 0 ? '测试运行成功' : `测试运行结束，退出码 ${testResult.exitCode ?? 'unknown'}`"
-          :description="testResult.errorMessage || undefined"
         >
-          <pre v-if="testResult.outputExcerpt" class="completion-hook__output">{{ testResult.outputExcerpt }}</pre>
+          <template #description>
+            <div v-if="testResult.errorMessage">{{ testResult.errorMessage }}</div>
+            <pre v-if="testResult.outputExcerpt" class="completion-hook__output">{{ testResult.outputExcerpt }}</pre>
+          </template>
         </a-alert>
       </a-form>
     </a-modal>

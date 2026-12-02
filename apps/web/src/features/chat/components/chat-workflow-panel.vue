@@ -4,6 +4,7 @@ import { useRouter } from "vue-router";
 import { ExternalLink, Play, Pause, Square, Check, RotateCcw, FileText, LoaderCircle, Circle, X, Ban, ChevronDown, ChevronUp, EyeOff, Trash2 } from "lucide-vue-next";
 import { message } from "ant-design-vue";
 import { handleWorkspaceClientOffline } from "../../../utils/clientOfflineNotice";
+import { getWorkspacePersistenceFailure, handleWorkspacePersistenceFailure } from "../../../utils/workspacePersistenceFailure";
 import { FullscreenExitOutlined, FullscreenOutlined } from "@ant-design/icons-vue";
 import type { ChatWorkflowActionInput, ChatWorkflowSnapshot, ChatWorkflowTodo, ChatWorkflowView, NodeExecutionState, OrchestrationId, WorkflowNode, WorkspaceId, ThreadId } from "@codeflowai/shared";
 import { CHAT_WORKFLOW_ACTIVE_STATUSES } from "@codeflowai/shared";
@@ -311,6 +312,11 @@ async function refresh(scope = generation): Promise<void> {
   } catch (cause) {
     if (scope !== generation || sequence !== refreshSequence || controller.signal.aborted) return;
     if (isCancelledRequestError(cause)) return;
+    if (handleWorkspacePersistenceFailure(cause, { workspaceId: props.workspaceId, operation: "chat-workflow.refresh" })) {
+      failureCode = "CLIENT_DB_LOCK_TIMEOUT";
+      error.value = "";
+      return;
+    }
     // 离线期间不展示面板错误条，恢复后由下一轮轮询自动刷新。
     if (handleWorkspaceClientOffline(cause, { scope: "chat-workflow.refresh", workspaceId: props.workspaceId, threadId: props.threadId }, { notify: false })) {
       failures++;
@@ -331,7 +337,7 @@ async function refresh(scope = generation): Promise<void> {
 /** 串行查询；通知打断退避，已有请求完成后最多追加一次刷新。 */
 async function poll(scope: number) {
   if (scope !== generation || document.hidden || !panelActive
-    || failureCode === "CLIENT_UPGRADE_REQUIRED") return;
+    || failureCode === "CLIENT_UPGRADE_REQUIRED" || getWorkspacePersistenceFailure(props.workspaceId)) return;
   if (pollInFlight) { pollAgain = true; return; }
   clearTimeout(timer);
   pollInFlight = true;
@@ -343,6 +349,11 @@ async function poll(scope: number) {
   const delay = chatWorkflowPollDelay({ visible: panelActive && !document.hidden, snapshot: snapshot.value, errorCode: failureCode, failures });
   if (delay !== null) timer = setTimeout(() => void poll(scope), delay);
 }
+// 故障期间停掉后台轮询；只有统一健康检查解除后才重新读取真实状态。
+watch(() => Boolean(getWorkspacePersistenceFailure(props.workspaceId)), blocked => {
+  clearTimeout(timer);
+  if (!blocked) void poll(generation);
+});
 /** 回到前台立即核对；后台取消请求和计时器。 */
 function onVisibilityChanged(): void {
   clearTimeout(timer);
@@ -396,6 +407,7 @@ async function action(view: ChatWorkflowView, actionName: ChatWorkflowActionInpu
   } catch (cause) {
     if (scope === generation) {
       if (handleWorkspaceClientOffline(cause, { scope: "chat-workflow.action", workspaceId: props.workspaceId, threadId: props.threadId })) return;
+      if (handleWorkspacePersistenceFailure(cause, { workspaceId: props.workspaceId, operation: "chat-workflow.action" })) return;
       message.error(cause instanceof Error ? cause.message : String(cause));
       await refresh(scope);
     }
@@ -419,6 +431,7 @@ async function removeCard(view: ChatWorkflowView): Promise<void> {
   } catch (cause) {
     if (scope === generation) {
       if (handleWorkspaceClientOffline(cause, { scope: "chat-workflow.remove-card", workspaceId: props.workspaceId, threadId: props.threadId })) return;
+      if (handleWorkspacePersistenceFailure(cause, { workspaceId: props.workspaceId, operation: "chat-workflow.remove-card" })) return;
       message.error(cause instanceof Error ? cause.message : String(cause));
       await refresh(scope);
     }
@@ -453,6 +466,7 @@ async function openDetails(view: ChatWorkflowView) {
     orch.dispatchUiIntent({ kind: "open_monitor", intakeId: intakeId as any, instanceId: instanceId as any, nodeId: null });
   } catch (cause) {
     if (handleWorkspaceClientOffline(cause, { scope: "chat-workflow.open-details", workspaceId: props.workspaceId, threadId: props.threadId })) return;
+    if (handleWorkspacePersistenceFailure(cause, { workspaceId: props.workspaceId, operation: "chat-workflow.open-details" })) return;
     message.error(cause instanceof Error ? cause.message : String(cause));
   }
 }
@@ -478,13 +492,14 @@ async function openArtifact(id: string, title: string) {
       getOrchArtifact(ctx.value, { workspaceId: props.workspaceId, artifactId: id as any }),
       listOrchArtifactFiles(ctx.value, { workspaceId: props.workspaceId, artifactId: id }),
     ]);
-    if (!artifactResult.ok) throw new Error(artifactResult.message);
-    if (!filesResult.ok) throw new Error(filesResult.message);
+    if (!artifactResult.ok) throw createApiResultError(artifactResult);
+    if (!filesResult.ok) throw createApiResultError(filesResult);
     if (!artifactResult.artifact) throw new Error("产物不存在或已被清理，请刷新后重试");
     artifactTitle.value = title;
     artifactPreview.value = buildArtifactPresentation(artifactResult.artifact, filesResult.files);
   } catch (cause) {
     if (handleWorkspaceClientOffline(cause, { scope: "chat-workflow.artifact", workspaceId: props.workspaceId, threadId: props.threadId })) return;
+    if (handleWorkspacePersistenceFailure(cause, { workspaceId: props.workspaceId, operation: "chat-workflow.artifact" })) return;
     message.error(cause instanceof Error ? cause.message : String(cause));
   }
 }
@@ -512,6 +527,7 @@ async function prepareRework() {
     await refresh();
   } catch (cause) {
     if (handleWorkspaceClientOffline(cause, { scope: "chat-workflow.rework", workspaceId: props.workspaceId, threadId: props.threadId })) return;
+    if (handleWorkspacePersistenceFailure(cause, { workspaceId: props.workspaceId, operation: "chat-workflow.rework" })) return;
     message.error(cause instanceof Error ? cause.message : String(cause));
   }
   finally { busy.value = false; }

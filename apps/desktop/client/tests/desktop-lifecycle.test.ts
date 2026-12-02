@@ -214,6 +214,72 @@ function createChannel(): EventEmitter & { send(message: unknown, callback: (err
   return Object.assign(new EventEmitter(), { send: (_message: unknown, callback: (error: Error | null) => void) => callback(null) });
 }
 
+test("同一工作区锁故障经不同桌面请求仍保留原码及首次故障身份", async t => {
+  const sent: any[] = [], channel = createChannel();
+  channel.send = (message, callback) => { sent.push(message); callback(null); };
+  const root = Object.assign(new Error("等待工作区数据库锁超时", { cause: new Error("private sqlite SQL") }), {
+    code: "CLIENT_DB_LOCK_TIMEOUT", requestId: "event-effects:batch-1", workspaceId: "local-client:workspace",
+    phase: "exclusive-acquire", sqliteCode: 5, batchId: "batch-1", privateField: "private body",
+  });
+  t.mock.method(logger, "error", () => {});
+  const lifecycle = createDesktopLifecycle(channel, "persistence-parent", { abortStartup() { assert.fail("unexpected abort"); } });
+  await lifecycle.ready(() => assert.fail("isolated failure must not stop Client"), healthy, async () => { throw root; });
+  for (const id of ["queue-request", "draft-request"]) {
+    channel.emit("message", { t: "desktop.api.req", requestId: "persistence-parent", id,
+      request: { method: "threads.queue.list", body: { workspaceId: root.workspaceId } } });
+    await new Promise(setImmediate);
+    const response = sent.find(row => row.id === id)?.response;
+    assert.equal(response?.status, 503);
+    assert.equal(response.body.code, "CLIENT_DB_LOCK_TIMEOUT");
+    assert.deepEqual(response.body.details, { workspaceId: root.workspaceId, faultId: root.requestId, originRequestId: root.requestId,
+      requestId: id, phase: "exclusive-acquire", sqliteCode: 5, batchId: "batch-1" });
+    assert.doesNotMatch(JSON.stringify(response), /private|stack/);
+  }
+  await lifecycle.drainRequests();
+});
+
+test("普通异常及含日志副错的聚合失败不能被降格成可合并锁故障", async t => {
+  const channel = createChannel(), sent: any[] = [];
+  channel.send = (message, callback) => { sent.push(message); callback(null); };
+  t.mock.method(logger, "error", () => {});
+  const lock = Object.assign(new Error("等待工作区数据库锁超时"), { code: "CLIENT_DB_LOCK_TIMEOUT",
+    workspaceId: "local-client:workspace", requestId: "effects:batch", phase: "exclusive-acquire", sqliteCode: 5 });
+  const lifecycle = createDesktopLifecycle(channel, "failure-boundary", { abortStartup() {} });
+  await lifecycle.ready(() => {}, healthy, async (_request, id) => {
+    if (id === "aggregate") throw new AggregateError([lock, new Error("diagnostic failed")], "LOCK_DIAGNOSTIC_FAILED");
+    throw new Error("等待工作区数据库锁超时");
+  });
+  for (const id of ["aggregate", "ordinary"]) {
+    channel.emit("message", { t: "desktop.api.req", requestId: "failure-boundary", id,
+      request: { method: "runtime.info" } });
+    await new Promise(setImmediate);
+    const response = sent.find(row => row.id === id)?.response;
+    assert.equal(response.status, 500);
+    assert.equal(response.body.code, "DESKTOP_API_REQUEST_FAILED");
+    assert.equal(response.body.details, undefined);
+  }
+  await lifecycle.drainRequests();
+});
+
+for (const phase of ["diagnostic", "delivery"] as const) test(`锁故障与桌面${phase}副错保留原对象及故障关联`, async t => {
+  const channel = createChannel(), secondary = new Error("secondary-failure"), sent: any[] = [];
+  const original = Object.assign(new Error("等待工作区数据库锁超时"), { code: "CLIENT_DB_LOCK_TIMEOUT",
+    workspaceId: "local-client:workspace", requestId: "effects:batch", phase: "exclusive-acquire", sqliteCode: 5 });
+  channel.send = (message: any, callback) => { sent.push(message); callback(message.id === "failed-request" && phase === "delivery" ? secondary : null); };
+  t.mock.method(logger, "error", (_tag, message) => { if (message === "desktop API request failed" && phase === "diagnostic") throw secondary; });
+  let stopped: unknown;
+  const lifecycle = createDesktopLifecycle(channel, "double-failure", { abortStartup() {} });
+  await lifecycle.ready((_reason, error) => { stopped = error; }, healthy, async () => { throw original; });
+  channel.emit("message", { t: "desktop.api.req", requestId: "double-failure", id: "failed-request",
+    request: { method: "threads.queue.list", body: { workspaceId: original.workspaceId } } });
+  await new Promise(setImmediate);
+  assert.ok(stopped instanceof AggregateError);
+  assert.deepEqual(stopped.errors, [original, secondary]);
+  assert.equal(stopped.cause, original);
+  assert.equal(sent.filter(row => row.id === "failed-request").length, phase === "delivery" ? 1 : 0);
+  await assert.rejects(lifecycle.drainRequests(), error => error === stopped);
+});
+
 test("本地事件恢复可发布且早到请求等待原恢复，业务恢复在其完成后登记", async () => {
   const channel = createChannel(), sent: any[] = [], calls: string[] = [];
   channel.send = (message, callback) => { sent.push(message); callback(null); };

@@ -2,6 +2,7 @@ import type { WorkspaceDirectoryMigrationErrorCode } from "./workspaceDirectoryM
 import type { KnowledgeAssetErrorCode } from "./knowledgeAssets.js";
 
 export type ApiErrorCode =
+  | "CLIENT_DB_LOCK_TIMEOUT"
   | "CLIENT_MIGRATION_INVALID"
   | "CLIENT_MIGRATION_EXPIRED"
   | "CLIENT_MIGRATION_SIGNATURE_INVALID"

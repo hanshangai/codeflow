@@ -481,6 +481,7 @@ type FileChangesResourceState = {
   loading: boolean;
   items: ThreadFileChangeSummary[];
   error: string | null;
+  errorCause?: unknown;
   version: number;
   refreshTick: number;
   hydrated: boolean;
@@ -491,6 +492,7 @@ type ManagedServicesResourceState = {
   loading: boolean;
   items: ManagedServiceSnapshot[];
   error: string | null;
+  errorCause?: unknown;
   version: number;
   refreshTick: number;
   hydrated: boolean;
@@ -564,6 +566,7 @@ export type ChatState = {
   /** 已接收通知要求的最低版本；刷新失败后重试也必须达到该边界。 */
   threadPresentationRequiredVersionByThreadId: Record<string, number>;
   threadPresentationErrorByThreadId: Record<string, string>;
+  threadPresentationErrorCauseByThreadId: Record<string, unknown>;
   /** rollback 前的最大事件 seq；用于拒绝裁剪后迟到的旧 WS 事件。 */
   threadRollbackEventSeqBarrierByThreadId: Record<string, number | null>;
   /** 每个 thread 最近一次显示态 running hint；区分 list hint 与 authoritative settle。 */
@@ -651,6 +654,7 @@ export const useChatStore = defineStore("chat", {
     threadPresentationVersionByThreadId: {},
     threadPresentationRequiredVersionByThreadId: {},
     threadPresentationErrorByThreadId: {},
+    threadPresentationErrorCauseByThreadId: {},
     threadRollbackEventSeqBarrierByThreadId: {},
     threadRunningHintByThreadId: {},
     threadPendingDispatchByThreadId: {},
@@ -976,6 +980,7 @@ export const useChatStore = defineStore("chat", {
       this.managedServicesByThreadId[key] = {
         ...current,
         error: null,
+        errorCause: undefined,
         refreshTick: current.refreshTick + 1,
         stale: true,
       };
@@ -1118,6 +1123,7 @@ export const useChatStore = defineStore("chat", {
       this.fileChangesByThreadId[key] = {
         ...current,
         error: null,
+        errorCause: undefined,
         refreshTick: current.refreshTick + 1,
         stale: true,
       };
@@ -1152,6 +1158,7 @@ export const useChatStore = defineStore("chat", {
       delete this.threadPresentationVersionByThreadId[key];
       delete this.threadPresentationRequiredVersionByThreadId[key];
       delete this.threadPresentationErrorByThreadId[key];
+      delete this.threadPresentationErrorCauseByThreadId[key];
       delete this.loadedThreads[key];
       delete this.threadPendingDispatchByThreadId[key];
       delete this.pendingLocalUserMessageByThreadId[key];
@@ -1360,6 +1367,7 @@ export const useChatStore = defineStore("chat", {
       this.threadPresentationVersionByThreadId = {};
       this.threadPresentationRequiredVersionByThreadId = {};
       this.threadPresentationErrorByThreadId = {};
+      this.threadPresentationErrorCauseByThreadId = {};
       this.threadRollbackEventSeqBarrierByThreadId = {};
       this.threadRunningHintByThreadId = {};
       this.threadPendingDispatchByThreadId = {};
@@ -2916,7 +2924,7 @@ export const useChatStore = defineStore("chat", {
           `${serializeThreadResourceScope(scope)}::${body.force ? "force" : "normal"}`,
           async (signal) => {
             const state = this.fileChangesByThreadId[key] ?? createEmptyFileChangesResourceState();
-            this.fileChangesByThreadId[key] = { ...state, loading: true, error: null };
+            this.fileChangesByThreadId[key] = { ...state, loading: true, error: null, errorCause: undefined };
             try {
               const res = await listThreadFileChanges(ctx, { workspaceId: body.workspaceId, threadId: body.threadId }, { signal });
               if (!res.ok) throw createApiResultError(res);
@@ -2943,6 +2951,7 @@ export const useChatStore = defineStore("chat", {
                   loading: false,
                   items: state.items ?? [],
                   error: error instanceof Error ? error.message : String(error),
+                  errorCause: error,
                   version: state.version,
                   refreshTick: state.refreshTick,
                   hydrated: state.hydrated,
@@ -3216,7 +3225,7 @@ export const useChatStore = defineStore("chat", {
           `${serializeManagedServicesScope(scope)}::${body.force ? "force" : "normal"}`,
           async (signal) => {
             const state = this.managedServicesByThreadId[ownerThreadId] ?? createEmptyManagedServicesResourceState();
-            this.managedServicesByThreadId[ownerThreadId] = { ...state, loading: true, error: null };
+            this.managedServicesByThreadId[ownerThreadId] = { ...state, loading: true, error: null, errorCause: undefined };
             try {
               const res = await listThreadManagedServices(ctx, { workspaceId: body.workspaceId, threadId: body.threadId }, { signal });
               if (!res.ok) throw createApiResultError(res);
@@ -3244,6 +3253,7 @@ export const useChatStore = defineStore("chat", {
                   loading: false,
                   items: state.items ?? [],
                   error: error instanceof Error ? error.message : String(error),
+                  errorCause: error,
                   version: state.version,
                   refreshTick: state.refreshTick,
                   hydrated: state.hydrated,
@@ -3354,12 +3364,16 @@ export const useChatStore = defineStore("chat", {
             this.threadPresentationVersionByThreadId[key] = presentation.version;
             if (presentationMeta?.presentationPending) presentationMeta.presentationPending = false;
             delete this.threadPresentationErrorByThreadId[key];
+            delete this.threadPresentationErrorCauseByThreadId[key];
           } while ((!body.visibleOnly || this.isThreadPresentationVisible(body.workspaceId, body.threadId))
             && (this.threadPresentationRequiredVersionByThreadId[key] ?? 0) > this.threadPresentationVersionByThreadId[key]);
         });
       } catch (error) {
         if (isCancelledRequestError(error)) return;
-        if (isThreadReadScopeCurrent(scope, { history: true })) this.threadPresentationErrorByThreadId[key] = error instanceof Error ? error.message : String(error);
+        if (isThreadReadScopeCurrent(scope, { history: true })) {
+          this.threadPresentationErrorByThreadId[key] = error instanceof Error ? error.message : String(error);
+          this.threadPresentationErrorCauseByThreadId[key] = error;
+        }
         throw error;
       }
     },
@@ -3523,6 +3537,7 @@ export const useChatStore = defineStore("chat", {
             if (res.presentation) {
               this.threadPresentationVersionByThreadId[key] = res.presentation.version;
               delete this.threadPresentationErrorByThreadId[key];
+              delete this.threadPresentationErrorCauseByThreadId[key];
               if (!keepLoadedPresentation) {
                 this.threadLoadMetaByThreadId[key].hasMore = Boolean(res.presentation.hasMoreOlder);
                 this.threadLoadMetaByThreadId[key].oldestPresentationPosition = res.presentation.oldestPosition ?? null;
@@ -3532,6 +3547,7 @@ export const useChatStore = defineStore("chat", {
               this.threadPresentationVersionByThreadId[key] = Math.max(this.threadPresentationVersionByThreadId[key] ?? 0, version);
               this.requireThreadPresentationVersion(body.threadId, version);
               delete this.threadPresentationErrorByThreadId[key];
+              delete this.threadPresentationErrorCauseByThreadId[key];
             }
             applyLoadedEngineSessionId(state, res.thread.sessionId);
             reapplyPendingLocalUserMessage(state, this.pendingLocalUserMessageByThreadId[key] ?? null, key, this.pendingLocalUserMessageByThreadId);
@@ -4127,6 +4143,7 @@ function resetThreadProjectionForClear(store: ChatStore, threadId: ThreadId): vo
   delete store.threadPresentationVersionByThreadId[key];
   delete store.threadPresentationRequiredVersionByThreadId[key];
   delete store.threadPresentationErrorByThreadId[key];
+  delete store.threadPresentationErrorCauseByThreadId[key];
   store.threadContentEpochByThreadId[key] = (store.threadContentEpochByThreadId[key] ?? 0) + 1;
   delete store.threadRunningHintByThreadId[key];
   delete store.threadPendingDispatchByThreadId[key];
@@ -4168,6 +4185,7 @@ function dropDeletedThreadState(store: ChatStore, threadId: ThreadId): void {
   delete store.threadPresentationVersionByThreadId[key];
   delete store.threadPresentationRequiredVersionByThreadId[key];
   delete store.threadPresentationErrorByThreadId[key];
+  delete store.threadPresentationErrorCauseByThreadId[key];
   delete store.threadRollbackEventSeqBarrierByThreadId[key];
   delete store.threadRunningHintByThreadId[key];
   delete store.threadPendingDispatchByThreadId[key];

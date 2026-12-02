@@ -1,5 +1,6 @@
 import { describeUserFacingError, type ApiErr, type ApiResult } from "@codeflowai/shared";
 import { getDesktopBridge, resolveDesktopApiRequest } from "../services/desktop";
+import { cachedWorkspacePersistenceFailure, captureWorkspacePersistenceRequest, rememberWorkspacePersistenceFailure } from "../utils/workspacePersistenceFailure";
 
 export type ApiRequestContext = {
   serverWsOrigin: string;
@@ -233,13 +234,18 @@ export async function requestJson<T extends object>(
   const localRequest = bridge && !opts.serverOnly ? resolveDesktopApiRequest(opts, ctx.desktopClientId) : null;
   if (bridge && localRequest) {
     throwIfRequestCancelled(opts.signal);
+    const cached = cachedWorkspacePersistenceFailure(localRequest);
+    if (cached) return cached;
+    const scope = captureWorkspacePersistenceRequest(typeof localRequest.body?.workspaceId === "string" ? localRequest.body.workspaceId : "");
     const serializableRequest = JSON.parse(JSON.stringify(localRequest)) as typeof localRequest;
     const response = await awaitWithAbortSignal(bridge.request(serializableRequest), opts.signal);
     throwIfRequestCancelled(opts.signal);
     if (!response || !response.body || typeof response.body !== "object" || typeof (response.body as { ok?: unknown }).ok !== "boolean") {
       throw new Error("DESKTOP_API_RESPONSE_INVALID");
     }
-    return response.body as ApiResult<T>;
+    const body = response.body as ApiResult<T>;
+    if (!body.ok && typeof localRequest.body?.workspaceId === "string") rememberWorkspacePersistenceFailure(body, localRequest.body.workspaceId, localRequest.method, scope);
+    return body;
   }
   const allowAnonymous = isAnonymousJsonRequest(opts.method, opts.path);
   let sessionToken = "";

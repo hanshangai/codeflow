@@ -1117,6 +1117,31 @@ test("desktop bridge persists workspace CRUD through the existing handler and re
   assert.deepEqual(f.sent, [], "local control responses must not reach the cloud transport");
 });
 
+test("持久化恢复检查先复核原失败屏障，不能用普通健康或清标记伪造恢复", async t => {
+  const f = fixture(t);
+  const created = await f.call({ method: "workspaces.upsert", body: { title: "Local project", path: f.root } });
+  const workspaceId = (created.body as any).workspace.id as WorkspaceId;
+  f.db.withWorkspaceCoreRepos(workspaceId, () => {});
+  const original = Object.assign(new Error("等待工作区数据库锁超时"), { code: "CLIENT_DB_LOCK_TIMEOUT", workspaceId,
+    requestId: "event-effects:original", phase: "exclusive-acquire", sqliteCode: 5 });
+  const observed: string[] = [];
+  f.ctx.assertWorkspacePersistenceAvailable = id => { observed.push(id); throw original; };
+  const request = { method: "runtime.persistence.status", body: { workspaceId } } as DesktopApiRequest;
+  await assert.rejects(f.call(request), error => error === original);
+  assert.deepEqual(observed, [workspaceId]);
+  f.ctx.assertWorkspacePersistenceAvailable = id => { observed.push(id); };
+  const result = await f.call(request);
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.body, { ok: true, workspaceId, status: "ready" });
+  assert.equal(observed.length, 2);
+  delete f.ctx.assertWorkspacePersistenceAvailable;
+  await assert.rejects(f.call(request), /WORKSPACE_PERSISTENCE_CHECK_UNAVAILABLE/);
+  for (const id of ["foreign:workspace", "shared:workspace", "local-client:missing"]) {
+    const response = await f.call({ ...request, body: { workspaceId: id } });
+    assert.equal(response.status, 403);
+  }
+});
+
 test("desktop bridge fixes profile scope and actor and rejects renderer identities", async (t) => {
   const f = fixture(t);
   const created = await f.call({ method: "workspaces.upsert", body: { title: "Local", path: f.root } });

@@ -23,6 +23,7 @@ import UserMessageFloat from "./user-message-float.vue";
 import { useThreadQueueStore } from "../../../store/threadQueue";
 import { usePresenceStore } from "../../../store/presence";
 import { handleWorkspaceClientOffline, isWorkspaceClientOfflineError } from "../../../utils/clientOfflineNotice";
+import { handleWorkspacePersistenceFailure, isWorkspacePersistenceFailure } from "../../../utils/workspacePersistenceFailure";
 import ManagedServicesModal from "./managed-services-drawer.vue";
 import ChatComposer from "../../composer/components/chat-composer.vue";
 import KnowledgeThreadContext from "../../project-knowledge/components/knowledge-thread-context.vue";
@@ -676,18 +677,18 @@ const managedServicesStale = computed(() => managedServicesState.value.stale);
 const visibleFileChangesError = computed(() => {
   if (workspaceClientOffline.value) return null;
   const error = fileChangesState.value.error;
-  return error && !isWorkspaceClientOfflineError(error) ? error : null;
+  return error && !isWorkspaceClientOfflineError(error) && !isWorkspacePersistenceFailure(fileChangesState.value.errorCause, props.workspaceId) ? error : null;
 });
 const visibleManagedServicesError = computed(() => {
   if (workspaceClientOffline.value) return null;
   const error = managedServicesState.value.error;
-  return error && !isWorkspaceClientOfflineError(error) ? error : null;
+  return error && !isWorkspaceClientOfflineError(error) && !isWorkspacePersistenceFailure(managedServicesState.value.errorCause, props.workspaceId) ? error : null;
 });
 const visiblePresentationError = computed(() => {
   if (workspaceClientOffline.value) return null;
   const id = activeThreadId.value;
   const error = id ? chat.threadPresentationErrorByThreadId[String(id)] : null;
-  return error && !isWorkspaceClientOfflineError(error) ? error : null;
+  return error && !isWorkspaceClientOfflineError(error) && !isWorkspacePersistenceFailure(id ? chat.threadPresentationErrorCauseByThreadId[String(id)] : null, props.workspaceId) ? error : null;
 });
 const activeThreadReminderItems = computed(() =>
   reminders.currentItems.filter((item) =>
@@ -751,6 +752,7 @@ watch(
     void reminders.consumeItems(ctx.value, activeThreadReminderItems.value).catch((error: unknown) => {
       if (isCancelledRequestError(error)) return;
       if (handleWorkspaceClientOffline(error, { scope: "chat-panel.reminders", workspaceId: props.workspaceId, threadId }, { notify: false })) return;
+      if (handleWorkspacePersistenceFailure(error, { workspaceId: props.workspaceId, operation: "chat-panel.reminders" })) return;
       message.error(error instanceof Error ? error.message : String(error));
     });
   },
@@ -822,6 +824,7 @@ watch(() => [props.workspaceId, workspaceRuntimeKey.value] as const, ([workspace
 /** 资源失败由原 store 错误态展示；自动刷新静默，用户操作保留一次合并提示。 */
 function showAsyncError(error: unknown, options: { notify?: boolean } = {}): void {
   if (isCancelledRequestError(error)) return;
+  if (handleWorkspacePersistenceFailure(error, { workspaceId: props.workspaceId, operation: "chat-panel.operation" })) return;
   if (handleWorkspaceClientOffline(error, { scope: "chat-panel.async", workspaceId: props.workspaceId, threadId: activeThreadId.value }, { notify: options.notify !== false })) return;
   const rootCause = error instanceof Error ? error.message : String(error);
   const details = isApiResultError(error) ? error.details as { requestId?: unknown } | undefined : undefined;
@@ -1073,6 +1076,7 @@ watch(
       void threadQueueStore.refresh(ctx.value, wsId, threadId).catch((error) => {
         if (isCancelledRequestError(error)) return;
         if (handleWorkspaceClientOffline(error, { scope: "chat-panel.thread-queue", workspaceId: wsId, threadId }, { notify: false })) return;
+        if (handleWorkspacePersistenceFailure(error, { workspaceId: wsId, operation: "chat-panel.thread-queue" })) return;
         const details = isApiResultError(error) ? error.details as { requestId?: unknown } | undefined : undefined;
         const rootCause = error instanceof Error ? error.message : String(error);
         console.warn("[ChatPanel] refreshThreadQueue failed:", {

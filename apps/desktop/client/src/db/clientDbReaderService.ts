@@ -6,6 +6,7 @@ import { Worker } from "node:worker_threads";
 import { pathToFileURL } from "node:url";
 import type { WorkspaceId } from "@codeflowai/shared";
 import type { ClientDbReadCoordinator } from "./clientDbWriterProtocol.js";
+import { readSqliteDiagnostics, type SqliteDiagnosticsSnapshot } from "./sqliteDiagnostics.js";
 
 import {
   CLIENT_DB_READER_SCHEMA_VERSION,
@@ -135,6 +136,13 @@ export class ClientDbReaderService {
   private hasReachedReady = false;
   private readonly acquireWorkspaceSource: ClientDbReaderServiceOptions["acquireWorkspaceSource"];
   private databaseCoordinator: ClientDbReadCoordinator | null = null;
+  private lastSqliteDiagnostics: SqliteDiagnosticsSnapshot | null = null;
+
+  /** 只读当前队列和最近Worker回执；快照年龄显式保留，不能当作当前持锁证明。 */
+  diagnostics(): Record<string, unknown> {
+    return { lifecycle: this.lifecycle, pendingCount: this.pending.size, pending: [...this.pending.values()].slice(0, 16).map(item => ({ requestId: item.requestId, workspaceId: item.workspaceId })),
+      sqlite: this.lastSqliteDiagnostics, snapshotAgeMs: this.lastSqliteDiagnostics ? Math.max(0, Date.now() - this.lastSqliteDiagnostics.capturedAt) : null };
+  }
 
   /** 创建唯一普通 SQLite Reader Worker。 */
   constructor(options: ClientDbReaderServiceOptions) {
@@ -358,6 +366,7 @@ export class ClientDbReaderService {
       this.failService(protocolResponseError("invalid_message"), true);
       return;
     }
+    if (value.sqliteDiagnostics !== undefined) this.lastSqliteDiagnostics = readSqliteDiagnostics(value.sqliteDiagnostics);
     if (value.type === "ready") {
       this.handleReady(value);
       return;

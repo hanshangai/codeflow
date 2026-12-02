@@ -19,6 +19,7 @@ import {
   type ClientDbWorkspaceReaderSource,
 } from "./clientDbReaderProtocol.js";
 import { openSqliteDb, type SqliteDb } from "./sqliteDb.js";
+import { getSqliteDiagnostics, withSqliteDiagnosticContext } from "./sqliteDiagnostics.js";
 
 const SUMMARY_TABLE = "orch_instance_summaries";
 const SUMMARY_INDEXES = [
@@ -180,6 +181,12 @@ function handleCommandMessageError(error: Error): void {
 
 /** 在一个同步读阶段内生成需求列表快照并回传耗时。 */
 function runListIntakes(command: ClientDbReaderListIntakesCommand): void {
+  withSqliteDiagnosticContext({ requestId: command.requestId, workspaceId: command.input.workspaceId,
+    operation: "reader.listIntakes" }, () => executeListIntakes(command));
+}
+
+/** 查询、事务及关闭仍在原阶段内完成，再随回执报告现场。 */
+function executeListIntakes(command: ClientDbReaderListIntakesCommand): void {
   const startedAtNs = process.hrtime.bigint();
   const queueMs = elapsedMs(command.queuedAtNs, startedAtNs);
   let result: ReturnType<typeof readOrchIntakeListSnapshot> | undefined;
@@ -579,7 +586,7 @@ function requireParentPort(value: MessagePort | null): MessagePort {
 
 /** 发送已收敛为 structured-clone 数据的 Worker 消息。 */
 function post(message: ClientDbReaderWorkerMessage): void {
-  port.postMessage(message);
+  port.postMessage({ ...message, sqliteDiagnostics: getSqliteDiagnostics() });
 }
 
 class ReaderWorkerError extends Error {

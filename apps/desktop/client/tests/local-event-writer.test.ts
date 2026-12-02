@@ -8,6 +8,7 @@ import { ClientDbReaderService } from "../src/db/clientDbReaderService.js";
 import { WorkspaceOperationGate } from "../src/workspace-migration/workspaceOperationGate.js";
 import { CLIENT_DB_SCHEMA_VERSION } from "../src/db/clientDbSchemaVersion.js";
 import { openSqliteDb } from "../src/db/sqliteDb.js";
+import { withSqliteDiagnosticContext } from "../src/db/sqliteDiagnostics.js";
 import { createConversationEventAckBuffer } from "../src/diagnostics/conversationEventAckBuffer.js";
 import { createRawEventAckBuffer } from "../src/diagnostics/rawEventAckBuffer.js";
 import { createThreadTouchBuffer } from "../src/diagnostics/threadTouchBuffer.js";
@@ -574,7 +575,7 @@ test("协调范围外的W写锁明确失败并保持原正文，不能同步等�
   assert.equal(await writer.withLegacyDatabase("verify-lock-failure", () => f.db.forWorkspace(f.workspaceId).threads.get("thread")?.title), "会话");
 });
 
-test("独立reader短暂持锁时原批副作用异步等待且仅执行一次，管线可正常关闭", async t => {
+test("独立reader短暂持锁时原批副作用异步等待且仅执行一次，管线可正常关闭", { timeout: 5000 }, async t => {
   const f = fixture(t), Writer = await writerClass();
   const writer = new Writer({ dbPath: f.dbPath, db: f.db, onFatalError(error) { throw error; } }); f.own(writer);
   await writer.ready();
@@ -583,6 +584,10 @@ test("独立reader短暂持锁时原批副作用异步等待且仅执行一次�
   const core = createLocalEventPersistence({ db: f.db, applyRaw() {}, applyConversation() {} });
   let callbacks = 0, published = 0, ticks = 0, released = false, releaseReader: ReturnType<typeof setTimeout> | undefined;
   const failures: unknown[] = [];
+  let acquired: Record<string, unknown> | undefined;
+  t.mock.method(logger, "info", (_module, _message, data) => {
+    if ((data as { errorCode?: string })?.errorCode === "CLIENT_DB_LOCK_ACQUIRED") acquired = data as Record<string, unknown>;
+  });
   const pulse = setInterval(() => { ticks++; }, 5);
   const pipeline = createLocalEventPipeline({ writer, apply() {}, publish() { published++; }, onFailure(error) { failures.push(error); },
     async applyBatch(receipt) {
@@ -598,6 +603,10 @@ test("独立reader短暂持锁时原批副作用异步等待且仅执行一次�
     pipeline.enqueue(batch(f.workspaceId).events[0]!, "turn", 1);
     await pipeline.flush();
     assert.equal(callbacks, 1); assert.equal(published, 1); assert.deepEqual(failures, []); assert.ok(ticks > 1);
+    assert.ok(acquired);
+    assert.ok(Number(acquired.attempts) >= 2);
+    assert.equal(typeof acquired.synchronousAttemptMs, "number");
+    assert.ok(Number(acquired.retryYieldMs) >= 0);
     const rows = await writer.withLegacyDatabase("verify-exclusive", () => f.db.forWorkspace(f.workspaceId).db.prepare(
       "SELECT value FROM meta WHERE key LIKE 'local_event_batch:%'").all()) as Array<{ value: string }>;
     assert.equal(rows.length, 1);
@@ -623,6 +632,8 @@ test("exclusive副作用长锁有界失败，释放后可再准入且不伪造�
     await assert.rejects(writer.withExclusiveWorkspaceDatabase("locked-effects", f.workspaceId, () => { calls++; }), (error: any) => {
       assert.equal(error.code, "CLIENT_DB_LOCK_TIMEOUT"); assert.equal(error.requestId, "locked-effects");
       assert.equal(error.workspaceId, f.workspaceId); assert.equal(error.sqliteCode, 5); assert.equal(error.phase, "exclusive-acquire");
+      assert.equal(error.faultId, "locked-effects");
+      assert.equal(error.lockOwner, "unknown");
       return true;
     });
     assert.equal(calls, 0);
@@ -719,7 +730,9 @@ test("锁等待日志包含协调器占用与排队快照，不包含事件正�
   const writer = new Writer({ dbPath: f.dbPath, db: f.db, lockTimeoutMs: 60, onFatalError(error) { throw error; } }); f.own(writer);
   await writer.ready();
   const reader = openSqliteDb(path.join(f.root, ".codeflowai", "workspace.db"), { readonly: true, busyTimeoutMs: 0 });
-  reader.exec("BEGIN"); reader.prepare("SELECT COUNT(*) FROM threads").get();
+  withSqliteDiagnosticContext({ requestId: "held-reader-origin", operation: "synthetic.read" }, () => {
+    reader.exec("BEGIN"); reader.prepare("SELECT COUNT(*) FROM threads").get();
+  });
   const diagnostics: Array<{ message: string; data: Record<string, unknown> }> = [];
   const capture = (_module: string, message: string, data: Record<string, unknown>) => { diagnostics.push({ message, data }); };
   t.mock.method(logger, "warn", capture);
@@ -735,11 +748,23 @@ test("锁等待日志包含协调器占用与排队快照，不包含事件正�
   assert.equal(diagnostic.data.sqliteCode, 5);
   assert.equal(typeof diagnostic.data.waitingMs, "number");
   assert.equal(typeof diagnostic.data.coordinator, "object");
+  assert.equal((diagnostic.data.coordinator as any).active.workspaceId, f.workspaceId);
+  assert.equal(diagnostic.data.lockOwner, "unknown");
+  assert.equal(diagnostic.data.faultId, "lock-snapshot-test");
+  const native = diagnostic.data.sqliteFailure as any;
+  assert.equal(native.context.requestId, "lock-snapshot-test");
+  assert.equal(native.operation, "transaction.begin");
+  assert.ok(native.connections.some((connection: any) => connection.databaseKey === native.databaseKey
+    && connection.nativeInTransaction && connection.transactionContext?.requestId === "held-reader-origin"));
+  assert.ok((diagnostic.data.coordinator as any).writerWorker.lastSnapshot);
+  assert.equal(typeof diagnostic.data.attempts, "number");
   const timeoutDiagnostic = diagnostics.find(entry => entry.data.errorCode === "CLIENT_DB_LOCK_TIMEOUT");
   assert.ok(timeoutDiagnostic);
   assert.equal(timeoutDiagnostic.data.sqliteCode, 5);
   assert.equal(typeof timeoutDiagnostic.data.waitingMs, "number");
   assert.equal(typeof timeoutDiagnostic.data.coordinator, "object");
+  assert.ok((timeoutDiagnostic.data.attempts as number) >= (diagnostic.data.attempts as number));
+  assert.equal(typeof timeoutDiagnostic.data.retryYieldMs, "number");
   assert.equal(JSON.stringify(diagnostic).includes("事件 0"), false);
 });
 

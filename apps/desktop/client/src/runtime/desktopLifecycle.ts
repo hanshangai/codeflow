@@ -7,6 +7,8 @@ import { CLIENT_DB_SCHEMA_VERSION } from "../db/migrateClientDb.js";
 import { logger } from "../logger.js";
 import { toErrorLog } from "../scheduled-tasks/scheduledTaskScheduler.js";
 import { createHash } from "node:crypto";
+import { describeWorkspacePersistenceFailure } from "./workspacePersistenceFailure.js";
+import { withSqliteDiagnosticContext } from "../db/sqliteDiagnostics.js";
 
 type DesktopChannel = {
   connected?: boolean;
@@ -268,6 +270,8 @@ export function createDesktopLifecycle(channel: DesktopChannel, requestId: strin
     let profileFailure: AggregateError | undefined;
     let scheduledFailure: AggregateError | undefined;
     let gitReadFailure: AggregateError | undefined;
+    let persistenceFailure: ReturnType<typeof describeWorkspacePersistenceFailure> = null;
+    let persistenceCause: unknown;
     if (!message.id.trim()) response = { status: 400, body: { ok: false, code: "DESKTOP_API_REQUEST_INVALID", message: "桌面 API 缺少请求 ID" } };
     else if (message.requestId !== requestId) response = { status: 403, body: { ok: false, code: "FORBIDDEN", message: "桌面父进程关联不匹配" } };
     else if ((!acceptingRequests || stopReason) && !(isStartupControl(message.request) && startupOwner.result)
@@ -277,7 +281,9 @@ export function createDesktopLifecycle(channel: DesktopChannel, requestId: strin
         if (isStartupControl(message.request)) { response = handleStartupControl(message.request, message.id); ownsFailure = !(response.status === 500 && startupOwner.failure); }
         else if (isUpdateControl(message.request)) response = await handleUpdateControl(message.request, message.id);
         else {
-          response = await apiHandler!(message.request, message.id);
+          const request = message.request;
+          response = await withSqliteDiagnosticContext({ requestId: message.id, operation: typeof method === "string" ? method : "desktop.request" },
+            () => apiHandler!(request, message.id));
           ownsFailure = false;
         }
       }
@@ -294,8 +300,12 @@ export function createDesktopLifecycle(channel: DesktopChannel, requestId: strin
           if (code && "value" in code && ["GIT_STATUS_METADATA_LOG_FAILED", "GIT_READ_REQUEST_LOG_FAILED", "GIT_READ_RESPONSE_FAILED"].includes(code.value)) gitReadFailure = error;
         }
         const rootCause = error instanceof Error ? error.message : String(error);
-        response = { status: 500, body: { ok: false, code: isUpdateControl(message.request) ? "DESKTOP_UPDATE_CONTROL_FAILED" : "DESKTOP_API_REQUEST_FAILED",
-          message: isUpdateControl(message.request) ? "更新控制失败，请重试并查看诊断" : rootCause } };
+        persistenceFailure = describeWorkspacePersistenceFailure(error, message.id);
+        if (persistenceFailure) persistenceCause = error;
+        response = persistenceFailure ? { status: 503, body: { ok: false, code: "CLIENT_DB_LOCK_TIMEOUT",
+          message: "等待工作区数据库锁超时", details: persistenceFailure } }
+          : { status: 500, body: { ok: false, code: isUpdateControl(message.request) ? "DESKTOP_UPDATE_CONTROL_FAILED" : "DESKTOP_API_REQUEST_FAILED",
+            message: isUpdateControl(message.request) ? "更新控制失败，请重试并查看诊断" : rootCause } };
       }
     }
     if (ownsFailure && response.status >= 400) {
@@ -308,10 +318,13 @@ export function createDesktopLifecycle(channel: DesktopChannel, requestId: strin
         logger[response.status >= 500 ? "error" : "warn"]("desktop-api", "desktop API request failed", {
           code: failure?.code ?? "DESKTOP_API_REQUEST_FAILED", requestId: message.id, parentRequestId: requestId,
           method, workspaceId: workspace && "value" in workspace && typeof workspace.value === "string" ? workspace.value : null, status: response.status,
+          ...(persistenceFailure ? { faultId: persistenceFailure.faultId, originRequestId: persistenceFailure.originRequestId,
+            phase: persistenceFailure.phase, sqliteCode: persistenceFailure.sqliteCode, batchId: persistenceFailure.batchId } : {}),
           rootCause: gitReadFailure ? describeDesktopProfileFailure(gitReadFailure, 0, true) : scheduledFailure ? describeDesktopProfileFailure(scheduledFailure, 0, true) : profileFailure ? describeDesktopProfileFailure(profileFailure) : hasUpdateFailure ? { type: updateFailure instanceof Error ? "Error" : typeof updateFailure,
             fingerprint: createHash("sha256").update(updateFailure instanceof Error ? updateFailure.message : String(updateFailure)).digest("hex") } : failure?.message ?? "request failed",
         });
       } catch (logError) {
+        if (persistenceFailure) throw new AggregateError([persistenceCause, logError], "DESKTOP_PERSISTENCE_FAILURE_DIAGNOSTIC_FAILED", { cause: persistenceCause });
         // 诊断失败沿原投递失败边界显式拒绝，cause 保留完整原聚合。
         if (profileFailure) throw new AggregateError([profileFailure, logError], "DESKTOP_PROFILE_FAILURE_DIAGNOSTIC_FAILED", { cause: profileFailure });
         if (scheduledFailure) throw new AggregateError([scheduledFailure, logError], "DESKTOP_SCHEDULED_TASK_FAILURE_DIAGNOSTIC_FAILED", { cause: scheduledFailure });
@@ -322,6 +335,7 @@ export function createDesktopLifecycle(channel: DesktopChannel, requestId: strin
     }
     try { await send({ t: "desktop.api.res", requestId, id: message.id, response }); }
     catch (error) {
+      if (persistenceFailure) throw new AggregateError([persistenceCause, error], "DESKTOP_PERSISTENCE_RESPONSE_FAILED", { cause: persistenceCause });
       if (gitReadFailure) throw Object.assign(new AggregateError([gitReadFailure, error], "GIT_READ_RESPONSE_FAILED", { cause: gitReadFailure }), { code: "GIT_READ_RESPONSE_FAILED" });
       if (hasUpdateFailure) throw new AggregateError([updateFailure, error], "DESKTOP_UPDATE_CONTROL_RESPONSE_FAILED", { cause: updateFailure });
       throw error;

@@ -1,5 +1,6 @@
 import type { ThreadId, WorkspaceId } from "@codeflowai/shared";
 import type { LocalEventBatch, LocalEventCommitReceipt } from "../runtime/localEventPersistence.js";
+import type { SqliteDiagnosticsSnapshot } from "./sqliteDiagnostics.js";
 
 export type { LocalEventBatch, LocalEventCommitReceipt };
 export const CLIENT_DB_WRITER_PROTOCOL_VERSION = 2;
@@ -25,11 +26,11 @@ export type ClientDbWriterCommand =
 export type ClientDbWriterFailure = { code: string; message: string; requestId?: string; workspaceId?: WorkspaceId; batchId?: string;
   rootCause?: { name: string; message: string | null } };
 export type ClientDbWriterMessage =
-  | { type: "ready"; protocolVersion: number }
+  (| { type: "ready"; protocolVersion: number }
   | { type: "result"; commandId: string; receipt?: LocalEventCommitReceipt; readyThroughSeq?: number; localThreadIds?: ThreadId[] }
   | { type: "failed"; commandId: string; error: ClientDbWriterFailure }
   | { type: "fatal"; error: ClientDbWriterFailure }
-  | { type: "closed"; commandId: string };
+  | { type: "closed"; commandId: string }) & { sqliteDiagnostics?: SqliteDiagnosticsSnapshot };
 
 /** Reader 的异步事务与主线程同步准备共享同一准入队列。 */
 export type ClientDbReadCoordinator = {

@@ -12,6 +12,8 @@ import { resolveStandardApplicationEntryPath } from "./store/ui";
 import { resolveAccountH5DeepLink } from "./features/office-h5/accountH5DeepLink";
 import { isCancelledRequestError } from "./api/request";
 import { DesktopUpdateServiceError, getDesktopUpdateCapabilities, getDesktopUpdateDetails } from "./services/desktop";
+import WorkspacePersistenceNotice from "./components/app-shell/workspace-persistence-notice.vue";
+import { activateWorkspacePersistenceScope, retireWorkspacePersistenceRequests } from "./utils/workspacePersistenceFailure";
 
 const props = withDefaults(defineProps<{ hostStartupActive?: boolean }>(), { hostStartupActive: false });
 const emit = defineEmits<{ workbenchReady: [ready: boolean]; desktopBusinessReady: []; desktopStartupStatus: [label: string] }>();
@@ -69,6 +71,12 @@ const PUBLIC_SITE_MAIN_VIEWS = new Set([
 defineOptions({ name: "StandardApp" });
 
 const shell = useAppShell();
+
+// 登录或本机归属变化即退休旧请求；不把凭据保存在故障模块中。
+watch([() => shell.config.userSummary?.userId, () => Boolean(shell.config.sessionToken), () => shell.config.serverWsOrigin, () => shell.config.desktopClient?.clientId],
+  () => activateWorkspacePersistenceScope(Symbol("workspace-persistence-owner")), { immediate: true, flush: "sync" });
+watch(() => shell.config.sessionToken, retireWorkspacePersistenceRequests, { flush: "sync" });
+watch(() => shell.config.desktopRuntime?.requestId, retireWorkspacePersistenceRequests, { flush: "sync" });
 
 /** 启动围栏内的升级阶段与估算进度；阶段来自主进程 coordinator 的公开观察。 */
 const STARTUP_UPGRADE_PHASES: Partial<Record<DesktopBundleUpdatePhase, { label: string; progress: number }>> = {
@@ -292,6 +300,7 @@ const authComponent = computed(() => {
       />
       <DesktopWindowBar v-else />
       <DesktopMigrationBanner v-if="showDesktopMigrationBanner" @close="desktopMigrationBannerDismissed = true" />
+      <WorkspacePersistenceNotice v-if="shell.config.isDesktop" :workspace-id="String(shell.config.workspaceId)" />
 
       <div v-if="shell.workspaceSwitching" class="app-workspace-switching">
         <a-spin size="large" tip="切换工作区..." />

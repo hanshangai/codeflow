@@ -4,6 +4,7 @@ import { openClientDb, type ClientDb } from "./clientDb.js";
 import { createLocalEventPersistence } from "../runtime/localEventPersistence.js";
 import { createLocalEventDatabaseIndex } from "../runtime/localEventIndex.js";
 import { isDesktopLocalThreadAssetExecution } from "../orchestration/orchAssetAuthorityRuntimeReadService.js";
+import { getSqliteDiagnostics, withSqliteDiagnosticContext } from "./sqliteDiagnostics.js";
 import type { ThreadId } from "@codeflowai/shared";
 import { sanitizeClientDbReaderRootCauseMessage } from "./clientDbReaderProtocol.js";
 import { CLIENT_DB_WRITER_PROTOCOL_VERSION, type ClientDbWriterCommand, type ClientDbWriterFailure,
@@ -16,6 +17,7 @@ let persistence: ReturnType<typeof createLocalEventPersistence> | null = null;
 let closed = false;
 let verifyApplicationIdentity: (() => void) | null = null;
 const applyDatabaseIndex = createLocalEventDatabaseIndex();
+let lastDiagnosticAt = 0;
 
 /** 仅传固定错误码和安全身份；正文及数据库路径不跨失败协议传播。 */
 function failure(cause: unknown, command?: ClientDbWriterCommand): ClientDbWriterFailure {
@@ -28,10 +30,22 @@ function failure(cause: unknown, command?: ClientDbWriterCommand): ClientDbWrite
 }
 
 /** Worker ACK 发送失败属于原线程致命故障，不能当作提交失败重写正文。 */
-function post(message: ClientDbWriterMessage): void { port.postMessage(message); }
+function post(message: ClientDbWriterMessage): void {
+  const include = message.type === "failed" || message.type === "fatal" || Date.now() - lastDiagnosticAt >= 1000;
+  if (include) lastDiagnosticAt = Date.now();
+  port.postMessage(include ? { ...message, sqliteDiagnostics: getSqliteDiagnostics() } : message);
+}
 
 /** 每帧只执行一个有界同步段；连接之间不嵌套网络或主线程回调。 */
 function handleCommand(command: ClientDbWriterCommand): void {
+  const scope = command?.type === "commit" ? command.batch : command;
+  withSqliteDiagnosticContext({ requestId: command?.commandId, operation: `writer.${command?.type}`,
+    workspaceId: scope && typeof scope === "object" && "workspaceId" in scope ? scope.workspaceId : undefined,
+    batchId: scope && typeof scope === "object" && "batchId" in scope ? scope.batchId : undefined }, () => executeCommand(command));
+}
+
+/** 原命令仍独占同一同步阶段，诊断只继承当前上下文、不新增数据库调度。 */
+function executeCommand(command: ClientDbWriterCommand): void {
   if (closed) return;
   try {
     if (!command || typeof command.commandId !== "string" || !command.commandId || !db || !persistence) throw new Error("CLIENT_DB_WRITER_PROTOCOL_INVALID");

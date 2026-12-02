@@ -50,6 +50,7 @@ import {
   workspaceIdsContainMatch,
 } from "../utils/workspaceId";
 import { handleWorkspaceClientOffline, isWorkspaceClientOfflineError } from "../utils/clientOfflineNotice";
+import { handleWorkspacePersistenceFailure } from "../utils/workspacePersistenceFailure";
 
 
 export type StatusClientVersionInfo = {
@@ -195,6 +196,7 @@ export function useAppShell() {
     engineKeys,
     quickPhrases,
     onError: (msg) => {
+      if (handleWorkspacePersistenceFailure(msg, { workspaceId: config.workspaceId, operation: "ws.onError" })) return;
       if (handleWorkspaceClientOffline(msg, { scope: "ws.onError" })) return;
       message.error(msg);
     },
@@ -818,6 +820,7 @@ export function useAppShell() {
     void task.catch(error => {
       if (isCancelledRequestError(error)) return;
       if (handleWorkspaceClientOffline(error, { scope: "appShell.auxiliary-refresh", workspaceId, operation }, { notify: false })) return;
+      if (handleWorkspacePersistenceFailure(error, { workspaceId, operation })) return;
       if (error !== null && (typeof error === "object" || typeof error === "function")) {
         const scopes = auxiliaryRefreshFailures.get(error) ?? new Set<string>();
         if (scopes.has(workspaceId)) return;
@@ -1321,6 +1324,7 @@ export function useAppShell() {
       .catch((error) => {
         if (isCancelledRequestError(error)) return;
         if (handleWorkspaceClientOffline(error, { scope: "appShell.workspace-list-refresh", workspaceId: config.workspaceId }, { notify: false })) return;
+        if (handleWorkspacePersistenceFailure(error, { workspaceId: config.workspaceId, operation: "workspace-list-refresh" })) return;
         const failure = error as { code?: string; details?: { requestId?: string } };
         const rootCause = error instanceof Error ? error.message : String(error);
         console.error("[appShell.workspace_list_refresh_failed]", { code: failure.code ?? "WORKSPACE_LIST_REFRESH_FAILED",
@@ -1600,6 +1604,7 @@ export function useAppShell() {
         });
         // Client 离线已由 presence 降级态展示；自动激活链路不重复弹 toast。
         if (isWorkspaceClientOfflineError(error)) return;
+        if (handleWorkspacePersistenceFailure(error, { workspaceId: config.workspaceId, operation: "workspace-activation" })) return;
         message.error(error instanceof Error ? error.message : String(error));
       }).finally(() => {
         if (activeWorkspaceActivationScopeKey && activeWorkspaceActivationScopeKey !== scopeKey) return;

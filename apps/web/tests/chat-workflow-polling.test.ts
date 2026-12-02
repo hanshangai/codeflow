@@ -8,6 +8,8 @@ import type { ChatWorkflowSnapshot } from "@codeflowai/shared";
 import { chatWorkflowPollDelay } from "../src/features/chat/chatWorkflowPolling.ts";
 import { getChatWorkflow } from "../src/api/chatWorkflow.ts";
 import { createApiResultError, isCancelledRequestError } from "../src/api/request.ts";
+import { activateWorkspacePersistenceScope, checkWorkspacePersistenceRecovery, getWorkspacePersistenceFailure,
+  handleWorkspacePersistenceFailure, rememberWorkspacePersistenceFailure } from "../src/utils/workspacePersistenceFailure.ts";
 
 test("工作流查询后台暂停，空闲降频，升级拒绝停止，普通失败退避", () => {
   const input = { visible: true, snapshot: { recommendationEnabled: false, tasks: [] } as ChatWorkflowSnapshot, errorCode: null as string | null, failures: 0 };
@@ -57,6 +59,7 @@ function pollingHarness() {
   let timerId = 0;
   const context = {
     AbortController, createApiResultError, isCancelledRequestError, chatWorkflowPollDelay,
+    getWorkspacePersistenceFailure, handleWorkspacePersistenceFailure,
     handleWorkspaceClientOffline: () => false,
     document: {
       hidden: false,
@@ -100,6 +103,24 @@ function pollingHarness() {
   }
   return { context, client, requests, timers, lifecycle, snapshots, warnings, flushWatchers };
 }
+
+test("工作区持久化失败时停止工作流轮询，宿主健康检查完成后才继续", async t => {
+  activateWorkspacePersistenceScope("workflow-paused");
+  t.after(() => activateWorkspacePersistenceScope("workflow-finished"));
+  rememberWorkspacePersistenceFailure({ ok: false, code: "CLIENT_DB_LOCK_TIMEOUT", message: "等待工作区数据库锁超时",
+    details: { workspaceId: "ws", faultId: "original", requestId: "original-request" } }, "ws", "orch.chat.get");
+  const h = pollingHarness();
+  assert.equal(h.requests.length, 0);
+  assert.equal(h.timers.size, 0);
+  assert.equal(h.snapshots.length, 1, "挂载先保留既有空快照，不伪造读取成功");
+  const expected = getWorkspacePersistenceFailure("ws")!;
+  assert.equal(await checkWorkspacePersistenceRecovery(expected, async () => ({ ok: true, workspaceId: "ws", status: "ready" })), true);
+  h.flushWatchers();
+  assert.equal(h.requests.length, 1);
+  h.requests[0]!.resolve({ ok: true, recommendationEnabled: false, tasks: [] });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(h.snapshots.length, 2);
+});
 
 test("连接恢复隔离旧升级错误及迟到成功，且仅追加一次查询", async () => {
   for (const outcome of ["error-result", "rejection", "success"] as const) {

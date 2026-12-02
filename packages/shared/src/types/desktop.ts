@@ -138,6 +138,7 @@ export type DesktopApiMethod =
   | "quickPhrases.reorder"
   | "runtime.info"
   | "runtime.activity"
+  | "runtime.persistence.status"
   | "scheduledTasks.local.list"
   | "scheduledTasks.local.create"
   | "scheduledTasks.local.update"

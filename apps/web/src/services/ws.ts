@@ -29,6 +29,7 @@ import type { UiStore } from "../store/ui";
 import type { WorkspacesStore } from "../store/workspaces";
 import { buildWorkspacesRefreshScopeKey } from "../store/workspaces";
 import { isWorkspaceClientOfflineError } from "../utils/clientOfflineNotice";
+import { handleWorkspacePersistenceFailure } from "../utils/workspacePersistenceFailure";
 import { isFileMutationToolName, isWorkspaceMutatingToolName } from "../utils/toolActivity";
 import { isSharedWorkspaceSelectionId, resolveStickyWorkspaceSelection, workspaceIdMatchesCurrentSelection, workspaceIdsReferToSameWorkspace, workspaceSubscriptionMatchesSelection } from "../utils/workspaceId";
 import { createReminderRefreshCoordinator } from "./reminderRefreshCoordinator";
@@ -455,6 +456,7 @@ export function createWebSocketClient(deps: {
     const failure = error as { code?: unknown; details?: { requestId?: unknown; serverRequestId?: unknown } } | null;
     context = { ...context, code: failure?.code ?? context.code ?? null,
       requestId: failure?.details?.requestId ?? failure?.details?.serverRequestId ?? context.requestId ?? null };
+    if (handleWorkspacePersistenceFailure(error, { workspaceId: context.workspaceId, operation: `ws.${logKey}` })) return;
     if (isWorkspaceClientOfflineError(error)) {
       console.debug(`[ws.${logKey}.clientOffline]`, { ...context, reason });
       return;

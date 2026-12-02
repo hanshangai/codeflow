@@ -32,6 +32,7 @@ import { executeLocalQuickPhraseRequest } from "./handlers/localQuickPhraseHandl
 const ALLOWED_FIELDS = {
   "runtime.info": [],
   "runtime.activity": [],
+  "runtime.persistence.status": ["workspaceId"],
   "runtime.builtinAssets.list": ["assetType"],
   "quickPhrases.list": [],
   "quickPhrases.create": ["clientRequestId", "title", "content"],
@@ -381,6 +382,19 @@ export async function executeDesktopApiRequest(ctx: ApiHandlerContext, request: 
     };
     return { status: 200, body: { ok: true, client } };
   }
+  if (request.method === "runtime.persistence.status") {
+    const workspaceId = body.workspaceId as WorkspaceId;
+    return await withDesktopDatabase(ctx, input.requestId, () => {
+      // 检查不解除失败围栏；只有原恢复owner完成后才能通过。
+      if (!ctx.assertWorkspacePersistenceAvailable) throw new Error("WORKSPACE_PERSISTENCE_CHECK_UNAVAILABLE");
+      ctx.assertWorkspacePersistenceAvailable(workspaceId);
+      ctx.db.forWorkspace(workspaceId, { readonly: true }).withWorkspaceCoreSnapshot(workspaceId, null, repos => {
+        if (!repos) throw new Error("WORKSPACE_DB_SCHEMA_INVALID");
+        repos.db.prepare("SELECT 1 FROM threads LIMIT 1").get();
+      });
+      return { status: 200, body: { ok: true, workspaceId, status: "ready" } };
+    });
+  }
   if (request.method === "runtime.activity") {
     // 只读快照：退出确认据此提示用户，不触发任何会话或迁移副作用。
     const runningTurns = ctx.sessions.listActiveTurns().flatMap(({ threadId, turnId, engine }) => {
@@ -541,6 +555,11 @@ function prepareRequestBody(ctx: ApiHandlerContext, request: DesktopApiRequest):
     return { workspaceId, engine: body.engine, providerId: requiredText(body.providerId, "providerId"), intent: body.intent, stopRunningTurns: body.stopRunningTurns === true };
   }
   if (request.method === "runtime.info" || request.method === "runtime.activity" || request.method === "workspaces.list") return {};
+  if (request.method === "runtime.persistence.status") {
+    const workspaceId = requiredText(body.workspaceId, "workspaceId");
+    if (!isLocalWorkspaceId(ctx, workspaceId) || !ctx.workspaces.has(workspaceId as WorkspaceId)) throw new DesktopRequestError(403, "恢复检查仅接收已承载的本机工作区");
+    return { workspaceId };
+  }
   if (request.method.startsWith("quickPhrases.")) return { ...body };
   if (request.method === "runtime.builtinAssets.list") {
     if (!["role", "workflow", "knowledge_bundle", "skill", "toolset"].includes(String(body.assetType))) throw new DesktopRequestError(400, "assetType 无效");
