@@ -288,6 +288,15 @@ test("本机知识生成、采用及文件续聊走真实工具，结束协作�
   assert.equal(applied.status, 200, JSON.stringify(applied.body));
   assert.match(f.store.detail("feature").current!.content, /本机版本 1/);
   const threadId = run.items[0]!.executionThreadId!;
+  for (let index = 0; index < 50; index++) {
+    f.store.saveRun({ ...run, id: `newer-${index}`, createdAt: "2099-01-01T00:00:00.000Z", items: [], adoptions: [] });
+  }
+  const recent = await f.call("knowledge.assets.runs");
+  assert.equal(recent.status, 200, JSON.stringify(recent.body));
+  assert.ok(!(recent.body as any).data.some((entry: { id: string }) => entry.id === runId));
+  const history = await f.call("knowledge.assets.runs", { nodeId: "feature" });
+  assert.equal(history.status, 200, JSON.stringify(history.body));
+  assert.deepEqual((history.body as any).data.map((entry: { id: string }) => entry.id), [runId]);
   const continued = await f.call("threads.sendMessage", { threadId, text: "再核对一次" });
   assert.equal(continued.status, 200, JSON.stringify(continued.body));
   await waitFor(() => Boolean(f.db.turns.get((continued.body as any).turnId) && f.db.turns.get((continued.body as any).turnId)?.status !== "started"));

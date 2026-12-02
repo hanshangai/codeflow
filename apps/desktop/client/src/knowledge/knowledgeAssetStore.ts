@@ -1176,9 +1176,10 @@ export class KnowledgeAssetStore {
     if (run.schemaVersion !== 1 || run.id !== id || !Array.isArray(run.items) || !Array.isArray(run.gaps)) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_FILE_INVALID", "知识任务文件无效");
     return run;
   }
-  /** 从配置目录返回最近任务，沿用原有列表上限。 */
-  listRuns(): KnowledgeGenerationRun[] {
-    return this.files.directories(`${this.root}/runs`).map(id => this.readRun(id)).sort((a,b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 50);
+  /** 先按调用方指定的文件或会话筛选，再返回最近 50 个匹配任务。 */
+  listRuns(matches: (run: KnowledgeGenerationRun) => boolean = () => true): KnowledgeGenerationRun[] {
+    return this.files.directories(`${this.root}/runs`).map(id => this.readRun(id)).filter(matches)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)).slice(0, 50);
   }
 
   /** 排除自身、依赖、产物和链接；空项目探测可在首个有效来源后结束，读取失败仍中止。 */

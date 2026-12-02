@@ -41,20 +41,21 @@ function record(db: ClientDb, threadId: string): ConversationRecord | null {
 }
 /** 按任务时间查找同一文件会话的工作与复检记录，保留历史绑定供续聊。 */
 function* knowledgeExecutionBindings(store: KnowledgeAssetStore, threadId: string): Generator<KnowledgeExecutionBinding, void> {
-  for (const run of store.listRuns()) {
+  for (const run of store.listRuns(run => run.items.some(item => isKnowledgeExecutionBinding(item, threadId)))) {
     for (const item of run.items) {
       if (item.executionThreadId === threadId || item.review?.parentThreadId === threadId) yield { run, item, kind: "generation" };
       else if (item.review?.executionThreadId === threadId) yield { run, item, kind: "review" };
     }
   }
 }
+/** 只把执行、复检子线程及其父线程视为文件会话绑定。 */
+function isKnowledgeExecutionBinding(item: KnowledgeGenerationRun["items"][number], threadId: string): boolean {
+  return item.executionThreadId === threadId || item.review?.parentThreadId === threadId || item.review?.executionThreadId === threadId;
+}
 /** 识别当前会话是否归属仍在执行的后台生成、复检或规划任务。 */
 export function isKnowledgeExecutionThreadActive(store: KnowledgeAssetStore, threadId: string): boolean {
-  return store.listRuns().some(run => {
-    const bound = run.planningThreadId === threadId || run.items.some(item => item.executionThreadId === threadId
-      || item.review?.executionThreadId === threadId || item.review?.parentThreadId === threadId);
-    return bound && store.isRunExecuting(run.id);
-  });
+  return store.listRuns(run => run.planningThreadId === threadId || run.items.some(item => isKnowledgeExecutionBinding(item, threadId)))
+    .some(run => store.isRunExecuting(run.id));
 }
 function allowed(input: ConversationInput, thread: PersistedThread, conversation: ConversationRecord): boolean {
   if (thread.workspaceId !== input.workspaceId || thread.threadType !== "chat" || thread.threadSubtype !== "knowledge-conversation" || thread.archived) return false;

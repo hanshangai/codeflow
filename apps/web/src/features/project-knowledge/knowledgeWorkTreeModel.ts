@@ -124,11 +124,20 @@ export type KnowledgeLibraryUpdate = {
 
 export type KnowledgeDocumentContext = { nodeId: string; runId: string | null; revisionId: string | null; sourceRevision?: { runId: string; revisionId: string } | null };
 
-/** 按任务和版本查工作会话；人工编辑正式版只匹配其确切来源版本。 */
+/** 默认按任务时间查最近一次文件会话，也支持显式定位候选或来源版本。 */
 export function knowledgeDocumentSession(runs: KnowledgeGenerationRunView[], context: KnowledgeDocumentContext) {
+  const findLatest = context.runId == null && context.revisionId == null && context.sourceRevision === undefined;
+  const fileThreads = new Set<string>();
+  if (findLatest) for (const run of runs) for (const item of run.items) {
+    if (item.nodeId !== context.nodeId) continue;
+    for (const id of [item.executionThreadId, item.review?.parentThreadId, item.review?.executionThreadId]) {
+      if (id) fileThreads.add(id);
+    }
+  }
   /** 优先使用正文工作线程，复检子线程回到父工作会话。 */
   const sessionFor = (run: KnowledgeGenerationRunView, item: KnowledgeGenerationRunView["items"][number]) => {
-    const threadId = item.executionThreadId ?? item.review?.parentThreadId ?? item.review?.executionThreadId ?? (run.mode === "conversation" ? run.threadId : null);
+    const discussionThread = run.mode === "conversation" && run.threadId && (!findLatest || fileThreads.has(run.threadId)) ? run.threadId : null;
+    const threadId = item.executionThreadId ?? item.review?.parentThreadId ?? item.review?.executionThreadId ?? discussionThread;
     return threadId ? { threadId, title: item.title,
       kind: !item.executionThreadId && !item.review?.parentThreadId && item.review?.executionThreadId ? "复检会话" as const : "知识工作会话" as const } : null;
   };
@@ -139,13 +148,16 @@ export function knowledgeDocumentSession(runs: KnowledgeGenerationRunView[], con
     const sourceItem = sourceRun?.items.find(item => item.nodeId === context.nodeId && item.revisionId === source.revisionId);
     return sourceRun && sourceItem ? sessionFor(sourceRun, sourceItem) : null;
   }
-  const orderedRuns = [...(context.runId ? runs : knowledgeResultRuns(runs))].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  const matches = orderedRuns.filter(run => !context.runId || run.id === context.runId)
-    .flatMap(run => run.items.filter(item => item.nodeId === context.nodeId && (!context.revisionId || item.revisionId === context.revisionId))
-      .map(item => ({ run, item })));
-  const sessions = matches.flatMap(({ run, item }) => { const session = sessionFor(run, item); return session ? [session] : []; });
-  if (!context.runId && !context.revisionId && new Set(sessions.map(session => session.threadId)).size > 1) return null;
-  return sessions[0] ?? null;
+  const orderedRuns = [...runs].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
+  for (const run of orderedRuns) {
+    if (context.runId && run.id !== context.runId) continue;
+    for (const item of run.items) {
+      if (item.nodeId !== context.nodeId || context.revisionId && item.revisionId !== context.revisionId) continue;
+      const session = sessionFor(run, item);
+      if (session) return session;
+    }
+  }
+  return null;
 }
 
 /** 正式结构优先；已处理的最新正文仍占据版本位置，旧版不会回到待确认。 */

@@ -306,16 +306,43 @@ const autoPreview = computed(() => Boolean(!editing.value && !documentReadError.
 const showUpdates = computed(() => Boolean(updatesTarget.value) || autoPreview.value);
 /** 自动预览与显式候选共用实际范围，保存首次选择不会被误判为切换范围。 */
 const updatesScopeNodeId = computed(() => updatesTarget.value ? updatesTarget.value.scopeNodeId : readingNodeId.value);
-const fileConversationMode = computed(() => !showProjectConversation.value && Boolean(executionSession.value || showUpdates.value || node.value && node.value.contentMode !== "directory"));
-const documentSession = computed(() => {
-  if (showUpdates.value) return updatePreview.value?.runId ? knowledgeDocumentSession(taskList.value, updatePreview.value) : null;
-  if (!readingNodeId.value || documentLoading.value) return null;
-  const revision = previewDocument.value?.revision;
-  const currentManual = revision?.origin === "manual" && revision.id === detail.value?.current?.revision.id;
-  return knowledgeDocumentSession(taskList.value, { nodeId: readingNodeId.value, revisionId: revision?.id ?? previewRevisionId.value,
-    runId: currentManual ? null : revision?.runId ?? null, sourceRevision: currentManual ? detail.value?.sourceRevision : null });
+const fileConversationMode = computed(() => !showProjectConversation.value && Boolean(requestedExecutionThreadId.value || executionSession.value || showUpdates.value || node.value && node.value.contentMode !== "directory"));
+/** 正文和变更视图共用当前文件节点，目录不绑定工作会话。 */
+const sessionNodeId = computed(() => {
+  const nodeId = showUpdates.value ? updatePreview.value?.nodeId ?? updatesScopeNodeId.value : readingNodeId.value;
+  return nodeId && nodeMap.value.get(nodeId)?.contentMode !== "directory" ? nodeId : null;
 });
-const displayedExecutionSession = computed(() => executionSession.value ?? documentSession.value);
+const fileHistoryRuns = shallowRef<KnowledgeGenerationRunView[]>([]);
+const fileHistoryLoading = ref(false);
+const fileHistoryError = ref<string | null>(null);
+const fileHistoryRetry = ref(0);
+const recentDocumentSession = computed(() => sessionNodeId.value
+  ? knowledgeDocumentSession(taskList.value, { nodeId: sessionNodeId.value, runId: null, revisionId: null }) : null);
+const documentSession = computed(() => recentDocumentSession.value ?? (sessionNodeId.value
+  ? knowledgeDocumentSession(fileHistoryRuns.value, { nodeId: sessionNodeId.value, runId: null, revisionId: null }) : null));
+const displayedExecutionSession = computed(() => executionSession.value ?? (requestedExecutionThreadId.value ? null : documentSession.value));
+/** 全局列表找不到当前文件时按节点查历史，切换后撤销旧查询。 */
+watch(() => [workspaceId.value, sessionNodeId.value, fileConversationMode.value && assistantOpen.value
+  && !loading.value && !resultsLoading.value && !executionSession.value && !requestedExecutionThreadId.value && !recentDocumentSession.value, fileHistoryRetry.value] as const,
+async ([scope, nodeId, lookup], _previous, onCleanup) => {
+  fileHistoryRuns.value = [];
+  fileHistoryError.value = null;
+  fileHistoryLoading.value = Boolean(scope && nodeId && lookup);
+  if (!scope || !nodeId || !lookup) return;
+  const controller = new AbortController();
+  const epoch = scopeEpoch;
+  onCleanup(() => controller.abort());
+  /** 切换项目或文件后，迟到的历史结果不能挂到新会话。 */
+  const current = () => !controller.signal.aborted && isCurrent(epoch, scope) && sessionNodeId.value === nodeId;
+  try {
+    const runs = unwrap(await requestKnowledgeAsset(ctx(), "runs", { workspaceId: scope, nodeId }, { signal: controller.signal }));
+    if (current()) fileHistoryRuns.value = runs;
+  } catch (error) {
+    if (current()) fileHistoryError.value = reportError(error, "KNOWLEDGE_FILE_SESSIONS_READ_FAILED", { nodeId });
+  } finally {
+    if (current()) fileHistoryLoading.value = false;
+  }
+});
 const executionThreadRunning = computed(() => Boolean(chat.threadDisplayRunningStateForThread(displayedExecutionSession.value?.threadId ?? null)?.runningTurnId));
 /** 正文或实时引用就绪即结束文档加载展示，复检报告仍按原入口独立读取。 */
 const documentLoading = computed(() => !documentReadError.value && (nodeLoading.value || revisionLoading.value) && !previewDocument.value && !detail.value?.reference);
@@ -1144,7 +1171,7 @@ async function afterApply(context: KnowledgeDocumentContext, count: number): Pro
   viewTab.value = "node"; editing.value = false; searchFocus.value = null;
   suppressAutoPreview.value = nodeId; selectedChangeId.value = null;
   showProjectConversation.value = false;
-  executionSession.value = knowledgeDocumentSession(taskList.value, { nodeId, runId: null, revisionId: previewRevisionId.value });
+  executionSession.value = null;
   adoptedTransitionNodeId = nodeId;
   message.success(`已采用 ${count} 项更新`);
   return true;
@@ -1248,7 +1275,7 @@ async function hydrateExecutionSession(): Promise<void> {
   if (!executionSessionLoading.value || !id) return;
   const current = () => isCurrent(epoch, scope) && ticket === executionSessionEpoch;
   const knownConfig = executionSessionInfo(
-    [activeRun.value, ...taskList.value].filter((run): run is KnowledgeGenerationRunView => Boolean(run)),
+    [activeRun.value, ...taskList.value, ...fileHistoryRuns.value].filter((run): run is KnowledgeGenerationRunView => Boolean(run)),
     id,
   );
   try {
@@ -1259,20 +1286,16 @@ async function hydrateExecutionSession(): Promise<void> {
       const expectedPrefs = {
         model: knownConfig.model ?? null,
         effort: knownConfig.effort ?? null,
-        accessMode: "read-only" as const,
-        planMode: false,
       };
       const currentPrefs = chat.threadPrefsByThreadId[id] ?? {};
       const needsRepair = currentPrefs.model !== expectedPrefs.model
-        || currentPrefs.effort !== expectedPrefs.effort
-        || currentPrefs.accessMode !== expectedPrefs.accessMode
-        || currentPrefs.planMode !== expectedPrefs.planMode;
+        || currentPrefs.effort !== expectedPrefs.effort;
       if (needsRepair && canWrite.value) {
         const result = await updateThreadPrefs(ctx(), { workspaceId: scope, threadId: id as ThreadId, prefs: expectedPrefs });
         if (!result.ok) throw createApiResultError(result);
       }
       if (!current()) return;
-      chat.setThreadPrefs(id as ThreadId, expectedPrefs);
+      chat.setThreadPrefs(id as ThreadId, { ...chat.threadPrefsByThreadId[id], ...expectedPrefs });
     }
     if (current()) hydratedExecutionThreadId.value = id;
   } catch (error) {
@@ -1396,13 +1419,13 @@ async function restoreRunsInBackground(scope: WorkspaceId, epoch: number): Promi
     // 恢复历史任务只补齐后台状态，不能把用户已经恢复的资产视图切换成“生成结果”。
     receiveRun(initialRun);
     receiveReviews(runList);
-    await refreshMaintenanceRecovery(runList, scope, epoch);
-    resultsLoadError.value = null;
     if (requestedExecutionThreadId.value) {
       const info = executionSessionInfo(runList, requestedExecutionThreadId.value);
       void openExecutionSession(requestedExecutionThreadId.value, info?.title ?? "规格执行", info?.kind ?? "知识工作会话");
     }
     if (runList.some(run => run.active)) poll();
+    await refreshMaintenanceRecovery(runList, scope, epoch);
+    if (isCurrent(epoch, scope)) resultsLoadError.value = null;
   } catch (error) {
     if (isCurrent(epoch, scope) && !isAborted(error)) {
       // 保留当前页面已经收到的结果，避免一次暂时性的 Client/Server 错误把结果树误显示成空目录。
@@ -1504,6 +1527,7 @@ async function load(): Promise<void> {
   previewDocument.value = null; previewRevisionId.value = null; documentReadError.value = null; nodeReports.value = []; reportsReadError.value = null; revisionLoading.value = false; reportsLoading.value = false;
   assistantThreadId.value = null; bindingReady.value = false; boundNodeId.value = null; bindingError.value = null;
   conversationLoading.value = false;
+  fileHistoryRuns.value = []; fileHistoryLoading.value = false; fileHistoryError.value = null;
   buildStarting.value = false; pendingBuild.value = null; pendingBatch.value = null;
   editing.value = false; editContent.value = ""; errorText.value = null; errorDiagnostics.value = null;
   const explicitContentView = route.query.view === "overview" || route.query.view === "assets";
@@ -2650,8 +2674,7 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
       <aside class="assistant" :class="{ open: assistantOpen, 'active-conversation': fileConversationMode ? displayedExecutionSession : assistantThreadId }" aria-label="AI 规格助手" data-testid="knowledge-assistant">
         <div class="assistant-head">
           <div class="panel-heading"><div class="assistant-title"><h2 :title="fileConversationMode ? '生成、复检与修订集中在文件工作会话；切换文件自动定位对应记录。' : '项目讨论不改变已创建任务的配置。'">{{ fileConversationMode ? displayedExecutionSession ? `${displayedExecutionSession.kind} · ${displayedExecutionSession.title}` : '文件工作会话' : '✦ 规格对话' }}</h2><span v-if="bindingReady && !fileConversationMode" class="assistant-scope" :title="boundScopeTitle">{{ boundScopeTitle }}</span></div><div class="assistant-heading-actions">
-            <a-button v-if="fileConversationMode" size="small" @click="openSpecificationConversation">规格对话</a-button>
-            <a-button v-else-if="showProjectConversation" size="small" @click="showProjectConversation = false">文件会话</a-button>
+            <a-button v-if="showProjectConversation && (showUpdates || node && node.contentMode !== 'directory')" size="small" @click="showProjectConversation = false">文件会话</a-button>
             <a-popover v-if="assistantThreadId && !fileConversationMode" v-model:open="sessionMenuOpen" trigger="click" placement="bottomRight" :arrow="false">
               <template #content>
                 <div class="session-popover">
@@ -2672,8 +2695,9 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
         <div v-if="bindingError && !fileConversationMode" class="binding-error" role="alert" data-testid="knowledge-conversation-binding"><span>{{ bindingError }}</span><a-button v-if="assistantThreadId" size="small" @click="connectConversation()">重新连接</a-button></div>
         <div class="assistant-body">
           <template v-if="fileConversationMode">
-            <div v-if="executionSessionLoading || documentLoading || resultsLoading && !displayedExecutionSession" class="conversation-start conversation-start--loading"><a-spin size="small" /><span>正在加载文件会话…</span></div>
+            <div v-if="executionSessionLoading || fileHistoryLoading || resultsLoading && !displayedExecutionSession" class="conversation-start conversation-start--loading"><a-spin size="small" /><span>正在加载文件会话…</span></div>
             <div v-else-if="executionSessionError" class="binding-error" role="alert"><span>{{ executionSessionError }}</span><a-button size="small" @click="hydrateExecutionSession">重试</a-button></div>
+            <div v-else-if="fileHistoryError" class="binding-error" role="alert"><span>{{ fileHistoryError }}</span><a-button size="small" @click="fileHistoryRetry++">重试</a-button></div>
             <template v-else-if="displayedExecutionSession && hydratedExecutionThreadId === displayedExecutionSession.threadId">
               <ChatPanel :key="displayedExecutionSession.threadId" :workspace-id="workspaceId" :thread-id="displayedExecutionSession.threadId as ThreadId" :interaction-active="assistantOpen" assistant-mode :allow-queue="false" :composer-disabled="!canWrite || updatesBusy" preserve-draft-on-disable>
                 <template #composer-notice>
@@ -2681,7 +2705,7 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
                 </template>
               </ChatPanel>
             </template>
-            <div v-else class="conversation-start"><p>{{ showUpdates && !updatePreview && !updatesScopeNodeId ? '选择文档可查看对应的工作会话。' : '当前文件版本尚无可用的生成会话记录。' }}</p></div>
+            <div v-else class="conversation-start"><p>{{ showUpdates && !updatePreview && !updatesScopeNodeId ? '选择文档可查看最近的工作会话。' : '当前文件暂无工作会话。' }}</p></div>
           </template>
           <ChatPanel v-else-if="assistantThreadId" ref="assistantPanel" :workspace-id="workspaceId" :thread-id="assistantThreadId" :interaction-active="assistantOpen" assistant-mode preserve-draft-on-disable :allow-queue="false" :composer-disabled="!canWrite || !bindingReady || binding" @model-prefs-change="rememberConversationPrefs">
             <template #toolbar-before-model="{ disabled }">

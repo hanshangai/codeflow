@@ -19,10 +19,19 @@ test("节点状态未就绪时不把历史候选渲染成变更，但保留生�
   assert.equal(generating.generatingCounts.pending, 1);
 });
 
-test("文件会话按确切候选和版本映射，多候选未选择时不猜测", () => {
+test("文件默认选最近一次有会话的任务，显式候选仍按版本定位", () => {
   const first = { ...run([{ ...item("pending", "completed"), revisionId: "r1", executionThreadId: "work-1" }]), id: "run-1" };
-  const second = { ...run([{ ...item("pending", "completed"), revisionId: "r2", executionThreadId: "work-2" }]), id: "run-2" };
-  assert.equal(knowledgeDocumentSession([first, second], { nodeId: "pending", runId: null, revisionId: null }), null);
+  const second = { ...run([{ ...item("pending", "completed"), revisionId: "r2", executionThreadId: "work-2" }], "2026-09-25"), id: "run-2" };
+  const generating = { ...run([{ ...item("pending", "pending"), executionThreadId: "work-live" }], "2026-09-26"), active: true };
+  const queued = { ...run([item("pending", "pending")], "2026-09-27"), active: true };
+  const discussion = { ...run([item("pending", "completed")], "2026-09-28"), mode: "conversation" as const, threadId: "project-discussion" };
+  const followup = { ...discussion, id: "followup", createdAt: "2026-09-29", threadId: "work-1" };
+  const latest = { nodeId: "pending", runId: null, revisionId: null };
+  assert.equal(knowledgeDocumentSession([first, queued, second], latest)?.threadId, "work-2");
+  assert.equal(knowledgeDocumentSession([first, generating, second, queued], latest)?.threadId, "work-live");
+  assert.equal(knowledgeDocumentSession([first, generating, discussion], latest)?.threadId, "work-live");
+  assert.equal(knowledgeDocumentSession([discussion], latest), null);
+  assert.equal(knowledgeDocumentSession([first, generating, discussion, followup], latest)?.threadId, "work-1");
   assert.equal(knowledgeDocumentSession([first, second], { nodeId: "pending", runId: "run-1", revisionId: "r1" })?.threadId, "work-1");
   assert.equal(knowledgeDocumentSession([first, second], { nodeId: "pending", runId: null, revisionId: "r2" })?.threadId, "work-2");
   assert.equal(knowledgeDocumentSession([first, second], { nodeId: "pending", runId: "run-1", revisionId: "r2" }), null);

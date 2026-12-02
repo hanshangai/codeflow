@@ -15,7 +15,7 @@ const reviewIssue = object({ id: "string", severity: "string", category: "string
 const reviewReport = object({ schemaVersion: "number", id: "string", nodeId: "string", revisionId: "string", runId: "string", createdAt: "string", contentHash: "string", sourcesHash: "string", instructionsHash: "string", sourceScopeHash: "string", sourceHashes: array(object({ path: "string", contentHash: nullable("string") })), engine: "string", model: nullable("string"), effort: nullable("string"), outcome: "string", summary: "string", issues: array(reviewIssue), sources: array(source), stale: "boolean", staleReasons: array("string") });
 const sourceFile = object({ path: "string", contentHash: "string", startLine: "number", endLine: "number", totalLines: "number", content: "string" });
 const sourceDirectory = object({ kind: "string", path: "string", entries: array(object({ path: "string", directory: "boolean" })), nextOffset: nullable("number"), nextAction: "string" });
-const itemReview = object({ status: "string", reportId: nullable("string"), executionThreadId: nullable("string"), round: "number", maxRounds: "number", error, stale: "boolean", staleReasons: array("string") }, ["executionThreadId", "round", "maxRounds", "stale", "staleReasons"]);
+const itemReview = object({ status: "string", reportId: nullable("string"), executionThreadId: nullable("string"), parentThreadId: nullable("string"), round: "number", maxRounds: "number", error, stale: "boolean", staleReasons: array("string") }, ["executionThreadId", "parentThreadId", "round", "maxRounds", "stale", "staleReasons"]);
 const document = object({ revision, content: "string", sources: array(source), path: "string" });
 const changeFields: Record<string, Shape> = { schemaVersion: "number", id: "string", nodeId: "string", title: "string", summary: "string", createdAt: "string", updatedAt: "string", status: "string", origin: "string", baseHash: nullable("string"), reviewedAt: nullable("string"), reviewedBy: nullable("string"), reviewNote: "string", revisionId: nullable("string") };
 const change = object({ ...changeFields, baseContent: "string", content: "string", sources: array(source), instructions: "string", hash: "string", currentContent: "string", stale: "boolean", staleReasons: array("string") });
@@ -85,7 +85,7 @@ function project(shape: Shape, value: unknown): unknown {
 const fields: Record<KnowledgeAssetAction, string[]> = {
   "update.schedule": [], "update.save": ["schedule", "expectedHash"], "update.run": [],
   changes: ["offset", "nodeId", "status"], change: ["changeId"], "change.review": ["changeId", "expectedHash", "decision", "note"],
-  snapshot: ["includeStates"], node: ["nodeId", "runId"], revision: ["nodeId", "revisionId", "runId"], reviews: ["nodeId", "runId"], search: ["query", "nodeId", "includeDrafts"], runs: [], run: ["runId"], "run.preview": ["runId"],
+  snapshot: ["includeStates"], node: ["nodeId", "runId"], revision: ["nodeId", "revisionId", "runId"], reviews: ["nodeId", "runId"], search: ["query", "nodeId", "includeDrafts"], runs: ["nodeId"], run: ["runId"], "run.preview": ["runId"],
   imports: ["directory", "offset"], source: ["path", "startLine", "count"],
   "tree.save": ["tree", "expectedHash"], "document.save": ["nodeId", "content", "sources", "expectedHash", "summary"],
   "revision.adopt": ["nodeId", "revisionId", "expectedHash"], "revision.adopt.batch": ["nodeIds"], "revision.dismiss": ["runId", "nodeId", "revisionId", "planHash"], import: ["path", "contentHash", "parentId", "treeHash", "category", "appliesTo"],
@@ -99,6 +99,7 @@ export function parseKnowledgeAssetRequest(action: KnowledgeAssetAction, value: 
   const body = value as Record<string, unknown>;
   const allowed = new Set(["workspaceId", ...fields[action]]);
   if (Object.keys(body).some(key => !allowed.has(key)) || typeof body.workspaceId !== "string" || !body.workspaceId.trim() || body.workspaceId.length > 200) return null;
+  if (action === "runs" && body.nodeId !== undefined && (typeof body.nodeId !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,99}$/.test(body.nodeId))) return null;
   if (action === "snapshot" && body.includeStates !== undefined) {
     if (body.includeStates === "true") body.includeStates = true;
     else if (body.includeStates === "false") body.includeStates = false;

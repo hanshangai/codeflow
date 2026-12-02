@@ -135,7 +135,7 @@ export async function handleKnowledgeAssetRequest(ctx: ApiHandlerContext, req: A
       }
       // 结果页首屏只需要任务计划中的状态；单个任务详情仍走 run/view 的完整复检核验。
       // 避免批任务较多时同步读取所有 review 文件阻塞 Client 事件循环。
-      case "runs": data = await database(() => generation().list({ hydrateReviews: false })); break;
+      case "runs": data = await database(() => generation().list({ hydrateReviews: false, nodeId: input.nodeId === undefined ? undefined : text("nodeId") })); break;
       case "run": data = await database(() => generation().view(text("runId"))); break;
       case "run.preview": data = await database(() => generation().preview(text("runId"))); break;
       case "revision.dismiss": data = await generation().dismiss(text("runId"), text("nodeId"), input.revisionId === null ? null : text("revisionId"), actor.userId, input.planHash === undefined ? undefined : text("planHash")); break;

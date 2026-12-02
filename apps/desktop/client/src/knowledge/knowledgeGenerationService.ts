@@ -188,11 +188,14 @@ export class KnowledgeGenerationService {
    * 做新鲜度核验。这是单个任务详情需要的事实，但在结果页首屏会把大量
    * 同步文件读取串到 Client 事件循环，连带阻塞快照和会话列表。列表默认
    * 只使用 plan.json 中已经持久化的状态；打开单个任务仍通过 view() 做
-   * 完整核验。调用方需要完整复检状态时可显式传 hydrateReviews=true。
+   * 完整核验。调用方可指定节点补查该文件的工作任务。
    */
-  list(options: { hydrateReviews?: boolean } = {}): KnowledgeGenerationRunView[] {
+  list(options: { hydrateReviews?: boolean; nodeId?: string } = {}): KnowledgeGenerationRunView[] {
     const hydrateReviews = options.hydrateReviews !== false;
-    return this.store.listRuns().map(run => hydrateReviews ? this.view(run.id) : this.summaryView(run));
+    const nodeId = options.nodeId;
+    return this.store.listRuns(nodeId ? run => run.items.some(item => item.nodeId === nodeId
+      && (item.executionThreadId || item.review?.parentThreadId || item.review?.executionThreadId)) : undefined)
+      .map(run => hydrateReviews ? this.view(run.id) : this.summaryView(run));
   }
 
   /** 从已读取的 plan.json 构造轻量任务摘要，不读取复检目录和来源正文。 */
