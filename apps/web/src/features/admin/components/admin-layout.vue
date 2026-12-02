@@ -14,6 +14,7 @@ import {
   MessageOutlined,
   RightOutlined,
   SettingOutlined,
+  ThunderboltOutlined,
 } from "@ant-design/icons-vue";
 
 import { useConfigStore } from "../../../store/config";
@@ -74,6 +75,7 @@ const iconMap: Partial<Record<AdminPanel, any>> = {
   "relay-self-usage": AreaChartOutlined,
   "relay-price-config": CreditCardOutlined,
   "message-notifications": MessageOutlined,
+  "completion-hook": ThunderboltOutlined,
   "scheduled-tasks": ClockCircleOutlined,
   "orchestration-metrics": BarChartOutlined,
   sessions: KeyOutlined,
@@ -119,14 +121,9 @@ const internalScrollPanels = new Set<AdminPanel>([
 ]);
 /** 内部已有固定表格滚动的面板关闭内容区滚动，避免页面与列表出现双滚动条。 */
 const contentUsesInternalScroll = computed(() => !activePanelNeedsLogin.value && internalScrollPanels.has(admin.activePanel));
-const compactFlowPanels = new Set<AdminPanel>([
-  "settings",
-]);
 /** 桌面度量由入口区分本机事实与云端登录，其余面板沿原认证边界。 */
 const activePanelNeedsLogin = computed(() => !hasServerSession.value && !isPublicPanel(admin.activePanel)
   && !(config.isDesktop && admin.activePanel === "orchestration-metrics"));
-/** 表单型设置页与登录提示按内容自然高度排列，避免外层 flex 拉出大块空白。 */
-const contentUsesCompactFlow = computed(() => compactFlowPanels.has(admin.activePanel) || activePanelNeedsLogin.value);
 
 /** 账号或登录态变化时重建保活面板缓存，避免展示上一个账号的数据。 */
 const settingsPanelsScopeKey = computed(() => [
@@ -266,7 +263,6 @@ watch(
         'admin-layout__content--sessions': admin.activePanel === 'sessions',
         'admin-layout__content--orchestration-metrics': admin.activePanel === 'orchestration-metrics',
         'admin-layout__content--internal-scroll': contentUsesInternalScroll,
-        'admin-layout__content--compact-flow': contentUsesCompactFlow,
       }"
     >
       <div v-if="isMigratedSuperAdmin" class="admin-layout__migration-notice">
@@ -471,15 +467,7 @@ watch(
   min-height: 0;
 }
 
-.admin-layout__content--compact-flow {
-  flex: 0 0 auto;
-}
-
-/* 登录提示与聊天页空态一致：在内容区中央展示，不挤在顶部。 */
-.admin-layout__content--compact-flow > .admin-layout__login-hint {
-  flex: 1 1 auto;
-}
-
+/* 登录提示与聊天页空态一致：在内容区水平、垂直居中展示，不挤在左上角。 */
 .admin-layout__login-hint {
   display: flex;
   flex: 1 1 auto;

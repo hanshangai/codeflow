@@ -1011,6 +1011,10 @@ function workflowStatusLabel(status: OrchestrationStatus): string {
             <ReloadOutlined />
             刷新
           </a-button>
+          <a-button type="primary" :disabled="saving" @click="openCreateModal">
+            <PlusOutlined />
+            新建
+          </a-button>
         </template>
       </div>
     </div>

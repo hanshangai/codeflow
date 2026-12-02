@@ -193,7 +193,14 @@ import {
   handleReminderWorkspaceSummaries,
 } from "./handlers/reminderHandlers.js";
 import { handleWorkspacePrefsGet, handleWorkspacePrefsSave } from "./handlers/workspacePrefsHandlers.js";
-import { handleCompletionHookGet, handleCompletionHookSave, handleCompletionHookTest } from "./handlers/completionHookHandlers.js";
+import {
+  handleCompletionHookDelete,
+  handleCompletionHookList,
+  handleCompletionHookRuns,
+  handleCompletionHookSetEnabled,
+  handleCompletionHookTest,
+  handleCompletionHookUpsert,
+} from "./handlers/completionHookHandlers.js";
 import type { CompletionHookRunner } from "../notifications/completionHookRunner.js";
 import { markUserInitiatedTurnInterrupt } from "./turnInterruptRegistry.js";
 import {
@@ -906,8 +913,11 @@ export async function handleApiRequest(ctx: ApiHandlerContext, req: ApiRequestMe
     if (req.method === "turns.interrupt") return await onTurnsInterrupt(ctx, req);
     if (req.method === "workspacePrefs.get") return await database(() => handleWorkspacePrefsGet(ctx, req));
     if (req.method === "workspacePrefs.save") return await database(() => handleWorkspacePrefsSave(ctx, req));
-    if (req.method === "completionHook.get") return await database(() => handleCompletionHookGet(ctx, req));
-    if (req.method === "completionHook.save") return await database(() => handleCompletionHookSave(ctx, req));
+    if (req.method === "completionHook.list") return await database(() => handleCompletionHookList(ctx, req));
+    if (req.method === "completionHook.upsert") return await database(() => handleCompletionHookUpsert(ctx, req));
+    if (req.method === "completionHook.delete") return await database(() => handleCompletionHookDelete(ctx, req));
+    if (req.method === "completionHook.setEnabled") return await database(() => handleCompletionHookSetEnabled(ctx, req));
+    if (req.method === "completionHook.runs") return await database(() => handleCompletionHookRuns(ctx, req));
     // 测试运行会启动外部进程，不占用数据库写队列。
     if (req.method === "completionHook.test") return await handleCompletionHookTest(ctx, req);
     if (req.method.startsWith("knowledge.assets.")) return handleKnowledgeAssetRequest(ctx, req);

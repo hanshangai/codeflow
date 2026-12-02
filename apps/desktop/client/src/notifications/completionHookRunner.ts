@@ -2,8 +2,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type {
-  CompletionHookConfigView,
+  CompletionHookInput,
   CompletionHookSource,
+  CompletionHookView,
   TestCompletionHookResponseBody,
 } from "@codeflowai/shared";
 
@@ -44,17 +45,12 @@ export type CompletionHookEvent = {
   test?: boolean;
 };
 
-function triggerEnabled(config: CompletionHookConfigView, source: CompletionHookSource, status: string): boolean {
-  if (source === "turn") {
-    const value = config.triggers.turn[status as keyof CompletionHookConfigView["triggers"]["turn"]];
-    return value === true;
-  }
-  if (source === "orchestration") {
-    const value = config.triggers.orchestration[status as keyof CompletionHookConfigView["triggers"]["orchestration"]];
-    return value === true;
-  }
-  const value = config.triggers.scheduledTask[status as keyof CompletionHookConfigView["triggers"]["scheduledTask"]];
-  return value === true;
+type HookScriptConfig = Pick<CompletionHookInput, "command" | "args" | "shell" | "timeoutMs">;
+
+function triggerEnabled(hook: CompletionHookView, source: CompletionHookSource, status: string): boolean {
+  if (source === "turn") return hook.triggers.turn[status as keyof CompletionHookView["triggers"]["turn"]] === true;
+  if (source === "orchestration") return hook.triggers.orchestration[status as keyof CompletionHookView["triggers"]["orchestration"]] === true;
+  return hook.triggers.scheduledTask[status as keyof CompletionHookView["triggers"]["scheduledTask"]] === true;
 }
 
 /** 只注入白名单环境变量 + 标准钩子上下文。 */
@@ -111,7 +107,7 @@ function resolveHookCwd(event: CompletionHookEvent): string {
 
 /**
  * 会话钩子执行器：主库预写投递记录，事务后异步执行；失败只记录，不影响任务终态。
- * 所有脚本都在本机 Client 进程内执行，配置与投递记录均留在本机。
+ * 支持多个钩子，每个钩子按自身触发范围独立领取与执行。
  */
 export class CompletionHookRunner {
   private active = 0;
@@ -150,59 +146,57 @@ export class CompletionHookRunner {
   }
 
   /**
-   * 业务事务前调用：读取配置、判断触发范围并抢占投递键。
-   * 返回配置表示已领取，事务成功后必须调用 dispatch；返回 null 表示不触发或已投递过。
-   * 配置读取失败按“钩子不可用”降级：记录错误，不阻断业务事务。
+   * 业务事务前调用：读取全部钩子，逐个判断触发范围并抢占投递键。
+   * 返回已领取的钩子；事务成功后必须对每个钩子调用 dispatch。
+   * 配置读取或单个领取失败只影响该钩子，不阻断业务事务。
    */
-  prepare(event: CompletionHookEvent): CompletionHookConfigView | null {
+  prepare(event: CompletionHookEvent): CompletionHookView[] {
     if (Date.now() - this.lastCleanupAt > CLEANUP_INTERVAL_MS) this.cleanup();
-    let config: CompletionHookConfigView;
+    let hooks: CompletionHookView[];
     try {
-      config = this.db.completionHook.getConfig();
+      hooks = this.db.completionHook.list();
     } catch (error) {
       this.logGlobal("error", "completion hook config unavailable", {
         errorCode: "COMPLETION_HOOK_CONFIG_UNAVAILABLE", source: event.source, entityId: event.entityId, rootCause: this.describe(error),
       });
-      return null;
+      return [];
     }
-    if (!config.enabled || !triggerEnabled(config, event.source, event.status)) return null;
-    try {
-      const claimed = this.db.completionHook.claimDelivery({
-        source: event.source,
-        entityId: event.entityId,
-        workspaceId: event.workspaceId,
-        terminalStatus: event.status,
-      });
-      return claimed ? config : null;
-    } catch (error) {
-      this.logGlobal("error", "completion hook delivery claim failed", {
-        errorCode: "COMPLETION_HOOK_CLAIM_FAILED", source: event.source, entityId: event.entityId, rootCause: this.describe(error),
-      });
-      return null;
-    }
-  }
-
-  /** 业务事务提交后调用；异步执行且不阻塞调用方。 */
-  dispatch(event: CompletionHookEvent, config: CompletionHookConfigView): void {
-    if (this.active >= MAX_CONCURRENCY && this.queue.length >= MAX_QUEUE) {
-      // 容量拒绝必须结算投递，避免 pending 记录永久残留。
-      const errorCode = "COMPLETION_HOOK_CAPACITY_EXCEEDED";
+    const claimed: CompletionHookView[] = [];
+    for (const hook of hooks) {
+      if (!hook.enabled || !triggerEnabled(hook, event.source, event.status)) continue;
       try {
-        this.db.completionHook.markFailed({ source: event.source, entityId: event.entityId, errorCode, durationMs: 0 });
+        if (this.db.completionHook.claimDelivery({
+          hookId: hook.id,
+          source: event.source,
+          entityId: event.entityId,
+          workspaceId: event.workspaceId,
+          terminalStatus: event.status,
+        })) claimed.push(hook);
       } catch (error) {
-        this.logGlobal("error", "completion hook capacity rejection state update failed", {
-          errorCode: "COMPLETION_HOOK_DELIVERY_UPDATE_FAILED", source: event.source, entityId: event.entityId, rootCause: this.describe(error),
+        this.logGlobal("error", "completion hook delivery claim failed", {
+          errorCode: "COMPLETION_HOOK_CLAIM_FAILED", hookId: hook.id, source: event.source, entityId: event.entityId, rootCause: this.describe(error),
         });
       }
-      this.logGlobal("warn", "completion hook queue full", { errorCode, source: event.source, entityId: event.entityId });
-      return;
     }
-    this.enqueue(() => this.run(event, config));
+    return claimed;
   }
 
-  /** 测试运行：用模拟上下文执行当前配置，不写投递记录。 */
-  async test(config: Omit<CompletionHookConfigView, "updatedAt">, workspacePath: string | null): Promise<TestCompletionHookResponseBody> {
-    if (!String(config.command ?? "").trim()) {
+  /** 业务事务提交后对每个已领取钩子调用；异步执行且不阻塞调用方。 */
+  dispatch(event: CompletionHookEvent, hook: CompletionHookView): void {
+    if (this.active >= MAX_CONCURRENCY && this.queue.length >= MAX_QUEUE) {
+      // 容量拒绝必须结算投递，避免 pending 记录永久残留。
+      this.markFailure(hook.id, event, "COMPLETION_HOOK_CAPACITY_EXCEEDED", 0);
+      this.logGlobal("warn", "completion hook queue full", {
+        errorCode: "COMPLETION_HOOK_CAPACITY_EXCEEDED", hookId: hook.id, hookName: hook.name, source: event.source, entityId: event.entityId,
+      });
+      return;
+    }
+    this.enqueue(() => this.run(event, hook));
+  }
+
+  /** 测试运行：用模拟上下文执行当前表单，不写投递记录。 */
+  async test(hook: CompletionHookInput, workspacePath: string | null): Promise<TestCompletionHookResponseBody> {
+    if (!String(hook.command ?? "").trim()) {
       throw Object.assign(new Error("测试运行需要先填写命令"), { code: "COMPLETION_HOOK_COMMAND_REQUIRED" });
     }
     const event: CompletionHookEvent = {
@@ -216,7 +210,7 @@ export class CompletionHookRunner {
       test: true,
     };
     const startedAt = Date.now();
-    const outcome = await this.runCommand(event, config);
+    const outcome = await this.runCommand(event, hook);
     return {
       exitCode: outcome.exitCode,
       timedOut: outcome.timedOut,
@@ -243,42 +237,46 @@ export class CompletionHookRunner {
     next();
   }
 
-  private async run(event: CompletionHookEvent, config: CompletionHookConfigView): Promise<void> {
+  private async run(event: CompletionHookEvent, hook: CompletionHookView): Promise<void> {
     const startedAt = Date.now();
     try {
-      const outcome = await this.runCommand(event, config);
+      const outcome = await this.runCommand(event, hook);
       const durationMs = Date.now() - startedAt;
       if (!outcome.timedOut && outcome.exitCode === 0) {
-        this.db.completionHook.markDelivered({ source: event.source, entityId: event.entityId, exitCode: outcome.exitCode, durationMs });
-        this.logEvent("info", event, "completion hook delivered", {
-          exitCode: outcome.exitCode, durationMs,
+        this.db.completionHook.markDelivered({
+          hookId: hook.id, source: event.source, entityId: event.entityId, exitCode: outcome.exitCode, durationMs,
         });
+        this.logEvent("info", event, hook, "completion hook delivered", { exitCode: outcome.exitCode, durationMs });
         return;
       }
       const errorCode = outcome.timedOut ? "COMPLETION_HOOK_TIMEOUT" : "COMPLETION_HOOK_EXIT_NONZERO";
-      this.db.completionHook.markFailed({ source: event.source, entityId: event.entityId, errorCode, durationMs });
-      this.logEvent("warn", event, "completion hook script failed", {
+      this.markFailure(hook.id, event, errorCode, durationMs);
+      this.logEvent("warn", event, hook, "completion hook script failed", {
         errorCode, exitCode: outcome.exitCode, timedOut: outcome.timedOut, durationMs,
       });
     } catch (error) {
       const durationMs = Date.now() - startedAt;
-      const errorCode = (error as { code?: unknown } | null)?.code;
-      const code = typeof errorCode === "string" ? errorCode : "COMPLETION_HOOK_EXEC_FAILED";
-      try {
-        this.db.completionHook.markFailed({ source: event.source, entityId: event.entityId, errorCode: code, durationMs });
-      } catch (markError) {
-        this.logEvent("error", event, "completion hook delivery state update failed", {
-          errorCode: "COMPLETION_HOOK_DELIVERY_UPDATE_FAILED", rootCause: this.describe(markError),
-        });
-      }
-      this.logEvent("error", event, "completion hook execution failed", {
+      const rawCode = (error as { code?: unknown } | null)?.code;
+      const code = typeof rawCode === "string" ? rawCode : "COMPLETION_HOOK_EXEC_FAILED";
+      this.markFailure(hook.id, event, code, durationMs);
+      this.logEvent("error", event, hook, "completion hook execution failed", {
         errorCode: code, durationMs, rootCause: this.describe(error),
       });
     }
   }
 
-  private async runCommand(event: CompletionHookEvent, config: Omit<CompletionHookConfigView, "updatedAt">): Promise<ChildScriptOutcome> {
-    const command = buildShellCommand({ shell: config.shell, command: config.command, args: config.args });
+  private markFailure(hookId: string, event: CompletionHookEvent, errorCode: string, durationMs: number): void {
+    try {
+      this.db.completionHook.markFailed({ hookId, source: event.source, entityId: event.entityId, errorCode, durationMs });
+    } catch (error) {
+      this.logEvent("error", event, { id: hookId, name: hookId }, "completion hook delivery state update failed", {
+        errorCode: "COMPLETION_HOOK_DELIVERY_UPDATE_FAILED", rootCause: this.describe(error),
+      });
+    }
+  }
+
+  private async runCommand(event: CompletionHookEvent, hook: HookScriptConfig): Promise<ChildScriptOutcome> {
+    const command = buildShellCommand({ shell: hook.shell, command: hook.command, args: hook.args });
     if (!command.file.trim()) throw Object.assign(new Error("会话钩子命令为空"), { code: "COMPLETION_HOOK_COMMAND_REQUIRED" });
     const cwd = resolveHookCwd(event);
     if (event.workspacePath) {
@@ -293,13 +291,17 @@ export class CompletionHookRunner {
       command,
       cwd,
       env: buildCompletionHookEnv(event),
-      timeoutMs: config.timeoutMs,
+      timeoutMs: hook.timeoutMs,
       stdin: buildCompletionHookPayload(event),
     });
   }
 
-  private logEvent(level: "info" | "warn" | "error", event: CompletionHookEvent, message: string, data: Record<string, unknown>): void {
-    const payload = { source: event.source, entityId: event.entityId, workspaceId: event.workspaceId, ...data };
+  private logEvent(level: "info" | "warn" | "error", event: CompletionHookEvent, hook: Pick<CompletionHookView, "id" | "name">,
+    message: string, data: Record<string, unknown>): void {
+    const payload = {
+      source: event.source, entityId: event.entityId, workspaceId: event.workspaceId,
+      hookId: hook.id, hookName: hook.name, ...data,
+    };
     if (!event.workspaceId) {
       this.logGlobal(level, message, payload);
       return;

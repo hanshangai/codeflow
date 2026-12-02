@@ -1369,8 +1369,7 @@ export class ScheduledTaskScheduler {
       taskId: task.id,
       runId: run.id,
     };
-    const config = runner.prepare(event);
-    if (config) runner.dispatch(event, config);
+    for (const hook of runner.prepare(event)) runner.dispatch(event, hook);
   }
 
   /** 捕获物理位置上的同步事务；应用 b8 的历史与 runtime 仍共享原连接。 */

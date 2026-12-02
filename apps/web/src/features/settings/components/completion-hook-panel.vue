@@ -1,15 +1,24 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from "vue";
 import { message, Modal } from "ant-design-vue";
+import { InfoCircleOutlined, PlusOutlined, ReloadOutlined } from "@ant-design/icons-vue";
 import type {
-  CompletionHookConfigView,
+  CompletionHookInput,
+  CompletionHookRunItem,
   CompletionHookShell,
+  CompletionHookTriggers,
+  CompletionHookView,
   TestCompletionHookResponseBody,
-  UpdateCompletionHookConfigInput,
 } from "@codeflowai/shared";
 
-import { useApiContext } from "../../../composables/useApiContext";
-import { getCompletionHook, saveCompletionHook, testCompletionHook } from "../../../api/completionHook";
+import {
+  deleteCompletionHook,
+  listCompletionHookRuns,
+  listCompletionHooks,
+  setCompletionHookEnabled,
+  testCompletionHook,
+  upsertCompletionHook,
+} from "../../../api/completionHook";
 import { isDesktopWorkspace } from "../../../services/desktop";
 import { useConfigStore } from "../../../store/config";
 
@@ -17,28 +26,42 @@ defineOptions({ name: "CompletionHookPanel" });
 
 const props = withDefaults(defineProps<{
   active?: boolean;
-  surface?: "default" | "h5";
   workspaceId?: string;
 }>(), {
   active: true,
-  surface: "default",
   workspaceId: "",
 });
 
 const config = useConfigStore();
-const { ctx } = useApiContext();
 const effectiveWorkspaceId = computed(() => String(props.workspaceId || config.workspaceId || "").trim());
 /** 只有桌面本机或本机工作区能执行脚本；纯云端 Web 不提供。 */
 const canUse = computed(() => config.isDesktop || isDesktopWorkspace(config, effectiveWorkspaceId.value));
 
 const loading = ref(false);
+const loadError = ref<string | null>(null);
+const hooks = ref<CompletionHookView[]>([]);
+const activeView = ref<"hooks" | "runs">("hooks");
+const togglingId = ref<string | null>(null);
+const deletingId = ref<string | null>(null);
+
+const runs = ref<CompletionHookRunItem[]>([]);
+const runsTotal = ref(0);
+const runsLoading = ref(false);
+const runsPage = ref(1);
+const runsPageSize = 20;
+const runsHookId = ref<string | null>(null);
+const runsHookName = ref("");
+let runsRequestSeq = 0;
+
+const modalOpen = ref(false);
 const saving = ref(false);
 const testing = ref(false);
-const loadError = ref<string | null>(null);
-const loadedEnabled = ref(false);
+const errorMessage = ref<string | null>(null);
 const testResult = ref<TestCompletionHookResponseBody | null>(null);
 
 const form = reactive({
+  id: "" as string,
+  name: "",
   enabled: false,
   command: "",
   argsText: "",
@@ -55,6 +78,9 @@ const form = reactive({
   taskTimeout: true,
 });
 
+/** 参数输入示例，换行分隔以匹配「每行一个参数」。 */
+const argsPlaceholder = "示例：\n-NoProfile\n-ExecutionPolicy Bypass\n-File C:\\hooks\\notify.ps1";
+
 const shellOptions = [
   { value: "", label: "直接执行命令（不经 shell）" },
   { value: "powershell", label: "PowerShell" },
@@ -63,63 +89,185 @@ const shellOptions = [
   { value: "sh", label: "sh" },
 ];
 
-/** 把接口配置写回表单；args 每行一个，避免空格拆分歧义。 */
-function applyConfig(value: CompletionHookConfigView): void {
-  form.enabled = value.enabled;
-  form.command = value.command;
-  form.argsText = value.args.join("\n");
-  form.shell = value.shell ?? "";
-  form.timeoutSeconds = Math.round(value.timeoutMs / 1000);
-  form.turnCompleted = value.triggers.turn.completed;
-  form.turnError = value.triggers.turn.error;
-  form.turnInterrupted = value.triggers.turn.interrupted;
-  form.orchestrationCompleted = value.triggers.orchestration.completed;
-  form.orchestrationFailed = value.triggers.orchestration.failed;
-  form.orchestrationCancelled = value.triggers.orchestration.cancelled;
-  form.taskSuccess = value.triggers.scheduledTask.success;
-  form.taskFailed = value.triggers.scheduledTask.failed;
-  form.taskTimeout = value.triggers.scheduledTask.timeout;
-  loadedEnabled.value = value.enabled;
+const columns = [
+  { title: "名称", dataIndex: "name", key: "name", width: 180 },
+  { title: "命令", dataIndex: "command", key: "command", ellipsis: true },
+  { title: "触发范围", key: "triggers", width: 260 },
+  { title: "启用", key: "enabled", width: 80 },
+  { title: "操作", key: "actions", width: 260 },
+];
+
+const runColumns = [
+  { title: "时间", key: "createdAt", width: 160 },
+  { title: "钩子", key: "hookName", width: 180, ellipsis: true },
+  { title: "来源", key: "source", width: 100 },
+  { title: "状态", key: "state", width: 100 },
+  { title: "退出码", key: "exitCode", width: 90 },
+  { title: "耗时", key: "durationMs", width: 90 },
+  { title: "错误码", key: "errorCode", ellipsis: true },
+];
+
+const pagination = computed(() => ({
+  current: runsPage.value,
+  pageSize: runsPageSize,
+  total: runsTotal.value,
+  showSizeChanger: false,
+  showTotal: (total: number) => `共 ${total} 条记录`,
+}));
+
+/** 时间按本地时区展示，空值显示 -。 */
+function formatTime(value: number | null): string {
+  if (!value) return "-";
+  return new Date(value).toLocaleString();
 }
 
-/** 把表单收敛为保存/测试请求体。 */
-function buildConfig(): UpdateCompletionHookConfigInput {
-  return {
-    enabled: form.enabled,
-    command: form.command.trim(),
-    args: form.argsText.split("\n").map(item => item.trim()).filter(Boolean),
-    shell: form.shell === "" ? null : form.shell,
-    timeoutMs: Math.max(1, Math.min(120, Math.round(form.timeoutSeconds))) * 1000,
-    triggers: {
-      turn: { completed: form.turnCompleted, error: form.turnError, interrupted: form.turnInterrupted },
-      orchestration: { completed: form.orchestrationCompleted, failed: form.orchestrationFailed, cancelled: form.orchestrationCancelled },
-      scheduledTask: { success: form.taskSuccess, failed: form.taskFailed, timeout: form.taskTimeout },
-    },
-  };
+/** 触发范围摘要；只列出已勾选项。 */
+function triggerSummary(hook: CompletionHookView): string {
+  const t = hook.triggers;
+  const parts: string[] = [];
+  const turn = [t.turn.completed ? "完成" : "", t.turn.error ? "失败" : "", t.turn.interrupted ? "停止" : ""].filter(Boolean);
+  if (turn.length) parts.push(`会话·${turn.join("/")}`);
+  const orch = [t.orchestration.completed ? "完成" : "", t.orchestration.failed ? "失败" : "", t.orchestration.cancelled ? "取消" : ""].filter(Boolean);
+  if (orch.length) parts.push(`编排·${orch.join("/")}`);
+  const task = [t.scheduledTask.success ? "成功" : "", t.scheduledTask.failed ? "失败" : "", t.scheduledTask.timeout ? "超时" : ""].filter(Boolean);
+  if (task.length) parts.push(`任务·${task.join("/")}`);
+  return parts.join("；") || "未选择";
 }
 
-/** 读取配置；失败显式展示，不保留旧值伪装成功。 */
+function runStateLabel(state: CompletionHookRunItem["state"]): string {
+  return state === "delivered" ? "成功" : state === "failed" ? "失败" : state === "interrupted" ? "已中断" : "进行中";
+}
+
+function runStateColor(state: CompletionHookRunItem["state"]): string {
+  return state === "delivered" ? "green" : state === "failed" ? "red" : state === "interrupted" ? "orange" : "blue";
+}
+
+function runSourceLabel(source: CompletionHookRunItem["source"]): string {
+  return source === "turn" ? "会话" : source === "orchestration" ? "编排" : "计划任务";
+}
+
+/** 列表读取失败显式提示，不保留旧数据伪装成功。 */
 async function load(): Promise<void> {
   if (!canUse.value) return;
   loading.value = true;
   loadError.value = null;
   try {
-    const res = await getCompletionHook(ctx.value);
+    const res = await listCompletionHooks();
     if (!res.ok) {
       loadError.value = res.message;
       return;
     }
-    applyConfig(res.config);
+    hooks.value = res.hooks;
   } catch (error) {
-    loadError.value = error instanceof Error ? error.message : "会话钩子配置读取失败";
+    loadError.value = error instanceof Error ? error.message : "会话钩子读取失败";
   } finally {
     loading.value = false;
   }
 }
 
-/** 首次启用前确认风险；用户取消则不保存。 */
+/** 分页读取运行记录；旧请求返回不覆盖新筛选。 */
+async function loadRuns(): Promise<void> {
+  if (!canUse.value) return;
+  const seq = ++runsRequestSeq;
+  runsLoading.value = true;
+  try {
+    const res = await listCompletionHookRuns({
+      hookId: runsHookId.value,
+      offset: (runsPage.value - 1) * runsPageSize,
+      limit: runsPageSize,
+    });
+    if (seq !== runsRequestSeq) return;
+    if (!res.ok) {
+      message.error(res.message);
+      return;
+    }
+    runs.value = res.items;
+    runsTotal.value = res.total;
+  } catch (error) {
+    if (seq === runsRequestSeq) message.error(error instanceof Error ? error.message : "运行记录读取失败");
+  } finally {
+    if (seq === runsRequestSeq) runsLoading.value = false;
+  }
+}
+
+function resetForm(): void {
+  form.id = "";
+  form.name = "";
+  form.enabled = false;
+  form.command = "";
+  form.argsText = "";
+  form.shell = "";
+  form.timeoutSeconds = 30;
+  form.turnCompleted = true;
+  form.turnError = true;
+  form.turnInterrupted = true;
+  form.orchestrationCompleted = true;
+  form.orchestrationFailed = true;
+  form.orchestrationCancelled = true;
+  form.taskSuccess = true;
+  form.taskFailed = true;
+  form.taskTimeout = true;
+  errorMessage.value = null;
+  testResult.value = null;
+}
+
+function applyHook(hook: CompletionHookView): void {
+  form.id = hook.id;
+  form.name = hook.name;
+  form.enabled = hook.enabled;
+  form.command = hook.command;
+  form.argsText = hook.args.join("\n");
+  form.shell = hook.shell ?? "";
+  form.timeoutSeconds = Math.round(hook.timeoutMs / 1000);
+  form.turnCompleted = hook.triggers.turn.completed;
+  form.turnError = hook.triggers.turn.error;
+  form.turnInterrupted = hook.triggers.turn.interrupted;
+  form.orchestrationCompleted = hook.triggers.orchestration.completed;
+  form.orchestrationFailed = hook.triggers.orchestration.failed;
+  form.orchestrationCancelled = hook.triggers.orchestration.cancelled;
+  form.taskSuccess = hook.triggers.scheduledTask.success;
+  form.taskFailed = hook.triggers.scheduledTask.failed;
+  form.taskTimeout = hook.triggers.scheduledTask.timeout;
+  errorMessage.value = null;
+  testResult.value = null;
+}
+
+function openCreate(): void {
+  resetForm();
+  modalOpen.value = true;
+}
+
+function openEdit(hook: CompletionHookView): void {
+  applyHook(hook);
+  modalOpen.value = true;
+}
+
+function buildTriggers(): CompletionHookTriggers {
+  return {
+    turn: { completed: form.turnCompleted, error: form.turnError, interrupted: form.turnInterrupted },
+    orchestration: { completed: form.orchestrationCompleted, failed: form.orchestrationFailed, cancelled: form.orchestrationCancelled },
+    scheduledTask: { success: form.taskSuccess, failed: form.taskFailed, timeout: form.taskTimeout },
+  };
+}
+
+/** 表单收敛为保存/测试输入；args 每行一个。 */
+function buildInput(): CompletionHookInput {
+  return {
+    id: form.id || null,
+    name: form.name.trim(),
+    enabled: form.enabled,
+    command: form.command.trim(),
+    args: form.argsText.split("\n").map(item => item.trim()).filter(Boolean),
+    shell: form.shell === "" ? null : form.shell,
+    timeoutMs: Math.max(1, Math.min(120, Math.round(form.timeoutSeconds))) * 1000,
+    triggers: buildTriggers(),
+  };
+}
+
+/** 从禁用切换为启用时确认脚本执行风险。 */
 async function confirmEnable(): Promise<boolean> {
-  if (!form.enabled || loadedEnabled.value) return true;
+  const current = hooks.value.find(item => item.id === form.id);
+  if (!form.enabled || (current?.enabled && form.id)) return true;
   return await new Promise<boolean>((resolve) => {
     Modal.confirm({
       title: "启用会话钩子？",
@@ -132,52 +280,121 @@ async function confirmEnable(): Promise<boolean> {
   });
 }
 
-/** 保存配置；启用状态变化时先确认风险。 */
 async function handleSave(): Promise<void> {
   if (!canUse.value) return;
   if (!await confirmEnable()) return;
   saving.value = true;
+  errorMessage.value = null;
   try {
-    const res = await saveCompletionHook(ctx.value, buildConfig());
+    const res = await upsertCompletionHook(buildInput());
     if (!res.ok) {
-      message.error(res.message);
+      errorMessage.value = res.message;
       return;
     }
-    applyConfig(res.config);
-    testResult.value = null;
-    message.success("会话钩子配置已保存");
+    applyHook(res.hook);
+    modalOpen.value = false;
+    message.success(form.id ? "会话钩子已保存" : "会话钩子已创建");
+    await load();
   } catch (error) {
-    message.error(error instanceof Error ? error.message : "会话钩子配置保存失败");
+    errorMessage.value = error instanceof Error ? error.message : "会话钩子保存失败";
   } finally {
     saving.value = false;
   }
 }
 
-/** 测试运行当前表单，不写投递记录。 */
 async function handleTest(): Promise<void> {
   if (!canUse.value) return;
   testing.value = true;
+  errorMessage.value = null;
   testResult.value = null;
   try {
-    const res = await testCompletionHook(ctx.value, buildConfig(), effectiveWorkspaceId.value || null);
+    const res = await testCompletionHook(buildInput(), effectiveWorkspaceId.value || null);
     if (!res.ok) {
-      message.error(res.message);
+      errorMessage.value = res.message;
       return;
     }
     testResult.value = res;
   } catch (error) {
-    message.error(error instanceof Error ? error.message : "会话钩子测试运行失败");
+    errorMessage.value = error instanceof Error ? error.message : "会话钩子测试运行失败";
   } finally {
     testing.value = false;
   }
 }
 
-const testResultType = computed(() => {
-  const result = testResult.value;
-  if (!result) return "info" as const;
-  // 退出码为 null（被信号终止）同样算失败，不显示成功。
-  return result.timedOut || result.exitCode !== 0 ? "warning" as const : "success" as const;
-});
+async function handleToggle(hook: CompletionHookView, checked: boolean): Promise<void> {
+  if (!canUse.value || togglingId.value) return;
+  togglingId.value = hook.id;
+  try {
+    const res = await setCompletionHookEnabled(hook.id, checked);
+    if (!res.ok) {
+      message.error(res.message);
+      return;
+    }
+    const index = hooks.value.findIndex(item => item.id === hook.id);
+    if (index >= 0) hooks.value[index] = res.hook;
+  } catch (error) {
+    message.error(error instanceof Error ? error.message : "会话钩子状态更新失败");
+  } finally {
+    togglingId.value = null;
+  }
+}
+
+function confirmDelete(hook: CompletionHookView): void {
+  Modal.confirm({
+    title: "删除会话钩子",
+    content: `确认删除“${hook.name}”？已有运行记录会保留。`,
+    okText: "删除",
+    okType: "danger",
+    cancelText: "取消",
+    onOk: async () => {
+      deletingId.value = hook.id;
+      try {
+        const res = await deleteCompletionHook(hook.id);
+        if (!res.ok) throw new Error(res.message);
+        message.success("会话钩子已删除");
+        await load();
+        if (runsHookId.value === hook.id) {
+          runsHookId.value = null;
+          runsHookName.value = "";
+          runsPage.value = 1;
+          if (activeView.value === "runs") await loadRuns();
+        }
+      } finally {
+        deletingId.value = null;
+      }
+    },
+  });
+}
+
+async function openRuns(hook: CompletionHookView): Promise<void> {
+  activeView.value = "runs";
+  runsHookId.value = hook.id;
+  runsHookName.value = hook.name;
+  runsPage.value = 1;
+  await loadRuns();
+}
+
+async function clearRunsFilter(): Promise<void> {
+  runsHookId.value = null;
+  runsHookName.value = "";
+  runsPage.value = 1;
+  await loadRuns();
+}
+
+async function handleRunsPageChange(page: { current?: number }): Promise<void> {
+  runsPage.value = page.current ?? 1;
+  await loadRuns();
+}
+
+async function handleViewChange(key: string | number): Promise<void> {
+  if (key === "runs") await loadRuns();
+}
+
+/** 工具栏刷新按当前视图分别重载。 */
+async function refresh(): Promise<void> {
+  if (activeView.value === "runs") await loadRuns();
+  else await load();
+}
 
 onMounted(() => { if (props.active) void load(); });
 watch(() => props.active, (active) => { if (active) void load(); });
@@ -196,100 +413,216 @@ watch(() => props.active, (active) => { if (active) void load(); });
       <template #action><a-button size="small" @click="load">重试</a-button></template>
     </a-alert>
 
-    <a-spin :spinning="loading">
-      <a-collapse class="completion-hook__guide" :bordered="false">
-        <a-collapse-panel key="guide" header="使用说明">
-          <div class="completion-hook__guide-body">
-            <p><strong>触发时机</strong></p>
-            <ul>
-              <li>会话：正常完成、真实错误、用户主动停止；</li>
-              <li>编排：完成、失败、用户取消；</li>
-              <li>计划任务：脚本任务成功、失败、超时。</li>
-            </ul>
-            <p>不触发：桌面更新/退出中断、客户端重启收敛、切换 Key 或工作区等系统操作；计划任务的 workflow 类型在启动时不触发，由编排完成事件覆盖。</p>
-            <p><strong>执行方式</strong></p>
-            <p>脚本在本机 Client 内以当前系统用户权限执行，配置只保存在本机，不上传 Server。完整事件 JSON 通过 stdin 传入，同时注入以下环境变量：</p>
-            <ul class="completion-hook__vars">
-              <li><code>CODEFLOW_HOOK_SOURCE</code>：turn / orchestration / scheduled_task</li>
-              <li><code>CODEFLOW_HOOK_STATUS</code>：completed / error / interrupted / failed / cancelled / success / timeout</li>
-              <li><code>CODEFLOW_WORKSPACE_ID</code>、<code>CODEFLOW_WORKSPACE_PATH</code></li>
-              <li><code>CODEFLOW_THREAD_ID</code>、<code>CODEFLOW_TURN_ID</code>、<code>CODEFLOW_ENGINE</code></li>
-              <li><code>CODEFLOW_INSTANCE_ID</code>、<code>CODEFLOW_TASK_ID</code>、<code>CODEFLOW_RUN_ID</code></li>
-            </ul>
-            <p><strong>示例</strong></p>
-            <pre class="completion-hook__example">Windows: powershell -NoProfile -ExecutionPolicy Bypass -File C:\hooks\notify.ps1
+    <div class="completion-hook__toolbar">
+      <div class="completion-hook__title">
+        <h2>会话钩子</h2>
+        <a-popover
+          trigger="click"
+          placement="bottomRight"
+          :overlay-style="{ width: '560px', maxWidth: 'calc(100vw - 32px)' }"
+        >
+          <template #content>
+            <div class="completion-hook__guide-body" :style="{ maxHeight: '60vh', overflow: 'auto' }">
+              <p><strong>触发时机</strong></p>
+              <ul>
+                <li>会话：正常完成、真实错误、用户主动停止；</li>
+                <li>编排：完成、失败、用户取消；</li>
+                <li>计划任务：脚本任务成功、失败、超时。</li>
+              </ul>
+              <p>不触发：桌面更新/退出中断、客户端重启收敛、切换 Key 或工作区等系统操作；计划任务的 workflow 类型在启动时不触发，由编排完成事件覆盖。</p>
+              <p><strong>执行方式</strong></p>
+              <p>脚本在本机 Client 内以当前系统用户权限执行，配置只保存在本机，不上传 Server。完整事件 JSON 通过 stdin 传入，同时注入以下环境变量：</p>
+              <ul class="completion-hook__vars">
+                <li><code>CODEFLOW_HOOK_SOURCE</code>：turn / orchestration / scheduled_task</li>
+                <li><code>CODEFLOW_HOOK_STATUS</code>：completed / error / interrupted / failed / cancelled / success / timeout</li>
+                <li><code>CODEFLOW_WORKSPACE_ID</code>、<code>CODEFLOW_WORKSPACE_PATH</code></li>
+                <li><code>CODEFLOW_THREAD_ID</code>、<code>CODEFLOW_TURN_ID</code>、<code>CODEFLOW_ENGINE</code></li>
+                <li><code>CODEFLOW_INSTANCE_ID</code>、<code>CODEFLOW_TASK_ID</code>、<code>CODEFLOW_RUN_ID</code></li>
+              </ul>
+              <p><strong>示例</strong></p>
+              <pre class="completion-hook__example">Windows: powershell -NoProfile -ExecutionPolicy Bypass -File C:\hooks\notify.ps1
 macOS:  bash /Users/me/hooks/notify.sh</pre>
-            <p><strong>限制</strong></p>
-            <ul>
-              <li>环境变量只注入 PATH、HOME、TEMP 等白名单，不继承 API Key 等凭据；</li>
-              <li>默认超时 30 秒，可配 1–120 秒；</li>
-              <li>最多 4 个并发，排队上限 32；</li>
-              <li>输出截断保存，日志不记录命令和参数；</li>
-              <li>脚本失败不影响任务终态；崩溃或更新时可能漏一次，不自动重试；</li>
-              <li>没有工作区的脚本任务，工作目录为 <code>~/.codeflowai/scheduled-tasks</code>。</li>
-            </ul>
-            <p><strong>测试运行</strong>：用模拟上下文执行当前表单配置，不写投递记录，也不影响真实任务。</p>
-          </div>
-        </a-collapse-panel>
-      </a-collapse>
+              <p><strong>限制</strong></p>
+              <ul>
+                <li>环境变量只注入 PATH、HOME、TEMP 等白名单，不继承 API Key 等凭据；</li>
+                <li>默认超时 30 秒，可配 1–120 秒；</li>
+                <li>最多 4 个并发，排队上限 32；</li>
+                <li>输出截断保存，日志不记录命令和参数；</li>
+                <li>脚本失败不影响任务终态；崩溃或更新时可能漏一次，不自动重试；</li>
+                <li>没有工作区的脚本任务，工作目录为 <code>~/.codeflowai/scheduled-tasks</code>。</li>
+              </ul>
+              <p><strong>测试运行</strong>：用模拟上下文执行当前表单配置，不写投递记录，也不影响真实任务。</p>
+            </div>
+          </template>
+          <a-button type="text" size="small" class="completion-hook__info" aria-label="使用说明">
+            <InfoCircleOutlined />
+          </a-button>
+        </a-popover>
+      </div>
+      <div class="completion-hook__actions">
+        <a-tag v-if="activeView === 'runs' && runsHookId" closable @close="clearRunsFilter">会话钩子：{{ runsHookName }}</a-tag>
+        <a-button :loading="activeView === 'runs' ? runsLoading : loading" @click="refresh">
+          <ReloadOutlined />
+          刷新
+        </a-button>
+        <a-button type="primary" :disabled="!canUse" @click="openCreate">
+          <PlusOutlined />
+          新建
+        </a-button>
+      </div>
+    </div>
 
+    <a-spin :spinning="loading">
+      <a-tabs v-model:activeKey="activeView" class="completion-hook__tabs" @change="handleViewChange">
+
+        <a-tab-pane key="hooks" tab="会话钩子">
+          <a-table
+            :columns="columns"
+            :data-source="hooks"
+            :pagination="false"
+            row-key="id"
+            size="small"
+            :locale="{ emptyText: '暂无会话钩子，点击「新建钩子」创建' }"
+          >
+            <template #bodyCell="{ column, record }">
+              <template v-if="column.key === 'name'">
+                <div class="completion-hook__name">{{ record.name }}</div>
+              </template>
+              <template v-else-if="column.key === 'command'">
+                <span class="completion-hook__command" :title="record.command">{{ record.command || "未配置命令" }}</span>
+              </template>
+              <template v-else-if="column.key === 'triggers'">
+                <span class="completion-hook__triggers-summary">{{ triggerSummary(record) }}</span>
+              </template>
+              <template v-else-if="column.key === 'enabled'">
+                <a-switch
+                  :checked="record.enabled"
+                  :loading="togglingId === record.id"
+                  :disabled="Boolean(togglingId) || !canUse"
+                  :aria-label="`启用 ${record.name}`"
+                  @change="(checked: boolean | string | number) => handleToggle(record, Boolean(checked))"
+                />
+              </template>
+              <template v-else-if="column.key === 'actions'">
+                <a-space>
+                  <a-button size="small" aria-label="编辑" @click="openEdit(record)">编辑</a-button>
+                  <a-button size="small" aria-label="运行记录" @click="openRuns(record)">记录</a-button>
+                  <a-button size="small" danger :loading="deletingId === record.id" aria-label="删除" @click="confirmDelete(record)">删除</a-button>
+                </a-space>
+              </template>
+            </template>
+          </a-table>
+        </a-tab-pane>
+
+        <a-tab-pane key="runs" tab="运行记录">
+          <a-table
+            :columns="runColumns"
+            :data-source="runs"
+            :pagination="pagination"
+            row-key="id"
+            size="small"
+            :loading="runsLoading"
+            :locale="{ emptyText: '暂无运行记录' }"
+            @change="handleRunsPageChange"
+          >
+            <template #bodyCell="{ column, record }">
+              <template v-if="column.key === 'createdAt'">{{ formatTime(record.createdAt) }}</template>
+              <template v-else-if="column.key === 'hookName'">{{ record.hookName }}</template>
+              <template v-else-if="column.key === 'source'">{{ runSourceLabel(record.source) }}</template>
+              <template v-else-if="column.key === 'state'">
+                <a-tag :color="runStateColor(record.state)">{{ runStateLabel(record.state) }}</a-tag>
+              </template>
+              <template v-else-if="column.key === 'exitCode'">{{ record.exitCode ?? "-" }}</template>
+              <template v-else-if="column.key === 'durationMs'">{{ record.durationMs == null ? "-" : `${record.durationMs} ms` }}</template>
+              <template v-else-if="column.key === 'errorCode'">{{ record.errorCode ?? "-" }}</template>
+            </template>
+          </a-table>
+        </a-tab-pane>
+      </a-tabs>
+    </a-spin>
+
+    <a-modal
+      v-model:open="modalOpen"
+      :title="form.id ? '编辑会话钩子' : '新建会话钩子'"
+      :width="720"
+      :footer="null"
+      destroy-on-close
+    >
       <a-form layout="vertical" :colon="false" :disabled="!canUse" class="completion-hook__form">
-        <a-form-item label="启用">
-          <a-switch v-model:checked="form.enabled" />
-        </a-form-item>
+        <a-alert v-if="errorMessage" class="completion-hook__modal-alert" type="error" show-icon :message="errorMessage" />
+        <a-row :gutter="12">
+          <a-col :span="16">
+            <a-form-item label="名称">
+              <a-input v-model:value="form.name" :maxlength="200" placeholder="例如：完成任务通知" />
+            </a-form-item>
+          </a-col>
+          <a-col :span="8">
+            <a-form-item label="启用">
+              <a-switch v-model:checked="form.enabled" />
+            </a-form-item>
+          </a-col>
+        </a-row>
         <a-form-item label="命令" extra="可执行文件或脚本路径；选择执行方式后会作为解释器参数执行">
           <a-input v-model:value="form.command" placeholder="例如 C:\hooks\notify.ps1 或 /Users/me/hooks/notify.sh" />
         </a-form-item>
         <a-form-item label="参数（每行一个）">
-          <a-textarea v-model:value="form.argsText" :rows="3" placeholder="可选，每行一个参数" />
+          <a-textarea
+            v-model:value="form.argsText"
+            :rows="4"
+            :placeholder="argsPlaceholder"
+          />
         </a-form-item>
-        <a-form-item label="执行方式">
-          <a-select v-model:value="form.shell" :options="shellOptions" />
-        </a-form-item>
-        <a-form-item label="超时（秒）">
-          <a-input-number v-model:value="form.timeoutSeconds" :min="1" :max="120" :precision="0" />
-        </a-form-item>
-
+        <a-row :gutter="12">
+          <a-col :span="14">
+            <a-form-item label="执行方式">
+              <a-select v-model:value="form.shell" :options="shellOptions" />
+            </a-form-item>
+          </a-col>
+          <a-col :span="10">
+            <a-form-item label="超时（秒）">
+              <a-input-number v-model:value="form.timeoutSeconds" :min="1" :max="120" :precision="0" />
+            </a-form-item>
+          </a-col>
+        </a-row>
         <a-form-item label="触发范围">
-          <div class="completion-hook__triggers">
-            <div>
-              <div class="completion-hook__group-title">会话</div>
+          <div class="completion-hook__trigger-groups">
+            <div class="completion-hook__trigger-group">
+              <span class="completion-hook__group-title">会话</span>
               <a-checkbox v-model:checked="form.turnCompleted">完成</a-checkbox>
               <a-checkbox v-model:checked="form.turnError">失败</a-checkbox>
               <a-checkbox v-model:checked="form.turnInterrupted">用户停止</a-checkbox>
             </div>
-            <div>
-              <div class="completion-hook__group-title">编排</div>
+            <div class="completion-hook__trigger-group">
+              <span class="completion-hook__group-title">编排</span>
               <a-checkbox v-model:checked="form.orchestrationCompleted">完成</a-checkbox>
               <a-checkbox v-model:checked="form.orchestrationFailed">失败</a-checkbox>
               <a-checkbox v-model:checked="form.orchestrationCancelled">取消</a-checkbox>
             </div>
-            <div>
-              <div class="completion-hook__group-title">计划任务（脚本）</div>
+            <div class="completion-hook__trigger-group">
+              <span class="completion-hook__group-title">计划任务</span>
               <a-checkbox v-model:checked="form.taskSuccess">成功</a-checkbox>
               <a-checkbox v-model:checked="form.taskFailed">失败</a-checkbox>
               <a-checkbox v-model:checked="form.taskTimeout">超时</a-checkbox>
             </div>
           </div>
         </a-form-item>
-
-        <a-space>
+        <a-space class="completion-hook__modal-actions">
           <a-button type="primary" :loading="saving" :disabled="!canUse" @click="handleSave">保存</a-button>
           <a-button :loading="testing" :disabled="!canUse || !form.command.trim()" @click="handleTest">测试运行</a-button>
+          <a-button @click="modalOpen = false">取消</a-button>
         </a-space>
+        <a-alert
+          v-if="testResult"
+          class="completion-hook__test-result"
+          :type="testResult.timedOut || testResult.exitCode !== 0 ? 'warning' : 'success'"
+          show-icon
+          :message="testResult.timedOut ? '测试运行超时' : testResult.exitCode === 0 ? '测试运行成功' : `测试运行结束，退出码 ${testResult.exitCode ?? 'unknown'}`"
+          :description="testResult.errorMessage || undefined"
+        >
+          <pre v-if="testResult.outputExcerpt" class="completion-hook__output">{{ testResult.outputExcerpt }}</pre>
+        </a-alert>
       </a-form>
-
-      <a-alert
-        v-if="testResult"
-        class="completion-hook__result"
-        :type="testResultType"
-        show-icon
-        :message="testResult.timedOut ? '测试运行超时' : testResult.exitCode === 0 ? '测试运行成功' : `测试运行结束，退出码 ${testResult.exitCode ?? 'unknown'}`"
-        :description="testResult.errorMessage || undefined"
-      >
-        <pre v-if="testResult.outputExcerpt" class="completion-hook__output">{{ testResult.outputExcerpt }}</pre>
-      </a-alert>
-    </a-spin>
+    </a-modal>
   </div>
 </template>
 
@@ -300,8 +633,35 @@ macOS:  bash /Users/me/hooks/notify.sh</pre>
   align-content: start;
 }
 
-.completion-hook__guide :deep(.ant-collapse-content-box) {
-  padding-top: 4px;
+.completion-hook__toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  width: 100%;
+}
+
+.completion-hook__title {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.completion-hook__title h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.completion-hook__info {
+  color: var(--app-muted);
+}
+
+.completion-hook__actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
 }
 
 .completion-hook__guide-body {
@@ -337,24 +697,57 @@ macOS:  bash /Users/me/hooks/notify.sh</pre>
   overflow-wrap: anywhere;
 }
 
-.completion-hook__form {
-  max-width: 720px;
+.completion-hook__tabs :deep(.ant-tabs-nav) {
+  margin-bottom: 12px;
 }
 
-.completion-hook__triggers {
-  display: grid;
-  gap: 12px;
-}
-
-.completion-hook__group-title {
-  margin-bottom: 4px;
-  color: var(--app-text);
-  font-size: 12px;
+.completion-hook__name {
   font-weight: 600;
 }
 
-.completion-hook__result :deep(.ant-alert-description) {
-  display: grid;
-  gap: 8px;
+.completion-hook__command,
+.completion-hook__triggers-summary {
+  color: var(--app-muted);
+  font-size: 12px;
+}
+
+.completion-hook__modal-alert {
+  margin-bottom: 10px;
+}
+
+.completion-hook__form :deep(.ant-form-item) {
+  margin-bottom: 10px;
+}
+
+.completion-hook__form :deep(.ant-form-item-label) {
+  padding-bottom: 2px;
+}
+
+.completion-hook__trigger-groups {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 22px;
+}
+
+.completion-hook__trigger-group {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.completion-hook__group-title {
+  margin-right: 4px;
+  color: var(--app-text);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.completion-hook__modal-actions {
+  margin-top: 2px;
+}
+
+.completion-hook__test-result {
+  margin-top: 12px;
 }
 </style>

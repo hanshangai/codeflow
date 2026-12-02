@@ -4892,8 +4892,7 @@ export class OrchestrationEngine {
           summary,
           instanceId: String(instance.id),
         };
-        const config = runner.prepare(event);
-        if (config) runner.dispatch(event, config);
+        for (const hook of runner.prepare(event)) runner.dispatch(event, hook);
       } catch (error) {
         // 钩子派发失败不影响编排终态；诊断写入再失败时不再扩散到进程边界。
         try {

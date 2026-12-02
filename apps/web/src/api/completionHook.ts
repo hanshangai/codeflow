@@ -1,39 +1,46 @@
 import type {
   ApiResult,
-  GetCompletionHookResponseBody,
-  SaveCompletionHookResponseBody,
+  CompletionHookInput,
+  DeleteCompletionHookResponseBody,
+  ListCompletionHookRunsRequestBody,
+  ListCompletionHookRunsResponseBody,
+  ListCompletionHooksResponseBody,
+  SetCompletionHookEnabledResponseBody,
   TestCompletionHookResponseBody,
-  UpdateCompletionHookConfigInput,
+  UpsertCompletionHookResponseBody,
 } from "@codeflowai/shared";
 
-import type { ApiRequestContext } from "./request";
-import { requestJson } from "./request";
+import { requestDesktopApi } from "../services/desktop";
 
-/** 读取本机全局会话钩子配置。 */
-export function getCompletionHook(
-  ctx: ApiRequestContext,
-  opts?: { signal?: AbortSignal },
-): Promise<ApiResult<GetCompletionHookResponseBody>> {
-  return requestJson<GetCompletionHookResponseBody>(ctx, { method: "GET", path: "/api/client/completion-hook", signal: opts?.signal });
+/** 读取本机全部会话钩子。 */
+export function listCompletionHooks(): Promise<ApiResult<ListCompletionHooksResponseBody>> {
+  return requestDesktopApi<ListCompletionHooksResponseBody>({ method: "completionHook.list", body: {} });
 }
 
-/** 保存本机全局会话钩子配置。 */
-export function saveCompletionHook(
-  ctx: ApiRequestContext,
-  config: UpdateCompletionHookConfigInput,
-): Promise<ApiResult<SaveCompletionHookResponseBody>> {
-  return requestJson<SaveCompletionHookResponseBody>(ctx, { method: "POST", path: "/api/client/completion-hook", body: { config } });
+/** 新建或更新一个会话钩子。 */
+export function upsertCompletionHook(hook: CompletionHookInput): Promise<ApiResult<UpsertCompletionHookResponseBody>> {
+  return requestDesktopApi<UpsertCompletionHookResponseBody>({ method: "completionHook.upsert", body: { hook } });
 }
 
-/** 测试运行当前表单配置；不写投递记录。 */
-export function testCompletionHook(
-  ctx: ApiRequestContext,
-  config: UpdateCompletionHookConfigInput,
-  workspaceId: string | null,
-): Promise<ApiResult<TestCompletionHookResponseBody>> {
-  return requestJson<TestCompletionHookResponseBody>(ctx, {
-    method: "POST",
-    path: "/api/client/completion-hook/test",
-    body: { config, ...(workspaceId ? { workspaceId } : {}) },
+/** 删除钩子，运行记录保留。 */
+export function deleteCompletionHook(id: string): Promise<ApiResult<DeleteCompletionHookResponseBody>> {
+  return requestDesktopApi<DeleteCompletionHookResponseBody>({ method: "completionHook.delete", body: { id } });
+}
+
+/** 只切换启用状态。 */
+export function setCompletionHookEnabled(id: string, enabled: boolean): Promise<ApiResult<SetCompletionHookEnabledResponseBody>> {
+  return requestDesktopApi<SetCompletionHookEnabledResponseBody>({ method: "completionHook.setEnabled", body: { id, enabled } });
+}
+
+/** 分页读取运行记录，可按钩子过滤。 */
+export function listCompletionHookRuns(body: ListCompletionHookRunsRequestBody): Promise<ApiResult<ListCompletionHookRunsResponseBody>> {
+  return requestDesktopApi<ListCompletionHookRunsResponseBody>({ method: "completionHook.runs", body });
+}
+
+/** 测试运行当前表单，不写投递记录。 */
+export function testCompletionHook(hook: CompletionHookInput, workspaceId: string | null): Promise<ApiResult<TestCompletionHookResponseBody>> {
+  return requestDesktopApi<TestCompletionHookResponseBody>({
+    method: "completionHook.test",
+    body: { hook, ...(workspaceId ? { workspaceId } : {}) },
   });
 }

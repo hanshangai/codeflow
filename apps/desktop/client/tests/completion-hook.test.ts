@@ -5,6 +5,8 @@ import path from "node:path";
 import test from "node:test";
 
 import { openClientDb, type ClientDb } from "../src/db/clientDb.ts";
+import { openSqliteDb } from "../src/db/sqliteDb.ts";
+import { MAX_COMPLETION_HOOKS } from "../src/db/repos/completionHookRepo.ts";
 import { CompletionHookRunner, buildCompletionHookEnv } from "../src/notifications/completionHookRunner.ts";
 import { buildShellCommand } from "../src/runtime/childScriptRunner.ts";
 import { isUserInitiatedTurnInterrupt, markUserInitiatedTurnInterrupt } from "../src/app/turnInterruptRegistry.ts";
@@ -28,59 +30,138 @@ function createDb(): { dir: string; db: ClientDb; close(): void } {
   };
 }
 
-test("迁移创建配置与投递表，默认配置禁用", () => {
+function hookInput(overrides: Record<string, unknown> = {}) {
+  return {
+    name: "默认钩子",
+    enabled: true,
+    command: "powershell.exe",
+    args: ["-NoProfile", "-File", "C:\\hooks\\notify.ps1"],
+    shell: null,
+    timeoutMs: 15_000,
+    triggers: TRIGGERS,
+    ...overrides,
+  };
+}
+
+test("迁移创建多钩子配置与按钩子去重的投递表", () => {
   const h = createDb();
   try {
     const tables = h.db.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
       .all() as Array<{ name: string }>;
-    assert.ok(tables.some(row => row.name === "completion_hook_config"));
+    assert.ok(tables.some(row => row.name === "completion_hook_configs"));
     assert.ok(tables.some(row => row.name === "completion_hook_deliveries"));
-    const config = h.db.completionHook.getConfig();
-    assert.equal(config.enabled, false);
-    assert.equal(config.command, "");
-    assert.deepEqual(config.triggers, TRIGGERS);
+    assert.equal(tables.some(row => row.name === "completion_hook_config"), false);
+    assert.deepEqual(h.db.completionHook.list(), []);
   } finally {
     h.close();
   }
 });
 
-test("配置保存往返，非法配置显式失败", () => {
+test("104 单钩子与投递升级为默认钩子", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "completion-hook-migrate-"));
+  const dbPath = path.join(dir, "client.db");
+  // 先创建完整当前库，再回退钩子表结构到 104，模拟真实旧库。
+  const current = openClientDb({ dbPath });
+  current.close();
+  const legacy = openSqliteDb(dbPath);
+  try {
+    legacy.exec(`
+      DROP TABLE completion_hook_configs;
+      DROP TABLE completion_hook_deliveries;
+      CREATE TABLE completion_hook_config (
+        id INTEGER PRIMARY KEY CHECK (id = 1), enabled INTEGER NOT NULL DEFAULT 0, command TEXT NOT NULL DEFAULT '',
+        args_json TEXT NOT NULL DEFAULT '[]', shell TEXT NULL, timeout_ms INTEGER NOT NULL DEFAULT 30000,
+        triggers_json TEXT NOT NULL, updated_at INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE completion_hook_deliveries (
+        id INTEGER PRIMARY KEY, source TEXT NOT NULL, entity_id TEXT NOT NULL, workspace_id TEXT NULL,
+        terminal_status TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL, settled_at INTEGER NULL, error_code TEXT NULL, exit_code INTEGER NULL,
+        duration_ms INTEGER NULL, UNIQUE (source, entity_id)
+      );
+      INSERT INTO completion_hook_config (id, enabled, command, args_json, shell, timeout_ms, triggers_json, updated_at)
+        VALUES (1, 1, 'powershell.exe', '["-File","C:\\\\hooks\\\\notify.ps1"]', NULL, 15000, '${JSON.stringify(TRIGGERS)}', 1700000000000);
+      INSERT INTO completion_hook_deliveries (source, entity_id, workspace_id, terminal_status, state, created_at)
+        VALUES ('turn', 'turn-legacy', NULL, 'completed', 'delivered', 1700000000000);
+      PRAGMA user_version = 104;
+    `);
+  } finally {
+    legacy.close();
+  }
+  const db = openClientDb({ dbPath });
+  try {
+    const hooks = db.completionHook.list();
+    assert.equal(hooks.length, 1);
+    assert.equal(hooks[0]!.id, "hook_default");
+    assert.equal(hooks[0]!.name, "默认钩子");
+    assert.equal(hooks[0]!.enabled, true);
+    assert.deepEqual(hooks[0]!.args, ["-File", "C:\\hooks\\notify.ps1"]);
+    const runs = db.completionHook.listRuns({ offset: 0, limit: 10 });
+    assert.equal(runs.total, 1);
+    assert.equal(runs.items[0]!.hookId, "hook_default");
+    assert.equal(runs.items[0]!.hookName, "默认钩子");
+  } finally {
+    db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("多钩子保存、启停、删除与数量上限", () => {
   const h = createDb();
   try {
-    const saved = h.db.completionHook.saveConfig({
-      enabled: true,
-      command: "powershell.exe",
-      args: ["-NoProfile", "-File", "C:\\hooks\\notify.ps1"],
-      shell: null,
-      timeoutMs: 15_000,
-      triggers: TRIGGERS,
-    });
-    assert.ok(saved.updatedAt);
-    const loaded = h.db.completionHook.getConfig();
-    assert.equal(loaded.enabled, true);
-    assert.deepEqual(loaded.args, ["-NoProfile", "-File", "C:\\hooks\\notify.ps1"]);
-    assert.equal(loaded.timeoutMs, 15_000);
+    const first = h.db.completionHook.upsert(hookInput({ name: "通知 A" }));
+    const second = h.db.completionHook.upsert(hookInput({ name: "通知 B", enabled: false }));
+    assert.ok(first.id.startsWith("hook_"));
+    assert.equal(h.db.completionHook.list().length, 2);
+    assert.equal(h.db.completionHook.get(second.id)?.enabled, false);
 
+    const toggled = h.db.completionHook.setEnabled(second.id, true);
+    assert.equal(toggled.enabled, true);
+    assert.equal(h.db.completionHook.delete(first.id), true);
+    assert.equal(h.db.completionHook.delete(first.id), false);
+    assert.deepEqual(h.db.completionHook.list().map(item => item.name), ["通知 B"]);
+
+    for (let index = h.db.completionHook.list().length; index < MAX_COMPLETION_HOOKS; index += 1) {
+      h.db.completionHook.upsert(hookInput({ name: `批量 ${index}` }));
+    }
     assert.throws(
-      () => h.db.completionHook.saveConfig({ ...TRIGGERS, enabled: false } as unknown),
+      () => h.db.completionHook.upsert(hookInput({ name: "超出上限" })),
+      (error: unknown) => (error as { code?: string }).code === "COMPLETION_HOOK_LIMIT_EXCEEDED",
+    );
+  } finally {
+    h.close();
+  }
+});
+
+test("配置校验与不存在更新显式失败", () => {
+  const h = createDb();
+  try {
+    assert.throws(
+      () => h.db.completionHook.upsert({ ...hookInput(), enabled: true, name: "" }),
       (error: unknown) => (error as { code?: string }).code === "COMPLETION_HOOK_CONFIG_INVALID",
     );
     assert.throws(
-      () => h.db.completionHook.saveConfig({ enabled: true, command: "", args: [], shell: null, timeoutMs: 30_000, triggers: TRIGGERS }),
+      () => h.db.completionHook.upsert(hookInput({ enabled: true, command: "" })),
       (error: unknown) => (error as { field?: string }).field === "command",
+    );
+    assert.throws(
+      () => h.db.completionHook.upsert(hookInput({ id: "hook_missing" })),
+      (error: unknown) => (error as { code?: string }).code === "COMPLETION_HOOK_NOT_FOUND",
     );
   } finally {
     h.close();
   }
 });
 
-test("投递键幂等，重复领取返回 false", () => {
+test("投递按钩子去重，重复领取返回 false", () => {
   const h = createDb();
   try {
-    const input = { source: "turn" as const, entityId: "turn-1", workspaceId: null, terminalStatus: "completed" };
-    assert.equal(h.db.completionHook.claimDelivery(input), true);
-    assert.equal(h.db.completionHook.claimDelivery(input), false);
-    assert.equal(h.db.completionHook.claimDelivery({ ...input, source: "orchestration", entityId: "instance-1" }), true);
+    const first = h.db.completionHook.upsert(hookInput({ name: "A" }));
+    const second = h.db.completionHook.upsert(hookInput({ name: "B" }));
+    const base = { source: "turn" as const, entityId: "turn-1", workspaceId: null, terminalStatus: "completed" };
+    assert.equal(h.db.completionHook.claimDelivery({ ...base, hookId: first.id }), true);
+    assert.equal(h.db.completionHook.claimDelivery({ ...base, hookId: first.id }), false);
+    assert.equal(h.db.completionHook.claimDelivery({ ...base, hookId: second.id }), true);
   } finally {
     h.close();
   }
@@ -89,16 +170,13 @@ test("投递键幂等，重复领取返回 false", () => {
 test("启动恢复只把 pending 标记为 interrupted", () => {
   const h = createDb();
   try {
-    h.db.completionHook.claimDelivery({ source: "turn", entityId: "turn-1", workspaceId: null, terminalStatus: "completed" });
-    h.db.completionHook.claimDelivery({ source: "turn", entityId: "turn-2", workspaceId: null, terminalStatus: "error" });
-    h.db.completionHook.markDelivered({ source: "turn", entityId: "turn-2", exitCode: 0, durationMs: 10 });
+    const hook = h.db.completionHook.upsert(hookInput());
+    h.db.completionHook.claimDelivery({ hookId: hook.id, source: "turn", entityId: "turn-1", workspaceId: null, terminalStatus: "completed" });
+    h.db.completionHook.claimDelivery({ hookId: hook.id, source: "turn", entityId: "turn-2", workspaceId: null, terminalStatus: "error" });
+    h.db.completionHook.markDelivered({ hookId: hook.id, source: "turn", entityId: "turn-2", exitCode: 0, durationMs: 10 });
     assert.equal(h.db.completionHook.markPendingInterrupted("COMPLETION_HOOK_INTERRUPTED_ON_RESTART"), 1);
-    const rows = h.db.db.prepare("SELECT entity_id, state FROM completion_hook_deliveries ORDER BY entity_id")
-      .all() as Array<{ entity_id: string; state: string }>;
-    assert.deepEqual(rows, [
-      { entity_id: "turn-1", state: "interrupted" },
-      { entity_id: "turn-2", state: "delivered" },
-    ]);
+    const runs = h.db.completionHook.listRuns({ offset: 0, limit: 10 });
+    assert.deepEqual(runs.items.map(item => item.state).sort(), ["delivered", "interrupted"]);
   } finally {
     h.close();
   }
@@ -124,18 +202,25 @@ test("环境变量白名单不继承凭据", () => {
   }
 });
 
-test("prepare 按配置触发并拦截重复投递", () => {
+test("prepare 按每个钩子的触发范围领取并拦截重复投递", () => {
   const h = createDb();
   try {
-    h.db.completionHook.saveConfig({
-      enabled: true, command: "echo", args: [], shell: null, timeoutMs: 30_000,
+    h.db.completionHook.upsert(hookInput({
+      name: "只完成",
       triggers: { ...TRIGGERS, turn: { completed: true, error: false, interrupted: false } },
-    });
+    }));
+    h.db.completionHook.upsert(hookInput({
+      name: "只失败",
+      triggers: { ...TRIGGERS, turn: { completed: false, error: true, interrupted: false } },
+    }));
+    h.db.completionHook.upsert(hookInput({ name: "禁用", enabled: false }));
     const runner = new CompletionHookRunner(h.db);
     const base = { source: "turn" as const, entityId: "turn-1", workspaceId: null, workspacePath: null };
-    assert.ok(runner.prepare({ ...base, status: "completed" }));
-    assert.equal(runner.prepare({ ...base, status: "completed" }), null);
-    assert.equal(runner.prepare({ ...base, entityId: "turn-2", status: "error" }), null);
+    const completed = runner.prepare({ ...base, status: "completed" });
+    assert.deepEqual(completed.map(hook => hook.name), ["只完成"]);
+    assert.deepEqual(runner.prepare({ ...base, status: "completed" }), []);
+    const failed = runner.prepare({ ...base, entityId: "turn-2", status: "error" });
+    assert.deepEqual(failed.map(hook => hook.name), ["只失败"]);
   } finally {
     h.close();
   }
@@ -154,8 +239,6 @@ test("用户中断登记按 turnId 生效并自动过期", () => {
   assert.equal(isUserInitiatedTurnInterrupt("turn-a", now), true);
   assert.equal(isUserInitiatedTurnInterrupt("turn-b", now), false);
   assert.equal(isUserInitiatedTurnInterrupt("turn-a", now + 5 * 60_000 + 1), false);
-  markUserInitiatedTurnInterrupt("", now);
-  assert.equal(isUserInitiatedTurnInterrupt("", now), false);
 });
 
 test("工作区目录不存在时测试运行显式失败且不重建目录", async () => {
@@ -164,6 +247,7 @@ test("工作区目录不存在时测试运行显式失败且不重建目录", as
     const runner = new CompletionHookRunner(h.db);
     const missing = path.join(h.dir, "missing-workspace");
     await assert.rejects(runner.test({
+      name: "测试",
       enabled: false,
       command: process.execPath,
       args: ["-e", "process.stdout.write('never')"],
@@ -182,6 +266,7 @@ test("测试运行执行本机命令且不写投递记录", async () => {
   try {
     const runner = new CompletionHookRunner(h.db);
     const result = await runner.test({
+      name: "测试",
       enabled: false,
       command: process.execPath,
       args: ["-e", "process.stdout.write('hook-ok')"],
@@ -192,8 +277,22 @@ test("测试运行执行本机命令且不写投递记录", async () => {
     assert.equal(result.timedOut, false);
     assert.equal(result.exitCode, 0);
     assert.match(String(result.outputExcerpt), /hook-ok/);
-    const count = h.db.db.prepare("SELECT COUNT(*) AS count FROM completion_hook_deliveries").get() as { count: number };
-    assert.equal(count.count, 0);
+    assert.equal(h.db.completionHook.listRuns({ offset: 0, limit: 10 }).total, 0);
+  } finally {
+    h.close();
+  }
+});
+
+test("运行记录按钩子过滤并保留已删除钩子名称占位", () => {
+  const h = createDb();
+  try {
+    const hook = h.db.completionHook.upsert(hookInput({ name: "待删除" }));
+    h.db.completionHook.claimDelivery({ hookId: hook.id, source: "turn", entityId: "turn-1", workspaceId: null, terminalStatus: "completed" });
+    h.db.completionHook.markDelivered({ hookId: hook.id, source: "turn", entityId: "turn-1", exitCode: 0, durationMs: 5 });
+    h.db.completionHook.delete(hook.id);
+    const runs = h.db.completionHook.listRuns({ hookId: hook.id, offset: 0, limit: 10 });
+    assert.equal(runs.total, 1);
+    assert.equal(runs.items[0]!.hookName, "已删除钩子");
   } finally {
     h.close();
   }

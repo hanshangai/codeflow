@@ -114,7 +114,7 @@ function renderedAdminElements(isDesktop: boolean, hasActiveSession: boolean, ac
   const render = new Function("Vue", compiled.code)({ ...vue, resolveComponent: (name: string) => name }) as (context: object, cache: unknown[]) => vue.VNode;
   const tree = render(vue.proxyRefs({ config, admin, hasServerSession, activePanelNeedsLogin, groupedMenuSections: [],
     settingsPanelsScopeKey: "test",
-    showLayoutSuperAdminBadge: false, contentUsesInternalScroll: false, contentUsesCompactFlow: false }), []);
+    showLayoutSuperAdminBadge: false, contentUsesInternalScroll: false }), []);
   const nodes: vue.VNode[] = [];
   const visit = (node: vue.VNode): void => {
     nodes.push(node);
@@ -125,6 +125,15 @@ function renderedAdminElements(isDesktop: boolean, hasActiveSession: boolean, ac
   visit(tree);
   return nodes;
 }
+
+test("登录提示在内容区水平与垂直居中，且内容区不被 compact-flow 收缩", () => {
+  assert.doesNotMatch(adminLayoutSource, /admin-layout__content--compact-flow/u);
+  const rule = adminLayoutSource.match(/\.admin-layout__login-hint \{([^}]*)\}/u);
+  assert.ok(rule, "登录提示必须有布局规则");
+  assert.match(rule[1]!, /align-items:\s*center/u);
+  assert.match(rule[1]!, /justify-content:\s*center/u);
+  assert.match(rule[1]!, /flex:\s*1 1 auto/u);
+});
 
 test("settings shell blocks cloud panels while desktop metrics and local tasks remain available", () => {
   for (const desktop of [false, true]) {

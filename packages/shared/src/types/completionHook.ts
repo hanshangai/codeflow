@@ -1,4 +1,4 @@
-/** 本机全局「会话钩子」配置与 Client API 契约。 */
+/** 本机全局「会话钩子」配置、运行记录与 Client API 契约。 */
 
 /** 触发来源：普通会话、编排实例、计划任务。 */
 export type CompletionHookSource = "turn" | "orchestration" | "scheduled_task";
@@ -12,24 +12,68 @@ export type CompletionHookTriggers = {
   scheduledTask: { success: boolean; failed: boolean; timeout: boolean };
 };
 
-/** 前端可编辑的配置视图；command/args 只存本机，不经 Server。 */
-export type CompletionHookConfigView = {
+/** 已保存的钩子视图。 */
+export type CompletionHookView = {
+  id: string;
+  name: string;
   enabled: boolean;
   command: string;
   args: string[];
   shell: CompletionHookShell | null;
   timeoutMs: number;
   triggers: CompletionHookTriggers;
-  updatedAt: number | null;
+  createdAt: number;
+  updatedAt: number;
 };
 
-export type UpdateCompletionHookConfigInput = Omit<CompletionHookConfigView, "updatedAt">;
+/** 新建或编辑钩子的输入；id 缺省表示新建。 */
+export type CompletionHookInput = {
+  id?: string | null;
+  name: string;
+  enabled: boolean;
+  command: string;
+  args: string[];
+  shell: CompletionHookShell | null;
+  timeoutMs: number;
+  triggers: CompletionHookTriggers;
+};
 
-export type GetCompletionHookResponseBody = { config: CompletionHookConfigView };
+/** 一次投递的运行记录；状态与投递表一致。 */
+export type CompletionHookRunState = "pending" | "delivered" | "failed" | "interrupted";
 
-export type SaveCompletionHookResponseBody = { config: CompletionHookConfigView };
+export type CompletionHookRunItem = {
+  id: number;
+  hookId: string;
+  hookName: string;
+  source: CompletionHookSource;
+  entityId: string;
+  workspaceId: string | null;
+  terminalStatus: string;
+  state: CompletionHookRunState;
+  createdAt: number;
+  settledAt: number | null;
+  exitCode: number | null;
+  durationMs: number | null;
+  errorCode: string | null;
+};
 
-/** 测试运行不写投递记录，只在当前本机执行一次配置的脚本。 */
+export type ListCompletionHooksResponseBody = { hooks: CompletionHookView[] };
+
+export type UpsertCompletionHookRequestBody = { hook: CompletionHookInput };
+export type UpsertCompletionHookResponseBody = { hook: CompletionHookView };
+
+export type DeleteCompletionHookRequestBody = { id: string };
+export type DeleteCompletionHookResponseBody = { deleted: boolean };
+
+export type SetCompletionHookEnabledRequestBody = { id: string; enabled: boolean };
+export type SetCompletionHookEnabledResponseBody = { hook: CompletionHookView };
+
+export type ListCompletionHookRunsRequestBody = { hookId?: string | null; offset: number; limit: number };
+export type ListCompletionHookRunsResponseBody = { items: CompletionHookRunItem[]; total: number };
+
+/** 测试运行当前表单；不写投递记录。 */
+export type TestCompletionHookRequestBody = { hook: CompletionHookInput; workspaceId?: string | null };
+
 export type TestCompletionHookResponseBody = {
   exitCode: number | null;
   timedOut: boolean;

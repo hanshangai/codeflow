@@ -14,6 +14,7 @@ import {
   LogoutOutlined,
   ReloadOutlined,
   SafetyCertificateOutlined,
+  ThunderboltOutlined,
   ToolOutlined,
   UserOutlined,
 } from "@ant-design/icons-vue";
@@ -231,7 +232,7 @@ const connect = async () => {
         class="mobile-action-item"
         @click="emit('navigate', { type: 'admin', context: { panel: 'completion-hook' } })"
       >
-        <ToolOutlined class="mobile-action-item__icon" />
+        <ThunderboltOutlined class="mobile-action-item__icon" />
         <span class="mobile-action-item__label">会话钩子</span>
         <span class="mobile-action-item__desc">任务结束后执行本机脚本</span>
         <span class="mobile-action-item__arrow">→</span>

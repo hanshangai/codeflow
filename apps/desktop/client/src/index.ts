@@ -14,7 +14,7 @@ import {
   selectLatestRelayPricingCatalogSnapshot,
 } from "@codeflowai/shared";
 import type {
-  CompletionHookConfigView,
+  CompletionHookView,
   ConversationEventEnvelope,
   ConversationEventInput,
   EngineType,
@@ -3282,7 +3282,7 @@ async function main(options?: { apiKeyOverride?: unknown }) {
             }
           }, true);
         }, receipt.batchId);
-        for (const pending of hookDispatches) completionHookRunner.dispatch(pending.event, pending.config);
+        for (const pending of hookDispatches) completionHookRunner.dispatch(pending.event, pending.hook);
         batchPublicationScopes.set(receipt.batchId, localThreads);
       },
       publish() { throw new Error("LOCAL_EVENT_BATCH_PUBLISH_OWNER_REQUIRED"); },
@@ -4191,7 +4191,7 @@ type ThreadCompletionReminderRouting = {
 };
 
 /** 业务事务成功后派发的会话钩子；config 在事务前已领取。 */
-type CompletionHookDispatch = { event: CompletionHookEvent; config: CompletionHookConfigView };
+type CompletionHookDispatch = { event: CompletionHookEvent; hook: CompletionHookView };
 
 /** 会话终态转钩子事件；manual_interrupt 只认用户主动停止，transient_cleanup 不触发。 */
 function resolveThreadCompletionHookEvent(
@@ -4239,8 +4239,7 @@ function queueThreadCompletionHook(
   if (!runner || !dispatches) return;
   const hookEvent = resolveThreadCompletionHookEvent(ctx, event, turnId);
   if (!hookEvent) return;
-  const config = runner.prepare(hookEvent);
-  if (config) dispatches.push({ event: hookEvent, config });
+  for (const hook of runner.prepare(hookEvent)) dispatches.push({ event: hookEvent, hook });
 }
 
 /** 普通会话首次派生待查收时上报 Server，由 Server 按目标用户配置发送外部通知。 */

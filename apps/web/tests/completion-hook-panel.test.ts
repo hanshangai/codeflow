@@ -19,6 +19,21 @@ test("会话钩子面板包含使用说明、变量与测试运行", () => {
   assert.match(source, /会话、编排与计划任务|会话：正常完成/);
 });
 
+test("会话钩子面板支持列表、新建编辑与运行记录", () => {
+  const source = read("src/features/settings/components/completion-hook-panel.vue");
+  assert.match(source, /PlusOutlined/);
+  assert.match(source, /ReloadOutlined/);
+  assert.match(source, /<a-popover/);
+  assert.match(source, /aria-label="使用说明"/);
+  assert.match(source, /key="hooks" tab="会话钩子"/);
+  assert.match(source, /key="runs" tab="运行记录"/);
+  assert.match(source, /<a-table/);
+  assert.match(source, /setCompletionHookEnabled/);
+  assert.match(source, /deleteCompletionHook/);
+  assert.match(source, /listCompletionHookRuns/);
+  assert.match(source, /记录/);
+});
+
 test("系统设置面板提供会话钩子菜单与渲染", () => {
   const access = read("src/features/admin/systemPanelAccess.ts");
   assert.match(access, /"completion-hook": \{ key: "completion-hook", label: "会话钩子", group: "settings" \}/);

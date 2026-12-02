@@ -78,7 +78,7 @@ export function migrateClientDb(db: SqliteDb, options?: { scope: "application" |
     [72, applyV72],
     [76, applyV76], [77, applyV77], [78, applyV78], [79, applyV79], [80, applyV80], [81, applyV81],
     [82, applyV82], [83, applyV83], [84, applyV84], [84, createChatWorkflowTables],
-    [85, createWorkflowExecutionDefaultTables], [86, applyV86], [87, applyV87], [88, applyV88], [89, applyV89], [90, applyV90], [91, applyV91], [92, applyV92], [93, applyV93], [94, applyV94], [95, applyV95], [96, applyV96], [97, applyV97], [98, applyV98], [99, applyV99], [100, applyV100], [101, applyV101], [102, applyV102], [103, applyV103], [104, applyV104],
+    [85, createWorkflowExecutionDefaultTables], [86, applyV86], [87, applyV87], [88, applyV88], [89, applyV89], [90, applyV90], [91, applyV91], [92, applyV92], [93, applyV93], [94, applyV94], [95, applyV95], [96, applyV96], [97, applyV97], [98, applyV98], [99, applyV99], [100, applyV100], [101, applyV101], [102, applyV102], [103, applyV103], [104, applyV104], [105, applyV105],
   ];
   applyClientDbMigrations(db, migrations.filter(([version]) => current < version));
   repairKnownSchemaDrift(db);
@@ -411,13 +411,8 @@ function applyV103(db: SqliteDb): void {
       AND label NOT LIKE 'CodeFlow 内置中转%'`).run();
 }
 
-/** v104：本机全局「会话钩子」配置与投递幂等记录；不随工作区库迁移。 */
+/** v104：本机全局「会话钩子」单配置与投递记录；历史结构，v105 迁移为多钩子。 */
 function applyV104(db: SqliteDb): void {
-  createCompletionHookTables(db);
-}
-
-/** 幂等建表：配置单行 + 投递记录；投递键只按来源和实体，保证一个任务一次钩子。 */
-function createCompletionHookTables(db: SqliteDb): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS completion_hook_config (
       id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -447,6 +442,81 @@ function createCompletionHookTables(db: SqliteDb): void {
     );
     CREATE INDEX IF NOT EXISTS idx_completion_hook_deliveries_created_at
       ON completion_hook_deliveries(created_at);
+  `);
+}
+
+/** v105：单钩子配置迁移为多钩子；旧投递记录归入默认钩子。 */
+function applyV105(db: SqliteDb): void {
+  const hasOldConfig = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'completion_hook_config'").get());
+  const hasOldDeliveries = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'completion_hook_deliveries'").get());
+  const old = hasOldConfig
+    ? db.prepare("SELECT enabled, command, args_json, shell, timeout_ms, triggers_json, updated_at FROM completion_hook_config WHERE id = 1").get() as
+      { enabled: number; command: string; args_json: string; shell: string | null; timeout_ms: number; triggers_json: string; updated_at: number } | undefined
+    : undefined;
+  const legacyCount = hasOldDeliveries
+    ? Number((db.prepare("SELECT COUNT(*) AS count FROM completion_hook_deliveries").get() as { count: number }).count)
+    : 0;
+  if (hasOldDeliveries) db.exec("ALTER TABLE completion_hook_deliveries RENAME TO completion_hook_deliveries_legacy");
+  createCompletionHookTables(db);
+  const shouldCreateDefault = Boolean(old && (old.enabled === 1 || old.command.trim() || old.args_json !== "[]")) || legacyCount > 0;
+  if (shouldCreateDefault) {
+    const now = Number(old?.updated_at ?? 0) || Date.now();
+    db.prepare(`INSERT OR IGNORE INTO completion_hook_configs
+      (id, name, enabled, command, args_json, shell, timeout_ms, triggers_json, sort_order, created_at, updated_at)
+      VALUES ('hook_default', '默认钩子', ?, ?, ?, ?, ?, ?, 0, ?, ?)`)
+      .run(old?.enabled === 1 ? 1 : 0, String(old?.command ?? ""), String(old?.args_json ?? "[]"),
+        old?.shell ?? null, Number(old?.timeout_ms ?? 30_000), String(old?.triggers_json ?? DEFAULT_COMPLETION_HOOK_TRIGGERS_JSON), now, now);
+  }
+  if (hasOldDeliveries) {
+    db.exec(`INSERT OR IGNORE INTO completion_hook_deliveries
+      (id, hook_id, source, entity_id, workspace_id, terminal_status, state, attempts, created_at, settled_at, error_code, exit_code, duration_ms)
+      SELECT id, 'hook_default', source, entity_id, workspace_id, terminal_status, state, attempts, created_at, settled_at, error_code, exit_code, duration_ms
+      FROM completion_hook_deliveries_legacy`);
+    db.exec("DROP TABLE completion_hook_deliveries_legacy");
+  }
+  if (hasOldConfig) db.exec("DROP TABLE completion_hook_config");
+}
+
+const DEFAULT_COMPLETION_HOOK_TRIGGERS_JSON = '{"turn":{"completed":true,"error":true,"interrupted":true},"orchestration":{"completed":true,"failed":true,"cancelled":true},"scheduledTask":{"success":true,"failed":true,"timeout":true}}';
+
+/** 幂等建表：多钩子配置 + 按钩子、来源、实体去重的投递记录。 */
+function createCompletionHookTables(db: SqliteDb): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS completion_hook_configs (
+      id TEXT PRIMARY KEY CHECK (length(trim(id)) BETWEEN 1 AND 128),
+      name TEXT NOT NULL CHECK (length(trim(name)) BETWEEN 1 AND 200),
+      enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+      command TEXT NOT NULL DEFAULT '',
+      args_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(args_json)),
+      shell TEXT NULL CHECK (shell IS NULL OR shell IN ('powershell', 'cmd', 'bash', 'sh')),
+      timeout_ms INTEGER NOT NULL DEFAULT 30000 CHECK (timeout_ms BETWEEN 1000 AND 120000),
+      triggers_json TEXT NOT NULL DEFAULT '${DEFAULT_COMPLETION_HOOK_TRIGGERS_JSON}' CHECK (json_valid(triggers_json)),
+      sort_order INTEGER NOT NULL DEFAULT 0 CHECK (sort_order >= 0),
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_completion_hook_configs_order
+      ON completion_hook_configs(sort_order, created_at);
+    CREATE TABLE IF NOT EXISTS completion_hook_deliveries (
+      id INTEGER PRIMARY KEY,
+      hook_id TEXT NOT NULL CHECK (length(trim(hook_id)) > 0),
+      source TEXT NOT NULL CHECK (source IN ('turn', 'orchestration', 'scheduled_task')),
+      entity_id TEXT NOT NULL CHECK (length(trim(entity_id)) > 0),
+      workspace_id TEXT NULL,
+      terminal_status TEXT NOT NULL CHECK (length(trim(terminal_status)) > 0),
+      state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'delivered', 'failed', 'interrupted')),
+      attempts INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      settled_at INTEGER NULL,
+      error_code TEXT NULL,
+      exit_code INTEGER NULL,
+      duration_ms INTEGER NULL,
+      UNIQUE (hook_id, source, entity_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_completion_hook_deliveries_created_at
+      ON completion_hook_deliveries(created_at);
+    CREATE INDEX IF NOT EXISTS idx_completion_hook_deliveries_hook_created
+      ON completion_hook_deliveries(hook_id, created_at);
   `);
 }
 

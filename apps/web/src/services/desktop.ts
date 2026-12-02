@@ -527,14 +527,6 @@ export function resolveDesktopApiRequest(input: { method: string; path: string; 
     }
     return null;
   }
-  if (pathname === "/api/client/completion-hook/test" && input.method === "POST") {
-    return { method: "completionHook.test", body: { config: localBody.config, workspaceId: localBody.workspaceId } };
-  }
-  if (pathname === "/api/client/completion-hook") {
-    if (input.method === "GET") return { method: "completionHook.get", body: {} };
-    if (input.method === "POST") return { method: "completionHook.save", body: { config: localBody.config } };
-    return null;
-  }
   if (pathname === "/api/workspaces/prefs") {
     const query = Object.fromEntries(new URLSearchParams(input.path.split("?")[1] ?? ""));
     const workspaceId = String(input.method === "POST" ? body.workspaceId ?? "" : query.workspaceId ?? "").trim();
