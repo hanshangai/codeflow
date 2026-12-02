@@ -639,15 +639,33 @@ export class KnowledgeAssetStore {
   readRevision(nodeId: string, revisionId: string): KnowledgeAssetDocument {
     this.node(nodeId);
     const root = this.revisionRoot(nodeId, revisionId);
-    const revision = this.files.json<KnowledgeAssetRevision>(`${root}/revision.json`);
-    if (revision.schemaVersion !== 1 || revision.id !== revisionId || revision.nodeId !== nodeId) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_FILE_INVALID", "版本身份不匹配");
-    if (revision.userInstructions !== undefined && typeof revision.userInstructions !== "string") throw new KnowledgeAssetError("KNOWLEDGE_ASSET_FILE_INVALID", "版本用户要求格式无效");
+    const revision = this.readRevisionMetadata(nodeId, revisionId);
     const content = this.assetBytes(`${root}/content.md`), sourcesBytes = this.assetBytes(`${root}/sources.json`);
     if (revision.contentHash !== knowledgeHash(content) || revision.sourcesHash !== knowledgeHash(sourcesBytes)) {
       throw new KnowledgeAssetError("KNOWLEDGE_ASSET_CONFLICT", `知识文件在版本保存后被修改，请恢复文件或将修改导入为新版本：${root}`);
     }
     const sources = this.parseSources(this.files.json(`${root}/sources.json`), false);
     return { revision, content: content.toString("utf8"), sources, path: `${root}/content.md` };
+  }
+  /** 从正式指针沿明确的基版本读取元数据，跳过同一节点从未采用的草稿。 */
+  *adoptedRevisions(nodeId: string, since: string): Iterable<KnowledgeAssetRevision> {
+    let id: string | null = this.currentRevisionId(nodeId);
+    const seen = new Set<string>();
+    while (id) {
+      if (seen.has(id)) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_CONFLICT", `知识版本基线循环引用：${nodeId}`);
+      seen.add(id);
+      const revision = this.readRevisionMetadata(nodeId, id);
+      if (revision.createdAt < since) return;
+      yield revision;
+      id = revision.baseRevisionId ?? null;
+    }
+  }
+  /** 正文读取与正式版本追溯共用版本身份校验。 */
+  private readRevisionMetadata(nodeId: string, revisionId: string): KnowledgeAssetRevision {
+    const revision = this.files.json<KnowledgeAssetRevision>(`${this.revisionRoot(nodeId, revisionId)}/revision.json`);
+    if (revision.schemaVersion !== 1 || revision.id !== revisionId || revision.nodeId !== nodeId) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_FILE_INVALID", "版本身份不匹配");
+    if (revision.userInstructions !== undefined && typeof revision.userInstructions !== "string") throw new KnowledgeAssetError("KNOWLEDGE_ASSET_FILE_INVALID", "版本用户要求格式无效");
+    return revision;
   }
   /** 返回正式正文或实时引用，以及仍可处理的最新草稿。 */
   detail(nodeId: string): KnowledgeAssetDetail {

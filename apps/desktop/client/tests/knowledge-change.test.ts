@@ -81,6 +81,56 @@ test("来源或正式版本漂移后不能批准；修改建议更改后旧预�
   assert.equal(store.currentHash("retry"), proposal.expectedHash);
 });
 
+test("重新整理的版本采用后，原提案退出待办并保留历史，其他提案仍待确认", t => {
+  const { root, store, changes, proposal } = project(t);
+  const original = changes.submit(proposal, { threadId: "chat", turnId: "original", origin: "chat" });
+  const independent = changes.submit({ ...proposal, summary: "另一个独立建议" }, { threadId: "chat", turnId: "independent", origin: "chat" });
+  const prompt = [
+    "请对照最新正式正文重新核对以下已过期的规格修改建议，保留用户原始要求和其他人的正确修改。",
+    `节点：${original.nodeId}；原提案：${original.id}；摘要：${original.summary}`,
+    "过期原因：来源已变化",
+    "原建议正文：", original.content,
+  ].join("\n\n");
+  const runId = "run_reorganized";
+  fs.writeFileSync(path.join(root, "source.ts"), "export const retries = 4;\n");
+  assert.equal(changes.detail(original.id).stale, true);
+  const revision = store.saveDocument({ ...proposal, content: "# 重试\n重试 4 次。", sources: [{ ...proposal.sources[0]!, contentHash: store.readSource("source.ts").contentHash }], origin: "ai", instructions: prompt, userInstructions: prompt, runId, adopt: false });
+  store.saveRun({ schemaVersion: 1, id: runId, mode: "conversation", nodeId: null, createdAt: revision.createdAt, prompt, engine: "codex", model: null, effort: null, treeHash: store.readTree().hash, proposedTree: null, rationale: "", gaps: [], items: [], phase: "completed", error: null });
+  assert.deepEqual(changes.list(0, { status: "pending" }).items.map(item => item.id).sort(), [original.id, independent.id].sort());
+
+  store.adopt("retry", revision.id, proposal.expectedHash);
+  const reopened = new KnowledgeChangeStore(new KnowledgeAssetStore(root));
+  assert.deepEqual(reopened.list(0, { status: "pending" }).items.map(item => item.id), [independent.id]);
+  assert.equal(reopened.list().pendingNodes[0]?.count, 1);
+  const history = reopened.detail(original.id);
+  assert.equal(history.status, "superseded");
+  assert.equal(history.revisionId, revision.id);
+  assert.equal(history.stale, false);
+  assert.throws(() => reopened.review({ id: original.id, expectedHash: history.hash, decision: "reject", note: "", userId: "reviewer" }), /已变化或已被审核/);
+  store.saveDocument({ nodeId: "retry", content: `${store.detail("retry").current!.content}\n补充说明。`, expectedHash: store.currentHash("retry"), sources: [], origin: "manual", adopt: true });
+  assert.equal(reopened.detail(original.id).status, "superseded");
+  assert.equal(reopened.list(0, { status: "superseded" }).items[0]?.revisionId, revision.id);
+});
+
+for (const edited of [false, true]) test(`重新整理按提案指纹确认替代（提案${edited ? "已更新" : "未更新"}）`, t => {
+  const { store, changes, proposal } = project(t);
+  const context = { threadId: "chat", turnId: "original", origin: "chat" as const };
+  const original = changes.submit(proposal, context);
+  if (edited) changes.submit({ ...proposal, content: "# 重试\n更新后的建议。" }, context);
+  const prompt = [
+    "请对照最新正式正文重新核对以下已过期的规格修改建议，保留用户原始要求和其他人的正确修改。",
+    `节点：${original.nodeId}；原提案：${original.id}；摘要：${original.summary}`,
+    `原提案指纹：${original.hash}`, "过期原因：来源已变化",
+    "原建议正文：", original.content,
+  ].join("\n\n");
+  const runId = "run_reorganized";
+  const revision = store.saveDocument({ ...proposal, origin: "ai", instructions: prompt, runId, adopt: false });
+  store.saveRun({ schemaVersion: 1, id: runId, mode: "conversation", nodeId: null, createdAt: revision.createdAt, prompt, engine: "codex", model: null, effort: null, treeHash: store.readTree().hash, proposedTree: null, rationale: "", gaps: [], items: [], phase: "completed", error: null });
+  store.adopt("retry", revision.id, proposal.expectedHash);
+  assert.equal(changes.detail(original.id).status, edited ? "pending" : "superseded");
+  assert.equal(changes.list(0, { status: "pending" }).items.length, edited ? 1 : 0);
+});
+
 test("产品分类拒绝新修改建议，旧建议不能批准但可拒绝清理", t => {
   const { store, changes, proposal } = project(t);
   const pending = changes.submit(proposal, { threadId: "chat", turnId: "before-move", origin: "chat" });

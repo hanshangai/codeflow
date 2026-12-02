@@ -352,7 +352,7 @@ export type KnowledgeAssetSearchHit = {
 export type KnowledgeAssetImportFile = { path: string; title: string; contentHash: string };
 export type KnowledgeChange = {
   schemaVersion: 1; id: string; nodeId: string; title: string; summary: string;
-  createdAt: string; updatedAt: string; status: "pending" | "approved" | "rejected";
+  createdAt: string; updatedAt: string; status: "pending" | "approved" | "rejected" | "superseded";
   origin: "chat" | "workflow"; baseHash: string | null; baseContent: string;
   content: string; sources: KnowledgeAssetSource[]; instructions: string;
   reviewedAt: string | null; reviewedBy: string | null; reviewNote: string;
@@ -361,6 +361,10 @@ export type KnowledgeChange = {
 export type KnowledgeChangeSummary = Omit<KnowledgeChange, "baseContent" | "content" | "sources" | "instructions">;
 export type KnowledgePendingChangeNode = { nodeId: string; title: string; count: number };
 export type KnowledgeChangeDetail = KnowledgeChange & { hash: string; currentContent: string; stale: boolean; staleReasons: string[] };
+/** 固定重新整理请求的提案标识，供正式版本追溯来源。 */
+export function knowledgeChangeRecheckHeading(change: Pick<KnowledgeChange, "id" | "nodeId" | "summary">): string {
+  return `请对照最新正式正文重新核对以下已过期的规格修改建议，保留用户原始要求和其他人的正确修改。\n\n节点：${change.nodeId}；原提案：${change.id}；摘要：${change.summary}`;
+}
 /** 定时计划随项目保存；执行身份每次由 Server 重新核验。 */
 export type KnowledgeUpdateSchedule = {
   schemaVersion: 1; id: string; enabled: boolean; cronExpr: string; timezone: string;

@@ -1235,27 +1235,31 @@ test.describe("项目知识库资产协作", () => {
     await inbox.getByRole("button", { name: "对照最新正文重新整理", exact: true }).click();
     const input = page.getByTestId("knowledge-assistant").locator(".composer__textarea");
     await expect(input).toHaveValue(/原提案：proposal-a/u);
+    await expect(input).toHaveValue(/原提案指纹：proposal-hash/u);
     await expect(input).toHaveValue(/会话建议正文/u);
     expect(scenario.approvals).toHaveLength(0);
     expect(scenario.writes).toHaveLength(0);
     expect(scenario.calls.sends).toHaveLength(0);
   });
 
-  test("PK-change-history 已处理建议可以从记录入口查看确切决策", async ({ page }) => {
+  for (const status of ["rejected", "superseded"] as const) test(`PK-change-history-${status} 已处理建议在修改记录中显示真实状态`, async ({ page }) => {
     await installSession(page);
     const scenario = await installUnifiedUpdatesScenario(page, { proposal: true });
-    const reviewed = { ...scenario.proposal, status: "rejected", reviewedAt: "2026-11-19T08:00:00Z", reviewedBy: "reviewer", reviewNote: "保留现行要求，不采用此建议" };
+    const rejected = status === "rejected";
+    const reviewed = { ...scenario.proposal, status, reviewedAt: rejected ? "2026-11-19T08:00:00Z" : null, reviewedBy: rejected ? "reviewer" : null,
+      reviewNote: rejected ? "保留现行要求，不采用此建议" : "", revisionId: rejected ? null : "formal-reorganized" };
     await page.route("**/api/knowledge/assets/changes?**", route => {
-      const status = new URL(route.request().url()).searchParams.get("status");
-      return route.fulfill({ json: { ok: true, data: { items: status === "all" || status === "rejected" ? [reviewed] : [], nextOffset: null, pendingNodes: [] } } });
+      const filter = new URL(route.request().url()).searchParams.get("status");
+      return route.fulfill({ json: { ok: true, data: { items: filter === "all" || filter === status ? [reviewed] : [], nextOffset: null, pendingNodes: [] } } });
     });
     await page.route("**/api/knowledge/assets/change?**", route => route.fulfill({ json: { ok: true, data: reviewed } }));
     await openKnowledge(page, undefined, "overview");
-    await openKnowledgeMenu(page, "修改建议记录");
-    const history = page.getByRole("dialog", { name: "修改建议记录", exact: true });
-    await history.getByRole("combobox", { name: "筛选审批状态", exact: true }).selectOption("rejected");
-    await expect(history).toContainText("保留现行要求，不采用此建议");
-    await expect(history).toContainText("已拒绝");
+    await openKnowledgeMenu(page, "修改记录");
+    const history = page.getByRole("dialog", { name: "修改记录", exact: true });
+    await expect(history).toContainText("暂无待审批的修改");
+    await history.getByRole("combobox", { name: "筛选审批状态", exact: true }).selectOption(rejected ? "rejected" : "all");
+    if (rejected) await expect(history).toContainText("保留现行要求，不采用此建议");
+    await expect(history.locator("footer")).toContainText(rejected ? "已拒绝" : "已被新版替代");
     await expect(history.getByRole("button", { name: "批准并采用", exact: true })).toHaveCount(0);
     expect(scenario.approvals).toHaveLength(0);
   });
@@ -1293,11 +1297,13 @@ test.describe("项目知识库资产协作", () => {
       { id: WORKSPACE_ID, title: "原规格项目", path: "D:/e2e-workspace", kind: "local", createdAt: 1, updatedAt: 1 },
       { id: nextWorkspace, title: "新的规格项目", path: "D:/next-knowledge", kind: "local", createdAt: 1, updatedAt: 1 },
     ], workspaceListAuthoritative: true } }));
+    const nextChangeReads: string[] = [];
     await page.route("**/api/knowledge/assets/**", route => {
       const url = new URL(route.request().url());
       const body = route.request().postDataJSON() as RequestBody | null;
       if ((url.searchParams.get("workspaceId") ?? body?.workspaceId) !== nextWorkspace) return route.fallback();
       const action = url.pathname.split("/").at(-1);
+      if (action === "change") nextChangeReads.push(url.searchParams.get("changeId") ?? "");
       const data = action === "snapshot" ? { initialized: true, canWrite: true, treeHash: null, states: [], tree: { schemaVersion: 3, instructions: "", nodes: [] } }
         : action === "changes" ? { items: [], pendingNodes: [], nextOffset: null }
         : action === "conversation.list" ? [nextConversation] : action === "conversation.connect" ? nextConversation : [];
@@ -1323,7 +1329,7 @@ test.describe("项目知识库资产协作", () => {
     await expect.poll(() => waiting).toBe(true);
     await page.locator(".ws-compact-trigger").click();
     await page.locator(".ws-compact-option").filter({ hasText: "新的规格项目" }).click();
-    await page.getByTestId("knowledge-tree").getByRole("button", { name: "项目概览", exact: true }).click();
+    await page.getByTestId("knowledge-tree").getByRole("button", { name: "规格概览", exact: true }).click();
     // 在真实组件内设置连接已完成的边界状态，避免把 B 的引擎回放夹具混入跨工作区隔离断言。
     const before = await page.evaluate(({ nextWorkspace, nextThreadId, nextConversation }) => {
       let component = (document.querySelector(".knowledge-page") as any).__vueParentComponent;
@@ -1348,6 +1354,7 @@ test.describe("项目知识库资产协作", () => {
       if (!component) throw new Error("找不到规格页组件状态");
       return { tick: component.setupState.composer.externalActionTick, error: component.setupState.bindingError };
     })).toEqual({ tick: before, error: null });
+    expect(nextChangeReads).toEqual([]);
     expect(scenario.calls.sends).toHaveLength(0);
   });
 
@@ -1983,9 +1990,30 @@ test.describe("项目知识库资产协作", () => {
     await updates.getByRole("button", { name: "采用此版本", exact: true }).click();
     await expect(updates).toHaveCount(0);
     await expect(page.locator("div.document")).toContainText("会话建议正文");
-    await expect(page.locator(".document-title")).toContainText("有待采用版本");
+    await expect(page.locator(".workspace-tabs__actions")).toContainText("有待采用版本");
     expect(scenario.approvals).toHaveLength(1);
     expect(scenario.writes).toHaveLength(0);
+  });
+
+  test("PK-adopt-proposal-updated 待办列表滞后时已被替代的提案不可再次操作", async ({ page }) => {
+    await installSession(page);
+    const scenario = await installUnifiedUpdatesScenario(page, { proposal: true });
+    scenario.runs.splice(0);
+    let detailRead = false;
+    await page.route("**/api/knowledge/assets/change?**", route => {
+      detailRead = true;
+      return route.fulfill({ json: { ok: true, data: { ...scenario.proposal, status: "superseded", revisionId: "formal-a" } } });
+    });
+    await openKnowledge(page);
+    await expandKnowledgeDirectory(page, "规格约束");
+    await page.getByTestId("knowledge-tree").getByRole("button", { name: "项目约定", exact: true }).click();
+    await page.getByRole("tab", { name: "变更", exact: true }).click();
+    await expect.poll(() => detailRead).toBe(true);
+    const updates = page.getByTestId("knowledge-updates");
+    await expect(updates).toContainText("暂无规格变更");
+    await expect(updates.getByRole("button", { name: "采用此版本", exact: true })).toHaveCount(0);
+    await expect(updates.getByRole("button", { name: "本次不采用", exact: true })).toHaveCount(0);
+    expect(scenario.approvals).toHaveLength(0);
   });
 
   test("PK-adopt-deeplink 批量采纳完成后同步旧文件深链，刷新仍阅读刚采用的文件", async ({ page }) => {

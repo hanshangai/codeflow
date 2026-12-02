@@ -1,4 +1,4 @@
-import { type KnowledgeChange, type KnowledgeChangeDetail, type KnowledgeChangeSummary, type KnowledgePendingChangeNode } from "@codeflowai/shared";
+import { knowledgeChangeRecheckHeading, type KnowledgeChange, type KnowledgeChangeDetail, type KnowledgeChangeSummary, type KnowledgePendingChangeNode } from "@codeflowai/shared";
 import { KnowledgeAssetStore } from "./knowledgeAssetStore.js";
 import { KnowledgeAssetError, knowledgeHash, knowledgeId, knowledgeJson, knowledgeRecord, knowledgeText } from "./knowledgeAssetFiles.js";
 
@@ -29,12 +29,48 @@ export class KnowledgeChangeStore {
     knowledgeId(data.nodeId);
     return data;
   }
+  /** 仅从已采用的会话版本确认原提案已被替代，保持历史记录只读。 */
+  private withAdoptedReplacements<T extends KnowledgeChangeSummary>(changes: T[]): T[] {
+    const pending = new Map<string, T[]>();
+    for (const change of changes) if (change.status === "pending") {
+      const group = pending.get(change.nodeId) ?? [];
+      group.push(change);
+      pending.set(change.nodeId, group);
+    }
+    const replacements = new Map<string, string>();
+    for (const [nodeId, group] of pending) {
+      const since = group.reduce((oldest, change) => change.updatedAt < oldest ? change.updatedAt : oldest, group[0]!.updatedAt);
+      for (const revision of this.store.adoptedRevisions(nodeId, since)) {
+        if (revision.origin !== "ai" || !revision.runId || !revision.instructions.includes("；原提案：")) continue;
+        const runPath = `${this.store.root}/runs/${knowledgeId(revision.runId)}/plan.json`;
+        if (!this.store.files.exists(runPath)) continue;
+        const run = this.store.readRun(revision.runId);
+        if (run.mode !== "conversation") continue;
+        const original = group.find(change => !replacements.has(change.id) && run.createdAt >= change.updatedAt
+          && this.matchesRecheck(run.prompt, change));
+        if (original) replacements.set(original.id, revision.id);
+      }
+    }
+    return changes.map(change => {
+      const revisionId = replacements.get(change.id);
+      return revisionId ? { ...change, status: "superseded", revisionId } : change;
+    });
+  }
+  /** 新请求绑定确切提案内容，旧记录沿用原来的标题和时间校验。 */
+  private matchesRecheck(prompt: string, change: KnowledgeChangeSummary): boolean {
+    const heading = `${knowledgeChangeRecheckHeading(change)}\n\n`;
+    if (!prompt.startsWith(heading)) return false;
+    const body = prompt.slice(heading.length);
+    if (body.startsWith("过期原因：")) return true;
+    const fingerprint = /^原提案指纹：([a-f0-9]{64})\n\n过期原因：/u.exec(body)?.[1];
+    return Boolean(fingerprint && fingerprint === knowledgeHash(this.store.files.read(this.file(change.id))));
+  }
   /** 读取项目提案摘要并按节点范围分页，不加载正文。 */
   list(offset = 0, filter: { nodeId?: string; status?: string } = {}): { items: KnowledgeChangeSummary[]; nextOffset: number | null; pendingNodes: KnowledgePendingChangeNode[] } {
     if (!Number.isSafeInteger(offset) || offset < 0) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "分页位置无效", 400);
-    if (filter.status && !["all", "pending", "approved", "rejected"].includes(filter.status)) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "审批状态无效", 400);
-    // 清单只读小摘要，正文与来源留到打开审批项时再读取。
-    const all = this.store.files.directories(this.root).map(id => this.store.files.json<KnowledgeChangeSummary>(`${this.root}/${knowledgeId(id)}/summary.json`))
+    if (filter.status && !["all", "pending", "approved", "rejected", "superseded"].includes(filter.status)) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "审批状态无效", 400);
+    // 清单读取摘要，只有匹配重新整理记录时才读取原提案核对指纹。
+    const all = this.withAdoptedReplacements(this.store.files.directories(this.root).map(id => this.store.files.json<KnowledgeChangeSummary>(`${this.root}/${knowledgeId(id)}/summary.json`)))
       .sort((a, b) => Number(b.status === "pending") - Number(a.status === "pending") || b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
     // 树索引覆盖全部待审批项，列表仍分页；Web 无须拉齐历史提案或正文来构造目录。
     const pending = new Map<string, KnowledgePendingChangeNode>();
@@ -58,12 +94,13 @@ export class KnowledgeChangeStore {
   }
   /** 核对当前版本、来源和分类；失效建议仍可查看和拒绝。 */
   detail(id: string): KnowledgeChangeDetail {
-    const data = this.read(id);
+    const data = this.withAdoptedReplacements([this.read(id)])[0]!;
     const reasons: string[] = [];
     let currentContent = "";
     try {
       const current = this.store.detail(data.nodeId);
       currentContent = current.current?.content ?? "";
+      if (data.status === "superseded") return { ...data, hash: knowledgeHash(this.store.files.read(this.file(id))), currentContent, stale: false, staleReasons: [] };
       if (this.store.category(data.nodeId) === "product") reasons.push("产品文档保留原文，不接受 AI 修改建议");
       if (data.status === "pending" && current.currentHash !== data.baseHash) reasons.push("正式文档已变化");
       if (this.store.ancestry(data.nodeId).some(node => node.archived)) reasons.push("知识已归档");

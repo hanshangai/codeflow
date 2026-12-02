@@ -16,7 +16,7 @@ const emit = defineEmits<{ changed: [run?: KnowledgeGenerationRunView]; stopRun:
 type Row = { id: string; nodeId: string; title: string; body: boolean; structure: boolean; generating: boolean; runId: string | null; revisionId: string | null; changeId: string | null; source: string; createdAt: string; orderTime: string; reason: string | null; canApply: boolean };
 const previews = shallowRef(new Map<string, KnowledgeGenerationPreview>());
 const changes = shallowRef<KnowledgeChangeSummary[]>([]);
-const validatedChanges = shallowRef(new Map<string, { hash: string; stale: boolean; reason: string }>());
+const validatedChanges = shallowRef(new Map<string, { hash: string; status: KnowledgeChangeSummary["status"]; stale: boolean; reason: string }>());
 const selected = ref<string[]>([]), activeId = ref<string | null>(null);
 const touchedNodes = new Set<string>();
 const loading = ref(false), saving = ref(false), errorText = ref("");
@@ -81,7 +81,8 @@ const rows = computed<Row[]>(() => {
       reason: pending ? "有未完成采用，请恢复原清单或终止" : reviewActivity ?? (run?.active ? update.generating ? "生成中" : `${reviewReason ?? ''}本批任务仍在运行，结束或停止后才可采用。` : legacyPlan ? "历史目录计划，请重新构建" : item?.applied ? update.structure ? "正文已采用，结构变化需要重新构建" : "已采用" : item?.dismissed ? "本次不采用" : item?.reason ?? reviewReason ?? (!preview ? "正在核对采用条件" : null)),
       canApply: Boolean(!pending && !legacyPlan && !run?.active && !reviewActivity && item?.canApply && !item.applied && !item.dismissed) };
   }).filter(row => row.reason !== "已采用" && row.reason !== "本次不采用");
-  const proposals = changes.value.filter(change => !props.recoveryRunId && (!scopeIds.value || scopeIds.value.has(change.nodeId))).map(change => {
+  const proposals = changes.value.filter(change => !props.recoveryRunId && (!scopeIds.value || scopeIds.value.has(change.nodeId))
+    && (validatedChanges.value.get(change.id)?.status ?? change.status) === "pending").map(change => {
     const check = validatedChanges.value.get(change.id);
     return { id: `change:${change.id}`, nodeId: change.nodeId, title: change.title, body: true, structure: false, generating: false, runId: null, revisionId: null,
       changeId: change.id, source: change.origin === "workflow" ? "流程会话" : "普通会话", orderTime: change.createdAt, createdAt: new Date(change.createdAt).toLocaleString(),
@@ -197,10 +198,15 @@ function toggle(row: Row, checked: boolean, explicit = true): void {
   if (checked) selected.value.push(row.id);
 }
 
-/** 阅读建议后以真实指纹启用采用；失效建议保留原因且不可选。 */
-function validateChange(change: { id: string; nodeId: string; hash?: string; stale?: boolean; reason?: string }): void {
-  if (!change.hash) return;
-  validatedChanges.value = new Map(validatedChanges.value).set(change.id, { hash: change.hash, stale: Boolean(change.stale), reason: change.reason ?? "依据已变化" });
+/** 正式详情优先于待办列表；已处理的建议退出当前选择。 */
+function validateChange(change: KnowledgeChangeDetail): void {
+  validatedChanges.value = new Map(validatedChanges.value).set(change.id, { hash: change.hash, status: change.status, stale: change.stale, reason: change.staleReasons.join("；") });
+  if (change.status !== "pending") {
+    selected.value = selected.value.filter(id => id !== `change:${change.id}`);
+    focusCandidate();
+    emit("changed");
+    return;
+  }
   const row = rows.value.find(row => row.changeId === change.id);
   if (row?.canApply && !touchedNodes.has(row.nodeId) && !locked.value) toggle(row, true, false);
 }
@@ -387,7 +393,11 @@ async function childLock(value: boolean): Promise<void> {
   } catch (cause) { fail(cause, { operation: "updates.open-recovered", runId: run?.id }); }
   finally { saving.value = false; emit("busy", childBusy.value); }
 }
-watch(() => [props.workspaceId, props.scopeNodeId, props.changeId, props.recoveryRunId, props.focusRunId], () => { activeId.value = null; selected.value = []; touchedNodes.clear(); validatedChanges.value = new Map(); void load(); }, { immediate: true });
+/** 切换范围先清空旧提案，避免用新工作区读取旧提案详情。 */
+watch(() => [props.workspaceId, props.scopeNodeId, props.changeId, props.recoveryRunId, props.focusRunId], () => {
+  activeId.value = null; selected.value = []; changes.value = []; touchedNodes.clear(); validatedChanges.value = new Map();
+  void load();
+}, { immediate: true });
 /** 同文件复用组件时仍响应任务的确切版本定位，后台加载完成后保留新的显式选择。 */
 watch(() => props.focusId, id => {
   if (locked.value || !id || id === activeId.value) return;

@@ -8,7 +8,7 @@ import MarkdownContent from "../../markdown/MarkdownContent.vue";
 import DiffViewer from "../../chat/components/diff-viewer.vue";
 
 const props = defineProps<{ workspaceId: string; canWrite: boolean; context: ApiRequestContext; embedded?: boolean; changeId?: string | null; nodeId?: string | null; nodeTitle?: string }>();
-const emit = defineEmits<{ changed: []; index: [nodes: KnowledgePendingChangeNode[]]; loading: [value: boolean]; recheck: [change: KnowledgeChangeDetail]; selected: [change: { id: string; nodeId: string; hash: string; stale: boolean; reason: string }] }>();
+const emit = defineEmits<{ changed: []; index: [nodes: KnowledgePendingChangeNode[]]; loading: [value: boolean]; recheck: [change: KnowledgeChangeDetail]; selected: [change: KnowledgeChangeDetail] }>();
 const items = ref<KnowledgeChangeSummary[]>([]);
 const detail = ref<KnowledgeChangeDetail | null>(null);
 const selectedId = ref<string | null>(null);
@@ -23,7 +23,7 @@ const diffViewerRef = ref<InstanceType<typeof DiffViewer> | null>(null);
 let epoch = 0, readEpoch = 0;
 let controller = new AbortController();
 let ready: Promise<void> = Promise.resolve();
-const labels = { pending: "待审批", approved: "已采用", rejected: "已拒绝" };
+const labels = { pending: "待审批", approved: "已采用", rejected: "已拒绝", superseded: "已被新版替代" };
 const options = computed(() => detail.value && !items.value.some(item => item.id === detail.value?.id) ? [detail.value, ...items.value] : items.value);
 /** 审核边界保留建议、节点和请求标识，失败明确留在当前内容。 */
 function failed(cause: unknown, code: string): void {
@@ -46,6 +46,7 @@ async function load(more = false): Promise<void> {
   } catch (cause) { if (epoch === current && !controller.signal.aborted) failed(cause, "KNOWLEDGE_CHANGES_READ_FAILED"); }
   finally { if (epoch === current) { loading.value = false; emit("loading", false); } }
 }
+/** 读取确切提案详情，将实际审批状态同步给待办面板。 */
 async function select(id: string): Promise<void> {
   if (!id || selectedId.value === id && (reading.value || detail.value?.id === id)) return;
   const current = epoch, ticket = ++readEpoch;
@@ -57,14 +58,15 @@ async function select(id: string): Promise<void> {
     const result = await requestKnowledgeAsset(props.context, "change", { workspaceId: props.workspaceId, changeId: id }, { signal: controller.signal });
     if (epoch !== current || ticket !== readEpoch) return;
     if (!result.ok) throw createApiResultError(result);
+    if (result.data.id !== id || !Array.isArray(result.data.staleReasons)) throw new Error("返回的修改建议详情与所选提案不一致或格式无效");
     detail.value = result.data;
-    emit("selected", { id: result.data.id, nodeId: result.data.nodeId, hash: result.data.hash, stale: result.data.stale, reason: result.data.staleReasons.join('；') });
+    emit("selected", result.data);
   } catch (cause) { if (epoch === current && ticket === readEpoch && !controller.signal.aborted) failed(cause, "KNOWLEDGE_CHANGE_READ_FAILED"); }
   finally { if (epoch === current && ticket === readEpoch) reading.value = false; }
 }
 /** 单篇和集中确认共用审核入口，返回真实结果供集中处理失败即停止。 */
 async function review(decision: "approve" | "reject"): Promise<boolean> {
-  if (!detail.value || busy.value || !props.canWrite) return false;
+  if (detail.value?.status !== "pending" || busy.value || !props.canWrite) return false;
   const current = epoch, proposal = detail.value, scope = props.workspaceId;
   busy.value = true; error.value = "";
   try {
@@ -84,7 +86,7 @@ async function review(decision: "approve" | "reject"): Promise<boolean> {
 /** 只审核用户实际预览的建议指纹，拒绝在等待加载期间替换正文。 */
 async function confirm(decision: "approve" | "reject", expectedHash: string): Promise<void> {
   await ready;
-  if (!detail.value || detail.value.id !== props.changeId || detail.value.hash !== expectedHash) throw new Error("建议内容已变化，请重新查看更新");
+  if (detail.value?.status !== "pending" || detail.value.id !== props.changeId || detail.value.hash !== expectedHash) throw new Error("建议已处理或内容已变化，请重新查看更新");
   if (!await review(decision)) throw new Error(error.value || "建议审核未完成");
 }
 /** 在差异视图中定位上一处或下一处修改，保持审批人留在当前对比上下文。 */
@@ -144,7 +146,7 @@ defineExpose({ confirm });
         </div>
         <details class="source-details"><summary>来源依据 · {{ detail.sources.length }} 项</summary><p v-for="(source, index) in detail.sources" :key="index"><code>{{ source.path || '已确认需求' }}</code><br>{{ source.relation }}<span v-if="source.requirement">：{{ source.requirement }}</span></p></details>
         <footer v-if="!embedded && detail.status === 'pending'"><a-input v-model:value="note" placeholder="审核意见（可选）" aria-label="审核意见" :maxlength="4000" /><div><a-button :disabled="!canWrite || busy" @click="review('reject')">拒绝修改</a-button><a-button type="primary" :disabled="!canWrite || busy || detail.stale" @click="review('approve')">批准并采用</a-button></div></footer>
-        <footer v-else-if="detail.status !== 'pending'"><span>{{ labels[detail.status] }} · {{ detail.reviewedAt?.replace('T', ' ').slice(0, 16) }} {{ detail.reviewNote }}</span></footer>
+        <footer v-else-if="detail.status !== 'pending'"><span>{{ labels[detail.status] }}<template v-if="detail.reviewedAt"> · {{ detail.reviewedAt.replace('T', ' ').slice(0, 16) }}</template> {{ detail.reviewNote }}</span></footer>
       </template>
       <div v-else class="inbox-empty"><h2>{{ filter === 'pending' ? '暂无待审批的修改' : '暂无符合条件的修改记录' }}</h2><p>从左侧选择知识查看建议，批准后才会更新正式知识。</p></div>
     </section>

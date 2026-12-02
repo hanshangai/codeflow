@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { KNOWLEDGE_CATEGORIES, resolveEngineModelProvider, resolveThreadPrefsWithCatalogDefaults, type KnowledgeCategory } from "@codeflowai/shared";
+import { KNOWLEDGE_CATEGORIES, knowledgeChangeRecheckHeading, resolveEngineModelProvider, resolveThreadPrefsWithCatalogDefaults, type KnowledgeCategory } from "@codeflowai/shared";
 import type {
   ApiResult, EngineType, KnowledgeAssetDetail, KnowledgeAssetNode, KnowledgeAssetsSnapshot, KnowledgeAssetSearchHit, KnowledgeChangeDetail,
   KnowledgeGenerationItem, KnowledgeGenerationRunView, KnowledgeConversationSummary, KnowledgeAssetDocument, KnowledgeReviewIssue, KnowledgeReviewReportView, KnowledgePendingChangeNode, ThreadId, ThreadSummary, WorkspaceId,
@@ -1017,7 +1017,7 @@ async function openSpecificationConversation(): Promise<void> {
   if (!bindingReady.value) await startConversation();
 }
 
-/** 重新核对原提案前后复核工作区与会话；迟到结果不能预填其他项目。 */
+/** 把原提案及其指纹送入重新整理请求，并在异步操作后核对工作区。 */
 async function recheckKnowledgeChange(change: KnowledgeChangeDetail): Promise<void> {
   if (!canWrite.value || busy.value || binding.value || threadRunning.value) return;
   const scope = workspaceId.value, epoch = scopeEpoch;
@@ -1030,8 +1030,8 @@ async function recheckKnowledgeChange(change: KnowledgeChangeDetail): Promise<vo
     return;
   }
   const prompt = [
-    "请对照最新正式正文重新核对以下已过期的规格修改建议，保留用户原始要求和其他人的正确修改。",
-    `节点：${change.nodeId}；原提案：${change.id}；摘要：${change.summary}`,
+    knowledgeChangeRecheckHeading(change),
+    `原提案指纹：${change.hash}`,
     `过期原因：${change.staleReasons.join("；")}`,
     "先读取当前节点与直接来源，逐项判断原建议是否仍需要；冲突指出影响并询问，不能自动选择优先级。需要修订时提交新的待确认建议，旧提案保持可追溯，不直接修改正式文档。",
     "原建议正文：", change.content,
