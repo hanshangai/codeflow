@@ -16,7 +16,7 @@ test("会话钩子面板包含使用说明、变量与测试运行", () => {
   assert.match(source, /CODEFLOW_WORKSPACE_PATH/);
   assert.match(source, /测试运行/);
   assert.match(source, /不继承 API Key/);
-  assert.match(source, /会话、编排与计划任务|会话：正常完成/);
+  assert.match(source, /会话、编排与定时任务|会话：正常完成/);
 });
 
 test("会话钩子面板支持列表、新建编辑与运行记录", () => {

@@ -130,7 +130,7 @@ function triggerSummary(hook: CompletionHookView): string {
   const orch = [t.orchestration.completed ? "完成" : "", t.orchestration.failed ? "失败" : "", t.orchestration.cancelled ? "取消" : ""].filter(Boolean);
   if (orch.length) parts.push(`编排·${orch.join("/")}`);
   const task = [t.scheduledTask.success ? "成功" : "", t.scheduledTask.failed ? "失败" : "", t.scheduledTask.timeout ? "超时" : ""].filter(Boolean);
-  if (task.length) parts.push(`任务·${task.join("/")}`);
+  if (task.length) parts.push(`定时任务·${task.join("/")}`);
   return parts.join("；") || "未选择";
 }
 
@@ -143,7 +143,7 @@ function runStateColor(state: CompletionHookRunItem["state"]): string {
 }
 
 function runSourceLabel(source: CompletionHookRunItem["source"]): string {
-  return source === "turn" ? "会话" : source === "orchestration" ? "编排" : "计划任务";
+  return source === "turn" ? "会话" : source === "orchestration" ? "编排" : "定时任务";
 }
 
 /** 列表读取失败显式提示，不保留旧数据伪装成功。 */
@@ -427,9 +427,9 @@ watch(() => props.active, (active) => { if (active) void load(); });
               <ul>
                 <li>会话：正常完成、真实错误、用户主动停止；</li>
                 <li>编排：完成、失败、用户取消；</li>
-                <li>计划任务：脚本任务成功、失败、超时。</li>
+                <li>定时任务：脚本任务成功、失败、超时。</li>
               </ul>
-              <p>不触发：桌面更新/退出中断、客户端重启收敛、切换 Key 或工作区等系统操作；计划任务的 workflow 类型在启动时不触发，由编排完成事件覆盖。</p>
+              <p>不触发：桌面更新/退出中断、客户端重启收敛、切换 Key 或工作区等系统操作；定时任务的 workflow 类型在启动时不触发，由编排完成事件覆盖。</p>
               <p><strong>执行方式</strong></p>
               <p>脚本在本机 Client 内以当前系统用户权限执行，配置只保存在本机，不上传 Server。完整事件 JSON 通过 stdin 传入，同时注入以下环境变量：</p>
               <ul class="completion-hook__vars">
@@ -599,7 +599,7 @@ macOS:  bash /Users/me/hooks/notify.sh</pre>
               <a-checkbox v-model:checked="form.orchestrationCancelled">取消</a-checkbox>
             </div>
             <div class="completion-hook__trigger-group">
-              <span class="completion-hook__group-title">计划任务</span>
+              <span class="completion-hook__group-title">定时任务</span>
               <a-checkbox v-model:checked="form.taskSuccess">成功</a-checkbox>
               <a-checkbox v-model:checked="form.taskFailed">失败</a-checkbox>
               <a-checkbox v-model:checked="form.taskTimeout">超时</a-checkbox>

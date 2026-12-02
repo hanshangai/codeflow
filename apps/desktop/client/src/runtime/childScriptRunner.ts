@@ -27,6 +27,11 @@ export function buildShellCommand(input: {
   if (input.shell === null) return { file: command, args };
   const text = [command, ...args].join(" ");
   if (input.shell === "powershell") {
+    // .ps1 用 -File 执行，保留脚本 exit code；内联命令继续用 -Command。
+    const script = command.trim().replace(/^&\s*/u, "").replace(/^["']|["']$/gu, "");
+    if (/\.ps1$/iu.test(script)) {
+      return { file: "powershell.exe", args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, ...args] };
+    }
     return { file: "powershell.exe", args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", text] };
   }
   if (input.shell === "cmd") return { file: "cmd.exe", args: ["/d", "/s", "/c", text] };

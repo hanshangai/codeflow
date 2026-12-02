@@ -2,7 +2,7 @@
 import { KNOWLEDGE_CATEGORIES, resolveEngineModelProvider, resolveThreadPrefsWithCatalogDefaults, type KnowledgeCategory } from "@codeflowai/shared";
 import type {
   ApiResult, EngineType, KnowledgeAssetDetail, KnowledgeAssetNode, KnowledgeAssetsSnapshot, KnowledgeAssetSearchHit, KnowledgeChangeDetail,
-  KnowledgeGenerationRunView, KnowledgeConversationSummary, KnowledgeAssetDocument, KnowledgeReviewIssue, KnowledgeReviewReportView, KnowledgePendingChangeNode, ThreadId, ThreadSummary, WorkspaceId,
+  KnowledgeGenerationItem, KnowledgeGenerationRunView, KnowledgeConversationSummary, KnowledgeAssetDocument, KnowledgeReviewIssue, KnowledgeReviewReportView, KnowledgePendingChangeNode, ThreadId, ThreadSummary, WorkspaceId,
 } from "@codeflowai/shared";
 import { message, Modal } from "ant-design-vue";
 import { FileTextOutlined, FolderOutlined, RightOutlined, UploadOutlined, QuestionCircleOutlined, EllipsisOutlined } from "@ant-design/icons-vue";
@@ -407,7 +407,20 @@ const searchLocation = computed(() => {
 const referenceReadAt = computed(() => detail.value?.reference ? new Date(detail.value.reference.readAt).toLocaleString() : "");
 const previewIsDraft = computed(() => Boolean(previewRevisionId.value && previewRevisionId.value !== detail.value?.current?.revision.id));
 const previewReports = computed(() => nodeReports.value.filter(report => report.revisionId === previewRevisionId.value).sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
-const previewReviewItem = computed(() => [activeRun.value, ...taskList.value].flatMap(run => run?.items ?? []).find(item => item.nodeId === readingNodeId.value && item.revisionId === previewRevisionId.value && item.review));
+/** 同时保留当前版本的复检项目和所属任务，用于恢复原执行。 */
+const previewReview = computed(() => {
+  for (const run of [activeRun.value, ...taskList.value]) {
+    const item = run?.items.find(item => item.nodeId === readingNodeId.value && item.revisionId === previewRevisionId.value && item.review);
+    if (run && item) return { run, item };
+  }
+  return null;
+});
+const previewReviewItem = computed(() => previewReview.value?.item);
+/** 正式版本的中断和失败复检从原任务续跑。 */
+const resumableReadingReview = computed(() => {
+  const review = previewReview.value;
+  return review && !review.run.active && usesUnifiedPreview(review.run) && knowledgeItemNeedsReview(review.item) ? review : null;
+});
 /** 活动任务正在处理的节点；重新复检只避开这些节点，不整个阻塞。 */
 const activelyProcessedNodeIds = computed(() => {
   const ids = new Set<string>();
@@ -523,6 +536,7 @@ let scopeEpoch = 0;
 let executionSessionEpoch = 0;
 let nodeEpoch = 0;
 let revisionEpoch = 0;
+let reportsEpoch = 0;
 let importEpoch = 0;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let pollInFlight = false;
@@ -934,20 +948,26 @@ async function retryReadDocument(): Promise<void> {
 }
 /** 报告与当前阅读文件及请求代次绑定，失败显示明确原因。 */
 async function readReports(nodeId: string): Promise<void> {
-  const scope = workspaceId.value, epoch = scopeEpoch, requestEpoch = nodeEpoch;
+  const scope = workspaceId.value, epoch = scopeEpoch, requestEpoch = nodeEpoch, reportRequest = ++reportsEpoch;
+  const isCurrentRead = () => isCurrent(epoch, scope) && readingNodeId.value === nodeId && requestEpoch === nodeEpoch && reportRequest === reportsEpoch;
+  if (reportsReadError.value && errorText.value === reportsReadError.value) dismissError();
   reportsLoading.value = true; reportsReadError.value = null;
   try {
     const reports = unwrap(await requestKnowledgeAsset(ctx(), "reviews", { workspaceId: scope, nodeId }));
-    if (isCurrent(epoch, scope) && readingNodeId.value === nodeId && requestEpoch === nodeEpoch) nodeReports.value = reports;
+    if (isCurrentRead()) nodeReports.value = reports;
   } catch (error) {
-    if (isCurrent(epoch, scope) && readingNodeId.value === nodeId && requestEpoch === nodeEpoch) {
+    if (isCurrentRead()) {
       nodeReports.value = [];
-      reportsReadError.value = `复检报告读取失败：${reportError(error, "KNOWLEDGE_REVIEW_READ_FAILED")}`;
+      reportsReadError.value = `复检报告读取失败：${reportError(error, "KNOWLEDGE_REVIEW_READ_FAILED", { nodeId })}`;
       errorText.value = reportsReadError.value;
     }
   }
-  finally { if (isCurrent(epoch, scope) && requestEpoch === nodeEpoch) reportsLoading.value = false; }
+  finally { if (isCurrentRead()) reportsLoading.value = false; }
 }
+/** 独立复检结束时重读同一正式版本的报告，即使正文和树状态未更新。 */
+watch([readingReviewActivity, readingNodeId, previewRevisionId], ([activity, nodeId, revisionId], [previous, previousNodeId, previousRevisionId]) => {
+  if (!showUpdates.value && !activity && previous && nodeId && nodeId === previousNodeId && revisionId === previousRevisionId) void readReports(nodeId);
+});
 /** 左树统一切换正文；内部恢复保留会话深链，目录优先打开可读后代。 */
 async function selectNode(id: string, preserveLink = false): Promise<boolean> {
   if (!await guardEdits()) return false;
@@ -2105,13 +2125,18 @@ async function repairReport(report: KnowledgeReviewReportView): Promise<void> {
   if (!isCurrent(epoch, scope) || !batchOpen.value) return;
   batchStrategy.value = "all"; batchRepairReports.value = [{ nodeId: report.nodeId, reportId: report.id }];
 }
-/** 一键修复：把单条问题的修复建议发到对应知识工作会话并直接开始执行。 */
-async function repairIssue(report: KnowledgeReviewReportView, issue: KnowledgeReviewIssue): Promise<void> {
-  if (report.stale || !canWrite.value || busy.value || updatesBusy.value || executionThreadRunning.value) return;
-  const item = [activeRun.value, ...taskList.value]
-    .filter((run): run is KnowledgeGenerationRunView => Boolean(run))
-    .flatMap(run => run.items)
+/** 按报告绑定的版本定位工作会话，候选预览同时遵循所属任务。 */
+function reviewWorkItem(report: KnowledgeReviewReportView, runId?: string): KnowledgeGenerationItem | undefined {
+  return [activeRun.value, ...taskList.value]
+    .flatMap(run => run && (!runId || run.id === runId) ? run.items : [])
     .find(candidate => candidate.nodeId === report.nodeId && candidate.revisionId === report.revisionId && candidate.executionThreadId);
+}
+/** 把单条修复建议发送到原工作会话，切换工作区时中止发送。 */
+async function repairIssue(report: KnowledgeReviewReportView, issue: KnowledgeReviewIssue, runId?: string): Promise<void> {
+  if (report.stale || !canWrite.value || busy.value || updatesBusy.value || threadRunning.value || executionThreadRunning.value
+    || knowledgeDocumentReviewActivity(taskList.value, report.nodeId, report.revisionId)) return;
+  const scope = workspaceId.value, epoch = scopeEpoch;
+  const item = reviewWorkItem(report, runId);
   if (!item?.executionThreadId) {
     message.info("找不到这份知识对应的工作会话，请通过规格对话继续讨论");
     return;
@@ -2124,16 +2149,12 @@ async function repairIssue(report: KnowledgeReviewReportView, issue: KnowledgeRe
     `修复建议：${issue.suggestion}`,
   ].join("\n");
   const targetThreadId = await openExecutionSession(item.executionThreadId, item.title, "知识工作会话");
-  if (targetThreadId) composer.enqueueExternalAction({ workspaceId: workspaceId.value, threadId: targetThreadId, kind: "send-text", text: prompt });
+  if (targetThreadId && isCurrent(epoch, scope)) composer.enqueueExternalAction({ workspaceId: scope, threadId: targetThreadId, kind: "send-text", text: prompt });
 }
 /** 根据报告的确切正文版本打开原工作会话，只预填修订要求，由用户发送。 */
 async function returnToGeneration(report: KnowledgeReviewReportView, runId?: string): Promise<void> {
   if (!canWrite.value || busy.value || updatesBusy.value || executionThreadRunning.value) return;
-  const item = [activeRun.value, ...taskList.value]
-    .filter((run): run is KnowledgeGenerationRunView => Boolean(run))
-    .filter(run => !runId || run.id === runId)
-    .flatMap(run => run.items)
-    .find(candidate => candidate.nodeId === report.nodeId && candidate.revisionId === report.revisionId && candidate.executionThreadId);
+  const item = reviewWorkItem(report, runId);
   if (!item?.executionThreadId) {
     message.info("找不到这份知识对应的工作会话，请通过规格对话继续讨论");
     return;
@@ -2141,11 +2162,11 @@ async function returnToGeneration(report: KnowledgeReviewReportView, runId?: str
   const issueText = report.issues.map((issue, index) => `${index + 1}. ${issue.title}：${issue.detail}\n修改建议：${issue.suggestion}`).join("\n\n");
   await openExecutionSession(item.executionThreadId, item.title, "知识工作会话", `复检报告发现以下问题，请读取当前知识和项目证据，在本知识工作会话中修订并提交新的待采用版本：\n\n${issueText}`);
 }
-/** 只恢复预览中这份候选的原任务复检，不把同批其他文件一并续跑。 */
+/** 仅续跑指定版本的原复检任务，范围限定为当前文档。 */
 async function resumeCandidateReview(context: KnowledgeDocumentContext): Promise<void> {
   const run = taskList.value.find(run => run.id === context.runId);
   const item = run?.items.find(item => item.nodeId === context.nodeId && item.revisionId === context.revisionId);
-  if (!run || !item || !knowledgeItemNeedsReview(item)) { message.info("此候选的复检状态已变化，请重新打开规格变更"); return; }
+  if (!run || !item || !knowledgeItemNeedsReview(item)) { message.info("此文档的复检状态已变化，请重新打开复检报告"); return; }
   await resumeGeneration(run, false, [item.nodeId]);
 }
 /** 模型读取失败沿批任务错误区域显式失败，调用方据返回值停止后续配置。 */
@@ -2635,7 +2656,14 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
               <p v-if="!currentUpdatesCount">{{ node.contentMode === 'reference' ? '原文读取失败，请检查错误信息后重试。' : '生成前会先判断内容价值，已有资料足够时直接引用。' }}</p>
               <div class="quick-actions"><a-button v-if="currentUpdatesCount" @click="setWorkspaceView('diff')">查看变更</a-button><a-button v-else-if="node.contentMode === 'reference'" @click="readNode(node.id)">重新读取</a-button><a-button v-else :disabled="!canWrite || !snapshotStatesReady" @click="startBuild([node.id])">生成这份知识</a-button></div>
             </div>
-            <KnowledgeReviewReport v-else-if="viewTab === 'review'" :reports="previewReports" :loading="reportsLoading" :busy="busy || Boolean(activeRun?.active)" :restart-busy="busy || Boolean(readingReviewActivity) || reportsLoading || Boolean(reportsReadError)" :can-write="canWrite && Boolean(previewDocument)" :can-repair="ancestors(node)[0]?.category !== 'product'" :pending="Boolean(previewReviewItem && knowledgeItemNeedsReview(previewReviewItem) && previewReviewItem.review?.status === 'pending')" :failure="reportsReadError ?? (previewReviewItem?.reviewConfig?.enabled === false ? null : previewReviewItem?.review?.error?.message)" :generation-thread-id="previewReviewItem?.executionThreadId ?? null" :generation-title="node.title" @review="openReview([node.id], false)" @repair="repairReport" @repair-issue="repairIssue" @return-to-generation="returnToGeneration" />
+            <template v-else-if="viewTab === 'review' && reportsReadError">
+              <a-alert type="error" show-icon :message="reportsReadError" />
+              <a-button size="small" @click="readReports(node.id)">重新读取报告</a-button>
+            </template>
+            <KnowledgeReviewReport v-else-if="viewTab === 'review'" :reports="previewReports" :loading="reportsLoading" :busy="busy || threadRunning || executionThreadRunning || Boolean(activeRun?.active || readingReviewActivity)" :restart-busy="busy || threadRunning || executionThreadRunning || Boolean(readingReviewActivity) || reportsLoading" :can-write="canWrite && Boolean(previewDocument)" :can-repair="ancestors(node)[0]?.category !== 'product'" :pending="Boolean(previewReviewItem && knowledgeItemNeedsReview(previewReviewItem) && previewReviewItem.review?.status === 'pending')" :failure="previewReviewItem?.reviewConfig?.enabled === false ? null : previewReviewItem?.review?.error?.message" :generation-thread-id="previewReviewItem?.executionThreadId ?? null" :generation-title="node.title"
+              :resume-label="resumableReadingReview ? resumableReadingReview.item.review?.status === 'failed' ? '重试复检' : '继续复检' : undefined"
+              @resume="resumableReadingReview && resumeCandidateReview({ nodeId: node.id, runId: resumableReadingReview.run.id, revisionId: previewRevisionId })"
+              @review="openReview([node.id], false)" @repair="repairReport" @repair-issue="repairIssue" @return-to-generation="returnToGeneration" />
             <div v-else class="sources">
               <div v-for="(source, index) in previewDocument?.sources" :key="index" class="source">
                 <code>{{ source.path ?? '项目要求' }}</code><p>{{ source.relation }}</p>

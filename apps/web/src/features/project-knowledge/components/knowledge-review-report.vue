@@ -2,19 +2,20 @@
 import type { KnowledgeReviewIssue, KnowledgeReviewReportView } from "@codeflowai/shared";
 import { computed } from "vue";
 
-const props = withDefaults(defineProps<{ reports: KnowledgeReviewReportView[]; loading: boolean; busy: boolean; restartBusy?: boolean; canWrite: boolean; canStartTask?: boolean; canReviewVersion?: boolean; canRepair?: boolean; pending?: boolean; failure?: string | null; generationThreadId?: string | null; generationTitle?: string | null }>(), { canStartTask: true, canReviewVersion: true, canRepair: true });
-const emit = defineEmits<{ review: []; repair: [report: KnowledgeReviewReportView]; repairIssue: [report: KnowledgeReviewReportView, issue: KnowledgeReviewIssue]; returnToGeneration: [report: KnowledgeReviewReportView] }>();
+const props = withDefaults(defineProps<{ reports: KnowledgeReviewReportView[]; loading: boolean; busy: boolean; restartBusy?: boolean; canWrite: boolean; canStartTask?: boolean; hideStartTask?: boolean; resumeLabel?: string; canReviewVersion?: boolean; canRepair?: boolean; pending?: boolean; failure?: string | null; generationThreadId?: string | null; generationTitle?: string | null }>(), { canStartTask: true, canReviewVersion: true, canRepair: true });
+const emit = defineEmits<{ review: []; resume: []; repair: [report: KnowledgeReviewReportView]; repairIssue: [report: KnowledgeReviewReportView, issue: KnowledgeReviewIssue]; returnToGeneration: [report: KnowledgeReviewReportView] }>();
 /** 重新复检只看文档是否被占用；其他操作仍以 busy 为准。 */
 const restartDisabled = computed(() => props.restartBusy ?? props.busy);
-/** 同一版本展示最近的复检结论。 */
-const report = computed(() => [...props.reports].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id))[0] ?? null);
-/** 就近解释一键修复的现有禁用条件，旧报告只用于查阅。 */
+/** 读取结束后才展示当前版本的报告及其操作。 */
+const report = computed(() => props.loading ? null : [...props.reports].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id))[0] ?? null);
+/** 就近说明权限、报告失效或任务占用导致的一键修复限制。 */
 const issueRepairDisabledReason = computed(() => !props.canWrite ? "需要维护权限才能修复" : report.value?.stale
-  ? props.canReviewVersion ? "报告已失效，请重新复检" : "报告已失效，请复检最新版本" : null);
+  ? props.canReviewVersion ? "报告已失效，请重新复检" : "报告已失效，请复检最新版本"
+  : props.busy ? "当前有任务在处理，请稍后重试" : null);
 const blockingIssues = computed(() => report.value?.issues.filter(issue => issue.severity === "error") ?? []);
 /** 阻断项优先展示，同级问题保留报告原顺序，编号仅用于阅读。 */
 const issues = computed(() => [...(report.value?.issues ?? [])].sort((a, b) => Number(b.severity === "error") - Number(a.severity === "error")));
-const status = computed(() => report.value?.stale ? "复检已失效" : report.value?.outcome === "passed" ? "复检通过" : report.value?.outcome === "passed_with_warnings" ? "复检通过（有提醒）" : report.value ? "发现问题" : props.pending ? "待复检" : props.failure ? "复检失败" : "尚未复检");
+const status = computed(() => props.loading ? "读取中" : report.value?.stale ? "复检已失效" : report.value?.outcome === "passed" ? "复检通过" : report.value?.outcome === "passed_with_warnings" ? "复检通过（有提醒）" : report.value ? "发现问题" : props.pending ? "待复检" : props.failure ? "复检失败" : "尚未复检");
 const category = { factual: "事实不符", coverage: "覆盖缺失", unsupported: "缺少证据", contradiction: "内容矛盾" };
 </script>
 
@@ -22,7 +23,8 @@ const category = { factual: "事实不符", coverage: "覆盖缺失", unsupporte
   <section class="review-report" aria-label="知识复检报告" data-testid="knowledge-review-report">
     <header class="review-heading">
       <div><h3>复检报告</h3><span :title="report ? `${report.engine} / ${report.model || '引擎默认'} · ${report.effort || '默认思考强度'} · ${report.createdAt.replace('T', ' ').slice(0, 19)}` : undefined" :class="['review-status', { passed: (report?.outcome === 'passed' || report?.outcome === 'passed_with_warnings') && !report.stale, issues: report?.outcome === 'issues' || report?.stale }]">{{ status }}</span></div>
-      <a-button v-if="canStartTask" size="small" :disabled="!canWrite || restartDisabled || pending || !canReviewVersion" @click="emit('review')">{{ report ? '重新复检' : '复检这份文档' }}</a-button>
+      <a-button v-if="resumeLabel" size="small" type="primary" :disabled="!canWrite || restartDisabled" @click="emit('resume')">{{ resumeLabel }}</a-button>
+      <a-button v-else-if="canStartTask && !hideStartTask" size="small" :disabled="!canWrite || restartDisabled || pending || !canReviewVersion" @click="emit('review')">{{ report ? '重新复检' : '复检这份文档' }}</a-button>
     </header>
     <a-spin v-if="loading" />
     <p v-else-if="!report" class="review-note">{{ failure || (pending ? '文档已保存，等待复检；继续任务会从复检阶段接着处理。' : '复检会对照项目证据检查事实、覆盖范围与内容一致性。') }}</p>
@@ -39,7 +41,7 @@ const category = { factual: "事实不符", coverage: "覆盖缺失", unsupporte
               <p class="issue-location">{{ category[issue.category] }} · 正文第 {{ issue.documentStartLine }}{{ issue.documentEndLine !== issue.documentStartLine ? `–${issue.documentEndLine}` : '' }} 行</p>
               <div class="issue-description"><strong>问题说明</strong><p>{{ issue.detail }}</p></div>
               <div class="issue-suggestion">
-                <div class="issue-suggestion-head"><strong>修复建议</strong><a-space wrap :size="6" :title="issueRepairDisabledReason ?? undefined"><span v-if="issueRepairDisabledReason" class="repair-disabled-reason">{{ issueRepairDisabledReason }}</span><a-button size="small" type="link" :disabled="Boolean(issueRepairDisabledReason)" @click="emit('repairIssue', report, issue)">一键修复</a-button></a-space></div>
+                <div class="issue-suggestion-head"><strong>修复建议</strong><a-space v-if="canRepair" wrap :size="6" :title="issueRepairDisabledReason ?? undefined"><span v-if="issueRepairDisabledReason" class="repair-disabled-reason">{{ issueRepairDisabledReason }}</span><a-button size="small" type="link" :disabled="Boolean(issueRepairDisabledReason)" @click="emit('repairIssue', report, issue)">一键修复</a-button></a-space></div>
                 <p>{{ issue.suggestion }}</p>
               </div>
               <details v-if="issue.sources.length" class="issue-sources">

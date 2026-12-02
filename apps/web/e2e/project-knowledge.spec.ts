@@ -706,7 +706,8 @@ test.describe("项目知识库资产协作", () => {
     } } }));
     await page.goto(`/knowledge?workspaceId=${WORKSPACE_ID}&nodeId=root`);
     await expect(page.locator("div.document")).toContainText("人工修订的现行规范");
-    await openDocumentMenu(page, "复检此文档");
+    await page.getByRole("button", { name: "功能说明更多操作", exact: true }).click();
+    await page.getByRole("menuitem", { name: "重新复检", exact: true }).click();
     const modal = page.getByRole("dialog", { name: "复检已有文档", exact: true });
     await expect(modal.getByRole("button", { name: "开始复检", exact: true })).toBeEnabled();
     await modal.getByRole("button", { name: "开始复检", exact: true }).click();
@@ -2764,6 +2765,62 @@ test.describe("项目知识库资产协作", () => {
     await expect(page.locator(".reading-document .source")).toContainText("统一日志入口");
     await tabs.getByRole("tab", { name: "正文", exact: true }).click();
     await expect(page.locator("div.document")).toContainText("错误日志规范");
+  });
+
+  test("PK-formal-review-read-failure 正式报告读取失败后可以就地重读", async ({ page }) => {
+    await installSession(page);
+    const scenario = await installKnowledgeScenario(page, { currentDocument: true, reviewState: "issues", noKnowledge: true });
+    let failed = true;
+    await page.route("**/api/knowledge/assets/reviews?**", route => failed ? route.fulfill({ status: 503, json: { ok: false, code: "REVIEW_READ_FAILED", message: "暂时无法读取报告" } }) : route.fallback());
+    await openKnowledge(page);
+    await page.getByTestId("knowledge-tree").getByRole("button", { name: "功能说明", exact: true }).click();
+    const tab = page.getByRole("tab", { name: "复检报告", exact: true });
+    await tab.click();
+    const panel = page.getByRole("tabpanel", { name: "复检报告" });
+    await expect(panel).toContainText("暂时无法读取报告");
+    const retry = panel.getByRole("button", { name: "重新读取报告", exact: true });
+    await expect(retry).toBeEnabled();
+    failed = false;
+    await retry.click();
+    await expect(panel.getByTestId("knowledge-review-report")).toContainText("缺少错误码字段");
+    await expect(page.getByText(/暂时无法读取报告/u)).toHaveCount(0);
+    await expect(tab).toHaveAttribute("aria-selected", "true");
+    expect(scenario.calls.starts).toHaveLength(0);
+  });
+
+  test("PK-formal-review-refresh 复检完成后同一正式版本显示最新报告", async ({ page }) => {
+    await installSession(page);
+    await installKnowledgeScenario(page, { currentDocument: true, reviewState: "issues", noKnowledge: true });
+    let reviewing = true;
+    await page.route("**/api/knowledge/assets/runs?**", route => route.fulfill({ json: { ok: true, data: [{
+      id: "formal-review", mode: "review", engine: "codex", createdAt: "2026-09-22T12:00:00Z", active: reviewing, phase: reviewing ? "generating" : "completed", activeStage: reviewing ? "reviewing" : null, activeItemId: reviewing ? "review-item" : null,
+      items: [{ id: "review-item", nodeId: "root", title: "功能说明", revisionId: "revision-root", status: "completed", review: { status: reviewing ? "pending" : "passed", reportId: reviewing ? null : "formal-review-passed" } }],
+    }] } }));
+    await page.route("**/api/knowledge/assets/reviews?**", route => reviewing ? route.fallback() : route.fulfill({ json: { ok: true, data: [{ id: "formal-review-passed", nodeId: "root", revisionId: "revision-root", createdAt: "2026-09-22T12:01:00Z", engine: "codex", outcome: "passed", summary: "正式文档复检已完成。", issues: [], stale: false, staleReasons: [] }] } }));
+    await openKnowledge(page);
+    await page.getByTestId("knowledge-tree").getByRole("button", { name: "功能说明", exact: true }).click();
+    const tab = page.getByRole("tab", { name: "复检报告", exact: true });
+    await tab.click();
+    const report = page.getByTestId("knowledge-review-report");
+    await expect(report).toContainText("缺少错误码字段");
+    await expect(report.getByRole("button", { name: "重新复检", exact: true })).toBeDisabled();
+    reviewing = false;
+    await expect(report).toContainText("正式文档复检已完成。", { timeout: 12000 });
+    await expect(tab).toHaveAttribute("aria-selected", "true");
+  });
+
+  for (const state of ["pending", "failed"] as const) test(`PK-formal-review-resume-${state} 正式报告恢复原复检任务`, async ({ page }) => {
+    await installSession(page);
+    const scenario = await installKnowledgeScenario(page, { currentDocument: true, reviewState: state });
+    await openKnowledge(page, scenario.threadId);
+    await page.getByTestId("knowledge-tree").getByRole("button", { name: "功能说明", exact: true }).click();
+    await page.getByRole("tab", { name: "复检报告", exact: true }).click();
+    const report = page.getByTestId("knowledge-review-report");
+    await expect(report.getByRole("button", { name: /^(复检这份文档|重新复检)$/u })).toHaveCount(0);
+    await report.getByRole("button", { name: state === "failed" ? "重试复检" : "继续复检", exact: true }).click();
+    await expect.poll(() => scenario.calls.starts.length).toBe(1);
+    expect(scenario.calls.starts[0]).toMatchObject({ runId: "batch-e2e", nodeIds: ["root"] });
+    expect(scenario.calls.generates).toHaveLength(0);
   });
 
   // 未改动的编辑态可以直接查看来源和复检，长内容仍由阅读容器滚动。
@@ -4993,8 +5050,8 @@ test.describe("项目知识库资产协作", () => {
       expect((await notice.boundingBox())!.height).toBeLessThanOrEqual(44);
       const viewport = page.viewportSize()!;
       const main = page.locator(".knowledge-page .main"), height = (await main.boundingBox())!.height;
-      await preview.getByRole("button", { name: "查看候选全文", exact: true }).click();
-      await expect(preview.locator(".preview-content")).toContainText("错误边界记录结构化日志");
+      const diff = preview.locator(".revision-diff");
+      await expect(diff).toContainText("错误边界记录结构化日志");
       await expect(page.getByTestId("knowledge-updates").getByRole("button", { name: "采用此版本", exact: true })).toBeDisabled();
       await page.setViewportSize({ width: 390, height: 844 });
       await expectNoHorizontalOverflow(notice);
@@ -5008,8 +5065,7 @@ test.describe("项目知识库资产协作", () => {
         scenario.setRun({ ...run, activeStage: "generating", activeItemId: otherItem.id, activeItemIds: [otherItem.id], activeItemStages: [{ itemId: otherItem.id, stage: "generating" }], items: [finished, otherItem] });
         await expect(notice).toContainText("本批任务仍在运行", { timeout: 12000 });
         await expect(notice).toHaveAttribute("aria-busy", "false");
-        await expect(preview.getByRole("button", { name: "返回对比", exact: true })).toBeVisible();
-        await expect(preview.locator(".preview-content")).toContainText("错误边界记录结构化日志");
+        await expect(diff).toContainText("错误边界记录结构化日志");
         await expect(page.getByTestId("knowledge-updates").locator(".updates-processing")).toHaveCount(0);
       }
       run.active = false;
@@ -5022,7 +5078,7 @@ test.describe("项目知识库资产协作", () => {
         await expect(notice.locator(".anticon-loading")).toHaveCount(0);
         await expect(notice).toHaveAttribute("aria-busy", "false");
       }
-      await expect(preview.getByRole("button", { name: "返回对比", exact: true })).toBeVisible();
+      await expect(diff).toContainText("错误边界记录结构化日志");
       expect((await main.boundingBox())!.height).toBeCloseTo(height, 0);
       expect(scenario.calls.generates).toHaveLength(0);
       expect(scenario.calls.adopts).toHaveLength(0);
@@ -5091,6 +5147,7 @@ test.describe("项目知识库资产协作", () => {
       if (state === "stale") await expect(report.getByRole("button", { name: "按报告问题生成修订版", exact: true })).toBeDisabled();
       if (state !== "stale") {
         await expect(report).toContainText(state === "failed" ? "复检失败" : "待复检");
+        await expect(report.getByRole("button", { name: /^(复检这份文档|重新复检)$/u })).toHaveCount(0);
         await preview.getByRole("button", { name: state === "failed" ? "重试复检" : "继续复检", exact: true }).click();
         await expect.poll(() => scenario.calls.starts.length).toBe(1);
         expect(scenario.calls.starts[0]).toMatchObject({ runId: "batch-e2e", nodeIds: ["root"] });
@@ -5209,6 +5266,7 @@ test.describe("项目知识库资产协作", () => {
     await page.getByRole("tablist", { name: "知识库工作区" }).getByRole("tab", { name: "复检报告", exact: true }).click();
     await expect(preview.getByRole("button", { name: "按报告问题生成修订版", exact: true })).toHaveCount(0);
     await expect(preview.getByRole("button", { name: "回知识工作会话修订", exact: true })).toHaveCount(0);
+    await expect(preview.getByRole("button", { name: "一键修复", exact: true })).toHaveCount(0);
     await expect(preview.getByTestId("knowledge-review-report").getByRole("button", { name: "重新复检", exact: true })).toBeEnabled();
     expect(scenario.calls.generates).toHaveLength(0);
   });
@@ -5224,7 +5282,7 @@ test.describe("项目知识库资产协作", () => {
     const assistant = page.getByTestId("knowledge-assistant");
     await assistant.locator(".composer__textarea").press("Enter");
     await expect.poll(() => scenario.calls.sends.length).toBe(1);
-    for (const name of ["重新复检", "按报告问题生成修订版", "回知识工作会话修订"]) {
+    for (const name of ["重新复检", "按报告问题生成修订版", "回知识工作会话修订", "一键修复"]) {
       await expect(preview.getByRole("button", { name, exact: true }).first()).toBeDisabled();
       for (const button of await preview.getByRole("button", { name, exact: true }).all()) await expect(button).toBeDisabled();
     }
@@ -5232,7 +5290,7 @@ test.describe("项目知识库资产协作", () => {
     expect(scenario.calls.starts).toHaveLength(0);
   });
 
-  test("PK-preview-review-session-owner 同一正文存在另一复检宿主时仍返回当前候选的原会话", async ({ page }) => {
+  for (const action of ["回知识工作会话修订", "一键修复"]) test(`PK-preview-review-session-owner 同一正文存在另一复检宿主时「${action}」使用当前候选的原会话`, async ({ page }) => {
     await installSession(page);
     const scenario = await installKnowledgeScenario(page, { reviewState: "issues" });
     await openKnowledge(page, scenario.threadId);
@@ -5248,10 +5306,12 @@ test.describe("项目知识库资产协作", () => {
     await page.getByTestId("knowledge-tree").getByRole("button", { name: "功能说明", exact: true }).click();
     const preview = page.getByTestId("knowledge-build-preview");
     await page.getByRole("tablist", { name: "知识库工作区" }).getByRole("tab", { name: "复检报告", exact: true }).click();
-    await preview.getByRole("button", { name: "回知识工作会话修订", exact: true }).click();
-    const input = page.getByTestId("knowledge-assistant").locator(".composer__textarea");
-    await expect(input).toHaveValue(/缺少错误码字段/);
-    await input.press("Enter");
+    await preview.getByRole("button", { name: action, exact: true }).click();
+    if (action === "回知识工作会话修订") {
+      const input = page.getByTestId("knowledge-assistant").locator(".composer__textarea");
+      await expect(input).toHaveValue(/缺少错误码字段/);
+      await input.press("Enter");
+    }
     await expect.poll(() => scenario.calls.sends.length).toBe(1);
     expect(scenario.calls.sends[0]).toMatchObject({ threadId: "knowledge-generation-root" });
   });

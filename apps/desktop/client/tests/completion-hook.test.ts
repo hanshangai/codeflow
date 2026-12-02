@@ -8,7 +8,7 @@ import { openClientDb, type ClientDb } from "../src/db/clientDb.ts";
 import { openSqliteDb } from "../src/db/sqliteDb.ts";
 import { MAX_COMPLETION_HOOKS } from "../src/db/repos/completionHookRepo.ts";
 import { CompletionHookRunner, buildCompletionHookEnv } from "../src/notifications/completionHookRunner.ts";
-import { buildShellCommand } from "../src/runtime/childScriptRunner.ts";
+import { buildShellCommand, runChildScript } from "../src/runtime/childScriptRunner.ts";
 import { isUserInitiatedTurnInterrupt, markUserInitiatedTurnInterrupt } from "../src/app/turnInterruptRegistry.ts";
 
 const TRIGGERS = {
@@ -148,6 +148,14 @@ test("配置校验与不存在更新显式失败", () => {
       () => h.db.completionHook.upsert(hookInput({ id: "hook_missing" })),
       (error: unknown) => (error as { code?: string }).code === "COMPLETION_HOOK_NOT_FOUND",
     );
+    assert.throws(
+      () => h.db.completionHook.upsert(hookInput({ shell: "pwsh" })),
+      (error: unknown) => (error as { field?: string }).field === "shell",
+    );
+    assert.throws(
+      () => h.db.completionHook.upsert(hookInput({ triggers: { ...TRIGGERS, turn: { ...TRIGGERS.turn, completed: "yes" } } })),
+      (error: unknown) => (error as { field?: string }).field === "triggers.turn.completed",
+    );
   } finally {
     h.close();
   }
@@ -231,6 +239,26 @@ test("shell 构造支持直接执行与解释器", () => {
   assert.deepEqual(buildShellCommand({ shell: "bash", command: "echo hi" }), { file: "bash", args: ["-lc", "echo hi"] });
   assert.deepEqual(buildShellCommand({ shell: "powershell", command: "Write-Output hi" }),
     { file: "powershell.exe", args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "Write-Output hi"] });
+  assert.deepEqual(buildShellCommand({ shell: "powershell", command: '"C:\\hooks\\notify.ps1"', args: ["-Out", "C:\\out.jsonl"] }),
+    { file: "powershell.exe", args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "C:\\hooks\\notify.ps1", "-Out", "C:\\out.jsonl"] });
+});
+
+test("powershell 脚本通过 -File 保留真实退出码", { skip: process.platform !== "win32" }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hook-exit-"));
+  try {
+    const script = path.join(dir, "exit7.ps1");
+    fs.writeFileSync(script, "exit 7\n");
+    const outcome = await runChildScript({
+      command: buildShellCommand({ shell: "powershell", command: script }),
+      cwd: dir,
+      env: process.env,
+      timeoutMs: 10_000,
+    });
+    assert.equal(outcome.exitCode, 7);
+    assert.equal(outcome.timedOut, false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("用户中断登记按 turnId 生效并自动过期", () => {
@@ -257,6 +285,31 @@ test("工作区目录不存在时测试运行显式失败且不重建目录", as
     }, missing), (error: unknown) => (error as { code?: string }).code === "COMPLETION_HOOK_WORKSPACE_MISSING");
     assert.equal(fs.existsSync(missing), false);
   } finally {
+    h.close();
+  }
+});
+
+test("无工作区测试运行使用 scheduled-tasks 默认目录", async () => {
+  const h = createDb();
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "hook-home-"));
+  const originalHomedir = os.homedir;
+  try {
+    (os as { homedir: () => string }).homedir = () => home;
+    const runner = new CompletionHookRunner(h.db);
+    const result = await runner.test({
+      name: "测试",
+      enabled: false,
+      command: process.execPath,
+      args: ["-e", "process.stdout.write(process.cwd())"],
+      shell: null,
+      timeoutMs: 10_000,
+      triggers: TRIGGERS,
+    }, null);
+    assert.equal(result.exitCode, 0);
+    assert.match(String(result.outputExcerpt), /\.codeflowai[\\/]scheduled-tasks/u);
+  } finally {
+    (os as { homedir: () => string }).homedir = originalHomedir;
+    fs.rmSync(home, { recursive: true, force: true });
     h.close();
   }
 });

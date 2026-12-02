@@ -148,11 +148,11 @@ test("复检问题可以把报告带回资产工作会话", () => {
 
 test("复检问题支持一键修复，直接发送到对应工作会话并自动执行", () => {
   assert.match(reviewReportSource, /@click="emit\('repairIssue', report, issue\)">一键修复/u);
-  assert.match(pageSource, /async function repairIssue\(report: KnowledgeReviewReportView, issue: KnowledgeReviewIssue\)/u);
+  assert.match(pageSource, /async function repairIssue\(report: KnowledgeReviewReportView, issue: KnowledgeReviewIssue, runId\?: string\)/u);
   assert.match(pageSource, /kind: "send-text"/u);
   assert.match(composerSource, /async function sendExternalText\(value: string\): Promise<boolean>/u);
   assert.match(composerSource, /sendExternalText,/u);
-  assert.match(buildPreviewSource, /@repair-issue="\(report, issue\) => emit\('repairIssue', report, issue\)"/u);
+  assert.match(buildPreviewSource, /@repair-issue="\(report, issue\) => emit\('repairIssue', report, issue, run.id\)"/u);
 });
 
 test("重新复检只避开正被处理的知识，不被其他活动任务阻塞", () => {
