@@ -5,11 +5,56 @@ import path from "node:path";
 import test from "node:test";
 import { execFileSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
+import { createHash } from "node:crypto";
 
 import { KnowledgeAssetStore } from "../src/knowledge/knowledgeAssetStore.js";
 import { KnowledgeSearchIndex } from "../src/knowledge/knowledgeSearchIndex.js";
 import { KnowledgeAssetError } from "../src/knowledge/knowledgeAssetFiles.js";
 import { executeKnowledgeAssetReadTool } from "../src/knowledge/knowledgeAssetTools.js";
+
+test("特征优化保持既有多语言向量、分块及混合排序结果", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "knowledge-vector-compatibility-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const index = new KnowledgeSearchIndex(root);
+  const documents = [
+    { nodeId: "unicode", revisionId: "r1", contentHash: "h1", title: "检索𐐀", summary: "组合é e\u0301", tags: ["中文", "𝟠"], path: null,
+      content: "# 多语言\n中文 Alpha é e\u0301 𐐀 𝟠\n" + "中A𐐀 ".repeat(600) },
+    { nodeId: "ascii", revisionId: "r1", contentHash: "h2", title: "Alpha", summary: "", tags: [], path: null, content: "# Alpha\nASCII alpha beta 123" },
+  ];
+  index.rebuild(documents, "baseline");
+  index.upsert(documents[0]!, "upsert");
+  const db = new DatabaseSync(path.join(root, ".codeflowai", "knowledge-search.sqlite"), { readOnly: true });
+  try {
+    const rows = db.prepare("SELECT node_id,vector_json FROM knowledge_search_vectors ORDER BY node_id").all();
+    assert.equal(createHash("sha256").update(JSON.stringify(rows)).digest("hex"), "d0b697e25adc2f4a1990e8c3166814dea8ed9e7d106c31116b147b4b8e550360");
+  } finally { db.close(); }
+  assert.deepEqual(index.search("中文 Alpha", ["unicode", "ascii"]).items.map(hit => [hit.nodeId, hit.chunkId, hit.keywordScore, hit.vectorScore, hit.score]), [
+    ["unicode", "0", 1, 0.5482, 0.7741], ["ascii", "0", 0, 0.7079, 0.3539],
+    ["unicode", "2", 0, 0.1489, 0.0745], ["unicode", "1", 0, 0.1477, 0.0739],
+  ]);
+});
+
+test("复用语句的重建中途失败会完整回滚旧索引与 manifest", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "knowledge-rebuild-rollback-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const index = new KnowledgeSearchIndex(root);
+  const original = { nodeId: "old", revisionId: "r1", contentHash: "h1", title: "旧索引", summary: "", tags: [], path: null, content: "旧索引正式正文" };
+  index.rebuild([original], "original");
+  const file = path.join(root, ".codeflowai", "knowledge-search.sqlite");
+  const setup = new DatabaseSync(file);
+  try {
+    setup.exec("CREATE TRIGGER reject_blocked_document BEFORE INSERT ON knowledge_search_documents WHEN NEW.source_node_id = 'blocked' BEGIN SELECT RAISE(ABORT, 'synthetic-rebuild-failure'); END");
+  } finally { setup.close(); }
+  assert.throws(() => index.rebuild([{ ...original, nodeId: "replacement" }, { ...original, nodeId: "blocked" }], "replacement"),
+    (error: unknown) => error instanceof KnowledgeAssetError && error.code === "KNOWLEDGE_SEARCH_INDEX_FAILED");
+  assert.equal(index.hasManifest("original"), true);
+  assert.equal(index.hasManifest("replacement"), false);
+  assert.equal(index.search("旧索引", ["old"]).items[0]?.nodeId, "old");
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    assert.deepEqual(db.prepare("SELECT DISTINCT source_node_id FROM knowledge_search_documents").all().map(row => row.source_node_id), ["old"]);
+  } finally { db.close(); }
+});
 
 test("单文档超过 SQLite 参数上限的分块仍能检索，范围不能跨资产", t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "knowledge-many-chunks-"));

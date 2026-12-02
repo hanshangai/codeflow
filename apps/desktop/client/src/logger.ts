@@ -101,7 +101,7 @@ export function formatWorkspaceLogEntry(entry: WorkspaceLogEntry): string | unde
   return lines[0];
 }
 
-/** 固定工作区落点同步追加整行；close 未确认只通知原 owner，不重试数字 fd。 */
+/** 同步追加整行并在写入、fsync 后复核身份；close 未确认交原 owner，不重试数字 fd。 */
 export function writeWorkspaceLogFile(workspacePath: string, line: string, onCloseUnconfirmed: (phase: string, error: unknown) => void): void {
   const policy = resolveCodeFlowNodeLogPolicy(clientLoggerOptions), now = new Date();
   const directory = ensureWorkspaceCodeflowaiDirectory(workspacePath);
@@ -127,13 +127,11 @@ export function writeWorkspaceLogFile(workspacePath: string, line: string, onClo
     openedIdentity = opened;
     verifyWorkspaceLogFile(directory, name, opened, expected ?? opened);
     for (let offset = 0; offset < bytes.length;) {
-      verifyWorkspaceLogFile(directory, name, fs.fstatSync(fd), opened);
       const written = fs.writeSync(fd, bytes, offset, bytes.length - offset);
       if (!Number.isSafeInteger(written) || written <= 0 || written > bytes.length - offset) throw new Error("WORKSPACE_LOG_WRITE_NO_PROGRESS");
       offset += written;
       verifyWorkspaceLogFile(directory, name, fs.fstatSync(fd), opened);
     }
-    verifyWorkspaceLogFile(directory, name, fs.fstatSync(fd), opened);
     fs.fsyncSync(fd);
     verifyWorkspaceLogFile(directory, name, fs.fstatSync(fd), opened);
   } catch (error) { hasFailure = true; failure = error; throw error; }

@@ -209,6 +209,40 @@ test("workspace short writes finish remaining UTF-8 bytes before fsync and close
   assert.equal(fsSync.readFileSync(path.join(f.directory, ".codeflowai", f.names()[0]!), "utf8"), '{"message":"中文🙂"}\n');
 });
 
+test("workspace ordinary write verifies each side-effect boundary once", t => {
+  const f = workspaceLogs(t), open = fsSync.openSync, stat = fsSync.fstatSync, sync = fsSync.fsyncSync;
+  let logFd: number | undefined, checks = 0, syncs = 0;
+  t.mock.method(fsSync, "openSync", ((...args: Parameters<typeof fsSync.openSync>) => {
+    const fd = open(...args);
+    if (String(args[0]).endsWith(".log")) logFd = fd;
+    return fd;
+  }) as typeof fsSync.openSync);
+  t.mock.method(fsSync, "fstatSync", ((...args: Parameters<typeof fsSync.fstatSync>) => {
+    if (args[0] === logFd) checks++;
+    return stat(...args);
+  }) as typeof fsSync.fstatSync);
+  t.mock.method(fsSync, "fsyncSync", (fd: number) => { if (fd === logFd) syncs++; sync(fd); });
+  f.write();
+  assert.equal(syncs, 1);
+  assert.ok(checks <= 3, `无中间副作用的重复身份检查：${checks}`);
+  assert.equal(fsSync.readFileSync(path.join(f.directory, ".codeflowai", f.names()[0]!), "utf8"), '{"message":"中文🙂"}\n');
+});
+
+test("workspace replacement immediately after write fails before fsync", t => {
+  const f = workspaceLogs(t), write = fsSync.writeSync, sync = fsSync.fsyncSync;
+  let syncs = 0;
+  t.mock.method(fsSync, "writeSync", ((...args: Parameters<typeof fsSync.writeSync>) => {
+    const written = Reflect.apply(write, fsSync, args);
+    const file = path.join(f.directory, ".codeflowai", f.names()[0]!);
+    fsSync.renameSync(file, `${file}.displaced`);
+    fsSync.writeFileSync(file, "replacement\n");
+    return written;
+  }) as typeof fsSync.writeSync);
+  t.mock.method(fsSync, "fsyncSync", (fd: number) => { syncs++; sync(fd); });
+  assert.throws(() => f.write(), /WORKSPACE_LOG_FILE_REPLACED/);
+  assert.equal(syncs, 0);
+});
+
 for (const phase of ["open", "zero", "write", "verify", "fsync", "close", "cleanup"] as const) {
   test(`workspace ${phase} failure is explicit and does not continue later side effects`, t => {
     const f = workspaceLogs(t, { CODEFLOWAI_CLIENT_LOG_ROTATE_SIZE: "1b", CODEFLOWAI_CLIENT_LOG_RETENTION_COUNT: "1" });

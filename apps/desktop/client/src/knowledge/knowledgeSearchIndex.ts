@@ -120,14 +120,14 @@ export class KnowledgeSearchIndex {
     });
   }
 
-  /** Git 保护成功后才开库；任何工件身份变化均显式失败并关闭本次连接。 */
+  /** Git 保护成功后开库；连接内有界复用语句，工件身份变化或关闭失败均显式报错。 */
   private withDb<T>(action: (db: SqliteDb) => T): T {
     try {
       const workspaceRoot = fs.realpathSync.native(this.workspacePath);
       ensureWorkspacePrivateRuntimeGitExclude(workspaceRoot);
       const directory = ensureWorkspaceCodeflowaiDirectory(workspaceRoot);
       const before = inspectIndexArtifacts(directory);
-      const db = openSqliteDb(path.join(directory.directoryPath, INDEX_FILE_NAME), { busyTimeoutMs: 5_000 });
+      const db = openSqliteDb(path.join(directory.directoryPath, INDEX_FILE_NAME), { busyTimeoutMs: 5_000, statementCacheSize: 32 });
       let operationFailed = false;
       let operationError: unknown;
       try {
@@ -285,18 +285,22 @@ export function createFeatureVector(value: string): number[] {
   return createDenseVector(createFeatureFeatures(value));
 }
 
-/** 提取稀疏特征桶；桶编号同时作为向量倒排索引的键。 */
+/** 先合并重复特征再计算稀疏桶；保持原权重、桶编号和首次出现顺序。 */
 function createFeatureFeatures(value: string): Array<[number, number]> {
+  const features = new Map<string, number>();
   const raw = new Map<number, number>();
   const normalized = value.normalize("NFKC").toLocaleLowerCase();
   const chars = Array.from(normalized).filter(char => /[\p{L}\p{N}]/u.test(char));
   const add = (feature: string, weight: number) => {
-    const featureId = hashFeature(feature) % VECTOR_DIMENSION;
-    raw.set(featureId, (raw.get(featureId) ?? 0) + weight);
+    features.set(feature, (features.get(feature) ?? 0) + weight);
   };
   for (const char of chars) add(char, 1);
   for (let index = 0; index + 1 < chars.length; index += 1) add(`${chars[index]}${chars[index + 1]}`, 1.5);
   for (const token of normalized.match(/[\p{L}\p{N}]+/gu) ?? []) add(`word:${token}`, 2);
+  for (const [feature, weight] of features) {
+    const featureId = hashFeature(feature) % VECTOR_DIMENSION;
+    raw.set(featureId, (raw.get(featureId) ?? 0) + weight);
+  }
   const length = Math.sqrt([...raw.values()].reduce((sum, item) => sum + item * item, 0));
   return length ? [...raw.entries()].map(([featureId, weight]) => [featureId, weight / length]) : [];
 }
@@ -307,11 +311,10 @@ function createDenseVector(features: readonly [number, number][]): number[] {
   return vector;
 }
 
+/** 整个特征仅编码一次 UTF-8；FNV 字节顺序与原逐字符编码相同。 */
 function hashFeature(value: string): number {
   let hash = 2166136261;
-  for (const char of value) {
-    for (const byte of Buffer.from(char, "utf8")) hash = Math.imul(hash ^ byte, 16777619);
-  }
+  for (const byte of Buffer.from(value, "utf8")) hash = Math.imul(hash ^ byte, 16777619);
   return hash >>> 0;
 }
 
