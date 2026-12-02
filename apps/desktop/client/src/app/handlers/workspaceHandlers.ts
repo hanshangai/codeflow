@@ -157,6 +157,16 @@ export async function handleWorkspacesDelete(ctx: ApiHandlerContext, req: ApiReq
     return;
   }
 
+  // 根目录已被外部删除时无法打开工作区库清理线程；直接移除本机登记，残留数据随目录丢弃。
+  if (!fs.existsSync(existing.path)) {
+    await withWorkspaceDatabase(ctx, req.id, () => ctx.db.workspaces.delete(workspaceId));
+    ctx.workspaces.delete(workspaceId);
+    await withWorkspaceDatabase(ctx, req.id, () => ctx.workspacePathIndex?.deleteWorkspace(workspaceId));
+    ctx.send({ t: "api.res", id: req.id, status: 200, body: { ok: true } });
+    await ctx.onWorkspacesChanged?.("delete", workspaceId);
+    return;
+  }
+
   await cancelWorkspaceActiveOrchestrations(ctx, workspaceId, req.id);
   await interruptWorkspaceRunningTurns(ctx, workspaceId, req.id);
 

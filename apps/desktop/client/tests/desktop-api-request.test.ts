@@ -1098,6 +1098,8 @@ test("desktop raw history logs the owning request context and original decode fa
 
 test("desktop bridge persists workspace CRUD through the existing handler and returns real local ownership", async (t) => {
   const f = fixture(t);
+  // 删除工作区会先取消活动编排；该夹具提供最小引擎。
+  f.ctx.orchEngine = { forWorkspace() { return { async cancelAndWait() {} }; } } as any;
   const created = await f.call({ method: "workspaces.upsert", body: { title: "Local project", path: f.root } });
   assert.equal(created.status, 200);
   const digest = crypto.createHash("sha256").update(normalizeWorkspacePathForDerivedId(f.root)).digest("hex");
@@ -1163,6 +1165,8 @@ test("desktop bridge fixes profile scope and actor and rejects renderer identiti
 
 test("desktop bridge refuses shared, foreign and unhosted workspaces while allowing removal of a missing root", async (t) => {
   const f = fixture(t);
+  // 删除工作区会先取消活动编排；该夹具提供最小引擎。
+  f.ctx.orchEngine = { forWorkspace() { return { async cancelAndWait() {} }; } } as any;
   const created = await f.call({ method: "workspaces.upsert", body: { title: "Local", path: f.root } });
   const ownId = (created.body as any).workspace.id;
   for (const workspaceId of ["shared:workspace", "other-client:workspace", `other-client:${ownId}`, "local-client:missing"]) {
@@ -1206,7 +1210,11 @@ test("desktop bridge enforces one matching response and forwards non-control mes
   assert.equal((await f.call({ method: "workspaces.list" })).status, 200);
   assert.deepEqual(f.sent, [telemetry]);
   f.ctx.takeApiResponseDispatch = function (this: ApiHandlerContext) { this.send({ t: "api.res", id: "wrong-id", status: 200, body: {} }); return null; };
-  await assert.rejects(() => f.call({ method: "workspaces.list" }), /DESKTOP_API_RESPONSE_INVALID/);
+  await assert.rejects(() => f.call({ method: "workspaces.list" }), error => {
+    assert.match(String(error), /WORKSPACE_API_RESPONSE_FAILED/);
+    assert.match(String((error as AggregateError & { cause?: unknown }).cause), /DESKTOP_API_RESPONSE_INVALID/);
+    return true;
+  });
   let attempts = 0;
   const dispatchFailure = new Error("response dispatch failed");
   f.ctx.takeApiResponseDispatch = () => { if (attempts++ === 0) throw dispatchFailure; return null; };
