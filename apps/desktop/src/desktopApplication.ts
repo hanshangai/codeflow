@@ -130,6 +130,8 @@ export function createDesktopApplication(input: {
   reportReceipt?: (receipt: DesktopUpdateReceipt) => Promise<void>;
   /** 固定 Server origin；缺失时保持本地运行但禁用网络更新。 */
   configuredServerOrigin?: string;
+  /** 宿主提供的 macOS 安装包下载与打开；仅 macOS 装配，缺失时不暴露该能力。 */
+  downloadMacInstaller?: () => Promise<void>;
   /** 壳崩溃证据日志；仅在下次启动补报，不在运行中主动上传。 */
   crashJournal?: CrashReportJournal;
   /** 运行时版本和身份就绪后更新后续崩溃报告上下文。 */
@@ -1972,6 +1974,7 @@ export function createDesktopApplication(input: {
               || systemSession !== "open") ? { ...state, status: "starting" as const } : state;
           }, openWindow: application.openWindow, exit: application.exit,
           platform: process.platform === "darwin" ? "darwin" : process.platform === "win32" ? "win32" : "linux",
+          ...(input.downloadMacInstaller ? { downloadMacInstaller: input.downloadMacInstaller } : {}),
           /** preload固定暴露能力；无迁移的held启动也必须提供明确的就绪事实。 */
           getMigrationState: async () => migration?.snapshot() ?? { status: "ready", migrationId: null, candidateId: null, workspaceCount: 0,
             stage: "not_needed", completed: 0, total: null, errorCode: null, message: null,

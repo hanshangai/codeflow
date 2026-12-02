@@ -92,6 +92,7 @@ test("reminder item refresh collapses concurrent same-workspace requests into on
 
   assert.equal(itemRequests, 1);
   assert.equal(store.currentItemsLoading, false);
+  assert.equal(store.currentItemsLoadedFor, "client-a:ws-demo");
 });
 
 test("shared workspace reminder refresh stays local until user projection exists", async () => {
@@ -442,8 +443,8 @@ test("reminder refresh coordinator ignores background workspace changes until th
   assert.deepEqual(calls, []);
 });
 
-test("topbar keeps the global reminder fallback visible-only and at one-minute cadence", () => {
+test("topbar keeps the global reminder fallback at one-minute cadence and visible-only without native notifications", () => {
   const source = fs.readFileSync(new URL("../src/components/app-shell/app-topbar.vue", import.meta.url), "utf8");
   assert.match(source, /const REMINDER_REFRESH_INTERVAL_MS = 60_000;/u);
-  assert.match(source, /if \(document\.hidden\) return;[\s\S]*?REMINDER_REFRESH_INTERVAL_MS/u);
+  assert.match(source, /if \(document\.hidden && !supportsNativeReminderNotifications\(\)\) return;[\s\S]*?REMINDER_REFRESH_INTERVAL_MS/u);
 });

@@ -3,6 +3,7 @@ import { useRouter } from "vue-router";
 
 import { getDesktopDownload, resolveDesktopDownloadBase, type DesktopDownloadInfo } from "../../api/desktopDownload";
 import { trackProductEvent } from "../../analytics/analytics";
+import { resolveSiteOrigin } from "../../seo/pageSeo";
 import { useConfigStore } from "../../store/config";
 
 export type DesktopDownloadPlatform = "win32" | "darwin" | "linux" | "unknown";
@@ -44,8 +45,13 @@ export async function resolveDesktopDownloadTarget(input: {
 /** macOS 壳只能整包手动安装：交给系统浏览器打开当前环境的下载页，由用户选择芯片版本。 */
 export function openDesktopDownloadPage(): void {
   if (typeof window === "undefined") return;
+  // 打包壳运行在 codeflow:// 自定义协议下，窗口 origin 不是可访问地址；回落到构建期站点地址。
+  const siteOrigin = (import.meta as ImportMeta & { env?: { VITE_CODEFLOWAI_SITE_ORIGIN?: string } }).env?.VITE_CODEFLOWAI_SITE_ORIGIN;
+  const origin = window.location.protocol === "http:" || window.location.protocol === "https:"
+    ? window.location.origin
+    : resolveSiteOrigin(siteOrigin);
   // 桌面壳主进程 setWindowOpenHandler 会把 http(s) 链接转交系统浏览器。
-  window.open(`${window.location.origin}/download`, "_blank");
+  window.open(`${origin}/download`, "_blank");
 }
 
 /** 官网下载入口：按平台直达安装包，未提供时进入下载页说明。 */

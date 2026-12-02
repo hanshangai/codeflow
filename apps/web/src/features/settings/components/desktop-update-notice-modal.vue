@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { message } from "ant-design-vue";
-import type { DesktopUpdateNotice } from "@codeflowai/shared";
+import { describeUserFacingError, type DesktopUpdateNotice } from "@codeflowai/shared";
 
 import {
   DesktopUpdateServiceError,
@@ -72,15 +72,30 @@ async function updateNow(): Promise<void> {
   } finally { restarting.value = false; }
 }
 
-/** macOS 壳需手动安装，直接打开完整安装包下载页；勾选复选框同样生效。 */
-function downloadInstaller(): void {
+/** macOS 壳按当前芯片下载安装包并打开；旧壳回落到下载页，勾选复选框同样生效。 */
+async function downloadInstaller(): Promise<void> {
   const current = notice.value;
   const effective = suppressSession.value ? "session" : "later";
   suppressSession.value = false;
   hideDesktopUpdateNotice();
-  openDesktopDownloadPage();
   if (!current) return;
   void dismissDesktopUpdateNotice(effective).catch(error => report("dismiss_failed", error, current.releaseId));
+  const bridge = typeof window === "undefined" ? undefined : window.codeflowDesktop;
+  if (typeof bridge?.downloadMacInstaller !== "function") {
+    openDesktopDownloadPage();
+    return;
+  }
+  message.loading({ content: "正在下载安装包，完成后会自动打开…", key: "mac-installer-download", duration: 0 });
+  try {
+    await bridge.downloadMacInstaller();
+    message.success({ content: "安装包已下载并打开", key: "mac-installer-download", duration: 2 });
+  } catch (error) {
+    message.error({ content: describeUserFacingError(error, "下载安装包失败，请检查网络后重试。"), key: "mac-installer-download", duration: 4 });
+    console.error("[desktop_update_notice_installer_failed]", {
+      code: (error as { code?: unknown } | null)?.code ?? "DESKTOP_INSTALLER_DOWNLOAD_FAILED",
+      rootCause: error instanceof Error ? error.message : String(error),
+    });
+  }
 }
 
 onMounted(() => {

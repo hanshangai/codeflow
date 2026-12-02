@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
+import { message } from "ant-design-vue";
 import { ArrowRightOutlined, CheckCircleFilled, CloseCircleFilled, DownloadOutlined, ExportOutlined, InfoCircleOutlined } from "@ant-design/icons-vue";
 import { describeUserFacingError, type DesktopUpdateDetails, type DesktopUpdateNotice, type DesktopUpdateProgress, type DesktopUpdateState } from "@codeflowai/shared";
 
@@ -26,6 +27,8 @@ const open = ref(false);
 const checking = ref(false);
 const restarting = ref(false);
 const restartDelayed = ref(false);
+const downloadingInstaller = ref(false);
+const installerError = ref("");
 const canClose = computed(() => !restarting.value || restartDelayed.value);
 const state = ref<DesktopUpdateState | null>(null);
 const details = ref<DesktopUpdateDetails | null>(null);
@@ -110,7 +113,8 @@ const primaryAction = computed(() => {
   }
   if (updateInProgress.value) return { kind: "close" as const, label: "后台继续", disabled: false };
   if (prepared.value && capabilities.restart) return { kind: "restart" as const, label: "重启并更新", disabled: restartDisabled.value };
-  if (manualUpdate.value) return { kind: "download" as const, label: "下载安装包", disabled: false };
+  if (manualUpdate.value) return { kind: "download" as const,
+    label: downloadingInstaller.value ? "正在下载安装包…" : "下载安装包", disabled: downloadingInstaller.value };
   if (presentation.value.tone === "error") return { kind: "check" as const, label: "重试", disabled: !capabilities.check };
   if (presentation.value.tone === "success" || prepared.value) return { kind: "close" as const, label: "完成", disabled: false };
   return { kind: "check" as const, label: "重新检查", disabled: !capabilities.check };
@@ -121,14 +125,34 @@ async function performPrimaryAction(): Promise<void> {
   if (primaryAction.value.disabled) return;
   if (primaryAction.value.kind === "restart") await restart();
   else if (primaryAction.value.kind === "check") await startCheck();
-  else if (primaryAction.value.kind === "download") downloadInstaller();
+  else if (primaryAction.value.kind === "download") await downloadInstaller();
   else close();
 }
 
-/** 手动安装更新：关闭弹框后打开系统浏览器下载页，不在桌面壳内打开安装包页面。 */
-function downloadInstaller(): void {
-  close();
-  openDesktopDownloadPage();
+/** 桌面壳按当前芯片下载安装包并在完成后打开；旧壳或网页回落到下载页。 */
+async function downloadInstaller(): Promise<void> {
+  installerError.value = "";
+  const bridge = typeof window === "undefined" ? undefined : window.codeflowDesktop;
+  if (typeof bridge?.downloadMacInstaller !== "function") {
+    close();
+    openDesktopDownloadPage();
+    return;
+  }
+  downloadingInstaller.value = true;
+  try {
+    await bridge.downloadMacInstaller();
+    message.success("安装包已下载并打开");
+    close();
+  } catch (cause) {
+    installerError.value = describeUserFacingError(cause, "下载安装包失败，请检查网络后重试。");
+    message.error(installerError.value);
+    console.error("[desktop_update_installer_download_failed]", {
+      code: (cause as { code?: unknown } | null)?.code ?? "DESKTOP_INSTALLER_DOWNLOAD_FAILED",
+      rootCause: cause instanceof Error ? cause.message : String(cause),
+    });
+  } finally {
+    downloadingInstaller.value = false;
+  }
 }
 
 /** 将桥错误映射为可读结论；原始异常正文只进日志，不直接展示 IPC 包装文本。 */
@@ -191,6 +215,7 @@ async function startCheck(): Promise<void> {
   const owner = ++run;
   open.value = true;
   error.value = "";
+  installerError.value = "";
   updateProgress.value = null;
   checking.value = true;
   let requested = false;
@@ -265,6 +290,7 @@ function close(): void {
   stopPolling();
   checking.value = false;
   updateProgress.value = null;
+  installerError.value = "";
 }
 
 /** 消费失败必须显示失败并停止，不能继续准备更新。 */
@@ -361,6 +387,7 @@ onBeforeUnmount(() => {
           :stroke-color="'var(--app-accent)'" :trail-color="'var(--app-border)'" />
       </section>
       <p v-if="prepared && !capabilities.restart" class="update-check__hint">当前版本不支持直接重启更新，请退出并重新启动应用。</p>
+      <p v-if="installerError" class="update-check__hint update-check__hint--error" role="alert">{{ installerError }}</p>
       <div class="update-check__actions">
         <a-button type="link" :disabled="!canClose" @click="openNotes">
           <template #icon><ExportOutlined /></template>
@@ -369,7 +396,7 @@ onBeforeUnmount(() => {
         <div class="update-check__action-buttons">
           <a-button v-if="primaryAction.kind !== 'close'" :disabled="!canClose" @click="close">{{ prepared ? '稍后' : '关闭' }}</a-button>
           <a-button v-else-if="!updateInProgress && !restarting && capabilities.check" type="text" @click="startCheck">重新检查</a-button>
-          <a-button :type="updateInProgress ? 'default' : 'primary'" :loading="restarting && !restartDelayed" :disabled="primaryAction.disabled" @click="performPrimaryAction">
+          <a-button :type="updateInProgress ? 'default' : 'primary'" :loading="(restarting && !restartDelayed) || downloadingInstaller" :disabled="primaryAction.disabled" @click="performPrimaryAction">
             {{ primaryAction.label }}
           </a-button>
         </div>
@@ -388,6 +415,7 @@ onBeforeUnmount(() => {
 .update-check__copy { min-width: 0; }
 .update-check__copy h2 { margin: 0 0 8px; color: var(--app-text); font-size: 20px; font-weight: 600; line-height: 1.4; }
 .update-check__copy p, .update-check__hint { margin: 0; color: var(--app-muted); font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
+.update-check__hint--error { color: var(--app-danger); }
 .update-check__versions { display: flex; align-items: center; gap: 20px; padding: 18px 20px; border: 1px solid var(--app-border); border-radius: 12px; background: var(--app-bg); }
 .update-check__version { display: grid; flex: 1; gap: 6px; min-width: 0; }
 .update-check__version span { color: var(--app-muted); font-size: 12px; }

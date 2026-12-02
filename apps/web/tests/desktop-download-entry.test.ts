@@ -4,6 +4,7 @@ import test from "node:test";
 
 import {
   detectDesktopDownloadPlatform,
+  openDesktopDownloadPage,
   resolveDesktopDownloadTarget,
 } from "../src/features/desktop/desktopDownloadEntry.ts";
 
@@ -76,4 +77,30 @@ test("landing entry points use the platform-aware download helper", () => {
   assert.match(nav, /@click\.prevent="download"/u);
   assert.match(page, /useDesktopDownloadEntry\("homepage"\)/u);
   assert.match(page, /void download\(\)/u);
+});
+
+test("打包壳下载入口不使用 codeflow:// 地址，回落到站点下载页", () => {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const opened: string[] = [];
+  Object.defineProperty(globalThis, "window", { configurable: true,
+    value: { location: { protocol: "codeflow:", origin: "codeflow://desktop" }, open: (url: string) => opened.push(url) } });
+  try {
+    openDesktopDownloadPage();
+  } finally {
+    descriptor ? Object.defineProperty(globalThis, "window", descriptor) : Reflect.deleteProperty(globalThis, "window");
+  }
+  assert.deepEqual(opened, ["https://codeflowai.cn/download"]);
+});
+
+test("网页与开发环境下载入口保持页面同源", () => {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const opened: string[] = [];
+  Object.defineProperty(globalThis, "window", { configurable: true,
+    value: { location: { protocol: "http:", origin: "http://127.0.0.1:39281" }, open: (url: string) => opened.push(url) } });
+  try {
+    openDesktopDownloadPage();
+  } finally {
+    descriptor ? Object.defineProperty(globalThis, "window", descriptor) : Reflect.deleteProperty(globalThis, "window");
+  }
+  assert.deepEqual(opened, ["http://127.0.0.1:39281/download"]);
 });

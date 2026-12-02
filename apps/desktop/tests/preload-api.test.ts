@@ -150,3 +150,43 @@ test("fixed channel subscription strips the event argument and removes the same 
   ipc.emit("desktop:window-state", {}, { maximized: false });
   assert.deepEqual(received, [{ maximized: true }]);
 });
+
+test("macOS 安装包下载能力仅在宿主提供时暴露", async () => {
+  let downloads = 0;
+  const base = { getState: () => ({ status: "ready" as const, requestId: null, releaseId: "local", errorCode: null }),
+    openWindow() {}, exit() {}, request: async () => ({ status: 200, body: {} }), onEvent: () => () => {} };
+  const without = createDesktopBridge(base);
+  assert.equal("downloadMacInstaller" in without, false);
+  const bridge = createDesktopBridge({ ...base, downloadMacInstaller: async () => { downloads += 1; } });
+  assert.equal(typeof bridge.downloadMacInstaller, "function");
+  await bridge.downloadMacInstaller!();
+  assert.equal(downloads, 1);
+});
+
+test("待办系统通知能力按宿主提供的方法暴露，并可取走点击", async () => {
+  const shownInputs: unknown[] = [];
+  const clicks: unknown[] = [];
+  const acknowledged: string[] = [];
+  let taken: unknown = null;
+  const base = { getState: () => ({ status: "ready" as const, requestId: null, releaseId: "local", errorCode: null }),
+    openWindow() {}, exit() {}, request: async () => ({ status: 200, body: {} }), onEvent: () => () => {} };
+  const without = createDesktopBridge(base);
+  assert.equal("showReminderNotification" in without, false);
+  const bridge = createDesktopBridge({
+    ...base,
+    showReminderNotification: async (input) => { shownInputs.push(input); return { shown: true, notificationId: "n-1" }; },
+    onReminderNotificationClick: (listener) => { clicks.push(listener); return () => {}; },
+    takeReminderNotificationClick: async () => taken as never,
+    acknowledgeReminderNotificationClick: async (notificationId) => { acknowledged.push(notificationId); },
+  });
+  const input = { kind: "item" as const, reminderId: "thread:demo:receipt:turn-1", title: "T", body: "B" };
+  assert.deepEqual(await bridge.showReminderNotification!(input), { shown: true, notificationId: "n-1" });
+  assert.deepEqual(shownInputs, [input]);
+  const listener = () => {};
+  bridge.onReminderNotificationClick!(listener);
+  assert.deepEqual(clicks, [listener]);
+  taken = { notificationId: "n-1", kind: "item", reminderId: input.reminderId };
+  assert.deepEqual(await bridge.takeReminderNotificationClick!(), taken);
+  await bridge.acknowledgeReminderNotificationClick!("n-1");
+  assert.deepEqual(acknowledged, ["n-1"]);
+});

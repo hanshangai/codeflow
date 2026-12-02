@@ -5,11 +5,13 @@ import { describeUserFacingError } from "@codeflowai/shared";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, Tray, powerMonitor, protocol, shell, session } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, Tray, powerMonitor, protocol, shell, session } from "electron";
 import type { DesktopApiRequest, DesktopUpdateClientErrorReport } from "@codeflowai/shared";
 import { assertTrustedReleaseKeys, type TrustedReleaseKeys } from "@codeflowai/shared/desktop-release-signing";
 
 import { createDesktopApplication, DesktopStartupCleanupError } from "./desktopApplication.js";
+import { downloadAndOpenMacInstaller } from "./desktopInstallerDownload.js";
+import { createReminderNotificationCenter, type ReminderNotificationCenter } from "./desktopReminderNotifications.js";
 import { resolveClientCliRuntime } from "./clientRuntime.js";
 import { createLegacyClientMigration, resolveLegacyClientMigrationWorker, cancelLegacyMigrationAccountForUninstall } from "./legacyClientMigration.js";
 import { createDesktopCrashCapture } from "./crashReportCapture.js";
@@ -124,6 +126,8 @@ function createDefaultWindow(webEntry: string, onError: (error: unknown) => void
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      // 托盘/隐藏窗口仍需按提醒事件及时刷新并发送系统通知。
+      backgroundThrottling: false,
     },
   });
   const openExternal = (url: string): void => {
@@ -181,7 +185,8 @@ function createTray(open: () => void, exit: () => Promise<void>, onExitError: (e
 function registerIpcHandlers(bridge: DesktopBridgeApi, window: BrowserWindow, webEntry: string,
   logError: (error: unknown, context?: DesktopErrorContext) => void,
   takeUpdateCheckRequest?: () => boolean,
-  takeFeedbackRequest?: () => boolean): () => void {
+  takeFeedbackRequest?: () => boolean,
+  reminderNotifications?: ReminderNotificationCenter): () => void {
   if (!bridge.onEvent) throw new Error("DESKTOP_EVENT_BRIDGE_REQUIRED");
   const operations: Record<string, (payload: unknown) => unknown> = {
     ...(takeUpdateCheckRequest ? { "desktop:takeUpdateCheckRequest": () => takeUpdateCheckRequest() } : {}),
@@ -210,6 +215,18 @@ function registerIpcHandlers(bridge: DesktopBridgeApi, window: BrowserWindow, we
     } } : {}),
     ...(bridge.checkForUpdates ? { "desktop:checkForUpdates": async () => { await bridge.checkForUpdates!(); } } : {}),
     ...(bridge.restartForUpdate ? { "desktop:restartForUpdate": async () => { await bridge.restartForUpdate!(); } } : {}),
+    ...(bridge.downloadMacInstaller ? { "desktop:downloadMacInstaller": async () => { await bridge.downloadMacInstaller!(); } } : {}),
+    ...(reminderNotifications ? {
+      "desktop:showReminderNotification": (payload: unknown) => reminderNotifications.show(payload),
+      "desktop:takeReminderNotificationClick": () => reminderNotifications.takeClick(),
+      "desktop:acknowledgeReminderNotificationClick": (notificationId: unknown) => {
+        if (typeof notificationId !== "string"
+          || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(notificationId)) {
+          throw Object.assign(new Error("DESKTOP_REMINDER_NOTIFICATION_INVALID"), { code: "DESKTOP_REMINDER_NOTIFICATION_INVALID" });
+        }
+        reminderNotifications.acknowledgeClick(notificationId);
+      },
+    } : {}),
     ...(bridge.reportUpdateError ? { "desktop:reportUpdateError": async (payload: unknown) => {
       if (!payload || typeof payload !== "object" || Array.isArray(payload)) throw Object.assign(new Error("DESKTOP_UPDATE_ERROR_INVALID"), { code: "DESKTOP_UPDATE_ERROR_INVALID" });
       const input = payload as Record<string, unknown>;
@@ -472,6 +489,34 @@ if (process.versions.electron) {
   let shellStartupContext: Pick<DesktopErrorContext, "shellAttemptRequestId" | "continuationId" | "shellId" | "revision" | "phase"> | undefined;
   const logError = (error: unknown, context?: DesktopErrorContext): void => recordDesktopError(dataDir, error, context);
   const showError = (error: unknown): void => showDesktopError(dataDir, "CodeFlow 操作失败", error);
+  /** 应用级待办通知：点击先缓冲再广播，窗口重建后可由页面取走。 */
+  const reminderNotifications = createReminderNotificationCenter({
+    supported: () => Notification.isSupported(),
+    createNotification: ({ title, body }) => new Notification({ title, body }),
+    focusWindow: () => application?.openWindow(),
+    broadcastClick: click => {
+      // 系统通知点击需把整个应用带到前台，而不只是显示窗口。
+      if (process.platform === "darwin") {
+        try { app.focus({ steal: true }); }
+        catch (error) { logError(error, { errorCode: "DESKTOP_REMINDER_NOTIFICATION_FOCUS_FAILED", requestId: `reminder-notification:${click.notificationId}` }); }
+      }
+      for (const target of BrowserWindow.getAllWindows()) {
+        if (target.isDestroyed() || target.webContents.isDestroyed()) continue;
+        // 只处理业务页面，避免唤起启动/恢复等临时窗口。
+        if (!isTrustedDesktopUrl(target.webContents.getURL(), webEntry)) continue;
+        try {
+          if (target.isMinimized()) target.restore();
+          target.show();
+          target.focus();
+          target.webContents.send("desktop:reminder-notification-clicked", click);
+        } catch (error) {
+          logError(error, { errorCode: "DESKTOP_REMINDER_NOTIFICATION_BROADCAST_FAILED",
+            requestId: `reminder-notification:${click.notificationId}` });
+        }
+      }
+    },
+    onError: (error, code) => logError(error, { errorCode: code, requestId: `reminder-notification:${crypto.randomUUID()}` }),
+  });
   /** 显式退出直接进入唯一关闭入口；重复点击共享应用层清理结果，不再查询活动或询问。 */
   async function requestQuit(): Promise<void> {
     if (quitAllowed) { app.quit(); return; }
@@ -821,6 +866,16 @@ if (process.versions.electron) {
           return workerEntry ? createLegacyClientMigration({ dataDir, identity, workerEntry }) : undefined;
         },
         configuredServerOrigin,
+        /** 仅 macOS 暴露；由宿主按当前芯片下载安装包并交给系统打开。 */
+        downloadMacInstaller: process.platform === "darwin" ? async () => {
+          const serverOrigin = configuredServerOrigin;
+          if (!serverOrigin) throw Object.assign(new Error("DESKTOP_INSTALLER_SERVER_UNAVAILABLE"), { code: "DESKTOP_INSTALLER_SERVER_UNAVAILABLE" });
+          await downloadAndOpenMacInstaller({
+            serverOrigin, arch: process.arch, targetDir: app.getPath("downloads"),
+            fetchImpl: (url, init) => net.fetch(url, init),
+            openPath: filePath => shell.openPath(filePath),
+          });
+        } : undefined,
         crashJournal: capture.journal,
         onRuntimeFacts: facts => capture.updateRuntimeFacts(facts),
         onClientExit: facts => capture.reportClientExit(facts),
@@ -931,7 +986,7 @@ if (process.versions.electron) {
               const pending = pendingFeedbackRequest;
               pendingFeedbackRequest = false;
               return pending;
-            });
+            }, reminderNotifications);
           },
           /** 恢复前只记录首错；最终失败仍弹框，写入失败继续交回调用方。 */
           onUpdateError: (error, context) => {

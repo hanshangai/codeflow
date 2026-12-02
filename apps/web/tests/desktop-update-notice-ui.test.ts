@@ -33,7 +33,7 @@ function fixture(t: test.TestContext) {
   const toastErrors: unknown[] = [];
   let downloadPages = 0;
   const bindings = setupComponent(t, {
-    "ant-design-vue": { message: { error: (value: unknown) => toastErrors.push(value) } },
+    "ant-design-vue": { message: { error: (value: unknown) => toastErrors.push(value), loading: () => {}, success: () => {} } },
     "../../../services/desktop": {
       DesktopUpdateServiceError: class DesktopUpdateServiceError extends Error {
         constructor(readonly code: string) { super(code); }
@@ -132,4 +132,32 @@ test("关闭动作失败显式提示且不重新打开提醒", async t => {
   assert.equal(bindings.open.value, false);
   assert.equal(toastErrors.length, 1);
   assert.equal((logs[0]?.[1] as { releaseId?: string } | undefined)?.releaseId, "release-1");
+});
+
+test("壳提供下载能力时直接下载并打开安装包，不再跳转下载页", async t => {
+  const f = fixture(t);
+  const downloads: number[] = [];
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", { configurable: true,
+    value: { codeflowDesktop: { downloadMacInstaller: async () => { downloads.push(1); } } } });
+  t.after(() => { if (previous) Object.defineProperty(globalThis, "window", previous); else Reflect.deleteProperty(globalThis, "window"); });
+  f.bindings.applyNotice({ ...notice, shellOnly: true });
+  await f.bindings.downloadInstaller();
+  assert.equal(downloads.length, 1);
+  assert.equal(f.downloadPages(), 0);
+  assert.deepEqual(f.dismissals, ["later"]);
+});
+
+test("直接下载失败时提示原因且不跳转下载页", async t => {
+  const f = fixture(t);
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", { configurable: true,
+    value: { codeflowDesktop: { downloadMacInstaller: async () => { throw new Error("DESKTOP_INSTALLER_TARGET_MISSING"); } } } });
+  t.after(() => { if (previous) Object.defineProperty(globalThis, "window", previous); else Reflect.deleteProperty(globalThis, "window"); });
+  t.mock.method(console, "error", () => {});
+  f.bindings.applyNotice({ ...notice, shellOnly: true });
+  await f.bindings.downloadInstaller();
+  assert.equal(f.downloadPages(), 0);
+  const failure = f.toastErrors.at(-1) as { content?: string } | undefined;
+  assert.match(String(failure?.content ?? ""), /暂未找到适配当前芯片/u);
 });

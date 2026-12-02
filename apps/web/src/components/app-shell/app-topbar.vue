@@ -2,7 +2,7 @@
 import { computed, defineAsyncComponent, inject, onUnmounted, ref, watch } from "vue";
 import { BarChartOutlined, BellOutlined, BookOutlined, CloseOutlined, ClusterOutlined, DesktopOutlined, FolderOutlined, MessageOutlined, NodeIndexOutlined, SettingOutlined } from "@ant-design/icons-vue";
 import { message, Modal } from "ant-design-vue";
-import type { AccountMeSummaryResponseBody, ActiveInAppNoticeItem, PackageSummary, ReminderItem, WorkspaceId } from "@codeflowai/shared";
+import type { AccountMeSummaryResponseBody, ActiveInAppNoticeItem, DesktopReminderNotificationClick, PackageSummary, ReminderItem, WorkspaceId } from "@codeflowai/shared";
 import {
   buildReminderAttentionSignature,
   isReminderActionItem,
@@ -34,6 +34,11 @@ import { isSharedWorkspaceSelectionId, workspaceIdsReferToSameWorkspace } from "
 import { resolveWorkspaceDisplayTitle } from "../../utils/workspaceTitle";
 import { resolveRuntimeEnvironmentBadge } from "../../utils/runtimeEnvironment";
 import { resolveWorkspaceRuntimeDisplay } from "../../utils/workspaceRuntimeDisplay";
+import {
+  buildReminderNotificationBatch,
+  collectReminderNotificationAdditions,
+  isReminderNotificationCandidate,
+} from "../../features/reminders/reminderNotificationQueue";
 import {
   resolveDesktopAppVersionLabel,
   resolveDesktopRuntimeStatusHint,
@@ -261,6 +266,164 @@ const reminderAutoOpenItems = computed(() => visibleReminderItems.value.filter((
   const reminderThreadId = String(item.routeTarget.threadId ?? "").trim();
   return !reminderThreadId || reminderThreadId !== currentVisibleChatThreadId.value;
 }));
+
+const REMINDER_NOTIFICATION_DELAY_MS = 1_500;
+const notifiedReminderIds = new Set<string>();
+const handledReminderNotificationIds = new Set<string>();
+let reminderNotificationHydratedWorkspace = "";
+let pendingReminderNotifications = new Map<string, TopbarReminderItem>();
+let reminderNotificationTimer: ReturnType<typeof setTimeout> | null = null;
+let unsubscribeReminderNotificationClick: (() => void) | null = null;
+
+/** 桌面桥提供系统通知时，完成提醒不再自动打开右上浮层。 */
+function supportsNativeReminderNotifications(): boolean {
+  const bridge = getDesktopBridge();
+  return typeof bridge?.showReminderNotification === "function" && typeof bridge?.onReminderNotificationClick === "function";
+}
+
+function cancelPendingReminderNotifications(): void {
+  if (reminderNotificationTimer != null) clearTimeout(reminderNotificationTimer);
+  reminderNotificationTimer = null;
+  pendingReminderNotifications = new Map();
+}
+
+/** 系统通知不可用时回落到现有待办浮层；页面隐藏时只保留角标。 */
+function openReminderNotificationFallback(code: string): void {
+  if (isMobile.value) return;
+  if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+  console.warn("[reminder_notification_fallback]", { code });
+  reminderPopoverOpen.value = true;
+  void refreshReminders();
+}
+
+/** 应用聚合窗口；发送前重新核对条目仍在且仍需处理，避免提示已读/已清除项。 */
+async function flushReminderNotifications(): Promise<void> {
+  reminderNotificationTimer = null;
+  const queued = [...pendingReminderNotifications.values()];
+  pendingReminderNotifications = new Map();
+  const workspaceId = String(currentWorkspaceId.value ?? "").trim();
+  if (!queued.length || !workspaceId) return;
+  const current = new Map(reminderAutoOpenItems.value.map((item) => [item.id, item]));
+  const valid = queued.filter((item) => {
+    const latest = current.get(item.id);
+    return latest ? isReminderNotificationCandidate(latest) : false;
+  });
+  const batch = buildReminderNotificationBatch(valid);
+  if (!batch) return;
+  const bridge = getDesktopBridge();
+  if (typeof bridge?.showReminderNotification !== "function") {
+    openReminderNotificationFallback("DESKTOP_REMINDER_NOTIFICATION_UNAVAILABLE");
+    return;
+  }
+  try {
+    const result = await bridge.showReminderNotification(batch);
+    if (!result?.shown && String(currentWorkspaceId.value ?? "").trim() === workspaceId) {
+      openReminderNotificationFallback("DESKTOP_REMINDER_NOTIFICATION_NOT_SHOWN");
+    }
+  } catch (error) {
+    console.error("[reminder_notification_show_failed]", {
+      code: (error as { code?: unknown } | null)?.code ?? "DESKTOP_REMINDER_NOTIFICATION_FAILED",
+      rootCause: error instanceof Error ? error.message : String(error),
+    });
+    if (String(currentWorkspaceId.value ?? "").trim() === workspaceId) {
+      openReminderNotificationFallback("DESKTOP_REMINDER_NOTIFICATION_SHOW_FAILED");
+    }
+  }
+}
+
+function scheduleReminderNotificationFlush(): void {
+  if (reminderNotificationTimer != null) return;
+  reminderNotificationTimer = setTimeout(() => {
+    reminderNotificationTimer = null;
+    void flushReminderNotifications();
+  }, REMINDER_NOTIFICATION_DELAY_MS);
+}
+
+/** 首次成功加载只播种不提示；之后新增的待处理项才进入聚合队列。 */
+function handleReminderNotificationSource(): void {
+  // 系统通知不依赖布局宽度；桌面窄窗口也照常提示。
+  if (!supportsNativeReminderNotifications()) return;
+  const workspaceId = String(currentWorkspaceId.value ?? "").trim();
+  if (!workspaceId) {
+    reminderNotificationHydratedWorkspace = "";
+    cancelPendingReminderNotifications();
+    return;
+  }
+  if (String(reminders.currentItemsLoadedFor ?? "").trim() !== workspaceId) return;
+  const candidates = visibleReminderItems.value.filter(isReminderNotificationCandidate);
+  if (reminderNotificationHydratedWorkspace !== workspaceId) {
+    for (const item of candidates) notifiedReminderIds.add(item.id);
+    reminderNotificationHydratedWorkspace = workspaceId;
+    return;
+  }
+  // 当前正在查看的会话回执只记账不提示；切走后也不再补发旧完成。
+  const notifiableIds = new Set(reminderAutoOpenItems.value.filter(isReminderNotificationCandidate).map((item) => item.id));
+  const fresh = collectReminderNotificationAdditions({ candidates, notifiableIds, notifiedIds: notifiedReminderIds });
+  if (!fresh.length) return;
+  for (const item of fresh) pendingReminderNotifications.set(item.id, item);
+  scheduleReminderNotificationFlush();
+}
+
+/** 点击通知跳具体任务；条目已失效或聚合通知打开待办浮层。 */
+async function handleReminderNotificationClick(click: DesktopReminderNotificationClick): Promise<void> {
+  if (click.kind === "item" && click.reminderId) {
+    const current = reminders.currentItems.find((item) => item.id === click.reminderId);
+    if (current) {
+      await openReminderItem(current);
+      return;
+    }
+    await refreshReminders();
+    const refreshed = reminders.currentItems.find((item) => item.id === click.reminderId);
+    if (refreshed) {
+      await openReminderItem(refreshed);
+      return;
+    }
+  }
+  reminderPopoverOpen.value = true;
+  void refreshReminders();
+}
+
+/** 广播与 take 可能同时送达同一通知；按 notificationId 去重并回执主进程。 */
+async function handleReminderNotificationClickOnce(click: DesktopReminderNotificationClick): Promise<void> {
+  if (!click || typeof click.notificationId !== "string" || !click.notificationId
+    || handledReminderNotificationIds.has(click.notificationId)) return;
+  handledReminderNotificationIds.add(click.notificationId);
+  if (handledReminderNotificationIds.size > 50) {
+    const oldest = handledReminderNotificationIds.values().next().value;
+    if (oldest) handledReminderNotificationIds.delete(oldest);
+  }
+  try { await getDesktopBridge()?.acknowledgeReminderNotificationClick?.(click.notificationId); }
+  catch (error) {
+    console.error("[reminder_notification_ack_failed]", {
+      code: "DESKTOP_REMINDER_NOTIFICATION_ACK_FAILED",
+      rootCause: error instanceof Error ? error.message : String(error),
+    });
+  }
+  await handleReminderNotificationClick(click);
+}
+
+const reminderNotificationBridge = getDesktopBridge();
+if (reminderNotificationBridge?.onReminderNotificationClick) {
+  unsubscribeReminderNotificationClick = reminderNotificationBridge.onReminderNotificationClick((click) => {
+    void handleReminderNotificationClickOnce(click);
+  });
+}
+if (reminderNotificationBridge?.takeReminderNotificationClick) {
+  void reminderNotificationBridge.takeReminderNotificationClick()
+    .then((click) => { if (click) void handleReminderNotificationClickOnce(click); })
+    .catch((error) => console.error("[reminder_notification_take_failed]", {
+      code: "DESKTOP_REMINDER_NOTIFICATION_TAKE_FAILED",
+      rootCause: error instanceof Error ? error.message : String(error),
+    }));
+}
+
+watch(
+  () => [String(currentWorkspaceId.value ?? ""), String(reminders.currentItemsLoadedFor ?? ""),
+    visibleReminderItems.value.filter(isReminderNotificationCandidate).map((item) => item.id).join("|")] as const,
+  () => handleReminderNotificationSource(),
+  { immediate: true, flush: "post" },
+);
+
 /** Read notice ids hidden for this login session. */
 const dismissedInAppNoticeIds = computed(() => {
   dismissedInAppNoticeVersion.value;
@@ -391,6 +554,9 @@ onUnmounted(() => {
   stopReminderRefresh();
   stopInAppNoticeRefresh();
   stopInAppNoticeSwitch();
+  unsubscribeReminderNotificationClick?.();
+  unsubscribeReminderNotificationClick = null;
+  cancelPendingReminderNotifications();
 });
 
 watch(
@@ -476,7 +642,8 @@ function startReminderRefresh() {
   void refreshReminders();
   if (reminderRefreshTimer != null) return;
   reminderRefreshTimer = window.setInterval(() => {
-    if (document.hidden) return;
+    // 原生待办通知需要窗口隐藏时仍能收到兜底刷新；浏览器无系统通知时保持可见才轮询。
+    if (document.hidden && !supportsNativeReminderNotifications()) return;
     void refreshReminders();
   }, REMINDER_REFRESH_INTERVAL_MS);
 }
@@ -511,6 +678,8 @@ watch(
   () => [props.shell.config.connected || isDesktopWorkspace(props.shell.config, currentWorkspaceId.value ?? ""), currentWorkspaceId.value] as const,
   ([connected, workspaceId]) => {
     reminderHydrated = false;
+    reminderNotificationHydratedWorkspace = "";
+    cancelPendingReminderNotifications();
     if (!connected || !workspaceId) {
       reminderPopoverOpen.value = false;
       resetReminderSelection();
@@ -541,6 +710,10 @@ watch(
     currentInAppNoticeIndex.value = 0;
     inMemoryDismissedInAppNoticeIds.value = new Set();
     dismissedInAppNoticeVersion.value += 1;
+    notifiedReminderIds.clear();
+    handledReminderNotificationIds.clear();
+    reminderNotificationHydratedWorkspace = "";
+    cancelPendingReminderNotifications();
   },
 );
 
@@ -565,7 +738,7 @@ watch(
       reminderHydrated = true;
       return;
     }
-    if (signature !== previous && !isMobile.value) {
+    if (signature !== previous && !isMobile.value && !supportsNativeReminderNotifications()) {
       reminderPopoverOpen.value = true;
     }
   },

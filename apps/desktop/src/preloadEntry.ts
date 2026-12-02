@@ -4,6 +4,11 @@ import { exposeDesktopBridge, subscribeDesktopEvents, subscribeFixedChannel } fr
 
 exposeDesktopBridge(contextBridge, {
   platform: process.platform === "darwin" ? "darwin" : process.platform === "win32" ? "win32" : "linux",
+  ...(process.platform === "darwin" ? { downloadMacInstaller: () => ipcRenderer.invoke("desktop:downloadMacInstaller") } : {}),
+  showReminderNotification: (input) => ipcRenderer.invoke("desktop:showReminderNotification", input),
+  onReminderNotificationClick: (listener) => subscribeFixedChannel(ipcRenderer, "desktop:reminder-notification-clicked", listener),
+  takeReminderNotificationClick: () => ipcRenderer.invoke("desktop:takeReminderNotificationClick"),
+  acknowledgeReminderNotificationClick: (notificationId) => ipcRenderer.invoke("desktop:acknowledgeReminderNotificationClick", notificationId),
   getState: () => ipcRenderer.invoke("desktop:getState"),
   getMigrationState: () => ipcRenderer.invoke("desktop:getMigrationState"),
   startMigration: (candidateId) => ipcRenderer.invoke("desktop:startMigration", candidateId),

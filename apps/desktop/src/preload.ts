@@ -1,4 +1,4 @@
-import type { DesktopApiRequest, DesktopApiResponse, DesktopEvent, DesktopWindowControls, DesktopUpdateDiagnostics, DesktopUpdateState, DesktopUpdateDetails, DesktopUpdateNotice, DesktopUpdateNoticeDismissAction, DesktopUpdateProgress, DesktopUpdateClientErrorReport, DesktopMigrationState, DesktopMigrationAccount } from "@codeflowai/shared";
+import type { DesktopApiRequest, DesktopApiResponse, DesktopEvent, DesktopWindowControls, DesktopUpdateDiagnostics, DesktopUpdateState, DesktopUpdateDetails, DesktopUpdateNotice, DesktopUpdateNoticeDismissAction, DesktopUpdateProgress, DesktopUpdateClientErrorReport, DesktopMigrationState, DesktopMigrationAccount, DesktopReminderNotificationInput, DesktopReminderNotificationShowResult, DesktopReminderNotificationClick } from "@codeflowai/shared";
 import type { DesktopBridgeApi, DesktopRuntimeState } from "./contracts.js";
 
 export type DesktopBridgeDeps = {
@@ -41,6 +41,13 @@ export type DesktopBridgeDeps = {
   openWindow: () => void | Promise<void>;
   exit: () => void | Promise<void>;
   platform?: "win32" | "darwin" | "linux";
+  /** 可选 macOS 手动安装包下载；由宿主固定服务器与架构，不接受页面参数。 */
+  downloadMacInstaller?: () => Promise<void>;
+  /** 可选待办系统通知；不支持时返回 shown=false，由页面回落应用内提醒。 */
+  showReminderNotification?: (input: DesktopReminderNotificationInput) => Promise<DesktopReminderNotificationShowResult>;
+  onReminderNotificationClick?: (listener: (click: DesktopReminderNotificationClick) => void) => () => void;
+  takeReminderNotificationClick?: () => Promise<DesktopReminderNotificationClick | null>;
+  acknowledgeReminderNotificationClick?: (notificationId: string) => Promise<void>;
   request: (request: DesktopApiRequest) => Promise<DesktopApiResponse>;
   onEvent: (listener: (event: DesktopEvent) => void) => () => void;
   /** 无边框壳提供窗口控制；旧壳缺省时 Web 不渲染控制按钮。 */
@@ -58,6 +65,11 @@ export function createDesktopBridge(deps: DesktopBridgeDeps): DesktopBridgeApi {
       return { ...(await deps.getState()) };
     },
     ...(deps.platform ? { platform: deps.platform } : {}),
+    ...(deps.downloadMacInstaller ? { downloadMacInstaller: deps.downloadMacInstaller } : {}),
+    ...(deps.showReminderNotification ? { showReminderNotification: deps.showReminderNotification } : {}),
+    ...(deps.onReminderNotificationClick ? { onReminderNotificationClick: deps.onReminderNotificationClick } : {}),
+    ...(deps.takeReminderNotificationClick ? { takeReminderNotificationClick: deps.takeReminderNotificationClick } : {}),
+    ...(deps.acknowledgeReminderNotificationClick ? { acknowledgeReminderNotificationClick: deps.acknowledgeReminderNotificationClick } : {}),
     ...(deps.getMigrationState ? {
       getMigrationState: async () => structuredClone(await deps.getMigrationState!()),
       startMigration: async (candidateId: string) => { await deps.startMigration!(candidateId); },

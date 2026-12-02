@@ -52,6 +52,7 @@ function modalFixture(t: test.TestContext, canRestart = true, platform: "win32" 
   t.after(() => { if (previous) Object.defineProperty(globalThis, "window", previous); else Reflect.deleteProperty(globalThis, "window"); });
   t.mock.method(console, "error", () => {});
   const panel = setupComponent(t, "../src/features/settings/components/desktop-update-check-modal.vue", {
+    "ant-design-vue": { message: { error: () => {}, success: () => {} } },
     "../../../services/desktop": desktop, "../desktopUpdateLabels": labels,
     "../desktopUpdateCheckRequest": { desktopUpdateCheckRequestTick: vue.ref(0) },
     "../desktopUpdateNoticeState": { suppressDesktopUpdateNotice: () => {}, activeDesktopUpdateNotice: { value: null },
@@ -726,4 +727,33 @@ test("公开更新页忽略服务端草稿，只有已发布版本才构成内�
   assert.equal(page.hasAnyContent.value, true);
   assert.deepEqual(page.visibleSummaries.value.map((item: { version: string }) => item.version), ["2026.11.09.01"]);
   assert.deepEqual([...page.loadedDetails.value.values()], ["PUBLIC_NOTE"]);
+});
+
+test("macOS 壳提供下载能力时按芯片下载并打开安装包", async t => {
+  const f = modalFixture(t, true, "darwin");
+  f.details.bundle.result = "manual_required";
+  let downloads = 0;
+  let finish!: () => void;
+  f.bridge.downloadMacInstaller = () => new Promise<void>(resolve => { downloads += 1; finish = resolve; });
+  await f.panel.startCheck();
+  assert.equal(f.panel.primaryAction.value.kind, "download");
+  const running = f.panel.performPrimaryAction();
+  assert.equal(downloads, 1);
+  assert.equal(f.panel.primaryAction.value.label, "正在下载安装包…");
+  finish();
+  await running;
+  assert.equal(f.downloadPages(), 0);
+  assert.equal(f.panel.open.value, false);
+});
+
+test("macOS 直接下载失败时留在弹框并展示原因", async t => {
+  const f = modalFixture(t, true, "darwin");
+  f.details.bundle.result = "manual_required";
+  f.bridge.downloadMacInstaller = async () => { throw new Error("DESKTOP_INSTALLER_TARGET_MISSING"); };
+  t.mock.method(console, "error", () => {});
+  await f.panel.startCheck();
+  await f.panel.performPrimaryAction();
+  assert.equal(f.downloadPages(), 0);
+  assert.match(String(f.panel.installerError.value), /暂未找到适配当前芯片/u);
+  assert.equal(f.panel.open.value, true);
 });

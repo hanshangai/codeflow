@@ -12,6 +12,8 @@ type ReminderState = {
   currentWorkspaceId: WorkspaceId | null;
   currentSummary: WorkspaceReminderSummary | null;
   currentItems: ReminderItem[];
+  /** 最近一次成功加载提醒条目对应的工作区；供系统通知判定首次加载已完成。 */
+  currentItemsLoadedFor: WorkspaceId | null;
   workspaceSummariesLoading: boolean;
   currentItemsLoading: boolean;
   lastError: string | null;
@@ -73,6 +75,7 @@ export const useReminderStore = defineStore("reminders", {
     currentWorkspaceId: null,
     currentSummary: null,
     currentItems: [],
+    currentItemsLoadedFor: null,
     workspaceSummariesLoading: false,
     currentItemsLoading: false,
     lastError: null,
@@ -100,6 +103,7 @@ export const useReminderStore = defineStore("reminders", {
     applyCurrentWorkspaceItems(workspaceId: WorkspaceId, items: ReminderItem[]): void {
       this.currentWorkspaceId = workspaceId;
       this.currentItems = items;
+      this.currentItemsLoadedFor = workspaceId;
       const summary = summarizeWorkspaceReminderItems(workspaceId, items);
       this.currentSummary = summary;
       this.summariesByWorkspaceId[String(workspaceId)] = summary;
@@ -112,6 +116,7 @@ export const useReminderStore = defineStore("reminders", {
       const normalizedWorkspaceId = String(workspaceId ?? "").trim() as WorkspaceId | "";
       this.currentWorkspaceId = normalizedWorkspaceId || null;
       this.currentItems = [];
+      this.currentItemsLoadedFor = null;
       this.currentSummary = normalizedWorkspaceId && !isSharedWorkspaceSelectionId(normalizedWorkspaceId)
         ? this.summariesByWorkspaceId[normalizedWorkspaceId] ?? null
         : normalizedWorkspaceId
@@ -188,6 +193,7 @@ export const useReminderStore = defineStore("reminders", {
         const emptySummary = summarizeWorkspaceReminderItems(workspaceId, []);
         this.currentWorkspaceId = workspaceId;
         this.currentItems = [];
+        this.currentItemsLoadedFor = workspaceId;
         this.currentSummary = emptySummary;
         this.summariesByWorkspaceId[String(workspaceId)] = emptySummary;
         this.currentItemsLoading = false;
@@ -216,6 +222,7 @@ export const useReminderStore = defineStore("reminders", {
             || !workspaceIdsReferToSameWorkspace(this.currentWorkspaceId, workspaceId)
           ) return;
           this.currentItems = res.items ?? [];
+          this.currentItemsLoadedFor = workspaceId;
           this.currentSummary = res.summary ?? summarizeWorkspaceReminderItems(workspaceId, this.currentItems);
           this.summariesByWorkspaceId[String(workspaceId)] = this.currentSummary;
           this.lastError = null;
@@ -308,6 +315,7 @@ export const useReminderStore = defineStore("reminders", {
       this.currentWorkspaceId = null;
       this.currentSummary = null;
       this.currentItems = [];
+      this.currentItemsLoadedFor = null;
       this.workspaceSummariesLoading = false;
       this.currentItemsLoading = false;
       this.lastError = null;

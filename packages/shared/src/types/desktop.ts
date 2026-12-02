@@ -457,6 +457,26 @@ export type DesktopWindowControls = {
   onStateChange(listener: (state: DesktopWindowState) => void): () => void;
 };
 
+/** 待办系统通知：单条跳具体任务，聚合通知打开待办清单。 */
+export type DesktopReminderNotificationInput = {
+  kind: "item" | "list";
+  /** 单条通知对应的提醒 ID；聚合通知省略。 */
+  reminderId?: string;
+  title: string;
+  body: string;
+};
+
+export type DesktopReminderNotificationShowResult = {
+  shown: boolean;
+  notificationId: string | null;
+};
+
+export type DesktopReminderNotificationClick = {
+  notificationId: string;
+  kind: "item" | "list";
+  reminderId?: string;
+};
+
 /** 窗口只能调用声明的桌面操作，不能访问任意 IPC、文件或进程。 */
 export type DesktopBridgeApi = {
   getState(): Promise<DesktopRuntimeState>;
@@ -509,5 +529,15 @@ export type DesktopBridgeApi = {
   exit(): Promise<void>;
   /** 宿主平台；旧壳缺省时页面按非 macOS 处理。 */
   platform?: "win32" | "darwin" | "linux";
+  /** macOS 手动安装：按当前芯片下载完整安装包并在完成后打开；旧壳缺省时回落到下载页。 */
+  downloadMacInstaller?: () => Promise<void>;
+  /** 待办系统通知；旧壳缺省时页面保留原有应用内提醒。 */
+  showReminderNotification?: (input: DesktopReminderNotificationInput) => Promise<DesktopReminderNotificationShowResult>;
+  /** 系统通知被点击后由主进程广播；页面负责跳转或打开待办浮层。 */
+  onReminderNotificationClick?: (listener: (click: DesktopReminderNotificationClick) => void) => () => void;
+  /** 取走窗口重建期间尚未消费的点击；旧壳省略。 */
+  takeReminderNotificationClick?: () => Promise<DesktopReminderNotificationClick | null>;
+  /** 确认点击已处理，主进程移除缓冲，避免窗口重挂载后重复导航。 */
+  acknowledgeReminderNotificationClick?: (notificationId: string) => Promise<void>;
   windowControls?: DesktopWindowControls;
 };
