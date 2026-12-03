@@ -38,3 +38,19 @@ test("账号菜单改为退出应用，退出登录迁入个人信息抽屉", ()
   assert.match(modals, /@logout="handleDrawerLogout"/u);
   assert.match(modals, /await shell\.logout\(\)/u);
 });
+
+test("账号菜单提供 Github源码 入口并直接打开公开仓库", () => {
+  const menu = read("../src/features/account/components/user-menu-trigger.vue");
+  assert.match(menu, /Github源码/u);
+  assert.match(menu, /SOURCE_REPOSITORY_URL/u);
+  assert.match(menu, /window\.open\(SOURCE_REPOSITORY_URL/u);
+
+  const links = read("../src/features/landing/landingLinks.ts");
+  assert.match(links, /https:\/\/github\.com\/hanshangai\/codeflow/u);
+
+  const topbar = read("../src/components/app-shell/app-topbar.vue");
+  assert.doesNotMatch(topbar, /AboutModal|open-about/u);
+
+  const main = read("../../desktop/src/main.ts");
+  assert.doesNotMatch(main, /关于 CodeFlow|desktop:about-requested/u);
+});

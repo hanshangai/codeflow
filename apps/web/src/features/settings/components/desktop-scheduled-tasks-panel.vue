@@ -56,7 +56,6 @@ watch([() => props.active, accountReady], ([active, ready]) => {
     <a-alert v-if="mergeError" type="error" show-icon :message="mergeError">
       <template #action><a-button size="small" :loading="merging" @click="runMerge">重试合并</a-button></template>
     </a-alert>
-    <a-alert v-else-if="merging" type="info" show-icon message="正在合并本机定时任务到账号…" />
     <AdminScheduledTasksPanel :key="`${source}-${panelRevision}`" :source="source" :active="active" />
   </section>
 </template>

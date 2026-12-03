@@ -271,7 +271,7 @@ async function confirmEnable(): Promise<boolean> {
   return await new Promise<boolean>((resolve) => {
     Modal.confirm({
       title: "启用会话钩子？",
-      content: "脚本会以当前系统用户权限在本机执行，可读取本机文件。请确认命令来源可信；环境变量只注入白名单，不包含 API Key。",
+      content: "脚本会以当前系统用户权限在本机执行，可读取本机文件。请确认命令来源可信。",
       okText: "启用",
       cancelText: "取消",
       onOk: () => resolve(true),

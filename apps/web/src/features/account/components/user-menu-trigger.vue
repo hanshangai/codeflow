@@ -1,9 +1,10 @@
 ﻿<script setup lang="ts">
 import { computed, nextTick, ref } from "vue";
-import { DownOutlined, GiftOutlined, MenuOutlined, MessageOutlined, PoweroffOutlined, ReloadOutlined, UserOutlined } from "@ant-design/icons-vue";
+import { DownOutlined, GiftOutlined, GithubOutlined, MenuOutlined, MessageOutlined, PoweroffOutlined, ReloadOutlined, UserOutlined } from "@ant-design/icons-vue";
 import type { AccessContext, AccountRole } from "@codeflowai/shared";
 
 import { formatAccountRole, formatAccountRoleTag } from "../accountDisplay";
+import { SOURCE_REPOSITORY_URL } from "../../landing/landingLinks";
 import AccountAvatar from "./account-avatar.vue";
 
 defineOptions({ name: "UserMenuTrigger" });
@@ -12,6 +13,7 @@ const COPY = {
   account: "个人信息",
   redemption: "流量兑换",
   feedback: "意见反馈",
+  github: "Github源码",
   checkUpdate: "检查更新",
   exitApp: "退出应用",
 } as const;
@@ -69,6 +71,12 @@ async function emitMenuAction(action: "open-account" | "open-redemption" | "open
   else if (action === "check-update") emit("check-update");
   else emit("exit-app");
 }
+
+/** 在系统浏览器打开公开仓库；桌面壳会把新窗口交给默认浏览器。 */
+function openSourceRepository(): void {
+  dropdownOpen.value = false;
+  window.open(SOURCE_REPOSITORY_URL, "_blank", "noopener,noreferrer");
+}
 </script>
 
 <template>
@@ -118,6 +126,10 @@ async function emitMenuAction(action: "open-account" | "open-redemption" | "open
         <a-menu-item key="feedback" @click="emitMenuAction('open-feedback')">
           <MessageOutlined />
           {{ COPY.feedback }}
+        </a-menu-item>
+        <a-menu-item key="github" @click="openSourceRepository">
+          <GithubOutlined />
+          {{ COPY.github }}
         </a-menu-item>
         <a-menu-item v-if="showCheckUpdate" key="check-update" @click="emitMenuAction('check-update')">
           <ReloadOutlined />
