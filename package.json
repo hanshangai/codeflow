@@ -10,6 +10,7 @@
     "dev:web": "pnpm --filter @codeflowai/web dev",
     "dev:client": "pnpm --filter @codeflowai/client dev",
     "dev:desktop": "pnpm --filter @codeflowai/desktop dev",
+    "dev:desktop:source": "node tools/dev/desktop-source.mjs",
     "build": "pnpm --filter @codeflowai/shared build && pnpm --filter @codeflowai/client build && pnpm --filter @codeflowai/web build && pnpm --filter @codeflowai/desktop build",
     "build:desktop": "pnpm --filter @codeflowai/desktop build",
     "typecheck": "pnpm --filter @codeflowai/shared typecheck && pnpm --filter @codeflowai/client typecheck && pnpm --filter @codeflowai/web typecheck && pnpm --filter @codeflowai/desktop typecheck",
