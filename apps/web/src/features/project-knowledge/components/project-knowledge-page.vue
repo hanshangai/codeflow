@@ -1039,6 +1039,20 @@ async function recheckKnowledgeChange(change: KnowledgeChangeDetail): Promise<vo
   composer.enqueueExternalAction({ workspaceId: scope, threadId: assistantThreadId.value, kind: "append-text", text: prompt });
 }
 
+/** 来源变化只启动后台核对，保留当前工作会话和变更选择。 */
+async function recheckChangeSources(change: KnowledgeChangeDetail): Promise<KnowledgeChangeDetail> {
+  const fingerprint = change.sourceRecheck?.fingerprint;
+  if (!fingerprint || !canWrite.value) throw new Error("当前变更无法启动来源核对");
+  const scope = workspaceId.value, epoch = scopeEpoch;
+  const prefs = knowledgeModelPrefs.value;
+  const owner = knowledgeConversation.value && bindingReady.value && boundNodeId.value === null
+    ? knowledgeConversation.value : await createTaskConversation(prefs.engine, prefs.model, prefs.effort, scope);
+  if (!isCurrent(epoch, scope)) throw new Error("工作区已变化，来源核对未启动");
+  const detail = unwrap(await requestKnowledgeAsset(ctx(), "change.recheck", { workspaceId: scope, changeId: change.id, fingerprint, ownerThreadId: owner.threadId }, { method: "POST" }));
+  if (detail.id !== change.id || detail.nodeId !== change.nodeId || !Array.isArray(detail.staleReasons)) throw new Error("来源核对返回了不匹配的提案");
+  return detail;
+}
+
 /** 概览重试沿用已有状态与任务读取边界，失败仍在各自入口显示。 */
 async function retryOverview(): Promise<void> {
   await refreshSnapshotStates(workspaceId.value, scopeEpoch, snapshot.value?.treeHash ?? null);
@@ -2624,7 +2638,7 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
           <section class="reading-document">
         <!-- 采用至结果定位完成前持续加载，保留组件执行请求和失败恢复。 -->
         <div v-if="showUpdates && updatesBusy" class="node-loading" role="status" aria-live="polite" aria-busy="true"><a-spin aria-hidden="true" /><span>加载中</span></div>
-        <KnowledgeUpdates v-if="showUpdates" v-show="!updatesBusy" :workspace-id="workspaceId" :context="ctx()" :nodes="visibleTreeNodes" :formal-nodes="snapshot?.tree.nodes ?? []" :runs="taskList" :updates="visibleWorkTree.updates" :index-loading="resultsLoading" :index-error="resultsLoadError" :scope-node-id="updatesScopeNodeId" :change-id="updatesTarget?.changeId" :focus-id="updatesTarget?.focusId" :focus-run-id="updatesTarget?.focusRunId" v-model:view="candidateView" :recovery-run-id="updatesTarget?.recoveryRunId" :retry-index="retryUpdatesIndex" :after-apply="afterApply" @stop-run="stopGeneration($event)" @focus="rememberUpdateFocus" @preview="updatePreview = $event" :can-write="canWrite" :actions-busy="busy || threadRunning || executionThreadRunning || Boolean(pendingBatch)" @recheck="recheckKnowledgeChange" @review="openReview([$event], false)" @resume-review="resumeCandidateReview" @repair="repairReport" @repair-issue="repairIssue" @return-to-generation="returnToGeneration" @close="closeUpdates" @changed="updatesChanged" @open-file="openWorkspaceFile" @busy="handleUpdatesBusy" @error="(cause, context) => errorText = reportError(cause, 'KNOWLEDGE_UPDATES_FAILED', context)" />
+        <KnowledgeUpdates v-if="showUpdates" v-show="!updatesBusy" :workspace-id="workspaceId" :context="ctx()" :nodes="visibleTreeNodes" :formal-nodes="snapshot?.tree.nodes ?? []" :runs="taskList" :updates="visibleWorkTree.updates" :index-loading="resultsLoading" :index-error="resultsLoadError" :scope-node-id="updatesScopeNodeId" :change-id="updatesTarget?.changeId" :focus-id="updatesTarget?.focusId" :focus-run-id="updatesTarget?.focusRunId" v-model:view="candidateView" :recovery-run-id="updatesTarget?.recoveryRunId" :recheck-sources="recheckChangeSources" :retry-index="retryUpdatesIndex" :after-apply="afterApply" @stop-run="stopGeneration($event)" @focus="rememberUpdateFocus" @preview="updatePreview = $event" :can-write="canWrite" :actions-busy="busy || threadRunning || executionThreadRunning || Boolean(pendingBatch)" @recheck="recheckKnowledgeChange" @review="openReview([$event], false)" @resume-review="resumeCandidateReview" @repair="repairReport" @repair-issue="repairIssue" @return-to-generation="returnToGeneration" @close="closeUpdates" @changed="updatesChanged" @open-file="openWorkspaceFile" @busy="handleUpdatesBusy" @error="(cause, context) => errorText = reportError(cause, 'KNOWLEDGE_UPDATES_FAILED', context)" />
         <KnowledgeOverview v-else-if="overviewOpen" :snapshot="snapshot" :runs="taskList" :changes="pendingChangeNodes" :loading="loading || Boolean(snapshot && !snapshotStatesReady && !snapshotStatesError)" :state-error="snapshotStatesError" :run-error="resultsLoadError" :can-write="canWrite" :busy="busy || updatesBusy || buildStarting || binding || conversationLoading || taskList.some(run => run.active)" @improve="openQuickGenerate" @discuss="openSpecificationConversation" @updates="openUpdates(null)" @select="selectTreeNode" @retry="retryOverview" @policy="policyOpen = true" />
         <!-- 尚未确定正式正文或候选预览时保持加载，避免先渲染普通正文页。 -->
         <div v-else-if="documentReadError" class="empty" role="alert"><h3>文档读取失败</h3><p>{{ documentReadError.message }}</p><a-button :disabled="busy || updatesBusy" @click="retryReadDocument">重新读取文档</a-button></div>
@@ -2834,7 +2848,7 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
     </a-modal>
 
     <a-modal v-model:open="changeHistoryOpen" title="修改记录" width="min(1100px, calc(100vw - 24px))" :style="{ top: '56px' }" :body-style="{ height: 'min(680px, calc(100dvh - 180px))', display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' }"><p class="batch-explanation">查看会话提出的修改、审批结果和历史依据，按状态筛选后核对具体差异。</p>
-      <KnowledgeChangeInbox v-if="changeHistoryOpen" :workspace-id="workspaceId" :context="ctx()" :can-write="canWrite" @recheck="changeHistoryOpen = false; recheckKnowledgeChange($event)" @changed="historyChangeReviewed" />
+      <KnowledgeChangeInbox v-if="changeHistoryOpen" :workspace-id="workspaceId" :context="ctx()" :recheck-sources="recheckChangeSources" @open-file="openWorkspaceFile" :can-write="canWrite" @recheck="changeHistoryOpen = false; recheckKnowledgeChange($event)" @changed="historyChangeReviewed" />
       <template #footer><a-button @click="changeHistoryOpen = false">关闭</a-button></template>
     </a-modal>
     <KnowledgeManagementPolicy v-model:open="policyOpen" />

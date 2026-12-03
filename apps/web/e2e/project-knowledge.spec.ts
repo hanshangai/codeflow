@@ -1242,6 +1242,42 @@ test.describe("项目知识库资产协作", () => {
     expect(scenario.calls.sends).toHaveLength(0);
   });
 
+  for (const failed of [false, true]) test(`PK-change-source-recheck-${failed ? "failed" : "ready"} 来源变化自动核对并保留人工采用`, async ({ page }) => {
+    await installSession(page);
+    const scenario = await installUnifiedUpdatesScenario(page, { proposal: true });
+    const fingerprint = "f".repeat(64);
+    const sourceRecheck = { fingerprint, sources: [{ path: "docs/source.md", previousHash: "a".repeat(64), currentHash: "b".repeat(64) }] };
+    const stale = { ...scenario.proposal, stale: true, staleReasons: ["来源已变化，请重新读取：docs/source.md"] };
+    let started = 0;
+    let finished = false;
+    const body = { ...scenario.proposal, content: "# 核对后的修改建议", hash: "updated-proposal-hash" };
+    await page.route("**/api/knowledge/assets/change?**", route => route.fulfill({ json: { ok: true, data: finished
+      ? failed ? { ...stale, sourceRecheck: { ...sourceRecheck, status: "failed", failure: { code: "ENGINE_UNAVAILABLE", message: "引擎暂不可用", requestId: "recheck-request" } } } : body
+      : { ...stale, sourceRecheck: { ...sourceRecheck, status: "pending" } } } }));
+    await page.route("**/api/knowledge/assets/change.recheck", route => {
+      started++;
+      expect(route.request().postDataJSON()).toMatchObject({ changeId: scenario.proposal.id, fingerprint, ownerThreadId: expect.any(String) });
+      finished = true;
+      return route.fulfill({ json: { ok: true, data: { ...stale, sourceRecheck: { ...sourceRecheck, status: "running" } } } });
+    });
+    await page.goto(`/knowledge?workspaceId=${WORKSPACE_ID}&changeId=proposal-a&view=approvals`);
+    const inbox = page.getByTestId("knowledge-change-inbox");
+    if (failed) {
+      await expect(inbox).toContainText("引擎暂不可用");
+      await expect(inbox.getByRole("button", { name: "docs/source.md", exact: true })).toBeVisible();
+      expect(scenario.approvals).toHaveLength(0);
+      await inbox.getByRole("button", { name: "人工核对后采用", exact: true }).click();
+      await page.getByRole("button", { name: "确认并采用", exact: true }).click();
+      await expect.poll(() => scenario.approvals[0]).toMatchObject({ expectedHash: scenario.proposal.hash, sourceFingerprint: fingerprint, decision: "approve" });
+    } else {
+      await expect(inbox).toContainText("核对后的修改建议");
+      expect(scenario.approvals).toHaveLength(0);
+      await page.getByRole("button", { name: "采用所选内容", exact: true }).click();
+      await expect.poll(() => scenario.approvals[0]).toMatchObject({ expectedHash: body.hash, decision: "approve" });
+    }
+    expect(started).toBe(1);
+  });
+
   for (const status of ["rejected", "superseded"] as const) test(`PK-change-history-${status} 已处理建议在修改记录中显示真实状态`, async ({ page }) => {
     await installSession(page);
     const scenario = await installUnifiedUpdatesScenario(page, { proposal: true });
@@ -2520,6 +2556,30 @@ test.describe("项目知识库资产协作", () => {
     await expect.poll(() => scenario.writes.length).toBe(1);
     expect(scenario.writes[0]!.runId).toBe("run-b");
     expect(scenario.writes[0]!.selections).toEqual([{ nodeId: "doc-b", revisionId: "candidate-b" }]);
+  });
+
+  test("PK-unified-proposal-frozen 批量采用遇到更新后的提案时停止，等待人工重新确认", async ({ page }) => {
+    await installSession(page);
+    const scenario = await installUnifiedUpdatesScenario(page, { proposal: true });
+    scenario.runs.shift();
+    await page.route("**/api/knowledge/assets/run.apply", route => {
+      Object.assign(scenario.proposal, { hash: "changed-proposal-hash", content: "# AI 核对后的新版" });
+      return route.fallback();
+    });
+    await openKnowledge(page);
+    await openGenerationResults(page);
+    const updates = page.getByTestId("knowledge-updates");
+    const proposal = updates.locator(".update-row").filter({ hasText: "普通会话" });
+    await proposal.getByRole("button").click();
+    await expect(updates.getByTestId("knowledge-change-diff")).toContainText("会话建议正文");
+    await expect(proposal.getByRole("checkbox")).toBeChecked();
+    await updates.locator(".update-row").filter({ hasText: "编码规范" }).getByRole("button").click();
+    await updates.getByRole("button", { name: "采用所选内容", exact: true }).click();
+    await expect(updates).toContainText("建议已处理或内容已变化，请重新查看更新");
+    await expect(updates.getByTestId("knowledge-change-diff")).toContainText("AI 核对后的新版");
+    await expect(proposal.getByRole("checkbox")).not.toBeChecked();
+    expect(scenario.writes).toHaveLength(1);
+    expect(scenario.approvals).toHaveLength(0);
   });
 
   test("PK-unified-structure 不展示结构明细，正文预览和正式目录保持正常", async ({ page }) => {

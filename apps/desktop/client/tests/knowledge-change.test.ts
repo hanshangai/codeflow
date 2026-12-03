@@ -8,6 +8,7 @@ import { KnowledgeAssetStore, knowledgeCategoryNodes } from "../src/knowledge/kn
 import { KnowledgeChangeStore } from "../src/knowledge/knowledgeChangeStore.js";
 import { createKnowledgeSuggestionTurn } from "../src/knowledge/knowledgeChangeTools.js";
 import { KnowledgeReviewStore } from "../src/knowledge/knowledgeReviewStore.js";
+import { executeKnowledgeChangeRecheck } from "../src/knowledge/knowledgeReviewExecution.js";
 
 function project(t: { after: (fn: () => void) => void }) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "knowledge-change-"));
@@ -79,6 +80,120 @@ test("来源或正式版本漂移后不能批准；修改建议更改后旧预�
   assert.equal(changes.detail(updated.id).stale, true);
   assert.throws(() => changes.review({ id: updated.id, expectedHash: updated.hash, decision: "approve", note: "", userId: "u" }), /重新核对/);
   assert.equal(store.currentHash("retry"), proposal.expectedHash);
+});
+
+test("来源变化时核对一次并更新同一待采用提案，人工采用前不写正文", async t => {
+  const { root, store, changes, proposal } = project(t);
+  fs.writeFileSync(path.join(root, "unchanged.md"), "保留已有的重试限制。\n");
+  const unchanged = { kind: "document", path: "unchanged.md", contentHash: store.readSource("unchanged.md").contentHash, relation: "不受变化影响的依据" };
+  const pending = changes.submit({ ...proposal, sources: [...proposal.sources, unchanged] }, { threadId: "chat", turnId: "refresh", origin: "chat" });
+  fs.writeFileSync(path.join(root, "source.ts"), "export const retries = 4;\n");
+  const stale = changes.detail(pending.id);
+  const expected = stale.sourceRecheck!.fingerprint;
+  let submits = 0;
+  const first = changes.startSourceRecheck(pending.id, expected, "req-1", change => executeKnowledgeChangeRecheck({
+    store, change, workspaceId: "ws", owner: { threadId: "thread", nodeId: null, createdByUserId: "reviewer", title: "规格核对", engine: "codex", model: null, effort: null, active: true, createdAt: 1, updatedAt: 1 },
+    assertOwner: async () => {},
+    execute: async ({ execute }) => {
+      submits++;
+      const toolInput = { content: "# 重试\n重试 4 次。", summary: "按最新代码更新", sources: [{ ...proposal.sources[0]!, contentHash: store.readSource("source.ts").contentHash }] };
+      await execute({ toolId: "knowledge.source.read", toolInput: { path: "source.ts" }, accessMode: "read-only" });
+      await assert.rejects(execute({ toolId: "knowledge.change.recheck.submit", toolInput, accessMode: "read-only" }), /先分页读完原提案/u);
+      const original = await execute({ toolId: "knowledge.change.read", toolInput: {}, accessMode: "read-only" });
+      assert.equal((original.output as { content: string }).content, proposal.content);
+      await execute({ toolId: "knowledge.change.recheck.submit", toolInput, accessMode: "read-only" });
+    },
+  }));
+  const duplicate = changes.startSourceRecheck(pending.id, expected, "req-2", async () => { throw new Error("重复启动"); });
+  assert.equal(duplicate.detail.sourceRecheck?.status, "running");
+  await first.completion;
+  const ready = changes.detail(pending.id);
+  assert.equal(submits, 1);
+  assert.equal(ready.content, "# 重试\n重试 4 次。");
+  assert.equal(ready.status, "pending");
+  assert.equal(ready.stale, false);
+  assert.deepEqual(ready.sources.find(source => source.path === unchanged.path), unchanged);
+  assert.equal(store.detail("retry").current?.content, "# 重试\n重试 2 次。");
+  changes.review({ id: pending.id, expectedHash: ready.hash, decision: "approve", note: "", userId: "reviewer" });
+  assert.equal(store.detail("retry").current?.content, ready.content);
+});
+
+test("AI 核对失败后可人工确认，来源再次变化时必须重新确认", async t => {
+  const { root, store, changes, proposal } = project(t);
+  const pending = changes.submit(proposal, { threadId: "chat", turnId: "manual", origin: "chat" });
+  const updateSource = (value: number) => fs.writeFileSync(path.join(root, "source.ts"), `export const retries = ${value};\n`);
+  updateSource(4);
+  const old = changes.detail(pending.id).sourceRecheck!.fingerprint;
+  await assert.rejects(changes.startSourceRecheck(pending.id, old, "req-1", async () => { throw new Error("AI 暂不可用"); }).completion!, /AI 暂不可用/u);
+  assert.equal(changes.detail(pending.id).sourceRecheck?.status, "failed");
+  const input = { id: pending.id, expectedHash: pending.hash, decision: "approve" as const, note: "已核对最新来源", userId: "maintainer" };
+  updateSource(5);
+  assert.throws(() => changes.review({ ...input, sourceFingerprint: old }), /来源已变化/u);
+  const latest = changes.detail(pending.id).sourceRecheck!.fingerprint;
+  const adopted = changes.review({ ...input, sourceFingerprint: latest });
+  assert.equal(adopted.status, "approved");
+  assert.equal(adopted.reviewedBy, "maintainer");
+  assert.equal(adopted.sources[0]?.contentHash, store.readSource("source.ts").contentHash);
+  assert.equal(store.detail("retry").current?.content, proposal.content);
+});
+
+test("来源变化没有影响时保留提案正文，只更新经核对的来源", async t => {
+  const { root, store, changes, proposal } = project(t);
+  const pending = changes.submit(proposal, { threadId: "chat", turnId: "unchanged", origin: "chat" });
+  fs.appendFileSync(path.join(root, "source.ts"), "// 仅更新注释\n");
+  const stale = changes.detail(pending.id);
+  await changes.startSourceRecheck(pending.id, stale.sourceRecheck!.fingerprint, "req-1", async () => ({
+    content: pending.content, summary: "来源变更不影响提案", sources: [{ ...proposal.sources[0]!, contentHash: store.readSource("source.ts").contentHash }],
+  })).completion;
+  const current = changes.detail(pending.id);
+  assert.equal(current.content, pending.content);
+  assert.equal(current.stale, false);
+  assert.equal(current.sourceRecheck, undefined);
+  assert.equal(current.status, "pending");
+  assert.equal(changes.list().items.length, 1);
+});
+
+test("来源指纹回到已核对失败的版本时保留原失败与人工确认入口", async t => {
+  const { root, store, changes, proposal } = project(t);
+  const pending = changes.submit(proposal, { threadId: "chat", turnId: "reverted-source", origin: "chat" });
+  for (const retries of [4, 5]) {
+    fs.writeFileSync(path.join(root, "source.ts"), `export const retries = ${retries};\n`);
+    const fingerprint = changes.detail(pending.id).sourceRecheck!.fingerprint;
+    const failure = new Error(`来源 ${retries} 核对失败`);
+    await assert.rejects(changes.startSourceRecheck(pending.id, fingerprint, `request-${retries}`, async () => { throw failure; }).completion!, failure);
+  }
+  fs.writeFileSync(path.join(root, "source.ts"), "export const retries = 4;\n");
+  const reopened = new KnowledgeChangeStore(new KnowledgeAssetStore(store.files.root));
+  const source = reopened.detail(pending.id).sourceRecheck!;
+  assert.equal(source.status, "failed");
+  assert.equal(source.failure?.requestId, "request-4");
+});
+
+test("后台核对中断后重进保留人工确认，旧结果不能覆盖提案", async t => {
+  const { root, store, changes, proposal } = project(t);
+  const pending = changes.submit(proposal, { threadId: "chat", turnId: "interrupted-source", origin: "chat" });
+  fs.writeFileSync(path.join(root, "source.ts"), "export const retries = 4;\n");
+  const fingerprint = changes.detail(pending.id).sourceRecheck!.fingerprint;
+  const claim = store.claimRunExecution.bind(store);
+  let release!: () => void;
+  t.mock.method(store, "claimRunExecution", (id: string) => (release = claim(id)));
+  let finish!: () => void;
+  const gate = new Promise<void>(resolve => { finish = resolve; });
+  const task = changes.startSourceRecheck(pending.id, fingerprint, "interrupted-request", async () => {
+    await gate;
+    return { ...proposal, content: "过期的核对结果", sources: [{ ...proposal.sources[0]!, contentHash: store.readSource("source.ts").contentHash }] };
+  });
+  try {
+    release();
+    const reopened = new KnowledgeChangeStore(new KnowledgeAssetStore(root));
+    const source = reopened.detail(pending.id).sourceRecheck!;
+    assert.equal(source.status, "failed");
+    assert.equal(source.failure?.requestId, "interrupted-request");
+  } finally {
+    finish();
+    await assert.rejects(task.completion!, /核对期间/u);
+  }
+  assert.equal(changes.detail(pending.id).content, proposal.content);
 });
 
 test("重新整理的版本采用后，原提案退出待办并保留历史，其他提案仍待确认", t => {

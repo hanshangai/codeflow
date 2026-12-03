@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import type { KnowledgeChangeSummary, KnowledgeChangeDetail, KnowledgePendingChangeNode } from "@codeflowai/shared";
-import { message } from "ant-design-vue";
+import { message, Modal } from "ant-design-vue";
 import { requestKnowledgeAsset } from "../../../api/projectKnowledge";
 import { createApiResultError, type ApiRequestContext } from "../../../api/request";
 import MarkdownContent from "../../markdown/MarkdownContent.vue";
 import DiffViewer from "../../chat/components/diff-viewer.vue";
 
-const props = defineProps<{ workspaceId: string; canWrite: boolean; context: ApiRequestContext; embedded?: boolean; changeId?: string | null; nodeId?: string | null; nodeTitle?: string }>();
-const emit = defineEmits<{ changed: []; index: [nodes: KnowledgePendingChangeNode[]]; loading: [value: boolean]; recheck: [change: KnowledgeChangeDetail]; selected: [change: KnowledgeChangeDetail] }>();
+const props = defineProps<{ workspaceId: string; canWrite: boolean; context: ApiRequestContext; embedded?: boolean; changeId?: string | null; nodeId?: string | null; nodeTitle?: string; recheckSources?: (change: KnowledgeChangeDetail) => Promise<KnowledgeChangeDetail> }>();
+const emit = defineEmits<{ changed: []; index: [nodes: KnowledgePendingChangeNode[]]; loading: [value: boolean]; recheck: [change: KnowledgeChangeDetail]; selected: [change: KnowledgeChangeDetail]; openFile: [path: string] }>();
 const items = ref<KnowledgeChangeSummary[]>([]);
 const detail = ref<KnowledgeChangeDetail | null>(null);
 const selectedId = ref<string | null>(null);
@@ -23,6 +23,9 @@ const diffViewerRef = ref<InstanceType<typeof DiffViewer> | null>(null);
 let epoch = 0, readEpoch = 0;
 let controller = new AbortController();
 let ready: Promise<void> = Promise.resolve();
+let sourceTimer: ReturnType<typeof setTimeout> | undefined;
+const checkedSources = new Set<string>();
+const sourceError = ref("");
 const labels = { pending: "待审批", approved: "已采用", rejected: "已拒绝", superseded: "已被新版替代" };
 const options = computed(() => detail.value && !items.value.some(item => item.id === detail.value?.id) ? [detail.value, ...items.value] : items.value);
 /** 审核边界保留建议、节点和请求标识，失败明确留在当前内容。 */
@@ -47,33 +50,67 @@ async function load(more = false): Promise<void> {
   finally { if (epoch === current) { loading.value = false; emit("loading", false); } }
 }
 /** 读取确切提案详情，将实际审批状态同步给待办面板。 */
-async function select(id: string): Promise<void> {
-  if (!id || selectedId.value === id && (reading.value || detail.value?.id === id)) return;
+async function select(id: string, refresh = false): Promise<void> {
+  if (!id || !refresh && selectedId.value === id && (reading.value || detail.value?.id === id)) return;
   const current = epoch, ticket = ++readEpoch;
-  selectedId.value = id; detail.value = null; reading.value = true; note.value = ""; error.value = "";
-  comparisonMode.value = "diff";
-  diffShowUnchanged.value = false;
-  diffInline.value = false;
+  if (!refresh) {
+    selectedId.value = id; detail.value = null; reading.value = true; note.value = ""; error.value = ""; sourceError.value = "";
+    comparisonMode.value = "diff"; diffShowUnchanged.value = false; diffInline.value = false;
+  }
   try {
     const result = await requestKnowledgeAsset(props.context, "change", { workspaceId: props.workspaceId, changeId: id }, { signal: controller.signal });
     if (epoch !== current || ticket !== readEpoch) return;
     if (!result.ok) throw createApiResultError(result);
     if (result.data.id !== id || !Array.isArray(result.data.staleReasons)) throw new Error("返回的修改建议详情与所选提案不一致或格式无效");
+    if (refresh) { error.value = ""; sourceError.value = ""; }
     detail.value = result.data;
     emit("selected", result.data);
   } catch (cause) { if (epoch === current && ticket === readEpoch && !controller.signal.aborted) failed(cause, "KNOWLEDGE_CHANGE_READ_FAILED"); }
   finally { if (epoch === current && ticket === readEpoch) reading.value = false; }
 }
+/** 打开待办后核对当前来源；轮询只重读详情，保留对比位置。 */
+watch(() => detail.value?.sourceRecheck, async source => {
+  clearTimeout(sourceTimer);
+  const proposal = detail.value;
+  if (!source || !proposal || !props.canWrite) return;
+  if (source.status === "running") {
+    sourceTimer = setTimeout(() => { void select(proposal.id, true); }, 1500);
+    return;
+  }
+  if (source.status !== "pending" || !props.recheckSources) return;
+  if (checkedSources.has(source.fingerprint)) {
+    sourceError.value ||= "自动核对已中断，请人工核对最新来源";
+    return;
+  }
+  checkedSources.add(source.fingerprint);
+  const current = epoch, ticket = readEpoch;
+  sourceError.value = "";
+  try {
+    const result = await props.recheckSources(proposal);
+    if (current !== epoch || ticket !== readEpoch) return;
+    detail.value = result;
+    emit("selected", result);
+  } catch (cause) {
+    if (current !== epoch || ticket !== readEpoch) return;
+    failed(cause, "KNOWLEDGE_CHANGE_SOURCE_RECHECK_FAILED");
+    sourceError.value = error.value;
+    if (cause instanceof Error && "code" in cause && cause.code === "KNOWLEDGE_ASSET_SOURCE_CHANGED") await select(proposal.id, true);
+  }
+});
 /** 单篇和集中确认共用审核入口，返回真实结果供集中处理失败即停止。 */
-async function review(decision: "approve" | "reject"): Promise<boolean> {
+async function review(decision: "approve" | "reject", sourceFingerprint?: string): Promise<boolean> {
   if (detail.value?.status !== "pending" || busy.value || !props.canWrite) return false;
   const current = epoch, proposal = detail.value, scope = props.workspaceId;
   busy.value = true; error.value = "";
   try {
-    const result = await requestKnowledgeAsset(props.context, "change.review", { workspaceId: scope, changeId: proposal.id, expectedHash: proposal.hash, decision, note: note.value }, { method: "POST" });
+    const result = await requestKnowledgeAsset(props.context, "change.review", { workspaceId: scope, changeId: proposal.id, expectedHash: proposal.hash, decision, note: note.value, sourceFingerprint }, { method: "POST" });
     if (epoch !== current) return false;
     if (!result.ok) throw createApiResultError(result);
-    if (selectedId.value === proposal.id) detail.value = result.data;
+    if (result.data.id !== proposal.id || result.data.status !== (decision === "approve" ? "approved" : "rejected")) throw new Error("审核响应与本次操作不一致，请重新读取建议");
+    if (selectedId.value === proposal.id) {
+      detail.value = result.data;
+      if (sourceFingerprint) emit("selected", result.data);
+    }
     emit("changed");
     message.success(decision === "approve" ? "知识修改已批准并采用" : "已拒绝，正式文档保持不变");
     if (!props.embedded) await load();
@@ -81,6 +118,25 @@ async function review(decision: "approve" | "reject"): Promise<boolean> {
   } catch (cause) { if (epoch === current) failed(cause, "KNOWLEDGE_CHANGE_REVIEW_FAILED"); }
   finally { if (epoch === current) busy.value = false; }
   return false;
+}
+
+/** 人工确认只采用弹框打开时的正文和来源快照。 */
+function confirmSourceReview(): void {
+  const proposal = detail.value, source = proposal?.sourceRecheck;
+  if (!proposal || !source || source.status === "running" || !props.canWrite || busy.value) return;
+  const current = epoch;
+  Modal.confirm({ title: "确认已核对最新来源？", content: `请确认这些文件仍支持当前变更：${source.sources.map(item => item.path).join("、")}。`, okText: "确认并采用", cancelText: "返回", onOk: async () => {
+    if (current !== epoch || detail.value?.hash !== proposal.hash || detail.value?.sourceRecheck?.fingerprint !== source.fingerprint) throw new Error("变更或来源已更新，请重新确认");
+    if (!await review("approve", source.fingerprint)) {
+      const failure = error.value || "人工采用未完成";
+      if (current === epoch && selectedId.value === proposal.id) {
+        await select(proposal.id, true);
+        if (detail.value?.status === "approved") return;
+        error.value ||= failure;
+      }
+      throw new Error(failure);
+    }
+  } });
 }
 
 /** 只审核用户实际预览的建议指纹，拒绝在等待加载期间替换正文。 */
@@ -96,13 +152,14 @@ function goToDiff(direction: "previous" | "next"): void {
 }
 watch(() => [props.workspaceId, props.nodeId, filter.value] as const, (value, previous) => {
   epoch++; readEpoch++; controller.abort(); controller = new AbortController();
+  clearTimeout(sourceTimer); checkedSources.clear(); sourceError.value = "";
   items.value = []; detail.value = null; selectedId.value = null;
   loading.value = false; busy.value = false; reading.value = false; nextOffset.value = null;
   if (!previous || value[0] !== previous[0]) { emit("index", []); if (props.changeId) ready = select(props.changeId); }
   if (!props.embedded) void load();
 }, { immediate: true });
 watch(() => props.changeId, id => { if (id) ready = select(id); });
-onBeforeUnmount(() => { epoch++; controller.abort(); emit("loading", false); });
+onBeforeUnmount(() => { epoch++; clearTimeout(sourceTimer); controller.abort(); emit("loading", false); });
 defineExpose({ confirm });
 </script>
 
@@ -119,11 +176,16 @@ defineExpose({ confirm });
       </select>
       <a-button v-if="nextOffset !== null" size="small" :loading="loading" @click="load(true)">加载更多建议</a-button>
     </div>
-    <div v-if="error" class="inbox-error" role="alert">{{ error }}</div>
+    <div v-if="error && error !== sourceError" class="inbox-error" role="alert">{{ error }} <a-button v-if="selectedId" size="small" :disabled="busy || reading" @click="select(selectedId, Boolean(detail))">重新读取建议</a-button></div>
     <section class="change-detail">
       <div v-if="reading || loading && !detail" class="inbox-empty" role="status"><a-spin /><p>正在读取修改建议…</p></div>
       <template v-else-if="detail">
-        <div v-if="detail.stale && detail.status === 'pending'" class="stale-warning">依据已变化，无法直接批准：{{ detail.staleReasons.join('；') }}。<a-button size="small" :disabled="!canWrite || busy" @click="emit('recheck', detail)">对照最新正文重新整理</a-button></div>
+        <a-alert v-if="detail.sourceRecheck" :type="detail.sourceRecheck.failure || sourceError ? 'warning' : 'info'" show-icon
+          :message="detail.sourceRecheck.failure ? `AI 核对失败：${detail.sourceRecheck.failure.message}（请求 ID：${detail.sourceRecheck.failure.requestId}）` : sourceError ? `AI 核对未启动：${sourceError}` : canWrite || detail.sourceRecheck.status === 'running' ? '来源已变化，正在自动核对' : '来源已变化，等待维护者核对'">
+          <template #description><a-button v-for="source in detail.sourceRecheck.sources" :key="source.path" size="small" type="link" @click="emit('openFile', source.path)">{{ source.path }}</a-button></template>
+          <template v-if="detail.sourceRecheck.status === 'failed' || sourceError" #action><a-button size="small" :disabled="!canWrite || busy" @click="confirmSourceReview">人工核对后采用</a-button></template>
+        </a-alert>
+        <div v-else-if="detail.stale && detail.status === 'pending'" class="stale-warning">依据已变化，无法直接批准：{{ detail.staleReasons.join('；') }}。<a-button size="small" :disabled="!canWrite || busy" @click="emit('recheck', detail)">对照最新正文重新整理</a-button></div>
         <div class="comparison-toolbar">
           <div class="detail-heading" :title="`${detail.origin === 'workflow' ? '流程会话' : '普通会话'}提出 · ${detail.createdAt.replace('T', ' ').slice(0, 16)}`"><h2>{{ detail.title }}</h2><p :title="detail.summary">{{ detail.summary }}</p></div>
           <div class="comparison-actions">

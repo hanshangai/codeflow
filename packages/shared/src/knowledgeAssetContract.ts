@@ -18,7 +18,10 @@ const sourceDirectory = object({ kind: "string", path: "string", entries: array(
 const itemReview = object({ status: "string", reportId: nullable("string"), executionThreadId: nullable("string"), parentThreadId: nullable("string"), round: "number", maxRounds: "number", error, stale: "boolean", staleReasons: array("string") }, ["executionThreadId", "parentThreadId", "round", "maxRounds", "stale", "staleReasons"]);
 const document = object({ revision, content: "string", sources: array(source), path: "string" });
 const changeFields: Record<string, Shape> = { schemaVersion: "number", id: "string", nodeId: "string", title: "string", summary: "string", createdAt: "string", updatedAt: "string", status: "string", origin: "string", baseHash: nullable("string"), reviewedAt: nullable("string"), reviewedBy: nullable("string"), reviewNote: "string", revisionId: nullable("string") };
-const change = object({ ...changeFields, baseContent: "string", content: "string", sources: array(source), instructions: "string", hash: "string", currentContent: "string", stale: "boolean", staleReasons: array("string") });
+const changedSources = array(object({ path: "string", previousHash: "string", currentHash: "string" }));
+const sourceConfirmation = { fingerprint: "string", sources: changedSources } satisfies Record<string, Shape>;
+const change = object({ ...changeFields, baseContent: "string", content: "string", sources: array(source), instructions: "string", hash: "string", currentContent: "string", stale: "boolean", staleReasons: array("string"),
+  sourceConfirmation: object(sourceConfirmation), sourceRecheck: object({ ...sourceConfirmation, status: "string", failure: object({ message: "string", code: "string", requestId: "string" }) }, ["failure"]) }, ["sourceConfirmation", "sourceRecheck"]);
 const detail = object({ node, current: nullable(document), currentHash: nullable("string"), drafts: array(revision), effectiveInstructions: "string", freshness: array(object({ path: "string", state: "string", message: "string" }, ["message"])), reference: object({ path: "string", content: "string", contentHash: "string", readAt: "number", state: "string" }) }, ["reference"]);
 const snapshot = object({ initialized: "boolean", knowledgeId: nullable("string"), root: "string", tree, treeHash: nullable("string"), canWrite: "boolean", states: array(object({ nodeId: "string", revisionId: nullable("string"), draftCount: "number", error })) });
 const conversation = object({ threadId: "string", createdByUserId: "string", title: "string", nodeId: nullable("string"), engine: "string", model: nullable("string"), effort: nullable("string"), active: "boolean", createdAt: "number", updatedAt: "number" });
@@ -39,7 +42,7 @@ const updateSchedule = object({ schemaVersion: "number", id: "string", enabled: 
 const updateView = object({ schedule: nullable(updateSchedule), hash: nullable("string"), currentClientId: "string", nextRunAt: nullable("number"), lastCheck: nullable(object({ scheduledAt: "number", checkedAt: "number", outcome: "string", runId: nullable("string"), selectedCount: "number", deferredCount: "number", error })), run: nullable(run), defaultTimezone: "string" });
 const responses: Record<KnowledgeAssetAction, Shape> = {
   "update.schedule": updateView, "update.save": updateView, "update.run": updateView,
-  changes: object({ items: array(object(changeFields)), nextOffset: nullable("number"), pendingNodes: array(object({ nodeId: "string", title: "string", count: "number" })) }), change, "change.review": change,
+  changes: object({ items: array(object(changeFields)), nextOffset: nullable("number"), pendingNodes: array(object({ nodeId: "string", title: "string", count: "number" })) }), change, "change.review": change, "change.recheck": change,
   snapshot, node: detail, revision: document, reviews: array(reviewReport),
   search: object({ backend: "string", vectorBackend: "string", items: array(object({ nodeId: "string", title: "string", excerpt: "string", path: nullable("string"), keywordScore: "number", vectorScore: "number", score: "number", matchMode: "string", contentHash: "string", readAt: "number", chunkId: "string", heading: "string", startLine: "number", endLine: "number" }, ["contentHash", "readAt", "chunkId", "heading", "startLine", "endLine"])), issues: array(object({ nodeId: "string", code: "string", message: "string" })) }),
   runs: array(run), run, "run.preview": preview,
@@ -84,7 +87,8 @@ function project(shape: Shape, value: unknown): unknown {
 
 const fields: Record<KnowledgeAssetAction, string[]> = {
   "update.schedule": [], "update.save": ["schedule", "expectedHash"], "update.run": [],
-  changes: ["offset", "nodeId", "status"], change: ["changeId"], "change.review": ["changeId", "expectedHash", "decision", "note"],
+  changes: ["offset", "nodeId", "status"], change: ["changeId"], "change.review": ["changeId", "expectedHash", "decision", "note", "sourceFingerprint"],
+  "change.recheck": ["changeId", "fingerprint", "ownerThreadId"],
   snapshot: ["includeStates"], node: ["nodeId", "runId"], revision: ["nodeId", "revisionId", "runId"], reviews: ["nodeId", "runId"], search: ["query", "nodeId", "includeDrafts"], runs: ["nodeId"], run: ["runId"], "run.preview": ["runId"],
   imports: ["directory", "offset"], source: ["path", "startLine", "count"],
   "tree.save": ["tree", "expectedHash"], "document.save": ["nodeId", "content", "sources", "expectedHash", "summary"],
@@ -99,6 +103,9 @@ export function parseKnowledgeAssetRequest(action: KnowledgeAssetAction, value: 
   const body = value as Record<string, unknown>;
   const allowed = new Set(["workspaceId", ...fields[action]]);
   if (Object.keys(body).some(key => !allowed.has(key)) || typeof body.workspaceId !== "string" || !body.workspaceId.trim() || body.workspaceId.length > 200) return null;
+  if (action === "change.recheck" && (typeof body.changeId !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,99}$/.test(body.changeId)
+    || typeof body.fingerprint !== "string" || !/^[a-f0-9]{64}$/.test(body.fingerprint) || typeof body.ownerThreadId !== "string" || !body.ownerThreadId.trim() || body.ownerThreadId.length > 200)) return null;
+  if (action === "change.review" && body.sourceFingerprint !== undefined && (body.decision !== "approve" || typeof body.sourceFingerprint !== "string" || !/^[a-f0-9]{64}$/.test(body.sourceFingerprint))) return null;
   if (action === "runs" && body.nodeId !== undefined && (typeof body.nodeId !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,99}$/.test(body.nodeId))) return null;
   if (action === "snapshot" && body.includeStates !== undefined) {
     if (body.includeStates === "true") body.includeStates = true;

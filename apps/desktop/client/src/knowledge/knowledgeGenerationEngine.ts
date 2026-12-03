@@ -16,7 +16,7 @@ import { isKnowledgeRateLimitError, KnowledgeAssetError } from "./knowledgeAsset
 export type KnowledgeGenerationEngineInput = {
   workspaceId: WorkspaceId; runId: string; ownerThreadId: string; title: string; engine: EngineType; model: string | null; effort: string | null;
   prompt: string; instructions: string; registry: ExecutableToolRegistry; execute: HostToolExecutor;
-  signal: AbortSignal; onThreadCreated: (threadId: string) => void; purpose?: "generation" | "review" | "planning";
+  signal: AbortSignal; onThreadCreated: (threadId: string) => void; purpose?: "generation" | "review" | "planning" | "source-recheck";
   /** service 同步保留诊断失败；独立 executor 仍由原 Promise 返回最终失败。 */
   onDiagnosticFailure?: (error: unknown) => void;
   /** 修订时复用同一资产工作会话；不传则创建新的独立执行线程。 */
@@ -170,7 +170,7 @@ export function createKnowledgeGenerationExecutor(deps: KnowledgeGenerationEngin
     const threadId = (requestedThreadId || `knowledge-${crypto.randomUUID()}`) as ThreadId;
     const turnId = `turn_${crypto.randomUUID()}` as TurnId;
     const userItemId = `item_user_${crypto.randomUUID()}`;
-    const title = `[${input.purpose === "review" ? "知识复检" : input.purpose === "planning" ? "知识规划" : "知识生成"}] ${input.title}`;
+    const title = `[${input.purpose === "source-recheck" ? "来源核对" : input.purpose === "review" ? "知识复检" : input.purpose === "planning" ? "知识规划" : "知识生成"}] ${input.title}`;
     if (!existing) {
       deps.db.threads.create({ id: threadId, workspaceId: input.workspaceId, engine: input.engine, title, threadType: "orchestration", threadSubtype: parent ? "knowledge-review" : "knowledge-assets",
         // 执行线程必须保存本批次冻结的模型配置；否则打开会话时会错误回退到引擎默认模型。
@@ -226,7 +226,9 @@ export function createKnowledgeGenerationExecutor(deps: KnowledgeGenerationEngin
       const sendInput = {
         turnId, userItemId, assistantItemId: `item_assistant_${crypto.randomUUID()}`, reasoningItemId: `item_reasoning_${crypto.randomUUID()}`,
         text: input.prompt, userMessage: input.prompt,
-        systemMessage: input.purpose === "review"
+        systemMessage: input.purpose === "source-recheck"
+          ? "你负责核对待采用规格提案的来源变化。通过 knowledge.change.recheck.submit 提交人工确认前的候选内容，工作区文件保持只读。"
+          : input.purpose === "review"
           ? "你是独立的项目知识复检工程师。重新读取绑定文档和生成要求，按主张核对真实来源；规格约束核对已确认要求及适用边界，现状说明核对真实源码和原始资料。通过复检工具提交有证据的报告。"
           : input.purpose === "planning"
             ? "你负责项目知识的轻量规划，只判断可引用资料与必要知识缺口。根据项目入口、资料目录和必要片段确定覆盖范围，缺口明确后立即通过 knowledge.plan.submit 提交候选计划及已读依据；已有资料足够时引用原文，允许没有新增内容。实现细节、完整调用链、历史方案冲突与测试核验留给生成和独立复检，不在规划阶段预先完成。不要提交正文或采用正式树。工作区文件只读。"

@@ -10,7 +10,7 @@ import type { KnowledgeDocumentContext, KnowledgeLibraryUpdate } from "../knowle
 import KnowledgeBuildPreview from "./knowledge-build-preview.vue";
 import KnowledgeChangeInbox from "./knowledge-change-inbox.vue";
 
-const props = defineProps<{ workspaceId: string; context: ApiRequestContext; nodes: KnowledgeAssetNode[]; formalNodes: KnowledgeAssetNode[]; runs: KnowledgeGenerationRunView[]; updates: KnowledgeLibraryUpdate[]; scopeNodeId: string | null; canWrite: boolean; actionsBusy?: boolean; indexLoading?: boolean; indexError?: string | null; changeId?: string | null; focusId?: string | null; focusRunId?: string; recoveryRunId?: string; retryIndex: () => Promise<void>; afterApply: (context: KnowledgeDocumentContext, count: number) => Promise<boolean> }>();
+const props = defineProps<{ workspaceId: string; context: ApiRequestContext; nodes: KnowledgeAssetNode[]; formalNodes: KnowledgeAssetNode[]; runs: KnowledgeGenerationRunView[]; updates: KnowledgeLibraryUpdate[]; scopeNodeId: string | null; canWrite: boolean; actionsBusy?: boolean; indexLoading?: boolean; indexError?: string | null; changeId?: string | null; focusId?: string | null; focusRunId?: string; recoveryRunId?: string; recheckSources: (change: KnowledgeChangeDetail) => Promise<KnowledgeChangeDetail>; retryIndex: () => Promise<void>; afterApply: (context: KnowledgeDocumentContext, count: number) => Promise<boolean> }>();
 const view = defineModel<"diff" | "document" | "report">("view", { required: true });
 const emit = defineEmits<{ changed: [run?: KnowledgeGenerationRunView]; stopRun: [run: KnowledgeGenerationRunView]; focus: [id: string]; preview: [context: KnowledgeDocumentContext | null]; empty: [value: boolean]; close: []; openFile: [path: string]; recheck: [change: KnowledgeChangeDetail]; review: [nodeId: string]; resumeReview: [context: KnowledgeDocumentContext]; repair: [report: KnowledgeReviewReportView]; repairIssue: [report: KnowledgeReviewReportView, issue: KnowledgeReviewIssue, runId: string]; returnToGeneration: [report: KnowledgeReviewReportView, runId: string]; busy: [value: boolean]; error: [cause: unknown, context: Record<string, unknown>] }>();
 type Row = { id: string; nodeId: string; title: string; body: boolean; structure: boolean; generating: boolean; runId: string | null; revisionId: string | null; changeId: string | null; source: string; createdAt: string; orderTime: string; reason: string | null; canApply: boolean };
@@ -198,11 +198,17 @@ function toggle(row: Row, checked: boolean, explicit = true): void {
   if (checked) selected.value.push(row.id);
 }
 
-/** 正式详情优先于待办列表；已处理的建议退出当前选择。 */
+/** 正式详情优先于待办列表；已处理或正文已更新的建议取消原选择。 */
 function validateChange(change: KnowledgeChangeDetail): void {
+  const previous = validatedChanges.value.get(change.id);
+  const rowId = `change:${change.id}`;
+  if (previous && previous.hash !== change.hash && selected.value.includes(rowId)) {
+    selected.value = selected.value.filter(id => id !== rowId);
+    touchedNodes.add(change.nodeId);
+  }
   validatedChanges.value = new Map(validatedChanges.value).set(change.id, { hash: change.hash, status: change.status, stale: change.stale, reason: change.staleReasons.join("；") });
   if (change.status !== "pending") {
-    selected.value = selected.value.filter(id => id !== `change:${change.id}`);
+    selected.value = selected.value.filter(id => id !== rowId);
     focusCandidate();
     emit("changed");
     return;
@@ -228,11 +234,12 @@ function structureSignature(plan: KnowledgeGenerationPreview, ids: string[]): st
   return JSON.stringify([...included].sort().map(id => nodes.get(id)));
 }
 
-/** 逐组采用后等待页面衔接；失败保留预览，后续组不再提交。 */
+/** 冻结人工确认时的版本与提案指纹；失败保留预览并停止后续组。 */
 async function applyRows(targets: Row[]): Promise<void> {
   if (loading.value || props.indexLoading || props.indexError || errorText.value || locked.value || !props.canWrite || !targets.length) return;
   const ticket = epoch;
   const frozen = targets.map(row => ({ ...row }));
+  const confirmedChanges = validatedChanges.value;
   const anchor = frozen.find(row => row.id === activeId.value && row.body) ?? frozen.find(row => row.body) ?? frozen.find(row => row.id === activeId.value) ?? frozen[0]!;
   const attempted: Row[] = [];
   saving.value = true; emit("busy", true); errorText.value = ""; outcome.value = ""; completed.value = [];
@@ -277,7 +284,7 @@ async function applyRows(targets: Row[]): Promise<void> {
         attempted.push(...group);
         await buildRef.value.applyConfirmed({ requestId: crypto.randomUUID(), treeHash: after.treeHash, planHash: after.planHash, selections });
       } else {
-        const row = group[0]!, check = validatedChanges.value.get(row.changeId!);
+        const row = group[0]!, check = confirmedChanges.get(row.changeId!);
         if (!check || !changeRef.value) throw new Error("请先查看会话建议并核对采用条件");
         attempted.push(row);
         await changeRef.value.confirm("approve", check.hash);
@@ -428,7 +435,7 @@ watch(() => !loading.value && !props.indexLoading && !props.indexError && !error
       </aside>
       <div class="update-content">
         <KnowledgeBuildPreview v-if="activeRun && (!activeRun.active || activeReviewActivity || active?.revisionId && !active.generating)" :key="active?.id ?? activeRun.id" ref="buildRef" v-model:view="view" embedded :recovery-only="!active" :workspace-id="workspaceId" :context="context" :run="activeRun" :runs="runs" :nodes="nodes" :supplied-preview="previews.get(activeRun.id)" :restriction-reason="active?.reason" :can-write="canWrite" :actions-busy="locked || actionsBusy" :can-start-task="formalNodes.some(node => node.id === active?.nodeId)" :scope-node-id="active?.nodeId" :focus="activeFocus" @busy="childLock" @changed="receiveRun" @open-file="emit('openFile', $event)" @review="emit('review', $event)" @resume-review="emit('resumeReview', $event)" @repair="emit('repair', $event)" @repair-issue="(report, issue, runId) => emit('repairIssue', report, issue, runId)" @return-to-generation="(report, runId) => emit('returnToGeneration', report, runId)" @error="(cause, context) => fail(cause, context)" />
-        <KnowledgeChangeInbox v-else-if="active?.changeId" v-show="view !== 'report'" :key="active.changeId" ref="changeRef" embedded :workspace-id="workspaceId" :context="context" :can-write="canWrite" :change-id="active.changeId" @recheck="emit('recheck', $event)" @selected="validateChange" @changed="emit('changed')" />
+        <KnowledgeChangeInbox v-else-if="active?.changeId" v-show="view !== 'report'" :key="active.changeId" ref="changeRef" embedded :workspace-id="workspaceId" :context="context" :recheck-sources="recheckSources" @open-file="emit('openFile', $event)" :can-write="canWrite" :change-id="active.changeId" @recheck="emit('recheck', $event)" @selected="validateChange" @changed="emit('changed')" />
         <div v-else-if="active && activeRun?.active" class="updates-processing" role="status" aria-live="polite" aria-busy="true"><a-spin size="large" aria-hidden="true" /><span>{{ active.reason }}</span></div>
         <div v-else-if="!rows.length && !errorText && !indexError" class="updates-empty"><h3>暂无规格变更</h3><p>从项目整理或通过规格对话补充要求后，更新会出现在这里。</p></div>
         <p v-else-if="rows.length" class="updates-empty">{{ active?.reason || '请选择文档查看最新更新。' }}</p>

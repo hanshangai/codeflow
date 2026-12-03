@@ -1,6 +1,10 @@
-import { knowledgeChangeRecheckHeading, type KnowledgeChange, type KnowledgeChangeDetail, type KnowledgeChangeSummary, type KnowledgePendingChangeNode } from "@codeflowai/shared";
+import { knowledgeChangeRecheckHeading, type KnowledgeAssetSource, type KnowledgeChange, type KnowledgeChangeDetail, type KnowledgeChangeSourceRecheck, type KnowledgeChangeSummary, type KnowledgePendingChangeNode } from "@codeflowai/shared";
 import { KnowledgeAssetStore } from "./knowledgeAssetStore.js";
-import { KnowledgeAssetError, knowledgeHash, knowledgeId, knowledgeJson, knowledgeRecord, knowledgeText } from "./knowledgeAssetFiles.js";
+import { KnowledgeAssetError, knowledgeFailure, knowledgeHash, knowledgeId, knowledgeJson, knowledgeRecord, knowledgeText } from "./knowledgeAssetFiles.js";
+import { redactClientStartupText } from "../startup/clientStartupStatus.js";
+
+type SourceRecheckResult = { content: string; summary: string; sources: unknown };
+type SourceRecheckAttempt = { requestId: string; failure?: { code: string; message: string } };
 
 /** 修改建议独立保存；既不改变正式版本，也不依赖发起会话的结束或存活状态。 */
 export class KnowledgeChangeStore {
@@ -10,7 +14,7 @@ export class KnowledgeChangeStore {
   /** 解析项目内提案文件路径。 */
   private file(id: string): string { return `${this.root}/${knowledgeId(id)}/change.json`; }
   private summary(change: KnowledgeChange): KnowledgeChangeSummary {
-    const { baseContent, content, sources, instructions, ...summary } = change;
+    const { baseContent, content, sources, instructions, sourceConfirmation, ...summary } = change;
     return summary;
   }
   /** 在项目知识根保存提案正文与列表摘要。 */
@@ -20,8 +24,11 @@ export class KnowledgeChangeStore {
     this.store.files.write(this.file(change.id), body);
     this.store.files.write(`${this.root}/${change.id}/summary.json`, knowledgeJson(this.summary(change)));
   }
-  private read(id: string): KnowledgeChange {
-    const data = this.store.files.json<KnowledgeChange>(this.file(id));
+  /** 校验提案正文，详情与审批指纹可共用同一次读取。 */
+  private read(id: string, snapshot = this.store.files.read(this.file(id))): KnowledgeChange {
+    let data: KnowledgeChange;
+    try { data = JSON.parse(snapshot.toString("utf8")) as KnowledgeChange; }
+    catch (error) { throw Object.assign(new KnowledgeAssetError("KNOWLEDGE_ASSET_FILE_INVALID", `修改建议 JSON 无效或尚有合并冲突：${id}`), { cause: error }); }
     if (data.schemaVersion !== 1 || data.id !== id || !["pending", "approved", "rejected"].includes(data.status)
       || typeof data.content !== "string" || typeof data.baseContent !== "string" || !Array.isArray(data.sources)) {
       throw new KnowledgeAssetError("KNOWLEDGE_ASSET_FILE_INVALID", "知识修改建议文件无效");
@@ -94,20 +101,110 @@ export class KnowledgeChangeStore {
   }
   /** 核对当前版本、来源和分类；失效建议仍可查看和拒绝。 */
   detail(id: string): KnowledgeChangeDetail {
-    const data = this.withAdoptedReplacements([this.read(id)])[0]!;
+    const snapshot = this.store.files.read(this.file(id));
+    const data = this.withAdoptedReplacements([this.read(id, snapshot)])[0]!;
+    const hash = knowledgeHash(snapshot);
     const reasons: string[] = [];
     let currentContent = "";
+    let sourceRecheck: KnowledgeChangeSourceRecheck | undefined;
     try {
       const current = this.store.detail(data.nodeId);
       currentContent = current.current?.content ?? "";
-      if (data.status === "superseded") return { ...data, hash: knowledgeHash(this.store.files.read(this.file(id))), currentContent, stale: false, staleReasons: [] };
+      if (data.status === "superseded") return { ...data, hash, currentContent, stale: false, staleReasons: [] };
       if (this.store.category(data.nodeId) === "product") reasons.push("产品文档保留原文，不接受 AI 修改建议");
       if (data.status === "pending" && current.currentHash !== data.baseHash) reasons.push("正式文档已变化");
       if (this.store.ancestry(data.nodeId).some(node => node.archived)) reasons.push("知识已归档");
       if (this.store.effectiveInstructions(data.nodeId) !== data.instructions) reasons.push("项目或目录要求已变化");
-      this.store.parseSources(data.sources, true);
+      if (data.status === "pending" && !reasons.length) {
+        sourceRecheck = this.sourceRecheck(data, hash);
+        if (sourceRecheck) reasons.push(...sourceRecheck.sources.map(source => `来源已变化，请重新读取：${source.path}`));
+      } else this.store.parseSources(data.sources, true);
     } catch (error) { reasons.push(error instanceof Error ? error.message : "来源核验失败"); }
-    return { ...data, hash: knowledgeHash(this.store.files.read(this.file(id))), currentContent, stale: reasons.length > 0, staleReasons: reasons };
+    return { ...data, hash, currentContent, stale: reasons.length > 0, staleReasons: reasons, ...(sourceRecheck ? { sourceRecheck } : {}) };
+  }
+  /** 对原提案及全部现行来源指纹绑定一次核对，明确区分可人工复核的内容变化。 */
+  private sourceRecheck(change: KnowledgeChange, hash: string): KnowledgeChangeSourceRecheck | undefined {
+    const current = new Map<string, string>();
+    const changed = new Map<string, KnowledgeChangeSourceRecheck["sources"][number]>();
+    for (const source of this.store.parseSources(change.sources, false)) {
+      if (source.kind === "requirement" || !source.path || !source.contentHash) continue;
+      const currentHash = current.get(source.path) ?? knowledgeHash(this.store.files.read(source.path));
+      current.set(source.path, currentHash);
+      if (source.contentHash !== currentHash) changed.set(source.path, { path: source.path, previousHash: source.contentHash, currentHash });
+    }
+    if (!changed.size) return undefined;
+    const sources = [...changed.values()];
+    const fingerprint = knowledgeHash(knowledgeJson([hash, [...current].sort(([a], [b]) => a.localeCompare(b))]));
+    const path = this.sourceAttemptPath(change.id, fingerprint);
+    const attempt = this.store.files.exists(path) ? this.store.files.json<SourceRecheckAttempt>(path) : null;
+    if (attempt?.failure) return { fingerprint, sources, status: "failed", failure: { ...attempt.failure, requestId: attempt.requestId } };
+    if (this.store.isRunExecuting(change.id)) return { fingerprint, sources, status: "running" };
+    if (attempt) return { fingerprint, sources, status: "failed", failure: { code: "KNOWLEDGE_ASSET_INTERRUPTED", message: "来源核对已中断，请人工核对最新来源", requestId: attempt.requestId } };
+    return { fingerprint, sources, status: "pending" };
+  }
+  /** 按提案和来源快照保留执行记录，来源回退或任务中断时仍可人工接手。 */
+  private sourceAttemptPath(id: string, fingerprint: string): string {
+    return `.codeflowai/knowledge-cache/source-rechecks/${knowledgeHash(`${this.store.root}/${knowledgeId(id)}/${fingerprint}`)}.json`;
+  }
+  /** 同一组来源只启动一次，AI 结果仅更新仍匹配开始时指纹的待办。 */
+  startSourceRecheck(id: string, fingerprint: string, requestId: string, execute: (change: KnowledgeChangeDetail) => Promise<SourceRecheckResult>): { detail: KnowledgeChangeDetail; completion?: Promise<void> } {
+    let detail = this.detail(id);
+    if (detail.sourceRecheck?.fingerprint !== fingerprint) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_SOURCE_CHANGED", "来源已变化，请重新查看变更");
+    if (detail.sourceRecheck.status !== "pending") return { detail };
+    let release: () => void;
+    try { release = this.store.claimRunExecution(id); }
+    catch (error) {
+      if (!(error instanceof KnowledgeAssetError) || error.code !== "KNOWLEDGE_ASSET_CONFLICT") throw error;
+      const current = this.detail(id);
+      if (current.sourceRecheck?.fingerprint === fingerprint && current.sourceRecheck.status !== "pending") return { detail: current };
+      throw error;
+    }
+    let alreadyAttempted: boolean;
+    try {
+      detail = this.detail(id);
+      if (detail.sourceRecheck?.fingerprint !== fingerprint) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_SOURCE_CHANGED", "来源已变化，请重新查看变更");
+      const path = this.sourceAttemptPath(id, fingerprint);
+      alreadyAttempted = this.store.files.exists(path);
+      if (!alreadyAttempted) this.store.files.mutate(() => this.store.files.write(path, knowledgeJson({ requestId } satisfies SourceRecheckAttempt)));
+    } catch (error) {
+      try { release(); } catch (releaseError) { throw new AggregateError([error, releaseError], `来源核对未启动，且执行占用未释放：${id}`, { cause: error }); }
+      throw error;
+    }
+    if (alreadyAttempted) { release(); return { detail: this.detail(id) }; }
+    const completion = this.finishSourceRecheck(detail, fingerprint, requestId, execute).then(release, error => {
+      try { release(); } catch (releaseError) { throw new AggregateError([error, releaseError], `来源核对失败，且执行占用未释放：${id}`, { cause: error }); }
+      throw error;
+    });
+    return { detail: { ...detail, sourceRecheck: { ...detail.sourceRecheck, status: "running" } }, completion };
+  }
+  /** 引擎成功后才保存新对比；失败保留原待办和失败原因。 */
+  private async finishSourceRecheck(detail: KnowledgeChangeDetail, fingerprint: string, requestId: string, execute: (change: KnowledgeChangeDetail) => Promise<SourceRecheckResult>): Promise<void> {
+    try {
+      const result = await execute(detail);
+      this.store.files.mutate(() => {
+        const current = this.detail(detail.id);
+        if (current.sourceRecheck?.fingerprint !== fingerprint || current.sourceRecheck.status !== "running") throw new KnowledgeAssetError("KNOWLEDGE_ASSET_SOURCE_CHANGED", "核对期间提案、来源或任务状态已变化，请重新查看变更");
+        const sources = this.store.parseSources(result.sources, true);
+        if (!sources.length) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "核对结果缺少来源", 400);
+        this.write({ ...this.read(detail.id), content: knowledgeText(result.content, 1_000_000, true), summary: knowledgeText(result.summary, 4000, true), sources, updatedAt: new Date().toISOString() });
+      });
+    } catch (error) {
+      const failure = knowledgeFailure(error);
+      try {
+        this.store.files.mutate(() => this.store.files.write(this.sourceAttemptPath(detail.id, fingerprint), knowledgeJson({ requestId, failure: { ...failure, message: redactClientStartupText(failure.message) } } satisfies SourceRecheckAttempt)));
+      } catch (recordError) {
+        throw new AggregateError([error, recordError], `来源核对失败，且失败状态未保存：${detail.id}`, { cause: error });
+      }
+      throw error;
+    }
+  }
+  /** 人工确认绑定最新文件指纹；变化文件只保留文件级引用，避免旧行号冒充新证据。 */
+  private confirmedSources(change: KnowledgeChangeDetail): KnowledgeAssetSource[] {
+    const latest = new Map(change.sourceRecheck?.sources.map(source => [source.path, source.currentHash]));
+    return change.sources.map(source => {
+      const contentHash = source.path && latest.get(source.path);
+      return contentHash ? { kind: source.kind, path: source.path, relation: source.relation, contentHash } : source;
+    });
   }
   /** 只为允许 AI 修订的资产保存建议，分类检查与提案写入共用项目锁。 */
   submit(raw: unknown, context: { threadId: string; turnId: string; origin: KnowledgeChange["origin"] }): KnowledgeChangeDetail {
@@ -137,24 +234,31 @@ export class KnowledgeChangeStore {
     });
     return this.detail(id);
   }
-  review(input: { id: string; expectedHash: string; decision: "approve" | "reject"; note: string; userId: string }): KnowledgeChangeDetail {
+  /** 人工采用时重验内容、正文基线和已确认的当前来源。 */
+  review(input: { id: string; expectedHash: string; decision: "approve" | "reject"; note: string; userId: string; sourceFingerprint?: string }): KnowledgeChangeDetail {
     const reviewNote = knowledgeText(input.note, 4000);
     const initial = this.detail(input.id);
     const assertPending = () => {
       const current = this.detail(input.id);
       if (current.hash !== input.expectedHash || current.status !== "pending") throw new KnowledgeAssetError("KNOWLEDGE_ASSET_CONFLICT", "修改建议已变化或已被审核，请刷新");
-      if (input.decision === "approve" && current.stale) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_CONFLICT", `请重新核对后提交：${current.staleReasons.join("；")}`);
+      if (input.decision !== "approve") return;
+      if (input.sourceFingerprint) {
+        if (input.sourceFingerprint !== current.sourceRecheck?.fingerprint || current.sourceRecheck.status === "running") throw new KnowledgeAssetError("KNOWLEDGE_ASSET_SOURCE_CHANGED", "来源已变化或正在核对，请重新查看变更");
+      } else if (current.stale) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_CONFLICT", `请重新核对后提交：${current.staleReasons.join("；")}`);
     };
+    const confirmed = input.decision === "approve" && input.sourceFingerprint ? initial.sourceRecheck : undefined;
+    const sources = confirmed ? this.confirmedSources(initial) : initial.sources;
     const recordDecision = (revisionId: string | null) => this.write({
       ...this.read(input.id),
       status: input.decision === "approve" ? "approved" : "rejected", reviewedAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(), reviewedBy: input.userId, reviewNote, revisionId,
+      ...(confirmed ? { sources, sourceConfirmation: { fingerprint: confirmed.fingerprint, sources: confirmed.sources } } : {}),
     });
     if (input.decision === "reject") {
       this.store.files.mutate(() => { assertPending(); recordDecision(null); });
     } else {
       this.store.saveDocument({
-        nodeId: initial.nodeId, content: initial.content, sources: initial.sources, expectedHash: initial.baseHash,
+        nodeId: initial.nodeId, content: initial.content, sources, expectedHash: initial.baseHash,
         origin: "ai", summary: initial.summary, instructions: initial.instructions, runId: initial.id, adopt: true,
         beforeSave: assertPending, afterSave: revision => recordDecision(revision.id),
       });

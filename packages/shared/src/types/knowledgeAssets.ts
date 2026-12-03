@@ -357,10 +357,15 @@ export type KnowledgeChange = {
   content: string; sources: KnowledgeAssetSource[]; instructions: string;
   reviewedAt: string | null; reviewedBy: string | null; reviewNote: string;
   revisionId: string | null;
+  sourceConfirmation?: { fingerprint: string; sources: Array<{ path: string; previousHash: string; currentHash: string }> };
 };
-export type KnowledgeChangeSummary = Omit<KnowledgeChange, "baseContent" | "content" | "sources" | "instructions">;
+export type KnowledgeChangeSummary = Omit<KnowledgeChange, "baseContent" | "content" | "sources" | "instructions" | "sourceConfirmation">;
 export type KnowledgePendingChangeNode = { nodeId: string; title: string; count: number };
-export type KnowledgeChangeDetail = KnowledgeChange & { hash: string; currentContent: string; stale: boolean; staleReasons: string[] };
+export type KnowledgeChangeSourceRecheck = NonNullable<KnowledgeChange["sourceConfirmation"]> & {
+  status: "pending" | "running" | "failed";
+  failure?: { message: string; code: string; requestId: string };
+};
+export type KnowledgeChangeDetail = KnowledgeChange & { hash: string; currentContent: string; stale: boolean; staleReasons: string[]; sourceRecheck?: KnowledgeChangeSourceRecheck };
 /** 固定重新整理请求的提案标识，供正式版本追溯来源。 */
 export function knowledgeChangeRecheckHeading(change: Pick<KnowledgeChange, "id" | "nodeId" | "summary">): string {
   return `请对照最新正式正文重新核对以下已过期的规格修改建议，保留用户原始要求和其他人的正确修改。\n\n节点：${change.nodeId}；原提案：${change.id}；摘要：${change.summary}`;
@@ -385,7 +390,7 @@ export type KnowledgeUpdateView = {
   defaultTimezone: string;
 };
 export const KNOWLEDGE_ASSET_READ_ACTIONS = ["snapshot", "node", "revision", "reviews", "search", "runs", "run", "run.preview", "imports", "source", "conversation.list", "changes", "change", "update.schedule"] as const;
-export const KNOWLEDGE_ASSET_WRITE_ACTIONS = ["tree.save", "document.save", "revision.adopt", "revision.adopt.batch", "revision.dismiss", "import", "generate", "run.apply", "run.cancelAdoption", "run.start", "run.stop", "conversation.create", "conversation.connect", "conversation.end", "change.review", "update.save", "update.run"] as const;
+export const KNOWLEDGE_ASSET_WRITE_ACTIONS = ["tree.save", "document.save", "revision.adopt", "revision.adopt.batch", "revision.dismiss", "import", "generate", "run.apply", "run.cancelAdoption", "run.start", "run.stop", "conversation.create", "conversation.connect", "conversation.end", "change.review", "change.recheck", "update.save", "update.run"] as const;
 export type KnowledgeAssetAction = (typeof KNOWLEDGE_ASSET_READ_ACTIONS)[number] | (typeof KNOWLEDGE_ASSET_WRITE_ACTIONS)[number];
 export type KnowledgeAssetResponses = {
   snapshot: KnowledgeAssetsSnapshot;
@@ -416,6 +421,7 @@ export type KnowledgeAssetResponses = {
   changes: { items: KnowledgeChangeSummary[]; nextOffset: number | null; pendingNodes: KnowledgePendingChangeNode[] };
   change: KnowledgeChangeDetail;
   "change.review": KnowledgeChangeDetail;
+  "change.recheck": KnowledgeChangeDetail;
   "update.schedule": KnowledgeUpdateView;
   "update.save": KnowledgeUpdateView;
   "update.run": KnowledgeUpdateView;

@@ -634,7 +634,7 @@ const UPDATE_TASK_START_METHODS = new Set([
   "threads.sendMessage", "threads.queue.append", "threads.queue.resume", "threads.compact", "threads.restartCodexAppServer",
   "orch.requirementAnalysis.messages.send", "orch.instances.start", "orch.instances.resume", "orch.instances.rerunFromNode",
   "orch.instances.feedback", "orch.nodes.start", "orch.nodes.skip", "orch.experiments.run.start",
-  "knowledge.assets.generate", "knowledge.assets.run.start", "knowledge.assets.update.run",
+  "knowledge.assets.generate", "knowledge.assets.run.start", "knowledge.assets.update.run", "knowledge.assets.change.recheck",
   "orch.assetDrafts.generate", "orch.assetDraftJobs.resume", "scheduledTasks.runNow", "scheduledTasks.local.runNow",
   "clientDb.cleanup.start", "workspaceDirectoryMigration.prepare", "workspaceDirectoryMigration.prepareStart", "workspaceDirectoryMigration.executeStart",
   "threads.rollback",

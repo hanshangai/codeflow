@@ -6,8 +6,9 @@ import { KnowledgeAssetStore } from "../../knowledge/knowledgeAssetStore.js";
 import { KnowledgeGenerationService, type KnowledgeGenerateInput, type KnowledgeGenerationStartInput } from "../../knowledge/knowledgeGenerationService.js";
 import { KnowledgeReviewStore } from "../../knowledge/knowledgeReviewStore.js";
 import { KnowledgeChangeStore } from "../../knowledge/knowledgeChangeStore.js";
+import { executeKnowledgeChangeRecheck } from "../../knowledge/knowledgeReviewExecution.js";
 import { executeKnowledgeAssetReadTool } from "../../knowledge/knowledgeAssetTools.js";
-import { createKnowledgeGenerationExecutor, isKnowledgeGenerationLogFailure } from "../../knowledge/knowledgeGenerationEngine.js";
+import { createKnowledgeGenerationExecutor, describeKnowledgeGenerationFailure, isKnowledgeGenerationLogFailure } from "../../knowledge/knowledgeGenerationEngine.js";
 import { listKnowledgeConversations, createKnowledgeConversation, connectKnowledgeConversation, endKnowledgeConversation, requireKnowledgeConversationOwner } from "../../knowledge/knowledgeConversationService.js";
 import { logger } from "../../logger.js";
 import { KnowledgeUpdateService } from "../../knowledge/knowledgeUpdateService.js";
@@ -51,9 +52,10 @@ export async function handleKnowledgeAssetRequest(ctx: ApiHandlerContext, req: A
     const conversationInput = { db: ctx.db, store, workspaceId, actor, sharedWorkspaceId: input.sharedWorkspaceId == null ? null : text("sharedWorkspaceId", 200) };
     const candidateRead = ["node", "revision", "reviews"].includes(action) && input.runId !== undefined;
     // 项目候选及采用只依赖资产权限；继续或停止引擎才需要原会话的当次授权。
-    const taskAccess = ["generate", "run.start", "run.stop"].includes(action);
-    const task = taskAccess && action !== "generate" && conversationInput.sharedWorkspaceId ? store.readRun(text("runId")) : null;
-    const expectedOwner = action === "generate" ? text("ownerThreadId", 200) : task?.ownerThreadId ?? task?.threadId;
+    const newTask = action === "generate" || action === "change.recheck";
+    const taskAccess = newTask || action === "run.start" || action === "run.stop";
+    const task = taskAccess && !newTask && conversationInput.sharedWorkspaceId ? store.readRun(text("runId")) : null;
+    const expectedOwner = newTask ? text("ownerThreadId", 200) : task?.ownerThreadId ?? task?.threadId;
     if (conversationInput.sharedWorkspaceId && taskAccess) {
       if (!expectedOwner || !input.sharedThreadAcl || input.verifiedOwnerThreadId !== expectedOwner) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_PERMISSION_DENIED", "知识任务所属会话缺少当次权威授权", 403);
     }
@@ -66,14 +68,15 @@ export async function handleKnowledgeAssetRequest(ctx: ApiHandlerContext, req: A
     if (action === "conversation.list" && conversationInput.sharedWorkspaceId && Array.isArray(input.sharedThreadAclSyncItems)) {
       await database(() => ctx.db.threads.setSharedAclMany({ workspaceId, sharedWorkspaceId: conversationInput.sharedWorkspaceId as SharedWorkspaceId, items: input.sharedThreadAclSyncItems as SharedThreadAclSyncItem[] }));
     }
-    const generation = () => new KnowledgeGenerationService(store, workspaceId, createKnowledgeGenerationExecutor({
+    const executor = () => createKnowledgeGenerationExecutor({
       db: ctx.db, threads: ctx.threads, sessions: ctx.sessions, timeoutPolicy: ctx.timeoutPolicy,
       isTaskAdmissionPaused: ctx.isTaskAdmissionPaused,
       withLegacyDatabase: ctx.withDatabase,
       flushLocalEvents: ctx.flushLocalEvents,
       emitConversation: event => { ctx.onBeforeEmitConversationEvent?.(event); ctx.send({ t: "conversation.event", event }); },
       emitRaw: event => ctx.send({ t: "raw.event", event }),
-    }), actor.requestId, ownerThreadId => requireKnowledgeConversationOwner({ ...conversationInput, threadId: ownerThreadId }), ctx.db, ctx.withDatabase);
+    });
+    const generation = () => new KnowledgeGenerationService(store, workspaceId, executor(), actor.requestId, ownerThreadId => requireKnowledgeConversationOwner({ ...conversationInput, threadId: ownerThreadId }), ctx.db, ctx.withDatabase);
     /** 定时检查诊断固定于可信物理W，不从计划中的共享业务入口推导路径。 */
     const updates = () => new KnowledgeUpdateService(store, ctx.clientId, workspaceId, ctx.db, ctx.withDatabase);
     /** 候选树从项目任务读取，不依赖本机聊天记录，也不接受前端自带树。 */
@@ -106,9 +109,22 @@ export async function handleKnowledgeAssetRequest(ctx: ApiHandlerContext, req: A
       case "reviews": data = new KnowledgeReviewStore(readStore()).list(text("nodeId")); break;
       case "changes": data = new KnowledgeChangeStore(store).list(Number(input.offset ?? 0), { nodeId: input.nodeId == null ? undefined : text("nodeId"), status: input.status == null ? undefined : text("status") }); break;
       case "change": data = new KnowledgeChangeStore(store).detail(text("changeId")); break;
+      case "change.recheck": {
+        const changeId = text("changeId");
+        const ownerInput = { ...conversationInput, threadId: text("ownerThreadId", 200) };
+        const owner = await database(() => requireKnowledgeConversationOwner(ownerInput));
+        const { detail, completion } = new KnowledgeChangeStore(store).startSourceRecheck(changeId, text("fingerprint", 64), actor.requestId, change =>
+          executeKnowledgeChangeRecheck({ store, workspaceId, owner, change, execute: executor(), assertOwner: async () => {
+            const current = await database(() => requireKnowledgeConversationOwner(ownerInput));
+            if (current.activationVersion !== owner.activationVersion) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INTERRUPTED", "来源核对所属会话已变化");
+          } }));
+        void completion?.catch(error => logger.error("knowledge-assets", "change source recheck failed", { code: knowledgeFailure(error).code, requestId: actor.requestId, workspaceId, changeId, nodeId: detail.nodeId, rootCause: describeKnowledgeGenerationFailure(error) }));
+        data = detail;
+        break;
+      }
       case "change.review": {
         if (input.decision !== "approve" && input.decision !== "reject") throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "审核操作无效", 400);
-        data = new KnowledgeChangeStore(store).review({ id: text("changeId"), expectedHash: text("expectedHash"), decision: input.decision, note: knowledgeText(input.note ?? "", 4000), userId: actor.userId });
+        data = new KnowledgeChangeStore(store).review({ id: text("changeId"), expectedHash: text("expectedHash"), decision: input.decision, note: knowledgeText(input.note ?? "", 4000), userId: actor.userId, ...(input.sourceFingerprint === undefined ? {} : { sourceFingerprint: text("sourceFingerprint", 64) }) });
         break;
       }
       case "search": data = store.search(text("query", 500), input.nodeId == null ? null : text("nodeId"), input.includeDrafts === true); break;
