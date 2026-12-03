@@ -29,6 +29,9 @@ Var rootHandle
 Var journal
 Var oldHandle
 Var oldExited
+Var oldPathAttempt
+Var oldKillHandle
+Var pathGateHandle
 Var stateHandle
 Var originalState
 Var baseline
@@ -399,6 +402,7 @@ Section
   StrCpy $rootHandle 0
   StrCpy $journal 0
   StrCpy $oldHandle 0
+  StrCpy $oldKillHandle 0
   StrCpy $oldExited false
   StrCpy $userDataHandle 0
   StrCpy $sessionDataHandle 0
@@ -560,12 +564,82 @@ Section
     ${If} $oldHandle == 0
       IntCmp $win32Error 87 old_exited old_open_failed old_open_failed
     ${EndIf}
-    System::Call 'kernel32::QueryFullProcessImageNameW(p $oldHandle, i 0, w .r1, *i ${NSIS_MAX_STRLEN}) i.r0 ?e'
+    ; 提前持有终止句柄，绑定同一进程对象；重试期间 PID 即使被复用也不会误杀新进程。
+    System::Call 'kernel32::OpenProcess(i 0x00100001, i 0, i $oldPid) p.s ?e'
+    Pop $win32Error
+    Pop $oldKillHandle
+    ${If} $oldKillHandle == 0
+    ${AndIf} $win32Error == 87
+      Goto old_exited
+    ${EndIf}
+    !ifdef SWITCH_TEST_PATH_GATE
+      ; 测试注入：允许启动方在路径查询前终止旧进程。
+      FileOpen $pathGateHandle "$root\path-query-gate.txt" w
+      FileWrite $pathGateHandle "ready"
+      FileClose $pathGateHandle
+      path_gate_wait:
+        IfFileExists "$root\path-query-go.txt" 0 path_gate_retry
+        Goto path_gate_released
+      path_gate_retry:
+        Sleep 20
+        Goto path_gate_wait
+      path_gate_released:
+    !endif
+    StrCpy $oldPathAttempt 0
+  query_old_path:
+    !ifdef SWITCH_TEST_QUERY_INVALID
+      ; 测试注入：强制路径查询失败，由下面的旧进程退出判断继续。
+      System::Call 'kernel32::QueryFullProcessImageNameW(p 0, i 0, w .r1, *i ${NSIS_MAX_STRLEN}) i.r0 ?e'
+    !else
+      System::Call 'kernel32::QueryFullProcessImageNameW(p $oldHandle, i 0, w .r1, *i ${NSIS_MAX_STRLEN}) i.r0 ?e'
+    !endif
+    Pop $win32Error
+    ${If} $0 != 0
+      Goto old_path_ready
+    ${EndIf}
+    ; 句柄仍可打开但进程正在退出时，路径查询会返回 ERROR_GEN_FAILURE；
+    ; 此时按 old_exited 继续切换，避免把正常退出的竞态记为失败。
+    System::Call 'kernel32::WaitForSingleObject(p $oldHandle, i 0) i.r0 ?e'
     Pop $win32Error
     ${If} $0 == 0
-      StrCpy $failure OLD_PROCESS_PATH_FAILED
+      Goto old_exited
+    ${EndIf}
+    IntOp $oldPathAttempt $oldPathAttempt + 1
+    IntCmp $oldPathAttempt 20 query_old_path_failed query_old_path_retry query_old_path_retry
+  query_old_path_retry:
+    Sleep 50
+    Goto query_old_path
+  query_old_path_failed:
+    ; 终止句柄已在查询前绑定同一进程对象；仍存活才可安全强制结束。
+    ${If} $oldKillHandle == 0
+      StrCpy $failure OLD_PROCESS_KILL_FAILED
       Goto failed
     ${EndIf}
+    System::Call 'kernel32::TerminateProcess(p $oldKillHandle, i 1) i.r0 ?e'
+    Pop $win32Error
+    ${If} $0 == 0
+      ; 进程可能在重试与终止之间自行退出；已退出按 old_exited 继续。
+      System::Call 'kernel32::WaitForSingleObject(p $oldHandle, i 0) i.r0 ?e'
+      Pop $win32Error
+      ${If} $0 == 0
+        Goto old_exited
+      ${EndIf}
+      StrCpy $failure OLD_PROCESS_KILL_FAILED
+      Goto failed
+    ${EndIf}
+    System::Call 'kernel32::WaitForSingleObject(p $oldKillHandle, i 5000) i.r0 ?e'
+    Pop $win32Error
+    ${If} $0 != 0
+      System::Call 'kernel32::WaitForSingleObject(p $oldHandle, i 0) i.r0 ?e'
+      Pop $win32Error
+      ${If} $0 == 0
+        Goto old_exited
+      ${EndIf}
+      StrCpy $failure OLD_PROCESS_KILL_FAILED
+      Goto failed
+    ${EndIf}
+    Goto old_exited
+  old_path_ready:
     StrCmp $1 "$root\shells\$previous\CodeFlowAI.exe" 0 old_path_invalid
     StrCpy $phase waiting
     Call WriteJournal
@@ -860,6 +934,7 @@ Section
       ${EndIf}
     ${EndIf}
     !insertmacro CloseHandle $oldHandle
+    !insertmacro CloseHandle $oldKillHandle
     !insertmacro CloseHandle $journal
     !insertmacro CloseHandle $rootHandle
     !insertmacro CloseHandle $userDataHandle

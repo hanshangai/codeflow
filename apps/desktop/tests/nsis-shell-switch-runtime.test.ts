@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { realpathSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -38,6 +39,19 @@ async function execute(file: string, args: string[]) {
   });
 }
 
+/** 启动并保留输出，供需要协调另一个进程退出的故障注入用例使用。 */
+function spawnCaptured(file: string, args: string[]) {
+  const child = spawn(file, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"], timeout: 15_000 });
+  let output = "";
+  child.stdout.on("data", value => { output += value; });
+  child.stderr.on("data", value => { output += value; });
+  const done = new Promise<{ code: number | null; output: string }>((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", code => resolve({ code, output }));
+  });
+  return { child, done };
+}
+
 /** 仅等待自有夹具标记，缺失以外的文件错误立即上抛。 */
 async function waitFor(file: string) {
   const deadline = Date.now() + 5000;
@@ -50,9 +64,10 @@ async function waitFor(file: string) {
 }
 
 /** 独占隔离目录编译旧/新壳及真实切换器，不包含Client、数据库、安装和注册表操作。 */
-async function fixture(kind: "normal" | "wait" | "invalid-target" | "early-exit" | "timeout" | "replace-failure" | "partial-replace" | "late-exit" | "hang" | "slow-ready" | "wrong-ready-pid" | "stale-ready" | "forged-client" = "normal") {
+async function fixture(kind: "normal" | "wait" | "invalid-target" | "early-exit" | "timeout" | "replace-failure" | "partial-replace" | "late-exit" | "hang" | "slow-ready" | "wrong-ready-pid" | "stale-ready" | "forged-client" | "path-exit" | "path-force-kill" = "normal") {
   assert.equal(await fs.access(source).then(() => true, error => { if (error.code === "ENOENT") return false; throw error; }), true, "independent native shell switch is missing");
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), "nsis-switch-"));
+  // 切换器拒绝 Windows 8.3 短路径（如 ADMINI~1）；夹具用 native realpath 展开为真实长路径。
+  const root = realpathSync.native(await fs.mkdtemp(path.join(os.tmpdir(), "nsis-switch-")));
   const userData = path.join(root, "用户 空间 $"), sessionData = path.join(root, "会话 空间 $");
   await fs.mkdir(userData); await fs.mkdir(sessionData);
   /** 所有编译输入和完整输出均留在此夹具，任何编译错误直接失败。 */
@@ -104,7 +119,7 @@ Section
   FileWrite $0 "$7:$9$\\r$\\n"
   System::Call 'kernel32::ReadFile(p r0, *i .r1, i 1, *i .r2, p 0) i.r3'
   System::Call 'kernel32::CloseHandle(p r0) i.r1'` : ""}
-  Sleep ${id === "old" ? kind === "timeout" || kind === "wait" ? 2500 : 500 : kind === "early-exit" ? 50 : kind === "late-exit" ? 3500 : kind === "hang" ? 8000 : 4000}
+  Sleep ${id === "old" ? kind === "timeout" || kind === "wait" ? 2500 : kind === "path-exit" || kind === "path-force-kill" ? 10000 : 500 : kind === "early-exit" ? 50 : kind === "late-exit" ? 3500 : kind === "hang" ? 8000 : 4000}
   FileOpen $0 "$EXEDIR\\done.txt" w
   FileWrite $0 "done"
   FileClose $0
@@ -125,7 +140,8 @@ SectionEnd
     await fs.writeFile(input, changed, "utf8");
   }
   const executable = path.join(root, "switch.exe");
-  await compile(input, [`/DOUTPUT_FILE=${executable}`, `/DSWITCH_WAIT_MS=${kind === "timeout" ? 100 : 5000}`, "/DSHELL_READY_WAIT_MS=4500"]);
+  await compile(input, [`/DOUTPUT_FILE=${executable}`, `/DSWITCH_WAIT_MS=${kind === "timeout" ? 100 : 5000}`, "/DSHELL_READY_WAIT_MS=4500",
+    ...(kind === "path-exit" || kind === "path-force-kill" ? ["/DSWITCH_TEST_PATH_GATE", "/DSWITCH_TEST_QUERY_INVALID"] : [])]);
   const args = ["--root", root, "--previous", "old", "--target", "new", "--pid", "2147483646", "--request-id", requestId,
     "--user-data-dir", userData, "--session-data-dir", sessionData];
   return { root, executable, args, userData, sessionData };
@@ -203,6 +219,47 @@ for (const kind of ["invalid-target", "early-exit", "replace-failure", "partial-
     if (kind === "invalid-target") await assert.rejects(fs.access(path.join(f.root, "shells/new/started.txt")), { code: "ENOENT" });
   });
 }
+
+test("native switch continues when the old process exits before the path query", { skip }, async () => {
+  const f = await fixture("path-exit");
+  const child = spawn(path.join(f.root, "shells/old/CodeFlowAI.exe"), [], { windowsHide: true, stdio: "ignore" });
+  const closed = new Promise<void>((resolve, reject) => { child.once("error", reject); child.once("close", () => resolve()); });
+  f.args[7] = String(child.pid);
+  const switching = spawnCaptured(f.executable, f.args);
+  try {
+    await waitFor(path.join(f.root, "path-query-gate.txt"));
+  } catch (error) {
+    const early = await Promise.race([switching.done, new Promise<null>(resolve => setTimeout(() => resolve(null), 2000))]);
+    switching.child.kill(); child.kill();
+    const journal = await fs.readFile(path.join(f.root, "shell-switch.ini"), "utf8").catch(() => "MISSING");
+    throw new Error(`${(error as Error).message}\nswitch=${JSON.stringify(early)}\njournal=${journal}\nroot=${f.root}`);
+  }
+  assert.ok(child.kill());
+  await closed;
+  await fs.writeFile(path.join(f.root, "path-query-go.txt"), "go", "ascii");
+  const result = await switching.done;
+  assert.equal(result.code, 0, result.output);
+  assert.equal(await fs.readFile(path.join(f.root, "shell-launch.ini"), "ascii"), original.replace("active=old", "active=new").replace("previous=\r", "previous=old\r"));
+  assert.match(await fs.readFile(path.join(f.root, "shell-switch.ini"), "ascii"), /phase=started\r\n/u);
+  await waitFor(path.join(f.root, "shells/new/done.txt"));
+});
+
+test("native switch force-stops the old process after repeated path query failures", { skip }, async () => {
+  const f = await fixture("path-force-kill");
+  const child = spawn(path.join(f.root, "shells/old/CodeFlowAI.exe"), [], { windowsHide: true, stdio: "ignore" });
+  const closed = new Promise<void>((resolve, reject) => { child.once("error", reject); child.once("close", () => resolve()); });
+  f.args[7] = String(child.pid);
+  const switching = spawnCaptured(f.executable, f.args);
+  await waitFor(path.join(f.root, "path-query-gate.txt"));
+  await fs.writeFile(path.join(f.root, "path-query-go.txt"), "go", "ascii");
+  const result = await switching.done;
+  if (result.code !== 0) child.kill();
+  await closed;
+  assert.equal(result.code, 0, result.output);
+  assert.equal(await fs.readFile(path.join(f.root, "shell-launch.ini"), "ascii"), original.replace("active=old", "active=new").replace("previous=\r", "previous=old\r"));
+  assert.match(await fs.readFile(path.join(f.root, "shell-switch.ini"), "ascii"), /phase=started\r\n/u);
+  await waitFor(path.join(f.root, "shells/new/done.txt"));
+});
 
 test("native switch times out without modifying selection or killing the old process", { skip }, async () => {
   const f = await fixture("timeout"), child = spawn(path.join(f.root, "shells/old/CodeFlowAI.exe"), [], { windowsHide: true, stdio: "ignore" });
