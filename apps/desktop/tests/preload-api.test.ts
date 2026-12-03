@@ -37,6 +37,21 @@ test("update capabilities remain optional and discard arguments, mutable referen
   assert.equal(await bridge.checkForUpdates!({ force: true, path: "PRIVATE_PATH" }), undefined);
 });
 
+test("old Web receives legacy update fields and new Web can opt into joint details", async () => {
+  const resource = { releaseId: "next", version: "2026.12.03.02", webVersion: "2026.12.03.02", clientVersion: "2026.12.03.02" };
+  const details = { combined: { result: "prepared", shellVersion: "1.40", resource },
+    bundle: { result: "unknown", target: null }, shell: { result: "unknown", target: null } };
+  const notice = { releaseId: "next", version: "1.40.1203.2", currentVersion: "1.39.1203", shellOnly: false, combinedInstaller: true };
+  const bridge = createDesktopBridge({ combinedUpdateProtocol: true, getUpdateDetails: async () => details, getUpdateNotice: async () => notice } as never);
+  const legacy = await bridge.getUpdateDetails!();
+  assert.equal("combined" in legacy, false);
+  assert.equal(legacy.bundle.result, "prepared");
+  assert.deepEqual(legacy.bundle.target, resource);
+  assert.deepEqual(await bridge.getUpdateDetails!("combined-v1"), details);
+  assert.equal((await bridge.getUpdateNotice!())?.combinedInstaller, undefined);
+  assert.deepEqual(await bridge.getUpdateNotice!("combined-v1"), notice);
+});
+
 test("directory capability preserves selection, cancellation and rejection without exposing arbitrary IPC", async () => {
   let result: string | null = "C:\\chosen";
   let failure: Error | undefined;

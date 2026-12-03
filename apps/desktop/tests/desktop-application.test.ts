@@ -49,6 +49,7 @@ for (const cancelled of [false, true]) test(`one explicit restart preserves the 
   const calls: string[] = [];
   const context = {
     operation: "idle", window: {} as unknown, preparedUpdate: { manifest: { releaseId: "resource-2" } },
+    combinedDetails: undefined,
     shellDetails: { result: "prepared" }, shellOwner: undefined as unknown, runtime: {}, restartRequested: false,
     updateCheckFailure: null, shellUpdateFailure: null, updatesSuppressed: false,
     input: { shellUpdate: { boundary: {} }, host: { relaunch() {} } },
@@ -1519,7 +1520,7 @@ test('exit drain returns a structured shutdown response and keeps the exit fence
 });
 
 /** 真实资源准备与shell store/INI/binding；外部进程受控，显式重启仍走原退出边界。 */
-async function shellApplicationFixture(t: test.TestContext, hotUpdate = false, resourceVersion = '2.0.0', resourceWebVersion?: string) {
+async function shellApplicationFixture(t: test.TestContext, hotUpdate = false, resourceVersion = '2.0.0', resourceWebVersion?: string, combined = false) {
   const f = await fixture(t), installationDir = path.join(f.dataDir, "installation"), userDataDir = path.join(f.dataDir, "user"), sessionDataDir = path.join(f.dataDir, "session");
   for (const directory of [userDataDir, sessionDataDir]) await fs.mkdir(directory);
   for (const shell of ["old", "new", "baseline"]) { const directory = path.join(installationDir, "shells", shell); await fs.mkdir(directory, { recursive: true }); await fs.writeFile(path.join(directory, "CodeFlowAI.exe"), "fixture"); }
@@ -1538,6 +1539,7 @@ async function shellApplicationFixture(t: test.TestContext, hotUpdate = false, r
   const store = createShellUpdateAttemptStore(f.dataDir), identity = await loadOrCreateDeviceIdentity(f.dataDir), errors: unknown[] = [], serverErrors: unknown[] = [];
   const control = { available: true, hotAvailable: hotUpdate, resourceAuthorized: true, busy: false, fail: "", spawned: false, closed: false, drained: false, failHot: false, quitFail: false,
     shellChannelFailed: false, resourceChannelFailed: false, shellManifestInvalid: false, resourceSignatureInvalid: false,
+    installerAvailable: false, jointTarget: true,
     holdHealth: undefined as (() => Promise<void>) | undefined, holdDrain: undefined as (() => Promise<void>) | undefined };
   let hotManifest = manifest, archive: Buffer = Buffer.alloc(0);
   if (hotUpdate) {
@@ -1547,19 +1549,31 @@ async function shellApplicationFixture(t: test.TestContext, hotUpdate = false, r
     hotManifest = signReleaseBundleManifest({ ...payload, archiveSha256: crypto.createHash("sha256").update(archive).digest("hex"), archiveSize: archive.length }, privateKey);
   }
   const requestPaths: string[] = [];
+  const installerBytes = Buffer.from("signed installer fixture");
+  const installerSha256 = crypto.createHash("sha256").update(installerBytes).digest("hex");
   const server = http.createServer((request, response) => { void (async () => {
     requestPaths.push(request.url ?? '');
     const meta = readDesktopDeviceHeaders(request.rawHeaders); response.setHeader("content-type", "application/json");
     if (request.url?.endsWith("/devices/register")) { for await (const _chunk of request) { /* 完整消费登记体。 */ } response.end(JSON.stringify({ ok: true, deviceId: identity.deviceId, publicKeySha256: desktopDevicePublicKeySha256(identity.publicKeyBase64) })); return; }
     if (request.url?.endsWith("/archive")) { response.writeHead(200, { etag: `"${hotManifest.archiveSha256}"`, "content-length": archive.length }); response.end(archive); return; }
+    if (request.url?.endsWith("/update-installer")) {
+      assert.equal(request.headers["if-match"], `"${installerSha256}"`);
+      response.writeHead(200, { etag: `"${installerSha256}"`, "content-length": installerBytes.length });
+      response.end(installerBytes); return;
+    }
     if (request.url?.endsWith("/update-receipts")) { const chunks: Buffer[] = []; for await (const chunk of request) chunks.push(Buffer.from(chunk)); const receipt = JSON.parse(Buffer.concat(chunks).toString("utf8")); response.end(JSON.stringify({ ok: true, deviceId: receipt.deviceId, requestId: receipt.requestId, releaseId: receipt.releaseId, archiveSha256: receipt.archiveSha256, stage: receipt.stage, at: receipt.at, payloadSha256: receipt.payloadSha256 })); return; }
     if (request.url?.endsWith("/update-failures")) { const chunks: Buffer[] = []; for await (const chunk of request) chunks.push(Buffer.from(chunk)); const record = JSON.parse(Buffer.concat(chunks).toString("utf8")); response.end(JSON.stringify({ ok: true, deviceId: record.deviceId, errorId: record.errorId, payloadSha256: record.payloadSha256 })); return; }
     if (request.url?.endsWith("/switch-authorization")) { response.end(JSON.stringify({ ok: true, authorized: control.resourceAuthorized, deviceId: identity.deviceId, requestId: meta.requestId, releaseId: hotManifest.releaseId,
       ...(control.resourceAuthorized ? { archiveSha256: hotManifest.archiveSha256 } : {}) })); return; }
     f.actions.push("hot-discover");
     if (control.failHot) { response.writeHead(403); response.end("{}"); return; }
-    response.end(JSON.stringify(request.url?.endsWith('/update-availability')
+    const v2 = request.url?.endsWith('/update-availability-v2');
+    response.end(JSON.stringify(request.url?.endsWith('/update-availability') || v2
       ? { ok: true, deviceId: identity.deviceId, requestId: meta.requestId,
+        ...(v2 ? { combined: control.jointTarget ? { shellVersion: "1.1", installer: control.installerAvailable ? {
+          shellVersion: "1.1", releaseId: hotManifest.releaseId, version: hotManifest.version, platform: process.platform,
+          arch: process.arch, sha256: installerSha256, size: installerBytes.length, archiveSha256: hotManifest.archiveSha256,
+          fileName: process.platform === "darwin" ? "CodeFlow-test.dmg" : "CodeFlow-test.exe" } : null } : null } : {}),
         resource: control.resourceChannelFailed ? { available: false, error: { code: 'DESKTOP_UPDATE_UNAVAILABLE', requestId: meta.requestId } }
           : control.hotAvailable ? { available: true, manifest: control.resourceSignatureInvalid ? { ...hotManifest, signature: Buffer.alloc(64).toString("base64") } : hotManifest } : { available: false },
         shell: control.shellChannelFailed ? { available: false, error: { code: 'DESKTOP_SHELL_ARTIFACT_EXPIRED', requestId: meta.requestId } }
@@ -1628,6 +1642,7 @@ async function shellApplicationFixture(t: test.TestContext, hotUpdate = false, r
   f.host.relaunch = () => { f.actions.push("relaunch"); };
   const options: Parameters<typeof createDesktopApplication>[0] = { requireBaseline: true, shellVersion: "1.0", dataDir: f.dataDir, initialReleaseDir, trustedReleaseKeys, host: f.host, createRuntime: (_entry, expectation, startup) => { runtimeReleaseId = expectation?.releaseId ?? null; heldId = startup?.mode === "held" ? startup.continuationId : undefined; return f.runtime; },
     configuredServerOrigin: `http://127.0.0.1:${(server.address() as { port: number }).port}`,
+    ...(combined ? { openCombinedInstaller: async (file: string) => { assert.deepEqual(await fs.readFile(file), installerBytes); f.actions.push("open-combined"); } } : {}),
     shellUpdate: { facts: { installationDir, userDataDir, sessionDataDir, main }, boundary, timeoutMs: 10_000 } };
   let app = createDesktopApplication(options);
   await app.start(); f.actions.length = 0;
@@ -1700,6 +1715,50 @@ test('one combined check prepares resource and signed shell installer before ask
   assert.equal(attempt?.network?.actionKey, 'shell-installer');
   assert.equal(attempt?.network?.status, 'succeeded');
   assert.equal(f.control.spawned, false, 'preparing both channels does not restart the application');
+  await f.app.exit();
+});
+
+test("joint update waits for the exact installer and downloads one package before confirmation", async t => {
+  const f = await shellApplicationFixture(t, true, "2.0.0", undefined, true);
+  f.control.available = false;
+  await f.app.checkForUpdates();
+  assert.equal((await f.app.getUpdateDetails()).combined?.result, "waiting");
+  assert.equal(f.requestPaths.some(value => value.endsWith("/archive") || value.endsWith("/update-installer")), false);
+  await assert.rejects(f.app.restartForUpdate(), /DESKTOP_UPDATE_NOT_PREPARED/u);
+  f.control.available = true;
+  f.control.installerAvailable = true;
+  await f.app.checkForUpdates();
+  await f.app.checkForUpdates();
+  assert.equal((await f.app.getUpdateDetails()).combined?.result, "prepared");
+  assert.equal(f.requestPaths.filter(value => value.endsWith("/update-installer")).length, 1);
+  assert.equal(f.requestPaths.some(value => value.endsWith("/archive")), false);
+  assert.equal(f.actions.includes("shell-discover"), false);
+  assert.equal(f.actions.includes("open-combined"), false);
+  f.control.installerAvailable = false;
+  await assert.rejects(f.app.restartForUpdate(), /DESKTOP_COMBINED_INSTALLER_CHANGED/u);
+  assert.equal(f.actions.includes("open-combined"), false);
+  f.control.installerAvailable = true;
+  await f.app.checkForUpdates();
+  await f.app.restartForUpdate();
+  assert.equal(f.actions.filter(value => value === "open-combined").length, 1);
+  await f.app.restartForUpdate();
+  assert.equal(f.actions.filter(value => value === "open-combined").length, 2);
+  assert.equal(f.requestPaths.filter(value => value.endsWith("/update-installer")).length, 1);
+  await f.app.exit();
+});
+
+test("joint waiting clears an earlier untouched resource-only candidate", async t => {
+  const f = await shellApplicationFixture(t, true, "2.0.0", undefined, true);
+  f.control.available = false;
+  f.control.jointTarget = false;
+  await f.app.checkForUpdates();
+  const pendingFile = path.join(f.dataDir, "pending-release.json");
+  assert.equal(JSON.parse(await fs.readFile(pendingFile, "utf8")).releaseId, "hot-release");
+  f.control.jointTarget = true;
+  await f.app.checkForUpdates();
+  assert.equal((await f.app.getUpdateDetails()).combined?.result, "waiting");
+  await assert.rejects(fs.access(pendingFile), { code: "ENOENT" });
+  assert.equal(f.requestPaths.filter(value => value.endsWith("/archive")).length, 1);
   await f.app.exit();
 });
 

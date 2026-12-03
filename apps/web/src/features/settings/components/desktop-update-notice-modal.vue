@@ -61,14 +61,18 @@ async function close(action: "later" | "session"): Promise<void> {
   }
 }
 
-/** 用户选择更新后直接进入现有统一重启流程。 */
+/** 用户确认后打开已校验的完整包，独立更新沿用重启入口。 */
 async function updateNow(): Promise<void> {
   if (!notice.value || restarting.value) return;
+  const combined = notice.value.combinedInstaller === true;
   restarting.value = true;
-  try { await restartDesktopForUpdate(); }
+  try {
+    await restartDesktopForUpdate();
+    if (combined) hideDesktopUpdateNotice();
+  }
   catch (error) {
     report("restart_failed", error, notice.value?.releaseId ?? null, notice.value?.shellOnly === true);
-    message.error("重启更新失败，请稍后重试。");
+    message.error(combined ? "打开安装包失败，请重新检查更新。" : "重启更新失败，请稍后重试。");
   } finally { restarting.value = false; }
 }
 
@@ -126,14 +130,14 @@ onBeforeUnmount(() => {
     <div class="update-notice">
       <p class="update-notice__lead">
         新版本 <strong>{{ notice?.version }}</strong>
-        {{ notice?.shellOnly ? "已下载完成，请下载安装包手动安装。" : "已下载完成，重启应用后生效。" }}
+        {{ notice?.combinedInstaller ? "的完整安装包已下载，打开后按提示完成更新。" : notice?.shellOnly ? "已下载完成，请下载安装包手动安装。" : "已下载完成，重启应用后生效。" }}
       </p>
       <p v-if="notice?.currentVersion" class="update-notice__meta">当前版本 <strong>{{ notice.currentVersion }}</strong></p>
       <a-checkbox v-model:checked="suppressSession">本次不再提醒</a-checkbox>
       <div class="update-notice__actions">
         <a-button :disabled="restarting" @click="close('later')">稍后提醒</a-button>
         <a-button v-if="notice?.shellOnly" type="primary" @click="downloadInstaller">下载安装包</a-button>
-        <a-button v-else type="primary" :loading="restarting" @click="updateNow">{{ restarting ? '正在应用更新…' : '立即更新' }}</a-button>
+        <a-button v-else type="primary" :loading="restarting" @click="updateNow">{{ restarting ? '正在应用更新…' : notice?.combinedInstaller ? '打开安装包' : '立即更新' }}</a-button>
       </div>
     </div>
   </a-modal>

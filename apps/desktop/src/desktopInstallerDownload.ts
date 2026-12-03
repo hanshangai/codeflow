@@ -5,6 +5,7 @@ import path from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
+import { assertDesktopStoragePath } from "./desktopStorageLocation.js";
 
 export type DesktopInstallerDownloadInput = {
   /** 已配置的 Server origin，只允许 http(s)。 */
@@ -27,11 +28,107 @@ type InstallerPackage = {
   version?: unknown;
 };
 
+export type CombinedDesktopInstaller = {
+  releaseId: string; version: string; shellVersion: string; platform: "win32" | "darwin";
+  arch: "x64" | "arm64"; fileName: string; size: number; sha256: string; archiveSha256: string;
+};
+
 const DOWNLOAD_TIMEOUT_MS = 30 * 60_000;
 
 /** 失败必须带可检索代码；调用方保留原错误对象。 */
 function installerError(code: string, message = code): Error {
   return Object.assign(new Error(message), { code });
+}
+
+/** 仅接受当前平台与架构的固定大小和摘要，文件名不得形成路径。 */
+export function readCombinedDesktopInstaller(value: unknown, platform: string, arch: string): CombinedDesktopInstaller {
+  const item = value as Partial<CombinedDesktopInstaller> | null;
+  const ext = platform === "win32" ? ".exe" : ".dmg";
+  if (!item || Object.keys(item).length !== 9 || item.platform !== platform || item.arch !== arch
+    || !((platform === "win32" && arch === "x64") || (platform === "darwin" && (arch === "x64" || arch === "arm64")))
+    || typeof item.releaseId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(item.releaseId)
+    || typeof item.version !== "string" || typeof item.shellVersion !== "string"
+    || typeof item.fileName !== "string" || !/^[a-z0-9][a-z0-9._-]{0,127}$/iu.test(item.fileName) || !item.fileName.toLowerCase().endsWith(ext)
+    || typeof item.size !== "number" || !Number.isSafeInteger(item.size) || item.size <= 0
+    || typeof item.sha256 !== "string" || !/^[a-f0-9]{64}$/u.test(item.sha256)
+    || typeof item.archiveSha256 !== "string" || !/^[a-f0-9]{64}$/u.test(item.archiveSha256)) {
+    throw installerError("DESKTOP_COMBINED_INSTALLER_INVALID");
+  }
+  return item as CombinedDesktopInstaller;
+}
+
+/** 打开前检查本地文件的大小与摘要，拒绝符号链接。 */
+export async function verifyCombinedInstallerFile(file: string, installer: CombinedDesktopInstaller): Promise<void> {
+  await assertDesktopStoragePath(file);
+  const stat = await fsp.lstat(file);
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size !== installer.size) {
+    throw installerError("DESKTOP_INSTALLER_VERIFY_FAILED");
+  }
+  const hash = crypto.createHash("sha256");
+  for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
+  await assertDesktopStoragePath(file);
+  const current = await fsp.lstat(file);
+  if (hash.digest("hex") !== installer.sha256 || current.dev !== stat.dev || current.ino !== stat.ino
+    || current.size !== stat.size || current.mtimeMs !== stat.mtimeMs) throw installerError("DESKTOP_INSTALLER_VERIFY_FAILED");
+}
+
+/** 先写独占临时文件，完成大小与摘要校验后才提供本地安装入口。 */
+export async function prepareCombinedInstaller(input: {
+  installer: CombinedDesktopInstaller; dataDir: string; request: () => Promise<Response>;
+  signal?: AbortSignal; onProgress?: (received: number, total: number) => void;
+}): Promise<string> {
+  const { installer, signal } = input;
+  const parent = path.join(input.dataDir, "update-installers");
+  const directory = path.join(parent, installer.sha256);
+  for (const folder of [parent, directory]) {
+    await assertDesktopStoragePath(folder);
+    await fsp.mkdir(folder, { recursive: true, mode: 0o700 });
+    if (!(await fsp.lstat(folder)).isDirectory()) throw installerError("DESKTOP_INSTALLER_PATH_INVALID");
+  }
+  const file = path.join(directory, installer.platform === "win32" ? "CodeFlowAI-Update.exe" : "CodeFlowAI-Update.dmg");
+  let exists = true;
+  try { await fsp.lstat(file); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; exists = false; }
+  if (exists) {
+    try { await verifyCombinedInstallerFile(file, installer); }
+    catch (error) {
+      if ((error as { code?: string }).code !== "DESKTOP_INSTALLER_VERIFY_FAILED") throw error;
+      try { await fsp.unlink(file); }
+      catch (cause) { throw new AggregateError([error, cause], "DESKTOP_INSTALLER_CLEANUP_FAILED", { cause: error }); }
+      throw error;
+    }
+    return file;
+  }
+  const temporary = `${file}.${crypto.randomUUID()}.part`;
+  try {
+    const response = await input.request();
+    if (!response.ok || !response.body || response.headers.get("etag") !== `"${installer.sha256}"`) {
+      await response.body?.cancel();
+      throw installerError("DESKTOP_INSTALLER_DOWNLOAD_FAILED");
+    }
+    const hash = crypto.createHash("sha256");
+    let size = 0;
+    const progress = new Transform({
+      transform(chunk: Buffer, _encoding, callback) {
+        size += chunk.length;
+        if (size > installer.size) { callback(installerError("DESKTOP_INSTALLER_VERIFY_FAILED")); return; }
+        hash.update(chunk);
+        input.onProgress?.(size, installer.size);
+        callback(null, chunk);
+      },
+    });
+    await pipeline(Readable.fromWeb(response.body as unknown as NodeReadableStream<Uint8Array>), progress,
+      fs.createWriteStream(temporary, { flags: "wx", mode: 0o600 }), { signal });
+    if (size !== installer.size || hash.digest("hex") !== installer.sha256) throw installerError("DESKTOP_INSTALLER_VERIFY_FAILED");
+    signal?.throwIfAborted();
+    await assertDesktopStoragePath(temporary);
+    await fsp.rename(temporary, file);
+    return file;
+  } catch (error) {
+    try { await fsp.rm(temporary, { force: true }); }
+    catch (cleanupError) { throw new AggregateError([error, cleanupError], "DESKTOP_INSTALLER_CLEANUP_FAILED", { cause: error }); }
+    throw error;
+  }
 }
 
 /** 只接受服务端登记的当前芯片 macOS 安装包，并在完成后打开。 */

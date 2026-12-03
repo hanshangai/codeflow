@@ -46,6 +46,8 @@ export type DesktopUpdateDetails = {
     result: DesktopUpdateResult; failure: DesktopUpdateStateFailure | null };
   shell: { requestId: string | null; target: DesktopShellVersion | null; phase: DesktopShellUpdatePhase | null;
     result: DesktopUpdateResult; failure: DesktopUpdateStateFailure | null };
+  /** 联合更新单独记录完整包的准备状态。 */
+  combined?: { result: "waiting" | "downloading" | "prepared" | "opened"; shellVersion: string; resource: DesktopBundleVersion };
 };
 
 /** 应用资源下载进度；null 表示当前不在下载阶段。 */
@@ -70,6 +72,7 @@ export type DesktopUpdateNotice = {
   currentVersion: string | null;
   /** true 表示 macOS 壳需手动安装，不能由应用直接重启完成。 */
   shellOnly: boolean;
+  combinedInstaller?: true;
 };
 
 /** 提醒关闭方式；later 表示 24 小时后再提醒，session 表示本次运行不再提醒。 */
@@ -499,14 +502,16 @@ export type DesktopBridgeApi = {
   getUpdateDiagnostics?: () => Promise<DesktopUpdateDiagnostics>;
   /** 只读原更新事实；旧壳缺能力时省略。 */
   getUpdateState?: () => Promise<DesktopUpdateState>;
+  /** Preload 支持新版联合更新投影。 */
+  combinedUpdateProtocol?: true;
   /** 只读本宿主详细观察；旧壳省略，旧粗状态合同保持原形状。 */
-  getUpdateDetails?: () => Promise<DesktopUpdateDetails>;
+  getUpdateDetails?: (protocol?: "combined-v1") => Promise<DesktopUpdateDetails>;
   /** 页面启动补查待展示的更新提醒；旧壳缺能力时不启用提醒。 */
-  getUpdateNotice?: () => Promise<DesktopUpdateNotice | null>;
+  getUpdateNotice?: (protocol?: "combined-v1") => Promise<DesktopUpdateNotice | null>;
   /** 关闭提醒；只接受固定动作，旧壳省略。 */
   dismissUpdateNotice?: (action: DesktopUpdateNoticeDismissAction) => Promise<void>;
   /** 下载完成提醒推送；旧壳缺能力时不订阅。 */
-  onUpdateNotice?: (listener: (notice: DesktopUpdateNotice) => void) => () => void;
+  onUpdateNotice?: (listener: (notice: DesktopUpdateNotice) => void, protocol?: "combined-v1") => () => void;
   /** 应用资源下载进度推送；旧壳缺能力时不订阅。 */
   onUpdateProgress?: (listener: (progress: DesktopUpdateProgress) => void) => () => void;
   /** 页面侧更新操作失败上报；旧壳缺能力时页面只保留控制台记录。 */

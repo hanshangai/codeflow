@@ -879,6 +879,10 @@ if (process.versions.electron) {
           return workerEntry ? createLegacyClientMigration({ dataDir, identity, workerEntry }) : undefined;
         },
         configuredServerOrigin,
+        openCombinedInstaller: app.isPackaged ? async file => {
+          const failure = await shell.openPath(file);
+          if (failure) throw Object.assign(new Error("DESKTOP_INSTALLER_OPEN_FAILED", { cause: new Error(failure) }), { code: "DESKTOP_INSTALLER_OPEN_FAILED" });
+        } : undefined,
         /** 仅 macOS 暴露；由宿主按当前芯片下载安装包并交给系统打开。 */
         downloadMacInstaller: process.platform === "darwin" ? async () => {
           const serverOrigin = configuredServerOrigin;
@@ -1017,8 +1021,8 @@ if (process.versions.electron) {
           onUpdateNotice: notice => {
             // 窗口可见时由页面内提醒承接，避免系统通知与弹窗重复。
             if (!normalWindow || normalWindow.isDestroyed() || !normalWindow.isVisible()) {
-              notifyDesktopUpdate("发现新版本", notice.shellOnly
-                ? `版本 ${notice.version} 已下载，请手动安装。`
+              notifyDesktopUpdate("发现新版本", notice.combinedInstaller || notice.shellOnly
+                ? `版本 ${notice.version} 的安装包已下载，请确认安装。`
                 : `版本 ${notice.version} 已下载完成，重启应用后生效。`, dataDir);
             }
             try { application?.openWindow(); }

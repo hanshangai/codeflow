@@ -31,12 +31,15 @@ import type { ShellDiscovery } from "./shellUpdateNetwork.js";
 import { retireShellUpdateAttempt } from "./shellHandoff.js";
 import { createShellUpdateAttemptStore, isShellUpdateHandoffAttempt } from "./shellUpdateAttempt.js";
 import { createUpdateNoticeController, formatUpdateNoticeVersion, type PreparedUpdateNotice } from "./updateNotice.js";
+import { verifyShellReleaseSignature } from "@codeflowai/shared/desktop-shell-release-signing";
+import { prepareCombinedInstaller, readCombinedDesktopInstaller, verifyCombinedInstallerFile, type CombinedDesktopInstaller } from "./desktopInstallerDownload.js";
 
 type ApplicationDownloadOptions = Omit<DownloadOptions, "transport" | "rootDir" | "trustedReleaseKeys" | "receivedReporter">;
 type ApplicationDiscoveryOptions = { requestId?: string; signal?: AbortSignal };
 type DownloadedRelease = Awaited<ReturnType<typeof downloadReleaseBundle>>;
 type CombinedUpdateDiscovery = { resource: { manifest: DownloadedRelease['manifest']; manifestBytes: Uint8Array } | null;
-  shell: ShellDiscovery; resourceError?: Error; shellError?: Error };
+  shell: ShellDiscovery; resourceError?: Error; shellError?: Error;
+  combined: { shellVersion: string; installer: CombinedDesktopInstaller | null } | null };
 type ClientExitFacts = { exitCode: number | null; signal: string | null; expected: boolean };
 type ClientTarget = { releaseDir: string; expectedRelease?: ClientRuntimeExpectation };
 type ClientRecovery = { runtime: ClientRuntime; requestId: string; facts: ClientExitFacts; pid: number | null; releaseId: string | null };
@@ -132,6 +135,7 @@ export function createDesktopApplication(input: {
   configuredServerOrigin?: string;
   /** 宿主提供的 macOS 安装包下载与打开；仅 macOS 装配，缺失时不暴露该能力。 */
   downloadMacInstaller?: () => Promise<void>;
+  openCombinedInstaller?: (file: string) => Promise<void>;
   /** 壳崩溃证据日志；仅在下次启动补报，不在运行中主动上传。 */
   crashJournal?: CrashReportJournal;
   /** 运行时版本和身份就绪后更新后续崩溃报告上下文。 */
@@ -343,6 +347,8 @@ export function createDesktopApplication(input: {
     }
   };
   let currentBundleVersion: DesktopBundleVersion | null = null;
+  let combinedDetails: DesktopUpdateDetails["combined"];
+  let combinedPackage: { installer: CombinedDesktopInstaller; file: string } | undefined;
   let bundleDetails: DesktopUpdateDetails["bundle"] = { requestId: null, target: null, phase: null, result: "unknown", failure: null };
   /** 提醒状态读写失败交给宿主记录，不阻断更新轮次。 */
   const updateNotice = createUpdateNoticeController({
@@ -353,6 +359,12 @@ export function createDesktopApplication(input: {
   });
   /** 当前可提醒的已下载候选；资源优先，macOS 壳按手动安装提示。 */
   const currentPreparedNotice = (): PreparedUpdateNotice | null => {
+    if (combinedDetails) {
+      if (combinedDetails.result !== "prepared") return null;
+      const { resource, shellVersion } = combinedDetails;
+      return { releaseId: resource.releaseId, version: formatUpdateNoticeVersion(shellVersion, resource.version) ?? resource.version,
+        currentVersion: formatUpdateNoticeVersion(input.shellVersion, currentBundleVersion?.version), shellOnly: false, combinedInstaller: true };
+    }
     if (preparedUpdate) {
       return { releaseId: preparedUpdate.manifest.releaseId,
         version: formatUpdateNoticeVersion(input.shellVersion, preparedUpdate.manifest.version) ?? "未标记",
@@ -486,7 +498,8 @@ export function createDesktopApplication(input: {
         current: { shellVersion: input.shellVersion ?? null, bundle: currentBundleVersion,
           clientVersion: currentBundleVersion?.clientVersion ?? (currentClientVersion === "unknown" ? null : currentClientVersion) },
         bundle: { ...bundleDetails, failure: snapshotUpdateStateFailure(updateCheckFailure) },
-        shell: { ...shellDetails, failure: snapshotUpdateStateFailure(shellUpdateFailure, true) } });
+        shell: { ...shellDetails, failure: snapshotUpdateStateFailure(shellUpdateFailure, true) },
+        ...(combinedDetails ? { combined: combinedDetails } : {}) });
     } catch (cause) {
       throw Object.assign(new Error("DESKTOP_UPDATE_DETAILS_FAILED", { cause }), { code: "DESKTOP_UPDATE_DETAILS_FAILED", deviceId: identity?.deviceId });
     }
@@ -992,10 +1005,11 @@ export function createDesktopApplication(input: {
     if (cached) return cached;
     const flight = (async (): Promise<CombinedUpdateDiscovery> => {
       await transport!.register(options);
-      const response = await transport!.requestJson<Record<string, unknown>>({ method: 'GET', path: '/api/software/desktop/update-availability', ...options });
+      const path = input.openCombinedInstaller ? '/api/software/desktop/update-availability-v2' : '/api/software/desktop/update-availability';
+      const response = await transport!.requestJson<Record<string, unknown>>({ method: 'GET', path, ...options });
       /** 合同错误绑定原检查请求，禁止继续任一工件下载。 */
       const invalid = (): never => { throw Object.assign(new Error('DESKTOP_UPDATE_RESPONSE_INVALID'), { code: 'DESKTOP_UPDATE_RESPONSE_INVALID', requestId: options.requestId }); };
-      const fields = ['ok', 'deviceId', 'requestId', 'resource', 'shell'];
+      const fields = ['ok', 'deviceId', 'requestId', 'resource', 'shell', ...(input.openCombinedInstaller ? ['combined'] : [])];
       if (response.ok !== true || response.deviceId !== identity!.deviceId || response.requestId !== options.requestId
         || Object.keys(response).length !== fields.length || Object.keys(response).some(field => !fields.includes(field))) invalid();
       /** 每个通道明确表达是否可用；不可用不得携带不可信或陈旧清单。 */
@@ -1024,13 +1038,82 @@ export function createDesktopApplication(input: {
       };
       const manifest = parseManifest("resource", resource, assertReleaseBundleManifest);
       const shellManifest = parseManifest("shell", shell, assertShellReleaseManifest);
+      let combined: CombinedUpdateDiscovery["combined"] = null;
+      if (input.openCombinedInstaller && response.combined !== null) {
+        const value = response.combined as { shellVersion?: unknown; installer?: unknown } | undefined;
+        if (!value || Object.keys(value).length !== 2 || typeof value.shellVersion !== "string"
+          || !/^\d+(?:\.\d+){1,3}$/u.test(value.shellVersion) || !manifest) return invalid();
+        const installer = value.installer === null ? null : readCombinedDesktopInstaller(value.installer, process.platform, process.arch);
+        if (installer && (installer.shellVersion !== value.shellVersion || installer.releaseId !== manifest.releaseId
+          || installer.version !== manifest.version || installer.archiveSha256 !== manifest.archiveSha256 || process.platform === "win32" &&
+          (!shellManifest || shellManifest.version !== installer.shellVersion))) return invalid();
+        combined = { shellVersion: value.shellVersion, installer };
+      }
       return { resource: manifest ? { manifest, manifestBytes: Buffer.from(JSON.stringify(manifest), 'utf8') } : null,
+        combined,
         shell: shellManifest ? { ok: true, available: true, deviceId: identity!.deviceId, requestId: options.requestId,
           manifest: shellManifest } : { ok: true, available: false, deviceId: identity!.deviceId, requestId: options.requestId },
         ...(resource.error ? { resourceError: resource.error } : {}), ...(shell.error ? { shellError: shell.error } : {}) };
     })();
     checkDiscoveries?.set(options.requestId, flight);
     return flight;
+  };
+
+  /** 校验联合更新的资源清单和 Windows 壳清单。 */
+  const verifyCombinedManifests = (discovery: CombinedUpdateDiscovery, requestId: string) => {
+    if (!discovery.resource) throw new Error("DESKTOP_COMBINED_INSTALLER_INVALID");
+    const resource = verifyDownloadManifest({ manifestBytes: discovery.resource.manifestBytes,
+      trustedReleaseKeys: input.trustedReleaseKeys ?? {}, requestId });
+    if (discovery.combined?.installer && process.platform === "win32") {
+      if (!discovery.shell.available) throw new Error("DESKTOP_COMBINED_INSTALLER_INVALID");
+      const shell = verifyShellReleaseSignature(discovery.shell.manifest, input.trustedReleaseKeys ?? {});
+      const now = Date.now();
+      if (shell.platform !== process.platform || shell.arch !== process.arch || Date.parse(shell.createdAt) > now || Date.parse(shell.expiresAt) <= now) {
+        throw new Error("DESKTOP_COMBINED_SHELL_TARGET_INVALID");
+      }
+    }
+    return resource;
+  };
+
+  /** 联合目标一旦成立，由完整安装包独占本轮下载。 */
+  const prepareCombinedUpdate = async (requestId: string, signal: AbortSignal): Promise<boolean> => {
+    const discovery = await discoverUpdatesInternal({ requestId, signal });
+    const joint = discovery.combined;
+    const resource = discovery.resource;
+    if (!joint || !resource || !input.shellVersion || !currentBundleVersion
+      || compareNumericVersion(joint.shellVersion, input.shellVersion) <= 0
+      || compareResourceVersions(resource.manifest.version, currentBundleVersion.version, requestId) <= 0) {
+      combinedDetails = undefined;
+      return false;
+    }
+    const verified = verifyCombinedManifests(discovery, requestId);
+    combinedDetails = { result: "waiting", resource: snapshotBundleVersion(verified), shellVersion: joint.shellVersion };
+    if (process.platform === "win32" && discovery.shellError) throw discovery.shellError;
+    const pending = await readPendingRelease(input.dataDir);
+    if (pending && pending.releaseId === verified.releaseId && pending.releaseId !== currentReleaseId
+      && pending.databaseSchemaVersion === undefined && path.dirname(pending.stagingDir) === path.join(path.resolve(input.dataDir), ".staging")) {
+      // 转入联合更新时让普通重启停止消费同一资源的旧独立候选，保留迁移与恢复记录。
+      await clearPendingRelease(input.dataDir);
+      if (preparedUpdate?.manifest.releaseId === pending.releaseId) preparedUpdate = undefined;
+      if (pendingUpdate?.manifest.releaseId === pending.releaseId) pendingUpdate = undefined;
+    }
+    if (!joint.installer) return true;
+    const installer = joint.installer;
+    combinedDetails.result = "downloading";
+    try {
+      const file = await prepareCombinedInstaller({ installer, dataDir: input.dataDir, signal,
+        request: () => transport!.request({ method: "GET", path: "/api/software/desktop/update-installer",
+          requestId, signal, ifMatch: `"${installer.sha256}"`, streamResponse: true }),
+        onProgress: (received, total) => input.host.onUpdateProgress?.({ received, total }) });
+      combinedPackage = { installer, file };
+      combinedDetails.result = "prepared";
+    } catch (error) {
+      combinedDetails.result = "waiting";
+      throw error;
+    } finally {
+      input.host.onUpdateProgress?.(null);
+    }
+    return true;
   };
 
   /** 检查轮次复用组合响应；独立下载入口保留原发现合同和原始清单字节。 */
@@ -1524,6 +1607,7 @@ export function createDesktopApplication(input: {
         if (unsettledReceipt) await reportReceiptInternal(unsettledReceipt.receipt, unsettledReceipt.following);
         signal.throwIfAborted();
         scheduleTelemetry();
+        if (input.openCombinedInstaller && await prepareCombinedUpdate(requestId, signal)) return active;
         let downloaded: DownloadedRelease | null = null;
         if (preparedUpdate) {
           bundleDetails = { requestId: preparedUpdate.requestId, target: snapshotBundleVersion(preparedUpdate.manifest), phase: "prepare", result: "prepared", failure: null };
@@ -1612,7 +1696,7 @@ export function createDesktopApplication(input: {
       scheduleClientRecovery();
       scheduleUpdateCheck();
       // 已准备的资源有自己的重启提醒，壳通道失败时仍按原节流规则展示。
-      if (!stoppingUpdates && (preparedUpdate || !shellUpdateFailure && !updateCheckFailure)) void notifyPreparedUpdate(seenInManualCheck);
+      if (!stoppingUpdates && (combinedDetails || preparedUpdate || !shellUpdateFailure && !updateCheckFailure)) void notifyPreparedUpdate(seenInManualCheck);
     }).then(async active => {
       // 原flight先释放，再从唯一退出入口交出main，避免等待自身。
       if (shellOwner && !stoppingUpdates) await application.exit();
@@ -1695,9 +1779,39 @@ export function createDesktopApplication(input: {
     async resumeStartupUpdate(): Promise<boolean> {
       return false;
     },
-    /** 同次显式重启先交出已准备原生壳，待更新资源由新壳冷启动消费。 */
+    /** 联合更新复核后只打开已下载的完整包，其他更新交给原重启流程。 */
     async restartForUpdate(): Promise<void> {
       if (operation !== "idle" || !window || !input.host.relaunch) throw new Error("DESKTOP_RESTART_UNAVAILABLE");
+      if (combinedDetails) {
+        if (!["prepared", "opened"].includes(combinedDetails.result) || !combinedPackage || !input.openCombinedInstaller) throw new Error("DESKTOP_UPDATE_NOT_PREPARED");
+        const prepared = combinedPackage;
+        const requestId = crypto.randomUUID();
+        operation = "updating";
+        try {
+          const discovery = await discoverUpdatesInternal({ requestId });
+          const current = discovery.combined?.installer;
+          if (!current || Object.keys(prepared.installer).some(key =>
+            current[key as keyof CombinedDesktopInstaller] !== prepared.installer[key as keyof CombinedDesktopInstaller])) {
+            combinedDetails.result = "waiting";
+            throw Object.assign(new Error("DESKTOP_COMBINED_INSTALLER_CHANGED"), { code: "DESKTOP_COMBINED_INSTALLER_CHANGED", requestId });
+          }
+          verifyCombinedManifests(discovery, requestId);
+          await verifyCombinedInstallerFile(prepared.file, current);
+          if (stoppingUpdates || !window) throw new Error("DESKTOP_RESTART_UNAVAILABLE");
+          await input.openCombinedInstaller(prepared.file);
+          combinedDetails.result = "opened";
+          await updateNotice.evaluate(null);
+        } catch (cause) {
+          const baseCode = safeUpgradeErrorCode(cause);
+          const code = baseCode === "DESKTOP_UPGRADE_FAILED" ? "DESKTOP_COMBINED_INSTALLER_OPEN_FAILED" : baseCode;
+          throw Object.assign(new Error(code, { cause }), { code, requestId, updateRequestId: requestId, deviceId: identity?.deviceId });
+        } finally {
+          operation = stoppingUpdates ? "exiting" : "idle";
+          scheduleClientRecovery();
+          scheduleUpdateCheck();
+        }
+        return;
+      }
       if (!preparedUpdate && shellDetails.result !== "prepared") throw new Error("DESKTOP_UPDATE_NOT_PREPARED");
       const nativeUpdate = input.shellUpdate && !input.shellUpdate.boundary?.spawnHelper;
       let shellRestartFailure: unknown;
@@ -1709,6 +1823,7 @@ export function createDesktopApplication(input: {
           shellRestartFailure = error;
         }
         if (!window || shellOwner || updatesSuppressed) return;
+        if (combinedDetails) return;
       }
       if (!preparedUpdate) {
         if (nativeUpdate) return;

@@ -1,6 +1,12 @@
 import type { DesktopApiRequest, DesktopApiResponse, DesktopEvent, DesktopWindowControls, DesktopUpdateDiagnostics, DesktopUpdateState, DesktopUpdateDetails, DesktopUpdateNotice, DesktopUpdateNoticeDismissAction, DesktopUpdateProgress, DesktopUpdateClientErrorReport, DesktopMigrationState, DesktopMigrationAccount, DesktopReminderNotificationInput, DesktopReminderNotificationShowResult, DesktopReminderNotificationClick } from "@codeflowai/shared";
 import type { DesktopBridgeApi, DesktopRuntimeState } from "./contracts.js";
 
+/** 旧 Web 的严格提醒合同只接收原字段。 */
+function projectUpdateNotice(notice: DesktopUpdateNotice, protocol?: "combined-v1"): DesktopUpdateNotice {
+  const { combinedInstaller, ...legacy } = structuredClone(notice);
+  return protocol === "combined-v1" && combinedInstaller ? { ...legacy, combinedInstaller } : legacy;
+}
+
 export type DesktopBridgeDeps = {
   getState: () => DesktopRuntimeState | Promise<DesktopRuntimeState>;
   getMigrationState?: () => Promise<DesktopMigrationState>;
@@ -15,6 +21,7 @@ export type DesktopBridgeDeps = {
   getUpdateDiagnostics?: () => Promise<DesktopUpdateDiagnostics>;
   /** 可选更新事实与原检查动作，均不接收页面参数。 */
   getUpdateState?: () => Promise<DesktopUpdateState>;
+  combinedUpdateProtocol?: true;
   /** 新详细能力独立可选，不能改变旧状态形状。 */
   getUpdateDetails?: () => Promise<DesktopUpdateDetails>;
   getUpdateNotice?: () => Promise<DesktopUpdateNotice | null>;
@@ -89,14 +96,28 @@ export function createDesktopBridge(deps: DesktopBridgeDeps): DesktopBridgeApi {
       getUpdateState: async (): Promise<DesktopUpdateState> => structuredClone(await deps.getUpdateState!()),
     } : {}),
     ...(deps.getUpdateDetails ? {
-      /** 复制安全版本和阶段观察，不共享宿主嵌套引用。 */
-      getUpdateDetails: async (): Promise<DesktopUpdateDetails> => structuredClone(await deps.getUpdateDetails!()),
+      ...(deps.combinedUpdateProtocol ? { combinedUpdateProtocol: true as const } : {}),
+      /** 旧 Web 只接收原字段，并可用原按钮打开已准备的完整包。 */
+      getUpdateDetails: async (protocol?: "combined-v1"): Promise<DesktopUpdateDetails> => {
+        const details = structuredClone(await deps.getUpdateDetails!());
+        if (!deps.combinedUpdateProtocol || protocol === "combined-v1" || !details.combined) return details;
+        const { combined, ...legacy } = details;
+        if (combined.result === "waiting") legacy.bundle.result = "postponed";
+        else if (combined.result === "downloading") {
+          legacy.bundle.phase = "download";
+          legacy.bundle.target = combined.resource;
+        } else {
+          legacy.bundle.result = "prepared";
+          legacy.bundle.target = combined.resource;
+        }
+        return legacy;
+      },
     } : {}),
     ...(deps.getUpdateNotice ? {
       /** 复制提醒快照，不向页面交出宿主引用。 */
-      getUpdateNotice: async (): Promise<DesktopUpdateNotice | null> => {
+      getUpdateNotice: async (protocol?: "combined-v1"): Promise<DesktopUpdateNotice | null> => {
         const notice = await deps.getUpdateNotice!();
-        return notice ? structuredClone(notice) : null;
+        return notice ? projectUpdateNotice(notice, deps.combinedUpdateProtocol ? protocol : "combined-v1") : null;
       },
     } : {}),
     ...(deps.dismissUpdateNotice ? {
@@ -105,7 +126,8 @@ export function createDesktopBridge(deps: DesktopBridgeDeps): DesktopBridgeApi {
     } : {}),
     ...(deps.onUpdateNotice ? {
       /** 只透传固定提醒事件，不暴露 Electron 频道或参数。 */
-      onUpdateNotice: (listener: (notice: DesktopUpdateNotice) => void): (() => void) => deps.onUpdateNotice!(listener),
+      onUpdateNotice: (listener: (notice: DesktopUpdateNotice) => void, protocol?: "combined-v1"): (() => void) =>
+        deps.onUpdateNotice!(notice => listener(projectUpdateNotice(notice, deps.combinedUpdateProtocol ? protocol : "combined-v1"))),
     } : {}),
     ...(deps.onUpdateProgress ? {
       /** 只透传下载进度，不暴露 Electron 频道或参数。 */

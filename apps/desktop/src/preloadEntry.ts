@@ -20,6 +20,7 @@ exposeDesktopBridge(contextBridge, {
   onMigrationState: (listener) => subscribeFixedChannel(ipcRenderer, "desktop:migration-state", listener),
   getUpdateDiagnostics: () => ipcRenderer.invoke("desktop:getUpdateDiagnostics"),
   getUpdateState: () => ipcRenderer.invoke("desktop:getUpdateState"),
+  combinedUpdateProtocol: true,
   getUpdateDetails: () => ipcRenderer.invoke("desktop:getUpdateDetails"),
   getUpdateNotice: () => ipcRenderer.invoke("desktop:getUpdateNotice"),
   dismissUpdateNotice: (action) => ipcRenderer.invoke("desktop:dismissUpdateNotice", action),

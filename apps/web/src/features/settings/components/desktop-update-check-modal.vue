@@ -50,6 +50,8 @@ const currentRows = computed(() => [{ label: "当前版本", value: currentVersi
 const targetRows = computed(() => {
   const value = details.value;
   if (!value) return [];
+  if (value.combined) return [{ label: "新版本", value: formatDesktopCurrentVersion({ ...value.current,
+    shellVersion: value.combined.shellVersion, bundle: value.combined.resource }) }];
   // same/failure/restored 时宿主仍保留目标快照，不能当成待安装的新版本展示。
   const active = (result: string | null | undefined) => result === "prepared" || result === "unknown" && updateInProgress.value;
   const bundle = active(value.bundle.result) ? value.bundle.target : null;
@@ -60,7 +62,8 @@ const targetRows = computed(() => {
   }) }];
 });
 const versionRows = computed(() => [...currentRows.value, ...targetRows.value]);
-const prepared = computed(() => details.value?.bundle.result === "prepared" && !!details.value.bundle.target
+const prepared = computed(() => details.value?.combined ? ["prepared", "opened"].includes(details.value.combined.result)
+  : details.value?.bundle.result === "prepared" && !!details.value.bundle.target
   || details.value?.shell.result === "prepared" && !!details.value.shell.target);
 const updateInProgress = computed(() => checking.value || state.value?.checking || state.value?.operation === "checking"
   || state.value?.operation === "downloading" || state.value?.operation === "updating");
@@ -98,6 +101,7 @@ const presentation = computed<DesktopUpdateOutcome>(() => {
   if (error.value || snapshotError.value) return outcome.value!;
   if (restarting.value && restartDelayed.value) return { tone: "warning", title: "重启更新尚未完成",
     detail: "暂未确认应用已重启。可以关闭此提示，原更新请求仍在处理中，请勿重复启动更新。" };
+  if (restarting.value && details.value?.combined) return { tone: "info", title: "正在打开安装包", detail: "正在重新核对安装包，请稍候。" };
   if (restarting.value) return { tone: "info", title: "正在重启更新", detail: "应用将关闭并重新启动，请稍候。" };
   const result = outcome.value;
   return result.title === "当前已是最新版本" ? { ...result, detail: `当前版本 ${currentVersion.value}` } : result;
@@ -108,11 +112,14 @@ const primaryAction = computed(() => {
   if (restarting.value && restartDelayed.value) return { kind: "close" as const, label: "关闭提示", disabled: false };
   if (restarting.value) return { kind: "restart" as const, label: "正在重启…", disabled: true };
   if (error.value || snapshotError.value) {
-    if (!snapshotError.value && prepared.value && capabilities.restart) return { kind: "restart" as const, label: "重启并更新", disabled: restartDisabled.value };
+    if (!snapshotError.value && prepared.value && capabilities.restart) return { kind: "restart" as const,
+      label: details.value?.combined ? "打开安装包" : "重启并更新", disabled: restartDisabled.value };
     return { kind: "check" as const, label: "重试", disabled: !capabilities.check || checking.value };
   }
   if (updateInProgress.value) return { kind: "close" as const, label: "后台继续", disabled: false };
-  if (prepared.value && capabilities.restart) return { kind: "restart" as const, label: "重启并更新", disabled: restartDisabled.value };
+  if (prepared.value && capabilities.restart) return { kind: "restart" as const,
+    label: details.value?.combined?.result === "opened" ? "重新打开安装包" : details.value?.combined ? "打开安装包" : "重启并更新",
+    disabled: restartDisabled.value };
   if (manualUpdate.value) return { kind: "download" as const,
     label: downloadingInstaller.value ? "正在下载安装包…" : "下载安装包", disabled: downloadingInstaller.value };
   if (presentation.value.tone === "error") return { kind: "check" as const, label: "重试", disabled: !capabilities.check };
@@ -259,7 +266,11 @@ async function restart(): Promise<void> {
   restartDelayed.value = false;
   restartTimer = setTimeout(() => { if (!disposed && owner === run) restartDelayed.value = true; }, 60_000);
   error.value = "";
-  try { await restartDesktopForUpdate(); }
+  const combined = Boolean(details.value?.combined);
+  try {
+    await restartDesktopForUpdate();
+    if (combined) await refreshSnapshots(owner);
+  }
   catch (cause) {
     if (!disposed && owner === run) {
       error.value = failureText(cause);

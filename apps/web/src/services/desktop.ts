@@ -116,15 +116,19 @@ function isUpdateChannel(value: unknown, versionKeys: string[], phases: string[]
 export async function getDesktopUpdateDetails(): Promise<DesktopUpdateDetails> {
   const bridge = getDesktopBridge();
   if (typeof bridge?.getUpdateDetails !== "function") throw new DesktopUpdateServiceError("DESKTOP_UPDATE_DETAILS_UNAVAILABLE");
-  const value = await bridge.getUpdateDetails();
+  const value = await (bridge.combinedUpdateProtocol ? bridge.getUpdateDetails("combined-v1") : bridge.getUpdateDetails());
   const bundleKeys = ["releaseId", "version", "webVersion", "clientVersion"];
-  if (!isUpdateData(value) || !hasUpdateKeys(value, ["deviceId", "current", "bundle", "shell"])
+  if (!value || !isUpdateData(value) || !hasUpdateKeys(value, ["deviceId", "current", "bundle", "shell", ...(Object.hasOwn(value, "combined") ? ["combined"] : [])])
     || typeof value.deviceId !== "string" || !updateIdentity.test(value.deviceId)
     || !hasUpdateKeys(value.current, ["shellVersion", "bundle", "clientVersion"])
     || ![value.current.shellVersion, value.current.clientVersion].every(version => version === null || isUpdateVersionText(version))
     || !isUpdateVersion(value.current.bundle, bundleKeys)
     || !isUpdateChannel(value.bundle, bundleKeys, ["discovery", "download", "prepare", "read-active", "verify", "compatibility", "prepare-directory", "drain", "restart-client", "reload-web", "health", "activate", "rollback"])
-    || !isUpdateChannel(value.shell, ["shellId", "version"], ["prepare", "download", "install", "health", "handoff", "admission-intent", "recovery"])) {
+    || !isUpdateChannel(value.shell, ["shellId", "version"], ["prepare", "download", "install", "health", "handoff", "admission-intent", "recovery"])
+    || (Object.hasOwn(value, "combined") && (!hasUpdateKeys(value.combined, ["result", "shellVersion", "resource"])
+      || typeof value.combined.result !== "string" || !["waiting", "downloading", "prepared", "opened"].includes(value.combined.result)
+      || !isUpdateVersionText(value.combined.shellVersion) || value.combined.resource === null
+      || !isUpdateVersion(value.combined.resource, bundleKeys)))) {
     throw new DesktopUpdateServiceError("DESKTOP_UPDATE_DETAILS_INVALID");
   }
   return value as DesktopUpdateDetails;
@@ -132,18 +136,20 @@ export async function getDesktopUpdateDetails(): Promise<DesktopUpdateDetails> {
 
 /** 提醒只接受公开字段；null 表示当前没有待展示提醒。 */
 function isUpdateNotice(value: unknown): value is DesktopUpdateNotice {
-  return hasUpdateKeys(value, ["releaseId", "version", "currentVersion", "shellOnly"])
+  return value !== null && typeof value === "object" && isUpdateData(value) && hasUpdateKeys(value, ["releaseId", "version", "currentVersion", "shellOnly",
+    ...(Object.hasOwn(value, "combinedInstaller") ? ["combinedInstaller"] : [])])
     && typeof value.releaseId === "string" && updateToken.test(value.releaseId)
     && typeof value.version === "string" && isUpdateVersionText(value.version)
     && (value.currentVersion === null || typeof value.currentVersion === "string" && isUpdateVersionText(value.currentVersion))
-    && typeof value.shellOnly === "boolean";
+    && typeof value.shellOnly === "boolean"
+    && (!Object.hasOwn(value, "combinedInstaller") || value.combinedInstaller === true && !value.shellOnly);
 }
 
 /** 页面启动/刷新补查待展示提醒；旧壳缺能力时显式失败。 */
 export async function getDesktopUpdateNotice(): Promise<DesktopUpdateNotice | null> {
   const bridge = getDesktopBridge();
   if (typeof bridge?.getUpdateNotice !== "function") throw new DesktopUpdateServiceError("DESKTOP_UPDATE_NOTICE_UNAVAILABLE");
-  const value = await bridge.getUpdateNotice();
+  const value = await (bridge.combinedUpdateProtocol ? bridge.getUpdateNotice("combined-v1") : bridge.getUpdateNotice());
   if (value === null) return null;
   if (!isUpdateData(value) || !isUpdateNotice(value)) throw new DesktopUpdateServiceError("DESKTOP_UPDATE_NOTICE_INVALID");
   return value;
@@ -160,7 +166,7 @@ export async function dismissDesktopUpdateNotice(action: DesktopUpdateNoticeDism
 export function subscribeDesktopUpdateNotice(listener: (notice: DesktopUpdateNotice) => void): () => void {
   const bridge = getDesktopBridge();
   if (typeof bridge?.onUpdateNotice !== "function") return () => {};
-  return bridge.onUpdateNotice(listener);
+  return bridge.combinedUpdateProtocol ? bridge.onUpdateNotice(listener, "combined-v1") : bridge.onUpdateNotice(listener);
 }
 
 /** 订阅应用资源下载进度；旧壳缺能力时不启用，非法载荷显式丢弃并记录。 */

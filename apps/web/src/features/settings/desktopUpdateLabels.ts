@@ -12,7 +12,7 @@ export type DesktopUpdateOutcome = { tone: "success" | "error" | "warning" | "in
 
 /** macOS 桌面壳不能自动安装；任一通道要求人工处理时改走完整安装包下载。 */
 export function isDesktopManualUpdate(details: DesktopUpdateDetails | null, isMacDesktop: boolean): boolean {
-  return isMacDesktop && !!details && (details.bundle.result === "manual_required" || details.shell.result === "manual_required");
+  return isMacDesktop && !!details && !details.combined && (details.bundle.result === "manual_required" || details.shell.result === "manual_required");
 }
 
 /** 弹框与设置页共用宿主事实；历史目标不改变无更新结论，未知结果不能推成下载中或成功。 */
@@ -22,6 +22,13 @@ export function resolveDesktopUpdateOutcome(input: {
   const { details: value, state, isMacDesktop } = input;
   const failure = state?.updateCheckFailure ?? state?.shellUpdateFailure ?? value?.bundle.failure ?? value?.shell.failure;
   const running = input.checking || state?.checking || state?.operation === "checking" || state?.operation === "downloading" || state?.operation === "updating";
+  if (value?.combined && !failure) {
+    if (value.combined.result === "downloading") return { tone: "info", title: "正在下载更新", detail: "正在下载包含桌面壳和应用资源的完整安装包。" };
+    if (running) return { tone: "info", title: "正在检查更新", detail: "" };
+    if (value.combined.result === "waiting") return { tone: "info", title: "等待完整安装包", detail: "桌面壳和应用资源都有更新，匹配的安装包发布后可一次更新。" };
+    if (value.combined.result === "opened") return { tone: "info", title: "安装包已打开", detail: "请按安装器提示完成更新。" };
+    return { tone: "success", title: "完整安装包已下载", detail: "确认后将打开安装包，你可以按提示完成更新。" };
+  }
   if (running) {
     const phase = (value?.bundle.result === "unknown" ? value.bundle.phase : null)
       ?? (value?.shell.result === "unknown" ? value.shell.phase : null);

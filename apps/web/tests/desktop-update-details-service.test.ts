@@ -13,18 +13,19 @@ function details(): DesktopUpdateDetails {
 }
 
 /** 只替换preload传输，实际service验证数据；禁止通用请求或网络旁路。 */
-function fixture(t: test.TestContext, read?: () => Promise<unknown>) {
+function fixture(t: test.TestContext, read?: () => Promise<unknown>, combined = false) {
   const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
   let calls = 0;
   const bridge = { getState: async () => ({}), request: async () => { throw new Error("unexpected request"); },
-    ...(read ? { getUpdateDetails: async (...args: unknown[]) => { assert.deepEqual(args, []); calls++; return await read(); } } : {}) };
+    ...(combined ? { combinedUpdateProtocol: true } : {}),
+    ...(read ? { getUpdateDetails: async (...args: unknown[]) => { assert.deepEqual(args, combined ? ["combined-v1"] : []); calls++; return await read(); } } : {}) };
   Object.defineProperty(globalThis, "window", { configurable: true, value: { codeflowDesktop: bridge } });
   t.mock.method(globalThis, "fetch", async () => { throw new Error("unexpected fetch"); });
   t.after(() => { if (previous) Object.defineProperty(globalThis, "window", previous); else Reflect.deleteProperty(globalThis, "window"); });
   return { bridge, calls: () => calls };
 }
 
-test("详细更新查询仅经独立零参数能力，旧壳明确缺能力", async t => {
+test("详细更新查询仅经独立桥接能力，旧壳明确缺能力", async t => {
   fixture(t);
   assert.equal(desktop.getDesktopUpdateCapabilities().details, false);
   assert.equal(typeof desktop.getDesktopUpdateDetails, "function");
@@ -51,6 +52,16 @@ test("prepared保持待激活事实，不冒充healthy或当前版本", async t 
   const actual = await desktop.getDesktopUpdateDetails();
   assert.equal(actual.bundle.result, "prepared");
   assert.deepEqual(actual.current, { shellVersion: "1.2.3", bundle: null, clientVersion: "1.0.0" });
+});
+
+test("联合安装包只公开目标版本和准备状态", async t => {
+  const value = details();
+  const target = { releaseId: "combined-2", version: "2.0.0", webVersion: "2.0.1", clientVersion: "2.0.2" };
+  let result: unknown = { ...value, combined: { result: "waiting", shellVersion: "1.3.1", resource: target } };
+  fixture(t, async () => result, true);
+  assert.deepEqual(await desktop.getDesktopUpdateDetails(), result);
+  result = { ...value, combined: { result: "prepared", shellVersion: "1.3.1", resource: target, file: "private" } };
+  await assert.rejects(desktop.getDesktopUpdateDetails(), /DESKTOP_UPDATE_DETAILS_INVALID/u);
 });
 
 test("原宿主拒绝包括falsy值保持失败原值", async t => {

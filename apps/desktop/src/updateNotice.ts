@@ -25,6 +25,7 @@ export type PreparedUpdateNotice = {
   version: string;
   currentVersion: string | null;
   shellOnly: boolean;
+  combinedInstaller?: true;
 };
 
 export const UPDATE_NOTICE_DAILY_INTERVAL_MS = 24 * 60 * 60 * 1000;
@@ -107,7 +108,8 @@ export function createUpdateNoticeController(input: {
     }
     if (!shouldNotifyUpdateNotice({ prepared, state, sessionDismissedReleaseId, now: now() })) return null;
     pending = { releaseId: prepared.releaseId, version: prepared.version,
-      currentVersion: prepared.currentVersion, shellOnly: prepared.shellOnly };
+      currentVersion: prepared.currentVersion, shellOnly: prepared.shellOnly,
+      ...(prepared.combinedInstaller ? { combinedInstaller: true } : {}) };
     await persist({ schemaVersion: 1, releaseId: prepared.releaseId, version: prepared.version, lastNotifiedAt: now() });
     return pending;
   }

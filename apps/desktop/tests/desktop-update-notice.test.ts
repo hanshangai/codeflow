@@ -35,7 +35,7 @@ test("提醒版本使用真实壳与资源，不能把Web版本作为当前产�
     ts.forEachChild(node, visit);
   };
   visit(tree); assert.ok(expression);
-  const run = new Function("preparedUpdate", "shellDetails", "input", "currentBundleVersion", "currentVersion", "formatUpdateNoticeVersion", "process",
+  const run = new Function("preparedUpdate", "shellDetails", "input", "currentBundleVersion", "currentVersion", "formatUpdateNoticeVersion", "process", "combinedDetails",
     ts.transpile(`return (${expression.getText(tree)})();`, { target: ts.ScriptTarget.ES2022 }));
   const bundle = { version: "2026.11.20.02", webVersion: "2026.01.01.01" };
   const format = (noticeModule as unknown as { formatUpdateNoticeVersion: unknown }).formatUpdateNoticeVersion;
