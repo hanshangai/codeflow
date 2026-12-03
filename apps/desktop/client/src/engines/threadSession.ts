@@ -24,6 +24,23 @@ import { redactClientStartupText } from "../startup/clientStartupStatus.js";
 export type EngineWorkspaceLogWriter = (workspaceId: WorkspaceId, entry: WorkspaceLogEntry) => void;
 const engineWorkspaceLogFailure = Symbol("engine-workspace-log-failure");
 
+/** 高频引擎帧写滚动 Client 日志，字段由调用方白名单提供。 */
+export function logEngineInteraction(engine: "claude" | "codex", workspaceId: WorkspaceId,
+  action: string, fields: () => Record<string, unknown>): void {
+  if (!logger.isDebugEnabled()) return;
+  const data = fields();
+  logger.debug("engine-interaction", action, {
+    engine, workspaceId, requestId: data.engineRequestId ?? data.turnId ?? `engine:${workspaceId}`, ...data,
+  });
+}
+
+/** 截取协议标识，不读取命令、正文或任意对象。 */
+export function engineProtocolIdentifier(value: unknown): string | number | undefined {
+  if (typeof value === "number" && Number.isSafeInteger(value)) return value;
+  if (typeof value === "string" && value.length <= 128 && /^[a-z0-9][a-z0-9_./:+-]*$/iu.test(value)) return value;
+  return undefined;
+}
+
 /** 会话异步边界用自产标记区分诊断失败；保留包括 falsy 在内的原抛值。 */
 export function createEngineWorkspaceLogFailure(reason: unknown): AggregateError {
   const failure = Object.assign(new AggregateError([reason], "引擎工作区诊断或固定日志失败", { cause: reason }), {

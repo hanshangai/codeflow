@@ -5,7 +5,7 @@ import path from "node:path";
 import type { WorkspaceId } from "@codeflowai/shared";
 
 import type { WorkspaceLogEntry } from "../../logger.js";
-import { createEngineWorkspaceLogFailure, engineDiagnosticCause, engineDiagnosticField, isEngineWorkspaceLogFailure, writeEngineWorkspaceLog, type EngineWorkspaceLogWriter } from "../threadSession.js";
+import { createEngineWorkspaceLogFailure, engineDiagnosticCause, engineDiagnosticField, engineProtocolIdentifier, isEngineWorkspaceLogFailure, logEngineInteraction, writeEngineWorkspaceLog, type EngineWorkspaceLogWriter } from "../threadSession.js";
 import { redactClientStartupText } from "../../startup/clientStartupStatus.js";
 import {
   readCodexThreadHistory,
@@ -441,6 +441,10 @@ export class CodexAppServerWorkspace {
         }
         let diagnosticError: { reason: unknown } | null = null;
         try {
+          logEngineInteraction("codex", this.opts.workspaceId, "rpc.timeout", () => ({
+            pid: child.pid, processGeneration, threadId: this.opts.localThreadId, engineRequestId: id, method,
+            elapsedMs: Date.now() - startedAt, timeoutMs,
+          }));
           this.opts.onRequestTimeout?.({
             requestId: id,
             method,
@@ -597,6 +601,7 @@ export class CodexAppServerWorkspace {
     this.processGeneration += 1;
     const processGeneration = this.processGeneration;
     this.attachOutputReaders(child, processGeneration);
+    logEngineInteraction("codex", this.opts.workspaceId, "process.spawn", () => ({ pid: child.pid, processGeneration }));
 
     // 初始化必须在流owner安装后写出，不能等待自身startPromise。
     await this.requestStarted("initialize", {
@@ -645,6 +650,9 @@ export class CodexAppServerWorkspace {
           || this.faultedChildren.has(child)
         ) return;
         const text = String(line ?? "");
+        logEngineInteraction("codex", this.opts.workspaceId, "stderr.line", () => ({
+          pid: child.pid, processGeneration, bytes: Buffer.byteLength(text),
+        }));
         this.opts.onStderrLine?.(text);
         if (isFatalCodexAppServerStderrLine(text)) {
           const err = createCodexAppServerError(
@@ -685,6 +693,12 @@ export class CodexAppServerWorkspace {
         try { await this.closeOutputReaders(child); }
         catch (cause) { this.retainDiagnosticFailure(cause); }
       })();
+    });
+    child.once("exit", (code, signal) => {
+      try { logEngineInteraction("codex", this.opts.workspaceId, "process.exit", () => ({
+        pid: child.pid, processGeneration, exitCode: code, signal,
+      })); }
+      catch (cause) { this.retainDiagnosticFailure(cause); }
     });
     child.stdout.on("end", () => {
       void stdoutReader.end().then(() => stdoutReader.close(), () => stdoutReader.close()).catch(cause => this.retainDiagnosticFailure(cause));
@@ -777,6 +791,10 @@ export class CodexAppServerWorkspace {
     const id = msg.id;
     const method = typeof msg.method === "string" ? msg.method : null;
     const hasResultOrError = "result" in msg || "error" in msg;
+    logEngineInteraction("codex", this.opts.workspaceId, "stdout.frame", () => ({
+      ...this.protocolFields(msg, bytes, sourceChild, sourceGeneration),
+      method: engineProtocolIdentifier(method ?? (typeof id === "number" ? (this.pending.get(id) ?? this.timedOutPending.get(id))?.method : undefined)),
+    }));
 
     if (typeof id === "number" && hasResultOrError) {
       const pending = this.pending.get(id);
@@ -886,6 +904,7 @@ export class CodexAppServerWorkspace {
     }
   }
 
+  /** 记录 RPC 发送元数据，沿原写入口发出一帧。 */
   private writeLine(value: unknown): void {
     if (this.terminationFailure) throw this.terminationFailure;
     const child = this.child;
@@ -895,7 +914,20 @@ export class CodexAppServerWorkspace {
         "Codex app-server is not writable while stopping or faulted",
       );
     }
-    child.stdin.write(`${JSON.stringify(value)}\n`);
+    const line = `${JSON.stringify(value)}\n`;
+    logEngineInteraction("codex", this.opts.workspaceId, "stdin.write", () =>
+      this.protocolFields(value as CodexAppServerMessage, Buffer.byteLength(line), child, this.processGeneration));
+    child.stdin.write(line);
+  }
+
+  /** 只提取 RPC 路由标识和信封类型，不读参数或结果正文。 */
+  private protocolFields(message: CodexAppServerMessage, bytes: number, child: ChildProcessWithoutNullStreams | null,
+    processGeneration: number): Record<string, unknown> {
+    const params = message.params as Record<string, unknown> | null | undefined;
+    return { pid: child?.pid, processGeneration, bytes, threadId: this.opts.localThreadId,
+      engineThreadId: engineProtocolIdentifier(params?.threadId), turnId: engineProtocolIdentifier(params?.turnId),
+      engineRequestId: engineProtocolIdentifier(message.id), method: engineProtocolIdentifier(message.method),
+      frameType: "error" in message ? "error" : "result" in message ? "result" : "id" in message ? "request" : "notification" };
   }
 
   /** 结算 root 自行退出的当前代运行态；未发现真实终止失败时允许后续重新拉起。 */
@@ -908,6 +940,7 @@ export class CodexAppServerWorkspace {
     const alreadyFaulted = this.faultedChildren.has(child);
     const isCurrent = this.child === child && this.processGeneration === processGeneration;
     if (!isCurrent) return;
+    logEngineInteraction("codex", this.opts.workspaceId, "process.close", () => ({ pid: child.pid, processGeneration, exitCode: code, signal }));
     if (alreadyFaulted) {
       this.releaseExitedProcessAfterTerminationFailure(child, processGeneration);
       return;

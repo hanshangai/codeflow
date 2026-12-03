@@ -80,6 +80,8 @@ function write(level: ClientLogLevel, tag: string, message: string, data?: unkno
 
 /** Legacy client logger facade used by existing tag/message/data call sites. */
 export const logger = {
+  /** 高频诊断先检查级别，再构造日志字段。 */
+  isDebugEnabled: () => clientRootLogger.isLevelEnabled("debug"),
   debug: (tag: string, message: string, data?: unknown) => write("debug", tag, message, data),
   info: (tag: string, message: string, data?: unknown) => write("info", tag, message, data),
   warn: (tag: string, message: string, data?: unknown) => write("warn", tag, message, data),

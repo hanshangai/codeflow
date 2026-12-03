@@ -238,6 +238,23 @@ function createWorkspaceFixture(resolveCodexRuntimeConfig?: () => { baseUrl?: st
   return { workspace, child, requestTimeouts, processFaults };
 }
 
+test("Codex debug associates a request and response without copying params or result", async t => {
+  t.mock.method(logger, "isDebugEnabled", () => true);
+  const entries: Array<{ action: string; data: Record<string, unknown> }> = [];
+  t.mock.method(logger, "debug", (tag: string, action: string, data: Record<string, unknown>) => {
+    if (tag === "engine-interaction") entries.push({ action, data });
+  });
+  const { workspace } = createWorkspaceFixture();
+  const sent = workspace.request("turn/start", { input: "PRIVATE_ENGINE_INPUT" });
+  await Promise.resolve();
+  const id = [...(workspace as any).pending.keys()][0];
+  (workspace as any).onStdoutLine(JSON.stringify({ id, result: { text: "PRIVATE_ENGINE_RESULT" } }));
+  await sent;
+  assert.deepEqual(entries.map(({ action, data }) => [action, data.engineRequestId, data.method]),
+    [["stdin.write", id, "turn/start"], ["stdout.frame", id, "turn/start"]]);
+  assert.doesNotMatch(JSON.stringify(entries), /PRIVATE_ENGINE_INPUT|PRIVATE_ENGINE_RESULT/);
+});
+
 test("请求超时诊断失败仍拒绝原 pending 并保留迟到结算句柄", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const fixture = createWorkspaceFixture(), failure = new Error("timeout-log-failed");

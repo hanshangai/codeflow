@@ -13,7 +13,7 @@ const COPY = {
   account: "个人信息",
   redemption: "流量兑换",
   feedback: "意见反馈",
-  github: "Github源码",
+  star: "Star支持",
   checkUpdate: "检查更新",
   exitApp: "退出应用",
 } as const;
@@ -129,7 +129,7 @@ function openSourceRepository(): void {
         </a-menu-item>
         <a-menu-item key="github" @click="openSourceRepository">
           <GithubOutlined />
-          {{ COPY.github }}
+          {{ COPY.star }}
         </a-menu-item>
         <a-menu-item v-if="showCheckUpdate" key="check-update" @click="emitMenuAction('check-update')">
           <ReloadOutlined />

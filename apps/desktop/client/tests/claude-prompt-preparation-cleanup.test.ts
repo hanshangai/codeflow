@@ -9,8 +9,8 @@ import { ClaudeThreadSession } from "../src/engines/claude/claudeThreadSession.j
 import type { SendMessageInput } from "../src/engines/threadSession.js";
 import { logger } from "../src/logger.js";
 
-/** 只注入提示写入/删除故障，真实发送入口和工具桥继续运行。 */
-async function fixture(t: TestContext, primary: unknown, cleanupError?: unknown) {
+/** 注入指定准备故障，使用真实发送入口和工具桥。 */
+async function fixture(t: TestContext, primary: unknown, cleanupError?: unknown, loggingError?: Error) {
   const root = await fsp.mkdtemp(path.join(os.tmpdir(), "cf-claude-prompt-prepare-"));
   const open = fsp.open, unlink = fsp.unlink, createServer = http.createServer;
   const servers: http.Server[] = [];
@@ -49,7 +49,10 @@ async function fixture(t: TestContext, primary: unknown, cleanupError?: unknown)
     logs.push(data as Record<string, unknown>);
   });
   const session = new ClaudeThreadSession({
-    writeWorkspaceLog: testEngineWorkspaceLog,
+    writeWorkspaceLog: (workspaceId, entry) => {
+      if (loggingError && entry.data?.code === "CLAUDE_PROMPT_PREPARATION_CLEANUP_FAILED") throw loggingError;
+      testEngineWorkspaceLog(workspaceId, entry);
+    },
     workspacePath: root, workspaceId: "ws_prompt_prepare", threadId: "th_prompt_prepare", initialSessionId: null,
     onSessionId: () => { providerEffects += 1; },
     onEngineProcessSnapshot: () => { providerEffects += 1; return false; },
@@ -334,8 +337,8 @@ test("prompt cleanup failure records correlated context without private prompts 
 test("prompt cleanup logging failure preserves preparation, cleanup and logging errors without retry", async t => {
   const primary = Object.freeze(new Error("private-write-cause"));
   const cleanupError = new Error("private-delete-cause"), loggingError = new Error("private-log-cause");
-  const f = await fixture(t, primary, cleanupError);
-  t.mock.method(logger, "error", () => { throw loggingError; });
+  const f = await fixture(t, primary, cleanupError, loggingError);
+  t.mock.method(logger, "warn", () => { throw new Error("fallback-log-failed"); });
   const failure = await rejection(f.send());
   assert.ok(failure instanceof AggregateError);
   assert.equal(failure.errors[1], loggingError);

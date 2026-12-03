@@ -188,6 +188,7 @@ test("Claude完整图片 trace 与实际 stdin 复用同一份编码内容", { t
   f.release();
   const result = await f.outcome;
   assert.equal(result.ok, true, result.ok ? undefined : String(result.error));
+  await f.session.dispose();
 });
 
 test("Claude 恢复前先确认 initialize 和 MCP bridge 就绪，再写用户消息", { timeout: 12_000 }, async t => {
@@ -198,6 +199,7 @@ test("Claude 恢复前先确认 initialize 和 MCP bridge 就绪，再写用户�
   const messages = f.stdinWrites.map(line => JSON.parse(line));
   assert.deepEqual(messages.map(message => message.type === "control_request" ? message.request.subtype : message.type), ["initialize", "mcp_status", "user"]);
   assert.equal(f.session.getSessionId(), "new-session");
+  await f.session.dispose();
 });
 
 test("Claude 必需 MCP 失败时不写用户消息", { timeout: 12_000 }, async t => {
@@ -207,6 +209,25 @@ test("Claude 必需 MCP 失败时不写用户消息", { timeout: 12_000 }, async
   assert.equal(result.ok, false);
   assert.deepEqual(f.stdinWrites.map(line => JSON.parse(line).type === "control_request" ? JSON.parse(line).request.subtype : JSON.parse(line).type), ["initialize", "mcp_status"]);
   assert.equal(f.session.getSessionId(), null);
+});
+
+test("Windows Claude 成功收口后有界回收仍占用 stdout 的进程树", {
+  skip: process.platform !== "win32", timeout: 12_000,
+}, async t => {
+  const f = await fixture(t, "stdin", false, undefined, true, { descendant: true, passThroughStdin: true });
+  await f.waitForOutput();
+  f.release();
+  const result = await f.outcome;
+  assert.equal(result.ok, true, result.ok ? undefined : String(result.error));
+  assert.equal(f.provider?.exitCode, null);
+  assert.equal(f.provider?.signalCode, null);
+  assert.equal(f.session.hasActiveTurn(), false);
+  const descendantPid = f.rawEvents.map(event => (event.data as { childPid?: number }).childPid).find(Boolean);
+  assert.ok(descendantPid);
+  await f.session.dispose();
+  assert.throws(() => process.kill(descendantPid, 0), { code: "ESRCH" });
+  assert.equal(f.session.canIdleDispose(), true);
+  assert.deepEqual(await fsp.readdir(f.root), []);
 });
 
 test("Claude 恢复后的 system.init 会校验原 session ID", { timeout: 12_000 }, async t => {
@@ -280,6 +301,7 @@ test("Claude 未取消的提示准备完成后正常发送，不被运行代切�
   const result = await f.outcome;
   assert.equal(result.ok, true, result.ok ? undefined : String(result.error));
   assert.equal(f.spawns, 1);
+  await f.session.dispose();
   assert.equal(f.session.canIdleDispose(), true);
 });
 

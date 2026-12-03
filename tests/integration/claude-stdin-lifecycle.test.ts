@@ -139,6 +139,25 @@ async function flushStdout(): Promise<void> {
   for (let index = 0; index < 10; index += 1) await nextTick();
 }
 
+test("Claude debug records stdin, stdout, stderr and result-to-close timing without frame contents", async t => {
+  t.mock.method(logger, "isDebugEnabled", () => true);
+  const h = await harness(t);
+  await flushStdout();
+  h.child.stderr.write("PRIVATE_STDERR_CONTENT\n");
+  h.emit({ type: "result", subtype: "success", result_index: 0, result: "PRIVATE_ENGINE_OUTPUT" });
+  await flushStdout();
+  h.child.emit("close", 0, null);
+  await h.done;
+  const logs = h.logs.filter(entry => entry.tag === "engine-interaction");
+  assert.ok(logs.some(entry => entry.message === "stdin.write"));
+  assert.ok(logs.some(entry => entry.message === "stdin.written"));
+  assert.ok(logs.some(entry => entry.message === "stdout.frame"));
+  assert.ok(logs.some(entry => entry.message === "stderr.line"));
+  assert.ok(logs.some(entry => entry.message === "process.close" &&
+    typeof (entry.data as { sinceRootResultMs?: unknown }).sinceRootResultMs === "number"));
+  assert.doesNotMatch(JSON.stringify(logs), /PRIVATE_STDERR_CONTENT|PRIVATE_ENGINE_OUTPUT/);
+});
+
 async function ask(h: Awaited<ReturnType<typeof harness>>, id = "ask") {
   const input = { questions: [{ question: "使用该方案？", header: "方案", options: [{ label: "同意", description: "执行" }], multiSelect: false }] };
   h.emit({ type: "assistant", message: { id: `${id}-message`, content: [{ type: "tool_use", id: `${id}-tool`, name: "AskUserQuestion", input }] } });
@@ -155,7 +174,7 @@ async function ask(h: Awaited<ReturnType<typeof harness>>, id = "ask") {
   assert.fail("AskUserQuestion request was not emitted");
 }
 
-/** 保留首次 write 回调，使用 argv 中的真实提示路径观察早期事件。 */
+/** 应答 MCP 预检，只挂起首条用户输入的写入回调。 */
 async function promptHarness(t: test.TestContext, bridge = false, executeHostTool?: () => Promise<any>) {
   const logs = captureFixtureLogs(t);
   const root = await fsp.mkdtemp(path.join(os.tmpdir(), "cf-claude-prompt-lifecycle-"));
@@ -168,13 +187,43 @@ async function promptHarness(t: test.TestContext, bridge = false, executeHostToo
   let confirmWrite: ((error?: Error | null) => void) | undefined;
   let writeStarted!: () => void;
   const writing = new Promise<void>(resolve => { writeStarted = resolve; });
+  const emit = (event: unknown) => child.stdout.write(`${JSON.stringify(event)}\n`);
+  let ready: Promise<string[]> | undefined;
   t.mock.method(child.stdin, "write", (...args: unknown[]) => {
+    const frame = JSON.parse(String(args[0]));
+    if (frame.type === "control_request") {
+      assert.ok(ready);
+      assert.ok(["initialize", "mcp_status"].includes(frame.request.subtype));
+      const confirm = args.at(-1) as (error?: unknown) => void;
+      void ready.then(toolNames => {
+        confirm();
+        emit({ type: "control_response", response: { subtype: "success", request_id: frame.request_id,
+          response: frame.request.subtype === "initialize" ? {} : {
+            mcpServers: [{ name: "aidt_runtime", status: "connected", tools: toolNames.map(name => ({ name })) }],
+          } } });
+      }, confirm);
+      return true;
+    }
+    assert.equal(frame.type, "user");
     confirmWrite = args.at(-1) as (error?: Error | null) => void;
     writeStarted();
     return true;
   });
   t.mock.method(os, "tmpdir", () => root);
-  const spawnMock = t.mock.method(childProcess, "spawn", () => child as any);
+  const spawnMock = t.mock.method(childProcess, "spawn", (_command, args: string[]) => {
+    if (bridge) {
+      ready = (async () => {
+        const config = JSON.parse(await fsp.readFile(args[args.indexOf("--mcp-config") + 1]!, "utf8"));
+        const env = config.mcpServers.aidt_runtime.env;
+        const registry = JSON.parse(await fsp.readFile(env.CODEFLOWAI_PLATFORM_TOOLS_REGISTRY_PATH, "utf8"));
+        const response = await fetch(`${env.CODEFLOWAI_PLATFORM_TOOLS_BRIDGE_URL}/ready`, { method: "POST",
+          headers: { authorization: `Bearer ${env.CODEFLOWAI_PLATFORM_TOOLS_BRIDGE_TOKEN}` } });
+        assert.deepEqual(await response.json(), { ok: true });
+        return registry.tools.map((tool: { name: string }) => tool.name);
+      })();
+    }
+    return child as any;
+  });
   const servers: http.Server[] = [];
   const createServer = http.createServer;
   t.mock.method(http, "createServer", (...args: Parameters<typeof http.createServer>) => {
@@ -193,7 +242,8 @@ async function promptHarness(t: test.TestContext, bridge = false, executeHostToo
     text: "test", images: [], model: "claude-sonnet-5", systemMessage: "真实私有提示正文",
     ...(bridge ? { toolRegistry: { tools: [{ toolsetId: "tools", toolsetName: "Tools", toolId: "test", name: "Test", description: "test", runtime: "node" as const, code: "", permissions: { requiresWrite: false } }] }, executeHostTool: executeHostTool ?? (async () => { throw new Error("must not execute"); }) } : {}),
   };
-  const send = () => session.sendMessage(input, { conversation() {}, raw() {} });
+  let flush: (() => Promise<void>) | undefined;
+  const send = () => session.sendMessage(input, { conversation() {}, raw() {}, flush: () => flush?.() ?? Promise.resolve() });
   const done = send();
   const outcome = done.then(value => { settled = true; return { ok: true as const, value }; }, error => { settled = true; return { ok: false as const, error: error as unknown }; });
   t.after(async () => {
@@ -213,8 +263,10 @@ async function promptHarness(t: test.TestContext, bridge = false, executeHostToo
   const args = spawnMock.mock.calls[0]!.arguments[1] as string[];
   const promptPath = args[args.indexOf("--append-system-prompt-file") + 1]!;
   assert.equal(await fsp.readFile(promptPath, "utf8"), "真实私有提示正文");
-  return { root, child, session, outcome, promptPath, logs, confirmWrite: confirmWrite!, send, servers, spawnMock, isSettled: () => settled,
-    emit: (event: unknown) => child.stdout.write(`${JSON.stringify(event)}\n`) };
+  return { root, child, session, outcome, promptPath, logs, confirmWrite: confirmWrite!, send, servers, spawnMock, isSettled: () => settled, emit,
+    /** 为当前回合设置可控的输出保存屏障。 */
+    setFlush(fn: () => Promise<void>) { flush = fn; },
+  };
 }
 
 test("平台工具致命回调保留kill失败，诊断只告警且HTTP保留原业务失败", async t => {
@@ -270,6 +322,7 @@ test("prompt release remembers close before initial stdin acknowledgment", async
 });
 
 test("prompt release preserves early child error before initial stdin acknowledgment", async t => {
+  usePosixSignals(t);
   const h = await promptHarness(t);
   const primary = Object.freeze(new Error("early-child-primary"));
   h.child.emit("error", primary);
@@ -291,16 +344,57 @@ test("prompt release preserves early child error before initial stdin acknowledg
   assert.deepEqual(await fsp.readdir(h.root), []);
 });
 
-test("prompt release keeps final-result files until real close and restores idle only after explicit disposal", async t => {
+test("confirmed Claude result completes before close and retains prompt files until cleanup", { timeout: 5_000 }, async t => {
   const h = await promptHarness(t);
+  let saved!: () => void;
+  const flush = new Promise<void>(resolve => { saved = resolve; });
+  h.setFlush(() => flush);
   h.confirmWrite();
-  for (let i = 0; !h.child.stdout.listenerCount("data") && i < 100; i++) await nextTick();
-  h.emit(result(0));
-  assert.equal(h.isSettled(), false);
+  h.emit(result(0, { is_error: false }));
+  try {
+    await flushStdout();
+    assert.equal(h.child.stdin.writableEnded, true);
+    assert.equal(h.isSettled(), false, "输出未保存时不能收口");
+  } finally {
+    saved();
+  }
+  await waitForPromptSettlement(h.outcome);
+  assert.equal(h.isSettled(), true, "确认成功的回合应独立于 close 收口");
+  assert.equal((await h.outcome).ok, true);
+  assert.equal(h.session.hasActiveTurn(), false);
+  assert.equal(await h.session.interrupt("turn_prompt_lifecycle"), false);
   assert.equal(h.session.canIdleDispose(), false);
   assert.equal(await fsp.readFile(h.promptPath, "utf8"), "真实私有提示正文");
   h.child.emit("close", 0, null);
+  await h.session.dispose();
+  assert.equal(h.session.canIdleDispose(), true);
+  assert.deepEqual(await fsp.readdir(h.root), []);
+});
+
+test("post-result cleanup failure keeps the completed turn and blocks the next spawn", { timeout: 5_000 }, async t => {
+  usePosixSignals(t);
+  const h = await promptHarness(t, true);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const kill = t.mock.method(h.child, "kill", () => false);
+  h.confirmWrite();
+  h.emit(result(0, { is_error: false }));
   assert.equal((await h.outcome).ok, true);
+
+  const next = assert.rejects(h.send(), { code: "claude_interrupt_unconfirmed" });
+  t.mock.timers.tick(2_999);
+  assert.equal(kill.mock.callCount(), 0);
+  assert.equal(h.spawnMock.mock.callCount(), 1);
+  t.mock.timers.tick(1);
+  await next;
+  assert.equal(kill.mock.callCount(), 1);
+  assert.equal(h.spawnMock.mock.callCount(), 1);
+  assert.equal(h.session.hasActiveTurn(), false);
+  assert.equal(h.session.canIdleDispose(), false);
+  assert.equal(h.servers[0]!.listening, false);
+  assert.equal(await fsp.readFile(h.promptPath, "utf8"), "真实私有提示正文");
+  h.child.emit("close", null, "SIGTERM");
+  await flushStdout();
+  await h.session.dispose();
   assert.equal(h.session.canIdleDispose(), true);
   assert.deepEqual(await fsp.readdir(h.root), []);
 });
@@ -373,6 +467,7 @@ test("prompt failure still preserves original bridge disposal Error after stoppi
 
 for (const stop of ["false", "throw"] as const) {
   test(`prompt release bounds unknown close once and preserves stop ${stop} with frozen stdin cause`, async t => {
+    usePosixSignals(t);
     const h = await promptHarness(t, true);
     const cause = Object.freeze(new Error("frozen-private-stdin"));
     const stopCause = Object.freeze(new Error("stop-private-cause"));
@@ -382,7 +477,7 @@ for (const stop of ["false", "throw"] as const) {
     await nextTick();
     const disposing = h.session.dispose().then(() => ({ ok: true as const }), error => ({ ok: false as const, error: error as unknown }));
     h.child.emit("exit", 1, null);
-    t.mock.timers.tick(4_999);
+    t.mock.timers.tick(2_999);
     await nextTick();
     assert.equal(h.isSettled(), false);
     assert.equal(await fsp.readFile(h.promptPath, "utf8"), "真实私有提示正文");
@@ -396,10 +491,11 @@ for (const stop of ["false", "throw"] as const) {
       const primary = outcome.error.errors[0] as Error & { requestOutcomeUnknown: boolean };
       assert.equal(primary.cause, cause);
       assert.equal(primary.requestOutcomeUnknown, true);
-      const cleanup = outcome.error.errors[1] as AggregateError & { code: string; retryable: boolean };
-      assert.equal(cleanup.code, "CLAUDE_PROMPT_CLOSE_UNCONFIRMED");
+      const cleanup = outcome.error.errors[1] as Error & { code: string; retryable: boolean };
+      assert.equal(cleanup.code, "claude_interrupt_unconfirmed");
       assert.equal(cleanup.retryable, false);
-      if (stop === "throw") assert.equal(cleanup.errors[1], stopCause);
+      if (stop === "throw") assert.equal(cleanup.cause, stopCause);
+      else assert.match(String(cleanup.cause), /未接受终止信号/);
     }
     assert.equal((await disposing).ok, false);
     assert.equal(kill.mock.callCount(), 1);
@@ -472,7 +568,6 @@ test("POSIX manual interrupt waits for Claude close before acknowledging success
 test("POSIX manual interrupt escalates once and rejects success if Claude never closes", async t => {
   usePosixSignals(t);
   const h = await harness(t);
-  h.expectFailure(error => (error as { code?: string }).code === "turn_interrupted");
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const kill = t.mock.method(h.child, "kill", () => true);
   const stopping = h.session.interrupt("test-turn" as any);
@@ -484,8 +579,14 @@ test("POSIX manual interrupt escalates once and rejects success if Claude never 
   assert.equal((kill.mock.calls[1] as any)?.arguments?.[0], "SIGKILL");
 
   t.mock.timers.tick(3_001);
-  await assert.rejects(stopping, (error: any) => error?.code === "claude_interrupt_unconfirmed");
+  let stopFailure: unknown;
+  await assert.rejects(stopping, (error: any) => {
+    stopFailure = error;
+    return error?.code === "claude_interrupt_unconfirmed";
+  });
   assert.equal(h.session.hasActiveTurn(), true, "未确认退出时不能伪造已停止");
+  h.expectFailure(error => error instanceof AggregateError
+    && error.cause?.code === "turn_interrupted" && error.errors.includes(stopFailure));
 });
 
 test("ds replay: intermediate result keeps confirmation pipe writable through both background notifications", async t => {
