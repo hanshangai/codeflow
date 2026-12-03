@@ -105,16 +105,64 @@ const query = ref("");
 function matchesVisibleThreadScope(thread: ThreadSummary, scope: ThreadListScope): boolean {
   return scope === "knowledge" ? isKnowledgeThread(thread) && !thread.archived : matchesThreadListScope(thread, scope);
 }
+/** 活动时间变化最多每 3 秒重排一次，避免流式输出期间列表频繁跳动。 */
+const SORT_REORDER_INTERVAL_MS = 3000;
+const sortGate = ref(0);
+let sortGateTimer: ReturnType<typeof setTimeout> | null = null;
+let sortGatePending = false;
+let lastSortGateAt = 0;
+let lastVisibleOrder: { gate: number; key: string; sort: ThreadListSort; ids: string[] } | null = null;
+
+function scheduleSortGate(): void {
+  const now = Date.now();
+  const wait = lastSortGateAt === 0 ? 0 : Math.max(0, SORT_REORDER_INTERVAL_MS - (now - lastSortGateAt));
+  if (wait === 0) {
+    lastSortGateAt = now;
+    sortGate.value += 1;
+    if (sortGateTimer) {
+      clearTimeout(sortGateTimer);
+      sortGateTimer = null;
+    }
+    sortGatePending = false;
+    return;
+  }
+  sortGatePending = true;
+  if (sortGateTimer) return;
+  sortGateTimer = setTimeout(() => {
+    sortGateTimer = null;
+    if (!sortGatePending) return;
+    sortGatePending = false;
+    lastSortGateAt = Date.now();
+    sortGate.value += 1;
+  }, wait);
+}
+
+/** 返回按当前排序排列的最新摘要数组；顺序受节流，对象本身始终取最新值。 */
+function sortVisibleThreads(threads: ThreadSummary[]): ThreadSummary[] {
+  const key = threads.map((thread) => `${thread.id}\u0000${thread.pinnedAt ?? 0}\u0000${thread.title}`).join("\u0001");
+  const sort = activeThreadSort.value;
+  const gate = sortGate.value;
+  let ids: string[];
+  if (lastVisibleOrder && lastVisibleOrder.gate === gate && lastVisibleOrder.key === key && lastVisibleOrder.sort === sort) {
+    ids = lastVisibleOrder.ids;
+  } else {
+    ids = [...threads].sort(compareThreadsForCurrentSort).map((thread) => String(thread.id));
+    lastVisibleOrder = { gate, key, sort, ids };
+  }
+  const byId = new Map(threads.map((thread) => [String(thread.id), thread]));
+  return ids.map((id) => byId.get(id)).filter((thread): thread is ThreadSummary => Boolean(thread));
+}
+
 const tabFilteredThreads = computed(() => {
   const filter = ui.threadFilterTab;
   const visible = chat.threads.filter((thread) => matchesVisibleThreadScope(thread, filter));
-  if (filter !== "knowledge" && filter !== "all") return visible;
+  if (filter !== "knowledge" && filter !== "all") return sortVisibleThreads(visible);
   const ids = new Set(visible.map((thread) => String(thread.id)));
   const search = query.value.trim().toLowerCase();
   const cached = Object.values(chat.extraThreadSummariesById)
     .filter((thread) => !isKnowledgeConversation(thread) && !ids.has(String(thread.id)) && matchesVisibleThreadScope(thread, filter)
       && (!search || thread.title.toLowerCase().includes(search)));
-  return [...visible, ...cached].sort(compareThreadsForCurrentSort);
+  return sortVisibleThreads([...visible, ...cached]);
 });
 const SERVER_SEARCH_DEBOUNCE_MS = 250;
 const CREATE_THREAD_UNGROUPED_GROUP_VALUE = "__ungrouped";
@@ -194,6 +242,11 @@ const activeThreadSort = computed<ThreadListSort>({
   get: () => normalizeThreadListSort(ui.threadListSort, "activity_desc"),
   set: (value) => { ui.setThreadListSort(value); },
 });
+
+/** 摘要活动时间变化时按 3 秒节流触发重排；排序选项变化由比较缓存立即生效。 */
+const threadSortSignature = computed(() => [...chat.threads, ...Object.values(chat.extraThreadSummariesById)]
+  .map((thread) => `${thread.id}:${thread.updatedAt}:${thread.pinnedAt ?? 0}:${thread.title}`).join("|"));
+watch(threadSortSignature, () => scheduleSortGate());
 
 const activeThreadSortOption = computed(() =>
   threadSortOptions.find((item) => item.value === activeThreadSort.value) ?? threadSortOptions[0]!,
@@ -751,6 +804,11 @@ onMounted(() => {
 });
 onBeforeUnmount(() => {
   clearSearchRefreshTimer();
+  if (sortGateTimer) {
+    clearTimeout(sortGateTimer);
+    sortGateTimer = null;
+  }
+  sortGatePending = false;
   listRef.value?.removeEventListener("scroll", onListScroll);
 });
 
