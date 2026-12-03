@@ -3343,6 +3343,8 @@ async function main(options?: { apiKeyOverride?: unknown }) {
           await withDatabase("startup-assets:reconcile", () => reconcileAssetDraftJobsOnStartup(scoped));
           await resumeThreadDeletions({ ...apiHandlerContext, db: scoped });
         } catch (error) {
+          // 关闭流程会先关闭 DB writer；此时启动恢复被中止不是工作区持久化故障。
+          if (shutdownRequested) return;
           pipeline.failWorkspace(workspaceId, error);
           markCurrentClientDaemonStartup("degraded");
           logger.error("event-writer", "workspace event recovery failed", { code: "LOCAL_EVENT_RECOVERY_FAILED", requestId: recoveryRequestId,

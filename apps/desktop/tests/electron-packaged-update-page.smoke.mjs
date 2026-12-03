@@ -353,7 +353,8 @@ async function runProfile(selected, root, fixture, report, reopen = false) {
     assert.deepEqual(rendererErrors, []); fixture?.assertHealthy();
     boundaryResult = await application.evaluate(() => ({ errors: globalThis.__updatePageBoundary.errors, unexpected: globalThis.__updatePageBoundary.unexpected }));
     assert.deepEqual(boundaryResult.unexpected, []);
-    if (fixture && !reopen) assert.ok(boundaryResult.errors.some(item => item.title === "CodeFlow 更新失败"));
+    // 更新失败必须保留在页面状态和日志中，但不能用原生模态框阻塞主线程。
+    if (fixture && !reopen) assert.deepEqual(boundaryResult.errors, []);
     report.launches.push({ reopen, rendererErrors, dialogs: boundaryResult, runtimePid: runtime.pid, deviceId: state.deviceId,
       viewport: await page.evaluate(() => ({ width: innerWidth, height: innerHeight })), route: page.url() });
   }, async () => {

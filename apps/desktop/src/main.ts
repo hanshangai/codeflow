@@ -1001,19 +1001,15 @@ if (process.versions.electron) {
               return pending;
             }, reminderNotifications);
           },
-          /** 恢复前只记录首错；最终失败仍弹框，写入失败继续交回调用方。 */
+          /** 更新失败只记录并做非阻塞提示，不能用原生模态框卡住 Electron 主线程。 */
           onUpdateError: (error, context) => {
             const details = { ...context, errorCode: readDesktopErrorCode(error) };
-            if (context.logOnly) {
+            try {
               recordDesktopError(dataDir, error, details);
               if (error instanceof Error) preloggedDesktopErrors.add(error);
-              return;
-            }
-            showDesktopError(dataDir, "CodeFlow 更新失败", error, details);
-            // 窗口隐藏或已关闭时补系统通知，避免用户错过失败。
-            if (!normalWindow || normalWindow.isDestroyed() || !normalWindow.isVisible()) {
-              notifyDesktopUpdate("CodeFlow 更新失败", "更新未完成，请打开应用查看诊断。", dataDir);
-            }
+            } catch (logError) { console.error("[DESKTOP_UPDATE_ERROR_LOG_FAILED]", logError); }
+            if (context.logOnly) return;
+            notifyDesktopUpdate("CodeFlow 更新失败", "更新未完成，请打开应用查看诊断。", dataDir);
           },
           onUpdateRetry: (context) => recordDesktopError(dataDir, context.error,
             { ...context, errorCode: "DESKTOP_UPDATE_RETRY_SCHEDULED" }),
