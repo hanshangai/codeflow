@@ -7,6 +7,7 @@ import { snapshotDesktopStartupMode, snapshotDesktopStartupReady, type DesktopSt
 import type { DesktopRuntimeState, ReleaseBundleManifest } from "./contracts.js";
 import { augmentMacOSGuiPath } from "./macosPath.js";
 import { processSnapshot } from "./windowsProcessIdentity.js";
+import { appendDesktopDiagnosticRecord } from "./desktopDiagnosticLog.js";
 
 export type ClientRuntimeSnapshot = DesktopRuntimeState & {
   pid: number | null;
@@ -698,8 +699,7 @@ function recordRuntimeError(filePath: string, record: {
   terminalId?: string | null;
 }): void {
   try {
-    fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    fs.appendFileSync(filePath, `${JSON.stringify({ at: new Date().toISOString(), ...record })}\n`, "utf8");
+    appendDesktopDiagnosticRecord(filePath, "error", { at: new Date().toISOString(), ...record }, { bypassLevel: true });
   } catch (error) {
     throw new AggregateError([error], "CLIENT_RUNTIME_ERROR_LOG_FAILED");
   }

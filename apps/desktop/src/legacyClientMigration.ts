@@ -5,6 +5,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import type { DesktopMigrationAccount, DesktopMigrationProgress, DesktopMigrationState } from "@codeflowai/shared";
 import { signDevicePayload, type DeviceIdentity } from "./deviceIdentity.js";
 import { createDesktopUpdateTransport } from "./updateTransport.js";
+import { appendDesktopDiagnosticRecord } from "./desktopDiagnosticLog.js";
 
 type AccountSource = { sourceClientId: string; apiKey: string; serverWs: string };
 export type LegacyMigrationRequest = {
@@ -86,25 +87,25 @@ export function createLegacyClientMigration(input: {
     const logDir = path.join(input.dataDir, "logs");
     fs.mkdirSync(logDir, { recursive: true });
     const context = migrationDiagnosticFields((error as { context?: unknown } | null)?.context);
-    fs.appendFileSync(path.join(logDir, "legacy-client-migration.jsonl"), JSON.stringify({ time: new Date().toISOString(),
+    appendDesktopDiagnosticRecord(path.join(logDir, "legacy-client-migration.jsonl"), "error", { time: new Date().toISOString(),
       errorCode: code, requestId: typeof context.requestId === "string" ? context.requestId : record.migrationId ?? "legacy-discovery",
       migrationId: record.migrationId,
       sourceClientId: source?.sourceClientId ?? null, targetClientId: record.targetClientId, stage,
       context,
-      rootCause: redact(error instanceof Error ? error.message : String(error)).slice(0, 1000) }) + "\n", "utf8");
+      rootCause: redact(error instanceof Error ? error.message : String(error)).slice(0, 1000) });
   };
   /** 不适用只记录一次判别事实；日志写入失败降级到 stderr，不阻断正常启动。 */
   const logTargetInUse = (evidence: NonNullable<LegacyMigrationResult["targetInUse"]>): void => {
     try {
       const logDir = path.join(input.dataDir, "logs");
       fs.mkdirSync(logDir, { recursive: true });
-      fs.appendFileSync(path.join(logDir, "legacy-client-migration.jsonl"), JSON.stringify({
+      appendDesktopDiagnosticRecord(path.join(logDir, "legacy-client-migration.jsonl"), "info", {
         time: new Date().toISOString(), errorCode: "TARGET_IN_USE", requestId: "legacy-discovery",
         migrationId: null, sourceClientId: null, targetClientId: record.targetClientId, stage: "discover",
         targetInUse: { reason: evidence.reason, ...(evidence.table ? { table: evidence.table } : {}),
           ...(evidence.workspaceCount === undefined ? {} : { workspaceCount: evidence.workspaceCount }) },
         event: { category: "desktop", action: "legacy_client_migration", outcome: "not_applicable" },
-      }) + "\n", "utf8");
+      });
     } catch (error) {
       process.stderr.write(`${JSON.stringify({ errorCode: "TARGET_IN_USE_LOG_WRITE_FAILED",
         rootCause: { type: error instanceof Error ? error.name : typeof error } })}\n`);
@@ -140,12 +141,12 @@ export function createLegacyClientMigration(input: {
       if (progressKey !== lastProgressKey) {
         const logDir = path.join(input.dataDir, "logs");
         fs.mkdirSync(logDir, { recursive: true });
-        fs.appendFileSync(path.join(logDir, "legacy-client-migration.jsonl"), JSON.stringify({
+        appendDesktopDiagnosticRecord(path.join(logDir, "legacy-client-migration.jsonl"), "info", {
           time: new Date().toISOString(), requestId: record.migrationId ?? "legacy-discovery", migrationId: record.migrationId,
           sourceClientId: source?.sourceClientId ?? null, targetClientId: record.targetClientId, stage: value.stage,
           completed: value.completed, total: value.total, ...detail,
           event: { category: "desktop", action: "legacy_client_migration", outcome: "progress" },
-        }) + "\n", "utf8");
+        });
         lastProgressKey = progressKey;
       }
     } else lastProgressKey = undefined;

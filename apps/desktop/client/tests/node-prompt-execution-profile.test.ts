@@ -360,8 +360,8 @@ test("node Profile legal log filtering keeps the original retry policy without d
   const f = profileNodeFixture(t, { maxRetries: 2, failPolicy: "skip" });
   const damaged = new DatabaseSync(path.join(f.root, ".codeflowai/workspace.db"));
   try { damaged.exec("ALTER TABLE workspace_execution_profiles RENAME TO damaged_profiles"); } finally { damaged.close(); }
-  const level = process.env.CODEFLOWAI_CLIENT_LOG_LEVEL; process.env.CODEFLOWAI_CLIENT_LOG_LEVEL = "fatal";
-  try { await f.execute(); } finally { if (level === undefined) delete process.env.CODEFLOWAI_CLIENT_LOG_LEVEL; else process.env.CODEFLOWAI_CLIENT_LOG_LEVEL = level; }
+  const level = process.env.CODEFLOWAI_LOG_LEVEL; process.env.CODEFLOWAI_LOG_LEVEL = "fatal";
+  try { await f.execute(); } finally { if (level === undefined) delete process.env.CODEFLOWAI_LOG_LEVEL; else process.env.CODEFLOWAI_LOG_LEVEL = level; }
   const state = f.db.orchInstances.get(f.instance.id)!.nodeStates[f.node.id]!;
   assert.equal(state.status, "ready"); assert.equal(state.retryCount, 1); assert.equal(state.attemptNo, 2);
   assert.equal(f.sent.length, 0); assert.equal(f.db.orchPromptSnapshots.listByNode(f.instance.id, f.node.id).length, 0);

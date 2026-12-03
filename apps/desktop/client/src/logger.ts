@@ -27,7 +27,7 @@ export const CLIENT_LOG_DEFAULT_RETENTION_DAYS = 7;
 const MANAGED_CLIENT_LOG_FILE_PATTERN = /^(client|client-daemon)(?:[-.][\w.-]+)?\.log(?:\.\d+)?$/i;
 
 const CLIENT_LOG_ENV = {
-  levelKeys: ["CODEFLOWAI_CLIENT_LOG_LEVEL", "CODEFLOWAI_LOG_LEVEL"],
+  levelKeys: ["CODEFLOWAI_LOG_LEVEL"],
   logDirKeys: ["CODEFLOWAI_CLIENT_LOG_DIR"],
   logFileKeys: ["CODEFLOWAI_CLIENT_LOG_FILE"],
   rotateFrequencyKeys: ["CODEFLOWAI_CLIENT_LOG_ROTATE_FREQUENCY", "CODEFLOWAI_LOG_ROTATE_FREQUENCY"],

@@ -414,10 +414,10 @@ for (const resource of ["workspace-log", "git-exclude"] as const) {
 }
 
 test("workspace logging respects migration reservation, filtering and ClientDb closing", t => {
-  const f = fixture(t), previous = process.env.CODEFLOWAI_CLIENT_LOG_LEVEL;
-  process.env.CODEFLOWAI_CLIENT_LOG_LEVEL = "fatal";
+  const f = fixture(t), previous = process.env.CODEFLOWAI_LOG_LEVEL;
+  process.env.CODEFLOWAI_LOG_LEVEL = "fatal";
   try { f.db.writeWorkspaceLog(f.aId, { level: "error", tag: "prefs", message: "filtered" }); }
-  finally { if (previous === undefined) delete process.env.CODEFLOWAI_CLIENT_LOG_LEVEL; else process.env.CODEFLOWAI_CLIENT_LOG_LEVEL = previous; }
+  finally { if (previous === undefined) delete process.env.CODEFLOWAI_LOG_LEVEL; else process.env.CODEFLOWAI_LOG_LEVEL = previous; }
   assert.equal(fs.existsSync(path.join(f.a, ".codeflowai")), false);
   const release = f.gate.restoreMigration(f.aId, "reserved");
   try { assert.throws(() => f.db.writeWorkspaceLog(f.aId, { level: "error", tag: "prefs", message: "blocked" })); }
@@ -428,15 +428,15 @@ test("workspace logging respects migration reservation, filtering and ClientDb c
 });
 
 test("prefs legally filtered failure still marks and returns the original 500 without a log file", t => {
-  const f = fixture(t), previous = process.env.CODEFLOWAI_CLIENT_LOG_LEVEL, responses: any[] = [];
+  const f = fixture(t), previous = process.env.CODEFLOWAI_LOG_LEVEL, responses: any[] = [];
   let marked = 0;
   t.mock.method(WorkspacePrefsRepo.prototype, "listByWorkspace", () => { throw new Error("filtered-business"); });
-  process.env.CODEFLOWAI_CLIENT_LOG_LEVEL = "fatal";
+  process.env.CODEFLOWAI_LOG_LEVEL = "fatal";
   try {
     handleWorkspacePrefsGet({ db: f.db, workspaces: new Map([[f.aId, f.a]]), onApiFailureLogged: () => { marked++; },
       send: (response: unknown) => { responses.push(response); } } as unknown as ApiHandlerContext,
     { t: "api.req", id: "filtered-prefs", method: "workspacePrefs.get", body: { workspaceId: f.aId } } as ApiRequestMessage);
-  } finally { if (previous === undefined) delete process.env.CODEFLOWAI_CLIENT_LOG_LEVEL; else process.env.CODEFLOWAI_CLIENT_LOG_LEVEL = previous; }
+  } finally { if (previous === undefined) delete process.env.CODEFLOWAI_LOG_LEVEL; else process.env.CODEFLOWAI_LOG_LEVEL = previous; }
   assert.equal(marked, 1); assert.equal(responses.length, 1); assert.equal(responses[0].status, 500);
   assert.deepEqual(fs.readdirSync(path.join(f.a, ".codeflowai")).filter(name => name.endsWith(".log")), []);
 });

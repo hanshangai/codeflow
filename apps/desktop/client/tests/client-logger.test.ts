@@ -155,8 +155,8 @@ test("workspace size interpretation matches finite pino-roll values and rejects 
   } finally { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; }
 });
 
-test("workspace policy retains Client key precedence and ignores application DIR and FILE", t => {
-  const f = workspaceLogs(t, { CODEFLOWAI_LOG_LEVEL: "fatal", CODEFLOWAI_CLIENT_LOG_LEVEL: "error",
+test("workspace policy uses the unified log level and ignores application DIR and FILE", t => {
+  const f = workspaceLogs(t, { CODEFLOWAI_LOG_LEVEL: "error",
     CODEFLOWAI_LOG_ROTATE_SIZE: "999m", CODEFLOWAI_CLIENT_LOG_ROTATE_SIZE: "1b",
     CODEFLOWAI_LOG_RETENTION_COUNT: "7", CODEFLOWAI_CLIENT_LOG_RETENTION_COUNT: "1",
     CODEFLOWAI_CLIENT_LOG_DIR: path.join(os.tmpdir(), "must-not-create-workspace-log-here"), CODEFLOWAI_CLIENT_LOG_FILE: "ignored.log" });
@@ -294,7 +294,7 @@ test("workspace fsync and close double failure retains both causes and never cle
 });
 
 test("workspace format filtering and invalid capacity have zero workspace file effects", t => {
-  const f = workspaceLogs(t, { CODEFLOWAI_CLIENT_LOG_LEVEL: "fatal", CODEFLOWAI_CLIENT_LOG_ROTATE_SIZE: "1..2m" });
+  const f = workspaceLogs(t, { CODEFLOWAI_LOG_LEVEL: "fatal", CODEFLOWAI_CLIENT_LOG_ROTATE_SIZE: "1..2m" });
   assert.equal(formatWorkspaceLogEntry({ level: "error", tag: "prefs", message: "filtered" }), undefined);
   assert.throws(() => f.write(), /Invalid log rotate size/);
   assert.equal(fsSync.existsSync(path.join(f.directory, ".codeflowai")), false);

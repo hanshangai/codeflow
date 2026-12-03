@@ -5,12 +5,27 @@ import { assertUpdateFailureRecord, assertDesktopUpdateFailureRecord, digestUpda
   type UpdateFailureContext, type UpdateFailureRecord, type ShellUpdateFailureRecord, type DesktopUpdateFailureRecord, type UpdateFailureAck } from "@codeflowai/shared/desktop-update-failure";
 export type { UpdateFailureContext, UpdateFailureRecord, ShellUpdateFailureRecord, DesktopUpdateFailureRecord, UpdateFailureAck } from "@codeflowai/shared/desktop-update-failure";
 type Recovery = UpdateFailureRecord["recovery"];
+const MAX_JOURNAL_BYTES = 5 * 1024 * 1024;
+const MAX_RETAINED_RECORDS = 1_000;
+
+/** Windows 不支持目录 fsync；POSIX 上确保 rename 本身也已落盘。 */
+function syncParentDirectory(filePath: string): void {
+  if (process.platform === "win32") return;
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(path.dirname(filePath), "r");
+    fs.fsyncSync(fd);
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
 
 /** 设备记录与业务正文分离；同一文件追加失败及确认，不另存一份待报正文。 */
 export function createUpdateFailureJournal(rootDir: string) {
   const filePath = path.join(path.resolve(rootDir), "errors.jsonl");
   let flushing = false;
   let unusable: Error | null = null;
+  let compactionBlocked = false;
 
   /** 只管理同步日志操作；始终尝试关闭，关闭失败时保留此前抛出的任意值。 */
   const withJournalFile = (flags: "a" | "r+", operation: (fd: number) => void): void => {
@@ -38,9 +53,51 @@ export function createUpdateFailureJournal(rootDir: string) {
     });
   };
 
+  /** 证据日志达到容量上限时保留全部待报和最近历史，避免 ACK 行无限增长。 */
+  const compactIfOversized = (): void => {
+    let size: number;
+    try { size = fs.statSync(filePath).size; }
+    catch (error) { if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return; throw error; }
+    if (size <= MAX_JOURNAL_BYTES) return;
+    const { failures, pending } = readRecords();
+    const pendingIds = new Set(pending.map(record => record.errorId));
+    const keep = new Set(failures.slice(-MAX_RETAINED_RECORDS).map(record => record.errorId));
+    for (const id of pendingIds) keep.add(id);
+    const lines: string[] = [];
+    for (const record of failures) {
+      if (!keep.has(record.errorId)) continue;
+      lines.push(JSON.stringify(record));
+      if (!pendingIds.has(record.errorId)) lines.push(JSON.stringify({ schemaVersion: 1, kind: "ack",
+        errorId: record.errorId, deviceId: record.deviceId, payloadSha256: record.payloadSha256 }));
+    }
+    const temporary = `${filePath}.${process.pid}.${crypto.randomUUID()}.tmp`;
+    let fd: number | undefined;
+    try {
+      fd = fs.openSync(temporary, "w", 0o600);
+      fs.writeFileSync(fd, lines.length ? `${lines.join("\n")}\n` : "", "utf8");
+      fs.fsyncSync(fd);
+    } finally {
+      if (fd !== undefined) fs.closeSync(fd);
+    }
+    try { fs.renameSync(temporary, filePath); syncParentDirectory(filePath); }
+    catch (error) {
+      try { fs.unlinkSync(temporary); } catch { /* 报告原 rename 失败 */ }
+      throw error;
+    }
+  };
+
   /** 不可用时拒写；追加同步失败恢复原长度，回滚失败保留双因，不能伪造确认。 */
   const append = (value: unknown): void => {
     if (unusable) throw new Error("DESKTOP_UPDATE_JOURNAL_UNAVAILABLE", { cause: unusable });
+    if (!compactionBlocked) {
+      try { compactIfOversized(); }
+      catch (error) {
+        if (!(error && typeof error === "object" && (error as { code?: unknown }).code === "DESKTOP_UPDATE_JOURNAL_INVALID")) throw error;
+        compactionBlocked = true;
+        process.stderr.write(`${JSON.stringify({ code: "DESKTOP_UPDATE_JOURNAL_COMPACTION_SKIPPED",
+          rootCause: error instanceof Error ? error.message : String(error) })}\n`);
+      }
+    }
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     withJournalFile("a", fd => {
       const beforeSize = fs.fstatSync(fd).size;

@@ -18,6 +18,7 @@ import { verifyShellReleaseArtifact } from "./shellReleaseArtifact.js";
 import { resolveActiveRelease, resolveBaselineRelease } from "./releaseBundleCoordinator.js";
 import type { ShellUpdateFileOwnerScope } from "./shellUpdateFileCoordinator.js";
 import { createUpdateFailureJournal } from "./updateFailureJournal.js";
+import { appendDesktopDiagnosticRecord } from "./desktopDiagnosticLog.js";
 
 type HelperBoundary = {
   snapshot: typeof processSnapshot;
@@ -662,12 +663,12 @@ async function logHelper(dataDir: string, errorCode: string, attempt: ShellUpdat
   const directory = path.join(dataDir, "logs"); await fs.mkdir(directory, { recursive: true });
   const id = cause instanceof Error ? Object.getOwnPropertyDescriptor(cause, "requestId")?.value : undefined;
   const helper = attempt?.recovery?.helper ?? attempt?.helper;
-  await fs.appendFile(path.join(directory, "desktop-errors.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), errorCode,
+  appendDesktopDiagnosticRecord(path.join(directory, "desktop-errors.jsonl"), "error", { at: new Date().toISOString(), errorCode,
     requestId: attempt?.requestId ?? (typeof id === "string" && /^[A-Za-z0-9][A-Za-z0-9._:+-]{0,127}$/u.test(id) ? id : crypto.randomUUID()),
     shellId: attempt?.target.shellId, revision: attempt?.revision, phase: attempt?.phase, dataDir, processId: process.pid,
     helper: helper ? { pid: helper.pid, parentPid: helper.parentPid, created: helper.created } : undefined,
     recoveryDirection: attempt?.recovery?.direction, claimedFromRevision: attempt?.recovery?.claimedFromRevision, rootCause: codes,
-    ...(processIdentityConflicts.length ? { processIdentityConflicts } : {}), ...(inventoryFailures.length ? { inventoryFailures } : {}), ...extra })}\n`, "utf8");
+    ...(processIdentityConflicts.length ? { processIdentityConflicts } : {}), ...(inventoryFailures.length ? { inventoryFailures } : {}), ...extra }, { bypassLevel: true });
 }
 
 /** 脚本处理边界只记一次；事实读取或落日志失败也必须保留原始helper根因。 */

@@ -146,9 +146,9 @@ for (const logging of [undefined, new Error("PRIVATE_MIGRATION_LOG")] as const) 
 }
 
 test("Profile API legal log filtering still marks and sends its original failure", async t => {
-  const f = apiFixture(t), previous = process.env.CODEFLOWAI_CLIENT_LOG_LEVEL;
-  process.env.CODEFLOWAI_CLIENT_LOG_LEVEL = "fatal";
-  t.after(() => { if (previous === undefined) delete process.env.CODEFLOWAI_CLIENT_LOG_LEVEL; else process.env.CODEFLOWAI_CLIENT_LOG_LEVEL = previous; });
+  const f = apiFixture(t), previous = process.env.CODEFLOWAI_LOG_LEVEL;
+  process.env.CODEFLOWAI_LOG_LEVEL = "fatal";
+  t.after(() => { if (previous === undefined) delete process.env.CODEFLOWAI_LOG_LEVEL; else process.env.CODEFLOWAI_LOG_LEVEL = previous; });
   t.mock.method(WorkspaceExecutionProfileRepo.prototype, "get", () => { throw new Error("private"); });
   await f.call("workspaceExecutionProfile.get");
   assert.equal(f.responses[0].status, 500); assert.equal(f.marked(), 1); assert.equal(logRows(path.join(f.a, ".codeflowai")).length, 0);

@@ -306,9 +306,17 @@ function errorCodeOf(value: unknown): string | null {
   return match?.[1] ?? null;
 }
 
-/** 读取最近的结构化错误摘要；失败不阻断崩溃证据，但以固定原因码显式标记。 */
+/** 读取最近的结构化错误摘要；桌面壳错误和 Client 运行时错误合并排序。 */
 function readRecentErrors(dataDir: string): { errors: DesktopCrashRecentError[]; failed: boolean } {
-  const filePath = path.join(dataDir, "logs", "desktop-errors.jsonl");
+  const results = ["desktop-errors.jsonl", "desktop-runtime-errors.jsonl"]
+    .map(name => readRecentErrorFile(path.join(dataDir, "logs", name)));
+  const errors = results.flatMap(result => result.errors)
+    .sort((left, right) => Date.parse(left.at) - Date.parse(right.at));
+  return { errors: errors.slice(-12), failed: results.some(result => result.failed) };
+}
+
+/** 只读单个错误日志尾部窗口；失败不阻断崩溃证据，但以固定原因码显式标记。 */
+function readRecentErrorFile(filePath: string): { errors: DesktopCrashRecentError[]; failed: boolean } {
   try {
     const stat = fs.statSync(filePath);
     if (!stat.isFile()) return { errors: [], failed: true };
@@ -341,7 +349,7 @@ function readRecentErrors(dataDir: string): { errors: DesktopCrashRecentError[];
           method: typeof value.method === "string" && METHOD.test(value.method) ? value.method : null });
       } catch { corrupt = true; }
     }
-    return { errors: errors.slice(-12), failed: corrupt };
+    return { errors, failed: corrupt };
   } catch (error) {
     if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") return { errors: [], failed: false };
     return { errors: [], failed: true };

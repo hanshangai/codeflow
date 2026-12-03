@@ -1,15 +1,26 @@
+import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import type { Stats } from "node:fs";
 import path from "node:path";
-import { assertDesktopUpdateReceipt, digestDesktopUpdateReceipt, type DesktopUpdateReceipt, type DesktopUpdateReceiptAck } from "@codeflowai/shared/desktop-update-receipt";
+import { assertDesktopUpdateReceipt, digestDesktopUpdateReceipt, toDesktopUpdateReceiptAck, type DesktopUpdateReceipt, type DesktopUpdateReceiptAck } from "@codeflowai/shared/desktop-update-receipt";
 
 type Line = { kind: "receipt"; receipt: DesktopUpdateReceipt } | { kind: "ack"; ack: DesktopUpdateReceiptAck };
+const MAX_JOURNAL_BYTES = 5 * 1024 * 1024;
+const MAX_RETAINED_RECORDS = 1_000;
+
+/** Windows 不支持目录 fsync；POSIX 上确保 rename 本身也已落盘。 */
+async function syncParentDirectory(filePath: string): Promise<void> {
+  if (process.platform === "win32") return;
+  const handle = await fs.open(path.dirname(filePath), "r");
+  try { await handle.sync(); } finally { await handle.close(); }
+}
 
 /** 持久化阶段回执与精确确认；损坏日志显式失败，不跳过未知记录。 */
 export function createUpdateReceiptJournal(rootDir: string) {
   const filePath = path.join(path.resolve(rootDir), "update-receipts.jsonl");
   let flushing = false;
   let unavailable: AggregateError | undefined;
+  let compactionBlocked = false;
   let lock: Promise<void> = Promise.resolve();
   const key = (value: Pick<DesktopUpdateReceipt, "deviceId" | "requestId" | "stage">): string => `${value.deviceId}|${value.requestId}|${value.stage}`;
 
@@ -23,8 +34,46 @@ export function createUpdateReceiptJournal(rootDir: string) {
     finally { release(); }
   };
 
+  /** 达到容量上限时保留全部待报和最近历史，避免回执与 ACK 行无限增长。 */
+  const compactIfOversized = async (): Promise<void> => {
+    let size: number;
+    try { size = (await fs.stat(filePath)).size; }
+    catch (error) { if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return; throw error; }
+    if (size <= MAX_JOURNAL_BYTES) return;
+    const state = await readUnlocked();
+    const ids = [...state.records.keys()], acknowledged = ids.filter(id => state.acknowledged.has(id));
+    const keep = new Set([...ids.filter(id => !state.acknowledged.has(id)), ...acknowledged.slice(-MAX_RETAINED_RECORDS)]);
+    const lines: string[] = [];
+    for (const id of ids) {
+      if (!keep.has(id)) continue;
+      const receipt = state.records.get(id)!;
+      lines.push(JSON.stringify({ kind: "receipt", receipt }));
+      if (state.acknowledged.has(id)) lines.push(JSON.stringify({ kind: "ack", ack: toDesktopUpdateReceiptAck(receipt) }));
+    }
+    const temporary = `${filePath}.${process.pid}.${crypto.randomUUID()}.tmp`;
+    const handle = await fs.open(temporary, "w", 0o600);
+    try {
+      await handle.writeFile(lines.length ? `${lines.join("\n")}\n` : "", "utf8");
+      await handle.sync();
+    } finally { await handle.close(); }
+    try { await fs.rename(temporary, filePath); await syncParentDirectory(filePath); }
+    catch (error) {
+      try { await fs.unlink(temporary); } catch { /* 报告原 rename 失败 */ }
+      throw error;
+    }
+  };
+
   /** 追加失败恢复原长度；回滚无法确认时禁用原日志，主次因均向上传递。 */
   const append = async (value: Line): Promise<void> => {
+    if (!compactionBlocked) {
+      try { await compactIfOversized(); }
+      catch (error) {
+        if (!(error instanceof Error && error.message.startsWith("DESKTOP_UPDATE_RECEIPT_JOURNAL_INVALID:"))) throw error;
+        compactionBlocked = true;
+        process.stderr.write(`${JSON.stringify({ code: "DESKTOP_UPDATE_RECEIPT_COMPACTION_SKIPPED",
+          rootCause: error instanceof Error ? error.message : String(error) })}\n`);
+      }
+    }
     await fs.mkdir(path.dirname(filePath), { recursive: true });
     const file = await fs.open(filePath, "a", 0o600);
     let failure: { cause: unknown } | undefined;

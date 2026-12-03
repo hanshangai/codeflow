@@ -15,6 +15,7 @@ import { createReminderNotificationCenter, type ReminderNotificationCenter } fro
 import { resolveClientCliRuntime } from "./clientRuntime.js";
 import { createLegacyClientMigration, resolveLegacyClientMigrationWorker, cancelLegacyMigrationAccountForUninstall } from "./legacyClientMigration.js";
 import { createDesktopCrashCapture } from "./crashReportCapture.js";
+import { appendDesktopDiagnosticRecord } from "./desktopDiagnosticLog.js";
 import type { DesktopBridgeApi } from "./contracts.js";
 import { loadWeb, loadStartupWeb, updateStartupWeb } from "./webLoader.js";
 import { readDesktopRepairDownloadUrl, readInstalledUpdateOrigin } from './updateConfiguration.js';
@@ -1479,7 +1480,7 @@ function recordDesktopError(dataDir: string, error: unknown, context?: DesktopEr
   if (error instanceof Error && preloggedDesktopErrors.has(error)) return;
   const filePath = path.join(dataDir, "logs", "desktop-errors.jsonl");
   const safe = snapshotShellHandoffErrorContext(error);
-  const line = `${JSON.stringify({
+  const record = {
     at: new Date().toISOString(), errorCode: context?.errorCode ?? readDesktopErrorCode(error, 'DESKTOP_OPERATION_FAILED'), requestId: context?.requestId ?? safe.requestId ?? crypto.randomUUID(),
     channel: context?.channel, method: context?.method, updateRequestId: context?.updateRequestId, registrationRequestId: context?.registrationRequestId,
     deviceId: context?.deviceId, releaseId: context?.releaseId, recoveredReleaseId: context?.recoveredReleaseId,
@@ -1491,12 +1492,9 @@ function recordDesktopError(dataDir: string, error: unknown, context?: DesktopEr
     inventoryFailures: safe.inventoryFailures,
     maintenanceRequestId: context?.maintenanceRequestId, clientId: context?.clientId, oldDeviceId: context?.oldDeviceId, nextDeviceId: context?.nextDeviceId,
     mode: context?.mode, maintenancePhase: context?.maintenancePhase, maintenanceStage: context?.maintenanceStage,
-  })}\n`;
-  if (context?.startupDiagnostic) appendDesktopStartupDiagnostic(dataDir, line);
-  else {
-    fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    fs.appendFileSync(filePath, line, "utf8");
-  }
+  };
+  if (context?.startupDiagnostic) appendDesktopStartupDiagnostic(dataDir, JSON.stringify({ ...record, level: "error" }), { bypassLevel: true });
+  else appendDesktopDiagnosticRecord(filePath, "error", record, { bypassLevel: true });
 }
 
 /** 错误码只取结构化短码，未知错误使用所属边界给定的固定码。 */

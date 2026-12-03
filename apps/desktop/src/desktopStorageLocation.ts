@@ -7,6 +7,7 @@ import os from "node:os";
 import crypto from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { readDeviceIdentity } from "./deviceIdentity.js";
+import { prepareDesktopDiagnosticLine } from "./desktopDiagnosticLog.js";
 import { GENERATED_FILES } from "./desktopRemovalPaths.js";
 
 const APP_ID = "ai.codeflow.codeflowai";
@@ -662,7 +663,7 @@ export async function completeDesktopReinstallLocation(location: DesktopStorageL
 }
 
 /** 启动拒绝只写固定profile日志，逐级拒绝链接，写入与关闭故障均保留。 */
-export function appendDesktopStartupDiagnostic(userDataDir: string, line: string): void {
+export function appendDesktopStartupDiagnostic(userDataDir: string, line: string, options: { bypassLevel?: boolean } = {}): void {
   const assertPath = (target: string): void => {
     const root = path.parse(target).root;
     let current = root;
@@ -684,6 +685,11 @@ export function appendDesktopStartupDiagnostic(userDataDir: string, line: string
   try { before = syncFs.lstatSync(log); }
   catch (cause) { if ((cause as NodeJS.ErrnoException).code !== "ENOENT") throw cause; }
   if (before && !sameFile(before, before)) fail("DESKTOP_STORAGE_FILE_INVALID");
+  const prepared = prepareDesktopDiagnosticLine(log, line, "info", options);
+  if (!prepared) return;
+  // 滚动可能把基础文件改名为 .1；打开前重新读取当前目标身份。
+  try { before = syncFs.lstatSync(log); }
+  catch (cause) { if ((cause as NodeJS.ErrnoException).code !== "ENOENT") throw cause; before = undefined; }
   const file = syncFs.openSync(log, constants.O_WRONLY | constants.O_APPEND | (before ? 0 : constants.O_CREAT | constants.O_EXCL)
     | (constants.O_NOFOLLOW ?? 0), 0o600);
   let failure: { cause: unknown } | undefined;
@@ -692,7 +698,7 @@ export function appendDesktopStartupDiagnostic(userDataDir: string, line: string
     const currentDirectory = syncFs.lstatSync(directory), opened = syncFs.fstatSync(file);
     if (directoryBefore.dev !== currentDirectory.dev || directoryBefore.ino !== currentDirectory.ino
       || !sameFile(opened, opened) || (before && !sameFile(before, opened)) || !sameFile(opened, syncFs.lstatSync(log))) fail("DESKTOP_STORAGE_FILE_CHANGED");
-    syncFs.writeFileSync(file, line, "utf8");
+    syncFs.writeFileSync(file, prepared, "utf8");
   } catch (cause) { failure = { cause }; throw cause; }
   finally {
     try { syncFs.closeSync(file); }
