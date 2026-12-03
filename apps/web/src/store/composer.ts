@@ -15,6 +15,8 @@ export type ComposerState = {
   externalActionTick: number;
 };
 
+export type ComposerImageAttachmentInput = { name: string; dataUrl: string; size: number };
+
 export type ComposerExternalAction =
   | {
     id: string;
@@ -36,6 +38,13 @@ export type ComposerExternalAction =
     threadId: ThreadId;
     kind: "attach-text-file";
     file: TextFileAttachment;
+  }
+  | {
+    id: string;
+    workspaceId: WorkspaceId;
+    threadId: ThreadId;
+    kind: "attach-image";
+    image: ComposerImageAttachmentInput;
   };
 
 export type ComposerExternalActionInput =
@@ -56,6 +65,12 @@ export type ComposerExternalActionInput =
     threadId: ThreadId;
     kind: "attach-text-file";
     file: TextFileAttachment;
+  }
+  | {
+    workspaceId: WorkspaceId;
+    threadId: ThreadId;
+    kind: "attach-image";
+    image: ComposerImageAttachmentInput;
   };
 
 export type ComposerStore = ReturnType<typeof useComposerStore>;

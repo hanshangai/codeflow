@@ -26,6 +26,7 @@ import { handleWorkspaceClientOffline, isWorkspaceClientOfflineError } from "../
 import { handleWorkspacePersistenceFailure, isWorkspacePersistenceFailure } from "../../../utils/workspacePersistenceFailure";
 import ManagedServicesModal from "./managed-services-drawer.vue";
 import ChatComposer from "../../composer/components/chat-composer.vue";
+import ChatContextMenu from "../../../shared/components/ChatContextMenu.vue";
 import KnowledgeThreadContext from "../../project-knowledge/components/knowledge-thread-context.vue";
 import { isKnowledgeThread } from "../../threads/thread-list-navigation";
 import MessagesList from "../../messages/components/messages-list.vue";
@@ -405,6 +406,17 @@ function addSelectionToComposer(): void {
   if (!text || !threadId || !canWrite.value) return;
   composer.enqueueExternalAction({ workspaceId: props.workspaceId, threadId, kind: "append-text", text });
 }
+
+/** 选中文本右键菜单项；样式与图片预览右键共用 ChatContextMenu。 */
+const selectionMenuItems = computed(() => [
+  { label: "复制", onClick: copySelectionText },
+  {
+    label: "添加到会话",
+    title: "把选中内容追加到会话输入框",
+    disabled: !canWrite.value || !activeThreadId.value,
+    onClick: addSelectionToComposer,
+  },
+]);
 
 /** 点击菜单外部或按 Esc 关闭菜单。 */
 function onSelectionMenuDismiss(event: MouseEvent | KeyboardEvent): void {
@@ -858,6 +870,7 @@ type ExternalActionComposer = InstanceType<typeof ChatComposer> & {
   appendText?: (value: string) => void;
   sendExternalText?: (value: string) => Promise<boolean>;
   attachTextFile?: (file: import("@codeflowai/shared").TextFileAttachment) => void;
+  attachImage?: (image: { name: string; dataUrl: string; size: number }) => void;
   canAcceptExternalActions?: () => boolean;
 };
 
@@ -880,6 +893,10 @@ function applyExternalComposerActions(): void {
     if (action.kind === "send-text") {
       // 一键修复由 Composer 自行校验空闲状态，失败时会给用户明确提示。
       void composerInstance.sendExternalText?.(action.text);
+      continue;
+    }
+    if (action.kind === "attach-image") {
+      composerInstance.attachImage?.(action.image);
       continue;
     }
     composerInstance.attachTextFile?.(action.file);
@@ -1850,64 +1867,14 @@ defineExpose({ locateMessage, prepareThreadSwitch });
 
     <!-- 选中文本右键菜单：复制或追加到当前会话输入框。 -->
     <Teleport to="body">
-      <div
-        v-if="selectionMenu"
-        ref="selectionMenuEl"
-        class="chat-selection-menu"
-        :style="{ left: `${selectionMenu.x}px`, top: `${selectionMenu.y}px` }"
-        @mousedown.prevent
-      >
-        <button type="button" class="chat-selection-menu__item" @click="copySelectionText">复制</button>
-        <button
-          type="button"
-          class="chat-selection-menu__item"
-          :disabled="!canWrite || !activeThreadId"
-          title="把选中内容追加到会话输入框"
-          @click="addSelectionToComposer"
-        >
-          添加到会话
-        </button>
+      <div v-if="selectionMenu" ref="selectionMenuEl">
+        <ChatContextMenu :x="selectionMenu.x" :y="selectionMenu.y" :items="selectionMenuItems" />
       </div>
     </Teleport>
   </div>
 </template>
 
 <style scoped>
-.chat-selection-menu {
-  position: fixed;
-  z-index: 3000;
-  min-width: 152px;
-  padding: 4px;
-  border: 1px solid var(--app-border);
-  border-radius: 8px;
-  background: var(--app-panel-bg);
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18);
-}
-
-.chat-selection-menu__item {
-  display: block;
-  width: 100%;
-  padding: 7px 10px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--app-fg);
-  text-align: left;
-  font-size: 13px;
-  line-height: 20px;
-  cursor: pointer;
-  transition: background-color 120ms ease;
-}
-
-.chat-selection-menu__item:hover:not(:disabled) {
-  background: var(--app-hover-bg);
-}
-
-.chat-selection-menu__item:disabled {
-  color: var(--app-muted);
-  cursor: not-allowed;
-}
-
 .chat-panel__conversation-empty {
   position: absolute;
   inset: 0;

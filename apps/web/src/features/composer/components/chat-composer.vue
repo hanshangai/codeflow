@@ -435,6 +435,7 @@ const {
   removeImage,
   removeTextFile,
   addTextAttachment,
+  addImageAttachment,
   openTextFilePreview,
   closeTextFilePreview,
   onFileChange,
@@ -3843,12 +3844,18 @@ function attachTextFile(file: TextFileAttachment): void {
   addTextAttachment(file);
 }
 
+/** 当前输入允许写入时追加外部图片附件。 */
+function attachImage(image: { name: string; dataUrl: string; size: number }): void {
+  if (composerWriteBlocked.value) return;
+  addImageAttachment(image);
+}
+
 /** 判断父组件能否安全消费排队中的外部回填动作。 */
 function canAcceptExternalActions(): boolean {
   return !composerWriteBlocked.value && draftScopeHydrated.value && !draftHydrating.value && draftRemoteMutationDepth.value === 0;
 }
 
-defineExpose({ prefill, appendText, attachTextFile, sendExternalText, canAcceptExternalActions, prepareThreadSwitch });
+defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalText, canAcceptExternalActions, prepareThreadSwitch });
 </script>
 
 <template>

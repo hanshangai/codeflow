@@ -67,6 +67,19 @@ test("全部新旧文档格式共用提取入口，按提取文字而非二进�
   assert.equal(seen.length, 7);
 });
 
+test("消息图片可直接加入附件，只接受内联图片且遵守写入状态", (t) => {
+  const attachments = harness(t, async () => {
+    throw new Error("图片附件不应触发文档提取");
+  });
+  const dataUrl = `data:image/png;base64,${Buffer.from([137, 80, 78, 71]).toString("base64")}`;
+  assert.equal(attachments.addImageAttachment({ name: "图片.png", dataUrl, size: 4 }), true);
+  assert.equal(attachments.imageAttachments.value.length, 1);
+  assert.equal(attachments.imageAttachments.value[0]?.name, "图片.png");
+  assert.equal(attachments.addImageAttachment({ name: "外链.png", dataUrl: "https://example.com/a.png", size: 4 }), false);
+  attachments.writable.value = false;
+  assert.equal(attachments.addImageAttachment({ name: "不可写.png", dataUrl, size: 4 }), false);
+});
+
 test("常用文本与日志格式按文本附件内联", async (t) => {
   const attachments = harness(t, async () => { throw new Error("文本文件不应触发文档提取"); });
   const names = ["事件日志.jsonl", "数据.ndjson", "指标.csv", "脚本.mjs", "样式.scss", "配置.ini"];

@@ -142,6 +142,40 @@ export function useComposerAttachments(opts: {
     return true;
   }
 
+  /** 追加一张已内联的图片（消息预览右键入口）；复用数量、类型与预算校验。 */
+  function addImageAttachment(input: { name: string; dataUrl: string; size: number }): boolean {
+    if (!opts.canAdd.value) return false;
+    const dataUrl = String(input.dataUrl ?? "").trim();
+    if (!dataUrl.startsWith("data:image/")) {
+      message.warning("只能添加内联图片");
+      return false;
+    }
+    if (opts.allowImages && !opts.allowImages.value) {
+      message.warning("当前模型/引擎不支持图片输入");
+      return false;
+    }
+    if (imageAttachments.value.length >= INLINE_ATTACHMENT_LIMITS.maxImageCount) {
+      message.warning(`最多只能添加 ${INLINE_ATTACHMENT_LIMITS.maxImageCount} 张图片`);
+      return false;
+    }
+    const nextImage = {
+      id: randomId("img"),
+      name: String(input.name ?? "").trim() || "图片",
+      dataUrl,
+      size: Number(input.size) > 0 ? Number(input.size) : Math.max(0, Math.floor(dataUrl.length * 0.75)),
+    };
+    const budgetCheck = validateInlineThreadPayload(
+      { text: "", images: [...imageAttachments.value, nextImage], files: textFileAttachments.value },
+      { contextLabel: "当前附件" },
+    );
+    if (!budgetCheck.ok) {
+      message.warning(budgetCheck.message);
+      return false;
+    }
+    imageAttachments.value.push(nextImage);
+    return true;
+  }
+
   function openFilePicker(): void {
     if (!opts.canAdd.value) return;
     fileInputEl.value?.click();
@@ -370,6 +404,7 @@ export function useComposerAttachments(opts: {
     removeImage,
     removeTextFile,
     addTextAttachment,
+    addImageAttachment,
     openTextFilePreview,
     closeTextFilePreview,
     onFileChange,
