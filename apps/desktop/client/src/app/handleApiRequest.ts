@@ -763,7 +763,19 @@ async function writeWorkspaceTurnLog(
 
 /** 旧仓储仅在同步短段准入；调用者不得将provider或网络Promise放入回调。 */
 async function withApiDatabase<T>(ctx: Pick<ApiHandlerContext, "withDatabase">, requestId: string, operation: () => T): Promise<T> {
-  return ctx.withDatabase ? ctx.withDatabase(requestId, operation) : operation();
+  const startedAt = Date.now();
+  try {
+    const result = await (ctx.withDatabase ? ctx.withDatabase(requestId, operation) : operation());
+    logger.debug("client-db", "database operation completed", { requestId, durationMs: Date.now() - startedAt, outcome: "success" });
+    return result;
+  } catch (error) {
+    const candidate = String((error as { code?: unknown } | null)?.code ?? "");
+    logger.debug("client-db", "database operation failed", {
+      requestId, durationMs: Date.now() - startedAt, outcome: "fail",
+      code: /^[A-Z][A-Z0-9_]{0,63}$/u.test(candidate) ? candidate : "CLIENT_DB_OPERATION_FAILED",
+    });
+    throw error;
+  }
 }
 
 /** 分发白名单API；可信本机精确停止先走控制入口，其他请求先验数据库归属，异常由原finally收口。 */
@@ -1097,6 +1109,14 @@ export async function handleApiRequest(ctx: ApiHandlerContext, req: ApiRequestMe
     if (operationThreadId) finishThreadOperation = ctx.sessions.beginThreadOperation(operationThreadId);
     if (await database(() => rejectPausedTaskAdmission(ctx, req))) return;
     await dispatch();
+    if (!isOrchMethod(req.method)) {
+      logger.debug("client-api", "api request completed", {
+        requestId: req.id, method: req.method,
+        workspaceId: String((req.body as any)?.workspaceId ?? "").trim() || null,
+        threadId: String((req.body as any)?.threadId ?? "").trim() || null,
+        durationMs: Date.now() - startedAt, outcome: "success",
+      });
+    }
     const responseDispatch = ctx.takeApiResponseDispatch?.(req.id) ?? null;
     if (isOrchMethod(req.method)) {
       const ms = Date.now() - startedAt;
@@ -1117,6 +1137,14 @@ export async function handleApiRequest(ctx: ApiHandlerContext, req: ApiRequestMe
     }
   } catch (e) {
     requestState.failure = { error: e };
+    const failureCode = String((e as { code?: unknown } | null)?.code ?? "");
+    logger.debug("client-api", "api request failed", {
+      requestId: req.id, method: req.method,
+      workspaceId: String((req.body as any)?.workspaceId ?? "").trim() || null,
+      threadId: String((req.body as any)?.threadId ?? "").trim() || null,
+      durationMs: Date.now() - startedAt, outcome: "fail",
+      code: /^[A-Z][A-Z0-9_]{0,63}$/u.test(failureCode) ? failureCode : "CLIENT_API_REQUEST_FAILED",
+    });
     try {
     if (isEngineWorkspaceLogFailure(e)) throw new WorkspaceApiRequestFailure([e], failureDetails("WORKSPACE_API_REQUEST_LOG_FAILED"));
     if (isWorkspaceApiRequestFailure(e)) {
