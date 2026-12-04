@@ -38,7 +38,7 @@ const PANEL_META: Partial<Record<AdminPanel, SystemPanelMeta>> = {
   "engine-keys": { key: "engine-keys", label: "模型配置", group: "settings" },
   "completion-hook": { key: "completion-hook", label: "会话钩子", group: "settings" },
   "scheduled-tasks": { key: "scheduled-tasks", label: "定时任务", group: "settings" },
-  "relay-self-usage": { key: "relay-self-usage", label: "流量统计", group: "settings" },
+  "relay-self-usage": { key: "relay-self-usage", label: "Token统计", group: "settings" },
   "message-notifications": { key: "message-notifications", label: "待办通知", group: "settings" },
   "orchestration-metrics": { key: "orchestration-metrics", label: "编排度量", group: "settings" },
   sessions: { key: "sessions", label: "会话管理", group: "enterprise" },

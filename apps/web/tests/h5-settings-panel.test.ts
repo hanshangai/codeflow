@@ -68,7 +68,7 @@ test("桌面头像应用更新沿真实导航与返回层进入现有设置页",
 test("浏览器头像按工作台与个人中心顺序展示现行入口", t => {
   const f = profileFixture(t, false);
   assert.deepEqual(findNodes(f.tree(), "strong").map(nodeText),
-    ["工作区管理", "模型与密钥", "流量统计", "支付订单", "消息通知", "个人信息"]);
+    ["工作区管理", "模型与密钥", "Token统计", "支付订单", "消息通知", "个人信息"]);
 });
 
 test("头像Key与工作区继续发出原页面栈导航和返回目标", t => {
@@ -104,7 +104,7 @@ test("H5 settings reuses theme and mobile page-stack owners", () => {
   assert.match(panelSource, /returnTo: "profile-settings"/u);
   assert.match(homeSource, /<H5SettingsPanel embedded/u);
   assert.doesNotMatch(panelSource, /系统设置|type: 'admin'/u);
-  assert.match(panelSource, /流量统计/u);
+  assert.match(panelSource, /Token统计/u);
   assert.match(layoutSource, /<AccountRelayUsagePanel[^>]+mobile/u);
   assert.match(layoutSource, /EngineKeysPanel[\s\S]+surface="isH5Surface \? 'h5' : 'default'"/u);
   assert.match(layoutSource, /MessageNotificationsPanel[\s\S]+surface="h5"/u);
@@ -126,7 +126,7 @@ test("H5 personal center opens profile through the account owner", async t => {
 test("desktop profile keeps local entries first and one icon per settings row", t => {
   const f = profileFixture(t, true), tree = f.tree();
   assert.deepEqual(findNodes(tree, "strong").map(nodeText),
-    ["定时任务", "应用更新", "工作区管理", "模型与密钥", "流量统计", "支付订单", "消息通知", "个人信息"]);
+    ["定时任务", "应用更新", "工作区管理", "模型与密钥", "Token统计", "支付订单", "消息通知", "个人信息"]);
   const rows = findNodes(tree, "button").filter(node => findNodes(node, "strong").length > 0);
   for (const row of rows) {
     const icons = findNodes(row, "span").filter(node => String(node.props?.class ?? "").split(/\s+/u).includes("h5-settings__row-icon"));

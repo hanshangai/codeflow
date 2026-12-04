@@ -306,7 +306,7 @@ for (const width of [320, 390]) test(`流量明细 Fast 在 ${width}px 下展示
   } }));
   await page.goto(`/chat?workspaceId=${workspaceId}`);
   await page.getByRole('button', { name: '打开个人信息' }).click();
-  await page.locator('.h5-settings').getByRole('button', { name: /流量统计/ }).click();
+  await page.locator('.h5-settings').getByRole('button', { name: /Token统计/ }).click();
 
   const cards = page.locator('.relay-mobile-log');
   await expect(cards).toHaveCount(scenarios.length);
@@ -348,7 +348,7 @@ for (const width of [320, 390]) test(`avatar owns mobile settings and compact us
   await page.getByRole('button', { name: '打开个人信息' }).click();
   await expect(page.getByText('系统设置', { exact: true })).toHaveCount(0);
   const settings = page.locator('.h5-settings');
-  await expect(settings.locator('.h5-settings__row-copy strong')).toHaveText(['工作区管理', '模型与密钥', '流量统计', '支付订单', '消息通知', '个人信息']);
+  await expect(settings.locator('.h5-settings__row-copy strong')).toHaveText(['工作区管理', '模型与密钥', 'Token统计', '支付订单', '消息通知', '个人信息']);
   await expect(settings.getByRole('group', { name: '亮暗模式' }).getByRole('button')).toHaveText(['亮色', '暗色', '自动']);
   await expect(settings.getByRole('group', { name: '亮暗模式' }).locator('svg')).toHaveCount(0);
   await expect(settings.getByText('外观', { exact: true })).toHaveCount(0);
@@ -376,7 +376,7 @@ for (const width of [320, 390]) test(`avatar owns mobile settings and compact us
   await page.screenshot({ path: testInfo.outputPath(`models-${width}.png`), fullPage: true, animations: 'disabled' });
   await page.locator('.mobile-page__back').click();
   await expect(page.locator('.h5-profile-drawer')).toHaveClass(/ant-drawer-open/);
-  await page.locator('.h5-settings').getByRole('button', { name: /流量统计/ }).click();
+  await page.locator('.h5-settings').getByRole('button', { name: /Token统计/ }).click();
   await expect(page.locator('.relay-mobile-log')).toContainText('gpt-mobile-page-1');
   await expect(page.locator('.relay-mobile-log')).toContainText('160');
   await page.locator('.relay-mobile-log summary').click();
@@ -430,7 +430,7 @@ test('all avatar setting subpages return to the setting drawer', async ({ page }
   for (const entry of [
     { menu: '工作区管理', title: '工作区管理' },
     { menu: '模型与密钥', title: '模型与密钥' },
-    { menu: '流量统计', title: '流量统计' },
+    { menu: 'Token统计', title: 'Token统计' },
     { menu: '支付订单', title: '支付订单' },
     { menu: '消息通知', title: '消息通知' },
   ]) {

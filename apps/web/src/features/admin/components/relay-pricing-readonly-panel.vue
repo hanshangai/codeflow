@@ -48,7 +48,7 @@ onMounted(async () => { await load(); });
 <template>
   <section class="relay-pricing-readonly-panel">
     <div class="relay-pricing-readonly-panel__heading">
-      <h2>模型价格<span class="relay-pricing-readonly-panel__unit">（计价单位：元/百万 Token）</span></h2>
+      <h2>模型价格<span class="relay-pricing-readonly-panel__unit">（计价单位 RMB：元 / 百万 Token）</span></h2>
     </div>
     <a-alert v-if="errorText" type="error" show-icon :message="errorText" />
     <a-table v-else :loading="loading" :data-source="rows" row-key="id" :pagination="false" :scroll="{ x: 1294 }" size="small">

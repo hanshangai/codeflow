@@ -40,7 +40,7 @@ test("system menu removes statistics group and places relay usage after engine k
     const relayUsageIndex = panels.findIndex((panel) => panel.key === "relay-self-usage");
 
     assert.ok(engineIndex >= 0, `${scope} 应展示模型配置`);
-    assert.equal(relayUsageIndex, engineIndex + 1, `${scope} 的流量统计应紧跟模型配置`);
+    assert.equal(relayUsageIndex, engineIndex + 1, `${scope} 的 Token统计应紧跟模型配置`);
     assert.equal(panels[relayUsageIndex]?.group, "settings");
   }
 });
@@ -146,7 +146,7 @@ test("relay usage stays visible in every scope", () => {
   setActivePinia(createPinia());
   for (const scope of SCOPES) {
     const panels = resolveAvailableSystemPanels(scope, { relayManagementEnabled: scope === "super_admin" });
-    assert.ok(panels.some((panel) => panel.key === "relay-self-usage"), `${scope} 应保留流量统计入口`);
+    assert.ok(panels.some((panel) => panel.key === "relay-self-usage"), `${scope} 应保留 Token统计入口`);
   }
 });
 

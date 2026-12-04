@@ -83,7 +83,7 @@ function setTheme(mode: ThemeMode): void {
           </button>
           <button type="button" :disabled="!config.userSummary" @click="navigateSetting('relay-self-usage')" data-analytics-event="h5_settings_panel_navigate_setting_relay_self_usage">
             <span class="h5-settings__row-icon h5-settings__row-icon--usage"><ChartNoAxesCombined /></span>
-            <span class="h5-settings__row-copy"><strong>流量统计</strong><small>余额、用量与消费趋势</small></span>
+            <span class="h5-settings__row-copy"><strong>Token统计</strong><small>余额、用量与消费趋势</small></span>
           </button>
           <button type="button" :disabled="!config.userSummary" @click="navigateSetting('orders')" data-analytics-event="h5_settings_panel_navigate_setting_orders">
             <span class="h5-settings__row-icon h5-settings__row-icon--orders"><ReceiptText /></span>

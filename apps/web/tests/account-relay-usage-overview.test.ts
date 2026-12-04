@@ -62,6 +62,14 @@ test("企业区常驻，手动刷新在页首工具栏", () => {
   const source = readFileSync(new URL("../src/features/admin/components/account-relay-usage-panel.vue", import.meta.url), "utf8");
   const toolbar = source.split('class="relay-self-usage__toolbar"')[1]?.split("</a-button>")[0] ?? "";
   assert.match(toolbar, /@click="refreshAll"/u);
+  assert.match(toolbar, /RelayBalancePackPurchaseButton[\s\S]*label="充值"[\s\S]*@click="refreshAll"/u);
   assert.match(source, /企业 Token 余额（人民币）/u);
   assert.doesNotMatch(source, /v-if="balances\?\.enterprise"/u);
+  assert.doesNotMatch(source, /relay-self-usage__balance-actions/u);
+});
+
+test("未加入企业按提示样式展示", () => {
+  const source = readFileSync(new URL("../src/features/admin/components/account-relay-usage-panel.vue", import.meta.url), "utf8");
+  assert.match(source, /enterpriseBalancePlaceholder/u);
+  assert.match(source, /relay-self-usage__balance-placeholder/u);
 });

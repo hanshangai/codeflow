@@ -672,9 +672,9 @@ test.describe('D08a4 未登录桌面设置入口',()=>{
     await expect(page.locator('.codeflowai-cfg__path')).toContainText('保存路径');
     await expect.poll(()=>requested(page,'codeflowai.config.get')).toBe(true);
 
-    await page.locator('.admin-layout__nav-item').filter({hasText:'流量统计'}).click();
+    await page.locator('.admin-layout__nav-item').filter({hasText:'Token统计'}).click();
     await expect(page.getByText('登录后可用',{exact:true})).toBeVisible();
-    await expect(page.locator('.admin-layout__content').getByText('流量统计',{exact:true})).toHaveCount(0);
+    await expect(page.locator('.admin-layout__content').getByText('Token统计',{exact:true})).toHaveCount(0);
 
     await page.locator('.admin-layout__nav-item').filter({hasText:'定时任务'}).click();
     await expect(page.locator('.scheduled-tasks')).toBeVisible();

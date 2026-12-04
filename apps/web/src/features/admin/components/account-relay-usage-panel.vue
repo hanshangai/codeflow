@@ -109,6 +109,8 @@ const personalBalanceText = computed(() => balances.value?.personal
   ? formatRelayUsdUnitsAsYuan(balances.value.personal.availableUsdUnits)
   : formatLegacyPersonalBalance(usage.value));
 const enterpriseBalanceText = computed(() => resolveEnterpriseBalanceText(config.userSummary?.enterpriseId ?? null, balances.value));
+/** 未加入企业是状态提示，不按余额数字的强调样式展示。 */
+const enterpriseBalancePlaceholder = computed(() => !config.userSummary?.enterpriseId && !balances.value?.enterprise);
 const relayKeyActionVisible = computed(() => status.value?.state === "enabled" && isActionableRelayKeyStatus(usage.value?.integrationStatus));
 const relayKeyActionButtonText = computed(() => usage.value?.integrationStatus === "inactive" ? "启用" : "修复");
 const relayPurchaseDisabledReason = computed(() => {
@@ -135,12 +137,12 @@ type RelayUsageDisplayLine = {
   text: string;
 };
 
-/** 从 URL 恢复流量统计 Tab，非法值回退明细统计。 */
+/** 从 URL 恢复 Token 统计 Tab，非法值回退明细统计。 */
 function readUsageTabFromUrl(): "detail" | "summary" {
   return new URL(window.location.href).searchParams.get("relay_tab") === "summary" ? "summary" : "detail";
 }
 
-/** 切换流量统计 Tab，首次进入时挂载汇总页，并把当前位置写入 URL。 */
+/** 切换 Token 统计 Tab，首次进入时挂载汇总页，并把当前位置写入 URL。 */
 function handleUsageTabChange(value: string | number): void {
   activeUsageTab.value = value === "summary" ? "summary" : "detail";
   if (activeUsageTab.value === "summary") {
@@ -612,10 +614,18 @@ onBeforeUnmount(() => {
   <div class="admin-panel relay-self-usage" :class="{ 'relay-self-usage--mobile': props.mobile }">
     <div class="relay-self-usage__toolbar">
       <div class="relay-self-usage__subtitle">只统计CodeFlow内置的中转流量记录</div>
-      <a-button size="small" :loading="loading" @click="refreshAll">
-        <template #icon><ReloadOutlined /></template>
-        刷新
-      </a-button>
+      <div class="relay-self-usage__toolbar-actions">
+        <RelayBalancePackPurchaseButton
+          size="small"
+          label="充值"
+          :disabled-reason="relayPurchaseDisabledReason"
+          @succeeded="refreshAfterRelayPurchase"
+        />
+        <a-button size="small" :loading="loading" @click="refreshAll">
+          <template #icon><ReloadOutlined /></template>
+          刷新
+        </a-button>
+      </div>
     </div>
 
     <a-alert
@@ -644,19 +654,14 @@ onBeforeUnmount(() => {
         <span>个人 Token 余额（人民币）</span>
         <div class="relay-self-usage__balance-main">
           <strong>{{ personalBalanceText }}</strong>
-          <div class="relay-self-usage__balance-actions">
-            <RelayBalancePackPurchaseButton
-              size="small"
-              :disabled-reason="relayPurchaseDisabledReason"
-              @succeeded="refreshAfterRelayPurchase"
-            />
-          </div>
         </div>
       </div>
       <div class="relay-self-usage__summary-item relay-self-usage__summary-item--balance">
         <span>企业 Token 余额（人民币）</span>
         <div class="relay-self-usage__balance-main">
-          <strong>{{ enterpriseBalanceText }}</strong>
+          <strong :class="{ 'relay-self-usage__balance-placeholder': enterpriseBalancePlaceholder }">
+            {{ enterpriseBalanceText }}
+          </strong>
         </div>
       </div>
       <div class="relay-self-usage__summary-item">
@@ -888,9 +893,19 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
   padding: 2px 0 12px;
   border-bottom: 1px solid var(--app-border);
+}
+
+.relay-self-usage__toolbar-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-left: auto;
 }
 
 .relay-self-usage__subtitle {
@@ -963,14 +978,6 @@ onBeforeUnmount(() => {
 .relay-self-usage__balance-main strong {
   flex: 0 1 auto;
   min-width: 88px;
-}
-
-.relay-self-usage__balance-actions {
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: 6px;
 }
 
 .relay-self-usage__summary-status {
@@ -1193,4 +1200,11 @@ onBeforeUnmount(() => {
 .relay-self-usage--mobile :deep(.relay-summary__filters > *) { min-width: 0; }
 .relay-self-usage--mobile :deep(.relay-summary__filters .ant-select-selector) { min-height: 40px; align-items: center; }
 .relay-self-usage--mobile :deep(.relay-summary__mobile-list strong) { overflow-wrap: anywhere; }
+.relay-self-usage__balance-main strong.relay-self-usage__balance-placeholder,
+.relay-self-usage--mobile .relay-self-usage__balance-main strong.relay-self-usage__balance-placeholder {
+  min-width: 0;
+  color: var(--app-muted);
+  font-size: 13px;
+  font-weight: 500;
+}
 </style>

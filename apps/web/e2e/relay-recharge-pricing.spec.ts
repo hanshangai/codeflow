@@ -337,7 +337,7 @@ async function openWithSession(page: Page, state: PricingE2eState, path: string)
   await page.goto(path);
 }
 
-/** 沿桌面账号中心或移动流量统计的可见入口打开充值弹框。 */
+/** 沿桌面账号中心或移动 Token 统计的可见入口打开充值弹框。 */
 async function openRechargeDialog(page: Page, state: PricingE2eState): Promise<Locator> {
   await openWithSession(page, state, "/admin?panel=settings");
   const mobileAccount = page.getByRole("button", { name: "打开个人信息", exact: true });
@@ -345,7 +345,7 @@ async function openRechargeDialog(page: Page, state: PricingE2eState): Promise<L
   await expect(mobileAccount.or(desktopAccount).first()).toBeVisible();
   if (await mobileAccount.isVisible()) {
     await mobileAccount.click();
-    await page.getByRole("button", { name: /^流量统计/u }).click();
+    await page.getByRole("button", { name: /^Token统计/u }).click();
   } else {
     await desktopAccount.click();
     await page.getByRole("menuitem", { name: /个人信息/u }).click();

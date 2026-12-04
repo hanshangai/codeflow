@@ -288,7 +288,7 @@ const settingsPageTitle = computed(() => {
     "engine-keys": "模型与密钥",
     "scheduled-tasks": "定时任务",
     "app-update": "应用更新",
-    "relay-self-usage": "流量统计",
+    "relay-self-usage": "Token统计",
     orders: "支付订单",
     "message-notifications": "消息通知",
     "office-bindings": "办公平台账号绑定",

@@ -684,7 +684,7 @@ onUnmounted(() => {
           />
           <a-button size="small" @click="openTokenUsageLogs" data-analytics-event="relay_balance_reminder_open_token_usage_logs">
             <template #icon><FileSearchOutlined /></template>
-            流量统计
+            Token统计
           </a-button>
         </footer>
       </div>
