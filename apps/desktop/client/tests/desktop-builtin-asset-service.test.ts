@@ -345,12 +345,15 @@ function buildFixture(t: test.TestContext) {
   const source = path.join(client, "assets", "orchestration-builtin");
   fs.mkdirSync(source, { recursive: true });
   fs.mkdirSync(path.join(client, "scripts"), { recursive: true });
-  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ version: "1.0.0" }), "utf8");
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ version: "2026.12.04.1" }), "utf8");
   fs.writeFileSync(path.join(client, "tsconfig.json"), "{}", "utf8");
   fs.symlinkSync(path.resolve(import.meta.dirname, "../node_modules"), path.join(client, "node_modules"), "junction");
-  fs.copyFileSync(path.resolve(import.meta.dirname, "../scripts/build-bundle.mjs"), path.join(client, "scripts", "build-bundle.mjs"));
+  for (const script of ["build-bundle.mjs", "build-version.mjs"]) {
+    fs.copyFileSync(path.resolve(import.meta.dirname, "../scripts", script), path.join(client, "scripts", script));
+  }
   const entries = ["index.ts", "clientDaemonSupervisor.ts", "fs/workspacePathIndexWorker.ts", "fs/documentAttachmentWorker.ts",
-    "db/clientDbReaderWorker.ts", "orchestration/orchAssetBundleValidation.ts", "workspace-migration/workspaceMigrationFileWorker.ts",
+    "db/clientDbReaderWorker.ts", "db/clientDbWriterWorker.ts", "engines/codex-app-server/codexAppServerDecodeWorker.ts",
+    "orchestration/orchAssetBundleValidation.ts", "workspace-migration/workspaceMigrationFileWorker.ts",
     "desktopUninstallWorker.ts", "legacy-migration/legacyClientMigrationWorker.ts"];
   for (const file of entries) {
     const target = path.join(client, "src", file);
@@ -365,7 +368,7 @@ function buildFixture(t: test.TestContext) {
 
 test("Client build copies the original builtin bytes into its payload", (t) => {
   const h = buildFixture(t);
-  const bytes = Buffer.from(`${JSON.stringify(bundle(), null, 2)}\n`, "utf8");
+  const bytes = fs.readFileSync(path.resolve(import.meta.dirname, "../assets/orchestration-builtin/defaultAssetBundle.v1.json"));
   fs.writeFileSync(path.join(h.source, "builtin.json"), bytes);
   const result = spawnSync(process.execPath, [h.script], { cwd: h.client, env: h.env, encoding: "utf8" });
   assert.ifError(result.error);

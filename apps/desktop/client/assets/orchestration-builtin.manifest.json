@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "bundleVersion": 100,
+  "bundleVersion": 101,
   "files": {
-    "defaultAssetBundle.v1.json": "2bc029aaa866fe2ed12e11fdbfc296ec025ace92ae28ae9bd6d417a9642b7c6c"
+    "defaultAssetBundle.v1.json": "182de69ba63e6da36af7a396f7e597098afdf917c540ce2dc2473a37ef64215f"
   }
 }

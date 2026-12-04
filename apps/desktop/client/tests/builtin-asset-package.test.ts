@@ -4,6 +4,9 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { getDefaultEngineModel } from "@codeflowai/shared";
+import { getRuntimeEngineModels, resolveRuntimeRoleExecutionConfigForEngine } from "../src/engines/engineModelCatalogRuntime.js";
+import { readDesktopBuiltinAssetBundles } from "../src/orchestration/orchAssetBundleValidation.js";
 
 const clientDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const assetDir = path.join(clientDir, "assets", "orchestration-builtin");
@@ -34,4 +37,31 @@ test("client build and source runtime read client-owned builtin assets", () => {
   assert.doesNotMatch(build, /apps[\/\\]server[\/\\]src[\/\\]orchestration/u);
   assert.match(source, /orchestration-builtin/u);
   assert.doesNotMatch(source, /server[\/\\]src[\/\\]orchestration/u);
+});
+
+test("轻量 Loop 和 TDD 的角色跟随 Codex 默认模型并保留节点配置", () => {
+  const [bundle] = readDesktopBuiltinAssetBundles(assetDir);
+  assert.ok(bundle);
+  const codexDefault = getDefaultEngineModel("codex", getRuntimeEngineModels("codex"));
+  assert.ok(codexDefault);
+  const roles = new Map(bundle.roles.map(({ sourceId, role }) => [sourceId, role]));
+
+  for (const workflowName of ["轻量Loop开发工作流", "TDD 测试驱动开发工作流"]) {
+    const workflow = bundle.workflows.find(entry => entry.workflow.name === workflowName)?.workflow;
+    assert.ok(workflow, workflowName);
+    const roleNodes = workflow.nodes.filter(node => node.type === "role");
+    assert.equal(roleNodes.length, 4, workflowName);
+    for (const [index, node] of roleNodes.entries()) {
+      assert.ok(node.roleId, node.label);
+      const config = roles.get(node.roleId)?.executionConfig;
+      assert.ok(config, node.label);
+      assert.equal(config.preferredEngine, "codex", node.label);
+      assert.equal(config.engineProfiles.codex.customConfig?.model, "", node.label);
+      const resolved = resolveRuntimeRoleExecutionConfigForEngine(config, "codex");
+      assert.equal(resolved.model, codexDefault.id, node.label);
+      assert.equal(resolved.effort, ["high", "xhigh", "high", "medium"][index], node.label);
+      assert.equal(resolved.accessMode, "full-access", node.label);
+      assert.equal(resolved.serviceTier, "fast", node.label);
+    }
+  }
 });
