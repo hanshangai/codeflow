@@ -1038,9 +1038,9 @@ export class OrchestrationEngine {
     await this.managedServiceRuntime.disposeThreadServices(threadId, reason);
   }
 
-  /** 普通回合仅等待自己的平台任务，原生进程快照不提供退出证明。 */
-  waitForManagedTurnTasks(threadId: ThreadId, turnId: TurnId): Promise<ManagedServiceSnapshot[]> {
-    return this.managedServiceRuntime.waitForTurnTasks(threadId, turnId);
+  /** 等待回合的平台任务，异常清理沿原记录检查资源是否已收口。 */
+  waitForManagedTurnTasks(threadId: ThreadId, turnId: TurnId, options?: { cleanup: boolean }): Promise<ManagedServiceSnapshot[]> {
+    return this.managedServiceRuntime.waitForTurnTasks(threadId, turnId, options);
   }
 
   /** 检查停止请求是否有活跃托管目标。 */

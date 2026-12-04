@@ -869,7 +869,7 @@ watch(() => [props.workspaceId, workspaceRuntimeKey.value] as const, ([workspace
   });
 });
 
-/** 资源失败由原 store 错误态展示；自动刷新静默，用户操作保留一次合并提示。 */
+/** 自动查询错误由资源状态和日志展示，用户操作另显示弹窗。 */
 function showAsyncError(error: unknown, options: { notify?: boolean } = {}): void {
   if (isCancelledRequestError(error)) return;
   if (handleWorkspacePersistenceFailure(error, { workspaceId: props.workspaceId, operation: "chat-panel.operation" })) return;
@@ -894,7 +894,7 @@ function showAsyncError(error: unknown, options: { notify?: boolean } = {}): voi
     threadId: activeThreadId.value,
     error,
   });
-  message.error(rootCause);
+  if (options.notify !== false) message.error(rootCause);
 }
 
 /** 用户手动展开/收起队列浮层；入队时不再自动展开遮挡主界面。 */
@@ -1302,7 +1302,7 @@ function formatDuration(ms: number): string {
 function monitoredTaskText(task: (typeof monitoredTasks.value)[number]): string {
   const state = task.status === "stopped" ? "已中断" : task.exitedAt == null
     ? (visibleManagedServicesError.value ? "状态未确认" : "监测中")
-    : task.succeeded ? "已完成" : "运行失败";
+    : task.startupFailure ? (task.readySummary ?? "启动失败") : task.succeeded ? "已完成" : "运行失败";
   const checkedAt = task.exitedAt ?? (task.source === "engine" ? now.value : task.progress!.checkedAt);
   const parts = [task.displayName || task.serviceId, state, `耗时 ${formatDuration(checkedAt - task.startedAt)}`];
   if (task.progress?.phase) parts.push(`阶段 ${task.progress.phase}`);

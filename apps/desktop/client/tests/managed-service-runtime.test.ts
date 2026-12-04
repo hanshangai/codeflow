@@ -108,6 +108,20 @@ test("启动失败保持失败结果，重复停止也不能改成用户中断",
     command: path.join(ctx.workspacePath, "missing-executable") }, ctx), /ENOENT/u);
   await assert.rejects(runtime.waitForTurnTasks(ctx.threadId, ctx.turnId), /MANAGED_SERVICE_PROCESS_FAILED|ENOENT/u);
   await assert.rejects(runtime.stopThreadService(ctx.threadId, "missing"), /MANAGED_SERVICE_PROCESS_FAILED|ENOENT/u);
+  await runtime.executeBuiltinTool(tool, { serviceId: "healthy", command: process.execPath,
+    args: ["-e", "process.exit(0)"] }, { ...ctx, turnId: "healthy-turn" as TurnId });
+  await runtime.waitForTurnTasks(ctx.threadId, "healthy-turn" as TurnId);
+  for (let read = 0; read < 2; read++) {
+    const items = runtime.listThreadServices(ctx.threadId);
+    const missing = items.find(item => item.serviceId === "missing");
+    assert.equal(missing?.status, "exited");
+    assert.equal(missing?.progress?.outcome, "failed");
+    assert.equal(missing?.startupFailure?.code, "ENOENT");
+    assert.match(missing?.readySummary ?? "", /启动失败.*找不到/u);
+    assert.equal(items.find(item => item.serviceId === "healthy")?.exitCode, 0);
+  }
+  assert.equal(await runtime.stopTurnTasks(ctx.threadId, ctx.turnId), false);
+  assert.deepEqual(await runtime.waitForTurnTasks(ctx.threadId, ctx.turnId, { cleanup: true }), []);
 });
 
 test("迟到的停止保留任务已经观测到的退出状态", async t => {
@@ -118,6 +132,151 @@ test("迟到的停止保留任务已经观测到的退出状态", async t => {
   const stopped = await runtime.executeBuiltinTool(tool, { action: "stop", serviceId: "build" }, ctx) as { status: string; exitCode: number };
   assert.equal(stopped.status, "exited");
   assert.equal(stopped.exitCode, 7);
+});
+
+test("后台任务未启动时允许在同一回合用同名修正命令，并能正常释放会话", async t => {
+  const runtime = createRuntime(t), tool = getBuiltinTool(runtime);
+  const ctx = { ...runtimeContext(runtime, "retry-spawn" as ThreadId), turnId: "turn-spawn" as TurnId };
+  const input = { serviceId: "build", command: path.join(ctx.workspacePath, "missing-executable") };
+  await assert.rejects(runtime.executeBuiltinTool(tool, input, ctx), /ENOENT/u);
+  await assert.rejects(runtime.executeBuiltinTool(tool, input, ctx), /MANAGED_SERVICE_PROCESS_FAILED|ENOENT/u);
+  await runtime.executeBuiltinTool(tool, { ...input, command: process.execPath, args: ["-e", "process.exit(0)"] }, ctx);
+  assert.equal((await runtime.waitForTurnTasks(ctx.threadId, ctx.turnId))[0]?.exitCode, 0);
+  await runtime.disposeThreadServices(ctx.threadId);
+  assert.deepEqual(runtime.listThreadServices(ctx.threadId), []);
+});
+
+test("启动失败已收口时支持并发释放、实例释放和 Client 退出", async t => {
+  let release: Promise<PromiseSettledResult<void>[]> | undefined;
+  const runtime = createRuntime(t, { onChanged: event => {
+    if (event.reason === "starting" && event.serviceId === "in-flight") {
+      release = Promise.allSettled([runtime.disposeThreadServices(event.threadId)]);
+    }
+  } });
+  const tool = getBuiltinTool(runtime);
+  const ctx = { ...runtimeContext(runtime, "release-failed-spawn" as ThreadId, runtimeInstance(runtime)), turnId: "turn-spawn" as TurnId };
+  const command = path.join(ctx.workspacePath, "missing-executable");
+  await assert.rejects(runtime.executeBuiltinTool(tool, { serviceId: "in-flight", command }, ctx), /ENOENT/u);
+  assert.ok(release);
+  assert.deepEqual(await release, [{ status: "fulfilled", value: undefined }]);
+  assert.deepEqual(runtime.listThreadServices(ctx.threadId), []);
+
+  await assert.rejects(runtime.executeBuiltinTool(tool, { serviceId: "instance", command }, ctx), /ENOENT/u);
+  await runtime.disposeInstanceServices(ctx.instanceId!);
+  await assert.rejects(runtime.executeBuiltinTool(tool, { serviceId: "client", command }, ctx), /ENOENT/u);
+  await runtime.disposeAllServices();
+  assert.deepEqual(runtime.listThreadServices(ctx.threadId), []);
+});
+
+test("未启动的任务仍会向列表和释放入口报告诊断写入失败", async t => {
+  const runtime = createRuntime(t), tool = getBuiltinTool(runtime);
+  const ctx = { ...runtimeContext(runtime, "failed-spawn-diagnostic" as ThreadId), turnId: "turn-spawn" as TurnId };
+  const loggingError = new Error("spawn-diagnostic-write-failed");
+  let diagnosticWrites = 0;
+  t.mock.method(scopes.get(runtime)!.db, "writeWorkspaceLog", (_workspaceId: WorkspaceId, entry: WorkspaceLogEntry) => {
+    diagnosticWrites++;
+    if (entry.data?.reason === "process-error") throw loggingError;
+  });
+  const input = { serviceId: "missing", command: path.join(ctx.workspacePath, "missing-executable") };
+  let retained: unknown;
+  await assert.rejects(runtime.executeBuiltinTool(tool, input, ctx), error => {
+    retained = error;
+    return error instanceof AggregateError && error.errors.includes(loggingError);
+  });
+  assert.equal(diagnosticWrites, 1);
+  assert.throws(() => runtime.listThreadServices(ctx.threadId), error => error === retained);
+  await assert.rejects(runtime.waitForTurnTasks(ctx.threadId, ctx.turnId, { cleanup: true }), error => error === retained);
+  await assert.rejects(runtime.disposeThreadServices(ctx.threadId), error => error === retained);
+  await assert.rejects(runtime.executeBuiltinTool(tool, { ...input, command: process.execPath }, ctx), error => error === retained);
+});
+
+test("不带回合的托管服务保留启动失败，手动停止不会改写终态", async t => {
+  const runtime = createRuntime(t), tool = getBuiltinTool(runtime);
+  const ctx = runtimeContext(runtime, "standalone-spawn-failure" as ThreadId, runtimeInstance(runtime));
+  const serviceId = "missing";
+  await assert.rejects(runtime.executeBuiltinTool(tool, {
+    serviceId, command: path.join(ctx.workspacePath, "missing-executable"),
+  }, ctx), /MANAGED_SERVICE_PROCESS_FAILED|ENOENT/u);
+  const [failed] = runtime.listThreadServices(ctx.threadId);
+  assert.equal(failed?.status, "exited");
+  assert.ok(failed?.startupFailure?.requestId.includes(serviceId));
+  await assert.rejects(runtime.executeBuiltinTool(tool, { serviceId, action: "status" }, ctx), /MANAGED_SERVICE_PROCESS_FAILED/u);
+  await assert.rejects(runtime.stopThreadService(ctx.threadId, serviceId), /MANAGED_SERVICE_PROCESS_FAILED/u);
+  assert.equal(runtime.listThreadServices(ctx.threadId)[0]?.status, "exited");
+  await runtime.disposeAllServices();
+  assert.deepEqual(runtime.listThreadServices(ctx.threadId), []);
+});
+
+for (const action of ["interrupt", "shutdown", "manual-stop"] as const) {
+  test(`无 PID 的启动与 ${action} 并发时保留启动错误并正常回收`, async t => {
+    const threadId = "closing-failed-spawn" as ThreadId, turnId = "closing-turn" as TurnId;
+    let stopping: Promise<PromiseSettledResult<unknown>[]> | undefined;
+    const runtime = createRuntime(t, { onChanged: event => {
+      if (event.reason !== "starting") return;
+      stopping = Promise.allSettled([action === "interrupt" ? runtime.stopTurnTasks(threadId, turnId)
+        : action === "manual-stop" ? runtime.stopThreadService(threadId, event.serviceId) : runtime.stopAllTurnTasks()]);
+    } });
+    const ctx = { ...runtimeContext(runtime, threadId), turnId };
+    await assert.rejects(runtime.executeBuiltinTool(getBuiltinTool(runtime), {
+      serviceId: "missing", command: path.join(ctx.workspacePath, "missing-executable"),
+    }, ctx), /ENOENT/u);
+    assert.ok(stopping);
+    const [outcome] = await stopping;
+    if (action === "manual-stop") {
+      assert.equal(outcome?.status, "rejected");
+      assert.equal(outcome.reason.code, "MANAGED_SERVICE_PROCESS_FAILED");
+      assert.equal(outcome.reason.cause.code, "ENOENT");
+    } else {
+      assert.deepEqual(outcome, { status: "fulfilled", value: action === "interrupt" ? true : undefined });
+    }
+    assert.equal(runtime.listThreadServices(threadId)[0]?.startupFailure?.code, "ENOENT");
+    assert.equal(runtime.listThreadServices(threadId)[0]?.status, "exited");
+    await runtime.disposeAllServices();
+  });
+}
+
+test("实例释放和回合清理等待未启动任务的迟到诊断", { timeout: 8_000 }, async t => {
+  let entered!: () => void, resume!: () => void;
+  const diagnosticPending = new Promise<void>(resolve => { entered = resolve; });
+  const permit = new Promise<void>(resolve => { resume = resolve; });
+  let eventWrites = 0;
+  const runtime = createRuntime(t, { async withLegacyDatabase(requestId, operation) {
+    if (requestId.startsWith("managed-service:") && ++eventWrites === 2) {
+      entered();
+      await permit;
+    }
+    return operation();
+  } });
+  const db = scopes.get(runtime)!.db;
+  const loggingError = new Error("late-spawn-diagnostic-failed");
+  const write = db.writeWorkspaceLog.bind(db);
+  t.mock.method(db, "writeWorkspaceLog", (workspaceId: WorkspaceId, entry: WorkspaceLogEntry) => {
+    if (entry.data?.reason === "process-error") throw loggingError;
+    write(workspaceId, entry);
+  });
+  const ctx = { ...runtimeContext(runtime, "late-spawn-diagnostic" as ThreadId, runtimeInstance(runtime)), turnId: "turn-spawn" as TurnId };
+  const launching = Promise.allSettled([runtime.executeBuiltinTool(getBuiltinTool(runtime), {
+    serviceId: "missing", command: path.join(ctx.workspacePath, "missing-executable"),
+  }, ctx)]);
+  await diagnosticPending;
+  let finished = 0;
+  const settling = Promise.allSettled([
+    runtime.disposeInstanceServices(ctx.instanceId!).finally(() => { finished++; }),
+    runtime.waitForTurnTasks(ctx.threadId, ctx.turnId, { cleanup: true }).finally(() => { finished++; }),
+  ]);
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(finished, 0);
+  } finally {
+    resume();
+  }
+  const [original] = await launching;
+  assert.ok(original?.status === "rejected" && original.reason instanceof AggregateError);
+  assert.ok(original.reason.errors.includes(loggingError));
+  for (const result of await settling) {
+    assert.equal(result.status, "rejected");
+    if (result.status === "rejected") assert.equal(result.reason, original.reason);
+  }
 });
 
 test("根进程退出但子进程继续占用管道时，监测按时返回未确认", { timeout: 5000 }, async t => {
@@ -133,6 +292,7 @@ test("根进程退出但子进程继续占用管道时，监测按时返回未�
   child.emit("exit", 0, null);
   try {
     await assert.rejects(runtime.waitForTurnTasks(ctx.threadId, ctx.turnId), { code: "MANAGED_TURN_TASK_EXIT_UNCONFIRMED" });
+    await assert.rejects(runtime.waitForTurnTasks(ctx.threadId, ctx.turnId, { cleanup: true }), { code: "MANAGED_TURN_TASK_EXIT_UNCONFIRMED" });
     assert.throws(() => runtime.listThreadServices(ctx.threadId), { code: "MANAGED_TURN_TASK_EXIT_UNCONFIRMED" });
   } finally { await closed; }
 });

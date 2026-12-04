@@ -296,6 +296,24 @@ test("离线时资源错误条不展示，非离线错误仍保留", () => {
   assert.equal(values.visibleManagedServicesError.value, null);
 });
 
+test("自动刷新保留诊断，手动操作失败才显示通用弹窗", () => {
+  const logged: unknown[] = [];
+  const toasts: string[] = [];
+  const { showAsyncError } = evaluate("panel", ["showAsyncError"], {
+    props: { workspaceId: "local:ws" }, activeThreadId: vue.ref("thread"),
+    Error, isCancelledRequestError: () => false, isApiResultError,
+    console: { error: (_tag: string, detail: unknown) => logged.push(detail) },
+    message: { error: (text: string) => toasts.push(text) },
+  });
+  const failure = new Error("列表请求失败");
+  showAsyncError(failure, { notify: false });
+  showAsyncError(failure, { notify: false });
+  assert.equal(logged.length, 2);
+  assert.deepEqual(toasts, []);
+  showAsyncError(failure);
+  assert.deepEqual(toasts, ["列表请求失败"]);
+});
+
 test("本机消息维护入口恢复，助手和只读会话保持禁用", () => {
   const base = { props: { workspaceId: "local:ws" }, localChatReady: true, effectiveAssistantMode: false, canWrite: true,
     displayItems: [], thread: { engine: "codex" }, completedTurnIds: { message: "turn" }, listBusy: false, deletingMessageId: null,

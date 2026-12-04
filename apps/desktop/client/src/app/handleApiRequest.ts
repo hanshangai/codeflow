@@ -3358,7 +3358,7 @@ async function continueThreadTurnWithManagedServices(
     if (monitorBackground) {
       try {
         await ctx.orchEngine.stopManagedTurnTasks(input.threadId, input.turnId);
-        await ctx.orchEngine.waitForManagedTurnTasks(input.threadId, input.turnId);
+        await ctx.orchEngine.waitForManagedTurnTasks(input.threadId, input.turnId, { cleanup: true });
       }
       catch (cleanup) {
         if (cleanup === error) throw error;

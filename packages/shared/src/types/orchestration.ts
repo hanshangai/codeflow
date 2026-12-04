@@ -1788,6 +1788,8 @@ export type ManagedServiceSnapshot = {
   exitedAt: number | null;
   exitCode: number | null;
   exitSignal: string | null;
+  /** 进程未启动时保留关联到该条记录的安全错误信息。 */
+  startupFailure?: { code: string; requestId: string };
   progress?: { turnId: TurnId; phase: string | null; lastOutputAt: number | null; checkedAt: number; outcome?: "completed" | "failed" };
 };
 
