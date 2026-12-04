@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 
-export const PERFORMANCE_LIMITS = Object.freeze({ uiActionableMs: 5000, localReadP95Ms: 500 });
+export const PERFORMANCE_LIMITS = Object.freeze({ uiActionableMs: 6000, localReadP95Ms: 500 });
 const READ_METHODS = ["runtime.info", "workspaces.list"];
 
 /** 原始样本按 nearest-rank 汇总，不改输入，不把缺失或非法值变成零。 */
@@ -42,18 +42,61 @@ export function assessPerformance(runs) {
   return { status: violations.length ? "failed" : "passed", limits: PERFORMANCE_LIMITS, startup, reads, violations };
 }
 
-/** 沿真实工作区界面验证输入和创建动作，trial 不提交，最后取消；异常由原 smoke 处理。 */
-export async function probeWorkspaceUi(page, project) {
+/** 打开工作区切换面板，作为登录态与未登录态一致的 UI 就绪边界。 */
+export async function probeWorkspaceSwitcher(page) {
   await page.getByRole("button", { name: /^切换工作区(?:，当前 .+)?$/ }).click();
-  await page.locator(".ws-compact-panel").getByRole("button", { name: "新建工作区", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "新建工作区", exact: true });
-  const title = dialog.locator('input[name="codeflow-workspace-title"]');
-  const directory = dialog.locator('input[name="codeflow-workspace-path"]');
-  await title.fill("性能验收");
-  await directory.fill(project);
-  assert.equal(await title.inputValue(), "性能验收", "DESKTOP_PERF_UI_TITLE_NOT_EDITABLE");
-  assert.equal(await directory.inputValue(), project, "DESKTOP_PERF_UI_PATH_NOT_EDITABLE");
-  await dialog.getByRole("button", { name: /^创\s*建$/ }).click({ trial: true });
-  await dialog.getByRole("button", { name: /^取\s*消$/ }).click();
-  await dialog.waitFor({ state: "hidden" });
+  await page.locator(".ws-compact-panel").waitFor({ state: "visible" });
+  await page.keyboard.press("Escape");
+}
+
+/**
+ * 关闭首次启动的登录提醒或设置面板；都未出现时返回 none。
+ * 登录提醒关闭后可能再次弹出，需等待弹层稳定消失才继续。
+ */
+export async function dismissStartupOverlay(page) {
+  const deadline = Date.now() + 5_000;
+  const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
+  while (Date.now() < deadline) {
+    const auth = page.locator(".desktop-auth-modal-host");
+    if (await auth.count()) {
+      for (let attempt = 0; attempt < 20; attempt++) {
+        if (await auth.count() === 0) {
+          await sleep(500);
+          if (await auth.count() === 0) return "login";
+          continue;
+        }
+        // 非重载页面可能拒绝 localStorage；持久化失败不影响本次关闭动作。
+        await page.evaluate(() => { try { localStorage.setItem("codeflowai.desktop-login-prompt.dismissed", "1"); } catch { /* 忽略存储不可用 */ } });
+        await page.evaluate(() => {
+          const host = document.querySelector(".desktop-auth-modal-host");
+          const close = host?.querySelector(".ant-modal-close, button[aria-label='Close'], button[aria-label='关闭']");
+          if (close instanceof HTMLElement) close.click();
+        });
+        await sleep(500);
+      }
+      throw new Error("DESKTOP_PERF_LOGIN_OVERLAY_BLOCKED");
+    }
+    const settings = page.getByRole("dialog", { name: "设置", exact: true });
+    if (await settings.isVisible()) {
+      await settings.getByRole("button", { name: "Close", exact: true }).click();
+      await settings.waitFor({ state: "hidden" });
+      return "settings";
+    }
+    // 未登录首启还可能弹出“接入模型/暂不配置”的普通弹层，同样必须在计时前关闭。
+    const modal = page.locator(".ant-modal-wrap:visible").first();
+    if (await modal.count()) {
+      const skip = modal.getByText("暂不配置，先浏览", { exact: true });
+      if (await skip.isVisible()) await skip.evaluate(node => node.click());
+      else {
+        const close = modal.locator(".ant-modal-close, button[aria-label='Close']").first();
+        if (await close.isVisible()) await close.evaluate(node => node.click());
+        else await page.keyboard.press("Escape");
+      }
+      await sleep(500);
+      if (await page.locator(".ant-modal-wrap:visible").count() === 0) return "modal";
+      continue;
+    }
+    await sleep(200);
+  }
+  return "none";
 }

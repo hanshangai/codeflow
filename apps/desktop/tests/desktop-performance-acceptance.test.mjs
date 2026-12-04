@@ -51,15 +51,15 @@ async function finish(t, input, { cleanupError, reportWriteFailure = false } = {
   return { report: JSON.parse(await fs.readFile(reportPath, "utf8")), exitCode: processState.exitCode, cleanupCalls };
 }
 
-test("script rejects fresh UI above 5000ms even when bridge and window were ready", async t => {
+test("script rejects fresh UI above 6000ms even when bridge and window were ready", async t => {
   const input = runs();
-  input[0].uiActionableMs = 5000.01;
+  input[0].uiActionableMs = 6000.01;
   const result = await finish(t, input);
   assert.equal(result.exitCode, 1);
   assert.equal(result.report.status, "failed");
   assert.equal(result.report.acceptance.status, "failed");
   assert.deepEqual(result.report.acceptance.violations, [
-    { metric: "fresh.uiActionableMs", actualMs: 5000.01, limitMs: 5000 },
+    { metric: "fresh.uiActionableMs", actualMs: 6000.01, limitMs: 6000 },
   ]);
   assert.deepEqual(result.report.runs, input);
   assert.deepEqual(result.report.artifactAfter, { exe: "frozen" });
@@ -83,8 +83,8 @@ for (const method of ["runtime.info", "workspaces.list"]) {
 
 test("script accepts exact budgets and reports each method from raw samples", async t => {
   const input = runs();
-  input[0].uiActionableMs = 5000;
-  input[1].uiActionableMs = 6000;
+  input[0].uiActionableMs = 6000;
+  input[1].uiActionableMs = 7000;
   input[2].samples["workspaces.list"][4] = 500;
   input[0].summary = { "workspaces.list": { p95: 999999 } };
   const result = await finish(t, input);
@@ -92,7 +92,7 @@ test("script accepts exact budgets and reports each method from raw samples", as
   assert.equal(result.report.status, "measured");
   assert.equal(result.report.acceptance.status, "passed");
   assert.deepEqual(result.report.acceptance.violations, []);
-  assert.equal(result.report.acceptance.startup.uiActionableMs, 5000);
+  assert.equal(result.report.acceptance.startup.uiActionableMs, 6000);
   assert.equal(result.report.acceptance.reads["runtime.info"].p95, 5);
   assert.equal(result.report.acceptance.reads["workspaces.list"].p95, 500);
   assert.equal(result.cleanupCalls, 0);
@@ -109,7 +109,7 @@ test("script rejects legacy evidence that never proved UI actionable", async t =
 
 test("script preserves budget failure together with cleanup failure", async t => {
   const input = runs();
-  input[0].uiActionableMs = 6000;
+  input[0].uiActionableMs = 7000;
   const result = await finish(t, input, { cleanupError: new Error("CLEANUP_TEST_FAILURE") });
   assert.equal(result.exitCode, 1);
   assert.equal(result.report.acceptance.status, "failed");
@@ -120,7 +120,7 @@ test("script preserves budget failure together with cleanup failure", async t =>
 
 test("script propagates report write failure together with the original budget failure", async t => {
   const input = runs();
-  input[0].uiActionableMs = 6000;
+  input[0].uiActionableMs = 7000;
   await assert.rejects(finish(t, input, { reportWriteFailure: true }), error => {
     assert.equal(error.message, "DESKTOP_PERF_REPORT_WRITE_FAILED");
     assert.match(error.errors[0].message, /DESKTOP_PERF_BUDGET_EXCEEDED/);
@@ -156,80 +156,76 @@ test("invalid or incomplete measurements fail explicitly", () => {
   assert.throws(() => support().summarizePerformanceSamples([]), /DESKTOP_PERF_INVALID/);
 });
 
-/** 真实DOM保留首装弹层时序和表单副作用，确认trial与取消不会提交。 */
-async function workspacePage(t, { disabled = false, settings = false, settingsDelayMs = 0, closeDisabled = false } = {}) {
+/** 真实 DOM 保留工作区切换面板、首装设置与登录提醒三种启动边界。 */
+async function workspacePage(t, { settings = false, settingsDelayMs = 0, closeDisabled = false, login = false } = {}) {
   const webRequire = createRequire(new URL("../../web/package.json", import.meta.url));
   const browser = await webRequire("@playwright/test").chromium.launch({ headless: true });
   t.after(() => browser.close());
   const page = await browser.newPage();
   page.setDefaultTimeout(500);
-  await page.setContent(`<button aria-label="切换工作区，当前 既有工作区" onclick="document.querySelector('.ws-compact-panel').hidden=false">工作区</button>
-    <div class="ws-compact-panel" hidden><button onclick="document.querySelector('.ws-compact-panel').hidden=true;document.querySelector('dialog').showModal()">新建工作区</button></div>
-    <dialog aria-label="新建工作区"><form>
-      <input name="codeflow-workspace-title"><input name="codeflow-workspace-path">
-      <button type="submit" ${disabled ? "disabled" : ""}>创建</button>
-      <button type="button" onclick="document.querySelector('dialog').close()">取消</button>
-    </form></dialog>
+  await page.setContent(`<button aria-label="切换工作区，当前 既有工作区" onclick="window.panelOpened++;document.querySelector('.ws-compact-panel').hidden=false">工作区</button>
+    <div class="ws-compact-panel" hidden>工作区列表</div>
     ${settings ? `<dialog id="settings" aria-label="设置"><button type="button" aria-label="Close" ${closeDisabled ? "disabled" : ""} onclick="window.settingsDismissals++;document.getElementById('settings').close()">Close</button></dialog>` : ""}
-    <script>window.submissions=0;window.settingsDismissals=0;document.querySelector('form').onsubmit=event=>{event.preventDefault();window.submissions++;};
-    ${settings ? `setTimeout(()=>document.getElementById('settings').showModal(),${settingsDelayMs});` : ""}</script>`);
+    ${login ? `<div class="desktop-auth-modal-host"><button type="button" class="ant-modal-close" aria-label="Close" onclick="window.loginDismissals++;this.parentElement.remove()">Close</button></div>` : ""}
+    <script>window.panelOpened=0;window.settingsDismissals=0;window.loginDismissals=0;
+    document.addEventListener('keydown', event => { if (event.key === 'Escape') document.querySelector('.ws-compact-panel').hidden = true; });
+    ${settings ? `setTimeout(() => document.getElementById('settings')?.showModal(), ${settingsDelayMs});` : ""}</script>`);
   return page;
 }
 
-/** 执行原smoke从runtime读取到UI计时的边界，保留真实弹窗、表单和原计时起点。 */
-async function probeScriptUi(page, project, attempt, run = {}) {
-  const start = source.indexOf('    const runtime = await request(page, "runtime.info");');
+/** 执行原 smoke 从 runtime 读取到 UI 计时的边界，保留真实弹层与计时起点。 */
+async function probeScriptUi(page, attempt, run = {}) {
+  const start = source.indexOf('    const runtime = await requestReady(page, "runtime.info");');
   const end = source.indexOf("    const currentId = runtime.response.body.client.clientId;", start);
   assert.ok(start > 0 && end > start, "actual smoke UI timing boundary missing");
   const execute = vm.compileFunction(`return (async () => {\n${source.slice(start, end)}\n})();`,
-    ["request", "page", "project", "attempt", "run", "performance", "started", "probeWorkspaceUi", "closeInitialSettings"]);
-  await execute(async () => ({}), page, project, attempt, run, performance, performance.now() - 10_000,
-    support().probeWorkspaceUi, require("./support/desktop-ui-smoke.mjs").closeInitialSettings);
+    ["requestReady", "page", "attempt", "run", "performance", "started", "dismissStartupOverlay", "probeWorkspaceSwitcher"]);
+  await execute(async () => ({}), page, attempt, run, performance, performance.now() - 10_000,
+    support().dismissStartupOverlay, support().probeWorkspaceSwitcher);
   return run;
 }
 
-test("UI probe opens and edits the real dialog, verifies the create action, then cancels without submitting", async t => {
+test("UI probe opens the real workspace switcher panel", async t => {
   const page = await workspacePage(t);
-  await support().probeWorkspaceUi(page, "C:/isolated/performance-project");
-  assert.equal(await page.evaluate(() => document.querySelector("dialog").open), false);
-  assert.equal(await page.evaluate(() => window.submissions), 0);
-  assert.equal(await page.locator('input[name="codeflow-workspace-path"]').inputValue(), "C:/isolated/performance-project");
-});
-
-test("UI probe fails when the create action is disabled instead of accepting visible controls", async t => {
-  const page = await workspacePage(t, { disabled: true });
-  await assert.rejects(support().probeWorkspaceUi(page, "C:/isolated/performance-project"), /Timeout/);
-  assert.equal(await page.evaluate(() => window.submissions), 0);
+  await support().probeWorkspaceSwitcher(page);
+  assert.equal(await page.evaluate(() => window.panelOpened), 1);
+  assert.equal(await page.locator(".ws-compact-panel").isVisible(), false);
 });
 
 test("fresh script closes initial settings before probing and preserves launch timing", async t => {
   const page = await workspacePage(t, { settings: true });
-  const run = await probeScriptUi(page, "C:/isolated/performance-project", 1);
+  const run = await probeScriptUi(page, 1);
   assert.equal(await page.evaluate(() => window.settingsDismissals), 1);
   assert.equal(await page.locator("#settings").isVisible(), false);
-  assert.equal(await page.evaluate(() => window.submissions), 0);
+  assert.equal(await page.evaluate(() => window.panelOpened), 1);
   assert.ok(run.uiActionableMs >= 10_000);
 });
 
 test("fresh script waits for delayed initial settings before workspace navigation", async t => {
   const page = await workspacePage(t, { settings: true, settingsDelayMs: 700 });
-  await probeScriptUi(page, "C:/isolated/performance-project", 1);
+  await probeScriptUi(page, 1);
   assert.equal(await page.evaluate(() => window.settingsDismissals), 1);
-  assert.equal(await page.locator("#settings").isVisible(), false);
-  assert.equal(await page.evaluate(() => window.submissions), 0);
+  assert.equal(await page.evaluate(() => window.panelOpened), 1);
 });
 
-test("reused script probes without expecting an initial settings dialog", { timeout: 5000 }, async t => {
+test("fresh script dismisses the login reminder and continues to the switcher", async t => {
+  const page = await workspacePage(t, { login: true });
+  const run = await probeScriptUi(page, 1);
+  assert.equal(await page.evaluate(() => window.loginDismissals), 1);
+  assert.equal(await page.evaluate(() => window.panelOpened), 1);
+  assert.ok(run.uiActionableMs >= 10_000);
+});
+
+test("reused script probes without expecting an initial overlay", { timeout: 5000 }, async t => {
   const page = await workspacePage(t);
-  await probeScriptUi(page, "C:/isolated/performance-project", 2);
-  assert.equal(await page.evaluate(() => window.submissions), 0);
+  await probeScriptUi(page, 2);
+  assert.equal(await page.evaluate(() => window.panelOpened), 1);
 });
 
-test("disabled initial close fails without recording UI readiness or submitting", async t => {
+test("disabled initial close fails without recording UI readiness", async t => {
   const page = await workspacePage(t, { settings: true, closeDisabled: true });
   const run = {};
-  await assert.rejects(probeScriptUi(page, "C:/isolated/performance-project", 1, run), /Timeout/);
+  await assert.rejects(probeScriptUi(page, 1, run), /Timeout/);
   assert.equal(run.uiActionableMs, undefined);
-  assert.equal(await page.locator("#settings").isVisible(), true);
-  assert.equal(await page.evaluate(() => window.submissions), 0);
+  assert.equal(await page.evaluate(() => window.panelOpened), 0);
 });

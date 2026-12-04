@@ -36,8 +36,6 @@ $env:VITE_CODEFLOWAI_SERVER_WS_ORIGIN="wss://codeflowai.cn"; pnpm dev:desktop:so
 VITE_CODEFLOWAI_SERVER_WS_ORIGIN=wss://codeflowai.cn pnpm dev:desktop:source
 ```
 
-登录服务地址由 Web 侧该变量决定。
-
 测试使用 `pnpm test`；
 
 桌面本地源构建 `pnpm release:desktop`。社区构建不会获得官方升级或服务发布权限。Server 不包含于本仓库。
