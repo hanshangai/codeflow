@@ -47,6 +47,9 @@ export type CompletionHookEvent = {
 
 type HookScriptConfig = Pick<CompletionHookInput, "command" | "args" | "shell" | "timeoutMs">;
 
+/** 事务提交后的投递状态写入必须经 Writer 协调器许可，不能绕过唯一写入口。 */
+export type CompletionHookDatabaseAccess = <T>(requestId: string, operation: () => T) => Promise<T>;
+
 function triggerEnabled(hook: CompletionHookView, source: CompletionHookSource, status: string): boolean {
   if (source === "turn") return hook.triggers.turn[status as keyof CompletionHookView["triggers"]["turn"]] === true;
   if (source === "orchestration") return hook.triggers.orchestration[status as keyof CompletionHookView["triggers"]["orchestration"]] === true;
@@ -114,7 +117,7 @@ export class CompletionHookRunner {
   private lastCleanupAt = 0;
   private readonly queue: Array<() => void> = [];
 
-  constructor(private readonly db: ClientDb) {}
+  constructor(private readonly db: ClientDb, private readonly withLegacyDatabase: CompletionHookDatabaseAccess) {}
 
   /** 启动恢复：遗留 pending 一律标记 interrupted，不重跑不可逆脚本。 */
   recoverPending(): void {
@@ -185,7 +188,7 @@ export class CompletionHookRunner {
   dispatch(event: CompletionHookEvent, hook: CompletionHookView): void {
     if (this.active >= MAX_CONCURRENCY && this.queue.length >= MAX_QUEUE) {
       // 容量拒绝必须结算投递，避免 pending 记录永久残留。
-      this.markFailure(hook.id, event, "COMPLETION_HOOK_CAPACITY_EXCEEDED", 0);
+      void this.markFailure(hook.id, event, "COMPLETION_HOOK_CAPACITY_EXCEEDED", 0);
       this.logGlobal("warn", "completion hook queue full", {
         errorCode: "COMPLETION_HOOK_CAPACITY_EXCEEDED", hookId: hook.id, hookName: hook.name, source: event.source, entityId: event.entityId,
       });
@@ -243,14 +246,21 @@ export class CompletionHookRunner {
       const outcome = await this.runCommand(event, hook);
       const durationMs = Date.now() - startedAt;
       if (!outcome.timedOut && outcome.exitCode === 0) {
-        this.db.completionHook.markDelivered({
-          hookId: hook.id, source: event.source, entityId: event.entityId, exitCode: outcome.exitCode, durationMs,
-        });
-        this.logEvent("info", event, hook, "completion hook delivered", { exitCode: outcome.exitCode, durationMs });
+        // 脚本成功与结算分开报告：结算失败不得伪装成脚本执行失败。
+        try {
+          await this.updateDelivery(`hook-deliver:${hook.id}:${event.entityId}`, () => this.db.completionHook.markDelivered({
+            hookId: hook.id, source: event.source, entityId: event.entityId, exitCode: outcome.exitCode, durationMs,
+          }));
+          this.logEvent("info", event, hook, "completion hook delivered", { exitCode: outcome.exitCode, durationMs });
+        } catch (error) {
+          this.logEvent("error", event, hook, "completion hook delivery state update failed", {
+            errorCode: "COMPLETION_HOOK_DELIVERY_UPDATE_FAILED", rootCause: this.describe(error),
+          });
+        }
         return;
       }
       const errorCode = outcome.timedOut ? "COMPLETION_HOOK_TIMEOUT" : "COMPLETION_HOOK_EXIT_NONZERO";
-      this.markFailure(hook.id, event, errorCode, durationMs);
+      await this.markFailure(hook.id, event, errorCode, durationMs);
       this.logEvent("warn", event, hook, "completion hook script failed", {
         errorCode, exitCode: outcome.exitCode, timedOut: outcome.timedOut, durationMs,
       });
@@ -258,16 +268,21 @@ export class CompletionHookRunner {
       const durationMs = Date.now() - startedAt;
       const rawCode = (error as { code?: unknown } | null)?.code;
       const code = typeof rawCode === "string" ? rawCode : "COMPLETION_HOOK_EXEC_FAILED";
-      this.markFailure(hook.id, event, code, durationMs);
+      await this.markFailure(hook.id, event, code, durationMs);
       this.logEvent("error", event, hook, "completion hook execution failed", {
         errorCode: code, durationMs, rootCause: this.describe(error),
       });
     }
   }
 
-  private markFailure(hookId: string, event: CompletionHookEvent, errorCode: string, durationMs: number): void {
+  /** 投递结算发生在业务事务之后，统一交给 Writer 许可队列，避免越界访问主库。 */
+  private async updateDelivery(requestId: string, operation: () => void): Promise<void> {
+    await this.withLegacyDatabase(requestId, operation);
+  }
+
+  private async markFailure(hookId: string, event: CompletionHookEvent, errorCode: string, durationMs: number): Promise<void> {
     try {
-      this.db.completionHook.markFailed({ hookId, source: event.source, entityId: event.entityId, errorCode, durationMs });
+      await this.updateDelivery(`hook-fail:${hookId}:${event.entityId}`, () => this.db.completionHook.markFailed({ hookId, source: event.source, entityId: event.entityId, errorCode, durationMs }));
     } catch (error) {
       this.logEvent("error", event, { id: hookId, name: hookId }, "completion hook delivery state update failed", {
         errorCode: "COMPLETION_HOOK_DELIVERY_UPDATE_FAILED", rootCause: this.describe(error),

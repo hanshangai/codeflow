@@ -4906,25 +4906,30 @@ export class OrchestrationEngine {
     const eligible = status === "cancelled" ? this.instanceCancelHookEligibility.get(instanceId) !== false : true;
     this.instanceCancelHookEligibility.delete(instanceId);
     if (!eligible) return;
-    setImmediate(() => {
+    setImmediate(async () => {
       try {
         const runner = this.ctx.completionHookRunner;
         if (!runner) return;
-        const instance = this.ctx.db.orchInstances.get(instanceId);
-        if (!instance || instance.status !== status) return;
-        const title = String(instance.intakeSnapshot?.title ?? instance.intakeSnapshot?.goal ?? "").trim() || "未命名需求";
-        const summary = status === "completed" ? "编排执行完成" : status === "failed" ? "编排执行失败" : "编排已取消";
-        const event: CompletionHookEvent = {
-          source: "orchestration",
-          entityId: String(instance.id),
-          workspaceId: instance.workspaceId,
-          workspacePath: this.ctx.workspaces.get(instance.workspaceId) ?? null,
-          status,
-          title,
-          summary,
-          instanceId: String(instance.id),
-        };
-        for (const hook of runner.prepare(event)) runner.dispatch(event, hook);
+        // 实例复核与投递领取必须同一许可段：事务外直接读主库会被 Writer 守卫拒绝。
+        const pending = await this.withDatabase(() => {
+          const instance = this.ctx.db.orchInstances.get(instanceId);
+          if (!instance || instance.status !== status) return null;
+          const title = String(instance.intakeSnapshot?.title ?? instance.intakeSnapshot?.goal ?? "").trim() || "未命名需求";
+          const summary = status === "completed" ? "编排执行完成" : status === "failed" ? "编排执行失败" : "编排已取消";
+          const event: CompletionHookEvent = {
+            source: "orchestration",
+            entityId: String(instance.id),
+            workspaceId: instance.workspaceId,
+            workspacePath: this.ctx.workspaces.get(instance.workspaceId) ?? null,
+            status,
+            title,
+            summary,
+            instanceId: String(instance.id),
+          };
+          return { event, hooks: runner.prepare(event) };
+        });
+        if (!pending) return;
+        for (const hook of pending.hooks) runner.dispatch(pending.event, hook);
       } catch (error) {
         // 钩子派发失败不影响编排终态；诊断写入再失败时不再扩散到进程边界。
         try {

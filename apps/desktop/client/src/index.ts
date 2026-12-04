@@ -1490,8 +1490,8 @@ async function main(options?: { apiKeyOverride?: unknown }) {
       shutdown("controlled_experiment_persistence_failed", 1);
     },
   });
-  /** 本机全局会话钩子执行器；恢复遗留投递后清理过期记录。 */
-  const completionHookRunner = new CompletionHookRunner(db);
+  /** 本机全局会话钩子执行器；投递结算经 Writer 许可，启动期恢复与清理时 Writer 尚未创建。 */
+  const completionHookRunner = new CompletionHookRunner(db, withDatabase);
   completionHookRunner.recoverPending();
   completionHookRunner.cleanup();
   let orchAssetLegacyInstanceBackfill: OrchAssetLegacyInstanceBackfillService | null = null;

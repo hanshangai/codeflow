@@ -7,7 +7,7 @@ import test from "node:test";
 import { openClientDb, type ClientDb } from "../src/db/clientDb.ts";
 import { openSqliteDb } from "../src/db/sqliteDb.ts";
 import { MAX_COMPLETION_HOOKS } from "../src/db/repos/completionHookRepo.ts";
-import { CompletionHookRunner, buildCompletionHookEnv } from "../src/notifications/completionHookRunner.ts";
+import { CompletionHookRunner, buildCompletionHookEnv, type CompletionHookDatabaseAccess } from "../src/notifications/completionHookRunner.ts";
 import { buildShellCommand, runChildScript } from "../src/runtime/childScriptRunner.ts";
 import { isUserInitiatedTurnInterrupt, markUserInitiatedTurnInterrupt } from "../src/app/turnInterruptRegistry.ts";
 
@@ -16,6 +16,9 @@ const TRIGGERS = {
   orchestration: { completed: true, failed: true, cancelled: true },
   scheduledTask: { success: true, failed: true, timeout: true },
 };
+
+/** 测试直通许可：真实验证仍有异步等待，不掩盖漏写 await。 */
+const directAccess: CompletionHookDatabaseAccess = async (_requestId, operation) => { await Promise.resolve(); return operation(); };
 
 function createDb(): { dir: string; db: ClientDb; close(): void } {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "completion-hook-"));
@@ -222,7 +225,7 @@ test("prepare 按每个钩子的触发范围领取并拦截重复投递", () => 
       triggers: { ...TRIGGERS, turn: { completed: false, error: true, interrupted: false } },
     }));
     h.db.completionHook.upsert(hookInput({ name: "禁用", enabled: false }));
-    const runner = new CompletionHookRunner(h.db);
+    const runner = new CompletionHookRunner(h.db, directAccess);
     const base = { source: "turn" as const, entityId: "turn-1", workspaceId: null, workspacePath: null };
     const completed = runner.prepare({ ...base, status: "completed" });
     assert.deepEqual(completed.map(hook => hook.name), ["只完成"]);
@@ -272,7 +275,7 @@ test("用户中断登记按 turnId 生效并自动过期", () => {
 test("工作区目录不存在时测试运行显式失败且不重建目录", async () => {
   const h = createDb();
   try {
-    const runner = new CompletionHookRunner(h.db);
+    const runner = new CompletionHookRunner(h.db, directAccess);
     const missing = path.join(h.dir, "missing-workspace");
     await assert.rejects(runner.test({
       name: "测试",
@@ -295,7 +298,7 @@ test("无工作区测试运行使用 scheduled-tasks 默认目录", async () => 
   const originalHomedir = os.homedir;
   try {
     (os as { homedir: () => string }).homedir = () => home;
-    const runner = new CompletionHookRunner(h.db);
+    const runner = new CompletionHookRunner(h.db, directAccess);
     const result = await runner.test({
       name: "测试",
       enabled: false,
@@ -317,7 +320,7 @@ test("无工作区测试运行使用 scheduled-tasks 默认目录", async () => 
 test("测试运行执行本机命令且不写投递记录", async () => {
   const h = createDb();
   try {
-    const runner = new CompletionHookRunner(h.db);
+    const runner = new CompletionHookRunner(h.db, directAccess);
     const result = await runner.test({
       name: "测试",
       enabled: false,
@@ -350,3 +353,38 @@ test("运行记录按钩子过滤并保留已删除钩子名称占位", () => {
     h.close();
   }
 });
+
+for (const [label, exitCode, expectedState, expectedError, permitPrefix] of [
+  ["成功", 0, "delivered", null, "hook-deliver:"],
+  ["失败", 3, "failed", "COMPLETION_HOOK_EXIT_NONZERO", "hook-fail:"],
+] as const) {
+  test(`投递结算经 Writer 许可访问主库（${label}）`, async () => {
+    const h = createDb();
+    try {
+      h.db.completionHook.upsert(hookInput({ command: process.execPath, args: ["-e", `process.exit(${exitCode})`] }));
+      const permits: string[] = [];
+      // 许可证异步排队执行；漏写 await 时断言会失败。
+      const runner = new CompletionHookRunner(h.db, async (requestId, operation) => {
+        await new Promise(resolve => setTimeout(resolve, 5));
+        permits.push(requestId);
+        return operation();
+      });
+      const event = { source: "turn" as const, entityId: `turn-permit-${exitCode}`, workspaceId: null, workspacePath: h.dir, status: "completed" };
+      const hooks = runner.prepare(event);
+      assert.equal(hooks.length, 1);
+      runner.dispatch(event, hooks[0]!);
+      const deadline = Date.now() + 15_000;
+      let run: ReturnType<ClientDb["completionHook"]["listRuns"]>["items"][number] | undefined;
+      while (Date.now() < deadline) {
+        run = h.db.completionHook.listRuns({ offset: 0, limit: 1 }).items[0];
+        if (run && run.state !== "pending") break;
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      assert.equal(run?.state, expectedState);
+      assert.equal(run?.errorCode, expectedError);
+      assert.ok(permits.some(requestId => requestId === `${permitPrefix}${hooks[0]!.id}:${event.entityId}`));
+    } finally {
+      h.close();
+    }
+  });
+}

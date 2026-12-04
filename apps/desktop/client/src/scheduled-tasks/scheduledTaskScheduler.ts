@@ -1318,7 +1318,7 @@ export class ScheduledTaskScheduler {
         if (repos.runtime.get(key)?.runningRunId !== null) throw new ScheduledTaskRunError("SCHEDULED_TASK_RUN_STORAGE_FAILED", task.id, runId, "runtime_finish");
       }, true)));
       // 本地终态已提交（或账号任务仅有内存执行事实）后再派发；上报结果不影响触发。
-      this.maybeDispatchScriptCompletionHook(task, finalRun!, owner);
+      await this.maybeDispatchScriptCompletionHook(task, finalRun!, owner);
       if (!isLocalTask(task)) {
         if (durableAccount) {
           this.assertAccountCurrent(durableAccount);
@@ -1351,7 +1351,7 @@ export class ScheduledTaskScheduler {
   }
 
   /** 脚本任务终态派发会话钩子；workflow 类型交给编排完成，更新中断不触发。 */
-  private maybeDispatchScriptCompletionHook(task: ExecutableTask, run: ScheduledTaskRun, owner: ScheduledRunOwner): void {
+  private async maybeDispatchScriptCompletionHook(task: ExecutableTask, run: ScheduledTaskRun, owner: ScheduledRunOwner): Promise<void> {
     const runner = this.input.completionHookRunner;
     if (!runner || task.taskType !== "script" || owner.updateRequestId) return;
     const status = run.status === "success" ? "success" : run.status === "timeout" ? "timeout" : run.status === "failed" ? "failed" : null;
@@ -1369,7 +1369,15 @@ export class ScheduledTaskScheduler {
       taskId: task.id,
       runId: run.id,
     };
-    for (const hook of runner.prepare(event)) runner.dispatch(event, hook);
+    try {
+      // 投递领取必须经受控通道；失败只影响钩子，不改变任务终态。
+      const hooks = await this.withDatabase(() => runner.prepare(event));
+      for (const hook of hooks) runner.dispatch(event, hook);
+    } catch (error) {
+      this.writeTaskLog(task, "warn", "scheduled task completion hook dispatch failed", {
+        errorCode: "SCHEDULED_TASK_COMPLETION_HOOK_FAILED", taskId: task.id, runId: run.id, rootCause: safeRootCauseCode(error),
+      });
+    }
   }
 
   /** 捕获物理位置上的同步事务；应用 b8 的历史与 runtime 仍共享原连接。 */

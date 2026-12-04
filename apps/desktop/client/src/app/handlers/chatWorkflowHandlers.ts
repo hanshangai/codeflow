@@ -1,6 +1,7 @@
 import { resolveChatWorkflowNaturalAction, type ChatWorkflowActionInput, type ChatWorkflowView } from "@codeflowai/shared";
 import { rejectPausedTaskAdmission, type ApiHandlerContext, type ApiRequestMessage } from "../handleApiRequest.js";
 import { ChatWorkflowService, chatWorkflowError } from "../../orchestration/chatWorkflowService.js";
+import { describeWorkspaceProfileFailure } from "../../db/clientDb.js";
 import { logger } from "../../logger.js";
 import { readSharedWorkspaceToolExecutionContext } from "../sharedWorkspaceToolPolicy.js";
 
@@ -73,7 +74,9 @@ export async function handleChatWorkflowRequest(ctx: ApiHandlerContext, req: Api
     const code = String((error as { code?: string }).code ?? "CHAT_WORKFLOW_FAILED");
     const message = error instanceof Error ? error.message : String(error);
     logger.error("chat-workflow", "chat workflow request failed", { code, requestId: req.id, callerRequestId: String(body.requestId ?? "").trim() || null,
-      workspaceId, threadId, taskId, actorUserId, operation: req.method, cause: message });
+      workspaceId, threadId, taskId, actorUserId, operation: req.method, cause: message,
+      // Profile 访问失败只暴露包装文案；这里补有界因果树，保留 SQLite 原因与阶段。
+      ...(code === "WORKSPACE_EXECUTION_PROFILE_STORAGE_FAILED" ? { rootCause: describeWorkspaceProfileFailure(error) } : {}) });
     ctx.onApiFailureLogged?.();
     ctx.send({ t: "api.res", id: req.id, status: Number((error as { status?: number }).status ?? 500), body: { ok: false, code, message } });
   }
