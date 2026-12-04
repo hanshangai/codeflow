@@ -140,7 +140,7 @@ function sourceLabel(item: ManagedServiceSnapshot | null): string {
           <div class="svc-modal__meta">目录：{{ selectedService.workingDirectory }}</div>
         </div>
         <div class="svc-modal__hero-actions">
-          <a-button size="small" :loading="props.loading" @click="emit('refresh')" data-analytics-event="managed_services_drawer_refresh">
+          <a-button class="svc-modal__refresh" size="small" :loading="props.loading" @click="emit('refresh')" data-analytics-event="managed_services_drawer_refresh">
             <ReloadOutlined />
             刷新
           </a-button>
@@ -231,6 +231,11 @@ function sourceLabel(item: ManagedServiceSnapshot | null): string {
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
+}
+
+/* 固定宽度，避免加载态切换图标时按钮宽度跳动。 */
+.svc-modal__refresh {
+  width: 70px;
 }
 
 .svc-modal__section {
