@@ -47,7 +47,7 @@ function selectInstance(instanceId: OrchestrationId) {
     <div v-if="relatedInstances.length === 0" class="intake-instances__empty-card">
       <strong>{{ view === "runs" ? "这条需求还没有执行记录" : "这条需求还没有结果" }}</strong>
       <p>先回到“需求”页确认当前方案并启动一条执行，右侧才会切到这个需求对应的执行和结果。</p>
-      <button class="intake-instances__primary" @click="orch.setActiveTab('tasks')">去看需求与方案</button>
+      <button class="intake-instances__primary" @click="orch.setActiveTab('tasks')" data-analytics-event="intake_instances_panel_set_active_tab_tasks">去看需求与方案</button>
     </div>
 
     <div v-else class="intake-instances__body">

@@ -2751,8 +2751,8 @@ function confirmTerminateInstance(
       </div>
 
       <div class="task-panel__modal-footer">
-        <button class="task-detail__ghost" type="button" :disabled="requirementSaving" @click="closeRequirementModal">取消</button>
-        <button class="task-panel__submit" type="button" :disabled="!canSubmit" @click="saveRequirement">
+        <button class="task-detail__ghost" type="button" :disabled="requirementSaving" @click="closeRequirementModal" data-analytics-event="task_intake_panel_close_requirement_modal">取消</button>
+        <button class="task-panel__submit" type="button" :disabled="!canSubmit" @click="saveRequirement" data-analytics-event="task_intake_panel_save_requirement">
           {{ requirementSaving ? "保存中..." : isEditMode ? "保存修改" : "保存需求" }}
         </button>
       </div>
@@ -2773,7 +2773,7 @@ function confirmTerminateInstance(
                     <p v-for="line in requirementDetailHelp.lines" :key="line">{{ line }}</p>
                   </div>
                 </template>
-                <button type="button" class="task-detail__help-btn" aria-label="查看需求内容说明">
+                <button type="button" class="task-detail__help-btn" aria-label="查看需求内容说明" data-analytics-event="task_intake_panel_open_requirement_help">
                   <QuestionCircleOutlined />
                 </button>
               </a-popover>
@@ -2787,8 +2787,8 @@ function confirmTerminateInstance(
           <div class="task-detail__header-side task-detail__header-side--summary">
             <small v-if="requirementMeta" class="task-detail__meta">{{ requirementMeta }}</small>
             <div class="task-panel__actions task-detail__actions task-detail__actions--wrap">
-              <button class="task-detail__ghost" @click="openRequirementDetail">原始需求</button>
-              <button class="task-detail__ghost" @click="openArtifactModal">
+              <button class="task-detail__ghost" @click="openRequirementDetail" data-analytics-event="task_intake_panel_open_requirement_detail">原始需求</button>
+              <button class="task-detail__ghost" @click="openArtifactModal" data-analytics-event="task_intake_panel_open_artifact_modal">
                 产出物
                 <span class="task-detail__ghost-badge">{{ selectedArtifactCount }}</span>
               </button>
@@ -2796,7 +2796,7 @@ function confirmTerminateInstance(
                 class="task-detail__ghost task-detail__ghost--danger"
                 :disabled="selectedIntakeReadOnly"
                 @click="confirmDeleteRequirement"
-              >
+               data-analytics-event="task_intake_panel_confirm_delete_requirement">
                 <DeleteOutlined />
                 删除需求
               </button>
@@ -2823,7 +2823,7 @@ function confirmTerminateInstance(
                     <p v-for="line in executionPlanHelp.lines" :key="line">{{ line }}</p>
                   </div>
                 </template>
-                <button type="button" class="task-detail__help-btn" aria-label="查看执行方案说明">
+                <button type="button" class="task-detail__help-btn" aria-label="查看执行方案说明" data-analytics-event="task_intake_panel_open_execution_plan_help">
                   <QuestionCircleOutlined />
                 </button>
               </a-popover>
@@ -2840,7 +2840,7 @@ function confirmTerminateInstance(
               :aria-pressed="monitorRef.showReworkEdges"
               :disabled="!!monitorRef.reworkEdgePreferenceError"
               @click="monitorRef.toggleReworkEdges()"
-            >
+             data-analytics-event="task_intake_panel_toggle_rework_edges">
               {{ monitorRef.showReworkEdges ? "隐藏退回线" : "显示退回线" }}
             </button>
             <label v-if="showExecutionMonitor && relatedInstances.length > 1" class="task-detail__instance-switcher">
@@ -2862,7 +2862,7 @@ function confirmTerminateInstance(
               :disabled="Boolean(selectedMonitorPrimaryActionDisabledReason)"
               :title="selectedMonitorPrimaryActionDisabledReason ?? ''"
               @click="openMonitorPrimaryNodeAction"
-            >
+             data-analytics-event="task_intake_panel_open_monitor_primary_node_action">
               {{ selectedMonitorPrimaryActionLabel }}
             </button>
             <button
@@ -2870,7 +2870,7 @@ function confirmTerminateInstance(
               class="task-detail__ghost"
               type="button"
               @click="pauseMonitorInstance"
-            >
+             data-analytics-event="task_intake_panel_pause_monitor_instance">
               暂停
             </button>
             <button
@@ -2878,7 +2878,7 @@ function confirmTerminateInstance(
               class="task-detail__ghost"
               type="button"
               @click="resumeMonitorInstance"
-            >
+             data-analytics-event="task_intake_panel_resume_monitor_instance">
               恢复
             </button>
             <button
@@ -2886,7 +2886,7 @@ function confirmTerminateInstance(
               class="task-detail__ghost task-detail__ghost--danger"
               type="button"
               @click="cancelMonitorInstance"
-            >
+             data-analytics-event="task_intake_panel_cancel_monitor_instance">
               终止流程
             </button>
             <button
@@ -2894,7 +2894,7 @@ function confirmTerminateInstance(
               class="task-detail__ghost"
               type="button"
               @click="openActiveInstance"
-            >
+             data-analytics-event="task_intake_panel_open_active_instance">
               查看当前执行
             </button>
             <button
@@ -2902,7 +2902,7 @@ function confirmTerminateInstance(
               class="task-detail__ghost task-detail__ghost--danger"
               type="button"
               @click="cancelActiveInstance"
-            >
+             data-analytics-event="task_intake_panel_cancel_active_instance">
               终止流程
             </button>
             <button
@@ -2912,7 +2912,7 @@ function confirmTerminateInstance(
               :disabled="!canSaveExecutionPlan"
               title="只保存这条需求的执行配置，不启动流程"
               @click="saveExecutionPlan()"
-            >
+             data-analytics-event="task_intake_panel_save_execution_plan">
               {{ executionPlanSaving ? "保存中..." : "保存执行配置" }}
             </button>
             <button
@@ -2921,7 +2921,7 @@ function confirmTerminateInstance(
               type="button"
               :disabled="Boolean(executeBlockedReason)"
               @click="executeRequirement"
-            >
+             data-analytics-event="task_intake_panel_execute_requirement">
               {{ executeButtonLabel }}
             </button>
             <button
@@ -2929,7 +2929,7 @@ function confirmTerminateInstance(
               class="task-detail__ghost"
               type="button"
               @click="startRerun"
-            >
+             data-analytics-event="task_intake_panel_start_rerun">
               重新执行
             </button>
             <button
@@ -2937,7 +2937,7 @@ function confirmTerminateInstance(
               class="task-detail__ghost"
               type="button"
               @click="openMonitorEvents"
-            >
+             data-analytics-event="task_intake_panel_open_monitor_events">
               执行事件
             </button>
           </div>
@@ -3007,7 +3007,7 @@ function confirmTerminateInstance(
                 class="task-detail__planner-action-btn"
                 :class="{ 'task-detail__planner-action-btn--active': hasRoleExecutionOverrides }"
                 @click="openRoleOverrideModal"
-              >
+               data-analytics-event="task_intake_panel_open_role_override_modal">
                 <span class="task-detail__planner-action-text">
                   {{ hasRoleExecutionOverrides ? "已启用本次覆盖" : "跟随角色定义" }}
                 </span>
@@ -3027,7 +3027,7 @@ function confirmTerminateInstance(
                 class="task-detail__planner-action-btn"
                 :class="{ 'task-detail__planner-action-btn--active': skippedNodeCount > 0 }"
                 @click="openSkipNodeModal"
-              >
+               data-analytics-event="task_intake_panel_open_skip_node_modal">
                 <span class="task-detail__planner-action-text">{{ skipNodePlanSummary }}</span>
                 <span class="task-detail__planner-action-count">{{ skippedNodeCount }} / {{ skippableNodeRows.length }}</span>
               </button>
@@ -3042,13 +3042,13 @@ function confirmTerminateInstance(
                 class="task-detail__planner-action-btn"
                 :class="{ 'task-detail__planner-action-btn--active': assigneePlanReady }"
                 @click="openAssigneePlanModal"
-              >
+               data-analytics-event="task_intake_panel_open_assignee_plan_modal">
                 <span class="task-detail__planner-action-text">{{ assigneePlanSummary }}</span>
                 <span class="task-detail__planner-action-count">{{ assignedNodeCount }} / {{ collaborativeAssigneeRows.length }}</span>
               </button>
             </div>
             <div v-if="hasExecutionHistory && rerunComposerOpen" class="task-panel__actions task-panel__actions--inline-end task-detail__planner-toolbar-tail">
-              <button class="task-detail__ghost" type="button" @click="cancelRerun">取消重新执行</button>
+              <button class="task-detail__ghost" type="button" @click="cancelRerun" data-analytics-event="task_intake_panel_cancel_rerun">取消重新执行</button>
             </div>
           </div>
           <div v-if="executionEngineStrategyHint" class="task-panel__note task-detail__planner-note task-detail__planner-note--warning">
@@ -3116,7 +3116,7 @@ function confirmTerminateInstance(
               :aria-label="requirementDetailModalFullscreen ? '还原原始需求弹框' : '全屏查看原始需求弹框'"
               @mousedown.stop
               @click.stop="toggleRequirementDetailModalFullscreen"
-            >
+             data-analytics-event="task_intake_panel_toggle_requirement_detail_modal_fullscreen">
               <template #icon>
                 <component :is="requirementDetailModalFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
               </template>
@@ -3131,7 +3131,7 @@ function confirmTerminateInstance(
               :disabled="metricReviewSaving"
               @mousedown.stop
               @click.stop="closeRequirementDetailModal"
-            >
+             data-analytics-event="task_intake_panel_close_requirement_detail_modal">
               <template #icon>
                 <CloseOutlined />
               </template>
@@ -3202,7 +3202,7 @@ function confirmTerminateInstance(
               type="button"
               :disabled="metricReviewSaving || metricReviewAlreadySaved"
               @click="saveMetricReview"
-            >{{ metricReviewAlreadySaved ? "本次证据已保存" : "保存本次复评" }}</button>
+             data-analytics-event="task_intake_panel_save_metric_review">{{ metricReviewAlreadySaved ? "本次证据已保存" : "保存本次复评" }}</button>
           </template>
           <details v-if="latestMetricReviewHistory.length">
             <summary>复评历史（{{ latestMetricReviewHistory.length }}）</summary>
@@ -3214,11 +3214,11 @@ function confirmTerminateInstance(
           </details>
           <template v-if="latestMetricEvidenceRef.kind === 'orchestration_evaluation_cohort_pair'">
             <div class="task-panel__actions task-detail__actions task-detail__actions--wrap">
-              <button class="task-detail__ghost" type="button" :disabled="metricReviewSaving" @click="openLinkedMetricExperiment('baseline')">查看基线 Cohort</button>
-              <button class="task-detail__ghost" type="button" :disabled="metricReviewSaving" @click="openLinkedMetricExperiment('candidate')">查看候选 Cohort</button>
+              <button class="task-detail__ghost" type="button" :disabled="metricReviewSaving" @click="openLinkedMetricExperiment('baseline')" data-analytics-event="task_intake_panel_open_linked_metric_experiment_baseline">查看基线 Cohort</button>
+              <button class="task-detail__ghost" type="button" :disabled="metricReviewSaving" @click="openLinkedMetricExperiment('candidate')" data-analytics-event="task_intake_panel_open_linked_metric_experiment_candidate">查看候选 Cohort</button>
             </div>
           </template>
-          <button v-else class="task-detail__ghost" type="button" :disabled="metricReviewSaving" @click="openLinkedMetricExperiment()">回到评估实验验证</button>
+          <button v-else class="task-detail__ghost" type="button" :disabled="metricReviewSaving" @click="openLinkedMetricExperiment()" data-analytics-event="task_intake_panel_open_linked_metric_experiment">回到评估实验验证</button>
         </section>
 
         <section class="task-detail__requirement-section">
@@ -3228,8 +3228,8 @@ function confirmTerminateInstance(
       </div>
 
       <div class="task-detail__requirement-footer">
-        <button class="task-detail__ghost" type="button" :disabled="metricReviewSaving" @click="closeRequirementDetailModal">关闭</button>
-        <button v-if="!selectedIntakeReadOnly" class="task-panel__submit" type="button" :disabled="metricReviewSaving" @click="startEditRequirement">编辑需求</button>
+        <button class="task-detail__ghost" type="button" :disabled="metricReviewSaving" @click="closeRequirementDetailModal" data-analytics-event="task_intake_panel_close_requirement_detail_modal">关闭</button>
+        <button v-if="!selectedIntakeReadOnly" class="task-panel__submit" type="button" :disabled="metricReviewSaving" @click="startEditRequirement" data-analytics-event="task_intake_panel_start_edit_requirement">编辑需求</button>
       </div>
     </div>
   </a-modal>
@@ -3262,7 +3262,7 @@ function confirmTerminateInstance(
               :aria-label="artifactModalFullscreen ? '还原产出物弹框' : '全屏查看产出物弹框'"
               @mousedown.stop
               @click.stop="toggleArtifactModalFullscreen"
-            >
+             data-analytics-event="task_intake_panel_toggle_artifact_modal_fullscreen">
               <template #icon>
                 <component :is="artifactModalFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
               </template>
@@ -3276,7 +3276,7 @@ function confirmTerminateInstance(
               aria-label="关闭产出物弹框"
               @mousedown.stop
               @click.stop="closeArtifactModal"
-            >
+             data-analytics-event="task_intake_panel_close_artifact_modal">
               <template #icon>
                 <CloseOutlined />
               </template>
@@ -3330,7 +3330,7 @@ function confirmTerminateInstance(
       </div>
     </template>
     <template #footer>
-      <button class="task-detail__ghost" type="button" @click="closeRoleOverrideModal">关闭</button>
+      <button class="task-detail__ghost" type="button" @click="closeRoleOverrideModal" data-analytics-event="task_intake_panel_close_role_override_modal">关闭</button>
     </template>
     <div class="task-detail__role-overrides task-detail__role-overrides--modal">
       <div class="task-detail__role-overrides-modal-note">
@@ -3347,7 +3347,7 @@ function confirmTerminateInstance(
             type="button"
             :disabled="enabledRoleOverrideCount === 0"
             @click="disableAllRoleExecutionOverrides"
-          >
+           data-analytics-event="task_intake_panel_disable_all_role_execution_overrides">
             全部恢复跟随角色定义
           </button>
         </div>
@@ -3422,7 +3422,7 @@ function confirmTerminateInstance(
               class="task-detail__ghost task-detail__ghost--priority"
               type="button"
               @click="applyRoleOverrideBatchToAll"
-            >
+             data-analytics-event="task_intake_panel_apply_role_override_batch_to_all">
               应用到全部 {{ roleOverrideBatchRoleIds.length }} 个角色
             </button>
           </div>
@@ -3527,8 +3527,8 @@ function confirmTerminateInstance(
       </div>
     </template>
     <template #footer>
-      <button class="task-detail__ghost" type="button" @click="clearSkippedNodeDrafts">全部清空</button>
-      <button class="task-panel__submit" type="button" @click="skipNodeModalOpen = false">完成</button>
+      <button class="task-detail__ghost" type="button" @click="clearSkippedNodeDrafts" data-analytics-event="task_intake_panel_clear_skipped_node_drafts">全部清空</button>
+      <button class="task-panel__submit" type="button" @click="skipNodeModalOpen = false" data-analytics-event="task_intake_panel_skip_node_modal_open">完成</button>
     </template>
     <div class="task-detail__skip-plan">
       <div class="task-detail__skip-modal-note">
@@ -3574,8 +3574,8 @@ function confirmTerminateInstance(
       </div>
     </template>
     <template #footer>
-      <button class="task-detail__ghost" type="button" @click="assigneePlanModalOpen = false">取消</button>
-      <button class="task-panel__submit" type="button" @click="assigneePlanModalOpen = false">完成</button>
+      <button class="task-detail__ghost" type="button" @click="assigneePlanModalOpen = false" data-analytics-event="task_intake_panel_assignee_plan_modal_open">取消</button>
+      <button class="task-panel__submit" type="button" @click="assigneePlanModalOpen = false" data-analytics-event="task_intake_panel_assignee_plan_modal_open">完成</button>
     </template>
     <div class="task-detail__assignee-plan">
       <p class="task-detail__assignee-modal-note">
@@ -3610,19 +3610,19 @@ function confirmTerminateInstance(
             type="button"
             :disabled="!hasCurrentUserCandidate || collaborativeAssigneeRows.length === 0"
             @click="assignAllNodesToCurrentUser"
-          >全部分配给我</button>
+           data-analytics-event="task_intake_panel_assign_all_nodes_to_current_user">全部分配给我</button>
           <button
             class="task-detail__chip-btn"
             type="button"
             :disabled="!selectedAssigneeTemplate"
             @click="resetAssigneeDraftsToTemplate"
-          >按模板重置</button>
+           data-analytics-event="task_intake_panel_reset_assignee_drafts_to_template">按模板重置</button>
           <button
             class="task-detail__chip-btn task-detail__chip-btn--danger"
             type="button"
             :disabled="assignedNodeCount === 0"
             @click="clearAllNodeAssignees"
-          >全部清空</button>
+           data-analytics-event="task_intake_panel_clear_all_node_assignees">全部清空</button>
         </div>
 
         <a-dropdown :trigger="['click']" placement="bottomRight">
@@ -3630,7 +3630,7 @@ function confirmTerminateInstance(
             class="task-detail__ghost task-detail__assignee-save-trigger"
             :class="{ 'task-detail__ghost--priority': assigneeDraftDirty }"
             type="button"
-            :disabled="assigneeTemplateSaving"
+            :disabled="assigneeTemplateSaving" data-analytics-event="task_intake_panel_open_save_template_menu"
           >
             保存模板
             <span class="task-detail__assignee-save-chevron" aria-hidden="true">▾</span>
@@ -3666,12 +3666,12 @@ function confirmTerminateInstance(
           type="button"
           :disabled="assigneeTemplateSaving || !assigneeTemplateNameDraft.trim()"
           @click="confirmSaveAsNewTemplate"
-        >保存</button>
+         data-analytics-event="task_intake_panel_confirm_save_as_new_template">保存</button>
         <button
           class="task-detail__chip-btn"
           type="button"
           @click="assigneeSaveAsOpen = false"
-        >取消</button>
+         data-analytics-event="task_intake_panel_assignee_save_as_open">取消</button>
       </div>
 
       <div class="task-detail__assignee-list">

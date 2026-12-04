@@ -33,42 +33,40 @@
 }
 
 .todolist-bar__chip {
-  min-height: 28px;
-  padding: 0 10px;
-  border: 1px solid color-mix(in srgb, var(--app-border) 74%, var(--app-accent) 18%);
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--app-panel-bg) 95%, transparent);
+  min-height: 24px;
+  height: 24px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
   color: var(--app-text);
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   cursor: pointer;
-  transition: background 120ms ease, border-color 120ms ease, transform 120ms ease;
+  transition: background 120ms ease, color 120ms ease;
 }
 
 .todolist-bar__chip:hover {
-  background: color-mix(in srgb, var(--app-accent) 8%, var(--app-panel-bg) 92%);
-  border-color: color-mix(in srgb, var(--app-accent) 30%, var(--app-border) 70%);
+  background: var(--app-hover-bg);
 }
 
 .todolist-bar__chip-icon {
-  font-size: 12px;
-  color: var(--app-accent);
+  font-size: 13px;
+  color: inherit;
 }
 
 .todolist-bar__chip-title {
-  font-size: 11px;
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 500;
 }
 
 .todolist-bar__chip-progress {
-  min-height: 18px;
-  padding: 0 6px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--app-accent) 9%, transparent);
-  color: var(--app-accent);
-  font-size: 10px;
-  font-weight: 700;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  font-weight: 500;
   display: inline-flex;
   align-items: center;
 }
@@ -572,22 +570,22 @@
 }
 
 .fc-bar__chip {
-  min-height: 28px;
-  padding: 0 10px;
-  border: 1px solid color-mix(in srgb, var(--app-border) 74%, var(--app-accent) 18%);
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--app-panel-bg) 95%, transparent);
+  min-height: 24px;
+  height: 24px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
   color: var(--app-text);
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   cursor: pointer;
-  transition: background 120ms ease, border-color 120ms ease, transform 120ms ease;
+  transition: background 120ms ease, color 120ms ease;
 }
 
 .fc-bar__chip:hover {
-  background: color-mix(in srgb, var(--app-accent) 8%, var(--app-panel-bg) 92%);
-  border-color: color-mix(in srgb, var(--app-accent) 30%, var(--app-border) 70%);
+  background: var(--app-hover-bg);
 }
 
 .fc-bar__chip-icon,
@@ -597,22 +595,20 @@
   justify-content: center;
   width: 14px;
   height: 14px;
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1;
 }
 
 .fc-bar__chip-icon {
-  color: var(--app-accent);
+  color: inherit;
 }
 
 .fc-bar__chip-count {
-  min-height: 18px;
-  padding: 0 6px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--app-accent) 9%, transparent);
-  color: var(--app-accent);
-  font-size: 10px;
-  font-weight: 700;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  font-weight: 500;
   display: inline-flex;
   align-items: center;
 }

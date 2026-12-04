@@ -895,7 +895,7 @@ watch(
               :title="createDisabledReason || undefined"
               :disabled="selectedSessionReadOnly || analysis.creatingIntakes || selectedCount === 0"
               @click="createIntakesAction"
-            >
+             data-analytics-event="requirement_analysis_workspace_create_intakes_action">
               创建
             </button>
           </div>
@@ -949,7 +949,7 @@ watch(
                     class="analysis-workspace__candidate-detail-trigger orch-action-btn orch-action-btn--primary"
                     type="button"
                     @click.stop="openCandidateDetail(candidate.id)"
-                  >
+                   data-analytics-event="requirement_analysis_workspace_open_candidate_detail">
                     详情
                   </button>
                 </div>
@@ -1015,7 +1015,7 @@ watch(
     <div class="analysis-workspace__empty-copy">
       新建一个会话后，先描述您的目标、范围和验收预期。我会持续整理候选需求，并给出合适的工作流建议。
     </div>
-    <button class="orch-action-btn orch-action-btn--primary" type="button" @click="createSessionAction">
+    <button class="orch-action-btn orch-action-btn--primary" type="button" @click="createSessionAction" data-analytics-event="requirement_analysis_workspace_create_session_action">
       新建会话
     </button>
   </div>
@@ -1259,7 +1259,7 @@ watch(
         >
           {{ candidateNeedsWorkflowChoice(activeCandidate) ? "先选择一条流程模板，再创建这条需求。" : "待澄清项暂不可创建，先补齐问题后再勾选。" }}
         </div>
-        <button class="orch-action-btn orch-action-btn--secondary" type="button" @click="closeCandidateDetail">
+        <button class="orch-action-btn orch-action-btn--secondary" type="button" @click="closeCandidateDetail" data-analytics-event="requirement_analysis_workspace_close_candidate_detail">
           关闭
         </button>
         <template v-if="activeCandidate && isCreatedCandidate(activeCandidate)">
@@ -1268,7 +1268,7 @@ watch(
             type="button"
             :disabled="!activeCandidate.createdIntakeId"
             @click="focusCreatedCandidateTarget"
-          >
+           data-analytics-event="requirement_analysis_workspace_focus_created_candidate_target">
             查看已创建需求
           </button>
         </template>
@@ -1278,7 +1278,7 @@ watch(
             type="button"
             :disabled="selectedSessionReadOnly"
             @click="toggleActiveCandidateSelection"
-          >
+           data-analytics-event="requirement_analysis_workspace_toggle_active_candidate_selection">
             {{ activeCandidate && selectedCandidateIds.includes(activeCandidate.id) ? "取消勾选" : "加入待创建" }}
           </button>
           <button
@@ -1286,7 +1286,7 @@ watch(
             type="button"
             :disabled="selectedSessionReadOnly || analysis.creatingIntakes"
             @click="createActiveCandidateAction"
-          >
+           data-analytics-event="requirement_analysis_workspace_create_active_candidate_action">
             创建
           </button>
         </template>

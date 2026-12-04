@@ -133,16 +133,16 @@ defineExpose({ openMoveGroup });
 <template>
   <div class="asset-group-bar">
     <a-select :value="modelValue" size="small" :options="options" :loading="loading" @change="emit('update:modelValue', $event)" />
-    <a-tooltip v-if="canManage" title="新建分组"><a-button size="small" @click="openManager"><template #icon><PlusOutlined /></template></a-button></a-tooltip>
-    <a-tooltip v-if="canManage" title="管理分组"><a-button size="small" @click="openManager"><template #icon><SettingOutlined /></template></a-button></a-tooltip>
+    <a-tooltip v-if="canManage" title="新建分组"><a-button size="small" @click="openManager" data-analytics-event="asset_group_bar_open_manager"><template #icon><PlusOutlined /></template></a-button></a-tooltip>
+    <a-tooltip v-if="canManage" title="管理分组"><a-button size="small" @click="openManager" data-analytics-event="asset_group_bar_open_manager"><template #icon><SettingOutlined /></template></a-button></a-tooltip>
   </div>
   <a-modal v-model:open="managerOpen" title="资产分组管理" :footer="null" width="520px">
-    <div class="asset-group-manager__create"><a-input v-model:value="draftName" maxlength="60" allow-clear placeholder="新分组名称" @press-enter="submitCreate" /><a-button type="primary" :loading="creating" @click="submitCreate">创建</a-button></div>
+    <div class="asset-group-manager__create"><a-input v-model:value="draftName" maxlength="60" allow-clear placeholder="新分组名称" @press-enter="submitCreate" /><a-button type="primary" :loading="creating" @click="submitCreate" data-analytics-event="asset_group_bar_submit_create">创建</a-button></div>
     <div class="asset-group-manager__list">
       <div v-if="loading" class="asset-group-manager__hint">加载分组中...</div>
       <div v-for="group in groups.filter((item) => !item.builtin)" :key="group.id" class="asset-group-manager__row">
-        <template v-if="renameId === group.id"><a-input v-model:value="renameName" maxlength="60" @press-enter="submitRename" /><a-button size="small" type="primary" :loading="busyGroupId === group.id" @click="submitRename">保存</a-button><a-button size="small" @click="renameId = null">取消</a-button></template>
-        <template v-else><span>{{ group.name }}</span><a-button size="small" @click="renameId = group.id; renameName = group.name">重命名</a-button><a-button size="small" danger :loading="busyGroupId === group.id" @click="confirmDelete(group)">删除</a-button></template>
+        <template v-if="renameId === group.id"><a-input v-model:value="renameName" maxlength="60" @press-enter="submitRename" /><a-button size="small" type="primary" :loading="busyGroupId === group.id" @click="submitRename" data-analytics-event="asset_group_bar_submit_rename">保存</a-button><a-button size="small" @click="renameId = null" data-analytics-event="asset_group_bar_rename_id">取消</a-button></template>
+        <template v-else><span>{{ group.name }}</span><a-button size="small" @click="renameId = group.id; renameName = group.name" data-analytics-event="asset_group_bar_rename_id">重命名</a-button><a-button size="small" danger :loading="busyGroupId === group.id" @click="confirmDelete(group)" data-analytics-event="asset_group_bar_confirm_delete">删除</a-button></template>
       </div>
       <div v-if="!loading && groups.filter((item) => !item.builtin).length === 0" class="asset-group-manager__hint">暂无分组</div>
     </div>
@@ -150,10 +150,10 @@ defineExpose({ openMoveGroup });
   <a-modal v-model:open="moveOpen" title="切换分组" :footer="null" width="420px">
     <div class="asset-group-move">
       <a-input v-model:value="moveSearch" placeholder="搜索分组..." allow-clear />
-      <button type="button" class="asset-group-move__item" :disabled="moving" @click="assignMoveGroup(null)">未分组</button>
-      <button v-for="group in filteredMoveGroups" :key="group.id" type="button" class="asset-group-move__item" :disabled="moving" @click="assignMoveGroup(group.id)">{{ group.name }}</button>
+      <button type="button" class="asset-group-move__item" :disabled="moving" @click="assignMoveGroup(null)" data-analytics-event="asset_group_bar_assign_move_group">未分组</button>
+      <button v-for="group in filteredMoveGroups" :key="group.id" type="button" class="asset-group-move__item" :disabled="moving" @click="assignMoveGroup(group.id)" data-analytics-event="asset_group_bar_assign_move_group">{{ group.name }}</button>
       <div v-if="filteredMoveGroups.length === 0" class="asset-group-manager__hint">没有匹配的分组</div>
-      <a-button block size="small" @click="openManager"><template #icon><PlusOutlined /></template>新建分组</a-button>
+      <a-button block size="small" @click="openManager" data-analytics-event="asset_group_bar_open_manager"><template #icon><PlusOutlined /></template>新建分组</a-button>
     </div>
   </a-modal>
 </template>

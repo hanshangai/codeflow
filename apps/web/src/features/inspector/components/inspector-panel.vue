@@ -129,7 +129,7 @@ function groupStatus(tools: ConversationTool[]): { label: string; color: string 
       <div class="inspector__title">调试面板</div>
       <a-space :size="8">
         <div class="inspector__sub">事件序号：{{ chat.activeWorkspaceLastEventSeq }}</div>
-        <a-button type="text" size="small" title="关闭调试" @click="ui.toggleInspector()">
+        <a-button type="text" size="small" title="关闭调试" @click="ui.toggleInspector()" data-analytics-event="inspector_panel_toggle_inspector">
           <template #icon><CloseOutlined /></template>
         </a-button>
       </a-space>

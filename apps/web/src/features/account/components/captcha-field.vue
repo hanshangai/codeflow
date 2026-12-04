@@ -370,7 +370,7 @@ onUnmounted(() => {
         :loading="loading"
         aria-label="刷新滑动验证"
         @click="resetChallenge"
-      >
+       data-analytics-event="captcha_field_reset_challenge">
         <template #icon>
           <ReloadOutlined />
         </template>

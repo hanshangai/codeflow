@@ -310,13 +310,13 @@ function onAnswerEnter(event: KeyboardEvent): void {
           size="small"
           type="primary"
           @click="dialogOpen = true"
-        >{{ pendingActionLabel }}</a-button>
+         data-analytics-event="user_input_request_item_dialog_open">{{ pendingActionLabel }}</a-button>
         <a-button
           v-else-if="item.state === 'submitted' && item.submittedAnswers"
           size="small"
           type="link"
           @click="dialogOpen = true"
-        >{{ submittedActionLabel }}</a-button>
+         data-analytics-event="user_input_request_item_dialog_open">{{ submittedActionLabel }}</a-button>
         <CheckCircleFilled v-if="props.item.state === 'submitted'" class="msg__status-icon msg__status-icon--done" />
         <SyncOutlined v-else-if="props.item.state === 'pending'" class="msg__status-icon msg__status-icon--running" :spin="true" />
         <ClockCircleOutlined v-else class="msg__status-icon msg__status-icon--expired" />
@@ -326,12 +326,12 @@ function onAnswerEnter(event: KeyboardEvent): void {
     <!-- 完整参数（仅在调试侧栏开启时显示） -->
     <div v-if="!compact && ui.inspectorVisible" class="msg__approval-details">
       <div style="display: flex; justify-content: space-between; align-items: center;">
-        <button type="button" class="msg__approval-details-toggle" @click="detailsOpen = !detailsOpen">
+        <button type="button" class="msg__approval-details-toggle" @click="detailsOpen = !detailsOpen" data-analytics-event="user_input_request_item_details_open">
           <RightOutlined v-if="!detailsOpen" style="font-size: 10px" />
           <DownOutlined v-else style="font-size: 10px" />
           完整参数
         </button>
-        <button v-show="detailsOpen" type="button" class="msg__mini-btn" @click.stop="copyDetails">
+        <button v-show="detailsOpen" type="button" class="msg__mini-btn" @click.stop="copyDetails" data-analytics-event="user_input_request_item_copy_details">
           {{ copyingDetails ? "..." : "复制 JSON" }}
         </button>
       </div>
@@ -357,7 +357,7 @@ function onAnswerEnter(event: KeyboardEvent): void {
             <strong class="uir-dialog__title">{{ dialogTitle }}</strong>
             <span v-if="item.prompt" class="uir-dialog__subtitle">{{ item.prompt }}</span>
           </div>
-          <button type="button" class="uir-dialog__close" @click="dialogOpen = false">
+          <button type="button" class="uir-dialog__close" @click="dialogOpen = false" data-analytics-event="user_input_request_item_dialog_open">
             <CloseOutlined />
           </button>
         </header>
@@ -420,7 +420,7 @@ function onAnswerEnter(event: KeyboardEvent): void {
 
         <footer class="uir-dialog__footer">
           <span v-if="item.state === 'pending'" class="uir-dialog__hint">Enter 提交，Shift+Enter 换行</span>
-          <a-button :size="isMobileViewport ? 'large' : 'small'" @click="dialogOpen = false">关闭</a-button>
+          <a-button :size="isMobileViewport ? 'large' : 'small'" @click="dialogOpen = false" data-analytics-event="user_input_request_item_dialog_open">关闭</a-button>
           <a-button
             v-if="item.state === 'pending'"
             type="primary"
@@ -428,7 +428,7 @@ function onAnswerEnter(event: KeyboardEvent): void {
             :loading="busy"
             :disabled="disabled"
             @click="submit"
-          >提交</a-button>
+           data-analytics-event="user_input_request_item_submit">提交</a-button>
         </footer>
       </section>
     </div>

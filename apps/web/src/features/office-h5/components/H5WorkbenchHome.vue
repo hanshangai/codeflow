@@ -375,7 +375,7 @@ onBeforeUnmount(() => {
 <template>
   <section class="h5-workbench-home">
     <header class="h5-workbench-home__header">
-      <button type="button" class="h5-workbench-home__avatar" aria-label="打开个人信息" @click="profileOpen = true">
+      <button type="button" class="h5-workbench-home__avatar" aria-label="打开个人信息" @click="profileOpen = true" data-analytics-event="h5_workbench_home_profile_open">
         <img v-if="config.userSummary?.avatarUrl" :src="config.userSummary.avatarUrl" alt="" />
         <span v-else>{{ userInitial }}</span>
         <i aria-hidden="true" />
@@ -385,14 +385,14 @@ onBeforeUnmount(() => {
         <span>{{ workspaceLabel }}</span>
       </div>
       <div class="h5-workbench-home__actions">
-        <button type="button" aria-label="切换工作区" title="切换工作区" @click="workspaceOpen = true">
+        <button type="button" aria-label="切换工作区" title="切换工作区" @click="workspaceOpen = true" data-analytics-event="h5_workbench_home_workspace_open">
           <SwapOutlined />
         </button>
-        <button type="button" class="h5-workbench-home__group-switch" aria-label="分组管理与切换" :title="`当前分组：${selectedGroupLabel}`" aria-haspopup="dialog" :aria-expanded="groupsOpen" :disabled="!workspaceReady" @click="groupsOpen = true; refreshGroups()">
+        <button type="button" class="h5-workbench-home__group-switch" aria-label="分组管理与切换" :title="`当前分组：${selectedGroupLabel}`" aria-haspopup="dialog" :aria-expanded="groupsOpen" :disabled="!workspaceReady" @click="groupsOpen = true; refreshGroups()" data-analytics-event="h5_workbench_home_groups_open">
           <Layers2 :size="20" :stroke-width="1.75" />
           <span>{{ selectedGroupLabel }}</span>
         </button>
-        <button type="button" aria-label="新建会话" title="新建会话" @click="openCreate">
+        <button type="button" aria-label="新建会话" title="新建会话" @click="openCreate" data-analytics-event="h5_workbench_home_open_create">
           <PlusOutlined />
         </button>
       </div>
@@ -408,7 +408,7 @@ onBeforeUnmount(() => {
           :disabled="activeFilter === 'pending'"
           :placeholder="activeFilter === 'pending' ? '待办可在列表中直接处理' : '搜索会话与流程'"
         />
-        <button v-if="query" type="button" aria-label="清空搜索" @click="query = ''">清除</button>
+        <button v-if="query" type="button" aria-label="清空搜索" @click="query = ''" data-analytics-event="h5_workbench_home_query">清除</button>
       </label>
       <div class="h5-workbench-home__filters" role="tablist" aria-label="会话类型筛选">
         <button
@@ -419,7 +419,7 @@ onBeforeUnmount(() => {
           :aria-selected="activeFilter === filter.key"
           :class="{ active: activeFilter === filter.key }"
           @click="selectFilter(filter.key)"
-        >
+         data-analytics-event="h5_workbench_home_select_filter">
           {{ filter.label }}
         </button>
       </div>
@@ -432,7 +432,7 @@ onBeforeUnmount(() => {
     <div v-else class="h5-workbench-home__content">
       <div v-if="errorMessage" class="h5-workbench-home__notice" role="alert">
         <span>{{ errorMessage }}</span>
-        <button type="button" @click="refreshThreads">重试</button>
+        <button type="button" @click="refreshThreads" data-analytics-event="h5_workbench_home_refresh_threads">重试</button>
       </div>
 
       <div v-if="loading && !visibleThreads.length" class="h5-workbench-home__skeleton" aria-label="正在加载会话">
@@ -443,7 +443,7 @@ onBeforeUnmount(() => {
         <div><SearchOutlined /></div>
         <strong>{{ emptyTitle }}</strong>
         <p>{{ emptyDescription }}</p>
-        <button v-if="!query && activeFilter !== 'orchestration'" type="button" @click="openCreate">新建会话</button>
+        <button v-if="!query && activeFilter !== 'orchestration'" type="button" @click="openCreate" data-analytics-event="h5_workbench_home_open_create">新建会话</button>
       </div>
 
       <div v-else class="h5-workbench-home__list">
@@ -453,7 +453,7 @@ onBeforeUnmount(() => {
           type="button"
           class="h5-thread-row"
           @click="openThread(thread)"
-        >
+         data-analytics-event="h5_workbench_home_open_thread">
           <span class="h5-thread-row__icon" :class="`h5-thread-row__icon--${thread.engine ?? 'codex'}`">
             <IconClaude v-if="(thread.engine ?? 'codex') === 'claude'" :size="26" />
             <IconCodex v-else :size="24" />
@@ -471,7 +471,7 @@ onBeforeUnmount(() => {
             </span>
           </span>
         </button>
-        <button v-if="chat.threadsHasMore" type="button" class="h5-workbench-home__more" :disabled="loadingMore" @click="loadMoreThreads">
+        <button v-if="chat.threadsHasMore" type="button" class="h5-workbench-home__more" :disabled="loadingMore" @click="loadMoreThreads" data-analytics-event="h5_workbench_home_load_more_threads">
           {{ loadingMore ? "加载中" : "加载更多" }}
         </button>
       </div>
@@ -501,7 +501,7 @@ onBeforeUnmount(() => {
             <span>当前工作环境</span>
             <strong>切换工作区</strong>
           </div>
-          <button type="button" @click="workspaceOpen = false">完成</button>
+          <button type="button" @click="workspaceOpen = false" data-analytics-event="h5_workbench_home_workspace_open">完成</button>
         </header>
         <div class="h5-workspace-sheet__list">
           <button
@@ -511,7 +511,7 @@ onBeforeUnmount(() => {
             :disabled="Boolean(workspace.disabledReason)"
             :class="{ active: workspace.id === config.workspaceId }"
             @click="switchWorkspace(workspace.id)"
-          >
+           data-analytics-event="h5_workbench_home_switch_workspace">
             <span class="h5-workspace-sheet__mark">{{ Array.from(getWorkspaceDisplayTitle(workspace))[0] || '工' }}</span>
             <span class="h5-workspace-sheet__copy">
               <strong>{{ getWorkspaceDisplayTitle(workspace) }}</strong>

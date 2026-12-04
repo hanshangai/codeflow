@@ -1108,7 +1108,7 @@ onBeforeUnmount(() => {
           :aria-expanded="accountPanelOpen"
           aria-controls="office-h5-account-panel"
           @click="accountPanelOpen = !accountPanelOpen"
-        >
+         data-analytics-event="office_h5_shell_account_panel_open">
           {{ copy.accountMenu }}
         </button>
       </div>
@@ -1125,13 +1125,13 @@ onBeforeUnmount(() => {
           <strong>{{ bootstrapState?.userSummary?.fullName || bootstrapState?.userSummary?.email }}</strong>
           <small>{{ bootstrapState?.userSummary?.email }} / {{ bootstrapState?.userSummary?.enterpriseName || platformLabel }}</small>
         </div>
-        <button class="ghost" type="button" :aria-label="copy.closeAccountPanel" @click="accountPanelOpen = false">X</button>
+        <button class="ghost" type="button" :aria-label="copy.closeAccountPanel" @click="accountPanelOpen = false" data-analytics-event="office_h5_shell_account_panel_open">X</button>
       </div>
       <p>{{ copy.logoutHint }}</p>
       <div class="office-account-panel__actions">
-        <button class="primary" type="button" @click="openAccountSettings('switch')">{{ copy.switchAccount }}</button>
-        <button type="button" @click="openAccountSettings('manage')">{{ copy.manageBinding }}</button>
-        <button class="danger" type="button" @click="confirmLogout">{{ copy.logout }}</button>
+        <button class="primary" type="button" @click="openAccountSettings('switch')" data-analytics-event="office_h5_shell_open_account_settings_switch">{{ copy.switchAccount }}</button>
+        <button type="button" @click="openAccountSettings('manage')" data-analytics-event="office_h5_shell_open_account_settings_manage">{{ copy.manageBinding }}</button>
+        <button class="danger" type="button" @click="confirmLogout" data-analytics-event="office_h5_shell_confirm_logout">{{ copy.logout }}</button>
       </div>
     </section>
 
@@ -1145,8 +1145,8 @@ onBeforeUnmount(() => {
       <h2>{{ bootstrapState?.message || entryErrorMessage || copy.missingEntry }}</h2>
       <p v-if="bootstrapState?.reasonCode" class="muted">{{ bootstrapState.reasonCode }}</p>
       <div class="office-actions">
-        <button v-if="showBindAccountAction" class="primary" type="button" @click="openAccountBinding">{{ copy.bindAccount }}</button>
-        <button v-else class="primary" type="button" @click="bootstrap">{{ copy.retry }}</button>
+        <button v-if="showBindAccountAction" class="primary" type="button" @click="openAccountBinding" data-analytics-event="office_h5_shell_open_account_binding">{{ copy.bindAccount }}</button>
+        <button v-else class="primary" type="button" @click="bootstrap" data-analytics-event="office_h5_shell_bootstrap">{{ copy.retry }}</button>
         <a class="ghost" :href="webChatHref">{{ copy.openWeb }}</a>
       </div>
     </section>
@@ -1179,14 +1179,14 @@ onBeforeUnmount(() => {
 
       <section class="office-toolbar">
         <div class="segmented">
-          <button type="button" :class="{ active: activeTab === 'threads' }" @click="activeTab = 'threads'">
+          <button type="button" :class="{ active: activeTab === 'threads' }" @click="activeTab = 'threads'" data-analytics-event="office_h5_shell_active_tab">
             {{ copy.threads }} <b>{{ threads.length }}</b>
           </button>
-          <button type="button" :class="{ active: activeTab === 'pending' }" @click="activeTab = 'pending'">
+          <button type="button" :class="{ active: activeTab === 'pending' }" @click="activeTab = 'pending'" data-analytics-event="office_h5_shell_active_tab">
             {{ copy.pending }} <b>{{ pendingItems.length }}</b>
           </button>
         </div>
-        <button class="ghost" type="button" :disabled="refreshing" @click="refreshAll()">{{ copy.refresh }}</button>
+        <button class="ghost" type="button" :disabled="refreshing" @click="refreshAll()" data-analytics-event="office_h5_shell_refresh_all">{{ copy.refresh }}</button>
       </section>
 
       <section v-if="activeTab === 'threads'" class="office-panel">
@@ -1201,7 +1201,7 @@ onBeforeUnmount(() => {
         </div>
         <div class="new-thread-row">
           <input v-model="newThreadTitle" type="text" :placeholder="copy.newThreadPlaceholder" />
-          <button class="primary" type="button" :disabled="Boolean(actionBusy)" @click="createThread">{{ copy.createThread }}</button>
+          <button class="primary" type="button" :disabled="Boolean(actionBusy)" @click="createThread" data-analytics-event="office_h5_shell_create_thread">{{ copy.createThread }}</button>
         </div>
 
         <div v-if="threads.length === 0" class="empty-state">{{ copy.emptyThreads }}</div>
@@ -1219,10 +1219,10 @@ onBeforeUnmount(() => {
             </div>
             <span :class="threadPillByThreadId[thread.id]?.className ?? 'idle-pill'">{{ threadPillByThreadId[thread.id]?.label ?? copy.idle }}</span>
             <div class="thread-actions">
-              <button type="button" @click.stop="renameThread(thread)">{{ copy.rename }}</button>
-              <button type="button" @click.stop="archiveThread(thread)">{{ copy.archive }}</button>
-              <button type="button" @click.stop="deleteThread(thread)">{{ copy.delete }}</button>
-              <button type="button" :disabled="!runningByThreadId[thread.id]" @click.stop="interruptThread(thread)">{{ copy.interrupt }}</button>
+              <button type="button" @click.stop="renameThread(thread)" data-analytics-event="office_h5_shell_rename_thread">{{ copy.rename }}</button>
+              <button type="button" @click.stop="archiveThread(thread)" data-analytics-event="office_h5_shell_archive_thread">{{ copy.archive }}</button>
+              <button type="button" @click.stop="deleteThread(thread)" data-analytics-event="office_h5_shell_delete_thread">{{ copy.delete }}</button>
+              <button type="button" :disabled="!runningByThreadId[thread.id]" @click.stop="interruptThread(thread)" data-analytics-event="office_h5_shell_interrupt_thread">{{ copy.interrupt }}</button>
             </div>
           </article>
         </div>
@@ -1273,7 +1273,7 @@ onBeforeUnmount(() => {
 
           <div class="conversation-composer">
             <textarea v-model="messageDraft" :placeholder="copy.sendPlaceholder" rows="3" />
-            <button class="primary" type="button" :disabled="!canSend" @click="sendMessage">{{ copy.send }}</button>
+            <button class="primary" type="button" :disabled="!canSend" @click="sendMessage" data-analytics-event="office_h5_shell_send_message">{{ copy.send }}</button>
           </div>
         </div>
       </section>
@@ -1313,7 +1313,7 @@ onBeforeUnmount(() => {
               :class="{ primary: action.primary }"
               :disabled="Boolean(actionBusy)"
               @click="handlePendingAction(item, action.key)"
-            >
+             data-analytics-event="office_h5_shell_handle_pending_action">
               {{ actionBusy === action.key + '.' + item.reminder.id ? copy.running : action.label }}
             </button>
           </div>

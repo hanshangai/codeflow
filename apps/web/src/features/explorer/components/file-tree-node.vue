@@ -144,13 +144,13 @@ const mtimeTitle = computed(() => {
           class="file-tree-node__action-btn"
           title="Unstage"
           @click.stop="emit('unstage', node.path)"
-        ><MinusOutlined /></button>
+         data-analytics-event="file_tree_node_unstage"><MinusOutlined /></button>
         <button
           v-else
           class="file-tree-node__action-btn"
           title="Stage"
           @click.stop="emit('stage', node.path)"
-        ><PlusOutlined /></button>
+         data-analytics-event="file_tree_node_stage"><PlusOutlined /></button>
       </template>
     </span>
   </span>

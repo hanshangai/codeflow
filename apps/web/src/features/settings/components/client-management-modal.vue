@@ -169,15 +169,15 @@ watch(
             <div v-if="editingNameClientId === client.clientId" class="client-mgmt__rename">
               <a-input v-model:value="editingNameValue" :maxlength="32" size="small" placeholder="设备名称（留空清除）"
                 :disabled="savingName" aria-label="设备名称" @press-enter="saveName(client.clientId)" />
-              <a-button size="small" type="primary" :loading="savingName" @click="saveName(client.clientId)">保存</a-button>
-              <a-button size="small" :disabled="savingName" @click="cancelEditName">取消</a-button>
+              <a-button size="small" type="primary" :loading="savingName" @click="saveName(client.clientId)" data-analytics-event="client_management_modal_save_name">保存</a-button>
+              <a-button size="small" :disabled="savingName" @click="cancelEditName" data-analytics-event="client_management_modal_cancel_edit_name">取消</a-button>
             </div>
             <div v-else class="client-mgmt__identity">
               <strong :title="displayName(client)">{{ displayName(client) }}</strong>
               <a-badge status="success" text="在线" />
             </div>
             <a-dropdown :trigger="['click']" placement="bottomRight" :disabled="savingName">
-              <a-button type="text" shape="circle" size="small" :aria-label="displayName(client) + '的更多操作'" title="更多操作">
+              <a-button type="text" shape="circle" size="small" :aria-label="displayName(client) + '的更多操作'" title="更多操作" data-analytics-event="client_management_modal_open_more_actions">
                 <template #icon><MoreOutlined /></template>
               </a-button>
               <template #overlay>

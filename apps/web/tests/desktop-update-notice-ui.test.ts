@@ -31,6 +31,7 @@ function fixture(t: test.TestContext) {
   const active = vue.ref<shared.DesktopUpdateNotice | null>(null);
   const dismissals: string[] = [];
   const toastErrors: unknown[] = [];
+  const tracked: Array<{ event: string; data?: Record<string, unknown> }> = [];
   let downloadPages = 0;
   const bindings = setupComponent(t, {
     "ant-design-vue": { message: { error: (value: unknown) => toastErrors.push(value), loading: () => {}, success: () => {} } },
@@ -46,13 +47,14 @@ function fixture(t: test.TestContext) {
       restartDesktopForUpdate: async () => {},
     },
     "../../desktop/desktopDownloadEntry": { openDesktopDownloadPage: () => { downloadPages += 1; } },
+    "../../../analytics/analytics": { trackProductEvent: (event: string, data?: Record<string, unknown>) => { tracked.push({ event, data }); } },
     "../desktopUpdateNoticeState": {
       activeDesktopUpdateNotice: active,
       showDesktopUpdateNotice: (notice: shared.DesktopUpdateNotice) => { active.value = notice; },
       hideDesktopUpdateNotice: () => { active.value = null; },
     },
   });
-  return { bindings, active, dismissals, toastErrors, downloadPages: () => downloadPages };
+  return { bindings, active, dismissals, toastErrors, tracked, downloadPages: () => downloadPages };
 }
 
 const notice: shared.DesktopUpdateNotice = { releaseId: "release-1", version: "2026.11.13.05", currentVersion: "2026.11.13.04", shellOnly: false };
@@ -64,6 +66,10 @@ test("提醒展示后稍后关闭按 24 小时节流提交", async t => {
   await f.bindings.close("later");
   assert.deepEqual(f.dismissals, ["later"]);
   assert.equal(f.bindings.open.value, false);
+  assert.deepEqual(f.tracked, [
+    { event: "update_notice_shown", data: { kind: "resource" } },
+    { event: "update_notice_action", data: { action: "later" } },
+  ]);
 });
 
 test("外部隐藏提醒后新版本到来仍重置本次不再提醒", async t => {
@@ -119,6 +125,7 @@ test("关闭动作失败显式提示且不重新打开提醒", async t => {
       restartDesktopForUpdate: async () => {},
     },
     "../../desktop/desktopDownloadEntry": { openDesktopDownloadPage: () => {} },
+    "../../../analytics/analytics": { trackProductEvent: () => {} },
     "../desktopUpdateNoticeState": {
       activeDesktopUpdateNotice: active,
       showDesktopUpdateNotice: (value: shared.DesktopUpdateNotice) => { active.value = value; },

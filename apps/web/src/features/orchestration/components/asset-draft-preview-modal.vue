@@ -229,7 +229,7 @@ function diffValueTitle(item: RoleDraftDiffItem, side: "before" | "after"): stri
           class="draft-preview__tab"
           :class="{ 'draft-preview__tab--active': activeTab === tab.key }"
           @click="activeTab = tab.key"
-        >
+         data-analytics-event="asset_draft_preview_modal_active_tab">
           <span>{{ tab.label }}</span>
           <span v-if="tab.count != null" class="draft-preview__tab-count">{{ tab.count }}</span>
         </button>
@@ -600,13 +600,13 @@ function diffValueTitle(item: RoleDraftDiffItem, side: "before" | "after"): stri
           <span v-if="warningCount" class="draft-preview__footer-issue">{{ warningCount }} 个警告</span>
         </div>
         <div class="draft-preview__footer-actions">
-          <button class="draft-preview__btn" type="button" @click="close">关闭</button>
+          <button class="draft-preview__btn" type="button" @click="close" data-analytics-event="asset_draft_preview_modal_close">关闭</button>
           <button
             v-if="draftState === 'applied'"
             class="draft-preview__btn draft-preview__btn--primary"
             type="button"
             @click="emit('open-asset')"
-          >
+           data-analytics-event="asset_draft_preview_modal_open_asset">
             查看 {{ assetLabel }}
           </button>
           <button
@@ -615,7 +615,7 @@ function diffValueTitle(item: RoleDraftDiffItem, side: "before" | "after"): stri
             type="button"
             :disabled="applyDisabled"
             @click="requestApply"
-          >
+           data-analytics-event="asset_draft_preview_modal_request_apply">
             <CheckCircleOutlined />
             <span>{{ draftState === "applying" ? "应用中..." : "确认应用" }}</span>
           </button>

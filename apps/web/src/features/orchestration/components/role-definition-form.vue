@@ -899,7 +899,7 @@ watch(
     <div class="role-form__header">
       <h3 class="role-form__title">{{ form.name || "未命名角色" }}</h3>
       <div v-if="!isBuiltinReadonly" class="role-form__header-actions">
-        <button class="role-form__save-btn" @click="onSave"><SaveOutlined /> {{ props.saveLabel || "保存" }}</button>
+        <button class="role-form__save-btn" @click="onSave" data-analytics-event="role_definition_form_on_save"><SaveOutlined /> {{ props.saveLabel || "保存" }}</button>
       </div>
       <span v-else class="role-form__header-badge">内置只读</span>
     </div>
@@ -911,7 +911,7 @@ watch(
         class="role-form__tab"
         :class="{ 'role-form__tab--active': formTab === tab }"
         @click="formTab = tab"
-      >
+       data-analytics-event="role_definition_form_form_tab">
         {{ tabLabel(tab) }}
       </button>
     </div>
@@ -946,7 +946,7 @@ watch(
 
         <div class="role-form__section-header">
           <h4>输入字段</h4>
-          <button class="role-form__add-field" @click="addRoleField('input')"><PlusOutlined /> 添加字段</button>
+          <button class="role-form__add-field" @click="addRoleField('input')" data-analytics-event="role_definition_form_add_role_field_input"><PlusOutlined /> 添加字段</button>
         </div>
 
         <div v-if="form.inputDefinition.requiredFields.length" class="role-form__builder">
@@ -975,7 +975,7 @@ watch(
             <div v-if="form.inputDefinition.requiredFields[selectedInputFieldIndex]" class="role-form__field-card">
               <div class="role-form__section-header">
                 <h4>{{ fieldTitle(form.inputDefinition.requiredFields[selectedInputFieldIndex], selectedInputFieldIndex) }}</h4>
-                <button class="role-form__icon-btn" @click="removeRoleField('input', selectedInputFieldIndex)"><DeleteOutlined /></button>
+                <button class="role-form__icon-btn" @click="removeRoleField('input', selectedInputFieldIndex)" data-analytics-event="role_definition_form_remove_role_field_input"><DeleteOutlined /></button>
               </div>
               <div class="role-form__field-grid">
                 <label class="role-form__field"><span>字段 key</span><input v-model="form.inputDefinition.requiredFields[selectedInputFieldIndex].key" class="role-form__input" placeholder="例如：designDocPath" /></label>
@@ -1068,7 +1068,7 @@ watch(
               class="role-form__chip-btn role-form__chip-btn--add"
               type="button"
               @click="openOutputFileModal()"
-            >
+             data-analytics-event="role_definition_form_open_output_file_modal">
               <PlusOutlined />
               <strong>{{ outputFileMode === 'file' ? ((form.outputDefinition.files ?? []).length ? '重新配置文件' : '配置交付文件') : '添加交付项' }}</strong>
             </button>
@@ -1093,7 +1093,7 @@ watch(
             >
               <strong>{{ fieldTitle(field, index) }}</strong>
             </component>
-            <button class="role-form__chip-btn role-form__chip-btn--add" type="button" @click="openOutputFieldModal()">
+            <button class="role-form__chip-btn role-form__chip-btn--add" type="button" @click="openOutputFieldModal()" data-analytics-event="role_definition_form_open_output_field_modal">
               <PlusOutlined />
               <strong>添加字段</strong>
             </button>
@@ -1159,10 +1159,10 @@ watch(
       </div>
       </fieldset>
       <div class="role-form__modal-actions">
-        <button v-if="editingOutputFileIndex != null" class="role-form__danger-btn" type="button" :disabled="isBuiltinReadonly" @click="deleteOutputFileFromModal">删除</button>
+        <button v-if="editingOutputFileIndex != null" class="role-form__danger-btn" type="button" :disabled="isBuiltinReadonly" @click="deleteOutputFileFromModal" data-analytics-event="role_definition_form_delete_output_file_from_modal">删除</button>
         <div class="role-form__modal-spacer" />
-        <button class="role-form__ghost-btn" type="button" @click="closeOutputFileModal">取消</button>
-        <button class="role-form__save-btn" type="button" :disabled="isBuiltinReadonly" @click="saveOutputFileModal"><SaveOutlined /> 保存</button>
+        <button class="role-form__ghost-btn" type="button" @click="closeOutputFileModal" data-analytics-event="role_definition_form_close_output_file_modal">取消</button>
+        <button class="role-form__save-btn" type="button" :disabled="isBuiltinReadonly" @click="saveOutputFileModal" data-analytics-event="role_definition_form_save_output_file_modal"><SaveOutlined /> 保存</button>
       </div>
     </a-modal>
 
@@ -1204,10 +1204,10 @@ watch(
       </div>
       </fieldset>
       <div class="role-form__modal-actions">
-        <button v-if="editingOutputFieldIndex != null" class="role-form__danger-btn" type="button" :disabled="isBuiltinReadonly" @click="deleteOutputFieldFromModal">删除</button>
+        <button v-if="editingOutputFieldIndex != null" class="role-form__danger-btn" type="button" :disabled="isBuiltinReadonly" @click="deleteOutputFieldFromModal" data-analytics-event="role_definition_form_delete_output_field_from_modal">删除</button>
         <div class="role-form__modal-spacer" />
-        <button class="role-form__ghost-btn" type="button" @click="closeOutputFieldModal">取消</button>
-        <button class="role-form__save-btn" type="button" :disabled="isBuiltinReadonly" @click="saveOutputFieldModal"><SaveOutlined /> 保存</button>
+        <button class="role-form__ghost-btn" type="button" @click="closeOutputFieldModal" data-analytics-event="role_definition_form_close_output_field_modal">取消</button>
+        <button class="role-form__save-btn" type="button" :disabled="isBuiltinReadonly" @click="saveOutputFieldModal" data-analytics-event="role_definition_form_save_output_field_modal"><SaveOutlined /> 保存</button>
       </div>
     </a-modal>
 
@@ -1218,11 +1218,11 @@ watch(
           <span>#{{ index + 1 }}</span>
           <select v-model="gate.type" class="role-form__select"><option value="regex">regex</option><option value="json-schema">json-schema</option><option value="ai">AI 文本描述</option></select>
           <a-switch class="app-form-switch" v-model:checked="gate.blocking" :disabled="isBuiltinReadonly" checked-children="阻断" un-checked-children="提示" />
-          <button class="role-form__icon-btn" @click="removeGate(index)"><DeleteOutlined /></button>
+          <button class="role-form__icon-btn" @click="removeGate(index)" data-analytics-event="role_definition_form_remove_gate"><DeleteOutlined /></button>
         </div>
         <textarea v-model="gate.config" class="role-form__textarea" rows="4" maxlength="4000" :placeholder="gateConfigPlaceholder(gate.type)" />
       </div>
-      <button class="role-form__add-field" @click="addGate"><PlusOutlined /> 添加门禁</button>
+      <button class="role-form__add-field" @click="addGate" data-analytics-event="role_definition_form_add_gate"><PlusOutlined /> 添加门禁</button>
     </div>
 
     <div v-if="canUseKnowledgeAndToolsTabs && formTab === 'knowledge'" class="role-form__section">
@@ -1337,7 +1337,7 @@ watch(
         </label>
         <div class="role-form__field">
           <span>默认执行引擎</span>
-          <button class="role-form__ghost-btn" type="button" :disabled="!selectedExecutionProfile.enabled || form.executionConfig.preferredEngine === selectedExecutionEngine" @click="setPreferredExecutionEngine(selectedExecutionEngine)">
+          <button class="role-form__ghost-btn" type="button" :disabled="!selectedExecutionProfile.enabled || form.executionConfig.preferredEngine === selectedExecutionEngine" @click="setPreferredExecutionEngine(selectedExecutionEngine)" data-analytics-event="role_definition_form_set_preferred_execution_engine">
             {{ form.executionConfig.preferredEngine === selectedExecutionEngine ? "当前默认引擎" : "设为默认引擎" }}
           </button>
         </div>

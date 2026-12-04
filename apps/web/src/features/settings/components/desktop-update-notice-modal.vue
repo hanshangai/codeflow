@@ -13,6 +13,7 @@ import {
   subscribeDesktopUpdateNotice,
 } from "../../../services/desktop";
 import { openDesktopDownloadPage } from "../../desktop/desktopDownloadEntry";
+import { trackProductEvent } from "../../../analytics/analytics";
 import { activeDesktopUpdateNotice, hideDesktopUpdateNotice, showDesktopUpdateNotice } from "../desktopUpdateNoticeState";
 
 defineOptions({ name: "DesktopUpdateNoticeModal" });
@@ -38,19 +39,27 @@ function report(action: string, error: unknown, releaseId: string | null, shellO
   });
 }
 
+/** 按提醒类型区分安装包、壳与资源候选，不上报版本号。 */
+function noticeKind(value: DesktopUpdateNotice): string {
+  return value.shellOnly ? "shell" : value.combinedInstaller ? "combined" : "resource";
+}
+
 /** 推送与补查共用同一状态；只有版本变化才重置“本次不再提醒”，外部隐藏也不影响。 */
 let lastNoticeReleaseId: string | null = null;
 function applyNotice(value: DesktopUpdateNotice): void {
   if (disposed) return;
-  if (lastNoticeReleaseId !== null && lastNoticeReleaseId !== value.releaseId) suppressSession.value = false;
+  const isNewNotice = lastNoticeReleaseId !== value.releaseId;
+  if (lastNoticeReleaseId !== null && isNewNotice) suppressSession.value = false;
   lastNoticeReleaseId = value.releaseId;
   showDesktopUpdateNotice(value);
+  if (isNewNotice) trackProductEvent("update_notice_shown", { kind: noticeKind(value) });
 }
 
 /** 勾选复选框时，稍后与关闭都按本次运行抑制处理。 */
 async function close(action: "later" | "session"): Promise<void> {
   const current = notice.value;
   const effective = action === "session" || suppressSession.value ? "session" : "later";
+  if (current) trackProductEvent("update_notice_action", { action: effective === "session" ? "later_session" : "later" });
   suppressSession.value = false;
   hideDesktopUpdateNotice();
   if (!current) return;
@@ -65,14 +74,18 @@ async function close(action: "later" | "session"): Promise<void> {
 async function updateNow(): Promise<void> {
   if (!notice.value || restarting.value) return;
   const combined = notice.value.combinedInstaller === true;
+  const action = combined ? "open_installer" : "restart";
+  trackProductEvent("update_notice_action", { action, status: "start" });
   restarting.value = true;
   try {
     await restartDesktopForUpdate();
     if (combined) hideDesktopUpdateNotice();
+    trackProductEvent("update_notice_action", { action, status: "success" });
   }
   catch (error) {
     report("restart_failed", error, notice.value?.releaseId ?? null, notice.value?.shellOnly === true);
     message.error(combined ? "打开安装包失败，请重新检查更新。" : "重启更新失败，请稍后重试。");
+    trackProductEvent("update_notice_action", { action, status: "failed", error_code_group: "update_failed" });
   } finally { restarting.value = false; }
 }
 
@@ -83,9 +96,11 @@ async function downloadInstaller(): Promise<void> {
   suppressSession.value = false;
   hideDesktopUpdateNotice();
   if (!current) return;
+  trackProductEvent("update_notice_action", { action: "download_installer", status: "start" });
   void dismissDesktopUpdateNotice(effective).catch(error => report("dismiss_failed", error, current.releaseId));
   const bridge = typeof window === "undefined" ? undefined : window.codeflowDesktop;
   if (typeof bridge?.downloadMacInstaller !== "function") {
+    trackProductEvent("update_notice_action", { action: "download_installer", status: "fallback" });
     openDesktopDownloadPage();
     return;
   }
@@ -93,12 +108,14 @@ async function downloadInstaller(): Promise<void> {
   try {
     await bridge.downloadMacInstaller();
     message.success({ content: "安装包已下载并打开", key: "mac-installer-download", duration: 2 });
+    trackProductEvent("update_notice_action", { action: "download_installer", status: "success" });
   } catch (error) {
     message.error({ content: describeUserFacingError(error, "下载安装包失败，请检查网络后重试。"), key: "mac-installer-download", duration: 4 });
     console.error("[desktop_update_notice_installer_failed]", {
       code: (error as { code?: unknown } | null)?.code ?? "DESKTOP_INSTALLER_DOWNLOAD_FAILED",
       rootCause: error instanceof Error ? error.message : String(error),
     });
+    trackProductEvent("update_notice_action", { action: "download_installer", status: "failed", error_code_group: "download_failed" });
   }
 }
 
@@ -135,9 +152,9 @@ onBeforeUnmount(() => {
       <p v-if="notice?.currentVersion" class="update-notice__meta">当前版本 <strong>{{ notice.currentVersion }}</strong></p>
       <a-checkbox v-model:checked="suppressSession">本次不再提醒</a-checkbox>
       <div class="update-notice__actions">
-        <a-button :disabled="restarting" @click="close('later')">稍后提醒</a-button>
-        <a-button v-if="notice?.shellOnly" type="primary" @click="downloadInstaller">下载安装包</a-button>
-        <a-button v-else type="primary" :loading="restarting" @click="updateNow">{{ restarting ? '正在应用更新…' : notice?.combinedInstaller ? '打开安装包' : '立即更新' }}</a-button>
+        <a-button :disabled="restarting" @click="close('later')" data-analytics-event="desktop_update_notice_modal_close_later">稍后提醒</a-button>
+        <a-button v-if="notice?.shellOnly" type="primary" @click="downloadInstaller" data-analytics-event="desktop_update_notice_modal_download_installer">下载安装包</a-button>
+        <a-button v-else type="primary" :loading="restarting" @click="updateNow" data-analytics-event="desktop_update_notice_modal_update_now">{{ restarting ? '正在应用更新…' : notice?.combinedInstaller ? '打开安装包' : '立即更新' }}</a-button>
       </div>
     </div>
   </a-modal>

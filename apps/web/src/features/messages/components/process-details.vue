@@ -81,7 +81,7 @@ onBeforeUnmount(loader.dispose);
     </summary>
     <div class="msg__body msg__batch-list">
       <a-alert v-if="loader.state.error" type="error" :message="loader.state.error" show-icon>
-        <template #action><a-button size="small" :loading="loader.state.loading" @click="retry">重试</a-button></template>
+        <template #action><a-button size="small" :loading="loader.state.loading" @click="retry" data-analytics-event="process_details_retry">重试</a-button></template>
       </a-alert>
       <template v-for="entry in entries" :key="entry.key">
         <ReasoningItem v-if="entry.item.kind === 'reasoning'" :item="entry.item" />
@@ -91,7 +91,7 @@ onBeforeUnmount(loader.dispose);
         <ExploreItem v-else-if="entry.item.kind === 'explore'" :item="entry.item" />
         <SubagentItem v-else-if="entry.item.kind === 'subagent'" :item="entry.item" :workspace-id="workspaceId ?? null" />
       </template>
-      <a-button v-if="loader.state.hasMore" size="small" :loading="loader.state.loading" @click="loadMore">加载更多过程</a-button>
+      <a-button v-if="loader.state.hasMore" size="small" :loading="loader.state.loading" @click="loadMore" data-analytics-event="process_details_load_more">加载更多过程</a-button>
     </div>
   </details>
 </template>

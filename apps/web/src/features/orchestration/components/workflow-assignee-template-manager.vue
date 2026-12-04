@@ -302,13 +302,13 @@ function statusLabel(status: AssigneeTemplateStatus): string {
     </template>
     <template #footer>
       <div class="assignee-template__footer">
-        <button class="assignee-template__ghost" type="button" @click="closeManager">关闭</button>
+        <button class="assignee-template__ghost" type="button" @click="closeManager" data-analytics-event="workflow_assignee_template_manager_close_manager">关闭</button>
         <button
           class="assignee-template__danger"
           type="button"
           :disabled="deletingTemplate || !selectedTemplateId"
           @click="confirmDeleteTemplate"
-        >
+         data-analytics-event="workflow_assignee_template_manager_confirm_delete_template">
           删除模板
         </button>
         <button
@@ -316,10 +316,10 @@ function statusLabel(status: AssigneeTemplateStatus): string {
           type="button"
           :disabled="saveDisabledBase || !selectedTemplateId"
           @click="saveAssigneeTemplate(false)"
-        >
+         data-analytics-event="workflow_assignee_template_manager_save_assignee_template">
           更新当前模板
         </button>
-        <button class="assignee-template__primary" type="button" :disabled="saveDisabledBase" @click="saveAssigneeTemplate(true)">
+        <button class="assignee-template__primary" type="button" :disabled="saveDisabledBase" @click="saveAssigneeTemplate(true)" data-analytics-event="workflow_assignee_template_manager_save_assignee_template">
           保存为新模板
         </button>
       </div>

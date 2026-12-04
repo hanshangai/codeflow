@@ -55,7 +55,7 @@ function formatTime(ts: number): string {
   <div class="instance-list">
     <div class="instance-list__header">
       <h3>编排实例</h3>
-      <button class="instance-list__refresh" @click="orch.refreshInstances(ctx, workspaceId)">刷新</button>
+      <button class="instance-list__refresh" @click="orch.refreshInstances(ctx, workspaceId)" data-analytics-event="instance_list_refresh_instances">刷新</button>
     </div>
 
     <div v-if="orch.instancesLoading" class="instance-list__loading">加载中...</div>
@@ -81,7 +81,7 @@ function formatTime(ts: number): string {
           </td>
           <td>{{ formatTime(inst.createdAt) }}</td>
           <td>
-            <button class="instance-list__view-btn" @click.stop="selectInstance(inst.id)">
+            <button class="instance-list__view-btn" @click.stop="selectInstance(inst.id)" data-analytics-event="instance_list_select_instance">
               <EyeOutlined /> 查看
             </button>
           </td>

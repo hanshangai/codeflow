@@ -21,7 +21,7 @@ function scrollToDemo(): void {
       <h1 class="hero__title">把研发规范变成可执行的工作流</h1>
       <p class="hero__highlight">规格先行，工作流执行。<br />内置 Harness、Loop 与 TDD。</p>
       <p class="hero__desc">从需求与规格出发，选择合适的模型和内置/自定义工作流推进开发；用度量、会话、文件与 Git 记录每一次执行，结果可核对、过程可回看。</p>
-      <div class="hero__cta"><a-button type="primary" size="large" @click="emit('primary')"><ArrowDownToLine :size="18" />下载桌面版</a-button><a href="#" @click.prevent="scrollToDemo">查看功能演示 <ArrowRight :size="16" /></a></div>
+      <div class="hero__cta"><a-button type="primary" size="large" @click="emit('primary')" data-analytics-event="hero_section_primary"><ArrowDownToLine :size="18" />下载桌面版</a-button><a href="#" @click.prevent="scrollToDemo">查看功能演示 <ArrowRight :size="16" /></a></div>
       <p class="hero__trust">系统开源，安全可控 · 内置模型 Token 流量享折扣</p>
     </div>
     <div class="hero__visual">

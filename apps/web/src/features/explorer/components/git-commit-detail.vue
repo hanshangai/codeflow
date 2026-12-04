@@ -57,7 +57,7 @@ const entry = computed(() => props.detail.entry);
     </div>
 
     <a-alert v-if="error" type="error" :message="error" show-icon />
-    <a-button v-if="detail.diffLoaded === false" :loading="loading" @click="emit('loadDiff')">查看完整差异</a-button>
+    <a-button v-if="detail.diffLoaded === false" :loading="loading" @click="emit('loadDiff')" data-analytics-event="git_commit_detail_load_diff">查看完整差异</a-button>
     <div v-if="detail.diff" class="git-commit-detail__diff">
       <div class="git-commit-detail__diff-header">Diff</div>
       <pre class="git-commit-detail__diff-content">{{ detail.diff }}</pre>

@@ -1207,7 +1207,7 @@ function getThreadSubtypeLabel(subtype: ThreadSubtype | null): string {
         >
           <template #prefix><SearchOutlined /></template>
         </a-input>
-        <a-button size="small" class="thread-list__action-btn" data-workspace-tour="new-thread" :disabled="!canCreateThread" @click="openCreate">+ 新建</a-button>
+        <a-button size="small" class="thread-list__action-btn" data-workspace-tour="new-thread" :disabled="!canCreateThread" @click="openCreate" data-analytics-event="thread_list_open_create">+ 新建</a-button>
         <a-dropdown :trigger="['click']">
           <a-button
             size="small"
@@ -1215,6 +1215,7 @@ function getThreadSubtypeLabel(subtype: ThreadSubtype | null): string {
             :disabled="!canRead"
             aria-label="会话排序"
             :title="`排序：${activeThreadSortOption.label}`"
+            data-analytics-event="thread_list_select_thread_sort"
           >
             <template #icon><SortAscendingOutlined /></template>
           </a-button>
@@ -1237,7 +1238,7 @@ function getThreadSubtypeLabel(subtype: ThreadSubtype | null): string {
           :aria-busy="refreshing"
           aria-label="刷新列表"
           @click="refreshActiveThreadList"
-        >
+         data-analytics-event="thread_list_refresh_active_thread_list">
           <template #icon>
             <Loading3QuartersOutlined v-if="refreshing" class="thread-list__refresh-spinner" />
             <ReloadOutlined v-else />
@@ -1266,7 +1267,7 @@ function getThreadSubtypeLabel(subtype: ThreadSubtype | null): string {
             :aria-pressed="sharedOnlyRelatedToMe"
             :aria-label="sharedOnlyRelatedToMe ? '关闭只看我' : '只看我'"
             @click="sharedOnlyRelatedToMe = !sharedOnlyRelatedToMe"
-          >
+           data-analytics-event="thread_list_shared_only_related_to_me">
             <EyeOutlined v-if="!sharedOnlyRelatedToMe" aria-hidden="true" />
             <EyeInvisibleOutlined v-else aria-hidden="true" />
           </button>
@@ -1285,12 +1286,12 @@ function getThreadSubtypeLabel(subtype: ThreadSubtype | null): string {
           @dropdownVisibleChange="handleThreadGroupDropdownVisibleChange"
         />
         <a-tooltip title="新建分组" placement="bottom">
-          <a-button size="small" class="thread-list__group-icon-btn" :disabled="!canOperate" @click="openGroupManager">
+          <a-button size="small" class="thread-list__group-icon-btn" :disabled="!canOperate" @click="openGroupManager" data-analytics-event="thread_list_open_group_manager">
             <template #icon><PlusOutlined /></template>
           </a-button>
         </a-tooltip>
         <a-tooltip title="管理分组" placement="bottom">
-          <a-button size="small" class="thread-list__group-icon-btn" :disabled="!canOperate" @click="openGroupManager">
+          <a-button size="small" class="thread-list__group-icon-btn" :disabled="!canOperate" @click="openGroupManager" data-analytics-event="thread_list_open_group_manager">
             <template #icon><SettingOutlined /></template>
           </a-button>
         </a-tooltip>
@@ -1328,7 +1329,7 @@ function getThreadSubtypeLabel(subtype: ThreadSubtype | null): string {
             class="thread-list__intake-header"
             :aria-expanded="intake.expanded"
             @click="toggleIntakeExpanded(intake.intakeId)"
-          >
+           data-analytics-event="thread_list_toggle_intake_expanded">
             <span class="thread-list__intake-caret">{{ intake.expanded ? "▾" : "▸" }}</span>
             <span class="thread-list__intake-title">{{ intake.title }}</span>
             <span v-if="intake.latestStatusLabel" class="thread-list__intake-status">{{ intake.latestStatusLabel }}</span>
@@ -1347,7 +1348,7 @@ function getThreadSubtypeLabel(subtype: ThreadSubtype | null): string {
                 class="thread-list__instance-header"
                 :aria-expanded="node.expanded"
                 @click="toggleInstanceExpanded(node.id)"
-              >
+               data-analytics-event="thread_list_toggle_instance_expanded">
                 <span class="thread-list__instance-caret">{{ node.expanded ? "▾" : "▸" }}</span>
                 <span class="thread-list__instance-ordinal">第{{ node.runOrdinal }}次执行</span>
                 <span class="thread-list__instance-title">{{ node.timeLabel }}</span>
@@ -1411,6 +1412,7 @@ function getThreadSubtypeLabel(subtype: ThreadSubtype | null): string {
                         :disabled="isArchiveBusy(item.id) || isPinBusy(item.id) || restartCodexBusy"
                         aria-label="更多"
                         @click.stop
+                        data-analytics-event="thread_list_open_thread_menu"
                       >
                         ⋯
                       </button>
@@ -1554,6 +1556,7 @@ function getThreadSubtypeLabel(subtype: ThreadSubtype | null): string {
                 :disabled="isArchiveBusy(item.id) || isPinBusy(item.id) || restartCodexBusy"
                 aria-label="更多"
                 @click.stop
+                data-analytics-event="thread_list_open_thread_menu"
               >
                 ⋯
               </button>
@@ -1651,7 +1654,7 @@ function getThreadSubtypeLabel(subtype: ThreadSubtype | null): string {
           allow-clear
           @press-enter="createGroupFromManager"
         />
-        <a-button type="primary" :loading="groupCreating" @click="createGroupFromManager">创建</a-button>
+        <a-button type="primary" :loading="groupCreating" @click="createGroupFromManager" data-analytics-event="thread_list_create_group_from_manager">创建</a-button>
       </div>
       <div class="thread-list__group-manager">
         <div v-if="chat.threadGroupsLoading" class="thread-list__hint thread-list__hint--inline">加载分组中...</div>
@@ -1669,8 +1672,8 @@ function getThreadSubtypeLabel(subtype: ThreadSubtype | null): string {
                 :maxlength="60"
                 @press-enter="confirmRenameGroup(group.id)"
               />
-              <a-button size="small" type="primary" :loading="groupBusyId === group.id" @click="confirmRenameGroup(group.id)">保存</a-button>
-              <a-button size="small" @click="groupRenameId = null">取消</a-button>
+              <a-button size="small" type="primary" :loading="groupBusyId === group.id" @click="confirmRenameGroup(group.id)" data-analytics-event="thread_list_confirm_rename_group">保存</a-button>
+              <a-button size="small" @click="groupRenameId = null" data-analytics-event="thread_list_group_rename_id">取消</a-button>
             </template>
             <template v-else>
               <div class="thread-list__group-manager-main">
@@ -1678,8 +1681,8 @@ function getThreadSubtypeLabel(subtype: ThreadSubtype | null): string {
                 <span v-if="!group.canManage" class="thread-list__meta-tag">只读</span>
               </div>
               <div class="thread-list__group-manager-actions">
-                <a-button size="small" :disabled="!group.canManage" @click="beginRenameGroup(group.id, group.name)">重命名</a-button>
-                <a-button size="small" danger :disabled="!group.canManage" :loading="groupBusyId === group.id" @click="confirmDeleteGroup(group.id, group.name)">删除</a-button>
+                <a-button size="small" :disabled="!group.canManage" @click="beginRenameGroup(group.id, group.name)" data-analytics-event="thread_list_begin_rename_group">重命名</a-button>
+                <a-button size="small" danger :disabled="!group.canManage" :loading="groupBusyId === group.id" @click="confirmDeleteGroup(group.id, group.name)" data-analytics-event="thread_list_confirm_delete_group">删除</a-button>
               </div>
             </template>
           </div>
@@ -1703,7 +1706,7 @@ function getThreadSubtypeLabel(subtype: ThreadSubtype | null): string {
           class="thread-list__move-group-item"
           :disabled="movingGroup"
           @click="assignMoveGroup(null)"
-        >
+         data-analytics-event="thread_list_assign_move_group">
           未分组
         </button>
         <button
@@ -1713,11 +1716,11 @@ function getThreadSubtypeLabel(subtype: ThreadSubtype | null): string {
           class="thread-list__move-group-item"
           :disabled="movingGroup"
           @click="assignMoveGroup(group.id)"
-        >
+         data-analytics-event="thread_list_assign_move_group">
           {{ group.name }}
         </button>
         <div v-if="filteredMoveGroups.length === 0" class="thread-list__hint thread-list__hint--inline">没有匹配的分组</div>
-        <a-button block size="small" @click="openGroupManager">
+        <a-button block size="small" @click="openGroupManager" data-analytics-event="thread_list_open_group_manager">
           <template #icon><PlusOutlined /></template>
           新建分组
         </a-button>

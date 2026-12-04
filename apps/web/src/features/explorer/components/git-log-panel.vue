@@ -75,7 +75,7 @@ function formatDate(iso: string): string {
 <template>
   <div class="git-log">
     <a-alert v-if="explorer.gitLogError" type="error" show-icon :message="explorer.gitLogError">
-      <template #action><a-button size="small" :loading="explorer.gitLogLoading" @click="loadHistory(true)">重试历史</a-button></template>
+      <template #action><a-button size="small" :loading="explorer.gitLogLoading" @click="loadHistory(true)" data-analytics-event="git_log_panel_load_history">重试历史</a-button></template>
     </a-alert>
     <a-alert v-if="explorer.gitCommitDetailError" type="error" show-icon
       :message="`${explorer.gitCommitDetailError}，请再次点击提交重试`" />
@@ -103,7 +103,7 @@ function formatDate(iso: string): string {
     <ExplorerPanelState v-else text="无提交记录" />
 
     <div v-if="explorer.gitLogEntries.length < explorer.gitLogTotal" class="git-log__footer">
-      <a-button size="small" type="link" :loading="explorer.gitLogLoading" @click="loadMore">
+      <a-button size="small" type="link" :loading="explorer.gitLogLoading" @click="loadMore" data-analytics-event="git_log_panel_load_more">
         加载更多（{{ explorer.gitLogEntries.length }}/{{ explorer.gitLogTotal }}）
       </a-button>
     </div>

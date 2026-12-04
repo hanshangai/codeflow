@@ -68,7 +68,7 @@ function headingLevelClass(level: number): string {
       <FileSearchOutlined />
       <h1>文章不存在</h1>
       <p>这篇最佳实践可能已下架，或链接地址有误。</p>
-      <button type="button" class="best-practice-article__button" @click="emit('back')">
+      <button type="button" class="best-practice-article__button" @click="emit('back')" data-analytics-event="best_practice_article_back">
         <ArrowLeftOutlined />
         <span>返回文章列表</span>
       </button>
@@ -79,11 +79,11 @@ function headingLevelClass(level: number): string {
       <h1>文章加载失败</h1>
       <p>{{ error }}</p>
       <div class="best-practice-article__state-actions">
-        <button type="button" class="best-practice-article__button" @click="emit('retry')">
+        <button type="button" class="best-practice-article__button" @click="emit('retry')" data-analytics-event="best_practice_article_retry">
           <ReloadOutlined />
           <span>重新加载</span>
         </button>
-        <button type="button" class="best-practice-article__button best-practice-article__button--quiet" @click="emit('back')">
+        <button type="button" class="best-practice-article__button best-practice-article__button--quiet" @click="emit('back')" data-analytics-event="best_practice_article_back">
           <ArrowLeftOutlined />
           <span>返回列表</span>
         </button>
@@ -92,7 +92,7 @@ function headingLevelClass(level: number): string {
 
     <div v-else-if="article" class="best-practice-article__layout">
       <article class="best-practice-article__main">
-        <button v-if="showBack" type="button" class="best-practice-article__back" @click="emit('back')">
+        <button v-if="showBack" type="button" class="best-practice-article__back" @click="emit('back')" data-analytics-event="best_practice_article_back">
           <ArrowLeftOutlined />
           <span>返回最佳实践</span>
         </button>
@@ -121,7 +121,7 @@ function headingLevelClass(level: number): string {
           class="best-practice-article__toc-link"
           :class="headingLevelClass(heading.level)"
           @click="scrollToHeading(heading.slug)"
-        >
+         data-analytics-event="best_practice_article_scroll_to_heading">
           {{ heading.text }}
         </button>
       </aside>

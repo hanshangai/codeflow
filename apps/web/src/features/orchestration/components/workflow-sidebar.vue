@@ -361,7 +361,7 @@ function isWorkflowAvailable(workflow: unknown): boolean {
         <div class="wf-sidebar__search-actions" aria-label="流程操作">
           <a-tooltip v-if="showCreateButton" :title="creatingWorkflow ? '创建中' : '新建自定义流程'">
             <span class="wf-sidebar__tooltip-wrap">
-              <button class="wf-sidebar__icon-action wf-sidebar__icon-action--primary" type="button" :aria-label="creatingWorkflow ? '创建中' : '新建自定义流程'" :disabled="props.locked || creatingWorkflow" @click="createWorkflow">
+              <button class="wf-sidebar__icon-action wf-sidebar__icon-action--primary" type="button" :aria-label="creatingWorkflow ? '创建中' : '新建自定义流程'" :disabled="props.locked || creatingWorkflow" @click="createWorkflow" data-analytics-event="workflow_sidebar_create_workflow">
                 <PlusOutlined />
               </button>
             </span>
@@ -374,7 +374,7 @@ function isWorkflowAvailable(workflow: unknown): boolean {
                 :aria-label="importing ? '导入中' : '导入流程资产'"
                 :disabled="props.locked || importing"
                 @click="triggerImport"
-              >
+               data-analytics-event="workflow_sidebar_trigger_import">
                 <ImportOutlined />
               </button>
             </span>
@@ -387,13 +387,13 @@ function isWorkflowAvailable(workflow: unknown): boolean {
                 aria-label="导出流程资产"
                 :disabled="props.locked"
                 @click="openExportModal"
-              >
+               data-analytics-event="workflow_sidebar_open_export_modal">
                 <ExportOutlined />
               </button>
             </span>
           </a-tooltip>
           <span class="wf-sidebar__tooltip-wrap">
-            <button class="wf-sidebar__icon-action" type="button" aria-label="刷新流程列表" @click="refreshWorkflowList">
+            <button class="wf-sidebar__icon-action" type="button" aria-label="刷新流程列表" @click="refreshWorkflowList" data-analytics-event="workflow_sidebar_refresh_workflow_list">
               <!-- 刷新中换成 3/4 圆弧 loading：4 段均匀弧与圆环箭头自转在小尺寸下都看不出转动。 -->
               <Loading3QuartersOutlined v-if="refreshing" spin />
               <ReloadOutlined v-else />
@@ -446,13 +446,13 @@ function isWorkflowAvailable(workflow: unknown): boolean {
             :disabled="props.copyingBuiltinAssetId === wf.id"
             :aria-label="`复制 ${wf.name} 为个人资产`"
             @click.stop="emit('copy-builtin', wf.id)"
-          >
+           data-analytics-event="workflow_sidebar_copy_builtin">
             <Loading3QuartersOutlined v-if="props.copyingBuiltinAssetId === wf.id" spin />
             <CopyOutlined v-else />
           </button>
         </a-tooltip>
         <a-dropdown v-if="!props.maintenanceForbidden && !orch.assetListHostIds.workflow.includes(wf.id) && wf.kind !== 'builtin'" :trigger="['click']">
-          <button type="button" class="wf-sidebar__item-menu" aria-label="更多" @click.stop>⋯</button>
+          <button type="button" class="wf-sidebar__item-menu" aria-label="更多" @click.stop data-analytics-event="workflow_sidebar_open_more_menu">⋯</button>
           <template #overlay>
             <a-menu>
               <a-menu-item @click="assetGroupBarRef?.openMoveGroup(wf)"><template #icon><SwapOutlined /></template>切换分组</a-menu-item>
@@ -461,7 +461,7 @@ function isWorkflowAvailable(workflow: unknown): boolean {
             </a-menu>
           </template>
         </a-dropdown>
-        <button v-else-if="!props.maintenanceForbidden && !orch.assetListHostIds.workflow.includes(wf.id) && isSuperAdmin" class="wf-sidebar__item-delete" :disabled="props.locked" @click="confirmDelete(wf.id, wf.name, $event)"><DeleteOutlined /></button>
+        <button v-else-if="!props.maintenanceForbidden && !orch.assetListHostIds.workflow.includes(wf.id) && isSuperAdmin" class="wf-sidebar__item-delete" :disabled="props.locked" @click="confirmDelete(wf.id, wf.name, $event)" data-analytics-event="workflow_sidebar_confirm_delete"><DeleteOutlined /></button>
       </div>
       <div v-if="!orch.workflowsLoading && filteredWorkflows.length === 0" class="wf-sidebar__empty">
         当前分组暂无流程模板
@@ -484,7 +484,7 @@ function isWorkflowAvailable(workflow: unknown): boolean {
         </div>
 
         <div class="wf-sidebar__bundle-toolbar">
-          <button class="wf-sidebar__ghost-btn orch-action-btn" type="button" :disabled="!exportableWorkflowCount" @click="toggleAllExportWorkflows">
+          <button class="wf-sidebar__ghost-btn orch-action-btn" type="button" :disabled="!exportableWorkflowCount" @click="toggleAllExportWorkflows" data-analytics-event="workflow_sidebar_toggle_all_export_workflows">
             {{ allExportableWorkflowSelected ? "取消全选" : "全选" }}
           </button>
           <span>已选 {{ exportWorkflowIds.length }} / {{ exportableWorkflowCount }}</span>
@@ -517,8 +517,8 @@ function isWorkflowAvailable(workflow: unknown): boolean {
         </div>
 
         <div class="wf-sidebar__bundle-footer">
-          <button class="wf-sidebar__ghost-btn orch-action-btn" :disabled="exporting" @click="exportModalOpen = false">取消</button>
-          <button class="wf-sidebar__add-btn orch-action-btn orch-action-btn--primary" :disabled="exporting" @click="onExportBundle">
+          <button class="wf-sidebar__ghost-btn orch-action-btn" :disabled="exporting" @click="exportModalOpen = false" data-analytics-event="workflow_sidebar_export_modal_open">取消</button>
+          <button class="wf-sidebar__add-btn orch-action-btn orch-action-btn--primary" :disabled="exporting" @click="onExportBundle" data-analytics-event="workflow_sidebar_on_export_bundle">
             {{ exporting ? "导出中..." : "开始导出" }}
           </button>
         </div>

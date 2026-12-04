@@ -482,12 +482,16 @@ function cancelPreviewRequest(reason: AbortKind): void {
         :aria-expanded="props.expanded"
         aria-label="切换文件"
         @click="toggleExpanded"
-      >
+       data-analytics-event="file_changes_panel_toggle_expanded">
         <FileTextOutlined class="fc-bar__chip-icon" />
         <span class="fc-bar__chip-count">{{ props.items.length }}</span>
+        <span class="fc-bar__chip-toggle">
+          <CaretDownOutlined v-if="props.expanded" />
+          <CaretUpOutlined v-else />
+        </span>
       </button>
     </a-tooltip>
-    <button v-if="props.expanded && !isToolbarMode" type="button" class="fc-bar__backdrop" aria-label="关闭文件" @click="emit('expandedChange', false)" />
+    <button v-if="props.expanded && !isToolbarMode" type="button" class="fc-bar__backdrop" aria-label="关闭文件" @click="emit('expandedChange', false)"  data-analytics-event="file_changes_panel_expanded_change"/>
     <div
       v-if="!isToolbarMode || props.expanded"
       class="fc-bar"
@@ -566,22 +570,22 @@ function cancelPreviewRequest(reason: AbortKind): void {
         <span class="diff-modal__path mono">{{ viewPath }}</span>
         <div class="diff-modal__tools">
           <a-tooltip :title="viewFullscreenTitle">
-            <a-button size="small" type="text" :aria-label="viewFullscreenTitle" @click.stop="toggleViewFullscreen">
+            <a-button size="small" type="text" :aria-label="viewFullscreenTitle" @click.stop="toggleViewFullscreen" data-analytics-event="file_changes_panel_toggle_view_fullscreen">
               <component :is="viewFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
             </a-button>
           </a-tooltip>
           <a-tooltip v-if="viewData && !viewData.isBinary" title="复制" placement="bottom">
-            <a-button size="small" type="text" aria-label="复制" :disabled="copyingDiff" @click="copyDiffContent"><CopyOutlined /></a-button>
+            <a-button size="small" type="text" aria-label="复制" :disabled="copyingDiff" @click="copyDiffContent" data-analytics-event="file_changes_panel_copy_diff_content"><CopyOutlined /></a-button>
           </a-tooltip>
           <a-switch v-if="!viewAccepted" v-model:checked="inlineDiff" size="small" checked-children="单列" un-checked-children="对比" />
           <a-tooltip title="缩小" placement="bottom">
-            <a-button size="small" type="text" aria-label="缩小" :disabled="!canZoomOut" @click="zoomOut"><MinusOutlined /></a-button>
+            <a-button size="small" type="text" aria-label="缩小" :disabled="!canZoomOut" @click="zoomOut" data-analytics-event="file_changes_panel_zoom_out"><MinusOutlined /></a-button>
           </a-tooltip>
           <a-tooltip title="重置缩放" placement="bottom">
-            <a-button size="small" type="text" aria-label="重置缩放" @click="resetZoom">{{ scaleLabel }}</a-button>
+            <a-button size="small" type="text" aria-label="重置缩放" @click="resetZoom" data-analytics-event="file_changes_panel_reset_zoom">{{ scaleLabel }}</a-button>
           </a-tooltip>
           <a-tooltip title="放大" placement="bottom">
-            <a-button size="small" type="text" aria-label="放大" :disabled="!canZoomIn" @click="zoomIn"><PlusOutlined /></a-button>
+            <a-button size="small" type="text" aria-label="放大" :disabled="!canZoomIn" @click="zoomIn" data-analytics-event="file_changes_panel_zoom_in"><PlusOutlined /></a-button>
           </a-tooltip>
         </div>
       </div>
@@ -614,25 +618,25 @@ function cancelPreviewRequest(reason: AbortKind): void {
         <span class="diff-modal__path mono">{{ previewData?.path }}</span>
         <div class="diff-modal__tools">
           <a-tooltip :title="previewFullscreenTitle">
-            <a-button size="small" type="text" :aria-label="previewFullscreenTitle" @click.stop="togglePreviewFullscreen">
+            <a-button size="small" type="text" :aria-label="previewFullscreenTitle" @click.stop="togglePreviewFullscreen" data-analytics-event="file_changes_panel_toggle_preview_fullscreen">
               <component :is="previewFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
             </a-button>
           </a-tooltip>
           <a-tooltip v-if="previewData && (previewData.type === 'code' || previewData.type === 'markdown' || previewData.type === 'html')" title="复制" placement="bottom">
-            <a-button size="small" type="text" aria-label="复制" :disabled="copyingPreview" @click="copyPreviewContent"><CopyOutlined /></a-button>
+            <a-button size="small" type="text" aria-label="复制" :disabled="copyingPreview" @click="copyPreviewContent" data-analytics-event="file_changes_panel_copy_preview_content"><CopyOutlined /></a-button>
           </a-tooltip>
           <a-tooltip v-if="previewData?.type === 'markdown'" :title="previewShowRaw ? '渲染预览' : '查看源码'">
             <span class="fc-table__action" style="cursor: pointer; font-size: 16px;" @click="previewShowRaw = !previewShowRaw"><CodeOutlined /></span>
           </a-tooltip>
           <template v-if="canZoom">
             <a-tooltip title="缩小" placement="bottom">
-              <a-button size="small" type="text" aria-label="缩小" :disabled="!canZoomOut" @click="zoomOut"><MinusOutlined /></a-button>
+              <a-button size="small" type="text" aria-label="缩小" :disabled="!canZoomOut" @click="zoomOut" data-analytics-event="file_changes_panel_zoom_out"><MinusOutlined /></a-button>
             </a-tooltip>
             <a-tooltip title="重置缩放" placement="bottom">
-              <a-button size="small" type="text" aria-label="重置缩放" @click="resetZoom">{{ scaleLabel }}</a-button>
+              <a-button size="small" type="text" aria-label="重置缩放" @click="resetZoom" data-analytics-event="file_changes_panel_reset_zoom">{{ scaleLabel }}</a-button>
             </a-tooltip>
             <a-tooltip title="放大" placement="bottom">
-              <a-button size="small" type="text" aria-label="放大" :disabled="!canZoomIn" @click="zoomIn"><PlusOutlined /></a-button>
+              <a-button size="small" type="text" aria-label="放大" :disabled="!canZoomIn" @click="zoomIn" data-analytics-event="file_changes_panel_zoom_in"><PlusOutlined /></a-button>
             </a-tooltip>
           </template>
         </div>

@@ -93,7 +93,7 @@ defineOptions({ name: "App" });
       <section class="app-startup-error">
         <h1>启动暂未完成</h1>
         <p>{{ shellFailed || '应用资源加载失败，请重试。' }}</p>
-        <button type="button" @click="retryAppStartup">重试</button>
+        <button type="button" @click="retryAppStartup" data-analytics-event="app_retry_app_startup">重试</button>
       </section>
     </main>
     <div v-else class="app-startup-root">

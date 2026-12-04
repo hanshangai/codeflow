@@ -79,8 +79,8 @@ function resetFilters() {
           <a-select-option value="CREATE_FAIL">CREATE_FAIL</a-select-option>
         </a-select>
         <a-input v-model:value="localFilters.keyword" placeholder="搜索订单号" @pressEnter="submitFilters" />
-        <a-button type="primary" @click="submitFilters">查询</a-button>
-        <a-button @click="resetFilters">重置</a-button>
+        <a-button type="primary" @click="submitFilters" data-analytics-event="verification_order_table_submit_filters">查询</a-button>
+        <a-button @click="resetFilters" data-analytics-event="verification_order_table_reset_filters">重置</a-button>
       </div>
       <span class="payment-verification__table-total">共 {{ total }} 条</span>
     </div>
@@ -95,7 +95,7 @@ function resetFilters() {
     >
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'outTradeNo'">
-          <button class="payment-verification__link-btn" @click="emit('copy-out-trade-no', { outTradeNo: record.outTradeNo })">
+          <button class="payment-verification__link-btn" @click="emit('copy-out-trade-no', { outTradeNo: record.outTradeNo })" data-analytics-event="verification_order_table_copy_out_trade_no">
             {{ record.outTradeNo }}
           </button>
         </template>
@@ -112,7 +112,7 @@ function resetFilters() {
           {{ new Date(record.createdAt).toLocaleString() }}
         </template>
         <template v-else-if="column.key === 'action'">
-          <a-button type="link" @click="emit('open-detail', { orderId: record.orderId })">详情</a-button>
+          <a-button type="link" @click="emit('open-detail', { orderId: record.orderId })" data-analytics-event="verification_order_table_open_detail">详情</a-button>
         </template>
       </template>
     </a-table>

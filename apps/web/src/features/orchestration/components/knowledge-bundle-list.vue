@@ -308,7 +308,7 @@ function confirmDelete(bundleId: KnowledgeBundleId, name: string, event?: Event)
         <div class="kb-sidebar__search-actions" aria-label="知识库操作">
           <a-tooltip v-if="showCreateButton" title="新建自定义知识库">
             <span class="kb-sidebar__tooltip-wrap">
-              <button class="kb-sidebar__icon-action kb-sidebar__icon-action--primary" type="button" aria-label="新建自定义知识库" :disabled="props.locked" @click="createBundle">
+              <button class="kb-sidebar__icon-action kb-sidebar__icon-action--primary" type="button" aria-label="新建自定义知识库" :disabled="props.locked" @click="createBundle" data-analytics-event="knowledge_bundle_list_create_bundle">
                 <PlusOutlined />
               </button>
             </span>
@@ -321,7 +321,7 @@ function confirmDelete(bundleId: KnowledgeBundleId, name: string, event?: Event)
                 :aria-label="importing ? '导入中' : '导入知识库资产'"
                 :disabled="props.locked || importing"
                 @click="triggerImport"
-              >
+               data-analytics-event="knowledge_bundle_list_trigger_import">
                 <ImportOutlined />
               </button>
             </span>
@@ -334,13 +334,13 @@ function confirmDelete(bundleId: KnowledgeBundleId, name: string, event?: Event)
                 aria-label="导出知识库资产"
                 :disabled="props.locked"
                 @click="openExportModal"
-              >
+               data-analytics-event="knowledge_bundle_list_open_export_modal">
                 <ExportOutlined />
               </button>
             </span>
           </a-tooltip>
           <span class="kb-sidebar__tooltip-wrap">
-            <button class="kb-sidebar__icon-action" type="button" aria-label="刷新知识库列表" @click="refreshKnowledgeList">
+            <button class="kb-sidebar__icon-action" type="button" aria-label="刷新知识库列表" @click="refreshKnowledgeList" data-analytics-event="knowledge_bundle_list_refresh_knowledge_list">
               <!-- 刷新中换成 3/4 圆弧 loading：4 段均匀弧与圆环箭头自转在小尺寸下都看不出转动。 -->
               <Loading3QuartersOutlined v-if="refreshing" spin />
               <ReloadOutlined v-else />
@@ -379,13 +379,13 @@ function confirmDelete(bundleId: KnowledgeBundleId, name: string, event?: Event)
             :disabled="props.copyingBuiltinAssetId === bundle.id"
             :aria-label="`复制 ${bundle.name} 为个人资产`"
             @click.stop="emit('copy-builtin', bundle.id)"
-          >
+           data-analytics-event="knowledge_bundle_list_copy_builtin">
             <Loading3QuartersOutlined v-if="props.copyingBuiltinAssetId === bundle.id" spin />
             <CopyOutlined v-else />
           </button>
         </a-tooltip>
         <a-dropdown v-if="!props.maintenanceForbidden && !orch.assetListHostIds.knowledge_bundle.includes(bundle.id) && bundle.kind !== 'builtin'" :trigger="['click']">
-          <button type="button" class="kb-sidebar__item-menu" aria-label="更多" @click.stop>⋯</button>
+          <button type="button" class="kb-sidebar__item-menu" aria-label="更多" @click.stop data-analytics-event="knowledge_bundle_list_open_more_menu">⋯</button>
           <template #overlay>
             <a-menu>
               <a-menu-item @click="assetGroupBarRef?.openMoveGroup(bundle)"><template #icon><SwapOutlined /></template>切换分组</a-menu-item>
@@ -416,7 +416,7 @@ function confirmDelete(bundleId: KnowledgeBundleId, name: string, event?: Event)
         </div>
 
         <div class="kb-sidebar__bundle-toolbar">
-          <button class="kb-sidebar__ghost-btn orch-action-btn" type="button" :disabled="!exportableKnowledgeBundleCount" @click="toggleAllExportKnowledgeBundles">
+          <button class="kb-sidebar__ghost-btn orch-action-btn" type="button" :disabled="!exportableKnowledgeBundleCount" @click="toggleAllExportKnowledgeBundles" data-analytics-event="knowledge_bundle_list_toggle_all_export_knowledge_bundles">
             {{ allExportableKnowledgeBundleSelected ? "取消全选" : "全选" }}
           </button>
           <span>已选 {{ exportKnowledgeBundleIds.length }} / {{ exportableKnowledgeBundleCount }}</span>
@@ -449,8 +449,8 @@ function confirmDelete(bundleId: KnowledgeBundleId, name: string, event?: Event)
         </div>
 
         <div class="kb-sidebar__bundle-footer">
-          <button class="kb-sidebar__ghost-btn orch-action-btn" :disabled="exporting" @click="exportModalOpen = false">取消</button>
-          <button class="orch-action-btn orch-action-btn--primary" :disabled="exporting" @click="onExportBundle">
+          <button class="kb-sidebar__ghost-btn orch-action-btn" :disabled="exporting" @click="exportModalOpen = false" data-analytics-event="knowledge_bundle_list_export_modal_open">取消</button>
+          <button class="orch-action-btn orch-action-btn--primary" :disabled="exporting" @click="onExportBundle" data-analytics-event="knowledge_bundle_list_on_export_bundle">
             {{ exporting ? "导出中..." : "开始导出" }}
           </button>
         </div>

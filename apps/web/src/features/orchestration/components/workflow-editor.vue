@@ -1979,14 +1979,14 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
       />
       <!-- 描述改为只读预览：完整文本在「流程设置」里编辑，这里只用来看当前流程写了什么。 -->
       <span class="wf-editor__desc-text" :title="workflowDescription">{{ workflowDescription || "未填写描述" }}</span>
-      <button v-if="sharedWorkspaceId" class="wf-editor__ghost-btn" type="button" :disabled="isBuiltinReadonly" @click="openAssigneeTemplateManager">
+      <button v-if="sharedWorkspaceId" class="wf-editor__ghost-btn" type="button" :disabled="isBuiltinReadonly" @click="openAssigneeTemplateManager" data-analytics-event="workflow_editor_open_assignee_template_manager">
         处理人模板
       </button>
       <div v-if="dagErrors.length" class="wf-editor__errors">
         <span v-for="err in dagErrors" :key="err" class="wf-editor__error-tag">{{ err }}</span>
       </div>
       <span v-if="isBuiltinReadonly" class="wf-editor__readonly-badge">内置只读</span>
-      <button class="wf-editor__ghost-btn" type="button" @click="workflowSettingsOpen = true">
+      <button class="wf-editor__ghost-btn" type="button" @click="workflowSettingsOpen = true" data-analytics-event="workflow_editor_workflow_settings_open">
         流程设置
       </button>
     </div>
@@ -1994,12 +1994,12 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
     <div class="wf-editor__body">
       <div class="wf-editor__palette">
         <h4>节点面板</h4>
-        <button class="wf-editor__palette-btn" :disabled="isBuiltinReadonly" @click="addNodeOfType('role')"><span class="wf-editor__palette-dot" style="background:#1677ff" />角色</button>
-        <button class="wf-editor__palette-btn" :disabled="isBuiltinReadonly" @click="addNodeOfType('condition')"><span class="wf-editor__palette-dot" style="background:#faad14" />条件</button>
-        <button class="wf-editor__palette-btn" :disabled="isBuiltinReadonly" @click="addNodeOfType('parallel-fork')"><span class="wf-editor__palette-dot" style="background:#722ed1" />分叉</button>
-        <button class="wf-editor__palette-btn" :disabled="isBuiltinReadonly" @click="addNodeOfType('parallel-join')"><span class="wf-editor__palette-dot" style="background:#722ed1" />汇合</button>
-        <button class="wf-editor__palette-btn" :disabled="isBuiltinReadonly" @click="addNodeOfType('start')"><span class="wf-editor__palette-dot" style="background:#52c41a" />Start</button>
-        <button class="wf-editor__palette-btn" :disabled="isBuiltinReadonly" @click="addNodeOfType('end')"><span class="wf-editor__palette-dot" style="background:#ff4d4f" />End</button>
+        <button class="wf-editor__palette-btn" :disabled="isBuiltinReadonly" @click="addNodeOfType('role')" data-analytics-event="workflow_editor_add_node_of_type_role"><span class="wf-editor__palette-dot" style="background:#1677ff" />角色</button>
+        <button class="wf-editor__palette-btn" :disabled="isBuiltinReadonly" @click="addNodeOfType('condition')" data-analytics-event="workflow_editor_add_node_of_type_condition"><span class="wf-editor__palette-dot" style="background:#faad14" />条件</button>
+        <button class="wf-editor__palette-btn" :disabled="isBuiltinReadonly" @click="addNodeOfType('parallel-fork')" data-analytics-event="workflow_editor_add_node_of_type_parallel_fork"><span class="wf-editor__palette-dot" style="background:#722ed1" />分叉</button>
+        <button class="wf-editor__palette-btn" :disabled="isBuiltinReadonly" @click="addNodeOfType('parallel-join')" data-analytics-event="workflow_editor_add_node_of_type_parallel_join"><span class="wf-editor__palette-dot" style="background:#722ed1" />汇合</button>
+        <button class="wf-editor__palette-btn" :disabled="isBuiltinReadonly" @click="addNodeOfType('start')" data-analytics-event="workflow_editor_add_node_of_type_start"><span class="wf-editor__palette-dot" style="background:#52c41a" />Start</button>
+        <button class="wf-editor__palette-btn" :disabled="isBuiltinReadonly" @click="addNodeOfType('end')" data-analytics-event="workflow_editor_add_node_of_type_end"><span class="wf-editor__palette-dot" style="background:#ff4d4f" />End</button>
       </div>
 
       <div ref="canvasShellRef" class="wf-editor__canvas-shell" @contextmenu="onCanvasContextMenu">
@@ -2017,20 +2017,20 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
               :disabled="!!reworkEdgePreferenceError"
               title="退回线只解释节点允许退回到哪些节点，不参与流程执行；该偏好只记在本机，按流程分别保存"
               @click="setReworkEdgeVisibility(!showReworkEdges)"
-            >
+             data-analytics-event="workflow_editor_set_rework_edge_visibility">
               {{ showReworkEdges ? "隐藏退回线" : "显示退回线" }}
             </button>
-            <button class="wf-editor__ghost-btn" type="button" :disabled="isBuiltinReadonly" @click="applyAutoLayout('horizontal')">自动水平布局</button>
-            <button class="wf-editor__ghost-btn" type="button" :disabled="isBuiltinReadonly" @click="applyAutoLayout('vertical')">自动垂直布局</button>
-            <button class="wf-editor__ghost-btn" type="button" :disabled="!hasSelectedBinding" @click="openBindingEditor">编辑节点</button>
-            <button class="wf-editor__danger-btn" type="button" :disabled="isBuiltinReadonly || !hasSelectedBinding" @click="removeSelectedBinding">删除选中</button>
-            <button class="wf-editor__save-btn" type="button" :disabled="isBuiltinReadonly || !isDirty" @click="saveWorkflow"><SaveOutlined /> {{ props.saveLabel || "保存" }}</button>
+            <button class="wf-editor__ghost-btn" type="button" :disabled="isBuiltinReadonly" @click="applyAutoLayout('horizontal')" data-analytics-event="workflow_editor_apply_auto_layout_horizontal">自动水平布局</button>
+            <button class="wf-editor__ghost-btn" type="button" :disabled="isBuiltinReadonly" @click="applyAutoLayout('vertical')" data-analytics-event="workflow_editor_apply_auto_layout_vertical">自动垂直布局</button>
+            <button class="wf-editor__ghost-btn" type="button" :disabled="!hasSelectedBinding" @click="openBindingEditor" data-analytics-event="workflow_editor_open_binding_editor">编辑节点</button>
+            <button class="wf-editor__danger-btn" type="button" :disabled="isBuiltinReadonly || !hasSelectedBinding" @click="removeSelectedBinding" data-analytics-event="workflow_editor_remove_selected_binding">删除选中</button>
+            <button class="wf-editor__save-btn" type="button" :disabled="isBuiltinReadonly || !isDirty" @click="saveWorkflow" data-analytics-event="workflow_editor_save_workflow"><SaveOutlined /> {{ props.saveLabel || "保存" }}</button>
           </div>
         </div>
 
         <a-alert v-if="reworkEdgePreferenceError" type="error" :message="reworkEdgePreferenceError" show-icon>
           <template #action>
-            <a-button size="small" @click="reloadReworkEdgeVisibility">重试</a-button>
+            <a-button size="small" @click="reloadReworkEdgeVisibility" data-analytics-event="workflow_editor_reload_rework_edge_visibility">重试</a-button>
           </template>
         </a-alert>
         <div class="wf-editor__canvas">
@@ -2157,14 +2157,14 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
           <div class="wf-editor__context-title">
             {{ contextMenu.kind === "node" ? "节点" : "连线" }} · {{ contextMenu.title }}
           </div>
-          <button class="wf-editor__context-item" type="button" @click="handleContextAction('edit')">编辑节点</button>
+          <button class="wf-editor__context-item" type="button" @click="handleContextAction('edit')" data-analytics-event="workflow_editor_handle_context_action_edit">编辑节点</button>
           <button
             v-if="contextMenu.kind === 'node'"
             class="wf-editor__context-item"
             :disabled="isBuiltinReadonly"
             type="button"
             @click="duplicateSelectedNode"
-          >
+           data-analytics-event="workflow_editor_duplicate_selected_node">
             复制节点
           </button>
           <button
@@ -2173,10 +2173,10 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
             :disabled="isBuiltinReadonly"
             type="button"
             @click="addDownstreamNodeFromSelection"
-          >
+           data-analytics-event="workflow_editor_add_downstream_node_from_selection">
             从这里新建下游节点
           </button>
-          <button class="wf-editor__context-item wf-editor__context-item--danger" :disabled="isBuiltinReadonly" type="button" @click="handleContextAction('delete')">
+          <button class="wf-editor__context-item wf-editor__context-item--danger" :disabled="isBuiltinReadonly" type="button" @click="handleContextAction('delete')" data-analytics-event="workflow_editor_handle_context_action_delete">
             {{ contextMenu.kind === "node" ? "删除节点" : "删除连线" }}
           </button>
         </div>
@@ -2195,8 +2195,8 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
         <div class="wf-editor__dialog-footer">
           <div class="wf-editor__dialog-footer-copy">这里维护流程级默认配置，不直接改节点细节。</div>
           <div class="wf-editor__dialog-footer-actions">
-            <button class="wf-editor__ghost-btn" type="button" @click="workflowSettingsOpen = false">关闭</button>
-            <button class="wf-editor__save-btn" type="button" :disabled="isBuiltinReadonly" @click="saveWorkflowAndCloseSettings"><SaveOutlined /> 保存</button>
+            <button class="wf-editor__ghost-btn" type="button" @click="workflowSettingsOpen = false" data-analytics-event="workflow_editor_workflow_settings_open">关闭</button>
+            <button class="wf-editor__save-btn" type="button" :disabled="isBuiltinReadonly" @click="saveWorkflowAndCloseSettings" data-analytics-event="workflow_editor_save_workflow_and_close_settings"><SaveOutlined /> 保存</button>
           </div>
         </div>
       </template>
@@ -2297,7 +2297,7 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
               type="button"
               :disabled="executionDefaultSaving || !savedExecutionDefault"
               @click="clearExecutionDefault"
-            >
+             data-analytics-event="workflow_editor_clear_execution_default">
               恢复默认
             </button>
           </div>
@@ -2322,10 +2322,10 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
     >
       <template #footer>
         <div v-if="hasSelectedBinding" class="wf-editor__dialog-footer">
-          <button class="wf-editor__danger-btn" type="button" :disabled="isBuiltinReadonly" @click="removeSelectedBinding">删除当前绑定</button>
+          <button class="wf-editor__danger-btn" type="button" :disabled="isBuiltinReadonly" @click="removeSelectedBinding" data-analytics-event="workflow_editor_remove_selected_binding">删除当前绑定</button>
           <div class="wf-editor__dialog-footer-actions">
-            <button class="wf-editor__ghost-btn" type="button" @click="closeBindingEditor">关闭</button>
-            <button class="wf-editor__save-btn" type="button" :disabled="isBuiltinReadonly" @click="saveBindingEditsAndClose"><SaveOutlined /> 保存</button>
+            <button class="wf-editor__ghost-btn" type="button" @click="closeBindingEditor" data-analytics-event="workflow_editor_close_binding_editor">关闭</button>
+            <button class="wf-editor__save-btn" type="button" :disabled="isBuiltinReadonly" @click="saveBindingEditsAndClose" data-analytics-event="workflow_editor_save_binding_edits_and_close"><SaveOutlined /> 保存</button>
           </div>
         </div>
       </template>
@@ -2440,7 +2440,7 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
               @click="bindingOutputSectionOpen = !bindingOutputSectionOpen"
               @keydown.enter.prevent="bindingOutputSectionOpen = !bindingOutputSectionOpen"
               @keydown.space.prevent="bindingOutputSectionOpen = !bindingOutputSectionOpen"
-            >
+             data-analytics-event="workflow_editor_binding_output_section_open">
               <h5 class="wf-editor__group-title">输出与结果</h5>
               <span class="wf-editor__group-summary">{{ bindingOutputSummary }}</span>
               <DownOutlined class="wf-editor__section-caret" :class="{ 'is-expanded': bindingOutputSectionOpen }" />
@@ -2469,7 +2469,7 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
               <div class="wf-editor__field wf-editor__field--full">
                 <div class="wf-editor__section-header">
                   <span>结果保存方式<a-tooltip title="默认规则是：文本/结构化结果保存到数据库；文件类结果同时保存到数据库和工作区。这里可以覆盖保存位置、发布目录与冲突处理方式。"><InfoCircleOutlined class="wf-editor__hint-icon" /></a-tooltip></span>
-                  <button class="wf-editor__ghost-btn" type="button" @click="resetOutputWritePolicy">恢复默认</button>
+                  <button class="wf-editor__ghost-btn" type="button" @click="resetOutputWritePolicy" data-analytics-event="workflow_editor_reset_output_write_policy">恢复默认</button>
                 </div>
                 <div class="wf-editor__list-card">
                   <div class="wf-editor__list-grid">
@@ -2515,7 +2515,7 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
               @click="bindingKnowledgeSectionOpen = !bindingKnowledgeSectionOpen"
               @keydown.enter.prevent="bindingKnowledgeSectionOpen = !bindingKnowledgeSectionOpen"
               @keydown.space.prevent="bindingKnowledgeSectionOpen = !bindingKnowledgeSectionOpen"
-            >
+             data-analytics-event="workflow_editor_binding_knowledge_section_open">
               <h5 class="wf-editor__group-title">知识与输入</h5>
               <span class="wf-editor__group-summary">{{ bindingKnowledgeSummary }}</span>
               <DownOutlined class="wf-editor__section-caret" :class="{ 'is-expanded': bindingKnowledgeSectionOpen }" />
@@ -2531,7 +2531,7 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
                 </div>
               </div>
               <div v-if="selectedWorkflowNode.type === 'role'" class="wf-editor__field wf-editor__field--full">
-                <div class="wf-editor__section-header"><span>输入绑定</span><button class="wf-editor__ghost-btn" @click="addInputBinding"><PlusOutlined /> 添加绑定</button></div>
+                <div class="wf-editor__section-header"><span>输入绑定</span><button class="wf-editor__ghost-btn" @click="addInputBinding" data-analytics-event="workflow_editor_add_input_binding"><PlusOutlined /> 添加绑定</button></div>
                 <small class="wf-editor__field-hint">来源节点 ID 填上游节点的 ID，可在该节点的绑定弹窗中查看。</small>
                 <div v-for="(binding, index) in selectedWorkflowNode.inputBindings ?? []" :key="index" class="wf-editor__list-card">
                   <div class="wf-editor__list-grid">
@@ -2567,7 +2567,7 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
                     </label>
                   </div>
                   <a-switch class="app-form-switch" :checked="Boolean(binding.required)" :disabled="isBuiltinReadonly" checked-children="必需" un-checked-children="可选" @change="(checked: boolean) => updateInputBinding(index, 'required', checked)" />
-                  <button class="wf-editor__danger-link" @click="removeInputBinding(index)">删除绑定</button>
+                  <button class="wf-editor__danger-link" @click="removeInputBinding(index)" data-analytics-event="workflow_editor_remove_input_binding">删除绑定</button>
                 </div>
               </div>
             </div>
@@ -2592,7 +2592,7 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
             />
           </label>
           <div class="wf-editor__field">
-            <div class="wf-editor__section-header"><span>字段映射</span><button class="wf-editor__ghost-btn" @click="addDataMapping"><PlusOutlined /> 添加映射</button></div>
+            <div class="wf-editor__section-header"><span>字段映射</span><button class="wf-editor__ghost-btn" @click="addDataMapping" data-analytics-event="workflow_editor_add_data_mapping"><PlusOutlined /> 添加映射</button></div>
             <div v-for="(mapping, index) in selectedWorkflowEdge.dataMappings" :key="index" class="wf-editor__list-card">
               <div class="wf-editor__list-grid">
                 <label class="wf-editor__field">
@@ -2616,7 +2616,7 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
                   />
                 </label>
               </div>
-              <button class="wf-editor__danger-link" @click="removeDataMapping(index)">删除映射</button>
+              <button class="wf-editor__danger-link" @click="removeDataMapping(index)" data-analytics-event="workflow_editor_remove_data_mapping">删除映射</button>
             </div>
           </div>
         </template>

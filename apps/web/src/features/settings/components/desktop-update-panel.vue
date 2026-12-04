@@ -242,7 +242,7 @@ onUnmounted(() => { disposed = true; activation++; });
         <p>{{ statusSummary }}</p>
       </div>
       <div class="desktop-update-panel__hero-actions">
-        <a-button type="primary" :loading="checkingBusy" :disabled="retryDisabled" @click="retry">
+        <a-button type="primary" :loading="checkingBusy" :disabled="retryDisabled" @click="retry" data-analytics-event="desktop_update_panel_retry">
           {{ checkingBusy ? "正在检查…" : "检查并准备更新" }}
         </a-button>
         <a-button
@@ -251,8 +251,8 @@ onUnmounted(() => { disposed = true; activation++; });
           :loading="detailsLoading"
           :disabled="!active || !capabilities.details || detailsLoading"
           @click="loadDetails()"
-        >刷新版本</a-button>
-        <a-button type="link" size="small" @click="openNotes">
+         data-analytics-event="desktop_update_panel_load_details">刷新版本</a-button>
+        <a-button type="link" size="small" @click="openNotes" data-analytics-event="desktop_update_panel_open_notes">
           <template #icon><ExportOutlined /></template>
           更新日志
         </a-button>
@@ -271,7 +271,7 @@ onUnmounted(() => { disposed = true; activation++; });
     <a-alert v-if="detailsError" type="error" show-icon :message="detailsError" :description="details ? '下方保留上次读取的详情，本次刷新失败。' : undefined" />
     <a-alert v-if="actionError" type="error" show-icon :message="actionError">
       <template #action>
-        <a-button size="small" :disabled="!capabilities.diagnostics" @click="openDiagnostics">查看诊断</a-button>
+        <a-button size="small" :disabled="!capabilities.diagnostics" @click="openDiagnostics" data-analytics-event="desktop_update_panel_open_diagnostics">查看诊断</a-button>
       </template>
     </a-alert>
     <a-alert v-if="stateError" type="error" show-icon :message="stateError" :description="state ? '下方保留的是上次读取的快照，本次刷新失败。' : undefined" />
@@ -282,8 +282,8 @@ onUnmounted(() => { disposed = true; activation++; });
         <span>{{ preparedTargetText }}</span>
       </div>
       <a-space wrap>
-        <a-button :disabled="restarting" @click="deferUpdate">稍后</a-button>
-        <a-button type="primary" :loading="restarting" :disabled="restartDisabled" @click="restart">{{ restarting ? '正在应用更新…' : '重启更新' }}</a-button>
+        <a-button :disabled="restarting" @click="deferUpdate" data-analytics-event="desktop_update_panel_defer_update">稍后</a-button>
+        <a-button type="primary" :loading="restarting" :disabled="restartDisabled" @click="restart" data-analytics-event="desktop_update_panel_restart">{{ restarting ? '正在应用更新…' : '重启更新' }}</a-button>
       </a-space>
     </div>
 
@@ -292,10 +292,10 @@ onUnmounted(() => { disposed = true; activation++; });
         <strong>最近一次更新未完成</strong>
         <span>{{ failureSummary }}</span>
       </div>
-      <a-button type="link" size="small" :disabled="!capabilities.diagnostics" @click="openDiagnostics">查看诊断</a-button>
+      <a-button type="link" size="small" :disabled="!capabilities.diagnostics" @click="openDiagnostics" data-analytics-event="desktop_update_panel_open_diagnostics">查看诊断</a-button>
     </div>
 
-    <button type="button" class="desktop-update-panel__advanced-toggle" @click="showAdvanced = !showAdvanced">
+    <button type="button" class="desktop-update-panel__advanced-toggle" @click="showAdvanced = !showAdvanced" data-analytics-event="desktop_update_panel_show_advanced">
       {{ showAdvanced ? "收起高级信息" : "高级信息与诊断" }}
     </button>
 
@@ -322,7 +322,7 @@ onUnmounted(() => { disposed = true; activation++; });
             <dt>桌面壳关联请求</dt><dd>{{ details.shell.requestId ?? "尚未取得" }}</dd>
           </template>
         </dl>
-        <a-button v-if="detailsError" type="link" size="small" @click="loadDetails()">重新读取详情</a-button>
+        <a-button v-if="detailsError" type="link" size="small" @click="loadDetails()" data-analytics-event="desktop_update_panel_load_details">重新读取详情</a-button>
         <a-button
           v-if="!diagnosticsOpen"
           type="link"
@@ -330,7 +330,7 @@ onUnmounted(() => { disposed = true; activation++; });
           :disabled="!capabilities.diagnostics"
           :loading="diagnosticsLoading"
           @click="openDiagnostics"
-        >查看更新诊断</a-button>
+         data-analytics-event="desktop_update_panel_open_diagnostics">查看更新诊断</a-button>
       </section>
 
       <div v-for="failure in currentFailures" :key="failure.label" class="desktop-update-panel__failure">

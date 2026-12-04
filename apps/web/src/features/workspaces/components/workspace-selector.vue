@@ -415,7 +415,7 @@ const handleCompactSelect = (workspaceId: string) => {
       <div class="ws-compact-panel">
         <div class="ws-compact-panel__header">
           <div class="ws-compact-panel__title">切换工作区</div>
-          <a-button type="text" size="small" :loading="refreshing" :disabled="!canOperate" aria-label="刷新工作区列表" @click.stop="refresh">
+          <a-button type="text" size="small" :loading="refreshing" :disabled="!canOperate" aria-label="刷新工作区列表" @click.stop="refresh" data-analytics-event="workspace_selector_refresh">
             <template #icon><ReloadOutlined /></template>
             刷新
           </a-button>
@@ -435,7 +435,7 @@ const handleCompactSelect = (workspaceId: string) => {
             class="ws-compact-option"
             :class="{ 'ws-compact-option--active': option.value === selectedWorkspaceValue, 'ws-compact-option--disabled': option.disabled }"
             @click="handleCompactSelect(option.value)"
-          >
+           data-analytics-event="workspace_selector_handle_compact_select">
             <div class="ws-compact-option__top">
               <div class="ws-compact-option__title">
                 <span class="ws-compact-option__name" :title="option.rawLabel || option.label">{{ option.displayLabel }}</span>
@@ -495,6 +495,7 @@ const handleCompactSelect = (workspaceId: string) => {
       :disabled="!config.canManageWorkspaces"
       title="点击切换工作区"
       :aria-label="selectedWorkspace ? `切换工作区，当前 ${getWorkspaceDisplayTitle(selectedWorkspace)}` : '切换工作区'"
+      data-analytics-event="workspace_selector_open_compact_panel"
     >
       <FolderOutlined class="ws-compact-trigger__icon" aria-hidden="true" />
       <span class="ws-compact-trigger__main">
@@ -519,7 +520,7 @@ const handleCompactSelect = (workspaceId: string) => {
     title="新建工作区"
     aria-label="新建工作区"
     @click="openCreate"
-  >
+   data-analytics-event="workspace_selector_open_create">
     <PlusOutlined />
   </button>
   </div>
@@ -558,10 +559,10 @@ const handleCompactSelect = (workspaceId: string) => {
       <a-tooltip v-if="selectedPath" :title="selectedPath">
         <a-tag color="blue">path</a-tag>
       </a-tooltip>
-      <a-button size="small" :loading="refreshing" :disabled="!config.canManageWorkspaces" @click="refresh">刷新</a-button>
-      <a-button size="small" type="primary" :disabled="!canOperate" @click="openCreate">新增</a-button>
+      <a-button size="small" :loading="refreshing" :disabled="!config.canManageWorkspaces" @click="refresh" data-analytics-event="workspace_selector_refresh">刷新</a-button>
+      <a-button size="small" type="primary" :disabled="!canOperate" @click="openCreate" data-analytics-event="workspace_selector_open_create">新增</a-button>
       <a-dropdown :trigger="['click']">
-        <a-button size="small" :disabled="!config.canManageWorkspaces || !selectedWorkspace" @click.stop>管理</a-button>
+        <a-button size="small" :disabled="!config.canManageWorkspaces || !selectedWorkspace" @click.stop data-analytics-event="workspace_selector_open_manage_menu">管理</a-button>
         <template #overlay>
           <a-menu>
             <a-menu-item @click="openEdit">编辑</a-menu-item>

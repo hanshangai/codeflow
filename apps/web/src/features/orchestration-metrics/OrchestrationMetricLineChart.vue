@@ -226,7 +226,7 @@ onBeforeUnmount(() => resizeObserver?.disconnect());
               @click="activatePoint(item.index)"
               @keydown.enter.prevent="activatePoint(item.index)"
               @keydown.space.prevent="activatePoint(item.index)"
-            />
+             data-analytics-event="orchestration_metric_line_chart_activate_point"/>
           </g>
           <line
             v-if="hoveredPoint"

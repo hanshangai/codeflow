@@ -21,6 +21,7 @@ defineProps<{ x: number; y: number; items: ChatContextMenuItem[] }>();
       :disabled="item.disabled"
       :title="item.title"
       @click="item.onClick"
+      data-analytics-event="chat_context_menu_item_click"
     >
       {{ item.label }}
     </button>

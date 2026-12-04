@@ -67,7 +67,7 @@ async function copyCommand() {
   <div class="cb">
     <div class="cb__header">
       <span class="cb__lang">{{ languageLabel }}</span>
-      <button v-if="copyable" class="cb__copy" type="button" :aria-label="copied ? '已复制' : copyLabel" @click="copyCommand">
+      <button v-if="copyable" class="cb__copy" type="button" :aria-label="copied ? '已复制' : copyLabel" @click="copyCommand" data-analytics-event="command_block_copy_command">
         <CheckOutlined v-if="copied" style="color: #52c41a" />
         <CopyOutlined v-else />
         {{ copied ? "已复制" : copyLabel }}

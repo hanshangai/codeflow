@@ -261,7 +261,7 @@ async function submit() {
         :loading="submitting"
         @pointerdown="prepareLoginSubmit"
         @click="submit"
-      >
+       data-analytics-event="auth_login_page_submit">
         登录
       </a-button>
 
@@ -270,9 +270,9 @@ async function submit() {
       </div>
 
       <div class="auth-login__footer">
-        <a-button type="link" @click="router.push('/auth/register')">没有账号，去注册</a-button>
-        <a-button type="link" @click="router.push('/auth/forgot')">忘记密码</a-button>
-        <a-button type="link" @click="router.push('/')">返回首页</a-button>
+        <a-button type="link" @click="router.push('/auth/register')" data-analytics-event="auth_login_page_push">没有账号，去注册</a-button>
+        <a-button type="link" @click="router.push('/auth/forgot')" data-analytics-event="auth_login_page_push">忘记密码</a-button>
+        <a-button type="link" @click="router.push('/')" data-analytics-event="auth_login_page_push">返回首页</a-button>
       </div>
     </div>
   </AuthShell>

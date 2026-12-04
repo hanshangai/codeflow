@@ -181,7 +181,7 @@ async function onSpreadsheetSheetChange(sheetName: string): Promise<void> {
   </div>
   <div v-else-if="error" class="artifact-preview__placeholder" role="alert">
     <p>{{ error }}</p>
-    <a-button size="small" @click="emit('retry')">重试</a-button>
+    <a-button size="small" @click="emit('retry')" data-analytics-event="artifact_file_preview_retry">重试</a-button>
   </div>
   <div v-else-if="isImageFile" class="artifact-preview">
     <div v-if="imageLoading" class="artifact-preview__placeholder">

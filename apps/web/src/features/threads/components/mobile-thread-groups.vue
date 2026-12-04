@@ -70,27 +70,27 @@ async function save(removeId?: ThreadGroupId): Promise<void> {
 <template>
   <a-drawer :open="open" placement="bottom" height="min(78dvh, 680px)" :closable="false" :mask-closable="!busy" :keyboard="!busy" root-class-name="mobile-groups-drawer" @close="emit('update:open', false)">
     <section class="mobile-groups" aria-label="会话分组">
-      <header><div><h2>会话分组</h2><p>管理自建会话，不影响流程与待办</p></div><button :disabled="busy" @click="emit('update:open', false)">完成</button></header>
+      <header><div><h2>会话分组</h2><p>管理自建会话，不影响流程与待办</p></div><button :disabled="busy" @click="emit('update:open', false)" data-analytics-event="mobile_thread_groups_update_open">完成</button></header>
       <form class="mobile-groups__form" @submit.prevent="save()">
         <a-input v-model:value="name" :maxlength="60" :disabled="unavailable" :placeholder="editingId ? '新的分组名称' : '输入新分组名称'" aria-label="分组名称" />
-        <a-button type="primary" html-type="submit" :loading="busy" :disabled="unavailable">{{ editingId ? '保存' : '新建' }}</a-button>
-        <a-button v-if="editingId" :disabled="busy" @click="editingId = null; name = ''">取消</a-button>
+        <a-button type="primary" html-type="submit" :loading="busy" :disabled="unavailable" data-analytics-event="mobile_thread_groups_submit">{{ editingId ? '保存' : '新建' }}</a-button>
+        <a-button v-if="editingId" :disabled="busy" @click="editingId = null; name = ''" data-analytics-event="mobile_thread_groups_editing_id">取消</a-button>
       </form>
       <p v-if="errorMessage" role="alert" class="mobile-groups__error">{{ errorMessage }}</p>
       <a-alert v-if="loadError" type="error" :message="loadError" show-icon>
-        <template #action><a-button :disabled="unavailable" @click="emit('retry')">重试</a-button></template>
+        <template #action><a-button :disabled="unavailable" @click="emit('retry')" data-analytics-event="mobile_thread_groups_retry">重试</a-button></template>
       </a-alert>
       <div class="mobile-groups__list" :aria-busy="chat.threadGroupsLoading">
-        <button class="mobile-groups__choice" :disabled="unavailable" :aria-pressed="!chat.activeThreadGroupId" @click="select(null)"><FolderOutlined /><span>全部分组</span><CheckOutlined v-if="!chat.activeThreadGroupId" /></button>
-        <button class="mobile-groups__choice" :disabled="unavailable" :aria-pressed="chat.activeThreadGroupId === 'ungrouped'" @click="select('ungrouped')"><FolderOutlined /><span>未分组</span><CheckOutlined v-if="chat.activeThreadGroupId === 'ungrouped'" /></button>
+        <button class="mobile-groups__choice" :disabled="unavailable" :aria-pressed="!chat.activeThreadGroupId" @click="select(null)" data-analytics-event="mobile_thread_groups_select"><FolderOutlined /><span>全部分组</span><CheckOutlined v-if="!chat.activeThreadGroupId" /></button>
+        <button class="mobile-groups__choice" :disabled="unavailable" :aria-pressed="chat.activeThreadGroupId === 'ungrouped'" @click="select('ungrouped')" data-analytics-event="mobile_thread_groups_select_ungrouped"><FolderOutlined /><span>未分组</span><CheckOutlined v-if="chat.activeThreadGroupId === 'ungrouped'" /></button>
         <div v-for="group in chat.threadGroups" :key="group.id" class="mobile-groups__row">
-          <button class="mobile-groups__choice" :disabled="unavailable" :aria-pressed="chat.activeThreadGroupId === group.id" @click="select(group.id)"><FolderOutlined /><span>{{ group.name }}</span><CheckOutlined v-if="chat.activeThreadGroupId === group.id" /></button>
-          <button :disabled="unavailable" :aria-label="`重命名 ${group.name}`" @click="editingId = group.id; name = group.name; deletingId = null"><EditOutlined /></button>
-          <button :disabled="unavailable" :aria-label="`删除 ${group.name}`" @click="deletingId = group.id"><DeleteOutlined /></button>
+          <button class="mobile-groups__choice" :disabled="unavailable" :aria-pressed="chat.activeThreadGroupId === group.id" @click="select(group.id)" data-analytics-event="mobile_thread_groups_select"><FolderOutlined /><span>{{ group.name }}</span><CheckOutlined v-if="chat.activeThreadGroupId === group.id" /></button>
+          <button :disabled="unavailable" :aria-label="`重命名 ${group.name}`" @click="editingId = group.id; name = group.name; deletingId = null" data-analytics-event="mobile_thread_groups_editing_id"><EditOutlined /></button>
+          <button :disabled="unavailable" :aria-label="`删除 ${group.name}`" @click="deletingId = group.id" data-analytics-event="mobile_thread_groups_deleting_id"><DeleteOutlined /></button>
           <div v-if="deletingId === group.id" class="mobile-groups__confirm">
             <p>删除后，组内会话移至未分组，不会删除会话。</p>
-            <a-button danger :loading="busy" :disabled="unavailable" @click="save(group.id)">确认删除</a-button>
-            <a-button :disabled="busy" @click="deletingId = null">取消</a-button>
+            <a-button danger :loading="busy" :disabled="unavailable" @click="save(group.id)" data-analytics-event="mobile_thread_groups_save">确认删除</a-button>
+            <a-button :disabled="busy" @click="deletingId = null" data-analytics-event="mobile_thread_groups_deleting_id">取消</a-button>
           </div>
         </div>
         <p v-if="chat.threadGroupsLoading" class="mobile-groups__hint">正在加载分组…</p>

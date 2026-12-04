@@ -91,7 +91,7 @@ defineExpose({ refresh, reset: refresh });
         <span v-else>{{ errorText || "暂无验证码" }}</span>
       </div>
       <button type="button" class="numeric-captcha__refresh" :disabled="loading || disabled" title="换一张"
-        aria-label="换一张验证码" @click="refresh">
+        aria-label="换一张验证码" @click="refresh" data-analytics-event="numeric_captcha_field_refresh">
         <ReloadOutlined :spin="loading" />
       </button>
     </div>

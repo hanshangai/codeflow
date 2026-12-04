@@ -377,7 +377,7 @@ onUnmounted(() => { clearTimers(); activeUpgradeTarget = null; latestRequest++; 
         </a-alert>
 
         <div v-if="downloadUrl" class="upgrade-modal__actions">
-          <a-button type="primary" block @click="doUpgrade">一键升级</a-button>
+          <a-button type="primary" block @click="doUpgrade" data-analytics-event="client_upgrade_modal_do_upgrade">一键升级</a-button>
 
           <div class="upgrade-modal__manual-toggle">
             <a @click.prevent="showManualCmd = !showManualCmd">{{ showManualCmd ? '收起手动命令' : '手动升级命令' }}</a>
@@ -387,7 +387,7 @@ onUnmounted(() => { clearTimers(); activeUpgradeTarget = null; latestRequest++; 
             <div class="upgrade-modal__install-label">在终端执行以下命令升级：</div>
             <div class="upgrade-modal__install-cmd">
               <code>{{ installCommand() }}</code>
-              <a-button size="small" type="text" @click="copyCommand">{{ copied ? '已复制' : '复制' }}</a-button>
+              <a-button size="small" type="text" @click="copyCommand" data-analytics-event="client_upgrade_modal_copy_command">{{ copied ? '已复制' : '复制' }}</a-button>
             </div>
             <div class="upgrade-modal__install-hint">升级完成后重启客户端即可生效。</div>
           </div>

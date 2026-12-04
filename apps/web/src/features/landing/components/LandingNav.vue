@@ -42,7 +42,7 @@ function openFeatures(event: Event): void {
 <template>
   <nav class="landing-nav">
     <div class="landing-nav__inner">
-      <button class="landing-nav__brand" type="button" @click="router.push('/')">
+      <button class="landing-nav__brand" type="button" @click="router.push('/')" data-analytics-event="landing_nav_push">
         <img src="/favicon.svg" alt="" class="landing-nav__logo" />
         <span class="landing-nav__brand-copy">
           <strong>CodeFlow</strong>
@@ -70,7 +70,7 @@ function openFeatures(event: Event): void {
       </div>
 
       <div class="landing-nav__actions">
-        <a-button type="link" @click="emit('enter-app')">{{ primaryActionLabel }}</a-button>
+        <a-button type="link" @click="emit('enter-app')" data-analytics-event="landing_nav_enter_app">{{ primaryActionLabel }}</a-button>
         <a
           class="landing-nav__action landing-nav__action--primary"
           href="/download"

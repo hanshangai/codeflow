@@ -1182,7 +1182,7 @@ onBeforeUnmount(() => {
               class="task-sidebar__icon-btn task-sidebar__icon-btn--ai"
               aria-label="AI 创建需求"
               @click="createRequirementDraft"
-            >
+             data-analytics-event="task_entry_sidebar_create_requirement_draft">
               <RobotOutlined />
               <span class="task-sidebar__icon-btn-text">AI</span>
             </button>
@@ -1193,7 +1193,7 @@ onBeforeUnmount(() => {
               class="task-sidebar__icon-btn"
               aria-label="手工创建需求"
               @click="newRequirement"
-            >
+             data-analytics-event="task_entry_sidebar_new_requirement">
               <PlusOutlined />
             </button>
           </a-tooltip>
@@ -1202,7 +1202,7 @@ onBeforeUnmount(() => {
             class="task-sidebar__icon-btn"
             aria-label="刷新"
             @click="refreshWorkspace"
-          >
+           data-analytics-event="task_entry_sidebar_refresh_workspace">
             <!-- 刷新中换成 3/4 圆弧 loading：4 段均匀弧与圆环箭头自转在小尺寸下都看不出转动。 -->
             <Loading3QuartersOutlined v-if="refreshing" spin />
             <ReloadOutlined v-else />
@@ -1227,7 +1227,7 @@ onBeforeUnmount(() => {
             :aria-label="isScopeChipForcedOn ? '只看我，待我处理已锁定开启' : (scopeChipDisplayOn ? '关闭只看我' : '只看我')"
             :disabled="isScopeChipForcedOn"
             @click="toggleSharedRelationFilter"
-          >
+           data-analytics-event="task_entry_sidebar_toggle_shared_relation_filter">
             <EyeOutlined v-if="!scopeChipDisplayOn" aria-hidden="true" />
             <EyeInvisibleOutlined v-else aria-hidden="true" />
           </button>
@@ -1257,11 +1257,11 @@ onBeforeUnmount(() => {
             type="button"
             aria-label="移除状态筛选"
             @click="currentSelectedStatuses = currentSelectedStatuses.filter((value) => value !== item.value)"
-          >
+           data-analytics-event="task_entry_sidebar_current_selected_statuses">
             ×
           </button>
         </span>
-        <button type="button" class="task-sidebar__status-clear" @click="currentSelectedStatuses = []">清空</button>
+        <button type="button" class="task-sidebar__status-clear" @click="currentSelectedStatuses = []" data-analytics-event="task_entry_sidebar_current_selected_statuses">清空</button>
       </div>
     </div>
 
@@ -1341,6 +1341,7 @@ onBeforeUnmount(() => {
                 type="button"
                 aria-label="更多"
                 @click.stop
+                data-analytics-event="task_entry_sidebar_open_more_menu"
               >
                 ⋯
               </button>
@@ -1424,7 +1425,7 @@ onBeforeUnmount(() => {
               type="button"
               :title="intakeReminder(intake.id)?.primaryActionLabel ?? intakeStatusLabel(intake.id) ?? ''"
               @click="openStatusAction(intake.id, $event)"
-            >
+             data-analytics-event="task_entry_sidebar_open_status_action">
               {{ intakeStatusLabel(intake.id) }}
             </button>
             <span
@@ -1441,7 +1442,7 @@ onBeforeUnmount(() => {
               aria-label="删除需求"
               title="删除需求"
               @click="confirmDelete(intake.id, getTaskIntakeTitle(intake), $event)"
-            >
+             data-analytics-event="task_entry_sidebar_confirm_delete">
               <DeleteOutlined />
             </button>
             <div
@@ -1484,10 +1485,10 @@ onBeforeUnmount(() => {
         <span>批量处理已勾选的{{ currentSelectionLabel }}</span>
       </div>
       <div class="task-sidebar__selection-actions">
-        <button class="task-sidebar__selection-btn task-sidebar__selection-btn--danger" type="button" @click="confirmDeleteCurrentSelection">
+        <button class="task-sidebar__selection-btn task-sidebar__selection-btn--danger" type="button" @click="confirmDeleteCurrentSelection" data-analytics-event="task_entry_sidebar_confirm_delete_current_selection">
           删除
         </button>
-        <button class="task-sidebar__selection-btn" type="button" @click="clearCurrentSelection">
+        <button class="task-sidebar__selection-btn" type="button" @click="clearCurrentSelection" data-analytics-event="task_entry_sidebar_clear_current_selection">
           取消
         </button>
       </div>

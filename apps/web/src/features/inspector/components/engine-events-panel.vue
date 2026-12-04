@@ -300,9 +300,9 @@ watch(
             <a-select-option v-for="t in typeOptions" :key="t" :value="t">{{ t }}</a-select-option>
           </a-select>
           <div class="event-filter__actions">
-            <a-button size="small" :loading="loading" @click="loadLatest" class="event-filter__btn">刷新</a-button>
-            <a-button size="small" :disabled="!nextBeforeSeq || loading" @click="loadMore" class="event-filter__btn">更多</a-button>
-            <a-button size="small" :loading="exporting" :disabled="!props.threadId || exporting" @click="exportAllFiltered" class="event-filter__btn">导出</a-button>
+            <a-button size="small" :loading="loading" @click="loadLatest" class="event-filter__btn" data-analytics-event="engine_events_panel_load_latest">刷新</a-button>
+            <a-button size="small" :disabled="!nextBeforeSeq || loading" @click="loadMore" class="event-filter__btn" data-analytics-event="engine_events_panel_load_more">更多</a-button>
+            <a-button size="small" :loading="exporting" :disabled="!props.threadId || exporting" @click="exportAllFiltered" class="event-filter__btn" data-analytics-event="engine_events_panel_export_all_filtered">导出</a-button>
           </div>
         </div>
         <a-input
@@ -361,7 +361,7 @@ watch(
             {{ eventBadge(selected).label }}
           </a-tag>
         </div>
-        <a-button size="small" @click="copyJson">复制 JSON</a-button>
+        <a-button size="small" @click="copyJson" data-analytics-event="engine_events_panel_copy_json">复制 JSON</a-button>
       </div>
       <pre class="msg__pre">{{ JSON.stringify(selected, null, 2) }}</pre>
     </div>

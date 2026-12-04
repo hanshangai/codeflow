@@ -562,7 +562,7 @@ function onCanvasContextMenu(event: MouseEvent) {
                 :aria-label="`${nodeProps.data.label}工作项，已完成 ${metric.value}，点击查看`"
                 @click.stop="emit('work-items-click', nodeProps.id)"
                 @dblclick.stop
-              >
+               data-analytics-event="workflow_graph_view_work_items_click">
                 <UnorderedListOutlined aria-hidden="true" />
                 <span>{{ metric.label }}</span>
                 <strong>{{ metric.value }}</strong>
@@ -600,7 +600,7 @@ function onCanvasContextMenu(event: MouseEvent) {
           :disabled="!!reworkEdgePreferenceError"
           title="退回线只解释节点允许退回到哪些节点，不参与流程执行；该偏好只记在本机，按流程分别保存"
           @click="setReworkEdgeVisibility(!showReworkEdges)"
-        >
+         data-analytics-event="workflow_graph_view_set_rework_edge_visibility">
           {{ showReworkEdges ? "隐藏退回线" : "显示退回线" }}
         </a-button>
       </Panel>
@@ -619,7 +619,7 @@ function onCanvasContextMenu(event: MouseEvent) {
     </VueFlow>
     <a-alert v-if="reworkEdgePreferenceError" type="error" :message="reworkEdgePreferenceError" show-icon class="wf-graph-view__preference-error">
       <template #action>
-        <a-button size="small" @click="reloadReworkEdgeVisibility">重试</a-button>
+        <a-button size="small" @click="reloadReworkEdgeVisibility" data-analytics-event="workflow_graph_view_reload_rework_edge_visibility">重试</a-button>
       </template>
     </a-alert>
   </div>

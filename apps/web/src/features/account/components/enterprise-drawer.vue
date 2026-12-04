@@ -327,10 +327,10 @@ function cancelRemoveConfirm() {
                     <a-tag v-if="summary.status === 'disabled'" color="red" :bordered="false">企业已停用</a-tag>
                   </div>
                   <a-space :size="8">
-                    <a-button :loading="loading" title="刷新成员列表" aria-label="刷新成员列表" @click="refreshMembers">
+                    <a-button :loading="loading" title="刷新成员列表" aria-label="刷新成员列表" @click="refreshMembers" data-analytics-event="enterprise_drawer_refresh_members">
                       <template #icon><ReloadOutlined /></template>
                     </a-button>
-                    <a-button type="primary" @click="addMemberOpen = true">
+                    <a-button type="primary" @click="addMemberOpen = true" data-analytics-event="enterprise_drawer_add_member_open">
                       <template #icon><UserAddOutlined /></template>
                       添加成员
                     </a-button>
@@ -366,13 +366,13 @@ function cancelRemoveConfirm() {
                   <a-table-column title="操作" :width="240" fixed="right">
                     <template #default="{ record }">
                       <a-space wrap>
-                        <a-button size="small" :disabled="record.memberRole === 'owner' || isPendingInvitation(record)" @click="openReset(record)">重置密码</a-button>
+                        <a-button size="small" :disabled="record.memberRole === 'owner' || isPendingInvitation(record)" @click="openReset(record)" data-analytics-event="enterprise_drawer_open_reset">重置密码</a-button>
                         <a-button
                           size="small"
                           :loading="updatingMemberStatus && statusTargetId === record.membershipId"
                           :disabled="record.memberRole === 'owner' || isPendingInvitation(record) || removingMember"
                           @click="toggleMemberStatus(record)"
-                        >
+                         data-analytics-event="enterprise_drawer_toggle_member_status">
                           {{ record.accountStatus === 'disabled' ? '启用' : '禁用' }}
                         </a-button>
                         <a-button
@@ -381,7 +381,7 @@ function cancelRemoveConfirm() {
                           :loading="(removingMember || removePreviewing) && removeTargetId === record.membershipId"
                           :disabled="record.memberRole === 'owner' || isPendingInvitation(record) || updatingMemberStatus"
                           @click="openRemoveConfirm(record)"
-                        >
+                         data-analytics-event="enterprise_drawer_open_remove_confirm">
                           移除
                         </a-button>
                       </a-space>
@@ -446,8 +446,8 @@ function cancelRemoveConfirm() {
                   <a-input v-model:value="auditFilters.dateFrom" class="enterprise-drawer__audit-field enterprise-drawer__audit-field--date" type="datetime-local" />
                   <a-input v-model:value="auditFilters.dateTo" class="enterprise-drawer__audit-field enterprise-drawer__audit-field--date" type="datetime-local" />
                   <a-space class="enterprise-drawer__audit-actions" wrap>
-                    <a-button type="primary" :loading="auditLoading" @click="loadAudit()">查询</a-button>
-                    <a-button :loading="exportingAudit" @click="exportAudit">导出 Excel</a-button>
+                    <a-button type="primary" :loading="auditLoading" @click="loadAudit()" data-analytics-event="enterprise_drawer_load_audit">查询</a-button>
+                    <a-button :loading="exportingAudit" @click="exportAudit" data-analytics-event="enterprise_drawer_export_audit">导出 Excel</a-button>
                   </a-space>
                 </div>
 
@@ -491,10 +491,10 @@ function cancelRemoveConfirm() {
                     <a-tag v-if="summary.status === 'disabled'" color="red" :bordered="false">企业已停用</a-tag>
                   </div>
                   <a-space :size="8">
-                    <a-button :loading="loading" title="刷新成员列表" aria-label="刷新成员列表" @click="refreshMembers">
+                    <a-button :loading="loading" title="刷新成员列表" aria-label="刷新成员列表" @click="refreshMembers" data-analytics-event="enterprise_drawer_refresh_members">
                       <template #icon><ReloadOutlined /></template>
                     </a-button>
-                    <a-button type="primary" @click="addMemberOpen = true">
+                    <a-button type="primary" @click="addMemberOpen = true" data-analytics-event="enterprise_drawer_add_member_open">
                       <template #icon><UserAddOutlined /></template>
                       添加成员
                     </a-button>
@@ -530,13 +530,13 @@ function cancelRemoveConfirm() {
                   <a-table-column title="操作" :width="200" fixed="right">
                     <template #default="{ record }">
                       <a-space wrap>
-                        <a-button size="small" :disabled="record.memberRole === 'owner' || isPendingInvitation(record)" @click="openReset(record)">重置密码</a-button>
+                        <a-button size="small" :disabled="record.memberRole === 'owner' || isPendingInvitation(record)" @click="openReset(record)" data-analytics-event="enterprise_drawer_open_reset">重置密码</a-button>
                         <a-button
                           size="small"
                           :loading="updatingMemberStatus && statusTargetId === record.membershipId"
                           :disabled="record.memberRole === 'owner' || isPendingInvitation(record) || removingMember"
                           @click="toggleMemberStatus(record)"
-                        >
+                         data-analytics-event="enterprise_drawer_toggle_member_status">
                           {{ record.accountStatus === 'disabled' ? '启用' : '禁用' }}
                         </a-button>
                         <a-button
@@ -545,7 +545,7 @@ function cancelRemoveConfirm() {
                           :loading="(removingMember || removePreviewing) && removeTargetId === record.membershipId"
                           :disabled="record.memberRole === 'owner' || isPendingInvitation(record) || updatingMemberStatus"
                           @click="openRemoveConfirm(record)"
-                        >
+                         data-analytics-event="enterprise_drawer_open_remove_confirm">
                           移除
                         </a-button>
                       </a-space>
@@ -570,12 +570,12 @@ function cancelRemoveConfirm() {
                       <div><dt>加入时间</dt><dd>{{ formatTimestamp(record.joinedAt) }}</dd></div>
                     </dl>
                     <div class="enterprise-drawer__mobile-actions enterprise-drawer__mobile-actions--three">
-                      <a-button :disabled="record.memberRole === 'owner' || isPendingInvitation(record)" @click="openReset(record)">重置密码</a-button>
+                      <a-button :disabled="record.memberRole === 'owner' || isPendingInvitation(record)" @click="openReset(record)" data-analytics-event="enterprise_drawer_open_reset">重置密码</a-button>
                       <a-button
                         :loading="updatingMemberStatus && statusTargetId === record.membershipId"
                         :disabled="record.memberRole === 'owner' || isPendingInvitation(record) || removingMember"
                         @click="toggleMemberStatus(record)"
-                      >
+                       data-analytics-event="enterprise_drawer_toggle_member_status">
                         {{ record.accountStatus === 'disabled' ? '启用' : '禁用' }}
                       </a-button>
                       <a-button
@@ -583,7 +583,7 @@ function cancelRemoveConfirm() {
                         :loading="(removingMember || removePreviewing) && removeTargetId === record.membershipId"
                         :disabled="record.memberRole === 'owner' || isPendingInvitation(record) || updatingMemberStatus"
                         @click="openRemoveConfirm(record)"
-                      >
+                       data-analytics-event="enterprise_drawer_open_remove_confirm">
                         移除
                       </a-button>
                     </div>
@@ -648,8 +648,8 @@ function cancelRemoveConfirm() {
                   <a-input v-model:value="auditFilters.dateFrom" class="enterprise-drawer__audit-field enterprise-drawer__audit-field--date" type="datetime-local" />
                   <a-input v-model:value="auditFilters.dateTo" class="enterprise-drawer__audit-field enterprise-drawer__audit-field--date" type="datetime-local" />
                   <a-space class="enterprise-drawer__audit-actions" wrap>
-                    <a-button type="primary" :loading="auditLoading" @click="loadAudit()">查询</a-button>
-                    <a-button :loading="exportingAudit" @click="exportAudit">导出 Excel</a-button>
+                    <a-button type="primary" :loading="auditLoading" @click="loadAudit()" data-analytics-event="enterprise_drawer_load_audit">查询</a-button>
+                    <a-button :loading="exportingAudit" @click="exportAudit" data-analytics-event="enterprise_drawer_export_audit">导出 Excel</a-button>
                   </a-space>
                 </div>
 

@@ -377,13 +377,14 @@ async function submit() {
         block
         :loading="submitting"
         :disabled="!canSubmit"
+        data-analytics-event="auth_forgot_page_submit"
       >
         {{ COPY.submitButton }}
       </a-button>
 
       <div class="auth-forgot__footer">
-        <a-button type="link" @click="router.push(buildLoginRouteLocation(route.fullPath))">{{ COPY.loginLink }}</a-button>
-        <a-button type="link" @click="router.push('/auth/register')">{{ COPY.registerLink }}</a-button>
+        <a-button type="link" @click="router.push(buildLoginRouteLocation(route.fullPath))" data-analytics-event="auth_forgot_page_push">{{ COPY.loginLink }}</a-button>
+        <a-button type="link" @click="router.push('/auth/register')" data-analytics-event="auth_forgot_page_push">{{ COPY.registerLink }}</a-button>
       </div>
     </div>
 

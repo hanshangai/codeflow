@@ -452,7 +452,7 @@ function resolveVisiblePreviewItems(
     <div class="artifact-browser__body">
       <aside class="artifact-browser__list">
         <div class="artifact-browser__list-header">
-          <button class="artifact-browser__ghost" type="button" @click="refreshCurrentInstance">刷新</button>
+          <button class="artifact-browser__ghost" type="button" @click="refreshCurrentInstance" data-analytics-event="artifact_browser_refresh_current_instance">刷新</button>
         </div>
 
         <div class="artifact-browser__list-body">
@@ -465,7 +465,7 @@ function resolveVisiblePreviewItems(
               class="artifact-browser__artifact-item"
               :class="{ 'artifact-browser__artifact-item--selected': artifact.id === orch.selectedArtifactId }"
               @click="selectArtifact(artifact)"
-            >
+             data-analytics-event="artifact_browser_select_artifact">
               <strong>{{ artifactTitle(artifact) }}</strong>
               <span>{{ artifact.kind }}</span>
               <small>第 {{ artifact.version }} 版 · {{ artifactStatusLabel(artifact.status) }}</small>
@@ -487,7 +487,7 @@ function resolveVisiblePreviewItems(
                 class="artifact-browser__ghost"
                 type="button"
                 @click="openArtifactMetaDrawer"
-              >
+               data-analytics-event="artifact_browser_open_artifact_meta_drawer">
                 结果详情
               </button>
               <button
@@ -495,7 +495,7 @@ function resolveVisiblePreviewItems(
                 class="artifact-browser__ghost"
                 type="button"
                 @click="openArtifactCompareModal"
-              >
+               data-analytics-event="artifact_browser_open_artifact_compare_modal">
                 对比版本
               </button>
               <button
@@ -503,7 +503,7 @@ function resolveVisiblePreviewItems(
                 class="artifact-browser__ghost"
                 type="button"
                 @click="toggleRawPreview"
-              >
+               data-analytics-event="artifact_browser_toggle_raw_preview">
                 {{ showCurrentRaw ? "渲染预览" : "查看原文" }}
               </button>
             </div>
@@ -519,7 +519,7 @@ function resolveVisiblePreviewItems(
                 :class="{ 'artifact-browser__file-tab--active': file.filePath === activeSelectedPreview.filePath }"
                 :title="file.filePath"
                 @click="selectPreviewFile(file)"
-              >
+               data-analytics-event="artifact_browser_select_preview_file">
                 <span class="artifact-browser__file-tab-badge">{{ previewFileBadge(file.filePath) }}</span>
                 <span class="artifact-browser__file-tab-name">{{ previewFilename(file.filePath) }}</span>
                 <small>{{ previewKindLabel(file) }}</small>
@@ -531,7 +531,7 @@ function resolveVisiblePreviewItems(
               placement="bottomRight"
               overlay-class-name="artifact-browser__overflow-dropdown"
             >
-              <button type="button" class="artifact-browser__overflow-trigger">
+              <button type="button" class="artifact-browser__overflow-trigger" data-analytics-event="artifact_browser_open_overflow_menu">
                 更多 {{ overflowSelectedPreviewItems.length }} ▾
               </button>
               <template #overlay>
@@ -582,7 +582,7 @@ function resolveVisiblePreviewItems(
         <div class="artifact-browser__modal-titlebar">
           <span>结果版本对比</span>
           <a-tooltip :title="compareFullscreenTitle">
-            <a-button size="small" type="text" :aria-label="compareFullscreenTitle" @click.stop="toggleCompareFullscreen">
+            <a-button size="small" type="text" :aria-label="compareFullscreenTitle" @click.stop="toggleCompareFullscreen" data-analytics-event="artifact_browser_toggle_compare_fullscreen">
               <component :is="compareFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
             </a-button>
           </a-tooltip>

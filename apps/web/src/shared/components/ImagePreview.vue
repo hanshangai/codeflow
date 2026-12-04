@@ -103,7 +103,7 @@ onUnmounted(() => document.removeEventListener("keydown", onKeydown));
   <Teleport to="body">
     <Transition name="imgpv-fade">
       <div v-if="visible" class="imgpv" @click.self="onTap">
-        <button class="imgpv__close" aria-label="关闭" @click="close">
+        <button class="imgpv__close" aria-label="关闭" @click="close" data-analytics-event="image_preview_close">
           <CloseOutlined />
         </button>
         <img

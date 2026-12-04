@@ -810,7 +810,7 @@ function resolveStep(phase: WorkspaceDirectoryMigrationOperation["phase"]): numb
           <a-form-item label="目标父目录">
             <div class="migration-modal__path-row">
               <a-input v-model:value="targetParentPath" autocomplete="off" placeholder="请选择工作区所属 Client 上的本机固定磁盘目录" />
-              <a-button :disabled="!client" @click="pickerOpen = true">
+              <a-button :disabled="!client" @click="pickerOpen = true" data-analytics-event="workspace_directory_migration_modal_picker_open">
                 <template #icon><FolderOpenOutlined /></template>
                 选择
               </a-button>
@@ -948,24 +948,24 @@ function resolveStep(phase: WorkspaceDirectoryMigrationOperation["phase"]): numb
       <div class="migration-modal__footer">
         <span class="migration-modal__footer-note">关闭弹窗不会取消后台迁移。</span>
         <a-space :size="12" wrap>
-          <a-button v-if="showFooterClose" @click="closeModal">关闭</a-button>
-          <a-button v-if="isTargetForm" type="primary" :loading="preparing" :disabled="!client" @click="checkTarget">检查目标</a-button>
-          <a-button v-if="isChecking && operation?.canCancel" :loading="cancelling" @click="confirmCancel">取消检查</a-button>
-          <a-button v-if="isAwaitingConfirmation" :loading="cancelling" @click="returnToEdit">返回修改</a-button>
-          <a-button v-if="isAwaitingConfirmation" type="primary" :loading="starting" :disabled="!canStart" @click="startMigration">开始迁移</a-button>
-          <a-button v-if="(isRunning || isConfirmingStart) && operation?.canCancel" danger :loading="cancelling" @click="confirmCancel">取消迁移</a-button>
-          <a-button v-if="isRecoveryRequired" type="primary" :loading="recovering" @click="retryRecovery">重试恢复</a-button>
-          <a-button v-if="isFailed" type="primary" @click="resetForNewCheck">重新检查</a-button>
-          <a-button v-if="errorText && operationReferenceId" :loading="querying" @click="queryOperation">
+          <a-button v-if="showFooterClose" @click="closeModal" data-analytics-event="workspace_directory_migration_modal_close_modal">关闭</a-button>
+          <a-button v-if="isTargetForm" type="primary" :loading="preparing" :disabled="!client" @click="checkTarget" data-analytics-event="workspace_directory_migration_modal_check_target">检查目标</a-button>
+          <a-button v-if="isChecking && operation?.canCancel" :loading="cancelling" @click="confirmCancel" data-analytics-event="workspace_directory_migration_modal_confirm_cancel">取消检查</a-button>
+          <a-button v-if="isAwaitingConfirmation" :loading="cancelling" @click="returnToEdit" data-analytics-event="workspace_directory_migration_modal_return_to_edit">返回修改</a-button>
+          <a-button v-if="isAwaitingConfirmation" type="primary" :loading="starting" :disabled="!canStart" @click="startMigration" data-analytics-event="workspace_directory_migration_modal_start_migration">开始迁移</a-button>
+          <a-button v-if="(isRunning || isConfirmingStart) && operation?.canCancel" danger :loading="cancelling" @click="confirmCancel" data-analytics-event="workspace_directory_migration_modal_confirm_cancel">取消迁移</a-button>
+          <a-button v-if="isRecoveryRequired" type="primary" :loading="recovering" @click="retryRecovery" data-analytics-event="workspace_directory_migration_modal_retry_recovery">重试恢复</a-button>
+          <a-button v-if="isFailed" type="primary" @click="resetForNewCheck" data-analytics-event="workspace_directory_migration_modal_reset_for_new_check">重新检查</a-button>
+          <a-button v-if="errorText && operationReferenceId" :loading="querying" @click="queryOperation" data-analytics-event="workspace_directory_migration_modal_query_operation">
             <template #icon><ReloadOutlined /></template>
             重新查询
           </a-button>
-          <a-button v-if="isCompleted" @click="copyTargetPath">
+          <a-button v-if="isCompleted" @click="copyTargetPath" data-analytics-event="workspace_directory_migration_modal_copy_target_path">
             <template #icon><CopyOutlined /></template>
             复制新路径
           </a-button>
-          <a-button v-if="isCompleted && indexWarning" :loading="reindexing" @click="rebuildIndex">重建索引</a-button>
-          <a-button v-if="isCompleted && isCurrentWorkspace" type="primary" :loading="reloadPending" @click="saveAndReload">保存并刷新页面</a-button>
+          <a-button v-if="isCompleted && indexWarning" :loading="reindexing" @click="rebuildIndex" data-analytics-event="workspace_directory_migration_modal_rebuild_index">重建索引</a-button>
+          <a-button v-if="isCompleted && isCurrentWorkspace" type="primary" :loading="reloadPending" @click="saveAndReload" data-analytics-event="workspace_directory_migration_modal_save_and_reload">保存并刷新页面</a-button>
         </a-space>
       </div>
     </div>

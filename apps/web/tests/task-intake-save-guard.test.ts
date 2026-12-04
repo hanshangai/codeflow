@@ -24,6 +24,6 @@ test("需求保存期间禁用退出和提交并显示进度", () => {
   assert.match(source, /:closable="!requirementSaving"/);
   assert.match(source, /:keyboard="!requirementSaving"/);
   assert.match(source, /:mask-closable="!requirementSaving"/);
-  assert.match(source, /:disabled="requirementSaving" @click="closeRequirementModal">取消<\/button>/);
+  assert.match(source, /:disabled="requirementSaving" @click="closeRequirementModal"[^>]*>取消<\/button>/);
   assert.match(source, /requirementSaving \? "保存中\.\.\." : isEditMode \? "保存修改" : "保存需求"/);
 });

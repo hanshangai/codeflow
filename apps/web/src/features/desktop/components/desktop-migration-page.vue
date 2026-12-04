@@ -29,9 +29,9 @@ function openMigrationGuide(): void {
       <p>Web 工作台处于过渡阶段，建议使用桌面版完成日常研发工作。</p>
       <p>使用原账号登录，继续使用现有账号、企业和 Token 余额。</p>
       <img src="/images/landing/efficiency-workbench.png" alt="CodeFlow AI 研发工作台演示界面" />
-      <div class="desktop-migration-guide__actions"><a-button type="primary" size="large" @click="openDownload">下载桌面版</a-button><a href="/download#migration" @click.prevent="openMigrationGuide">查看旧 Client 迁移说明</a></div>
+      <div class="desktop-migration-guide__actions"><a-button type="primary" size="large" @click="openDownload" data-analytics-event="desktop_migration_page_open_download">下载桌面版</a-button><a href="/download#migration" @click.prevent="openMigrationGuide">查看旧 Client 迁移说明</a></div>
       <p>下载并安装 → 使用原账号登录 → 在旧电脑上确认数据迁移</p>
-      <a-button type="text" @click="continueWeb">暂时继续使用 Web</a-button>
+      <a-button type="text" @click="continueWeb" data-analytics-event="desktop_migration_page_continue_web">暂时继续使用 Web</a-button>
     </section>
   </main>
 </template>

@@ -159,29 +159,29 @@ onUnmounted(() => mediaQuery?.removeEventListener("change", syncMobile));
   <a-popover v-if="!mobile" :open="open" trigger="click" placement="topRight" overlay-class-name="quick-phrase-overlay" @open-change="setOpen">
     <template #content>
       <div class="quick-phrase-panel">
-        <div class="quick-phrase-head"><a-input v-model:value="query" allow-clear size="small" placeholder="搜索常用提示词..." /><a-tooltip title="新增常用提示词"><a-button size="small" type="text" @click="edit(null)"><PlusOutlined /></a-button></a-tooltip></div>
-        <a-alert v-if="collectionError" type="error" show-icon :message="collectionError"><template #action><a-button size="small" @click="setOpen(true)">重试</a-button></template></a-alert>
+        <div class="quick-phrase-head"><a-input v-model:value="query" allow-clear size="small" placeholder="搜索常用提示词..." /><a-tooltip title="新增常用提示词"><a-button size="small" type="text" @click="edit(null)" data-analytics-event="quick_phrase_picker_edit"><PlusOutlined /></a-button></a-tooltip></div>
+        <a-alert v-if="collectionError" type="error" show-icon :message="collectionError"><template #action><a-button size="small" @click="setOpen(true)" data-analytics-event="quick_phrase_picker_set_open">重试</a-button></template></a-alert>
         <a-spin :spinning="store.loading || store.refreshing"><div class="quick-phrase-list">
           <a-empty v-if="!filtered.length && !collectionError" description="暂无常用提示词" />
           <div v-for="(item, index) in filtered" :key="item.id" class="quick-phrase-item" :class="{ 'quick-phrase-item--disabled': disabled }" @click="insert(item)">
             <div class="quick-phrase-copy"><strong>{{ item.title }}</strong><span>{{ item.content }}</span></div>
-            <div class="quick-phrase-actions" @click.stop><a-button size="small" type="text" :disabled="index === 0 || filtered.length !== store.items.length" @click="move(item, -1)"><ArrowUpOutlined /></a-button><a-button size="small" type="text" :disabled="index === filtered.length - 1 || filtered.length !== store.items.length" @click="move(item, 1)"><ArrowDownOutlined /></a-button><a-button size="small" type="text" @click="edit(item)"><EditOutlined /></a-button><a-button size="small" type="text" danger @click="remove(item)"><DeleteOutlined /></a-button></div>
+            <div class="quick-phrase-actions" @click.stop><a-button size="small" type="text" :disabled="index === 0 || filtered.length !== store.items.length" @click="move(item, -1)" data-analytics-event="quick_phrase_picker_move"><ArrowUpOutlined /></a-button><a-button size="small" type="text" :disabled="index === filtered.length - 1 || filtered.length !== store.items.length" @click="move(item, 1)" data-analytics-event="quick_phrase_picker_move"><ArrowDownOutlined /></a-button><a-button size="small" type="text" @click="edit(item)" data-analytics-event="quick_phrase_picker_edit"><EditOutlined /></a-button><a-button size="small" type="text" danger @click="remove(item)" data-analytics-event="quick_phrase_picker_remove"><DeleteOutlined /></a-button></div>
           </div>
         </div></a-spin>
       </div>
     </template>
-    <a-button size="small" type="text" aria-label="常用提示词" title="常用提示词"><SnippetsOutlined /></a-button>
+    <a-button size="small" type="text" aria-label="常用提示词" title="常用提示词" data-analytics-event="quick_phrase_picker_set_open"><SnippetsOutlined /></a-button>
   </a-popover>
-  <a-button v-else size="small" type="text" aria-label="常用提示词" title="常用提示词" @click="setOpen(true)"><SnippetsOutlined /></a-button>
+  <a-button v-else size="small" type="text" aria-label="常用提示词" title="常用提示词" @click="setOpen(true)" data-analytics-event="quick_phrase_picker_set_open"><SnippetsOutlined /></a-button>
   <a-drawer v-if="mobile" :open="open" title="常用提示词" placement="bottom" height="70vh" @close="setOpen(false)">
     <div class="quick-phrase-panel quick-phrase-panel--mobile">
-      <div class="quick-phrase-head"><a-input v-model:value="query" allow-clear size="small" placeholder="搜索常用提示词..." /><a-tooltip title="新增常用提示词"><a-button size="small" type="text" @click="edit(null)"><PlusOutlined /></a-button></a-tooltip></div>
-      <a-alert v-if="collectionError" type="error" show-icon :message="collectionError"><template #action><a-button size="small" @click="setOpen(true)">重试</a-button></template></a-alert>
+      <div class="quick-phrase-head"><a-input v-model:value="query" allow-clear size="small" placeholder="搜索常用提示词..." /><a-tooltip title="新增常用提示词"><a-button size="small" type="text" @click="edit(null)" data-analytics-event="quick_phrase_picker_edit"><PlusOutlined /></a-button></a-tooltip></div>
+      <a-alert v-if="collectionError" type="error" show-icon :message="collectionError"><template #action><a-button size="small" @click="setOpen(true)" data-analytics-event="quick_phrase_picker_set_open">重试</a-button></template></a-alert>
       <a-spin :spinning="store.loading || store.refreshing"><div class="quick-phrase-list">
         <a-empty v-if="!filtered.length && !collectionError" description="暂无常用提示词" />
         <div v-for="(item, index) in filtered" :key="item.id" class="quick-phrase-item" :class="{ 'quick-phrase-item--disabled': disabled }" @click="insert(item)">
           <div class="quick-phrase-copy"><strong>{{ item.title }}</strong><span>{{ item.content }}</span></div>
-          <div class="quick-phrase-actions" @click.stop><a-button size="small" type="text" :disabled="index === 0 || filtered.length !== store.items.length" @click="move(item, -1)"><ArrowUpOutlined /></a-button><a-button size="small" type="text" :disabled="index === filtered.length - 1 || filtered.length !== store.items.length" @click="move(item, 1)"><ArrowDownOutlined /></a-button><a-button size="small" type="text" @click="edit(item)"><EditOutlined /></a-button><a-button size="small" type="text" danger @click="remove(item)"><DeleteOutlined /></a-button></div>
+          <div class="quick-phrase-actions" @click.stop><a-button size="small" type="text" :disabled="index === 0 || filtered.length !== store.items.length" @click="move(item, -1)" data-analytics-event="quick_phrase_picker_move"><ArrowUpOutlined /></a-button><a-button size="small" type="text" :disabled="index === filtered.length - 1 || filtered.length !== store.items.length" @click="move(item, 1)" data-analytics-event="quick_phrase_picker_move"><ArrowDownOutlined /></a-button><a-button size="small" type="text" @click="edit(item)" data-analytics-event="quick_phrase_picker_edit"><EditOutlined /></a-button><a-button size="small" type="text" danger @click="remove(item)" data-analytics-event="quick_phrase_picker_remove"><DeleteOutlined /></a-button></div>
         </div>
       </div></a-spin>
     </div>

@@ -188,7 +188,7 @@ onBeforeUnmount(release);
       </template>
     </div>
     <template #footer>
-      <a-space wrap><a-button :disabled="saving || checking" @click="emit('update:open', false)">关闭</a-button><a-button :disabled="saving || checking" :loading="loading" @click="load(false)">刷新状态</a-button><a-button :disabled="!view?.schedule || loading || busy || saving || !snapshot?.canWrite" :loading="checking" @click="checkNow">立即检查</a-button><a-button type="primary" :disabled="loading || !view || !snapshot?.canWrite" :loading="saving" @click="save">保存计划</a-button></a-space>
+      <a-space wrap><a-button :disabled="saving || checking" @click="emit('update:open', false)" data-analytics-event="knowledge_update_settings_update_open">关闭</a-button><a-button :disabled="saving || checking" :loading="loading" @click="load(false)" data-analytics-event="knowledge_update_settings_load">刷新状态</a-button><a-button :disabled="!view?.schedule || loading || busy || saving || !snapshot?.canWrite" :loading="checking" @click="checkNow" data-analytics-event="knowledge_update_settings_check_now">立即检查</a-button><a-button type="primary" :disabled="loading || !view || !snapshot?.canWrite" :loading="saving" @click="save" data-analytics-event="knowledge_update_settings_save">保存计划</a-button></a-space>
     </template>
   </a-modal>
 </template>

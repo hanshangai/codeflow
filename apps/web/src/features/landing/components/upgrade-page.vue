@@ -232,7 +232,7 @@ onUnmounted(() => {
                 class="upgrade-page__version-item"
                 :class="{ 'upgrade-page__version-item--rendered': loadedDetails.has(item.version) }"
               >
-                <button type="button" class="upgrade-page__version-btn" @click="jumpToVersion(item.version)">
+                <button type="button" class="upgrade-page__version-btn" @click="jumpToVersion(item.version)" data-analytics-event="upgrade_page_jump_to_version">
                   <span class="upgrade-page__version-num">v{{ item.version }}</span>
                   <span class="upgrade-page__version-date">{{ item.releasedAt }}</span>
                 </button>
@@ -261,7 +261,7 @@ onUnmounted(() => {
               <MarkdownContent v-if="loadedDetails.has(item.version)" :text="loadedDetails.get(item.version) || ''" />
               <div v-else-if="failedVersions.has(item.version)" class="upgrade-page__card-error">
                 <span>该版本说明加载失败</span>
-                <button type="button" class="upgrade-page__retry" @click="retryDetail(item.version)">重试</button>
+                <button type="button" class="upgrade-page__retry" @click="retryDetail(item.version)" data-analytics-event="upgrade_page_retry_detail">重试</button>
               </div>
               <div v-else class="upgrade-page__card-loading">加载中…</div>
             </div>

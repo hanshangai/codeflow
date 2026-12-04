@@ -80,13 +80,13 @@ const emit = defineEmits<{
     </template>
     <template #footer>
       <div class="payment-verification__drawer-actions">
-        <a-button @click="emit('close')">关闭</a-button>
+        <a-button @click="emit('close')" data-analytics-event="order_detail_drawer_close">关闭</a-button>
         <a-button
           type="primary"
           :loading="refreshing"
           :disabled="!order || (order.status !== 'QR_READY' && order.status !== 'PAYING')"
           @click="order && emit('verify-now', { orderId: order.orderId })"
-        >
+         data-analytics-event="order_detail_drawer_verify_now">
           重新核验
         </a-button>
       </div>

@@ -290,25 +290,25 @@ onBeforeUnmount(() => {
           type="text"
           :aria-label="thumbnailsVisible ? '隐藏缩略图' : '显示缩略图'"
           @click="thumbnailsVisible = !thumbnailsVisible"
-        >
+         data-analytics-event="presentation_preview_thumbnails_visible">
           <UnorderedListOutlined />
         </a-button>
       </a-tooltip>
       <span class="presentation-preview__filename" :title="fileName">{{ fileName }}</span>
       <span class="presentation-preview__spacer" />
-      <a-button size="small" type="text" title="上一页" :disabled="!canGoPrevious" @click="goToSlide(currentSlide - 1)">
+      <a-button size="small" type="text" title="上一页" :disabled="!canGoPrevious" @click="goToSlide(currentSlide - 1)" data-analytics-event="presentation_preview_go_to_slide">
         <LeftOutlined />
       </a-button>
       <span class="presentation-preview__page">{{ slideCount ? currentSlide + 1 : 0 }} / {{ slideCount }}</span>
-      <a-button size="small" type="text" title="下一页" :disabled="!canGoNext" @click="goToSlide(currentSlide + 1)">
+      <a-button size="small" type="text" title="下一页" :disabled="!canGoNext" @click="goToSlide(currentSlide + 1)" data-analytics-event="presentation_preview_go_to_slide">
         <RightOutlined />
       </a-button>
       <span class="presentation-preview__divider" />
-      <a-button size="small" type="text" title="缩小" :disabled="!canZoomOut" @click="setZoom(zoomPercent - 10)">
+      <a-button size="small" type="text" title="缩小" :disabled="!canZoomOut" @click="setZoom(zoomPercent - 10)" data-analytics-event="presentation_preview_set_zoom">
         <MinusOutlined />
       </a-button>
-      <button type="button" class="presentation-preview__zoom" title="恢复 100%" @click="setZoom(100)">{{ zoomPercent }}%</button>
-      <a-button size="small" type="text" title="放大" :disabled="!canZoomIn" @click="setZoom(zoomPercent + 10)">
+      <button type="button" class="presentation-preview__zoom" title="恢复 100%" @click="setZoom(100)" data-analytics-event="presentation_preview_set_zoom">{{ zoomPercent }}%</button>
+      <a-button size="small" type="text" title="放大" :disabled="!canZoomIn" @click="setZoom(zoomPercent + 10)" data-analytics-event="presentation_preview_set_zoom">
         <PlusOutlined />
       </a-button>
     </div>
@@ -332,7 +332,7 @@ onBeforeUnmount(() => {
           :data-thumbnail-item="index - 1"
           :aria-label="`查看第 ${index} 页`"
           @click="goToSlide(index - 1)"
-        >
+         data-analytics-event="presentation_preview_go_to_slide">
           <span class="presentation-preview__thumbnail-number">{{ index }}</span>
           <span
             v-if="thumbnailErrors[index - 1]"

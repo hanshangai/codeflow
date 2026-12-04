@@ -90,7 +90,7 @@ watch(
     <div class="my-invitations">
       <header class="my-invitations__toolbar">
         <span>共 {{ total }} 人</span>
-        <a-button aria-label="刷新邀请记录" :loading="loading" @click="loadInvitations">
+        <a-button aria-label="刷新邀请记录" :loading="loading" @click="loadInvitations" data-analytics-event="my_invitations_modal_load_invitations">
           <template #icon><ReloadOutlined /></template>
         </a-button>
       </header>

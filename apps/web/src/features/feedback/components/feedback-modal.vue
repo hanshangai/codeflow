@@ -13,6 +13,7 @@ import { resolveDesktopAppVersionLabel } from "../../../components/app-shell/des
 import { submitFeedback } from "../../../api/feedback";
 import { getDesktopUpdateCapabilities, getDesktopUpdateDetails, subscribeDesktopFeedbackRequested, takeDesktopFeedbackRequest } from "../../../services/desktop";
 import { compressImageFile } from "../../composer/useComposerAttachments";
+import { trackProductEvent } from "../../../analytics/analytics";
 
 defineOptions({ name: "FeedbackModal" });
 
@@ -66,6 +67,7 @@ watch(() => props.open, (open) => {
   ticketNo.value = "";
   errorText.value = "";
   if (isLoggedIn.value && !contactEmail.value) contactEmail.value = config.userSummary?.email ?? "";
+  if (open) trackProductEvent("feedback_open", { entry_source: activeSource.value });
 }, { immediate: true });
 
 let stopFeedbackSubscription: (() => void) | null = null;
@@ -176,13 +178,13 @@ async function submit(): Promise<void> {
         <div class="feedback-modal__success-icon">✓</div>
         <div class="feedback-modal__ticket">工单编号：<strong>{{ ticketNo }}</strong></div>
         <p>需要补充信息时，我们会通过你留下的联系方式联系你。</p>
-        <a-button type="primary" @click="close">完成</a-button>
+        <a-button type="primary" @click="close" data-analytics-event="feedback_modal_close">完成</a-button>
       </div>
 
       <template v-else>
         <div class="feedback-modal__types">
           <button v-for="item in typeOptions" :key="item.key" type="button"
-            :class="{ active: type === item.key }" @click="type = item.key">{{ item.label }}</button>
+            :class="{ active: type === item.key }" @click="type = item.key" data-analytics-event="feedback_modal_type">{{ item.label }}</button>
         </div>
 
         <label class="feedback-modal__field">
@@ -206,9 +208,9 @@ async function submit(): Promise<void> {
           <div class="feedback-modal__images">
             <div v-for="(image, index) in images" :key="image.name + index" class="feedback-modal__image">
               <img :src="image.previewUrl" :alt="image.name" />
-              <button type="button" aria-label="移除截图" @click="removeImage(index)"><DeleteOutlined /></button>
+              <button type="button" aria-label="移除截图" @click="removeImage(index)" data-analytics-event="feedback_modal_remove_image"><DeleteOutlined /></button>
             </div>
-            <button v-if="images.length < 3" type="button" class="feedback-modal__upload" @click="openFilePicker">
+            <button v-if="images.length < 3" type="button" class="feedback-modal__upload" @click="openFilePicker" data-analytics-event="feedback_modal_open_file_picker">
               <PlusOutlined />
               <span>添加截图</span>
             </button>
@@ -219,8 +221,8 @@ async function submit(): Promise<void> {
         <a-alert v-if="errorText" type="error" show-icon :message="errorText" />
 
         <footer class="feedback-modal__actions">
-          <a-button @click="close">取消</a-button>
-          <a-button type="primary" :loading="submitting" :disabled="!canSubmit" @click="submit">提交反馈</a-button>
+          <a-button @click="close" data-analytics-event="feedback_modal_close">取消</a-button>
+          <a-button type="primary" :loading="submitting" :disabled="!canSubmit" @click="submit" data-analytics-event="feedback_modal_submit">提交反馈</a-button>
         </footer>
       </template>
     </div>

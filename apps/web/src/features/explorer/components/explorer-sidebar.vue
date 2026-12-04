@@ -599,7 +599,7 @@ onBeforeUnmount(() => {
           :title="explorer.showHiddenFiles ? '隐藏点文件' : '显示隐藏文件'"
           :aria-pressed="explorer.showHiddenFiles"
           @click="toggleHiddenFiles"
-        >
+         data-analytics-event="explorer_sidebar_toggle_hidden_files">
           <EyeOutlined v-if="explorer.showHiddenFiles" />
           <EyeInvisibleOutlined v-else />
         </a-button>
@@ -610,7 +610,7 @@ onBeforeUnmount(() => {
           aria-label="刷新"
           :loading="refreshing"
           @click="doRefresh"
-        >
+         data-analytics-event="explorer_sidebar_do_refresh">
           <template #icon><ReloadOutlined /></template>
         </a-button>
         <input ref="uploadInputRef" class="explorer-sidebar__upload-input" type="file" @change="onUploadFileSelected" />
@@ -626,7 +626,7 @@ onBeforeUnmount(() => {
         class="explorer-sidebar__back-btn"
         title="返回历史列表"
         @click="goBackToLog"
-      >
+       data-analytics-event="explorer_sidebar_go_back_to_log">
         <ArrowLeftOutlined />
       </a-button>
       <a-input-search
@@ -652,7 +652,7 @@ onBeforeUnmount(() => {
     <GitStatusBar v-if="explorer.gitStatus?.isRepo" :status="explorer.gitStatus">
       <template v-if="showRepositorySwitcher" #after-branch>
         <a-dropdown :trigger="['click']" overlay-class-name="explorer-sidebar__repo-dropdown">
-          <button type="button" class="explorer-sidebar__repo-switcher" title="切换 Git 仓库">
+          <button type="button" class="explorer-sidebar__repo-switcher" title="切换 Git 仓库" data-analytics-event="explorer_sidebar_toggle_repository_switcher">
             <SwapOutlined />
             <span class="explorer-sidebar__repo-switcher-name">{{ selectedRepositoryLabel }}</span>
           </button>
@@ -688,30 +688,30 @@ onBeforeUnmount(() => {
       <template v-if="viewMode === 'git' && gitPanelRef" #default>
         <span class="explorer-sidebar__git-actions">
           <!-- 操作按钮（选中文件后才出现） -->
-          <a-button v-if="gitPanelRef.canStage" size="small" type="text" title="Stage 选中文件" :disabled="explorer.operating" @click="gitPanelRef.doStage()">
+          <a-button v-if="gitPanelRef.canStage" size="small" type="text" title="Stage 选中文件" :disabled="explorer.operating" @click="gitPanelRef.doStage()" data-analytics-event="explorer_sidebar_do_stage">
             <PlusOutlined />
           </a-button>
-          <a-button v-if="gitPanelRef.canUnstage" size="small" type="text" title="Unstage 选中文件" :disabled="explorer.operating" @click="gitPanelRef.doUnstage()">
+          <a-button v-if="gitPanelRef.canUnstage" size="small" type="text" title="Unstage 选中文件" :disabled="explorer.operating" @click="gitPanelRef.doUnstage()" data-analytics-event="explorer_sidebar_do_unstage">
             <MinusOutlined />
           </a-button>
-          <a-button v-if="gitPanelRef.canDiscard" size="small" type="text" title="丢弃选中文件的更改" :disabled="explorer.operating" @click="gitPanelRef.doDiscard()">
+          <a-button v-if="gitPanelRef.canDiscard" size="small" type="text" title="丢弃选中文件的更改" :disabled="explorer.operating" @click="gitPanelRef.doDiscard()" data-analytics-event="explorer_sidebar_do_discard">
             <UndoOutlined />
           </a-button>
-          <a-button v-if="gitPanelRef.canCommit" size="small" type="primary" title="提交选中文件" :disabled="explorer.operating" @click="gitPanelRef.doOpenCommit()">
+          <a-button v-if="gitPanelRef.canCommit" size="small" type="primary" title="提交选中文件" :disabled="explorer.operating" @click="gitPanelRef.doOpenCommit()" data-analytics-event="explorer_sidebar_do_open_commit">
             <CheckOutlined />
           </a-button>
           <!-- 分隔线（有操作按钮时显示） -->
           <span v-if="gitPanelRef.canStage || gitPanelRef.canUnstage || gitPanelRef.canDiscard || gitPanelRef.canCommit" class="explorer-sidebar__separator" />
           <!-- 视图切换（始终在最右边） -->
-          <a-button size="small" type="text" :class="{ 'explorer-sidebar__btn--active': gitPanelRef.layout === 'flat' }" title="列表视图" @click="gitPanelRef.layout = 'flat'">
+          <a-button size="small" type="text" :class="{ 'explorer-sidebar__btn--active': gitPanelRef.layout === 'flat' }" title="列表视图" @click="gitPanelRef.layout = 'flat'" data-analytics-event="explorer_sidebar_layout">
             <UnorderedListOutlined />
           </a-button>
-          <a-button size="small" type="text" :class="{ 'explorer-sidebar__btn--active': gitPanelRef.layout === 'tree' }" title="树状视图" @click="gitPanelRef.layout = 'tree'">
+          <a-button size="small" type="text" :class="{ 'explorer-sidebar__btn--active': gitPanelRef.layout === 'tree' }" title="树状视图" @click="gitPanelRef.layout = 'tree'" data-analytics-event="explorer_sidebar_layout">
             <ApartmentOutlined />
           </a-button>
           <template v-if="gitPanelRef.layout === 'tree'">
-            <a-button size="small" type="text" title="全部展开" @click="gitPanelRef.expandAll()"><ExpandAltOutlined /></a-button>
-            <a-button size="small" type="text" title="全部折叠" @click="gitPanelRef.collapseAll()"><ShrinkOutlined /></a-button>
+            <a-button size="small" type="text" title="全部展开" @click="gitPanelRef.expandAll()" data-analytics-event="explorer_sidebar_expand_all"><ExpandAltOutlined /></a-button>
+            <a-button size="small" type="text" title="全部折叠" @click="gitPanelRef.collapseAll()" data-analytics-event="explorer_sidebar_collapse_all"><ShrinkOutlined /></a-button>
           </template>
         </span>
       </template>

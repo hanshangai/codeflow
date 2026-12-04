@@ -256,7 +256,7 @@ function confirmPick(): void {
             <div class="client-directory-picker__meta">目标 Client：{{ normalizedClientId }}</div>
             <div class="client-directory-picker__path">{{ selectedLabel }}</div>
           </div>
-          <a-button size="small" :loading="loading" @click="loadRoot">刷新</a-button>
+          <a-button size="small" :loading="loading" @click="loadRoot" data-analytics-event="client_directory_picker_modal_load_root">刷新</a-button>
         </div>
 
         <a-spin :spinning="loading">

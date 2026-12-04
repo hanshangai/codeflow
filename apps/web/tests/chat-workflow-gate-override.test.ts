@@ -16,7 +16,7 @@ test("门禁待办在会话卡片上给出忽略入口，并由危险确认把�
   assert.match(serviceSource, /\{ action: "override", label: "忽略门禁继续", effect: "忽略门禁未通过结果/u);
   assert.match(serviceSource, /\{ action: "reevaluate_gates", label: "重新评估门禁"/u);
   assert.match(panelSource, /<a-popconfirm v-if="choice\.action === 'override'" title="确认忽略门禁并通过该节点？后续流程可能因缺少可靠结果而失败。" ok-text="确认忽略门禁" cancel-text="取消"/u);
-  assert.match(panelSource, /<a-button danger :disabled="readOnly \|\| busy"><Check :size="14" \/>\{\{ choice\.label \}\}<\/a-button>/u);
+  assert.match(panelSource, /<a-button danger :disabled="readOnly \|\| busy"[^>]*><Check :size="14" \/>\{\{ choice\.label \}\}<\/a-button>/u);
   // 模板里不得硬编码按钮文案（注释与 <script> 说明不在模板范围内）。
   const template = panelSource.slice(panelSource.indexOf("<template>"));
   assert.doesNotMatch(template, /忽略门禁继续/u);

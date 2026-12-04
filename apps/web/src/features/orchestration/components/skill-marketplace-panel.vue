@@ -505,7 +505,7 @@ watch([filteredSuites, listFilter], ([list]) => {
             aria-label="自定义接入"
             :disabled="catalogOnly || !clientAvailable || !workspaceId || !canManageCustomMarketplace || sharedWorkspaceMaintenanceLocked"
             @click="openCustomModal"
-          >
+           data-analytics-event="skill_marketplace_panel_open_custom_modal">
             <template #icon><PlusOutlined /></template>
           </a-button>
         </a-tooltip>
@@ -515,7 +515,7 @@ watch([filteredSuites, listFilter], ([list]) => {
           :disabled="!clientAvailable || operating"
           :loading="loading || refreshHolding"
           @click="refreshSkillState"
-        >
+         data-analytics-event="skill_marketplace_panel_refresh_skill_state">
           <template #icon><ReloadOutlined /></template>
         </a-button>
       </div>
@@ -541,7 +541,7 @@ watch([filteredSuites, listFilter], ([list]) => {
             class="skill-market-panel__list-item"
             :class="{ 'skill-market-panel__list-item--active': selectedSuiteId === suite.suiteId }"
             @click="selectSuite(suite.suiteId)"
-          >
+           data-analytics-event="skill_marketplace_panel_select_suite">
             <span class="skill-market-panel__list-title">
               <strong>{{ suite.name }}</strong>
               <span class="skill-market-panel__tags">
@@ -565,7 +565,7 @@ watch([filteredSuites, listFilter], ([list]) => {
     <a-alert v-if="sharedWorkspaceMaintenanceLocked" class="skill-market-panel__notice" type="warning" show-icon :message="sharedWorkspaceMaintenanceLockedMessage" :description="sharedWorkspaceMaintenanceLockedDescription" />
 
     <section v-if="loading && !suites.length" class="skill-market-panel__loading"><a-spin size="small" /> <span>正在加载技能...</span></section>
-    <section v-else-if="loadError && !suites.length" class="skill-market-panel__load-error"><span>技能加载失败：{{ loadError }}</span><a-button size="small" @click="load({ force: true })">重新加载</a-button></section>
+    <section v-else-if="loadError && !suites.length" class="skill-market-panel__load-error"><span>技能加载失败：{{ loadError }}</span><a-button size="small" @click="load({ force: true })" data-analytics-event="skill_marketplace_panel_load">重新加载</a-button></section>
     <template v-else>
       <section class="skill-market-panel__detail">
         <template v-if="selectedSuite">
@@ -619,14 +619,14 @@ watch([filteredSuites, listFilter], ([list]) => {
                 :loading="operating && operatingKind === 'install'"
                 :title="suiteHasInstalled(selectedSuite.suiteId) ? '重新拉取来源最新内容并覆盖当前安装' : undefined"
                 @click="runOp('install')"
-              >{{ suiteHasInstalled(selectedSuite.suiteId) ? '更新' : '安装' }}</a-button>
+               data-analytics-event="skill_marketplace_panel_run_op_install">{{ suiteHasInstalled(selectedSuite.suiteId) ? '更新' : '安装' }}</a-button>
               <a-button
                 v-if="suiteHasInstalled(selectedSuite.suiteId)"
                 danger
                 :disabled="!canOperate"
                 :loading="operating && operatingKind === 'uninstall'"
                 @click="confirmUninstall"
-              >卸载</a-button>
+               data-analytics-event="skill_marketplace_panel_confirm_uninstall">卸载</a-button>
             </div>
           </section>
 
@@ -673,7 +673,7 @@ watch([filteredSuites, listFilter], ([list]) => {
           <a-input v-else-if="customInstallType === 'git'" v-model:value="customGitUrl" autocomplete="off" placeholder="https://gitlab.example.com/org/repo" />
           <div v-else-if="customInstallType === 'local'" class="skill-market-panel__local-path">
             <a-input v-model:value="customLocalPath" autocomplete="off" placeholder="/path/to/skills 或 ~/skills/team" />
-            <a-button @click="openDirectoryPicker">
+            <a-button @click="openDirectoryPicker" data-analytics-event="skill_marketplace_panel_open_directory_picker">
               <template #icon><FolderOpenOutlined /></template>
               浏览目录
             </a-button>

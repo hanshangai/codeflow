@@ -1615,7 +1615,7 @@ defineExpose({ locateMessage, prepareThreadSwitch });
       <div v-if="showModelSetupEntry" class="chat-panel__empty-setup">
         <a-empty description="尚未配置可用的模型 Key" />
         <p class="chat-panel__empty-setup-text">配置或登录后即可创建会话并开始对话。</p>
-        <a-button type="primary" @click="openModelKeySettings">配置模型 Key</a-button>
+        <a-button type="primary" @click="openModelKeySettings" data-analytics-event="chat_panel_open_model_key_settings">配置模型 Key</a-button>
       </div>
       <a-empty v-else description="请选择会话" />
     </div>
@@ -1663,7 +1663,7 @@ defineExpose({ locateMessage, prepareThreadSwitch });
               :description="visiblePresentationError"
               show-icon
             >
-              <template #action><a-button size="small" @click="retryThreadPresentation">重试</a-button></template>
+              <template #action><a-button size="small" @click="retryThreadPresentation" data-analytics-event="chat_panel_retry_thread_presentation">重试</a-button></template>
             </a-alert>
             <MessagesList
               :workspace-id="props.workspaceId"
@@ -1738,7 +1738,7 @@ defineExpose({ locateMessage, prepareThreadSwitch });
             aria-label="文件变更加载失败"
             :message="visibleFileChangesError"
           >
-            <template #action><a-button size="small" @click="refreshFileChanges">重试</a-button></template>
+            <template #action><a-button size="small" @click="refreshFileChanges" data-analytics-event="chat_panel_refresh_file_changes">重试</a-button></template>
           </a-alert>
           <a-alert
             v-if="managedServicesVisible && (managedServiceCount === 0 || hasLiveMonitoredTasks) && visibleManagedServicesError"
@@ -1748,10 +1748,10 @@ defineExpose({ locateMessage, prepareThreadSwitch });
             aria-label="进程加载失败"
             :message="visibleManagedServicesError"
           >
-            <template #action><a-button size="small" @click="refreshManagedServices">重试</a-button></template>
+            <template #action><a-button size="small" @click="refreshManagedServices" data-analytics-event="chat_panel_refresh_managed_services">重试</a-button></template>
           </a-alert>
           <div v-if="!stickToBottom" class="chat-panel__jump-bar">
-            <button type="button" class="chat-panel__jump" @click="scrollToBottom">
+            <button type="button" class="chat-panel__jump" @click="scrollToBottom" data-analytics-event="chat_panel_scroll_to_bottom">
               <span class="chat-panel__jump-icon">↓</span>
               <span>回到底部</span>
             </button>

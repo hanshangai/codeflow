@@ -1860,7 +1860,7 @@ onBeforeUnmount(() => {
                   <p v-for="line in revisionHelpLines" :key="line">{{ line }}</p>
                 </div>
               </template>
-              <button type="button" class="node-detail__help-btn" aria-label="查看版本规则说明">
+              <button type="button" class="node-detail__help-btn" aria-label="查看版本规则说明" data-analytics-event="node_execution_detail_open_revision_help">
                 <QuestionCircleOutlined />
               </button>
             </a-popover>
@@ -1892,7 +1892,7 @@ onBeforeUnmount(() => {
             :class="`node-detail__conclusion-button--${conclusionButtonTone}`"
             :aria-expanded="showConclusionPopover ? 'true' : 'false'"
             @click.stop="toggleConclusionPopover"
-          >
+           data-analytics-event="node_execution_detail_toggle_conclusion_popover">
             结论：{{ reviewVerdictLabel(conclusion.reviewVerdict) }}
           </button>
           <div v-if="showConclusionPopover" class="node-detail__conclusion-panel">
@@ -1976,7 +1976,7 @@ onBeforeUnmount(() => {
                     :loading="workItemsLoading"
                     aria-label="刷新工作项"
                     @click="refreshNodeWorkItems"
-                  >
+                   data-analytics-event="node_execution_detail_refresh_node_work_items">
                     <ReloadOutlined aria-hidden="true" />
                   </a-button>
                 </div>
@@ -1998,7 +1998,7 @@ onBeforeUnmount(() => {
                     class="node-detail__work-item-row"
                     :class="{ 'node-detail__work-item-row--active': item.id === selectedWorkItemId }"
                     @click="selectedWorkItemId = item.id"
-                  >
+                   data-analytics-event="node_execution_detail_selected_work_item_id">
                     <span class="node-detail__work-item-index">{{ index + 1 }}</span>
                     <span class="node-detail__work-item-main">
                       <strong>{{ item.title }}</strong>
@@ -2017,7 +2017,7 @@ onBeforeUnmount(() => {
                     class="node-detail__work-items-more"
                     :disabled="workItemsLoadingMore"
                     @click="loadMoreNodeWorkItems"
-                  >
+                   data-analytics-event="node_execution_detail_load_more_node_work_items">
                     {{ workItemsLoadingMore ? "正在加载..." : "加载更多" }}
                   </button>
                 </div>
@@ -2070,7 +2070,7 @@ onBeforeUnmount(() => {
             class="node-detail__header-toggle node-detail__work-items-toggle"
             :class="{ 'node-detail__work-items-toggle--expanded': workItemsPopoverOpen }"
             :aria-expanded="workItemsPopoverOpen"
-            :title="workItemsPopoverOpen ? '收起工作项' : '查看工作项'"
+            :title="workItemsPopoverOpen ? '收起工作项' : '查看工作项'" data-analytics-event="node_execution_detail_toggle_work_items_popover"
           >
             <UnorderedListOutlined aria-hidden="true" />
             <span>工作项</span>
@@ -2081,7 +2081,7 @@ onBeforeUnmount(() => {
           type="button"
           class="node-detail__header-toggle"
           @click="activeView = activeView === 'result' ? 'debug' : 'result'"
-        >
+         data-analytics-event="node_execution_detail_active_view">
           {{ activeView === "result" ? "调试信息" : "查看交付结果" }}
         </button>
         </div>
@@ -2126,7 +2126,7 @@ onBeforeUnmount(() => {
               type="button"
               class="node-detail__preview-toggle node-detail__preview-toggle--danger"
               @click="removeRevisionDraftFile(selectedRevisionDraftFile.id)"
-            >
+             data-analytics-event="node_execution_detail_remove_revision_draft_file">
               删除当前文件
             </button>
             <button
@@ -2134,7 +2134,7 @@ onBeforeUnmount(() => {
               type="button"
               class="node-detail__preview-toggle"
               @click="compareModalOpen = true"
-            >
+             data-analytics-event="node_execution_detail_compare_modal_open">
               对比版本
             </button>
             <button
@@ -2143,7 +2143,7 @@ onBeforeUnmount(() => {
               class="node-detail__preview-toggle"
               :title="outputGitChangeTitle(activeOutputGitChange)"
               @click="openOutputGitDiff()"
-            >
+             data-analytics-event="node_execution_detail_open_output_git_diff">
               查看 Git 差异
             </button>
             <button
@@ -2151,7 +2151,7 @@ onBeforeUnmount(() => {
               type="button"
               class="node-detail__preview-toggle"
               @click="showOutputRaw = !showOutputRaw"
-            >
+             data-analytics-event="node_execution_detail_show_output_raw">
               {{ showOutputRaw ? "渲染预览" : "查看原文" }}
             </button>
             <button
@@ -2193,7 +2193,7 @@ onBeforeUnmount(() => {
                 class="node-detail__file-nav-toggle"
                 :aria-label="outputFileNavCollapsed ? '展开文件区' : '收起文件区'"
                 @click="toggleOutputFileNav"
-              >
+               data-analytics-event="node_execution_detail_toggle_output_file_nav">
                 {{ outputFileNavCollapsed ? "▶" : "收起 ◀" }}
               </button>
             </div>
@@ -2210,7 +2210,7 @@ onBeforeUnmount(() => {
                   :class="{ 'node-detail__file-nav-item--active': isOutputNavigatorItemActive(item) }"
                   :title="outputNavigatorItemTitleAttr(item)"
                   @click="selectOutputNavigatorItem(item)"
-                >
+                 data-analytics-event="node_execution_detail_select_output_navigator_item">
                   <span
                     class="node-detail__file-nav-badge"
                     :class="{ 'node-detail__file-nav-badge--field': item.kind === 'field' }"
@@ -2327,7 +2327,7 @@ onBeforeUnmount(() => {
           <div class="node-detail__modal-titlebar">
             <span>节点产出版本对比</span>
             <a-tooltip :title="compareModalFullscreenTitle">
-              <a-button size="small" type="text" :aria-label="compareModalFullscreenTitle" @click.stop="toggleCompareModalFullscreen">
+              <a-button size="small" type="text" :aria-label="compareModalFullscreenTitle" @click.stop="toggleCompareModalFullscreen" data-analytics-event="node_execution_detail_toggle_compare_modal_fullscreen">
                 <component :is="compareModalFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
               </a-button>
             </a-tooltip>
@@ -2439,7 +2439,7 @@ onBeforeUnmount(() => {
           <div class="node-detail__modal-titlebar">
             <span>交付物 Git 差异</span>
             <a-tooltip :title="outputGitDiffModalFullscreenTitle">
-              <a-button size="small" type="text" :aria-label="outputGitDiffModalFullscreenTitle" @click.stop="toggleOutputGitDiffModalFullscreen">
+              <a-button size="small" type="text" :aria-label="outputGitDiffModalFullscreenTitle" @click.stop="toggleOutputGitDiffModalFullscreen" data-analytics-event="node_execution_detail_toggle_output_git_diff_modal_fullscreen">
                 <component :is="outputGitDiffModalFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
               </a-button>
             </a-tooltip>
@@ -2459,7 +2459,7 @@ onBeforeUnmount(() => {
                 class="node-detail__preview-toggle"
                 :class="{ 'node-detail__preview-toggle--active': outputGitDiffMode === mode }"
                 @click="selectOutputGitDiffMode(mode)"
-              >
+               data-analytics-event="node_execution_detail_select_output_git_diff_mode">
                 {{ outputGitDiffModeLabel(mode) }}
               </button>
             </div>
@@ -2588,7 +2588,7 @@ onBeforeUnmount(() => {
               class="node-detail__switcher-item"
               :class="{ 'node-detail__switcher-item--active': artifact.id === selectedInputArtifact?.id }"
               @click="selectedInputArtifactId = artifact.id"
-            >
+             data-analytics-event="node_execution_detail_selected_input_artifact_id">
               <strong>{{ artifactTitle(artifact) }}</strong>
               <small>{{ artifactSummary(artifact) }}</small>
             </button>
@@ -2606,7 +2606,7 @@ onBeforeUnmount(() => {
                   type="button"
                   class="node-detail__preview-toggle"
                   @click="showInputRaw = !showInputRaw"
-                >
+                 data-analytics-event="node_execution_detail_show_input_raw">
                   {{ showInputRaw ? "渲染预览" : "查看原文" }}
                 </button>
               </div>
@@ -2620,7 +2620,7 @@ onBeforeUnmount(() => {
                 class="node-detail__switcher-item"
                 :class="{ 'node-detail__switcher-item--active': file.filePath === activeInputPreview.filePath }"
                 @click="selectedInputPreviewPath = file.filePath"
-              >
+               data-analytics-event="node_execution_detail_selected_input_preview_path">
                 <strong>{{ file.filePath }}</strong>
                 <small>{{ previewKindLabel(file) }}</small>
               </button>
@@ -2675,7 +2675,7 @@ onBeforeUnmount(() => {
               <span v-if="selectedPromptSnapshot">{{ selectedPromptSnapshot.engine }}<template v-if="selectedPromptSnapshot.model"> · {{ selectedPromptSnapshot.model }}</template></span>
               <span v-if="nodePromptSnapshots.length > 1">共 {{ nodePromptSnapshots.length }} 次记录</span>
             </div>
-            <button type="button" class="node-detail__preview-toggle node-detail__preview-toggle--accent" @click="openPromptModal('user')">
+            <button type="button" class="node-detail__preview-toggle node-detail__preview-toggle--accent" @click="openPromptModal('user')" data-analytics-event="node_execution_detail_open_prompt_modal_user">
               预览
             </button>
           </div>
@@ -2693,7 +2693,7 @@ onBeforeUnmount(() => {
               class="node-detail__snapshot-chip"
               :class="{ 'node-detail__snapshot-chip--active': snapshot.id === selectedPromptSnapshot?.id }"
               @click="selectPromptSnapshotForPreview(snapshot.id)"
-            >
+             data-analytics-event="node_execution_detail_select_prompt_snapshot_for_preview">
               第 {{ snapshot.attemptNo }} 次 · {{ formatTime(snapshot.createdAt) }}
             </button>
           </div>
@@ -2772,7 +2772,7 @@ onBeforeUnmount(() => {
             class="node-detail__snapshot-chip"
             :class="{ 'node-detail__snapshot-chip--active': snapshot.id === selectedPromptSnapshot?.id }"
             @click="selectPromptSnapshotForPreview(snapshot.id)"
-          >
+           data-analytics-event="node_execution_detail_select_prompt_snapshot_for_preview">
             第 {{ snapshot.attemptNo }} 次
           </button>
         </div>
@@ -2786,7 +2786,7 @@ onBeforeUnmount(() => {
               class="node-detail__prompt-tab"
               :class="{ 'node-detail__prompt-tab--active': messageItem.key === activePromptModalMessage?.key }"
               @click="promptModalTab = messageItem.key"
-            >
+             data-analytics-event="node_execution_detail_prompt_modal_tab">
               {{ messageItem.label }}
             </button>
           </div>

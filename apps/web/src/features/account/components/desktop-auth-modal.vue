@@ -295,11 +295,11 @@ function sendLabel(purpose: "register" | "forgot_password"): string {
 
         <nav class="auth-tabs" aria-label="账号操作">
           <button type="button" :class="{ 'auth-tabs__item--active': mode === 'login' }"
-            @click="setMode('login')">登录</button>
+            @click="setMode('login')" data-analytics-event="desktop_auth_modal_set_mode_login">登录</button>
           <button type="button" :class="{ 'auth-tabs__item--active': mode === 'register' }"
-            @click="setMode('register')">注册</button>
+            @click="setMode('register')" data-analytics-event="desktop_auth_modal_set_mode_register">注册</button>
           <button type="button" :class="{ 'auth-tabs__item--active': mode === 'forgot' }"
-            @click="setMode('forgot')">找回密码</button>
+            @click="setMode('forgot')" data-analytics-event="desktop_auth_modal_set_mode_forgot">找回密码</button>
         </nav>
 
         <div v-if="mode !== 'forgot'" class="auth-gift" role="note">
@@ -327,13 +327,13 @@ function sendLabel(purpose: "register" | "forgot_password"): string {
                 <NumericCaptchaField ref="loginCaptchaRef" v-model="loginCaptcha" />
               </div>
               <a-button type="primary" size="large" block :loading="submitting" class="auth-submit"
-                @click="submitLogin">登录</a-button>
+                @click="submitLogin" data-analytics-event="desktop_auth_modal_submit_login">登录</a-button>
               <a-checkbox v-model:checked="suppressLoginPrompt" class="auth-reminder-option">
                 不再提醒登录
               </a-checkbox>
               <div class="auth-links">
-                <button type="button" @click="setMode('forgot')">忘记密码？</button>
-                <button type="button" @click="setMode('register')">没有账号，去注册</button>
+                <button type="button" @click="setMode('forgot')" data-analytics-event="desktop_auth_modal_set_mode_forgot">忘记密码？</button>
+                <button type="button" @click="setMode('register')" data-analytics-event="desktop_auth_modal_set_mode_register">没有账号，去注册</button>
               </div>
             </template>
 
@@ -343,7 +343,7 @@ function sendLabel(purpose: "register" | "forgot_password"): string {
                 <div class="auth-code-row">
                   <a-input v-model:value="register.email" size="large" placeholder="请输入邮箱账号" autocomplete="email" />
                   <a-button :loading="sendingCode.register" :disabled="cooldown.register > 0"
-                    @click="sendCode('register')">{{ sendLabel("register") }}</a-button>
+                    @click="sendCode('register')" data-analytics-event="desktop_auth_modal_send_code_register">{{ sendLabel("register") }}</a-button>
                 </div>
               </label>
               <div class="auth-field">
@@ -388,9 +388,9 @@ function sendLabel(purpose: "register" | "forgot_password"): string {
                 我已阅读并同意《用户协议》与《隐私政策》
               </a-checkbox>
               <a-button type="primary" size="large" block :loading="submitting" class="auth-submit"
-                @click="submitRegister">创建账号</a-button>
+                @click="submitRegister" data-analytics-event="desktop_auth_modal_submit_register">创建账号</a-button>
               <div class="auth-links auth-links--center">
-                <button type="button" @click="setMode('login')">已有账号，返回登录</button>
+                <button type="button" @click="setMode('login')" data-analytics-event="desktop_auth_modal_set_mode_login">已有账号，返回登录</button>
               </div>
             </template>
 
@@ -400,7 +400,7 @@ function sendLabel(purpose: "register" | "forgot_password"): string {
                 <div class="auth-code-row">
                   <a-input v-model:value="forgot.email" size="large" placeholder="请输入邮箱账号" autocomplete="email" />
                   <a-button :loading="sendingCode.forgot_password" :disabled="cooldown.forgot_password > 0"
-                    @click="sendCode('forgot_password')">{{ sendLabel("forgot_password") }}</a-button>
+                    @click="sendCode('forgot_password')" data-analytics-event="desktop_auth_modal_send_code_forgot_password">{{ sendLabel("forgot_password") }}</a-button>
                 </div>
               </label>
               <div class="auth-field">
@@ -422,9 +422,9 @@ function sendLabel(purpose: "register" | "forgot_password"): string {
                 </label>
               </div>
               <a-button type="primary" size="large" block :loading="submitting" class="auth-submit"
-                @click="submitForgot">重置密码</a-button>
+                @click="submitForgot" data-analytics-event="desktop_auth_modal_submit_forgot">重置密码</a-button>
               <div class="auth-links auth-links--center">
-                <button type="button" @click="setMode('login')">返回登录</button>
+                <button type="button" @click="setMode('login')" data-analytics-event="desktop_auth_modal_set_mode_login">返回登录</button>
               </div>
             </template>
           </div>

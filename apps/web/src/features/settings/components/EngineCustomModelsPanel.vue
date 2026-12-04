@@ -389,7 +389,7 @@ watch(() => form.supportedReasoningEfforts.slice(), (efforts) => {
         <div class="custom-models__title">自定义模型 <span class="custom-models__count">{{ modelRows.length }}</span></div>
         <div class="custom-models__subtitle">接入内置目录以外的模型</div>
       </div>
-      <a-button size="small" :disabled="!canUseRoute" aria-label="添加自定义模型" @click="openAddModal">
+      <a-button size="small" :disabled="!canUseRoute" aria-label="添加自定义模型" @click="openAddModal" data-analytics-event="engine_custom_models_panel_open_add_modal">
         <template #icon><PlusOutlined /></template>
         添加
       </a-button>
@@ -402,7 +402,7 @@ watch(() => form.supportedReasoningEfforts.slice(), (efforts) => {
       />
     </template>
     <a-alert v-if="loadError" type="error" :message="loadError" show-icon>
-      <template #action><a-button size="small" :loading="loading" @click="loadModels">重试</a-button></template>
+      <template #action><a-button size="small" :loading="loading" @click="loadModels" data-analytics-event="engine_custom_models_panel_load_models">重试</a-button></template>
     </a-alert>
     <div v-else-if="!loading && !modelRows.length" class="custom-models__empty">
       <AppstoreOutlined class="custom-models__empty-icon" />
@@ -425,11 +425,11 @@ watch(() => form.supportedReasoningEfforts.slice(), (efforts) => {
           </div>
         </div>
         <div class="custom-models__actions">
-          <a-button size="small" type="text" :disabled="operating || !canUseRoute" aria-label="编辑自定义模型" @click="openEditModal(row.custom)">
+          <a-button size="small" type="text" :disabled="operating || !canUseRoute" aria-label="编辑自定义模型" @click="openEditModal(row.custom)" data-analytics-event="engine_custom_models_panel_open_edit_modal">
             <template #icon><EditOutlined /></template>
           </a-button>
           <a-popconfirm title="确认删除该自定义模型？" ok-text="删除" cancel-text="取消" @confirm="removeModel(row.custom.id)">
-            <a-button size="small" type="text" danger :loading="deletingId === row.custom.id" :disabled="operating || !canUseRoute" aria-label="删除自定义模型">
+            <a-button size="small" type="text" danger :loading="deletingId === row.custom.id" :disabled="operating || !canUseRoute" aria-label="删除自定义模型" data-analytics-event="engine_custom_models_panel_remove_model">
               <template #icon><DeleteOutlined /></template>
             </a-button>
           </a-popconfirm>

@@ -252,7 +252,7 @@ function onProfileRefresh(): void {
             :disabled="pathReadonly"
             placeholder="路径"
           />
-          <a-button v-if="mode === 'create'" :loading="pathPickerLoading" @click="openDirectoryPicker">
+          <a-button v-if="mode === 'create'" :loading="pathPickerLoading" @click="openDirectoryPicker" data-analytics-event="create_workspace_modal_open_directory_picker">
             <template #icon><FolderOpenOutlined /></template>
             浏览目录
           </a-button>
@@ -294,8 +294,8 @@ function onProfileRefresh(): void {
       </div>
 
       <div class="create-workspace-modal__profile-actions">
-        <a-button :loading="profileLoading" :disabled="profileSaving" @click="onProfileRefresh">刷新 Profile</a-button>
-        <a-button type="primary" :loading="profileSaving" :disabled="profileSaveDisabled" @click="onProfileSave">
+        <a-button :loading="profileLoading" :disabled="profileSaving" @click="onProfileRefresh" data-analytics-event="create_workspace_modal_on_profile_refresh">刷新 Profile</a-button>
+        <a-button type="primary" :loading="profileSaving" :disabled="profileSaveDisabled" @click="onProfileSave" data-analytics-event="create_workspace_modal_on_profile_save">
           保存 Profile
         </a-button>
       </div>

@@ -727,7 +727,7 @@ function confirmDelete(): void {
         <!-- 聊天页面 -->
         <template v-if="ui.currentMobilePage.type === 'chat'">
           <div class="mobile-page__header" :class="{ 'mobile-page__header--h5-chat': isH5Surface }">
-            <button class="mobile-page__back mobile-page__back--icon" aria-label="返回会话列表" @click="popPage">
+            <button class="mobile-page__back mobile-page__back--icon" aria-label="返回会话列表" @click="popPage" data-analytics-event="mobile_layout_pop_page">
               <LeftOutlined />
             </button>
             <div class="mobile-page__header-main" :class="{ 'mobile-page__header-main--h5': isH5Surface }">
@@ -742,7 +742,7 @@ function confirmDelete(): void {
               aria-label="更多会话操作"
               title="更多会话操作"
               @click="threadMenuOpen = true"
-            >
+             data-analytics-event="mobile_layout_thread_menu_open">
               <MoreOutlined />
             </button>
             <div v-else class="mobile-page__header-meta">
@@ -754,7 +754,7 @@ function confirmDelete(): void {
                 </a-tag>
               </div>
               <a-dropdown :trigger="['click']" overlay-class-name="mobile-page__menu-dropdown">
-                <button class="mobile-page__menu-btn" aria-label="更多操作">
+                <button class="mobile-page__menu-btn" aria-label="更多操作" data-analytics-event="mobile_layout_open_thread_actions">
                   <MoreOutlined />
                 </button>
                 <template #overlay>
@@ -787,7 +787,7 @@ function confirmDelete(): void {
         <!-- H5 会话历史搜索 -->
         <template v-else-if="ui.currentMobilePage.type === 'thread-history'">
           <div class="mobile-page__header mobile-page__header--centered">
-            <button class="mobile-page__back mobile-page__back--plain" @click="popPage">
+            <button class="mobile-page__back mobile-page__back--plain" @click="popPage" data-analytics-event="mobile_layout_pop_page">
               <LeftOutlined />
               <span>返回</span>
             </button>
@@ -807,7 +807,7 @@ function confirmDelete(): void {
         <!-- H5 会话运行设置 -->
         <template v-else-if="ui.currentMobilePage.type === 'thread-preferences'">
           <div class="mobile-page__header mobile-page__header--centered">
-            <button class="mobile-page__back mobile-page__back--plain" @click="popPage">
+            <button class="mobile-page__back mobile-page__back--plain" @click="popPage" data-analytics-event="mobile_layout_pop_page">
               <LeftOutlined />
               <span>返回</span>
             </button>
@@ -827,7 +827,7 @@ function confirmDelete(): void {
         <!-- 调试页面 -->
         <template v-else-if="ui.currentMobilePage.type === 'debug'">
           <div class="mobile-page__header">
-            <button class="mobile-page__back mobile-page__back--plain" @click="popPage">
+            <button class="mobile-page__back mobile-page__back--plain" @click="popPage" data-analytics-event="mobile_layout_pop_page">
               <LeftOutlined />
               <span>返回</span>
             </button>
@@ -843,7 +843,7 @@ function confirmDelete(): void {
 
         <template v-else-if="ui.currentMobilePage.type === 'best-practices'">
           <div class="mobile-page__header">
-            <button class="mobile-page__back" @click="handleBestPracticeBack">
+            <button class="mobile-page__back" @click="handleBestPracticeBack" data-analytics-event="mobile_layout_handle_best_practice_back">
               <LeftOutlined />
               <span>{{ bestPracticeBackLabel }}</span>
             </button>
@@ -859,7 +859,7 @@ function confirmDelete(): void {
 
         <template v-else-if="ui.currentMobilePage.type === 'contact'">
           <div class="mobile-page__header">
-            <button class="mobile-page__back" @click="popPage()">
+            <button class="mobile-page__back" @click="popPage()" data-analytics-event="mobile_layout_pop_page">
               <LeftOutlined />
               <span>首页</span>
             </button>
@@ -878,7 +878,7 @@ function confirmDelete(): void {
 
         <template v-else-if="ui.currentMobilePage.type === 'upgrade'">
           <div class="mobile-page__header">
-            <button class="mobile-page__back" @click="popPage()">
+            <button class="mobile-page__back" @click="popPage()" data-analytics-event="mobile_layout_pop_page">
               <LeftOutlined />
               <span>首页</span>
             </button>
@@ -898,7 +898,7 @@ function confirmDelete(): void {
         <!-- 设置子页面（替代 a-modal，解决真机顶部遮挡） -->
         <template v-else-if="ui.currentMobilePage.type === 'settings'">
           <div class="mobile-page__header">
-            <button class="mobile-page__back mobile-page__back--plain" @click="popPage">
+            <button class="mobile-page__back mobile-page__back--plain" @click="popPage" data-analytics-event="mobile_layout_pop_page">
               <LeftOutlined />
               <span>返回</span>
             </button>
@@ -932,11 +932,11 @@ function confirmDelete(): void {
                       :disabled="config.connected"
                       :loading="config.connectionStatus === 'connecting' || config.connectionStatus === 'reconnecting'"
                       @click="handleSettingsConnect"
-                    >
+                     data-analytics-event="mobile_layout_handle_settings_connect">
                       {{ config.connectionStatus === 'connecting' || config.connectionStatus === 'reconnecting' ? '连接中' : '重试连接' }}
                     </a-button>
-                    <a-button v-else type="primary" @click="goLoginFromMobileSettings">去登录</a-button>
-                    <a-button :disabled="!config.connected" @click="handleSettingsDisconnect">断开</a-button>
+                    <a-button v-else type="primary" @click="goLoginFromMobileSettings" data-analytics-event="mobile_layout_go_login_from_mobile_settings">去登录</a-button>
+                    <a-button :disabled="!config.connected" @click="handleSettingsDisconnect" data-analytics-event="mobile_layout_handle_settings_disconnect">断开</a-button>
                   </div>
                   <div v-if="config.connected" style="font-size: 12px; color: var(--app-muted); display: grid; gap: 4px; border-top: 1px solid var(--app-divider); padding-top: 12px">
                     <div>webSessionId：<span class="mono">{{ config.webSessionId || "-" }}</span></div>
@@ -964,7 +964,7 @@ function confirmDelete(): void {
         <!-- 文件预览页面（替代 a-modal，解决真机顶部遮挡） -->
         <template v-else-if="ui.currentMobilePage.type === 'explorer-preview' && previewPageWindow">
           <div class="mobile-page__header">
-            <button class="mobile-page__back mobile-page__back--plain" @click="popPage">
+            <button class="mobile-page__back mobile-page__back--plain" @click="popPage" data-analytics-event="mobile_layout_pop_page">
               <LeftOutlined />
               <span>返回</span>
             </button>
@@ -979,13 +979,13 @@ function confirmDelete(): void {
         <!-- 一级业务与系统页面 -->
         <template v-else-if="ui.currentMobilePage.type === 'admin'">
           <div class="mobile-page__header">
-            <button class="mobile-page__back mobile-page__back--plain" @click="popPage">
+            <button class="mobile-page__back mobile-page__back--plain" @click="popPage" data-analytics-event="mobile_layout_pop_page">
               <LeftOutlined />
               <span>返回</span>
             </button>
             <span style="flex: 1; font-weight: 600">{{ isH5Surface ? h5AdminPanelLabel : admin.activePanel === 'orchestration-metrics' ? '编排度量' : '系统' }}</span>
             <a-dropdown v-if="admin.activePanel !== 'orchestration-metrics'" :trigger="['click']" overlay-class-name="mobile-admin__menu-dropdown" placement="bottomRight">
-              <button class="mobile-admin__panel-selector">
+              <button class="mobile-admin__panel-selector" data-analytics-event="mobile_layout_open_admin_panel_selector">
                 {{ adminPanelLabel }}
                 <DownOutlined style="font-size: 10px; opacity: 0.5" />
               </button>
@@ -1003,7 +1003,7 @@ function confirmDelete(): void {
           <div v-if="isMigratedSuperAdmin" class="mobile-page__content mobile-admin mobile-admin--migration">
             <a-result status="info" title="超级管理员功能已迁至管理控制台">
               <template #subTitle>请使用管理控制台访问平台级配置、审计和运营能力。</template>
-              <template #extra><a-button type="primary" @click="openAdminConsole">打开管理控制台</a-button></template>
+              <template #extra><a-button type="primary" @click="openAdminConsole" data-analytics-event="mobile_layout_open_admin_console">打开管理控制台</a-button></template>
             </a-result>
           </div>
           <div v-else class="mobile-page__content mobile-admin">
@@ -1067,14 +1067,14 @@ function confirmDelete(): void {
     <!-- 底部导航栏 -->
     <div class="mobile-tabs">
       <template v-if="isH5Surface">
-        <button aria-label="会话" class="tab-btn tab-btn--h5" :class="{ active: activeTab === 'sessions' }" @click="activeTab = 'sessions'"><MessageOutlined /><span>会话</span></button>
-        <button aria-label="文件" class="tab-btn tab-btn--h5" :class="{ active: activeTab === 'explorer' }" @click="activeTab = 'explorer'"><FolderOutlined /><span>文件</span></button>
+        <button aria-label="会话" class="tab-btn tab-btn--h5" :class="{ active: activeTab === 'sessions' }" @click="activeTab = 'sessions'" data-analytics-event="mobile_layout_active_tab"><MessageOutlined /><span>会话</span></button>
+        <button aria-label="文件" class="tab-btn tab-btn--h5" :class="{ active: activeTab === 'explorer' }" @click="activeTab = 'explorer'" data-analytics-event="mobile_layout_active_tab"><FolderOutlined /><span>文件</span></button>
       </template>
       <template v-else>
-        <button class="tab-btn" :class="{ active: activeTab === 'home' }" @click="activeTab = 'home'">首页</button>
-        <button class="tab-btn" :class="{ active: activeTab === 'sessions' }" @click="activeTab = 'sessions'">会话</button>
-        <button class="tab-btn" :class="{ active: activeTab === 'explorer' }" @click="activeTab = 'explorer'">文件</button>
-        <button class="tab-btn" :class="{ active: activeTab === 'workspace' }" @click="activeTab = 'workspace'">设置</button>
+        <button class="tab-btn" :class="{ active: activeTab === 'home' }" @click="activeTab = 'home'" data-analytics-event="mobile_layout_active_tab">首页</button>
+        <button class="tab-btn" :class="{ active: activeTab === 'sessions' }" @click="activeTab = 'sessions'" data-analytics-event="mobile_layout_active_tab">会话</button>
+        <button class="tab-btn" :class="{ active: activeTab === 'explorer' }" @click="activeTab = 'explorer'" data-analytics-event="mobile_layout_active_tab">文件</button>
+        <button class="tab-btn" :class="{ active: activeTab === 'workspace' }" @click="activeTab = 'workspace'" data-analytics-event="mobile_layout_active_tab">设置</button>
       </template>
     </div>
 
@@ -1089,7 +1089,7 @@ function confirmDelete(): void {
       <section class="h5-thread-menu" aria-label="会话操作">
         <header class="h5-thread-menu__header">
           <strong>会话操作</strong>
-          <button type="button" @click="threadMenuOpen = false">完成</button>
+          <button type="button" @click="threadMenuOpen = false" data-analytics-event="mobile_layout_thread_menu_open">完成</button>
         </header>
         <div class="h5-thread-menu__context">
           <span><RobotOutlined /></span>
@@ -1099,38 +1099,38 @@ function confirmDelete(): void {
           </div>
         </div>
         <div class="h5-thread-menu__group">
-          <button type="button" @click="openH5ThreadTool('thread-history')">
+          <button type="button" @click="openH5ThreadTool('thread-history')" data-analytics-event="mobile_layout_open_h5_thread_tool_thread_history">
             <span class="h5-thread-menu__icon search"><SearchOutlined /></span>
             <span class="h5-thread-menu__copy"><strong>搜索会话历史</strong><small>按关键词与日期查找消息</small></span>
             <RightOutlined class="h5-thread-menu__chevron" aria-hidden="true" />
           </button>
-          <button type="button" @click="openH5ThreadTool('thread-preferences')">
+          <button type="button" @click="openH5ThreadTool('thread-preferences')" data-analytics-event="mobile_layout_open_h5_thread_tool_thread_preferences">
             <span class="h5-thread-menu__icon settings"><SettingOutlined /></span>
             <span class="h5-thread-menu__copy"><strong>会话设置</strong><small>Agent、模型、强度与计划模式</small></span>
             <RightOutlined class="h5-thread-menu__chevron" aria-hidden="true" />
           </button>
         </div>
         <div class="h5-thread-menu__group">
-          <button type="button" @click="openRename">
+          <button type="button" @click="openRename" data-analytics-event="mobile_layout_open_rename">
             <span class="h5-thread-menu__icon edit"><EditOutlined /></span>
             <span class="h5-thread-menu__copy"><strong>重命名</strong><small>修改当前会话名称</small></span>
             <span class="h5-thread-menu__chevron" aria-hidden="true">›</span>
           </button>
-          <button type="button" :disabled="pinning || selectedThread?.readOnly" @click="togglePinned">
+          <button type="button" :disabled="pinning || selectedThread?.readOnly" @click="togglePinned" data-analytics-event="mobile_layout_toggle_pinned">
             <span class="h5-thread-menu__icon pin"><PushpinOutlined /></span>
             <span class="h5-thread-menu__copy"><strong>{{ selectedThread?.pinnedAt ? '取消置顶' : '置顶会话' }}</strong><small>调整会话在列表中的位置</small></span>
           </button>
-          <button type="button" :disabled="archiving || selectedThread?.readOnly" @click="toggleArchive">
+          <button type="button" :disabled="archiving || selectedThread?.readOnly" @click="toggleArchive" data-analytics-event="mobile_layout_toggle_archive">
             <span class="h5-thread-menu__icon archive"><InboxOutlined /></span>
             <span class="h5-thread-menu__copy"><strong>{{ selectedThread?.archived ? '取消归档' : '归档会话' }}</strong><small>从默认列表中收起当前会话</small></span>
           </button>
         </div>
         <div class="h5-thread-menu__group">
-          <button type="button" class="danger" :disabled="selectedThread?.readOnly" @click="confirmClear">
+          <button type="button" class="danger" :disabled="selectedThread?.readOnly" @click="confirmClear" data-analytics-event="mobile_layout_confirm_clear">
             <span class="h5-thread-menu__icon"><ClearOutlined /></span>
             <span class="h5-thread-menu__copy"><strong>清空历史</strong><small>重置本会话上下文</small></span>
           </button>
-          <button type="button" class="danger" :disabled="selectedThread?.readOnly" @click="confirmDelete">
+          <button type="button" class="danger" :disabled="selectedThread?.readOnly" @click="confirmDelete" data-analytics-event="mobile_layout_confirm_delete">
             <span class="h5-thread-menu__icon"><DeleteOutlined /></span>
             <span class="h5-thread-menu__copy"><strong>删除会话</strong><small>删除后不可恢复</small></span>
           </button>

@@ -3862,12 +3862,12 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
   <div class="composer" :class="{ 'composer--h5': props.surface === 'h5', 'composer--knowledge': isKnowledgeSession }" @drop.prevent="onDrop" @dragover.prevent>
     <div v-if="localModelSetupActive" class="composer__hint composer__hint--warn composer__hint-row">
       <span>未登录且未配置模型 Key，当前无法发送。</span>
-      <a-button v-if="appModals" size="small" type="link" @click="openModelKeySettings">去配置</a-button>
-      <a-button v-if="appModals" size="small" type="link" @click="openModelLogin">登录账号</a-button>
+      <a-button v-if="appModals" size="small" type="link" @click="openModelKeySettings" data-analytics-event="chat_composer_open_model_key_settings">去配置</a-button>
+      <a-button v-if="appModals" size="small" type="link" @click="openModelLogin" data-analytics-event="chat_composer_open_model_login">登录账号</a-button>
     </div>
     <div v-if="engineCliStatusIssue" class="composer__hint composer__hint--warn composer__hint-row">
       <span>{{ cliRepairHint || engineCliStatusIssue }}</span>
-      <a-button v-if="engineCliMissing && !isSharedWorkspace" size="small" type="link" :loading="cliRepairBusy" :disabled="cliRepairBusy" @click="repairEngineCli">安装/修复 CLI</a-button>
+      <a-button v-if="engineCliMissing && !isSharedWorkspace" size="small" type="link" :loading="cliRepairBusy" :disabled="cliRepairBusy" @click="repairEngineCli" data-analytics-event="chat_composer_repair_engine_cli">安装/修复 CLI</a-button>
     </div>
     <div v-if="currentModelProviderIssue && !engineCliMissing && !localModelSetupActive" class="composer__hint composer__hint--warn">
       {{ currentModelProviderIssue }}
@@ -3875,18 +3875,18 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
 
     <div v-if="imageAttachments.length || textFileAttachments.length" class="composer__attachments">
       <div v-for="a in imageAttachments" :key="a.id" class="composer__attachment">
-        <button type="button" class="composer__attachment-preview" :title="`预览 ${a.name}`" @click="openImagePreview(a.dataUrl)">
+        <button type="button" class="composer__attachment-preview" :title="`预览 ${a.name}`" @click="openImagePreview(a.dataUrl)" data-analytics-event="chat_composer_open_image_preview">
           <img :src="a.dataUrl" class="composer__attachment-thumb" :alt="a.name" />
         </button>
         <div class="composer__attachment-name" :title="a.name">{{ a.name }}</div>
-        <a-button size="small" type="text" :disabled="composerWriteBlocked" @click="removeImage(a.id)">移除</a-button>
+        <a-button size="small" type="text" :disabled="composerWriteBlocked" @click="removeImage(a.id)" data-analytics-event="chat_composer_remove_image">移除</a-button>
       </div>
 
       <div v-for="f in textFileAttachments" :key="f.id" class="composer__attachment composer__attachment--file">
         <div class="composer__file-icon">TXT</div>
         <div class="composer__attachment-name" :title="f.name">{{ f.displayName || f.name }}</div>
-        <a-button size="small" type="text" @click="openTextFilePreview(f)">预览</a-button>
-        <a-button size="small" type="text" :disabled="composerWriteBlocked" @click="removeTextFile(f.id)">移除</a-button>
+        <a-button size="small" type="text" @click="openTextFilePreview(f)" data-analytics-event="chat_composer_open_text_file_preview">预览</a-button>
+        <a-button size="small" type="text" :disabled="composerWriteBlocked" @click="removeTextFile(f.id)" data-analytics-event="chat_composer_remove_text_file">移除</a-button>
       </div>
     </div>
 
@@ -3912,7 +3912,7 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
             aria-label="添加附件"
             :title="`添加图片、文本、Word、Excel、PPT 或 PDF（${attachmentSourceLimitHint}）`"
             @click="handleOpenFilePicker"
-          >
+           data-analytics-event="chat_composer_handle_open_file_picker">
             <PaperClipOutlined v-if="props.surface === 'h5'" />
             <template v-else>+ 附件</template>
           </a-button>
@@ -3979,7 +3979,7 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
                 :disabled="composerWriteBlocked"
                 :class="fastMode ? 'composer__toggle--on' : ''"
                 @click="fastMode = !fastMode"
-              >
+               data-analytics-event="chat_composer_fast_mode">
                 Fast
               </a-button>
             </a-tooltip>
@@ -3995,7 +3995,7 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
                 :class="recommendationEnabled ? 'composer__toggle--on' : ''"
                 :aria-pressed="recommendationEnabled"
                 @click="toggleWorkflowRecommendation"
-              >
+               data-analytics-event="chat_composer_toggle_workflow_recommendation">
                 WorkFlow
               </a-button>
             </a-tooltip>
@@ -4027,7 +4027,7 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
         <div v-if="props.surface !== 'h5'" class="composer__toolbar-secondary">
           <slot name="toolbar-extra" />
           <QuickPhrasePicker v-if="quickPhrasesAvailable" :disabled="composerWriteBlocked" :disabled-reason="composerWriteBlockedReason" @insert="insertQuickPhrase" />
-          <a-button v-else size="small" type="text" :disabled="true" aria-label="常用提示词" title="登录账号后使用常用提示词"><SnippetsOutlined /></a-button>
+          <a-button v-else size="small" type="text" :disabled="true" aria-label="常用提示词" title="登录账号后使用常用提示词" data-analytics-event="chat_composer_quick_phrase_login_required"><SnippetsOutlined /></a-button>
           <RelayBalanceReminder v-if="!localChatReady" ref="relayBalanceReminderRef" :engine="engine" :provider-id="selectedModelProviderId" />
 
           <a-popover :open="settingsOpen" trigger="click" placement="topRight" @open-change="onSettingsVisibleChange">
@@ -4118,7 +4118,7 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
                 </div>
               </div>
             </template>
-            <a-button size="small" type="text" :disabled="composerWriteBlocked" aria-label="设置" title="设置">
+            <a-button size="small" type="text" :disabled="composerWriteBlocked" aria-label="设置" title="设置" data-analytics-event="chat_composer_open_settings">
               <SettingOutlined style="font-size: 16px" />
             </a-button>
           </a-popover>
@@ -4148,7 +4148,7 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
         <div v-if="inputActionLoading" class="composer__mention-state">正在读取候选...</div>
         <div v-else-if="inputActionError" class="composer__mention-state composer__mention-state--error">
           <span>{{ inputActionError }}</span>
-          <a-button size="small" type="link" @mousedown.prevent @click="retryInputActionCatalog">重试</a-button>
+          <a-button size="small" type="link" @mousedown.prevent @click="retryInputActionCatalog" data-analytics-event="chat_composer_retry_input_action_catalog">重试</a-button>
         </div>
         <template v-else>
           <div v-if="inputActionCatalogMessage" class="composer__mention-state">{{ inputActionCatalogMessage }}</div>
@@ -4169,7 +4169,7 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
             :aria-selected="index === inputActionSelectedIndex"
             :title="inputActionTitle(item)"
             @mousedown.prevent="selectInputAction(item)"
-          >
+           data-analytics-event="chat_composer_select_input_action">
             <span class="composer__input-action-main">
               <span class="composer__mention-path">{{ item.token }}</span>
               <small v-if="item.description" class="composer__input-action-description">{{ item.description }}</small>
@@ -4190,7 +4190,7 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
             class="composer__mention-option"
             :class="{ 'composer__mention-option--active': index === mentionSelectedIndex }"
             @mousedown.prevent="selectMentionResult(item)"
-          >
+           data-analytics-event="chat_composer_select_mention_result">
             <span class="composer__mention-path" :title="item.path">{{ item.path }}</span>
             <span class="composer__mention-kind">{{ item.isDir ? "目录" : "文件" }}</span>
           </button>
@@ -4233,7 +4233,7 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
           :title="primaryActionTitle"
           :aria-label="primaryActionLabel"
           @click="handlePrimaryAction"
-        >
+         data-analytics-event="chat_composer_handle_primary_action">
           <template v-if="props.surface === 'h5'">
             <!-- 加载态由 antd 单独渲染 spinner；再保留发送/停止图标会挤出第二个圆形按钮。 -->
             <StopOutlined v-if="primaryActionIsStop && !primaryActionLoading" />
@@ -4269,7 +4269,7 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
       <div class="composer-attachment-preview__titlebar">
         <span>附件预览</span>
         <a-tooltip :title="attachmentPreviewFullscreenTitle">
-          <a-button size="small" type="text" :aria-label="attachmentPreviewFullscreenTitle" @click.stop="toggleAttachmentPreviewFullscreen">
+          <a-button size="small" type="text" :aria-label="attachmentPreviewFullscreenTitle" @click.stop="toggleAttachmentPreviewFullscreen" data-analytics-event="chat_composer_toggle_attachment_preview_fullscreen">
             <component :is="attachmentPreviewFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
           </a-button>
         </a-tooltip>
@@ -4325,7 +4325,7 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
       <div v-if="resumePickerLoading" class="composer__resume-picker-state">正在读取 Codex 会话...</div>
       <div v-else-if="resumePickerError" class="composer__resume-picker-state composer__resume-picker-state--error">
         <span>{{ resumePickerError }}</span>
-        <a-button size="small" type="link" @click="retryResumePicker">重试</a-button>
+        <a-button size="small" type="link" @click="retryResumePicker" data-analytics-event="chat_composer_retry_resume_picker">重试</a-button>
       </div>
       <div v-else-if="!resumePickerThreads.length" class="composer__resume-picker-state">
         当前没有可恢复的 Codex 会话
@@ -4340,7 +4340,7 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
           role="option"
           :aria-selected="String(item.id) === String(resumePickerSelectedId)"
           @click="resumePickerSelectedId = item.id"
-        >
+         data-analytics-event="chat_composer_resume_picker_selected_id">
           <span class="composer__resume-picker-item-title">{{ item.title || "未命名会话" }}</span>
           <span class="composer__resume-picker-item-id">{{ item.id }}</span>
         </button>

@@ -210,23 +210,24 @@ async function pauseNow(): Promise<void> {
       'tq-bar-wrap--sending': hasSendingItem,
     }"
   >
-    <button
-      v-if="isToolbarMode"
-      type="button"
-      class="fc-bar__chip"
-      :aria-expanded="props.expanded"
-      aria-label="切换队列"
-      @click="toggleExpanded"
-    >
-      <InboxOutlined class="fc-bar__chip-icon" />
-      <span class="fc-bar__chip-count">{{ items.length }}</span>
-      <span v-if="paused" class="tq-bar__chip-state">暂停</span>
-      <span class="fc-bar__chip-toggle">
-        <CaretDownOutlined v-if="props.expanded" />
-        <CaretUpOutlined v-else />
-      </span>
-    </button>
-    <button v-if="props.expanded && !isToolbarMode" type="button" class="fc-bar__backdrop" aria-label="关闭队列" @click="emit('expandedChange', false)" />
+    <a-tooltip v-if="isToolbarMode" :title="`队列 ${items.length} 条 · 点击${props.expanded ? '收起' : '展开'}`" placement="top">
+      <button
+        type="button"
+        class="fc-bar__chip"
+        :aria-expanded="props.expanded"
+        aria-label="切换队列"
+        @click="toggleExpanded"
+       data-analytics-event="thread_queue_bar_toggle_expanded">
+        <InboxOutlined class="fc-bar__chip-icon" />
+        <span class="fc-bar__chip-count">{{ items.length }}</span>
+        <span v-if="paused" class="tq-bar__chip-state">暂停</span>
+        <span class="fc-bar__chip-toggle">
+          <CaretDownOutlined v-if="props.expanded" />
+          <CaretUpOutlined v-else />
+        </span>
+      </button>
+    </a-tooltip>
+    <button v-if="props.expanded && !isToolbarMode" type="button" class="fc-bar__backdrop" aria-label="关闭队列" @click="emit('expandedChange', false)"  data-analytics-event="thread_queue_bar_expanded_change"/>
     <div
       v-if="!isToolbarMode || props.expanded"
       class="fc-bar tq-bar"
@@ -299,7 +300,7 @@ async function pauseNow(): Promise<void> {
                       class="fc-table__action tq-bar__icon-btn"
                       aria-label="查看队列详情"
                       @click.stop
-                    >
+                     data-analytics-event="thread_queue_bar_open_item_detail">
                       <EyeOutlined />
                     </button>
                   </a-popover>
@@ -311,7 +312,7 @@ async function pauseNow(): Promise<void> {
                     :class="{ 'fc-table__action--disabled': !canMoveItemUp(item) }"
                     :disabled="!canMoveItemUp(item)"
                     @click.stop="moveUp(item.id)"
-                  >
+                   data-analytics-event="thread_queue_bar_move_up">
                     <CaretUpOutlined />
                   </button>
                 </a-tooltip>
@@ -322,7 +323,7 @@ async function pauseNow(): Promise<void> {
                     :class="{ 'fc-table__action--disabled': !canMoveItemDown(item) }"
                     :disabled="!canMoveItemDown(item)"
                     @click.stop="moveDown(item.id)"
-                  >
+                   data-analytics-event="thread_queue_bar_move_down">
                     <CaretDownOutlined />
                   </button>
                 </a-tooltip>
@@ -333,7 +334,7 @@ async function pauseNow(): Promise<void> {
                     :class="{ 'fc-table__action--disabled': !canRemoveItem(item) }"
                     :disabled="!canRemoveItem(item)"
                     @click.stop="removeItem(item.id)"
-                  >
+                   data-analytics-event="thread_queue_bar_remove_item">
                     <DeleteOutlined />
                   </button>
                 </a-tooltip>

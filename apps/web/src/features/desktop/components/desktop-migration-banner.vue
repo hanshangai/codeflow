@@ -36,7 +36,7 @@ function close(): void {
 <template>
   <a-alert class="desktop-migration-banner" type="warning" show-icon closable @close="close">
     <template #message>{{ legacy ? "当前使用独立 Client，请迁移至桌面版。" : "Web 工作台处于迁移过渡期，请使用桌面版。" }}</template>
-    <template #action><a-space><a-button type="primary" size="small" @click="download">下载桌面版</a-button><a href="/download#migration" @click.prevent="openMigrationGuide">迁移说明</a></a-space></template>
+    <template #action><a-space><a-button type="primary" size="small" @click="download" data-analytics-event="desktop_migration_banner_download">下载桌面版</a-button><a href="/download#migration" @click.prevent="openMigrationGuide">迁移说明</a></a-space></template>
   </a-alert>
 </template>
 

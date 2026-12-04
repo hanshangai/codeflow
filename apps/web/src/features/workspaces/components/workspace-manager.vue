@@ -385,7 +385,7 @@ function resetProfilePanel(): void {
           :aria-pressed="w.id === config.workspaceId"
           :disabled="workspaceCardSelectionDisabled(w)"
           @click="switchWorkspaceFromUserAction(w.id)"
-        >
+         data-analytics-event="workspace_manager_switch_workspace_from_user_action">
           <div v-if="w.id === config.workspaceId" class="ws-manager__card-badge">当前</div>
           <div class="ws-manager__card-title">{{ getWorkspaceDisplayTitle(w) }}</div>
           <div class="ws-manager__badges">
@@ -411,14 +411,14 @@ function resetProfilePanel(): void {
               type="text"
               :disabled="migrationActionDisabled(w)"
               @click="openMigration(w)"
-            >{{ migrationActionLabel(w) }}</a-button>
+             data-analytics-event="workspace_manager_open_migration">{{ migrationActionLabel(w) }}</a-button>
           </a-tooltip>
-          <a-button size="small" type="text" :disabled="Boolean(w.activeDirectoryMigration)" @click="openEdit(w)">{{ isSharedWorkspace(w) ? "Profile" : "编辑" }}</a-button>
-          <a-button size="small" type="text" danger :disabled="isSharedWorkspace(w)" @click="confirmDelete(w)">移除</a-button>
+          <a-button size="small" type="text" :disabled="Boolean(w.activeDirectoryMigration)" @click="openEdit(w)" data-analytics-event="workspace_manager_open_edit">{{ isSharedWorkspace(w) ? "Profile" : "编辑" }}</a-button>
+          <a-button size="small" type="text" danger :disabled="isSharedWorkspace(w)" @click="confirmDelete(w)" data-analytics-event="workspace_manager_confirm_delete">移除</a-button>
         </div>
       </div>
 
-      <button class="ws-manager__card ws-manager__card--add" type="button" aria-label="新建工作区" @click="openCreate">
+      <button class="ws-manager__card ws-manager__card--add" type="button" aria-label="新建工作区" @click="openCreate" data-analytics-event="workspace_manager_open_create">
         <div class="ws-manager__card-add-icon" aria-hidden="true">+</div>
         <div class="ws-manager__card-add-text">新建工作区</div>
       </button>

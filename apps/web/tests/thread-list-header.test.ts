@@ -18,7 +18,7 @@ test("会话分类不再提供「全部」tab", () => {
 
 /** 顶部动作按钮固定为「+ 新建」：它点开的一直是新建会话弹框，文案不应随分类变化。 */
 test("顶部动作按钮文案不随分类变化", () => {
-  assert.ok(threadListSource.includes('@click="openCreate">+ 新建</a-button>'), "新建按钮应固定显示「+ 新建」");
+  assert.match(threadListSource, /@click="openCreate"[^>]*>\+ 新建<\/a-button>/u, "新建按钮应固定显示「+ 新建」");
   assert.ok(!threadListSource.includes("'知识库' : '+ 新建'"), "不应再按当前 tab 切换按钮文案");
 });
 

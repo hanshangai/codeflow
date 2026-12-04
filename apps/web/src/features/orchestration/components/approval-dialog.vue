@@ -384,7 +384,7 @@ async function submitAction(action: FeedbackAction, options?: { targetNodeId?: s
                 <p v-for="line in approvalHelpLines" :key="line">{{ line }}</p>
               </div>
             </template>
-            <button type="button" class="approval-dialog__help-btn" aria-label="查看审核说明">
+            <button type="button" class="approval-dialog__help-btn" aria-label="查看审核说明" data-analytics-event="approval_dialog_open_approval_help">
               <QuestionCircleOutlined />
             </button>
           </a-popover>
@@ -412,7 +412,7 @@ async function submitAction(action: FeedbackAction, options?: { targetNodeId?: s
                 <p v-for="line in acceptanceCheckHelpLines" :key="line">{{ line }}</p>
               </div>
             </template>
-            <button type="button" class="approval-dialog__help-btn" aria-label="查看验收检查明细">
+            <button type="button" class="approval-dialog__help-btn" aria-label="查看验收检查明细" data-analytics-event="approval_dialog_open_acceptance_check_help">
               <QuestionCircleOutlined />
             </button>
           </a-popover>
@@ -429,7 +429,7 @@ async function submitAction(action: FeedbackAction, options?: { targetNodeId?: s
                 <p v-for="line in feedbackHelpLines" :key="line">{{ line }}</p>
               </div>
             </template>
-            <button type="button" class="approval-dialog__help-btn" aria-label="查看改进意见说明">
+            <button type="button" class="approval-dialog__help-btn" aria-label="查看改进意见说明" data-analytics-event="approval_dialog_open_feedback_help">
               <QuestionCircleOutlined />
             </button>
           </a-popover>
@@ -445,7 +445,7 @@ async function submitAction(action: FeedbackAction, options?: { targetNodeId?: s
         <div v-if="feedbackImages.length" class="approval-dialog__attachments" aria-label="审核意见附图">
           <div v-for="image in feedbackImages" :key="image.id" class="approval-dialog__attachment">
             <img :src="image.dataUrl" :alt="image.name" />
-            <button type="button" title="移除附图" aria-label="移除附图" @click="removeFeedbackImage(image.id)">
+            <button type="button" title="移除附图" aria-label="移除附图" @click="removeFeedbackImage(image.id)" data-analytics-event="approval_dialog_remove_feedback_image">
               <CloseOutlined />
             </button>
           </div>
@@ -462,7 +462,7 @@ async function submitAction(action: FeedbackAction, options?: { targetNodeId?: s
             secondaryActionToneClass,
           ]"
           @click="requestSecondaryAction"
-        >
+         data-analytics-event="approval_dialog_request_secondary_action">
           {{ secondaryActionLabel }}
         </button>
         <button
@@ -476,10 +476,10 @@ async function submitAction(action: FeedbackAction, options?: { targetNodeId?: s
           v-if="isReworkSuggestion && canReworkToTarget"
           class="approval-dialog__btn approval-dialog__btn--warning"
           @click="openReworkDialog"
-        >
+         data-analytics-event="approval_dialog_open_rework_dialog">
           {{ reworkDialogButtonLabel }}
         </button>
-        <button class="approval-dialog__btn approval-dialog__btn--danger" @click="submitAction('abort')">
+        <button class="approval-dialog__btn approval-dialog__btn--danger" @click="submitAction('abort')" data-analytics-event="approval_dialog_submit_action_abort">
           终止编排
         </button>
       </div>
@@ -538,14 +538,14 @@ async function submitAction(action: FeedbackAction, options?: { targetNodeId?: s
     </div>
     <template #footer>
       <div class="approval-dialog__modal-footer">
-        <button class="approval-dialog__btn approval-dialog__btn--subtle" @click="closeReworkDialog">
+        <button class="approval-dialog__btn approval-dialog__btn--subtle" @click="closeReworkDialog" data-analytics-event="approval_dialog_close_rework_dialog">
           取消
         </button>
         <button
           class="approval-dialog__btn approval-dialog__btn--warning"
           :disabled="!canSubmitReworkDialog"
           @click="submitReworkDialog"
-        >
+         data-analytics-event="approval_dialog_submit_rework_dialog">
           确认驳回
         </button>
       </div>

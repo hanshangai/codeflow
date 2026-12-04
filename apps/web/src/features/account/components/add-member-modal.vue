@@ -62,8 +62,8 @@ function submit() {
       </a-form>
 
       <div class="add-member-modal__actions">
-        <a-button @click="close">{{ COPY.cancel }}</a-button>
-        <a-button type="primary" :loading="submitting" :disabled="!email.trim()" @click="submit">{{ COPY.confirm }}</a-button>
+        <a-button @click="close" data-analytics-event="add_member_modal_close">{{ COPY.cancel }}</a-button>
+        <a-button type="primary" :loading="submitting" :disabled="!email.trim()" @click="submit" data-analytics-event="add_member_modal_submit">{{ COPY.confirm }}</a-button>
       </div>
     </div>
   </a-modal>

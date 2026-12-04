@@ -373,18 +373,18 @@ onBeforeUnmount(() => {
           :disabled="disabled || starting"
           :loading="statusLoading"
           @click="loadCleanupStatus()"
-        >
+         data-analytics-event="client_data_cleanup_modal_load_cleanup_status">
           <template #icon><ReloadOutlined /></template>
           刷新状态
         </a-button>
-        <a-button :disabled="starting" @click="modalOpen = false">关闭</a-button>
+        <a-button :disabled="starting" @click="modalOpen = false" data-analytics-event="client_data_cleanup_modal_modal_open">关闭</a-button>
         <a-button
           type="primary"
           danger
           :disabled="!canStartCleanup"
           :loading="starting"
           @click="confirmCleanup"
-        >
+         data-analytics-event="client_data_cleanup_modal_confirm_cleanup">
           <template #icon><DeleteOutlined /></template>
           开始清理
         </a-button>

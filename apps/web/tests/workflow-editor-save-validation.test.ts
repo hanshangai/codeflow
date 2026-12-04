@@ -5,13 +5,13 @@ import test from "node:test";
 const editor = readFileSync(
   new URL("../src/features/orchestration/components/workflow-editor.vue", import.meta.url),
   "utf8",
-);
+).replace(/\r\n/g, "\n");
 
-/** 取一个顶层函数体：源码是 CRLF，用顶格 "}" 作为结束边界，避免嵌进内部缩进的括号。 */
+/** 取一个顶层函数体：按 LF 归一后用顶格 "}" 作为结束边界，避免嵌进内部缩进的括号。 */
 function readFunctionBody(signature: string): string {
   const start = editor.indexOf(signature);
   if (start < 0) return "";
-  const end = editor.indexOf("\r\n}\r\n", start);
+  const end = editor.indexOf("\n}\n", start);
   return end < 0 ? editor.slice(start) : editor.slice(start, end);
 }
 
@@ -56,13 +56,13 @@ test("draft autosave listens to draft content, not the dirty flag", () => {
 /** 初始化和切换会改变快照，但没有用户编辑时不得创建本地草稿。 */
 test("clean workflow initialization does not persist a draft", () => {
   const scheduleStart = editor.indexOf("function scheduleWorkflowDraftPersist(): void {");
-  const scheduleEnd = editor.indexOf("\r\n}\r\n", scheduleStart);
+  const scheduleEnd = editor.indexOf("\n}\n", scheduleStart);
   const scheduleBody = editor.slice(scheduleStart, scheduleEnd);
   assert.ok(scheduleBody.includes("if (!isDirty.value) {"), "初始化期间必须检查干净快照");
   assert.ok(scheduleBody.includes("if (draftHydrationReady) clearWorkflowDraft();"), "初始化期间不得清理尚未完成恢复检查的草稿");
   assert.ok(scheduleBody.includes("if (isDirty.value) persistWorkflowDraft();"), "定时器触发前必须再次确认仍有编辑");
   const persistStart = editor.indexOf("function persistWorkflowDraft(): void {");
-  const persistEnd = editor.indexOf("\r\n}\r\n", persistStart);
+  const persistEnd = editor.indexOf("\n}\n", persistStart);
   assert.ok(editor.slice(persistStart, persistEnd).includes("!isDirty.value"), "写入边界也必须拒绝干净草稿");
 });
 

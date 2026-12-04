@@ -113,21 +113,21 @@ function statusLabel(order: PaymentOrderDetailView | null): string {
     </div>
 
     <div class="payment-verification__actions">
-      <a-button type="primary" size="large" @click="emit('create-order')">
+      <a-button type="primary" size="large" @click="emit('create-order')" data-analytics-event="verification_product_card_create_order">
         创建验证订单
       </a-button>
       <a-button
         size="large"
         :disabled="!activeOrder || (activeOrder.status !== 'QR_READY' && activeOrder.status !== 'PAYING')"
         @click="activeOrder && emit('refresh-order', { orderId: activeOrder.orderId })"
-      >
+       data-analytics-event="verification_product_card_refresh_order">
         刷新支付结果
       </a-button>
       <a-button
         size="large"
         :disabled="!activeOrder"
         @click="activeOrder && emit('open-detail', { orderId: activeOrder.orderId })"
-      >
+       data-analytics-event="verification_product_card_open_detail">
         查看详情
       </a-button>
       <a-button
@@ -135,7 +135,7 @@ function statusLabel(order: PaymentOrderDetailView | null): string {
         size="large"
         :disabled="!activeOrder || (activeOrder.status !== 'QR_READY' && activeOrder.status !== 'PAYING')"
         @click="activeOrder && emit('cancel-order', { orderId: activeOrder.orderId })"
-      >
+       data-analytics-event="verification_product_card_cancel_order">
         取消订单
       </a-button>
     </div>

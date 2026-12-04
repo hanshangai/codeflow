@@ -64,7 +64,7 @@ function installBrowserFixture(): {
   };
   Object.defineProperty(globalThis, "window", {
     configurable: true,
-    value: { location: { pathname: "/initial" } },
+    value: { location: { pathname: "/initial" }, codeflowDesktop: { platform: "win32" } },
   });
   Object.defineProperty(globalThis, "document", {
     configurable: true,
@@ -131,18 +131,22 @@ test("百度统计按配置安装并映射页面、事件及隐私字段", () =>
       "_trackEvent",
       "codeflow",
       "workspace_saved",
-      "action=create|workspace_type=local|account_role=personal_normal|identity_type=PERSONAL",
+      "action=create|platform=windows|surface=desktop|workspace_type=local|account_role=personal_normal|identity_type=PERSONAL",
       2,
     ]);
     assert.deepEqual(queue[3], [
       "_trackEvent",
       "codeflow",
       "auth_success",
-      "mode=login|account_role=personal_normal|identity_type=PERSONAL",
+      "mode=login|platform=windows|surface=desktop|account_role=personal_normal|identity_type=PERSONAL",
     ]);
-    assert.deepEqual(queue[4], ["_trackEvent", "codeflow", "count_only", "", 3]);
-    assert.deepEqual(queue[5], ["_trackEvent", "codeflow", "sensitive_label"]);
+    assert.deepEqual(queue[4], ["_trackEvent", "codeflow", "count_only", "platform=windows|surface=desktop", 3]);
+    assert.deepEqual(queue[5], ["_trackEvent", "codeflow", "sensitive_label", "platform=windows|surface=desktop"]);
     assert.doesNotMatch(JSON.stringify(queue), /example\.test|secret-token|enterprise-secret-id|nested-secret-token/u);
+
+    delete (globalThis.window as unknown as { codeflowDesktop?: unknown }).codeflowDesktop;
+    trackProductEvent("web_surface", {});
+    assert.match(String((queue[6] as TestCommand)[3] ?? ""), /surface=web/u);
 
     const originalErrorForLoad = console.error;
     const loadErrors: unknown[] = [];

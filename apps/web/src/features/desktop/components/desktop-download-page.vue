@@ -131,11 +131,11 @@ onBeforeUnmount(() => request?.abort());
         <a-spin v-if="loading" tip="读取可用版本..." />
         <template v-else-if="windowsPackage">
           <p>{{ packageMeta(windowsPackage) }}</p>
-          <a-button type="primary" size="large" :href="downloadUrl(windowsPackage)" @click="trackDownload(windowsPackage)">下载 Windows 桌面版（x64）</a-button>
+          <a-button type="primary" size="large" :href="downloadUrl(windowsPackage)" @click="trackDownload(windowsPackage)" data-analytics-event="desktop_download_page_track_download">下载 Windows 桌面版（x64）</a-button>
         </template>
         <template v-else>
           <a-alert type="warning" show-icon :message="error || 'Windows 安装包准备中'" />
-          <a-button v-if="error" @click="load">重新获取安装包</a-button>
+          <a-button v-if="error" @click="load" data-analytics-event="desktop_download_page_load">重新获取安装包</a-button>
         </template>
       </article>
       <article class="desktop-download__guide">
@@ -174,7 +174,7 @@ onBeforeUnmount(() => request?.abort());
               <small v-else-if="loading">读取中…</small>
               <small v-else-if="error">读取失败</small>
             </div>
-            <a-button v-if="item" type="primary" :href="downloadUrl(item)" @click="trackDownload(item)">
+            <a-button v-if="item" type="primary" :href="downloadUrl(item)" @click="trackDownload(item)" data-analytics-event="desktop_download_page_track_download">
               下载 {{ index === 0 ? "Apple Silicon" : "Intel" }} 版
             </a-button>
             <a-button v-else disabled>{{ loading ? "读取中" : error ? "读取失败" : "准备中" }}</a-button>
@@ -220,7 +220,7 @@ onBeforeUnmount(() => request?.abort());
         <li>迁移失败时原数据保留，可重试；提示允许时可暂不迁移先进入新桌面。确认新桌面正常后再卸载旧 Client。</li>
       </ul>
       <a-alert type="info" show-icon message="未检测到可迁移数据或迁移失败时，请先不要清理旧 Client 与项目目录；可联系支持协助排查。" />
-      <a-button type="link" @click="router.push('/contact')">获取迁移帮助</a-button>
+      <a-button type="link" @click="router.push('/contact')" data-analytics-event="desktop_download_page_push">获取迁移帮助</a-button>
     </section>
     </main>
   </div>

@@ -2026,7 +2026,7 @@ defineExpose({
           :aria-pressed="showReworkEdges"
           :disabled="!!reworkEdgePreferenceError"
           @click="toggleReworkEdges"
-        >
+         data-analytics-event="orchestration_monitor_toggle_rework_edges">
           {{ showReworkEdges ? "隐藏退回线" : "显示退回线" }}
         </button>
         <label v-if="relatedInstances.length > 1" class="orch-monitor__switcher">
@@ -2038,7 +2038,7 @@ defineExpose({
           </select>
         </label>
 
-        <button class="orch-monitor__action-btn" type="button" @click="openEventsModal">
+        <button class="orch-monitor__action-btn" type="button" @click="openEventsModal" data-analytics-event="orchestration_monitor_open_events_modal">
           查看执行事件
         </button>
         <button
@@ -2046,10 +2046,10 @@ defineExpose({
           class="orch-monitor__action-btn orch-monitor__action-btn--primary"
           type="button"
           @click="openReviewNodeDetail"
-        >
+         data-analytics-event="orchestration_monitor_open_review_node_detail">
           {{ reviewActionLabel }}
         </button>
-        <button v-if="instance.status === 'running' && !readOnly" class="orch-monitor__action-btn" type="button" @click="onPause">
+        <button v-if="instance.status === 'running' && !readOnly" class="orch-monitor__action-btn" type="button" @click="onPause" data-analytics-event="orchestration_monitor_on_pause">
           <PauseCircleOutlined /> 暂停
         </button>
         <button
@@ -2057,7 +2057,7 @@ defineExpose({
           class="orch-monitor__action-btn orch-monitor__action-btn--primary"
           type="button"
           @click="onResume"
-        >
+         data-analytics-event="orchestration_monitor_on_resume">
           <CaretRightOutlined /> 恢复
         </button>
         <button
@@ -2065,7 +2065,7 @@ defineExpose({
           class="orch-monitor__action-btn orch-monitor__action-btn--danger"
           type="button"
           @click="onCancel"
-        >
+         data-analytics-event="orchestration_monitor_on_cancel">
           <StopOutlined /> 终止流程
         </button>
       </div>
@@ -2077,7 +2077,7 @@ defineExpose({
         <strong>{{ reviewNode.node.label }}</strong>
         <span>{{ reviewBannerText }}</span>
       </div>
-      <button v-if="canOperateReviewNode" class="orch-monitor__action-btn orch-monitor__action-btn--primary" type="button" @click="openReviewNodeDetail">
+      <button v-if="canOperateReviewNode" class="orch-monitor__action-btn orch-monitor__action-btn--primary" type="button" @click="openReviewNodeDetail" data-analytics-event="orchestration_monitor_open_review_node_detail">
         {{ reviewActionLabel }}
       </button>
     </div>
@@ -2139,7 +2139,7 @@ defineExpose({
           </div>
 
           <div class="orch-monitor__selection-actions">
-            <button class="orch-monitor__action-btn" type="button" @click="openNodeDetail(selectedNodeId)">
+            <button class="orch-monitor__action-btn" type="button" @click="openNodeDetail(selectedNodeId)" data-analytics-event="orchestration_monitor_open_node_detail">
               查看节点详情
             </button>
             <button
@@ -2147,7 +2147,7 @@ defineExpose({
               class="orch-monitor__action-btn"
               type="button"
               @click="openSelectedNodeThread"
-            >
+             data-analytics-event="orchestration_monitor_open_selected_node_thread">
               前往会话
             </button>
             <button
@@ -2155,7 +2155,7 @@ defineExpose({
               class="orch-monitor__action-btn orch-monitor__action-btn--primary"
               type="button"
               @click="() => openNodeDetail(selectedNodeId)"
-            >
+             data-analytics-event="orchestration_monitor_open_node_detail">
               启动节点
             </button>
             <button
@@ -2163,7 +2163,7 @@ defineExpose({
               class="orch-monitor__action-btn orch-monitor__action-btn--warning"
               type="button"
               @click="() => onSkipSelectedNode()"
-            >
+             data-analytics-event="orchestration_monitor_on_skip_selected_node">
               跳过节点
             </button>
             <button
@@ -2171,7 +2171,7 @@ defineExpose({
               class="orch-monitor__action-btn"
               type="button"
               @click="() => openReassignNodeAssigneeModal(selectedNodeId)"
-            >
+             data-analytics-event="orchestration_monitor_open_reassign_node_assignee_modal">
               转派处理人
             </button>
             <button
@@ -2179,7 +2179,7 @@ defineExpose({
               class="orch-monitor__action-btn orch-monitor__action-btn--warning"
               type="button"
               @click="() => onForceCompleteSelectedNode()"
-            >
+             data-analytics-event="orchestration_monitor_on_force_complete_selected_node">
               手动完成
             </button>
             <button
@@ -2187,7 +2187,7 @@ defineExpose({
               class="orch-monitor__action-btn orch-monitor__action-btn--danger"
               type="button"
               @click="() => onCancelSelectedNode()"
-            >
+             data-analytics-event="orchestration_monitor_on_cancel_selected_node">
               停止节点
             </button>
           </div>
@@ -2204,13 +2204,13 @@ defineExpose({
         {{ graphContextMenu.kind === "node" ? "节点" : "连线" }} · {{ graphContextMenu.title }}
       </div>
       <template v-if="graphContextMenu.kind === 'node'">
-        <button class="orch-monitor__context-item" type="button" @click="handleGraphContextAction('detail')">查看节点详情</button>
+        <button class="orch-monitor__context-item" type="button" @click="handleGraphContextAction('detail')" data-analytics-event="orchestration_monitor_handle_graph_context_action_detail">查看节点详情</button>
         <button
           v-if="contextMenuNodeThreadId"
           class="orch-monitor__context-item"
           type="button"
           @click="handleGraphContextAction('thread')"
-        >
+         data-analytics-event="orchestration_monitor_handle_graph_context_action_thread">
           前往会话
         </button>
         <button
@@ -2218,7 +2218,7 @@ defineExpose({
           class="orch-monitor__context-item"
           type="button"
           @click="handleGraphContextAction('review')"
-        >
+         data-analytics-event="orchestration_monitor_handle_graph_context_action_review">
           {{ contextMenuActionLabel }}
         </button>
         <button
@@ -2226,7 +2226,7 @@ defineExpose({
           class="orch-monitor__context-item"
           type="button"
           @click="handleGraphContextAction('start-node')"
-        >
+         data-analytics-event="orchestration_monitor_handle_graph_context_action_start_node">
           启动节点
         </button>
         <button
@@ -2234,7 +2234,7 @@ defineExpose({
           class="orch-monitor__context-item orch-monitor__context-item--warning"
           type="button"
           @click="handleGraphContextAction('skip-node')"
-        >
+         data-analytics-event="orchestration_monitor_handle_graph_context_action_skip_node">
           跳过节点
         </button>
         <button
@@ -2242,7 +2242,7 @@ defineExpose({
           class="orch-monitor__context-item"
           type="button"
           @click="handleGraphContextAction('reassign-node')"
-        >
+         data-analytics-event="orchestration_monitor_handle_graph_context_action_reassign_node">
           转派处理人
         </button>
         <button
@@ -2250,7 +2250,7 @@ defineExpose({
           class="orch-monitor__context-item orch-monitor__context-item--danger"
           type="button"
           @click="handleGraphContextAction('cancel-node')"
-        >
+         data-analytics-event="orchestration_monitor_handle_graph_context_action_cancel_node">
           停止节点
         </button>
         <button
@@ -2258,7 +2258,7 @@ defineExpose({
           class="orch-monitor__context-item orch-monitor__context-item--warning"
           type="button"
           @click="handleGraphContextAction('force-complete')"
-        >
+         data-analytics-event="orchestration_monitor_handle_graph_context_action_force_complete">
           手动完成当前节点
         </button>
         <button
@@ -2266,11 +2266,11 @@ defineExpose({
           class="orch-monitor__context-item orch-monitor__context-item--warning"
           type="button"
           @click="onRerunFromContextMenuNode"
-        >
+         data-analytics-event="orchestration_monitor_on_rerun_from_context_menu_node">
           从此节点重跑
         </button>
       </template>
-      <button class="orch-monitor__context-item" type="button" @click="handleGraphContextAction('events')">查看执行事件</button>
+      <button class="orch-monitor__context-item" type="button" @click="handleGraphContextAction('events')" data-analytics-event="orchestration_monitor_handle_graph_context_action_events">查看执行事件</button>
     </div>
 
 
@@ -2301,7 +2301,7 @@ defineExpose({
                 :aria-label="detailModalFullscreen ? '还原节点详情弹框' : '全屏查看节点详情弹框'"
                 @mousedown.stop
                 @click.stop="toggleDetailModalFullscreen"
-              >
+               data-analytics-event="orchestration_monitor_toggle_detail_modal_fullscreen">
                 <template #icon>
                   <component :is="detailModalFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
                 </template>
@@ -2315,7 +2315,7 @@ defineExpose({
                 aria-label="关闭节点详情弹框"
                 @mousedown.stop
                 @click.stop="closeNodeDetail"
-              >
+               data-analytics-event="orchestration_monitor_close_node_detail">
                 <template #icon>
                   <CloseOutlined />
                 </template>
@@ -2345,7 +2345,7 @@ defineExpose({
             class="orch-monitor__detail-retry"
             type="button"
             @click="retrySelectedInstanceDetails"
-          >
+           data-analytics-event="orchestration_monitor_retry_selected_instance_details">
             重试
           </button>
         </div>
@@ -2565,7 +2565,7 @@ defineExpose({
                 class="orch-monitor__action-btn orch-monitor__action-btn--primary"
                 type="button"
                 @click="() => onStartSelectedNode()"
-              >
+               data-analytics-event="orchestration_monitor_on_start_selected_node">
                 启动节点
               </button>
               <button
@@ -2573,7 +2573,7 @@ defineExpose({
                 class="orch-monitor__action-btn orch-monitor__action-btn--warning"
                 type="button"
                 @click="() => onSkipSelectedNode()"
-              >
+               data-analytics-event="orchestration_monitor_on_skip_selected_node">
                 跳过节点
               </button>
               <button
@@ -2581,7 +2581,7 @@ defineExpose({
                 class="orch-monitor__action-btn"
                 type="button"
                 @click="openSelectedNodeThread"
-              >
+               data-analytics-event="orchestration_monitor_open_selected_node_thread">
                 查看会话
               </button>
               <button
@@ -2589,7 +2589,7 @@ defineExpose({
                 class="orch-monitor__action-btn"
                 type="button"
                 @click="() => openReassignNodeAssigneeModal(selectedNodeId)"
-              >
+               data-analytics-event="orchestration_monitor_open_reassign_node_assignee_modal">
                 转派处理人
               </button>
               <button
@@ -2597,7 +2597,7 @@ defineExpose({
                 class="orch-monitor__action-btn orch-monitor__action-btn--warning"
                 type="button"
                 @click="() => onForceCompleteSelectedNode()"
-              >
+               data-analytics-event="orchestration_monitor_on_force_complete_selected_node">
                 手动完成
               </button>
               <button
@@ -2605,7 +2605,7 @@ defineExpose({
                 class="orch-monitor__action-btn orch-monitor__action-btn--warning"
                 type="button"
                 @click="onRerunFromSelectedNode"
-              >
+               data-analytics-event="orchestration_monitor_on_rerun_from_selected_node">
                 从此节点重跑
               </button>
             </template>
@@ -2627,7 +2627,7 @@ defineExpose({
                   class="orch-monitor__action-btn orch-monitor__action-btn--primary"
                   type="button"
                   @click="detailModalView = 'detail'"
-                >
+                 data-analytics-event="orchestration_monitor_detail_modal_view">
                   节点详情
                 </button>
               </div>
@@ -2653,7 +2653,7 @@ defineExpose({
                     <span v-if="selectedNodeThreadReadonlyGuardActive">你可以查看节点会话，但不能输入或推进该节点。</span>
                   </div>
                   <div v-if="canOperateSelectedNode" class="orch-monitor__thread-guard-actions">
-                    <button class="orch-monitor__action-btn" type="button" @click="showFeedbackPanel">
+                    <button class="orch-monitor__action-btn" type="button" @click="showFeedbackPanel" data-analytics-event="orchestration_monitor_show_feedback_panel">
                       {{ selectedNodeThreadGuardCopy.action }}
                     </button>
                   </div>
@@ -2853,7 +2853,7 @@ defineExpose({
                   title="移除附图"
                   :aria-label="'移除附图 ' + image.name"
                   @click.stop="removeRerunImage(image.id)"
-                >
+                 data-analytics-event="orchestration_monitor_remove_rerun_image">
                   <CloseOutlined />
                 </button>
               </div>

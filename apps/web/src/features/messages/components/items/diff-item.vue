@@ -68,7 +68,7 @@ async function copyDetails(): Promise<void> {
         <span class="msg__title" style="margin: 0">{{ item.title }}</span>
       </div>
       <div class="msg__summary-right">
-        <a-button size="small" type="text" :loading="copying" @click.stop="copyDiff">复制</a-button>
+        <a-button size="small" type="text" :loading="copying" @click.stop="copyDiff" data-analytics-event="diff_item_copy_diff">复制</a-button>
       </div>
     </summary>
 
@@ -80,12 +80,12 @@ async function copyDetails(): Promise<void> {
       <!-- 完整参数（仅在调试侧栏开启时显示） -->
       <div v-if="ui.inspectorVisible" class="msg__approval-details">
         <div style="display: flex; justify-content: space-between; align-items: center;">
-          <button type="button" class="msg__approval-details-toggle" @click="detailsOpen = !detailsOpen">
+          <button type="button" class="msg__approval-details-toggle" @click="detailsOpen = !detailsOpen" data-analytics-event="diff_item_details_open">
             <RightOutlined v-if="!detailsOpen" style="font-size: 10px" />
             <DownOutlined v-else style="font-size: 10px" />
             完整参数
           </button>
-          <button v-show="detailsOpen" type="button" class="msg__mini-btn" @click.stop="copyDetails">
+          <button v-show="detailsOpen" type="button" class="msg__mini-btn" @click.stop="copyDetails" data-analytics-event="diff_item_copy_details">
             {{ copyingDetails ? "..." : "复制 JSON" }}
           </button>
         </div>

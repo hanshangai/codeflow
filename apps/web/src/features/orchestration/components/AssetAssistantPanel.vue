@@ -939,7 +939,7 @@ function pollingDelayMs(status: AssetGenerationJobStatus): number {
           type="button"
           :disabled="props.maintenanceForbidden"
           @click="openCreateDialog"
-        >
+         data-analytics-event="asset_assistant_panel_open_create_dialog">
           <SendOutlined />
           <span>新建会话</span>
         </button>
@@ -1039,7 +1039,7 @@ function pollingDelayMs(status: AssetGenerationJobStatus): number {
           <strong>{{ candidateTitle }}</strong>
         </div>
         <div v-if="activeDraft" class="asset-assistant__candidate-head-actions">
-          <button class="asset-assistant__candidate-preview" type="button" title="预览候选草案完整内容" @click="openDraftPreview('definition')">
+          <button class="asset-assistant__candidate-preview" type="button" title="预览候选草案完整内容" @click="openDraftPreview('definition')" data-analytics-event="asset_assistant_panel_open_draft_preview_definition">
             <EyeOutlined />
             <span>预览</span>
           </button>
@@ -1062,7 +1062,7 @@ function pollingDelayMs(status: AssetGenerationJobStatus): number {
           title="查看完整 Agent 定义"
           @click="openDraftPreview('definition')"
           @keydown.enter.prevent="openDraftPreview('definition')"
-        >
+         data-analytics-event="asset_assistant_panel_open_draft_preview_definition">
           <strong>{{ activeDraft.payload.assetKind === "skill" ? "Skill 摘要" : "职责摘要" }}<span class="asset-assistant__candidate-more">详情 ›</span></strong>
           <p>{{ candidatePrimaryText }}</p>
           <p>{{ candidateSecondaryText }}</p>
@@ -1075,7 +1075,7 @@ function pollingDelayMs(status: AssetGenerationJobStatus): number {
           title="查看字段级变更对比"
           @click="openDraftPreview('diff')"
           @keydown.enter.prevent="openDraftPreview('diff')"
-        >
+         data-analytics-event="asset_assistant_panel_open_draft_preview_diff">
           <strong>变更摘要<span class="asset-assistant__candidate-more">详情 ›</span></strong>
           <div class="asset-assistant__stats">
             <span>新增 {{ activeDraft.comparison.summary.added }}</span>
@@ -1100,7 +1100,7 @@ function pollingDelayMs(status: AssetGenerationJobStatus): number {
           title="对照完整定义检查校验提示"
           @click="openDraftPreview('definition')"
           @keydown.enter.prevent="openDraftPreview('definition')"
-        >
+         data-analytics-event="asset_assistant_panel_open_draft_preview_definition">
           <strong>校验提示<span class="asset-assistant__candidate-more">详情 ›</span></strong>
           <ul class="asset-assistant__issue-list">
             <li v-for="issue in candidateErrors" :key="`${issue.code}-${issue.fieldPath}`" class="asset-assistant__issue asset-assistant__issue--error">
@@ -1119,7 +1119,7 @@ function pollingDelayMs(status: AssetGenerationJobStatus): number {
           title="查看生成依据明细"
           @click="openDraftPreview('rationale')"
           @keydown.enter.prevent="openDraftPreview('rationale')"
-        >
+         data-analytics-event="asset_assistant_panel_open_draft_preview_rationale">
           <strong>生成依据<span class="asset-assistant__candidate-more">详情 ›</span></strong>
           <div class="asset-assistant__tags">
             <span v-for="tag in candidateReferenceTags" :key="tag">{{ tag }}</span>
@@ -1133,7 +1133,7 @@ function pollingDelayMs(status: AssetGenerationJobStatus): number {
           title="查看关键决策与假设风险"
           @click="openDraftPreview('rationale')"
           @keydown.enter.prevent="openDraftPreview('rationale')"
-        >
+         data-analytics-event="asset_assistant_panel_open_draft_preview_rationale">
           <strong>决策说明<span class="asset-assistant__candidate-more">详情 ›</span></strong>
           <p>{{ activeDraft.payload.rationale.summary }}</p>
         </section>
@@ -1146,7 +1146,7 @@ function pollingDelayMs(status: AssetGenerationJobStatus): number {
             type="button"
             :disabled="applying || candidateErrors.length > 0"
             @click="confirmApplyDraft"
-          >
+           data-analytics-event="asset_assistant_panel_confirm_apply_draft">
             <CheckCircleOutlined />
             <span>{{ applying ? "应用中..." : "确认应用" }}</span>
           </button>
@@ -1155,7 +1155,7 @@ function pollingDelayMs(status: AssetGenerationJobStatus): number {
             class="asset-assistant__ghost"
             type="button"
             @click="openAppliedAsset"
-          >
+           data-analytics-event="asset_assistant_panel_open_applied_asset">
             查看 {{ activeAssetLabel }}
           </button>
         </div>

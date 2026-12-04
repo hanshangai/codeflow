@@ -27,7 +27,7 @@ function login(): void {
       <OrchestrationMetricsPanel v-else-if="config.hasActiveSession" />
       <div v-else class="metrics-entry__login">
         <a-empty description="登录云账号后查看账号或企业汇总分析" />
-        <a-button type="primary" @click="login">登录云账号</a-button>
+        <a-button type="primary" @click="login" data-analytics-event="orchestration_metrics_entry_login">登录云账号</a-button>
       </div>
     </div>
   </section>

@@ -480,10 +480,10 @@ onBeforeUnmount(() => {
         <span>{{ total }} 个实验</span>
       </div>
       <div class="controlled-experiments__actions">
-        <a-button aria-label="刷新受控实验" :loading="listLoading" @click="loadList">
+        <a-button aria-label="刷新受控实验" :loading="listLoading" @click="loadList" data-analytics-event="controlled_experiments_view_load_list">
           <template #icon><ReloadOutlined /></template>
         </a-button>
-        <a-button type="primary" @click="openCreate">
+        <a-button type="primary" @click="openCreate" data-analytics-event="controlled_experiments_view_open_create">
           <template #icon><PlusOutlined /></template>
           新建实验
         </a-button>
@@ -522,7 +522,7 @@ onBeforeUnmount(() => {
       </a-table-column>
       <a-table-column title="操作" fixed="right" :width="88">
         <template #default="{ record }">
-          <a-button type="link" size="small" :aria-label="`查看实验 ${record.name}`" @click="openDetail(record.id)">
+          <a-button type="link" size="small" :aria-label="`查看实验 ${record.name}`" @click="openDetail(record.id)" data-analytics-event="controlled_experiments_view_open_detail">
             <template #icon><EyeOutlined /></template>
             查看
           </a-button>
@@ -556,14 +556,14 @@ onBeforeUnmount(() => {
         <div class="controlled-experiments__detail-head">
           <div><h3>{{ detail.name }}</h3><a-tag :color="statusColor(detail.status)">{{ statusLabel(detail.status) }}</a-tag></div>
           <div class="controlled-experiments__actions">
-            <a-button v-if="detail.status === 'draft'" :loading="actionPending === 'freeze'" :disabled="Boolean(actionPending)" @click="executeAction('freeze')">
+            <a-button v-if="detail.status === 'draft'" :loading="actionPending === 'freeze'" :disabled="Boolean(actionPending)" @click="executeAction('freeze')" data-analytics-event="controlled_experiments_view_execute_action_freeze">
               <template #icon><LockOutlined /></template>冻结
             </a-button>
-            <a-button v-if="detail.status === 'ready'" type="primary" :loading="actionPending === 'start'" :disabled="Boolean(actionPending)" @click="executeAction('start')">
+            <a-button v-if="detail.status === 'ready'" type="primary" :loading="actionPending === 'start'" :disabled="Boolean(actionPending)" @click="executeAction('start')" data-analytics-event="controlled_experiments_view_execute_action_start">
               <template #icon><PlayCircleOutlined /></template>启动
             </a-button>
             <a-popconfirm v-if="!isControlledExperimentTerminal(detail.status) && detail.status !== 'cancel_requested'" title="确认取消该实验？" @confirm="executeAction('cancel')">
-              <a-button danger :loading="actionPending === 'cancel'" :disabled="Boolean(actionPending)">
+              <a-button danger :loading="actionPending === 'cancel'" :disabled="Boolean(actionPending)" data-analytics-event="controlled_experiments_view_execute_action_cancel">
                 <template #icon><StopOutlined /></template>取消
               </a-button>
             </a-popconfirm>

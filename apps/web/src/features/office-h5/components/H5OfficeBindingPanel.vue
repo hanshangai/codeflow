@@ -179,7 +179,7 @@ onMounted(() => {
       <template v-else>
         <strong>原{{ platformLabel(switchPlatform) }}绑定已解除</strong>
         <p>继续退出当前 CodeFlow 会话，登录目标账号后再绑定{{ platformLabel(switchPlatform) }}。</p>
-        <a-button type="primary" block @click="continueAccountSwitch">退出并登录新账号</a-button>
+        <a-button type="primary" block @click="continueAccountSwitch" data-analytics-event="h5_office_binding_panel_continue_account_switch">退出并登录新账号</a-button>
       </template>
     </section>
 
@@ -221,7 +221,7 @@ onMounted(() => {
             cancel-text="取消"
             @confirm="revokeBinding(binding.platform)"
           >
-            <a-button danger block :loading="busyPlatform === binding.platform">解除绑定</a-button>
+            <a-button danger block :loading="busyPlatform === binding.platform" data-analytics-event="h5_office_binding_panel_revoke_binding">解除绑定</a-button>
           </a-popconfirm>
           <a-button
             v-else
@@ -230,7 +230,7 @@ onMounted(() => {
             :disabled="!binding.corpId"
             :loading="busyPlatform === binding.platform"
             @click="startBinding(binding)"
-          >
+           data-analytics-event="h5_office_binding_panel_start_binding">
             绑定{{ platformLabel(binding.platform) }}
           </a-button>
         </article>

@@ -208,7 +208,7 @@ watch(
         <template v-else-if="error">
           <a-alert type="error" :message="error" show-icon style="margin-bottom: 12px">
             <template #action>
-              <a-button size="small" @click="fetchPreview">重新预览</a-button>
+              <a-button size="small" @click="fetchPreview" data-analytics-event="rollback_confirm_modal_fetch_preview">重新预览</a-button>
             </template>
           </a-alert>
         </template>

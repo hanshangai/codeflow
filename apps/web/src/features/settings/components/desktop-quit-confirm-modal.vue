@@ -39,8 +39,8 @@ async function respond(confirmed: boolean): Promise<void> {
   >
     <p class="quit-confirm__message">当前有会话在执行，退出将终止会话。</p>
     <template #footer>
-      <a-button :disabled="responding" @click="respond(false)">取消</a-button>
-      <a-button type="primary" danger :loading="responding" @click="respond(true)">退出</a-button>
+      <a-button :disabled="responding" @click="respond(false)" data-analytics-event="desktop_quit_confirm_modal_respond">取消</a-button>
+      <a-button type="primary" danger :loading="responding" @click="respond(true)" data-analytics-event="desktop_quit_confirm_modal_respond">退出</a-button>
     </template>
   </a-modal>
 </template>

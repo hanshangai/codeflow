@@ -93,6 +93,7 @@ function openSourceRepository(): void {
       type="button"
       :title="summaryTitle"
       :aria-label="summaryTitle"
+      data-analytics-event="user_menu_trigger_open_menu"
     >
       <span class="user-menu-trigger__avatar-wrap">
         <AccountAvatar class="user-menu-trigger__avatar" :display-name="displayName" :avatar-url="avatarUrl" :size="hideDisplayName ? 30 : 28" />

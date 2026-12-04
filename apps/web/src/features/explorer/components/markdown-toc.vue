@@ -94,7 +94,7 @@ function indentClass(level: number) {
     <div v-if="visible && headings.length > 0" class="markdown-toc markdown-toc--desktop">
       <div class="markdown-toc__header">
         <span class="markdown-toc__title">目录</span>
-        <button class="markdown-toc__close" type="button" @click="emit('close')">
+        <button class="markdown-toc__close" type="button" @click="emit('close')" data-analytics-event="markdown_toc_close">
           <CloseOutlined />
         </button>
       </div>
@@ -120,7 +120,7 @@ function indentClass(level: number) {
       <div v-if="visible && headings.length > 0" class="markdown-toc markdown-toc--mobile markdown-toc--drawer">
         <div class="markdown-toc__header">
           <span class="markdown-toc__title">目录</span>
-          <button class="markdown-toc__close" type="button" @click="emit('close')">
+          <button class="markdown-toc__close" type="button" @click="emit('close')" data-analytics-event="markdown_toc_close">
             <CloseOutlined />
           </button>
         </div>

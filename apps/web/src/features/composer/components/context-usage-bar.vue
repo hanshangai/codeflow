@@ -247,23 +247,23 @@ function confirmReset(): void {
       placement="topLeft" :disabled="props.disabled" @confirm="!props.disabled && emit('compact')">
       <a-button size="small" type="link"
         :disabled="props.disabled"
-        :class="isDanger ? 'context-bar__action--danger' : 'context-bar__action--subtle'">压缩</a-button>
+        :class="isDanger ? 'context-bar__action--danger' : 'context-bar__action--subtle'" data-analytics-event="context_usage_bar_compact">压缩</a-button>
     </a-popconfirm>
     <a-button v-else size="small" type="link"
       :disabled="props.disabled"
       :class="isDanger ? 'context-bar__action--danger' : 'context-bar__action--subtle'"
-      @click="confirmCompact">压缩</a-button>
+      @click="confirmCompact" data-analytics-event="context_usage_bar_confirm_compact">压缩</a-button>
 
     <a-popconfirm v-if="!isMobile" title="重置上下文？（不可恢复）" ok-text="重置" cancel-text="取消"
       :ok-button-props="{ danger: true }" placement="topLeft" :disabled="props.disabled" @confirm="!props.disabled && emit('reset')">
       <a-button size="small" type="link"
         :disabled="props.disabled"
-        :class="isDanger ? 'context-bar__action--danger' : 'context-bar__action--subtle'">重置</a-button>
+        :class="isDanger ? 'context-bar__action--danger' : 'context-bar__action--subtle'" data-analytics-event="context_usage_bar_reset">重置</a-button>
     </a-popconfirm>
     <a-button v-else size="small" type="link"
       :disabled="props.disabled"
       :class="isDanger ? 'context-bar__action--danger' : 'context-bar__action--subtle'"
-      @click="confirmReset">重置</a-button>
+      @click="confirmReset" data-analytics-event="context_usage_bar_confirm_reset">重置</a-button>
 
     <a-popover
       :open="popoverOpen"
@@ -332,7 +332,7 @@ function confirmReset(): void {
                 <span class="context-usage-popover__section-meta">{{ relayPriceSubtitle }}</span>
               </div>
               <div class="context-usage-popover__relay-actions">
-                <a-button size="small" type="link" @click="openRelayPriceConfig">更多模型价格</a-button>
+                <a-button size="small" type="link" @click="openRelayPriceConfig" data-analytics-event="context_usage_bar_open_relay_price_config">更多模型价格</a-button>
                 <RelayBalancePackPurchaseButton
                   size="small"
                   entry-source="DIRECT_LINK"

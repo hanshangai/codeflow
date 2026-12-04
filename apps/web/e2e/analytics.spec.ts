@@ -34,16 +34,32 @@ test("百度统计覆盖首次访问、SPA 路由和语义点击且不再请求�
     dynamicLabelButton.setAttribute("aria-label", "普通用户名称与工作区名称");
     document.body.appendChild(dynamicLabelButton);
     dynamicLabelButton.click();
+
+    const plainButton = document.createElement("button");
+    document.body.appendChild(plainButton);
+    plainButton.click();
+
+    const testIdButton = document.createElement("button");
+    testIdButton.dataset.testid = "e2e_testid_button";
+    document.body.appendChild(testIdButton);
+    testIdButton.click();
   });
   await expect.poll(async () => (await readBaiduQueue(page)).some((command) => (
     command[0] === "_trackEvent"
       && command[1] === "codeflow"
       && command[2] === "ui_click"
-      && command[3] === "e2e_semantic_click"
+      && String(command[3] ?? "").startsWith("e2e_semantic_click")
   ))).toBe(true);
   expect((await readBaiduQueue(page)).some((command) => (
     command[0] === "_trackEvent" && command[2] === "ui_click" && command[3] === "普通用户名称与工作区名称"
   ))).toBe(false);
+  expect((await readBaiduQueue(page)).some((command) => (
+    command[0] === "_trackEvent" && command[2] === "ui_click" && String(command[3] ?? "").includes("e2e_testid_button")
+  ))).toBe(true);
+  expect((await readBaiduQueue(page)).some((command) => (
+    command[0] === "_trackEvent" && command[2] === "ui_click"
+      && /^platform=[a-z]+\|surface=web\|panel=root$/u.test(String(command[3] ?? ""))
+  ))).toBe(true);
 
   expect(requestedUrls.some((url) => url === "https://hm.baidu.com/hm.js?0123456789abcdef0123456789abcdef")).toBe(true);
   expect(requestedUrls.some((url) => /(?:umami|stat\/script\.js)/u.test(url))).toBe(false);
@@ -116,17 +132,13 @@ test("新增业务埋点使用稳定事件名和安全标签", async ({ page }) 
   for (const eventName of events) {
     expect(queue).toContainEqual(["_trackEvent", "codeflow", eventName, expect.stringContaining("source=e2e")]);
   }
-  expect(queue).toContainEqual([
-    "_trackEvent",
-    "codeflow",
-    "stable_dimension_probe",
-    "target_scope=USER|backend=sqlite_fts5|effective_access_scope=personal",
-  ]);
+  const stableProbe = queue.find((command) => command[2] === "stable_dimension_probe");
+  expect(String(stableProbe?.[3] ?? "")).toMatch(/^target_scope=USER\|backend=sqlite_fts5\|platform=[a-z]+\|surface=web\|effective_access_scope=personal$/u);
   expect(queue).toContainEqual([
     "_trackEvent",
     "codeflow",
     "client_dimension_probe",
-    "platform=other|client_version_major=2026|workspace_set=true",
+    "platform=other|surface=web|client_version_major=2026|workspace_set=true",
   ]);
   expect(queue).toContainEqual([
     "_trackEvent",

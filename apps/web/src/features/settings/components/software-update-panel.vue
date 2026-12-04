@@ -617,7 +617,7 @@ watch(() => [configStore.serverWsOrigin, configStore.sessionToken, configStore.u
 
     <template v-else>
     <div v-if="!compact" style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
-      <a-button :disabled="!canLoadSoftwareStatus || installInProgress || relaySyncInProgress" :loading="loading" @click="load({ forceRefresh: true })">刷新</a-button>
+      <a-button :disabled="!canLoadSoftwareStatus || installInProgress || relaySyncInProgress" :loading="loading" @click="load({ forceRefresh: true })" data-analytics-event="software_update_panel_load">刷新</a-button>
       <a-tag v-if="isPrivateMode" color="blue">应用私有</a-tag>
       <span style="font-size: 12px; color: var(--app-muted)">
         {{ isPrivateMode ? "检测应用私有 CLI 安装状态与固定版本" : "检测目标电脑的 CLI 安装状态与 npm 最新版本" }}
@@ -694,7 +694,7 @@ watch(() => [configStore.serverWsOrigin, configStore.sessionToken, configStore.u
               :disabled="item.pending || !canLoadSoftwareStatus || installInProgress || relaySyncInProgress || (!isPrivateMode && item.installed && !item.updateAvailable)"
               :loading="installingPackage === item.npmPackage"
               @click="handleInstallAction(item)"
-            >
+             data-analytics-event="software_update_panel_handle_install_action">
               {{ item.pending ? "检测中" : actionLabel(item) }}
             </a-button>
           </div>
@@ -735,7 +735,7 @@ watch(() => [configStore.serverWsOrigin, configStore.sessionToken, configStore.u
               :loading="relaySyncingEngine === item.engineType"
               :disabled="installInProgress || relaySyncInProgress"
               @click="syncBuiltInRelayForInstalledEngine(item)"
-            >
+             data-analytics-event="software_update_panel_sync_built_in_relay_for_installed_engine">
               启用内置中转
             </a-button>
           </div>
@@ -799,8 +799,8 @@ watch(() => [configStore.serverWsOrigin, configStore.sessionToken, configStore.u
           如果你使用的是 `nvm` 或用户目录 npm，全局目录通常可写，这种情况下可以先修正 npm 前缀配置，再回到这里重新检测。
         </div>
         <div class="swupd__privilege-actions">
-          <a-button @click="copyPrivilegeCommand">复制命令</a-button>
-          <a-button type="primary" :loading="loading" @click="reloadAfterPrivilegeInstall">我已执行，重新检测</a-button>
+          <a-button @click="copyPrivilegeCommand" data-analytics-event="software_update_panel_copy_privilege_command">复制命令</a-button>
+          <a-button type="primary" :loading="loading" @click="reloadAfterPrivilegeInstall" data-analytics-event="software_update_panel_reload_after_privilege_install">我已执行，重新检测</a-button>
         </div>
       </div>
     </a-modal>

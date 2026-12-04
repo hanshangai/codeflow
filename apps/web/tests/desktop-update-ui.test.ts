@@ -60,6 +60,7 @@ function modalFixture(t: test.TestContext, canRestart = true, platform: "win32" 
     "@ant-design/icons-vue": { ArrowRightOutlined: {}, CheckCircleFilled: {}, CloseCircleFilled: {}, DownloadOutlined: {}, ExportOutlined: {}, InfoCircleOutlined: {} },
     "../../../utils/upgradeNotes": { openUpgradeNotes() {} },
     "../../../utils/fileMetaPresentation": fileMeta,
+    "../../../analytics/analytics": { trackProductEvent: () => {} },
     "../../desktop/desktopDownloadEntry": { openDesktopDownloadPage: () => { downloadPages++; } },
   });
   return { panel, bridge, state, details, checks: () => checks, downloadPages: () => downloadPages };

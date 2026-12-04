@@ -334,7 +334,7 @@ async function handleExportEnterpriseAudit(filters: AuditLogFilters) {
     </template>
 
     <a-alert v-if="shell.config.desktopError" class="settings-modal__alert" type="error" show-icon :message="shell.config.desktopError">
-      <template #action><a-button size="small" @click="shell.config.refreshDesktopRuntime()">重试</a-button></template>
+      <template #action><a-button size="small" @click="shell.config.refreshDesktopRuntime()" data-analytics-event="app_shell_modals_refresh_desktop_runtime">重试</a-button></template>
     </a-alert>
 
     <div v-if="shell.isMobileModalViewport" class="settings-modal__mobile-pane">
@@ -354,6 +354,7 @@ async function handleExportEnterpriseAudit(filters: AuditLogFilters) {
             type="primary"
             :loading="shell.config.connectionStatus === 'connecting' || shell.config.connectionStatus === 'reconnecting'"
             @click="shell.connect"
+            data-analytics-event="app_shell_modals_retry_connect"
           >
             {{ shell.config.connectionStatus === 'connecting' || shell.config.connectionStatus === 'reconnecting' ? '连接中' : '重试连接' }}
           </a-button>
@@ -361,7 +362,7 @@ async function handleExportEnterpriseAudit(filters: AuditLogFilters) {
             v-else-if="!shell.config.connected && !shell.config.hasActiveSession"
             type="primary"
             @click="shell.settingsOpen = false; shell.pushLoginRoute()"
-          >
+           data-analytics-event="app_shell_modals_settings_open">
             去登录
           </a-button>
         </div>
@@ -376,7 +377,7 @@ async function handleExportEnterpriseAudit(filters: AuditLogFilters) {
           class="settings-modal__landing-entry"
         >
           <span>{{ shell.config.workspaceId ? '工作区已就绪，可以开始使用' : '请先选择或新建一个工作区' }}</span>
-          <a-button type="primary" :disabled="!shell.config.workspaceId" @click="shell.settingsOpen = false; shell.router.push('/chat')">进入应用</a-button>
+          <a-button type="primary" :disabled="!shell.config.workspaceId" @click="shell.settingsOpen = false; shell.router.push('/chat')" data-analytics-event="app_shell_modals_settings_open">进入应用</a-button>
         </div>
       </template>
     </div>
@@ -398,6 +399,7 @@ async function handleExportEnterpriseAudit(filters: AuditLogFilters) {
             type="primary"
             :loading="shell.config.connectionStatus === 'connecting' || shell.config.connectionStatus === 'reconnecting'"
             @click="shell.connect"
+            data-analytics-event="app_shell_modals_retry_connect"
           >
             {{ shell.config.connectionStatus === 'connecting' || shell.config.connectionStatus === 'reconnecting' ? '连接中' : '重试连接' }}
           </a-button>
@@ -405,7 +407,7 @@ async function handleExportEnterpriseAudit(filters: AuditLogFilters) {
             v-else-if="!shell.config.connected && !shell.config.hasActiveSession"
             type="primary"
             @click="shell.settingsOpen = false; shell.pushLoginRoute()"
-          >
+           data-analytics-event="app_shell_modals_settings_open">
             去登录
           </a-button>
         </div>
@@ -428,7 +430,7 @@ async function handleExportEnterpriseAudit(filters: AuditLogFilters) {
             class="settings-modal__landing-entry"
           >
             <span>{{ shell.config.workspaceId ? '工作区已就绪，可以开始使用' : '请先选择或新建一个工作区' }}</span>
-            <a-button type="primary" :disabled="!shell.config.workspaceId" @click="shell.settingsOpen = false; shell.router.push('/chat')">进入应用</a-button>
+            <a-button type="primary" :disabled="!shell.config.workspaceId" @click="shell.settingsOpen = false; shell.router.push('/chat')" data-analytics-event="app_shell_modals_settings_open">进入应用</a-button>
           </div>
         </a-tab-pane>
 

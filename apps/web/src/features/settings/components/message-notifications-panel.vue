@@ -159,12 +159,12 @@ onMounted(() => {
         <h2 class="message-config-panel__title">待办通知</h2>
         <p class="message-config-panel__subtitle">配置后，待办信息会通过机器人发送到钉钉群或企业微信群。</p>
       </div>
-      <a-button :loading="loading" @click="loadConfig">刷新</a-button>
+      <a-button :loading="loading" @click="loadConfig" data-analytics-event="message_notifications_panel_load_config">刷新</a-button>
     </div>
 
     <div v-if="props.surface === 'h5'" class="message-config-panel__channel-switch" role="tablist" aria-label="通知渠道">
-      <button type="button" role="tab" :aria-selected="activeChannel === 'dingtalk'" :class="{ active: activeChannel === 'dingtalk' }" @click="activeChannel = 'dingtalk'">钉钉</button>
-      <button type="button" role="tab" :aria-selected="activeChannel === 'wecom'" :class="{ active: activeChannel === 'wecom' }" @click="activeChannel = 'wecom'">企业微信</button>
+      <button type="button" role="tab" :aria-selected="activeChannel === 'dingtalk'" :class="{ active: activeChannel === 'dingtalk' }" @click="activeChannel = 'dingtalk'" data-analytics-event="message_notifications_panel_active_channel">钉钉</button>
+      <button type="button" role="tab" :aria-selected="activeChannel === 'wecom'" :class="{ active: activeChannel === 'wecom' }" @click="activeChannel = 'wecom'" data-analytics-event="message_notifications_panel_active_channel">企业微信</button>
     </div>
 
     <a-spin :spinning="loading">
@@ -179,7 +179,7 @@ onMounted(() => {
               <h3>钉钉群机器人</h3>
               <span>支持 Webhook、加签 Secret、关键词和 @ 配置。</span>
             </div>
-            <a-button size="small" @click="openGuide('dingtalk')">操作指引</a-button>
+            <a-button size="small" @click="openGuide('dingtalk')" data-analytics-event="message_notifications_panel_open_guide_dingtalk">操作指引</a-button>
           </div>
 
           <div class="message-config-card__form">
@@ -254,7 +254,7 @@ onMounted(() => {
               <h3>企业微信群机器人</h3>
               <span>支持 Webhook、@ 手机号、@ 用户ID 和 @ 所有人。</span>
             </div>
-            <a-button size="small" @click="openGuide('wecom')">操作指引</a-button>
+            <a-button size="small" @click="openGuide('wecom')" data-analytics-event="message_notifications_panel_open_guide_wecom">操作指引</a-button>
           </div>
 
           <div class="message-config-card__form">
@@ -302,7 +302,7 @@ onMounted(() => {
     </a-spin>
 
     <div class="message-config-panel__footer">
-      <a-button type="primary" :loading="saving" @click="saveConfig">保存配置</a-button>
+      <a-button type="primary" :loading="saving" @click="saveConfig" data-analytics-event="message_notifications_panel_save_config">保存配置</a-button>
     </div>
 
     <a-modal

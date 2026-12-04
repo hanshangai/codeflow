@@ -703,7 +703,7 @@ function saveEnterpriseProfile(): void {
   >
     <template v-if="isH5Surface" #title>
       <div class="account-drawer__h5-title">
-        <button type="button" aria-label="返回个人中心" @click="close"><LeftOutlined /></button>
+        <button type="button" aria-label="返回个人中心" @click="close" data-analytics-event="account_drawer_close"><LeftOutlined /></button>
         <strong>{{ activeTabTitle }}</strong>
         <span aria-hidden="true" />
       </div>
@@ -713,7 +713,7 @@ function saveEnterpriseProfile(): void {
         <div class="account-drawer">
           <section v-if="!isH5Surface" class="account-drawer__hero">
             <div class="account-drawer__hero-avatar-panel">
-              <button type="button" class="account-drawer__hero-avatar-button" :disabled="profileBusy" @click="openAvatarModal">
+              <button type="button" class="account-drawer__hero-avatar-button" :disabled="profileBusy" @click="openAvatarModal" data-analytics-event="account_drawer_open_avatar_modal">
                 <AccountAvatar
                   class="account-drawer__hero-avatar"
                   :display-name="profileDisplayName"
@@ -751,7 +751,7 @@ function saveEnterpriseProfile(): void {
                         size="small"
                         class="account-drawer__enterprise-create"
                         @click="createEnterpriseOpen = true"
-                      >
+                       data-analytics-event="account_drawer_create_enterprise_open">
                         <template #icon><PlusOutlined /></template>
                         创建企业
                       </a-button>
@@ -821,14 +821,14 @@ function saveEnterpriseProfile(): void {
                     :loading="respondingEnterpriseInvitation"
                     :disabled="respondingEnterpriseInvitation"
                     @click="emit('respond-enterprise-invitation', { invitationId: item.invitationId, action: 'accept' })"
-                  >
+                   data-analytics-event="account_drawer_respond_enterprise_invitation">
                     确认加入
                   </a-button>
                   <a-button
                     :loading="respondingEnterpriseInvitation"
                     :disabled="respondingEnterpriseInvitation"
                     @click="emit('respond-enterprise-invitation', { invitationId: item.invitationId, action: 'decline' })"
-                  >
+                   data-analytics-event="account_drawer_respond_enterprise_invitation">
                     暂不加入
                   </a-button>
                 </a-space>
@@ -874,7 +874,7 @@ function saveEnterpriseProfile(): void {
                       :loading="savingProfile"
                       :disabled="!profileForm.fullName.trim() || !profileForm.phone.trim() || !profileDirty"
                       @click="saveProfile"
-                    >
+                     data-analytics-event="account_drawer_save_profile">
                       保存
                     </a-button>
                   </div>
@@ -905,7 +905,7 @@ function saveEnterpriseProfile(): void {
                     :loading="changingPassword"
                     :disabled="!passwordForm.oldPassword || !passwordForm.newPassword || !passwordForm.confirmPassword"
                     @click="submitPasswordChange"
-                  >
+                   data-analytics-event="account_drawer_submit_password_change">
                     确认修改密码
                   </a-button>
                 </section>
@@ -928,7 +928,7 @@ function saveEnterpriseProfile(): void {
                         <strong>发送到邮箱</strong>
                         <span>把当前 Key 投递到注册邮箱，不会生成新的 Key。</span>
                       </div>
-                      <a-button type="primary" :loading="sendingKey" @click="emit('send-key')">
+                      <a-button type="primary" :loading="sendingKey" @click="emit('send-key')" data-analytics-event="account_drawer_send_key">
                         发送 Key
                       </a-button>
                       <div class="account-drawer__key-action-copy">
@@ -942,7 +942,7 @@ function saveEnterpriseProfile(): void {
                         cancel-text="取消"
                         @confirm="emit('rotate-key')"
                       >
-                        <a-button :loading="rotatingKey">更换 Key</a-button>
+                        <a-button :loading="rotatingKey" data-analytics-event="account_drawer_rotate_key">更换 Key</a-button>
                       </a-popconfirm>
                     </div>
 
@@ -1010,7 +1010,7 @@ function saveEnterpriseProfile(): void {
                     :loading="savingEnterpriseProfile"
                     :disabled="!enterpriseProfileForm.name.trim() || !enterpriseProfileDirty"
                     @click="saveEnterpriseProfile"
-                  >
+                   data-analytics-event="account_drawer_save_enterprise_profile">
                     保存企业信息
                   </a-button>
                 </div>
@@ -1027,15 +1027,15 @@ function saveEnterpriseProfile(): void {
                     {{ summary.inviteCode || "暂不可用" }}
                   </div>
                   <div class="account-drawer__invite-actions">
-                    <a-button v-if="summary.accountRole !== 'super_admin'" @click="myInvitationsOpen = true">
+                    <a-button v-if="summary.accountRole !== 'super_admin'" @click="myInvitationsOpen = true" data-analytics-event="account_drawer_my_invitations_open">
                       <template #icon><TeamOutlined /></template>
                       邀请记录
                     </a-button>
-                    <a-button :disabled="!summary.inviteCode" @click="copyInvitationValue(summary.inviteCode, '邀请码已复制')">
+                    <a-button :disabled="!summary.inviteCode" @click="copyInvitationValue(summary.inviteCode, '邀请码已复制')" data-analytics-event="account_drawer_copy_invitation_value">
                       <template #icon><CopyOutlined /></template>
                       复制邀请码
                     </a-button>
-                    <a-button type="primary" :disabled="!invitationLink" @click="copyInvitationValue(invitationLink, '注册链接已复制')">
+                    <a-button type="primary" :disabled="!invitationLink" @click="copyInvitationValue(invitationLink, '注册链接已复制')" data-analytics-event="account_drawer_copy_invitation_value">
                       <template #icon><LinkOutlined /></template>
                       复制注册链接
                     </a-button>
@@ -1069,8 +1069,8 @@ function saveEnterpriseProfile(): void {
 
               <section v-if="!isH5Surface" ref="cancelSectionRef" class="account-drawer__panel">
                 <div class="account-drawer__account-actions">
-                  <a-button :loading="loggingOut" @click="emit('logout')">退出登录</a-button>
-                  <a-button type="primary" danger :loading="cancellingAccount" @click="openCancellationModal">
+                  <a-button :loading="loggingOut" @click="emit('logout')" data-analytics-event="account_drawer_logout">退出登录</a-button>
+                  <a-button type="primary" danger :loading="cancellingAccount" @click="openCancellationModal" data-analytics-event="account_drawer_open_cancellation_modal">
                     {{ CANCEL_COPY.action }}
                   </a-button>
                 </div>
@@ -1166,8 +1166,8 @@ function saveEnterpriseProfile(): void {
           <strong>{{ hasAvatarDraft ? "当前头像预览" : "未设置头像" }}</strong>
           <p>支持 JPG、PNG、WEBP、GIF，大小不超过 512KB。点击“完成”后会自动保存头像，无需再保存个人信息。</p>
           <div class="account-drawer__avatar-editor-actions">
-            <a-button :disabled="profileBusy" @click="pickAvatar">上传头像</a-button>
-            <a-button v-if="hasAvatarDraft" danger :disabled="profileBusy" @click="clearAvatar">清除头像</a-button>
+            <a-button :disabled="profileBusy" @click="pickAvatar" data-analytics-event="account_drawer_pick_avatar">上传头像</a-button>
+            <a-button v-if="hasAvatarDraft" danger :disabled="profileBusy" @click="clearAvatar" data-analytics-event="account_drawer_clear_avatar">清除头像</a-button>
           </div>
           <span class="account-drawer__avatar-editor-hint">取消会放弃本次头像改动。</span>
         </div>

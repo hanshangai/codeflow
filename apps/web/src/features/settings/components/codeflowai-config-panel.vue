@@ -223,7 +223,7 @@ watch(
                   <strong>默认排除规则</strong>
                   <span>系统内置 · {{ defaultExclusionRuleCount }} 项</span>
                 </div>
-                <a-button type="link" size="small" @click="defaultExclusionsExpanded = !defaultExclusionsExpanded">
+                <a-button type="link" size="small" @click="defaultExclusionsExpanded = !defaultExclusionsExpanded" data-analytics-event="codeflowai_config_panel_default_exclusions_expanded">
                   {{ defaultExclusionsExpanded ? "收起" : "查看全部" }}
                   <template #icon><UpOutlined v-if="defaultExclusionsExpanded" /><DownOutlined v-else /></template>
                 </a-button>
@@ -253,8 +253,8 @@ watch(
       <span v-if="filePath" class="codeflowai-cfg__path">保存路径：<span class="mono">{{ filePath }}</span></span>
       <span v-else class="codeflowai-cfg__path">{{ isSharedWorkspace && !canMaintainSharedHostConfig ? "保存路径：共享工作区不在成员本机写入基础配置" : "保存路径：加载配置后显示" }}</span>
       <div class="codeflowai-cfg__action-buttons">
-        <a-button :disabled="!canAccessConfig || !canEditConfig" :loading="loading" @click="load">刷新</a-button>
-        <a-button type="primary" :disabled="!canAccessConfig || !canEditConfig" :loading="saving" @click="save">保存</a-button>
+        <a-button :disabled="!canAccessConfig || !canEditConfig" :loading="loading" @click="load" data-analytics-event="codeflowai_config_panel_load">刷新</a-button>
+        <a-button type="primary" :disabled="!canAccessConfig || !canEditConfig" :loading="saving" @click="save" data-analytics-event="codeflowai_config_panel_save">保存</a-button>
       </div>
     </div>
   </div>

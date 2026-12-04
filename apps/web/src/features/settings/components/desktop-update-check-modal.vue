@@ -16,6 +16,7 @@ import { desktopUpdateCheckRequestTick } from "../desktopUpdateCheckRequest";
 import { activeDesktopUpdateNotice, dismissDesktopUpdateNoticeLater, hideDesktopUpdateNotice } from "../desktopUpdateNoticeState";
 import { openUpgradeNotes } from "../../../utils/upgradeNotes";
 import { formatFileSizeLabel } from "../../../utils/fileMetaPresentation";
+import { trackProductEvent } from "../../../analytics/analytics";
 
 defineOptions({ name: "DesktopUpdateCheckModal" });
 const router = useRouter();
@@ -43,6 +44,8 @@ let run = 0;
 let snapshotRead = 0;
 let disposed = false;
 let restartTimer: ReturnType<typeof setTimeout> | null = null;
+/** 记录本次检查的入口，托盘与顶栏共用同一弹框但来源不同。 */
+let checkSource: "tray" | "topbar" | "manual" = "manual";
 
 const currentVersion = computed(() => formatDesktopCurrentVersion(details.value?.current ?? null));
 const currentRows = computed(() => [{ label: "当前版本", value: currentVersion.value }]);
@@ -131,7 +134,7 @@ const primaryAction = computed(() => {
 async function performPrimaryAction(): Promise<void> {
   if (primaryAction.value.disabled) return;
   if (primaryAction.value.kind === "restart") await restart();
-  else if (primaryAction.value.kind === "check") await startCheck();
+  else if (primaryAction.value.kind === "check") { checkSource = "manual"; await startCheck(); }
   else if (primaryAction.value.kind === "download") await downloadInstaller();
   else close();
 }
@@ -225,6 +228,7 @@ async function startCheck(): Promise<void> {
   installerError.value = "";
   updateProgress.value = null;
   checking.value = true;
+  trackProductEvent("update_check_start", { entry_source: checkSource });
   let requested = false;
   try {
     if (!await refreshSnapshots(owner)) return;
@@ -254,6 +258,12 @@ async function startCheck(): Promise<void> {
       stopPolling();
       if (requested) await refreshSnapshots(owner);
       if (owner === run && open.value && updateInProgress.value && !snapshotError.value) startPolling(owner);
+      const failed = Boolean(error.value || snapshotError.value);
+      trackProductEvent("update_check_result", {
+        entry_source: checkSource,
+        status: failed ? "failed" : prepared.value ? "prepared" : "none",
+        ...(failed ? { error_code_group: "update_check_failed" } : {}),
+      });
     }
   }
 }
@@ -305,10 +315,13 @@ function close(): void {
 }
 
 /** 消费失败必须显示失败并停止，不能继续准备更新。 */
-async function consumeCheckRequest(fromEvent = false): Promise<void> {
+async function consumeCheckRequest(fromEvent = false, source?: "tray" | "topbar" | "manual"): Promise<void> {
   try {
     const pending = await takeDesktopUpdateCheckRequest();
-    if ((pending || fromEvent) && !disposed) await startCheck();
+    if ((pending || fromEvent) && !disposed) {
+      if (source) checkSource = source;
+      await startCheck();
+    }
   } catch (cause) {
     if (disposed) return;
     open.value = true;
@@ -322,7 +335,9 @@ async function consumeCheckRequest(fromEvent = false): Promise<void> {
 
 /** 顶栏「应用更新」与托盘检查更新共用同一弹框和检查链路。 */
 watch(desktopUpdateCheckRequestTick, () => {
-  if (!disposed) void startCheck();
+  if (disposed) return;
+  checkSource = "topbar";
+  void startCheck();
 });
 
 /** 打开检查弹框先隐藏提醒避免模态叠加，检查确认已准备后才持久关闭。 */
@@ -344,9 +359,10 @@ watch(prepared, value => {
 });
 
 onMounted(() => {
-  unsubscribe = subscribeDesktopUpdateCheckRequested(() => { void consumeCheckRequest(true); });
+  unsubscribe = subscribeDesktopUpdateCheckRequested(() => { void consumeCheckRequest(true, "tray"); });
   unsubscribeProgress = subscribeDesktopUpdateProgress(progress => { updateProgress.value = progress; });
-  void consumeCheckRequest();
+  // 托盘可能在渲染器加载前就发出检查请求，启动时按托盘来源消费一次。
+  void consumeCheckRequest(false, "tray");
 });
 
 onBeforeUnmount(() => {
@@ -400,14 +416,14 @@ onBeforeUnmount(() => {
       <p v-if="prepared && !capabilities.restart" class="update-check__hint">当前版本不支持直接重启更新，请退出并重新启动应用。</p>
       <p v-if="installerError" class="update-check__hint update-check__hint--error" role="alert">{{ installerError }}</p>
       <div class="update-check__actions">
-        <a-button type="link" :disabled="!canClose" @click="openNotes">
+        <a-button type="link" :disabled="!canClose" @click="openNotes" data-analytics-event="desktop_update_check_modal_open_notes">
           <template #icon><ExportOutlined /></template>
           更新日志
         </a-button>
         <div class="update-check__action-buttons">
-          <a-button v-if="primaryAction.kind !== 'close'" :disabled="!canClose" @click="close">{{ prepared ? '稍后' : '关闭' }}</a-button>
-          <a-button v-else-if="!updateInProgress && !restarting && capabilities.check" type="text" @click="startCheck">重新检查</a-button>
-          <a-button :type="updateInProgress ? 'default' : 'primary'" :loading="(restarting && !restartDelayed) || downloadingInstaller" :disabled="primaryAction.disabled" @click="performPrimaryAction">
+          <a-button v-if="primaryAction.kind !== 'close'" :disabled="!canClose" @click="close" data-analytics-event="desktop_update_check_modal_close">{{ prepared ? '稍后' : '关闭' }}</a-button>
+          <a-button v-else-if="!updateInProgress && !restarting && capabilities.check" type="text" @click="startCheck" data-analytics-event="desktop_update_check_modal_start_check">重新检查</a-button>
+          <a-button :type="updateInProgress ? 'default' : 'primary'" :loading="(restarting && !restartDelayed) || downloadingInstaller" :disabled="primaryAction.disabled" @click="performPrimaryAction" data-analytics-event="desktop_update_check_modal_perform_primary_action">
             {{ primaryAction.label }}
           </a-button>
         </div>

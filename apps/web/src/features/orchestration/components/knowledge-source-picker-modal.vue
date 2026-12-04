@@ -385,7 +385,7 @@ function findNodeByPath(nodes: FsTreeNode[], actualPath: string): FsTreeNode | n
       <div class="picker-modal__titlebar">
         <span>{{ pickerTitle }}</span>
         <a-tooltip :title="pickerFullscreenTitle">
-          <a-button size="small" type="text" :aria-label="pickerFullscreenTitle" @click.stop="togglePickerFullscreen">
+          <a-button size="small" type="text" :aria-label="pickerFullscreenTitle" @click.stop="togglePickerFullscreen" data-analytics-event="knowledge_source_picker_modal_toggle_picker_fullscreen">
             <component :is="pickerFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
           </a-button>
         </a-tooltip>
@@ -397,7 +397,7 @@ function findNodeByPath(nodes: FsTreeNode[], actualPath: string): FsTreeNode | n
           <div class="picker-modal__eyebrow">{{ rootLabel }}</div>
           <div class="picker-modal__path">{{ selectedValue || "还没有选中内容" }}</div>
         </div>
-        <button v-if="isDirectoryMode" class="picker-modal__root-btn" type="button" @click="selectRoot">
+        <button v-if="isDirectoryMode" class="picker-modal__root-btn" type="button" @click="selectRoot" data-analytics-event="knowledge_source_picker_modal_select_root">
           选择当前根目录
         </button>
       </div>

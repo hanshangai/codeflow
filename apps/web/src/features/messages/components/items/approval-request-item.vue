@@ -198,7 +198,7 @@ const decline = async () => {
       <div class="msg__approval-prompts-title">计划内容</div>
       <div class="msg__approval-plan-bar">
         <span v-if="planPreview" class="msg__approval-plan-preview">{{ planPreview }}</span>
-        <a-button size="small" type="link" @click="planModalOpen = true">查看计划内容</a-button>
+        <a-button size="small" type="link" @click="planModalOpen = true" data-analytics-event="approval_request_item_plan_modal_open">查看计划内容</a-button>
       </div>
     </template>
 
@@ -210,7 +210,7 @@ const decline = async () => {
 
     <!-- 完整入参（折叠，仅在调试侧栏开启时显示） -->
     <div v-if="!compact && (item.input || exitPlanInfo?.plan) && ui.inspectorVisible" class="msg__approval-details">
-      <button type="button" class="msg__approval-details-toggle" @click="detailsOpen = !detailsOpen">
+      <button type="button" class="msg__approval-details-toggle" @click="detailsOpen = !detailsOpen" data-analytics-event="approval_request_item_details_open">
         <RightOutlined v-if="!detailsOpen" style="font-size: 10px" />
         <DownOutlined v-else style="font-size: 10px" />
         完整参数
@@ -239,12 +239,12 @@ const decline = async () => {
           style="margin-top: 8px"
         />
         <div class="msg__approval-actions">
-          <a-button type="primary" size="small" :loading="busy" :disabled="disabled" @click="submitDecision('accept', selectedChoice)">提交选择</a-button>
+          <a-button type="primary" size="small" :loading="busy" :disabled="disabled" @click="submitDecision('accept', selectedChoice)" data-analytics-event="approval_request_item_submit_decision_accept">提交选择</a-button>
         </div>
       </div>
       <div v-else class="msg__approval-actions">
-        <a-button type="primary" size="small" :loading="busy" :disabled="disabled" @click="accept">同意</a-button>
-        <a-button danger size="small" :loading="busy" :disabled="disabled" @click="decline">拒绝</a-button>
+        <a-button type="primary" size="small" :loading="busy" :disabled="disabled" @click="accept" data-analytics-event="approval_request_item_accept">同意</a-button>
+        <a-button danger size="small" :loading="busy" :disabled="disabled" @click="decline" data-analytics-event="approval_request_item_decline">拒绝</a-button>
       </div>
     </template>
   </div>

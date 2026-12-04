@@ -410,7 +410,7 @@ watch(() => props.active, (active) => { if (active) void load(); });
       description="当前是云端 Web 工作区，脚本无法在本机执行。请在桌面客户端中配置。"
     />
     <a-alert v-else-if="loadError" type="error" show-icon :message="loadError">
-      <template #action><a-button size="small" @click="load">重试</a-button></template>
+      <template #action><a-button size="small" @click="load" data-analytics-event="completion_hook_panel_load">重试</a-button></template>
     </a-alert>
 
     <div class="completion-hook__toolbar">
@@ -454,18 +454,18 @@ macOS:  bash /Users/me/hooks/notify.sh</pre>
               <p><strong>测试运行</strong>：用模拟上下文执行当前表单配置，不写投递记录，也不影响真实任务。</p>
             </div>
           </template>
-          <a-button type="text" size="small" class="completion-hook__info" aria-label="使用说明">
+          <a-button type="text" size="small" class="completion-hook__info" aria-label="使用说明" data-analytics-event="completion_hook_panel_open_guide">
             <InfoCircleOutlined />
           </a-button>
         </a-popover>
       </div>
       <div class="completion-hook__actions">
         <a-tag v-if="activeView === 'runs' && runsHookId" closable @close="clearRunsFilter">会话钩子：{{ runsHookName }}</a-tag>
-        <a-button :loading="activeView === 'runs' ? runsLoading : loading" @click="refresh">
+        <a-button :loading="activeView === 'runs' ? runsLoading : loading" @click="refresh" data-analytics-event="completion_hook_panel_refresh">
           <ReloadOutlined />
           刷新
         </a-button>
-        <a-button type="primary" :disabled="!canUse" @click="openCreate">
+        <a-button type="primary" :disabled="!canUse" @click="openCreate" data-analytics-event="completion_hook_panel_open_create">
           <PlusOutlined />
           新建
         </a-button>
@@ -505,9 +505,9 @@ macOS:  bash /Users/me/hooks/notify.sh</pre>
               </template>
               <template v-else-if="column.key === 'actions'">
                 <a-space>
-                  <a-button size="small" aria-label="编辑" @click="openEdit(record)">编辑</a-button>
-                  <a-button size="small" aria-label="运行记录" @click="openRuns(record)">记录</a-button>
-                  <a-button size="small" danger :loading="deletingId === record.id" aria-label="删除" @click="confirmDelete(record)">删除</a-button>
+                  <a-button size="small" aria-label="编辑" @click="openEdit(record)" data-analytics-event="completion_hook_panel_open_edit">编辑</a-button>
+                  <a-button size="small" aria-label="运行记录" @click="openRuns(record)" data-analytics-event="completion_hook_panel_open_runs">记录</a-button>
+                  <a-button size="small" danger :loading="deletingId === record.id" aria-label="删除" @click="confirmDelete(record)" data-analytics-event="completion_hook_panel_confirm_delete">删除</a-button>
                 </a-space>
               </template>
             </template>
@@ -607,9 +607,9 @@ macOS:  bash /Users/me/hooks/notify.sh</pre>
           </div>
         </a-form-item>
         <a-space class="completion-hook__modal-actions">
-          <a-button type="primary" :loading="saving" :disabled="!canUse" @click="handleSave">保存</a-button>
-          <a-button :loading="testing" :disabled="!canUse || !form.command.trim()" @click="handleTest">测试运行</a-button>
-          <a-button @click="modalOpen = false">取消</a-button>
+          <a-button type="primary" :loading="saving" :disabled="!canUse" @click="handleSave" data-analytics-event="completion_hook_panel_handle_save">保存</a-button>
+          <a-button :loading="testing" :disabled="!canUse || !form.command.trim()" @click="handleTest" data-analytics-event="completion_hook_panel_handle_test">测试运行</a-button>
+          <a-button @click="modalOpen = false" data-analytics-event="completion_hook_panel_modal_open">取消</a-button>
         </a-space>
         <a-alert
           v-if="testResult"

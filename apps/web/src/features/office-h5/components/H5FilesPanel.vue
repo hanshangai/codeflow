@@ -41,7 +41,7 @@ const unavailableDescription = computed(() => workspaceId.value
         <div class="h5-files__empty-icon"><FolderOpenOutlined /></div>
         <strong>{{ unavailableTitle }}</strong>
         <p>{{ unavailableDescription }}</p>
-        <button type="button" @click="emit('open-workspaces')">前往工作区设置</button>
+        <button type="button" @click="emit('open-workspaces')" data-analytics-event="h5_files_panel_open_workspaces">前往工作区设置</button>
       </div>
     </div>
   </section>

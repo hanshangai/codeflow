@@ -37,9 +37,9 @@ async function checkRecovery(): Promise<void> {
     <template #description>
       <div>{{ failure.code === 'CLIENT_DB_LOCK_TIMEOUT' ? '数据库锁等待超时' : '工作区数据保存失败' }}，队列、草稿和会话更新已暂停，现有内容可能不是最新。请查看故障详情，处理后重启应用，再检查恢复状态。</div>
       <div v-if="checkError">{{ checkError }}</div>
-      <a-button type="link" size="small" @click="expanded = !expanded">{{ expanded ? '收起详情' : '查看详情' }}</a-button>
+      <a-button type="link" size="small" @click="expanded = !expanded" data-analytics-event="workspace_persistence_notice_expanded">{{ expanded ? '收起详情' : '查看详情' }}</a-button>
     </template>
-    <template #action><a-button size="small" :loading="checking" @click="checkRecovery">检查恢复状态</a-button></template>
+    <template #action><a-button size="small" :loading="checking" @click="checkRecovery" data-analytics-event="workspace_persistence_notice_check_recovery">检查恢复状态</a-button></template>
   </a-alert>
   <a-modal v-if="failure" :open="expanded" title="工作区故障详情" :width="'min(720px, calc(100vw - 24px))'"
     :footer="null" :body-style="{ maxHeight: 'calc(100dvh - 180px)', overflow: 'auto', overflowWrap: 'anywhere' }" @cancel="expanded = false">

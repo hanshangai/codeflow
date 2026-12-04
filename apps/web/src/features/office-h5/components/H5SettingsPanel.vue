@@ -65,31 +65,31 @@ function setTheme(mode: ThemeMode): void {
     <div class="h5-settings__scroll">
       <section class="h5-settings__section">
         <div class="h5-settings__group" aria-label="工作台设置">
-          <button v-if="config.isDesktop" type="button" @click="navigateSetting('scheduled-tasks')">
+          <button v-if="config.isDesktop" type="button" @click="navigateSetting('scheduled-tasks')" data-analytics-event="h5_settings_panel_navigate_setting_scheduled_tasks">
             <span class="h5-settings__row-icon"><Clock3 /></span>
             <span class="h5-settings__row-copy"><strong>定时任务</strong></span>
           </button>
-          <button v-if="config.isDesktop" type="button" @click="navigateSetting('app-update')">
+          <button v-if="config.isDesktop" type="button" @click="navigateSetting('app-update')" data-analytics-event="h5_settings_panel_navigate_setting_app_update">
             <span class="h5-settings__row-icon"><RefreshCw /></span>
             <span class="h5-settings__row-copy"><strong>应用更新</strong></span>
           </button>
-          <button type="button" @click="navigateSetting('workspaces')">
+          <button type="button" @click="navigateSetting('workspaces')" data-analytics-event="h5_settings_panel_navigate_setting_workspaces">
             <span class="h5-settings__row-icon h5-settings__row-icon--workspace"><PanelsTopLeft /></span>
             <span class="h5-settings__row-copy"><strong>工作区管理</strong><small>{{ workspaceLabel }}</small></span>
           </button>
-          <button type="button" :disabled="!(config.connected || isDesktopWorkspace(config, config.workspaceId))" @click="navigateSetting('engine-keys')">
+          <button type="button" :disabled="!(config.connected || isDesktopWorkspace(config, config.workspaceId))" @click="navigateSetting('engine-keys')" data-analytics-event="h5_settings_panel_navigate_setting_engine_keys">
             <span class="h5-settings__row-icon h5-settings__row-icon--keys"><KeyRound /></span>
             <span class="h5-settings__row-copy"><strong>模型与密钥</strong><small>引擎密钥配置</small></span>
           </button>
-          <button type="button" :disabled="!config.userSummary" @click="navigateSetting('relay-self-usage')">
+          <button type="button" :disabled="!config.userSummary" @click="navigateSetting('relay-self-usage')" data-analytics-event="h5_settings_panel_navigate_setting_relay_self_usage">
             <span class="h5-settings__row-icon h5-settings__row-icon--usage"><ChartNoAxesCombined /></span>
             <span class="h5-settings__row-copy"><strong>流量统计</strong><small>余额、用量与消费趋势</small></span>
           </button>
-          <button type="button" :disabled="!config.userSummary" @click="navigateSetting('orders')">
+          <button type="button" :disabled="!config.userSummary" @click="navigateSetting('orders')" data-analytics-event="h5_settings_panel_navigate_setting_orders">
             <span class="h5-settings__row-icon h5-settings__row-icon--orders"><ReceiptText /></span>
             <span class="h5-settings__row-copy"><strong>支付订单</strong><small>订单记录与发票</small></span>
           </button>
-          <button type="button" :disabled="!config.connected" @click="navigateSetting('message-notifications')">
+          <button type="button" :disabled="!config.connected" @click="navigateSetting('message-notifications')" data-analytics-event="h5_settings_panel_navigate_setting_message_notifications">
             <span class="h5-settings__row-icon h5-settings__row-icon--notifications"><BellRing /></span>
             <span class="h5-settings__row-copy"><strong>消息通知</strong><small>{{ config.connected ? '提醒方式与接收范围' : '连接服务后可设置' }}</small></span>
           </button>
@@ -98,7 +98,7 @@ function setTheme(mode: ThemeMode): void {
 
       <section class="h5-settings__section">
         <div class="h5-settings__group" aria-label="个人中心">
-          <button type="button" @click="emit('account', 'overview')">
+          <button type="button" @click="emit('account', 'overview')" data-analytics-event="h5_settings_panel_account">
             <span class="h5-settings__row-icon h5-settings__row-icon--profile"><UserRound /></span>
             <span class="h5-settings__row-copy"><strong>个人信息</strong><small>头像、姓名、手机号与账号 Key</small></span>
           </button>
@@ -114,14 +114,14 @@ function setTheme(mode: ThemeMode): void {
             :aria-pressed="ui.themeMode === option.key"
             :class="{ active: ui.themeMode === option.key }"
             @click="setTheme(option.key)"
-          >
+           data-analytics-event="h5_settings_panel_set_theme">
             <span>{{ option.label }}</span>
           </button>
         </div>
       </section>
 
       <section class="h5-settings__section h5-settings__section--logout">
-        <button type="button" :disabled="!config.userSummary" @click="emit('logout')">
+        <button type="button" :disabled="!config.userSummary" @click="emit('logout')" data-analytics-event="h5_settings_panel_logout">
           <LogOut :size="18" :stroke-width="1.75" />
           <span>退出登录</span>
         </button>

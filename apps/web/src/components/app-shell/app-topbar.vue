@@ -1150,7 +1150,7 @@ function openInAppNotice(notice: ActiveInAppNoticeItem): void {
         </a-tooltip>
       </div>
       <div v-if="canShowPrimaryNavigation" class="app-topbar__view-switch">
-        <button class="app-topbar__view-tab" :class="{ 'app-topbar__view-tab--active': shell.ui.mainView === 'chat' }" @click="toggleChatEntry">
+        <button class="app-topbar__view-tab" :class="{ 'app-topbar__view-tab--active': shell.ui.mainView === 'chat' }" @click="toggleChatEntry" data-analytics-event="app_topbar_toggle_chat_entry">
           <MessageOutlined style="font-size: 13px" />
           会话
         </button>
@@ -1158,7 +1158,7 @@ function openInAppNotice(notice: ActiveInAppNoticeItem): void {
           class="app-topbar__view-tab"
           :class="{ 'app-topbar__view-tab--active': workspaceEntryActive }"
           @click="toggleWorkspaceEntry"
-        >
+         data-analytics-event="app_topbar_toggle_workspace_entry">
           <NodeIndexOutlined style="font-size: 13px" />
           编排
         </button>
@@ -1167,7 +1167,7 @@ function openInAppNotice(notice: ActiveInAppNoticeItem): void {
           class="app-topbar__view-tab"
           :class="{ 'app-topbar__view-tab--active': assetsEntryActive }"
           @click="toggleAssetsEntry"
-        >
+         data-analytics-event="app_topbar_toggle_assets_entry">
           <ClusterOutlined style="font-size: 13px" />
           资产
         </button>
@@ -1176,7 +1176,7 @@ function openInAppNotice(notice: ActiveInAppNoticeItem): void {
           class="app-topbar__view-tab"
           :class="{ 'app-topbar__view-tab--active': shell.ui.mainView === 'knowledge' }"
           @click="toggleKnowledgeEntry"
-        >
+         data-analytics-event="app_topbar_toggle_knowledge_entry">
           <BookOutlined style="font-size: 13px" />
           规格
         </button>
@@ -1186,7 +1186,7 @@ function openInAppNotice(notice: ActiveInAppNoticeItem): void {
           class="app-topbar__view-tab"
           :class="{ 'app-topbar__view-tab--active': orchestrationMetricsEntryActive }"
           @click="openOrchestrationMetrics"
-        >
+         data-analytics-event="app_topbar_open_orchestration_metrics">
           <BarChartOutlined style="font-size: 13px" />
           度量
         </button>
@@ -1196,7 +1196,7 @@ function openInAppNotice(notice: ActiveInAppNoticeItem): void {
           class="app-topbar__view-tab"
           :class="{ 'app-topbar__view-tab--active': systemEntryActive }"
           @click="openAdmin"
-        >
+         data-analytics-event="app_topbar_open_admin">
           <SettingOutlined style="font-size: 13px" />
           设置
         </button>
@@ -1210,7 +1210,7 @@ function openInAppNotice(notice: ActiveInAppNoticeItem): void {
           class="app-topbar__notice-item"
           :title="currentInAppNotice.content"
           @click="openInAppNotice(currentInAppNotice)"
-        >
+         data-analytics-event="app_topbar_open_in_app_notice">
           <BellOutlined class="app-topbar__notice-icon" />
           <span class="app-topbar__notice-text">{{ currentInAppNotice.content }}</span>
         </button>
@@ -1220,12 +1220,12 @@ function openInAppNotice(notice: ActiveInAppNoticeItem): void {
           :title="IN_APP_NOTICE_CLOSE_TITLE"
           :aria-label="IN_APP_NOTICE_CLOSE_TITLE"
           @click.stop="dismissInAppNotice(currentInAppNotice, $event)"
-        >
+         data-analytics-event="app_topbar_dismiss_in_app_notice">
           <CloseOutlined />
         </button>
       </div>
       <span class="app-topbar__spacer" />
-      <button v-if="canShowExplorerToggle" class="app-topbar__view-tab" :class="{ 'app-topbar__view-tab--active': shell.ui.explorerPanelVisible }" title="文件" aria-label="文件" @click="shell.ui.toggleExplorerPanel()">
+      <button v-if="canShowExplorerToggle" class="app-topbar__view-tab" :class="{ 'app-topbar__view-tab--active': shell.ui.explorerPanelVisible }" title="文件" aria-label="文件" @click="shell.ui.toggleExplorerPanel()" data-analytics-event="app_topbar_toggle_explorer_panel">
         <FolderOutlined style="font-size: 13px" />
         文件
       </button>
@@ -1244,9 +1244,9 @@ function openInAppNotice(notice: ActiveInAppNoticeItem): void {
             <div class="topbar-client-popover">
               <div class="topbar-client-popover__tip">独立 Client 已停止安装和更新。请在原电脑上安装桌面版，并按启动提示确认迁移。</div>
               <div class="topbar-client-popover__actions">
-                <a-button type="primary" size="small" @click="openDownloadPage()">下载桌面版</a-button>
+                <a-button type="primary" size="small" @click="openDownloadPage()" data-analytics-event="app_topbar_open_download_page">下载桌面版</a-button>
                 <a href="/download#migration" @click.prevent="openDownloadPage('#migration')">迁移说明</a>
-                <a-button size="small" @click="openClientManagement">Client 管理</a-button>
+                <a-button size="small" @click="openClientManagement" data-analytics-event="app_topbar_open_client_management">Client 管理</a-button>
               </div>
             </div>
           </template>
@@ -1255,7 +1255,7 @@ function openInAppNotice(notice: ActiveInAppNoticeItem): void {
             :class="clientButtonClass"
             :title="clientButtonTitle"
             @click="handleClientButtonClick"
-          >
+           data-analytics-event="app_topbar_handle_client_button_click">
             <DesktopOutlined :class="clientIconClass" />
             {{ clientButtonLabel }}
           </button>
@@ -1303,8 +1303,8 @@ function openInAppNotice(notice: ActiveInAppNoticeItem): void {
               <a-alert v-if="props.shell.desktopAccountFailureDescription" type="error" show-icon
                 message="账号关联失败" :description="props.shell.desktopAccountFailureDescription" />
               <div class="topbar-client-popover__actions">
-                <a-button size="small" type="primary" @click="openAppUpdate">应用更新</a-button>
-                <a-button v-if="props.shell.desktopAccountFailureDescription" size="small" @click="props.shell.syncDesktopAccount(true)">重试关联</a-button>
+                <a-button size="small" type="primary" @click="openAppUpdate" data-analytics-event="app_topbar_open_app_update">应用更新</a-button>
+                <a-button v-if="props.shell.desktopAccountFailureDescription" size="small" @click="props.shell.syncDesktopAccount(true)" data-analytics-event="app_topbar_sync_desktop_account">重试关联</a-button>
               </div>
             </div>
           </template>
@@ -1312,6 +1312,7 @@ function openInAppNotice(notice: ActiveInAppNoticeItem): void {
             class="app-topbar__view-tab app-topbar__client-btn"
             :class="clientButtonClass"
             :title="clientButtonTitle"
+            data-analytics-event="app_topbar_open_desktop_local_status"
           >
             <DesktopOutlined :class="clientIconClass" />
             {{ clientButtonLabel }}
@@ -1323,7 +1324,7 @@ function openInAppNotice(notice: ActiveInAppNoticeItem): void {
           :class="clientButtonClass"
           :title="clientButtonTitle"
           @click="handleClientButtonClick"
-        >
+         data-analytics-event="app_topbar_handle_client_button_click">
           <DesktopOutlined :class="clientIconClass" />
           {{ clientButtonLabel }}
         </button>
@@ -1346,6 +1347,7 @@ function openInAppNotice(notice: ActiveInAppNoticeItem): void {
                 type="button"
                 class="topbar-reminder__action"
                 @click.stop="reminderSelectionMode ? toggleAllReminderItems() : toggleReminderSelectionMode()"
+                data-analytics-event="app_topbar_toggle_reminder_items_selection"
               >
                 {{ reminderSelectionMode ? (allVisibleReminderSelected ? "清空" : "全选") : "多选" }}
               </button>
@@ -1355,7 +1357,7 @@ function openInAppNotice(notice: ActiveInAppNoticeItem): void {
                 class="topbar-reminder__action topbar-reminder__action--danger"
                 :disabled="!selectedReminderIds.length || reminderIgnoreLoading"
                 @click.stop="ignoreSelectedReminderItems"
-              >
+               data-analytics-event="app_topbar_ignore_selected_reminder_items">
                 {{ reminderIgnoreLoading ? "清掉中..." : "清掉所选" }}
               </button>
               <button
@@ -1363,7 +1365,7 @@ function openInAppNotice(notice: ActiveInAppNoticeItem): void {
                 type="button"
                 class="topbar-reminder__action"
                 @click.stop="toggleReminderSelectionMode"
-              >
+               data-analytics-event="app_topbar_toggle_reminder_selection_mode">
                 完成
               </button>
               <button
@@ -1372,10 +1374,10 @@ function openInAppNotice(notice: ActiveInAppNoticeItem): void {
                 class="topbar-reminder__action topbar-reminder__action--danger"
                 :disabled="reminderIgnoreLoading"
                 @click.stop="confirmClearAllReminderItems"
-              >
+               data-analytics-event="app_topbar_confirm_clear_all_reminder_items">
                 {{ reminderIgnoreLoading ? "清除中..." : "清除全部" }}
               </button>
-              <button type="button" class="topbar-reminder__action" @click.stop="closeReminderPopover">关闭</button>
+              <button type="button" class="topbar-reminder__action" @click.stop="closeReminderPopover" data-analytics-event="app_topbar_close_reminder_popover">关闭</button>
             </div>
           </div>
         </template>
@@ -1399,7 +1401,7 @@ function openInAppNotice(notice: ActiveInAppNoticeItem): void {
                       'topbar-reminder__item--selected': isReminderItemSelected(item),
                     }"
                     @click="handleReminderItemClick(item)"
-                  >
+                   data-analytics-event="app_topbar_handle_reminder_item_click">
                     <div class="topbar-reminder__item-head">
                       <span
                         v-if="reminderSelectionMode"
@@ -1424,6 +1426,7 @@ function openInAppNotice(notice: ActiveInAppNoticeItem): void {
           title="待办"
           aria-label="待办"
           :class="{ 'app-topbar__view-tab--active': reminderPopoverOpen }"
+          data-analytics-event="app_topbar_open_reminder_popover"
         >
           <BellOutlined style="font-size: 13px" />
           待办
@@ -1449,7 +1452,7 @@ function openInAppNotice(notice: ActiveInAppNoticeItem): void {
         type="primary"
         size="small"
         @click="shell.openDesktopAuthModal()"
-      >
+       data-analytics-event="app_topbar_open_desktop_auth_modal">
         登录
       </a-button>
       <UserMenuTrigger

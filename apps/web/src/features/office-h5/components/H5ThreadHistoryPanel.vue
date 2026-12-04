@@ -93,10 +93,10 @@ async function loadEarlierMessages(): Promise<void> {
       <label class="h5-thread-history__search">
         <SearchOutlined />
         <input v-model="query" type="search" autocomplete="off" placeholder="搜索当前会话中的消息" />
-        <button v-if="query" type="button" @click="query = ''">清除</button>
+        <button v-if="query" type="button" @click="query = ''" data-analytics-event="h5_thread_history_panel_query">清除</button>
       </label>
       <div class="h5-thread-history__scopes" role="group" aria-label="历史消息日期范围">
-        <button v-for="item in DATE_SCOPE_OPTIONS" :key="item.key" type="button" :class="{ active: dateScope === item.key }" @click="selectDateScope(item.key)">
+        <button v-for="item in DATE_SCOPE_OPTIONS" :key="item.key" type="button" :class="{ active: dateScope === item.key }" @click="selectDateScope(item.key)" data-analytics-event="h5_thread_history_panel_select_date_scope">
           <CalendarOutlined v-if="item.key === 'custom'" />{{ item.label }}
         </button>
       </div>
@@ -110,11 +110,11 @@ async function loadEarlierMessages(): Promise<void> {
     <div class="h5-thread-history__results">
       <div v-if="hasMore || loadError" class="h5-thread-history__range">
         <span>{{ loadError || "当前搜索已加载的消息" }}</span>
-        <button v-if="hasMore" type="button" :disabled="loadingMore" @click="loadEarlierMessages">
+        <button v-if="hasMore" type="button" :disabled="loadingMore" @click="loadEarlierMessages" data-analytics-event="h5_thread_history_panel_load_earlier_messages">
           {{ loadingMore ? "加载中" : "加载更早消息" }}
         </button>
       </div>
-      <button v-for="item in results" :key="String(item.id)" type="button" @click="emit('locate', String(item.id))">
+      <button v-for="item in results" :key="String(item.id)" type="button" @click="emit('locate', String(item.id))" data-analytics-event="h5_thread_history_panel_locate">
         <span class="h5-thread-history__avatar" :class="{ user: item.role === 'user' }">{{ item.role === 'user' ? '我' : 'CF' }}</span>
         <span><strong>{{ item.role === 'user' ? '我' : 'CodeFlow' }}</strong><small>{{ formatMessageTime(item.createdAt) }}</small><p>{{ item.text }}</p></span>
       </button>

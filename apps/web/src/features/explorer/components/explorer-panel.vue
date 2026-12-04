@@ -338,10 +338,10 @@ watch(
         </span>
         <template v-if="editorDraft">
           <span v-if="editorDirty" class="explorer-panel__dirty">未保存</span>
-          <a-button v-if="editorDirty" size="small" type="text" class="explorer-panel__raw-btn" title="放弃修改" @click="discardPreviewEdits">
+          <a-button v-if="editorDirty" size="small" type="text" class="explorer-panel__raw-btn" title="放弃修改" @click="discardPreviewEdits" data-analytics-event="explorer_panel_discard_preview_edits">
             <RollbackOutlined />
           </a-button>
-          <a-button size="small" type="text" class="explorer-panel__raw-btn" title="保存 (Ctrl+S)" :loading="savingEdits" :disabled="!editorDirty" @click="savePreviewEdits">
+          <a-button size="small" type="text" class="explorer-panel__raw-btn" title="保存 (Ctrl+S)" :loading="savingEdits" :disabled="!editorDirty" @click="savePreviewEdits" data-analytics-event="explorer_panel_save_preview_edits">
             <SaveOutlined />
           </a-button>
         </template>
@@ -351,7 +351,7 @@ watch(
           type="text"
           class="explorer-panel__raw-btn"
           @click="showRawMarkdown = !showRawMarkdown"
-        >
+         data-analytics-event="explorer_panel_show_raw_markdown">
           <EyeOutlined v-if="showRawMarkdown" />
           <CodeOutlined v-else />
           {{ showRawMarkdown ? '预览' : '原文' }}
@@ -363,7 +363,7 @@ watch(
           class="explorer-panel__raw-btn"
           :title="diffInline ? '左右对比' : '上下对比'"
           @click="diffInline = !diffInline"
-        >
+         data-analytics-event="explorer_panel_diff_inline">
           <ColumnWidthOutlined v-if="diffInline" />
           <ColumnHeightOutlined v-else />
           {{ diffInline ? '左右对比' : '上下对比' }}
@@ -375,7 +375,7 @@ watch(
           class="explorer-panel__raw-btn"
           :title="diffHideUnchanged ? '显示全文' : '只看差异'"
           @click="diffHideUnchanged = !diffHideUnchanged"
-        >
+         data-analytics-event="explorer_panel_diff_hide_unchanged">
           <ExpandOutlined v-if="diffHideUnchanged" />
           <CompressOutlined v-else />
           {{ diffHideUnchanged ? '显示全文' : '只看差异' }}
@@ -387,6 +387,7 @@ watch(
           class="explorer-panel__raw-btn"
           title="上一处差异"
           @click="diffViewerRef?.goToPrevDiff()"
+          data-analytics-event="explorer_panel_go_to_prev_diff"
         >
           <UpOutlined />
           上一处
@@ -398,16 +399,17 @@ watch(
           class="explorer-panel__raw-btn"
           title="下一处差异"
           @click="diffViewerRef?.goToNextDiff()"
+          data-analytics-event="explorer_panel_go_to_next_diff"
         >
           <DownOutlined />
           下一处
         </a-button>
         <template v-if="canZoom">
-          <a-button size="small" type="text" class="explorer-panel__raw-btn" title="缩小" :disabled="!canZoomOut" @click="zoomOut">
+          <a-button size="small" type="text" class="explorer-panel__raw-btn" title="缩小" :disabled="!canZoomOut" @click="zoomOut" data-analytics-event="explorer_panel_zoom_out">
             <MinusOutlined />
           </a-button>
-          <a-button size="small" type="text" class="explorer-panel__raw-btn" title="重置缩放" @click="resetZoom">{{ scaleLabel }}</a-button>
-          <a-button size="small" type="text" class="explorer-panel__raw-btn" title="放大" :disabled="!canZoomIn" @click="zoomIn">
+          <a-button size="small" type="text" class="explorer-panel__raw-btn" title="重置缩放" @click="resetZoom" data-analytics-event="explorer_panel_reset_zoom">{{ scaleLabel }}</a-button>
+          <a-button size="small" type="text" class="explorer-panel__raw-btn" title="放大" :disabled="!canZoomIn" @click="zoomIn" data-analytics-event="explorer_panel_zoom_in">
             <PlusOutlined />
           </a-button>
         </template>

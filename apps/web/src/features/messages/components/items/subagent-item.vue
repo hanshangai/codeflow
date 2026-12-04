@@ -72,7 +72,7 @@ function isMobileViewport(): boolean {
           size="small"
           type="link"
           @click.stop="detailPopOpen = true"
-        >查看 ({{ item.children.length }})</a-button>
+         data-analytics-event="subagent_item_detail_pop_open">查看 ({{ item.children.length }})</a-button>
         <a-popover
           v-else-if="item.children?.length"
           :open="detailPopOpen"
@@ -92,7 +92,7 @@ function isMobileViewport(): boolean {
               </div>
             </div>
           </template>
-          <a-button size="small" type="link" @click.stop>查看 ({{ item.children.length }})</a-button>
+          <a-button size="small" type="link" @click.stop data-analytics-event="subagent_item_detail_pop_open">查看 ({{ item.children.length }})</a-button>
         </a-popover>
         <span v-if="usageText" class="msg__hint-inline subagent-item__usage-inline">{{ usageText }}</span>
         <CheckCircleFilled v-if="item.status === 'completed'" class="msg__status-icon msg__status-icon--done" />
@@ -107,12 +107,12 @@ function isMobileViewport(): boolean {
       <!-- 完整参数（仅在调试侧栏开启时显示） -->
       <div v-if="ui.inspectorVisible" class="msg__approval-details">
         <div style="display: flex; justify-content: space-between; align-items: center;">
-          <button type="button" class="msg__approval-details-toggle" @click="detailsOpen = !detailsOpen">
+          <button type="button" class="msg__approval-details-toggle" @click="detailsOpen = !detailsOpen" data-analytics-event="subagent_item_details_open">
             <RightOutlined v-if="!detailsOpen" style="font-size: 10px" />
             <DownOutlined v-else style="font-size: 10px" />
             完整参数
           </button>
-          <button v-show="detailsOpen" type="button" class="msg__mini-btn" @click.stop="copyDetails">
+          <button v-show="detailsOpen" type="button" class="msg__mini-btn" @click.stop="copyDetails" data-analytics-event="subagent_item_copy_details">
             {{ copyingDetails ? "..." : "复制 JSON" }}
           </button>
         </div>

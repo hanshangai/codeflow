@@ -134,6 +134,7 @@ function onSheetChange(event: Event): void {
               @dblclick="openCellDetail(rowIndex, column, row[column])"
               @keydown.enter.prevent="openCellDetail(rowIndex, column, row[column])"
               @keydown.space.prevent="openCellDetail(rowIndex, column, row[column])"
+              data-analytics-event="spreadsheet_preview_open_cell_detail"
             >
               {{ cellText(row[column]) }}
             </td>
@@ -161,7 +162,7 @@ function onSheetChange(event: Event): void {
         <div class="spreadsheet-preview__cell-title">
           <span>{{ preview.sheetName }} · {{ selectedCell?.address }}</span>
           <a-tooltip title="复制" placement="bottom" :overlay-style="{ zIndex: CELL_DETAIL_MODAL_Z_INDEX + 1 }">
-            <a-button size="small" type="text" aria-label="复制" :disabled="copyingCell" @click="copySelectedCell">
+            <a-button size="small" type="text" aria-label="复制" :disabled="copyingCell" @click="copySelectedCell" data-analytics-event="spreadsheet_preview_copy_selected_cell">
               <CopyOutlined />
             </a-button>
           </a-tooltip>

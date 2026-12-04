@@ -16,6 +16,22 @@ export function currentDesktopPlatform() {
   throw new Error(`DESKTOP_BUILD_PLATFORM_UNSUPPORTED: ${process.platform}/${process.arch}`);
 }
 
+/** 生产桌面 Web 产物必须内联统计站点 ID，避免构建漏配后静默无数据。 */
+export async function assertBaiduSiteIdIncluded(directory, siteId) {
+  const expected = String(siteId ?? "").trim();
+  if (!/^[a-f0-9]{32}$/iu.test(expected)) throw new Error("DESKTOP_WEB_BAIDU_SITE_ID_REQUIRED");
+  const visit = async current => {
+    for (const entry of await fs.readdir(current, { withFileTypes: true })) {
+      const target = path.join(current, entry.name);
+      if (entry.isDirectory()) { if (await visit(target)) return true; continue; }
+      if (!/\.(?:js|html|json)$/iu.test(entry.name)) continue;
+      if ((await fs.readFile(target)).toString("utf8").includes(expected)) return true;
+    }
+    return false;
+  };
+  if (!await visit(directory)) throw new Error("DESKTOP_WEB_BAIDU_SITE_ID_MISSING");
+}
+
 /** 按环境固定账号域名；测试与生产均使用 TLS。 */
 export function resolveDesktopWebBuildEnv(plan, baseEnv = process.env) {
   const origins = { test: "wss://codeflow-test.hanshangai.com", production: "wss://codeflowai.cn" };
@@ -202,6 +218,10 @@ export async function buildDesktopResources({ root, plan, outputDir, privateKeyF
       const failures = builds.filter(result => result.status === "rejected").map(result => result.reason);
       if (failures.length === 1) throw failures[0];
       if (failures.length) throw new AggregateError(failures, `DESKTOP_BUILD_FAILED: ${failures.map(error => error.message).join("; ")}`);
+      if (process.env.CODEFLOWAI_DESKTOP_REQUIRE_BAIDU_SITE_ID === "1") {
+        const siteId = String(webEnv.VITE_CODEFLOWAI_BAIDU_SITE_ID ?? "").trim();
+        await phase("analytics", () => assertBaiduSiteIdIncluded(path.join(root, "apps/web/dist"), siteId));
+      }
       await phase("desktop", () => run("pnpm", ["-C", "apps/desktop", "build"], { cwd: root }));
     }
     // shared 构建后才加载，支持干净检出。

@@ -22,7 +22,7 @@ function selectStep(index: number): void {
     <header class="section-head"><span class="eyebrow">从一个真实需求开始</span><h2>从想法到改动，放在一个工作台里</h2><p>少切换工具，把注意力留给问题本身。</p></header>
     <div class="demo__controls" role="group" aria-label="选择功能演示步骤">
       <button v-for="(step, index) in steps" :key="step.label" type="button" :aria-pressed="selected === index"
-        aria-controls="demo-panel" @click="selectStep(index)">{{ step.label }}</button>
+        aria-controls="demo-panel" @click="selectStep(index)" data-analytics-event="task_demo_section_select_step">{{ step.label }}</button>
     </div>
     <div id="demo-panel" class="demo__panel" aria-live="polite">
       <div class="demo__copy"><span class="eyebrow">{{ steps[selected]!.label }}</span><h3>{{ steps[selected]!.title }}</h3><p>{{ steps[selected]!.description }}</p></div>

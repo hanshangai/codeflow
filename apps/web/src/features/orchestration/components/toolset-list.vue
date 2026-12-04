@@ -309,7 +309,7 @@ function confirmDelete(toolsetId: ToolsetId, name: string, event?: Event) {
         <div class="tool-sidebar__search-actions" aria-label="工具操作">
           <a-tooltip v-if="showCreateButton" title="新建自定义工具">
             <span class="tool-sidebar__tooltip-wrap">
-              <button class="tool-sidebar__icon-action tool-sidebar__icon-action--primary" type="button" aria-label="新建自定义工具" :disabled="props.locked" @click="createToolset">
+              <button class="tool-sidebar__icon-action tool-sidebar__icon-action--primary" type="button" aria-label="新建自定义工具" :disabled="props.locked" @click="createToolset" data-analytics-event="toolset_list_create_toolset">
                 <PlusOutlined />
               </button>
             </span>
@@ -322,7 +322,7 @@ function confirmDelete(toolsetId: ToolsetId, name: string, event?: Event) {
                 :aria-label="importing ? '导入中' : '导入工具资产'"
                 :disabled="props.locked || importing"
                 @click="triggerImport"
-              >
+               data-analytics-event="toolset_list_trigger_import">
                 <ImportOutlined />
               </button>
             </span>
@@ -335,13 +335,13 @@ function confirmDelete(toolsetId: ToolsetId, name: string, event?: Event) {
                 aria-label="导出工具资产"
                 :disabled="props.locked"
                 @click="openExportModal"
-              >
+               data-analytics-event="toolset_list_open_export_modal">
                 <ExportOutlined />
               </button>
             </span>
           </a-tooltip>
           <span class="tool-sidebar__tooltip-wrap">
-            <button class="tool-sidebar__icon-action" type="button" aria-label="刷新工具列表" @click="refreshToolsetList">
+            <button class="tool-sidebar__icon-action" type="button" aria-label="刷新工具列表" @click="refreshToolsetList" data-analytics-event="toolset_list_refresh_toolset_list">
               <!-- 刷新中换成 3/4 圆弧 loading：4 段均匀弧与圆环箭头自转在小尺寸下都看不出转动。 -->
               <Loading3QuartersOutlined v-if="refreshing" spin />
               <ReloadOutlined v-else />
@@ -364,7 +364,7 @@ function confirmDelete(toolsetId: ToolsetId, name: string, event?: Event) {
         @keydown="onToolsetKeydown(toolset.id, $event)"
         role="button"
         tabindex="0"
-      >
+       data-analytics-event="toolset_list_select_toolset">
         <span class="tool-sidebar__item-icon" aria-hidden="true"><ToolOutlined /></span>
         <div class="tool-sidebar__item-body">
           <div class="tool-sidebar__item-name">
@@ -383,13 +383,13 @@ function confirmDelete(toolsetId: ToolsetId, name: string, event?: Event) {
             :disabled="props.copyingBuiltinAssetId === toolset.id"
             :aria-label="`复制 ${toolset.name} 为个人资产`"
             @click.stop="emit('copy-builtin', toolset.id)"
-          >
+           data-analytics-event="toolset_list_copy_builtin">
             <Loading3QuartersOutlined v-if="props.copyingBuiltinAssetId === toolset.id" spin />
             <CopyOutlined v-else />
           </button>
         </a-tooltip>
         <a-dropdown v-if="!props.maintenanceForbidden && !orch.assetListHostIds.toolset.includes(toolset.id) && toolset.kind !== 'builtin'" :trigger="['click']">
-          <button type="button" class="tool-sidebar__menu" aria-label="更多" @click.stop>⋯</button>
+          <button type="button" class="tool-sidebar__menu" aria-label="更多" @click.stop data-analytics-event="toolset_list_open_more_menu">⋯</button>
           <template #overlay>
             <a-menu>
               <a-menu-item @click="assetGroupBarRef?.openMoveGroup(toolset)"><template #icon><SwapOutlined /></template>切换分组</a-menu-item>
@@ -420,7 +420,7 @@ function confirmDelete(toolsetId: ToolsetId, name: string, event?: Event) {
         </div>
 
         <div class="tool-sidebar__bundle-toolbar">
-          <button class="tool-sidebar__ghost-btn orch-action-btn" type="button" :disabled="!exportableToolsetCount" @click="toggleAllExportToolsets">
+          <button class="tool-sidebar__ghost-btn orch-action-btn" type="button" :disabled="!exportableToolsetCount" @click="toggleAllExportToolsets" data-analytics-event="toolset_list_toggle_all_export_toolsets">
             {{ allExportableToolsetSelected ? "取消全选" : "全选" }}
           </button>
           <span>已选 {{ exportToolsetIds.length }} / {{ exportableToolsetCount }}</span>
@@ -453,8 +453,8 @@ function confirmDelete(toolsetId: ToolsetId, name: string, event?: Event) {
         </div>
 
         <div class="tool-sidebar__bundle-footer">
-          <button class="tool-sidebar__ghost-btn orch-action-btn" :disabled="exporting" @click="exportModalOpen = false">取消</button>
-          <button class="orch-action-btn orch-action-btn--primary" :disabled="exporting" @click="onExportBundle">
+          <button class="tool-sidebar__ghost-btn orch-action-btn" :disabled="exporting" @click="exportModalOpen = false" data-analytics-event="toolset_list_export_modal_open">取消</button>
+          <button class="orch-action-btn orch-action-btn--primary" :disabled="exporting" @click="onExportBundle" data-analytics-event="toolset_list_on_export_bundle">
             {{ exporting ? "导出中..." : "开始导出" }}
           </button>
         </div>

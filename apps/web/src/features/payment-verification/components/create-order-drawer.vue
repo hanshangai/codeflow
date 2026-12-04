@@ -55,8 +55,8 @@ watch(
     </div>
     <template #footer>
       <div class="payment-verification__drawer-actions">
-        <a-button @click="emit('close')">取消</a-button>
-        <a-button type="primary" :loading="submitting" @click="emit('submit', { remark })">
+        <a-button @click="emit('close')" data-analytics-event="create_order_drawer_close">取消</a-button>
+        <a-button type="primary" :loading="submitting" @click="emit('submit', { remark })" data-analytics-event="create_order_drawer_submit">
           确认创建
         </a-button>
       </div>

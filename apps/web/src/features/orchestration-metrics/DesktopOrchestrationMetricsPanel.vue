@@ -82,7 +82,7 @@ onActivated(() => {
   <section class="desktop-metrics" aria-label="本机编排度量">
     <div class="desktop-metrics__toolbar">
       <a-select v-model:value="selectedWorkspaceId" :options="workspaceOptions" :disabled="!workspaceOptions.length" placeholder="选择本机工作区" aria-label="本机工作区" class="desktop-metrics__workspace" />
-      <a-button :loading="state.loading" :disabled="!selectedWorkspaceId" @click="refresh">刷新</a-button>
+      <a-button :loading="state.loading" :disabled="!selectedWorkspaceId" @click="refresh" data-analytics-event="desktop_orchestration_metrics_panel_refresh">刷新</a-button>
     </div>
     <div class="desktop-metrics__scroll">
       <a-alert type="info" show-icon message="本机运行事实" description="仅统计此设备、所选工作区已加载的编排记录。可在未登录或 Server 断连时读取；Token 为已记录用量，账单与账号汇总请切换云端分析。" />
@@ -127,7 +127,7 @@ onActivated(() => {
           </a-collapse-panel>
         </a-collapse>
       </template>
-      <div v-if="lastPage?.hasMore" class="desktop-metrics__more"><a-button :loading="state.loading" :disabled="Boolean(state.error)" @click="load">加载更多运行记录</a-button></div>
+      <div v-if="lastPage?.hasMore" class="desktop-metrics__more"><a-button :loading="state.loading" :disabled="Boolean(state.error)" @click="load" data-analytics-event="desktop_orchestration_metrics_panel_load">加载更多运行记录</a-button></div>
     </div>
   </section>
 </template>

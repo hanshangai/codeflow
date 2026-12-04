@@ -517,7 +517,7 @@ function resolveSuccessMessage(action: FeedbackAction, targetNodeId: string | nu
                 <p v-for="line in dialogHelpLines" :key="line">{{ line }}</p>
               </div>
             </template>
-            <button type="button" class="feedback-dialog__help-btn" aria-label="查看处理说明">
+            <button type="button" class="feedback-dialog__help-btn" aria-label="查看处理说明" data-analytics-event="feedback_dialog_open_processing_help">
               <QuestionCircleOutlined />
             </button>
           </a-popover>
@@ -554,7 +554,7 @@ function resolveSuccessMessage(action: FeedbackAction, targetNodeId: string | nu
                 <p v-for="line in acceptanceCheckHelpLines" :key="line">{{ line }}</p>
               </div>
             </template>
-            <button type="button" class="feedback-dialog__help-btn" aria-label="查看验收检查明细">
+            <button type="button" class="feedback-dialog__help-btn" aria-label="查看验收检查明细" data-analytics-event="feedback_dialog_open_acceptance_check_help">
               <QuestionCircleOutlined />
             </button>
           </a-popover>
@@ -596,7 +596,7 @@ function resolveSuccessMessage(action: FeedbackAction, targetNodeId: string | nu
                 <p v-for="line in feedbackHelpLines" :key="line">{{ line }}</p>
               </div>
             </template>
-            <button type="button" class="feedback-dialog__help-btn" aria-label="查看分支选择提示">
+            <button type="button" class="feedback-dialog__help-btn" aria-label="查看分支选择提示" data-analytics-event="feedback_dialog_open_branch_choice_help">
               <QuestionCircleOutlined />
             </button>
           </a-popover>
@@ -630,7 +630,7 @@ function resolveSuccessMessage(action: FeedbackAction, targetNodeId: string | nu
                 <p v-for="line in feedbackHelpLines" :key="line">{{ line }}</p>
               </div>
             </template>
-            <button type="button" class="feedback-dialog__help-btn" aria-label="查看补充说明提示">
+            <button type="button" class="feedback-dialog__help-btn" aria-label="查看补充说明提示" data-analytics-event="feedback_dialog_open_feedback_help">
               <QuestionCircleOutlined />
             </button>
           </a-popover>
@@ -645,7 +645,7 @@ function resolveSuccessMessage(action: FeedbackAction, targetNodeId: string | nu
         <div v-if="feedbackImages.length" class="feedback-dialog__attachments" aria-label="补充说明附图">
           <div v-for="image in feedbackImages" :key="image.id" class="feedback-dialog__attachment">
             <img :src="image.dataUrl" :alt="image.name" />
-            <button type="button" title="移除附图" aria-label="移除附图" @click="removeFeedbackImage(image.id)">
+            <button type="button" title="移除附图" aria-label="移除附图" @click="removeFeedbackImage(image.id)" data-analytics-event="feedback_dialog_remove_feedback_image">
               <CloseOutlined />
             </button>
           </div>
@@ -660,17 +660,17 @@ function resolveSuccessMessage(action: FeedbackAction, targetNodeId: string | nu
         class="feedback-dialog__btn feedback-dialog__btn--primary"
         :disabled="!branchTargetNodeId"
         @click="submitBranchChoice"
-      >
+       data-analytics-event="feedback_dialog_submit_branch_choice">
         确认选择
       </button>
     </div>
 
     <div v-else class="feedback-dialog__footer">
       <!-- 左侧：破坏/退出动作，使用 outline/灰，远离主按钮防误点 -->
-      <button class="feedback-dialog__btn feedback-dialog__btn--danger-outline" @click="requestFeedbackAction('abort')">
+      <button class="feedback-dialog__btn feedback-dialog__btn--danger-outline" @click="requestFeedbackAction('abort')" data-analytics-event="feedback_dialog_request_feedback_action_abort">
         终止流程
       </button>
-      <button class="feedback-dialog__btn feedback-dialog__btn--subtle" @click="requestFeedbackAction('skip')">
+      <button class="feedback-dialog__btn feedback-dialog__btn--subtle" @click="requestFeedbackAction('skip')" data-analytics-event="feedback_dialog_request_feedback_action_skip">
         跳过
       </button>
       <span class="feedback-dialog__footer-spacer" aria-hidden="true" />
@@ -679,10 +679,10 @@ function resolveSuccessMessage(action: FeedbackAction, targetNodeId: string | nu
         v-if="canReworkToTarget"
         class="feedback-dialog__btn feedback-dialog__btn--warning-outline"
         @click="openReworkDialog"
-      >
+       data-analytics-event="feedback_dialog_open_rework_dialog">
         驳回
       </button>
-      <button class="feedback-dialog__btn feedback-dialog__btn--warning" @click="requestFeedbackAction('override')">
+      <button class="feedback-dialog__btn feedback-dialog__btn--warning" @click="requestFeedbackAction('override')" data-analytics-event="feedback_dialog_request_feedback_action_override">
         {{ overrideActionLabel }}
       </button>
       <button
@@ -690,14 +690,14 @@ function resolveSuccessMessage(action: FeedbackAction, targetNodeId: string | nu
         :class="primaryButtonClass"
         :disabled="primaryActionDisabled"
         @click="requestFeedbackAction(primaryAction)"
-      >
+       data-analytics-event="feedback_dialog_request_feedback_action">
         {{ primaryActionLabel }}
       </button>
       <button
         v-if="showResumeWithSupplement"
         class="feedback-dialog__btn feedback-dialog__btn--primary"
         @click="requestFeedbackAction('resume_with_input')"
-      >
+       data-analytics-event="feedback_dialog_request_feedback_action_resume_with_input">
         带补充继续
       </button>
     </div>
@@ -733,14 +733,14 @@ function resolveSuccessMessage(action: FeedbackAction, targetNodeId: string | nu
     </div>
     <template #footer>
       <div class="feedback-dialog__modal-footer">
-        <button class="feedback-dialog__btn feedback-dialog__btn--subtle" @click="closeReworkDialog">
+        <button class="feedback-dialog__btn feedback-dialog__btn--subtle" @click="closeReworkDialog" data-analytics-event="feedback_dialog_close_rework_dialog">
           取消
         </button>
         <button
           class="feedback-dialog__btn feedback-dialog__btn--warning-outline"
           :disabled="!reworkTargetNodeId || !hasSupplementInput"
           @click="submitReworkToTarget"
-        >
+         data-analytics-event="feedback_dialog_submit_rework_to_target">
           确认驳回
         </button>
       </div>

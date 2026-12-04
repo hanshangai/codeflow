@@ -175,8 +175,8 @@ function markGroupTouched(): void {
       </a-form-item>
     </a-form>
     <div v-if="props.surface === 'h5'" class="create-thread-modal__actions">
-      <button type="button" :disabled="creating" @click="onCancel">取消</button>
-      <button type="button" class="primary" :disabled="creating || Boolean(selectedEngineDisabledReason)" @click="onOk">
+      <button type="button" :disabled="creating" @click="onCancel" data-analytics-event="create_thread_modal_on_cancel">取消</button>
+      <button type="button" class="primary" :disabled="creating || Boolean(selectedEngineDisabledReason)" @click="onOk" data-analytics-event="create_thread_modal_on_ok">
         {{ creating ? "创建中" : "创建会话" }}
       </button>
     </div>

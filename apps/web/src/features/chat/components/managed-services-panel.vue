@@ -174,9 +174,13 @@ onBeforeUnmount(() => {
         :aria-expanded="props.expanded"
         aria-label="切换进程"
         @click="toggleExpanded"
-      >
+       data-analytics-event="managed_services_panel_toggle_expanded">
         <CloudServerOutlined class="fc-bar__chip-icon" />
         <span class="fc-bar__chip-count">{{ totalCount }}</span>
+        <span class="fc-bar__chip-toggle">
+          <CaretDownOutlined v-if="props.expanded" />
+          <CaretUpOutlined v-else />
+        </span>
       </button>
     </a-tooltip>
     <button
@@ -185,7 +189,7 @@ onBeforeUnmount(() => {
       class="fc-bar__backdrop"
       aria-label="关闭进程"
       @click="emit('expandedChange', false)"
-    />
+     data-analytics-event="managed_services_panel_expanded_change"/>
     <div
       v-if="!isToolbarMode || props.expanded"
       class="fc-bar svc-bar"
@@ -211,7 +215,7 @@ onBeforeUnmount(() => {
                   class="svc-bar__service-link mono"
                   :title="displayName(item)"
                   @click.stop="emit('inspect', item.serviceId)"
-                >
+                 data-analytics-event="managed_services_panel_inspect">
                   {{ displayName(item) }}
                 </button>
                 <span class="svc-bar__source">{{ sourceLabel(item) }}</span>
@@ -220,7 +224,7 @@ onBeforeUnmount(() => {
               <span class="svc-bar__summary-text" :title="summarizeState(item)">{{ summarizeState(item) }}</span>
               <span class="svc-bar__actions">
                 <a-tooltip title="查看命令">
-                  <button type="button" class="fc-table__action svc-bar__icon-btn" @click.stop="emit('inspect', item.serviceId)">
+                  <button type="button" class="fc-table__action svc-bar__icon-btn" @click.stop="emit('inspect', item.serviceId)" data-analytics-event="managed_services_panel_inspect">
                     <EyeOutlined />
                   </button>
                 </a-tooltip>
@@ -231,7 +235,7 @@ onBeforeUnmount(() => {
                     :class="{ 'fc-table__action--disabled': !canStop(item) }"
                     :disabled="!canStop(item)"
                     @click.stop="emit('stop', item.serviceId)"
-                  >
+                   data-analytics-event="managed_services_panel_stop">
                     <PoweroffOutlined />
                   </button>
                 </a-tooltip>

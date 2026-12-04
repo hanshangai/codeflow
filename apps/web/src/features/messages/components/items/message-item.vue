@@ -318,7 +318,7 @@ function formatMessageTime(ts: number | null | undefined, mode: "short" | "full"
       <div v-if="showMetadataBar || showDelete" class="msg__actions">
         <template v-if="showActionBar">
           <a-tooltip title="复制" placement="bottom">
-            <button type="button" class="msg__action-btn" :disabled="copying" @click="copyMessageText">
+            <button type="button" class="msg__action-btn" :disabled="copying" @click="copyMessageText" data-analytics-event="message_item_copy_message_text">
               <CopyOutlined />
             </button>
           </a-tooltip>
@@ -328,13 +328,13 @@ function formatMessageTime(ts: number | null | undefined, mode: "short" | "full"
               class="msg__action-btn"
               :class="{ 'msg__action-btn--active': showRaw }"
               @click="showRaw = !showRaw"
-            >
+             data-analytics-event="message_item_show_raw">
               <CodeOutlined v-if="!showRaw" />
               <EyeOutlined v-else />
             </button>
           </a-tooltip>
           <a-tooltip v-if="item.role === 'user' && item.turnId && props.canRollback" title="回滚" placement="bottom">
-            <button type="button" class="msg__action-btn" :disabled="props.busy" @click="requestRollback">
+            <button type="button" class="msg__action-btn" :disabled="props.busy" @click="requestRollback" data-analytics-event="message_item_request_rollback">
               <RollbackOutlined />
             </button>
           </a-tooltip>
@@ -346,7 +346,7 @@ function formatMessageTime(ts: number | null | undefined, mode: "short" | "full"
             :disabled="deleteBusy"
             :aria-label="deleteBusy ? '正在删除消息' : '删除消息'"
             @click="emit('deleteMessage', String(item.id))"
-          >
+           data-analytics-event="message_item_delete_message">
             <LoadingOutlined v-if="deleteBusy" spin />
             <DeleteOutlined v-else />
           </button>
@@ -359,7 +359,7 @@ function formatMessageTime(ts: number | null | undefined, mode: "short" | "full"
           class="msg__detail-toggle"
           :class="{ 'msg__detail-toggle--align-end': !messageTimeLabel }"
           @click="engineCallDetailsOpen = !engineCallDetailsOpen"
-        >
+         data-analytics-event="message_item_engine_call_details_open">
           <RightOutlined v-if="!engineCallDetailsOpen" style="font-size: 10px" />
           <DownOutlined v-else style="font-size: 10px" />
           完整参数
@@ -370,7 +370,7 @@ function formatMessageTime(ts: number | null | undefined, mode: "short" | "full"
       <!-- 完整参数展开内容（仅在调试侧栏开启时显示） -->
       <div v-if="item.role === 'user' && item.engineCall && engineCallDetailsOpen && ui.inspectorVisible" class="msg__approval-details">
         <div style="display: flex; justify-content: flex-end; margin-bottom: 4px;">
-          <button type="button" class="msg__mini-btn" @click.stop="copyEngineCallJson">
+          <button type="button" class="msg__mini-btn" @click.stop="copyEngineCallJson" data-analytics-event="message_item_copy_engine_call_json">
             {{ copyingEngineCall ? "..." : "复制 JSON" }}
           </button>
         </div>
@@ -392,7 +392,7 @@ function formatMessageTime(ts: number | null | undefined, mode: "short" | "full"
       <div class="message-attachment-preview__titlebar">
         <span>附件预览</span>
         <a-tooltip :title="previewFullscreenTitle">
-          <a-button size="small" type="text" :aria-label="previewFullscreenTitle" @click.stop="togglePreviewFullscreen">
+          <a-button size="small" type="text" :aria-label="previewFullscreenTitle" @click.stop="togglePreviewFullscreen" data-analytics-event="message_item_toggle_preview_fullscreen">
             <component :is="previewFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
           </a-button>
         </a-tooltip>
@@ -411,7 +411,7 @@ function formatMessageTime(ts: number | null | undefined, mode: "short" | "full"
           </div>
         </div>
         <a-tooltip title="复制" placement="bottom">
-          <a-button size="small" type="text" aria-label="复制" :disabled="copyingFile" @click="copyFileText"><CopyOutlined /></a-button>
+          <a-button size="small" type="text" aria-label="复制" :disabled="copyingFile" @click="copyFileText" data-analytics-event="message_item_copy_file_text"><CopyOutlined /></a-button>
         </a-tooltip>
       </div>
       <div v-if="previewFileKind === 'markdown' || previewFileKind === 'html'" class="message-attachment-preview__rendered">

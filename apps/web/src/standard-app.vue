@@ -271,7 +271,7 @@ const authComponent = computed(() => {
           <h1>{{ shell.config.desktopError ? '启动暂未完成' : startupUpgrade ? '正在升级应用' : '正在准备您的工作台' }}</h1>
           <template v-if="shell.config.desktopError">
             <a-alert type="error" show-icon :message="shell.config.desktopError" />
-            <a-button type="primary" @click="retryDesktopStartup">重试</a-button>
+            <a-button type="primary" @click="retryDesktopStartup" data-analytics-event="standard_app_retry_desktop_startup">重试</a-button>
           </template>
           <template v-else>
             <span class="app-route-loading-spinner" aria-label="加载中" />

@@ -363,12 +363,12 @@ watch(() => props.enterpriseId, () => {
               <li>禁用或移除成员会触发未消费额度回收；清理未完成时成员保持不可用，重新启用或重新加入后需重新分配。</li>
             </ul>
           </template>
-          <a-button type="text" size="small" aria-label="查看额度使用规则">
+          <a-button type="text" size="small" aria-label="查看额度使用规则" data-analytics-event="enterprise_token_quota_tab_view_rules">
             <template #icon><InfoCircleOutlined /></template>
             使用规则
           </a-button>
         </a-popover>
-        <a-button size="small" :loading="activeTab === 'members' && loading" @click="refreshCurrentTab">
+        <a-button size="small" :loading="activeTab === 'members' && loading" @click="refreshCurrentTab" data-analytics-event="enterprise_token_quota_tab_refresh_current_tab">
           <template #icon><ReloadOutlined /></template>
           刷新
         </a-button>
@@ -418,7 +418,7 @@ watch(() => props.enterpriseId, () => {
       :description="loadError"
     >
       <template #action>
-        <a-button size="small" :loading="loading" @click="refreshAll">重试</a-button>
+        <a-button size="small" :loading="loading" @click="refreshAll" data-analytics-event="enterprise_token_quota_tab_refresh_all">重试</a-button>
       </template>
     </a-alert>
 
@@ -437,7 +437,7 @@ watch(() => props.enterpriseId, () => {
         placeholder="搜索成员姓名或邮箱"
         @press-enter="applySearch"
       />
-      <a-button :loading="loading" @click="applySearch">
+      <a-button :loading="loading" @click="applySearch" data-analytics-event="enterprise_token_quota_tab_apply_search">
         <template #icon><SearchOutlined /></template>
         查询
       </a-button>
@@ -494,7 +494,7 @@ watch(() => props.enterpriseId, () => {
       <a-table-column title="操作" :width="176" fixed="right">
         <template #default="{ record }">
           <a-space :size="4">
-            <a-button size="small" :disabled="!canAdjustMember(record)" @click="openAdjust(record, 'INCREASE')">
+            <a-button size="small" :disabled="!canAdjustMember(record)" @click="openAdjust(record, 'INCREASE')" data-analytics-event="enterprise_token_quota_tab_open_adjust_increase">
               <template #icon><PlusOutlined /></template>
               增加
             </a-button>
@@ -502,7 +502,7 @@ watch(() => props.enterpriseId, () => {
               size="small"
               :disabled="!canAdjustMember(record) || parseRelayUsdUnits(record.remainingUsdUnits) === 0n"
               @click="openAdjust(record, 'RECLAIM')"
-            >
+             data-analytics-event="enterprise_token_quota_tab_open_adjust_reclaim">
               <template #icon><MinusOutlined /></template>
               回收
             </a-button>
@@ -539,7 +539,7 @@ watch(() => props.enterpriseId, () => {
           {{ memberStatusMeta(record).text }}
         </a-tag>
         <div class="enterprise-token-quota__mobile-actions">
-          <a-button size="small" :disabled="!canAdjustMember(record)" @click="openAdjust(record, 'INCREASE')">
+          <a-button size="small" :disabled="!canAdjustMember(record)" @click="openAdjust(record, 'INCREASE')" data-analytics-event="enterprise_token_quota_tab_open_adjust_increase">
             <template #icon><PlusOutlined /></template>
             增加
           </a-button>
@@ -547,7 +547,7 @@ watch(() => props.enterpriseId, () => {
             size="small"
             :disabled="!canAdjustMember(record) || parseRelayUsdUnits(record.remainingUsdUnits) === 0n"
             @click="openAdjust(record, 'RECLAIM')"
-          >
+           data-analytics-event="enterprise_token_quota_tab_open_adjust_reclaim">
             <template #icon><MinusOutlined /></template>
             回收
           </a-button>

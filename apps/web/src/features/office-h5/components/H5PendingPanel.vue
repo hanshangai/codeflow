@@ -556,7 +556,7 @@ onBeforeUnmount(() => {
   <section class="h5-pending-panel">
     <template v-if="selectedPendingItem">
       <header class="h5-pending-detail__header">
-        <button type="button" class="h5-pending-detail__back" aria-label="返回待办列表" @click="closePendingDetail">
+        <button type="button" class="h5-pending-detail__back" aria-label="返回待办列表" @click="closePendingDetail" data-analytics-event="h5_pending_panel_close_pending_detail">
           <LeftOutlined />
         </button>
         <div>
@@ -569,7 +569,7 @@ onBeforeUnmount(() => {
           :disabled="loading || detailLoading"
           aria-label="刷新待办详情"
           @click="refreshVisiblePending"
-        >
+         data-analytics-event="h5_pending_panel_refresh_visible_pending">
           <ReloadOutlined :class="{ spinning: loading || detailLoading }" />
         </button>
       </header>
@@ -593,7 +593,7 @@ onBeforeUnmount(() => {
           <strong>待办详情加载或操作失败</strong>
           <span>{{ detailErrorMessage }}</span>
           <small v-if="requestId">requestId: {{ requestId }}</small>
-          <button v-if="!detailInstance" type="button" @click="openPendingDetail(selectedPendingItem)">重新加载</button>
+          <button v-if="!detailInstance" type="button" @click="openPendingDetail(selectedPendingItem)" data-analytics-event="h5_pending_panel_open_pending_detail">重新加载</button>
         </div>
 
         <template v-if="detailInstance && selectedNodeState">
@@ -672,7 +672,7 @@ onBeforeUnmount(() => {
               }"
               :disabled="Boolean(actionKey) || (requiresFeedback(action.key) && !String(feedbackDrafts[selectedPendingItem.reminder.id] ?? '').trim())"
               @click="requestPendingAction(selectedPendingItem, action.key)"
-            >
+             data-analytics-event="h5_pending_panel_request_pending_action">
               {{ actionKey === `${selectedPendingItem.reminder.id}:${action.key}` ? "处理中" : action.label }}
             </button>
           </footer>
@@ -686,7 +686,7 @@ onBeforeUnmount(() => {
           <span>待办 {{ totalPendingCount }}</span>
           <span>需操作 {{ actionRequiredCount }}</span>
         </div>
-        <button type="button" class="h5-pending-panel__refresh" :disabled="loading" @click="refreshVisiblePending">
+        <button type="button" class="h5-pending-panel__refresh" :disabled="loading" @click="refreshVisiblePending" data-analytics-event="h5_pending_panel_refresh_visible_pending">
           <ReloadOutlined :class="{ spinning: loading }" />
           <span>{{ loading ? "刷新中" : "刷新" }}</span>
         </button>
@@ -695,7 +695,7 @@ onBeforeUnmount(() => {
       <div v-if="!workspaceId" class="h5-pending-panel__empty">
         <strong>请先选择工作区</strong>
         <p>选择工作区后，H5 才能加载与该工作区关联的流程待办。</p>
-        <button type="button" @click="openWorkspaceManager">选择工作区</button>
+        <button type="button" @click="openWorkspaceManager" data-analytics-event="h5_pending_panel_open_workspace_manager">选择工作区</button>
       </div>
 
       <template v-else>
@@ -736,7 +736,7 @@ onBeforeUnmount(() => {
             :class="{ 'h5-pending-row--target': matchesDeepLinkTarget(item) }"
             :data-h5-pending-target="matchesDeepLinkTarget(item) ? 'true' : undefined"
             @click="openPendingDetail(item)"
-          >
+           data-analytics-event="h5_pending_panel_open_pending_detail">
             <span class="h5-pending-row__status">{{ item.pendingMineStatusLabel || item.reminder.statusLabel }}</span>
             <span class="h5-pending-row__body">
               <strong>{{ item.listMeta.latestInstance?.runSummary.activeNodeLabel || item.reminder.title }}</strong>
@@ -761,7 +761,7 @@ onBeforeUnmount(() => {
             :data-h5-pending-target="matchesDeepLinkTarget(item) ? 'true' : undefined"
             :disabled="Boolean(actionKey)"
             @click="openChatReminder(item)"
-          >
+           data-analytics-event="h5_pending_panel_open_chat_reminder">
             <span class="h5-pending-row__status h5-pending-row__status--chat">{{ item.statusLabel }}</span>
             <span class="h5-pending-row__body">
               <strong>{{ item.title }}</strong>

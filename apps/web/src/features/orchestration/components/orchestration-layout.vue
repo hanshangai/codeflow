@@ -1833,11 +1833,11 @@ function summaryToneClass(tone: string | null | undefined): string {
       </p>
       <template #footer>
         <div class="orch-layout__unsaved-actions">
-          <button class="orch-layout__unsaved-btn" type="button" :disabled="assetUnsavedModalSaving" @click="cancelPendingAssetSwitch">取消</button>
-          <button class="orch-layout__unsaved-btn" type="button" :disabled="assetUnsavedModalSaving" @click="discardPendingAssetSwitch">
+          <button class="orch-layout__unsaved-btn" type="button" :disabled="assetUnsavedModalSaving" @click="cancelPendingAssetSwitch" data-analytics-event="orchestration_layout_cancel_pending_asset_switch">取消</button>
+          <button class="orch-layout__unsaved-btn" type="button" :disabled="assetUnsavedModalSaving" @click="discardPendingAssetSwitch" data-analytics-event="orchestration_layout_discard_pending_asset_switch">
             放弃修改
           </button>
-          <button class="orch-layout__unsaved-btn orch-layout__unsaved-btn--primary" type="button" :disabled="assetUnsavedModalSaving" @click="savePendingAssetSwitch">
+          <button class="orch-layout__unsaved-btn orch-layout__unsaved-btn--primary" type="button" :disabled="assetUnsavedModalSaving" @click="savePendingAssetSwitch" data-analytics-event="orchestration_layout_save_pending_asset_switch">
             {{ assetUnsavedModalSaving ? "保存中..." : "保存并切换" }}
           </button>
         </div>

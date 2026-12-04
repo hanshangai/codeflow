@@ -274,7 +274,7 @@ function submitClarification() {
           type="primary"
           :disabled="disabled || sending"
           @click="openDialog"
-        >
+         data-analytics-event="requirement_clarification_panel_open_dialog">
           {{ actionLabel }}
         </a-button>
         <SyncOutlined v-if="sending" class="msg__status-icon msg__status-icon--running" spin />
@@ -299,7 +299,7 @@ function submitClarification() {
       </div>
 
       <div class="msg__approval-details">
-        <button type="button" class="msg__approval-details-toggle" @click="detailsOpen = !detailsOpen">
+        <button type="button" class="msg__approval-details-toggle" @click="detailsOpen = !detailsOpen" data-analytics-event="requirement_clarification_panel_details_open">
           <RightOutlined v-if="!detailsOpen" style="font-size: 10px" />
           <DownOutlined v-else style="font-size: 10px" />
           查看待澄清项
@@ -342,7 +342,7 @@ function submitClarification() {
       </div>
 
       <div class="clar-modal__actions">
-        <a-button size="small" :disabled="disabled || sending" @click="fillRecommendedOptions">全部采用 AI 建议</a-button>
+        <a-button size="small" :disabled="disabled || sending" @click="fillRecommendedOptions" data-analytics-event="requirement_clarification_panel_fill_recommended_options">全部采用 AI 建议</a-button>
         <span class="msg__hint-inline">不会立刻发给 AI；全部候选补齐后才会统一发送。</span>
       </div>
 
@@ -376,7 +376,7 @@ function submitClarification() {
               type="button"
               :disabled="disabled || sending"
               @click="pickOption(item.question, option.id)"
-            >
+             data-analytics-event="requirement_clarification_panel_pick_option">
               <span>{{ option.label }}</span>
               <small v-if="option.recommended">AI 建议</small>
             </button>
@@ -396,8 +396,8 @@ function submitClarification() {
     </div>
 
     <template #footer>
-      <a-button size="small" :disabled="sending" @click="closeDialog">取消</a-button>
-      <a-button type="primary" size="small" :disabled="disabled || sending" @click="submitClarification">
+      <a-button size="small" :disabled="sending" @click="closeDialog" data-analytics-event="requirement_clarification_panel_close_dialog">取消</a-button>
+      <a-button type="primary" size="small" :disabled="disabled || sending" @click="submitClarification" data-analytics-event="requirement_clarification_panel_submit_clarification">
         {{ sending ? "发送中..." : "暂存补充" }}
       </a-button>
     </template>

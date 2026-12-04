@@ -170,6 +170,7 @@ function feedbackFixture(t: test.TestContext) {
     "../../../components/app-shell/desktopLocalClientStatus": labels,
     "../../../api/feedback": { submitFeedback: async (_ctx: unknown, body: unknown) => { submitted = body; return { ticketNo: "FB1" }; } },
     "../../../services/desktop": { getDesktopUpdateCapabilities: () => ({ details: detailsAvailable }), getDesktopUpdateDetails: async () => await readDetails() },
+    "../../../analytics/analytics": { trackProductEvent: () => {} },
     "../../composer/useComposerAttachments": {},
   });
   actions.content.value = "反馈内容超过十个字用于验证版本";

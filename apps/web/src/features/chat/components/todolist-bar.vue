@@ -93,12 +93,12 @@ onBeforeUnmount(() => {
       :aria-expanded="expanded"
       aria-label="切换任务"
       @click="toggleExpanded"
-    >
+     data-analytics-event="todolist_bar_toggle_expanded">
       <UnorderedListOutlined class="todolist-bar__chip-icon" />
       <span class="todolist-bar__chip-progress">{{ summary }}</span>
       <span class="todolist-bar__chip-toggle"><CaretDownOutlined v-if="expanded" /><CaretUpOutlined v-else /></span>
     </button>
-    <button v-if="expanded && !isToolbarMode" type="button" class="todolist-bar__backdrop" aria-label="关闭任务" @click="expanded = false" />
+    <button v-if="expanded && !isToolbarMode" type="button" class="todolist-bar__backdrop" aria-label="关闭任务" @click="expanded = false"  data-analytics-event="todolist_bar_expanded"/>
     <div
       v-if="!isToolbarMode || expanded"
       class="todolist-bar"

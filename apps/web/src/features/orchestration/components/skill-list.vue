@@ -538,7 +538,7 @@ function yamlDoubleQuoted(value: string): string {
         <div class="skill-sidebar__search-actions" aria-label="Skill 操作">
           <a-tooltip v-if="showCreateButton" title="新建自定义 Skill">
             <span class="skill-sidebar__tooltip-wrap">
-              <button class="skill-sidebar__icon-action skill-sidebar__icon-action--primary" type="button" aria-label="新建自定义 Skill" :disabled="props.locked" @click="openCreateModal">
+              <button class="skill-sidebar__icon-action skill-sidebar__icon-action--primary" type="button" aria-label="新建自定义 Skill" :disabled="props.locked" @click="openCreateModal" data-analytics-event="skill_list_open_create_modal">
                 <PlusOutlined />
               </button>
             </span>
@@ -551,7 +551,7 @@ function yamlDoubleQuoted(value: string): string {
                 :aria-label="importing ? '导入中' : '导入 Skill 资产'"
                 :disabled="props.locked || importing"
                 @click="triggerImport"
-              >
+               data-analytics-event="skill_list_trigger_import">
                 <ImportOutlined />
               </button>
             </span>
@@ -564,13 +564,13 @@ function yamlDoubleQuoted(value: string): string {
                 aria-label="导出 Skill 资产"
                 :disabled="props.locked"
                 @click="openExportModal"
-              >
+               data-analytics-event="skill_list_open_export_modal">
                 <ExportOutlined />
               </button>
             </span>
           </a-tooltip>
           <span class="skill-sidebar__tooltip-wrap">
-            <button class="skill-sidebar__icon-action" type="button" aria-label="刷新 Skill 列表" @click="refreshSkillList">
+            <button class="skill-sidebar__icon-action" type="button" aria-label="刷新 Skill 列表" @click="refreshSkillList" data-analytics-event="skill_list_refresh_skill_list">
               <!-- 刷新中换成 3/4 圆弧 loading：4 段均匀弧与圆环箭头自转在小尺寸下都看不出转动。 -->
               <Loading3QuartersOutlined v-if="refreshing" spin />
               <ReloadOutlined v-else />
@@ -609,13 +609,13 @@ function yamlDoubleQuoted(value: string): string {
             :disabled="props.copyingBuiltinAssetId === skill.id"
             :aria-label="`复制 ${skill.name} 为个人资产`"
             @click.stop="emit('copy-builtin', skill.id)"
-          >
+           data-analytics-event="skill_list_copy_builtin">
             <Loading3QuartersOutlined v-if="props.copyingBuiltinAssetId === skill.id" spin />
             <CopyOutlined v-else />
           </button>
         </a-tooltip>
         <a-dropdown v-if="!props.maintenanceForbidden && !orch.assetListHostIds.skill.includes(skill.id) && skill.kind !== 'builtin'" :trigger="['click']">
-          <button type="button" class="skill-sidebar__item-menu" aria-label="更多" @click.stop>⋯</button>
+          <button type="button" class="skill-sidebar__item-menu" aria-label="更多" @click.stop data-analytics-event="skill_list_open_more_menu">⋯</button>
           <template #overlay>
             <a-menu>
               <a-menu-item @click="assetGroupBarRef?.openMoveGroup(skill)"><template #icon><SwapOutlined /></template>切换分组</a-menu-item>
@@ -646,7 +646,7 @@ function yamlDoubleQuoted(value: string): string {
         </div>
 
         <div class="skill-sidebar__bundle-toolbar">
-          <button class="skill-sidebar__ghost-btn orch-action-btn" type="button" :disabled="!exportableSkillCount" @click="toggleAllExportSkills">
+          <button class="skill-sidebar__ghost-btn orch-action-btn" type="button" :disabled="!exportableSkillCount" @click="toggleAllExportSkills" data-analytics-event="skill_list_toggle_all_export_skills">
             {{ allExportableSkillSelected ? "取消全选" : "全选" }}
           </button>
           <span>已选 {{ exportSkillIds.length }} / {{ exportableSkillCount }}</span>
@@ -679,8 +679,8 @@ function yamlDoubleQuoted(value: string): string {
         </div>
 
         <div class="skill-sidebar__bundle-footer">
-          <button class="skill-sidebar__ghost-btn orch-action-btn" :disabled="exporting" @click="exportModalOpen = false">取消</button>
-          <button class="orch-action-btn orch-action-btn--primary" :disabled="exporting" @click="onExportBundle">
+          <button class="skill-sidebar__ghost-btn orch-action-btn" :disabled="exporting" @click="exportModalOpen = false" data-analytics-event="skill_list_export_modal_open">取消</button>
+          <button class="orch-action-btn orch-action-btn--primary" :disabled="exporting" @click="onExportBundle" data-analytics-event="skill_list_on_export_bundle">
             {{ exporting ? "导出中..." : "开始导出" }}
           </button>
         </div>

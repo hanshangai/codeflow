@@ -71,7 +71,7 @@ const hiddenImageCount = computed(() => Math.max(0, (props.images?.length ?? 0) 
     class="chat-user-msg-float chat-user-msg-float--collapsed"
     :aria-label="`展开用户消息浮窗（第 ${index} / ${total} 条）`"
     @click="emit('toggleCollapse')"
-  >
+   data-analytics-event="user_message_float_toggle_collapse">
     <MessageOutlined />
     <span class="chat-user-msg-float__badge">{{ index }}/{{ total }}</span>
     <DownOutlined class="chat-user-msg-float__caret" />
@@ -105,7 +105,7 @@ const hiddenImageCount = computed(() => Math.max(0, (props.images?.length ?? 0) 
           aria-label="定位到该消息"
           :disabled="!text"
           @click="emit('locate')"
-        >
+         data-analytics-event="user_message_float_locate">
           <AimOutlined />
         </button>
       </a-tooltip>
@@ -116,7 +116,7 @@ const hiddenImageCount = computed(() => Math.max(0, (props.images?.length ?? 0) 
           aria-label="上一条用户消息"
           :disabled="!text"
           @click="emit('prev')"
-        >
+         data-analytics-event="user_message_float_prev">
           <UpOutlined />
         </button>
       </a-tooltip>
@@ -127,7 +127,7 @@ const hiddenImageCount = computed(() => Math.max(0, (props.images?.length ?? 0) 
           aria-label="下一条用户消息"
           :disabled="!text"
           @click="emit('next')"
-        >
+         data-analytics-event="user_message_float_next">
           <DownOutlined />
         </button>
       </a-tooltip>
@@ -137,7 +137,7 @@ const hiddenImageCount = computed(() => Math.max(0, (props.images?.length ?? 0) 
           class="chat-user-msg-float__action"
           aria-label="收起浮窗"
           @click="emit('toggleCollapse')"
-        >
+         data-analytics-event="user_message_float_toggle_collapse">
           <MinusOutlined />
         </button>
       </a-tooltip>

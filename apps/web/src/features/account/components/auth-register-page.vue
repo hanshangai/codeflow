@@ -550,7 +550,7 @@ async function submit() {
             type="button"
             class="auth-register__agreement-link"
             @click.stop.prevent="openAgreementModal"
-          >
+           data-analytics-event="auth_register_page_open_agreement_modal">
             {{ COPY.agreementLink }}
           </button>
         </a-checkbox>
@@ -577,13 +577,14 @@ async function submit() {
         block
         :loading="submitting"
         :disabled="!canSubmit"
+        data-analytics-event="auth_register_page_submit"
       >
         {{ COPY.registerButton }}
       </a-button>
 
       <div class="auth-register__footer">
-        <a-button type="link" @click="router.push(buildLoginRouteLocation(router.currentRoute.value.fullPath))">{{ COPY.loginLink }}</a-button>
-        <a-button type="link" @click="router.push('/')">{{ COPY.homeLink }}</a-button>
+        <a-button type="link" @click="router.push(buildLoginRouteLocation(router.currentRoute.value.fullPath))" data-analytics-event="auth_register_page_push">{{ COPY.loginLink }}</a-button>
+        <a-button type="link" @click="router.push('/')" data-analytics-event="auth_register_page_push">{{ COPY.homeLink }}</a-button>
       </div>
 
     </div>

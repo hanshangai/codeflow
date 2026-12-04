@@ -443,7 +443,7 @@ function fillBundleDescriptionTemplate() {
         <h3 class="kb-form__title">{{ form.name || "未命名知识库" }}</h3>
         <p class="kb-form__subtitle">知识库可以同时包含“直接附带的正文”和“执行时自己去看的文件/目录范围”。</p>
       </div>
-      <button class="kb-form__save-btn" :disabled="isBuiltinReadonly" @click="onSave">
+      <button class="kb-form__save-btn" :disabled="isBuiltinReadonly" @click="onSave" data-analytics-event="knowledge_bundle_form_on_save">
         <SaveOutlined /> {{ props.saveLabel || "保存" }}
       </button>
     </div>
@@ -479,7 +479,7 @@ function fillBundleDescriptionTemplate() {
           <textarea v-model="form.description" class="kb-form__textarea" rows="4" :disabled="isBuiltinReadonly" placeholder="说明这组知识主要服务谁、覆盖什么问题，以及 AI 应该优先关注哪些来源。" />
           <div class="kb-form__field-actions">
             <small class="kb-form__field-help">建议写清适用场景、覆盖范围、优先关注的来源，不要只写“项目知识”这类空话。</small>
-            <button class="kb-form__ghost-btn" type="button" :disabled="isBuiltinReadonly" @click="fillBundleDescriptionTemplate">插入说明模板</button>
+            <button class="kb-form__ghost-btn" type="button" :disabled="isBuiltinReadonly" @click="fillBundleDescriptionTemplate" data-analytics-event="knowledge_bundle_form_fill_bundle_description_template">插入说明模板</button>
           </div>
         </label>
       </div>
@@ -499,7 +499,7 @@ function fillBundleDescriptionTemplate() {
       </div>
 
       <div class="kb-form__quick-adds">
-        <button v-for="kind in quickAddKinds" :key="kind" class="kb-form__quick-btn" type="button" :disabled="isBuiltinReadonly" @click="addSource(kind)">
+        <button v-for="kind in quickAddKinds" :key="kind" class="kb-form__quick-btn" type="button" :disabled="isBuiltinReadonly" @click="addSource(kind)" data-analytics-event="knowledge_bundle_form_add_source">
           + {{ sourceKindLabel(kind) }}
         </button>
       </div>
@@ -512,10 +512,10 @@ function fillBundleDescriptionTemplate() {
               <span class="kb-form__count-badge">{{ form.sourceRefs.length }} 条来源</span>
             </div>
             <div class="kb-form__navigator-actions">
-              <button class="kb-form__ghost-btn" type="button" :disabled="!selectedSource || isBuiltinReadonly" @click="duplicateSelectedSource">
+              <button class="kb-form__ghost-btn" type="button" :disabled="!selectedSource || isBuiltinReadonly" @click="duplicateSelectedSource" data-analytics-event="knowledge_bundle_form_duplicate_selected_source">
                 <CopyOutlined /> 复制当前来源
               </button>
-              <button class="kb-form__add-btn" type="button" :disabled="isBuiltinReadonly" @click="addSource()">
+              <button class="kb-form__add-btn" type="button" :disabled="isBuiltinReadonly" @click="addSource()" data-analytics-event="knowledge_bundle_form_add_source">
                 <PlusOutlined /> 添加来源
               </button>
             </div>
@@ -528,7 +528,7 @@ function fillBundleDescriptionTemplate() {
               class="kb-form__builder-item"
               :class="{ 'kb-form__builder-item--active': selectedSourceIndex === index }"
               @click="selectSource(index)"
-            >
+             data-analytics-event="knowledge_bundle_form_select_source">
               <div class="kb-form__builder-item-head">
                 <strong>{{ sourceTitle(source, index) }}</strong>
                 <span :class="source.enabled !== false ? 'kb-form__status kb-form__status--on' : 'kb-form__status'">
@@ -567,12 +567,12 @@ function fillBundleDescriptionTemplate() {
   >
     <template #footer>
       <div v-if="selectedSource" class="kb-form__dialog-footer">
-        <button class="kb-form__delete-btn" type="button" :disabled="isBuiltinReadonly" @click="removeSource(selectedSourceIndex)">
+        <button class="kb-form__delete-btn" type="button" :disabled="isBuiltinReadonly" @click="removeSource(selectedSourceIndex)" data-analytics-event="knowledge_bundle_form_remove_source">
           <DeleteOutlined /> 删除当前来源
         </button>
         <div class="kb-form__dialog-footer-actions">
-          <button class="kb-form__ghost-btn" type="button" @click="closeEditor">关闭</button>
-          <button class="kb-form__save-btn" type="button" :disabled="isBuiltinReadonly" @click="onSaveAndCloseEditor">
+          <button class="kb-form__ghost-btn" type="button" @click="closeEditor" data-analytics-event="knowledge_bundle_form_close_editor">关闭</button>
+          <button class="kb-form__save-btn" type="button" :disabled="isBuiltinReadonly" @click="onSaveAndCloseEditor" data-analytics-event="knowledge_bundle_form_on_save_and_close_editor">
             <SaveOutlined /> 保存知识库
           </button>
         </div>
@@ -659,10 +659,10 @@ function fillBundleDescriptionTemplate() {
                 :disabled="isBuiltinReadonly"
                 :placeholder="sourcePathPlaceholder(selectedSource.kind)"
               />
-              <button class="kb-form__picker-btn" type="button" :disabled="isBuiltinReadonly" @click="openPathPicker(selectedSource.kind)">
+              <button class="kb-form__picker-btn" type="button" :disabled="isBuiltinReadonly" @click="openPathPicker(selectedSource.kind)" data-analytics-event="knowledge_bundle_form_open_path_picker">
                 <FolderOpenOutlined /> {{ browseButtonLabel(selectedSource.kind) }}
               </button>
-              <button v-if="selectedSource.ref" class="kb-form__clear-btn" type="button" :disabled="isBuiltinReadonly" @click="selectedSource.ref = ''">清空</button>
+              <button v-if="selectedSource.ref" class="kb-form__clear-btn" type="button" :disabled="isBuiltinReadonly" @click="selectedSource.ref = ''" data-analytics-event="knowledge_bundle_form_ref">清空</button>
             </div>
             <small class="kb-form__field-help">{{ sourceHelp(selectedSource.kind) }}</small>
             <div v-if="sourcePathRoot(selectedSource.kind)" class="kb-form__path-root">

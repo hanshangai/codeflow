@@ -803,7 +803,7 @@ defineExpose({
         <span>{{ form.slug || "skill" }} · {{ form.packageHash ? form.packageHash.slice(0, 12) : "未保存" }}</span>
       </div>
       <span v-if="isBuiltinReadonly" class="skill-form__readonly-badge">内置只读</span>
-      <button class="skill-form__save-btn" :disabled="saving || isBuiltinReadonly" @click="onSave">
+      <button class="skill-form__save-btn" :disabled="saving || isBuiltinReadonly" @click="onSave" data-analytics-event="skill_form_on_save">
         <SaveOutlined /> {{ saving ? "保存中" : (props.saveLabel || "保存") }}
       </button>
     </header>
@@ -816,7 +816,7 @@ defineExpose({
         :class="{ 'skill-form__tab--active': activeTab === tab.value }"
         type="button"
         @click="activeTab = tab.value"
-      >
+       data-analytics-event="skill_form_active_tab">
         {{ tab.label }}
       </button>
     </nav>
@@ -887,7 +887,7 @@ defineExpose({
 
     <section v-else-if="activeTab === 'skill-md'" class="skill-form__section">
       <div class="skill-form__toolbar">
-        <button class="skill-form__ghost-btn" type="button" @click="syncSkillMdFromOverview">
+        <button class="skill-form__ghost-btn" type="button" @click="syncSkillMdFromOverview" data-analytics-event="skill_form_sync_skill_md_from_overview">
           <ReloadOutlined /> 从概览生成
         </button>
       </div>
@@ -901,7 +901,7 @@ defineExpose({
       <div class="skill-form__file-list">
         <div class="skill-form__toolbar">
           <input v-model="newFilePath" class="skill-form__input" placeholder="references/notes.md" />
-          <button class="skill-form__icon-btn" type="button" @click="addPackageFile"><PlusOutlined /></button>
+          <button class="skill-form__icon-btn" type="button" @click="addPackageFile" data-analytics-event="skill_form_add_package_file"><PlusOutlined /></button>
         </div>
         <button
           v-for="file in files"
@@ -910,7 +910,7 @@ defineExpose({
           :class="{ 'skill-form__file-item--active': selectedFilePath === file.relPath }"
           type="button"
           @click="selectedFilePath = file.relPath"
-        >
+         data-analytics-event="skill_form_selected_file_path">
           <span>{{ file.relPath }}</span>
           <small>{{ file.kind }} · {{ file.sizeBytes }}B</small>
         </button>
@@ -924,7 +924,7 @@ defineExpose({
               class="skill-form__ghost-btn"
               type="button"
               @click="openScriptDialogForFile(selectedFile.relPath)"
-            >
+             data-analytics-event="skill_form_open_script_dialog_for_file">
               <EditOutlined /> 编辑代码
             </button>
             <button
@@ -932,7 +932,7 @@ defineExpose({
               class="skill-form__icon-btn skill-form__icon-btn--danger"
               type="button"
               @click="deletePackageFile(selectedFile.relPath)"
-            >
+             data-analytics-event="skill_form_delete_package_file">
               <DeleteOutlined />
             </button>
           </div>
@@ -951,7 +951,7 @@ defineExpose({
     <section v-else-if="activeTab === 'scripts'" class="skill-form__section">
       <div class="skill-form__toolbar">
         <input v-model="newScriptPath" class="skill-form__input" placeholder="scripts/run.py" />
-        <button class="skill-form__ghost-btn" type="button" @click="openCreateScriptDialog">
+        <button class="skill-form__ghost-btn" type="button" @click="openCreateScriptDialog" data-analytics-event="skill_form_open_create_script_dialog">
           <PlusOutlined /> 新增脚本
         </button>
       </div>
@@ -964,10 +964,10 @@ defineExpose({
               <span>{{ script.scriptPath }}</span>
             </div>
             <div class="skill-form__script-actions">
-              <button class="skill-form__ghost-btn" type="button" @click="openEditScriptDialog(index)">
+              <button class="skill-form__ghost-btn" type="button" @click="openEditScriptDialog(index)" data-analytics-event="skill_form_open_edit_script_dialog">
                 <EditOutlined /> 编辑代码
               </button>
-              <button class="skill-form__icon-btn skill-form__icon-btn--danger" type="button" @click="deleteScript(index)">
+              <button class="skill-form__icon-btn skill-form__icon-btn--danger" type="button" @click="deleteScript(index)" data-analytics-event="skill_form_delete_script">
                 <DeleteOutlined />
               </button>
             </div>
@@ -989,7 +989,7 @@ defineExpose({
 
     <section v-else class="skill-form__section">
       <div class="skill-form__toolbar">
-        <button class="skill-form__ghost-btn" type="button" :disabled="refreshingStatus" @click="() => refreshInstallStatus()">
+        <button class="skill-form__ghost-btn" type="button" :disabled="refreshingStatus" @click="() => refreshInstallStatus()" data-analytics-event="skill_form_refresh_install_status">
           <ReloadOutlined /> {{ refreshingStatus ? "刷新中" : "刷新" }}
         </button>
       </div>
@@ -1006,7 +1006,7 @@ defineExpose({
               type="button"
               :disabled="!form.targetEngines.includes(option.value) || installingTarget === option.value"
               @click="installTarget(option.value)"
-            >
+             data-analytics-event="skill_form_install_target">
               {{ installingTarget === option.value ? installingActionLabel(option.value) : installActionLabel(option.value) }}
             </button>
             <button
@@ -1014,7 +1014,7 @@ defineExpose({
               type="button"
               :disabled="uninstallingTarget === option.value"
               @click="uninstallTarget(option.value)"
-            >
+             data-analytics-event="skill_form_uninstall_target">
               {{ uninstallingTarget === option.value ? "卸载中" : "卸载" }}
             </button>
           </div>

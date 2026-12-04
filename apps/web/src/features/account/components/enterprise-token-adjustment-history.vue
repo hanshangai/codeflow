@@ -245,15 +245,15 @@ watch(() => props.enterpriseId, () => {
       <a-select v-model:value="filters.adjustType" :options="adjustTypeOptions" aria-label="操作类型" />
       <a-select v-model:value="filters.status" :options="statusOptions" aria-label="操作状态" />
       <a-select v-model:value="filters.range" :options="rangeOptions" aria-label="时间范围" />
-      <a-button type="primary" :loading="loading" @click="applyFilters">
+      <a-button type="primary" :loading="loading" @click="applyFilters" data-analytics-event="enterprise_token_adjustment_history_apply_filters">
         <template #icon><SearchOutlined /></template>
         查询
       </a-button>
-      <a-button :disabled="loading" @click="resetFilters">重置</a-button>
+      <a-button :disabled="loading" @click="resetFilters" data-analytics-event="enterprise_token_adjustment_history_reset_filters">重置</a-button>
     </div>
 
     <a-alert v-if="loadError" type="error" show-icon message="分配与回收记录加载失败" :description="loadError">
-      <template #action><a-button size="small" :loading="loading" @click="refresh">重试</a-button></template>
+      <template #action><a-button size="small" :loading="loading" @click="refresh" data-analytics-event="enterprise_token_adjustment_history_refresh">重试</a-button></template>
     </a-alert>
 
     <a-table
@@ -304,7 +304,7 @@ watch(() => props.enterpriseId, () => {
       <a-table-column title="详情" :width="64" fixed="right">
         <template #default="{ record }">
           <a-tooltip title="查看操作详情">
-            <a-button type="text" size="small" aria-label="查看操作详情" @click="openDetail(record)">
+            <a-button type="text" size="small" aria-label="查看操作详情" @click="openDetail(record)" data-analytics-event="enterprise_token_adjustment_history_open_detail">
               <template #icon><EyeOutlined /></template>
             </a-button>
           </a-tooltip>
@@ -328,7 +328,7 @@ watch(() => props.enterpriseId, () => {
           type="button"
           class="enterprise-token-history__mobile-item"
           @click="openDetail(record)"
-        >
+         data-analytics-event="enterprise_token_adjustment_history_open_detail">
           <span class="enterprise-token-history__mobile-head">
             <span class="enterprise-token-history__identity">
               <strong>{{ memberDisplay(record).primary }}</strong>

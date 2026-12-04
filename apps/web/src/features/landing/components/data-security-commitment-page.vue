@@ -30,7 +30,7 @@ const router = useRouter();
     <main class="security-page__main">
       <section class="security-page__hero">
         <div class="security-page__breadcrumb">
-          <button type="button" class="security-page__breadcrumb-link" @click="router.push('/')">首页</button>
+          <button type="button" class="security-page__breadcrumb-link" @click="router.push('/')" data-analytics-event="data_security_commitment_page_push">首页</button>
           <span>/</span>
           <span>{{ DATA_SECURITY_COMMITMENT_TITLE }}</span>
         </div>

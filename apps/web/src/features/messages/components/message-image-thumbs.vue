@@ -204,7 +204,7 @@ onBeforeUnmount(() => {
 <template>
   <div v-if="images?.length" class="msg__images" v-bind="$attrs">
     <template v-for="src in images" :key="src">
-      <button v-if="isRenderableImage(src)" type="button" class="msg__image-link" @click="openImageLightbox(src)">
+      <button v-if="isRenderableImage(src)" type="button" class="msg__image-link" @click="openImageLightbox(src)" data-analytics-event="message_image_thumbs_open_image_lightbox">
         <img :src="src" class="msg__image-thumb" :alt="`${altPrefix ?? 'message'} image`" loading="lazy" />
       </button>
       <div v-else class="msg__image">{{ src }}</div>
@@ -216,7 +216,7 @@ onBeforeUnmount(() => {
   <Teleport to="body">
     <div v-if="lightboxOpen && lightboxSrc" class="msg__lightbox" @click.self="closeImageLightbox">
       <div class="msg__lightbox-content">
-        <button type="button" class="msg__lightbox-close" @click="closeImageLightbox">×</button>
+        <button type="button" class="msg__lightbox-close" @click="closeImageLightbox" data-analytics-event="message_image_thumbs_close_image_lightbox">×</button>
         <img :src="lightboxSrc" alt="image preview" class="msg__lightbox-img" @contextmenu="openImageMenu" />
       </div>
     </div>

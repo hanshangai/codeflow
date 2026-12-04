@@ -239,7 +239,7 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="account-h5-entry__actions">
-          <button type="button" class="account-h5-entry__primary" @click="bootstrap">{{ copy.retry }}</button>
+          <button type="button" class="account-h5-entry__primary" @click="bootstrap" data-analytics-event="account_h5_entry_bootstrap">{{ copy.retry }}</button>
           <a href="/chat">{{ copy.openMobile }}</a>
         </div>
 

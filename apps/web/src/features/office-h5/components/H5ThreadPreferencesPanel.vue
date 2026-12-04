@@ -160,7 +160,7 @@ onMounted(() => {
     </div>
 
     <a-alert v-if="loadError" type="error" :message="loadError" show-icon>
-      <template #action><a-button size="small" :loading="loading" @click="loadOptions">重试</a-button></template>
+      <template #action><a-button size="small" :loading="loading" @click="loadOptions" data-analytics-event="h5_thread_preferences_panel_load_options">重试</a-button></template>
     </a-alert>
     <a-alert v-if="saveError" type="error" :message="saveError" show-icon />
     <a-alert

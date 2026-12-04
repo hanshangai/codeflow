@@ -28,7 +28,7 @@ const buttonLabel = computed(() => {
     :loading="loading"
     :disabled="disabled || !email.trim() || cooldownSeconds > 0"
     @click="emit('send')"
-  >
+   data-analytics-event="verification_row_send">
     {{ buttonLabel }}
   </a-button>
 </template>

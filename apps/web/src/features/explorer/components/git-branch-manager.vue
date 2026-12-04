@@ -62,7 +62,7 @@ function deleteBranch(name: string) {
     <a-spin :spinning="explorer.gitBranchLoading">
       <!-- 创建分支 -->
       <div class="git-branch-mgr__create">
-        <a-button v-if="!showCreateForm" size="small" type="dashed" block @click="showCreateForm = true">
+        <a-button v-if="!showCreateForm" size="small" type="dashed" block @click="showCreateForm = true" data-analytics-event="git_branch_manager_show_create_form">
           <PlusOutlined /> 新建分支
         </a-button>
         <div v-else class="git-branch-mgr__create-form">
@@ -73,8 +73,8 @@ function deleteBranch(name: string) {
             placeholder="分支名称"
             @pressEnter="createBranch"
           />
-          <a-button size="small" type="primary" :disabled="!newBranchName.trim() || explorer.operating" @click="createBranch">创建</a-button>
-          <a-button size="small" @click="showCreateForm = false">取消</a-button>
+          <a-button size="small" type="primary" :disabled="!newBranchName.trim() || explorer.operating" @click="createBranch" data-analytics-event="git_branch_manager_create_branch">创建</a-button>
+          <a-button size="small" @click="showCreateForm = false" data-analytics-event="git_branch_manager_show_create_form">取消</a-button>
         </div>
       </div>
 
@@ -92,13 +92,13 @@ function deleteBranch(name: string) {
               size="small" type="text" title="切换"
               :disabled="explorer.operating"
               @click="switchBranch(b.name)"
-            ><SwapOutlined /></a-button>
+             data-analytics-event="git_branch_manager_switch_branch"><SwapOutlined /></a-button>
             <a-button
               v-if="!b.current"
               size="small" type="text" title="删除" danger
               :disabled="explorer.operating"
               @click="deleteBranch(b.name)"
-            ><DeleteOutlined /></a-button>
+             data-analytics-event="git_branch_manager_delete_branch"><DeleteOutlined /></a-button>
           </span>
         </div>
       </div>

@@ -895,7 +895,7 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
           class="ek-panel__sidebar-item"
           :class="{ 'is-selected': selectedProviderId === p.providerId }"
           @click="selectedProviderId = p.providerId"
-        >
+         data-analytics-event="engine_keys_panel_selected_provider_id">
           <div class="ek-panel__sidebar-item-header">
             <span class="ek-panel__sidebar-item-dot" :class="{ 'is-active': providerHasActive(p) }" />
             <span class="ek-panel__sidebar-item-label">{{ p.label }}</span>
@@ -908,8 +908,8 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
       </aside>
 
       <div v-if="props.surface === 'h5'" class="ek-panel__mobile-tabs" role="tablist" aria-label="模型与密钥内容">
-        <button type="button" role="tab" :aria-selected="mobileSection === 'keys'" @click="mobileSection = 'keys'">密钥管理</button>
-        <button type="button" role="tab" :aria-selected="mobileSection === 'models'" @click="mobileSection = 'models'">自定义模型</button>
+        <button type="button" role="tab" :aria-selected="mobileSection === 'keys'" @click="mobileSection = 'keys'" data-analytics-event="engine_keys_panel_mobile_section">密钥管理</button>
+        <button type="button" role="tab" :aria-selected="mobileSection === 'models'" @click="mobileSection = 'models'" data-analytics-event="engine_keys_panel_mobile_section">自定义模型</button>
       </div>
 
       <!-- 右侧 provider 详情 -->
@@ -924,7 +924,7 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
               type="primary"
               :disabled="!canUseEngineKeyRoute"
               @click="openAddModal(selectedProvider.engine, selectedProvider.providerId)"
-            >
+             data-analytics-event="engine_keys_panel_open_add_modal">
               <template #icon><PlusOutlined /></template>
               添加密钥
             </a-button>
@@ -935,7 +935,7 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
           <div class="ek-panel__empty-icon"><KeyOutlined /></div>
           <h3>连接你的模型服务</h3>
           <p>添加 {{ selectedProvider.label }} API Key，即可在会话中选择模型。</p>
-          <a-button type="primary" :disabled="!canUseEngineKeyRoute" @click="openAddModal(selectedProvider.engine, selectedProvider.providerId)">
+          <a-button type="primary" :disabled="!canUseEngineKeyRoute" @click="openAddModal(selectedProvider.engine, selectedProvider.providerId)" data-analytics-event="engine_keys_panel_open_add_modal">
             <template #icon><PlusOutlined /></template>
             添加密钥
           </a-button>
@@ -964,7 +964,7 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
                 :loading="currentRelaySyncing"
                 :disabled="builtInRelayDisabled && !currentRelaySyncing"
                 @click="syncBuiltInRelay(currentRelayTarget)"
-              >
+               data-analytics-event="engine_keys_panel_sync_built_in_relay">
                 启用
               </a-button>
             </div>
@@ -1000,7 +1000,7 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
                 :loading="currentRelaySyncing"
                 :disabled="actionsDisabled && !currentRelaySyncing"
                 @click="doActivate(k.id)"
-              >
+               data-analytics-event="engine_keys_panel_do_activate">
                 <template #icon><SyncOutlined /></template>
                 启用
               </a-button>
@@ -1011,7 +1011,7 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
                 cancel-text="保留"
                 @confirm="doDeactivate(k.id)"
               >
-                <a-button size="small" type="primary" ghost :loading="deactivatingId === k.id" :disabled="actionsDisabled">
+                <a-button size="small" type="primary" ghost :loading="deactivatingId === k.id" :disabled="actionsDisabled" data-analytics-event="engine_keys_panel_do_deactivate">
                   <template #icon><CheckCircleFilled /></template>
                   已启用
                 </a-button>
@@ -1022,7 +1022,7 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
                 :loading="switchingId === k.id"
                 :disabled="actionsDisabled || (k.source !== 'builtin' && !k.apiKey.trim())"
                 @click="doActivate(k.id)"
-              >
+               data-analytics-event="engine_keys_panel_do_activate">
                 启用
               </a-button>
               <a-button
@@ -1030,7 +1030,7 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
                 size="small"
                 :disabled="actionsDisabled"
                 @click="startEdit(k)"
-              >
+               data-analytics-event="engine_keys_panel_start_edit">
                 <template #icon><EditOutlined /></template>
                 {{ k.apiKey.trim() ? '编辑' : '重新录入' }}
               </a-button>
@@ -1041,7 +1041,7 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
                 cancel-text="取消"
                 @confirm="doDelete(k.id)"
               >
-                <a-button size="small" danger :loading="deletingId === k.id" :disabled="actionsDisabled">
+                <a-button size="small" danger :loading="deletingId === k.id" :disabled="actionsDisabled" data-analytics-event="engine_keys_panel_do_delete">
                   <template #icon><DeleteOutlined /></template>
                   删除
                 </a-button>
@@ -1130,17 +1130,17 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
       />
       <template #footer>
         <div class="ek-panel__modal-footer">
-          <a-button :loading="testingKey" :disabled="submitting || !canUseEngineKeyRoute" @click="doTestKey">
+          <a-button :loading="testingKey" :disabled="submitting || !canUseEngineKeyRoute" @click="doTestKey" data-analytics-event="engine_keys_panel_do_test_key">
             测试连接
           </a-button>
           <div class="ek-panel__modal-footer-actions">
-            <a-button :disabled="operating" @click="closeModal">取消</a-button>
+            <a-button :disabled="operating" @click="closeModal" data-analytics-event="engine_keys_panel_close_modal">取消</a-button>
             <a-button
               type="primary"
               :loading="submitting"
               :disabled="(operating && !submitting) || !canUseEngineKeyRoute"
               @click="doSubmit"
-            >
+             data-analytics-event="engine_keys_panel_do_submit">
               {{ editingId ? '更新' : '添加' }}
             </a-button>
           </div>

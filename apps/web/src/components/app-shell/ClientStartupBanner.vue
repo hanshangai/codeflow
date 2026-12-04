@@ -63,7 +63,7 @@ function openPrimaryAction(): void {
       </span>
     </template>
     <template v-if="showAction" #action>
-      <a-button class="client-startup-banner__action" size="small" type="primary" @click="openPrimaryAction">{{ actionLabel }}</a-button>
+      <a-button class="client-startup-banner__action" size="small" type="primary" @click="openPrimaryAction" data-analytics-event="client_startup_banner_open_primary_action">{{ actionLabel }}</a-button>
     </template>
   </a-alert>
 </template>

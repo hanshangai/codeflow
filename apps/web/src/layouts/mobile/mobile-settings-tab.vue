@@ -142,8 +142,8 @@ const connect = async () => {
         </template>
       </div>
       <a-space size="small">
-        <a-button v-if="!config.connected && config.hasActiveSession" type="primary" size="small" @click="connect">重试连接</a-button>
-        <a-button v-else-if="!config.connected && !config.hasActiveSession" type="primary" size="small" @click="pushLoginRoute(router)">去登录</a-button>
+        <a-button v-if="!config.connected && config.hasActiveSession" type="primary" size="small" @click="connect" data-analytics-event="mobile_settings_tab_connect">重试连接</a-button>
+        <a-button v-else-if="!config.connected && !config.hasActiveSession" type="primary" size="small" @click="pushLoginRoute(router)" data-analytics-event="mobile_settings_tab_push_login_route">去登录</a-button>
       </a-space>
     </div>
 
@@ -160,7 +160,7 @@ const connect = async () => {
     <div class="mobile-action-list">
       <div class="mobile-action-list__title">账号</div>
 
-      <button class="mobile-action-item" :disabled="!isAccountLoggedIn" @click="account.openAccountDrawer()">
+      <button class="mobile-action-item" :disabled="!isAccountLoggedIn" @click="account.openAccountDrawer()" data-analytics-event="mobile_settings_tab_open_account_drawer">
         <UserOutlined class="mobile-action-item__icon" />
         <span class="mobile-action-item__label">账号中心</span>
         <span class="mobile-action-item__desc">{{ isAccountLoggedIn ? '查看套餐、Key 与密码修改' : '请先使用邮箱账号登录' }}</span>
@@ -172,14 +172,14 @@ const connect = async () => {
         class="mobile-action-item"
         :disabled="!isAccountLoggedIn"
         @click="emit('navigate', { type: 'settings', context: { tab: 'office-bindings' } })"
-      >
+       data-analytics-event="mobile_settings_tab_navigate">
         <LinkOutlined class="mobile-action-item__icon" />
         <span class="mobile-action-item__label">办公平台账号绑定</span>
         <span class="mobile-action-item__desc">绑定企业微信或钉钉，启用免密登录</span>
         <span class="mobile-action-item__arrow">→</span>
       </button>
 
-      <button v-if="isH5Surface && isAccountLoggedIn" class="mobile-action-item" @click="confirmLogout">
+      <button v-if="isH5Surface && isAccountLoggedIn" class="mobile-action-item" @click="confirmLogout" data-analytics-event="mobile_settings_tab_confirm_logout">
         <LogoutOutlined class="mobile-action-item__icon" style="color: #b42318" />
         <span class="mobile-action-item__label" style="color: #b42318">退出登录</span>
         <span class="mobile-action-item__desc">保留办公平台绑定，仅退出当前会话</span>
@@ -189,19 +189,19 @@ const connect = async () => {
 
     <div class="mobile-action-list">
       <div class="mobile-action-list__title">配置</div>
-      <button v-if="config.isDesktop" class="mobile-action-item" @click="emit('navigate', { type: 'settings', context: { tab: 'scheduled-tasks' } })">
+      <button v-if="config.isDesktop" class="mobile-action-item" @click="emit('navigate', { type: 'settings', context: { tab: 'scheduled-tasks' } })" data-analytics-event="mobile_settings_tab_navigate">
         <ClockCircleOutlined class="mobile-action-item__icon" />
         <span class="mobile-action-item__label">定时任务</span>
       </button>
 
-      <button v-if="config.isDesktop" class="mobile-action-item" @click="emit('navigate', { type: 'settings', context: { tab: 'app-update' } })">
+      <button v-if="config.isDesktop" class="mobile-action-item" @click="emit('navigate', { type: 'settings', context: { tab: 'app-update' } })" data-analytics-event="mobile_settings_tab_navigate">
         <ReloadOutlined class="mobile-action-item__icon" />
         <span class="mobile-action-item__label">应用更新</span>
         <span class="mobile-action-item__desc">查看本机更新状态与诊断</span>
         <span class="mobile-action-item__arrow">→</span>
       </button>
 
-      <button class="mobile-action-item" :disabled="!config.canManageWorkspaces" @click="emit('navigate', { type: 'settings', context: { tab: 'workspaces' } })">
+      <button class="mobile-action-item" :disabled="!config.canManageWorkspaces" @click="emit('navigate', { type: 'settings', context: { tab: 'workspaces' } })" data-analytics-event="mobile_settings_tab_navigate">
         <ClusterOutlined class="mobile-action-item__icon" />
         <span class="mobile-action-item__label">工作区管理</span>
         <span class="mobile-action-item__desc">选择、新建与管理工作区</span>
@@ -213,14 +213,14 @@ const connect = async () => {
         class="mobile-action-item"
         :disabled="!config.connected || !isAccountLoggedIn"
         @click="emit('navigate', { type: 'settings', context: { tab: 'message-notifications' } })"
-      >
+       data-analytics-event="mobile_settings_tab_navigate">
         <BellOutlined class="mobile-action-item__icon" />
         <span class="mobile-action-item__label">企业微信与钉钉通知</span>
         <span class="mobile-action-item__desc">配置群机器人 Webhook 与通知接收人</span>
         <span class="mobile-action-item__arrow">→</span>
       </button>
 
-      <button class="mobile-action-item" :disabled="!(config.connected || isDesktopWorkspace(config, config.workspaceId))" @click="emit('navigate', { type: 'settings', context: { tab: 'engine-keys' } })">
+      <button class="mobile-action-item" :disabled="!(config.connected || isDesktopWorkspace(config, config.workspaceId))" @click="emit('navigate', { type: 'settings', context: { tab: 'engine-keys' } })" data-analytics-event="mobile_settings_tab_navigate">
         <KeyOutlined class="mobile-action-item__icon" />
         <span class="mobile-action-item__label">大模型 KEY 设置</span>
         <span class="mobile-action-item__desc">引擎密钥配置</span>
@@ -231,7 +231,7 @@ const connect = async () => {
         v-if="config.isDesktop || isDesktopWorkspace(config, config.workspaceId)"
         class="mobile-action-item"
         @click="emit('navigate', { type: 'admin', context: { panel: 'completion-hook' } })"
-      >
+       data-analytics-event="mobile_settings_tab_navigate">
         <ThunderboltOutlined class="mobile-action-item__icon" />
         <span class="mobile-action-item__label">会话钩子</span>
         <span class="mobile-action-item__desc">任务结束后执行本机脚本</span>
@@ -242,21 +242,21 @@ const connect = async () => {
         class="mobile-action-item"
         :disabled="!config.connected"
         @click="emit('navigate', { type: 'settings', context: { tab: 'client-management' } })"
-      >
+       data-analytics-event="mobile_settings_tab_navigate">
         <ClusterOutlined class="mobile-action-item__icon" />
         <span class="mobile-action-item__label">设备与运行状态</span>
         <span class="mobile-action-item__desc">查看设备及关联工作区</span>
         <span class="mobile-action-item__arrow">→</span>
       </button>
 
-      <button class="mobile-action-item" :disabled="!(config.connected || isDesktopWorkspace(config, config.workspaceId)) || !hasWorkspace" @click="emit('navigate', { type: 'settings', context: { tab: 'codeflowai-config' } })">
+      <button class="mobile-action-item" :disabled="!(config.connected || isDesktopWorkspace(config, config.workspaceId)) || !hasWorkspace" @click="emit('navigate', { type: 'settings', context: { tab: 'codeflowai-config' } })" data-analytics-event="mobile_settings_tab_navigate">
         <ToolOutlined class="mobile-action-item__icon" />
         <span class="mobile-action-item__label">CodeFlow 配置</span>
         <span class="mobile-action-item__desc">{{ hasWorkspace ? 'CodeFlow 功能参数' : '请先创建或选择工作区' }}</span>
         <span class="mobile-action-item__arrow">→</span>
       </button>
 
-      <button class="mobile-action-item" @click="appModals?.toggleTheme()">
+      <button class="mobile-action-item" @click="appModals?.toggleTheme()" data-analytics-event="mobile_settings_tab_toggle_theme">
         <component :is="ThemeIcon" class="mobile-action-item__icon" />
         <span class="mobile-action-item__label">主题</span>
         <span class="mobile-action-item__desc">当前：{{ themeLabel }}</span>
@@ -267,7 +267,7 @@ const connect = async () => {
     <div class="mobile-action-list">
       <div class="mobile-action-list__title">业务</div>
 
-      <button class="mobile-action-item" :disabled="!isAccountLoggedIn" @click="emit('navigate', { type: 'admin', context: { panel: 'orchestration-metrics' } })">
+      <button class="mobile-action-item" :disabled="!isAccountLoggedIn" @click="emit('navigate', { type: 'admin', context: { panel: 'orchestration-metrics' } })" data-analytics-event="mobile_settings_tab_navigate">
         <BarChartOutlined class="mobile-action-item__icon" />
         <span class="mobile-action-item__label">编排度量</span>
         <span class="mobile-action-item__desc">查看执行趋势、流程效率与规格质量</span>
@@ -278,7 +278,7 @@ const connect = async () => {
     <div class="mobile-action-list">
       <div class="mobile-action-list__title">系统</div>
 
-      <button class="mobile-action-item" :disabled="!isAccountLoggedIn" @click="emit('navigate', { type: 'admin' })">
+      <button class="mobile-action-item" :disabled="!isAccountLoggedIn" @click="emit('navigate', { type: 'admin' })" data-analytics-event="mobile_settings_tab_navigate">
         <SafetyCertificateOutlined class="mobile-action-item__icon" />
         <span class="mobile-action-item__label">系统</span>
         <span class="mobile-action-item__desc">{{ systemEntryDescription }}</span>

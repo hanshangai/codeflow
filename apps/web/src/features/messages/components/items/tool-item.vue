@@ -132,7 +132,7 @@ function lineClass(line: string): string {
         <span v-if="summaryPreview" class="msg__summary-preview">{{ summaryPreview }}</span>
       </div>
       <div class="msg__summary-right">
-        <a-button v-if="diff" size="small" type="text" class="tool-item__copy-diff-btn" :loading="copyingDiff" @click.stop="copyDiff">复制 Diff</a-button>
+        <a-button v-if="diff" size="small" type="text" class="tool-item__copy-diff-btn" :loading="copyingDiff" @click.stop="copyDiff" data-analytics-event="tool_item_copy_diff">复制 Diff</a-button>
         <span v-if="item.changes?.length" class="msg__hint-inline">{{ item.changes.length }} 个文件</span>
         <span v-if="item.durationMs != null" class="msg__hint-inline">{{ item.durationMs }}ms</span>
         <span v-if="todoListSummary" class="msg__hint-inline">{{ todoListSummary }}</span>
@@ -169,12 +169,12 @@ function lineClass(line: string): string {
       <!-- 完整参数（仅在调试侧栏开启时显示） -->
       <div v-if="ui.inspectorVisible" class="msg__approval-details">
         <div style="display: flex; justify-content: space-between; align-items: center;">
-          <button type="button" class="msg__approval-details-toggle" @click="detailsOpen = !detailsOpen">
+          <button type="button" class="msg__approval-details-toggle" @click="detailsOpen = !detailsOpen" data-analytics-event="tool_item_details_open">
             <RightOutlined v-if="!detailsOpen" style="font-size: 10px" />
             <DownOutlined v-else style="font-size: 10px" />
             完整参数
           </button>
-          <button v-show="detailsOpen" type="button" class="msg__mini-btn" @click.stop="copyDetails">
+          <button v-show="detailsOpen" type="button" class="msg__mini-btn" @click.stop="copyDetails" data-analytics-event="tool_item_copy_details">
             {{ copyingDetails ? "..." : "复制 JSON" }}
           </button>
         </div>

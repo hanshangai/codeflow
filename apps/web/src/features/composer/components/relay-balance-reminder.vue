@@ -648,7 +648,7 @@ onUnmounted(() => {
                 <strong>{{ relayPriceTitle }}</strong>
                 <span>{{ relayPriceSubtitle }}</span>
               </div>
-              <a-button size="small" type="link" @click="openRelayPriceConfig">更多模型价格</a-button>
+              <a-button size="small" type="link" @click="openRelayPriceConfig" data-analytics-event="relay_balance_reminder_open_relay_price_config">更多模型价格</a-button>
             </div>
             <dl>
               <div v-for="row in relayPriceRows" :key="row.label">
@@ -660,7 +660,7 @@ onUnmounted(() => {
         </a-spin>
 
         <footer class="relay-balance-reminder__actions">
-          <a-button size="small" :loading="manualRefreshing" @click="refreshRelayUsage({ manual: true })">
+          <a-button size="small" :loading="manualRefreshing" @click="refreshRelayUsage({ manual: true })" data-analytics-event="relay_balance_reminder_refresh_relay_usage">
             <template #icon><ReloadOutlined /></template>
             刷新
           </a-button>
@@ -671,7 +671,7 @@ onUnmounted(() => {
             :loading="relayKeySyncing"
             :disabled="loading && !relayKeySyncing"
             @click="repairOwnRelayKey"
-          >
+           data-analytics-event="relay_balance_reminder_repair_own_relay_key">
             {{ relayKeyActionButtonText }}
           </a-button>
           <RelayBalancePackPurchaseButton
@@ -682,7 +682,7 @@ onUnmounted(() => {
             @opened="closePopoverBeforePurchase"
             @succeeded="refreshAfterPurchase"
           />
-          <a-button size="small" @click="openTokenUsageLogs">
+          <a-button size="small" @click="openTokenUsageLogs" data-analytics-event="relay_balance_reminder_open_token_usage_logs">
             <template #icon><FileSearchOutlined /></template>
             流量统计
           </a-button>
@@ -696,6 +696,7 @@ onUnmounted(() => {
       :class="{ 'relay-balance-reminder__trigger--low': lowBalance, 'relay-balance-reminder__trigger--error': Boolean(lastError) || relayKeyActionVisible }"
       :title="triggerTitle"
       :aria-label="triggerTitle"
+      data-analytics-event="relay_balance_reminder_toggle_popover"
     >
       <WarningOutlined v-if="lowBalance || relayKeyActionVisible" />
       <span v-else aria-hidden="true">￥</span>

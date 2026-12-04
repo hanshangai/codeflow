@@ -388,7 +388,7 @@ function isRoleAvailable(role: unknown): boolean {
         <div class="role-list__search-actions" aria-label="Agent 操作">
           <a-tooltip v-if="showCreateButton" title="新建自定义 Agent">
             <span class="role-list__tooltip-wrap">
-              <button class="role-list__icon-action role-list__icon-action--primary" type="button" aria-label="新建自定义 Agent" :disabled="props.locked || orch.rolesLoading" @click="createRole">
+              <button class="role-list__icon-action role-list__icon-action--primary" type="button" aria-label="新建自定义 Agent" :disabled="props.locked || orch.rolesLoading" @click="createRole" data-analytics-event="role_list_create_role">
                 <PlusOutlined />
               </button>
             </span>
@@ -401,7 +401,7 @@ function isRoleAvailable(role: unknown): boolean {
                 :aria-label="importing ? '导入中' : '导入 Agent 资产'"
                 :disabled="props.locked || importing"
                 @click="triggerImport"
-              >
+               data-analytics-event="role_list_trigger_import">
                 <ImportOutlined />
               </button>
             </span>
@@ -414,13 +414,13 @@ function isRoleAvailable(role: unknown): boolean {
                 aria-label="导出 Agent 资产"
                 :disabled="props.locked"
                 @click="openExportModal"
-              >
+               data-analytics-event="role_list_open_export_modal">
                 <ExportOutlined />
               </button>
             </span>
           </a-tooltip>
           <span class="role-list__tooltip-wrap">
-            <button class="role-list__icon-action" type="button" aria-label="刷新 Agent 列表" @click="refreshRoleList">
+            <button class="role-list__icon-action" type="button" aria-label="刷新 Agent 列表" @click="refreshRoleList" data-analytics-event="role_list_refresh_role_list">
               <!-- 刷新中换成 3/4 圆弧 loading：4 段均匀弧与圆环箭头自转在小尺寸下都看不出转动。 -->
               <Loading3QuartersOutlined v-if="refreshing" spin />
               <ReloadOutlined v-else />
@@ -469,13 +469,13 @@ function isRoleAvailable(role: unknown): boolean {
             :disabled="props.copyingBuiltinAssetId === role.id"
             :aria-label="`复制 ${role.name} 为个人资产`"
             @click.stop="emit('copy-builtin', role.id)"
-          >
+           data-analytics-event="role_list_copy_builtin">
             <Loading3QuartersOutlined v-if="props.copyingBuiltinAssetId === role.id" spin />
             <CopyOutlined v-else />
           </button>
         </a-tooltip>
         <a-dropdown v-if="!props.maintenanceForbidden && !orch.assetListHostIds.role.includes(role.id) && role.kind !== 'builtin'" :trigger="['click']">
-          <button type="button" class="role-list__item-menu" aria-label="更多" @click.stop>⋯</button>
+          <button type="button" class="role-list__item-menu" aria-label="更多" @click.stop data-analytics-event="role_list_open_more_menu">⋯</button>
           <template #overlay>
             <a-menu>
               <a-menu-item @click="assetGroupBarRef?.openMoveGroup(role)"><template #icon><SwapOutlined /></template>切换分组</a-menu-item>
@@ -506,7 +506,7 @@ function isRoleAvailable(role: unknown): boolean {
         </div>
 
         <div class="role-list__bundle-toolbar">
-          <button class="role-list__ghost-btn orch-action-btn" type="button" :disabled="!exportableRoleCount" @click="toggleAllExportRoles">
+          <button class="role-list__ghost-btn orch-action-btn" type="button" :disabled="!exportableRoleCount" @click="toggleAllExportRoles" data-analytics-event="role_list_toggle_all_export_roles">
             {{ allExportableRoleSelected ? "取消全选" : "全选" }}
           </button>
           <span>已选 {{ exportRoleIds.length }} / {{ exportableRoleCount }}</span>
@@ -539,8 +539,8 @@ function isRoleAvailable(role: unknown): boolean {
         </div>
 
         <div class="role-list__bundle-footer">
-          <button class="role-list__ghost-btn orch-action-btn" :disabled="exporting" @click="exportModalOpen = false">取消</button>
-          <button class="orch-action-btn orch-action-btn--primary" :disabled="exporting" @click="onExportBundle">
+          <button class="role-list__ghost-btn orch-action-btn" :disabled="exporting" @click="exportModalOpen = false" data-analytics-event="role_list_export_modal_open">取消</button>
+          <button class="orch-action-btn orch-action-btn--primary" :disabled="exporting" @click="onExportBundle" data-analytics-event="role_list_on_export_bundle">
             {{ exporting ? "导出中..." : "开始导出" }}
           </button>
         </div>

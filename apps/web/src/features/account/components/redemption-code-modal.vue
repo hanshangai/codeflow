@@ -181,7 +181,7 @@ watch(() => props.open, (open) => {
             :loading="submitting"
             :disabled="!canSubmit"
             @click="submit"
-          >
+           data-analytics-event="redemption_code_modal_submit">
             {{ contentText.submit }}
           </a-button>
         </a-form>

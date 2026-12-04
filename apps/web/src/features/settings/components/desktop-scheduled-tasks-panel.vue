@@ -54,7 +54,7 @@ watch([() => props.active, accountReady], ([active, ready]) => {
 <template>
   <section class="desktop-tasks">
     <a-alert v-if="mergeError" type="error" show-icon :message="mergeError">
-      <template #action><a-button size="small" :loading="merging" @click="runMerge">重试合并</a-button></template>
+      <template #action><a-button size="small" :loading="merging" @click="runMerge" data-analytics-event="desktop_scheduled_tasks_panel_run_merge">重试合并</a-button></template>
     </a-alert>
     <AdminScheduledTasksPanel :key="`${source}-${panelRevision}`" :source="source" :active="active" />
   </section>

@@ -358,7 +358,7 @@ function handleDelete(record: AuditLogItem) {
             placement="left"
             @confirm="handleDelete(record)"
           >
-            <a-button danger size="small" :loading="deletingAuditId === record.auditId">删除</a-button>
+            <a-button danger size="small" :loading="deletingAuditId === record.auditId" data-analytics-event="audit_log_table_delete">删除</a-button>
           </a-popconfirm>
         </template>
       </a-table-column>
@@ -406,7 +406,7 @@ function handleDelete(record: AuditLogItem) {
             cancel-text="取消"
             @confirm="handleDelete(record)"
           >
-            <a-button danger block :loading="deletingAuditId === record.auditId">删除记录</a-button>
+            <a-button danger block :loading="deletingAuditId === record.auditId" data-analytics-event="audit_log_table_delete_record">删除记录</a-button>
           </a-popconfirm>
         </article>
         <a-empty v-if="!loading && items.length === 0" :description="emptyText" />

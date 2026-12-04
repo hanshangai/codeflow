@@ -349,7 +349,7 @@ function onWindowMousedown(e: MouseEvent) {
             :loading="downloadingFile"
             @mousedown.stop
             @click.stop="downloadPreviewFile"
-          >
+           data-analytics-event="explorer_preview_window_download_preview_file">
             <DownloadOutlined />
           </a-button>
         </a-tooltip>
@@ -361,7 +361,7 @@ function onWindowMousedown(e: MouseEvent) {
             :aria-label="previewFullscreenTitle"
             @mousedown.stop
             @click.stop="togglePreviewFullscreen"
-          >
+           data-analytics-event="explorer_preview_window_toggle_preview_fullscreen">
             <component :is="previewFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
           </a-button>
         </a-tooltip>
@@ -373,7 +373,7 @@ function onWindowMousedown(e: MouseEvent) {
             aria-label="关闭预览"
             @mousedown.stop
             @click.stop="closeWindow"
-          >
+           data-analytics-event="explorer_preview_window_close_window">
             <CloseOutlined />
           </a-button>
         </a-tooltip>
@@ -392,10 +392,10 @@ function onWindowMousedown(e: MouseEvent) {
         <span class="preview-window__filepath" :title="win.filePath">{{ win.filePath }}</span>
         <template v-if="editorDraft">
           <span v-if="editorDirty" class="preview-window__dirty">未保存</span>
-          <a-button v-if="editorDirty" size="small" type="text" title="放弃修改" @click="discardEdits">
+          <a-button v-if="editorDirty" size="small" type="text" title="放弃修改" @click="discardEdits" data-analytics-event="explorer_preview_window_discard_edits">
             <RollbackOutlined />
           </a-button>
-          <a-button size="small" type="text" title="保存 (Ctrl+S)" :loading="editorDraft.saving" :disabled="!editorDirty" @click="saveEdits">
+          <a-button size="small" type="text" title="保存 (Ctrl+S)" :loading="editorDraft.saving" :disabled="!editorDirty" @click="saveEdits" data-analytics-event="explorer_preview_window_save_edits">
             <SaveOutlined />
           </a-button>
         </template>
@@ -406,7 +406,7 @@ function onWindowMousedown(e: MouseEvent) {
             aria-label="复制"
             :disabled="copyingContent"
             @click="doCopy"
-          >
+           data-analytics-event="explorer_preview_window_do_copy">
             <CopyOutlined />
           </a-button>
         </a-tooltip>
@@ -416,7 +416,7 @@ function onWindowMousedown(e: MouseEvent) {
           type="text"
           :title="showRawMarkdown ? '预览' : '原文'"
           @click="showRawMarkdown = !showRawMarkdown"
-        >
+         data-analytics-event="explorer_preview_window_show_raw_markdown">
           <EyeOutlined v-if="showRawMarkdown" />
           <CodeOutlined v-else />
         </a-button>
@@ -426,7 +426,7 @@ function onWindowMousedown(e: MouseEvent) {
           type="text"
           title="章节导航"
           @click="showToc = !showToc"
-        >
+         data-analytics-event="explorer_preview_window_show_toc">
           <UnorderedListOutlined />
         </a-button>
         <a-button
@@ -435,7 +435,7 @@ function onWindowMousedown(e: MouseEvent) {
           type="text"
           :title="diffInline ? '左右对比' : '上下对比'"
           @click="diffInline = !diffInline"
-        >
+         data-analytics-event="explorer_preview_window_diff_inline">
           <ColumnWidthOutlined v-if="diffInline" />
           <ColumnHeightOutlined v-else />
           {{ diffInline ? '左右对比' : '上下对比' }}
@@ -446,21 +446,21 @@ function onWindowMousedown(e: MouseEvent) {
           type="text"
           :title="diffHideUnchanged ? '显示全文' : '只看差异'"
           @click="diffHideUnchanged = !diffHideUnchanged"
-        >
+         data-analytics-event="explorer_preview_window_diff_hide_unchanged">
           <ExpandOutlined v-if="diffHideUnchanged" />
           <CompressOutlined v-else />
           {{ diffHideUnchanged ? '显示全文' : '只看差异' }}
         </a-button>
-        <a-button v-if="showDiff" size="small" type="text" title="上一处差异" @click="diffViewerRef?.goToPrevDiff()">
+        <a-button v-if="showDiff" size="small" type="text" title="上一处差异" @click="diffViewerRef?.goToPrevDiff()" data-analytics-event="explorer_preview_window_go_to_prev_diff">
           <UpOutlined /> 上一处
         </a-button>
-        <a-button v-if="showDiff" size="small" type="text" title="下一处差异" @click="diffViewerRef?.goToNextDiff()">
+        <a-button v-if="showDiff" size="small" type="text" title="下一处差异" @click="diffViewerRef?.goToNextDiff()" data-analytics-event="explorer_preview_window_go_to_next_diff">
           <DownOutlined /> 下一处
         </a-button>
         <span v-if="canZoom" class="preview-window__zoom-group">
-          <a-button size="small" type="text" title="缩小" :disabled="!canZoomOut" @click="zoomOut"><MinusOutlined /></a-button>
-          <a-button size="small" type="text" title="重置缩放" @click="resetZoom">{{ scaleLabel }}</a-button>
-          <a-button size="small" type="text" title="放大" :disabled="!canZoomIn" @click="zoomIn"><PlusOutlined /></a-button>
+          <a-button size="small" type="text" title="缩小" :disabled="!canZoomOut" @click="zoomOut" data-analytics-event="explorer_preview_window_zoom_out"><MinusOutlined /></a-button>
+          <a-button size="small" type="text" title="重置缩放" @click="resetZoom" data-analytics-event="explorer_preview_window_reset_zoom">{{ scaleLabel }}</a-button>
+          <a-button size="small" type="text" title="放大" :disabled="!canZoomIn" @click="zoomIn" data-analytics-event="explorer_preview_window_zoom_in"><PlusOutlined /></a-button>
         </span>
       </div>
 

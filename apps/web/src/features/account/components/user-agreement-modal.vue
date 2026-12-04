@@ -132,7 +132,7 @@ function closeModal() {
       </div>
 
       <div class="agreement-modal__footer">
-        <a-button type="primary" class="agreement-modal__action" @click="closeModal">
+        <a-button type="primary" class="agreement-modal__action" @click="closeModal" data-analytics-event="user_agreement_modal_close_modal">
           关闭
         </a-button>
       </div>

@@ -21,7 +21,7 @@ const emit = defineEmits<{ dismiss: []; configure: []; login: [] }>();
       <h3 class="local-model-guide__title">开始使用前，先接入一个模型</h3>
       <p class="local-model-guide__desc">当前未登录，本机也没有检测到可用的模型配置。选择一种方式继续。</p>
 
-      <button type="button" class="local-model-guide__option local-model-guide__option--primary" @click="emit('configure')">
+      <button type="button" class="local-model-guide__option local-model-guide__option--primary" @click="emit('configure')" data-analytics-event="local_model_setup_modal_configure">
         <span class="local-model-guide__option-icon"><KeyOutlined /></span>
         <span class="local-model-guide__option-body">
           <span class="local-model-guide__option-title">
@@ -33,7 +33,7 @@ const emit = defineEmits<{ dismiss: []; configure: []; login: [] }>();
         <RightOutlined class="local-model-guide__arrow" />
       </button>
 
-      <button type="button" class="local-model-guide__option" @click="emit('login')">
+      <button type="button" class="local-model-guide__option" @click="emit('login')" data-analytics-event="local_model_setup_modal_login">
         <span class="local-model-guide__option-icon local-model-guide__option-icon--muted"><UserOutlined /></span>
         <span class="local-model-guide__option-body">
           <span class="local-model-guide__option-title">登录账号</span>
@@ -47,7 +47,7 @@ const emit = defineEmits<{ dismiss: []; configure: []; login: [] }>();
         <span><strong>私有 Key 只保存在本机</strong>，不会上传到平台或账号，也不会同步到其他设备。</span>
       </div>
 
-      <button type="button" class="local-model-guide__later" @click="emit('dismiss')">暂不配置，先浏览</button>
+      <button type="button" class="local-model-guide__later" @click="emit('dismiss')" data-analytics-event="local_model_setup_modal_dismiss">暂不配置，先浏览</button>
     </div>
   </a-modal>
 </template>

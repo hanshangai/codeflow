@@ -19,6 +19,7 @@ type BaiduCommand = [command: string, ...args: unknown[]];
 
 type BaiduWindow = Window & {
   _hmt?: BaiduCommand[];
+  codeflowDesktop?: { platform?: string } | null;
 };
 
 const TRACKER_SCRIPT_ID = "codeflowai-baidu-tracker";
@@ -256,7 +257,7 @@ function normalizePagePath(value: unknown): string {
   return path.startsWith("/") ? path.slice(0, MAX_VALUE_LENGTH) || "/" : "/";
 }
 
-/** Capture explicit semantic clicks so dynamic content is not collected as labels. */
+/** 普通按钮也计入点击量；没有稳定标识时只按页面聚合，不读取可见文案。 */
 function installClickTracking(): void {
   if (clickTrackingInstalled) return;
   clickTrackingInstalled = true;
@@ -265,21 +266,42 @@ function installClickTracking(): void {
     const clickable = target?.closest("button,a,[role='button'],.ant-btn");
     if (!(clickable instanceof HTMLElement)) return;
     const label = resolveClickLabel(clickable);
-    if (!label) return;
-    trackProductEvent(CLICK_EVENT_NAME, {
-      label,
-    });
+    if (!label && !isOrdinaryButton(clickable)) return;
+    // 无稳定标识的普通按钮按一级路径聚合，仍可看到页面级点击量。
+    trackProductEvent(CLICK_EVENT_NAME, label ? { label } : { panel: resolveClickPanel() });
   }, { capture: true });
 }
 
+/** 链接只接受显式语义标签，避免把导航文本当标签。 */
+function isOrdinaryButton(element: HTMLElement): boolean {
+  return element.tagName === "BUTTON" || element.getAttribute("role") === "button" || element.classList.contains("ant-btn");
+}
 
-/** Build a safe event payload with account context and current route path. */
+/** 用路由一级路径作为普通按钮的聚合维度，不带查询参数。 */
+function resolveClickPanel(): string {
+  const segment = normalizePagePath(typeof window === "undefined" ? "/" : window.location.pathname).split("/").filter(Boolean)[0];
+  return segment || "root";
+}
+
+
+/** Build a safe event payload with runtime context and current route path. */
 function buildPayload(data: AnalyticsTrackData): AnalyticsTrackData {
   return sanitizeTrackData({
     ...accountContext,
+    ...runtimeDimensions(),
     path: typeof window !== "undefined" ? window.location.pathname : null,
     ...data,
   });
+}
+
+/** 区分桌面壳与浏览器，并记录当前平台；事件自带同名字段时以事件为准。 */
+function runtimeDimensions(): AnalyticsTrackData {
+  if (typeof window === "undefined") return {};
+  const desktop = (window as BaiduWindow).codeflowDesktop ?? null;
+  return {
+    surface: desktop ? "desktop" : "web",
+    platform: normalizeAnalyticsPlatform(desktop?.platform ?? (typeof navigator === "undefined" ? "" : navigator.platform)),
+  };
 }
 
 /** 保留百度统计所需的基础字段，并过滤敏感数据。 */
@@ -344,11 +366,11 @@ function normalizeTrackValue(value: AnalyticsTrackValue, key: string): Analytics
 /** 将平台维度收口到固定枚举，拒绝 Client 自报内容形成高基数标签。 */
 function normalizeAnalyticsPlatform(value: unknown): string {
   const platform = String(value ?? "").trim().toLowerCase();
-  if (platform === "windows" || platform === "win32") return "windows";
-  if (platform === "mac" || platform === "macos" || platform === "darwin") return "mac";
-  if (platform === "linux") return "linux";
-  if (platform === "wecom" || platform === "dingtalk") return platform;
   if (!platform || platform === "unknown") return "unknown";
+  if (platform.startsWith("win")) return "windows";
+  if (platform === "darwin" || platform.includes("mac")) return "mac";
+  if (platform.includes("linux")) return "linux";
+  if (platform === "wecom" || platform === "dingtalk") return platform;
   return "other";
 }
 
@@ -367,7 +389,13 @@ function normalizeCompactString(value: unknown): string {
 /** Resolve a stable click label without reading visible dynamic text. */
 function resolveClickLabel(element: HTMLElement): string {
   const explicit = element.dataset.analyticsEvent || element.dataset.analyticsLabel;
-  return normalizeLabel(String(explicit || ""));
+  if (explicit) return normalizeLabel(String(explicit));
+  // data-testid 与静态 id 由开发者在模板中维护，可稳定定位业务按钮；动态 id 含长数字串时拒绝。
+  const testId = element.closest("[data-testid]")?.getAttribute("data-testid") ?? "";
+  if (testId) return normalizeLabel(testId);
+  const id = element.id;
+  if (id && /^[a-z][a-z0-9-]{2,60}$/u.test(id) && !/[0-9a-f]{8,}/u.test(id)) return normalizeLabel(id);
+  return "";
 }
 
 /** Keep labels compact and avoid leaking long dynamic content. */

@@ -384,7 +384,7 @@ function summarizeTool(tool: ToolDefinition): string {
         <h3>{{ form.name || "未命名工具" }}</h3>
         <p class="toolset-form__subhead">把一组平台工具集中维护，Agent 只需要多选引用，不用反复在角色页里配置细节。</p>
       </div>
-      <button class="toolset-form__save-btn" type="button" :disabled="isBuiltinReadonly" @click="onSave">
+      <button class="toolset-form__save-btn" type="button" :disabled="isBuiltinReadonly" @click="onSave" data-analytics-event="toolset_form_on_save">
         <SaveOutlined /> {{ props.saveLabel || "保存" }}
       </button>
       <span v-if="isBuiltinReadonly" class="toolset-form__readonly-badge">内置只读</span>
@@ -414,10 +414,10 @@ function summarizeTool(tool: ToolDefinition): string {
             <span class="toolset-form__count-badge">{{ form.tools.length }} 个工具</span>
           </div>
           <div class="toolset-form__navigator-actions">
-            <button class="toolset-form__ghost-btn" type="button" :disabled="!activeTool || isBuiltinReadonly" @click="duplicateActiveTool">
+            <button class="toolset-form__ghost-btn" type="button" :disabled="!activeTool || isBuiltinReadonly" @click="duplicateActiveTool" data-analytics-event="toolset_form_duplicate_active_tool">
               <CopyOutlined /> 复制当前工具
             </button>
-            <button class="toolset-form__add-btn" type="button" :disabled="isBuiltinReadonly" @click="addTool">
+            <button class="toolset-form__add-btn" type="button" :disabled="isBuiltinReadonly" @click="addTool" data-analytics-event="toolset_form_add_tool">
               <PlusOutlined /> 添加工具
             </button>
           </div>
@@ -433,7 +433,7 @@ function summarizeTool(tool: ToolDefinition): string {
             :class="{ 'toolset-form__tool-nav-item--active': entry.tool.id === activeTool?.id }"
             type="button"
             @click="selectTool(entry.tool.id)"
-          >
+           data-analytics-event="toolset_form_select_tool">
             <div class="toolset-form__tool-nav-head">
               <strong>{{ entry.tool.name || `工具 ${entry.index + 1}` }}</strong>
               <span class="toolset-form__tool-nav-runtime">{{ entry.tool.runtime }}</span>
@@ -465,12 +465,12 @@ function summarizeTool(tool: ToolDefinition): string {
     >
       <template #footer>
         <div v-if="activeTool" class="toolset-form__dialog-footer">
-          <button class="toolset-form__delete-btn" type="button" :disabled="isBuiltinReadonly" @click="removeActiveTool">
+          <button class="toolset-form__delete-btn" type="button" :disabled="isBuiltinReadonly" @click="removeActiveTool" data-analytics-event="toolset_form_remove_active_tool">
             <DeleteOutlined /> 删除当前工具
           </button>
           <div class="toolset-form__dialog-footer-actions">
-            <button class="toolset-form__ghost-btn" type="button" @click="closeEditor">关闭</button>
-            <button class="toolset-form__save-btn" type="button" :disabled="isBuiltinReadonly" @click="onSaveAndCloseEditor">
+            <button class="toolset-form__ghost-btn" type="button" @click="closeEditor" data-analytics-event="toolset_form_close_editor">关闭</button>
+            <button class="toolset-form__save-btn" type="button" :disabled="isBuiltinReadonly" @click="onSaveAndCloseEditor" data-analytics-event="toolset_form_on_save_and_close_editor">
               <SaveOutlined /> 保存工具
             </button>
           </div>
@@ -532,7 +532,7 @@ function summarizeTool(tool: ToolDefinition): string {
           <div class="toolset-form__section-body">
             <div class="toolset-form__section-toolbar">
               <span class="toolset-form__section-caption">这里重点写“什么时候该用 / 不该用 / 调用成功后下一步是什么”。</span>
-              <button class="toolset-form__ghost-btn" type="button" @click="fillInvocationHintTemplate(activeTool)">填充示例</button>
+              <button class="toolset-form__ghost-btn" type="button" @click="fillInvocationHintTemplate(activeTool)" data-analytics-event="toolset_form_fill_invocation_hint_template">填充示例</button>
             </div>
             <label class="toolset-form__field">
               <span>通用使用策略与边界</span>

@@ -69,7 +69,7 @@ function changePage(direction: -1 | 1): void {
         <ReloadOutlined />
         <h2>文章列表加载失败</h2>
         <p>{{ error }}</p>
-        <button type="button" class="best-practice-list__retry" @click="emit('retry')">
+        <button type="button" class="best-practice-list__retry" @click="emit('retry')" data-analytics-event="best_practice_list_retry">
           <ReloadOutlined />
           <span>重新加载</span>
         </button>
@@ -106,7 +106,7 @@ function changePage(direction: -1 | 1): void {
         title="上一页"
         aria-label="上一页"
         @click="changePage(-1)"
-      >
+       data-analytics-event="best_practice_list_change_page">
         <LeftOutlined />
       </button>
       <span>第 {{ currentPage }} / {{ totalPages }} 页</span>
@@ -117,7 +117,7 @@ function changePage(direction: -1 | 1): void {
         title="下一页"
         aria-label="下一页"
         @click="changePage(1)"
-      >
+       data-analytics-event="best_practice_list_change_page">
         <RightOutlined />
       </button>
     </nav>

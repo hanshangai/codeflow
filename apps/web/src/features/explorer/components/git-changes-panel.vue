@@ -445,7 +445,7 @@ defineExpose({
             @change="(e: any) => toggleSectionSelectAll('staged', e.target.checked)"
           />
           <span class="git-changes__title">Staged ({{ staged.length }})</span>
-          <a-button size="small" type="text" class="git-changes__collapse-btn" @click="toggleSectionCollapse('staged')">
+          <a-button size="small" type="text" class="git-changes__collapse-btn" @click="toggleSectionCollapse('staged')" data-analytics-event="git_changes_panel_toggle_section_collapse_staged">
             <RightOutlined v-if="isSectionCollapsed('staged')" />
             <DownOutlined v-else />
           </a-button>
@@ -489,7 +489,7 @@ defineExpose({
             @change="(e: any) => toggleSectionSelectAll('unstaged', e.target.checked)"
           />
           <span class="git-changes__title">Changes ({{ unstaged.length }})</span>
-          <a-button size="small" type="text" class="git-changes__collapse-btn" @click="toggleSectionCollapse('unstaged')">
+          <a-button size="small" type="text" class="git-changes__collapse-btn" @click="toggleSectionCollapse('unstaged')" data-analytics-event="git_changes_panel_toggle_section_collapse_unstaged">
             <RightOutlined v-if="isSectionCollapsed('unstaged')" />
             <DownOutlined v-else />
           </a-button>
@@ -533,7 +533,7 @@ defineExpose({
             @change="(e: any) => toggleSectionSelectAll('untracked', e.target.checked)"
           />
           <span class="git-changes__title">Untracked ({{ untracked.length }})</span>
-          <a-button size="small" type="text" class="git-changes__collapse-btn" @click="toggleSectionCollapse('untracked')">
+          <a-button size="small" type="text" class="git-changes__collapse-btn" @click="toggleSectionCollapse('untracked')" data-analytics-event="git_changes_panel_toggle_section_collapse_untracked">
             <RightOutlined v-if="isSectionCollapsed('untracked')" />
             <DownOutlined v-else />
           </a-button>
