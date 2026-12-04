@@ -210,14 +210,19 @@ test("本机知识会话仍受父级禁用、模型凭据和活动任务限制",
     [false, null, "", null, false],
     [false, null, CODEX_MODELS[0]!.id, "active-turn", false],
   ] as const) {
+    const props = { workspaceId, disabled, runningTurnId, allowQueue: false };
+    const thread = ref({ threadType: type, threadSubtype: subtype });
     const values = computedFromSource("../src/features/composer/components/chat-composer.vue", ["localChatReady", "composerConnected", "modelCatalogLoaded", "composerWriteBlocked", "canSend"], {
-      config: h.config, props: { workspaceId, disabled, runningTurnId, allowQueue: false }, thread: ref({ threadType: type, threadSubtype: subtype }),
+      config: h.config, props, thread,
+      canSubmitDuringTurn: computed(() => Boolean(props.allowQueue) || thread.value?.threadSubtype === "knowledge-assets"),
       engines: { byWorkspaceId: { [workspaceId]: { localModels: true, lastUpdatedAt: 1, lastError: null } } },
       workspaceSwitchFlushInProgress: ref(false), sending: ref(false), turnDraining: ref(false), turnSaveFailed: ref(false), pendingReads: ref(false),
       currentComposerInputSubmission: ref({ mode: "message" }), currentModelProviderIssue: ref(providerIssue),
       flatModelOptions: ref([{ value: CODEX_MODELS[0]!.id }]), model: ref(selectedModel), hasComposerPayload: ref(true), shouldAllowComposerSend,
     });
     assert.equal(values.composerWriteBlocked!.value, disabled, `${type}:${subtype}:disabled=${disabled}`);
-    assert.equal(values.canSend!.value, expected, `${type}:${subtype}:${providerIssue}:${selectedModel}:${runningTurnId}`);
+    // knowledge-assets 线程允许在运行中提交（入队），其余知识会话仍受活动任务限制。
+    const expectedForRow = runningTurnId && subtype === "knowledge-assets" ? true : expected;
+    assert.equal(values.canSend!.value, expectedForRow, `${type}:${subtype}:${providerIssue}:${selectedModel}:${runningTurnId}`);
   }
 });

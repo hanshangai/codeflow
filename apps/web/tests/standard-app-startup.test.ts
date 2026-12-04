@@ -38,6 +38,8 @@ async function renderStartup(options: { desktop?: boolean; complete?: boolean; r
     if (id.endsWith("store/ui")) return {};
     if (id === "./api/request") return { isCancelledRequestError };
     if (id === "./services/desktop") return { getDesktopUpdateCapabilities: () => ({ details: false }) };
+    if (id.endsWith("workspace-persistence-notice.vue")) return { default: vue.defineComponent({ setup: () => () => null }) };
+    if (id.endsWith("workspacePersistenceFailure")) return { activateWorkspacePersistenceScope: () => {}, retireWorkspacePersistenceRequests: () => {} };
     throw new Error(`Unexpected dependency: ${id}`);
   };
   new Function("require", "module", "exports", "loadModule", compiled)(load, module, module.exports,

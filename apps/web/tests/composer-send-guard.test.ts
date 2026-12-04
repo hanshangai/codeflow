@@ -21,6 +21,7 @@ test("手机及 H5 回车直接发送，桌面回车与辅助键行为保持不�
   for (const mobile of [true, false]) for (const surface of ["default", "h5"]) {
     const calls: string[] = [];
     const context = vm.createContext({ isMobile: mobile, props: { surface, runningTurnId: null, allowQueue: true }, shouldSubmitOnEnter,
+      canSubmitDuringTurn: { value: true },
       handleInputActionKeydown: () => { calls.push("actions"); return false; },
       handleMentionKeydown: () => { calls.push("mentions"); return false; },
       insertLineBreakAtCursor: () => { calls.push("modified-newline"); }, send: () => { calls.push("send"); } });

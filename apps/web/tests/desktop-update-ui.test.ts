@@ -44,7 +44,7 @@ function modalFixture(t: test.TestContext, canRestart = true, platform: "win32" 
     shell: { requestId: null, target: null, phase: null, result: "same", failure: null } };
   let checks = 0;
   let downloadPages = 0;
-  const bridge = { platform, getState: async () => ({}), request: async () => { throw new Error("unexpected request"); },
+  const bridge: Record<string, any> = { platform, getState: async () => ({}), request: async () => { throw new Error("unexpected request"); },
     getUpdateState: async () => structuredClone(state), getUpdateDetails: async () => structuredClone(details), checkForUpdates: async () => { checks++; },
     ...(canRestart ? { restartForUpdate: async () => {} } : {}) };
   const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
@@ -67,7 +67,7 @@ function modalFixture(t: test.TestContext, canRestart = true, platform: "win32" 
 }
 
 /** 设置页复用同一宿主快照，停用自动读取以单独验证首屏结论。 */
-function settingsFixture(t: test.TestContext, platform: "win32" | "darwin" = "win32") {
+function settingsFixture(t: test.TestContext, platform: "win32" | "darwin" = "win32"): Record<string, any> {
   const f = modalFixture(t, true, platform);
   const props = vue.reactive({ active: false });
   const panel = setupComponent(t, "../src/features/settings/components/desktop-update-panel.vue", {

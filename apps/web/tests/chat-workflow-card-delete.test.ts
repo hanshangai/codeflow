@@ -47,7 +47,7 @@ test("删除调用带 expectedVersion 与 requestId，成功与失败都刷新�
   // 缺 expectedVersion 时 Server 侧 Number(undefined) 为 NaN，会一律 409，因此必须显式携带。
   assert.match(source, /await deleteChatWorkflow\(ctx\.value, \{ workspaceId: props\.workspaceId, threadId: props\.threadId, taskId: view\.task\.id, expectedVersion: view\.task\.version, requestId: createBrowserUuid\(\) \}\);/u);
   assert.match(source, /if \(!result\.ok\) throw createApiResultError\(result\);\s*await refresh\(scope\);/u);
-  assert.match(source, /catch \(cause\) \{\s*if \(scope === generation\) \{\s*if \(handleWorkspaceClientOffline\(cause, \{ scope: "chat-workflow\.remove-card"[^}]*\}\)\) return;\s*message\.error\(cause instanceof Error \? cause\.message : String\(cause\)\);\s*await refresh\(scope\);/u);
+  assert.match(source, /catch \(cause\) \{\s*if \(scope === generation\) \{\s*if \(handleWorkspaceClientOffline\(cause, \{ scope: "chat-workflow\.remove-card"[^}]*\}\)\) return;\s*if \(handleWorkspacePersistenceFailure\(cause, \{ workspaceId: props\.workspaceId, operation: "chat-workflow\.remove-card" \}\)\) return;\s*message\.error\(cause instanceof Error \? cause\.message : String\(cause\)\);\s*await refresh\(scope\);/u);
 });
 
 test("删除入口不改变既有动作计数与保留类名", () => {

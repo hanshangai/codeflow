@@ -65,6 +65,8 @@ function fixture(opts: { clearFailures?: number } = {}) {
     config: { workspaceId: "workspace", webSessionId: null }, localChatReady: ref(true), composerConnected: ref(true),
     isNodeExecutionThread: ref(false), engineCliMissing: ref(false),
     hasComposerPayload: computed(() => Boolean(draft.value)),
+    canSubmitDuringTurn: computed(() => Boolean(props.allowQueue)),
+    handleWorkspacePersistenceFailure: () => false,
   });
   const code = ts.transpileModule(selected.map(node => node.getText(ast)).join("\n"), {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },

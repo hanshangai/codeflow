@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import type { DesktopBridgeApi, DesktopApiRequest } from "@codeflowai/shared";
+import type { ApiErrorCode, DesktopBridgeApi, DesktopApiRequest } from "@codeflowai/shared";
 import { requestJson, isCancelledRequestError, createApiResultError } from "../src/api/request.ts";
 import { listOrchRoles, listOrchWorkflows } from "../src/api/orchestration/index.ts";
 import { getDesktopBridge, resolveDesktopApiRequest } from "../src/services/desktop.ts";
@@ -11,7 +11,7 @@ import { useEngineKeysStore } from "../src/store/engineKeys.ts";
 import { createWebSocketClient } from "../src/services/ws.ts";
 
 test("API 错误转换给出描述并保留原失败与关联请求", () => {
-  const result = { ok: false as const, code: "INTERNAL" as const, message: "DESKTOP_API_TIMEOUT", details: { requestId: "api:timeout" } };
+  const result = { ok: false as const, code: "INTERNAL" as unknown as ApiErrorCode, message: "DESKTOP_API_TIMEOUT", details: { requestId: "api:timeout" } };
   const error = createApiResultError(result);
   assert.match(error.message, /本机.*超时/);
   assert.doesNotMatch(error.message, /DESKTOP_|INTERNAL/);

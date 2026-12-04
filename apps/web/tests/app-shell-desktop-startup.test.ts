@@ -57,9 +57,9 @@ function fixture(t: test.TestContext, options: { workspaces?: number; failure?: 
     } };
   const feedback = { error: () => events.push("error") };
   const diagnostics = { error: (...args: unknown[]) => { logs.push(args); }, warn: (...args: unknown[]) => { logs.push(args); } };
-  const refreshWorkspaceList = new Function("config", "workspaces", "ctx", "ensureWorkspaceSelectionStable", "fetchClientVersionInfo", "isCancelledRequestError", "handleWorkspaceClientOffline", "console", "message", "desktopStartupComplete", "presence",
+  const refreshWorkspaceList = new Function("config", "workspaces", "ctx", "ensureWorkspaceSelectionStable", "fetchClientVersionInfo", "isCancelledRequestError", "handleWorkspaceClientOffline", "handleWorkspacePersistenceFailure", "console", "message", "desktopStartupComplete", "presence",
     ts.transpile(`${refreshAfterConnect.getText(ast)}\nreturn refreshWorkspaceListAfterConnect;`, { target: ts.ScriptTarget.ES2022 }))(
-    config, workspaces, { value: {} }, () => {}, async () => {}, isCancelledRequestError, () => false, diagnostics, feedback, startupComplete, presence);
+    config, workspaces, { value: {} }, () => {}, async () => {}, isCancelledRequestError, () => false, () => false, diagnostics, feedback, startupComplete, presence);
   let poll!: () => void;
   let dispose!: () => void;
   const intervals: number[] = [];

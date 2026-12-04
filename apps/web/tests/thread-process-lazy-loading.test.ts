@@ -6,7 +6,6 @@ import { useChatStore } from "../src/store/chat.ts";
 import { useConfigStore } from "../src/store/config.ts";
 import { createProcessDetailsLoader } from "../src/features/chat/processDetails.ts";
 import type { ThreadProcessDetails } from "@codeflowai/shared";
-import type { EngineEventEnvelope } from "@codeflowai/shared";
 import { createWebSocketClient } from "../src/services/ws.ts";
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";

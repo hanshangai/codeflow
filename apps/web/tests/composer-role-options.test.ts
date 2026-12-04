@@ -125,6 +125,7 @@ function composerRolesHarness() {
       clientForWorkspace(workspaceId: string) { return this.online.onlineClients.find(client => client.workspaceIds.includes(workspaceId)) ?? null; } }),
     loadComposerRoleOptions: (_ctx: unknown, workspaceId: string) => new Promise((resolve, reject) => requests.push({ workspaceId, resolve, reject })),
     handleWorkspaceClientOffline: () => false,
+    handleWorkspacePersistenceFailure: () => false,
     message: { error: (value: unknown) => errors.push(value) },
     console: { warn: (...args: unknown[]) => warnings.push(args) },
     onUnmounted: (callback: () => void) => { unmounted = callback; },

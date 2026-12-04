@@ -28,7 +28,9 @@ function evaluate(component: Component, names: string[], context: Record<string,
     assert.ok(node, `缺少实际声明 ${name}`);
     return node.getText(ast);
   });
-  const sandbox = { computed: vue.computed, ref: vue.ref, isComposerInputActionsEnabled, handleWorkspaceClientOffline: () => false, ...context, result: {} };
+  const sandbox = { computed: vue.computed, ref: vue.ref, isComposerInputActionsEnabled,
+    handleWorkspaceClientOffline: () => false, handleWorkspacePersistenceFailure: () => false, isWorkspacePersistenceFailure: () => false,
+    ...context, result: {} };
   vm.runInNewContext(ts.transpileModule(`${statements.join("\n")}\nglobalThis.result = { ${names.join(",")} };`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
   }).outputText, sandbox);
@@ -277,6 +279,7 @@ test("离线时资源错误条不展示，非离线错误仍保留", () => {
   const serviceState = vue.ref({ items: [], error: "Client 离线" });
   const isOffline = (value: unknown) => String(value).includes("Client 离线");
   const values = evaluate("panel", ["visibleFileChangesError", "visibleManagedServicesError"], {
+    props: { workspaceId: "workspace" },
     workspaceClientOffline: offline, fileChangesState: fileState, managedServicesState: serviceState,
     isWorkspaceClientOfflineError: isOffline,
   });

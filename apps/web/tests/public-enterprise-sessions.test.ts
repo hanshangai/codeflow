@@ -46,7 +46,7 @@ async function mountSessions(t: TestContext, role = "enterprise_admin") {
   const app = renderer.createApp(component); app.use(pinia); app.config.errorHandler = (error) => { errors.push(error); };
   app.mount({}); t.after(() => app.unmount());
   await new Promise<void>((done) => setImmediate(done)); await nextTick();
-  return { state: app._instance!.setupState as Record<string, any>, requests, errors, logs, fail: () => { failed = true; } };
+  return { state: (app._instance as unknown as { setupState: Record<string, any> }).setupState, requests, errors, logs, fail: () => { failed = true; } };
 }
 
 test("企业会话卡片、审计、用量和踢出始终通过企业接口", async (t) => {

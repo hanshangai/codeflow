@@ -294,7 +294,7 @@ test("Explorer 旧文件响应不能清除新选择的 loading 或写回内容",
   assert.equal(f.store.preview, null);
   f.reads[1]!.response.resolve(previewResponse("current.txt"));
   await current;
-  assert.equal(f.store.preview?.content, "current.txt");
+  assert.equal((f.store.preview as { content?: string } | null)?.content, "current.txt");
   assert.equal(f.store.selectedPath, "current.txt");
   assert.equal(f.store.previewLoading, false);
 });
@@ -308,7 +308,7 @@ test("Explorer 快速切换后迟到文件响应不能覆盖已经展示的新�
   await current;
   f.reads[0]!.response.resolve(previewResponse("old.txt"));
   await old;
-  assert.equal(f.store.preview?.content, "current.txt");
+  assert.equal((f.store.preview as { content?: string } | null)?.content, "current.txt");
 });
 
 test("Explorer 切工作区后相同文件路径也不能接收旧预览", async () => {
@@ -323,7 +323,7 @@ test("Explorer 切工作区后相同文件路径也不能接收旧预览", async
   assert.equal(f.store.previewLoading, true);
   f.reads[1]!.response.resolve(previewResponse("same.txt", "new workspace"));
   await current;
-  assert.equal(f.store.preview?.content, "new workspace");
+  assert.equal((f.store.preview as { content?: string } | null)?.content, "new workspace");
 });
 
 test("Explorer 相同作用域仅合并在途预览，完成后再次打开仍重新读取", async () => {
@@ -340,7 +340,7 @@ test("Explorer 相同作用域仅合并在途预览，完成后再次打开仍�
   assert.equal(f.reads.length, 2);
   f.reads[1]!.response.resolve(previewResponse("same.txt", "updated"));
   await next;
-  assert.equal(f.store.preview?.content, "updated");
+  assert.equal((f.store.preview as { content?: string } | null)?.content, "updated");
 });
 
 test("Explorer 不同 Web 会话的同路径预览不会合并", async () => {
@@ -354,7 +354,7 @@ test("Explorer 不同 Web 会话的同路径预览不会合并", async () => {
   await current;
   f.reads[0]!.response.resolve(previewResponse("same.txt", "old session"));
   await old;
-  assert.equal(f.store.preview?.content, "current session");
+  assert.equal((f.store.preview as { content?: string } | null)?.content, "current session");
 });
 
 test("Explorer 同一 Web 会话更换 token 后不合并预览且保留新身份结果", async () => {
@@ -368,7 +368,7 @@ test("Explorer 同一 Web 会话更换 token 后不合并预览且保留新身�
   await current;
   f.reads[0]!.response.resolve(previewResponse("same.txt", "old identity"));
   await old;
-  assert.equal(f.store.preview?.content, "current identity");
+  assert.equal((f.store.preview as { content?: string } | null)?.content, "current identity");
 });
 
 test("Explorer 工作表迟到响应不能覆盖新选择的普通文件", async () => {
@@ -384,7 +384,7 @@ test("Explorer 工作表迟到响应不能覆盖新选择的普通文件", async
   f.reads[1]!.response.resolve(previewResponse("current.txt"));
   await current;
   assert.equal(f.store.previewType, "code");
-  assert.equal(f.store.preview?.content, "current.txt");
+  assert.equal((f.store.preview as { content?: string } | null)?.content, "current.txt");
 });
 
 test("Explorer 预览失败显式拒绝且相同选择允许重试", async () => {
@@ -400,7 +400,7 @@ test("Explorer 预览失败显式拒绝且相同选择允许重试", async () =>
   await tick(0);
   f.reads[1]!.response.resolve(previewResponse("same.txt", "retried"));
   await retry;
-  assert.equal(f.store.preview?.content, "retried");
+  assert.equal((f.store.preview as { content?: string } | null)?.content, "retried");
 });
 
 /** 执行右侧面板真实处理函数，替换网络与窗口/提示展示边界。 */

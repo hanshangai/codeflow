@@ -95,7 +95,7 @@ test("输入框回车直接提交，输入法组合态与修饰键不提交", as
   f.state.dialogOpen.value = true;
   f.state.freeText.q = "自定义回答";
   for (const event of [{ shiftKey: true }, { ctrlKey: true }, { altKey: true }, { metaKey: true }, { isComposing: true }, { keyCode: 229 }]) {
-    f.state.onAnswerEnter(event as KeyboardEvent);
+    f.state.onAnswerEnter(event as unknown as KeyboardEvent);
   }
   assert.deepEqual(f.apiCalls, [], "修饰键与输入法组合态不能提交");
   let prevented = 0;

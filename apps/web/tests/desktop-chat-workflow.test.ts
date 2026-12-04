@@ -77,6 +77,7 @@ test("本机执行端恢复就绪立即解除工作流查询退避，远程会�
     chat: { threadWorkflowByThreadId: {} },
     watch: (read: () => unknown, changed: (current: any, previous: any) => void) => registered.push({ read, changed }),
     poll: (generation: number) => { polls.push(generation); }, invalidateCurrentRefresh: () => { invalidations++; },
+    getWorkspacePersistenceFailure: () => null, handleWorkspacePersistenceFailure: () => false,
     generation: 3, failures: 4, failureCode: "INTERNAL_ERROR",
   };
   vm.runInNewContext(ts.transpileModule(watchers.map(node => node.getText(ast)).join("\n"), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, sandbox);

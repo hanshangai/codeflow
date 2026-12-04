@@ -66,6 +66,8 @@ function fixture(t: test.TestContext, migration = false, migrationBridge?: Parti
       if (id.endsWith("store/ui")) return {};
       if (id === "./api/request") return { isCancelledRequestError };
       if (id === "./services/desktop") return { getDesktopUpdateCapabilities: () => ({ details: false }) };
+      if (id.endsWith("workspace-persistence-notice.vue")) return { default: passthrough };
+      if (id.endsWith("workspacePersistenceFailure")) return { activateWorkspacePersistenceScope: () => {}, retireWorkspacePersistenceRequests: () => {} };
       throw new Error(`unexpected StandardApp import: ${id}`);
     }, async id => {
       if (id.includes("/layouts/")) { layoutRequests.push(id); return modules.get(id)!.promise; }

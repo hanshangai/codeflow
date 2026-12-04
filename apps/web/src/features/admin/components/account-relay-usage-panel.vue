@@ -74,9 +74,7 @@ const logFilters = reactive({
   startDate: defaultStartDate(),
   endDate: todayDate(),
   model: "",
-  stream: "",
   sortBy: "created_at",
-  sortOrder: "desc" as "asc" | "desc",
 });
 
 const logPaging = reactive({
@@ -422,9 +420,8 @@ function buildUsageLogQuery(): RelaySelfUsageLogsQuery {
     endDate: logFilters.endDate || undefined,
     timezone: userTimezone,
     model: logFilters.model.trim() || undefined,
-    stream: logFilters.stream === "" ? undefined : logFilters.stream === "true",
     sortBy: logFilters.sortBy,
-    sortOrder: logFilters.sortOrder,
+    sortOrder: "desc",
   };
 }
 
@@ -545,9 +542,7 @@ async function resetLogFilters(): Promise<void> {
   logFilters.startDate = defaultStartDate();
   logFilters.endDate = todayDate();
   logFilters.model = "";
-  logFilters.stream = "";
   logFilters.sortBy = "created_at";
-  logFilters.sortOrder = "desc";
   logPaging.page = 1;
   await loadUsageLogs();
 }
@@ -723,14 +718,6 @@ onBeforeUnmount(() => {
           <span>模型</span>
           <a-input v-model:value="logFilters.model" size="small" allow-clear placeholder="全部模型" />
         </label>
-        <label class="relay-self-usage__filter relay-self-usage__filter--stream">
-          <span>模式</span>
-          <a-select v-model:value="logFilters.stream" size="small">
-            <a-select-option value="">全部</a-select-option>
-            <a-select-option value="true">流式</a-select-option>
-            <a-select-option value="false">非流式</a-select-option>
-          </a-select>
-        </label>
         <label class="relay-self-usage__filter relay-self-usage__filter--sort">
           <span>排序</span>
           <a-select v-model:value="logFilters.sortBy" size="small">
@@ -740,13 +727,6 @@ onBeforeUnmount(() => {
             <a-select-option value="duration_ms">耗时</a-select-option>
             <a-select-option value="input_tokens">输入 token</a-select-option>
             <a-select-option value="output_tokens">输出 token</a-select-option>
-          </a-select>
-        </label>
-        <label class="relay-self-usage__filter relay-self-usage__filter--compact">
-          <span>方向</span>
-          <a-select v-model:value="logFilters.sortOrder" size="small">
-            <a-select-option value="desc">降序</a-select-option>
-            <a-select-option value="asc">升序</a-select-option>
           </a-select>
         </label>
         <div class="relay-self-usage__filter-actions">
@@ -760,10 +740,12 @@ onBeforeUnmount(() => {
           </a-button>
         </div>
         <div class="relay-self-usage__filter-export-actions">
-          <a-button size="small" :disabled="logsLoading || logRows.length === 0" @click="exportCurrentPage">
-            <template #icon><DownloadOutlined /></template>
-            导出当前页
-          </a-button>
+          <a-tooltip title="导出当前页">
+            <a-button size="small" :disabled="logsLoading || logRows.length === 0" @click="exportCurrentPage">
+              <template #icon><DownloadOutlined /></template>
+              导出
+            </a-button>
+          </a-tooltip>
         </div>
       </div>
 
@@ -1068,10 +1050,6 @@ onBeforeUnmount(() => {
   flex-basis: 150px;
 }
 
-.relay-self-usage__filter--stream {
-  flex-basis: 112px;
-}
-
 .relay-self-usage__filter--sort {
   flex-basis: 132px;
 }
@@ -1096,10 +1074,6 @@ onBeforeUnmount(() => {
   color: var(--app-muted);
   font-size: 12px;
   white-space: nowrap;
-}
-
-.relay-self-usage__filter--compact {
-  flex-basis: 98px;
 }
 
 .relay-self-usage__filter :deep(.ant-input),

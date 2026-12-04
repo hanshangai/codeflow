@@ -77,28 +77,34 @@ async function fixture(t: TestContext, initialStatus = 200) {
     },
     remove(item) { if (item.parent) item.parent.children.splice(item.parent.children.indexOf(item), 1); },
   });
-  const app = renderer.createApp(component), errors: unknown[] = [], logs: unknown[][] = [], root = node("root");
+  const errors: unknown[] = [], logs: unknown[][] = [], root = node("root");
   t.mock.method(console, "error", (...args: unknown[]) => { logs.push(args); });
-  app.config.errorHandler = (error) => { errors.push(error); };
-  app.component("a-button", defineComponent({ emits: ["click"], setup(_props, { slots, emit }) {
-    return () => h("button", { onClick: () => emit("click") }, slots.default?.());
-  } }));
-  app.component("a-alert", defineComponent({ props: ["message"], setup(props) { return () => h("div", { role: "alert" }, props.message); } }));
-  app.component("a-table-column", defineComponent({ setup() { return () => null; } }));
-  app.component("a-table", defineComponent({ props: ["dataSource"], setup(props, { slots }) {
-    return () => {
-      const columns = (slots.default?.() ?? []).filter((vnode) => typeof vnode.type !== "symbol");
-      return h("table", [h("thead", columns.map((column) => h("th", column.props?.title))),
-        ...(props.dataSource ?? []).map((record: Record<string, unknown>) => h("tr", columns.map((column: VNode) => {
-          const cell = column.children as { default?: (args: { record: Record<string, unknown> }) => unknown } | null;
-          const dataIndex = column.props?.dataIndex ?? column.props?.["data-index"];
-          return h("td", cell?.default ? cell.default({ record }) as never : String(record[dataIndex] ?? ""));
-        }))) ]);
-    };
-  } }));
+  /** 每次重试创建新 app，让真实 onMounted 重新执行并仍走 Vue 错误边界。 */
+  const createApp = () => {
+    const instance = renderer.createApp(component);
+    instance.config.errorHandler = (error) => { errors.push(error); };
+    instance.component("a-button", defineComponent({ emits: ["click"], setup(_props, { slots, emit }) {
+      return () => h("button", { onClick: () => emit("click") }, slots.default?.());
+    } }));
+    instance.component("a-alert", defineComponent({ props: ["message"], setup(props) { return () => h("div", { role: "alert" }, props.message); } }));
+    instance.component("a-table-column", defineComponent({ setup() { return () => null; } }));
+    instance.component("a-table", defineComponent({ props: ["dataSource"], setup(props, { slots }) {
+      return () => {
+        const columns = (slots.default?.() ?? []).filter((vnode) => typeof vnode.type !== "symbol");
+        return h("table", [h("thead", columns.map((column) => h("th", column.props?.title))),
+          ...(props.dataSource ?? []).map((record: Record<string, unknown>) => h("tr", columns.map((column: VNode) => {
+            const cell = column.children as { default?: (args: { record: Record<string, unknown> }) => unknown } | null;
+            const dataIndex = column.props?.dataIndex ?? column.props?.["data-index"];
+            return h("td", cell?.default ? cell.default({ record }) as never : String(record[dataIndex] ?? ""));
+          }))) ]);
+      };
+    } }));
+    return instance;
+  };
+  let app = createApp();
   app.mount(root); t.after(() => app.unmount());
-  /** 通过真实模板绑定的刷新事件重试，拒绝交由 Vue errorHandler 捕获。 */
-  const refresh = () => { const button = findNode(root, (item) => item.tag === "button"); assert.ok(button); (button.props.onClick as () => void)(); };
+  /** 组件没有重试按钮；重新创建 app 复用 onMounted 重试。 */
+  const refresh = () => { app.unmount(); root.children.splice(0); app = createApp(); app.mount(root); };
   return { root, errors, logs, requests, refresh, setStatus: (next: number) => { status = next; }, setModel: (next: string) => { model = next; } };
 }
 
