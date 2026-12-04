@@ -7,6 +7,6 @@ const panelSource = readFileSync(new URL("../src/features/admin/components/accou
 test("relay usage summary mounts once and remains cached across tab switches", () => {
   assert.match(panelSource, /const summaryTabVisited = ref\(activeUsageTab\.value === "summary"\)/u);
   assert.match(panelSource, /if \(activeUsageTab\.value === "summary"\) \{\s*summaryTabVisited\.value = true;/u);
-  assert.match(panelSource, /<AccountRelayUsageSummaryTab v-if="summaryTabVisited" ref="summaryTabRef"/u);
+  assert.match(panelSource, /<AccountRelayUsageSummaryTab v-if="summaryTabVisited && overviewScope" ref="summaryTabRef" :key="overviewScope"/u);
   assert.doesNotMatch(panelSource, /<AccountRelayUsageSummaryTab v-if="activeUsageTab === 'summary'"/u);
 });

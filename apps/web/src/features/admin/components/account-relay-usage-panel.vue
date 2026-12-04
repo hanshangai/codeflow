@@ -1,12 +1,11 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { message } from "ant-design-vue";
 import { DownloadOutlined, ReloadOutlined, SearchOutlined, UndoOutlined } from "@ant-design/icons-vue";
 import {
   DEFAULT_RELAY_USD_TO_CNY_RATE,
   type RelayIntegrationStatusResponseBody,
   type RelayProviderId,
-  type RelaySelfBalancesResponseBody,
   type RelaySelfUsageLogsQuery,
   type RelayUsageItem,
   type RelayUsageLogItem,
@@ -17,7 +16,7 @@ import {
   getMyRelayUsage,
   listMyRelayUsageLogs,
 } from "../../../api/account";
-import { createCancelledRequestError, isCancelledRequestError } from "../../../api/request";
+import { createApiResultError, isCancelledRequestError } from "../../../api/request";
 import { useApiContext } from "../../../composables/useApiContext";
 import { useConfigStore } from "../../../store/config";
 import {
@@ -33,6 +32,7 @@ import {
 import RelayBalancePackPurchaseButton from "./relay-balance-pack-purchase-button.vue";
 import AccountRelayUsageSummaryTab from "./account-relay-usage-summary-tab.vue";
 import { formatRelayUsdUnitsAsYuan } from "../../account/relayUsdUnits";
+import { resolveEnterpriseBalanceText, useRelayUsageOverview } from "../useRelayUsageOverview";
 
 defineOptions({ name: "AccountRelayUsagePanel" });
 const props = withDefaults(defineProps<{ mobile?: boolean }>(), { mobile: false });
@@ -56,19 +56,39 @@ const RELAY_TARGET_BY_PROVIDER = {
   zai: ZAI_RELAY_TARGET,
 } satisfies Record<RelayProviderId, BuiltInRelayTarget>;
 
-const overviewLoading = ref(false);
+const overviewScope = computed(() => config.userSummary?.userId && ctx.value.sessionToken && !config.logoutInProgress
+  ? JSON.stringify([ctx.value.serverWsOrigin, config.userSummary.userId, config.userSummary.enterpriseId])
+  : null);
+const { overview, loading: overviewLoading, error: overviewError, refresh: loadOverview } = useRelayUsageOverview(
+  () => overviewScope.value,
+  async signal => {
+    const context = ctx.value;
+    const [usageResult, balanceResult] = await Promise.all([
+      getMyRelayUsage(context, undefined, { signal }),
+      getMyRelayBalances(context, { signal }),
+    ]);
+    if (!usageResult.ok) throw createApiResultError(usageResult);
+    if (!balanceResult.ok) throw createApiResultError(balanceResult);
+    return { status: usageResult.status, item: usageResult.item, balances: balanceResult };
+  },
+  error => {
+    const failure = error as { code?: string; details?: { requestId?: string; serverRequestId?: string } };
+    console.error({ code: failure?.code ?? "RELAY_USAGE_OVERVIEW_LOAD_FAILED",
+      requestId: failure?.details?.requestId ?? failure?.details?.serverRequestId ?? null,
+      userId: config.userSummary?.userId, cause: error instanceof Error ? error.message : String(error) });
+  },
+);
 const logsLoading = ref(false);
 const relayKeySyncing = ref(false);
-const status = ref<RelayIntegrationStatusResponseBody | null>(null);
-const usage = ref<RelayUsageItem | null>(null);
-const balances = ref<RelaySelfBalancesResponseBody | null>(null);
-const overviewError = ref("");
+const logsStatus = ref<RelayIntegrationStatusResponseBody | null>(null);
+const status = computed(() => overview.value?.status ?? logsStatus.value);
+const usage = computed(() => overview.value?.item ?? null);
+const balances = computed(() => overview.value?.balances ?? null);
 const logRows = ref<RelayUsageLogItem[]>([]);
 const logTotal = ref(0);
 const activeUsageTab = ref<"detail" | "summary">(readUsageTabFromUrl());
 const summaryTabVisited = ref(activeUsageTab.value === "summary");
 const summaryTabRef = ref<InstanceType<typeof AccountRelayUsageSummaryTab> | null>(null);
-let overviewRequestController: AbortController | null = null;
 
 const logFilters = reactive({
   startDate: defaultStartDate(),
@@ -88,9 +108,7 @@ const logsBusy = computed(() => overviewLoading.value || logsLoading.value);
 const personalBalanceText = computed(() => balances.value?.personal
   ? formatRelayUsdUnitsAsYuan(balances.value.personal.availableUsdUnits)
   : formatLegacyPersonalBalance(usage.value));
-const enterpriseBalanceText = computed(() => balances.value?.enterprise
-  ? formatRelayUsdUnitsAsYuan(balances.value.enterprise.remainingUsdUnits)
-  : "-");
+const enterpriseBalanceText = computed(() => resolveEnterpriseBalanceText(config.userSummary?.enterpriseId ?? null, balances.value));
 const relayKeyActionVisible = computed(() => status.value?.state === "enabled" && isActionableRelayKeyStatus(usage.value?.integrationStatus));
 const relayKeyActionButtonText = computed(() => usage.value?.integrationStatus === "inactive" ? "启用" : "修复");
 const relayPurchaseDisabledReason = computed(() => {
@@ -425,56 +443,20 @@ function buildUsageLogQuery(): RelaySelfUsageLogsQuery {
   };
 }
 
-/** 拉取当前登录账号的实时余额和用量概览。 */
-async function loadOverview(): Promise<void> {
-  overviewRequestController?.abort(createCancelledRequestError("scope-change"));
-  const controller = new AbortController();
-  overviewRequestController = controller;
-  status.value = null;
-  usage.value = null;
-  balances.value = null;
-  overviewError.value = "";
-  overviewLoading.value = true;
-  try {
-    const [usageResult, balanceResult] = await Promise.all([
-      getMyRelayUsage(ctx.value, undefined, { signal: controller.signal }),
-      getMyRelayBalances(ctx.value, { signal: controller.signal }),
-    ]);
-    if (overviewRequestController !== controller || controller.signal.aborted) return;
-    if (!usageResult.ok) {
-      overviewError.value = usageResult.message || "流量概览加载失败";
-      return;
-    }
-    if (!balanceResult.ok) {
-      overviewError.value = balanceResult.message || "Token 余额加载失败";
-      return;
-    }
-    status.value = usageResult.status;
-    usage.value = usageResult.item;
-    balances.value = balanceResult;
-  } catch (error) {
-    if (isCancelledRequestError(error) || overviewRequestController !== controller) return;
-    overviewError.value = error instanceof Error ? error.message : "余额概览加载失败";
-  } finally {
-    if (overviewRequestController === controller) {
-      overviewRequestController = null;
-      overviewLoading.value = false;
-    }
-  }
-}
-
 /** 拉取当前登录账号的真实请求日志分页。 */
 async function loadUsageLogs(): Promise<void> {
+  const scope = overviewScope.value;
+  if (!scope) return;
   const sequence = ++logsRequestSequence;
   logsLoading.value = true;
   logsError.value = "";
   try {
     const result = await listMyRelayUsageLogs(ctx.value, buildUsageLogQuery());
-    if (sequence !== logsRequestSequence) return;
+    if (sequence !== logsRequestSequence || scope !== overviewScope.value) return;
     if (!result.ok) {
       throw new Error(result.message || "使用日志加载失败");
     }
-    status.value = result.status;
+    logsStatus.value = result.status;
     logRows.value = result.items;
     logTotal.value = result.total;
     logPaging.page = result.page || logPaging.page;
@@ -491,6 +473,7 @@ async function loadUsageLogs(): Promise<void> {
 
 /** 刷新公共状态和当前 Tab，不触发未激活 Tab 的高成本查询。 */
 async function refreshAll(): Promise<void> {
+  if (!overviewScope.value) return;
   if (activeUsageTab.value === "summary") {
     await Promise.all([loadOverview(), summaryTabRef.value?.refresh()]);
     return;
@@ -606,10 +589,22 @@ onMounted(() => {
   void refreshAll();
 });
 
+/** 账号变化时清理旧日志，汇总组件按新账号独立挂载。 */
+watch(overviewScope, key => {
+  logsRequestSequence += 1;
+  logsLoading.value = false;
+  logsError.value = "";
+  logsStatus.value = null;
+  logRows.value = [];
+  logTotal.value = 0;
+  logPaging.page = 1;
+  if (!key) return;
+  void loadOverview();
+  if (activeUsageTab.value === "detail") void loadUsageLogs();
+});
+
 onBeforeUnmount(() => {
   logsRequestSequence += 1;
-  overviewRequestController?.abort(createCancelledRequestError("component-unmount"));
-  overviewRequestController = null;
 });
 </script>
 
@@ -617,6 +612,10 @@ onBeforeUnmount(() => {
   <div class="admin-panel relay-self-usage" :class="{ 'relay-self-usage--mobile': props.mobile }">
     <div class="relay-self-usage__toolbar">
       <div class="relay-self-usage__subtitle">只统计CodeFlow内置的中转流量记录</div>
+      <a-button size="small" :loading="loading" @click="refreshAll">
+        <template #icon><ReloadOutlined /></template>
+        刷新
+      </a-button>
     </div>
 
     <a-alert
@@ -640,7 +639,7 @@ onBeforeUnmount(() => {
       class="relay-self-usage__alert"
     />
 
-    <div class="relay-self-usage__summary" :class="{ 'has-enterprise': Boolean(balances?.enterprise) }">
+    <div class="relay-self-usage__summary">
       <div class="relay-self-usage__summary-item relay-self-usage__summary-item--balance">
         <span>个人 Token 余额（人民币）</span>
         <div class="relay-self-usage__balance-main">
@@ -651,15 +650,11 @@ onBeforeUnmount(() => {
               :disabled-reason="relayPurchaseDisabledReason"
               @succeeded="refreshAfterRelayPurchase"
             />
-            <a-button size="small" :loading="loading" @click="refreshAll">
-              <template #icon><ReloadOutlined /></template>
-              刷新
-            </a-button>
           </div>
         </div>
       </div>
-      <div v-if="balances?.enterprise" class="relay-self-usage__summary-item relay-self-usage__summary-item--balance">
-        <span>{{ balances.enterprise.enterpriseName }}企业额度（人民币）</span>
+      <div class="relay-self-usage__summary-item relay-self-usage__summary-item--balance">
+        <span>企业 Token 余额（人民币）</span>
         <div class="relay-self-usage__balance-main">
           <strong>{{ enterpriseBalanceText }}</strong>
         </div>
@@ -875,7 +870,7 @@ onBeforeUnmount(() => {
         </div>
       </a-tab-pane>
       <a-tab-pane key="summary" tab="汇总统计">
-        <AccountRelayUsageSummaryTab v-if="summaryTabVisited" ref="summaryTabRef" :mobile="props.mobile" />
+        <AccountRelayUsageSummaryTab v-if="summaryTabVisited && overviewScope" ref="summaryTabRef" :key="overviewScope" :mobile="props.mobile" />
       </a-tab-pane>
     </a-tabs>
   </div>
@@ -921,15 +916,11 @@ onBeforeUnmount(() => {
 
 .relay-self-usage__summary {
   display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(220px, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 28px;
   min-width: 0;
   padding: 14px 0 13px;
   border-bottom: 1px solid var(--app-border);
-}
-
-.relay-self-usage__summary.has-enterprise {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
 .relay-self-usage__summary-item {
@@ -1140,20 +1131,11 @@ onBeforeUnmount(() => {
 
 @media (max-width: 900px) {
   .relay-self-usage__summary {
-    grid-template-columns: minmax(0, 2fr) minmax(180px, 1fr);
-  }
-
-  .relay-self-usage__summary.has-enterprise {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
 @media (max-width: 640px) {
-  .relay-self-usage__toolbar {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
   .relay-self-usage__filters .relay-self-usage__filter-actions,
   .relay-self-usage__filters .relay-self-usage__filter-export-actions {
     width: 100%;
@@ -1162,10 +1144,6 @@ onBeforeUnmount(() => {
   }
 
   .relay-self-usage__summary {
-    grid-template-columns: 1fr;
-  }
-
-  .relay-self-usage__summary.has-enterprise {
     grid-template-columns: 1fr;
   }
 
