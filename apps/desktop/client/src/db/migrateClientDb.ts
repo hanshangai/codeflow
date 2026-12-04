@@ -16,6 +16,7 @@ import { validateOrchIntakeListProjectionIntegrity } from "./orchIntakeListSnaps
 import { OrchIntakeListStateRepo } from "./repos/orchIntakeListStateRepo.js";
 import { CLIENT_DB_SCHEMA_VERSION } from "./clientDbSchemaVersion.js";
 import { createConversationPresentationTables } from "./conversationPresentation.js";
+import { withSqliteDiagnosticContext } from "./sqliteDiagnostics.js";
 
 export { CLIENT_DB_SCHEMA_VERSION };
 const WORKSPACE_DB_APPLICATION_ID = 0x43465753;
@@ -38,13 +39,14 @@ const ORCH_INSTANCE_INTAKE_DISPLAY_INDEX_SQL = `CREATE INDEX ${ORCH_INSTANCE_INT
  * 迁移 Client SQLite：
  * - 使用 `PRAGMA user_version` 记录 schema 版本
  * - 应用库高于支持版本时，在持久 pragma 和结构修复前拒绝
+ * - 运行时工作区明确选择 WAL，离线工作区产物默认保留单文件模式
  * - 所有表均为本地使用（不与服务端数据库规范绑定）
  */
-export function migrateClientDb(db: SqliteDb, options?: { scope: "application" | "workspace" }): void {
+export function migrateClientDb(db: SqliteDb, options?: { scope: "application" } | { scope: "workspace"; journalMode?: "wal" | "delete" }): void {
   const kind = Number(db.pragma("application_id", { simple: true }));
   const current = Number(db.pragma("user_version", { simple: true }) ?? 0);
   if (options?.scope === "workspace") {
-    migrateWorkspaceProfileDb(db, kind, current);
+    migrateWorkspaceProfileDb(db, kind, current, options.journalMode ?? "delete");
     return;
   }
   if (kind !== 0) throw new Error("CLIENT_DB_KIND_MISMATCH");
@@ -97,13 +99,16 @@ function ensureWriterFullSynchronous(db: SqliteDb): void {
 }
 
 /** 工作区先验结构后原子升级；新库仅建 Profile、偏好及三类本机定时事实。 */
-function migrateWorkspaceProfileDb(db: SqliteDb, kind: number, current: number): void {
+function migrateWorkspaceProfileDb(db: SqliteDb, kind: number, current: number, journalMode: "wal" | "delete"): void {
   const empty = db.prepare("SELECT 1 FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' LIMIT 1").get() === undefined;
   const initializing = kind === 0 && current === 0 && empty;
   if (!initializing) assertWorkspaceDbReadOnlySchema(db);
   ensureWriterFullSynchronous(db);
-  if (String(db.pragma("journal_mode = DELETE", { simple: true })).toLowerCase() !== "delete") throw new Error("WORKSPACE_DB_JOURNAL_MODE_INVALID");
-  if (String(db.pragma("journal_mode", { simple: true })).toLowerCase() !== "delete") throw new Error("WORKSPACE_DB_JOURNAL_MODE_INVALID");
+  const actualMode = withSqliteDiagnosticContext({ operation: `workspace.journal-mode.${journalMode}` }, () =>
+    db.pragma(`journal_mode = ${journalMode}`, { simple: true }));
+  if (actualMode !== journalMode) throw Object.assign(new Error("WORKSPACE_DB_JOURNAL_MODE_INVALID"), {
+    code: "WORKSPACE_DB_JOURNAL_MODE_INVALID", phase: `workspace.journal-mode.${journalMode}`,
+  });
   db.pragma("foreign_keys = ON");
   if (initializing || current < CLIENT_DB_SCHEMA_VERSION) db.transaction(() => {
     if (initializing) {

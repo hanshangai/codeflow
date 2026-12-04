@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -121,6 +122,186 @@ test("D18 snapshot 固定容器下真实 SQLite 复制保持数据与只读校�
   } finally { await watcher.stop(); }
 });
 
+/** 用进程退出留下真实的 WAL 提交，可附带被缓存写出的未提交帧。 */
+function seedUnclosedWorkspaceWal(sourceFile: string, values: number[], leaveUncommitted = false): void {
+  const database = openSqliteDb(sourceFile);
+  try { migrateClientDb(database, { scope: "workspace" }); }
+  finally { database.close(); }
+  const child = spawnSync(process.execPath, ["-e", `
+    const db = new (require('node:sqlite').DatabaseSync)(process.argv[1]);
+    db.exec('PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0');
+    const write = db.prepare("INSERT INTO workspace_prefs VALUES ('ws','codex','general',1,?,NULL) ON CONFLICT(workspace_id,engine) DO UPDATE SET context_window=excluded.context_window");
+    for (const value of JSON.parse(process.argv[2])) write.run(value);
+    if (process.argv[3] === 'true') {
+      db.exec('CREATE TABLE wal_spill_fixture (payload BLOB); PRAGMA cache_size=1; BEGIN IMMEDIATE');
+      write.run(99);
+      const spill = db.prepare('INSERT INTO wal_spill_fixture VALUES (zeroblob(8192))');
+      for (let i = 0; i < 8; i++) spill.run();
+    }
+    process.exit(0);
+  `, sourceFile, JSON.stringify(values), String(leaveUncommitted)], { encoding: "utf8", timeout: 5000 });
+  assert.equal(child.status, 0, child.stderr);
+}
+
+test("D18 snapshot 保留 WAL 提交并忽略上一代帧及不完整尾帧", async t => {
+  const fixture = createFixture(t);
+  const sourceFile = path.join(fixture.source, WORKSPACE_CODEFLOWAI_DIRECTORY, "workspace.db");
+  const targetFile = path.join(fixture.target, WORKSPACE_CODEFLOWAI_DIRECTORY, "workspace.db");
+  fs.mkdirSync(path.dirname(sourceFile)); fs.mkdirSync(path.dirname(targetFile), { recursive: true });
+  seedUnclosedWorkspaceWal(sourceFile, [88]);
+  const wal = fs.readFileSync(`${sourceFile}-wal`);
+  const staleFrame = Buffer.from(wal.subarray(32, 32 + 24 + wal.readUInt32BE(8)));
+  assert.ok(staleFrame.length > 24);
+  staleFrame.writeUInt32BE((wal.readUInt32BE(16) - 1) >>> 0, 8);
+  staleFrame.writeUInt32BE((wal.readUInt32BE(20) ^ 0x5a5a5a5a) >>> 0, 12);
+  fs.appendFileSync(`${sourceFile}-wal`, Buffer.concat([staleFrame, wal.subarray(32, 40)]));
+  const worker = new WorkspaceMigrationFileWorkerClient();
+  const context = { sourceRoot: fixture.source, targetRoot: fixture.target, operationId: "snapshot-wal", workspaceId: "ws", requestId: "snapshot-wal" };
+  const result = await worker.snapshotWorkspaceDb(context).promise;
+  assert.equal(result.evidence.state, "ready");
+  await worker.verifyWorkspaceDb({ ...context, purpose: "precommit", evidence: result.evidence }).promise;
+  for (const file of [sourceFile, targetFile]) {
+    assert.deepEqual(fs.readdirSync(path.dirname(file)), ["workspace.db"]);
+    const snapshot = openSqliteDb(file, { readonly: true, fileMustExist: true });
+    try {
+      assert.equal(snapshot.pragma("journal_mode", { simple: true }), "delete");
+      assert.deepEqual(snapshot.prepare("SELECT context_window FROM workspace_prefs").all(), [{ context_window: 88 }]);
+    } finally { snapshot.close(); }
+  }
+});
+
+test("D18 snapshot 丢弃校验通过的未提交 WAL 尾帧", async t => {
+  const fixture = createFixture(t);
+  const sourceFile = path.join(fixture.source, WORKSPACE_CODEFLOWAI_DIRECTORY, "workspace.db");
+  const targetFile = path.join(fixture.target, WORKSPACE_CODEFLOWAI_DIRECTORY, "workspace.db");
+  fs.mkdirSync(path.dirname(sourceFile)); fs.mkdirSync(path.dirname(targetFile), { recursive: true });
+  seedUnclosedWorkspaceWal(sourceFile, [88], true);
+  const wal = fs.readFileSync(`${sourceFile}-wal`);
+  const lastFrame = wal.length - 24 - wal.readUInt32BE(8);
+  assert.ok(lastFrame > 32);
+  assert.equal(wal.readUInt32BE(lastFrame + 4), 0);
+  const worker = new WorkspaceMigrationFileWorkerClient();
+  const context = { sourceRoot: fixture.source, targetRoot: fixture.target, operationId: "uncommitted-wal", workspaceId: "ws", requestId: "uncommitted-wal" };
+  assert.equal((await worker.snapshotWorkspaceDb(context).promise).evidence.state, "ready");
+  const target = openSqliteDb(targetFile, { readonly: true, fileMustExist: true });
+  try { assert.deepEqual(target.prepare("SELECT context_window FROM workspace_prefs").all(), [{ context_window: 88 }]); }
+  finally { target.close(); }
+});
+
+for (const damage of ["committed-page", "committed-salt", "earlier-page", "earlier-salt", "commit-marker-zero", "truncated-commit"] as const) {
+  test(`D18 snapshot 拒绝当前代 WAL 帧损坏 ${damage} 且保留源证据`, async t => {
+    const fixture = createFixture(t);
+    const sourceFile = path.join(fixture.source, WORKSPACE_CODEFLOWAI_DIRECTORY, "workspace.db");
+    const targetDirectory = path.join(fixture.target, WORKSPACE_CODEFLOWAI_DIRECTORY);
+    fs.mkdirSync(path.dirname(sourceFile)); fs.mkdirSync(targetDirectory, { recursive: true });
+    seedUnclosedWorkspaceWal(sourceFile, [88, 99]);
+    const walFile = `${sourceFile}-wal`;
+    let wal = fs.readFileSync(walFile);
+    const frameSize = 24 + wal.readUInt32BE(8);
+    const firstFrame = 32, lastFrame = wal.length - frameSize;
+    assert.equal(wal.readUInt32BE(firstFrame + 4), 0);
+    assert.ok(lastFrame > firstFrame && wal.readUInt32BE(lastFrame + 4) > 0);
+    if (damage === "commit-marker-zero") wal.writeUInt32BE(0, lastFrame + 4);
+    else if (damage === "truncated-commit") wal = wal.subarray(0, -5);
+    else {
+      const damagedAt = damage === "committed-page" ? lastFrame + 24 : damage === "committed-salt" ? lastFrame + 8
+        : firstFrame + (damage === "earlier-page" ? 24 : 8);
+      wal[damagedAt]! ^= 1;
+    }
+    fs.writeFileSync(walFile, wal);
+    if (damage === "committed-salt" || damage === "commit-marker-zero" || damage === "truncated-commit") fs.unlinkSync(`${sourceFile}-shm`);
+    const source = fs.readFileSync(sourceFile);
+    const worker = new WorkspaceMigrationFileWorkerClient();
+    const context = { sourceRoot: fixture.source, targetRoot: fixture.target, operationId: damage, workspaceId: "ws", requestId: damage };
+    await assert.rejects(worker.snapshotWorkspaceDb(context).promise, (error: unknown) => {
+      assert.ok(error instanceof WorkspaceMigrationFileClientError);
+      assert.ok((error.details.failures as Array<Record<string, unknown>>).some(failure => failure.reason === "WORKSPACE_DB_WAL_FRAME_INVALID"));
+      return true;
+    });
+    assert.deepEqual(fs.readFileSync(sourceFile), source);
+    assert.deepEqual(fs.readFileSync(walFile), wal);
+    assert.deepEqual(fs.readdirSync(targetDirectory), []);
+  });
+}
+
+test("D18 WAL 结构无效时，校验失败保留源主库和未归并提交", async t => {
+  const fixture = createFixture(t);
+  const sourceFile = path.join(fixture.source, WORKSPACE_CODEFLOWAI_DIRECTORY, "workspace.db");
+  const targetDirectory = path.join(fixture.target, WORKSPACE_CODEFLOWAI_DIRECTORY);
+  fs.mkdirSync(path.dirname(sourceFile)); fs.mkdirSync(targetDirectory, { recursive: true });
+  seedUnclosedWorkspaceWal(sourceFile, [88]);
+  const child = spawnSync(process.execPath, ["-e", `
+    const db = new (require('node:sqlite').DatabaseSync)(process.argv[1]);
+    db.exec('PRAGMA wal_autocheckpoint=0; DROP TABLE workspace_prefs');
+    process.exit(0);
+  `, sourceFile], { encoding: "utf8", timeout: 5000 });
+  assert.equal(child.status, 0, child.stderr);
+  const walFile = `${sourceFile}-wal`;
+  const mainBytes = fs.readFileSync(sourceFile), walBytes = fs.readFileSync(walFile);
+  const worker = new WorkspaceMigrationFileWorkerClient();
+  const context = { sourceRoot: fixture.source, targetRoot: fixture.target, operationId: "wal-schema", workspaceId: "ws", requestId: "wal-schema" };
+  await assert.rejects(worker.snapshotWorkspaceDb(context).promise, (error: unknown) => {
+    assert.ok(error instanceof WorkspaceMigrationFileClientError);
+    assert.ok((error.details.failures as Array<Record<string, unknown>>).some(failure => failure.reason === "WORKSPACE_DB_SCHEMA_INVALID"));
+    return true;
+  });
+  assert.deepEqual(fs.readFileSync(sourceFile), mainBytes);
+  assert.deepEqual(fs.readFileSync(walFile), walBytes);
+  assert.deepEqual(fs.readdirSync(targetDirectory), []);
+});
+
+test("D18 committed 校验接受原目标库在 WAL 上的新提交", async t => {
+  const fixture = createFixture(t);
+  const sourceFile = path.join(fixture.source, WORKSPACE_CODEFLOWAI_DIRECTORY, "workspace.db");
+  const targetFile = path.join(fixture.target, WORKSPACE_CODEFLOWAI_DIRECTORY, "workspace.db");
+  fs.mkdirSync(path.dirname(sourceFile)); fs.mkdirSync(path.dirname(targetFile), { recursive: true });
+  const database = openSqliteDb(sourceFile);
+  try { migrateClientDb(database, { scope: "workspace" }); }
+  finally { database.close(); }
+  const worker = new WorkspaceMigrationFileWorkerClient();
+  const context = { sourceRoot: fixture.source, targetRoot: fixture.target, operationId: "committed-wal", workspaceId: "ws", requestId: "committed-wal" };
+  const result = await worker.snapshotWorkspaceDb(context).promise;
+  const target = openSqliteDb(targetFile, { fileMustExist: true });
+  try {
+    target.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0");
+    target.prepare("INSERT INTO workspace_prefs VALUES ('ws','codex','general',1,99,NULL)").run();
+    assert.ok(fs.statSync(`${targetFile}-wal`).size > 32);
+    await worker.verifyWorkspaceDb({ ...context, purpose: "committed", evidence: result.evidence }).promise;
+    await assert.rejects(worker.verifyWorkspaceDb({ ...context, purpose: "precommit", evidence: result.evidence }).promise);
+    assert.deepEqual(target.prepare("SELECT context_window FROM workspace_prefs").all(), [{ context_window: 99 }]);
+  } finally { target.close(); }
+});
+
+test("D18 snapshot WAL 被读快照占用时记录锁失败并保留源库和目标空位", async t => {
+  const fixture = createFixture(t);
+  const sourceFile = path.join(fixture.source, WORKSPACE_CODEFLOWAI_DIRECTORY, "workspace.db");
+  const targetDirectory = path.join(fixture.target, WORKSPACE_CODEFLOWAI_DIRECTORY);
+  fs.mkdirSync(path.dirname(sourceFile)); fs.mkdirSync(targetDirectory, { recursive: true });
+  const writer = openSqliteDb(sourceFile);
+  try {
+    migrateClientDb(writer, { scope: "workspace" });
+    writer.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0");
+    const reader = openSqliteDb(sourceFile, { readonly: true, fileMustExist: true });
+    try {
+      reader.exec("BEGIN");
+      assert.deepEqual(reader.prepare("SELECT context_window FROM workspace_prefs").all(), []);
+      writer.prepare("INSERT INTO workspace_prefs VALUES ('ws','codex','general',1,77,NULL)").run();
+      const worker = new WorkspaceMigrationFileWorkerClient();
+      const context = { sourceRoot: fixture.source, targetRoot: fixture.target, operationId: "snapshot-wal-busy", workspaceId: "ws", requestId: "snapshot-wal-busy" };
+      await assert.rejects(worker.snapshotWorkspaceDb(context).promise, (error: unknown) => {
+        assert.ok(error instanceof WorkspaceMigrationFileClientError);
+        assert.equal(error.details.requestId, context.requestId);
+        assert.ok((error.details.failures as Array<Record<string, unknown>>).some(failure =>
+          failure.stage === "snapshot.source.wal.checkpoint" && failure.reason === "WORKSPACE_DB_WAL_CHECKPOINT_BUSY" && failure.sqliteCode === 5));
+        return true;
+      });
+      assert.deepEqual(fs.readdirSync(targetDirectory), []);
+      assert.equal(writer.pragma("journal_mode", { simple: true }), "wal");
+      assert.deepEqual(writer.prepare("SELECT context_window FROM workspace_prefs").all(), [{ context_window: 77 }]);
+    } finally { reader.exec("ROLLBACK"); reader.close(); }
+  } finally { writer.close(); }
+});
+
 test("D18 snapshot 缺库只允许完整 absent，pending 未知副本禁止 cleanup", async t => {
   const fixture = createFixture(t); fs.mkdirSync(fixture.target); fs.mkdirSync(path.join(fixture.target, WORKSPACE_CODEFLOWAI_DIRECTORY));
   const worker = new WorkspaceMigrationFileWorkerClient();
@@ -221,14 +402,19 @@ await tsImport(${JSON.stringify(pathToFileURL(path.join(CLIENT_ROOT, "src/worksp
   });
 }
 
-for (const invalid of ["-wal", "-shm", "-journal", "bad-schema", "corrupt", "hardlink"] as const) {
+for (const invalid of ["-wal", "-shm", "-journal", "bad-wal", "bad-schema", "corrupt", "hardlink"] as const) {
   test(`D18 snapshot 拒绝源 ${invalid} 且保持源与目标事实`, async t => {
     const fixture = createFixture(t), sourceFile = path.join(fixture.source, WORKSPACE_CODEFLOWAI_DIRECTORY, "workspace.db");
     fs.mkdirSync(path.dirname(sourceFile)); fs.mkdirSync(path.join(fixture.target, WORKSPACE_CODEFLOWAI_DIRECTORY), { recursive: true });
     const database = openSqliteDb(sourceFile);
-    try { migrateClientDb(database, { scope: "workspace" }); if (invalid === "bad-schema") database.exec("DROP TABLE workspace_prefs"); }
+    try {
+      migrateClientDb(database, { scope: "workspace" });
+      if (invalid === "bad-schema") database.exec("DROP TABLE workspace_prefs");
+      if (invalid === "bad-wal") database.exec("PRAGMA journal_mode=WAL");
+    }
     finally { database.close(); }
     if (invalid.startsWith("-")) fs.writeFileSync(`${sourceFile}${invalid}`, "sidecar");
+    if (invalid === "bad-wal") fs.writeFileSync(`${sourceFile}-wal`, Buffer.alloc(64, 0x61));
     if (invalid === "corrupt") fs.writeFileSync(sourceFile, "invalid-sqlite");
     if (invalid === "hardlink") fs.linkSync(sourceFile, path.join(fixture.root, "linked.db"));
     const before = fs.readFileSync(sourceFile);
@@ -236,6 +422,7 @@ for (const invalid of ["-wal", "-shm", "-journal", "bad-schema", "corrupt", "har
       operationId: invalid, workspaceId: "ws", requestId: `invalid-${invalid}` });
     await assert.rejects(task.promise); await task.closed;
     assert.deepEqual(fs.readFileSync(sourceFile), before);
+    if (invalid === "bad-wal") assert.deepEqual(fs.readFileSync(`${sourceFile}-wal`), Buffer.alloc(64, 0x61));
     assert.deepEqual(fs.readdirSync(path.join(fixture.target, WORKSPACE_CODEFLOWAI_DIRECTORY)), []);
   });
 }

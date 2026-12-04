@@ -86,8 +86,14 @@ if (${JSON.stringify(scenario)} === 'committed') {
   WorkspaceMigrationFileWorkerClient.prototype.snapshotWorkspaceDb = snapshot;
 }
 if (${JSON.stringify(scenario)} === 'unclosed') {
-  const originalTimeout = globalThis.setTimeout;
-  globalThis.setTimeout = (callback, delay, ...args) => originalTimeout(callback, delay >= 29000 && delay <= 30000 ? 1500 : delay, ...args);
+  const stopAndDrain = WorkspaceMigrationService.prototype.stopAndDrain;
+  // 排空超时在首次让出前注册，只缩短本次关闭预算，避免提前触发启动技能安装。
+  WorkspaceMigrationService.prototype.stopAndDrain = function() {
+    const originalTimeout = globalThis.setTimeout;
+    globalThis.setTimeout = (callback, delay, ...args) => originalTimeout(callback, delay === 30_000 ? 1_500 : delay, ...args);
+    try { return stopAndDrain.call(this); }
+    finally { globalThis.setTimeout = originalTimeout; }
+  };
 }
 `, "utf8");
   const received: Array<Record<string, unknown>> = [];

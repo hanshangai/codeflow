@@ -4,7 +4,7 @@ import { openClientDb, type ClientDb } from "./clientDb.js";
 import { createLocalEventPersistence } from "../runtime/localEventPersistence.js";
 import { createLocalEventDatabaseIndex } from "../runtime/localEventIndex.js";
 import { isDesktopLocalThreadAssetExecution } from "../orchestration/orchAssetAuthorityRuntimeReadService.js";
-import { getSqliteDiagnostics, getSqliteErrorDiagnostics, withSqliteDiagnosticContext } from "./sqliteDiagnostics.js";
+import { getSqliteDiagnostics, getSqliteErrorDiagnostics, getWorkspaceJournalFailurePhase, withSqliteDiagnosticContext } from "./sqliteDiagnostics.js";
 import { describeSessionFailure } from "../diagnostics/sessionFailure.js";
 import type { ThreadId } from "@codeflowai/shared";
 import { CLIENT_DB_WRITER_PROTOCOL_VERSION, type ClientDbWriterCommand, type ClientDbWriterFailure,
@@ -25,10 +25,11 @@ function failure(cause: unknown, command?: ClientDbWriterCommand): ClientDbWrite
   const code = /^[A-Z][A-Z0-9_]{0,95}$/u.test(raw) ? raw : "CLIENT_DB_WRITER_OPERATION_FAILED";
   const rootCause = describeSessionFailure(cause);
   const sqliteFailure = getSqliteErrorDiagnostics(cause);
+  const journalPhase = getWorkspaceJournalFailurePhase(cause);
   let sqliteCause = rootCause;
   while (sqliteCause.sqliteCode === undefined && sqliteCause.cause) sqliteCause = sqliteCause.cause;
   return { code, message: code, requestId: command?.commandId, commandType: command?.type,
-    phase: sqliteFailure?.operation ?? command?.type ?? "initialization",
+    phase: journalPhase ?? sqliteFailure?.operation ?? command?.type ?? "initialization",
     ...(sqliteCause.sqliteCode === undefined ? {} : { sqliteCode: sqliteCause.sqliteCode }),
     rootCause, sqliteFailure,
     ...(command && "workspaceId" in command ? { workspaceId: command.workspaceId } : {}),

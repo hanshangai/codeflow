@@ -283,11 +283,11 @@ function validateReaderSchema(db: SqliteDb, workspace = false): void {
     if (core?.value !== "1") throw new ReaderWorkerError("CLIENT_DB_READER_SCHEMA_INVALID", { reason: "workspace_core_schema_invalid" });
   }
   const journalMode = String(db.pragma("journal_mode", { simple: true }) ?? "").trim().toLowerCase();
-  const expectedJournal = workspace ? "delete" : "wal";
-  if (journalMode !== expectedJournal) {
+  // 独立 Reader 可读取尚未经过可写入口的旧工作区。
+  if (journalMode !== "wal" && !(workspace && journalMode === "delete")) {
     throw new ReaderWorkerError("CLIENT_DB_READER_SCHEMA_INVALID", {
       reason: "journal_mode_invalid",
-      expected: expectedJournal,
+      expected: workspace ? "wal or delete" : "wal",
       actual: journalMode || "unknown",
     });
   }
@@ -387,11 +387,17 @@ function requireWorkspaceSource(command: ClientDbReaderListIntakesCommand): Clie
   return source;
 }
 
-/** 开库前后核对真实文件身份，拒绝链接、文件替换和目录来源。 */
+/** 确认主库身份并检查所有旁文件类型，旁文件可随连接关闭和打开重新创建。 */
 function verifyWorkspaceSource(source: ClientDbWorkspaceReaderSource): void {
   const stat = fs.lstatSync(source.dbPath, { bigint: true });
-  if (!stat.isFile() || stat.isSymbolicLink() || String(stat.dev) !== source.dev || String(stat.ino) !== source.ino) {
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1n || String(stat.dev) !== source.dev || String(stat.ino) !== source.ino) {
     throw new ReaderWorkerError("CLIENT_DB_READER_SCHEMA_INVALID", { reason: "workspace_source_replaced", workspaceId: source.workspaceId });
+  }
+  for (const suffix of ["-wal", "-shm", "-journal"]) {
+    const sidecar = fs.lstatSync(source.dbPath + suffix, { bigint: true, throwIfNoEntry: false });
+    if (sidecar && (!sidecar.isFile() || sidecar.isSymbolicLink() || sidecar.nlink !== 1n)) {
+      throw new ReaderWorkerError("CLIENT_DB_READER_SCHEMA_INVALID", { reason: "workspace_sidecar_unsafe", workspaceId: source.workspaceId });
+    }
   }
 }
 

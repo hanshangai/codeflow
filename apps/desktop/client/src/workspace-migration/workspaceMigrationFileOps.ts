@@ -264,7 +264,7 @@ export async function verifyWorkspaceMigrationTrees(
   }
 }
 
-/** 在 Worker 内持稳定只读事务复制固定工作区库，关闭全部句柄后返回可提交证据。 */
+/** 在已排空访问的工作区收口 WAL，再持稳定只读事务复制主库。 */
 export async function snapshotWorkspaceDatabase(command: WorkspaceMigrationSnapshotCommand, hooks: FileOperationHooks): Promise<WorkspaceMigrationSnapshotResult> {
   try { return await snapshotWorkspaceDatabaseFiles(command, hooks); }
   catch (error) {
@@ -273,38 +273,73 @@ export async function snapshotWorkspaceDatabase(command: WorkspaceMigrationSnaps
   }
 }
 
-/** 固定路径检查、稳定只读复制和安全发布均在原 Worker 内执行。 */
+/** 固定路径检查、WAL 收口、稳定复制和发布均在原 Worker 内执行。 */
 async function snapshotWorkspaceDatabaseFiles(command: WorkspaceMigrationSnapshotCommand, hooks: FileOperationHooks): Promise<WorkspaceMigrationSnapshotResult> {
   const roots = inspectDatabaseRoots(command.sourceRoot, command.targetRoot);
   const sourcePath = path.join(command.sourceRoot, ".codeflowai", "workspace.db");
   const targetPath = path.join(command.targetRoot, ".codeflowai", "workspace.db");
   const temporaryPath = path.join(command.targetRoot, ".codeflowai", workspaceDbSnapshotTemporaryName(command.operationId));
   assertDbArtifactsAbsent(command.targetRoot, true, command.operationId);
-  const source = inspectDatabaseFile(sourcePath);
+  let source = inspectDatabaseFile(sourcePath);
   if (!source) {
     assertDbArtifactsAbsent(command.sourceRoot, true, command.operationId);
     return { evidence: { formatVersion: 1, state: "absent", ...roots } };
   }
-  assertNoDatabaseSidecars(command.sourceRoot);
   let database: SqliteDb | undefined, unclosed: (() => void) | undefined;
   let targetDatabase: SqliteDb | undefined, unclosedTarget: (() => void) | undefined;
   const temporaryOwnership: SnapshotTemporaryOwnership = { created: false, closed: false };
   let transaction = false, published = false;
   let failure: unknown;
-  let stage = "snapshot.source.open";
+  let stage = "snapshot.source.sidecars";
   let evidence: WorkspaceMigrationSnapshotResult["evidence"] | undefined;
+  let validatedSchema: ReturnType<typeof validateDatabaseReadOnly> | undefined;
   try {
+    const sourceWal = assertDatabaseSidecars(command.sourceRoot, true, hooks);
+    stage = "snapshot.source.open";
     database = openSqliteDb(sourcePath, { readonly: true, fileMustExist: true, busyTimeoutMs: 0,
       onInitializationCleanupFailure: close => { unclosed = close; } });
+    const journalMode = readDatabaseJournalMode(database);
+    assertDatabaseSidecars(command.sourceRoot, journalMode === "wal");
+    if (journalMode === "wal") {
+      // 最后一个可写连接关闭时也可能归并 WAL，因此先用只读快照验库。
+      stage = "snapshot.source.wal.validate";
+      database.exec("BEGIN"); transaction = true;
+      validatedSchema = validateDatabaseReadOnly(database, false);
+      database.exec("ROLLBACK"); transaction = false;
+      stage = "snapshot.source.close"; database.close(); database = undefined;
+      assertDatabaseRoots(command.sourceRoot, command.targetRoot, roots);
+      assertSameDatabaseMetadata(source, inspectDatabaseFile(sourcePath));
+      stage = "snapshot.source.wal.verify";
+      const currentWal = assertDatabaseSidecars(command.sourceRoot, true);
+      if (sourceWal) assertSameDatabaseMetadata(sourceWal, currentWal);
+      else if (currentWal?.size) throw new Error("WORKSPACE_DB_FILE_CHANGED");
+      assertNotCancelled(hooks);
+      stage = "snapshot.source.wal.open";
+      database = openSqliteDb(sourcePath, { fileMustExist: true, busyTimeoutMs: 0,
+        onInitializationCleanupFailure: close => { unclosed = close; } });
+      stage = "snapshot.source.wal.checkpoint"; checkpointSnapshotWal(database);
+      stage = "snapshot.source.wal.journal";
+      if (String(database.pragma("journal_mode = DELETE", { simple: true })).toLowerCase() !== "delete") throw new Error("WORKSPACE_DB_JOURNAL_MODE_INVALID");
+      stage = "snapshot.source.wal.close"; database.close(); database = undefined;
+      const normalized = inspectDatabaseFile(sourcePath);
+      if (!normalized || normalized.dev !== source.dev || normalized.ino !== source.ino) throw new Error("WORKSPACE_DB_FILE_REPLACED");
+      source = normalized;
+      assertDatabaseSidecars(command.sourceRoot, false);
+      stage = "snapshot.source.open";
+      database = openSqliteDb(sourcePath, { readonly: true, fileMustExist: true, busyTimeoutMs: 0,
+        onInitializationCleanupFailure: close => { unclosed = close; } });
+    }
     database.exec("BEGIN"); transaction = true;
     database.prepare("SELECT count(*) FROM sqlite_master").get();
-    const schema = validateDatabaseReadOnly(database);
+    const schema = validatedSchema ? assertWorkspaceDbReadOnlySchema(database) : validateDatabaseReadOnly(database);
+    if (validatedSchema && (schema.applicationId !== validatedSchema.applicationId || schema.schemaVersion !== validatedSchema.schemaVersion
+      || readDatabaseJournalMode(database) !== "delete")) throw new Error("WORKSPACE_DB_SCHEMA_CHANGED");
     assertSameDatabaseMetadata(source, inspectDatabaseFile(sourcePath));
     stage = "snapshot.copy";
     const copied = await copyStableDatabaseFile(sourcePath, temporaryPath, source, hooks, temporaryOwnership);
     assertNotCancelled(hooks);
     assertSameDatabaseMetadata(source, inspectDatabaseFile(sourcePath));
-    assertNoDatabaseSidecars(command.sourceRoot);
+    assertDatabaseSidecars(command.sourceRoot, false);
     const temporaryMetadata = inspectDatabaseFile(temporaryPath);
     if (!temporaryMetadata || temporaryMetadata.dev !== temporaryOwnership.identity?.dev || temporaryMetadata.ino !== temporaryOwnership.identity.ino) throw new Error("WORKSPACE_DB_TEMPORARY_REPLACED");
     stage = "snapshot.target.open";
@@ -357,7 +392,8 @@ export async function verifyWorkspaceDatabase(command: WorkspaceMigrationDbVerif
     assertDbArtifactsAbsent(command.targetRoot, true, command.operationId);
     return { verified: true };
   }
-  assertDbArtifactsAbsent(command.targetRoot, false, command.operationId);
+  const committed = command.purpose === "committed";
+  assertDbArtifactsAbsent(command.targetRoot, false, command.operationId, committed && evidence.state === "ready");
   assertDatabaseRoot(command.targetRoot, evidence.targetRoot);
   if (command.purpose === "precommit") assertDatabaseRoot(command.sourceRoot, evidence.sourceRoot);
   if (evidence.state === "absent") {
@@ -365,7 +401,7 @@ export async function verifyWorkspaceDatabase(command: WorkspaceMigrationDbVerif
     if (command.purpose === "precommit") assertDbArtifactsAbsent(command.sourceRoot, true, command.operationId);
     return { verified: true };
   }
-  await verifyDatabaseFile(command.targetRoot, evidence.target, evidence, command.purpose !== "committed", hooks);
+  await verifyDatabaseFile(command.targetRoot, evidence.target, evidence, !committed, hooks);
   if (command.purpose === "precommit") {
     try { await verifyDatabaseFile(command.sourceRoot, evidence.source, evidence, true, hooks); }
     catch (error) { throw new WorkspaceMigrationFileError("WORKSPACE_MIGRATION_SOURCE_CHANGED", "源工作区数据库快照已过期", { reason: "workspace_db_snapshot_stale", operationId: command.operationId, workspaceId: command.workspaceId, requestId: command.requestId, failures: summarizeDatabaseFailures([error]) }, { cause: error }); }
@@ -422,21 +458,117 @@ export function assertSameDatabaseMetadata(expected: Omit<WorkspaceDbSnapshotFil
   if (!actual || ["dev", "ino", "size", "mtimeNs", "ctimeNs"].some(key => expected[key as keyof typeof expected] !== actual[key as keyof typeof actual])) throw new Error("WORKSPACE_DB_FILE_CHANGED");
 }
 
-/** 只认受管主库及固定三个 sidecar，任何 sidecar 都禁止直接复制普通 DELETE 库。 */
-export function assertDbArtifactsAbsent(root: string, includeMain: boolean, operationId: string): void {
-  const names = [...(includeMain ? ["workspace.db"] : []), "workspace.db-wal", "workspace.db-shm", "workspace.db-journal", workspaceDbSnapshotTemporaryName(operationId)];
+/** 精确快照禁止旁文件；仅已提交目标可进入后续 WAL 结构校验。 */
+export function assertDbArtifactsAbsent(root: string, includeMain: boolean, operationId: string, allowWal = false): void {
+  const names = [...(includeMain ? ["workspace.db"] : []), "workspace.db-journal", workspaceDbSnapshotTemporaryName(operationId)];
+  if (!allowWal) names.push("workspace.db-wal", "workspace.db-shm");
   for (const name of names) if (inspectDatabaseFile(path.join(root, ".codeflowai", name))) throw new Error("WORKSPACE_DB_ARTIFACT_UNEXPECTED");
 }
 
-/** snapshot 与恢复均拒绝 WAL、SHM 或待恢复 journal，不修改源现场。 */
-function assertNoDatabaseSidecars(root: string): void {
-  for (const suffix of ["-wal", "-shm", "-journal"]) if (inspectDatabaseFile(path.join(root, ".codeflowai", `workspace.db${suffix}`))) throw new Error("WORKSPACE_DB_SIDECAR_UNSUPPORTED");
+/** 检查旁文件；提供取消标记时完整验 WAL 帧，随后可复核原元数据。 */
+function assertDatabaseSidecars(root: string, allowWal: boolean, hooks?: FileOperationHooks): Omit<WorkspaceDbSnapshotFile, "hash"> | null {
+  const base = path.join(root, ".codeflowai", "workspace.db");
+  const wal = inspectDatabaseFile(`${base}-wal`);
+  const shm = inspectDatabaseFile(`${base}-shm`);
+  if (inspectDatabaseFile(`${base}-journal`) || (!allowWal && (wal || shm)) || (shm && !wal)) throw new Error("WORKSPACE_DB_SIDECAR_UNSUPPORTED");
+  if (wal && wal.size > 0 && hooks) assertDatabaseWal(`${base}-wal`, wal, hooks);
+  return wal;
+}
+
+/** 校验当前代完整 WAL 帧及可识别的截断提交，避免 checkpoint 静默丢数据。 */
+function assertDatabaseWal(filename: string, wal: Omit<WorkspaceDbSnapshotFile, "hash">, hooks: FileOperationHooks): void {
+  const fd = fs.openSync(filename, "r");
+  let failure: unknown;
+  try {
+    const stat = fs.fstatSync(fd, { bigint: true });
+    if (!stat.isFile() || stat.nlink !== 1n || String(stat.dev) !== wal.dev || String(stat.ino) !== wal.ino || stat.size !== BigInt(wal.size)) {
+      throw new Error("WORKSPACE_DB_FILE_REPLACED");
+    }
+    const header = Buffer.alloc(32);
+    if (wal.size < header.length) throw new Error("WORKSPACE_DB_WAL_INVALID");
+    readDatabaseWalBytes(fd, header, 0, header.length);
+    const magic = header.readUInt32BE(0);
+    if ((magic !== 0x377f0682 && magic !== 0x377f0683) || header.readUInt32BE(4) !== 3007000) throw new Error("WORKSPACE_DB_WAL_INVALID");
+    const pageSize = header.readUInt32BE(8);
+    if (pageSize < 512 || pageSize > 65536 || (pageSize & (pageSize - 1)) !== 0) throw new Error("WORKSPACE_DB_WAL_INVALID");
+    const bigEndian = magic === 0x377f0683;
+    const checksum = { first: 0, second: 0 };
+    accumulateWalChecksum(header, 0, 24, bigEndian, checksum);
+    if (header.readUInt32BE(24) !== checksum.first || header.readUInt32BE(28) !== checksum.second) throw new Error("WORKSPACE_DB_WAL_INVALID");
+
+    const frameHeaderSize = 24;
+    const frameSaltEnd = 16;
+    const frame = Buffer.alloc(frameHeaderSize + pageSize);
+    const salt1 = header.readUInt32BE(16), salt2 = header.readUInt32BE(20);
+    let prefixValid = true;
+    // 滚动校验不覆盖 salt，可识别仅 salt 损坏的当前代帧；旧代帧不接续当前校验。
+    for (let offset = header.length; offset + frameSaltEnd <= wal.size; offset += frame.length) {
+      assertNotCancelled(hooks);
+      const complete = offset + frame.length <= wal.size;
+      readDatabaseWalBytes(fd, frame, offset, prefixValid && complete ? frame.length : frameSaltEnd);
+      const currentSalt = frame.readUInt32BE(8) === salt1 && frame.readUInt32BE(12) === salt2;
+      if (!complete) {
+        if (currentSalt && frame.readUInt32BE(4) !== 0) throw new Error("WORKSPACE_DB_WAL_FRAME_INVALID");
+        break;
+      }
+      let checksumMatches = false;
+      if (prefixValid) {
+        accumulateWalChecksum(frame, 0, 8, bigEndian, checksum);
+        accumulateWalChecksum(frame, frameHeaderSize, frame.length, bigEndian, checksum);
+        checksumMatches = frame.readUInt32BE(16) === checksum.first && frame.readUInt32BE(20) === checksum.second;
+      }
+      prefixValid = prefixValid && currentSalt && checksumMatches && frame.readUInt32BE(0) !== 0;
+      if (!prefixValid && (currentSalt || checksumMatches)) throw new Error("WORKSPACE_DB_WAL_FRAME_INVALID");
+    }
+    assertSameDatabaseMetadata(wal, inspectDatabaseFile(filename));
+  } catch (error) { failure = error; throw error; }
+  finally {
+    try { fs.closeSync(fd); }
+    catch (error) { throw failure ? new AggregateError([failure, error], "WORKSPACE_DB_WAL_CLOSE_FAILED", { cause: failure }) : error; }
+  }
+}
+
+/** 有界读取 WAL 头或单帧；验证期间被截断视为源文件变化。 */
+function readDatabaseWalBytes(fd: number, buffer: Buffer, position: number, count: number): void {
+  let offset = 0;
+  while (offset < count) {
+    const read = fs.readSync(fd, buffer, offset, count - offset, position + offset);
+    if (!read) throw new Error("WORKSPACE_DB_FILE_CHANGED");
+    offset += read;
+  }
+}
+
+/** SQLite WAL 滚动校验，按头部标明的字节序累加固定范围。 */
+function accumulateWalChecksum(buffer: Buffer, start: number, end: number, bigEndian: boolean, checksum: { first: number; second: number }): void {
+  const readWord = bigEndian ? buffer.readUInt32BE : buffer.readUInt32LE;
+  for (let index = start; index < end; index += 8) {
+    checksum.first = (checksum.first + readWord.call(buffer, index) + checksum.second) >>> 0;
+    checksum.second = (checksum.second + readWord.call(buffer, index + 4) + checksum.first) >>> 0;
+  }
+}
+
+/** 只允许已知运行模式；复制前会把 WAL 收口成独立回滚日志库。 */
+function readDatabaseJournalMode(database: SqliteDb): "delete" | "wal" {
+  const mode = String(database.pragma("journal_mode", { simple: true })).toLowerCase();
+  if (mode !== "delete" && mode !== "wal") throw new Error("WORKSPACE_DB_JOURNAL_MODE_INVALID");
+  return mode;
+}
+
+/** 把已提交 WAL 帧全部归并后才可切 DELETE；外部锁阻塞时保留源数据并终止。 */
+function checkpointSnapshotWal(database: SqliteDb): void {
+  database.pragma("synchronous = FULL");
+  const result = database.pragma("wal_checkpoint(TRUNCATE)") as Array<{ busy: number; log: number; checkpointed: number }>;
+  const checkpoint = result[0];
+  if (checkpoint?.busy === 1) throw Object.assign(new Error("WORKSPACE_DB_WAL_CHECKPOINT_BUSY"), { sqliteCode: 5 });
+  if (result.length !== 1 || !checkpoint || checkpoint.busy !== 0 || checkpoint.log < 0 || checkpoint.log !== checkpoint.checkpointed) {
+    throw new Error("WORKSPACE_DB_WAL_CHECKPOINT_FAILED");
+  }
 }
 
 /** 只读结构及 SQLite 完整性检查，不执行迁移、repair 或写 PRAGMA。 */
-function validateDatabaseReadOnly(database: SqliteDb): { applicationId: number; schemaVersion: number } {
+function validateDatabaseReadOnly(database: SqliteDb, exact = true): { applicationId: number; schemaVersion: number } {
   const schema = assertWorkspaceDbReadOnlySchema(database);
-  if (String(database.pragma("journal_mode", { simple: true })).toLowerCase() !== "delete") throw new Error("WORKSPACE_DB_JOURNAL_MODE_INVALID");
+  if (readDatabaseJournalMode(database) === "wal" && exact) throw new Error("WORKSPACE_DB_JOURNAL_MODE_INVALID");
   const integrity = database.prepare("PRAGMA integrity_check").all();
   if (integrity.length !== 1 || Object.values(integrity[0] as object)[0] !== "ok" || database.prepare("PRAGMA foreign_key_check").all().length) throw new Error("WORKSPACE_DB_INTEGRITY_INVALID");
   return schema;
@@ -493,9 +625,9 @@ async function cleanupOwnedSnapshotTemporary(filename: string, ownership: { dev:
   await fs.promises.unlink(filename);
 }
 
-/** 在稳定只读事务内验证受管副本；提交后允许同一文件的合法 DELETE 事务。 */
+/** 精确校验固定副本字节；提交后验同一主库以及已提交的 WAL 视图。 */
 async function verifyDatabaseFile(root: string, expected: WorkspaceDbSnapshotFile, evidence: Extract<WorkspaceDbSnapshotEvidence, { state: "ready" }>, exact: boolean, hooks: FileOperationHooks): Promise<void> {
-  assertNoDatabaseSidecars(root);
+  assertDatabaseSidecars(root, !exact, hooks);
   const filename = path.join(root, ".codeflowai", "workspace.db"); const before = inspectDatabaseFile(filename);
   if (!before || before.dev !== expected.dev || before.ino !== expected.ino) throw new Error("WORKSPACE_DB_FILE_REPLACED");
   let database: SqliteDb | undefined, unclosed: (() => void) | undefined;
@@ -505,7 +637,8 @@ async function verifyDatabaseFile(root: string, expected: WorkspaceDbSnapshotFil
     database = openSqliteDb(filename, { readonly: true, fileMustExist: true, busyTimeoutMs: 0,
       onInitializationCleanupFailure: close => { unclosed = close; } });
     database.exec("BEGIN"); transaction = true; database.prepare("SELECT count(*) FROM sqlite_master").get();
-    const schema = validateDatabaseReadOnly(database);
+    assertDatabaseSidecars(root, !exact && readDatabaseJournalMode(database) === "wal");
+    const schema = validateDatabaseReadOnly(database, exact);
     if (schema.applicationId !== evidence.applicationId || (exact ? schema.schemaVersion !== evidence.schemaVersion : schema.schemaVersion < evidence.schemaVersion)) throw new Error("WORKSPACE_DB_SCHEMA_CHANGED");
     if (exact) {
       assertSameDatabaseMetadata(expected, before);
@@ -536,8 +669,8 @@ function databaseIoFailure(stage: string, cause: unknown): Error {
 }
 
 /** 展开业务、close、cleanup 双因；不跨线程发送原始 message 或路径。 */
-function summarizeDatabaseFailures(errors: unknown[]): Record<string, string>[] {
-  const failures: Record<string, string>[] = [];
+function summarizeDatabaseFailures(errors: unknown[]): Record<string, string | number>[] {
+  const failures: Record<string, string | number>[] = [];
   const visited = new Set<unknown>();
   /** 沿 Aggregate 和 cause 保留每个原因一次，阶段仅来自本文件固定值。 */
   const visit = (error: unknown, inheritedStage: string): void => {
@@ -546,8 +679,10 @@ function summarizeDatabaseFailures(errors: unknown[]): Record<string, string>[] 
     const stage = error instanceof Error && "workspaceDbStage" in error ? String(error.workspaceDbStage) : inheritedStage;
     const rawType = error instanceof Error ? error.name : typeof error;
     const code = error && typeof error === "object" && "code" in error ? String(error.code) : "";
+    const sqliteCode = error && typeof error === "object" ? (error as { sqliteCode?: unknown }).sqliteCode ?? (error as { errcode?: unknown }).errcode : undefined;
     failures.push({ stage, rootCauseType: /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(rawType) ? rawType : "Error",
       reason: error instanceof Error && /^[A-Z0-9_]{1,100}$/.test(error.message) ? error.message : "WORKSPACE_DB_IO_FAILED",
+      ...(typeof sqliteCode === "number" && Number.isSafeInteger(sqliteCode) && sqliteCode > 0 ? { sqliteCode } : {}),
       ...(/^[A-Z0-9_]{1,64}$/.test(code) ? { osErrorCode: code } : {}) });
     if (error instanceof AggregateError) for (const child of error.errors) visit(child, stage);
     if (error instanceof Error && error.cause !== undefined) visit(error.cause, stage);

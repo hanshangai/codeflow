@@ -31,7 +31,7 @@ function fixture(t: test.TestContext) {
   return { db, dbPath, workspaces };
 }
 
-test("原 Reader 每请求读取所属 DELETE 工作区并在响应前关闭读租约", async t => {
+test("原 Reader 每请求读取所属 WAL 工作区并在响应前关闭读租约", async t => {
   const f = fixture(t);
   for (const { workspaceId, view } of f.workspaces) {
     view.orchIntakes.upsert({ id: "same-intake" as any, workspaceId, triggerMode: "manual", taskType: "feature",
@@ -63,6 +63,54 @@ test("原 Reader 每请求读取所属 DELETE 工作区并在响应前关闭读�
     assert.equal(result.intakes[0]?.title, workspaceId);
     assert.equal(leases, 0);
     view.db.transaction(() => view.threads.rename("same" as ThreadId, "写入优先后仍可用"), { mode: "immediate" })();
+  }
+});
+
+test("独立工作区 Reader 读取旧 DELETE 库，保持原日志模式", async t => {
+  const f = fixture(t);
+  const { workspacePath, workspaceId } = f.workspaces[0]!;
+  const file = path.join(workspacePath, ".codeflowai", "workspace.db");
+  const db = openSqliteDb(file);
+  try { assert.equal(db.pragma("journal_mode = DELETE", { simple: true }), "delete"); }
+  finally { db.close(); }
+  const reader = new ClientDbReaderService({ dbPath: f.dbPath, onFatalError(error) { throw error; },
+    acquireWorkspaceSource: id => f.db.acquireWorkspaceReaderSource(id) });
+  try {
+    await reader.ready();
+    assert.equal((await reader.listIntakes({ requestId: "reader-legacy-journal", workspaceId })).totalCount, 0);
+  } finally { await reader.close(); }
+  const persisted = openSqliteDb(file, { readonly: true });
+  try { assert.equal(persisted.pragma("journal_mode", { simple: true }), "delete"); }
+  finally { persisted.close(); }
+});
+
+test("独立 Reader 在最后一个写连接关闭并回收 WAL 旁文件后仍能完成查询", async t => {
+  const f = fixture(t);
+  const { workspaceId, workspacePath } = f.workspaces[0]!;
+  const file = path.join(workspacePath, ".codeflowai", "workspace.db");
+  let writer: ReturnType<typeof openSqliteDb> | undefined = openSqliteDb(file);
+  try {
+    writer.prepare("INSERT INTO meta(key, value) VALUES ('test_wal_rotation', '1')").run();
+    const sidecars = [`${file}-wal`, `${file}-shm`];
+    assert.ok(sidecars.every(file => fs.existsSync(file)));
+    const reader = new ClientDbReaderService({ dbPath: f.dbPath, onFatalError(error) { throw error; },
+      acquireWorkspaceSource(id) {
+        const lease = f.db.acquireWorkspaceReaderSource(id);
+        assert.ok(lease);
+        return { ...lease, verify() {
+          lease.verify();
+          if (writer) {
+            writer.close();
+            writer = undefined;
+            assert.ok(sidecars.every(file => !fs.existsSync(file)));
+          }
+        } };
+      } });
+    try {
+      assert.equal((await reader.listIntakes({ requestId: "reader-wal-rotation", workspaceId })).totalCount, 0);
+    } finally { await reader.close(); }
+  } finally {
+    writer?.close();
   }
 });
 

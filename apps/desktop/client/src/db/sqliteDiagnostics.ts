@@ -74,6 +74,17 @@ export function getSqliteErrorDiagnostics(error: unknown): SqliteErrorDiagnostic
   return null;
 }
 
+/** 仅保留工作区切换日志模式的固定阶段，支持 SQLite 异常及校验返回值失败。 */
+export function getWorkspaceJournalFailurePhase(error: unknown): string | undefined {
+  const operation = getSqliteErrorDiagnostics(error)?.context?.operation;
+  for (let depth = 0; error && typeof error === "object" && depth < 6; depth++) {
+    const phase: unknown = Object.getOwnPropertyDescriptor(error, "phase")?.value;
+    if (phase === "workspace.journal-mode.wal" || phase === "workspace.journal-mode.delete") return phase;
+    error = Object.getOwnPropertyDescriptor(error, "cause")?.value;
+  }
+  if (operation === "workspace.journal-mode.wal" || operation === "workspace.journal-mode.delete") return operation;
+}
+
 /** Worker附带诊断必须匹配有限字段，畸形协议显式失败，不把任意字段写进日志。 */
 export function readSqliteDiagnostics(value: unknown): SqliteDiagnosticsSnapshot {
   const record = value as SqliteDiagnosticsSnapshot | null;

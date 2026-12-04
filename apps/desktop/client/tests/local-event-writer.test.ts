@@ -474,11 +474,11 @@ test("锁等待期间迁移预留仍允许原批次排空，新准入与跨工�
   const input = batch(f.workspaceId, "migration-lock-effects");
   const receipt = await writer.submit(input);
   const core = createLocalEventPersistence({ db: f.db, applyRaw() {}, applyConversation() {} });
-  const reader = openSqliteDb(path.join(f.root, ".codeflowai", "workspace.db"), { readonly: true, busyTimeoutMs: 0 });
+  const competitor = openSqliteDb(path.join(f.root, ".codeflowai", "workspace.db"), { busyTimeoutMs: 0 });
   let waiting!: () => void, calls = 0;
   const started = new Promise<void>(resolve => { waiting = resolve; });
   t.mock.method(logger, "warn", () => { waiting(); });
-  reader.exec("BEGIN"); reader.prepare("SELECT COUNT(*) FROM raw_engine_events").get();
+  competitor.exec("BEGIN IMMEDIATE");
   const effects = writer.withExclusiveWorkspaceDatabase("migration-lock-effects", f.workspaceId, () => {
     calls++; core.applyBatchEffects(f.workspaceId, input.batchId, () => {}, true);
   }, input.batchId);
@@ -490,7 +490,7 @@ test("锁等待期间迁移预留仍允许原批次排空，新准入与跨工�
     assert.equal(gate.getMigrationOperationId(f.workspaceId), "move-during-lock");
     assert.throws(() => gate.beginWrite(f.workspaceId), { code: "WORKSPACE_MIGRATION_IN_PROGRESS" });
     await assert.rejects(writer.submit(batch(f.workspaceId, "new-during-migration")), /正在迁移/u);
-  } finally { reader.exec("ROLLBACK"); reader.close(); }
+  } finally { competitor.exec("ROLLBACK"); competitor.close(); }
   const completed = await effectResult;
   if (completed) {
     writer.failIndexes(f.workspaceId, input.batchId, completed);
@@ -583,7 +583,7 @@ test("提交ACK丢失后新Worker按原batch恢复，不重写正文", async t =
     f.db.forWorkspace(f.workspaceId).db.prepare("SELECT COUNT(*) AS count FROM raw_engine_events").get()), { count: 1 });
 });
 
-test("Reader真实持有DELETE读事务时legacy异步等待，主线程不进入busy等待", async t => {
+test("Reader 真实持有读事务时 legacy 等协调器放行，主线程不进入 busy 等待", async t => {
   const f = fixture(t), Writer = await writerClass(), marker = path.join(f.root, "read-active");
   const workerPath = path.join(f.root, "reader-hold.cjs");
   fs.writeFileSync(workerPath, `const {parentPort,workerData}=require('node:worker_threads');
@@ -624,14 +624,40 @@ test("协调范围外的W写锁明确失败并保持原正文，不能同步等�
   assert.equal(await writer.withLegacyDatabase("verify-lock-failure", () => f.db.forWorkspace(f.workspaceId).threads.get("thread")?.title), "会话");
 });
 
-test("独立reader短暂持锁时原批副作用异步等待且仅执行一次，管线可正常关闭", { timeout: 5000 }, async t => {
+test("工作区外部读事务存续时真实 Writer 可提交并完成原批副作用", async t => {
+  const f = fixture(t), Writer = await writerClass();
+  const writer = new Writer({ dbPath: f.dbPath, db: f.db, onFatalError(error) { throw error; } });
+  f.own(writer);
+  await writer.ready();
+  const reader = openSqliteDb(path.join(f.root, ".codeflowai", "workspace.db"), { readonly: true, busyTimeoutMs: 0 });
+  const countEvents = reader.prepare("SELECT COUNT(*) AS count FROM raw_engine_events");
+  const core = createLocalEventPersistence({ db: f.db, applyRaw() {}, applyConversation() {} });
+  try {
+    reader.exec("BEGIN");
+    assert.deepEqual(countEvents.get(), { count: 0 });
+    const submitted = batch(f.workspaceId, "commit-during-external-read");
+    const receipt = await writer.submit(submitted);
+    await writer.indexDatabase(f.workspaceId, receipt.batchId);
+    let effects = 0;
+    await writer.withExclusiveWorkspaceDatabase(`effects:${receipt.batchId}`, f.workspaceId, () => {
+      core.applyBatchEffects(f.workspaceId, receipt.batchId, () => { effects++; }, true);
+    }, receipt.batchId);
+    await writer.completeIndexes(f.workspaceId, receipt.batchId, receipt.messages.length);
+    await writer.confirmBatch(f.workspaceId, receipt.batchId);
+    assert.equal(effects, 1);
+    assert.deepEqual(countEvents.get(), { count: 0 });
+    reader.exec("ROLLBACK");
+    assert.deepEqual(countEvents.get(), { count: 1 });
+  } finally { reader.close(); }
+});
+
+test("独立写连接短暂持锁时原批副作用异步等待且仅执行一次，管线可正常关闭", { timeout: 5000 }, async t => {
   const f = fixture(t), Writer = await writerClass();
   const writer = new Writer({ dbPath: f.dbPath, db: f.db, onFatalError(error) { throw error; } }); f.own(writer);
   await writer.ready();
-  const reader = openSqliteDb(path.join(f.root, ".codeflowai", "workspace.db"), { readonly: true, busyTimeoutMs: 0 });
-  t.after(() => reader.close());
+  const competitor = openSqliteDb(path.join(f.root, ".codeflowai", "workspace.db"), { busyTimeoutMs: 0 });
   const core = createLocalEventPersistence({ db: f.db, applyRaw() {}, applyConversation() {} });
-  let callbacks = 0, published = 0, ticks = 0, released = false, releaseReader: ReturnType<typeof setTimeout> | undefined;
+  let callbacks = 0, published = 0, ticks = 0, released = false, releaseWriter: ReturnType<typeof setTimeout> | undefined;
   const failures: unknown[] = [];
   let acquired: Record<string, unknown> | undefined;
   t.mock.method(logger, "info", (_module, _message, data) => {
@@ -640,8 +666,8 @@ test("独立reader短暂持锁时原批副作用异步等待且仅执行一次�
   const pulse = setInterval(() => { ticks++; }, 5);
   const pipeline = createLocalEventPipeline({ writer, apply() {}, publish() { published++; }, onFailure(error) { failures.push(error); },
     async applyBatch(receipt) {
-      reader.exec("BEGIN"); reader.prepare("SELECT COUNT(*) FROM raw_engine_events").get();
-      releaseReader = setTimeout(() => { reader.exec("ROLLBACK"); released = true; }, 75);
+      competitor.exec("BEGIN IMMEDIATE");
+      releaseWriter = setTimeout(() => { competitor.exec("ROLLBACK"); released = true; }, 75);
       await writer.withExclusiveWorkspaceDatabase(`effects:${receipt.batchId}`, f.workspaceId, () => {
         assert.equal(released, true);
         core.applyBatchEffects(f.workspaceId, receipt.batchId, () => { callbacks++; }, true);
@@ -663,9 +689,9 @@ test("独立reader短暂持锁时原批副作用异步等待且仅执行一次�
     assert.equal(receipt.confirmed, true); assert.equal(receipt.indexedCount, 1); assert.equal(receipt.seqs.length, 1);
     await pipeline.close(); await writer.close();
   } finally {
-    clearInterval(pulse); clearTimeout(releaseReader);
-    if (!released && releaseReader) reader.exec("ROLLBACK");
-    reader.close();
+    clearInterval(pulse); clearTimeout(releaseWriter);
+    if (!released && releaseWriter) competitor.exec("ROLLBACK");
+    competitor.close();
   }
 });
 
@@ -677,8 +703,9 @@ test("A锁等待释放全局Writer槽，B提交和读屏障先完成，A后继�
   f.db.forWorkspace(otherId).threads.create({ id: "thread", workspaceId: otherId, engine: "claude", title: "其他会话" });
   const writer = new Writer({ dbPath: f.dbPath, db: f.db, lockTimeoutMs: 1000, onFatalError(error) { throw error; } }); f.own(writer);
   await writer.ready();
-  const reader = openSqliteDb(path.join(f.root, ".codeflowai", "workspace.db"), { readonly: true, busyTimeoutMs: 0 });
-  reader.exec("BEGIN"); reader.prepare("SELECT COUNT(*) FROM threads").get();
+  const competitor = openSqliteDb(path.join(f.root, ".codeflowai", "workspace.db"), { busyTimeoutMs: 0 });
+  let locked = true;
+  competitor.exec("BEGIN IMMEDIATE");
   let waiting!: () => void;
   const started = new Promise<void>(resolve => { waiting = resolve; });
   t.mock.method(logger, "warn", () => waiting());
@@ -699,20 +726,19 @@ test("A锁等待释放全局Writer槽，B提交和读屏障先完成，A后继�
     await coordinator.run("B-read", otherId, async () => { assert.deepEqual(order, []); });
     assert.deepEqual(order, []);
     assert.equal(await Promise.race([settled.then(() => true), Promise.resolve(false)]), false);
-    reader.exec("ROLLBACK");
+    competitor.exec("ROLLBACK"); locked = false;
     await Promise.all([first, second, legacy, sameReader]);
     assert.ok(order.indexOf("A-first") < order.indexOf("A-next"));
     assert.ok(order.indexOf("A-first") < order.indexOf("legacy"));
-  } finally { if (reader.isTransaction) reader.exec("ROLLBACK"); reader.close(); }
+  } finally { if (locked) competitor.exec("ROLLBACK"); competitor.close(); }
 });
 
 test("exclusive副作用长锁有界失败，释放后可再准入且不伪造已执行", async t => {
   const f = fixture(t), Writer = await writerClass();
   const writer = new Writer({ dbPath: f.dbPath, db: f.db, lockTimeoutMs: 60, onFatalError(error) { throw error; } }); f.own(writer);
   await writer.ready();
-  const reader = openSqliteDb(path.join(f.root, ".codeflowai", "workspace.db"), { readonly: true, busyTimeoutMs: 0 });
-  t.after(() => reader.close());
-  reader.exec("BEGIN"); reader.prepare("SELECT COUNT(*) FROM threads").get();
+  const competitor = openSqliteDb(path.join(f.root, ".codeflowai", "workspace.db"), { busyTimeoutMs: 0 });
+  competitor.exec("BEGIN IMMEDIATE");
   let calls = 0;
   try {
     await assert.rejects(writer.withExclusiveWorkspaceDatabase("locked-effects", f.workspaceId, () => { calls++; }), (error: any) => {
@@ -723,7 +749,7 @@ test("exclusive副作用长锁有界失败，释放后可再准入且不伪造�
       return true;
     });
     assert.equal(calls, 0);
-  } finally { reader.exec("ROLLBACK"); reader.close(); }
+  } finally { competitor.exec("ROLLBACK"); competitor.close(); }
   await writer.withExclusiveWorkspaceDatabase("after-lock", f.workspaceId, () => { calls++; });
   assert.equal(calls, 1);
 });
@@ -733,11 +759,11 @@ test("关闭超时终止Writer后，锁等待任务不能迟到执行副作用",
   const writer = new Writer({ dbPath: f.dbPath, db: f.db, timeoutMs: 1500, lockTimeoutMs: 5000,
     onFatalError(error) { throw error; } });
   await writer.ready();
-  const reader = openSqliteDb(path.join(f.root, ".codeflowai", "workspace.db"), { readonly: true, busyTimeoutMs: 0 });
+  const competitor = openSqliteDb(path.join(f.root, ".codeflowai", "workspace.db"), { busyTimeoutMs: 0 });
   let waiting!: () => void, calls = 0;
   const started = new Promise<void>(resolve => { waiting = resolve; });
   t.mock.method(logger, "warn", () => { waiting(); });
-  reader.exec("BEGIN"); reader.prepare("SELECT COUNT(*) FROM threads").get();
+  competitor.exec("BEGIN IMMEDIATE");
   const pending = writer.withExclusiveWorkspaceDatabase("late-after-close", f.workspaceId, () => {
     calls++; f.db.forWorkspace(f.workspaceId).threads.rename("thread", "must-not-run");
   });
@@ -745,7 +771,7 @@ test("关闭超时终止Writer后，锁等待任务不能迟到执行副作用",
   try {
     await started;
     await assert.rejects(writer.close(), /CLIENT_DB_WRITER_DRAIN_TIMEOUT/u);
-  } finally { reader.exec("ROLLBACK"); reader.close(); }
+  } finally { competitor.exec("ROLLBACK"); competitor.close(); }
   const settled = await result;
   assert.equal(settled.ok, false, "关闭结束后旧操作必须拒绝");
   assert.equal(calls, 0);
@@ -756,34 +782,34 @@ test("正常关闭仍等待已准入的锁等待任务完成，不把closing当�
   const f = fixture(t), Writer = await writerClass();
   const writer = new Writer({ dbPath: f.dbPath, db: f.db, onFatalError(error) { throw error; } }); f.own(writer);
   await writer.ready();
-  const reader = openSqliteDb(path.join(f.root, ".codeflowai", "workspace.db"), { readonly: true, busyTimeoutMs: 0 });
+  const competitor = openSqliteDb(path.join(f.root, ".codeflowai", "workspace.db"), { busyTimeoutMs: 0 });
   let waiting!: () => void, calls = 0;
   const started = new Promise<void>(resolve => { waiting = resolve; });
   t.mock.method(logger, "warn", () => { waiting(); });
-  reader.exec("BEGIN"); reader.prepare("SELECT COUNT(*) FROM threads").get();
+  competitor.exec("BEGIN IMMEDIATE");
   const pending = writer.withExclusiveWorkspaceDatabase("drain-accepted-lock-wait", f.workspaceId, () => { calls++; });
   await started;
   const closing = writer.close();
-  reader.exec("ROLLBACK"); reader.close();
+  competitor.exec("ROLLBACK"); competitor.close();
   await Promise.all([pending, closing]);
   assert.equal(calls, 1);
 });
 
-test("Worker故障发生在锁等待期间，释放读锁不能让旧操作继续", async t => {
+test("Worker故障发生在锁等待期间，释放写锁不能让旧操作继续", async t => {
   const f = fixture(t), Writer = await writerClass(), fatal: Error[] = [];
   const writer = new Writer({ dbPath: f.dbPath, db: f.db, onFatalError(error) { fatal.push(error); } });
   await writer.ready();
-  const reader = openSqliteDb(path.join(f.root, ".codeflowai", "workspace.db"), { readonly: true, busyTimeoutMs: 0 });
+  const competitor = openSqliteDb(path.join(f.root, ".codeflowai", "workspace.db"), { busyTimeoutMs: 0 });
   let waiting!: () => void, calls = 0;
   const started = new Promise<void>(resolve => { waiting = resolve; });
   t.mock.method(logger, "warn", () => { waiting(); });
-  reader.exec("BEGIN"); reader.prepare("SELECT COUNT(*) FROM threads").get();
+  competitor.exec("BEGIN IMMEDIATE");
   const pending = writer.withExclusiveWorkspaceDatabase("late-after-fatal", f.workspaceId, () => { calls++; });
   const result = pending.then(() => ({ ok: true as const }), error => ({ ok: false as const, error }));
   try {
     await started;
     await (writer as unknown as { worker: { terminate(): Promise<number> } }).worker.terminate();
-  } finally { reader.exec("ROLLBACK"); reader.close(); }
+  } finally { competitor.exec("ROLLBACK"); competitor.close(); }
   const settled = await result;
   assert.equal(fatal.length, 1);
   assert.equal(settled.ok, false);
@@ -792,32 +818,32 @@ test("Worker故障发生在锁等待期间，释放读锁不能让旧操作继�
   await assert.rejects(writer.close(), error => error === fatal[0]);
 });
 
-test("锁等待预算在唤醒前耗尽时，即使读锁刚释放也不能再执行业务", async t => {
+test("锁等待预算在唤醒前耗尽时，即使写锁刚释放也不能再执行业务", async t => {
   const f = fixture(t), Writer = await writerClass();
   const writer = new Writer({ dbPath: f.dbPath, db: f.db, lockTimeoutMs: 60, onFatalError(error) { throw error; } }); f.own(writer);
   await writer.ready();
-  const reader = openSqliteDb(path.join(f.root, ".codeflowai", "workspace.db"), { readonly: true, busyTimeoutMs: 0 });
+  const competitor = openSqliteDb(path.join(f.root, ".codeflowai", "workspace.db"), { busyTimeoutMs: 0 });
   let now = Date.now(), calls = 0, released = false;
   t.mock.method(Date, "now", () => now);
-  reader.exec("BEGIN"); reader.prepare("SELECT COUNT(*) FROM threads").get();
+  competitor.exec("BEGIN IMMEDIATE");
   let release: ReturnType<typeof setTimeout> | undefined;
   t.mock.method(logger, "warn", () => {
-    release = setTimeout(() => { now += 100; reader.exec("ROLLBACK"); released = true; }, 5);
+    release = setTimeout(() => { now += 100; competitor.exec("ROLLBACK"); released = true; }, 5);
   });
   try {
     await assert.rejects(writer.withExclusiveWorkspaceDatabase("expired-before-retry", f.workspaceId, () => { calls++; }),
       (error: any) => error.code === "CLIENT_DB_LOCK_TIMEOUT");
     assert.equal(calls, 0);
-  } finally { clearTimeout(release); if (!released) reader.exec("ROLLBACK"); reader.close(); }
+  } finally { clearTimeout(release); if (!released) competitor.exec("ROLLBACK"); competitor.close(); }
 });
 
 test("锁等待日志包含协调器占用与排队快照，不包含事件正文", async t => {
   const f = fixture(t), Writer = await writerClass();
   const writer = new Writer({ dbPath: f.dbPath, db: f.db, lockTimeoutMs: 60, onFatalError(error) { throw error; } }); f.own(writer);
   await writer.ready();
-  const reader = openSqliteDb(path.join(f.root, ".codeflowai", "workspace.db"), { readonly: true, busyTimeoutMs: 0 });
-  withSqliteDiagnosticContext({ requestId: "held-reader-origin", operation: "synthetic.read" }, () => {
-    reader.exec("BEGIN"); reader.prepare("SELECT COUNT(*) FROM threads").get();
+  const competitor = openSqliteDb(path.join(f.root, ".codeflowai", "workspace.db"), { busyTimeoutMs: 0 });
+  withSqliteDiagnosticContext({ requestId: "held-writer-origin", operation: "synthetic.write" }, () => {
+    competitor.exec("BEGIN IMMEDIATE");
   });
   const diagnostics: Array<{ message: string; data: Record<string, unknown> }> = [];
   const capture = (_module: string, message: string, data: Record<string, unknown>) => { diagnostics.push({ message, data }); };
@@ -826,7 +852,7 @@ test("锁等待日志包含协调器占用与排队快照，不包含事件正�
   try {
     await assert.rejects(writer.withExclusiveWorkspaceDatabase("lock-snapshot-test", f.workspaceId, () => undefined),
       (error: any) => error.code === "CLIENT_DB_LOCK_TIMEOUT");
-  } finally { reader.exec("ROLLBACK"); reader.close(); }
+  } finally { competitor.exec("ROLLBACK"); competitor.close(); }
   const diagnostic = diagnostics.find(entry => entry.data.errorCode === "CLIENT_DB_LOCK_WAIT");
   assert.ok(diagnostic);
   assert.equal(diagnostic.data.requestId, "lock-snapshot-test");
@@ -841,7 +867,7 @@ test("锁等待日志包含协调器占用与排队快照，不包含事件正�
   assert.equal(native.context.requestId, "lock-snapshot-test");
   assert.equal(native.operation, "transaction.begin");
   assert.ok(native.connections.some((connection: any) => connection.databaseKey === native.databaseKey
-    && connection.nativeInTransaction && connection.transactionContext?.requestId === "held-reader-origin"));
+    && connection.nativeInTransaction && connection.transactionContext?.requestId === "held-writer-origin"));
   assert.ok((diagnostic.data.coordinator as any).writerWorker.lastSnapshot);
   assert.equal(typeof diagnostic.data.attempts, "number");
   const timeoutDiagnostic = diagnostics.find(entry => entry.data.errorCode === "CLIENT_DB_LOCK_TIMEOUT");
@@ -858,10 +884,10 @@ test("锁等待诊断失败保留原锁和日志双错，不执行后续副作�
   const f = fixture(t), Writer = await writerClass();
   const writer = new Writer({ dbPath: f.dbPath, db: f.db, onFatalError(error) { throw error; } }); f.own(writer);
   await writer.ready();
-  const reader = openSqliteDb(path.join(f.root, ".codeflowai", "workspace.db"), { readonly: true, busyTimeoutMs: 0 });
+  const competitor = openSqliteDb(path.join(f.root, ".codeflowai", "workspace.db"), { busyTimeoutMs: 0 });
   const failure = new Error("log failed");
   t.mock.method(logger, "warn", () => { throw failure; });
-  reader.exec("BEGIN"); reader.prepare("SELECT COUNT(*) FROM threads").get();
+  competitor.exec("BEGIN IMMEDIATE");
   try {
     await assert.rejects(writer.withExclusiveWorkspaceDatabase("lock-diagnostic", f.workspaceId, () => {
       assert.fail("诊断失败后不得执行业务");
@@ -872,7 +898,7 @@ test("锁等待诊断失败保留原锁和日志双错，不执行后续副作�
       assert.equal(lock.code, "ERR_SQLITE_ERROR"); assert.equal(lock.errcode, 5);
       return true;
     });
-  } finally { reader.exec("ROLLBACK"); reader.close(); }
+  } finally { competitor.exec("ROLLBACK"); competitor.close(); }
 });
 
 test("锁超时保留未完成批次，受控关闭不伪报Worker崩溃，重启沿原回执恢复", async t => {
@@ -881,8 +907,8 @@ test("锁超时保留未完成批次，受控关闭不伪报Worker崩溃，重�
   await writer.ready();
   const input = batch(f.workspaceId, "lock-recovery"), core = createLocalEventPersistence({ db: f.db, applyRaw() {}, applyConversation() {} });
   const committed = await writer.submit(input);
-  const reader = openSqliteDb(path.join(f.root, ".codeflowai", "workspace.db"), { readonly: true, busyTimeoutMs: 0 });
-  reader.exec("BEGIN"); reader.prepare("SELECT COUNT(*) FROM raw_engine_events").get();
+  const competitor = openSqliteDb(path.join(f.root, ".codeflowai", "workspace.db"), { busyTimeoutMs: 0 });
+  competitor.exec("BEGIN IMMEDIATE");
   let failure: unknown, calls = 0;
   try {
     await writer.withExclusiveWorkspaceDatabase("lock-recovery-effects", f.workspaceId, () => {
@@ -890,7 +916,7 @@ test("锁超时保留未完成批次，受控关闭不伪报Worker崩溃，重�
     });
     assert.fail("持锁期间不得完成副作用");
   } catch (error) { failure = error; }
-  finally { reader.exec("ROLLBACK"); reader.close(); }
+  finally { competitor.exec("ROLLBACK"); competitor.close(); }
   assert.equal((failure as { code: string }).code, "CLIENT_DB_LOCK_TIMEOUT");
   writer.failIndexes(f.workspaceId, input.batchId, failure);
   await assert.rejects(writer.close(), error => error === failure);

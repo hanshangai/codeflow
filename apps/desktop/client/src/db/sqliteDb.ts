@@ -112,7 +112,7 @@ class NodeSqliteDb implements SqliteDb {
     return Object.values(first as Record<string, unknown>)[0];
   }
 
-  /** 创建同步事务；限定入口可要求真实最外层 IMMEDIATE，普通嵌套仍使用 SAVEPOINT。 */
+  /** 创建同步事务；WAL 下 IMMEDIATE 和 EXCLUSIVE 均排斥其他写事务，普通嵌套使用 SAVEPOINT。 */
   transaction<T extends (...args: any[]) => any>(fn: T, options?: SqliteTransactionOptions): T {
     const db = this;
     return function sqliteTransaction(this: unknown, ...args: Parameters<T>): ReturnType<T> {

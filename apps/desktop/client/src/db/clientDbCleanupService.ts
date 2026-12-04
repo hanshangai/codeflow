@@ -655,10 +655,10 @@ export class ClientDbCleanupService {
     this.timer = null;
   }
 
-  /** 汇总应用及现存 W 的页与文件大小，短只读句柄在来源租约内关闭。 */
+  /** 汇总应用及现存工作区的占用，文件大小在探测连接创建旁文件前采样。 */
   private readStorageMetrics(): Omit<ClientDbStorageSummary, "cleanup"> {
     const total = this.input.db.workspaceId ? { databaseBytes: 0, reusableBytes: 0, liveBytes: 0 }
-      : this.input.db.applicationDb.transaction(() => storageMetrics(this.input.db.applicationDb, this.input.dbPath))();
+      : this.input.db.applicationDb.transaction(() => storageMetrics(this.input.db.applicationDb, readStorageFileSizes(this.input.dbPath)))();
     const workspaceIds = this.input.db.workspaceId ? [this.input.db.workspaceId] : this.input.db.workspaces.list().map(item => item.id);
     for (const workspaceId of workspaceIds) {
       const lease = this.input.db.acquireWorkspaceReaderSource(workspaceId);
@@ -669,10 +669,11 @@ export class ClientDbCleanupService {
       let failed = false;
       try {
         lease.verify();
+        const sizes = readStorageFileSizes(lease.source.dbPath);
         db = openSqliteDb(lease.source.dbPath, { readonly: true, fileMustExist: true,
           busyTimeoutMs: this.input.withLegacyDatabase ? 0 : undefined,
           onInitializationCleanupFailure: close => { initializationCleanup = close; } });
-        const metrics = db.transaction(() => storageMetrics(db!, lease.source.dbPath))();
+        const metrics = db.transaction(() => storageMetrics(db!, sizes))();
         total.databaseBytes += metrics.databaseBytes;
         total.reusableBytes += metrics.reusableBytes;
         total.liveBytes += metrics.liveBytes;
@@ -697,13 +698,18 @@ export class ClientDbCleanupService {
   }
 }
 
-/** 同一物理库的可复用页只计主库页，sidecar 和 rollback journal 计真实占用。 */
-function storageMetrics(db: SqliteDb, dbPath: string): Omit<ClientDbStorageSummary, "cleanup"> {
+/** 已存在的 WAL、SHM 与回滚日志均计入真实占用。 */
+function readStorageFileSizes(dbPath: string): { mainDatabaseBytes: number; databaseBytes: number } {
+  const mainDatabaseBytes = readFileSize(dbPath);
+  return { mainDatabaseBytes,
+    databaseBytes: mainDatabaseBytes + readFileSize(`${dbPath}-wal`) + readFileSize(`${dbPath}-shm`) + readFileSize(`${dbPath}-journal`) };
+}
+
+/** 同一物理库的可复用页只计主库页，用实际文件大小约束。 */
+function storageMetrics(db: SqliteDb, { mainDatabaseBytes, databaseBytes }: ReturnType<typeof readStorageFileSizes>): Omit<ClientDbStorageSummary, "cleanup"> {
   const pageSize = requireNonNegativeInteger(db.pragma("page_size", { simple: true }), "page_size");
   const pageCount = requireNonNegativeInteger(db.pragma("page_count", { simple: true }), "page_count");
   const freelistCount = requireNonNegativeInteger(db.pragma("freelist_count", { simple: true }), "freelist_count");
-  const mainDatabaseBytes = readFileSize(dbPath);
-  const databaseBytes = mainDatabaseBytes + readFileSize(`${dbPath}-wal`) + readFileSize(`${dbPath}-shm`) + readFileSize(`${dbPath}-journal`);
   const reusableBytes = Math.min(mainDatabaseBytes, pageSize * Math.min(pageCount, freelistCount));
   return { databaseBytes, reusableBytes, liveBytes: Math.max(0, databaseBytes - reusableBytes) };
 }

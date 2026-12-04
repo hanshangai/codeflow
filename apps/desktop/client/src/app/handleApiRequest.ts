@@ -762,7 +762,7 @@ async function writeWorkspaceTurnLog(
   }); }
 }
 
-/** 旧仓储仅在同步短段准入；调用者不得将provider或网络Promise放入回调。 */
+/** 旧仓储仅在同步短段准入；计时日志失败保留原操作异常。 */
 async function withApiDatabase<T>(ctx: Pick<ApiHandlerContext, "withDatabase">, requestId: string, operation: () => T): Promise<T> {
   const startedAt = Date.now();
   try {
@@ -770,11 +770,17 @@ async function withApiDatabase<T>(ctx: Pick<ApiHandlerContext, "withDatabase">, 
     logger.debug("client-db", "database operation completed", { requestId, durationMs: Date.now() - startedAt, outcome: "success" });
     return result;
   } catch (error) {
-    const candidate = String((error as { code?: unknown } | null)?.code ?? "");
-    logger.debug("client-db", "database operation failed", {
-      requestId, durationMs: Date.now() - startedAt, outcome: "fail",
-      code: /^[A-Z][A-Z0-9_]{0,63}$/u.test(candidate) ? candidate : "CLIENT_DB_OPERATION_FAILED",
-    });
+    try {
+      const candidate = error && typeof error === "object" ? Object.getOwnPropertyDescriptor(error, "code")?.value : undefined;
+      logger.debug("client-db", "database operation failed", {
+        requestId, durationMs: Date.now() - startedAt, outcome: "fail",
+        code: typeof candidate === "string" && /^[A-Z][A-Z0-9_]{0,63}$/u.test(candidate) ? candidate : "CLIENT_DB_OPERATION_FAILED",
+      });
+    } catch (diagnosticFailure) {
+      throw Object.assign(new AggregateError([error, diagnosticFailure], "CLIENT_DB_OPERATION_LOG_FAILED", { cause: error }), {
+        code: "CLIENT_DB_OPERATION_LOG_FAILED", requestId,
+      });
+    }
     throw error;
   }
 }
@@ -1138,15 +1144,16 @@ export async function handleApiRequest(ctx: ApiHandlerContext, req: ApiRequestMe
     }
   } catch (e) {
     requestState.failure = { error: e };
-    const failureCode = String((e as { code?: unknown } | null)?.code ?? "");
-    logger.debug("client-api", "api request failed", {
-      requestId: req.id, method: req.method,
-      workspaceId: String((req.body as any)?.workspaceId ?? "").trim() || null,
-      threadId: String((req.body as any)?.threadId ?? "").trim() || null,
-      durationMs: Date.now() - startedAt, outcome: "fail",
-      code: /^[A-Z][A-Z0-9_]{0,63}$/u.test(failureCode) ? failureCode : "CLIENT_API_REQUEST_FAILED",
-    });
     try {
+      // 错误属性读取和日志失败也交原请求边界保留双因。
+      const failureCode = String((e as { code?: unknown } | null)?.code ?? "");
+      logger.debug("client-api", "api request failed", {
+        requestId: req.id, method: req.method,
+        workspaceId: String((req.body as any)?.workspaceId ?? "").trim() || null,
+        threadId: String((req.body as any)?.threadId ?? "").trim() || null,
+        durationMs: Date.now() - startedAt, outcome: "fail",
+        code: /^[A-Z][A-Z0-9_]{0,63}$/u.test(failureCode) ? failureCode : "CLIENT_API_REQUEST_FAILED",
+      });
     if (isEngineWorkspaceLogFailure(e)) throw new WorkspaceApiRequestFailure([e], failureDetails("WORKSPACE_API_REQUEST_LOG_FAILED"));
     if (isWorkspaceApiRequestFailure(e)) {
       const details = getWorkspaceApiRequestFailureDetails(e)!;

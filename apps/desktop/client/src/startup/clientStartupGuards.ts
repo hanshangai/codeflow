@@ -27,6 +27,7 @@ type LockFilePayload = {
   clientId: string;
   dbPath: string;
   startedAt: number;
+  owner?: "maintenance";
 };
 
 /** 异步确认启动工作区；仅排除明确不存在的根，其他文件系统错误继续阻断启动。 */
@@ -104,7 +105,7 @@ export function readBoundClientId(db: Pick<ClientDb, "db">): string {
   return String(row?.value ?? "").trim();
 }
 
-/** 获取当前 DB 的单实例写入锁，避免多个 client 进程同时写同一个 SQLite。 */
+/** 获取当前 DB 的单实例写入锁；独立维护进程使用同一文件并按存活 PID 保护。 */
 export function acquireClientProcessLock(input: { dbPath: string; clientId: string }): ClientProcessLock {
   const lockPath = buildClientProcessLockPath(input.dbPath);
   fs.mkdirSync(path.dirname(lockPath), { recursive: true });
@@ -124,7 +125,7 @@ export function acquireClientProcessLock(input: { dbPath: string; clientId: stri
     } catch (error) {
       if (!isNodeErrorCode(error, "EEXIST")) throw error;
       const existing = readLockFile(lockPath);
-      if (isClientProcessRunning(existing.pid)) {
+      if (existing.owner === "maintenance" ? isProcessRunning(existing.pid) : isClientProcessRunning(existing.pid)) {
         throw new Error(
           `已有 CodeFlow client 正在使用同一个 DB：pid=${existing.pid}, clientId=${existing.clientId}, dbPath=${existing.dbPath}`,
         );
@@ -173,10 +174,11 @@ function readLockFile(lockPath: string): LockFilePayload {
   const clientId = String((parsed as any)?.clientId ?? "").trim();
   const dbPath = String((parsed as any)?.dbPath ?? "").trim();
   const startedAt = Number((parsed as any)?.startedAt ?? 0);
+  const owner = (parsed as { owner?: unknown } | null)?.owner;
   if (!Number.isInteger(pid) || pid <= 0 || !token || !clientId || !dbPath) {
     throw new Error(`CodeFlow client lock 文件内容无效，请人工检查：${lockPath}`);
   }
-  return { token, pid, clientId, dbPath, startedAt };
+  return { token, pid, clientId, dbPath, startedAt, ...(owner === "maintenance" ? { owner } : {}) };
 }
 
 /** 判断 PID 是否仍存活；权限不足说明进程存在但当前用户不可探测。 */

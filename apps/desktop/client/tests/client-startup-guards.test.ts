@@ -159,6 +159,20 @@ test("client process lock removes a stale Windows lock after PID reuse", { skip:
   }
 });
 
+test("Windows Client 保留不同程序镜像持有的有效维护锁", { skip: process.platform !== "win32" }, t => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "codeflowai-maintenance-lock-"));
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+  const dbPath = path.join(tempDir, "client.db");
+  const lockPath = buildClientProcessLockPath(dbPath);
+  const pid = 2_000_000_000;
+  const payload = { token: "maintenance-token", pid, clientId: "database-maintenance", dbPath, startedAt: Date.now(), owner: "maintenance" };
+  fs.writeFileSync(lockPath, JSON.stringify(payload));
+  t.mock.method(process, "kill", () => true);
+  t.mock.method(childProcess, "execFileSync", () => `"other.exe","${pid}","Console","1","12 K"\n`);
+  assert.throws(() => acquireClientProcessLock({ dbPath, clientId: "client" }), /正在使用同一个 DB/u);
+  assert.deepEqual(JSON.parse(fs.readFileSync(lockPath, "utf8")), payload);
+});
+
 test("client process lock removes a stale Windows lock when kill0 reports EPERM but tasklist has no match", { skip: process.platform !== "win32" }, () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "codeflowai-client-lock-missing-pid-"));
   const dbPath = path.join(tempDir, "client.db");

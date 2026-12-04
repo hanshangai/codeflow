@@ -64,6 +64,7 @@ import { CompletionHookRepo } from "./repos/completionHookRepo.js";
 import { CodeAttributionOutboxRepo } from "./repos/codeAttributionOutboxRepo.js";
 import { CodeAttributionRetentionTaskRepo } from "./repos/codeAttributionRetentionTaskRepo.js";
 import { openSqliteDb } from "./sqliteDb.js";
+import { getWorkspaceJournalFailurePhase } from "./sqliteDiagnostics.js";
 import { ScheduledTaskAccountConfigRepo, ScheduledTaskAccountConfigError, effectiveAccountTask, type AccountScheduledTaskConfigSnapshot } from "./repos/scheduledTaskAccountConfigRepo.js";
 import { validateAccountTaskSnapshot, validateAccountConfigRevisionFloors } from "../scheduled-tasks/scheduledTaskAccountSnapshot.js";
 import type { ClientScheduledTaskSyncResponseBody, ScheduledTask } from "@codeflowai/shared";
@@ -375,7 +376,7 @@ export function openClientDb(opts?: {
           if (!options.whenMissing) throw new Error("WORKSPACE_DB_SCHEMA_INVALID");
           return options.whenMissing();
         }
-      } else migrateClientDb(profileDb, { scope: "workspace" });
+      } else migrateClientDb(profileDb, { scope: "workspace", journalMode: "wal" });
       verify();
       operationStarted = true;
       const result = operation(profileDb);
@@ -425,7 +426,7 @@ export function openClientDb(opts?: {
     }, opts!.workspaceConnectionCache!.idleMs ?? 30_000);
     entry.timer.unref?.();
   }
-  /** 可信注册和原安全路径产生短 reader 租约；完成关闭前不释放迁移门禁。 */
+  /** Reader 租约固定主库和目录身份，每次检查旁文件安全性，允许 SQLite 正常回收和重建。 */
   const acquireWorkspaceReaderSource: ClientDb["acquireWorkspaceReaderSource"] = workspaceId => {
     assertWorkspaceAvailable(workspaceId);
     const release = workspaceOperationGate.beginWrite(workspaceId);
@@ -433,8 +434,15 @@ export function openClientDb(opts?: {
       const workspace = workspaces.get(workspaceId);
       if (!workspace) throw new Error("WORKSPACE_PROFILE_WORKSPACE_NOT_FOUND");
       const directory = inspectExistingWorkspaceCodeflowaiDirectory(workspace.path);
-      const main = directory && inspectWorkspaceCodeflowaiFile(directory, "workspace.db");
-      if (!directory || !main) { release(); return null; }
+      if (!directory) { release(); return null; }
+      const files = ["workspace.db", "workspace.db-wal", "workspace.db-shm", "workspace.db-journal"];
+      const before = inspectWorkspaceCodeflowaiFiles(directory, files);
+      const [main, ...sidecars] = before;
+      if (!main) {
+        if (sidecars.some(Boolean)) throw new Error("WORKSPACE_PROFILE_ORPHAN_SIDECAR");
+        release();
+        return null;
+      }
       const identity = fs.lstatSync(main.path, { bigint: true });
       if (!identity.isFile() || identity.isSymbolicLink() || !isWorkspaceCodeflowaiFileDeviceMatch(main.dev, Number(identity.dev)) || main.ino !== Number(identity.ino)) {
         throw new Error("WORKSPACE_PROFILE_FILE_REPLACED");
@@ -442,7 +450,7 @@ export function openClientDb(opts?: {
       return {
         source: { dbPath: main.path, workspaceId, dev: String(identity.dev), ino: String(identity.ino) },
         verify: () => {
-          const current = inspectWorkspaceCodeflowaiFile(directory, "workspace.db");
+          const [current] = inspectWorkspaceCodeflowaiFiles(directory, files);
           const actual = fs.lstatSync(main.path, { bigint: true });
           if (!current || !actual.isFile() || actual.isSymbolicLink() || identity.dev !== actual.dev || identity.ino !== actual.ino) {
             throw new Error("WORKSPACE_PROFILE_FILE_REPLACED");
@@ -1174,6 +1182,7 @@ function profileStorageFailure(workspaceId: WorkspaceId, cause: unknown): Error 
 /** Profile 日志保留固定原因、原 helper 错误码及有界因果树，不输出任意异常正文。 */
 export function describeWorkspaceProfileFailure(error: unknown, depth = 0): Record<string, unknown> {
   const details = error as { code?: unknown; errno?: unknown; errcode?: unknown } | null;
+  const phase = getWorkspaceJournalFailurePhase(error);
   const codes = ["WORKSPACE_EXECUTION_PROFILE_STORAGE_FAILED", "ERR_SQLITE_ERROR", "ERR_INVALID_STATE", "SQLITE_TRANSACTION_ROLLBACK_FAILED",
     "SQLITE_OPEN_CLEANUP_FAILED", "SQLITE_OPEN_CLEANUP_HANDOFF_FAILED", "WORKSPACE_CODEFLOWAI_DIRECTORY_UNSAFE",
     "WORKSPACE_PRIVATE_RUNTIME_GIT_TRACKED", "WORKSPACE_PRIVATE_RUNTIME_GIT_FAILED", "EACCES", "EPERM", "ENOENT", "ENOSPC", "EBUSY", "EIO"];
@@ -1187,6 +1196,7 @@ export function describeWorkspaceProfileFailure(error: unknown, depth = 0): Reco
     errno: typeof details?.errno === "number" ? details.errno : null,
     errcode: typeof details?.errcode === "number" ? details.errcode : null,
     reason: error instanceof Error && reasons.includes(error.message) ? error.message : "WORKSPACE_PROFILE_OPERATION_FAILED",
+    ...(phase ? { phase } : {}),
     ...(depth < 3 && error instanceof AggregateError ? { errors: error.errors.slice(0, 10).map(item => describeWorkspaceProfileFailure(item, depth + 1)) } : {}),
     ...(depth < 3 && error instanceof Error && error.cause !== undefined ? { cause: describeWorkspaceProfileFailure(error.cause, depth + 1) } : {}),
   };

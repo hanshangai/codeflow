@@ -6,8 +6,9 @@ import test from "node:test";
 import { execFileSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import type { WorkspaceId } from "@codeflowai/shared";
-import { openClientDb, type ClientDb } from "../src/db/clientDb.js";
+import { describeWorkspaceProfileFailure, openClientDb, type ClientDb } from "../src/db/clientDb.js";
 import { openSqliteDb } from "../src/db/sqliteDb.js";
+import { getSqliteErrorDiagnostics } from "../src/db/sqliteDiagnostics.js";
 import { migrateClientDb, CLIENT_DB_SCHEMA_VERSION } from "../src/db/migrateClientDb.js";
 import { WorkspaceOperationGate, WorkspaceOperationGateError } from "../src/workspace-migration/workspaceOperationGate.js";
 import { WorkspaceExecutionProfileRepo } from "../src/db/repos/workspaceExecutionProfileRepo.js";
@@ -279,7 +280,7 @@ test("workspace Profiles persist only in their physical workspace and never adop
   assert.equal((f.db as any).workspaceExecutionProfiles, undefined);
   const physical = openSqliteDb(path.join(f.a, ".codeflowai", "workspace.db"), { readonly: true });
   try {
-    assert.equal(physical.pragma("journal_mode", { simple: true }), "delete");
+    assert.equal(physical.pragma("journal_mode", { simple: true }), "wal");
     assert.equal(physical.pragma("application_id", { simple: true }), workspaceKind);
     assert.equal(physical.pragma("user_version", { simple: true }), CLIENT_DB_SCHEMA_VERSION);
     assert.deepEqual(physical.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all(),
@@ -300,6 +301,44 @@ test("workspace Profile reads obey the original migration gate and missing roots
   f.db.workspaces.delete(f.bId);
   assert.throws(() => profiles(f.db, f.bId, repo => repo.get(scope, "user")));
   assert.equal(fs.existsSync(path.join(f.b, ".codeflowai")), false);
+});
+
+test("首次启用工作区 WAL 时显式报告读锁冲突，释放后保留原 Profile 并完成转换", t => {
+  const f = fixture(t);
+  profiles(f.db, f.aId, repo => repo.upsert({ scope, userId: "user", profileText: "old profile" }));
+  const file = path.join(f.a, ".codeflowai", "workspace.db");
+  const legacy = openSqliteDb(file, { busyTimeoutMs: 0 });
+  try {
+    assert.equal(legacy.pragma("journal_mode = DELETE", { simple: true }), "delete");
+    legacy.exec("BEGIN");
+    assert.equal((legacy.prepare("SELECT count(*) AS count FROM workspace_execution_profiles").get() as { count: number }).count, 1);
+    f.db.configureLegacyAccessGuard(() => {});
+    assert.throws(() => profiles(f.db, f.aId, () => assert.fail("锁未释放前不得进入 Profile 仓储")), error => {
+      assert.equal(getSqliteErrorDiagnostics(error)?.context?.operation, "workspace.journal-mode.wal");
+      assert.equal((error as Error & { cause?: { errcode?: number } }).cause?.errcode, 5);
+      const diagnostic = describeWorkspaceProfileFailure(error);
+      assert.equal(diagnostic.phase, "workspace.journal-mode.wal");
+      assert.equal((diagnostic.cause as { errcode: number }).errcode, 5);
+      return true;
+    });
+    assert.equal(legacy.pragma("journal_mode", { simple: true }), "delete");
+    legacy.exec("ROLLBACK");
+  } finally { legacy.close(); }
+  assert.equal(profiles(f.db, f.aId, repo => repo.get(scope, "user"))?.profileText, "old profile");
+  const reopened = openSqliteDb(file, { readonly: true });
+  try { assert.equal(reopened.pragma("journal_mode", { simple: true }), "wal"); }
+  finally { reopened.close(); }
+});
+
+test("工作区 Reader 入口拒绝硬链接旁文件，保留目标且释放门禁", t => {
+  const f = fixture(t);
+  profiles(f.db, f.aId, repo => repo.get(scope, "user"));
+  const protectedFile = path.join(f.root, "protected");
+  fs.writeFileSync(protectedFile, "protected");
+  fs.linkSync(protectedFile, path.join(f.a, ".codeflowai", "workspace.db-wal"));
+  assert.throws(() => f.db.acquireWorkspaceReaderSource(f.aId), { code: "WORKSPACE_CODEFLOWAI_DIRECTORY_UNSAFE" });
+  assert.equal(fs.readFileSync(protectedFile, "utf8"), "protected");
+  assert.equal(f.gate.hasActiveWrites(), false);
 });
 
 for (const callback of [() => Promise.resolve("later"), () => ({ then() {} })]) {
@@ -441,7 +480,6 @@ for (const kind of ["application", "foreign", "future", "unmarked", "view", "mar
   test(`workspace migration rejects ${kind} before changing journal or schema`, t => {
     const f = fixture(t), file = path.join(f.root, `${kind}.db`), db = openSqliteDb(file);
     try {
-      db.pragma("journal_mode = WAL");
       if (kind === "application") migrateClientDb(db);
       else if (kind === "view") db.exec("CREATE VIEW protected AS SELECT 1 AS value");
       else if (kind === "unmarked") db.exec("CREATE TABLE protected(value TEXT)");
@@ -453,8 +491,9 @@ for (const kind of ["application", "foreign", "future", "unmarked", "view", "mar
           : "CREATE TABLE workspace_execution_profiles(scope_type TEXT,scope_id TEXT,user_id TEXT,profile_text TEXT,profile_hash TEXT,created_at INTEGER,updated_at INTEGER)");
       }
       const before = db.prepare("SELECT name,type,sql FROM sqlite_master ORDER BY name").all();
-      assert.throws(() => (migrateClientDb as any)(db, { scope: "workspace" }));
-      assert.equal(db.pragma("journal_mode", { simple: true }), "wal");
+      const journalMode = db.pragma("journal_mode", { simple: true });
+      assert.throws(() => migrateClientDb(db, { scope: "workspace", journalMode: "wal" }));
+      assert.equal(db.pragma("journal_mode", { simple: true }), journalMode);
       assert.deepEqual(db.prepare("SELECT name,type,sql FROM sqlite_master ORDER BY name").all(), before);
     } finally { db.close(); }
   });
