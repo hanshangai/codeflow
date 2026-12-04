@@ -17,6 +17,7 @@ import { handleApiRequest, type ApiHandlerContext, type ApiRequestMessage } from
 import { getPendingTurnTerminalFailure, interruptTurnBestEffort, retryPendingTurnTerminal, settleTurnTerminalOnce } from "../src/app/turnInterrupt.ts";
 import { trackOrdinaryTurnExecution, waitForOrdinaryTurnExecution } from "../src/app/ordinaryTurnExecution.ts";
 import type { ClientToServerMessage } from "../src/protocol/messages.ts";
+import { OrchestrationEngine } from "../src/orchestration/orchestrationEngine.ts";
 
 const WORKSPACE_ID = "client-test:ws-interrupt" as WorkspaceId;
 const THREAD_ID = "thread-interrupt-handler" as ThreadId;
@@ -458,6 +459,7 @@ function setupSendInterruptRaceHarness() {
     db,
     ctx,
     session,
+    application,
     sent,
     queueTerminals,
     completeSend,
@@ -475,6 +477,60 @@ function setupSendInterruptRaceHarness() {
     },
   };
 }
+
+for (const stop of [false, true]) test(stop
+  ? "模型返回后停止本轮后台任务，确认退出并仅记录一次中断"
+  : "普通桌面会话在模型返回后等待真实后台任务，退出失败只回写一次终态", { timeout: 10_000 }, async () => {
+  const h = setupSendInterruptRaceHarness();
+  const scope = { workspaceId: WORKSPACE_ID, threadId: THREAD_ID, turnId: TURN_ID };
+  const workspacePath = h.ctx.workspaces.get(WORKSPACE_ID)!;
+  const engine = new OrchestrationEngine({ db: h.application, threads: h.ctx.threads, sessions: h.ctx.sessions,
+    workspaces: h.ctx.workspaces, timeoutPolicy: h.ctx.timeoutPolicy, emitConversation() {}, emitRaw() {} });
+  h.ctx.orchEngine = engine.forWorkspace(WORKSPACE_ID);
+  h.ctx.localWorkspaceOnly = true;
+  h.releasePrepare();
+  let taskStarted!: () => void;
+  const started = new Promise<void>(resolve => { taskStarted = resolve; });
+  h.session.sendMessage = async input => {
+    assert.ok(input.executeHostTool);
+    const descriptor = input.toolRegistry.tools.find((tool: { toolId: string }) => tool.toolId === "runtime.manageBackgroundService");
+    assert.match(descriptor?.usageGuidance ?? "", /自动监测直至退出/u);
+    const result = await input.executeHostTool({ toolId: "runtime.manageBackgroundService", accessMode: "current", toolInput: {
+      action: "ensure", serviceId: "local-job", command: process.execPath,
+      args: ["-e", "const fs=require('node:fs');setInterval(()=>{if(fs.existsSync('finish-job'))process.exit(4)},20);setTimeout(()=>process.exit(99),6000)"],
+    } });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    taskStarted();
+    return { responseText: "任务已启动" };
+  };
+  try {
+    await handleApiRequest(h.ctx, { t: "api.req", id: "monitored-send", method: "threads.sendMessage",
+      body: { workspaceId: WORKSPACE_ID, threadId: THREAD_ID, turnId: TURN_ID, text: "执行后台任务" } } as ApiRequestMessage);
+    assert.equal((h.sent.find(item => item.t === "api.res" && item.id === "monitored-send") as any)?.status, 200);
+    await Promise.race([started, waitForOrdinaryTurnExecution(h.ctx.sessions, scope)]);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(h.db.turns.get(TURN_ID)?.status, "started");
+    assert.equal(h.queueTerminals.length, 0);
+    if (stop) {
+      h.ctx.getActiveThreadTurn = () => h.db.turns.get(TURN_ID)?.status === "started"
+        ? { turnId: TURN_ID, startedAt: Date.now(), source: "runtime" } : null;
+      assert.equal(engine.hasLiveManagedTurnTasks(THREAD_ID, TURN_ID, WORKSPACE_ID), true);
+      await interruptTurnBestEffort({ ...h.ctx, orchEngine: engine }, scope, { userInitiated: true, ensureTerminalEvent: true });
+      assert.equal(engine.hasLiveManagedTurnTasks(THREAD_ID, TURN_ID, WORKSPACE_ID), false);
+      await waitForOrdinaryTurnExecution(h.ctx.sessions, scope);
+    } else {
+      fs.writeFileSync(path.join(workspacePath, "finish-job"), "", "utf8");
+      await assert.rejects(waitForOrdinaryTurnExecution(h.ctx.sessions, scope), { code: "MANAGED_TURN_TASK_FAILED" });
+    }
+    const events = h.db.conversationEvents.listByThread(THREAD_ID);
+    assert.equal(events.filter(item => item.type === "turn.completed").length, 0);
+    assert.deepEqual(events.filter(item => item.type === "turn.error").map(item => item.payload.code), [stop ? MANUAL_TURN_INTERRUPT_CODE : "MANAGED_TURN_TASK_FAILED"]);
+    assert.equal(h.queueTerminals.length, 1);
+  } finally {
+    await engine.disposeManagedServices();
+    h.cleanup();
+  }
+});
 
 test("turns.interrupt waits for local terminal event before ack", async () => {
   const harness = setupInterruptHarness();

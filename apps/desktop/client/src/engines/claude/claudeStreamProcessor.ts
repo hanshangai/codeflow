@@ -1247,14 +1247,15 @@ function handleSystemEvent(
   }
   const taskType = rawTaskType || (taskId ? opts.tool.taskTypeByTaskId.get(taskId) ?? "" : "");
 
-  if (subtype === "task_started" || subtype === "task_progress" || subtype === "task_notification") {
-    if (!isSubagentTask && taskId && isClaudeBackgroundShellEvent(opts, parsed, taskId, taskType, toolUseId)) {
+  if (subtype === "task_started" || subtype === "task_progress" || subtype === "task_notification" || subtype === "task_updated") {
+    if (!isSubagentTask && taskId && isClaudeBackgroundShellEvent(opts, taskId, taskType, toolUseId)) {
       const { meta: backgroundShellMeta, created } = ensureClaudeBackgroundShellTaskMeta(opts, parsed, taskId, toolUseId);
       if (created) {
         opts.onBackgroundShellTaskStarted?.(backgroundShellMeta);
       }
-      if (subtype === "task_notification") {
-        const status = normalizeClaudeBackgroundTaskStatus(String(parsed.status ?? "completed"));
+      const reportedStatus = String(parsed.status ?? "").trim().toLowerCase();
+      if (subtype === "task_notification" || (subtype === "task_updated" && ["completed", "failed", "stopped", "killed"].includes(reportedStatus))) {
+        const status = normalizeClaudeBackgroundTaskStatus(reportedStatus);
         const summary = String(parsed.summary ?? "").trim();
         opts.onBackgroundShellTaskCompleted?.({
           ...backgroundShellMeta,
@@ -1265,6 +1266,7 @@ function handleSystemEvent(
       return;
     }
 
+    if (subtype === "task_updated") return;
     // ── subagent 相关（需要 taskId）──
     if (!taskId) return;
     if (!shouldHandleClaudeSubagentTaskLifecycle(opts.tool, taskId, taskType, toolUseId)) return;
@@ -1484,7 +1486,7 @@ function handleSystemEvent(
   // thinking_tokens 仅报告内部思考 token 计数，不生成会话事件或重复日志。
   if (subtype === "thinking_tokens") return;
   // Claude 2.1.274 的后台任务状态由生命周期层消费；这里仅标记为已知事件，避免误报未知 subtype。
-  if (subtype === "background_tasks_changed" || subtype === "task_updated") return;
+  if (subtype === "background_tasks_changed") return;
 
   // 兜底：未识别的 system subtype。
   // stdout 原文会由 threadSession 统一落到 raw 事件，这里不再重复发射第二份 raw。
@@ -2087,13 +2089,15 @@ function ensureClaudeBackgroundShellTaskMeta(
 /** 识别明确后台运行的 Claude Bash lifecycle，普通 local_bash 仅排除 subagent。 */
 function isClaudeBackgroundShellEvent(
   opts: { tool: ToolState },
-  _parsed: any,
   taskId: string,
   taskType: string,
   toolUseId: string,
 ): boolean {
   if (opts.tool.backgroundShellMetaByTaskId.has(taskId)) return true;
   if (!toolUseId) return false;
+  if (taskType && taskType !== "local_bash") return false;
+  const toolName = opts.tool.toolNameById.get(toolUseId);
+  if (toolName && toolName.toLowerCase() !== "bash") return false;
   return hasClaudeBackgroundFlag(opts.tool.toolInputById.get(toolUseId) ?? "");
 }
 

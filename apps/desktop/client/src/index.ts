@@ -1963,7 +1963,7 @@ async function main(options?: { apiKeyOverride?: unknown }) {
     if (!workspaceId) throw new Error("QUEUE_WORKSPACE_SCOPE_REQUIRED");
     const scopedDb = db.forWorkspace(workspaceId);
     const context = desktopLifecycle && isDesktopLocalThreadAssetExecution(config.clientId, workspaces, scopedDb, threadId)
-      ? desktopApiHandlerContext : apiHandlerContext;
+      ? { ...desktopApiHandlerContext, localWorkspaceOnly: true } : apiHandlerContext;
     return { ...context, db: scopedDb, orchEngine: orchEngine.forWorkspace(workspaceId) };
   }, (workspaceId, threadId) => {
     emitQueueChanged({ ...apiHandlerContext, db: db.forWorkspace(workspaceId) }, workspaceId, threadId, "paused");
@@ -3149,6 +3149,7 @@ async function main(options?: { apiKeyOverride?: unknown }) {
         }));
       }),
       runAsyncCleanupStep("queue_dispatcher_drain", () => queueDispatcher.waitForIdle()),
+      runAsyncCleanupStep("managed_turn_tasks_stop", () => orchEngine.stopAllManagedTurnTasks()),
       runAsyncCleanupStep("thread_sessions_drain", () => sessions.stopAndDrain()),
       runAsyncCleanupStep("orchestration_drain", () => orchEngine.stopAndDrain()),
     ]);

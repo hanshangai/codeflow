@@ -13,6 +13,24 @@ import { ClientDbWriterService } from "../src/db/clientDbWriterService.js";
 import * as catalog from "../src/engines/engineModelCatalogRuntime.ts";
 import { buildCodexDynamicToolNameByToolId } from '../src/engines/codex-app-server/codexAppServerProtocol.js';
 
+test("Codex 数字终端会话 ID 不会成为本机停止目标", async t => {
+  const snapshots: Array<{ pid: number | null; stopSupported?: boolean }> = [];
+  const session = new CodexAppServerThreadSession({ writeWorkspaceLog: testEngineWorkspaceLog,
+    manager: { getOrCreate() { assert.fail("不需要启动 provider"); } } as any,
+    workspacePath: "D:/isolated", workspaceId: "ws-test", threadId: "thread-test",
+    initialSessionId: null, initialSessionCapabilities: null, onSessionBinding() {}, onSessionBindingDropped() {}, onStartAttempt() {},
+    onEngineProcessSnapshot(snapshot) { snapshots.push(snapshot); return true; },
+  });
+  const signals = t.mock.method(process, "kill", () => true);
+  (session as any).handleCommandExecutionStarted({ itemId: "item", processId: "12345", command: "build", cwd: "D:/isolated", status: "inProgress" });
+  (session as any).handleCommandExecutionOutputDelta({ itemId: "item", delta: "Process running with session ID 12345" });
+  assert.equal(snapshots[0]?.pid, null);
+  assert.equal(snapshots[0]?.stopSupported, false);
+  const stop = (session as import("../src/engines/threadSession.js").ThreadEngineSession).stopManagedService;
+  if (stop) assert.equal(await stop.call(session, "engine:codex:12345"), false);
+  assert.equal(signals.mock.callCount(), 0);
+});
+
 test("Codex 原生提问提示只在允许交互时要求使用结构化问题", () => {
   const allowed = buildCodexDeveloperInstructions({ accessMode: "current", providerNativeToolPolicy: "allow", responseFormat: "text" });
   const interactiveOnly = buildCodexDeveloperInstructions({ accessMode: "current", providerNativeToolPolicy: "interactive-only", responseFormat: "text" });

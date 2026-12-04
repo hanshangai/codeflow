@@ -1788,6 +1788,7 @@ export type ManagedServiceSnapshot = {
   exitedAt: number | null;
   exitCode: number | null;
   exitSignal: string | null;
+  progress?: { turnId: TurnId; phase: string | null; lastOutputAt: number | null; checkedAt: number; outcome?: "completed" | "failed" };
 };
 
 export type NodeExecutionStatus =

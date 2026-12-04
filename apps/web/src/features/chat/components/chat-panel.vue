@@ -684,6 +684,16 @@ const managedServiceCount = computed(() => managedServicesVisible.value ? manage
 const managedServicesHasLiveItems = computed(() =>
   managedServicesState.value.items.some((item) => item.status === "starting" || item.status === "ready"),
 );
+// 进度和进程面板共用 Client 快照，按回合归属显示本次任务。
+const monitoredTasks = computed(() => {
+  if (!managedServicesVisible.value) return [];
+  const items = managedServicesState.value.items.filter(item => item.progress);
+  const turnId = effectiveRunningState.value?.runningTurnId ?? items[0]?.progress?.turnId;
+  return items.filter(item => item.progress?.turnId === turnId).map(item => ({
+    ...item, succeeded: item.progress?.outcome === "completed" || (item.progress?.outcome == null && item.exitCode === 0),
+  }));
+});
+const hasLiveMonitoredTasks = computed(() => monitoredTasks.value.some(item => item.exitedAt == null));
 const managedServicesPanelVisible = computed(() => managedServicesVisible.value && managedServiceCount.value > 0);
 const managedServicesRefreshTick = computed(() => managedServicesState.value.refreshTick);
 const managedServicesStale = computed(() => managedServicesState.value.stale);
@@ -1473,17 +1483,18 @@ watch(
     managedServicesExpanded.value,
     managedServicesModalOpen.value,
     managedServicesHasLiveItems.value,
+    hasLiveMonitoredTasks.value,
     selectedThreadSettled.value,
     effectiveAssistantMode.value,
     chatConnected.value,
     workspaceClientOffline.value,
   ] as const,
-  ([threadId, scopeKey, visible, expanded, modalOpen, hasLiveItems, settled, assistantMode, connected, offline]) => {
+  ([threadId, scopeKey, visible, expanded, modalOpen, hasLiveItems, monitoring, settled, assistantMode, connected, offline]) => {
     if (managedServiceDetailPollTimer) {
       clearInterval(managedServiceDetailPollTimer);
       managedServiceDetailPollTimer = null;
     }
-    if (!threadId || !scopeKey || !visible || (!expanded && !modalOpen) || !hasLiveItems || !settled || assistantMode || !connected || offline) return;
+    if (!threadId || !scopeKey || !visible || (!expanded && !modalOpen && !monitoring) || !hasLiveItems || !settled || assistantMode || !connected || offline) return;
     managedServiceDetailPollTimer = setInterval(() => {
       if (!workspaceClientOffline.value && activeThreadId.value === threadId && managedServicesScopeKey.value === scopeKey && chatConnected.value) {
         void prefetchManagedServices(threadId).catch((error) => showAsyncError(error, { notify: false }));
@@ -1704,6 +1715,22 @@ defineExpose({ locateMessage, prepareThreadSwitch });
 
         <div ref="composerHostEl" class="chat-panel__composer">
           <a-alert
+            v-for="task in monitoredTasks"
+            :key="task.serviceId"
+            :type="task.status === 'stopped' || (task.exitedAt == null && visibleManagedServicesError) ? 'warning' : task.exitedAt == null ? 'info' : task.succeeded ? 'success' : 'error'"
+            show-icon
+            role="status"
+            :message="`${task.displayName || task.serviceId} · ${task.status === 'stopped' ? '已中断' : task.exitedAt == null ? (visibleManagedServicesError ? '状态未确认' : '监测中') : task.succeeded ? '已完成' : '运行失败'}`"
+          >
+            <template #description>
+              <span>耗时 {{ formatDuration((task.exitedAt ?? (task.source === 'engine' ? now : task.progress!.checkedAt)) - task.startedAt) }}</span>
+              <span v-if="task.progress?.phase"> · 阶段 {{ task.progress.phase }}</span>
+              <span v-if="task.exitedAt == null && task.source === 'platform'"> · {{ task.progress?.lastOutputAt ? `最近输出 ${new Date(task.progress.lastOutputAt).toLocaleTimeString()}` : '暂无输出' }}</span>
+              <span v-else-if="task.exitCode != null"> · 退出码 {{ task.exitCode }}</span>
+              <span v-else-if="task.exitSignal"> · {{ task.exitSignal }}</span>
+            </template>
+          </a-alert>
+          <a-alert
             v-if="!effectiveAssistantMode && fileChangeCount === 0 && visibleFileChangesError"
             class="chat-panel__invalidated-banner"
             type="error"
@@ -1714,7 +1741,7 @@ defineExpose({ locateMessage, prepareThreadSwitch });
             <template #action><a-button size="small" @click="refreshFileChanges">重试</a-button></template>
           </a-alert>
           <a-alert
-            v-if="managedServicesVisible && managedServiceCount === 0 && visibleManagedServicesError"
+            v-if="managedServicesVisible && (managedServiceCount === 0 || hasLiveMonitoredTasks) && visibleManagedServicesError"
             class="chat-panel__invalidated-banner"
             type="error"
             show-icon

@@ -8,7 +8,7 @@ import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { MANUAL_TURN_INTERRUPT_CODE, type RawEngineEventInput } from "@codeflowai/shared";
+import { MANUAL_TURN_INTERRUPT_CODE, type ManagedServiceSnapshot, type RawEngineEventInput } from "@codeflowai/shared";
 import { ClaudeThreadSession } from "../src/engines/claude/claudeThreadSession.js";
 import { initializeLocalEngineModelCatalog, resetEngineModelCatalogRuntimeForTest } from "../src/engines/engineModelCatalogRuntime.js";
 import type { SendMessageInput } from "../src/engines/threadSession.js";
@@ -22,7 +22,7 @@ function createPreflightProviderCode(setup: { url: string; token: string; tools:
 async function fixture(t: test.TestContext, stage: "prompt" | "bridge" | "stdin" | "stdin-no-prompt", failCleanup = false,
   termination?: { failure: boolean }, complete = false,
   providerOptions: { outputBeforeInput?: boolean; descendant?: boolean; failBridgeCleanup?: boolean; localImage?: boolean; passThroughStdin?: boolean;
-    preflight?: boolean; mcpReady?: boolean; initialSessionId?: string | null; actualSessionId?: string } = {}) {
+    preflight?: boolean; mcpReady?: boolean; initialSessionId?: string | null; actualSessionId?: string; backgroundShell?: boolean } = {}) {
   const root = await fsp.mkdtemp(path.join(os.tmpdir(), "claude-start-interrupt-"));
   const imagePath = path.join(root, "input.png");
   if (providerOptions.localImage) await fsp.writeFile(imagePath, Buffer.from([0, 1, 2, 3, 4]));
@@ -32,6 +32,9 @@ async function fixture(t: test.TestContext, stage: "prompt" | "bridge" | "stdin"
   const gate = new Promise<void>(resolve => { release = resolve; });
   const servers: http.Server[] = [], children: childProcess.ChildProcess[] = [];
   const rawEvents: RawEngineEventInput[] = [];
+  const processSnapshots: ManagedServiceSnapshot[] = [];
+  let observedBackground!: () => void;
+  const backgroundStarted = new Promise<void>(resolve => { observedBackground = resolve; });
   const conversationEvents: any[] = [], stdinWrites: string[] = [];
   let imageReadCount = 0;
   if (providerOptions.localImage) {
@@ -91,7 +94,18 @@ async function fixture(t: test.TestContext, stage: "prompt" | "bridge" | "stdin"
         preflightSetup = { url: server.env.CODEFLOWAI_PLATFORM_TOOLS_BRIDGE_URL, token: server.env.CODEFLOWAI_PLATFORM_TOOLS_BRIDGE_TOKEN, tools: registry.tools.map((tool: any) => tool.name) };
       }
     }
-    const providerCode = providerOptions.preflight
+    const providerCode = providerOptions.backgroundShell ? String.raw`
+      process.stdin.once('data', () => {
+        const emit = event => process.stdout.write(JSON.stringify(event) + '\n');
+        emit({ type: 'system', subtype: 'init', session_id: 'starting-session' });
+        emit({ type: 'assistant', message: { id: 'm1', role: 'assistant', content: [
+          { type: 'tool_use', id: 'bash-call', name: 'Bash', input: { command: 'build', run_in_background: true } }
+        ] } });
+        emit({ type: 'system', subtype: 'task_started', task_type: 'local_bash', task_id: 'build-task', tool_use_id: 'bash-call' });
+        emit({ type: 'result', subtype: 'success', is_error: false, result: 'started' });
+      });
+      setInterval(() => {}, 1000);
+    ` : providerOptions.preflight
       ? createPreflightProviderCode(preflightSetup, providerOptions.mcpReady !== false, providerOptions.actualSessionId ?? providerOptions.initialSessionId ?? "new-session")
       : complete
       ? `process.stdin.once('data',()=>{process.stdout.write(JSON.stringify({type:'result',subtype:'success',is_error:false,result:'ok'})+'\\n');process.stdin.destroy();});`
@@ -126,12 +140,18 @@ async function fixture(t: test.TestContext, stage: "prompt" | "bridge" | "stdin"
   resetEngineModelCatalogRuntimeForTest();
   initializeLocalEngineModelCatalog();
   const session = new ClaudeThreadSession({ workspacePath: root, workspaceId: "start:workspace", threadId: "starting-thread", initialSessionId: (providerOptions.initialSessionId ?? null) as any,
-    onSessionId() {}, onEngineProcessSnapshot: () => false, writeWorkspaceLog() {},
+    onSessionId() {}, onEngineProcessSnapshot(snapshot) {
+      if (!providerOptions.backgroundShell) return false;
+      processSnapshots.push(snapshot);
+      if (snapshot.status === "ready") observedBackground();
+      return true;
+    }, writeWorkspaceLog() {},
     hasConfiguredProviderCredentials: () => true,
     readProviderCredentials: () => ({ apiKey: "synthetic-test-key", baseUrl: "http://invalid.local" }),
   });
   const input: SendMessageInput = { turnId: "starting-turn", userItemId: "user", assistantItemId: "assistant", reasoningItemId: "reasoning",
     text: "synthetic", images: providerOptions.localImage ? [imagePath] : [], systemMessage: stage === "bridge" || stage === "stdin-no-prompt" ? null : "synthetic system prompt",
+    monitorNativeBackgroundTasks: providerOptions.backgroundShell,
     ...(stage === "bridge" ? { toolRegistry: { tools: [{ toolsetId: "test", toolsetName: "Test", toolId: "test", name: "Test",
       description: "test", runtime: "node" as const, code: "", permissions: { requiresWrite: false } }] },
     executeHostTool: async () => { throw new Error("provider tool must not run"); } } : {}),
@@ -164,7 +184,7 @@ async function fixture(t: test.TestContext, stage: "prompt" | "bridge" | "stdin"
     await fsp.rmdir(root);
   });
   await Promise.race([entered, outcome.then(result => { throw new Error(`preparation did not reach gate: ${JSON.stringify(result)}`); })]);
-  return { session, outcome, release, root, servers, cleanupError, bridgeCleanupError, rawEvents, conversationEvents, stdinWrites,
+  return { session, outcome, release, root, servers, cleanupError, bridgeCleanupError, rawEvents, conversationEvents, stdinWrites, backgroundStarted, processSnapshots,
     get imageReadCount() { return imageReadCount; },
     /** 仅观测测试 provider 已输出，不消费或解析实际 session 的原始事件。 */
     waitForOutput() { assert.ok(outputReady); return outputReady; },
@@ -172,6 +192,17 @@ async function fixture(t: test.TestContext, stage: "prompt" | "bridge" | "stdin"
     get bridgeCleanupAttempts() { return bridgeCleanupAttempts; }, allowBridgeCleanup() { rejectBridgeCleanup = false; },
   };
 }
+
+test("Claude 中断后以已确认的进程树停止结算无通知的后台任务", { timeout: 12_000 }, async t => {
+  const f = await fixture(t, "stdin", false, undefined, false, { backgroundShell: true, passThroughStdin: true });
+  f.release();
+  await Promise.race([f.backgroundStarted, f.outcome.then(() => assert.fail("后台任务登记前 Claude 提前退出"))]);
+  assert.equal(await f.session.interrupt("starting-turn"), true);
+  assert.equal((await f.outcome).ok, false);
+  assert.deepEqual(f.processSnapshots.map(item => [item.serviceId, item.status]), [
+    ["engine:claude:build-task", "ready"], ["engine:claude:build-task", "stopped"],
+  ]);
+});
 
 test("Claude完整图片 trace 与实际 stdin 复用同一份编码内容", { timeout: 12_000 }, async t => {
   const f = await fixture(t, "stdin", false, undefined, true, { localImage: true, passThroughStdin: true });

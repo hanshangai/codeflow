@@ -164,6 +164,7 @@ type ClaudeChildFacts = {
 };
 
 type ClaudeSendBoundary = {
+  ownedProcessGroup?: boolean;
   turnId: TurnId;
   cancellation: ReturnType<typeof createClaudeManualInterruptError> | null;
   child: ChildProcessWithoutNullStreams | null;
@@ -476,6 +477,7 @@ export class ClaudeThreadSession implements ThreadEngineSession {
     let stage = "prepare";
     let platformToolBridge: ClaudePlatformToolBridge | null = null;
     let primaryFailure: { error: unknown } | undefined;
+    const stdinLifecycle = new ClaudeStdinLifecycle();
     const secondaryErrors: unknown[] = [];
     let response: { responseText: string } | undefined;
     let childFacts: ClaudeChildFacts | null = null;
@@ -636,11 +638,13 @@ export class ClaudeThreadSession implements ThreadEngineSession {
       stage = "spawn";
       this.credentialLease?.assertCurrent();
       assertDispatchCurrent();
+      boundary.ownedProcessGroup = input.monitorNativeBackgroundTasks === true && process.platform !== "win32";
       child = spawn(cli.command, fullArgs, {
         cwd: this.opts.workspacePath,
         env: childEnv,
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
+        detached: boundary.ownedProcessGroup,
       });
       childFacts = observeClaudeChild(child);
       boundary.child = child;
@@ -649,7 +653,6 @@ export class ClaudeThreadSession implements ThreadEngineSession {
       appendSystemPromptFile?.bindChild(child, childFacts);
       childForPlatformTools = child;
     const runToken = ++this.lifecycleToken;
-    const stdinLifecycle = new ClaudeStdinLifecycle();
 
     // 始终使用 stream-json 写入初始消息（支持图片 & 保持 stdin 打开以接收 AskUserQuestion 回答）。
     stdinLifecycle.markLocalInputQueued();
@@ -826,6 +829,7 @@ export class ClaudeThreadSession implements ThreadEngineSession {
           else waiter.reject(new Error(`Claude 控制预检失败：${String(response?.error ?? response?.subtype ?? "unknown")}`));
         }
       }
+      const pendingShellsBefore = stdinLifecycle.pendingMonitoredShells;
       const newRootResult = activeTurn.stdinLifecycle.observe(rawEvent);
       const known = rawType ? knownRawTypes.has(rawType) : false;
       if (rawType === "system" && String((rawEvent as any)?.subtype ?? "") === "init") {
@@ -1055,8 +1059,17 @@ export class ClaudeThreadSession implements ThreadEngineSession {
           onPermissionModeChanged: (mode) => {
             this.handlePermissionModeChanged(mode, bufferedEmit);
           },
-          onBackgroundShellTaskStarted: (task) => this.handleBackgroundShellTaskStarted(task),
-          onBackgroundShellTaskCompleted: (task) => this.handleBackgroundShellTaskCompleted(task),
+          onBackgroundShellTaskStarted: (task) => {
+            if (input.monitorNativeBackgroundTasks) stdinLifecycle.startMonitoredShell(task.taskId);
+            this.handleBackgroundShellTaskStarted(task, input.monitorNativeBackgroundTasks ? input.turnId : undefined);
+          },
+          onBackgroundShellTaskCompleted: (task) => {
+            const reported = String((rawEvent as { status?: unknown } | null)?.status ?? "").trim().toLowerCase();
+            const status = input.monitorNativeBackgroundTasks && !["completed", "failed", "stopped", "killed"].includes(reported)
+              ? "failed" : task.status;
+            if (input.monitorNativeBackgroundTasks && !stdinLifecycle.finishMonitoredShell(task.taskId, status)) return;
+            this.handleBackgroundShellTaskCompleted({ ...task, status }, input.monitorNativeBackgroundTasks ? input.turnId : undefined);
+          },
         });
       }
 
@@ -1115,9 +1128,12 @@ export class ClaudeThreadSession implements ThreadEngineSession {
       unflushedStdoutBytes += Buffer.byteLength(line, "utf8");
 
       // 后台 agent 完成后仍会触发通知轮次；中间 result 不能关闭确认通道。
-      if (!requiredSkillFailure && newRootResult) {
-        rootResultAt = performance.now();
-        successfulRootResult = (rawEvent as any)?.subtype === "success" && (rawEvent as any)?.is_error === false;
+      const nativeShellSettled = pendingShellsBefore > 0 && !stdinLifecycle.hasPendingWork && successfulRootResult;
+      if (!requiredSkillFailure && (newRootResult || nativeShellSettled)) {
+        if (newRootResult) {
+          rootResultAt = performance.now();
+          successfulRootResult = (rawEvent as any)?.subtype === "success" && (rawEvent as any)?.is_error === false;
+        }
         const lifecycle = activeTurn.stdinLifecycle;
         this.tool.claudeResultReceived = !lifecycle.hasPendingWork;
         const pendingCount = pendingInteractiveCount();
@@ -1396,7 +1412,7 @@ export class ClaudeThreadSession implements ThreadEngineSession {
     const canPublishResult = (): boolean => successfulRootResult && !facts.closed && !childTerminated && runToken === this.lifecycleToken
       && !activeTurn.killReason && !activeTurn.failed && !boundary.cancellation && activeTurn.sessionIdentityConfirmed
       && !state.errorFromEvent && !requiredSkillFailure && (!requiredSkillGate.requiredNames.length || requiredSkillGate.confirmed)
-      && !stdinLifecycle.hasPendingWork && pendingInteractiveCount() === 0
+      && !stdinLifecycle.hasPendingWork && !stdinLifecycle.failedMonitoredShell && pendingInteractiveCount() === 0
       && (!providerSlash || providerSlashState.finalResult?.kind === "success");
     try {
       const ready = await Promise.race([successfulResult.then(() => true), activeTurnSettled.then(() => false)]);
@@ -1487,6 +1503,11 @@ export class ClaudeThreadSession implements ThreadEngineSession {
       } else {
         postExitError = new Error(msg);
       }
+    } else if (stdinLifecycle.pendingMonitoredShells) {
+      postExitError = withErrorCode(new Error("Claude 已退出，但后台命令尚未报告终态。"), "CLAUDE_BACKGROUND_TASK_UNCONFIRMED");
+    } else if (stdinLifecycle.failedMonitoredShell) {
+      const { taskId, status } = stdinLifecycle.failedMonitoredShell;
+      postExitError = withErrorCode(new Error(`Claude 后台命令 ${taskId} ${status === "stopped" ? "已停止" : "执行失败"}。`), "CLAUDE_BACKGROUND_TASK_FAILED");
     } else if (stdinLifecycle.pendingLocalInputTurns > 0) {
       postExitError = withErrorCode(new Error("Claude 已退出，但仍有用户输入未完成确认；为避免重复执行，不会自动重发。"), "CLAUDE_STDIN_INPUT_UNSETTLED_ON_EXIT");
       this.writeEngineLog("error", "child exited before queued stdin inputs settled", {
@@ -1544,6 +1565,18 @@ export class ClaudeThreadSession implements ThreadEngineSession {
     if (providerChild && childFacts?.closed && this.active?.child === providerChild) {
       this.active = null;
       this.assistantLifecycle.retireTurn(input.turnId);
+    }
+    if (childFacts?.closed && stdinLifecycle.pendingMonitoredShells) {
+      const status = boundary.stopping && !stopFailed ? "stopped" : "failed";
+      for (const taskId of stdinLifecycle.listPendingMonitoredShells()) {
+        try {
+          const task = this.tool.backgroundShellMetaByTaskId.get(taskId);
+          if (!task) throw withErrorCode(new Error("Claude 后台任务身份缺失。"), "CLAUDE_BACKGROUND_TASK_SCOPE_MISSING");
+          stdinLifecycle.finishMonitoredShell(taskId, status);
+          this.handleBackgroundShellTaskCompleted({ ...task, status,
+            summary: status === "stopped" ? "会话已停止" : "引擎已关闭，任务退出未确认" }, input.turnId);
+        } catch (error) { secondaryErrors.push(error); }
+      }
     }
     try {
       await platformToolBridge?.dispose();
@@ -1670,7 +1703,7 @@ export class ClaudeThreadSession implements ThreadEngineSession {
   private async stopStartingProcess(boundary: ClaudeSendBoundary): Promise<void> {
     const child = boundary.child, facts = boundary.facts;
     if (child && facts && !facts.closed) {
-      if (process.platform === "win32") {
+      if (process.platform === "win32" || boundary.ownedProcessGroup) {
         let failure: { cause: unknown } | undefined;
         const detail = await terminateCliProcessTree(child, { strictTreeConfirmation: true, timeoutMs: CLAUDE_INTERRUPT_GRACE_MS,
           onFailure: cause => { failure = { cause }; } });
@@ -1713,7 +1746,7 @@ export class ClaudeThreadSession implements ThreadEngineSession {
 
   /** 只以进程及 stdio 的关闭事实判断升级信号；输出映射与持久化不属于此等待。 */
   private async stopActiveProcess(child: ChildProcessWithoutNullStreams, facts: ClaudeChildFacts): Promise<void> {
-    if (process.platform === "win32") {
+    if (process.platform === "win32" || (this.sendBoundary?.child === child && this.sendBoundary.ownedProcessGroup)) {
       let failure: { cause: unknown } | undefined;
       const detail = await terminateCliProcessTree(child, {
         strictTreeConfirmation: true, timeoutMs: CLAUDE_INTERRUPT_GRACE_MS,
@@ -2256,7 +2289,8 @@ export class ClaudeThreadSession implements ThreadEngineSession {
     this.inputActionCatalog = snapshot;
   }
 
-  private handleBackgroundShellTaskStarted(task: ClaudeBackgroundShellTaskMeta): void {
+  /** 发布引擎任务身份供当前回合的进度卡读取。 */
+  private handleBackgroundShellTaskStarted(task: ClaudeBackgroundShellTaskMeta, turnId?: TurnId): void {
     const snapshot = buildClaudeEngineProcessSnapshot({
       taskId: task.taskId,
       description: task.description,
@@ -2268,11 +2302,13 @@ export class ClaudeThreadSession implements ThreadEngineSession {
       readyAt: task.startedAt,
       exitedAt: null,
       exitCode: null,
+      progress: turnId ? { turnId, phase: null, lastOutputAt: null, checkedAt: task.startedAt } : undefined,
     });
     this.publishEngineProcessSnapshot(snapshot);
   }
 
-  private handleBackgroundShellTaskCompleted(task: ClaudeBackgroundShellTaskMeta & { status: "completed" | "failed" | "stopped"; summary: string }): void {
+  /** Claude 通知有任务结果，但不提供可靠退出码。 */
+  private handleBackgroundShellTaskCompleted(task: ClaudeBackgroundShellTaskMeta & { status: "completed" | "failed" | "stopped"; summary: string }, turnId?: TurnId): void {
     const exitedAt = Date.now();
     const status = task.status === "stopped" ? "stopped" : "exited";
     const snapshot = buildClaudeEngineProcessSnapshot({
@@ -2286,6 +2322,8 @@ export class ClaudeThreadSession implements ThreadEngineSession {
       readyAt: task.startedAt,
       exitedAt,
       exitCode: null,
+      progress: turnId ? { turnId, phase: null, lastOutputAt: null, checkedAt: exitedAt,
+        outcome: task.status === "stopped" ? undefined : task.status } : undefined,
     });
     this.publishEngineProcessSnapshot(snapshot);
   }
@@ -2303,6 +2341,7 @@ export class ClaudeThreadSession implements ThreadEngineSession {
         serviceId: snapshot.serviceId,
         source: "engine",
         status: snapshot.status,
+        turnId: snapshot.progress?.turnId,
       },
     } satisfies ConversationEventInput);
   }
@@ -2712,6 +2751,7 @@ function buildClaudeEngineProcessSnapshot(input: {
   readyAt: number | null;
   exitedAt: number | null;
   exitCode: number | null;
+  progress?: ManagedServiceSnapshot["progress"];
 }): ManagedServiceSnapshot {
   return {
     serviceId: `engine:claude:${input.taskId}`,
@@ -2730,6 +2770,7 @@ function buildClaudeEngineProcessSnapshot(input: {
     exitedAt: input.exitedAt,
     exitCode: input.exitCode,
     exitSignal: null,
+    ...(input.progress ? { progress: input.progress } : {}),
   };
 }
 

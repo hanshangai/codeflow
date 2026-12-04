@@ -137,6 +137,9 @@ export type ThreadProcessChangedPayload = {
   serviceId: string;
   source: "platform" | "engine";
   status: ManagedServiceStatus;
+  turnId?: TurnId;
+  phase?: string | null;
+  exitCode?: number | null;
 };
 
 export type TurnStartedPayload = {

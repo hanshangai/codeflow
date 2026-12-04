@@ -62,7 +62,7 @@ function continuationFixture() {
     mergeExecutableToolRegistries: () => null, createKnowledgeSuggestionTurn: () => null,
     buildDefaultChatSystemPrompt: () => "system", buildThreadExecutionProfileSystemRule: () => null,
     buildManagedServiceDeveloperMessage: () => null, buildNativeDynamicToolDeveloperMessageForChat: () => null,
-    logger: { error() {}, warn() {} }, knowledgeFailure: () => ({ code: "PREPARATION_FAILED" }),
+    logger: { debug() {}, error() {}, warn() {} }, knowledgeFailure: () => ({ code: "PREPARATION_FAILED" }),
     writeWorkspaceTurnLog() {},
   });
   const code = ts.transpileModule(selected, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText;

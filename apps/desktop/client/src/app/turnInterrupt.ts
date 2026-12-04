@@ -15,7 +15,7 @@ import type { WorkspaceLogEntry } from "../logger.js";
 import type { WsSendJsonResult } from "../transport/wsTransport.js";
 import { scopeApiHandlerContext, type ApiHandlerContext } from "./handleApiRequest.js";
 import { resolveThreadRunningState } from "./threadRunningState.js";
-import { cancelOrdinaryTurnBeforeDispatch, isLocalOrdinaryTurnExecution, listOrdinaryTurnExecutions } from "./ordinaryTurnExecution.js";
+import { cancelOrdinaryTurnBeforeDispatch, cancelOrdinaryTurnManagedTasks, hasOrdinaryTurnProviderSettled, isLocalOrdinaryTurnExecution, listOrdinaryTurnExecutions } from "./ordinaryTurnExecution.js";
 import {
   findCodexClientUserMessageIdsFromHistory,
   findCodexProviderTurnIdentityFromHistory,
@@ -374,6 +374,24 @@ export async function interruptTurnBestEffort(
   const runtimeTurn = ctx.getActiveThreadTurn?.({ ...input, includeDb: false });
   const existingProgress = turnTerminalProgressByKey.get(buildTurnTerminalKey(input));
   const runtimeMatches = runtimeThreadBeforeStop?.workspaceId === input.workspaceId && runtimeTurn?.turnId === input.turnId;
+  if (runtimeMatches && isLocalOrdinaryTurnExecution(ctx.sessions, input)) cancelOrdinaryTurnManagedTasks(ctx.sessions, input);
+  if (runtimeMatches && isLocalOrdinaryTurnExecution(ctx.sessions, input)
+    && ctx.orchEngine?.hasLiveManagedTurnTasks(input.threadId, input.turnId, input.workspaceId)) {
+    if (opts.userInitiated) markUserInitiatedTurnInterrupt(input.turnId);
+    const results = await Promise.allSettled([
+      hasOrdinaryTurnProviderSettled(ctx.sessions, input) ? Promise.resolve(true) : ctx.sessions.interrupt(input.threadId, input.turnId),
+      ctx.orchEngine.stopManagedTurnTasks(input.threadId, input.turnId, input.workspaceId),
+    ]);
+    const failures = results.filter(result => result.status === "rejected").map(result => result.reason);
+    if (results[0].status === "fulfilled" && !results[0].value && !hasOrdinaryTurnProviderSettled(ctx.sessions, input)) {
+      failures.push(new Error("MANAGED_TURN_PROVIDER_STOP_UNCONFIRMED"));
+    }
+    if (failures.length) throw new AggregateError(failures, "MANAGED_TURN_TASK_INTERRUPT_FAILED");
+    confirmStop();
+    if (ctx.db.workspaceId !== input.workspaceId) ctx = await accessDatabase(ctx, () => scopeApiHandlerContext(ctx, input.workspaceId, { deferPersistenceCheck: true }));
+    await settleManualTurnTerminalOnce(ctx, { ...input, engine: runtimeThreadBeforeStop.engine, session: ctx.sessions.getOrCreate(runtimeThreadBeforeStop) });
+    return buildInterruptResult(ctx, input);
+  }
   let cancelledBeforeDispatch = runtimeMatches && cancelOrdinaryTurnBeforeDispatch(ctx.sessions, input);
   if (cancelledBeforeDispatch) confirmStop();
   if (runtimeMatches && !cancelledBeforeDispatch && !existingProgress?.stopConfirmed) {

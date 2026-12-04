@@ -8,6 +8,8 @@ export class ClaudeStdinLifecycle {
   private readonly earlyNotifications = new Set<string>();
   private readonly pendingNotifications = new Set<string>();
   private readonly seenResults = new Set<string>();
+  private readonly monitoredShellTasks = new Set<string>();
+  failedMonitoredShell: { taskId: string; status: "failed" | "stopped" } | null = null;
   /** Claude 2.1.274 会通过 task_updated/background_tasks_changed 汇报后台任务，通知结果可能合并进 root result。 */
   private modernBackgroundTaskLifecycle = false;
   private queuedTurns = 0;
@@ -34,7 +36,24 @@ export class ClaudeStdinLifecycle {
     return this.pendingBackgroundTasks > 0
       || this.pendingNotificationTurns > 0
       || this.queuedTurns > 0
-      || this.localInputTurns > 0;
+      || this.localInputTurns > 0
+      || this.pendingMonitoredShells > 0;
+  }
+
+  /** 原生后台任务以引擎任务 ID 等待，根回复不代表退出。 */
+  get pendingMonitoredShells(): number { return this.monitoredShellTasks.size; }
+
+  /** 关闭后取仍欠终态的精确任务身份。 */
+  listPendingMonitoredShells(): string[] { return [...this.monitoredShellTasks]; }
+
+  /** 只登记本轮识别出的原生后台命令。 */
+  startMonitoredShell(taskId: string): void { this.monitoredShellTasks.add(taskId); }
+
+  /** 不用其它任务的通知清理当前命令，并保留首个失败。 */
+  finishMonitoredShell(taskId: string, status: "completed" | "failed" | "stopped"): boolean {
+    if (!this.monitoredShellTasks.delete(taskId)) return false;
+    if (status !== "completed") this.failedMonitoredShell ??= { taskId, status };
+    return true;
   }
 
   /** 追加输入须先收到同 UUID 的原生回显，才能被后续根 result 收口。 */

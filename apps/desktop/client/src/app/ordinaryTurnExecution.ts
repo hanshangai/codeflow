@@ -1,9 +1,9 @@
 import { MANUAL_TURN_INTERRUPT_CODE, type ThreadId, type TurnId, type WorkspaceId } from "@codeflowai/shared";
 
 export type OrdinaryTurnExecutionScope = { workspaceId: WorkspaceId; threadId: ThreadId; turnId: TurnId };
-export type OrdinaryTurnExecutionControl = { assertNotCancelled(): void; isCancellation(error: unknown): boolean; markProviderDispatch(): void; markProviderDispatchRejected(): void };
+export type OrdinaryTurnExecutionControl = { assertNotCancelled(): void; isCancellation(error: unknown): boolean; markProviderDispatch(): void; markProviderDispatchRejected(): void; markProviderSettled(): void };
 type ExecutionOwner = { scope: OrdinaryTurnExecutionScope; promise: Promise<PromiseSettledResult<void>>;
-  localWorkspaceOnly: boolean; providerDispatched: boolean; cancellation: Error | null; result?: PromiseSettledResult<void> };
+  localWorkspaceOnly: boolean; providerDispatched: boolean; providerSettled?: boolean; cancellation: Error | null; result?: PromiseSettledResult<void> };
 const executions = new WeakMap<object, Map<string, ExecutionOwner>>();
 
 /** 精确身份不能为空；使用数组编码避免标识分隔符产生别名。 */
@@ -33,6 +33,8 @@ export function trackOrdinaryTurnExecution(sessions: object, scope: OrdinaryTurn
     markProviderDispatch() { control.assertNotCancelled(); owner.providerDispatched = true; },
     /** 仅用于确认在 provider 变更前拒绝的发送，恢复本地可取消状态。 */
     markProviderDispatchRejected() { owner.providerDispatched = false; },
+    /** 本地任务收尾时可区分真实返回和引擎无法确认停止。 */
+    markProviderSettled() { owner.providerSettled = true; },
   };
   owner.promise = Promise.resolve().then(() => run(control)).then(() => {
     const result: PromiseFulfilledResult<void> = { status: "fulfilled", value: undefined };
@@ -54,6 +56,22 @@ export function isLocalOrdinaryTurnExecution(sessions: object, scope: OrdinaryTu
 export function cancelOrdinaryTurnBeforeDispatch(sessions: object, scope: OrdinaryTurnExecutionScope): boolean {
   const owner = executions.get(sessions)?.get(scopeKey(scope));
   if (!owner || owner.result || owner.providerDispatched) return false;
+  return cancelOrdinaryTurnOwner(owner);
+}
+
+/** 托管进程停止先封住同一回合的后续启动；调用方仍须确认引擎及进程已退出。 */
+export function cancelOrdinaryTurnManagedTasks(sessions: object, scope: OrdinaryTurnExecutionScope): boolean {
+  const owner = executions.get(sessions)?.get(scopeKey(scope));
+  return owner && !owner.result ? cancelOrdinaryTurnOwner(owner) : false;
+}
+
+/** 引擎已交付结果时，停止当前回合只需核实仍在运行的本地任务。 */
+export function hasOrdinaryTurnProviderSettled(sessions: object, scope: OrdinaryTurnExecutionScope): boolean {
+  return executions.get(sessions)?.get(scopeKey(scope))?.providerSettled === true;
+}
+
+/** 保留原取消对象供执行尾链辨识。 */
+function cancelOrdinaryTurnOwner(owner: ExecutionOwner): boolean {
   owner.cancellation ??= Object.assign(new Error("普通回合已中断"), { code: MANUAL_TURN_INTERRUPT_CODE,
     terminationKind: "manual_interrupt", ...owner.scope });
   return true;

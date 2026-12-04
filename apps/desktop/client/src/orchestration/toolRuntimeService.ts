@@ -6,7 +6,7 @@ import path from "node:path";
 import type { AccessMode, ExecutableToolDescriptor, WorkspaceId } from "@codeflowai/shared";
 import type { ClientDb } from "../db/clientDb.js";
 
-import { ManagedServiceRuntime, MANAGED_SERVICE_TOOL_ID } from "./managedServiceRuntime.js";
+import { ManagedServiceRuntime, MANAGED_SERVICE_TOOL_ID, type ManagedServiceTurnContext } from "./managedServiceRuntime.js";
 import { RuntimeEvidenceService } from "./runtimeEvidenceService.js";
 import { buildClientChildProcessEnv } from "../runtime/clientProcessEnv.js";
 import { redactClientStartupText } from "../startup/clientStartupStatus.js";
@@ -53,6 +53,7 @@ export class ToolRuntimeService {
       workspaceId?: WorkspaceId | null;
       runtimeEvidence?: RuntimeEvidenceService | null;
       managedServices?: ManagedServiceRuntime | null;
+      managedServiceTurn?: ManagedServiceTurnContext;
       instanceId?: string | null;
       threadId?: string | null;
       nodeId?: string | null;
@@ -112,6 +113,7 @@ export class ToolRuntimeService {
             workspacePath: this.workspacePath,
             instanceId: (this.builtinRuntimes.instanceId as any) ?? null,
             threadId: this.builtinRuntimes.threadId as any,
+            ...this.builtinRuntimes.managedServiceTurn,
           });
         } else if (toolId.startsWith("runtime.")) {
           if (!this.builtinRuntimes.runtimeEvidence) {

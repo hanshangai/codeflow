@@ -497,6 +497,7 @@ export type ApiHandlerContext = {
 };
 
 type ManagedServiceToolRegistry = NonNullable<ReturnType<OrchestrationEngine["buildManagedServiceToolRegistry"]>>;
+const ORDINARY_BACKGROUND_TOOL_GUIDANCE = "后台执行的发布、构建、测试等有限任务通过「管理进程」启动前台命令，省略 ready。Client 自动监测直至退出，无需用户指定监测或自行轮询。常驻服务提供可验证的 ready 探针，确认就绪后即可交付。禁止以引擎后台选项或 shell 后台操作符代替托管入口。";
 type ThreadExecutionProfileContext = {
   scope: WorkspaceExecutionProfileScope;
   userId: string;
@@ -3013,6 +3014,10 @@ async function continueThreadTurnWithManagedServices(
   let releaseWorkflowDirectory: (() => void) | null = null;
   let executionFailure: { error: unknown } | null = null;
   let knowledgeTerminalEvent: ConversationEventInput | undefined;
+  let monitorBackground = false;
+  let acceptingManagedTasks = true;
+  const unconfirmedCodexProcesses = new Set<string>();
+  let failedCodexProcess: { serviceId: string; exitCode: number | null } | undefined;
   try {
     await waitForOrdinaryTurnDispatch(ctx, input);
     const thread = await withApiDatabase(ctx, input.requestId, () => ctx.db.threads.get(input.threadId));
@@ -3037,9 +3042,13 @@ async function continueThreadTurnWithManagedServices(
         input.accessMode === "read-only",
       ));
     }
-    const managedServiceToolRegistry = thread?.threadSubtype === "knowledge-conversation"
+    monitorBackground = ctx.localWorkspaceOnly === true && thread?.threadType === "chat" && !thread.threadSubtype && !input.sharedWorkspaceToolContext;
+    const managedServiceTools = thread?.threadSubtype === "knowledge-conversation"
       ? null
       : await withApiDatabase(ctx, input.requestId, () => ctx.orchEngine.buildManagedServiceToolRegistry(input.accessMode, { includeWhenReadOnly: input.session.engine === "codex" }));
+    const managedServiceToolRegistry = monitorBackground && managedServiceTools ? {
+      tools: managedServiceTools.tools.map(tool => ({ ...tool, usageGuidance: ORDINARY_BACKGROUND_TOOL_GUIDANCE })),
+    } : managedServiceTools;
     const roleSkills = await prepareChatRoleSkills(input.workspacePath, roleRuntime, input.engine);
     await waitForOrdinaryTurnDispatch(ctx, input);
     knowledgeTurn = await withApiDatabase(ctx, input.requestId, () => createKnowledgeConversationTurn({
@@ -3169,7 +3178,27 @@ async function continueThreadTurnWithManagedServices(
                   return await withApiDatabase(ctx, input.requestId, () => executeChatWorkflowTool(ctx, { workspaceId: input.workspaceId, threadId: input.threadId, turnId: input.turnId, actorUserId: input.executionProfileContext?.userId ?? "" }, toolInput));
                 }
                 if (String(tool.toolId) === MANAGED_SERVICE_TOOL_ID) {
-                  return toHostToolExecutionResult(await ctx.orchEngine.executeManagedServiceToolForThread({ threadId: input.threadId, workspacePath: input.workspacePath, toolId, toolInput, accessMode }));
+                  return toHostToolExecutionResult(await ctx.orchEngine.executeManagedServiceToolForThread({
+                    threadId: input.threadId, workspacePath: input.workspacePath, toolId, toolInput, accessMode,
+                    monitor: monitorBackground ? {
+                      turnId: input.turnId,
+                      assertCurrent: () => {
+                        input.execution.assertNotCancelled();
+                        if (!acceptingManagedTasks || !input.isThreadLifecycleCurrent()) throw new Error("MANAGED_TURN_TASK_SCOPE_EXPIRED");
+                      },
+                      onProgress: snapshot => {
+                        emitConversation(ctx, { ts: Date.now(), workspaceId: input.workspaceId, threadId: input.threadId, engine: input.engine,
+                          type: "thread.process.changed", payload: { serviceId: snapshot.serviceId, source: "platform", status: snapshot.status,
+                            turnId: input.turnId, phase: snapshot.progress?.phase, exitCode: snapshot.exitCode } }, input.isThreadLifecycleCurrent);
+                        if (snapshot.status === "stopped") {
+                          const phase = snapshot.progress?.phase;
+                          emitConversation(ctx, { ts: Date.now(), workspaceId: input.workspaceId, threadId: input.threadId, engine: input.engine,
+                            type: "system.notice", payload: { level: "warning", text: `后台任务「${snapshot.serviceId}」已中断${phase ? `，最后阶段为 ${phase}` : ""}。` } },
+                          input.isThreadLifecycleCurrent);
+                        }
+                      },
+                    } : undefined,
+                  }));
                 }
                 if (String(tool.toolId).startsWith("knowledge.")) {
                   try { return await withApiDatabase(ctx, input.requestId, () => knowledgeTurn ? knowledgeTurn.execute(String(tool.toolId), toolInput) : suggestions.execute(String(tool.toolId), toolInput)); }
@@ -3186,6 +3215,7 @@ async function continueThreadTurnWithManagedServices(
             platformToolTransportRequirement,
             responseFormat: "text",
             providerNativeToolPolicy: "allow",
+            monitorNativeBackgroundTasks: monitorBackground,
             requiredWorkspaceSkills: [...workspaceKnowledge.requiredWorkspaceSkills, ...roleSkills],
             conversationProfile: knowledgeTurn?.conversationProfile ?? "default",
             workMode: input.workMode,
@@ -3206,6 +3236,13 @@ async function continueThreadTurnWithManagedServices(
               if (!input.isThreadLifecycleCurrent()) return;
               emitConversation(ctx, event, () => {
                 if (!isRuntimeTurnCurrent(ctx, input)) return false;
+                 if (monitorBackground && input.engine === "codex" && event.type === "thread.process.changed" && event.payload.source === "engine") {
+                   const { serviceId, status, exitCode } = event.payload;
+                   if (status === "ready" || status === "starting") unconfirmedCodexProcesses.add(serviceId);
+                   else if (unconfirmedCodexProcesses.delete(serviceId) && (status === "stopped" || exitCode !== 0)) {
+                     failedCodexProcess ??= { serviceId, exitCode: exitCode ?? null };
+                   }
+                 }
                 specificationTurn?.observe(event);
                 if (event.type === "turn.completed" || event.type === "turn.error") knowledgeTerminalEvent = event;
                 return true;
@@ -3281,6 +3318,26 @@ async function continueThreadTurnWithManagedServices(
       }
     };
     const result = await sendTurn();
+    acceptingManagedTasks = false;
+    if (monitorBackground) {
+      input.execution.markProviderSettled();
+      const tasks = await ctx.orchEngine.waitForManagedTurnTasks(input.threadId, input.turnId);
+      const stopped = tasks.find(task => task.status === "stopped");
+      if (stopped) throw Object.assign(new Error(`后台任务「${stopped.serviceId}」已中断`), {
+        code: MANUAL_TURN_INTERRUPT_CODE, terminationKind: "manual_interrupt",
+      });
+      const failed = tasks.find(task => task.exitCode !== 0);
+      if (failed) throw Object.assign(new Error(`后台任务「${failed.serviceId}」运行失败（${failed.exitSignal ?? failed.exitCode ?? "未取得退出状态"}）`), {
+        code: "MANAGED_TURN_TASK_FAILED", serviceId: failed.serviceId, phase: failed.progress?.phase,
+      });
+      input.execution.assertNotCancelled();
+      if (unconfirmedCodexProcesses.size) throw Object.assign(new Error("Codex 原生后台命令未报告退出。请在进程面板核查，后续后台任务使用「管理进程」启动。"), {
+        code: "CODEX_BACKGROUND_TASK_UNCONFIRMED",
+      });
+      if (failedCodexProcess) throw Object.assign(new Error(`Codex 原生后台命令未成功退出（${failedCodexProcess.exitCode ?? "未取得退出码"}）。`), {
+        code: "CODEX_BACKGROUND_TASK_FAILED", serviceId: failedCodexProcess.serviceId,
+      });
+    }
     specificationTurn?.provided();
     await ctx.flushLocalEvents?.(input.workspaceId, input.threadId);
     if (!input.isThreadLifecycleCurrent() || !await withApiDatabase(ctx, input.requestId, () => isTurnStillStarted(ctx, input.turnId))) {
@@ -3289,7 +3346,19 @@ async function continueThreadTurnWithManagedServices(
     }
     return { responseText: String(result.responseText ?? "").trim() };
   } catch (error) {
+    acceptingManagedTasks = false;
     executionFailure = { error };
+    if (monitorBackground) {
+      try {
+        await ctx.orchEngine.stopManagedTurnTasks(input.threadId, input.turnId);
+        await ctx.orchEngine.waitForManagedTurnTasks(input.threadId, input.turnId);
+      }
+      catch (cleanup) {
+        if (cleanup === error) throw error;
+        executionFailure = { error: aggregateOrdinaryTurnFailures([error, cleanup], "MANAGED_TURN_TASK_CLEANUP_FAILED") };
+        throw executionFailure.error;
+      }
+    }
     throw error;
   } finally {
     const failures: unknown[] = [];
@@ -3330,6 +3399,7 @@ function joinDeveloperMessages(messages: Array<string | null | undefined>): stri
   return text || null;
 }
 
+/** 本机普通会话的后台启动由托管入口接管，其余会话沿用原提示。 */
 function buildManagedServiceDeveloperMessage(
   toolRegistry: ManagedServiceToolRegistry | null,
   enablePlatformTool: boolean,
@@ -3341,7 +3411,6 @@ function buildManagedServiceDeveloperMessage(
       "当前会话额外提供一个平台动作，用来管理当前聊天窗口里持续存活的进程。",
       "一次性命令、读取文件、搜索代码这类普通动作，继续优先使用引擎原生能力。",
       "如果某个持续存活的本地进程需要被页面里的“进程”区统一查看、停止、跨刷新保留，或者用户明确要求使用页面里的“进程”能力，必须直接调用下面这个已注册的平台动作。",
-      "如果只是当前回合内部的临时后台终端，不要求纳入页面“进程”区统一管理，也不要求平台托管保活，可以继续使用引擎原生终端/命令能力。",
       `已注册动作: ${tool.toolId}`,
       `显示名称: ${tool.alias || tool.name}`,
       `说明: ${tool.description}`,
@@ -3353,7 +3422,7 @@ function buildManagedServiceDeveloperMessage(
   return [
     "当前 provider 尚未启用这项平台托管进程能力。",
     "您仍可继续完成普通聊天、读文件、搜索代码和一次性命令等通用动作。",
-    `如果用户明确要求使用页面里的“进程”能力，请直接说明当前会话无法调用真实工具 ${tool.toolId}，不要伪造平台动作，也不要输出任何 assistant 文本 JSON 协议。`,
+    `当前会话无法通过 ${tool.toolId} 托管后台进程。长任务使用有明确退出结果的前台执行，避免把无法跟踪的后台启动当作任务完成。`,
   ].join("\n\n");
 }
 

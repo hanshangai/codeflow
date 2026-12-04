@@ -136,7 +136,7 @@ import { evaluateGates, hasBlockingFailure } from "./gateEvaluator.js";
 import { AiGateEvaluationService } from "./aiGateEvaluationService.js";
 import { notifyChatWorkflowThreadActivity } from "./chatWorkflowActivity.js";
 import { KnowledgeRuntimeService } from "./knowledgeRuntimeService.js";
-import { ManagedServiceRuntime } from "./managedServiceRuntime.js";
+import { ManagedServiceRuntime, type ManagedServiceTurnContext } from "./managedServiceRuntime.js";
 import { NodePromptBuilder, type BuiltNodePrompt } from "./nodePromptBuilder.js";
 import { XmlNodePromptRenderer } from "./promptRenderer.js";
 import { ToolRuntimeService, type ToolExecutionResult } from "./toolRuntimeService.js";
@@ -1038,6 +1038,36 @@ export class OrchestrationEngine {
     await this.managedServiceRuntime.disposeThreadServices(threadId, reason);
   }
 
+  /** 普通回合仅等待自己的平台任务，原生进程快照不提供退出证明。 */
+  waitForManagedTurnTasks(threadId: ThreadId, turnId: TurnId): Promise<ManagedServiceSnapshot[]> {
+    return this.managedServiceRuntime.waitForTurnTasks(threadId, turnId);
+  }
+
+  /** 检查停止请求是否有活跃托管目标。 */
+  hasLiveManagedTurnTasks(threadId: ThreadId, turnId: TurnId, workspaceId?: WorkspaceId): boolean {
+    return this.findManagedTurnRuntime(workspaceId)?.hasLiveTurnTasks(threadId, turnId) ?? false;
+  }
+
+  /** 等待精确回合的任务停止，不回收其它回合与常驻服务。 */
+  async stopManagedTurnTasks(threadId: ThreadId, turnId: TurnId, workspaceId?: WorkspaceId): Promise<boolean> {
+    const runtime = this.findManagedTurnRuntime(workspaceId);
+    return runtime ? await runtime.stopTurnTasks(threadId, turnId) : false;
+  }
+
+  /** 关闭和更新只读取已有作用域，不因停止而打开工作区数据库。 */
+  private findManagedTurnRuntime(workspaceId?: WorkspaceId): ManagedServiceRuntime | undefined {
+    if (!workspaceId || this.ctx.db.workspaceId === workspaceId) return this.managedServiceRuntime;
+    return this.workspaceEngines.get(workspaceId)?.managedServiceRuntime;
+  }
+
+  /** 停机前收齐已创建的工作区域，解除普通回合等待。 */
+  async stopAllManagedTurnTasks(): Promise<void> {
+    const results = await Promise.allSettled([this.managedServiceRuntime.stopAllTurnTasks(),
+      ...[...this.workspaceEngines.values()].map(engine => engine.stopAllManagedTurnTasks())]);
+    const failures = results.filter(result => result.status === "rejected").map(result => result.reason);
+    if (failures.length) throw new AggregateError(failures, "MANAGED_TURN_TASK_SHUTDOWN_FAILED");
+  }
+
   buildManagedServiceToolRegistry(accessMode: AccessMode, opts?: { includeWhenReadOnly?: boolean }): ExecutableToolRegistry | null {
     if (accessMode === "read-only" && opts?.includeWhenReadOnly !== true) return null;
     const tools = this.managedServiceRuntime.buildBuiltinTools();
@@ -1052,6 +1082,7 @@ export class OrchestrationEngine {
     toolId: string;
     toolInput: unknown;
     accessMode: AccessMode;
+    monitor?: ManagedServiceTurnContext;
   }): Promise<ToolExecutionResult> {
     const tool = this.managedServiceRuntime
       .buildBuiltinTools()
@@ -1070,6 +1101,7 @@ export class OrchestrationEngine {
       db: this.ctx.db,
       withLegacyDatabase: (_requestId, operation) => this.withDatabase(operation),
       managedServices: this.managedServiceRuntime,
+      managedServiceTurn: input.monitor,
       threadId: input.threadId,
       instanceId: null,
     });

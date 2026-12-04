@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import type { OrchestrationId, ThreadId, WorkspaceId } from "@codeflowai/shared";
+import type { OrchestrationId, ThreadId, TurnId, WorkspaceId } from "@codeflowai/shared";
 
 import { ManagedServiceRuntime } from "../src/orchestration/managedServiceRuntime.ts";
 import { openClientDb } from "../src/db/clientDb.js";
@@ -36,6 +36,127 @@ function runtimeContext(runtime: ManagedServiceRuntime, threadId: ThreadId, inst
 
 /** 只返回本例已经持久化的实例身份。 */
 function runtimeInstance(runtime: ManagedServiceRuntime): OrchestrationId { return scopes.get(runtime)!.instanceId; }
+
+test("普通回合自动等待无探针后台任务的退出，重复请求沿用同一次运行", { timeout: 5000 }, async t => {
+  const runtime = createRuntime(t), tool = getBuiltinTool(runtime);
+  const ctx = { ...runtimeContext(runtime, "monitored" as ThreadId), turnId: "turn-monitored" as TurnId };
+  await using _cleanup = { [Symbol.asyncDispose]: () => runtime.disposeAllServices() };
+  const input = { serviceId: "build", command: process.execPath,
+    args: ["-e", `console.log('[release] phase local-materials');
+      setTimeout(()=>console.error('[release] phase desktop-build'),30);
+      setTimeout(()=>console.log('build output'),60);
+      setTimeout(()=>process.exit(7),100);`] };
+  await runtime.executeBuiltinTool(tool, input, ctx);
+  while (runtime.listThreadServices(ctx.threadId)[0]?.exitedAt == null) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  await assert.rejects(runtime.executeBuiltinTool(tool, { ...input, ready: { delayMs: 200 } }, ctx), /MANAGED_TURN_TASK_ALREADY_RUNNING/);
+  const [result] = await runtime.waitForTurnTasks(ctx.threadId, ctx.turnId);
+  assert.equal(result?.exitCode, 7);
+  assert.equal(result?.progress?.phase, "desktop-build");
+  const retry = await runtime.executeBuiltinTool(tool, input, ctx) as { reused: boolean; exitCode: number };
+  assert.equal(retry.reused, true);
+  assert.equal(retry.exitCode, 7);
+});
+
+test("停止回合只停止其后台任务，带探针的常驻服务就绪后独立运行", async t => {
+  const runtime = createRuntime(t), tool = getBuiltinTool(runtime);
+  const ctx = { ...runtimeContext(runtime, "monitored-stop" as ThreadId), turnId: "turn-stop" as TurnId };
+  await using _cleanup = { [Symbol.asyncDispose]: () => runtime.disposeAllServices() };
+  const input = { command: process.execPath, args: ["-e", "setInterval(()=>{},1000)"] };
+  await runtime.executeBuiltinTool(tool, { ...input, serviceId: "server", ready: { delayMs: 50 } }, ctx);
+  assert.deepEqual(await runtime.waitForTurnTasks(ctx.threadId, ctx.turnId), []);
+  await runtime.executeBuiltinTool(tool, { ...input, serviceId: "build" }, ctx);
+  const completion = runtime.waitForTurnTasks(ctx.threadId, ctx.turnId);
+  assert.equal(await runtime.stopTurnTasks(ctx.threadId, "other-turn" as TurnId), false);
+  assert.equal(await runtime.stopTurnTasks(ctx.threadId, ctx.turnId), true);
+  assert.equal((await completion)[0]?.status, "stopped");
+  assert.equal(runtime.listThreadServices(ctx.threadId).find(item => item.serviceId === "server")?.status, "ready");
+});
+
+test("带就绪探针的服务服从回合取消，启动被拒绝后没有进程记录", async t => {
+  const runtime = createRuntime(t), tool = getBuiltinTool(runtime);
+  const ctx = { ...runtimeContext(runtime, "cancel-before-ready" as ThreadId), turnId: "turn-cancel" as TurnId };
+  const cancelled = new Error("turn cancelled");
+  await using _cleanup = { [Symbol.asyncDispose]: () => runtime.disposeAllServices() };
+  await assert.rejects(runtime.executeBuiltinTool(tool, { serviceId: "server", command: process.execPath,
+    args: ["-e", "setInterval(()=>{},1000)"], ready: { delayMs: 200 } }, {
+    ...ctx, assertCurrent() { throw cancelled; },
+  }), error => error === cancelled);
+  assert.deepEqual(runtime.listThreadServices(ctx.threadId), []);
+});
+
+test("停止回合会回收仍在等待就绪的服务", { timeout: 5000 }, async t => {
+  let starting!: () => void;
+  const registered = new Promise<void>(resolve => { starting = resolve; });
+  const runtime = createRuntime(t, { onChanged: event => { if (event.reason === "starting") starting(); } }), tool = getBuiltinTool(runtime);
+  const ctx = { ...runtimeContext(runtime, "cancel-starting" as ThreadId), turnId: "turn-cancel" as TurnId };
+  await using _cleanup = { [Symbol.asyncDispose]: () => runtime.disposeAllServices() };
+  const attempt = runtime.executeBuiltinTool(tool, { serviceId: "server", command: process.execPath,
+    args: ["-e", "setInterval(()=>{},1000)"], ready: { delayMs: 2000 } }, ctx);
+  const settled = Promise.allSettled([attempt]);
+  await registered;
+  assert.equal(await runtime.stopTurnTasks(ctx.threadId, ctx.turnId), true);
+  assert.equal((await settled)[0]?.status, "rejected");
+  assert.equal(runtime.listThreadServices(ctx.threadId)[0]?.status, "stopped");
+});
+
+test("启动失败保持失败结果，重复停止也不能改成用户中断", async t => {
+  const runtime = createRuntime(t), tool = getBuiltinTool(runtime);
+  const ctx = { ...runtimeContext(runtime, "failed-spawn" as ThreadId), turnId: "turn-spawn" as TurnId };
+  await assert.rejects(runtime.executeBuiltinTool(tool, { serviceId: "missing",
+    command: path.join(ctx.workspacePath, "missing-executable") }, ctx), /ENOENT/u);
+  await assert.rejects(runtime.waitForTurnTasks(ctx.threadId, ctx.turnId), /MANAGED_SERVICE_PROCESS_FAILED|ENOENT/u);
+  await assert.rejects(runtime.stopThreadService(ctx.threadId, "missing"), /MANAGED_SERVICE_PROCESS_FAILED|ENOENT/u);
+});
+
+test("迟到的停止保留任务已经观测到的退出状态", async t => {
+  const runtime = createRuntime(t), tool = getBuiltinTool(runtime);
+  const ctx = { ...runtimeContext(runtime, "stop-after-exit" as ThreadId), turnId: "turn-exited" as TurnId };
+  await runtime.executeBuiltinTool(tool, { serviceId: "build", command: process.execPath, args: ["-e", "process.exit(7)"] }, ctx);
+  await runtime.waitForTurnTasks(ctx.threadId, ctx.turnId);
+  const stopped = await runtime.executeBuiltinTool(tool, { action: "stop", serviceId: "build" }, ctx) as { status: string; exitCode: number };
+  assert.equal(stopped.status, "exited");
+  assert.equal(stopped.exitCode, 7);
+});
+
+test("根进程退出但子进程继续占用管道时，监测按时返回未确认", { timeout: 5000 }, async t => {
+  const runtime = createRuntime(t), tool = getBuiltinTool(runtime);
+  const ctx = { ...runtimeContext(runtime, "lingering-pipes" as ThreadId), turnId: "turn-lingering" as TurnId };
+  const setTimeoutReal = globalThis.setTimeout;
+  t.mock.method(globalThis, "setTimeout", (fn: () => void, ms: number) => setTimeoutReal(fn, ms === 5000 ? 80 : ms));
+  await runtime.executeBuiltinTool(tool, { serviceId: "build", command: process.execPath,
+    args: ["-e", "setTimeout(()=>{},700)"] }, ctx);
+  const child = (runtime as any).servicesByThread.get(ctx.threadId).get("build").child as import("node:child_process").ChildProcess;
+  const closed = new Promise<void>(resolve => { child.once("close", () => resolve()); });
+  // 模拟根退出先于继承管道关闭，不依赖平台对 stdio 句柄的传递方式。
+  child.emit("exit", 0, null);
+  try {
+    await assert.rejects(runtime.waitForTurnTasks(ctx.threadId, ctx.turnId), { code: "MANAGED_TURN_TASK_EXIT_UNCONFIRMED" });
+    assert.throws(() => runtime.listThreadServices(ctx.threadId), { code: "MANAGED_TURN_TASK_EXIT_UNCONFIRMED" });
+  } finally { await closed; }
+});
+
+test("托管任务定时刷新检查时间，退出应用时回合等待收口", { timeout: 5000 }, async t => {
+  const runtime = createRuntime(t), tool = getBuiltinTool(runtime);
+  const ctx = { ...runtimeContext(runtime, "monitored-progress" as ThreadId), turnId: "turn-progress" as TurnId };
+  const setIntervalReal = globalThis.setInterval;
+  let ticked!: () => void;
+  const tick = new Promise<void>(resolve => { ticked = resolve; });
+  t.mock.method(globalThis, "setInterval", (fn: () => void, ms: number) => ms === 60_000
+    ? setIntervalReal(() => { fn(); ticked(); }, 20) : setIntervalReal(fn, ms));
+  await using _cleanup = { [Symbol.asyncDispose]: () => runtime.disposeAllServices() };
+  await runtime.executeBuiltinTool(tool, { serviceId: "progress", command: process.execPath,
+    args: ["-e", "setInterval(()=>{},1000)"] }, ctx);
+  const initial = runtime.listThreadServices(ctx.threadId)[0]?.progress?.checkedAt ?? 0;
+  await tick;
+  assert.ok((runtime.listThreadServices(ctx.threadId)[0]?.progress?.checkedAt ?? 0) > initial);
+  const completion = runtime.waitForTurnTasks(ctx.threadId, ctx.turnId);
+  await runtime.stopAllTurnTasks();
+  assert.equal((await completion)[0]?.status, "stopped");
+  await assert.rejects(runtime.executeBuiltinTool(tool, { serviceId: "late", command: process.execPath, args: ["-e", "process.exit(0)"] }, ctx),
+    { code: "MANAGED_TURN_TASK_ADMISSION_CLOSED" });
+});
 
 test("Client关闭释放全部已持有线程的托管服务，无需重新查询线程列表", async t => {
   const runtime = createRuntime(t), tool = getBuiltinTool(runtime), children = captureStartedProcesses(t, runtime);

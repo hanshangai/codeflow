@@ -724,6 +724,10 @@ test("startup finalizer discards dangling turns locally without provider access"
       schema: 1, seq: historicalRawSeq, ts: Date.now(), workspaceId, threadId, engine: "codex",
       source: "history", data: {}, handled: true, action: "mapped", emittedTypes: [],
     });
+    db.conversationEvents.appendEnvelope({ schema: 1, seq: 101, ts: Date.now(), workspaceId, threadId, engine: "codex",
+      type: "thread.process.changed", payload: { serviceId: "build", source: "platform", status: "ready", turnId, phase: "desktop-build" } });
+    db.conversationEvents.appendEnvelope({ schema: 1, seq: 102, ts: Date.now(), workspaceId, threadId, engine: "codex",
+      type: "thread.process.changed", payload: { serviceId: "other", source: "platform", status: "ready", turnId: "turn-other" as typeof turnId, phase: "installer-upload" } });
     t.mock.method(Date, "now", () => historicalRawSeq - 60_000);
 
     const result = await finalizeDanglingTurnsOnStartup({ db: application });
@@ -733,12 +737,14 @@ test("startup finalizer discards dangling turns locally without provider access"
     assert.equal(result.errored, 1);
     assert.equal(result.pending, 0);
     assert.equal(result.droppedSessionBindings, 0);
-    assert.equal(result.events.length, 1);
+    assert.equal(result.events.length, 2);
     assert.equal(result.events[0]?.seq, historicalRawSeq + 1);
-    assert.deepEqual(application.applicationDb.prepare("SELECT value FROM meta WHERE key = 'event_seq'").get(), { value: String(historicalRawSeq + 1) });
-    assert.deepEqual(db.db.prepare("SELECT value FROM meta WHERE key = 'event_seq_floor'").get(), { value: String(historicalRawSeq + 1) });
+    assert.deepEqual(application.applicationDb.prepare("SELECT value FROM meta WHERE key = 'event_seq'").get(), { value: String(historicalRawSeq + 2) });
+    assert.deepEqual(db.db.prepare("SELECT value FROM meta WHERE key = 'event_seq_floor'").get(), { value: String(historicalRawSeq + 2) });
     assert.equal(result.events[0]?.type, "turn.error");
     assert.equal(String((result.events[0]?.payload as any)?.code ?? ""), "client_restarted");
+    assert.equal(result.events[1]?.type, "system.notice");
+    assert.match(String((result.events[1]?.payload as any)?.text ?? ""), /最后阶段为 desktop-build/u);
     assert.equal(String((result.events[0]?.payload as any)?.recoveryReason ?? ""), "client_restart_discard");
     assert.equal(String((result.events[0]?.payload as any)?.providerThreadId ?? ""), providerThreadId);
     assert.equal(db.turns.get(turnId)?.status, "error");

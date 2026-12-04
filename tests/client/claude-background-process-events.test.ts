@@ -4,6 +4,39 @@ import assert from "node:assert/strict";
 import { applyClaudeStreamLine, createClaudeStreamProcessorState } from "../../apps/desktop/client/src/engines/claude/claudeStreamProcessor.ts";
 import { AssistantLifecycleTracker } from "../../apps/desktop/client/src/engines/assistantLifecycle.ts";
 import { createToolState } from "../../apps/desktop/client/src/engines/claude/claudeTools.ts";
+import { ClaudeStdinLifecycle } from "../../apps/desktop/client/src/engines/claude/claudeStdinLifecycle.ts";
+
+test("已登记的 Claude Bash 后台任务可由 task_updated 提供终态", () => {
+  const tool = createToolState(), state = createClaudeStreamProcessorState(), assistantLifecycle = new AssistantLifecycleTracker();
+  const started: string[] = [], completed: string[] = [];
+  tool.toolNameById.set("tool-bash", "Bash");
+  tool.toolInputById.set("tool-bash", JSON.stringify({ command: "build", run_in_background: true }));
+  for (const parsed of [
+    { type: "system", subtype: "task_started", task_id: "task-bg", tool_use_id: "tool-bash", task_type: "local_bash" },
+    { type: "system", subtype: "task_updated", task_id: "task-bg", status: "running" },
+    { type: "system", subtype: "task_updated", task_id: "other-task", status: "completed" },
+    { type: "system", subtype: "task_updated", task_id: "task-bg", status: "completed" },
+  ]) applyClaudeStreamLine({ line: "", parsed, workspacePath: "Z:/test", workspaceId: "test:ws" as any, threadId: "thread",
+    input: { turnId: "turn", userItemId: "user", text: "", images: [], assistantItemId: "assistant", reasoningItemId: "reasoning" } as any,
+    tool, state, assistantLifecycle, emit() {}, onSessionId() {},
+    onBackgroundShellTaskStarted(meta) { started.push(meta.taskId); },
+    onBackgroundShellTaskCompleted(meta) { completed.push(`${meta.taskId}:${meta.status}`); },
+  });
+  assert.deepEqual(started, ["task-bg"]);
+  assert.deepEqual(completed, ["task-bg:completed"]);
+});
+
+test("Claude 根回复完成后仍等原生后台命令的精确终态", () => {
+  const lifecycle = new ClaudeStdinLifecycle();
+  lifecycle.startMonitoredShell("build");
+  assert.equal(lifecycle.observe({ type: "result", subtype: "success", is_error: false }), true);
+  assert.equal(lifecycle.hasPendingWork, true);
+  lifecycle.finishMonitoredShell("another-task", "completed");
+  assert.equal(lifecycle.hasPendingWork, true);
+  lifecycle.finishMonitoredShell("build", "failed");
+  assert.equal(lifecycle.hasPendingWork, false);
+  assert.deepEqual(lifecycle.failedMonitoredShell, { taskId: "build", status: "failed" });
+});
 
 test("Claude local_bash task_notification can bootstrap background process without falling into subagent flow", () => {
   const tool = createToolState();

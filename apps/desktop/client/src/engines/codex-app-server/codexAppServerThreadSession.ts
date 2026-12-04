@@ -1018,53 +1018,6 @@ export class CodexAppServerThreadSession implements ThreadEngineSession {
     return candidates[0] ?? null;
   }
 
-  async stopManagedService(serviceId: string): Promise<boolean> {
-    const normalizedServiceId = String(serviceId ?? "").trim();
-    if (!normalizedServiceId) return false;
-    const record = this.backgroundProcessesByServiceId.get(normalizedServiceId) ?? null;
-    if (!record) return false;
-    if (record.exitedAt != null) return true;
-
-    const pid = parseManagedProcessPid(record.processId);
-    if (!pid) return false;
-
-    try {
-      terminateManagedProcess(pid);
-    } catch (error) {
-      if (isEngineWorkspaceLogFailure(error)) throw this.retainDiagnosticFailure(error);
-      if (!isProcessMissingError(error)) return false;
-    }
-
-    const exitedAt = Date.now();
-    const stoppedRecord: CodexBackgroundProcessRecord = {
-      ...record,
-      readyAt: record.readyAt ?? record.startedAt,
-      exitedAt,
-      exitCode: null,
-    };
-    this.backgroundProcessesByItemId.set(stoppedRecord.itemId, stoppedRecord);
-    this.backgroundProcessesByServiceId.set(stoppedRecord.serviceId, stoppedRecord);
-    this.publishEngineProcessSnapshot({
-      serviceId: stoppedRecord.serviceId,
-      displayName: stoppedRecord.displayName,
-      source: "engine",
-      stopSupported: false,
-      status: "stopped",
-      pid: null,
-      command: stoppedRecord.command,
-      args: [],
-      workingDirectory: stoppedRecord.workingDirectory,
-      startupTimeoutMs: 0,
-      readySummary: "已停止",
-      startedAt: stoppedRecord.startedAt,
-      readyAt: stoppedRecord.readyAt,
-      exitedAt: stoppedRecord.exitedAt,
-      exitCode: stoppedRecord.exitCode,
-      exitSignal: null,
-    });
-    return true;
-  }
-
   /**
    * 回滚 thread 历史（丢弃末尾 N 个 user turn）。
    * - 仅修改引擎历史，不处理本地文件/事件裁剪。
@@ -9702,9 +9655,10 @@ export class CodexAppServerThreadSession implements ThreadEngineSession {
       serviceId: readyRecord.serviceId,
       displayName: readyRecord.displayName,
       source: "engine",
-      stopSupported: parseManagedProcessPid(readyRecord.processId) != null,
+      // 协议提供终端会话 ID，无法用于发本机进程信号。
+      stopSupported: false,
       status: "ready",
-      pid: parseManagedProcessPid(readyRecord.processId),
+      pid: null,
       command: readyRecord.command,
       args: [],
       workingDirectory: readyRecord.workingDirectory,
@@ -9747,9 +9701,9 @@ export class CodexAppServerThreadSession implements ThreadEngineSession {
       serviceId,
       displayName: record.displayName,
       source: "engine",
-      stopSupported: parseManagedProcessPid(processId) != null,
+      stopSupported: false,
       status: "ready",
-      pid: parseManagedProcessPid(processId),
+      pid: null,
       command: record.command,
       args: [],
       workingDirectory: record.workingDirectory,
@@ -9805,7 +9759,7 @@ export class CodexAppServerThreadSession implements ThreadEngineSession {
       source: "engine",
       stopSupported: false,
       status: finalStatus,
-      pid: parseManagedProcessPid(record.processId),
+      pid: null,
       command: record.command,
       args: [],
       workingDirectory: record.workingDirectory,
@@ -9840,6 +9794,7 @@ export class CodexAppServerThreadSession implements ThreadEngineSession {
         serviceId: snapshot.serviceId,
         source: "engine",
         status: snapshot.status,
+        exitCode: snapshot.exitCode,
       },
     } satisfies ConversationEventInput);
   }
@@ -11008,13 +10963,6 @@ function formatCodexEngineDisplayName(processId: string): string {
   return `后台命令 ${shortId}`;
 }
 
-function parseManagedProcessPid(processId: string): number | null {
-  const normalized = String(processId ?? "").trim();
-  if (!/^\d+$/.test(normalized)) return null;
-  const pid = Number(normalized);
-  return Number.isFinite(pid) ? pid : null;
-}
-
 function normalizeCodexCommandExecutionStatus(status: string): "exited" | "stopped" {
   const normalized = String(status ?? "").trim().toLowerCase();
   if (normalized === "cancelled" || normalized === "interrupted" || normalized === "stopped") return "stopped";
@@ -11032,17 +10980,6 @@ function buildCodexCommandExecutionSummary(
     parts.push(`${Math.round(durationMs)}ms`);
   }
   return parts.join(" · ");
-}
-
-function terminateManagedProcess(pid: number): void {
-  process.kill(pid, "SIGTERM");
-}
-
-function isProcessMissingError(error: unknown): boolean {
-  const code = typeof (error as { code?: unknown } | null)?.code === "string"
-    ? String((error as { code: string }).code)
-    : "";
-  return code === "ESRCH";
 }
 
 function buildCodexDynamicToolResponse(result: HostToolExecutionResult): {

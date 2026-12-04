@@ -306,7 +306,7 @@ test("本机消息维护入口恢复，助手和只读会话保持禁用", () =>
   assert.equal(assistant.props?.["completed-turn-ids"], undefined);
 });
 
-test("本机进程详情在断云时沿原连接状态轮询", async () => {
+for (const monitoring of [false, true]) test(monitoring ? "后台监测在进程面板收起时仍刷新" : "本机进程详情在断云时沿原连接状态轮询", async () => {
   const descriptor = parse(readFileSync(files.panel, "utf8")).descriptor;
   const ast = ts.createSourceFile("poll.ts", descriptor.scriptSetup!.content, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   const watcher = ast.statements.find(statement => ts.isExpressionStatement(statement) && ts.isCallExpression(statement.expression)
@@ -316,7 +316,8 @@ test("本机进程详情在断云时沿原连接状态轮询", async () => {
   let refreshes = 0;
   const sandbox = {
     config: { connected: false }, chatConnected: vue.ref(true), activeThreadId: vue.ref("thread"), managedServicesScopeKey: vue.ref("thread"),
-    managedServicesPanelVisible: vue.ref(true), managedServicesExpanded: vue.ref(true), managedServicesModalOpen: vue.ref(false),
+    managedServicesPanelVisible: vue.ref(true), managedServicesExpanded: vue.ref(!monitoring), managedServicesModalOpen: vue.ref(false),
+    hasLiveMonitoredTasks: vue.ref(monitoring),
     managedServicesHasLiveItems: vue.ref(true), selectedThreadSettled: vue.ref(true), effectiveAssistantMode: vue.ref(false),
     workspaceClientOffline: vue.ref(false),
     managedServiceDetailPollTimer: null, setInterval: (callback: () => void) => { tick = callback; return 1; }, clearInterval() {},

@@ -57,6 +57,7 @@ export async function finalizeDanglingTurnsOnStartup(input: {
       const appended: ConversationEventEnvelope[] = [];
       for (const turn of runningTurns) {
         const providerThreadId = turn.engineSessionId ?? input.db.threads.get(turn.threadId)?.sessionId ?? null;
+        const phase = turn.startEventSeq == null ? null : input.db.conversationEvents.findLastManagedProcessPhase(turn.threadId, turn.turnId, turn.startEventSeq);
         appended.push(appendSyntheticConversationEvent(input.db, {
           event: createTurnErrorEventInput({
             ts: Date.now(),
@@ -71,8 +72,12 @@ export async function finalizeDanglingTurnsOnStartup(input: {
             terminationKind: "transient_cleanup",
           }),
         }, true));
+        if (phase) appended.push(appendSyntheticConversationEvent(input.db, {
+          event: { ts: Date.now(), workspaceId: turn.workspaceId, threadId: turn.threadId, engine: turn.engine,
+            type: "system.notice", payload: { level: "warning", text: `后台任务最后阶段为 ${phase}。` } },
+        }, true));
       }
-      return { ...emptyReconcileResult(), events: appended, scanned: runningTurns.length, errored: appended.length };
+      return { ...emptyReconcileResult(), events: appended, scanned: runningTurns.length, errored: runningTurns.length };
     }, { mode: "immediate", requireOutermost: true })());
   } catch (cause) {
     logStartup(input.db, "error", "startup local turn finalization failed", () => ({

@@ -372,6 +372,20 @@ export class ConversationEventRepo {
     return out;
   }
 
+  /** 读取当前中断回合的最后一个托管阶段，只查询本轮已持久化事件。 */
+  findLastManagedProcessPhase(threadId: ThreadId, turnId: TurnId, fromSeq: number): string | null {
+    const row = this.db.prepare(`SELECT json_extract(event_json, '$.payload.phase') AS phase
+      FROM conversation_events
+      WHERE thread_id = ? AND seq >= ? AND type = 'thread.process.changed'
+        AND json_extract(event_json, '$.payload.source') = 'platform'
+        AND json_extract(event_json, '$.payload.turnId') = ?
+        AND json_type(event_json, '$.payload.phase') = 'text'
+      ORDER BY seq DESC LIMIT 1`).get(threadId, fromSeq, turnId) as { phase: string } | undefined;
+    if (!row) return null;
+    if (!/^[a-z0-9-]{1,64}$/u.test(row.phase)) throw new Error("MANAGED_TURN_TASK_PHASE_INVALID");
+    return row.phase;
+  }
+
   /** 按主会话分页；同步短事务内定位和解码每批，释放连接后让出事件循环。 */
   async listByThreadForReplay(
     threadId: ThreadId,

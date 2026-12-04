@@ -285,6 +285,8 @@ export type SendMessageInput = {
    * - interactive-only: 仅允许 requestUserInput / approval 等交互型原生工具，禁止命令、文件修改等普通原生工具
    */
   providerNativeToolPolicy?: ProviderNativeToolPolicy;
+  /** 桌面普通会话保持引擎存活，直至已识别的原生后台任务返回终态。 */
+  monitorNativeBackgroundTasks?: boolean;
   /** 本回合成立前必须由 provider 原生机制发现的工作区 Skill。 */
   requiredWorkspaceSkills?: RequiredWorkspaceSkill[] | null;
   /** 会话画像：普通聊天 / 编排节点执行。 */
