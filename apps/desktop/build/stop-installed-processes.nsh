@@ -8,6 +8,7 @@ Var d16StopRoot
 Var d16StopFailure
 Var d16StopError
 Var d16StopPid
+Var d16StopSelfPid
 Var d16StopHandle
 Var d16StopList
 Var d16StopNode
@@ -236,6 +237,8 @@ Function ${D16_STOP_PREFIX}D16FindInstalledProcesses
     IntOp $1 $d16StopEntry + 8
     System::Call '*$1(i .r2)'
     StrCpy $d16StopPid $2
+    ; An installer launched in-app belongs to the old process tree, but must survive its cleanup.
+    StrCmp $d16StopPid $d16StopSelfPid snapshot_next
     IntOp $1 $d16StopEntry + 24
     System::Call '*$1(i .r3)'
     StrCpy $d16StopParentPid $3
@@ -362,6 +365,8 @@ FunctionEnd
 
 ; Stop retained instances and wait on their handles; PID reuse can never change a termination target.
 Function ${D16_STOP_PREFIX}D16StopNativeProcesses
+  System::Call 'kernel32::GetCurrentProcessId() i.s'
+  Pop $d16StopSelfPid
   StrCpy $d16StopFailure ""
   StrCpy $d16StopError 0
   StrCpy $d16StopPid 0

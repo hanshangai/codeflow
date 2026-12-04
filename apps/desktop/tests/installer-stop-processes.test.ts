@@ -5,9 +5,95 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { once } from "node:events";
 
 const helper = fileURLToPath(new URL("../build/stop-installed-processes.ps1", import.meta.url));
 const powershell = path.join(process.env.SystemRoot ?? "C:/Windows", "System32/WindowsPowerShell/v1.0/powershell.exe");
+
+/** 先固定测试安装器的进程句柄并核验路径，再执行有界清理。 */
+function cleanUpFixtureInstaller(executable: string): void {
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    "$fixturePath = $env:CODEFLOW_TEST_INSTALLER_PATH",
+    "$processName = [IO.Path]::GetFileNameWithoutExtension($fixturePath)",
+    "foreach ($process in [Diagnostics.Process]::GetProcessesByName($processName)) {",
+    "  try {",
+    "    try {",
+    "      $null = $process.Handle",
+    "      $actualPath = $process.MainModule.FileName",
+    "    } catch { if ($process.HasExited) { continue }; throw }",
+    "    if ($actualPath -ine $fixturePath) { continue }",
+    "    if ($process.WaitForExit(1500)) { continue }",
+    "    try { $process.Kill() } catch { if (-not $process.HasExited) { throw } }",
+    "    if (-not $process.WaitForExit(2000)) { throw 'Fixture installer did not exit' }",
+    "  } finally { $process.Dispose() }",
+    "}",
+  ].join("\n");
+  execFileSync(powershell, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], {
+    env: { ...process.env, CODEFLOW_TEST_INSTALLER_PATH: executable }, windowsHide: true, timeout: 8000,
+  });
+}
+
+test("应用内打开的安装器关闭旧应用后继续执行", {
+  skip: process.platform !== "win32" || !process.env.CF_NSIS_COMPILER, timeout: 35000,
+}, async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "installer-app-launch-"));
+  const install = path.join(root, "installation"), shell = path.join(install, "shells", "old-shell", "CodeFlowAI.exe");
+  const program = path.join(root, path.basename(root) + "-Update.exe"), input = path.join(root, "installer.nsi");
+  const source = path.join(root, "launcher.cs"), result = path.join(root, "installer-continued"), logs = path.join(root, "logs");
+  const pidFile = path.join(root, "installer-pid");
+  let target: ReturnType<typeof spawn> | undefined;
+  t.after(async () => {
+    try {
+      if (target?.pid && target.exitCode == null && target.signalCode == null) {
+        const exiting = once(target, "exit", { signal: AbortSignal.timeout(3000) });
+        if (!target.kill() && target.exitCode == null && target.signalCode == null) throw new Error("Fixture application did not accept stop");
+        await exiting;
+      }
+    } finally {
+      try { if (target) cleanUpFixtureInstaller(program); }
+      finally { await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
+    }
+  });
+  await fs.mkdir(path.dirname(shell), { recursive: true });
+  await fs.mkdir(logs);
+  const include = fileURLToPath(new URL("../build/installer.nsh", import.meta.url));
+  const escapeNsis = (value: string) => value.replaceAll("$", () => "$$");
+  await fs.writeFile(input, [
+    "Unicode true", "RequestExecutionLevel user", "SilentInstall silent", 'Name "In-app installer fixture"',
+    'OutFile "' + escapeNsis(program) + '"', '!include "' + escapeNsis(include) + '"', "Section", 'StrCpy $INSTDIR "' + escapeNsis(install) + '"',
+    "!insertmacro D16StopInstalledProcesses false", 'FileOpen $0 "' + escapeNsis(result) + '" w',
+    'FileWrite $0 "continued"', "FileClose $0", "SectionEnd", "",
+  ].join("\n"));
+  await fs.writeFile(source, [
+    "using System.Diagnostics; using System.IO; using System.Threading;",
+    "class Fixture { static void Main(string[] args) {",
+    "var installer = Process.Start(new ProcessStartInfo(args[0]) { UseShellExecute = false });",
+    "File.WriteAllText(args[1], installer.Id.ToString()); Thread.Sleep(Timeout.Infinite); } }",
+  ].join("\n"));
+  execFileSync(process.env.CF_NSIS_COMPILER!, ["/V2", "/INPUTCHARSET", "UTF8", input], { windowsHide: true, timeout: 5000 });
+  execFileSync(path.join(process.env.SystemRoot!, "Microsoft.NET/Framework64/v4.0.30319/csc.exe"),
+    ["/nologo", "/platform:x64", "/out:" + shell, source], { windowsHide: true, timeout: 5000 });
+  target = spawn(shell, [program, pidFile], { windowsHide: true, stdio: "ignore", env: { ...process.env, TEMP: logs, TMP: logs } });
+  await once(target, "exit", { signal: AbortSignal.timeout(15000) });
+  const installerPid = Number((await fs.readFile(pidFile, "utf8")).trim());
+  assert.ok(Number.isSafeInteger(installerPid) && installerPid > 0);
+  const deadline = Date.now() + 4000;
+  while (Date.now() < deadline) {
+    try { if (await fs.readFile(result, "utf8") === "continued") break; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  const texts = await Promise.all((await fs.readdir(logs, { withFileTypes: true })).filter(entry => entry.isFile())
+    .map(entry => fs.readFile(path.join(logs, entry.name), "utf8")));
+  const diagnostic = texts.find(value => value.includes("DESKTOP_INSTALL_PROCESS_STOP_STARTED"));
+  assert.ok(diagnostic);
+  const entries = diagnostic.trim().split(/\r?\n/u).map(line => JSON.parse(line));
+  assert.ok(entries.some(entry => entry.code === "DESKTOP_INSTALL_PROCESS_FORCED" && entry.processId === target?.pid), diagnostic);
+  assert.ok(!entries.some(entry => entry.code === "DESKTOP_INSTALL_PROCESS_FORCED" && entry.processId === installerPid), diagnostic);
+  assert.equal(entries.at(-1).code, "DESKTOP_INSTALL_PROCESSES_STOPPED");
+  assert.equal(await fs.readFile(result, "utf8"), "continued");
+});
 
 for (const mode of ["empty-exited", "throw-exited", "unreadable-alive", "readable-alive"]) {
   test(`installer handles CIM path fallback ${mode}`, { skip: process.platform !== "win32" }, async t => {
