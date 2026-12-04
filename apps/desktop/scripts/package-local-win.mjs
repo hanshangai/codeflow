@@ -184,7 +184,8 @@ async function packageLocalWindows() {
     const shellSwitch = await buildShellSwitch({ outputDir: path.join(builderProjectDir, "native-tools"), version: shellVersion });
     // 独立配置复用原 YAML，避免 builder 深合并数组后把旧资源再复制一次。
     await fs.writeFile(configPath, `${JSON.stringify({ ...original,
-      directories: { output: outputDir }, extraMetadata: { version: toBuilderVersion(shellVersion), desktopDisplayVersion: displayVersion },
+      // 壳产物内只固化壳版本：展示版本每次发布都变，写进 exe/app.asar 会让同号壳包内容漂移。
+      directories: { output: outputDir }, extraMetadata: { version: toBuilderVersion(shellVersion), desktopDisplayVersion: shellVersion },
       electronVersion, electronDist,
       artifactName: `CodeFlowAI-${displayVersion}-win32-x64.\${ext}`,
       npmRebuild: false,
@@ -206,12 +207,12 @@ async function packageLocalWindows() {
       ],
     }, null, 2)}\n`, "utf8");
     artifacts = await build({ projectDir: builderProjectDir, targets: Platform.WINDOWS.createTarget(target, Arch.x64), publish: "never", config: configPath,
-      /** 品牌与文件属性使用产品展示号；安装登记仍记录真实壳号，固定数字版本保持原值。 */
+      /** 品牌与文件属性使用壳版本；展示版本只用于安装包文件名与安装登记。 */
       effectiveOptionComputed: async ([defines, commands]) => {
         defines.CODEFLOW_SHELL_VERSION = shellVersion;
-        defines.VERSION = displayVersion;
+        defines.VERSION = shellVersion;
         commands.VIAddVersionKey = commands.VIAddVersionKey.map(value => value.replace(
-          /\b(ProductVersion|FileVersion) "[^"]*"$/u, (_, key) => `${key} "${displayVersion}"`));
+          /\b(ProductVersion|FileVersion) "[^"]*"$/u, (_, key) => `${key} "${shellVersion}"`));
         return false;
       },
     });
@@ -228,7 +229,7 @@ async function packageLocalWindows() {
   let destination;
   if (target === "dir") {
     const executable = path.join(outputDir, "win-unpacked", "CodeFlowAI.exe");
-    await writeWindowsDisplayVersion(executable, displayVersion); destination = { executable };
+    await writeWindowsDisplayVersion(executable, shellVersion); destination = { executable };
   } else {
     const installers = artifacts.filter(file => path.extname(file).toLowerCase() === ".exe");
     if (installers.length !== 1) throw new Error("DESKTOP_LOCAL_INSTALLER_RESULT_INVALID");

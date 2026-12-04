@@ -182,7 +182,8 @@ test("macOS product version belongs in the filename and info text without becomi
   assert.equal(result.messages[0]?.displayVersion, "1.0.1121.2");
   const config = JSON.parse(await fs.readFile(result.calls[0]!.config, "utf8"));
   assert.equal(config.artifactName, "CodeFlowAI-1.0.1121.2-darwin-${arch}.${ext}");
-  assert.equal(config.mac.extendInfo.CFBundleGetInfoString, "CodeFlow 1.0.1121.2");
+  // 说明字段固化壳版本，避免同号壳包随展示版本漂移。
+  assert.equal(config.mac.extendInfo.CFBundleGetInfoString, "CodeFlow 1.0");
   assert.equal(config.extraMetadata.version, "1.0.0");
   assert.equal(config.mac.bundleVersion, undefined);
   assert.equal(config.mac.bundleShortVersion, undefined);

@@ -196,12 +196,12 @@ async function packageLocalMac() {
       artifactName: `CodeFlowAI-${displayVersion}-darwin-\${arch}.\${ext}`,
       npmRebuild: false,
       // 生产签名使用 Developer ID 并公证；测试或显式允许时仍做 ad-hoc 签名并保留图标、分类与包标识。
-      // Apple 系统版本须为三段数字，四段产品号只写入说明字段。
+      // Apple 系统版本须为三段数字，四段产品号只写入说明字段；说明字段用壳版本，避免同号壳包内容漂移。
       mac: signing.signed
         ? { ...original.mac, identity: signing.identity, hardenedRuntime: true, notarize: true, gatekeeperAssess: false,
-          extendInfo: { ...original.mac?.extendInfo, CFBundleGetInfoString: `CodeFlow ${displayVersion}` } }
+          extendInfo: { ...original.mac?.extendInfo, CFBundleGetInfoString: `CodeFlow ${shellVersion}` } }
         : { ...original.mac, identity: null, hardenedRuntime: false, gatekeeperAssess: false,
-          extendInfo: { ...original.mac?.extendInfo, CFBundleGetInfoString: `CodeFlow ${displayVersion}` } },
+          extendInfo: { ...original.mac?.extendInfo, CFBundleGetInfoString: `CodeFlow ${shellVersion}` } },
       afterPack: path.join(desktopDir, "scripts/packaged-resource-copy.mjs"),
       dmg: { ...(original.dmg ?? {}), title: "CodeFlow", contents: [
         { x: 130, y: 220 },

@@ -394,13 +394,14 @@ test("non-date baseline version retains the actual resource version", async t =>
   await writeBaselineProof(f, 1, "baseline");
   const result = await runScript(f, output, f.resources, ["--target", "nsis"]);
   const config = JSON.parse(await fs.readFile(result.calls[0]!.config, "utf8"));
-  assert.equal(config.extraMetadata.desktopDisplayVersion, "baseline");
+  // 壳产物只固化壳版本；展示版本仍用于文件名与安装登记。
+  assert.equal(config.extraMetadata.desktopDisplayVersion, "1.0");
   assert.equal(result.state.exitCode, undefined);
   assert.equal(result.messages[0]?.displayVersion, "baseline");
   assert.equal(result.messages[0]?.installer, path.join(output, "CodeFlowAI-baseline-win32-x64.exe"));
 });
 
-test("NSIS installer shows the product version while preserving its fixed numeric version", async t => {
+test("shell artifacts pin the shell version so same-version packages stay byte-stable", async t => {
   const f = await fixture(t), output = path.join(f.root, "output");
   await writeBaselineProof(f, 1, "2026.11.21.02");
   const result = await runScript(f, output, f.resources, ["--target", "nsis"]);
@@ -409,12 +410,16 @@ test("NSIS installer shows the product version while preserving its fixed numeri
     '/LANG=1033 ProductName "CodeFlow"', '/LANG=1033 ProductVersion "1.0.0"', '/LANG=1033 FileVersion "1.0.0"',
   ] };
   await result.calls[0]!.effectiveOptionComputed!([defines, commands]);
-  assert.equal(defines.VERSION, "1.0.1121.2");
+  assert.equal(defines.VERSION, "1.0");
   assert.equal(defines.CODEFLOW_SHELL_VERSION, "1.0");
   assert.equal(commands.VIProductVersion, "1.0.0.0");
   assert.deepEqual(commands.VIAddVersionKey, [
-    '/LANG=1033 ProductName "CodeFlow"', '/LANG=1033 ProductVersion "1.0.1121.2"', '/LANG=1033 FileVersion "1.0.1121.2"',
+    '/LANG=1033 ProductName "CodeFlow"', '/LANG=1033 ProductVersion "1.0"', '/LANG=1033 FileVersion "1.0"',
   ]);
+  // 展示版本仍进安装包文件名，但不进入壳产物。
+  assert.equal(JSON.parse(await fs.readFile(result.calls[0]!.config, "utf8")).extraMetadata.desktopDisplayVersion, "1.0");
+  assert.equal(result.messages[0]?.displayVersion, "1.0.1121.2");
+  assert.equal(result.messages[0]?.installer, path.join(output, "CodeFlowAI-1.0.1121.2-win32-x64.exe"));
 });
 
 test("an unsafe resource version fails before packaging can write a filename outside the output", async t => {
