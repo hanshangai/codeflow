@@ -920,10 +920,10 @@ export async function handleApiRequest(ctx: ApiHandlerContext, req: ApiRequestMe
     if (req.method === "reminders.ignore") return await database(() => handleReminderIgnoreItems(ctx, req));
     if (req.method === "reminders.metricReviews.scan") return await database(() => handleReminderMetricReviewScan(ctx, req));
     if (req.method === "threads.sendMessage") return await onThreadsSendMessage(ctx, req);
-    if (req.method === "threads.fileChanges.list") return await database(() => handleThreadsFileChangesList(ctx, req));
-    if (req.method === "threads.fileChanges.diff") return await database(() => handleThreadsFileChangesDiff(ctx, req));
+    if (req.method === "threads.fileChanges.list") return await handleThreadsFileChangesList(ctx, req, database);
+    if (req.method === "threads.fileChanges.diff") return await handleThreadsFileChangesDiff(ctx, req, database);
     if (req.method === "threads.fileChanges.accept") return await database(() => handleThreadsFileChangesAccept(ctx, req));
-    if (req.method === "threads.fileChanges.undo") return await database(() => handleThreadsFileChangesUndo(ctx, req));
+    if (req.method === "threads.fileChanges.undo") return await handleThreadsFileChangesUndo(ctx, req, database);
     if (req.method === "threads.rollback") return await handleThreadsRollback(ctx, req);
     if (req.method === "threads.rollback.preview") return await handleThreadsRollbackPreview(ctx, req);
     if (req.method === "turns.interrupt") return await onTurnsInterrupt(ctx, req);

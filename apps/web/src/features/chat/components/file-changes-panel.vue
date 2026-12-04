@@ -449,6 +449,13 @@ watch(
   },
 );
 
+/** 文件列表刷新后，只保留仍在列表中的勾选项。 */
+watch(() => props.items, (items) => {
+  if (!selectedPaths.value.length) return;
+  const visiblePaths = new Set(items.map(item => item.path));
+  selectedPaths.value = selectedPaths.value.filter(filePath => visiblePaths.has(filePath));
+});
+
 function cancelViewRequest(reason: AbortKind): void {
   if (!viewAbortController) return;
   viewAbortController.abort(createCancelledRequestError(reason));

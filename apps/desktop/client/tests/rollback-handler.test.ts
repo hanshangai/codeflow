@@ -669,14 +669,14 @@ async function executeRollbackReconciliation(harness: RollbackHarness, requestId
 }
 
 /** 执行文件面板批量撤销并返回对应 API 响应。 */
-function executeFileUndo(harness: RollbackHarness, requestId: string, paths: string[]): any {
-  handleThreadsFileChangesUndo(harness.ctx, {
+async function executeFileUndo(harness: RollbackHarness, requestId: string, paths: string[]): Promise<any> {
+  await handleThreadsFileChangesUndo(harness.ctx, {
     t: "api.req",
     id: requestId,
     method: "threads.fileChanges.undo",
     path: "/threads/file-changes/undo",
     body: { workspaceId: WORKSPACE_ID, threadId: THREAD_ID, paths },
-  } as ApiRequestMessage);
+  } as ApiRequestMessage, async operation => operation());
   const response = harness.sent.find((message) => message.t === "api.res" && message.id === requestId);
   assert.ok(response, `missing api.res for ${requestId}`);
   return response;
@@ -2773,13 +2773,13 @@ test("threads.rollback rolls back every local trim when SQLite fails at turn del
   }
 });
 
-test("threads.fileChanges.undo restores all selected files in one operation", () => {
+test("threads.fileChanges.undo restores all selected files in one operation", async () => {
   const harness = setupRollbackHarness();
   try {
     seedFileChange(harness, { path: "undo-a.txt", before: "a-before\n", after: "a-after\n" });
     seedFileChange(harness, { path: "undo-b.txt", before: "b-before\n", after: "b-after\n" });
 
-    const response = executeFileUndo(harness, "req-file-undo-success", ["undo-a.txt", "undo-b.txt"]);
+    const response = await executeFileUndo(harness, "req-file-undo-success", ["undo-a.txt", "undo-b.txt"]);
 
     assert.equal(response.status, 200);
     assert.deepEqual(response.body?.undonePaths, ["undo-a.txt", "undo-b.txt"]);
@@ -2792,7 +2792,7 @@ test("threads.fileChanges.undo restores all selected files in one operation", ()
   }
 });
 
-test("threads.fileChanges.undo compensates every file when DB deletion fails", () => {
+test("threads.fileChanges.undo compensates every file when DB deletion fails", async () => {
   const harness = setupRollbackHarness();
   try {
     seedFileChange(harness, { path: "undo-db-a.txt", before: "a-before\n", after: "a-after\n" });
@@ -2807,7 +2807,7 @@ test("threads.fileChanges.undo compensates every file when DB deletion fails", (
       "END;",
     ].join("\n"));
 
-    const response = executeFileUndo(harness, "req-file-undo-db-failed", ["undo-db-a.txt", "undo-db-b.txt"]);
+    const response = await executeFileUndo(harness, "req-file-undo-db-failed", ["undo-db-a.txt", "undo-db-b.txt"]);
 
     assert.equal(response.status, 500);
     assert.match(String(response.body?.message ?? ""), /injected file undo delete failure/);

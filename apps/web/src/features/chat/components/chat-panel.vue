@@ -10,6 +10,7 @@ import { copyToClipboard } from "../../../composables/useClipboard";
 import { useChatStore } from "../../../store/chat";
 import { useComposerStore } from "../../../store/composer";
 import { useConfigStore } from "../../../store/config";
+import { useExplorerStore } from "../../../store/explorer";
 import { useReminderStore } from "../../../store/reminders";
 import { getConversationItemsForMessageList, getPendingInteractionItems, getPendingInteractionState, isConversationActivelyProcessing, isConversationAwaitingInteraction, isConversationRunning } from "../chatTypes";
 import { formatToolDisplayName } from "../toolDisplayName";
@@ -81,6 +82,7 @@ type SharedThreadSummary = ThreadSummary & {
 
 const config = useConfigStore();
 const chat = useChatStore();
+const explorer = useExplorerStore();
 const composer = useComposerStore();
 const reminders = useReminderStore();
 const { ctx } = useApiContext();
@@ -792,6 +794,26 @@ async function refreshFileChanges(): Promise<void> {
   } catch (error) {
     showAsyncError(error);
   }
+}
+
+/** 打开面板时重新读取会话文件资源。 */
+watch(fileChangesExpanded, (expanded) => {
+  if (expanded) void refreshFileChanges();
+});
+
+/** Git 工作树或暂存区变化也使会话列表失效。 */
+watch(() => [props.workspaceId, explorer.gitStatus] as const,
+  ([workspaceId, status], [previousWorkspaceId, previousStatus]) => {
+    if (workspaceId !== previousWorkspaceId || !status || status === previousStatus) return;
+    invalidateVisibleFileChanges();
+  });
+
+/** 回到会话窗口时补查外部终端产生的提交或编辑。 */
+function invalidateVisibleFileChanges(): void {
+  const threadId = activeThreadId.value;
+  if (!presentationSurfaceActive.value || !threadId || isSharedWorkspace.value
+    || (!fileChangesState.value.hydrated && !fileChangesState.value.loading)) return;
+  chat.markThreadFileChangesChanged(threadId);
 }
 
 async function refreshManagedServices(): Promise<void> {
@@ -1520,6 +1542,7 @@ onMounted(async () => {
   if (typeof window !== "undefined") {
     window.addEventListener("popstate", handleThreadUrlChanged);
     window.addEventListener(THREAD_URL_CHANGED_EVENT, handleThreadUrlChanged as EventListener);
+    window.addEventListener("focus", invalidateVisibleFileChanges);
   }
   syncViewportMode();
   await nextTick();
@@ -1537,6 +1560,7 @@ onUnmounted(() => {
   if (typeof window !== "undefined") {
     window.removeEventListener("popstate", handleThreadUrlChanged);
     window.removeEventListener(THREAD_URL_CHANGED_EVENT, handleThreadUrlChanged as EventListener);
+    window.removeEventListener("focus", invalidateVisibleFileChanges);
   }
   if (timer) clearInterval(timer);
   timer = null;

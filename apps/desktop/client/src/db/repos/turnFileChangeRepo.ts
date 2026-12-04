@@ -29,6 +29,8 @@ export type AggregatedThreadFileChange = {
   /** 当前快照：会话最后一次触碰该文件后的状态。 */
   currentAfterExists: boolean;
   currentAfterBlobId: string | null;
+  hasNetChange: boolean;
+  firstChangedAt: number;
   lastTurnId: TurnId;
   lastChangedAt: number;
   stepKey: string | null;
@@ -250,13 +252,13 @@ export class TurnFileChangeRepo {
     return rows.map(mapRow);
   }
 
-  /** 聚合 thread 的文件变更（按 path 聚合基线与当前状态）。 */
-  listAggregatedByThread(threadId: ThreadId): AggregatedThreadFileChange[] {
+  /** 聚合会话路径，必要时保留首尾相同的记录供 Git 重新判断。 */
+  listAggregatedByThread(threadId: ThreadId, includeNetZero = false): AggregatedThreadFileChange[] {
     const rows = this.db
       .prepare(
         [
           "SELECT agg.path AS path,",
-          "  first.before_exists AS baseBeforeExists, first.before_blob_id AS baseBeforeBlobId,",
+          "  first.before_exists AS baseBeforeExists, first.before_blob_id AS baseBeforeBlobId, first.captured_at AS firstChangedAt,",
           "  last.after_exists AS currentAfterExists, last.after_blob_id AS currentAfterBlobId,",
           "  last.turn_id AS lastTurnId, last.captured_at AS lastChangedAt,",
           "  last.step_key AS stepKey,",
@@ -280,6 +282,7 @@ export class TurnFileChangeRepo {
       path: string;
       baseBeforeExists: number;
       baseBeforeBlobId: string | null;
+      firstChangedAt: number;
       currentAfterExists: number;
       currentAfterBlobId: string | null;
       lastTurnId: string;
@@ -297,15 +300,17 @@ export class TurnFileChangeRepo {
       const acceptedBlobId = r.acceptedBlobId ? String(r.acceptedBlobId) : null;
 
       const status = computeStatus(baseBeforeExists, baseBeforeBlobId, currentAfterExists, currentAfterBlobId);
-      if (!status) continue; // 无净变更
+      if (!status && !includeNetZero) continue;
 
       out.push({
         path: String(r.path ?? ""),
-        status,
+        status: status ?? (currentAfterExists ? "modified" : "deleted"),
+        hasNetChange: status !== null,
         baseBeforeExists,
         baseBeforeBlobId,
         currentAfterExists,
         currentAfterBlobId,
+        firstChangedAt: Number(r.firstChangedAt),
         lastTurnId: String(r.lastTurnId ?? "") as TurnId,
         lastChangedAt: Number(r.lastChangedAt ?? 0),
         stepKey: r.stepKey == null ? null : String(r.stepKey),
@@ -358,18 +363,18 @@ export class TurnFileChangeRepo {
     return changes;
   }
 
-  /** 删除某 thread 中指定 path 的所有文件变更（GC 未做：用得少且需要补 SELECT）。 */
-  deleteByThreadAndPath(threadId: ThreadId, filePath: string): number {
+  /** 删除指定路径的快照，存在已提交边界时保留之前的回合，并回收无引用 blob。 */
+  deleteByThreadAndPath(threadId: ThreadId, filePath: string, afterRecordId = 0): number {
     const blobIds = this.blobs
       ? (this.db
           .prepare(
-            "SELECT before_blob_id, after_blob_id, accepted_blob_id FROM turn_file_changes WHERE thread_id = ? AND path = ?",
+            "SELECT before_blob_id, after_blob_id, accepted_blob_id FROM turn_file_changes WHERE thread_id = ? AND path = ? AND id > ?",
           )
-          .all(String(threadId), String(filePath)) as Array<{ before_blob_id: string | null; after_blob_id: string | null; accepted_blob_id: string | null }>)
+          .all(String(threadId), String(filePath), afterRecordId) as Array<{ before_blob_id: string | null; after_blob_id: string | null; accepted_blob_id: string | null }>)
           .flatMap((r) => [r.before_blob_id, r.after_blob_id, r.accepted_blob_id])
           .filter((id): id is string => Boolean(id))
       : [];
-    const res = this.db.prepare("DELETE FROM turn_file_changes WHERE thread_id = ? AND path = ?").run(String(threadId), String(filePath));
+    const res = this.db.prepare("DELETE FROM turn_file_changes WHERE thread_id = ? AND path = ? AND id > ?").run(String(threadId), String(filePath), afterRecordId);
     const changes = Number(res.changes ?? 0);
     if (changes > 0 && this.blobs && blobIds.length > 0) this.blobs.tryDeleteIfUnreferencedMany(blobIds);
     return changes;

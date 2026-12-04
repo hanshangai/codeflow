@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
+import { readFileSync, statSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { types } from "node:util";
@@ -65,6 +66,7 @@ const GIT_REPOSITORY_DISCOVERY_TTL_MS = 30_000;
 const GIT_REPOSITORY_DISCOVERY_CACHE_MAX = 32;
 const GIT_COMMAND_TIMEOUT_MS = 15_000;
 const GIT_FILE_STAT_CONCURRENCY = 64;
+const GIT_SESSION_PATH_BATCH_SIZE = 64;
 const GIT_PROCESS_TREE_TERMINATION_TIMEOUT_MS = 5_000;
 const GIT_REPOSITORY_SCAN_SKIP_DIRS = new Set([
   ".git",
@@ -88,6 +90,178 @@ const gitMutationGenerationByWorkspace = new Map<string, number>();
 const gitRepositoryDiscoveryInFlight = new Map<string, Promise<GitRepositoryInfo[]>>();
 const gitRepositoryDiscoveryCache = new Map<string, { expiresAt: number; repositories: GitRepositoryInfo[] }>();
 const gitCommitCounts = new Map<string, Promise<number>>();
+
+export type SessionGitFileState = {
+  clean: boolean;
+  /** undefined 表示普通未跟踪文件，null 表示有提交记录的删除。 */
+  headBlobId?: string | null;
+  undoBlocked?: boolean;
+};
+
+/** 按实际所属仓库读取待提交状态和 HEAD 文件身份。 */
+export async function readSessionGitPaths(
+  workspacePath: string,
+  changes: readonly { path: string; currentAfterExists: boolean; baseBeforeExists: boolean; firstChangedAt: number; lastChangedAt: number }[],
+  beforeWriteChecks?: Array<() => boolean>,
+): Promise<Map<string, SessionGitFileState>> {
+  const states = new Map<string, SessionGitFileState>();
+  if (!changes.length) return states;
+  const workspaceDirectory = path.resolve(workspacePath);
+  const workspaceRoot = await fs.realpath(workspaceDirectory);
+  const repositories = new Map<string, Array<{ change: typeof changes[number]; relative: string }>>();
+  const directories = new Map<string, string | null | false>();
+  const gitMarkers = new Map<string, boolean>();
+  /** 记录从工作区祖先到文件父目录的仓库归属，供写入边界复核。 */
+  const observeMarker = async (directory: string) => {
+    const present = await hasGitMarker(directory);
+    if (beforeWriteChecks) gitMarkers.set(directory, present);
+    return present;
+  };
+  // 工作区可以是仓库的子目录，此时只查询工作区内的文件。
+  let ancestor: string | null = workspaceRoot;
+  while (ancestor && !await observeMarker(ancestor)) {
+    const parent: string = path.dirname(ancestor);
+    ancestor = parent === ancestor ? null : parent;
+  }
+  directories.set(workspaceRoot, ancestor);
+
+  /** 每个祖先只探测一次，遇到链接或非目录停止向下识别仓库。 */
+  async function findRepository(directory: string): Promise<string | null | false> {
+    const cached = directories.get(directory);
+    if (cached !== undefined) return cached;
+    const parent = await findRepository(path.dirname(directory));
+    let root = parent;
+    if (parent !== false) {
+      try {
+        const stat = await fs.lstat(directory);
+        root = !stat.isDirectory() ? false : await observeMarker(directory) ? directory : parent;
+      } catch (error) {
+        if (!isFsErrorCode(error, "ENOENT")) throw error;
+        if (beforeWriteChecks) gitMarkers.set(directory, false);
+      }
+    }
+    directories.set(directory, root);
+    return root;
+  }
+
+  beforeWriteChecks?.push(() => [...gitMarkers].every(([directory, present]) => {
+    const stat = statSync(path.join(directory, ".git"), { throwIfNoEntry: false });
+    return present === Boolean(stat?.isFile() || stat?.isDirectory());
+  }));
+
+  for (const change of changes) {
+    const within = path.relative(workspaceDirectory, path.resolve(workspaceDirectory, change.path));
+    if (!within || within === ".." || within.startsWith(`..${path.sep}`) || path.isAbsolute(within)) continue;
+    const absolute = path.resolve(workspaceRoot, within);
+    const root = await findRepository(path.dirname(absolute));
+    if (!root) continue;
+    const paths = repositories.get(root) ?? [];
+    paths.push({ change, relative: path.relative(root, absolute).split(path.sep).join("/") });
+    repositories.set(root, paths);
+  }
+
+  // 按路径数量和参数长度限制批次，避免 Windows 命令行溢出。
+  for (const [root, paths] of repositories) {
+    if (beforeWriteChecks) beforeWriteChecks.push(await captureSessionGitWriteCheck(root));
+    for (let offset = 0; offset < paths.length;) {
+      const batch = paths.slice(offset, offset + GIT_SESSION_PATH_BATCH_SIZE);
+      let argumentLength = 0;
+      const split = batch.findIndex(file => (argumentLength += file.relative.length + 3) > 24_000);
+      if (split >= 0) batch.length = Math.max(1, split);
+      offset += batch.length;
+      const pathspecs = batch.map(file => file.relative);
+      const output = decodeTextBuffer(await runGitBuffer(root, ["--no-optional-locks", "--literal-pathspecs",
+        "status", "--porcelain=v1", "-z", "--branch", "--no-renames", "--untracked-files=all", "--", ...pathspecs])).content;
+      const status = parseGitStatusPorcelain(output, "");
+      const dirty = new Set([...status.staged.map(file => file.path), ...status.unstaged.map(file => file.path), ...status.untracked]);
+      const conflicts = new Set(status.staged.filter(file => isGitConflictStatus(file.index, file.working)).map(file => file.path));
+      const unborn = /^## (?:No commits yet on|Initial commit on) /u.test(output);
+      const head = new Map<string, { mode: string; id: string }>();
+      if (!unborn) {
+        const tree = decodeTextBuffer(await runGitBuffer(root, ["--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", ...pathspecs])).content;
+        for (const record of tree.split("\0")) {
+          if (!record) continue;
+          const entry = /^(\d{6}) \w+ ([a-f0-9]+)\t([\s\S]+)$/u.exec(record);
+          if (!entry) throw new Error("GIT_SESSION_HEAD_ENTRY_INVALID");
+          head.set(entry[3]!, { mode: entry[1]!, id: entry[2]! });
+        }
+      }
+      const deletionCandidates = batch.filter(({ change, relative }) =>
+        !unborn && !head.has(relative) && (beforeWriteChecks || change.baseBeforeExists || !change.currentAfterExists));
+      const deletions = await readSessionGitDeletions(root, deletionCandidates, Boolean(beforeWriteChecks));
+      for (const { change, relative } of batch) {
+        const entry = head.get(relative);
+        const isDirty = dirty.has(relative);
+        const deletedAt = deletions.get(relative);
+        if (entry) {
+          const regular = entry.mode === "100644" || entry.mode === "100755";
+          states.set(change.path, { clean: !isDirty, headBlobId: regular ? entry.id : undefined,
+            undoBlocked: !regular || conflicts.has(relative) });
+        } else if (isDirty || change.currentAfterExists && deletedAt !== undefined) {
+          const committedDeletion = deletedAt !== undefined && deletedAt >= Math.floor(change.firstChangedAt / 1000);
+          states.set(change.path, { clean: false, ...(committedDeletion ? { headBlobId: null } : {}),
+            undoBlocked: conflicts.has(relative) || Boolean(beforeWriteChecks && deletedAt !== undefined && !committedDeletion) });
+        } else if (!change.currentAfterExists && deletedAt !== undefined && deletedAt >= Math.floor(change.lastChangedAt / 1000)) {
+          try {
+            await fs.lstat(path.join(root, relative));
+          } catch (error) {
+            if (!isFsErrorCode(error, "ENOENT")) throw error;
+            states.set(change.path, { clean: true, headBlobId: null });
+          }
+        }
+      }
+    }
+  }
+  return states;
+}
+
+/** 捕获工作树 HEAD 和索引的只读证据，供数据库许可内写入前复核。 */
+async function captureSessionGitWriteCheck(root: string): Promise<() => boolean> {
+  const locations = decodeTextBuffer(await runGitBuffer(root, ["rev-parse", "--path-format=absolute",
+    "--git-common-dir", "--git-path", "HEAD", "--git-path", "index"])).content.trimEnd().split(/\r?\n/u);
+  const [common, head, index] = locations;
+  if (locations.length !== 3 || !common || !head || !index || !locations.every(item => path.isAbsolute(item))) {
+    throw new Error("GIT_SESSION_STORAGE_PATH_INVALID");
+  }
+  const headValue = readFileSync(head, "utf8");
+  const files = [index, path.join(common, "packed-refs"), path.join(common, "reftable", "tables.list")];
+  if (headValue.startsWith("ref: ")) {
+    const ref = headValue.slice(5).trim();
+    if (!ref.startsWith("refs/") || ref.includes("\\") || path.posix.normalize(ref) !== ref) {
+      throw new Error("GIT_SESSION_HEAD_REF_INVALID");
+    }
+    files.push(path.join(common, ref), path.join(path.dirname(head), ref));
+  }
+  /** 读取 Git 少量元数据，借助同步检查封住等待数据库许可的竞态。 */
+  const readFingerprint = () => files.map(file => {
+    const stat = statSync(file, { bigint: true, throwIfNoEntry: false });
+    return stat ? `${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}` : "";
+  }).join("|");
+  const fingerprint = readFingerprint();
+  return () => readFileSync(head, "utf8") === headValue && readFingerprint() === fingerprint;
+}
+
+/** 按批读取分支删除证据，撤销时也检查时间边界以前的删除。 */
+async function readSessionGitDeletions(root: string, paths: Array<{ relative: string; change: { firstChangedAt: number } }>,
+  forUndo: boolean): Promise<Map<string, number>> {
+  const deletions = new Map<string, number>();
+  if (!paths.length) return deletions;
+  const since = Math.floor(Math.min(...paths.map(file => file.change.firstChangedAt)) / 1000);
+  const dateFilter = !forUndo && since > 0 ? [`--since-as-filter=@${since}`] : [];
+  const output = decodeTextBuffer(await runGitBuffer(root, ["--literal-pathspecs", "log", "--format=%x00%ct%x00",
+    "--name-only", "-z", "--diff-filter=D", "--no-renames", ...dateFilter, "HEAD", "--", ...paths.map(file => file.relative)])).content;
+  if (!output) return deletions;
+  const sections = output.split("\0\0");
+  for (let index = 0; index < sections.length; index += 2) {
+    const time = sections[index]?.replace(/^\0/u, "");
+    const names = sections[index + 1];
+    if (!time || !/^\d+$/u.test(time) || !names?.startsWith("\n")) throw new Error("GIT_SESSION_DELETE_HISTORY_INVALID");
+    for (const filePath of names.slice(1).split("\0")) {
+      if (filePath && !deletions.has(filePath)) deletions.set(filePath, Number(time));
+    }
+  }
+  return deletions;
+}
 
 /** 表示 Git 子进程正常退出但返回非 0，调用方可按 stderr 判断是否为缺失对象。 */
 class GitCommandExitError extends Error {
