@@ -97,6 +97,14 @@ function readPackageArguments(argv) {
   return { input, output, required, target, planFile, allowDirty, environment, environmentSeen, allowUnsignedProduction };
 }
 
+/** 显式未签名时清空证书环境，避免 electron-builder 仍按外部 CSC_* 材料签名。 */
+function stripUnsignedSigningEnv() {
+  for (const key of ["CSC_LINK", "WIN_CSC_LINK", "CSC_KEY_PASSWORD", "WIN_CSC_KEY_PASSWORD", "CSC_NAME", "WIN_CSC_NAME"]) {
+    delete process.env[key];
+  }
+  process.env.CSC_IDENTITY_AUTO_DISCOVERY = "false";
+}
+
 /** 生产默认要求 Windows 签名材料；只有显式允许时才构建未签名包。 */
 function resolveWindowsSigning(original, environment, allowUnsignedProduction) {
   if (environment !== "production" || allowUnsignedProduction) return { signed: false, signExecutable: false };
@@ -166,7 +174,7 @@ async function packageLocalWindows() {
   const original = load(await fs.readFile(path.join(desktopDir, "electron-builder.yml"), "utf8"));
   // 签名材料缺失必须在创建输出目录前失败。
   const signing = resolveWindowsSigning(original, environment, allowUnsignedProduction);
-  if (!signing.signed) process.env.CSC_IDENTITY_AUTO_DISCOVERY = "false";
+  if (!signing.signed) stripUnsignedSigningEnv();
   // mkdir 的非递归原子创建同时拒绝既有目录、文件及链接，不覆盖旧工件。
   await fs.mkdir(outputDir);
   const configPath = path.join(outputDir, "local-builder.json");

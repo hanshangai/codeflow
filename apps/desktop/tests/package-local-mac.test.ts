@@ -93,7 +93,13 @@ test("macOS production packaging requires Developer ID and notarization unless e
   assert.equal(missing.messages[0]?.rootCause, "DESKTOP_MAC_SIGNING_REQUIRED");
   await assert.rejects(fs.access(path.join(f.root, "prod-missing")), { code: "ENOENT" });
 
-  const unsigned = await runScript(f, path.join(f.root, "prod-unsigned"), ["--environment", "production", "--allow-unsigned-production"]);
+  const unsigned = await runScript(f, path.join(f.root, "prod-unsigned"), ["--environment", "production", "--allow-unsigned-production"],
+    "2026.11.21.02", { CSC_LINK: "fixture-certificate", CSC_NAME: "Developer ID Application: Fixture",
+      APPLE_ID: "fixture@example.invalid", APPLE_APP_SPECIFIC_PASSWORD: "fixture", APPLE_TEAM_ID: "FIXTURE" });
+  assert.equal(unsigned.state.env.CSC_LINK, undefined);
+  assert.equal(unsigned.state.env.CSC_NAME, undefined);
+  assert.equal(unsigned.state.env.APPLE_ID, undefined);
+  assert.equal(unsigned.state.env.CSC_IDENTITY_AUTO_DISCOVERY, "false");
   assert.equal(unsigned.messages[0]?.code, "DESKTOP_LOCAL_PACKAGE_READY");
   assert.equal(unsigned.messages[0]?.signed, false);
   const unsignedConfig = JSON.parse(await fs.readFile(unsigned.calls[0]!.config, "utf8"));

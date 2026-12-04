@@ -85,6 +85,14 @@ function readPackageArguments(argv) {
   return { input, output, required, target, planFile, allowDirty, environment, environmentSeen, allowUnsignedProduction };
 }
 
+/** 显式未签名时清空证书与公证环境，避免 electron-builder 仍按外部材料签名。 */
+function stripUnsignedSigningEnv() {
+  for (const key of ["CSC_LINK", "CSC_KEY_PASSWORD", "CSC_NAME", "APPLE_ID", "APPLE_APP_SPECIFIC_PASSWORD", "APPLE_TEAM_ID"]) {
+    delete process.env[key];
+  }
+  process.env.CSC_IDENTITY_AUTO_DISCOVERY = "false";
+}
+
 /** 生产默认要求 Developer ID 与公证凭据；显式允许时才退回 ad-hoc。 */
 function resolveMacSigning(environment, allowUnsignedProduction) {
   if (environment !== "production" || allowUnsignedProduction) return { signed: false, identity: null, notarize: false };
@@ -176,7 +184,7 @@ async function packageLocalMac() {
   // mkdir 的非递归原子创建同时拒绝既有目录、文件及链接，不覆盖旧工件。
   await fs.mkdir(outputDir);
   const unsignedMarker = hasBaselineProof || signing.signed ? undefined : await writeUnsignedMarker(outputDir);
-  if (!signing.signed) process.env.CSC_IDENTITY_AUTO_DISCOVERY = "false";
+  if (!signing.signed) stripUnsignedSigningEnv();
   const requireBuilder = createRequire(import.meta.resolve("electron-builder"));
   const requireBuilderLibrary = createRequire(requireBuilder.resolve("app-builder-lib"));
   const { load } = requireBuilderLibrary("js-yaml");

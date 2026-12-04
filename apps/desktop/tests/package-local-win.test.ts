@@ -145,9 +145,14 @@ test("production packaging requires Windows signing unless explicitly allowed", 
   await assert.rejects(fs.access(path.join(f.root, "prod-missing")), { code: "ENOENT" });
 
   const unsigned = await runScript(f, path.join(f.root, "prod-unsigned"), f.resources,
-    ["--environment", "production", "--allow-unsigned-production"]);
+    ["--environment", "production", "--allow-unsigned-production"], undefined, undefined, "45.0.0", undefined,
+    { CSC_LINK: "fixture-certificate", WIN_CSC_KEY_PASSWORD: "fixture-secret" });
   assert.equal(unsigned.messages[0]?.code, "DESKTOP_LOCAL_PACKAGE_READY", JSON.stringify(unsigned.messages[0]));
   assert.equal(unsigned.messages[0]?.signed, false);
+  // 显式未签名必须清空外部证书环境，不能残留给 electron-builder。
+  assert.equal(unsigned.state.env.CSC_LINK, undefined);
+  assert.equal(unsigned.state.env.WIN_CSC_KEY_PASSWORD, undefined);
+  assert.equal(unsigned.state.env.CSC_IDENTITY_AUTO_DISCOVERY, "false");
   assert.equal(JSON.parse(await fs.readFile(unsigned.calls[0]!.config, "utf8")).win.signExecutable, false);
 
   const signed = await runScript(f, path.join(f.root, "prod-signed"), f.resources,
