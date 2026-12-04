@@ -83,6 +83,36 @@ test("固定版本分页期间修改前页条目不漏后页，并能按版本�
   assert.equal((changed.items[0] as any).content, "A2");
 });
 
+test("过程归并后旧 ID 通过原首条定位当前分组并重开分页", async t => {
+  const f = fixture(t);
+  f.append("item.reasoning.delta", { itemId: "before", delta: "before" });
+  f.append("item.agentMessage.delta", { itemId: "answer", engineMessageId: "first", delta: "visible" });
+  f.append("item.reasoning.delta", { itemId: "after", delta: "after" });
+  f.append("item.reasoning.delta", { itemId: "tail", delta: "tail" });
+  const first = f.db.conversationEvents.readProcess(f.threadId, "process:after", { limit: 1 });
+  assert.equal(first.nextCursor, "after");
+
+  f.append("item.agentMessage.delta", { itemId: "answer", engineMessageId: "second", delta: "" });
+  f.append("item.agentMessage.started", { itemId: "answer", engineMessageId: "second", phase: "final_answer" });
+  assert.deepEqual(f.db.conversationEvents.readPresentation(f.threadId).items.filter(item => item.kind === "process").map(item => item.id), ["process:before"]);
+  const merged = f.db.conversationEvents.readProcess(f.threadId, "process:after", { cursor: first.nextCursor!, throughSeq: first.version, limit: 1 });
+  assert.equal(merged.replacementProcessId, "process:before");
+  assert.ok(merged.version > first.version);
+  assert.deepEqual(merged.items.map(item => item.id), ["before"]);
+  assert.deepEqual(merged.itemOrder, ["before", "after", "tail"]);
+  const rest = f.db.conversationEvents.readProcess(f.threadId, "process:before", { cursor: merged.nextCursor!, throughSeq: merged.version });
+  assert.deepEqual(rest.items.map(item => item.id), ["after", "tail"]);
+  assert.equal(rest.replacementProcessId, undefined);
+  f.append("item.agentMessage.delta", { itemId: "answer", engineMessageId: "second", delta: "visible again" });
+  const split = f.db.conversationEvents.readProcess(f.threadId, "process:before", { cursor: "after", throughSeq: merged.version });
+  assert.equal(split.paginationReset, true);
+  assert.equal(split.replacementProcessId, undefined);
+  assert.ok(split.version > merged.version);
+  assert.deepEqual(split.items.map(item => item.id), ["before"]);
+  assert.throws(() => f.db.conversationEvents.readProcess(f.threadId, "process:answer"), /THREAD_PROCESS_NOT_FOUND/u);
+  assert.throws(() => f.db.conversationEvents.readProcess(f.threadId, "process:absent"), /THREAD_PROCESS_NOT_FOUND/u);
+});
+
 test("删除、回滚、批量 ACK 和投影失败保持 canonical 一致", async t => {
   const f = fixture(t);
   f.append("item.agentMessage.delta", { itemId: "answer", delta: "answer" });

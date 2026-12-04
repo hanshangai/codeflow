@@ -14,11 +14,13 @@ import ReviewItem from "./items/review-item.vue";
 import ExploreItem from "./items/explore-item.vue";
 import SubagentItem from "./items/subagent-item.vue";
 
-const props = defineProps<{ item: ConversationProcess; workspaceId?: WorkspaceId; threadId?: ThreadId; apiContext?: ApiRequestContext; toolsOnly?: boolean }>();
+const props = defineProps<{ item: ConversationProcess; workspaceId?: WorkspaceId; threadId?: ThreadId; apiContext?: ApiRequestContext; toolsOnly?: boolean;
+  expanded?: boolean; onExpandedChange?: (value: boolean) => void }>();
 const opened = ref(false);
-const loader = createProcessDetailsLoader(async (page, signal) => {
+/** 初次请求使用摘要 ID，过程归并后沿服务端确认的 ID 继续读取。 */
+const loader = createProcessDetailsLoader(async ({ processId, ...page }, signal) => {
   if (!props.workspaceId || !props.threadId || !props.apiContext) throw new Error("过程详情缺少会话读取上下文");
-  const result = await getThreadProcess(props.apiContext, { workspaceId: props.workspaceId, threadId: props.threadId, processId: props.item.id, ...page }, { signal });
+  const result = await getThreadProcess(props.apiContext, { workspaceId: props.workspaceId, threadId: props.threadId, processId: processId ?? props.item.id, ...page }, { signal });
   if (!result.ok) throw createApiResultError(result);
   return result;
 });
@@ -40,6 +42,7 @@ function reportFailure(error: unknown): void {
 /** 展开触发首次读取，收起立即撤销；不依赖子组件是否已经挂载。 */
 function onToggle(event: Event): void {
   opened.value = Boolean((event.target as HTMLDetailsElement).open);
+  props.onExpandedChange?.(opened.value);
   void loader.setOpen(opened.value, props.item.version).catch(reportFailure);
 }
 
@@ -55,6 +58,11 @@ function loadMore(): void {
 }
 
 watch(() => props.item.version, version => { void loader.refresh(version).catch(reportFailure); });
+watch(() => props.expanded, value => {
+  if (value === undefined || value === opened.value) return;
+  opened.value = value;
+  void loader.setOpen(value, props.item.version).catch(reportFailure);
+}, { immediate: true });
 // 逐项比较读取身份；相同上下文的新对象不能清空详情和内部展开状态。
 watch([() => props.workspaceId, () => props.threadId, () => props.apiContext?.serverWsOrigin,
   () => props.apiContext?.sessionToken, () => props.apiContext?.webSessionId, () => props.apiContext?.desktopClientId], () => {
@@ -65,7 +73,7 @@ onBeforeUnmount(loader.dispose);
 </script>
 
 <template>
-  <details class="msg msg--explore msg--collapsible msg--batch" @toggle="onToggle">
+  <details class="msg msg--explore msg--collapsible msg--batch" :open="opened" @toggle="onToggle">
     <summary class="msg__summary-row">
       <div class="msg__summary-left">
         <span class="msg__role">过程</span>

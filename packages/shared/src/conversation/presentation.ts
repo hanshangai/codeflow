@@ -21,6 +21,10 @@ export type ThreadPresentation = { version: number; items: ConversationItem[]; s
 export type ThreadProcessDetails = {
   items: ConversationItem[];
   version: number;
+  /** 旧过程已归并时，响应是替代过程在该版本的第一页。 */
+  replacementProcessId?: string;
+  /** 原过程仍存在，游标所属条目换组，响应是原过程的新第一页。 */
+  paginationReset?: true;
   nextCursor: string | null;
   hasMore: boolean;
   /** 当前过程的轻量成员顺序，处理分页期间迟到子任务插入和成员移除。 */

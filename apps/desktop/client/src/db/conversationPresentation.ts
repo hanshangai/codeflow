@@ -280,22 +280,42 @@ export class ConversationPresentationStore {
       hasMoreOlder, oldestPosition };
   }
 
-  /** 按稳定成员位置分页；已被并发更新的快照可重复返回，调用方按 ID 替换并用 afterSeq 追上。 */
+  /** 归并或拆分使分页边界失效时，返回对应分组的新第一页。 */
   readProcess(threadId: ThreadId, processId: string, options: ProcessReadOptions = {}): ThreadProcessDetails {
     const row = this.getRow(threadId);
     if (!row?.ready || row.schema_version !== PRESENTATION_REDUCER_VERSION) throw new Error("THREAD_PRESENTATION_NOT_READY");
     if (!processId.startsWith("process:") || !processId.slice(8)) throw new Error("THREAD_PROCESS_ID_INVALID");
-    const afterSeq = options.afterSeq ?? 0, version = options.throughSeq ?? row.version;
+    let afterSeq = options.afterSeq ?? 0, version = options.throughSeq ?? row.version;
+    let itemCursor = options.cursor;
     const limit = options.limit ?? 100;
     if ((options.cursor !== undefined && (typeof options.cursor !== "string" || !options.cursor || options.cursor.length > 512)) || !Number.isSafeInteger(afterSeq) || afterSeq < 0
       || !Number.isSafeInteger(version) || version < 0 || version > row.version || afterSeq > version || !Number.isSafeInteger(limit) || limit < 1 || limit > 1000) {
       throw new Error("THREAD_PROCESS_PAGE_INVALID");
     }
     const exists = this.db.prepare("SELECT 1 FROM conversation_presentation_items WHERE thread_id = ? AND process_id = ? LIMIT 1").get(threadId, processId);
-    if (!exists) throw new Error("THREAD_PROCESS_NOT_FOUND");
-    const cursorRow = options.cursor === undefined ? undefined : this.db.prepare(`SELECT position FROM conversation_presentation_items
-      WHERE thread_id = ? AND process_id = ? AND item_id = ? AND created_seq <= ?`).get(threadId, processId, options.cursor, version) as { position: number } | undefined;
-    if (options.cursor !== undefined && !cursorRow) throw new Error("THREAD_PROCESS_CURSOR_INVALIDATED");
+    let replacementProcessId: string | undefined;
+    let paginationReset = false;
+    const findMembership = this.db.prepare("SELECT process_id, created_seq FROM conversation_presentation_items WHERE thread_id = ? AND item_id = ?");
+    if (!exists) {
+      const anchor = findMembership.get(threadId, processId.slice("process:".length)) as { process_id: string | null; created_seq: number } | undefined;
+      if (!anchor?.process_id || anchor.created_seq > version) throw new Error("THREAD_PROCESS_NOT_FOUND");
+      replacementProcessId = processId = anchor.process_id;
+      // 成员归属已经变化，旧版本的游标和增量水位不能用于新分组。
+      afterSeq = 0;
+      version = row.version;
+      itemCursor = undefined;
+    }
+    const cursorRow = itemCursor === undefined ? undefined : this.db.prepare(`SELECT position FROM conversation_presentation_items
+      WHERE thread_id = ? AND process_id = ? AND item_id = ? AND created_seq <= ?`).get(threadId, processId, itemCursor, version) as { position: number } | undefined;
+    if (itemCursor !== undefined && !cursorRow) {
+      const member = findMembership.get(threadId, itemCursor) as { process_id: string | null; created_seq: number } | undefined;
+      if (!member?.process_id || member.process_id === processId || member.created_seq > version || version >= row.version) {
+        throw new Error("THREAD_PROCESS_CURSOR_INVALIDATED");
+      }
+      paginationReset = true;
+      afterSeq = 0;
+      version = row.version;
+    }
     const cursor = cursorRow?.position ?? -1;
     const rows = this.db.prepare(`SELECT item_json, item_id FROM conversation_presentation_items
       WHERE thread_id = ? AND process_id = ? AND position > ? AND created_seq <= ? AND updated_seq > ?
@@ -304,6 +324,8 @@ export class ConversationPresentationStore {
     const members = this.db.prepare("SELECT item_id FROM conversation_presentation_items WHERE thread_id = ? AND process_id = ? ORDER BY position")
       .all(threadId, processId) as Array<{ item_id: string }>;
     return { items: page.map(item => JSON.parse(item.item_json) as ConversationItem), version,
+      ...(replacementProcessId ? { replacementProcessId } : {}),
+      ...(paginationReset ? { paginationReset: true as const } : {}),
       itemOrder: members.map(member => member.item_id), nextCursor: hasMore ? page.at(-1)!.item_id : null, hasMore };
   }
 

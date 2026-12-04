@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import ts from "typescript";
-import { computed, isReactive, reactive, ref, shallowReactive } from "vue";
+import { computed, effectScope, isReactive, reactive, ref, shallowReactive } from "vue";
 import { buildAssistantRenderNodes } from "../src/features/messages/assistantRenderNodes.ts";
 import { prepareConversationItemsForDisplay } from "../src/features/messages/prepareConversationItems.ts";
 import { prepareConversationItemsForDisplay as prepareShared } from "@codeflowai/shared";
 
 import { markProcessBatchRendered } from "../src/features/messages/processBatchRendering.ts";
+import { useThreadProcessExpansion } from "../src/features/chat/useProcessExpansion";
 
 const listSource = readFileSync(
   new URL("../src/features/messages/components/messages-list.vue", import.meta.url),
@@ -23,11 +24,12 @@ function createList(items: any[], builds: string[][]) {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   }).outputText;
   const props = shallowReactive({ items });
-  const setup = new Function("computed", "isReactive", "ref", "provide", "defineProps", "defineEmits", "defineOptions", "buildAssistantRenderNodes", "markProcessBatchRendered", compiled);
-  const list = setup(computed, isReactive, ref, () => {}, () => props, () => () => {}, () => {}, (group: any[]) => {
+  const setup = new Function("computed", "isReactive", "ref", "provide", "defineProps", "defineEmits", "defineOptions", "buildAssistantRenderNodes", "markProcessBatchRendered", "useThreadProcessExpansion", compiled);
+  const scope = effectScope();
+  const list = scope.run(() => setup(computed, isReactive, ref, () => {}, () => props, () => () => {}, () => {}, (group: any[]) => {
     builds.push(group.map(item => String(item.id)));
     return buildAssistantRenderNodes(group);
-  }, markProcessBatchRendered);
+  }, markProcessBatchRendered, useThreadProcessExpansion));
   return { props, ...list };
 }
 

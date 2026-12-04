@@ -10,6 +10,7 @@ import { useConfigStore } from "../src/store/config.ts";
 import * as requestApi from "../src/api/request.ts";
 import * as threadApi from "../src/api/threads/index.ts";
 import { createProcessDetailsLoader } from "../src/features/chat/processDetails.ts";
+import { useThreadProcessExpansion } from "../src/features/chat/useProcessExpansion";
 import * as renderNodes from "../src/features/messages/assistantRenderNodes.ts";
 import * as prepareItems from "../src/features/messages/prepareConversationItems.ts";
 
@@ -69,16 +70,18 @@ function inspector(t: test.TestContext) {
   chat.loadedThreads[threadId] = true;
   chat.ensureConversation(threadId as never).items.push(process as never);
   let eventMounts = 0;
-  const ProcessDetails = vue.defineComponent({ props: { item: Object, workspaceId: String, threadId: String, apiContext: Object, toolsOnly: Boolean },
+  const ProcessDetails = vue.defineComponent({ props: { item: Object, workspaceId: String, threadId: String, apiContext: Object, toolsOnly: Boolean,
+    expanded: Boolean, onExpandedChange: Function },
     setup: props => () => vue.h("process-details", { ...props }) });
   const mounted = mountSfc(t, "../src/features/inspector/components/inspector-panel.vue", {}, {
     "../../../store/chat": { useChatStore }, "../../../store/config": { useConfigStore },
     "../../../store/ui": { useUiStore: () => ({ toggleInspector() {} }) },
     "../../../composables/useApiContext": { useApiContext: () => ({ ctx: vue.ref(apiContext) }) },
     "../../messages/components/process-details.vue": ProcessDetails,
+    "../../chat/useProcessExpansion": { useThreadProcessExpansion },
     "./engine-events-panel.vue": vue.defineComponent({ setup: () => { eventMounts++; return () => vue.h("engine-events"); } }),
   });
-  return { ...mounted, eventMounts: () => eventMounts };
+  return { ...mounted, chat, eventMounts: () => eventMounts };
 }
 
 test("调试工具页保留过程入口并传递本机读取上下文", t => {
@@ -93,6 +96,30 @@ test("调试工具页保留过程入口并传递本机读取上下文", t => {
 test("工具页不会挂载原始事件页", t => {
   const f = inspector(t);
   assert.equal(f.eventMounts(), 0);
+});
+
+test("调试工具页收到归并摘要后将展开状态交给新组件", async t => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const requests: unknown[] = [];
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { codeflowDesktop: {
+    getState: async () => ({ status: "ready" }), request: async (request: unknown) => {
+      requests.push(request);
+      return { status: 200, body: { ok: true, replacementProcessId: "process:merged", version: 11, items: [], hasMore: false, nextCursor: null } };
+    },
+  } } });
+  t.after(() => original ? Object.defineProperty(globalThis, "window", original) : Reflect.deleteProperty(globalThis, "window"));
+  const f = inspector(t);
+  const initial = f.find("process-details")[0]!;
+  assert.equal(initial.props.expanded, false);
+  initial.props.onExpandedChange(true);
+  f.chat.ensureConversation(threadId as never).items = [{ ...process, id: "process:merged", version: 11 } as never];
+  await new Promise(resolve => setImmediate(resolve));
+  await vue.nextTick();
+  const replacement = f.find("process-details")[0]!;
+  assert.notEqual(replacement, initial);
+  assert.equal(replacement.props.item.id, "process:merged");
+  assert.equal(replacement.props.expanded, true);
+  assert.equal(requests.length, 1);
 });
 
 test("调试过程展开才读取，直接展示原始工具且保留分页", async t => {

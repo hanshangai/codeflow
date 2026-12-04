@@ -12,6 +12,7 @@ import type {
 
 import MessageItem from "./items/message-item.vue";
 import ProcessDetails from "./process-details.vue";
+import { useThreadProcessExpansion } from "../../chat/useProcessExpansion";
 import type { ApiRequestContext } from "../../../api/request";
 import SystemMessageItem from "./items/system-message-item.vue";
 import ReasoningItem from "./items/reasoning-item.vue";
@@ -48,6 +49,9 @@ type Props = {
 };
 
 const props = defineProps<Props>();
+const processExpansion = useThreadProcessExpansion(() => ({
+  workspaceId: props.workspaceId, threadId: props.threadId, epoch: props.processCacheEpoch, context: props.apiContext,
+}), () => props.items.filter(item => item.kind === "process"));
 const emit = defineEmits<{
   (e: "rollback", turnId: TurnId): void;
   (e: "closeSystemMessage", id: string): void;
@@ -210,6 +214,8 @@ function getAssistantRenderNodes(groupKey: string): AssistantRenderNode[] {
               :workspace-id="props.workspaceId"
               :thread-id="props.threadId"
               :api-context="props.apiContext"
+              :expanded="processExpansion.isExpanded(node.item.id)"
+              :on-expanded-change="(open: boolean) => processExpansion.setExpanded(node.item.id, open)"
             />
             <details v-else-if="node.kind === 'process-batch'" class="msg msg--explore msg--collapsible msg--batch" @toggle="onProcessBatchToggle(node.key, $event)">
               <summary class="msg__summary-row">

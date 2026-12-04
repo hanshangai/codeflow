@@ -10,6 +10,7 @@ import { useApiContext } from "../../../composables/useApiContext";
 
 import EngineEventsPanel from "./engine-events-panel.vue";
 import ProcessDetails from "../../messages/components/process-details.vue";
+import { useThreadProcessExpansion } from "../../chat/useProcessExpansion";
 
 defineOptions({ name: "InspectorPanel" });
 
@@ -23,6 +24,10 @@ const activeTab = ref<"tools" | "events">("tools");
 
 const thread = computed(() => chat.selectedThread);
 const conversation = computed(() => chat.selectedDisplayConversation);
+const processExpansion = useThreadProcessExpansion(() => ({
+  workspaceId: config.workspaceId ?? undefined, threadId: thread.value?.id, context: ctx.value,
+  epoch: thread.value ? chat.threadContentEpochByThreadId[thread.value.id] : undefined,
+}), () => conversation.value?.items.filter(item => item.kind === "process") ?? []);
 
 /* ---- 工具类型判断 ---- */
 const EXPLORE_TOOL_TYPES = new Set([
@@ -183,6 +188,8 @@ function groupStatus(tools: ConversationTool[]): { label: string; color: string 
             :workspace-id="config.workspaceId ?? undefined"
             :thread-id="thread.id"
             :api-context="ctx"
+            :expanded="processExpansion.isExpanded(group.process.id)"
+            :on-expanded-change="(open: boolean) => processExpansion.setExpanded(group.process.id, open)"
             tools-only
           />
           <!-- 探索聚合组 -->
