@@ -3996,7 +3996,7 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
                 :aria-pressed="recommendationEnabled"
                 @click="toggleWorkflowRecommendation"
                data-analytics-event="chat_composer_toggle_workflow_recommendation">
-                WorkFlow
+                workflow
               </a-button>
             </a-tooltip>
             <span v-if="roleSelectorVisible" class="composer__toolbar-sep" />

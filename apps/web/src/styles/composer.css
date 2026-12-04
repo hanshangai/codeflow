@@ -44,6 +44,11 @@
   flex: 0 0 auto;
 }
 
+/* 与同排模型/Agent 下拉的 12px 字号保持一致。 */
+.composer__toolbar-primary .ant-btn {
+  font-size: 12px;
+}
+
 .composer__toolbar-primary--dragging {
   cursor: grabbing;
   user-select: none;
