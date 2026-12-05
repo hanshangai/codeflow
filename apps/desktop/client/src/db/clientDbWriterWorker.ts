@@ -82,6 +82,10 @@ function executeCommand(command: ClientDbWriterCommand): void {
       response = { type: "result", commandId: command.commandId };
     } else if (command.type === "readySeq") {
       response = { type: "result", commandId: command.commandId, readyThroughSeq: persistence.readReadyThroughSeq(command.workspaceId) };
+    } else if (command.type === "maintenanceConnection") {
+      // 只维持物理连接，待确认回执由清理写事务检查。
+      db.forWorkspace(command.workspaceId).withWorkspaceCoreRepos(command.workspaceId, () => undefined);
+      response = { type: "result", commandId: command.commandId };
     } else if (command.type === "drainWorkspace" || command.type === "invalidate") {
       db.closeWorkspaceConnections(command.type === "drainWorkspace" ? command.workspaceId : undefined);
       response = { type: "result", commandId: command.commandId };

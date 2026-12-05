@@ -24,6 +24,7 @@ export function createDesktopStartupRecovery(input: {
   recoverLocalEvents?(): Promise<void>;
   recoverQueue(): void | Promise<void>;
   recoverOrchestrations(): Promise<void>;
+  onContinued?(): void;
 }): DesktopStartupHooks {
   return {
     recoverLocalEvents: input.recoverLocalEvents,
@@ -45,6 +46,7 @@ export function createDesktopStartupRecovery(input: {
       if (queue) void queue.then(recoverOrchestrations, cause => operation.fail(cause, "queue"))
         .then(undefined, cause => operation.fail(cause, "orchestration"));
       else recoverOrchestrations();
+      input.onContinued?.();
     },
   };
 }

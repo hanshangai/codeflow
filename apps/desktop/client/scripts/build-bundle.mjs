@@ -125,6 +125,12 @@ await build({
 
 await build({
   ...commonBuildOptions,
+  entryPoints: [path.join(clientDir, "src/diagnostics/rawEventMaintenanceWorker.ts")],
+  outfile: path.join(distDir, "rawEventMaintenanceWorker.cjs"),
+});
+
+await build({
+  ...commonBuildOptions,
   entryPoints: [path.join(clientDir, "src/workspace-migration/workspaceMigrationFileWorker.ts")],
   outfile: path.join(distDir, "workspaceMigrationFileWorker.cjs"),
 });

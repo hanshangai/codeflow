@@ -65,7 +65,7 @@ function shutdownFixture(failStep: string, configure?: (dependencies: Record<str
     workspaceMigrationService: resource("migration"), conversationEventAckBuffer: buffer(), rawEventAckBuffer: buffer(), threadTouchBuffer: buffer(),
     lastEventLoopLagSnapshot: null, desktopLifecycle: null, hostRpcHttpTransport: resource("http"), transport: resource("transport"),
     localEventRelay: resource("relay"), scheduledTaskScheduler: resource("scheduler"),
-    orchEngine: { ...resource("engine"), async disposeManagedServices() {} },
+    orchEngine: { ...resource("engine"), async stopAllManagedTurnTasks() {}, async disposeManagedServices() {} },
     eventFlowMonitor: resource("monitor"), dbCleanup: null, stopEventLoopLagMonitor() {}, rawEventRetention: resource("retention"),
     pendingReminderDirtyWorkspaces: new Set(), desktopCloudAccount: null,
     queueDispatcher: { async waitForIdle() {} }, sessions: resource("sessions"),
@@ -75,11 +75,11 @@ function shutdownFixture(failStep: string, configure?: (dependencies: Record<str
     workspacePathIndex: resource("pathIndex"), codeAttributionSyncWorker: null, codeAttributionRetentionWorker: null,
     openedClientDbReader: resource("reader"), controlledExperiments: resource("experiments"),
     db: { close() { released.push("database"); } }, clientProcessLock: { release() { released.push("lock"); } },
+    closeCredentialStore() {},
     exitAfterLogFlush: async (exitCode: number) => exitCode,
   };
   configure?.(dependencies);
-  const run = new Function(...Object.keys(dependencies), `let shutdownRequested = false, rawEventRetentionStartTimer = null,
-    rawEventRetentionTimer = null, reminderDirtyTimer = null;
+  const run = new Function(...Object.keys(dependencies), `let shutdownRequested = false, reminderDirtyTimer = null;
     ${code}\nreturn shutdownAndExit;`)(...Object.values(dependencies));
   return { run: run as (reason: string, code: number) => Promise<number>, released, dependencies };
 }

@@ -6,6 +6,7 @@ import type { ClientDb } from "../db/clientDb.js";
 import { reserveClientEventSeqs, readWorkspaceEventSeqFloor, recordWorkspaceEventSeqFloor } from "../db/repos/eventRepo.js";
 import { persistFrozenFileAfterSnapshot, persistFrozenFileBeforeSnapshot,
   type FrozenFileAfterSnapshot, type FrozenFileBeforeSnapshot } from "../eventIndex/fileChangeSnapshots.js";
+import { LOCAL_EVENT_PENDING_BATCH_KEY as PENDING_BATCH, LOCAL_EVENT_RECEIPT_PREFIX as RECEIPT_PREFIX } from "./localEventReceiptKeys.js";
 
 export type LocalEventInput =
   | { t: "conversation.event"; event: ConversationEventInput; beforeSnapshots?: FrozenFileBeforeSnapshot[]; afterSnapshots?: FrozenFileAfterSnapshot[] }
@@ -34,8 +35,6 @@ export type LocalEventCommitReceipt = {
 type StoredReceipt = { digest: string; seqs: number[]; indexedCount: number; ownerGeneration: number;
   kinds: LocalEventInput["t"][]; threadId: string; turnId?: string | null; pendingEvents?: LocalEventInput[]; databaseIndexed?: boolean;
   writerEpoch?: string; batchOrdinal?: number; confirmed?: boolean };
-const RECEIPT_PREFIX = "local_event_batch:";
-const PENDING_BATCH = "local_event_batch_pending";
 const READY_SEQ = "local_event_ready_seq";
 const RECEIPT_RETIREMENT = "local_event_receipt_retirement";
 const RETAINED_RECEIPTS = 128;

@@ -21,6 +21,7 @@ export type ClientDbWriterCommand =
   | { type: "indexed"; commandId: string; workspaceId: WorkspaceId; batchId: string; indexedCount: number }
   | { type: "confirmed"; commandId: string; workspaceId: WorkspaceId; batchId: string }
   | { type: "readySeq"; commandId: string; workspaceId: WorkspaceId }
+  | { type: "maintenanceConnection"; commandId: string; workspaceId: WorkspaceId }
   | { type: "drainWorkspace"; commandId: string; workspaceId: WorkspaceId }
   | { type: "invalidate"; commandId: string }
   | { type: "close"; commandId: string };

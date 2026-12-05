@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { parse as parseYaml } from "yaml";
 import {
@@ -85,7 +86,8 @@ import { createConversationEventAckBuffer } from "./diagnostics/conversationEven
 import { startEventLoopLagMonitor, type EventLoopLagSnapshot } from "./diagnostics/eventLoopLagMonitor.js";
 import { createEventFlowMonitor } from "./diagnostics/eventFlowMonitor.js";
 import { createRawEventAckBuffer } from "./diagnostics/rawEventAckBuffer.js";
-import { createRawEventRetentionWorker } from "./diagnostics/rawEventRetention.js";
+import { createRawEventMaintenanceProcess } from "./diagnostics/rawEventMaintenanceProcess.js";
+import { createRawEventRetentionSchedule } from "./diagnostics/rawEventRetentionSchedule.js";
 import { createThreadTouchBuffer } from "./diagnostics/threadTouchBuffer.js";
 import { readClientConfig, readClientServerWsUrl, saveConfigFile } from "./config.js";
 import { readSelfVersion, compareSemver } from "./version.js";
@@ -232,11 +234,7 @@ type AidtStepKeyV1 = "PRD" | "UI" | "ARC" | "DGN" | "PLAN" | "DEV" | "E2E" | "GI
 type ClientStepLogLevel = "info" | "warn" | "error";
 type ClientStepOutcome = "start" | "success" | "fail" | "warn" | "skip";
 
-const RAW_EVENT_RETENTION_MS = 72 * 60 * 60 * 1000;
-const RAW_EVENT_RETENTION_CHECK_MS = 60 * 60 * 1000;
-const RAW_EVENT_RETENTION_START_DELAY_MS = 60 * 1000;
-const RAW_EVENT_RETENTION_BATCH_SIZE = 100;
-const RAW_EVENT_RETENTION_BATCH_DELAY_MS = 25;
+const RAW_RETENTION_STATE_KEY = "raw_event_retention_schedule_v1";
 
 /** 统一记录 client 关键运行步骤，便于按 entry/event 检索排障。 */
 function logClientStep(
@@ -918,76 +916,148 @@ async function main(options?: { apiKeyOverride?: unknown }) {
       eventLoopLagP99Ms: lag?.p99Ms ?? 0,
     };
   };
-  const rawEventRetention = createRawEventRetentionWorker({
-    /** 全局维护沿当前可信源逐 W 删除，迁移独占库由原 owner 暂缓。 */
-    deleteBeforeSeq: (cutoff, limit) => {
-      return deleteWorkspaceRawEventsBeforeSeq({ db, workspaces, gate: workspaceOperationGate }, cutoff, limit);
-    },
-  }, {
-    batchSize: RAW_EVENT_RETENTION_BATCH_SIZE,
-    batchDelayMs: RAW_EVENT_RETENTION_BATCH_DELAY_MS,
-    withLegacyDatabase: withDatabase,
-    getRuntimePressure,
-    onDeferred: ({ cutoffSeqExclusive, pressure }) => {
-      logger.info("raw-events", "retention cleanup deferred for runtime pressure", {
-        event: "cleanup_deferred_for_runtime_pressure",
-        cleanupType: "raw_event_retention",
-        cutoffSeqExclusive,
-        pressure,
+  const rawEventMaintenance = createRawEventMaintenanceProcess();
+  const rawRetentionFailedWorkspaces = new Set<WorkspaceId>();
+  const rawRetentionSchedule = createRawEventRetentionSchedule({
+    read: () => withDatabase("raw-retention:schedule-read", () => {
+      const row = db.db.prepare("SELECT value FROM meta WHERE key=?").get(RAW_RETENTION_STATE_KEY) as { value: string } | undefined;
+      return row ? JSON.parse(row.value) : {};
+    }),
+    write: state => withDatabase("raw-retention:schedule-write", () => {
+      db.db.prepare("INSERT INTO meta(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+        .run(RAW_RETENTION_STATE_KEY, JSON.stringify(state));
+    }),
+    /** 等待与短批次准入分离；子进程只接收已确认的工作区库。 */
+    async run({ sources, cutoff, signal }) {
+      const writer = databaseWriter;
+      if (!writer) throw new Error("RAW_RETENTION_WRITER_NOT_READY");
+      const requestId = `raw-retention:${crypto.randomUUID()}`;
+      for (const id of rawRetentionFailedWorkspaces) if (!workspaces.has(id)) rawRetentionFailedWorkspaces.delete(id);
+      const healthy = [...workspaces.keys()].filter(id => !rawRetentionFailedWorkspaces.has(id));
+      const pending = new Map([...healthy, ...rawRetentionFailedWorkspaces].map(id => [id, { afterSeq: 0, retryAt: 0, commits: 0 }]));
+      let healthyPending = healthy.length;
+      let deletedRows = 0, batches = 0, maxBatchMs = 0, deferredBatches = 0, workspaceId: WorkspaceId | undefined;
+      const startedAt = Date.now();
+      let lastProgressAt = startedAt;
+      let lastAdvanceAt = performance.now();
+      try {
+        logger.info("raw-events", "retention cleanup started", {
+          event: "raw_event_retention_started", requestId, sources, cutoff, workspaceCount: pending.size,
+        });
+        if (pending.size) await rawEventMaintenance.prepare();
+        while (!signal.aborted && pending.size) {
+          for (const [id, position] of pending) {
+            if (signal.aborted) break;
+            // 原轮次仍以失败结束；下一轮先处理健康工作区，再重试曾失败的工作区。
+            if (healthyPending && rawRetentionFailedWorkspaces.has(id)) continue;
+            if (performance.now() < position.retryAt) continue;
+            workspaceId = id;
+            const shouldDefer = (): boolean => signal.aborted || shutdownRequested || getRuntimePressure().shouldDefer ||
+              Boolean(dbCleanup?.isRunning() || desktopLifecycle?.isTaskAdmissionPaused() || workspaceOperationGate.getMigrationOperationId(id));
+            const result = await writer.runIdleWorkspaceMaintenance(id, async (prepare, keepConnectionOpen) => {
+              if (shouldDefer()) return null;
+              if (!workspaces.has(id)) return "absent" as const;
+              assertWorkspacePersistenceAvailable(id);
+              const lease = prepare(() => db.acquireWorkspaceReaderSource(id));
+              if (!lease) return "absent" as const;
+              try {
+                if (!await keepConnectionOpen() || shouldDefer()) return null;
+                lease.verify();
+                const batchStartedAt = performance.now();
+                const batch = await rawEventMaintenance.deleteBatch({ ...lease.source, cutoff, afterSeq: position.afterSeq, limit: 100 });
+                lease.verify();
+                return { ...batch, elapsedMs: performance.now() - batchStartedAt };
+              } finally { lease.release(); }
+            });
+            if (result === "absent" || result?.status === "deleted" && result.exhausted) {
+              pending.delete(id);
+              if (!rawRetentionFailedWorkspaces.delete(id)) healthyPending--;
+              lastAdvanceAt = performance.now();
+            }
+            if (result !== null && result !== "absent" && result.status === "deleted") {
+              deletedRows += result.deleted;
+              batches++;
+              maxBatchMs = Math.max(maxBatchMs, result.elapsedMs);
+              if (!result.exhausted) position.afterSeq = result.nextSeq;
+              lastAdvanceAt = performance.now();
+              if (result.deleted) position.commits++;
+              if (position.commits && (position.commits >= 20 || result.exhausted)) {
+                // 被动归并不占 Writer 准入；仍以工作区租约阻止目录切换。
+                const source = await withDatabase(requestId, () => shouldDefer() ? null : db.acquireWorkspaceReaderSource(id));
+                if (source) {
+                  try {
+                    source.verify();
+                    const checkpoint = await rawEventMaintenance.deleteBatch({ ...source.source, cutoff, limit: 100, checkpoint: true });
+                    source.verify();
+                    if (checkpoint.status === "checkpoint") position.commits = 0;
+                  } finally { source.release(); }
+                }
+              }
+            } else if (result !== "absent") {
+              deferredBatches++;
+              position.retryAt = performance.now() + 1000;
+              if (performance.now() - lastAdvanceAt >= 60_000) {
+                throw new Error("RAW_RETENTION_NO_PROGRESS");
+              }
+            }
+            const now = Date.now();
+            if (now - lastProgressAt >= 60_000) {
+              lastProgressAt = now;
+              logger.info("raw-events", "retention cleanup progress", { event: "raw_event_retention_progress",
+                requestId, workspaceId, sources, cutoff, deletedRows, batches, maxBatchMs, deferredBatches, pendingWorkspaces: pending.size });
+            }
+            if (result !== null && result !== "absent" && result.status === "deleted" && pending.size) {
+              await delay(25, undefined, { signal });
+            }
+          }
+          if (pending.size && !signal.aborted) {
+            const retryAt = Math.min(...[...pending].filter(([id]) => !healthyPending || !rawRetentionFailedWorkspaces.has(id))
+              .map(([, position]) => position.retryAt));
+            if (retryAt > performance.now()) await delay(retryAt - performance.now(), undefined, { signal });
+          }
+        }
+      } catch (error) {
+        // 只吸收主动停机取消的让出计时器；其他错误即使同时退出也保留。
+        if (!(signal.aborted && error instanceof Error && error.name === "AbortError")) {
+          if (workspaceId) {
+            rawRetentionFailedWorkspaces.delete(workspaceId);
+            rawRetentionFailedWorkspaces.add(workspaceId);
+          }
+          throw Object.assign(new Error("RAW_EVENT_RETENTION_FAILED", { cause: error }), {
+            code: "RAW_EVENT_RETENTION_FAILED", requestId, workspaceId, sources, cutoff, deletedRows, batches, maxBatchMs, deferredBatches,
+          });
+        }
+      }
+      logger.info("raw-events", signal.aborted ? "retention cleanup interrupted" : "retention cleanup completed", {
+        event: signal.aborted ? "raw_event_retention_interrupted" : "raw_event_retention_completed",
+        requestId, sources, cutoff, deletedRows, batches, maxBatchMs, deferredBatches, durationMs: Date.now() - startedAt,
       });
     },
-    onResumed: ({ cutoffSeqExclusive, pressure }) => {
-      logger.info("raw-events", "retention cleanup resumed after runtime pressure", {
-        event: "cleanup_resumed_after_runtime_pressure",
-        cleanupType: "raw_event_retention",
-        cutoffSeqExclusive,
-        pressure,
+    onFailure(error) {
+      const context = error as { requestId?: string; workspaceId?: string; sources?: string[]; cutoff?: number; deletedRows?: number; batches?: number; maxBatchMs?: number; deferredBatches?: number } | null;
+      logger.error("raw-events", "retention cleanup failed", {
+        code: "RAW_EVENT_RETENTION_FAILED", requestId: context?.requestId ?? "raw-retention:schedule",
+        workspaceId: context?.workspaceId, sources: context?.sources, cutoff: context?.cutoff,
+        deletedRows: context?.deletedRows, batches: context?.batches, maxBatchMs: context?.maxBatchMs, deferredBatches: context?.deferredBatches,
+        rootCause: describeWorkspaceApiFailure(error).rootCause,
       });
     },
-    onComplete: (result) => {
-      logger.info("raw-events", "retention cleanup completed", {
-        event: "raw_event_retention_completed",
-        ...result,
-      });
-    },
-    onError: () => markCurrentClientDaemonStartup("degraded"),
   });
-  /** 按服务端接收时间启动后台保留清理；运行中的重复触发会被去重。 */
-  const triggerRawEventRetention = (): void => {
-    runtime.trackWork(async () => {
-      rawEventRetention.trigger(Date.now() - RAW_EVENT_RETENTION_MS);
-      await rawEventRetention.waitIdle();
-    }, () => markCurrentClientDaemonStartup("degraded"), "raw-event-retention");
+  const rawEventRetention = {
+    stop: rawRetentionSchedule.stop,
+    /** 停止新派发，收口已准入批次和子进程；两个失败均保留。 */
+    async dispose(): Promise<void> {
+      let failed: { error: unknown } | undefined;
+      try { await rawRetentionSchedule.close(); }
+      catch (error) { failed = { error }; }
+      try { await rawEventMaintenance.close(); }
+      catch (error) {
+        if (failed) throw new AggregateError([failed.error, error], "RAW_RETENTION_SHUTDOWN_FAILED", { cause: failed.error });
+        throw error;
+      }
+      if (failed) throw failed.error;
+    },
   };
-  let rawEventRetentionStartTimer: ReturnType<typeof setTimeout> | null = null;
-  let rawEventRetentionTimer: ReturnType<typeof setInterval> | null = null;
-  let rawEventRetentionScheduled = false;
-  /** 首次握手后错开启动清理，后续保持每小时触发并由 worker 去重。 */
-  const scheduleRawEventRetention = (): void => {
-    if (rawEventRetentionScheduled) return;
-    rawEventRetentionScheduled = true;
-    rawEventRetentionStartTimer = setTimeout(() => {
-      rawEventRetentionStartTimer = null;
-      triggerRawEventRetention();
-      rawEventRetentionTimer = setInterval(triggerRawEventRetention, RAW_EVENT_RETENTION_CHECK_MS);
-      rawEventRetentionTimer.unref?.();
-    }, RAW_EVENT_RETENTION_START_DELAY_MS);
-    rawEventRetentionStartTimer.unref?.();
-    logClientStep("info", "startup.raw_event_retention", "success", "raw event retention cleanup scheduled after client ready", {
-      target: { clientId: config.clientId },
-      startDelayMs: RAW_EVENT_RETENTION_START_DELAY_MS,
-      rawEventRetentionMs: RAW_EVENT_RETENTION_MS,
-      batchSize: RAW_EVENT_RETENTION_BATCH_SIZE,
-      batchDelayMs: RAW_EVENT_RETENTION_BATCH_DELAY_MS,
-    });
-  };
-  logClientStep("info", "startup.raw_event_retention", "success", "raw event retention cleanup deferred until client ready", {
-    target: { clientId: config.clientId },
-    startDelayMs: RAW_EVENT_RETENTION_START_DELAY_MS,
-    rawEventRetentionMs: RAW_EVENT_RETENTION_MS,
-    batchSize: RAW_EVENT_RETENTION_BATCH_SIZE,
-    batchDelayMs: RAW_EVENT_RETENTION_BATCH_DELAY_MS,
-  });
   const stopEventLoopLagMonitor = startEventLoopLagMonitor({
     onSample: (snapshot) => {
       lastEventLoopLagSnapshot = snapshot;
@@ -1003,8 +1073,6 @@ async function main(options?: { apiKeyOverride?: unknown }) {
   });
   logClientStep("info", "startup.event_runtime_ready", "success", "event runtime initialized", {
     target: { clientId: config.clientId },
-    rawEventRetentionMs: RAW_EVENT_RETENTION_MS,
-    rawEventRetentionCheckMs: RAW_EVENT_RETENTION_CHECK_MS,
   });
   const eventFlowMonitor = createEventFlowMonitor({
     onFlush: (snapshot) => {
@@ -2374,7 +2442,6 @@ async function main(options?: { apiKeyOverride?: unknown }) {
           if (!hostRpcHttpSessionId) throw new Error("Server 启用了 Host RPC HTTP，但未签发连接 session");
           hostRpcHttpTransport.start(hostRpcHttpSessionId);
         }
-        scheduleRawEventRetention();
         if (msg.relayPricingCatalog) applyRelayPricingCatalog(msg.relayPricingCatalog);
         else relayPricingCatalog = null;
         if (firstHelloAck) {
@@ -3051,6 +3118,7 @@ async function main(options?: { apiKeyOverride?: unknown }) {
   /** 停止接收新消息后释放本地资源，并在日志冲刷完成后退出进程。 */
   async function shutdownAndExit(reason = "signal", exitCode = 0): Promise<never> {
     shutdownRequested = true;
+    rawEventRetention.stop();
     const shutdownStartedAt = Date.now();
     const cleanupErrors: Array<{ step: string; error: unknown }> = [];
     let resourcesDrained = true;
@@ -3129,10 +3197,6 @@ async function main(options?: { apiKeyOverride?: unknown }) {
 
     runCleanupStep("event_loop_monitor_stop", () => stopEventLoopLagMonitor());
     await runAsyncCleanupStep("raw_event_retention_stop", async () => {
-      if (rawEventRetentionStartTimer) clearTimeout(rawEventRetentionStartTimer);
-      if (rawEventRetentionTimer) clearInterval(rawEventRetentionTimer);
-      rawEventRetentionStartTimer = null;
-      rawEventRetentionTimer = null;
       await rawEventRetention.dispose();
     });
     runCleanupStep("reminder_timer_stop", () => {
@@ -3376,9 +3440,11 @@ async function main(options?: { apiKeyOverride?: unknown }) {
     scheduler: scheduledTaskScheduler,
     recoverQueue: () => withDatabase("queue-startup-recovery", () => queueDispatcher.recoverOnStartup((threadId, workspaceId) => isDesktopLocalThreadAssetExecution(config.clientId, workspaces, db.forWorkspace(workspaceId!), threadId))),
     recoverOrchestrations: () => recoverRunningOrchestrations("desktop"),
+    onContinued: () => rawRetentionSchedule.start(),
   }));
   else {
     await recoverLocalEvents();
+    if (!shutdownRequested) rawRetentionSchedule.start();
     if (initialLinkRequired) initialLinkTimer = setTimeout(() => failInitialLink("transport_initial_timeout", 1), config.timeoutPolicy.startupTimeoutMs);
     markCurrentClientDaemonStartup("connecting");
     transport.start();
@@ -3552,26 +3618,6 @@ async function installBuiltinSkillPackagesForWorkspace(input: { db: ClientDb; wo
   if (result.installed.length || result.skipped.length) db.writeWorkspaceLog(workspaceId, { level: "info", tag: "orchestration", message: "builtin skill packages ensured", data: {
     code: "BUILTIN_SKILL_PACKAGES_ENSURED", requestId: `builtin:${workspaceId}`, workspaceId, installed: result.installed, skipped: result.skipped,
   } });
-}
-
-/** 全局保留清理仍逐W短提交；错误只写领取来源，首错停止后续W。 */
-function deleteWorkspaceRawEventsBeforeSeq(input: { db: ClientDb; workspaces: Map<WorkspaceId, string>; gate: WorkspaceOperationGate }, cutoff: number, limit: number): number {
-  let deleted = 0;
-  for (const workspaceId of input.workspaces.keys()) {
-    if (input.gate.getMigrationOperationId(workspaceId)) continue;
-    try { deleted += input.db.forWorkspace(workspaceId).rawEvents.deleteBeforeSeq(cutoff, limit - deleted); }
-    catch (error) {
-      try {
-        input.db.writeWorkspaceLog(workspaceId, { level: "error", tag: "raw-events", message: "workspace raw retention failed", data: {
-          code: "WORKSPACE_RAW_RETENTION_FAILED", requestId: `raw-retention:${workspaceId}:${cutoff}`, workspaceId, cutoff, limit, deletedRows: deleted,
-          rootCause: describeWorkspaceApiFailure(error).rootCause,
-        } });
-      } catch (diagnosticError) { throw new AggregateError([error, diagnosticError], "WORKSPACE_RAW_RETENTION_LOG_FAILED", { cause: error }); }
-      throw error;
-    }
-    if (deleted >= limit) break;
-  }
-  return deleted;
 }
 
 /** 从 canonical turn.started 事件恢复 active turn 的模型参数快照。 */

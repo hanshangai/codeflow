@@ -234,6 +234,29 @@ export class ClientDbWriterService {
     });
   }
 
+  /** 空闲时授予独立维护进程一批工作，避免与正常写入及未确认事件竞写。 */
+  async runIdleWorkspaceMaintenance<T>(workspaceId: WorkspaceId, operation: (
+    prepare: <R>(callback: () => R) => R, keepConnectionOpen: () => Promise<boolean>,
+  ) => Promise<T>): Promise<T | null> {
+    const assertAvailable = (): void => {
+      const failed = this.workspaceFailures.get(workspaceId);
+      if (this.fatal || failed) throw this.fatal ?? failed;
+    };
+    const hasActiveBatches = (): boolean => [...this.batches.values()].some(state => !this.workspaceFailures.has(state.batch.workspaceId));
+    assertAvailable();
+    if (this.active || this.jobs.size || hasActiveBatches()) return null;
+    return this.enqueue("maintenance", async () => {
+      assertAvailable();
+      if (this.jobs.size || hasActiveBatches()) return null;
+      return operation(callback => this.synchronous(callback), async () => {
+        // 复用 Writer 的连接缓存，避免清理连接每批成为最后一个可写连接并触发关闭检查点。
+        const response = await this.request({ type: "maintenanceConnection", commandId: crypto.randomUUID(), workspaceId });
+        if (response.type !== "result") throw new Error("CLIENT_DB_WRITER_RECEIPT_INVALID");
+        return !this.jobs.size && !hasActiveBatches();
+      });
+    }, workspaceId);
+  }
+
   /** 获取失败只停放所属W，下一次准入前复核原预算；回调开始后绝不重放。 */
   withExclusiveWorkspaceDatabase<T>(requestId: string, workspaceId: WorkspaceId, operation: () => T, batchId?: string): Promise<T> {
     const context = { ...getSqliteDiagnosticContext(), requestId, workspaceId, batchId, operation: "workspace.effects" };

@@ -14,7 +14,7 @@ import type { DesktopRuntimeRequest, DesktopApiResponse, DesktopStartupMode, Thr
 import { terminateCliProcessTree } from "../src/app/handlers/engineHandlers.js";
 
 /** 源码验收显式提供只读包目录；真实子进程只使用隔离配置和数据库。 */
-async function startDesktopClient(directory: string, serverUrl: string, bundlesDirectory?: string, entryPath?: string, startup?: DesktopStartupMode) {
+async function startDesktopClient(directory: string, serverUrl: string, bundlesDirectory?: string, entryPath?: string, startup?: DesktopStartupMode, preload?: string) {
   const builtinDirectory = bundlesDirectory ?? path.join(directory, "test-package", "orchestration-builtin");
   if (bundlesDirectory === undefined) {
     await fs.mkdir(builtinDirectory, { recursive: true });
@@ -24,7 +24,7 @@ async function startDesktopClient(directory: string, serverUrl: string, bundlesD
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("CODEFLOWAI_")));
   const requestId = crypto.randomUUID();
   const child = fork(entryPath ?? fileURLToPath(new URL("../src/index.ts", import.meta.url)), ["--foreground"], {
-    execArgv: entryPath ? [] : ["--conditions=development", "--import", "tsx"],
+    execArgv: [...(entryPath ? [] : ["--conditions=development", "--import", "tsx"]), ...(preload ? ["--import", preload] : [])],
     env: { ...env, CODEFLOWAI_DESKTOP_REQUEST_ID: requestId, CODEFLOWAI_SERVER_WS: serverUrl,
       CODEFLOWAI_VERSION: "1.0.0",
       ...(startup?.mode === "held" ? { CODEFLOWAI_DESKTOP_STARTUP_MODE: "held", CODEFLOWAI_DESKTOP_STARTUP_CONTINUATION_ID: startup.continuationId } : {}),
@@ -232,6 +232,77 @@ test("desktop startup preserves stored tool and raw event output without backfil
     assert.equal(scoped.db.prepare("SELECT value FROM meta WHERE key LIKE 'event_output_backfill_v2_tool_only%'").get(), undefined);
   } finally { verify.close(); }
 });
+test("桌面放行后未登录也清理超期 raw 并保留归一化事件", { timeout: 60_000 }, async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "codeflow-desktop-raw-retention-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  await fs.writeFile(path.join(directory, "device-identity.json"), JSON.stringify({
+    deviceId: crypto.randomUUID(), createdAt: new Date().toISOString(),
+  }), "utf8");
+  const workspacePath = path.join(directory, "project");
+  await fs.mkdir(workspacePath);
+  const serverUrl = "ws://127.0.0.1:1/ws/client";
+  const initial = await startDesktopClient(directory, serverUrl);
+  let workspaceId: WorkspaceId;
+  try {
+    await initial.ready;
+    const created = await initial.request({ method: "workspaces.upsert", body: { title: "本地清理", path: workspacePath } });
+    assert.equal(created.status, 200);
+    workspaceId = (created.body as { workspace: { id: WorkspaceId } }).workspace.id;
+  } finally { await initial.stop(); }
+  const appPath = path.join(directory, "codeflowai.db");
+  const rawPath = path.join(workspacePath, ".codeflowai", "workspace.db");
+  const threadId = "retention-thread" as ThreadId;
+  const seed = openClientDb({ dbPath: appPath });
+  try {
+    const scoped = seed.forWorkspace(workspaceId);
+    scoped.threads.create({ id: threadId, workspaceId, engine: "codex", title: "保留会话" });
+    scoped.rawEvents.appendEnvelope({ schema: 1, seq: 1, ts: 1, workspaceId, threadId, engine: "codex",
+      source: "codex.app-server.msg", data: { method: "item/completed" }, handled: false, action: "pending", emittedTypes: [] });
+    scoped.conversationEvents.appendEnvelope({ schema: 1, seq: 2, ts: 2, workspaceId, threadId, engine: "codex", type: "thread.started", payload: {} });
+  } finally { seed.close(); }
+
+  // 只为测试推进调度器自己的 60 秒钟点，保留正式入口、SQLite 与子进程。
+  const preload = "data:text/javascript," + encodeURIComponent(`
+    const timeout = globalThis.setTimeout;
+    globalThis.setTimeout = function (callback, delay, ...args) {
+      if (callback?.name === 'tick' && new Error().stack?.includes('rawEventRetentionSchedule.ts')) {
+        return timeout(() => {
+          const now = Date.now;
+          const NativeDate = Date;
+          globalThis.Date = class extends NativeDate {
+            constructor(...values) { super(...(values.length ? values : [now() + 61000])); }
+          };
+          try { callback(...args); } finally { globalThis.Date = NativeDate; }
+        }, 25);
+      }
+      return timeout(callback, delay, ...args);
+    };
+  `);
+  const client = await startDesktopClient(directory, serverUrl, undefined, undefined, undefined, preload);
+  try {
+    await client.ready;
+    const deadline = Date.now() + 10_000;
+    for (;;) {
+      const probe = openSqliteDb(appPath, { readonly: true, fileMustExist: true });
+      let completed: unknown;
+      try { completed = probe.prepare("SELECT value FROM meta WHERE key='raw_event_retention_schedule_v1'").get(); }
+      finally { probe.close(); }
+      if (completed) break;
+      if (Date.now() >= deadline) {
+        const logDir = path.join(directory, "logs");
+        const logs = (await Promise.all((await fs.readdir(logDir)).map(file => fs.readFile(path.join(logDir, file), "utf8")))).join("\n");
+        assert.fail(logs.split("\n").filter(line => line.includes("raw_event_retention") || line.includes("RAW_RETENTION")).join("\n") || "未完成离线清理");
+      }
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+  } finally { await client.stop(); }
+  const probe = openSqliteDb(rawPath, { readonly: true, fileMustExist: true });
+  try {
+    assert.deepEqual(probe.prepare("SELECT seq FROM raw_engine_events").all(), []);
+    assert.deepEqual(probe.prepare("SELECT seq FROM conversation_events").all(), [{ seq: 2 }]);
+  } finally { probe.close(); }
+});
+
 test("desktop initializes and replays persisted history after restart without a key or any Server request", async (t) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "codeflow-desktop-startup-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
