@@ -23,7 +23,7 @@ test("普通Client无订阅本地保存，需求握手后仅上传新事件，�
   await fs.mkdir(workspace);
   const received: any[] = [];
   const server = http.createServer((req, res) => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(
-    req.url === "/api/client-db/startup-context" ? { ok: true, accountNamespace: "acct_demand_fixture" } : { ok: true, tasks: [], serverNow: Date.now() })));
+    req.url === "/api/client-db/startup-context?legacyMigration=1" ? { ok: true, accountNamespace: "acct_demand_fixture" } : { ok: true, tasks: [], serverNow: Date.now() })));
   const wss = new WebSocketServer({ server }); let socket: WebSocket | undefined;
   wss.on("connection", current => {
     socket = current;

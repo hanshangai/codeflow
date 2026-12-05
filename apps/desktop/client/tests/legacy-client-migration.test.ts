@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { canonicalizeOrchAssetJson, type ChatWorkflowTask, type NodeFinalAnswerPayload, type OrchestrationId, type WorkspaceId } from '@codeflowai/shared';
 import { CLIENT_DB_SCHEMA_VERSION, migrateClientDb, ensureWorkspaceCoreQueueTables, ensureWorkspaceAdditionalTables } from '../src/db/migrateClientDb.js';
 import { openSqliteDb, type SqliteDb } from '../src/db/sqliteDb.js';
-import { buildClientProcessLockPath } from '../src/startup/clientStartupGuards.js';
+import { acquireClientProcessLock, buildClientProcessLockPath } from '../src/startup/clientStartupGuards.js';
 import { ConversationEventRepo } from '../src/db/repos/eventRepo.js';
 import { hashOrchNodeAttemptSubmission } from '../src/db/repos/orchNodeAttemptRepo.js';
 import { serializeCodeAttributionOutboxPayload, hashCodeAttributionOutboxPayload } from '../src/db/repos/codeAttributionOutboxRepo.js';
@@ -32,6 +32,138 @@ const targetClientId = 'local_11111111-1111-4111-8111-111111111111';
 const targetDeviceId = '22222222-2222-4222-8222-222222222222';
 const namespace = 'acct_currentaccount';
 const apiKey = 'codeflowai_123456789012345678901234';
+
+for (const stage of ['quiesce', 'verify'] as const) test(`迁移 ${stage} 时更换旧账号凭据不会发布数据`, async t => {
+  const f = fixture(t), api = await service();
+  const candidate = await api.discoverLegacyClientMigration(f.input, f.dependencies);
+  await assert.rejects(api.migrateLegacyClientMigration({ ...f.input, candidateId: candidate.candidateId!, migrationId: crypto.randomUUID() }, {
+    ...f.dependencies,
+    onProgress: progress => {
+      if (progress.stage !== stage) return;
+      const file = path.join(f.sourceDir, 'config.json');
+      const config = JSON.parse(fs.readFileSync(file, 'utf8'));
+      fs.writeFileSync(file, JSON.stringify({ ...config, apiKey: 'codeflowai_replacementAccountKey' }));
+    },
+  }), { code: 'SOURCE_IDENTITY_CHANGED' });
+  assert.equal(fs.existsSync(path.join(f.dataDir, 'codeflowai.db')), false);
+});
+
+test('认证等待时新增同账号旧库，发现拒绝按过期清单选库', async t => {
+  const f = fixture(t), { discoverLegacyClientMigration } = await service();
+  await assert.rejects(discoverLegacyClientMigration(f.input, { homeDir: f.homeDir, resolveNamespace: async () => {
+    fs.copyFileSync(`${f.dbPath}.meta.json`, path.join(f.sourceDir, 'codeflowai.db.meta.json'));
+    return namespace;
+  } }), { code: 'SOURCE_ACCOUNT_AMBIGUOUS' });
+});
+
+test('迁移发现拒绝来源库的硬链接事务文件', async t => {
+  const f = fixture(t), { discoverLegacyClientMigration } = await service();
+  const external = path.join(f.root, 'external-journal');
+  fs.writeFileSync(external, 'external fixture');
+  fs.linkSync(external, `${f.dbPath}-journal`);
+  await assert.rejects(discoverLegacyClientMigration(f.input, f.dependencies), { code: 'SOURCE_PATH_UNSAFE' });
+  assert.equal(fs.readFileSync(external, 'utf8'), 'external fixture');
+});
+
+test('续迁等待认证期间暂缓，迟到的续迁不覆盖日志', async t => {
+  const f = fixture(t), api = await service();
+  const candidate = await api.discoverLegacyClientMigration(f.input, f.dependencies);
+  const request = { ...f.input, candidateId: candidate.candidateId!, migrationId: crypto.randomUUID() };
+  await assert.rejects(api.migrateLegacyClientMigration(request, { ...f.dependencies, onProgress: () => { throw new Error('fixture interrupted'); } }), /fixture interrupted/u);
+  let entered!: () => void, release!: () => void;
+  const waiting = new Promise<void>(resolve => { entered = resolve; });
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const retry = api.migrateLegacyClientMigration(request, { homeDir: f.homeDir, resolveNamespace: async () => {
+    entered(); await gate; return namespace;
+  } });
+  try {
+    await waiting;
+    assert.equal(api.deferLegacyClientMigration(request).deferred, true);
+  } finally { release(); }
+  await assert.rejects(retry, { code: 'MIGRATION_DATA_DEFERRED' });
+  assert.equal((await api.discoverLegacyClientMigration(f.input, f.dependencies)).deferred, true);
+  assert.equal(fs.existsSync(path.join(f.dataDir, 'codeflowai.db')), false);
+});
+
+test('目标库被占用时启动迁移不创建日志或开始停止旧进程', async t => {
+  const f = fixture(t), api = await service();
+  const candidate = await api.discoverLegacyClientMigration(f.input, f.dependencies);
+  const lock = acquireClientProcessLock({ dbPath: path.join(f.dataDir, 'codeflowai.db'), clientId: targetClientId });
+  try {
+    await assert.rejects(api.migrateLegacyClientMigration({ ...f.input, candidateId: candidate.candidateId!, migrationId: crypto.randomUUID() }, {
+      ...f.dependencies, onProgress: () => assert.fail('未持有目标库锁不能开始迁移'),
+    }), /已有 CodeFlow client/u);
+    assert.equal(fs.existsSync(path.join(f.dataDir, 'legacy-client-migration-journal.json')), false);
+  } finally { lock.release(); }
+});
+
+for (const scenario of ['historical', 'with-default', 'resume', 'ambiguous', 'conflicting-metadata', 'malformed-alias'] as const) {
+  test(`历史账号命名空间迁移 ${scenario}`, async t => {
+    const f = fixture(t), { discoverLegacyClientMigration, migrateLegacyClientMigration } = await service();
+    const current = 'acct_newproduction';
+    const alias = scenario === 'malformed-alias' ? '../outside' : namespace;
+    const requests: string[] = [];
+    let wrongAccount = false;
+    const server = createServer((request, response) => {
+      requests.push(request.url!);
+      request.resume();
+      if (request.method !== 'POST' || request.headers.authorization !== `Bearer ${apiKey}`) {
+        response.writeHead(403).end(); return;
+      }
+      response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true,
+        ...(wrongAccount ? { accountNamespace: 'acct_differentuser' } : { accountNamespace: current, legacyAccountNamespace: alias }) }));
+    });
+    t.after(() => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())));
+    await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
+    const port = (server.address() as { port: number }).port;
+    fs.writeFileSync(path.join(f.sourceDir, 'config.json'), JSON.stringify({ apiKey, serverWs: `ws://127.0.0.1:${port}/ws/client`, clientId }));
+    if (scenario === 'with-default' || scenario === 'ambiguous') {
+      fs.writeFileSync(path.join(f.sourceDir, 'codeflowai.db'), 'unowned default fixture');
+    }
+    if (scenario === 'ambiguous') {
+      const next = path.join(f.sourceDir, 'client-dbs', current, 'codeflowai.db');
+      fs.mkdirSync(path.dirname(next));
+      fs.writeFileSync(`${next}.meta.json`, JSON.stringify({ accountNamespace: current }));
+      fs.writeFileSync(next, 'second source fixture');
+    }
+    if (scenario === 'conflicting-metadata') {
+      const meta = JSON.parse(fs.readFileSync(`${f.dbPath}.meta.json`, 'utf8'));
+      fs.writeFileSync(`${f.dbPath}.meta.json`, JSON.stringify({ ...meta, accountNamespace: 'acct_anotheraccount' }));
+    }
+    const deps = { homeDir: f.homeDir };
+    if (scenario === 'ambiguous' || scenario === 'conflicting-metadata' || scenario === 'malformed-alias') {
+      const code = scenario === 'ambiguous' ? 'SOURCE_ACCOUNT_AMBIGUOUS'
+        : scenario === 'conflicting-metadata' ? 'SOURCE_IDENTITY_CHANGED' : 'SOURCE_ACCOUNT_CONTEXT_INVALID';
+      await assert.rejects(discoverLegacyClientMigration(f.input, deps), { code });
+      assert.deepEqual(fs.readdirSync(f.dataDir), []);
+      return;
+    }
+    history(f.db);
+    const found = await discoverLegacyClientMigration(f.input, deps);
+    assert.ok(found.candidateId);
+    assert.equal(found.workspaceCount, 1);
+    const request = { ...f.input, candidateId: found.candidateId, migrationId: crypto.randomUUID() };
+    if (scenario === 'resume') {
+      await assert.rejects(migrateLegacyClientMigration(request, { ...deps, onProgress: progress => {
+        if (progress.stage === 'convert') throw new Error('fixture interrupted');
+      } }), /fixture interrupted/u);
+      wrongAccount = true;
+      assert.equal((await discoverLegacyClientMigration(f.input, deps)).resume, true);
+      await assert.rejects(migrateLegacyClientMigration(request, deps), { code: 'SOURCE_ACCOUNT_CHANGED' });
+      assert.equal(fs.existsSync(path.join(f.dataDir, 'codeflowai.db')), false);
+      wrongAccount = false;
+    }
+    const result = await migrateLegacyClientMigration(request, deps);
+    assert.equal(result.completed, true);
+    assert.equal(result.accountSource?.sourceClientId, clientId);
+    const migrated = f.open(path.join(f.workspacePath, '.codeflow', 'workspace.db'));
+    const event = migrated.prepare('SELECT event_json FROM conversation_events WHERE seq=700').get() as { event_json: string };
+    assert.equal(JSON.parse(event.event_json).payload.text, '原文 old-client:one 不得替换');
+    assert.equal(f.db.prepare('SELECT count(*) AS count FROM threads').get()!.count, 1);
+    if (scenario === 'with-default') assert.equal(fs.readFileSync(path.join(f.sourceDir, 'codeflowai.db'), 'utf8'), 'unowned default fixture');
+    assert.deepEqual(requests, Array(scenario === 'resume' ? 5 : 3).fill('/api/client-db/startup-context?legacyMigration=1'));
+  });
+}
 
 /** 使用物理临时路径，避免 macOS 路径别名影响真实磁盘迁移校验。 */
 function fixture(t: test.TestContext, initialize: (db: SqliteDb) => void = migrateClientDb) {
@@ -563,13 +695,29 @@ test('严格工作流归属验收在发布前拒绝无法映射的本机范围',
   assert.equal((f.db.prepare("SELECT workspace_id FROM orch_instances WHERE id='instance'").get() as { workspace_id: string }).workspace_id, 'old-client:one');
 });
 
-for (const layout of ['legacy', 'current', 'both']) test(`已完成迁移会先备份并可重复修复实际工作区库（${layout}）`, async t => {
+for (const layout of ['legacy', 'current', 'both', 'late-resume']) test(`已完成迁移会先备份并可重复修复实际工作区库（${layout}）`, async t => {
   const f = fixture(t), { discoverLegacyClientMigration, migrateLegacyClientMigration, clearLegacyMigrationCredentials } = await service();
   orchestrationHistory(f.db);
   f.db.prepare("UPDATE orch_instances SET runtime_config_json=? WHERE id='instance'")
     .run(JSON.stringify({ executionProfileScope: { scopeType: 'local_workspace', scopeId: 'old-client:one' }, keep: 'untouched' }));
   const candidate = await discoverLegacyClientMigration(f.input, f.dependencies), migrationId = crypto.randomUUID();
-  await migrateLegacyClientMigration({ ...f.input, candidateId: candidate.candidateId!, migrationId }, f.dependencies);
+  const request = { ...f.input, candidateId: candidate.candidateId!, migrationId };
+  let release: (() => void) | undefined;
+  let lateResume: Promise<PromiseSettledResult<Awaited<ReturnType<typeof migrateLegacyClientMigration>>>[]> | undefined;
+  if (layout === 'late-resume') {
+    await assert.rejects(migrateLegacyClientMigration(request, { ...f.dependencies,
+      onProgress: () => { throw new Error('fixture interrupted'); },
+    }), /fixture interrupted/u);
+    let entered!: () => void;
+    const waiting = new Promise<void>(resolve => { entered = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    lateResume = Promise.allSettled([migrateLegacyClientMigration(request, { ...f.dependencies, resolveNamespace: async () => {
+      entered(); await gate; return namespace;
+    } })]);
+    t.after(() => { release?.(); });
+    await waiting;
+  }
+  await migrateLegacyClientMigration(request, f.dependencies);
   const movedWorkspace = `${f.workspacePath}-moved`;
   fs.renameSync(f.workspacePath, movedWorkspace);
   const app = f.open(path.join(f.dataDir, 'codeflowai.db'));
@@ -587,7 +735,10 @@ for (const layout of ['legacy', 'current', 'both']) test(`已完成迁移会先�
     fs.copyFileSync(workspaceDb, legacyCopy);
   }
 
-  const completed = await discoverLegacyClientMigration(f.input, f.dependencies);
+  release?.();
+  const late = (await lateResume)?.[0];
+  if (late?.status === 'rejected') throw late.reason;
+  const completed = late?.value ?? await discoverLegacyClientMigration(f.input, f.dependencies);
   assert.equal(completed.completed, true);
   const repaired = f.open(workspaceDb);
   const runtimeConfig = JSON.parse((repaired.prepare("SELECT runtime_config_json FROM orch_instances WHERE id='instance'").get() as { runtime_config_json: string }).runtime_config_json);
@@ -1449,8 +1600,9 @@ test('分库全局事件序号冲突会失败而不是发布两个互相重叠�
   assert.equal(fs.existsSync(path.join(f.dataDir, 'codeflowai.db')), false);
 });
 
-test('已构建Worker修复实际分库，真实Client重开仍能读取历史、需求和实例', { timeout: 40_000 }, async t => {
+test('已构建Worker迁移历史账号库，真实Client重开仍能读取历史、需求和实例', { timeout: 40_000 }, async t => {
   const f = fixture(t, initializeLegacy83); history(f.db);
+  fs.writeFileSync(path.join(f.sourceDir, 'codeflowai.db'), 'unowned default fixture');
   const legacyScope = { scopeType: 'local_workspace', scopeId: `${clientId}:one` };
   f.db.prepare(`INSERT INTO orch_instances(id,workspace_id,workflow_id,workflow_snapshot_json,intake_snapshot_json,runtime_config_json,status,created_at,updated_at)
     VALUES('instance',?,'workflow',?,?,?,'completed',1,2)`)
@@ -1463,10 +1615,11 @@ test('已构建Worker修复实际分库，真实Client重开仍能读取历史�
   const requests: string[] = [], children = new Map<ChildProcess, Promise<number | null>>();
   const server = createServer((request, response) => {
     requests.push(request.url!); request.resume();
-    if (request.method !== 'POST' || request.url !== '/api/client-db/startup-context' || request.headers.authorization !== `Bearer ${apiKey}`) {
+    if (request.method !== 'POST' || request.url !== '/api/client-db/startup-context?legacyMigration=1' || request.headers.authorization !== `Bearer ${apiKey}`) {
       response.writeHead(403).end(); return;
     }
-    response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true, accountNamespace: namespace }));
+    response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true,
+      accountNamespace: 'acct_newproduction', legacyAccountNamespace: namespace }));
   });
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
   const port = (server.address() as { port: number }).port;
@@ -1497,7 +1650,12 @@ test('已构建Worker修复实际分库，真实Client重开仍能读取历史�
     assert.equal(code, 0, stderr); assert.ok(result); return result;
   };
   const identity = { deviceId: targetDeviceId, createdAt: new Date().toISOString(), publicKeyBase64: 'test-public-key' };
-  const restoreAccount = async (): Promise<never> => { throw Object.assign(new Error('TEST_ACCOUNT_OFFLINE'), { code: 'TEST_ACCOUNT_OFFLINE' }); };
+  let accountChecks = 0;
+  const restoreAccount = async (source: { sourceClientId: string }): Promise<never> => {
+    assert.equal(source.sourceClientId, clientId);
+    accountChecks++;
+    throw Object.assign(new Error('TEST_ACCOUNT_OFFLINE'), { code: 'TEST_ACCOUNT_OFFLINE' });
+  };
   try {
     const owner = createLegacyClientMigration({ dataDir: f.dataDir, workerEntry, identity, execute, restoreAccount });
     const preparation = owner.prepare(); await owner.whenDiscovered();
@@ -1558,7 +1716,8 @@ test('已构建Worker修复实际分库，真实Client重开仍能读取历史�
       assert.notEqual(reopened.snapshot().status, 'failed', JSON.stringify(reopened.snapshot()));
       await next; assert.equal(reopened.snapshot().status, 'running'); assert.equal(migrateCount, 1); await reopened.stop();
     }
-    assert.ok(requests.length >= 3); assert.ok(requests.every(url => url === '/api/client-db/startup-context'));
+    assert.ok(requests.length >= 3); assert.ok(requests.every(url => url === '/api/client-db/startup-context?legacyMigration=1'));
+    assert.equal(accountChecks, 1);
   } finally {
     for (const [child, closed] of children) { if (child.exitCode === null && child.signalCode === null) child.kill(); await bounded(closed, 'TEST_CHILD_CLEANUP_TIMEOUT'); }
     server.closeAllConnections(); await bounded(new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())), 'TEST_SERVER_CLOSE_TIMEOUT');

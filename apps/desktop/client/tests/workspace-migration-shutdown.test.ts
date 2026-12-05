@@ -101,7 +101,7 @@ if (${JSON.stringify(scenario)} === 'unclosed') {
   let socket: WebSocket | undefined, childExit: number | null | undefined, output = "";
   const server = http.createServer((req, res) => {
     const body = req.url?.startsWith("/api/orch/default-bundle") ? { ok: true, bundle }
-      : req.url === "/api/client-db/startup-context" ? { ok: true, accountNamespace: "acct_d18shutdown" } : { ok: true, tasks: [], serverNow: Date.now() };
+      : req.url === "/api/client-db/startup-context?legacyMigration=1" ? { ok: true, accountNamespace: "acct_d18shutdown" } : { ok: true, tasks: [], serverNow: Date.now() };
     res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
   });
   const wss = new WebSocketServer({ server });

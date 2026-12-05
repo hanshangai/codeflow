@@ -25,6 +25,9 @@ type DesktopClientDbMeta = {
   initializationState: "pending" | "ready";
 };
 
+type AccountDbStartupResponse = ClientDbStartupContextResponseBody & { legacyAccountNamespace?: string };
+const TRANSACTION_SUFFIXES = ["-wal", "-shm", "-journal"];
+
 export type ClientDeviceIdentityRegistration = {
   deviceId: string;
   authMode: "runtime" | "local";
@@ -35,9 +38,10 @@ export type ClientDbStartupContext = {
   accountNamespace: string | null;
   dbPath: string;
   explicitDbPath: boolean;
+  accountSelection?: { currentPath: string; legacyPath: string };
 };
 
-/** 桌面使用壳目录；远程 Client 只向 Server 解析账号目录，不读取旧数据。 */
+/** 桌面使用壳目录；普通 Client 在认证后保留唯一匹配的既有账号库。 */
 export async function resolveClientDbStartupContext(input: {
   config: ClientConfig;
   clientVersion: string | null;
@@ -51,8 +55,73 @@ export async function resolveClientDbStartupContext(input: {
   const startupContext = await fetchStartupContext({
     config: input.config, httpBase: toHttpBaseFromWsUrl(input.config.serverWsUrl), clientVersion: input.clientVersion,
   });
-  const accountNamespace = normalizeAccountNamespace(startupContext.accountNamespace);
-  return { accountNamespace, dbPath: resolveClientDbPath(explicitDbPath ? null : accountNamespace), explicitDbPath };
+  const current = normalizeAccountNamespace(startupContext.accountNamespace);
+  const legacy = Object.hasOwn(startupContext, "legacyAccountNamespace") ? normalizeAccountNamespace(startupContext.legacyAccountNamespace) : current;
+  if (explicitDbPath) {
+    const dbPath = path.resolve(resolveClientDbPath());
+    inspectPlainDbFiles(dbPath);
+    const meta = readStorageMetaIfExists(resolveMetaPath(dbPath));
+    const accountNamespace = meta?.accountNamespace === legacy ? legacy : current;
+    if (meta) assertPlainMetaAccount(meta, accountNamespace, resolveMetaPath(dbPath));
+    return { accountNamespace, dbPath, explicitDbPath };
+  }
+
+  const currentPath = resolveClientDbPath(current);
+  const legacyPath = resolveClientDbPath(legacy);
+  const accountSelection = { currentPath, legacyPath };
+  const dbPath = selectAccountDbPath(accountSelection);
+  if (dbPath !== currentPath) {
+    const metaPath = resolveMetaPath(legacyPath);
+    const meta = readStorageMetaIfExists(metaPath);
+    if (!meta) {
+      if (!statIfPresent(legacyPath)) throw storageError("CLIENT_DB_STORAGE_FILE_MISSING", "历史数据库仅剩事务文件。");
+      throw storageError("CLIENT_DB_STORAGE_OWNERSHIP_UNKNOWN", "历史数据库缺少账号归属元数据。");
+    }
+    assertPlainMetaAccount(meta, legacy, metaPath);
+    return { accountNamespace: legacy, dbPath, explicitDbPath, accountSelection };
+  }
+  return { accountNamespace: current, dbPath, explicitDbPath, accountSelection };
+}
+
+/** 使用同一对已认证路径作唯一性判定，不扫描其他账号目录。 */
+function selectAccountDbPath({ currentPath, legacyPath }: NonNullable<ClientDbStartupContext["accountSelection"]>): string {
+  const hasCurrent = inspectPlainDbFiles(currentPath);
+  if (legacyPath === currentPath || !inspectPlainDbFiles(legacyPath)) return currentPath;
+  if (hasCurrent) throw storageError("CLIENT_DB_STORAGE_ACCOUNT_AMBIGUOUS", "当前和历史账号库同时存在，请核对后显式指定数据库路径。");
+  return legacyPath;
+}
+
+/** 区分真实缺失、不可读和链接，防止误建空库或通过链接打开其他库。 */
+function statIfPresent(filePath: string): fs.Stats | null {
+  try { return fs.lstatSync(filePath); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; }
+}
+
+/** 账号库及其元数据、事务文件必须是独立普通文件。 */
+function inspectPlainDbFiles(dbPath: string): boolean {
+  let directory = path.dirname(path.resolve(dbPath));
+  let stat = statIfPresent(directory);
+  while (!stat) {
+    const parent = path.dirname(directory);
+    if (parent === directory) throw storageError("CLIENT_DB_STORAGE_PATH_UNSAFE", `账号库根目录缺失：${directory}`);
+    directory = parent;
+    stat = statIfPresent(directory);
+  }
+  const physical = fs.realpathSync.native(directory);
+  // macOS 的系统目录别名允许解析到 /private 下的同一层级。
+  const expected = process.platform === "darwin" && /^\/(?:tmp|var|etc)(?:\/|$)/u.test(directory) ? `/private${directory}` : directory;
+  const sameDirectory = process.platform === "win32" ? physical.toLowerCase() === expected.toLowerCase() : physical === expected;
+  const systemAlias = expected !== directory && /^\/(?:tmp|var|etc)$/u.test(directory) && stat.isSymbolicLink();
+  if ((!stat.isDirectory() && !systemAlias) || !sameDirectory) throw storageError("CLIENT_DB_STORAGE_PATH_UNSAFE", `账号库目录不安全：${directory}`);
+  let present = false;
+  for (const suffix of ["", ".meta.json", ...TRANSACTION_SUFFIXES]) {
+    const filename = dbPath + suffix;
+    const stat = statIfPresent(filename);
+    if (!stat) continue;
+    if (!stat.isFile() || stat.nlink !== 1) throw storageError("CLIENT_DB_STORAGE_PATH_UNSAFE", `账号库文件不安全：${filename}`);
+    present = true;
+  }
+  return present;
 }
 
 /** 准备普通 SQLite 的本地所有权或账号绑定，不导入旧库。 */
@@ -134,6 +203,10 @@ export function assertExistingDesktopClientDbStorage(dbPath: string): void {
 
 /** 账号库匹配原归属；仅未登记设备的 pending 空库允许沿首次初始化重试。 */
 function preparePlainClientDbStorage(input: { dbPath: string; startupContext: ClientDbStartupContext }): void {
+  const selection = input.startupContext.accountSelection;
+  if (selection) {
+    if (selectAccountDbPath(selection) !== input.dbPath) throw storageError("CLIENT_DB_STORAGE_SELECTION_CHANGED", "账号库选库结果已变化，请重新启动。");
+  } else inspectPlainDbFiles(input.dbPath);
   const accountNamespace = requireAccountNamespace(input.startupContext);
   const metaPath = resolveMetaPath(input.dbPath);
   const meta = readStorageMetaIfExists(metaPath);
@@ -213,8 +286,8 @@ async function fetchStartupContext(input: {
   config: ClientConfig;
   httpBase: string;
   clientVersion: string | null;
-}): Promise<ClientDbStartupContextResponseBody> {
-  return await postJson<ClientDbStartupContextResponseBody>(input.httpBase, "/api/client-db/startup-context", input.config.apiKey, {
+}): Promise<AccountDbStartupResponse> {
+  return await postJson<AccountDbStartupResponse>(input.httpBase, "/api/client-db/startup-context?legacyMigration=1", input.config.apiKey, {
     clientVersion: input.clientVersion, platform: process.platform, arch: process.arch,
   });
 }

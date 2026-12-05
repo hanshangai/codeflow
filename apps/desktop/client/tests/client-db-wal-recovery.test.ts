@@ -169,7 +169,7 @@ for (const scope of ["desktop", "account"] as const) {
     fs.writeFileSync(retainedPath, Buffer.alloc(0));
     fs.linkSync(retainedPath, dbPath);
     const metadata = fs.readFileSync(`${dbPath}.meta.json`);
-    await assert.rejects(() => prepareClientDbSecurity(input), { code: "CLIENT_DB_STORAGE_FORMAT_MISMATCH" });
+    await assert.rejects(() => prepareClientDbSecurity(input), { code: scope === "account" ? "CLIENT_DB_STORAGE_PATH_UNSAFE" : "CLIENT_DB_STORAGE_FORMAT_MISMATCH" });
     assert.equal(fs.statSync(dbPath).size, 0);
     assert.equal(fs.statSync(retainedPath).size, 0);
     assert.deepEqual(fs.readFileSync(`${dbPath}.meta.json`), metadata);
