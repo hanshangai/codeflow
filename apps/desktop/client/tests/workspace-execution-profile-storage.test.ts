@@ -498,3 +498,11 @@ for (const kind of ["application", "foreign", "future", "unmarked", "view", "mar
     } finally { db.close(); }
   });
 }
+
+test("writer 许可下工作区连接保留短暂等待", t => {
+  const f = fixture(t);
+  f.db.configureLegacyAccessGuard(() => {});
+  const view = f.db.forWorkspace(f.aId);
+  const timeout = view.withWorkspaceCoreRepos(f.aId, () => view.db.pragma("busy_timeout", { simple: true }));
+  assert.equal(timeout, 25);
+});

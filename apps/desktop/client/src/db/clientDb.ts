@@ -299,6 +299,8 @@ export function openClientDb(opts?: {
       });
     } finally { finishWorkspaceOperation(workspaceId, release); }
   };
+  /** writer 许可下的工作区连接保留短暂等待：容忍跨线程瞬时锁竞争，超时仍显式失败。 */
+  const WORKSPACE_SQLITE_BUSY_TIMEOUT_MS = 25;
   /** 每次同步开关工作区库；只有未关闭资源留在原 ClientDb 生命周期内。 */
   const withWorkspaceDb = <T>(workspaceId: WorkspaceId, operation: (database: SqliteDb) => T,
     options?: { readonly?: boolean; existingFile?: TaskFileIdentity; operationId?: string | null; defer?: boolean; task?: boolean; core?: boolean; includeDeleted?: boolean; whenMissing?: () => T }): T => {
@@ -352,21 +354,18 @@ export function openClientDb(opts?: {
         writeWorkspaceCodeflowaiFile(directory, "workspace.db", Buffer.alloc(0), { onlyIfMissing: true });
       }
       const main = before[0] ?? inspectWorkspaceCodeflowaiFile(directory, "workspace.db")!;
-      /** 副作用前后保持同一物理主库，既有 sidecar 同样不得被替换。 */
+      /** 只固定主库物理身份；旁文件可被 SQLite 回收/重建，仅校验安全类型。 */
       verify = (): void => {
         const registered = options?.includeDeleted ? workspaces.getIncludingDeleted(workspaceId) : workspaces.get(workspaceId);
         if (!registered || registered.path !== workspace.path) throw new Error("WORKSPACE_PROFILE_REGISTRATION_CHANGED");
-        const currentFiles = inspectWorkspaceCodeflowaiFiles(directory, names);
-        for (let index = 0; index < names.length; index++) {
-          const current = currentFiles[index];
-          const expected = index === 0 ? main : before[index];
-          if (expected && current && (!isWorkspaceCodeflowaiFileDeviceMatch(expected.dev, current.dev) || expected.ino !== current.ino)
-            || index === 0 && !current) throw new Error("WORKSPACE_PROFILE_FILE_REPLACED");
+        const [currentMain] = inspectWorkspaceCodeflowaiFiles(directory, names);
+        if (!currentMain || !isWorkspaceCodeflowaiFileDeviceMatch(main.dev, currentMain.dev) || main.ino !== currentMain.ino) {
+          throw new Error("WORKSPACE_PROFILE_FILE_REPLACED");
         }
       };
       verify();
       profileDb = openSqliteDb(main.path, { readonly: options?.readonly, fileMustExist: true,
-        busyTimeoutMs: legacyAccessGuard ? 0 : undefined, assertAccess: () => legacyAccessGuard?.(),
+        busyTimeoutMs: legacyAccessGuard ? WORKSPACE_SQLITE_BUSY_TIMEOUT_MS : undefined, assertAccess: () => legacyAccessGuard?.(),
         statementCacheSize: opts?.workspaceConnectionCache ? 256 : 0,
         onInitializationCleanupFailure: close => { unclosed = close; } });
       verify();
