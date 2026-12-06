@@ -6,6 +6,7 @@ import test from "node:test";
 
 import { renderWorkspaceKnowledgeChatPrompt, resolveWorkspaceKnowledgeChatContext, resolveWorkspaceKnowledgeReadiness } from "../src/app/workspaceKnowledgeChatContext.ts";
 import { KnowledgeAssetStore, knowledgeCategoryNodes } from "../src/knowledge/knowledgeAssetStore.ts";
+import { executeKnowledgeAssetReadTool } from "../src/knowledge/knowledgeAssetTools.js";
 import { defaultCodeflowaiConfig, writeCodeflowaiConfig } from "../src/codeflowai/codeflowaiConfig.js";
 
 test("普通会话知识入口和提示词随文档根配置变化", t => {
@@ -56,7 +57,8 @@ test("存在已采用规格时，普通会话自动注册资产读取和修改�
     assert.equal(context.status, "ready");
     assert.equal(context.runtimeMode, "project_assets_v1");
     assert.deepEqual(context.requiredWorkspaceSkills, []);
-    assert.equal(context.specifications?.rules[0]?.nodeId, "spec-global");
+    assert.doesNotMatch(context.systemRule!, /已采用规格：按项目约束实现与验证/);
+    assert.match(context.systemRule!, /knowledge\.rules\.read/);
     const toolIds = context.knowledgeAssetTools?.tools.map(tool => tool.toolId) ?? [];
     assert.ok(toolIds.includes("knowledge.search"));
     assert.ok(toolIds.includes("knowledge.change.propose"));
@@ -98,7 +100,7 @@ test("项目资产文件损坏时知识上下文显式失败", () => {
   }
 });
 
-test("设计阶段自动提供已采用的局部规格，快照绑定实际正文而不是只提供目录", t => {
+test("文件引用只提供目标提示，按需读取后返回正式局部规格", t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "knowledge-design-scope-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const store = new KnowledgeAssetStore(root);
@@ -107,24 +109,40 @@ test("设计阶段自动提供已采用的局部规格，快照绑定实际正�
   }] }, null);
   const revision = store.saveDocument({ nodeId: "backend-rules", content: "前置失败时不得继续入账。", sources: [], origin: "manual", expectedHash: null, adopt: true });
   const context = resolveWorkspaceKnowledgeChatContext({ workspacePath: root, engine: "codex", paths: ["src/server"] });
-  assert.match(context.systemRule!, /前置失败时不得继续入账/);
+  assert.doesNotMatch(context.systemRule!, /前置失败时不得继续入账/);
   assert.match(context.systemRule!, /src\/server/);
-  assert.equal(context.specifications?.rules[0]?.revisionId, revision.id);
-  assert.equal(context.specifications?.rules[0]?.contentHash, revision.contentHash);
+  const output = executeKnowledgeAssetReadTool(store, "knowledge.rules.read", { paths: ["src/server"] }).output as ReturnType<KnowledgeAssetStore["rules"]>;
+  assert.equal(output.rules[0]?.revisionId, revision.id);
+  assert.equal(output.rules[0]?.contentHash, revision.contentHash);
   assert.ok(context.knowledgeAssetTools?.tools.some(tool => tool.toolId === "knowledge.acceptance.record"));
 });
 
-test("未知任务范围只提供局部索引，多个大型模块规则不阻断无关会话", t => {
+test("超过五万字符的工作区仍可开场，需要规格时才校验长度", t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "knowledge-many-scopes-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const store = new KnowledgeAssetStore(root);
-  store.saveTree({ schemaVersion: 3, instructions: "", nodes: [...knowledgeCategoryNodes(), ...[0, 1, 2].map(index => ({
-    id: `scope-${index}`, parentId: "knowledge-specifications", title: `模块 ${index}`, orderKey: String(index), summary: "", tags: [], instructions: "", sourceScope: [], appliesTo: [`module-${index}`], contentMode: "generated" as const,
-  }))] }, null);
-  for (const index of [0, 1, 2]) store.saveDocument({ nodeId: `scope-${index}`, content: "局部要求。".repeat(1920), sources: [], origin: "manual", expectedHash: null, adopt: true });
-  const unknown = createContext(root);
-  assert.equal(unknown.specifications?.rules.length, 0);
-  assert.equal(unknown.specifications?.scoped.length, 3);
-  const matched = resolveWorkspaceKnowledgeChatContext({ workspacePath: root, engine: "codex", paths: ["module-0/file.ts"] });
-  assert.deepEqual(matched.specifications?.rules.map(rule => rule.nodeId), ["scope-0"]);
+  const update = (length: number) => store.saveDocument({ nodeId: "spec-global", content: "规".repeat(length), sources: [], origin: "manual", expectedHash: store.currentHash("spec-global"), adopt: true });
+  adoptSpecification(store, "规".repeat(50_000));
+  assert.equal(store.rules().rules[0]?.content.length, 50_000);
+  update(50_001);
+  assert.equal(createContext(root).status, "ready");
+  assert.throws(() => executeKnowledgeAssetReadTool(store, "knowledge.rules.read", {}), /本次适用规格超过 50000 字符/);
+});
+
+test("确认已超限后不再读取剩余规格正文", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "knowledge-stop-at-limit-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const store = new KnowledgeAssetStore(root);
+  adoptSpecification(store, "规".repeat(50_001));
+  const tree = store.readTree();
+  store.saveTree({ ...tree.tree, nodes: [...tree.tree.nodes, {
+    id: "spec-later", parentId: "knowledge-specifications", title: "后续规格", orderKey: "1", summary: "",
+    instructions: "", tags: [], sourceScope: [], contentMode: "generated",
+  }] }, tree.hash);
+  store.saveDocument({ nodeId: "spec-later", content: "后续规则", sources: [], origin: "manual", expectedHash: null, adopt: true });
+  const readRevision = store.readRevision.bind(store);
+  const observed = t.mock.method(store, "readRevision", readRevision);
+
+  assert.throws(() => store.rules(), { code: "KNOWLEDGE_SPECIFICATION_LIMIT_EXCEEDED" });
+  assert.deepEqual(observed.mock.calls.map(call => call.arguments[0]), ["spec-global"]);
 });

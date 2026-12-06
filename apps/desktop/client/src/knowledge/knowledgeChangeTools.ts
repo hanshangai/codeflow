@@ -1,10 +1,11 @@
-import type { ConversationEventInput, EngineType, ThreadId, TurnId, WorkspaceId } from "@codeflowai/shared";
-import { KnowledgeAssetStore } from "./knowledgeAssetStore.js";
+import { KNOWLEDGE_SPECIFICATION_CHAR_LIMIT, type ConversationEventInput, type EngineType, type ThreadId, type TurnId, type WorkspaceId } from "@codeflowai/shared";
+import { KnowledgeAssetStore, KnowledgeSpecificationLimitError } from "./knowledgeAssetStore.js";
 import { KnowledgeChangeStore } from "./knowledgeChangeStore.js";
 import { KnowledgeAssetError } from "./knowledgeAssetFiles.js";
 import { executeKnowledgeAssetReadTool, knowledgeTool } from "./knowledgeAssetTools.js";
 import type { HostToolExecutionResult } from "../engines/threadSession.js";
 import type { createKnowledgeSpecificationTurn } from "./knowledgeSpecificationTurn.js";
+import { logger } from "../logger.js";
 
 export const KNOWLEDGE_CHANGE_RULE = [
   "发现知识与代码、已确认需求不一致时，读取当前节点与直接证据，用 knowledge.change.propose 保存完整修改建议。",
@@ -29,28 +30,59 @@ export function buildKnowledgeChangeTool() {
   });
 }
 
-/** 使用平台消息做轻量提示，不创建审批交互请求或改变流程控制状态。 */
+/** 同一回合只记录一次超限告警，工具仍返回本次读取的失败详情。 */
+export function createKnowledgeSpecificationLimitReporter(input: {
+  workspaceId: string; threadId: string; turnId: string; engine: EngineType; requestId?: string;
+  emit: (event: ConversationEventInput) => void;
+}): (error: KnowledgeSpecificationLimitError) => HostToolExecutionResult {
+  let reported = false;
+  return error => {
+    if (!reported) {
+      const text = `适用规格正文已读取 ${error.readChars} 字符，超过 ${KNOWLEDGE_SPECIFICATION_CHAR_LIMIT} 字符上限。本次规格读取未完成，会话继续执行。可缩小适用范围或精简全局规则后重读。`;
+      logger.error("workspace-knowledge", "适用规格超限，本次读取未完成", {
+        code: error.code, requestId: input.requestId ?? input.turnId, workspaceId: input.workspaceId,
+        threadId: input.threadId, turnId: input.turnId, rootCause: error.message,
+        readChars: error.readChars, limitChars: KNOWLEDGE_SPECIFICATION_CHAR_LIMIT, pathCount: error.pathCount,
+      });
+      input.emit({ ts: Date.now(), workspaceId: input.workspaceId as WorkspaceId, threadId: input.threadId as ThreadId,
+        engine: input.engine, type: "system.notice", payload: { level: "warning", text } });
+      reported = true;
+    }
+    return { ok: false, code: error.code, message: error.message,
+      output: { specificationsLoaded: false, readChars: error.readChars, limitChars: KNOWLEDGE_SPECIFICATION_CHAR_LIMIT, continueCurrentTask: true } };
+  };
+}
+
+/** 使用平台消息做轻量提示，超限返回失败结果但允许回合继续。 */
 export function createKnowledgeSuggestionTurn(input: {
   store: KnowledgeAssetStore; workspaceId: string; threadId: string; turnId: string; engine: EngineType;
   origin: "chat" | "workflow"; canPropose: boolean; isActive: () => boolean;
   emit: (event: ConversationEventInput) => void;
   specificationTurn?: ReturnType<typeof createKnowledgeSpecificationTurn> | null;
+  requestId?: string;
 }) {
   const changes = new Map<string, string>();
   let revision = 0;
+  const reportSpecificationLimit = createKnowledgeSpecificationLimitReporter(input);
   return {
+    reportSpecificationLimit,
     execute(toolId: string, raw: unknown): HostToolExecutionResult {
-      if (toolId === "knowledge.acceptance.record") {
-        if (!input.specificationTurn) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_REQUIRED", "当前回合尚未提供可追踪规格，不能记录验收依据", 400);
-        return input.specificationTurn.record(raw);
-      }
       if (toolId !== "knowledge.change.propose") {
-        const result = executeKnowledgeAssetReadTool(input.store, toolId, raw);
-        if (toolId === "knowledge.rules.read" && result.ok && input.specificationTurn) {
-          const value = raw as { paths?: string[] };
-          input.specificationTurn.recordRules(result.output as ReturnType<KnowledgeAssetStore["rules"]>, value.paths ?? []);
+        try {
+          if (toolId === "knowledge.acceptance.record") {
+            if (!input.specificationTurn) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_REQUIRED", "当前回合尚未提供可追踪规格，不能记录验收依据", 400);
+            return input.specificationTurn.record(raw);
+          }
+          const result = executeKnowledgeAssetReadTool(input.store, toolId, raw);
+          if (toolId === "knowledge.rules.read" && result.ok && input.specificationTurn) {
+            const rules = result.output as ReturnType<KnowledgeAssetStore["rules"]>;
+            input.specificationTurn.recordRules(rules, rules.paths ?? []);
+          }
+          return result;
+        } catch (error) {
+          if (!(error instanceof KnowledgeSpecificationLimitError) || !input.isActive()) throw error;
+          return reportSpecificationLimit(error);
         }
-        return result;
       }
       if (!input.canPropose) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_PERMISSION_DENIED", "当前回合没有提交知识修改建议的可信身份", 403);
       if (!input.isActive()) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INTERRUPTED", "回合已停止，本次建议未保存");

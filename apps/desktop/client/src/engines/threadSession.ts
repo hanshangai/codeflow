@@ -15,6 +15,7 @@ import type {
   TurnId,
   WorkspaceId,
 } from "@codeflowai/shared";
+import { KNOWLEDGE_SPECIFICATION_LIMIT_EXCEEDED } from "@codeflowai/shared";
 import type { SharedWorkspaceToolExecutionContext } from "../app/sharedWorkspaceToolPolicy.js";
 import { types } from "node:util";
 import { createHash } from "node:crypto";
@@ -236,6 +237,11 @@ export type TurnTimeoutPolicy =
       /** 引擎级无活动超时：仅在当前没有 provider-native active tool/subagent 时生效。 */
       engineIdleTimeoutMs: number;
     };
+
+/** 规格超限已由宿主显示警告，可继续本轮且不消耗连续失败次数。 */
+export function isNonBlockingSpecificationToolFailure(toolId: string, code: string | null | undefined): boolean {
+  return code === KNOWLEDGE_SPECIFICATION_LIMIT_EXCEEDED && (toolId === "knowledge.rules.read" || toolId === "knowledge.acceptance.record");
+}
 
 export type PreparedCodexSkillInput = {
   kind: "codex-skills";

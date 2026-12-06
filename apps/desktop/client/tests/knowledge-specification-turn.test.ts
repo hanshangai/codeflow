@@ -7,6 +7,7 @@ import test from "node:test";
 import type { ConversationEventInput } from "@codeflowai/shared";
 import { KnowledgeAssetStore, knowledgeCategoryNodes } from "../src/knowledge/knowledgeAssetStore.js";
 import { createKnowledgeSpecificationTurn } from "../src/knowledge/knowledgeSpecificationTurn.js";
+import { createKnowledgeSuggestionTurn } from "../src/knowledge/knowledgeChangeTools.js";
 
 /** 使用真实文件资产和正式规格，事件仅替代引擎执行边界。 */
 function project(t: test.TestContext) {
@@ -42,6 +43,42 @@ test("实际提供记录包含正文指纹和适用范围，同内容读取不�
   assert.match(text, /revisionId/);
   assert.match(text, /src\/a.ts/);
   assert.doesNotMatch(text, /验证通过/);
+});
+
+test("按需读取前不记录提供事实，工具成功后才记录真实规格", t => {
+  const { store, events } = project(t);
+  const emit = (event: ConversationEventInput) => { events.push(event); };
+  const turn = createKnowledgeSpecificationTurn({ store, workspaceId: "ws", threadId: "thread", turnId: "turn", engine: "codex",
+    userRequirements: "修改失败路径", isActive: () => true, emit });
+  const tools = createKnowledgeSuggestionTurn({ store, workspaceId: "ws", threadId: "thread", turnId: "turn", engine: "codex",
+    origin: "chat", canPropose: false, isActive: () => true, emit, specificationTurn: turn });
+  turn.provided();
+  command(turn, "before", 0);
+  assert.deepEqual(events, []);
+  assert.equal(tools.execute("knowledge.rules.read", { paths: ["src/a.ts"] }).ok, true);
+  assert.equal(events.length, 1);
+  command(turn, "after", 0);
+  const result = turn.record({ checks: ["before", "after"].map(id => ({
+    nodeId: "spec", requirement: "失败时不得继续写入。", method: "测试", evidenceItemIds: [id],
+  })) });
+  assert.deepEqual(result.output.checks.map(check => check.status), ["needs_recheck", "execution_succeeded"]);
+});
+
+test("分别读取的多个范围各自符合上限，验收按原范围核对", t => {
+  const { store, turn } = project(t);
+  const tree = store.readTree();
+  store.saveTree({ ...tree.tree, nodes: [...tree.tree.nodes, {
+    id: "other", parentId: "knowledge-specifications", title: "其他模块", orderKey: "2", summary: "", instructions: "",
+    sourceScope: [], tags: [], contentMode: "generated", appliesTo: ["other"],
+  }] }, tree.hash);
+  for (const id of ["spec", "other"]) store.saveDocument({ nodeId: id, content: "规则".repeat(15_000), sources: [],
+    expectedHash: store.currentHash(id), origin: "manual", adopt: true });
+  turn.provided();
+  for (const target of ["src/a.ts", "other/b.ts"]) turn.recordRules(store.rules([target]), [target]);
+  command(turn, "multi-scope-check", 0);
+  const report = turn.record({ checks: [{ nodeId: "other", requirement: "规则", method: "测试", evidenceItemIds: ["multi-scope-check"] }] });
+  assert.equal(report.output.baselineStatus, "unchanged");
+  assert.equal(report.output.checks[0]?.status, "execution_succeeded");
 });
 
 test("验收只关联本轮真实命令事件，失败和未验证不能伪造成通过", t => {

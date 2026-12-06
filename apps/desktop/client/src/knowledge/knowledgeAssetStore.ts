@@ -4,6 +4,8 @@ import path from "node:path";
 import {
   KNOWLEDGE_CATEGORIES,
   KNOWLEDGE_DEFAULT_DOCUMENTS,
+  KNOWLEDGE_SPECIFICATION_CHAR_LIMIT,
+  KNOWLEDGE_SPECIFICATION_LIMIT_EXCEEDED,
   normalizeKnowledgeCategoryNode,
   type KnowledgeAssetDetail, type KnowledgeAssetDocument, type KnowledgeAssetImportFile,
   type KnowledgeAssetNode, type KnowledgeAssetNodeState, type KnowledgeAssetRevision,
@@ -24,6 +26,13 @@ const EXCLUDED = /^(?:\.git|\.codeflowai|\.codeflow|node_modules|\.env(?:\..*)?|
 const SECRET_FILE = /(?:^|\/)(?:credentials(?:\.[^/]*)?|id_rsa|id_ed25519|[^/]*\.(?:pem|key|p12|pfx))$/i;
 const IMPORTABLE_DOCUMENT = /\.(?:md|mdx|txt|rst|adoc)$/i;
 type SnapshotCacheEntry = { stamp: string; expiresAt: number; value: KnowledgeAssetsSnapshot };
+
+/** 保留安全的超限诊断，调用方可针对正文长度选择显式降级。 */
+export class KnowledgeSpecificationLimitError extends KnowledgeAssetError {
+  constructor(readonly readChars: number, readonly pathCount: number) {
+    super(KNOWLEDGE_SPECIFICATION_LIMIT_EXCEEDED, `本次适用规格超过 ${KNOWLEDGE_SPECIFICATION_CHAR_LIMIT} 字符，请精简全局规则或缩小适用范围`, 400);
+  }
+}
 
 /** 三个一级目录只负责用途导航，默认文档由读取入口补齐。 */
 export function knowledgeCategoryNodes(): KnowledgeAssetNode[] {
@@ -495,6 +504,13 @@ export class KnowledgeAssetStore {
     const requested = paths.map(knowledgeRelativePath);
     const tree = this.readTree(false).tree;
     const rules: ReturnType<KnowledgeAssetStore["rules"]>["rules"] = [], scoped: ReturnType<KnowledgeAssetStore["rules"]>["scoped"] = [];
+    let readChars = 0;
+    /** 加入一次正文读取结果，确认超限后立即停止访问剩余正文。 */
+    const append = (rule: typeof rules[number]) => {
+      readChars += rule.content.length;
+      if (readChars > KNOWLEDGE_SPECIFICATION_CHAR_LIMIT) throw new KnowledgeSpecificationLimitError(readChars, requested.length);
+      rules.push(rule);
+    };
     for (const node of this.scope(null, tree)) {
       if (node.contentMode === "directory" || this.category(node.id, tree) !== "specifications") continue;
       const pointer = node.contentMode === "reference" ? null : this.pointer(node.id);
@@ -504,14 +520,13 @@ export class KnowledgeAssetStore {
       if (appliesTo.length && !requested.some(file => appliesTo.some(scope => file === scope || file.startsWith(`${scope}/`) || scope.startsWith(`${file}/`)))) continue;
       if (node.contentMode === "reference") {
         const reference = this.readReference(node.id, tree);
-        rules.push({ nodeId: node.id, title: node.title, appliesTo, content: reference.content, path: reference.path, contentHash: reference.contentHash, revisionId: null });
+        append({ nodeId: node.id, title: node.title, appliesTo, content: reference.content, path: reference.path, contentHash: reference.contentHash, revisionId: null });
       } else {
         const document = this.readRevision(node.id, pointer!.revisionId);
         if (knowledgeHash(this.assetBytes(`${this.revisionRoot(node.id, pointer!.revisionId)}/revision.json`)) !== pointer!.revisionHash) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_CONFLICT", "当前知识版本元数据被外部修改，请检查合并结果");
-        rules.push({ nodeId: node.id, title: node.title, appliesTo, content: document.content, path: document.path, contentHash: document.revision.contentHash, revisionId: document.revision.id });
+        append({ nodeId: node.id, title: node.title, appliesTo, content: document.content, path: document.path, contentHash: document.revision.contentHash, revisionId: document.revision.id });
       }
     }
-    if (rules.reduce((total, rule) => total + rule.content.length, 0) > 24000) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "本次适用规格超过 24000 字符，请精简全局规则或缩小适用范围", 400);
     return { rules, scoped, ...(requested.length ? { paths: requested } : {}) };
   }
   scope(id: string | null, tree = this.readTree().tree): KnowledgeAssetNode[] {

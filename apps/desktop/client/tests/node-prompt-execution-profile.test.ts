@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import type { ArtifactOutputMode, NodePromptEnvelope, RoleDefinition } from "@codeflowai/shared";
+import type { ArtifactOutputMode, ConversationEventInput, NodePromptEnvelope, RoleDefinition } from "@codeflowai/shared";
 
 import { OrchestrationEngine } from "../src/orchestration/orchestrationEngine.ts";
 import { XmlNodePromptRenderer } from "../src/orchestration/promptRenderer.ts";
@@ -322,17 +322,30 @@ function profileNodeFixture(t: test.TestContext, options: { maxRetries?: number;
     roles: { [role.id]: { assetType: "role", assetId: role.id, definition: role, source: { authorityMode: "legacy", createdAt: 1, updatedAt: 1 } } },
     knowledgeBundles: {}, toolsets: {}, skills: {} });
   db.orchInstances.updateStatus(instance.id, "running");
-  const sent: SendMessageInput[] = [], stop = new Error("PROFILE_PROVIDER_STOP");
+  const sent: SendMessageInput[] = [], events: ConversationEventInput[] = [], stop = new Error("PROFILE_PROVIDER_STOP");
   const engine = new OrchestrationEngine({ db, threads: new ThreadStore(), sessions: {
     getOrCreate: () => ({ resolvePlatformToolTransport: () => "native-dynamic", async prepareAssistantTerminalEvents() { return { events: [], latestAssistantText: null }; },
       async sendMessage(input: SendMessageInput) { sent.push(input); throw stop; } }),
   } as any, workspaces: new Map([[workspaceId, root]]),
-    timeoutPolicy: { mode: "activity", startupTimeoutMs: 1, engineIdleTimeoutMs: 1 }, emitConversation() {}, emitRaw() {} });
+    timeoutPolicy: { mode: "activity", startupTimeoutMs: 1, engineIdleTimeoutMs: 1 },
+    emitConversation(event) { events.push(event); }, emitRaw() {} });
   const internal = engine as any;
   internal.runningInstances.set(instance.id, internal.createRunState());
-  return { db, root, sent, engine, node, instance, workspaceId,
+  return { db, root, sent, events, engine, node, instance, workspaceId,
     execute: () => internal.executeRoleNode(instance.id, node, db.orchInstances.get(instance.id)) as Promise<void> };
 }
+
+test("编排节点规格超限保留警告并派发执行", async t => {
+  const f = profileNodeFixture(t);
+  const store = new KnowledgeAssetStore(f.root);
+  fs.writeFileSync(path.join(f.root, "rules.md"), "规".repeat(50_001), "utf8");
+  store.importFile({ path: "rules.md", category: "specifications", contentHash: store.readSource("rules.md").contentHash, parentId: null, treeHash: null });
+  await f.execute();
+  assert.equal(f.sent.length, 1);
+  assert.match(f.sent[0]!.developerMessage ?? "", /超过 50000 字符/);
+  assert.ok(f.events.some(event => event.type === "system.notice" && event.payload.level === "warning" && /继续执行/.test(event.payload.text)));
+  assert.ok(!f.events.some(event => event.type === "item.tool.completed" && event.payload.toolName === "项目规格已提供"));
+});
 
 test("node Profile consumer reaches real role builder, provider and persistent prompt snapshot", async t => {
   const f = profileNodeFixture(t);

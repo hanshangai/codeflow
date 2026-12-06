@@ -133,6 +133,7 @@ export async function handleApprovalsRespond(ctx: ApiHandlerContext, req: ApiReq
     await new Promise<void>(resolve => setTimeout(resolve, 150));
     try {
       await startThreadFollowUpTurn(ctx, {
+        requestId: req.id,
         workspaceId,
         threadId,
         text: result.followUp!.promptText,
@@ -351,6 +352,7 @@ async function clearThreadForFollowUp(ctx: ApiHandlerContext, input: { workspace
 
 /** 启动审批后的续跑回合，知识工具与普通发送使用相同的真实注册要求。 */
 async function startThreadFollowUpTurn(ctx: ApiHandlerContext, input: {
+  requestId: string;
   workspaceId: WorkspaceId;
   threadId: ThreadId;
   text: string;
@@ -423,16 +425,17 @@ async function startThreadFollowUpTurn(ctx: ApiHandlerContext, input: {
     turnId, engine: thread.engine, model: persistedThread?.model ?? null, effort: persistedThread?.effort ?? null,
     accessMode: persistedThread?.accessMode ?? "read-only", planMode: Boolean(persistedThread?.planMode),
     prompt: input.text, isActive, sharedContext: input.sharedContext, trustedActor: input.trustedActor,
+    requestId: input.requestId, emit: event => emitConversation(ctx, event),
   }));
-   // 审批续跑沿用普通研发会话边界；节点讨论等子类型不自动注入知识。
+   // 审批续跑沿用普通研发会话的知识入口。
    const autoKnowledgeEnabled = persistedThread?.threadType === "chat" && persistedThread.threadSubtype == null;
-   const workspaceKnowledge = knowledgeTurn || !autoKnowledgeEnabled ? { systemRule: null, requiredWorkspaceSkills: [], knowledgeAssetTools: null, specifications: undefined } : resolveWorkspaceKnowledgeChatContext({
+   const workspaceKnowledge = knowledgeTurn || !autoKnowledgeEnabled ? { systemRule: null, requiredWorkspaceSkills: [], knowledgeAssetTools: null } : resolveWorkspaceKnowledgeChatContext({
     workspacePath, engine: thread.engine,
-    logContext: { turnId, workspaceId: input.workspaceId, threadId: input.threadId },
+    logContext: { requestId: input.requestId, turnId, workspaceId: input.workspaceId, threadId: input.threadId },
   });
   const knowledgeToolRegistry = knowledgeTurn?.registry ?? workspaceKnowledge.knowledgeAssetTools ?? null;
-   const specificationTurn = workspaceKnowledge.specifications ? createKnowledgeSpecificationTurn({
-     store: new KnowledgeAssetStore(workspacePath), specifications: workspaceKnowledge.specifications,
+   const specificationTurn = workspaceKnowledge.knowledgeAssetTools ? createKnowledgeSpecificationTurn({
+     store: new KnowledgeAssetStore(workspacePath),
      workspaceId: input.workspaceId, threadId: input.threadId, turnId, engine: thread.engine,
      userRequirements: await withInteractionDatabase(ctx, turnId, () => [input.text, ...ctx.db.conversationEvents.listByThreadType(input.threadId, "item.userMessage.created", { limit: 100 }).map(event => (event.payload as { text?: string }).text ?? "")].join("\n\n")),
      isActive: () => isThreadLifecycleCurrent() && isRuntimeTurnCurrent(ctx, { ...input, turnId }),
@@ -441,6 +444,7 @@ async function startThreadFollowUpTurn(ctx: ApiHandlerContext, input: {
    const suggestions = createKnowledgeSuggestionTurn({
     store: new KnowledgeAssetStore(workspacePath), workspaceId: input.workspaceId, threadId: input.threadId,
     turnId, engine: thread.engine, origin: "chat", canPropose: Boolean(input.trustedActor), isActive,
+      requestId: input.requestId,
      specificationTurn,
     emit: event => emitConversation(ctx, event),
   });

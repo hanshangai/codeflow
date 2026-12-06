@@ -3,6 +3,9 @@ import type { AccountRole } from "./account.js";
 /** 项目知识按用途分三类，正文与引用沿用同一资产协议。 */
 export const KNOWLEDGE_ASSETS_ROOT = "codeflow-docs/规格知识库";
 export const KNOWLEDGE_ASSETS_SCHEMA = 3;
+/** 单次读取适用正式规格的正文总量和可继续执行的超限错误码。 */
+export const KNOWLEDGE_SPECIFICATION_CHAR_LIMIT = 50_000;
+export const KNOWLEDGE_SPECIFICATION_LIMIT_EXCEEDED = "KNOWLEDGE_SPECIFICATION_LIMIT_EXCEEDED";
 /** 八份规格文档固定提供节点与职责，正文只保存有依据的项目要求。 */
 export const KNOWLEDGE_SPECIFICATION_DOCUMENTS = [
   { id: "knowledge-spec-project", title: "项目约定", summary: "项目特有的开发原则、变更边界、依赖引入要求，以及用户确认的长期约定。" },
@@ -62,6 +65,7 @@ export const KNOWLEDGE_ASSET_ERROR_CODES = [
   "KNOWLEDGE_ASSET_TREE_INVALID",
   "KNOWLEDGE_ASSET_VERSION_UNSUPPORTED",
   "KNOWLEDGE_SEARCH_INDEX_FAILED",
+  KNOWLEDGE_SPECIFICATION_LIMIT_EXCEEDED,
   "WORKSPACE_PRIVATE_RUNTIME_GIT_TRACKED",
 ] as const;
 export type KnowledgeAssetErrorCode = (typeof KNOWLEDGE_ASSET_ERROR_CODES)[number];

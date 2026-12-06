@@ -1,4 +1,4 @@
-import { KNOWLEDGE_ARCHITECTURE_DOCUMENTS, KNOWLEDGE_SPECIFICATION_DOCUMENTS, type ExecutableToolRegistry, type ToolsetId } from "@codeflowai/shared";
+import { KNOWLEDGE_ARCHITECTURE_DOCUMENTS, KNOWLEDGE_SPECIFICATION_DOCUMENTS, KNOWLEDGE_SPECIFICATION_LIMIT_EXCEEDED, type ExecutableToolRegistry, type ToolsetId } from "@codeflowai/shared";
 import type { HostToolExecutionResult } from "../engines/threadSession.js";
 import { KnowledgeAssetStore } from "./knowledgeAssetStore.js";
 import { KnowledgeAssetError, knowledgeRecord, knowledgeText } from "./knowledgeAssetFiles.js";
@@ -66,6 +66,13 @@ export function knowledgeTool(id: string, description: string, schema: unknown):
     permissions: { requiresWrite: false }, envPolicy: null, required: true,
   };
 }
+
+/** 让引擎只在研发任务需要时读取正文，并明确超限的处理方式。 */
+export const KNOWLEDGE_SPECIFICATION_READ_RULE = [
+  "本轮尚未加载正式规格。问候和与项目规格无关的问答直接回复。涉及项目设计、代码评审、修改或按规格验收时，先调用 knowledge.rules.read。",
+  "已知目标文件或目录时传入 paths，读取全局及匹配的局部规则；范围未知时先读取全局规则，确定或扩大范围后按实际路径补读。",
+  `收到 ${KNOWLEDGE_SPECIFICATION_LIMIT_EXCEEDED} 时可继续当前任务，未加载的规格不得作为已核对或已验收依据。其他读取失败应说明原因，暂停依赖规格的操作。`,
+].join("\n");
 
 /** 会话和工作流共用规格加载规则；原文或正式版本读取失败必须中止调用方。 */
 export function renderKnowledgeSpecificationRules(store: KnowledgeAssetStore, specifications = store.rules()): string {

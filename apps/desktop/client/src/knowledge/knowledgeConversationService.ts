@@ -5,7 +5,8 @@ import type { PersistedThread } from "../db/repos/threadRepo.js";
 import type { SharedWorkspaceToolExecutionContext } from "../app/sharedWorkspaceToolPolicy.js";
 import type { HostToolExecutionResult } from "../engines/threadSession.js";
 import { KnowledgeAssetError, knowledgeFailure, knowledgeHash, knowledgeId, knowledgeRecord, knowledgeText } from "./knowledgeAssetFiles.js";
-import { KnowledgeAssetStore, knowledgeCategoryNodes, parseKnowledgeAssetTree } from "./knowledgeAssetStore.js";
+import { KnowledgeAssetStore, KnowledgeSpecificationLimitError, knowledgeCategoryNodes, parseKnowledgeAssetTree } from "./knowledgeAssetStore.js";
+import { createKnowledgeSpecificationLimitReporter } from "./knowledgeChangeTools.js";
 import { buildKnowledgeAssetGenerationTools, buildKnowledgeAssetReadTools, executeKnowledgeAssetReadTool, knowledgeAssetReadCacheKey, knowledgeTool, KNOWLEDGE_SPECIFICATION_POLICY } from "./knowledgeAssetTools.js";
 
 export type KnowledgeConversationActor = Pick<KnowledgeAssetActorContext, "userId" | "permissionScope">;
@@ -121,6 +122,8 @@ type TurnInput = {
   engine: EngineType; model: string | null; effort: string | null; accessMode: AccessMode; planMode: boolean; prompt: string;
   isActive: () => boolean; sharedContext?: SharedWorkspaceToolExecutionContext | null;
   trustedActor?: KnowledgeConversationActor | null;
+  requestId?: string;
+  emit?: (event: ConversationEventInput) => void;
 };
 
 /** 续聊和运行中补充共用资产会话、协作归属与知识范围的授权。 */
@@ -242,6 +245,7 @@ export function createKnowledgeConversationTurn(input: TurnInput) {
     rationale: "正在读取项目证据，可以在会话中停止或补充要求。", gaps: [], items: [], phase: "planning", error: null,
   };
   let finished = false;
+  const reportSpecificationLimit = input.emit ? createKnowledgeSpecificationLimitReporter({ ...input, emit: input.emit }) : null;
   // 一轮知识对话内只读证据按参数复用，并限制导航预算。
   // 这样模型即使重复发起同一读取，也不会把整棵资产树放大成数百次调用。
   const readCache = new Map<string, HostToolExecutionResult>();
@@ -392,7 +396,15 @@ export function createKnowledgeConversationTurn(input: TurnInput) {
       readCounts.set(toolId, count);
       const limit = toolId === "knowledge.node.read" ? 96 : toolId === "knowledge.source.read" ? 128 : toolId === "knowledge.tree.read" ? 64 : 96;
       if (count > limit) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_READ_LIMIT_REACHED", `本轮 ${toolId} 读取次数已达到 ${limit} 次，请整理已有证据后继续`);
-      const result = executeKnowledgeAssetReadTool(store, toolId, readInput);
+      let result: HostToolExecutionResult;
+      try {
+        result = executeKnowledgeAssetReadTool(store, toolId, readInput);
+      } catch (error) {
+        if (!(error instanceof KnowledgeSpecificationLimitError) || !reportSpecificationLimit || !input.isActive()) throw error;
+        // 本次超限可继续，不抵扣知识会话的正常读取次数。
+        readCounts.set(toolId, count - 1);
+        return reportSpecificationLimit(error);
+      }
       // 正文和搜索可能命中实时引用，每次调用必须重新核验原文件。
       if (result.ok && !["knowledge.node.read", "knowledge.search", "knowledge.rules.read"].includes(toolId)) readCache.set(readKey, result);
       return result;
