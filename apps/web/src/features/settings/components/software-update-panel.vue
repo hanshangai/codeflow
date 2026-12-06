@@ -202,13 +202,7 @@ function engineKeyNotice(item: SoftwareUpdateStatus): string {
   if (hasActiveEngineKey(item.engineType)) return "";
   if (hasAnyEngineKey(item.engineType)) return "已检测到本地 Key，但当前引擎没有启用默认 Key，请到大模型 KEY 设置中切换。";
   if (!canUseBuiltInRelay.value) return "已安装该引擎，但尚未配置 Key。请到大模型 KEY 设置中添加自备凭证。";
-  return "已安装该引擎，但尚未配置 Key。为避免覆盖历史用户配置，请手动启用内置中转。";
-}
-
-/** 只有已安装且无任意本地 Key 时，才在 CLI 设置里提供手动启用入口。 */
-function canOfferBuiltInRelayAction(item: SoftwareUpdateStatus): boolean {
-  return item.installed && !hasAnyEngineKey(item.engineType) && configStore.isAccountSession
-    && Boolean(softwareWorkspaceId.value) && canUseBuiltInRelay.value;
+  return "已安装该引擎，但尚未配置 Key。请到「模型配置」中启用内置中转或添加自备凭证。";
 }
 
 /** 判断当前环境是否应切换为终端 sudo 引导。 */
@@ -385,28 +379,6 @@ async function resolveAutoRelayTargetBeforeInstall(item: SoftwareUpdateStatus): 
   if (!isCurrent()) return null;
   if (!canUseBuiltInRelay.value) return null;
   return builtInRelayTargetForEngine(item.engineType);
-}
-
-/** 为已安装但未配置 Key 的引擎手动同步内置中转。 */
-async function syncBuiltInRelayForInstalledEngine(item: SoftwareUpdateStatus): Promise<void> {
-  const isCurrent = captureRelayScope();
-  const workspaceId = softwareWorkspaceId.value;
-  if (!canOfferBuiltInRelayAction(item)) return;
-  if (!canUseBuiltInRelay.value) {
-    await loadBuiltInRelayAvailability({ notifyOnError: true });
-    if (!isCurrent()) return;
-    if (!canUseBuiltInRelay.value) return;
-  }
-  const target = builtInRelayTargetForEngine(item.engineType);
-  relaySyncingEngine.value = item.engineType;
-  try {
-    await builtInRelay.syncBuiltInRelayKey(target, workspaceId, isCurrent);
-    if (isCurrent()) message.success(`${engineLabel(item)} 内置中转 Key 已启用`);
-  } catch (error) {
-    if (isCurrent() && !isCancelledRequestError(error)) message.error(toBuiltInRelayDisplayText(error instanceof Error ? error.message : String(error)));
-  } finally {
-    relaySyncingEngine.value = null;
-  }
 }
 
 /** 新装引擎成功后自动启用内置中转，但只处理安装前无 Key 的场景。 */
@@ -727,17 +699,8 @@ watch(() => [configStore.serverWsOrigin, configStore.sessionToken, configStore.u
 
           <a-alert v-if="!item.pending && item.error" type="warning" show-icon :message="item.error" />
 
-          <div v-if="!item.pending && engineKeyNotice(item) && (!compact || canOfferBuiltInRelayAction(item))" class="swupd__key-notice">
-            <span v-if="!compact">{{ engineKeyNotice(item) }}</span>
-            <a-button
-              v-if="canOfferBuiltInRelayAction(item)"
-              size="small"
-              :loading="relaySyncingEngine === item.engineType"
-              :disabled="installInProgress || relaySyncInProgress"
-              @click="syncBuiltInRelayForInstalledEngine(item)"
-             data-analytics-event="software_update_panel_sync_built_in_relay_for_installed_engine">
-              启用内置中转
-            </a-button>
+          <div v-if="!compact && !item.pending && engineKeyNotice(item)" class="swupd__key-notice">
+            <span>{{ engineKeyNotice(item) }}</span>
           </div>
         </div>
       </div>
