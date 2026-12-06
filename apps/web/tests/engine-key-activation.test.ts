@@ -109,6 +109,21 @@ test("engine key upsert forwards the confirmed running-turn stop flag", async ()
   });
 });
 
+test("engine key panel offers revalidation and deactivation for an unavailable default builtin key", () => {
+  const predicate = panelSource.match(/function needsBuiltInRelayRevalidation\([^\n]+\n[^\n]+\n\}/u);
+  assert.ok(predicate);
+  const compiled = ts.transpileModule(predicate[0], { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const needsRevalidation = new Function(`${compiled}\nreturn needsBuiltInRelayRevalidation;`)();
+  const key = { source: "builtin", isActive: true };
+  assert.equal(needsRevalidation({ ...key, runtimeAvailable: false }), true);
+  assert.equal(needsRevalidation({ ...key, runtimeAvailable: true }), false);
+  assert.equal(needsRevalidation(key), false);
+  assert.equal(needsRevalidation({ ...key, isActive: false, runtimeAvailable: false }), false);
+  assert.match(panelSource, /当前默认 · 待验证/u);
+  assert.match(panelSource, /@click="doActivate\(k\.id\)"[\s\S]*?needsBuiltInRelayRevalidation\(k\) \? "重新验证"/u);
+  assert.match(panelSource, /v-if="k\.isActive"\s+title="取消后[^\n]+\n[\s\S]*?@confirm="doDeactivate\(k\.id\)"/u);
+});
+
 test("engine key panel confirms only the registered running-turn reason", () => {
   assert.match(panelSource, /record\.code !== "CONFLICT"/u);
   assert.match(
@@ -120,6 +135,14 @@ test("engine key panel confirms only the registered running-turn reason", () => 
   assert.match(panelSource, /\{ \.\.\.payload, stopRunningTurns: true \}/u);
   assert.doesNotMatch(panelSource, /controlledExperimentRunning[^\n]*Modal\.confirm/u);
   assert.doesNotMatch(panelSource, /runningTurnsStopFailed[^\n]*Modal\.confirm/u);
+});
+
+test("engine key panel distinguishes an unverified legacy row from the current account relay offer", () => {
+  assert.match(panelSource, /v-if="currentRelayTarget && !currentRelayKey"/u);
+  assert.match(panelSource, /:title="k\.label"[^\n]+\? "历史 Key" : k\.label/u);
+  assert.match(panelSource, /k\.source === 'unknown'" color="warning">来源未确认/u);
+  assert.match(panelSource, /k\.source === 'unknown'">当前默认 · 不可用/u);
+  assert.match(panelSource, /k\.source === "unknown" \|\| needsBuiltInRelayRevalidation\(k\) \? "取消启用"/u);
 });
 
 test("browser built-in relay keeps the Server raw-key path and structured confirmed-stop activation", async () => {
@@ -308,8 +331,22 @@ for (const action of ["doActivate", "doSubmit", "doDeactivate", "doDelete"] as c
   });
 }
 
-test("已启用任意 Key 后自动清除内置中转自动启用失败提示", () => {
-  assert.match(panelSource, /const hasActiveEngineKey = computed\(\(\) => scopedKeys\.value\.some\(\(k\) => k\.isActive\)\)/u);
+test("已有可用默认 Key 时自动清除内置中转自动启用失败提示", () => {
+  assert.match(panelSource, /const hasActiveEngineKey = computed\(\(\) => scopedKeys\.value\.some\(isUsableActiveEngineKey\)\)/u);
   assert.match(panelSource, /autoEnableNotice\.value\?\.kind === "failure" && hasActiveEngineKey\.value/u);
   assert.match(panelSource, /dismissAutoEnableNotice\(\)/u);
+});
+
+test("历史默认和待验证 Key 不算作可用的会话供应商", () => {
+  setActivePinia(createPinia());
+  const store = useEngineKeysStore();
+  const key: EngineKeyEntry = { id: "key", label: "Key", engine: "codex", providerId: "openai", baseUrl: "", apiKey: "", isActive: true, createdAt: 1, updatedAt: 1 };
+  const workspaceId = "local:ws";
+  store.keys = [{ ...key, source: "unknown" }, { ...key, id: "relay", source: "builtin", runtimeAvailable: false }];
+  store.scopeByWorkspaceId[workspaceId] = { workspaceId, keys: store.keys, phase: "success", lastError: null, lastUpdatedAt: 1, requestId: 1 };
+  assert.deepEqual(store.providerIdsForEngine("codex"), []);
+  assert.equal(store.hasActiveKeyForWorkspace(workspaceId), false);
+  store.keys[1]!.runtimeAvailable = true;
+  assert.deepEqual(store.providerIdsForEngine("codex"), ["openai"]);
+  assert.equal(store.hasActiveKeyForWorkspace(workspaceId), true);
 });

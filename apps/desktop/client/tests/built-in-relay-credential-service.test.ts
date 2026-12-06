@@ -53,6 +53,128 @@ for (const action of ['activate', 'auto'] as const) {
   });
 }
 
+test('reconnect revalidates the active builtin selection once without waiting for the old turn', { timeout: 5000 }, async t => {
+  const h = setup(t);
+  const key = await h.service.ensure({ engine: 'codex', providerId: 'openai', requestId: 'seed' });
+  const oldTurn = h.service.acquire({ engine: 'codex' });
+  t.after(() => oldTurn.release());
+  const draining = h.service.invalidateOwner(h.getOwner());
+  const owner = { ...h.getOwner(), generation: 2 };
+  h.setOwner(owner);
+  h.secrets.delete(key.secretRef!);
+  assert.equal(h.service.isAvailable(key), false);
+  for (const requestId of ['reconnect', 'repeat']) await h.service.revalidateActive(owner, requestId);
+  const current = h.db.engineKeys.get(key.id)!;
+  assert.equal(current.isActive, true);
+  assert.equal(h.writes.length, 2);
+  assert.equal(h.service.resolveCredentials(current).apiKey, 'builtin-secret-a');
+  assert.equal(oldTurn.config?.credentialIdentity?.generation, 1);
+  oldTurn.release();
+  await draining;
+});
+
+test('manual revalidation keeps the exact active Key and rejects a stale selection', async t => {
+  const h = setup(t);
+  const request = { engine: 'codex', providerId: 'openai', requestId: 'manual-revalidate' } as const;
+  const key = await h.service.ensure(request);
+  await h.service.invalidateOwner(h.getOwner());
+  h.setOwner({ ...h.getOwner(), generation: 2 });
+  let switches = 0;
+  const recovered = await h.service.ensure({ ...request, revalidateKeyId: key.id, prepareKeySwitch: async () => { switches++; } });
+  assert.equal(recovered.id, key.id);
+  assert.equal(recovered.updatedAt, key.updatedAt);
+  assert.equal(h.service.isAvailable(recovered), true);
+  assert.equal(switches, 0);
+  assert.equal(h.writes.length, 2);
+  await h.service.deactivate(key.id, 'disable');
+  await assert.rejects(h.service.ensure({ ...request, revalidateKeyId: key.id }), /BUILT_IN_RELAY_REVALIDATION_REQUIRED/);
+  assert.equal(h.db.engineKeys.get(key.id)?.isActive, false);
+  assert.equal(h.writes.length, 2);
+});
+
+test('revalidation skips inactive, custom-selected and different account credentials', async t => {
+  const h = setup(t);
+  const key = await h.service.ensure({ engine: 'codex', providerId: 'openai', requestId: 'seed' });
+  h.setResponse(async () => { throw new Error('MUST_NOT_ISSUE'); });
+  h.setOwner({ ...h.getOwner(), ownerUserId: 'user-b', generation: 2 });
+  await h.service.revalidateActive(h.getOwner(), 'other-account');
+  h.setOwner({ ...h.getOwner(), ownerUserId: 'user-a', generation: 3 });
+  await h.service.deactivate(key.id, 'disable');
+  await h.service.revalidateActive(h.getOwner(), 'disabled');
+  const custom = h.db.engineKeys.insert({ label: 'personal', engine: 'codex', providerId: 'openai', apiKey: 'personal-secret' });
+  await h.service.revalidateActive(h.getOwner(), 'custom-selected');
+  assert.equal(h.db.engineKeys.get(key.id)?.isActive, false);
+  assert.equal(h.db.engineKeys.getActive('codex', 'openai')?.id, custom.id);
+});
+
+test('revalidation leaves a failed selection unavailable and discards responses after owner changes', async t => {
+  const h = setup(t);
+  const key = await h.service.ensure({ engine: 'codex', providerId: 'openai', requestId: 'seed' });
+  await h.service.invalidateOwner(h.getOwner());
+  const owner = { ...h.getOwner(), generation: 2 };
+  h.setOwner(owner);
+  const failure = new Error('server unavailable');
+  h.setResponse(async () => { throw failure; });
+  await assert.rejects(h.service.revalidateActive(owner, 'unavailable'), error => {
+    assert.equal(error.code, 'BUILT_IN_RELAY_REVALIDATION_FAILED');
+    assert.equal(error.keyId, key.id);
+    assert.equal(error.cause, failure);
+    return true;
+  });
+  assert.equal(h.service.isAvailable(key), false);
+  h.setResponse(async () => {
+    h.setOwner({ ...owner, ownerUserId: 'user-b', generation: 3 });
+    return { providerId: 'openai', keyId: 'late', ownerUserId: 'user-a', rawKey: 'late-secret', baseUrl: 'https://relay.example/v1' };
+  });
+  await assert.rejects(h.service.revalidateActive(owner, 'late-response'), error => error.cause?.code === 'BUILT_IN_RELAY_OWNER_CHANGED');
+  assert.equal(h.writes.length, 1);
+  assert.deepEqual(h.db.engineKeys.get(key.id), key);
+});
+
+test('queued deactivation prevents an in-flight revalidation from writing a new credential', async t => {
+  const h = setup(t);
+  const key = await h.service.ensure({ engine: 'codex', providerId: 'openai', requestId: 'seed' });
+  const owner = { ...h.getOwner(), generation: 2 };
+  h.setOwner(owner);
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  h.setResponse(async () => {
+    started.resolve();
+    await finish.promise;
+    return { providerId: 'openai', keyId: 'late', ownerUserId: 'user-a', rawKey: 'late-secret', baseUrl: 'https://relay.example/v1' };
+  });
+  const revalidate = h.service.revalidateActive(owner, 'reconnect');
+  await started.promise;
+  const deactivate = h.service.deactivate(key.id, 'deactivate');
+  finish.resolve();
+  const [changed] = await Promise.all([revalidate, deactivate]);
+  assert.equal(changed, false);
+  assert.equal(h.writes.length, 1);
+  assert.equal(h.db.engineKeys.get(key.id)?.isActive, false);
+});
+
+test('deletion intent prevents an in-flight revalidation from writing a new credential', async t => {
+  const h = setup(t);
+  const key = await h.service.ensure({ engine: 'codex', providerId: 'openai', requestId: 'seed' });
+  const owner = { ...h.getOwner(), generation: 2 };
+  h.setOwner(owner);
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  h.setResponse(async () => {
+    started.resolve();
+    await finish.promise;
+    return { providerId: 'openai', keyId: 'late', ownerUserId: 'user-a', rawKey: 'late-secret', baseUrl: 'https://relay.example/v1' };
+  });
+  const revalidate = h.service.revalidateActive(owner, 'reconnect');
+  await started.promise;
+  const remove = h.service.delete(key.id, 'delete');
+  finish.resolve();
+  await Promise.all([revalidate, remove]);
+  assert.equal(h.writes.length, 1);
+  assert.equal(h.db.engineKeys.get(key.id), null);
+  assert.equal(h.db.engineKeys.isNativeFallbackBlocked('codex', 'openai'), true);
+});
+
 test('trusted builtin ensure stores only a reference in SQLite and leaves custom credentials unchanged', async t => {
   const h = setup(t);
   const custom = h.db.engineKeys.insert({ label: 'personal', engine: 'claude', providerId: 'anthropic', apiKey: 'personal-secret' });
@@ -75,10 +197,31 @@ test('late ensure from A cannot persist a secret or metadata after switching to 
   assert.equal(h.writes.length, 0); assert.deepEqual(h.db.engineKeys.list(), []);
 });
 
-test('persisted builtin material does not authorize a restarted credential service', async t => {
+test('a restarted credential service needs a fresh Server response for the persisted selection', async t => {
   const h = setup(t); const key = await h.service.ensure({ engine: 'codex', providerId: 'openai', requestId: 'initial' });
-  const restarted = createBuiltInRelayCredentialService({ repo: h.db.engineKeys, getOwner: h.getOwner, assertOwner: () => {}, requestEnsure: async () => { throw new Error('server unavailable'); }, credentialStore: { get: ref => h.secrets.get(ref) ?? null, set: () => {}, delete: () => {} } });
+  const restarted = createBuiltInRelayCredentialService({ repo: h.db.engineKeys, getOwner: h.getOwner, assertOwner: () => {},
+    requestEnsure: async () => ({ providerId: 'openai', keyId: 'revalidated-key', ownerUserId: 'user-a', rawKey: 'fresh-secret', baseUrl: 'https://relay.example/v1' }),
+    releaseOwnerSessions: async () => {},
+    credentialStore: { get: ref => h.secrets.get(ref) ?? null, set: (ref, value) => { h.secrets.set(ref, value); }, delete: ref => { h.secrets.delete(ref); } },
+  });
   assert.throws(() => restarted.resolveCredentials(key), { code: 'BUILT_IN_RELAY_REVALIDATION_REQUIRED' });
+  await restarted.revalidateActive(h.getOwner(), 'restarted');
+  const active = h.db.engineKeys.getActive('codex', 'openai');
+  assert.equal(active?.id, key.id);
+  assert.equal(restarted.resolveCredentials(active!).apiKey, 'fresh-secret');
+});
+
+test('explicitly enabling builtin after migration replaces the default without claiming the legacy row', async t => {
+  const h = setup(t);
+  const legacy = h.db.engineKeys.insert({ label: 'CodeFlow 内置中转（Codex）', engine: 'codex', providerId: 'openai', apiKey: 'legacy-secret' });
+  h.db.db.prepare("UPDATE engine_keys SET source = 'unknown' WHERE id = ?").run(legacy.id);
+  assert.throws(() => h.service.acquire({ engine: 'codex' }), { code: 'CONFLICT' });
+  assert.equal(await h.service.revalidateActive(h.getOwner(), 'migrated'), false);
+  const key = await h.service.ensure({ engine: 'codex', providerId: 'openai', requestId: 'explicit-enable' });
+  assert.notEqual(key.id, legacy.id);
+  assert.equal(h.service.acquire({ engine: 'codex' }).config?.apiKey, 'builtin-secret-a');
+  assert.equal(h.db.engineKeys.get(legacy.id)?.source, 'unknown');
+  assert.equal(h.db.engineKeys.get(legacy.id)?.isActive, false);
 });
 
 test('legacy unknown credentials remain stored but cannot dispatch or appear available before re-entry', t => {

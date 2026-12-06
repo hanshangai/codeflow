@@ -11,7 +11,7 @@ import { createCredentialStore, type CredentialStore } from './credentialStore.j
 
 export type BuiltInRelayEnsureResponse = { providerId: string; keyId: string; ownerUserId: string; rawKey: string; baseUrl: string };
 export type EngineCredentialLease = { config: EngineCredentialConfig | null; owner: DesktopCloudAccountOwner | null; assertCurrent: () => void; release: () => void };
-export type BuiltInRelayEnsureInput = { engine: EngineType; providerId: string; requestId: string; reset?: boolean; intent?: 'manual' | 'auto' | 'reset'; prepareKeySwitch?: () => Promise<void> };
+export type BuiltInRelayEnsureInput = { engine: EngineType; providerId: string; requestId: string; reset?: boolean; intent?: 'manual' | 'auto' | 'reset'; revalidateKeyId?: string; prepareKeySwitch?: () => Promise<void> };
 type Permission = { owner: DesktopCloudAccountOwner; config: EngineCredentialConfig; valid: boolean; leases: Set<() => void>; drained: Set<() => void> };
 export type BuiltInRelayCredentialService = ReturnType<typeof createBuiltInRelayCredentialService>;
 
@@ -28,6 +28,7 @@ export function createBuiltInRelayCredentialService(input: {
   const permissions = new Map<string, Permission>();
   const allPermissions = new Set<Permission>();
   const blockedScopes = new Set<string>();
+  const pendingDeactivations = new Map<string, number>();
   let store: CredentialStore | undefined = input.credentialStore;
 
   /** 凭据短段复用数据库准入，网络重验与旧会话排空不持许可。 */
@@ -91,60 +92,81 @@ export function createBuiltInRelayCredentialService(input: {
     if (permit.leases.size === 0) { for (const resolve of permit.drained) resolve(); permit.drained.clear(); if (!permit.valid) allPermissions.delete(permit); }
   }
 
-  /** 启用复用原队列；刷新只排空目标 Key，await 前后重复 owner fence。 */
-  async function ensure(request: BuiltInRelayEnsureInput): Promise<PersistedEngineKey> {
-    const snapshot = owner();
+  /** 重验只接受仍启用且属于当前账号的原 Key，排队中的停用和删除优先。 */
+  function activeRevalidationKey(key: PersistedEngineKey, snapshot: DesktopCloudAccountOwner): PersistedEngineKey | null {
+    input.assertOwner(snapshot);
+    if (pendingDeactivations.has(key.id)) return null;
+    const engine = key.engine as EngineType;
+    const active = input.repo.getActive(engine, key.providerId);
+    return active?.id === key.id && active.source === 'builtin' && active.serverOrigin === snapshot.serverOrigin
+      && active.ownerUserId === snapshot.ownerUserId && !input.repo.isNativeFallbackBlocked(engine, key.providerId) ? active : null;
+  }
+
+  /** 共用签发队列和凭据写入。重验仅刷新原选择，保留其启用状态。 */
+  function ensureForOwner(request: BuiltInRelayEnsureInput, snapshot: DesktopCloudAccountOwner): Promise<PersistedEngineKey>;
+  function ensureForOwner(request: BuiltInRelayEnsureInput, snapshot: DesktopCloudAccountOwner, revalidate: PersistedEngineKey): Promise<PersistedEngineKey | null>;
+  async function ensureForOwner(request: BuiltInRelayEnsureInput, snapshot: DesktopCloudAccountOwner, revalidate?: PersistedEngineKey): Promise<PersistedEngineKey | null> {
     return await runEngineKeyMutationExclusive(request.engine, async () => {
       input.assertOwner(snapshot);
       if (request.intent === 'auto' && await database(request.requestId, () => {
         input.assertOwner(snapshot); return input.repo.isNativeFallbackBlocked(request.engine, request.providerId);
       })) throw denied('BUILT_IN_RELAY_REVALIDATION_REQUIRED');
       input.assertOwner(snapshot);
-      if (request.prepareKeySwitch) { await request.prepareKeySwitch(); input.assertOwner(snapshot); }
-      blockedScopes.add(`${request.engine}:${request.providerId}`);
+      if (!revalidate && request.prepareKeySwitch) { await request.prepareKeySwitch(); input.assertOwner(snapshot); }
       const existing = await database(request.requestId, () => {
         input.assertOwner(snapshot);
+        if (revalidate) return activeRevalidationKey(revalidate, snapshot);
         return input.repo.list().find(key => key.source === 'builtin' && key.engine === request.engine && key.providerId === request.providerId && key.serverOrigin === snapshot.serverOrigin && key.ownerUserId === snapshot.ownerUserId);
       });
       input.assertOwner(snapshot);
+      if (revalidate && !existing) return null;
+      if (revalidate && existing && isAvailable(existing)) return request.revalidateKeyId ? existing : null;
+      blockedScopes.add(`${request.engine}:${request.providerId}`);
       if (existing) {
         const previous = revokeKey(existing);
-        await Promise.all(previous.filter(permit => permit.leases.size > 0).map(permit => new Promise<void>(resolve => permit.drained.add(resolve))));
+        // 旧账号代次由撤销入口排空，新代次关联无需等待旧回合结束。
+        await Promise.all(previous.filter(permit => permit.leases.size > 0 && (!revalidate || sameOwner(permit.owner, snapshot)))
+          .map(permit => new Promise<void>(resolve => permit.drained.add(resolve))));
         input.assertOwner(snapshot);
         if (!input.releaseOwnerSessions) throw denied('BUILT_IN_RELAY_PROCESS_RELEASE_REQUIRED', existing.id);
         await input.releaseOwnerSessions(snapshot, existing.id);
         input.assertOwner(snapshot);
       }
+      if (revalidate && !await database(request.requestId, () => activeRevalidationKey(revalidate, snapshot))) return null;
+      input.assertOwner(snapshot);
       const response = await input.requestEnsure(snapshot, { providerId: request.providerId, requestId: request.requestId, ...(request.reset || request.intent === 'reset' ? { reset: true } : {}) });
       input.assertOwner(snapshot);
       if (response.ownerUserId !== snapshot.ownerUserId) throw denied('BUILT_IN_RELAY_OWNER_MISMATCH');
       if (response.providerId !== request.providerId || [response.keyId, response.rawKey, response.baseUrl].some(value => typeof value !== 'string' || !value.trim())) throw denied('BUILT_IN_RELAY_RESPONSE_INVALID');
       const ref = `builtin-relay:${crypto.createHash('sha256').update(snapshot.serverOrigin + ':' + snapshot.ownerUserId).digest('hex')}:${response.keyId}:${crypto.randomUUID()}`;
-      input.assertOwner(snapshot);
-      credentialStore().set(ref, response.rawKey);
-      let activated: PersistedEngineKey;
+      let stored = false;
+      let activated: PersistedEngineKey | null;
       try {
         activated = await database(request.requestId, () => {
-        input.assertOwner(snapshot);
-        const key = input.repo.saveBuiltIn({ ...(existing ? { id: existing.id } : {}), label: `CodeFlow 内置中转（${request.engine === 'codex' ? 'Codex' : 'Claude'}）`, engine: request.engine, providerId: request.providerId, baseUrl: response.baseUrl, serverOrigin: snapshot.serverOrigin, ownerUserId: snapshot.ownerUserId, keyId: response.keyId, secretRef: ref });
-        input.assertOwner(snapshot);
-        const next = input.repo.activate(key.id);
-        input.assertOwner(snapshot);
-        input.repo.clearNativeFallbackBlock(request.engine, request.providerId);
-        const prior = permissions.get(key.id);
-        if (prior) prior.valid = false;
-        const permit: Permission = { owner: snapshot, config: { apiKey: response.rawKey, baseUrl: response.baseUrl, credentialIdentity: { keyId: key.id, serverOrigin: snapshot.serverOrigin, ownerUserId: snapshot.ownerUserId, accountSessionId: snapshot.accountSessionId, generation: snapshot.generation } }, valid: true, leases: new Set(), drained: new Set() };
-        permissions.set(key.id, permit); allPermissions.add(permit);
-        blockedScopes.delete(`${request.engine}:${request.providerId}`);
-        return next;
+          input.assertOwner(snapshot);
+          if (revalidate && !activeRevalidationKey(revalidate, snapshot)) return null;
+          credentialStore().set(ref, response.rawKey);
+          stored = true;
+          const key = input.repo.saveBuiltIn({ ...(existing ? { id: existing.id } : {}), label: `CodeFlow 内置中转（${request.engine === 'codex' ? 'Codex' : 'Claude'}）`, engine: request.engine, providerId: request.providerId, baseUrl: response.baseUrl, serverOrigin: snapshot.serverOrigin, ownerUserId: snapshot.ownerUserId, keyId: response.keyId, secretRef: ref, preserveUpdatedAt: !!revalidate });
+          input.assertOwner(snapshot);
+          const next = revalidate ? key : input.repo.activate(key.id);
+          input.assertOwner(snapshot);
+          if (!revalidate) input.repo.clearNativeFallbackBlock(request.engine, request.providerId);
+          const prior = permissions.get(key.id);
+          if (prior) prior.valid = false;
+          const permit: Permission = { owner: snapshot, config: { apiKey: response.rawKey, baseUrl: response.baseUrl, credentialIdentity: { keyId: key.id, serverOrigin: snapshot.serverOrigin, ownerUserId: snapshot.ownerUserId, accountSessionId: snapshot.accountSessionId, generation: snapshot.generation } }, valid: true, leases: new Set(), drained: new Set() };
+          permissions.set(key.id, permit); allPermissions.add(permit);
+          blockedScopes.delete(`${request.engine}:${request.providerId}`);
+          return next;
         });
       } catch (cause) {
+        if (!stored) throw cause;
         try { credentialStore().delete(ref); }
         catch (cleanupCause) { throw new AggregateError([cause, cleanupCause], '内置凭据持久化失败且秘密清理失败', { cause }); }
         throw cause;
       }
       // 旧引用在 client DB 提交后清理，避免独立凭据库先删而后 DB 回滚。
-      if (existing?.secretRef && existing.secretRef !== ref) {
+      if (activated && existing?.secretRef && existing.secretRef !== ref) {
         try {
           credentialStore().delete(existing.secretRef);
         } catch (cleanupError) {
@@ -157,6 +179,52 @@ export function createBuiltInRelayCredentialService(input: {
       }
       return activated;
     });
+  }
+
+  /** 启用使用调用时的账号，按 ID 重验时只接受原本已选中的 Key。 */
+  async function ensure(request: BuiltInRelayEnsureInput): Promise<PersistedEngineKey> {
+    const snapshot = owner();
+    const keyId = request.revalidateKeyId;
+    if (!keyId) return ensureForOwner(request, snapshot);
+    const key = await database(request.requestId, () => {
+      input.assertOwner(snapshot);
+      return input.repo.get(keyId);
+    });
+    if (!key || key.engine !== request.engine || key.providerId !== request.providerId) {
+      throw denied('BUILT_IN_RELAY_REVALIDATION_REQUIRED', keyId);
+    }
+    const refreshed = await ensureForOwner(request, snapshot, key);
+    if (!refreshed) throw denied('BUILT_IN_RELAY_REVALIDATION_REQUIRED', key.id);
+    return refreshed;
+  }
+
+  /** 在数据库准入范围内读取当前账号的有效默认选择。 */
+  function activeKeysForOwner(snapshot: DesktopCloudAccountOwner): PersistedEngineKey[] {
+    input.assertOwner(snapshot);
+    return input.repo.list().filter(key => key.isActive && key.source === 'builtin'
+      && key.serverOrigin === snapshot.serverOrigin && key.ownerUserId === snapshot.ownerUserId);
+  }
+
+  /** 在数据库准入范围内判断是否仍有默认内置 Key 等待恢复。 */
+  function hasPendingRevalidation(snapshot: DesktopCloudAccountOwner): boolean {
+    return activeKeysForOwner(snapshot).some(key => !isAvailable(key));
+  }
+
+  /** 重连时只恢复该账号已经选定的内置 Key。每个条目在引擎队列内复核。 */
+  async function revalidateActive(snapshot: DesktopCloudAccountOwner, requestId: string): Promise<boolean> {
+    const keys = await database(requestId, () => activeKeysForOwner(snapshot));
+    let changed = false;
+    for (const key of keys) {
+      try {
+        const refreshed = await ensureForOwner({ engine: key.engine as EngineType, providerId: key.providerId, requestId }, snapshot, key);
+        changed ||= refreshed !== null;
+      } catch (cause) {
+        throw Object.assign(new Error('内置中转 Key 重验失败', { cause }), {
+          code: 'BUILT_IN_RELAY_REVALIDATION_FAILED', keyId: key.id, providerId: key.providerId,
+        });
+      }
+    }
+    return changed;
   }
 
   /** 已知自配保持原值；内置从内存许可取值，永不返回 null 触发认证回落。 */
@@ -199,10 +267,22 @@ export function createBuiltInRelayCredentialService(input: {
     return await ensure({ engine: key.engine as EngineType, providerId: key.providerId, requestId, prepareKeySwitch });
   }
 
-  /** 停用不激活替代 Key，许可同步失效；已有回合仍保留冻结材料。 */
+  /** 排队前记录停用意图并撤销许可，禁止同一 Key 的在途重验恢复许可。 */
   async function deactivate(keyId: string, requestId: string): Promise<PersistedEngineKey> {
-    const snapshot = owner(), key = await database(requestId, () => ownedKey(keyId, snapshot)); revokeKey(key);
-    return await runEngineKeyMutationExclusive(key.engine as EngineType, () => database(requestId, () => { revokeKey(ownedKey(keyId, snapshot)); return input.repo.deactivate(keyId); }));
+    const snapshot = owner(), key = await database(requestId, () => ownedKey(keyId, snapshot));
+    input.assertOwner(snapshot);
+    pendingDeactivations.set(keyId, (pendingDeactivations.get(keyId) ?? 0) + 1);
+    try {
+      revokeKey(key);
+      return await runEngineKeyMutationExclusive(key.engine as EngineType, () => database(requestId, () => {
+        revokeKey(ownedKey(keyId, snapshot));
+        return input.repo.deactivate(keyId);
+      }));
+    } finally {
+      const remaining = pendingDeactivations.get(keyId)! - 1;
+      if (remaining === 0) pendingDeactivations.delete(keyId);
+      else pendingDeactivations.set(keyId, remaining);
+    }
   }
 
   /** 删除仅清理本服务管理的内置条目，不触碰自配或自动选择替代 Key。 */
@@ -262,5 +342,5 @@ export function createBuiltInRelayCredentialService(input: {
     blockedScopes.delete(`${current.engine}:${current.providerId}`);
   }
 
-  return { ensure, activate, deactivate, delete: deleteKey, resolveCredentials, acquire, invalidateOwner, isAvailable, isScopeBlocked, confirmUserConfigured };
+  return { ensure, revalidateActive, hasPendingRevalidation, activate, deactivate, delete: deleteKey, resolveCredentials, acquire, invalidateOwner, isAvailable, isScopeBlocked, confirmUserConfigured };
 }

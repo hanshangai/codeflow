@@ -235,14 +235,14 @@ export class EngineKeyRepo {
     tx();
   }
 
-  /** 仅可信签发入口写内置元数据；secret 已存 OS，SQLite 永远不接收原文。 */
-  saveBuiltIn(input: { id?: string; label: string; engine: EngineType; providerId: string; baseUrl: string } & BuiltInEngineKeyMetadata): PersistedEngineKey {
+  /** 写入可信签发元数据；重验保留用于默认排序的时间戳。 */
+  saveBuiltIn(input: { id?: string; label: string; engine: EngineType; providerId: string; baseUrl: string; preserveUpdatedAt?: boolean } & BuiltInEngineKeyMetadata): PersistedEngineKey {
     const providerId = normalizeProviderIdOrThrow(input.engine, input.providerId);
     for (const value of [input.serverOrigin, input.ownerUserId, input.keyId, input.secretRef]) if (!value.trim()) throw new Error('内置 Key 可信元数据缺失');
     const id = input.id ?? crypto.randomUUID(), now = Date.now();
     const existing = input.id ? this.get(input.id) : null;
     if (existing && existing.source !== 'builtin') throw new Error(`不能认领非内置 Key：${id}`);
-    if (existing) this.db.prepare("UPDATE engine_keys SET label=?, provider_id=?, api_key='', base_url=?, server_origin=?, owner_user_id=?, server_key_id=?, secret_ref=?, updated_at=? WHERE id=?").run(input.label, providerId, input.baseUrl, input.serverOrigin, input.ownerUserId, input.keyId, input.secretRef, now, id);
+    if (existing) this.db.prepare("UPDATE engine_keys SET label=?, provider_id=?, api_key='', base_url=?, server_origin=?, owner_user_id=?, server_key_id=?, secret_ref=?, updated_at=? WHERE id=?").run(input.label, providerId, input.baseUrl, input.serverOrigin, input.ownerUserId, input.keyId, input.secretRef, input.preserveUpdatedAt ? existing.updatedAt : now, id);
     else this.db.prepare("INSERT INTO engine_keys (id,label,engine,provider_id,api_key,base_url,is_active,created_at,updated_at,source,server_origin,owner_user_id,server_key_id,secret_ref) VALUES (?,?,?,?,'',?,0,?,?,'builtin',?,?,?,?)").run(id,input.label,input.engine,providerId,input.baseUrl,now,now,input.serverOrigin,input.ownerUserId,input.keyId,input.secretRef);
     return this.get(id)!;
   }

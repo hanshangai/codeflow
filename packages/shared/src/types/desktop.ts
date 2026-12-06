@@ -87,7 +87,7 @@ export type DesktopCloudAccountState = {
   userSummary: AccountUserSummary | null;
   errorCode: string | null;
   /** 内置 Key 失败独立于真实账号关联；旧壳可省略该投影。 */
-  builtInRelayErrorCode?: "DESKTOP_BUILTIN_AUTO_ENABLE_FAILED" | "DESKTOP_BUILTIN_AUTO_ENABLE_MARKER_FAILED" | null;
+  builtInRelayErrorCode?: "DESKTOP_BUILTIN_AUTO_ENABLE_FAILED" | "DESKTOP_BUILTIN_AUTO_ENABLE_MARKER_FAILED" | "BUILT_IN_RELAY_REVALIDATION_FAILED" | null;
 };
 
 /** 桌面 Client 完成本地初始化后的实际健康信息，不代表 Server 已连接。 */

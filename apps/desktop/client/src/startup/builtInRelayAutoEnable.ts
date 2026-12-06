@@ -130,11 +130,12 @@ export async function requestBuiltInRelayKey(input: {
 
 /**
  * 执行一次启动期自动启用：门禁 → 消耗机会 → 请求签发 → 写入并启用。
- * 门禁不满足只跳过；机会一旦消耗，失败不回滚、不重试。返回体不含 rawKey。
+ * 门禁不满足只跳过；机会一旦消耗，失败不回滚、不重试。已独立重验的入口只处理首次启用。
  */
 export async function enableBuiltInRelayOnStartup(input: {
   target: BuiltInRelayAutoEnableDb;
   ensureCredential?: () => Promise<void>;
+  recoverMissingCredential?: boolean;
   /** 三态探查：true=存在，false=确定缺失，null=无法判断（不得触发重建）。 */
   hasBuiltInRelaySecret?: (secretRef: string) => boolean | null;
   /** 仅非桌面旧 Client 显式传入；与可信桌面回调互斥。 */
@@ -154,7 +155,7 @@ export async function enableBuiltInRelayOnStartup(input: {
       const builtInRow = rows.find(isBuiltInRelayCodexKeyRow);
       // 先判用户手工 Key，避免无意义地打开凭据库；存在时不自动重建。
       const userActiveKeyExists = rows.some(row => row.isActive && row.source !== 'builtin');
-      const builtInCredentialMissing = !userActiveKeyExists && Boolean(builtInRow && (builtInRow.secretRef
+      const builtInCredentialMissing = input.recoverMissingCredential !== false && !userActiveKeyExists && Boolean(builtInRow && (builtInRow.secretRef
         ? input.hasBuiltInRelaySecret?.(builtInRow.secretRef) === false
         : !String(builtInRow.apiKey ?? "").trim()));
       return resolveBuiltInRelayAutoEnableSkipReason({

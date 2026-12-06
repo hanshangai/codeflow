@@ -27,6 +27,11 @@ export type EngineKeysState = {
 
 export type EngineKeysListLoader = typeof listEngineKeys;
 
+/** 区分可用于会话的默认 Key 与仅保留默认选择的记录。 */
+export function isUsableActiveEngineKey(key: EngineKeyEntry): boolean {
+  return key.isActive && key.source !== "unknown" && key.runtimeAvailable !== false;
+}
+
 /** 返回一个未请求过的工作区快照，避免调用方复用其它工作区数据。 */
 export function createUnknownEngineKeysScope(workspaceId: string): EngineKeysScopeSnapshot {
   return { workspaceId, phase: "unknown", keys: [], lastError: null, lastUpdatedAt: null, requestId: 0 };
@@ -148,14 +153,14 @@ export const useEngineKeysStore = defineStore("engineKeys", {
     hasActiveKeyForWorkspace(): (workspaceId: string | null | undefined) => boolean {
       return (workspaceId): boolean => {
         const scope = this.scopeSnapshotForWorkspace(workspaceId);
-        return scope.phase === "success" && scope.keys.some((key) => key.isActive);
+        return scope.phase === "success" && scope.keys.some(isUsableActiveEngineKey);
       };
     },
-    /** 当前已启用默认 Key 的供应商列表。 */
+    /** 当前有可用默认 Key 的供应商列表。 */
     providerIdsForEngine: (state) => (engine: EngineType): string[] => {
       const ids = new Set<string>();
       for (const key of state.keys) {
-        if (key.engine !== engine || !key.isActive) continue;
+        if (key.engine !== engine || !isUsableActiveEngineKey(key)) continue;
         const providerId = normalizeEngineKeyProviderId(engine, key.providerId);
         if (providerId) ids.add(providerId);
       }

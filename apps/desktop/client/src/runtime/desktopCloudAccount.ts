@@ -360,8 +360,12 @@ export function createDesktopCloudAccount(input: {
       try { const result = await pending; assertOwner(owner); return result as TaskResponse<Action>; }
       finally { attempt.operations.delete(operation); }
     },
-    /** 只有当前 owner 的真实 Codex 内置启用成功才能清除独立 Key 失败。 */
-    markBuiltInRelayReady(owner: DesktopCloudAccountOwner): void { assertOwner(owner); if (state.builtInRelayErrorCode === "DESKTOP_BUILTIN_AUTO_ENABLE_FAILED") state.builtInRelayErrorCode = null; },
+    /** 当前账号没有待验证默认 Key 时清除重验提示；首次启用的提示只由 Codex 恢复。 */
+    markBuiltInRelayReady(owner: DesktopCloudAccountOwner, isInitialKey = true, revalidationComplete = true): void {
+      assertOwner(owner);
+      if ((revalidationComplete && state.builtInRelayErrorCode === "BUILT_IN_RELAY_REVALIDATION_FAILED")
+        || (isInitialKey && state.builtInRelayErrorCode === "DESKTOP_BUILTIN_AUTO_ENABLE_FAILED")) state.builtInRelayErrorCode = null;
+    },
     /** 只有完成真实握手才提供当次运行 owner；持久数据不能代替许可。 */
     getOwner(): DesktopCloudAccountOwner | null { return current?.owner && state.status === "linked" ? { ...current.owner } : null; },
     /** 仅为当前需求创建归因传输；令牌留在原 Attempt，退出排空所有已发请求。 */
@@ -429,16 +433,24 @@ export function createDesktopCloudAccount(input: {
       if (old) await retire(old); else await transitionTail;
       return snapshot();
     },
-    /** 每个请求前后都核对 owner，旧 ensure 不得写入凭据仓储。 */
+    /** 签发绑定原账号的取消信号，退出或换号时停止请求及读取响应。 */
     async requestEnsure(owner: DesktopCloudAccountOwner, request: { providerId: string; requestId: string; reset?: boolean }) {
       assertOwner(owner); const attempt = current!;
       const url = new URL("/api/client/relay/key/ensure", owner.serverOrigin); url.searchParams.set("clientId", input.clientId);
-      const response = await fetch(url, { method: "POST", headers: { Authorization: `Bearer ${attempt.input.sessionToken}`, "content-type": "application/json", "x-request-id": request.requestId }, body: JSON.stringify({ providerId: request.providerId, engine: request.providerId === "openai" ? "codex" : "claude", reset: request.reset === true }), signal: AbortSignal.timeout(input.timeoutMs), redirect: "error" });
+      const signal = AbortSignal.any([attempt.controller.signal, AbortSignal.timeout(input.timeoutMs)]);
+      let response: Response;
+      try {
+        response = await fetch(url, { method: "POST", headers: { Authorization: `Bearer ${attempt.input.sessionToken}`, "content-type": "application/json", "x-request-id": request.requestId }, body: JSON.stringify({ providerId: request.providerId, engine: request.providerId === "openai" ? "codex" : "claude", reset: request.reset === true }), signal, redirect: "error" });
+      } catch (error) {
+        if (attempt.controller.signal.aborted) throw attempt.controller.signal.reason;
+        throw error;
+      }
       assertOwner(owner);
       let body: { ok?: boolean; code?: string; details?: unknown; key?: { keyId: string; providerId: string; ownerUserId: string; rawKey: string; baseUrl: string } } | null;
       try { body = await response.json(); }
       catch {
         assertOwner(owner);
+        signal.throwIfAborted();
         throw new DesktopBuiltInRelayRequestError(response.ok ? 502 : response.status, "DESKTOP_BUILTIN_ENSURE_RESPONSE_INVALID");
       }
       assertOwner(owner);

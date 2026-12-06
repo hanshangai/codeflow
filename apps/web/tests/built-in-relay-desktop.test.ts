@@ -43,6 +43,24 @@ test("desktop relay cannot be claimed by a label or a different trusted owner", 
   assert.equal(relay.isBuiltInRelayKey(key as any, CODEX_RELAY_TARGET), true);
 });
 
+test("desktop revalidation sends the exact default Key and refreshes the account notice", async t => {
+  const requests: any[] = [];
+  const recovered = { ...key, runtimeAvailable: true };
+  const { config, relay } = setup(t, async request => {
+    requests.push(request);
+    if (request.method === "engineKeys.list") return { status: 200, body: { ok: true, keys: [recovered] } };
+    if (request.method === "runtime.cloudAccount.status") return { status: 200, body: { ok: true, account: { ...config.desktopCloudAccount, builtInRelayErrorCode: null } } };
+    return { status: 200, body: { ok: true, key: recovered, accountGeneration: 4 } };
+  });
+  config.desktopCloudAccount!.builtInRelayErrorCode = "BUILT_IN_RELAY_REVALIDATION_FAILED";
+  assert.equal((await relay.syncBuiltInRelayKey(CODEX_RELAY_TARGET, "local:ws", undefined, { revalidateKeyId: key.id }))?.id, key.id);
+  assert.deepEqual(requests[0], { method: "engineKeys.builtInRelay.ensure", body: {
+    workspaceId: "local:ws", engine: "codex", providerId: "openai", intent: "manual", revalidateKeyId: key.id,
+  } });
+  assert.deepEqual(requests.map(request => request.method), ["engineKeys.builtInRelay.ensure", "engineKeys.list", "runtime.cloudAccount.status"]);
+  assert.equal(config.desktopCloudAccount?.builtInRelayErrorCode, null);
+});
+
 test("late desktop ensure from A is cancelled before B key list or notice can be updated", async (t) => {
   let finish!: (value: any) => void;
   let lists = 0;
