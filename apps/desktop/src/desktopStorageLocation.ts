@@ -22,6 +22,8 @@ export type DesktopRemovalRoots = Readonly<{
   dataDir: Readonly<{ dev: string; ino: string; birthtimeNs: string }>;
   userDataDir: Readonly<{ dev: string; ino: string; birthtimeNs: string }>;
 }>;
+type StorageVerificationOptions = { liveDatabase?: boolean };
+type DatabaseOwnership = { id: unknown; assertCurrent: () => Promise<void> };
 
 /** 固定短码保留原因，调用方在唯一启动边界记录日志。 */
 function fail(code: string, cause?: unknown): never {
@@ -538,33 +540,54 @@ async function copySnapshotFile(source: string, target: string, before: Stats): 
   }
 }
 
-/** SQLite 只打开独占临时副本，避免 readOnly 在真实目录创建或写入 WAL/SHM。 */
-async function readDatabaseClientId(dataDir: string): Promise<unknown> {
+/** 读取 SQLite 已提交的 clientId；关闭失败时保留查询根因。 */
+function queryDatabaseClientId(filename: string): unknown {
+  const db = new DatabaseSync(filename, { readOnly: true, timeout: 5000 });
+  let failure: { cause: unknown } | undefined;
+  try { return db.prepare("SELECT value FROM meta WHERE key = ?").get("client_id")?.value; }
+  catch (cause) { failure = { cause }; throw cause; }
+  finally {
+    try { db.close(); }
+    catch (cause) { throw failure ? new AggregateError([failure.cause, cause], "DESKTOP_STORAGE_DB_CLOSE_FAILED") : cause; }
+  }
+}
+
+/** Client 就绪后使用 SQLite 的一致读视图，并保留对同一物理库的复核。 */
+async function readLiveDatabaseClientId(dataDir: string): Promise<DatabaseOwnership> {
+  const source = path.join(dataDir, "codeflowai.db"), before = await optionalFile(source);
+  if (!before) fail("DESKTOP_STORAGE_DB_NOT_READY");
+  await optionalFile(`${source}-wal`);
+  await optionalFile(`${source}-shm`);
+  const id = queryDatabaseClientId(source);
+  /** 业务写入可改变内容与 WAL，核对主库的物理身份。 */
+  const assertCurrent = async (): Promise<void> => {
+    const current = await optionalFile(source);
+    if (!current || !sameFile(before, current, false)) fail("DESKTOP_STORAGE_FILE_CHANGED");
+  };
+  await assertCurrent();
+  return { id, assertCurrent };
+}
+
+/** 冷态验证只打开独占临时副本，避免在真实目录创建或写入 WAL/SHM。 */
+async function readDatabaseClientId(dataDir: string): Promise<DatabaseOwnership> {
   const source = path.join(dataDir, "codeflowai.db"), before = await optionalFile(source), wal = await optionalFile(`${source}-wal`);
   if (!before) fail("DESKTOP_STORAGE_DB_NOT_READY");
   await optionalFile(`${source}-shm`);
+  /** 冷态副本依赖原数据库及 WAL 的内容元数据保持一致。 */
+  const assertCurrent = async (): Promise<void> => {
+    const current = await optionalFile(source), currentWal = await optionalFile(`${source}-wal`);
+    if (!current || !sameFile(before, current) || (wal ? !currentWal || !sameFile(wal, currentWal) : currentWal !== null)) fail("DESKTOP_STORAGE_FILE_CHANGED");
+  };
   const temporaryRoot = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), "codeflow-storage-check-"));
   let failure: { cause: unknown } | undefined;
   try {
     const snapshot = path.join(temporaryRoot, "codeflowai.db");
     await copySnapshotFile(source, snapshot, before);
     if (wal) await copySnapshotFile(`${source}-wal`, `${snapshot}-wal`, wal);
-    const assertSource = async (): Promise<void> => {
-      const current = await optionalFile(source), currentWal = await optionalFile(`${source}-wal`);
-      if (!current || !sameFile(before, current) || (wal ? !currentWal || !sameFile(wal, currentWal) : currentWal !== null)) fail("DESKTOP_STORAGE_FILE_CHANGED");
-    };
-    await assertSource();
-    const db = new DatabaseSync(snapshot, { readOnly: true });
-    let queryFailure: { cause: unknown } | undefined;
-    let result: unknown;
-    try { result = db.prepare("SELECT value FROM meta WHERE key = ?").get("client_id")?.value; }
-    catch (cause) { queryFailure = { cause }; throw cause; }
-    finally {
-      try { db.close(); }
-      catch (cause) { throw queryFailure ? new AggregateError([queryFailure.cause, cause], "DESKTOP_STORAGE_DB_CLOSE_FAILED") : cause; }
-    }
-    await assertSource();
-    return result;
+    await assertCurrent();
+    const id = queryDatabaseClientId(snapshot);
+    await assertCurrent();
+    return { id, assertCurrent };
   } catch (cause) { failure = { cause }; throw cause; }
   finally {
     try { await fs.rm(temporaryRoot, { recursive: true }); }
@@ -573,7 +596,7 @@ async function readDatabaseClientId(dataDir: string): Promise<unknown> {
 }
 
 /** 固定配置与ready库共用唯一事实读取；调用方在身份读取后再核同组内容。 */
-async function inspectPersistentOwnership(location: DesktopStorageLocation): Promise<{ clientId: string; assertCurrent(): Promise<void> }> {
+async function inspectPersistentOwnership(location: DesktopStorageLocation, options?: StorageVerificationOptions): Promise<{ clientId: string; assertCurrent(): Promise<void> }> {
   await assertLocation(location); await assertExpected(location, false);
   const config = await readDesktopJsonFile(path.join(location.dataDir, "config.json"));
   const meta = await readDesktopJsonFile(path.join(location.dataDir, "codeflowai.db.meta.json"));
@@ -585,14 +608,15 @@ async function inspectPersistentOwnership(location: DesktopStorageLocation): Pro
   if (metadata.schemaVersion !== 3 || metadata.storageMode !== "plain_sqlite" || metadata.ownership !== "local_os_user"
     || metadata.initializationState !== "ready" || Object.hasOwn(metadata, "accountNamespace")) fail("DESKTOP_STORAGE_DB_NOT_READY");
   const stableClientId = (config as { clientId: string }).clientId;
-  const databaseClientId = await readDatabaseClientId(location.dataDir);
-  if (stableClientId !== databaseClientId) fail("DESKTOP_STORAGE_OWNERSHIP_CONFLICT");
+  const database = await (options?.liveDatabase ? readLiveDatabaseClientId(location.dataDir) : readDatabaseClientId(location.dataDir));
+  if (stableClientId !== database.id) fail("DESKTOP_STORAGE_OWNERSHIP_CONFLICT");
   return { clientId: stableClientId, async assertCurrent() {
     if (!sameFile(configStat, await fs.lstat(path.join(location.dataDir, "config.json")))
       || !sameFile(metaStat, await fs.lstat(path.join(location.dataDir, "codeflowai.db.meta.json")))
       || JSON.stringify(config) !== JSON.stringify(await readDesktopJsonFile(path.join(location.dataDir, "config.json")))
       || JSON.stringify(meta) !== JSON.stringify(await readDesktopJsonFile(path.join(location.dataDir, "codeflowai.db.meta.json")))) fail("DESKTOP_STORAGE_FILE_CHANGED");
     await assertExpected(location, false);
+    await database.assertCurrent();
   } };
 }
 
@@ -606,20 +630,27 @@ async function verifiedIdentity(dataDir: string): Promise<Awaited<ReturnType<typ
   return identity;
 }
 
-/** ready 归属只取实际持久事实；已有完整定位必须逐项保持一致。 */
-export async function verifyDesktopStorageLocation(location: DesktopStorageLocation, envClientId?: string): Promise<DesktopStorageLocation> {
-  const facts = await inspectPersistentOwnership(location), identity = await verifiedIdentity(location.dataDir);
+/** 收集 ready 归属并返回复核入口，供首次写入定位文件时沿用。 */
+async function inspectReadyStorageLocation(location: DesktopStorageLocation, envClientId?: string, options?: StorageVerificationOptions) {
+  const facts = await inspectPersistentOwnership(location, options), identity = await verifiedIdentity(location.dataDir);
   if ((envClientId?.trim() && envClientId.trim() !== facts.clientId) || (location.clientId !== null && location.clientId !== facts.clientId)
     || (location.deviceId !== null && location.deviceId !== identity.deviceId)) fail("DESKTOP_STORAGE_OWNERSHIP_CONFLICT");
   await facts.assertCurrent();
-  await assertExpected(location, false);
-  return Object.freeze({ ...location, clientId: facts.clientId, deviceId: identity.deviceId });
+  return { completed: Object.freeze({ ...location, clientId: facts.clientId, deviceId: identity.deviceId }), facts };
+}
+
+/** ready 归属只取实际持久事实；已有完整定位必须逐项保持一致。 */
+export async function verifyDesktopStorageLocation(location: DesktopStorageLocation, envClientId?: string, options?: StorageVerificationOptions): Promise<DesktopStorageLocation> {
+  return (await inspectReadyStorageLocation(location, envClientId, options)).completed;
 }
 
 /** 原 application ready 后才补归属；验证失败不触碰定位或业务数据。 */
-export async function completeDesktopStorageLocation(location: DesktopStorageLocation, envClientId?: string): Promise<DesktopStorageLocation> {
-  const completed = await verifyDesktopStorageLocation(location, envClientId);
-  if (location.clientId === null) await writeLocator(location, completed, false);
+export async function completeDesktopStorageLocation(location: DesktopStorageLocation, envClientId?: string, options?: StorageVerificationOptions): Promise<DesktopStorageLocation> {
+  const { completed, facts } = await inspectReadyStorageLocation(location, envClientId, options);
+  if (location.clientId === null) await writeLocator(location, completed, false, undefined, async () => {
+    if ((await verifiedIdentity(location.dataDir)).deviceId !== completed.deviceId) fail("DESKTOP_STORAGE_OWNERSHIP_CONFLICT");
+    await facts.assertCurrent();
+  });
   return completed;
 }
 

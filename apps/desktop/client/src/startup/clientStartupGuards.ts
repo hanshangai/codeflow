@@ -27,7 +27,6 @@ type LockFilePayload = {
   clientId: string;
   dbPath: string;
   startedAt: number;
-  owner?: "maintenance";
 };
 
 /** 异步确认启动工作区；仅排除明确不存在的根，其他文件系统错误继续阻断启动。 */
@@ -105,7 +104,7 @@ export function readBoundClientId(db: Pick<ClientDb, "db">): string {
   return String(row?.value ?? "").trim();
 }
 
-/** 获取当前 DB 的单实例写入锁；独立维护进程使用同一文件并按存活 PID 保护。 */
+/** 获取当前 DB 的单实例写入锁，复用的 PID 不保留旧锁。 */
 export function acquireClientProcessLock(input: { dbPath: string; clientId: string }): ClientProcessLock {
   const lockPath = buildClientProcessLockPath(input.dbPath);
   fs.mkdirSync(path.dirname(lockPath), { recursive: true });
@@ -124,13 +123,18 @@ export function acquireClientProcessLock(input: { dbPath: string; clientId: stri
       return createClientProcessLock(lockPath, payload);
     } catch (error) {
       if (!isNodeErrorCode(error, "EEXIST")) throw error;
-      const existing = readLockFile(lockPath);
-      if (existing.owner === "maintenance" ? isProcessRunning(existing.pid) : isClientProcessRunning(existing.pid)) {
+      const existing = readLockFileIfPresent(lockPath);
+      if (!existing) continue;
+      if (isRecordedProcessRunning(existing.pid, existing.startedAt)) {
         throw new Error(
           `已有 CodeFlow client 正在使用同一个 DB：pid=${existing.pid}, clientId=${existing.clientId}, dbPath=${existing.dbPath}`,
         );
       }
-      fs.unlinkSync(lockPath);
+      // 外部进程探测期间可能已有另一个 Client 接管，回收前复核锁内容。
+      const current = readLockFileIfPresent(lockPath);
+      if (!current || current.token !== existing.token || current.pid !== existing.pid || current.startedAt !== existing.startedAt) continue;
+      try { fs.unlinkSync(lockPath); }
+      catch (cause) { if (!isNodeErrorCode(cause, "ENOENT")) throw cause; }
     }
   }
 }
@@ -173,17 +177,23 @@ function readLockFile(lockPath: string): LockFilePayload {
   const token = String((parsed as any)?.token ?? "").trim();
   const clientId = String((parsed as any)?.clientId ?? "").trim();
   const dbPath = String((parsed as any)?.dbPath ?? "").trim();
-  const startedAt = Number((parsed as any)?.startedAt ?? 0);
-  const owner = (parsed as { owner?: unknown } | null)?.owner;
+  const recordedAt = (parsed as { startedAt?: unknown } | null)?.startedAt;
+  const startedAt = typeof recordedAt === "number" ? recordedAt : 0;
   if (!Number.isInteger(pid) || pid <= 0 || !token || !clientId || !dbPath) {
     throw new Error(`CodeFlow client lock 文件内容无效，请人工检查：${lockPath}`);
   }
-  return { token, pid, clientId, dbPath, startedAt, ...(owner === "maintenance" ? { owner } : {}) };
+  return { token, pid, clientId, dbPath, startedAt };
+}
+
+/** 并发释放时锁可能已消失，其余读取和解析失败继续阻断。 */
+function readLockFileIfPresent(lockPath: string): LockFilePayload | null {
+  try { return readLockFile(lockPath); }
+  catch (error) { if (isNodeErrorCode(error, "ENOENT")) return null; throw error; }
 }
 
 /** 判断 PID 是否仍存活；权限不足说明进程存在但当前用户不可探测。 */
-function isProcessRunning(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
+export function isProcessRunning(pid: unknown): boolean {
+  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
     return true;
@@ -192,6 +202,41 @@ function isProcessRunning(pid: number): boolean {
     if (isNodeErrorCode(error, "EPERM")) return true;
     throw error;
   }
+}
+
+/** 仅当系统确认进程已退出或创建时间晚于归属记录时，才判定 PID 已失效。 */
+export function isRecordedProcessRunning(pid: unknown, recordedAt: unknown): boolean {
+  if (typeof pid !== "number" || !isProcessRunning(pid)) return false;
+  const recorded = typeof recordedAt === "number" ? recordedAt
+    : typeof recordedAt === "string" && /^\d{4}-\d{2}-\d{2}T/u.test(recordedAt) ? Date.parse(recordedAt) : NaN;
+  if (!Number.isFinite(recorded) || recorded <= 0) return true;
+  if (process.platform !== "win32" && process.platform !== "darwin") return true;
+  const created = pid === process.pid ? performance.timeOrigin : readProcessCreationTime(pid);
+  // daemon 记录可能早于 spawn，macOS 的 ps 也只有秒级精度。
+  return created !== null && created <= recorded + 2_000;
+}
+
+/** 查询 Windows 或 macOS 进程的实际创建时间，探测错误交由调用方处理。 */
+function readProcessCreationTime(pid: number): number | null {
+  const options = { encoding: "utf8" as const, windowsHide: true, timeout: 5000 };
+  if (process.platform === "win32") {
+    const script = "$ErrorActionPreference='Stop'; "
+      + `$processInfo=Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}'; `
+      + "if ($null -ne $processInfo) { ([DateTimeOffset]$processInfo.CreationDate.ToUniversalTime()).ToUnixTimeMilliseconds() }";
+    const value = childProcess.execFileSync("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], options).trim();
+    if (!value) return null;
+    const created = Number(value);
+    if (!Number.isSafeInteger(created) || created <= 0) throw new Error(`无法核验进程创建时间：pid=${pid}`);
+    return created;
+  }
+  const result = childProcess.spawnSync("/bin/ps", ["-p", String(pid), "-o", "lstart="], {
+    ...options, env: { ...process.env, LC_ALL: "C", TZ: "UTC" },
+  });
+  if (result.error) throw result.error;
+  if (result.status === 1 && !result.stdout.trim() && !result.stderr.trim() && !isProcessRunning(pid)) return null;
+  const created = Date.parse(`${result.stdout.trim()} UTC`);
+  if (result.status !== 0 || !Number.isFinite(created)) throw new Error(`无法核验进程创建时间：pid=${pid}`);
+  return created;
 }
 
 /** 检查 Client 进程是否仍存在；Windows 复核镜像，探测错误继续向调用边界抛出。 */

@@ -223,6 +223,63 @@ test("reading a closed WAL database does not create source sidecars", async t =>
   assert.deepEqual(await fs.readdir(f.dataDir), entries);
 });
 
+test("ready runtime storage verification accepts concurrent committed WAL writes", async t => {
+  const f = await fixture(t), location = await resolveDesktopStorageLocation(f.input);
+  await persistDesktopStorageLocation(location);
+  await ready(f, "old-client-id");
+  await fs.writeFile(path.join(f.dataDir, "config.json"), JSON.stringify({ clientId: "custom-stable-client" }));
+  const dbPath = path.join(f.dataDir, "codeflowai.db");
+  const writer = new DatabaseSync(dbPath);
+  try {
+    writer.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0");
+    const lstat = fs.lstat;
+    let updated = false;
+    t.mock.method(fs, "lstat", async (...args: Parameters<typeof fs.lstat>) => {
+      if (!updated && String(args[0]) === dbPath + "-shm") {
+        writer.prepare("UPDATE meta SET value = ? WHERE key = 'client_id'").run("custom-stable-client");
+        updated = true;
+      }
+      return lstat(...args);
+    });
+    const registered = await completeDesktopStorageLocation(location, undefined, { liveDatabase: true });
+    assert.equal(updated, true);
+    assert.equal(registered.clientId, "custom-stable-client");
+    assert.equal((await verifyDesktopStorageLocation(registered, undefined, { liveDatabase: true })).clientId, registered.clientId);
+  } finally { writer.close(); }
+});
+
+for (const stage of ["device-identity.json", "locator-write"] as const) {
+  test(`ready storage rejects a replaced database during ${stage}`, async t => {
+    const f = await fixture(t), location = await resolveDesktopStorageLocation(f.input);
+    await persistDesktopStorageLocation(location);
+    await ready(f);
+    const dbPath = path.join(f.dataDir, "codeflowai.db"), replacement = path.join(f.dataDir, "replacement.db");
+    const db = new DatabaseSync(replacement);
+    try { db.exec("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT); INSERT INTO meta VALUES ('client_id','other-client')"); }
+    finally { db.close(); }
+    const originalLocator = await fs.readFile(f.locator);
+    const lstat = fs.lstat, open = fs.open;
+    let replaced = false;
+    /** 在指定的异步边界替换目标库。 */
+    async function replaceDatabase(): Promise<void> {
+      if (replaced) return;
+      replaced = true;
+      await fs.rename(replacement, dbPath);
+    }
+    t.mock.method(fs, "lstat", async (...args: Parameters<typeof fs.lstat>) => {
+      if (stage === "device-identity.json" && String(args[0]) === path.join(f.dataDir, stage)) await replaceDatabase();
+      return lstat(...args);
+    });
+    t.mock.method(fs, "open", async (...args: Parameters<typeof fs.open>) => {
+      if (stage === "locator-write" && String(args[0]).startsWith(f.locator + ".") && String(args[0]).endsWith(".tmp")) await replaceDatabase();
+      return open(...args);
+    });
+    await assert.rejects(completeDesktopStorageLocation(location, undefined, { liveDatabase: true }), { code: "DESKTOP_STORAGE_FILE_CHANGED" });
+    assert.equal(replaced, true);
+    assert.deepEqual(await fs.readFile(f.locator), originalLocator);
+  });
+}
+
 test("read verification includes committed WAL ownership and leaves every source byte unchanged", async t => {
   const f = await fixture(t), location = await resolveDesktopStorageLocation(f.input);
   await persistDesktopStorageLocation(location); await ready(f);

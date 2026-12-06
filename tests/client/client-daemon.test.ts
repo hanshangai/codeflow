@@ -754,28 +754,35 @@ test("stop force-terminates through a verified supervisor when repeated graceful
   assert.equal(fs.existsSync(lockPath), false);
 });
 
-test("stop removes a stale supervised state after both recorded processes exited", { timeout: 5000 }, async (t) => {
+test("stop removes stale supervised state for exited PIDs", { timeout: 5_000 }, t => verifyStaleDaemonStop(t, "exited"));
+test("stop removes stale supervised state for reused PIDs", {
+  timeout: 7_000, skip: !["win32", "darwin"].includes(process.platform),
+}, t => verifyStaleDaemonStop(t, "reused"));
+
+/** 两种旧状态都应被清理，复用该 PID 的测试进程仍存活。 */
+async function verifyStaleDaemonStop(t: TestContext, mode: "exited" | "reused"): Promise<void> {
   const tempDir = createTempDir(t);
   const homeDir = path.join(tempDir, "home");
   const daemonDir = path.join(homeDir, ".codeflowai");
   const statePath = path.join(daemonDir, "client-daemon.json");
   const fixturePath = fileURLToPath(new URL("../fixtures/client-daemon-supervisor-fixture.ts", import.meta.url));
-  const exited = spawn(process.execPath, ["-e", "process.exit(0)"], {
-    stdio: "ignore",
-    windowsHide: true,
-  });
-  if (!exited.pid) throw new Error("stale stop 测试未获得退出进程 PID");
-  const exitedPid = exited.pid;
-  await waitForChildClose(exited, 3000);
+  let recordedPid = process.pid;
+  if (mode === "exited") {
+    const exited = spawn(process.execPath, ["-e", "process.exit(0)"], { stdio: "ignore", windowsHide: true });
+    if (!exited.pid) throw new Error("stale stop 测试未获得退出进程 PID");
+    recordedPid = exited.pid;
+    await waitForChildClose(exited, 3000);
+  }
+  const startedAt = new Date(performance.timeOrigin - 60_000).toISOString();
   fs.mkdirSync(daemonDir, { recursive: true });
   fs.writeFileSync(statePath, `${JSON.stringify({
     schemaVersion: 2,
-    pid: exitedPid,
-    supervisorPid: exitedPid,
+    pid: recordedPid,
+    supervisorPid: recordedPid,
     supervisorToken: crypto.randomUUID(),
-    clientPid: exitedPid,
-    startedAt: new Date().toISOString(),
-    clientStartedAt: new Date().toISOString(),
+    clientPid: recordedPid,
+    startedAt,
+    clientStartedAt: startedAt,
     cwd: process.cwd(),
     stdoutPath: path.join(daemonDir, "stale.out.log"),
     stderrPath: path.join(daemonDir, "stale.err.log"),
@@ -808,11 +815,12 @@ test("stop removes a stale supervised state after both recorded processes exited
   stopProcess.stderr?.setEncoding("utf8");
   stopProcess.stdout?.on("data", (chunk) => { output += String(chunk); });
   stopProcess.stderr?.on("data", (chunk) => { output += String(chunk); });
-  const stopped = await waitForChildClose(stopProcess, 4000);
+  const stopped = await waitForChildClose(stopProcess, 6000);
   assert.equal(stopped.code, 0, output);
   assert.match(output, /已清理 stale state/);
   assert.equal(fs.existsSync(statePath), false);
-});
+  if (mode === "reused") assert.equal(process.kill(recordedPid, 0), true);
+}
 
 test("unverified stale PIDs are never signaled and do not block a new supervisor", { timeout: 15_000 }, async (t) => {
   const tempDir = createTempDir(t);

@@ -1061,8 +1061,10 @@ if (process.versions.electron) {
           if (application.getRuntimeState().status !== "ready") {
             throw Object.assign(new Error("DESKTOP_STORAGE_RUNTIME_NOT_READY"), { code: "DESKTOP_STORAGE_RUNTIME_NOT_READY" });
           }
-          if (handoffStartup.kind === "held-candidate") await verifyDesktopStorageLocation(location, process.env.CODEFLOWAI_CLIENT_ID);
-          else await completeDesktopStorageLocation(location, process.env.CODEFLOWAI_CLIENT_ID);
+          // Client 已经持有数据库，归属验证通过 SQLite 读取当前提交视图。
+          const liveStorage = { liveDatabase: true };
+          if (handoffStartup.kind === "held-candidate") await verifyDesktopStorageLocation(location, process.env.CODEFLOWAI_CLIENT_ID, liveStorage);
+          else await completeDesktopStorageLocation(location, process.env.CODEFLOWAI_CLIENT_ID, liveStorage);
           await handoff?.started();
         }
         catch (cause) {

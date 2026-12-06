@@ -12,6 +12,7 @@ import { DesktopStartupCleanupError } from "../src/desktopApplication.js";
 import { retireShellUpdateAttempt, snapshotShellHandoffErrorContext } from "../src/shellHandoff.js";
 import { cancelLegacyMigrationAccountForUninstall } from "../src/legacyClientMigration.js";
 import { loadOrCreateDeviceIdentity } from "../src/deviceIdentity.js";
+import { createReminderNotificationCenter } from "../src/desktopReminderNotifications.js";
 import { DatabaseSync } from "node:sqlite";
 import { resolveDesktopStorageLocation, persistDesktopStorageLocation, completeDesktopStorageLocation } from "../src/desktopStorageLocation.js";
 import { EventEmitter } from "node:events";
@@ -42,7 +43,8 @@ async function runMain(f: Awaited<ReturnType<typeof fixture>>, env: Record<strin
   const source = await fs.readFile(new URL("../src/main.ts", import.meta.url), "utf8");
   const ast = ts.createSourceFile("main.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   const declarations = ast.statements.filter(ts.isVariableStatement).filter(statement => statement.declarationList.declarations.some(declaration =>
-    declaration.initializer && ts.isNewExpression(declaration.initializer) && declaration.initializer.expression.getText(ast) === "WeakSet"));
+    declaration.name.getText(ast) === "startupWindow"
+    || declaration.initializer && ts.isNewExpression(declaration.initializer) && declaration.initializer.expression.getText(ast) === "WeakSet"));
   const statements = [...declarations, ...ast.statements.filter(statement => ts.isFunctionDeclaration(statement) || ts.isIfStatement(statement))];
   const compiled = ts.transpileModule(statements.map(statement => statement.getFullText(ast)).join("\n"),
     { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText;
@@ -72,7 +74,7 @@ async function runMain(f: Awaited<ReturnType<typeof fixture>>, env: Record<strin
     Error, AggregateError, Promise, WeakSet, Date, Object, Reflect, TextDecoder, path, crypto, fs: syncFs, ...storage, ...maintenance, ...installationRepair,
     setTimeout: (callback: () => void, delay: number) => setTimeout(callback,
       options.workerTimeout && delay === 120_000 || options.browserTimeout && (delay === 120_000 || delay === 30_000) ? 10 : delay),
-    clearTimeout, loadOrCreateDeviceIdentity, cancelLegacyMigrationAccountForUninstall, URL,
+    clearTimeout, loadOrCreateDeviceIdentity, cancelLegacyMigrationAccountForUninstall, createReminderNotificationCenter, URL,
     Menu: {
       /** 记录实际main传入的菜单参数，验证菜单移除边界。 */
       setApplicationMenu(menu: unknown) { menuCalls.push(menu); },
@@ -160,7 +162,7 @@ async function runMain(f: Awaited<ReturnType<typeof fixture>>, env: Record<strin
       quit() { events.push("quit"); done(); },
       /** 记录真实main退出后再释放超时用例等待，避免仅凭启动catch结算推断退出。 */
       exit(code: number) { exits.push(code); exited(); done(); } },
-    protocol: { registerSchemesAsPrivileged() {}, handle() {} },
+    protocol: { registerSchemesAsPrivileged() {}, handle() {} }, powerMonitor: new EventEmitter(),
     dialog: { showErrorBox(_title: string, message: string) {
       shown.push(message);
       if (options.workerCloseDuringErrorDialog && activeWorker) {
@@ -245,6 +247,34 @@ test("macOS ordinary startup preserves initialized storage on the second launch"
   assert.deepEqual(await fs.readFile(path.join(f.userDataDir, "desktop-data-location.json")), locator);
   assert.deepEqual(await fs.readFile(path.join(f.custom, "device-identity.json")), identity);
 });
+
+for (const platform of ["win32", "darwin"] as const) {
+  test(`real main completes ready storage while Client writes to WAL on ${platform}`, async t => {
+    const f = await fixture(t), dbPath = path.join(f.custom, "codeflowai.db");
+    let writer: DatabaseSync | undefined, committed = false;
+    const lstat = fs.lstat;
+    t.mock.method(fs, "lstat", async (...args: Parameters<typeof fs.lstat>) => {
+      if (writer && !committed && String(args[0]) === dbPath + "-shm") {
+        writer.exec("INSERT INTO meta VALUES ('runtime.fixture', 'committed')");
+        committed = true;
+      }
+      return lstat(...args);
+    });
+    try {
+      const result = await runMain(f, { CODEFLOWAI_DESKTOP_DATA_DIR: f.custom }, false, { platform,
+        initialize: true, onStart: async () => {
+          writer = new DatabaseSync(dbPath);
+          writer.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0");
+        },
+      });
+      assert.equal(committed, true);
+      assert.deepEqual(result.shown, []);
+      assert.deepEqual(result.events, ["application", "start", "updates"]);
+      const locator = JSON.parse(await fs.readFile(path.join(f.userDataDir, "desktop-data-location.json"), "utf8"));
+      assert.equal(locator.clientId, "client-original");
+    } finally { writer?.close(); }
+  });
+}
 
 /** 即使用例提前失败，也释放测试gate并有界等待真实main结算；拒绝继续向测试框架传播。 */
 function observeTimeout(t: test.TestContext, release: () => void, flight: ReturnType<typeof runMain>) {

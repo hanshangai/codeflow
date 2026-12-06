@@ -19,7 +19,8 @@ import { OrchIntakeListStateRepo } from '../db/repos/orchIntakeListStateRepo.js'
 import { OrchInstanceSummaryProjectionReader } from '../db/orchInstanceSummaryProjection.js';
 import { scheduledTaskAccountRuntimeKey } from '../db/repos/scheduledTaskRuntimeStateRepo.js';
 import { ConversationEventRepo, RawEngineEventRepo, readWorkspaceEventSeqFloor, recordWorkspaceEventSeqFloor } from '../db/repos/eventRepo.js';
-import { acquireClientProcessLock, buildClientProcessLockPath, type ClientProcessLock } from '../startup/clientStartupGuards.js';
+import { acquireClientProcessLock, buildClientProcessLockPath, isProcessRunning, isRecordedProcessRunning,
+  type ClientProcessLock } from '../startup/clientStartupGuards.js';
 import { ensureWorkspaceCodeflowaiDirectory, inspectExistingWorkspaceCodeflowaiDirectory, inspectWorkspaceCodeflowaiFiles,
   assertWorkspaceCodeflowaiDirectory, WORKSPACE_CODEFLOWAI_DIRECTORY, WORKSPACE_RUNTIME_DIRECTORY } from '../codeflowai/workspaceCodeflowaiDirectory.js';
 import { resolveWorkspaceReadPath } from '../fs/fsHelpers.js';
@@ -565,29 +566,45 @@ async function resolveMigrationNamespaces(config: SourceConfig, dependencies: Le
   return [body.accountNamespace, body.legacyAccountNamespace];
 }
 
-/** 只停止来源 DB 锁与 daemon owner 能互证的实例，拒绝未知前台进程。 */
+/** 只停止来源 DB 锁与 daemon owner 能互证的实例，排除复用的 PID。 */
 async function stopLegacyOwner(source: Source, dependencies: LegacyClientMigrationDependencies): Promise<void> {
   const sourceDir = path.dirname(source.configPath), daemonPath = path.join(sourceDir, 'client-daemon.json');
+  /** 记录归属探测失败的 PID，由迁移边界记录请求和阶段。 */
+  const runningOwner = (pid: unknown, startedAt: unknown): boolean => {
+    try { return isRecordedProcessRunning(pid, startedAt); }
+    catch (error) {
+      throw migrationError('SOURCE_OWNER_UNVERIFIED', error, { recordId: String(pid), reason: 'process_identity_probe_failed' });
+    }
+  };
   const liveLocks = [source.dbPath, ...source.workspaces.flatMap(work => work.workspaceDbPath ? [work.workspaceDbPath] : [])]
     .map(dbPath => ({ dbPath, lockPath: buildClientProcessLockPath(dbPath) }))
     .filter(entry => exists(entry.lockPath)).map(entry => ({ ...entry, lock: readObject(entry.lockPath) }))
-    .filter(entry => processRunning(entry.lock.pid));
+    .filter(entry => runningOwner(entry.lock.pid, entry.lock.startedAt));
   const state = exists(daemonPath) ? readObject(daemonPath) : null;
   if (!state) { if (liveLocks.length) fail('SOURCE_OWNER_UNVERIFIED'); return; }
-  if (!processRunning(state.supervisorPid ?? state.pid) && !processRunning(state.clientPid ?? state.pid)) {
+  const supervisorRunning = runningOwner(state.supervisorPid, state.startedAt);
+  const clientPid = state.schemaVersion === 2 ? state.clientPid : state.clientPid ?? state.pid;
+  const clientStartedAt = state.clientStartedAt ?? (state.schemaVersion === 2 ? undefined : state.startedAt);
+  if (!supervisorRunning && !runningOwner(clientPid, clientStartedAt)) {
     if (liveLocks.length) fail('SOURCE_OWNER_UNVERIFIED'); return;
   }
-  if (state.schemaVersion !== 2 || typeof state.supervisorToken !== 'string' || !Number.isInteger(state.supervisorPid)
+  if (!supervisorRunning || state.schemaVersion !== 2 || typeof state.supervisorToken !== 'string' || !Number.isInteger(state.supervisorPid)
     || !liveLocks.length || liveLocks.some(entry => entry.lock.pid !== state.clientPid || entry.lock.clientId !== source.sourceClientId
       || !samePath(entry.lock.dbPath, entry.dbPath))) fail('SOURCE_OWNER_UNVERIFIED');
   const supervisorLock = path.join(sourceDir, 'client-daemon-supervisor.lock');
   const owner = readObject(supervisorLock);
-  if (owner.token !== state.supervisorToken || owner.pid !== state.supervisorPid) fail('SOURCE_OWNER_UNVERIFIED');
+  if (owner.token !== state.supervisorToken || owner.pid !== state.supervisorPid
+      || !runningOwner(owner.pid, owner.startedAt)) fail('SOURCE_OWNER_UNVERIFIED');
   const { requestVerifiedDaemonSupervisorStop } = await import('../clientDaemon.js');
   await requestVerifiedDaemonSupervisorStop(supervisorLock, state.supervisorToken, state.supervisorPid);
   const deadline = Date.now() + 15_000;
-  while (processRunning(state.supervisorPid) || processRunning(state.clientPid)) {
-    checkpoint(dependencies); if (Date.now() >= deadline) fail('SOURCE_STOP_TIMEOUT'); await delay(50);
+  while (isProcessRunning(state.supervisorPid) || isProcessRunning(state.clientPid)) {
+    checkpoint(dependencies);
+    if (Date.now() >= deadline) {
+      if (runningOwner(state.supervisorPid, owner.startedAt) || runningOwner(state.clientPid, clientStartedAt)) fail('SOURCE_STOP_TIMEOUT');
+      return;
+    }
+    await delay(50);
   }
 }
 
@@ -1133,12 +1150,48 @@ async function verifyWorkspace(db: SqliteDb, id: string, workspacePath: string, 
   }
   report('blobs', 'file_blobs', blobProcessed);
   if (db.prepare('SELECT 1 FROM chat_workflow_actions a LEFT JOIN chat_workflow_tasks t ON t.id=a.task_id WHERE t.id IS NULL LIMIT 1').get()) fail('SOURCE_REFERENCE_INVALID');
-  for (const row of db.prepare('SELECT staging_path,published_path,content_hash,size_bytes FROM orch_artifact_files').all() as Row[]) {
+  verifyArtifactFiles(db, id, workspacePath);
+}
+
+/** 同一物理路径按落盘时间取最新记录。同毫秒的同节点版本按业务版本排序，冲突时显式失败。 */
+function verifyArtifactFiles(db: SqliteDb, workspaceId: string, workspacePath: string): void {
+  const paths = new Map<string, { createdAt: number; lineages: Map<string, Row> }>();
+  const artifacts = db.prepare(`SELECT f.id,f.staging_path,f.published_path,f.content_hash,f.size_bytes,f.created_at,
+    a.instance_id,a.node_id,a.version FROM orch_artifact_files f JOIN orch_artifacts a ON a.id=f.artifact_id
+    ORDER BY f.created_at DESC, a.version DESC`).iterate() as IterableIterator<Row>;
+  /** 错误上下文保留记录主键和大小，排除路径及文件正文。 */
+  const invalid = (row: Row, reason: string, actualSize?: number): never => {
+    throw migrationError('SOURCE_ARTIFACT_INVALID', undefined, { phase: 'artifacts', workspaceId,
+      table: 'orch_artifact_files', recordId: row.id, expectedSize: row.size_bytes ?? undefined, actualSize, reason });
+  };
+  for (const row of artifacts) {
     const storedPath = row.published_path || row.staging_path;
     if (!storedPath) continue;
     const file = resolveWorkspaceReadPath(workspacePath, storedPath);
     assertFile(file);
-    if (row.size_bytes !== null && fs.statSync(file).size !== row.size_bytes || row.content_hash && sha256File(file) !== row.content_hash) fail('SOURCE_ARTIFACT_INVALID');
+    const physicalPath = fs.realpathSync.native(file);
+    let current = paths.get(physicalPath);
+    if (!current) {
+      current = { createdAt: row.created_at, lineages: new Map() };
+      paths.set(physicalPath, current);
+    }
+    if (row.created_at !== current.createdAt) continue;
+    const lineage = JSON.stringify([row.instance_id, row.node_id]);
+    const latest = current.lineages.get(lineage);
+    if (!latest) current.lineages.set(lineage, row);
+    else if (latest.version === row.version && (latest.size_bytes !== row.size_bytes || latest.content_hash !== row.content_hash)) {
+      invalid(row, 'ambiguous_current_version');
+    }
+  }
+  for (const [file, { lineages }] of paths) {
+    const actualSize = fs.statSync(file).size;
+    let hash: string | undefined;
+    for (const row of lineages.values()) {
+      if (row.size_bytes !== null && actualSize !== row.size_bytes) invalid(row, lineages.size > 1 ? 'ambiguous_current_version' : 'file_size', actualSize);
+      if (row.content_hash && (hash ??= sha256File(file)) !== row.content_hash) {
+        invalid(row, lineages.size > 1 ? 'ambiguous_current_version' : 'file_hash', actualSize);
+      }
+    }
   }
 }
 
@@ -1852,7 +1905,6 @@ function syncFile(filename: string): void { const fd = fs.openSync(filename, 'r+
 /** POSIX 持久化 rename 的目录项；Windows 的目录句柄不支持 fsync。 */
 function syncDirectory(filename: string): void { if (process.platform === 'win32') return; const fd = fs.openSync(filename, 'r'); try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); } }
 /** 只用 PID 探活，不把它当作发送停止信号的授权证据。 */
-function processRunning(pid: unknown): boolean { if (!Number.isInteger(pid) || Number(pid) <= 0) return false; try { process.kill(Number(pid), 0); return true; } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false; if ((error as NodeJS.ErrnoException).code === 'EPERM') return true; throw error; } }
 /** 取消会保留 journal，下一次继续原任务而非重复导入。 */
 function checkpoint(dependencies: LegacyClientMigrationDependencies): void { dependencies.signal?.throwIfAborted(); }
 /** 进度仅来自已完成的工作单元，不使用时间插值。 */

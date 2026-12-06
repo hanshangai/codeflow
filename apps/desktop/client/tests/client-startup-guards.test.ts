@@ -121,10 +121,10 @@ test("client process lock rejects a second writer for the same DB", () => {
   }
 });
 
-test("client process lock removes a stale Windows lock after PID reuse", { skip: process.platform !== "win32" }, async () => {
+test("client process lock reclaims a stale PID reused by the same executable", { skip: !["win32", "darwin"].includes(process.platform) }, async () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "codeflowai-client-lock-reused-pid-"));
   const dbPath = path.join(tempDir, "client.db");
-  const sleeper = spawn("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 30"], {
+  const sleeper = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30_000)"], {
     stdio: "ignore",
     windowsHide: true,
   });
@@ -168,12 +168,28 @@ test("Windows Client 保留不同程序镜像持有的有效维护锁", { skip: 
   const payload = { token: "maintenance-token", pid, clientId: "database-maintenance", dbPath, startedAt: Date.now(), owner: "maintenance" };
   fs.writeFileSync(lockPath, JSON.stringify(payload));
   t.mock.method(process, "kill", () => true);
-  t.mock.method(childProcess, "execFileSync", () => `"other.exe","${pid}","Console","1","12 K"\n`);
+  t.mock.method(childProcess, "execFileSync", () => String(payload.startedAt - 1000));
   assert.throws(() => acquireClientProcessLock({ dbPath, clientId: "client" }), /正在使用同一个 DB/u);
   assert.deepEqual(JSON.parse(fs.readFileSync(lockPath, "utf8")), payload);
 });
 
-test("client process lock removes a stale Windows lock when kill0 reports EPERM but tasklist has no match", { skip: process.platform !== "win32" }, () => {
+test("Windows 回收旧锁时保留进程探测期间出现的新锁", { skip: process.platform !== "win32" }, t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "codeflowai-replaced-lock-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const dbPath = path.join(directory, "client.db"), lockPath = buildClientProcessLockPath(dbPath);
+  const stale = { token: "stale", pid: 2_000_000_000, clientId: "old-client", dbPath, startedAt: Date.now() - 60_000 };
+  const replacement = { ...stale, token: "replacement", pid: process.pid, clientId: "new-client", startedAt: Date.now() };
+  fs.writeFileSync(lockPath, JSON.stringify(stale));
+  t.mock.method(process, "kill", () => true);
+  t.mock.method(childProcess, "execFileSync", () => {
+    fs.writeFileSync(lockPath, JSON.stringify(replacement));
+    return String(replacement.startedAt);
+  });
+  assert.throws(() => acquireClientProcessLock({ dbPath, clientId: "migrator" }), /正在使用同一个 DB/u);
+  assert.deepEqual(JSON.parse(fs.readFileSync(lockPath, "utf8")), replacement);
+});
+
+test("client process lock removes a stale Windows lock when kill0 reports EPERM but the OS has no matching process", { skip: process.platform !== "win32" }, () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "codeflowai-client-lock-missing-pid-"));
   const dbPath = path.join(tempDir, "client.db");
   const lockPath = buildClientProcessLockPath(dbPath);

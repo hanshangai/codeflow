@@ -23,6 +23,7 @@ import {
   parseClientStartupSnapshot, redactClientStartupText, safeClientServerUrl,
   type ClientStartupSnapshot, type ClientStartupStage,
 } from "./startup/clientStartupStatus.js";
+import { isProcessRunning, isRecordedProcessRunning } from "./startup/clientStartupGuards.js";
 
 const STARTUP_EXIT_WINDOW_MS = 1500;
 const SUPERVISOR_STARTUP_EXIT_WINDOW_MS = STARTUP_EXIT_WINDOW_MS + 250;
@@ -688,10 +689,7 @@ async function startClientDaemon(command: ClientDaemonCommand): Promise<number> 
     }
   }
 
-  const legacyOwnerRunning = existing?.schemaVersion === 1
-    ? isProcessRunning(existing.clientPid)
-    : existing?.supervisorToken == null && isProcessRunning(existing?.supervisorPid ?? 0);
-  if (existing && legacyOwnerRunning) {
+  if (existing && (existing.schemaVersion === 1 || existing.supervisorToken == null) && hasRecordedDaemonOwner(existing)) {
     if (command.apiKeyProvided) {
       console.error("[codeflowai] 已有运行中的 client，显式 --key 启动未复用现有实例");
       return 1;
@@ -881,8 +879,8 @@ async function stopClientDaemon(): Promise<number> {
     return 0;
   }
   if (state.schemaVersion === 1) {
-    if (!isProcessRunning(state.clientPid)) {
-      clearDaemonStateForPid(paths.statePath, state.clientPid);
+    if (!isRecordedDaemonClientRunning(state)) {
+      clearDaemonStateForPid(paths.statePath, state.clientPid, state.startedAt);
       removeDaemonControlFiles(paths, null);
       console.log(`[codeflowai] 后台 client 未运行，已清理 stale state pid=${state.pid}`);
       return 0;
@@ -892,8 +890,8 @@ async function stopClientDaemon(): Promise<number> {
   }
 
   if (!state.supervisorToken) {
-    if (!isProcessRunning(state.clientPid ?? 0) && !isProcessRunning(state.supervisorPid)) {
-      clearDaemonStateForPid(paths.statePath, state.supervisorPid);
+    if (!hasRecordedDaemonOwner(state)) {
+      clearDaemonStateForPid(paths.statePath, state.supervisorPid, state.startedAt);
       removeDaemonControlFiles(paths, null);
       console.log(`[codeflowai] 后台 client 未运行，已清理 stale state pid=${state.pid}`);
       return 0;
@@ -912,8 +910,8 @@ async function stopClientDaemon(): Promise<number> {
     return await stopClientDaemonAfterSupervisorPipeAccessFailure(paths, state, error);
   }
   if (!supervisorVerified) {
-    const supervisorRunning = isProcessRunning(state.supervisorPid);
-    const clientRunning = isProcessRunning(state.clientPid ?? 0);
+    const supervisorRunning = isRecordedProcessRunning(state.supervisorPid, state.startedAt);
+    const clientRunning = isRecordedDaemonClientRunning(state);
     if (!supervisorRunning && !clientRunning) {
       clearDaemonStateForSupervisorToken(paths.statePath, state.supervisorToken);
       removeDaemonControlFiles(paths, state.supervisorToken);
@@ -924,7 +922,7 @@ async function stopClientDaemon(): Promise<number> {
       try {
         await requestVerifiedDaemonSupervisorStop(paths.supervisorLockPath, state.supervisorToken, state.supervisorPid);
       } catch (error) {
-        if (!isProcessRunning(state.supervisorPid) && !isProcessRunning(state.clientPid ?? 0)) {
+        if (!hasRecordedDaemonOwner(state)) {
           clearDaemonStateForSupervisorToken(paths.statePath, state.supervisorToken);
           removeDaemonControlFiles(paths, state.supervisorToken);
           console.log(`[codeflowai] 后台 client 已退出，已清理 stale state supervisorPid=${state.supervisorPid}`);
@@ -941,8 +939,10 @@ async function stopClientDaemon(): Promise<number> {
         );
         return 1;
       }
-      const supervisorStopped = await waitForProcessExit(state.supervisorPid, STOP_TIMEOUT_MS);
-      const clientStopped = !state.clientPid || await waitForProcessExit(state.clientPid, STOP_TIMEOUT_MS);
+      const supervisorStopped = await waitForProcessExit(state.supervisorPid, STOP_TIMEOUT_MS)
+        || !isRecordedProcessRunning(state.supervisorPid, state.startedAt);
+      const clientStopped = !clientRunning || !state.clientPid || await waitForProcessExit(state.clientPid, STOP_TIMEOUT_MS)
+        || !isRecordedDaemonClientRunning(state);
       if (!supervisorStopped || !clientStopped) {
         logger.error("client-daemon", "token-verified unmatched daemon stop timed out", {
           errorCode: "CLIENT_DAEMON_UNMATCHED_STOP_TIMEOUT",
@@ -970,7 +970,7 @@ async function stopClientDaemon(): Promise<number> {
     try {
       await requestVerifiedDaemonWorkerStop(paths.supervisorLockPath, state.supervisorToken, state.clientPid);
     } catch (error) {
-      if (!isProcessRunning(state.clientPid)) {
+      if (!isRecordedDaemonClientRunning(state)) {
         clearDaemonStateForSupervisorToken(paths.statePath, state.supervisorToken);
         removeDaemonControlFiles(paths, state.supervisorToken);
         console.log(`[codeflowai] 后台 client 已退出，已清理 stale state clientPid=${state.clientPid}`);
@@ -987,7 +987,7 @@ async function stopClientDaemon(): Promise<number> {
       );
       return 1;
     }
-    const workerStopped = await waitForProcessExit(state.clientPid, STOP_TIMEOUT_MS);
+    const workerStopped = await waitForProcessExit(state.clientPid, STOP_TIMEOUT_MS) || !isRecordedDaemonClientRunning(state);
     if (!workerStopped) {
       logger.error("client-daemon", "verified orphan client stop timed out", {
         errorCode: "CLIENT_DAEMON_ORPHAN_STOP_TIMEOUT",
@@ -1291,7 +1291,7 @@ function writeOwnedSupervisedDaemonState(
       current
       && !sameOwner
       && (current.schemaVersion === 1 || current.supervisorToken == null)
-      && isDaemonSupervisorRunning(current)
+      && hasRecordedDaemonOwner(current)
     ) {
       throw new Error(
         `CodeFlow client supervisor 状态所有权冲突：expectedSupervisorPid=${state.supervisorPid}, actualPid=${current.pid}`,
@@ -1704,10 +1704,10 @@ function readDaemonSupervisorLockIfValid(lockPath: string): DaemonSupervisorLock
   }
 }
 
-/** 仅清理指定 PID 对应的 daemon 状态，避免启动早退留下 stale pid。 */
-export function clearDaemonStateForPid(statePath: string, pid: number): boolean {
+/** 清理指定 PID 和可选归属时间对应的 daemon 状态。 */
+export function clearDaemonStateForPid(statePath: string, pid: number, startedAt?: string): boolean {
   const state = readDaemonState(statePath);
-  if (!state || (state.pid !== pid && state.clientPid !== pid)) return false;
+  if (!state || (state.pid !== pid && state.clientPid !== pid) || (startedAt !== undefined && state.startedAt !== startedAt)) return false;
   removeFileIfExists(statePath);
   return true;
 }
@@ -1764,11 +1764,15 @@ function parseDaemonExitSnapshot(value: unknown, statePath: string): DaemonExitS
   return { code, signal, at, uptimeMs, error };
 }
 
-/** v2 只有 supervisor 存活才代表 Client 仍受守护；v1 沿用单进程语义。 */
-function isDaemonSupervisorRunning(state: DaemonState): boolean {
-  return state.schemaVersion === 1
-    ? isProcessRunning(state.clientPid)
-    : isProcessRunning(state.supervisorPid);
+/** 使用与状态格式匹配的记录时间识别 Client。 */
+function isRecordedDaemonClientRunning(state: DaemonState): boolean {
+  return isRecordedProcessRunning(state.clientPid, state.schemaVersion === 1 ? state.startedAt : state.clientStartedAt);
+}
+
+/** 判断持久化状态是否还对应某个活跃 owner。 */
+function hasRecordedDaemonOwner(state: DaemonState): boolean {
+  return (state.schemaVersion === 2 && isRecordedProcessRunning(state.supervisorPid, state.startedAt))
+    || isRecordedDaemonClientRunning(state);
 }
 
 /** 输出 daemon 的真实 supervisor/Client 进程状态。 */
@@ -2028,19 +2032,6 @@ function resolveCurrentEntryPath(): string {
     throw new Error("无法定位当前 codeflow 启动入口");
   }
   return path.resolve(entry);
-}
-
-/** 判断 PID 是否仍存活；权限不足说明进程存在但当前用户不可探测。 */
-function isProcessRunning(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    if (isNodeErrorCode(error, "ESRCH")) return false;
-    if (isNodeErrorCode(error, "EPERM")) return true;
-    throw error;
-  }
 }
 
 /** 并发启动的 loser 等待 owner 发布状态，随后按“已运行”正常返回。 */

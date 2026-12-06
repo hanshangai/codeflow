@@ -1181,7 +1181,8 @@ for (const persisted of [false, true]) {
   });
 }
 
-for (const mode of ['relative', 'absolute', 'staging', 'hash', 'traversal', 'link'] as const) {
+for (const mode of ['relative', 'absolute', 'staging', 'hash', 'traversal', 'link', 'superseded', 'superseded-current-invalid',
+  'same-time-reordered', 'same-time-conflict'] as const) {
   test(`评审修复：产物沿工作区真实路径校验且保留原路径语义（${mode}）`, async t => {
     const f = fixture(t), { discoverLegacyClientMigration, migrateLegacyClientMigration } = await service(); orchestrationHistory(f.db);
     const outside = path.join(f.root, 'outside'), documents = path.join(f.workspacePath, 'codeflow-docs');
@@ -1193,19 +1194,45 @@ for (const mode of ['relative', 'absolute', 'staging', 'hash', 'traversal', 'lin
     const file = mode === 'absolute' ? filename : mode === 'traversal' ? '../outside/result.md' : mode === 'link' ? 'linked/result.md' : 'codeflow-docs/result.md';
     const artifact = new OrchArtifactRepo(f.db).create({ instanceId: 'instance' as OrchestrationId, nodeId: 'node', kind: 'document', version: 1,
       title: '历史产物', status: 'approved', contentJson: '{}', workspaceStatus: 'published' });
-    new OrchArtifactFileRepo(f.db).replaceForArtifact(artifact.id, [{ relPath: 'result.md', stagingPath: mode === 'staging' ? file : null,
+    const repo = new OrchArtifactFileRepo(f.db);
+    repo.replaceForArtifact(artifact.id, [{ relPath: 'result.md', stagingPath: mode === 'staging' ? file : null,
       publishedPath: mode === 'staging' ? null : file, status: mode === 'staging' ? 'staging' : 'published', contentHash: crypto.createHash('sha256').update(content).digest('hex'), sizeBytes: content.length }]);
+    const sameTime = mode === 'same-time-reordered' || mode === 'same-time-conflict';
+    const revision = mode === 'superseded' || mode === 'superseded-current-invalid' || sameTime
+      ? new OrchArtifactRepo(f.db).create({ instanceId: 'instance' as OrchestrationId,
+        nodeId: mode === 'same-time-conflict' ? 'other-node' : 'node', kind: 'document', version: 2,
+        title: '当前产物', status: 'approved', contentJson: '{}', workspaceStatus: 'published' })
+      : null;
+    const currentContent = Buffer.from('后续版本');
+    if (revision) {
+      repo.replaceForArtifact(revision.id, [{ relPath: 'result.md', stagingPath: null, publishedPath: filename, status: 'published',
+        contentHash: crypto.createHash('sha256').update(currentContent).digest('hex'), sizeBytes: currentContent.length }]);
+      if (mode !== 'superseded-current-invalid') fs.writeFileSync(filename, currentContent);
+      if (sameTime) {
+        f.db.exec('UPDATE orch_artifact_files SET created_at = 1000');
+        f.db.prepare('UPDATE orch_artifact_files SET rowid = 100, updated_at = 2000 WHERE artifact_id = ?').run(artifact.id);
+      }
+    }
     const candidate = await discoverLegacyClientMigration(f.input, f.dependencies);
     const migration = migrateLegacyClientMigration({ ...f.input, candidateId: candidate.candidateId!, migrationId: crypto.randomUUID() }, f.dependencies);
-    if (mode === 'hash' || mode === 'traversal' || mode === 'link') {
-      await assert.rejects(migration, { code: mode === 'hash' ? 'SOURCE_ARTIFACT_INVALID' : 'FILE_TRANSFER_PATH_INVALID' });
+    if (mode === 'same-time-conflict') {
+      await assert.rejects(migration, { code: 'SOURCE_ARTIFACT_INVALID', context: {
+        phase: 'artifacts', workspaceId: `${targetClientId}:one`, table: 'orch_artifact_files',
+        recordId: repo.listByArtifact(artifact.id)[0]!.id,
+        expectedSize: content.length, actualSize: currentContent.length, reason: 'ambiguous_current_version',
+      } });
+      assert.equal(fs.existsSync(path.join(f.dataDir, 'codeflowai.db')), false);
+    } else if (mode === 'hash' || mode === 'traversal' || mode === 'link' || mode === 'superseded-current-invalid') {
+      await assert.rejects(migration, { code: mode === 'traversal' || mode === 'link' ? 'FILE_TRANSFER_PATH_INVALID' : 'SOURCE_ARTIFACT_INVALID' });
       assert.equal(fs.existsSync(path.join(f.dataDir, 'codeflowai.db')), false);
     } else {
       assert.equal((await migration).completed, true);
       const work = f.open(path.join(f.workspacePath, '.codeflow', 'workspace.db'));
       const migrated = new OrchArtifactFileRepo(work).listByArtifact(artifact.id)[0]!;
       assert.equal(mode === 'staging' ? migrated.stagingPath : migrated.publishedPath, file);
-      assert.deepEqual(fs.readFileSync(filename), content);
+      assert.equal(migrated.contentHash, repo.listByArtifact(artifact.id)[0]!.contentHash);
+      if (revision) assert.deepEqual(new OrchArtifactFileRepo(work).listByArtifact(revision.id), repo.listByArtifact(revision.id));
+      assert.deepEqual(fs.readFileSync(filename), revision ? currentContent : content);
     }
   });
 }
@@ -1280,10 +1307,26 @@ test('当前来源无法认证时不猜其他账号，活跃未知owner不会被
   const f = fixture(t), { discoverLegacyClientMigration, migrateLegacyClientMigration } = await service();
   await assert.rejects(discoverLegacyClientMigration(f.input, { ...f.dependencies, resolveNamespace: async () => { throw Object.assign(new Error('offline'), { code: 'SOURCE_ACCOUNT_UNRESOLVED' }); } }), { code: 'SOURCE_ACCOUNT_UNRESOLVED' });
   const result = await discoverLegacyClientMigration(f.input, f.dependencies);
-  fs.writeFileSync(buildClientProcessLockPath(f.dbPath), JSON.stringify({ pid: process.pid, token: 'unverified', clientId, dbPath: f.dbPath, startedAt: 1 }));
+  fs.writeFileSync(buildClientProcessLockPath(f.dbPath), JSON.stringify({ pid: process.pid, token: 'unverified', clientId, dbPath: f.dbPath, startedAt: Date.now() }));
   await assert.rejects(migrateLegacyClientMigration({ ...f.input, candidateId: result.candidateId!, migrationId: crypto.randomUUID() }, f.dependencies), { code: 'SOURCE_OWNER_UNVERIFIED' });
   assert.equal(process.kill(process.pid, 0), true);
   assert.equal(fs.existsSync(path.join(f.dataDir, 'codeflowai.db')), false);
+});
+
+test('迁移回收 PID 已被复用的来源锁及陈旧 daemon 状态', { skip: !['win32', 'darwin'].includes(process.platform) }, async t => {
+  const f = fixture(t), { discoverLegacyClientMigration, migrateLegacyClientMigration } = await service();
+  const candidate = await discoverLegacyClientMigration(f.input, f.dependencies);
+  const startedAt = Math.floor(performance.timeOrigin) - 60_000;
+  const lockPath = buildClientProcessLockPath(f.dbPath);
+  fs.writeFileSync(lockPath, JSON.stringify({ pid: process.pid, token: 'stale', clientId, dbPath: f.dbPath, startedAt }));
+  fs.writeFileSync(path.join(f.sourceDir, 'client-daemon.json'), JSON.stringify({
+    schemaVersion: 2, pid: process.pid, supervisorPid: process.pid, clientPid: null,
+    startedAt: new Date(startedAt).toISOString(), clientStartedAt: null,
+  }));
+  const result = await migrateLegacyClientMigration({ ...f.input, candidateId: candidate.candidateId!, migrationId: crypto.randomUUID() }, f.dependencies);
+  assert.equal(result.completed, true);
+  assert.equal(fs.existsSync(lockPath), false);
+  assert.equal(process.kill(process.pid, 0), true);
 });
 
 test('本机定时配置、runtime及历史随工作区迁入并禁用，应用副本不残留', async t => {
