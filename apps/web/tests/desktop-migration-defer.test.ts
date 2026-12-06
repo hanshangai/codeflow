@@ -72,7 +72,7 @@ for (const scenario of ["allowed", "denied", "old-shell", "bound", "running", "u
   });
 }
 
-test("目标已使用时只展示不适用说明且不提供登录入口", async t => {
+test("目标已使用时不再展示右下角提示，也不提供登录入口", async t => {
   const source = fs.readFileSync(new URL("../src/features/desktop/components/desktop-migration-startup.vue", import.meta.url), "utf8");
   const { descriptor } = parse(source);
   const script = compileScript(descriptor, { id: "migration-target-in-use" });
@@ -105,12 +105,13 @@ test("目标已使用时只展示不适用说明且不提供登录入口", async
   const render = loadModule(template.code, id => { assert.equal(id, "vue"); return vue; }).render;
   const app = vue.createSSRApp({ setup: () => () => render({}, [], {}, vue.proxyRefs(state), {}, {}) });
   const html = await renderToString(app);
-  assert.ok(html.includes(snapshot.message!), html);
-  assert.equal(html.includes("去登录"), false, "不适用提示不展示登录入口");
+  assert.equal(html.includes(snapshot.message!), false, "不适用提示不再打扰");
+  assert.equal(html.includes("去登录"), false, "无提示时不展示登录入口");
   assert.equal(ready, 1, "正常启动仍需发布工作台就绪");
-  // 正向对照：账号恢复类提示仍保留登录入口，证明上一条断言有效。
+  // 正向对照：旧账号恢复失败仍保留提示与登录入口，证明上一条断言有效。
   await state.accept({ ...snapshot, errorCode: "SOURCE_ACCOUNT_UNRESOLVED", message: "旧数据已保留" });
   const restored = await renderToString(vue.createSSRApp({ setup: () => () => render({}, [], {}, vue.proxyRefs(state), {}, {}) }));
+  assert.ok(restored.includes("旧数据已保留"), restored);
   assert.ok(restored.includes("去登录"), restored);
 });
 
