@@ -409,7 +409,7 @@ test("审批清空上下文停止原回合失败时显式失败且不删除", as
   } finally { harness.cleanup(); }
 });
 
-test("普通会话审批后续跑自动沿用已采用规格和 required 传输", async () => {
+test("普通会话审批后续跑注册按需读取工具，实际读取后记录规格", async () => {
   const harness = setupApprovalFollowUpHarness({ adoptedSpecifications: true });
   try {
     await handleApprovalsRespond(harness.ctx, {
@@ -424,6 +424,8 @@ test("普通会话审批后续跑自动沿用已采用规格和 required 传输"
     assert.ok(input.toolRegistry?.tools.some(tool => tool.toolId === "knowledge.tree.read"));
     assert.ok(input.toolRegistry?.tools.some(tool => tool.toolId === "knowledge.change.propose"));
     assert.ok(input.toolRegistry?.tools.some(tool => tool.toolId === "knowledge.acceptance.record"));
+    assert.ok(!harness.sent.some(message => message.t === "conversation.event" && message.event.type === "item.tool.completed" && message.event.payload.toolName === "项目规格已提供"));
+    assert.equal((await input.executeHostTool!({ toolId: "knowledge.rules.read" as any, accessMode: "read-only", toolInput: {} })).ok, true);
     harness.completeFollowUp();
     await waitFor(() => harness.db.turns.get(input.turnId)?.status === "completed", "知识续跑未完成");
     assert.ok(harness.sent.some(message => message.t === "conversation.event" && message.event.type === "item.tool.completed" && message.event.payload.toolName === "项目规格已提供"));

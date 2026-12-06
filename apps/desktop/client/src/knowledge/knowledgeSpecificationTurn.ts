@@ -85,13 +85,12 @@ function codeFingerprint(store: KnowledgeAssetStore): string {
 
 /** 每回合沿用会话事件保存提供记录与验收依据，不创建平行状态库或接受模型伪造结果。 */
 export function createKnowledgeSpecificationTurn(input: {
-  store: KnowledgeAssetStore; specifications: KnowledgeSpecificationRules; workspaceId: string; threadId: string; turnId: string; engine: EngineType;
+  store: KnowledgeAssetStore; specifications?: KnowledgeSpecificationRules; workspaceId: string; threadId: string; turnId: string; engine: EngineType;
   userRequirements: string; isActive: () => boolean; emit: (event: ConversationEventInput) => void;
 }) {
-  const delivered = new Map(input.specifications.rules.map(rule => [rule.nodeId, rule]));
-  const requestedPaths = new Set(input.specifications.paths ?? []);
+  const delivered = new Map(input.specifications?.rules.map(rule => [rule.nodeId, rule]));
   const executions = new Map<string, Execution>();
-  const emittedSnapshots = new Map<string, string>();
+  const emittedSnapshots = new Map<string, { fingerprint: string; paths: string[] }>();
   let reportNumber = 0;
   let snapshotNumber = 0;
   let initialProvided = false;
@@ -108,25 +107,37 @@ export function createKnowledgeSpecificationTurn(input: {
   /** 仅保存实际提供的版本和指纹；同范围同内容重复读取不制造噪声。 */
   const recordRules = (rules: KnowledgeSpecificationRules, paths: string[]) => {
     assertActive();
-    for (const target of paths) requestedPaths.add(target);
-    const key = knowledgeHash(knowledgeJson({ hash: specificationHash(rules), paths: [...paths].sort() }));
-    const scopeKey = knowledgeJson([...paths].sort());
+    const sortedPaths = [...new Set(paths)].sort();
+    const fingerprint = specificationHash(rules);
+    const scopeKey = knowledgeJson(sortedPaths);
     const returnedIds = new Set(rules.rules.map(rule => rule.nodeId));
     for (const [id, rule] of delivered) {
       const reread = !rule.appliesTo.length || paths.some(target => rule.appliesTo.some(scope => target === scope || target.startsWith(`${scope}/`) || scope.startsWith(`${target}/`)));
       if (reread && !returnedIds.has(id)) delivered.delete(id);
     }
     for (const rule of rules.rules) delivered.set(rule.nodeId, rule);
-    if (emittedSnapshots.get(scopeKey) === key) return;
+    if (emittedSnapshots.get(scopeKey)?.fingerprint === fingerprint) return;
     emitRecord("项目规格已提供", `specifications-${input.turnId}-${++snapshotNumber}`, `已提供 ${rules.rules.length} 份正式规格 · ${paths.length ? paths.join("、") : "设计阶段，按各条范围适用"} · 尚未验证`, {
-      turnId: input.turnId, paths, fingerprint: specificationHash(rules), acceptance: "unverified",
+      turnId: input.turnId, paths, fingerprint, acceptance: "unverified",
       rules: rules.rules.map(({ content: _content, ...metadata }) => metadata),
       pendingScoped: rules.scoped.filter(scope => !rules.rules.some(rule => rule.nodeId === scope.nodeId)),
     });
-    emittedSnapshots.set(scopeKey, key);
+    emittedSnapshots.set(scopeKey, { fingerprint, paths: sortedPaths });
   };
-  /** 初始请求正文只确认一次，后续补读不能被初始快照回写。 */
-  const provided = () => { if (!initialProvided) { recordRules(input.specifications, input.specifications.paths ?? []); initialProvided = true; } };
+  /** 按实际读取范围复核，独立读取的规格不能合并成一次超限请求。 */
+  const currentSpecificationHash = (): string => {
+    const current = new Map<string, KnowledgeSpecificationRules["rules"][number]>();
+    for (const { paths } of emittedSnapshots.values()) {
+      for (const rule of input.store.rules(paths).rules) current.set(rule.nodeId, rule);
+    }
+    return specificationHash({ rules: [...current.values()], scoped: [] });
+  };
+  /** 仅记录实际随编排请求发送的初始正文，普通会话以按需读取结果为准。 */
+  const provided = () => {
+    if (initialProvided || !input.specifications) return;
+    recordRules(input.specifications, input.specifications.paths ?? []);
+    initialProvided = true;
+  };
   return {
     provided,
     recordRules,
@@ -159,7 +170,8 @@ export function createKnowledgeSpecificationTurn(input: {
       assertActive();
       const value = knowledgeRecord(raw);
       if (!Array.isArray(value.checks) || value.checks.length > 50) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "验收检查必须为不超过50项的数组", 400);
-      const nowSpecifications = specificationHash(input.store.rules([...requestedPaths]));
+      // 未请求规格时，仅允许记录用户要求，避免验收时隐式加载规格正文。
+      const nowSpecifications = currentSpecificationHash();
       const baselineStatus = nowSpecifications === specificationHash(deliveredRules()) ? "unchanged" : "changed";
       const codeHash = codeFingerprint(input.store);
       const checks = value.checks.map(rawCheck => {

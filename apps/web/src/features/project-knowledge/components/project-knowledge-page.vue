@@ -2691,7 +2691,7 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
         <div v-else class="empty page-empty">
           <span class="empty-symbol" aria-hidden="true">✦</span>
           <h2>{{ selectedNode ? '此目录暂无内容' : '建立规格知识库' }}</h2>
-          <p>先明确规格约束，再实现与验证。点击“一键生成规格”整理规格及支撑文档，确认采用后，研发会话会自动使用已采用的规格。</p>
+          <p>点击“一键生成规格”整理规格及支撑文档。确认采用后，研发会话可按任务范围读取正式规格。</p>
         </div>
           </section>
         </div>

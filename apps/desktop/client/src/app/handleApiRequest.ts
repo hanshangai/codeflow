@@ -3072,6 +3072,8 @@ async function continueThreadTurnWithManagedServices(
       prompt: input.displayText,
       sharedContext: input.sharedWorkspaceToolContext,
       trustedActor: input.knowledgeConversationActor,
+      requestId: input.requestId,
+      emit: event => emitConversation(ctx, event),
       isActive: () => input.isThreadLifecycleCurrent() && isRuntimeTurnCurrent(ctx, input),
     }));
     const chatWorkflowEnabled = thread?.threadType === "chat" && !thread.threadSubtype;
@@ -3081,10 +3083,10 @@ async function continueThreadTurnWithManagedServices(
       input.threadId,
       input.executionProfileContext?.userId ?? "",
     ));
-    // 自动知识注入仅限普通研发会话；节点讨论等子类型保持原有不注入边界。
+    // 只有普通研发会话自动提供项目知识入口。
     const autoKnowledgeEnabled = thread?.threadType === "chat" && thread.threadSubtype == null;
     const workspaceKnowledge = knowledgeTurn || !autoKnowledgeEnabled
-      ? { systemRule: null, requiredWorkspaceSkills: [], knowledgeAssetTools: null, specifications: undefined }
+      ? { systemRule: null, requiredWorkspaceSkills: [], knowledgeAssetTools: null }
       : resolveWorkspaceKnowledgeChatContext({
         workspacePath: input.workspacePath,
         engine: input.engine,
@@ -3098,8 +3100,8 @@ async function continueThreadTurnWithManagedServices(
       chatWorkflowEnabled ? buildChatWorkflowToolRegistry() : null,
     );
     const platformToolTransportRequirement = roleRuntime?.requiresRoleToolTransport || knowledgeTurn || workspaceKnowledge.knowledgeAssetTools ? "required" : "optional";
-    const specificationTurn = workspaceKnowledge.specifications ? createKnowledgeSpecificationTurn({
-      store: new KnowledgeAssetStore(input.workspacePath), specifications: workspaceKnowledge.specifications,
+    const specificationTurn = workspaceKnowledge.knowledgeAssetTools ? createKnowledgeSpecificationTurn({
+      store: new KnowledgeAssetStore(input.workspacePath),
       workspaceId: input.workspaceId, threadId: input.threadId, turnId: input.turnId, engine: input.engine,
       userRequirements: await withApiDatabase(ctx, input.requestId, () => [input.promptText, ...ctx.db.conversationEvents.listByThreadType(input.threadId, "item.userMessage.created", { limit: 100 }).map(event => (event.payload as { text?: string }).text ?? "")].join("\n\n")),
       isActive: () => input.isThreadLifecycleCurrent() && isRuntimeTurnCurrent(ctx, input),
@@ -3113,6 +3115,7 @@ async function continueThreadTurnWithManagedServices(
       engine: input.engine,
       origin: "chat",
       canPropose: Boolean(input.knowledgeConversationActor),
+      requestId: input.requestId,
       specificationTurn,
       isActive: () => input.isThreadLifecycleCurrent() && isRuntimeTurnCurrent(ctx, input),
       emit: event => emitConversation(ctx, event),

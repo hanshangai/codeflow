@@ -114,10 +114,10 @@ import { NodeWorkItemRepoError, type NodeWorkItemUpdatePatch } from "../db/repos
 import type { ThreadStore } from "../threads/threadStore.js";
 import type { ThreadSessionManager } from "../engines/threadSessionManager.js";
 import type { HostToolExecutionResult, TurnTimeoutPolicy } from "../engines/threadSession.js";
-import { KnowledgeAssetStore } from "../knowledge/knowledgeAssetStore.js";
-import { buildKnowledgeAssetReadTools, renderKnowledgeSpecificationRules } from "../knowledge/knowledgeAssetTools.js";
+import { KnowledgeAssetStore, KnowledgeSpecificationLimitError } from "../knowledge/knowledgeAssetStore.js";
+import { buildKnowledgeAssetReadTools, KNOWLEDGE_SPECIFICATION_READ_RULE, renderKnowledgeSpecificationRules } from "../knowledge/knowledgeAssetTools.js";
 import { buildKnowledgeAcceptanceTool, createKnowledgeSpecificationTurn } from "../knowledge/knowledgeSpecificationTurn.js";
-import { buildKnowledgeChangeTool, createKnowledgeSuggestionTurn, KNOWLEDGE_CHANGE_RULE } from "../knowledge/knowledgeChangeTools.js";
+import { buildKnowledgeChangeTool, createKnowledgeSpecificationLimitReporter, createKnowledgeSuggestionTurn, KNOWLEDGE_CHANGE_RULE } from "../knowledge/knowledgeChangeTools.js";
 import { KnowledgeAssetError } from "../knowledge/knowledgeAssetFiles.js";
 import { assertClientReasoningEffortSupported } from "../engines/engineModelCapabilities.js";
 import {
@@ -3190,12 +3190,13 @@ export class OrchestrationEngine {
         let workItemContextCheckpointRequired = false;
         const now = Date.now();
         const turnBillingContext = (await this.withDatabase(() => this.resolveNodeBillingContext(engine, executionPrefs.model)));
-        const providedSpecifications = projectStore?.snapshot(false, false).initialized ? projectStore.rules() : null;
+        const specificationRead = this.readNodeProjectSpecifications(projectStore);
+        const providedSpecifications = specificationRead.specifications;
         const turnPromptEnvelope = {
           ...prompt.promptEnvelope,
           knowledge: {
             ...prompt.promptEnvelope.knowledge,
-            projectSpecifications: projectStore && providedSpecifications ? renderKnowledgeSpecificationRules(projectStore, providedSpecifications) : null,
+            projectSpecifications: specificationRead.prompt,
           },
           meta: {
             ...prompt.promptEnvelope.meta,
@@ -3251,8 +3252,8 @@ export class OrchestrationEngine {
 
         let submittedResult: NodeFinalAnswerPayload | null = null;
         let forwardedTerminalKind: "completed" | "error" | null = null;
-        const specificationTurn = projectStore && providedSpecifications ? createKnowledgeSpecificationTurn({
-          store: projectStore, specifications: providedSpecifications, workspaceId: instance.workspaceId, threadId, turnId, engine,
+        const specificationTurn = projectStore && specificationRead.prompt ? createKnowledgeSpecificationTurn({
+          store: projectStore, specifications: providedSpecifications ?? undefined, workspaceId: instance.workspaceId, threadId, turnId, engine,
           userRequirements: currentUserMessage, isActive: isCurrentOutputOwner, emit: event => this.ctx.emitConversation(event),
         }) : null;
         const knowledgeSuggestions = toolRegistry?.tools.some(tool => String(tool.toolsetId) === "__knowledge_assets__") ? createKnowledgeSuggestionTurn({
@@ -3262,6 +3263,12 @@ export class OrchestrationEngine {
           isActive: isCurrentOutputOwner,
           emit: event => this.ctx.emitConversation(event),
         }) : null;
+        if (specificationRead.limit) {
+          const reportLimit = knowledgeSuggestions?.reportSpecificationLimit ?? createKnowledgeSpecificationLimitReporter({
+            workspaceId: instance.workspaceId, threadId, turnId, engine, emit: event => this.ctx.emitConversation(event),
+          });
+          reportLimit(specificationRead.limit);
+        }
         try {
           const canDispatch = await this.withDatabase(() => {
             this.ctx.assertAssetExecution?.(instance);
@@ -7767,7 +7774,7 @@ export class OrchestrationEngine {
       const projectStore = workspacePath ? new KnowledgeAssetStore(workspacePath) : null;
       const projectKnowledge = projectStore?.snapshot(false, false);
       if (projectKnowledge?.initialized) {
-        projectSpecifications = renderKnowledgeSpecificationRules(projectStore!);
+        projectSpecifications = this.readNodeProjectSpecifications(projectStore!, true).prompt;
         catalogs.push({
           bundleId: "project-file-knowledge" as any,
           bundleName: "项目文件知识",
@@ -7804,6 +7811,18 @@ export class OrchestrationEngine {
       warnings,
       projectSpecifications,
     };
+  }
+
+  /** 节点保留已采用正文；仅超限时使用按需读取提示，并在实际执行回合报告警告。 */
+  private readNodeProjectSpecifications(store: KnowledgeAssetStore | null, initialized = false) {
+    if (!store || (!initialized && !store.snapshot(false, false).initialized)) return { specifications: null, prompt: null, limit: null };
+    try {
+      const specifications = store.rules();
+      return { specifications, prompt: renderKnowledgeSpecificationRules(store, specifications), limit: null };
+    } catch (error) {
+      if (!(error instanceof KnowledgeSpecificationLimitError)) throw error;
+      return { specifications: null, prompt: `${error.message}。当前任务可继续执行。\n${KNOWLEDGE_SPECIFICATION_READ_RULE}`, limit: error };
+    }
   }
 
   /** 判断节点是否启用同会话严格串行工作项。 */

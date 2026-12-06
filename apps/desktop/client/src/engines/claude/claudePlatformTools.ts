@@ -7,7 +7,7 @@ import path from "node:path";
 
 import type { AccessMode, ExecutableToolRegistry } from "@codeflowai/shared";
 
-import { clearPlatformToolFailureCounts, platformToolFailureKey, type HostToolExecutionResult, type HostToolExecutor } from "../threadSession.js";
+import { clearPlatformToolFailureCounts, isNonBlockingSpecificationToolFailure, platformToolFailureKey, type HostToolExecutionResult, type HostToolExecutor } from "../threadSession.js";
 
 export const CLAUDE_PLATFORM_MCP_SERVER_NAME = "aidt_runtime";
 
@@ -363,6 +363,7 @@ class PlatformToolHttpBridge {
     toolInput: unknown,
     result: Extract<HostToolExecutionResult, { ok: false }>,
   ): void {
+    if (isNonBlockingSpecificationToolFailure(toolId, result.code)) return;
     const displayName = this.opts.toolSpecs.find((tool) => tool.toolId === toolId)?.name ?? toolId;
     if (result.code === "KNOWLEDGE_ASSET_READ_LIMIT_REACHED") {
       if (this.fatal) return;

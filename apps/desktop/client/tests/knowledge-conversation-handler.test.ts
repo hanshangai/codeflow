@@ -101,6 +101,7 @@ function setupHarness(options: {
   adoptedSpecifications?: boolean;
   toolTransport?: "native-dynamic" | "protocol";
   validateEvidence?: boolean;
+  readSpecifications?: boolean;
 } = {}) {
   const workspacePath = fs.mkdtempSync(path.join(os.tmpdir(), "codeflowai-knowledge-handler-"));
   const application = openClientDb({ dbPath: path.join(workspacePath, "client.db") });
@@ -109,7 +110,7 @@ function setupHarness(options: {
   db.threads.create({ id: THREAD_ID, workspaceId: WORKSPACE_ID, title: options.ordinary ? "普通研发会话" : "独立知识会话", engine: "codex", prefs: { model: "gpt-test", effort: "high" }, ...(options.ordinary ? {} : { threadSubtype: "knowledge-conversation" as const }) });
   if (!options.ordinary) db.db.prepare("INSERT INTO knowledge_conversations (thread_id, node_id, created_by_user_id) VALUES (?, NULL, ?)").run(THREAD_ID, ACTOR.userId);
   const store = new KnowledgeAssetStore(workspacePath);
-  if (options.ordinary) {
+  if (options.ordinary || options.readSpecifications) {
     store.saveTree({ schemaVersion: 3, instructions: "", nodes: [...knowledgeCategoryNodes(), {
       id: "feature", parentId: "knowledge-specifications", title: "原有功能", orderKey: "1", summary: "", tags: [], instructions: "", sourceScope: [], contentMode: "generated",
     }] }, null);
@@ -152,12 +153,18 @@ function setupHarness(options: {
         });
       }
       if (options.validateEvidence) {
+        assert.equal((await input.executeHostTool!({ toolId: "knowledge.rules.read" as any, accessMode: input.accessMode ?? "current", toolInput: {} })).ok, true);
         const eventBase = { ts: Date.now(), workspaceId: WORKSPACE_ID, threadId: THREAD_ID, engine: "codex" } as const;
         emitters.conversation({ ...eventBase, type: "item.tool.started", payload: { itemId: "run-real-boundary", toolName: "commandExecution", input: { command: "node --test" } } } as ConversationEventInput);
         emitters.conversation({ ...eventBase, type: "item.tool.completed", payload: { itemId: "run-real-boundary", toolName: "commandExecution", status: "failed", output: { exitCode: 1, stdout: "expected no write after failure" } } } as ConversationEventInput);
         toolResult = await input.executeHostTool!({ toolId: "knowledge.acceptance.record" as any, accessMode: input.accessMode ?? "current", toolInput: {
           checks: [{ nodeId: null, requirement: "失败时停止后续写入", method: "失败分支测试", evidenceItemIds: ["run-real-boundary"] }],
         } });
+      }
+      if (options.readSpecifications) {
+        for (let attempt = 0; attempt < 6; attempt++) {
+          toolResult = await input.executeHostTool!({ toolId: "knowledge.rules.read" as any, accessMode: input.accessMode ?? "current", toolInput: {} });
+        }
       }
       emitters.raw({ ts: Date.now(), workspaceId: WORKSPACE_ID, threadId: THREAD_ID, engine: "codex", source: "codex.app-server.msg", data: { method: "item/tool/completed", params: { turnId: input.turnId, toolName: "knowledge.plan.submit" } }, handled: true, action: "mapped", emittedTypes: [] });
       emitters.conversation({ ts: Date.now(), workspaceId: WORKSPACE_ID, threadId: THREAD_ID, engine: "codex", type: "item.agentMessage.completed", payload: { turnId: input.turnId, itemId: input.assistantItemId, engineMessageId: "provider-agent-result", text: "目录计划已提交，请在知识页采用。", revision: 1 } } as ConversationEventInput);
@@ -287,6 +294,34 @@ test("普通会话提案立即可审批且正常完成回合，人工审核通�
     // 提交结果提示已改为「文档修改建议」并附待确认更新入口。
     assert.ok(h.sent.some(event => event.t === "conversation.event" && event.event.type === "item.agentMessage.completed" && event.event.payload.text.includes("本轮已提交 1 项文档修改建议")));
     assert.equal(h.sent.some(event => event.t === "conversation.event" && String(event.event.type) === "approval.requested"), false);
+  } finally { h.cleanup(); }
+});
+
+for (const ordinary of [true, false]) test(`${ordinary ? "普通会话" : "专用规格会话"}规格超限显示一次警告、记录错误并完成回合`, async t => {
+  const h = setupHarness({ ordinary, readSpecifications: true });
+  try {
+    const errors = t.mock.method(logger, "error", () => {});
+    h.store.saveDocument({ nodeId: "feature", content: "规".repeat(50_001), sources: [], origin: "manual", expectedHash: h.store.currentHash("feature"), adopt: true });
+    const turnId = "turn-specification-limit" as TurnId;
+    const response = await h.request("send-limit", "threads.sendMessage", { workspaceId: WORKSPACE_ID, threadId: THREAD_ID, turnId,
+      text: "评审项目", inputKind: "message", model: "gpt-test", effort: "high", accessMode: "full-access",
+      knowledgeConversationActorContext: { userId: ACTOR.userId, permissionScope: ACTOR.permissionScope },
+    });
+    assert.equal(response?.status, 200);
+    assert.equal((await h.waitTerminal(turnId)).status, "completed");
+    assert.match(JSON.stringify(h.toolResult), /KNOWLEDGE_SPECIFICATION_LIMIT_EXCEEDED/);
+    const notices = h.sent.filter(message => message.t === "conversation.event" && message.event.type === "system.notice");
+    assert.equal(notices.length, 1);
+    assert.match(JSON.stringify(notices[0]), /继续执行/);
+    const limitLogs = errors.mock.calls.filter(call => (call.arguments[2] as { code?: string } | undefined)?.code === "KNOWLEDGE_SPECIFICATION_LIMIT_EXCEEDED");
+    assert.equal(limitLogs.length, 1);
+    const log = limitLogs[0]!.arguments[2] as Record<string, unknown>;
+    assert.equal(log.requestId, "send-limit");
+    assert.equal(log.threadId, THREAD_ID);
+    assert.equal(log.turnId, turnId);
+    assert.equal(log.readChars, 50_001);
+    assert.equal(log.limitChars, 50_000);
+    assert.ok(!h.sent.some(message => message.t === "conversation.event" && message.event.type === "item.tool.completed" && message.event.payload.toolName === "项目规格已提供"));
   } finally { h.cleanup(); }
 });
 

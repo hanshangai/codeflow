@@ -21,7 +21,7 @@ import {
   type WorkspaceId,
 } from "@codeflowai/shared";
 
-import { clearPlatformToolFailureCounts, platformToolFailureKey } from "../threadSession.js";
+import { clearPlatformToolFailureCounts, isNonBlockingSpecificationToolFailure, platformToolFailureKey } from "../threadSession.js";
 import type {
   AppendTurnInput,
   AcquireEngineCredential,
@@ -9537,6 +9537,7 @@ export class CodexAppServerThreadSession implements ThreadEngineSession {
   ): Promise<void> {
     const normalizedToolId = String(toolId ?? "").trim();
     if (!normalizedToolId) return;
+    if (isNonBlockingSpecificationToolFailure(normalizedToolId, result.code)) return;
     if (result.code === "KNOWLEDGE_ASSET_READ_LIMIT_REACHED") {
       if (active.interruptTerminalError) return;
       const displayName = this.resolveDynamicToolDisplayName(normalizedToolId) ?? normalizedToolId;
