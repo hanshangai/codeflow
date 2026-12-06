@@ -144,6 +144,20 @@ test("内置中转行存在但凭据缺失时重新自动启用", async () => {
   assert.equal(requests, 1);
 });
 
+test("首次启用入口不恢复已停用且缺失凭据的内置 Key", async () => {
+  const meta = createFakeMeta();
+  const engineKeys = createFakeEngineKeys({
+    rows: [engineKeyRow({ isActive: false, source: 'builtin', secretRef: null, apiKey: '' })],
+  });
+  const result = await startAutoEnable({
+    target: { db: meta.db, engineKeys: engineKeys.repo },
+    recoverMissingCredential: false,
+    ensureCredential: async () => assert.fail("停用的 Key 不应签发"),
+  });
+  assert.deepEqual(result, { outcome: "skipped", reason: "built-in-key-exists" });
+  assert.equal(meta.values.has(BUILT_IN_RELAY_AUTO_ENABLE_MARKER_KEY), false);
+});
+
 test("内置凭据缺失但存在用户手工 Key 时不自动重建", async () => {
   const meta = createFakeMeta();
   const engineKeys = createFakeEngineKeys({

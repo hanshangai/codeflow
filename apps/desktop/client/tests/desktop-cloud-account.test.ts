@@ -532,6 +532,39 @@ test("actual builtin bridge clears only an available current-owner Codex retry a
   assert.equal(f.runtime.getOwner()?.ownerUserId, "B");
 });
 
+test("builtin bridge keeps revalidation failure while another default Key is unavailable", async t => {
+  const f = await fixture(t);
+  f.setLinkedHandler(async () => ({ builtInRelayErrorCode: "BUILT_IN_RELAY_REVALIDATION_FAILED" }));
+  const pending = f.runtime.link({ serverOrigin: f.origin, sessionToken: "token-A" });
+  const socket = await f.waitHello("token-A"); f.ack(socket, "A");
+  const state = await pending;
+  assert.equal(state.status, "linked");
+  assert.equal(state.builtInRelayErrorCode, "BUILT_IN_RELAY_REVALIDATION_FAILED");
+  let hasPending = true;
+  const ctx = { clientId: "local-device", desktopCloudAccount: f.runtime,
+    workspaces: new Map([["local-device:ws", process.cwd()]]),
+    db: { workspaces: { get: () => ({ path: process.cwd() }) } },
+    builtInRelayCredentials: {
+      ensure: async (request: { revalidateKeyId?: string; prepareKeySwitch?: () => Promise<void> }) => {
+        assert.equal(request.revalidateKeyId, "provider-key");
+        assert.equal(request.prepareKeySwitch, undefined);
+        return { id: "provider-key", engine: "claude", providerId: "anthropic", source: "builtin", isActive: true, apiKey: "" };
+      },
+      isAvailable: () => true,
+      hasPendingRevalidation: () => hasPending,
+    },
+  } as unknown as ApiHandlerContext;
+  /** 使用真实桌面桥验证按记录重验和账号提示。 */
+  const revalidate = () => executeDesktopApiRequest(ctx, { method: "engineKeys.builtInRelay.ensure", body: {
+    workspaceId: "local-device:ws", engine: "claude", providerId: "anthropic", intent: "manual", revalidateKeyId: "provider-key",
+  } }, { requestId: "retry-test", clientVersion: "1", startedAt: 1 });
+  assert.equal((await revalidate()).status, 200);
+  assert.equal(f.runtime.snapshot().builtInRelayErrorCode, "BUILT_IN_RELAY_REVALIDATION_FAILED");
+  hasPending = false;
+  assert.equal((await revalidate()).status, 200);
+  assert.equal(f.runtime.snapshot().builtInRelayErrorCode, null);
+});
+
 test("a successful manual Key enable cannot erase an unpersisted auto-enable marker failure", async t => {
   const f = await fixture(t);
   f.setLinkedHandler(async () => ({ builtInRelayErrorCode: "DESKTOP_BUILTIN_AUTO_ENABLE_MARKER_FAILED" }));
@@ -792,6 +825,22 @@ test("ensure binds session and client identity and rejects stale owner before HT
   await f.runtime.unlink();
   await assert.rejects(f.runtime.requestEnsure(owner, { providerId: "codeflow", requestId: "stale" }), /STALE|UNAVAILABLE/u);
   assert.equal(f.httpRequests.length, 1);
+});
+
+test("unlink cancels the pending HTTP ensure from the old hello", async t => {
+  const f = await fixture(t);
+  const requested = Promise.withResolvers<void>();
+  const closed = Promise.withResolvers<void>();
+  f.setHttpHandler((_req, res) => { res.once("close", closed.resolve); requested.resolve(); });
+  f.setLinkedHandler(owner => f.runtime.requestEnsure(owner, { providerId: "openai", requestId: "pending-ensure" }));
+  const link = f.runtime.link({ serverOrigin: f.origin, sessionToken: "token-A" });
+  const superseded = assert.rejects(link, /DESKTOP_CLOUD_LINK_CANCELLED/u);
+  f.ack(await f.waitHello("token-A"), "A");
+  await requested.promise;
+  const state = await f.runtime.unlink();
+  await Promise.all([closed.promise, superseded]);
+  assert.equal(state.status, "unlinked");
+  assert.equal(f.failures.length, 0);
 });
 
 test("ensure preserves HTTP domain failure without forwarding response secrets", async t => {

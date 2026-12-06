@@ -1,4 +1,4 @@
-import type { EngineKeyEntry, EngineModelProviderId, EngineType, RelayProviderId } from "@codeflowai/shared";
+import type { DesktopCloudAccountState, EngineKeyEntry, EngineModelProviderId, EngineType, RelayProviderId } from "@codeflowai/shared";
 import { resolveBuiltInRelayBaseUrl } from "@codeflowai/shared";
 
 import { ensureMyRelayKey, getMyRelayKeyStatus } from "../../../api/account";
@@ -24,6 +24,8 @@ export type BuiltInRelayAvailability = {
 
 export type BuiltInRelaySyncOptions = {
   intent?: "manual" | "auto" | "reset";
+  /** 仅重验桌面当前默认的内置 Key。 */
+  revalidateKeyId?: string;
   /** 用户确认后，先停止普通 Codex 回合再激活内置中转 Key。 */
   stopRunningTurns?: boolean;
 };
@@ -151,7 +153,7 @@ export function useBuiltInRelayKey() {
     return keys.find((key) => isBuiltInRelayKey(key, target)) ?? null;
   }
 
-  /** 同步内置中转 Key；确认切换时可先安全停止普通 Codex 回合。 */
+  /** 同步或按记录重验内置 Key；只有切换才可能停止普通 Codex 回合。 */
   async function syncBuiltInRelayKey(
     target: BuiltInRelayTarget,
     workspaceId: string,
@@ -166,16 +168,28 @@ export function useBuiltInRelayKey() {
       const result = await requestDesktopApi<{ key: EngineKeyEntry; accountGeneration: number }>({
         method: "engineKeys.builtInRelay.ensure",
         body: { workspaceId, engine: target.engine, providerId: target.providerId, intent: options.intent ?? "manual",
-          ...(options.stopRunningTurns ? { stopRunningTurns: true } : {}) },
+          ...(options.stopRunningTurns ? { stopRunningTurns: true } : {}),
+          ...(options.revalidateKeyId ? { revalidateKeyId: options.revalidateKeyId } : {}) },
       });
       scope.assertCurrent();
       if (!result.ok) throw createApiResultError(result);
       if (result.accountGeneration !== scope.generation) throw createCancelledRequestError("scope-change");
       if (!result.key?.id || !isBuiltInRelayKey(result.key, target)) throw new Error("DESKTOP_BUILT_IN_RELAY_RESULT_INVALID");
+      if (options.revalidateKeyId && (result.key.id !== options.revalidateKeyId || !result.key.isActive || result.key.runtimeAvailable !== true)) {
+        throw new Error("DESKTOP_BUILT_IN_RELAY_RESULT_INVALID");
+      }
       await engineKeys.refresh(scope.requestContext, workspaceId, scope.isCurrent);
       scope.assertCurrent();
+      if (options.revalidateKeyId) {
+        const status = await requestDesktopApi<{ account: DesktopCloudAccountState }>({ method: "runtime.cloudAccount.status" });
+        scope.assertCurrent();
+        if (!status.ok) throw createApiResultError(status);
+        if (status.account?.status !== "linked" || status.account.generation !== scope.generation) throw createCancelledRequestError("scope-change");
+        if (config.desktopCloudAccount) config.desktopCloudAccount.builtInRelayErrorCode = status.account.builtInRelayErrorCode;
+      }
       return result.key;
     }
+    if (options.revalidateKeyId) throw new Error("DESKTOP_WORKSPACE_REQUIRED");
     const ensured = await ensureMyRelayKey(scope.requestContext, { providerId: target.providerId as RelayProviderId });
     scope.assertCurrent();
     if (!ensured.ok) {

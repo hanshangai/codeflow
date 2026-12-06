@@ -17,7 +17,7 @@ import { useApiContext } from "../../../composables/useApiContext";
 import { createCancelledRequestError, isCancelledRequestError, type ApiRequestContext } from "../../../api/request";
 import { isDesktopWorkspace } from "../../../services/desktop";
 import { useConfigStore } from "../../../store/config";
-import { useEngineKeysStore } from "../../../store/engineKeys";
+import { isUsableActiveEngineKey, useEngineKeysStore } from "../../../store/engineKeys";
 import { usePresenceStore } from "../../../store/presence";
 import { useWorkspacesStore } from "../../../store/workspaces";
 import {
@@ -106,12 +106,19 @@ const canMaintainSharedHostKeys = computed(() =>
 );
 /** 自动启用内置中转的结果提示：与向导模型步骤共用同一份作用域状态。 */
 const autoEnableNotice = computed(() => autoEnable.noticeForWorkspace(effectiveWorkspaceId.value));
-/** 桌面首次自动 Key 的失败单独展示，不覆盖真实账号关联。 */
-const desktopAutoKeyFailed = computed(() => isDesktopWorkspace(config, effectiveWorkspaceId.value)
-  && config.desktopCloudAccountLinked && Boolean(config.desktopCloudAccount?.builtInRelayErrorCode));
+/** 仅在当前账号仍有待验证默认 Key 时显示重验指引。 */
+const desktopAutoKeyFailed = computed(() => {
+  if (!isDesktopWorkspace(config, effectiveWorkspaceId.value) || !config.desktopCloudAccountLinked) return false;
+  const code = config.desktopCloudAccount?.builtInRelayErrorCode;
+  return code === "BUILT_IN_RELAY_REVALIDATION_FAILED"
+    ? keys.value.some((key) => needsBuiltInRelayRevalidation(key) && getKeyRelayTarget(key))
+    : Boolean(code);
+});
 const desktopAutoKeyFailureMessage = computed(() => config.desktopCloudAccount?.builtInRelayErrorCode === "DESKTOP_BUILTIN_AUTO_ENABLE_MARKER_FAILED"
   ? "账号已关联，自动启用记录写入失败，本次未自动签发 Key；请检查本地存储后重连。手动启用结果独立展示。"
-  : "账号已关联，内置 Key 自动启用失败；请手动启用内置中转或添加自配 Key。");
+  : config.desktopCloudAccount?.builtInRelayErrorCode === "BUILT_IN_RELAY_REVALIDATION_FAILED"
+    ? "内置中转自动重验失败，请对待验证的 Key 点击「重新验证」。"
+    : "账号已关联，内置 Key 自动启用失败；请手动启用内置中转或添加自配 Key。");
 function dismissAutoEnableNotice(): void {
   const scopeKey = resolveBuiltInRelayAutoEnableScopeKey({
     serverWsOrigin: config.serverWsOrigin,
@@ -241,13 +248,13 @@ function providerKeyCount(p: ProviderDescriptor): number {
   return scopedKeys.value.filter((k) => k.engine === p.engine && k.providerId === p.providerId).length;
 }
 
-/** sidebar 项是否存在已激活的默认 Key。 */
+/** sidebar 项是否存在可用的默认 Key。 */
 function providerHasActive(p: ProviderDescriptor): boolean {
-  return scopedKeys.value.some((k) => k.engine === p.engine && k.providerId === p.providerId && k.isActive);
+  return scopedKeys.value.some((k) => k.engine === p.engine && k.providerId === p.providerId && isUsableActiveEngineKey(k));
 }
 
 /** 已启用任意 Key 后，自动启用内置中转的失败提示已过时，不再打扰。 */
-const hasActiveEngineKey = computed(() => scopedKeys.value.some((k) => k.isActive));
+const hasActiveEngineKey = computed(() => scopedKeys.value.some(isUsableActiveEngineKey));
 watch(
   () => [hasActiveEngineKey.value, effectiveWorkspaceId.value, autoEnableNotice.value?.kind] as const,
   () => {
@@ -311,10 +318,16 @@ function isBuiltInRelayKeyOutdated(k: EngineKeyEntry): boolean {
   return String(k.baseUrl ?? "").trim() !== builtInRelay.resolveBuiltInRelayBaseUrl(target.engine, publicBaseUrl);
 }
 
-/** 在线状态未确认前保留本地内置中转 Key，确认不可用后再隐藏历史项。 */
+/** 桌面明确反馈不可用时，保留当前默认选择并提示重新验证。 */
+function needsBuiltInRelayRevalidation(k: EngineKeyEntry): boolean {
+  return k.source === "builtin" && k.isActive && k.runtimeAvailable === false;
+}
+
+/** 本机保留已选中的内置条目供停用；其他列表遵循中转可用性。 */
 function shouldDisplayEngineKey(k: EngineKeyEntry): boolean {
   const target = getKeyRelayTarget(k);
-  if (!target) return true;
+  if (config.isDesktop && k.source === "builtin" && !target) return false;
+  if (!target || (k.isActive && isDesktopWorkspace(config, effectiveWorkspaceId.value))) return true;
   if (!relayAvailabilityLoaded.value) return true;
   return canOperateBuiltInRelayTarget(target);
 }
@@ -469,8 +482,8 @@ function confirmRunningCodexTurnStop(conflict: { message: string; runningCount: 
   });
 }
 
-/** 同步 Server 侧内置中转 key，并把当前 provider 的内置中转 Key 写入本地 Engine Key。 */
-async function syncBuiltInRelay(target: BuiltInRelayTarget): Promise<void> {
+/** 启用当前供应商的内置 Key，或重验当前记录并保留默认选择。 */
+async function syncBuiltInRelay(target: BuiltInRelayTarget, revalidateKeyId?: string): Promise<void> {
   const workspaceId = effectiveWorkspaceId.value;
   const shouldApply = captureRelayScope();
   if (!canUseEngineKeyRoute.value || !workspaceId) {
@@ -481,7 +494,7 @@ async function syncBuiltInRelay(target: BuiltInRelayTarget): Promise<void> {
     message.info("请先登录账号后再启用内置中转");
     return;
   }
-  if (!canOperateBuiltInRelayTarget(target)) {
+  if (!revalidateKeyId && !canOperateBuiltInRelayTarget(target)) {
     await loadBuiltInRelayAvailability({ notifyOnError: true });
     if (!shouldApply()) return;
     if (!canOperateBuiltInRelayTarget(target)) {
@@ -494,8 +507,9 @@ async function syncBuiltInRelay(target: BuiltInRelayTarget): Promise<void> {
   relaySyncingProvider.value = target.providerId;
   try {
     try {
-      await builtInRelay.syncBuiltInRelayKey(target, workspaceId, shouldApply);
+      await builtInRelay.syncBuiltInRelayKey(target, workspaceId, shouldApply, { revalidateKeyId });
     } catch (error) {
+      if (revalidateKeyId) throw error;
       const conflict = readRunningCodexTurnConflict(error);
       if (!conflict) throw error;
       if (!shouldApply()) return;
@@ -503,7 +517,7 @@ async function syncBuiltInRelay(target: BuiltInRelayTarget): Promise<void> {
       if (!confirmed || !shouldApply()) return;
       await builtInRelay.syncBuiltInRelayKey(target, workspaceId, shouldApply, { stopRunningTurns: true });
     }
-    if (shouldApply()) message.success("内置中转 Key 已启用");
+    if (shouldApply()) message.success(revalidateKeyId ? "内置中转 Key 已验证" : "内置中转 Key 已启用");
   } catch (error) {
     if (shouldApply() && !isCancelledRequestError(error)) {
       message.error(toBuiltInRelayDisplayText(error instanceof Error ? error.message : String(error)));
@@ -703,7 +717,7 @@ async function doActivate(id: string) {
   const key = keys.value.find((item) => item.id === id) ?? null;
   const target = key ? getKeyRelayTarget(key) : null;
   if (target) {
-    await syncBuiltInRelay(target);
+    await syncBuiltInRelay(target, key && needsBuiltInRelayRevalidation(key) ? key.id : undefined);
     return;
   }
   if (key && key.source !== "builtin" && !key.apiKey.trim()) {
@@ -817,9 +831,14 @@ watch(() => [props.active, effectiveWorkspaceId.value] as const, ([active, works
   void loadBuiltInRelayAvailability();
 });
 
-watch(() => [props.active, config.connected, config.isAccountSession, config.serverWsOrigin, config.sessionToken, config.userSummary?.userId, config.desktopCloudAccountLinked, config.desktopCloudAccount?.generation] as const, () => {
+watch([() => props.active, () => config.connected, () => config.isAccountSession, () => config.serverWsOrigin, () => config.sessionToken, () => config.userSummary?.userId, () => config.desktopCloudAccountLinked, () => config.desktopCloudAccount?.generation], () => {
   if (!props.active) return;
   void loadBuiltInRelayAvailability();
+});
+
+// 断线或换代会改变内置凭据的可用性，即使本地 Key 记录未改变。
+watch([() => config.desktopCloudAccountLinked, () => config.desktopCloudAccount?.generation], () => {
+  if (props.active && isDesktopWorkspace(config, effectiveWorkspaceId.value)) void refresh();
 });
 
 watch(isEffectiveWorkspaceClientOnline, (online) => {
@@ -978,10 +997,13 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
           >
             <div class="ek-panel__item-main">
               <div class="ek-panel__item-row ek-panel__item-title-row">
-                <span class="ek-panel__item-label" :title="k.label">{{ k.label }}</span>
-                <span v-if="isKeyBuiltInRelay(k)" class="ek-panel__item-tag">内置中转</span>
+                <span class="ek-panel__item-label" :title="k.label">{{ k.source === "unknown" ? "历史 Key" : k.label }}</span>
+                <a-tag v-if="k.source === 'unknown'" color="warning">来源未确认</a-tag>
+                <span v-else-if="isKeyBuiltInRelay(k)" class="ek-panel__item-tag">内置中转</span>
                 <span v-if="k.isActive" class="ek-panel__item-badge">
-                  <CheckCircleFilled />当前默认
+                  <template v-if="k.source === 'unknown'">当前默认 · 不可用</template>
+                  <template v-else-if="needsBuiltInRelayRevalidation(k)">当前默认 · 待验证</template>
+                  <template v-else><CheckCircleFilled />当前默认</template>
                 </span>
               </div>
               <div class="ek-panel__item-row ek-panel__item-key-row">
@@ -994,30 +1016,30 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
             </div>
             <div class="ek-panel__item-actions">
               <a-button
-                v-if="isBuiltInRelayKeyOutdated(k)"
+                v-if="needsBuiltInRelayRevalidation(k) || isBuiltInRelayKeyOutdated(k)"
                 type="primary"
                 size="small"
                 :loading="currentRelaySyncing"
-                :disabled="actionsDisabled && !currentRelaySyncing"
+                :disabled="(actionsDisabled || (config.isDesktop && !config.desktopCloudAccountLinked)) && !currentRelaySyncing"
                 @click="doActivate(k.id)"
                data-analytics-event="engine_keys_panel_do_activate">
                 <template #icon><SyncOutlined /></template>
-                启用
+                {{ needsBuiltInRelayRevalidation(k) ? "重新验证" : "启用" }}
               </a-button>
               <a-popconfirm
-                v-else-if="k.isActive"
+                v-if="k.isActive"
                 title="取消后该供应商将没有已启用的 Key，是否继续？"
                 ok-text="取消启用"
                 cancel-text="保留"
                 @confirm="doDeactivate(k.id)"
               >
                 <a-button size="small" type="primary" ghost :loading="deactivatingId === k.id" :disabled="actionsDisabled" data-analytics-event="engine_keys_panel_do_deactivate">
-                  <template #icon><CheckCircleFilled /></template>
-                  已启用
+                  <template v-if="k.source !== 'unknown' && !needsBuiltInRelayRevalidation(k)" #icon><CheckCircleFilled /></template>
+                  {{ k.source === "unknown" || needsBuiltInRelayRevalidation(k) ? "取消启用" : "已启用" }}
                 </a-button>
               </a-popconfirm>
               <a-button
-                v-else
+                v-else-if="!isBuiltInRelayKeyOutdated(k)"
                 size="small"
                 :loading="switchingId === k.id"
                 :disabled="actionsDisabled || (k.source !== 'builtin' && !k.apiKey.trim())"
@@ -1036,7 +1058,7 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
               </a-button>
               <a-popconfirm
                 v-if="!isKeyBuiltInRelay(k)"
-                :title="k.isActive ? '确认删除该供应商已启用的 Key？删除后会自动启用同供应商的其它 Key。' : '确认删除此 Key？'"
+                :title="k.source === 'unknown' ? '确认删除这条来源未确认的历史 Key？' : k.isActive ? '确认删除该供应商已启用的 Key？删除后会自动启用同供应商的其它 Key。' : '确认删除此 Key？'"
                 ok-text="删除"
                 cancel-text="取消"
                 @confirm="doDelete(k.id)"

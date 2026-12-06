@@ -2568,15 +2568,32 @@ async function main(options?: { apiKeyOverride?: unknown }) {
       onOwnerInvalidated: retireDesktopOwner,
       getCredentialCleanupErrorCode: () => retiredCredentialFailures.length ? "DESKTOP_CREDENTIAL_RELEASE_FAILED" : null,
       onRequestCancelled: context => logger.info("desktop-cloud", "old account request cancelled after owner revocation", { code: "DESKTOP_CLOUD_OWNER_CANCELLED", requestId: desktopRequestId, clientId: config.clientId, ...context }),
-      /** Key 失败显式投影并终止自动启用，已认证连接保持 linked。 */
+      /** 已启用的内置 Key 先重验；失败终止 Key 初始化并保留账号关联。 */
       onLinked: async owner => {
         desktopCloudAccount!.assertOwner(owner);
         // 原Scheduler观察并保留扫描失败；关联回调不拥有云连接关闭权。
         void scheduledTaskScheduler.syncAndTick("desktop.accountLinked");
         const requestId = crypto.randomUUID();
+        let revalidated: boolean;
+        try {
+          revalidated = await builtInRelayCredentials.revalidateActive(owner, requestId);
+        } catch (error) {
+          desktopCloudAccount!.assertOwner(owner);
+          const failure = error as { keyId?: string; providerId?: string } | null;
+          logger.error("desktop-cloud", "built-in relay revalidation failed", { errorCode: "BUILT_IN_RELAY_REVALIDATION_FAILED", requestId,
+            clientId: config.clientId, accountSessionId: owner.accountSessionId, userId: owner.ownerUserId,
+            keyId: failure?.keyId, providerId: failure?.providerId, rootCause: toBuiltInRelayFailureLogValue(error) });
+          desktopLifecycle.publishEvent({ t: "engineKeys.changed" });
+          return { builtInRelayErrorCode: "BUILT_IN_RELAY_REVALIDATION_FAILED" as const };
+        }
+        desktopCloudAccount!.assertOwner(owner);
+        if (revalidated) {
+          desktopLifecycle.publishEvent({ t: "engineKeys.changed" });
+          return;
+        }
         const result = await enableBuiltInRelayOnStartup({ target: db,
           withDatabase: operation => withDatabase(requestId, operation),
-          hasBuiltInRelaySecret,
+          recoverMissingCredential: false,
           ensureCredential: async () => { await builtInRelayCredentials.ensure({ engine: "codex", providerId: "openai", requestId, intent: "auto",
             prepareKeySwitch: async () => { await prepareCodexKeySwitch(apiHandlerContext, false); await sessions.restartCodexProcesses(); } }); },
           notifyKeysChanged: () => { desktopLifecycle.publishEvent({ t: "engineKeys.changed" }); },

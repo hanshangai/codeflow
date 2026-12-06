@@ -22,7 +22,7 @@ import { handleApiRequest, scopeApiHandlerContext, isWorkspaceCoreApiRequest, is
 import { canInterruptRuntimeTurnWithoutDatabase } from "./turnInterrupt.js";
 import { logger } from "../logger.js";
 import { prepareCodexKeySwitch } from "./handlers/engineKeyHandlers.js";
-import { DesktopBuiltInRelayRequestError } from "../runtime/desktopCloudAccount.js";
+import { DesktopBuiltInRelayRequestError, type DesktopCloudAccountOwner } from "../runtime/desktopCloudAccount.js";
 import { isDesktopLocalThreadAssetExecution } from "../orchestration/orchAssetAuthorityRuntimeReadService.js";
 import { getUploadWorkspacePath } from "../fs/fsService.js";
 import { assertCompleteOrchAssetBundle, buildActiveServerDefaultAssetIds, exportKnowledgeBundleDependencyBundle, exportRoleDependencyBundle,
@@ -70,7 +70,7 @@ const ALLOWED_FIELDS = {
   "runtime.cloudAccount.link": ["serverOrigin", "sessionToken"],
   "runtime.cloudAccount.unlink": [],
   "runtime.cloudAccount.status": [],
-  "engineKeys.builtInRelay.ensure": ["workspaceId", "engine", "providerId", "intent", "stopRunningTurns"],
+  "engineKeys.builtInRelay.ensure": ["workspaceId", "engine", "providerId", "intent", "stopRunningTurns", "revalidateKeyId"],
   "engines.status": ["workspaceId"],
   "engineKeys.list": ["workspaceId"],
   "engineKeys.upsert": ["workspaceId", "id", "label", "engine", "providerId", "apiKey", "baseUrl", "stopRunningTurns"],
@@ -289,6 +289,18 @@ function withDesktopDatabase<T>(ctx: Pick<ApiHandlerContext, "withDatabase">, re
   return ctx.withDatabase ? ctx.withDatabase(requestId, operation) : Promise.resolve(operation());
 }
 
+/** 仅在原账号下按当前默认列表更新重验提示。 */
+async function updateBuiltInRelayNotice(ctx: ApiHandlerContext, requestId: string, owner: DesktopCloudAccountOwner, isInitialKey: boolean): Promise<void> {
+  const account = ctx.desktopCloudAccount!;
+  if (account.snapshot().builtInRelayErrorCode === "BUILT_IN_RELAY_REVALIDATION_FAILED") {
+    await withDesktopDatabase(ctx, requestId, () => {
+      account.markBuiltInRelayReady(owner, isInitialKey, !ctx.builtInRelayCredentials!.hasPendingRevalidation(owner));
+    });
+  } else {
+    account.markBuiltInRelayReady(owner, isInitialKey);
+  }
+}
+
 /** 桌面复用既有业务入口；已核本机运行owner的停止不等待数据库预检，保存失败仍归原尾链。 */
 export async function executeDesktopApiRequest(ctx: ApiHandlerContext, request: DesktopApiRequest, input: {
   requestId: string;
@@ -357,7 +369,8 @@ export async function executeDesktopApiRequest(ctx: ApiHandlerContext, request: 
     let key: Awaited<ReturnType<typeof ctx.builtInRelayCredentials.ensure>>;
     try {
       key = await ctx.builtInRelayCredentials.ensure({ engine: body.engine as "codex" | "claude", providerId: body.providerId as string, intent: body.intent as "manual" | "auto" | "reset", requestId: input.requestId,
-        ...(body.engine === "codex" ? { prepareKeySwitch: async () => { await prepareCodexKeySwitch(ctx, body.stopRunningTurns === true); await ctx.sessions.restartCodexProcesses(); } } : {}) });
+        ...(typeof body.revalidateKeyId === "string" ? { revalidateKeyId: body.revalidateKeyId }
+          : body.engine === "codex" ? { prepareKeySwitch: async () => { await prepareCodexKeySwitch(ctx, body.stopRunningTurns === true); await ctx.sessions.restartCodexProcesses(); } } : {}) });
     } catch (error) {
       if (error instanceof DesktopBuiltInRelayRequestError) {
         logger[error.status >= 500 ? "error" : "warn"]("desktop-api", "builtin credential request rejected", { errorCode: error.code, requestId: input.requestId, clientId: ctx.clientId, workspaceId: body.workspaceId, providerId: body.providerId, status: error.status, rootCause: error.message });
@@ -369,7 +382,7 @@ export async function executeDesktopApiRequest(ctx: ApiHandlerContext, request: 
       return { status: 409, body: { ok: false, code: "CONFLICT", message: "内置 Key 切换前需要处理运行中的回合", details: failure.details } };
     }
     const runtimeAvailable = ctx.builtInRelayCredentials.isAvailable(key);
-    if (key.engine === "codex" && key.providerId === "openai" && runtimeAvailable) ctx.desktopCloudAccount.markBuiltInRelayReady(owner);
+    if (runtimeAvailable) await updateBuiltInRelayNotice(ctx, input.requestId, owner, key.engine === "codex" && key.providerId === "openai");
     const { secretRef: _secretRef, ...entry } = key;
     return { status: 200, body: { ok: true, key: { ...entry, apiKey: "", runtimeAvailable }, accountGeneration: ctx.desktopCloudAccount.snapshot().generation } };
   }
@@ -410,7 +423,9 @@ export async function executeDesktopApiRequest(ctx: ApiHandlerContext, request: 
     return { status: 200, body: { ok: true, activity: { runningTurns } } };
   }
   const activationKey = request.method === "engineKeys.activate" ? await withDesktopDatabase(ctx, input.requestId, () => ctx.db.engineKeys.get(String(body.id ?? ""))) : null;
-  const activationOwner = activationKey?.source === "builtin" && activationKey.engine === "codex" && activationKey.providerId === "openai" ? ctx.desktopCloudAccount?.getOwner() : null;
+  const checkRevalidationNotice = ctx.builtInRelayCredentials && ["engineKeys.activate", "engineKeys.deactivate", "engineKeys.delete"].includes(request.method)
+    && ctx.desktopCloudAccount?.snapshot().builtInRelayErrorCode === "BUILT_IN_RELAY_REVALIDATION_FAILED";
+  const keyMutationOwner = activationKey?.source === "builtin" || checkRevalidationNotice ? ctx.desktopCloudAccount?.getOwner() : null;
   const responses: DesktopApiResponse[] = [];
   let invalidResponse = false;
   let failureLogged = false;
@@ -456,10 +471,13 @@ export async function executeDesktopApiRequest(ctx: ApiHandlerContext, request: 
       || !catalog.providerCatalog || typeof catalog.providerCatalog !== "object") throw new Error("DESKTOP_INPUT_ACTION_CATALOG_INVALID");
     return { ...response, body: { ...catalog, ok: true } };
   }
-  // 手动激活沿既有 handler 完成后，才提交相同 owner 的 Key 恢复事实。
-  if (activationOwner && response.status === 200 && (response.body as { ok?: boolean }).ok === true) {
-    const key = await withDesktopDatabase(ctx, input.requestId, () => ctx.db.engineKeys.get(activationKey!.id));
-    if (key?.source === "builtin" && key.engine === "codex" && key.providerId === "openai" && ctx.builtInRelayCredentials?.isAvailable(key)) ctx.desktopCloudAccount!.markBuiltInRelayReady(activationOwner);
+  // 更新默认选择成功后，才依据原账号的可用 Key 刷新提示。
+  if (keyMutationOwner && response.status === 200 && (response.body as { ok?: boolean }).ok === true) {
+    const key = activationKey?.source === "builtin"
+      ? await withDesktopDatabase(ctx, input.requestId, () => ctx.db.engineKeys.get(activationKey.id)) : null;
+    const recoveredInitialKey = key?.engine === "codex" && key.providerId === "openai" && key.source === "builtin"
+      && ctx.builtInRelayCredentials?.isAvailable(key) === true;
+    if (checkRevalidationNotice || recoveredInitialKey) await updateBuiltInRelayNotice(ctx, input.requestId, keyMutationOwner, recoveredInitialKey);
   }
   if (response.status >= 400 && !failureLogged) {
     await recordDesktopRequestFailure(ctx, { ...request, body } as DesktopApiRequest, input.requestId, response.status, response.body, "DESKTOP_OPERATION_REJECTED", true);
@@ -552,7 +570,9 @@ function prepareRequestBody(ctx: ApiHandlerContext, request: DesktopApiRequest):
     if (body.engine !== "codex" && body.engine !== "claude") throw new DesktopRequestError(400, "engine 无效");
     if (!["manual", "auto", "reset"].includes(String(body.intent))) throw new DesktopRequestError(400, "intent 无效");
     if (body.stopRunningTurns != null && typeof body.stopRunningTurns !== "boolean") throw new DesktopRequestError(400, "stopRunningTurns 必须是布尔值");
-    return { workspaceId, engine: body.engine, providerId: requiredText(body.providerId, "providerId"), intent: body.intent, stopRunningTurns: body.stopRunningTurns === true };
+    const revalidateKeyId = body.revalidateKeyId === undefined ? undefined : requiredText(body.revalidateKeyId, "revalidateKeyId");
+    if (revalidateKeyId && (body.intent !== "manual" || body.stopRunningTurns === true)) throw new DesktopRequestError(400, "重新验证仅刷新当前默认 Key");
+    return { workspaceId, engine: body.engine, providerId: requiredText(body.providerId, "providerId"), intent: body.intent, stopRunningTurns: body.stopRunningTurns === true, revalidateKeyId };
   }
   if (request.method === "runtime.info" || request.method === "runtime.activity" || request.method === "workspaces.list") return {};
   if (request.method === "runtime.persistence.status") {
