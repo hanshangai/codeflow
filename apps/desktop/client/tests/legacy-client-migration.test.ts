@@ -246,6 +246,88 @@ function fixture(t: test.TestContext, initialize: (db: SqliteDb) => void = migra
     open(file: string) { const opened = openSqliteDb(file, { fileMustExist: true }); connections.push(opened); return opened; } };
 }
 
+test('旧库转换和校验逐条读取事件正文且保留全部序号', async t => {
+  const f = fixture(t), { discoverLegacyClientMigration, migrateLegacyClientMigration } = await service();
+  history(f.db);
+  const raw = f.db.prepare('SELECT event_json FROM raw_engine_events WHERE seq=701').get()!;
+  const insert = f.db.prepare('INSERT INTO raw_engine_events VALUES(?,?,?,?,?,?,?)');
+  for (let seq = 702; seq <= 831; seq++) {
+    insert.run(seq, 'thread', 'old-client:one', 'codex', 'app-server', JSON.stringify({ ...JSON.parse(String(raw.event_json)), seq }), 2);
+  }
+  const prototype = Object.getPrototypeOf(f.db) as SqliteDb, prepare = prototype.prepare;
+  t.mock.method(prototype, 'prepare', function (this: SqliteDb, sql: string) {
+    const statement = prepare.call(this, sql);
+    if (/^SELECT\b[^]*event_json[^]*\bFROM\s+"?(conversation_events|raw_engine_events)"?/iu.test(sql)) {
+      t.mock.method(statement, 'all', () => { throw new Error('禁止批量载入事件正文'); });
+    }
+    return statement;
+  });
+  const candidate = await discoverLegacyClientMigration(f.input, f.dependencies);
+  assert.equal((await migrateLegacyClientMigration({ ...f.input, candidateId: candidate.candidateId!, migrationId: crypto.randomUUID() },
+    f.dependencies)).completed, true);
+  const work = f.open(path.join(f.workspacePath, '.codeflow', 'workspace.db'));
+  assert.deepEqual(work.prepare('SELECT COUNT(*) AS n,MIN(seq) AS first,MAX(seq) AS last FROM raw_engine_events').get(),
+    { n: 131, first: 701, last: 831 });
+});
+
+for (const directoryReturns of [false, true]) test(`迁移保留缺目录的已删除工作区及主库历史（续迁前目录出现：${directoryReturns}）`, async t => {
+  const f = fixture(t), { discoverLegacyClientMigration, migrateLegacyClientMigration } = await service();
+  const missing = path.join(f.root, 'removed-project');
+  f.db.prepare("INSERT INTO workspaces(id,title,path,is_deleted,created_at,updated_at) VALUES('old-client:removed','已删除项目',?,1,1,3)").run(missing);
+  f.db.exec(`INSERT INTO threads(id,workspace_id,engine,title,created_at,updated_at)
+    VALUES('removed-history','old-client:removed','codex','已删除项目的会话',1,2),
+          ('active-history','old-client:one','codex','正常工作区的会话',1,2)`);
+  const data = Buffer.from('两个工作区引用同一附件'), blobId = crypto.createHash('sha256').update(data).digest('hex');
+  f.db.prepare("INSERT INTO file_blobs VALUES(?,?,'utf8',?,1)").run(blobId, data.length, data);
+  for (const [threadId, workspaceId] of [['removed-history', 'old-client:removed'], ['active-history', 'old-client:one']]) {
+    f.db.prepare("INSERT INTO thread_drafts(thread_id,workspace_id,text,updated_at) VALUES(?,?,'草稿',1)").run(threadId, workspaceId);
+    f.db.prepare("INSERT INTO thread_draft_attachments(thread_id,attachment_id,kind,order_index,name,size,blob_id) VALUES(?,'attachment','file',0,'note.txt',?,?)")
+      .run(threadId, data.length, blobId);
+  }
+  const candidate = await discoverLegacyClientMigration(f.input, f.dependencies);
+  assert.equal(candidate.workspaceCount, 2);
+  assert.ok(candidate.candidateId);
+  const request = { ...f.input, candidateId: candidate.candidateId, migrationId: crypto.randomUUID() };
+  await assert.rejects(migrateLegacyClientMigration(request, { ...f.dependencies, onProgress: value => {
+    if (value.stage === 'convert') throw new Error('test-interrupt-deleted-workspace');
+  } }), /test-interrupt-deleted-workspace/u);
+  const journal = JSON.parse(fs.readFileSync(path.join(f.dataDir, 'legacy-client-migration-journal.json'), 'utf8'));
+  assert.equal(journal.schemaVersion, 3);
+  assert.equal(journal.source.workspaces.find((work: { id: string }) => work.id === 'old-client:removed')?.directoryMissing, true);
+  const foreignDb = path.join(missing, '.codeflowai', 'workspace.db');
+  if (directoryReturns) {
+    fs.mkdirSync(path.dirname(foreignDb), { recursive: true });
+    fs.writeFileSync(foreignDb, '不属于该迁移的文件');
+  }
+  const resumed = await discoverLegacyClientMigration(f.input, f.dependencies);
+  assert.equal(resumed.resume, true);
+  assert.equal((await migrateLegacyClientMigration(request, f.dependencies)).completed, true);
+  assert.equal((await discoverLegacyClientMigration(f.input, f.dependencies)).completed, true);
+  const app = f.open(path.join(f.dataDir, 'codeflowai.db'));
+  const tombstone = app.prepare('SELECT path,is_deleted FROM workspaces WHERE id=?').get(`${targetClientId}:removed`);
+  assert.equal(tombstone?.path, missing);
+  assert.equal(tombstone?.is_deleted, 1);
+  assert.equal(app.prepare("SELECT workspace_id FROM threads WHERE id='removed-history'").get()?.workspace_id, `${targetClientId}:removed`);
+  assert.equal(app.prepare("SELECT blob_id FROM thread_draft_attachments WHERE thread_id='removed-history'").get()?.blob_id, blobId);
+  assert.deepEqual(app.prepare("SELECT data FROM file_blobs WHERE blob_id=?").get(blobId)?.data, data);
+  assert.equal(app.prepare("SELECT 1 FROM threads WHERE id='active-history'").get(), undefined);
+  const work = f.open(path.join(f.workspacePath, '.codeflow', 'workspace.db'));
+  assert.equal(work.prepare("SELECT workspace_id FROM threads WHERE id='active-history'").get()?.workspace_id, `${targetClientId}:one`);
+  assert.deepEqual(work.prepare("SELECT data FROM file_blobs WHERE blob_id=?").get(blobId)?.data, data);
+  if (directoryReturns) {
+    assert.equal(fs.readFileSync(foreignDb, 'utf8'), '不属于该迁移的文件');
+    assert.deepEqual(fs.readdirSync(missing), ['.codeflowai']);
+  } else assert.equal(fs.existsSync(missing), false);
+});
+
+test('迁移发现仍拒绝缺目录的活跃工作区', async t => {
+  const f = fixture(t), { discoverLegacyClientMigration } = await service();
+  const missing = path.join(f.root, 'missing-active');
+  f.db.prepare("UPDATE workspaces SET path=? WHERE id='old-client:one'").run(missing);
+  await assert.rejects(discoverLegacyClientMigration(f.input, f.dependencies), { code: 'ENOENT' });
+  assert.equal(fs.existsSync(missing), false);
+});
+
 /** 在目标目录构造已被正常使用的应用库，用于验证迁移不适用判定。 */
 function usedTarget(f: ReturnType<typeof fixture>, mutate?: (db: SqliteDb) => void): void {
   const filename = path.join(f.dataDir, 'codeflowai.db');
@@ -1699,6 +1781,26 @@ test('分库全局事件序号冲突会失败而不是发布两个互相重叠�
   }
   const result = await discoverLegacyClientMigration(f.input, f.dependencies);
   await assert.rejects(migrateLegacyClientMigration({ ...f.input, candidateId: result.candidateId!, migrationId: crypto.randomUUID() }, f.dependencies), { code: 'SOURCE_EVENT_SEQUENCE_CONFLICT' });
+  assert.equal(fs.existsSync(path.join(f.dataDir, 'codeflowai.db')), false);
+});
+
+for (const collision of ['workspace-db', 'retained-raw'] as const) test(`缺目录的已删除工作区保留事件仍参加全局序号查重（${collision}）`, async t => {
+  const f = fixture(t), { discoverLegacyClientMigration, migrateLegacyClientMigration } = await service();
+  f.db.prepare("INSERT INTO workspaces(id,title,path,is_deleted,created_at,updated_at) VALUES('old-client:removed','已删除项目',?,1,1,2)")
+    .run(path.join(f.root, 'removed-project'));
+  history(f.db, 'old-client:removed');
+  if (collision === 'workspace-db') {
+    const directory = path.join(f.workspacePath, '.codeflow'); fs.mkdirSync(directory);
+    const filename = path.join(directory, 'workspace.db'); fs.writeFileSync(filename, '');
+    const work = f.open(filename);
+    migrateClientDb(work, { scope: 'workspace' }); ensureWorkspaceCoreQueueTables(work); ensureWorkspaceAdditionalTables(work);
+    history(work); work.close();
+  } else {
+    f.db.exec("UPDATE raw_engine_events SET seq=700,event_json=json_set(event_json,'$.seq',700) WHERE seq=701");
+  }
+  const candidate = await discoverLegacyClientMigration(f.input, f.dependencies);
+  await assert.rejects(migrateLegacyClientMigration({ ...f.input, candidateId: candidate.candidateId!, migrationId: crypto.randomUUID() }, f.dependencies),
+    { code: 'SOURCE_EVENT_SEQUENCE_CONFLICT' });
   assert.equal(fs.existsSync(path.join(f.dataDir, 'codeflowai.db')), false);
 });
 

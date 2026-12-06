@@ -122,8 +122,8 @@ export class ConversationPresentationStore {
         const thread = this.db.prepare("SELECT workspace_id, engine FROM threads WHERE id = ?").get(threadId) as { workspace_id: string; engine: string } | undefined;
         if (!thread) throw new Error("THREAD_PRESENTATION_THREAD_NOT_FOUND");
         const rows = this.db.prepare("SELECT seq, workspace_id, engine, event_json FROM conversation_events WHERE thread_id = ? AND seq > ? ORDER BY seq LIMIT 256")
-          .all(threadId, cursor) as Array<{ seq: number; workspace_id: string; engine: string; event_json: string }>;
-        let processed = 0;
+          .iterate(threadId, cursor) as IterableIterator<{ seq: number; workspace_id: string; engine: string; event_json: string }>;
+        let processed = 0, bodyLength = 0;
         const events: ConversationEventEnvelope[] = [];
         for (const row of rows) {
           const event = JSON.parse(row.event_json) as ConversationEventEnvelope;
@@ -138,7 +138,9 @@ export class ConversationPresentationStore {
           if (hydrated) events.push(hydrated);
           cursor = event.seq;
           processed++;
-          if (performance.now() - startedAt >= REBUILD_SLICE_MS) break;
+          bodyLength += row.event_json.length;
+          // 按正文大小限制 reducer 批次，单条大事件仍可独立推进水位。
+          if (bodyLength >= 4 * 1024 * 1024 || performance.now() - startedAt >= REBUILD_SLICE_MS) break;
         }
         for (const event of this.compactRebuildEvents(events)) {
           const superseded = new Set(supersededItems(event));
@@ -152,8 +154,8 @@ export class ConversationPresentationStore {
           }
           if (state._indexById.size !== state.items.length) state.items = state.items.filter(item => state._indexById.get(String(item.id)) === item);
         }
-        if (!rows.length || performance.now() - lastCheckpointAt >= REBUILD_CHECKPOINT_MS) {
-          this.saveRebuildCheckpoint(threadId, state, cursor, persisted, !rows.length);
+        if (!processed || performance.now() - lastCheckpointAt >= REBUILD_CHECKPOINT_MS) {
+          this.saveRebuildCheckpoint(threadId, state, cursor, persisted, !processed);
           lastCheckpointAt = performance.now();
         }
         return processed;

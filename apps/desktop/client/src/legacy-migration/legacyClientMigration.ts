@@ -34,7 +34,7 @@ type ConversionReport = (phase: string, table?: string, processed?: number, thre
   workspaceIndex?: number, threadCount?: number) => void;
 type SourceConfig = { apiKey: string; serverWs: string; clientId: string };
 type Source = { configPath: string; dbPath: string; accountNamespace: string; sourceClientId: string; serverWs: string;
-  workspaces: Array<PersistedWorkspace & { workspaceDbPath: string | null }>; candidateId: string };
+  workspaces: Array<PersistedWorkspace & { workspaceDbPath: string | null; directoryMissing?: true }>; candidateId: string };
 type VerifiedSourceAccount = { config: SourceConfig; accountNamespaces: string[] };
 type SourceCandidate = { dbPath: string; meta: Row };
 type PublishedFile = { target: string; staged: string; sha256: string; originalSha256: string | null; published: boolean };
@@ -44,7 +44,7 @@ type MigrationSkippedRecord = { workspaceId: string; table: string; recordId: st
   reason: 'constraint' | 'parent_record_skipped'; rootCauseCode: 'SQLITE_CONSTRAINT_IGNORED' | 'MIGRATION_PARENT_RECORD_SKIPPED' };
 type MigrationSkipReport = { schemaVersion: 1; migrationId: string; skipped: MigrationSkippedRecord[] };
 type WorkspaceCopyState = { skippedLocalTaskIds: Set<string>; skippedAccountRuntimeKeys: Set<string> };
-type Journal = { schemaVersion: 1 | 2; migrationId: string; candidateId: string; targetClientId: string; targetDeviceId: string;
+type Journal = { schemaVersion: 1 | 2 | 3; migrationId: string; candidateId: string; targetClientId: string; targetDeviceId: string;
   source: Source; stage: string; files: PublishedFile[]; snapshotsReady: boolean; converted: boolean;
   completed: boolean; deferred?: boolean; errorCode: string | null; snapshotGeneration: string | null;
   targetInitialization: { dbSha256: string; metaSha256: string } | null;
@@ -272,7 +272,8 @@ export async function migrateLegacyClientMigration(input: Input, dependencies: L
     } else {
       if (!discovered) fail('MIGRATION_ID_CONFLICT');
       const targetInitialization = assertEmptyTarget(input);
-      journal = { schemaVersion: 1, migrationId: input.migrationId!, candidateId: authorizedSource.candidateId,
+      journal = { schemaVersion: authorizedSource.workspaces.some(work => work.directoryMissing) ? 3 : 1,
+        migrationId: input.migrationId!, candidateId: authorizedSource.candidateId,
         targetClientId: input.targetClientId, targetDeviceId: input.targetDeviceId, source: authorizedSource, stage: 'quiesce', files: [],
         snapshotsReady: false, converted: false, completed: false, errorCode: null, snapshotGeneration: null, targetInitialization, snapshotHashes: [] };
       writeJournal(input, journal);
@@ -283,7 +284,10 @@ export async function migrateLegacyClientMigration(input: Input, dependencies: L
     await stopLegacyOwner(journal.source, dependencies);
     assertCurrentSource();
     locks.push(acquireClientProcessLock({ dbPath: journal.source.dbPath, clientId: journal.source.sourceClientId }));
-    if (!journal.snapshotsReady) refreshFrozenSource(journal.source, verified.accountNamespaces);
+    if (!journal.snapshotsReady) {
+      refreshFrozenSource(journal.source, verified.accountNamespaces);
+      if (journal.source.workspaces.some(work => work.directoryMissing)) journal.schemaVersion = 3;
+    }
     for (const dbPath of journal.source.workspaces.flatMap(work => work.workspaceDbPath ? [work.workspaceDbPath] : [])) {
       locks.push(acquireClientProcessLock({ dbPath, clientId: journal.source.sourceClientId }));
     }
@@ -484,7 +488,9 @@ function selectSource(input: Input, config: SourceConfig, configPath: string, ac
     if (metaValue(db, 'client_id') !== config.clientId) fail('SOURCE_CLIENT_ID_MISMATCH');
     const workspaces = new WorkspaceRepo(db).list({ includeDeleted: true }).map(inspectSourceWorkspace);
     if (!workspaces.length) return null;
-    const identity = workspaces.map(work => ({ id: work.id, path: fs.realpathSync.native(work.path), workspaceDbPath: work.workspaceDbPath }));
+    const identity = workspaces.map(work => ({ id: work.id,
+      path: work.directoryMissing ? pathKey(work.path) : fs.realpathSync.native(work.path), workspaceDbPath: work.workspaceDbPath,
+      ...(work.directoryMissing ? { directoryMissing: true } : {}) }));
     const candidateId = sha256(JSON.stringify({ dbPath: fs.realpathSync.native(entry.dbPath), accountNamespace, clientId: config.clientId, identity }));
     return { dbPath: entry.dbPath, configPath, accountNamespace, sourceClientId: config.clientId, serverWs: config.serverWs, workspaces, candidateId };
   });
@@ -504,7 +510,7 @@ function refreshFrozenSource(source: Source, accountNamespaces: string[]): void 
     if (metaValue(db, 'client_id') !== source.sourceClientId) fail('SOURCE_CLIENT_ID_MISMATCH');
     return new WorkspaceRepo(db).list({ includeDeleted: true }).map(inspectSourceWorkspace);
   });
-  const paths = source.workspaces.map(work => pathKey(fs.realpathSync.native(work.path)));
+  const paths = source.workspaces.filter(work => !work.directoryMissing).map(work => pathKey(fs.realpathSync.native(work.path)));
   if (new Set(paths).size !== paths.length) fail('SOURCE_WORKSPACE_PATH_AMBIGUOUS');
 }
 
@@ -514,8 +520,11 @@ function assertSourceDbFiles(dbPath: string): void {
   for (const suffix of SIDECARS) if (exists(dbPath + suffix)) assertFile(dbPath + suffix);
 }
 
-/** 已注册物理工作区及其分库必须能证明归属；同路径不明数据不能认领。 */
+/** 保留已删除且缺目录的注册；其余工作区和分库必须证明物理归属。 */
 function inspectSourceWorkspace(work: PersistedWorkspace): Source['workspaces'][number] {
+  if (work.isDeleted && path.isAbsolute(work.path) && !exists(work.path)) {
+    return { ...work, workspaceDbPath: null, directoryMissing: true };
+  }
   assertDirectory(work.path);
   const candidates = ([WORKSPACE_CODEFLOWAI_DIRECTORY, WORKSPACE_RUNTIME_DIRECTORY] as const).flatMap(name => {
     const directory = inspectExistingWorkspaceCodeflowaiDirectory(work.path, name);
@@ -659,10 +668,17 @@ async function convertSnapshots(input: Input, journal: Journal, dependencies: Le
     for (const [oldId, newId] of mapping) new WorkspaceRepo(app).migrateWorkspaceId(oldId as WorkspaceId, newId as WorkspaceId);
     await rewriteBusinessReferences(app, mapping, targetWorkspaceIds, report, dependencies);
     let highWater = validCounter(metaValue(app, 'event_seq'));
+    const retainedWorkspaceIds = journal.source.workspaces.filter(work => work.directoryMissing).map(work => mapping.get(work.id)!);
     for (let index = 0; index < journal.source.workspaces.length; index++) {
       checkpoint(dependencies);
       const source = journal.source.workspaces[index]!, id = mapping.get(source.id)!;
       workspaceIndex = index;
+      if (source.directoryMissing) {
+        progress(dependencies, 'convert', index + 1, journal.source.workspaces.length, journal,
+          { phase: 'workspace_completed', workspaceIndex: index + 1, elapsedMs: Date.now() - startedAt });
+        await yieldLoop();
+        continue;
+      }
       report('workspace_schema', undefined, 0, undefined, undefined, journal.source.workspaces.length);
       const { directoryName, target } = workspaceMigrationDestination(source);
       const directory = ensureWorkspaceCodeflowaiDirectory(source.path, directoryName);
@@ -697,12 +713,7 @@ async function convertSnapshots(input: Input, journal: Journal, dependencies: Le
         report('pause', undefined, 0, undefined, undefined, journal.source.workspaces.length);
         pauseExecution(workspace, input, id);
         await verifyWorkspace(workspace, id, source.path, report, dependencies);
-        report('event_sequences', 'conversation_events', 0, undefined, undefined, journal.source.workspaces.length);
-        let sequenceCount = 0;
-        for (const row of workspace.prepare('SELECT seq FROM conversation_events UNION ALL SELECT seq FROM raw_engine_events').iterate() as IterableIterator<Row>) {
-          if (eventSequences.has(row.seq)) fail('SOURCE_EVENT_SEQUENCE_CONFLICT'); eventSequences.add(row.seq);
-          if (++sequenceCount % 1_024 === 0) report('event_sequences', 'conversation_events', sequenceCount);
-        }
+        collectMigrationEventSequences(workspace, eventSequences, report);
         const floor = referenceHighWater(workspace); if (floor > 0) recordWorkspaceEventSeqFloor(workspace, floor);
         highWater = Math.max(highWater, floor);
         integrity(workspace);
@@ -716,7 +727,11 @@ async function convertSnapshots(input: Input, journal: Journal, dependencies: Le
       await yieldLoop();
     }
     workspaceIndex = undefined;
-    cleanApplicationWorkspaceRows(app, mapping, report);
+    cleanApplicationWorkspaceRows(app, journal.source.workspaces.filter(work => !work.directoryMissing).map(work => mapping.get(work.id)!),
+      retainedWorkspaceIds, report);
+    if (retainedWorkspaceIds.length) {
+      highWater = Math.max(highWater, referenceHighWater(app), collectMigrationEventSequences(app, eventSequences, report, retainedWorkspaceIds));
+    }
     report('application_finalize');
     pauseExecution(app, input, null);
     app.prepare("UPDATE meta SET value=? WHERE key='client_id'").run(input.targetClientId);
@@ -737,6 +752,24 @@ async function convertSnapshots(input: Input, journal: Journal, dependencies: Le
   files.push({ target: path.join(input.dataDir, 'codeflowai.db.meta.json'), staged: metaStaged, sha256: sha256File(metaStaged), originalSha256: journal.targetInitialization?.metaSha256 ?? null, published: false });
   files.push({ target: path.join(input.dataDir, 'codeflowai.db'), staged: appPath, sha256: sha256File(appPath), originalSha256: journal.targetInitialization?.dbSha256 ?? null, published: false });
   return files;
+}
+
+/** 跨分库及仍保留在主库的工作区核对已提交事件序号，返回本次扫描的上限。 */
+function collectMigrationEventSequences(db: SqliteDb, seen: Set<number>, report: ConversionReport, workspaceIds?: string[]): number {
+  const where = workspaceIds ? ` WHERE workspace_id IN (${workspaceIds.map(() => '?').join(',')})` : '';
+  const ids = workspaceIds ?? [];
+  const events = db.prepare(`SELECT seq,workspace_id FROM conversation_events${where}
+    UNION ALL SELECT seq,workspace_id FROM raw_engine_events${where}`).iterate(...ids, ...ids) as IterableIterator<Row>;
+  report('event_sequences', 'conversation_events');
+  let maximum = 0, count = 0;
+  for (const row of events) {
+    const seq = validCounter(String(row.seq));
+    if (seen.has(seq)) fail('SOURCE_EVENT_SEQUENCE_CONFLICT', { workspaceId: row.workspace_id });
+    seen.add(seq);
+    maximum = Math.max(maximum, seq);
+    if (++count % 1_024 === 0) report('event_sequences', 'conversation_events', count);
+  }
+  return maximum;
 }
 
 /** 按行复制；SQLite 约束拒绝时记账跳过该行，数据库和 I/O 故障仍终止迁移。 */
@@ -872,13 +905,18 @@ function migrationRecordId(db: SqliteDb, table: string, row: Row, rowIndex: numb
   return value && value.length <= 256 && /^[A-Za-z0-9_:.\/-]+$/.test(value) ? value : `row:${rowIndex}`;
 }
 
-/** 移出的工作区事实只留在 W；个人资产和应用定时历史仍由现有应用库拥有。 */
-function cleanApplicationWorkspaceRows(db: SqliteDb, mapping: Map<string, string>, report: ConversionReport): void {
+/** 只移除已复制到分库的数据；仍由主库历史引用的共享行继续保留。 */
+function cleanApplicationWorkspaceRows(db: SqliteDb, movedIds: string[], retainedIds: string[], report: ConversionReport): void {
   const selected = new Map<string, Row[]>();
   for (const table of WORKSPACE_TABLES) {
     if (!hasTable(db, table)) continue;
-    const conditions = [...mapping.values()].map(id => workspacePredicate(db, table, id)).filter(Boolean);
-    if (conditions.length) selected.set(table, db.prepare(`SELECT rowid AS migration_rowid FROM ${quote(table)} WHERE ${conditions.map(value => `(${value})`).join(' OR ')}`).all() as Row[]);
+    const conditions = movedIds.map(id => workspacePredicate(db, table, id)).filter(Boolean);
+    if (!conditions.length) continue;
+    const shared = table === 'file_blobs' || table === 'workspace_execution_profiles';
+    const retained = shared ? retainedIds.map(id => workspacePredicate(db, table, id)).filter(Boolean) : [];
+    const guard = retained.length ? ` AND (${retained.map(value => `(${value})`).join(' OR ')}) IS NOT TRUE` : '';
+    selected.set(table, db.prepare(`SELECT rowid AS migration_rowid FROM ${quote(table)}
+      WHERE (${conditions.map(value => `(${value})`).join(' OR ')})${guard}`).all() as Row[]);
   }
   db.pragma('foreign_keys = OFF');
   try { db.transaction(() => {
@@ -901,7 +939,7 @@ function collectIntakeScopeEvidence(db: SqliteDb): Map<string, { local: boolean;
     if (typeof raw !== 'string' || !raw) return null;
     try { return JSON.parse(raw); } catch { return null; }
   };
-  for (const row of db.prepare('SELECT intake_snapshot_json,runtime_config_json FROM orch_instances').all() as Row[]) {
+  for (const row of db.prepare('SELECT intake_snapshot_json,runtime_config_json FROM orch_instances').iterate() as IterableIterator<Row>) {
     const snapshot = parse(row.intake_snapshot_json);
     const id = String(snapshot?.id ?? '').trim();
     if (!id || typeof snapshot !== 'object' || Array.isArray(snapshot)) continue;
@@ -926,14 +964,19 @@ async function rewriteBusinessReferences(db: SqliteDb, mapping: Map<string, stri
     if (!jsonColumns.length) continue;
     report('rewrite_references', table);
     const digestColumn = table === 'orch_node_attempts' ? 'submission_hash' : table === 'code_attribution_outbox' ? 'content_sha256' : null;
-    const select = db.prepare("SELECT rowid AS migration_rowid, " + [...jsonColumns, ...(digestColumn ? [digestColumn] : [])].map(quote).join(',')
-      + " FROM " + quote(table) + " WHERE rowid > ? ORDER BY rowid LIMIT ?");
-    let cursor = 0, processed = 0;
+    const from = " FROM " + quote(table);
+    const first = db.prepare("SELECT rowid AS migration_rowid" + from + " ORDER BY rowid LIMIT 64");
+    const next = db.prepare("SELECT rowid AS migration_rowid" + from + " WHERE rowid > ? ORDER BY rowid LIMIT 64");
+    const select = db.prepare("SELECT " + [...jsonColumns, ...(digestColumn ? [digestColumn] : [])].map(quote).join(',')
+      + from + " WHERE rowid = ?");
+    let cursor: number | undefined, processed = 0;
     while (true) {
       checkpoint(dependencies);
-      const rows = select.all(cursor, 1_024) as Row[];
+      const rows = (cursor === undefined ? first.all() : next.all(cursor)) as Array<{ migration_rowid: number }>;
       if (!rows.length) break;
-      for (const row of rows) {
+      for (const { migration_rowid } of rows) {
+        const row = select.get(migration_rowid) as Row | undefined;
+        if (!row) fail('SOURCE_IDENTITY_CHANGED', { table, recordId: String(migration_rowid), reason: 'rewrite_row_missing' });
         for (const column of jsonColumns) {
           const raw = row[column]; if (raw === null || raw === undefined || raw === '') continue;
           let value: any; try { value = JSON.parse(raw); } catch (error) { throw migrationError('SOURCE_JSON_INVALID', error); }
@@ -943,25 +986,27 @@ async function rewriteBusinessReferences(db: SqliteDb, mapping: Map<string, stri
             serializeCodeAttributionOutboxPayload(value);
             if (sha256(raw) !== row.content_sha256) fail('SOURCE_ATTRIBUTION_HASH_INVALID');
           }
+          if (table === 'raw_engine_events' && (!value || !mapping.has(value.workspaceId))) continue;
+          const original = JSON.stringify(value);
           if (table === 'raw_engine_events') {
-            if (value && mapping.has(value.workspaceId)) value.workspaceId = mapping.get(value.workspaceId);
+            value.workspaceId = mapping.get(value.workspaceId);
           } else {
             rewriteJson(value, mapping);
             rewriteLocalOrchestrationScope(table, column, value, mapping, targetWorkspaceIds, row, intakeScopeEvidence);
           }
           const changed = JSON.stringify(value);
-          if (changed !== JSON.stringify(JSON.parse(raw))) {
+          if (changed !== original) {
             if (table === 'controlled_experiment_snapshots') fail('SOURCE_HASHED_REFERENCE_UNSUPPORTED');
             if (table === 'orch_node_attempts' && column === 'submission_json') {
               const hashed = hashOrchNodeAttemptSubmission(value);
-              db.prepare('UPDATE orch_node_attempts SET submission_json=?,submission_hash=? WHERE rowid=?').run(hashed.submissionJson, hashed.submissionHash, row.migration_rowid);
+              db.prepare('UPDATE orch_node_attempts SET submission_json=?,submission_hash=? WHERE rowid=?').run(hashed.submissionJson, hashed.submissionHash, migration_rowid);
             } else if (table === 'code_attribution_outbox' && column === 'payload_json') {
               const serialized = serializeCodeAttributionOutboxPayload(value);
-              db.prepare('UPDATE code_attribution_outbox SET payload_json=?,content_sha256=? WHERE rowid=?').run(serialized, sha256(serialized), row.migration_rowid);
-            } else db.prepare(`UPDATE ${quote(table)} SET ${quote(column)}=? WHERE rowid=?`).run(changed, row.migration_rowid);
+              db.prepare('UPDATE code_attribution_outbox SET payload_json=?,content_sha256=? WHERE rowid=?').run(serialized, sha256(serialized), migration_rowid);
+            } else db.prepare(`UPDATE ${quote(table)} SET ${quote(column)}=? WHERE rowid=?`).run(changed, migration_rowid);
           }
         }
-        cursor = row.migration_rowid;
+        cursor = migration_rowid;
         processed++;
       }
       report('rewrite_references', table, processed);
@@ -1118,19 +1163,24 @@ async function verifyWorkspace(db: SqliteDb, id: string, workspacePath: string, 
     report('presentation', 'conversation_events', projected, threadId, threadIndex + 1, threads.length);
     projectedTotal += projected;
     if (projectedTotal > counts.canonical) fail('SOURCE_EVENT_COUNT_CHANGED');
-    let beforeSeq: number | null = null;
     let processed = 0;
-    do {
-      report('raw_events', 'raw_engine_events', processed, threadId, threadIndex + 1, threads.length);
-      let page;
-      try { page = raw.pageByThread(threadId, { beforeSeq, limit: 2_000 }); }
-      catch (error) { throw migrationError('SOURCE_RAW_EVENT_INVALID', error); }
-      beforeSeq = page.events.length ? page.nextBeforeSeq : null;
-      processed += page.events.length;
-      checkedRawCount += page.events.length;
-      report('raw_events', 'raw_engine_events', processed, threadId, threadIndex + 1, threads.length);
-      await yieldLoop();
-    } while (beforeSeq !== null);
+    report('raw_events', 'raw_engine_events', processed, threadId, threadIndex + 1, threads.length);
+    const rawEvents = raw.iterateValidatedByThread(threadId);
+    try {
+      while (true) {
+        let done: boolean | undefined;
+        try { ({ done } = rawEvents.next()); }
+        catch (error) { throw migrationError('SOURCE_RAW_EVENT_INVALID', error, { workspaceId: id, threadId, table: 'raw_engine_events' }); }
+        if (done) break;
+        processed++;
+        if (processed % 64 === 0) {
+          report('raw_events', 'raw_engine_events', processed, threadId, threadIndex + 1, threads.length);
+          await yieldLoop();
+        }
+      }
+    } finally { rawEvents.return?.(); }
+    checkedRawCount += processed;
+    report('raw_events', 'raw_engine_events', processed, threadId, threadIndex + 1, threads.length);
   }
   if (projectedTotal !== counts.canonical || checkedRawCount !== counts.raw) fail('SOURCE_EVENT_COUNT_CHANGED');
   const verifiedBlobs = await verifyAttachments(db, id, report);
@@ -1332,7 +1382,7 @@ function validateCompleted(input: Input, journal: Journal, repairWorkflowScopes 
 function repairCompletedWorkflowScopes(input: Input, journal: Journal, holdsTargetLock: boolean): void {
   const mapping = new Map(journal.source.workspaces.map(work => [work.id, mappedWorkspaceId(work.id, journal.source.sourceClientId, input.targetClientId)]));
   const applicationDb = path.join(input.dataDir, 'codeflowai.db');
-  const migratedIds = new Set(mapping.values());
+  const migratedIds = new Set(journal.source.workspaces.filter(work => !work.directoryMissing).map(work => mapping.get(work.id)!));
   /** 用当前注册定位迁移库，优先选 Client 实际读取的目录，兼容首次启动前的旧位置。 */
   const findTargets = () => withDatabase(applicationDb, true, db => new WorkspaceRepo(db).list({ includeDeleted: true }).flatMap(work => {
     if (!migratedIds.has(work.id)) return [];
@@ -1767,7 +1817,7 @@ function archiveEmptyInitialization(input: Input, journal: Journal): void {
 function readJournal(input: Input): Journal | null {
   const filename = path.join(input.dataDir, JOURNAL); if (!exists(filename)) return null;
   const journal = readObject(filename) as Journal;
-  if (![1, 2].includes(journal.schemaVersion) || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(journal.migrationId)
+  if (![1, 2, 3].includes(journal.schemaVersion) || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(journal.migrationId)
     || journal.snapshotGeneration !== null && !/^[0-9a-f-]{36}$/i.test(journal.snapshotGeneration)
     || !journal.source || !Array.isArray(journal.source.workspaces) || !Array.isArray(journal.files) || !Array.isArray(journal.snapshotHashes)
     || journal.targetClientId !== input.targetClientId && journal.deferred !== true || journal.targetDeviceId !== input.targetDeviceId
@@ -1777,7 +1827,11 @@ function readJournal(input: Input): Journal | null {
     || journal.deferred !== undefined && typeof journal.deferred !== 'boolean'
     || (journal.schemaVersion === 2) !== (journal.deferred === true)) fail('MIGRATION_JOURNAL_INVALID');
   parseLegacyClientMigrationRequest({ action: 'discover', dataDir: input.dataDir, targetClientId: journal.targetClientId, targetDeviceId: journal.targetDeviceId });
-  const workspaceTargets = journal.source.workspaces.map(work => workspaceMigrationDestination(work).target);
+  for (const work of journal.source.workspaces) {
+    if (work?.directoryMissing !== undefined && (journal.schemaVersion === 1 || work.directoryMissing !== true || work.isDeleted !== true
+      || typeof work.path !== 'string' || !path.isAbsolute(work.path) || work.workspaceDbPath !== null)) fail('MIGRATION_JOURNAL_INVALID');
+  }
+  const workspaceTargets = journal.source.workspaces.filter(work => !work?.directoryMissing).map(work => workspaceMigrationDestination(work).target);
   const targets = [path.join(input.dataDir, 'codeflowai.db'), path.join(input.dataDir, 'config.json'), path.join(input.dataDir, 'codeflowai.db.meta.json'),
     ...workspaceTargets];
   for (const file of journal.files) {

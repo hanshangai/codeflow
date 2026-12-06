@@ -241,23 +241,28 @@ export class ConversationEventRepo {
       let cursor = 0;
       const owner = this.db.prepare("SELECT workspace_id,engine FROM threads WHERE id=?").get(threadId) as { workspace_id: string; engine: string } | undefined;
       if (!owner) throw new Error("THREAD_PRESENTATION_THREAD_NOT_FOUND");
-      while (true) {
-        const sql = "SELECT e.seq,e.workspace_id,e.engine,e.event_json FROM conversation_events e WHERE e.thread_id=? AND e.seq>? ORDER BY e.seq LIMIT 256";
-        const rows = opts.withDatabase ? await opts.withDatabase(() => this.db.prepare(sql).all(threadId, cursor) as
-          Array<{ seq: number; workspace_id: string; engine: string; event_json: string }>)
-          : this.db.prepare(sql).all(threadId, cursor) as Array<{ seq: number; workspace_id: string; engine: string; event_json: string }>;
-        if (!rows.length) return;
-        for (const row of rows) {
+      const statement = this.db.prepare("SELECT e.seq,e.workspace_id,e.engine,e.event_json FROM conversation_events e WHERE e.thread_id=? AND e.seq>? ORDER BY e.seq LIMIT 256");
+      const validate = opts.validateEvent;
+      /** 在同一次数据库许可内逐条校验并关闭游标。 */
+      const verifyBatch = (): boolean => {
+        const before = cursor;
+        for (const row of statement.iterate(threadId, cursor) as IterableIterator<{
+          seq: number; workspace_id: string; engine: string; event_json: string;
+        }>) {
           const event = JSON.parse(row.event_json) as ConversationEventEnvelope;
           if (event.seq !== row.seq || event.threadId !== threadId || event.workspaceId !== row.workspace_id
             || row.workspace_id !== owner.workspace_id || event.engine !== row.engine || row.engine !== owner.engine) {
             throw new Error("THREAD_PRESENTATION_EVENT_INVALID: threadId=" + threadId + ", seq=" + row.seq);
           }
-          opts.validateEvent(event);
+          validate(event);
           cursor = row.seq;
         }
+        return cursor !== before;
+      };
+      while (opts.withDatabase ? await opts.withDatabase(verifyBatch) : verifyBatch()) {
         await new Promise<void>(resolve => setImmediate(resolve));
       }
+      return;
     }
     let diffs: { throughSeq: number; retained: Set<number>; rows: Array<{ seq: number; item_id: string; turn_id: string | null; engine_turn_id: string | null }> } | undefined;
     /** 所属构建事务内读取，复用已有turn规则；不跨请求缓存历史事实。 */
@@ -1196,7 +1201,23 @@ export class RawEngineEventRepo {
           .prepare("SELECT seq, workspace_id, engine, event_json FROM raw_engine_events WHERE thread_id = ? ORDER BY seq DESC LIMIT ?")
           .all(String(threadId), limit)) as Array<{ seq: number; workspace_id: string; engine: string; event_json: string }>;
 
-    const events: RawEngineEventEnvelope[] = [];
+    const events = [...this.parseThreadRows(threadId, thread, rows)];
+    const nextBeforeSeq = rows.length ? Number(rows[rows.length - 1]!.seq ?? 0) || null : null;
+    return { events, nextBeforeSeq };
+  }
+
+  /** 迁移从独占的暂存库逐条核验，正文不会堆积为 API 分页数组。 */
+  *iterateValidatedByThread(threadId: ThreadId): IterableIterator<RawEngineEventEnvelope> {
+    const thread = this.db.prepare("SELECT workspace_id, engine FROM threads WHERE id = ?").get(threadId) as
+      { workspace_id: string; engine: string } | undefined;
+    const rows = this.db.prepare("SELECT seq, workspace_id, engine, event_json FROM raw_engine_events WHERE thread_id = ? ORDER BY seq DESC")
+      .iterate(threadId) as IterableIterator<{ seq: number; workspace_id: string; engine: string; event_json: string }>;
+    yield* this.parseThreadRows(threadId, thread, rows);
+  }
+
+  /** API 分页与迁移共用信封和父会话校验。 */
+  private *parseThreadRows(threadId: ThreadId, thread: { workspace_id: string; engine: string } | undefined,
+    rows: Iterable<{ seq: number; workspace_id: string; engine: string; event_json: string }>): IterableIterator<RawEngineEventEnvelope> {
     for (const r of rows) {
       try {
         const event = JSON.parse(String(r.event_json ?? "")) as RawEngineEventEnvelope | null;
@@ -1215,13 +1236,11 @@ export class RawEngineEventRepo {
           || !Array.isArray(event.emittedTypes) || event.emittedTypes.some((type) => typeof type !== "string" || !type.trim())) {
           throw new Error("原始事件基础信封损坏");
         }
-        events.push(event);
+        yield event;
       } catch (cause) {
         throw new Error(`原始事件读取失败：threadId=${threadId}, seq=${r.seq}`, { cause });
       }
     }
-    const nextBeforeSeq = rows.length ? Number(rows[rows.length - 1]!.seq ?? 0) || null : null;
-    return { events, nextBeforeSeq };
   }
 
   /** 按 seq 升序读取某 thread 在指定 seq 之后的 raw 事件。 */

@@ -193,3 +193,62 @@ test("WorkspaceRepo migrateWorkspaceId 迁移全部 workspace_id 表并保留软
     db.close();
   }
 });
+
+for (const lateFailure of ["none", "malformed", "residual"] as const) {
+  test(`工作区事件按 seq 分批改写和复查（${lateFailure}）`, t => {
+    const { db, repo } = setupDb();
+    t.after(() => db.close());
+    seedWorkspaceData(db, repo);
+    const ids = [-4, 0, ...Array.from({ length: 143 }, (_, index) => 3 * (index + 1))];
+    const last = ids.at(-1)!;
+    for (const [table, kind] of [["conversation_events", "turn.started"], ["raw_engine_events", "app-server"]]) {
+      const insert = db.prepare(`INSERT INTO ${table} VALUES (?, 'thread-soft-delete', ?, 'codex', ?, ?, 1)`);
+      for (const seq of ids) {
+        const json = lateFailure === "malformed" && table === "raw_engine_events" && seq === last
+          ? "bad-json" : JSON.stringify({ workspaceId: WORKSPACE_ID, payload: { text: WORKSPACE_ID }, seq });
+        insert.run(seq, WORKSPACE_ID, kind, json);
+      }
+    }
+    if (lateFailure === "residual") {
+      db.exec(`CREATE TRIGGER retain_old_workspace_json BEFORE UPDATE OF event_json ON raw_engine_events
+        WHEN OLD.seq = ${last} BEGIN SELECT RAISE(IGNORE); END;`);
+    }
+    const prepare = db.prepare.bind(db), rowsByTable = new Map<string, number>();
+    t.mock.method(db, "prepare", (sql: string) => {
+      const statement = prepare(sql);
+      assert.doesNotMatch(sql, /^SELECT seq, event_json FROM "(conversation_events|raw_engine_events)"/u);
+      const match = /^SELECT seq FROM "(conversation_events|raw_engine_events)"/u.exec(sql);
+      if (match) {
+        assert.match(sql, /ORDER BY seq ASC LIMIT /u);
+        const all = statement.all.bind(statement);
+        t.mock.method(statement, "all", (...params: unknown[]) => {
+          const rows = all(...params);
+          assert.ok(rows.length <= 64);
+          rowsByTable.set(match[1]!, (rowsByTable.get(match[1]!) ?? 0) + rows.length);
+          return rows;
+        });
+      }
+      return statement;
+    });
+    if (lateFailure === "none") {
+      repo.migrateWorkspaceId(WORKSPACE_ID, MIGRATED_WORKSPACE_ID);
+      for (const table of ["conversation_events", "raw_engine_events"]) {
+        assert.equal(rowsByTable.get(table), 2 * ids.length);
+        const rows = prepare(`SELECT seq, workspace_id, event_json FROM ${table} ORDER BY seq`).all() as
+          Array<{ seq: number; workspace_id: string; event_json: string }>;
+        assert.deepEqual(rows.map(row => row.seq), ids);
+        for (const row of rows) {
+          assert.equal(row.workspace_id, MIGRATED_WORKSPACE_ID);
+          assert.deepEqual(JSON.parse(row.event_json), { workspaceId: MIGRATED_WORKSPACE_ID, payload: { text: WORKSPACE_ID }, seq: row.seq });
+        }
+      }
+    } else {
+      const reason = lateFailure === "malformed" ? "无法解析事件 JSON" : "事件 JSON 仍存在旧引用";
+      assert.throws(() => repo.migrateWorkspaceId(WORKSPACE_ID, MIGRATED_WORKSPACE_ID), new RegExp(`${reason}：raw_engine_events:${last}`, "u"));
+      assert.ok(repo.get(WORKSPACE_ID));
+      assert.equal(repo.getIncludingDeleted(MIGRATED_WORKSPACE_ID), null);
+      assert.equal(prepare("SELECT COUNT(*) AS count FROM raw_engine_events WHERE workspace_id=?").get(WORKSPACE_ID)?.count, ids.length);
+      assert.equal(listEventJsonWorkspaceIds(db, "conversation_events").every(id => id === WORKSPACE_ID), true);
+    }
+  });
+}

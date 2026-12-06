@@ -159,11 +159,8 @@ export class WorkspaceRepo {
   private rewriteWorkspaceIdEventJson(oldId: WorkspaceId, newId: WorkspaceId): void {
     for (const table of EVENT_JSON_TABLES) {
       const quoted = quoteSqlIdentifier(table);
-      const rows = this.db
-        .prepare(`SELECT seq, event_json FROM ${quoted} WHERE workspace_id = ? ORDER BY seq ASC`)
-        .all(String(newId)) as Array<{ seq: number; event_json: string }>;
       const update = this.db.prepare(`UPDATE ${quoted} SET event_json = ? WHERE seq = ?`);
-      for (const row of rows) {
+      for (const row of this.readWorkspaceEventJson(table, newId)) {
         const envelope = parseEventJsonForMigration(table, row.seq, row.event_json);
         if (String(envelope.workspaceId ?? "") !== String(oldId)) continue;
         envelope.workspaceId = String(newId);
@@ -174,21 +171,33 @@ export class WorkspaceRepo {
 
   /** 确认事件 JSON 的顶层 workspaceId 已迁移，避免 replay 继续返回旧 workspaceId。 */
   private assertNoWorkspaceIdEventJsonResidual(oldId: WorkspaceId, newId: WorkspaceId): void {
-    const residual: string[] = [];
     for (const table of EVENT_JSON_TABLES) {
-      const quoted = quoteSqlIdentifier(table);
-      const rows = this.db
-        .prepare(`SELECT seq, event_json FROM ${quoted} WHERE workspace_id = ? ORDER BY seq ASC`)
-        .all(String(newId)) as Array<{ seq: number; event_json: string }>;
-      for (const row of rows) {
+      for (const row of this.readWorkspaceEventJson(table, newId)) {
         const envelope = parseEventJsonForMigration(table, row.seq, row.event_json);
         if (String(envelope.workspaceId ?? "") === String(oldId)) {
-          residual.push(`${table}:${Number(row.seq)}`);
+          throw new Error(`workspaceId 迁移后事件 JSON 仍存在旧引用：${table}:${row.seq}`);
         }
       }
     }
-    if (!residual.length) return;
-    throw new Error(`workspaceId 迁移后事件 JSON 仍存在旧引用：${residual.join(", ")}`);
+  }
+
+  /** 按主键游标批量取序号，再逐条取正文；更新时没有未完成的 SQLite 游标。 */
+  private *readWorkspaceEventJson(table: typeof EVENT_JSON_TABLES[number], workspaceId: WorkspaceId) {
+    const quoted = quoteSqlIdentifier(table);
+    const select = `SELECT seq FROM ${quoted} WHERE workspace_id = ?`;
+    const order = "ORDER BY seq ASC LIMIT 64";
+    const first = this.db.prepare(`${select} ${order}`);
+    const next = this.db.prepare(`${select} AND seq > ? ${order}`);
+    const body = this.db.prepare(`SELECT event_json FROM ${quoted} WHERE seq = ? AND workspace_id = ?`);
+    let rows = first.all(workspaceId) as Array<{ seq: number }>;
+    while (rows.length) {
+      for (const { seq } of rows) {
+        const row = body.get(seq, workspaceId) as { event_json: string } | undefined;
+        if (!row) throw new Error(`workspaceId 迁移期间事件记录变化：${table}:${seq}`);
+        yield { seq, event_json: row.event_json };
+      }
+      rows = next.all(workspaceId, rows[rows.length - 1]!.seq) as typeof rows;
+    }
   }
 }
 
