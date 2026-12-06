@@ -34,6 +34,8 @@ type ConversionReport = (phase: string, table?: string, processed?: number, thre
 type SourceConfig = { apiKey: string; serverWs: string; clientId: string };
 type Source = { configPath: string; dbPath: string; accountNamespace: string; sourceClientId: string; serverWs: string;
   workspaces: Array<PersistedWorkspace & { workspaceDbPath: string | null }>; candidateId: string };
+type VerifiedSourceAccount = { config: SourceConfig; accountNamespaces: string[] };
+type SourceCandidate = { dbPath: string; meta: Row };
 type PublishedFile = { target: string; staged: string; sha256: string; originalSha256: string | null; published: boolean };
 type WorkflowScopeRepairFix = { workspaceId: string; instanceId: string; previousScopeId: string };
 type WorkflowScopeRepairBackup = { schemaVersion: 1; migrationId: string; fixes: WorkflowScopeRepairFix[] };
@@ -245,11 +247,11 @@ export async function migrateLegacyClientMigration(input: Input, dependencies: L
   const authorizedSource = observed?.source ?? discovered?.source;
   if (!authorizedSource || authorizedSource.candidateId !== input.candidateId) fail('MIGRATION_CANDIDATE_CHANGED');
   checkpoint(dependencies);
-  const authorizedConfig = discovered?.config ?? await verifyJournalAccount(authorizedSource, dependencies);
+  const verified = discovered ?? await verifyJournalAccount(authorizedSource, dependencies);
   /** 记录只保存库归属，执行期间用内存中的同一份已认证配置防止换账号。 */
   const assertCurrentSource = () => {
     checkpoint(dependencies);
-    assertSourceConfigUnchanged(authorizedSource.configPath, authorizedConfig);
+    assertSourceConfigUnchanged(authorizedSource.configPath, verified.config);
   };
   const locks: ClientProcessLock[] = [];
   let ownedJournal: Journal | null = null;
@@ -280,7 +282,7 @@ export async function migrateLegacyClientMigration(input: Input, dependencies: L
     await stopLegacyOwner(journal.source, dependencies);
     assertCurrentSource();
     locks.push(acquireClientProcessLock({ dbPath: journal.source.dbPath, clientId: journal.source.sourceClientId }));
-    if (!journal.snapshotsReady) refreshFrozenSource(journal.source);
+    if (!journal.snapshotsReady) refreshFrozenSource(journal.source, verified.accountNamespaces);
     for (const dbPath of journal.source.workspaces.flatMap(work => work.workspaceDbPath ? [work.workspaceDbPath] : [])) {
       locks.push(acquireClientProcessLock({ dbPath, clientId: journal.source.sourceClientId }));
     }
@@ -355,19 +357,20 @@ export async function migrateLegacyClientMigration(input: Input, dependencies: L
 }
 
 /** 扫描仅限当前用户的已知目录；先排除明确加密，再向原 Server 只读确认账号。 */
-async function discoverSource(input: Input, dependencies: LegacyClientMigrationDependencies): Promise<{ source: Source; config: SourceConfig } | null> {
+async function discoverSource(input: Input, dependencies: LegacyClientMigrationDependencies): Promise<(VerifiedSourceAccount & { source: Source }) | null> {
   checkpoint(dependencies);
   const home = path.resolve(dependencies.homeDir ?? os.homedir()), sourceDir = path.join(home, '.codeflowai');
   const configPath = path.join(sourceDir, 'config.json');
   if (!exists(configPath)) return null;
   const config = readSourceConfig(configPath);
   const initial = readSourceCandidates(sourceDir);
-  if (!initial.plain.length) return null;
+  if (!initial.plain.length && !initial.unclassified.length) return null;
   if (!config.clientId) fail('SOURCE_CLIENT_ID_MISSING');
   let accountNamespaces: string[];
   try { accountNamespaces = await resolveMigrationNamespaces(config, dependencies); }
   catch (error) {
     checkpoint(dependencies);
+    if (errorCode(error) === 'SOURCE_ACCOUNT_UNRESOLVED' && initial.unclassified.length) throw initial.unclassified[0];
     if (!initial.encrypted || errorCode(error) !== 'SOURCE_ACCOUNT_UNRESOLVED') throw error;
     // 混合目录的账号认证不可用时仅暂缓本次发现，下次启动重新核验。
     process.stderr.write(`${JSON.stringify({ event: 'LEGACY_MIGRATION_DISCOVERY_DEFERRED', errorCode: 'SOURCE_ACCOUNT_UNRESOLVED',
@@ -377,53 +380,103 @@ async function discoverSource(input: Input, dependencies: LegacyClientMigrationD
   }
   checkpoint(dependencies);
   assertSourceConfigUnchanged(configPath, config);
-  const source = selectSource(input, config, configPath, accountNamespaces, readSourceCandidates(sourceDir).plain);
-  return source ? { source, config } : null;
+  const source = selectSource(input, config, configPath, accountNamespaces, readSourceCandidates(sourceDir, accountNamespaces).plain);
+  return source ? { source, config, accountNamespaces } : null;
 }
 
 /** 枚举数据库、元数据和残留事务文件，认证返回后重新取得候选清单。 */
-function readSourceCandidates(sourceDir: string): { plain: Array<{ dbPath: string; meta: Row }>; encrypted: boolean } {
-  const paths = [path.join(sourceDir, 'codeflowai.db')];
+function readSourceCandidates(sourceDir: string, accountNamespaces?: string[]): { plain: SourceCandidate[]; encrypted: boolean; unclassified: unknown[] } {
+  const defaultDbPath = path.join(sourceDir, 'codeflowai.db');
+  const paths = [{ dbPath: defaultDbPath, mustInspect: true }];
+  const unclassified: unknown[] = [];
   const accounts = path.join(sourceDir, 'client-dbs');
   if (exists(accounts)) {
     assertDirectory(accounts);
     for (const entry of fs.readdirSync(accounts, { withFileTypes: true })) {
-      if (!ACCOUNT_NAMESPACE.test(entry.name)) continue;
-      if (!entry.isDirectory() || entry.isSymbolicLink()) fail('SOURCE_PATH_UNSAFE');
-      paths.push(path.join(accounts, entry.name, 'codeflowai.db'));
+      if (!isAccountDirectoryName(entry.name)) continue;
+      const mustInspect = accountNamespaces?.some(namespace => matchesNamespaceSpelling(entry.name, namespace)) ?? false;
+      if (!entry.isDirectory() || entry.isSymbolicLink()) {
+        if (mustInspect) fail('SOURCE_PATH_UNSAFE');
+        if (!accountNamespaces) unclassified.push(migrationError('SOURCE_PATH_UNSAFE'));
+        continue;
+      }
+      paths.push({ dbPath: path.join(accounts, entry.name, 'codeflowai.db'), mustInspect });
     }
   }
-  const plain: Array<{ dbPath: string; meta: Row }> = [];
+  const plain: SourceCandidate[] = [];
   let encrypted = false;
-  for (const dbPath of paths) {
-    if (!exists(dbPath) && !exists(`${dbPath}.meta.json`) && !SIDECARS.some(suffix => exists(dbPath + suffix))) continue;
-    const meta = exists(`${dbPath}.meta.json`) ? readObject(`${dbPath}.meta.json`) : {};
+  for (const { dbPath, mustInspect } of paths) {
+    let meta: Row;
+    try {
+      const metaPath = `${dbPath}.meta.json`;
+      if (exists(metaPath)) {
+        meta = readObject(metaPath);
+        // 目录名可能被人工改动，仍须识别元数据精确属于当前账号的库。
+        if (accountNamespaces && !mustInspect && !accountNamespaces.includes(meta.accountNamespace)) continue;
+      } else {
+        if (accountNamespaces && !mustInspect) continue;
+        if (!exists(dbPath) && !SIDECARS.some(suffix => exists(dbPath + suffix))) continue;
+        meta = {};
+      }
+    }
+    catch (error) {
+      if (mustInspect || !['MIGRATION_JSON_INVALID', 'SOURCE_PATH_UNSAFE', 'EACCES', 'EPERM'].includes(errorCode(error))) throw error;
+      // 无可信归属的异常分区不参与已认证账号选库；认证不可用时交付原错误。
+      if (!accountNamespaces) unclassified.push(error);
+      continue;
+    }
     if (meta.encryptionMode === 'server_managed_sqlcipher' && meta.cipher === 'sqlcipher'
       && typeof meta.dbId === 'string' && Number.isSafeInteger(meta.keyVersion) && meta.keyVersion > 0) { encrypted = true; continue; }
     plain.push({ dbPath, meta });
   }
-  return { plain, encrypted };
+  return { plain, encrypted, unclassified };
 }
 
-/** 只有唯一且物理归属一致的来源，才读取其工作区与候选身份。 */
-function selectSource(input: Input, config: SourceConfig, configPath: string, accountNamespaces: string[], plain: Array<{ dbPath: string; meta: Row }>): Source | null {
+/** 返回唯一匹配的候选，账号标识只从认证结果与元数据精确比较。 */
+function findAccountSource(plain: SourceCandidate[], accountNamespaces: string[]): SourceCandidate | null {
   const matching = plain.filter(entry => accountNamespaces.includes(entry.meta.accountNamespace)
-    || accountNamespaces.includes(path.basename(path.dirname(entry.dbPath))));
+    || accountNamespaces.some(namespace => matchesNamespaceSpelling(path.basename(path.dirname(entry.dbPath)), namespace)));
   if (matching.length > 1) fail('SOURCE_ACCOUNT_AMBIGUOUS');
   if (!matching.length) {
     if (plain.some(entry => entry.meta.accountNamespace === undefined)) fail('SOURCE_OWNERSHIP_UNKNOWN');
     return null;
   }
-  const entry = matching[0]!, meta = entry.meta;
-  const accountNamespace = meta.accountNamespace;
-  if (!exists(entry.dbPath)) fail('SOURCE_FILE_MISSING');
-  assertSourceDbFiles(entry.dbPath);
-  if (!plainHeader(entry.dbPath)) fail('SOURCE_FORMAT_UNKNOWN');
+  return matching[0]!;
+}
+
+/** 目录拼写只用于定位候选，Windows 下还需核对实际物理目录。 */
+function matchesNamespaceSpelling(directoryName: string, namespace: string): boolean {
+  return directoryName === namespace || (process.platform === 'win32' && directoryName.toLowerCase() === namespace.toLowerCase());
+}
+
+/** 仅目录枚举接受 Windows 大小写别名，服务端和元数据的标识格式不变。 */
+function isAccountDirectoryName(name: string): boolean {
+  return ACCOUNT_NAMESPACE.test(process.platform === 'win32' ? name.toLowerCase() : name);
+}
+
+/** 校验来源文件和元数据，只允许 Windows 上指向同一物理目录的大小写差异。 */
+function assertAccountSource(entry: SourceCandidate, accountNamespaces: string[]): void {
+  const { dbPath, meta } = entry;
+  if (!exists(dbPath)) fail('SOURCE_FILE_MISSING');
+  assertSourceDbFiles(dbPath);
+  if (!plainHeader(dbPath)) fail('SOURCE_FORMAT_UNKNOWN');
   if (meta.schemaVersion !== 2 || meta.storageMode !== 'plain_sqlite' || meta.initializationState !== 'ready'
     || !['ed25519', 'runtime'].includes(meta.deviceAuthMode)) fail('SOURCE_META_UNSUPPORTED');
-  const directoryNamespace = path.basename(path.dirname(entry.dbPath));
-  if (!accountNamespaces.includes(accountNamespace)
-    || (ACCOUNT_NAMESPACE.test(directoryNamespace) && directoryNamespace !== accountNamespace)) fail('SOURCE_IDENTITY_CHANGED');
+  const namespace = meta.accountNamespace;
+  if (!accountNamespaces.includes(namespace)) fail('SOURCE_IDENTITY_CHANGED', { reason: 'source_metadata_account_mismatch' });
+  const directory = path.dirname(dbPath), name = path.basename(directory);
+  if (!isAccountDirectoryName(name) || name === namespace) return;
+  const expected = path.join(path.dirname(directory), namespace);
+  if (!matchesNamespaceSpelling(name, namespace) || !exists(expected)
+    || fs.realpathSync.native(directory) !== fs.realpathSync.native(expected)) fail('SOURCE_IDENTITY_CHANGED', { reason: 'source_directory_account_mismatch' });
+}
+
+/** 只有唯一且物理归属一致的来源，才读取其工作区与候选身份。 */
+function selectSource(input: Input, config: SourceConfig, configPath: string, accountNamespaces: string[], plain: SourceCandidate[]): Source | null {
+  const entry = findAccountSource(plain, accountNamespaces);
+  if (!entry) return null;
+  assertAccountSource(entry, accountNamespaces);
+  const accountNamespace = entry.meta.accountNamespace;
   if (samePath(entry.dbPath, path.join(input.dataDir, 'codeflowai.db'))) fail('SOURCE_TARGET_OVERLAP');
   const source = withDatabase(entry.dbPath, true, db => {
     assertApplicationSource(db); integrity(db);
@@ -438,10 +491,13 @@ function selectSource(input: Input, config: SourceConfig, configPath: string, ac
 }
 
 /** 独占应用库后刷新最终注册清单，关闭期间新增的已提交工作区也进入同一闭包。 */
-function refreshFrozenSource(source: Source): void {
-  assertSourceDbFiles(source.dbPath);
-  const meta = readObject(`${source.dbPath}.meta.json`), config = readSourceConfig(source.configPath);
-  if (meta.accountNamespace !== source.accountNamespace || config.clientId !== source.sourceClientId || config.serverWs !== source.serverWs) fail('SOURCE_IDENTITY_CHANGED');
+function refreshFrozenSource(source: Source, accountNamespaces: string[]): void {
+  const candidates = readSourceCandidates(path.dirname(source.configPath), accountNamespaces).plain;
+  const entry = findAccountSource(candidates, accountNamespaces);
+  if (!entry || !samePath(entry.dbPath, source.dbPath) || entry.meta.accountNamespace !== source.accountNamespace) {
+    fail('SOURCE_IDENTITY_CHANGED', { reason: 'source_candidate_changed' });
+  }
+  assertAccountSource(entry, accountNamespaces);
   source.workspaces = withDatabase(source.dbPath, true, db => {
     assertApplicationSource(db);
     if (metaValue(db, 'client_id') !== source.sourceClientId) fail('SOURCE_CLIENT_ID_MISMATCH');
@@ -1372,18 +1428,21 @@ function validateMigrationSkipReport(value: unknown, journal: Journal): Migratio
 }
 
 /** 恢复操作前向原 Server 确认冻结的账号归属，凭据只从原配置即时读取。 */
-async function verifyJournalAccount(source: Source, dependencies: LegacyClientMigrationDependencies): Promise<SourceConfig> {
+async function verifyJournalAccount(source: Source, dependencies: LegacyClientMigrationDependencies): Promise<VerifiedSourceAccount> {
   const config = readSourceConfig(source.configPath);
-  if (config.clientId !== source.sourceClientId || config.serverWs !== source.serverWs
-    || !(await resolveMigrationNamespaces(config, dependencies)).includes(source.accountNamespace)) fail('SOURCE_ACCOUNT_CHANGED');
+  if (config.clientId !== source.sourceClientId || config.serverWs !== source.serverWs) fail('SOURCE_ACCOUNT_CHANGED');
+  const accountNamespaces = await resolveMigrationNamespaces(config, dependencies);
+  if (!accountNamespaces.includes(source.accountNamespace)) fail('SOURCE_ACCOUNT_CHANGED');
   assertSourceConfigUnchanged(source.configPath, config);
-  return config;
+  return { config, accountNamespaces };
 }
 
 /** 认证返回后核对仍在使用同一份原配置，避免迟到结果被新凭据复用。 */
 function assertSourceConfigUnchanged(configPath: string, verified: SourceConfig): void {
   const current = readSourceConfig(configPath);
-  if (current.clientId !== verified.clientId || current.serverWs !== verified.serverWs || current.apiKey !== verified.apiKey) fail('SOURCE_IDENTITY_CHANGED');
+  if (current.clientId !== verified.clientId || current.serverWs !== verified.serverWs || current.apiKey !== verified.apiKey) {
+    fail('SOURCE_IDENTITY_CHANGED', { reason: 'source_configuration_changed' });
+  }
 }
 
 /** 完成响应的凭据只从原配置即时读取，绝不进入迁移记录。 */
@@ -1391,7 +1450,7 @@ async function journalResult(journal: Journal, dependencies: LegacyClientMigrati
   const result: LegacyClientMigrationResult = { candidateId: journal.candidateId, workspaceCount: journal.source.workspaces.length,
     migrationId: journal.migrationId, completed: true };
   try {
-    const config = await verifyJournalAccount(journal.source, dependencies);
+    const { config } = await verifyJournalAccount(journal.source, dependencies);
     result.accountSource = { sourceClientId: config.clientId, apiKey: config.apiKey, serverWs: config.serverWs };
   } catch (error) {
     // 已确认仅账号恢复允许失败；本地完成仍放行，由宿主显示失败并提供账号重试/正常登录。

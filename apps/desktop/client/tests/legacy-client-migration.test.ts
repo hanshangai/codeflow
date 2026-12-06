@@ -33,6 +33,65 @@ const targetDeviceId = '22222222-2222-4222-8222-222222222222';
 const namespace = 'acct_currentaccount';
 const apiKey = 'codeflowai_123456789012345678901234';
 
+test('Windows 历史账号库目录只改大小写时可迁移并保留账号归属', { skip: process.platform !== 'win32' }, async t => {
+  const f = fixture(t), api = await service();
+  history(f.db);
+  const mixed = 'acct_currentAccount';
+  assert.notEqual(path.basename(path.dirname(f.dbPath)), mixed);
+  const metaPath = `${f.dbPath}.meta.json`;
+  fs.writeFileSync(metaPath, JSON.stringify({ ...JSON.parse(fs.readFileSync(metaPath, 'utf8')), accountNamespace: mixed }));
+  const deps = { ...f.dependencies, resolveNamespace: async () => mixed };
+  const found = await api.discoverLegacyClientMigration(f.input, deps);
+  assert.equal(found.workspaceCount, 1);
+  const result = await api.migrateLegacyClientMigration({ ...f.input, candidateId: found.candidateId!, migrationId: crypto.randomUUID() }, deps);
+  assert.equal(result.completed, true);
+  assert.equal(result.accountSource?.sourceClientId, clientId);
+  const migrated = f.open(path.join(f.workspacePath, '.codeflow', 'workspace.db'));
+  assert.equal(migrated.prepare('SELECT count(*) AS count FROM threads').get()!.count, 1);
+});
+
+for (const kind of ['directory-entry', 'invalid-metadata', 'directory-link'] as const) test(`无关账号的 ${kind} 不阻断已认证历史库`, async t => {
+  const f = fixture(t), api = await service();
+  const unrelated = path.join(f.sourceDir, 'client-dbs', 'acct_otherAccount');
+  if (kind === 'directory-entry') fs.writeFileSync(unrelated, 'unrelated fixture');
+  else if (kind === 'directory-link') fs.symlinkSync(f.workspacePath, unrelated, process.platform === 'win32' ? 'junction' : 'dir');
+  else {
+    fs.mkdirSync(unrelated);
+    fs.writeFileSync(path.join(unrelated, 'codeflowai.db.meta.json'), '{broken');
+  }
+  assert.equal((await api.discoverLegacyClientMigration(f.input, f.dependencies)).workspaceCount, 1);
+});
+
+for (const duplicate of [false, true]) test(`改名但仍归属当前账号的历史库必须参与校验，另有候选=${duplicate}`, async t => {
+  const f = fixture(t), api = await service();
+  f.db.close();
+  const original = path.dirname(f.dbPath), renamed = path.join(path.dirname(original), 'acct_renamedHistory');
+  fs.renameSync(original, renamed);
+  if (duplicate) {
+    fs.mkdirSync(original);
+    fs.copyFileSync(path.join(renamed, 'codeflowai.db'), f.dbPath);
+    fs.copyFileSync(path.join(renamed, 'codeflowai.db.meta.json'), `${f.dbPath}.meta.json`);
+  }
+  await assert.rejects(api.discoverLegacyClientMigration(f.input, f.dependencies), duplicate
+    ? { code: 'SOURCE_ACCOUNT_AMBIGUOUS' }
+    : { code: 'SOURCE_IDENTITY_CHANGED', context: { reason: 'source_directory_account_mismatch' } });
+  assert.deepEqual(fs.readdirSync(f.dataDir), []);
+});
+
+for (const change of ['duplicate', 'metadata'] as const) test(`停旧 Client 后重新验证未封存来源 ${change}`, async t => {
+  const f = fixture(t), api = await service();
+  const found = await api.discoverLegacyClientMigration(f.input, f.dependencies);
+  const metaPath = `${f.dbPath}.meta.json`;
+  await assert.rejects(api.migrateLegacyClientMigration({ ...f.input, candidateId: found.candidateId!, migrationId: crypto.randomUUID() }, {
+    ...f.dependencies, onProgress: progress => {
+      if (progress.stage !== 'quiesce') return;
+      if (change === 'duplicate') fs.copyFileSync(metaPath, path.join(f.sourceDir, 'codeflowai.db.meta.json'));
+      else fs.writeFileSync(metaPath, JSON.stringify({ ...JSON.parse(fs.readFileSync(metaPath, 'utf8')), initializationState: 'pending' }));
+    },
+  }), { code: change === 'duplicate' ? 'SOURCE_ACCOUNT_AMBIGUOUS' : 'SOURCE_META_UNSUPPORTED' });
+  assert.equal(fs.existsSync(path.join(f.dataDir, 'codeflowai.db')), false);
+});
+
 for (const stage of ['quiesce', 'verify'] as const) test(`迁移 ${stage} 时更换旧账号凭据不会发布数据`, async t => {
   const f = fixture(t), api = await service();
   const candidate = await api.discoverLegacyClientMigration(f.input, f.dependencies);
@@ -97,7 +156,7 @@ test('目标库被占用时启动迁移不创建日志或开始停止旧进程',
   } finally { lock.release(); }
 });
 
-for (const scenario of ['historical', 'with-default', 'resume', 'ambiguous', 'conflicting-metadata', 'malformed-alias'] as const) {
+for (const scenario of ['historical', 'with-default', 'resume', 'ambiguous', 'conflicting-metadata', 'case-similar-metadata', 'malformed-alias'] as const) {
   test(`历史账号命名空间迁移 ${scenario}`, async t => {
     const f = fixture(t), { discoverLegacyClientMigration, migrateLegacyClientMigration } = await service();
     const current = 'acct_newproduction';
@@ -126,14 +185,14 @@ for (const scenario of ['historical', 'with-default', 'resume', 'ambiguous', 'co
       fs.writeFileSync(`${next}.meta.json`, JSON.stringify({ accountNamespace: current }));
       fs.writeFileSync(next, 'second source fixture');
     }
-    if (scenario === 'conflicting-metadata') {
+    if (scenario === 'conflicting-metadata' || scenario === 'case-similar-metadata') {
       const meta = JSON.parse(fs.readFileSync(`${f.dbPath}.meta.json`, 'utf8'));
-      fs.writeFileSync(`${f.dbPath}.meta.json`, JSON.stringify({ ...meta, accountNamespace: 'acct_anotheraccount' }));
+      fs.writeFileSync(`${f.dbPath}.meta.json`, JSON.stringify({ ...meta, accountNamespace: scenario === 'case-similar-metadata' ? 'acct_currentAccount' : 'acct_anotheraccount' }));
     }
     const deps = { homeDir: f.homeDir };
-    if (scenario === 'ambiguous' || scenario === 'conflicting-metadata' || scenario === 'malformed-alias') {
+    if (scenario === 'ambiguous' || scenario === 'conflicting-metadata' || scenario === 'case-similar-metadata' || scenario === 'malformed-alias') {
       const code = scenario === 'ambiguous' ? 'SOURCE_ACCOUNT_AMBIGUOUS'
-        : scenario === 'conflicting-metadata' ? 'SOURCE_IDENTITY_CHANGED' : 'SOURCE_ACCOUNT_CONTEXT_INVALID';
+        : scenario === 'malformed-alias' ? 'SOURCE_ACCOUNT_CONTEXT_INVALID' : 'SOURCE_IDENTITY_CHANGED';
       await assert.rejects(discoverLegacyClientMigration(f.input, deps), { code });
       assert.deepEqual(fs.readdirSync(f.dataDir), []);
       return;
@@ -987,7 +1046,7 @@ for (const reason of ['unknown', 'abort-error', 'cancel-signal', 'metadata', 'on
       throw Object.assign(new Error('offline'), { code: 'SOURCE_ACCOUNT_UNRESOLVED' });
     } }), reason === 'metadata' ? { code: 'MIGRATION_JSON_INVALID' } : reason === 'online-format' ? { code: 'SOURCE_FORMAT_UNKNOWN' }
       : reason === 'unknown' ? error => error === unknown : error => error === abort);
-    assert.equal(calls, reason === 'metadata' ? 0 : 1);
+    assert.equal(calls, 1, '认证用于缩小归属范围，失败时仍保留无法归类的元数据错误');
     assert.deepEqual(fs.readdirSync(f.dataDir), []);
     assert.deepEqual(sourceSnapshot(f.sourceDir), before);
   });
