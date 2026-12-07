@@ -47,6 +47,117 @@ function fixture(t: test.TestContext) {
   return { root, db, ctx, owner, identity, sent, logs, calls, scheduler, task, workspaceId, other, call };
 }
 
+test("桌面云账号列出、读取和下载本设备诊断日志", async t => {
+  const f = fixture(t);
+  const logDir = path.join(f.root, "logs");
+  fs.mkdirSync(logDir);
+  const previous = process.env.CODEFLOWAI_CLIENT_LOG_DIR;
+  process.env.CODEFLOWAI_CLIENT_LOG_DIR = logDir;
+  t.after(() => { if (previous === undefined) delete process.env.CODEFLOWAI_CLIENT_LOG_DIR; else process.env.CODEFLOWAI_CLIENT_LOG_DIR = previous; });
+  const at = "2026-12-06T10:53:05.000Z";
+  const errorCode = "DESKTOP_CLIENT_RECOVERY_CANCELLED";
+  const raw = JSON.stringify({ at, errorCode, level: "error", clientRecovery: { stopReason: "system_shutdown" } });
+  for (const name of ["client.log", "desktop-errors.jsonl", "desktop-errors.jsonl.5", "desktop-runtime-errors.jsonl", "desktop-errors.jsonl.6", "desktop-startup.jsonl"]) {
+    fs.writeFileSync(path.join(logDir, name), `${raw}\n`);
+  }
+  fs.symlinkSync(f.root, path.join(logDir, "desktop-runtime-errors.jsonl.1"), "junction");
+  const target = { clientId: f.ctx.clientId, deviceId: f.ctx.deviceId };
+  const list = await f.call("client.logs.files", target);
+  assert.equal(list.status, 200);
+  const files = (list.body as { files: { fileName: string }[] }).files;
+  assert.deepEqual(files.map(file => file.fileName).sort(), ["client.log", "desktop-errors.jsonl", "desktop-errors.jsonl.5", "desktop-runtime-errors.jsonl"]);
+
+  const tail = await f.call("client.logs.tail", { ...target, fileName: "desktop-errors.jsonl", lines: 20 });
+  assert.equal(tail.status, 200);
+  assert.deepEqual((tail.body as { lines: unknown[] }).lines, [{ time: at, module: null, level: "error", message: errorCode, raw }]);
+  const download = await f.call("client.logs.download", { ...target, fileName: "desktop-errors.jsonl.5" });
+  assert.equal(download.status, 200);
+  assert.equal(Buffer.from((download.body as { contentBase64: string }).contentBase64, "base64").toString("utf8"), `${raw}\n`);
+
+  for (const fileName of ["../desktop-errors.jsonl", "desktop-errors.jsonl.6", "desktop-runtime-errors.jsonl.1", "desktop-startup.jsonl"]) {
+    for (const method of ["client.logs.tail", "client.logs.download"]) {
+      assert.equal((await f.call(method, { ...target, fileName })).status, fileName === "desktop-runtime-errors.jsonl.1" ? 404 : 400);
+    }
+  }
+  assert.equal((await f.call("client.logs.files", { ...target, deviceId: "other-device" })).status, 403);
+  assert.equal((await f.call("client.logs.files", { ...target, clientId: "other-client" })).status, 403);
+  assert.equal((await f.call("client.logs.files", { ...target, logDir })).status, 400);
+  assert.equal((await f.call("client.logs.tail", { ...target, fileName: [], lines: "20" })).status, 400);
+  f.identity.active = false;
+  await assert.rejects(f.call("client.logs.files", target), /OWNER_REVOKED/);
+});
+
+test("桌面壳日志尾读保留窗口内的完整行且无需 Client 主日志", async t => {
+  const f = fixture(t);
+  const logDir = path.join(f.root, "logs");
+  fs.mkdirSync(logDir);
+  const previous = process.env.CODEFLOWAI_CLIENT_LOG_DIR;
+  process.env.CODEFLOWAI_CLIENT_LOG_DIR = logDir;
+  t.after(() => { if (previous === undefined) delete process.env.CODEFLOWAI_CLIENT_LOG_DIR; else process.env.CODEFLOWAI_CLIENT_LOG_DIR = previous; });
+  const fileName = "desktop-errors.jsonl";
+  const raw = JSON.stringify({ errorCode: "DESKTOP_CLIENT_RECOVERY_CANCELLED", clientRecovery: { stopReason: "user_exit" }, message: "恢复已取消" });
+  const last = "最后一行";
+  const lineEnd = "\r\n";
+  const rest = `${lineEnd}${last}${lineEnd}`;
+  const window = raw + " ".repeat(32 * 1024 - Buffer.byteLength(raw + rest)) + rest;
+  const logPath = path.join(logDir, fileName);
+  fs.writeFileSync(logPath, `旧记录${lineEnd}${window}`);
+  const target = { clientId: f.ctx.clientId, deviceId: f.ctx.deviceId, maxBytes: 32 * 1024 };
+  const read = await f.call("client.logs.tail", { ...target, fileName });
+  assert.equal(read.status, 200);
+  const body = read.body as { truncated: boolean; lines: { raw: string }[]; logFileName: string };
+  assert.equal(body.truncated, true);
+  assert.deepEqual(body.lines.map(line => line.raw.trimEnd()), [raw, last]);
+  assert.equal(((await f.call("client.logs.tail", target)).body as typeof body).logFileName, fileName);
+  fs.writeFileSync(logPath, `旧记录${lineEnd}中${window.slice(1)}`);
+  const partial = await f.call("client.logs.tail", { ...target, fileName });
+  assert.equal(partial.status, 200);
+  assert.deepEqual((partial.body as typeof body).lines.map(line => line.raw), [last]);
+  fs.unlinkSync(logPath);
+  for (const method of ["client.logs.tail", "client.logs.download"]) {
+    const missing = await f.call(method, { clientId: target.clientId, deviceId: target.deviceId, fileName });
+    assert.equal(missing.status, 404);
+    assert.equal((missing.body as { code: string }).code, "NOT_FOUND");
+  }
+});
+
+test("日志轮转返回冲突，文件读写不持有数据库许可且注销阻止迟到响应", async t => {
+  const f = fixture(t);
+  const logDir = path.join(f.root, "logs");
+  fs.mkdirSync(logDir);
+  const previous = process.env.CODEFLOWAI_CLIENT_LOG_DIR;
+  process.env.CODEFLOWAI_CLIENT_LOG_DIR = logDir;
+  t.after(() => { if (previous === undefined) delete process.env.CODEFLOWAI_CLIENT_LOG_DIR; else process.env.CODEFLOWAI_CLIENT_LOG_DIR = previous; });
+  const fileName = "desktop-errors.jsonl";
+  const filePath = path.join(logDir, fileName);
+  const target = { clientId: f.ctx.clientId, deviceId: f.ctx.deviceId, fileName };
+  let databaseLocked = false;
+  f.ctx.withDatabase = async (_requestId, operation) => {
+    databaseLocked = true;
+    try { return await operation(); } finally { databaseLocked = false; }
+  };
+  const open = fs.promises.open;
+  let onOpen: () => void = () => {};
+  t.mock.method(fs.promises, "open", (...args: Parameters<typeof open>) => {
+    if (args[0] === filePath) {
+      assert.equal(databaseLocked, false);
+      onOpen();
+    }
+    return open(...args);
+  });
+  for (const method of ["client.logs.tail", "client.logs.download"]) {
+    fs.writeFileSync(filePath, "before rotation\n");
+    onOpen = () => fs.unlinkSync(filePath);
+    const result = await f.call(method, target);
+    assert.equal(result.status, 409);
+    assert.equal((result.body as { code: string }).code, "CONFLICT");
+  }
+  fs.writeFileSync(filePath, "diagnostic\n");
+  onOpen = () => { f.identity.active = false; };
+  await assert.rejects(f.call("client.logs.download", target), /OWNER_REVOKED/);
+  assert.deepEqual(f.sent, []);
+});
+
 test("desktop 账号任务RPC沿原桌面过滤只返回本机W和真实流程", async t => {
   const f = fixture(t);
   const workspaces = await f.call("workspaces.list");
@@ -221,4 +332,21 @@ for (const transport of ["ws", "http"] as const) test(`index 桌面${transport}�
   if (transport === "ws") await handlers.onMessage(request, f.owner);
   else replies.push(...await handlers.executeHostTask({ operationId: "host-task", message: request }, f.owner));
   assert.equal(replies.length, 1); assert.equal(replies[0].status, 200);
+
+  const logDir = path.join(f.root, "logs");
+  fs.mkdirSync(logDir);
+  const previousLogDir = process.env.CODEFLOWAI_CLIENT_LOG_DIR;
+  process.env.CODEFLOWAI_CLIENT_LOG_DIR = logDir;
+  t.after(() => { if (previousLogDir === undefined) delete process.env.CODEFLOWAI_CLIENT_LOG_DIR; else process.env.CODEFLOWAI_CLIENT_LOG_DIR = previousLogDir; });
+  const raw = JSON.stringify({ errorCode: "DESKTOP_CLIENT_RECOVERY_CANCELLED", clientRecovery: { stopReason: "user_exit" } });
+  fs.writeFileSync(path.join(logDir, "desktop-errors.jsonl"), `${raw}\n`);
+  replies.length = 0;
+  const logRequest = { ...request, id: "device-log", method: "client.logs.tail", path: "/client/logs/tail",
+    body: { clientId: f.ctx.clientId, deviceId: f.ctx.deviceId, fileName: "desktop-errors.jsonl" } };
+  if (transport === "ws") await handlers.onMessage(logRequest, f.owner);
+  else replies.push(...await handlers.executeHostTask({ operationId: "host-log", message: logRequest }, f.owner));
+  assert.equal(replies.length, 1);
+  assert.equal(replies[0].status, 200);
+  assert.equal(replies[0].id, "device-log");
+  assert.equal(replies[0].body.lines[0].raw, raw);
 });

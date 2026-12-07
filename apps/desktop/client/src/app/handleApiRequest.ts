@@ -878,9 +878,10 @@ export async function handleApiRequest(ctx: ApiHandlerContext, req: ApiRequestMe
     if (req.method === "software.npm.install") return await handleNpmInstall(ctx, req);
     if (req.method === "client.exit") return await handleClientExit(ctx, req);
     if (req.method === "client.upgrade") return await handleClientUpgrade(ctx, req);
-    if (req.method === "client.logs.files") return await database(() => handleClientLogsFiles(ctx, req));
-    if (req.method === "client.logs.tail") return await database(() => handleClientLogsTail(ctx, req));
-    if (req.method === "client.logs.download") return await database(() => handleClientLogsDownload(ctx, req));
+    // 文件读取使用异步 I/O，不持有 SQLite 协调许可。
+    if (req.method === "client.logs.files") return await handleClientLogsFiles(ctx, req);
+    if (req.method === "client.logs.tail") return await handleClientLogsTail(ctx, req);
+    if (req.method === "client.logs.download") return await handleClientLogsDownload(ctx, req);
     if (req.method.startsWith("scheduledTasks.local.")) return await handleLocalScheduledTaskRequest(ctx, req);
     if (req.method.startsWith("scheduledTasks.account.")) return await handleAccountScheduledTaskConfigRequest(ctx, req);
     if (req.method === "scheduledTasks.runNow") return await handleScheduledTaskRunNow(ctx, req);
