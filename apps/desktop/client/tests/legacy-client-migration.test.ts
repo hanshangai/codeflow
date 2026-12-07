@@ -224,6 +224,107 @@ for (const scenario of ['historical', 'with-default', 'resume', 'ambiguous', 'co
   });
 }
 
+for (const variant of ['empty', 'settings', 'unreadable', 'metadata', 'encrypted', 'historical-missing-table', 'missing-table', 'changed', 'replaced', 'snapshot-replaced', 'server-changed'] as const) {
+  test(`同一 Client 的两个已认证旧库按业务数据选库：${variant}`, async t => {
+    const f = fixture(t), api = await service();
+    const current = 'acct_alternateaccount';
+    const second = path.join(f.sourceDir, 'client-dbs', current, 'codeflowai.db');
+    fs.mkdirSync(path.dirname(second));
+    const empty = openSqliteDb(second);
+    try {
+      if (variant === 'historical-missing-table') initializeLegacy83(empty);
+      else migrateClientDb(empty);
+      empty.prepare("INSERT INTO meta(key,value) VALUES('client_id',?)").run(clientId);
+      if (variant === 'settings') empty.exec('UPDATE local_quick_phrase_collection SET revision=1');
+      if (variant === 'missing-table') empty.exec('DROP TABLE engine_keys');
+      if (variant === 'historical-missing-table') empty.exec('DROP TABLE raw_engine_events');
+    } finally { empty.close(); }
+    fs.writeFileSync(`${second}.meta.json`, JSON.stringify({ ...JSON.parse(fs.readFileSync(`${f.dbPath}.meta.json`, 'utf8')), accountNamespace: current }));
+    if (variant === 'unreadable') fs.writeFileSync(second, 'invalid database');
+    if (variant === 'metadata') fs.writeFileSync(`${second}.meta.json`, '{invalid document');
+    if (variant === 'encrypted') {
+      fs.writeFileSync(second, 'encrypted database');
+      fs.writeFileSync(`${second}.meta.json`, JSON.stringify({ accountNamespace: current, encryptionMode: 'server_managed_sqlcipher',
+        cipher: 'sqlcipher', dbId: crypto.randomUUID(), keyVersion: 1 }));
+    }
+    const requestId = crypto.randomUUID(), authRequestIds: Array<string | string[] | undefined> = [];
+    const server = createServer((request, response) => {
+      authRequestIds.push(request.headers['x-request-id']);
+      request.resume();
+      response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true, accountNamespace: current, legacyAccountNamespace: namespace }));
+    });
+    t.after(() => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())));
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as { port: number }).port;
+    fs.writeFileSync(path.join(f.sourceDir, 'config.json'), JSON.stringify({ apiKey, serverWs: `ws://127.0.0.1:${port}/ws/client`, clientId }));
+    const diagnostics: Array<{ candidateState?: string; candidateCount?: number }> = [];
+    const deps = { homeDir: f.homeDir, requestId, onProgress: (progress: { candidateState?: string; candidateCount?: number }) => diagnostics.push(progress) };
+    if (['settings', 'unreadable', 'metadata', 'encrypted', 'historical-missing-table', 'missing-table'].includes(variant)) {
+      const reason = variant === 'settings' ? 'multiple_business_sources' : 'candidate_unverified';
+      await assert.rejects(api.discoverLegacyClientMigration(f.input, deps), { code: 'SOURCE_ACCOUNT_AMBIGUOUS', context: { candidateCount: 2, reason } });
+      assert.ok(diagnostics.some(row => row.candidateState === (variant === 'settings' ? 'business' : 'unverified')));
+      assert.deepEqual(fs.readdirSync(f.dataDir), []);
+      return;
+    }
+    history(f.db);
+    const found = await api.discoverLegacyClientMigration(f.input, deps);
+    assert.equal(found.workspaceCount, 1);
+    assert.deepEqual(diagnostics.filter(row => row.candidateCount === 2).map(row => row.candidateState).sort(), ['business', 'initialization']);
+    const request = { ...f.input, candidateId: found.candidateId!, migrationId: crypto.randomUUID() };
+    if (variant === 'replaced') {
+      fs.renameSync(second, `${second}.replaced`);
+      fs.copyFileSync(`${second}.replaced`, second);
+      await assert.rejects(api.migrateLegacyClientMigration(request, deps), { code: 'MIGRATION_CANDIDATE_CHANGED' });
+    } else if (variant === 'changed') {
+      await assert.rejects(api.migrateLegacyClientMigration(request, { ...deps, onProgress(progress) {
+        if (progress.stage !== 'quiesce') return;
+        const changed = openSqliteDb(second, { fileMustExist: true });
+        try { changed.exec('UPDATE local_quick_phrase_collection SET revision=1'); } finally { changed.close(); }
+      } }), { code: 'SOURCE_ACCOUNT_AMBIGUOUS' });
+      assert.equal(fs.existsSync(path.join(f.dataDir, 'legacy-client-migration-journal.json')), false);
+    } else if (variant === 'snapshot-replaced') {
+      f.db.prepare('VACUUM INTO ?').run(`${f.dbPath}.replacement`);
+      f.db.close();
+      await assert.rejects(api.migrateLegacyClientMigration(request, { ...deps, onProgress(progress) {
+        if (progress.stage !== 'snapshot') return;
+        fs.renameSync(f.dbPath, `${f.dbPath}.replaced`);
+        fs.renameSync(`${f.dbPath}.replacement`, f.dbPath);
+      } }), { code: 'SOURCE_IDENTITY_CHANGED' });
+      assert.equal(fs.existsSync(path.join(f.dataDir, 'legacy-client-migration-journal.json')), false);
+      assert.notEqual((await api.discoverLegacyClientMigration(f.input, deps)).candidateId, found.candidateId);
+    } else if (variant === 'server-changed') {
+      const redirect = createServer((req, res) => {
+        req.resume();
+        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true, accountNamespace: current, legacyAccountNamespace: namespace }));
+      });
+      t.after(() => new Promise<void>((resolve, reject) => redirect.close(error => error ? reject(error) : resolve())));
+      await new Promise<void>(resolve => redirect.listen(0, '127.0.0.1', resolve));
+      const otherPort = (redirect.address() as { port: number }).port;
+      fs.writeFileSync(path.join(f.sourceDir, 'config.json'), JSON.stringify({ apiKey, serverWs: `ws://127.0.0.1:${otherPort}/ws/client`, clientId }));
+      await assert.rejects(api.migrateLegacyClientMigration(request, deps), { code: 'MIGRATION_CANDIDATE_CHANGED' });
+    } else {
+      const before = fs.readFileSync(second);
+      assert.equal((await api.migrateLegacyClientMigration(request, deps)).completed, true);
+      assert.deepEqual(fs.readFileSync(second), before);
+      assert.deepEqual(authRequestIds, [requestId, requestId, requestId]);
+      return;
+    }
+    assert.equal(fs.existsSync(path.join(f.dataDir, 'codeflowai.db')), false);
+  });
+}
+
+test('唯一旧库没有工作区但有用户设置时仍提供迁移', async t => {
+  const f = fixture(t), api = await service();
+  f.db.exec('DELETE FROM workspaces; UPDATE local_quick_phrase_collection SET revision=1');
+  const source = await api.discoverLegacyClientMigration(f.input, f.dependencies);
+  assert.ok(source.candidateId);
+  assert.equal(source.workspaceCount, 0);
+  assert.equal((await api.migrateLegacyClientMigration({ ...f.input, candidateId: source.candidateId, migrationId: crypto.randomUUID() },
+    f.dependencies)).completed, true);
+  const target = f.open(path.join(f.dataDir, 'codeflowai.db'));
+  assert.equal(target.prepare('SELECT revision FROM local_quick_phrase_collection WHERE id=1').get()!.revision, 1);
+});
+
 /** 使用物理临时路径，避免 macOS 路径别名影响真实磁盘迁移校验。 */
 function fixture(t: test.TestContext, initialize: (db: SqliteDb) => void = migrateClientDb) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'legacy-client-migration-')));
@@ -1787,6 +1888,15 @@ test('目标库损坏或身份不符仍显式失败且不写不适用标记', as
   const f = fixture(t), { discoverLegacyClientMigration } = await service();
   fs.writeFileSync(path.join(f.dataDir, 'codeflowai.db'), 'not a sqlite database');
   await assert.rejects(discoverLegacyClientMigration(f.input, f.dependencies), { code: 'TARGET_CONFLICT' });
+  assert.equal(fs.existsSync(targetInUseMarker(f)), false);
+});
+
+test('新桌面目标库结构缺表时不得按空库覆盖', async t => {
+  const f = fixture(t), { discoverLegacyClientMigration } = await service();
+  usedTarget(f, db => db.exec('DROP TABLE raw_engine_events'));
+  const target = path.join(f.dataDir, 'codeflowai.db'), before = fs.readFileSync(target);
+  await assert.rejects(discoverLegacyClientMigration(f.input, f.dependencies), { code: 'TARGET_CONFLICT' });
+  assert.deepEqual(fs.readFileSync(target), before);
   assert.equal(fs.existsSync(targetInUseMarker(f)), false);
 });
 

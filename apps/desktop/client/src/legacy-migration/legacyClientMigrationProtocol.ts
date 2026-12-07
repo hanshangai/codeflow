@@ -5,19 +5,23 @@ export type LegacyClientMigrationRequest = {
   targetDeviceId: string;
   candidateId?: string;
   migrationId?: string;
+  requestId?: string;
 };
 
 export type LegacyClientMigrationProgress = {
   stage: string; completed: number; total: number | null; workspaceCount?: number;
   phase?: string; table?: string; workspaceIndex?: number; threadIndex?: number; threadCount?: number;
   processed?: number; elapsedMs?: number;
+  candidateIndex?: number; candidateCount?: number; candidateRef?: string; candidateState?: 'business' | 'initialization' | 'unverified';
+  accountMatch?: boolean; clientIdMatch?: boolean; reason?: string;
+  stageElapsedMs?: number; previousStage?: string; previousStageElapsedMs?: number;
 };
 export type LegacyClientMigrationContext = {
-  requestId?: string; phase?: string; method?: string; endpoint?: string; status?: number; retryAfter?: string;
+  requestId?: string; stage?: string; phase?: string; method?: string; endpoint?: string; status?: number; retryAfter?: string;
   remoteCode?: string; transportCode?: string; serverRequestId?: string;
   rootCauseCode?: string; rootCauseType?: string;
   workspaceId?: string; threadId?: string; table?: string; recordId?: string; blobId?: string; expectedSize?: number; actualSize?: number;
-  storedSize?: number; reason?: string; workspaceCount?: number;
+  storedSize?: number; reason?: string; workspaceCount?: number; candidateCount?: number;
 };
 /** 目标库已被正常使用时，只返回可脱敏的判定证据，不回显路径或业务正文。 */
 export type LegacyClientMigrationTargetInUse = {
@@ -47,7 +51,7 @@ export type LegacyClientMigrationMessage =
 export function legacyClientMigrationErrorContext(error: unknown): LegacyClientMigrationContext {
   const source = (error as { context?: unknown } | null)?.context as Record<string, unknown> | undefined;
   const result: Record<string, string | number> = {};
-  for (const key of ['requestId', 'phase', 'method', 'endpoint', 'retryAfter', 'remoteCode', 'transportCode', 'serverRequestId',
+  for (const key of ['requestId', 'stage', 'phase', 'method', 'endpoint', 'retryAfter', 'remoteCode', 'transportCode', 'serverRequestId',
     'rootCauseCode', 'rootCauseType', 'workspaceId', 'threadId',
     'table', 'recordId', 'blobId', 'reason'] as const) {
     const value = source?.[key];
@@ -57,7 +61,7 @@ export function legacyClientMigrationErrorContext(error: unknown): LegacyClientM
           : typeof value === 'string' && /^[A-Za-z0-9_:.@-]{1,256}$/u.test(value);
     if (valid) result[key] = value as string;
   }
-  for (const key of ['status', 'expectedSize', 'actualSize', 'storedSize', 'workspaceCount'] as const) {
+  for (const key of ['status', 'expectedSize', 'actualSize', 'storedSize', 'workspaceCount', 'candidateCount'] as const) {
     const value = source?.[key];
     if (Number.isSafeInteger(value)) result[key] = value as number;
   }
@@ -73,6 +77,7 @@ export function parseLegacyClientMigrationRequest(value: unknown): LegacyClientM
     || typeof input.targetDeviceId !== 'string' || !uuid(input.targetDeviceId)
     || input.candidateId !== undefined && (typeof input.candidateId !== 'string' || !/^[0-9a-f]{64}$/.test(input.candidateId))
     || input.migrationId !== undefined && (typeof input.migrationId !== 'string' || !uuid(input.migrationId))
+    || input.requestId !== undefined && (typeof input.requestId !== 'string' || !uuid(input.requestId))
     || input.action === 'migrate' && (!input.candidateId || !input.migrationId)
     || input.action === 'defer' && !input.migrationId) {
     throw Object.assign(new Error('迁移参数无效'), { code: 'MIGRATION_REQUEST_INVALID' });

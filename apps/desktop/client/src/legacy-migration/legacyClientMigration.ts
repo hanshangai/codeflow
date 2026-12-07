@@ -25,7 +25,7 @@ import { acquireClientProcessLock, buildClientProcessLockPath, isProcessRunning,
 import { ensureWorkspaceCodeflowaiDirectory, inspectExistingWorkspaceCodeflowaiDirectory, inspectWorkspaceCodeflowaiFiles,
   assertWorkspaceCodeflowaiDirectory, WORKSPACE_CODEFLOWAI_DIRECTORY, WORKSPACE_RUNTIME_DIRECTORY } from '../codeflowai/workspaceCodeflowaiDirectory.js';
 import { resolveWorkspaceReadPath } from '../fs/fsHelpers.js';
-import { parseLegacyClientMigrationRequest, type LegacyClientMigrationRequest, type LegacyClientMigrationProgress,
+import { legacyClientMigrationErrorContext, parseLegacyClientMigrationRequest, type LegacyClientMigrationRequest, type LegacyClientMigrationProgress,
   type LegacyClientMigrationResult, type LegacyClientMigrationContext,
   type LegacyClientMigrationTargetInUse } from './legacyClientMigrationProtocol.js';
 
@@ -35,9 +35,9 @@ type ConversionReport = (phase: string, table?: string, processed?: number, thre
   workspaceIndex?: number, threadCount?: number) => void;
 type SourceConfig = { apiKey: string; serverWs: string; clientId: string };
 type Source = { configPath: string; dbPath: string; accountNamespace: string; sourceClientId: string; serverWs: string;
-  workspaces: Array<PersistedWorkspace & { workspaceDbPath: string | null; directoryMissing?: true }>; candidateId: string };
+  workspaces: Array<PersistedWorkspace & { workspaceDbPath: string | null; directoryMissing?: true }>; candidateId: string; candidateSetHash?: string };
 type VerifiedSourceAccount = { config: SourceConfig; accountNamespaces: string[] };
-type SourceCandidate = { dbPath: string; meta: Row };
+type SourceCandidate = { dbPath: string; meta: Row; inspectionFailure?: { error: unknown } };
 type PublishedFile = { target: string; staged: string; sha256: string; originalSha256: string | null; published: boolean };
 type WorkflowScopeRepairFix = { workspaceId: string; instanceId: string; previousScopeId: string };
 type WorkflowScopeRepairBackup = { schemaVersion: 1; migrationId: string; fixes: WorkflowScopeRepairFix[] };
@@ -60,6 +60,7 @@ type Journal = { schemaVersion: 1 | 2 | 3; migrationId: string; candidateId: str
   snapshotHashes: Array<{ name: string; sha256: string }>; skippedReportHash?: string };
 export type LegacyClientMigrationDependencies = {
   homeDir?: string;
+  requestId?: string;
   resolveNamespace?: (config: SourceConfig) => Promise<string>;
   onProgress?: (progress: LegacyClientMigrationProgress) => void;
   signal?: AbortSignal;
@@ -274,6 +275,7 @@ export async function migrateLegacyClientMigration(input: Input, dependencies: L
     locks.push(acquireClientProcessLock({ dbPath: path.join(input.dataDir, 'codeflowai.db'), clientId: input.targetClientId }));
     // 认证期间可能暂缓或由另一个迁移进程发布，只有持锁后读到的记录可以写回。
     let journal = readJournal(input);
+    const freezeBeforeJournal = !journal && Boolean(authorizedSource.candidateSetHash);
     if (journal?.deferred) fail('MIGRATION_DATA_DEFERRED');
     if (journal) {
       if (journal.candidateId !== input.candidateId || journal.migrationId !== input.migrationId
@@ -288,29 +290,43 @@ export async function migrateLegacyClientMigration(input: Input, dependencies: L
         migrationId: input.migrationId!, candidateId: authorizedSource.candidateId,
         targetClientId: input.targetClientId, targetDeviceId: input.targetDeviceId, source: authorizedSource, stage: 'quiesce', files: [],
         snapshotsReady: false, converted: false, completed: false, errorCode: null, snapshotGeneration: null, targetInitialization, snapshotHashes: [] };
-      writeJournal(input, journal);
+      if (!freezeBeforeJournal) writeJournal(input, journal);
     }
-    ownedJournal = journal;
+    // 多候选先冻结来源再创建日志，候选变化后可重新发现。
+    if (!freezeBeforeJournal) ownedJournal = journal;
     progress(dependencies, 'quiesce', 0, null, journal);
     assertCurrentSource();
-    await stopLegacyOwner(journal.source, dependencies);
+    const initializationPaths = journal.source.candidateSetHash && !journal.snapshotsReady
+      ? recheckSourceSelection(journal.source, verified.accountNamespaces, dependencies).initializationPaths ?? [] : [];
+    await stopLegacyOwner(journal.source, dependencies, initializationPaths);
     assertCurrentSource();
     locks.push(acquireClientProcessLock({ dbPath: journal.source.dbPath, clientId: journal.source.sourceClientId }));
     if (!journal.snapshotsReady) {
-      refreshFrozenSource(journal.source, verified.accountNamespaces);
+      refreshFrozenSource(journal.source, verified.accountNamespaces, dependencies, locks);
       if (journal.source.workspaces.some(work => work.directoryMissing)) journal.schemaVersion = 3;
     }
     for (const dbPath of journal.source.workspaces.flatMap(work => work.workspaceDbPath ? [work.workspaceDbPath] : [])) {
       locks.push(acquireClientProcessLock({ dbPath, clientId: journal.source.sourceClientId }));
     }
+    /** 旁文件锁不能阻止外部替换；快照生成期间仍复核冻结身份。 */
+    const verifySource = !journal.snapshotsReady && journal.source.candidateSetHash
+      ? () => { recheckSourceSelection(journal.source, verified.accountNamespaces, { ...dependencies, onProgress: undefined }); }
+      : undefined;
+    if (!ownedJournal) {
+      progress(dependencies, 'snapshot', 0, journal.source.workspaces.length, journal);
+      verifySource?.();
+      writeJournal(input, journal); ownedJournal = journal;
+    }
     const archive = archiveDirectory(input, journal); fs.mkdirSync(archive, { recursive: true });
     archiveEmptyInitialization(input, journal);
     if (!journal.snapshotsReady) {
       journal.stage = 'snapshot'; journal.snapshotGeneration = crypto.randomUUID(); writeJournal(input, journal);
+      if (!freezeBeforeJournal) progress(dependencies, 'snapshot', 0, journal.source.workspaces.length, journal);
       const generation = snapshotDirectory(input, journal); fs.mkdirSync(generation);
-      snapshot(journal.source.dbPath, path.join(generation, 'source-application.db'), true);
+      snapshot(journal.source.dbPath, path.join(generation, 'source-application.db'), true, verifySource);
       fs.copyFileSync(`${journal.source.dbPath}.meta.json`, path.join(generation, 'source-application.meta.json'), fs.constants.COPYFILE_EXCL);
       syncFile(path.join(generation, 'source-application.meta.json'));
+      verifySource?.();
       for (let index = 0; index < journal.source.workspaces.length; index++) {
         assertCurrentSource();
         const work = journal.source.workspaces[index]!;
@@ -324,6 +340,7 @@ export async function migrateLegacyClientMigration(input: Input, dependencies: L
         progress(dependencies, 'snapshot', index + 1, journal.source.workspaces.length, journal);
         await yieldLoop();
       }
+      verifySource?.();
       journal.snapshotHashes = fs.readdirSync(generation).map(name => ({ name, sha256: sha256File(path.join(generation, name)) }));
       journal.snapshotsReady = true; writeJournal(input, journal);
     }
@@ -338,6 +355,7 @@ export async function migrateLegacyClientMigration(input: Input, dependencies: L
       if (exists(skipReport)) journal.skippedReportHash = sha256File(skipReport);
       journal.converted = true; journal.stage = 'verify'; writeJournal(input, journal);
     }
+    progress(dependencies, 'verify', 0, journal.files.length, journal);
     for (const [index, file] of journal.files.entries()) {
       checkpoint(dependencies);
       assertWorkspacePublishLocation(journal, file);
@@ -351,6 +369,7 @@ export async function migrateLegacyClientMigration(input: Input, dependencies: L
       if (!exists(skipReport) || sha256File(skipReport) !== journal.skippedReportHash) fail('MIGRATION_SKIP_REPORT_INVALID');
     }
     journal.stage = 'publish'; writeJournal(input, journal);
+    progress(dependencies, 'publish', 0, journal.files.length, journal);
     for (const [index, file] of journal.files.entries()) {
       assertCurrentSource(); publishFile(input, journal, file);
       progress(dependencies, 'publish', index + 1, journal.files.length, journal);
@@ -397,13 +416,14 @@ async function discoverSource(input: Input, dependencies: LegacyClientMigrationD
     if (!initial.encrypted || errorCode(error) !== 'SOURCE_ACCOUNT_UNRESOLVED') throw error;
     // 混合目录的账号认证不可用时仅暂缓本次发现，下次启动重新核验。
     process.stderr.write(`${JSON.stringify({ event: 'LEGACY_MIGRATION_DISCOVERY_DEFERRED', errorCode: 'SOURCE_ACCOUNT_UNRESOLVED',
-      requestId: 'legacy-discovery', sourceClientId: config.clientId, targetClientId: input.targetClientId, stage: 'discover',
+      requestId: dependencies.requestId ?? 'legacy-discovery', sourceClientId: config.clientId, targetClientId: input.targetClientId, stage: 'discover',
+      context: legacyClientMigrationErrorContext(error),
       rootCause: { code: errorCode(error), type: error instanceof Error ? 'Error' : typeof error } })}\n`);
     return null;
   }
   checkpoint(dependencies);
   assertSourceConfigUnchanged(configPath, config);
-  const source = selectSource(input, config, configPath, accountNamespaces, readSourceCandidates(sourceDir, accountNamespaces).plain);
+  const source = selectSource(input, config, configPath, accountNamespaces, readSourceCandidates(sourceDir, accountNamespaces).plain, dependencies);
   return source ? { source, config, accountNamespaces } : null;
 }
 
@@ -411,6 +431,7 @@ async function discoverSource(input: Input, dependencies: LegacyClientMigrationD
 function readSourceCandidates(sourceDir: string, accountNamespaces?: string[]): { plain: SourceCandidate[]; encrypted: boolean; unclassified: unknown[] } {
   const defaultDbPath = path.join(sourceDir, 'codeflowai.db');
   const paths = [{ dbPath: defaultDbPath, mustInspect: true }];
+  const plain: SourceCandidate[] = [];
   const unclassified: unknown[] = [];
   const accounts = path.join(sourceDir, 'client-dbs');
   if (exists(accounts)) {
@@ -418,15 +439,15 @@ function readSourceCandidates(sourceDir: string, accountNamespaces?: string[]): 
     for (const entry of fs.readdirSync(accounts, { withFileTypes: true })) {
       if (!isAccountDirectoryName(entry.name)) continue;
       const mustInspect = accountNamespaces?.some(namespace => matchesNamespaceSpelling(entry.name, namespace)) ?? false;
+      const dbPath = path.join(accounts, entry.name, 'codeflowai.db');
       if (!entry.isDirectory() || entry.isSymbolicLink()) {
-        if (mustInspect) fail('SOURCE_PATH_UNSAFE');
+        if (mustInspect) plain.push({ dbPath, meta: {}, inspectionFailure: { error: migrationError('SOURCE_PATH_UNSAFE') } });
         if (!accountNamespaces) unclassified.push(migrationError('SOURCE_PATH_UNSAFE'));
         continue;
       }
-      paths.push({ dbPath: path.join(accounts, entry.name, 'codeflowai.db'), mustInspect });
+      paths.push({ dbPath, mustInspect });
     }
   }
-  const plain: SourceCandidate[] = [];
   let encrypted = false;
   for (const { dbPath, mustInspect } of paths) {
     let meta: Row;
@@ -443,28 +464,109 @@ function readSourceCandidates(sourceDir: string, accountNamespaces?: string[]): 
       }
     }
     catch (error) {
+      if (mustInspect && dbPath !== defaultDbPath) {
+        // 已认证目录的元数据失败也保留为候选，选库时显式阻断并记录。
+        plain.push({ dbPath, meta: {}, inspectionFailure: { error } });
+        continue;
+      }
       if (mustInspect || !['MIGRATION_JSON_INVALID', 'SOURCE_PATH_UNSAFE', 'EACCES', 'EPERM'].includes(errorCode(error))) throw error;
       // 无可信归属的异常分区不参与已认证账号选库；认证不可用时交付原错误。
       if (!accountNamespaces) unclassified.push(error);
       continue;
     }
     if (meta.encryptionMode === 'server_managed_sqlcipher' && meta.cipher === 'sqlcipher'
-      && typeof meta.dbId === 'string' && Number.isSafeInteger(meta.keyVersion) && meta.keyVersion > 0) { encrypted = true; continue; }
+      && typeof meta.dbId === 'string' && Number.isSafeInteger(meta.keyVersion) && meta.keyVersion > 0) {
+      encrypted = true;
+      if (accountNamespaces && (accountNamespaces.includes(meta.accountNamespace)
+        || accountNamespaces.some(namespace => matchesNamespaceSpelling(path.basename(path.dirname(dbPath)), namespace)))) {
+        plain.push({ dbPath, meta, inspectionFailure: { error: migrationError('SOURCE_FORMAT_UNKNOWN') } });
+      }
+      continue;
+    }
     plain.push({ dbPath, meta });
   }
   return { plain, encrypted, unclassified };
 }
 
-/** 返回唯一匹配的候选，账号标识只从认证结果与元数据精确比较。 */
-function findAccountSource(plain: SourceCandidate[], accountNamespaces: string[]): SourceCandidate | null {
+/** 多候选只在唯一业务库且其他库均为已验证初始化库时选中。 */
+function findAccountSource(plain: SourceCandidate[], accountNamespaces: string[], clientId: string,
+  dependencies: LegacyClientMigrationDependencies, stage: 'discover' | 'quiesce'
+): { entry: SourceCandidate; candidateSetHash?: string; initializationPaths?: string[] } | null {
   const matching = plain.filter(entry => accountNamespaces.includes(entry.meta.accountNamespace)
-    || accountNamespaces.some(namespace => matchesNamespaceSpelling(path.basename(path.dirname(entry.dbPath)), namespace)));
-  if (matching.length > 1) fail('SOURCE_ACCOUNT_AMBIGUOUS');
+    || accountNamespaces.some(namespace => matchesNamespaceSpelling(path.basename(path.dirname(entry.dbPath)), namespace)))
+    .sort((left, right) => left.dbPath.localeCompare(right.dbPath));
   if (!matching.length) {
     if (plain.some(entry => entry.meta.accountNamespace === undefined)) fail('SOURCE_OWNERSHIP_UNKNOWN');
     return null;
   }
-  return matching[0]!;
+  if (matching.length === 1) return { entry: matching[0]! };
+  const business: SourceCandidate[] = [], initializationPaths: string[] = [], identities: string[] = [];
+  let unverified = false;
+  for (const [index, entry] of matching.entries()) {
+    checkpoint(dependencies);
+    const diagnostic: LegacyClientMigrationProgress = { stage, phase: 'source_candidate', completed: index + 1,
+      total: matching.length, candidateIndex: index + 1, candidateCount: matching.length,
+      candidateRef: sha256(pathKey(entry.dbPath)).slice(0, 16), candidateState: 'unverified',
+      accountMatch: false, clientIdMatch: false };
+    try {
+      assertAccountSource(entry, accountNamespaces);
+      diagnostic.accountMatch = true;
+      const identity = sourceCandidateIdentity(entry);
+      const hasData = withDatabase(entry.dbPath, true, db => db.transaction(() => {
+        assertApplicationSource(db);
+        if (metaValue(db, 'client_id') !== clientId) fail('SOURCE_CLIENT_ID_MISMATCH');
+        diagnostic.clientIdMatch = true;
+        const workspaceCount = Number((db.prepare('SELECT COUNT(*) AS count FROM workspaces').get() as Row).count);
+        diagnostic.workspaceCount = workspaceCount;
+        if (workspaceCount) {
+          diagnostic.reason = 'workspaces';
+          return true;
+        }
+        const evidence = findApplicationBusinessData(db);
+        if (evidence) {
+          diagnostic.reason = evidence.reason;
+          if (evidence.table) diagnostic.table = evidence.table;
+          return true;
+        }
+        // 只能用完整已知结构证明为空，缺少对应版本基线时保留歧义。
+        if (db.pragma('user_version', { simple: true }) !== CLIENT_DB_SCHEMA_VERSION) fail('SOURCE_SCHEMA_UNSUPPORTED', { reason: 'initialization_schema_unverified' });
+        assertKnownTables(db, 'SOURCE_SCHEMA_UNSUPPORTED');
+        integrity(db);
+        return false;
+      })());
+      if (sourceCandidateIdentity(entry) !== identity) fail('SOURCE_IDENTITY_CHANGED');
+      identities.push(identity);
+      if (hasData) {
+        diagnostic.candidateState = 'business';
+        business.push(entry);
+      } else {
+        diagnostic.candidateState = 'initialization';
+        diagnostic.reason = 'verified_initialization';
+        initializationPaths.push(entry.dbPath);
+      }
+    } catch (error) {
+      // 无法验证的候选必须参与歧义判定，不能用其他候选绕过。
+      unverified = true;
+      diagnostic.reason = errorCode(error);
+    }
+    dependencies.onProgress?.(diagnostic);
+  }
+  if (unverified || business.length > 1) fail('SOURCE_ACCOUNT_AMBIGUOUS', {
+    candidateCount: matching.length, reason: unverified ? 'candidate_unverified' : 'multiple_business_sources',
+  });
+  return business.length ? { entry: business[0]!, candidateSetHash: sha256(JSON.stringify(identities)), initializationPaths } : null;
+}
+
+/** 绑定主文件和元数据的物理身份，文件被替换时即使内容相同也重新发现。 */
+function sourceCandidateIdentity(entry: SourceCandidate): string {
+  const files = [entry.dbPath, `${entry.dbPath}.meta.json`].map(file => {
+    assertFile(file);
+    const stat = fs.statSync(file, { bigint: true });
+    return [String(stat.dev), String(stat.ino), String(stat.birthtimeNs)];
+  });
+  const currentMeta = readObject(`${entry.dbPath}.meta.json`);
+  if (JSON.stringify(currentMeta) !== JSON.stringify(entry.meta)) fail('SOURCE_IDENTITY_CHANGED', { reason: 'source_metadata_changed' });
+  return sha256(JSON.stringify([pathKey(entry.dbPath), files, currentMeta]));
 }
 
 /** 目录拼写只用于定位候选，Windows 下还需核对实际物理目录。 */
@@ -479,6 +581,7 @@ function isAccountDirectoryName(name: string): boolean {
 
 /** 校验来源文件和元数据，只允许 Windows 上指向同一物理目录的大小写差异。 */
 function assertAccountSource(entry: SourceCandidate, accountNamespaces: string[]): void {
+  if (entry.inspectionFailure) throw entry.inspectionFailure.error;
   const { dbPath, meta } = entry;
   if (!exists(dbPath)) fail('SOURCE_FILE_MISSING');
   assertSourceDbFiles(dbPath);
@@ -495,9 +598,11 @@ function assertAccountSource(entry: SourceCandidate, accountNamespaces: string[]
 }
 
 /** 只有唯一且物理归属一致的来源，才读取其工作区与候选身份。 */
-function selectSource(input: Input, config: SourceConfig, configPath: string, accountNamespaces: string[], plain: SourceCandidate[]): Source | null {
-  const entry = findAccountSource(plain, accountNamespaces);
-  if (!entry) return null;
+function selectSource(input: Input, config: SourceConfig, configPath: string, accountNamespaces: string[], plain: SourceCandidate[],
+  dependencies: LegacyClientMigrationDependencies): Source | null {
+  const selection = findAccountSource(plain, accountNamespaces, config.clientId, dependencies, 'discover');
+  if (!selection) return null;
+  const { entry, candidateSetHash } = selection;
   assertAccountSource(entry, accountNamespaces);
   const accountNamespace = entry.meta.accountNamespace;
   if (samePath(entry.dbPath, path.join(input.dataDir, 'codeflowai.db'))) fail('SOURCE_TARGET_OVERLAP');
@@ -505,23 +610,34 @@ function selectSource(input: Input, config: SourceConfig, configPath: string, ac
     assertApplicationSource(db); integrity(db, true);
     if (metaValue(db, 'client_id') !== config.clientId) fail('SOURCE_CLIENT_ID_MISMATCH');
     const workspaces = new WorkspaceRepo(db).list({ includeDeleted: true }).map(inspectSourceWorkspace);
-    if (!workspaces.length) return null;
+    if (!workspaces.length && !findApplicationBusinessData(db)) return null;
     const identity = workspaces.map(work => ({ id: work.id,
       path: work.directoryMissing ? pathKey(work.path) : fs.realpathSync.native(work.path), workspaceDbPath: work.workspaceDbPath,
       ...(work.directoryMissing ? { directoryMissing: true } : {}) }));
-    const candidateId = sha256(JSON.stringify({ dbPath: fs.realpathSync.native(entry.dbPath), accountNamespace, clientId: config.clientId, identity }));
-    return { dbPath: entry.dbPath, configPath, accountNamespace, sourceClientId: config.clientId, serverWs: config.serverWs, workspaces, candidateId };
+    const candidateId = sha256(JSON.stringify({ dbPath: fs.realpathSync.native(entry.dbPath), accountNamespace, clientId: config.clientId,
+      serverOrigin: new URL(config.serverWs).origin, identity, candidateSetHash }));
+    return { dbPath: entry.dbPath, configPath, accountNamespace, sourceClientId: config.clientId, serverWs: config.serverWs, workspaces, candidateId, candidateSetHash };
   });
   return source;
 }
 
-/** 独占应用库后刷新最终注册清单，关闭期间新增的已提交工作区也进入同一闭包。 */
-function refreshFrozenSource(source: Source, accountNamespaces: string[]): void {
+/** 封存前不能改选来源或遗漏已经变化的候选库。 */
+function recheckSourceSelection(source: Source, accountNamespaces: string[], dependencies: LegacyClientMigrationDependencies) {
   const candidates = readSourceCandidates(path.dirname(source.configPath), accountNamespaces).plain;
-  const entry = findAccountSource(candidates, accountNamespaces);
-  if (!entry || !samePath(entry.dbPath, source.dbPath) || entry.meta.accountNamespace !== source.accountNamespace) {
-    fail('SOURCE_IDENTITY_CHANGED', { reason: 'source_candidate_changed' });
+  const selection = findAccountSource(candidates, accountNamespaces, source.sourceClientId, dependencies, 'quiesce');
+  if (!selection || !samePath(selection.entry.dbPath, source.dbPath) || selection.entry.meta.accountNamespace !== source.accountNamespace
+    || selection.candidateSetHash !== source.candidateSetHash) fail('SOURCE_IDENTITY_CHANGED', { reason: 'source_candidate_changed' });
+  return selection;
+}
+
+/** 独占应用库后刷新最终注册清单，关闭期间新增的已提交工作区也进入同一闭包。 */
+function refreshFrozenSource(source: Source, accountNamespaces: string[], dependencies: LegacyClientMigrationDependencies, locks: ClientProcessLock[]): void {
+  let selection = recheckSourceSelection(source, accountNamespaces, dependencies);
+  if (selection.initializationPaths?.length) {
+    for (const dbPath of selection.initializationPaths) locks.push(acquireClientProcessLock({ dbPath, clientId: source.sourceClientId }));
+    selection = recheckSourceSelection(source, accountNamespaces, { ...dependencies, onProgress: undefined });
   }
+  const { entry } = selection;
   assertAccountSource(entry, accountNamespaces);
   source.workspaces = withDatabase(source.dbPath, true, db => {
     assertApplicationSource(db);
@@ -581,20 +697,22 @@ async function resolveMigrationNamespaces(config: SourceConfig, dependencies: Le
   if (!['ws:', 'wss:', 'http:', 'https:'].includes(url.protocol) || url.username || url.password) fail('SOURCE_SERVER_INVALID');
   url.protocol = url.protocol.replace('ws', 'http'); url.pathname = '/api/client-db/startup-context'; url.search = '?legacyMigration=1'; url.hash = '';
   let response: Response;
-  try { response = await fetch(url, { method: 'POST', headers: { Authorization: `Bearer ${config.apiKey}`, 'Content-Type': 'application/json' },
+  try { response = await fetch(url, { method: 'POST', headers: { Authorization: `Bearer ${config.apiKey}`, 'Content-Type': 'application/json',
+    ...(dependencies.requestId ? { 'X-Request-Id': dependencies.requestId } : {}) },
     body: JSON.stringify({ platform: process.platform, arch: process.arch }), signal: AbortSignal.timeout(10_000), redirect: 'error' }); }
-  catch (error) { throw migrationError('SOURCE_ACCOUNT_UNRESOLVED', error); }
-  if (!response.ok) fail('SOURCE_ACCOUNT_UNRESOLVED');
+  catch (error) { throw migrationError('SOURCE_ACCOUNT_UNRESOLVED', error, { phase: 'account_context' }); }
+  const responseContext = { phase: 'account_context', status: response.status, serverRequestId: response.headers.get('x-request-id') ?? undefined };
+  if (!response.ok) fail('SOURCE_ACCOUNT_UNRESOLVED', responseContext);
   let body: Row;
-  try { body = await response.json() as Row; } catch (error) { throw migrationError('SOURCE_ACCOUNT_UNRESOLVED', error); }
-  if (body?.ok !== true || typeof body.accountNamespace !== 'string' || !ACCOUNT_NAMESPACE.test(body.accountNamespace)) fail('SOURCE_ACCOUNT_UNRESOLVED');
+  try { body = await response.json() as Row; } catch (error) { throw migrationError('SOURCE_ACCOUNT_UNRESOLVED', error, responseContext); }
+  if (body?.ok !== true || typeof body.accountNamespace !== 'string' || !ACCOUNT_NAMESPACE.test(body.accountNamespace)) fail('SOURCE_ACCOUNT_UNRESOLVED', responseContext);
   if (!Object.hasOwn(body, 'legacyAccountNamespace')) return [body.accountNamespace];
   if (typeof body.legacyAccountNamespace !== 'string' || !ACCOUNT_NAMESPACE.test(body.legacyAccountNamespace)) fail('SOURCE_ACCOUNT_CONTEXT_INVALID');
   return [body.accountNamespace, body.legacyAccountNamespace];
 }
 
 /** 只停止来源 DB 锁与 daemon owner 能互证的实例，排除复用的 PID。 */
-async function stopLegacyOwner(source: Source, dependencies: LegacyClientMigrationDependencies): Promise<void> {
+async function stopLegacyOwner(source: Source, dependencies: LegacyClientMigrationDependencies, initializationPaths: string[] = []): Promise<void> {
   const sourceDir = path.dirname(source.configPath), daemonPath = path.join(sourceDir, 'client-daemon.json');
   /** 记录归属探测失败的 PID，由迁移边界记录请求和阶段。 */
   const runningOwner = (pid: unknown, startedAt: unknown): boolean => {
@@ -603,7 +721,7 @@ async function stopLegacyOwner(source: Source, dependencies: LegacyClientMigrati
       throw migrationError('SOURCE_OWNER_UNVERIFIED', error, { recordId: String(pid), reason: 'process_identity_probe_failed' });
     }
   };
-  const liveLocks = [source.dbPath, ...source.workspaces.flatMap(work => work.workspaceDbPath ? [work.workspaceDbPath] : [])]
+  const liveLocks = [source.dbPath, ...initializationPaths, ...source.workspaces.flatMap(work => work.workspaceDbPath ? [work.workspaceDbPath] : [])]
     .map(dbPath => ({ dbPath, lockPath: buildClientProcessLockPath(dbPath) }))
     .filter(entry => exists(entry.lockPath)).map(entry => ({ ...entry, lock: readObject(entry.lockPath) }))
     .filter(entry => runningOwner(entry.lock.pid, entry.lock.startedAt));
@@ -637,12 +755,17 @@ async function stopLegacyOwner(source: Source, dependencies: LegacyClientMigrati
 
 /** SQLite 自身生成含 WAL 已提交内容的一致性副本；已存在归档只接受完整有效库。 */
 /** 归档 SQLite 原库；仅工作区源快照允许可识别的孤儿行等待转换副本清理。 */
-function snapshot(source: string, target: string, allowMissingParents = false): void {
+function snapshot(source: string, target: string, allowMissingParents = false, verifySource?: () => void): void {
   assertFile(source);
   if (exists(target)) { withDatabase(target, true, db => integrity(db, allowMissingParents)); return; }
   const temporary = `${target}.snapshot`;
   if (exists(temporary)) fs.unlinkSync(temporary);
-  withDatabase(source, true, db => { integrity(db, allowMissingParents); db.prepare('VACUUM INTO ?').run(temporary); });
+  withDatabase(source, true, db => {
+    verifySource?.();
+    integrity(db, allowMissingParents);
+    db.prepare('VACUUM INTO ?').run(temporary);
+    verifySource?.();
+  });
   withDatabase(temporary, true, db => integrity(db, allowMissingParents)); syncFile(temporary); fs.renameSync(temporary, target); syncDirectory(path.dirname(target));
 }
 
@@ -1747,16 +1870,19 @@ function assertApplicationSource(db: SqliteDb): void {
 }
 
 /** 退役表只保留在来源快照；FTS shadow 只接受已声明虚表对应的 SQLite 内部表。 */
-function assertKnownTables(db: SqliteDb): void {
+function assertKnownTables(db: SqliteDb, incompleteSchemaCode?: 'SOURCE_SCHEMA_UNSUPPORTED' | 'TARGET_CONFLICT'): void {
   const reference = openSqliteDb(':memory:');
   try {
     migrateClientDb(reference);
     const known = new Set(listTables(reference));
-    for (const table of listTables(db)) {
+    const actual = new Set(listTables(db));
+    if (incompleteSchemaCode && [...known].some(table => !actual.has(table))) fail(incompleteSchemaCode);
+    for (const table of actual) {
       if (RETIRED_TABLES.includes(table)) continue;
       if (!known.has(table)) fail('SOURCE_TABLE_UNSUPPORTED');
       const expected = columns(reference, table);
       if (columns(db, table).some(column => !expected.includes(column))) fail('SOURCE_SCHEMA_UNSUPPORTED');
+      if (incompleteSchemaCode && columns(db, table).length !== expected.length) fail(incompleteSchemaCode);
     }
   } finally { reference.close(); }
 }
@@ -1859,6 +1985,26 @@ function targetStillInUse(input: Input): boolean {
   return true;
 }
 
+/** 只认可已知初始化记录，任何其他持久数据都阻止按空库排除。 */
+function findApplicationBusinessData(db: SqliteDb): { reason: TargetInUseReason; table?: string } | null {
+  if (!['threads', 'conversation_events', 'engine_keys'].every(table => hasTable(db, table))) fail('SOURCE_SCHEMA_UNSUPPORTED');
+  const eventSeq = metaValue(db, 'event_seq');
+  if (!/^\d+$/u.test(eventSeq)) fail('SOURCE_SCHEMA_UNSUPPORTED');
+  for (const table of listTables(db)) {
+    if (['meta', 'workspaces'].includes(table) || table.includes('_fts_')) continue;
+    if (table === 'local_quick_phrase_collection') {
+      if (db.prepare('SELECT 1 FROM local_quick_phrase_collection WHERE id IS NOT 1 OR revision IS NOT 0 LIMIT 1').get()) {
+        return { reason: 'business_data', table };
+      }
+    } else if (db.prepare(`SELECT 1 FROM ${quote(table)} LIMIT 1`).get()) return { reason: 'business_data', table };
+  }
+  for (const row of db.prepare('SELECT key,value FROM meta').all() as Row[]) {
+    if (!['client_id', 'event_seq', 'conversation_presentation_schema_version'].includes(row.key)) return { reason: 'meta_key' };
+    if (row.key === 'event_seq' && row.value !== '0') return { reason: 'event_seq' };
+  }
+  return null;
+}
+
 /** 只读分类目标库：真实损坏/身份不符仍失败，已被正常使用则返回可脱敏证据。 */
 function inspectTarget(input: Input): TargetInspection {
   const configPath = path.join(input.dataDir, 'config.json');
@@ -1876,7 +2022,7 @@ function inspectTarget(input: Input): TargetInspection {
   if (meta.schemaVersion !== 3 || meta.ownership !== 'local_os_user' || meta.storageMode !== 'plain_sqlite' || meta.initializationState !== 'ready') fail('TARGET_CONFLICT');
   const evidence = withDatabase(target, true, db => {
     if (metaValue(db, 'client_id') !== input.targetClientId || db.pragma('user_version', { simple: true }) !== CLIENT_DB_SCHEMA_VERSION) fail('TARGET_CONFLICT');
-    integrity(db); assertKnownTables(db);
+    integrity(db); assertKnownTables(db, 'TARGET_CONFLICT');
     for (const table of listTables(db)) {
       if (['meta', 'workspaces'].includes(table) || table.includes('_fts_')) continue;
       if (table === 'local_quick_phrase_collection') {
@@ -1998,6 +2144,7 @@ function readJournal(input: Input): Journal | null {
     || journal.targetClientId !== input.targetClientId && journal.deferred !== true || journal.targetDeviceId !== input.targetDeviceId
     || input.migrationId && input.migrationId !== journal.migrationId) fail('MIGRATION_JOURNAL_CONFLICT');
   if (!['quiesce', 'snapshot', 'convert', 'verify', 'publish', 'completed'].includes(journal.stage)
+    || journal.source.candidateSetHash !== undefined && (typeof journal.source.candidateSetHash !== 'string' || !/^[a-f0-9]{64}$/u.test(journal.source.candidateSetHash))
     || typeof journal.completed !== 'boolean' || typeof journal.converted !== 'boolean' || typeof journal.snapshotsReady !== 'boolean'
     || journal.skippedReportHash !== undefined && (typeof journal.skippedReportHash !== 'string' || !/^[a-f0-9]{64}$/u.test(journal.skippedReportHash))
     || journal.deferred !== undefined && typeof journal.deferred !== 'boolean'

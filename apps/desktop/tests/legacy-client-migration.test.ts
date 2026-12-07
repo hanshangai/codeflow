@@ -22,6 +22,53 @@ async function fixture(t: test.TestContext, execute: LegacyMigrationExecutor) {
   return { dataDir, identity, workerEntry: path.join(dataDir, "worker.cjs"), execute };
 }
 
+test("来源失效且无迁移日志时要求重新发现，页面不再用旧候选重试", async t => {
+  const f = await fixture(t, async request => {
+    if (request.action === "discover") return { candidateId: "source-before-change", workspaceCount: 19 };
+    throw Object.assign(new Error("fixture source changed"), { code: "MIGRATION_CANDIDATE_CHANGED" });
+  });
+  const owner = createLegacyClientMigration(f);
+  const waiting = assert.rejects(owner.prepare(), /MIGRATION_STOPPED/u);
+  t.after(async () => { await owner.stop(); await waiting; });
+  await owner.whenDiscovered();
+  await assert.rejects(owner.start("source-before-change"), { code: "MIGRATION_CANDIDATE_CHANGED" });
+  const state = owner.snapshot();
+  assert.equal(state.status, "failed");
+  assert.equal(state.candidateId, null);
+  assert.equal(state.canDefer, true);
+  assert.match(state.message ?? "", /重新打开桌面/);
+});
+
+test("候选、停止和校验日志共用请求编号并保留安全的阶段耗时", async t => {
+  const requests: Array<string | undefined> = [];
+  const f = await fixture(t, async (request, progress) => {
+    requests.push(request.requestId);
+    if (request.action === "discover") {
+      progress({ stage: "discover", completed: 1, total: 2, phase: "source_candidate", stageElapsedMs: 24,
+        candidateIndex: 1, candidateCount: 2, candidateState: "initialization", accountMatch: true, clientIdMatch: true, reason: "verified_initialization" });
+      return { candidateId: "chosen-source", workspaceCount: 19 };
+    }
+    progress({ stage: "quiesce", completed: 0, total: null, previousStage: "discover", previousStageElapsedMs: 32 });
+    progress({ stage: "verify", completed: 0, total: 4, previousStage: "quiesce", previousStageElapsedMs: 48 });
+    return { candidateId: "chosen-source", workspaceCount: 19, completed: true, migrationId: request.migrationId };
+  });
+  const owner = createLegacyClientMigration(f);
+  const preparing = owner.prepare();
+  await owner.whenDiscovered();
+  await owner.start("chosen-source");
+  await preparing;
+  const lines = (await fs.readFile(path.join(f.dataDir, "logs", "legacy-client-migration.jsonl"), "utf8")).trim().split("\n").map(line => JSON.parse(line));
+  assert.match(requests[0] ?? "", /^[a-f0-9-]{36}$/u);
+  assert.deepEqual(requests, [requests[0], requests[0]]);
+  assert.deepEqual(lines.map(row => row.requestId), [requests[0], requests[0], requests[0]]);
+  assert.equal(lines[0].candidateState, "initialization");
+  assert.equal(lines[0].candidateCount, 2);
+  assert.equal(lines[0].clientIdMatch, true);
+  assert.equal(lines[0].stageElapsedMs, 24);
+  assert.equal(lines[2].previousStage, "quiesce");
+  assert.equal(lines[2].previousStageElapsedMs, 48);
+});
+
 for (const throws of [false, true]) test(`Worker停止${throws ? "抛错" : "返回false"}后仍释放迁移门禁并保留失败`, async t => {
   const f = await fixture(t, async () => { assert.fail("use the real Worker owner"); });
   const require = createRequire(import.meta.url);

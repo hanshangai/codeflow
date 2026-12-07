@@ -10,7 +10,7 @@ import { appendDesktopDiagnosticRecord } from "./desktopDiagnosticLog.js";
 type AccountSource = { sourceClientId: string; apiKey: string; serverWs: string };
 export type LegacyMigrationRequest = {
   action: "discover" | "migrate" | "defer"; dataDir: string; targetClientId: string; targetDeviceId: string;
-  candidateId?: string; migrationId?: string;
+  candidateId?: string; migrationId?: string; requestId?: string;
 };
 export type LegacyMigrationResult = {
   candidateId: string | null; workspaceCount: number; migrationId?: string;
@@ -24,6 +24,9 @@ type Progress = {
   stage: string; completed: number; total: number | null; workspaceCount?: number;
   phase?: string; table?: string; workspaceIndex?: number; threadIndex?: number; threadCount?: number;
   processed?: number; elapsedMs?: number;
+  candidateIndex?: number; candidateCount?: number; candidateRef?: string; candidateState?: "business" | "initialization" | "unverified";
+  accountMatch?: boolean; clientIdMatch?: boolean; reason?: string;
+  stageElapsedMs?: number; previousStage?: string; previousStageElapsedMs?: number;
 };
 export type LegacyMigrationExecutor = (request: LegacyMigrationRequest, progress: (value: Progress) => void) => Promise<LegacyMigrationResult>;
 type MigrationReminderPreference = { deviceId: string; deferredJournalHash: string | null };
@@ -71,6 +74,7 @@ export function createLegacyClientMigration(input: {
   const discovery = new Promise<void>(resolve => { discovered = resolve; });
   const listeners = new Set<(state: DesktopMigrationState) => void>();
   let prepared: Promise<void> | undefined;
+  const migrationRequestId = crypto.randomUUID();
 
   /** 磁盘记录存在不代表已发布；有journal时仅采用Worker核实的资格，执行时仍须复验。 */
   const journalPath = path.join(input.dataDir, "legacy-client-migration-journal.json");
@@ -106,9 +110,9 @@ export function createLegacyClientMigration(input: {
     fs.mkdirSync(logDir, { recursive: true });
     const context = migrationErrorDetails(error);
     appendDesktopDiagnosticRecord(path.join(logDir, "legacy-client-migration.jsonl"), "error", { time: new Date().toISOString(),
-      errorCode: code, requestId: typeof context.requestId === "string" ? context.requestId : record.migrationId ?? "legacy-discovery",
-      migrationId: record.migrationId,
-      sourceClientId: source?.sourceClientId ?? null, targetClientId: record.targetClientId, stage,
+      errorCode: code, requestId: stage === "account" && typeof context.requestId === "string" ? context.requestId : migrationRequestId,
+      migrationRequestId, migrationId: record.migrationId,
+      sourceClientId: source?.sourceClientId ?? null, targetClientId: record.targetClientId, stage: context.stage ?? stage,
       context,
       ...(context.rootCauseCode ? { rootCauseCode: context.rootCauseCode } : {}),
       rootCause: redact(error instanceof Error ? error.message : String(error)).slice(0, 1000) });
@@ -119,7 +123,7 @@ export function createLegacyClientMigration(input: {
       const logDir = path.join(input.dataDir, "logs");
       fs.mkdirSync(logDir, { recursive: true });
       appendDesktopDiagnosticRecord(path.join(logDir, "legacy-client-migration.jsonl"), "info", {
-        time: new Date().toISOString(), errorCode: "TARGET_IN_USE", requestId: "legacy-discovery",
+        time: new Date().toISOString(), errorCode: "TARGET_IN_USE", requestId: migrationRequestId,
         migrationId: null, sourceClientId: null, targetClientId: record.targetClientId, stage: "discover",
         targetInUse: { reason: evidence.reason, ...(evidence.table ? { table: evidence.table } : {}),
           ...(evidence.workspaceCount === undefined ? {} : { workspaceCount: evidence.workspaceCount }) },
@@ -151,25 +155,29 @@ export function createLegacyClientMigration(input: {
   const progress = (value: Progress): void => {
     if (typeof value.stage !== "string" || !Number.isSafeInteger(value.completed) || value.completed < 0
       || value.total !== null && (!Number.isSafeInteger(value.total) || value.total < value.completed)) throw new Error("MIGRATION_PROGRESS_INVALID");
-    state = { ...state, stage: value.stage, completed: value.completed, total: value.total,
+    const diagnosticsOnly = value.phase === "source_candidate" || value.phase === "worker_completed";
+    if (!diagnosticsOnly) state = { ...state, stage: value.stage, completed: value.completed, total: value.total,
       ...(value.workspaceCount === undefined ? {} : { workspaceCount: value.workspaceCount }),
       ...(value.phase ? { progress: migrationProgress(value) } : { progress: undefined }) };
-    if (value.phase) {
-      const detail = migrationProgress(value), { elapsedMs: _elapsedMs, ...position } = detail;
+    if (value.phase || value.previousStage) {
+      const detail = migrationProgress(value);
+      const { elapsedMs: _elapsedMs, stageElapsedMs: _stageElapsedMs, previousStageElapsedMs: _previousStageElapsedMs, ...position } = migrationDiagnosticFields(value);
       const progressKey = JSON.stringify([value.stage, value.completed, value.total, position]);
       if (progressKey !== lastProgressKey) {
         const logDir = path.join(input.dataDir, "logs");
         fs.mkdirSync(logDir, { recursive: true });
         appendDesktopDiagnosticRecord(path.join(logDir, "legacy-client-migration.jsonl"), "info", {
-          time: new Date().toISOString(), requestId: record.migrationId ?? "legacy-discovery", migrationId: record.migrationId,
+          time: new Date().toISOString(), requestId: migrationRequestId, migrationId: record.migrationId,
           sourceClientId: source?.sourceClientId ?? null, targetClientId: record.targetClientId, stage: value.stage,
-          completed: value.completed, total: value.total, ...detail,
+          completed: value.completed, total: value.total, ...detail, ...migrationDiagnosticFields(value),
+          ...(typeof value.accountMatch === "boolean" ? { accountMatch: value.accountMatch } : {}),
+          ...(typeof value.clientIdMatch === "boolean" ? { clientIdMatch: value.clientIdMatch } : {}),
           event: { category: "desktop", action: "legacy_client_migration", outcome: "progress" },
         });
         lastProgressKey = progressKey;
       }
     } else lastProgressKey = undefined;
-    publish();
+    if (!diagnosticsOnly) publish();
   };
   /** 固定入口只执行一个命令；最终结果必须同时等到子进程正常退出才可信。 */
   const executeWorker: LegacyMigrationExecutor = (request, onProgress) => new Promise((resolve, reject) => {
@@ -201,7 +209,9 @@ export function createLegacyClientMigration(input: {
     });
     worker.send(request, error => { if (error) { failure = error; worker.kill(); } });
   });
-  const execute = input.execute ?? executeWorker;
+  /** 同一次启动中的发现和迁移使用同一请求编号。 */
+  const execute: LegacyMigrationExecutor = (request, onProgress) =>
+    (input.execute ?? executeWorker)({ ...request, requestId: migrationRequestId }, onProgress);
   /** 网络只恢复账号，失败按已确认规则开放已完成的本地数据并保留单独重试。 */
   const restore = async (): Promise<void> => {
     if (record.cancelled) throw new Error("MIGRATION_ACCOUNT_CANCELLED");
@@ -344,8 +354,13 @@ export function createLegacyClientMigration(input: {
           const finalDetails = failure === error ? errorDetails : { ...errorDetails, primaryErrorCode: code,
             secondaryErrorCode: secondaryErrorCode ?? "MIGRATION_DEFER_CHECK_FAILED", ...Object.fromEntries(
               Object.entries(secondaryErrorDetails ?? {}).map(([key, value]) => [`secondary_${key}`, value])) };
+          // 没有续迁日志时，已失效的候选必须重新发现，旧编号不能用来重试。
+          const rediscover = !journalSeen && ["MIGRATION_CANDIDATE_CHANGED", "SOURCE_ACCOUNT_AMBIGUOUS", "SOURCE_IDENTITY_CHANGED"].includes(failureCode);
+          const phase = typeof finalDetails.stage === "string" ? finalDetails.stage : state.stage;
+          const message = migrationFailureMessage(failureCode, phase, finalDetails);
           state = { ...state, status: "failed", errorCode: failureCode,
-            errorDetails: finalDetails, message: migrationFailureMessage(failureCode, state.stage, finalDetails) }; publish();
+            ...(rediscover ? { candidateId: null } : {}), errorDetails: finalDetails,
+            message: rediscover ? `${message}请重新打开桌面检查迁移来源。` : message }; publish();
           throw failure;
         } finally { flight = undefined; }
       })();
@@ -543,9 +558,9 @@ function errorCode(error: unknown, fallback: string): string {
 function migrationDiagnosticFields(value: unknown): Record<string, string | number> {
   const input = value as Record<string, unknown> | null;
   const result: Record<string, string | number> = {};
-  for (const key of ["requestId", "phase", "method", "endpoint", "retryAfter", "remoteCode", "transportCode", "serverRequestId",
+  for (const key of ["requestId", "stage", "phase", "method", "endpoint", "retryAfter", "remoteCode", "transportCode", "serverRequestId",
     "rootCauseCode", "rootCauseType", "primaryErrorCode", "workspaceId", "threadId",
-    "table", "recordId", "blobId", "reason"]) {
+    "table", "recordId", "blobId", "reason", "candidateRef", "candidateState", "previousStage"]) {
     const field = input?.[key];
     const valid = key === "rootCauseCode" || key === "primaryErrorCode" || key === "remoteCode" || key === "transportCode"
       ? typeof field === "string" && /^[A-Z][A-Z0-9_]{0,79}$/u.test(field)
@@ -555,7 +570,7 @@ function migrationDiagnosticFields(value: unknown): Record<string, string | numb
     if (valid) result[key] = field as string;
   }
   for (const key of ["status", "expectedSize", "actualSize", "storedSize", "processed", "elapsedMs", "workspaceIndex",
-    "threadIndex", "threadCount", "workspaceCount"]) {
+    "threadIndex", "threadCount", "workspaceCount", "candidateIndex", "candidateCount", "stageElapsedMs", "previousStageElapsedMs"]) {
     const field = input?.[key];
     if (typeof field === "number" && Number.isSafeInteger(field)) result[key] = field;
   }
@@ -606,7 +621,11 @@ function migrationFailureMessage(code: string, stage: string, details: Record<st
 
 /** 状态桥只包含当前表、实体序号和工作量，过滤 Worker 的其他附加字段。 */
 function migrationProgress(value: Progress): DesktopMigrationProgress {
-  return { ...migrationDiagnosticFields(value), phase: value.phase ?? value.stage } as DesktopMigrationProgress;
+  const { phase, table, processed, elapsedMs, workspaceIndex, threadIndex, threadCount } = migrationDiagnosticFields(value);
+  return { phase: phase ?? value.stage, ...(table === undefined ? {} : { table }),
+    ...(processed === undefined ? {} : { processed }), ...(elapsedMs === undefined ? {} : { elapsedMs }),
+    ...(workspaceIndex === undefined ? {} : { workspaceIndex }), ...(threadIndex === undefined ? {} : { threadIndex }),
+    ...(threadCount === undefined ? {} : { threadCount }) } as DesktopMigrationProgress;
 }
 
 /** Worker输出仍须满足宿主合同，缺字段不能被当成没有旧数据放行。 */

@@ -18,20 +18,31 @@ export function startLegacyClientMigrationWorker(): void {
   process.once('SIGINT', () => controller.abort(new Error('MIGRATION_CANCELLED')));
   process.once('disconnect', () => controller.abort(new Error('MIGRATION_PARENT_DISCONNECTED')));
   process.once('message', async value => {
-    const requestId = crypto.randomUUID();
+    let requestId: string = crypto.randomUUID();
     let stage = 'request', migrationId: string | undefined, targetClientId: string | undefined;
+    let stageStartedAt = performance.now();
     try {
       const request = parseLegacyClientMigrationRequest(value); migrationId = request.migrationId; targetClientId = request.targetClientId; stage = request.action;
-      const dependencies = { signal: controller.signal,
+      requestId = request.requestId ?? requestId;
+      stageStartedAt = performance.now();
+      const dependencies = { signal: controller.signal, requestId: request.requestId,
+        /** 记录 Worker 实际耗时，发现与迁移间等待用户的时间不计入。 */
         onProgress(progress: LegacyClientMigrationProgress) {
-          stage = progress.stage;
+          const now = performance.now();
+          if (stage !== progress.stage) {
+            progress = { ...progress, previousStage: stage, previousStageElapsedMs: Math.floor(now - stageStartedAt) };
+            stage = progress.stage;
+            stageStartedAt = now;
+          }
           if (!process.send || !process.connected) throw new Error('MIGRATION_PARENT_DISCONNECTED');
-          process.send({ type: 'progress', progress }, error => { if (error) controller.abort(error); });
+          process.send({ type: 'progress', progress: { ...progress, stageElapsedMs: Math.floor(now - stageStartedAt) } },
+            error => { if (error) controller.abort(error); });
         } };
       const result = request.action === 'discover' ? await discoverLegacyClientMigration(request, dependencies)
         : request.action === 'defer' ? deferLegacyClientMigration(request) : await migrateLegacyClientMigration(request, dependencies);
       if (request.action === 'defer') process.stderr.write(`${JSON.stringify({ event: 'LEGACY_MIGRATION_DEFERRED', requestId,
         migrationId, targetClientId, stage: 'defer', outcome: 'success' })}\n`);
+      if (request.requestId && request.action !== 'defer') dependencies.onProgress({ stage, phase: 'worker_completed', completed: 0, total: null });
       controller.signal.throwIfAborted(); await send({ type: 'result', result });
       process.exitCode = 0;
     } catch (error) {
@@ -43,7 +54,8 @@ export function startLegacyClientMigrationWorker(): void {
       const causeCode = errorContext.rootCauseCode
         ?? (typeof rawCauseCode === 'string' && /^[A-Z0-9_]+$/.test(rawCauseCode) ? rawCauseCode : code);
       const causeType = cause instanceof Error && /^[A-Za-z][A-Za-z0-9_.-]{0,79}$/u.test(cause.name) ? cause.name : 'Unknown';
-      const context = { ...errorContext, rootCauseCode: causeCode, rootCauseType: causeType };
+      const context = { ...errorContext, requestId, stage, stageElapsedMs: Math.floor(performance.now() - stageStartedAt),
+        rootCauseCode: causeCode, rootCauseType: causeType };
       // 只记录错误类型与摘要，JSON/HTTP/SQLite 异常可能含凭据或正文。
       process.stderr.write(`${JSON.stringify({ errorCode: code, requestId, migrationId, targetClientId, stage,
         context,
