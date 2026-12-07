@@ -42,6 +42,15 @@ test("企业成员、Token、审计、会话继续挂载各自公开组件", () 
   }
 });
 
+test("管理菜单每个面板使用不同图标", () => {
+  const source = parse(adminLayoutSource).descriptor.scriptSetup!.content;
+  const block = source.match(/const iconMap[^=]*= \{([\s\S]*?)\n\};/u);
+  assert.ok(block, "iconMap 定义应存在");
+  const icons = [...block[1]!.matchAll(/:\s*([A-Za-z0-9]+Outlined)/gu)].map(match => match[1]!);
+  const duplicates = icons.filter((icon, index) => icons.indexOf(icon) !== index);
+  assert.equal(new Set(icons).size, icons.length, `管理菜单图标重复：${[...new Set(duplicates)].join("、")}`);
+});
+
 test("真实控制台按钮使用Server地址并交现有window.open边界", () => {
   const { descriptor } = parse(adminLayoutSource), source = ts.createSourceFile("layout.ts", descriptor.scriptSetup!.content, ts.ScriptTarget.Latest, true);
   const handler = source.statements.filter(ts.isFunctionDeclaration).find(node => node.name?.text === "openAdminConsole"); assert.ok(handler);

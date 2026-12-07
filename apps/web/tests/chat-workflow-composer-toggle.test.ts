@@ -26,13 +26,14 @@ function desktopToolbarSource(): string {
   throw new Error("桌面端工具栏模板块未闭合");
 }
 
-test("桌面工具栏按 Fast、WorkFlow、Agent 排列，H5 不渲染", () => {
+test("桌面工具栏按 Fast、workflow、Agent 排列，H5 不渲染", () => {
   const toolbar = desktopToolbarSource();
-  const fastIndex = toolbar.indexOf("Fast");
-  const recommendIndex = toolbar.indexOf("WorkFlow");
+  const fastIndex = toolbar.indexOf('data-analytics-event="chat_composer_fast_mode"');
+  const recommendIndex = toolbar.indexOf('data-analytics-event="chat_composer_toggle_workflow_recommendation"');
   const agentIndex = toolbar.indexOf(`placeholder="Agent"`);
   assert.ok(fastIndex >= 0 && recommendIndex > fastIndex, "主动推荐按钮应排在 Fast 之后");
   assert.ok(agentIndex > recommendIndex, "主动推荐按钮应排在 Agent 之前");
+  assert.match(toolbar, /data-analytics-event="chat_composer_toggle_workflow_recommendation">\s*workflow\s*<\/a-button>/u, "主动推荐按钮文案应为 workflow");
 
   const separators = (start: number, end: number) => toolbar.slice(start, end).split("composer__toolbar-sep").length - 1;
   assert.equal(separators(fastIndex, recommendIndex), 1, "Fast 与主动推荐之间应恰好一个分隔符");

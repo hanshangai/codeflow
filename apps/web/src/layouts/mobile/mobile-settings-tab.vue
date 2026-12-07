@@ -9,6 +9,7 @@ import {
   BulbOutlined,
   ClusterOutlined,
   ClockCircleOutlined,
+  DesktopOutlined,
   KeyOutlined,
   LinkOutlined,
   LogoutOutlined,
@@ -243,7 +244,7 @@ const connect = async () => {
         :disabled="!config.connected"
         @click="emit('navigate', { type: 'settings', context: { tab: 'client-management' } })"
        data-analytics-event="mobile_settings_tab_navigate">
-        <ClusterOutlined class="mobile-action-item__icon" />
+        <DesktopOutlined class="mobile-action-item__icon" />
         <span class="mobile-action-item__label">设备与运行状态</span>
         <span class="mobile-action-item__desc">查看设备及关联工作区</span>
         <span class="mobile-action-item__arrow">→</span>

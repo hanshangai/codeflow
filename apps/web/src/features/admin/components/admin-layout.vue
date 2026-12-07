@@ -3,18 +3,24 @@ import { computed, defineAsyncComponent, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import "../styles/admin-table.css";
 import {
-  ApartmentOutlined,
   AreaChartOutlined,
+  AuditOutlined,
   BarChartOutlined,
   CreditCardOutlined,
   ClockCircleOutlined,
+  FolderOpenOutlined,
   FolderOutlined,
+  FundOutlined,
   KeyOutlined,
   DownOutlined,
   MessageOutlined,
   RightOutlined,
   SettingOutlined,
+  ShoppingOutlined,
+  TeamOutlined,
   ThunderboltOutlined,
+  TransactionOutlined,
+  UserSwitchOutlined,
 } from "@ant-design/icons-vue";
 
 import { useConfigStore } from "../../../store/config";
@@ -78,13 +84,13 @@ const iconMap: Partial<Record<AdminPanel, any>> = {
   "completion-hook": ThunderboltOutlined,
   "scheduled-tasks": ClockCircleOutlined,
   "orchestration-metrics": BarChartOutlined,
-  sessions: KeyOutlined,
-  packages: CreditCardOutlined,
-  "payment-orders": CreditCardOutlined,
-  "enterprise-member-management": KeyOutlined,
-  "enterprise-token": CreditCardOutlined,
-  "shared-workspaces": FolderOutlined,
-  "enterprise-audit": KeyOutlined,
+  sessions: UserSwitchOutlined,
+  packages: ShoppingOutlined,
+  "payment-orders": TransactionOutlined,
+  "enterprise-member-management": TeamOutlined,
+  "enterprise-token": FundOutlined,
+  "shared-workspaces": FolderOpenOutlined,
+  "enterprise-audit": AuditOutlined,
 };
 
 const adminGroupOpen = ref<Record<AdminGroupKey, boolean>>({
