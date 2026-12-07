@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
@@ -1439,9 +1439,14 @@ export class ClaudeThreadSession implements ThreadEngineSession {
     }
     if (boundary.completed && !facts.closed
       && !await waitForClaudeTurnClose(facts.close.then(() => undefined), CLAUDE_INTERRUPT_GRACE_MS)) {
-      boundary.stopping ??= this.stopActiveProcess(child, facts);
+      let verifiedDetail: string | undefined;
+      boundary.stopping ??= this.stopCompletedProcess(child, facts, detail => { verifiedDetail = detail; });
       this.logInteraction("process.cleanup", child, () => ({ reason: "root_result_close_timeout", timeoutMs: CLAUDE_INTERRUPT_GRACE_MS }));
       await boundary.stopping;
+      if (verifiedDetail) this.writeEngineLog("warn", "Claude post-result termination independently confirmed", {
+        code: "CLAUDE_POST_RESULT_STOP_VERIFIED", requestId, workspaceId: this.opts.workspaceId,
+        threadId: this.opts.threadId, turnId: input.turnId, pid: child.pid, detail: verifiedDetail,
+      });
     }
     let exit: { code: number | null; signal: NodeJS.Signals | null } | null = null;
     let settleFailure: { error: unknown } | undefined;
@@ -1744,6 +1749,57 @@ export class ClaudeThreadSession implements ThreadEngineSession {
     return true;
   }
 
+  /** 已交付结果后，Windows 终止遇到根退出竞态时用独立的进程事实重新核验。 */
+  private async stopCompletedProcess(child: ChildProcessWithoutNullStreams, facts: ClaudeChildFacts, onVerified: (detail: string) => void): Promise<void> {
+    const pid = child.pid;
+    if (process.platform !== "win32" || !pid) return this.stopActiveProcess(child, facts);
+    let before: ClaudeWindowsProcess[];
+    try { before = await readClaudeWindowsProcessSnapshot(); }
+    catch (cause) {
+      const verification = "CLAUDE_POST_RESULT_PROCESS_QUERY_FAILED";
+      throw Object.assign(new Error(verification, { cause }), { code: "claude_interrupt_unconfirmed", pid, verification });
+    }
+    const root = before.find(row => row.pid === pid);
+    if (root && (!root.created || root.parentPid !== process.pid)) {
+      const verification = "CLAUDE_POST_RESULT_PROCESS_IDENTITY_INVALID";
+      throw Object.assign(new Error(verification), { code: "claude_interrupt_unconfirmed", pid, verification });
+    }
+    const rootGone = "process tree termination is unconfirmed: root already exited";
+    try {
+      if (!root) throw Object.assign(new Error(`Claude 进程树终止未确认：${rootGone}`), { detail: rootGone });
+      await this.stopActiveProcess(child, facts);
+    } catch (error) {
+      if (!(error instanceof Error) || !("detail" in error) ||
+        (error.detail !== "taskkill exit code=255" && error.detail !== rootGone)) throw error;
+      try {
+        if (!facts.closed && !await waitForClaudeTurnClose(facts.close.then(() => undefined), CLAUDE_INTERRUPT_GRACE_MS)) {
+          throw new Error("CLAUDE_POST_RESULT_CLOSE_UNCONFIRMED");
+        }
+        const originalRoot = { pid, created: root?.created ?? 0 };
+        const known = claudeWindowsDescendants(before, [originalRoot]);
+        const after = await readClaudeWindowsProcessSnapshot();
+        const afterByPid = new Map(after.map(row => [row.pid, row]));
+        const exitedParents = [originalRoot, ...known].map(row => {
+          const current = afterByPid.get(row.pid);
+          if (!current) return row;
+          if (!row.created || current.created <= row.created) throw new Error("CLAUDE_POST_RESULT_DESCENDANTS_REMAIN");
+          return { ...row, reusedAt: current.created };
+        });
+        if (claudeWindowsDescendants(after, exitedParents).length) {
+          throw new Error("CLAUDE_POST_RESULT_DESCENDANTS_REMAIN");
+        }
+      } catch (verificationError) {
+        throw Object.assign(new Error(error.message, { cause: new AggregateError([error, verificationError],
+          "CLAUDE_POST_RESULT_STOP_VERIFICATION_FAILED", { cause: error }) }), {
+          code: "claude_interrupt_unconfirmed", pid, detail: error.detail,
+          verification: verificationError instanceof Error && /^[A-Z_]+$/u.test(verificationError.message)
+            ? verificationError.message : "CLAUDE_POST_RESULT_PROCESS_QUERY_FAILED",
+        });
+      }
+      onVerified(error.detail);
+    }
+  }
+
   /** 只以进程及 stdio 的关闭事实判断升级信号；输出映射与持久化不属于此等待。 */
   private async stopActiveProcess(child: ChildProcessWithoutNullStreams, facts: ClaudeChildFacts): Promise<void> {
     if (process.platform === "win32" || (this.sendBoundary?.child === child && this.sendBoundary.ownedProcessGroup)) {
@@ -1753,7 +1809,7 @@ export class ClaudeThreadSession implements ThreadEngineSession {
         onFailure: cause => { failure = { cause }; },
       });
       if (detail !== null) {
-        throw Object.assign(new Error(`Claude 进程树终止未确认：${detail}`, failure), { code: "claude_interrupt_unconfirmed" });
+        throw Object.assign(new Error(`Claude 进程树终止未确认：${detail}`, failure), { code: "claude_interrupt_unconfirmed", pid: child.pid, detail });
       }
     } else if (!child.kill() && !facts.closed) {
       throw Object.assign(new Error("Claude 中断信号未被进程接受"), { code: "claude_interrupt_unconfirmed" });
@@ -2550,11 +2606,57 @@ function observeClaudeChild(child: ChildProcessWithoutNullStreams): ClaudeChildF
 function summarizeClaudePromptPreparationCause(error: unknown): Record<string, unknown> {
   if (!types.isNativeError(error)) return { kind: typeof error };
   const code = Object.getOwnPropertyDescriptor(error, "code"), syscall = Object.getOwnPropertyDescriptor(error, "syscall");
+  const pid = Object.getOwnPropertyDescriptor(error, "pid")?.value;
+  const detail = Object.getOwnPropertyDescriptor(error, "detail")?.value;
+  const verification = Object.getOwnPropertyDescriptor(error, "verification")?.value;
   return {
     kind: "Error",
     ...(code && "value" in code && typeof code.value === "string" ? { code: code.value } : {}),
     ...(syscall && "value" in syscall && typeof syscall.value === "string" ? { syscall: syscall.value } : {}),
+    ...(Number.isSafeInteger(pid) && pid > 0 ? { pid } : {}),
+    ...(typeof detail === "string" && /^taskkill exit code=\d+$/u.test(detail) ? { detail } : {}),
+    ...(typeof verification === "string" && /^CLAUDE_POST_RESULT_[A-Z_]+$/u.test(verification) ? { verification } : {}),
   };
+}
+
+type ClaudeWindowsProcess = { pid: number; parentPid: number; created: number };
+
+/** 只采集 Windows 进程身份和父子归属，命令行与环境不进入查询结果。 */
+function readClaudeWindowsProcessSnapshot(): Promise<ClaudeWindowsProcess[]> {
+  const script = "$ErrorActionPreference='Stop'; $rows=@(Get-CimInstance Win32_Process | ForEach-Object {"
+    + "$created=0; if($null -ne $_.CreationDate){$created=([DateTimeOffset]$_.CreationDate.ToUniversalTime()).ToUnixTimeMilliseconds()};"
+    + "@{pid=[int]$_.ProcessId;parentPid=[int]$_.ParentProcessId;created=$created}}); ConvertTo-Json -InputObject $rows -Compress";
+  return new Promise((resolve, reject) => {
+    execFile("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
+      { encoding: "utf8", windowsHide: true, timeout: 3_000, maxBuffer: 1024 * 1024 }, (error, stdout) => {
+        if (error) { reject(error); return; }
+        try {
+          const rows: unknown = JSON.parse(stdout);
+          if (!Array.isArray(rows) || !rows.length || rows.some(row => !row || !Number.isSafeInteger(row.pid) || row.pid < 0
+            || !Number.isSafeInteger(row.parentPid) || row.parentPid < 0 || !Number.isSafeInteger(row.created) || row.created < 0)) {
+            throw new Error("CLAUDE_POST_RESULT_PROCESS_QUERY_INVALID");
+          }
+          resolve(rows);
+        } catch (cause) { reject(cause); }
+      });
+  });
+}
+
+/** 已知子进程按原 PID 和创建时间验证，根退出后仍保留可识别的后代。 */
+function claudeWindowsDescendants(rows: ClaudeWindowsProcess[], roots: Array<{ pid: number; created: number; reusedAt?: number }>): ClaudeWindowsProcess[] {
+  const result: ClaudeWindowsProcess[] = [];
+  const visited = new Set(roots.map(root => root.pid));
+  const queue = [...roots];
+  for (const parent of queue) for (const row of rows) {
+    if (row.parentPid !== parent.pid || visited.has(row.pid)) continue;
+    if (!row.created) throw new Error("CLAUDE_POST_RESULT_PROCESS_IDENTITY_INVALID");
+    // ParentProcessId 只保留数字；通过两代创建时间限制旧进程可拥有的子进程。
+    if (row.created < parent.created || parent.reusedAt !== undefined && row.created > parent.reusedAt) continue;
+    visited.add(row.pid);
+    result.push(row);
+    queue.push(row);
+  }
+  return result;
 }
 
 function createClaudeManualInterruptError(): Error & {

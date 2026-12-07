@@ -63,6 +63,7 @@ async function fixture(t: TestContext, hooks: {
   conversation?: (event: ConversationEventInput) => void;
   startupTimeoutMs?: number;
   treeExitCode?: number;
+  processSnapshots?: Array<Array<{ pid: number; parentPid: number; created: number }> | Error>;
   flush?: () => Promise<void>;
   withLegacyDatabase?: <T>(requestId: string, operation: () => T) => Promise<T>;
   onSessionId?: () => void;
@@ -80,9 +81,24 @@ async function fixture(t: TestContext, hooks: {
     assert.deepEqual(args, ["/PID", String(child.pid), "/T", "/F"]);
     treeStops++;
     const helper = new EventEmitter();
-    setImmediate(() => { child.close(1); helper.emit("close", hooks.treeExitCode ?? 0); });
+    setImmediate(() => {
+      if (hooks.treeExitCode === 255) {
+        helper.emit("close", 255);
+        setImmediate(() => child.close(1));
+      } else { child.close(1); helper.emit("close", hooks.treeExitCode ?? 0); }
+    });
     return helper as childProcess.ChildProcess;
   });
+  const processSnapshots = hooks.processSnapshots;
+  if (processSnapshots) {
+    t.mock.method(childProcess, "execFile", (command: string, _args: unknown, _options: unknown,
+      callback: (error: Error | null, stdout: string) => void) => {
+      assert.equal(command, "powershell.exe");
+      const rows = processSnapshots.shift();
+      assert.ok(rows, "只读取预期的进程快照");
+      setImmediate(() => rows instanceof Error ? callback(rows, "") : callback(null, JSON.stringify(rows)));
+    });
+  }
   syncBuiltinESMExports();
   const events: string[] = [];
   const raw: RawEngineEventInput[] = [];
@@ -605,6 +621,45 @@ test("Claude 同一回合并发终止共用进程停止任务", async t => {
   if (process.platform === "win32") assert.equal(f.treeStops(), 1);
   assert.equal(f.raw.length, 7);
 });
+
+for (const scenario of ["none", "child", "grandchild", "reused-parent", "reused-no-residue", "unknown-identity", "query-error", "root-reused"] as const) {
+  test(`Windows Claude 结果已交付后复核退出与子进程 scenario=${scenario}`,
+    { skip: process.platform !== "win32" }, async t => {
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      const pid = nextFakePid;
+      const owned = { pid: pid + 100_000, parentPid: pid, created: 2 };
+      const grandchild = { pid: owned.pid + 100_000, parentPid: owned.pid, created: 3 };
+      const unrelated = { pid: 123, parentPid: 1, created: 1 };
+      const after = [unrelated];
+      if (scenario === "child") after.push(owned);
+      if (scenario === "grandchild" || scenario === "reused-parent") after.push(grandchild);
+      if (scenario === "reused-parent" || scenario === "reused-no-residue") {
+        after.push({ ...owned, parentPid: 1, created: 4 }, { ...grandchild, pid: grandchild.pid + 1, created: 5 });
+      }
+      if (scenario === "unknown-identity") after.push({ ...owned, parentPid: 1, created: 0 });
+      const invalidBefore = scenario === "query-error" || scenario === "root-reused";
+      const f = await fixture(t, { treeExitCode: invalidBefore ? 0 : 255,
+        processSnapshots: scenario === "query-error" ? [new Error("fixture-query-failed")] : [
+          [{ pid, parentPid: scenario === "root-reused" ? 1 : process.pid, created: 1 }, owned], after,
+        ] });
+      f.child.stdout.write(JSON.stringify({ type: "system", subtype: "init", session_id: "cleanup-test", skills: [] }) + "\n" + output());
+      assert.equal((await f.outcome).ok, true);
+      await nextTick();
+      t.mock.timers.tick(3_000);
+      if (invalidBefore) {
+        await assert.rejects(f.session.dispose(), scenario === "query-error"
+          ? /CLAUDE_POST_RESULT_PROCESS_QUERY_FAILED/ : /CLAUDE_POST_RESULT_PROCESS_IDENTITY_INVALID/);
+        assert.equal(f.treeStops(), 0);
+      } else if (scenario !== "none" && scenario !== "reused-no-residue") {
+        await assert.rejects(f.session.dispose(), /taskkill exit code=255/);
+        assert.equal(f.session.canIdleDispose(), false);
+      } else {
+        await f.session.dispose();
+        assert.equal(f.session.canIdleDispose(), true);
+      }
+      if (!invalidBefore) assert.equal(f.treeStops(), 1);
+    });
+}
 
 for (const retry of ["interrupt", "dispose"] as const) {
   test(`Windows Claude 树终止失败且根已关闭后 ${retry} 仍保留失败`, { skip: process.platform !== "win32" }, async t => {
