@@ -49,7 +49,7 @@ import {
   resolveStickyWorkspaceSelection,
   workspaceIdsContainMatch,
 } from "../utils/workspaceId";
-import { handleWorkspaceClientOffline, isWorkspaceClientOfflineError } from "../utils/clientOfflineNotice";
+import { handleWorkspaceClientOffline, isWorkspaceClientOfflineError, reportSharedHostReadRetirement } from "../utils/clientOfflineNotice";
 import { handleWorkspacePersistenceFailure } from "../utils/workspacePersistenceFailure";
 
 
@@ -819,6 +819,7 @@ export function useAppShell() {
   function observeAuxiliaryRefresh(operation: string, task: Promise<void>, workspaceId: string): void {
     void task.catch(error => {
       if (isCancelledRequestError(error)) return;
+      if (config.isDesktop && reportSharedHostReadRetirement(error, { workspaceId, operation })) return;
       if (handleWorkspaceClientOffline(error, { scope: "appShell.auxiliary-refresh", workspaceId, operation }, { notify: false })) return;
       if (handleWorkspacePersistenceFailure(error, { workspaceId, operation })) return;
       if (error !== null && (typeof error === "object" || typeof error === "function")) {
@@ -852,6 +853,9 @@ export function useAppShell() {
   /** Host 重新在线后的恢复刷新；shared 工作区避免读取成员本机配置。 */
   function startClientOnlineRecoveryRefresh(workspaceId: string): void {
     if (isSharedWorkspaceSelection(workspaceId)) {
+      observeAuxiliaryRefresh("workspaceList", workspaces.refresh(ctx.value).then(() => {
+        if (config.workspaceId === workspaceId) ensureWorkspaceSelectionStable();
+      }), workspaceId);
       startAuxiliaryRefresh(workspaceId);
       return;
     }
@@ -1316,6 +1320,7 @@ export function useAppShell() {
   function refreshWorkspaceListAfterConnect(): void {
     if (config.isDesktop && (!desktopStartupComplete.value
       || (!config.localRuntimeReady && presence.activeWorkspaceRuntimeState.status !== "online"))) return;
+    const workspaceId = config.workspaceId;
     void workspaces.refresh(ctx.value)
       .then(() => {
         ensureWorkspaceSelectionStable();
@@ -1323,13 +1328,14 @@ export function useAppShell() {
       })
       .catch((error) => {
         if (isCancelledRequestError(error)) return;
-        if (handleWorkspaceClientOffline(error, { scope: "appShell.workspace-list-refresh", workspaceId: config.workspaceId }, { notify: false })) return;
-        if (handleWorkspacePersistenceFailure(error, { workspaceId: config.workspaceId, operation: "workspace-list-refresh" })) return;
+        if (config.isDesktop && reportSharedHostReadRetirement(error, { workspaceId, operation: "workspace-list-refresh" })) return;
+        if (handleWorkspaceClientOffline(error, { scope: "appShell.workspace-list-refresh", workspaceId }, { notify: false })) return;
+        if (handleWorkspacePersistenceFailure(error, { workspaceId, operation: "workspace-list-refresh" })) return;
         const failure = error as { code?: string; details?: { requestId?: string } };
         const rootCause = error instanceof Error ? error.message : String(error);
         console.error("[appShell.workspace_list_refresh_failed]", { code: failure.code ?? "WORKSPACE_LIST_REFRESH_FAILED",
-          requestId: failure.details?.requestId ?? "workspace-list:connect", workspaceId: config.workspaceId, rootCause });
-        message.error(`工作区刷新失败：${rootCause}`);
+          requestId: failure?.details?.requestId ?? "workspace-list:connect", workspaceId, rootCause });
+        if (config.workspaceId === workspaceId) message.error(`工作区刷新失败：${rootCause}`);
       });
   }
 

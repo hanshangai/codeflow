@@ -13,6 +13,7 @@ import {
   handleWorkspaceClientOffline,
   isWorkspaceClientOfflineError,
   notifyWorkspaceClientOffline,
+  reportSharedHostReadRetirement,
   resolveWorkspaceRuntimeUnavailableMessage,
 } from "../src/utils/clientOfflineNotice.ts";
 
@@ -105,6 +106,16 @@ test("陈旧的本机 Client presence 不能冒充远端在线", t => {
   });
 
   assert.deepEqual(presence.activeWorkspaceRuntimeState, { kind: "local", status: "offline" });
+});
+
+test("共享后台读取保留 WebSocket 请求编号，通用离线判断保留写入失败语义", t => {
+  const log = t.mock.method(console, "warn", () => {});
+  const error = Object.assign(new Error("retired"), { code: "CLIENT_CONNECTION_RETIRED", requestId: "subscription-request" });
+  assert.equal(isWorkspaceClientOfflineError(error), false);
+  assert.equal(reportSharedHostReadRetirement(error, { workspaceId: "local:test", operation: "ws.queue" }), false);
+  assert.equal(reportSharedHostReadRetirement(error, { workspaceId: "shared:test", operation: "ws.queue" }), true);
+  assert.deepEqual(log.mock.calls[0]?.arguments[1], { workspaceId: "shared:test", operation: "ws.queue",
+    code: "CLIENT_CONNECTION_RETIRED", requestId: "subscription-request", rootCause: "retired" });
 });
 
 test("workspace Client offline errors are recognized and active notices are throttled", () => {

@@ -63,10 +63,11 @@ test("actual desktop canonical send boundary stores shared node events without p
   assert.ok(start > 0 && end > start);
   const compiled = ts.transpileModule(`${source.slice(start, end)}\nreturn sendToServer;`, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText;
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "codeflow-desktop-private-events-"));
-  const db = openClientDb({ dbPath: path.join(directory, "client.db"), localCanonicalEvents: true });
-  t.after(() => { db.close(); fs.rmSync(directory, { recursive: true, force: true }); });
+  const rootDb = openClientDb({ dbPath: path.join(directory, "client.db"), localCanonicalEvents: true });
+  t.after(() => { rootDb.close(); fs.rmSync(directory, { recursive: true, force: true }); });
   const workspace = new Map([[workspaceId, directory]]);
-  db.workspaces.upsert({ id: workspaceId, title: "Private events", path: directory });
+  rootDb.workspaces.upsert({ id: workspaceId, title: "Private events", path: directory });
+  const db = rootDb.forWorkspace(workspaceId);
   const workflow = db.orchWorkflows.upsert({ workspaceId, name: "Private", description: "Private", version: 1,
     nodes: [{ id: "node", type: "start", label: "Node", position: { x: 0, y: 0 } }], edges: [] });
   for (const [threadId, shared] of [["shared-node", true], ["local-node", false]] as const) {
@@ -80,11 +81,13 @@ test("actual desktop canonical send boundary stores shared node events without p
     db.orchInstances.updateStatus(parent.id, "completed");
   }
   const published: any[] = [];
-  const createSend = new Function("sanitizeClientToServerMessage", "keepFullEventOutput", "desktopLifecycle", "localEventPersistence", "config", "workspaces", "db",
-    "isDesktopLocalThreadAssetExecution", "flushLocalEventRelay", "logger", "toErrorLogValue", "desktopRequestId", "isDesktopLocalAssetExecution", "transport", "desktopCloudAccount", compiled);
-  const send = createSend((value: any) => value, false, { publishEvent: (value: any) => published.push(value) },
-    createLocalEventPersistence({ db, applyConversation() {}, applyRaw() {} }), { clientId: "desktop-device" }, workspace, db,
-    runtime.isDesktopLocalThreadAssetExecution, () => {}, { error() {} }, (error: unknown) => String(error), "private-events", runtime.isDesktopLocalAssetExecution, null);
+  const createSend = new Function("desktopLifecycle", "localEventPersistence", "config", "workspaces", "db",
+    "isDesktopLocalThreadAssetExecution", "flushLocalEventRelay", "logger", "toErrorLogValue", "desktopRequestId", "isDesktopLocalAssetExecution",
+    "desktopCloudAccount", "assertWorkspacePersistenceAvailable", "eventPipeline", "describeWorkspaceApiFailure", compiled);
+  const send = createSend({ publishEvent: (value: any) => published.push(value) },
+    createLocalEventPersistence({ db: rootDb, applyConversation() {}, applyRaw() {} }), { clientId: "desktop-device" }, workspace, rootDb,
+    runtime.isDesktopLocalThreadAssetExecution, () => {}, { warn() {} }, String, "private-events", runtime.isDesktopLocalAssetExecution,
+    null, () => {}, undefined, (error: unknown) => ({ rootCause: String(error) }));
   const event = { t: "conversation.event", event: { threadId: "shared-node", workspaceId, engine: "codex", ts: Date.now(), type: "turn.completed", payload: { turnId: "turn-private" } } };
   assert.equal(send(event).accepted, true);
   assert.ok(db.conversationEvents.getLatestSeqByThread("shared-node" as any) > 0);
@@ -114,11 +117,59 @@ test("actual desktop canonical send boundary stores shared node events without p
   assert.equal(published.length, 3);
 });
 
+test("desktop orchestration sends only to the exact persisted Host scope after server negotiation", () => {
+  const source = fs.readFileSync(new URL("../src/index.ts", import.meta.url), "utf8");
+  const start = source.indexOf("  const sendToServer = (message:");
+  const end = source.indexOf("  const takeApiResponseDispatch", start);
+  assert.ok(start > 0 && end > start);
+  const compiled = ts.transpileModule(`${source.slice(start, end)}\nreturn sendToServer;`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+  }).outputText;
+  const createSend = new Function("desktopLifecycle", "config", "workspaces", "db", "isDesktopLocalAssetExecution", "desktopCloudAccount",
+    "currentClientHello", "desktopHostScopes", "isDesktopLocalThreadAssetExecution", "logger", "toErrorLogValue", compiled);
+  const outgoing: unknown[] = [], local: unknown[] = [];
+  const instance = { workspaceId, intakeSnapshot: { id: "requirement", workspaceScope: { scopeType: "shared_workspace", scopeId: "shared" } } };
+  const thread = { id: "queue-thread", workspaceId, sharedWorkspaceId: "shared" as string | null, threadSubtype: "chat" };
+  const parent = { ...instance, nodeStates: { node: { discussionThreadId: thread.id } } };
+  const db = { forWorkspace: () => ({ orchInstances: { get: () => instance, listByWorkspace: () => [parent] }, threads: { get: () => thread } }) };
+  const cloud = { getOwner: () => ({ ownerUserId: "owner" }), send: (value: unknown) => { outgoing.push(value); return { accepted: true }; } };
+  const hello = { capabilities: { scopedDesktopHostEventsV1: true } };
+  const hostScope = { workspaceId, sharedWorkspaceId: "shared", clientId: "desktop-device", userId: "owner", enterpriseId: "enterprise", bindingId: "binding", hostScopeEpoch: 2 };
+  const scopes = [{ ...hostScope, sharedWorkspaceId: "other" }, hostScope];
+  const send = createSend({ publishEvent: (event: unknown) => local.push(event) }, { clientId: "desktop-device" }, new Map([[workspaceId, "project"]]),
+    db, runtime.isDesktopLocalAssetExecution, cloud, hello, scopes, runtime.isDesktopLocalThreadAssetExecution, { warn() {} }, String);
+  const event = { t: "orchestration.event", workspaceId, event: { id: "event", instanceId: "instance", type: "orchestration.chatWorkflowActivity", payloadJson: "{}" } };
+  assert.equal(send(event).accepted, true);
+  assert.deepEqual(outgoing, [{ ...event, hostScope, event: { ...event.event, payloadJson: '{"requirementId":"requirement"}' } }]);
+  const queueEvent = { t: "thread.queue.changed", workspaceId, threadId: "queue-thread", reason: "appended" };
+  assert.equal(send(queueEvent).accepted, true);
+  assert.deepEqual(outgoing.at(-1), { ...queueEvent, hostScope });
+  thread.sharedWorkspaceId = null;
+  thread.threadSubtype = "node-discussion";
+  assert.equal(send(queueEvent).accepted, true, "历史节点讨论按持久父实例选择共享范围");
+  assert.deepEqual(outgoing.at(-1), { ...queueEvent, hostScope });
+  assert.equal(send({ ...event, event: { ...event.event, payloadJson: "[" } }).reason, "DESKTOP_HOST_EVENT_DELIVERY_FAILED");
+  hello.capabilities.scopedDesktopHostEventsV1 = false;
+  assert.equal(send(event).reason, "DESKTOP_HOST_EVENT_SERVER_UPGRADE_REQUIRED");
+  assert.equal(send(queueEvent).reason, "DESKTOP_HOST_EVENT_SERVER_UPGRADE_REQUIRED");
+  hello.capabilities.scopedDesktopHostEventsV1 = true;
+  scopes.pop();
+  assert.equal(send(event).reason, "DESKTOP_HOST_EVENT_SCOPE_REQUIRED");
+  assert.equal(send(queueEvent).reason, "DESKTOP_HOST_EVENT_SCOPE_REQUIRED");
+  instance.intakeSnapshot.workspaceScope = { scopeType: "local_workspace", scopeId: workspaceId };
+  assert.equal(send(event).accepted, true);
+  thread.sharedWorkspaceId = null;
+  assert.equal(send(queueEvent).accepted, true);
+  assert.deepEqual(local, [event, queueEvent]);
+  assert.equal(outgoing.length, 3);
+});
+
 test("desktop runtime strict reader rejects damaged definitions before normalized repository reads hide them", (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "codeflow-desktop-runtime-"));
-  const db = openClientDb({ dbPath: path.join(directory, "client.db") });
-  t.after(() => { db.close(); fs.rmSync(directory, { recursive: true, force: true }); });
-  db.workspaces.upsert({ id: workspaceId, title: "Local", path: directory });
+  const rootDb = openClientDb({ dbPath: path.join(directory, "client.db") });
+  t.after(() => { rootDb.close(); fs.rmSync(directory, { recursive: true, force: true }); });
+  rootDb.workspaces.upsert({ id: workspaceId, title: "Local", path: directory });
+  const db = rootDb.forWorkspace(workspaceId);
   const role = db.orchRoles.upsert({ workspaceId, name: "Role", description: "Role", systemPrompt: "Role",
     inputDefinition: createDefaultRoleInputDefinition(), outputDefinition: createDefaultRoleOutputDefinition(),
     executionConfig: createDefaultRoleExecutionConfig("codex"), gateCriteria: [], defaultSkillIds: [] });
@@ -158,8 +209,9 @@ async function verifyDesktopStartupRecovery(t: test.TestContext, damagedRa = fal
   fs.writeFileSync(path.join(directory, "config.json"), JSON.stringify({ clientId: "desktop-device", apiKey: "", serverWs: "ws://127.0.0.1:1/ws/client" }), "utf8");
   fs.writeFileSync(path.join(directory, "device-identity.json"), JSON.stringify({ deviceId: crypto.randomUUID(), createdAt: new Date().toISOString() }), "utf8");
   const dbPath = path.join(directory, "client.db");
+  const workspaceDbPath = path.join(project, ".codeflowai", "workspace.db");
   fs.writeFileSync(`${dbPath}.meta.json`, JSON.stringify({ schemaVersion: 3, storageMode: "plain_sqlite", ownership: "local_os_user", initializationState: "ready" }), "utf8");
-  const db = openClientDb({ dbPath });
+  const rootDb = openClientDb({ dbPath });
   let localInstance: string;
   let sharedInstance: string;
   let damagedInstance: string;
@@ -173,7 +225,8 @@ async function verifyDesktopStartupRecovery(t: test.TestContext, damagedRa = fal
   let missingRaItem: string;
   let damagedRaItem: string;
   try {
-    db.workspaces.upsert({ id: workspaceId, title: "Local", path: project });
+    rootDb.workspaces.upsert({ id: workspaceId, title: "Local", path: project });
+    const db = rootDb.forWorkspace(workspaceId);
     const workflow = db.orchWorkflows.upsert({ workspaceId, name: "Recovery", description: "Recovery",
       nodes: [{ id: "start", type: "start", label: "Start", position: { x: 0, y: 0 } }], edges: [], version: 1 });
     const intake = { id: "intake-recovery", workspaceId, workspaceScope: { scopeType: "local_workspace", scopeId: workspaceId }, title: "Recovery", goal: "Recovery", triggerMode: "manual", taskType: "feature", createdAt: 1, updatedAt: 1 } as any;
@@ -223,7 +276,7 @@ async function verifyDesktopStartupRecovery(t: test.TestContext, damagedRa = fal
       db.orchRequirementAnalysisSessions.create({ id: "damaged-ra" as any, workspaceId, title: "Damaged", status: "active", phase: "discover", engine: "codex", runtimeThreadId: "damaged-ra" as any });
       db.db.prepare("UPDATE orch_requirement_analysis_sessions SET workspace_scope_json = ? WHERE id = 'damaged-ra'").run("{PRIVATE_STARTUP_RA_BODY");
     }
-  } finally { db.close(); }
+  } finally { rootDb.close(); }
 
   const requestId = crypto.randomUUID();
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("CODEFLOWAI_")));
@@ -244,7 +297,7 @@ async function verifyDesktopStartupRecovery(t: test.TestContext, damagedRa = fal
       child.on("message", (message: any) => { if (message?.t === "desktop.ready" && message.requestId === requestId) { clearTimeout(timer); resolve(); } });
       void exited.then(code => { clearTimeout(timer); reject(new Error(`Client exited: ${code}; ${stderr}`)); }, reject);
     });
-    const reader = openRecoveryReader(dbPath);
+    const reader = openRecoveryReader(workspaceDbPath);
     try {
       const until = Date.now() + 5_000;
       while (Date.now() < until && (reader.threadMessageQueue.getById(localItem!)?.status !== "failed"
@@ -269,8 +322,9 @@ async function verifyDesktopStartupRecovery(t: test.TestContext, damagedRa = fal
         assert.equal(failed?.failureCode, "ORCH_REQUIREMENT_ANALYSIS_DATA_INVALID");
         assert.equal(failed?.attemptCount, 0);
         assert.equal(reader.threadQueueStates.getState("damaged-ra" as any).paused, true);
-        const lines = fs.readdirSync(path.join(directory, "logs")).filter(name => name.endsWith(".log"))
-          .flatMap(name => fs.readFileSync(path.join(directory, "logs", name), "utf8").split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line)));
+        const workspaceLogDir = path.join(project, ".codeflowai");
+        const lines = fs.readdirSync(workspaceLogDir).filter(name => name.endsWith(".log"))
+          .flatMap(name => fs.readFileSync(path.join(workspaceLogDir, name), "utf8").split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line)));
         const failures = lines.filter(entry => entry.errorCode === "ORCH_REQUIREMENT_ANALYSIS_DATA_INVALID" && entry.threadId === "damaged-ra");
         assert.equal(failures.length, 1);
         assert.equal(failures[0].workspaceId, workspaceId);
@@ -327,7 +381,7 @@ async function verifyDesktopStartupRecovery(t: test.TestContext, damagedRa = fal
         restarted.on("message", (message: any) => { if (message?.t === "desktop.ready" && message.requestId === requestId) { clearTimeout(timer); resolve(); } });
         void restartedExit.then(code => { clearTimeout(timer); reject(new Error(`Restart exited: ${code}; ${restartError}`)); }, reject);
       });
-      const reader = openRecoveryReader(dbPath);
+      const reader = openRecoveryReader(workspaceDbPath);
       try {
         if (damagedRa) {
           assert.equal(reader.threadMessageQueue.getById(damagedRaItem!)?.status, "failed");
@@ -379,12 +433,15 @@ test("actual preparation and recovery preserve remote candidates and propagate u
   ].map(instance => ({ ...instance, workspaceId }));
   const prepared: string[] = [], normalized: string[] = [], recovered: string[] = [];
   let failure: Error | null = null;
-  const db = { db: { prepare(sql: string) { return { all() { return instances.filter(instance => !["completed", "failed", "cancelled", ...(sql.includes("'paused'") ? ["paused"] : [])].includes(instance.status)).map(instance => ({ id: instance.id })); } }; } },
+  const workspaceDb = { db: { prepare(sql: string) { return { all() { return instances.filter(instance => !["completed", "failed", "cancelled", ...(sql.includes("'paused'") ? ["paused"] : [])].includes(instance.status)).map(instance => ({ id: instance.id })); } }; } },
     orchInstances: { get(id: string, options: any) { assert.equal(options.strictScope, false); return instances.find(instance => instance.id === id); } } };
-  const make = new Function("db", "workspaces", "desktopLifecycle", "config", "orchRecoveryStarted", "orchEngine", "orchAssetLegacyInstanceBackfill", "desktopOrchAssetLegacyInstanceBackfill", "isDesktopLocalAssetExecution",
+  const db = { forWorkspace: () => workspaceDb };
+  const make = new Function("withDatabase", "db", "workspaces", "desktopLifecycle", "config", "orchRecoveryStarted", "orchEngine", "orchAssetLegacyInstanceBackfill", "desktopOrchAssetLegacyInstanceBackfill", "isDesktopLocalAssetExecution",
     "shouldRecoverPersistedOrchestrationInstance", "logClientStep", "logger", "OrchInstanceScopeError", "OrchAssetLaunchSnapshotError", "isolatePersistedInstanceFailure", compiled);
-  const create = () => make(db, new Map([[workspaceId, "project"]]), null, { clientId: "desktop-device" }, new Set(),
-    { normalizePersistedInstanceStatus(id: string) { normalized.push(id); }, async recover(id: string) { if (failure) throw failure; recovered.push(id); } },
+  const engine = { forWorkspace: () => engine, normalizePersistedInstanceStatus(id: string) { normalized.push(id); },
+    async recover(id: string) { if (failure) throw failure; recovered.push(id); } };
+  const create = () => make((_label: string, operation: () => unknown) => operation(), db, new Map([[workspaceId, "project"]]), null,
+    { clientId: "desktop-device" }, new Set(), engine,
     { ensureForExecution(id: string) { if (failure) throw failure; prepared.push(id); } }, null, runtime.isDesktopLocalAssetExecution, shouldRecoverPersistedOrchestrationInstance, () => {}, { info() {} }, OrchInstanceScopeError, OrchAssetLaunchSnapshotError, () => { throw new Error("UNEXPECTED_ISOLATION"); });
   const actual = create();
   assert.deepEqual(actual.preparePersistedOrchestrationInstances("server"), { candidateCount: 4, preparedCount: 4, failedCount: 0 });

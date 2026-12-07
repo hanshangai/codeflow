@@ -1150,19 +1150,72 @@ async function main(options?: { apiKeyOverride?: unknown }) {
         throw error;
       }
     }
-    if (desktopLifecycle && outbound.t === "orchestration.event") {
-      const instance = db.forWorkspace(outbound.workspaceId).orchInstances.get(outbound.event.instanceId, { strictScope: true });
-      if (instance?.workspaceId === outbound.workspaceId && isDesktopLocalAssetExecution(config.clientId, workspaces, instance)) {
-        desktopLifecycle.publishEvent(outbound);
-        return { accepted: true, messageType: outbound.t, readyState: null, bufferedAmount: null,
-          bytes: 0, reason: null, queuedAt: Date.now(), callbackError: null };
+    if (desktopLifecycle && (outbound.t === "orchestration.event" || outbound.t === "thread.queue.changed")) {
+      const workspaceId = outbound.workspaceId;
+      const requestId = outbound.t === "orchestration.event" ? outbound.event.id : `${outbound.t}:${workspaceId}:${outbound.threadId}`;
+      /** 通知投递单独失败，保留已提交的编排或队列业务结果。 */
+      const finish = (reason: string | null, rootCause?: unknown): WsSendJsonResult => {
+        if (reason) logger.warn("desktop-cloud", "Host event delivery rejected", {
+          code: reason, requestId, clientId: config.clientId, workspaceId, messageType: outbound.t,
+          ...(outbound.t === "orchestration.event" ? { instanceId: outbound.event.instanceId } : { threadId: outbound.threadId }),
+          rootCause: rootCause === undefined ? reason : toErrorLogValue(rootCause),
+        });
+        return { accepted: reason === null, messageType: outbound.t, readyState: null, bufferedAmount: null,
+          bytes: 0, reason, queuedAt: Date.now(), callbackError: null };
+      };
+      try {
+        const repos = db.forWorkspace(workspaceId);
+        const instance = outbound.t === "orchestration.event" ? repos.orchInstances.get(outbound.event.instanceId, { strictScope: true }) : null;
+        const thread = outbound.t === "thread.queue.changed" ? repos.threads.get(outbound.threadId) : null;
+        const local = outbound.t === "orchestration.event"
+          ? instance?.workspaceId === workspaceId && isDesktopLocalAssetExecution(config.clientId, workspaces, instance)
+          : thread?.workspaceId === workspaceId && isDesktopLocalThreadAssetExecution(config.clientId, workspaces, repos, outbound.threadId);
+        if (local) {
+          desktopLifecycle.publishEvent(outbound);
+          return finish(null);
+        }
+        const parentInstances = thread?.workspaceId === workspaceId && (thread.threadSubtype === "node" || thread.threadSubtype === "node-discussion")
+          ? repos.orchInstances.listByWorkspace(workspaceId, { strictScope: true, threadId: thread.id })
+          : [];
+        const relatedInstances = instance?.workspaceId === workspaceId ? [instance] : parentInstances;
+        if (parentInstances.some(parent => isDesktopLocalAssetExecution(config.clientId, workspaces, parent))) {
+          return finish("DESKTOP_HOST_EVENT_SCOPE_CONFLICT");
+        }
+        const analysisScope = thread?.workspaceId === workspaceId && thread.threadSubtype === "requirement-analysis"
+          ? repos.orchRequirementAnalysisSessions.listWorkspaceScopeRows(workspaceId, thread.id)
+            .find(session => session.workspaceId === workspaceId && session.runtimeThreadId === thread.id)?.workspaceScope
+          : null;
+        const sharedIds = new Set([
+          thread?.workspaceId === workspaceId ? thread.sharedWorkspaceId : undefined,
+          analysisScope?.scopeType === "shared_workspace" ? analysisScope.scopeId : undefined,
+          ...relatedInstances.flatMap(parent => {
+            const intakeScope = parent.intakeSnapshot.workspaceScope;
+            const profileScope = parent.runtimeConfig?.executionProfileScope;
+            return [parent.sharedContext?.sharedWorkspaceId, parent.intakeSnapshot.sharedContext?.sharedWorkspaceId,
+              intakeScope?.scopeType === "shared_workspace" ? intakeScope.scopeId : undefined,
+              profileScope?.scopeType === "shared_workspace" ? profileScope.scopeId : undefined];
+          }),
+        ].filter(Boolean));
+        const owner = desktopCloudAccount?.getOwner();
+        const hostScope = (instance?.workspaceId === workspaceId || thread?.workspaceId === workspaceId) && sharedIds.size === 1 && owner
+          ? desktopHostScopes.find(scope => scope.workspaceId === workspaceId && sharedIds.has(scope.sharedWorkspaceId)
+            && scope.userId === owner.ownerUserId && scope.clientId === config.clientId)
+          : undefined;
+        if (!hostScope || !desktopCloudAccount) return finish("DESKTOP_HOST_EVENT_SCOPE_REQUIRED");
+        if (currentClientHello?.capabilities?.scopedDesktopHostEventsV1 !== true) return finish("DESKTOP_HOST_EVENT_SERVER_UPGRADE_REQUIRED");
+        let scopedEvent: ClientToServerMessage = { ...outbound, hostScope };
+        if (outbound.t === "orchestration.event") {
+          const requirementId = instance?.intakeSnapshot.id;
+          if (!requirementId) return finish("DESKTOP_ORCHESTRATION_REQUIREMENT_REQUIRED");
+          const payload = JSON.parse(outbound.event.payloadJson);
+          if (!payload || typeof payload !== "object" || Array.isArray(payload)) return finish("DESKTOP_ORCHESTRATION_EVENT_INVALID");
+          scopedEvent = { ...outbound, hostScope, event: { ...outbound.event, payloadJson: JSON.stringify({ ...payload, requirementId }) } };
+        }
+        const sent = desktopCloudAccount.send(scopedEvent);
+        return sent.accepted ? sent : finish("DESKTOP_HOST_EVENT_SEND_REJECTED", sent.reason);
+      } catch (error) {
+        return finish("DESKTOP_HOST_EVENT_DELIVERY_FAILED", error);
       }
-    }
-    if (desktopLifecycle && outbound.t === "thread.queue.changed"
-      && isDesktopLocalThreadAssetExecution(config.clientId, workspaces, db.forWorkspace(outbound.workspaceId), outbound.threadId)) {
-      desktopLifecycle.publishEvent(outbound);
-      return { accepted: true, messageType: outbound.t, readyState: null, bufferedAmount: null,
-        bytes: 0, reason: null, queuedAt: Date.now(), callbackError: null };
     }
     if (outbound.t === "thread.history.cleaned" && !outbound.delivery && !fromRelay) {
       // 删除屏障已与 SQLite 删除同事务记录；正文及失效只能由授权 pump 发出。
@@ -1218,7 +1271,7 @@ async function main(options?: { apiKeyOverride?: unknown }) {
   const pendingReminderDirtyWorkspaces = new Set<WorkspaceId>();
   let reminderDirtyTimer: ReturnType<typeof setTimeout> | null = null;
 
-  /** 提醒先通知本机；云副本失败只撤销云连接，不影响已提交的本机提醒。 */
+  /** 先通知本机；云刷新标记的单条派发失败留在提醒投递边界。 */
   const flushReminderDirtyWorkspaces = (): void => {
     reminderDirtyTimer = null;
     const workspaceIds = [...pendingReminderDirtyWorkspaces];
@@ -1248,10 +1301,7 @@ async function main(options?: { apiKeyOverride?: unknown }) {
             code: "REMINDER_DIRTY_DISPATCH_REJECTED", requestId: `reminders:${workspaceId}`, workspaceId, reason: result.reason, readyState: result.readyState,
           } });
         } catch (error) { throw new AggregateError([result, error], "REMINDER_DIRTY_DISPATCH_LOG_FAILED", { cause: result }); }
-        if (desktopLifecycle && desktopCloudAccount) {
-          desktopCloudAccount.disconnect(Object.assign(new Error("提醒云端通知未被接受"), { code: "REMINDER_DIRTY_DISPATCH_REJECTED", workspaceId, reason: result.reason }));
-          continue;
-        }
+        if (desktopLifecycle) continue;
         throw result;
       }
       pendingReminderDirtyWorkspaces.delete(workspaceId);
@@ -1540,9 +1590,15 @@ async function main(options?: { apiKeyOverride?: unknown }) {
     const next = requireRelayPricingCatalogSnapshot(value);
     relayPricingCatalog = selectLatestRelayPricingCatalogSnapshot(relayPricingCatalog, next);
   };
-  /** 统一发送编排事件到 Server，供引擎和 API 内部启动流程复用。 */
+  /** 投递已持久化的编排事件，独立 Client 的传输失败保留实例定位。 */
   const emitOrchestrationToServer: NonNullable<ApiHandlerContext["emitOrchestration"]> = (workspaceId, event) => {
-    sendToServer({ t: "orchestration.event", workspaceId, event } satisfies ClientToServerMessage);
+    const result = sendToServer({ t: "orchestration.event", workspaceId, event } satisfies ClientToServerMessage);
+    if (!result.accepted && !desktopLifecycle) {
+      logger.warn("orchestration", "orchestration event delivery rejected", {
+        errorCode: "ORCHESTRATION_EVENT_DELIVERY_REJECTED", requestId: event.id, clientId: config.clientId,
+        workspaceId, instanceId: event.instanceId, rootCause: result.reason,
+      });
+    }
   };
   const controlledExperiments = new ControlledExperimentExecutor({
     db,
@@ -2638,6 +2694,12 @@ async function main(options?: { apiKeyOverride?: unknown }) {
           localEventRelay.activate(message.scopes, owner.generation); flushLocalEventRelay(); return;
         }
         if (message.t === "remote.data.demand") { applyRemoteDataDemand(message.demand, message.active); return; }
+        if (message.t === "desktop.hostEventRejected") {
+          logger.warn("desktop-cloud", "server rejected Host event", {
+            errorCode: message.errorCode, requestId: message.requestId, clientId: config.clientId, messageType: message.messageType,
+          });
+          return;
+        }
         if (message.t === "reminder.deliveryResult") { reminderDelivery.accept(message); return; }
         if (message.t === "conversation.event.relayDemand") {
           if (!localEventRelay || currentClientHello?.capabilities?.localCanonicalRelayOnDemandV1 !== true) throw new Error("CONVERSATION_RELAY_ON_DEMAND_REQUIRED");

@@ -28,7 +28,7 @@ import type { useSharedWorkspacesStore } from "../store/sharedWorkspaces";
 import type { UiStore } from "../store/ui";
 import type { WorkspacesStore } from "../store/workspaces";
 import { buildWorkspacesRefreshScopeKey } from "../store/workspaces";
-import { isWorkspaceClientOfflineError } from "../utils/clientOfflineNotice";
+import { isWorkspaceClientOfflineError, reportSharedHostReadRetirement } from "../utils/clientOfflineNotice";
 import { handleWorkspacePersistenceFailure } from "../utils/workspacePersistenceFailure";
 import { isFileMutationToolName, isWorkspaceMutatingToolName } from "../utils/toolActivity";
 import { isSharedWorkspaceSelectionId, resolveStickyWorkspaceSelection, workspaceIdMatchesCurrentSelection, workspaceIdsReferToSameWorkspace, workspaceSubscriptionMatchesSelection } from "../utils/workspaceId";
@@ -453,10 +453,12 @@ export function createWebSocketClient(deps: {
     notifyUser = true,
   ): void {
     const reason = error instanceof Error ? error.message : String(error);
-    const failure = error as { code?: unknown; details?: { requestId?: unknown; serverRequestId?: unknown } } | null;
+    const failure = error as { code?: unknown; requestId?: unknown; details?: { requestId?: unknown; serverRequestId?: unknown } } | null;
     context = { ...context, code: failure?.code ?? context.code ?? null,
-      requestId: failure?.details?.requestId ?? failure?.details?.serverRequestId ?? context.requestId ?? null };
+      requestId: failure?.details?.requestId ?? failure?.details?.serverRequestId ?? failure?.requestId ?? context.requestId ?? null };
     if (handleWorkspacePersistenceFailure(error, { workspaceId: context.workspaceId, operation: `ws.${logKey}` })) return;
+    if (deps.config.isDesktop && reportSharedHostReadRetirement(error, { workspaceId: context.workspaceId, operation: `ws.${logKey}`,
+      requestId: context.requestId, code: context.code, threadId: context.threadId })) return;
     if (isWorkspaceClientOfflineError(error)) {
       console.debug(`[ws.${logKey}.clientOffline]`, { ...context, reason });
       return;
@@ -948,7 +950,7 @@ export function createWebSocketClient(deps: {
         if (sharedWorkspaceSubscriptionWaiter && msg.requestId === sharedWorkspaceSubscriptionWaiter.requestId) {
           const waiter = sharedWorkspaceSubscriptionWaiter;
           sharedWorkspaceSubscriptionWaiter = null;
-          waiter.reject(new Error(msg.message));
+          waiter.reject(Object.assign(new Error(msg.message), { code: msg.errorCode, requestId: msg.requestId }));
           return;
         }
         // 服务端拒绝时，两侧订阅状态可能已经失配（例如重连窗口内激活在发订阅前就退出，

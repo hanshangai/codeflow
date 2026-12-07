@@ -71,6 +71,16 @@ test("输入框展示当前工作区引擎读取根因，加载和空目录有�
   assert.match(issue.value, /没有可用模型/);
 });
 
+test("引擎状态刷新保留 Host 连接退役的错误码和请求编号", async t => {
+  const engines = engineFixture(t);
+  globalThis.fetch = async () => new Response(JSON.stringify({ ok: false, code: "CLIENT_CONNECTION_RETIRED",
+    message: "client 连接已退役", details: { requestId: "retired-engine-read" },
+  }), { status: 409, headers: { "content-type": "application/json" } });
+  await assert.rejects(engines.refresh(ctx, "shared:target"), {
+    code: "CLIENT_CONNECTION_RETIRED", details: { requestId: "retired-engine-read" },
+  });
+});
+
 /** 执行设置面板真实 watcher，保留原 generation 与 fail 处理边界。 */
 function updateHarness(engines: ReturnType<typeof useEngineStore>) {
   const text = source("features/project-knowledge/components/knowledge-update-settings.vue");

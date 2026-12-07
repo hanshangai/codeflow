@@ -46,7 +46,7 @@ const emit = defineEmits<{
 const displayText = computed(() => props.item.role === "assistant"
   ? formatAssistantMessageText(props.item.text, props.item.format === "plain")
   : props.item.text);
-const showDelete = computed(() => props.canDelete && !String(props.item.id).startsWith("local_user_"));
+const showDelete = false;
 const config = useConfigStore();
 const workspaces = useWorkspacesStore();
 const { ctx } = useApiContext();

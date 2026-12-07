@@ -301,6 +301,11 @@ const authComponent = computed(() => {
       <DesktopWindowBar v-else />
       <DesktopMigrationBanner v-if="showDesktopMigrationBanner" @close="desktopMigrationBannerDismissed = true" />
       <WorkspacePersistenceNotice v-if="shell.config.isDesktop" :workspace-id="String(shell.config.workspaceId)" />
+      <p
+        v-if="shell.config.isDesktop && shell.config.connected && !isPublicSiteViewActive && !shell.isPaymentVerificationRoute && shell.presence.activeWorkspaceRuntimeState.kind === 'shared' && shell.presence.activeWorkspaceRuntimeState.status === 'offline'"
+        class="shared-host-offline-notice"
+        role="status"
+      >共享工作区主机暂时离线，恢复连接后会自动刷新。</p>
 
       <div v-if="shell.workspaceSwitching" class="app-workspace-switching">
         <a-spin size="large" tip="切换工作区..." />
@@ -376,6 +381,13 @@ const authComponent = computed(() => {
 </template>
 
 <style scoped>
+.shared-host-offline-notice {
+  margin: 0;
+  padding: 5px 16px;
+  color: var(--app-muted);
+  font-size: 13px;
+}
+
 .desktop-startup-loading { flex: 1 1 0; min-height: 0; display: grid; place-items: center; overflow: auto; padding: 24px; background: var(--app-bg); }
 .desktop-startup-loading--host-masked { visibility: hidden; }
 .desktop-startup-loading__content { width: min(100%, 480px); display: flex; flex-direction: column; align-items: center; gap: 20px; text-align: center; }

@@ -1,10 +1,26 @@
 import { message } from "ant-design-vue";
 import type { ActiveWorkspaceRuntimeState } from "../store/presence";
+import { isSharedWorkspaceSelectionId } from "./workspaceId";
 
 const WORKSPACE_CLIENT_OFFLINE_MESSAGE_KEY = "workspace-client-offline";
 const WORKSPACE_CLIENT_OFFLINE_NOTICE = "当前工作区 Client 未连接，连接后会自动恢复。";
 const WORKSPACE_CLIENT_OFFLINE_NOTICE_COOLDOWN_MS = 10_000;
 let lastWorkspaceClientOfflineNoticeAt = Number.NEGATIVE_INFINITY;
+
+/** 桌面共享后台读取由 Host 在线状态展示失败，同时保留原始请求关联。 */
+export function reportSharedHostReadRetirement(
+  error: unknown,
+  context: { workspaceId: unknown; operation: string; requestId?: unknown; code?: unknown; threadId?: unknown },
+): boolean {
+  const failure = error as { code?: unknown; requestId?: unknown; details?: { requestId?: unknown; serverRequestId?: unknown } } | null;
+  const code = failure?.code ?? context.code;
+  if (!isSharedWorkspaceSelectionId(String(context.workspaceId ?? "")) || code !== "CLIENT_CONNECTION_RETIRED") return false;
+  console.warn("[workspace.shared_host_read_retired]", {
+    ...context, code, requestId: failure?.details?.requestId ?? failure?.details?.serverRequestId ?? failure?.requestId ?? context.requestId ?? null,
+    rootCause: error instanceof Error ? error.message : String(error),
+  });
+  return true;
+}
 
 const WORKSPACE_OFFLINE_CODE = /^(?:CLIENT_OFFLINE|SHARED_WORKSPACE_HOST_UNAVAILABLE)$/u;
 const WORKSPACE_OFFLINE_TEXT = /CLIENT_OFFLINE|SHARED_WORKSPACE_HOST_UNAVAILABLE|client 未连接|client 未在线|请先连接 client|client\s*已?离线|客户端已离线|host client 未在线|host client 在请求下发前已切换/iu;

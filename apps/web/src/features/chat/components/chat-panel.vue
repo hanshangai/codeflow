@@ -23,7 +23,7 @@ import ChatWorkflowPanel from "./chat-workflow-panel.vue";
 import UserMessageFloat from "./user-message-float.vue";
 import { useThreadQueueStore } from "../../../store/threadQueue";
 import { usePresenceStore } from "../../../store/presence";
-import { handleWorkspaceClientOffline, isWorkspaceClientOfflineError } from "../../../utils/clientOfflineNotice";
+import { handleWorkspaceClientOffline, isWorkspaceClientOfflineError, reportSharedHostReadRetirement } from "../../../utils/clientOfflineNotice";
 import { handleWorkspacePersistenceFailure, isWorkspacePersistenceFailure } from "../../../utils/workspacePersistenceFailure";
 import ManagedServicesModal from "./managed-services-drawer.vue";
 import ChatComposer from "../../composer/components/chat-composer.vue";
@@ -1128,6 +1128,7 @@ watch(
     if (wsId && threadId) {
       void threadQueueStore.refresh(ctx.value, wsId, threadId).catch((error) => {
         if (isCancelledRequestError(error)) return;
+        if (config.isDesktop && reportSharedHostReadRetirement(error, { workspaceId: wsId, threadId, operation: "chat-panel.thread-queue" })) return;
         if (handleWorkspaceClientOffline(error, { scope: "chat-panel.thread-queue", workspaceId: wsId, threadId }, { notify: false })) return;
         if (handleWorkspacePersistenceFailure(error, { workspaceId: wsId, operation: "chat-panel.thread-queue" })) return;
         const details = isApiResultError(error) ? error.details as { requestId?: unknown } | undefined : undefined;

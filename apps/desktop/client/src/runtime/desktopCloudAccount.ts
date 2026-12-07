@@ -209,7 +209,10 @@ export function createDesktopCloudAccount(input: {
         const cause = context?.code && /^[A-Z][A-Z0-9_]{0,95}$/u.test(context.code) ? cloudConnectionError(context.code) : undefined;
         fail(attempt, cloudConnectionError("DESKTOP_CLOUD_TRANSPORT_FAILED", cause), network ? "network" : "revoked");
       },
+      /** 通知入队拒绝由 send 返回给原调用者，传输失败仍由连接所有者处理。 */
       onDeliveryFailure(failure) {
+        if (failure.phase === "queue_overflow" && (failure.messageType === "orchestration.event"
+          || failure.messageType === "thread.queue.changed" || failure.messageType === "reminders.changed")) return;
         fail(attempt, cloudConnectionError("DESKTOP_CLOUD_DELIVERY_FAILED", cloudConnectionError(`WS_DELIVERY_${failure.phase.toUpperCase()}`)),
           failure.phase === "socket_closed" ? "network" : "revoked");
       },

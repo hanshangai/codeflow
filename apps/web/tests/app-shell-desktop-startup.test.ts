@@ -48,6 +48,10 @@ function fixture(t: test.TestContext, options: { workspaces?: number; failure?: 
   const refreshAfterConnect = shell.body!.statements.find(statement => ts.isFunctionDeclaration(statement)
     && statement.name?.text === "refreshWorkspaceListAfterConnect");
   assert.ok(refreshAfterConnect);
+  const notices = ts.createSourceFile("clientOfflineNotice.ts", readFileSync(new URL("../src/utils/clientOfflineNotice.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest);
+  const reportRetirement = notices.statements.find(statement => ts.isFunctionDeclaration(statement)
+    && statement.name?.text === "reportSharedHostReadRetirement");
+  assert.ok(reportRetirement);
   const workspaces = options.realDirectory ? useWorkspacesStore() : { get workspaces() { return Array.from({ length: options.workspaces ?? 1 }); },
     /** 首次本地目录与账号聚合有独立故障，防止测试隐藏启动耦合。 */
     refresh: async (_ctx?: unknown, opts?: { localOnly?: boolean }) => {
@@ -57,9 +61,9 @@ function fixture(t: test.TestContext, options: { workspaces?: number; failure?: 
     } };
   const feedback = { error: () => events.push("error") };
   const diagnostics = { error: (...args: unknown[]) => { logs.push(args); }, warn: (...args: unknown[]) => { logs.push(args); } };
-  const refreshWorkspaceList = new Function("config", "workspaces", "ctx", "ensureWorkspaceSelectionStable", "fetchClientVersionInfo", "isCancelledRequestError", "handleWorkspaceClientOffline", "handleWorkspacePersistenceFailure", "console", "message", "desktopStartupComplete", "presence",
-    ts.transpile(`${refreshAfterConnect.getText(ast)}\nreturn refreshWorkspaceListAfterConnect;`, { target: ts.ScriptTarget.ES2022 }))(
-    config, workspaces, { value: {} }, () => {}, async () => {}, isCancelledRequestError, () => false, () => false, diagnostics, feedback, startupComplete, presence);
+  const refreshWorkspaceList = new Function("config", "workspaces", "ctx", "ensureWorkspaceSelectionStable", "fetchClientVersionInfo", "isCancelledRequestError", "handleWorkspaceClientOffline", "handleWorkspacePersistenceFailure", "console", "message", "desktopStartupComplete", "presence", "isSharedWorkspaceSelectionId",
+    ts.transpile(`${reportRetirement.getText(notices).replace(/^export /u, "")}\n${refreshAfterConnect.getText(ast)}\nreturn refreshWorkspaceListAfterConnect;`, { target: ts.ScriptTarget.ES2022 }))(
+    config, workspaces, { value: {} }, () => {}, async () => {}, isCancelledRequestError, () => false, () => false, diagnostics, feedback, startupComplete, presence, (workspaceId: string) => workspaceId.startsWith("shared:"));
   let poll!: () => void;
   let dispose!: () => void;
   const intervals: number[] = [];
@@ -109,6 +113,19 @@ test("首次本地加载成功后云列表失败应明确提示，但不把本�
   assert.equal(f.refreshes(), 2);
   await f.poll();
   assert.equal(f.refreshes(), 2, "云失败不应令首次初始化在轮询中反复重跑");
+});
+
+test("共享工作区后台刷新遇到连接退役时呈现行内状态", async t => {
+  const failure = Object.assign(new Error("client connection retired"), { code: "CLIENT_CONNECTION_RETIRED", details: { requestId: "retired-read" } });
+  const f = fixture(t, { cloudFailure: failure });
+  f.config.workspaceId = "shared:test";
+  f.config.connected = true;
+  f.presence.activeWorkspaceRuntimeState = { kind: "shared", status: "offline" };
+  await f.settle(); f.release(); await f.poll();
+  assert.equal(f.events.includes("error"), false);
+  assert.ok(f.logs.some(log => JSON.stringify(log).includes("retired-read")));
+  const standard = readFileSync(new URL("../src/standard-app.vue", import.meta.url), "utf8");
+  assert.match(standard, /activeWorkspaceRuntimeState\.status === 'offline'"\s+class="shared-host-offline-notice"\s+role="status"/u);
 });
 
 test("云端先连上不能提前激活桌面工作区或绕过本机首次加载", async t => {

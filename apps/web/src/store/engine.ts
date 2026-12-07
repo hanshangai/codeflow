@@ -2,7 +2,7 @@ import { defineStore } from "pinia";
 import { type EngineCustomModelsByEngine, type EngineStatus, type EngineType } from "@codeflowai/shared";
 
 import type { ApiRequestContext } from "../api/request";
-import { isCancelledRequestError } from "../api/request";
+import { createApiResultError, isCancelledRequestError } from "../api/request";
 import { getEnginesStatus } from "../api/engines";
 import { mergeEngineStatusAfterDetection } from "../utils/engineAvailability";
 import { getDesktopBridge, resolveDesktopApiRequest } from "../services/desktop";
@@ -52,7 +52,7 @@ export const useEngineStore = defineStore("engine", {
     },
   },
   actions: {
-    /** 刷新实际执行端状态；失败保留可见错误态并向调用方抛出。 */
+    /** 刷新实际执行端状态；失败保留可见错误态与结构化诊断。 */
     async refresh(ctx: ApiRequestContext, workspaceId?: string, opts?: { signal?: AbortSignal; shouldApply?: () => boolean }): Promise<void> {
       const key = normalizeEngineWorkspaceKey(workspaceId);
       const localModels = Boolean(getDesktopBridge() && resolveDesktopApiRequest({ method: "GET", path: `/api/engines/status?workspaceId=${encodeURIComponent(key)}` }, ctx.desktopClientId));
@@ -71,7 +71,7 @@ export const useEngineStore = defineStore("engine", {
       };
       try {
         const res = await getEnginesStatus(ctx, workspaceId, { signal: opts?.signal });
-        if (!res.ok) throw new Error(res.message);
+        if (!res.ok) throw createApiResultError(res);
         if (this.refreshGenerationByWorkspace[key] !== requestGeneration) return;
         const now = Date.now();
         const previousByType = buildEngineTypeMap(previousEngines);

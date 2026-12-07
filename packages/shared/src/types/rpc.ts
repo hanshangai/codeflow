@@ -108,7 +108,7 @@ export type ClientToServerMessage =
   | { t: "conversation.event"; event: ConversationEventInput }
   | { t: "conversation.event.relay"; events: ConversationEventEnvelope[]; delivery?: ConversationRelayDelivery }
   | { t: "conversation.event.relayReady"; ready: ConversationRelayReady }
-  | { t: "orchestration.event"; workspaceId: WorkspaceId; event: OrchestrationEventRecord }
+  | { t: "orchestration.event"; workspaceId: WorkspaceId; event: OrchestrationEventRecord; hostScope?: Extract<ConversationRelayScope, { kind?: "shared" }> }
   | { t: "reminders.changed"; workspaceId: WorkspaceId }
   | { t: "reminder.actionNotification"; notification: ReminderActionNotificationPayload; requestId?: string }
   | { t: "reminder.completionNotification"; notification: ReminderCompletionNotificationPayload; requestId?: string }
@@ -118,7 +118,7 @@ export type ClientToServerMessage =
   | { t: "sharedWorkspace.host.heartbeat"; message: SharedWorkspaceHostHeartbeatMessage }
   | { t: "sharedWorkspace.route.ack"; message: SharedWorkspaceHostRouteAckMessage }
   | { t: "sharedWorkspace.route.result"; message: SharedWorkspaceHostRouteResultMessage }
-  | { t: "thread.queue.changed"; workspaceId: WorkspaceId; threadId: ThreadId; reason: ThreadQueueChangedReason }
+  | { t: "thread.queue.changed"; workspaceId: WorkspaceId; threadId: ThreadId; reason: ThreadQueueChangedReason; hostScope?: Extract<ConversationRelayScope, { kind?: "shared" }> }
   /** Client 本地改动了引擎 Key（如首次启动自动启用内置中转）；引擎 Key 不区分工作区，Web 收到后刷新自己的 Key 列表。 */
   | { t: "engineKeys.changed" }
   | {
@@ -144,11 +144,12 @@ export type ServerToClientMessage =
     accessContext?: AccessContext | null;
     deployment?: DeploymentInfo;
     relayPricingCatalog?: RelayPricingCatalogSnapshot;
-    capabilities?: { hostRpcHttpLongPoll?: boolean; hostRpcHttpSessionId?: string; localCanonicalRelayV1?: boolean; localCanonicalRelayOnDemandV1?: boolean; remoteDataDemandV1?: boolean; desktopLocalRuntimeV1?: boolean };
+    capabilities?: { hostRpcHttpLongPoll?: boolean; hostRpcHttpSessionId?: string; localCanonicalRelayV1?: boolean; localCanonicalRelayOnDemandV1?: boolean; remoteDataDemandV1?: boolean; desktopLocalRuntimeV1?: boolean; scopedDesktopHostEventsV1?: boolean };
   }
   | { t: "relay.pricing.updated"; catalog: RelayPricingCatalogSnapshot }
   | { t: "conversation.eventAck"; event: ConversationEventEnvelope }
   | { t: "conversation.event.relayScopes"; scopes: ConversationRelayScope[] }
+  | { t: "desktop.hostEventRejected"; messageType: "orchestration.event" | "thread.queue.changed"; requestId: string; errorCode: "DESKTOP_HOST_EVENT_REJECTED" }
   | { t: "conversation.event.relayDemand"; demand: ConversationRelayDemand; active: boolean }
   | { t: "remote.data.demand"; demand: RemoteDataDemand; active: boolean }
   | { t: "reminder.deliveryResult"; requestId: string; ok: true }

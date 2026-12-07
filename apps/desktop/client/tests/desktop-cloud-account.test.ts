@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { WebSocketServer, type WebSocket } from "ws";
 import { createDesktopCloudAccount } from "../src/runtime/desktopCloudAccount.js";
+import { WsTransport } from "../src/transport/wsTransport.js";
 import { executeDesktopApiRequest } from "../src/app/executeDesktopApiRequest.js";
 import type { ApiHandlerContext } from "../src/app/handleApiRequest.js";
 import { readFileSync } from "node:fs";
@@ -114,6 +115,29 @@ async function fixture(t: test.TestContext) {
     setMalformedHttpBody(status: number, rawBody: string) { httpFailure = { status, rawBody }; },
   };
 }
+
+test("桌面 Host 单条通知队列溢出显式失败，账号连接仍可用", async t => {
+  const f = await fixture(t);
+  const linked = f.runtime.link({ serverOrigin: f.origin, sessionToken: "token-A" });
+  const socket = await f.waitHello("token-A");
+  f.ack(socket, "A");
+  await linked;
+
+  const sendJson = WsTransport.prototype.sendJson;
+  t.mock.method(WsTransport.prototype, "sendJson", function (this: WsTransport, message: Parameters<WsTransport["sendJson"]>[0]) {
+    // 在真实队列入口限制本次帧大小，避免制造数百 MB 的待发消息。
+    const transport = this as unknown as { maxQueuedBytes: number };
+    const previous = transport.maxQueuedBytes;
+    transport.maxQueuedBytes = 1;
+    try { return sendJson.call(this, message); }
+    finally { transport.maxQueuedBytes = previous; }
+  });
+  const result = f.runtime.send({ t: "reminders.changed", workspaceId: "workspace" as never });
+  assert.equal(result.accepted, false);
+  assert.match(result.reason ?? "", /queue overflow/u);
+  assert.equal(f.runtime.snapshot().status, "linked");
+  assert.deepEqual(f.failures, []);
+});
 
 test("HTTP共享回填先到时等待WS当前授权，授权应用完成前不执行且保持云连接", { timeout: 3_000 }, async t => {
   const f = await fixture(t);
