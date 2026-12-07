@@ -379,7 +379,7 @@ watch(() => form.supportedReasoningEfforts.slice(), (efforts) => {
   <section class="custom-models">
     <a-alert
       v-if="disabledReason && !props.hideDisabledReasonAlert"
-      class="custom-models__notice"
+      class="custom-models__notice settings-inline-note"
       type="info"
       show-icon
       :message="disabledReason"

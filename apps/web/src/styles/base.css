@@ -28,6 +28,30 @@ body {
   height: fit-content;
 }
 
+.ant-alert.ant-alert-info.settings-inline-note {
+  width: fit-content;
+  max-width: 100%;
+  padding: 4px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--app-text);
+}
+
+.ant-alert.ant-alert-info.settings-inline-note .ant-alert-icon {
+  color: var(--app-accent);
+}
+
+.ant-alert.ant-alert-info.settings-inline-note .ant-alert-message,
+.ant-alert.ant-alert-info.settings-inline-note .ant-alert-description {
+  color: inherit;
+  line-height: 1.5;
+}
+
+.ant-alert.ant-alert-info.settings-inline-note .ant-alert-description {
+  margin-top: 2px;
+}
+
 a {
   color: var(--app-accent);
   text-decoration: none;

@@ -871,7 +871,7 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
   <div class="ek-panel" :class="{ 'ek-panel--h5': props.surface === 'h5', 'ek-panel--fill': props.fillHeight }">
     <a-alert
       v-if="disabledReason && !props.hideDisabledReasonAlert"
-      class="ek-panel__notice"
+      class="ek-panel__notice settings-inline-note"
       type="info"
       show-icon
       :message="disabledReason"

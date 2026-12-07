@@ -580,7 +580,7 @@ watch(() => [configStore.serverWsOrigin, configStore.sessionToken, configStore.u
   <div class="swupd" :class="{ 'swupd--compact': compact }">
     <a-alert
       v-if="isCurrentSharedWorkspace"
-      class="swupd__notice"
+      class="swupd__notice settings-inline-note"
       type="info"
       show-icon
       message="共享工作区不支持大模型 CLI 更新"

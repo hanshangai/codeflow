@@ -178,14 +178,14 @@ watch(
   <div class="codeflowai-cfg">
     <a-alert
       v-if="!canAccessConfig"
-      class="codeflowai-cfg__notice"
+      class="codeflowai-cfg__notice settings-inline-note"
       type="info"
       show-icon
       :message="CONFIG_UNAVAILABLE_MESSAGE"
     />
     <a-alert
       v-else-if="isSharedWorkspace"
-      class="codeflowai-cfg__notice"
+      class="codeflowai-cfg__notice settings-inline-note"
       :type="canMaintainSharedHostConfig ? 'success' : 'info'"
       show-icon
       :message="canMaintainSharedHostConfig ? '正在维护共享工作区 Host 配置' : '共享工作区的基础配置由 Host 管理员维护'"

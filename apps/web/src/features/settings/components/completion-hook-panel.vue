@@ -404,6 +404,7 @@ watch(() => props.active, (active) => { if (active) void load(); });
   <div class="completion-hook">
     <a-alert
       v-if="!canUse"
+      class="settings-inline-note"
       type="info"
       show-icon
       message="会话钩子只在本机桌面 Client 或本机工作区可用"

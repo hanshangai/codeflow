@@ -267,7 +267,7 @@ onUnmounted(() => { disposed = true; activation++; });
       <div v-if="detailsLoading && !details" class="desktop-update-panel__version-loading" role="status">正在读取版本…</div>
     </div>
 
-    <a-alert v-if="capabilityNotice" type="info" show-icon :message="capabilityNotice" />
+    <a-alert v-if="capabilityNotice" class="settings-inline-note" type="info" show-icon :message="capabilityNotice" />
     <a-alert v-if="detailsError" type="error" show-icon :message="detailsError" :description="details ? '下方保留上次读取的详情，本次刷新失败。' : undefined" />
     <a-alert v-if="actionError" type="error" show-icon :message="actionError">
       <template #action>
