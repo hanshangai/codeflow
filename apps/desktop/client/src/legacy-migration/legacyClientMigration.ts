@@ -308,7 +308,7 @@ export async function migrateLegacyClientMigration(input: Input, dependencies: L
     if (!journal.snapshotsReady) {
       journal.stage = 'snapshot'; journal.snapshotGeneration = crypto.randomUUID(); writeJournal(input, journal);
       const generation = snapshotDirectory(input, journal); fs.mkdirSync(generation);
-      snapshot(journal.source.dbPath, path.join(generation, 'source-application.db'));
+      snapshot(journal.source.dbPath, path.join(generation, 'source-application.db'), true);
       fs.copyFileSync(`${journal.source.dbPath}.meta.json`, path.join(generation, 'source-application.meta.json'), fs.constants.COPYFILE_EXCL);
       syncFile(path.join(generation, 'source-application.meta.json'));
       for (let index = 0; index < journal.source.workspaces.length; index++) {
@@ -319,7 +319,7 @@ export async function migrateLegacyClientMigration(input: Input, dependencies: L
             const original = `${work.workspaceDbPath}${suffix}`, archived = path.join(generation, `original-workspace-${index}.db${suffix}`);
             if (exists(original) && !exists(archived)) { assertFile(original); fs.copyFileSync(original, archived, fs.constants.COPYFILE_EXCL); syncFile(archived); }
           }
-          snapshot(work.workspaceDbPath, path.join(generation, `source-workspace-${index}.db`));
+          snapshot(work.workspaceDbPath, path.join(generation, `source-workspace-${index}.db`), true);
         }
         progress(dependencies, 'snapshot', index + 1, journal.source.workspaces.length, journal);
         await yieldLoop();
@@ -636,13 +636,14 @@ async function stopLegacyOwner(source: Source, dependencies: LegacyClientMigrati
 }
 
 /** SQLite 自身生成含 WAL 已提交内容的一致性副本；已存在归档只接受完整有效库。 */
-function snapshot(source: string, target: string): void {
+/** 归档 SQLite 原库；仅工作区源快照允许可识别的孤儿行等待转换副本清理。 */
+function snapshot(source: string, target: string, allowMissingParents = false): void {
   assertFile(source);
-  if (exists(target)) { withDatabase(target, true, db => integrity(db, true)); return; }
+  if (exists(target)) { withDatabase(target, true, db => integrity(db, allowMissingParents)); return; }
   const temporary = `${target}.snapshot`;
   if (exists(temporary)) fs.unlinkSync(temporary);
-  withDatabase(source, true, db => { integrity(db, true); db.prepare('VACUUM INTO ?').run(temporary); });
-  withDatabase(temporary, true, db => integrity(db, true)); syncFile(temporary); fs.renameSync(temporary, target); syncDirectory(path.dirname(target));
+  withDatabase(source, true, db => { integrity(db, allowMissingParents); db.prepare('VACUUM INTO ?').run(temporary); });
+  withDatabase(temporary, true, db => integrity(db, allowMissingParents)); syncFile(temporary); fs.renameSync(temporary, target); syncDirectory(path.dirname(target));
 }
 
 /** 使用现有 schema 转换快照；覆盖基线固定取原始归档，不接纳中断后的来源写入。 */
@@ -683,6 +684,7 @@ async function convertSnapshots(input: Input, journal: Journal, dependencies: Le
     const mapping = new Map(journal.source.workspaces.map(work => [String(work.id), mappedWorkspaceId(work.id, journal.source.sourceClientId, input.targetClientId)]));
     const targetWorkspaceIds = new Set(mapping.values());
     let highWater = Math.max(validCounter(metaValue(app, 'event_seq')), referenceHighWater(app));
+    for (const table of CACHE_TABLES) app.prepare(`DELETE FROM ${quote(table)}`).run();
     app.pragma('foreign_keys = OFF');
     try {
       for (const [oldId, newId] of mapping) new WorkspaceRepo(app).migrateWorkspaceId(oldId as WorkspaceId, newId as WorkspaceId);
@@ -1107,7 +1109,10 @@ async function rewriteBusinessReferences(db: SqliteDb, mapping: Map<string, stri
         if (!row) fail('SOURCE_IDENTITY_CHANGED', { table, recordId: String(migration_rowid), reason: 'rewrite_row_missing' });
         for (const column of jsonColumns) {
           const raw = row[column]; if (raw === null || raw === undefined || raw === '') continue;
-          let value: any; try { value = JSON.parse(raw); } catch (error) { throw migrationError('SOURCE_JSON_INVALID', error); }
+          let value: any; try { value = JSON.parse(raw); } catch (error) {
+            throw migrationError('SOURCE_JSON_INVALID', error, { phase: 'rewrite_references', table,
+              recordId: String(row.migration_rowid), reason: 'invalid_json' });
+          }
           if (table === 'orch_node_attempts' && column === 'submission_json'
             && hashOrchNodeAttemptSubmission(value).submissionHash !== row.submission_hash) fail('SOURCE_SUBMISSION_HASH_INVALID');
           if (table === 'code_attribution_outbox' && column === 'payload_json') {
@@ -1394,18 +1399,22 @@ function verifyArtifactFiles(db: SqliteDb, workspaceId: string, workspacePath: s
       recordSkipped({ workspaceId, table: 'orch_artifact_files', recordId: migrationRecordId(db, 'orch_artifact_files', row, row.migration_rowid),
         reason: 'missing_file', rootCauseCode: SKIP_CAUSES.missing_file });
     }
-    const partial: Row[] = [];
+    /** 旧库中无文件索引的产物仍可能只在主记录保存工作区路径。 */
+    const partial: Array<{ row: Row; published: boolean; staging: boolean; publishedFile: string | null; stagedFile: string | null }> = [];
     for (const row of db.prepare(`SELECT rowid AS migration_rowid,id,staging_path,published_path FROM orch_artifacts
       WHERE staging_path IS NOT NULL OR published_path IS NOT NULL`).iterate() as IterableIterator<Row>) {
-      const published = Boolean(row.published_path && !resolveExisting(row.published_path));
-      const staging = Boolean(row.staging_path && !resolveExisting(row.staging_path));
-      if (published || staging) partial.push({ ...row, published, staging });
+      const publishedFile = resolveExisting(row.published_path), stagedFile = resolveExisting(row.staging_path);
+      const published = Boolean(row.published_path && !publishedFile), staging = Boolean(row.staging_path && !stagedFile);
+      if (published || staging) partial.push({ row, published, staging, publishedFile, stagedFile });
     }
     const updateArtifact = db.prepare(`UPDATE orch_artifacts SET
       published_path=CASE WHEN ? THEN NULL ELSE published_path END,
-      staging_path=CASE WHEN ? THEN NULL ELSE staging_path END WHERE id=?`);
-    for (const row of partial) {
-      updateArtifact.run(Number(row.published), Number(row.staging), row.id);
+      staging_path=CASE WHEN ? THEN NULL ELSE staging_path END,
+      workspace_status=CASE WHEN ? THEN 'none' WHEN ? THEN 'staging' ELSE workspace_status END WHERE id=?`);
+    for (const item of partial) {
+      const { row, published, staging } = item;
+      updateArtifact.run(Number(published), Number(staging), !item.publishedFile && !item.stagedFile ? 1 : 0,
+        published && Boolean(item.stagedFile) ? 1 : 0, row.id);
       recordSkipped({ workspaceId, table: 'orch_artifacts', recordId: migrationRecordId(db, 'orch_artifacts', row, row.migration_rowid),
         reason: 'missing_file', rootCauseCode: SKIP_CAUSES.missing_file });
     }
@@ -2058,8 +2067,13 @@ function integrity(db: SqliteDb, allowMissingParents = false): void {
   const result = db.pragma('integrity_check', { simple: true }), foreignKeys = db.prepare('PRAGMA foreign_key_check').all() as Row[];
   if (result !== 'ok' || foreignKeys.some(row => !allowMissingParents
     || ![...WORKSPACE_TABLES, ...CACHE_TABLES].includes(row.table) || !Number.isSafeInteger(row.rowid))) {
+    const first = foreignKeys[0];
+    const context: LegacyClientMigrationContext = result !== 'ok'
+      ? { phase: 'integrity', reason: 'sqlite_integrity_check' }
+      : { phase: 'integrity', reason: 'foreign_key_check', table: String(first?.table ?? 'unknown'),
+        ...(Number.isSafeInteger(first?.rowid) ? { recordId: String(first.rowid) } : {}) };
     process.stderr.write(JSON.stringify({ diagnostic: 'MIGRATION_INTEGRITY_FIXTURE', check: result, foreignKeys: foreignKeys.slice(0, 10) }) + '\n');
-    throw Object.assign(migrationError('SOURCE_INTEGRITY_INVALID'), { check: result, foreignKeys: foreignKeys.slice(0, 10) });
+    throw Object.assign(migrationError('SOURCE_INTEGRITY_INVALID', undefined, context), { check: result, foreignKeys: foreignKeys.slice(0, 10) });
   }
 }
 /** 返回实际表清单，SQLite 自有 sequence 不属于迁移业务。 */

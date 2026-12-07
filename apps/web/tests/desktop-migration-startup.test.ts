@@ -49,9 +49,9 @@ function setup(status: "restored" | "cancelled" | "failed", realConfig?: ReturnT
     async acknowledgeMigrationAccount() { await migration?.acknowledgeAccount(); acknowledgements++; } };
   const code = ts.transpileModule(script, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
   const exposed = {} as { error: () => string | null; showNotice: () => boolean; deferredNotice: () => string | null; openLogin: () => void;
-    dismiss: () => void; label: () => string; progress: () => string | null };
+    dismiss: () => void; label: () => string; progress: () => string | null; failureDetails: () => string | null };
   const errors: unknown[] = [];
-  vm.runInNewContext(code + '\nexports.error = () => actionError.value; exports.showNotice = () => showAccountNotice.value; exports.deferredNotice = () => deferredMigrationNotice.value; exports.openLogin = openAccountLogin; exports.dismiss = dismissAccountNotice; exports.label = () => stageLabel.value; exports.progress = () => progressDetail.value;', { exports: exposed, URL,
+  vm.runInNewContext(code + '\nexports.error = () => actionError.value; exports.showNotice = () => showAccountNotice.value; exports.deferredNotice = () => deferredMigrationNotice.value; exports.openLogin = openAccountLogin; exports.dismiss = dismissAccountNotice; exports.label = () => stageLabel.value; exports.progress = () => progressDetail.value; exports.failureDetails = () => failureDetails.value;', { exports: exposed, URL,
     console: { error: (...args: unknown[]) => { errors.push(args); }, warn: (...args: unknown[]) => { errors.push(args); } },
     defineEmits: () => (event: string) => { if (event === "ready") ready++; },
     defineProps: () => ({ startupLabel }),
@@ -65,8 +65,30 @@ function setup(status: "restored" | "cancelled" | "failed", realConfig?: ReturnT
     } });
   return { config, state, takeStarted, progress: exposed.progress, run: () => mounted(), send: (value: DesktopMigrationState) => listener(value), resolveTake,
     error: exposed.error, showNotice: exposed.showNotice, deferredNotice: exposed.deferredNotice,
-    openLogin: exposed.openLogin, dismiss: exposed.dismiss, label: exposed.label, errors, counts: () => ({ acknowledgements, ready, takes }) };
+    openLogin: exposed.openLogin, dismiss: exposed.dismiss, label: exposed.label, failureDetails: exposed.failureDetails,
+    errors, counts: () => ({ acknowledgements, ready, takes }) };
 }
+
+test("启动迁移失败说明展示阶段、根因码和记录定位", async () => {
+  const state: DesktopMigrationState = { status: "failed", migrationId: "migration-1", candidateId: "source-1", workspaceCount: 2,
+    stage: "verify", completed: 1, total: 2, errorCode: "SOURCE_BLOB_INVALID", message: "附件正文校验失败，原数据保留。",
+    errorDetails: { rootCauseCode: "ENOENT", phase: "attachments", workspaceId: "old-client:one",
+      threadId: "thread-7", table: "thread_draft_attachments", recordId: "attachment-2", reason: "missing_blob" },
+    account: { status: "not_requested", errorCode: null, message: null } };
+  const f = setup("failed", undefined, { snapshot: () => state, subscribe: () => () => {} } as unknown as ReturnType<typeof createLegacyClientMigration>);
+  await f.run();
+  assert.match(f.failureDetails() ?? "", /SOURCE_BLOB_INVALID/u);
+  assert.match(f.failureDetails() ?? "", /ENOENT/u);
+  assert.match(f.failureDetails() ?? "", /thread-7/u);
+  f.send({ ...state, errorDetails: { ...state.errorDetails, workspaceId: "D:/private/secret.md" } });
+  assert.doesNotMatch(f.failureDetails() ?? "", /D:\/private/u);
+  f.send({ ...state, errorDetails: { ...state.errorDetails, secondaryErrorCode: "SOURCE_ACCOUNT_UNRESOLVED",
+    secondary_requestId: "retry-discovery-request" } });
+  assert.match(f.failureDetails() ?? "", /续迁检查错误码 SOURCE_ACCOUNT_UNRESOLVED/u);
+  assert.match(f.failureDetails() ?? "", /续迁检查请求编号 retry-discovery-request/u);
+  const source = fs.readFileSync(new URL("../src/features/desktop/components/desktop-migration-startup.vue", import.meta.url), "utf8");
+  assert.match(source, /:description="failureDetails"/u);
+});
 
 test("可见启动层显示工作台的真实升级阶段，不被迁移完成态隐藏", async () => {
   const f = setup("cancelled", undefined, undefined, "正在切换新版本");

@@ -599,6 +599,62 @@ test("迁移失败保留屏障，错误状态可见，同任务重试不生成�
   assert.equal(ids[0], ids[1]);
 });
 
+test("续迁检查失败时，最终错误状态同时保留两次失败的错误码和根因请求编号", async t => {
+  let discoveries = 0;
+  const f = await fixture(t, async request => {
+    if (request.action === "discover") {
+      if (++discoveries === 1) return { candidateId: "source-1", workspaceCount: 1 };
+      throw Object.assign(new Error("账号服务不可用"), { code: "SOURCE_ACCOUNT_UNRESOLVED", context: {
+        requestId: "retry-discovery-request", phase: "account_context",
+      } });
+    }
+    throw Object.assign(new Error("产物引用损坏"), { code: "SOURCE_ARTIFACT_INVALID", context: {
+      phase: "artifacts", recordId: "artifact-file-9",
+    } });
+  });
+  await fs.writeFile(path.join(f.dataDir, "legacy-client-migration-journal.json"), "{}");
+  const migration = createLegacyClientMigration(f), preparing = migration.prepare();
+  await migration.whenDiscovered();
+  await assert.rejects(migration.start("source-1"));
+  const state = migration.snapshot();
+  assert.equal(state.errorCode, "MIGRATION_DEFER_CHECK_FAILED");
+  assert.equal(state.errorDetails?.primaryErrorCode, "SOURCE_ARTIFACT_INVALID");
+  assert.equal(state.errorDetails?.secondaryErrorCode, "SOURCE_ACCOUNT_UNRESOLVED");
+  assert.equal(state.errorDetails?.secondary_requestId, "retry-discovery-request");
+  assert.match(state.message ?? "", /续迁检查错误码：SOURCE_ACCOUNT_UNRESOLVED/u);
+  await migration.stop();
+  await assert.rejects(preparing, /MIGRATION_STOPPED/u);
+});
+
+test("迁移失败状态和诊断日志显示安全错误原因与记录上下文", async t => {
+  const f = await fixture(t, async request => {
+    if (request.action === "discover") return { candidateId: "source-1", workspaceCount: 4 };
+    throw Object.assign(new Error("旧 Client 数据迁移失败，原数据保留。"), {
+      code: "SOURCE_ARTIFACT_INVALID", context: {
+        rootCauseCode: "ENOENT", phase: "artifacts", workspaceId: "old-client:one", table: "orch_artifact_files",
+        recordId: "artifact-file-7", reason: "missing_file", expectedSize: 512, actualSize: 0,
+        rootCauseType: "D:/private/secret.md", apiKey: "must-not-leak", sourcePath: "D:/private/secret.md",
+      },
+    });
+  });
+  const migration = createLegacyClientMigration(f), waiting = migration.prepare();
+  await migration.whenDiscovered();
+  await assert.rejects(migration.start("source-1"));
+  const state = migration.snapshot();
+  assert.equal(state.status, "failed");
+  assert.equal(state.errorCode, "SOURCE_ARTIFACT_INVALID");
+  assert.match(state.message ?? "", /产物文件缺失/u);
+  assert.deepEqual(state.errorDetails, { rootCauseCode: "ENOENT", rootCauseType: "Error", phase: "artifacts", workspaceId: "old-client:one",
+    table: "orch_artifact_files", recordId: "artifact-file-7", reason: "missing_file", expectedSize: 512, actualSize: 0 });
+  const log = (await fs.readFile(path.join(f.dataDir, "logs", "legacy-client-migration.jsonl"), "utf8")).trim()
+    .split("\n").map(line => JSON.parse(line)).find(entry => entry.errorCode === "SOURCE_ARTIFACT_INVALID");
+  assert.equal(log.rootCauseCode, "ENOENT");
+  assert.equal(log.context.recordId, "artifact-file-7");
+  assert.doesNotMatch(JSON.stringify({ state, log }), /must-not-leak|D:\/private/u);
+  await migration.defer();
+  await waiting;
+});
+
 test("迁移进度保留表名和工作量，相同位置只记录一次日志", async t => {
   const detail = { phase: "presentation", table: "conversation_events", workspaceIndex: 1,
     threadIndex: 4, threadCount: 37, processed: 1_024, elapsedMs: 14_000 };
@@ -624,7 +680,7 @@ test("迁移进度保留表名和工作量，相同位置只记录一次日志",
 test("HTTP 网络诊断白名单穿过宿主 Worker IPC，记录 Server request ID 且丢弃正文", async t => {
   const f = await fixture(t, async () => { assert.fail("use the real Worker owner"); });
   const context = { requestId: "client-http-request", serverRequestId: "server-http-request", phase: "account_auth", method: "POST",
-    endpoint: "/api/account/auth/client-migration", status: 503, retryAfter: "5",
+    endpoint: "/api/account/auth/client-migration", status: 503, retryAfter: "5", rootCauseCode: "ETIMEDOUT", rootCauseType: "Error",
     remoteCode: "CLIENT_MIGRATION_UNAVAILABLE", transportCode: "DESKTOP_UPDATE_HTTP_FAILED" };
   const spawnWorker = () => {
     const worker = Object.assign(new EventEmitter(), {
@@ -634,7 +690,7 @@ test("HTTP 网络诊断白名单穿过宿主 Worker IPC，记录 Server request 
         setImmediate(() => {
           if (request.action === "discover") worker.emit("message", { type: "result", result: { candidateId: "source-1", workspaceCount: 1 } });
           else {
-            worker.emit("message", { type: "progress", progress: { stage: "completed", completed: 2, total: 2 } });
+            worker.emit("message", { type: "progress", progress: { stage: "verify", completed: 1, total: 2 } });
             worker.emit("message", { type: "error", error: { code: "CLIENT_MIGRATION_UNAVAILABLE", message: "request failed",
               context: { ...context, responseBody: "PRIVATE_RESPONSE_BODY", apiKey: "PRIVATE_API_KEY" } } });
           }
@@ -659,7 +715,8 @@ test("HTTP 网络诊断白名单穿过宿主 Worker IPC，记录 Server request 
   await assert.rejects(owner.start("source-1"), (error: any) => {
     assert.equal(error.code, "CLIENT_MIGRATION_UNAVAILABLE"); assert.deepEqual(error.context, context); return true;
   });
-  assert.equal(owner.snapshot().stage, "completed");
+  assert.equal(owner.snapshot().errorDetails?.rootCauseCode, "ETIMEDOUT");
+  assert.equal(owner.snapshot().stage, "verify");
   const logText = await fs.readFile(path.join(f.dataDir, "logs", "legacy-client-migration.jsonl"), "utf8");
   const log = logText.trim().split("\n").map(line => JSON.parse(line)).find(value => value.errorCode === "CLIENT_MIGRATION_UNAVAILABLE");
   assert.deepEqual(log.context, context);
@@ -689,7 +746,8 @@ test("账号恢复网络失败日志保留 HTTP 阶段与状态，不记录响�
     .trim().split("\n").map(line => JSON.parse(line)).find(value => value.errorCode === "DESKTOP_UPDATE_HTTP_FAILED");
   assert.equal(log.requestId, "registration-request-1");
   assert.deepEqual(log.context, { requestId: "registration-request-1", phase: "device_registration", method: "POST",
-    endpoint: "/api/software/desktop/devices/register", status: 503, retryAfter: "5", remoteCode: "DESKTOP_UPDATE_UNAVAILABLE" });
+    endpoint: "/api/software/desktop/devices/register", status: 503, retryAfter: "5", remoteCode: "DESKTOP_UPDATE_UNAVAILABLE",
+    rootCauseCode: "DESKTOP_UPDATE_HTTP_FAILED", rootCauseType: "Error" });
   assert.doesNotMatch(JSON.stringify(log), /PRIVATE_RESPONSE_BODY|PRIVATE_API_KEY|fixture-key/u);
 });
 

@@ -1000,6 +1000,9 @@ test('缺失历史文件、会话与流程父记录时仍迁移完整数据并�
   orchestrationHistory(f.db);
   const artifact = new OrchArtifactRepo(f.db).create({ instanceId: 'instance' as OrchestrationId, nodeId: 'node', kind: 'document',
     version: 1, title: '混合产物', status: 'approved', contentJson: '{"body":"保留"}', workspaceStatus: 'published' });
+  const legacyPathOnly = new OrchArtifactRepo(f.db).create({ instanceId: 'instance' as OrchestrationId, nodeId: 'legacy-node',
+    kind: 'document', version: 1, title: '旧路径索引', status: 'approved', contentJson: '{"body":"流程正文保留"}',
+    workspaceStatus: 'published', publishedPath: 'missing/legacy.md' });
   const present = Buffer.from('原有文件');
   fs.writeFileSync(path.join(f.workspacePath, 'valid.md'), present);
   const entries = new OrchArtifactFileRepo(f.db).replaceForArtifact(artifact.id, ['missing/old.md', 'valid.md'].map(file => ({
@@ -1027,11 +1030,13 @@ test('缺失历史文件、会话与流程父记录时仍迁移完整数据并�
     { status: 'failed', failure_code: 'LEGACY_MIGRATION_ATTACHMENT_MISSING' });
   assert.equal(work.prepare("SELECT content_json FROM orch_artifacts WHERE id=?").get(artifact.id)?.content_json, '{"body":"保留"}');
   assert.equal(work.prepare("SELECT published_path FROM orch_artifacts WHERE id=?").get(artifact.id)?.published_path, null);
+  assert.deepEqual(work.prepare("SELECT content_json,published_path,staging_path,workspace_status FROM orch_artifacts WHERE id=?").get(legacyPathOnly.id),
+    { content_json: '{"body":"流程正文保留"}', published_path: null, staging_path: null, workspace_status: 'none' });
   assert.deepEqual(new OrchArtifactFileRepo(work).listByArtifact(artifact.id).map(file => file.id), [entries[1]!.id]);
   assert.equal(work.prepare("SELECT 1 FROM orch_artifacts WHERE id='orphan'").get(), undefined);
   const report = JSON.parse(fs.readFileSync(path.join(f.dataDir, 'legacy-client-migration', migrationId, 'migration-skipped-records.json'), 'utf8'));
   assert.deepEqual(report.skipped.map((entry: { table: string }) => entry.table).sort(),
-    ['chat_workflow_actions', 'conversation_events', 'conversation_events', 'orch_artifact_files', 'orch_artifacts', 'orch_artifacts',
+    ['chat_workflow_actions', 'conversation_events', 'conversation_events', 'orch_artifact_files', 'orch_artifacts', 'orch_artifacts', 'orch_artifacts',
       'thread_draft_attachments', 'thread_message_queue_attachments']);
   assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM conversation_events').get()?.n, 3);
   assert.equal(new OrchArtifactFileRepo(f.db).listByArtifact(artifact.id).length, 2);
@@ -1055,6 +1060,29 @@ test('分库有孤儿会话记录时迁移其余历史，保留原分库归档',
   const journal = JSON.parse(fs.readFileSync(path.join(f.dataDir, 'legacy-client-migration-journal.json'), 'utf8'));
   const archive = path.join(f.dataDir, 'legacy-client-migration', migrationId, journal.snapshotGeneration, 'source-workspace-0.db');
   assert.deepEqual(f.open(archive).prepare('SELECT seq FROM conversation_events ORDER BY seq').all(), [{ seq: 700 }, { seq: 703 }]);
+});
+
+test('分库孤儿记录通过来源检验并在转换副本跳过，原始分库归档不变', async t => {
+  const f = fixture(t), { discoverLegacyClientMigration, migrateLegacyClientMigration } = await service();
+  const directory = path.join(f.workspacePath, '.codeflow'); fs.mkdirSync(directory);
+  const filename = path.join(directory, 'workspace.db'); fs.writeFileSync(filename, '');
+  const source = f.open(filename);
+  migrateClientDb(source, { scope: 'workspace' }); ensureWorkspaceCoreQueueTables(source); ensureWorkspaceAdditionalTables(source);
+  history(source);
+  source.pragma('foreign_keys = OFF');
+  source.prepare('INSERT INTO conversation_events VALUES(?,?,?,?,?,?,?)').run(704, 'missing-thread', 'old-client:one', 'codex', 'message.user', '{}', 5);
+  source.pragma('foreign_keys = ON');
+  source.close();
+  const before = fs.readFileSync(filename), candidate = await discoverLegacyClientMigration(f.input, f.dependencies);
+  const migrationId = crypto.randomUUID();
+  assert.equal((await migrateLegacyClientMigration({ ...f.input, candidateId: candidate.candidateId!, migrationId }, f.dependencies)).completed, true);
+  const migrated = f.open(path.join(f.workspacePath, '.codeflow', 'workspace.db'));
+  assert.deepEqual(migrated.prepare('SELECT seq FROM conversation_events ORDER BY seq').all(), [{ seq: 700 }]);
+  const journal = JSON.parse(fs.readFileSync(path.join(f.dataDir, 'legacy-client-migration-journal.json'), 'utf8'));
+  const generation = path.join(f.dataDir, 'legacy-client-migration', migrationId, journal.snapshotGeneration);
+  const original = f.open(path.join(generation, 'source-workspace-0.db'));
+  assert.deepEqual(original.prepare('SELECT seq FROM conversation_events ORDER BY seq').all(), [{ seq: 700 }, { seq: 704 }]);
+  assert.deepEqual(fs.readFileSync(path.join(generation, 'original-workspace-0.db')), before);
 });
 
 test('主库子记录能从历史分库找到父记录，并保留两库中较新的 diff 快照', async t => {

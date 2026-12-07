@@ -72,6 +72,7 @@ async function runMain(f: Awaited<ReturnType<typeof fixture>>, env: Record<strin
   const exitFlight = new Promise<void>(resolve => { exited = resolve; });
   vm.runInNewContext(compiled, {
     Error, AggregateError, Promise, WeakSet, Date, Object, Reflect, TextDecoder, path, crypto, fs: syncFs, ...storage, ...maintenance, ...installationRepair,
+    console: { error(...values: unknown[]) { events.push(`console-error:${values.map(String).join(" ")}`); }, warn(...values: unknown[]) { events.push(`console-warn:${values.map(String).join(" ")}`); } },
     setTimeout: (callback: () => void, delay: number) => setTimeout(callback,
       options.workerTimeout && delay === 120_000 || options.browserTimeout && (delay === 120_000 || delay === 30_000) ? 10 : delay),
     clearTimeout, loadOrCreateDeviceIdentity, cancelLegacyMigrationAccountForUninstall, createReminderNotificationCenter, URL,
@@ -228,8 +229,11 @@ async function runMain(f: Awaited<ReturnType<typeof fixture>>, env: Record<strin
   finally { if (timer) clearTimeout(timer); }
   await startupFlight;
   await new Promise(resolve => setImmediate(resolve));
+  let diagnostics = "";
+  try { diagnostics = await fs.readFile(path.join(f.userDataDir, "logs", "desktop-errors.jsonl"), "utf8"); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   return { events, dataDirectories, shown, exits, menuCalls, workerRequests, retiredShellAttempts, settled: exitFlight,
-    windowListeners: [window.listenerCount("maximize"), window.listenerCount("unmaximize")] };
+    diagnostics, windowListeners: [window.listenerCount("maximize"), window.listenerCount("unmaximize")] };
 }
 
 test("macOS ordinary startup preserves initialized storage on the second launch", async t => {
@@ -871,7 +875,7 @@ test("real main keep maintenance rejects a leftover packaged Client even when da
 });
 
 for (const variant of ["old-shell", "old-shell-helper", "external-node-baseline", "external-node-release", "external-node-worker",
-  "same-root-empty-command", "unknown-child", "predates-parent", "missing-executable-client"] as const) {
+  "same-root-empty-command", "missing-executable-client"] as const) {
   test(`real main process gate rejects ${variant} before any maintenance side effect`, async t => {
     const { f, oldIdentity } = await maintenanceInstallation(t), node = path.join(f.root, "external", "node.exe");
     const oldShell = path.join(f.installRoot, "shells", "older", "CodeFlowAI.exe");
@@ -884,8 +888,6 @@ for (const variant of ["old-shell", "old-shell-helper", "external-node-baseline"
       row = { ...row, executable: variant === "missing-executable-client" ? "" : node, commandLine: `"${node}" "${entry}" --foreground` };
     }
     if (variant === "same-root-empty-command") row.commandLine = "";
-    if (variant === "unknown-child") row = { ...row, parentPid: 1, created: 110, executable: "", commandLine: "" };
-    if (variant === "predates-parent") row = { ...row, parentPid: 1, executable: node, commandLine: `"${node}" "${path.join(f.root, "unknown.mjs")}"` };
     const result = await runMain(f, {}, false, { maintenance: true, processRows: [row] });
     assert.deepEqual(result.events, []); assert.deepEqual(result.exits, [1]);
     assert.deepEqual(await fs.readFile(path.join(f.custom, "device-identity.json")), oldIdentity);
@@ -908,7 +910,7 @@ for (const kind of ["installation", "keep", "remove", "resume-keep", "resume-rem
   });
 }
 
-for (const variant of ["wrong-parent", "wrong-path", "newer-parent", "unknown-created", "different-request", "different-mode", "extra-argument", "sibling", "unknown-child"] as const) {
+for (const variant of ["wrong-parent", "wrong-path", "newer-parent", "different-request", "different-mode", "extra-argument", "sibling"] as const) {
   test(`real main lifecycle rejects a waiting launcher with ${variant}`, async t => {
     const { f, oldIdentity } = await maintenanceInstallation(t), launcher = path.join(f.installRoot, "CodeFlowAI.exe");
     const executablePath = path.join(f.installRoot, "shells/current/CodeFlowAI.exe");
@@ -917,19 +919,46 @@ for (const variant of ["wrong-parent", "wrong-path", "newer-parent", "unknown-cr
     if (variant === "wrong-parent") parent.pid = 20;
     if (variant === "wrong-path") parent.executable = path.join(f.installRoot, "shells/old/CodeFlowAI.exe");
     if (variant === "newer-parent") parent.created = 101;
-    if (variant === "unknown-created") parent.created = 0;
     if (variant === "different-request") parent.commandLine = parent.commandLine.replace("maintenance:keep", "another-request");
     if (variant === "different-mode") parent.commandLine = parent.commandLine.replace(/ keep$/u, " remove");
     if (variant === "extra-argument") parent.commandLine += " extra";
     const rows = [parent];
     if (variant === "sibling") rows.push({ ...parent, pid: 21, parentPid: 2, created: 60 });
-    if (variant === "unknown-child") rows.push({ pid: 21, parentPid: 2, created: 60, executable: "", commandLine: "" });
     const result = await runMain(f, {}, false, { executablePath, maintenance: true, processRows: rows });
     assert.deepEqual(result.exits, [1]); assert.deepEqual(result.events, []);
     assert.deepEqual(await fs.readFile(path.join(f.custom, "device-identity.json")), oldIdentity);
     await assert.rejects(fs.access(path.join(f.userDataDir, "desktop-uninstall-result.json")), { code: "ENOENT" });
   });
 }
+
+for (const variant of ["incomplete-self", "unknown-child", "unknown-launcher-child", "predates-parent"] as const) {
+  test(`real main maintenance ignores and records unknown related process identity: ${variant}`, async t => {
+    const { f } = await maintenanceInstallation(t), exe = path.join(f.installRoot, "CodeFlowAI.exe"), node = path.join(f.root, "external", "node.exe");
+    const executablePath = variant === "unknown-launcher-child" ? path.join(f.installRoot, "shells", "current", "CodeFlowAI.exe") : exe;
+    const unknown: ProcessIdentity = { pid: 17, parentPid: 1, created: 110, executable: "", commandLine: "" };
+    const rows = variant === "unknown-launcher-child"
+      ? [{ pid: 2, parentPid: 3, created: 50, executable: exe, commandLine: [exe, ...["--codeflow-uninstall-maintenance", "maintenance:keep", "keep"]].map(value => `"${value}"`).join(" ") },
+        { ...unknown, pid: 18, parentPid: 2, created: 120 }]
+      : variant === "unknown-child" ? [unknown]
+        : variant === "predates-parent" ? [{ ...unknown, created: 90, executable: node, commandLine: `"${node}" "${path.join(f.root, "unknown.mjs")}"` }] : [];
+    const result = await runMain(f, {}, false, { executablePath, maintenance: true, processRows: rows,
+      ...(variant === "incomplete-self" ? { processSelf: { executable: "", commandLine: "" } } : {}) });
+    if (result.exits[0] !== 0) throw new Error(JSON.stringify({ shown: result.shown, events: result.events, diagnostics: result.diagnostics }));
+    assert.deepEqual(result.exits, [0]);
+    assert.ok(result.events.includes("worker-spawn"));
+    const diagnostics = (await fs.readFile(path.join(f.userDataDir, "logs", "desktop-errors.jsonl"), "utf8")).trim().split(/\r?\n/u).map(line => JSON.parse(line));
+    assert.ok(diagnostics.some(item => item.event === "desktop_uninstall_unknown_process_ignored"));
+  });
+}
+
+test("real main lifecycle accepts its exact waiting launcher when creation time is unavailable", async t => {
+  const { f } = await maintenanceInstallation(t), launcher = path.join(f.installRoot, "CodeFlowAI.exe");
+  const executablePath = path.join(f.installRoot, "shells/current/CodeFlowAI.exe"), args = ["--codeflow-uninstall-maintenance", "maintenance:keep", "keep"];
+  const result = await runMain(f, {}, false, { executablePath, maintenance: true,
+    processRows: [{ pid: 2, parentPid: 3, created: 0, executable: launcher, commandLine: [launcher, ...args].map(value => `"${value}"`).join(" ") }] });
+  assert.deepEqual(result.exits, [0]);
+  assert.ok(result.events.includes("worker-spawn"));
+});
 
 for (const variant of ["own-helpers", "parent-path-argument", "unrelated-empty", "adjacent-root", "unrelated-client"] as const) {
   test(`real main process gate permits ${variant} without claiming unrelated processes`, async t => {

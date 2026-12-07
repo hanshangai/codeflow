@@ -38,7 +38,12 @@ export function startLegacyClientMigrationWorker(): void {
       const rawCode = (error as { code?: unknown })?.code;
       const code = typeof rawCode === 'string' && /^[A-Z0-9_]+$/.test(rawCode) ? rawCode : 'LEGACY_MIGRATION_FAILED';
       const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
-      const causeCode = (cause as { code?: unknown })?.code, context = legacyClientMigrationErrorContext(error);
+      const errorContext = legacyClientMigrationErrorContext(error);
+      const rawCauseCode = (cause as { code?: unknown })?.code;
+      const causeCode = errorContext.rootCauseCode
+        ?? (typeof rawCauseCode === 'string' && /^[A-Z0-9_]+$/.test(rawCauseCode) ? rawCauseCode : code);
+      const causeType = cause instanceof Error && /^[A-Za-z][A-Za-z0-9_.-]{0,79}$/u.test(cause.name) ? cause.name : 'Unknown';
+      const context = { ...errorContext, rootCauseCode: causeCode, rootCauseType: causeType };
       // 只记录错误类型与摘要，JSON/HTTP/SQLite 异常可能含凭据或正文。
       process.stderr.write(`${JSON.stringify({ errorCode: code, requestId, migrationId, targetClientId, stage,
         context,

@@ -450,6 +450,7 @@ export type DesktopMigrationState = {
   progress?: DesktopMigrationProgress;
   errorCode: string | null;
   message: string | null;
+  errorDetails?: Record<string, string | number> | null;
   account: {
     status: "not_requested" | "restoring" | "restored" | "failed" | "cancelled";
     errorCode: string | null;

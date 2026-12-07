@@ -617,14 +617,14 @@ if (process.versions.electron) {
       if (lifecycleRequest?.kind === 'check') {
         // 兼容旧安装器预检；旧任务在新文件复制后的安装登记阶段接管。
         const location = await resolveDesktopStorageLocation({ userDataDir, installRoot });
-        await assertNoDesktopClientProcess(location.dataDir, installRoot);
+        await assertNoDesktopClientProcess(userDataDir, location.dataDir, installRoot);
         lifecycleRunning = false; quitAllowed = true; app.exit(0); return;
       }
       if (lifecycleRequest?.kind === "installation") {
         // 安装登记不触发会生成认证材料的D13读取；安装根变化仅由保留重装授权处理。
         await resolveVersionedShellStartup(process.execPath);
         let registered = await registerDesktopInstallation({ userDataDir, installRoot, beforePersist: async location => {
-          await assertNoDesktopClientProcess(location.dataDir, installRoot);
+          await assertNoDesktopClientProcess(userDataDir, location.dataDir, installRoot);
           if (location.clientId === null) await assertDesktopMaintenanceStartup({ userDataDir, location });
           else if (path.relative(location.installRoot, installRoot) === "") await rebindDesktopKeepInstallation({ userDataDir, location, installRoot });
         } });
@@ -645,7 +645,7 @@ if (process.versions.electron) {
       }
       if (maintenanceStartup?.kind === "completed") {
         // 历史终态不恢复删除权；仍须证明没有同安装程序阻碍安装器移除文件。
-        await assertNoDesktopClientProcess(maintenanceStartup.record.dataDir, installRoot);
+        await assertNoDesktopClientProcess(userDataDir, maintenanceStartup.record.dataDir, installRoot);
         lifecycleRunning = false; quitAllowed = true; app.exit(0); return;
       }
       if (maintenanceRequest) maintenanceStage = "storage";
@@ -658,20 +658,20 @@ if (process.versions.electron) {
       currentLocation = location;
       dataDir = location.dataDir;
       if (maintenanceStartup?.kind === "authorized") {
-        await assertNoDesktopClientProcess(dataDir, installRoot);
+        await assertNoDesktopClientProcess(userDataDir, dataDir, installRoot);
         // 空认证目录的授权补完必须在本进程首次D13读取前，后续仍由原D13判准入。
         maintenanceRecord = await beginDesktopMaintenance({ userDataDir, location, requestId: maintenanceRequest!.requestId, mode: maintenanceRequest!.mode });
       }
       if (location.clientId === null) {
         // 双空身份先核唯一记录；从未运行维护由Record证明确空后跳过有写入的D13 reader。
         if (maintenanceRequest && !maintenanceRecord) {
-          await assertNoDesktopClientProcess(dataDir, installRoot);
+          await assertNoDesktopClientProcess(userDataDir, dataDir, installRoot);
           maintenanceRecord = await beginDesktopMaintenance({ userDataDir, location, requestId: maintenanceRequest.requestId, mode: maintenanceRequest.mode });
         } else if (!maintenanceRequest) await assertDesktopMaintenanceStartup({ userDataDir, location });
       }
       if (quitAllowed) return;
       if (installationMarker) {
-        await assertNoDesktopClientProcess(location.dataDir, installRoot);
+        await assertNoDesktopClientProcess(userDataDir, location.dataDir, installRoot);
         await supersedeDesktopInstallationAttempt({ userDataDir, installationDir: installRoot, requestId: installationMarker.requestId });
         const current = fs.lstatSync(installationMarker.file, { bigint: true });
         if (current.dev !== installationMarker.stat.dev || current.ino !== installationMarker.stat.ino
@@ -731,7 +731,7 @@ if (process.versions.electron) {
         try {
           maintenanceStage = "prepare";
           if (!record) {
-            await assertNoDesktopClientProcess(dataDir, installRoot);
+            await assertNoDesktopClientProcess(userDataDir, dataDir, installRoot);
             record = await beginDesktopMaintenance({ userDataDir, location, requestId: maintenanceRequest.requestId, mode: maintenanceRequest.mode });
             maintenanceRecord = record;
           }
@@ -1243,28 +1243,44 @@ function readDesktopLifecycleRequest(argv: string[], packaged: boolean, platform
   return { kind: "maintenance", requestId: argv[2]!, mode: argv[3], ...(argv.length === 5 ? { resumePending: true } : {}) };
 }
 
-/** 阻断同安装与私有 Client；只排除本主进程的 Chromium 子进程和精确生命周期父 launcher。 */
-async function assertNoDesktopClientProcess(dataDir: string, installRoot: string): Promise<void> {
+/** 阻断可识别的同安装或 Client 进程；其他归属不明项记录后略过。 */
+async function assertNoDesktopClientProcess(userDataDir: string, dataDir: string, installRoot: string): Promise<void> {
   const processes = await processSnapshot(), executable = maintenanceProcessPath(process.execPath);
-  const self = processes.find(item => item.pid === process.pid);
-  const ownArguments = readMaintenanceProcessArguments(self?.commandLine ?? "");
-  if (!self || self.parentPid !== process.ppid || self.created <= 0 || self.created > Date.now()
-    || maintenanceProcessPath(self.executable) !== executable || !ownArguments.valid
-    || maintenanceProcessPath(ownArguments.values[0] ?? "") !== executable
-    || ownArguments.values.length !== process.argv.length || ownArguments.values.slice(1).some((value, index) => value !== process.argv[index + 1])) {
-    throw Object.assign(new Error("DESKTOP_UNINSTALL_PROCESS_UNKNOWN"), { code: "DESKTOP_UNINSTALL_PROCESS_UNKNOWN" });
+  const observedSelf = processes.find(item => item.pid === process.pid);
+  const self = { pid: process.pid, parentPid: process.ppid, created: observedSelf?.created ?? 0, executable: process.execPath, commandLine: "" };
+  const unknownRelated = new Map<number, { identity: ProcessIdentity; reasons: Set<string> }>();
+  const markUnknown = (identity: ProcessIdentity, reason: string): void => {
+    const entry = unknownRelated.get(identity.pid) ?? { identity, reasons: new Set<string>() };
+    entry.reasons.add(reason); unknownRelated.set(identity.pid, entry);
+  };
+  const selfReasons: string[] = [];
+  if (!observedSelf) selfReasons.push("SELF_NOT_IN_SNAPSHOT");
+  else {
+    if (observedSelf.parentPid !== process.ppid) selfReasons.push("SELF_PARENT_MISMATCH");
+    if (!observedSelf.created || observedSelf.created > Date.now()) selfReasons.push("SELF_CREATION_TIME_UNKNOWN");
+    if (!observedSelf.executable) selfReasons.push("SELF_EXECUTABLE_UNKNOWN");
+    else if (maintenanceProcessPath(observedSelf.executable) !== executable) selfReasons.push("SELF_EXECUTABLE_MISMATCH");
+    const ownArguments = readMaintenanceProcessArguments(observedSelf.commandLine ?? "");
+    if (!ownArguments.valid || maintenanceProcessPath(ownArguments.values[0] ?? "") !== executable
+      || ownArguments.values.length !== process.argv.length || ownArguments.values.slice(1).some((value, index) => value !== process.argv[index + 1])) {
+      selfReasons.push("SELF_COMMAND_LINE_UNKNOWN_OR_MISMATCH");
+    }
   }
+  for (const reason of selfReasons) markUnknown({ ...self, created: observedSelf?.created ?? 0 }, reason);
   const parent = processes.find(item => item.pid === self.parentPid), parentArguments = readMaintenanceProcessArguments(parent?.commandLine ?? "");
   const launcherPath = maintenanceProcessPath(path.join(installRoot, "CodeFlowAI.exe"));
   const shellDirectory = path.dirname(process.execPath), shellsDirectory = path.dirname(shellDirectory);
-  const waitingLauncher = parent && parent.pid !== self.pid && parent.created > 0 && parent.created <= self.created
-    && maintenanceProcessPath(parent.executable) === launcherPath && parentArguments.valid
-    && maintenanceProcessPath(parentArguments.values[0] ?? "") === launcherPath
-    && parentArguments.values.length === process.argv.length && parentArguments.values.slice(1).every((value, index) => value === process.argv[index + 1])
+  const parentArgumentsMatch = !parent?.commandLine || !parentArguments.valid
+    || maintenanceProcessPath(parentArguments.values[0] ?? "") === launcherPath
+      && parentArguments.values.length === process.argv.length && parentArguments.values.slice(1).every((value, index) => value === process.argv[index + 1]);
+  const waitingLauncher = parent && parent.pid !== self.pid && (!parent.created || parent.created <= Date.now())
+    && (!self.created || !parent.created || parent.created <= self.created)
+    && maintenanceProcessPath(parent.executable) === launcherPath
+    && parentArgumentsMatch
     && path.basename(shellsDirectory).toLowerCase() === "shells" && maintenanceProcessPath(path.dirname(shellsDirectory)) === maintenanceProcessPath(installRoot)
     && path.basename(process.execPath).toLowerCase() === "codeflowai.exe"
     && readDesktopLifecycleRequest(process.argv, app.isPackaged, process.platform) ? parent : undefined;
-  const helpers = new Map<number, ProcessIdentity>([[self.pid, self]]), related = new Map<number, ProcessIdentity>();
+  const helpers = new Map<number, ProcessIdentity>([[self.pid, self]]), blocked = new Map<number, ProcessIdentity>();
   let added = true;
   while (added) {
     added = false;
@@ -1272,14 +1288,14 @@ async function assertNoDesktopClientProcess(dataDir: string, installRoot: string
       if (helpers.has(item.pid)) continue;
       const parent = helpers.get(item.parentPid);
       if (!parent) continue;
-      if (item.created > 0 && item.created < parent.created) { related.set(item.pid, item); continue; }
+      if (parent.created > 0 && item.created > 0 && item.created < parent.created) { markUnknown(item, "CHILD_PREDATES_PARENT"); continue; }
       const args = readMaintenanceProcessArguments(item.commandLine);
       const types = args.values.filter(argument => argument.startsWith("--type="));
       if (item.created > 0 && item.created <= Date.now() && maintenanceProcessPath(item.executable) === executable
         && args.valid && maintenanceProcessPath(args.values[0] ?? "") === executable && args.values[1]?.startsWith("--")
         && types.length === 1 && ["--type=renderer", "--type=gpu-process", "--type=utility", "--type=crashpad-handler"].includes(types[0]!)) {
         helpers.set(item.pid, item); added = true;
-      } else related.set(item.pid, item);
+      } else markUnknown(item, args.valid ? "CHILD_ROLE_UNKNOWN" : "CHILD_COMMAND_LINE_UNKNOWN");
     }
   }
   for (const item of processes) {
@@ -1288,15 +1304,20 @@ async function assertNoDesktopClientProcess(dataDir: string, installRoot: string
     const args = readMaintenanceProcessArguments(item.commandLine);
     const clientEntry = maintenanceRuntimeEntries(args.values).some(entry => /[\\/]client[\\/]dist[\\/].+\.(?:cjs|mjs|js)$/iu.test(entry)
       && (maintenancePathContains(installRoot, entry) || maintenancePathContains(path.join(dataDir, "releases"), entry)));
-    if (maintenancePathContains(installRoot, item.executable) || maintenancePathContains(installRoot, args.values[0] ?? "") || clientEntry
-      || waitingLauncher && item.parentPid === waitingLauncher.pid) related.set(item.pid, item);
+    if (maintenancePathContains(installRoot, item.executable) || maintenancePathContains(installRoot, args.values[0] ?? "") || clientEntry) blocked.set(item.pid, item);
+    else if (waitingLauncher && item.parentPid === waitingLauncher.pid) markUnknown(item, "LAUNCHER_CHILD_IDENTITY_UNKNOWN");
   }
-  if (related.size) {
-    const cause = new AggregateError([...related.values()].map(item => Object.assign(new Error("DESKTOP_UNINSTALL_PROCESS_BLOCKED"), {
+  if (unknownRelated.size) appendDesktopStartupDiagnostic(userDataDir, `${JSON.stringify({ at: new Date().toISOString(), event: "desktop_uninstall_unknown_process_ignored",
+    errorCode: "DESKTOP_UNINSTALL_UNKNOWN_PROCESS_IGNORED", requestId: `uninstall-process:${process.pid}`,
+    processCount: unknownRelated.size, omittedCount: Math.max(0, unknownRelated.size - 64),
+    processes: [...unknownRelated.values()].slice(0, 64).map(({ identity, reasons }) => ({ pid: identity.pid, parentPid: identity.parentPid, created: identity.created || null,
+      reasons: [...reasons], instanceSha256: crypto.createHash("sha256").update(JSON.stringify(identity)).digest("hex") })) })}\n`, { bypassLevel: true });
+  if (blocked.size) {
+    const cause = new AggregateError([...blocked.values()].map(item => Object.assign(new Error("DESKTOP_UNINSTALL_PROCESS_BLOCKED"), {
       code: "DESKTOP_UNINSTALL_PROCESS_BLOCKED", inventoryFailure: { reason: "RELATED_IDENTITY_INVALID", pid: item.pid, parentPid: item.parentPid,
         created: item.created, instanceSha256: crypto.createHash("sha256").update(JSON.stringify(item)).digest("hex") },
     })), "DESKTOP_UNINSTALL_PROCESSES_ACTIVE");
-    throw Object.assign(new Error("DESKTOP_UNINSTALL_APP_RUNNING", { cause }), { code: "DESKTOP_UNINSTALL_APP_RUNNING", processCount: related.size });
+    throw Object.assign(new Error("DESKTOP_UNINSTALL_APP_RUNNING", { cause }), { code: "DESKTOP_UNINSTALL_APP_RUNNING", processCount: blocked.size });
   }
 }
 

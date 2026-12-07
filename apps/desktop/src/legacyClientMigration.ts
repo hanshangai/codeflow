@@ -104,12 +104,13 @@ export function createLegacyClientMigration(input: {
     const redact = (text: string) => [source?.apiKey, account?.session.sessionToken].reduce<string>((value, secret) => secret ? value.split(secret).join("[REDACTED]") : value, text);
     const logDir = path.join(input.dataDir, "logs");
     fs.mkdirSync(logDir, { recursive: true });
-    const context = migrationDiagnosticFields((error as { context?: unknown } | null)?.context);
+    const context = migrationErrorDetails(error);
     appendDesktopDiagnosticRecord(path.join(logDir, "legacy-client-migration.jsonl"), "error", { time: new Date().toISOString(),
       errorCode: code, requestId: typeof context.requestId === "string" ? context.requestId : record.migrationId ?? "legacy-discovery",
       migrationId: record.migrationId,
       sourceClientId: source?.sourceClientId ?? null, targetClientId: record.targetClientId, stage,
       context,
+      ...(context.rootCauseCode ? { rootCauseCode: context.rootCauseCode } : {}),
       rootCause: redact(error instanceof Error ? error.message : String(error)).slice(0, 1000) });
   };
   /** 不适用只记录一次判别事实；日志写入失败降级到 stderr，不阻断正常启动。 */
@@ -271,7 +272,9 @@ export function createLegacyClientMigration(input: {
               message: "旧 Client 所属 Server 暂不可用，旧数据已保留；未迁移旧数据，新桌面将继续启动。" };
             publish(); release(); return;
           }
-          state = { ...state, status: "failed", errorCode: code, message: "无法检查旧 Client 数据，原数据保留。请退出后重试。" };
+          const errorDetails = migrationErrorDetails(error);
+          state = { ...state, status: "failed", errorCode: code, errorDetails,
+            message: migrationFailureMessage(code, state.stage, errorDetails) };
           publish();
         } finally { discovered(); }
         await gate;
@@ -290,7 +293,7 @@ export function createLegacyClientMigration(input: {
       if (!["available", "failed"].includes(state.status) || stopped) return Promise.reject(new Error("MIGRATION_DECISION_INVALID"));
       journalCanDefer = false;
       canBindDeferredJournal = false;
-      state = { ...state, status: "running", stage: "quiesce", errorCode: null, message: null }; publish();
+      state = { ...state, status: "running", stage: "quiesce", errorCode: null, message: null, errorDetails: null }; publish();
       flight = (async () => {
         try {
           record = { ...record, migrationId: record.migrationId ?? crypto.randomUUID() }; save();
@@ -315,8 +318,11 @@ export function createLegacyClientMigration(input: {
             });
             return;
           }
+          const errorDetails = migrationErrorDetails(error);
           log(error, code, state.stage);
           let failure = error;
+          let secondaryErrorCode: string | undefined;
+          let secondaryErrorDetails: Record<string, string | number> | undefined;
           try {
             if (!stopped && hasJournal()) {
               journalSeen = true;
@@ -328,10 +334,18 @@ export function createLegacyClientMigration(input: {
               canBindDeferredJournal = result.canBindDeferredJournal === true;
             }
           } catch (checkError) {
-            log(checkError, "MIGRATION_DEFER_CHECK_FAILED", "defer_check");
+            const checkCode = errorCode(checkError, "MIGRATION_DEFER_CHECK_FAILED");
+            secondaryErrorCode = checkCode;
+            secondaryErrorDetails = migrationErrorDetails(checkError);
+            log(checkError, checkCode, "defer_check");
             failure = Object.assign(new AggregateError([error, checkError], "MIGRATION_DEFER_CHECK_FAILED", { cause: error }), { code: "MIGRATION_DEFER_CHECK_FAILED" });
           }
-          state = { ...state, status: "failed", errorCode: errorCode(failure, "MIGRATION_DATA_FAILED"), message: "迁移失败，原数据保留。可重试，或在允许暂缓时进入桌面。" }; publish();
+          const failureCode = errorCode(failure, "MIGRATION_DATA_FAILED");
+          const finalDetails = failure === error ? errorDetails : { ...errorDetails, primaryErrorCode: code,
+            secondaryErrorCode: secondaryErrorCode ?? "MIGRATION_DEFER_CHECK_FAILED", ...Object.fromEntries(
+              Object.entries(secondaryErrorDetails ?? {}).map(([key, value]) => [`secondary_${key}`, value])) };
+          state = { ...state, status: "failed", errorCode: failureCode,
+            errorDetails: finalDetails, message: migrationFailureMessage(failureCode, state.stage, finalDetails) }; publish();
           throw failure;
         } finally { flight = undefined; }
       })();
@@ -344,7 +358,7 @@ export function createLegacyClientMigration(input: {
       let deferredJournalHash: string | null = null;
       if (journal || suppressReminder) {
         let safeToDefer = !journal;
-        state = { ...state, status: "running", stage: "defer" }; publish();
+        state = { ...state, status: "running", stage: "defer", errorCode: null, message: null, errorDetails: null }; publish();
         try {
           if (journal) {
             const result = await execute({ action: "defer", dataDir: input.dataDir, migrationId: record.migrationId!,
@@ -367,10 +381,10 @@ export function createLegacyClientMigration(input: {
           dataDeferred = journal || suppressReminder;
         } catch (error) {
           if (journal) journalCanDefer = suppressReminder && safeToDefer;
-          log(error, errorCode(error, "MIGRATION_DEFER_FAILED"), "defer");
-          state = { ...state, status: "failed", errorCode: errorCode(error, "MIGRATION_DEFER_FAILED"),
-            message: suppressReminder && safeToDefer ? "未能保存不再提醒的选择。可取消勾选后暂缓迁移。"
-              : "暂缓未确认，尚未启动桌面。请退出后重试。" }; publish();
+          const code = errorCode(error, "MIGRATION_DEFER_FAILED"), errorDetails = migrationErrorDetails(error);
+          log(error, code, "defer");
+          state = { ...state, status: "failed", errorCode: code, errorDetails,
+            message: migrationFailureMessage(code, "defer", errorDetails) }; publish();
           throw error;
         }
       } else if (record.migrationId) {
@@ -529,10 +543,16 @@ function errorCode(error: unknown, fallback: string): string {
 function migrationDiagnosticFields(value: unknown): Record<string, string | number> {
   const input = value as Record<string, unknown> | null;
   const result: Record<string, string | number> = {};
-  for (const key of ["requestId", "phase", "method", "endpoint", "retryAfter", "remoteCode", "transportCode", "serverRequestId", "workspaceId", "threadId",
+  for (const key of ["requestId", "phase", "method", "endpoint", "retryAfter", "remoteCode", "transportCode", "serverRequestId",
+    "rootCauseCode", "rootCauseType", "primaryErrorCode", "workspaceId", "threadId",
     "table", "recordId", "blobId", "reason"]) {
     const field = input?.[key];
-    if (typeof field === "string" && /^[A-Za-z0-9_:.\/-]{1,256}$/.test(field)) result[key] = field;
+    const valid = key === "rootCauseCode" || key === "primaryErrorCode" || key === "remoteCode" || key === "transportCode"
+      ? typeof field === "string" && /^[A-Z][A-Z0-9_]{0,79}$/u.test(field)
+      : key === "rootCauseType" ? typeof field === "string" && /^[A-Za-z][A-Za-z0-9_.-]{0,79}$/u.test(field)
+        : key === "endpoint" ? typeof field === "string" && /^\/api\/[A-Za-z0-9_./:-]{1,240}$/u.test(field) && !field.includes("..")
+          : typeof field === "string" && /^[A-Za-z0-9_:.@-]{1,256}$/.test(field);
+    if (valid) result[key] = field as string;
   }
   for (const key of ["status", "expectedSize", "actualSize", "storedSize", "processed", "elapsedMs", "workspaceIndex",
     "threadIndex", "threadCount", "workspaceCount"]) {
@@ -540,6 +560,48 @@ function migrationDiagnosticFields(value: unknown): Record<string, string | numb
     if (typeof field === "number" && Number.isSafeInteger(field)) result[key] = field;
   }
   return result;
+}
+
+/** 只把固定错误码和 IPC 白名单上下文放入状态，不传异常正文、凭据或路径。 */
+function migrationErrorDetails(error: unknown): Record<string, string | number> {
+  const details = migrationDiagnosticFields((error as { context?: unknown } | null)?.context);
+  const value = error as { code?: unknown; name?: unknown; rootCauseCode?: unknown; rootCauseType?: unknown;
+    cause?: { code?: unknown; name?: unknown } } | null;
+  const rootCauseCode = details.rootCauseCode ?? value?.rootCauseCode ?? value?.cause?.code ?? value?.code;
+  if (typeof rootCauseCode === "string" && /^[A-Z][A-Z0-9_]{0,79}$/u.test(rootCauseCode)) details.rootCauseCode = rootCauseCode;
+  const rootCauseType = value?.rootCauseType ?? value?.cause?.name ?? value?.name;
+  if (typeof rootCauseType === "string" && /^[A-Za-z][A-Za-z0-9_.-]{0,79}$/u.test(rootCauseType)) details.rootCauseType = rootCauseType;
+  return details;
+}
+
+/** 将常见迁移失败映射为可读原因，其他错误保留阶段和短码供排查。 */
+function migrationFailureMessage(code: string, stage: string, details: Record<string, string | number>): string {
+  const specific = details.reason === "file_size" || details.reason === "file_hash" || details.reason === "missing_file"
+    ? "产物文件缺失或内容校验失败"
+    : details.reason === "missing_blob" || details.reason === "blob_length" || details.reason === "blob_hash"
+      || details.reason === "attachment_size" || details.reason === "blob_encoding"
+      ? "会话附件正文缺失或校验失败"
+      : details.reason === "event_envelope" || details.reason === "diff_snapshot_conflict"
+        ? "会话事件或差异快照校验失败"
+        : code === "SOURCE_ARTIFACT_INVALID" ? "历史产物文件校验失败"
+          : code === "SOURCE_BLOB_INVALID" ? "历史附件校验失败"
+            : code === "SOURCE_CANONICAL_EVENT_INVALID" ? "会话事件校验失败"
+              : code === "SOURCE_RAW_EVENT_INVALID" ? "原始会话事件校验失败"
+                : code === "SOURCE_EVENT_SEQUENCE_CONFLICT" ? "不同工作区的事件序号冲突"
+                  : code === "SOURCE_INTEGRITY_INVALID" ? "来源数据库完整性校验失败"
+                    : code === "SOURCE_ACCOUNT_AMBIGUOUS" ? "找到多个账号数据源，无法确定迁移来源"
+                      : code === "SOURCE_OWNER_UNVERIFIED" ? "旧 Client 仍在运行且无法安全确认其归属"
+                        : code === "TARGET_CONFLICT" || code === "TARGET_IN_USE" ? "新桌面目标数据已变化或正在使用"
+                  : ["ENOENT"].includes(String(details.rootCauseCode ?? code)) ? "所需来源文件或工作区目录不存在"
+                    : ["EACCES", "EPERM"].includes(String(details.rootCauseCode ?? code)) ? "无法访问来源数据，请检查文件权限"
+                      : ["SQLITE_CORRUPT", "SQLITE_NOTADB"].includes(String(details.rootCauseCode ?? code))
+                        ? "来源数据库损坏或格式无法识别"
+                        : "迁移遇到未能自动修复的问题";
+  const stageLabel: Record<string, string> = { discover: "检查来源", quiesce: "停止旧 Client", snapshot: "创建备份",
+    convert: "转换工作区", verify: "校验数据", publish: "发布迁移结果", defer: "暂缓迁移" };
+  const rootCause = details.rootCauseCode && details.rootCauseCode !== code ? `，根因码 ${details.rootCauseCode}` : "";
+  const secondary = details.secondaryErrorCode ? `；续迁检查错误码：${details.secondaryErrorCode}` : "";
+  return `${specific}。原始数据已保留。阶段：${stageLabel[stage] ?? stage}，错误码：${code}${rootCause}${secondary}。`;
 }
 
 /** 状态桥只包含当前表、实体序号和工作量，过滤 Worker 的其他附加字段。 */

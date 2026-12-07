@@ -15,6 +15,7 @@ export type LegacyClientMigrationProgress = {
 export type LegacyClientMigrationContext = {
   requestId?: string; phase?: string; method?: string; endpoint?: string; status?: number; retryAfter?: string;
   remoteCode?: string; transportCode?: string; serverRequestId?: string;
+  rootCauseCode?: string; rootCauseType?: string;
   workspaceId?: string; threadId?: string; table?: string; recordId?: string; blobId?: string; expectedSize?: number; actualSize?: number;
   storedSize?: number; reason?: string; workspaceCount?: number;
 };
@@ -46,10 +47,15 @@ export type LegacyClientMigrationMessage =
 export function legacyClientMigrationErrorContext(error: unknown): LegacyClientMigrationContext {
   const source = (error as { context?: unknown } | null)?.context as Record<string, unknown> | undefined;
   const result: Record<string, string | number> = {};
-  for (const key of ['requestId', 'phase', 'method', 'endpoint', 'retryAfter', 'remoteCode', 'transportCode', 'serverRequestId', 'workspaceId', 'threadId',
+  for (const key of ['requestId', 'phase', 'method', 'endpoint', 'retryAfter', 'remoteCode', 'transportCode', 'serverRequestId',
+    'rootCauseCode', 'rootCauseType', 'workspaceId', 'threadId',
     'table', 'recordId', 'blobId', 'reason'] as const) {
     const value = source?.[key];
-    if (typeof value === 'string' && /^[A-Za-z0-9_:.\/-]{1,256}$/.test(value)) result[key] = value;
+    const valid = key === 'rootCauseCode' ? typeof value === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/u.test(value)
+      : key === 'rootCauseType' ? typeof value === 'string' && /^[A-Za-z][A-Za-z0-9_.-]{0,79}$/u.test(value)
+        : key === 'endpoint' ? typeof value === 'string' && /^\/api\/[A-Za-z0-9_./:-]{1,240}$/u.test(value) && !value.includes('..')
+          : typeof value === 'string' && /^[A-Za-z0-9_:.@-]{1,256}$/u.test(value);
+    if (valid) result[key] = value as string;
   }
   for (const key of ['status', 'expectedSize', 'actualSize', 'storedSize', 'workspaceCount'] as const) {
     const value = source?.[key];
