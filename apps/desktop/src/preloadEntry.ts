@@ -12,7 +12,9 @@ exposeDesktopBridge(contextBridge, {
   getState: () => ipcRenderer.invoke("desktop:getState"),
   getMigrationState: () => ipcRenderer.invoke("desktop:getMigrationState"),
   startMigration: (candidateId) => ipcRenderer.invoke("desktop:startMigration", candidateId),
-  deferMigration: () => ipcRenderer.invoke("desktop:deferMigration"),
+  deferMigration: (suppressReminder) => suppressReminder === undefined
+    ? ipcRenderer.invoke("desktop:deferMigration") : ipcRenderer.invoke("desktop:deferMigration", suppressReminder),
+  enableMigrationReminder: () => ipcRenderer.invoke("desktop:enableMigrationReminder"),
   retryMigrationAccount: () => ipcRenderer.invoke("desktop:retryMigrationAccount"),
   takeMigrationAccount: () => ipcRenderer.invoke("desktop:takeMigrationAccount"),
   acknowledgeMigrationAccount: () => ipcRenderer.invoke("desktop:acknowledgeMigrationAccount"),

@@ -2095,7 +2095,8 @@ export function createDesktopApplication(input: {
             stage: "not_needed", completed: 0, total: null, errorCode: null, message: null,
             account: { status: "not_requested", errorCode: null, message: null } },
           startMigration: async (candidateId: string) => { if (!migration) throw new Error("MIGRATION_UNAVAILABLE"); await migration.start(candidateId); },
-          deferMigration: async () => { if (!migration) throw new Error("MIGRATION_UNAVAILABLE"); await migration.defer(); },
+          deferMigration: async (suppressReminder) => { if (!migration) throw new Error("MIGRATION_UNAVAILABLE"); await migration.defer(suppressReminder); },
+          enableMigrationReminder: async () => { if (!migration) throw new Error("MIGRATION_UNAVAILABLE"); migration.enableMigrationReminder(); },
           retryMigrationAccount: async () => { if (!migration) throw new Error("MIGRATION_UNAVAILABLE"); await migration.retryAccount(); },
           /** 无迁移即无来源凭据或待交付会话；取消无需创建记录。 */
           takeMigrationAccount: async () => migration ? await migration.takeAccount() : null,

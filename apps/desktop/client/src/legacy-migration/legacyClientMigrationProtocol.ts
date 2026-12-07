@@ -32,6 +32,8 @@ export type LegacyClientMigrationResult = {
   resume?: boolean;
   canDefer?: boolean;
   deferred?: boolean;
+  deferredJournalHash?: string;
+  canBindDeferredJournal?: true;
   targetInUse?: LegacyClientMigrationTargetInUse;
   accountSource?: { sourceClientId: string; apiKey: string; serverWs: string };
 };

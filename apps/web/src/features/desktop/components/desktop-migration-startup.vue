@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch, type Ref } from "vue";
-import { Alert, Button, ConfigProvider, Progress, Space } from "ant-design-vue";
+import { Alert, Button, Checkbox, ConfigProvider, Progress, Space } from "ant-design-vue";
 import type { DesktopMigrationState } from "@codeflowai/shared";
 import { getDesktopBridge } from "../../../services/desktop";
 import { normalizeConfiguredServerWsOrigin, shouldDropProductionServerOrigin, useConfigStore } from "../../../store/config";
@@ -15,11 +15,14 @@ const config = useConfigStore();
 const state = ref<DesktopMigrationState | null>(null);
 const actionError = ref<string | null>(null);
 const busy = ref(false);
+const suppressReminder = ref(false);
 const localReady = ref(false);
 const accountNoticeDismissed = ref(false);
 /** 可暂缓能力由宿主核验磁盘事实，候选页也不能展示会被主进程拒绝的按钮。 */
 const canDeferMigration = computed(() => (state.value?.status === "available" || state.value?.status === "failed")
   && state.value.canDefer === true && Boolean(bridge?.deferMigration));
+/** 旧桌面壳未声明持久偏好时，仅提供原有暂缓操作。 */
+const canSuppressReminder = computed(() => canDeferMigration.value && state.value?.canSuppressReminder === true);
 /** 目标桌面已有数据属正常启动，不再弹出提示；仅旧账号恢复失败时提示。 */
 const deferredMigrationNotice = computed(() => localReady.value && state.value?.status === "ready"
   && state.value.errorCode === "SOURCE_ACCOUNT_UNRESOLVED"
@@ -133,7 +136,8 @@ async function perform(action: "start" | "defer"): Promise<void> {
   busy.value = true; actionError.value = null;
   try {
     if (action === "start") await bridge.startMigration!(state.value!.candidateId!);
-    else if (action === "defer") await bridge.deferMigration!();
+    else if (canSuppressReminder.value && suppressReminder.value) await bridge.deferMigration!(true);
+    else await bridge.deferMigration!();
   } catch (error) {
     actionError.value = error instanceof Error ? error.message : "操作失败，请重试";
   } finally { busy.value = false; }
@@ -205,6 +209,8 @@ onBeforeUnmount(() => { unsubscribe?.(); });
             <div v-if="progressDetail" class="desktop-migration__detail" role="status">{{ progressDetail }}</div>
           </div>
         </template>
+        <Checkbox v-if="canSuppressReminder" v-model:checked="suppressReminder" :disabled="busy"
+          class="desktop-migration__remember">不再提醒迁移</Checkbox>
         <Alert v-if="actionError" class="desktop-migration__error desktop-migration__actions" type="error" show-icon :message="actionError" />
       </section>
       <footer class="desktop-migration__footer">CodeFlow · 你的 AI 开发工作台</footer>
@@ -279,6 +285,7 @@ onBeforeUnmount(() => { unsubscribe?.(); });
 .desktop-migration__summary p { margin: 6px 0 0; color: var(--app-muted); font-size: 13px; }
 .desktop-migration__note { margin: 18px 0 0; color: var(--app-muted); font-size: 12px; line-height: 1.8; }
 .desktop-migration__actions { margin-top: 24px; }
+.desktop-migration__remember { display: flex; justify-content: center; margin: 12px auto 0; }
 .desktop-migration__error { margin-top: 24px; text-align: left; overflow-wrap: anywhere; }
 .desktop-migration__footer { padding-top: 16px; text-align: center; color: var(--app-muted); font-size: 11px; letter-spacing: 1px; }
 .desktop-migration__account { position: fixed; right: 20px; bottom: 20px; width: min(480px, calc(100vw - 40px)); z-index: 1500; }

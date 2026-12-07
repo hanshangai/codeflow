@@ -15,6 +15,8 @@ export type LegacyMigrationRequest = {
 export type LegacyMigrationResult = {
   candidateId: string | null; workspaceCount: number; migrationId?: string;
   completed?: boolean; resume?: boolean; canDefer?: boolean; deferred?: boolean;
+  deferredJournalHash?: string;
+  canBindDeferredJournal?: true;
   targetInUse?: { reason: string; table?: string; workspaceCount?: number };
   accountSource?: AccountSource;
 };
@@ -24,7 +26,9 @@ type Progress = {
   processed?: number; elapsedMs?: number;
 };
 export type LegacyMigrationExecutor = (request: LegacyMigrationRequest, progress: (value: Progress) => void) => Promise<LegacyMigrationResult>;
-type AccountRecord = { schemaVersion: 1; targetClientId: string; migrationId: string | null; nonce: string; cancelled: boolean; delivered: boolean };
+type MigrationReminderPreference = { deviceId: string; deferredJournalHash: string | null };
+type AccountRecord = { schemaVersion: 1; targetClientId: string; migrationId: string | null; nonce: string; cancelled: boolean; delivered: boolean;
+  reminderPreference?: MigrationReminderPreference };
 export type LegacyClientMigration = ReturnType<typeof createLegacyClientMigration>;
 
 /** 旧整组包沿原启动等待整组升级；有迁移记录时禁止用缺能力的旧包绕过屏障。 */
@@ -58,7 +62,7 @@ export function createLegacyClientMigration(input: {
   let accountFlight: Promise<void> | undefined;
   let source: AccountSource | undefined;
   let lastProgressKey: string | undefined;
-  let journalCanDefer = false, journalSeen = false, dataDeferred = false;
+  let journalCanDefer = false, canBindDeferredJournal = false, journalSeen = false, dataDeferred = false;
   let account: DesktopMigrationAccount | null = null;
   let generation = 0;
   let release!: () => void;
@@ -69,12 +73,26 @@ export function createLegacyClientMigration(input: {
   let prepared: Promise<void> | undefined;
 
   /** 磁盘记录存在不代表已发布；有journal时仅采用Worker核实的资格，执行时仍须复验。 */
-  const hasJournal = (): boolean => !!fs.lstatSync(path.join(input.dataDir, "legacy-client-migration-journal.json"), { throwIfNoEntry: false });
-  const canDefer = (): boolean => !stopped
-    && (hasJournal() ? journalCanDefer : !journalSeen)
-    && (state.status === "available" || state.status === "failed");
+  const journalPath = path.join(input.dataDir, "legacy-client-migration-journal.json");
+  const hasJournal = (): boolean => !!fs.lstatSync(journalPath, { throwIfNoEntry: false });
+  /** 偏好只授权跳过已确认的磁盘状态；新增或变更的迁移日志仍交 Worker 核验。 */
+  const remindersSuppressed = (): boolean => {
+    const preference = record.reminderPreference;
+    if (preference?.deviceId !== input.identity.deviceId || record.migrationId) return false;
+    if (!hasJournal()) return preference.deferredJournalHash === null;
+    if (preference.deferredJournalHash === null) return false;
+    const raw = readMigrationJournalBytes(journalPath);
+    return raw !== null && crypto.createHash("sha256").update(raw).digest("hex") === preference.deferredJournalHash;
+  };
+  const canDefer = (journal?: boolean): boolean => !stopped
+    && (state.status === "available" || state.status === "failed")
+    && ((journal ?? hasJournal()) ? journalCanDefer : !journalSeen);
   /** 状态只广播脱敏副本，不共享宿主可变对象。 */
-  const snapshot = (): DesktopMigrationState => structuredClone({ ...state, canDefer: canDefer() });
+  const snapshot = (): DesktopMigrationState => {
+    const allowed = canDefer();
+    return structuredClone({ ...state, canDefer: allowed, canSuppressReminder: allowed && (!hasJournal() || canBindDeferredJournal),
+      remindersSuppressed: record.reminderPreference?.deviceId === input.identity.deviceId });
+  };
   const publish = (): void => { for (const listener of listeners) listener(snapshot()); };
   /** 只持久保存重试身份和用户选择，不保存 Key、session 或账号正文。 */
   const save = (): void => {
@@ -208,10 +226,19 @@ export function createLegacyClientMigration(input: {
     prepare(): Promise<void> {
       prepared ??= (async () => {
         try {
+          if (remindersSuppressed()) {
+            if (stopped) throw Object.assign(new Error("MIGRATION_STOPPED"), { code: "MIGRATION_STOPPED" });
+            dataDeferred = true;
+            state = { ...state, status: "running", stage: "runtime_starting" };
+            publish();
+            release();
+            return;
+          }
           const result = await execute({ action: "discover", dataDir: input.dataDir, targetClientId: record.targetClientId, targetDeviceId: input.identity.deviceId }, progress);
           assertMigrationResult(result);
           dataDeferred = result.deferred === true;
           journalCanDefer = result.canDefer === true;
+          canBindDeferredJournal = result.canBindDeferredJournal === true;
           journalSeen = result.resume === true || dataDeferred;
           source = result.accountSource;
           state = { ...state, candidateId: result.candidateId, workspaceCount: result.workspaceCount };
@@ -262,6 +289,7 @@ export function createLegacyClientMigration(input: {
       if (flight) return flight;
       if (!["available", "failed"].includes(state.status) || stopped) return Promise.reject(new Error("MIGRATION_DECISION_INVALID"));
       journalCanDefer = false;
+      canBindDeferredJournal = false;
       state = { ...state, status: "running", stage: "quiesce", errorCode: null, message: null }; publish();
       flight = (async () => {
         try {
@@ -297,6 +325,7 @@ export function createLegacyClientMigration(input: {
               assertMigrationResult(result);
               if (result.migrationId !== record.migrationId) throw new Error("MIGRATION_ID_CONFLICT");
               journalCanDefer = result.canDefer === true && result.resume === true;
+              canBindDeferredJournal = result.canBindDeferredJournal === true;
             }
           } catch (checkError) {
             log(checkError, "MIGRATION_DEFER_CHECK_FAILED", "defer_check");
@@ -308,24 +337,40 @@ export function createLegacyClientMigration(input: {
       })();
       return flight;
     },
-    /** 有journal先由Worker持久暂缓并正常退出；无journal只清预分配编号，不恢复旧账号。 */
-    async defer(): Promise<void> {
-      if (!canDefer()) throw new Error("MIGRATION_DECISION_INVALID");
-      if (hasJournal()) {
+    /** 有日志先由 Worker 安全暂缓，再将用户选择随原迁移记录原子保存。 */
+    async defer(suppressReminder = false): Promise<void> {
+      const journal = hasJournal();
+      if (!canDefer(journal) || suppressReminder && journal && !canBindDeferredJournal) throw new Error("MIGRATION_DECISION_INVALID");
+      let deferredJournalHash: string | null = null;
+      if (journal || suppressReminder) {
+        let safeToDefer = !journal;
         state = { ...state, status: "running", stage: "defer" }; publish();
         try {
-          const result = await execute({ action: "defer", dataDir: input.dataDir, migrationId: record.migrationId!,
-            targetClientId: record.targetClientId, targetDeviceId: input.identity.deviceId }, () => {});
-          assertMigrationResult(result);
-          if (!result.deferred || result.migrationId !== record.migrationId) throw new Error("MIGRATION_DEFER_NOT_CONFIRMED");
+          if (journal) {
+            const result = await execute({ action: "defer", dataDir: input.dataDir, migrationId: record.migrationId!,
+              targetClientId: record.targetClientId, targetDeviceId: input.identity.deviceId }, () => {});
+            assertMigrationResult(result);
+            if (!result.deferred || result.migrationId !== record.migrationId) throw new Error("MIGRATION_DEFER_NOT_CONFIRMED");
+            safeToDefer = true;
+            if (suppressReminder) {
+              const raw = readMigrationJournalBytes(journalPath);
+              if (!result.deferredJournalHash || !raw || crypto.createHash("sha256").update(raw).digest("hex") !== result.deferredJournalHash) {
+                throw new Error("MIGRATION_DEFER_NOT_CONFIRMED");
+              }
+              deferredJournalHash = result.deferredJournalHash;
+            }
+          } else if (hasJournal()) throw new Error("MIGRATION_DEFER_NOT_CONFIRMED");
           if (stopped) throw new Error("MIGRATION_STOPPED");
-          const next = { ...record, migrationId: null };
+          const next = { ...record, migrationId: null, ...(suppressReminder
+            ? { reminderPreference: { deviceId: input.identity.deviceId, deferredJournalHash } } : {}) };
           writeAccountRecord(accountPath, next); record = next;
-          dataDeferred = true;
+          dataDeferred = journal || suppressReminder;
         } catch (error) {
-          journalCanDefer = false;
+          if (journal) journalCanDefer = suppressReminder && safeToDefer;
           log(error, errorCode(error, "MIGRATION_DEFER_FAILED"), "defer");
-          state = { ...state, status: "failed", errorCode: errorCode(error, "MIGRATION_DEFER_FAILED"), message: "暂缓未确认，尚未启动桌面。请退出后重试。" }; publish();
+          state = { ...state, status: "failed", errorCode: errorCode(error, "MIGRATION_DEFER_FAILED"),
+            message: suppressReminder && safeToDefer ? "未能保存不再提醒的选择。可取消勾选后暂缓迁移。"
+              : "暂缓未确认，尚未启动桌面。请退出后重试。" }; publish();
           throw error;
         }
       } else if (record.migrationId) {
@@ -336,6 +381,17 @@ export function createLegacyClientMigration(input: {
       generation++; source = undefined; account = null;
       state = { ...state, status: "running", stage: "runtime_starting", migrationId: null, candidateId: null, workspaceCount: 0,
         completed: 0, total: null, errorCode: null, message: null }; publish(); release();
+    },
+    /** 只恢复后续启动检查；本次运行不探测或导入旧数据。 */
+    enableMigrationReminder(): void {
+      if (state.status !== "ready" || stopped) throw new Error("MIGRATION_NOT_READY");
+      if (record.reminderPreference?.deviceId !== input.identity.deviceId) return;
+      const next = { ...record };
+      delete next.reminderPreference;
+      try { writeAccountRecord(accountPath, next); }
+      catch (error) { log(error, "MIGRATION_REMINDER_ENABLE_FAILED", "reminder_enable"); throw error; }
+      record = next;
+      publish();
     },
     /** 正常 Client ready 后才开放页面；账号恢复有独立失败态及有限网络预算。 */
     async runtimeReady(): Promise<void> {
@@ -435,10 +491,23 @@ function readAccountRecord(file: string, dataDir: string): AccountRecord {
       nonce: crypto.randomUUID(), cancelled: false, delivered: false };
   }
   const record = JSON.parse(fs.readFileSync(file, "utf8")) as AccountRecord;
+  const preference = record.reminderPreference;
   if (record.schemaVersion !== 1 || typeof record.targetClientId !== "string" || !record.targetClientId.trim()
     || record.migrationId !== null && !/^[0-9a-f-]{36}$/u.test(record.migrationId)
-    || !/^[0-9a-f-]{36}$/u.test(record.nonce) || typeof record.cancelled !== "boolean" || typeof record.delivered !== "boolean") throw new Error("MIGRATION_ACCOUNT_RECORD_INVALID");
+    || !/^[0-9a-f-]{36}$/u.test(record.nonce) || typeof record.cancelled !== "boolean" || typeof record.delivered !== "boolean"
+    || preference !== undefined && (!preference || typeof preference.deviceId !== "string" || !/^[0-9a-f-]{36}$/iu.test(preference.deviceId)
+      || preference.deferredJournalHash !== null && (typeof preference.deferredJournalHash !== "string" || !/^[0-9a-f]{64}$/u.test(preference.deferredJournalHash)))) {
+    throw new Error("MIGRATION_ACCOUNT_RECORD_INVALID");
+  }
   return record.migrationId ? record : { ...record, targetClientId: readTargetClientId(dataDir) ?? record.targetClientId };
+}
+
+/** 固定文件读取用于核对已确认的日志，不把旁路文件当作迁移证据。 */
+function readMigrationJournalBytes(file: string): Buffer | null {
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat) return null;
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) throw new Error("MIGRATION_JOURNAL_INVALID");
+  return fs.readFileSync(file);
 }
 
 /** 未绑定迁移时沿正常 Client 已生成的稳定身份；绑定后由原记录锁定身份。 */
@@ -487,6 +556,8 @@ function assertMigrationResult(value: LegacyMigrationResult): void {
     || value.resume !== undefined && typeof value.resume !== "boolean"
     || value.canDefer !== undefined && typeof value.canDefer !== "boolean"
     || value.deferred !== undefined && typeof value.deferred !== "boolean"
+    || value.deferredJournalHash !== undefined && (!value.deferred || typeof value.deferredJournalHash !== "string" || !/^[a-f0-9]{64}$/u.test(value.deferredJournalHash))
+    || value.canBindDeferredJournal !== undefined && (value.canBindDeferredJournal !== true || !value.resume)
     || value.targetInUse !== undefined && (!value.targetInUse || typeof value.targetInUse !== "object"
       || typeof value.targetInUse.reason !== "string" || !/^[A-Za-z0-9_]{1,64}$/.test(value.targetInUse.reason)
       || value.targetInUse.table !== undefined && (typeof value.targetInUse.table !== "string" || !/^[A-Za-z0-9_]{1,128}$/.test(value.targetInUse.table))

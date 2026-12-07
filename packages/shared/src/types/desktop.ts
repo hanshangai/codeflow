@@ -439,6 +439,8 @@ export type DesktopMigrationProgress = {
 export type DesktopMigrationState = {
   status: "checking" | "available" | "running" | "failed" | "ready";
   canDefer?: boolean;
+  canSuppressReminder?: boolean;
+  remindersSuppressed?: boolean;
   migrationId: string | null;
   candidateId: string | null;
   workspaceCount: number;
@@ -492,7 +494,8 @@ export type DesktopBridgeApi = {
   getState(): Promise<DesktopRuntimeState>;
   getMigrationState?: () => Promise<DesktopMigrationState>;
   startMigration?: (candidateId: string) => Promise<void>;
-  deferMigration?: () => Promise<void>;
+  deferMigration?: (suppressReminder?: boolean) => Promise<void>;
+  enableMigrationReminder?: () => Promise<void>;
   retryMigrationAccount?: () => Promise<void>;
   takeMigrationAccount?: () => Promise<DesktopMigrationAccount | null>;
   acknowledgeMigrationAccount?: () => Promise<void>;

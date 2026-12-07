@@ -207,12 +207,16 @@ function registerIpcHandlers(bridge: DesktopBridgeApi, window: BrowserWindow, we
         if (typeof candidateId !== "string" || !candidateId || candidateId.length > 256) throw new Error("MIGRATION_CANDIDATE_INVALID");
         await bridge.startMigration!(candidateId);
       },
-      "desktop:deferMigration": () => bridge.deferMigration!(),
+      "desktop:deferMigration": (suppressReminder: unknown) => {
+        if (suppressReminder !== undefined && typeof suppressReminder !== "boolean") throw new Error("MIGRATION_DECISION_INVALID");
+        return bridge.deferMigration!(suppressReminder);
+      },
       "desktop:retryMigrationAccount": () => bridge.retryMigrationAccount!(),
       "desktop:takeMigrationAccount": () => bridge.takeMigrationAccount!(),
       "desktop:acknowledgeMigrationAccount": () => bridge.acknowledgeMigrationAccount!(),
       "desktop:cancelMigrationAccount": () => bridge.cancelMigrationAccount!(),
     } : {}),
+    ...(bridge.enableMigrationReminder ? { "desktop:enableMigrationReminder": () => bridge.enableMigrationReminder!() } : {}),
     // 诊断不接受页面参数，沿原窗口和来源门禁执行。
     ...(bridge.getUpdateDiagnostics ? { "desktop:getUpdateDiagnostics": () => bridge.getUpdateDiagnostics!() } : {}),
     ...(bridge.getUpdateState ? { "desktop:getUpdateState": () => bridge.getUpdateState!() } : {}),

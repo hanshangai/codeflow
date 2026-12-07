@@ -438,7 +438,9 @@ test('暂缓持久化失败保持原journal，成功后凭据清理和重装仍�
   });
   assert.throws(() => api.deferLegacyClientMigration(request), /fixture journal write failure/u);
   assert.deepEqual(fs.readFileSync(filename), before); mock.mock.restore();
-  assert.equal(api.deferLegacyClientMigration(request).deferred, true);
+  const deferred = api.deferLegacyClientMigration(request);
+  assert.equal(deferred.deferred, true);
+  assert.equal(deferred.deferredJournalHash, crypto.createHash('sha256').update(fs.readFileSync(filename)).digest('hex'));
   api.clearLegacyMigrationCredentials(f.input);
   // 没有旧桌面配置时，正常Client会生成自己的身份；已暂缓归档不再绑定运行时身份。
   const nextClientId = `local_${crypto.randomUUID()}`, current = { ...f.input, targetClientId: nextClientId };
@@ -498,6 +500,9 @@ test('真实Worker可检查并持久暂缓发布前journal，正常退出且日�
     }
     assert.equal(output.code, 0, output.stderr);
     assert.equal(output.messages[0].result[action === 'discover' ? 'canDefer' : 'deferred'], true);
+    if (action === 'discover') assert.equal(output.messages[0].result.canBindDeferredJournal, true);
+    else assert.equal(output.messages[0].result.deferredJournalHash, crypto.createHash('sha256')
+      .update(fs.readFileSync(path.join(f.dataDir, 'legacy-client-migration-journal.json'))).digest('hex'));
     assert.equal(output.stderr.includes(apiKey), false);
     if (action === 'defer') assert.ok(output.stderr.includes('LEGACY_MIGRATION_DEFERRED'));
   }

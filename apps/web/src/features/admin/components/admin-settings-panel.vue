@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref, watch } from "vue";
 
 import WorkspaceManager from "../../workspaces/components/workspace-manager.vue";
 import CodeflowaiConfigPanel from "../../settings/components/codeflowai-config-panel.vue";
 import SoftwareUpdatePanel from "../../settings/components/software-update-panel.vue";
 import { useConfigStore } from "../../../store/config";
 import { useUiStore, type ThemeMode } from "../../../store/ui";
+import { getDesktopBridge } from "../../../services/desktop";
 
 defineOptions({ name: "AdminSettingsPanel" });
 
@@ -19,6 +20,56 @@ const props = withDefaults(defineProps<{
 
 const config = useConfigStore();
 const ui = useUiStore();
+const bridge = getDesktopBridge();
+const checkingMigration = ref(false);
+const migrationStatusLoading = ref(false);
+const migrationStatusFailed = ref(false);
+const migrationReminderAvailable = ref(false);
+const migrationCheckFeedback = ref<{ type: "success" | "error"; message: string } | null>(null);
+const showLocalData = computed(() => props.view === "settings" && config.isDesktop && Boolean(bridge?.enableMigrationReminder));
+let migrationStatusRequest = 0;
+
+/** 读取宿主迁移能力；保活页面可重试，过期响应不覆盖当前视图。 */
+async function loadMigrationStatus(): Promise<void> {
+  if (!showLocalData.value || !bridge?.getMigrationState || migrationStatusLoading.value) return;
+  const request = ++migrationStatusRequest;
+  migrationStatusLoading.value = true;
+  migrationStatusFailed.value = false;
+  migrationCheckFeedback.value = null;
+  try {
+    const state = await bridge.getMigrationState();
+    if (request === migrationStatusRequest) migrationReminderAvailable.value = state.status === "ready" && typeof state.remindersSuppressed === "boolean";
+  } catch {
+    if (request === migrationStatusRequest) {
+      migrationStatusFailed.value = true;
+      migrationCheckFeedback.value = { type: "error", message: "无法读取旧版数据检查状态。" };
+    }
+  } finally {
+    if (request === migrationStatusRequest) migrationStatusLoading.value = false;
+  }
+}
+
+watch(showLocalData, visible => {
+  migrationStatusRequest++;
+  migrationStatusLoading.value = false;
+  migrationStatusFailed.value = false;
+  migrationReminderAvailable.value = false;
+  migrationCheckFeedback.value = null;
+  if (visible) void loadMigrationStatus();
+}, { immediate: true });
+
+/** 恢复下次桌面启动的检查，不打断当前工作台。 */
+async function enableMigrationReminder(): Promise<void> {
+  if (!bridge?.enableMigrationReminder || checkingMigration.value) return;
+  checkingMigration.value = true;
+  migrationCheckFeedback.value = null;
+  try {
+    await bridge.enableMigrationReminder();
+    migrationCheckFeedback.value = { type: "success", message: "已恢复下次启动的迁移检查。已暂缓的迁移不会自动继续。" };
+  } catch {
+    migrationCheckFeedback.value = { type: "error", message: "无法恢复旧版数据检查，请重试。" };
+  } finally { checkingMigration.value = false; }
+}
 
 /** 主题是本地界面偏好：直接读写 ui store，走 setThemeMode 以保留主题埋点。 */
 const themeMode = computed<ThemeMode>({
@@ -51,6 +102,13 @@ const themeMode = computed<ThemeMode>({
         <div v-if="props.view === 'settings'" class="admin-settings-panel__group admin-settings-panel__engines">
           <div class="admin-settings-panel__group-title">模型引擎</div>
           <SoftwareUpdatePanel compact />
+        </div>
+        <div v-if="showLocalData && (migrationReminderAvailable || migrationStatusLoading || migrationStatusFailed)" class="admin-settings-panel__group">
+          <div class="admin-settings-panel__group-title">本地数据</div>
+          <a-button v-if="migrationReminderAvailable" :loading="checkingMigration" @click="enableMigrationReminder">重新检查旧版数据</a-button>
+          <a-button v-else-if="migrationStatusLoading || migrationStatusFailed" :loading="migrationStatusLoading"
+            @click="loadMigrationStatus">读取检查状态</a-button>
+          <a-alert v-if="migrationCheckFeedback" :type="migrationCheckFeedback.type" :message="migrationCheckFeedback.message" show-icon />
         </div>
         <WorkspaceManager
           v-if="props.view === 'workspaces' && config.canManageWorkspaces"

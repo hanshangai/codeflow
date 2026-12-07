@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import http from "node:http";
 import { EventEmitter } from "node:events";
+import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import ts from "typescript";
@@ -121,6 +122,106 @@ test("只读发现等待明确选择，稍后不会执行迁移", async t => {
   await migration.defer();
   await waiting;
   assert.deepEqual(calls, ["discover"]);
+});
+
+test("不再提醒跨启动跳过发现和账号恢复，设置恢复后重新发现", async t => {
+  const calls: string[] = [];
+  const f = await fixture(t, async request => {
+    calls.push(request.action);
+    return { candidateId: "source-1", workspaceCount: 1 };
+  });
+  const first = createLegacyClientMigration(f);
+  const initial = first.prepare();
+  await first.whenDiscovered();
+  await first.defer(true);
+  await initial;
+  const second = createLegacyClientMigration(f);
+  await second.prepare();
+  await second.runtimeReady();
+  assert.deepEqual(calls, ["discover"]);
+  assert.equal(second.snapshot().remindersSuppressed, true);
+  assert.equal(await second.takeAccount(), null);
+  second.enableMigrationReminder();
+  assert.equal(second.snapshot().remindersSuppressed, false);
+  const third = createLegacyClientMigration(f);
+  const reopening = third.prepare();
+  await third.whenDiscovered();
+  assert.deepEqual(calls, ["discover", "discover"]);
+  await third.defer();
+  await reopening;
+});
+
+test("记录了不再提醒后，新出现的迁移日志仍交 Worker 核验", async t => {
+  let calls = 0;
+  const f = await fixture(t, async () => { calls++; return { candidateId: "source-1", workspaceCount: 1 }; });
+  const first = createLegacyClientMigration(f);
+  const initial = first.prepare();
+  await first.whenDiscovered();
+  await first.defer(true);
+  await initial;
+  await fs.writeFile(path.join(f.dataDir, "legacy-client-migration-journal.json"), "{}");
+  const second = createLegacyClientMigration(f);
+  const reopened = second.prepare();
+  await second.whenDiscovered();
+  assert.equal(calls, 2);
+  await second.stop();
+  await assert.rejects(reopened, /MIGRATION_STOPPED/);
+});
+
+for (const scenario of ["verified", "changed", "missing", "old-worker"] as const) test(`有迁移日志时按 Worker 的证据保存偏好 scenario=${scenario}`, async t => {
+  const calls: string[] = [];
+  const migrationId = randomUUID();
+  const f = await fixture(t, async request => {
+    calls.push(request.action);
+    if (request.action === "discover") return { candidateId: "source-1", workspaceCount: 1, migrationId, resume: true, canDefer: true,
+      ...(scenario === "old-worker" ? {} : { canBindDeferredJournal: true }) };
+    if (request.action === "migrate") throw new Error("fixture conversion failed before publication");
+    const verified = JSON.stringify({ schemaVersion: 2, deferred: true, migrationId, targetDeviceId: f.identity.deviceId });
+    await fs.writeFile(journalPath, scenario === "changed" ? verified + "\n" : verified);
+    return { candidateId: null, workspaceCount: 0, migrationId, deferred: true,
+      deferredJournalHash: createHash("sha256").update(verified).digest("hex") };
+  });
+  const journalPath = path.join(f.dataDir, "legacy-client-migration-journal.json");
+  await fs.writeFile(journalPath, "{}");
+  const owner = createLegacyClientMigration(f);
+  const waiting = owner.prepare();
+  await owner.whenDiscovered();
+  assert.equal(owner.snapshot().canDefer, true);
+  if (scenario === "old-worker") {
+    assert.equal(owner.snapshot().canSuppressReminder, false);
+    await assert.rejects(owner.defer(true), /MIGRATION_DECISION_INVALID/);
+    assert.ok(!calls.includes("defer"));
+    await owner.defer();
+    await waiting;
+    return;
+  }
+  assert.equal(owner.snapshot().canSuppressReminder, true);
+  if (scenario === "changed") {
+    await assert.rejects(owner.defer(true), /MIGRATION_DEFER_NOT_CONFIRMED/);
+    assert.equal(owner.snapshot().remindersSuppressed, false);
+    assert.equal(owner.snapshot().canDefer, true);
+    await owner.stop();
+    await assert.rejects(waiting, /MIGRATION_STOPPED/);
+    return;
+  }
+  await owner.defer(true);
+  await waiting;
+  const before = [...calls];
+  assert.equal(before.at(-1), "defer");
+  if (scenario === "missing") await fs.unlink(journalPath);
+  const reopened = createLegacyClientMigration(f);
+  const reopenedStartup = reopened.prepare();
+  await reopened.whenDiscovered();
+  if (scenario === "missing") {
+    assert.ok(calls.length > before.length);
+    await reopened.stop();
+    await assert.rejects(reopenedStartup, /MIGRATION_STOPPED/);
+    return;
+  }
+  await reopenedStartup;
+  await reopened.runtimeReady();
+  assert.deepEqual(calls, before);
+  assert.equal(reopened.snapshot().remindersSuppressed, true);
 });
 
 test("旧账号Server不可达时自动保留旧文件并放行新桌面，不恢复账号且下次重新检测", async t => {

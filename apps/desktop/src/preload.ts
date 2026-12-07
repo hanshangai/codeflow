@@ -11,7 +11,8 @@ export type DesktopBridgeDeps = {
   getState: () => DesktopRuntimeState | Promise<DesktopRuntimeState>;
   getMigrationState?: () => Promise<DesktopMigrationState>;
   startMigration?: (candidateId: string) => Promise<void>;
-  deferMigration?: () => Promise<void>;
+  deferMigration?: (suppressReminder?: boolean) => Promise<void>;
+  enableMigrationReminder?: () => Promise<void>;
   retryMigrationAccount?: () => Promise<void>;
   takeMigrationAccount?: () => Promise<DesktopMigrationAccount | null>;
   acknowledgeMigrationAccount?: () => Promise<void>;
@@ -80,13 +81,14 @@ export function createDesktopBridge(deps: DesktopBridgeDeps): DesktopBridgeApi {
     ...(deps.getMigrationState ? {
       getMigrationState: async () => structuredClone(await deps.getMigrationState!()),
       startMigration: async (candidateId: string) => { await deps.startMigration!(candidateId); },
-      deferMigration: async () => { await deps.deferMigration!(); },
+      deferMigration: async (suppressReminder?: boolean) => { await deps.deferMigration!(suppressReminder); },
       retryMigrationAccount: async () => { await deps.retryMigrationAccount!(); },
       takeMigrationAccount: async () => structuredClone(await deps.takeMigrationAccount!()),
       acknowledgeMigrationAccount: async () => { await deps.acknowledgeMigrationAccount!(); },
       cancelMigrationAccount: async () => { await deps.cancelMigrationAccount!(); },
       onMigrationState: (listener: (state: DesktopMigrationState) => void) => deps.onMigrationState!(listener),
     } : {}),
+    ...(deps.enableMigrationReminder ? { enableMigrationReminder: deps.enableMigrationReminder } : {}),
     ...(deps.getUpdateDiagnostics ? {
       /** 深复制脱敏快照，不向页面交出宿主引用。 */
       getUpdateDiagnostics: async (): Promise<DesktopUpdateDiagnostics> => structuredClone(await deps.getUpdateDiagnostics!()),

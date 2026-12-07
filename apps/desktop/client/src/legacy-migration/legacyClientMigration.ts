@@ -103,7 +103,7 @@ export async function discoverLegacyClientMigration(input: Input, dependencies: 
     }
     if (journal.completed) { validateCompleted(input, journal, true); return await journalResult(journal, dependencies); }
     return { candidateId: journal.candidateId, workspaceCount: journal.source.workspaces.length, migrationId: journal.migrationId,
-      resume: true, canDefer: canDeferJournal(journal) };
+      resume: true, canDefer: canDeferJournal(journal), canBindDeferredJournal: true };
   }
   const marker = readTargetInUseMarker(input);
   // 标记命中且目标仍在使用时直接跳过：不再扫描旧数据、不联网、不重复提示。
@@ -129,8 +129,11 @@ export function deferLegacyClientMigration(input: Input): LegacyClientMigrationR
     const journal = readJournal(input);
     if (!journal || !canDeferJournal(journal)) fail('MIGRATION_DEFER_UNSAFE');
     // 旧Worker只接受版本1；暂缓升级格式，防止忽略新字段后自动续迁。
-    journal.deferred = true; journal.schemaVersion = 2; writeJournal(input, journal);
-    return { candidateId: null, workspaceCount: 0, migrationId: journal.migrationId, deferred: true };
+    journal.deferred = true; journal.schemaVersion = 2;
+    const serialized = JSON.stringify(journal, null, 2);
+    writeAtomicJson(path.join(input.dataDir, JOURNAL), serialized);
+    const deferredJournalHash = sha256(serialized);
+    return { candidateId: null, workspaceCount: 0, migrationId: journal.migrationId, deferred: true, deferredJournalHash };
   } catch (error) { failure = error; throw error; }
   finally {
     try { lock.release(); }
@@ -2101,11 +2104,16 @@ function plainHeader(filename: string): boolean { const fd = fs.openSync(filenam
 function removeOwnedTemporary(filename: string): void { for (const suffix of ['', ...SIDECARS]) { const target = `${filename}${suffix}`; if (exists(target)) { assertFile(target); fs.unlinkSync(target); } } }
 /** 原子持久化JSON；失败回收本次临时文件，保留写入及清理的全部错误。 */
 function writeAtomic(filename: string, value: unknown): void {
+  writeAtomicJson(filename, JSON.stringify(value, null, 2));
+}
+
+/** 写入确切的 JSON 字节，暂缓回执可绑定同一份持久文件。 */
+function writeAtomicJson(filename: string, serialized: string): void {
   fs.mkdirSync(path.dirname(filename), { recursive: true }); assertDirectory(path.dirname(filename));
   const temporary = `${filename}.${crypto.randomUUID()}.tmp`, fd = fs.openSync(temporary, 'wx', 0o600);
   let failure: unknown;
   try {
-    try { fs.writeFileSync(fd, JSON.stringify(value, null, 2), 'utf8'); fs.fsyncSync(fd); }
+    try { fs.writeFileSync(fd, serialized, 'utf8'); fs.fsyncSync(fd); }
     catch (error) { failure = error; throw error; }
     finally {
       try { fs.closeSync(fd); }
