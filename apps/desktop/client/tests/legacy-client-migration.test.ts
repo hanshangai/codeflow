@@ -967,7 +967,7 @@ test('损坏的原始事件基础信封在发布前失败', async t => {
   assert.equal(fs.existsSync(path.join(f.dataDir, 'codeflowai.db')), false);
 });
 
-for (const defect of ['缺基础信封', '父会话引擎不符', '最新diff快照缺失', '最新diff正文摘要损坏'] as const) {
+for (const defect of ['缺基础信封', '父会话引擎不符', '最新diff正文摘要损坏', 'diff同时缺快照和合法信封'] as const) {
   test(`复核修正：canonical${defect}必须拒迁并保留来源`, async t => {
     const f = fixture(t), { discoverLegacyClientMigration, migrateLegacyClientMigration } = await service(); history(f.db);
     if (defect === '缺基础信封') {
@@ -978,7 +978,9 @@ for (const defect of ['缺基础信封', '父会话引擎不符', '最新diff快
       f.db.prepare('DELETE FROM conversation_events').run();
       new ConversationEventRepo(f.db).appendEnvelope({ schema: 1, seq: 700, ts: 1, workspaceId: 'old-client:one', threadId: 'thread', engine: 'codex',
         type: 'item.diff.created', payload: { itemId: 'diff', diff: '原始diff正文' } } as Parameters<ConversationEventRepo['appendEnvelope']>[0]);
-      f.db.exec(defect === '最新diff快照缺失' ? 'DELETE FROM conversation_diff_snapshots' : "UPDATE conversation_diff_snapshots SET diff_text='损坏正文'");
+      if (defect === 'diff同时缺快照和合法信封') {
+        f.db.exec("DELETE FROM conversation_diff_snapshots; UPDATE conversation_events SET event_json=json_remove(event_json,'$.schema')");
+      } else f.db.exec("UPDATE conversation_diff_snapshots SET diff_text='损坏正文'");
     }
     const original = f.db.prepare('SELECT * FROM conversation_events').all(), candidate = await discoverLegacyClientMigration(f.input, f.dependencies);
     await assert.rejects(migrateLegacyClientMigration({ ...f.input, candidateId: candidate.candidateId!, migrationId: crypto.randomUUID() }, f.dependencies), { code: 'SOURCE_CANONICAL_EVENT_INVALID' });
@@ -986,6 +988,129 @@ for (const defect of ['缺基础信封', '父会话引擎不符', '最新diff快
     assert.equal(fs.existsSync(path.join(f.dataDir, 'codeflowai.db')), false);
   });
 }
+
+test('缺失历史文件、会话与流程父记录时仍迁移完整数据并列出跳过项', async t => {
+  const f = fixture(t), { discoverLegacyClientMigration, migrateLegacyClientMigration } = await service();
+  history(f.db);
+  orchestrationHistory(f.db);
+  const artifact = new OrchArtifactRepo(f.db).create({ instanceId: 'instance' as OrchestrationId, nodeId: 'node', kind: 'document',
+    version: 1, title: '混合产物', status: 'approved', contentJson: '{"body":"保留"}', workspaceStatus: 'published' });
+  const present = Buffer.from('原有文件');
+  fs.writeFileSync(path.join(f.workspacePath, 'valid.md'), present);
+  const entries = new OrchArtifactFileRepo(f.db).replaceForArtifact(artifact.id, ['missing/old.md', 'valid.md'].map(file => ({
+    relPath: file, publishedPath: file, status: 'published', contentHash: crypto.createHash('sha256').update(present).digest('hex'), sizeBytes: present.length,
+  })));
+  f.db.prepare('UPDATE orch_artifacts SET published_path=? WHERE id=?').run('missing/old.md', artifact.id);
+  f.db.prepare("INSERT INTO thread_draft_attachments(thread_id,attachment_id,kind,order_index,name,size,blob_id) VALUES('thread','missing-image','image',1,'image.png',8,'absent-blob')").run();
+  f.db.prepare("INSERT INTO thread_message_queue_attachments(id,queue_item_id,kind,order_index,name,size,blob_id) VALUES('missing-queued','queue','file',0,'queued.txt',8,'absent-blob')").run();
+  new ConversationEventRepo(f.db).appendEnvelope({ schema: 1, seq: 702, ts: 3, workspaceId: 'old-client:one', threadId: 'thread', engine: 'codex',
+    type: 'item.diff.created', payload: { itemId: 'missing-diff', diff: '曾经有的正文' } } as Parameters<ConversationEventRepo['appendEnvelope']>[0]);
+  f.db.exec('DELETE FROM conversation_diff_snapshots');
+  f.db.pragma('foreign_keys = OFF');
+  f.db.prepare('INSERT INTO conversation_events VALUES(?,?,?,?,?,?,?)').run(703, 'missing-thread', 'old-client:one', 'codex', 'message.user', '{}', 4);
+  f.db.prepare("INSERT INTO orch_artifacts(id,instance_id,node_id,kind,version,title,status,content_json,created_at,updated_at) VALUES('orphan','missing-instance','node','document',1,'无父记录','approved','{}',1,1)").run();
+  f.db.prepare("INSERT INTO chat_workflow_actions(request_id,task_id,actor_user_id,input_hash,state,created_at,updated_at) VALUES('orphan-action','missing-task','owner','input','processing',1,2)").run();
+  f.db.pragma('foreign_keys = ON');
+  const candidate = await discoverLegacyClientMigration(f.input, f.dependencies);
+  const migrationId = crypto.randomUUID();
+  assert.equal((await migrateLegacyClientMigration({ ...f.input, candidateId: candidate.candidateId!, migrationId }, f.dependencies)).completed, true);
+  const work = f.open(path.join(f.workspacePath, '.codeflow', 'workspace.db'));
+  assert.deepEqual(work.prepare('SELECT seq FROM conversation_events ORDER BY seq').all(), [{ seq: 700 }]);
+  assert.equal(work.prepare('SELECT COUNT(*) AS n FROM raw_engine_events').get()?.n, 1);
+  assert.deepEqual(work.prepare('SELECT attachment_id FROM thread_draft_attachments').all(), [{ attachment_id: 'attachment' }]);
+  assert.deepEqual(work.prepare("SELECT status,failure_code FROM thread_message_queue WHERE id='queue'").get(),
+    { status: 'failed', failure_code: 'LEGACY_MIGRATION_ATTACHMENT_MISSING' });
+  assert.equal(work.prepare("SELECT content_json FROM orch_artifacts WHERE id=?").get(artifact.id)?.content_json, '{"body":"保留"}');
+  assert.equal(work.prepare("SELECT published_path FROM orch_artifacts WHERE id=?").get(artifact.id)?.published_path, null);
+  assert.deepEqual(new OrchArtifactFileRepo(work).listByArtifact(artifact.id).map(file => file.id), [entries[1]!.id]);
+  assert.equal(work.prepare("SELECT 1 FROM orch_artifacts WHERE id='orphan'").get(), undefined);
+  const report = JSON.parse(fs.readFileSync(path.join(f.dataDir, 'legacy-client-migration', migrationId, 'migration-skipped-records.json'), 'utf8'));
+  assert.deepEqual(report.skipped.map((entry: { table: string }) => entry.table).sort(),
+    ['chat_workflow_actions', 'conversation_events', 'conversation_events', 'orch_artifact_files', 'orch_artifacts', 'orch_artifacts',
+      'thread_draft_attachments', 'thread_message_queue_attachments']);
+  assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM conversation_events').get()?.n, 3);
+  assert.equal(new OrchArtifactFileRepo(f.db).listByArtifact(artifact.id).length, 2);
+  assert.equal(fs.existsSync(path.join(f.workspacePath, 'missing')), false);
+});
+
+test('分库有孤儿会话记录时迁移其余历史，保留原分库归档', async t => {
+  const f = fixture(t), { discoverLegacyClientMigration, migrateLegacyClientMigration } = await service();
+  const directory = path.join(f.workspacePath, '.codeflow'); fs.mkdirSync(directory);
+  const filename = path.join(directory, 'workspace.db'); fs.writeFileSync(filename, '');
+  const source = f.open(filename);
+  migrateClientDb(source, { scope: 'workspace' }); ensureWorkspaceCoreQueueTables(source); ensureWorkspaceAdditionalTables(source);
+  history(source);
+  source.pragma('foreign_keys = OFF');
+  source.prepare('INSERT INTO conversation_events VALUES(?,?,?,?,?,?,?)').run(703, 'missing-thread', 'old-client:one', 'codex', 'message.user', '{}', 4);
+  source.close();
+  const candidate = await discoverLegacyClientMigration(f.input, f.dependencies);
+  const migrationId = crypto.randomUUID();
+  assert.equal((await migrateLegacyClientMigration({ ...f.input, candidateId: candidate.candidateId!, migrationId }, f.dependencies)).completed, true);
+  assert.deepEqual(f.open(filename).prepare('SELECT seq FROM conversation_events ORDER BY seq').all(), [{ seq: 700 }]);
+  const journal = JSON.parse(fs.readFileSync(path.join(f.dataDir, 'legacy-client-migration-journal.json'), 'utf8'));
+  const archive = path.join(f.dataDir, 'legacy-client-migration', migrationId, journal.snapshotGeneration, 'source-workspace-0.db');
+  assert.deepEqual(f.open(archive).prepare('SELECT seq FROM conversation_events ORDER BY seq').all(), [{ seq: 700 }, { seq: 703 }]);
+});
+
+test('主库子记录能从历史分库找到父记录，并保留两库中较新的 diff 快照', async t => {
+  const f = fixture(t), { discoverLegacyClientMigration, migrateLegacyClientMigration } = await service();
+  const directory = path.join(f.workspacePath, '.codeflow'); fs.mkdirSync(directory);
+  const filename = path.join(directory, 'workspace.db'); fs.writeFileSync(filename, '');
+  const work = f.open(filename);
+  migrateClientDb(work, { scope: 'workspace' }); ensureWorkspaceCoreQueueTables(work); ensureWorkspaceAdditionalTables(work);
+  history(work);
+  orchestrationHistory(work);
+  const artifact = new OrchArtifactRepo(work).create({ instanceId: 'instance' as OrchestrationId, nodeId: 'node', kind: 'document',
+    version: 1, title: '分库父记录', status: 'approved', contentJson: '{}' });
+  for (const [db, seq, diff] of [[f.db, 698, '旧正文'], [work, 702, '新正文']] as const) {
+    db.pragma('foreign_keys = OFF');
+    new ConversationEventRepo(db).appendEnvelope({ schema: 1, seq, ts: 1, workspaceId: 'old-client:one', threadId: 'thread', engine: 'codex',
+      type: 'item.diff.created', payload: { itemId: 'same-diff', diff } } as Parameters<ConversationEventRepo['appendEnvelope']>[0]);
+  }
+  const bytes = Buffer.from('跨库文件');
+  fs.writeFileSync(path.join(f.workspacePath, 'valid.md'), bytes);
+  const [file] = new OrchArtifactFileRepo(f.db).replaceForArtifact(artifact.id, [{ relPath: 'valid.md', publishedPath: 'valid.md', status: 'published',
+    contentHash: crypto.createHash('sha256').update(bytes).digest('hex'), sizeBytes: bytes.length }]);
+  f.db.pragma('foreign_keys = ON');
+  work.close();
+  const candidate = await discoverLegacyClientMigration(f.input, f.dependencies);
+  const migrationId = crypto.randomUUID();
+  assert.equal((await migrateLegacyClientMigration({ ...f.input, candidateId: candidate.candidateId!, migrationId }, f.dependencies)).completed, true);
+  const migrated = f.open(filename);
+  assert.deepEqual(migrated.prepare('SELECT seq FROM conversation_events ORDER BY seq').all(), [{ seq: 698 }, { seq: 700 }, { seq: 702 }]);
+  assert.deepEqual(migrated.prepare('SELECT event_seq,diff_text FROM conversation_diff_snapshots').all(), [{ event_seq: 702, diff_text: '新正文' }]);
+  assert.deepEqual(new OrchArtifactFileRepo(migrated).listByArtifact(artifact.id).map(item => item.id), [file!.id]);
+  assert.equal(fs.existsSync(path.join(f.dataDir, 'legacy-client-migration', migrationId, 'migration-skipped-records.json')), false);
+});
+
+test('缺失产物发布路径时保留有效暂存文件，并阻止跳过清单丢失的续迁', async t => {
+  const f = fixture(t), { discoverLegacyClientMigration, migrateLegacyClientMigration } = await service();
+  orchestrationHistory(f.db);
+  const artifact = new OrchArtifactRepo(f.db).create({ instanceId: 'instance' as OrchestrationId, nodeId: 'node', kind: 'document',
+    version: 1, title: '历史产物', status: 'approved', contentJson: '{}', publishedPath: 'missing.md', stagingPath: 'staged.md' });
+  const bytes = Buffer.from('仍可用的暂存正文');
+  fs.writeFileSync(path.join(f.workspacePath, 'staged.md'), bytes);
+  new OrchArtifactFileRepo(f.db).replaceForArtifact(artifact.id, [{ relPath: 'staged.md', publishedPath: 'missing.md', stagingPath: 'staged.md',
+    status: 'published', contentHash: crypto.createHash('sha256').update(bytes).digest('hex'), sizeBytes: bytes.length }]);
+  const candidate = await discoverLegacyClientMigration(f.input, f.dependencies);
+  const migrationId = crypto.randomUUID(), input = { ...f.input, candidateId: candidate.candidateId!, migrationId };
+  await assert.rejects(migrateLegacyClientMigration(input, { ...f.dependencies, onProgress: progress => {
+    if (progress.stage === 'verify') throw new Error('before-publish');
+  } }), /before-publish/u);
+  const filename = path.join(f.dataDir, 'legacy-client-migration', migrationId, 'migration-skipped-records.json');
+  const original = fs.readFileSync(filename);
+  fs.unlinkSync(filename);
+  await assert.rejects(migrateLegacyClientMigration(input, f.dependencies), { code: 'MIGRATION_SKIP_REPORT_INVALID' });
+  assert.equal(fs.existsSync(path.join(f.dataDir, 'codeflowai.db')), false);
+  fs.writeFileSync(filename, original);
+  assert.equal((await migrateLegacyClientMigration(input, f.dependencies)).completed, true);
+  const db = f.open(path.join(f.workspacePath, '.codeflow', 'workspace.db'));
+  const [entry] = new OrchArtifactFileRepo(db).listByArtifact(artifact.id);
+  assert.equal(entry?.publishedPath, null);
+  assert.equal(entry?.stagingPath, 'staged.md');
+  assert.equal(entry?.status, 'staging');
+  assert.deepEqual(fs.readFileSync(path.join(f.workspacePath, 'staged.md')), bytes);
+});
 
 test('复核修正：被最新快照合法替代的旧diff仍可迁移', async t => {
   const f = fixture(t), { discoverLegacyClientMigration, migrateLegacyClientMigration } = await service(); history(f.db);
@@ -1354,16 +1479,14 @@ test('旧图片Data URL按解码后二进制大小迁移，草稿和待发送附
   }
 });
 
-for (const defect of ['invalid-base64', 'wrong-size', 'invalid-encoding', 'missing-blob'] as const) {
+for (const defect of ['invalid-base64', 'wrong-size', 'invalid-encoding'] as const) {
   test(`旧图片Data URL仍拒绝损坏附件：${defect}`, async t => {
     const f = fixture(t), { discoverLegacyClientMigration, migrateLegacyClientMigration } = await service(); history(f.db);
     const image = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
     const dataUrl = Buffer.from(defect === 'invalid-base64' ? 'data:image/png;base64,!' : `data:image/png;base64,${image.toString('base64')}`, 'utf8');
-    const blobId = defect === 'missing-blob' ? 'missing-image-blob' : crypto.createHash('sha256').update(dataUrl).digest('hex');
-    if (defect !== 'missing-blob') {
-      const encoding = defect === 'invalid-encoding' ? 'utf16' : 'utf8';
-      f.db.prepare('INSERT INTO file_blobs VALUES(?,?,?,?,1)').run(blobId, dataUrl.length, encoding, dataUrl);
-    }
+    const blobId = crypto.createHash('sha256').update(dataUrl).digest('hex');
+    const encoding = defect === 'invalid-encoding' ? 'utf16' : 'utf8';
+    f.db.prepare('INSERT INTO file_blobs VALUES(?,?,?,?,1)').run(blobId, dataUrl.length, encoding, dataUrl);
     const size = defect === 'wrong-size' ? dataUrl.length : image.length;
     f.db.prepare("INSERT INTO thread_draft_attachments(thread_id,attachment_id,kind,order_index,name,size,blob_id) VALUES('thread','broken-image','image',1,'image.png',?,?)")
       .run(size, blobId);

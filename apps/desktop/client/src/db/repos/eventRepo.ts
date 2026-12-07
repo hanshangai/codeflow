@@ -990,7 +990,8 @@ function prepareConversationEventStorage(envelope: ConversationEventEnvelope): {
   };
 }
 
-function resolveConversationDiffKey(payload: Extract<ConversationEventEnvelope, { type: "item.diff.created" }>["payload"]): string | null {
+/** 计算聚合 diff 的快照键，迁移与运行时回放使用相同规则。 */
+export function resolveConversationDiffKey(payload: Extract<ConversationEventEnvelope, { type: "item.diff.created" }>["payload"]): string | null {
   const turnId = String(payload.turnId ?? "").trim();
   if (turnId) return `turn:${turnId}`;
   const engineTurnId = String(payload.engineTurnId ?? "").trim();

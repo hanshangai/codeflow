@@ -18,7 +18,8 @@ import { serializeCodeAttributionOutboxPayload } from '../db/repos/codeAttributi
 import { OrchIntakeListStateRepo } from '../db/repos/orchIntakeListStateRepo.js';
 import { OrchInstanceSummaryProjectionReader } from '../db/orchInstanceSummaryProjection.js';
 import { scheduledTaskAccountRuntimeKey } from '../db/repos/scheduledTaskRuntimeStateRepo.js';
-import { ConversationEventRepo, RawEngineEventRepo, readWorkspaceEventSeqFloor, recordWorkspaceEventSeqFloor } from '../db/repos/eventRepo.js';
+import { ConversationEventRepo, RawEngineEventRepo, readWorkspaceEventSeqFloor, recordWorkspaceEventSeqFloor,
+  resolveConversationDiffKey } from '../db/repos/eventRepo.js';
 import { acquireClientProcessLock, buildClientProcessLockPath, isProcessRunning, isRecordedProcessRunning,
   type ClientProcessLock } from '../startup/clientStartupGuards.js';
 import { ensureWorkspaceCodeflowaiDirectory, inspectExistingWorkspaceCodeflowaiDirectory, inspectWorkspaceCodeflowaiFiles,
@@ -40,15 +41,23 @@ type SourceCandidate = { dbPath: string; meta: Row };
 type PublishedFile = { target: string; staged: string; sha256: string; originalSha256: string | null; published: boolean };
 type WorkflowScopeRepairFix = { workspaceId: string; instanceId: string; previousScopeId: string };
 type WorkflowScopeRepairBackup = { schemaVersion: 1; migrationId: string; fixes: WorkflowScopeRepairFix[] };
-type MigrationSkippedRecord = { workspaceId: string; table: string; recordId: string;
-  reason: 'constraint' | 'parent_record_skipped'; rootCauseCode: 'SQLITE_CONSTRAINT_IGNORED' | 'MIGRATION_PARENT_RECORD_SKIPPED' };
+const SKIP_CAUSES = {
+  constraint: 'SQLITE_CONSTRAINT_IGNORED',
+  parent_record_skipped: 'MIGRATION_PARENT_RECORD_SKIPPED',
+  missing_file: 'ENOENT',
+  missing_blob: 'MIGRATION_SOURCE_BLOB_MISSING',
+  missing_diff_snapshot: 'MIGRATION_SOURCE_DIFF_SNAPSHOT_MISSING',
+} as const;
+type MigrationSkippedRecord = { workspaceId: string | null; table: string; recordId: string;
+  reason: keyof typeof SKIP_CAUSES; rootCauseCode: typeof SKIP_CAUSES[keyof typeof SKIP_CAUSES] };
+type RecordSkipped = (entry: MigrationSkippedRecord) => void;
 type MigrationSkipReport = { schemaVersion: 1; migrationId: string; skipped: MigrationSkippedRecord[] };
 type WorkspaceCopyState = { skippedLocalTaskIds: Set<string>; skippedAccountRuntimeKeys: Set<string> };
 type Journal = { schemaVersion: 1 | 2 | 3; migrationId: string; candidateId: string; targetClientId: string; targetDeviceId: string;
   source: Source; stage: string; files: PublishedFile[]; snapshotsReady: boolean; converted: boolean;
   completed: boolean; deferred?: boolean; errorCode: string | null; snapshotGeneration: string | null;
   targetInitialization: { dbSha256: string; metaSha256: string } | null;
-  snapshotHashes: Array<{ name: string; sha256: string }> };
+  snapshotHashes: Array<{ name: string; sha256: string }>; skippedReportHash?: string };
 export type LegacyClientMigrationDependencies = {
   homeDir?: string;
   resolveNamespace?: (config: SourceConfig) => Promise<string>;
@@ -200,7 +209,7 @@ export function clearLegacyMigrationCredentials(input: Input): void {
 /** 历史SQLite只更新凭据列，不迁schema；安全删除及收口后重开核验，失败阻断卸载。 */
 function clearArchivedDatabaseCredentials(filename: string): void {
   withDatabase(filename, false, db => {
-    integrity(db);
+    integrity(db, true);
     if (db.pragma('secure_delete = ON', { simple: true }) !== 1) fail('MIGRATION_ARCHIVE_SECURE_DELETE_FAILED');
     if (hasTable(db, 'engine_keys')) {
       const names = columns(db, 'engine_keys');
@@ -211,11 +220,11 @@ function clearArchivedDatabaseCredentials(filename: string): void {
     const checkpoint = db.pragma('wal_checkpoint(TRUNCATE)') as Row[];
     if (checkpoint.length !== 1 || checkpoint[0]!.busy !== 0 || checkpoint[0]!.log !== checkpoint[0]!.checkpointed
       || db.pragma('journal_mode = DELETE', { simple: true }) !== 'delete') fail('MIGRATION_ARCHIVE_CHECKPOINT_FAILED');
-    integrity(db);
+    integrity(db, true);
   });
   syncFile(filename);
   withDatabase(filename, true, db => {
-    integrity(db);
+    integrity(db, true);
     if (hasTable(db, 'engine_keys') && db.prepare(`SELECT 1 FROM engine_keys WHERE api_key<>'' OR is_active<>0${columns(db, 'engine_keys').includes('secret_ref') ? ' OR secret_ref IS NOT NULL' : ''} LIMIT 1`).get()) {
       fail('MIGRATION_ARCHIVE_CREDENTIALS_NOT_CLEARED');
     }
@@ -322,6 +331,8 @@ export async function migrateLegacyClientMigration(input: Input, dependencies: L
       journal.stage = 'convert'; writeJournal(input, journal);
       journal.files = await convertSnapshots(input, journal, dependencies);
       assertCurrentSource();
+      const skipReport = path.join(archiveDirectory(input, journal), MIGRATION_SKIPPED_RECORDS);
+      if (exists(skipReport)) journal.skippedReportHash = sha256File(skipReport);
       journal.converted = true; journal.stage = 'verify'; writeJournal(input, journal);
     }
     for (const [index, file] of journal.files.entries()) {
@@ -332,6 +343,10 @@ export async function migrateLegacyClientMigration(input: Input, dependencies: L
       progress(dependencies, 'verify', index + 1, journal.files.length, journal);
     }
     assertCurrentSource();
+    if (journal.skippedReportHash) {
+      const skipReport = path.join(archiveDirectory(input, journal), MIGRATION_SKIPPED_RECORDS);
+      if (!exists(skipReport) || sha256File(skipReport) !== journal.skippedReportHash) fail('MIGRATION_SKIP_REPORT_INVALID');
+    }
     journal.stage = 'publish'; writeJournal(input, journal);
     for (const [index, file] of journal.files.entries()) {
       assertCurrentSource(); publishFile(input, journal, file);
@@ -484,7 +499,7 @@ function selectSource(input: Input, config: SourceConfig, configPath: string, ac
   const accountNamespace = entry.meta.accountNamespace;
   if (samePath(entry.dbPath, path.join(input.dataDir, 'codeflowai.db'))) fail('SOURCE_TARGET_OVERLAP');
   const source = withDatabase(entry.dbPath, true, db => {
-    assertApplicationSource(db); integrity(db);
+    assertApplicationSource(db); integrity(db, true);
     if (metaValue(db, 'client_id') !== config.clientId) fail('SOURCE_CLIENT_ID_MISMATCH');
     const workspaces = new WorkspaceRepo(db).list({ includeDeleted: true }).map(inspectSourceWorkspace);
     if (!workspaces.length) return null;
@@ -535,7 +550,7 @@ function inspectSourceWorkspace(work: PersistedWorkspace): Source['workspaces'][
   });
   if (candidates.length > 1) fail('SOURCE_WORKSPACE_DATABASE_CONFLICT', { workspaceId: work.id });
   const workspaceDbPath = candidates[0] ?? null;
-  if (workspaceDbPath) withDatabase(workspaceDbPath, true, workspace => { assertWorkspaceDbReadOnlySchema(workspace); assertWorkspaceOwnership(workspace, work.id); integrity(workspace); });
+  if (workspaceDbPath) withDatabase(workspaceDbPath, true, workspace => { assertWorkspaceDbReadOnlySchema(workspace); assertWorkspaceOwnership(workspace, work.id); integrity(workspace, true); });
   return { ...work, workspaceDbPath };
 }
 
@@ -620,11 +635,11 @@ async function stopLegacyOwner(source: Source, dependencies: LegacyClientMigrati
 /** SQLite 自身生成含 WAL 已提交内容的一致性副本；已存在归档只接受完整有效库。 */
 function snapshot(source: string, target: string): void {
   assertFile(source);
-  if (exists(target)) { withDatabase(target, true, integrity); return; }
+  if (exists(target)) { withDatabase(target, true, db => integrity(db, true)); return; }
   const temporary = `${target}.snapshot`;
   if (exists(temporary)) fs.unlinkSync(temporary);
-  withDatabase(source, true, db => { integrity(db); db.prepare('VACUUM INTO ?').run(temporary); });
-  withDatabase(temporary, true, integrity); syncFile(temporary); fs.renameSync(temporary, target); syncDirectory(path.dirname(target));
+  withDatabase(source, true, db => { integrity(db, true); db.prepare('VACUUM INTO ?').run(temporary); });
+  withDatabase(temporary, true, db => integrity(db, true)); syncFile(temporary); fs.renameSync(temporary, target); syncDirectory(path.dirname(target));
 }
 
 /** 使用现有 schema 转换快照；覆盖基线固定取原始归档，不接纳中断后的来源写入。 */
@@ -644,13 +659,12 @@ async function convertSnapshots(input: Input, journal: Journal, dependencies: Le
   const archive = archiveDirectory(input, journal), appPath = path.join(archive, 'target-application.db');
   const skipReportPath = path.join(archive, MIGRATION_SKIPPED_RECORDS);
   removeOwnedTemporary(skipReportPath);
-  const skipped: MigrationSkippedRecord[] = [];
-  const recordSkipped = (entry: MigrationSkippedRecord): void => {
-    if (skipped.some(row => JSON.stringify(row) === JSON.stringify(entry))) return;
-    skipped.push(entry);
-  };
+  const skipped = new Map<string, MigrationSkippedRecord>();
+  /** 同一跳过事实只记录一次，避免历史缺失数量大时逐项扫描清单。 */
+  const recordSkipped: RecordSkipped = entry => { skipped.set(JSON.stringify(entry), entry); };
+  /** 持久化脱敏的跳过清单，写入失败会阻断发布。 */
   const persistSkipped = (): void => {
-    if (skipped.length) writeAtomic(skipReportPath, { schemaVersion: 1, migrationId: journal.migrationId, skipped });
+    if (skipped.size) writeAtomic(skipReportPath, { schemaVersion: 1, migrationId: journal.migrationId, skipped: [...skipped.values()] });
   };
   removeOwnedTemporary(appPath);
   fs.copyFileSync(path.join(snapshotDirectory(input, journal), 'source-application.db'), appPath, fs.constants.COPYFILE_EXCL);
@@ -665,9 +679,14 @@ async function convertSnapshots(input: Input, journal: Journal, dependencies: Le
     if ((app.prepare("SELECT operation_id FROM workspace_directory_migrations WHERE state NOT IN ('completed','cancelled','failed') LIMIT 1").get())) fail('SOURCE_WORKSPACE_MOVE_ACTIVE');
     const mapping = new Map(journal.source.workspaces.map(work => [String(work.id), mappedWorkspaceId(work.id, journal.source.sourceClientId, input.targetClientId)]));
     const targetWorkspaceIds = new Set(mapping.values());
-    for (const [oldId, newId] of mapping) new WorkspaceRepo(app).migrateWorkspaceId(oldId as WorkspaceId, newId as WorkspaceId);
+    let highWater = Math.max(validCounter(metaValue(app, 'event_seq')), referenceHighWater(app));
+    app.pragma('foreign_keys = OFF');
+    try {
+      for (const [oldId, newId] of mapping) new WorkspaceRepo(app).migrateWorkspaceId(oldId as WorkspaceId, newId as WorkspaceId);
+    }
+    finally { app.pragma('foreign_keys = ON'); }
     await rewriteBusinessReferences(app, mapping, targetWorkspaceIds, report, dependencies);
-    let highWater = validCounter(metaValue(app, 'event_seq'));
+    app.exec('CREATE TEMP TABLE migration_peer_rows(table_name TEXT, source_row INTEGER, workspace_id TEXT, PRIMARY KEY(table_name,source_row,workspace_id))');
     const retainedWorkspaceIds = journal.source.workspaces.filter(work => work.directoryMissing).map(work => mapping.get(work.id)!);
     for (let index = 0; index < journal.source.workspaces.length; index++) {
       checkpoint(dependencies);
@@ -689,8 +708,6 @@ async function convertSnapshots(input: Input, journal: Journal, dependencies: Le
       let workFailure: unknown;
       try {
         migrateClientDb(workspace, { scope: 'workspace' }); ensureWorkspaceCoreQueueTables(workspace); ensureWorkspaceAdditionalTables(workspace);
-        copyWorkspaceRows(app, workspace, id, false, report, copyState, recordSkipped);
-        persistSkipped();
         if (source.workspaceDbPath) {
           const converted = path.join(archive, `converted-workspace-${index}.db`); removeOwnedTemporary(converted);
           fs.copyFileSync(path.join(snapshotDirectory(input, journal), `source-workspace-${index}.db`), converted, fs.constants.COPYFILE_EXCL);
@@ -704,15 +721,20 @@ async function convertSnapshots(input: Input, journal: Journal, dependencies: Le
               if (cols.includes('workspace_id')) previous.prepare(`UPDATE ${quote(table)} SET workspace_id=? WHERE workspace_id=?`).run(id, source.id);
               if (cols.includes('workspace_scope_id')) previous.prepare(`UPDATE ${quote(table)} SET workspace_scope_id=? WHERE workspace_scope_id=?`).run(id, source.id);
             }
-            copyWorkspaceRows(previous, workspace, id, true, report, copyState, recordSkipped);
-            persistSkipped();
             const oldFloor = readWorkspaceEventSeqFloor(previous);
             if (oldFloor > 0) recordWorkspaceEventSeqFloor(workspace, oldFloor);
           });
-        }
+          app.prepare('ATTACH DATABASE ? AS migration_peer').run(converted);
+          try { copyWorkspaceRows(app, workspace, id, false, report, copyState, recordSkipped, true); }
+          finally { app.exec('DETACH DATABASE migration_peer'); }
+          withDatabase(converted, true, previous => copyWorkspaceRows(previous, workspace, id, true, report, copyState, recordSkipped));
+        } else copyWorkspaceRows(app, workspace, id, false, report, copyState, recordSkipped);
+        highWater = Math.max(highWater, referenceHighWater(workspace));
+        skipMissingWorkspaceRecords(workspace, id, recordSkipped);
         report('pause', undefined, 0, undefined, undefined, journal.source.workspaces.length);
         pauseExecution(workspace, input, id);
-        await verifyWorkspace(workspace, id, source.path, report, dependencies);
+        await verifyWorkspace(workspace, id, source.path, report, dependencies, recordSkipped);
+        persistSkipped();
         collectMigrationEventSequences(workspace, eventSequences, report);
         const floor = referenceHighWater(workspace); if (floor > 0) recordWorkspaceEventSeqFloor(workspace, floor);
         highWater = Math.max(highWater, floor);
@@ -732,6 +754,8 @@ async function convertSnapshots(input: Input, journal: Journal, dependencies: Le
     if (retainedWorkspaceIds.length) {
       highWater = Math.max(highWater, referenceHighWater(app), collectMigrationEventSequences(app, eventSequences, report, retainedWorkspaceIds));
     }
+    skipMissingWorkspaceRecords(app, null, recordSkipped, targetWorkspaceIds);
+    persistSkipped();
     report('application_finalize');
     pauseExecution(app, input, null);
     app.prepare("UPDATE meta SET value=? WHERE key='client_id'").run(input.targetClientId);
@@ -751,7 +775,68 @@ async function convertSnapshots(input: Input, journal: Journal, dependencies: Le
   writeAtomic(metaStaged, { schemaVersion: 3, storageMode: 'plain_sqlite', ownership: 'local_os_user', initializationState: 'ready' });
   files.push({ target: path.join(input.dataDir, 'codeflowai.db.meta.json'), staged: metaStaged, sha256: sha256File(metaStaged), originalSha256: journal.targetInitialization?.metaSha256 ?? null, published: false });
   files.push({ target: path.join(input.dataDir, 'codeflowai.db'), staged: appPath, sha256: sha256File(appPath), originalSha256: journal.targetInitialization?.dbSha256 ?? null, published: false });
+  if (skipped.size) process.stderr.write(JSON.stringify({ level: 'warn', errorCode: 'MIGRATION_SOURCE_RECORDS_SKIPPED',
+    requestId: journal.migrationId, stage: 'convert', skippedCount: skipped.size, report: MIGRATION_SKIPPED_RECORDS }) + '\n');
   return files;
+}
+
+/** 跳过已确认缺失正文的子记录，保留父会话和其余历史，原件仍在冻结快照中。 */
+function skipMissingWorkspaceRecords(db: SqliteDb, workspaceId: string | null, recordSkipped: RecordSkipped,
+  knownWorkspaceIds?: ReadonlySet<string>): void {
+  db.pragma('foreign_keys = OFF');
+  try { db.transaction(() => {
+    const missing = [
+      ['chat_workflow_actions', 'NOT EXISTS (SELECT 1 FROM chat_workflow_tasks t WHERE t.id=chat_workflow_actions.task_id)', 'parent_record_skipped'],
+      ...['thread_draft_attachments', 'thread_message_queue_attachments'].map(table =>
+        [table, `NOT EXISTS (SELECT 1 FROM file_blobs b WHERE b.blob_id=${table}.blob_id)`, 'missing_blob'] as const),
+      ['turn_file_changes', ['before_blob_id', 'after_blob_id', 'accepted_blob_id'].map(column =>
+        `${column} IS NOT NULL AND NOT EXISTS (SELECT 1 FROM file_blobs b WHERE b.blob_id=turn_file_changes.${column})`).map(sql => `(${sql})`).join(' OR '), 'missing_blob'],
+    ] as const;
+    /** 先记录业务键，再从同一转换事务删除已确认无法恢复的行。 */
+    const remove = (table: string, row: Row, reason: keyof typeof SKIP_CAUSES): void => {
+      recordSkipped({ workspaceId: workspaceId ?? (knownWorkspaceIds?.has(row.workspace_id) ? row.workspace_id : null), table,
+        recordId: migrationRecordId(db, table, row, row.migration_rowid), reason, rootCauseCode: SKIP_CAUSES[reason] });
+      db.prepare(`DELETE FROM ${quote(table)} WHERE rowid=?`).run(row.migration_rowid);
+    };
+    const failQueuedSend = db.prepare(`UPDATE thread_message_queue SET status='failed',
+      failure_code='LEGACY_MIGRATION_ATTACHMENT_MISSING',failure_reason='历史待发送消息的附件正文缺失',updated_at=?
+      WHERE id=? AND status IN ('pending','sending')`);
+    for (const [table, predicate, reason] of missing) {
+      const rows = db.prepare(`SELECT rowid AS migration_rowid,* FROM ${quote(table)} WHERE ${predicate}`).all() as Row[];
+      for (const row of rows) {
+        if (table === 'thread_message_queue_attachments') failQueuedSend.run(Date.now(), row.queue_item_id);
+        remove(table, row, reason);
+      }
+    }
+    const snapshots = db.prepare('SELECT event_seq FROM conversation_diff_snapshots WHERE thread_id=? AND diff_key=?');
+    const missingDiffs: Row[] = [];
+    const diffs = db.prepare(`SELECT e.seq AS migration_rowid,e.seq,e.thread_id,e.workspace_id,e.engine,e.event_json,
+      t.id AS parent_id,t.workspace_id AS parent_workspace_id,t.engine AS parent_engine
+      FROM conversation_events e LEFT JOIN threads t ON t.id=e.thread_id WHERE e.type='item.diff.created'`).iterate() as IterableIterator<Row>;
+    for (const row of diffs) {
+      const event = JSON.parse(row.event_json);
+      if (event?.payload?.diffRef?.kind !== 'client_latest_snapshot') continue;
+      if (!row.parent_id) continue; // 交给外键清理，记录真实缺失的父项。
+      const ref = event.payload.diffRef;
+      if (event.schema !== 1 || event.type !== 'item.diff.created' || event.seq !== row.seq || !Number.isSafeInteger(event.seq) || event.seq <= 0
+        || event.threadId !== row.thread_id || event.workspaceId !== row.workspace_id || event.workspaceId !== row.parent_workspace_id
+        || !['codex', 'claude'].includes(event.engine) || event.engine !== row.engine || event.engine !== row.parent_engine
+        || !Number.isSafeInteger(event.ts) || event.ts < 0 || !Number.isSafeInteger(ref.bytes) || ref.bytes < 0
+        || typeof ref.sha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(ref.sha256)) {
+        fail('SOURCE_CANONICAL_EVENT_INVALID', { phase: 'presentation', table: 'conversation_events',
+          workspaceId: row.workspace_id, threadId: row.thread_id, recordId: String(row.seq), reason: 'event_envelope' });
+      }
+      const key = resolveConversationDiffKey(event.payload);
+      if (!key) continue;
+      const snapshot = snapshots.get(row.thread_id, key) as { event_seq: number } | undefined;
+      if (!snapshot || snapshot.event_seq < row.seq) {
+        const { event_json: _body, ...identity } = row;
+        missingDiffs.push(identity);
+      }
+    }
+    for (const row of missingDiffs) remove('conversation_events', row, 'missing_diff_snapshot');
+    skipRowsWithMissingParents(db, workspaceId, recordSkipped, knownWorkspaceIds);
+  })(); } finally { db.pragma('foreign_keys = ON'); }
 }
 
 /** 跨分库及仍保留在主库的工作区核对已提交事件序号，返回本次扫描的上限。 */
@@ -774,24 +859,49 @@ function collectMigrationEventSequences(db: SqliteDb, seen: Set<number>, report:
 
 /** 按行复制；SQLite 约束拒绝时记账跳过该行，数据库和 I/O 故障仍终止迁移。 */
 function copyWorkspaceRows(source: SqliteDb, target: SqliteDb, id: string, whole: boolean, report: ConversionReport,
-  state: WorkspaceCopyState, recordSkipped: (entry: MigrationSkippedRecord) => void): void {
-  source.pragma('foreign_keys = ON'); target.pragma('foreign_keys = OFF');
+  state: WorkspaceCopyState, recordSkipped: RecordSkipped, withPeer = false): void {
+  target.pragma('foreign_keys = OFF');
   try {
     target.transaction(() => {
       for (const table of WORKSPACE_TABLES) {
         if (!hasTable(source, table)) continue;
-        const predicate = whole ? '1' : workspacePredicate(source, table, id);
+        const local = whole ? '1' : workspacePredicate(source, table, id);
+        const predicate = withPeer ? workspacePredicate(source, table, id, true) : local;
         if (!predicate) fail('SOURCE_TABLE_OWNERSHIP_UNSUPPORTED');
+        if (withPeer && predicate !== local) {
+          const shared = table === 'file_blobs';
+          if (!shared && source.prepare(`SELECT 1 FROM main.${quote(table)}
+            WHERE (${predicate}) AND (${local}) IS NOT TRUE AND rowid IN
+            (SELECT source_row FROM temp.migration_peer_rows WHERE table_name=? AND workspace_id<>?) LIMIT 1`).get(table, id)) {
+            fail('SOURCE_WORKSPACE_OWNERSHIP_CONFLICT', { workspaceId: id, table });
+          }
+          source.prepare(`INSERT INTO temp.migration_peer_rows SELECT ?,rowid,? FROM main.${quote(table)}
+            WHERE (${predicate}) AND (${local}) IS NOT TRUE`).run(table, id);
+        }
         report('copy', table);
-        const rows = source.prepare("SELECT * FROM " + quote(table) + " WHERE " + predicate).iterate() as IterableIterator<Row>;
+        const rows = source.prepare("SELECT * FROM main." + quote(table) + " WHERE " + predicate).iterate() as IterableIterator<Row>;
         const names = columns(source, table), targetNames = columns(target, table);
         if (names.some(name => !targetNames.includes(name))) fail('SOURCE_SCHEMA_UNSUPPORTED');
         const before = tableCount(target, table);
         const insert = target.prepare(`INSERT OR IGNORE INTO ${quote(table)} (${names.map(quote).join(',')}) VALUES (${names.map(() => '?').join(',')})`);
+        const existingDiff = table === 'conversation_diff_snapshots'
+          ? target.prepare('SELECT * FROM conversation_diff_snapshots WHERE thread_id=? AND diff_key=?') : undefined;
+        const replaceDiff = existingDiff ? target.prepare(`UPDATE conversation_diff_snapshots
+          SET event_seq=?,diff_text=?,diff_sha256=?,diff_bytes=?,updated_at=? WHERE thread_id=? AND diff_key=?`) : undefined;
         let copied = 0;
         let scanned = 0;
         for (const row of rows) {
           scanned++;
+          const previous = existingDiff?.get(row.thread_id, row.diff_key) as Row | undefined;
+          if (previous) {
+            if (row.event_seq > previous.event_seq) {
+              replaceDiff!.run(row.event_seq, row.diff_text, row.diff_sha256, row.diff_bytes, row.updated_at, row.thread_id, row.diff_key);
+            } else if (row.event_seq === previous.event_seq && (row.diff_text !== previous.diff_text
+              || row.diff_sha256 !== previous.diff_sha256 || row.diff_bytes !== previous.diff_bytes)) {
+              fail('SOURCE_CANONICAL_EVENT_INVALID', { workspaceId: id, table, threadId: row.thread_id, reason: 'diff_snapshot_conflict' });
+            }
+            continue;
+          }
           if (table === 'scheduled_task_runtime_states' && skippedScheduledTaskParent(target, row.task_id, state)) {
             recordSkipped({ workspaceId: id, table, recordId: migrationRecordId(source, table, row, scanned),
               reason: 'parent_record_skipped', rootCauseCode: 'MIGRATION_PARENT_RECORD_SKIPPED' });
@@ -820,26 +930,30 @@ function copyWorkspaceRows(source: SqliteDb, target: SqliteDb, id: string, whole
           target.prepare('INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(row.key, row.value);
         }
       }
-      skipRowsWithMissingParents(target, id, state, recordSkipped);
     })();
   } finally { target.pragma('foreign_keys = ON'); }
 }
 
-/** 父记录因约束被跳过后，递归跳过外键未闭合的子记录。 */
-function skipRowsWithMissingParents(target: SqliteDb, workspaceId: string, state: WorkspaceCopyState,
-  recordSkipped: (entry: MigrationSkippedRecord) => void): void {
+/** 只在转换副本中递归移除无法关联父记录的历史行。 */
+function skipRowsWithMissingParents(target: SqliteDb, workspaceId: string | null, recordSkipped: RecordSkipped,
+  knownWorkspaceIds?: ReadonlySet<string>): void {
   while (true) {
     const violations = target.prepare('PRAGMA foreign_key_check').all() as Array<{ table: string; rowid: number | null }>;
     if (!violations.length) return;
     let removed = 0;
+    const visited = new Map<string, Set<number>>();
     for (const violation of violations) {
       if (!WORKSPACE_TABLES.includes(violation.table) || !Number.isSafeInteger(violation.rowid)) fail('MIGRATION_FOREIGN_KEY_ROW_UNIDENTIFIABLE');
+      let seen = visited.get(violation.table);
+      if (!seen) { seen = new Set(); visited.set(violation.table, seen); }
+      if (seen.has(violation.rowid!)) continue;
+      seen.add(violation.rowid!);
       const row = target.prepare(`SELECT * FROM ${quote(violation.table)} WHERE rowid=?`).get(violation.rowid!) as Row | undefined;
       if (!row) fail('MIGRATION_FOREIGN_KEY_ROW_UNIDENTIFIABLE');
       const result = target.prepare(`DELETE FROM ${quote(violation.table)} WHERE rowid=?`).run(violation.rowid!);
       if (Number(result.changes ?? 0) !== 1) fail('MIGRATION_FOREIGN_KEY_ROW_UNIDENTIFIABLE');
-      if (violation.table === 'scheduled_task_configs' && typeof row.id === 'string') state.skippedLocalTaskIds.add(row.id);
-      recordSkipped({ workspaceId, table: violation.table, recordId: migrationRecordId(target, violation.table, row, Number(violation.rowid)),
+      recordSkipped({ workspaceId: workspaceId ?? (knownWorkspaceIds?.has(row.workspace_id) ? row.workspace_id : null),
+        table: violation.table, recordId: migrationRecordId(target, violation.table, row, Number(violation.rowid)),
         reason: 'parent_record_skipped', rootCauseCode: 'MIGRATION_PARENT_RECORD_SKIPPED' });
       removed++;
     }
@@ -848,8 +962,14 @@ function skipRowsWithMissingParents(target: SqliteDb, workspaceId: string, state
 }
 
 /** 集中库按已有实体键关联；无 FK 的业务表在这里明确归属，禁止扫表后默认丢弃。 */
-function workspacePredicate(db: SqliteDb, table: string, id: string): string | null {
+function workspacePredicate(db: SqliteDb, table: string, id: string, withPeer = false): string | null {
   const literal = sqlString(id), cols = columns(db, table);
+  /** 已有主库记录确定归属时优先采用它；历史分库补齐主库缺少的父记录。 */
+  const owned = (name: string, key: string, predicate: string): string =>
+    `SELECT ${key} FROM main.${name} WHERE ${predicate}` + (withPeer
+      ? ` UNION ALL SELECT ${key} FROM migration_peer.${name} p WHERE ${predicate}
+        AND NOT EXISTS (SELECT 1 FROM main.${name} m WHERE m.${key}=p.${key})`
+      : '');
   if (table === 'scheduled_task_runtime_states') {
     const accountKeys = (db.prepare('SELECT * FROM scheduled_task_account_configs WHERE workspace_id=?').all(id) as Row[])
       .map(row => sqlString(scheduledTaskAccountRuntimeKey(row.task_id, { serverOrigin: row.server_origin, ownerUserId: row.owner_user_id, clientId: row.client_id, deviceId: row.device_id })));
@@ -860,21 +980,25 @@ function workspacePredicate(db: SqliteDb, table: string, id: string): string | n
       UNION SELECT shared_workspace_id FROM thread_groups WHERE workspace_id=${literal}))`;
   if (table === 'scheduled_task_configs') return `workspace_scope_type='local_workspace' AND workspace_scope_id=${literal}`;
   if (cols.includes('workspace_id')) return `workspace_id=${literal}`;
-  const threads = `SELECT id FROM threads WHERE workspace_id=${literal}`;
+  const threads = owned('threads', 'id', `workspace_id=${literal}`);
   if (table === 'file_blobs') return `blob_id IN (
     SELECT before_blob_id FROM turn_file_changes WHERE thread_id IN (${threads}) UNION
     SELECT after_blob_id FROM turn_file_changes WHERE thread_id IN (${threads}) UNION
     SELECT accepted_blob_id FROM turn_file_changes WHERE thread_id IN (${threads}) UNION
     SELECT blob_id FROM thread_draft_attachments WHERE thread_id IN (${threads}) UNION
-    SELECT a.blob_id FROM thread_message_queue_attachments a JOIN thread_message_queue q ON q.id=a.queue_item_id WHERE q.thread_id IN (${threads}))`;
-  if (table === 'thread_message_queue_attachments') return `queue_item_id IN (SELECT id FROM thread_message_queue WHERE workspace_id=${literal})`;
-  if (table === 'chat_workflow_actions') return `task_id IN (SELECT id FROM chat_workflow_tasks WHERE workspace_id=${literal})`;
-  if (cols.includes('instance_id')) return `instance_id IN (SELECT id FROM orch_instances WHERE workspace_id=${literal})`;
-  if (cols.includes('artifact_id')) return `artifact_id IN (SELECT id FROM orch_artifacts WHERE instance_id IN (SELECT id FROM orch_instances WHERE workspace_id=${literal}))`;
-  if (cols.includes('session_id')) return `session_id IN (SELECT id FROM orch_requirement_analysis_sessions WHERE workspace_id=${literal})`;
-  if (cols.includes('job_id')) return `job_id IN (SELECT id FROM orch_asset_generation_jobs WHERE workspace_id=${literal})`;
-  if (cols.includes('skill_id')) return `skill_id IN (SELECT id FROM orch_skills WHERE workspace_id=${literal})`;
-  if (cols.includes('snapshot_id')) return `snapshot_id IN (SELECT id FROM controlled_experiment_snapshots WHERE workspace_id=${literal})`;
+     SELECT blob_id FROM thread_message_queue_attachments WHERE queue_item_id IN
+       (${owned('thread_message_queue', 'id', `workspace_id=${literal}`)}))`;
+  if (table === 'thread_message_queue_attachments') return `queue_item_id IN (${owned('thread_message_queue', 'id', `workspace_id=${literal}`)})`;
+  if (table === 'chat_workflow_actions') return `task_id IN (${owned('chat_workflow_tasks', 'id', `workspace_id=${literal}`)})`;
+  if (cols.includes('instance_id')) return `instance_id IN (${owned('orch_instances', 'id', `workspace_id=${literal}`)})`;
+  if (cols.includes('artifact_id')) {
+    const instances = owned('orch_instances', 'id', `workspace_id=${literal}`);
+    return `artifact_id IN (${owned('orch_artifacts', 'id', `instance_id IN (${instances})`)})`;
+  }
+  if (cols.includes('session_id')) return `session_id IN (${owned('orch_requirement_analysis_sessions', 'id', `workspace_id=${literal}`)})`;
+  if (cols.includes('job_id')) return `job_id IN (${owned('orch_asset_generation_jobs', 'id', `workspace_id=${literal}`)})`;
+  if (cols.includes('skill_id')) return `skill_id IN (${owned('orch_skills', 'id', `workspace_id=${literal}`)})`;
+  if (cols.includes('snapshot_id')) return `snapshot_id IN (${owned('controlled_experiment_snapshots', 'id', `workspace_id=${literal}`)})`;
   if (cols.includes('thread_id')) return `thread_id IN (${threads})`;
   return null;
 }
@@ -916,7 +1040,8 @@ function cleanApplicationWorkspaceRows(db: SqliteDb, movedIds: string[], retaine
     const retained = shared ? retainedIds.map(id => workspacePredicate(db, table, id)).filter(Boolean) : [];
     const guard = retained.length ? ` AND (${retained.map(value => `(${value})`).join(' OR ')}) IS NOT TRUE` : '';
     selected.set(table, db.prepare(`SELECT rowid AS migration_rowid FROM ${quote(table)}
-      WHERE (${conditions.map(value => `(${value})`).join(' OR ')})${guard}`).all() as Row[]);
+      WHERE ((${conditions.map(value => `(${value})`).join(' OR ')}) OR rowid IN
+        (SELECT source_row FROM temp.migration_peer_rows WHERE table_name=?))${guard}`).all(table) as Row[]);
   }
   db.pragma('foreign_keys = OFF');
   try { db.transaction(() => {
@@ -1117,7 +1242,7 @@ function pauseExecution(db: SqliteDb, input: Input, workspaceId: string | null):
 
 /** 核对信封及正文引用；产物沿工作区真实路径解析，越界或摘要损坏均阻断发布。 */
 async function verifyWorkspace(db: SqliteDb, id: string, workspacePath: string, report: ConversionReport,
-  dependencies: LegacyClientMigrationDependencies): Promise<void> {
+  dependencies: LegacyClientMigrationDependencies, recordSkipped: RecordSkipped): Promise<void> {
   assertWorkspaceOwnership(db, id);
   report('workflow_instances', 'orch_instances');
   let instanceCount = 0;
@@ -1199,14 +1324,14 @@ async function verifyWorkspace(db: SqliteDb, id: string, workspacePath: string, 
     if (++blobProcessed % 1_024 === 0) { report('blobs', 'file_blobs', blobProcessed); await yieldLoop(); }
   }
   report('blobs', 'file_blobs', blobProcessed);
-  if (db.prepare('SELECT 1 FROM chat_workflow_actions a LEFT JOIN chat_workflow_tasks t ON t.id=a.task_id WHERE t.id IS NULL LIMIT 1').get()) fail('SOURCE_REFERENCE_INVALID');
-  verifyArtifactFiles(db, id, workspacePath);
+  verifyArtifactFiles(db, id, workspacePath, recordSkipped);
 }
 
 /** 同一物理路径按落盘时间取最新记录。同毫秒的同节点版本按业务版本排序，冲突时显式失败。 */
-function verifyArtifactFiles(db: SqliteDb, workspaceId: string, workspacePath: string): void {
+function verifyArtifactFiles(db: SqliteDb, workspaceId: string, workspacePath: string, recordSkipped: RecordSkipped): void {
   const paths = new Map<string, { createdAt: number; lineages: Map<string, Row> }>();
-  const artifacts = db.prepare(`SELECT f.id,f.staging_path,f.published_path,f.content_hash,f.size_bytes,f.created_at,
+  const missing: Array<{ row: Row; published: boolean; staging: boolean }> = [];
+  const artifacts = db.prepare(`SELECT f.rowid AS migration_rowid,f.id,f.artifact_id,f.staging_path,f.published_path,f.content_hash,f.size_bytes,f.created_at,
     a.instance_id,a.node_id,a.version FROM orch_artifact_files f JOIN orch_artifacts a ON a.id=f.artifact_id
     ORDER BY f.created_at DESC, a.version DESC`).iterate() as IterableIterator<Row>;
   /** 错误上下文保留记录主键和大小，排除路径及文件正文。 */
@@ -1214,10 +1339,21 @@ function verifyArtifactFiles(db: SqliteDb, workspaceId: string, workspacePath: s
     throw migrationError('SOURCE_ARTIFACT_INVALID', undefined, { phase: 'artifacts', workspaceId,
       table: 'orch_artifact_files', recordId: row.id, expectedSize: row.size_bytes ?? undefined, actualSize, reason });
   };
+  /** 检查路径真实性后才允许把不存在归类为历史文件缺失。 */
+  const resolveExisting = (stored: string | null): string | null => {
+    if (!stored) return null;
+    const file = resolveWorkspaceReadPath(workspacePath, stored, true);
+    if (!exists(file)) return null;
+    return file;
+  };
   for (const row of artifacts) {
-    const storedPath = row.published_path || row.staging_path;
-    if (!storedPath) continue;
-    const file = resolveWorkspaceReadPath(workspacePath, storedPath);
+    const publishedFile = resolveExisting(row.published_path);
+    const stagedFile = resolveExisting(row.staging_path);
+    const published = Boolean(row.published_path && !publishedFile);
+    const staging = Boolean(row.staging_path && !stagedFile);
+    if (published || staging) missing.push({ row, published, staging });
+    const file = publishedFile || stagedFile;
+    if (!file) continue;
     assertFile(file);
     const physicalPath = fs.realpathSync.native(file);
     let current = paths.get(physicalPath);
@@ -1243,6 +1379,34 @@ function verifyArtifactFiles(db: SqliteDb, workspaceId: string, workspacePath: s
       }
     }
   }
+  db.transaction(() => {
+    const remove = db.prepare('DELETE FROM orch_artifact_files WHERE id=?');
+    const updateFile = db.prepare(`UPDATE orch_artifact_files SET
+      published_path=CASE WHEN ? THEN NULL ELSE published_path END,
+      staging_path=CASE WHEN ? THEN NULL ELSE staging_path END,
+      status=CASE WHEN ? AND staging_path IS NOT NULL AND NOT ? AND status='published' THEN 'staging' ELSE status END WHERE id=?`);
+    for (const { row, published, staging } of missing) {
+      if ((!row.published_path || published) && (!row.staging_path || staging)) remove.run(row.id);
+      else updateFile.run(Number(published), Number(staging), Number(published), Number(staging), row.id);
+      recordSkipped({ workspaceId, table: 'orch_artifact_files', recordId: migrationRecordId(db, 'orch_artifact_files', row, row.migration_rowid),
+        reason: 'missing_file', rootCauseCode: SKIP_CAUSES.missing_file });
+    }
+    const partial: Row[] = [];
+    for (const row of db.prepare(`SELECT rowid AS migration_rowid,id,staging_path,published_path FROM orch_artifacts
+      WHERE staging_path IS NOT NULL OR published_path IS NOT NULL`).iterate() as IterableIterator<Row>) {
+      const published = Boolean(row.published_path && !resolveExisting(row.published_path));
+      const staging = Boolean(row.staging_path && !resolveExisting(row.staging_path));
+      if (published || staging) partial.push({ ...row, published, staging });
+    }
+    const updateArtifact = db.prepare(`UPDATE orch_artifacts SET
+      published_path=CASE WHEN ? THEN NULL ELSE published_path END,
+      staging_path=CASE WHEN ? THEN NULL ELSE staging_path END WHERE id=?`);
+    for (const row of partial) {
+      updateArtifact.run(Number(row.published), Number(row.staging), row.id);
+      recordSkipped({ workspaceId, table: 'orch_artifacts', recordId: migrationRecordId(db, 'orch_artifacts', row, row.migration_rowid),
+        reason: 'missing_file', rootCauseCode: SKIP_CAUSES.missing_file });
+    }
+  })();
 }
 
 /** 对两个附件表使用同一编码规则，保留图片原始大小并拦截内容、引用和存储长度损坏。 */
@@ -1348,7 +1512,7 @@ function publishFile(input: Input, journal: Journal, file: PublishedFile): void 
       const index = journal.source.workspaces.findIndex(work => samePath(workspaceMigrationDestination(work).target, file.target));
       const archived = path.join(snapshotDirectory(input, journal), `source-workspace-${index}.db`);
       if (index < 0 || !exists(archived)) fail('MIGRATION_ARCHIVE_MISSING');
-      withDatabase(archived, true, integrity);
+      withDatabase(archived, true, db => integrity(db, true));
       for (const suffix of SIDECARS) {
         const sidecar = `${file.target}${suffix}`;
         if (!exists(sidecar)) continue;
@@ -1515,12 +1679,11 @@ function validateMigrationSkipReport(value: unknown, journal: Journal): Migratio
   const skipped = record.skipped.map((value): MigrationSkippedRecord => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) fail('MIGRATION_SKIP_REPORT_INVALID');
     const entry = value as Record<string, unknown>;
-    if (typeof entry.workspaceId !== 'string' || !workspaces.has(entry.workspaceId)
+    if (entry.workspaceId !== null && (typeof entry.workspaceId !== 'string' || !workspaces.has(entry.workspaceId))
       || typeof entry.table !== 'string' || !WORKSPACE_TABLES.includes(entry.table)
       || typeof entry.recordId !== 'string' || !entry.recordId || entry.recordId.length > 256
-      || entry.reason !== 'constraint' && entry.reason !== 'parent_record_skipped'
-      || entry.reason === 'constraint' && entry.rootCauseCode !== 'SQLITE_CONSTRAINT_IGNORED'
-      || entry.reason === 'parent_record_skipped' && entry.rootCauseCode !== 'MIGRATION_PARENT_RECORD_SKIPPED'
+      || typeof entry.reason !== 'string' || !Object.hasOwn(SKIP_CAUSES, entry.reason)
+      || entry.rootCauseCode !== SKIP_CAUSES[entry.reason as keyof typeof SKIP_CAUSES]
       || Object.keys(entry).sort().join('|') !== 'reason|recordId|rootCauseCode|table|workspaceId') fail('MIGRATION_SKIP_REPORT_INVALID');
     const result = entry as MigrationSkippedRecord, key = JSON.stringify(result);
     if (seen.has(key)) fail('MIGRATION_SKIP_REPORT_INVALID');
@@ -1824,6 +1987,7 @@ function readJournal(input: Input): Journal | null {
     || input.migrationId && input.migrationId !== journal.migrationId) fail('MIGRATION_JOURNAL_CONFLICT');
   if (!['quiesce', 'snapshot', 'convert', 'verify', 'publish', 'completed'].includes(journal.stage)
     || typeof journal.completed !== 'boolean' || typeof journal.converted !== 'boolean' || typeof journal.snapshotsReady !== 'boolean'
+    || journal.skippedReportHash !== undefined && (typeof journal.skippedReportHash !== 'string' || !/^[a-f0-9]{64}$/u.test(journal.skippedReportHash))
     || journal.deferred !== undefined && typeof journal.deferred !== 'boolean'
     || (journal.schemaVersion === 2) !== (journal.deferred === true)) fail('MIGRATION_JOURNAL_INVALID');
   parseLegacyClientMigrationRequest({ action: 'discover', dataDir: input.dataDir, targetClientId: journal.targetClientId, targetDeviceId: journal.targetDeviceId });
@@ -1886,10 +2050,11 @@ async function withDatabaseAsync<T>(filename: string, readonly: boolean, operati
 function closeDatabase(db: SqliteDb, failure: unknown): void {
   try { db.close(); } catch (error) { throw failure === undefined ? error : new AggregateError([failure, error], 'MIGRATION_DB_CLOSE_FAILED', { cause: failure }); }
 }
-/** 完整性及 FK 校验同时成立才允许提交转换结果。 */
-function integrity(db: SqliteDb): void {
-  const result = db.pragma('integrity_check', { simple: true }), foreignKeys = db.prepare('PRAGMA foreign_key_check').all();
-  if (result !== 'ok' || foreignKeys.length) {
+/** 物理损坏一律失败；只有来源/归档允许已知子表的孤儿行，目标仍严格检查外键。 */
+function integrity(db: SqliteDb, allowMissingParents = false): void {
+  const result = db.pragma('integrity_check', { simple: true }), foreignKeys = db.prepare('PRAGMA foreign_key_check').all() as Row[];
+  if (result !== 'ok' || foreignKeys.some(row => !allowMissingParents
+    || ![...WORKSPACE_TABLES, ...CACHE_TABLES].includes(row.table) || !Number.isSafeInteger(row.rowid))) {
     process.stderr.write(JSON.stringify({ diagnostic: 'MIGRATION_INTEGRITY_FIXTURE', check: result, foreignKeys: foreignKeys.slice(0, 10) }) + '\n');
     throw Object.assign(migrationError('SOURCE_INTEGRITY_INVALID'), { check: result, foreignKeys: foreignKeys.slice(0, 10) });
   }
