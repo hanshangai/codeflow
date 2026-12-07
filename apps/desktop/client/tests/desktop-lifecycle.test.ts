@@ -597,6 +597,38 @@ test("desktop API handler exceptions return explicit failure and keep later requ
   assert.equal(sent.at(-1)?.response.status, 200);
 });
 
+test("桌面 API 的 DEBUG 诊断区分业务等待与 IPC 回包等待", async t => {
+  t.mock.method(logger, "isDebugEnabled", () => true);
+  const debug = t.mock.method(logger, "debug", () => {});
+  const channel = createChannel();
+  let respond!: (error: Error | null) => void, finish!: () => void;
+  const handling = new Promise<void>(resolve => { finish = resolve; });
+  channel.send = (message, callback) => {
+    if ((message as { t: string }).t === "desktop.api.res") respond = callback;
+    else callback(null);
+  };
+  await createDesktopLifecycle(channel, "parent", { abortStartup: () => assert.fail("unexpected abort") }).ready(
+    () => assert.fail("unexpected shutdown"), healthy, async () => {
+      await handling;
+      return { status: 200, body: { text: "PRIVATE_RESPONSE" } };
+    });
+  const phases = () => debug.mock.calls.map(call => (call.arguments[2] as { phase?: string } | undefined)?.phase);
+  channel.emit("message", { t: "desktop.api.req", requestId: "parent", id: "send-1", request: {
+    method: "threads.sendMessage", body: { text: "PRIVATE_REQUEST" },
+  } });
+  assert.deepEqual(phases(), ["received", "handler_started"]);
+  finish();
+  await new Promise(setImmediate);
+  assert.deepEqual(phases(), ["received", "handler_started", "response_ready"]);
+  respond(null);
+  await new Promise(setImmediate);
+  assert.deepEqual(phases(), ["received", "handler_started", "response_ready", "response_sent"]);
+  for (const call of debug.mock.calls) {
+    assert.equal((call.arguments[2] as { requestId: string }).requestId, "send-1");
+    assert.doesNotMatch(JSON.stringify(call.arguments), /PRIVATE_/u);
+  }
+});
+
 test("desktop shutdown drains accepted API work while refusing new requests", async () => {
   const channel = createChannel();
   const sent: any[] = [];

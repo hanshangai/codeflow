@@ -48,6 +48,24 @@ function batch(workspaceId: string, batchId = "batch-1", count = 1) {
   })) };
 }
 
+test("发送请求的 DEBUG 诊断区分 Writer 排队、准入及执行结果", async t => {
+  const f = fixture(t), Writer = await writerClass();
+  const writer = new Writer({ dbPath: f.dbPath, db: f.db, onFatalError(error) { throw error; } });
+  f.own(writer);
+  await writer.ready();
+  t.mock.method(logger, "isDebugEnabled", () => true);
+  const debug = t.mock.method(logger, "debug", () => {});
+  const pending = withSqliteDiagnosticContext({ requestId: "send-writer-1", operation: "threads.sendMessage" },
+    () => writer.withLegacyDatabase("send-writer-1", () => "PRIVATE_RESULT"));
+  const entries = () => debug.mock.calls.map(call => call.arguments[2] as Record<string, unknown>)
+    .filter(entry => entry?.requestId === "send-writer-1");
+  assert.deepEqual(entries().map(entry => entry.phase), ["queued"]);
+  assert.equal(await pending, "PRIVATE_RESULT");
+  assert.deepEqual(entries().map(entry => entry.phase), ["queued", "admitted", "completed"]);
+  assert.ok(Number(entries()[1]?.queueWaitMs) >= 0);
+  assert.doesNotMatch(JSON.stringify(entries()), /PRIVATE_RESULT/u);
+});
+
 test("已提交回执发送失败属于Worker传输故障，重启恢复相同批次不重复写入", async t => {
   const f = fixture(t), Writer = await writerClass();
   const workerPath = path.join(f.root, "writer-ack-failure.cjs");

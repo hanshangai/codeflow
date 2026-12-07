@@ -261,8 +261,19 @@ export function createDesktopLifecycle(channel: DesktopChannel, requestId: strin
   };
   /** 请求失败在本请求内返回；更新诊断/响应再失败保双因，沿原投递边界统一关闭。 */
   const handleRequest = async (message: DesktopApiRequestMessage): Promise<void> => {
-    if (message.requestId === requestId && message.id.trim() && localEventRecovery) await localEventRecovery;
     const method = message.request?.method;
+    const debug = message.requestId === requestId && Boolean(message.id.trim()) && logger.isDebugEnabled();
+    const startedAt = debug ? performance.now() : 0;
+    /** 按同一 IPC 请求号追踪业务及回包，只记录阶段、计数与状态。 */
+    const trace = (phase: string, status?: number): void => {
+      if (debug) logger.debug("desktop-api", "desktop API request phase", { requestId: message.id, parentRequestId: requestId,
+        method, phase, elapsedMs: Math.round(performance.now() - startedAt), inFlight: requests.size, status });
+    };
+    trace("received");
+    if (message.requestId === requestId && message.id.trim() && localEventRecovery) {
+      trace("startup_recovery_wait");
+      await localEventRecovery;
+    }
     let response: DesktopApiResponse;
     let ownsFailure = true;
     let updateFailure: unknown;
@@ -278,6 +289,7 @@ export function createDesktopLifecycle(channel: DesktopChannel, requestId: strin
       || (!apiHandler && !isUpdateControl(message.request) && !isStartupControl(message.request))) response = { status: 503, body: { ok: false, code: "DESKTOP_RUNTIME_NOT_READY", message: "本地运行时尚未就绪或正在关闭" } };
     else {
       try {
+        trace("handler_started");
         if (isStartupControl(message.request)) { response = handleStartupControl(message.request, message.id); ownsFailure = !(response.status === 500 && startupOwner.failure); }
         else if (isUpdateControl(message.request)) response = await handleUpdateControl(message.request, message.id);
         else {
@@ -334,6 +346,7 @@ export function createDesktopLifecycle(channel: DesktopChannel, requestId: strin
         throw logError;
       }
     }
+    trace("response_ready", response.status);
     try { await send({ t: "desktop.api.res", requestId, id: message.id, response }); }
     catch (error) {
       if (persistenceFailure) throw new AggregateError([persistenceCause, error], "DESKTOP_PERSISTENCE_RESPONSE_FAILED", { cause: persistenceCause });
@@ -341,6 +354,7 @@ export function createDesktopLifecycle(channel: DesktopChannel, requestId: strin
       if (hasUpdateFailure) throw new AggregateError([updateFailure, error], "DESKTOP_UPDATE_CONTROL_RESPONSE_FAILED", { cause: updateFailure });
       throw error;
     }
+    trace("response_sent", response.status);
   };
   channel.on("message", (message: unknown) => {
     const value = message as { t?: unknown; requestId?: unknown; id?: unknown; request?: unknown } | null;

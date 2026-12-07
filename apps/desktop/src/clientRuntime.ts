@@ -465,7 +465,16 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
       const currentChild = child;
       const parentRequestId = state.requestId!;
       const id = crypto.randomUUID();
+      const startedAt = performance.now();
+      const usesTimeout = request.method !== "runtime.update.interrupt" && request.method !== "runtime.update.cancel"
+        && request.method !== "scheduledTasks.local.runNow";
+      const timeoutMsUsed = usesTimeout ? effectiveTimeoutMs : null;
+      let ipcSendConfirmed = false;
+      let ipcBackpressure: boolean | null = null;
       try {
+        appendDesktopDiagnosticRecord(errorLogPath, "debug", { at: new Date().toISOString(),
+          event: "desktop_api_dispatch", requestId: id, parentRequestId, pid: currentChild.pid ?? null,
+          releaseId: state.releaseId, method: request.method, timeoutMs: timeoutMsUsed });
         return await new Promise<DesktopApiResponse>((resolve, reject) => {
           let settled = false;
           let timer: ReturnType<typeof setTimeout> | undefined;
@@ -492,7 +501,7 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
           const onExit = (): void => finish(new Error("DESKTOP_API_CLIENT_EXIT"));
           const onError = (error: Error): void => finish(error);
           const onDisconnect = (): void => finish(new Error("DESKTOP_API_CLIENT_DISCONNECTED"));
-          if (request.method !== "runtime.update.interrupt" && request.method !== "runtime.update.cancel" && request.method !== "scheduledTasks.local.runNow") {
+          if (usesTimeout) {
             timer = setTimeout(() => finish(new Error("DESKTOP_API_TIMEOUT")), effectiveTimeoutMs);
           }
           currentChild.on("message", onMessage);
@@ -500,7 +509,10 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
           currentChild.once("error", onError);
           currentChild.once("disconnect", onDisconnect);
           try {
-            currentChild.send({ t: "desktop.api.req", requestId: parentRequestId, id, request }, (error) => { if (error) finish(error); });
+            ipcBackpressure = !currentChild.send({ t: "desktop.api.req", requestId: parentRequestId, id, request }, error => {
+              if (error) finish(error);
+              else ipcSendConfirmed = true;
+            });
           } catch (error) {
             finish(error instanceof Error ? error : new Error(String(error)));
           }
@@ -510,6 +522,7 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
           recordRuntimeError(errorLogPath, {
             errorCode: "DESKTOP_API_FAILED", requestId: id, releaseId: state.releaseId,
             pid: currentChild.pid ?? null, method: request?.method, rootCause: error instanceof Error ? error.message : String(error),
+            parentRequestId, elapsedMs: Math.round(performance.now() - startedAt), timeoutMs: timeoutMsUsed, ipcSendConfirmed, ipcBackpressure,
           });
         } catch (logError) {
           throw new AggregateError([error, logError], "DESKTOP_API_ERROR_LOG_FAILED");
@@ -693,6 +706,11 @@ function recordRuntimeError(filePath: string, record: {
   pid: number | null;
   rootCause: string | Record<string, unknown>;
   method?: string;
+  parentRequestId?: string;
+  elapsedMs?: number;
+  timeoutMs?: number | null;
+  ipcSendConfirmed?: boolean;
+  ipcBackpressure?: boolean | null;
   eventSeq?: number;
   workspaceId?: string;
   threadId?: string;

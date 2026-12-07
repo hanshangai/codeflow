@@ -1689,6 +1689,14 @@ async function onThreadsSendMessage(ctx: ApiHandlerContext, req: ApiRequestMessa
   const requestedTurnId = String(body?.turnId ?? "").trim();
   const clientItemId = typeof body?.clientItemId === "string" && body.clientItemId.trim() ? body.clientItemId.trim() : null;
   const turnId = (requestedTurnId || `turn_${crypto.randomUUID()}`) as TurnId;
+  const debug = ctx.localWorkspaceOnly === true && logger.isDebugEnabled();
+  const sendStartedAt = debug ? performance.now() : 0;
+  /** 记录本机发送受理前的等待位置，日志不读取消息或附件。 */
+  const traceSend = (phase: string): void => {
+    if (debug) logger.debug("client-api", "desktop message send phase", { requestId: req.id, method: req.method,
+      workspaceId, threadId, turnId, phase, elapsedMs: Math.round(performance.now() - sendStartedAt) });
+  };
+  traceSend("handler_entered");
   const text = String(body?.text ?? "");
   let inputContract: ReturnType<typeof normalizeThreadInputContract>;
   let displayInput: ReturnType<typeof normalizeClientThreadDisplayInput>;
@@ -1851,6 +1859,7 @@ async function onThreadsSendMessage(ctx: ApiHandlerContext, req: ApiRequestMessa
     ctx.send({ t: "api.res", id: req.id, status: 400, body: { ok: false, message } });
     return;
   }
+  traceSend("rollback_check_started");
   const initialRollbackReconciliation = await reconcileUnresolvedRollbackBeforeMutation(ctx, req, { workspaceId, threadId });
   if (!initialRollbackReconciliation) return;
   const rollbackResponseMetadata = resolveRollbackApiResponseMetadata(initialRollbackReconciliation);
@@ -1929,6 +1938,7 @@ async function onThreadsSendMessage(ctx: ApiHandlerContext, req: ApiRequestMessa
   if (!await retryPendingTerminalBeforeNewTurn(ctx, req, { workspaceId, threadId })) return;
   const postTerminalRollbackReconciliation = await reconcileUnresolvedRollbackBeforeMutation(ctx, req, { workspaceId, threadId });
   if (!postTerminalRollbackReconciliation) return;
+  traceSend("rollback_checks_completed");
   mergeRollbackApiResponseMetadata(rollbackResponseMetadata, postTerminalRollbackReconciliation);
   const rollbackReconciled = rollbackResponseMetadata.rollbackReconciled;
   const rollbackEventSeqBarrier = rollbackResponseMetadata.rollbackEventSeqBarrier;
@@ -2158,6 +2168,7 @@ async function onThreadsSendMessage(ctx: ApiHandlerContext, req: ApiRequestMessa
   });
   /** API 只等原准备及受理，完整执行和清理继续由同一 owner 持有。 */
   const prepareAndExecute = async (execution: OrdinaryTurnExecutionControl): Promise<void> => {
+    traceSend("turn_preparation_started");
     execution.assertNotCancelled();
     let session: ThreadEngineSession | null = null;
     let preparedInputActions: PreparedCodexSkillInput | null = null;
@@ -2238,7 +2249,9 @@ async function onThreadsSendMessage(ctx: ApiHandlerContext, req: ApiRequestMessa
       };
       if (ctx.localWorkspaceOnly === true && !ctx.withDatabase) ctx.db.withWorkspaceCoreRepos(workspaceId, emitAcceptedEvents);
       else emitAcceptedEvents();
+      traceSend("local_events_flush_started");
       await ctx.flushLocalEvents?.(workspaceId, threadId);
+      traceSend("local_events_flush_completed");
     } catch (error) {
       try { if (preparedInputActions) session?.releasePreparedInputActions?.(preparedInputActions); }
       catch (cleanupError) { throw aggregateOrdinaryTurnFailures([error, cleanupError], "ORDINARY_TURN_CLEANUP_FAILED"); }
@@ -2246,7 +2259,9 @@ async function onThreadsSendMessage(ctx: ApiHandlerContext, req: ApiRequestMessa
     }
 
     try {
+      traceSend("session_prepare_started");
       session ??= await withApiDatabase(ctx, req.id, () => ctx.sessions.getOrCreate(thread));
+      traceSend("session_prepare_completed");
     } catch (e) {
       try { if (preparedInputActions) session?.releasePreparedInputActions?.(preparedInputActions); }
       catch (cleanupError) { throw aggregateOrdinaryTurnFailures([e, cleanupError], "ORDINARY_TURN_CLEANUP_FAILED"); }
@@ -2280,6 +2295,7 @@ async function onThreadsSendMessage(ctx: ApiHandlerContext, req: ApiRequestMessa
     }
 
     try {
+      traceSend("rollback_durability_wait");
       await waitForPostReconcileEventDurability({
         rollbackReconciled,
         scope: { workspaceId, threadId, engine },
@@ -2301,6 +2317,7 @@ async function onThreadsSendMessage(ctx: ApiHandlerContext, req: ApiRequestMessa
     }
 
     // 先 ACK，让 HTTP 返回；事件流走 WS（turn.completed/turn.error 由异步任务回写）
+    traceSend("accepted");
     ctx.send({
       t: "api.res",
       id: req.id,
@@ -2337,6 +2354,7 @@ async function onThreadsSendMessage(ctx: ApiHandlerContext, req: ApiRequestMessa
         throw aggregateOrdinaryTurnFailures(causes, "ORDINARY_TURN_FAILURE_NOTICE_FAILED");
       }
     };
+    traceSend("engine_execution_started");
     const executeTurn = () => continueThreadTurnWithManagedServices(ctx, {
       requestId: req.id,
       workspaceId,

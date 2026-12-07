@@ -319,6 +319,30 @@ test("local request timeout, shutdown and child exit fail explicitly without mar
   assert.ok(records.every((record) => record.requestId && record.method === "workspaces.list"));
 });
 
+test("DEBUG links a timed-out send to the original IPC dispatch without logging its body", async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "codeflow-desktop-api-debug-"));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  t.mock.property(process, "env", { ...process.env, CODEFLOWAI_LOG_LEVEL: "debug" });
+  const child = new FakeChild(false);
+  const runtime = createClientRuntime({ entry: "client/index.cjs", dataDir, spawn: () => child });
+  await runtime.start();
+  const parentRequestId = runtime.snapshot().requestId;
+  child.emit("message", { t: "desktop.ready", requestId: parentRequestId,
+    health: { protocolVersion: 1, clientVersion: "1.0.0", dbSchemaVersion: 88, database: "ready" } });
+  await assert.rejects(runtime.request({ method: "threads.sendMessage",
+    body: { workspaceId: "workspace", threadId: "thread", text: "PRIVATE_BODY" } }, 5), /DESKTOP_API_TIMEOUT/u);
+  const content = await fs.readFile(path.join(dataDir, "logs", "desktop-runtime-errors.jsonl"), "utf8");
+  const [dispatched, failure] = content.trim().split("\n").map(line => JSON.parse(line));
+  assert.equal(dispatched.level, "debug");
+  assert.equal(dispatched.parentRequestId, parentRequestId);
+  assert.equal(dispatched.method, "threads.sendMessage");
+  assert.equal(failure.requestId, dispatched.requestId);
+  assert.equal(failure.timeoutMs, 5);
+  assert.equal(failure.ipcSendConfirmed, true);
+  assert.doesNotMatch(content, /PRIVATE_BODY/u);
+  child.emit("exit", 0, null);
+});
+
 for (const method of ["runtime.update.interrupt", "runtime.update.cancel", "scheduledTasks.local.runNow"] as const) test(`${method} waits beyond the ordinary API timeout but fails promptly on IPC disconnect`, async t => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "codeflow-desktop-control-wait-"));
   t.after(() => fs.rm(dataDir, { recursive: true, force: true }));

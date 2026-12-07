@@ -17,7 +17,7 @@ import { CLIENT_DB_WRITER_PROTOCOL_VERSION, type ClientDbReadCoordinator, type C
 
 type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void; reject: (cause: unknown) => void };
 type Job = { lane: string; workspaceId?: WorkspaceId; batchId?: string; queuedAt: number; startedAt?: number;
-  retryAt?: number;
+  retryAt?: number; requestId?: string;
   run: () => Promise<unknown>; resolve: (value: any) => void; reject: (cause: unknown) => void };
 /** 仅锁获取前的可重试等待交回原队列，保留原任务及Promise，不代表业务失败。 */
 class WorkspaceLockRetry {
@@ -228,9 +228,36 @@ export class ClientDbWriterService {
   /** 只在所有 Worker 操作之间授予短同步 A/W 许可，thenable 一律拒绝。 */
   withLegacyDatabase<T>(requestId: string, operation: () => T): Promise<T> {
     const context = { ...getSqliteDiagnosticContext(), requestId };
+    const debug = (context.operation === "threads.sendMessage" || context.operation === "runtime.info") && logger.isDebugEnabled();
+    const queuedAt = debug ? performance.now() : 0;
+    const fields = { requestId, method: context.operation };
+    if (debug) {
+      const active = this.active;
+      const parked = [...this.jobs.values()].find(queue => queue[0]?.retryAt !== undefined)?.[0];
+      logger.debug("client-db", "desktop request writer admission", { ...fields, phase: "queued",
+        queuedLanes: this.jobs.size, activeLane: active?.lane, activeRequestId: active?.requestId,
+        activeBatchId: active?.batchId, activeMs: active?.startedAt === undefined ? undefined : Date.now() - active.startedAt,
+        parkedWorkspaceId: parked?.workspaceId, parkedRequestId: parked?.requestId,
+        pendingCommandType: this.pendingCommands.values().next().value?.type });
+    }
     return this.enqueue("legacy", async () => {
       if (!requestId) throw new Error("CLIENT_DB_LEGACY_REQUEST_ID_REQUIRED");
-      return withSqliteDiagnosticContext(context, () => this.synchronous(operation));
+      const admittedAt = debug ? performance.now() : 0;
+      if (debug) logger.debug("client-db", "desktop request writer admission", { ...fields, phase: "admitted",
+        queueWaitMs: Math.round(admittedAt - queuedAt) });
+      let result: T;
+      try { result = withSqliteDiagnosticContext(context, () => this.synchronous(operation)); }
+      catch (error) {
+        if (debug) {
+          try { logger.debug("client-db", "desktop request writer admission", { ...fields, phase: "failed",
+            executionMs: Math.round(performance.now() - admittedAt) }); }
+          catch (diagnosticError) { throw new AggregateError([error, diagnosticError], "CLIENT_DB_OPERATION_LOG_FAILED", { cause: error }); }
+        }
+        throw error;
+      }
+      if (debug) logger.debug("client-db", "desktop request writer admission", { ...fields, phase: "completed",
+        executionMs: Math.round(performance.now() - admittedAt) });
+      return result;
     });
   }
 
@@ -431,7 +458,8 @@ export class ClientDbWriterService {
     return new Promise<T>((resolve, reject) => {
       const queueKey = workspaceId ? JSON.stringify([lane, workspaceId]) : lane;
       const queue = this.jobs.get(queueKey) ?? [];
-      queue.push({ lane, run, resolve, reject, workspaceId, batchId, queuedAt: Date.now() }); this.jobs.set(queueKey, queue); this.schedule();
+      const requestId = logger.isDebugEnabled() ? getSqliteDiagnosticContext().requestId : undefined;
+      queue.push({ lane, run, resolve, reject, workspaceId, batchId, queuedAt: Date.now(), requestId }); this.jobs.set(queueKey, queue); this.schedule();
     });
   }
 
