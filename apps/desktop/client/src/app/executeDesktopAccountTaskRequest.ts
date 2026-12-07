@@ -8,6 +8,9 @@ type Response = Extract<ClientToServerMessage, { t: "api.res" }>;
 const FIELDS: Record<string, readonly string[]> = {
   "workspaces.list": [], "orch.workflows.list": ["workspaceId"],
   "reminders.workspaceSummaries": [], "scheduledTasks.runNow": ["taskId"],
+  "client.logs.files": ["clientId", "deviceId"],
+  "client.logs.tail": ["clientId", "deviceId", "fileName", "lines", "maxBytes"],
+  "client.logs.download": ["clientId", "deviceId", "fileName"],
 };
 
 /** 通过唯一本地处理器执行账号任务，并只回传当前请求的响应。 */
@@ -48,6 +51,20 @@ export async function executeDesktopAccountTaskRequest(ctx: ApiHandlerContext, r
   if (!body || typeof body !== "object" || Array.isArray(body)) return reject(400, "BAD_REQUEST", "任务请求参数无效");
   if (knownTask && Object.keys(body).some(key => !FIELDS[req.method]!.includes(key))) return reject(400, "BAD_REQUEST", "任务请求参数无效");
   if (req.method === "reminders.workspaceSummaries") return await runLocalAccountTask(ctx, { ...req, body: {} }, input.owner);
+  if (knownTask && req.method.startsWith("client.logs.")) {
+    const { clientId, deviceId, fileName, lines, maxBytes } = body as Record<string, unknown>;
+    // 云通道的日志请求必须绑定本次握手使用的安装身份。
+    if (!ctx.deviceId || deviceId !== ctx.deviceId || clientId !== ctx.clientId) {
+      return reject(403, "FORBIDDEN", "日志请求与当前设备不匹配");
+    }
+    if ((fileName != null && (typeof fileName !== "string" || !fileName.trim()))
+      || (req.method === "client.logs.download" && fileName == null)
+      || (lines !== undefined && (typeof lines !== "number" || !Number.isFinite(lines) || lines <= 0))
+      || (maxBytes !== undefined && (typeof maxBytes !== "number" || !Number.isFinite(maxBytes) || maxBytes <= 0))) {
+      return reject(400, "BAD_REQUEST", "日志请求参数无效");
+    }
+    return await runLocalAccountTask(ctx, { ...req, body }, input.owner);
+  }
   if (req.method !== "scheduledTasks.runNow") {
     const forwardedBody = { ...(body as Record<string, unknown>) };
     // Server 会在 threads.list 附带已认证账号身份；与本机账号不一致视为伪造，一致时剔除并由本机重新解析。

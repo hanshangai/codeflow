@@ -10,7 +10,7 @@ import type { ClientToServerMessage, ClientLogFileListResponseBody, ClientLogTai
 import type { ApiHandlerContext, ApiRequestMessage } from "../../apps/desktop/client/src/app/handleApiRequest.ts";
 import { handleClientLogsDownload, handleClientLogsFiles, handleClientLogsTail } from "../../apps/desktop/client/src/app/handlers/clientLogHandlers.ts";
 
-test("client log handlers list, tail and download allowed log files", (t) => {
+test("client log handlers list, tail and download allowed log files", async (t) => {
   withFakeDate(t, "2026-06-23T10:05:00.000Z");
   const logDir = createTempDir(t);
   writeLogFile(path.join(logDir, "client-20260623.log"), [
@@ -23,7 +23,7 @@ test("client log handlers list, tail and download allowed log files", (t) => {
   fs.writeFileSync(path.join(logDir, "server.log"), "must not be listed\n", "utf8");
 
   withLogEnv(t, logDir);
-  const listResponse = invokeClientLogHandler<ClientLogFileListResponseBody>(handleClientLogsFiles, { clientId: "client-a" });
+  const listResponse = await invokeClientLogHandler<ClientLogFileListResponseBody>(handleClientLogsFiles, { clientId: "client-a" });
 
   assert.equal(listResponse.status, 200);
   assert.equal(listResponse.body.ok, true);
@@ -32,7 +32,7 @@ test("client log handlers list, tail and download allowed log files", (t) => {
     ["client-20260623.log", "client-daemon-20260623.err.log"],
   );
 
-  const tailResponse = invokeClientLogHandler<ClientLogTailResponseBody>(handleClientLogsTail, {
+  const tailResponse = await invokeClientLogHandler<ClientLogTailResponseBody>(handleClientLogsTail, {
     clientId: "client-a",
     fileName: "client-20260623.log",
     lines: 20,
@@ -43,7 +43,7 @@ test("client log handlers list, tail and download allowed log files", (t) => {
   assert.equal(tailResponse.body.lines.length, 2);
   assert.equal(tailResponse.body.lines[1].message, "client failed");
 
-  const downloadResponse = invokeClientLogHandler<ClientLogDownloadResponseBody>(handleClientLogsDownload, {
+  const downloadResponse = await invokeClientLogHandler<ClientLogDownloadResponseBody>(handleClientLogsDownload, {
     clientId: "client-a",
     fileName: "client-daemon-20260623.err.log",
   });
@@ -54,7 +54,7 @@ test("client log handlers list, tail and download allowed log files", (t) => {
   assert.match(downloaded, /daemon warning/);
 });
 
-test("client log handlers prune logs older than retention window before listing", (t) => {
+test("client log handlers prune logs older than retention window before listing", async (t) => {
   const logDir = createTempDir(t);
   writeLogFile(path.join(logDir, "client-20260616.log"), [
     { level: "INFO", time: "2026-06-16 10:00:00.000", module: "client", message: "old client" },
@@ -71,7 +71,7 @@ test("client log handlers prune logs older than retention window before listing"
 
   withLogEnv(t, logDir);
   withFakeDate(t, "2026-06-23T12:00:00+08:00");
-  const listResponse = invokeClientLogHandler<ClientLogFileListResponseBody>(handleClientLogsFiles, { clientId: "client-a" });
+  const listResponse = await invokeClientLogHandler<ClientLogFileListResponseBody>(handleClientLogsFiles, { clientId: "client-a" });
 
   assert.equal(listResponse.status, 200);
   assert.equal(listResponse.body.ok, true);
@@ -84,14 +84,14 @@ test("client log handlers prune logs older than retention window before listing"
   assert.equal(fs.existsSync(path.join(logDir, "client-daemon-20260616.err.log")), false);
 });
 
-test("client log download rejects path traversal", (t) => {
+test("client log download rejects path traversal", async (t) => {
   const logDir = createTempDir(t);
   writeLogFile(path.join(logDir, "client-20260623.log"), [
     { level: "INFO", time: "2026-06-23 10:00:00.000", module: "client", message: "client ready" },
   ]);
 
   withLogEnv(t, logDir);
-  const response = invokeClientLogHandler(handleClientLogsDownload, {
+  const response = await invokeClientLogHandler(handleClientLogsDownload, {
     clientId: "client-a",
     fileName: "../client-20260623.log",
   });
@@ -159,11 +159,11 @@ function restoreEnv(key: string, value: string | undefined): void {
   process.env[key] = value;
 }
 
-/** 调用日志 handler，返回同步发送的响应消息。 */
-function invokeClientLogHandler<T = { message: string }>(
-  handler: (ctx: ApiHandlerContext, req: ApiRequestMessage) => void,
+/** 等待日志 handler 的异步文件读取和响应。 */
+async function invokeClientLogHandler<T = { message: string }>(
+  handler: (ctx: ApiHandlerContext, req: ApiRequestMessage) => Promise<void>,
   body: Record<string, unknown>,
-): Omit<Extract<ClientToServerMessage, { t: "api.res" }>, "body"> & { body: T & { ok: boolean } } {
+): Promise<Omit<Extract<ClientToServerMessage, { t: "api.res" }>, "body"> & { body: T & { ok: boolean } }> {
   let response: Extract<ClientToServerMessage, { t: "api.res" }> | null = null;
   const ctx = {
     clientId: "client-a",
@@ -172,7 +172,7 @@ function invokeClientLogHandler<T = { message: string }>(
     },
   } as ApiHandlerContext;
   const req = { t: "api.req", id: "req-test", method: "client.logs.test", path: "/client/logs/test", body } as ApiRequestMessage;
-  handler(ctx, req);
+  await handler(ctx, req);
   assert.ok(response);
   // API 消息的 body 是传输层 unknown；每个用例继续对实际字段和值做断言。
   const message: Extract<ClientToServerMessage, { t: "api.res" }> = response;
