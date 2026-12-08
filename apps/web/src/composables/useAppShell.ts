@@ -1392,7 +1392,6 @@ export function useAppShell() {
           if (initial) {
             await workspaces.refresh(ctx.value, { localOnly: true });
             if (desktopStatusDisposed) return;
-            if (!workspaces.workspaces.length) openSettingsOrWizard();
             desktopStartupComplete.value = true;
             if (desktopStatusTimer) clearInterval(desktopStatusTimer);
             desktopStatusTimer = setInterval(() => { void refreshDesktop(); }, 5_000);

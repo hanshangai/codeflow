@@ -454,8 +454,8 @@ export type ApiHandlerContext = {
   send: (msg: ClientToServerMessage) => WsSendJsonResult | void;
   /** 认证的指标请求临时驱动该工作区归因同步，完成或取消后释放需求。 */
   syncCodeAttribution?: (workspaceId: WorkspaceId, roundId?: string) => Promise<void>;
-  /** 等待本范围已准入事件完成正文和索引；启动provider及终态不得越过此屏障。 */
-  flushLocalEvents?: (workspaceId: WorkspaceId, threadId?: ThreadId) => Promise<void>;
+  /** 等待本范围事件排空。指定快照版本时只等待该版本覆盖的已提交会话批次。 */
+  flushLocalEvents?: (workspaceId: WorkspaceId, threadId?: ThreadId, throughSeq?: number) => Promise<void>;
   /** 从唯一终态owner读取收尾失败，供重连查询展示，不能把失败保持为无限draining。 */
   getTurnFinalizationFailure?: (input: { workspaceId: WorkspaceId; threadId: ThreadId }) => { turnId: TurnId; errorCode: string } | null;
   /** 旧仓储只在短同步许可内访问，回调不得跨越异步副作用。 */

@@ -747,6 +747,60 @@ test("desktop committed event publishing requires readiness and drain waits for 
   assert.throws(() => lifecycle.publishEvent(event), /DESKTOP_EVENT_NOT_READY/);
 });
 
+test("本机过程首个变更下一拍发送，连续更新只发送最新版本，终态前排空", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const channel = createChannel();
+  const events: any[] = [];
+  channel.send = (message: any, callback) => { if (message.t === "desktop.event") events.push(message.event); callback(null); };
+  const lifecycle = createDesktopLifecycle(channel, "parent", { abortStartup: () => assert.fail("unexpected abort") });
+  await lifecycle.ready(() => {}, healthy);
+  const changed = (version: number) => lifecycle.publishEvent({ t: "conversation.changed", workspaceId: "client:workspace" as any,
+    threadId: "thread" as any, version });
+  const tick = (ms: number) => { now += ms; t.mock.timers.tick(ms); };
+  changed(1);
+  changed(2);
+  tick(1);
+  assert.deepEqual(events.map(event => event.version), [2]);
+  changed(3);
+  changed(4);
+  tick(75);
+  assert.deepEqual(events.map(event => event.version), [2]);
+  tick(75);
+  assert.deepEqual(events.map(event => event.version), [2, 4]);
+  changed(5);
+  lifecycle.publishEvent({ t: "conversation.event", event: { schema: 1, seq: 6, ts: 1000, workspaceId: "client:workspace" as any,
+    threadId: "thread" as any, engine: "codex", type: "turn.completed", payload: { turnId: "turn" as any, result: { responseText: "" } } } });
+  assert.deepEqual(events.map(event => event.version ?? event.event.seq), [2, 4, 5, 6]);
+  await lifecycle.drainRequests();
+});
+
+test("工具完成同步排空后，其他会话仍按过程通知间隔发送", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const channel = createChannel(), versions: number[] = [];
+  channel.send = (message: any, callback) => {
+    if (message.t === "desktop.event") versions.push(message.event.version);
+    callback(null);
+  };
+  const lifecycle = createDesktopLifecycle(channel, "parent", { abortStartup: () => assert.fail("unexpected abort") });
+  await lifecycle.ready(() => {}, healthy);
+  const workspaceId = "client:workspace" as any, first = "first" as any, second = "second" as any;
+  lifecycle.publishEvent({ t: "conversation.changed", workspaceId, threadId: first, version: 1 });
+  lifecycle.publishEvent({ t: "conversation.changed", workspaceId, threadId: second, version: 2 });
+  lifecycle.publishEvent({ t: "conversation.changed", workspaceId, threadId: first, version: 3,
+    toolCompleted: { seq: 3, toolName: "Read", hasFileChanges: false, managedServicesChanged: false } });
+  now = 1;
+  t.mock.timers.tick(1);
+  assert.deepEqual(versions, [1, 3]);
+  now = 150;
+  t.mock.timers.tick(149);
+  assert.deepEqual(versions, [1, 3, 2]);
+  await lifecycle.drainRequests();
+});
+
 test("desktop committed event send failure reaches the existing cleanup boundary", async () => {
   const channel = createChannel();
   channel.send = (message: any, callback) => callback(message.t === "desktop.event" ? new Error("event IPC failed") : null);

@@ -61,6 +61,75 @@ test("大量历史过程不会放大每条工具增量的查询耗时", t => {
   assert.equal((result.items[0] as any).output, "x".repeat(1000));
 });
 
+test("长文本按批保存投影，减少完整条目写入量", t => {
+  const { db, store } = fixture(t);
+  store.append(event(1, "item.agentMessage.started", { itemId: "answer", turnId: "turn" }));
+  const prepare = db.prepare.bind(db);
+  let writes = 0;
+  let bytes = 0;
+  t.mock.method(db, "prepare", (sql: string) => {
+    const statement = prepare(sql);
+    const jsonIndex = /^UPDATE conversation_presentation_items SET updated_seq/.test(sql) ? 2
+      : /^INSERT INTO conversation_presentation_items\(/.test(sql) ? 7 : -1;
+    if (jsonIndex < 0) return statement;
+    return {
+      ...statement,
+      run(...args: Parameters<typeof statement.run>) {
+        writes++;
+        bytes += Buffer.byteLength(String(args[jsonIndex]));
+        return statement.run(...args);
+      },
+    };
+  });
+  const delta = "x".repeat(2048);
+  const trim = String.prototype.trim;
+  let longTextChecks = 0;
+  const trimSpy = t.mock.method(String.prototype, "trim", function (this: string) {
+    if (this.length >= 64 * 1024) longTextChecks++;
+    return trim.call(this);
+  });
+  const start = performance.now();
+  for (let batch = 0; batch < 8; batch++) {
+    const events = Array.from({ length: 64 }, (_, index) => ({
+      event: event(batch * 64 + index + 2, "item.agentMessage.delta", { itemId: "answer", delta }), supersededItemIds: [],
+    }));
+    db.transaction(() => store.appendBatch(events))();
+  }
+  trimSpy.mock.restore();
+  t.diagnostic(JSON.stringify({ deltas: 512, writes, itemJsonBytes: bytes, longTextChecks, elapsedMs: Math.round(performance.now() - start) }));
+  assert.equal(writes, 9);
+  assert.ok(bytes < 5 * 1024 * 1024);
+  assert.ok(longTextChecks <= 8, `长正文可见性仍被检查 ${longTextChecks} 次`);
+  const presentation = store.read(threadId);
+  assert.equal(presentation.version, 513);
+  const answer = presentation.items[0];
+  assert.ok(answer?.kind === "message");
+  assert.equal(answer.text, delta.repeat(512));
+});
+
+test("同批 Codex 正文切换消息后先变为空白，投影分组仍与逐条处理一致", t => {
+  const batch = fixture(t), sequential = fixture(t);
+  const start = [
+    event(1, "item.reasoning.delta", { itemId: "before", delta: "previous" }),
+    event(2, "item.agentMessage.delta", { itemId: "answer", engineMessageId: "old", delta: "original" }),
+    event(3, "item.reasoning.delta", { itemId: "after", delta: "next" }),
+  ];
+  for (const entry of start) {
+    batch.store.append(entry);
+    sequential.store.append(entry);
+  }
+  const deltas = [
+    event(4, "item.agentMessage.delta", { itemId: "answer", engineMessageId: "new", delta: " " }),
+    event(5, "item.agentMessage.delta", { itemId: "answer", engineMessageId: "new", delta: "replacement" }),
+  ];
+  batch.db.transaction(() => batch.store.appendBatch(deltas.map(event => ({ event, supersededItemIds: [] }))))();
+  for (const entry of deltas) sequential.store.append(entry);
+  assert.deepEqual(batch.store.read(threadId), sequential.store.read(threadId));
+  for (const processId of ["process:before", "process:after"]) {
+    assert.deepEqual(batch.store.readProcess(threadId, processId), sequential.store.readProcess(threadId, processId));
+  }
+});
+
 test("旧库补齐占位索引不再次失效投影，DDL失败可显式重试", t => {
   const { db, store } = fixture(t);
   store.append(event(1, "item.reasoning.delta", { itemId: "reason", delta: "before" }));

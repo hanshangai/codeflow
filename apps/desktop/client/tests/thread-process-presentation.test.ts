@@ -13,6 +13,7 @@ import { executeDesktopApiRequest } from "../src/app/executeDesktopApiRequest.js
 import type { ApiHandlerContext } from "../src/app/handleApiRequest.js";
 import { ThreadStore } from "../src/threads/threadStore.js";
 import { ConversationPresentationStore, createConversationPresentationTables } from "../src/db/conversationPresentation.js";
+import { ConversationEventRepo } from "../src/db/repos/eventRepo.js";
 
 /** 每个用例使用独立本地 SQLite，避免触碰用户工作区。 */
 function fixture(t: test.TestContext) {
@@ -46,6 +47,61 @@ function assertFullReducerProjection(f: ReturnType<typeof fixture>): void {
   assert.deepEqual(rows.map(row => row.process_id), state.items.map(item => processIds.get(String(item.id)) ?? null));
   assert.deepEqual(f.db.conversationEvents.readPresentation(f.threadId).state, snapshotConversationState(state));
 }
+
+test("批量追加逐条保存正文，仅为相邻稳定增量写一次投影，并保留终态和回滚", t => {
+  const f = fixture(t);
+  f.append("item.agentMessage.delta", { itemId: "answer", turnId: "turn", delta: "first " });
+  const prepare = f.db.db.prepare.bind(f.db.db);
+  let deltaWrites = 0;
+  t.mock.method(f.db.db, "prepare", (sql: string) => {
+    if (/^UPDATE conversation_presentation_items SET updated_seq/.test(sql)) deltaWrites++;
+    return prepare(sql);
+  });
+  const event = (seq: number, type: string, payload: unknown) => ({ schema: 1, seq, ts: seq * 10,
+    threadId: f.threadId, workspaceId: "workspace" as WorkspaceId, engine: "codex", type, payload }) as ConversationEventEnvelope;
+  const events = Array.from({ length: 32 }, (_, i) => event(4 + i, "item.agentMessage.delta", { itemId: "answer", turnId: "turn", delta: `[${i}]` }));
+  f.db.conversationEvents.appendEnvelopes(events, { requireInsert: true });
+  assert.equal(deltaWrites, 1);
+  assert.deepEqual(f.db.conversationEvents.listByThread(f.threadId).slice(3), events);
+  assert.equal(f.db.conversationEvents.readPresentation(f.threadId).version, events.at(-1)?.seq);
+  assertFullReducerProjection(f);
+
+  const before = f.db.conversationEvents.readPresentation(f.threadId);
+  function* duplicateBatch(): Iterable<ConversationEventEnvelope> {
+    yield event(36, "item.agentMessage.delta", { itemId: "answer", turnId: "turn", delta: "discard" });
+    yield events.at(-1)!;
+  }
+  assert.throws(() => f.db.conversationEvents.appendEnvelopes(duplicateBatch(), { requireInsert: true }), /Canonical event 未写入/u);
+  assert.equal(f.db.conversationEvents.getLatestSeqByThread(f.threadId), 35);
+  assert.deepEqual(f.db.conversationEvents.readPresentation(f.threadId), before);
+
+  f.db.conversationEvents.appendEnvelopes([event(36, "turn.completed", { turnId: "turn" })]);
+  assertFullReducerProjection(f);
+});
+
+test("同批工具增量保留替换与边界顺序，低于水位的新序号仍失效重建", async t => {
+  const f = fixture(t);
+  const event = (seq: number, type: string, payload: unknown) => ({ schema: 1, seq, ts: seq * 10,
+    threadId: f.threadId, workspaceId: "workspace" as WorkspaceId, engine: "codex", type, payload }) as ConversationEventEnvelope;
+  f.db.conversationEvents.appendEnvelopes([
+    event(3, "item.tool.started", { itemId: "tool", turnId: "turn", toolName: "shell" }),
+    event(4, "item.tool.outputDelta", { itemId: "tool", turnId: "turn", delta: "first " }),
+    event(5, "item.tool.outputDelta", { itemId: "tool", turnId: "turn", delta: "replacement", mode: "replace" }),
+    event(7, "item.tool.outputDelta", { itemId: "tool", turnId: "turn", delta: " tail" }),
+    event(8, "item.tool.completed", { itemId: "tool", turnId: "turn", toolName: "shell", status: "success" }),
+  ], { requireInsert: true });
+  assertFullReducerProjection(f);
+  const process = f.db.conversationEvents.readProcess(f.threadId, "process:tool");
+  assert.ok(process.items[0]?.kind === "tool");
+  assert.equal(process.items[0].output, "replacement tail");
+  f.db.conversationEvents.appendEnvelopes([
+    event(9, "item.reasoning.delta", { itemId: "reason", turnId: "turn", delta: "next" }),
+    event(6, "item.tool.outputDelta", { itemId: "tool", turnId: "turn", delta: " late" }),
+  ], { requireInsert: true });
+  assert.equal(f.db.conversationEvents.isPresentationReady(f.threadId), false);
+  await f.db.conversationEvents.ensurePresentation(f.threadId);
+  assertFullReducerProjection(f);
+});
 
 test("首屏展示不读取 canonical 或过程正文，增量只 hydrate 目标条目", async t => {
   const f = fixture(t);
@@ -350,6 +406,58 @@ test("本机 lazy load 和展开 API 无需登录，热读不执行 Git、DDL �
   const expanded = await request("threads.process", { processId: "process:reason" });
   assert.equal(expanded.status, 200, JSON.stringify(expanded.body));
   assert.equal((expanded.body as any).items[0].content, "private");
+});
+
+test("本机快照在读到新提交的进程事件后等待它发布再响应", async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "thread-presentation-publication-"));
+  const root = path.join(directory, "workspace");
+  fs.mkdirSync(root);
+  const db = openClientDb({ dbPath: path.join(directory, "app.db"), localCanonicalEvents: true });
+  t.after(() => { db.close(); fs.rmSync(directory, { recursive: true, force: true }); });
+  const workspaceId = "client:workspace" as WorkspaceId, threadId = "thread" as ThreadId;
+  db.workspaces.upsert({ id: workspaceId, title: "workspace", path: root });
+  const writer = db.forWorkspace(workspaceId);
+  writer.threads.create({ id: threadId, workspaceId, engine: "codex", title: "thread" });
+  writer.conversationEvents.appendEnvelope({ schema: 1, seq: 1, ts: 1, workspaceId, threadId,
+    engine: "codex", type: "item.userMessage.created", payload: { itemId: "question" as ItemId, text: "question" } });
+  let flushes = 0, published = false;
+  let allowPublication!: () => void;
+  const publication = new Promise<void>(resolve => { allowPublication = resolve; });
+  let reachedPublication!: () => void;
+  const enteredPublication = new Promise<void>(resolve => { reachedPublication = resolve; });
+  const read = ConversationEventRepo.prototype.readPresentation;
+  t.mock.method(ConversationEventRepo.prototype, "readPresentation", function (this: ConversationEventRepo, id: ThreadId) {
+    writer.conversationEvents.appendEnvelope({ schema: 1, seq: 2, ts: 2, workspaceId, threadId,
+      engine: "codex", type: "thread.process.changed", payload: { serviceId: "service", source: "platform", status: "ready" } });
+    return read.call(this, id);
+  });
+  const ctx = {
+    db, clientId: "client", workspaces: new Map([[workspaceId, root]]),
+    threads: new ThreadStore(), send(_message: ClientToServerMessage) {},
+    async flushLocalEvents(id: WorkspaceId, requestedThreadId: ThreadId, throughSeq?: number) {
+      assert.equal(id, workspaceId);
+      assert.equal(requestedThreadId, threadId);
+      if (++flushes === 1) { assert.equal(throughSeq, undefined); return; }
+      assert.equal(throughSeq, 2);
+      reachedPublication();
+      await publication;
+      published = true;
+    },
+  } as ApiHandlerContext;
+  const reading = executeDesktopApiRequest(ctx, { method: "threads.presentation", body: { workspaceId, threadId } },
+    { requestId: "publication-order", startedAt: 1, clientVersion: "1.0.0" });
+  try {
+    const first = await Promise.race([enteredPublication.then(() => "barrier"), reading.then(result => {
+      assert.equal(result.status, 200, JSON.stringify(result.body));
+      return "response";
+    })]);
+    assert.equal(first, "barrier");
+    assert.equal(published, false);
+  } finally { allowPublication(); }
+  const result = await reading;
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  assert.equal((result.body as { presentation: { version: number } }).presentation.version, 2);
+  assert.equal(published, true);
 });
 
 test("乱序 ACK 使投影失效，重建保留顺序及工具终态完整输出", async t => {

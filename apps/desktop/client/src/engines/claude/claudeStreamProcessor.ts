@@ -404,7 +404,7 @@ function handleAskUserQuestionToolResult(
 /** 处理 Claude `--output-format stream-json` 的一行输出（会更新 state/tool，并 emit 统一事件）。 */
 export function applyClaudeStreamLine(opts: {
   line: string;
-  /** 可选：外部已解析的 JSON（避免重复 parse，用于 raw trace 场景）。 */
+  /** 外部已解析的值。null 表示已解析但没有有效 JSON，undefined 才执行解析。 */
   parsed?: unknown;
   workspacePath: string;
   workspaceId: WorkspaceId;
@@ -422,7 +422,7 @@ export function applyClaudeStreamLine(opts: {
   onBackgroundShellTaskStarted?: (input: ClaudeBackgroundShellTaskMeta) => void;
   onBackgroundShellTaskCompleted?: (input: ClaudeBackgroundShellTaskMeta & { status: "completed" | "failed" | "stopped"; summary: string }) => void;
 }): void {
-  const parsed = opts.parsed ?? safeJson(opts.line);
+  const parsed = opts.parsed === undefined ? safeJson(opts.line) : opts.parsed;
   if (!parsed) return;
 
   // 某些兼容层不会在 system.init/result 回传模型，使用本轮发送参数作为稳定兜底。

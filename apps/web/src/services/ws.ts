@@ -12,7 +12,7 @@ import type {
 } from "@codeflowai/shared";
 import { compressConversationEvents, makeSharedWorkspaceSelectionId, parseSharedWorkspaceSelectionId } from "@codeflowai/shared";
 
-import { createCancelledRequestError, isAuthSessionErrorMessage, isCancelledRequestError, type AbortKind, type ApiRequestContext, wsOriginToHttpOrigin } from "../api/request";
+import { awaitWithAbortSignal, createCancelledRequestError, isAuthSessionErrorMessage, isCancelledRequestError, type AbortKind, type ApiRequestContext, wsOriginToHttpOrigin } from "../api/request";
 import type { ChatStore } from "../store/chat";
 import type { ConfigStore } from "../store/config";
 import type { EngineStore } from "../store/engine";
@@ -39,6 +39,8 @@ import { isDesktopWorkspace } from "./desktop";
 
 /** Git 状态自动刷新的去抖窗口：同一回合内连续的工具完成只触发一次刷新。 */
 const GIT_STATUS_REFRESH_DEBOUNCE_MS = 400;
+const DESKTOP_PRESENTATION_READ_INTERVAL_MS = 100;
+
 /** 握手 401 按 HTTP 状态终止当前会话的重连，兼容不同响应正文。 */
 class WebSocketBridgeUnauthorized extends Error {
   readonly code = "UNAUTHORIZED";
@@ -101,21 +103,74 @@ export function createWebSocketClient(deps: {
 
   const engineEventBuffer: EngineEventEnvelope[] = [];
   let engineEventBufferEpoch = 0;
+  let consumedEngineEvents = 0;
+  const engineEventWaiters = new Set<{ through: number; settle(failure?: { error: unknown }): void }>();
   let engineEventFlushTimer: number | null = null;
   let gitStatusRefreshTimer: number | null = null;
   let treeRefreshPending = false;
   let visibilityRefreshAttached = false;
   let presentationRefreshTimer: number | null = null;
+  let lastDesktopPresentationRefreshAt = -Infinity;
   const presentationChanges = new Map<string, ConversationChangedMessage>();
   const presentationRefreshes = new Set<string>();
   const completedToolSignals = new Map<string, Set<number>>();
   const LIVE_EVENT_BATCH_SIZE = 250;
   const LIVE_EVENT_BUDGET_MS = 8;
+  /** 按最近一次本机发起时间计算剩余间隔，向上取整避免定时器提前唤醒。 */
+  function desktopPresentationDelay(): number {
+    return Math.max(0, Math.ceil(DESKTOP_PRESENTATION_READ_INTERVAL_MS - (performance.now() - lastDesktopPresentationRefreshAt)));
+  }
+
+  /** 续读每次唤醒均争用同一时间点，作用域切换后取消等待。 */
+  async function waitForDesktopPresentationFollowUp(epoch: number, signal: AbortSignal): Promise<void> {
+    for (;;) {
+      if (signal.aborted || epoch !== engineEventBufferEpoch) throw createCancelledRequestError("scope-change");
+      const delay = desktopPresentationDelay();
+      if (!delay) {
+        lastDesktopPresentationRefreshAt = performance.now();
+        return;
+      }
+      let timer!: number;
+      const ready = new Promise<void>(resolve => { timer = window.setTimeout(resolve, delay); });
+      try { await awaitWithAbortSignal(ready, signal); }
+      finally { window.clearTimeout(timer); }
+    }
+  }
+
+  /** 快照只等待安装前已收到且被该版本覆盖的有限前缀。 */
+  function waitForDesktopEventPrefix(change: ConversationChangedMessage, version: number, epoch: number, signal: AbortSignal): Promise<void> | undefined {
+    if (signal.aborted || epoch !== engineEventBufferEpoch) throw createCancelledRequestError("scope-change");
+    let index = engineEventBuffer.length - 1;
+    for (; index >= 0; index--) {
+      const event = engineEventBuffer[index]!;
+      if (event.workspaceId === change.workspaceId && event.threadId === change.threadId && event.seq <= version) break;
+    }
+    if (index < 0) return;
+    // 同步消费失败可能留下尚未调度的尾部，沿原队列继续消费。
+    scheduleFlushEngineEvents();
+    return new Promise((resolve, reject) => {
+      const abort = () => waiter.settle({ error: createCancelledRequestError("scope-change") });
+      const waiter = { through: consumedEngineEvents + index + 1, settle(failure?: { error: unknown }) {
+        engineEventWaiters.delete(waiter);
+        signal.removeEventListener("abort", abort);
+        if (failure) reject(failure.error);
+        else resolve();
+      } };
+      engineEventWaiters.add(waiter);
+      signal.addEventListener("abort", abort, { once: true });
+    });
+  }
   /** 云端连接轮换不清除当前本机已接收的实时尾部。 */
   const clearEngineEventBuffer = (includeLocal = false) => {
     if (localSubscribedWorkspaceId && !includeLocal) return;
     engineEventBufferEpoch++;
+    consumedEngineEvents = 0;
+    if (engineEventWaiters.size) {
+      const failure = { error: createCancelledRequestError("scope-change") };
+      for (const waiter of engineEventWaiters) waiter.settle(failure);
+    }
     presentationChanges.clear();
+    lastDesktopPresentationRefreshAt = -Infinity;
     completedToolSignals.clear();
     if (presentationRefreshTimer != null) window.clearTimeout(presentationRefreshTimer);
     presentationRefreshTimer = null;
@@ -133,6 +188,7 @@ export function createWebSocketClient(deps: {
     const epoch = engineEventBufferEpoch;
     const limit = Math.min(engineEventBuffer.length, LIVE_EVENT_BATCH_SIZE);
     let consumed = 0;
+    let failure: { error: unknown } | undefined;
     try {
       while (epoch === engineEventBufferEpoch && consumed < limit && (consumed === 0 || performance.now() - started < LIVE_EVENT_BUDGET_MS)) {
         let event = engineEventBuffer[consumed++]!;
@@ -163,9 +219,18 @@ export function createWebSocketClient(deps: {
         // 回合结束时兜底复核一次，覆盖子代理未上报或工具名无法归类的写操作。
         else if (event.type === "turn.completed" || event.type === "turn.error") scheduleGitStatusRefresh();
       }
+    } catch (error) {
+      failure = { error };
+      throw error;
     } finally {
       // 同步失败也移除已消费前缀；作用域重入清理后绝不删除新代际队列。
-      if (epoch === engineEventBufferEpoch) engineEventBuffer.splice(0, consumed);
+      if (epoch === engineEventBufferEpoch) {
+        engineEventBuffer.splice(0, consumed);
+        consumedEngineEvents += consumed;
+        for (const waiter of engineEventWaiters) {
+          if (failure || waiter.through <= consumedEngineEvents) waiter.settle(failure);
+        }
+      }
     }
     if (epoch !== engineEventBufferEpoch) return;
     if (engineEventBuffer.length && engineEventFlushTimer == null) {
@@ -271,11 +336,23 @@ export function createWebSocketClient(deps: {
     schedulePresentationRefresh();
   }
 
-  /** 单会话串行刷新；消费时再次核对回滚屏障，撤销已经排队的旧通知。 */
+  /** 本机首个刷新下一拍执行，连续刷新受单会话在途与最小间隔保护。 */
   function schedulePresentationRefresh(): void {
-    if (presentationRefreshTimer != null || !presentationChanges.size) return;
+    if (presentationRefreshTimer != null) return;
+    const candidates = [...presentationChanges].filter(([key]) => !presentationRefreshes.has(key));
+    if (!candidates.length) return;
+    const desktop = localSubscribedWorkspaceId !== null;
+    const delay = desktop && candidates.some(([, change]) => deps.chat.threadLoading?.threadId !== change.threadId)
+      ? desktopPresentationDelay()
+      : 180;
     presentationRefreshTimer = window.setTimeout(() => {
       presentationRefreshTimer = null;
+      // 续读可能已用掉此定时器安排时的间隔，整批等到新的发起时间。
+      if (desktop && desktopPresentationDelay() > 0) {
+        schedulePresentationRefresh();
+        return;
+      }
+      const epoch = engineEventBufferEpoch;
       for (const [key, change] of presentationChanges) {
         if (change.version <= (deps.chat.threadRollbackEventSeqBarrierByThreadId[String(change.threadId)] ?? 0)) {
           presentationChanges.delete(key);
@@ -293,7 +370,11 @@ export function createWebSocketClient(deps: {
         if (deps.chat.threadLoading?.threadId === change.threadId) continue;
         presentationChanges.delete(key);
         presentationRefreshes.add(key);
-        void deps.chat.refreshThreadPresentation(apiCtx(), { ...change, visibleOnly: true }).catch(error => {
+        if (desktop) lastDesktopPresentationRefreshAt = performance.now();
+        void deps.chat.refreshThreadPresentation(apiCtx(), { ...change, visibleOnly: true }, desktop ? {
+          beforeApply: (version, signal) => waitForDesktopEventPrefix(change, version, epoch, signal),
+          beforeFollowUpRead: signal => waitForDesktopPresentationFollowUp(epoch, signal),
+        } : undefined).catch(error => {
           if (!isCancelledRequestError(error)) reportAutomaticRefreshError("threadPresentationRefresh", error,
             { code: "THREAD_PRESENTATION_REFRESH_FAILED", workspaceId: change.workspaceId, threadId: change.threadId, version: change.version }, "会话摘要刷新失败");
         }).finally(() => {
@@ -301,8 +382,8 @@ export function createWebSocketClient(deps: {
           schedulePresentationRefresh();
         });
       }
-      if ([...presentationChanges.keys()].some(key => !presentationRefreshes.has(key))) schedulePresentationRefresh();
-    }, 180);
+      schedulePresentationRefresh();
+    }, delay);
   }
 
   /** 本机订阅无需云端握手，历史由后续 threads.load 读取 SQLite。 */

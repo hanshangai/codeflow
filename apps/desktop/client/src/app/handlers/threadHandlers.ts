@@ -673,6 +673,10 @@ export async function handleThreadsPresentation(ctx: ApiHandlerContext, req: Api
           ? ctx.db.conversationEvents.readPresentationPage(thread.id, { messageLimit: presentationLimit, beforePosition: presentationBeforePosition })
           : ctx.db.conversationEvents.readPresentation(thread.id) });
     readMs = performance.now() - readStartedAt;
+    if (ctx.localWorkspaceOnly && "presentation" in result) {
+      // 读取期间的新提交可能已进入投影，先让所属实时事件排入桌面 IPC。
+      await ctx.flushLocalEvents?.(thread.workspaceId, thread.id, result.presentation.version);
+    }
     const elapsedMs = performance.now() - startedAt;
     if (elapsedMs >= 500) logger.warn("api", "thread presentation read slow", {
       code: "THREAD_PRESENTATION_READ_SLOW", requestId: req.id, workspaceId: thread.workspaceId, threadId: thread.id,

@@ -177,21 +177,25 @@ function isCommandLikeTool(toolTypeLower: string): boolean {
   return false;
 }
 
+/** 输入已包含命令时，无需解析持续增长的工具输出。 */
 function extractCommand(tool: ConversationTool): string | null {
   const input = tryParseJson(tool.detail);
+  const inputCommand = asString(input?.command ?? input?.cmd);
+  if (inputCommand) return inputCommand.trim() || null;
   const output = tool.output ? tryParseJson(tool.output) : null;
   const command =
-    asString(input?.command ?? input?.cmd) ||
     asString(output?.command ?? output?.cmd) ||
     asString(input?.args?.command ?? input?.arguments?.command);
   return command.trim() || null;
 }
 
+/** 优先使用输入中的审查正文，缺失时才解析输出。 */
 function extractReviewText(tool: ConversationTool): string {
   const input = tryParseJson(tool.detail);
+  const review = asString(input?.review ?? input?.text);
+  if (review) return review.trim();
   const output = tool.output ? tryParseJson(tool.output) : null;
   return (
-    asString(input?.review ?? input?.text) ||
     asString(output?.review ?? output?.text) ||
     asString(output?.message ?? output?.result)
   ).trim();

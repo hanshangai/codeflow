@@ -8,8 +8,16 @@ import test from "node:test";
 
 import { assertDesktopCrashReport, digestDesktopCrashReport, type DesktopCrashReport } from "@codeflowai/shared/desktop-crash-report";
 import { createDesktopCrashCapture } from "../src/crashReportCapture.js";
+import { readClientCrashTimeline } from "../src/crashReportTimeline.js";
 
 const deviceId = "868683b1-e79b-4509-9ca1-97b7786e5344";
+
+test("Client 诊断目录缺失与读取失败分别返回无日志和不可用", async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "desktop-crash-missing-logs-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const missing = readClientCrashTimeline(path.join(directory, "logs"), "2026-01-01T00:00:00.000Z", "2026-01-01T00:00:01.000Z");
+  assert.deepEqual(missing, { entries: [], failed: false });
+});
 
 /** 构造主进程异常报告；摘要覆盖实际字段，用于验证旧报告与堆栈合同。 */
 function report(overrides: Partial<Omit<DesktopCrashReport, "payloadSha256">> = {}): DesktopCrashReport {
@@ -102,6 +110,21 @@ test("Client 轮转日志只保留当前进程的延迟与等待字段", async t
   ]);
   assert.doesNotMatch(JSON.stringify(result), /PRIVATE_PATH/u);
   assert.ok(result?.causeCodes.includes("DESKTOP_CRASH_TIMELINE_UNAVAILABLE"));
+});
+
+test("Client 活动日志中的故障前延迟和 Writer 等待进入崩溃时间线", async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "desktop-crash-active-log-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const at = "2026-01-01 12:00:02.000";
+  await fs.writeFile(path.join(directory, "client.log"), [
+    { time: at, module: "event-loop", message: "lag detected", maxMs: 2400.5, pid: 45 },
+    { time: at, module: "event-writer", errorCode: "CLIENT_DB_LOCK_WAIT", waitingMs: 860, requestId: "active-writer", pid: 45 },
+  ].map(value => JSON.stringify(value)).join("\n") + "\n");
+  const result = readClientCrashTimeline(directory, "2026-01-01T04:00:00.000Z", "2026-01-01T04:00:03.000Z", 45);
+  assert.deepEqual(result.entries.map(entry => [entry.stage, entry.durationMs, entry.requestId]), [
+    ["client-event-loop-lag", 2401, undefined], ["sqlite-writer-wait", 860, "active-writer"],
+  ]);
+  assert.equal(result.failed, false);
 });
 
 test("时间线拒绝任意正文和超出条数的报告", () => {

@@ -3309,10 +3309,14 @@ export const useChatStore = defineStore("chat", {
       this.threadPresentationRequiredVersionByThreadId[key] = Math.max(this.threadPresentationRequiredVersionByThreadId[key] ?? 0, version);
     },
 
-    /** 恢复轻量快照及实时尾部；自动展示读取仅服务仍可见的面板，不阻断终态事件。 */
+    /** 恢复轻量快照及实时尾部，自动读取可限制续读频率并等待已收事件。 */
     async refreshThreadPresentation(
       ctx: ApiRequestContext,
       body: { workspaceId: WorkspaceId; threadId: ThreadId; version?: number; visibleOnly?: boolean; presentationLimit?: number },
+      options?: {
+        beforeApply?(version: number, signal: AbortSignal): Promise<void> | undefined;
+        beforeFollowUpRead?(signal: AbortSignal): Promise<void>;
+      },
     ): Promise<void> {
       const key = String(body.threadId);
       this.requireThreadPresentationVersion(body.threadId, body.version ?? 0);
@@ -3322,7 +3326,15 @@ export const useChatStore = defineStore("chat", {
       const scope = captureThreadReadScope(body.workspaceId, body.threadId);
       try {
         await runScopedRead<void>("thread-presentation", key, serializeThreadHistoryScope(scope), async signal => {
+          let followUp = false;
           do {
+            if (followUp && options?.beforeFollowUpRead) {
+              await options.beforeFollowUpRead(signal);
+              assertThreadReadScope(scope, { history: true });
+              if (signal.aborted) throw createCancelledRequestError("scope-change");
+              if (body.visibleOnly && !this.isThreadPresentationVisible(body.workspaceId, body.threadId)) return;
+            }
+            followUp = true;
             // 只要求覆盖本次实际读取起点；在途通知留作下一次串行追赶，避免持续输出时饥饿。
             const requiredVersionAtRequest = this.threadPresentationRequiredVersionByThreadId[key] ?? 0;
             const runningHintAtRequest = this.threadRunningHintByThreadId[key];
@@ -3336,6 +3348,14 @@ export const useChatStore = defineStore("chat", {
             if (body.visibleOnly && !this.isThreadPresentationVisible(body.workspaceId, body.threadId)) return;
             const presentation: ThreadPresentation = result.presentation;
             if (presentation.version < requiredVersionAtRequest) throw new Error("会话摘要版本未达到已接收的变更通知，请重试");
+            const pendingEvents = options?.beforeApply?.(presentation.version, signal);
+            if (pendingEvents) {
+              await pendingEvents;
+              assertThreadReadScope(scope, { history: true });
+              if (signal.aborted) throw createCancelledRequestError("scope-change");
+              if (body.visibleOnly && !this.isThreadPresentationVisible(body.workspaceId, body.threadId)) return;
+              if (presentation.version <= (this.threadRollbackEventSeqBarrierByThreadId[key] ?? 0)) return;
+            }
             if (presentation.version < this.threadPresentationVersionByThreadId[key]) continue;
             const current = this.ensureConversation(body.threadId);
             // 最新快照只是窗口；保留已向上加载的更早条目，避免实时刷新丢弃历史。

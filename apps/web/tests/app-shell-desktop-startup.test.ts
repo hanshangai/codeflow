@@ -159,11 +159,37 @@ test("本机运行时失败时，远端在线工作区仍可激活", async t => 
   assert.equal(f.workspaceReady.value, true);
 });
 
-test("延后首次加载得到空目录时才沿原入口打开设置", async t => {
+test("未登录且没有工作区时仍能完成启动，不弹出无法配置的 Key 设置", async t => {
   const f = fixture(t, { workspaces: 0 }); await f.settle();
   assert.equal(f.events.includes("settings"), false);
   f.release(); await f.poll();
-  assert.deepEqual(f.events, ["runtime.info", "workspaces", "settings", "sync-account"]);
+  assert.equal(f.startupComplete.value, true);
+  assert.deepEqual(f.events, ["runtime.info", "workspaces", "sync-account"]);
+});
+
+test("桌面启动时已选共享工作区，本机目录为空也不打开 Key 设置", async t => {
+  const f = fixture(t, { workspaces: 0 });
+  f.config.workspaceId = "shared:joined";
+  f.config.connected = true;
+  await f.settle(); f.release(); await f.poll();
+  assert.equal(f.startupComplete.value, true);
+  assert.equal(f.config.workspaceId, "shared:joined");
+  assert.equal(f.events.includes("settings"), false);
+  assert.equal(f.refreshes(), 2, "启动后仍刷新云端工作区目录");
+});
+
+test("首次登录还未选择工作区时，让云端目录加载，不因本机目录为空打开 Key 设置", async t => {
+  const f = fixture(t, { workspaces: 0 });
+  f.config.authMode = "account";
+  f.config.sessionToken = "account-token";
+  f.config.sessionExpiresAt = Date.now() + 60_000;
+  assert.equal(f.config.hasActiveSession, true);
+  await f.settle(); f.release(); await f.poll();
+  assert.equal(f.startupComplete.value, true);
+  assert.equal(f.events.includes("settings"), false);
+  f.config.connected = true;
+  f.refreshWorkspaceList(); await f.settle();
+  assert.equal(f.refreshes(), 2);
 });
 
 test("首次目录失败保持显式失败，后续恢复仍补做首次加载", async t => {

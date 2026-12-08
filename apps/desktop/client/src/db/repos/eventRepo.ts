@@ -155,14 +155,12 @@ export class ConversationEventRepo {
          ORDER BY seq ASC LIMIT ?
        )`,
     );
-    this.insertManyTx = this.db.transaction((envelopes: ConversationEventEnvelope[]) => {
-      for (const envelope of envelopes) {
-        this.insertNormalizedEnvelope(envelope);
-      }
+    this.insertManyTx = this.db.transaction((envelopes: Iterable<ConversationEventEnvelope>, requireInsert: boolean) => {
+      this.presentation.appendBatch(this.insertPresentationEvents(envelopes, requireInsert));
     });
     this.insertOneTx = this.db.transaction((envelope: ConversationEventEnvelope, requireInsert: boolean) => {
-      if (!this.insertNormalizedEnvelope(envelope) && requireInsert) {
-        throw new Error(`Canonical event 未写入：threadId=${envelope.threadId}, seq=${envelope.seq}`);
+      if (this.insertEvent(envelope, requireInsert)) {
+        this.presentation.append(envelope, this.getSupersededPresentationDiffIds(envelope));
       }
     });
   }
@@ -172,9 +170,24 @@ export class ConversationEventRepo {
     this.insertOneTx(envelope, opts?.requireInsert === true);
   }
 
-  appendEnvelopes(envelopes: ConversationEventEnvelope[]): void {
-    if (!Array.isArray(envelopes) || envelopes.length === 0) return;
-    this.insertManyTx(envelopes);
+  /** 在同一事务中保留逐条正文，只合并等价的展示增量写入。 */
+  appendEnvelopes(envelopes: Iterable<ConversationEventEnvelope>, opts?: { requireInsert?: boolean }): void {
+    if (Array.isArray(envelopes) && !envelopes.length) return;
+    this.insertManyTx(envelopes, opts?.requireInsert === true);
+  }
+
+  /** 逐条插入后交给投影，生成器调用方可按原始顺序插入 raw 和文件快照。 */
+  private *insertPresentationEvents(envelopes: Iterable<ConversationEventEnvelope>, requireInsert: boolean) {
+    for (const event of envelopes) {
+      if (this.insertEvent(event, requireInsert)) yield { event, supersededItemIds: this.getSupersededPresentationDiffIds(event) };
+    }
+  }
+
+  /** 检查受理结果，本地新事件冲突时回滚所在事务。 */
+  private insertEvent(event: ConversationEventEnvelope, requireInsert: boolean): boolean {
+    const inserted = this.insertNormalizedEnvelope(event);
+    if (!inserted && requireInsert) throw new Error(`Canonical event 未写入：threadId=${event.threadId}, seq=${event.seq}`);
+    return inserted;
   }
 
   getLatestSeq(): number {
@@ -219,7 +232,6 @@ export class ConversationEventRepo {
       prepared.diffSnapshot.diffBytes,
       prepared.diffSnapshot.updatedAt,
     );
-    this.presentation.append(envelope, this.getSupersededPresentationDiffIds(envelope));
     return true;
   }
 

@@ -116,7 +116,29 @@ type PipelineWriter = {
   withLegacyDatabase<T>(requestId: string, operation: () => T): Promise<T>;
   failIndexes(workspaceId: LocalEventBatch["workspaceId"], batchId: string, cause: unknown): void;
 };
-type PipelineBatch = { batch: LocalEventBatch; bytes: number; done: Promise<void>; resolve(): void; reject(cause: unknown): void };
+type PipelineBatch = { batch: LocalEventBatch; bytes: number; envelopeBytes?: number; firstConversationSeq?: number;
+  done: Promise<void>; resolve(): void; reject(cause: unknown): void };
+const submittingBatchBytes = new WeakMap<LocalEventBatch, number>();
+const MAX_PIPELINE_BYTES = 128 * 1024 * 1024;
+
+/** 已知输出字符串的 UTF-16 长度加引号是 JSON 字节下界，用于复制前拒绝。 */
+function oversizedEventText(message: LocalEventInput, remainingBytes: number): boolean {
+  if (message.t === "raw.event" && typeof message.event.data === "string") {
+    return message.event.data.length + 2 > remainingBytes;
+  }
+  const value = message.t === "raw.event" ? message.event.data : message.event.payload;
+  if (!value || typeof value !== "object" || Object.getPrototypeOf(value) !== Object.prototype) return false;
+  const keys = message.t === "raw.event" ? ["line", "rawLine"] : ["delta"];
+  return keys.some(key => {
+    const property = Object.getOwnPropertyDescriptor(value, key);
+    return property?.enumerable === true && typeof property.value === "string" && property.value.length + 2 > remainingBytes;
+  });
+}
+
+/** 仅在同步交递时复用管道已经隔离的快照和精确字节数。 */
+export function getSubmittingLocalEventBatchBytes(batch: LocalEventBatch): number | undefined {
+  return submittingBatchBytes.get(batch);
+}
 
 /** 原事件入口的有界组批与提交屏障；同步入队仅准入，flush才确认正文和索引。 */
 export function createLocalEventPipeline(input: {
@@ -139,7 +161,14 @@ export function createLocalEventPipeline(input: {
     let receipt: LocalEventCommitReceipt | undefined, indexesCompleted = false;
     try {
       if (failures.has(item.batch.workspaceId)) throw failures.get(item.batch.workspaceId);
-      receipt = await input.writer.submit(item.batch);
+      if (item.envelopeBytes !== undefined) {
+        submittingBatchBytes.set(item.batch, item.envelopeBytes + item.bytes + item.batch.events.length - 1);
+      }
+      let submitted: Promise<LocalEventCommitReceipt>;
+      try { submitted = input.writer.submit(item.batch); }
+      finally { submittingBatchBytes.delete(item.batch); }
+      receipt = await submitted;
+      item.firstConversationSeq = receipt.messages.find(message => message.t === "conversation.event")?.event.seq;
       if (failures.has(item.batch.workspaceId)) throw failures.get(item.batch.workspaceId);
       if (input.writer.indexDatabase) {
         const indexed = await input.writer.indexDatabase(item.batch.workspaceId, item.batch.batchId);
@@ -201,11 +230,12 @@ export function createLocalEventPipeline(input: {
     scheduled = undefined;
     for (const [key, item] of queued) dispatch(key, item);
   };
-  /** 以接收时的固定待提交集合建立屏障，迟到事件不会改变本次等待目标。 */
-  const flush = async (workspaceId?: string, threadId?: string): Promise<void> => {
-    flushQueued();
+  /** 全量 flush 排空已准入事件，快照屏障只等待该版本覆盖的已提交会话批次。 */
+  const flush = async (workspaceId?: string, threadId?: string, throughSeq?: number): Promise<void> => {
+    if (throughSeq === undefined) flushQueued();
     await Promise.all([...pending].filter(item => (!workspaceId || item.batch.workspaceId === workspaceId)
-      && (!threadId || item.batch.events[0]!.event.threadId === threadId)).map(item => item.done));
+      && (!threadId || item.batch.events[0]!.event.threadId === threadId)
+      && (throughSeq === undefined || (item.firstConversationSeq !== undefined && item.firstConversationSeq <= throughSeq))).map(item => item.done));
     if (workspaceId && failures.has(workspaceId)) throw failures.get(workspaceId);
     if (!workspaceId && failures.size) throw failures.values().next().value;
   };
@@ -228,7 +258,7 @@ export function createLocalEventPipeline(input: {
     async recover(batch: LocalEventBatch): Promise<void> {
       if (closing || queued.size || pending.size) throw new Error("LOCAL_EVENT_RECOVERY_NOT_IDLE");
       const bytes = Buffer.byteLength(JSON.stringify(batch), "utf8");
-      if (bytes > 128 * 1024 * 1024 || batch.events.length > 8192) throw new Error("LOCAL_EVENT_PIPELINE_CAPACITY_EXCEEDED");
+      if (bytes > MAX_PIPELINE_BYTES || batch.events.length > 8192) throw new Error("LOCAL_EVENT_PIPELINE_CAPACITY_EXCEEDED");
       let resolve!: () => void, reject!: (cause: unknown) => void;
       const done = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
       void done.then(undefined, () => undefined);
@@ -236,16 +266,22 @@ export function createLocalEventPipeline(input: {
       totalBytes += bytes; totalEvents += batch.events.length; pending.add(item);
       await run(item); await done;
     },
-    /** 原调用方同步得到准入或明确超限；不修改事件载荷，批次归属固定。 */
-    enqueue(message: LocalEventInput, turnId: string | null, ownerGeneration: number): void {
+    /** 隔离调用方载荷并返回准入的 UTF-8 字节数，组批只计量新增事件。 */
+    enqueue(message: LocalEventInput, turnId: string | null, ownerGeneration: number): number {
       if (closing) throw new Error("LOCAL_EVENT_PIPELINE_CLOSING");
       const workspaceId = message.event.workspaceId;
       if (failures.has(workspaceId)) throw failures.get(workspaceId);
-      const bytes = Buffer.byteLength(JSON.stringify(message), "utf8");
-      if (totalEvents >= 8192 || totalBytes + bytes > 128 * 1024 * 1024) throw new Error("LOCAL_EVENT_PIPELINE_CAPACITY_EXCEEDED");
-      const key = JSON.stringify([workspaceId, message.event.threadId, turnId, ownerGeneration]);
+      const remainingBytes = MAX_PIPELINE_BYTES - totalBytes;
+      if (totalEvents >= 8192 || remainingBytes <= 0 || oversizedEventText(message, remainingBytes)) {
+        throw new Error("LOCAL_EVENT_PIPELINE_CAPACITY_EXCEEDED");
+      }
+      const snapshot = structuredClone(message);
+      const bytes = Buffer.byteLength(JSON.stringify(snapshot), "utf8");
+      if (bytes > remainingBytes) throw new Error("LOCAL_EVENT_PIPELINE_CAPACITY_EXCEEDED");
+      const key = JSON.stringify([workspaceId, snapshot.event.threadId, turnId, ownerGeneration]);
       let item = queued.get(key);
-      if (item && (item.batch.events.length >= 64 || Buffer.byteLength(JSON.stringify({ ...item.batch, events: [...item.batch.events, message] }), "utf8") > 256 * 1024)) {
+      if (item && (item.batch.events.length >= 64
+        || item.envelopeBytes! + item.bytes + bytes + item.batch.events.length > 256 * 1024)) {
         dispatch(key, item, true); item = undefined;
       }
       if (!item) {
@@ -255,10 +291,12 @@ export function createLocalEventPipeline(input: {
         void done.then(undefined, () => undefined);
         const identity = input.writer.createBatchIdentity?.(workspaceId) ?? { batchId: randomUUID() };
         item = { batch: { ...identity, workspaceId, ownerGeneration, turnId, events: [] }, bytes: 0, done, resolve, reject };
+        item.envelopeBytes = Buffer.byteLength(JSON.stringify(item.batch), "utf8");
         queued.set(key, item); pending.add(item);
       }
-      item.batch.events.push(structuredClone(message)); item.bytes += bytes; totalEvents++; totalBytes += bytes;
+      item.batch.events.push(snapshot); item.bytes += bytes; totalEvents++; totalBytes += bytes;
       if (!scheduled) scheduled = setImmediate(flushQueued);
+      return bytes;
     },
     flush,
     /** 关闭停止新准入并等待所有提交及索引；失败不能当作清空成功。 */
@@ -320,15 +358,22 @@ export function createLocalEventPersistence(input: {
         const seqs = reserveClientEventSeqs(input.db.applicationDb, batch.events.length, {
           requireOutermost: true, minimumSeqExclusive: readWorkspaceEventSeqFloor(workspace.db),
         });
-        for (let index = 0; index < batch.events.length; index++) {
-          const message = batch.events[index]!;
-          if (message.t === "conversation.event") for (const frozen of message.beforeSnapshots ?? []) {
-            if (frozen.workspaceId !== batch.workspaceId || frozen.threadId !== message.event.threadId || frozen.turnId !== batch.turnId) throw new Error("LOCAL_EVENT_SNAPSHOT_SCOPE_INVALID");
-            persistFrozenFileBeforeSnapshot(workspace, frozen);
+        /** 按原序落地 raw 和快照，连续的 canonical 投影增量可跨 raw 合批。 */
+        function* appendBatchInOrder(): Iterable<ConversationEventEnvelope> {
+          for (const [index, message] of batch.events.entries()) {
+            const seq = seqs[index]!;
+            if (message.t === "raw.event") {
+              workspace.rawEvents.appendEnvelope({ ...message.event, schema: 1, seq }, { requireInsert: true });
+              continue;
+            }
+            for (const frozen of message.beforeSnapshots ?? []) {
+              if (frozen.workspaceId !== batch.workspaceId || frozen.threadId !== message.event.threadId || frozen.turnId !== batch.turnId) throw new Error("LOCAL_EVENT_SNAPSHOT_SCOPE_INVALID");
+              persistFrozenFileBeforeSnapshot(workspace, frozen);
+            }
+            yield { ...message.event, schema: 1, seq };
           }
-          if (message.t === "conversation.event") workspace.conversationEvents.appendEnvelope({ ...message.event, schema: 1, seq: seqs[index]! }, { requireInsert: true });
-          else workspace.rawEvents.appendEnvelope({ ...message.event, schema: 1, seq: seqs[index]! }, { requireInsert: true });
         }
+        workspace.conversationEvents.appendEnvelopes(appendBatchInOrder(), { requireInsert: true });
         recordWorkspaceEventSeqFloor(workspace.db, seqs[seqs.length - 1]!);
         const receipt: StoredReceipt = { digest, seqs, indexedCount: 0, ownerGeneration: batch.ownerGeneration,
           writerEpoch: batch.writerEpoch, batchOrdinal: batch.batchOrdinal, confirmed: false,

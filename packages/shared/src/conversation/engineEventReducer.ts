@@ -33,6 +33,7 @@ import {
   findUserMessage,
   formatJson,
   indexedPush,
+  markReasoningPlaceholder,
   rekeyIndexedItem,
   removeEmptyReasoningPlaceholders,
   syncCurrentTodolist,
@@ -344,6 +345,7 @@ export function applyEngineEventToConversation(
       const reasoning = findOrCreateReasoning(state, event.payload.itemId, { placeholder: true });
       if (!String(reasoning.content ?? "").trim() && !String(reasoning.summary ?? "").trim()) {
         reasoning.placeholder = true;
+        markReasoningPlaceholder(state);
       }
       if (!hadReasoning) reorderCurrentGroup(state);
       return;

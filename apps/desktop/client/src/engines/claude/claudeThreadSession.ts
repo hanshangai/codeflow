@@ -52,7 +52,7 @@ import {
   isClaudePlatformToolName,
   type ClaudePlatformToolBridge,
 } from "./claudePlatformTools.js";
-import { maybeExtractSessionId, safeJson } from "./claudeJson.js";
+import { maybeExtractSessionId, safeJson, type ClaudeCliEvent } from "./claudeJson.js";
 import {
   createClaudeRequiredSkillGate,
   finalizeClaudeRequiredSkillGate,
@@ -751,6 +751,7 @@ export class ClaudeThreadSession implements ThreadEngineSession {
     rl.once("close", () => { stdoutReadlineClosed = true; });
     const stdoutLines: string[] = [];
     let stdoutHead = 0, stdoutPaused = false, stdoutDraining = false;
+    let decodedStdoutHead: { event: ClaudeCliEvent | null; sessionId: SessionId | null } | undefined;
     child.stdout.once("end", () => {
       try { this.logInteraction("stdout.end", child, () => ({ queuedLines: stdoutLines.length - stdoutHead })); }
       catch (error) { activeTurn.fail(error); }
@@ -774,6 +775,7 @@ export class ClaudeThreadSession implements ThreadEngineSession {
       stdoutFailure ??= { error };
       stdoutLines.length = 0;
       stdoutHead = 0;
+      decodedStdoutHead = undefined;
       cancelClaudeStdoutDrain(drainStdoutBatch);
       if (stdoutPaused || child.stdout.isPaused()) {
         stdoutPaused = false;
@@ -788,9 +790,20 @@ export class ClaudeThreadSession implements ThreadEngineSession {
       }
       settleStdoutWaiters();
     };
-    /** 原逐行映射与 raw→全部 canonical 保持同步，中间不让出。 */
-    const processStdoutLine = (line: string): void => {
-      const rawEvent = safeJson(line);
+    /** 在调度预算内解析队首一次，等待绑定许可时复用同一结果。 */
+    const peekDecodedStdout = () => {
+      if (!decodedStdoutHead) {
+        const event: ClaudeCliEvent | null = safeJson(stdoutLines[stdoutHead]!);
+        decodedStdoutHead = { event, sessionId: event ? maybeExtractSessionId(event) : null };
+      }
+      return decodedStdoutHead;
+    };
+    /** 消费已解析队首，raw 和全部 canonical 事件仍在同一同步段交付。 */
+    const processStdoutLine = (): void => {
+      if (stdoutFailure) throw stdoutFailure.error;
+      const { event: rawEvent } = peekDecodedStdout();
+      const line = stdoutLines[stdoutHead++]!;
+      decodedStdoutHead = undefined;
       const buffered: ConversationEventInput[] = [];
       const emittedTypes = new Set<string>();
       const bufferedEmit: ConversationEmitFn = (event) => {
@@ -1045,7 +1058,7 @@ export class ClaudeThreadSession implements ThreadEngineSession {
       if (!requiredSkillFailure) {
         applyClaudeStreamLine({
           line,
-          parsed: rawEvent ?? undefined,
+          parsed: rawEvent,
           workspacePath: this.opts.workspacePath,
           workspaceId: this.opts.workspaceId,
           threadId: this.opts.threadId,
@@ -1184,9 +1197,9 @@ export class ClaudeThreadSession implements ThreadEngineSession {
     const drainStdoutBatch = (deadline: number): void => {
       if (stdoutDraining) return;
       stdoutDraining = true;
-      const nextSessionId = maybeExtractSessionId(safeJson(stdoutLines[stdoutHead] ?? ""));
+      const nextSessionId = stdoutHead < stdoutLines.length ? peekDecodedStdout().sessionId : null;
       if (this.opts.withLegacyDatabase && nextSessionId && nextSessionId !== this.sessionId) {
-        void this.withDatabase(() => processStdoutLine(stdoutLines[stdoutHead++]!)).then(finishStdoutBatch, error => {
+        void this.withDatabase(processStdoutLine).then(finishStdoutBatch, error => {
           activeTurn.fail(error);
           finishStdoutBatch();
         });
@@ -1194,9 +1207,9 @@ export class ClaudeThreadSession implements ThreadEngineSession {
       }
       try {
         for (let count = 0; count < 2 && stdoutHead < stdoutLines.length && !activeTurn.failed && (count === 0 || performance.now() < deadline); count++) {
-          const sessionId = maybeExtractSessionId(safeJson(stdoutLines[stdoutHead]!));
+          const { sessionId } = peekDecodedStdout();
           if (this.opts.withLegacyDatabase && sessionId && sessionId !== this.sessionId) break;
-          processStdoutLine(stdoutLines[stdoutHead++]!);
+          processStdoutLine();
         }
         if (activeTurn.failed && !stdoutFailure) stopStdoutAfterFailure!(platformToolFatalError ?? new Error("CLAUDE_STDOUT_TURN_FAILED"));
         if (!stdoutFailure && stdoutHead === stdoutLines.length) {

@@ -56,16 +56,18 @@ test("浏览器 Pinia devtools 的 action 代理共享面板登记并正确清�
 
 /** 真实 WS/Pinia 传输桩仅替代 IPC，验证隐藏面板不发完整展示请求。 */
 function presentationTransport(t: TestContext) {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
+  t.mock.method(performance, "now", () => Date.now());
   const original = Object.getOwnPropertyDescriptor(globalThis, "window");
   const requests: DesktopApiRequest[] = [];
   let version = 10;
-  let response: Promise<unknown> | null = null;
+  let response: Promise<unknown> | ((request: DesktopApiRequest) => Promise<unknown>) | null = null;
   Object.defineProperty(globalThis, "window", { configurable: true, value: {
     setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout,
     codeflowDesktop: { getState: async () => ({ status: "ready" }), request: async (request: DesktopApiRequest) => {
       requests.push(request);
       assert.equal(request.method, "threads.presentation");
+      if (typeof response === "function") return response(request);
       return response ?? { status: 200, body: { ok: true, presentation: buildThreadPresentation(createConversationState(threadId), version) } };
     } },
   } });
@@ -83,30 +85,152 @@ function presentationTransport(t: TestContext) {
   chat.threadPresentationVersionByThreadId[threadId] = 1;
   return { chat, ws, requests, errors,
     setVersion: (next: number) => { version = next; },
-    setResponse: (next: Promise<unknown>) => { response = next; },
+    /** 替换 IPC 响应，按会话保留独立的在途请求。 */
+    setResponse: (next: NonNullable<typeof response>) => { response = next; },
+    tick: async (ms: number) => { t.mock.timers.tick(ms); await new Promise(resolve => setImmediate(resolve)); },
     flush: async () => { t.mock.timers.tick(200); await new Promise(resolve => setImmediate(resolve)); },
     ctx: { serverWsOrigin: "ws://unused", sessionToken: null, webSessionId: null, desktopClientId: "desktop" },
   };
 }
 
-test("快照在途的新通知不拒绝本次有效响应，接续读取追上最新版本", async t => {
+test("本机投影可以提前读取，安装前保留请求在途到达的会话进程变更", async t => {
+  const f = presentationTransport(t);
+  f.chat.setThreadPresentationSurface({}, { workspaceId, threadId });
+  let respond!: (value: unknown) => void;
+  f.setResponse(new Promise(resolve => { respond = resolve; }));
+  f.ws.receiveDesktopEvent({ t: "conversation.changed", workspaceId, threadId, version: 10 });
+  await f.tick(1);
+  assert.equal(f.requests.length, 1);
+  const event = { schema: 1, seq: 11, ts: 11, workspaceId, threadId, engine: "codex", type: "thread.process.changed",
+    payload: {} } as EngineEventEnvelope;
+  f.ws.receiveDesktopEvent({ t: "conversation.event", event });
+  f.ws.receiveDesktopEvent({ t: "conversation.event", event });
+  respond({ status: 200, body: { ok: true, presentation: buildThreadPresentation(createConversationState(threadId), 11) } });
+  await f.tick(1);
+  assert.equal(f.chat.threadPresentationVersionByThreadId[threadId], 1, "快照不能越过仍在正文队列中的进程变更");
+  await f.tick(16);
+  assert.equal(f.chat.threadPresentationVersionByThreadId[threadId], 11);
+  assert.equal(f.chat.managedServicesByThreadId[threadId]?.refreshTick, 1, "同序号进程变更只失效一次资源");
+  assert.deepEqual(f.errors, []);
+});
+
+test("本机自动刷新先安装有效快照，接续读取遵守间隔并追上最新版本", async t => {
   const f = presentationTransport(t);
   f.chat.setThreadPresentationSurface({}, { workspaceId, threadId });
   let first!: (value: unknown) => void, second!: (value: unknown) => void;
   f.setResponse(new Promise(resolve => { first = resolve; }));
   f.ws.receiveDesktopEvent({ t: "conversation.changed", workspaceId, threadId, version: 10 });
-  await f.flush();
+  await f.tick(1);
   f.ws.receiveDesktopEvent({ t: "conversation.changed", workspaceId, threadId, version: 20 });
+  let activeReadFinished = false;
+  const activeRead = f.chat.refreshThreadPresentation(f.ctx, { workspaceId, threadId, version: 20, visibleOnly: true })
+    .then(() => { activeReadFinished = true; });
   f.setResponse(new Promise(resolve => { second = resolve; }));
   first({ status: 200, body: { ok: true, presentation: buildThreadPresentation(createConversationState(threadId), 10) } });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(f.chat.threadPresentationVersionByThreadId[threadId], 10, "返回版本覆盖请求起点即可展示");
   assert.equal(f.chat.threadPresentationRequiredVersionByThreadId[threadId], 20);
-  assert.equal(f.requests.length, 2, "同一读取流水线串行追赶，不等待下一条通知");
+  assert.equal(f.requests.length, 1, "在途到达的通知不能绕过自动读取间隔");
+  assert.equal(activeReadFinished, false, "并入的主动读取仍等待所需版本");
+  await f.tick(99);
+  assert.equal(f.requests.length, 1);
+  await f.tick(1);
+  assert.equal(f.requests.length, 2, "到达间隔后续读，不等待下一条通知");
   second({ status: 200, body: { ok: true, presentation: buildThreadPresentation(createConversationState(threadId), 20) } });
+  await activeRead;
   await f.flush();
   assert.equal(f.chat.threadPresentationVersionByThreadId[threadId], 20);
   assert.equal(f.chat.threadPresentationErrorByThreadId[threadId], undefined);
+  assert.deepEqual(f.errors, []);
+});
+
+test("本机多会话续读与首次刷新同拍竞争时仍按实际发出时间限速", async t => {
+  const f = presentationTransport(t);
+  const secondId = "second-thread" as ThreadId;
+  const thirdId = "third-thread" as ThreadId;
+  const scheduled = new Map<ThreadId, (version: number) => void>();
+  for (const id of [threadId, secondId, thirdId]) {
+    f.chat.loadedThreads[id] = true;
+    f.chat.threadPresentationVersionByThreadId[id] = 1;
+    f.chat.setThreadPresentationSurface({}, { workspaceId, threadId: id });
+  }
+  f.setResponse(request => new Promise(resolve => {
+    const id = request.body?.threadId as ThreadId;
+    scheduled.set(id, version => resolve({ status: 200, body: { ok: true,
+      presentation: buildThreadPresentation(createConversationState(id), version) } }));
+  }));
+  const change = (id: ThreadId, version: number) =>
+    f.ws.receiveDesktopEvent({ t: "conversation.changed", workspaceId, threadId: id, version });
+  change(threadId, 10);
+  change(secondId, 10);
+  await f.tick(1);
+  assert.equal(f.requests.length, 2, "首批可一起读取两个可见会话");
+  change(threadId, 20);
+  change(secondId, 20);
+  scheduled.get(threadId)!(10);
+  scheduled.get(secondId)!(10);
+  await f.tick(1);
+  change(thirdId, 20);
+  await f.tick(99);
+  assert.equal(f.requests.length, 3, "同一个间隔只发出一个新批次或续读");
+  await f.tick(99);
+  assert.equal(f.requests.length, 3);
+  await f.tick(1);
+  assert.equal(f.requests.length, 4);
+  await f.tick(100);
+  assert.equal(f.requests.length, 5);
+  const tail = f.requests.slice(2).map(request => request.body?.threadId as ThreadId);
+  assert.deepEqual(new Set(tail), new Set([threadId, secondId, thirdId]));
+  for (const id of tail) scheduled.get(id)!(20);
+  await f.tick(1);
+  assert.deepEqual(f.errors, []);
+});
+
+test("首屏加载期间排定的刷新定时器醒来后按最近续读时间重新限速", async t => {
+  const f = presentationTransport(t);
+  const secondId = "second-thread" as ThreadId;
+  f.chat.loadedThreads[secondId] = true;
+  f.chat.threadPresentationVersionByThreadId[secondId] = 1;
+  for (const id of [threadId, secondId]) f.chat.setThreadPresentationSurface({}, { workspaceId, threadId: id });
+  let first!: (value: unknown) => void;
+  f.setResponse(new Promise(resolve => { first = resolve; }));
+  f.ws.receiveDesktopEvent({ t: "conversation.changed", workspaceId, threadId, version: 10 });
+  await f.tick(1);
+  f.chat.threadLoading = { threadId: secondId, stage: "fetching", totalEvents: 0, processedEvents: 0 };
+  f.ws.receiveDesktopEvent({ t: "conversation.changed", workspaceId, threadId: secondId, version: 20 });
+  f.ws.receiveDesktopEvent({ t: "conversation.changed", workspaceId, threadId, version: 20 });
+  f.setResponse(async request => ({ status: 200, body: { ok: true, presentation: buildThreadPresentation(
+    createConversationState(request.body?.threadId as ThreadId), 20) } }));
+  first({ status: 200, body: { ok: true, presentation: buildThreadPresentation(createConversationState(threadId), 10) } });
+  await f.tick(1);
+  await f.tick(99);
+  assert.equal(f.requests.length, 2);
+  f.chat.threadLoading = null;
+  await f.tick(80);
+  assert.equal(f.requests.length, 2, "已排定的 180ms 定时器也须核对最近的续读");
+  await f.tick(20);
+  assert.equal(f.requests.length, 3);
+  assert.equal(f.requests[2]?.body?.threadId, secondId);
+  assert.deepEqual(f.errors, []);
+});
+
+test("本机自动刷新间隔中面板离开时取消续读", async t => {
+  const f = presentationTransport(t);
+  const surface = {};
+  f.chat.setThreadPresentationSurface(surface, { workspaceId, threadId });
+  let first!: (value: unknown) => void;
+  f.setResponse(new Promise(resolve => { first = resolve; }));
+  f.ws.receiveDesktopEvent({ t: "conversation.changed", workspaceId, threadId, version: 10 });
+  await f.tick(1);
+  f.ws.receiveDesktopEvent({ t: "conversation.changed", workspaceId, threadId, version: 20 });
+  first({ status: 200, body: { ok: true, presentation: buildThreadPresentation(createConversationState(threadId), 10) } });
+  await f.tick(1);
+  assert.equal(f.requests.length, 1);
+  f.chat.setThreadPresentationSurface(surface, null);
+  await f.flush();
+  await f.flush();
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.chat.threadPresentationVersionByThreadId[threadId], 10);
   assert.deepEqual(f.errors, []);
 });
 
@@ -690,7 +814,8 @@ test("删除和回滚使过程组件缓存换代，销毁后的迟到读取不�
 });
 
 test("运行中折叠过程合并版本通知，只刷新摘要且保留终态刷新", async t => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
+  t.mock.method(performance, "now", () => Date.now());
   const original = Object.getOwnPropertyDescriptor(globalThis, "window");
   const requests: DesktopApiRequest[] = [];
   let version = 10;

@@ -12,9 +12,11 @@ const PRESENTATION_SCHEMA_VERSION = 2;
 const PRESENTATION_REDUCER_VERSION = 3;
 const REBUILD_SLICE_MS = 8;
 const REBUILD_CHECKPOINT_MS = 100;
+const MAX_LIVE_DELTA_GROUP = 64;
 const PLACEHOLDER_INDEX = "idx_conversation_presentation_placeholder";
 type ProjectionRow = { version: number; ready: number; state_json: string; schema_version: number; build_id: string };
 type ItemRow = { item_id: string; position: number; stub_json: string; updated_seq: number; process_id: string | null };
+type PresentationAppend = { event: ConversationEventEnvelope; supersededItemIds: readonly string[] };
 export type ProcessReadOptions = { afterSeq?: number; cursor?: string; throughSeq?: number; limit?: number };
 
 /** 原子补齐旧索引结构；归并版本由行标记控制按需重建，不阻断旧Client打开库。 */
@@ -88,6 +90,46 @@ export class ConversationPresentationStore {
       return;
     } else if (event.seq <= row.version) { this.invalidate(event.threadId); return; }
     this.apply(event, supersededItemIds);
+  }
+
+  /** 同一事务内按原顺序应用增量，仅合并同一稳定条目的快照写入。 */
+  appendBatch(entries: Iterable<PresentationAppend>): void {
+    let group: { row: ProjectionRow; events: ConversationEventEnvelope[] } | undefined;
+    /** 首条可能改变占位或条目归属。先按原边界应用一次，再尝试合并余下增量。 */
+    const flush = (): void => {
+      if (!group) return;
+      const { events, row } = group;
+      group = undefined;
+      if (this.applyStableDeltas(events, row)) return;
+      const first = events[0]!;
+      this.append(first);
+      if (events.length === 1) return;
+      const remaining = events.slice(1);
+      const updated = this.getRow(first.threadId);
+      if (updated?.ready && updated.schema_version === PRESENTATION_REDUCER_VERSION && remaining[0]!.seq > updated.version
+        && this.applyStableDeltas(remaining, updated)) return;
+      for (const event of remaining) this.append(event);
+    };
+    for (const { event, supersededItemIds } of entries) {
+      const delta = !supersededItemIds.length && Number.isSafeInteger(event.seq) && this.isStableDeltaType(event);
+      const previous = group?.events.at(-1);
+      if (group && previous && delta && group.events.length < MAX_LIVE_DELTA_GROUP
+        && event.type === previous.type && event.threadId === previous.threadId && event.workspaceId === previous.workspaceId
+        && event.engine === previous.engine && event.seq > previous.seq
+        && (event.payload as { itemId?: unknown }).itemId === (previous.payload as { itemId?: unknown }).itemId) {
+        group.events.push(event);
+        continue;
+      }
+      flush();
+      const row = delta ? this.getRow(event.threadId) : undefined;
+      if (row?.ready && row.schema_version === PRESENTATION_REDUCER_VERSION && event.seq > row.version) {
+        group = { row, events: [event] };
+      } else {
+        // 先判断首条事件能否初始化，后续正文尚未插入时才能区分新线程和已有历史。
+        this.append(event, supersededItemIds);
+      }
+    }
+    flush();
   }
 
   /** 顺序归并只读批次，定期原子保存检查点；不再逐事件读写整个投影。 */
@@ -356,7 +398,7 @@ export class ConversationPresentationStore {
   private apply(event: ConversationEventEnvelope, supersededItemIds: readonly string[] = []): void {
     const row = this.getRow(event.threadId);
     if (!row) throw new Error("THREAD_PRESENTATION_ROW_MISSING");
-    if (!supersededItemIds.length && this.applyStableDelta(event, row)) return;
+    if (!supersededItemIds.length && this.isStableDeltaType(event) && this.applyStableDeltas([event], row)) return;
     const rows = this.db.prepare(`SELECT item_id, position, stub_json, updated_seq, process_id
       FROM conversation_presentation_items WHERE thread_id = ? ORDER BY position`).all(event.threadId) as ItemRow[];
     const items = rows.map(item => JSON.parse(item.stub_json) as ConversationItem);
@@ -412,12 +454,18 @@ export class ConversationPresentationStore {
       .run(event.seq, JSON.stringify(snapshotConversationState(state)), event.threadId);
   }
 
-  /** 已存在且归属稳定的增量只恢复目标；类型或过程归属变化仍经完整 reducer 修复。 */
-  private applyStableDelta(event: ConversationEventEnvelope, row: ProjectionRow): boolean {
+  /** 判断可尝试只恢复目标条目的增量类型。 */
+  private isStableDeltaType(event: ConversationEventEnvelope): boolean {
+    return event.type === "item.agentMessage.delta" || event.type === "item.tool.outputDelta" || event.type === "item.reasoning.delta"
+      || event.type === "item.reasoning.summaryDelta" || event.type === "item.reasoning.summaryBoundary";
+  }
+
+  /** 同目标原始增量依次进入 reducer，全部保持过程归属时只保存末水位。 */
+  private applyStableDeltas(events: readonly ConversationEventEnvelope[], row: ProjectionRow): boolean {
+    const event = events[0]!;
     const reasoning = event.type === "item.reasoning.delta" || event.type === "item.reasoning.summaryDelta"
       || event.type === "item.reasoning.summaryBoundary";
     const toolOutput = event.type === "item.tool.outputDelta";
-    if (!reasoning && !toolOutput && event.type !== "item.agentMessage.delta") return false;
     const itemId = String((event.payload as { itemId?: string }).itemId ?? "");
     const stored = this.db.prepare(`SELECT item_id, position, stub_json, updated_seq, process_id, item_json
       FROM conversation_presentation_items WHERE thread_id = ? AND item_id = ?`).get(event.threadId, itemId) as (ItemRow & { item_json: string }) | undefined;
@@ -429,7 +477,6 @@ export class ConversationPresentationStore {
     if (!reasoning) {
       if (toolOutput) {
         if (item.kind !== "tool" || previousStub.kind !== "tool" || stored.process_id === null
-          || (event.payload.toolName !== undefined && event.payload.toolName !== item.toolType)
           || !getConversationProcessGroups([item]).length) return false;
       } else if (stored.process_id !== null || previousStub.kind !== "message" || !previousStub.text) return false;
       // 固定使用稀疏占位索引，避免规划器误选过程范围索引后逐增量扫描历史。
@@ -437,15 +484,26 @@ export class ConversationPresentationStore {
         WHERE thread_id = ? AND process_id IS NOT NULL AND json_extract(stub_json, '$.placeholder') = 1 LIMIT 1`).get(event.threadId)) return false;
     }
     const state = restoreConversationState(JSON.parse(row.state_json) as ConversationStateSnapshot, [item]);
-    applyEngineEventToConversation(state, event);
-    const stub = this.createStoredStub(item);
-    if (state.items.length !== 1 || state.items[0] !== item || String(item.id) !== stored.item_id
-      || (!reasoning && !toolOutput && (previousStub as { text?: string }).text !== (stub as { text?: string }).text)
-      || (toolOutput && (previousStub as { _display?: ConversationItem })._display?.kind !== (stub as { _display?: ConversationItem })._display?.kind)) return false;
+    let stub = previousStub;
+    for (const delta of events) {
+      if (delta.type === "item.tool.outputDelta" && item.kind === "tool"
+        && delta.payload.toolName !== undefined && delta.payload.toolName !== item.toolType) return false;
+      const previousTextLength = item.kind === "message" ? item.text.length : 0;
+      applyEngineEventToConversation(state, delta);
+      if (state.items.length !== 1 || state.items[0] !== item || String(item.id) !== stored.item_id) return false;
+      // 可见正文的纯追加不会改变过程分组，只有正文重置等变化才需重新检查。
+      if (delta !== events.at(-1) && delta.type === "item.agentMessage.delta" && item.kind === "message"
+        && previousTextLength > 0 && typeof delta.payload.delta === "string"
+        && item.text.length === previousTextLength + delta.payload.delta.length) continue;
+      stub = this.createStoredStub(item);
+      if (!reasoning && !toolOutput && (previousStub as { text?: string }).text !== (stub as { text?: string }).text) return false;
+      if (toolOutput && (previousStub as { _display?: ConversationItem })._display?.kind !== (stub as { _display?: ConversationItem })._display?.kind) return false;
+    }
+    const version = events.at(-1)!.seq;
     this.db.prepare(`UPDATE conversation_presentation_items SET updated_seq = ?, stub_json = ?, item_json = ?
-      WHERE thread_id = ? AND item_id = ?`).run(event.seq, JSON.stringify(stub), JSON.stringify(item), event.threadId, itemId);
+      WHERE thread_id = ? AND item_id = ?`).run(version, JSON.stringify(stub), JSON.stringify(item), event.threadId, itemId);
     this.db.prepare("UPDATE conversation_presentations SET version = ?, state_json = ? WHERE thread_id = ?")
-      .run(event.seq, JSON.stringify(snapshotConversationState(state)), event.threadId);
+      .run(version, JSON.stringify(snapshotConversationState(state)), event.threadId);
     return true;
   }
 

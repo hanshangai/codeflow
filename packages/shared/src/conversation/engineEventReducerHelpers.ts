@@ -209,19 +209,29 @@ export function findOrCreateReasoning(
   return created;
 }
 
+/** 只缓存已确认无占位的数组。恢复、分页和增删条目后会重新核对。 */
+const placeholderFreeLengths = new WeakMap<ThreadConversationState["items"], number>();
+
+/** 引擎可以把已有空 reasoning 条目重新标为占位，此时数组长度不变。 */
+export function markReasoningPlaceholder(state: ThreadConversationState): void {
+  placeholderFreeLengths.delete(state.items);
+}
+
+/** 普通正文增量复用已核对的数组，仅观察到空占位时才重建列表。 */
 export function removeEmptyReasoningPlaceholders(state: ThreadConversationState): boolean {
+  const items = state.items;
+  if (placeholderFreeLengths.get(items) === items.length) return false;
   const removedIds: string[] = [];
-  state.items = state.items.filter((item) => {
-    if (item.kind !== "reasoning") return true;
-    if (!item.placeholder) return true;
-    if (String(item.content ?? "").trim()) return true;
-    if (String(item.summary ?? "").trim()) return true;
+  const remaining = items.filter(item => {
+    if (item.kind !== "reasoning" || !item.placeholder || String(item.content ?? "").trim() || String(item.summary ?? "").trim()) return true;
     removedIds.push(String(item.id));
     return false;
   });
+  if (removedIds.length) state.items = remaining;
   for (const id of removedIds) {
     state._indexById.delete(id);
   }
+  placeholderFreeLengths.set(state.items, state.items.length);
   return removedIds.length > 0;
 }
 

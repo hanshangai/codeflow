@@ -158,7 +158,16 @@ test("Claude绑定变化等待短许可时保留stdout owner，delta不重复申
   const preparationCalls = calls;
   blocked = true;
   const first = JSON.stringify({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "before-init" } } });
-  f.child.stdout.write(first + "\n" + JSON.stringify({ type: "system", subtype: "init", session_id: "guarded-session", slash_commands: [], skills: [] }) + "\n" + output(2));
+  const binding = JSON.stringify({ type: "system", subtype: "init", session_id: "guarded-session", slash_commands: [], skills: [] });
+  const malformed = '{"stdoutProbe":"malformed"';
+  const lines = [first, binding, malformed, ...output(2).trimEnd().split("\n")];
+  const parseCalls = new Map(lines.map(line => [line, 0]));
+  const originalParse = JSON.parse;
+  t.mock.method(JSON, "parse", (text: string, reviver?: Parameters<typeof JSON.parse>[1]) => {
+    if (parseCalls.has(text)) parseCalls.set(text, parseCalls.get(text)! + 1);
+    return originalParse(text, reviver);
+  });
+  f.child.stdout.write(lines.join("\n") + "\n");
   f.child.close();
   await nextTick();
   assert.equal(f.isSettled(), false);
@@ -167,7 +176,11 @@ test("Claude绑定变化等待短许可时保留stdout owner，delta不重复申
   assert.equal((await f.outcome).ok, true);
   assert.equal(bindings, 1);
   assert.equal(calls, preparationCalls + 1);
-  assert.equal(f.raw.length, 5);
+  assert.equal(f.raw.length, 6);
+  assert.equal(f.raw[2]?.action, "parseError");
+  assert.deepEqual(f.raw[2]?.data, { rawLine: malformed, error: "invalid_json" });
+  assert.deepEqual(f.raw[2]?.emittedTypes, []);
+  assert.deepEqual([...parseCalls.values()], lines.map(() => 1));
 });
 
 test("Claude持续输出在存储屏障未完成时暂停消费，完成后保留全部事件顺序", async t => {

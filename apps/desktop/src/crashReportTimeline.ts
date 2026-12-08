@@ -5,23 +5,42 @@ import { DESKTOP_CRASH_TIMELINE_LIMIT, type DesktopCrashTimelineEntry } from "@c
 const LOG_TAIL_BYTES = 64 * 1024;
 const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:+-]{0,127}$/u;
 
-/** 从最近两份 Client 轮转日志提取已知健康事件，只返回白名单字段。 */
+/** 从 Client 当前日志及最近轮转日志提取已知健康事件，只返回白名单字段。 */
 export function readClientCrashTimeline(directory: string, from: string, until: string, pid?: number | null):
   { entries: DesktopCrashTimelineEntry[]; failed: boolean } {
-  if (!fs.existsSync(directory)) return { entries: [], failed: false };
+  let directoryStat: fs.Stats;
+  try { directoryStat = fs.lstatSync(directory); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") return { entries: [], failed: false };
+    throw error;
+  }
+  if (!directoryStat.isDirectory() || directoryStat.isSymbolicLink()) throw new Error("DESKTOP_CRASH_CLIENT_LOG_DIRECTORY_INVALID");
   const logName = path.parse(path.basename(process.env.CODEFLOWAI_CLIENT_LOG_FILE?.trim() || "client.log"));
   const prefix = (logName.name || "codeflow").replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
   const ext = (logName.ext || ".log").replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  const activeName = `${logName.name || "codeflow"}${logName.ext || ".log"}`;
   const rotated = new RegExp(`^${prefix}-\\d{8}(?:\\.\\d+)?${ext}(?:\\.\\d+)?$`, "u");
-  const files = fs.readdirSync(directory, { withFileTypes: true })
-    .filter(entry => entry.isFile() && rotated.test(entry.name))
-    .map(entry => path.join(directory, entry.name))
-    .map(file => ({ file, mtime: fs.statSync(file).mtimeMs }))
-    .sort((left, right) => right.mtime - left.mtime);
-  const entries: DesktopCrashTimelineEntry[] = [];
   let failed = false;
-  for (const { file } of files.slice(0, 2)) {
-    for (const line of readLogTail(file)) {
+  const candidates = fs.readdirSync(directory, { withFileTypes: true }).filter(entry => entry.isFile()
+    && (entry.name === activeName || rotated.test(entry.name)));
+  const active = candidates.find(entry => entry.name === activeName);
+  const rotatedFiles: Array<{ file: string; mtime: number }> = [];
+  for (const entry of candidates) {
+    if (entry.name === activeName) continue;
+    try { rotatedFiles.push({ file: path.join(directory, entry.name), mtime: fs.statSync(path.join(directory, entry.name)).mtimeMs }); }
+    catch { failed = true; }
+  }
+  rotatedFiles.sort((left, right) => right.mtime - left.mtime);
+  const files = [
+    ...(active ? [path.join(directory, activeName)] : []),
+    ...rotatedFiles.slice(0, active ? 1 : 2).map(entry => entry.file),
+  ];
+  const entries: DesktopCrashTimelineEntry[] = [];
+  for (const file of files) {
+    let lines: string[];
+    try { lines = readLogTail(file); }
+    catch { failed = true; continue; }
+    for (const line of lines) {
       let value: Record<string, unknown>;
       try {
         const parsed: unknown = JSON.parse(line);

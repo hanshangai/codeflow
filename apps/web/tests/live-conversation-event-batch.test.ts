@@ -8,11 +8,11 @@ import { createWebSocketClient } from "../src/services/ws.ts";
 /** 用可控时钟运行真实 adapter，避免计时波动掩盖事件丢失或跨帧合并。 */
 function liveClient(t: test.TestContext) {
   const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
-  const timers = new Map<number, () => void>();
+  const timers = new Map<number, { callback: () => void; delay: number }>();
   let timerId = 0;
   let now = 0;
   Object.defineProperty(globalThis, "window", { configurable: true, value: {
-    setTimeout(callback: () => void) { timers.set(++timerId, callback); return timerId; },
+    setTimeout(callback: () => void, delay: number) { timers.set(++timerId, { callback, delay }); return timerId; },
     clearTimeout(id: number) { timers.delete(id); },
   } });
   t.mock.method(performance, "now", () => now);
@@ -23,6 +23,9 @@ function liveClient(t: test.TestContext) {
   const applied: EngineEventEnvelope[] = [];
   const presentation: Record<string, number> = {};
   const invalidated: string[] = [];
+  const refreshes: number[] = [];
+  const installed: number[] = [];
+  let visible = false;
   let eventCost = 0;
   let gitError: Error | undefined;
   let onApply: (() => void) | undefined;
@@ -32,8 +35,18 @@ function liveClient(t: test.TestContext) {
   const client = createWebSocketClient({
     config,
     chat: { threadPresentationVersionByThreadId: presentation, threadRollbackEventSeqBarrierByThreadId: {},
-      // 本 fixture 只验证正文队列，未挂载展示面板；快照行为由真实 Pinia 用例覆盖。
-      requireThreadPresentationVersion() {}, isThreadPresentationVisible: () => false,
+      requireThreadPresentationVersion() {}, isThreadPresentationVisible: () => visible,
+      async refreshThreadPresentation(_ctx: unknown, change: { version: number }, options?: {
+        beforeApply?(version: number, signal: AbortSignal): Promise<void> | undefined;
+      }) {
+        refreshes.push(change.version);
+        try {
+          await options?.beforeApply?.(change.version, new AbortController().signal);
+          installed.push(change.version);
+        } catch (error) {
+          if (!(error instanceof Error) || error.name !== "CancelledRequestError") throw error;
+        }
+      },
       markWorkspaceSubscribed() {}, applyEngineEvent(event: EngineEventEnvelope) { applied.push(event); now += eventCost; onApply?.(); } },
     presence: {}, engine: {}, explorer: { invalidateGitStatus(_ctx: unknown, id: string) {
       invalidated.push(id);
@@ -41,16 +54,103 @@ function liveClient(t: test.TestContext) {
     } },
   } as any);
   client.replaceLocalWorkspaceSubscription(workspaceId as any);
-  return { client, config, applied, presentation, timers, invalidated,
+  return { client, config, applied, presentation, timers, invalidated, refreshes, installed,
+    showPresentation() { visible = true; },
     setCost(cost: number) { eventCost = cost; },
     setOnApply(callback: () => void) { onApply = callback; },
     setGitError(error?: Error) { gitError = error; },
     enqueue(event: EngineEventEnvelope, target = workspaceId) {
       client.receiveDesktopEvent({ t: "conversation.event", event: { ...event, workspaceId: target as any } });
     },
-    flush() { const [id, callback] = timers.entries().next().value!; timers.delete(id); callback(); },
+    flush() { const [id, timer] = timers.entries().next().value!; timers.delete(id); now += timer.delay; timer.callback(); },
   };
 }
+
+test("本机可见过程首个刷新下一拍发出，持续通知合并且有读取间隔", async t => {
+  const f = liveClient(t);
+  f.showPresentation();
+  const change = (version: number) => f.client.receiveDesktopEvent({ t: "conversation.changed", workspaceId: f.config.workspaceId,
+    threadId: "thread-1", version } as any);
+  change(5);
+  change(6);
+  assert.equal(f.timers.size, 1);
+  assert.equal([...f.timers.values()][0]!.delay, 0);
+  f.flush();
+  assert.deepEqual(f.refreshes, [6]);
+  change(7);
+  change(8);
+  assert.equal(f.timers.size, 0, "单会话已有读取时等待当前流水线");
+  await new Promise(setImmediate);
+  assert.equal(f.timers.size, 1);
+  assert.ok([...f.timers.values()][0]!.delay >= 100);
+  f.flush();
+  assert.deepEqual(f.refreshes, [6, 8]);
+  await new Promise(setImmediate);
+});
+
+test("本机快照等待已收事件跨批次消费，较新尾部继续按原预算处理", async t => {
+  const f = liveClient(t);
+  f.showPresentation();
+  f.setCost(5);
+  f.presentation["thread-1"] = 0;
+  f.client.receiveDesktopEvent({ t: "conversation.changed", workspaceId: f.config.workspaceId,
+    threadId: "thread-1", version: 4 } as any);
+  for (let seq = 1; seq <= 5; seq++) f.enqueue(reasoningDelta(seq, "a"));
+  f.flush();
+  await new Promise(setImmediate);
+  assert.deepEqual(f.refreshes, [4]);
+  assert.deepEqual(f.installed, []);
+  f.flush();
+  await new Promise(setImmediate);
+  assert.deepEqual(f.applied.map(event => event.seq), [1, 2]);
+  assert.deepEqual(f.installed, []);
+  f.enqueue(reasoningDelta(6, "new"));
+  f.flush();
+  await new Promise(setImmediate);
+  assert.deepEqual(f.applied.map(event => event.seq), [1, 2, 3, 4]);
+  assert.deepEqual(f.installed, [4]);
+  f.flush();
+  assert.deepEqual(f.applied.map(event => event.seq), [1, 2, 3, 4, 5, 6]);
+});
+
+test("旧工作区等待中的快照随原事件队列取消", async t => {
+  const f = liveClient(t);
+  f.showPresentation();
+  f.client.receiveDesktopEvent({ t: "conversation.changed", workspaceId: f.config.workspaceId,
+    threadId: "thread-1", version: 2 } as any);
+  f.enqueue(reasoningDelta(1, "old"));
+  f.flush();
+  assert.deepEqual(f.refreshes, [2]);
+  f.config.workspaceId = "local-client:next";
+  f.client.replaceLocalWorkspaceSubscription("local-client:next" as any);
+  f.enqueue(reasoningDelta(3, "new"), "local-client:next");
+  await new Promise(setImmediate);
+  assert.deepEqual(f.installed, []);
+  f.flush();
+  assert.deepEqual(f.applied.map(event => event.seq), [3]);
+});
+
+test("本机快照等待时唤醒同步失败后尚未消费的原队列尾部", async t => {
+  const f = liveClient(t);
+  f.showPresentation();
+  f.presentation["thread-1"] = 0;
+  const failure = new Error("canonical consumer failed");
+  f.setOnApply(() => { throw failure; });
+  f.enqueue(reasoningDelta(1, "failed"));
+  f.enqueue(reasoningDelta(2, "pending"));
+  assert.throws(() => f.flush(), error => error === failure);
+  assert.equal(f.timers.size, 0);
+  f.setOnApply(() => {});
+  f.client.receiveDesktopEvent({ t: "conversation.changed", workspaceId: f.config.workspaceId,
+    threadId: "thread-1", version: 2 } as any);
+  f.flush();
+  assert.deepEqual(f.installed, []);
+  assert.equal(f.timers.size, 1, "快照等待触发原队列继续消费，不等待下一条外部事件");
+  f.flush();
+  await new Promise(setImmediate);
+  assert.deepEqual(f.applied.map(event => event.seq), [1, 2]);
+  assert.deepEqual(f.installed, [2]);
+});
 
 test("需保序线程仅隔开自己的边界，不连带禁止其他连续线程的合并", t => {
   const f = liveClient(t);

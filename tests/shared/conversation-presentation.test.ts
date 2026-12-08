@@ -2,6 +2,58 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import * as shared from "../../packages/shared/src/index.ts";
 
+test("正文流复用长历史数组，仍清理实时及恢复出的空推理占位", () => {
+  const state = shared.createConversationState("thread" as shared.ThreadId);
+  let seq = 0;
+  const apply = (target: typeof state, type: string, payload: object) => shared.applyEngineEventToConversation(target,
+    { schema: 1, seq: ++seq, ts: seq, workspaceId: "workspace", threadId: "thread", engine: "codex", type, payload } as shared.ConversationEventEnvelope);
+  for (let index = 0; index < 2000; index++) {
+    state.items.push({ kind: "message", id: `history-${index}` as shared.ItemId, role: "user", text: "历史" });
+  }
+  apply(state, "item.agentMessage.started", { itemId: "answer", turnId: "turn" });
+  apply(state, "item.agentMessage.delta", { itemId: "answer", turnId: "turn", delta: "a" });
+  const history = state.items;
+  for (let index = 0; index < 100; index++) apply(state, "item.agentMessage.delta", { itemId: "answer", turnId: "turn", delta: "b" });
+  assert.equal(state.items, history, "无占位的正文增量不应重新过滤完整历史");
+  apply(state, "item.reasoning.started", { itemId: "empty" });
+  apply(state, "item.reasoning.started", { itemId: "filled" });
+  apply(state, "item.reasoning.summaryDelta", { itemId: "filled", delta: "有内容" });
+  const restored = shared.restoreConversationState(shared.snapshotConversationState(state), [...state.items]);
+  for (const target of [state, restored]) {
+    apply(target, "item.agentMessage.delta", { itemId: "answer", turnId: "turn", delta: "c" });
+    assert.equal(target._indexById.has("empty"), false);
+    assert.ok(target.items.some(item => item.id === "filled"));
+    assert.equal(target.items.some(item => item.id === "empty"), false);
+  }
+  apply(state, "item.reasoning.delta", { itemId: "reopened", delta: "" });
+  apply(state, "item.agentMessage.delta", { itemId: "answer", turnId: "turn", delta: "d" });
+  assert.equal(state._indexById.has("reopened"), true);
+  apply(state, "item.reasoning.started", { itemId: "reopened" });
+  apply(state, "item.agentMessage.delta", { itemId: "answer", turnId: "turn", delta: "e" });
+  assert.equal(state._indexById.has("reopened"), false, "同一个条目重新变为占位时应使已核对结果失效");
+});
+
+test("工具输入已有展示正文时跳过大段输出解析，仍保留缺省字段的来源优先级", t => {
+  const output = JSON.stringify({ command: "cat output.ts", review: "输出审查", padding: "x".repeat(128 * 1024) });
+  const parse = JSON.parse;
+  let outputParses = 0;
+  t.mock.method(JSON, "parse", (text: string) => {
+    if (text === output) outputParses++;
+    return parse(text);
+  });
+  const tool = (toolType: string, detail: string): shared.ConversationTool => ({
+    kind: "tool", id: "tool" as shared.ItemId, toolType, title: toolType, status: "completed", detail, output,
+  });
+  const command = shared.prepareConversationItemsForDisplay([tool("commandExecution", '{"command":"cat input.ts"}')])[0];
+  assert.equal(command?.kind === "explore" && command.entries[0]?.label, "input.ts");
+  const review = shared.prepareConversationItemsForDisplay([tool("exitedReviewMode", '{"review":"输入审查"}')])[0];
+  assert.equal(review?.kind === "review" && review.text, "输入审查");
+  assert.equal(outputParses, 0);
+  const fallback = shared.prepareConversationItemsForDisplay([tool("commandExecution", '{"args":{"command":"cat nested.ts"}}')])[0];
+  assert.equal(fallback?.kind === "explore" && fallback.entries[0]?.label, "output.ts");
+  assert.equal(outputParses, 1);
+});
+
 test("会话展示快照隔离过程正文，保留正文和单条过程入口", () => {
   assert.equal(typeof shared.buildThreadPresentation, "function");
   const state = shared.createConversationState("thread" as shared.ThreadId);

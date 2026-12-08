@@ -94,16 +94,31 @@ export function createDesktopLifecycle(channel: DesktopChannel, requestId: strin
   const businessRequests = new Set<Promise<void>>();
   const processChanges = new Map<string, Extract<DesktopEvent, { t: "conversation.changed" }>>();
   let processChangeTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastProcessChangeFlushAt = -Infinity;
+  /** 空闲首批下一拍发送，后续定时按最近实际发送时间合并。 */
+  const scheduleProcessChanges = (): void => {
+    if (processChangeTimer || !processChanges.size) return;
+    const delay = Math.max(0, 150 - (performance.now() - lastProcessChangeFlushAt));
+    processChangeTimer = setTimeout(() => { processChangeTimer = undefined; flushProcessChanges(); }, delay);
+    processChangeTimer.unref();
+  };
   /** 同一会话的高频过程事件只保留最新耐久版本，发送失败仍由统一投递边界处理。 */
   const flushProcessChanges = (threadId?: string): void => {
+    let sent = false;
     for (const [key, event] of processChanges) {
       if (threadId && event.threadId !== threadId) continue;
       processChanges.delete(key);
+      sent = true;
+      lastProcessChangeFlushAt = performance.now();
       const pending = send({ t: "desktop.event", requestId, event });
       trackDelivery(pending, { requestId: `${requestId}:event:conversation.changed`, workspaceId: event.workspaceId,
         threadId: event.threadId, eventSeq: event.version }, true);
     }
-    if (!processChanges.size && processChangeTimer) { clearTimeout(processChangeTimer); processChangeTimer = undefined; }
+    if (processChangeTimer && (sent || !processChanges.size)) {
+      clearTimeout(processChangeTimer);
+      processChangeTimer = undefined;
+    }
+    if (sent) scheduleProcessChanges();
   };
   /** IPC 发送结果必须可观察；失败交给所属生命周期边界关闭。 */
   const send = (message: DesktopClientReadyMessage | DesktopApiResponseMessage | DesktopEventMessage): Promise<void> => new Promise((resolve, reject) => {
@@ -410,10 +425,7 @@ export function createDesktopLifecycle(channel: DesktopChannel, requestId: strin
         const key = JSON.stringify([event.workspaceId, event.threadId]);
         const previous = processChanges.get(key);
         if (!previous || event.version > previous.version) processChanges.set(key, event);
-        if (!processChangeTimer) {
-          processChangeTimer = setTimeout(() => { processChangeTimer = undefined; flushProcessChanges(); }, 150);
-          processChangeTimer.unref();
-        }
+        scheduleProcessChanges();
         return;
       }
       const metadata = event.t === "conversation.event" ? { workspaceId: event.event.workspaceId, threadId: event.event.threadId, eventSeq: event.event.seq }

@@ -10,6 +10,143 @@ import { ClientDbWriterService } from "../src/db/clientDbWriterService.js";
 import { createLocalEventPersistence, createLocalEventPipeline, type LocalEventInput } from "../src/runtime/localEventPersistence.js";
 import { hasLocalEventOwnerEffects } from "../src/runtime/localEventIndex.js";
 
+test("组批只计量新增事件，边界按实际 UTF-8 字节计算并隔离调用方修改", async () => {
+  const workspaceId = "performance", submitted: LocalEventInput[][] = [];
+  const writer: Parameters<typeof createLocalEventPipeline>[0]["writer"] = {
+    async submit(batch) {
+      submitted.push(batch.events);
+      return { batchId: batch.batchId, digest: "test", messages: [], indexedCount: 0, indexedThroughSeq: 0 };
+    },
+    async completeIndexes() { return 0; },
+    async withLegacyDatabase(_id, run) { return run(); },
+    failIndexes() { assert.fail("unexpected index failure"); },
+  };
+  const pipeline = createLocalEventPipeline({ writer, apply() {}, publish() {}, onFailure(error) { throw error; } });
+  const make = (data: string): LocalEventInput => ({ t: "raw.event", event: {
+    workspaceId, threadId: "thread", clientTurnId: "turn", engine: "claude", ts: 1, source: "stdout",
+    data: { text: data }, handled: true, action: "mapped", emittedTypes: [],
+  } });
+  const stringify = JSON.stringify;
+  let serializedEventBytes = 0;
+  JSON.stringify = (...args: Parameters<typeof JSON.stringify>) => {
+    const json = stringify(...args);
+    if (args[0]?.t === "raw.event" || args[0]?.events?.length) serializedEventBytes += Buffer.byteLength(json);
+    return json;
+  };
+  try {
+    const short = make("中".repeat(682));
+    for (let i = 0; i < 64; i++) pipeline.enqueue(short, "turn", 1);
+    (short.event as { data: { text: string } }).data.text = "changed after enqueue";
+    pipeline.enqueue(make("中".repeat(50_000)), "turn", 1);
+    pipeline.enqueue(make("中".repeat(50_000)), "turn", 1);
+  } finally { JSON.stringify = stringify; }
+  await pipeline.close();
+  assert.deepEqual(submitted.map(events => events.length), [64, 1, 1]);
+  assert.equal((submitted[0]![0]!.event as { data: { text: string } }).data.text, "中".repeat(682));
+  const inputBytes = submitted.flat().reduce((sum, event) => sum + Buffer.byteLength(stringify(event)), 0);
+  assert.equal(serializedEventBytes, inputBytes);
+});
+
+test("已确定超预算的正文和原始输出不复制载荷", async t => {
+  const writer: Parameters<typeof createLocalEventPipeline>[0]["writer"] = {
+    async submit() { return assert.fail("oversized events must not submit"); },
+    async completeIndexes() { return 0; },
+    async withLegacyDatabase(_id, run) { return run(); },
+    failIndexes() { assert.fail("unexpected index failure"); },
+  };
+  const pipeline = createLocalEventPipeline({ writer, apply() {}, publish() {}, onFailure(error) { throw error; } });
+  const text = "x".repeat(128 * 1024 * 1024);
+  const common = { workspaceId: "performance", threadId: "thread", ts: 1, engine: "claude" as const };
+  const clone = t.mock.method(globalThis, "structuredClone", () => assert.fail("oversized events must not clone"));
+  const raw = { ...common, clientTurnId: "turn", source: "stdout", handled: false, action: "parseError" as const, emittedTypes: [] };
+  for (const data of [text, { line: text }, { rawLine: text }]) {
+    assert.throws(() => pipeline.enqueue({ t: "raw.event", event: { ...raw, data } }, "turn", 1), /LOCAL_EVENT_PIPELINE_CAPACITY_EXCEEDED/);
+  }
+  assert.throws(() => pipeline.enqueue({ t: "conversation.event", event: {
+    ...common, type: "item.agentMessage.delta", payload: { itemId: "answer", delta: text },
+  } }, "turn", 1), /LOCAL_EVENT_PIPELINE_CAPACITY_EXCEEDED/);
+  assert.equal(clone.mock.callCount(), 0);
+  await pipeline.close();
+});
+
+test("快照发布等待覆盖自己的已提交事件，无需等待或启动后续批次", async () => {
+  const workspaceId = "performance", threadId = "thread";
+  const submitted: number[] = [];
+  let release!: () => void, releaseLater!: () => void, entered!: () => void;
+  const publishing = new Promise<void>(resolve => { entered = resolve; });
+  const blocked = new Promise<void>(resolve => { release = resolve; });
+  const laterBlocked = new Promise<void>(resolve => { releaseLater = resolve; });
+  const writer: Parameters<typeof createLocalEventPipeline>[0]["writer"] = {
+    async submit(batch) {
+      const messages = batch.events.map(message => {
+        assert.equal(message.t, "conversation.event");
+        return { t: message.t, event: { ...message.event, schema: 1 as const, seq: message.event.ts } };
+      });
+      submitted.push(...messages.map(message => message.event.seq));
+      return { batchId: batch.batchId, digest: "test", messages, indexedCount: 0, indexedThroughSeq: 0 };
+    },
+    async completeIndexes() { return 0; },
+    async withLegacyDatabase(_id, run) { return run(); },
+    failIndexes() { assert.fail("unexpected index failure"); },
+  };
+  const pipeline = createLocalEventPipeline({ writer, apply() {}, publish() {}, onFailure(error) { throw error; },
+    async publishBatch(messages) {
+      if (messages[0]?.event.seq === 11) { entered(); await blocked; }
+      if (messages[0]?.event.seq === 12) await laterBlocked;
+    },
+  });
+  const enqueue = (seq: number): void => {
+    pipeline.enqueue({ t: "conversation.event", event: { workspaceId, threadId, engine: "codex", ts: seq,
+      type: "item.agentMessage.delta", payload: { itemId: "answer", delta: String(seq) } } }, "turn", 1);
+  };
+  try {
+    enqueue(11);
+    await publishing;
+    enqueue(12);
+    let coveringReady = false;
+    const covering = pipeline.flush(workspaceId, threadId, 11).then(() => { coveringReady = true; });
+    const older = pipeline.flush(workspaceId, threadId, 10).then(() => "older");
+    assert.deepEqual(submitted, [11]);
+    assert.equal(await Promise.race([older, new Promise(resolve => setImmediate(() => resolve("waiting")))]), "older");
+    assert.equal(coveringReady, false);
+    release();
+    assert.equal(await Promise.race([covering.then(() => "covered"), new Promise(resolve => setImmediate(() => resolve("waiting")))]), "covered");
+  } finally { release(); releaseLater(); await pipeline.close(); }
+});
+
+test("原始事件交错时 Writer 仍合批更新正文投影，原事件与回执顺序完整", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cf-writer-projection-batch-"));
+  const db = openClientDb({ dbPath: path.join(root, "app.db"), localCanonicalEvents: true });
+  const workspaceId = "performance", threadId = "thread", turnId = "turn", itemId = "assistant";
+  try {
+    db.workspaces.upsert({ id: workspaceId, title: "批次", path: root });
+    const workspace = db.forWorkspace(workspaceId);
+    workspace.threads.create({ id: threadId, workspaceId, title: "批次", engine: "claude" });
+    workspace.db.exec(`CREATE TABLE test_projection_updates (item_id TEXT);
+      CREATE TRIGGER test_projection_update AFTER UPDATE OF item_json ON conversation_presentation_items
+      BEGIN INSERT INTO test_projection_updates VALUES (NEW.item_id); END;`);
+    const persistence = createLocalEventPersistence({ db, applyConversation() {}, applyRaw() {} });
+    const common = { workspaceId, threadId, engine: "claude" as const };
+    const events: LocalEventInput[] = [];
+    for (let i = 0; i < 8; i++) {
+      events.push({ t: "raw.event", event: { ...common, ts: i, clientTurnId: turnId, source: "stdout", data: { text: String(i) },
+        handled: true, action: "mapped", emittedTypes: ["item.agentMessage.delta"] } });
+      events.push({ t: "conversation.event", event: { ...common, ts: i, type: "item.agentMessage.delta",
+        payload: { turnId, itemId, delta: String(i) } } });
+    }
+    const batch = { workspaceId, batchId: "alternating", ownerGeneration: 1, turnId, events };
+    const receipt = persistence.commitBatch(batch);
+    assert.deepEqual(receipt.messages.map(({ t }) => t), events.map(({ t }) => t));
+    const firstSeq = receipt.messages[0]!.event.seq;
+    assert.deepEqual(receipt.messages.map(({ event }) => event.seq), Array.from({ length: 16 }, (_, index) => firstSeq + index));
+    assert.deepEqual(persistence.commitBatch(batch), receipt);
+    const rendered = workspace.conversationEvents.readPresentation(threadId).items.find(item => item.id === itemId);
+    assert.equal(rendered?.kind === "message" && rendered.text, "01234567");
+    const writes = workspace.db.prepare("SELECT COUNT(*) AS count FROM test_projection_updates WHERE item_id=?").get(itemId) as { count: number };
+    assert.equal(writes.count, 1);
+  } finally { db.close(); fs.rmSync(root, { recursive: true, force: true }); }
+});
+
 /**
  * 真实 SQLite 与生产组批/索引路径的多会话并发重放。
  * 会话数、每秒事件数与突发量由用例显式给出；长测通过环境变量延长并保留 600000ms 上限。

@@ -1114,7 +1114,6 @@ async function main(options?: { apiKeyOverride?: unknown }) {
       try {
         if (!localEventPersistence) throw new Error("DESKTOP_EVENT_RUNTIME_NOT_READY");
         const persistence = localEventPersistence;
-        const bytes = Buffer.byteLength(JSON.stringify(outbound), "utf8");
         if (eventPipeline) {
           const active = runtime.activeTurnByThreadId.get(outbound.event.threadId);
           const beforeSnapshots = message.t === "conversation.event" ? frozenBeforeSnapshots.get(message.event) : undefined;
@@ -1123,10 +1122,11 @@ async function main(options?: { apiKeyOverride?: unknown }) {
           if (snapshotTurns.size > 1) throw new Error("LOCAL_EVENT_SNAPSHOT_SCOPE_INVALID");
           const turnId = outbound.t === "raw.event" ? outbound.event.clientTurnId ?? active?.turnId ?? null
             : snapshotTurns.values().next().value ?? (String((outbound.event.payload as { turnId?: unknown }).turnId ?? active?.turnId ?? "") || null);
-          eventPipeline.enqueue(outbound.t === "conversation.event" ? { ...outbound, beforeSnapshots, afterSnapshots } : outbound,
+          const bytes = eventPipeline.enqueue(outbound.t === "conversation.event" ? { ...outbound, beforeSnapshots, afterSnapshots } : outbound,
             turnId, threads.get(outbound.event.threadId)?.lifecycleVersion ?? 0);
           return { accepted: true, messageType: outbound.t, readyState: null, bufferedAmount: null, bytes, reason: null, queuedAt: Date.now(), callbackError: null };
         }
+        const bytes = Buffer.byteLength(JSON.stringify(outbound), "utf8");
         return db.withWorkspaceCoreRepos(outbound.event.workspaceId, () => {
           const committed = persistence.persist(outbound);
           if (desktopLifecycle && committed.t === "conversation.event"
@@ -1986,7 +1986,7 @@ async function main(options?: { apiKeyOverride?: unknown }) {
     getTurnFinalizationFailure: getPendingTurnTerminalFailure,
     withDatabase,
     trackApiTail: (work, context) => runtime.trackWork(() => work, () => markCurrentClientDaemonStartup("degraded"), `api-tail:${context.requestId}`),
-    flushLocalEvents: (workspaceId, threadId) => eventPipeline?.flush(workspaceId, threadId) ?? Promise.resolve(),
+    flushLocalEvents: (workspaceId, threadId, throughSeq) => eventPipeline?.flush(workspaceId, threadId, throughSeq) ?? Promise.resolve(),
     clearActiveThreadTurn: ({ threadId, turnId }) => {
       clearActiveThreadTurnIfMatches(runtime.activeTurnByThreadId, threadId, turnId);
     },

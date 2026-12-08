@@ -11,7 +11,7 @@ import type { WorkspaceOperationGate, WorkspaceWriteLease } from "../workspace-m
 import { logger } from "../logger.js";
 import { getSqliteDiagnosticContext, getSqliteDiagnostics, getSqliteErrorDiagnostics, readSqliteDiagnostics,
   withSqliteDiagnosticContext, type SqliteDiagnosticsSnapshot } from "./sqliteDiagnostics.js";
-import { scopeLocalEventWriterEpoch } from "../runtime/localEventPersistence.js";
+import { getSubmittingLocalEventBatchBytes, scopeLocalEventWriterEpoch } from "../runtime/localEventPersistence.js";
 import { CLIENT_DB_WRITER_PROTOCOL_VERSION, type ClientDbReadCoordinator, type ClientDbWriterCommand,
   type ClientDbWriterMessage, type LocalEventBatch, type LocalEventCommitReceipt } from "./clientDbWriterProtocol.js";
 
@@ -142,7 +142,8 @@ export class ClientDbWriterService {
   submit(batch: LocalEventBatch): Promise<LocalEventCommitReceipt> {
     try {
       this.assertOpen();
-      const bytes = Buffer.byteLength(JSON.stringify(batch), "utf8");
+      const measuredBytes = getSubmittingLocalEventBatchBytes(batch);
+      const bytes = measuredBytes ?? Buffer.byteLength(JSON.stringify(batch), "utf8");
       if (!batch.batchId || !batch.events.length || batch.events.some(event => event.event.workspaceId !== batch.workspaceId)) throw new Error("CLIENT_DB_WRITER_BATCH_INVALID");
       const existing = this.batches.get(batch.batchId);
       if (existing) {
@@ -155,11 +156,11 @@ export class ClientDbWriterService {
       const turnIds = new Set(batch.events.map(message => eventTurnId(message.event)).filter(value => value !== null));
       if (batch.turnId != null) turnIds.add(batch.turnId);
       if (turnIds.size > 1 || batch.events.some(message => message.event.threadId !== scope.threadId)) throw new Error("CLIENT_DB_WRITER_BATCH_SCOPE_INVALID");
+      const frozen = measuredBytes === undefined ? structuredClone(batch) : batch;
       const release = this.options.workspaceOperationGate?.beginWrite(batch.workspaceId) ?? (() => undefined);
       const indexed = deferred<void>();
       // 索引错误由 flushTurn/读屏障显式消费，不因消费者尚未安装产生全局 rejection。
       void indexed.promise.then(undefined, () => undefined);
-      const frozen = structuredClone(batch);
       this.pendingBytes += bytes; this.pendingEvents += batch.events.length;
       const state: BatchState = { batch: frozen, bytes, indexed, release, counted: true, committed: Promise.resolve(null as never) };
       state.committed = this.enqueue(`turn:${JSON.stringify([batch.workspaceId, batch.ownerGeneration, scope.threadId, [...turnIds][0] ?? null])}`, async () => {
