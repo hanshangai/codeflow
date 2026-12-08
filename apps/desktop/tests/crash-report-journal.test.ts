@@ -161,19 +161,22 @@ test("capture records renderer, GPU and Client exits without arbitrary error tex
     at: "2026-01-01T00:00:01.000Z", errorCode: "DESKTOP_OPERATION_FAILED", requestId: "request-1",
     channel: "runtime", method: "workspaces.list", message: "PRIVATE_TOKEN", stack: "PRIVATE_STACK",
   })}\n`);
-  const app = new EventEmitter(), capture = createDesktopCrashCapture({ dataDir: directory, app: app as never, shellVersion: "1.0.0" });
+  let now = Date.parse("2026-01-01T00:00:00.000Z");
+  const app = new EventEmitter(), capture = createDesktopCrashCapture({ dataDir: directory, app: app as never, shellVersion: "1.0.0", now: () => now });
   t.after(() => capture.dispose());
   capture.initialize();
+  now += 2_000;
   app.emit("render-process-gone", {}, {}, { reason: "crashed", exitCode: 5 });
   app.emit("child-process-gone", {}, { type: "GPU", reason: "oom", exitCode: 9 });
   app.emit("child-process-gone", {}, { type: "Utility", reason: "clean-exit", exitCode: 0 });
-  assert.equal(capture.reportClientExit({ exitCode: 0, signal: null, expected: false }), null);
+  assert.equal(capture.reportClientExit({ exitCode: 0, signal: null, expected: false })?.exitCode, 0);
   assert.equal(capture.reportClientExit({ exitCode: 7, signal: null, expected: true }), null);
   capture.reportClientExit({ exitCode: 7, signal: null, expected: false });
   const pending = capture.journal.pending(deviceId);
   assert.deepEqual(pending.map(record => [record.event, record.processType, record.reason, record.exitCode]), [
     ["renderer_process_gone", "renderer", "crashed", 5],
     ["child_process_gone", "gpu", "oom", 9],
+    ["client_process_exit", "client", "abnormal-exit", 0],
     ["client_process_exit", "client", "crashed", 7],
   ]);
   assert.deepEqual(pending[0]!.recentErrors, [{ at: "2026-01-01T00:00:01.000Z", errorCode: "DESKTOP_OPERATION_FAILED",
@@ -182,7 +185,7 @@ test("capture records renderer, GPU and Client exits without arbitrary error tex
 
   capture.expectExit();
   app.emit("render-process-gone", {}, {}, { reason: "killed", exitCode: 1 });
-  assert.equal(capture.journal.pending(deviceId).length, 3);
+  assert.equal(capture.journal.pending(deviceId).length, 4);
 
   (process as unknown as { emit(event: string, ...args: unknown[]): boolean }).emit("uncaughtExceptionMonitor",
     Object.assign(new Error("PRIVATE_EXCEPTION_TEXT"), { code: "DESKTOP_TEST_FAILED" }));
@@ -201,9 +204,11 @@ test("recent errors survive a 64KB window that starts inside a multibyte charact
   assert.ok(pad > 0);
   // 总长 65537，窗口从“中”的第二个字节开始；旧实现会在 fatal 解码处整体失败。
   fs.writeFileSync(path.join(directory, "logs", "desktop-errors.jsonl"), `中\n${line(pad)}${base.repeat(11)}`);
-  const app = new EventEmitter(), capture = createDesktopCrashCapture({ dataDir: directory, app: app as never, shellVersion: "1.0.0" });
+  let now = Date.parse("2026-01-01T00:00:00.000Z");
+  const app = new EventEmitter(), capture = createDesktopCrashCapture({ dataDir: directory, app: app as never, shellVersion: "1.0.0", now: () => now });
   t.after(() => capture.dispose());
   capture.initialize();
+  now += 2_000;
   app.emit("render-process-gone", {}, {}, { reason: "crashed", exitCode: 2 });
   const [report] = capture.journal.pending(deviceId);
   assert.equal(report?.recentErrors.length, 12);
@@ -243,6 +248,7 @@ test("a failed abnormal report is retried on the next startup", async t => {
   t.after(() => first.dispose());
   assert.equal(first.initialize().abnormal, null);
   assert.equal(fs.existsSync(path.join(directory, "crash-session.retry.json")), true);
+  const prepared = JSON.parse(fs.readFileSync(path.join(directory, "crash-session.retry.json"), "utf8"));
   first.markClean();
   first.dispose();
   fs.rmSync(path.join(directory, "crash-reports.jsonl"));
@@ -254,6 +260,30 @@ test("a failed abnormal report is retried on the next startup", async t => {
   assert.equal(pending.length, 1);
   assert.equal(pending[0]!.event, "abnormal_exit");
   assert.equal(pending[0]!.sessionId, sessionId);
+  assert.deepEqual(pending[0], prepared);
+});
+
+test("abnormal exit only samples the previous session and preserves the safe operation and cause", async t => {
+  const directory = await fixture(t);
+  writeCrashSessionMarker(directory, { schemaVersion: 1, sessionId, startedAt: "2026-01-01T00:00:00.000Z",
+    deviceId, versions: { shellVersion: "1", webVersion: null, clientVersion: null, releaseId: null, shellId: null }, platform: "win32", arch: "x64" });
+  const logs = path.join(directory, "logs");
+  fs.mkdirSync(logs);
+  fs.writeFileSync(path.join(logs, "desktop-errors.jsonl"), [
+    { at: "2025-12-31T23:59:59.000Z", errorCode: "DESKTOP_OLD_FAILURE" },
+    { at: "2026-01-01T00:00:01.000Z", event: "desktop_startup_stage", stage: "启动完成", level: "info" },
+    { at: "2026-01-01T00:00:02.000Z", errorCode: "DESKTOP_UPDATE_TRANSPORT_FAILED", rootCause: "ECONNRESET", method: "software.check",
+      phase: "discover", requestId: "request-1", message: "PRIVATE_TEXT" },
+    { at: "2026-01-01T00:00:04.000Z", errorCode: "DESKTOP_OTHER_FAILURE" },
+  ].map(row => JSON.stringify(row)).join("\n") + "\n");
+  const capture = createDesktopCrashCapture({ dataDir: directory, app: new EventEmitter() as never, shellVersion: "1", now: () => Date.parse("2026-01-01T00:00:03.000Z") });
+  t.after(() => capture.dispose());
+  const report = capture.initialize().abnormal!;
+  assert.deepEqual(report.lastActivity, { at: "2026-01-01T00:00:01.000Z", stage: "ready" });
+  assert.deepEqual(report.recentErrors, [{ at: "2026-01-01T00:00:02.000Z", errorCode: "DESKTOP_UPDATE_TRANSPORT_FAILED",
+    requestId: "request-1", method: "software.check", channel: null, causeCode: "ECONNRESET", phase: "discover" }]);
+  assert.deepEqual(report.causeCodes, []);
+  assert.doesNotMatch(JSON.stringify(report), /PRIVATE_TEXT/u);
 });
 
 test("capture marker corruption is isolated and surfaced through the host error recorder", async t => {

@@ -1,10 +1,12 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { DESKTOP_CRASH_STACK_MAX_FRAMES, DESKTOP_CRASH_STACK_MAX_LENGTH,
+import { DESKTOP_CRASH_STACK_MAX_FRAMES, DESKTOP_CRASH_STACK_MAX_LENGTH, DESKTOP_CRASH_TIMELINE_LIMIT,
   type DesktopCrashEvent, type DesktopCrashProcessType, type DesktopCrashReason, type DesktopCrashRecentError, type DesktopCrashReport,
-  type DesktopCrashSessionMarker, type DesktopCrashVersions } from "@codeflowai/shared/desktop-crash-report";
-import { createCrashReportJournal, readCrashCleanMarker, readCrashRetryMarker, readCrashSessionMarker, removeCrashCleanMarker,
+  type DesktopCrashSessionMarker, type DesktopCrashVersions, type DesktopCrashDiagnostics, type DesktopCrashTimelineEntry } from "@codeflowai/shared/desktop-crash-report";
+import type { ClientExitFacts } from "./clientRuntime.js";
+import { mergeCrashTimeline, readClientCrashTimeline } from "./crashReportTimeline.js";
+import { createCrashReportJournal, prepareDesktopCrashReport, readCrashCleanMarker, readCrashRetryMarker, readCrashSessionMarker, removeCrashCleanMarker,
   removeCrashRetryMarker, removeCrashSessionMarker, writeCrashCleanMarker, writeCrashRetryMarker, writeCrashSessionMarker,
   type CrashReportJournal } from "./crashReportJournal.js";
 
@@ -16,6 +18,14 @@ const CHANNEL = /^[A-Za-z0-9][A-Za-z0-9._:+-]{0,255}$/;
 const METHOD = /^[A-Za-z][A-Za-z0-9._:+-]{0,127}$/;
 const VERSION = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,255}$/;
 const RECENT_ERROR_WINDOW_BYTES = 64 * 1024;
+const HEARTBEAT_INTERVAL_MS = 30_000;
+const TIMELINE_WARNING = "DESKTOP_CRASH_TIMELINE_UNAVAILABLE";
+type CrashActivity = NonNullable<DesktopCrashReport["lastActivity"]>;
+const STARTUP_STAGES: Readonly<Record<string, string>> = {
+  "启动初始化": "startup-initialized", "正在读取本地版本信息…": "version-read", "正在校验当前版本…": "version-check",
+  "正在校验安装资源…": "resources-check", "正在确认更新兼容性…": "update-compatibility", "正在准备更新…": "update-prepare",
+  "正在启动…": "starting", "正在启动本地服务…": "client-start", "正在加载工作台…": "workbench-load", "启动完成": "ready",
+};
 
 type CrashAppEvents = {
   on(event: string, listener: (...args: never[]) => void): unknown;
@@ -54,6 +64,9 @@ export function createDesktopCrashCapture(input: {
   let session: DesktopCrashSessionMarker | null = null;
   let initialized = false, fatal = false, expectedExit = false;
   let lastEvent = { key: "", at: 0 };
+  let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
+  const timeline: DesktopCrashTimelineEntry[] = [];
+  const clientExitReports = new Map<string, { reportId: string; lastRecoveryRequestId?: string }>();
   let hooks: { uncaught: (error: unknown) => void; rejection: (reason: unknown) => void;
     renderer: (...args: unknown[]) => void; child: (...args: unknown[]) => void; exit: () => void } | null = null;
 
@@ -64,17 +77,57 @@ export function createDesktopCrashCapture(input: {
   };
   if (identity.invalid) reportInternal("DESKTOP_CRASH_IDENTITY_UNAVAILABLE", identity.invalid, crypto.randomUUID());
 
-  /** 用上次会话事实补一条异常退出报告；旧证据归属上次设备。 */
-  const reportAbnormalExit = (marker: DesktopCrashSessionMarker, detectedAt: string): DesktopCrashReport | null => {
-    const recent = readRecentErrors(dataDir);
+  /** 合并近期过程信号和 Client 日志。可缺失的诊断失败用报告原因码呈现。 */
+  const collectTimeline = (entries: DesktopCrashTimelineEntry[], from: string, until: string, pid?: number | null, clientUptimeMs?: number | null) => {
     try {
-      return journal.record({
+      const clientFrom = clientUptimeMs == null ? from : new Date(Math.max(Date.parse(from), Date.parse(until) - clientUptimeMs)).toISOString();
+      const clientEntries = readClientCrashTimeline(path.join(dataDir, "logs"), clientFrom, until, pid);
+      return { timeline: mergeCrashTimeline(entries, clientEntries.entries, from, until), failed: clientEntries.failed };
+    } catch {
+      return { timeline: mergeCrashTimeline(entries, [], from, until), failed: true };
+    }
+  };
+
+  /** 原子更新本次会话最后确认存活时间，供下次启动补报。 */
+  const saveHeartbeat = (): void => {
+    if (!session || fatal) return;
+    const lastAliveAt = new Date(now()).toISOString();
+    if (lastAliveAt < session.startedAt || (session.heartbeat && lastAliveAt < session.heartbeat.lastAliveAt)) return;
+    try {
+      const next = { ...session, heartbeat: { lastAliveAt, shellPeakRssBytes: process.resourceUsage().maxRSS * 1024,
+        timeline: mergeCrashTimeline(timeline, [], session.startedAt, lastAliveAt) } };
+      writeCrashSessionMarker(dataDir, next);
+      session = next;
+    } catch (error) { reportInternal("DESKTOP_CRASH_HEARTBEAT_WRITE_FAILED", error, session.sessionId); }
+  };
+
+  /** 停止本会话的周期写入。 */
+  const stopHeartbeat = (): void => {
+    clearInterval(heartbeatTimer);
+    heartbeatTimer = undefined;
+  };
+
+  /** 用上次会话事实补一条异常退出报告；旧证据归属上次设备。 */
+  const reportAbnormalExit = (marker: DesktopCrashSessionMarker | DesktopCrashReport, detectedAt: string): DesktopCrashReport | null => {
+    try {
+      const recent = "kind" in marker ? null : readRecentErrors(dataDir, marker.startedAt, detectedAt);
+      const observations = "kind" in marker ? null : collectTimeline(marker.heartbeat?.timeline ?? [], marker.startedAt, detectedAt);
+      const heartbeat = "kind" in marker ? undefined : marker.heartbeat;
+      const prepared = "kind" in marker ? marker : prepareDesktopCrashReport({
         reportId: crypto.randomUUID(), deviceId: marker.deviceId ?? deviceId, sessionId: marker.sessionId, sessionStartedAt: marker.startedAt,
         event: "abnormal_exit", processType: "main", reason: "abnormal-exit", exitCode: null,
         occurredAt: detectedAt, detectedAt, phase: null, errorCode: "DESKTOP_CRASH_ABNORMAL_EXIT", requestId: marker.sessionId,
-        causeCodes: recent.failed ? ["DESKTOP_CRASH_RECENT_ERRORS_UNAVAILABLE"] : [], recentErrors: recent.errors,
+        causeCodes: [...(recent?.failed ? ["DESKTOP_CRASH_RECENT_ERRORS_UNAVAILABLE"] : []), ...(observations?.failed ? [TIMELINE_WARNING] : [])],
+        recentErrors: recent?.errors ?? [],
+        ...(recent?.activity ? { lastActivity: recent.activity } : {}),
+        ...(heartbeat || observations?.timeline.length ? { diagnostics: {
+          ...(heartbeat && heartbeat.lastAliveAt <= detectedAt ? { lastAliveAt: heartbeat.lastAliveAt, shellPeakRssBytes: heartbeat.shellPeakRssBytes } : {}),
+          ...(observations?.timeline.length ? { timeline: observations.timeline } : {}),
+        } } : {}),
         versions: marker.versions, platform: marker.platform, arch: marker.arch,
       });
+      if (!("kind" in marker)) writeCrashRetryMarker(dataDir, prepared);
+      return journal.recordPreparedAbnormal(prepared);
     } catch (error) {
       reportInternal("DESKTOP_CRASH_ABNORMAL_REPORT_FAILED", error, marker.sessionId);
       return null;
@@ -86,14 +139,21 @@ export function createDesktopCrashCapture(input: {
     event: DesktopCrashEvent; processType: DesktopCrashProcessType; reason: DesktopCrashReason; exitCode: number | null;
     errorCode: string | null; requestId: string | null; phase: string | null; causeCodes: string[]; occurredAt?: string;
     stack?: string | null;
+    diagnostics?: DesktopCrashDiagnostics;
+    clientPid?: number | null;
+    clientUptimeMs?: number | null;
   }): DesktopCrashReport | null => {
-    const at = now();
-    const key = `${facts.processType}|${facts.errorCode ?? "none"}|${facts.exitCode ?? "none"}`;
-    if (lastEvent.key === key && at - lastEvent.at < 2_000) return null;
+    const at = Math.max(now(), session ? Date.parse(session.startedAt) : 0);
+    const key = `${facts.event}|${facts.processType}|${facts.errorCode ?? "none"}|${facts.exitCode ?? "none"}|${facts.requestId ?? "none"}`;
+    if (facts.event !== "client_recovery" && lastEvent.key === key && at - lastEvent.at < 2_000) return null;
     lastEvent = { key, at };
     const detectedAt = new Date(at).toISOString(), sessionId = session?.sessionId ?? crypto.randomUUID();
-    const recent = readRecentErrors(dataDir);
-    const causeCodes = [...new Set([...facts.causeCodes, ...(recent.failed ? ["DESKTOP_CRASH_RECENT_ERRORS_UNAVAILABLE"] : [])])].slice(0, 16);
+    const isRecovery = facts.event === "client_recovery";
+    const from = session?.startedAt ?? detectedAt;
+    const recent = isRecovery ? { errors: [], failed: false, activity: undefined } : readRecentErrors(dataDir, from, detectedAt);
+    const observations = isRecovery ? { timeline: [], failed: false } : collectTimeline(timeline, from, detectedAt, facts.clientPid, facts.clientUptimeMs);
+    const causeCodes = [...new Set([...facts.causeCodes, ...(recent.failed ? ["DESKTOP_CRASH_RECENT_ERRORS_UNAVAILABLE"] : []),
+      ...(observations.failed ? [TIMELINE_WARNING] : [])])].slice(0, 16);
     try {
       return journal.record({
         reportId: crypto.randomUUID(), deviceId, sessionId, sessionStartedAt: session?.startedAt ?? detectedAt,
@@ -101,7 +161,10 @@ export function createDesktopCrashCapture(input: {
         occurredAt: facts.occurredAt && facts.occurredAt <= detectedAt ? facts.occurredAt : detectedAt, detectedAt,
         phase: facts.phase, errorCode: facts.errorCode, requestId: facts.requestId, causeCodes, recentErrors: recent.errors,
         versions: { ...versions }, platform, arch,
+        ...(recent.activity ? { lastActivity: recent.activity } : {}),
         ...(facts.stack ? { stack: facts.stack } : {}),
+        diagnostics: { ...facts.diagnostics, ...(!isRecovery ? { shellPeakRssBytes: process.resourceUsage().maxRSS * 1024 } : {}),
+          ...(observations.timeline.length ? { timeline: observations.timeline } : {}) },
       });
     } catch (error) {
       reportInternal("DESKTOP_CRASH_REPORT_PERSIST_FAILED", Object.assign(error instanceof Error ? error : new Error("DESKTOP_CRASH_REPORT_PERSIST_FAILED"), {
@@ -113,6 +176,7 @@ export function createDesktopCrashCapture(input: {
 
   /** 正常退出写清洁标记；捕获到未处理异常时保留会话标记供下次补报。 */
   const markClean = (): void => {
+    stopHeartbeat();
     if (fatal || !session) return;
     try { writeCrashCleanMarker(dataDir, session.sessionId); }
     catch (error) { reportInternal("DESKTOP_CRASH_CLEAN_MARKER_WRITE_FAILED", error, session.sessionId); }
@@ -126,7 +190,7 @@ export function createDesktopCrashCapture(input: {
       initialized = true;
       const detectedAt = new Date(now()).toISOString();
       let previous: DesktopCrashSessionMarker | null = null, clean: { sessionId: string } | null = null;
-      let retry: DesktopCrashSessionMarker | null = null, retryPending = false;
+      let retry: DesktopCrashSessionMarker | DesktopCrashReport | null = null, retryPending = false;
       try { retry = readCrashRetryMarker(dataDir); }
       catch (error) { reportInternal("DESKTOP_CRASH_RETRY_MARKER_INVALID", error, crypto.randomUUID()); }
       if (retry) {
@@ -142,20 +206,19 @@ export function createDesktopCrashCapture(input: {
       catch (error) { reportInternal("DESKTOP_CRASH_CLEAN_MARKER_INVALID", error, previous?.sessionId ?? crypto.randomUUID()); }
       const unclean = previous && clean?.sessionId !== previous.sessionId ? previous : null;
       // 同一会话已被重试标记接管时不再重复补报。
-      const abnormal = unclean && unclean.sessionId !== retry?.sessionId ? reportAbnormalExit(unclean, detectedAt) : null;
-      if (unclean && unclean.sessionId !== retry?.sessionId && !abnormal) {
-        if (!retryPending) {
-          try { writeCrashRetryMarker(dataDir, unclean); }
-          catch (error) { reportInternal("DESKTOP_CRASH_RETRY_MARKER_WRITE_FAILED", error, unclean.sessionId); }
-        } else {
-          reportInternal("DESKTOP_CRASH_RETRY_CONFLICT", new Error("DESKTOP_CRASH_RETRY_CONFLICT"), unclean.sessionId);
-        }
+      const abnormal = unclean && !retryPending && unclean.sessionId !== retry?.sessionId ? reportAbnormalExit(unclean, detectedAt) : null;
+      if (abnormal) {
+        try { removeCrashRetryMarker(dataDir); }
+        catch (error) { reportInternal("DESKTOP_CRASH_RETRY_MARKER_REMOVE_FAILED", error, abnormal.sessionId); }
+      } else if (unclean && retryPending && unclean.sessionId !== retry?.sessionId) {
+        reportInternal("DESKTOP_CRASH_RETRY_CONFLICT", new Error("DESKTOP_CRASH_RETRY_CONFLICT"), unclean.sessionId);
       }
       try { removeCrashSessionMarker(dataDir); removeCrashCleanMarker(dataDir); }
       catch (error) { reportInternal("DESKTOP_CRASH_MARKER_REMOVE_FAILED", error, previous?.sessionId ?? crypto.randomUUID()); }
       session = { schemaVersion: 1, sessionId: crypto.randomUUID(), startedAt: detectedAt, deviceId, versions: { ...versions }, platform, arch };
-      try { writeCrashSessionMarker(dataDir, session); }
-      catch (error) { reportInternal("DESKTOP_CRASH_SESSION_MARKER_WRITE_FAILED", error, session.sessionId); }
+      saveHeartbeat();
+      heartbeatTimer = setInterval(saveHeartbeat, HEARTBEAT_INTERVAL_MS);
+      heartbeatTimer.unref();
 
       const registered = {
         uncaught: (error: unknown) => {
@@ -212,12 +275,40 @@ export function createDesktopCrashCapture(input: {
     },
 
     /** Client 子进程非预期退出单独上报；主动停止不进入崩溃证据。 */
-    reportClientExit(facts: { exitCode: number | null; signal: string | null; expected: boolean }): DesktopCrashReport | null {
-      if (facts.expected || facts.exitCode === 0 || (facts.exitCode === null && facts.signal === null)) return null;
-      return report({ event: "client_process_exit", processType: "client", reason: facts.signal !== null ? "killed" : "crashed",
-        exitCode: facts.exitCode, errorCode: facts.exitCode === null ? "DESKTOP_CLIENT_EXIT_UNKNOWN" : "DESKTOP_CLIENT_EXIT_ABNORMAL",
-        requestId: null, phase: null, causeCodes: [] });
+    reportClientExit(facts: ClientExitFacts): DesktopCrashReport | null {
+      if (facts.expected || expectedExit) return null;
+      const requestId = facts.requestId && REQUEST_ID.test(facts.requestId) ? facts.requestId : null;
+      const reason = facts.signal !== null ? "killed" : facts.exitCode === 0 ? "abnormal-exit" : facts.exitCode === null ? "unknown" : "crashed";
+      const record = report({ event: "client_process_exit", processType: "client", reason, clientPid: facts.pid, clientUptimeMs: facts.uptimeMs,
+        exitCode: readExitCode(facts.exitCode), errorCode: reason === "unknown" ? "DESKTOP_CLIENT_EXIT_UNKNOWN" : "DESKTOP_CLIENT_EXIT_ABNORMAL",
+        requestId, phase: null, causeCodes: [],
+        diagnostics: facts.status ? { clientExit: { signal: facts.signal, status: facts.status,
+          wasReady: facts.wasReady ?? false, uptimeMs: facts.uptimeMs ?? null } } : undefined });
+      if (record && requestId) {
+        clientExitReports.set(requestId, { reportId: record.reportId });
+        if (clientExitReports.size > 20) clientExitReports.delete(clientExitReports.keys().next().value!);
+      }
+      return record;
     },
+
+    /** 恢复结果以独立记录关联原退出报告，保留原报告和摘要。 */
+    reportClientRecovery(facts: { clientRequestId: string | null; requestId: string; phase: "ready" | "failed" | "cancelled";
+      attempt: number; error?: unknown }): DesktopCrashReport | null {
+      const exit = facts.clientRequestId ? clientExitReports.get(facts.clientRequestId) : undefined;
+      if (!exit || exit.lastRecoveryRequestId === facts.requestId) return null;
+      const record = report({ event: "client_recovery", processType: "client", reason: "unknown", exitCode: null, requestId: facts.requestId,
+        errorCode: errorCodeOf(facts.error) ?? (facts.phase === "failed" ? "DESKTOP_CLIENT_RECOVERY_FAILED" : null), phase: facts.phase, causeCodes: [],
+        diagnostics: { clientRecovery: { exitReportId: exit.reportId, outcome: facts.phase, attempt: facts.attempt } } });
+      if (record) exit.lastRecoveryRequestId = facts.requestId;
+      return record;
+    },
+
+    /** 只记录受控阶段和可追踪请求号，按容量淘汰最早记录。 */
+    noteActivity(stage: DesktopCrashTimelineEntry["stage"], requestId?: string | null): void {
+      timeline.push({ at: new Date(now()).toISOString(), stage, ...(requestId && REQUEST_ID.test(requestId) ? { requestId } : {}) });
+      if (timeline.length > DESKTOP_CRASH_TIMELINE_LIMIT) timeline.shift();
+    },
+    saveHeartbeat,
 
     /** 主动销毁窗口和子进程前调用；其后的进程退出不再记为崩溃。 */
     expectExit(): void { expectedExit = true; },
@@ -225,6 +316,7 @@ export function createDesktopCrashCapture(input: {
     markClean,
     /** 仅测试与宿主销毁使用，避免重复注册全局钩子。 */
     dispose(): void {
+      stopHeartbeat();
       if (!hooks) return;
       process.off("uncaughtExceptionMonitor", hooks.uncaught);
       process.off("unhandledRejection", hooks.rejection);
@@ -278,17 +370,24 @@ function safeErrorFacts(value: unknown): { errorCode: string | null; requestId: 
   };
 }
 
-/** 只保留调用帧并把用户目录替换为 ~；异常消息本身不上传。 */
+/** 保留调用位置的文件名和行列，移除本机目录及异常消息。 */
 function safeStack(value: unknown): string | null {
   if (!(value instanceof Error) || typeof value.stack !== "string") return null;
-  const home = process.env.USERPROFILE || process.env.HOME || "";
   const frames = value.stack.split("\n")
     .map(line => line.trimStart())
     .filter(line => line.startsWith("at "))
     .slice(0, DESKTOP_CRASH_STACK_MAX_FRAMES)
-    .map(line => home ? line.split(home).join("~") : line);
+    .map(redactStackLocation);
   const stack = frames.join("\n").slice(0, DESKTOP_CRASH_STACK_MAX_LENGTH);
   return stack || null;
+}
+
+/** 对 Windows、UNC、POSIX 和 file URL 的调用位置只保留文件名及行列。 */
+function redactStackLocation(frame: string): string {
+  const match = /(?:file:\/\/|[A-Za-z]:[/\\]|\\\\|\/)/u.exec(frame);
+  if (!match) return frame;
+  const location = /([^/\\():\s]+:\d+:\d+)(\)?)\s*$/u.exec(frame);
+  return frame.slice(0, match.index) + (location ? `<local>/${location[1]}${location[2]}` : "<local>");
 }
 
 function collectErrors(value: unknown, depth = 0): unknown[] {
@@ -307,16 +406,17 @@ function errorCodeOf(value: unknown): string | null {
 }
 
 /** 读取最近的结构化错误摘要；桌面壳错误和 Client 运行时错误合并排序。 */
-function readRecentErrors(dataDir: string): { errors: DesktopCrashRecentError[]; failed: boolean } {
+function readRecentErrors(dataDir: string, from: string, until: string): { errors: DesktopCrashRecentError[]; failed: boolean; activity?: CrashActivity } {
   const results = ["desktop-errors.jsonl", "desktop-runtime-errors.jsonl"]
-    .map(name => readRecentErrorFile(path.join(dataDir, "logs", name)));
+    .map(name => readRecentErrorFile(path.join(dataDir, "logs", name), from, until));
   const errors = results.flatMap(result => result.errors)
     .sort((left, right) => Date.parse(left.at) - Date.parse(right.at));
-  return { errors: errors.slice(-12), failed: results.some(result => result.failed) };
+  const activity = results.flatMap(result => result.activity ? [result.activity] : []).sort((a, b) => b.at.localeCompare(a.at))[0];
+  return { errors: errors.slice(-12), failed: results.some(result => result.failed), activity };
 }
 
 /** 只读单个错误日志尾部窗口；失败不阻断崩溃证据，但以固定原因码显式标记。 */
-function readRecentErrorFile(filePath: string): { errors: DesktopCrashRecentError[]; failed: boolean } {
+function readRecentErrorFile(filePath: string, from: string, until: string): { errors: DesktopCrashRecentError[]; failed: boolean; activity?: CrashActivity } {
   try {
     const stat = fs.statSync(filePath);
     if (!stat.isFile()) return { errors: [], failed: true };
@@ -335,25 +435,44 @@ function readRecentErrorFile(filePath: string): { errors: DesktopCrashRecentErro
     }
     const lines = new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(offset)).split("\n");
     const errors: DesktopCrashRecentError[] = [];
+    let activity: CrashActivity | undefined;
     let corrupt = false;
     for (const line of lines) {
       if (!line) continue;
       try {
         const value = JSON.parse(line) as Record<string, unknown>;
-        const at = typeof value.at === "string" && new Date(value.at).toISOString() === value.at ? value.at : null;
+        if (!value || typeof value !== "object" || Array.isArray(value)) { corrupt = true; continue; }
+        const at = typeof value.at === "string" && Number.isFinite(Date.parse(value.at)) && new Date(value.at).toISOString() === value.at ? value.at : null;
+        if (!at) { corrupt = true; continue; }
+        if (at < from || at > until) continue;
+        const stage = recordedActivity(value);
+        if (stage && (!activity || at >= activity.at)) activity = { at, stage };
+        if (value.errorCode == null && value.level !== "error" && value.level !== "fatal" && value.outcome !== "failure") continue;
         const errorCode = typeof value.errorCode === "string" && ERROR_CODE.test(value.errorCode) ? value.errorCode : null;
-        if (!at || !errorCode) { corrupt = true; continue; }
+        if (!errorCode) { corrupt = true; continue; }
+        const causeCode = [value.rootCause, ...(Array.isArray(value.causeCodes) ? value.causeCodes.slice(0, 16) : [])]
+          .find((code): code is string => typeof code === "string" && ERROR_CODE.test(code) && code !== errorCode);
         errors.push({ at, errorCode,
           requestId: typeof value.requestId === "string" && REQUEST_ID.test(value.requestId) ? value.requestId : null,
           channel: typeof value.channel === "string" && CHANNEL.test(value.channel) ? value.channel : null,
-          method: typeof value.method === "string" && METHOD.test(value.method) ? value.method : null });
+          method: typeof value.method === "string" && METHOD.test(value.method) ? value.method : null,
+          ...(causeCode ? { causeCode } : {}),
+          ...(typeof value.phase === "string" && PHASE.test(value.phase) ? { phase: value.phase } : {}) });
       } catch { corrupt = true; }
     }
-    return { errors, failed: corrupt };
+    return { errors, failed: corrupt, activity };
   } catch (error) {
     if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") return { errors: [], failed: false };
     return { errors: [], failed: true };
   }
+}
+
+/** 仅采集已有固定生命周期事件，避免上传日志文字或路径。 */
+function recordedActivity(value: Record<string, unknown>): string | undefined {
+  if (value.event === "desktop_startup_stage" && typeof value.stage === "string" && Object.hasOwn(STARTUP_STAGES, value.stage)) return STARTUP_STAGES[value.stage];
+  if (value.event === "desktop_power" && (value.phase === "suspend" || value.phase === "resume")) return value.phase;
+  if (value.event === "desktop_web_navigation" && value.outcome === "finished") return "web-ready";
+  return undefined;
 }
 
 /** Electron 退出原因映射；clean-exit 不产生崩溃证据。 */

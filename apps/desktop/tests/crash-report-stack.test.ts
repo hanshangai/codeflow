@@ -29,6 +29,88 @@ test("旧报告不带 stack 仍然通过合同校验", () => {
   assert.doesNotThrow(() => assertDesktopCrashReport(report()));
 });
 
+test("Client 意外退出码为零时保留进程事实，主动退出不入队", async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "desktop-client-exit-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const capture = createDesktopCrashCapture({ dataDir: directory, app: new EventEmitter() as never, shellVersion: "1.0.0" });
+  t.after(() => capture.dispose());
+  capture.initialize();
+  const facts = { exitCode: 0, signal: null, status: "ready" as const, wasReady: true, uptimeMs: 1200, requestId: deviceId };
+  assert.equal(capture.reportClientExit({ ...facts, expected: true }), null);
+  const exited = capture.reportClientExit({ ...facts, expected: false });
+  assert.equal(exited?.exitCode, 0);
+  assert.equal(exited?.requestId, deviceId);
+  assert.deepEqual(exited?.diagnostics?.clientExit, { signal: null, status: "ready", wasReady: true, uptimeMs: 1200 });
+  const recoveryRequest = { clientRequestId: deviceId, requestId: crypto.randomUUID(), attempt: 1 };
+  const recovery = capture.reportClientRecovery({ ...recoveryRequest, phase: "failed" });
+  assert.equal(recovery?.diagnostics?.clientRecovery?.exitReportId, exited?.reportId);
+  assert.equal(capture.reportClientRecovery({ ...recoveryRequest, phase: "cancelled" }), null);
+  assert.equal(capture.reportClientRecovery({ ...recoveryRequest, requestId: crypto.randomUUID(), phase: "ready" })?.diagnostics?.clientRecovery?.outcome, "ready");
+});
+
+test("最后存活记录跨会话保留，正常退出后不补报", async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "desktop-crash-heartbeat-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  let now = Date.parse("2026-01-01T00:00:00.000Z");
+  const create = () => createDesktopCrashCapture({ dataDir: directory, app: new EventEmitter() as never,
+    shellVersion: "1.0.0", now: () => now });
+  const first = create();
+  t.after(() => first.dispose());
+  first.initialize();
+  for (let i = 0; i < 18; i++) {
+    now += 100;
+    first.noteActivity(i % 2 ? "resume" : "suspend");
+  }
+  first.saveHeartbeat();
+  const lastAliveAt = new Date(now).toISOString();
+  first.dispose();
+  now += 5000;
+  const second = create();
+  t.after(() => second.dispose());
+  const { abnormal } = second.initialize();
+  assert.equal(abnormal?.diagnostics?.lastAliveAt, lastAliveAt);
+  assert.equal(abnormal?.detectedAt, new Date(now).toISOString());
+  assert.equal(abnormal?.diagnostics?.timeline?.length, 16);
+  assert.ok(abnormal?.diagnostics?.shellPeakRssBytes);
+  second.markClean();
+  second.dispose();
+  const third = create();
+  t.after(() => third.dispose());
+  assert.equal(third.initialize().abnormal, null);
+});
+
+test("Client 轮转日志只保留当前进程的延迟与等待字段", async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "desktop-crash-timeline-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const logs = path.join(directory, "logs");
+  await fs.mkdir(logs);
+  let now = Date.parse("2026-01-01T12:00:00");
+  const capture = createDesktopCrashCapture({ dataDir: directory, app: new EventEmitter() as never,
+    shellVersion: "1", now: () => now });
+  t.after(() => capture.dispose());
+  capture.initialize();
+  await fs.writeFile(path.join(logs, "client-20260101.log.1"), [
+    { time: "2026-01-01 12:00:01.000", module: "event-loop", message: "lag detected", maxMs: 2150.25 },
+    { time: "2026-01-01 12:00:02.000", module: "event-writer", errorCode: "CLIENT_DB_LOCK_TIMEOUT", waitingMs: 103, requestId: "writer-1",
+      rootCause: "PRIVATE_PATH" },
+    { time: "2026-01-01 12:00:03.000", module: "event-writer", pid: 77, errorCode: "CLIENT_DB_LOCK_TIMEOUT", waitingMs: 104 },
+  ].map(value => JSON.stringify(value)).join("\n") + "\n{bad-json\n");
+  now += 4000;
+  const result = capture.reportClientExit({ exitCode: null, expected: false, signal: "SIGTERM", pid: 75, uptimeMs: 4000 });
+  assert.deepEqual(result?.diagnostics?.timeline?.map(({ stage, durationMs, requestId }) => [stage, durationMs, requestId]), [
+    ["client-event-loop-lag", 2150, undefined], ["sqlite-writer-wait", 103, "writer-1"],
+  ]);
+  assert.doesNotMatch(JSON.stringify(result), /PRIVATE_PATH/u);
+  assert.ok(result?.causeCodes.includes("DESKTOP_CRASH_TIMELINE_UNAVAILABLE"));
+});
+
+test("时间线拒绝任意正文和超出条数的报告", () => {
+  const entry = { at: "2026-01-01T00:00:01.000Z", stage: "resume" as const };
+  const extraField = { ...entry, message: "raw log" };
+  assert.throws(() => assertDesktopCrashReport(report({ diagnostics: { timeline: [extraField] } })), /keys/u);
+  assert.throws(() => assertDesktopCrashReport(report({ diagnostics: { timeline: Array(17).fill(entry) } })), /invalid crash timeline/u);
+});
+
 test("堆栈只接受调用帧，异常消息会被拒绝", () => {
   assert.doesNotThrow(() => assertDesktopCrashReport(report({
     stack: "at run (file:///app/main.js:1:1)\nat boot (file:///app/boot.js:2:2)",
@@ -45,13 +127,12 @@ test("采集主进程异常时移除消息和用户目录，只保留调用帧",
   const capture = createDesktopCrashCapture({ dataDir: directory, app: new EventEmitter() as never, shellVersion: "1.0.0" });
   t.after(() => capture.dispose());
   capture.initialize();
-  const home = process.env.USERPROFILE || process.env.HOME || "";
   const error = new Error("secret-message");
-  error.stack = `Error: secret-message\n    at run (${home}/app/main.js:1:1)\n    at boot (${home}/app/boot.js:2:2)`;
+  error.stack = "Error: secret-message\n    at run (D:\\Private (App)\\main.js:1:1)\n    at boot (file:///Applications/Private/boot.js:2:2)";
   process.emit("uncaughtExceptionMonitor", error);
 
   const pending = capture.journal.pending(deviceId);
   assert.equal(pending.length, 1);
-  assert.equal(pending[0]!.stack, "at run (~/app/main.js:1:1)\nat boot (~/app/boot.js:2:2)");
-  assert.doesNotMatch(JSON.stringify(pending[0]), /secret-message/u);
+  assert.equal(pending[0]!.stack, "at run (<local>/main.js:1:1)\nat boot (<local>/boot.js:2:2)");
+  assert.doesNotMatch(JSON.stringify(pending[0]), /secret-message|Private|Applications/u);
 });

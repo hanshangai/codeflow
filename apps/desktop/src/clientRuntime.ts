@@ -17,6 +17,10 @@ export type ClientRuntimeSnapshot = DesktopRuntimeState & {
 
 export type ClientRuntimeExpectation = Pick<ReleaseBundleManifest, "releaseId" | "clientVersion" | "protocolVersion" | "dbSchemaVersion">;
 
+/** 退出前的状态用于区分启动失败和就绪后退出。 */
+export type ClientExitFacts = { exitCode: number | null; signal: NodeJS.Signals | null; expected: boolean;
+  requestId?: string | null; status?: ClientRuntimeSnapshot["status"]; wasReady?: boolean; uptimeMs?: number | null; pid?: number | null };
+
 type ClientChild = {
   pid?: number;
   stderr?: NodeJS.ReadableStream | null;
@@ -65,7 +69,9 @@ type ClientRuntimeDeps = {
   /** 仅终止本实例持有的 Client 进程树；真实关闭仍由 close 事件确认。 */
   forceKill?: (child: ClientChild) => Promise<void>;
   /** 子进程退出观察；主动停止以 expected 标记，不进入崩溃证据。 */
-  onExit?: (facts: { exitCode: number | null; signal: NodeJS.Signals | null; expected: boolean }) => void;
+  onExit?: (facts: ClientExitFacts) => void;
+  /** 已校验同一进程的就绪握手后通知诊断采集。 */
+  onReady?: (requestId: string) => void;
 };
 
 export type ClientRuntime = {
@@ -93,6 +99,7 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
   let childExited = false;
   let exitedTreePid: number | undefined;
   let stopping = false;
+  let spawnedAt: number | null = null;
   let childClosed: Promise<void> = Promise.resolve();
   let lastFailure: Error | null = null;
   // 树清理尚未确认不能像已交付业务错误一样消费；根丢失后也保留门禁，避免重试绕过。
@@ -183,6 +190,8 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
   /** exit立即撤销业务资格，但保留同child直到close确认资源收口。 */
   const handleExit = (currentChild: ClientChild, code: number | null, signal: NodeJS.Signals | null): void => {
     if (child !== currentChild) return;
+    const { status, requestId, health } = state;
+    const uptimeMs = spawnedAt === null ? null : Math.round(performance.now() - spawnedAt);
     childExited = true;
     if (!stopping && !deps.spawn) exitedTreePid = currentChild.pid;
     detachMessages?.();
@@ -195,7 +204,8 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
       fail(errorCode, new Error(errorCode), currentChild.pid ?? null);
       if (processFailure) lastFailure = new AggregateError([processFailure, lastFailure], errorCode);
     }
-    deps.onExit?.({ exitCode: code, signal, expected: stopping });
+    deps.onExit?.({ exitCode: code, signal, expected: stopping, status, requestId, wasReady: health !== null, uptimeMs,
+      pid: currentChild.pid ?? null });
   };
 
   return {
@@ -206,7 +216,7 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
       if (drainFlight || forceTermination) throw new Error("CLIENT_RUNTIME_STOPPING");
       if (exitedTreePid !== undefined) throw new Error("CLIENT_EXIT_TREE_UNCONFIRMED");
       const requestId = crypto.randomUUID();
-      lastFailure = null; stopping = false;
+      lastFailure = null; stopping = false; spawnedAt = null;
       state = { ...state, status: "starting", requestId, errorCode: null, health: null, startup: undefined };
       try {
         fs.mkdirSync(dataDir, { recursive: true });
@@ -300,6 +310,7 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
             } catch (error) {
               fail("CLIENT_HEALTH_FAILED", error, currentChild.pid ?? null);
             }
+            if (state.status === "ready") deps.onReady?.(requestId);
           }
         };
         currentChild.on("message", onMessage);
@@ -308,6 +319,7 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
           let pending = true;
           currentChild.once("spawn", () => {
             pending = false;
+            spawnedAt = performance.now();
             state = { ...state, status: "running", pid: currentChild.pid ?? null };
             resolve();
           });

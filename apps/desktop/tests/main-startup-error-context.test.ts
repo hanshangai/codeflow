@@ -159,7 +159,7 @@ async function startupFailure(options: { attempt?: object; error?: Error; before
     /** 崩溃捕获属于外部边界；本夹具只验证启动失败及日志归属。 */
     createDesktopCrashCapture: (input: { shellVersion: string }) => {
       captureShellVersions.push(input.shellVersion);
-      return { initialize() {}, expectExit() {}, updateRuntimeFacts() {}, reportClientExit() {} };
+      return { initialize() {}, expectExit() {}, updateRuntimeFacts() {}, reportClientExit() {}, noteActivity() {}, saveHeartbeat() {} };
     },
     readInstalledUpdateOrigin: (directory: string, environment: string | undefined) => {
       origins.push({ directory, environment }); if (options.originError) throw options.originError;

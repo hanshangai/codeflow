@@ -508,9 +508,12 @@ if (process.versions.electron) {
   let shellStartupContext: Pick<DesktopErrorContext, "shellAttemptRequestId" | "continuationId" | "shellId" | "revision" | "phase"> | undefined;
   const logError = (error: unknown, context?: DesktopErrorContext): void => recordDesktopError(dataDir, error, context);
   /** 记录壳收到的系统和页面信号，关联当时的 Client 实例。 */
-  const traceDesktopSignal = (event: "desktop_power" | "desktop_web_renderer", phase: string,
+  const traceDesktopSignal = (event: "desktop_power" | "desktop_web_renderer", phase: "suspend" | "resume" | "unresponsive" | "responsive",
     context?: { requestId: string; releaseId: string }): void => {
     const runtime = application?.getRuntimeState();
+    const stage = phase === "unresponsive" ? "renderer-unresponsive" : phase === "responsive" ? "renderer-responsive" : phase;
+    crashCapture?.noteActivity(stage, context?.requestId ?? runtime?.requestId);
+    if (phase === "suspend" || phase === "resume") crashCapture?.saveHeartbeat();
     try {
       appendDesktopDiagnosticRecord(path.join(dataDir, "logs", "desktop-errors.jsonl"), "debug", {
         at: new Date().toISOString(), event, phase, releaseId: context?.releaseId ?? runtime?.releaseId,
@@ -935,6 +938,7 @@ if (process.versions.electron) {
           capture.updateRuntimeFacts(facts);
         },
         onClientExit: facts => capture.reportClientExit(facts),
+        onClientReady: requestId => capture.noteActivity("client-ready", requestId),
         onShutdown: () => capture.expectExit(),
         shellUpdate: startup && configuredServerOrigin ? {
           /** 仅壳通道准备候选时读取原生进程身份。 */
@@ -1028,6 +1032,10 @@ if (process.versions.electron) {
           onClientRecovery: ({ requestId, releaseId, phase, error, expected: _expected, ...clientRecovery }) => {
             const code = `DESKTOP_CLIENT_RECOVERY_${phase.toUpperCase()}`;
             const context = { errorCode: readDesktopErrorCode(error, code), requestId, releaseId, phase, clientRecovery };
+            if (phase === "ready" || phase === "failed" || phase === "cancelled") {
+              capture.reportClientRecovery({ requestId, clientRequestId: clientRecovery.clientRequestId, phase,
+                attempt: clientRecovery.attempt, error });
+            }
             if (phase === "failed") showDesktopError(dataDir, "本地服务恢复失败，请从托盘菜单重试", error, context);
             else {
               try { recordDesktopError(dataDir, error ?? new Error(code), context); }

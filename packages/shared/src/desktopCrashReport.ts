@@ -1,17 +1,18 @@
 import crypto from "node:crypto";
 import {
   DESKTOP_CRASH_EVENTS, DESKTOP_CRASH_PROCESS_TYPES, DESKTOP_CRASH_REASONS, DESKTOP_CRASH_STACK_MAX_FRAMES,
-  DESKTOP_CRASH_STACK_MAX_LENGTH,
+  DESKTOP_CRASH_STACK_MAX_LENGTH, DESKTOP_CRASH_TIMELINE_LIMIT, DESKTOP_CRASH_TIMELINE_STAGES,
   type DesktopCrashCleanMarker, type DesktopCrashEvent, type DesktopCrashProcessType, type DesktopCrashReason,
   type DesktopCrashRecentError, type DesktopCrashReport, type DesktopCrashReportAck, type DesktopCrashSessionMarker,
-  type DesktopCrashVersions,
+  type DesktopCrashVersions, type DesktopCrashDiagnostics, type DesktopCrashHeartbeat,
 } from "./types/desktopCrashReport.js";
 
 export type {
   DesktopCrashCleanMarker, DesktopCrashEvent, DesktopCrashProcessType, DesktopCrashReason, DesktopCrashRecentError,
-  DesktopCrashReport, DesktopCrashReportAck, DesktopCrashSessionMarker, DesktopCrashVersions,
+  DesktopCrashReport, DesktopCrashReportAck, DesktopCrashSessionMarker, DesktopCrashVersions, DesktopCrashDiagnostics,
+  DesktopCrashHeartbeat, DesktopCrashTimelineEntry,
 } from "./types/desktopCrashReport.js";
-export { DESKTOP_CRASH_STACK_MAX_FRAMES, DESKTOP_CRASH_STACK_MAX_LENGTH };
+export { DESKTOP_CRASH_STACK_MAX_FRAMES, DESKTOP_CRASH_STACK_MAX_LENGTH, DESKTOP_CRASH_TIMELINE_LIMIT };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const TOKEN = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,255}$/;
@@ -24,9 +25,10 @@ const VERSION = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,255}$/;
 const REPORT_KEYS = ["schemaVersion", "kind", "reportId", "deviceId", "sessionId", "sessionStartedAt", "event", "processType",
   "reason", "exitCode", "occurredAt", "detectedAt", "phase", "errorCode", "requestId", "causeCodes", "recentErrors", "versions",
   "platform", "arch", "payloadSha256"];
-const REPORT_KEYS_WITH_STACK = [...REPORT_KEYS, "stack"];
+const OPTIONAL_REPORT_KEYS = ["stack", "lastActivity", "diagnostics"] as const;
 const VERSION_KEYS = ["shellVersion", "webVersion", "clientVersion", "releaseId", "shellId"];
 const RECENT_ERROR_KEYS = ["at", "errorCode", "requestId", "channel", "method"];
+const OPTIONAL_RECENT_ERROR_KEYS = ["causeCode", "phase"] as const;
 const SESSION_KEYS = ["schemaVersion", "sessionId", "startedAt", "deviceId", "versions", "platform", "arch"];
 const CLEAN_KEYS = ["schemaVersion", "sessionId", "cleanAt"];
 const events = new Set<string>(DESKTOP_CRASH_EVENTS);
@@ -38,7 +40,7 @@ export function assertDesktopCrashReport(value: unknown): asserts value is Deskt
   assertPlainData(value);
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("invalid crash report");
   const record = value as DesktopCrashReport;
-  assertExactKeys(value, Object.keys(value).includes("stack") ? REPORT_KEYS_WITH_STACK : REPORT_KEYS);
+  assertExactKeys(value, [...REPORT_KEYS, ...OPTIONAL_REPORT_KEYS.filter(key => Object.hasOwn(value, key))]);
   if (record.schemaVersion !== 1 || record.kind !== "crash") throw new Error("invalid crash report shape");
   assertUuid(record.reportId, "reportId");
   assertUuid(record.sessionId, "sessionId");
@@ -62,6 +64,16 @@ export function assertDesktopCrashReport(value: unknown): asserts value is Deskt
   if (record.stack !== undefined) assertStack(record.stack);
   assertCodeList(record.causeCodes);
   assertRecentErrors(record.recentErrors);
+  if (Object.hasOwn(record, "diagnostics")) assertDiagnostics(record);
+  else if (record.event === "client_recovery") throw new Error("missing client recovery evidence");
+  if (Object.hasOwn(record, "lastActivity")) {
+    const activity = record.lastActivity;
+    if (!activity || typeof activity !== "object" || Array.isArray(activity)) throw new Error("invalid last activity");
+    assertExactKeys(activity, ["at", "stage"]);
+    assertTime(activity.at, "last activity timestamp");
+    if (Date.parse(activity.at) < Date.parse(record.sessionStartedAt) || Date.parse(activity.at) > Date.parse(record.detectedAt)
+      || typeof activity.stage !== "string" || !PHASE.test(activity.stage)) throw new Error("invalid last activity");
+  }
   assertVersions(record.versions);
   assertPlatform(record.platform, record.arch);
   const { payloadSha256, ...payload } = record;
@@ -86,10 +98,16 @@ export function assertDesktopCrashSessionMarker(value: unknown): asserts value i
   assertPlainData(value);
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("invalid crash session marker");
   const marker = value as DesktopCrashSessionMarker;
-  assertExactKeys(value, SESSION_KEYS);
+  assertExactKeys(value, [...SESSION_KEYS, ...(Object.hasOwn(value, "heartbeat") ? ["heartbeat"] : [])]);
   if (marker.schemaVersion !== 1) throw new Error("invalid crash session marker shape");
   assertUuid(marker.sessionId, "sessionId");
   assertTime(marker.startedAt, "startedAt");
+  if (Object.hasOwn(marker, "heartbeat")) {
+    const heartbeat = marker.heartbeat;
+    if (!heartbeat || typeof heartbeat !== "object" || Array.isArray(heartbeat)) throw new Error("invalid crash heartbeat");
+    assertExactKeys(heartbeat, ["lastAliveAt", "shellPeakRssBytes", "timeline"]);
+    assertObservations(heartbeat, marker.startedAt, heartbeat.lastAliveAt);
+  }
   if (marker.deviceId !== null) assertUuid(marker.deviceId, "deviceId");
   assertVersions(marker.versions);
   assertPlatform(marker.platform, marker.arch);
@@ -112,8 +130,63 @@ function assertEventShape(event: DesktopCrashEvent, processType: DesktopCrashPro
       : event === "renderer_process_gone" ? processType === "renderer" && reason !== "exception" && reason !== "rejection"
         : event === "child_process_gone" ? (processType === "gpu" || processType === "utility") && reason !== "exception" && reason !== "rejection"
           : event === "client_process_exit" ? processType === "client" && reason !== "exception" && reason !== "rejection"
+            : event === "client_recovery" ? processType === "client" && reason === "unknown"
             : event === "abnormal_exit" ? processType === "main" && reason === "abnormal-exit" : false;
   if (!allowed) throw new Error("invalid crash event shape");
+}
+
+/** 新字段只接受固定枚举、时间范围与有界数值，禁止自由日志正文。 */
+function assertDiagnostics(record: DesktopCrashReport): void {
+  const facts = record.diagnostics;
+  if (!facts || typeof facts !== "object" || Array.isArray(facts)) throw new Error("invalid crash diagnostics");
+  const keys = ["lastAliveAt", "shellPeakRssBytes", "timeline", "clientExit", "clientRecovery"];
+  assertExactKeys(facts, keys.filter(key => Object.hasOwn(facts, key)));
+  assertObservations(facts, record.sessionStartedAt, record.detectedAt);
+  if (Object.hasOwn(facts, "clientExit")) {
+    const exit = facts.clientExit;
+    if (record.event !== "client_process_exit" || !exit || typeof exit !== "object" || Array.isArray(exit)) throw new Error("invalid client exit evidence");
+    assertExactKeys(exit, ["signal", "status", "wasReady", "uptimeMs"]);
+    if ((exit.signal !== null && (typeof exit.signal !== "string" || !/^SIG[A-Z0-9]{1,12}$/u.test(exit.signal)))
+      || !["starting", "running", "ready", "draining", "stopped", "failed"].includes(exit.status)
+      || typeof exit.wasReady !== "boolean" || (exit.uptimeMs !== null && !isNonnegativeInteger(exit.uptimeMs))) throw new Error("invalid client exit evidence");
+  }
+  if (Object.hasOwn(facts, "clientRecovery") || record.event === "client_recovery") {
+    const recovery = facts.clientRecovery;
+    if (record.event !== "client_recovery" || !recovery || typeof recovery !== "object" || Array.isArray(recovery)) throw new Error("invalid client recovery evidence");
+    assertExactKeys(recovery, ["exitReportId", "outcome", "attempt"]);
+    assertUuid(recovery.exitReportId, "exitReportId");
+    if (!["ready", "failed", "cancelled"].includes(recovery.outcome) || !isNonnegativeInteger(recovery.attempt)
+      || record.requestId === null || recovery.exitReportId === record.reportId) throw new Error("invalid client recovery evidence");
+  }
+}
+
+/** 同一校验适用于会话落盘和完整报告，旧记录可省略全部观测。 */
+function assertObservations(facts: Partial<DesktopCrashHeartbeat> | DesktopCrashDiagnostics, from: string, until: string): void {
+  if (Object.hasOwn(facts, "lastAliveAt")) {
+    assertTime(facts.lastAliveAt, "lastAliveAt");
+    if (facts.lastAliveAt! < from || facts.lastAliveAt! > until) throw new Error("invalid last alive timestamp");
+  }
+  if (Object.hasOwn(facts, "shellPeakRssBytes") && !isNonnegativeInteger(facts.shellPeakRssBytes)) throw new Error("invalid peak RSS");
+  if (!Object.hasOwn(facts, "timeline")) return;
+  const timeline = facts.timeline;
+  if (!Array.isArray(timeline) || timeline.length > DESKTOP_CRASH_TIMELINE_LIMIT) throw new Error("invalid crash timeline");
+  let previous = from;
+  for (const entry of timeline) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw new Error("invalid crash timeline entry");
+    assertExactKeys(entry, ["at", "stage", ...["durationMs", "requestId"].filter(key => Object.hasOwn(entry, key))]);
+    assertTime(entry.at, "timeline timestamp");
+    if (entry.at < previous || entry.at > until || !DESKTOP_CRASH_TIMELINE_STAGES.includes(entry.stage)
+      || (Object.hasOwn(entry, "durationMs") && !isNonnegativeInteger(entry.durationMs))
+      || (Object.hasOwn(entry, "requestId") && (typeof entry.requestId !== "string" || !REQUEST_ID.test(entry.requestId)))) {
+      throw new Error("invalid crash timeline entry");
+    }
+    previous = entry.at;
+  }
+}
+
+/** 数值观测限于非负的安全整数。 */
+function isNonnegativeInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
 function assertCodeList(value: unknown): void {
@@ -138,12 +211,14 @@ function assertRecentErrors(value: unknown): void {
   for (const item of value as DesktopCrashRecentError[]) {
     assertPlainData(item);
     if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error("invalid recent error");
-    assertExactKeys(item, RECENT_ERROR_KEYS);
+    assertExactKeys(item, [...RECENT_ERROR_KEYS, ...OPTIONAL_RECENT_ERROR_KEYS.filter(key => Object.hasOwn(item, key))]);
     assertTime(item.at, "recent error timestamp");
     if (typeof item.errorCode !== "string" || !ERROR_CODE.test(item.errorCode)) throw new Error("invalid recent error code");
     assertOptional(item.requestId, REQUEST_ID, "recent error request id");
     assertOptional(item.channel, CHANNEL, "recent error channel");
     assertOptional(item.method, METHOD, "recent error method");
+    if (Object.hasOwn(item, "causeCode") && (typeof item.causeCode !== "string" || !ERROR_CODE.test(item.causeCode))) throw new Error("invalid recent error cause");
+    if (Object.hasOwn(item, "phase") && (typeof item.phase !== "string" || !PHASE.test(item.phase))) throw new Error("invalid recent error phase");
   }
 }
 

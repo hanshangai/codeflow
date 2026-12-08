@@ -5,6 +5,7 @@ export const DESKTOP_CRASH_EVENTS = [
   "renderer_process_gone",
   "child_process_gone",
   "client_process_exit",
+  "client_recovery",
   "abnormal_exit",
 ] as const;
 export type DesktopCrashEvent = typeof DESKTOP_CRASH_EVENTS[number];
@@ -33,11 +34,38 @@ export type DesktopCrashRecentError = {
   requestId: string | null;
   channel: string | null;
   method: string | null;
+  causeCode?: string;
+  phase?: string;
 };
 
 /** 堆栈只保留脱敏后的调用帧，限制帧数与总长度。 */
 export const DESKTOP_CRASH_STACK_MAX_FRAMES = 40;
 export const DESKTOP_CRASH_STACK_MAX_LENGTH = 16_384;
+
+export const DESKTOP_CRASH_TIMELINE_LIMIT = 16;
+export const DESKTOP_CRASH_TIMELINE_STAGES = ["suspend", "resume", "renderer-unresponsive", "renderer-responsive",
+  "client-ready", "client-event-loop-lag", "sqlite-writer-wait"] as const;
+
+/** 仅包含诊断事件及耗时，字段由上报合同逐项验证。 */
+export type DesktopCrashTimelineEntry = {
+  at: string;
+  stage: typeof DESKTOP_CRASH_TIMELINE_STAGES[number];
+  durationMs?: number;
+  requestId?: string;
+};
+
+/** 壳进程峰值与最近事件同时保存到会话标记。 */
+export type DesktopCrashHeartbeat = {
+  lastAliveAt: string;
+  shellPeakRssBytes: number;
+  timeline: DesktopCrashTimelineEntry[];
+};
+
+export type DesktopCrashDiagnostics = Partial<DesktopCrashHeartbeat> & {
+  clientExit?: { signal: string | null; status: "starting" | "running" | "ready" | "draining" | "stopped" | "failed";
+    wasReady: boolean; uptimeMs: number | null };
+  clientRecovery?: { exitReportId: string; outcome: "ready" | "failed" | "cancelled"; attempt: number };
+};
 
 /** 单条崩溃报告；payloadSha256 覆盖除自身外的全部脱敏字段。 */
 export type DesktopCrashReport = {
@@ -58,6 +86,9 @@ export type DesktopCrashReport = {
   requestId: string | null;
   causeCodes: string[];
   recentErrors: DesktopCrashRecentError[];
+  /** 最近一次已记录的生命周期阶段及时间。 */
+  lastActivity?: { at: string; stage: string };
+  diagnostics?: DesktopCrashDiagnostics;
   versions: DesktopCrashVersions;
   platform: "win32" | "darwin" | null;
   arch: "x64" | "arm64" | null;
@@ -77,6 +108,7 @@ export type DesktopCrashSessionMarker = {
   versions: DesktopCrashVersions;
   platform: "win32" | "darwin" | null;
   arch: "x64" | "arm64" | null;
+  heartbeat?: DesktopCrashHeartbeat;
 };
 
 /** 正常退出标记，只证明指定会话已走完进程退出钩子。 */

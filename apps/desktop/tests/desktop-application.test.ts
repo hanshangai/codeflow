@@ -1310,6 +1310,7 @@ async function clientRecoveryFixture(t: test.TestContext) {
   const f = await fixture(t);
   const runtimes: Array<{ crash: (expected?: boolean) => void; runtime: ClientRuntime; entry: string }> = [];
   const diagnostics: string[] = [];
+  const exitExpectations: boolean[] = [];
   const recoveryClientRequestIds: Array<string | null> = [];
   let bridge!: DesktopBridgeApi;
   const controls = { drain: async () => {}, ready: async () => {}, receipt: async () => {}, calls: 0 };
@@ -1319,6 +1320,7 @@ async function clientRecoveryFixture(t: test.TestContext) {
     recoveryClientRequestIds.push(state.clientRequestId);
   } };
   const app = createDesktopApplication({ dataDir: f.dataDir, initialReleaseDir: f.dataDir, host, reportReceipt: () => controls.receipt(),
+    onClientExit: facts => exitExpectations.push(facts.expected),
     createRuntime(entry, _release, _startup, onExit) {
       let exited = false;
       const requestId = `client-${runtimes.length}`;
@@ -1333,7 +1335,7 @@ async function clientRecoveryFixture(t: test.TestContext) {
   });
   await app.start();
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
-  return { app, f, controls, diagnostics, runtimes, bridge, recoveryClientRequestIds };
+  return { app, f, controls, diagnostics, runtimes, bridge, recoveryClientRequestIds, exitExpectations };
 }
 
 test('an unexpected zero exit relaunches the same Client after backoff', async t => {
@@ -1352,9 +1354,10 @@ test('an unexpected zero exit relaunches the same Client after backoff', async t
 });
 
 test('session cancellation resumes a pending crash, while explicit quit cancels it', async t => {
-  const { app, controls, runtimes } = await clientRecoveryFixture(t);
-  runtimes[0]!.crash();
+  const { app, controls, runtimes, exitExpectations } = await clientRecoveryFixture(t);
   app.setSystemSessionEnding('pending');
+  runtimes[0]!.crash();
+  assert.deepEqual(exitExpectations, [false]);
   t.mock.timers.tick(30_000);
   assert.equal(controls.calls, 1);
   app.setSystemSessionEnding('cancelled');

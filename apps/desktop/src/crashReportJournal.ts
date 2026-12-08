@@ -13,7 +13,17 @@ const CLEAN_FILE = "crash-session.clean.json";
 const RETRY_FILE = "crash-session.retry.json";
 
 export type CrashReportJournal = ReturnType<typeof createCrashReportJournal>;
+type CrashReportInput = Omit<DesktopCrashReport, "schemaVersion" | "kind" | "reportId" | "payloadSha256"> & { reportId?: string };
 type StoredAck = DesktopCrashReportAck & { schemaVersion: 1; kind: "ack" };
+
+/** 固定报告身份和摘要，供首次写入及补报重试复用。 */
+export function prepareDesktopCrashReport(input: CrashReportInput): DesktopCrashReport {
+  const payload = { ...input, schemaVersion: 1 as const, kind: "crash" as const,
+    reportId: input.reportId ?? crypto.randomUUID(), detectedAt: new Date(input.detectedAt).toISOString() };
+  const report = { ...payload, payloadSha256: digestDesktopCrashReport(payload) };
+  assertDesktopCrashReport(report);
+  return report;
+}
 
 /** 崩溃证据与确认共用一条耐久日志；待报上限只丢最旧证据并保留确认历史。 */
 export function createCrashReportJournal(rootDir: string) {
@@ -112,12 +122,17 @@ export function createCrashReportJournal(rootDir: string) {
 
   return {
     /** 补全固定 ID、摘要和时间后落盘；超限先丢最旧证据。 */
-    record(input: Omit<DesktopCrashReport, "schemaVersion" | "kind" | "reportId" | "payloadSha256"> & { reportId?: string }): DesktopCrashReport {
-      const payload = { ...input, schemaVersion: 1 as const, kind: "crash" as const,
-        reportId: input.reportId ?? crypto.randomUUID(),
-        detectedAt: new Date(input.detectedAt).toISOString() };
-      const report = { ...payload, payloadSha256: digestDesktopCrashReport(payload) };
+    record(input: CrashReportInput): DesktopCrashReport {
+      const report = prepareDesktopCrashReport(input);
+      appendWithLimit(report);
+      return report;
+    },
+    /** 重放已固定的异常补报，已写入或确认时直接复用原记录。 */
+    recordPreparedAbnormal(report: DesktopCrashReport): DesktopCrashReport {
       assertDesktopCrashReport(report);
+      if (report.event !== "abnormal_exit") throw new Error("DESKTOP_CRASH_RETRY_MARKER_INVALID");
+      const existing = readRecords().reports.find(item => item.event === "abnormal_exit" && item.sessionId === report.sessionId);
+      if (existing) return existing;
       appendWithLimit(report);
       return report;
     },
@@ -187,14 +202,21 @@ export function removeCrashCleanMarker(rootDir: string): void {
 }
 
 /** 异常退出报告落盘失败时保留原会话事实，供下次启动重试。 */
-export function writeCrashRetryMarker(rootDir: string, marker: DesktopCrashSessionMarker): void {
-  assertDesktopCrashSessionMarker(marker);
+export function writeCrashRetryMarker(rootDir: string, marker: DesktopCrashReport): void {
+  assertDesktopCrashReport(marker);
+  if (marker.event !== "abnormal_exit") throw new Error("DESKTOP_CRASH_RETRY_MARKER_INVALID");
   writeAtomic(path.join(path.resolve(rootDir), RETRY_FILE), marker);
 }
 
-export function readCrashRetryMarker(rootDir: string): DesktopCrashSessionMarker | null {
+/** 兼容旧版只保存会话标记的待重试记录。 */
+export function readCrashRetryMarker(rootDir: string): DesktopCrashSessionMarker | DesktopCrashReport | null {
   const value = readJson(path.join(path.resolve(rootDir), RETRY_FILE));
   if (value === null) return null;
+  if (typeof value === "object" && Object.hasOwn(value, "kind")) {
+    assertDesktopCrashReport(value);
+    if (value.event !== "abnormal_exit") throw new Error("DESKTOP_CRASH_RETRY_MARKER_INVALID");
+    return value;
+  }
   assertDesktopCrashSessionMarker(value);
   return value;
 }

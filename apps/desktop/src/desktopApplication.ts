@@ -11,7 +11,7 @@ import { toUpdateDiagnosticCause, toShellUpdateDiagnosticCause } from "@codeflow
 import { loadOrCreateDeviceIdentity, type DeviceIdentity } from "./deviceIdentity.js";
 import type { LegacyClientMigration } from "./legacyClientMigration.js";
 import type { StartupStatus, WebLoadTrace } from "./webLoader.js";
-import { createClientRuntime, type ClientCliRuntime, type ClientRuntime, type ClientRuntimeExpectation, type ClientRuntimeSnapshot } from "./clientRuntime.js";
+import { createClientRuntime, type ClientCliRuntime, type ClientExitFacts, type ClientRuntime, type ClientRuntimeExpectation, type ClientRuntimeSnapshot } from "./clientRuntime.js";
 import { createDesktopBridge } from "./preload.js";
 import type { DesktopBridgeApi } from "./contracts.js";
 import { createReleaseBundleCoordinator, DesktopUpdatePostponed, readActivePointer, resolveActiveRelease, resolveBaselineRelease, clearIncompatibleActiveRelease, type ActiveRelease, type PreparedRelease, type ReleaseBundleDiagnostic } from "./releaseBundleCoordinator.js";
@@ -40,7 +40,6 @@ type DownloadedRelease = Awaited<ReturnType<typeof downloadReleaseBundle>>;
 type CombinedUpdateDiscovery = { resource: { manifest: DownloadedRelease['manifest']; manifestBytes: Uint8Array } | null;
   shell: ShellDiscovery; resourceError?: Error; shellError?: Error;
   combined: { shellVersion: string; installer: CombinedDesktopInstaller | null } | null };
-type ClientExitFacts = { exitCode: number | null; signal: string | null; expected: boolean };
 type ClientTarget = { releaseDir: string; expectedRelease?: ClientRuntimeExpectation };
 type ClientRecovery = { runtime: ClientRuntime; requestId: string; clientRequestId: string | null;
   facts: ClientExitFacts; pid: number | null; releaseId: string | null };
@@ -145,6 +144,8 @@ export function createDesktopApplication(input: {
   onRuntimeFacts?: (facts: { deviceId: string; versions: { webVersion: string; clientVersion: string; releaseId: string } }) => void;
   /** Client 子进程退出观察；主动停止由 expected 标记。 */
   onClientExit?: (facts: ClientExitFacts) => void;
+  /** 将 Client 已验证的就绪握手记入桌面诊断。 */
+  onClientReady?: (requestId: string) => void;
   /** 主动销毁窗口和运行时前通知崩溃捕获，避免退出期误报。 */
   onShutdown?: () => void;
   startupContinuation?: { continuationId: string; authorizeReady(facts: DesktopStartupReadyFacts): Promise<void> };
@@ -173,15 +174,16 @@ export function createDesktopApplication(input: {
   const createRuntime = (entry: string, expectedRelease?: ClientRuntimeExpectation, startup?: DesktopStartupMode, resolveCli = true): ClientRuntime => {
     /** 退出事实绑定本次运行时，迟到回调不得作用于后继进程。 */
     const onExit = (facts: ClientExitFacts): void => {
-      const expected = facts.expected || recoveryStopped || systemSession !== "open" || shellDrainedRuntime === created;
+      const expected = facts.expected || recoveryStopped || systemSession === "ending" || shellDrainedRuntime === created;
       input.onClientExit?.({ ...facts, expected });
       if (!facts.expected) observeClientExit(created, facts);
+      if (!expected && input.crashJournal) scheduleTelemetry(true);
     };
     const created = input.createRuntime ? input.createRuntime(entry, expectedRelease, startup, onExit)
       : createClientRuntime({ entry, expectedRelease, startup, dataDir: input.dataDir,
         cliRuntime: resolveCli && typeof input.cliRuntime === "function" ? input.cliRuntime(path.resolve(entry, "../../.."))
           : typeof input.cliRuntime === "function" ? undefined : input.cliRuntime,
-        onExit });
+        onExit, onReady: input.onClientReady });
     return created;
   };
   /** Client 保持现有完整 npm 包结构，以复用原生依赖与 worker 相对路径。 */
@@ -213,6 +215,7 @@ export function createDesktopApplication(input: {
   let presenceTransport: ReturnType<typeof createDesktopUpdateTransport> | undefined;
   let telemetryTimer: ReturnType<typeof setTimeout> | undefined;
   let telemetryFlight: Promise<void> | undefined;
+  let telemetryFollowUp = false;
   let updateFlight: Promise<ActiveRelease | null> | undefined;
   /** 手动检查复用进行中的自动轮次时，结束后仍需按“已查看”刷新提醒节流。 */
   let updateFlightManualRequested = false;
@@ -596,6 +599,7 @@ export function createDesktopApplication(input: {
   function reportClientRecovery(recovery: ClientRecovery, phase: ClientRecoveryDiagnostic["phase"], error?: unknown, stopReason?: string): void {
     const { requestId, clientRequestId, pid, releaseId, facts } = recovery;
     input.host.onClientRecovery?.({ ...facts, requestId, clientRequestId, pid, releaseId, phase, attempt: recoveryAttempts, error, stopReason });
+    if (input.crashJournal && (phase === "ready" || phase === "failed" || phase === "cancelled")) scheduleTelemetry(true);
     tray?.setClientRecovery?.(phase);
   }
 
@@ -933,8 +937,12 @@ export function createDesktopApplication(input: {
   };
 
   /** 已批准的交付隔离：失败保留本地待报和可查询状态，后台交付不占业务生命周期。 */
-  function scheduleTelemetry(): void {
-    if (telemetryTimer || telemetryFlight || stoppingUpdates || !input.configuredServerOrigin) return;
+  function scheduleTelemetry(newCrashEvidence = false): void {
+    if (telemetryTimer || stoppingUpdates || !input.configuredServerOrigin) return;
+    if (telemetryFlight) {
+      if (newCrashEvidence) telemetryFollowUp = true;
+      return;
+    }
     telemetryTimer = setTimeout(() => {
       telemetryTimer = undefined;
       if (stoppingUpdates || operation === "exiting") return;
@@ -956,7 +964,13 @@ export function createDesktopApplication(input: {
         }, "DESKTOP_RECEIPT_REPORT_FAILED");
         if (failureJournal && identity) await report(() => flushFailures(true, true), "DESKTOP_FAILURE_REPORT_FAILED");
         if (input.crashJournal && identity) await report(flushCrashReports, "DESKTOP_CRASH_REPORT_FAILED");
-      })().finally(() => { telemetryFlight = undefined; });
+      })().finally(() => {
+        telemetryFlight = undefined;
+        if (telemetryFollowUp) {
+          telemetryFollowUp = false;
+          scheduleTelemetry();
+        }
+      });
     }, 1000);
     telemetryTimer.unref?.();
   }
