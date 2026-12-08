@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { Arch } from "electron-builder";
 import { assertTrustedReleaseKeys, readReleaseBundleFiles, verifyReleaseBundlePayload } from "@codeflowai/shared/desktop-release-signing";
 import adhocSignMac from "./adhoc-sign-mac.cjs";
 
@@ -34,11 +35,22 @@ export async function completePackagedResources({ source, destination, platform,
   else if (JSON.stringify(await readReleaseBundleFiles(destination)) !== JSON.stringify(files)) throw new Error("DESKTOP_PACKAGED_RESOURCE_CONTENT_MISMATCH");
 }
 
+/** 解析 electron-builder 的目标架构；交叉构建不能使用宿主架构。 */
+export function packagedResourceArch(platform, arch) {
+  if (platform === "win32") return "x64";
+  if (arch === "arm64" || arch === Arch.arm64) return "arm64";
+  if (arch === "x64" || arch === Arch.x64) return "x64";
+  return null;
+}
+
 /** builder 复制完成后校验，必须早于 Windows 目录转换和安装器归档、macOS ad-hoc 签名。 */
 export default async function afterPack(context) {
   const trust = context.packager.config.extraResources.find(entry => typeof entry === "object" && entry.to === "release-trust.json");
   if (!trust?.from) throw new Error("DESKTOP_PACKAGED_RESOURCE_SOURCE_MISSING");
+  // 使用 electron-builder 的目标架构，而不是宿主架构；交叉构建时二者不同。
+  const arch = packagedResourceArch(context.electronPlatformName, context.arch);
+  if (!arch) throw new Error("DESKTOP_PACKAGED_RESOURCE_ARCH_UNSUPPORTED");
   await completePackagedResources({ source: path.dirname(trust.from), destination: context.packager.getResourcesDir(context.appOutDir),
-    platform: context.electronPlatformName, arch: context.electronPlatformName === "win32" ? "x64" : process.arch });
+    platform: context.electronPlatformName, arch });
   if (context.electronPlatformName === "darwin") await adhocSignMac(context);
 }

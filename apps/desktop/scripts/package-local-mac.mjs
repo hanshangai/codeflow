@@ -64,15 +64,18 @@ async function verifyBaselineProof(resources, required, arch) {
 /** 仅接受本地 dir/dmg 目标，选项重复、缺值和未知项均在写前拒绝。 */
 function readPackageArguments(argv) {
   const [input, output, ...options] = argv;
-  const usage = "用法：package-local-mac.mjs <完整资源目录> <新独占输出目录> [--require-baseline-proof] [--target dir|dmg] [--plan <file>] [--allow-dirty] [--environment test|production] [--allow-unsigned-production]";
+  const usage = "用法：package-local-mac.mjs <完整资源目录> <新独占输出目录> [--require-baseline-proof] [--target dir|dmg] [--arch x64|arm64] [--plan <file>] [--allow-dirty] [--environment test|production] [--allow-unsigned-production]";
   if (!input || !output || input.startsWith("--") || output.startsWith("--")) throw new Error(usage);
   let required = false, target = "dir", targetSeen = false, planFile, allowDirty = false;
+  let arch = process.arch, archSeen = false;
   let environment = "test", environmentSeen = false, allowUnsignedProduction = false;
   for (let index = 0; index < options.length; index++) {
     const option = options[index];
     if (option === "--require-baseline-proof" && !required) required = true;
     else if (option === "--target" && !targetSeen && ["dir", "dmg"].includes(options[index + 1])) {
       target = options[++index]; targetSeen = true;
+    } else if (option === "--arch" && !archSeen && ["x64", "arm64"].includes(options[index + 1])) {
+      arch = options[++index]; archSeen = true;
     } else if (option === "--plan" && !planFile && options[index + 1] && !options[index + 1].startsWith("--")) planFile = path.resolve(options[++index]);
     else if (option === "--allow-dirty" && !allowDirty) allowDirty = true;
     else if (option === "--environment" && !environmentSeen && ["test", "production"].includes(options[index + 1])) {
@@ -82,7 +85,7 @@ function readPackageArguments(argv) {
     else throw new Error(usage);
   }
   if (allowUnsignedProduction && environment !== "production") throw new Error("DESKTOP_MAC_UNSIGNED_PRODUCTION_ONLY");
-  return { input, output, required, target, planFile, allowDirty, environment, environmentSeen, allowUnsignedProduction };
+  return { input, output, required, target, arch, planFile, allowDirty, environment, environmentSeen, allowUnsignedProduction };
 }
 
 /** 显式未签名时清空证书与公证环境，避免 electron-builder 仍按外部材料签名。 */
@@ -144,13 +147,13 @@ async function writeUnsignedMarker(outputDir) {
 /** 完整资源与卸载 Worker 须齐备；强制基线证明先于输出写入。 */
 async function packageLocalMac() {
   const args = readPackageArguments(process.argv.slice(2));
-  const { input, output, required, target, planFile, allowDirty, allowUnsignedProduction } = args;
+  const { input, output, required, target, arch, planFile, allowDirty, allowUnsignedProduction } = args;
   const environment = await resolvePlanEnvironment(planFile, args.environment, args.environmentSeen);
   if (allowUnsignedProduction && environment !== "production") throw new Error("DESKTOP_MAC_UNSIGNED_PRODUCTION_ONLY");
   // 签名材料缺失必须在创建输出目录前失败。
   const signing = resolveMacSigning(environment, allowUnsignedProduction);
   if (process.platform !== "darwin") throw new Error("DESKTOP_LOCAL_MACOS_REQUIRED");
-  if (!["x64", "arm64"].includes(process.arch)) throw new Error("DESKTOP_LOCAL_MACOS_ARCH_UNSUPPORTED");
+  if (!["x64", "arm64"].includes(arch)) throw new Error("DESKTOP_LOCAL_MACOS_ARCH_UNSUPPORTED");
   const resources = await fs.realpath(path.resolve(input));
   const outputDir = path.resolve(output);
   for (const entry of ["client/package.json", "client/dist/index.cjs", "client/node_modules", "web/index.html", "client/npm/package.json",
@@ -170,7 +173,7 @@ async function packageLocalMac() {
     throw new Error("DESKTOP_UNINSTALL_WORKER_MISSING", { cause });
   }
   if (!worker.isFile() || worker.isSymbolicLink() || worker.nlink !== 1) throw new Error("DESKTOP_UNINSTALL_WORKER_INVALID");
-  const baselineProof = await verifyBaselineProof(resources, required, process.arch);
+  const baselineProof = await verifyBaselineProof(resources, required, arch);
   const electronVersion = await resolveElectronVersion();
   if (planFile && (await readDesktopShellInputs(path.resolve(desktopDir, "../.."))).electronVersion !== electronVersion) {
     throw new Error("DESKTOP_SHELL_ELECTRON_LOCK_MISMATCH");
@@ -219,11 +222,11 @@ async function packageLocalMac() {
         ...(unsignedMarker ? [{ from: unsignedMarker, to: "desktop-unsigned-local.json" }] : []),
       ],
     }, null, 2)}\n`, "utf8");
-  const arch = process.arch === "arm64" ? Arch.arm64 : Arch.x64;
+  const builderArch = arch === "arm64" ? Arch.arm64 : Arch.x64;
   const builderProjectDir = await createBuilderProject(desktopDir, shellVersion);
   let artifacts, buildError;
   try {
-    artifacts = await build({ projectDir: builderProjectDir, targets: Platform.MAC.createTarget(target, arch), publish: "never", config: configPath });
+    artifacts = await build({ projectDir: builderProjectDir, targets: Platform.MAC.createTarget(target, builderArch), publish: "never", config: configPath });
   } catch (error) {
     buildError = error;
     throw error;
@@ -249,7 +252,7 @@ async function packageLocalMac() {
     await fs.access(installer); destination = { installer };
   }
   console.log(JSON.stringify({ code: "DESKTOP_LOCAL_PACKAGE_READY", requestId, resources, outputDir, artifacts,
-    shellVersion, displayVersion, target: `darwin-${process.arch}-${target}`, ...destination,
+    shellVersion, displayVersion, target: `darwin-${arch}-${target}`, ...destination,
     signed: signing.signed, adhocSigned: !signing.signed, baseline: hasBaselineProof, published: false }));
 }
 

@@ -10,7 +10,7 @@ import { prepareResourcePublication, verifyResourcePublication } from "./desktop
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const valueOptions = new Set(["--platforms", "--platform", "--key-id", "--expires-at", "--plan", "--private-key", "--trust",
   "--mode", "--output", "--publication-output", "--update-origin", "--artifacts", "--shared-dir", "--npm-package", "--client-archive",
-  "--shared-targets", "--resource-dir", "--shared-bundle-dir"]);
+  "--shared-targets", "--resource-dir", "--shared-bundle-dir", "--arch"]);
 const flagOptions = new Set(["--test", "--prod", "--publish", "--allow-dirty", "--allow-unsigned-production"]);
 
 /** 解析简单 CLI；未知项直接失败，避免静默忽略发布参数。 */
@@ -73,12 +73,14 @@ async function readPlan(options) {
 async function build(options) {
   const { plan, file } = await readPlan(options);
   if (!options["private-key"] || !options.trust) throw new Error("build 需要 --private-key 与 --trust");
-  const target = currentDesktopPlatform();
+  const target = currentDesktopPlatform(options.arch);
   if (options.platform && platformKey(options.platform) !== target.key) throw new Error(`构建机平台不匹配：${options.platform}`);
   const mode = options.mode ?? "resources";
   if (!["resources", "installer", "dmg"].includes(mode)) throw new Error(`不支持的 mode：${mode}`);
   if (mode === "installer" && target.platform !== "win32") throw new Error("installer 只能由 Windows 构建");
   if (mode === "dmg" && target.platform !== "darwin") throw new Error("dmg 只能由 macOS 构建");
+  // 资源包携带本机 Client 运行时事实；交叉构建只能走 Windows 生成的共享资源，不能在本机重建。
+  if (mode === "resources" && target.arch !== process.arch) throw new Error("DESKTOP_CROSS_BUILD_RESOURCES_UNSUPPORTED");
   if (mode !== "resources" && !options["update-origin"]) throw new Error("installer/dmg 模式需要 --update-origin");
   if (options["allow-unsigned-production"] && plan.environment !== "production") throw new Error("--allow-unsigned-production 仅用于生产计划");
   const sharedTargets = resolveSharedTargets(options["shared-targets"]);
@@ -93,9 +95,11 @@ async function build(options) {
   } else {
     result = await buildDesktopResources({ root, plan, outputDir, privateKeyFile: path.resolve(options["private-key"]),
       trustedReleaseKeysFile: path.resolve(options.trust), updateServerOrigin: options["update-origin"],
-      npmPackageDir: options["npm-package"], clientArchive: options["client-archive"], sharedTargets });
+      npmPackageDir: options["npm-package"], clientArchive: options["client-archive"], sharedTargets,
+      targetArch: target.arch });
   }
   const packagingArgs = [result.resourcesDir, "", "--require-baseline-proof", "--target", mode === "dmg" ? "dmg" : "nsis",
+    ...(mode === "dmg" ? ["--arch", target.arch] : []),
     "--plan", file, "--environment", plan.environment, ...(options["allow-dirty"] ? ["--allow-dirty"] : []),
     ...(options["allow-unsigned-production"] ? ["--allow-unsigned-production"] : [])];
   if (mode === "installer") {

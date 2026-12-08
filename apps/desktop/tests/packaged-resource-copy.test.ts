@@ -69,3 +69,12 @@ for (const change of ["existing-dotfile", "link", "trust", "manifest", "source"]
   await assert.rejects(module.completePackagedResources({ source: f.source, destination: f.destination, platform: "win32", arch: "x64" }));
   if (change === "existing-dotfile") assert.equal(await fs.readFile(dotfile, "utf8"), "untrusted output");
 });
+
+test("packaged resource verification uses the builder target arch, not the host arch", async () => {
+  const { packagedResourceArch } = await import("../scripts/packaged-resource-copy.mjs");
+  const { Arch } = await import("electron-builder");
+  assert.equal(packagedResourceArch("darwin", Arch.arm64), "arm64");
+  assert.equal(packagedResourceArch("darwin", Arch.x64), "x64");
+  assert.equal(packagedResourceArch("win32", Arch.x64), "x64");
+  assert.equal(packagedResourceArch("darwin", Arch.universal), null);
+});

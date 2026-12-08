@@ -8,12 +8,14 @@ import { pathToFileURL } from "node:url";
 import pnpmCommand from "./pnpm-command.cjs";
 import { defaultDesktopBuildCacheDir, desktopBuildCacheKey, materializeDesktopBuildCache } from "../../apps/desktop/scripts/desktop-build-cache.mjs";
 
-/** 当前构建机必须与目标平台一致；不支持交叉伪造架构。 */
-export function currentDesktopPlatform() {
-  if (process.platform === "win32" && process.arch === "x64") return { platform: "win32", arch: "x64", key: "win32/x64" };
-  if (process.platform === "darwin" && process.arch === "x64") return { platform: "darwin", arch: "x64", key: "darwin/x64" };
-  if (process.platform === "darwin" && process.arch === "arm64") return { platform: "darwin", arch: "arm64", key: "darwin/arm64" };
-  throw new Error(`DESKTOP_BUILD_PLATFORM_UNSUPPORTED: ${process.platform}/${process.arch}`);
+/**
+ * 目标平台由主机平台与显式架构决定。
+ * macOS 允许显式 x64/arm64 用于交叉构建；Windows 仍只支持 x64。
+ */
+export function currentDesktopPlatform(arch = process.arch) {
+  if (process.platform === "win32" && arch === "x64") return { platform: "win32", arch: "x64", key: "win32/x64" };
+  if (process.platform === "darwin" && (arch === "x64" || arch === "arm64")) return { platform: "darwin", arch, key: `darwin/${arch}` };
+  throw new Error(`DESKTOP_BUILD_PLATFORM_UNSUPPORTED: ${process.platform}/${arch}`);
 }
 
 /** 生产桌面 Web 产物必须内联统计站点 ID，避免构建漏配后静默无数据。 */
@@ -174,8 +176,8 @@ export async function verifySharedResourceBaseline({ resourcesDir, plan, trustFi
 
 /** 构建签名资源包；提供 sharedTargets 时生成一份多平台共享资源，否则保持单平台。 */
 export async function buildDesktopResources({ root, plan, outputDir, privateKeyFile, trustedReleaseKeysFile, updateServerOrigin = undefined, build = true, npmPackageDir = null,
-  clientArchive = null, sharedTargets = null, cacheDir = defaultDesktopBuildCacheDir() }) {
-  const target = currentDesktopPlatform();
+  clientArchive = null, sharedTargets = null, cacheDir = defaultDesktopBuildCacheDir(), targetArch = undefined }) {
+  const target = currentDesktopPlatform(targetArch);
   if (!plan.platformSet.includes(target.key)) throw new Error(`DESKTOP_PLAN_PLATFORM_MISSING: ${target.key}`);
   if (sharedTargets !== null) {
     if (!Array.isArray(sharedTargets) || !sharedTargets.length) throw new Error(`DESKTOP_SHARED_TARGETS_INVALID: ${target.key}`);

@@ -54,13 +54,14 @@ async function runScript(f: Fixture, output: string, extra: string[] = [], basel
   const build = async (options: typeof calls[number]) => {
     calls.push(options);
     const config = JSON.parse(await fs.readFile(options.config, "utf8"));
+    const targetArch = (options.targets as unknown[])[1] === 1 ? "x64" : "arm64";
     if ((options.targets as unknown[])[0] === "dmg") {
-      const installer = path.join(config.directories.output, config.artifactName.replaceAll("${arch}", "arm64").replaceAll("${ext}", "dmg"));
+      const installer = path.join(config.directories.output, config.artifactName.replaceAll("${arch}", targetArch).replaceAll("${ext}", "dmg"));
       await fs.mkdir(path.dirname(installer), { recursive: true });
       await fs.writeFile(installer, "fixture", "utf8");
       return [installer];
     }
-    const application = path.join(config.directories.output, "mac-arm64", "CodeFlow.app");
+    const application = path.join(config.directories.output, `mac-${targetArch}`, "CodeFlow.app");
     await fs.mkdir(application, { recursive: true });
     return [application];
   };
@@ -173,6 +174,23 @@ test("macOS dmg 目标返回唯一安装包", async t => {
   assert.equal(config.artifactName, "CodeFlowAI-1.0-darwin-${arch}.${ext}");
   assert.equal(config.dmg.title, "CodeFlow");
   assert.equal(config.mac.extendInfo.CFBundleGetInfoString, "CodeFlow 1.0");
+});
+
+test("macOS 交叉构建按显式目标架构选择 Electron 与产物名", async t => {
+  const f = await fixture(t), output = path.join(f.root, "output-x64");
+  const result = await runScript(f, output, ["--target", "dmg", "--arch", "x64"]);
+  assert.equal(result.messages[0]?.code, "DESKTOP_LOCAL_PACKAGE_READY");
+  assert.equal(result.messages[0]?.target, "darwin-x64-dmg");
+  assert.match(String(result.messages[0]?.installer), /CodeFlowAI-1\.0-darwin-x64\.dmg$/u);
+  assert.deepEqual(result.calls[0]?.targets, ["dmg", 1]);
+});
+
+test("macOS 拒绝未知的目标架构", async t => {
+  const f = await fixture(t), output = path.join(f.root, "output-ia32");
+  const result = await runScript(f, output, ["--target", "dmg", "--arch", "ia32"]);
+  assert.equal(result.state.exitCode, 1);
+  assert.match(String(result.messages[0]?.rootCause), /用法/u);
+  assert.equal(result.calls.length, 0);
 });
 
 test("macOS product version belongs in the filename and info text without becoming an invalid bundle version", async t => {
