@@ -13,6 +13,7 @@ export type ClientDbWriterWorkerData = {
   clientId?: string;
   maxWorkspaceConnections: number;
   workspaceIdleMs: number;
+  debugCommands?: boolean;
 };
 
 export type ClientDbWriterCommand =
@@ -31,10 +32,11 @@ export type ClientDbWriterFailure = { code: string; message: string; requestId?:
   sqliteFailure?: SqliteErrorDiagnostics | null; rootCause?: SessionFailureCause };
 export type ClientDbWriterMessage =
   (| { type: "ready"; protocolVersion: number }
+  | { type: "commandStarted"; commandId: string; workerStartedAt: number }
   | { type: "result"; commandId: string; receipt?: LocalEventCommitReceipt; readyThroughSeq?: number; localThreadIds?: ThreadId[] }
   | { type: "failed"; commandId: string; error: ClientDbWriterFailure }
   | { type: "fatal"; error: ClientDbWriterFailure }
-  | { type: "closed"; commandId: string }) & { sqliteDiagnostics?: SqliteDiagnosticsSnapshot };
+  | { type: "closed"; commandId: string }) & { sqliteDiagnostics?: SqliteDiagnosticsSnapshot; workerElapsedMs?: number };
 
 /** Reader 的异步事务与主线程同步准备共享同一准入队列。 */
 export type ClientDbReadCoordinator = {

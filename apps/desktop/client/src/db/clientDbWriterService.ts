@@ -26,7 +26,13 @@ class WorkspaceLockRetry {
 type BatchState = { batch: LocalEventBatch; bytes: number; committed: Promise<LocalEventCommitReceipt>;
   indexed: Deferred<void>; receipt?: LocalEventCommitReceipt; release: (() => void) & Partial<Pick<WorkspaceWriteLease, "run">>; counted: boolean };
 type WriterResult = Extract<ClientDbWriterMessage, { type: "result" | "closed" }>;
+type WriterPending = Deferred<WriterResult> & {
+  trace?: (phase: "dispatch" | "worker_started" | "ack_received", message?: ClientDbWriterMessage) => void;
+  workerStarted?: boolean;
+};
 type TurnScope = { workspaceId: WorkspaceId; threadId: string; turnId?: string | null; ownerGeneration: number };
+const ACK_TIMER_LAG_THRESHOLD_MS = 2_000;
+const ACK_RECOVERY_GRACE_MS = 2_000;
 
 export type ClientDbWriterServiceOptions = {
   dbPath: string;
@@ -53,7 +59,7 @@ export class ClientDbWriterService {
   private readonly worker: Worker;
   private readonly readyState = deferred<Error | null>();
   private readonly exited = deferred<number>();
-  private readonly pending = new Map<string, Deferred<WriterResult>>();
+  private readonly pending = new Map<string, WriterPending>();
   private readonly pendingCommands = new Map<string, ClientDbWriterCommand>();
   private readonly jobs = new Map<string, Job[]>();
   private readonly batches = new Map<string, BatchState>();
@@ -78,6 +84,7 @@ export class ClientDbWriterService {
   private readonly maxBatchEvents: number;
   private readonly maxBatchBytes: number;
   private readonly readyTimer: ReturnType<typeof setTimeout>;
+  private readonly debugCommands = logger.isDebugEnabled();
   private readonly unregisterDrain: (() => void) | undefined;
   private lastWorkerDiagnostics: SqliteDiagnosticsSnapshot | null = null;
 
@@ -94,7 +101,7 @@ export class ClientDbWriterService {
     try {
       options.reader?.setDatabaseCoordinator(this.createReaderCoordinator());
       this.unregisterDrain = options.workspaceOperationGate?.registerDrainOwner("client-db-writer", workspaceId => this.drainWorkspace(workspaceId));
-      this.worker = createWorker(options.workerPath, { dbPath: options.dbPath, writerEpoch: this.writerEpoch, clientId: options.clientId,
+      this.worker = createWorker(options.workerPath, { dbPath: options.dbPath, writerEpoch: this.writerEpoch, clientId: options.clientId, debugCommands: this.debugCommands,
         maxWorkspaceConnections: positive(options.maxWorkspaceConnections ?? 8), workspaceIdleMs: positive(options.workspaceIdleMs ?? 30_000) });
     } catch (cause) { options.db.configureLegacyAccessGuard(null); this.unregisterDrain?.(); options.reader?.setDatabaseCoordinator(null); throw cause; }
     this.worker.on("message", (message: ClientDbWriterMessage) => this.onMessage(message));
@@ -500,14 +507,52 @@ export class ClientDbWriterService {
     if (Number.isFinite(nextRetryAt)) this.retryTimer = setTimeout(() => { this.retryTimer = null; this.schedule(); }, Math.max(0, nextRetryAt - Date.now()));
   }
 
-  /** 关联每个 IPC 回执，超时保留失败而不重新编号或同步写入。 */
+  /** 关联原命令回执。计时器明显晚到时给消息循环一次有界的恢复机会。 */
   private request(command: ClientDbWriterCommand): Promise<WriterResult> {
     if (this.fatal) return Promise.reject(this.fatal);
-    const pending = deferred<WriterResult>();
-    const timer = setTimeout(() => this.fail(new Error("CLIENT_DB_WRITER_ACK_TIMEOUT")), this.timeoutMs);
+    const pending: WriterPending = deferred<WriterResult>();
+    const startedAt = performance.now();
+    const { commandId, type: commandType } = command;
+    const workspaceId = commandType === "commit" ? command.batch.workspaceId : "workspaceId" in command ? command.workspaceId : undefined;
+    const batchId = commandType === "commit" ? command.batch.batchId : "batchId" in command ? command.batchId : undefined;
+    const diagnosticFields = { requestId: commandId, parentRequestId: getSqliteDiagnosticContext().requestId,
+      pid: process.pid, writerEpoch: this.writerEpoch, commandType, workspaceId, batchId, timeoutMs: this.timeoutMs };
+    let graceMs = 0;
+    if (this.debugCommands) pending.trace = (phase, message) => logger.debug("event-writer", "writer command phase", {
+      ...diagnosticFields, phase, elapsedMs: Math.round(performance.now() - startedAt), graceMs,
+      workerStartedAt: message?.type === "commandStarted" ? message.workerStartedAt : undefined,
+      responseType: message?.type, workerElapsedMs: message?.workerElapsedMs,
+    });
+    /** 保留命令身份和超时阶段，诊断失败时合并原超时并沿现有故障入口退出。 */
+    const failTimeout = (graceMs: number, diagnosticFailure?: { cause: unknown }): void => {
+      const code = "CLIENT_DB_WRITER_ACK_TIMEOUT";
+      const fields = { ...diagnosticFields, code, graceMs, workerStarted: pending.workerStarted,
+        elapsedMs: Math.round(performance.now() - startedAt) };
+      const error = Object.assign(new Error(code), fields);
+      if (diagnosticFailure) {
+        this.fail(new AggregateError([error, diagnosticFailure.cause], code, { cause: error }));
+        return;
+      }
+      try { logger.error("event-writer", "writer acknowledgement timed out", fields); }
+      catch (cause) { this.fail(new AggregateError([error, cause], code, { cause: error })); return; }
+      this.fail(error);
+    };
+    let timer = setTimeout(() => {
+      const timerLagMs = Math.round(performance.now() - startedAt - this.timeoutMs);
+      if (timerLagMs < ACK_TIMER_LAG_THRESHOLD_MS) { failTimeout(0); return; }
+      graceMs = Math.min(this.timeoutMs, ACK_RECOVERY_GRACE_MS);
+      try {
+        logger.warn("event-writer", "writer acknowledgement timer delayed", {
+          ...diagnosticFields, code: "CLIENT_DB_WRITER_ACK_TIMER_DELAYED", timerLagMs, graceMs, workerStarted: pending.workerStarted,
+        });
+      } catch (cause) { failTimeout(0, { cause }); return; }
+      timer = setTimeout(() => failTimeout(graceMs), graceMs);
+    }, this.timeoutMs);
     this.pending.set(command.commandId, pending);
     this.pendingCommands.set(command.commandId, command);
-    try { this.worker.postMessage(command); }
+    try { pending.trace?.("dispatch"); }
+    catch (cause) { this.fail(new Error("CLIENT_DB_WRITER_COMMAND_DIAGNOSTIC_FAILED", { cause })); }
+    try { if (!this.fatal) this.worker.postMessage(command); }
     catch (cause) { this.fail(new Error("CLIENT_DB_WRITER_SEND_FAILED", { cause })); }
     return pending.promise.finally(() => { clearTimeout(timer); this.pending.delete(command.commandId); this.pendingCommands.delete(command.commandId); });
   }
@@ -538,6 +583,15 @@ export class ClientDbWriterService {
     }
     const pending = this.pending.get(message.commandId);
     if (!pending) { this.fail(new Error("CLIENT_DB_WRITER_RESPONSE_MISMATCH")); return; }
+    if (message.type === "commandStarted") {
+      if (!pending.trace || pending.workerStarted || !Number.isSafeInteger(message.workerStartedAt)) {
+        this.fail(new Error("CLIENT_DB_WRITER_PROTOCOL_INVALID")); return;
+      }
+      pending.workerStarted = true;
+    }
+    try { pending.trace?.(message.type === "commandStarted" ? "worker_started" : "ack_received", message); }
+    catch (cause) { this.fail(new Error("CLIENT_DB_WRITER_COMMAND_DIAGNOSTIC_FAILED", { cause })); return; }
+    if (message.type === "commandStarted") return;
     if (message.type === "failed") {
       if (!message.error || typeof message.error.code !== "string" || typeof message.error.message !== "string") { this.fail(new Error("CLIENT_DB_WRITER_PROTOCOL_INVALID")); return; }
       const original = Object.assign(new Error(message.error.message), message.error);

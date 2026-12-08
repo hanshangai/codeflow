@@ -435,12 +435,34 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
         }
       })().then(async () => {
         if (exitedTreePid === undefined) return;
+        const pid = exitedTreePid;
+        const startedAt = performance.now();
+        /** 进程树诊断失败独立报告，退出确认由实际查询结果裁定。 */
+        const trace = (phase: "checking" | "confirmed" | "failed", failureCode?: string, retryable?: boolean): void => {
+          try {
+            appendDesktopDiagnosticRecord(errorLogPath, "debug", { at: new Date().toISOString(),
+              event: "desktop_client_exit_tree", phase, requestId: state.requestId, releaseId: state.releaseId,
+              pid, shellPid: process.pid, platform: process.platform, timeoutMs: FORCE_STOP_TIMEOUT_MS,
+              elapsedMs: Math.round(performance.now() - startedAt), failureCode, retryable });
+          } catch (cause) {
+            console.error("[CLIENT_EXIT_TREE_DIAGNOSTIC_FAILED]", { requestId: state.requestId, pid, phase,
+              code: (cause as NodeJS.ErrnoException | null)?.code ?? "CLIENT_EXIT_TREE_DIAGNOSTIC_FAILED" });
+          }
+        };
+        trace("checking");
         try {
-          await confirmExitedClientTree(exitedTreePid);
+          await confirmExitedClientTree(pid);
         } catch (cause) {
           const code = "CLIENT_EXIT_TREE_UNCONFIRMED";
-          raise(fail(code, Object.assign(new AggregateError([cause], code), { code }), exitedTreePid));
+          const nativeError = cause as NodeJS.ErrnoException | null;
+          const retryable = nativeError?.code !== "CLIENT_EXIT_TREE_REMAINS";
+          const failureCode = typeof nativeError?.code === "string" && /^[A-Z][A-Z0-9_]{0,95}$/u.test(nativeError.code)
+            ? nativeError.code : nativeError?.code === null && (cause as { killed?: boolean }).killed
+              ? "CLIENT_EXIT_TREE_QUERY_TERMINATED" : "CLIENT_EXIT_TREE_QUERY_FAILED";
+          trace("failed", failureCode, retryable);
+          raise(fail(code, Object.assign(new AggregateError([cause], code), { code, retryable }), pid));
         }
+        trace("confirmed");
         exitedTreePid = undefined;
       });
       drainFlight = flight;
@@ -533,12 +555,13 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
   };
 }
 
-/** 根已退出时，仅核对仍可识别的进程；未知归属的 PID 不作强杀。 */
+/** 根已退出时核对仍可识别的进程，明确区分查询失败和实际残留。 */
 async function confirmExitedClientTree(pid: number): Promise<void> {
   const remaining = process.platform === "win32"
     ? (await processSnapshot({ known: [], timeoutMs: FORCE_STOP_TIMEOUT_MS })).filter(row => row.parentPid === pid)
     : (await unixProcessSnapshot(FORCE_STOP_TIMEOUT_MS)).filter(row => row.group === pid && !row.state.startsWith("Z"));
-  if (remaining.length) throw new Error("CLIENT_EXIT_TREE_REMAINS: " + remaining.map(row => row.pid).join(","));
+  if (remaining.length) throw Object.assign(new Error("CLIENT_EXIT_TREE_REMAINS: " + remaining.map(row => row.pid).join(",")),
+    { code: "CLIENT_EXIT_TREE_REMAINS" });
 }
 
 /** 查询 Unix 进程归属，只读 PID、父 PID、组号与进程状态。 */

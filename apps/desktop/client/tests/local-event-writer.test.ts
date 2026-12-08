@@ -66,6 +66,26 @@ test("发送请求的 DEBUG 诊断区分 Writer 排队、准入及执行结果",
   assert.doesNotMatch(JSON.stringify(entries()), /PRIVATE_RESULT/u);
 });
 
+test("Writer DEBUG 用同一命令编号关联派发、Worker 开始和原回执", async t => {
+  const f = fixture(t), Writer = await writerClass();
+  t.mock.method(logger, "isDebugEnabled", () => true);
+  const debug = t.mock.method(logger, "debug", () => {});
+  const writer = new Writer({ dbPath: f.dbPath, db: f.db, onFatalError(error) { throw error; } });
+  f.own(writer);
+  await writer.ready();
+  const input = batch(f.workspaceId, "trace-writer");
+  const receipt = await writer.submit(input);
+  await writer.completeIndexes(f.workspaceId, input.batchId, receipt.messages.length);
+  const records = debug.mock.calls.map(call => call.arguments[2] as Record<string, unknown>)
+    .filter(record => record?.batchId === input.batchId && record?.commandType === "commit");
+  assert.deepEqual(records.map(record => record.phase), ["dispatch", "worker_started", "ack_received"]);
+  assert.equal(new Set(records.map(record => record.requestId)).size, 1);
+  assert.ok(records.every(record => record.workspaceId === f.workspaceId && record.elapsedMs !== undefined));
+  assert.equal(typeof records[1]?.workerStartedAt, "number");
+  assert.equal(typeof records[2]?.workerElapsedMs, "number");
+  assert.doesNotMatch(JSON.stringify(records), /事件 0/u);
+});
+
 test("已提交回执发送失败属于Worker传输故障，重启恢复相同批次不重复写入", async t => {
   const f = fixture(t), Writer = await writerClass();
   const workerPath = path.join(f.root, "writer-ack-failure.cjs");
@@ -577,6 +597,54 @@ test("同工作区各回合轮转且回合内FIFO，连续积压不会挡住另�
   assert.deepEqual(order, ["a1", "b1", "a2", "a3"]);
 });
 
+for (const deliverAck of [true, false]) test(`事件循环长时间停顿后的 Writer 回执宽限有界（收到回执：${deliverAck}）`, async t => {
+  const f = fixture(t), Writer = await writerClass();
+  const failures: Error[] = [];
+  const writer = new Writer({ dbPath: f.dbPath, db: f.db, timeoutMs: 3_000, onFatalError(error) { failures.push(error); } });
+  await writer.ready();
+  f.own({ async close() {
+    t.mock.timers.reset();
+    if (failures.length) await assert.rejects(writer.close(), /CLIENT_DB_WRITER_ACK_TIMEOUT/u);
+    else await writer.close();
+  } });
+  const onMessage = (writer as any).onMessage.bind(writer);
+  let heldAck: unknown;
+  let signalAck!: () => void;
+  const ackReceived = new Promise<void>(resolve => { signalAck = resolve; });
+  t.mock.method(writer as any, "onMessage", (message: any) => {
+    if (message.type === "result" && message.receipt) {
+      heldAck = message;
+      signalAck();
+    } else onMessage(message);
+  });
+  let now = performance.now();
+  t.mock.method(performance, "now", () => now);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const input = batch(f.workspaceId, "delayed-ack");
+  const outcome = writer.submit(input).then(receipt => ({ receipt }), error => ({ error }));
+  await ackReceived;
+  now += 15 * 60_000;
+  t.mock.timers.tick(3_000);
+  assert.deepEqual(failures, [], "正常预算到期时先允许已排队的回执进入事件循环");
+  if (deliverAck) {
+    onMessage(heldAck);
+    const result = await outcome;
+    assert.ok("receipt" in result);
+    assert.equal(result.receipt.messages.length, 1);
+    await writer.completeIndexes(f.workspaceId, input.batchId, 1);
+    const row = await writer.withLegacyDatabase("verify-delayed-ack", () =>
+      f.db.forWorkspace(f.workspaceId).db.prepare("SELECT COUNT(*) AS count FROM raw_engine_events").get());
+    assert.deepEqual(row, { count: 1 });
+  } else {
+    now += 15 * 60_000;
+    t.mock.timers.tick(2_000);
+    const result = await outcome;
+    assert.ok("error" in result);
+    assert.equal(result.error.message, "CLIENT_DB_WRITER_ACK_TIMEOUT");
+    assert.equal(failures.length, 1);
+  }
+});
+
 test("提交ACK丢失后新Worker按原batch恢复，不重写正文", async t => {
   const f = fixture(t), Writer = await writerClass();
   const failures: Error[] = [];
@@ -589,7 +657,8 @@ test("提交ACK丢失后新Worker按原batch恢复，不重写正文", async t =
     onMessage(message);
   });
   const input = batch(f.workspaceId, "lost-ack");
-  await assert.rejects(first.submit(input), /CLIENT_DB_WRITER_ACK_TIMEOUT/u);
+  await assert.rejects(first.submit(input), { code: "CLIENT_DB_WRITER_ACK_TIMEOUT", commandType: "commit",
+    workspaceId: f.workspaceId, batchId: input.batchId, graceMs: 0 });
   await assert.rejects(first.close(), /CLIENT_DB_WRITER_ACK_TIMEOUT/u);
   assert.equal(failures.length, 1); assert.ok(committedSeq > 0);
   const recovered = new Writer({ dbPath: f.dbPath, db: f.db, onFatalError(error) { throw error; } }); f.own(recovered);

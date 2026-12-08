@@ -91,7 +91,7 @@ type DesktopErrorContext = {
   channel?: string; method?: string;
   updateRequestId?: string;
   registrationRequestId?: string;
-  clientRecovery?: { pid: number | null; exitCode: number | null; signal: string | null; attempt: number; stopReason?: string };
+  clientRecovery?: { pid: number | null; exitCode: number | null; signal: string | null; attempt: number; clientRequestId?: string | null; stopReason?: string };
 };
 
 let startupWindow: BrowserWindow | null = null;
@@ -501,6 +501,21 @@ if (process.versions.electron) {
   const startupRequestId = crypto.randomUUID();
   let shellStartupContext: Pick<DesktopErrorContext, "shellAttemptRequestId" | "continuationId" | "shellId" | "revision" | "phase"> | undefined;
   const logError = (error: unknown, context?: DesktopErrorContext): void => recordDesktopError(dataDir, error, context);
+  /** 记录壳收到的系统和页面信号，关联当时的 Client 实例。 */
+  const traceDesktopSignal = (event: "desktop_power" | "desktop_web_renderer", phase: string,
+    context?: { requestId: string; releaseId: string }): void => {
+    const runtime = application?.getRuntimeState();
+    try {
+      appendDesktopDiagnosticRecord(path.join(dataDir, "logs", "desktop-errors.jsonl"), "debug", {
+        at: new Date().toISOString(), event, phase, releaseId: context?.releaseId ?? runtime?.releaseId,
+        requestId: context?.requestId ?? runtime?.requestId, shellPid: process.pid,
+        clientRequestId: runtime?.requestId, clientPid: runtime?.pid, clientStatus: runtime?.status,
+      });
+    } catch (cause) {
+      console.error("[DESKTOP_SIGNAL_DIAGNOSTIC_FAILED]", { event, phase, requestId: context?.requestId ?? runtime?.requestId,
+        code: readDesktopErrorCode(cause, "DESKTOP_SIGNAL_DIAGNOSTIC_FAILED") });
+    }
+  };
   const showError = (error: unknown): void => showDesktopError(dataDir, "CodeFlow 操作失败", error);
   /** 应用级待办通知：点击先缓冲再广播，窗口重建后可由页面取走。 */
   const reminderNotifications = createReminderNotificationCenter({
@@ -942,6 +957,8 @@ if (process.versions.electron) {
               at: new Date().toISOString(), event: "desktop_web_renderer", outcome: "gone", ...webDiagnosticContext,
               reason: ["clean-exit", "abnormal-exit", "killed", "crashed", "oom", "launch-failed"].includes(details.reason)
                 ? details.reason : "unknown", exitCode: Number.isInteger(details.exitCode) ? details.exitCode : null }) + "\n"));
+            contents.on("unresponsive", () => traceDesktopSignal("desktop_web_renderer", "unresponsive", webDiagnosticContext));
+            contents.on("responsive", () => traceDesktopSignal("desktop_web_renderer", "responsive", webDiagnosticContext));
             contents.on("console-message", (_event, level, message, lineNumber, sourceId) => {
               if (level < 3) return;
               webConsoleErrorCount++;
@@ -1059,6 +1076,8 @@ if (process.versions.electron) {
       protocol.handle("codeflow", createDesktopWebHandler({
         getWebDir: () => webDir, onError: logError,
       }));
+      powerMonitor.on("suspend", () => traceDesktopSignal("desktop_power", "suspend"));
+      powerMonitor.on("resume", () => traceDesktopSignal("desktop_power", "resume"));
       try {
         await application.start();
         try {

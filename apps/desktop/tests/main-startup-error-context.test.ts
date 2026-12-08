@@ -100,10 +100,13 @@ function mainLogDeclarations(ast: ts.SourceFile): ts.VariableStatement[] {
 /** 执行真实main启动与日志分支；可选安装标记缺失，指定shellDirectory时读取实际壳元数据。 */
 async function startupFailure(options: { attempt?: object; error?: Error; beforeHeld?: boolean; ordinary?: boolean; expectedLogCount?: number;
   environmentOrigin?: string; installedOrigin?: string; originError?: Error; packaged?: boolean; maintenance?: boolean;
-  maintenanceRelease?: "active" | "baseline"; shellDirectory?: string; electronVersion?: string } = {}) {
+  maintenanceRelease?: "active" | "baseline"; shellDirectory?: string; electronVersion?: string; emitPowerEvents?: boolean } = {}) {
   const source = await fs.readFile(new URL("../src/main.ts", import.meta.url), "utf8");
   const ast = ts.createSourceFile("main.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-  const statements = [...mainLogDeclarations(ast), ...ast.statements.filter(statement => ts.isIfStatement(statement)
+  const startupWindowDeclaration = ast.statements.find(statement => ts.isVariableStatement(statement)
+    && statement.declarationList.declarations.some(declaration => declaration.name.getText(ast) === "startupWindow"));
+  assert.ok(startupWindowDeclaration);
+  const statements = [...mainLogDeclarations(ast), startupWindowDeclaration, ...ast.statements.filter(statement => ts.isIfStatement(statement)
     || ts.isFunctionDeclaration(statement) && statement.name?.text !== "assertNoDesktopClientProcess")];
   const compiled = ts.transpileModule(statements.map(statement => statement.getFullText(ast)).join("\n"),
     { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText;
@@ -114,8 +117,19 @@ async function startupFailure(options: { attempt?: object; error?: Error; before
   const error = options.error ?? Object.assign(new Error("permit rejected"), { code: "DESKTOP_SHELL_HANDOFF_PERMIT_NOT_COMMITTED" });
   const attempt = options.attempt ?? { requestId: attemptId, continuationId, target: { shellId: "candidate" }, revision: 17, phase: "handoff" };
   let shownResolve!: () => void;
+  const powerListeners = new Map<string, () => void>();
   const reported = new Promise<void>(resolve => { shownResolve = resolve; });
-  const application = { async start() { received.push(error); throw error; } };
+  const application = {
+    async start() {
+      if (options.emitPowerEvents) {
+        powerListeners.get("suspend")?.();
+        powerListeners.get("resume")?.();
+      }
+      received.push(error);
+      throw error;
+    },
+    getRuntimeState: () => ({ requestId: "client:current", releaseId: "fixture-release" }),
+  };
   vm.runInNewContext(compiled, {
     Error, AggregateError, Promise, Date, Object, Reflect, TextDecoder, path,
     currentDirectory: path.join(options.shellDirectory ?? path.resolve("desktop"), "dist"),
@@ -131,6 +145,7 @@ async function startupFailure(options: { attempt?: object; error?: Error; before
     app: { isPackaged: options.packaged ?? Boolean(options.maintenance), getPath: (name: string) => path.resolve(name), setPath() {}, setAppUserModelId() {},
       requestSingleInstanceLock: () => true, on() {}, whenReady: () => Promise.resolve(), getVersion: () => options.electronVersion ?? "test",
       exit(code: number) { exits.push(code); } },
+    powerMonitor: { on(event: string, listener: () => void) { powerListeners.set(event, listener); } },
     protocol: { registerSchemesAsPrivileged() {}, handle() {} },
     // 单独记录菜单调用，确保正常启动恰好以 null 清除一次原生菜单。
     Menu: { setApplicationMenu(...args: unknown[]) { menuCalls.push(args); } },
@@ -155,6 +170,7 @@ async function startupFailure(options: { attempt?: object; error?: Error; before
     createDesktopApplication: (input: { configuredServerOrigin?: string; shellVersion: string }) => {
       applicationOrigins.push(input.configuredServerOrigin); applicationShellVersions.push(input.shellVersion); return application;
     },
+    createReminderNotificationCenter: () => ({ show() {}, takeClick() { return null; }, acknowledgeClick() {} }),
     DesktopStartupCleanupError, snapshotShellHandoffErrorContext, describeUserFacingError,
     DesktopMaintenanceStartupError,
     readDesktopMaintenanceStartup: async () => { if (options.maintenanceRelease) return null; throw error; },
@@ -166,6 +182,7 @@ async function startupFailure(options: { attempt?: object; error?: Error; before
     assertDesktopMaintenanceStartup: async () => undefined, persistDesktopStorageLocation: async () => undefined,
     prepareDesktopReinstall: async () => null,
     verifyDesktopStorageLocation: async () => undefined,
+    appendDesktopDiagnosticRecord: (_file: string, level: string, record: object) => { logs.push({ ...record, level }); },
     appendDesktopStartupDiagnostic: (_directory: string, line: string) => { logs.push(JSON.parse(line)); },
   });
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -174,7 +191,7 @@ async function startupFailure(options: { attempt?: object; error?: Error; before
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(menuCalls, [[null]]);
   assert.equal(logs.length, options.expectedLogCount ?? 1); assert.equal(shown.length, 1);
-  return { log: logs[0], exits, shown, titles, received, error, origins, applicationOrigins, shellOrigins, applicationShellVersions, captureShellVersions };
+  return { log: logs[0], logs, exits, shown, titles, received, error, origins, applicationOrigins, shellOrigins, applicationShellVersions, captureShellVersions };
 }
 
 for (const packaged of [false, true]) test(`main uses its adjacent shell package version instead of Electron: packaged=${packaged}`, async t => {
@@ -185,6 +202,15 @@ for (const packaged of [false, true]) test(`main uses its adjacent shell package
   await fs.writeFile(path.join(shellDirectory, "package.json"), JSON.stringify({ version }), "utf8");
   const f = await startupFailure({ ordinary: true, packaged, shellDirectory, electronVersion: "45.0.0" });
   assert.deepEqual(f.applicationShellVersions, [version]); assert.deepEqual(f.captureShellVersions, [version]);
+});
+
+test("挂起和唤醒的 DEBUG 日志关联当前 Client 请求号", async () => {
+  const { logs } = await startupFailure({ emitPowerEvents: true, expectedLogCount: 3 });
+  const records = logs.filter(record => record.event === "desktop_power");
+  assert.deepEqual(records.map(({ phase, level, shellPid, clientRequestId }) => ({ phase, level, shellPid, clientRequestId })), [
+    { phase: "suspend", level: "debug", shellPid: 1, clientRequestId: "client:current" },
+    { phase: "resume", level: "debug", shellPid: 1, clientRequestId: "client:current" },
+  ]);
 });
 
 for (const metadata of ['{}', '{"version":45}', '{"version":"bad version"}', '{broken', Buffer.from([0xc3, 0x28])]) {

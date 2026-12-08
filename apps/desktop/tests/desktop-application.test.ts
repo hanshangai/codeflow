@@ -1310,16 +1310,21 @@ async function clientRecoveryFixture(t: test.TestContext) {
   const f = await fixture(t);
   const runtimes: Array<{ crash: (expected?: boolean) => void; runtime: ClientRuntime; entry: string }> = [];
   const diagnostics: string[] = [];
+  const recoveryClientRequestIds: Array<string | null> = [];
   let bridge!: DesktopBridgeApi;
   const controls = { drain: async () => {}, ready: async () => {}, receipt: async () => {}, calls: 0 };
   f.host.registerBridge = value => { bridge = value; return () => {}; };
-  const host: DesktopHost = { ...f.host, onClientRecovery: state => { diagnostics.push(state.phase); } };
+  const host: DesktopHost = { ...f.host, onClientRecovery: state => {
+    diagnostics.push(state.phase);
+    recoveryClientRequestIds.push(state.clientRequestId);
+  } };
   const app = createDesktopApplication({ dataDir: f.dataDir, initialReleaseDir: f.dataDir, host, reportReceipt: () => controls.receipt(),
     createRuntime(entry, _release, _startup, onExit) {
       let exited = false;
+      const requestId = `client-${runtimes.length}`;
       const runtime: ClientRuntime = { ...f.runtime,
         start: async () => { controls.calls++; }, waitReady: () => controls.ready(), drain: () => controls.drain(),
-        snapshot: () => ({ ...f.runtime.snapshot(), ...(exited ? { status: 'failed' as const } : {}) }),
+        snapshot: () => ({ ...f.runtime.snapshot(), requestId, ...(exited ? { status: 'failed' as const } : {}) }),
         request: async () => ({ status: 200, body: { ok: true } }),
       };
       runtimes.push({ entry, runtime, crash(expected = false) { exited = true; onExit?.({ exitCode: 0, signal: null, expected }); } });
@@ -1328,11 +1333,11 @@ async function clientRecoveryFixture(t: test.TestContext) {
   });
   await app.start();
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
-  return { app, f, controls, diagnostics, runtimes, bridge };
+  return { app, f, controls, diagnostics, runtimes, bridge, recoveryClientRequestIds };
 }
 
 test('an unexpected zero exit relaunches the same Client after backoff', async t => {
-  const { app, controls, diagnostics, runtimes, bridge } = await clientRecoveryFixture(t);
+  const { app, controls, diagnostics, runtimes, bridge, recoveryClientRequestIds } = await clientRecoveryFixture(t);
   runtimes[0]!.crash();
   t.mock.timers.tick(1_999);
   assert.equal(controls.calls, 1);
@@ -1341,6 +1346,7 @@ test('an unexpected zero exit relaunches the same Client after backoff', async t
   assert.equal(controls.calls, 2);
   assert.equal(runtimes[1]!.entry, runtimes[0]!.entry);
   assert.equal(diagnostics.at(-1), 'ready');
+  assert.deepEqual(recoveryClientRequestIds, ["client-0", "client-0", "client-0"]);
   assert.equal((await bridge.request({ method: 'workspaces.list' })).status, 200);
   await app.exit();
 });
@@ -1436,6 +1442,35 @@ test('unconfirmed Client cleanup blocks recovery before spawning', async t => {
   assert.equal(diagnostics.at(-1), 'failed');
   assert.equal(controls.calls, 1);
   await assert.rejects(app.exit(), /fixture cleanup failure/u);
+});
+
+for (const queryFailures of [1, 3]) test(`旧 Client 进程树查询失败后有界重查（${queryFailures} 次）`, async t => {
+  const { app, controls, diagnostics, runtimes, bridge } = await clientRecoveryFixture(t);
+  let checks = 0;
+  controls.drain = async () => {
+    if (++checks <= queryFailures) throw Object.assign(new Error("CLIENT_EXIT_TREE_UNCONFIRMED"), {
+      code: "CLIENT_EXIT_TREE_UNCONFIRMED", retryable: true,
+    });
+  };
+  runtimes[0]!.crash();
+  for (const delay of [2_000, 5_000, 15_000].slice(0, queryFailures + 1)) {
+    t.mock.timers.tick(delay - 1);
+    assert.equal(controls.calls, 1, "确认前不能启动新 Client");
+    t.mock.timers.tick(1);
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+  if (queryFailures === 1) {
+    assert.deepEqual(diagnostics, ["waiting", "retrying", "starting", "ready"]);
+    assert.equal(checks, 2);
+    assert.equal(controls.calls, 2);
+  } else {
+    t.mock.timers.tick(30_000);
+    assert.deepEqual(diagnostics, ["waiting", "retrying", "retrying", "failed"]);
+    assert.equal(checks, 3);
+    assert.equal(controls.calls, 1);
+    assert.match(JSON.stringify(await bridge.request({ method: "workspaces.list" })), /DESKTOP_CLIENT_RECOVERY_FAILED/u);
+  }
+  await app.exit();
 });
 
 test('a crash waits for receipt delivery to release the lifecycle', { timeout: 5_000 }, async t => {

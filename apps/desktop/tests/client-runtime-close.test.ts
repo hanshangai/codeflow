@@ -41,6 +41,7 @@ test("drain retains the child owner until close and rejects a successor after ex
 });
 
 test("a crashed Client cannot hand off while its worker is still alive after close", { timeout: 25_000 }, async t => {
+  t.mock.property(process, "env", { ...process.env, CODEFLOWAI_LOG_LEVEL: "debug" });
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "cf-client-orphan-"));
   const entry = path.join(dataDir, "client.cjs");
   let workerPid: number | undefined;
@@ -62,11 +63,16 @@ test("a crashed Client cannot hand off while its worker is still alive after clo
   workerPid = Number(await fs.readFile(path.join(dataDir, "worker.pid"), "utf8"));
   assert.ok(Number.isSafeInteger(workerPid) && workerPid > 0);
   assert.equal(process.kill(workerPid, 0), true);
-  await assert.rejects(runtime.drain(1_000, { force: true }), /CLIENT_EXIT_TREE_UNCONFIRMED/u);
+  await assert.rejects(runtime.drain(1_000, { force: true }), { code: "CLIENT_EXIT_TREE_UNCONFIRMED", retryable: false });
   await assert.rejects(runtime.start(), /CLIENT_EXIT_TREE_UNCONFIRMED/u);
   process.kill(workerPid);
   workerPid = undefined;
   await runtime.drain(1_000, { force: true });
+  const lines = (await fs.readFile(path.join(dataDir, "logs", "desktop-runtime-errors.jsonl"), "utf8")).trim().split("\n");
+  const checks = lines.map(line => JSON.parse(line)).filter(record => record.event === "desktop_client_exit_tree");
+  assert.deepEqual(checks.map(record => record.phase), ["checking", "failed", "checking", "confirmed"]);
+  assert.ok(checks.every(record => record.level === "debug" && record.requestId === runtime.snapshot().requestId));
+  assert.equal(checks[1]?.failureCode, "CLIENT_EXIT_TREE_REMAINS");
 });
 
 test("drain called after exit only waits for the original close without sending shutdown", async t => {

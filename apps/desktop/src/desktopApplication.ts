@@ -42,7 +42,8 @@ type CombinedUpdateDiscovery = { resource: { manifest: DownloadedRelease['manife
   combined: { shellVersion: string; installer: CombinedDesktopInstaller | null } | null };
 type ClientExitFacts = { exitCode: number | null; signal: string | null; expected: boolean };
 type ClientTarget = { releaseDir: string; expectedRelease?: ClientRuntimeExpectation };
-type ClientRecovery = { runtime: ClientRuntime; requestId: string; facts: ClientExitFacts; pid: number | null; releaseId: string | null };
+type ClientRecovery = { runtime: ClientRuntime; requestId: string; clientRequestId: string | null;
+  facts: ClientExitFacts; pid: number | null; releaseId: string | null };
 type ClientRecoveryDiagnostic = Omit<ClientRecovery, "runtime" | "facts"> & ClientExitFacts & {
   phase: "waiting" | "starting" | "retrying" | "ready" | "failed" | "cancelled";
   attempt: number; error?: unknown; stopReason?: string;
@@ -589,10 +590,10 @@ export function createDesktopApplication(input: {
     clientReadyAt = Date.now();
   };
 
-  /** 将恢复状态发送给宿主，保留最初退出的 PID、版本与原因。 */
+  /** 将恢复状态发送给宿主，关联最初退出的运行时请求号、PID 和版本。 */
   function reportClientRecovery(recovery: ClientRecovery, phase: ClientRecoveryDiagnostic["phase"], error?: unknown, stopReason?: string): void {
-    const { requestId, pid, releaseId, facts } = recovery;
-    input.host.onClientRecovery?.({ ...facts, requestId, pid, releaseId, phase, attempt: recoveryAttempts, error, stopReason });
+    const { requestId, clientRequestId, pid, releaseId, facts } = recovery;
+    input.host.onClientRecovery?.({ ...facts, requestId, clientRequestId, pid, releaseId, phase, attempt: recoveryAttempts, error, stopReason });
     tray?.setClientRecovery?.(phase);
   }
 
@@ -614,8 +615,8 @@ export function createDesktopApplication(input: {
       || stoppingUpdates || shellOwner || shellDrainedRuntime === exited) return;
     if (clientReadyAt !== undefined && Date.now() - clientReadyAt >= CLIENT_RECOVERY_STABLE_MS) recoveryAttempts = 0;
     clientReadyAt = undefined;
-    const { pid, releaseId } = exited.snapshot();
-    clientRecovery = { runtime: exited, requestId: crypto.randomUUID(), facts, pid, releaseId: releaseId ?? currentReleaseId };
+    const { pid, releaseId, requestId: clientRequestId } = exited.snapshot();
+    clientRecovery = { runtime: exited, requestId: crypto.randomUUID(), clientRequestId, facts, pid, releaseId: releaseId ?? currentReleaseId };
     if (recoveryAttempts >= CLIENT_RECOVERY_DELAYS_MS.length) {
       recoveryExhausted = true;
       reportClientRecovery(clientRecovery, "failed", new Error("DESKTOP_CLIENT_RECOVERY_EXHAUSTED"));
@@ -650,7 +651,7 @@ export function createDesktopApplication(input: {
     recoveryTimer.unref?.();
   }
 
-  /** 复用原交接入口，只有旧运行时已收口且许可有效才启动同一资源。 */
+  /** 复用原交接入口。仅进程树查询失败可消耗一次恢复机会后重查。 */
   async function recoverClient(pending: ClientRecovery): Promise<void> {
     operation = "recovering";
     let starting = false;
@@ -686,6 +687,11 @@ export function createDesktopApplication(input: {
         return;
       }
       pending.runtime = runtime;
+      const failure = error as { code?: string; retryable?: boolean } | null;
+      if (!starting && failure?.code === "CLIENT_EXIT_TREE_UNCONFIRMED" && failure.retryable === true) {
+        recoveryAttempts++;
+        cleanupFailed = false;
+      }
       recoveryExhausted = cleanupFailed || recoveryAttempts >= CLIENT_RECOVERY_DELAYS_MS.length;
       reportClientRecovery(pending, recoveryExhausted ? "failed" : "retrying", error);
     }

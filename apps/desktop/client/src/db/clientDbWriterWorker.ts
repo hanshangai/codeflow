@@ -12,6 +12,7 @@ import { CLIENT_DB_WRITER_PROTOCOL_VERSION, type ClientDbWriterCommand, type Cli
 
 if (!parentPort) throw new Error("CLIENT_DB_WRITER_PARENT_REQUIRED");
 const port = parentPort;
+const debugCommands = (workerData as ClientDbWriterWorkerData | undefined)?.debugCommands === true;
 let db: ClientDb | null = null;
 let persistence: ReturnType<typeof createLocalEventPersistence> | null = null;
 let closed = false;
@@ -51,9 +52,12 @@ function handleCommand(command: ClientDbWriterCommand): void {
     batchId: scope && typeof scope === "object" && "batchId" in scope ? scope.batchId : undefined }, () => executeCommand(command));
 }
 
-/** 原命令仍独占同一同步阶段，诊断只继承当前上下文、不新增数据库调度。 */
+/** 执行原命令，DEBUG 时在响应通道记录开始和执行耗时。 */
 function executeCommand(command: ClientDbWriterCommand): void {
   if (closed) return;
+  const startedAt = debugCommands ? performance.now() : 0;
+  if (debugCommands) port.postMessage({ type: "commandStarted", commandId: command.commandId,
+    workerStartedAt: Date.now() } satisfies ClientDbWriterMessage);
   let response: ClientDbWriterMessage;
   try {
     if (!command || typeof command.commandId !== "string" || !command.commandId || !db || !persistence) throw new Error("CLIENT_DB_WRITER_PROTOCOL_INVALID");
@@ -94,7 +98,7 @@ function executeCommand(command: ClientDbWriterCommand): void {
       response = { type: "closed", commandId: command.commandId };
     } else throw new Error("CLIENT_DB_WRITER_PROTOCOL_INVALID");
   } catch (cause) { response = { type: "failed", commandId: command.commandId, error: failure(cause, command) }; }
-  post(response);
+  post(debugCommands ? { ...response, workerElapsedMs: Math.round(performance.now() - startedAt) } : response);
   if (response.type === "closed") port.close();
 }
 
