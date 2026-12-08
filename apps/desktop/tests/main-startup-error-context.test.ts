@@ -100,7 +100,8 @@ function mainLogDeclarations(ast: ts.SourceFile): ts.VariableStatement[] {
 /** 执行真实main启动与日志分支；可选安装标记缺失，指定shellDirectory时读取实际壳元数据。 */
 async function startupFailure(options: { attempt?: object; error?: Error; beforeHeld?: boolean; ordinary?: boolean; expectedLogCount?: number;
   environmentOrigin?: string; installedOrigin?: string; originError?: Error; packaged?: boolean; maintenance?: boolean;
-  maintenanceRelease?: "active" | "baseline"; shellDirectory?: string; electronVersion?: string; emitPowerEvents?: boolean } = {}) {
+  maintenanceRelease?: "active" | "baseline"; shellDirectory?: string; electronVersion?: string; emitPowerEvents?: boolean;
+  platform?: "win32" | "darwin" } = {}) {
   const source = await fs.readFile(new URL("../src/main.ts", import.meta.url), "utf8");
   const ast = ts.createSourceFile("main.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   const startupWindowDeclaration = ast.statements.find(statement => ts.isVariableStatement(statement)
@@ -113,11 +114,13 @@ async function startupFailure(options: { attempt?: object; error?: Error; before
   const logs: any[] = [], shown: string[] = [], titles: string[] = [], exits: number[] = [], received: unknown[] = [];
   const menuCalls: unknown[][] = [];
   const applicationShellVersions: string[] = [], captureShellVersions: string[] = [];
+  const platform = options.platform ?? (options.maintenance ? "win32" : "linux");
+  const powerListeners = new Map<string, () => void>();
   const origins: Array<{ directory: string; environment: string | undefined }> = [], applicationOrigins: unknown[] = [], shellOrigins: unknown[] = [];
+  let startupStageStart: ((facts: { requestId: string; stage: string }) => void) | undefined;
   const error = options.error ?? Object.assign(new Error("permit rejected"), { code: "DESKTOP_SHELL_HANDOFF_PERMIT_NOT_COMMITTED" });
   const attempt = options.attempt ?? { requestId: attemptId, continuationId, target: { shellId: "candidate" }, revision: 17, phase: "handoff" };
   let shownResolve!: () => void;
-  const powerListeners = new Map<string, () => void>();
   const reported = new Promise<void>(resolve => { shownResolve = resolve; });
   const application = {
     async start() {
@@ -125,6 +128,7 @@ async function startupFailure(options: { attempt?: object; error?: Error; before
         powerListeners.get("suspend")?.();
         powerListeners.get("resume")?.();
       }
+      startupStageStart?.({ requestId: "application:current", stage: "正在启动本地服务…" });
       received.push(error);
       throw error;
     },
@@ -134,7 +138,7 @@ async function startupFailure(options: { attempt?: object; error?: Error; before
     Error, AggregateError, Promise, Date, Object, Reflect, TextDecoder, path,
     currentDirectory: path.join(options.shellDirectory ?? path.resolve("desktop"), "dist"),
     process: { versions: { electron: "test" }, env: { CODEFLOWAI_DESKTOP_SERVER_ORIGIN: options.environmentOrigin },
-      resourcesPath: path.resolve('installed-resources'), platform: options.maintenance ? "win32" : "linux",
+      resourcesPath: path.resolve('installed-resources'), platform,
       execPath: path.resolve("installation/CodeFlowAI.exe"), pid: 1, ppid: 2,
       argv: options.maintenance ? [path.resolve("installation/CodeFlowAI.exe"), "--codeflow-uninstall-maintenance", "nsis:audit", "keep", "--resume-pending"] : [] },
     crypto: { randomUUID: () => startupId },
@@ -148,7 +152,7 @@ async function startupFailure(options: { attempt?: object; error?: Error; before
     powerMonitor: { on(event: string, listener: () => void) { powerListeners.set(event, listener); } },
     protocol: { registerSchemesAsPrivileged() {}, handle() {} },
     // 单独记录菜单调用，确保正常启动恰好以 null 清除一次原生菜单。
-    Menu: { setApplicationMenu(...args: unknown[]) { menuCalls.push(args); } },
+    Menu: { buildFromTemplate: (template: unknown) => JSON.parse(JSON.stringify(template)), setApplicationMenu(...args: unknown[]) { menuCalls.push(args); } },
     dialog: { showErrorBox(title: string, message: string) { titles.push(title); shown.push(message); shownResolve(); } },
     readCandidateShellHealthRequest: () => null, DESKTOP_WEB_ENTRY: "codeflow://desktop/", createDesktopWebHandler: () => ({}),
     assertTrustedReleaseKeys: () => ({}),
@@ -167,7 +171,8 @@ async function startupFailure(options: { attempt?: object; error?: Error; before
       return options.ordinary || options.maintenanceRelease ? { kind: "ordinary" } : { kind: "held-candidate", attempt };
     },
     createShellHandoffContinuation: () => ({ continuation: {}, dispose() {}, started: async () => undefined }),
-    createDesktopApplication: (input: { configuredServerOrigin?: string; shellVersion: string }) => {
+    createDesktopApplication: (input: { configuredServerOrigin?: string; shellVersion: string; host: { onStartupStageStart?: typeof startupStageStart } }) => {
+      startupStageStart = input.host.onStartupStageStart;
       applicationOrigins.push(input.configuredServerOrigin); applicationShellVersions.push(input.shellVersion); return application;
     },
     createReminderNotificationCenter: () => ({ show() {}, takeClick() { return null; }, acknowledgeClick() {} }),
@@ -179,20 +184,30 @@ async function startupFailure(options: { attempt?: object; error?: Error; before
     resolveActiveRelease: async () => { if (options.maintenanceRelease === "active") throw error; return null; },
     resolveBaselineRelease: async () => { throw error; },
     resolveDesktopStorageLocation: async () => ({ dataDir: path.resolve("userData/runtime"), clientId: "client-original", deviceId: "device-original" }),
+    rebindDesktopInstallRoot: async () => undefined,
     assertDesktopMaintenanceStartup: async () => undefined, persistDesktopStorageLocation: async () => undefined,
     prepareDesktopReinstall: async () => null,
     verifyDesktopStorageLocation: async () => undefined,
-    appendDesktopDiagnosticRecord: (_file: string, level: string, record: object) => { logs.push({ ...record, level }); },
     appendDesktopStartupDiagnostic: (_directory: string, line: string) => { logs.push(JSON.parse(line)); },
+    appendDesktopDiagnosticRecord: (_file: string, level: string, record: object) => { logs.push({ ...record, level }); },
   });
   let timer: ReturnType<typeof setTimeout> | undefined;
   try { await Promise.race([reported, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("MAIN_ERROR_NOT_REPORTED")), 1000); })]); }
   finally { if (timer) clearTimeout(timer); }
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(menuCalls, [[null]]);
+  assert.deepEqual(menuCalls, platform === "darwin" ? [[[{ role: "appMenu" }, { role: "editMenu" }, { role: "windowMenu" }]]] : [[null]]);
   assert.equal(logs.length, options.expectedLogCount ?? 1); assert.equal(shown.length, 1);
   return { log: logs[0], logs, exits, shown, titles, received, error, origins, applicationOrigins, shellOrigins, applicationShellVersions, captureShellVersions };
 }
+
+test("挂起和唤醒的 DEBUG 日志关联当前 Client 请求号", async () => {
+  const { logs } = await startupFailure({ emitPowerEvents: true, expectedLogCount: 3 });
+  const records = logs.filter(record => record.event === "desktop_power");
+  assert.deepEqual(records.map(({ phase, level, shellPid, clientRequestId }) => ({ phase, level, shellPid, clientRequestId })), [
+    { phase: "suspend", level: "debug", shellPid: 1, clientRequestId: "client:current" },
+    { phase: "resume", level: "debug", shellPid: 1, clientRequestId: "client:current" },
+  ]);
+});
 
 for (const packaged of [false, true]) test(`main uses its adjacent shell package version instead of Electron: packaged=${packaged}`, async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "main-shell-version-"));
@@ -202,15 +217,6 @@ for (const packaged of [false, true]) test(`main uses its adjacent shell package
   await fs.writeFile(path.join(shellDirectory, "package.json"), JSON.stringify({ version }), "utf8");
   const f = await startupFailure({ ordinary: true, packaged, shellDirectory, electronVersion: "45.0.0" });
   assert.deepEqual(f.applicationShellVersions, [version]); assert.deepEqual(f.captureShellVersions, [version]);
-});
-
-test("挂起和唤醒的 DEBUG 日志关联当前 Client 请求号", async () => {
-  const { logs } = await startupFailure({ emitPowerEvents: true, expectedLogCount: 3 });
-  const records = logs.filter(record => record.event === "desktop_power");
-  assert.deepEqual(records.map(({ phase, level, shellPid, clientRequestId }) => ({ phase, level, shellPid, clientRequestId })), [
-    { phase: "suspend", level: "debug", shellPid: 1, clientRequestId: "client:current" },
-    { phase: "resume", level: "debug", shellPid: 1, clientRequestId: "client:current" },
-  ]);
 });
 
 for (const metadata of ['{}', '{"version":45}', '{"version":"bad version"}', '{broken', Buffer.from([0xc3, 0x28])]) {
@@ -259,7 +265,7 @@ test('main invalid installed configuration fails before shell facts with a Chine
   assert.match(f.shown[0] ?? "", /更新配置无效/u);
 });
 
-/** 执行真实更新错误回调及其窗口/通知闭包，只替换磁盘、弹框与不支持通知的平台边界。 */
+/** 执行真实更新错误回调，替换磁盘、原生弹框和系统通知边界。 */
 async function updateErrorBoundary(failFirstWrite?: Error) {
   const source = await fs.readFile(new URL("../src/main.ts", import.meta.url), "utf8");
   const ast = ts.createSourceFile("main.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
@@ -278,22 +284,32 @@ async function updateErrorBoundary(failFirstWrite?: Error) {
     { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText;
   const callbackCode = ts.transpileModule(`const updateError = ${callback.getText(ast)};`,
     { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText;
-  const logs: any[] = [], shown: string[] = [];
+  const logs: any[] = [], shown: string[] = [], notices: Array<{ title: string; body: string }> = [], logFailures: unknown[] = [];
   let writes = 0;
   const context = vm.createContext({ Error, AggregateError, WeakSet, Date, Object, Reflect, path,
     dataDir: path.resolve("main-log-fixture"), snapshotShellHandoffErrorContext, describeUserFacingError,
     crypto: { randomUUID: () => startupId },
-    fs: { mkdirSync() {}, appendFileSync(_file: string, line: string) {
+    appendDesktopDiagnosticRecord(_file: string, level: string, row: object) {
       if (writes++ === 0 && failFirstWrite) throw failFirstWrite;
-      logs.push(JSON.parse(line));
-    } },
+      logs.push(JSON.parse(JSON.stringify({ ...row, level })));
+    },
+    appendDesktopStartupDiagnostic(_directory: string, line: string) { logs.push(JSON.parse(line)); },
+    app: { isPackaged: true },
+    process: { resourcesPath: path.resolve("main-log-resources") },
+    fs: { statSync: () => ({ isFile: () => true }) },
+    console: { error: (_code: string, error: unknown) => logFailures.push(error) },
     dialog: { showErrorBox(_title: string, message: string) { shown.push(message); } },
-    Notification: { isSupported: () => false },
+    Notification: class {
+      static isSupported() { return true; }
+      constructor(private readonly notice: { title: string; body: string }) {}
+      show() { notices.push(this.notice); }
+    },
   });
   vm.runInContext(compiled + callbackCode, context);
-  return { logs, shown,
+  return { logs, shown, notices, logFailures,
     update: vm.runInContext("updateError", context) as (error: unknown, details: { requestId: string; deviceId: string; logOnly?: boolean }) => void,
-    show: vm.runInContext("showDesktopError", context) as (dataDir: string, title: string, error: unknown) => void };
+    show: vm.runInContext("showDesktopError", context) as (dataDir: string, title: string, error: unknown,
+      details?: { requestId: string; errorCode: string; startupDiagnostic: boolean; startupStage: string }) => void };
 }
 
 test("main prelogs an update failure without showing a dialog", async () => {
@@ -304,34 +320,36 @@ test("main prelogs an update failure without showing a dialog", async () => {
   assert.equal(f.logs[0].errorCode, "DESKTOP_SHELL_OPERATION_FAILED"); assert.deepEqual(f.logs[0].causeCodes, ["DESKTOP_SHELL_OPERATION_FAILED"]);
 });
 
-test("更新网络失败弹框解释证书原因，原始代码和请求仍保留在日志", async () => {
+test("更新网络失败发出非阻塞通知，证书错误码和请求保留在日志", async () => {
   const f = await updateErrorBoundary();
   const tls = Object.assign(new Error("certificate failure"), { code: "UNABLE_TO_VERIFY_LEAF_SIGNATURE" });
   const error = Object.assign(new Error("DESKTOP_UPDATE_TRANSPORT_FAILED", { cause: new TypeError("fetch failed", { cause: tls }) }),
     { code: "DESKTOP_UPDATE_TRANSPORT_FAILED" });
   f.update(error, { requestId: "update:certificate", deviceId: "device:original" });
-  assert.match(f.shown[0]!, /证书/);
-  assert.doesNotMatch(f.shown[0]!, /DESKTOP_|UNABLE_TO_VERIFY|fetch failed/);
+  assert.equal(f.shown.length, 0);
+  assert.match(f.notices[0]!.body, /查看诊断/u);
+  assert.doesNotMatch(f.notices[0]!.body, /DESKTOP_|UNABLE_TO_VERIFY|fetch failed/u);
   assert.equal(f.logs[0].errorCode, error.code);
   assert.equal(f.logs[0].requestId, "update:certificate");
   assert.ok(f.logs[0].causeCodes.includes(tls.code));
 });
 
-test("聚合故障弹框不泄露错误代码且说明日志写入失败", async () => {
-  const f = await updateErrorBoundary(new Error("DESKTOP_ERROR_LOG_WRITE_FAILED"));
+test("更新日志写入失败保留原始写入错误并继续发出非阻塞通知", async () => {
+  const writeError = new Error("DESKTOP_ERROR_LOG_WRITE_FAILED");
+  const f = await updateErrorBoundary(writeError);
   f.update(new Error("DESKTOP_UPDATE_TRANSPORT_FAILED"), { requestId: "update:log", deviceId: "device:original" });
-  assert.match(f.shown[0]!, /连接|网络/);
-  assert.match(f.shown[0]!, /日志/);
-  assert.doesNotMatch(f.shown[0]!, /DESKTOP_/);
+  assert.deepEqual(f.logFailures, [writeError]);
+  assert.equal(f.shown.length, 0);
+  assert.match(f.notices[0]!.body, /查看诊断/u);
 });
 
 test("main shows a prelogged same error without writing another log", async () => {
   const f = await updateErrorBoundary(), error = Object.assign(new Error("original"), { code: "DESKTOP_SHELL_OPERATION_FAILED" });
   const details = { requestId: "prearm:original", deviceId: "device:original" };
   f.update(error, { ...details, logOnly: true }); f.update(error, details);
-  assert.equal(f.logs.length, 1); assert.equal(f.shown.length, 1);
+  assert.equal(f.logs.length, 1); assert.equal(f.notices.length, 1);
   f.show(path.resolve("main-log-fixture"), "later", error);
-  assert.equal(f.logs.length, 1); assert.equal(f.shown.length, 2);
+  assert.equal(f.logs.length, 1); assert.equal(f.shown.length, 1);
 });
 
 test("main logs a new recovery error after prelogging its original cause", async () => {
@@ -341,23 +359,68 @@ test("main logs a new recovery error after prelogging its original cause", async
   const failure = Object.assign(new Error("recovery", { cause: new AggregateError([original, cleanup]) }), { code: "DESKTOP_SHELL_OPERATION_FAILED" });
   const details = { requestId: "prearm:original", deviceId: "device:original" };
   f.update(original, { ...details, logOnly: true }); f.update(failure, details);
-  assert.equal(f.logs.length, 2); assert.equal(f.shown.length, 1);
+  assert.equal(f.logs.length, 2); assert.equal(f.notices.length, 1);
   assert.ok(f.logs[1].causeCodes.includes(original.code)); assert.ok(f.logs[1].causeCodes.includes(cleanup.code));
 });
 
+test("startup failure retains its stage even if the same error was already logged", async () => {
+  const f = await updateErrorBoundary();
+  const error = new Error("CLIENT_READY_TIMEOUT");
+  f.update(error, { requestId: "update:original", deviceId: "device:original", logOnly: true });
+  f.show(path.resolve("main-log-fixture"), "CodeFlow 启动失败", error, {
+    requestId: startupId, errorCode: "DESKTOP_STARTUP_FAILED", startupDiagnostic: true, startupStage: "application_start",
+  });
+  assert.equal(f.logs.length, 2);
+  assert.equal(f.logs[1].requestId, startupId);
+  assert.equal(f.logs[1].startupStage, "application_start");
+  assert.deepEqual(f.logs[1].causeDetails, [{ name: "Error", message: "CLIENT_READY_TIMEOUT" }]);
+});
+
+for (const platform of ["win32", "darwin"] as const) test(`main startup failure logs its stage and safe native error details on ${platform}`, async () => {
+  const error = Object.assign(new Error("Failed to open C:\\Users\\alice\\CodeFlow\\runtime.db token=private"), {
+    code: "ENOENT", errno: -4058, syscall: "open",
+  });
+  const f = await startupFailure({ ordinary: true, error, platform });
+  assert.equal(f.log.startupStage, "application_start");
+  assert.equal(f.log.startupRequestId, startupId);
+  assert.equal(f.log.applicationStartupStage, "正在启动本地服务…");
+  assert.equal(f.log.applicationStartupRequestId, "application:current");
+  assert.equal(f.log.clientStartupRequestId, "client:current");
+  assert.equal(f.log.releaseId, "fixture-release");
+  assert.equal(f.log.shellVersion, "7.8.9-fixture");
+  assert.equal(f.log.deviceId, "device-original");
+  assert.deepEqual(f.log.causeDetails, [{ name: "Error", code: "ENOENT", errno: -4058, syscall: "open" }]);
+  assert.doesNotMatch(JSON.stringify(f.log), /alice|CodeFlow|private/u);
+});
+
+test("startup failure records its own request without evaluating error accessors", async () => {
+  let reads = 0;
+  const error = new Error("CLIENT_READY_TIMEOUT");
+  const accessor = { get() { reads++; throw new Error("GETTER_EVALUATED"); } };
+  Object.defineProperties(error, { code: accessor, requestId: accessor });
+  const f = await startupFailure({ ordinary: true, error });
+  assert.equal(reads, 0);
+  assert.equal(f.log.requestId, startupId);
+  assert.equal(f.log.errorCode, "DESKTOP_STARTUP_FAILED");
+  assert.deepEqual(f.log.causeDetails, [{ name: "Error", message: "CLIENT_READY_TIMEOUT" }]);
+});
+
 test("main keeps ordinary repeated error logging outside prelog deduplication", async () => {
-  const f = await updateErrorBoundary(), error = new Error("ordinary"), details = { requestId: "ordinary:error", deviceId: "device:original" };
-  f.update(error, details); f.update(error, details);
+  const f = await updateErrorBoundary(), error = new Error("ordinary");
+  f.show(path.resolve("main-log-fixture"), "ordinary", error);
+  f.show(path.resolve("main-log-fixture"), "ordinary", error);
   assert.equal(f.logs.length, 2); assert.equal(f.shown.length, 2);
 });
 
-test("main propagates failed prelogging and only deduplicates a successful retry", async () => {
+test("main only deduplicates a successful prelog", async () => {
   const writeError = new Error("write failed"), f = await updateErrorBoundary(writeError), error = new Error("original");
   const details = { requestId: "prearm:original", deviceId: "device:original" };
-  assert.throws(() => f.update(error, { ...details, logOnly: true }), cause => cause === writeError);
+  f.update(error, { ...details, logOnly: true });
+  assert.deepEqual(f.logFailures, [writeError]);
   assert.equal(f.logs.length, 0); assert.equal(f.shown.length, 0);
   f.update(error, { ...details, logOnly: true }); assert.equal(f.logs.length, 1); assert.equal(f.shown.length, 0);
-  f.update(error, details); assert.equal(f.logs.length, 1); assert.equal(f.shown.length, 1);
+  f.show(path.resolve("main-log-fixture"), "later", error);
+  assert.equal(f.logs.length, 1); assert.equal(f.shown.length, 1);
 });
 
 test("held startup failure logs its original startup ID and verified shell correlation", async () => {

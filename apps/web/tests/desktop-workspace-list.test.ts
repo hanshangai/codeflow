@@ -40,6 +40,23 @@ test("桌面联网列表合并已加入共享入口并保留本地托管标记�
   assert.deepEqual(f.calls, ["local", "https://cloud.test/api/workspaces?currentWorkspaceId=shared%3Ajoined"]);
 });
 
+test("Server 权威列表移除工作区时不保留本机过期入口", async t => {
+  const f = fixture(t);
+  const deleted = { ...local, id: "desktop:deleted" as WorkspaceSummary["id"], title: "已删除" };
+  f.bridge.request = async () => ({ status: 200, body: { ok: true, workspaces: [deleted, local] } });
+  t.mock.method(globalThis, "fetch", async () => new Response(JSON.stringify({
+    ok: true,
+    workspaces: [local],
+    workspaceListAuthoritative: true,
+    activeClientCount: 1,
+    workspaceListSuccessCount: 1,
+    workspaceListFailureCount: 0,
+  })));
+  const result = await listWorkspaces(online);
+  assert.equal(result.ok, true);
+  if (result.ok) assert.deepEqual(result.workspaces.map(workspace => workspace.id), [local.id]);
+});
+
 for (const ctx of [{ ...online, sessionToken: null }, { ...online, webSessionId: null }]) {
   test(`桌面未登录或云连接断开时仍独立读取本地：${ctx.sessionToken === null ? "logout" : "offline"}`, async t => {
     const f = fixture(t);
@@ -55,6 +72,123 @@ test("云端没有本机投影时，合并列表仍保留 IPC 的本地工作区
   const result = await listWorkspaces(online);
   assert.equal(result.ok, true);
   if (result.ok) assert.deepEqual(result.workspaces, [local, shared]);
+});
+
+test("桌面断网时只刷新本机目录，当前共享工作区的名称仍可查到", async t => {
+  const f = fixture(t);
+  setActivePinia(createPinia());
+  const config = useConfigStore(), store = useWorkspacesStore();
+  config.serverWsOrigin = online.serverWsOrigin;
+  config.sessionToken = online.sessionToken;
+  config.webSessionId = online.webSessionId;
+  config.workspaceId = shared.id;
+  t.mock.method(globalThis, "fetch", async () => new Response(JSON.stringify({ ok: true,
+    workspaces: [{ ...shared, entryStatus: "available" }],
+  })));
+  await store.refresh(online);
+  assert.equal(store.byId.get(shared.id)?.title, shared.title);
+
+  config.setConnectionStatus("reconnecting");
+  await store.refresh({ ...online, webSessionId: null });
+  assert.equal(config.workspaceId, shared.id);
+  assert.equal(store.byId.get(shared.id)?.title, shared.title);
+  assert.equal(store.byId.get(shared.id)?.entryStatus, "host_offline");
+  assert.deepEqual(f.calls, ["local", "local"]);
+
+  config.webSessionId = "web-reconnected";
+  t.mock.method(globalThis, "fetch", async () => new Response(JSON.stringify({ ok: true, workspaces: [] })));
+  await store.refresh({ ...online, webSessionId: config.webSessionId });
+  assert.equal(store.byId.has(shared.id), false, "云端新目录缺少该条目时不保留旧缓存");
+});
+
+test("本机目录刷新不重新拼回另一台机器的本地工作区", async t => {
+  fixture(t);
+  setActivePinia(createPinia());
+  const config = useConfigStore(), store = useWorkspacesStore();
+  const remote = { ...local, id: "other:workspace" as WorkspaceSummary["id"] };
+  config.serverWsOrigin = online.serverWsOrigin;
+  config.sessionToken = online.sessionToken;
+  config.webSessionId = online.webSessionId;
+  config.workspaceId = remote.id;
+  t.mock.method(globalThis, "fetch", async () => new Response(JSON.stringify({ ok: true, workspaces: [remote] })));
+  await store.refresh(online);
+
+  config.setConnectionStatus("reconnecting");
+  await store.refresh({ ...online, webSessionId: null });
+  assert.equal(store.byId.has(remote.id), false);
+
+  config.sessionToken = "another-session";
+  await store.refresh({ ...online, sessionToken: config.sessionToken, webSessionId: null });
+  assert.equal(store.byId.has(remote.id), false);
+});
+
+test("本机目录刷新完成前切换工作区，不沿旧选择拼接缓存", async t => {
+  const f = fixture(t);
+  setActivePinia(createPinia());
+  const config = useConfigStore(), store = useWorkspacesStore();
+  config.serverWsOrigin = online.serverWsOrigin;
+  config.sessionToken = online.sessionToken;
+  config.webSessionId = online.webSessionId;
+  config.workspaceId = shared.id;
+  t.mock.method(globalThis, "fetch", async () => new Response(JSON.stringify({ ok: true, workspaces: [shared] })));
+  await store.refresh(online);
+
+  let release!: (response: Awaited<ReturnType<typeof f.bridge.request>>) => void;
+  f.bridge.request = () => new Promise(resolve => { release = resolve; });
+  const refreshing = store.refresh({ ...online, webSessionId: null });
+  config.workspaceId = local.id;
+  release({ status: 200, body: { ok: true, workspaces: [local] } });
+  await refreshing;
+  assert.equal(store.byId.has(shared.id), false);
+  assert.equal(config.workspaceId, local.id);
+});
+
+test("桌面重连时启动云端目录读取，旧的本机读取完成后不能覆盖结果", async t => {
+  const f = fixture(t);
+  setActivePinia(createPinia());
+  const config = useConfigStore(), store = useWorkspacesStore();
+  config.serverWsOrigin = online.serverWsOrigin;
+  config.sessionToken = online.sessionToken;
+  config.workspaceId = local.id;
+  const request = f.bridge.request;
+  let release!: (response: Awaited<ReturnType<typeof request>>) => void;
+  f.bridge.request = () => new Promise(resolve => { release = resolve; });
+  const offline = store.refresh({ ...online, webSessionId: null });
+  assert.ok(release);
+
+  f.bridge.request = request;
+  config.webSessionId = online.webSessionId;
+  const reconnected = store.refresh(online);
+  release({ status: 200, body: { ok: true, workspaces: [local] } });
+  await Promise.all([offline, reconnected]);
+  assert.equal(store.byId.get(shared.id)?.title, shared.title);
+  assert.equal(f.calls.filter(call => call !== "local").length, 1);
+});
+
+test("桌面重连后不复用上一条云连接发起的目录请求", async t => {
+  fixture(t);
+  setActivePinia(createPinia());
+  const config = useConfigStore(), store = useWorkspacesStore();
+  config.serverWsOrigin = online.serverWsOrigin;
+  config.sessionToken = online.sessionToken;
+  config.webSessionId = online.webSessionId;
+  config.workspaceId = shared.id;
+  let release!: (response: Response) => void, started!: () => void;
+  const ready = new Promise<void>(resolve => { started = resolve; });
+  t.mock.method(globalThis, "fetch", async () => {
+    started();
+    return new Promise<Response>(resolve => { release = resolve; });
+  });
+  const old = store.refresh(online);
+  await ready;
+
+  config.setConnectionStatus("reconnecting");
+  config.webSessionId = "web-reconnected";
+  t.mock.method(globalThis, "fetch", async () => new Response(JSON.stringify({ ok: true, workspaces: [shared] })));
+  const reconnected = store.refresh({ ...online, webSessionId: config.webSessionId });
+  release(new Response(JSON.stringify({ ok: true, workspaces: [] })));
+  await Promise.all([old, reconnected]);
+  assert.equal(store.byId.get(shared.id)?.title, shared.title);
 });
 
 test("首次启动显式仅读本机时，已有云会话也不等待账号列表", async t => {

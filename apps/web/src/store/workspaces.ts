@@ -33,7 +33,7 @@ import {
 } from "../api/workspaces";
 import { useConfigStore } from "./config";
 import { captureAccountSession } from "./account";
-import { parseSharedWorkspaceSelectionId, resolveWorkspaceSelectionAfterRefresh, workspaceIdsReferToSameWorkspace } from "../utils/workspaceId";
+import { isSharedWorkspaceSummary, parseSharedWorkspaceSelectionId, resolveWorkspaceSelectionAfterRefresh, workspaceIdMatchesCurrentSelection, workspaceIdsReferToSameWorkspace } from "../utils/workspaceId";
 
 export type WorkspacesState = {
   workspaces: WorkspaceSummary[];
@@ -75,10 +75,12 @@ export function pickInitialWorkspaceIdByCreatedAt(workspaces: Array<Pick<Workspa
 
 let workspacesRefreshTask: {
   scopeKey: string;
+  desktopWebSessionId: string | null;
   owner: ReturnType<typeof captureAccountSession>;
   controller: AbortController;
   promise: Promise<void>;
 } | null = null;
+const accountDirectoryOwners = new WeakMap<object, ReturnType<typeof captureAccountSession>>();
 
 /** workspace 列表（数据源：Client SQLite，经由 Server 转发）。 */
 export const useWorkspacesStore = defineStore("workspaces", {
@@ -183,7 +185,7 @@ export const useWorkspacesStore = defineStore("workspaces", {
       });
     },
 
-    /** 刷新目录；首次本机启动可独立读取，提交前复核取消和账号归属。 */
+    /** 按实际读取范围刷新目录；本机目录不能移除同账号当前的远端入口。 */
     async refresh(
       ctx: ApiRequestContext,
       opts?: { signal?: AbortSignal; scopeKey?: string; silent?: boolean; localOnly?: boolean },
@@ -191,12 +193,16 @@ export const useWorkspacesStore = defineStore("workspaces", {
       const config = useConfigStore();
       const currentWorkspaceId = String(config.workspaceId ?? "").trim();
       const scopeKey = (opts?.scopeKey ?? buildWorkspacesRefreshScopeKey(ctx, currentWorkspaceId)) + (opts?.localOnly ? ":local" : "");
+      const desktop = config.isDesktop;
+      const desktopWebSessionId = desktop && !opts?.localOnly && ctx.sessionToken?.trim() ? ctx.webSessionId ?? null : null;
+      const includesAccountDirectory = !desktop || Boolean(desktopWebSessionId);
       // 已有缓存时后台刷新不切换全局 loading，避免每次进入面板都闪一次加载态。
       const silent = Boolean(opts?.silent) && this.lastLoadedAt > 0;
       const owner = captureAccountSession(config, ctx);
       const existing = workspacesRefreshTask;
       if (existing) {
-        if (existing.scopeKey === scopeKey && existing.owner.isCurrentResponse()) return existing.promise;
+        if (existing.scopeKey === scopeKey && existing.desktopWebSessionId === desktopWebSessionId
+          && existing.owner.isCurrentResponse()) return existing.promise;
         existing.controller.abort(createCancelledRequestError("scope-change"));
       }
 
@@ -227,9 +233,19 @@ export const useWorkspacesStore = defineStore("workspaces", {
           throwIfRequestCancelled(controller.signal);
           if (!res.ok) { owner.assertResponseCurrent(); throw createApiResultError(res); }
           assertRefreshOwner();
-          this.workspaces = res.workspaces;
-          this.lastLoadedAt = Date.now();
           const latestWorkspaceId = String(config.workspaceId ?? "").trim();
+          const cachedSelection = !includesAccountDirectory && ctx.sessionToken && ctx.sessionToken === config.sessionToken
+            && accountDirectoryOwners.get(this)?.isCurrentResponse()
+            ? this.byId.get(latestWorkspaceId as WorkspaceId) : undefined;
+          const cachedShared = cachedSelection ? isSharedWorkspaceSummary(cachedSelection) : false;
+          const keepCachedSelection = latestWorkspaceId === currentWorkspaceId && cachedSelection && cachedShared
+            && !res.workspaces.some(workspace => workspaceIdMatchesCurrentSelection(latestWorkspaceId, workspace.id));
+          this.workspaces = keepCachedSelection
+            ? [...res.workspaces, cachedShared && cachedSelection.entryStatus === "available"
+              ? { ...cachedSelection, entryStatus: "host_offline" } : cachedSelection]
+            : res.workspaces;
+          if (desktop && includesAccountDirectory) accountDirectoryOwners.set(this, owner);
+          this.lastLoadedAt = Date.now();
           const authoritativeCandidates = Boolean(
             res.workspaceListAuthoritative
             && Number(res.activeClientCount ?? 0) === Number(res.workspaceListSuccessCount ?? 0)
@@ -283,7 +299,7 @@ export const useWorkspacesStore = defineStore("workspaces", {
         }
       })();
 
-      workspacesRefreshTask = { scopeKey, owner, controller, promise: task };
+      workspacesRefreshTask = { scopeKey, desktopWebSessionId, owner, controller, promise: task };
       return task;
     },
 

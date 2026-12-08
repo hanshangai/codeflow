@@ -88,6 +88,9 @@ type DesktopErrorContext = {
   releaseId?: string | null; recoveredReleaseId?: string;
   maintenanceRequestId?: string; clientId?: string | null; oldDeviceId?: string | null; nextDeviceId?: string; mode?: string; maintenancePhase?: string;
   startupDiagnostic?: boolean; maintenanceStage?: string;
+  startupStage?: string; applicationStartupStage?: string;
+  startupRequestId?: string; applicationStartupRequestId?: string; clientStartupRequestId?: string | null;
+  shellVersion?: string;
   channel?: string; method?: string;
   updateRequestId?: string;
   registrationRequestId?: string;
@@ -499,6 +502,9 @@ if (process.versions.electron) {
   let maintenanceBrowserTimeout: Error | undefined;
   let pendingOpen = false;
   const startupRequestId = crypto.randomUUID();
+  let startupStage = "electron_ready";
+  let applicationStartup: { requestId: string; stage: string } | undefined;
+  let startupShellVersion: string | undefined, startupDeviceId: string | undefined;
   let shellStartupContext: Pick<DesktopErrorContext, "shellAttemptRequestId" | "continuationId" | "shellId" | "revision" | "phase"> | undefined;
   const logError = (error: unknown, context?: DesktopErrorContext): void => recordDesktopError(dataDir, error, context);
   /** 记录壳收到的系统和页面信号，关联当时的 Client 实例。 */
@@ -613,7 +619,9 @@ if (process.versions.electron) {
     // Windows 通知按 AUMID 关联开始菜单快捷方式；必须在 ready 前固定。
     if (process.platform === "win32") app.setAppUserModelId("ai.codeflow.codeflowai");
     void app.whenReady().then(async () => {
+      startupStage = "shell_switch_ready";
       await confirmShellSwitchReady(process.argv);
+      startupStage = "application_configuration";
       // 无边框窗口不需要原生菜单栏；macOS 保留最小系统菜单以维持 Cmd+Q/复制粘贴。
       if (process.platform === "darwin") {
         // 不挂载默认菜单：默认菜单会向用户暴露 Reload 与 DevTools。
@@ -664,6 +672,7 @@ if (process.versions.electron) {
         lifecycleRunning = false; quitAllowed = true; app.exit(0); return;
       }
       if (maintenanceRequest) maintenanceStage = "storage";
+      startupStage = "storage_location";
       let location = maintenanceStartup?.kind === "authorized" ? maintenanceStartup.location
         : await resolveDesktopStorageLocation({ userDataDir, installRoot,
           configuredDataDir: maintenanceRequest ? undefined : process.env.CODEFLOWAI_DESKTOP_DATA_DIR,
@@ -672,6 +681,7 @@ if (process.versions.electron) {
       if (process.platform === "darwin" || installationMarker) await rebindDesktopInstallRoot(location);
       currentLocation = location;
       dataDir = location.dataDir;
+      startupDeviceId = location.deviceId ?? undefined;
       if (maintenanceStartup?.kind === "authorized") {
         await assertNoDesktopClientProcess(userDataDir, dataDir, installRoot);
         // 空认证目录的授权补完必须在本进程首次D13读取前，后续仍由原D13判准入。
@@ -696,6 +706,7 @@ if (process.versions.electron) {
         fs.unlinkSync(installationMarker.file);
       }
       // macOS 不使用 Windows 壳交接；其他入口先核对唯一 attempt。
+      startupStage = "shell_handoff";
       const handoffInput = { executablePath: process.execPath, pid: process.pid, parentPid: process.ppid, dataDir,
         userDataDir, sessionDataDir, argv: process.argv, channel: process };
       if (maintenanceRequest) maintenanceStage = "handoff";
@@ -735,6 +746,7 @@ if (process.versions.electron) {
             { errorCode: "DESKTOP_SHELL_RECOVERY_ABANDONED", requestId: abandon.requestId ?? startupRequestId });
         }
       }
+      startupStage = "release_selection";
       const startup = app.isPackaged && process.platform === "win32" ? await resolveVersionedShellStartup(process.execPath) : null;
       if (quitAllowed) return;
       // 仅未打包 dev 可指定已签名基线资源目录，供升级应用测试；打包态始终使用安装资源。
@@ -802,6 +814,7 @@ if (process.versions.electron) {
           }, cause);
         }
       }
+      startupStage = "reinstall_recovery";
       const reinstall = handoffStartup.kind === "ordinary" ? await prepareDesktopReinstall({ userDataDir, location }) : null;
       if (quitAllowed) return;
       if (reinstall) {
@@ -830,6 +843,7 @@ if (process.versions.electron) {
           }, cause);
         }
       }
+      startupStage = "storage_validation";
       await assertDesktopMaintenanceStartup({ userDataDir, location });
       if (quitAllowed) return;
       if (handoffStartup.kind === "held-candidate") {
@@ -842,12 +856,14 @@ if (process.versions.electron) {
       }
       if (quitAllowed) return;
       /** 本地联调显式关闭更新检查；生产不设置该变量，保持原更新链路。 */
+      startupStage = "application_configuration";
       const updatesDisabled = /^(?:1|true)$/iu.test(String(process.env.CODEFLOWAI_DESKTOP_DISABLE_UPDATES ?? "").trim());
       const configuredServerOrigin = updatesDisabled ? undefined
         : readInstalledUpdateOrigin(releaseResourcesDir, process.env.CODEFLOWAI_DESKTOP_SERVER_ORIGIN);
       const unsignedLocal = readUnsignedLocalMarker();
       if (unsignedLocal) console.warn(JSON.stringify({ code: "DESKTOP_UNSIGNED_LOCAL_BASELINE_SKIPPED", requestId: startupRequestId }));
-      const shellVersion = readRunningShellVersion();
+      startupShellVersion = readRunningShellVersion();
+      const shellVersion = startupShellVersion;
       // 存储位置确定后建立会话标记并安装崩溃钩子；补报只在本次启动完成后进行。
       const capture = createDesktopCrashCapture({
         dataDir, app, shellVersion,
@@ -888,6 +904,7 @@ if (process.versions.electron) {
       const handoff = handoffStartup.kind === "held-candidate" ? createShellHandoffContinuation({ startup: handoffStartup,
         getMainFrame: () => ({ loaded: loadedFrame, trusted: !!normalWindow && !normalWindow.isDestroyed()
           && normalWindow.webContents.mainFrame.url === normalWindow.webContents.getURL() && isTrustedDesktopUrl(normalWindow.webContents.mainFrame.url, webEntry) }) }) : undefined;
+      startupStage = "application_create";
       application = createDesktopApplication({
         dataDir, initialReleaseDir, shellVersion, requireBaseline: app.isPackaged && !unsignedLocal,
         ...(!app.isPackaged && devReleaseResourcesDir ? { baselineReleaseDir: devReleaseResourcesDir } : {}),
@@ -913,7 +930,10 @@ if (process.versions.electron) {
           });
         } : undefined,
         crashJournal: capture.journal,
-        onRuntimeFacts: facts => capture.updateRuntimeFacts(facts),
+        onRuntimeFacts: facts => {
+          startupDeviceId = facts.deviceId;
+          capture.updateRuntimeFacts(facts);
+        },
         onClientExit: facts => capture.reportClientExit(facts),
         onShutdown: () => capture.expectExit(),
         shellUpdate: startup && configuredServerOrigin ? {
@@ -937,6 +957,8 @@ if (process.versions.electron) {
               });
             }
             const contents = normalWindow.webContents;
+            contents.on("unresponsive", () => traceDesktopSignal("desktop_web_renderer", "unresponsive", webDiagnosticContext));
+            contents.on("responsive", () => traceDesktopSignal("desktop_web_renderer", "responsive", webDiagnosticContext));
             contents.on("did-start-navigation", (_event, url, _inPlace, isMainFrame) => {
               if (isMainFrame) {
                 webConsoleErrorCount = 0;
@@ -957,8 +979,6 @@ if (process.versions.electron) {
               at: new Date().toISOString(), event: "desktop_web_renderer", outcome: "gone", ...webDiagnosticContext,
               reason: ["clean-exit", "abnormal-exit", "killed", "crashed", "oom", "launch-failed"].includes(details.reason)
                 ? details.reason : "unknown", exitCode: Number.isInteger(details.exitCode) ? details.exitCode : null }) + "\n"));
-            contents.on("unresponsive", () => traceDesktopSignal("desktop_web_renderer", "unresponsive", webDiagnosticContext));
-            contents.on("responsive", () => traceDesktopSignal("desktop_web_renderer", "responsive", webDiagnosticContext));
             contents.on("console-message", (_event, level, message, lineNumber, sourceId) => {
               if (level < 3) return;
               webConsoleErrorCount++;
@@ -988,6 +1008,7 @@ if (process.versions.electron) {
             receivedBytes: facts.receivedBytes, totalBytes: facts.totalBytes, diagnostic: facts.diagnostic })}\n`),
           onStartupStage: facts => appendDesktopStartupDiagnostic(dataDir, `${JSON.stringify({ at: new Date().toISOString(),
             event: "desktop_startup_stage", requestId: facts.requestId, stage: facts.stage, durationMs: facts.durationMs })}\n`),
+          onStartupStageStart: facts => { applicationStartup = facts; },
           onMigrationError: error => showDesktopError(dataDir, "CodeFlow 退出失败", error,
             { errorCode: readDesktopErrorCode(error, "DESKTOP_EXIT_FAILED"), requestId: startupRequestId }),
           /** 先导航展示页面，已有本地启动任务与页面资源使用各自的等待预算。 */
@@ -1079,7 +1100,9 @@ if (process.versions.electron) {
       powerMonitor.on("suspend", () => traceDesktopSignal("desktop_power", "suspend"));
       powerMonitor.on("resume", () => traceDesktopSignal("desktop_power", "resume"));
       try {
+        startupStage = "application_start";
         await application.start();
+        startupStage = "storage_location_commit";
         try {
           if (application.getRuntimeState().status !== "ready") {
             throw Object.assign(new Error("DESKTOP_STORAGE_RUNTIME_NOT_READY"), { code: "DESKTOP_STORAGE_RUNTIME_NOT_READY" });
@@ -1099,10 +1122,12 @@ if (process.versions.electron) {
       catch (cause) {
         handoff?.dispose();
         // 启动页或迁移页主动退出由 application.exit 清理，真实错误仍向上传递。
-        if (["MIGRATION_STOPPED", "DESKTOP_STARTUP_STOPPED"].includes(String((cause as { code?: unknown } | null)?.code))) return;
+        if (["MIGRATION_STOPPED", "DESKTOP_STARTUP_STOPPED"].includes(readDesktopErrorCode(cause, ""))) return;
         throw cause;
       }
+      startupStage = "startup_update_recovery";
       if (await application.resumeStartupUpdate()) return;
+      startupStage = "ready";
       if (pendingOpen) { pendingOpen = false; application.openWindow(); }
       if (application.updateFailureFailure) {
         const failure = application.updateFailureFailure;
@@ -1123,9 +1148,13 @@ if (process.versions.electron) {
       } : maintenanceRequest ? { maintenanceRequestId: maintenanceRequest.requestId, mode: maintenanceRequest.mode,
         clientId: maintenanceRecord?.clientId, oldDeviceId: maintenanceRecord?.oldDeviceId,
         nextDeviceId: maintenanceRecord?.nextDeviceId, maintenancePhase: maintenanceRecord?.phase } : undefined;
+      const runtime = application?.getRuntimeState();
+      const errorRequestId = error && typeof error === "object" ? Object.getOwnPropertyDescriptor(error, "requestId")?.value : undefined;
       const errorContext: DesktopErrorContext = { ...shellStartupContext, ...maintenance, startupDiagnostic: true, maintenanceStage,
-        errorCode: readDesktopErrorCode(error, "DESKTOP_STARTUP_FAILED"), requestId: typeof error?.requestId === "string"
-          && /^[A-Za-z0-9][A-Za-z0-9._:+-]{0,127}$/u.test(error.requestId) ? error.requestId : startupRequestId };
+        startupStage, startupRequestId, applicationStartupStage: applicationStartup?.stage, applicationStartupRequestId: applicationStartup?.requestId,
+        shellVersion: startupShellVersion, deviceId: startupDeviceId, releaseId: runtime?.releaseId, clientStartupRequestId: runtime?.requestId,
+        errorCode: readDesktopErrorCode(error, "DESKTOP_STARTUP_FAILED"), requestId: typeof errorRequestId === "string"
+          && /^[A-Za-z0-9][A-Za-z0-9._:+-]{0,127}$/u.test(errorRequestId) ? errorRequestId : startupRequestId };
       showDesktopError(userDataDir, maintenanceRequest ? "CodeFlow 卸载失败" : "CodeFlow 启动失败", error, errorContext);
       if (app.isPackaged && (process.platform === "win32" || process.platform === "darwin")
         && !lifecycleRequest && !maintenanceRequest && !(error instanceof DesktopStartupCleanupError)
@@ -1521,9 +1550,9 @@ function showDesktopError(dataDir: string, title: string, error: unknown, contex
     : message);
 }
 
-/** 保留安全错误上下文；仅已成功预记录的同一对象跳过重复写入。 */
+/** 保留启动阶段证据。普通错误已按同一对象预记录时跳过重复写入。 */
 function recordDesktopError(dataDir: string, error: unknown, context?: DesktopErrorContext): void {
-  if (error instanceof Error && preloggedDesktopErrors.has(error)) return;
+  if (!context?.startupDiagnostic && error instanceof Error && preloggedDesktopErrors.has(error)) return;
   const filePath = path.join(dataDir, "logs", "desktop-errors.jsonl");
   const safe = snapshotShellHandoffErrorContext(error);
   const record = {
@@ -1534,17 +1563,21 @@ function recordDesktopError(dataDir: string, error: unknown, context?: DesktopEr
     clientRecovery: context?.clientRecovery,
     shellAttemptRequestId: context?.shellAttemptRequestId, continuationId: context?.continuationId,
     shellId: context?.shellId ?? safe.shellId, revision: context?.revision ?? safe.revision, phase: context?.phase ?? safe.phase, installerRequestId: safe.installerRequestId,
-    rootCause: safe.causeCodes[0], causeCodes: safe.causeCodes, diagnostic: safe.diagnostic, processIdentityConflicts: safe.processIdentityConflicts,
+    rootCause: safe.causeCodes[0], causeCodes: safe.causeCodes, causeDetails: context?.startupDiagnostic ? safe.causeDetails : undefined,
+    diagnostic: safe.diagnostic, processIdentityConflicts: safe.processIdentityConflicts,
     inventoryFailures: safe.inventoryFailures,
     maintenanceRequestId: context?.maintenanceRequestId, clientId: context?.clientId, oldDeviceId: context?.oldDeviceId, nextDeviceId: context?.nextDeviceId,
     mode: context?.mode, maintenancePhase: context?.maintenancePhase, maintenanceStage: context?.maintenanceStage,
+    startupStage: context?.startupStage, applicationStartupStage: context?.applicationStartupStage,
+    startupRequestId: context?.startupRequestId, applicationStartupRequestId: context?.applicationStartupRequestId,
+    clientStartupRequestId: context?.clientStartupRequestId, shellVersion: context?.shellVersion,
   };
   if (context?.startupDiagnostic) appendDesktopStartupDiagnostic(dataDir, JSON.stringify({ ...record, level: "error" }), { bypassLevel: true });
   else appendDesktopDiagnosticRecord(filePath, "error", record, { bypassLevel: true });
 }
 
-/** 错误码只取结构化短码，未知错误使用所属边界给定的固定码。 */
+/** 只读取自有数据属性中的结构化短码，未知原因沿用边界错误码。 */
 function readDesktopErrorCode(error: unknown, fallback = "DESKTOP_UPDATE_CHECK_FAILED"): string {
-  const code = error && typeof error === "object" ? (error as { code?: unknown }).code : undefined;
+  const code = error && typeof error === "object" ? Object.getOwnPropertyDescriptor(error, "code")?.value : undefined;
   return typeof code === "string" && /^[A-Z][A-Z0-9_]{0,63}$/u.test(code) ? code : fallback;
 }

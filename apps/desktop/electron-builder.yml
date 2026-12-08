@@ -27,6 +27,7 @@ nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
   runAfterFinish: true
+  license: LICENSE
   include: build/installer.nsh
 win:
   icon: build/icon.ico

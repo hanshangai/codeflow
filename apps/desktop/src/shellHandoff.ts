@@ -92,11 +92,13 @@ export async function retireShellUpdateAttempt(input: StartupInput & { installat
 
 /** 主进程日志只投影稳定上下文、短码和已核诊断；不执行访问器或记录进程正文。 */
 export function snapshotShellHandoffErrorContext(input: unknown): {
-  requestId?: string; shellId?: string; revision?: number; phase?: string; installerRequestId?: string; causeCodes: string[]; diagnostic?: Record<string, unknown>;
+  requestId?: string; shellId?: string; revision?: number; phase?: string; installerRequestId?: string; causeCodes: string[];
+  causeDetails: Array<{ name: string; code?: string; message?: string; errno?: number; syscall?: string }>;
+  diagnostic?: Record<string, unknown>;
   processIdentityConflicts?: ReturnType<typeof identityConflictDiagnostic>[];
   inventoryFailures?: ReturnType<typeof inventoryFailureDiagnostic>[];
 } {
-  const result: ReturnType<typeof snapshotShellHandoffErrorContext> = { causeCodes: [] };
+  const result: ReturnType<typeof snapshotShellHandoffErrorContext> = { causeCodes: [], causeDetails: [] };
   const pending = [input], seen = new Set<unknown>();
   /** 仅自有数据属性可进入安全投影，不求值异常对象上自报的 getter。 */
   const own = (value: unknown, key: string): unknown => value && typeof value === "object" ? Object.getOwnPropertyDescriptor(value, key)?.value : undefined;
@@ -112,6 +114,20 @@ export function snapshotShellHandoffErrorContext(input: unknown): {
     }
     const code = own(value, "code"), safeCode = typeof code === "string" && /^[A-Z][A-Z0-9_]{0,95}$/u.test(code) ? code : value === undefined ? "UNDEFINED" : value instanceof Error ? "ERROR" : "NON_ERROR";
     if (!result.causeCodes.includes(safeCode)) result.causeCodes.push(safeCode);
+    if (value instanceof Error && result.causeDetails.length < 8) {
+      const message = safeStartupErrorMessage(own(value, "message"));
+      const errno = own(value, "errno"), syscall = own(value, "syscall");
+      const detail = {
+        name: value instanceof AggregateError ? "AggregateError" : value instanceof TypeError ? "TypeError"
+          : value instanceof SyntaxError ? "SyntaxError" : value instanceof RangeError ? "RangeError" : "Error",
+        ...(typeof code === "string" && safeCode === code ? { code } : {}),
+        ...(message ? { message } : {}),
+        ...(Number.isSafeInteger(errno) && (errno as number) >= -1_000_000 && (errno as number) <= 1_000_000 ? { errno: errno as number } : {}),
+        ...(typeof syscall === "string" && startupDiagnosticSyscalls.has(syscall) ? { syscall } : {}),
+      };
+      if (!result.causeDetails.some(item => item.name === detail.name && item.code === detail.code && item.message === detail.message
+        && item.errno === detail.errno && item.syscall === detail.syscall)) result.causeDetails.push(detail);
+    }
     for (const key of ["requestId", "shellId", "installerRequestId", "phase"] as const) {
       const field = own(value, key);
       if (result[key] !== undefined || typeof field !== "string") continue;
@@ -141,6 +157,29 @@ export function snapshotShellHandoffErrorContext(input: unknown): {
     }
   }
   return result;
+}
+
+const startupDiagnosticSyscalls = new Set([
+  "access", "close", "connect", "copyfile", "fstat", "fsync", "getaddrinfo", "lstat", "mkdir",
+  "open", "read", "readdir", "readlink", "realpath", "rename", "rmdir", "spawn", "stat", "unlink", "write",
+]);
+const startupDiagnosticMessages = new Set([
+  "CLIENT_EXIT_BEFORE_READY", "CLIENT_HEALTH_FAILED", "CLIENT_NOT_READY", "CLIENT_NOT_RUNNING", "CLIENT_READY_TIMEOUT",
+  "DESKTOP_INSTALL_MARKER_CHANGED", "DESKTOP_MIGRATION_STARTUP_FAILED",
+  "DESKTOP_RELEASE_ARCHIVE_INVALID", "DESKTOP_RELEASE_ARCHIVE_MISMATCH", "DESKTOP_RELEASE_BASELINE_INVALID",
+  "DESKTOP_RELEASE_ROOT_INVALID", "DESKTOP_STARTUP_ARTIFACT_CHANGED", "DESKTOP_WEB_READY_UNAVAILABLE",
+  "活动绑定包版本标识不匹配", "回退绑定包版本标识不匹配", "绑定包健康检查失败",
+]);
+
+/** 仅投影已知的固定启动原因，异常自由文本留在原有错误边界。 */
+function safeStartupErrorMessage(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  if (startupDiagnosticMessages.has(value)) return value;
+  if (value === "fetch failed") return "网络请求失败";
+  if (/^CLIENT_EXIT_BEFORE_(?:SPAWN|READY): (?:-?\d{1,10}|SIG[A-Z]{2,10}|unknown)$/u.test(value)) {
+    return value;
+  }
+  return undefined;
 }
 
 /** 错误及诊断字段必须是自有数据属性，不调用可能隐藏副作用的getter。 */

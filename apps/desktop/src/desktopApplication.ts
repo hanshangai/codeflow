@@ -78,6 +78,8 @@ export type DesktopHost = {
   updateStartupStatus?(window: DesktopWindow, status: StartupStatus): Promise<void> | void;
   /** 将已结束启动阶段的实测耗时写入本地诊断日志。 */
   onStartupStage?(facts: { requestId: string; stage: string; durationMs: number }): void;
+  /** 关联启动尝试以及当前阶段，供宿主记录失败时使用。 */
+  onStartupStageStart?(facts: { requestId: string; stage: string }): void;
   createTray(open: () => void, exit: () => Promise<void>, checkForUpdates?: () => void, retryClient?: () => void): {
     destroy(): void; setClientRecovery?(phase: ClientRecoveryDiagnostic["phase"]): void;
   };
@@ -1901,6 +1903,7 @@ export function createDesktopApplication(input: {
         const startupRequestId = crypto.randomUUID();
         let startupStageLabel = "启动初始化";
         let startupStageStartedAt = performance.now();
+        input.host.onStartupStageStart?.({ requestId: startupRequestId, stage: startupStageLabel });
         /** 启动页进度只做展示；held 续接尚无窗口时跳过。 */
         const reportStartup = async (label: string): Promise<void> => {
           const now = performance.now();
@@ -1908,6 +1911,7 @@ export function createDesktopApplication(input: {
             durationMs: Math.max(0, Math.round(now - startupStageStartedAt)) });
           startupStageLabel = label;
           startupStageStartedAt = now;
+          input.host.onStartupStageStart?.({ requestId: startupRequestId, stage: label });
           if (!window) return;
           await input.host.updateStartupStatus?.(window, { label });
         };

@@ -32,7 +32,9 @@ export async function listWorkspaces(
   if (!desktop || !local.ok || opts?.localOnly || !ctx.sessionToken?.trim() || !ctx.webSessionId) return local;
   const account = await requestJson<ListWorkspacesResponseBody>(ctx, { ...request, serverOnly: true });
   if (!account.ok) return account;
-  const workspaces = new Map(local.workspaces.map(workspace => [workspace.id, workspace]));
+  const workspaces = account.workspaceListAuthoritative
+    ? new Map(account.workspaces.map(workspace => [workspace.id, workspace]))
+    : new Map(local.workspaces.map(workspace => [workspace.id, workspace]));
   for (const workspace of account.workspaces) workspaces.set(workspace.id, workspace);
   return { ...account, workspaces: [...workspaces.values()] };
 }

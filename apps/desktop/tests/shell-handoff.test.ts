@@ -545,6 +545,22 @@ test("safe main diagnostic projection preserves operation IDs and undefined caus
   assert.equal(result.causeCodes.includes("UNDEFINED"), true); assert.equal(result.diagnostic.win32Error, 32); assert.equal(JSON.stringify(result).includes(secret), false);
 });
 
+test("startup diagnostics retain known causes and exclude arbitrary exception text", async () => {
+  const h = await api();
+  const project = (h as unknown as Record<string, unknown>).snapshotShellHandoffErrorContext as (value: unknown) => any;
+  const error = Object.assign(new Error("Failed to open C:\\Users\\alice\\CodeFlow\\runtime.db token=private Bearer abc.def"), {
+    code: "ENOENT", errno: -4058, syscall: "open",
+  });
+  const result = project(error);
+  assert.deepEqual(result.causeCodes, ["ENOENT"]);
+  assert.deepEqual(result.causeDetails, [{ name: "Error", code: "ENOENT", errno: -4058, syscall: "open" }]);
+  assert.doesNotMatch(JSON.stringify(result), /alice|CodeFlow|private|abc\.def/u);
+  const known = new TypeError("CLIENT_READY_TIMEOUT", { cause: new SyntaxError("Unexpected token with embedded content") });
+  assert.deepEqual(project(known).causeDetails, [{ name: "TypeError", message: "CLIENT_READY_TIMEOUT" }, { name: "SyntaxError" }]);
+  const arbitrary = Object.assign(new Error("sk-X71hVv at /Volumes/Personal Files/user"), { name: "UntrustedName", syscall: "UntrustedValue" });
+  assert.deepEqual(project(arbitrary).causeDetails, [{ name: "Error" }]);
+});
+
 for (const trap of ["element-getter", "slice-getter", "species-getter"] as const)
 test(`safe main diagnostic projection never invokes aggregate ${trap}`, async () => {
   const h = await api(), errors: unknown[] = [undefined, Object.assign(new Error("private inner text"), { code: "INNER_FAILURE" })];
