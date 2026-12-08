@@ -86,6 +86,10 @@ export type DesktopCloudAccountState = {
   serverOrigin: string | null;
   userSummary: AccountUserSummary | null;
   errorCode: string | null;
+  /** 当前关联的 Host RPC 已通过 HTTP 轮询，旧 Client 可省略。 */
+  hostRpcReady?: boolean;
+  /** 主机 RPC 拒绝原因独立于凭据清理等用户可见错误。 */
+  hostRpcFailure?: "session_invalidated" | "authentication_failed";
   /** 内置 Key 失败独立于真实账号关联；旧壳可省略该投影。 */
   builtInRelayErrorCode?: "DESKTOP_BUILTIN_AUTO_ENABLE_FAILED" | "DESKTOP_BUILTIN_AUTO_ENABLE_MARKER_FAILED" | "BUILT_IN_RELAY_REVALIDATION_FAILED" | null;
 };

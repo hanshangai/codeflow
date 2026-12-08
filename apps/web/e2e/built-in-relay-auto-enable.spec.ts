@@ -3,6 +3,7 @@ import { expect, test, type Page } from "@playwright/test";
 const mockHttpOrigin = "http://127.0.0.1:39290";
 const mockWsOrigin = "ws://127.0.0.1:39290";
 const workspaceId = "workspace_chat_core_e2e";
+const userId = "chat-core-e2e-user";
 const userFullName = "中转自动启用测试";
 const relayPublicBaseUrl = "https://relay.e2e.test";
 const relayMarkerPrefix = "codeflowai.relay.auto-enable::";
@@ -29,7 +30,9 @@ function installRequestRecorder(page: Page): RelayHarness {
     if (url.pathname.startsWith("/api/engine-keys")) {
       harness.engineKeyWorkspaceIds.push(String(url.searchParams.get("workspaceId") ?? ""));
     }
-    if (url.pathname === "/api/account/me/relay/key" && request.method() === "GET") harness.relayProbeRequests += 1;
+    if (url.pathname === "/api/account/me/relay/key" && url.searchParams.get("statusOnly") === "true" && request.method() === "GET") {
+      harness.relayProbeRequests += 1;
+    }
     if (url.pathname === "/api/account/me/relay/key/ensure" && request.method() === "POST") harness.ensureRequests += 1;
     if (url.pathname === "/api/engine-keys" && request.method() === "POST") harness.upserts.push(request.postDataJSON() as Record<string, unknown>);
     if (url.pathname === "/api/engine-keys/activate" && request.method() === "POST") harness.activations.push(request.postDataJSON() as Record<string, unknown>);
@@ -40,12 +43,17 @@ function installRequestRecorder(page: Page): RelayHarness {
 /** 打进账号会话与目标工作区，应用连上 mock server 后即满足自动启用前置条件。 */
 async function openApp(page: Page): Promise<RelayHarness> {
   const harness = installRequestRecorder(page);
-  await page.addInitScript(({ config }) => {
+  await page.addInitScript(({ config, serverOrigin }) => {
     window.localStorage.clear();
     window.sessionStorage.clear();
+    const now = new Date();
+    const localDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    // 迁移引导由独立用例覆盖，本套在已进入 Web 工作台的账号下验证。
+    window.localStorage.setItem(`codeflow.desktop-migration.v1:${encodeURIComponent(serverOrigin)}:${encodeURIComponent(config.userSummary.userId)}`, localDate);
     window.localStorage.setItem("config", JSON.stringify(config));
     window.localStorage.setItem("ui", JSON.stringify({ themeMode: "light" }));
   }, {
+    serverOrigin: mockHttpOrigin,
     config: {
       serverWsOrigin: mockWsOrigin,
       authMode: "account",
@@ -63,7 +71,7 @@ async function openApp(page: Page): Promise<RelayHarness> {
         enterpriseName: "Design Co",
       },
       userSummary: {
-        userId: "member-auto-relay",
+        userId,
         email: "auto-relay@example.test",
         fullName: userFullName,
         phone: "",
@@ -175,6 +183,26 @@ test.describe("首次安装后自动启用内置中转 Key", () => {
     await revisitPage(page);
     await expect.poll(() => harness.ensureRequests).toBe(1);
     await expect.poll(() => harness.upserts.length).toBe(0);
+  });
+
+  test("打开模型配置时刷新尚未过期的不可用状态", async ({ page }) => {
+    const initialProbe = page.waitForResponse((response) => new URL(response.url()).searchParams.get("statusOnly") === "true");
+    const harness = await openApp(page);
+    await (await initialProbe).finished();
+    // 模拟用过自动启用机会的账号，单独验证手动入口。
+    const markerKey = relayMarkerPrefix + [mockWsOrigin, userId, workspaceId, "openai"].map(encodeURIComponent).join("::");
+    await page.evaluate((key) => window.localStorage.setItem(key, "1"), markerKey);
+    await setRelayState(page, {
+      state: "enabled",
+      publicBaseUrl: relayPublicBaseUrl,
+      providerGroupsConfigured: { openai: true },
+    });
+
+    await page.locator(".app-topbar").getByRole("button", { name: /设置$/u }).click();
+    await page.getByRole("button", { name: /模型配置$/u }).click();
+    await expect.poll(() => harness.relayProbeRequests).toBe(2);
+    await expect(page.getByRole("button", { name: /^启\s*用$/u })).toBeVisible();
+    expect(harness.ensureRequests).toBe(0);
   });
 
   test("用户手动停用后不再自动启用", async ({ page }) => {

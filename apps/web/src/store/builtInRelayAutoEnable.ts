@@ -73,10 +73,11 @@ export type BuiltInRelayAutoEnableRunInput = {
   prepareKeys: () => Promise<void>;
   issueEnable: () => Promise<unknown>;
   shouldApply: () => boolean;
-  recheckPrecheck: () => boolean;
+  /** 补齐 Key 列表后重新确认启用资格，可读取实时中转状态。 */
+  recheckPrecheck: () => boolean | Promise<boolean>;
 };
 
-export type BuiltInRelayAutoEnableRunOutcome = "wait" | "already-attempted" | "issued" | "failed" | "cancelled";
+export type BuiltInRelayAutoEnableRunOutcome = "wait" | "already-attempted" | "issued" | "precheck-failed" | "failed" | "cancelled";
 
 export type BuiltInRelayAutoEnableRunResult = {
   outcome: BuiltInRelayAutoEnableRunOutcome;
@@ -254,7 +255,16 @@ export async function runBuiltInRelayAutoEnable(
     return { outcome: "wait" };
   }
   if (!input.shouldApply()) return { outcome: "wait" };
-  if (!input.recheckPrecheck()) return { outcome: "wait" };
+  try {
+    if (!await input.recheckPrecheck()) return { outcome: "wait" };
+  } catch (error) {
+    if (isCancelledRequestError(error)) return { outcome: "cancelled" };
+    return {
+      outcome: "precheck-failed",
+      failure: { message: resolveBuiltInRelayAutoEnableFailureMessage(error), codeGroup: classifyBuiltInRelayAutoEnableFailure(error) },
+    };
+  }
+  if (!input.shouldApply()) return { outcome: "wait" };
 
   input.markAttempted();
   try {

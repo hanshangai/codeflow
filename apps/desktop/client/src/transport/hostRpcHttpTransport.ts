@@ -10,6 +10,7 @@ const POLL_REQUEST_TIMEOUT_MS = 40_000;
 const RESULT_REQUEST_TIMEOUT_MS = 8_000;
 const MAX_RETRY_DELAY_MS = 10_000;
 const LEGACY_SESSION_CONFLICT_RETRY_LIMIT = 3;
+const SESSION_RECOVERY_LIMIT = 3;
 const DEFAULT_MAX_CONCURRENCY = 4;
 const DEFAULT_SLOW_TASK_THRESHOLD_MS = 5_000;
 const ERROR_RESPONSE_CODE_SCAN_LIMIT_BYTES = 64 * 1024;
@@ -79,6 +80,8 @@ export type HostRpcHttpTransportEvents = {
   onFatal?: (error: Error) => void;
   /** 当前 session 已失效时由 WS owner 重新握手，禁止在旧 session 上无限重试。 */
   onSessionInvalidated?: () => void;
+  /** 当前 WS 代际首次通过 HTTP 轮询校验。 */
+  onPollReady?: () => void;
 };
 
 export type HostRpcHttpTransportOptions = {
@@ -98,6 +101,7 @@ export type HostRpcHttpTransportOptions = {
 
 type HostRpcHttpErrorResponseMetadata = {
   status: number;
+  requestId?: string;
   responseErrorCode: string | null;
   contentType: string | null;
   bodyBytesRead: number;
@@ -204,6 +208,9 @@ export class HostRpcHttpTransport {
   private readonly retryWaiters = new Set<RetryWaiter>();
   private readonly activeSlowTaskMonitorStops = new Set<() => void>();
   private sessionId: string | null = null;
+  private pollReady = false;
+  private sessionRecoveryAttempts = 0;
+  private pendingSessionRecovery = false;
 
   constructor(private readonly opts: HostRpcHttpTransportOptions) {
     this.httpBase = toHttpBaseFromWsUrl(opts.serverWsUrl);
@@ -222,6 +229,10 @@ export class HostRpcHttpTransport {
     if (!normalizedSessionId) throw new HostRpcHttpFatalError("Host RPC HTTP session id is required");
     const sessionChanged = this.sessionId !== normalizedSessionId;
     this.sessionId = normalizedSessionId;
+    if (sessionChanged) {
+      this.pollReady = false;
+      this.pendingSessionRecovery = false;
+    }
     if (this.running) {
       if (sessionChanged) {
         this.abortActiveRequests();
@@ -265,7 +276,7 @@ export class HostRpcHttpTransport {
     return this.running;
   }
 
-  /** 保持单 poll；旧请求中断不延迟新 session，旧版连续 409 交由 WS owner 恢复。 */
+  /** 保持单 poll；连续失效时按跨 WS 代际的预算和退避重新握手。 */
   private async run(): Promise<void> {
     const workers = new Set<Promise<void>>();
     let workerFailure: Error | null = null;
@@ -280,6 +291,13 @@ export class HostRpcHttpTransport {
       while (!this.stopped) {
         if (workerFailure) throw workerFailure;
         if (!this.sessionId) {
+          if (this.pendingSessionRecovery) {
+            this.pendingSessionRecovery = false;
+            if (this.sessionRecoveryAttempts > 1) await this.waitBeforeRetry(this.sessionRecoveryAttempts - 1);
+            if (this.stopped || this.sessionId) continue;
+            this.opts.events!.onSessionInvalidated!();
+            continue;
+          }
           await this.waitBeforeRetry(1);
           continue;
         }
@@ -294,6 +312,11 @@ export class HostRpcHttpTransport {
           leased = await this.fetchNextTask();
           pollRetryAttempt = 0;
           legacySessionConflictAttempts = 0;
+          if (!this.stopped && pollSessionId === this.sessionId && !this.pollReady) {
+            this.sessionRecoveryAttempts = 0;
+            this.pollReady = true;
+            this.opts.events?.onPollReady?.();
+          }
         } catch (error) {
           if (workerFailure && isAbortError(error)) break;
           if (this.stopped && isAbortError(error)) break;
@@ -629,15 +652,21 @@ export class HostRpcHttpTransport {
   private invalidateSession(metadata: HostRpcHttpErrorResponseMetadata, phase: "poll" | "result", context?: HostRpcTaskDiagnosticContext): void {
     if (!this.sessionId) return;
     if (!this.opts.events?.onSessionInvalidated) throw new HostRpcHttpFatalError("Host RPC session invalidated without recovery owner", metadata);
-    this.opts.events?.onDiagnostic?.("warn", "Host RPC session invalidated; waiting for WS handshake", {
-      ...context, clientId: this.opts.clientId, phase,
-      errorCode: HOST_RPC_DIAGNOSTIC_ERROR_CODE[phase === "poll" ? "poll" : "post"],
-      rootCause: metadata.responseErrorCode ?? `HTTP ${metadata.status}`, ...metadata,
-    });
     this.sessionId = null;
     this.abortActiveRequests();
     this.releaseRetryWaiters();
-    this.opts.events.onSessionInvalidated();
+    const recoveryExhausted = this.sessionRecoveryAttempts >= SESSION_RECOVERY_LIMIT;
+    this.opts.events?.onDiagnostic?.(recoveryExhausted ? "error" : "warn", recoveryExhausted
+      ? "Host RPC session recovery exhausted" : "Host RPC session invalidated; waiting for WS handshake", {
+      ...context, ...metadata, requestId: context?.requestId ?? metadata.requestId ?? null,
+      clientId: this.opts.clientId, phase,
+      errorCode: HOST_RPC_DIAGNOSTIC_ERROR_CODE[phase === "poll" ? "poll" : "post"],
+      rootCause: metadata.responseErrorCode ?? `HTTP ${metadata.status}`,
+      recoveryAttempt: this.sessionRecoveryAttempts + 1,
+    });
+    if (recoveryExhausted) throw new HostRpcHttpFatalError("Host RPC session recovery exhausted", metadata);
+    this.sessionRecoveryAttempts += 1;
+    this.pendingSessionRecovery = true;
   }
 
   /** 执行带总 deadline 的请求，直到响应正文消费完成前都可由 stop 中断。 */
@@ -987,6 +1016,7 @@ async function readSafeErrorResponseMetadata(
   signal: AbortSignal,
 ): Promise<HostRpcHttpErrorResponseMetadata> {
   const contentType = normalizeSafeContentType(response.headers.get("content-type"));
+  const requestId = response.headers.get("x-request-id");
   const body = await readBoundedResponseBody(
     response,
     ERROR_RESPONSE_CODE_SCAN_LIMIT_BYTES,
@@ -998,6 +1028,7 @@ async function readSafeErrorResponseMetadata(
     : null;
   return {
     status: response.status,
+    ...((requestId && /^(?:req-[0-9a-z]{1,16}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/iu.test(requestId)) ? { requestId } : {}),
     responseErrorCode,
     contentType,
     bodyBytesRead: body.bodyBytesRead,

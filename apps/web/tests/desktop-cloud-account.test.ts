@@ -393,6 +393,79 @@ for (const change of ["token", "user", "origin", "runtime"] as const) {
   });
 }
 
+for (const cleanupFailed of [false, true]) test(`desktop account stops re-linking after repeated RPC session rejections (cleanup failed: ${cleanupFailed})`, async (t) => {
+  let now = 1_000_000;
+  t.mock.method(Date, "now", () => now);
+  let links = 0;
+  const config = setup(t, async (request) => {
+    if (request.method.endsWith("unlink")) return response(state("unlinked", 1, null));
+    if (request.method.endsWith("link")) return response({ ...state("linked", ++links + 1), hostRpcReady: false });
+    const errorCode = cleanupFailed ? "DESKTOP_CREDENTIAL_RELEASE_FAILED" : "DESKTOP_CLOUD_SESSION_INVALIDATED";
+    return response({ ...state("failed", links + 1), errorCode, ...(cleanupFailed && { hostRpcFailure: "session_invalidated" }) });
+  });
+  config.sessionExpiresAt = now + 3_600_000;
+  for (const elapsed of [0, 1_000, 5_999, 6_000, 7_000, 16_999, 17_000, 18_000, 37_999, 38_000, 39_000, 65_000, 80_000]) {
+    now = 1_000_000 + elapsed;
+    await config.syncDesktopCloudAccount();
+  }
+  assert.equal(links, 4);
+  assert.equal(config.desktopCloudAccount?.status, "failed");
+  assert.equal(config.desktopCloudAccountError, cleanupFailed ? "DESKTOP_CREDENTIAL_RELEASE_FAILED" : "DESKTOP_CLOUD_SESSION_INVALIDATED");
+  await config.syncDesktopCloudAccount(false, true);
+  assert.equal(links, 5);
+});
+
+test("desktop Host RPC authentication failure requires explicit re-link without clearing the Web session", async (t) => {
+  let links = 0;
+  const config = setup(t, async (request) => {
+    if (request.method.endsWith("unlink")) return response(state("unlinked", 1, null));
+    if (request.method.endsWith("link")) {
+      links++;
+      return links === 1
+        ? response({ ...state("linked", links + 1), hostRpcReady: false })
+        : response({ ...state("failed", links + 1), errorCode: "DESKTOP_CLOUD_CONNECTION_FAILED" });
+    }
+    if (links > 1) return response({ ...state("failed", links + 1), errorCode: "DESKTOP_CLOUD_CONNECTION_FAILED" });
+    return response({ ...state("failed", links + 1), errorCode: "DESKTOP_CLOUD_HOST_RPC_FAILED", hostRpcFailure: "authentication_failed" });
+  });
+  const start = Date.now();
+  const clock = t.mock.method(Date, "now", () => start);
+  config.sessionExpiresAt = start + 3_600_000;
+  for (let poll = 0; poll < 6; poll++) await config.syncDesktopCloudAccount();
+  assert.equal(links, 1);
+  assert.equal(config.sessionToken, "session-A");
+  assert.equal(config.desktopCloudAccount?.status, "failed");
+  assert.equal(config.desktopCloudAccountError, "DESKTOP_CLOUD_HOST_RPC_FAILED");
+  await config.syncDesktopCloudAccount(false, true);
+  assert.equal(links, 2);
+  clock.mock.mockImplementation(() => start + 120_000);
+  await config.syncDesktopCloudAccount();
+  assert.equal(links, 2);
+  assert.equal(config.desktopCloudAccountError, "DESKTOP_CLOUD_CONNECTION_FAILED");
+});
+
+test("manual re-link waits for the current status and runs once while it is still the current account", async (t) => {
+  let links = 0;
+  const pendingStatus = deferred<ReturnType<typeof response>>();
+  const statusStarted = deferred<void>();
+  const failed = () => response({ ...state("failed", links + 1), errorCode: "DESKTOP_CLOUD_SESSION_INVALIDATED" });
+  const config = setup(t, async (request) => {
+    if (request.method.endsWith("unlink")) return response(state("unlinked", 1, null));
+    if (request.method.endsWith("link")) return response({ ...state("linked", ++links + 1), hostRpcReady: false });
+    statusStarted.resolve();
+    return pendingStatus.promise;
+  });
+  await config.syncDesktopCloudAccount();
+  const background = config.syncDesktopCloudAccount();
+  await statusStarted.promise;
+  const manual = [config.syncDesktopCloudAccount(false, true), config.syncDesktopCloudAccount(false, true)];
+  pendingStatus.resolve(failed());
+  await background;
+  const results = await Promise.all(manual);
+  assert.equal(links, 2);
+  assert.ok(results.every(account => account?.status === "linked"));
+});
+
 test("desktop account recovery clears retry delay and explicit unlink never waits for it", async (t) => {
   let now = 1_000_000;
   t.mock.method(Date, "now", () => now);

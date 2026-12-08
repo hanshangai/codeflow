@@ -782,9 +782,41 @@ test("云连接关闭码保留在安全诊断字段，原关闭原因不进入�
   assert.equal(f.failureReports.length, 1);
 });
 
-test("Host RPC认证403显式终止云关联并保留安全状态及上游错误码", async t => {
+test("云关联保留同一代际已经通过 HTTP 长轮询的事实", async t => {
   const f = await fixture(t);
-  f.setHttpFailure(403, { ok: false, code: "FORBIDDEN", message: "secret-response-body" });
+  let polls = 0;
+  let replyFirst!: () => void;
+  let replySecond!: () => void;
+  f.setHttpHandler((_req, res) => {
+    if (++polls === 1) replyFirst = () => { res.writeHead(204); res.end(); };
+    else replySecond = () => { res.writeHead(409, { "content-type": "application/json" }); res.end(JSON.stringify({ ok: false, code: "HOST_RPC_CLIENT_UNAVAILABLE" })); };
+  });
+  const pending = f.runtime.link({ serverOrigin: f.origin, sessionToken: "token-A" });
+  const socket = await f.waitHello("token-A"); f.ack(socket, "A", true);
+  const linked = await pending;
+  assert.equal(linked.hostRpcReady, false);
+  for (let attempt = 0; polls < 1 && attempt < 100; attempt++) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(polls, 1);
+  replyFirst();
+  for (let attempt = 0; polls < 2 && attempt < 100; attempt++) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(polls, 2);
+  assert.equal(f.runtime.snapshot().hostRpcReady, true);
+  f.failCredentialCleanup();
+  replySecond();
+  for (let attempt = 0; !f.failures.length && attempt < 100; attempt++) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(f.failures.length, 1);
+  const failed = f.runtime.snapshot();
+  assert.equal(failed.generation, linked.generation);
+  assert.equal(failed.status, "failed");
+  assert.equal(failed.errorCode, "DESKTOP_CREDENTIAL_RELEASE_FAILED");
+  assert.equal(failed.hostRpcFailure, "session_invalidated");
+  assert.equal(failed.hostRpcReady, true);
+});
+
+for (const status of [401, 403] as const) test(`Host RPC ${status} 显式终止云关联并保留安全状态及上游错误码`, async t => {
+  const f = await fixture(t);
+  const code = status === 401 ? "UNAUTHORIZED" : "FORBIDDEN";
+  f.setHttpFailure(status, { ok: false, code, message: "secret-response-body" });
   const pending = f.runtime.link({ serverOrigin: f.origin, sessionToken: "token-A" });
   const socket = await f.waitHello("token-A"); f.ack(socket, "A", true);
   await pending;
@@ -792,8 +824,8 @@ test("Host RPC认证403显式终止云关联并保留安全状态及上游错误
   assert.equal(f.failures.length, 1);
   const error = f.failures[0] as Error & { code: string; status: number; cause: Error & { code: string } };
   assert.equal(error.code, "DESKTOP_CLOUD_HOST_RPC_FAILED");
-  assert.equal(error.status, 403);
-  assert.equal(error.cause.code, "FORBIDDEN");
+  assert.equal(error.status, status);
+  assert.equal(error.cause.code, code);
   assert.equal(String(error).includes("secret-response-body"), false);
   const source = readFileSync(new URL("../src/index.ts", import.meta.url), "utf8");
   const start = source.indexOf("function toBuiltInRelayFailureLogValue(");
@@ -802,8 +834,9 @@ test("Host RPC认证403显式终止云关联并保留安全状态及上游错误
   const serialize = new Function(ts.transpile(source.slice(start, end), { target: ts.ScriptTarget.ESNext }) + "\nreturn toBuiltInRelayFailureLogValue;")();
   const diagnostic = serialize(error);
   assert.equal(diagnostic.code, "DESKTOP_CLOUD_HOST_RPC_FAILED");
-  assert.equal(diagnostic.status, 403);
-  assert.equal(diagnostic.cause.code, "FORBIDDEN");
+  assert.equal(diagnostic.status, status);
+  assert.equal(diagnostic.cause.code, code);
+  assert.equal(f.runtime.snapshot().hostRpcFailure, "authentication_failed");
   assert.doesNotMatch(JSON.stringify(diagnostic), /secret-response-body|token-A/u);
   assert.equal(f.runtime.snapshot().status, "failed");
   assert.equal(f.runtime.getOwner(), null);

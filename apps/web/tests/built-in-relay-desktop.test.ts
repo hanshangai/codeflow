@@ -85,3 +85,68 @@ test("desktop local ready and Web connected do not authorize relay before Client
   await assert.rejects(relay.syncBuiltInRelayKey(CODEX_RELAY_TARGET, "local:ws"), /DESKTOP_CLOUD_ACCOUNT_REQUIRED/);
   assert.equal(requests, 0);
 });
+
+test("relay availability coalesces probes across workspaces and expires after 60 seconds", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { config, relay } = setup(t, async () => ({}));
+  const sibling = useBuiltInRelayKey();
+  const fetchStatus = t.mock.method(globalThis, "fetch", async () => Response.json({
+    ok: true,
+    status: { state: "disabled", publicBaseUrl: "https://relay.example", providerGroupsConfigured: { openai: true } },
+  }));
+
+  const [first, second] = await Promise.all([relay.getBuiltInRelayAvailability(), sibling.getBuiltInRelayAvailability()]);
+  assert.deepEqual(first, second);
+  assert.equal(first.available, false);
+  assert.equal(fetchStatus.mock.callCount(), 1);
+  assert.equal(fetchStatus.mock.calls[0]?.arguments[0], "https://cloud.example/api/account/me/relay/key?statusOnly=true");
+
+  config.workspaceId = "local:other";
+  config.webSessionId = "reconnected";
+  await relay.getBuiltInRelayAvailability();
+  assert.equal(fetchStatus.mock.callCount(), 1);
+
+  t.mock.timers.tick(60_000);
+  await relay.getBuiltInRelayAvailability();
+  assert.equal(fetchStatus.mock.callCount(), 2);
+  await relay.getBuiltInRelayAvailability({ refresh: true });
+  assert.equal(fetchStatus.mock.callCount(), 3);
+});
+
+test("failed relay availability probes share the failure and can be retried", async (t) => {
+  const { relay } = setup(t, async () => ({}));
+  const fetchStatus = t.mock.method(globalThis, "fetch", async () => Response.json({
+    ok: false, code: "RELAY_TIMEOUT", message: "内置中转请求超时",
+  }, { status: 504 }));
+
+  const first = relay.getBuiltInRelayAvailability();
+  const second = relay.getBuiltInRelayAvailability();
+  await Promise.all([
+    assert.rejects(first, { code: "RELAY_TIMEOUT" }),
+    assert.rejects(second, { code: "RELAY_TIMEOUT" }),
+  ]);
+  assert.equal(fetchStatus.mock.callCount(), 1);
+  assert.equal(relay.getCachedBuiltInRelayAvailability(), null);
+  await assert.rejects(relay.getBuiltInRelayAvailability(), { code: "RELAY_TIMEOUT" });
+  assert.equal(fetchStatus.mock.callCount(), 2);
+});
+
+test("late relay availability from A is cancelled and never cached for B", async (t) => {
+  const { config, relay } = setup(t, async () => ({}));
+  let finish!: (value: Response) => void;
+  const fetchStatus = t.mock.method(globalThis, "fetch", async () => new Promise<Response>((resolve) => { finish = resolve; }));
+
+  const pending = relay.getBuiltInRelayAvailability();
+  await new Promise((resolve) => setImmediate(resolve));
+  config.sessionToken = "session-B";
+  config.userSummary = { userId: "B" } as any;
+  config.desktopCloudAccount = { ...config.desktopCloudAccount!, generation: 5, userSummary: config.userSummary };
+  finish(Response.json({ ok: true, status: { state: "enabled", publicBaseUrl: "https://relay.example" } }));
+  await assert.rejects(pending, isCancelledRequestError);
+  assert.equal(relay.getCachedBuiltInRelayAvailability(), null);
+  const bPending = relay.getBuiltInRelayAvailability();
+  await new Promise((resolve) => setImmediate(resolve));
+  finish(Response.json({ ok: true, status: { state: "disabled" } }));
+  assert.equal((await bPending).available, false);
+  assert.equal(fetchStatus.mock.callCount(), 2);
+});

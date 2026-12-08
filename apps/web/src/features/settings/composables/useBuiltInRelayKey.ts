@@ -1,7 +1,7 @@
-import type { DesktopCloudAccountState, EngineKeyEntry, EngineModelProviderId, EngineType, RelayProviderId } from "@codeflowai/shared";
+import type { DesktopCloudAccountState, EngineKeyEntry, EngineModelProviderId, EngineType, RelayProviderId, RelaySelfKeyStatusResponseBody } from "@codeflowai/shared";
 import { resolveBuiltInRelayBaseUrl } from "@codeflowai/shared";
 
-import { ensureMyRelayKey, getMyRelayKeyStatus } from "../../../api/account";
+import { ensureMyRelayKey, getMyRelayAvailability } from "../../../api/account";
 import { activateEngineKey, upsertEngineKey } from "../../../api/engineKeys";
 import { createApiResultError, createCancelledRequestError, wsOriginToHttpOrigin, type ApiRequestContext } from "../../../api/request";
 import { useApiContext } from "../../../composables/useApiContext";
@@ -37,25 +37,30 @@ export const QWEN_RELAY_TARGET: BuiltInRelayTarget = { engine: "claude", provide
 export const ZAI_RELAY_TARGET: BuiltInRelayTarget = { engine: "claude", providerId: "zai", label: "Z.AI" };
 export const CODEX_RELAY_TARGET: BuiltInRelayTarget = { engine: "codex", providerId: "openai", label: "Codex" };
 const BUILT_IN_RELAY_AVAILABILITY_CACHE_TTL_MS = 60_000;
-const builtInRelayAvailabilityCache = new Map<string, { value: BuiltInRelayAvailability; updatedAt: number }>();
+type BuiltInRelayAvailabilityEntry = {
+  scopeKey: string;
+  cached?: { value: BuiltInRelayAvailability; expiresAt: number };
+  pending?: ReturnType<typeof getMyRelayAvailability>;
+};
+const builtInRelayAvailabilityCache = new WeakMap<ReturnType<typeof useConfigStore>, BuiltInRelayAvailabilityEntry>();
 
 // 实现已上移到 packages/shared（Server 签发与 Client 落地需共用同一份口径），此处保持原导出路径不变。
 export { resolveBuiltInRelayBaseUrl };
 
-/** 按账号会话隔离内置中转状态缓存，避免不同登录态互相复用。 */
-function resolveBuiltInRelayAvailabilityCacheKey(input: { serverWsOrigin: string; webSessionId: string | null; sessionToken: string | null }): string | null {
-  const origin = String(input.serverWsOrigin ?? "").trim();
-  const webSessionId = String(input.webSessionId ?? "").trim();
-  return origin && input.sessionToken ? JSON.stringify([origin, webSessionId, input.sessionToken]) : null;
+/** 生成独立副本供页面使用，避免修改共享的状态。 */
+function copyBuiltInRelayAvailability(value: BuiltInRelayAvailability): BuiltInRelayAvailability {
+  return { ...value, providerGroupsConfigured: { ...(value.providerGroupsConfigured ?? {}) } };
 }
 
-/** 写入短 TTL 状态缓存；缓存不包含 raw key。 */
-function writeBuiltInRelayAvailabilityCache(cacheKey: string | null, value: BuiltInRelayAvailability): void {
-  if (!cacheKey) return;
-  builtInRelayAvailabilityCache.set(cacheKey, {
-    value: { ...value, providerGroupsConfigured: { ...(value.providerGroupsConfigured ?? {}) } },
-    updatedAt: Date.now(),
-  });
+/** 从 Server 运行配置派生可用状态与显示文案。 */
+function toBuiltInRelayAvailability(status: RelaySelfKeyStatusResponseBody["status"]): BuiltInRelayAvailability {
+  const providerGroupsConfigured = status.providerGroupsConfigured ?? {};
+  const publicBaseUrl = String(status.publicBaseUrl ?? "").trim();
+  const details = { publicBaseUrl, providerGroupsConfigured };
+  if (status.state === "disabled") return { ...details, available: false, message: "内置中转未启用" };
+  if (status.state !== "enabled") return { ...details, available: false, message: "内置中转配置不完整" };
+  if (!publicBaseUrl) return { ...details, available: false, message: "内置中转公开地址未配置" };
+  return { ...details, available: true, message: "" };
 }
 
 /** 提供 CodeFlow 内置中转 Key 的查找、创建与激活能力。 */
@@ -89,50 +94,55 @@ export function useBuiltInRelayKey() {
     if (config.isDesktop && !config.desktopCloudAccountLinked) throw new Error("DESKTOP_CLOUD_ACCOUNT_REQUIRED");
   }
 
-  /** 读取当前账号会话的短 TTL 内置中转状态缓存。 */
-  function getCachedBuiltInRelayAvailability(): BuiltInRelayAvailability | null {
-    if (config.isDesktop && !config.desktopCloudAccountLinked) return null;
-    const cacheKey = resolveBuiltInRelayAvailabilityCacheKey(ctx.value);
-    if (!cacheKey) return null;
-    const cached = builtInRelayAvailabilityCache.get(cacheKey);
-    if (!cached) return null;
-    if (Date.now() - cached.updatedAt > BUILT_IN_RELAY_AVAILABILITY_CACHE_TTL_MS) {
-      builtInRelayAvailabilityCache.delete(cacheKey);
+  /** 同一账号会话复用配置探测，工作区切换和 WebSocket 重连可共享。 */
+  function getAvailabilityEntry(): BuiltInRelayAvailabilityEntry | null {
+    const { serverWsOrigin, sessionToken, userSummary, logoutInProgress, isDesktop, desktopCloudAccountLinked } = config;
+    if (!serverWsOrigin || !sessionToken || !userSummary?.userId || logoutInProgress || (isDesktop && !desktopCloudAccountLinked)) {
+      builtInRelayAvailabilityCache.delete(config);
       return null;
     }
-    return { ...cached.value, providerGroupsConfigured: { ...(cached.value.providerGroupsConfigured ?? {}) } };
+    const scopeKey = JSON.stringify([serverWsOrigin, userSummary.userId, sessionToken, isDesktop ? config.desktopCloudAccount?.generation : null]);
+    const current = builtInRelayAvailabilityCache.get(config);
+    if (current?.scopeKey === scopeKey) return current;
+    const entry = { scopeKey };
+    builtInRelayAvailabilityCache.set(config, entry);
+    return entry;
   }
 
-  /** 查询当前账号是否可使用内置中转；只读状态，不创建 key。 */
-  async function getBuiltInRelayAvailability(): Promise<BuiltInRelayAvailability> {
+  /** 读取仍在有效期内的账号探测结果。 */
+  function getCachedBuiltInRelayAvailability(): BuiltInRelayAvailability | null {
+    const cached = getAvailabilityEntry()?.cached;
+    return cached && Date.now() < cached.expiresAt ? copyBuiltInRelayAvailability(cached.value) : null;
+  }
+
+  /** 合并同账号的在途探测，缓存成功读取；显式操作可要求刷新。 */
+  async function getBuiltInRelayAvailability(options: { refresh?: boolean } = {}): Promise<BuiltInRelayAvailability> {
     assertDesktopAccount();
     const scope = captureScope();
-    const cacheKey = resolveBuiltInRelayAvailabilityCacheKey(scope.requestContext);
-    const result = await getMyRelayKeyStatus(scope.requestContext);
     scope.assertCurrent();
-    if (!result.ok) {
-      throw createApiResultError(result);
+    if (!options.refresh) {
+      const cached = getCachedBuiltInRelayAvailability();
+      if (cached) return cached;
     }
-    const providerGroupsConfigured = result.status.providerGroupsConfigured ?? {};
-    const publicBaseUrl = String(result.status.publicBaseUrl ?? "").trim();
-    if (result.status.state === "disabled") {
-      const availability = { available: false, message: "内置中转未启用", publicBaseUrl, providerGroupsConfigured };
-      writeBuiltInRelayAvailabilityCache(cacheKey, availability);
-      return availability;
+    const entry = getAvailabilityEntry();
+    const pending = entry?.pending ?? getMyRelayAvailability(scope.requestContext);
+    if (entry && !entry.pending) {
+      entry.cached = undefined;
+      entry.pending = pending;
     }
-    if (result.status.state !== "enabled") {
-      const availability = { available: false, message: "内置中转配置不完整", publicBaseUrl, providerGroupsConfigured };
-      writeBuiltInRelayAvailabilityCache(cacheKey, availability);
-      return availability;
+    try {
+      const result = await pending;
+      scope.assertCurrent();
+      assertDesktopAccount();
+      if (!result.ok) throw createApiResultError(result);
+      const availability = toBuiltInRelayAvailability(result.status);
+      if (entry?.pending === pending) {
+        entry.cached = { value: availability, expiresAt: Date.now() + BUILT_IN_RELAY_AVAILABILITY_CACHE_TTL_MS };
+      }
+      return copyBuiltInRelayAvailability(availability);
+    } finally {
+      if (entry?.pending === pending) entry.pending = undefined;
     }
-    if (!publicBaseUrl) {
-      const availability = { available: false, message: "内置中转公开地址未配置", publicBaseUrl, providerGroupsConfigured };
-      writeBuiltInRelayAvailabilityCache(cacheKey, availability);
-      return availability;
-    }
-    const availability = { available: true, message: "", publicBaseUrl, providerGroupsConfigured };
-    writeBuiltInRelayAvailabilityCache(cacheKey, availability);
-    return availability;
   }
 
   /** 判断本地 Engine Key 是否为 CodeFlow 内置中转生成项。 */

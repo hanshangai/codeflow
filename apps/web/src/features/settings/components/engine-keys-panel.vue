@@ -417,7 +417,7 @@ const displayedKeys = computed<EngineKeyEntry[]>(() => {
 });
 
 /** 读取网页端中转配置运行态；未启用时用户侧不展示内置中转入口。 */
-async function loadBuiltInRelayAvailability(options: { notifyOnError?: boolean } = {}): Promise<void> {
+async function loadBuiltInRelayAvailability(options: { refresh?: boolean; notifyOnError?: boolean } = {}): Promise<void> {
   const requestSeq = ++relayAvailabilityRequestSeq;
   const isCurrent = captureRelayScope();
   if (!(config.isDesktop ? config.desktopCloudAccountLinked : config.connected) || !config.isAccountSession) {
@@ -433,7 +433,7 @@ async function loadBuiltInRelayAvailability(options: { notifyOnError?: boolean }
   }
   relayAvailabilityLoading.value = true;
   try {
-    const availability = await builtInRelay.getBuiltInRelayAvailability();
+    const availability = await builtInRelay.getBuiltInRelayAvailability({ refresh: options.refresh });
     if (requestSeq !== relayAvailabilityRequestSeq || !isCurrent()) return;
     relayAvailability.value = availability;
     relayAvailabilityLoaded.value = true;
@@ -495,7 +495,7 @@ async function syncBuiltInRelay(target: BuiltInRelayTarget, revalidateKeyId?: st
     return;
   }
   if (!revalidateKeyId && !canOperateBuiltInRelayTarget(target)) {
-    await loadBuiltInRelayAvailability({ notifyOnError: true });
+    await loadBuiltInRelayAvailability({ refresh: true, notifyOnError: true });
     if (!shouldApply()) return;
     if (!canOperateBuiltInRelayTarget(target)) {
       if (effectiveWorkspaceId.value === workspaceId) {
@@ -820,7 +820,7 @@ async function doDelete(id: string) {
 
 onMounted(() => {
   void refresh();
-  void loadBuiltInRelayAvailability();
+  if (props.active) void loadBuiltInRelayAvailability({ refresh: true });
 });
 
 watch(() => [props.active, effectiveWorkspaceId.value] as const, ([active, workspaceId], previous) => {
@@ -828,10 +828,10 @@ watch(() => [props.active, effectiveWorkspaceId.value] as const, ([active, works
   if (!active) return;
   if (prevActive === active && prevWorkspaceId === workspaceId) return;
   void refresh(workspaceId);
-  void loadBuiltInRelayAvailability();
+  void loadBuiltInRelayAvailability({ refresh: !prevActive });
 });
 
-watch([() => props.active, () => config.connected, () => config.isAccountSession, () => config.serverWsOrigin, () => config.sessionToken, () => config.userSummary?.userId, () => config.desktopCloudAccountLinked, () => config.desktopCloudAccount?.generation], () => {
+watch([() => config.connected, () => config.isAccountSession, () => config.serverWsOrigin, () => config.sessionToken, () => config.userSummary?.userId, () => config.desktopCloudAccountLinked, () => config.desktopCloudAccount?.generation], () => {
   if (!props.active) return;
   void loadBuiltInRelayAvailability();
 });

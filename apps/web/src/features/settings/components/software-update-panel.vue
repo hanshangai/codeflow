@@ -352,7 +352,7 @@ async function loadBuiltInRelayAvailability(options: { notifyOnError?: boolean }
   relayAvailabilityLoading.value = true;
   relayAvailability.value = { available: false, message: relayAvailability.value.message };
   try {
-    const availability = await builtInRelay.getBuiltInRelayAvailability();
+    const availability = await builtInRelay.getBuiltInRelayAvailability({ refresh: options.notifyOnError });
     if (isCurrent()) relayAvailability.value = availability;
   } catch (error) {
     if (!isCurrent() || isCancelledRequestError(error)) return;

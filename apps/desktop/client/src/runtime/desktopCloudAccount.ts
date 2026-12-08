@@ -182,7 +182,13 @@ export function createDesktopCloudAccount(input: {
       if (attempt.owner) offlineBinding = { owner: attempt.owner, tokenDigest: tokenDigest(attempt.input.sessionToken) };
     } else revokeBinding();
     revoke(attempt, reason); current = null;
-    state = { status: "failed", generation: attempt.generation, serverOrigin: attempt.input.serverOrigin, userSummary: null, errorCode: "DESKTOP_CLOUD_CONNECTION_FAILED" };
+    const { code, status } = error as Error & { code?: string; status?: number };
+    const hostRpcFailure = code === "DESKTOP_CLOUD_SESSION_INVALIDATED"
+      ? "session_invalidated"
+      : code === "DESKTOP_CLOUD_HOST_RPC_FAILED" && (status === 401 || status === 403) ? "authentication_failed" : undefined;
+    const errorCode = hostRpcFailure && code ? code : "DESKTOP_CLOUD_CONNECTION_FAILED";
+    state = { status: "failed", generation: attempt.generation, serverOrigin: attempt.input.serverOrigin, userSummary: null,
+      errorCode, hostRpcReady: state.hostRpcReady, hostRpcFailure };
     settle(attempt, error);
     input.onFailure(error, { generation: attempt.generation, serverOrigin: attempt.input.serverOrigin });
     trackCleanup(attempt, retire(attempt));
@@ -258,12 +264,16 @@ export function createDesktopCloudAccount(input: {
                   }
                   fail(attempt, failure);
                 },
+                /** 只有当前账号的有效 HTTP 轮询能确认 Host RPC 可用。 */
+                onPollReady: () => {
+                  if (current === attempt && attempt.owner === owner) state.hostRpcReady = true;
+                },
                 onSessionInvalidated: () => fail(attempt, cloudConnectionError("DESKTOP_CLOUD_SESSION_INVALIDATED")),
               } });
           }
           transport.markReady();
           if (!fence.markReady(attempt.fenceGeneration)) throw cloudConnectionError("DESKTOP_CLOUD_HELLO_STALE");
-          state = { status: "linked", generation: attempt.generation, serverOrigin: owner.serverOrigin, userSummary: message.userSummary, errorCode: null };
+          state = { status: "linked", generation: attempt.generation, serverOrigin: owner.serverOrigin, userSummary: message.userSummary, errorCode: null, hostRpcReady: !attempt.host };
           // 认证握手已完成，自动 Key 的独立结果不能再触发握手超时。
           if (attempt.timer) clearTimeout(attempt.timer); attempt.timer = null;
           attempt.host?.start(message.capabilities.hostRpcHttpSessionId!);

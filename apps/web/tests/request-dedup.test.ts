@@ -1707,6 +1707,85 @@ test("disconnect followed by immediate reconnect ignores the late bridge result 
   }
 });
 
+test("旧 WebSocket 延迟关闭后，新连接仍能完成工作区订阅", async t => {
+  setActivePinia(createPinia());
+  const config = useConfigStore();
+  config.$patch({
+    serverWsOrigin: "ws://127.0.0.1:39280",
+    authMode: "account", accountRole: "personal_normal",
+    userSummary: { userId: "socket-owner" } as typeof config.userSummary,
+    sessionToken: "socket-session", sessionExpiresAt: Date.now() + 60_000,
+  });
+  const sockets: FakeWebSocket[] = [];
+  class FakeWebSocket {
+    static OPEN = 1;
+    readonly OPEN = 1;
+    readyState = 1;
+    sent: Array<{ requestId: string }> = [];
+    onclose?: (event: { code: number }) => void;
+    onmessage?: (event: { data: string }) => void;
+    constructor() { sockets.push(this); }
+    close() { this.readyState = 3; }
+    send(raw: string) { this.sent.push(JSON.parse(raw)); }
+  }
+  for (const [key, value] of Object.entries({ window: { setTimeout, clearTimeout }, WebSocket: FakeWebSocket })) {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+    t.after(() => descriptor ? Object.defineProperty(globalThis, key, descriptor) : Reflect.deleteProperty(globalThis, key));
+  }
+  t.mock.method(globalThis, "fetch", async () => jsonResponse({ ok: true, bridgeToken: "bridge-ticket" }));
+  const ws = createWebSocketClient({ config, chat: useChatStore(), presence: usePresenceStore(), engine: useEngineStore() });
+  await ws.connect();
+  ws.disconnect();
+  config.sessionToken = "fresh-socket-session";
+  await ws.connect();
+  const old = sockets[0]!, current = sockets[1]!;
+  assert.ok(old.onclose && current.onmessage);
+  const pending = ws.replaceWorkspaceSubscription("client:workspace" as any);
+  const requestId = current.sent.at(-1)!.requestId;
+  old.onclose({ code: 1008 });
+  current.onmessage({ data: JSON.stringify({ t: "web.subscribeAck", requestId, workspaceId: "client:workspace", bufferedCount: 0 }) });
+  assert.equal((await pending).requestId, requestId);
+  assert.equal(config.sessionToken, "fresh-socket-session");
+  config.sessionToken = "rotated-socket-session";
+  current.onclose?.({ code: 1008 });
+  assert.equal(config.sessionToken, "rotated-socket-session");
+  ws.disconnect();
+});
+
+for (const body of [null, { ok: false, code: "UNAUTHORIZED", message: "Invalid session token" }]) {
+  test(`WebSocket 握手 401 停止自动重连（JSON：${body !== null}）`, async t => {
+    setActivePinia(createPinia());
+    const config = useConfigStore();
+    config.$patch({
+      serverWsOrigin: "ws://127.0.0.1:39280",
+      authMode: "account",
+      accountRole: "personal_normal",
+      userSummary: { userId: "bridge-test" } as typeof config.userSummary,
+      sessionToken: "bridge-test-session",
+      sessionExpiresAt: Date.now() + 60_000,
+    });
+    const scheduled: Array<() => void> = [];
+    const windowDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
+    Object.defineProperty(globalThis, "window", { configurable: true, value: {
+      setTimeout: (callback: () => void) => scheduled.push(callback),
+      clearTimeout: () => {},
+    } });
+    t.after(() => windowDescriptor ? Object.defineProperty(globalThis, "window", windowDescriptor)
+      : Reflect.deleteProperty(globalThis, "window"));
+    const fetch = t.mock.method(globalThis, "fetch", async () => body
+      ? jsonResponse(body, 401)
+      : new Response("Unauthorized", { status: 401 }));
+    const ws = createWebSocketClient({ config, chat: useChatStore(), presence: usePresenceStore(), engine: useEngineStore() });
+    await assert.rejects(ws.connect());
+    assert.equal(config.sessionToken, null);
+    assert.equal(config.connectionStatus, "disconnected");
+    assert.equal(scheduled.length, 0);
+    assert.equal(fetch.mock.callCount(), 1);
+    ws.disconnect();
+  });
+}
+
 test("conversation terminal event refreshes selected requirement-analysis session state", async () => {
   setActivePinia(createPinia());
   const config = useConfigStore();

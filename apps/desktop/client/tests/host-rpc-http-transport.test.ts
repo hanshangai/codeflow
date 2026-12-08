@@ -1684,6 +1684,36 @@ test("RPC 领取/提交连接失效仅通知一次，等待新握手且不重放
   }
 });
 
+test("连续新会话均被拒绝时停止自动握手，并保留拒绝请求编号", async () => {
+  let polls = 0;
+  let recoveries = 0;
+  let fatal: Error | null = null;
+  const diagnostics: DiagnosticEntry[] = [];
+  const transport = new HostRpcHttpTransport({
+    serverWsUrl: "ws://127.0.0.1:39280/ws/client", apiKey: "test-key", clientId: "host-a", retryBaseMs: 10,
+    fetchImpl: async () => new Response(JSON.stringify({ ok: false, code: "HOST_RPC_CLIENT_UNAVAILABLE" }), {
+      status: 409, headers: { "Content-Type": "application/json", "X-Request-Id": `req-${++polls}` },
+    }),
+    execute: async () => assert.fail("拒绝的会话不能执行任务"),
+    events: {
+      onSessionInvalidated: () => {
+        const generation = ++recoveries;
+        setImmediate(() => { if (transport.isRunning()) transport.start(`generation-${generation}`); });
+      },
+      onFatal: error => { fatal = error; },
+      onDiagnostic: (level, message, data) => diagnostics.push({ level, message, data }),
+    },
+  });
+  try {
+    transport.start("generation-0");
+    await waitFor(() => fatal !== null, 500);
+    assert.match(String(fatal), /recovery exhausted/);
+    assert.equal(polls, 4);
+    assert.equal(recoveries, 3);
+    assert.ok(diagnostics.some(({ data }) => data?.requestId === "req-4" && data.responseErrorCode === "HOST_RPC_CLIENT_UNAVAILABLE"));
+  } finally { await transport.stopAndDrain(); }
+});
+
 test("RPC 能力拒绝和缺少连接恢复 owner 必须显式失败，不能无限重试", async () => {
   for (const code of ["HOST_RPC_CAPABILITY_REQUIRED", "HOST_RPC_SESSION_MISMATCH"]) {
     let requests = 0;

@@ -239,6 +239,11 @@ export function getMyRelayKeyStatus(ctx: ApiRequestContext): Promise<ApiResult<R
   });
 }
 
+/** 只读取中转运行配置，兼容旧 Server 返回的完整 Key 状态。 */
+export function getMyRelayAvailability(ctx: ApiRequestContext): Promise<ApiResult<Pick<RelaySelfKeyStatusResponseBody, "status">>> {
+  return requestJson(ctx, { method: "GET", path: "/api/account/me/relay/key?statusOnly=true", serverOnly: true });
+}
+
 /** 确保当前账号指定 provider 的内置中转 key 已同步到上游。 */
 export function ensureMyRelayKey(ctx: ApiRequestContext, body?: RelayEnsureKeyRequestBody): Promise<ApiResult<RelayEnsureKeyResponseBody>> {
   return requestJson<RelayEnsureKeyResponseBody>(ctx, {

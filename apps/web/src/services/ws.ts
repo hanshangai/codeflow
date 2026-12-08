@@ -39,6 +39,14 @@ import { isDesktopWorkspace } from "./desktop";
 
 /** Git 状态自动刷新的去抖窗口：同一回合内连续的工具完成只触发一次刷新。 */
 const GIT_STATUS_REFRESH_DEBOUNCE_MS = 400;
+/** 握手 401 按 HTTP 状态终止当前会话的重连，兼容不同响应正文。 */
+class WebSocketBridgeUnauthorized extends Error {
+  readonly code = "UNAUTHORIZED";
+
+  constructor(readonly requestId: string | null) {
+    super("账号会话已过期，请重新登录");
+  }
+}
 
 export type WebSocketClient = ReturnType<typeof createWebSocketClient>;
 export const WS_CLIENT_KEY: InjectionKey<WebSocketClient> = Symbol("codeflowai.wsClient");
@@ -378,8 +386,9 @@ export function createWebSocketClient(deps: {
     return true;
   }
 
+  /** 握手层已结算结构化 401，其余失败沿原连接处理。 */
   const handlePreOpenFailure = (error: unknown): void => {
-    if (stopped) return;
+    if (stopped || error instanceof WebSocketBridgeUnauthorized) return;
     const message = error instanceof Error ? error.message : String(error);
     deps.config.setConnectionStatus("disconnected");
     if (isAuthSessionError(message)) {
@@ -389,6 +398,7 @@ export function createWebSocketClient(deps: {
     scheduleReconnect();
   };
 
+  /** 先按 HTTP 状态识别认证失败，再解析可重试响应的正文。 */
   const issueWebSocketBridgeToken = async (sessionToken: string, signal?: AbortSignal): Promise<string> => {
     let response: Response;
     try {
@@ -402,15 +412,17 @@ export function createWebSocketClient(deps: {
     } catch {
       throw new Error("服务暂时不可达，请确认 Server 已启动后重试");
     }
+    if (response.status === 401) {
+      const requestId = response.headers.get("x-request-id");
+      throw new WebSocketBridgeUnauthorized(requestId && /^(?:req-[0-9a-z]{1,16}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/iu.test(requestId)
+        ? requestId : null);
+    }
     const text = await response.text();
     let body: any = null;
     try {
       body = text ? JSON.parse(text) : null;
     } catch {
       throw new Error(`WebSocket bridge response is not JSON (status=${response.status})`);
-    }
-    if (response.status === 401) {
-      throw new Error(String(body?.message ?? "账号会话已过期，请重新登录"));
     }
     if (!response.ok) {
       throw new Error(String(body?.message ?? `服务连接失败（status=${response.status}）`));
@@ -626,6 +638,7 @@ export function createWebSocketClient(deps: {
       });
   };
 
+  /** 只有仍属于发起会话的握手才能建立连接或撤销认证。 */
   const openWs = async (mode: "connect" | "reconnect") => {
     if (stopped) return;
     const openTenantEpoch = syncTenantEpoch();
@@ -650,15 +663,24 @@ export function createWebSocketClient(deps: {
 
     if (stopped || openTenantEpoch !== tenantEpoch || openConnectionEpoch !== connectionEpoch) return;
     const wid = String(deps.config.webInstanceId ?? "").trim();
+    const tenantKey = getTenantSnapshotKey();
+    const ownsHandshake = () => !stopped && openTenantEpoch === tenantEpoch && openConnectionEpoch === connectionEpoch
+      && tenantKey === getTenantSnapshotKey() && sessionToken === deps.config.sessionToken;
     let bridgeToken: string;
     try {
       bridgeToken = await issueWebSocketBridgeToken(sessionToken);
     } catch (error) {
-      if (stopped || openTenantEpoch !== tenantEpoch || openConnectionEpoch !== connectionEpoch) return;
+      if (!ownsHandshake()) return;
+      if (error instanceof WebSocketBridgeUnauthorized) {
+        deps.config.setConnectionStatus("disconnected");
+        deps.config.expireCurrentSession();
+        console.debug("[ws.bridgeSessionRejected]", { code: error.code, requestId: error.requestId, mode });
+        if (mode === "reconnect") deps.onError?.(error.message);
+      }
       throw error;
     }
     // disconnect/租户切换可能发生在 bridge 请求期间，迟到结果不得再创建幽灵连接。
-    if (stopped || openTenantEpoch !== tenantEpoch || openConnectionEpoch !== connectionEpoch) return;
+    if (!ownsHandshake()) return;
     const url = `${deps.config.wsWebUrl}?ticket=${encodeURIComponent(bridgeToken)}&wid=${encodeURIComponent(wid)}`;
     const socket = new WebSocket(url);
     ws = socket;
@@ -668,18 +690,19 @@ export function createWebSocketClient(deps: {
       reconnectAttempt = 0;
     };
 
+    // 旧连接的关闭事件不参与当前订阅或账号的结算。
     socket.onclose = (event) => {
+      if (ws !== socket || openTenantEpoch !== tenantEpoch || openConnectionEpoch !== connectionEpoch) return;
+      ws = null;
       clearEngineEventBuffer();
       rejectWorkspaceSubscriptionWaiter("disconnect");
-      if (ws === socket) ws = null;
-      else return;
-      if (openTenantEpoch !== tenantEpoch || openConnectionEpoch !== connectionEpoch) return;
+      rejectSharedWorkspaceSubscriptionWaiter("disconnect");
       if (stopped) {
         deps.config.setConnectionStatus("disconnected");
         return;
       }
 
-      if (event.code === 1008) {
+      if (event.code === 1008 && ownsHandshake()) {
         if (deps.config.authMode === "account") {
           deps.config.expireCurrentSession();
           deps.config.setConnectionStatus("disconnected");

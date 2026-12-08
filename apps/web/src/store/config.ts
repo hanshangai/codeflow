@@ -21,7 +21,14 @@ export type WorkspaceSwitchSource = "workspace_selector" | "workspace_manager";
 export const WORKSPACE_URL_SYNC_EVENT = "codeflow-workspace-url-sync";
 export type WorkspaceUrlSyncDetail = { workspaceId: string };
 /** 以稳定的 store 状态隔离同步记录，避免 Pinia action 代理变化导致重复关联。 */
-const desktopAccountSync = new WeakMap<object, { scope: string | null; suppressedScope: string | null; runtimeId: string | null; revision: number; revoked: boolean; pending: Promise<DesktopCloudAccountState | null> | null; failures: number; nextRetryAt: number }>();
+const desktopAccountSync = new WeakMap<object, { scope: string | null; suppressedScope: string | null; runtimeId: string | null; revision: number; revoked: boolean; pending: Promise<DesktopCloudAccountState | null> | null; pendingIsManual?: boolean; failures: number; nextRetryAt: number; rpcSessionFailures: number; rpcAuthenticationFailed?: boolean }>();
+const DESKTOP_HOST_RPC_RECONNECT_LIMIT = 3;
+
+/** 同时兼容直接投影原因的新 Client 和只提供错误码的旧 Client。 */
+function desktopRpcSessionInvalidated(account: DesktopCloudAccountState | null | undefined): boolean {
+  return account?.status === "failed" && (account.hostRpcFailure === "session_invalidated"
+    || account.errorCode === "DESKTOP_CLOUD_SESSION_INVALIDATED");
+}
 
 /** 关联凭据只参与内存隔离，不进入持久化、日志或桥状态响应。 */
 function desktopAccountScope(config: ConfigState, includeLoggingOut = false): string | null {
@@ -187,15 +194,28 @@ export const useConfigStore = defineStore("config", {
       const runtimeId = this.desktopRuntime?.requestId ?? null;
       if (forceUnlink && sync) sync.suppressedScope = ownerScope;
       const scope = forceUnlink || (ownerScope && sync?.suppressedScope === ownerScope) ? null : desktopAccountScope(this);
-      if (!forceUnlink && sync?.scope === scope && sync.runtimeId === runtimeId && sync.pending) return await sync.pending;
-      if (retryNow && sync) sync.nextRetryAt = 0;
+      if (!forceUnlink && sync?.scope === scope && sync.runtimeId === runtimeId && sync.pending) {
+        const pendingRevision = sync.revision;
+        const shouldRetryAfter = retryNow && !sync.pendingIsManual && scope !== null;
+        const result = await sync.pending;
+        if (!shouldRetryAfter || (result?.status !== "failed" && result?.status !== "unlinked")) return result;
+        if (sync.revision !== pendingRevision || (this.desktopRuntime?.requestId ?? null) !== runtimeId
+          || desktopAccountScope(this) !== scope) return null;
+        return await this.syncDesktopCloudAccount(false, true);
+      }
+      if (retryNow && sync) { sync.nextRetryAt = 0; sync.rpcSessionFailures = 0; }
       // 账号作用域变化或上次撤销未完成才重新关联；常规轮询只查状态，避免每 5 秒重连。
       const ownerChanged = !sync || sync.scope !== scope || sync.runtimeId !== runtimeId || forceUnlink;
       // 撤销失败仍显式保留 failed，退避期间不查询或恢复尚未撤销的旧关联。
       if (!ownerChanged && sync && !sync.revoked && Date.now() < sync.nextRetryAt) return this.desktopCloudAccount;
       const changed = ownerChanged || !sync?.revoked;
-      if (!sync) { sync = { scope, suppressedScope: forceUnlink ? ownerScope : null, runtimeId, revision: 0, revoked: false, pending: null, failures: 0, nextRetryAt: 0 }; desktopAccountSync.set(this.$state, sync); }
-      if (ownerChanged) { sync.failures = 0; sync.nextRetryAt = 0; }
+      if (!sync) { sync = { scope, suppressedScope: forceUnlink ? ownerScope : null, runtimeId, revision: 0, revoked: false, pending: null, failures: 0, nextRetryAt: 0, rpcSessionFailures: 0 }; desktopAccountSync.set(this.$state, sync); }
+      if (ownerChanged) {
+        sync.failures = 0;
+        sync.nextRetryAt = 0;
+        sync.rpcSessionFailures = 0;
+        sync.rpcAuthenticationFailed = false;
+      }
       if (!changed && scope === null) return this.desktopCloudAccount;
       if (changed) { sync.scope = scope; sync.runtimeId = runtimeId; sync.revision += 1; sync.revoked = false; }
       const revision = sync.revision;
@@ -212,6 +232,17 @@ export const useConfigStore = defineStore("config", {
       const postponeRetry = () => {
         sync.failures = Math.min(sync.failures + 1, 5);
         sync.nextRetryAt = Date.now() + Math.min(5_000 * 2 ** (sync.failures - 1), 60_000);
+      };
+      /** 同一失败代际仅消耗一次额度，登录成功后等 HTTP 轮询确认再重置。 */
+      const observeRpcSessionFailure = (account: DesktopCloudAccountState | undefined): boolean => {
+        if (!account || !desktopRpcSessionInvalidated(account) || !Number.isSafeInteger(account.generation)) return false;
+        const previous = this.desktopCloudAccount;
+        if (!desktopRpcSessionInvalidated(previous) || previous?.generation !== account.generation) {
+          if (account.hostRpcReady === true) sync.rpcSessionFailures = 0;
+          sync.rpcSessionFailures += 1;
+          sync.nextRetryAt = Date.now() + Math.min(5_000 * 2 ** (sync.rpcSessionFailures - 1), 60_000);
+        }
+        return true;
       };
       const task = (async (): Promise<DesktopCloudAccountState | null> => {
         try {
@@ -231,7 +262,12 @@ export const useConfigStore = defineStore("config", {
             if (!result.ok) throw createApiResultError(result);
             if (!isCurrent()) return null;
             // 运行时重启或瞬时网络失败会丢失关联；状态查询发现未关联/失败时恢复 link。
-            if (!changed && (result.account?.status === "unlinked" || result.account?.status === "failed") && Date.now() >= sync.nextRetryAt) {
+            const rpcSessionFailed = !changed && observeRpcSessionFailure(result.account);
+            if (result.account?.status === "failed" && result.account.hostRpcFailure === "authentication_failed") sync.rpcAuthenticationFailed = true;
+            const canRetry = retryNow || (!sync.rpcAuthenticationFailed
+              && (!rpcSessionFailed || sync.rpcSessionFailures <= DESKTOP_HOST_RPC_RECONNECT_LIMIT) && Date.now() >= sync.nextRetryAt);
+            if (!changed && (result.account?.status === "unlinked" || result.account?.status === "failed")
+              && canRetry) {
               attemptedLink = true;
               result = await requestDesktopApi<{ account: DesktopCloudAccountState }>({
                 method: "runtime.cloudAccount.link", body: { serverOrigin, sessionToken: token },
@@ -241,11 +277,18 @@ export const useConfigStore = defineStore("config", {
             }
             const account = result.account;
             if (!account || !["unlinked", "linking", "linked", "failed"].includes(account.status) || !Number.isSafeInteger(account.generation)) throw new Error("DESKTOP_CLOUD_ACCOUNT_STATE_INVALID");
+            const rpcFailure = attemptedLink ? observeRpcSessionFailure(account) : rpcSessionFailed;
+            if (account.status === "failed" && account.hostRpcFailure === "authentication_failed") sync.rpcAuthenticationFailed = true;
             // 未到重试时点仍暴露上次失败，不能把 Client 的 unlinked 当作恢复成功。
-            if (!attemptedLink && Date.now() < sync.nextRetryAt && (account.status === "failed" || account.status === "unlinked")) return this.desktopCloudAccount;
+            if (!attemptedLink && !rpcFailure && account.hostRpcFailure !== "authentication_failed" && Date.now() < sync.nextRetryAt
+              && (account.status === "failed" || account.status === "unlinked")) return this.desktopCloudAccount;
             this.desktopCloudAccount = account;
-            if (account.status === "failed" && attemptedLink) postponeRetry();
+            if (account.status === "failed" && attemptedLink && !rpcFailure) postponeRetry();
             if (account.status === "linked") { sync.failures = 0; sync.nextRetryAt = 0; }
+            if (account.status === "linked" && account.hostRpcReady !== false) {
+              sync.rpcSessionFailures = 0;
+              sync.rpcAuthenticationFailed = false;
+            }
           }
           if (isCurrent()) this.desktopCloudAccountError = this.desktopCloudAccount?.errorCode ?? null;
           return this.desktopCloudAccount;
@@ -267,7 +310,8 @@ export const useConfigStore = defineStore("config", {
         }
       })();
       sync.pending = task;
-      try { return await task; } finally { if (sync.pending === task) sync.pending = null; }
+      sync.pendingIsManual = retryNow;
+      try { return await task; } finally { if (sync.pending === task) { sync.pending = null; sync.pendingIsManual = false; } }
     },
     /** 显式撤销完成后才允许账号切换继续；失败由调用方展示并中止。 */
     async unlinkDesktopCloudAccount(): Promise<void> {

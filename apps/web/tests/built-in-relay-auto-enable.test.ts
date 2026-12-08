@@ -1,9 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { CODEX_KEY_SWITCH_CONFLICT_REASONS } from "@codeflowai/shared";
+import { CODEX_KEY_SWITCH_CONFLICT_REASONS, type WorkspaceId } from "@codeflowai/shared";
+import { createPinia, setActivePinia } from "pinia";
+import { effectScope } from "vue";
 
 import { createCancelledRequestError } from "../src/api/request.ts";
+import { useBuiltInRelayAutoEnable } from "../src/features/settings/composables/useBuiltInRelayAutoEnable.ts";
+import { useBuiltInRelayKey } from "../src/features/settings/composables/useBuiltInRelayKey.ts";
+import { useConfigStore } from "../src/store/config.ts";
+import { useEngineKeysStore } from "../src/store/engineKeys.ts";
+import { usePresenceStore } from "../src/store/presence.ts";
+import { useWorkspacesStore } from "../src/store/workspaces.ts";
 import {
   buildBuiltInRelayAutoEnableFailureNotice,
   buildBuiltInRelayAutoEnableSuccessNotice,
@@ -249,6 +257,49 @@ test("unmet preconditions never consume the chance", async () => {
   const changedPrecheck = createRunHarness({ recheck: false });
   assert.equal((await runBuiltInRelayAutoEnable(changedPrecheck.deps)).outcome, "wait");
   assert.equal(changedPrecheck.calls.includes("mark"), false);
+});
+
+test("cached readiness must be rechecked before spending the automatic enable chance", async (t) => {
+  const scope = effectScope();
+  const originalDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { configurable: true, value: new EventTarget() });
+  t.after(() => {
+    scope.stop();
+    if (originalDocument) Object.defineProperty(globalThis, "document", originalDocument);
+    else Reflect.deleteProperty(globalThis, "document");
+    clearBuiltInRelayAutoEnableAttemptCache();
+  });
+  setActivePinia(createPinia());
+  const workspaceId = markerInput.workspaceId as WorkspaceId;
+  const config = useConfigStore();
+  config.$patch({ workspaceId, serverWsOrigin: markerInput.serverWsOrigin, userSummary: { userId: markerInput.userId } as typeof config.userSummary,
+    authMode: "account", connected: true, sessionToken: "relay-auto-test", sessionExpiresAt: Date.now() + 60_000 });
+  const workspaces = useWorkspacesStore();
+  workspaces.workspaces = [{ id: workspaceId, title: "Repo", path: "/repo", kind: "local", createdAt: 1, updatedAt: 1 }];
+  const presence = usePresenceStore();
+  presence.ready = true;
+  presence.online.onlineClients = [{ clientId: "client-a", workspaceIds: [workspaceId], version: "test", connectedAt: 1 }];
+  const engineKeys = useEngineKeysStore();
+  engineKeys.scopeByWorkspaceId[workspaceId] = { workspaceId, keys: [], phase: "success", lastError: null, lastUpdatedAt: Date.now(), requestId: 1 };
+  let enabled = true;
+  let statusRequests = 0;
+  let ensureRequests = 0;
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    if (url.endsWith("/ensure")) {
+      ensureRequests++;
+      return Response.json({ ok: false, code: "RELAY_DISABLED", message: "内置中转未启用" }, { status: 503 });
+    }
+    assert.match(url, /[?]statusOnly=true$/u);
+    statusRequests++;
+    return Response.json({ ok: true, status: { state: enabled ? "enabled" : "disabled", publicBaseUrl: "https://relay.example.test", providerGroupsConfigured: { openai: true } } });
+  });
+  await useBuiltInRelayKey().getBuiltInRelayAvailability();
+  enabled = false;
+  scope.run(() => useBuiltInRelayAutoEnable({ publicMainViews: new Set() }));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(statusRequests, 2);
+  assert.equal(ensureRequests, 0);
+  assert.equal(hasBuiltInRelayAutoEnableAttempted(markerInput), false);
 });
 
 test("an attempted scope is never retried automatically", async () => {

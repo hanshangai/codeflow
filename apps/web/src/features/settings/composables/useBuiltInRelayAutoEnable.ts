@@ -111,15 +111,17 @@ export function useBuiltInRelayAutoEnable(options: BuiltInRelayAutoEnableOptions
       trackProductEvent("built_in_relay_auto_enable", { status: "success", source: "auto", engine: "codex" });
       return;
     }
-    if (result.outcome === "failed") {
-      notices.publishNotice(scopeKey, buildBuiltInRelayAutoEnableFailureNotice(result.failure?.message ?? ""));
+    if (result.outcome === "failed" || result.outcome === "precheck-failed") {
       console.error("[BUILT_IN_RELAY_AUTO_ENABLE_FAILED]", {
         code: "BUILT_IN_RELAY_AUTO_ENABLE_FAILED",
         workspaceId: workspaceId.value,
+        outcome: result.outcome,
         errorCodeGroup: result.failure?.codeGroup ?? "request_error",
         keysPhase: scopeSnapshot.value.phase,
         cause: result.failure?.message ?? "",
       });
+      if (result.outcome === "precheck-failed") return;
+      notices.publishNotice(scopeKey, buildBuiltInRelayAutoEnableFailureNotice(result.failure?.message ?? ""));
       trackProductEvent("built_in_relay_auto_enable", {
         status: "failed",
         source: "auto",
@@ -154,7 +156,7 @@ export function useBuiltInRelayAutoEnable(options: BuiltInRelayAutoEnableOptions
    * 最坏多写一行同名内置中转 Key（可一键删除，无数据损坏与级联影响）；触发窗口很窄，
    * 本轮接受，不引入 navigator.locks 等新机制。
    */
-  async function evaluate(): Promise<void> {
+  async function evaluate(refreshRelay = false): Promise<void> {
     if (disposed) return;
     const scopeKey = resolveScopeKey();
     // 同一作用域已有启用流程在飞时不再介入：否则本链路自己的刷新会把流程内部的 Key 列表刷新顶掉。
@@ -177,11 +179,12 @@ export function useBuiltInRelayAutoEnable(options: BuiltInRelayAutoEnableOptions
       && !config.logoutInProgress;
     activeRunScopeKey = scopeKey;
     try {
+      const cachedAvailability = refreshRelay ? null : builtInRelay.getCachedBuiltInRelayAvailability();
       const result = await runBuiltInRelayAutoEnable({
         readAttempted: () => hasBuiltInRelayAutoEnableAttempted(markerInput),
         markAttempted: () => markBuiltInRelayAutoEnableAttempted(markerInput),
         probeRelayReady: async () => {
-          const availability = await builtInRelay.getBuiltInRelayAvailability();
+          const availability = cachedAvailability ?? await builtInRelay.getBuiltInRelayAvailability({ refresh: refreshRelay });
           return isBuiltInRelayReadyForProvider(availability, BUILT_IN_RELAY_AUTO_ENABLE_PROVIDER_ID);
         },
         prepareKeys: async () => {
@@ -202,7 +205,14 @@ export function useBuiltInRelayAutoEnable(options: BuiltInRelayAutoEnableOptions
           });
         },
         shouldApply,
-        recheckPrecheck: () => shouldApply() && resolveBuiltInRelayAutoEnablePrecheck(buildPrecheckInput()).status === "ready",
+        // 只有确认需要发起启用时才复核缓存中的可用结果。
+        recheckPrecheck: async () => {
+          if (resolveBuiltInRelayAutoEnablePrecheck(buildPrecheckInput()).status !== "ready") return false;
+          if (!cachedAvailability) return true;
+          const availability = await builtInRelay.getBuiltInRelayAvailability({ refresh: true });
+          return isBuiltInRelayReadyForProvider(availability, BUILT_IN_RELAY_AUTO_ENABLE_PROVIDER_ID)
+            && resolveBuiltInRelayAutoEnablePrecheck(buildPrecheckInput()).status === "ready";
+        },
       });
       // 本轮结论只对当轮作用域有效：切换工作区后不再往旧工作区的 Key 面板塞提示。
       if (!shouldApply()) return;
@@ -217,7 +227,7 @@ export function useBuiltInRelayAutoEnable(options: BuiltInRelayAutoEnableOptions
     if (document.visibilityState !== "visible") return;
     if (Date.now() - lastRevisitEvaluateAt < REVISIT_EVALUATE_INTERVAL_MS) return;
     lastRevisitEvaluateAt = Date.now();
-    void evaluate();
+    void evaluate(true);
   }
 
   watch(
