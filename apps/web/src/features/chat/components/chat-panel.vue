@@ -571,6 +571,7 @@ function syncViewportMode(): void {
   if (typeof window === "undefined") return;
   isMobileViewport.value = window.innerWidth <= 767;
   composerViewportWidth.value = Math.round(composerHostEl.value?.getBoundingClientRect().width ?? 0);
+  scheduleComposerAuxMeasure();
 }
 
 /** 内容高度变化（流式 delta / 回放）时，若用户未上滑则自动粘底。 */
@@ -749,18 +750,50 @@ const auxiliaryComposerPanelCount = computed(() =>
   + Number(!effectiveAssistantMode.value && managedServicesPanelVisible.value)
   + Number(showThreadQueuePanel.value),
 );
-const compactComposerAuxThreshold = computed(() => {
-  if (auxiliaryComposerPanelCount.value >= 3) return 980;
-  if (auxiliaryComposerPanelCount.value === 2) return 860;
-  if (auxiliaryComposerPanelCount.value === 1) return 760;
-  return 0;
-});
-const useCompactComposerAux = computed(() => {
-  if (!hasAuxiliaryComposerPanels.value) return false;
-  if (isMobileViewport.value) return true;
-  if (composerViewportWidth.value <= 0) return false;
-  return composerViewportWidth.value <= compactComposerAuxThreshold.value;
-});
+const compactComposerAux = ref(false);
+const composerAuxFloatboxEl = ref<HTMLElement | null>(null);
+let composerAuxMeasureFrame: number | null = null;
+
+/** 按工具栏真实内容宽度决定是否上浮辅助面板，避免固定阈值误判剩余空间。 */
+function measureComposerAuxLayout(): void {
+  if (isMobileViewport.value) { compactComposerAux.value = hasAuxiliaryComposerPanels.value; return; }
+  const host = composerHostEl.value;
+  if (!host || !hasAuxiliaryComposerPanels.value) { compactComposerAux.value = false; return; }
+  const toolbar = host.querySelector<HTMLElement>(".composer__toolbar");
+  const primary = host.querySelector<HTMLElement>(".composer__toolbar-primary");
+  const secondary = host.querySelector<HTMLElement>(".composer__toolbar-secondary");
+  if (!toolbar || !primary || !secondary) return;
+  const style = getComputedStyle(toolbar);
+  const gap = Number.parseFloat(style.columnGap) || 0;
+  const padding = (Number.parseFloat(style.paddingLeft) || 0) + (Number.parseFloat(style.paddingRight) || 0);
+  const floatboxWidth = compactComposerAux.value
+    ? composerAuxFloatboxEl.value?.querySelector<HTMLElement>(".floatbox__cards")?.scrollWidth ?? 0
+    : 0;
+  // 上浮态刚切换时浮层可能尚未挂载，等下一轮测量，避免在两种布局间来回切换。
+  if (compactComposerAux.value && floatboxWidth === 0) return;
+  const required = primary.scrollWidth + secondary.scrollWidth + floatboxWidth + (primary.scrollWidth && secondary.scrollWidth ? gap : 0) + (floatboxWidth ? gap : 0) + padding;
+  const next = required > toolbar.clientWidth + 1;
+  if (next === compactComposerAux.value) return;
+  compactComposerAux.value = next;
+  scheduleComposerAuxMeasure();
+}
+
+/** 合并同一轮布局变化，等 DOM 更新后再测量。 */
+function scheduleComposerAuxMeasure(): void {
+  if (typeof window === "undefined" || composerAuxMeasureFrame != null) return;
+  composerAuxMeasureFrame = requestAnimationFrame(() => {
+    composerAuxMeasureFrame = null;
+    void nextTick(measureComposerAuxLayout);
+  });
+}
+
+const useCompactComposerAux = compactComposerAux;
+
+watch(
+  () => [hasAuxiliaryComposerPanels.value, auxiliaryComposerPanelCount.value, composerViewportWidth.value, isMobileViewport.value],
+  () => scheduleComposerAuxMeasure(),
+  { flush: "post" },
+);
 const managedServicesExpanded = ref(false);
 const fileChangesExpanded = ref(false);
 const threadQueueExpanded = ref(false);
@@ -1109,6 +1142,7 @@ watch(
     if (typeof ResizeObserver === "undefined") return;
     composerLayoutObserver = new ResizeObserver(() => {
       composerViewportWidth.value = Math.round(el.getBoundingClientRect().width);
+      scheduleComposerAuxMeasure();
     });
     composerLayoutObserver.observe(el);
   },
@@ -1579,6 +1613,7 @@ onMounted(async () => {
   }
   syncViewportMode();
   await nextTick();
+  scheduleComposerAuxMeasure();
   window.addEventListener("resize", syncViewportMode);
   document.addEventListener("mousedown", onSelectionMenuDismiss);
   document.addEventListener("keydown", onSelectionMenuDismiss);
@@ -1590,6 +1625,10 @@ onMounted(async () => {
 
 onUnmounted(() => {
   stopRunningStateReconcile();
+  if (composerAuxMeasureFrame != null) {
+    cancelAnimationFrame(composerAuxMeasureFrame);
+    composerAuxMeasureFrame = null;
+  }
   if (typeof window !== "undefined") {
     window.removeEventListener("popstate", handleThreadUrlChanged);
     window.removeEventListener(THREAD_URL_CHANGED_EVENT, handleThreadUrlChanged as EventListener);
@@ -1779,6 +1818,7 @@ defineExpose({ locateMessage, prepareThreadSwitch });
           </div>
           <div
             v-if="hasAuxiliaryComposerPanels && useCompactComposerAux"
+            ref="composerAuxFloatboxEl"
             class="chat-panel__floatbox chat-panel__floatbox--compact"
           >
             <div class="floatbox__cards">
