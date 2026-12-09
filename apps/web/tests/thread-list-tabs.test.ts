@@ -11,10 +11,9 @@ test("会话列表不再提供规格 tab，历史选择静默回退到普通会�
   assert.match(source, /ui\.threadFilterTab = "current"/u);
 });
 
-test("所有会话标签页按当前排序使用副本重排，活动变化最多每 3 秒重排一次", () => {
+test("普通列表沿用已加载顺序，活动时间更新不再触发定时重排", () => {
   const source = readFileSync(new URL("../src/features/threads/components/thread-list.vue", import.meta.url), "utf8");
-  assert.match(source, /const SORT_REORDER_INTERVAL_MS = 3000;/u);
-  assert.match(source, /return sortVisibleThreads\(visible\);/u);
-  assert.match(source, /\[\.\.\.threads\]\.sort\(compareThreadsForCurrentSort\)/u);
-  assert.match(source, /watch\(threadSortSignature, \(\) => scheduleSortGate\(\)\);/u);
+  assert.match(source, /if \(filter !== "knowledge" && filter !== "all"\) return visible;/u);
+  assert.match(source, /return \[\.\.\.visible, \.\.\.cached\]\.sort\(compareThreadsForCurrentSort\);/u);
+  assert.doesNotMatch(source, /sortGate|scheduleSortGate|threadSortSignature|SORT_REORDER_INTERVAL_MS/u);
 });
