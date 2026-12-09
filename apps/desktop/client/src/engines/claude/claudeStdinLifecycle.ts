@@ -9,6 +9,8 @@ export class ClaudeStdinLifecycle {
   private readonly pendingNotifications = new Set<string>();
   private readonly seenResults = new Set<string>();
   private readonly monitoredShellTasks = new Set<string>();
+  private readonly awaitingShellToolUses = new Set<string>();
+  private readonly knownShellToolUses = new Set<string>();
   failedMonitoredShell: { taskId: string; status: "failed" | "stopped" } | null = null;
   /** Claude 2.1.274 会通过 task_updated/background_tasks_changed 汇报后台任务，通知结果可能合并进 root result。 */
   private modernBackgroundTaskLifecycle = false;
@@ -41,13 +43,32 @@ export class ClaudeStdinLifecycle {
   }
 
   /** 原生后台任务以引擎任务 ID 等待，根回复不代表退出。 */
-  get pendingMonitoredShells(): number { return this.monitoredShellTasks.size; }
+  get pendingMonitoredShells(): number { return this.monitoredShellTasks.size + this.awaitingShellToolUses.size; }
 
   /** 关闭后取仍欠终态的精确任务身份。 */
   listPendingMonitoredShells(): string[] { return [...this.monitoredShellTasks]; }
 
-  /** 只登记本轮识别出的原生后台命令。 */
-  startMonitoredShell(taskId: string): void { this.monitoredShellTasks.add(taskId); }
+  /** 按统一工具入口解析的身份登记后台启动，保持输入直到 provider 补齐 task ID。 */
+  startMonitoredShellTool(toolUseId: string): void {
+    if (toolUseId && !this.knownShellToolUses.has(toolUseId)) this.awaitingShellToolUses.add(toolUseId);
+  }
+
+  /** 使用统一工具结果解析出的身份释放失败启动占位，已绑定任务仍等真实终态。 */
+  failMonitoredShellTool(toolUseId: string): void {
+    this.awaitingShellToolUses.delete(toolUseId);
+    this.knownShellToolUses.add(toolUseId);
+  }
+
+  /** 绑定当前回合 tool use 到精确 task ID，兼容已有直接登记入口。 */
+  startMonitoredShell(taskId: string, toolUseId?: string): boolean {
+    if (!taskId || this.monitoredShellTasks.has(taskId)) return false;
+    if (toolUseId) {
+      this.awaitingShellToolUses.delete(toolUseId);
+      this.knownShellToolUses.add(toolUseId);
+    }
+    this.monitoredShellTasks.add(taskId);
+    return true;
+  }
 
   /** 不用其它任务的通知清理当前命令，并保留首个失败。 */
   finishMonitoredShell(taskId: string, status: "completed" | "failed" | "stopped"): boolean {

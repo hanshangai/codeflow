@@ -40,6 +40,7 @@ import type {
 } from "../threadSession.js";
 import type { WorkspaceLogEntry } from "../../logger.js";
 import { ActiveTurnInputClosedError, createEngineWorkspaceLogFailure, engineDiagnosticCause, engineDiagnosticField, isEngineWorkspaceLogFailure, ThreadEventFlushError, withThreadEventFlush, writeEngineWorkspaceLog, type EngineWorkspaceLogWriter } from "../threadSession.js";
+import { logger } from "../../logger.js";
 import { redactClientStartupText } from "../../startup/clientStartupStatus.js";
 import { normalizeTurnTimeoutPolicy, TurnTimeoutController, type EngineTimeoutError } from "../turnTimeoutController.js";
 import {
@@ -1854,6 +1855,7 @@ export class CodexAppServerThreadSession implements ThreadEngineSession {
       const timeoutPolicy = normalizeTurnTimeoutPolicy(input.timeoutPolicy, input.timeoutMs);
 
       let activeTurn!: ActiveTurn;
+      let unsubscribeManagedTasks: (() => void) | undefined;
       const done = new Promise((resolve, reject) => {
         const timeoutController = new TurnTimeoutController({
           workspaceId: this.opts.workspaceId,
@@ -1901,6 +1903,14 @@ export class CodexAppServerThreadSession implements ThreadEngineSession {
         };
         this.active = activeTurn;
         timeoutController.start();
+        unsubscribeManagedTasks = input.subscribeManagedTaskActivity?.(running => {
+          const owner = `managed-background:${String(input.turnId)}`;
+          const changed = running ? timeoutController.pause(owner) : timeoutController.resume(owner);
+          if (changed && logger.isDebugEnabled()) this.log("debug", () => ({
+            message: running ? "managed task timeout paused" : "managed task timeout resumed",
+            data: { requestId: input.turnId, turnId: input.turnId, reason: "managed-background" },
+          }));
+        });
       });
       if (startingTurn.interruptRequested && this.active?.clientTurnId === startingTurn.clientTurnId) {
         this.active.manualInterruptRequested = true;
@@ -1938,6 +1948,7 @@ export class CodexAppServerThreadSession implements ThreadEngineSession {
       this.finishStartingTurn(startingTurn);
 
       const settled = done.finally(() => {
+        unsubscribeManagedTasks?.();
         this.releaseActiveProviderInputImages(activeTurn, "active_turn_settled");
         activeTurn.timeoutController.stop();
         if (this.active === activeTurn) {
@@ -9603,6 +9614,11 @@ export class CodexAppServerThreadSession implements ThreadEngineSession {
   }): void {
     this.pendingCommandExecutionsByItemId.add(input.itemId);
     const processId = String(input.processId ?? "").trim();
+    if (logger.isDebugEnabled()) this.log("debug", () => ({
+      message: "native command execution started",
+      data: { threadId: this.opts.threadId, turnId: this.active?.clientTurnId ?? null, itemId: input.itemId,
+        processId: processId || null, status: input.status, pendingCommandCount: this.pendingCommandExecutionsByItemId.size },
+    }));
     if (!processId) return;
     const serviceId = buildCodexEngineServiceId(processId);
     const previous = this.backgroundProcessesByItemId.get(input.itemId) ?? this.backgroundProcessesByServiceId.get(serviceId) ?? null;
@@ -9729,6 +9745,12 @@ export class CodexAppServerThreadSession implements ThreadEngineSession {
   }): void {
     this.pendingCommandExecutionsByItemId.delete(input.itemId);
     const processId = String(input.processId ?? "").trim();
+    if (logger.isDebugEnabled()) this.log("debug", () => ({
+      message: "native command execution completed",
+      data: { threadId: this.opts.threadId, turnId: this.active?.clientTurnId ?? null, itemId: input.itemId,
+        processId: processId || null, status: input.status, exitCode: input.exitCode, durationMs: input.durationMs,
+        pendingCommandCount: this.pendingCommandExecutionsByItemId.size },
+    }));
     const serviceId = processId ? buildCodexEngineServiceId(processId) : null;
     const previous = this.backgroundProcessesByItemId.get(input.itemId) ?? (serviceId ? this.backgroundProcessesByServiceId.get(serviceId) : null) ?? null;
     const pending = this.pendingBackgroundProcessesByItemId.get(input.itemId) ?? null;

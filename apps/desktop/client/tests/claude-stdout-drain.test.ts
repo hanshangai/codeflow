@@ -12,6 +12,7 @@ import type { ConversationEventInput, RawEngineEventInput } from "@codeflowai/sh
 import { ClaudeThreadSession } from "../src/engines/claude/claudeThreadSession.js";
 import { initializeLocalEngineModelCatalog, resetEngineModelCatalogRuntimeForTest } from "../src/engines/engineModelCatalogRuntime.js";
 import { createLocalEventPipeline } from "../src/runtime/localEventPersistence.js";
+import { logger } from "../src/logger.js";
 
 let nextFakePid = 12345;
 
@@ -68,6 +69,8 @@ async function fixture(t: TestContext, hooks: {
   withLegacyDatabase?: <T>(requestId: string, operation: () => T) => Promise<T>;
   onSessionId?: () => void;
   threadId?: string;
+  monitorNativeBackgroundTasks?: boolean;
+  subscribeManagedTaskActivity?: (listener: (running: boolean) => void) => () => void;
 } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "cf-claude-stdout-"));
   resetEngineModelCatalogRuntimeForTest();
@@ -113,7 +116,9 @@ async function fixture(t: TestContext, hooks: {
   });
   let settled = false;
   const outcome = session.sendMessage({ turnId: "stdout-turn", userItemId: "user", assistantItemId: "assistant", reasoningItemId: "reasoning",
-    text: "synthetic", images: [], timeoutPolicy: { mode: "legacy-turn", timeoutMs: 10_000, startupTimeoutMs: hooks.startupTimeoutMs ?? 1_000 },
+    text: "synthetic", images: [], monitorNativeBackgroundTasks: hooks.monitorNativeBackgroundTasks,
+    subscribeManagedTaskActivity: hooks.subscribeManagedTaskActivity,
+    timeoutPolicy: { mode: "legacy-turn", timeoutMs: 10_000, startupTimeoutMs: hooks.startupTimeoutMs ?? 1_000 },
   }, {
     flush: hooks.flush,
     raw(event) { hooks.raw?.(event); raw.push(event); events.push(`raw:${String((event.data as any)?.event?.delta?.thinking ?? (event.data as any)?.type)}`); },
@@ -142,6 +147,294 @@ function hasCause(error: unknown, expected: unknown): boolean {
   return error instanceof AggregateError && error.errors.some(item => hasCause(item, expected))
     || Object.hasOwn(error, "cause") && hasCause((error as Error).cause, expected);
 }
+
+test("Claude 收口诊断关联后台任务快照、等待开关和关闭决定", async t => {
+  const diagnostics: Array<{ action: string; fields: Record<string, unknown> }> = [];
+  t.mock.method(logger, "isDebugEnabled", () => true);
+  t.mock.method(logger, "debug", (tag: string, action: string, fields: Record<string, unknown>) => {
+    if (tag === "engine-interaction") diagnostics.push({ action, fields });
+  });
+  const { child, outcome } = await fixture(t);
+  const stdinClosed = new Promise<void>(resolve => child.stdin.once("finish", resolve));
+  const task = { task_id: "release-task", task_type: "local_bash", description: "private release command" };
+  child.stdout.write(JSON.stringify({ type: "system", subtype: "background_tasks_changed", tasks: [task] }) + "\n" + output(0));
+  await stdinClosed;
+  child.close();
+  assert.equal((await outcome).ok, true);
+
+  const snapshot = diagnostics.find(log => log.action === "stdout.frame" && log.fields.subtype === "background_tasks_changed");
+  assert.deepEqual(snapshot?.fields.backgroundTasks, [{ taskId: "release-task", taskType: "local_bash", status: undefined }]);
+  assert.doesNotMatch(JSON.stringify(snapshot), /private release command/u);
+  const decision = diagnostics.find(log => log.action === "turn.result_gate");
+  assert.equal(decision?.fields.decision, "close-stdin");
+  assert.equal(decision?.fields.monitorNativeBackgroundTasks, false);
+  assert.equal(decision?.fields.pendingMonitoredShells, 0);
+  assert.equal(decision?.fields.turnId, "stdout-turn");
+});
+
+test("Claude 只在本回合所有原生后台命令终态后关闭输入", async t => {
+  const diagnostics: Array<{ action: string; fields: Record<string, unknown> }> = [];
+  t.mock.method(logger, "isDebugEnabled", () => true);
+  t.mock.method(logger, "debug", (tag: string, action: string, fields: Record<string, unknown>) => {
+    if (tag === "engine-interaction") diagnostics.push({ action, fields });
+  });
+  let rootReceived!: () => void;
+  const rootSeen = new Promise<void>(resolve => { rootReceived = resolve; });
+  const f = await fixture(t, { monitorNativeBackgroundTasks: true, raw(event) {
+    if ((event.data as any)?.type === "result") rootReceived();
+  } });
+  const stdinClosed = new Promise<void>(resolve => f.child.stdin.once("finish", resolve));
+  f.child.stdout.write([
+    JSON.stringify({ type: "assistant", session_id: "session-1", uuid: "background-tools", message: { id: "message-1", type: "message", role: "assistant", content: [
+      { type: "tool_use", id: "bash-1", name: "Bash", input: { command: "first", run_in_background: true } },
+      { type: "tool_use", id: "bash-2", name: "Bash", input: { command: "second", run_in_background: true } },
+    ] } }),
+    JSON.stringify({ type: "system", subtype: "task_started", task_id: "task-1", task_type: "local_bash", tool_use_id: "bash-1" }),
+    JSON.stringify({ type: "system", subtype: "task_started", task_id: "task-2", task_type: "local_bash", tool_use_id: "bash-2" }),
+    JSON.stringify({ type: "user", uuid: "tool-results", message: { content: [
+      { type: "tool_result", tool_use_id: "bash-1", content: "first task started" },
+      { type: "tool_result", tool_use_id: "bash-2", content: "second task started" },
+    ] } }),
+    JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "starting tasks", uuid: "root-result" }),
+  ].join("\n") + "\n");
+  await rootSeen;
+  await nextTick();
+  assert.equal(f.child.stdin.writable, true);
+  assert.equal(f.isSettled(), false);
+  assert.equal(diagnostics.filter(log => log.action === "timeout.pause").length, 1);
+  assert.equal(diagnostics.filter(log => log.action === "background_task.observed" && log.fields.monitored).length, 2);
+
+  f.child.stdout.write([
+    { type: "system", subtype: "task_notification", task_id: "task-1", status: "completed" },
+    { type: "system", subtype: "task_notification", task_id: "task-1", status: "completed" },
+    { type: "system", subtype: "task_started", task_id: "task-1", task_type: "local_bash", tool_use_id: "bash-1" },
+  ].map(event => JSON.stringify(event)).join("\n") + "\n");
+  await nextTick();
+  assert.equal(f.child.stdin.writable, true);
+  assert.equal(f.isSettled(), false);
+  assert.equal(diagnostics.filter(log => log.action === "timeout.resume").length, 0);
+
+  f.child.stdout.write(JSON.stringify({ type: "system", subtype: "task_notification", task_id: "task-2", status: "completed" }) + "\n");
+  await stdinClosed;
+  f.child.close();
+  assert.equal((await f.outcome).ok, true);
+  assert.equal(diagnostics.filter(log => log.action === "timeout.resume").length, 1);
+  assert.doesNotMatch(JSON.stringify(diagnostics), /first|second/iu);
+});
+
+test("Claude 只认 task ID 与本回合原生后台 Bash tool use 的关联", async t => {
+  const diagnostics: Array<{ action: string; fields: Record<string, unknown> }> = [];
+  t.mock.method(logger, "isDebugEnabled", () => true);
+  t.mock.method(logger, "debug", (tag: string, action: string, fields: Record<string, unknown>) => {
+    if (tag === "engine-interaction") diagnostics.push({ action, fields });
+  });
+  const f = await fixture(t, { monitorNativeBackgroundTasks: true });
+  const stdinClosed = new Promise<void>(resolve => f.child.stdin.once("finish", resolve));
+  f.child.stdout.write(JSON.stringify({ type: "assistant", session_id: "session-1", uuid: "tool-use",
+    message: { id: "message-1", type: "message", role: "assistant", content: [
+      { type: "tool_use", id: "bash-1", name: "Bash", input: { command: "build", run_in_background: true } },
+    ] } }) + "\n"
+    + JSON.stringify({ type: "system", subtype: "task_started", task_id: "task-1", task_type: "local_bash", tool_use_id: "bash-1" }) + "\n"
+    + JSON.stringify({ type: "user", uuid: "tool-result", message: { content: [{ type: "tool_result", tool_use_id: "bash-1", content: "started" }] } }) + "\n"
+    + JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "started", uuid: "root-result" }) + "\n");
+  await nextTick();
+  assert.ok(diagnostics.some(log => log.action === "background_task.observed"
+    && log.fields.taskId === "task-1" && log.fields.toolUseId === "bash-1" && log.fields.monitored === true));
+  assert.equal(f.child.stdin.writable, true);
+  f.child.stdout.write(JSON.stringify({ type: "system", subtype: "task_notification", task_id: "task-1", status: "completed" }) + "\n");
+  await stdinClosed;
+  f.child.close();
+  assert.equal((await f.outcome).ok, true);
+});
+
+test("Claude 根结果先于后台 task_started 时仍等明确发起的 Bash", async t => {
+  let rootReceived!: () => void;
+  const rootSeen = new Promise<void>(resolve => { rootReceived = resolve; });
+  const f = await fixture(t, { monitorNativeBackgroundTasks: true, raw(event) {
+    if ((event.data as any)?.type === "result") rootReceived();
+  } });
+  const stdinClosed = new Promise<void>(resolve => f.child.stdin.once("finish", resolve));
+  f.child.stdout.write(JSON.stringify({ type: "assistant", message: { id: "early-root-message", content: [
+    { type: "tool_use", id: "late-bash", name: "Bash", input: { command: "private-build", run_in_background: true } },
+  ] } }) + "\n" + output(0));
+  await rootSeen;
+  await nextTick();
+  assert.equal(f.child.stdin.writable, true);
+  f.child.stdout.write(JSON.stringify({ type: "system", subtype: "task_started", task_id: "late-task", task_type: "local_bash", tool_use_id: "late-bash" }) + "\n"
+    + JSON.stringify({ type: "system", subtype: "task_notification", task_id: "late-task", status: "completed" }) + "\n");
+  await stdinClosed;
+  f.child.close();
+  assert.equal((await f.outcome).ok, true);
+});
+
+for (const resultFormat of ["user", "assistant", "stream-block", "stream-delta"] as const) for (const resultFirst of [false, true]) {
+  test(`Claude 后台 Bash 启动工具明确失败时释放等待 ${resultFormat}结果先到=${resultFirst}`, async t => {
+    const f = await fixture(t, { monitorNativeBackgroundTasks: true });
+    const failedResult = { type: "tool_result", tool_use_id: "failed-bash", is_error: true, content: "launch rejected" };
+    const resultEvent = resultFormat === "stream-block"
+      ? { type: "stream_event", event: { type: "content_block_start", index: 0, content_block: failedResult } }
+      : resultFormat === "stream-delta"
+        ? { type: "stream_event", event: { type: "content_block_delta", index: 0, delta: failedResult } }
+        : { type: resultFormat, message: { id: "failure-result", content: [failedResult] } };
+    f.child.stdout.write([
+      ...(resultFirst ? [resultEvent] : []),
+      { type: "assistant", message: { id: "failed-background", content: [
+        { type: "tool_use", id: "failed-bash", name: "Bash", input: { command: "invalid", run_in_background: true } },
+      ] } },
+      ...(!resultFirst ? [resultEvent] : []),
+      { type: "result", subtype: "success", is_error: false, result: "reported launch failure" },
+    ].map(event => JSON.stringify(event)).join("\n") + "\n");
+    for (let tick = 0; tick < 100 && !f.raw.some(event => (event.data as any)?.type === "result"); tick++) await nextTick();
+    assert.ok(f.raw.some(event => (event.data as any)?.type === "result"));
+    assert.equal(f.child.stdin.writable, false);
+    f.child.close();
+    assert.equal((await f.outcome).ok, true);
+  });
+}
+
+for (const terminalBeforeInput of [false, true]) for (const withToolUseId of [false, true]) {
+  test(`Claude 后台task_started先于完整Bash输入且终态先到=${terminalBeforeInput}含工具身份=${withToolUseId}`, async t => {
+    let rootReceived!: () => void;
+    const rootSeen = new Promise<void>(resolve => { rootReceived = resolve; });
+    const f = await fixture(t, { monitorNativeBackgroundTasks: true, raw(event) {
+      if ((event.data as any)?.type === "result") rootReceived();
+    } });
+    const stdinClosed = new Promise<void>(resolve => f.child.stdin.once("finish", resolve));
+    const terminal = { type: "system", subtype: "task_notification", task_id: "early-task", status: "completed",
+      ...(withToolUseId ? { tool_use_id: "early-bash" } : {}) };
+    f.child.stdout.write([
+      { type: "system", subtype: "task_started", task_id: "early-task", task_type: "local_bash", tool_use_id: "early-bash" },
+      ...(terminalBeforeInput ? [terminal] : []),
+      { type: "assistant", message: { id: "late-tool-message", content: [
+        { type: "tool_use", id: "early-bash", name: "Bash", input: { command: "build", run_in_background: true } },
+      ] } },
+      { type: "result", subtype: "success", is_error: false, result: "started" },
+    ].map(event => JSON.stringify(event)).join("\n") + "\n");
+    await rootSeen;
+    if (!terminalBeforeInput) {
+      assert.equal(f.child.stdin.writable, true);
+      f.child.stdout.write(JSON.stringify(terminal) + "\n");
+    }
+    let timeout: ReturnType<typeof setTimeout>;
+    try {
+      await Promise.race([stdinClosed, new Promise<void>((_resolve, reject) => {
+        timeout = setTimeout(() => reject(new Error("后台终态未能释放本回合等待")), 500);
+      })]);
+    } finally { clearTimeout(timeout!); }
+    f.child.close();
+    assert.equal((await f.outcome).ok, true);
+  });
+}
+
+for (const includeStarted of [false, true]) for (const withTaskType of [false, true]) {
+  test(`Claude 终态先于工具输入且启动事件存在=${includeStarted}含类型=${withTaskType}仍释放等待`, async t => {
+    const f = await fixture(t, { monitorNativeBackgroundTasks: true });
+    const terminal = { type: "system", subtype: "task_notification", task_id: "early-terminal-task",
+      ...(withTaskType ? { task_type: "local_bash" } : {}), tool_use_id: "early-terminal-bash", status: "completed" };
+    f.child.stdout.write([
+      terminal,
+      ...(includeStarted ? [{ ...terminal, subtype: "task_started", task_type: "local_bash", status: undefined }] : []),
+      { type: "assistant", message: { id: "early-terminal-input", content: [
+        { type: "tool_use", id: "early-terminal-bash", name: "Bash", input: { command: "build", run_in_background: true } },
+      ] } },
+      { type: "result", subtype: "success", is_error: false, result: "done" },
+    ].map(event => JSON.stringify(event)).join("\n") + "\n");
+    for (let tick = 0; tick < 100 && !f.raw.some(event => (event.data as any)?.type === "result"); tick++) await nextTick();
+    assert.ok(f.raw.some(event => (event.data as any)?.type === "result"));
+    assert.equal(f.child.stdin.writable, false);
+    f.child.close();
+    assert.equal((await f.outcome).ok, true);
+  });
+}
+
+for (const inputFormat of ["block", "delta", "json-delta", "alias"] as const) {
+  test(`Claude 流式后台输入在根结果早到时保持等待 ${inputFormat}`, async t => {
+    const f = await fixture(t, { monitorNativeBackgroundTasks: true });
+    const input = { command: "build", run_in_background: true };
+    const tool = { type: "tool_use", name: "Bash", input,
+      ...(inputFormat === "alias" ? { toolUseId: "stream-bash" } : { id: "stream-bash" }) };
+    const toolEvents = inputFormat === "json-delta" ? [
+      { type: "content_block_start", index: 0, content_block: { ...tool, input: {} } },
+      { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify(input) } },
+    ] : inputFormat === "delta" ? [{ type: "content_block_delta", index: 0, delta: tool }]
+      : [{ type: "content_block_start", index: 0, content_block: tool }];
+    f.child.stdout.write([
+      ...toolEvents.map(event => ({ type: "stream_event", event })),
+      { type: "stream_event", event: { type: "content_block_stop", index: 0 } },
+      { type: "result", subtype: "success", is_error: false, result: "started" },
+    ].map(event => JSON.stringify(event)).join("\n") + "\n");
+    for (let tick = 0; tick < 100 && !f.raw.some(event => (event.data as any)?.type === "result"); tick++) await nextTick();
+    assert.ok(f.raw.some(event => (event.data as any)?.type === "result"));
+    assert.equal(f.child.stdin.writable, true);
+    const stdinClosed = new Promise<void>(resolve => f.child.stdin.once("finish", resolve));
+    f.child.stdout.write([
+      { type: "system", subtype: "task_started", task_id: "stream-task", task_type: "local_bash", tool_use_id: "stream-bash" },
+      { type: "system", subtype: "task_notification", task_id: "stream-task", status: "completed" },
+    ].map(event => JSON.stringify(event)).join("\n") + "\n");
+    await stdinClosed;
+    f.child.close();
+    assert.equal((await f.outcome).ok, true);
+  });
+}
+
+test("Claude 失败根结果在后台任务终态后关闭输入并保留原错误", async t => {
+  const f = await fixture(t, { monitorNativeBackgroundTasks: true });
+  f.child.stdout.write([
+    { type: "assistant", message: { id: "failed-root-tool", content: [
+      { type: "tool_use", id: "failed-root-bash", name: "Bash", input: { command: "build", run_in_background: true } },
+      { type: "text", text: "部分结果" },
+    ] } },
+    { type: "system", subtype: "task_started", task_id: "failed-root-task", task_type: "local_bash", tool_use_id: "failed-root-bash" },
+    { type: "result", subtype: "error_during_execution", is_error: true, errors: ["provider execution failed"] },
+    { type: "system", subtype: "task_notification", task_id: "failed-root-task", status: "completed" },
+  ].map(event => JSON.stringify(event)).join("\n") + "\n");
+  for (let tick = 0; tick < 100 && !f.raw.some(event => (event.data as any)?.subtype === "task_notification"); tick++) await nextTick();
+  assert.ok(f.raw.some(event => (event.data as any)?.subtype === "task_notification"));
+  assert.equal(f.child.stdin.writable, false);
+  f.child.close(1);
+  const result = await f.outcome;
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.equal(result.error.message, "provider execution failed");
+});
+
+test("Claude 清理诊断保留阶段和去敏根因", async t => {
+  const failure = new Error("private-cleanup-detail");
+  const f = await fixture(t, { raw() { throw failure; } });
+  f.child.stdout.write(output());
+  const result = await f.outcome;
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.ok(hasCause(result.error, failure));
+  const logs = f.logs as Array<{ message: string; data?: Record<string, any> }>;
+  const boundary = logs.find(log => log.message === "Claude send resource boundary failed");
+  assert.ok(boundary?.data?.cleanupPhases.some((phase: any) => phase.phase === "drain-stdout" && phase.outcome === "failure"));
+  assert.ok(Array.isArray(boundary?.data?.cleanupCauses));
+  assert.match(boundary?.data?.cleanupPhases.find((phase: any) => phase.phase === "drain-stdout")?.rootCause.fingerprint, /^[a-f0-9]{64}$/);
+  assert.doesNotMatch(JSON.stringify(boundary?.data?.cleanupPhases), /private-cleanup-detail/);
+});
+
+test("Claude 托管有限任务暂停回合超时并在终态后恢复", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  let update!: (running: boolean) => void;
+  let unsubscribed = 0;
+  let frameReceived!: () => void;
+  const frameSeen = new Promise<void>(resolve => { frameReceived = resolve; });
+  const f = await fixture(t, { subscribeManagedTaskActivity(listener) {
+    update = listener;
+    listener(true);
+    return () => { unsubscribed++; };
+  }, raw() { frameReceived(); } });
+  f.child.stdout.write(JSON.stringify({ type: "keep_alive" }) + "\n");
+  await frameSeen;
+  t.mock.timers.tick(20_000);
+  assert.equal(f.child.killed, false);
+  assert.equal(f.isSettled(), false);
+  update(false);
+  t.mock.timers.tick(10_000);
+  const result = await f.outcome;
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.equal((result.error as any).code, "legacy_turn_timeout");
+  assert.equal(unsubscribed, 1);
+});
 
 test("Claude绑定变化等待短许可时保留stdout owner，delta不重复申请许可", async t => {
   let permitted = false, blocked = false, calls = 0, bindings = 0, allow!: () => void;

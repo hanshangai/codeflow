@@ -479,11 +479,32 @@ export class ClaudeThreadSession implements ThreadEngineSession {
     let primaryFailure: { error: unknown } | undefined;
     const stdinLifecycle = new ClaudeStdinLifecycle();
     const secondaryErrors: unknown[] = [];
+    let unsubscribeManagedTasks: (() => void) | undefined;
     let response: { responseText: string } | undefined;
     let childFacts: ClaudeChildFacts | null = null;
     let providerChild: ChildProcessWithoutNullStreams | null = null;
     let drainReceivedStdout: (() => Promise<void>) | undefined;
     let sessionIdentityFailure: Error | null = null;
+    const cleanupPhases: Array<{ phase: string; outcome: "success" | "failure"; durationMs: number; rootCause?: Record<string, unknown> }> = [];
+    /** 清理阶段保留独立耗时和安全根因，诊断失败并入最终错误。 */
+    const runCleanupPhase = async (phase: string, operation: () => Promise<void>): Promise<void> => {
+      const startedAt = performance.now();
+      let failure: { error: unknown } | undefined;
+      try {
+        try { this.writeEngineLog("debug", "Claude resource cleanup stage", { requestId, turnId: input.turnId, phase, outcome: "start" }); }
+        catch (error) { secondaryErrors.push(error); }
+        await operation();
+      } catch (error) {
+        failure = { error };
+        throw error;
+      } finally {
+        const fact = { phase, outcome: failure ? "failure" as const : "success" as const,
+          durationMs: performance.now() - startedAt, ...(failure ? { rootCause: engineDiagnosticCause(failure.error) } : {}) };
+        cleanupPhases.push(fact);
+        try { this.writeEngineLog("debug", "Claude resource cleanup stage", { requestId, turnId: input.turnId, ...fact }); }
+        catch (error) { secondaryErrors.push(error); }
+      }
+    };
     /** 每次异步准备后复核同一发送 owner，无提示回合同样禁止取消后派发。 */
     const assertDispatchCurrent = () => {
       if (boundary.cancellation) throw boundary.cancellation;
@@ -728,6 +749,14 @@ export class ClaudeThreadSession implements ThreadEngineSession {
         } catch (killError) { activeTurn.fail(killError); }
       },
     });
+    const backgroundTaskTimeoutOwner = `claude-native-background:${String(input.turnId)}`;
+    unsubscribeManagedTasks = input.subscribeManagedTaskActivity?.(running => {
+      const owner = `managed-background:${String(input.turnId)}`;
+      const changed = running ? timeoutController.pause(owner) : timeoutController.resume(owner);
+      if (changed) this.logInteraction(running ? "timeout.pause" : "timeout.resume", child, () => ({
+        requestId, reason: "managed-background",
+      }));
+    });
     if (timeoutPolicy.mode === "legacy-turn") timeoutController.start();
 
     // 启动看门狗：如果 Claude Code 在指定时间内没有产生任何 stdout 输出，说明进程卡在初始化阶段。
@@ -807,6 +836,16 @@ export class ClaudeThreadSession implements ThreadEngineSession {
       const buffered: ConversationEventInput[] = [];
       const emittedTypes = new Set<string>();
       const bufferedEmit: ConversationEmitFn = (event) => {
+        if (input.monitorNativeBackgroundTasks && (event.type === "item.tool.started" || event.type === "item.tool.inputUpdated")
+          && event.payload.toolName?.toLowerCase() === "bash") {
+          const toolInput = event.payload.input as Record<string, unknown> | null | undefined;
+          if (toolInput?.run_in_background === true || toolInput?.runInBackground === true) {
+            stdinLifecycle.startMonitoredShellTool(String(event.payload.itemId));
+          }
+        }
+        if (input.monitorNativeBackgroundTasks && event.type === "item.tool.completed" && event.payload.status === "failed") {
+          stdinLifecycle.failMonitoredShellTool(String(event.payload.itemId));
+        }
         buffered.push(event);
         emittedTypes.add(String((event as any)?.type ?? ""));
       };
@@ -815,11 +854,21 @@ export class ClaudeThreadSession implements ThreadEngineSession {
       this.logInteraction("stdout.frame", child, () => {
         const frame = rawEvent as Record<string, any> | null;
         const content = frame?.message?.content;
+        const backgroundTasks = frame?.subtype === "background_tasks_changed" && Array.isArray(frame.tasks) ? frame.tasks : undefined;
         return { bytes: Buffer.byteLength(line) + 1, frameType: engineProtocolIdentifier(rawType) ?? "unclassified",
           subtype: engineProtocolIdentifier(frame?.subtype ?? frame?.request?.subtype ?? frame?.response?.subtype),
           engineRequestId: engineProtocolIdentifier(frame?.request_id ?? frame?.response?.request_id),
-          toolUseId: engineProtocolIdentifier(frame?.request?.tool_use_id),
+          toolUseId: engineProtocolIdentifier(frame?.tool_use_id ?? frame?.request?.tool_use_id),
           toolName: engineProtocolIdentifier(frame?.request?.tool_name),
+          taskId: engineProtocolIdentifier(frame?.task_id),
+          taskType: engineProtocolIdentifier(frame?.task_type),
+          taskStatus: engineProtocolIdentifier(frame?.status),
+          backgroundTaskCount: backgroundTasks?.length,
+          backgroundTasks: backgroundTasks?.slice(0, 16).map(task => ({
+            taskId: engineProtocolIdentifier(task?.task_id),
+            taskType: engineProtocolIdentifier(task?.task_type),
+            status: engineProtocolIdentifier(task?.status),
+          })),
           engineMessageId: engineProtocolIdentifier(frame?.message?.id),
           contentBlocks: Array.isArray(content) ? content.slice(0, 16).map(block => ({
             type: engineProtocolIdentifier(block?.type),
@@ -840,6 +889,14 @@ export class ClaudeThreadSession implements ThreadEngineSession {
           clearTimeout(waiter.timer);
           if (response?.subtype === "success") waiter.resolve(response.response && typeof response.response === "object" ? response.response : {});
           else waiter.reject(new Error(`Claude 控制预检失败：${String(response?.error ?? response?.subtype ?? "unknown")}`));
+        }
+      }
+      if (input.monitorNativeBackgroundTasks && rawType === "system") {
+        const systemEvent = rawEvent as Record<string, any>;
+        if (systemEvent.subtype === "background_tasks_changed" && Array.isArray(systemEvent.tasks)) {
+          this.logInteraction("background_task.snapshot", child, () => ({
+            requestId, taskCount: systemEvent.tasks.length, pendingMonitoredShells: stdinLifecycle.pendingMonitoredShells,
+          }));
         }
       }
       const pendingShellsBefore = stdinLifecycle.pendingMonitoredShells;
@@ -1072,18 +1129,35 @@ export class ClaudeThreadSession implements ThreadEngineSession {
           onPermissionModeChanged: (mode) => {
             this.handlePermissionModeChanged(mode, bufferedEmit);
           },
-          onBackgroundShellTaskStarted: (task) => {
-            if (input.monitorNativeBackgroundTasks) stdinLifecycle.startMonitoredShell(task.taskId);
+          onBackgroundShellTaskStarted: (task, facts) => {
+            const monitored = Boolean(input.monitorNativeBackgroundTasks && facts.backgroundToolUse && task.toolUseId
+              && stdinLifecycle.startMonitoredShell(task.taskId, task.toolUseId));
+            this.logInteraction("background_task.observed", child, () => ({
+              requestId, taskId: engineProtocolIdentifier(task.taskId), toolUseId: engineProtocolIdentifier(task.toolUseId),
+              monitored, pendingMonitoredShells: stdinLifecycle.pendingMonitoredShells,
+            }));
             this.handleBackgroundShellTaskStarted(task, input.monitorNativeBackgroundTasks ? input.turnId : undefined);
           },
           onBackgroundShellTaskCompleted: (task) => {
             const reported = String((rawEvent as { status?: unknown } | null)?.status ?? "").trim().toLowerCase();
-            const status = input.monitorNativeBackgroundTasks && !["completed", "failed", "stopped", "killed"].includes(reported)
-              ? "failed" : task.status;
-            if (input.monitorNativeBackgroundTasks && !stdinLifecycle.finishMonitoredShell(task.taskId, status)) return;
+            const status = task.status;
+            const matched = !input.monitorNativeBackgroundTasks || stdinLifecycle.finishMonitoredShell(task.taskId, status);
+            this.logInteraction("background_task.terminal", child, () => ({
+              requestId, taskId: engineProtocolIdentifier(task.taskId), reportedStatus: engineProtocolIdentifier(reported), status,
+              matched, monitored: Boolean(input.monitorNativeBackgroundTasks), pendingMonitoredShells: stdinLifecycle.pendingMonitoredShells,
+            }));
+            if (!matched) return;
             this.handleBackgroundShellTaskCompleted({ ...task, status }, input.monitorNativeBackgroundTasks ? input.turnId : undefined);
           },
         });
+      }
+
+      if (input.monitorNativeBackgroundTasks) {
+        const waiting = stdinLifecycle.pendingMonitoredShells > 0;
+        const changed = waiting ? timeoutController.pause(backgroundTaskTimeoutOwner) : timeoutController.resume(backgroundTaskTimeoutOwner);
+        if (changed) this.logInteraction(waiting ? "timeout.pause" : "timeout.resume", child, () => ({
+          requestId, reason: "claude-native-background", pendingMonitoredShells: stdinLifecycle.pendingMonitoredShells,
+        }));
       }
 
       if (providerSlash && rawType === "result") {
@@ -1141,7 +1215,7 @@ export class ClaudeThreadSession implements ThreadEngineSession {
       unflushedStdoutBytes += Buffer.byteLength(line, "utf8");
 
       // 后台 agent 完成后仍会触发通知轮次；中间 result 不能关闭确认通道。
-      const nativeShellSettled = pendingShellsBefore > 0 && !stdinLifecycle.hasPendingWork && successfulRootResult;
+      const nativeShellSettled = pendingShellsBefore > 0 && !stdinLifecycle.hasPendingWork && rootResultAt !== undefined;
       if (!requiredSkillFailure && (newRootResult || nativeShellSettled)) {
         if (newRootResult) {
           rootResultAt = performance.now();
@@ -1150,6 +1224,16 @@ export class ClaudeThreadSession implements ThreadEngineSession {
         const lifecycle = activeTurn.stdinLifecycle;
         this.tool.claudeResultReceived = !lifecycle.hasPendingWork;
         const pendingCount = pendingInteractiveCount();
+        const mayCloseInput = pendingCount === 0 && !lifecycle.hasPendingWork;
+        this.logInteraction("turn.result_gate", child, () => ({
+          requestId, decision: mayCloseInput ? "close-stdin" : "wait", successfulRootResult,
+          resultIndex: engineProtocolIdentifier((rawEvent as any)?.result_index),
+          monitorNativeBackgroundTasks: Boolean(input.monitorNativeBackgroundTasks),
+          pendingInteractive: pendingCount, pendingBackgroundTasks: lifecycle.pendingBackgroundTasks,
+          pendingNotificationTurns: lifecycle.pendingNotificationTurns, pendingLocalInputTurns: lifecycle.pendingLocalInputTurns,
+          pendingMonitoredShells: lifecycle.pendingMonitoredShells,
+          pendingShellTaskIds: lifecycle.listPendingMonitoredShells().slice(0, 16).map(engineProtocolIdentifier),
+        }));
         this.writeEngineLog("info", `received type="result", pendingInteractive=${pendingCount}, stdinWritable=${Boolean(child.stdin?.writable)}`, {
           threadId: this.opts.threadId,
           turnId: input.turnId,
@@ -1161,7 +1245,7 @@ export class ClaudeThreadSession implements ThreadEngineSession {
           pendingUserInputKeys: Array.from(this.tool.pendingUserInputByRequestId.keys()),
           pendingApprovalKeys: Array.from(this.tool.pendingApprovalByRequestId.keys()),
         });
-        if (pendingCount === 0 && !lifecycle.hasPendingWork) {
+        if (mayCloseInput) {
           this.writeEngineLog("info", "closing stdin (root result settled, no pending work)", { threadId: this.opts.threadId, turnId: input.turnId });
           if (child.stdin?.writable) {
             stdinClosedAt = performance.now();
@@ -1282,6 +1366,7 @@ export class ClaudeThreadSession implements ThreadEngineSession {
       this.logInteraction(fact.kind === "close" ? "process.close" : "process.error", child, () => ({
         ...(fact.kind === "close" ? { exitCode: fact.exit.code, signal: fact.exit.signal } : { rootCause: engineDiagnosticCause(fact.error) }),
         killReason: activeTurn.killReason, pendingInteractive: pendingInteractiveCount(), queuedStdoutLines: stdoutLines.length - stdoutHead,
+        requestId, pendingMonitoredShells: stdinLifecycle.pendingMonitoredShells,
         sinceRootResultMs: rootResultAt === undefined ? undefined : performance.now() - rootResultAt,
         sinceStdinCloseMs: stdinClosedAt === undefined ? undefined : performance.now() - stdinClosedAt,
       }));
@@ -1509,7 +1594,8 @@ export class ClaudeThreadSession implements ThreadEngineSession {
         subtype: "missing",
         reason: "missing_final_result",
       });
-    } else if (exit.code && exit.code !== 0 && !state.latestAssistantText) {
+    } else if ((exit.code && exit.code !== 0 && !state.latestAssistantText)
+      || (rootResultAt !== undefined && !successfulRootResult && state.errorFromEvent)) {
       const msg = state.errorFromEvent || errLines.join("\n") || `Claude 退出码：${exit.code}`;
       // 当 Claude CLI 报 "No conversation found with session ID" 时，说明 session 文件已失效
       // （常见于回滚后 session 文件被截断）。清除内存中的 sessionId，下次重试时自动创建新会话。
@@ -1559,10 +1645,12 @@ export class ClaudeThreadSession implements ThreadEngineSession {
     } catch (error) {
       primaryFailure = { error };
     }
+    try { unsubscribeManagedTasks?.(); }
+    catch (error) { secondaryErrors.push(error); }
     appendSystemPromptFile?.prepare();
     let stopFailed = false;
     if (boundary.stopping) {
-      try { await boundary.stopping; }
+      try { await runCleanupPhase("stop-provider", async () => { await boundary.stopping; }); }
       catch (error) {
         boundary.stopFailed = stopFailed = true;
         if (primaryFailure?.error !== error) secondaryErrors.push(error);
@@ -1570,12 +1658,12 @@ export class ClaudeThreadSession implements ThreadEngineSession {
     }
     if (appendSystemPromptFile && !stopFailed) {
       try {
-        await appendSystemPromptFile.dispose();
+        await runCleanupPhase("release-prompt", () => appendSystemPromptFile.dispose());
         if (this.promptOwner === appendSystemPromptFile) this.promptOwner = null;
       } catch (error) { secondaryErrors.push(error); }
     }
     if (drainReceivedStdout) {
-      try { await drainReceivedStdout(); }
+      try { await runCleanupPhase("drain-stdout", drainReceivedStdout); }
       catch (error) {
         if (error !== sessionIdentityFailure && primaryFailure?.error !== error && !secondaryErrors.includes(error)) secondaryErrors.push(error);
       }
@@ -1597,7 +1685,7 @@ export class ClaudeThreadSession implements ThreadEngineSession {
       }
     }
     try {
-      await platformToolBridge?.dispose();
+      await runCleanupPhase("dispose-platform-tools", async () => { await platformToolBridge?.dispose(); });
       boundary.platformToolBridge = null;
     } catch (error) { secondaryErrors.push(error); }
     this.currentPlatformToolNames = new Set();
@@ -1611,6 +1699,8 @@ export class ClaudeThreadSession implements ThreadEngineSession {
           event: { category: "engine", action: stage === "prepare" ? "prompt_prepare_cleanup" : "prompt_release", outcome: "fail" },
           rootCause: summarizeClaudePromptPreparationCause(primaryFailure ? primaryFailure.error : secondaryErrors[0]),
           cleanupCause: secondaryErrors.length ? summarizeClaudePromptPreparationCause(secondaryErrors[0]) : undefined,
+          cleanupCauses: secondaryErrors.slice(0, 16).map(engineDiagnosticCause),
+          cleanupPhases,
         });
       } catch (error) {
         const loggingError = isEngineWorkspaceLogFailure(error) ? Object.getOwnPropertyDescriptor(error, "cause")?.value : error;

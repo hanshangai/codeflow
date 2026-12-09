@@ -72,8 +72,14 @@ export class TurnTimeoutController {
   private lastEngineActivityAt = 0;
   private engineTimer: ReturnType<typeof setTimeout> | null = null;
   private legacyTimer: ReturnType<typeof setTimeout> | null = null;
+  private started = false;
   private stopped = false;
   private timedOut = false;
+  private readonly timeoutPauses = new Set<string>();
+  private legacyDeadlineAt: number | null = null;
+  private engineDeadlineAt: number | null = null;
+  private legacyRemainingMs: number | null = null;
+  private engineRemainingMs: number | null = null;
   private timeoutSequence = 0;
   private lastActivitySource = "timeout.controller";
   private lastActivityType = "monitoring_started";
@@ -82,27 +88,56 @@ export class TurnTimeoutController {
     this.now = opts.now ?? (() => Date.now());
   }
 
-  /** 启动既有超时策略，并建立首个安全活动基线。 */
+  /** 仅启动一次；已有暂停归属时保留完整预算直到恢复。 */
   start(): void {
-    if (this.stopped || this.timedOut) return;
+    if (this.started || this.stopped || this.timedOut) return;
+    this.started = true;
     this.recordEngineActivity("timeout.controller", "monitoring_started");
+    if (this.timeoutPauses.size) return;
     if (this.opts.policy.mode === "legacy-turn") {
-      this.legacyTimer = setTimeout(() => {
-        const idleMs = this.now() - this.lastEngineActivityAt;
-        this.fireTimeout({
-          code: "legacy_turn_timeout",
-          idleMs,
-          phase: "legacy-turn",
-        });
-      }, this.opts.policy.timeoutMs);
-      this.legacyTimer.unref?.();
+      this.scheduleLegacyTimer(this.opts.policy.timeoutMs);
       return;
     }
     this.rescheduleEngineTimer();
   }
 
+  /** 登记幂等暂停 owner，超时核对期间仍保留归属，恢复后沿用剩余预算。 */
+  pause(reason: string): boolean {
+    const owner = String(reason ?? "").trim();
+    if (!owner || this.stopped || this.timeoutPauses.has(owner)) return false;
+    const wasRunning = this.timeoutPauses.size === 0;
+    this.timeoutPauses.add(owner);
+    if (!wasRunning) return true;
+    if (this.legacyDeadlineAt !== null) this.legacyRemainingMs = Math.max(1, this.legacyDeadlineAt - this.now());
+    if (this.engineDeadlineAt !== null) this.engineRemainingMs = Math.max(1, this.engineDeadlineAt - this.now());
+    this.clearAllTimers();
+    return true;
+  }
+
+  /** 解除暂停归属；仍在超时核对期间时，由恢复入口决定重新计时。 */
+  resume(reason: string): boolean {
+    const owner = String(reason ?? "").trim();
+    if (!owner || this.stopped || !this.timeoutPauses.delete(owner)) return false;
+    if (this.timeoutPauses.size || !this.started || this.timedOut) return true;
+    if (this.opts.policy.mode === "legacy-turn") {
+      this.scheduleLegacyTimer(this.legacyRemainingMs ?? this.opts.policy.timeoutMs);
+      this.legacyRemainingMs = null;
+      return true;
+    }
+    const remainingMs = this.engineRemainingMs ?? this.opts.policy.engineIdleTimeoutMs;
+    this.engineRemainingMs = null;
+    if (this.shouldMonitorEngine()) this.scheduleEngineTimer(remainingMs);
+    return true;
+  }
+
+  /** 永久停止计时并清理暂停及原生等待状态。 */
   stop(): void {
     this.stopped = true;
+    this.timeoutPauses.clear();
+    this.legacyDeadlineAt = null;
+    this.engineDeadlineAt = null;
+    this.legacyRemainingMs = null;
+    this.engineRemainingMs = null;
     this.clearAllTimers();
     this.approvals.clear();
     this.userInputs.clear();
@@ -144,16 +179,16 @@ export class TurnTimeoutController {
     if (this.opts.policy.mode !== "activity") return;
     const source = String(event.source ?? "raw.event");
     const type = readRawActivityType(event);
-    this.touchEngine(source, type);
+    this.noteEngineActivity(source, type);
     // 保留 stderr 原有的第二次 touch 时序，避免诊断改动挪动 watchdog deadline。
-    if (event.source === "claude.stderr" && type === "line") this.touchEngine(source, type);
+    if (event.source === "claude.stderr" && type === "line") this.noteEngineActivity(source, type);
   }
 
   /** 用映射后的事件类型刷新活动时间，并维护既有等待/工具状态。 */
   onConversationEvent(event: ConversationEventInput): void {
     if (this.stopped || this.timedOut) return;
     if (this.opts.policy.mode !== "activity") return;
-    this.touchEngine("conversation.event", event.type);
+    this.noteEngineActivity("conversation.event", event.type);
 
     if (event.type === "approval.request") {
       this.approvals.add(String((event.payload as any)?.requestId ?? ""));
@@ -238,9 +273,13 @@ export class TurnTimeoutController {
     }
   }
 
-  /** 记录安全的活动来源元数据并重新计算 watchdog。 */
-  private touchEngine(source: string, type: string): void {
+  /** 暂停期间的新活动补满 idle 预算，硬超时预算继续冻结。 */
+  private noteEngineActivity(source: string, type: string): void {
     this.recordEngineActivity(source, type);
+    if (this.timeoutPauses.size) {
+      if (this.opts.policy.mode === "activity") this.engineRemainingMs = this.opts.policy.engineIdleTimeoutMs;
+      return;
+    }
     this.rescheduleEngineTimer();
   }
 
@@ -267,15 +306,25 @@ export class TurnTimeoutController {
     this.rescheduleEngineTimer();
   }
 
+  /** 只在已启动且未暂停时重新计算 watchdog。 */
   private rescheduleEngineTimer(): void {
     if (this.opts.policy.mode !== "activity") return;
+    if (!this.started || this.timeoutPauses.size) return;
     if (this.engineTimer) {
       clearTimeout(this.engineTimer);
       this.engineTimer = null;
     }
+    this.engineDeadlineAt = null;
     if (!this.shouldMonitorEngine()) return;
-    const delay = Math.max(1, this.opts.policy.engineIdleTimeoutMs);
+    this.scheduleEngineTimer(this.opts.policy.engineIdleTimeoutMs);
+  }
+
+  /** 从给定剩余预算重建 activity watchdog。 */
+  private scheduleEngineTimer(remainingMs: number): void {
+    const delay = Math.max(1, remainingMs);
+    this.engineDeadlineAt = this.now() + delay;
     this.engineTimer = setTimeout(() => {
+      this.engineDeadlineAt = null;
       this.fireTimeout({
         code: "engine_idle_timeout",
         idleMs: this.now() - this.lastEngineActivityAt,
@@ -285,8 +334,20 @@ export class TurnTimeoutController {
     this.engineTimer.unref?.();
   }
 
+  /** 从给定剩余预算重建 hard turn timeout。 */
+  private scheduleLegacyTimer(remainingMs: number): void {
+    const delay = Math.max(1, remainingMs);
+    this.legacyDeadlineAt = this.now() + delay;
+    this.legacyTimer = setTimeout(() => {
+      this.legacyDeadlineAt = null;
+      const idleMs = this.now() - this.lastEngineActivityAt;
+      this.fireTimeout({ code: "legacy_turn_timeout", idleMs, phase: "legacy-turn" });
+    }, delay);
+    this.legacyTimer.unref?.();
+  }
+
   private shouldMonitorEngine(): boolean {
-    if (this.stopped || this.timedOut) return false;
+    if (!this.started || this.stopped || this.timedOut || this.timeoutPauses.size > 0) return false;
     if (this.approvals.size > 0 || this.userInputs.size > 0) return false;
     // Provider-native tool/subagent lifecycles are owned by the engine; while any
     // are active, the client-side watchdog should not infer a local timeout.
@@ -353,6 +414,8 @@ export class TurnTimeoutController {
       clearTimeout(this.legacyTimer);
       this.legacyTimer = null;
     }
+    this.legacyDeadlineAt = null;
+    this.engineDeadlineAt = null;
   }
 }
 

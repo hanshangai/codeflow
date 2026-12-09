@@ -12,10 +12,13 @@ import { openClientDb } from "../src/db/clientDb.js";
 import { ClientDbWriterService } from "../src/db/clientDbWriterService.js";
 import * as catalog from "../src/engines/engineModelCatalogRuntime.ts";
 import { buildCodexDynamicToolNameByToolId } from '../src/engines/codex-app-server/codexAppServerProtocol.js';
+import { logger } from "../src/logger.js";
 
 test("Codex 数字终端会话 ID 不会成为本机停止目标", async t => {
   const snapshots: Array<{ pid: number | null; stopSupported?: boolean }> = [];
-  const session = new CodexAppServerThreadSession({ writeWorkspaceLog: testEngineWorkspaceLog,
+  const logs: Array<{ message: string; data?: Record<string, unknown> }> = [];
+  t.mock.method(logger, "isDebugEnabled", () => true);
+  const session = new CodexAppServerThreadSession({ writeWorkspaceLog(_workspaceId, entry) { logs.push(entry); },
     manager: { getOrCreate() { assert.fail("不需要启动 provider"); } } as any,
     workspacePath: "D:/isolated", workspaceId: "ws-test", threadId: "thread-test",
     initialSessionId: null, initialSessionCapabilities: null, onSessionBinding() {}, onSessionBindingDropped() {}, onStartAttempt() {},
@@ -28,7 +31,51 @@ test("Codex 数字终端会话 ID 不会成为本机停止目标", async t => {
   assert.equal(snapshots[0]?.stopSupported, false);
   const stop = (session as import("../src/engines/threadSession.js").ThreadEngineSession).stopManagedService;
   if (stop) assert.equal(await stop.call(session, "engine:codex:12345"), false);
+  (session as any).handleCommandExecutionCompleted({ itemId: "item", processId: "12345", command: "build", cwd: "D:/isolated",
+    status: "completed", exitCode: 0, durationMs: 1200 });
   assert.equal(signals.mock.callCount(), 0);
+  const lifecycleLogs = logs.filter(entry => entry.message === "native command execution started"
+    || entry.message === "native command execution completed");
+  assert.ok(lifecycleLogs.some(entry => entry.message === "native command execution started"));
+  assert.equal(lifecycleLogs.length, 2);
+  assert.ok(lifecycleLogs.some(entry => entry.message === "native command execution completed" && entry.data?.exitCode === 0));
+  assert.equal(JSON.stringify(logs).includes("build"), false);
+});
+
+test("Codex 托管任务暂停回合超时并在任务终态和回合结束时释放监听", async t => {
+  setupCompactCatalog(t);
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const session = createHistoricalCompactSession(async method => {
+    if (method === "thread/resume") return {};
+    if (method === "turn/start") return { turn: { id: "provider-turn" } };
+    assert.fail(method);
+  });
+  let listener: ((running: boolean) => void) | undefined;
+  let unsubscribed = 0;
+  const sending = session.sendMessage({ turnId: "client-turn", userItemId: "user", text: "test", images: [],
+    assistantItemId: "assistant", reasoningItemId: "reasoning",
+    timeoutPolicy: { mode: "legacy-turn", timeoutMs: 1_000, startupTimeoutMs: 5_000 },
+    subscribeManagedTaskActivity(callback) {
+      listener = callback;
+      callback(true);
+      return () => { unsubscribed++; };
+    },
+  }, { conversation() {}, raw() {} });
+  for (let tick = 0; !(session as any).active && tick < 30; tick++) await new Promise(resolve => setImmediate(resolve));
+  assert.ok(listener);
+  const timeout = (session as any).active.timeoutController;
+  assert.equal(timeout.pause("managed-background:client-turn"), false);
+  t.mock.timers.tick(10_000);
+  assert.equal(session.hasActiveTurn(), true);
+  listener(false);
+  assert.equal(timeout.resume("managed-background:client-turn"), false);
+  t.mock.timers.tick(999);
+  assert.equal(session.hasActiveTurn(), true);
+  (session as any).onAppServerMessage({ method: "turn/completed", params: {
+    threadId: "engine-history-compact", turn: { id: "provider-turn", status: "completed" },
+  } });
+  await sending;
+  assert.equal(unsubscribed, 1);
 });
 
 test("Codex 原生提问提示只在允许交互时要求使用结构化问题", () => {

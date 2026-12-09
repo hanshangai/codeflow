@@ -296,8 +296,8 @@ function seedRestartCodexTurn(harness: ReturnType<typeof setupInterruptHarness>)
   } as any);
 }
 
-/** 创建完整 send -> interrupt 竞态夹具，验证 terminal 与队列通知只有一个 owner。 */
-function setupSendInterruptRaceHarness() {
+/** 两引擎复用 send -> interrupt 夹具，验证终态与队列通知唯一。 */
+function setupSendInterruptRaceHarness(engine: "claude" | "codex" = "codex") {
   const workspacePath = fs.mkdtempSync(path.join(os.tmpdir(), "codeflowai-turn-interrupt-race-"));
   const application = openClientDb({ dbPath: path.join(workspacePath, "client.db") });
   application.workspaces.upsert({ id: WORKSPACE_ID, title: "中断竞态工作区", path: workspacePath });
@@ -322,10 +322,10 @@ function setupSendInterruptRaceHarness() {
     releasePrepare = resolve;
   });
 
-  db.threads.create({ id: THREAD_ID, workspaceId: WORKSPACE_ID, engine: "codex", title: "中断竞态" });
+  db.threads.create({ id: THREAD_ID, workspaceId: WORKSPACE_ID, engine, title: "中断竞态" });
 
   const session = {
-    engine: "codex",
+    engine,
     workspaceId: WORKSPACE_ID,
     threadId: THREAD_ID,
     getSessionId() { return providerSessionId as any; },
@@ -409,7 +409,7 @@ function setupSendInterruptRaceHarness() {
         db.turns.insertStarted({
           workspaceId: WORKSPACE_ID,
           threadId: THREAD_ID,
-          engine: "codex",
+          engine,
           turnId,
           startedAt: Number(event.ts ?? Date.now()),
           startEventSeq: envelope.seq,
@@ -478,10 +478,10 @@ function setupSendInterruptRaceHarness() {
   };
 }
 
-for (const stop of [false, true]) test(stop
-  ? "模型返回后停止本轮后台任务，确认退出并仅记录一次中断"
-  : "普通桌面会话在模型返回后等待真实后台任务，退出失败只回写一次终态", { timeout: 10_000 }, async () => {
-  const h = setupSendInterruptRaceHarness();
+for (const engineName of ["claude", "codex"] as const) for (const stop of [false, true]) test(engineName + (stop
+  ? " 模型返回后停止本轮后台任务，确认退出并仅记录一次中断"
+  : " 普通桌面会话在模型返回后等待真实后台任务，退出失败只回写一次终态"), { timeout: 10_000 }, async () => {
+  const h = setupSendInterruptRaceHarness(engineName);
   const scope = { workspaceId: WORKSPACE_ID, threadId: THREAD_ID, turnId: TURN_ID };
   const workspacePath = h.ctx.workspaces.get(WORKSPACE_ID)!;
   const engine = new OrchestrationEngine({ db: h.application, threads: h.ctx.threads, sessions: h.ctx.sessions,
@@ -491,15 +491,20 @@ for (const stop of [false, true]) test(stop
   h.releasePrepare();
   let taskStarted!: () => void;
   const started = new Promise<void>(resolve => { taskStarted = resolve; });
+  const taskActivity: boolean[] = [];
   h.session.sendMessage = async input => {
     assert.ok(input.executeHostTool);
+    assert.ok(input.subscribeManagedTaskActivity);
+    input.subscribeManagedTaskActivity((running: boolean) => taskActivity.push(running));
     const descriptor = input.toolRegistry.tools.find((tool: { toolId: string }) => tool.toolId === "runtime.manageBackgroundService");
     assert.match(descriptor?.usageGuidance ?? "", /自动监测直至退出/u);
+    assert.match(input.developerMessage ?? "", /长耗时有限任务.*托管入口启动/u);
     const result = await input.executeHostTool({ toolId: "runtime.manageBackgroundService", accessMode: "current", toolInput: {
       action: "ensure", serviceId: "local-job", command: process.execPath,
       args: ["-e", "const fs=require('node:fs');setInterval(()=>{if(fs.existsSync('finish-job'))process.exit(4)},20);setTimeout(()=>process.exit(99),6000)"],
     } });
     assert.equal(result.ok, true, JSON.stringify(result));
+    assert.deepEqual(taskActivity, [false, true]);
     taskStarted();
     return { responseText: "任务已启动" };
   };
@@ -523,9 +528,73 @@ for (const stop of [false, true]) test(stop
       await assert.rejects(waitForOrdinaryTurnExecution(h.ctx.sessions, scope), { code: "MANAGED_TURN_TASK_FAILED" });
     }
     const events = h.db.conversationEvents.listByThread(THREAD_ID);
+    assert.deepEqual(taskActivity, [false, true, false]);
     assert.equal(events.filter(item => item.type === "turn.completed").length, 0);
     assert.deepEqual(events.filter(item => item.type === "turn.error").map(item => item.payload.code), [stop ? MANUAL_TURN_INTERRUPT_CODE : "MANAGED_TURN_TASK_FAILED"]);
     assert.equal(h.queueTerminals.length, 1);
+  } finally {
+    await engine.disposeManagedServices();
+    h.cleanup();
+  }
+});
+
+test("非本机普通会话只提供原有进程能力提示", async () => {
+  const h = setupSendInterruptRaceHarness();
+  const scope = { workspaceId: WORKSPACE_ID, threadId: THREAD_ID, turnId: TURN_ID };
+  const engine = new OrchestrationEngine({ db: h.application, threads: h.ctx.threads, sessions: h.ctx.sessions,
+    workspaces: h.ctx.workspaces, timeoutPolicy: h.ctx.timeoutPolicy, emitConversation() {}, emitRaw() {} });
+  h.ctx.orchEngine = engine.forWorkspace(WORKSPACE_ID);
+  h.ctx.localWorkspaceOnly = false;
+  h.releasePrepare();
+  h.session.sendMessage = async input => {
+    assert.ok(input.toolRegistry.tools.some((tool: { toolId: string }) => tool.toolId === "runtime.manageBackgroundService"));
+    assert.equal(input.subscribeManagedTaskActivity, undefined);
+    assert.doesNotMatch(input.developerMessage ?? "", /长耗时有限任务.*托管入口启动/u);
+    return { responseText: "完成" };
+  };
+  try {
+    await handleApiRequest(h.ctx, { t: "api.req", id: "unmonitored-send", method: "threads.sendMessage",
+      body: { ...scope, text: "查看进程能力" } } as ApiRequestMessage);
+    await waitForOrdinaryTurnExecution(h.ctx.sessions, scope);
+    assert.equal(h.db.turns.get(TURN_ID)?.status, "completed");
+  } finally {
+    await engine.disposeManagedServices();
+    h.cleanup();
+  }
+});
+
+test("托管任务明确失败但仍保留 ready 快照时释放超时暂停并显式失败", async t => {
+  const h = setupSendInterruptRaceHarness();
+  const scope = { workspaceId: WORKSPACE_ID, threadId: THREAD_ID, turnId: TURN_ID };
+  const engine = new OrchestrationEngine({ db: h.application, threads: h.ctx.threads, sessions: h.ctx.sessions,
+    workspaces: h.ctx.workspaces, timeoutPolicy: h.ctx.timeoutPolicy, emitConversation() {}, emitRaw() {} });
+  h.ctx.orchEngine = engine.forWorkspace(WORKSPACE_ID);
+  h.ctx.localWorkspaceOnly = true;
+  h.releasePrepare();
+  const failed = Object.assign(new Error("管道关闭未确认"), { code: "MANAGED_TURN_TASK_EXIT_UNCONFIRMED" });
+  const activity: boolean[] = [];
+  t.mock.method(h.ctx.orchEngine, "executeManagedServiceToolForThread", async input => {
+    const snapshot = { serviceId: "job", status: "ready", progress: { turnId: TURN_ID } };
+    input.monitor!.onProgress!(snapshot as any);
+    input.monitor!.onProgress!({ ...snapshot, progress: { turnId: TURN_ID, outcome: "failed" } } as any);
+    return { ok: true as const, output: {}, durationMs: 0 };
+  });
+  t.mock.method(h.ctx.orchEngine, "waitForManagedTurnTasks", async (_threadId, _turnId, options) => {
+    if (options?.cleanup) return [];
+    throw failed;
+  });
+  h.session.sendMessage = async input => {
+    input.subscribeManagedTaskActivity!((running: boolean) => activity.push(running));
+    await input.executeHostTool!({ toolId: "runtime.manageBackgroundService", accessMode: "current",
+      toolInput: { action: "ensure", serviceId: "job", command: "unused" } });
+    return { responseText: "任务已启动" };
+  };
+  try {
+    await handleApiRequest(h.ctx, { t: "api.req", id: "failed-task-send", method: "threads.sendMessage",
+      body: { ...scope, text: "执行后台任务" } } as ApiRequestMessage);
+    await assert.rejects(waitForOrdinaryTurnExecution(h.ctx.sessions, scope), error => error === failed);
+    assert.deepEqual(activity, [false, true, false]);
+    assert.equal(h.db.turns.get(TURN_ID)?.status, "error");
   } finally {
     await engine.disposeManagedServices();
     h.cleanup();

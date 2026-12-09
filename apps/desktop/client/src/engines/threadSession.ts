@@ -293,6 +293,8 @@ export type SendMessageInput = {
   providerNativeToolPolicy?: ProviderNativeToolPolicy;
   /** 桌面普通会话保持引擎存活，直至已识别的原生后台任务返回终态。 */
   monitorNativeBackgroundTasks?: boolean;
+  /** 订阅本回合有限托管任务的活动状态，注册时回放，返回解除监听函数。 */
+  subscribeManagedTaskActivity?: (listener: (running: boolean) => void) => () => void;
   /** 本回合成立前必须由 provider 原生机制发现的工作区 Skill。 */
   requiredWorkspaceSkills?: RequiredWorkspaceSkill[] | null;
   /** 会话画像：普通聊天 / 编排节点执行。 */

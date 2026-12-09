@@ -28,6 +28,8 @@ type ClaudeAssistantMessageState = {
 };
 
 export type ClaudeStreamProcessorState = {
+  /** local_bash 身份先于完整工具输入时暂存，核验当前回合输入后交回同一任务入口。 */
+  pendingBackgroundShellEventsByTaskId: Map<string, { started: Record<string, any>; terminal?: Record<string, any> }>;
   currentAssistant: ClaudeAssistantMessageState | null;
   currentReasoningItemId: string | null;
   reasoningStarted: boolean;
@@ -56,6 +58,7 @@ export type ClaudeStreamProcessorState = {
 /** 创建一轮 turn 的 Claude stream-json 处理状态。 */
 export function createClaudeStreamProcessorState(): ClaudeStreamProcessorState {
   return {
+    pendingBackgroundShellEventsByTaskId: new Map(),
     currentAssistant: null,
     currentReasoningItemId: null,
     reasoningStarted: false,
@@ -419,7 +422,7 @@ export function applyClaudeStreamLine(opts: {
   providerSlash?: boolean;
   /** Claude Code 通过 system.status 通知 permissionMode 变更（auto-approve 场景）。 */
   onPermissionModeChanged?: (mode: string) => void;
-  onBackgroundShellTaskStarted?: (input: ClaudeBackgroundShellTaskMeta) => void;
+  onBackgroundShellTaskStarted?: (input: ClaudeBackgroundShellTaskMeta, facts: { backgroundToolUse: boolean }) => void;
   onBackgroundShellTaskCompleted?: (input: ClaudeBackgroundShellTaskMeta & { status: "completed" | "failed" | "stopped"; summary: string }) => void;
 }): void {
   const parsed = opts.parsed === undefined ? safeJson(opts.line) : opts.parsed;
@@ -575,6 +578,7 @@ export function applyClaudeStreamLine(opts: {
 
   if (type === "assistant") {
     handleAssistantMessage(opts, parsed);
+    replayPendingBackgroundShellEvents(opts);
     return;
   }
 
@@ -595,6 +599,7 @@ export function applyClaudeStreamLine(opts: {
 
   if (type === "stream_event") {
     handleStreamEvent(opts, parsed);
+    if (parsed.event?.type === "content_block_stop") replayPendingBackgroundShellEvents(opts);
     return;
   }
 
@@ -1220,18 +1225,20 @@ function handleStreamEvent(
   }
 }
 
+/** 系统任务沿统一入口关联工具身份，早到 shell 事件待完整输入核验。 */
 function handleSystemEvent(
   opts: {
     workspacePath: string;
     workspaceId: WorkspaceId;
     threadId: string;
+    input: SendMessageInput;
     tool: ToolState;
     state: ClaudeStreamProcessorState;
     assistantLifecycle: AssistantLifecycleTracker;
     emit: ConversationEmitFn;
     providerSlash?: boolean;
     onPermissionModeChanged?: (mode: string) => void;
-    onBackgroundShellTaskStarted?: (input: ClaudeBackgroundShellTaskMeta) => void;
+    onBackgroundShellTaskStarted?: (input: ClaudeBackgroundShellTaskMeta, facts: { backgroundToolUse: boolean }) => void;
     onBackgroundShellTaskCompleted?: (input: ClaudeBackgroundShellTaskMeta & { status: "completed" | "failed" | "stopped"; summary: string }) => void;
   },
   parsed: any,
@@ -1248,14 +1255,29 @@ function handleSystemEvent(
   const taskType = rawTaskType || (taskId ? opts.tool.taskTypeByTaskId.get(taskId) ?? "" : "");
 
   if (subtype === "task_started" || subtype === "task_progress" || subtype === "task_notification" || subtype === "task_updated") {
+    const pending = opts.state.pendingBackgroundShellEventsByTaskId.get(taskId);
+    const toolName = opts.tool.toolNameById.get(toolUseId)?.toLowerCase();
+    if (!isSubagentTask && taskId && (taskType === "local_bash" || !taskType && (!toolName || toolName === "bash"))) {
+      if (pending && (subtype === "task_notification" || subtype === "task_updated"
+        && ["completed", "failed", "stopped", "killed"].includes(String(parsed.status ?? "").trim().toLowerCase()))) {
+        pending.terminal ??= parsed;
+        return;
+      }
+      if (toolUseId && !isClaudeBackgroundShellEvent(opts, taskId, taskType, toolUseId)) {
+        if (!pending) opts.state.pendingBackgroundShellEventsByTaskId.set(taskId, { started: parsed });
+        return;
+      }
+    }
     if (!isSubagentTask && taskId && isClaudeBackgroundShellEvent(opts, taskId, taskType, toolUseId)) {
       const { meta: backgroundShellMeta, created } = ensureClaudeBackgroundShellTaskMeta(opts, parsed, taskId, toolUseId);
       if (created) {
-        opts.onBackgroundShellTaskStarted?.(backgroundShellMeta);
+        const backgroundToolUse = Boolean(toolUseId) && hasClaudeBackgroundFlag(opts.tool.toolInputById.get(toolUseId) ?? "");
+        opts.onBackgroundShellTaskStarted?.(backgroundShellMeta, { backgroundToolUse });
       }
       const reportedStatus = String(parsed.status ?? "").trim().toLowerCase();
       if (subtype === "task_notification" || (subtype === "task_updated" && ["completed", "failed", "stopped", "killed"].includes(reportedStatus))) {
-        const status = normalizeClaudeBackgroundTaskStatus(reportedStatus);
+        const status = opts.input.monitorNativeBackgroundTasks && !["completed", "failed", "stopped", "killed"].includes(reportedStatus)
+          ? "failed" : normalizeClaudeBackgroundTaskStatus(reportedStatus);
         const summary = String(parsed.summary ?? "").trim();
         opts.onBackgroundShellTaskCompleted?.({
           ...backgroundShellMeta,
@@ -2050,6 +2072,19 @@ function shouldHandleClaudeSubagentTaskLifecycle(tool: ToolState, taskId: string
 function isClaudeAgentToolUse(tool: ToolState, toolUseId: string): boolean {
   const toolName = tool.toolNameById.get(toolUseId);
   return typeof toolName === "string" && toolName.toLowerCase() === "agent";
+}
+
+/** 完整输入到达后核验早到任务，只有本轮明确后台 Bash 才重放生命周期。 */
+function replayPendingBackgroundShellEvents(opts: Parameters<typeof handleSystemEvent>[0]): void {
+  for (const [taskId, pending] of opts.state.pendingBackgroundShellEventsByTaskId) {
+    const toolUseId = String(pending.started.tool_use_id);
+    const input = opts.tool.toolInputById.get(toolUseId) ?? "";
+    if (!safeJson(input)) continue;
+    opts.state.pendingBackgroundShellEventsByTaskId.delete(taskId);
+    if (opts.tool.toolNameById.get(toolUseId)?.toLowerCase() !== "bash" || !hasClaudeBackgroundFlag(input)) continue;
+    handleSystemEvent(opts, pending.started);
+    if (pending.terminal) handleSystemEvent(opts, pending.terminal);
+  }
 }
 
 function buildClaudeBackgroundShellTaskMeta(

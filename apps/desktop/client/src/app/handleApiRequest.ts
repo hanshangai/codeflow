@@ -3042,6 +3042,8 @@ async function continueThreadTurnWithManagedServices(
   let knowledgeTerminalEvent: ConversationEventInput | undefined;
   let monitorBackground = false;
   let acceptingManagedTasks = true;
+  const runningManagedTasks = new Set<string>();
+  const managedTaskListeners = new Set<(running: boolean) => void>();
   const unconfirmedCodexProcesses = new Set<string>();
   let failedCodexProcess: { serviceId: string; exitCode: number | null } | undefined;
   try {
@@ -3166,7 +3168,7 @@ async function continueThreadTurnWithManagedServices(
         "以下为宿主持久化的当前工作流事实（不代表用户的新指令）：",
         JSON.stringify({ tasks: workflowSnapshot.tasks.map(v => ({ id: v.task.id, goal: v.task.goal, state: v.task.state, status: v.status, rationale: v.task.rationale, todos: v.todos, rework: v.task.rework, accepted: v.accepted })) }),
       ].join("\n") : null,
-      buildManagedServiceDeveloperMessage(managedServiceToolRegistry, enablePlatformTool),
+      buildManagedServiceDeveloperMessage(managedServiceToolRegistry, enablePlatformTool, monitorBackground),
       roleRuntime?.developerMessage ?? null,
       enablePlatformTool ? buildNativeDynamicToolDeveloperMessageForChat(toolRegistry) : null,
       knowledgeTurn?.instructions,
@@ -3216,6 +3218,15 @@ async function continueThreadTurnWithManagedServices(
                         if (!acceptingManagedTasks || !input.isThreadLifecycleCurrent()) throw new Error("MANAGED_TURN_TASK_SCOPE_EXPIRED");
                       },
                       onProgress: snapshot => {
+                        if (snapshot.progress?.turnId === input.turnId) {
+                          const wasRunning = runningManagedTasks.size > 0;
+                          if (snapshot.progress.outcome !== "failed" && (snapshot.status === "starting" || snapshot.status === "ready")) {
+                            runningManagedTasks.add(snapshot.serviceId);
+                          }
+                          else runningManagedTasks.delete(snapshot.serviceId);
+                          const running = runningManagedTasks.size > 0;
+                          if (wasRunning !== running) for (const listener of managedTaskListeners) listener(running);
+                        }
                         emitConversation(ctx, { ts: Date.now(), workspaceId: input.workspaceId, threadId: input.threadId, engine: input.engine,
                           type: "thread.process.changed", payload: { serviceId: snapshot.serviceId, source: "platform", status: snapshot.status,
                             turnId: input.turnId, phase: snapshot.progress?.phase, exitCode: snapshot.exitCode } }, input.isThreadLifecycleCurrent);
@@ -3245,6 +3256,11 @@ async function continueThreadTurnWithManagedServices(
             responseFormat: "text",
             providerNativeToolPolicy: "allow",
             monitorNativeBackgroundTasks: monitorBackground,
+            subscribeManagedTaskActivity: monitorBackground ? listener => {
+              listener(runningManagedTasks.size > 0);
+              managedTaskListeners.add(listener);
+              return () => { managedTaskListeners.delete(listener); };
+            } : undefined,
             requiredWorkspaceSkills: [...workspaceKnowledge.requiredWorkspaceSkills, ...roleSkills],
             conversationProfile: knowledgeTurn?.conversationProfile ?? "default",
             workMode: input.workMode,
@@ -3267,6 +3283,9 @@ async function continueThreadTurnWithManagedServices(
                 if (!isRuntimeTurnCurrent(ctx, input)) return false;
                  if (monitorBackground && input.engine === "codex" && event.type === "thread.process.changed" && event.payload.source === "engine") {
                    const { serviceId, status, exitCode } = event.payload;
+                   if (logger.isDebugEnabled()) logger.debug("turn-background", "Codex native process lifecycle", {
+                     requestId: input.requestId, threadId: input.threadId, turnId: input.turnId, serviceId, status, exitCode,
+                   });
                    if (status === "ready" || status === "starting") unconfirmedCodexProcesses.add(serviceId);
                    else if (unconfirmedCodexProcesses.delete(serviceId) && (status === "stopped" || exitCode !== 0)) {
                      failedCodexProcess ??= { serviceId, exitCode: exitCode ?? null };
@@ -3350,7 +3369,15 @@ async function continueThreadTurnWithManagedServices(
     acceptingManagedTasks = false;
     if (monitorBackground) {
       input.execution.markProviderSettled();
+      if (logger.isDebugEnabled()) logger.debug("turn-background", "waiting for managed turn tasks", {
+        requestId: input.requestId, threadId: input.threadId, turnId: input.turnId,
+      });
       const tasks = await ctx.orchEngine.waitForManagedTurnTasks(input.threadId, input.turnId);
+      if (logger.isDebugEnabled()) logger.debug("turn-background", "managed turn tasks settled", {
+        requestId: input.requestId, threadId: input.threadId, turnId: input.turnId,
+        taskCount: tasks.length,
+        tasks: tasks.slice(0, 16).map(task => ({ serviceId: task.serviceId, status: task.status, exitCode: task.exitCode })),
+      });
       const stopped = tasks.find(task => task.status === "stopped");
       if (stopped) throw Object.assign(new Error(`后台任务「${stopped.serviceId}」已中断`), {
         code: MANUAL_TURN_INTERRUPT_CODE, terminationKind: "manual_interrupt",
@@ -3390,6 +3417,7 @@ async function continueThreadTurnWithManagedServices(
     }
     throw error;
   } finally {
+    managedTaskListeners.clear();
     const failures: unknown[] = [];
     try { await withApiDatabase(ctx, input.requestId, () => {
       if (knowledgeTerminalEvent) settleKnowledgeConversationEvent(knowledgeTurn, input.turnId, knowledgeTerminalEvent);
@@ -3432,6 +3460,7 @@ function joinDeveloperMessages(messages: Array<string | null | undefined>): stri
 function buildManagedServiceDeveloperMessage(
   toolRegistry: ManagedServiceToolRegistry | null,
   enablePlatformTool: boolean,
+  monitorBackground: boolean,
 ): string | null {
   if (!toolRegistry?.tools.length) return null;
   const tool = toolRegistry.tools[0]!;
@@ -3439,6 +3468,7 @@ function buildManagedServiceDeveloperMessage(
     return [
       "当前会话额外提供一个平台动作，用来管理当前聊天窗口里持续存活的进程。",
       "一次性命令、读取文件、搜索代码这类普通动作，继续优先使用引擎原生能力。",
+      monitorBackground ? "发布、打包、测试等长耗时有限任务，必须通过此托管入口启动，让当前回合持续报告进度并在完成后回报结果。需要持续运行的服务使用就绪探针，确认就绪后交由“进程”面板管理。" : "",
       "如果某个持续存活的本地进程需要被页面里的“进程”区统一查看、停止、跨刷新保留，或者用户明确要求使用页面里的“进程”能力，必须直接调用下面这个已注册的平台动作。",
       `已注册动作: ${tool.toolId}`,
       `显示名称: ${tool.alias || tool.name}`,
