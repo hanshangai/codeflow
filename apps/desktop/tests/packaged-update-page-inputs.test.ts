@@ -71,8 +71,11 @@ test("实际编译独立更新弹框保留开关、重启禁用和下载进度�
   const compiledRender = new Function("Vue", compiled.code)(vue);
   /** 仅为有slot的UI容器提供标签，仍执行原模板绑定和事件。 */
   const render = (context: unknown, cache: unknown[]) => compiledRender(context, cache, {}, { AModal: "a-modal", AButton: "a-button" });
-  const context = { open: true, restarting: false, checking: false, prepared: false, capabilities: { check: true, restart: true },
-    presentation: { tone: "success", title: "当前已是最新版本", detail: "无需更新" }, versionRows: [], downloadPercent: null as number | null,
+  const context = { open: true, restarting: false, restartDelayed: false, updateInProgress: false, prepared: false,
+    downloadingInstaller: false, installerError: "", capabilities: { check: true, restart: true },
+    /** 对齐组件的重启等待关闭条件。 */
+    get canClose(): boolean { return !context.restarting || context.restartDelayed; },
+    presentation: { tone: "success", title: "当前已是最新版本", detail: "无需更新" }, targetRows: [], versionRows: [], downloadPercent: null as number | null,
     downloadSize: "1 MB", primaryAction: { kind: "close", label: "关闭", disabled: false },
     close() { context.open = false; }, openNotes() {}, startCheck() {}, performPrimaryAction() {} };
   /** 遍历编译结果的实际 VNode 和默认插槽，不替换产品分支。 */
@@ -95,6 +98,10 @@ test("实际编译独立更新弹框保留开关、重启禁用和下载进度�
   assert.equal(nodes(tree).some(node => node.props?.["aria-label"] === "下载进度"), false);
   context.downloadPercent = 25;
   assert.equal(nodes(render(context, [])).find(node => node.type === "a-progress")?.props.percent, 25);
+  context.restartDelayed = true;
+  tree = render(context, []);
+  assert.equal(tree.props.closable, true); assert.equal(tree.props.keyboard, true);
+  assert.equal(nodes(tree).find(node => node.type === "a-button" && node.props?.type === "link")?.props.disabled, false);
 });
 
 test("工件门槛要求真实handoff、独审绑定和完整新页面来源", async () => {

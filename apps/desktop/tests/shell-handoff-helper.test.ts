@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
+import fsSync from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import net from "node:net";
@@ -1378,7 +1379,7 @@ test("the helper diagnostic boundary retains original, unreadable state and log-
     if (path.basename(String(args[0])) === "shell-update-attempt.json") throw read;
     return await open(...args);
   });
-  t.mock.method(fs, "appendFile", async () => { throw write; });
+  t.mock.method(fsSync, "appendFileSync", () => { throw write; });
   await assert.rejects(reportShellHandoffHelperFailure(f.prepared.dataDir, undefined), (error: any) => {
     assert.ok(error instanceof AggregateError); assert.equal(error.errors[1], write);
     const primary = error.errors[0]; assert.ok(primary instanceof AggregateError); assert.equal(primary.errors[0], undefined);
@@ -1394,7 +1395,7 @@ function identityConflictDiagnostic(pid = 401) {
     actual: { parentPid: 399, created: 1700000000001, executableSha256: hash("D:\\private-diagnostic\\actual.exe"), commandLineSha256: hash("private-diagnostic-secret-actual") } };
 }
 
-test("identity conflict diagnostic log preserves nested causes context and exact safe projections", async t => {
+test("identity conflict diagnostic log preserves nested causes context and exact safe projections", async () => {
   const f = await fixture();
   const attempt = await f.store.beginHandoff(f.prepared, { oldMain: f.oldMain, helper: f.helper, continuationId: f.arm.continuationId,
     processes: [f.oldMain, f.helper], knownOwned: [] });
@@ -1402,9 +1403,8 @@ test("identity conflict diagnostic log preserves nested causes context and exact
   const conflict = Object.assign(new Error("private-diagnostic-secret-original"), { code: "DESKTOP_SHELL_HEALTH_PROCESS_IDENTITY_CHANGED", processIdentityConflict: first });
   const other = Object.assign(new Error("private-diagnostic-secret-actual"), { code: "DESKTOP_SHELL_HEALTH_PROCESS_IDENTITY_CHANGED", processIdentityConflict: second });
   const cause = Object.assign(new Error("private-diagnostic-secret-wrapper", { cause: new AggregateError([conflict, other], "private-diagnostic-secret-aggregate") }), { code: "HELPER_TEST_FAILURE" });
-  let written = "";
-  t.mock.method(fs, "appendFile", async (_file: unknown, content: unknown) => { written = String(content); });
   await assert.rejects(reportShellHandoffHelperFailure(f.prepared.dataDir, cause), error => error === cause);
+  const written = await fs.readFile(path.join(f.prepared.dataDir, "logs", "desktop-errors.jsonl"), "utf8");
   const actual = JSON.parse(written);
   assert.deepEqual(actual.processIdentityConflicts, [second, first]);
   assert.deepEqual(actual.rootCause, ["HELPER_TEST_FAILURE", "AggregateError", "DESKTOP_SHELL_HEALTH_PROCESS_IDENTITY_CHANGED", "DESKTOP_SHELL_HEALTH_PROCESS_IDENTITY_CHANGED"]);
@@ -1414,15 +1414,14 @@ test("identity conflict diagnostic log preserves nested causes context and exact
   for (const secret of ["private-diagnostic", "private-diagnostic-secret", f.oldMain.executable]) assert.equal(written.includes(secret), false);
 });
 
-test("inventory failure diagnostic reaches the helper boundary with request context", async t => {
+test("inventory failure diagnostic reaches the helper boundary with request context", async () => {
   const f = await fixture(), diagnostic = { reason: "UNKNOWN_PARENT_MISSING", pid: 401, parentPid: 400,
     created: 1700000000000, instanceSha256: "a".repeat(64) };
   await f.store.beginHandoff(f.prepared, { oldMain: f.oldMain, helper: f.helper, continuationId: f.arm.continuationId,
     processes: [f.oldMain, f.helper], knownOwned: [] });
   const cause = Object.assign(new Error("private-inventory-command"), { code: "DESKTOP_SHELL_PROCESS_INVENTORY_INVALID", inventoryFailure: diagnostic });
-  let written = "";
-  t.mock.method(fs, "appendFile", async (_file: unknown, content: unknown) => { written = String(content); });
   await assert.rejects(reportShellHandoffHelperFailure(f.prepared.dataDir, cause), error => error === cause);
+  const written = await fs.readFile(path.join(f.prepared.dataDir, "logs", "desktop-errors.jsonl"), "utf8");
   const actual = JSON.parse(written);
   assert.deepEqual(actual.inventoryFailures, [diagnostic]);
   assert.equal(actual.requestId, f.prepared.requestId);
@@ -1440,7 +1439,7 @@ test(`inventory diagnostic rejects ${variant} without evaluating it`, async t =>
   if (variant === "unknown-reason") diagnostic.reason = "private-inventory-command";
   if (variant === "extra-field") Object.assign(diagnostic, { commandLine: "private-inventory-command" });
   if (variant === "invalid-hash") diagnostic.instanceSha256 = "invalid";
-  t.mock.method(fs, "appendFile", async () => { writes++; });
+  t.mock.method(fsSync, "appendFileSync", () => { writes++; });
   await assert.rejects(reportShellHandoffHelperFailure(f.prepared.dataDir, cause), (error: any) => {
     assert.ok(error instanceof AggregateError); assert.equal(error.errors[0], cause);
     assert.equal(error.errors[1].code, "DESKTOP_SHELL_HANDOFF_IDENTITY_CONFLICT_DIAGNOSTIC_INVALID"); return true;
@@ -1468,7 +1467,7 @@ test(`identity conflict diagnostic rejects ${variant} without getters or loss of
   if (variant === "array-extra") Object.assign(diagnostic.changedFields, { secret: "private-diagnostic-secret-extra" });
   if (variant === "inherited-field") Object.setPrototypeOf(diagnostic.expected, { secret: "private-diagnostic-secret-prototype" });
   if (variant === "inconsistent-fields") diagnostic.changedFields = ["created"];
-  t.mock.method(fs, "appendFile", async () => { writes += 1; });
+  t.mock.method(fsSync, "appendFileSync", () => { writes += 1; });
   await assert.rejects(reportShellHandoffHelperFailure(f.prepared.dataDir, cause), (error: any) => {
     assert.ok(error instanceof AggregateError); assert.equal(error.errors[0], cause);
     assert.equal(error.errors[1].code, "DESKTOP_SHELL_HANDOFF_IDENTITY_CONFLICT_DIAGNOSTIC_INVALID"); return true;

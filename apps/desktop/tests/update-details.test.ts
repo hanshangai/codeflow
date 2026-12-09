@@ -118,7 +118,8 @@ async function fixture(t: test.TestContext, network = true, start = true) {
     finally {
       server.closeAllConnections();
       if (server.listening) await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
-      await fs.rm(root, { recursive: true, force: true });
+      // 后台回执落盘可能短暂占用 Windows 目录，清理须有界重试并保留最终失败。
+      await fs.rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
     }
     assert.deepEqual(serverErrors, []);
   });

@@ -11,9 +11,11 @@
 ; Native ownership checks and held process handles are independent of Electron, Client and PowerShell.
 !macro D16StopInstalledProcesses UNINSTALL
   !if "${UNINSTALL}" == "true"
+    StrCpy $d16StopGracefulOnly 0
     StrCpy $d16StopRequest $d16RequestId
     Call un.D16StopNativeProcesses
   !else
+    StrCpy $d16StopGracefulOnly 1
     ${If} $d16InstallRequestId == ""
       Call D16NewInstallRequestId
     ${EndIf}
@@ -250,7 +252,11 @@ Function D16FailInstallation
     Goto diagnostic_failed
   ${EndIf}
   SetErrorLevel 1
-  MessageBox MB_ICONSTOP|MB_OK "CodeFlow 安装失败（$d16InstallRequestId）。日志：$d16InstallLog" /SD IDOK
+  ${If} $d16InstallCause == "GRACEFUL_CLOSE_TIMEOUT"
+    MessageBox MB_ICONSTOP|MB_OK "升级准备超时，请手工关闭仍在运行的会话并正常退出 CodeFlow 后重新安装（$d16InstallRequestId）。日志：$d16InstallLog" /SD IDOK
+  ${Else}
+    MessageBox MB_ICONSTOP|MB_OK "CodeFlow 安装失败（$d16InstallRequestId）。日志：$d16InstallLog" /SD IDOK
+  ${EndIf}
   Abort
   diagnostic_close_failed:
     System::Call 'kernel32::CloseHandle(p r1) i.r2'

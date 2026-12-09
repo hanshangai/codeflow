@@ -57,6 +57,8 @@ async function fixture(t: test.TestContext, installed?: 'same' | 'conflict' | 'd
   const control = { available: true, authorized: true, busy: false, badSignature: false, holdArchive: false,
     failuresRemaining: 0, failReceipt: undefined as string | undefined, rejectLoadWeb: false, holdErrorBody: false,
     holdDiscovery: undefined as (() => Promise<void>) | undefined,
+    onDrain: undefined as ClientRuntime['drain'] | undefined,
+    stopSessionsFails: false,
     onCandidateStart: undefined as (() => Promise<void>) | undefined, refuseCandidateContinuation: false };
   const server = http.createServer((request, response) => {
     void (async () => {
@@ -113,9 +115,13 @@ async function fixture(t: test.TestContext, installed?: 'same' | 'conflict' | 'd
   const createRuntime = (_entry: string, expected?: ClientRuntimeExpectation, startup?: DesktopStartupMode): ClientRuntime => ({
     /** 候选迁移故障只注入临时数据库，保持原启动与健康协议。 */
     async start() { actions.push('start'); actions.push(`start:${expected?.releaseId ?? 'installation'}`); if (expected?.releaseId === manifest.releaseId) await control.onCandidateStart?.(); },
-    async waitReady() {}, async stop() {}, async drain() { actions.push('drain'); }, onEvent() { return () => {}; },
-    async request(request) {
+    async waitReady() {}, async stop() {},
+    async drain(timeoutMs, options) { actions.push('drain'); await control.onDrain?.(timeoutMs, options); },
+    onEvent() { return () => {}; },
+    async request(request, timeoutMs) {
       actions.push(request.method);
+      if (request.method.startsWith('runtime.update.')) assert.equal(timeoutMs, 30_000, '升级控制必须由壳显式提供超时预算');
+      if (request.method === 'runtime.update.interrupt' && control.stopSessionsFails) return { status: 500, body: { ok: false, code: 'DESKTOP_UPDATE_CONTROL_FAILED' } };
       if (request.method === 'runtime.startup.continue' && expected?.releaseId === manifest.releaseId && control.refuseCandidateContinuation) {
         return { status: 503, body: { ok: false } };
       }
@@ -135,7 +141,8 @@ async function fixture(t: test.TestContext, installed?: 'same' | 'conflict' | 'd
   t.after(async () => {
     if (!exited) await app.exit();
     server.closeAllConnections(); await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
-    await fs.rm(dataDir, { recursive: true, force: true }); assert.deepEqual(serverErrors, []);
+    // Windows 目录句柄可能延迟释放，清理只在有界重试后确认完成。
+    await fs.rm(dataDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); assert.deepEqual(serverErrors, []);
   });
   return { get app() { return app; }, control, requests, receipts, actions, failures, retries, dataDir, manifest, identity, runtimeFacts, host,
     journal: () => createUpdateFailureJournal(dataDir).pending(identity.deviceId),
@@ -618,9 +625,56 @@ test('restart defers a revoked candidate, keeps current resources, then activate
 
 test('user restart uses normal shutdown and relaunch without activating in the running process', async t => {
   const f = await fixture(t); await f.app.checkForUpdates();
-  await f.app.restartForUpdate();
+  f.control.onDrain = async (_timeout, options) => {
+    assert.notEqual(options?.force, true, '更新必须等待数据库正常关闭');
+  };
+  try { await f.app.restartForUpdate(); }
+  finally { f.control.onDrain = undefined; }
   assert.equal(await readActivePointer(f.dataDir), null);
   assert.deepEqual(f.actions.slice(-3), ['destroy', 'relaunch', 'quit']);
+});
+
+test('更新重启排空失败时保留窗口并中止重启', async t => {
+  const f = await fixture(t); await f.app.checkForUpdates();
+  f.control.onDrain = async (_timeout, options) => {
+    assert.notEqual(options?.force, true);
+    throw new Error('CLIENT_DRAIN_TIMEOUT');
+  };
+  try {
+    await assert.rejects(f.app.restartForUpdate(), /CLIENT_DRAIN_TIMEOUT/u);
+    assert.equal(f.actions.includes('relaunch'), false);
+    assert.equal(f.actions.includes('quit'), false);
+    assert.equal(f.actions.includes('destroy'), false);
+    assert.equal(await readActivePointer(f.dataDir), null);
+  } finally { f.control.onDrain = undefined; }
+});
+
+test('升级停止会话失败后解除围栏，保留原 Client 供手工关闭会话', async t => {
+  const f = await fixture(t); await f.app.checkForUpdates();
+  f.control.stopSessionsFails = true;
+  f.actions.length = 0;
+  await assert.rejects(f.app.restartForUpdate(), /DESKTOP_UPDATE_SESSION_STOP_FAILED/u);
+  assert.deepEqual(f.actions, ['runtime.update.prepare', 'runtime.update.interrupt', 'runtime.update.cancel']);
+  assert.equal(f.actions.includes('drain'), false);
+  assert.equal(f.actions.includes('quit'), false);
+  assert.equal((await f.app.getUpdateState()).operation, 'idle');
+  assert.equal((await f.app.getUpdateState()).stoppingUpdates, false);
+  f.control.stopSessionsFails = false;
+  await f.app.restartForUpdate();
+  assert.equal(f.actions.includes('relaunch'), true);
+});
+
+test('外部覆盖安装沿正常会话停止及数据库关闭退出，失败时保留可操作桌面', async t => {
+  const f = await fixture(t);
+  f.control.stopSessionsFails = true;
+  await assert.rejects(f.app.exit({ forUpdate: true }), /DESKTOP_UPDATE_SESSION_STOP_FAILED/u);
+  assert.equal(f.actions.includes('quit'), false);
+  f.control.stopSessionsFails = false;
+  f.control.onDrain = async (_timeout, options) => { assert.notEqual(options?.force, true); };
+  try { await f.app.exit({ forUpdate: true }); }
+  finally { f.control.onDrain = undefined; }
+  assert.equal(f.actions.includes('quit'), true);
+  assert.equal(f.actions.includes('relaunch'), false);
 });
 
 test('活动指针重命名后刷盘失败保留候选数据库，完整重启核验后再完成升级', async t => {

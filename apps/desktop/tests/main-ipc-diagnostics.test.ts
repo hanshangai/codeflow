@@ -10,6 +10,7 @@ import { assertTrustedDesktopSender } from '../src/webProtocol.js';
 import { snapshotShellHandoffErrorContext } from '../src/shellHandoff.js';
 import { createDesktopApplication } from '../src/desktopApplication.js';
 import { describeUserFacingError } from '@codeflowai/shared';
+import { appendDesktopDiagnosticRecord } from '../src/desktopDiagnosticLog.js';
 
 /** 执行原 main IPC 注册函数，只替换 Electron 传输和窗口边界。 */
 async function fixture(logFailure?: Error, getDiagnostics?: (...args: unknown[]) => Promise<unknown>, dataDir?: string,
@@ -23,7 +24,7 @@ async function fixture(logFailure?: Error, getDiagnostics?: (...args: unknown[])
   const frame = { url: 'codeflow://desktop/' }, contents = { mainFrame: frame }, logs: Array<{ error: unknown; context: any }> = [];
   const failure = Object.assign(new Error('DESKTOP_OPERATION_IN_PROGRESS'), { code: 'DESKTOP_OPERATION_IN_PROGRESS' });
   const context = vm.createContext({ Error, AggregateError, Object, crypto: { randomUUID: () => 'ipc:request' },
-    fs: fsSync, path, describeUserFacingError, snapshotShellHandoffErrorContext, preloggedDesktopErrors: new WeakSet<Error>(),
+    fs: fsSync, path, describeUserFacingError, snapshotShellHandoffErrorContext, appendDesktopDiagnosticRecord, preloggedDesktopErrors: new WeakSet<Error>(),
     ipcMain: { handle: (channel: string, handler: (event: unknown, payload?: unknown) => Promise<unknown>) => handlers.set(channel, handler),
       removeHandler: (channel: string) => handlers.delete(channel) },
     assertTrustedDesktopSender, bindMainFrameEvents: () => () => {},
@@ -57,6 +58,45 @@ test('directory picker uses the owning window, restricts selection to a single f
   assert.equal(f.logs.length, 0);
   f.unregister();
   assert.equal(f.handlers.has('desktop:selectDirectory'), false);
+});
+
+test('更新停止超时跨 IPC 保留可识别代码，提示手工关闭会话', async () => {
+  const timeout = Object.assign(new Error('private timeout details'), { code: 'DESKTOP_UPDATE_SESSION_STOP_FAILED' });
+  const failure = Object.assign(new Error('DESKTOP_SHELL_OPERATION_FAILED', { cause: timeout }), { code: 'DESKTOP_SHELL_OPERATION_FAILED' });
+  const f = await fixture(undefined, undefined, undefined, { restartForUpdate: async () => { throw failure; } });
+  await assert.rejects(f.handlers.get('desktop:restartForUpdate')!(f.event), error => {
+    // Electron 只保留 message，按实际接收形式验证页面文案。
+    assert.equal((error as Error).message, 'DESKTOP_UPDATE_SESSION_STOP_FAILED');
+    const ipcError = new Error(`Error invoking remote method 'desktop:restartForUpdate': Error: ${(error as Error).message}`);
+    assert.match(describeUserFacingError(ipcError), /手工关闭.*会话.*重试/u);
+    return true;
+  });
+  assert.equal(f.logs[0]!.error, failure);
+});
+
+test('覆盖安装专用消息和旧安装器消息均沿有序停机入口', async () => {
+  const source = await fs.readFile(new URL('../src/main.ts', import.meta.url), 'utf8');
+  const ast = ts.createSourceFile('main.ts', source, ts.ScriptTarget.Latest, true);
+  const hooks = new Map<number, (marker: Buffer) => void>();
+  const calls: boolean[] = [];
+  /** 仅执行原窗口消息注册，保留实际消息号及标记校验。 */
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === 'hookWindowMessage') {
+      const compiled = ts.transpileModule(node.getText(ast), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+      vm.runInNewContext(compiled, { normalWindow: { hookWindowMessage: (id: number, callback: (marker: Buffer) => void) => hooks.set(id, callback) },
+        requestQuit: (forUpdate: boolean) => { calls.push(forUpdate); } });
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(ast);
+  const upgrade = hooks.get(0x8055), legacy = hooks.get(0x0010);
+  assert.ok(upgrade, '升级必须使用旧壳可安全忽略的独立消息'); assert.ok(legacy);
+  const marker = Buffer.alloc(8);
+  upgrade(marker); legacy(marker); assert.deepEqual(calls, []);
+  marker.writeUInt32LE(0x43464c55);
+  upgrade(marker); legacy(marker); assert.deepEqual(calls, [true]);
+  marker.writeUInt32LE(0x43464c57);
+  upgrade(marker); legacy(marker); assert.deepEqual(calls, [true, true]);
 });
 
 test('cloud registration failure logs device and signed request correlation without account payload', async t => {

@@ -3369,7 +3369,9 @@ async function main(options?: { apiKeyOverride?: unknown }) {
   }
   /** 更新沿原业务终态 owner 精确中断，不能把未确认的 provider 当作已经停止。 */
   const interruptForDesktopUpdate = async (target: { workspaceId: WorkspaceId; threadId: ThreadId; turnId: TurnId }, operation?: DesktopUpdateOperation): Promise<void> => {
+    operation?.signal.throwIfAborted();
     await interruptTurnBestEffort(desktopApiHandlerContext, target, { ensureTerminalEvent: true });
+    operation?.signal.throwIfAborted();
     const settled = await withDatabase(operation?.requestId ?? "desktop-update:settled", () => db.forWorkspace(target.workspaceId).turns.get(target.turnId));
     if (!settled || (settled.status !== "completed" && settled.status !== "error") || settled.workspaceId !== target.workspaceId || settled.threadId !== target.threadId) {
       throw Object.assign(new Error("更新中断尚未取得精确回合终态"), { code: "DESKTOP_UPDATE_TURN_NOT_SETTLED", requestId: operation?.requestId ?? desktopRequestId, ...target });
@@ -3395,10 +3397,15 @@ async function main(options?: { apiKeyOverride?: unknown }) {
     })),
     stopAssetDraftWork: async operation => {
       for (const id of workspaces.keys()) {
+        operation.signal.throwIfAborted();
         if (workspaceOperationGate.getMigrationOperationId(id)) continue;
         const scoped = await withDatabase(operation.requestId, () => db.forWorkspace(id));
+        operation.signal.throwIfAborted();
         await stopAssetDraftJobsForUpdate(scoped, {
-        requestId: operation.requestId, withLegacyDatabase: withDatabase, interruptTurn: turn => interruptForDesktopUpdate(turn, operation), disposeThread: threadId => sessions.disposeThread(threadId),
+          requestId: operation.requestId,
+          withLegacyDatabase: (requestId, action) => withDatabase(requestId, () => { operation.signal.throwIfAborted(); return action(); }),
+          interruptTurn: turn => interruptForDesktopUpdate(turn, operation),
+          disposeThread: threadId => { operation.signal.throwIfAborted(); return sessions.disposeThread(threadId); },
         });
       }
     },

@@ -116,7 +116,10 @@ test("native shell executor failure restarts only its original Client", async ()
   let status = "ready";
   const runtime = {
     snapshot: () => ({ status, pid: status === "ready" ? 123 : null }),
-    async drain() { status = "stopped"; calls.push("drain active resource/schema90"); },
+    async drain(_timeoutMs?: number, options?: { force: boolean }) {
+      assert.notEqual(options?.force, true, "升级交接不得强杀正在收尾的 Client");
+      status = "stopped"; calls.push("drain active resource/schema90");
+    },
     async start() { status = "ready"; calls.push("start active resource/schema90"); },
     async waitReady() { calls.push("ready active resource/schema90"); },
   };
@@ -125,6 +128,7 @@ test("native shell executor failure restarts only its original Client", async ()
     runtime, identity: { deviceId: "device" }, initialExpectation: { dbSchemaVersion: 88 }, startupHeldId: undefined,
     shellDrainedRuntime: undefined, shellDetails: {}, shellOwner: undefined, switchCommitted: false,
     cancelClientRecovery() {},
+    async stopSessionsForUpdate() {},
     async resolveActiveRelease() { throw new Error("shell preparation must not require business resources"); },
     async discoverUpdatesInternal() { return {}; },
     async readPendingRelease() { return null; }, async clearPendingRelease() {},
@@ -502,6 +506,28 @@ test("关闭启动页导致导航明确取消时正常收口", async t => {
   await loading; await app.exit(); await starting;
 });
 
+for (const stage of ["startup", "web"]) test(`覆盖安装在${stage}期间的关闭与窗口关闭共用有序停机`, async t => {
+  const f = await fixture(t);
+  let entered!: () => void, release!: () => void;
+  const loading = new Promise<void>(resolve => { entered = resolve; });
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const load = async () => { entered(); await pending; };
+  if (stage === "startup") f.host.loadStartup = load;
+  else f.host.loadWeb = load;
+  let drains = 0;
+  f.runtime.drain = async (_timeout, options) => { assert.notEqual(options?.force, true); drains++; };
+  const app = createDesktopApplication({ dataDir: f.dataDir, initialReleaseDir: f.dataDir, host: f.host, createRuntime: () => f.runtime });
+  const starting = app.start();
+  await loading;
+  const exiting = app.exit({ forUpdate: true });
+  f.window.emit("close", { preventDefault() {} });
+  release();
+  await exiting;
+  await assert.rejects(starting);
+  assert.equal(drains, 1);
+  assert.equal(f.actions.filter(action => action === "quit").length, 1);
+});
+
 test("迁移提示先加载同一窗口，明确选择前不启动Client，业务IPC不能绕过", async t => {
   const f = await fixture(t);
   let bridge!: DesktopBridgeApi;
@@ -829,8 +855,8 @@ for (const phase of ["spawn", "ready"] as const) for (const shutdown of ["normal
     if (shutdown === 'normal') await app.exit();
     else {
       await assert.rejects(app.exit(), (error: any) => {
-        assert.equal(error.message, "CLIENT_FORCE_STOP_FAILED");
-        assert.match(error.errors[0].message, /review-shutdown-failed/u); return true;
+        assert.match(error.message, /review-shutdown-failed/u);
+        assert.equal(error.errors, undefined); return true;
       });
       child.emit('exit', 0, null); child.emit('close', 0, null);
     }
@@ -1577,7 +1603,7 @@ async function shellApplicationFixture(t: test.TestContext, hotUpdate = false, r
   const store = createShellUpdateAttemptStore(f.dataDir), identity = await loadOrCreateDeviceIdentity(f.dataDir), errors: unknown[] = [], serverErrors: unknown[] = [];
   const control = { available: true, hotAvailable: hotUpdate, resourceAuthorized: true, busy: false, fail: "", spawned: false, closed: false, drained: false, failHot: false, quitFail: false,
     shellChannelFailed: false, resourceChannelFailed: false, shellManifestInvalid: false, resourceSignatureInvalid: false,
-    installerAvailable: false, jointTarget: true,
+    installerAvailable: false, jointTarget: true, installerOpenFails: false,
     holdHealth: undefined as (() => Promise<void>) | undefined, holdDrain: undefined as (() => Promise<void>) | undefined };
   let hotManifest = manifest, archive: Buffer = Buffer.alloc(0);
   if (hotUpdate) {
@@ -1680,7 +1706,11 @@ async function shellApplicationFixture(t: test.TestContext, hotUpdate = false, r
   f.host.relaunch = () => { f.actions.push("relaunch"); };
   const options: Parameters<typeof createDesktopApplication>[0] = { requireBaseline: true, shellVersion: "1.0", dataDir: f.dataDir, initialReleaseDir, trustedReleaseKeys, host: f.host, createRuntime: (_entry, expectation, startup) => { runtimeReleaseId = expectation?.releaseId ?? null; heldId = startup?.mode === "held" ? startup.continuationId : undefined; return f.runtime; },
     configuredServerOrigin: `http://127.0.0.1:${(server.address() as { port: number }).port}`,
-    ...(combined ? { openCombinedInstaller: async (file: string) => { assert.deepEqual(await fs.readFile(file), installerBytes); f.actions.push("open-combined"); } } : {}),
+    ...(combined ? { openCombinedInstaller: async (file: string) => {
+      assert.deepEqual(await fs.readFile(file), installerBytes);
+      f.actions.push("open-combined");
+      if (control.installerOpenFails) throw new Error("INSTALLER_OPEN_FAILED");
+    } } : {}),
     shellUpdate: { facts: { installationDir, userDataDir, sessionDataDir, main }, boundary, timeoutMs: 10_000 } };
   let app = createDesktopApplication(options);
   await app.start(); f.actions.length = 0;
@@ -1779,10 +1809,118 @@ test("joint update waits for the exact installer and downloads one package befor
   await f.app.checkForUpdates();
   await f.app.restartForUpdate();
   assert.equal(f.actions.filter(value => value === "open-combined").length, 1);
-  await f.app.restartForUpdate();
-  assert.equal(f.actions.filter(value => value === "open-combined").length, 2);
+  assert.ok(f.actions.indexOf("drain") < f.actions.indexOf("open-combined"));
+  assert.equal(f.control.drained, true);
+  assert.equal(f.actions.at(-1), "quit");
+  assert.equal(f.actions.includes("relaunch"), false);
+  await assert.rejects(f.app.restartForUpdate(), /DESKTOP_RESTART_UNAVAILABLE/u);
   assert.equal(f.requestPaths.filter(value => value.endsWith("/update-installer")).length, 1);
+});
+
+test("联合升级排空失败时不打开安装器、不退出、不重新启动 Client", async t => {
+  const f = await shellApplicationFixture(t, true, "2.0.0", undefined, true);
+  f.control.installerAvailable = true;
+  await f.app.checkForUpdates();
+  f.runtime.drain = async (_timeout, options) => {
+    assert.notEqual(options?.force, true);
+    f.actions.push("drain-failed");
+    throw new Error("CLIENT_DRAIN_TIMEOUT");
+  };
+  await assert.rejects(f.app.restartForUpdate(), error => {
+    assert.match(String((error as Error).cause), /CLIENT_DRAIN_TIMEOUT/u);
+    return true;
+  });
+  assert.equal(f.actions.includes("open-combined"), false);
+  assert.equal(f.actions.includes("quit"), false);
+  assert.equal(f.actions.includes("start"), false);
+  assert.equal(await readActivePointer(f.dataDir), null);
+  f.runtime.drain = async () => {};
   await f.app.exit();
+});
+
+test("联合升级打开安装器失败后恢复已正常关闭的 Client 并保留失败", async t => {
+  const f = await shellApplicationFixture(t, true, "2.0.0", undefined, true);
+  f.control.installerAvailable = true;
+  f.control.installerOpenFails = true;
+  await f.app.checkForUpdates();
+  await assert.rejects(f.app.restartForUpdate(), error => {
+    assert.match(String((error as Error).cause), /INSTALLER_OPEN_FAILED/u);
+    return true;
+  });
+  assert.ok(f.actions.indexOf("drain") < f.actions.indexOf("open-combined"));
+  assert.ok(f.actions.indexOf("open-combined") < f.actions.indexOf("start"));
+  assert.equal(f.control.drained, false);
+  assert.equal(f.actions.includes("quit"), false);
+  await f.app.exit();
+});
+
+for (const fails of [false, true]) test(`资源切换等待有序排空，失败保留活动指针与 Web（失败=${fails}）`, async t => {
+  const f = await fixture(t);
+  const app = createDesktopApplication({ dataDir: f.dataDir, initialReleaseDir: f.dataDir, trustedReleaseKeys,
+    host: f.host, createRuntime: () => f.runtime });
+  await app.start();
+  const packageDir = await createUpdatePackage(f.dataDir);
+  f.actions.length = 0;
+  f.runtime.drain = async (_timeout, options) => {
+    assert.notEqual(options?.force, true, "资源升级不得强杀 Client");
+    f.actions.push("drain");
+    if (fails) throw new Error("CLIENT_DRAIN_TIMEOUT");
+  };
+  if (fails) {
+    await assert.rejects(app.applyRelease(packageDir), /CLIENT_DRAIN_TIMEOUT/u);
+    assert.equal(await readActivePointer(f.dataDir), null);
+    assert.deepEqual(f.actions, ["drain"]);
+  } else {
+    await app.applyRelease(packageDir);
+    assert.equal(await readActivePointer(f.dataDir), "new-release");
+    assert.ok(f.actions.indexOf("drain") < f.actions.indexOf("start"));
+  }
+  f.runtime.drain = async () => {};
+  await app.exit();
+});
+
+for (const timeout of [false, true]) test(`升级实际停止协议超过10秒仍等待数据库关闭（超时=${timeout}）`, async t => {
+  const f = await fixture(t);
+  let stopping!: () => void;
+  const requested = new Promise<void>(resolve => { stopping = resolve; });
+  let forced = false;
+  const child = Object.assign(new EventEmitter(), {
+    send(_message: unknown, callback: (error: Error | null) => void) {
+      callback(null);
+      stopping();
+      if (!timeout) setTimeout(() => { child.emit("exit", 0, null); child.emit("close", 0, null); }, 20_000);
+      return true;
+    },
+  });
+  const client = createClientRuntime({ entry: "client/index.cjs", dataDir: f.dataDir,
+    spawn: () => { queueMicrotask(() => child.emit("spawn")); return child; },
+    forceKill: async () => { forced = true; child.emit("exit", null, "SIGKILL"); child.emit("close", null, "SIGKILL"); } });
+  await client.start();
+  const app = createDesktopApplication({ dataDir: f.dataDir, initialReleaseDir: f.dataDir, trustedReleaseKeys,
+    host: f.host, createRuntime: () => f.runtime });
+  await app.start();
+  const packageDir = await createUpdatePackage(f.dataDir);
+  f.actions.length = 0;
+  f.runtime.drain = client.drain.bind(client);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const switching = app.applyRelease(packageDir);
+  const result = timeout ? assert.rejects(switching, /CLIENT_DRAIN_TIMEOUT/u) : switching;
+  try {
+    await requested;
+    t.mock.timers.tick(11_000);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(forced, false);
+    assert.equal(f.actions.includes("start"), false);
+    t.mock.timers.tick(timeout ? 19_000 : 9_000);
+    await result;
+    assert.equal(forced, false);
+    assert.equal(await readActivePointer(f.dataDir), timeout ? null : "new-release");
+    assert.equal(f.actions.includes("load-web"), !timeout);
+  } finally {
+    child.emit("exit", 0, null); child.emit("close", 0, null);
+    f.runtime.drain = async () => {};
+    await app.exit();
+  }
 });
 
 test("joint waiting clears an earlier untouched resource-only candidate", async t => {
@@ -2362,22 +2500,24 @@ test("hot failure prevents shell work and preserves its original failure boundar
   assert.equal(f.actions.includes("shell-discover"), false); await f.app.exit();
 });
 
-test("shell explicit restart does not pause admission for a confirmation dialog", async t => {
+test("shell explicit restart pauses admission and stops sessions without another confirmation", async t => {
   const f = await shellApplicationFixture(t); f.control.busy = true;
   assert.equal(await f.app.checkForUpdates(), null);
   await f.app.restartForUpdate();
-  assert.equal(f.actions.includes("runtime.update.prepare"), false);
+  assert.equal(f.actions.includes("runtime.update.prepare"), true);
   assert.equal(f.actions.includes("confirm"), false);
   assert.equal(f.actions.includes("quit"), true); assert.equal(f.app.shellUpdateFailure, null);
   assert.equal(f.control.spawned, true);
 });
 
-test("shell restart does not depend on the old update interrupt control request", async t => {
+test("shell restart stops on session interruption failure and leaves Client available", async t => {
   const f = await shellApplicationFixture(t); await f.app.checkForUpdates(); f.control.fail = "interrupt";
-  await f.app.restartForUpdate();
-  assert.equal(f.actions.includes("runtime.update.interrupt"), false);
-  assert.equal(f.actions.includes("drain"), true);
-  assert.equal(f.actions.includes("quit"), true); assert.equal(f.app.shellUpdateFailure, null);
+  await assert.rejects(f.app.restartForUpdate());
+  assert.equal(f.actions.includes("runtime.update.interrupt"), true);
+  assert.equal(f.actions.includes("runtime.update.cancel"), true);
+  assert.equal(f.actions.includes("drain"), false);
+  assert.equal(f.actions.includes("quit"), false);
+  await f.app.exit();
 });
 
 test("shell prearm failure retains its cause without pausing or restarting the untouched Client", async t => {
@@ -2420,10 +2560,11 @@ test("shell quit failure retains its failure and never pretends a destroyed UI r
   assert.equal(f.app.updateCheckFailure, null); assert.ok(f.app.shellUpdateFailure); assert.equal(f.actions.includes("helper-unref"), false);
 });
 
-test("shell drain failure closes helper and restarts exactly one original Client without quitting", async t => {
+test("shell drain failure closes helper without retrying shutdown or restarting Client", async t => {
   const f = await shellApplicationFixture(t); await f.app.checkForUpdates(); f.control.fail = "drain";
   await assert.rejects(f.app.restartForUpdate()); assert.equal(f.control.closed, true);
-  assert.equal(f.actions.filter(action => action === "start").length, 1); assert.equal(f.actions.includes("quit"), false);
+  assert.equal(f.actions.filter(action => action === "start").length, 0);
+  assert.equal(f.actions.filter(action => action === "drain").length, 1); assert.equal(f.actions.includes("quit"), false);
   assert.equal(f.app.updateCheckFailure, null); assert.ok(f.app.shellUpdateFailure); await f.app.exit();
 });
 
@@ -2915,6 +3056,25 @@ for (const fails of [false, true]) {
   });
 }
 
+test("安装器请求与普通退出并发时共用有序关闭且不强制结束 Client", async t => {
+  const f = await fixture(t);
+  const app = createDesktopApplication({ dataDir: f.dataDir, initialReleaseDir: f.dataDir, host: f.host, createRuntime: () => f.runtime });
+  await app.start();
+  let settle!: () => void;
+  let entered!: (force: boolean | undefined) => void;
+  const held = new Promise<void>(resolve => { settle = resolve; });
+  const draining = new Promise<boolean | undefined>(resolve => { entered = resolve; });
+  f.runtime.drain = async (_timeout, options) => { f.actions.push("drain"); entered(options?.force); await held; };
+  const normalExit = app.exit();
+  assert.equal(await draining, false);
+  const installerExit = app.exit({ forUpdate: true });
+  await new Promise(setImmediate);
+  assert.equal(f.actions.filter(action => action === "drain").length, 1);
+  settle();
+  await Promise.all([normalExit, installerExit]);
+  assert.equal(f.actions.filter(action => action === "quit").length, 1);
+});
+
 test("a failed exit keeps the window and tray available for a retry", async (t) => {
   const f = await fixture(t);
   const app = createDesktopApplication({ dataDir: f.dataDir, initialReleaseDir: f.dataDir, host: f.host, createRuntime: () => f.runtime });
@@ -3050,12 +3210,11 @@ for (const busy of [false, true]) test(`update closes the ${busy ? "busy" : "idl
   f.actions.length = 0;
   const result = await app.applyRelease(directory);
   assert.equal(result?.releaseId, "new-release");
-  assert.equal(f.actions[0], "drain");
-  assert.equal(f.actions.some(action => action.startsWith("runtime.update.")), false);
+  assert.deepEqual(f.actions.slice(0, 3), ["runtime.update.prepare", "runtime.update.interrupt", "drain"]);
   await app.exit();
 });
 
-test("update does not depend on activity or update-control requests being healthy", async t => {
+test("update-control failure cancels admission and prevents database shutdown", async t => {
   const f = await fixture(t);
   f.runtime.request = async request => {
     throw new Error(`obsolete activity query: ${request.method}`);
@@ -3064,9 +3223,9 @@ test("update does not depend on activity or update-control requests being health
   await app.start();
   const directory = await createUpdatePackage(f.dataDir);
   f.actions.length = 0;
-  assert.equal((await app.applyRelease(directory))?.releaseId, "new-release");
-  assert.equal(await readActivePointer(f.dataDir), "new-release");
-  await assert.rejects(() => fs.access(path.join(f.dataDir, "errors.jsonl")), { code: "ENOENT" });
+  await assert.rejects(app.applyRelease(directory), /DESKTOP_UPDATE_SESSION_STOP_FAILED/u);
+  assert.equal(await readActivePointer(f.dataDir), null);
+  assert.equal(f.actions.includes("drain"), false);
   await app.exit();
 });
 
@@ -3093,7 +3252,7 @@ test("shutdown owns the update lifecycle until the old Client is confirmed close
   let prompting!: () => void;
   const prompted = new Promise<void>(resolve => { prompting = resolve; });
   f.runtime.drain = async (_timeout, options) => {
-    assert.equal(options?.force, true);
+    assert.notEqual(options?.force, true);
     prompting(); await new Promise<void>(resolve => { release = resolve; });
   };
   f.runtime.request = async request => ({ status: 200, body: { ok: true, hasRunningSessions: true, method: request.method } });

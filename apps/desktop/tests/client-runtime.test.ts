@@ -343,6 +343,31 @@ test("DEBUG links a timed-out send to the original IPC dispatch without logging 
   child.emit("exit", 0, null);
 });
 
+for (const method of ["runtime.update.interrupt", "runtime.update.cancel"] as const) test(`${method} honors the update caller's explicit timeout and ignores a late response`, async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "codeflow-desktop-control-timeout-"));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const child = new FakeChild(false);
+  const runtime = createClientRuntime({ entry: "client/index.cjs", dataDir, spawn: () => child });
+  await runtime.start();
+  const requestId = runtime.snapshot().requestId;
+  child.emit("message", { t: "desktop.ready", requestId,
+    health: { protocolVersion: 1, clientVersion: "1.0.0", dbSchemaVersion: 88, database: "ready" } });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let failure: unknown;
+  const pending = runtime.request({ method }, 30_000).then(() => assert.fail("unresponsive Client must time out"), error => { failure = error; });
+  const message = child.sentMessage as { id: string };
+  t.mock.timers.tick(30_000);
+  await new Promise(setImmediate);
+  assert.ok(failure instanceof Error, "explicit control budget must settle the parent request");
+  assert.match(failure.message, /DESKTOP_API_TIMEOUT/u);
+  await pending;
+  assert.equal(child.listenerCount("message"), 1);
+  assert.equal(child.listenerCount("disconnect"), 0);
+  child.emit("message", { t: "desktop.api.res", requestId, id: message.id, response: { status: 200, body: { ok: true } } });
+  assert.equal(runtime.snapshot().status, "ready");
+  child.emit("exit", 0, null);
+});
+
 for (const method of ["runtime.update.interrupt", "runtime.update.cancel", "scheduledTasks.local.runNow"] as const) test(`${method} waits beyond the ordinary API timeout but fails promptly on IPC disconnect`, async t => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "codeflow-desktop-control-wait-"));
   t.after(() => fs.rm(dataDir, { recursive: true, force: true }));

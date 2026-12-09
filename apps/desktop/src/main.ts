@@ -329,6 +329,12 @@ function registerIpcHandlers(bridge: DesktopBridgeApi, window: BrowserWindow, we
           if (trusted && cloudLink) return { status: 500, body: { ok: false,
             code: readDesktopErrorCode(error, 'DESKTOP_CLOUD_ACCOUNT_FAILED'), requestId,
             message: describeUserFacingError({ code: readDesktopErrorCode(error, 'DESKTOP_CLOUD_ACCOUNT_FAILED') }, '桌面账号关联失败，请检查账号服务器地址和网络后重试。') } };
+          // Electron 仅传递 message，嵌套停止超时仍须让更新界面识别并提示用户处理会话。
+          if (trusted && channel === 'desktop:restartForUpdate') {
+            const codes = snapshotShellHandoffErrorContext(error).causeCodes;
+            const code = ['DESKTOP_UPDATE_SESSION_STOP_FAILED', 'CLIENT_DRAIN_TIMEOUT'].find(code => codes.includes(code));
+            if (code) error = Object.assign(new Error(code, { cause: error }), { code });
+          }
         } catch (diagnosticError) {
           throw new AggregateError([error, diagnosticError], 'DESKTOP_IPC_DIAGNOSTIC_FAILED', { cause: error });
         }
@@ -557,12 +563,12 @@ if (process.versions.electron) {
     },
     onError: (error, code) => logError(error, { errorCode: code, requestId: `reminder-notification:${crypto.randomUUID()}` }),
   });
-  /** 显式退出直接进入唯一关闭入口；重复点击共享应用层清理结果，不再查询活动或询问。 */
-  async function requestQuit(): Promise<void> {
+  /** 主动退出与覆盖安装共用关闭入口，安装停机使用会话预排空和正常关库。 */
+  async function requestQuit(forUpdate = false): Promise<void> {
     if (quitAllowed) { app.quit(); return; }
     try {
       if (!application) { quitAllowed = true; app.quit(); return; }
-      await application.exit();
+      await application.exit(forUpdate ? { forUpdate: true } : undefined);
     } catch (error) {
       showQuitError(error);
     }
@@ -956,8 +962,12 @@ if (process.versions.electron) {
               // 原生安装器通过带标记的 WM_CLOSE 声明计划停机，普通关闭仍隐藏到托盘。
               normalWindow.hookWindowMessage(0x0010, wParam => {
                 if (wParam.readUInt32LE(0) !== 0x43464c57) return;
-                application?.setSystemSessionEnding("ending");
-                void requestQuit();
+                void requestQuit(true);
+              });
+              // 新安装器使用固定标记的 WM_APP 消息，旧壳会忽略它，不会把升级误当成普通退出。
+              normalWindow.hookWindowMessage(0x8055, wParam => {
+                if (wParam.readUInt32LE(0) !== 0x43464c55) return;
+                void requestQuit(true);
               });
             }
             const contents = normalWindow.webContents;

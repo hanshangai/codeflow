@@ -120,7 +120,7 @@ for (const busy of [false, true]) test(`switch authorization precedes shutdown w
   const f = await fixture(t, { busy });
   assert.equal((await f.app.applyRelease(f.packageDir, { requestId: f.requestId }))?.releaseId, f.manifest.releaseId);
   await f.app.flushReceipts();
-  assert.deepEqual(f.actions.slice(0, 2), ['switch-authorization', 'drain']);
+  assert.deepEqual(f.actions.slice(0, 4), ['switch-authorization', 'runtime.update.prepare', 'runtime.update.interrupt', 'drain']);
   assert.deepEqual(f.authorizationRequests, [f.requestId]);
   assert.deepEqual(f.receipts.map(record => record.stage), ['received', 'verified', 'prepared', 'switched', 'healthy']);
   assert.equal(f.receipts.every(record => record.requestId === f.requestId), true);

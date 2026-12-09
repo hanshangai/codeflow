@@ -141,14 +141,14 @@ async function fixture(t: test.TestContext) {
 }
 
 /** 正常空结果只能有登记和发现，不生成归档、暂存或阶段证据。 */
-async function assertNoUpdateEffects(f: Awaited<ReturnType<typeof fixture>>) {
+async function assertNoUpdateEffects(f: Awaited<ReturnType<typeof fixture>>, actions: string[] = []) {
   assert.deepEqual(f.requests.filter(path => path !== '/api/software/desktop/devices/register'), ['/api/software/desktop/release-availability']);
   assert.ok(f.requests.filter(path => path === '/api/software/desktop/devices/register').length >= 1);
   assert.equal((await fs.readdir(f.dataDir)).includes('.staging'), false);
   assert.deepEqual(f.receipts, []);
   assert.deepEqual(await createUpdateReceiptJournal(f.dataDir).pending(f.identity.deviceId), []);
   assert.deepEqual(f.failures(), []);
-  assert.deepEqual(f.actions, []);
+  assert.deepEqual(f.actions, actions);
   assert.equal(await readActivePointer(f.dataDir), null);
 }
 
@@ -275,8 +275,12 @@ test('availability owns one lifecycle operation until discovery finishes', async
   await assert.rejects(() => f.app.downloadReleaseUpdateIfAvailable(), /DESKTOP_OPERATION_IN_PROGRESS/u);
   await assert.rejects(() => f.app.downloadAvailableReleaseBundle(), /DESKTOP_OPERATION_IN_PROGRESS/u);
   await assert.rejects(() => f.app.flushReceipts(), /DESKTOP_OPERATION_IN_PROGRESS/u);
-  await assert.rejects(() => f.app.exit(), /DESKTOP_OPERATION_IN_PROGRESS/u);
-  answer.release(); assert.equal(await pending, null); await f.app.flushReceipts(); await assertNoUpdateEffects(f);
+  let exited = false;
+  const exiting = f.app.exit().then(() => { exited = true; });
+  await Promise.resolve();
+  assert.equal(exited, false); assert.deepEqual(f.actions, []);
+  answer.release(); assert.equal(await pending, null); await exiting;
+  assert.equal(exited, true); await assertNoUpdateEffects(f, ['drain']);
 });
 
 test('a cancelled availability request explicitly fails and releases the lifecycle', async t => {

@@ -9,6 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { openClientDb } from "../src/db/clientDb.js";
 import { ClientDbWriterService } from "../src/db/clientDbWriterService.js";
+import ts from "typescript";
 
 /** 仅替换外部资源动作，活动查询仍走统一 adapter。 */
 function fixture() {
@@ -50,6 +51,100 @@ function fixture() {
     paused: (value: boolean) => { paused = value; }, transaction: (value: boolean) => { transaction = value; },
     knowledge: (value: boolean) => { knowledge = value; }, queue: (value: boolean) => { queue = value; }, scheduler: (value: boolean) => { scheduler = value; } };
 }
+
+for (const phase of ["business", "orchestration"] as const) test(`更新总预算中止${phase}等待后可手工停止会话，迟到工作不推进更新`, async t => {
+  const f = fixture(), sent: any[] = [];
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const channel = Object.assign(new EventEmitter(), { send(message: unknown, callback: (error: Error | null) => void) { sent.push(message); callback(null); } });
+  const lifecycle = createDesktopLifecycle(channel, "timeout-parent", { abortStartup: () => assert.fail("unexpected shutdown") });
+  f.ctx.isTaskAdmissionPaused = () => lifecycle.isTaskAdmissionPaused();
+  f.instances.push({ id: "flow", status: "running", nodeStates: {} });
+  f.ctx.orchEngine.cancelAndWait = async () => { f.calls.push("flow-stopping"); await pending; };
+  await lifecycle.ready(() => assert.fail("update timeout must preserve Client"), () => ({ protocolVersion: 1, clientVersion: "1", dbSchemaVersion: 1, database: "ready" }),
+    async request => {
+      if (request.method === "runtime.info") await pending;
+      return { status: 200, body: { ok: true } };
+    }, f.control());
+  const request = async (method: string, id: string) => {
+    channel.emit("message", { t: "desktop.api.req", requestId: "timeout-parent", id, request: { method } });
+    await new Promise(setImmediate);
+    return sent.find(message => message.id === id)?.response;
+  };
+  const waitForResponse = async (id: string) => {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const response = sent.find(message => message.id === id)?.response;
+      if (response) return response;
+      await new Promise(setImmediate);
+    }
+    return sent.find(message => message.id === id)?.response;
+  };
+  if (phase === "business") await request("runtime.info", "busy");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    await request("runtime.update.prepare", "prepare");
+    if (phase === "orchestration") await request("runtime.update.interrupt", "interrupt");
+    t.mock.timers.tick(25_000);
+    await new Promise(setImmediate);
+    assert.equal((await waitForResponse(phase === "business" ? "prepare" : "interrupt"))?.status, 500);
+    const cancelResponse = await request("runtime.update.cancel", "cancel");
+    assert.equal(cancelResponse, undefined, "cancel must wait until the timed-out interrupt owner settles");
+    assert.equal(lifecycle.isTaskAdmissionPaused(), true);
+    await request("turns.interrupt", "manual-stop");
+    assert.equal(lifecycle.isTaskAdmissionPaused(), true);
+    release();
+    await new Promise(setImmediate);
+    await new Promise(setImmediate);
+    assert.equal(sent.find(message => message.id === "cancel")?.response.status, 200);
+    assert.equal(lifecycle.isTaskAdmissionPaused(), false);
+    assert.equal((await request("turns.interrupt", "manual-stop-after-settle"))?.status, 200);
+    assert.equal(f.calls.some(call => call.startsWith("service:") || call.startsWith("dispose:")), false);
+  } finally { release(); }
+});
+
+for (const stage of ["workspace-read", "asset-read", "interrupt", "dispose"]) test(`更新取消后迟到的${stage}不再触发资产写入或会话停止`, async () => {
+  const source = fs.readFileSync(new URL("../src/index.ts", import.meta.url), "utf8");
+  const tree = ts.createSourceFile("index.ts", source, ts.ScriptTarget.Latest, true);
+  let stop: ts.Expression | undefined, interrupt: ts.VariableDeclaration | undefined;
+  /** 执行启动入口的真实接线，验证异步返回后的取消检查。 */
+  const visit = (node: ts.Node): void => {
+    if (ts.isPropertyAssignment(node) && node.name.getText(tree) === "stopAssetDraftWork") stop = node.initializer;
+    if (ts.isVariableDeclaration(node) && node.name.getText(tree) === "interruptForDesktopUpdate") interrupt = node;
+    ts.forEachChild(node, visit);
+  };
+  visit(tree); assert.ok(stop); assert.ok(interrupt);
+  const code = ts.transpileModule(`const ${interrupt.getText(tree)}; const stop = ${stop.getText(tree)};`,
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  let release!: () => void, entered!: () => void, reads = 0;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const waiting = new Promise<void>(resolve => { entered = resolve; });
+  const mutations: string[] = [];
+  const stopWork = new Function("env", `with(env) { ${code}; return stop; }`)({
+    workspaces: new Map([["ws", "path"]]), workspaceOperationGate: { getMigrationOperationId: () => null },
+    db: { forWorkspace: () => ({}) },
+    withDatabase: async (_id: string, action: () => unknown) => {
+      reads++;
+      if (stage === "workspace-read" || stage === "asset-read" && reads === 2) { entered(); await pending; }
+      return action();
+    },
+    interruptTurnBestEffort: async () => { mutations.push("interrupt"); },
+    sessions: { disposeThread: async () => { mutations.push("dispose"); } },
+    stopAssetDraftJobsForUpdate: async (_db: unknown, input: any) => {
+      if (stage === "asset-read") await input.withLegacyDatabase("late-write", () => mutations.push("write"));
+      else {
+        entered(); await pending;
+        if (stage === "interrupt") await input.interruptTurn({ workspaceId: "ws", threadId: "thread", turnId: "turn" });
+        else await input.disposeThread("thread");
+      }
+    },
+  });
+  const controller = new AbortController(), failure = new Error("UPDATE_CANCELLED");
+  const work = stopWork({ requestId: "asset-timeout", signal: controller.signal });
+  await waiting;
+  controller.abort(failure); release();
+  await assert.rejects(work, error => error === failure);
+  assert.deepEqual(mutations, []);
+});
 
 test("更新准备、停止与稍后恢复在真实Writer许可下查询，等待副作用不持许可", async () => {
   const f = fixture(), root = fs.mkdtempSync(path.join(os.tmpdir(), "desktop-update-writer-"));

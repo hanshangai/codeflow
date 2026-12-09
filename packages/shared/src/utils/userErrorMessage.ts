@@ -38,6 +38,8 @@ const messages: Record<string, string> = {
   DESKTOP_UPDATE_CONFIG_INVALID: "更新配置无效，请检查安装目录中的更新地址或使用完整安装包修复安装。",
   DESKTOP_UPDATE_ORIGIN_INVALID: "更新地址无效，请检查协议、域名和端口配置。",
   DESKTOP_OPERATION_IN_PROGRESS: "当前有其他操作正在进行，请稍后重试。",
+  CLIENT_DRAIN_TIMEOUT: "等待本地数据关闭超时，本次升级已停止。请等待收尾后重试；仍未完成时请查看诊断。",
+  DESKTOP_UPDATE_SESSION_STOP_FAILED: "升级准备未完成或等待超时，请手工关闭仍在运行的会话后重试。",
   DESKTOP_INSTALL_APP_RUNNING: "CodeFlow 正在运行，请退出应用后重新安装。",
   DESKTOP_UNINSTALL_APP_RUNNING: "CodeFlow 或其本机运行环境仍在运行，请先退出应用再卸载。",
   DESKTOP_MAINTENANCE_PENDING: "上次安装或卸载尚未完成，请先完成原维护操作。",

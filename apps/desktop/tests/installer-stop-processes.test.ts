@@ -69,7 +69,7 @@ test("应用内打开的安装器关闭旧应用后继续执行", {
     "using System.Diagnostics; using System.IO; using System.Threading;",
     "class Fixture { static void Main(string[] args) {",
     "var installer = Process.Start(new ProcessStartInfo(args[0]) { UseShellExecute = false });",
-    "File.WriteAllText(args[1], installer.Id.ToString()); Thread.Sleep(Timeout.Infinite); } }",
+    "File.WriteAllText(args[1], installer.Id.ToString()); Thread.Sleep(500); } }",
   ].join("\n"));
   execFileSync(process.env.CF_NSIS_COMPILER!, ["/V2", "/INPUTCHARSET", "UTF8", input], { windowsHide: true, timeout: 5000 });
   execFileSync(path.join(process.env.SystemRoot!, "Microsoft.NET/Framework64/v4.0.30319/csc.exe"),
@@ -89,7 +89,7 @@ test("应用内打开的安装器关闭旧应用后继续执行", {
   const diagnostic = texts.find(value => value.includes("DESKTOP_INSTALL_PROCESS_STOP_STARTED"));
   assert.ok(diagnostic);
   const entries = diagnostic.trim().split(/\r?\n/u).map(line => JSON.parse(line));
-  assert.ok(entries.some(entry => entry.code === "DESKTOP_INSTALL_PROCESS_FORCED" && entry.processId === target?.pid), diagnostic);
+  assert.ok(!entries.some(entry => entry.code === "DESKTOP_INSTALL_PROCESS_FORCED"), diagnostic);
   assert.ok(!entries.some(entry => entry.code === "DESKTOP_INSTALL_PROCESS_FORCED" && entry.processId === installerPid), diagnostic);
   assert.equal(entries.at(-1).code, "DESKTOP_INSTALL_PROCESSES_STOPPED");
   assert.equal(await fs.readFile(result, "utf8"), "continued");
@@ -128,11 +128,13 @@ for (const { sideBySide, terminationDenied } of [
   { sideBySide: true, terminationDenied: "parent-exits" },
   { sideBySide: true, terminationDenied: "exiting" },
   { sideBySide: true, terminationDenied: "alive" },
+  { sideBySide: true, terminationDenied: "graceful" },
 ]) {
 const scenario = terminationDenied === "exiting" ? "installation tree whose root exits after termination is denied"
   : terminationDenied === "parent-exits" ? "installation tree whose root exits after its Client is deferred"
   : sideBySide ? "side-by-side installation tree" : "root installation tree";
-const name = terminationDenied === "alive" ? "installer reports Win32 access denied when the held process stays alive"
+const name = terminationDenied === "graceful" ? "覆盖安装等待超时明确失败，保留运行中的壳和Client且不强杀"
+  : terminationDenied === "alive" ? "installer reports Win32 access denied when the held process stays alive"
   : `installer stops only its ${scenario} and preserves data`;
 test(name, {
   skip: process.platform !== "win32" || (terminationDenied !== null && !process.env.CF_NSIS_COMPILER), timeout: 45000,
@@ -145,19 +147,32 @@ test(name, {
   await fs.mkdir(executableDirectory, { recursive: true });
   const source = path.join(root, "fixture.cs"), binary = path.join(executableDirectory, "CodeFlowAI.exe");
   const exitSignal = path.join(root, "exit-signal");
+  const unsafeClose = path.join(root, "legacy-unsafe-close");
   await fs.writeFile(source, `using System; using System.Diagnostics; using System.IO; using System.Threading;
+${terminationDenied === "graceful" ? `using System.Windows.Forms;
+class LegacyWindow : NativeWindow {
+  readonly bool starting;
+  public LegacyWindow(bool starting) { this.starting = starting; CreateHandle(new CreateParams { Caption = "Legacy shell fixture" }); }
+  protected override void WndProc(ref Message message) {
+    if (message.Msg == 16) {
+      if (starting || message.WParam.ToInt64() == 0x43464c57) { File.WriteAllText(@"${unsafeClose}", "unsafe shutdown"); Environment.Exit(7); }
+      return;
+    }
+    base.WndProc(ref message);
+  }
+}` : ""}
 class Fixture { static void Main(string[] args) {
   if (args.Length > 0 && args[0] == "foreign") { Console.WriteLine("FOREIGN_READY " + Process.GetCurrentProcess().Id); Thread.Sleep(Timeout.Infinite); return; }
   if (args.Length > 0) { Console.WriteLine("CHILD_READY " + Process.GetCurrentProcess().Id); Thread.Sleep(Timeout.Infinite); return; }
   Process.Start(new ProcessStartInfo(@"${external.replaceAll('"', '""')}", "child") { UseShellExecute = false });
   Process.Start(new ProcessStartInfo(@"${path.join(other, "CodeFlowAI.exe").replaceAll('"', '""')}", "foreign") { UseShellExecute = false });
-  Console.WriteLine("ROOT_READY");
+  ${terminationDenied === "graceful" ? 'var ready = new LegacyWindow(false); var starting = new LegacyWindow(true); Console.WriteLine("ROOT_READY"); Application.Run(); GC.KeepAlive(ready); GC.KeepAlive(starting); return;' : 'Console.WriteLine("ROOT_READY");'}
   var signal = Environment.GetEnvironmentVariable("CODEFLOW_TEST_EXIT_SIGNAL");
   if (signal == null) { Thread.Sleep(Timeout.Infinite); return; }
   while (!File.Exists(signal)) Thread.Sleep(20);
   Thread.Sleep(500);
 } }`);
-  execFileSync(path.join(process.env.SystemRoot!, "Microsoft.NET/Framework64/v4.0.30319/csc.exe"), ["/nologo", "/platform:x64", `/out:${binary}`, source]);
+  execFileSync(path.join(process.env.SystemRoot!, "Microsoft.NET/Framework64/v4.0.30319/csc.exe"), ["/nologo", "/platform:x64", "/r:System.Windows.Forms.dll", `/out:${binary}`, source]);
   await fs.copyFile(binary, external);
   await fs.copyFile(binary, path.join(other, "CodeFlowAI.exe"));
   await fs.writeFile(path.join(install, "user-data.db"), "preserve-me");
@@ -213,7 +228,9 @@ class Fixture { static void Main(string[] args) {
       const nativeCall = "System::Call 'kernel32::TerminateProcess(p $d16StopHandle, i 0) i.r0 ?e'";
       assert.ok(script.includes(nativeCall));
       // 只替换目标进程的 Win32 返回，保留真实句柄、退出等候与重新枚举。
-      if (terminationDenied === "parent-exits") {
+      if (terminationDenied === "graceful") {
+        await fs.writeFile(stopScript, script.replace('StrCpy $d16StopDeadline 900', 'StrCpy $d16StopDeadline 1'));
+      } else if (terminationDenied === "parent-exits") {
         const defer = '      StrCpy $d16StopDeferred 1';
         assert.ok(script.includes(defer));
         // Wait for the retained parent only after the installer has deferred this child.
@@ -232,7 +249,15 @@ class Fixture { static void Main(string[] args) {
         `\${If} $d16StopPid == ${target.pid}\n      FileOpen $0 "${quote(exitSignal)}" w\n      FileClose $0\n      StrCpy $0 0\n      Push 5\n    \${Else}\n      ${nativeCall}\n    \${EndIf}`));
       stopInclude = `!define CODEFLOW_STOP_INSTALLED_INCLUDE "${quote(stopScript)}"\n`;
     }
-    await fs.writeFile(installer, `Unicode true\nRequestExecutionLevel user\nSilentInstall silent\nAutoCloseWindow true\nName "Stop process fixture"\nOutFile "${quote(program)}"\n${stopInclude}!include "${quote(fileURLToPath(new URL("../build/installer.nsh", import.meta.url)))}"\nSection\nStrCpy $INSTDIR "${quote(install)}"\n!insertmacro D16StopInstalledProcesses false\nSectionEnd\n`);
+    // 强制回收的底层回归仍直接验证原Native入口，覆盖安装另验真实的有序关闭宏。
+    const stop = terminationDenied === "graceful" ? '!insertmacro D16StopInstalledProcesses false' : [
+      'Call D16NewInstallRequestId', 'StrCpy $d16StopRequest $d16InstallRequestId', 'StrCpy $d16StopGracefulOnly 0',
+      'Call D16StopNativeProcesses', '${If} $d16StopFailure != ""',
+      'StrCpy $d16InstallCause $d16StopFailure', 'StrCpy $d16InstallNativeError $d16StopError',
+      'StrCpy $d16InstallExitCode "null"',
+      'StrCpy $d16InstallErrorCode DESKTOP_INSTALL_PROCESS_STOP_FAILED', 'Call D16FailInstallation', '${EndIf}',
+    ].join('\n');
+    await fs.writeFile(installer, `Unicode true\nRequestExecutionLevel user\nSilentInstall silent\nAutoCloseWindow true\nName "Stop process fixture"\nOutFile "${quote(program)}"\n${stopInclude}!include "${quote(fileURLToPath(new URL("../build/installer.nsh", import.meta.url)))}"\nSection\nStrCpy $INSTDIR "${quote(install)}"\n${stop}\nSectionEnd\n`);
     execFileSync(process.env.CF_NSIS_COMPILER, ["/V2", "/INPUTCHARSET", "UTF8", installer]);
     args = [];
   }
@@ -248,6 +273,18 @@ class Fixture { static void Main(string[] args) {
     }
   }
   const stopLog = await fs.readFile(log, "utf8");
+  if (terminationDenied === "graceful") {
+    assert.equal(code, 1, errors + stopLog);
+    const entries = stopLog.trim().split(/\r?\n/u).map(line => JSON.parse(line));
+    assert.equal(entries.at(-1).rootCause, "GRACEFUL_CLOSE_TIMEOUT");
+    assert.equal(entries.some(entry => entry.code === "DESKTOP_INSTALL_PROCESS_FORCED"), false);
+    assert.equal(target.exitCode, null);
+    assert.equal(unrelated.exitCode, null);
+    assert.doesNotThrow(() => process.kill(engineIds[0]!, 0));
+    await assert.rejects(fs.access(unsafeClose), { code: "ENOENT" });
+    assert.equal(await fs.readFile(path.join(install, "user-data.db"), "utf8"), "preserve-me");
+    return;
+  }
   if (terminationDenied === "alive") {
     assert.equal(code, 1, errors + stopLog);
     const entries = stopLog.trim().split(/\r?\n/u).map(line => JSON.parse(line));

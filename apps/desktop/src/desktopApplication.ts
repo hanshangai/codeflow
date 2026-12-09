@@ -578,9 +578,37 @@ export function createDesktopApplication(input: {
     });
   };
 
-  /** 确认旧进程已清理后才交接运行时引用，防止遗留失控子进程。 */
+  /** 在 Client 仍能响应时收口会话，失败解除准入围栏供用户手工停止。 */
+  const stopSessionsForUpdate = async (target: ClientRuntime, signal?: AbortSignal): Promise<void> => {
+    if (target.snapshot().status !== "ready" || startupHeldId) return;
+    /** 壳显式限制控制等待，兼容尚无内部截止时间的旧 Client；失败停止后续版本切换。 */
+    const control = async (method: "runtime.update.prepare" | "runtime.update.interrupt" | "runtime.update.cancel"): Promise<void> => {
+      const response = await target.request({ method }, 30_000);
+      const body = response.body as { ok?: unknown; code?: unknown } | null;
+      if (response.status !== 200 || body?.ok !== true) {
+        const code = typeof body?.code === "string" && /^[A-Z][A-Z0-9_]{0,95}$/u.test(body.code)
+          ? body.code : "DESKTOP_UPDATE_CONTROL_FAILED";
+        throw Object.assign(new Error(code), { code });
+      }
+    };
+    try {
+      signal?.throwIfAborted();
+      await control("runtime.update.prepare");
+      signal?.throwIfAborted();
+      await control("runtime.update.interrupt");
+      signal?.throwIfAborted();
+    } catch (cause) {
+      try { await control("runtime.update.cancel"); }
+      catch (recovery) { cause = new AggregateError([cause, recovery], "DESKTOP_UPDATE_CONTROL_RECOVERY_FAILED", { cause }); }
+      if (signal?.aborted && cause === signal.reason) throw cause;
+      const code = "DESKTOP_UPDATE_SESSION_STOP_FAILED";
+      throw Object.assign(new Error(code, { cause }), { code, requestId: crypto.randomUUID(), deviceId: identity?.deviceId });
+    }
+  };
+
+  /** 升级等待旧 Client 正常关闭；异常恢复才允许强制回收旧进程树。 */
   const restartClient = async (releaseDir: string, expectedRelease?: ClientRuntimeExpectation, beforeStart?: () => void): Promise<void> => {
-    if (shellDrainedRuntime !== runtime) await runtime.drain(undefined, { force: true });
+    if (shellDrainedRuntime !== runtime) await runtime.drain(undefined, { force: beforeStart !== undefined });
     beforeStart?.();
     if (!beforeStart) cancelClientRecovery("runtime-handoff");
     unsubscribeRuntime?.();
@@ -793,8 +821,9 @@ export function createDesktopApplication(input: {
         },
         /** accepted后不可再由外部abort取消持久交接；真实drain成功才记录本轮事实。 */
         async drain() {
+          await stopSessionsForUpdate(currentRuntime);
+          await currentRuntime.drain(); shellDrainedRuntime = currentRuntime;
           interrupted = true;
-          await currentRuntime.drain(undefined, { force: true }); shellDrainedRuntime = currentRuntime;
           cancelClientRecovery("shell-handoff");
         },
         /** 原生失败重启同一运行时，保留实际资源、schema 和启动参数，不退回首装基线。 */
@@ -803,7 +832,7 @@ export function createDesktopApplication(input: {
           if (interrupted) {
             if (nativeUpdate) {
               if (runtime !== currentRuntime) throw new Error("DESKTOP_SHELL_RUNTIME_CHANGED");
-              if (shellDrainedRuntime !== currentRuntime) await currentRuntime.drain(undefined, { force: true });
+              if (shellDrainedRuntime !== currentRuntime) await currentRuntime.drain();
               shellDrainedRuntime = undefined;
               await currentRuntime.start();
               await currentRuntime.waitReady();
@@ -1304,9 +1333,10 @@ export function createDesktopApplication(input: {
             }
           }
           options.signal?.throwIfAborted();
+          await stopSessionsForUpdate(currentRuntime, options.signal);
           // 交接开始后复用唯一关闭入口，避免重复停止会话及更新确认状态。
           if (operation === "checking") switchCommitted = true;
-          await currentRuntime.drain(undefined, { force: true });
+          await currentRuntime.drain();
         },
         restartClient,
         reloadWeb: async (directory, manifest) => await reloadWeb(directory, { requestId: prepared.requestId, releaseId: manifest.releaseId }),
@@ -1442,7 +1472,7 @@ export function createDesktopApplication(input: {
         async drain() {
           if (!await authorizeReleaseSwitch(candidate!.manifest, pending.requestId, AbortSignal.timeout(30_000))) throw new DesktopUpdatePostponed();
           if (databaseMigration) await markPendingDatabaseMigration(input.dataDir, pending, candidate!.manifest.dbSchemaVersion);
-          if (runtime.snapshot().status === "ready") await runtime.drain(undefined, { force: true });
+          if (runtime.snapshot().status === "ready") await runtime.drain();
           try {
             // 原生切换不绑定活动资源，历史记录只由仍使用旧交接协议的路径处理。
             if (input.shellUpdate?.boundary?.spawnHelper && input.shellUpdate.facts) {
@@ -1478,7 +1508,7 @@ export function createDesktopApplication(input: {
         },
         /** 停候选后保留当前数据库；跨结构失败显式阻止旧 Client 自动回退。 */
         async beforeRestore() {
-          if (runtime.snapshot().status === "ready") await runtime.drain(undefined, { force: true });
+          if (runtime.snapshot().status === "ready") await runtime.drain();
           if (databaseMigration && candidateStarted) throw Object.assign(new Error("DESKTOP_DB_SCHEMA_FORWARD_ONLY"),
             { code: "DESKTOP_DB_SCHEMA_FORWARD_ONLY", requestId: pending.requestId, releaseId: pending.releaseId });
         },
@@ -1801,13 +1831,15 @@ export function createDesktopApplication(input: {
     async resumeStartupUpdate(): Promise<boolean> {
       return false;
     },
-    /** 联合更新复核后只打开已下载的完整包，其他更新交给原重启流程。 */
+    /** 更新先等待会话和数据库收尾；完整安装器打开成功后沿原退出入口关闭旧桌面。 */
     async restartForUpdate(): Promise<void> {
       if (operation !== "idle" || !window || !input.host.relaunch) throw new Error("DESKTOP_RESTART_UNAVAILABLE");
       if (combinedDetails) {
         if (!["prepared", "opened"].includes(combinedDetails.result) || !combinedPackage || !input.openCombinedInstaller) throw new Error("DESKTOP_UPDATE_NOT_PREPARED");
         const prepared = combinedPackage;
         const requestId = crypto.randomUUID();
+        const currentRuntime = runtime;
+        let installerOpened = false;
         operation = "updating";
         try {
           const discovery = await discoverUpdatesInternal({ requestId });
@@ -1820,10 +1852,24 @@ export function createDesktopApplication(input: {
           verifyCombinedManifests(discovery, requestId);
           await verifyCombinedInstallerFile(prepared.file, current);
           if (stoppingUpdates || !window) throw new Error("DESKTOP_RESTART_UNAVAILABLE");
+          await stopSessionsForUpdate(currentRuntime);
+          await currentRuntime.drain();
+          shellDrainedRuntime = currentRuntime;
           await input.openCombinedInstaller(prepared.file);
+          installerOpened = true;
           combinedDetails.result = "opened";
-          await updateNotice.evaluate(null);
+          operation = "idle";
+          await application.exit();
         } catch (cause) {
+          if (!installerOpened && shellDrainedRuntime === currentRuntime) {
+            try {
+              shellDrainedRuntime = undefined;
+              await currentRuntime.start();
+              await currentRuntime.waitReady();
+            } catch (recovery) {
+              cause = new AggregateError([cause, recovery], "DESKTOP_COMBINED_INSTALLER_RECOVERY_FAILED", { cause });
+            }
+          }
           const baseCode = safeUpgradeErrorCode(cause);
           const code = baseCode === "DESKTOP_UPGRADE_FAILED" ? "DESKTOP_COMBINED_INSTALLER_OPEN_FAILED" : baseCode;
           throw Object.assign(new Error(code, { cause }), { code, requestId, updateRequestId: requestId, deviceId: identity?.deviceId });
@@ -1854,6 +1900,9 @@ export function createDesktopApplication(input: {
         return;
       }
       // 用户已明确重启更新，直接沿统一关闭入口停止本机任务。
+      operation = "updating";
+      try { await stopSessionsForUpdate(runtime); }
+      finally { operation = "idle"; }
       restartRequested = !shellOwner;
       try { await application.exit(); }
       finally { restartRequested = false; }
@@ -2322,7 +2371,7 @@ export function createDesktopApplication(input: {
           });
         }
         try {
-          await runtime.drain(undefined, { force: true });
+          await runtime.drain();
           destroyShell();
         } catch (cleanupError) {
           throw new DesktopStartupCleanupError(error, cleanupError);
@@ -2338,9 +2387,15 @@ export function createDesktopApplication(input: {
       window?.show();
       window?.focus();
     },
-    /** 显式退出有界等待 Client；失败保留窗口和托盘以便重试。 */
-    async exit(): Promise<void> {
+    /** 覆盖安装先确认会话停止并正常关库；退出失败保留窗口和托盘以便重试。 */
+    async exit(options?: { forUpdate: boolean }): Promise<void> {
       if (exitFlight) return await exitFlight;
+      if (options?.forUpdate && operation !== "starting") {
+        if (operation !== "idle") throw new Error("DESKTOP_OPERATION_IN_PROGRESS");
+        operation = "updating";
+        try { await stopSessionsForUpdate(runtime); }
+        finally { operation = "idle"; }
+      }
       const waitForMaintenance = operation === "downloading" || operation === "flushing";
       if (stoppingUpdates || (!waitForMaintenance && operation !== "idle" && operation !== "checking" && operation !== "recovering"
         && !(operation === "starting" && (migration || window)))) throw new Error("DESKTOP_OPERATION_IN_PROGRESS");
@@ -2376,7 +2431,7 @@ export function createDesktopApplication(input: {
           operation = "exiting";
           await migration?.stop();
           shellOwner?.check();
-          if (shellDrainedRuntime !== runtime) await runtime.drain(undefined, { force: true });
+          if (shellDrainedRuntime !== runtime) await runtime.drain(undefined, { force: false });
           destroyShell();
           if (restartRequested) input.host.relaunch!();
           input.host.quit();

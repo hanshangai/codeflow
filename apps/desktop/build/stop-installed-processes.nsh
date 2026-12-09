@@ -30,6 +30,7 @@ Var d16StopLog
 Var d16StopRequest
 Var d16StopWindow
 Var d16StopDeadline
+Var d16StopGracefulOnly
 
 !ifdef BUILD_UNINSTALLER
   !define D16_STOP_PREFIX "un."
@@ -300,8 +301,8 @@ Function ${D16_STOP_PREFIX}D16CloseInstalledWindows
     IntCmp $1 $3 0 close_window_owner close_window_owner
     System::Call 'kernel32::WaitForSingleObject(p r2, i 0) i.r0'
     IntCmp $0 0 close_window_next
-    ; WM_CLOSE carries the maintenance marker read by the desktop window. Older shells receive ordinary WM_CLOSE.
-    System::Call 'user32::PostMessageW(p $d16StopWindow, i 16, p 0x43464c57, p 0) i.r0 ?e'
+    ; WM_APP carries the graceful maintenance request. Older shells ignore it instead of force-closing their Client.
+    System::Call 'user32::PostMessageW(p $d16StopWindow, i 0x8055, p 0x43464c55, p 0) i.r0 ?e'
     Pop $d16StopError
     ${If} $0 == 0
       System::Call 'kernel32::WaitForSingleObject(p r2, i 0) i.r0'
@@ -313,6 +314,9 @@ Function ${D16_STOP_PREFIX}D16CloseInstalledWindows
     Goto close_window_next
   close_windows_done:
     StrCpy $d16StopDeadline 80
+    ${If} $d16StopGracefulOnly == 1
+      StrCpy $d16StopDeadline 900
+    ${EndIf}
   close_wait_pass:
     StrCpy $d16StopNode $d16StopList
   close_wait_process:
@@ -409,6 +413,10 @@ Function ${D16_STOP_PREFIX}D16StopNativeProcesses
     IntCmp $3 0 stop_next
     ${If} $3 != 258
       StrCpy $d16StopFailure PROCESS_WAIT_FAILED
+      Goto stop_cleanup
+    ${EndIf}
+    ${If} $d16StopGracefulOnly == 1
+      StrCpy $d16StopFailure GRACEFUL_CLOSE_TIMEOUT
       Goto stop_cleanup
     ${EndIf}
     Call ${D16_STOP_PREFIX}D16HasLiveStopParent

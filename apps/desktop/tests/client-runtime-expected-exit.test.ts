@@ -45,13 +45,13 @@ test("a successful drain reports the client exit as expected", async t => {
   assert.deepEqual(exits, [{ exitCode: 0, expected: true }]);
 });
 
-test("a failed drain does not mask a later real client crash", async t => {
+for (const exitCode of [0, 1]) test(`关闭超时后迟到退出仍归属原停机并保留实际退出码 ${exitCode}`, async t => {
   const dataDir = await fixture(t), exits: Array<{ exitCode: number | null; expected: boolean }> = [];
   const child = new FakeChild(false);
   const runtime = createClientRuntime({ entry: "fixture.cjs", dataDir, spawn: () => child as never,
     onExit: facts => exits.push({ exitCode: facts.exitCode, expected: facts.expected }) });
   await runtime.start();
   await assert.rejects(runtime.drain(10), /CLIENT_DRAIN_TIMEOUT/u);
-  child.emit("exit", 1, null);
-  assert.deepEqual(exits, [{ exitCode: 1, expected: false }]);
+  child.emit("exit", exitCode, null);
+  assert.deepEqual(exits, [{ exitCode, expected: true }]);
 });

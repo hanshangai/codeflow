@@ -250,13 +250,43 @@ export function createDesktopLifecycle(channel: DesktopChannel, requestId: strin
     const owner = { method: request.method, controller: new AbortController(), done: new Promise<void>(resolve => { complete = resolve; }) };
     controllingUpdate = owner;
     const operation = { requestId: controlRequestId, signal: owner.controller.signal };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false, retainOwner = false, released = false;
+    /** 只有原控制工作结算后才开放下一轮控制。 */
+    const releaseOwner = (): void => {
+      if (released) return;
+      released = true;
+      if (controllingUpdate === owner) controllingUpdate = null;
+      complete();
+    };
+    // 同一控制轮次共享预算，超时撤销后续步骤，原业务 owner 继续保留真实收尾事实。
+    const deadline = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        const code = "DESKTOP_UPDATE_SESSION_STOP_FAILED";
+        const error = Object.assign(new Error(code), { code, requestId: controlRequestId });
+        owner.controller.abort(error);
+        reject(error);
+      }, 25_000);
+    });
+    /** 超时返回失败给壳，但保留控制所有权直到底层工作实际结算。 */
+    const wait = async <T>(pending: Promise<T>): Promise<T> => {
+      try { return await Promise.race([pending, deadline]); }
+      catch (error) {
+        if (timedOut) {
+          retainOwner = true;
+          void pending.then(releaseOwner, releaseOwner);
+        }
+        throw error;
+      }
+    };
     try {
       if (request.method === "runtime.update.prepare") {
         taskAdmissionPaused = true;
-        await Promise.all([...businessRequests]);
+        await wait(Promise.all([...businessRequests]));
         operation.signal.throwIfAborted();
         if (stopReason) throw new Error("DESKTOP_RUNTIME_NOT_READY");
-        const activity = await updateHooks.prepare(operation);
+        const activity = await wait(updateHooks.prepare(operation));
         operation.signal.throwIfAborted();
         if (!activity || typeof activity.hasRunningSessions !== "boolean") throw new Error("DESKTOP_UPDATE_ACTIVITY_INVALID");
         return { status: 200, body: { ok: true, hasRunningSessions: activity.hasRunningSessions } };
@@ -264,14 +294,14 @@ export function createDesktopLifecycle(channel: DesktopChannel, requestId: strin
       if (request.method === "runtime.update.cancel") {
         if (taskAdmissionPaused) {
           taskAdmissionPaused = false;
-          try { await updateHooks.resume(operation); }
+          try { await wait(updateHooks.resume(operation)); }
           catch (error) { taskAdmissionPaused = true; throw error; }
         }
-      } else { await updateHooks.interrupt(operation); operation.signal.throwIfAborted(); }
+      } else { await wait(updateHooks.interrupt(operation)); operation.signal.throwIfAborted(); }
       return { status: 200, body: { ok: true } };
     } finally {
-      if (controllingUpdate === owner) controllingUpdate = null;
-      complete();
+      if (timer) clearTimeout(timer);
+      if (!retainOwner) releaseOwner();
     }
   };
   /** 请求失败在本请求内返回；更新诊断/响应再失败保双因，沿原投递边界统一关闭。 */

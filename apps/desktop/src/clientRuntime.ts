@@ -438,8 +438,8 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
             state = { ...state, status: "stopped", pid: null };
             return;
           }
-          // drain 失败后 runtime 仍可能继续运行，后续真实退出不能继续按预期停止处理。
-          stopping = false;
+          // 已发送关闭后保留停机意图，迟到退出不得触发自动恢复并重新写库。
+          stopping = true;
           const original = lastFailure ?? pendingFailure;
           const failure = original && !containsRuntimeFailure(error, original) ? new AggregateError([original, error], "CLIENT_DRAIN_FAILED") : error;
           if (!currentChild) return raise(failure);
@@ -491,7 +491,7 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
       eventListeners.add(listener);
       return () => { eventListeners.delete(listener); };
     },
-    /** 更新停止与本机任务等待原业务预算；普通请求有超时，通道失联立即失败。 */
+    /** 显式预算优先；未指定时更新停止与本机任务等待原业务结果，通道失联立即失败。 */
     async request(request: DesktopRuntimeRequest, timeoutMs?: number): Promise<DesktopApiResponse> {
       // npm 全局安装引擎可能持续数分钟，不能沿用普通业务的 30 秒超时。
       const effectiveTimeoutMs = timeoutMs ?? (request.method === "software.npm.install" ? 15 * 60_000 : 30_000);
@@ -500,8 +500,8 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
       const parentRequestId = state.requestId!;
       const id = crypto.randomUUID();
       const startedAt = performance.now();
-      const usesTimeout = request.method !== "runtime.update.interrupt" && request.method !== "runtime.update.cancel"
-        && request.method !== "scheduledTasks.local.runNow";
+      const usesTimeout = timeoutMs !== undefined || (request.method !== "runtime.update.interrupt" && request.method !== "runtime.update.cancel"
+        && request.method !== "scheduledTasks.local.runNow");
       const timeoutMsUsed = usesTimeout ? effectiveTimeoutMs : null;
       let ipcSendConfirmed = false;
       let ipcBackpressure: boolean | null = null;
@@ -717,7 +717,7 @@ function requestClientStop(child: ClientChild, requestId: string, timeoutMs: num
       clearTimeout(timer);
       error ? reject(error) : resolve();
     };
-    const timer = setTimeout(() => finish(new Error("CLIENT_DRAIN_TIMEOUT")), timeoutMs);
+    const timer = setTimeout(() => finish(Object.assign(new Error("CLIENT_DRAIN_TIMEOUT"), { code: "CLIENT_DRAIN_TIMEOUT" })), timeoutMs);
     void closed.then(() => finish());
     if (hasExited()) return;
     try {

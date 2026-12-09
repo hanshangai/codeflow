@@ -3,6 +3,14 @@ import test from "node:test";
 import { describeUserFacingError } from "../src/utils/userErrorMessage.ts";
 import { toUpdateDiagnosticCause, toShellUpdateDiagnosticCause } from "../src/desktopUpdateFailure.ts";
 
+test("升级停止超时在原错误、诊断和 IPC 消息中均提示手工关闭会话", () => {
+  const error = Object.assign(new Error("DESKTOP_UPDATE_SESSION_STOP_FAILED"), { code: "DESKTOP_UPDATE_SESSION_STOP_FAILED" });
+  for (const value of [error, toUpdateDiagnosticCause(error), toShellUpdateDiagnosticCause(error),
+    new Error("Error invoking remote method 'desktop:restartForUpdate': Error: DESKTOP_UPDATE_SESSION_STOP_FAILED")]) {
+    assert.equal(describeUserFacingError(value), "升级准备未完成或等待超时，请手工关闭仍在运行的会话后重试。");
+  }
+});
+
 test("写入与工作区持久化失败不误报为本机启动或断线", () => {
   for (const code of ["CLIENT_DB_WRITER_OPERATION_FAILED", "WORKSPACE_PERSISTENCE_FAILED"]) {
     const text = describeUserFacingError({ code });

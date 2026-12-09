@@ -140,10 +140,13 @@ test("CLI wrapper freezes its platform package and final native target", { skip:
 test("Codex version probe freezes production resolver inputs without executing either entry", { skip: process.platform !== "win32" }, async t => {
   const f = await fixture(t), d = await driver(), selected = await d.resolveCodexVersionProbe(f.root, f.exe);
   assert.equal(selected.shim, await fs.realpath(f.codex)); assert.equal(selected.command, f.exe);
-  assert.deepEqual(selected.argsPrefix, [path.join(f.root, "node_modules/@openai/codex/bin/codex.js")]);
-  assert.equal(selected.entry, await fs.realpath(selected.argsPrefix[0])); assert.equal(selected.nativeTarget, await fs.realpath(f.codexNative));
+  const { buildCodexNodeArgs } = await import("../client/src/engines/codex-app-server/codexAppServerCli.js");
+  assert.deepEqual(selected.argsPrefix, buildCodexNodeArgs(path.join(f.root, "node_modules/@openai/codex/bin/codex.js")));
+  assert.equal(selected.entry, await fs.realpath(selected.argsPrefix[2])); assert.equal(selected.nativeTarget, await fs.realpath(f.codexNative));
   assert.deepEqual(Object.keys(selected.files).sort(), ["entry", "nativePackage", "nativeTarget", "package", "shim"]);
   await d.assertCodexVersionProbeUnchanged(selected);
+  await assert.rejects(d.assertCodexVersionProbeUnchanged({ ...selected,
+    argsPrefix: ["-e", `${selected.argsPrefix[1]} `, selected.argsPrefix[2]] }), /CODEX_INPUT_CHANGED/);
   for (const filename of Object.values(selected.files) as string[]) {
     const bytes = await fs.readFile(filename); await fs.appendFile(filename, " ", "utf8");
     await assert.rejects(d.assertCodexVersionProbeUnchanged(selected), /CODEX_INPUT_CHANGED/);

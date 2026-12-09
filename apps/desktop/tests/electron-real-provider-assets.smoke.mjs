@@ -161,7 +161,7 @@ function startsFixedProcessEntry(command, executable, argsPrefix) {
   return command === entry || command.startsWith(`${entry} `);
 }
 
-/** 原 resolver 只读解析钉住的 PATH 并保留任务临时目录；缺少入口即失败，不执行 Codex。 */
+/** 原 resolver 只读解析固定 PATH，冻结完整 Windows 引导参数与入口；不执行 Codex。 */
 export async function resolveCodexVersionProbe(PATH, nodeCommand) {
   const source = new URL("../client/src/engines/codex-app-server/codexAppServerCli.ts", import.meta.url).href;
   const script = `const {resolveCodexCli}=await import(${JSON.stringify(source)}); const value=resolveCodexCli(); console.log(JSON.stringify({...value,nodeCommand:value.command===process.execPath}));`;
@@ -171,7 +171,8 @@ export async function resolveCodexVersionProbe(PATH, nodeCommand) {
     { env, cwd: fileURLToPath(new URL("..", import.meta.url)), encoding: "utf8", windowsHide: true, timeout: 10_000 });
   if (result.error || result.status !== 0) throw result.error ?? new Error(`${prefix}_CODEX_RESOLUTION_FAILED: ${result.stderr}`);
   const resolved = JSON.parse(result.stdout);
-  assert.ok(resolved.nodeCommand && resolved.argsPrefix.length === 1, `${prefix}_CODEX_ENTRY_REQUIRED`);
+  assert.ok(resolved.nodeCommand && resolved.argsPrefix.length === 3 && resolved.argsPrefix[0] === "-e"
+    && typeof resolved.argsPrefix[1] === "string" && resolved.argsPrefix[1].length > 0, `${prefix}_CODEX_ENTRY_REQUIRED`);
   let shimPath;
   for (const directory of PATH.split(path.delimiter).filter(Boolean)) {
     const candidate = path.join(directory, "codex.cmd");
@@ -179,8 +180,8 @@ export async function resolveCodexVersionProbe(PATH, nodeCommand) {
   }
   assert.ok(shimPath, `${prefix}_CODEX_ENTRY_REQUIRED`);
   const directory = path.dirname(shimPath), argsPrefix = resolved.argsPrefix;
-  assert.ok(argsPrefix[0] === path.join(directory, "node_modules/@openai/codex/bin/codex.js"), `${prefix}_CODEX_ENTRY_REQUIRED`);
-  const shim = await fs.realpath(shimPath), entry = await fs.realpath(argsPrefix[0]), command = await fs.realpath(nodeCommand);
+  assert.ok(argsPrefix[2] === path.join(directory, "node_modules/@openai/codex/bin/codex.js"), `${prefix}_CODEX_ENTRY_REQUIRED`);
+  const shim = await fs.realpath(shimPath), entry = await fs.realpath(argsPrefix[2]), command = await fs.realpath(nodeCommand);
   const packageFile = await fs.realpath(path.join(directory, "node_modules/@openai/codex/package.json")), metadata = JSON.parse(await readText(packageFile));
   assert.ok(metadata.name === "@openai/codex" && metadata.version && metadata.bin?.codex === "bin/codex.js", `${prefix}_CODEX_PACKAGE_INVALID`);
   assert.ok(["x64", "arm64"].includes(process.arch), `${prefix}_CODEX_PLATFORM_UNSUPPORTED`);

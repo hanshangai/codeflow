@@ -16,7 +16,8 @@ async function workspacePage(t: TestContext, options: FixtureOptions = {}) {
   const page = await browser.newPage();
   page.setDefaultTimeout(5000);
   await page.setContent(`<button id="selector" type="button">工作区</button>
-    <div class="ws-compact-panel" hidden><button id="open-create" type="button">新建工作区</button></div>
+    <button id="open-create" type="button">新建工作区</button>
+    <div class="ws-compact-panel" hidden></div>
     <dialog aria-label="新建工作区"><form>
       <input name="codeflow-workspace-title" required><input name="codeflow-workspace-path" required>
       <button id="confirm-create" type="submit">创建</button><button id="cancel-create" type="button">取消</button>
@@ -31,6 +32,7 @@ async function workspacePage(t: TestContext, options: FixtureOptions = {}) {
       window.created=[];
       selector.setAttribute('aria-label', options.currentTitle ? '切换工作区，当前 '+options.currentTitle : '切换工作区');
       selector.disabled=Boolean(options.selectorDisabled);
+      document.getElementById('open-create').disabled=Boolean(options.selectorDisabled);
       document.getElementById('confirm-create').disabled=Boolean(options.createDisabled);
       selector.onclick=()=>{panel.hidden=false;};
       document.getElementById('open-create').onclick=()=>{panel.hidden=true;form.reset();dialog.showModal();};
@@ -42,14 +44,14 @@ async function workspacePage(t: TestContext, options: FixtureOptions = {}) {
   return page;
 }
 
-test("createWorkspace opens the compact menu when no workspace is selected", async t => {
+test("createWorkspace uses the top create button when no workspace is selected", async t => {
   const page = await workspacePage(t);
   await smoke.createWorkspace(page, { title: "本机工作区A", directory: "C:/isolated/project-a" });
   assert.deepEqual(await page.evaluate("window.created"), [{ title: "本机工作区A", directory: "C:/isolated/project-a" }]);
   assert.equal(await page.locator("dialog").isVisible(), false);
 });
 
-test("createWorkspace reopens the compact menu for each consecutive creation", async t => {
+test("createWorkspace uses the top create button for each consecutive creation", async t => {
   const page = await workspacePage(t, { currentTitle: "既有工作区" });
   await smoke.createWorkspace(page, { title: "本机工作区A", directory: "C:/isolated/project-a" });
   await smoke.createWorkspace(page, { title: "本机工作区B", directory: "C:/isolated/project-b" });
@@ -75,7 +77,7 @@ test("opening the shared create dialog does not submit or change the selected wo
   await dialog.getByRole("button", { name: "取消", exact: true }).click();
 });
 
-test("a disabled workspace selector fails without opening the form or submitting", async t => {
+test("disabled workspace controls fail without opening the form or submitting", async t => {
   const page = await workspacePage(t, { selectorDisabled: true });
   page.setDefaultTimeout(300);
   await assert.rejects(smoke.openCreateWorkspaceDialog(page), /Timeout/);
