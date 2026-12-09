@@ -277,12 +277,14 @@ async function restart(): Promise<void> {
   restartTimer = setTimeout(() => { if (!disposed && owner === run) restartDelayed.value = true; }, 60_000);
   error.value = "";
   const combined = Boolean(details.value?.combined);
+  if (combined) open.value = false;
   try {
     await restartDesktopForUpdate();
     if (combined) await refreshSnapshots(owner);
   }
   catch (cause) {
     if (!disposed && owner === run) {
+      if (combined) open.value = true;
       error.value = failureText(cause);
       console.error("[desktop_update_restart_failed]", { code: cause instanceof DesktopUpdateServiceError ? cause.code : "DESKTOP_UPDATE_RESTART_FAILED",
         requestId: details.value?.bundle.result === "prepared" ? details.value.bundle.requestId : details.value?.shell.requestId ?? null, deviceId: state.value?.deviceId ?? null,

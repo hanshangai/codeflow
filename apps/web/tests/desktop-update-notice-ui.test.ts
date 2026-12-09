@@ -27,12 +27,14 @@ function setupComponent(t: test.TestContext, imports: Record<string, unknown>) {
   return bindings;
 }
 
-function fixture(t: test.TestContext) {
+/** 只替换宿主动作，组件继续通过共享错误映射显示真实失败。 */
+function fixture(t: test.TestContext, restartFailure?: Error) {
   const active = vue.ref<shared.DesktopUpdateNotice | null>(null);
   const dismissals: string[] = [];
   const toastErrors: unknown[] = [];
   const tracked: Array<{ event: string; data?: Record<string, unknown> }> = [];
   let downloadPages = 0;
+  let restart = async () => { if (restartFailure) throw restartFailure; };
   const bindings = setupComponent(t, {
     "ant-design-vue": { message: { error: (value: unknown) => toastErrors.push(value), loading: () => {}, success: () => {} } },
     "../../../services/desktop": {
@@ -44,7 +46,7 @@ function fixture(t: test.TestContext) {
       dismissDesktopUpdateNotice: async (action: string) => { dismissals.push(action); },
       subscribeDesktopUpdateNotice: () => () => {},
       reportDesktopUpdateError: async () => {},
-      restartDesktopForUpdate: async () => {},
+      restartDesktopForUpdate: async () => restart(),
     },
     "../../desktop/desktopDownloadEntry": { openDesktopDownloadPage: () => { downloadPages += 1; } },
     "../../../analytics/analytics": { trackProductEvent: (event: string, data?: Record<string, unknown>) => { tracked.push({ event, data }); } },
@@ -54,10 +56,44 @@ function fixture(t: test.TestContext) {
       hideDesktopUpdateNotice: () => { active.value = null; },
     },
   });
-  return { bindings, active, dismissals, toastErrors, tracked, downloadPages: () => downloadPages };
+  return { bindings, active, dismissals, toastErrors, tracked, downloadPages: () => downloadPages,
+    setRestart: (handler: () => Promise<void>) => { restart = handler; } };
 }
 
 const notice: shared.DesktopUpdateNotice = { releaseId: "release-1", version: "2026.11.13.05", currentVersion: "2026.11.13.04", shellOnly: false };
+
+test("升级提醒停止超时保留弹窗并提示手工关闭会话", async t => {
+  const f = fixture(t, new Error("Error invoking remote method 'desktop:restartForUpdate': Error: DESKTOP_UPDATE_SESSION_STOP_FAILED"));
+  f.bindings.applyNotice(notice);
+  await f.bindings.updateNow();
+  assert.equal(f.bindings.open.value, true);
+  assert.deepEqual(f.toastErrors, ["升级准备未完成或等待超时，请手工关闭仍在运行的会话后重试。"]);
+});
+
+test("联合安装器请求开始时关闭提醒弹框，失败后恢复弹框", async t => {
+  const f = fixture(t);
+  let reject!: (cause: Error) => void;
+  f.setRestart(() => new Promise<void>((_resolve, fail) => { reject = fail; }));
+  f.bindings.applyNotice({ ...notice, combinedInstaller: true });
+  const pending = f.bindings.updateNow();
+  assert.equal(f.bindings.open.value, false);
+  reject(new Error("DESKTOP_UPDATE_SESSION_STOP_FAILED"));
+  await pending;
+  assert.equal(f.bindings.open.value, true);
+  assert.equal(f.toastErrors.length, 1);
+});
+
+test("安装器等待期间到达的新版本提醒不会被旧请求失败覆盖", async t => {
+  const f = fixture(t);
+  let reject!: (cause: Error) => void;
+  f.setRestart(() => new Promise<void>((_resolve, fail) => { reject = fail; }));
+  f.bindings.applyNotice({ ...notice, combinedInstaller: true });
+  const pending = f.bindings.updateNow();
+  f.bindings.applyNotice({ ...notice, releaseId: "release-2", version: "2026.11.13.06", combinedInstaller: true });
+  reject(new Error("INSTALLER_OPEN_FAILED"));
+  await pending;
+  assert.equal(f.active.value?.releaseId, "release-2");
+});
 
 test("提醒展示后稍后关闭按 24 小时节流提交", async t => {
   const f = fixture(t);

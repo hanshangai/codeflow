@@ -618,6 +618,22 @@ test("资源和壳都准备完成时提示一次重启即可完成两项更新",
   assert.equal(f.panel.restartDisabled.value, false);
 });
 
+test("联合安装器请求开始时关闭更新检查弹框，失败后恢复弹框", async t => {
+  const f = modalFixture(t);
+  f.details.combined = { result: "prepared", shellVersion: "2.0.0", resource: {
+    releaseId: "combined-next", version: "2026.11.25.01", webVersion: "2026.11.25.01", clientVersion: "2026.11.25.01",
+  } };
+  let reject!: (cause: Error) => void;
+  f.bridge.restartForUpdate = () => new Promise<void>((_resolve, fail) => { reject = fail; });
+  await f.panel.startCheck();
+  const pending = f.panel.restart();
+  assert.equal(f.panel.open.value, false);
+  reject(new Error("DESKTOP_UPDATE_SESSION_STOP_FAILED"));
+  await pending;
+  assert.equal(f.panel.open.value, true);
+  assert.ok(f.panel.error.value);
+});
+
 test("托盘重启只调用一次，失败保持明确错误并允许后续重试", async t => {
   const f = modalFixture(t);
   let calls = 0, reject!: (cause: unknown) => void;

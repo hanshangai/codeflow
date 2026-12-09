@@ -73,18 +73,21 @@ async function close(action: "later" | "session"): Promise<void> {
 /** 用户确认后打开已校验的完整包，独立更新沿用重启入口。 */
 async function updateNow(): Promise<void> {
   if (!notice.value || restarting.value) return;
-  const combined = notice.value.combinedInstaller === true;
+  const current = notice.value;
+  const combined = current.combinedInstaller === true;
   const action = combined ? "open_installer" : "restart";
   trackProductEvent("update_notice_action", { action, status: "start" });
   restarting.value = true;
+  if (combined) hideDesktopUpdateNotice();
   try {
     await restartDesktopForUpdate();
     if (combined) hideDesktopUpdateNotice();
     trackProductEvent("update_notice_action", { action, status: "success" });
   }
   catch (error) {
-    report("restart_failed", error, notice.value?.releaseId ?? null, notice.value?.shellOnly === true);
-    message.error(combined ? "打开安装包失败，请重新检查更新。" : "重启更新失败，请稍后重试。");
+    if (combined && !disposed && (!notice.value || notice.value.releaseId === current.releaseId)) showDesktopUpdateNotice(current);
+    report("restart_failed", error, current.releaseId, current.shellOnly === true);
+    message.error(describeUserFacingError(error, combined ? "打开安装包失败，请重新检查更新。" : "重启更新失败，请稍后重试。"));
     trackProductEvent("update_notice_action", { action, status: "failed", error_code_group: "update_failed" });
   } finally { restarting.value = false; }
 }
