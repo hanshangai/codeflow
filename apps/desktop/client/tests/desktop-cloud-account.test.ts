@@ -116,6 +116,62 @@ async function fixture(t: test.TestContext) {
   };
 }
 
+test("Host RPC 上传429退避保持owner有效并可接收新会话请求", { timeout: 5_000 }, async t => {
+  const f = await fixture(t);
+  let polls = 0;
+  let posts = 0;
+  let executions = 0;
+  const busy = Promise.withResolvers<void>();
+  const accepted = Promise.withResolvers<void>();
+  const received = Promise.withResolvers<void>();
+  f.setHostHandler(() => true, async () => {
+    executions++;
+    return [{ t: "api.res", id: "large-read", status: 200, body: { ok: true, text: "测试".repeat(130_000) } }];
+  });
+  f.setHttpHandler((req, res) => {
+    if (req.url!.includes("/next")) {
+      if (++polls === 1) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ operationId: "large-read-op",
+          message: { t: "api.req", id: "large-read", method: "orch.roles.list", path: "/orch/roles", body: {} } }));
+      }
+      return;
+    }
+    req.resume();
+    if (++posts === 1) {
+      res.writeHead(429, { "content-type": "application/json", "Retry-After": "1" });
+      res.end(JSON.stringify({ ok: false, code: "RATE_LIMITED" }));
+      busy.resolve();
+    } else {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+      accepted.resolve();
+    }
+  });
+  f.setHandler(async (message, owner) => {
+    if (message.t === "api.req" && message.id === "new-turn") {
+      f.runtime.assertOwner(owner);
+      received.resolve();
+    }
+  });
+  const linking = f.runtime.link({ serverOrigin: f.origin, sessionToken: "token-A" });
+  const socket = await f.waitHello("token-A");
+  f.ack(socket, "A", true);
+  await linking;
+  const owner = f.runtime.getOwner()!;
+  await busy.promise;
+  f.runtime.assertOwner(owner);
+  socket.send(JSON.stringify({ t: "api.req", id: "new-turn", method: "threads.send", path: "/threads/send", body: {} }));
+  await received.promise;
+  await accepted.promise;
+  assert.deepEqual(f.runtime.getOwner(), owner);
+  assert.equal(f.runtime.snapshot().status, "linked");
+  assert.deepEqual(f.invalidated, []);
+  assert.deepEqual(f.failures, []);
+  assert.equal(executions, 1);
+  assert.equal(posts, 2);
+});
+
 test("桌面 Host 单条通知队列溢出显式失败，账号连接仍可用", async t => {
   const f = await fixture(t);
   const linked = f.runtime.link({ serverOrigin: f.origin, sessionToken: "token-A" });

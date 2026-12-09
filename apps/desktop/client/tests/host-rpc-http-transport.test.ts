@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { readFileSync } from "node:fs";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import type { HostRpcHttpTask } from "@codeflowai/shared";
 
 import { HostRpcHttpTransport } from "../src/transport/hostRpcHttpTransport.ts";
@@ -38,6 +38,221 @@ function createCancelableResponse(status: number, cancel: () => Promise<void>): 
     body: { cancel },
   } as unknown as Response;
 }
+
+/** 用同一任务观察上传重试、其他任务领取及连接取消，业务执行只计一次。 */
+function createUploadRetryFixture(t: TestContext, post: (attempt: number, signal: AbortSignal) => Promise<Response>,
+  options: { resultSubmissionTimeoutMs?: number; resultRequestTimeoutMs?: number; maxConcurrency?: number } = {}) {
+  const diagnostics: DiagnosticEntry[] = [];
+  const bodies: string[] = [];
+  let polls = 0;
+  let executions = 0;
+  let serializations = 0;
+  let fatal: Error | null = null;
+  const transport = new HostRpcHttpTransport({
+    serverWsUrl: "ws://127.0.0.1:39280/ws/client", apiKey: "test-key", clientId: "retry-host", retryBaseMs: 10,
+    resultRequestTimeoutMs: 30,
+    ...options,
+    fetchImpl: (async (url, init) => {
+      if (String(url).includes("/next")) {
+        if (++polls === 1) return Response.json({ operationId: "retry-op",
+          message: { t: "api.req", id: "retry-request", method: "engines.status", path: "/engines", body: {} } });
+        return await new Promise<Response>((_resolve, reject) => {
+          init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason), { once: true });
+        });
+      }
+      bodies.push(String(init!.body));
+      return await post(bodies.length, init!.signal!);
+    }) as typeof fetch,
+    execute: async () => {
+      executions++;
+      return [{ t: "api.res", id: "retry-request", status: 200,
+        body: { toJSON() { serializations++; return { ok: true }; } } }];
+    },
+    events: { onFatal: error => { fatal = error; }, onDiagnostic: (level, message, data) => diagnostics.push({ level, message, data }) },
+  });
+  t.after(() => transport.stopAndDrain());
+  return { transport, diagnostics, bodies, state: () => ({ polls, executions, serializations, fatal }) };
+}
+
+test("上传超时后429再成功，原结果只执行及序列化一次", async t => {
+  const f = createUploadRetryFixture(t, async (attempt, signal) => {
+    if (attempt === 1) return await new Promise<Response>((_resolve, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+    if (attempt === 2) return Response.json({ code: "RATE_LIMITED" }, { status: 429 });
+    return Response.json({ ok: true });
+  });
+  f.transport.start("session");
+  await waitFor(() => f.diagnostics.some(e => e.message === "Host RPC task completed") || f.state().fatal !== null);
+  assert.equal(f.state().fatal, null);
+  assert.equal(f.state().executions, 1);
+  assert.equal(f.state().serializations, 1);
+  assert.equal(f.bodies.length, 3);
+  assert.equal(new Set(f.bodies).size, 1);
+  assert.ok(f.state().polls >= 2);
+});
+
+test("上传408和非法Retry-After按原退避恢复", async t => {
+  const f = createUploadRetryFixture(t, async attempt => attempt === 1
+    ? Response.json({ code: "HOST_RPC_RESULT_UPLOAD_TIMEOUT" }, { status: 408, headers: { "Retry-After": "invalid" } })
+    : Response.json({ ok: true }));
+  f.transport.start("session");
+  await waitFor(() => f.bodies.length === 2 || f.state().fatal !== null);
+  assert.equal(f.state().fatal, null);
+  assert.equal(f.bodies.length, 2);
+});
+
+test("429遵循Retry-After且到期410只结束原任务", async t => {
+  const times: number[] = [];
+  const f = createUploadRetryFixture(t, async attempt => {
+    times.push(performance.now());
+    return attempt === 1 ? Response.json({ code: "RATE_LIMITED" }, { status: 429, headers: { "Retry-After": "1" } })
+      : Response.json({ code: "HOST_RPC_OPERATION_GONE" }, { status: 410 });
+  });
+  f.transport.start("session");
+  await waitFor(() => f.diagnostics.some(e => e.data?.outcome === "gone") || f.state().fatal !== null);
+  assert.equal(f.state().fatal, null);
+  assert.equal(times.length, 2);
+  assert.ok(times[1]! - times[0]! >= 950);
+  assert.equal(f.state().executions, 1);
+  assert.equal(f.transport.isRunning(), true);
+});
+
+test("HTTP日期Retry-After等待期间可停止或切换session", async t => {
+  for (const action of ["stop", "switch"] as const) {
+    await t.test(action, async t => {
+      const f = createUploadRetryFixture(t, async () => Response.json({ code: "RATE_LIMITED" }, {
+        status: 429, headers: { "Retry-After": new Date(Date.now() + 60_000).toUTCString() },
+      }));
+      f.transport.start("old");
+      await waitFor(() => f.diagnostics.some(e => e.data?.outcome === "retrying") || f.state().fatal !== null);
+      assert.equal(f.state().fatal, null);
+      assert.ok(Number(f.diagnostics.find(e => e.data?.outcome === "retrying")?.data?.retryAfterMs) > 58_000);
+      if (action === "stop") await f.transport.stopAndDrain();
+      else { f.transport.start("new"); await waitFor(() => f.state().polls >= 3); }
+      assert.equal(f.bodies.length, 1);
+      assert.equal(f.state().executions, 1);
+    });
+  }
+});
+
+test("默认上传预算覆盖Server接收期限并留响应余量", () => {
+  const transport = new HostRpcHttpTransport({ serverWsUrl: "ws://127.0.0.1/ws/client", apiKey: "test", clientId: "test",
+    execute: async () => [] });
+  // 实际上传默认值由同一构造选项保存，避免在测试中等待两分钟。
+  assert.equal((transport as unknown as { resultRequestTimeoutMs: number }).resultRequestTimeoutMs, 125_000);
+  assert.equal((transport as unknown as { resultSubmissionTimeoutMs: number }).resultSubmissionTimeoutMs, 120_000);
+});
+
+test("Retry-After边界值保持有界并兼容缺失头", async t => {
+  const cases = [
+    { value: undefined, expected: 0 },
+    { value: "-1", expected: 0 },
+    { value: "0", expected: 0 },
+    { value: "1.5", expected: 0 },
+    { value: "Wed, 01 Jan 2020 00:00:00 GMT", expected: 0 },
+    { value: "999999999999999999999999999999", expected: 120_000 },
+    { value: new Date(Date.now() + 3600_000).toUTCString(), expected: 120_000 },
+  ];
+  for (const { value, expected } of cases) {
+    await t.test(value ?? "missing", async t => {
+      const f = createUploadRetryFixture(t, async () => Response.json({ code: "RATE_LIMITED" }, {
+        status: 429, headers: value === undefined ? {} : { "Retry-After": value },
+      }));
+      f.transport.start("session");
+      await waitFor(() => f.diagnostics.some(e => e.data?.outcome === "retrying") || f.state().fatal !== null);
+      assert.equal(f.state().fatal, null);
+      assert.equal(f.diagnostics.find(e => e.data?.outcome === "retrying")?.data?.retryAfterMs, expected);
+    });
+  }
+});
+
+test("领取任务遇429或408遵循Retry-After恢复且保持transport", async t => {
+  for (const status of [429, 408]) {
+    await t.test(String(status), async t => {
+      const polls: number[] = [];
+      let executed = 0;
+      let fatal: Error | null = null;
+      let completed = false;
+      const transport = new HostRpcHttpTransport({
+        serverWsUrl: "ws://127.0.0.1/ws/client", apiKey: "test", clientId: "poll-retry", retryBaseMs: 10,
+        fetchImpl: (async (url, init) => {
+          if (!String(url).includes("/next")) return Response.json({ ok: true });
+          polls.push(performance.now());
+          if (polls.length === 1) return Response.json({ code: status === 429 ? "RATE_LIMITED" : "HOST_RPC_RESULT_UPLOAD_TIMEOUT" }, {
+            status, headers: { "Retry-After": "1" },
+          });
+          if (polls.length === 2) return Response.json({ operationId: "poll-retry-op",
+            message: { t: "api.req", id: "poll-request", method: "engines.status", path: "/engines", body: {} } });
+          return await new Promise<Response>((_resolve, reject) => {
+            init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason), { once: true });
+          });
+        }) as typeof fetch,
+        execute: async () => { executed++; return [{ t: "api.res", id: "poll-request", status: 200, body: { ok: true } }]; },
+        events: { onFatal: error => { fatal = error; }, onDiagnostic: (_level, message) => { if (message === "Host RPC task completed") completed = true; } },
+      });
+      t.after(() => transport.stopAndDrain());
+      transport.start("session");
+      await waitFor(() => completed || fatal !== null);
+      assert.equal(fatal, null);
+      assert.equal(completed, true);
+      assert.equal(executed, 1);
+      assert.ok(polls[1]! - polls[0]! >= 950);
+      assert.equal(transport.isRunning(), true);
+    });
+  }
+});
+
+test("结果提交总预算到期明确失败并释放单个处理名额", async t => {
+  for (const responseMode of ["retry-after", "hanging-upload", "network-retries", "accepted-cleanup", "gone-cleanup"] as const) {
+    await t.test(responseMode, async t => {
+      const f = createUploadRetryFixture(t, async (_attempt, signal) => {
+        if (responseMode === "accepted-cleanup" || responseMode === "gone-cleanup") {
+          return createCancelableResponse(responseMode === "accepted-cleanup" ? 200 : 410, () => new Promise<void>(() => undefined));
+        }
+        if (responseMode === "network-retries") throw new TypeError("network unavailable");
+        if (responseMode === "hanging-upload") return await new Promise<Response>((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        });
+        return Response.json({ code: "RATE_LIMITED" }, { status: 429, headers: { "Retry-After": "120" } });
+      }, { resultSubmissionTimeoutMs: 60, resultRequestTimeoutMs: 500, maxConcurrency: 1 });
+      // 单名额下必须确认失败任务收口后重新领取，才能证明预算释放处理能力。
+      const startedAt = performance.now();
+      f.transport.start("session");
+      await waitFor(() => f.diagnostics.some(e => e.data?.errorCode === "HOST_RPC_HTTP_RESULT_DEADLINE_EXCEEDED") || f.state().fatal !== null);
+      assert.equal(f.state().fatal, null);
+      assert.ok(performance.now() - startedAt < 500);
+      await waitFor(() => f.state().polls >= 2);
+      assert.equal(f.state().executions, 1);
+      if (responseMode === "network-retries") assert.ok(f.bodies.length >= 2);
+      assert.equal(f.transport.isRunning(), true);
+      const failure = f.diagnostics.find(e => e.data?.errorCode === "HOST_RPC_HTTP_RESULT_DEADLINE_EXCEEDED");
+      assert.equal(failure?.level, "error");
+      assert.equal(failure?.data?.outcome, "failed");
+      assert.equal(failure?.data?.hostRpcOperationId, "retry-op");
+      assert.equal(f.diagnostics.some(e => e.message === "Host RPC task completed"), false);
+    });
+  }
+});
+
+test("结果响应清理单次超时后在剩余预算内重交原结果", async t => {
+  for (const status of [200, 410]) {
+    await t.test(String(status), async t => {
+      const f = createUploadRetryFixture(t, async attempt => attempt === 1
+        ? createCancelableResponse(status, () => new Promise<void>(() => undefined))
+        : new Response(null, { status }));
+      f.transport.start("session");
+      await waitFor(() => f.diagnostics.some(entry => entry.message === "Host RPC task completed") || f.state().fatal !== null);
+      assert.equal(f.state().fatal, null);
+      assert.equal(f.state().executions, 1);
+      assert.equal(f.state().serializations, 1);
+      assert.equal(f.bodies.length, 2);
+      assert.equal(new Set(f.bodies).size, 1);
+      assert.equal(f.diagnostics.find(entry => entry.message === "Host RPC task completed")?.data?.outcome,
+        status === 200 ? "accepted" : "gone");
+    });
+  }
+});
 
 test("HostRpcHttpTransport retries result submission without executing the command twice", async () => {
   const task: HostRpcHttpTask = {

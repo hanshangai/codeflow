@@ -7,8 +7,11 @@ import type {
 
 const DEFAULT_POLL_WAIT_MS = 30_000;
 const POLL_REQUEST_TIMEOUT_MS = 40_000;
-const RESULT_REQUEST_TIMEOUT_MS = 8_000;
+// 单次请求配置留响应余量，实际仍受结果提交剩余总预算约束。
+const RESULT_REQUEST_TIMEOUT_MS = 125_000;
+const RESULT_SUBMISSION_TIMEOUT_MS = 120_000;
 const MAX_RETRY_DELAY_MS = 10_000;
+const MAX_RETRY_AFTER_MS = 120_000;
 const LEGACY_SESSION_CONFLICT_RETRY_LIMIT = 3;
 const SESSION_RECOVERY_LIMIT = 3;
 const DEFAULT_MAX_CONCURRENCY = 4;
@@ -33,6 +36,7 @@ const SAFE_RESPONSE_ERROR_CODES = new Set([
   "INTERNAL_ERROR",
   "RATE_LIMITED",
   "HOST_RPC_OPERATION_GONE",
+  "HOST_RPC_RESULT_UPLOAD_TIMEOUT",
   "HOST_RPC_POLL_CONFLICT",
   "HOST_RPC_SESSION_MISMATCH",
   "HOST_RPC_CLIENT_UNAVAILABLE",
@@ -96,11 +100,13 @@ export type HostRpcHttpTransportOptions = {
   maxConcurrency?: number;
   pollRequestTimeoutMs?: number;
   resultRequestTimeoutMs?: number;
+  resultSubmissionTimeoutMs?: number;
   slowTaskThresholdMs?: number;
 };
 
 type HostRpcHttpErrorResponseMetadata = {
   status: number;
+  retryAfterMs?: number;
   requestId?: string;
   responseErrorCode: string | null;
   contentType: string | null;
@@ -200,6 +206,7 @@ export class HostRpcHttpTransport {
   private readonly maxConcurrency: number;
   private readonly pollRequestTimeoutMs: number;
   private readonly resultRequestTimeoutMs: number;
+  private readonly resultSubmissionTimeoutMs: number;
   private readonly slowTaskThresholdMs: number;
   private running = false;
   private stopped = true;
@@ -220,6 +227,7 @@ export class HostRpcHttpTransport {
     this.maxConcurrency = resolveMaxConcurrency(opts.maxConcurrency);
     this.pollRequestTimeoutMs = resolveRequestTimeout(opts.pollRequestTimeoutMs, POLL_REQUEST_TIMEOUT_MS);
     this.resultRequestTimeoutMs = resolveRequestTimeout(opts.resultRequestTimeoutMs, RESULT_REQUEST_TIMEOUT_MS);
+    this.resultSubmissionTimeoutMs = resolveRequestTimeout(opts.resultSubmissionTimeoutMs, RESULT_SUBMISSION_TIMEOUT_MS);
     this.slowTaskThresholdMs = resolveSlowTaskThreshold(opts.slowTaskThresholdMs);
   }
 
@@ -276,7 +284,7 @@ export class HostRpcHttpTransport {
     return this.running;
   }
 
-  /** 保持单 poll；连续失效时按跨 WS 代际的预算和退避重新握手。 */
+  /** 保持单 poll；临时失败遵循退避，连接失效按跨 WS 代际预算重新握手。 */
   private async run(): Promise<void> {
     const workers = new Set<Promise<void>>();
     let workerFailure: Error | null = null;
@@ -353,7 +361,8 @@ export class HostRpcHttpTransport {
             legacySessionConflictAttempts = 0;
             continue;
           }
-          await this.waitBeforeRetry(pollRetryAttempt);
+          await this.waitBeforeRetry(pollRetryAttempt,
+            error instanceof HostRpcHttpResponseError ? error.responseMetadata.retryAfterMs : undefined);
           if (pollSessionId !== this.sessionId) {
             pollRetryAttempt = 0;
             legacySessionConflictAttempts = 0;
@@ -396,7 +405,7 @@ export class HostRpcHttpTransport {
     if (failure) throw failure;
   }
 
-  /** 任务仅执行一次；旧 session 的提交中断直接收口，不重建退避占用处理名额。 */
+  /** 任务只执行一次，提交总预算到期显式失败并释放名额；旧 session 直接收口。 */
   private async executeLeasedTask(leased: LeasedHostRpcHttpTask): Promise<void> {
     const context = buildTaskDiagnosticContext(leased.task);
     const taskStartedAt = performance.now();
@@ -471,9 +480,20 @@ export class HostRpcHttpTransport {
       timing.postStartedAt = performance.now();
       timing.activePhase = "post";
       while (!this.stopped) {
+        const remainingMs = this.resultSubmissionTimeoutMs - (performance.now() - timing.postStartedAt);
+        if (remainingMs <= 0) {
+          timing.postMs = elapsedMs(timing.postStartedAt);
+          const failureData = { ...buildTaskTimingData(context, timing), phase: "complete" as const, outcome: "failed" as const };
+          this.opts.events?.onDiagnostic?.("error", "Host RPC result submission deadline exceeded", {
+            ...failureData, errorCode: "HOST_RPC_HTTP_RESULT_DEADLINE_EXCEEDED", submissionTimeoutMs: this.resultSubmissionTimeoutMs,
+          });
+          this.reportSlowTask(failureData);
+          return;
+        }
         timing.postAttempts += 1;
         try {
-          const outcome = await this.postResult(leased.task.operationId, serializedBody, leased.sessionId, context);
+          const outcome = await this.postResult(leased.task.operationId, serializedBody, leased.sessionId, context,
+            Math.min(this.resultRequestTimeoutMs, remainingMs));
           timing.postMs = elapsedMs(timing.postStartedAt);
           const completionData = {
             ...buildTaskTimingData(context, timing),
@@ -504,7 +524,9 @@ export class HostRpcHttpTransport {
           }
           this.opts.events?.onDiagnostic?.("warn", "Host RPC result submit failed", data);
           if (leased.sessionId !== this.sessionId) continue;
-          await this.waitBeforeRetry(timing.postAttempts);
+          await this.waitBeforeRetry(timing.postAttempts,
+            error instanceof HostRpcHttpResponseError ? error.responseMetadata.retryAfterMs : undefined,
+            Math.max(0, this.resultSubmissionTimeoutMs - (performance.now() - timing.postStartedAt)));
         }
       }
     } finally {
@@ -554,7 +576,7 @@ export class HostRpcHttpTransport {
     });
   }
 
-  /** long-poll 一条命令，并把领取时的 WS session 固定到该租约。 */
+  /** long-poll 绑定原 WS session，429/408 留给原循环退避恢复。 */
   private async fetchNextTask(): Promise<LeasedHostRpcHttpTask | null> {
     const sessionId = this.currentSessionId();
     const query = new URLSearchParams({ clientId: this.opts.clientId, wait: String(this.pollWaitMs) });
@@ -581,6 +603,9 @@ export class HostRpcHttpTransport {
           if (response.status === 401 || response.status === 403) {
             throw new HostRpcHttpFatalError(`Host RPC poll authentication failed (${response.status})`, metadata);
           }
+          if (response.status === 429 || response.status === 408) {
+            throw new HostRpcHttpResponseError(`Host RPC poll temporarily unavailable (${response.status})`, metadata);
+          }
           if (response.status >= 400 && response.status < 500 && response.status !== 409) {
             throw new HostRpcHttpFatalError(`Host RPC poll rejected (${response.status})`, metadata);
           }
@@ -604,12 +629,13 @@ export class HostRpcHttpTransport {
     );
   }
 
-  /** 410 或 session 退役终止提交；旧版 409 请求重新握手，不重放已执行命令。 */
+  /** 受剩余总预算约束提交原结果，410 或 session 退役结束，旧版 409 重新握手。 */
   private async postResult(
     operationId: string,
     serializedBody: string,
     sessionId: string,
     context: HostRpcTaskDiagnosticContext,
+    timeoutMs: number,
   ): Promise<"accepted" | "gone"> {
     if (sessionId !== this.sessionId) return "gone";
     const query = new URLSearchParams({ clientId: this.opts.clientId });
@@ -620,10 +646,10 @@ export class HostRpcHttpTransport {
         headers: { ...this.authHeaders(sessionId), "Content-Type": "application/json" },
         body: serializedBody,
       },
-      this.resultRequestTimeoutMs,
+      timeoutMs,
       async (response, signal) => {
         if (response.status === 410) {
-          await cancelResponseBody(response, signal);
+          await cancelResponseBody(response, signal, true);
           return "gone";
         }
         if (!response.ok) {
@@ -637,12 +663,15 @@ export class HostRpcHttpTransport {
           if (response.status === 401 || response.status === 403) {
             throw new HostRpcHttpFatalError(`Host RPC result authentication failed (${response.status})`, metadata);
           }
+          if (response.status === 429 || response.status === 408) {
+            throw new HostRpcHttpResponseError(`Host RPC result temporarily unavailable (${response.status})`, metadata);
+          }
           if (response.status >= 400 && response.status < 500 && response.status !== 409) {
             throw new HostRpcHttpFatalError(`Host RPC result rejected (${response.status})`, metadata);
           }
           throw new HostRpcHttpResponseError(`Host RPC result submit failed (${response.status})`, metadata);
         }
-        await cancelResponseBody(response, signal);
+        await cancelResponseBody(response, signal, true);
         return "accepted";
       },
     );
@@ -706,10 +735,11 @@ export class HostRpcHttpTransport {
     return this.sessionId;
   }
 
-  /** 使用有上限的指数退避，stop 时同步解除等待。 */
-  private waitBeforeRetry(attempt: number): Promise<void> {
+  /** 退避兼顾 Retry-After 和剩余提交预算，stop 或 session 切换时解除等待。 */
+  private waitBeforeRetry(attempt: number, retryAfterMs = 0, remainingMs = Infinity): Promise<void> {
     if (this.stopped) return Promise.resolve();
-    const delayMs = Math.min(this.retryBaseMs * Math.pow(2, Math.max(0, attempt - 1)), MAX_RETRY_DELAY_MS);
+    const delayMs = Math.min(remainingMs, Math.max(retryAfterMs,
+      Math.min(this.retryBaseMs * Math.pow(2, Math.max(0, attempt - 1)), MAX_RETRY_DELAY_MS)));
     return new Promise((resolve) => {
       const waiter: RetryWaiter = {
         timer: setTimeout(() => {
@@ -999,13 +1029,13 @@ function requestAbortReason(signal: AbortSignal): Error {
   return error;
 }
 
-/** 对不需要正文的响应立即取消流，并让 cancel 也服从总 deadline/stop。 */
-async function cancelResponseBody(response: Response, signal: AbortSignal): Promise<void> {
+/** 取消无用响应流；提交阶段的超时交还重试预算，实际清理错误显式失败。 */
+async function cancelResponseBody(response: Response, signal: AbortSignal, retryOnTimeout = false): Promise<void> {
   if (!response.body) return;
   try {
     await waitForRequestStage(response.body.cancel(), signal);
   } catch {
-    if (isActiveRequestAbort(signal)) throw requestAbortReason(signal);
+    if (signal.aborted && (isActiveRequestAbort(signal) || retryOnTimeout)) throw requestAbortReason(signal);
     throw new HostRpcHttpFatalError("Host RPC response body cleanup failed");
   }
 }
@@ -1028,6 +1058,8 @@ async function readSafeErrorResponseMetadata(
     : null;
   return {
     status: response.status,
+    ...((response.status === 429 || response.status === 408)
+      ? { retryAfterMs: readRetryAfterMs(response.headers.get("retry-after")) } : {}),
     ...((requestId && /^(?:req-[0-9a-z]{1,16}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/iu.test(requestId)) ? { requestId } : {}),
     responseErrorCode,
     contentType,
@@ -1035,6 +1067,16 @@ async function readSafeErrorResponseMetadata(
     bodyTruncated: body.bodyTruncated,
     bodyPrefixHash: body.bodyPrefixHash,
   };
+}
+
+/** 解析秒数或 HTTP 日期，非法值使用原退避，等待上限与 Server 接收期限一致。 */
+function readRetryAfterMs(value: string | null): number {
+  if (!value) return 0;
+  const text = value.trim();
+  const delayMs = /^\d+$/.test(text) ? Number(text) * 1_000
+    : /^[A-Za-z]{3}, \d{2} [A-Za-z]{3} \d{4} \d{2}:\d{2}:\d{2} GMT$/.test(text) ? Date.parse(text) - Date.now() : 0;
+  if (Number.isNaN(delayMs)) return 0;
+  return Math.max(0, Math.min(delayMs, MAX_RETRY_AFTER_MS));
 }
 
 /** 仅允许输出固定响应 media type，丢弃参数和未知值。 */
