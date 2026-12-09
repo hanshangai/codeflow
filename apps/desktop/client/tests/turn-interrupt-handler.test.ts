@@ -499,6 +499,7 @@ for (const engineName of ["claude", "codex"] as const) for (const stop of [false
     const descriptor = input.toolRegistry.tools.find((tool: { toolId: string }) => tool.toolId === "runtime.manageBackgroundService");
     assert.match(descriptor?.usageGuidance ?? "", /自动监测直至退出/u);
     assert.match(input.developerMessage ?? "", /长耗时有限任务.*托管入口启动/u);
+    assert.match(input.developerMessage ?? "", /标准输出和标准错误.*托管入口/u);
     const result = await input.executeHostTool({ toolId: "runtime.manageBackgroundService", accessMode: "current", toolInput: {
       action: "ensure", serviceId: "local-job", command: process.execPath,
       args: ["-e", "const fs=require('node:fs');setInterval(()=>{if(fs.existsSync('finish-job'))process.exit(4)},20);setTimeout(()=>process.exit(99),6000)"],
