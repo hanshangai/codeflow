@@ -34,14 +34,15 @@ function cleanUpFixtureInstaller(executable: string): void {
   });
 }
 
-test("应用内打开的安装器关闭旧应用后继续执行", {
+test("旧壳仅支持历史关闭消息时，应用内安装器自动关闭旧壳后继续安装", {
   skip: process.platform !== "win32" || !process.env.CF_NSIS_COMPILER, timeout: 35000,
 }, async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "installer-app-launch-"));
   const install = path.join(root, "installation"), shell = path.join(install, "shells", "old-shell", "CodeFlowAI.exe");
   const program = path.join(root, path.basename(root) + "-Update.exe"), input = path.join(root, "installer.nsi");
   const source = path.join(root, "launcher.cs"), result = path.join(root, "installer-continued"), logs = path.join(root, "logs");
-  const pidFile = path.join(root, "installer-pid");
+  const pidFile = path.join(root, "installer-pid"), closedFile = path.join(root, "legacy-closed");
+  const database = path.join(install, "user-data.db");
   let target: ReturnType<typeof spawn> | undefined;
   t.after(async () => {
     try {
@@ -57,6 +58,7 @@ test("应用内打开的安装器关闭旧应用后继续执行", {
   });
   await fs.mkdir(path.dirname(shell), { recursive: true });
   await fs.mkdir(logs);
+  await fs.writeFile(database, "preserve-me");
   const include = fileURLToPath(new URL("../build/installer.nsh", import.meta.url));
   const escapeNsis = (value: string) => value.replaceAll("$", () => "$$");
   await fs.writeFile(input, [
@@ -66,14 +68,22 @@ test("应用内打开的安装器关闭旧应用后继续执行", {
     'FileWrite $0 "continued"', "FileClose $0", "SectionEnd", "",
   ].join("\n"));
   await fs.writeFile(source, [
-    "using System.Diagnostics; using System.IO; using System.Threading;",
+    "using System; using System.Diagnostics; using System.IO; using System.Windows.Forms;",
+    "class LegacyWindow : NativeWindow {",
+    "public LegacyWindow() { CreateHandle(new CreateParams { Caption = \"Legacy CodeFlow\" }); }",
+    "protected override void WndProc(ref Message message) {",
+    "if (message.Msg == 16) {",
+    "if (message.WParam.ToInt64() == 0x43464c57) {",
+    `File.WriteAllText(@"${closedFile}", "legacy-close"); Application.ExitThread(); }`,
+    "return; } base.WndProc(ref message); } }",
     "class Fixture { static void Main(string[] args) {",
     "var installer = Process.Start(new ProcessStartInfo(args[0]) { UseShellExecute = false });",
-    "File.WriteAllText(args[1], installer.Id.ToString()); Thread.Sleep(500); } }",
+    "File.WriteAllText(args[1], installer.Id.ToString());",
+    "var window = new LegacyWindow(); Application.Run(); GC.KeepAlive(window); } }",
   ].join("\n"));
   execFileSync(process.env.CF_NSIS_COMPILER!, ["/V2", "/INPUTCHARSET", "UTF8", input], { windowsHide: true, timeout: 5000 });
   execFileSync(path.join(process.env.SystemRoot!, "Microsoft.NET/Framework64/v4.0.30319/csc.exe"),
-    ["/nologo", "/platform:x64", "/out:" + shell, source], { windowsHide: true, timeout: 5000 });
+    ["/nologo", "/platform:x64", "/r:System.Windows.Forms.dll", "/out:" + shell, source], { windowsHide: true, timeout: 5000 });
   target = spawn(shell, [program, pidFile], { windowsHide: true, stdio: "ignore", env: { ...process.env, TEMP: logs, TMP: logs } });
   await once(target, "exit", { signal: AbortSignal.timeout(15000) });
   const installerPid = Number((await fs.readFile(pidFile, "utf8")).trim());
@@ -89,10 +99,13 @@ test("应用内打开的安装器关闭旧应用后继续执行", {
   const diagnostic = texts.find(value => value.includes("DESKTOP_INSTALL_PROCESS_STOP_STARTED"));
   assert.ok(diagnostic);
   const entries = diagnostic.trim().split(/\r?\n/u).map(line => JSON.parse(line));
+  assert.ok(entries.some(entry => entry.code === "DESKTOP_INSTALL_PROCESS_LEGACY_CLOSE_REQUESTED" && entry.processId === target!.pid), diagnostic);
   assert.ok(!entries.some(entry => entry.code === "DESKTOP_INSTALL_PROCESS_FORCED"), diagnostic);
   assert.ok(!entries.some(entry => entry.code === "DESKTOP_INSTALL_PROCESS_FORCED" && entry.processId === installerPid), diagnostic);
   assert.equal(entries.at(-1).code, "DESKTOP_INSTALL_PROCESSES_STOPPED");
   assert.equal(await fs.readFile(result, "utf8"), "continued");
+  assert.equal(await fs.readFile(closedFile, "utf8"), "legacy-close");
+  assert.equal(await fs.readFile(database, "utf8"), "preserve-me");
 });
 
 for (const mode of ["empty-exited", "throw-exited", "unreadable-alive", "readable-alive"]) {
@@ -150,12 +163,11 @@ test(name, {
   const unsafeClose = path.join(root, "legacy-unsafe-close");
   await fs.writeFile(source, `using System; using System.Diagnostics; using System.IO; using System.Threading;
 ${terminationDenied === "graceful" ? `using System.Windows.Forms;
-class LegacyWindow : NativeWindow {
-  readonly bool starting;
-  public LegacyWindow(bool starting) { this.starting = starting; CreateHandle(new CreateParams { Caption = "Legacy shell fixture" }); }
+class BusyWindow : NativeWindow {
+  public BusyWindow() { CreateHandle(new CreateParams { Caption = "Busy shell fixture" }); }
   protected override void WndProc(ref Message message) {
     if (message.Msg == 16) {
-      if (starting || message.WParam.ToInt64() == 0x43464c57) { File.WriteAllText(@"${unsafeClose}", "unsafe shutdown"); Environment.Exit(7); }
+      if (message.WParam.ToInt64() != 0x43464c57) { File.WriteAllText(@"${unsafeClose}", "unsafe shutdown"); Environment.Exit(7); }
       return;
     }
     base.WndProc(ref message);
@@ -166,7 +178,7 @@ class Fixture { static void Main(string[] args) {
   if (args.Length > 0) { Console.WriteLine("CHILD_READY " + Process.GetCurrentProcess().Id); Thread.Sleep(Timeout.Infinite); return; }
   Process.Start(new ProcessStartInfo(@"${external.replaceAll('"', '""')}", "child") { UseShellExecute = false });
   Process.Start(new ProcessStartInfo(@"${path.join(other, "CodeFlowAI.exe").replaceAll('"', '""')}", "foreign") { UseShellExecute = false });
-  ${terminationDenied === "graceful" ? 'var ready = new LegacyWindow(false); var starting = new LegacyWindow(true); Console.WriteLine("ROOT_READY"); Application.Run(); GC.KeepAlive(ready); GC.KeepAlive(starting); return;' : 'Console.WriteLine("ROOT_READY");'}
+  ${terminationDenied === "graceful" ? 'var ready = new BusyWindow(); Console.WriteLine("ROOT_READY"); Application.Run(); GC.KeepAlive(ready); return;' : 'Console.WriteLine("ROOT_READY");'}
   var signal = Environment.GetEnvironmentVariable("CODEFLOW_TEST_EXIT_SIGNAL");
   if (signal == null) { Thread.Sleep(Timeout.Infinite); return; }
   while (!File.Exists(signal)) Thread.Sleep(20);
@@ -277,6 +289,7 @@ class Fixture { static void Main(string[] args) {
     assert.equal(code, 1, errors + stopLog);
     const entries = stopLog.trim().split(/\r?\n/u).map(line => JSON.parse(line));
     assert.equal(entries.at(-1).rootCause, "GRACEFUL_CLOSE_TIMEOUT");
+    assert.equal(entries.at(-1).win32Error, 0);
     assert.equal(entries.some(entry => entry.code === "DESKTOP_INSTALL_PROCESS_FORCED"), false);
     assert.equal(target.exitCode, null);
     assert.equal(unrelated.exitCode, null);

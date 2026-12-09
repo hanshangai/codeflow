@@ -285,7 +285,7 @@ Function ${D16_STOP_PREFIX}D16FindInstalledProcesses
     StrCpy $d16StopFailure PROCESS_SNAPSHOT_FAILED
 FunctionEnd
 
-; Ask owned windows to close before forced termination; no business executable is launched.
+; Use the shared legacy marker: new shells drain normally, old shells retain their confirmed historical exit policy.
 Function ${D16_STOP_PREFIX}D16CloseInstalledWindows
   StrCpy $d16StopWindow 0
   close_window_next:
@@ -301,8 +301,16 @@ Function ${D16_STOP_PREFIX}D16CloseInstalledWindows
     IntCmp $1 $3 0 close_window_owner close_window_owner
     System::Call 'kernel32::WaitForSingleObject(p r2, i 0) i.r0'
     IntCmp $0 0 close_window_next
-    ; WM_APP carries the graceful maintenance request. Older shells ignore it instead of force-closing their Client.
-    System::Call 'user32::PostMessageW(p $d16StopWindow, i 0x8055, p 0x43464c55, p 0) i.r0 ?e'
+    StrCpy $d16StopPid $1
+    StrCpy $d16StopError 0
+    StrCpy $0 DESKTOP_INSTALL_PROCESS_LEGACY_CLOSE_REQUESTED
+    Call ${D16_STOP_PREFIX}D16StopDiagnostic
+    ${If} $d16StopFailure != ""
+      Return
+    ${EndIf}
+    ; Both old and new shells handle marked WM_CLOSE. Only confirmed process exit permits replacement.
+    ; Old-shell timeout termination is user-approved; unfinished work is reconciled on next startup.
+    System::Call 'user32::PostMessageW(p $d16StopWindow, i 0x0010, p 0x43464c57, p 0) i.r0 ?e'
     Pop $d16StopError
     ${If} $0 == 0
       System::Call 'kernel32::WaitForSingleObject(p r2, i 0) i.r0'
@@ -417,6 +425,7 @@ Function ${D16_STOP_PREFIX}D16StopNativeProcesses
     ${EndIf}
     ${If} $d16StopGracefulOnly == 1
       StrCpy $d16StopFailure GRACEFUL_CLOSE_TIMEOUT
+      StrCpy $d16StopError 0
       Goto stop_cleanup
     ${EndIf}
     Call ${D16_STOP_PREFIX}D16HasLiveStopParent
