@@ -1552,6 +1552,15 @@ export type ClientLogFileItem = {
 
 export type ClientLogFileListRequestBody = {
   clientId: string;
+  workspaceId?: WorkspaceId;
+};
+
+export type ClientLogWorkspaceListRequestBody = { clientId: string };
+
+export type ClientLogWorkspaceListResponseBody = {
+  clientId: string;
+  workspaces: Array<{ id: WorkspaceId; title: string }>;
+  readAt: number;
 };
 
 export type ClientLogFileListResponseBody = {
@@ -1562,6 +1571,7 @@ export type ClientLogFileListResponseBody = {
 
 export type ClientLogTailRequestBody = {
   clientId: string;
+  workspaceId?: WorkspaceId;
   fileName?: string | null;
   lines?: number;
   maxBytes?: number;
@@ -1578,6 +1588,7 @@ export type ClientLogTailResponseBody = {
 
 export type ClientLogDownloadRequestBody = {
   clientId: string;
+  workspaceId?: WorkspaceId;
   fileName: string;
 };
 

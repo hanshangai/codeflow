@@ -44,7 +44,7 @@ function fixture(t: test.TestContext) {
   const call = (method: string, body: unknown = {}) => executeDesktopAccountTaskRequest(ctx,
     { t: "api.req", id: "rpc-request", method, path: "/account-task", body } as ApiRequestMessage,
     { owner, clientVersion: "test", startedAt: 1 });
-  return { root, db, ctx, owner, identity, sent, logs, calls, scheduler, task, workspaceId, other, call };
+  return { root, local, db, ctx, owner, identity, sent, logs, calls, scheduler, task, workspaceId, other, call };
 }
 
 test("桌面云账号列出、读取和下载本设备诊断日志", async t => {
@@ -85,6 +85,54 @@ test("桌面云账号列出、读取和下载本设备诊断日志", async t => 
   assert.equal((await f.call("client.logs.tail", { ...target, fileName: [], lines: "20" })).status, 400);
   f.identity.active = false;
   await assert.rejects(f.call("client.logs.files", target), /OWNER_REVOKED/);
+});
+
+test("桌面云账号列出本机工作区并读取指定工作区Claude日志", async t => {
+  const f = fixture(t);
+  const workspaceLogs = path.join(f.local, ".codeflowai");
+  fs.mkdirSync(workspaceLogs);
+  const fileName = "client-20261209.1.log";
+  fs.writeFileSync(path.join(workspaceLogs, fileName), "Claude diagnostic\n");
+  const target = { clientId: f.ctx.clientId, deviceId: f.ctx.deviceId, workspaceId: f.workspaceId };
+  const workspaces = await f.call("client.logs.workspaces", { clientId: target.clientId, deviceId: target.deviceId });
+  assert.equal(workspaces.status, 200);
+  assert.deepEqual((workspaces.body as any).workspaces, [{ id: f.workspaceId, title: "local" }]);
+  if (process.platform === "win32") {
+    f.ctx.workspaces.set(f.workspaceId, f.local.toUpperCase());
+    const caseVariant = await f.call("client.logs.workspaces", { clientId: target.clientId, deviceId: target.deviceId });
+    assert.equal(caseVariant.status, 200);
+    assert.deepEqual((caseVariant.body as any).workspaces, [{ id: f.workspaceId, title: "local" }]);
+    f.ctx.workspaces.set(f.workspaceId, f.local);
+  }
+  const files = await f.call("client.logs.files", target);
+  assert.deepEqual((files.body as any).files.map((file: any) => file.fileName), [fileName]);
+  const tail = await f.call("client.logs.tail", { ...target, fileName });
+  assert.deepEqual((tail.body as any).lines.map((line: any) => line.raw), ["Claude diagnostic"]);
+  const download = await f.call("client.logs.download", { ...target, fileName });
+  assert.equal(Buffer.from((download.body as any).contentBase64, "base64").toString("utf8"), "Claude diagnostic\n");
+  assert.equal((await f.call("client.logs.files", { ...target, workspaceId: f.other })).status, 404);
+  assert.equal((await f.call("client.logs.files", { ...target, logDir: f.local })).status, 400);
+  const linkedRoot = path.join(f.root, "linked-workspace");
+  fs.mkdirSync(linkedRoot);
+  fs.symlinkSync(workspaceLogs, path.join(linkedRoot, ".codeflowai"), "junction");
+  f.db.workspaces.upsert({ id: `${f.ctx.clientId}:linked` as WorkspaceId, title: "linked", path: linkedRoot });
+  f.ctx.workspaces.set(`${f.ctx.clientId}:linked` as WorkspaceId, linkedRoot);
+  assert.equal((await f.call("client.logs.files", { ...target, workspaceId: `${f.ctx.clientId}:linked` })).status, 409);
+  const linkPath = path.join(workspaceLogs, "client-20261209.2.log");
+  fs.linkSync(path.join(workspaceLogs, fileName), linkPath);
+  assert.equal((await f.call("client.logs.files", target)).status, 409);
+  fs.unlinkSync(linkPath);
+
+  const filePath = path.join(workspaceLogs, fileName);
+  const open = fs.promises.open;
+  t.mock.method(fs.promises, "open", (...args: Parameters<typeof open>) => {
+    if (args[0] === filePath) {
+      fs.unlinkSync(filePath);
+      fs.writeFileSync(filePath, "replacement\n");
+    }
+    return open(...args);
+  });
+  assert.equal((await f.call("client.logs.tail", { ...target, fileName })).status, 409);
 });
 
 test("桌面壳日志尾读保留窗口内的完整行且无需 Client 主日志", async t => {

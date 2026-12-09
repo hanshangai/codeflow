@@ -107,7 +107,7 @@ import { handleEngineKeysList, handleEngineKeysUpsert, handleEngineKeysDelete, h
 import { handleEngineCustomModelsDelete, handleEngineCustomModelsList, handleEngineCustomModelsUpsert } from "./handlers/engineCustomModelHandlers.js";
 import { handleMcpConfigure, handleMcpEnable, handleMcpImport, handleMcpInstall, handleMcpTest, handleMcpUnconfigure, handleMcpUninstall, handleMcpUpdate, handleSkillsInstall, handleSkillsSuites, handleSkillsUninstall } from "./handlers/skillsHandlers.js";
 import { handleClientExit, handleClientUpgrade, handleNpmInstall, handleSoftwareUpdateStatus } from "./handlers/softwareUpdateHandlers.js";
-import { handleClientLogsDownload, handleClientLogsFiles, handleClientLogsTail } from "./handlers/clientLogHandlers.js";
+import { handleClientLogsDownload, handleClientLogsFiles, handleClientLogsTail, handleClientLogsWorkspaces } from "./handlers/clientLogHandlers.js";
 import { buildPromptText, normalizeTextFiles } from "./utils/promptWithAttachments.js";
 import { buildDefaultChatSystemPrompt } from "./defaultChatSystemPrompt.js";
 import { resolveWorkspaceKnowledgeChatContext } from "./workspaceKnowledgeChatContext.js";
@@ -879,6 +879,7 @@ export async function handleApiRequest(ctx: ApiHandlerContext, req: ApiRequestMe
     if (req.method === "client.exit") return await handleClientExit(ctx, req);
     if (req.method === "client.upgrade") return await handleClientUpgrade(ctx, req);
     // 文件读取使用异步 I/O，不持有 SQLite 协调许可。
+    if (req.method === "client.logs.workspaces") return await handleClientLogsWorkspaces(ctx, req);
     if (req.method === "client.logs.files") return await handleClientLogsFiles(ctx, req);
     if (req.method === "client.logs.tail") return await handleClientLogsTail(ctx, req);
     if (req.method === "client.logs.download") return await handleClientLogsDownload(ctx, req);
