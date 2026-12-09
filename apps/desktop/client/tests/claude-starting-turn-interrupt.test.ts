@@ -20,7 +20,7 @@ function createPreflightProviderCode(setup: { url: string; token: string; tools:
 
 /** 在真实准备边界插入门闩；provider 只运行测试拥有的 Node 进程。 */
 async function fixture(t: test.TestContext, stage: "prompt" | "bridge" | "stdin" | "stdin-no-prompt", failCleanup = false,
-  termination?: { failure: boolean }, complete = false,
+  termination?: { failure: boolean; exitCode?: number }, complete = false,
   providerOptions: { outputBeforeInput?: boolean; descendant?: boolean; failBridgeCleanup?: boolean; localImage?: boolean; passThroughStdin?: boolean;
     preflight?: boolean; mcpReady?: boolean; initialSessionId?: string | null; actualSessionId?: string; backgroundShell?: boolean } = {}) {
   const root = await fsp.mkdtemp(path.join(os.tmpdir(), "claude-start-interrupt-"));
@@ -81,6 +81,8 @@ async function fixture(t: test.TestContext, stage: "prompt" | "bridge" | "stdin"
   t.mock.method(childProcess, "spawn", (command: string, args: readonly string[], options: childProcess.SpawnOptions) => {
     if (path.basename(String(command)).toLowerCase() === "taskkill.exe") {
       if (termination?.failure) throw new Error("synthetic taskkill denied");
+      if (termination?.exitCode) return spawn(process.execPath,
+        ["-e", `process.kill(${children[0]!.pid});process.exit(${termination.exitCode})`], options);
       return spawn(command, args, options);
     }
     spawns++;
@@ -352,6 +354,19 @@ test("Claude 初始 stdin 期间终止进程树失败保留 owner，显式重试
   const result = await f.outcome;
   assert.equal(result.ok, false);
   assert.equal(f.session.hasActiveTurn(), false);
+});
+
+test("Windows Claude 初始 stdin 期间终止返回128但真实进程已退出时释放提示文件", {
+  skip: process.platform !== "win32", timeout: 12_000,
+}, async t => {
+  const f = await fixture(t, "stdin", false, { failure: false, exitCode: 128 });
+  const stopping = f.session.interrupt("starting-turn");
+  f.release();
+  assert.equal(await stopping, true);
+  assert.equal((await f.outcome).ok, false);
+  assert.equal(f.session.hasActiveTurn(), false);
+  assert.equal(f.session.canIdleDispose(), true);
+  assert.equal((await fsp.readdir(f.root)).some(name => name.startsWith("codeflowai-claude-system-prompt-")), false);
 });
 
 test("Claude 准备期关闭入口终止失败后仍可从中断入口重试", {

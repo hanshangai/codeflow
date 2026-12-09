@@ -15,6 +15,7 @@ import { createLocalEventPipeline } from "../src/runtime/localEventPersistence.j
 import { logger } from "../src/logger.js";
 
 let nextFakePid = 12345;
+const fakeChildren = new Map<number, FakeClaudeChild>();
 
 class FakeClaudeChild extends EventEmitter {
   readonly stdout = new PassThrough();
@@ -76,6 +77,7 @@ async function fixture(t: TestContext, hooks: {
   resetEngineModelCatalogRuntimeForTest();
   initializeLocalEngineModelCatalog();
   const child = new FakeClaudeChild();
+  fakeChildren.set(child.pid, child);
   let treeStops = 0;
   const previousSpawn = childProcess.spawn;
   t.mock.method(childProcess, "spawn", (command: string, args: readonly string[], options?: childProcess.SpawnOptions) => {
@@ -93,11 +95,14 @@ async function fixture(t: TestContext, hooks: {
     return helper as childProcess.ChildProcess;
   });
   const processSnapshots = hooks.processSnapshots;
-  if (processSnapshots) {
+  if (process.platform === "win32") {
     t.mock.method(childProcess, "execFile", (command: string, _args: unknown, _options: unknown,
       callback: (error: Error | null, stdout: string) => void) => {
       assert.equal(command, "powershell.exe");
-      const rows = processSnapshots.shift();
+      const rows = processSnapshots ? processSnapshots.shift() : [
+        { pid: 1, parentPid: 0, created: 1 },
+        ...[...fakeChildren.values()].filter(item => !item.closed).map(item => ({ pid: item.pid, parentPid: process.pid, created: 1 })),
+      ];
       assert.ok(rows, "只读取预期的进程快照");
       setImmediate(() => rows instanceof Error ? callback(rows, "") : callback(null, JSON.stringify(rows)));
     });
@@ -130,6 +135,7 @@ async function fixture(t: TestContext, hooks: {
   t.after(async () => {
     child.close();
     await outcome;
+    fakeChildren.delete(child.pid);
     fs.rmSync(root, { recursive: true, force: false });
     resetEngineModelCatalogRuntimeForTest();
     t.mock.restoreAll();
@@ -899,7 +905,7 @@ for (const failDrain of [false, true]) {
     const kill = t.mock.method(f.child, "kill");
     f.child.stdout.write(output(30));
     const first = f.session.interrupt("stdout-turn").then(value => ({ value }), error => ({ error }));
-    await nextTick();
+    for (let tick = 0; !f.child.closed && tick < 8; tick++) await nextTick();
     assert.equal(f.child.closed, true);
     assert.equal(f.isSettled(), false, "进程已关，已接收输出仍待处理");
     t.mock.timers.tick(3_100);
@@ -968,16 +974,244 @@ for (const scenario of ["none", "child", "grandchild", "reused-parent", "reused-
 }
 
 for (const retry of ["interrupt", "dispose"] as const) {
-  test(`Windows Claude 树终止失败且根已关闭后 ${retry} 仍保留失败`, { skip: process.platform !== "win32" }, async t => {
-    const f = await fixture(t, { treeExitCode: 7 });
+  test(`Windows Claude 树终止失败且后代仍存在时 ${retry} 保留失败`, { skip: process.platform !== "win32" }, async t => {
+    const pid = nextFakePid;
+    const root = { pid, parentPid: process.pid, created: 1 };
+    const descendant = { pid: pid + 100_000, parentPid: pid, created: 2 };
+    const f = await fixture(t, { treeExitCode: 7, processSnapshots: [[root, descendant], [descendant]] });
     await assert.rejects(f.session.interrupt("stdout-turn"), /taskkill exit code=7/);
     assert.equal((await f.outcome).ok, false);
     assert.equal(f.child.closed, true);
-    await assert.rejects(retry === "interrupt" ? f.session.interrupt("stdout-turn") : f.session.dispose(), /taskkill exit code=7/);
+    await assert.rejects(retry === "interrupt" ? f.session.interrupt("stdout-turn") : f.session.dispose(), {
+      code: "claude_interrupt_unconfirmed", verification: "CLAUDE_POST_RESULT_DESCENDANTS_REMAIN",
+    });
     assert.equal(f.treeStops(), 1, "根退出不能补发 taskkill 或覆盖原进程树失败");
     assert.equal(f.session.hasActiveTurn(), true, "未确认的失败 owner 必须保留");
   });
 }
+
+for (const exitCode of [128, 255]) {
+  test(`Windows Claude 手动终止返回 ${exitCode} 且进程树已退出时解除运行态`, { skip: process.platform !== "win32" }, async t => {
+    const f = await fixture(t, { treeExitCode: exitCode });
+    assert.equal(await f.session.interrupt("stdout-turn"), true);
+    assert.equal(f.session.hasActiveTurn(), false);
+    const result = await f.outcome;
+    assert.equal(result.ok, false);
+    if (!result.ok) assert.equal(result.error.code, "turn_interrupted");
+    await f.session.dispose();
+    assert.equal(f.session.canIdleDispose(), true);
+  });
+}
+
+for (const retry of ["interrupt", "dispose"] as const) {
+  test(`Windows Claude 根已退出后 ${retry} 重新核验后代并释放原回合`, { skip: process.platform !== "win32" }, async t => {
+    const pid = nextFakePid;
+    const root = { pid, parentPid: process.pid, created: 1 };
+    const descendant = { pid: pid + 100_000, parentPid: pid, created: 2 };
+    const unrelated = { pid: 1, parentPid: 0, created: 1 };
+    const f = await fixture(t, { treeExitCode: 128, processSnapshots: [[root, descendant], [descendant], [unrelated]] });
+    await assert.rejects(f.session.interrupt("stdout-turn"), { code: "claude_interrupt_unconfirmed" });
+    assert.equal((await f.outcome).ok, false);
+    assert.equal(f.session.hasActiveTurn(), true);
+    if (retry === "interrupt") assert.equal(await f.session.interrupt("stdout-turn"), true);
+    else await f.session.dispose();
+    assert.equal(f.session.hasActiveTurn(), false);
+    assert.equal(f.session.canIdleDispose(), true);
+    assert.equal(f.treeStops(), 1, "原 PID 退出后重试只核验，避免终止复用 PID 的进程");
+  });
+}
+
+for (const scenario of ["child", "grandchild", "reused-no-residue", "unknown-identity", "query-error", "root-reused"] as const) {
+  test(`Windows Claude 手动终止独立核验 scenario=${scenario}`, { skip: process.platform !== "win32" }, async t => {
+    const pid = nextFakePid;
+    const root = { pid, parentPid: process.pid, created: 1 };
+    const owned = { pid: pid + 100_000, parentPid: pid, created: 2 };
+    const after = [{ pid: 1, parentPid: 0, created: 1 }];
+    if (scenario === "child") after.push(owned);
+    if (scenario === "grandchild") after.push({ pid: owned.pid + 1, parentPid: owned.pid, created: 3 });
+    if (scenario === "unknown-identity") after.push({ ...owned, created: 0 });
+    if (scenario === "reused-no-residue") after.push({ ...owned, parentPid: 1, created: 4 }, { pid: owned.pid + 1, parentPid: owned.pid, created: 5 });
+    const f = await fixture(t, { treeExitCode: 128, processSnapshots: scenario === "query-error" ? [new Error("query failed")] : [
+      [{ ...root, parentPid: scenario === "root-reused" ? 1 : process.pid }, owned], after,
+    ] });
+    if (scenario === "reused-no-residue") {
+      assert.equal(await f.session.interrupt("stdout-turn"), true);
+      assert.equal(f.session.hasActiveTurn(), false);
+    } else {
+      await assert.rejects(f.session.interrupt("stdout-turn"), { code: "claude_interrupt_unconfirmed" });
+      assert.equal(f.session.hasActiveTurn(), true);
+    }
+  });
+}
+
+for (const reusedRoot of [false, true]) {
+  test(`Windows Claude 重试保留已复用父PID的时间上限 根PID=${reusedRoot}`, { skip: process.platform !== "win32" }, async t => {
+    const pid = nextFakePid;
+    const root = { pid, parentPid: process.pid, created: 1 };
+    const child = { pid: pid + 100_000, parentPid: pid, created: 2 };
+    const grandchild = { pid: child.pid + 1, parentPid: child.pid, created: 3 };
+    const replacement = { ...(reusedRoot ? root : child), parentPid: 1, created: 4 };
+    const unrelated = { pid: child.pid + 2, parentPid: replacement.pid, created: 5 };
+    const f = await fixture(t, { treeExitCode: 128, processSnapshots: [
+      [root, child], [replacement, grandchild, unrelated], [unrelated],
+    ] });
+    await assert.rejects(f.session.interrupt("stdout-turn"), { code: "claude_interrupt_unconfirmed" });
+    assert.equal((await f.outcome).ok, false);
+    assert.equal(f.session.hasActiveTurn(), true);
+    assert.equal(await f.session.interrupt("stdout-turn"), true);
+    assert.equal(f.session.canIdleDispose(), true);
+    assert.equal(f.treeStops(), 1);
+  });
+}
+
+for (const reusedRoot of [false, true]) {
+  test(`Windows Claude 追踪后代新建进程复用已退出PID 根PID=${reusedRoot}`, { skip: process.platform !== "win32" }, async t => {
+    const pid = nextFakePid;
+    const root = { pid, parentPid: process.pid, created: 1 };
+    const child = { pid: pid + 100_000, parentPid: pid, created: 2 };
+    const sibling = { pid: child.pid + 1, parentPid: pid, created: 3 };
+    const replacement = { pid: reusedRoot ? pid : child.pid, parentPid: sibling.pid, created: 4 };
+    const descendant = { pid: child.pid + 2, parentPid: replacement.pid, created: 5 };
+    const f = await fixture(t, { treeExitCode: 128, processSnapshots: [
+      [root, child, sibling], [sibling, replacement], [replacement, descendant], [descendant], [{ pid: 1, parentPid: 0, created: 1 }],
+    ] });
+    await assert.rejects(f.session.interrupt("stdout-turn"), { code: "claude_interrupt_unconfirmed" });
+    assert.equal((await f.outcome).ok, false);
+    await assert.rejects(f.session.interrupt("stdout-turn"), {
+      code: "claude_interrupt_unconfirmed", verification: "CLAUDE_POST_RESULT_DESCENDANTS_REMAIN",
+    });
+    assert.equal(f.session.hasActiveTurn(), true);
+    await assert.rejects(f.session.interrupt("stdout-turn"), {
+      code: "claude_interrupt_unconfirmed", verification: "CLAUDE_POST_RESULT_DESCENDANTS_REMAIN",
+    });
+    assert.equal(await f.session.interrupt("stdout-turn"), true);
+    assert.equal(f.session.canIdleDispose(), true);
+    assert.equal(f.treeStops(), 1);
+  });
+}
+
+for (const retry of ["interrupt", "dispose"] as const) {
+  test(`Windows Claude 首次快照根已退出且后代复用根PID后 ${retry} 可继续核验`, { skip: process.platform !== "win32" }, async t => {
+    const pid = nextFakePid;
+    const child = { pid: pid + 100_000, parentPid: pid, created: 2 };
+    const replacement = { pid, parentPid: child.pid, created: 3 };
+    const descendant = { pid: child.pid + 1, parentPid: replacement.pid, created: 4 };
+    const f = await fixture(t, { processSnapshots: [
+      [child], [child, replacement], [replacement, descendant], [descendant], [{ pid: 1, parentPid: 0, created: 1 }],
+    ] });
+    const stopping = f.session.interrupt("stdout-turn");
+    f.child.close(1);
+    await assert.rejects(stopping, { code: "claude_interrupt_unconfirmed" });
+    assert.equal((await f.outcome).ok, false);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await assert.rejects(retry === "interrupt" ? f.session.interrupt("stdout-turn") : f.session.dispose(), {
+        code: "claude_interrupt_unconfirmed", verification: "CLAUDE_POST_RESULT_DESCENDANTS_REMAIN",
+      });
+      assert.equal(f.session.hasActiveTurn(), true);
+    }
+    if (retry === "interrupt") assert.equal(await f.session.interrupt("stdout-turn"), true);
+    else await f.session.dispose();
+    assert.equal(f.session.canIdleDispose(), true);
+    assert.equal(f.treeStops(), 0);
+  });
+}
+
+test("Windows Claude 首次快照根已退出时保留后来发现的根PID复用时间", { skip: process.platform !== "win32" }, async t => {
+  const pid = nextFakePid;
+  const child = { pid: pid + 100_000, parentPid: pid, created: 2 };
+  const replacement = { pid, parentPid: 1, created: 3 };
+  const unrelated = { pid: child.pid + 1, parentPid: pid, created: 4 };
+  const f = await fixture(t, { processSnapshots: [[child], [child, replacement], [unrelated]] });
+  const stopping = f.session.interrupt("stdout-turn");
+  f.child.close(1);
+  await assert.rejects(stopping, { code: "claude_interrupt_unconfirmed" });
+  assert.equal((await f.outcome).ok, false);
+  assert.equal(await f.session.interrupt("stdout-turn"), true);
+  assert.equal(f.session.canIdleDispose(), true);
+  assert.equal(f.treeStops(), 0);
+});
+
+test("Windows Claude 初始根身份缺失且复用PID再次缺失身份时仍追踪其后代", { skip: process.platform !== "win32" }, async t => {
+  const pid = nextFakePid;
+  const child = { pid: pid + 100_000, parentPid: pid, created: 2 };
+  const replacement = { pid, parentPid: 1, created: 3 };
+  const unknown = { pid, parentPid: child.pid, created: 0 };
+  const descendant = { pid: child.pid + 1, parentPid: pid, created: 5 };
+  const f = await fixture(t, { processSnapshots: [
+    [child], [child, replacement], [child, unknown], [descendant], [{ pid: 1, parentPid: 0, created: 1 }],
+  ] });
+  const stopping = f.session.interrupt("stdout-turn");
+  f.child.close(1);
+  await assert.rejects(stopping, { code: "claude_interrupt_unconfirmed" });
+  assert.equal((await f.outcome).ok, false);
+  await assert.rejects(f.session.interrupt("stdout-turn"), {
+    code: "claude_interrupt_unconfirmed", verification: "CLAUDE_POST_RESULT_PROCESS_IDENTITY_INVALID",
+  });
+  await assert.rejects(f.session.interrupt("stdout-turn"), {
+    code: "claude_interrupt_unconfirmed", verification: "CLAUDE_POST_RESULT_DESCENDANTS_REMAIN",
+  });
+  assert.equal(f.session.hasActiveTurn(), true);
+  assert.equal(await f.session.interrupt("stdout-turn"), true);
+  assert.equal(f.session.canIdleDispose(), true);
+  assert.equal(f.treeStops(), 0);
+});
+
+for (const unknownGrandchild of [false, true]) {
+  test(`Windows Claude 复核身份缺失后重试仍追踪新发现后代 身份缺失=${unknownGrandchild}`, { skip: process.platform !== "win32" }, async t => {
+    const pid = nextFakePid;
+    const root = { pid, parentPid: process.pid, created: 1 };
+    const child = { pid: pid + 100_000, parentPid: pid, created: 2 };
+    const grandchild = { pid: child.pid + 1, parentPid: child.pid, created: unknownGrandchild ? 0 : 3 };
+    const unknown = { pid: child.pid + 2, parentPid: pid, created: 0 };
+    const descendant = { pid: child.pid + 3, parentPid: grandchild.pid, created: 4 };
+    const f = await fixture(t, { treeExitCode: 128, processSnapshots: [
+      [root, child], [unknown, child, grandchild], [descendant], [{ pid: 1, parentPid: 0, created: 1 }],
+    ] });
+    await assert.rejects(f.session.interrupt("stdout-turn"), {
+      code: "claude_interrupt_unconfirmed", verification: "CLAUDE_POST_RESULT_PROCESS_IDENTITY_INVALID",
+    });
+    assert.equal((await f.outcome).ok, false);
+    await assert.rejects(f.session.interrupt("stdout-turn"), {
+      code: "claude_interrupt_unconfirmed", verification: "CLAUDE_POST_RESULT_DESCENDANTS_REMAIN",
+    });
+    assert.equal(f.session.hasActiveTurn(), true);
+    assert.equal(await f.session.interrupt("stdout-turn"), true);
+    assert.equal(f.session.canIdleDispose(), true);
+    assert.equal(f.treeStops(), 1);
+  });
+}
+
+test("Windows Claude 初始快照身份不完整时重试重新读取身份", { skip: process.platform !== "win32" }, async t => {
+  const pid = nextFakePid;
+  const root = { pid, parentPid: process.pid, created: 1 };
+  const child = { pid: pid + 100_000, parentPid: pid, created: 2 };
+  const f = await fixture(t, { treeExitCode: 128, processSnapshots: [
+    [root, { ...child, created: 0 }], [root, child], [{ pid: 1, parentPid: 0, created: 1 }],
+  ] });
+  await assert.rejects(f.session.interrupt("stdout-turn"), { code: "claude_interrupt_unconfirmed" });
+  assert.equal(f.session.hasActiveTurn(), true);
+  assert.equal(await f.session.interrupt("stdout-turn"), true);
+  assert.equal((await f.outcome).ok, false);
+  await f.session.dispose();
+  assert.equal(f.session.canIdleDispose(), true);
+});
+
+test("Windows Claude 重试保留首次复核才发现的孙进程身份", { skip: process.platform !== "win32" }, async t => {
+  const pid = nextFakePid;
+  const root = { pid, parentPid: process.pid, created: 1 };
+  const child = { pid: pid + 100_000, parentPid: pid, created: 2 };
+  const grandchild = { pid: child.pid + 1, parentPid: child.pid, created: 3 };
+  const descendant = { pid: grandchild.pid + 1, parentPid: grandchild.pid, created: 4 };
+  const f = await fixture(t, { treeExitCode: 128, processSnapshots: [
+    [root, child], [child, grandchild], [descendant], [{ pid: 1, parentPid: 0, created: 1 }],
+  ] });
+  await assert.rejects(f.session.interrupt("stdout-turn"), { code: "claude_interrupt_unconfirmed" });
+  assert.equal((await f.outcome).ok, false);
+  await assert.rejects(f.session.interrupt("stdout-turn"), { code: "claude_interrupt_unconfirmed" });
+  assert.equal(f.session.hasActiveTurn(), true);
+  assert.equal(await f.session.interrupt("stdout-turn"), true);
+  assert.equal(f.session.canIdleDispose(), true);
+});
 
 for (const flushActiveTurn of [true, false]) {
   test(`Claude dispose flushActiveTurn=${flushActiveTurn} 不丢弃已接收 stdout`, async t => {

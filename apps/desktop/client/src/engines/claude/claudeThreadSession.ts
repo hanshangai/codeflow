@@ -173,6 +173,7 @@ type ClaudeSendBoundary = {
   stopping: Promise<void> | null;
   stopFailed?: boolean;
   stopConfirmed?: boolean;
+  windowsStopSnapshot?: { root: ClaudeWindowsProcess; processes: ClaudeWindowsProcess[] };
   completed?: boolean;
   settled: Promise<PromiseSettledResult<{ responseText: string }>>;
   result?: PromiseSettledResult<{ responseText: string }>;
@@ -1538,7 +1539,7 @@ export class ClaudeThreadSession implements ThreadEngineSession {
     if (boundary.completed && !facts.closed
       && !await waitForClaudeTurnClose(facts.close.then(() => undefined), CLAUDE_INTERRUPT_GRACE_MS)) {
       let verifiedDetail: string | undefined;
-      boundary.stopping ??= this.stopCompletedProcess(child, facts, detail => { verifiedDetail = detail; });
+      boundary.stopping ??= this.stopActiveProcess(child, facts, detail => { verifiedDetail = detail; });
       this.logInteraction("process.cleanup", child, () => ({ reason: "root_result_close_timeout", timeoutMs: CLAUDE_INTERRUPT_GRACE_MS }));
       await boundary.stopping;
       if (verifiedDetail) this.writeEngineLog("warn", "Claude post-result termination independently confirmed", {
@@ -1770,10 +1771,13 @@ export class ClaudeThreadSession implements ThreadEngineSession {
     return true;
   }
 
-  /** 撤销准备期派发；已关闭根进程的树终止失败不能在收尾重试中被清除。 */
+  /** 撤销准备期派发；显式重试重新核验原进程树，确认后才释放 owner。 */
   private async interruptStartingTurn(boundary: ClaudeSendBoundary, options?: ThreadInterruptOptions): Promise<boolean> {
     boundary.cancellation ??= createClaudeManualInterruptError();
-    if (boundary.stopFailed && !boundary.facts?.closed) { boundary.stopping = null; boundary.stopFailed = false; }
+    if (boundary.stopFailed && (!boundary.facts?.closed || process.platform === "win32")) {
+      boundary.stopping = null;
+      boundary.stopFailed = false;
+    }
     const stopping = boundary.stopping ??= this.stopStartingProcess(boundary);
     try { await stopping; }
     catch (error) { boundary.stopFailed = true; throw error; }
@@ -1810,8 +1814,12 @@ export class ClaudeThreadSession implements ThreadEngineSession {
   /** 准备期进程仅有一个停止 owner，提示文件释放不得抢先终止根进程。 */
   private async stopStartingProcess(boundary: ClaudeSendBoundary): Promise<void> {
     const child = boundary.child, facts = boundary.facts;
+    if (child && facts && process.platform === "win32" && (child.pid || !facts.closed)) {
+      await this.stopActiveProcess(child, facts);
+      return;
+    }
     if (child && facts && !facts.closed) {
-      if (process.platform === "win32" || boundary.ownedProcessGroup) {
+      if (boundary.ownedProcessGroup) {
         let failure: { cause: unknown } | undefined;
         const detail = await terminateCliProcessTree(child, { strictTreeConfirmation: true, timeoutMs: CLAUDE_INTERRUPT_GRACE_MS,
           onFailure: cause => { failure = { cause }; } });
@@ -1833,7 +1841,7 @@ export class ClaudeThreadSession implements ThreadEngineSession {
     }
   }
 
-  /** 共用停止任务；只有根尚未关闭时才重试，根关闭不能覆盖进程树停止失败。 */
+  /** 共用停止任务；显式重试依据原进程身份核验，根关闭仍须确认后代退出。 */
   private async interruptWithReason(turnId: TurnId, reason: ClaudeKillReason): Promise<boolean> {
     const active = this.active;
     if (!active) return false;
@@ -1846,49 +1854,77 @@ export class ClaudeThreadSession implements ThreadEngineSession {
     active.manualInterruptError ??= createClaudeManualInterruptError();
     boundary.cancellation ??= active.manualInterruptError;
     active.killReason = active.killReason ?? reason;
-    if (boundary.stopFailed && !boundary.facts.closed) { boundary.stopping = null; boundary.stopFailed = false; }
+    if (boundary.stopFailed && (!boundary.facts.closed || process.platform === "win32")) {
+      boundary.stopping = null;
+      boundary.stopFailed = false;
+    }
     try { await (boundary.stopping ??= this.stopActiveProcess(active.child, boundary.facts)); }
     catch (error) { boundary.stopFailed = true; throw error; }
     return true;
   }
 
-  /** 已交付结果后，Windows 终止遇到根退出竞态时用独立的进程事实重新核验。 */
-  private async stopCompletedProcess(child: ChildProcessWithoutNullStreams, facts: ClaudeChildFacts, onVerified: (detail: string) => void): Promise<void> {
+  /** Windows 快照固定原根身份并保留后代；身份缺失时显式失败，重试继续核验。 */
+  private async stopActiveProcess(child: ChildProcessWithoutNullStreams, facts: ClaudeChildFacts, onVerified?: (detail: string) => void): Promise<void> {
     const pid = child.pid;
-    if (process.platform !== "win32" || !pid) return this.stopActiveProcess(child, facts);
+    if (process.platform !== "win32" || !pid) return this.terminateActiveProcess(child, facts);
+    const boundary = this.sendBoundary?.child === child ? this.sendBoundary : null;
+    const snapshot = boundary?.windowsStopSnapshot;
     let before: ClaudeWindowsProcess[];
-    try { before = await readClaudeWindowsProcessSnapshot(); }
+    try { before = snapshot?.processes ?? await readClaudeWindowsProcessSnapshot(); }
     catch (cause) {
       const verification = "CLAUDE_POST_RESULT_PROCESS_QUERY_FAILED";
       throw Object.assign(new Error(verification, { cause }), { code: "claude_interrupt_unconfirmed", pid, verification });
     }
     const root = before.find(row => row.pid === pid);
-    if (root && (!root.created || root.parentPid !== process.pid)) {
+    if (!snapshot && root && (!root.created || root.parentPid !== process.pid)) {
       const verification = "CLAUDE_POST_RESULT_PROCESS_IDENTITY_INVALID";
       throw Object.assign(new Error(verification), { code: "claude_interrupt_unconfirmed", pid, verification });
     }
+    const originalRoot = snapshot?.root ?? { pid, parentPid: process.pid, created: root?.created ?? 0 };
+    const known = claudeWindowsDescendants(before, [originalRoot]);
+    if (!snapshot && known.some(row => !row.created)) {
+      const verification = "CLAUDE_POST_RESULT_PROCESS_IDENTITY_INVALID";
+      throw Object.assign(new Error(verification), { code: "claude_interrupt_unconfirmed", pid, verification });
+    }
+    if (boundary) boundary.windowsStopSnapshot = { root: originalRoot, processes: before };
     const rootGone = "process tree termination is unconfirmed: root already exited";
     try {
-      if (!root) throw Object.assign(new Error(`Claude 进程树终止未确认：${rootGone}`), { detail: rootGone });
-      await this.stopActiveProcess(child, facts);
+      if (!root || facts.closed) throw Object.assign(new Error(`Claude 进程树终止未确认：${rootGone}`), { detail: rootGone });
+      await this.terminateActiveProcess(child, facts);
     } catch (error) {
       if (!(error instanceof Error) || !("detail" in error) ||
-        (error.detail !== "taskkill exit code=255" && error.detail !== rootGone)) throw error;
+        (error.detail !== "taskkill exit code=128" && error.detail !== "taskkill exit code=255" && error.detail !== rootGone)) throw error;
       try {
         if (!facts.closed && !await waitForClaudeTurnClose(facts.close.then(() => undefined), CLAUDE_INTERRUPT_GRACE_MS)) {
           throw new Error("CLAUDE_POST_RESULT_CLOSE_UNCONFIRMED");
         }
-        const originalRoot = { pid, created: root?.created ?? 0 };
-        const known = claudeWindowsDescendants(before, [originalRoot]);
         const after = await readClaudeWindowsProcessSnapshot();
         const afterByPid = new Map(after.map(row => [row.pid, row]));
+        let knownRemaining = false;
         const exitedParents = [originalRoot, ...known].map(row => {
+          if (row.reusedAt !== undefined) return row;
           const current = afterByPid.get(row.pid);
           if (!current) return row;
-          if (!row.created || current.created <= row.created) throw new Error("CLAUDE_POST_RESULT_DESCENDANTS_REMAIN");
+          // 原根首次已缺失且 close 已确认，同 PID 再出现时保存复用时间上界。
+          if (!row.created && row !== originalRoot || current.created <= row.created) {
+            knownRemaining = true;
+            return row;
+          }
           return { ...row, reusedAt: current.created };
         });
-        if (claudeWindowsDescendants(after, exitedParents).length) {
+        const remaining = claudeWindowsDescendants(after, exitedParents);
+        if (boundary) boundary.windowsStopSnapshot = {
+          root: exitedParents[0]!,
+          processes: [
+            ...before.map(row => ({ ...row, reusedAt: exitedParents.find(parent => parent.pid === row.pid
+              && parent.created === row.created && parent.parentPid === row.parentPid)?.reusedAt })),
+            ...remaining.filter(row => !before.some(known => known.pid === row.pid && known.created === row.created)),
+          ],
+        };
+        if (remaining.some(row => !row.created)) {
+          throw new Error("CLAUDE_POST_RESULT_PROCESS_IDENTITY_INVALID");
+        }
+        if (knownRemaining || remaining.length) {
           throw new Error("CLAUDE_POST_RESULT_DESCENDANTS_REMAIN");
         }
       } catch (verificationError) {
@@ -1899,12 +1935,17 @@ export class ClaudeThreadSession implements ThreadEngineSession {
             ? verificationError.message : "CLAUDE_POST_RESULT_PROCESS_QUERY_FAILED",
         });
       }
-      onVerified(error.detail);
+      if (onVerified) onVerified(error.detail);
+      else this.writeEngineLog("warn", "Claude termination independently confirmed", {
+        code: "CLAUDE_STOP_VERIFIED", requestId: this.promptOwner?.requestId ?? `claude-stop:${child.pid}`,
+        workspaceId: this.opts.workspaceId, threadId: this.opts.threadId, turnId: this.sendBoundary?.turnId,
+        pid: child.pid, detail: error.detail,
+      });
     }
   }
 
   /** 只以进程及 stdio 的关闭事实判断升级信号；输出映射与持久化不属于此等待。 */
-  private async stopActiveProcess(child: ChildProcessWithoutNullStreams, facts: ClaudeChildFacts): Promise<void> {
+  private async terminateActiveProcess(child: ChildProcessWithoutNullStreams, facts: ClaudeChildFacts): Promise<void> {
     if (process.platform === "win32" || (this.sendBoundary?.child === child && this.sendBoundary.ownedProcessGroup)) {
       let failure: { cause: unknown } | undefined;
       const detail = await terminateCliProcessTree(child, {
@@ -2348,7 +2389,7 @@ export class ClaudeThreadSession implements ThreadEngineSession {
     });
     try {
     if (sendBoundary && !this.active) {
-      if (sendBoundary.stopFailed && (!sendBoundary.facts?.closed || process.platform !== "win32")) {
+      if (sendBoundary.stopFailed) {
         sendBoundary.stopping = null;
         sendBoundary.stopFailed = false;
       }
@@ -2722,7 +2763,7 @@ function summarizeClaudePromptPreparationCause(error: unknown): Record<string, u
   };
 }
 
-type ClaudeWindowsProcess = { pid: number; parentPid: number; created: number };
+type ClaudeWindowsProcess = { pid: number; parentPid: number; created: number; reusedAt?: number };
 
 /** 只采集 Windows 进程身份和父子归属，命令行与环境不进入查询结果。 */
 function readClaudeWindowsProcessSnapshot(): Promise<ClaudeWindowsProcess[]> {
@@ -2745,17 +2786,17 @@ function readClaudeWindowsProcessSnapshot(): Promise<ClaudeWindowsProcess[]> {
   });
 }
 
-/** 已知子进程按原 PID 和创建时间验证，根退出后仍保留可识别的后代。 */
+/** 区分各代后代；未知根不预先去重，保留实际关联节点供调用方拒绝确认停止。 */
 function claudeWindowsDescendants(rows: ClaudeWindowsProcess[], roots: Array<{ pid: number; created: number; reusedAt?: number }>): ClaudeWindowsProcess[] {
   const result: ClaudeWindowsProcess[] = [];
-  const visited = new Set(roots.map(root => root.pid));
+  const visited = new Set(roots.filter(root => root.created).map(root => `${root.pid}:${root.created}`));
   const queue = [...roots];
   for (const parent of queue) for (const row of rows) {
-    if (row.parentPid !== parent.pid || visited.has(row.pid)) continue;
-    if (!row.created) throw new Error("CLAUDE_POST_RESULT_PROCESS_IDENTITY_INVALID");
+    const identity = `${row.pid}:${row.created}`;
+    if (row.parentPid !== parent.pid || visited.has(identity)) continue;
     // ParentProcessId 只保留数字；通过两代创建时间限制旧进程可拥有的子进程。
-    if (row.created < parent.created || parent.reusedAt !== undefined && row.created > parent.reusedAt) continue;
-    visited.add(row.pid);
+    if (row.created && (row.created < parent.created || parent.reusedAt !== undefined && row.created > parent.reusedAt)) continue;
+    visited.add(identity);
     result.push(row);
     queue.push(row);
   }
