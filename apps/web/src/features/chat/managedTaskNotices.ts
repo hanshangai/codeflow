@@ -4,6 +4,17 @@ const COMPLETED_NOTICE_MS = 3_000;
 
 type MonitoredTask = { noticeId: string; status: string; exitedAt: number | null; succeeded: boolean };
 
+/** 仅合并同一回合、同一进程的已记录失败，其他任务和错误继续各自显示。 */
+export function isDuplicateManagedTaskFailure(
+  task: { serviceId: string; status: string; exitedAt: number | null; succeeded: boolean; progress?: { turnId?: string | null } | null },
+  items: readonly { kind: string; type?: string; code?: string; turnId?: string; text?: string }[],
+): boolean {
+  if (task.exitedAt == null || task.succeeded || task.status === "stopped" || !task.progress?.turnId) return false;
+  const prefix = `错误：后台任务「${task.serviceId}」运行失败（`;
+  return items.some(item => item.kind === "systemMessage" && item.type === "error" && item.code === "MANAGED_TURN_TASK_FAILED"
+    && item.turnId === task.progress?.turnId && item.text?.startsWith(prefix));
+}
+
 /** 只为成功退出的任务计算提示到期时间。 */
 function expiresAt(task: MonitoredTask): number | null {
   return task.status === "exited" && task.succeeded && task.exitedAt !== null

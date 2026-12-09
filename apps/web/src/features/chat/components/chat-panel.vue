@@ -35,7 +35,7 @@ import RollbackConfirmModal from "./rollback-confirm-modal.vue";
 import { prepareConversationItemsForDisplay } from "../../messages/prepareConversationItems";
 import { dismissedSystemMessageIds, dismissSystemMessage } from "../../messages/dismissedSystemMessages";
 import { canLoadMoreHistoryOnUnscrollableWheel, canLoadMoreHistoryOnUserScroll, shouldAutofillInitialHistory } from "../historyLoadPolicy";
-import { useManagedTaskNotices } from "../managedTaskNotices";
+import { isDuplicateManagedTaskFailure, useManagedTaskNotices } from "../managedTaskNotices";
 import PendingInteractionStack from "./pending-interaction-stack.vue";
 import IconClaude from "../../../shared/icons/IconClaude.vue";
 import IconCodex from "../../../shared/icons/IconCodex.vue";
@@ -697,7 +697,9 @@ const monitoredTasks = computed(() => {
     succeeded: item.progress?.outcome === "completed" || (item.progress?.outcome == null && item.exitCode === 0),
   }));
 });
-const { visible: visibleMonitoredTasks, dismiss: dismissMonitoredTask } = useManagedTaskNotices(() => monitoredTasks.value);
+const { visible: taskNotices, dismiss: dismissMonitoredTask } = useManagedTaskNotices(() => monitoredTasks.value);
+const visibleMonitoredTasks = computed(() => taskNotices.value.filter(task =>
+  !isDuplicateManagedTaskFailure(task, conversation.value?.items ?? [])));
 const hasLiveMonitoredTasks = computed(() => monitoredTasks.value.some(item => item.exitedAt == null));
 const managedServicesPanelVisible = computed(() => managedServicesVisible.value && managedServiceCount.value > 0);
 const managedServicesRefreshTick = computed(() => managedServicesState.value.refreshTick);
