@@ -48,6 +48,9 @@ function isRowInProgress(row: TodolistRow): boolean {
   return isConversationRunning.value && row.statusColor === "blue";
 }
 
+/** 只有确实存在执行中的步骤时任务图标才呼吸，避免计划完成后仍显示活动。 */
+const hasInProgressTaskStep = computed(() => Boolean(todolist.value?.rows.some((row) => isRowInProgress(row))));
+
 function toggleExpanded(): void {
   expanded.value = !expanded.value;
   if (expanded.value) {
@@ -94,7 +97,7 @@ onBeforeUnmount(() => {
       aria-label="切换任务"
       @click="toggleExpanded"
      data-analytics-event="todolist_bar_toggle_expanded">
-      <UnorderedListOutlined class="todolist-bar__chip-icon" />
+      <UnorderedListOutlined class="todolist-bar__chip-icon" :class="{ 'agent-icon-breathe': hasInProgressTaskStep }" />
       <span class="todolist-bar__chip-progress">{{ summary }}</span>
       <span class="todolist-bar__chip-toggle"><CaretDownOutlined v-if="expanded" /><CaretUpOutlined v-else /></span>
     </button>

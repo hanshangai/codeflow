@@ -603,6 +603,22 @@
   color: inherit;
 }
 
+/* 工具栏任务/进程图标共用呼吸灯动画；用户偏好减少动态时保持静态。 */
+@keyframes agent-icon-breathe {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+.agent-icon-breathe {
+  animation: agent-icon-breathe 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-icon-breathe {
+    animation: none;
+  }
+}
+
 .fc-bar__chip-count {
   padding: 0;
   background: transparent;
