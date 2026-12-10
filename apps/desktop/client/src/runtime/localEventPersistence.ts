@@ -156,6 +156,13 @@ export function createLocalEventPipeline(input: {
   let scheduled: ReturnType<typeof setImmediate> | undefined;
   let closing = false, totalEvents = 0, totalBytes = 0;
 
+  /** 保留拒绝时的积压量及事件归属，诊断只包含元数据。 */
+  const capacityError = (workspaceId: string, threadId: string, turnId: string | null, eventBytes?: number) =>
+    Object.assign(new Error("LOCAL_EVENT_PIPELINE_CAPACITY_EXCEEDED"), {
+      code: "LOCAL_EVENT_PIPELINE_CAPACITY_EXCEEDED", workspaceId, threadId, turnId,
+      pendingEvents: totalEvents, pendingBytes: totalBytes, eventBytes,
+    });
+
   /** 发布后解除同回合顺序尾链；原批次仍持有确认，flush/close等待完整done。 */
   const run = async (item: PipelineBatch, onPublished?: () => void): Promise<void> => {
     let receipt: LocalEventCommitReceipt | undefined, indexesCompleted = false;
@@ -255,6 +262,8 @@ export function createLocalEventPipeline(input: {
       });
     },
     /** 启动恢复必须使用耐久原batchId和原载荷，不能为已提交事件重新分号。 */
+    canRecover(): boolean { return !closing && queued.size === 0 && pending.size === 0; },
+    /** 恢复旧批次前保持原有全局空闲约束。 */
     async recover(batch: LocalEventBatch): Promise<void> {
       if (closing || queued.size || pending.size) throw new Error("LOCAL_EVENT_RECOVERY_NOT_IDLE");
       const bytes = Buffer.byteLength(JSON.stringify(batch), "utf8");
@@ -273,11 +282,11 @@ export function createLocalEventPipeline(input: {
       if (failures.has(workspaceId)) throw failures.get(workspaceId);
       const remainingBytes = MAX_PIPELINE_BYTES - totalBytes;
       if (totalEvents >= 8192 || remainingBytes <= 0 || oversizedEventText(message, remainingBytes)) {
-        throw new Error("LOCAL_EVENT_PIPELINE_CAPACITY_EXCEEDED");
+        throw capacityError(workspaceId, message.event.threadId, turnId);
       }
       const snapshot = structuredClone(message);
       const bytes = Buffer.byteLength(JSON.stringify(snapshot), "utf8");
-      if (bytes > remainingBytes) throw new Error("LOCAL_EVENT_PIPELINE_CAPACITY_EXCEEDED");
+      if (bytes > remainingBytes) throw capacityError(workspaceId, message.event.threadId, turnId, bytes);
       const key = JSON.stringify([workspaceId, snapshot.event.threadId, turnId, ownerGeneration]);
       let item = queued.get(key);
       if (item && (item.batch.events.length >= 64

@@ -68,6 +68,7 @@ async function fixture(t: TestContext, hooks: {
   processSnapshots?: Array<Array<{ pid: number; parentPid: number; created: number }> | Error>;
   processSnapshotDurationMs?: number;
   flush?: () => Promise<void>;
+  waitForEventCapacity?: () => Promise<void> | undefined;
   withLegacyDatabase?: <T>(requestId: string, operation: () => T) => Promise<T>;
   onSessionId?: () => void;
   threadId?: string;
@@ -120,6 +121,7 @@ async function fixture(t: TestContext, hooks: {
     workspacePath: root, workspaceId: "stdout-probe:workspace", threadId: hooks.threadId ?? "stdout-thread", initialSessionId: null,
     onEngineProcessSnapshot: () => false, onSessionId: hooks.onSessionId ?? (() => {}),
     withLegacyDatabase: hooks.withLegacyDatabase,
+    waitForEventCapacity: hooks.waitForEventCapacity,
     writeWorkspaceLog(_workspaceId, entry) { logs.push(entry); },
     hasConfiguredProviderCredentials: () => true,
     readProviderCredentials: () => ({ apiKey: "synthetic-test-key", baseUrl: "http://invalid.local" }),
@@ -579,6 +581,7 @@ test("五路Claude持续输出超过管线容量时等待慢存储，恢复后�
     sessions.push(await fixture(t, { threadId,
       raw: event => pipeline.enqueue({ t: "raw.event", event }, "stdout-turn", 1),
       conversation: event => pipeline.enqueue({ t: "conversation.event", event }, "stdout-turn", 1),
+      waitForEventCapacity: () => pipeline.waitForCapacity("stdout-probe:workspace"),
       flush: () => { flushing.add(threadId); if (flushing.size === 5) allFlushing(); return pipeline.flush("stdout-probe:workspace", threadId); },
     }));
   }
@@ -652,6 +655,23 @@ test("Claude stdout 单 chunk 有界处理，close 等待已接收行且保持 r
   assert.equal(result.ok, true);
   assert.equal(f.raw.length, 7);
   assert.deepEqual(f.events, ["raw:0", "canonical:0", "raw:1", "canonical:1", "raw:2", "canonical:2", "raw:3", "canonical:3", "raw:4", "canonical:4", "raw:5", "canonical:5", "raw:result"]);
+});
+
+test("Claude 等待事件管道容量后按原顺序保存输出与 EOF", async t => {
+  let release!: () => void;
+  let waiting = true;
+  const capacity = new Promise<void>(resolve => { release = () => { waiting = false; resolve(); }; });
+  const f = await fixture(t, { waitForEventCapacity: () => waiting ? capacity : undefined });
+  try {
+    f.child.stdout.write(output(2));
+    f.child.close();
+    await nextTick();
+    await nextTick();
+    assert.deepEqual(f.events, []);
+    assert.equal(f.isSettled(), false);
+  } finally { release(); }
+  assert.equal((await f.outcome).ok, true);
+  assert.deepEqual(f.events, ["raw:0", "canonical:0", "raw:1", "canonical:1", "raw:result"]);
 });
 
 for (const lineCostMs of [5, 9]) {

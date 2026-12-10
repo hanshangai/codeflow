@@ -25,7 +25,7 @@ import type { ClientDb } from "../db/clientDb.js";
 import type { OrchGateEvaluationRunRepo } from "../db/repos/orchGateEvaluationRunRepo.js";
 import type { ThreadStore } from "../threads/threadStore.js";
 import type { ThreadSessionManager } from "../engines/threadSessionManager.js";
-import type { HostToolExecutionResult, TurnTimeoutPolicy } from "../engines/threadSession.js";
+import { ThreadEventFlushError, type HostToolExecutionResult, type TurnTimeoutPolicy } from "../engines/threadSession.js";
 import { assertClientReasoningEffortSupported } from "../engines/engineModelCapabilities.js";
 import { emitTurnTerminalWithAssistantReconcile } from "../engines/turnTerminalEmitter.js";
 
@@ -94,6 +94,8 @@ type AiGateEvaluationDeps = {
   timeoutPolicy: TurnTimeoutPolicy;
   emitConversation: (event: ConversationEventInput) => void;
   emitRaw: (event: RawEngineEventInput) => void;
+  flushLocalEvents?: (workspaceId: WorkspaceId, threadId: ThreadId) => Promise<void>;
+  waitForEventCapacity?: (workspaceId: WorkspaceId) => Promise<void> | undefined;
   createPromptSnapshot: (input: Omit<NodePromptSnapshot, "id" | "instanceId" | "nodeId" | "attemptNo" | "createdAt"> & { renderedInputPreview: string }) => NodePromptSnapshot;
   emitEvent: (type: AiGateEvaluationEventType, payload: Record<string, unknown>) => void;
 };
@@ -135,6 +137,23 @@ export class AiGateEvaluationService {
   /** 门禁仓储和调用方数据库回调共用同步短段，模型执行不持许可。 */
   private async withDatabase<T>(operation: () => T): Promise<T> {
     return this.deps.withLegacyDatabase ? this.deps.withLegacyDatabase("ai-gate-evaluation", operation) : operation();
+  }
+
+  /** 门禁输出和终态复用同一工作区事件管道确认。 */
+  private async flushEvents(workspaceId: WorkspaceId, threadId: ThreadId): Promise<void> {
+    try { await this.deps.flushLocalEvents?.(workspaceId, threadId); }
+    catch (error) { throw new ThreadEventFlushError([error]); }
+  }
+
+  /** 容量失败必须保留给门禁调用方，不能继续提交新的回合事件。 */
+  private async waitForEventCapacity(workspaceId: WorkspaceId): Promise<void> {
+    try { await this.deps.waitForEventCapacity?.(workspaceId); }
+    catch (error) { throw new ThreadEventFlushError([error]); }
+  }
+
+  private emitConversation(event: ConversationEventInput): void {
+    try { this.deps.emitConversation(event); }
+    catch (error) { throw new ThreadEventFlushError([error]); }
   }
 
   /** 重启后收敛无法确认所有权的运行，要求后续人工重新评估。 */
@@ -362,27 +381,34 @@ export class AiGateEvaluationService {
 
     let submitted: GateResult[] | null = null;
     const createdAt = Date.now();
-    this.deps.emitConversation({
+    try {
+      await this.waitForEventCapacity(input.workspaceId);
+      this.emitConversation({
       ts: createdAt,
       workspaceId: input.workspaceId,
       threadId,
       engine: input.engine,
       type: "turn.started",
       payload: { turnId },
-    });
-    this.deps.emitConversation({
+      });
+      this.emitConversation({
       ts: createdAt + 1,
       workspaceId: input.workspaceId,
       threadId,
       engine: input.engine,
       type: "item.userMessage.created",
       payload: { turnId, itemId: userItemId, text: userMessage },
-    });
+      });
+    } catch (error) {
+      if (error instanceof ThreadEventFlushError) throw error;
+      throw new ThreadEventFlushError([error]);
+    }
 
     try {
       if (await this.withDatabase(() => session.resolvePlatformToolTransport(toolRegistry, "required")) !== "native-dynamic") {
         throw this.createError(input, "AI_GATE_TOOL_UNSUPPORTED", "当前提供商不支持 AI 门禁所需的真实 Host 工具", evaluationCallId, threadId, turnId, snapshot.id);
       }
+      let providerTerminal: ConversationEventInput | null = null;
       await session.sendMessage(
         {
           turnId,
@@ -436,26 +462,36 @@ export class AiGateEvaluationService {
               || event.type === "item.agentMessage.delta"
               || event.type === "item.agentMessage.snapshot"
             ) return;
-            this.deps.emitConversation(event);
+            if (event.type === "turn.completed" || event.type === "turn.error") {
+              if (submitted && event.type === "turn.error") return;
+              if (!providerTerminal) providerTerminal = event;
+              return;
+            }
+            this.emitConversation(event);
           },
-          raw: (event) => this.deps.emitRaw(event),
+          raw: (event) => {
+            try { this.deps.emitRaw(event); }
+            catch (error) { throw new ThreadEventFlushError([error]); }
+          },
+          flush: () => this.flushEvents(input.workspaceId, threadId),
         },
       );
+      await this.flushEvents(input.workspaceId, threadId);
       if (!submitted) throw this.createError(input, "AI_GATE_RESULT_NOT_SUBMITTED", `模型未调用 ${AI_GATE_TOOL_ID} 提交结果`, evaluationCallId, threadId, turnId, snapshot.id);
-      await emitTurnTerminalWithAssistantReconcile({
-        session,
-        turnId,
-        outcome: "completed",
-        emitConversation: this.deps.emitConversation,
-        buildTerminalEvent: (latestAssistantText) => ({
-          ts: Date.now(),
-          workspaceId: input.workspaceId,
-          threadId,
-          engine: input.engine,
-          type: "turn.completed",
-          payload: { turnId, result: { text: latestAssistantText ?? "" } },
+      await this.waitForEventCapacity(input.workspaceId);
+      const completion = (await this.withDatabase(() => this.deps.gateRuns.get(input.evaluationRunId)));
+      if (!completion || completion.status !== "running" || completion.activeCallId !== evaluationCallId) {
+        throw this.createError(input, "AI_GATE_CALL_FENCED", "AI 门禁调用已取消或已被其他调用接管", evaluationCallId, threadId, turnId, snapshot.id);
+      }
+      if (providerTerminal) this.emitConversation(providerTerminal);
+      else await emitTurnTerminalWithAssistantReconcile({
+        session, turnId, outcome: "completed", emitConversation: event => this.emitConversation(event),
+        buildTerminalEvent: latestAssistantText => ({
+          ts: Date.now(), workspaceId: input.workspaceId, threadId, engine: input.engine,
+          type: "turn.completed", payload: { turnId, result: { text: latestAssistantText ?? "" } },
         }),
       });
+      await this.flushEvents(input.workspaceId, threadId);
       const results: GateResult[] = submitted;
       (await this.withDatabase(() => this.updateRun(input.evaluationRunId, { status: "completed", activeCallId: evaluationCallId, activeThreadId: threadId, activeTurnId: turnId, promptSnapshotId: snapshot.id, resultsJson: JSON.stringify(results), finishedAt: Date.now() })));
       (await this.withDatabase(() => this.deps.emitEvent("orchestration.gateEvaluationCompleted", {
@@ -476,27 +512,35 @@ export class AiGateEvaluationService {
       })));
       return { evaluationRunId: input.evaluationRunId, evaluationCallId, results, threadId, turnId, promptSnapshotId: snapshot.id };
     } catch (error) {
-      await emitTurnTerminalWithAssistantReconcile({
-        session,
-        turnId,
-        outcome: "error",
-        emitConversation: this.deps.emitConversation,
-        buildTerminalEvent: () => createTurnErrorEventInput({
-          workspaceId: input.workspaceId,
-          threadId,
-          engine: input.engine,
+      if (error instanceof ThreadEventFlushError) throw error;
+      const current = await this.withDatabase(() => this.deps.gateRuns.get(input.evaluationRunId));
+      const cancelled = current?.status === "cancelled"
+        || Boolean(error && typeof error === "object" && (error as { terminationKind?: unknown }).terminationKind === "manual_interrupt");
+      // 取消路径已持有回合终态，迟到的门禁调用只收敛门禁状态。
+      if (!cancelled) {
+        await emitTurnTerminalWithAssistantReconcile({
+          session,
           turnId,
-          error: error instanceof Error ? error.message : String(error),
-          terminationKind: "error",
-        }),
-      });
-      const cancelled = Boolean(error && typeof error === "object" && (error as { terminationKind?: unknown }).terminationKind === "manual_interrupt");
-      const normalized = error instanceof AiGateEvaluationError
-        ? error
-        : this.createError(input, cancelled ? "AI_GATE_CANCELLED" : "AI_GATE_ENGINE_UNAVAILABLE", error instanceof Error ? error.message : String(error), evaluationCallId, threadId, turnId, snapshot.id);
+          outcome: "error",
+          emitConversation: event => this.emitConversation(event),
+          buildTerminalEvent: () => createTurnErrorEventInput({
+            workspaceId: input.workspaceId,
+            threadId,
+            engine: input.engine,
+            turnId,
+            error: error instanceof Error ? error.message : String(error),
+            terminationKind: "error",
+          }),
+        });
+        await this.flushEvents(input.workspaceId, threadId);
+      }
+      const normalized = cancelled
+        ? this.createError(input, "AI_GATE_CANCELLED", "AI 门禁评估已取消", evaluationCallId, threadId, turnId, snapshot.id)
+        : error instanceof AiGateEvaluationError
+          ? error
+          : this.createError(input, "AI_GATE_ENGINE_UNAVAILABLE", error instanceof Error ? error.message : String(error), evaluationCallId, threadId, turnId, snapshot.id);
       const isFinalAttempt = retryOrdinal + 1 >= MAX_CALL_ATTEMPTS;
       if (normalized.code === "AI_GATE_CANCELLED" || isFinalAttempt) {
-        const current = (await this.withDatabase(() => this.deps.gateRuns.get(input.evaluationRunId)));
         if (current && current.status === "cancelled" && normalized.code === "AI_GATE_CANCELLED") {
           // 取消方已经完成 fencing；迟到的 turn 只保留取消语义，不再覆盖终态。
         } else if (current && !(await this.withDatabase(() => this.deps.gateRuns.updateCas(input.evaluationRunId, current.statusVersion, { status: normalized.code === "AI_GATE_CANCELLED" ? "cancelled" : "failed", activeCallId: null, activeThreadId: null, activeTurnId: null, promptSnapshotId: snapshot.id, lastErrorCode: normalized.code, lastError: normalized.message, finishedAt: Date.now() })))) {

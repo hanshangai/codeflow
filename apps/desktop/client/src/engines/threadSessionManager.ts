@@ -180,7 +180,7 @@ export class ThreadSessionManager {
       writeWorkspaceLog: EngineWorkspaceLogWriter;
       threads: ThreadStore;
       withLegacyDatabase?: <T>(requestId: string, operation: () => T) => Promise<T>;
-      /** 持久化背压沿原工作区传给Codex stdout调度，不占用数据库许可。 */
+      /** 两个引擎按工作区等待持久化容量，不占用数据库许可。 */
       waitForEventCapacity?: (workspaceId: WorkspaceId) => Promise<void> | undefined;
       clearPersistedSessionBinding?: (
         threadId: ThreadId,
@@ -265,6 +265,7 @@ export class ThreadSessionManager {
     if (thread.engine === "claude") {
       const created = new ClaudeThreadSession({
         withLegacyDatabase: this.opts.withLegacyDatabase,
+        waitForEventCapacity: () => this.opts.waitForEventCapacity?.(thread.workspaceId),
         writeWorkspaceLog: this.opts.writeWorkspaceLog,
         workspacePath,
         workspaceId: thread.workspaceId,
@@ -453,6 +454,7 @@ export class ThreadSessionManager {
     const session = input.engine === "claude"
       ? new ClaudeThreadSession({
           withLegacyDatabase: this.opts.withLegacyDatabase,
+          waitForEventCapacity: () => this.opts.waitForEventCapacity?.(input.workspaceId),
           writeWorkspaceLog: this.opts.writeWorkspaceLog,
           workspacePath,
           workspaceId: input.workspaceId,

@@ -93,6 +93,34 @@ test("ThreadSessionManager 区分回合存活与追加通道，且不改变未�
   assert.equal(manager.canAppendInput(threadId), true);
 });
 
+test("普通及隔离 Claude 会话沿原工作区接收事件容量等待入口", async () => {
+  const workspaceId = "ws-claude-event-capacity" as WorkspaceId;
+  const threadId = "thread-claude-event-capacity" as ThreadId;
+  const threads = new ThreadStore();
+  const admittedWorkspaces: string[] = [];
+  const manager = new ThreadSessionManager({
+    writeWorkspaceLog: testEngineWorkspaceLog,
+    workspaces: new Map([[workspaceId, "D:/isolated"]]),
+    threads,
+    waitForEventCapacity(candidateWorkspaceId) {
+      admittedWorkspaces.push(candidateWorkspaceId);
+      return undefined;
+    },
+    sessionIdleCleanup: { enabled: false },
+  });
+  const thread = threads.create({ threadId, workspaceId, engine: "claude", title: "capacity" });
+  const normalSession = manager.getOrCreate(thread) as any;
+  const isolated = manager.createIsolatedSession({ sessionKey: "isolated-capacity", workspaceId, engine: "claude", onSessionId() {} });
+  try {
+    assert.equal(normalSession.opts.waitForEventCapacity(), undefined);
+    assert.equal((isolated.session as any).opts.waitForEventCapacity(), undefined);
+    assert.deepEqual(admittedWorkspaces, [workspaceId, workspaceId]);
+  } finally {
+    await isolated.dispose();
+    await manager.stopAndDrain();
+  }
+});
+
 test('builtin owner release disposes isolated sessions exactly once through existing lifecycle', async t => {
   const workspaceId = 'ws-isolated-owner' as WorkspaceId;
   const threads = new ThreadStore(), manager = new ThreadSessionManager({ writeWorkspaceLog: testEngineWorkspaceLog,  workspaces: new Map([[workspaceId, 'D:/isolated']]), threads }) as any;

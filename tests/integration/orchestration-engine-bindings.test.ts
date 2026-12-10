@@ -60,7 +60,8 @@ import { buildKnowledgeAssetReadTools } from "../../apps/desktop/client/src/know
 import { buildKnowledgeChangeTool } from "../../apps/desktop/client/src/knowledge/knowledgeChangeTools.ts";
 import { CodexAppServerWorkspace } from "../../apps/desktop/client/src/engines/codex-app-server/codexAppServerWorkspace.ts";
 import { CodexAppServerThreadSession } from "../../apps/desktop/client/src/engines/codex-app-server/codexAppServerThreadSession.ts";
-import { createLocalEventPersistence } from "../../apps/desktop/client/src/runtime/localEventPersistence.ts";
+import { createLocalEventPersistence, createLocalEventPipeline, type LocalEventMessage } from "../../apps/desktop/client/src/runtime/localEventPersistence.ts";
+import { ThreadEventFlushError } from "../../apps/desktop/client/src/engines/threadSession.ts";
 import { clearActiveThreadTurnIfMatches, resolveTurnErrorIndexScope } from "../../apps/desktop/client/src/app/threadRunningState.ts";
 import { readTurnExecutionOptionsSnapshot } from "../../apps/desktop/client/src/queue/threadQueueExecutionPolicy.ts";
 import { persistOrStageCodexProviderTurn } from "../../apps/desktop/client/src/eventIndex/codexProviderTurnStarted.ts";
@@ -144,14 +145,15 @@ function mockLifecycleLog(t: test.TestContext, db: ReturnType<typeof openClientD
 /** 真实 SQLite 与公开入口；仅隔离外部 provider、事件出口及可控资源释放。 */
 function completionEventFixture(t: test.TestContext, kind: "dag" | "role" | "role-end" | "skip" | "skip-only" = "dag") {
   const root = createTemporaryWorkspace(path.join(os.tmpdir(), "completion-event-"));
-  const db = openClientDb({ dbPath: path.join(root, "client.db") });
-  t.after(() => { t.mock.restoreAll(); db.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  const application = openClientDb({ dbPath: path.join(root, "client.db"), localCanonicalEvents: true });
+  t.after(() => { t.mock.restoreAll(); application.close(); fs.rmSync(root, { recursive: true, force: true }); });
   const role = createRole(), start: WorkflowNode = { id: "start", type: "start", label: "开始", position: { x: 0, y: 0 } },
     node: WorkflowNode = { id: "role", type: "role", roleId: role.id, label: "执行", position: { x: 0, y: 0 } },
     end: WorkflowNode = { id: "end", type: "end", label: "结束", position: { x: 0, y: 0 } };
   const nodes = kind === "dag" ? [start, end] : kind === "role-end" || kind === "skip" ? [node, end] : [node];
   const workflow = createWorkflow(nodes, nodes.length === 2 ? [{ id: "edge", sourceNodeId: nodes[0]!.id, targetNodeId: end.id, conditionBranch: null, dataMappings: [] }] : []);
-  db.workspaces.upsert({ id: workflow.workspaceId, title: "完成事件", path: root });
+  application.workspaces.upsert({ id: workflow.workspaceId, title: "完成事件", path: root });
+  const db = application.forWorkspace(workflow.workspaceId);
   const instance = db.orchInstances.create({ workspaceId: workflow.workspaceId, workflowId: workflow.id, workflowSnapshot: workflow,
     intakeSnapshot: createInstance(role, workflow).intakeSnapshot, assetRuntimeSnapshot: createAssetRuntimeSnapshot(workflow, { roles: [role] }) });
   const broadcasts: string[] = [], logs: any[] = [], order: string[] = [];
@@ -175,10 +177,26 @@ function completionEventFixture(t: test.TestContext, kind: "dag" | "role" | "rol
   let attemptId: string | undefined;
   if (kind === "role" || kind === "role-end") {
     const threadId = "completion-role-thread" as ThreadId;
-    db.threads.create({ id: threadId, workspaceId: workflow.workspaceId, engine: "codex", title: "恢复" });
+    const turnId = "completion-role-turn" as TurnId;
+    const workspaceId = workflow.workspaceId;
+    const workspace = db;
+    workspace.threads.create({ id: threadId, workspaceId, engine: "codex", title: "恢复" });
+    const persistence = createLocalEventPersistence({
+      db: workspace,
+      applyConversation(event) {
+        if (event.type === "turn.started") {
+          workspace.turns.insertStarted({ workspaceId, threadId, turnId, engine: "codex", startedAt: event.ts, startEventSeq: event.seq });
+        } else {
+          workspace.turns.setEnded(turnId, { status: "completed", endedAt: event.ts, endEventSeq: event.seq });
+        }
+      },
+      applyRaw() {},
+    });
+    persistence.persist({ t: "conversation.event", event: { ts: 1, workspaceId, threadId, engine: "codex", type: "turn.started", payload: { turnId } } });
+    persistence.persist({ t: "conversation.event", event: { ts: 2, workspaceId, threadId, engine: "codex", type: "turn.completed", payload: { turnId, result: { responseText: "已完成" } } } });
     const attempt = db.orchNodeAttempts.begin({ instanceId: instance.id, nodeId: node.id });
     attemptId = attempt.id;
-    db.orchNodeAttempts.bindExecution(attempt.id, threadId, "completion-role-turn");
+    db.orchNodeAttempts.bindExecution(attempt.id, threadId, turnId);
     db.orchNodeAttempts.saveResponseText(attempt.id, "已完成");
     db.orchNodeAttempts.submit(attempt.id, createTextFinalAnswer("已完成"));
     const latest = db.orchInstances.get(instance.id)!;
@@ -3927,7 +3945,7 @@ test("实际 provider unexpected close 沿原编排消费写唯一 turn.error �
   // 执行原主入口索引函数，避免测试自行重写 turn 终态写库规则。
   const source = fs.readFileSync(new URL("../../apps/desktop/client/src/index.ts", import.meta.url), "utf8");
   const ast = ts.createSourceFile("index.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-  const names = new Set(["createEventIndexRuntime", "applyTurnIndexEvent", "applyPendingCodexProviderTurnMapping", "ensureTerminalTurnRow", "cleanupPendingTools"]);
+  const names = new Set(["createEventIndexRuntime", "applyTurnIndexEvent", "applyPendingCodexProviderTurnMapping", "ensureTerminalTurnRow", "cleanupPendingTools", "queueThreadCompletionHook"]);
   const code = ast.statements.filter(statement => ts.isFunctionDeclaration(statement) && names.has(statement.name?.text ?? ""))
     .map(statement => statement.getText(ast)).join("\n");
   const indexContext: Record<string, any> = {
@@ -3971,7 +3989,8 @@ test("实际 provider unexpected close 沿原编排消费写唯一 turn.error �
     assert.ok(drive);
     (workspace as any).handleChildClose(child, 1, 1, null);
     let settled = false;
-    void drive.then(() => { settled = true; });
+    const markSettled = () => { settled = true; };
+    void drive.then(markSettled, markSettled);
     for (let attempt = 0; attempt < 50 && !settled; attempt += 1) await nextTimerTick();
     assert.equal(settled, true, "原编排消费者必须结算真实进程失败");
     await drive;
@@ -3995,7 +4014,7 @@ test("实际 provider unexpected close 沿原编排消费写唯一 turn.error �
     assert.deepEqual(requests, ["thread/start", "turn/start"]);
   } finally {
     for (const session of sessions) (session as any).active?.reject(Object.assign(new Error("test cleanup"), { terminationKind: "error" }));
-    if (drive) await drive;
+    if (drive) await Promise.allSettled([drive]);
   }
 });
 
@@ -4064,6 +4083,34 @@ test("executeSubThread keeps the turn completed when runtime.submitNodeResult is
   const threadRecords: Array<Record<string, unknown>> = [];
   const conversationEvents: Array<Record<string, unknown>> = [];
   const flushTerminalCounts: number[] = [];
+  const persistedTypes: string[] = [];
+  let terminalIndexed = false;
+  let releaseTerminal!: () => void, terminalSubmitted!: () => void;
+  const terminalGate = new Promise<void>(resolve => { releaseTerminal = resolve; });
+  const terminalSubmission = new Promise<void>(resolve => { terminalSubmitted = resolve; });
+  let seq = 0;
+  const pipeline = createLocalEventPipeline({
+    writer: {
+      async submit(batch) {
+        if (batch.events.some(message => message.t === "conversation.event" && message.event.type === "turn.completed")) {
+          terminalSubmitted();
+          await terminalGate;
+        }
+        const messages = batch.events.map(message => ({ ...message, event: { ...message.event, schema: 1, seq: ++seq } })) as LocalEventMessage[];
+        return { batchId: batch.batchId, digest: "test", messages, indexedCount: 0, indexedThroughSeq: 0 };
+      },
+      async completeIndexes(_workspaceId, _batchId, count) { return count; },
+      async withLegacyDatabase(_requestId, operation) { return operation(); },
+      failIndexes(_workspaceId, _batchId, cause) { throw cause; },
+    },
+    apply(message) {
+      if (message.t === "conversation.event" && message.event.type === "turn.completed") terminalIndexed = true;
+    },
+    publish(message) {
+      if (message.t === "conversation.event") persistedTypes.push(message.event.type);
+    },
+    onFailure(error) { assert.fail(String(error)); },
+  });
 
   const engine = new OrchestrationEngine({
     db: {
@@ -4109,7 +4156,7 @@ test("executeSubThread keeps the turn completed when runtime.submitNodeResult is
           return [];
         },
       },
-      turns: createActiveTurnProbeStub(),
+      turns: { get: () => terminalIndexed ? { status: "completed" } : { status: "started" } },
     } as any,
     threads: {
       create(input: { threadId: ThreadId; workspaceId: string; engine: EngineType; title: string }) {
@@ -4117,6 +4164,7 @@ test("executeSubThread keeps the turn completed when runtime.submitNodeResult is
       },
     } as any,
     sessions: {
+      async interrupt() { return true; },
       getOrCreate() {
         return {
           resolvePlatformToolTransport() {
@@ -4178,15 +4226,16 @@ test("executeSubThread keeps the turn completed when runtime.submitNodeResult is
       startupTimeoutMs: 1_000,
       engineIdleTimeoutMs: 1_000,
     },
-    emitConversation(event: Record<string, unknown>) {
+    emitConversation(event) {
       conversationEvents.push(event);
+      pipeline.enqueue({ t: "conversation.event", event }, null, 1);
     },
     emitRaw() {},
     async flushLocalEvents(workspaceId: string, threadId: string) {
       assert.equal(workspaceId, workflow.workspaceId);
       assert.ok(threadId);
-      flushTerminalCounts.push(conversationEvents.filter(event =>
-        event.type === "turn.completed" || event.type === "turn.error").length);
+      await pipeline.flush(workspaceId, threadId);
+      flushTerminalCounts.push(persistedTypes.filter(type => type === "turn.completed" || type === "turn.error").length);
     },
   });
   bindSingleInstanceRepo(engine, instance);
@@ -4253,7 +4302,7 @@ test("executeSubThread keeps the turn completed when runtime.submitNodeResult is
     toolRegistry: prompt.snapshots.toolRegistry,
   });
 
-  const result = await (engine as any).executeSubThread(
+  const execution = (engine as any).executeSubThread(
     instance,
     workflow.nodes[0],
     role,
@@ -4267,6 +4316,24 @@ test("executeSubThread keeps the turn completed when runtime.submitNodeResult is
       contextWindow: 300000,
     },
   );
+  const interruption: Promise<unknown>[] = [];
+  try {
+    const pending = await Promise.race([
+      terminalSubmission.then(() => true),
+      execution.then(() => false),
+    ]);
+    assert.equal(pending, true);
+    assert.ok(persistedTypes.includes("item.agentMessage.completed"));
+    assert.equal(persistedTypes.includes("turn.completed"), false);
+    const turnId = sentInputs[0]!.turnId as TurnId;
+    const threadId = threadRecords[0]!.id as ThreadId;
+    (engine as any).interruptRunningTurnForCancel(instance, threadId, turnId, interruption);
+    await nextTimerTick();
+    assert.equal(conversationEvents.filter(event => event.type === "turn.error").length, 0);
+  } finally { releaseTerminal(); }
+  const result = await execution;
+  await Promise.all(interruption);
+  await pipeline.close();
 
   assert.equal(sentInputs.length, 1);
   assert.equal(result.finalAnswer.answer.mode, "text");
@@ -4274,7 +4341,7 @@ test("executeSubThread keeps the turn completed when runtime.submitNodeResult is
   const terminalEvents = conversationEvents.filter((event) => event.type === "turn.completed" || event.type === "turn.error");
   assert.equal(terminalEvents.length, 1);
   assert.equal(terminalEvents[0]?.type, "turn.completed");
-  assert.deepEqual(flushTerminalCounts, [0, 1], "先排空引擎输出，再确认平台生成的终态已落盘");
+  assert.deepEqual(flushTerminalCounts, [0, 0, 1], "先排空引擎输出，再确认平台生成的终态已落盘");
 });
 
 test("executeSubThread reuses a Codex thread without requiring frozen capability evidence", async () => {
@@ -14555,6 +14622,46 @@ test("reconcileRecoveredRoleNode fails a persisted accepted Attempt when restart
   assert.ok(orchEvents.some((event) => event.type === "orchestration.nodeFinalizationFailed"));
 });
 
+test("reconcileRecoveredRoleNode waits for the submitted Attempt's own turn terminal", async () => {
+  const { engine, instance } = createExecutionInterruptedRealtimeHarness({});
+  const node = instance.workflowSnapshot.nodes.find(item => item.id === "ui")!;
+  const role = instance.roleSnapshots?.[String(node.roleId)];
+  assert.ok(role);
+  const finalAnswer = createTextFinalAnswer("已提交的节点结果");
+  const attemptId = prepareSubmittedNodeAttempt(engine, instance, node, finalAnswer);
+  const runtime = engine as any;
+  runtime.ctx.db.orchNodeAttempts.get(attemptId).responseText = null;
+  const state = instance.nodeStates.ui;
+  assert.ok(state.threadId);
+  const turnId = "turn-pending-submission" as TurnId;
+  runtime.ctx.db.orchNodeAttempts.bindExecution(attemptId, state.threadId, turnId);
+  let status = "started";
+  let endEventSeq: number | null = null;
+  let finalized = 0;
+  let recoveredOutput: string | undefined;
+  runtime.ctx.db.turns = { get(id: TurnId) {
+    assert.equal(id, turnId);
+    return { turnId, threadId: state.threadId, workspaceId: instance.workspaceId, status, endEventSeq };
+  } };
+  runtime.ctx.db.conversationEvents = { listByThreadFromSeq: () => [{
+    seq: 10, type: "turn.completed", payload: { turnId, result: { responseText: "原回合正文" } },
+  }] };
+  runtime.finalizeRecoveredRoleExecution = async (_instanceId: string, _node: unknown, _instance: unknown, _role: unknown, execution: { rawOutput: string }) => {
+    finalized += 1;
+    recoveredOutput = execution.rawOutput;
+  };
+  await runtime.reconcileRecoveredRoleNode(instance.id, node, instance, role, state);
+  assert.equal(finalized, 0);
+  assert.equal(state.attemptId, attemptId);
+  status = "completed";
+  await runtime.reconcileRecoveredRoleNode(instance.id, node, instance, role, state);
+  assert.equal(finalized, 0);
+  endEventSeq = 10;
+  await runtime.reconcileRecoveredRoleNode(instance.id, node, instance, role, state);
+  assert.equal(finalized, 1);
+  assert.equal(recoveredOutput, "原回合正文");
+});
+
 test("executeConditionNode skips only the unselected branch and preserves shared downstream nodes", async () => {
   const workflow: WorkflowDefinition = {
     id: "wf_condition" as any,
@@ -15066,6 +15173,25 @@ test("stopAndDrain skips queued continuations and blocks new orchestration execu
     /编排引擎正在停止/,
   );
   await assert.rejects(engine.start(instance.id), /编排引擎正在停止/);
+});
+
+test("后台续跑遇到事件落盘失败时保留实例供恢复", async () => {
+  const role = createRole();
+  const workflow = createWorkflow([]);
+  const instance = createInstance(role, workflow);
+  instance.status = "running";
+  const { engine } = createHarness({ liveRole: role });
+  bindSingleInstanceRepo(engine, instance);
+  const storageFailure = new ThreadEventFlushError([new Error("synthetic writer failure")]);
+  let failureHandlerCalls = 0;
+  (engine as any).scheduleDatabaseContinuation(instance.id, async () => { throw storageFailure; }, () => {
+    failureHandlerCalls += 1;
+    instance.status = "failed";
+  });
+  await assert.rejects(engine.waitForInFlightWork(), error => error === storageFailure
+    || (error instanceof AggregateError && error.errors.includes(storageFailure)));
+  assert.equal(failureHandlerCalls, 0);
+  assert.equal(instance.status, "running");
 });
 
 test("start rechecks shutdown after awaiting an existing runtime snapshot", async () => {

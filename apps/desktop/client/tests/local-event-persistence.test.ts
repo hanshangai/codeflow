@@ -463,6 +463,68 @@ test("事件管线接近容量时等待慢写入，确认完成后恢复同步�
   assert.equal(pipeline.waitForCapacity(workspaceId), undefined);
 });
 
+test("事件管线硬容量拒绝保留积压与请求元数据", async t => {
+  const { db } = setup(t);
+  const core = createLocalEventPersistence({ db, applyRaw() {}, applyConversation() {} });
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const pipeline = createLocalEventPipeline({
+    writer: {
+      async submit(batch) { await gate; return core.commitBatch(batch); },
+      async completeIndexes(workspace, batchId, count) { return core.completeBatchIndexes(workspace, batchId, count); },
+      async withLegacyDatabase(_requestId, operation) { return operation(); },
+      failIndexes() {},
+    },
+    apply() {}, async applyBatch() {}, publish() {}, onFailure(error) { assert.fail(String(error)); },
+  });
+  try {
+    for (let index = 0; index < 8_192; index += 1) pipeline.enqueue({ t: "raw.event", event: raw }, "turn-capacity", 1);
+    assert.throws(
+      () => pipeline.enqueue({ t: "raw.event", event: raw }, "turn-capacity", 1),
+      error => error instanceof Error && (error as Error & { code?: string }).code === "LOCAL_EVENT_PIPELINE_CAPACITY_EXCEEDED"
+        && (error as Error & { workspaceId?: string }).workspaceId === workspaceId
+        && (error as Error & { threadId?: string }).threadId === threadId
+        && (error as Error & { turnId?: string }).turnId === "turn-capacity"
+        && (error as Error & { pendingEvents?: number }).pendingEvents === 8_192
+        && typeof (error as Error & { pendingBytes?: number }).pendingBytes === "number",
+    );
+  } finally {
+    release();
+    await pipeline.close();
+  }
+});
+
+test("事件条数很少时仍按 UTF-8 字节高水位等待 Writer", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let published = 0;
+  const pipeline = createLocalEventPipeline({
+    writer: {
+      async submit(batch) {
+        await gate;
+        const messages = batch.events.map((message, index) => ({
+          ...message, event: { ...message.event, schema: 1 as const, seq: index + 1 },
+        }));
+        return { batchId: batch.batchId, digest: "test", messages, indexedCount: messages.length, indexedThroughSeq: messages.length };
+      },
+      async completeIndexes(_workspaceId, _batchId, count) { return count; },
+      async withLegacyDatabase(_requestId, operation) { return operation(); },
+      failIndexes(_workspaceId, _batchId, error) { throw error; },
+    },
+    apply() {}, publish() { published += 1; }, onFailure(error) { assert.fail(String(error)); },
+  });
+  try {
+    pipeline.enqueue({ t: "raw.event", event: { ...raw, data: "载".repeat(11 * 1024 * 1024) } }, null, 1);
+    const waiting = pipeline.waitForCapacity(workspaceId);
+    assert.ok(waiting);
+    assert.equal(published, 0);
+    release();
+    await waiting;
+    assert.equal(published, 1);
+    assert.equal(pipeline.waitForCapacity(workspaceId), undefined);
+  } finally { release(); await pipeline.close(); }
+});
+
 test("容量等待保留所属工作区失败，其他工作区仍可继续", async () => {
   const failure = new Error("capacity-writer-failed");
   const observed: unknown[] = [];

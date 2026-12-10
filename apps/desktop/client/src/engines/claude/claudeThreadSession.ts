@@ -269,6 +269,7 @@ export class ClaudeThreadSession implements ThreadEngineSession {
       hasConfiguredProviderCredentials?: (providerId: EngineModelProviderId) => boolean;
       acquireCredential?: import('../threadSession.js').AcquireEngineCredential;
       withLegacyDatabase?: <T>(requestId: string, operation: () => T) => Promise<T>;
+      waitForEventCapacity?: () => Promise<void> | undefined;
     },
   ) {
     this.sessionId = opts.initialSessionId;
@@ -1272,15 +1273,25 @@ export class ClaudeThreadSession implements ThreadEngineSession {
       if (!stdoutFailure && (stdoutHead < stdoutLines.length || stdoutPaused)) scheduleClaudeStdoutDrain(drainStdoutBatch);
       settleStdoutWaiters();
     };
+    /** Writer 等待占用存储时间，恢复后继续使用原回合剩余超时预算。 */
+    const waitForStdoutPersistence = (pending: Promise<void>): void => {
+      const owner = "claude-event-persistence";
+      timeoutController.pause(owner);
+      const finish = () => {
+        timeoutController.resume(owner);
+        resumeStdoutBatch();
+      };
+      void pending.then(finish, error => {
+        activeTurn.fail(error);
+        finish();
+      });
+    };
     /** 小批次在数据库短许可外等待落盘，让并发provider随存储速度消费输出。 */
     const finishStdoutBatch = (): void => {
       if (!stdoutFailure && !activeTurn.failed && emitters.flush && (unflushedStdoutLines >= 32 || unflushedStdoutBytes >= 256 * 1024)) {
         unflushedStdoutLines = 0;
         unflushedStdoutBytes = 0;
-        void Promise.resolve().then(() => emitters.flush!()).then(resumeStdoutBatch, error => {
-          activeTurn.fail(error);
-          resumeStdoutBatch();
-        });
+        waitForStdoutPersistence(Promise.resolve().then(() => emitters.flush!()));
         return;
       }
       resumeStdoutBatch();
@@ -1289,6 +1300,20 @@ export class ClaudeThreadSession implements ThreadEngineSession {
     const drainStdoutBatch = (deadline: number): void => {
       if (stdoutDraining) return;
       stdoutDraining = true;
+      // 先等 Writer 腾出容量，队首保留在原 FIFO，等待期间不持有数据库许可。
+      if (stdoutHead < stdoutLines.length && !activeTurn.failed) {
+        try {
+          const capacity = this.opts.waitForEventCapacity?.();
+          if (capacity) {
+            waitForStdoutPersistence(capacity);
+            return;
+          }
+        } catch (error) {
+          activeTurn.fail(error);
+          resumeStdoutBatch();
+          return;
+        }
+      }
       const nextSessionId = stdoutHead < stdoutLines.length ? peekDecodedStdout().sessionId : null;
       if (this.opts.withLegacyDatabase && nextSessionId && nextSessionId !== this.sessionId) {
         void this.withDatabase(processStdoutLine).then(finishStdoutBatch, error => {

@@ -128,7 +128,6 @@ import {
   resolveRuntimeRoleExecutionConfigForEngine,
   resolveRuntimeRoleExecutionConfigForStrategy,
 } from "../engines/engineModelCatalogRuntime.js";
-import { emitTurnTerminalWithAssistantReconcile } from "../engines/turnTerminalEmitter.js";
 import { isBinaryFile } from "../fs/fsHelpers.js";
 import { decodeTextBuffer } from "../fs/textEncoding.js";
 import type { WorkspacePathIndex } from "../fs/workspacePathIndexService.js";
@@ -565,6 +564,7 @@ export class OrchestrationEngine {
   private stopping = false;
   private readonly workspaceEngines = new Map<WorkspaceId, OrchestrationEngine>();
   private readonly activeDeliveries = new Map<OrchestrationId, Promise<void>>();
+  private readonly pendingTurnTerminalFlushes = new Map<string, Promise<void>>();
 
   /** 每个后台 owner 固定工作区视图；仅根引擎聚合生命周期，绝不跨 await 切换上下文。 */
   forWorkspace(workspaceId: WorkspaceId): OrchestrationEngine {
@@ -631,6 +631,8 @@ export class OrchestrationEngine {
       timeoutPolicy: ctx.timeoutPolicy,
       emitConversation: ctx.emitConversation,
       emitRaw: ctx.emitRaw,
+      flushLocalEvents: ctx.flushLocalEvents,
+      waitForEventCapacity: ctx.waitForEventCapacity,
       createPromptSnapshot: (input) => this.createPromptSnapshotByInput(input),
       emitEvent: (type, payload) => {
         const instance = this.ctx.db.orchInstances.get(String(payload.instanceId) as OrchestrationId);
@@ -1659,7 +1661,7 @@ export class OrchestrationEngine {
     return pausedNodeIds;
   }
 
-  /** 立即补齐唯一终态，同时把 provider 裁决交给原取消 owner 等待。 */
+  /** 保留已受理的正常终态；其余回合沿原取消入口补齐终态。 */
   private interruptRunningTurnForCancel(instance: OrchestrationInstance, threadId: ThreadId, turnId: TurnId, pending?: Promise<unknown>[]): void {
     const interrupted = Promise.resolve().then(() => this.ctx.sessions.interrupt(threadId, turnId)).then(result => {
       if (result === false && this.ctx.sessions.getActiveTurnId?.(threadId)) {
@@ -1671,20 +1673,67 @@ export class OrchestrationEngine {
       });
     });
     pending?.push(interrupted);
+    const terminalFlush = this.pendingTurnTerminalFlushes.get(this.turnTerminalKey(instance.workspaceId, threadId, turnId));
+    if (terminalFlush) {
+      pending?.push(terminalFlush);
+      return;
+    }
     if (!this.isTurnStillStarted(turnId)) return;
     const endedAt = Date.now();
-    this.ctx.emitConversation(createTurnErrorEventInput({
-      ts: endedAt,
-      workspaceId: instance.workspaceId,
-      threadId,
-      engine: this.ctx.db.threads.get(threadId)?.engine ?? "codex",
-      turnId,
-      error: "turn interrupted",
-      code: MANUAL_TURN_INTERRUPT_CODE,
-      terminationKind: "manual_interrupt",
-    }));
-    // 同步索引已建立终态时保留序号，仅补齐仍未结算的 turn。
+    const terminal = createTurnErrorEventInput({
+      ts: endedAt, workspaceId: instance.workspaceId, threadId,
+      engine: this.ctx.db.threads.get(threadId)?.engine ?? "codex", turnId,
+      error: "turn interrupted", code: MANUAL_TURN_INTERRUPT_CODE, terminationKind: "manual_interrupt",
+    });
+    if (this.ctx.flushLocalEvents) {
+      pending?.push(this.persistTurnTerminal(instance.workspaceId, threadId, turnId, () => true, async () => [terminal]));
+      return;
+    }
+    this.ctx.emitConversation(terminal);
     if (this.isTurnStillStarted(turnId)) this.ctx.db.turns.setEnded(turnId, { status: "error", endedAt, endEventSeq: null });
+  }
+
+  /** 同一 turn 的终态共享一次持久化任务，写失败仍由调用方原始 owner 收口。 */
+  private async persistTurnTerminal(
+    workspaceId: WorkspaceId,
+    threadId: ThreadId,
+    turnId: TurnId,
+    isOwner: () => boolean,
+    buildEvents: () => Promise<ConversationEventInput[]>,
+  ): Promise<void> {
+    const key = this.turnTerminalKey(workspaceId, threadId, turnId);
+    const existing = this.pendingTurnTerminalFlushes.get(key);
+    if (existing) return await existing;
+    let admitted = false;
+    const work = Promise.resolve().then(async () => {
+      try {
+        await this.ctx.flushLocalEvents?.(workspaceId, threadId);
+        if (!isOwner() || !await this.withDatabase(() => this.isTurnStillStarted(turnId))) return;
+        const events = await buildEvents();
+        await this.ctx.waitForEventCapacity?.(workspaceId);
+        await this.withDatabase(() => {
+          if (!isOwner() || !this.isTurnStillStarted(turnId) || this.pendingTurnTerminalFlushes.has(key)) return;
+          this.pendingTurnTerminalFlushes.set(key, work);
+          admitted = true;
+          for (const event of events) this.ctx.emitConversation(event);
+        });
+        if (!admitted) {
+          await this.pendingTurnTerminalFlushes.get(key);
+          return;
+        }
+        await this.ctx.flushLocalEvents?.(workspaceId, threadId);
+      } catch (error) {
+        throw new ThreadEventFlushError([error]);
+      }
+    });
+    const release = () => { if (this.pendingTurnTerminalFlushes.get(key) === work) this.pendingTurnTerminalFlushes.delete(key); };
+    void work.then(release, release);
+    return await work;
+  }
+
+  /** 终态等待按工作区、线程和回合隔离。 */
+  private turnTerminalKey(workspaceId: WorkspaceId, threadId: ThreadId, turnId: TurnId): string {
+    return JSON.stringify([workspaceId, threadId, turnId]);
   }
 
   /** 判断 turn 是否仍可写终态；手动中断可能已经先行补齐 terminal。 */
@@ -2449,7 +2498,7 @@ export class OrchestrationEngine {
           if (failures.length === 1) throw failures[0];
           throw new OrchestrationWorkspaceLogFailure(failures, failures[0]);
         }
-        for (const error of failures) if (isSkillRuntimeDiagnosticFailure(error)) throw error;
+        for (const error of failures) if (isSkillRuntimeDiagnosticFailure(error) || error instanceof ThreadEventFlushError) throw error;
         return;
       }
       if (this.ctx.isTaskAdmissionPaused?.()) {
@@ -3234,6 +3283,12 @@ export class OrchestrationEngine {
     let completedWorkItemsInCurrentThread = 0;
     try {
       for (let turnIndex = 1; ; turnIndex += 1) {
+        if (!isCurrentOutputOwner()) {
+          throw Object.assign(new Error("编排节点派发已中断"), {
+            code: MANUAL_TURN_INTERRUPT_CODE, terminationKind: "manual_interrupt",
+            instanceId: instance.id, nodeId: node.id, attemptId: executionAttemptId,
+          });
+        }
         if (this.ctx.isTaskAdmissionPaused) {
           while (true) {
             if (this.stopping || this.runningInstances.get(instance.id)?.cancelled
@@ -3292,30 +3347,22 @@ export class OrchestrationEngine {
           artifactInput: prompt.snapshots.artifactInput,
         })));
 
-        this.ctx.emitConversation({
-          ts: now,
-          workspaceId: instance.workspaceId,
-          threadId,
-          engine,
-          type: "turn.started",
-          payload: {
-            turnId,
-            execution: buildTurnExecutionOptionsSnapshot(executionPrefs),
-          },
-        });
-        this.ctx.emitConversation({
-          ts: now,
-          workspaceId: instance.workspaceId,
-          threadId,
-          engine,
-          type: "item.userMessage.created",
-          payload: {
-            turnId,
-            itemId: userItemId,
-            text: currentUserMessage,
-            images: turnImages.length ? turnImages : undefined,
-          },
-        });
+        try {
+          await this.ctx.waitForEventCapacity?.(instance.workspaceId);
+          await this.withDatabase(() => {
+            if (!isCurrentOutputOwner()) return;
+            this.ctx.emitConversation({
+              ts: now, workspaceId: instance.workspaceId, threadId, engine, type: "turn.started",
+              payload: { turnId, execution: buildTurnExecutionOptionsSnapshot(executionPrefs) },
+            });
+            this.ctx.emitConversation({
+              ts: now, workspaceId: instance.workspaceId, threadId, engine, type: "item.userMessage.created",
+              payload: { turnId, itemId: userItemId, text: currentUserMessage, images: turnImages.length ? turnImages : undefined },
+            });
+          });
+        } catch (error) {
+          throw new ThreadEventFlushError([error]);
+        }
 
         let submittedResult: NodeFinalAnswerPayload | null = null;
         let forwardedTerminalKind: "completed" | "error" | null = null;
@@ -3325,36 +3372,42 @@ export class OrchestrationEngine {
           catch (error) { throw new ThreadEventFlushError([error]); }
         } : undefined;
         let engineTerminalEvent: ConversationEventInput | undefined;
+        let outputEventFailure: ThreadEventFlushError | undefined;
+        /** 保存同步准入失败，避免引擎聚合清理错误后把已提交结果当作成功。 */
+        const publishTurnOutput = (emit: () => void) => {
+          try { emit(); }
+          catch (error) {
+            outputEventFailure = new ThreadEventFlushError([error]);
+            throw outputEventFailure;
+          }
+        };
         /** 引擎已给出的终态由原 Attempt 发布一次，并等待 Writer 确认。 */
         const flushEngineTerminal = async () => {
           if (!engineTerminalEvent || !isCurrentOutputOwner()) return;
-          await flushTurnEvents?.();
-          await this.ctx.waitForEventCapacity?.(instance.workspaceId);
-          if (!isCurrentOutputOwner()) return;
-          this.ctx.emitConversation(engineTerminalEvent);
+          const event = engineTerminalEvent;
           engineTerminalEvent = undefined;
-          await flushTurnEvents?.();
+          await this.persistTurnTerminal(instance.workspaceId, threadId, turnId, isCurrentOutputOwner, async () => [event]);
         };
         /** 补齐缺失的终态，先确认输出，随后等待终态落盘。 */
         const emitFallbackTerminal = async (outcome: "completed" | "error", error?: unknown) => {
           if (forwardedTerminalKind || !isCurrentOutputOwner()) return;
-          await flushTurnEvents?.();
-          await this.ctx.waitForEventCapacity?.(instance.workspaceId);
-          if (!isCurrentOutputOwner() || !await this.withDatabase(() => this.isTurnStillStarted(turnId))) return;
-          await emitTurnTerminalWithAssistantReconcile({
-            session, turnId, outcome,
-            emitConversation: event => {
-              if (isCurrentOutputOwner()) this.ctx.emitConversation(event);
-            },
-            buildTerminalEvent: latestAssistantText => outcome === "completed" ? {
-              ts: Date.now(), workspaceId: instance.workspaceId, threadId, engine,
-              type: "turn.completed", payload: { turnId, result: { responseText: latestAssistantText ?? responseText } },
-            } : createTurnErrorEventInputFromError({
-              ts: Date.now(), workspaceId: instance.workspaceId, threadId, engine, turnId, error,
-            }),
-          });
           forwardedTerminalKind = outcome;
-          await flushTurnEvents?.();
+          await this.persistTurnTerminal(
+            instance.workspaceId, threadId, turnId,
+            isCurrentOutputOwner,
+            async () => {
+              const result = await session.prepareAssistantTerminalEvents({ turnId, outcome });
+              return [
+                ...result.events,
+                outcome === "completed" ? {
+                  ts: Date.now(), workspaceId: instance.workspaceId, threadId, engine,
+                  type: "turn.completed" as const, payload: { turnId, result: { responseText: result.latestAssistantText ?? responseText } },
+                } : createTurnErrorEventInputFromError({
+                  ts: Date.now(), workspaceId: instance.workspaceId, threadId, engine, turnId, error,
+                }),
+              ];
+            },
+          );
         };
         const specificationTurn = projectStore && specificationRead.prompt ? createKnowledgeSpecificationTurn({
           store: projectStore, specifications: providedSpecifications ?? undefined, workspaceId: instance.workspaceId, threadId, turnId, engine,
@@ -3638,7 +3691,7 @@ export class OrchestrationEngine {
                   forwardedTerminalKind = terminalKind;
                   engineTerminalEvent = event;
                 }
-                if (!terminalKind) this.ctx.emitConversation(event);
+                if (!terminalKind) publishTurnOutput(() => this.ctx.emitConversation(event));
                 if (event.type === "turn.error") {
                   terminalError = buildErrorFromTurnErrorPayload((event.payload as any) ?? {});
                 }
@@ -3648,67 +3701,32 @@ export class OrchestrationEngine {
               },
               raw: (event) => {
                 if (!isCurrentOutputOwner()) return;
-                this.ctx.emitRaw(event);
+                publishTurnOutput(() => this.ctx.emitRaw({ ...event, clientTurnId: event.clientTurnId ?? turnId }));
               },
               flush: flushTurnEvents,
             },
           );
+          if (outputEventFailure) throw outputEventFailure;
           if (!responseText.trim()) {
             responseText = String(sendResult.responseText ?? "").trim();
           }
-          if (engineTerminalEvent) {
-            await flushTurnEvents?.();
-            this.ctx.emitConversation(engineTerminalEvent);
-            await flushTurnEvents?.();
+          await flushEngineTerminal();
+          if (!isCurrentOutputOwner()) {
+            throw Object.assign(new Error("编排节点派发已中断"), {
+              code: MANUAL_TURN_INTERRUPT_CODE, terminationKind: "manual_interrupt",
+              instanceId: instance.id, nodeId: node.id, attemptId: executionAttemptId,
+            });
           }
           if (forwardedTerminalKind === "error" && !submittedResult) {
             throw terminalError ?? new Error("turn error");
           }
-          if (!forwardedTerminalKind && (await this.withDatabase(() => this.isTurnStillStarted(turnId)))) {
-            forwardedTerminalKind = "completed";
-            await emitTurnTerminalWithAssistantReconcile({
-              session,
-              turnId,
-              outcome: "completed",
-              emitConversation: this.ctx.emitConversation,
-              buildTerminalEvent: (latestAssistantText) => ({
-                ts: Date.now(),
-                workspaceId: instance.workspaceId,
-                threadId,
-                engine,
-                type: "turn.completed",
-                payload: {
-                  turnId,
-                  result: { responseText: latestAssistantText ?? responseText },
-                },
-              }),
-            });
-            await flushTurnEvents?.();
-          }
+          await emitFallbackTerminal("completed");
         } catch (error) {
           if (OrchestrationWorkspaceLogFailure.is(error) || error instanceof ThreadEventFlushError) throw error;
+          if (outputEventFailure) throw new ThreadEventFlushError([error, outputEventFailure]);
+          await flushEngineTerminal();
           if (submittedResult) {
-            if (!forwardedTerminalKind && (await this.withDatabase(() => this.isTurnStillStarted(turnId)))) {
-              forwardedTerminalKind = "completed";
-              await emitTurnTerminalWithAssistantReconcile({
-                session,
-                turnId,
-                outcome: "completed",
-                emitConversation: this.ctx.emitConversation,
-                buildTerminalEvent: (latestAssistantText) => ({
-                  ts: Date.now(),
-                  workspaceId: instance.workspaceId,
-                  threadId,
-                  engine,
-                  type: "turn.completed",
-                  payload: {
-                    turnId,
-                    result: { responseText: latestAssistantText ?? responseText },
-                  },
-                }),
-              });
-              await flushTurnEvents?.();
-            }
+            await emitFallbackTerminal("completed");
             (await this.withDatabase(() => this.ctx.db.orchNodeAttempts.saveResponseText(executionAttemptId, responseText)));
             return {
               rawOutput: responseText,
@@ -3722,46 +3740,9 @@ export class OrchestrationEngine {
             if (!responseText.trim()) {
               responseText = "当前工作项上下文已达到换段阈值，继续使用同一节点和看板。";
             }
-            if (!forwardedTerminalKind && (await this.withDatabase(() => this.isTurnStillStarted(turnId)))) {
-              forwardedTerminalKind = "completed";
-              await emitTurnTerminalWithAssistantReconcile({
-                session,
-                turnId,
-                outcome: "completed",
-                emitConversation: this.ctx.emitConversation,
-                buildTerminalEvent: (latestAssistantText) => ({
-                  ts: Date.now(),
-                  workspaceId: instance.workspaceId,
-                  threadId,
-                  engine,
-                  type: "turn.completed",
-                  payload: {
-                    turnId,
-                    result: { responseText: latestAssistantText ?? responseText },
-                  },
-                }),
-              });
-              await flushTurnEvents?.();
-            }
+            await emitFallbackTerminal("completed");
           } else {
-            if (!forwardedTerminalKind && (await this.withDatabase(() => this.isTurnStillStarted(turnId)))) {
-              forwardedTerminalKind = "error";
-              await emitTurnTerminalWithAssistantReconcile({
-                session,
-                turnId,
-                outcome: "error",
-                emitConversation: this.ctx.emitConversation,
-                buildTerminalEvent: () => createTurnErrorEventInputFromError({
-                  ts: Date.now(),
-                  workspaceId: instance.workspaceId,
-                  threadId,
-                  engine,
-                  turnId,
-                  error,
-                }),
-              });
-              await flushTurnEvents?.();
-            }
+            await emitFallbackTerminal("error", error);
             throw error;
           }
         }
@@ -4165,13 +4146,13 @@ export class OrchestrationEngine {
       await Promise.resolve();
       const controlVersion = this.getInstanceControlVersion(instanceId);
       let completed = false;
-      let executionFailure: { error: unknown; originalError: unknown; profileFailure?: boolean; skillFailure?: boolean; workspaceFailure?: boolean; managedCleanupFailed?: boolean } | null = null;
+      let executionFailure: { error: unknown; originalError: unknown; profileFailure?: boolean; skillFailure?: boolean; workspaceFailure?: boolean; eventPersistenceFailure?: boolean; managedCleanupFailed?: boolean } | null = null;
       try {
         await this.executeDAG(instanceId, runId);
         completed = this.isActiveRun(instanceId, state, runId) && !this.stopping && !state.paused && !state.cancelled
           && this.getInstanceControlVersion(instanceId) === controlVersion && await this.withDatabase(() => this.ctx.db.orchInstances.get(instanceId)?.status === "completed");
       } catch (e) {
-        executionFailure = { error: e, originalError: e, skillFailure: isSkillRuntimeDiagnosticFailure(e), workspaceFailure: OrchestrationWorkspaceLogFailure.is(e) };
+        executionFailure = { error: e, originalError: e, skillFailure: isSkillRuntimeDiagnosticFailure(e), workspaceFailure: OrchestrationWorkspaceLogFailure.is(e), eventPersistenceFailure: e instanceof ThreadEventFlushError };
         // 描述构造也是诊断；失败进入同一保因 owner，finally 不再次检查未知对象。
         let profile: Record<string, unknown> | undefined;
         try {
@@ -4198,7 +4179,7 @@ export class OrchestrationEngine {
           }
           throw e;
         }
-        if (!this.isActiveRun(instanceId, state, runId)) { if (profile || executionFailure.workspaceFailure) throw e; return; }
+        if (!this.isActiveRun(instanceId, state, runId)) { if (profile || executionFailure.workspaceFailure || executionFailure.eventPersistenceFailure) throw e; return; }
         if (executionFailure.skillFailure || executionFailure.workspaceFailure) {
           let latest: OrchestrationInstance | null;
           try { latest = await this.withDatabase(() => this.ctx.db.orchInstances.get(instanceId)); }
@@ -4216,7 +4197,7 @@ export class OrchestrationEngine {
           executionFailure.error = diagnosticError;
           throw executionFailure.error;
         }
-        if (executionFailure.workspaceFailure) throw e;
+        if (executionFailure.workspaceFailure || executionFailure.eventPersistenceFailure) throw e;
         const error = e instanceof Error ? e.message : String(e);
         try {
           await this.withDatabase(() => {
@@ -4233,7 +4214,7 @@ export class OrchestrationEngine {
         if (executionFailure.skillFailure) throw e;
       } finally {
         // 本片失败先收齐已启动节点；原协调器继续持有诊断和托管释放尾链。
-        if (executionFailure?.skillFailure || executionFailure?.workspaceFailure) {
+        if (executionFailure?.skillFailure || executionFailure?.workspaceFailure || executionFailure?.eventPersistenceFailure) {
           const active = this.ensureActiveNodePromises(state), owned = [...active.entries()];
           const settled = await Promise.allSettled(owned.map(([, promise]) => promise));
           const failures = [executionFailure.error];
@@ -4245,6 +4226,7 @@ export class OrchestrationEngine {
           }
           if (failures.length > 1) executionFailure.error = executionFailure.workspaceFailure
             ? new OrchestrationWorkspaceLogFailure(failures, failures[0], "ORCHESTRATION_COORDINATOR_CLEANUP_FAILED")
+            : executionFailure.eventPersistenceFailure ? new ThreadEventFlushError(failures)
             : new AggregateError(failures, "ORCHESTRATION_COORDINATOR_CLEANUP_FAILED", { cause: failures[0] });
         }
         if (!this.isActiveRun(instanceId, state, runId)) {
@@ -4252,24 +4234,26 @@ export class OrchestrationEngine {
             try { await this.disposeManagedRuntime(instanceId); }
             catch (cleanupError) { throw new OrchestrationWorkspaceLogFailure([executionFailure.error, cleanupError], executionFailure.error, "ORCHESTRATION_COORDINATOR_CLEANUP_FAILED"); }
           }
-          if (executionFailure?.profileFailure || executionFailure?.skillFailure || executionFailure?.workspaceFailure) throw executionFailure.error;
+          if (executionFailure?.profileFailure || executionFailure?.skillFailure || executionFailure?.workspaceFailure || executionFailure?.eventPersistenceFailure) throw executionFailure.error;
           return;
         }
         let latest: OrchestrationInstance | null;
         try { latest = await this.withDatabase(() => this.ctx.db.orchInstances.get(instanceId)); }
         catch (diagnosticError) {
-          if (!executionFailure?.skillFailure && !executionFailure?.workspaceFailure) throw diagnosticError;
+          if (!executionFailure?.skillFailure && !executionFailure?.workspaceFailure && !executionFailure?.eventPersistenceFailure) throw diagnosticError;
           executionFailure.error = executionFailure.workspaceFailure
             ? new OrchestrationWorkspaceLogFailure([executionFailure.error, diagnosticError], executionFailure.error, "ORCHESTRATION_COORDINATOR_DIAGNOSTIC_FAILED")
+            : executionFailure.eventPersistenceFailure ? new ThreadEventFlushError([executionFailure.error, diagnosticError])
             : new AggregateError([executionFailure.error, diagnosticError], "ORCHESTRATION_COORDINATOR_DIAGNOSTIC_FAILED", { cause: executionFailure.error });
           latest = null;
         }
-        if (!latest || this.isTerminalInstanceStatus(latest.status) || state.cancelled || executionFailure?.skillFailure || executionFailure?.workspaceFailure) {
+        if (!latest || this.isTerminalInstanceStatus(latest.status) || state.cancelled || executionFailure?.skillFailure || executionFailure?.workspaceFailure || executionFailure?.eventPersistenceFailure) {
           try {
             // 原 runtime 已尝试且失败的启动清理只交显式重试，不借诊断自动再清理。
             if (!executionFailure?.managedCleanupFailed) await this.disposeManagedRuntime(instanceId);
           } catch (cleanupError) {
             if (executionFailure?.workspaceFailure) throw new OrchestrationWorkspaceLogFailure([executionFailure.error, cleanupError], executionFailure.error, "ORCHESTRATION_COORDINATOR_CLEANUP_FAILED");
+            if (executionFailure?.eventPersistenceFailure) throw new ThreadEventFlushError([executionFailure.error, cleanupError]);
             if (executionFailure) throw new AggregateError([executionFailure.error, cleanupError], "ORCHESTRATION_COORDINATOR_CLEANUP_FAILED", { cause: executionFailure.error });
             throw cleanupError;
           } finally {
@@ -4279,7 +4263,7 @@ export class OrchestrationEngine {
         } else if (state.drivePromise === drivePromise) {
           state.drivePromise = null;
         }
-        if (executionFailure?.skillFailure || executionFailure?.workspaceFailure) throw executionFailure.error;
+        if (executionFailure?.skillFailure || executionFailure?.workspaceFailure || executionFailure?.eventPersistenceFailure) throw executionFailure.error;
       }
       // 正常 finally 已移除 owner；只同步复核原控制与已提交终态，不再检查 isActiveRun。
       if (completed && !this.stopping && !state.paused && !state.cancelled && state.runId === runId
@@ -4372,7 +4356,7 @@ export class OrchestrationEngine {
         if (!this.stopping) await task();
       } catch (error) {
         failure = { error };
-        if (!OrchestrationCompletionEventFailure.is(error)) {
+        if (!OrchestrationCompletionEventFailure.is(error) && !(error instanceof ThreadEventFlushError)) {
           try {
             if (!this.stopping && !OrchestrationWorkspaceLogFailure.is(error)) await this.withDatabase(() => onFailure(error));
           } catch (handlerError) {
@@ -4613,6 +4597,7 @@ export class OrchestrationEngine {
     role: RoleDefinition,
     nodeState: NodeExecutionState,
   ): Promise<void> {
+    const controlVersion = this.getInstanceControlVersion(instanceId);
     const threadId = String(nodeState.threadId ?? "").trim();
     if (!threadId) {
       (await this.withDatabase(() => this.requeueRecoveredNode(instanceId, node, instance, "节点恢复时缺少 threadId，已重新排队")));
@@ -4622,12 +4607,54 @@ export class OrchestrationEngine {
     const persistedAttempt = (await this.withDatabase(() => this.ctx.db.orchNodeAttempts.getLatestByNode(instanceId, node.id)));
     if (persistedAttempt?.submission
       && (persistedAttempt.status === "result-submitted" || persistedAttempt.status === "finalizing")) {
-      (await this.withDatabase(() => this.restoreSubmittedAttemptProjection(instance, node, persistedAttempt)));
+      // 绑定过回合的提交须按原回合终态恢复，不能用同一线程上的其他回合代替。
+      let rawOutput = persistedAttempt.responseText;
+      if (persistedAttempt.turnId) {
+        const attemptThreadId = persistedAttempt.threadId as ThreadId | null;
+        if (attemptThreadId) {
+          try { await this.ctx.flushLocalEvents?.(instance.workspaceId, attemptThreadId); }
+          catch (error) { throw new ThreadEventFlushError([error]); }
+        }
+        const turn = await this.withDatabase(() => this.ctx.db.turns.get(persistedAttempt.turnId as TurnId));
+        if (!turn || turn.threadId !== attemptThreadId || turn.workspaceId !== instance.workspaceId || turn.status === "started" || turn.endEventSeq == null) {
+          await this.withDatabase(() => this.emitOrchEvent(instance, "orchestration.nodeRecovered", {
+            instanceId, nodeId: node.id, nodeLabel: node.label,
+            action: "provider-recovery-pending", attemptId: persistedAttempt.id,
+            threadId: attemptThreadId, turnId: persistedAttempt.turnId,
+          }));
+          return;
+        }
+        if (rawOutput == null && turn.status === "completed" && attemptThreadId) {
+          const sequence = turn.endEventSeq;
+          const [terminal] = await this.withDatabase(() => this.ctx.db.conversationEvents.listByThreadFromSeq(
+            attemptThreadId, { fromSeqInclusive: sequence, limit: 1 },
+          ));
+          if (terminal?.seq === sequence && terminal.type === "turn.completed"
+            && (terminal.payload as { turnId?: string }).turnId === turn.turnId) {
+            rawOutput = (terminal.payload as { result?: { responseText?: string } }).result?.responseText ?? null;
+          }
+        }
+      }
+      const restored = await this.withDatabase(() => {
+        const latest = this.ctx.db.orchInstances.get(instanceId);
+        const currentAttempt = this.ctx.db.orchNodeAttempts.getLatestByNode(instanceId, node.id);
+        if (!latest || this.isTerminalInstanceStatus(latest.status) || latest.status === "paused"
+          || this.getInstanceControlVersion(instanceId) !== controlVersion
+          || this.resolveNodeAttemptId(latest.nodeStates[node.id]) !== persistedAttempt.id
+          || currentAttempt?.id !== persistedAttempt.id || currentAttempt.version !== persistedAttempt.version
+          || (currentAttempt.status !== "result-submitted" && currentAttempt.status !== "finalizing")) return false;
+        this.restoreSubmittedAttemptProjection(latest, node, currentAttempt);
+        return true;
+      });
+      if (!restored) return;
       await this.finalizeRecoveredRoleExecution(instanceId, node, instance, role, {
-        rawOutput: persistedAttempt.responseText ?? "",
+        rawOutput: rawOutput ?? "",
         finalAnswer: persistedAttempt.submission,
       }, persistedAttempt.id);
-      (await this.withDatabase(() => this.emitOrchEvent(instance, "orchestration.nodeRecovered", {
+      (await this.withDatabase(() => {
+        const latest = this.ctx.db.orchInstances.get(instanceId);
+        if (!latest || latest.status === "cancelled" || this.getInstanceControlVersion(instanceId) !== controlVersion) return;
+        this.emitOrchEvent(latest, "orchestration.nodeRecovered", {
         instanceId,
         nodeId: node.id,
         nodeLabel: node.label,
@@ -4635,12 +4662,23 @@ export class OrchestrationEngine {
         attemptId: persistedAttempt.id,
         threadId: persistedAttempt.threadId ?? threadId,
         turnId: persistedAttempt.turnId,
-      })));
+        });
+      }));
       return;
     }
 
     const turns = (await this.withDatabase(() => this.ctx.db.turns.listByThread(threadId as ThreadId)));
-    const latestTurn = turns.at(-1) ?? null;
+    const latestTurn = persistedAttempt?.turnId
+      ? turns.find(turn => turn.turnId === persistedAttempt.turnId) ?? null
+      : turns.at(-1) ?? null;
+    if (!latestTurn && persistedAttempt?.turnId) {
+      await this.withDatabase(() => this.emitOrchEvent(instance, "orchestration.nodeRecovered", {
+        instanceId, nodeId: node.id, nodeLabel: node.label,
+        action: "provider-recovery-pending", attemptId: persistedAttempt.id,
+        threadId, turnId: persistedAttempt.turnId,
+      }));
+      return;
+    }
     if (!latestTurn) {
       (await this.withDatabase(() => this.requeueRecoveredNode(instanceId, node, instance, "节点恢复时没有找到任何 turn 记录，已重新排队")));
       return;
@@ -5550,7 +5588,8 @@ export class OrchestrationEngine {
     const active = this.runningInstances.get(instanceId)?.activeNodePromises;
     for (const promise of active?.values() ?? []) {
       const settlement = (promise as OrchestrationWorkPromise<NodeExecutionSettlement>).settlement;
-      if (settlement && isNodeExecutionFailure(settlement) && OrchestrationWorkspaceLogFailure.is(settlement.error)) throw settlement.error;
+      if (settlement && isNodeExecutionFailure(settlement)
+        && (OrchestrationWorkspaceLogFailure.is(settlement.error) || settlement.error instanceof ThreadEventFlushError)) throw settlement.error;
     }
   }
 

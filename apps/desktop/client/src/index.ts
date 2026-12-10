@@ -46,7 +46,7 @@ import {
 } from "./clientDaemon.js";
 import { buildClientChildProcessEnv } from "./runtime/clientProcessEnv.js";
 import { assertDesktopDbSchemaVersion, createDesktopLifecycle, readDesktopClientHealth, type DesktopUpdateOperation } from "./runtime/desktopLifecycle.js";
-import { createDesktopStartupRecovery, readDesktopStartupMode } from "./runtime/desktopStartupRecovery.js";
+import { createDesktopStartupRecovery, createDesktopWorkspaceStartupRecovery, readDesktopStartupMode } from "./runtime/desktopStartupRecovery.js";
 import { createDesktopUpdateControl } from "./runtime/desktopUpdateControl.js";
 import { interruptTurnBestEffort, getPendingTurnTerminalFailure } from "./app/turnInterrupt.js";
 import { hasActiveKnowledgeGeneration, stopKnowledgeGenerationForUpdate } from "./knowledge/knowledgeGenerationService.js";
@@ -134,7 +134,7 @@ import { prepareCodexKeySwitch } from "./app/handlers/engineKeyHandlers.js";
 import { WsTransport } from "./transport/wsTransport.js";
 import { HostRpcHttpTransport } from "./transport/hostRpcHttpTransport.js";
 import { ServerMessageHelloReadyFence } from "./transport/serverMessageHelloReadyFence.js";
-import { openClientDb, type ClientDb } from "./db/clientDb.js";
+import { isWorkspaceSqliteSidecarFailure, openClientDb, type ClientDb } from "./db/clientDb.js";
 import { getWorkspaceJournalFailurePhase } from "./db/sqliteDiagnostics.js";
 import { ChatWorkflowRepo } from "./db/repos/chatWorkflowRepo.js";
 import { retireChatWorkflowCardsWithoutWorkflowAsset } from "./orchestration/chatWorkflowCardRetirement.js";
@@ -537,6 +537,8 @@ async function main(options?: { apiKeyOverride?: unknown }) {
   let firstConnect = true;
   let shutdownRequested = false;
   let shutdownPromise: Promise<void> | null = null;
+  const desktopRecoveryShutdown = new AbortController();
+  let isWorkspaceStartupRecoveryPending = (_workspaceId: WorkspaceId): boolean => false;
   let lastConsoleConnectionHintKey = "";
   let lastConsoleConnectionHintAt = 0;
   logClientStep("info", "startup.config_loaded", "success", "startup config loaded", {
@@ -1140,10 +1142,19 @@ async function main(options?: { apiKeyOverride?: unknown }) {
         });
       } catch (error) {
         try {
+          const capacity = error instanceof Error && "code" in error && error.code === "LOCAL_EVENT_PIPELINE_CAPACITY_EXCEEDED" ? error : null;
+          const turnId = capacity && "turnId" in capacity && typeof capacity.turnId === "string" ? capacity.turnId : undefined;
           db.writeWorkspaceLog(outbound.event.workspaceId, { level: "error", tag: "local-events", message: "local event processing failed", data: {
-            code: "LOCAL_EVENT_PROCESSING_FAILED", requestId: desktopRequestId, clientId: config.clientId,
+            code: capacity ? "LOCAL_EVENT_PIPELINE_CAPACITY_EXCEEDED" : "LOCAL_EVENT_PROCESSING_FAILED",
+            requestId: desktopRequestId ?? (turnId ? `turn:${turnId}` : undefined), clientId: config.clientId,
             workspaceId: outbound.event.workspaceId, threadId: outbound.event.threadId,
             messageType: outbound.t, eventType: outbound.t === "conversation.event" ? outbound.event.type : outbound.event.source,
+            ...(capacity ? {
+              turnId,
+              pendingEvents: "pendingEvents" in capacity ? capacity.pendingEvents : undefined,
+              pendingBytes: "pendingBytes" in capacity ? capacity.pendingBytes : undefined,
+              eventBytes: "eventBytes" in capacity ? capacity.eventBytes : undefined,
+            } : {}),
             rootCause: describeWorkspaceApiFailure(error).rootCause,
           } });
         } catch (diagnosticError) { throw new AggregateError([error, diagnosticError], "LOCAL_EVENT_PROCESSING_LOG_FAILED", { cause: error }); }
@@ -1392,15 +1403,16 @@ async function main(options?: { apiKeyOverride?: unknown }) {
   }
   const workspaces = startupWorkspaceSelection.workspaces;
   db.configureWorkspaceLogResolver(workspaceId => workspaces.get(workspaceId) ?? null);
-  // 目录恢复与可信工作区选择先完成，再打开运行库；被隔离工作区不创建或修复数据。
-  for (const workspaceId of workspaces.keys()) {
-    if (workspaceOperationGate.getMigrationOperationId(workspaceId)) continue;
+  /** 目录恢复与可信工作区选择完成后，对账原工作区的会话卡片。 */
+  const recoverWorkspaceChatStarts = (workspaceId: WorkspaceId): void => {
+    if (workspaceOperationGate.getMigrationOperationId(workspaceId)) return;
     const scoped = db.forWorkspace(workspaceId);
     const recoveredTasks = new ChatWorkflowRepo(scoped.db).recoverStarts();
     if (recoveredTasks.length) db.writeWorkspaceLog(workspaceId, { level: "info", tag: "chat-workflow", message: "chat workflow starts reconciled", data: {
       code: "CHAT_WORKFLOW_STARTS_RECOVERED", requestId: `startup:${workspaceId}:card-recovery`, workspaceId, recoveredTasks,
     } });
-  }
+  };
+  if (!desktopLifecycle) for (const workspaceId of workspaces.keys()) recoverWorkspaceChatStarts(workspaceId);
 
   logger.info("client", "effective workspaces ready", {
     workspaceCount: workspaces.size,
@@ -1659,6 +1671,7 @@ async function main(options?: { apiKeyOverride?: unknown }) {
       sendToServer({ t: "raw.event", event } satisfies ClientToServerMessage);
     },
     flushLocalEvents: (workspaceId, threadId) => eventPipeline?.flush(workspaceId, threadId) ?? Promise.resolve(),
+    waitForEventCapacity: workspaceId => eventPipeline?.waitForCapacity(workspaceId),
     emitOrchestration: emitOrchestrationToServer,
     notifyReminderChanged: markReminderDirty,
     resolveChatWorkflowBinding: (instanceId, workspaceId) => {
@@ -1691,14 +1704,16 @@ async function main(options?: { apiKeyOverride?: unknown }) {
 
   const orchRecoveryStarted = new Set<"desktop" | "server">();
   /** 从随包文件安装内置资产，失败保留工作区与包身份并显式中止。 */
-  const installLocalBuiltinAssets = (): void => {
+  const installLocalBuiltinAssets = (onlyWorkspace?: WorkspaceId): void => {
     if (!desktopBuiltinBundles) throw new Error("LOCAL_BUILTIN_CONTEXT_REQUIRED");
     const localWorkspaces = new Map([...workspaces]
-      .filter(([workspaceId]) => isDesktopLocalAssetWorkspace(config.clientId, workspaces, workspaceId)));
+      .filter(([workspaceId]) => (!onlyWorkspace || workspaceId === onlyWorkspace)
+        && isDesktopLocalAssetWorkspace(config.clientId, workspaces, workspaceId)));
     try {
       installDesktopBuiltinAssets({ db, bundles: desktopBuiltinBundles, workspaces: localWorkspaces,
         onLegacyInstanceFailure: (workspaceId, instanceId, error) => isolatePersistedInstanceFailure(workspaceId, instanceId, "desktop", error, "prepare") });
     } catch (cause) {
+      if (onlyWorkspace && isWorkspaceSqliteSidecarFailure(cause)) throw cause;
       const failure = Object.assign(new Error("本地内置资产安装失败", { cause }), {
         code: "LOCAL_BUILTIN_ASSET_INSTALL_FAILED", requestId: desktopRequestId ?? "startup:" + config.clientId,
       });
@@ -1732,16 +1747,25 @@ async function main(options?: { apiKeyOverride?: unknown }) {
       target: { clientId: config.clientId, deviceId: deviceIdentity.deviceId, instanceId }, rootCause: error instanceof OrchInstanceScopeError ? error.details.reason : error.code,
     });
   };
-  installLocalBuiltinAssets();
+  if (!desktopLifecycle) installLocalBuiltinAssets();
   /** 本机与 Server 分别恢复各自实例，避免本机先恢复后抢占共享恢复入口。 */
-  const recoverRunningOrchestrations = async (scope: "desktop" | "server") => {
-    if (orchRecoveryStarted.has(scope)) return;
-    orchRecoveryStarted.add(scope);
+  const recoveredDesktopInstances = new Map<WorkspaceId, Set<OrchestrationId>>();
+  const recoverRunningOrchestrations = async (scope: "desktop" | "server", onlyWorkspace?: WorkspaceId) => {
+    if (!onlyWorkspace) {
+      if (orchRecoveryStarted.has(scope)) return;
+      orchRecoveryStarted.add(scope);
+    }
+    let recovered = onlyWorkspace ? recoveredDesktopInstances.get(onlyWorkspace) : undefined;
+    if (onlyWorkspace && !recovered) {
+      recovered = new Set<OrchestrationId>();
+      recoveredDesktopInstances.set(onlyWorkspace, recovered);
+    }
 
-    const recoverableInstanceIds = await withDatabase("orchestration:recovery-list", () => Array.from(workspaces.keys()).flatMap(workspaceId => db.forWorkspace(workspaceId).db.prepare(
+    const recoverableInstanceIds = await withDatabase("orchestration:recovery-list", () => (onlyWorkspace ? [onlyWorkspace] : [...workspaces.keys()]).flatMap(workspaceId => db.forWorkspace(workspaceId).db.prepare(
       "SELECT id FROM orch_instances WHERE workspace_id = ? AND status NOT IN ('completed', 'failed', 'cancelled', 'paused')",
     ).all(String(workspaceId)).map(row => ({ ...(row as { id: OrchestrationId }), workspaceId }))));
     if (!recoverableInstanceIds.length) {
+      if (onlyWorkspace) recoveredDesktopInstances.delete(onlyWorkspace);
       logClientStep("info", "startup.orchestration_recovery", "skip", "no orchestration instances require recovery", {
         target: { clientId: config.clientId },
       });
@@ -1757,6 +1781,8 @@ async function main(options?: { apiKeyOverride?: unknown }) {
     let recoveredCount = 0;
     let failedCount = 0;
     for (const { id: instanceId, workspaceId } of recoverableInstanceIds) {
+      if (shutdownRequested) return;
+      if (recovered?.has(instanceId)) continue;
       try {
         const engine = await withDatabase("orchestration:recovery-owner", () => {
           const instance = db.forWorkspace(workspaceId).orchInstances.get(instanceId, { strictScope: scope === "desktop" });
@@ -1766,7 +1792,14 @@ async function main(options?: { apiKeyOverride?: unknown }) {
           return orchEngine.forWorkspace(workspaceId);
         });
         if (!engine) continue;
-        await engine.recover(instanceId);
+        try { await engine.recover(instanceId); }
+        catch (error) {
+          if (onlyWorkspace && isWorkspaceSqliteSidecarFailure(error)) {
+            throw Object.assign(new Error("ORCHESTRATION_RECOVERY_STARTED_FAILED", { cause: error }), { workspaceId, instanceId });
+          }
+          throw error;
+        }
+        recovered?.add(instanceId);
         recoveredCount += 1;
         logClientStep("info", "startup.orchestration_instance_recovered", "success", "orchestration instance recovered", {
           target: { clientId: config.clientId, instanceId },
@@ -1775,6 +1808,7 @@ async function main(options?: { apiKeyOverride?: unknown }) {
         if (!(error instanceof OrchInstanceScopeError) && !(error instanceof OrchAssetLaunchSnapshotError)) throw error;
         failedCount += 1;
         await withDatabase("orchestration:recovery-isolate", () => isolatePersistedInstanceFailure(workspaceId, instanceId, scope, error, "recover"));
+        recovered?.add(instanceId);
       }
     }
     logClientStep(failedCount > 0 ? "warn" : "info", "startup.orchestration_recovery", failedCount > 0 ? "warn" : "success", "orchestration recovery finished", {
@@ -1783,6 +1817,7 @@ async function main(options?: { apiKeyOverride?: unknown }) {
       recoveredCount,
       failedCount,
     });
+    if (onlyWorkspace) recoveredDesktopInstances.delete(onlyWorkspace);
   };
 
   let desktopHostScopes: Extract<import("@codeflowai/shared").ConversationRelayScope, { kind?: "shared" }>[] = [];
@@ -1793,13 +1828,13 @@ async function main(options?: { apiKeyOverride?: unknown }) {
   orchAssetLegacyInstanceBackfill = new OrchAssetLegacyInstanceBackfillService(db, orchAssetLaunchSnapshot);
 
   /** 逐实例补录本地运行快照；无法恢复的历史实例局部暂停。 */
-  const preparePersistedOrchestrationInstances = (scope: "desktop" | "server"): {
+  const preparePersistedOrchestrationInstances = (scope: "desktop" | "server", onlyWorkspace?: WorkspaceId): {
     candidateCount: number;
     preparedCount: number;
     failedCount: number;
   } => {
     if (!orchAssetLegacyInstanceBackfill) throw new Error("历史实例资产运行快照补录服务未装配");
-    const candidates = Array.from(workspaces.keys()).flatMap(workspaceId => db.forWorkspace(workspaceId).db.prepare(
+    const candidates = (onlyWorkspace ? [onlyWorkspace] : [...workspaces.keys()]).flatMap(workspaceId => db.forWorkspace(workspaceId).db.prepare(
       "SELECT id FROM orch_instances WHERE workspace_id = ? AND status NOT IN ('completed', 'failed', 'cancelled')",
     ).all(String(workspaceId)).map(row => ({ ...(row as { id: OrchestrationId }), workspaceId })));
     let preparedCount = 0;
@@ -2122,9 +2157,11 @@ async function main(options?: { apiKeyOverride?: unknown }) {
     } : undefined,
     localApiContext: desktopLifecycle ? { ...desktopApiHandlerContext, localWorkspaceOnly: true } : undefined,
     isTaskAdmissionPaused: () => desktopLifecycle?.isTaskAdmissionPaused() ?? false,
+    isWorkspaceStartupRecoveryPending: workspaceId => isWorkspaceStartupRecoveryPending(workspaceId),
     // 桌面项目计划在本机执行；传统 Client 的共享计划继续经 Server 鉴权及锁。
     tickProjectTasks: () => desktopLifecycle
-      ? tickKnowledgeUpdates({ context: { ...desktopApiHandlerContext, workspaces: new Map([...workspaces].filter(([id]) => isDesktopLocalAssetWorkspace(config.clientId, workspaces, id))) },
+      ? tickKnowledgeUpdates({ context: { ...desktopApiHandlerContext, workspaces: new Map([...workspaces]
+        .filter(([id]) => isDesktopLocalAssetWorkspace(config.clientId, workspaces, id) && !isWorkspaceStartupRecoveryPending(id))) },
         dispatch: (workspaceId, scheduledAt) => dispatchDesktopKnowledgeUpdate(desktopApiHandlerContext, workspaceId, scheduledAt) })
       : currentClientHello
         ? tickKnowledgeUpdates({ context: apiHandlerContext, dispatch: (workspaceId, scheduledAt) => dispatchKnowledgeUpdate({ serverWsUrl: config.serverWsUrl, apiKey: config.apiKey, clientId: config.clientId, workspaceId, scheduledAt }) })
@@ -2603,6 +2640,13 @@ async function main(options?: { apiKeyOverride?: unknown }) {
         return sendToServer(message);
       },
       isTaskAdmissionPaused: () => { desktopCloudAccount!.assertOwner(owner); return desktopLifecycle.isTaskAdmissionPaused(); },
+      /** 共享 Host 请求于已校验本机工作区进入仓储前沿用启动恢复准入。 */
+      assertWorkspacePersistenceAvailable(workspaceId) {
+        if (isWorkspaceStartupRecoveryPending(workspaceId)) {
+          throw Object.assign(new Error("工作区正在等待启动恢复"), { code: "WORKSPACE_STARTUP_RECOVERY_PENDING", workspaceId });
+        }
+        assertWorkspacePersistenceAvailable(workspaceId);
+      },
     });
     /** 凭据资格同步撤销，已派发回合排空后才释放旧引擎，不阻塞下一账号握手。 */
     const retireDesktopOwner = (owner: DesktopCloudAccountOwner): void => {
@@ -3110,6 +3154,7 @@ async function main(options?: { apiKeyOverride?: unknown }) {
   /** 统一释放本地资源；重复请求等待同一个清理结果。 */
   function shutdown(reason = "signal", exitCode = 0): Promise<void> {
     if (shutdownPromise) return shutdownPromise;
+    desktopRecoveryShutdown.abort();
     markCurrentClientDaemonStartup(exitCode === 0 ? "stopping" : "failed");
     if (!initialLinkSettled) {
       initialLinkSettled = true;
@@ -3363,12 +3408,6 @@ async function main(options?: { apiKeyOverride?: unknown }) {
   });
   process.on("SIGINT", () => shutdown("SIGINT"));
   process.on("SIGTERM", () => shutdown("SIGTERM"));
-  if (desktopLifecycle) {
-    const preparation = preparePersistedOrchestrationInstances("desktop");
-    logClientStep(preparation.failedCount ? "error" : "info", "desktop.orchestration_snapshot_backfill", preparation.failedCount ? "fail" : "success", "local orchestration preparation finished", {
-      requestId: desktopRequestId, target: { clientId: config.clientId }, ...preparation,
-    });
-  }
   /** 更新沿原业务终态 owner 精确中断，不能把未确认的 provider 当作已经停止。 */
   const interruptForDesktopUpdate = async (target: { workspaceId: WorkspaceId; threadId: ThreadId; turnId: TurnId }, operation?: DesktopUpdateOperation): Promise<void> => {
     operation?.signal.throwIfAborted();
@@ -3473,23 +3512,30 @@ async function main(options?: { apiKeyOverride?: unknown }) {
     });
   }
   /** 每W独立恢复原批次和索引；坏回执/坏库冻结所属W，其他W继续。 */
-  const recoverLocalEvents = async (): Promise<void> => {
+  const recoverLocalEvents = async (onlyWorkspace?: WorkspaceId): Promise<void | false> => {
     if (!localEventPersistence || !eventPipeline) throw new Error("LOCAL_EVENT_RUNTIME_NOT_READY");
     const persistence = localEventPersistence, pipeline = eventPipeline;
-    const recovery = (async () => {
-      for (const workspaceId of workspaces.keys()) {
+    const recovery = (async (): Promise<void | false> => {
+      for (const workspaceId of onlyWorkspace ? [onlyWorkspace] : workspaces.keys()) {
+        if (shutdownRequested) return;
         if (workspaceOperationGate.getMigrationOperationId(workspaceId)) continue;
         let recoveryRequestId = `event-recovery:${workspaceId}`;
         try {
           for (;;) {
-            const pending = await withDatabase(recoveryRequestId, () => persistence.readPendingBatch(workspaceId));
+            const pending = await withDatabase(recoveryRequestId, () => shutdownRequested ? null : persistence.readPendingBatch(workspaceId));
+            if (shutdownRequested) return;
             if (!pending) break;
             recoveryRequestId = pending.batchId;
+            if (onlyWorkspace && !pipeline.canRecover()) return false;
             await pipeline.recover(pending);
           }
-          const scoped = await withDatabase("startup-turns:scope", () => db.forWorkspace(workspaceId));
+          const scoped = await withDatabase("startup-turns:scope", () => shutdownRequested ? null : db.forWorkspace(workspaceId));
+          if (!scoped || shutdownRequested) return;
           const reconciled = await finalizeDanglingTurnsOnStartup({ db: scoped,
+            shouldFinalize: turn => turn.startedAt <= runtimeStartedAt && runtime.activeTurnByThreadId.get(turn.threadId)?.turnId !== turn.turnId,
+            signal: desktopRecoveryShutdown.signal,
             withDatabase: operation => withDatabase("startup-turns:finalize", operation) });
+          if (shutdownRequested) return;
           for (const event of reconciled.events) {
             const turnId = String((event.payload as { turnId?: string }).turnId ?? "") as TurnId;
             clearActiveThreadTurnIfMatches(runtime.activeTurnByThreadId, event.threadId, turnId);
@@ -3500,11 +3546,14 @@ async function main(options?: { apiKeyOverride?: unknown }) {
               if (local) desktopLifecycle.publishEvent({ t: "conversation.event", event });
             }
           }
-          await withDatabase("startup-assets:reconcile", () => reconcileAssetDraftJobsOnStartup(scoped));
+          if (shutdownRequested) return;
+          await withDatabase("startup-assets:reconcile", () => { if (!shutdownRequested) reconcileAssetDraftJobsOnStartup(scoped); });
+          if (shutdownRequested) return;
           await resumeThreadDeletions({ ...apiHandlerContext, db: scoped });
         } catch (error) {
           // 关闭流程会先关闭 DB writer；此时启动恢复被中止不是工作区持久化故障。
           if (shutdownRequested) return;
+          if (onlyWorkspace && isWorkspaceSqliteSidecarFailure(error)) throw error;
           pipeline.failWorkspace(workspaceId, error);
           markCurrentClientDaemonStartup("degraded");
           logger.error("event-writer", "workspace event recovery failed", { code: "LOCAL_EVENT_RECOVERY_FAILED", requestId: recoveryRequestId,
@@ -3512,22 +3561,66 @@ async function main(options?: { apiKeyOverride?: unknown }) {
         }
       }
     })();
-    runtime.trackWork(() => recovery, () => markCurrentClientDaemonStartup("degraded"), "local-event-startup-recovery");
-    await recovery;
+    if (!onlyWorkspace) runtime.trackWork(async () => { await recovery; }, () => markCurrentClientDaemonStartup("degraded"), "local-event-startup-recovery");
+    return recovery;
   };
+  const desktopWorkspaceRecovery = desktopLifecycle && createDesktopWorkspaceStartupRecovery({
+    workspaces,
+    steps: {
+      cards: workspaceId => withDatabase(`workspace-recovery:${workspaceId}:cards`, () => recoverWorkspaceChatStarts(workspaceId)),
+      assets: workspaceId => withDatabase(`workspace-recovery:${workspaceId}:assets`, () => installLocalBuiltinAssets(workspaceId)),
+      prepare: workspaceId => withDatabase(`workspace-recovery:${workspaceId}:prepare`, () => {
+        const preparation = preparePersistedOrchestrationInstances("desktop", workspaceId);
+        logClientStep(preparation.failedCount ? "error" : "info", "desktop.orchestration_snapshot_backfill",
+          preparation.failedCount ? "fail" : "success", "local orchestration preparation finished", {
+            requestId: desktopRequestId, target: { clientId: config.clientId, workspaceId }, ...preparation,
+          });
+      }),
+      events: workspaceId => recoverLocalEvents(workspaceId),
+      queue: workspaceId => withDatabase(`workspace-recovery:${workspaceId}:queue`, () => queueDispatcher.forWorkspace(workspaceId)
+        .recoverOnStartup(threadId => isDesktopLocalThreadAssetExecution(config.clientId, workspaces, db.forWorkspace(workspaceId), threadId))),
+      orchestration: workspaceId => recoverRunningOrchestrations("desktop", workspaceId),
+    },
+    /** 只记录既有诊断投影，持续失败的工作区保留原恢复步骤。 */
+    onDeferred(workspaceId, stage, requestId, error) {
+      logClientStep("error", "startup.workspace_recovery_deferred", "fail", "workspace recovery deferred", {
+        errorCode: "WORKSPACE_SHM_RECOVERY_DEFERRED", workspaceId, stage, requestId, rootCause: toScheduledTaskErrorLog(error).error,
+      });
+    },
+    track: work => runtime.trackWork(() => work, () => markCurrentClientDaemonStartup("degraded"), "desktop-workspace-recovery"),
+    canRetry: () => !shutdownRequested && !desktopLifecycle.isTaskAdmissionPaused(),
+    canRecoverWorkspace: workspaceId => !shutdownRequested && !workspaceOperationGate.getMigrationOperationId(workspaceId),
+  });
+  if (desktopWorkspaceRecovery) isWorkspaceStartupRecoveryPending = desktopWorkspaceRecovery.isDeferred;
   if (desktopLifecycle) await desktopLifecycle.ready((reason, error) => {
-    if (error && reason !== "desktop_startup_recovery_failed") logClientStep("error", "desktop.ready", "fail", "desktop runtime readiness failed", {
-      errorCode: "DESKTOP_READY_FAILED", requestId: desktopRequestId, reason, error: toErrorLogValue(error),
-    });
+    if (error && reason !== "desktop_startup_recovery_failed") {
+      const scheduledTasksFailed = reason === "desktop_scheduled_tasks_failed";
+      const scanRequestId = "requestId" in error ? error.requestId : undefined;
+      logClientStep("error", scheduledTasksFailed ? "desktop.scheduled_tasks" : "desktop.ready", "fail",
+        scheduledTasksFailed ? "desktop scheduled task scan failed" : "desktop runtime readiness failed", {
+          errorCode: scheduledTasksFailed ? "DESKTOP_SCHEDULED_TASKS_FAILED" : "DESKTOP_READY_FAILED",
+          requestId: scheduledTasksFailed && typeof scanRequestId === "string" ? scanRequestId : desktopRequestId,
+          reason, error: toErrorLogValue(error),
+        });
+    }
     return shutdown(reason, error ? 1 : 0);
   }, () => withDatabase("desktop-health", () => readDesktopClientHealth(db.db, selfVersion)), async (request, requestId) => {
+    const workspaceId = (request.body as { workspaceId?: unknown } | undefined)?.workspaceId;
+    if (typeof workspaceId === "string" && desktopWorkspaceRecovery?.isDeferred(workspaceId.trim() as WorkspaceId)) {
+      return { status: 503, body: { ok: false, code: "WORKSPACE_STARTUP_RECOVERY_PENDING", message: "工作区正在等待启动恢复", requestId } };
+    }
     // 本机响应只等待业务执行；事件投递由持久事实变化自行唤醒。
     return await executeDesktopApiRequest(desktopApiHandlerContext, request, { requestId, clientVersion: selfVersion, startedAt: runtimeStartedAt });
   }, desktopUpdateControl, createDesktopStartupRecovery({
-    recoverLocalEvents,
+    recoverLocalEvents: signal => {
+      const work = desktopWorkspaceRecovery!.prepare(desktopRequestId!, AbortSignal.any([signal, desktopRecoveryShutdown.signal]));
+      runtime.trackWork(() => work, () => markCurrentClientDaemonStartup("degraded"), "desktop-workspace-recovery-prepare");
+      return work;
+    },
     scheduler: scheduledTaskScheduler,
-    recoverQueue: () => withDatabase("queue-startup-recovery", () => queueDispatcher.recoverOnStartup((threadId, workspaceId) => isDesktopLocalThreadAssetExecution(config.clientId, workspaces, db.forWorkspace(workspaceId!), threadId))),
-    recoverOrchestrations: () => recoverRunningOrchestrations("desktop"),
+    recoverWorkspaces: operation => desktopWorkspaceRecovery!.start({
+      ...operation, signal: AbortSignal.any([operation.signal, desktopRecoveryShutdown.signal]),
+    }),
     onContinued: () => rawRetentionSchedule.start(),
   }));
   else {

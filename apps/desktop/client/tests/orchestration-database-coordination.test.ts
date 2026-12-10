@@ -150,10 +150,19 @@ test("托管服务的归属读取和生命周期回调经过许可，进程等�
 
 test("AI门禁准备、提交回调和结果回写在许可中，模型等待不持许可", async t => {
   const f = fixture(t), text = "验证";
+  const streamOrder: string[] = [];
   const sessions = { getOrCreate() { return {
     resolvePlatformToolTransport() { return "native-dynamic"; },
-    async sendMessage(input: any) {
+    async sendMessage(input: any, emitters: any) {
       await new Promise(resolve => setImmediate(resolve));
+      emitters.raw({ ts: 1, workspaceId: f.instance.workspaceId, threadId: "gate-thread", engine: "claude", source: "gate-test",
+        data: {}, handled: true, action: "mapped", emittedTypes: [] });
+      emitters.conversation({ ts: 2, workspaceId: f.instance.workspaceId, threadId: "gate-thread", engine: "claude",
+        type: "item.reasoning.delta", payload: { turnId: "gate-turn", delta: "x" } });
+      emitters.conversation({ ts: 3, workspaceId: f.instance.workspaceId, threadId: "gate-thread", engine: "claude",
+        type: "turn.completed", payload: { turnId: "gate-turn", result: { text: "已完成" } } });
+      await emitters.flush();
+      streamOrder.push("output-flushed");
       const body = JSON.parse(input.toolRegistry.tools[0].invocationHint);
       body.results[0].evidence = [{ sourceId: "artifact-body", startOffset: 0, endOffset: 1, quote: "验" }];
       const result = await input.executeHostTool({ toolId: input.toolRegistry.tools[0].toolId, toolInput: body });
@@ -163,7 +172,10 @@ test("AI门禁准备、提交回调和结果回写在许可中，模型等待不
   }; } };
   const events: string[] = [];
   const service = new AiGateEvaluationService({ db: f.db, gateRuns: f.db.orchGateEvaluationRuns, threads: new ThreadStore(),
-    sessions, withLegacyDatabase: f.withLegacyDatabase, timeoutPolicy: {}, emitConversation() {}, emitRaw() {},
+    sessions, withLegacyDatabase: f.withLegacyDatabase, timeoutPolicy: {},
+    emitConversation(event: any) { streamOrder.push(event.type); }, emitRaw() { streamOrder.push("raw"); },
+    async flushLocalEvents() { streamOrder.push("flush"); },
+    async waitForEventCapacity() {},
     createPromptSnapshot() { f.db.orchInstances.get(f.instance.id); return { id: "gate-prompt" }; },
     emitEvent(type: string) { f.db.orchInstances.get(f.instance.id); events.push(type); } } as any);
   const result = await service.evaluate({ requestId: "guard-gate", evaluationRunId: "gate-run", instanceId: f.instance.id,
@@ -174,8 +186,70 @@ test("AI门禁准备、提交回调和结果回写在许可中，模型等待不
     prompt: { promptEnvelope: {}, runtimePolicy: {}, artifactInput: {}, knowledgeCatalogs: [], knowledgeWarnings: [], systemMessage: "评估", developerMessage: "评估" },
   } as any);
   assert.equal(result.results[0]?.passed, true);
+  assert.deepEqual(streamOrder, [
+    "turn.started", "item.userMessage.created", "raw", "item.reasoning.delta",
+    "flush", "output-flushed", "flush", "turn.completed", "flush",
+  ]);
+  assert.equal(streamOrder.filter(type => type === "turn.completed").length, 1);
   assert.equal(await f.withLegacyDatabase("verify-gate", () => f.db.orchGateEvaluationRuns.get(result.evaluationRunId)?.status), "completed");
   assert.deepEqual(events, ["orchestration.gateEvaluationStarted", "orchestration.gateEvaluationCompleted"]);
+});
+
+test("AI门禁取消后忽略迟到的 provider completed，避免重复 turn 终态", async t => {
+  const f = fixture(t);
+  let releaseCapacity!: () => void;
+  let capacityBlocked!: () => void;
+  const capacityEntered = new Promise<void>(resolve => { capacityBlocked = resolve; });
+  const capacityGate = new Promise<void>(resolve => { releaseCapacity = resolve; });
+  let capacityCalls = 0;
+  const terminalTypes: string[] = [];
+  const sessions = { getOrCreate() { return {
+    resolvePlatformToolTransport() { return "native-dynamic"; },
+    async sendMessage(input: any, emitters: any) {
+      emitters.conversation({ ts: 3, workspaceId: f.instance.workspaceId, threadId: "gate-thread", engine: "claude",
+        type: "turn.completed", payload: { turnId: "gate-turn", result: { text: "已完成" } } });
+      await emitters.flush();
+      const body = JSON.parse(input.toolRegistry.tools[0].invocationHint);
+      body.results[0].evidence = [{ sourceId: "artifact-body", startOffset: 0, endOffset: 1, quote: "验" }];
+      const result = await input.executeHostTool({ toolId: input.toolRegistry.tools[0].toolId, toolInput: body });
+      assert.equal(result.ok, true, JSON.stringify(result));
+    },
+    async prepareAssistantTerminalEvents() { return { events: [], latestAssistantText: null }; },
+  }; } };
+  const service = new AiGateEvaluationService({ db: f.db, gateRuns: f.db.orchGateEvaluationRuns, threads: new ThreadStore(),
+    sessions, withLegacyDatabase: f.withLegacyDatabase, timeoutPolicy: {},
+    emitConversation(event: any) {
+      if (event.type === "turn.completed" || event.type === "turn.error") terminalTypes.push(event.type);
+    }, emitRaw() {}, async flushLocalEvents() {},
+    async waitForEventCapacity() {
+      capacityCalls += 1;
+      if (capacityCalls === 2) { capacityBlocked(); await capacityGate; }
+    },
+    createPromptSnapshot() { return { id: "gate-prompt" }; }, emitEvent() {},
+  } as any);
+  const evaluation = service.evaluate({ requestId: "cancel-gate", evaluationRunId: "cancel-gate-run", instanceId: f.instance.id,
+    nodeId: "next", nodeLabel: "验收", nodeAttemptId: "gate-attempt", artifactId: "gate-artifact", workspaceId: f.instance.workspaceId,
+    criteria: [{ id: "criterion", type: "ai", config: "验证", label: "标准", blocking: true }],
+    artifactSources: [{ sourceId: "artifact-body", path: null, text: "验证", sha256: crypto.createHash("sha256").update("验证").digest("hex") }],
+    engine: "claude", model: null, effort: null, accessMode: "read-only", contextWindow: null, autoCompactPct: null,
+    prompt: { promptEnvelope: {}, runtimePolicy: {}, artifactInput: {}, knowledgeCatalogs: [], knowledgeWarnings: [], systemMessage: "评估", developerMessage: "评估" },
+  } as any).then(() => null, error => error);
+
+  await capacityEntered;
+  const current = await f.withLegacyDatabase("cancel-gate-run", () => f.db.orchGateEvaluationRuns.get("cancel-gate-run"));
+  assert.ok(current);
+  const cancelled = await f.withLegacyDatabase("cancel-gate-run", () => f.db.orchGateEvaluationRuns.updateCas(current.id, current.statusVersion, {
+    status: "cancelled", activeCallId: null, activeThreadId: null, activeTurnId: null,
+    lastErrorCode: "AI_GATE_CANCELLED", lastError: "用户取消", finishedAt: Date.now(),
+  }));
+  assert.ok(cancelled);
+  assert.equal(await f.withLegacyDatabase("verify-cancel-gate", () => f.db.orchGateEvaluationRuns.get("cancel-gate-run")?.status), "cancelled");
+  terminalTypes.push("turn.error");
+  releaseCapacity();
+
+  const error = await evaluation;
+  assert.equal((error as any)?.code, "AI_GATE_CANCELLED");
+  assert.deepEqual(terminalTypes, ["turn.error"]);
 });
 
 test("脚本准备和失败日志在许可中，真实进程失败保持显式失败", async t => {
