@@ -747,7 +747,19 @@ const compactComposerAux = ref(false);
 const composerAuxFloatboxEl = ref<HTMLElement | null>(null);
 let composerAuxMeasureFrame: number | null = null;
 
-/** 按工具栏真实内容宽度决定是否上浮辅助面板，避免固定阈值误判剩余空间。 */
+/** 累加可见子项布局宽度；flex 容器会被拉伸，不能直接用 scrollWidth 当内容宽度。 */
+function sumChildWidths(container: HTMLElement, gap: number): number {
+  let total = 0, visible = 0;
+  for (const child of Array.from(container.children) as HTMLElement[]) {
+    const width = child.getBoundingClientRect().width;
+    if (width <= 0) continue;
+    total += width;
+    visible += 1;
+  }
+  return total + gap * Math.max(0, visible - 1);
+}
+
+/** 按工具栏真实内容宽度决定是否上浮辅助面板，避免固定阈值或 flex 拉伸误判剩余空间。 */
 function measureComposerAuxLayout(): void {
   if (isMobileViewport.value) { compactComposerAux.value = hasAuxiliaryComposerPanels.value; return; }
   const host = composerHostEl.value;
@@ -759,12 +771,18 @@ function measureComposerAuxLayout(): void {
   const style = getComputedStyle(toolbar);
   const gap = Number.parseFloat(style.columnGap) || 0;
   const padding = (Number.parseFloat(style.paddingLeft) || 0) + (Number.parseFloat(style.paddingRight) || 0);
-  const floatboxWidth = compactComposerAux.value
-    ? composerAuxFloatboxEl.value?.querySelector<HTMLElement>(".floatbox__cards")?.scrollWidth ?? 0
-    : 0;
+  const primaryWidth = sumChildWidths(primary, Number.parseFloat(getComputedStyle(primary).columnGap) || 0);
+  const secondaryGap = Number.parseFloat(getComputedStyle(secondary).columnGap) || 0;
+  const secondaryWidth = sumChildWidths(secondary, secondaryGap);
+  const floatboxCards = compactComposerAux.value
+    ? composerAuxFloatboxEl.value?.querySelector<HTMLElement>(".floatbox__cards") ?? null
+    : null;
+  const floatboxWidth = floatboxCards ? sumChildWidths(floatboxCards, Number.parseFloat(getComputedStyle(floatboxCards).columnGap) || 0) : 0;
   // 上浮态刚切换时浮层可能尚未挂载，等下一轮测量，避免在两种布局间来回切换。
   if (compactComposerAux.value && floatboxWidth === 0) return;
-  const required = primary.scrollWidth + secondary.scrollWidth + floatboxWidth + (primary.scrollWidth && secondary.scrollWidth ? gap : 0) + (floatboxWidth ? gap : 0) + padding;
+  // 上浮 chip 实际位于浮层，但这里要判断“搬回右侧操作区后是否放得下”。
+  const mergedSecondaryWidth = secondaryWidth + floatboxWidth + (secondaryWidth && floatboxWidth ? secondaryGap : 0);
+  const required = primaryWidth + mergedSecondaryWidth + (primaryWidth && mergedSecondaryWidth ? gap : 0) + padding;
   const next = required > toolbar.clientWidth + 1;
   if (next === compactComposerAux.value) return;
   compactComposerAux.value = next;
@@ -1138,6 +1156,11 @@ watch(
       scheduleComposerAuxMeasure();
     });
     composerLayoutObserver.observe(el);
+    // 宿主宽度不变、仅工具栏内容变化（chip 文案/数量）时也要重新测量。
+    for (const selector of [".composer__toolbar-primary", ".composer__toolbar-secondary"]) {
+      const node = el.querySelector<HTMLElement>(selector);
+      if (node) composerLayoutObserver.observe(node);
+    }
   },
   { immediate: true },
 );
