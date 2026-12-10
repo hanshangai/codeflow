@@ -11,9 +11,10 @@ import { createClientRuntime } from "../../../desktop/src/clientRuntime.js";
 import { loadOrCreateDeviceIdentity } from "../../../desktop/src/deviceIdentity.js";
 import { openClientDb } from "../src/db/clientDb.js";
 import type { ApiHandlerContext } from "../src/app/handleApiRequest.js";
+import { resumeThreadDeletions } from "../src/app/handlers/threadHandlers.js";
 import type { ClientConfig } from "../src/config.js";
 import { ScheduledTaskScheduler } from "../src/scheduled-tasks/scheduledTaskScheduler.js";
-import { createDesktopStartupRecovery } from "../src/runtime/desktopStartupRecovery.js";
+import { createDesktopStartupRecovery, createDesktopWorkspaceStartupRecovery } from "../src/runtime/desktopStartupRecovery.js";
 import { createDesktopLifecycle } from "../src/runtime/desktopLifecycle.js";
 import { CLIENT_DB_SCHEMA_VERSION } from "../src/db/migrateClientDb.js";
 import { logger } from "../src/logger.js";
@@ -132,7 +133,84 @@ test(`ER01 原 lifecycle 与真实 Scheduler ${mode} ${failure} 保登记和失�
   } finally { await lifecycle.drainRequests(); await scheduler.stopAndDrain(); db.close(); await fs.rm(root, { recursive: true }); }
 });
 
-test("real current Client stays held until one trusted continuation and closes its owned process", { timeout: 60_000 }, async t => {
+test("停机期间返回的待删除会话不再启动恢复清理", async () => {
+  const controller = new AbortController(), read = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+  let started = 0;
+  const context = {
+    db: { threads: { listQueuedDeletions: () => [{ threadId: "old-thread" }] } },
+    async withDatabase<T>(_requestId: string, operation: () => T) {
+      const result = operation();
+      read.resolve();
+      await resume.promise;
+      return result;
+    },
+    sessions: { beginThreadDeletion() { started++; return () => {}; } },
+  } as unknown as ApiHandlerContext;
+  const recovery = resumeThreadDeletions(context, controller.signal);
+  await read.promise;
+  controller.abort();
+  resume.resolve();
+  await recovery;
+  assert.equal(started, 0);
+});
+
+test("桌面启动按工作区续跑队列和编排，异常 SHM 恢复后不重复已完成步骤", async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "cf-workspace-startup-shm-"));
+  const db = openClientDb({ dbPath: path.join(root, "app.db") });
+  const controller = new AbortController();
+  t.after(async () => { controller.abort(); db.close(); await fs.rm(root, { recursive: true }); });
+  const workspaces = new Map([["queue", path.join(root, "queue")], ["orchestration", path.join(root, "orchestration")], ["healthy", path.join(root, "healthy")]]);
+  for (const [id, workspace] of workspaces) {
+    await fs.mkdir(workspace);
+    db.workspaces.upsert({ id, path: workspace, title: id });
+    db.forWorkspace(id);
+  }
+  const calls: string[] = [], failures: unknown[] = [], deferred: string[] = [];
+  const jobs: Promise<void>[] = [];
+  let eventsBusy = true, retryAllowed = false;
+  const broken = new Map([["queue", "queue"], ["orchestration", "orchestration"]]);
+  /** 故障发生在指定步骤首次读取真实工作区库时。 */
+  const step = async (stage: string, workspaceId: string) => {
+    const sidecar = path.join(workspaces.get(workspaceId)!, ".codeflowai", "workspace.db-shm");
+    if (broken.get(workspaceId) === stage) await fs.mkdir(sidecar, { recursive: true });
+    db.forWorkspace(workspaceId).threads.listByWorkspace(workspaceId);
+    calls.push(`${workspaceId}:${stage}`);
+  };
+  const recovery = createDesktopWorkspaceStartupRecovery({
+    workspaces,
+    steps: {
+      cards() {}, assets() {}, prepare: workspaceId => step("prepare", workspaceId),
+      events: workspaceId => workspaceId === "queue" && eventsBusy ? false : step("events", workspaceId),
+      queue: workspaceId => step("queue", workspaceId), orchestration: workspaceId => step("orchestration", workspaceId),
+    },
+    onDeferred: (workspaceId, stage) => { deferred.push(`${workspaceId}:${stage}`); },
+    track: work => { jobs.push(work); }, canRetry: () => retryAllowed, retryMs: 10,
+  });
+  await recovery.prepare("startup");
+  assert.equal(calls.length, 5);
+  assert.equal(recovery.isDeferred("queue"), true);
+  recovery.start({ requestId: "startup", signal: controller.signal, fail(error) { failures.push(error); } });
+  await Promise.all(jobs);
+  assert.deepEqual(deferred, ["orchestration:orchestration"]);
+  assert.deepEqual(calls.filter(call => call.startsWith("healthy:")), ["healthy:prepare", "healthy:events", "healthy:queue", "healthy:orchestration"]);
+  eventsBusy = false;
+  retryAllowed = true;
+  for (let count = 0; !deferred.includes("queue:queue") && count < 100; count++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.ok(deferred.includes("queue:queue"));
+  retryAllowed = false;
+  const affected = [...broken.keys()];
+  broken.clear();
+  await Promise.all(jobs);
+  for (const id of affected) await fs.rmdir(path.join(workspaces.get(id)!, ".codeflowai", "workspace.db-shm"));
+  retryAllowed = true;
+  for (let count = 0; workspaces.size * 4 > calls.length && count < 100; count++) await new Promise(resolve => setTimeout(resolve, 10));
+  await Promise.all(jobs);
+  assert.deepEqual(failures, []);
+  for (const id of workspaces.keys()) assert.deepEqual(calls.filter(call => call.startsWith(`${id}:`)),
+    [`${id}:prepare`, `${id}:events`, `${id}:queue`, `${id}:orchestration`]);
+});
+
+for (const withSidecarFailure of [false, true]) test(`real current Client holds startup and keeps healthy APIs available (SHM=${withSidecarFailure})`, { timeout: 60_000 }, async t => {
   const evidence = process.env.CF_CONTINUATION_EVIDENCE_ROOT ?? path.join(os.tmpdir(), "cf-startup-continuation");
   await fs.mkdir(evidence, { recursive: true });
   const root = await fs.mkdtemp(path.join(evidence, "current-client-")), dataDir = path.join(root, "data"), builtin = path.join(root, "builtin");
@@ -141,8 +219,21 @@ test("real current Client stays held until one trusted continuation and closes i
   const clientId = `continuation-${crypto.randomUUID()}`, dbPath = path.join(dataDir, "codeflowai.db"), marker = path.join(root, "executed.txt");
   await fs.writeFile(path.join(dataDir, "config.json"), JSON.stringify({ clientId, apiKey: "" }), "utf8");
   const db = openClientDb({ dbPath, localCanonicalEvents: true });
-  try { db.db.prepare("INSERT OR REPLACE INTO meta(key,value) VALUES ('client_id',?), ('built_in_relay_auto_enable_v1','1')").run(clientId); }
+  const workspaceId = `${clientId}:broken`, workspace = path.join(root, "broken");
+  const healthyWorkspaceId = `${clientId}:healthy`, healthyWorkspace = path.join(root, "healthy");
+  try {
+    db.db.prepare("INSERT OR REPLACE INTO meta(key,value) VALUES ('client_id',?), ('built_in_relay_auto_enable_v1','1')").run(clientId);
+    if (withSidecarFailure) {
+      await fs.mkdir(workspace);
+      db.workspaces.upsert({ id: workspaceId, path: workspace, title: "broken workspace" });
+      db.forWorkspace(workspaceId);
+      await fs.mkdir(healthyWorkspace);
+      db.workspaces.upsert({ id: healthyWorkspaceId, path: healthyWorkspace, title: "healthy workspace" });
+      db.forWorkspace(healthyWorkspaceId);
+    }
+  }
   finally { db.close(); }
+  if (withSidecarFailure) await fs.mkdir(path.join(workspace, ".codeflowai", "workspace.db-shm"));
   await fs.writeFile(`${dbPath}.meta.json`, JSON.stringify({ schemaVersion: 3, storageMode: "plain_sqlite", ownership: "local_os_user", initializationState: "ready" }), "utf8");
   const continuationId = `candidate-${crypto.randomUUID()}`, output: string[] = [], messages: unknown[] = [];
   let child: ChildProcess | undefined, closed = false, exitCode: number | null = null;
@@ -165,6 +256,23 @@ test("real current Client stays held until one trusted continuation and closes i
     }
   });
   await runtime.start(); await runtime.waitReady(25_000);
+  const workspaces = await runtime.request({ method: "workspaces.list", body: {} });
+  assert.equal(workspaces.status, 200);
+  if (withSidecarFailure) {
+    const ids = (workspaces.body as { workspaces: Array<{ id: string }> }).workspaces.map(item => item.id);
+    assert.ok(ids.includes(workspaceId) && ids.includes(healthyWorkspaceId));
+    assert.deepEqual(await runtime.request({ method: "runtime.startup.continue", body: { continuationId } }), { status: 200, body: { ok: true } });
+    const healthy = await runtime.request({ method: "threads.list", body: { workspaceId: healthyWorkspaceId } });
+    assert.equal(healthy.status, 200, JSON.stringify(healthy.body));
+    await fs.rmdir(path.join(workspace, ".codeflowai", "workspace.db-shm"));
+    const blocked = await runtime.request({ method: "threads.list", body: { workspaceId: ` ${workspaceId} ` } });
+    assert.equal(blocked.status, 503);
+    assert.equal((blocked.body as { code: string }).code, "WORKSPACE_STARTUP_RECOVERY_PENDING");
+    await runtime.drain(20_000);
+    assert.equal(closed, true);
+    assert.equal(exitCode, 0);
+    return;
+  }
   assert.deepEqual(runtime.snapshot().startup, { continuationId, admission: "paused" });
   const create = await runtime.request({ method: "scheduledTasks.local.create", body: { name: "startup continuation probe", description: null, taskType: "script", cronExpr: "0 0 1 1 *", timezone: "UTC", enabled: true,
     payload: { shell: process.platform === "win32" ? "powershell" : "sh", command: process.platform === "win32" ? `[IO.File]::WriteAllText('${marker.replaceAll("'", "''")}', 'executed')` : `printf executed > '${marker.replaceAll("'", "'\\''")}'` },

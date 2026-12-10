@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import http from "node:http";
+import { EventEmitter } from "node:events";
 import test from "node:test";
 import ts from "typescript";
 import { WebSocketServer } from "ws";
@@ -10,7 +11,9 @@ import type { ScheduledTask, WorkflowId, WorkspaceId } from "@codeflowai/shared"
 import { ScheduledTaskScheduler } from "../src/scheduled-tasks/scheduledTaskScheduler.js";
 import { createDesktopCloudAccount, type DesktopCloudAccountOwner } from "../src/runtime/desktopCloudAccount.js";
 import { createDesktopStartupRecovery } from "../src/runtime/desktopStartupRecovery.js";
+import { createDesktopLifecycle } from "../src/runtime/desktopLifecycle.js";
 import { openClientDb } from "../src/db/clientDb.js";
+import { WorkspaceOperationGateError } from "../src/workspace-migration/workspaceOperationGate.js";
 import { logger } from "../src/logger.js";
 import type { ApiHandlerContext } from "../src/app/handleApiRequest.js";
 import { listenLoopbackHttpServer } from "./helpers/listenLoopbackHttpServer.js";
@@ -56,6 +59,7 @@ function assembly() {
   });
   const getter = new Function("env", `with(env) { ${code}; return captureScheduledTaskAccountContext; }`)(env);
   Object.assign(env, { captureScheduledTaskAccountContext: getter, enableBuiltInRelayOnStartup: async () => ({ outcome: "skipped" }),
+    completionHookRunner: undefined, builtInRelayCredentials: { revalidateActive: async () => false },
     db: {}, logger, desktopRequestId: "assembly", crypto: { randomUUID: () => "assembly" },
     // 装配表达式引用真实 index 的写库许可；测试夹具在当前进程内直接执行，不另造写库队列。
     withDatabase: async <T>(_requestId: string, operation: () => T): Promise<T> => operation(),
@@ -341,6 +345,233 @@ test("desktop 原 timer 请求失败只记录一次，后续同步恢复且不�
   assert.equal(f.scheduler.isIsolatedAccountRequestScanFailure(Object.assign(new Error("fake"), { code: "SCHEDULED_TASK_API_FAILED", scheduledTaskFailureLogged: true })), false);
   f.failRequests(undefined); tick(); await new Promise(setImmediate); await f.scheduler.waitForInFlightWork();
   assert.equal(entries.length, 1); assert.equal(f.cloud.snapshot().status, "linked");
+});
+
+/** 账号故障回归使用可立即退出的脚本。 */
+function dueAccountScript(): ScheduledTask {
+  return {
+    id: "account-due", ownerUserId: "A", clientId: "client-1", deviceId: "device-1", deviceKind: "desktop", configRevision: 1,
+    clientNameSnapshot: "desktop", deviceLabelSnapshot: null, name: "account", description: null, taskType: "script",
+    cronExpr: "* * * * *", timezone: "UTC", enabled: true,
+    payload: { shell: process.platform === "win32" ? "powershell" : "sh", command: "exit 0" },
+    concurrencyPolicy: "skip_if_running", missedPolicy: "skip_missed", timeoutMs: 10_000,
+    nextRunAt: null, lastRunAt: null, lastStatus: null, lastSyncAt: null, createdAt: 1, updatedAt: 1,
+  };
+}
+
+for (const when of ["startup", "interval", "task_scan"] as const) test(`桌面 ${when} 发现异常 SHM 时拒绝本轮扫描并可恢复`, async t => {
+  const f = await desktopFixture(t);
+  await f.cloud.link({ serverOrigin: f.origin, sessionToken: "test-session" });
+  await f.scheduler.waitForInFlightWork();
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const workspaceId = "client-1:unsafe-shm" as WorkspaceId;
+  const workspace = path.join(os.homedir(), "workspace");
+  const task = dueAccountScript();
+  const sidecar = path.join(workspace, ".codeflowai", "workspace.db-shm");
+  const nlinkAtFault = 1;
+  /** 用临时真实数据库构造异常旁文件，周期场景在首次扫描后注册工作区。 */
+  const installFault = () => {
+    fs.mkdirSync(workspace);
+    f.db.workspaces.upsert({ id: workspaceId, path: workspace, title: "测试工作区" });
+    f.state.context.workspaces.set(workspaceId, workspace);
+    f.db.withWorkspaceExecutionProfiles(workspaceId, () => undefined);
+    if (when !== "task_scan") fs.mkdirSync(sidecar);
+    f.tasks.push(task);
+    if (when === "task_scan") f.tasks.push({ ...task, id: "account-following" });
+  };
+  t.after(() => { if (fs.existsSync(sidecar) && fs.statSync(sidecar).isDirectory()) fs.rmdirSync(sidecar); });
+  const records: Array<Record<string, unknown>> = [], fatal: unknown[] = [];
+  t.mock.method(logger, "error", (_tag: string, _message: string, data: Record<string, unknown>) => { records.push(data); });
+  let interval!: () => void, scan!: Promise<void>;
+  const originalInterval = globalThis.setInterval;
+  t.mock.method(globalThis, "setInterval", (callback: (...args: any[]) => void, ms: number, ...args: any[]) => {
+    if (ms === 60_000) interval = () => callback(...args);
+    return originalInterval(callback, ms, ...args);
+  });
+  const syncAndTick = f.scheduler.syncAndTick.bind(f.scheduler);
+  t.mock.method(f.scheduler, "syncAndTick", (reason: string, requestId?: string) => {
+    scan = syncAndTick(reason, requestId);
+    return scan;
+  });
+  const channel = Object.assign(new EventEmitter(), { connected: true });
+  const sent: Array<{ id?: string; response?: { status: number; body: unknown } }> = [];
+  const ipc = Object.assign(channel, {
+    send(message: unknown, callback: (error: Error | null) => void) { sent.push(message as typeof sent[number]); callback(null); },
+  });
+  const lifecycle = createDesktopLifecycle(ipc, "startup-request", { abortStartup() { assert.fail("unexpected startup abort"); } });
+  if (when === "startup") installFault();
+  await lifecycle.ready(async (reason, error) => { fatal.push({ reason, error }); },
+    () => ({ protocolVersion: 1, clientVersion: "1.0.0", dbSchemaVersion: 1, database: "ready" }),
+    async () => ({ status: 200, body: { workspaces: f.db.workspaces.list().map(item => item.id) } }), undefined,
+    createDesktopStartupRecovery({ scheduler: f.scheduler, recoverQueue() {}, async recoverOrchestrations() {} }));
+  if (when !== "startup") {
+    await scan;
+    await f.scheduler.waitForInFlightWork();
+    installFault();
+    if (when === "task_scan") {
+      let checking = false, injected = false;
+      const lstat = fs.lstatSync, readState = f.db.readAccountScheduledTaskState;
+      t.mock.method(fs, "lstatSync", (file: fs.PathLike, options?: fs.StatOptions) => checking && file === sidecar
+        ? { isFile: () => false, isSymbolicLink: () => false, nlink: nlinkAtFault }
+        : lstat(file, options));
+      t.mock.method(f.db, "readAccountScheduledTaskState", (...args: Parameters<typeof readState>) => {
+        if (injected) return readState(...args);
+        injected = checking = true;
+        try { return readState(...args); }
+        finally { checking = false; }
+      });
+    }
+    interval();
+  }
+  await assert.rejects(scan);
+  await new Promise(setImmediate);
+  assert.deepEqual(fatal, []);
+  await f.scheduler.waitForInFlightWork();
+  const accountScan = records.find(record => record.errorCode === "SCHEDULED_TASK_ACCOUNT_SCAN_FAILED");
+  assert.ok(accountScan);
+  if (when !== "startup") assert.match(String(accountScan.requestId), /^scheduled:interval:/u);
+  const rootCause = accountScan.rootCause as { cause: { fileCheck: unknown } };
+  assert.deepEqual(rootCause.cause.fileCheck, { fileName: "workspace.db-shm", stage: "lstat", reason: "not_regular_file",
+    isFile: false, isSymbolicLink: false, nlink: when === "task_scan" ? nlinkAtFault : fs.lstatSync(sidecar).nlink });
+  channel.emit("message", { t: "desktop.api.req", requestId: "startup-request", id: "workspace-after-scan",
+    request: { method: "workspaces.list", body: {} } });
+  await new Promise(setImmediate);
+  assert.deepEqual(sent.find(message => message.id === "workspace-after-scan")?.response,
+    { status: 200, body: { workspaces: [workspaceId] } });
+  assert.equal(f.requests.some(request => request.body.run?.status === "running"), false);
+  if (when !== "task_scan") fs.rmdirSync(sidecar);
+  const requestsBefore = f.requests.length;
+  interval();
+  await scan;
+  await f.scheduler.waitForInFlightWork();
+  assert.ok(f.requests.length > requestsBefore);
+  assert.deepEqual(fatal, []);
+  const claimed = f.requests.filter(request => request.body.run?.status === "running").length;
+  assert.equal(claimed, when === "task_scan" ? 2 : 1);
+  interval();
+  await scan;
+  await f.scheduler.waitForInFlightWork();
+  assert.equal(f.requests.filter(request => request.body.run?.status === "running").length, claimed);
+  if (when === "interval") {
+    const unknownStorageFailure = new Error("unexpected storage failure");
+    t.mock.method(f.db, "listLocalScheduledTaskConfigs", () => { throw unknownStorageFailure; });
+    interval();
+    await assert.rejects(scan, error => error === unknownStorageFailure);
+    await new Promise(setImmediate);
+    assert.equal(fatal.length, 1);
+    const failure = fatal[0] as { reason: string; error: Error & { requestId: string } };
+    assert.equal(failure.reason, "desktop_scheduled_tasks_failed");
+    assert.equal(failure.error.cause, unknownStorageFailure);
+    assert.match(failure.error.requestId, /^scheduled:interval:/u);
+    await assert.rejects(f.scheduler.waitForInFlightWork());
+  }
+});
+
+for (const timing of ["sync", "claim", "disabled"] as const) test(`账号排队触发在等待认领时遇到 SHM 冻结（${timing}）`, async t => {
+  const f = await desktopFixture(t);
+  await f.cloud.link({ serverOrigin: f.origin, sessionToken: "test-session" });
+  await f.scheduler.waitForInFlightWork();
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const task = { ...dueAccountScript(), concurrencyPolicy: "queue_one" as const };
+  f.tasks.push(task);
+  await f.scheduler.sync("seed-queue");
+  const scheduler = f.scheduler as unknown as {
+    state: { queuedByTaskId: Map<string, { scheduledAt: number; workspaceId: null }> };
+    runQueuedTaskIfNeeded(task: ScheduledTask): Promise<void>;
+    runAutomaticTask(task: ScheduledTask, scheduledAt: number, queued?: { operationId: string | null },
+      claim?: { assertPending(): void; consume(): void }): Promise<unknown>;
+  };
+  const scheduledAt = Math.floor(now / 60_000) * 60_000 - 120_000;
+  scheduler.state.queuedByTaskId.set(task.id, { scheduledAt, workspaceId: null });
+  const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+  const run = scheduler.runAutomaticTask.bind(scheduler);
+  const patch = t.mock.method(scheduler, "runAutomaticTask", async (...args: Parameters<typeof run>) => {
+    entered.resolve();
+    await resume.promise;
+    return run(...args);
+  });
+  const blocked = assert.rejects(scheduler.runQueuedTaskIfNeeded(task), {
+    code: timing === "claim" ? "WORKSPACE_EXECUTION_PROFILE_STORAGE_FAILED" : "SCHEDULED_TASK_ACCOUNT_UNAVAILABLE",
+  });
+  t.after(() => resume.resolve());
+  await entered.promise;
+  if (timing === "disabled") {
+    f.tasks[0] = { ...task, enabled: false, configRevision: 2 };
+    await f.scheduler.sync("disable-queued-task");
+    f.tasks[0] = { ...task, configRevision: 3 };
+    await f.scheduler.sync("enable-queued-task");
+  }
+
+  const workspaceId = "client-1:queue-shm" as WorkspaceId, workspace = path.join(os.homedir(), "queue-workspace");
+  fs.mkdirSync(workspace);
+  f.db.workspaces.upsert({ id: workspaceId, path: workspace, title: "测试工作区" });
+  f.state.context.workspaces.set(workspaceId, workspace);
+  f.db.withWorkspaceExecutionProfiles(workspaceId, () => undefined);
+  const sidecar = path.join(workspace, ".codeflowai", "workspace.db-shm");
+  fs.mkdirSync(sidecar);
+  try {
+    if (timing !== "claim") {
+      await assert.rejects(f.scheduler.syncAndTick("interval", "queued-shm"));
+      await f.scheduler.waitForInFlightWork();
+    }
+    resume.resolve();
+    await blocked;
+    assert.equal(scheduler.state.queuedByTaskId.get(task.id)?.scheduledAt, timing === "disabled" ? undefined : scheduledAt);
+    assert.equal(f.requests.some(item => item.body.run?.status === "running"), false);
+  } finally {
+    resume.resolve();
+    fs.rmdirSync(sidecar);
+  }
+  patch.mock.restore();
+  await f.scheduler.syncAndTick("interval", "queued-shm-recovery");
+  await f.scheduler.waitForInFlightWork();
+  const claimed = f.requests.filter(item => item.body.run?.status === "running").map(item => item.body.run.scheduledAt);
+  assert.deepEqual(claimed, [timing === "disabled" ? Math.floor(now / 60_000) * 60_000 : scheduledAt]);
+});
+
+test("账号 queue_one 认领后发生迁移门禁错误不会再转成第二个延期触发", async t => {
+  const f = await desktopFixture(t);
+  await f.cloud.link({ serverOrigin: f.origin, sessionToken: "test-session" });
+  await f.scheduler.waitForInFlightWork();
+  const workspaceId = "client-1:claimed-gate" as WorkspaceId, workspace = path.join(os.homedir(), "claimed-workspace");
+  fs.mkdirSync(workspace);
+  f.db.workspaces.upsert({ id: workspaceId, path: workspace, title: "已认领工作区" });
+  f.state.context.workspaces.set(workspaceId, workspace);
+  f.db.withWorkspaceExecutionProfiles(workspaceId, () => undefined);
+  const task = { ...dueAccountScript(), concurrencyPolicy: "queue_one" as const,
+    payload: { shell: process.platform === "win32" ? "powershell" : "sh", command: "exit 0", contextWorkspaceId: workspaceId } };
+  f.tasks.push(task);
+  await f.scheduler.sync("seed-queue-claimed");
+  const scheduler = f.scheduler as unknown as {
+    state: { queuedByTaskId: Map<string, { scheduledAt: number; workspaceId: WorkspaceId | null }> };
+    runQueuedTaskIfNeeded(task: ScheduledTask): Promise<void>;
+    runAutomaticTask(task: ScheduledTask, scheduledAt: number, queued?: { operationId: string | null },
+      claim?: { assertPending(): void; consume(): void; isClaimed(): boolean }): Promise<unknown>;
+    runTaskInternal(task: ScheduledTask, scheduledAt: number, trigger: "schedule", queued: undefined,
+      claim: { assertPending(): void; consume(): void; isClaimed(): boolean }): Promise<unknown>;
+    deferForWorkspaceMigration(task: ScheduledTask, scheduledAt: number, operationId: string): Promise<unknown>;
+  };
+  const scheduledAt = Date.now() - 120_000;
+  const queued = { scheduledAt, workspaceId };
+  scheduler.state.queuedByTaskId.set(task.id, queued);
+  let claimed = false;
+  const claim = {
+    assertPending() {},
+    consume() { scheduler.state.queuedByTaskId.delete(task.id); claimed = true; },
+    isClaimed() { return claimed; },
+  };
+  const gate = new WorkspaceOperationGateError("WORKSPACE_MIGRATION_IN_PROGRESS", "test", { workspaceId, operationId: "migration" });
+  const run = t.mock.method(scheduler, "runTaskInternal", async (_task, _scheduledAt, _trigger, _queued, activeClaim) => {
+    activeClaim?.consume();
+    throw gate;
+  });
+  const defer = t.mock.method(scheduler, "deferForWorkspaceMigration", async () => assert.fail("已认领触发不得二次入队"));
+  await assert.rejects(scheduler.runAutomaticTask(task, scheduledAt, undefined, claim), error => error === gate);
+  assert.equal(scheduler.state.queuedByTaskId.has(task.id), false);
+  assert.equal(defer.mock.callCount(), 0);
+  run.mock.restore();
 });
 
 for (const localFailure of ["corrupt", "storage"] as const) test(`desktop 同次本机与账号失败按每项实际隔离结果处理：${localFailure}`, async t => {

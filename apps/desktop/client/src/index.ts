@@ -3549,7 +3549,7 @@ async function main(options?: { apiKeyOverride?: unknown }) {
           if (shutdownRequested) return;
           await withDatabase("startup-assets:reconcile", () => { if (!shutdownRequested) reconcileAssetDraftJobsOnStartup(scoped); });
           if (shutdownRequested) return;
-          await resumeThreadDeletions({ ...apiHandlerContext, db: scoped });
+          await resumeThreadDeletions({ ...apiHandlerContext, db: scoped }, desktopRecoveryShutdown.signal);
         } catch (error) {
           // 关闭流程会先关闭 DB writer；此时启动恢复被中止不是工作区持久化故障。
           if (shutdownRequested) return;

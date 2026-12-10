@@ -8,7 +8,7 @@ import ts from "typescript";
 import type { ThreadId, WorkspaceId } from "@codeflowai/shared";
 import { handleApiRequest, WorkspaceApiRequestFailure, type ApiHandlerContext } from "../src/app/handleApiRequest.js";
 import { onThreadQueueResume } from "../src/app/handleThreadQueueRequest.js";
-import { openClientDb } from "../src/db/clientDb.js";
+import { isWorkspaceSqliteSidecarFailure, openClientDb } from "../src/db/clientDb.js";
 import { CLIENT_DB_SCHEMA_VERSION } from "../src/db/migrateClientDb.js";
 import { OrchInstanceScopeError } from "../src/db/repos/orchInstanceRepo.js";
 import { logger } from "../src/logger.js";
@@ -51,6 +51,8 @@ function instanceRecovery(db: ReturnType<typeof openClientDb>, workspaces: Map<W
   const recovered: Array<{ workspaceId: WorkspaceId; instanceId: string }> = [], logs: any[][] = [];
   const recover = new Function("env", `with(env) { ${code}; return recoverRunningOrchestrations; }`)({ db, workspaces,
     orchRecoveryStarted: new Set(), desktopLifecycle: {}, config: { clientId }, deviceIdentity: { deviceId: "node-recovery-device" }, desktopRequestId: "node-recovery-index",
+    shutdownRequested: false, recoveredDesktopInstances: new Map(), isWorkspaceSqliteSidecarFailure,
+    withDatabase: async <T>(_requestId: string, operation: () => T) => operation(),
     OrchInstanceScopeError, OrchAssetLaunchSnapshotError, isDesktopLocalAssetExecution, shouldRecoverPersistedOrchestrationInstance,
     logger: { info() {} },
     /** 收集真实 owner 日志；受控日志故障必须原样上抛。 */

@@ -39,6 +39,8 @@ function logStartup(db: ClientDb, level: WorkspaceLogEntry["level"], message: st
 export async function finalizeDanglingTurnsOnStartup(input: {
   db: ClientDb;
   withDatabase?: <T>(operation: () => T) => Promise<T>;
+  shouldFinalize?: (turn: ThreadTurnRecord) => boolean;
+  signal?: AbortSignal;
 }): Promise<StartupDanglingTurnReconcileResult> {
   /** 启动恢复只在短同步段访问仓储，不让异步调用方持有Writer许可。 */
   const database = async <T>(operation: () => T): Promise<T> => input.withDatabase ? input.withDatabase(operation) : operation();
@@ -52,8 +54,8 @@ export async function finalizeDanglingTurnsOnStartup(input: {
   }
   let result: StartupDanglingTurnReconcileResult;
   try {
-    result = await database(() => input.db.db.transaction(() => {
-      const runningTurns = input.db.turns.listRunning();
+    result = await database(() => input.signal?.aborted ? emptyReconcileResult() : input.db.db.transaction(() => {
+      const runningTurns = input.db.turns.listRunning().filter(turn => input.shouldFinalize?.(turn) ?? true);
       const appended: ConversationEventEnvelope[] = [];
       for (const turn of runningTurns) {
         const providerThreadId = turn.engineSessionId ?? input.db.threads.get(turn.threadId)?.sessionId ?? null;
@@ -86,6 +88,7 @@ export async function finalizeDanglingTurnsOnStartup(input: {
     throw cause;
   }
 
+  if (input.signal?.aborted) return result;
   logStartup(input.db, "info", "dangling turns finalized locally after client restart", () => ({
     code: "client_restart_discard",
     strategy: "discard",

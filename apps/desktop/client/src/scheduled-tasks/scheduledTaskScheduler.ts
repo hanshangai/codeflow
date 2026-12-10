@@ -28,7 +28,8 @@ import {
 import type { ClientConfig } from "../config.js";
 import type { ApiHandlerContext } from "../app/handleApiRequest.js";
 import type { CompletionHookRunner } from "../notifications/completionHookRunner.js";
-import type { LocalScheduledTaskRepos, AccountScheduledTaskRepos } from "../db/clientDb.js";
+import { isWorkspaceSqliteSidecarFailure, type LocalScheduledTaskRepos, type AccountScheduledTaskRepos } from "../db/clientDb.js";
+import { WorkspaceCodeflowaiDirectoryError } from "../codeflowai/workspaceCodeflowaiDirectory.js";
 import { createScheduledWorkflowInstance } from "../app/handlers/orchestrationHandlers.js";
 import { terminateCliProcessTree } from "../app/handlers/engineHandlers.js";
 import {
@@ -52,6 +53,19 @@ const TICK_INTERVAL_MS = 60_000;
 const isolatedLocalConfigScan = Symbol("isolatedLocalConfigScan");
 const accountRequestFailure = Symbol("accountRequestFailure");
 const isolatedAccountRequestScan = Symbol("isolatedAccountRequestScan");
+const isolatedWorkspaceStorageScan = Symbol("isolatedWorkspaceStorageScan");
+const blockedAccountClaims = new WeakSet<Error>();
+const wrappedWorkspaceSidecarFailures = new WeakMap<Error, WorkspaceId>();
+/** 仅沿本模块明确登记的单因包装读取可信工作区。 */
+function workspaceSidecarFailureId(error: unknown): WorkspaceId | undefined {
+  return isWorkspaceSqliteSidecarFailure(error) ? error.workspaceId : wrappedWorkspaceSidecarFailures.get(error as Error);
+}
+/** 保留原领域错误合同，聚合异常及清理错误仍走原路径。 */
+function preserveWorkspaceSidecarFailure<T extends Error>(failure: T, cause: unknown): T {
+  const workspaceId = workspaceSidecarFailureId(cause);
+  if (workspaceId) wrappedWorkspaceSidecarFailures.set(failure, workspaceId);
+  return failure;
+}
 const deferredAccountScan = Symbol("deferredAccountScan");
 /** 账号代际切换只延后扫描；任务执行/回执的同类错误仍按原边界显式失败。 */
 function isAccountContextDeferred(error: unknown): boolean {
@@ -63,6 +77,7 @@ function isAccountContextDeferred(error: unknown): boolean {
 }
 
 type ExecutableTask = ScheduledTask | LocalScheduledTaskConfig;
+type AccountQueueClaim = { assertPending(): void; consume(): void; isClaimed(): boolean };
 
 /** 退役流程的定时绑定冻结，重新选择工作流即可恢复。 */
 export function requiresScheduledWorkflowRebind(task: Pick<ScheduledTask, "taskType" | "payload">): boolean {
@@ -75,7 +90,7 @@ export type ScheduledTaskAccountContext = ScheduledTaskAccountOwner & { generati
 
 type SchedulerState = {
   tasks: Map<string, ScheduledTask>;
-  queuedByTaskId: Map<string, { scheduledAt: number; workspaceId: WorkspaceId | null }>;
+  queuedByTaskId: Map<string, { scheduledAt: number; workspaceId: WorkspaceId | null; claiming?: boolean }>;
   timer: ReturnType<typeof setInterval> | null;
   tickRunning: boolean;
   tickPending: boolean;
@@ -108,6 +123,7 @@ export class ScheduledTaskScheduler {
   private syncPromise: Promise<void> | null = null;
   private syncPending = false;
   private accountSnapshot: ScheduledTaskAccountContext | null = null;
+  private accountDispatchFailure: { error: unknown; workspaceId: WorkspaceId } | null = null;
   private tickPromise: Promise<void> | null = null;
   private readonly activeOperations = new Set<Promise<unknown>>();
   private readonly runs = new Map<string, ScheduledRunOwner>();
@@ -127,6 +143,7 @@ export class ScheduledTaskScheduler {
     tickProjectTasks?: () => Promise<void>;
     /** 读取桌面生命周期的暂停事实；不持有第二份调度状态。 */
     isTaskAdmissionPaused?: () => boolean;
+    isWorkspaceStartupRecoveryPending?: (workspaceId: WorkspaceId) => boolean;
     /** 从既有账号owner捕获；桌面未关联返回null，本机调度不依赖账号。 */
     captureAccountContext?: () => ScheduledTaskAccountContext | null;
     /** 桌面云端传输保留原owner内存会话；未装配时普通Client沿原Key入口。 */
@@ -137,24 +154,31 @@ export class ScheduledTaskScheduler {
     this.httpBase = toHttpBaseFromWsUrl(input.config.serverWsUrl);
   }
 
-  /** 启动唯一 timer；桌面未隔离故障交原启动 owner，重复调用保原闭包。 */
-  start(operation?: { requestId: string; fail(cause: unknown): void }): void {
+  /** 启动唯一周期入口，未知故障交运行时处理。 */
+  start(operation?: { requestId: string; fail(cause: unknown, requestId: string): void }): void {
     if (this.input.tickProjectTasks) this.assertProjectTasksAccepting();
     else this.assertAccepting("启动定时调度");
     if (this.state.timer) return;
     this.state.timer = setInterval(() => {
-      const tick = this.syncAndTick("interval", operation?.requestId);
+      // 合并进已有扫描，原入口仍负责本轮的请求编号及失败。
+      if (this.tickPromise) {
+        this.state.tickPending = true;
+        return;
+      }
+      const requestId = `scheduled:interval:${crypto.randomUUID()}`;
+      const tick = this.syncAndTick("interval", requestId);
       const tail = tick.catch((error) => {
-        if (this.isIsolatedLocalConfigScanFailure(error) || this.isIsolatedAccountRequestScanFailure(error)) return;
+        if (this.isIsolatedLocalConfigScanFailure(error) || this.isIsolatedAccountRequestScanFailure(error)
+          || this.isIsolatedWorkspaceStorageScanFailure(error)) return;
         if (operation) {
-          try { operation.fail(error); }
+          try { operation.fail(error, requestId); }
           catch (diagnostic) { throw new AggregateError([error, diagnostic], "SCHEDULED_TASK_SCAN_LOG_FAILED", { cause: error }); }
           throw error;
         }
         if (!isScheduledTaskDiagnosticFailure(error) && !(error as {scheduledTaskFailureLogged?:boolean}|null)?.scheduledTaskFailureLogged) {
           try { logger.error("scheduled-tasks", "scheduled task tick failed", { ...toErrorLog(error),
             errorCode: "SCHEDULED_TASK_SCAN_FAILED", event: { category: "scheduled-tasks", action: "local.tick", outcome: "fail" },
-            requestId: `scheduled:interval:${Date.now()}`, clientId: this.input.config.clientId, deviceId: this.input.deviceId,
+            requestId, clientId: this.input.config.clientId, deviceId: this.input.deviceId,
           }); }
           catch (logError) { throw Object.assign(new AggregateError([error, logError], "SCHEDULED_TASK_SCAN_LOG_FAILED", { cause: error }), { code: "SCHEDULED_TASK_SCAN_LOG_FAILED" }); }
         }
@@ -176,6 +200,12 @@ export class ScheduledTaskScheduler {
   isIsolatedAccountRequestScanFailure(error: unknown): boolean {
     return error instanceof Error && (error as Error & { [isolatedAccountRequestScan]?: ScheduledTaskScheduler })[isolatedAccountRequestScan] === this
       && (error as Error & { scheduledTaskFailureLogged?: boolean }).scheduledTaskFailureLogged === true;
+  }
+
+  /** 只识别本实例已记录且资源已收口的工作区扫描失败。 */
+  isIsolatedWorkspaceStorageScanFailure(error: unknown): boolean {
+    return workspaceSidecarFailureId(error) !== undefined
+      && (error as Error & { [isolatedWorkspaceStorageScan]?: ScheduledTaskScheduler })[isolatedWorkspaceStorageScan] === this;
   }
 
   /** 只合并本实例亲历的请求故障；任一存储或诊断副因都阻止整次扫描隔离。 */
@@ -328,6 +358,7 @@ export class ScheduledTaskScheduler {
         // 已明确失败且记录的扫描由原timer重试，排空不将历史模块故障升级为关闭失败。
         if (settlement.status === "rejected" && !this.isIsolatedLocalConfigScanFailure(settlement.reason)
           && !this.isIsolatedAccountRequestScanFailure(settlement.reason)
+          && !this.isIsolatedWorkspaceStorageScanFailure(settlement.reason)
           && !errors.some(error => Object.is(error, settlement.reason))) errors.push(settlement.reason);
       }
     }
@@ -379,6 +410,10 @@ export class ScheduledTaskScheduler {
                   clientId: this.input.config.clientId, deviceId: this.input.deviceId,
                 })));
               } catch (error) {
+                if (isWorkspaceSqliteSidecarFailure(error)) {
+                  this.recordWorkspaceStorageScanFailure(error, error.workspaceId, "local", requestId);
+                  throw error;
+                }
                 if (!(error instanceof ScheduledTaskConfigError) || error.code !== "SCHEDULED_TASK_CONFIG_CORRUPT") throw error;
                 try {
                   const safe = toErrorLog(error).error;
@@ -400,7 +435,7 @@ export class ScheduledTaskScheduler {
                 Object.assign(error, { scheduledTaskFailureLogged: true, [isolatedLocalConfigScan]: this });
                 throw error;
               }
-              await this.tick(tasks.filter(task => task.enabled));
+              await this.tick(tasks.filter(task => task.enabled), requestId);
             }
           })(),
           (async () => {
@@ -432,7 +467,7 @@ export class ScheduledTaskScheduler {
                 throw error;
               });
               if (this.stopping || this.input.isTaskAdmissionPaused?.()) return;
-              await this.tick();
+              await this.tick(undefined, requestId);
             }
             catch (error) {
               if (error instanceof Error && (error as Error & { [deferredAccountScan]?: ScheduledTaskScheduler })[deferredAccountScan] === this) {
@@ -441,6 +476,11 @@ export class ScheduledTaskScheduler {
                 return;
               }
               if (this.input.localApiContext && this.input.requestAccountTasks && error instanceof Error && !isScheduledTaskDiagnosticFailure(error)) {
+                const workspaceId = workspaceSidecarFailureId(error);
+                if (workspaceId) {
+                  if (!this.isIsolatedWorkspaceStorageScanFailure(error)) this.recordWorkspaceStorageScanFailure(error, workspaceId, "account", requestId);
+                  throw error;
+                }
                 const requestFailure = this.isAccountRequestFailure(error);
                 try {
                   const alreadyLogged = (error as Error & { scheduledTaskFailureLogged?: boolean }).scheduledTaskFailureLogged
@@ -462,7 +502,8 @@ export class ScheduledTaskScheduler {
         if (errors.length === 1) throw errors[0];
         if (errors.length) {
           const combined = new AggregateError(errors, "定时任务多个配置来源执行失败");
-          if (errors.every(error => this.isIsolatedLocalConfigScanFailure(error) || this.isIsolatedAccountRequestScanFailure(error))) {
+          if (errors.every(error => this.isIsolatedLocalConfigScanFailure(error) || this.isIsolatedAccountRequestScanFailure(error)
+            || this.isIsolatedWorkspaceStorageScanFailure(error))) {
             Object.assign(combined, { scheduledTaskFailureLogged: true, [isolatedAccountRequestScan]: this });
           }
           throw combined;
@@ -471,6 +512,21 @@ export class ScheduledTaskScheduler {
     } finally {
       this.state.tickRunning = false;
     }
+  }
+
+  /** 应用日志承接存储拒绝，工作区数据库和日志文件无需再次打开。 */
+  private recordWorkspaceStorageScanFailure(error: unknown, workspaceId: WorkspaceId, scope: "local" | "account", requestId?: string, taskId?: string): void {
+    const errorCode = scope === "account" ? "SCHEDULED_TASK_ACCOUNT_SCAN_FAILED" : "SCHEDULED_TASK_SCAN_FAILED";
+    try {
+      logger.error("scheduled-tasks", "scheduled task workspace storage scan failed", {
+        code: errorCode, errorCode, requestId: requestId ?? `scheduled:scan:${crypto.randomUUID()}`,
+        workspaceId, taskId, clientId: this.input.config.clientId, deviceId: this.input.deviceId,
+        event: { category: "scheduled-tasks", action: `${scope}.scan`, outcome: "fail" }, rootCause: toErrorLog(error).error,
+      });
+    } catch (logError) {
+      throw Object.assign(new AggregateError([error, logError], "SCHEDULED_TASK_SCAN_LOG_FAILED", { cause: error }), { code: "SCHEDULED_TASK_SCAN_LOG_FAILED" });
+    }
+    Object.assign(error as Error, { scheduledTaskFailureLogged: true, [isolatedWorkspaceStorageScan]: this });
   }
 
   /** 手动运行指定任务，先同步配置再执行。 */
@@ -819,7 +875,9 @@ export class ScheduledTaskScheduler {
       try { do {
         this.syncPending = false;
         await this.performSync(reason, refresh ?? null); refresh = undefined;
-      } while (this.syncPending); }
+      } while (this.syncPending);
+        this.accountDispatchFailure = null;
+      }
       finally { this.syncPromise = null; }
     })();
     this.syncPromise = syncPromise;
@@ -863,6 +921,8 @@ export class ScheduledTaskScheduler {
     await this.reportNextRuns(owner);
     await this.flushAccountRuns(owner);
     } catch (cause) {
+      const workspaceId = workspaceSidecarFailureId(cause);
+      if (workspaceId) this.accountDispatchFailure = { error: cause, workspaceId };
       const fields = cause && typeof cause === "object" ? cause as Record<string, unknown> : {};
       throw this.accountFailure(cause, owner, typeof fields.taskId === "string" ? fields.taskId : "", typeof fields.runId === "string" ? fields.runId : "", "sync");
     }
@@ -961,18 +1021,47 @@ export class ScheduledTaskScheduler {
     if (!sameAccountContext(owner, this.captureAccount())) throw Object.assign(new Error("账号调度连接已变化"), { code: "SCHEDULED_TASK_ACCOUNT_STALE" });
   }
 
+  /** 同步故障期间的认领拒绝保留已确认的工作区根因。 */
+  private assertAccountDispatchAvailable(taskId: string): void {
+    const blocked = this.accountDispatchFailure;
+    if (blocked) {
+      const error = Object.assign(new Error("账号任务配置同步失败，等待重新同步", { cause: blocked.error }), {
+        code: "SCHEDULED_TASK_ACCOUNT_UNAVAILABLE", taskId,
+      });
+      wrappedWorkspaceSidecarFailures.set(error, blocked.workspaceId);
+      blockedAccountClaims.add(error);
+      throw error;
+    }
+  }
+
   /** 所有账号执行先验证快照及遗留 running，配置变型也不能绕过。 */
   private accountForTask(task: ScheduledTask): ScheduledTaskAccountContext {
     const owner = this.captureAccount();
+    this.assertAccountDispatchAvailable(task.id);
     if (!this.accountSnapshot || !sameAccountContext(owner, this.accountSnapshot) || task.ownerUserId !== owner.ownerUserId
       || task.clientId !== owner.clientId || task.deviceId !== owner.deviceId || !this.state.tasks.has(task.id)) throw Object.assign(new Error("账号任务快照不属于当前连接"), { code: "SCHEDULED_TASK_ACCOUNT_STALE", taskId: task.id });
     if (this.input.localApiContext) {
-      const current = this.input.apiContext.db.listAccountScheduledTaskConfigs(owner).find(item => item.snapshot.task.id === task.id)?.snapshot;
+      const current = this.readBeforeAccountClaim(() => this.input.apiContext.db.listAccountScheduledTaskConfigs(owner))
+        .find(item => item.snapshot.task.id === task.id)?.snapshot;
       if (!current || !current.serverPresent || current.stopIntent !== null) throw Object.assign(new Error("SCHEDULED_TASK_ACCOUNT_UNAVAILABLE：任务已停用或删除"), { code: "SCHEDULED_TASK_ACCOUNT_UNAVAILABLE", taskId: task.id });
     }
-    const running = this.input.apiContext.db.readAccountScheduledTaskState(task.id, owner).running?.runtime.runningRunId;
+    const running = this.readBeforeAccountClaim(() => this.input.apiContext.db.readAccountScheduledTaskState(task.id, owner))
+      .running?.runtime.runningRunId;
     if (running && !this.runs.has(running)) throw Object.assign(new Error("账号定时任务存在未收口运行，禁止重放"), { code: "SCHEDULED_TASK_ORPHAN_RUNNING", taskId: task.id, runId: running });
     return owner;
+  }
+
+  /** 只标记明确发生在账号认领前的读取拒绝，写入或结算异常不可据此重派。 */
+  private readBeforeAccountClaim<T>(read: () => T): T {
+    try { return read(); }
+    catch (error) {
+      const workspaceId = this.input.localApiContext ? workspaceSidecarFailureId(error) : undefined;
+      if (workspaceId) {
+        this.accountDispatchFailure = { error, workspaceId };
+        blockedAccountClaims.add(error as Error);
+      }
+      throw error;
+    }
   }
 
   /** 所有账号任务共用严格 owner tuple，本机保持原 key。 */
@@ -1014,13 +1103,15 @@ export class ScheduledTaskScheduler {
   }
 
   /** 扫描当前到点任务并触发执行。 */
-  private async tick(tasks: Iterable<ExecutableTask> = this.state.tasks.values()): Promise<void> {
+  private async tick(tasks: Iterable<ExecutableTask> = this.state.tasks.values(), requestId?: string): Promise<void> {
     if (this.stopping || this.input.isTaskAdmissionPaused?.()) return;
     const now = Date.now();
     const errors: unknown[] = [];
     for (const task of tasks) {
       if (this.stopping || this.input.isTaskAdmissionPaused?.() || this.state.tickPending) break;
       if (!task.enabled || requiresScheduledWorkflowRebind(task)) continue;
+      const recoveryWorkspaceId = resolveTaskWorkspaceId(task);
+      if (recoveryWorkspaceId && this.input.isWorkspaceStartupRecoveryPending?.(recoveryWorkspaceId)) continue;
       let localTaskVerified = false;
       try {
         const ctx = (await this.withDatabase(() => this.taskContext(task)));
@@ -1095,6 +1186,15 @@ export class ScheduledTaskScheduler {
           this.writeTaskLog(task, "error", "scheduled task run failed after dispatch", { requestId: `scheduled:${task.id}:${scheduledAt}`, taskId: task.id, revision: isLocalTask(task) ? task.revision : undefined, workspaceId: resolveTaskWorkspaceId(task), ...toErrorLog(error) });
         });
       } catch (error) {
+        const sidecarWorkspace = this.input.localApiContext ? workspaceSidecarFailureId(error) : undefined;
+        if (sidecarWorkspace) {
+          const local = isLocalTask(task);
+          if (!local && !blockedAccountClaims.has(error as Error)) this.accountDispatchFailure = { error, workspaceId: sidecarWorkspace };
+          try { this.recordWorkspaceStorageScanFailure(error, sidecarWorkspace, local ? "local" : "account", requestId, task.id); }
+          catch (logError) { errors.push(logError); break; }
+          errors.push(error);
+          break;
+        }
         if (error instanceof Error && (error as Error & { [deferredAccountScan]?: ScheduledTaskScheduler })[deferredAccountScan] === this) {
           const logFailure = this.deferAccountScan(error, `scheduled:${task.id}:${now}`, task.id);
           if (logFailure) errors.push(logFailure);
@@ -1117,25 +1217,28 @@ export class ScheduledTaskScheduler {
   }
 
   /** 执行自动调度，必要时按上一编排实例状态跳过。 */
-  private async runAutomaticTask(task: ExecutableTask, scheduledAt: number, queued?: { operationId: string | null }): Promise<ScheduledTaskRun> {
+  private async runAutomaticTask(task: ExecutableTask, scheduledAt: number, queued?: { operationId: string | null },
+    accountQueue?: AccountQueueClaim): Promise<ScheduledTaskRun> {
+    accountQueue?.assertPending();
     const workspaceId = resolveTaskWorkspaceId(task);
     const migrationOperationId = workspaceId
       ? this.input.apiContext.workspaceOperationGate?.getMigrationOperationId(workspaceId) ?? null
       : null;
     if (workspaceId && migrationOperationId) {
-      return await this.deferForWorkspaceMigration(task, scheduledAt, migrationOperationId);
+      return await this.deferForWorkspaceMigration(task, scheduledAt, migrationOperationId, accountQueue);
     }
     const skip = task.taskType === "workflow" ? (await this.withDatabase(() => this.resolvePreviousWorkflowInstanceSkip(task))) : null;
     if (skip) {
-      return await this.reportSkippedRun(task, scheduledAt, skip.summary, skip.workflowInstanceId, queued);
+      return await this.reportSkippedRun(task, scheduledAt, skip.summary, skip.workflowInstanceId, queued, accountQueue);
     }
     try {
-      return await this.runTaskInternal(task, scheduledAt, "schedule", queued);
+      return await this.runTaskInternal(task, scheduledAt, "schedule", queued, accountQueue);
     } catch (error) {
+      if (accountQueue?.isClaimed()) throw error;
       if (!(error instanceof WorkspaceOperationGateError) || !workspaceId) throw error;
       const operationId = String(error.details.operationId ?? "").trim();
       if (!operationId) throw error;
-      return await this.deferForWorkspaceMigration(task, scheduledAt, operationId);
+      return await this.deferForWorkspaceMigration(task, scheduledAt, operationId, accountQueue);
     }
   }
 
@@ -1227,6 +1330,7 @@ export class ScheduledTaskScheduler {
     scheduledAt: number,
     triggerSource: ScheduledTaskRun["triggerSource"],
     migrationQueue?: { operationId: string | null },
+    accountQueue?: AccountQueueClaim,
   ): Promise<ScheduledTaskRun> {
     if (requiresScheduledWorkflowRebind(task)) {
       throw Object.assign(new Error("原工作流已退役，任务已暂停，请重新绑定工作流"), {
@@ -1236,12 +1340,16 @@ export class ScheduledTaskScheduler {
     const { ctx, account, durableAccount, key, runId, startedAt, workspaceId, runningRun, owner } = await this.withDatabase(() => {
       const ctx = this.taskContext(task);
       this.assertAccepting("创建定时任务执行");
+      accountQueue?.assertPending();
+      const workspaceId = resolveTaskWorkspaceId(task);
+      if (workspaceId && this.input.isWorkspaceStartupRecoveryPending?.(workspaceId)) {
+        throw Object.assign(new Error("工作区正在等待启动恢复"), { code: "WORKSPACE_STARTUP_RECOVERY_PENDING", workspaceId, taskId: task.id });
+      }
       const account = isLocalTask(task) ? null : this.accountForTask(task);
       const durableAccount = isDurableAccountTask(task) ? account : null;
       const key = this.runtimeKey(task, account ?? undefined);
       const runId = `str_${crypto.randomUUID()}`;
       const startedAt = Date.now();
-      const workspaceId = resolveTaskWorkspaceId(task);
       const runningRun: ScheduledTaskRun = {
         id: runId, taskId: task.id, clientId: task.clientId, deviceId: task.deviceId, workspaceId,
         workflowInstanceId: null, workflowNameSnapshot: null, workflowVersion: null, scheduledAt, startedAt,
@@ -1265,11 +1373,13 @@ export class ScheduledTaskScheduler {
             if (repos.runtime.get(key)?.runningRunId !== runId) throw new ScheduledTaskRunError("SCHEDULED_TASK_RUN_STORAGE_FAILED", task.id, runId, "runtime_claim");
           });
         } else {
-          const state = ctx.db.readAccountScheduledTaskState(task.id, account!);
+          const state = this.readBeforeAccountClaim(() => ctx.db.readAccountScheduledTaskState(task.id, account!));
           if (state.running) throw Object.assign(new Error("账号定时任务正在运行"), { code: "SCHEDULED_TASK_ALREADY_RUNNING", taskId: task.id, runId: state.running.runtime.runningRunId });
           if (triggerSource === "schedule" && !migrationQueue && state.lastScheduledAt !== null && scheduledAt <= state.lastScheduledAt) throw Object.assign(new Error("账号计划点已消费"), { code: "SCHEDULED_TASK_RUNTIME_CONFLICT", taskId: task.id, field: "scheduled_watermark" });
           if (migrationQueue && (!state.queued || state.queued.workspaceId !== workspaceId)) throw Object.assign(new Error("账号延期物理位置冲突"), { code: "SCHEDULED_TASK_RUNTIME_CONFLICT", taskId: task.id, field: "queue_location" });
-          if (durableAccount && ctx.db.getAccountScheduledTaskRun(runId, durableAccount)) throw new ScheduledTaskRunError("SCHEDULED_TASK_RUN_CONFLICT", task.id, runId, "run_id_exists");
+          if (durableAccount && this.readBeforeAccountClaim(() => ctx.db.getAccountScheduledTaskRun(runId, durableAccount))) {
+            throw new ScheduledTaskRunError("SCHEDULED_TASK_RUN_CONFLICT", task.id, runId, "run_id_exists");
+          }
           this.accountRuntimeTransaction(workspaceId, task.id, runId, account!, repos => {
             if (durableAccount) repos.runs.createAccount({ run: runningRun, owner: durableAccount, taskName: task.name });
             if (migrationQueue?.operationId) repos.runtime.claimAccountQueued({ taskId: task.id, owner: account!, runId, scheduledAt, startedAt, operationId: migrationQueue.operationId });
@@ -1289,6 +1399,7 @@ export class ScheduledTaskScheduler {
         workspaceId,
       };
       this.runs.set(runId, owner);
+      accountQueue?.consume();
       return { ctx, account, durableAccount, key, runId, startedAt, workspaceId, runningRun, owner };
     });
     let finalRun: ScheduledTaskRun | null = null;
@@ -1413,7 +1524,10 @@ export class ScheduledTaskScheduler {
   private accountRuntimeTransaction<T>(workspaceId: WorkspaceId | null, taskId: string, runId: string, owner: ScheduledTaskAccountContext,
     action: (repos: AccountScheduledTaskRepos) => T & (T extends PromiseLike<unknown> ? never : unknown), includeDeleted = false): T {
     try { return this.input.apiContext.db.withAccountScheduledTasks(workspaceId, repos => repos.db.transaction(() => action(repos))(), includeDeleted); }
-    catch (cause) { throw this.accountFailure(Object.assign(new ScheduledTaskRunError("SCHEDULED_TASK_RUN_STORAGE_FAILED", taskId, runId, "account_runtime_transaction", safeRootCauseCode(cause)), { cause, workspaceId }), owner, taskId, runId, "storage"); }
+    catch (cause) {
+      const failure = Object.assign(new ScheduledTaskRunError("SCHEDULED_TASK_RUN_STORAGE_FAILED", taskId, runId, "account_runtime_transaction", safeRootCauseCode(cause)), { cause, workspaceId });
+      throw this.accountFailure(preserveWorkspaceSidecarFailure(failure, cause), owner, taskId, runId, "storage");
+    }
   }
 
   /** 终态先 COMMIT 再允许 HTTP；即使当前账号已变也只写捕获 owner 的历史。 */
@@ -1700,7 +1814,8 @@ export class ScheduledTaskScheduler {
 
   /** 脚本skipped先耐久保存；workflow成功回执后消费捕获位置，失败保原重试。 */
   private async reportSkippedRun(task: ExecutableTask, scheduledAt: number, summary: string, workflowInstanceId: OrchestrationId | null = null,
-    queued?: { operationId: string | null }): Promise<ScheduledTaskRun> {
+    queued?: { operationId: string | null }, accountQueue?: AccountQueueClaim): Promise<ScheduledTaskRun> {
+    accountQueue?.assertPending();
     const run = buildSkippedRun(task, scheduledAt, summary, workflowInstanceId);
     if (isLocalTask(task)) {
       (await this.withDatabase(() => this.localTransaction(task, run.id, repos => {
@@ -1711,33 +1826,53 @@ export class ScheduledTaskScheduler {
       })));
       return run;
     }
-    const account = (await this.withDatabase(() => this.accountForTask(task)));
+    const account = await this.withDatabase(() => {
+      accountQueue?.assertPending();
+      return this.accountForTask(task);
+    });
     if (isDurableAccountTask(task)) {
       const workspaceId = run.workspaceId;
       const activeMigration = workspaceId ? this.input.apiContext.workspaceOperationGate?.getMigrationOperationId(workspaceId) : null;
-      if (workspaceId && activeMigration) (await this.withDatabase(() => this.input.apiContext.db.deferAccountScheduledTask({ workspaceId, taskId: task.id, owner: account,
-        operationId: activeMigration, scheduledAt, at: run.finishedAt!, skipped: true, skippedRun: run, taskName: task.name })));
-      else (await this.withDatabase(() => this.accountRuntimeTransaction(workspaceId, task.id, run.id, account, repos => {
-        repos.runs.createAccount({ run, owner: account, taskName: task.name });
-        if (queued?.operationId) repos.runtime.consumeAccountMigrationSkipped({ taskId: task.id, owner: account, scheduledAt, operationId: queued.operationId, at: run.finishedAt! });
-        else repos.runtime.skipAccount({ taskId: task.id, owner: account, scheduledAt, at: run.finishedAt! });
-      })));
+      if (workspaceId && activeMigration) await this.withDatabase(() => {
+        accountQueue?.assertPending();
+        this.input.apiContext.db.deferAccountScheduledTask({ workspaceId, taskId: task.id, owner: account,
+          operationId: activeMigration, scheduledAt, at: run.finishedAt!, skipped: true, skippedRun: run, taskName: task.name });
+        accountQueue?.consume();
+      });
+      else {
+        await this.withDatabase(() => {
+          accountQueue?.assertPending();
+          this.accountRuntimeTransaction(workspaceId, task.id, run.id, account, repos => {
+            repos.runs.createAccount({ run, owner: account, taskName: task.name });
+            if (queued?.operationId) repos.runtime.consumeAccountMigrationSkipped({ taskId: task.id, owner: account, scheduledAt, operationId: queued.operationId, at: run.finishedAt! });
+            else repos.runtime.skipAccount({ taskId: task.id, owner: account, scheduledAt, at: run.finishedAt! });
+          });
+          accountQueue?.consume();
+        });
+      }
       this.assertAccountCurrent(account);
       await this.syncExclusive("account_skipped");
       if (!(await this.withDatabase(() => this.input.apiContext.db.getAccountScheduledTaskRun(run.id, account)))?.run.reportSettlement) throw Object.assign(new Error("账号跳过结果尚未确认"), { code: "SCHEDULED_TASK_REPORT_PENDING", taskId: task.id, runId: run.id });
       return run;
     }
     const workspaceId = resolveTaskWorkspaceId(task);
+    accountQueue?.assertPending();
     await this.reportRun(run, account);
+    accountQueue?.consume();
     this.assertAccountCurrent(account);
     const activeMigration = workspaceId ? this.input.apiContext.workspaceOperationGate?.getMigrationOperationId(workspaceId) : null;
-    if (workspaceId && activeMigration) (await this.withDatabase(() => this.input.apiContext.db.deferAccountScheduledTask({ workspaceId, taskId: task.id, owner: account,
-      operationId: activeMigration, scheduledAt, at: run.finishedAt!, skipped: true })));
-    else (await this.withDatabase(() => this.accountRuntimeTransaction(workspaceId, task.id, run.id, account, repos => {
-      if (queued?.operationId) {
-        repos.runtime.consumeAccountMigrationSkipped({ taskId: task.id, owner: account, scheduledAt, operationId: queued.operationId, at: run.finishedAt! });
-      } else repos.runtime.skipAccount({ taskId: task.id, owner: account, scheduledAt, at: run.finishedAt! });
-    })));
+    if (workspaceId && activeMigration) {
+      await this.withDatabase(() => {
+        this.input.apiContext.db.deferAccountScheduledTask({ workspaceId, taskId: task.id, owner: account,
+          operationId: activeMigration, scheduledAt, at: run.finishedAt!, skipped: true });
+      });
+    } else {
+      await this.withDatabase(() => this.accountRuntimeTransaction(workspaceId, task.id, run.id, account, repos => {
+        if (queued?.operationId) {
+          repos.runtime.consumeAccountMigrationSkipped({ taskId: task.id, owner: account, scheduledAt, operationId: queued.operationId, at: run.finishedAt! });
+        } else repos.runtime.skipAccount({ taskId: task.id, owner: account, scheduledAt, at: run.finishedAt! });
+      }));
+    }
     return run;
   }
 
@@ -1785,6 +1920,7 @@ export class ScheduledTaskScheduler {
     task: ExecutableTask,
     scheduledAt: number,
     operationId: string,
+    accountQueue?: AccountQueueClaim,
   ): Promise<ScheduledTaskRun> {
     if (isLocalTask(task)) {
       const workspaceId = resolveTaskWorkspaceId(task)!;
@@ -1803,13 +1939,23 @@ export class ScheduledTaskScheduler {
     }
     const workspaceId = resolveTaskWorkspaceId(task)!;
     await this.input.apiContext.workspaceOperationGate?.waitForFinalHandoff(workspaceId);
-    const account = (await this.withDatabase(() => this.accountForTask(task))), current = this.state.tasks.get(task.id);
+    const account = await this.withDatabase(() => {
+      accountQueue?.assertPending();
+      return this.accountForTask(task);
+    });
+    const current = this.state.tasks.get(task.id);
     this.assertAccepting("迁移延期定时任务");
     if (!current?.enabled || resolveTaskWorkspaceId(current) !== workspaceId) throw Object.assign(new Error("账号迁移延期配置已变化"), { code: "SCHEDULED_TASK_ACCOUNT_UNAVAILABLE", taskId: task.id });
     const active = this.input.apiContext.workspaceOperationGate?.getMigrationOperationId(workspaceId) ?? null;
-    if (!active) return await this.runAutomaticTask(current, scheduledAt);
-    if (current.concurrencyPolicy === "skip_if_running") return await this.reportSkippedRun(current, scheduledAt, "工作区迁移中，已按策略跳过本次触发");
-    (await this.withDatabase(() => this.input.apiContext.db.deferAccountScheduledTask({ workspaceId, taskId: current.id, owner: account, scheduledAt, operationId: active, at: Date.now(), skipped: false })));
+    if (!active) return await this.runAutomaticTask(current, scheduledAt, undefined, accountQueue);
+    if (current.concurrencyPolicy === "skip_if_running") {
+      return await this.reportSkippedRun(current, scheduledAt, "工作区迁移中，已按策略跳过本次触发", undefined, undefined, accountQueue);
+    }
+    await this.withDatabase(() => {
+      accountQueue?.assertPending();
+      this.input.apiContext.db.deferAccountScheduledTask({ workspaceId, taskId: current.id, owner: account, scheduledAt, operationId: active, at: Date.now(), skipped: false });
+      accountQueue?.consume();
+    });
     return buildSkippedRun(current, scheduledAt, "工作区迁移中，已排队一次触发");
   }
 
@@ -1841,7 +1987,7 @@ export class ScheduledTaskScheduler {
         requestId: `scheduled:${taskId}:${scheduledAt}`,
         clientId: this.input.config.clientId, deviceId: this.input.deviceId,
       });
-      throw error;
+      throw preserveWorkspaceSidecarFailure(error, cause);
     }
     if (consumeMemory) this.state.queuedByTaskId.delete(taskId);
     return true;
@@ -1863,12 +2009,45 @@ export class ScheduledTaskScheduler {
     while (this.syncPromise) await this.syncPromise;
     if (this.stopping || this.input.isTaskAdmissionPaused?.()) return;
     if (captured) this.assertAccountCurrent(captured);
-    const scheduledAt = this.state.queuedByTaskId.get(task.id)?.scheduledAt;
-    if (scheduledAt === undefined || (await this.withDatabase(() => this.reconcileAccountQueuedTask(task.id, scheduledAt)))) return;
+    if (this.accountDispatchFailure) return;
+    const queued = this.state.queuedByTaskId.get(task.id);
+    if (!queued || queued.claiming || (await this.withDatabase(() => this.accountDispatchFailure
+      || this.reconcileAccountQueuedTask(task.id, queued.scheduledAt)))) return;
     if ((await this.withDatabase(() => this.input.apiContext.db.readAccountScheduledTaskState(task.id, captured ?? this.accountForTask(this.state.tasks.get(task.id)!)))).running) return;
+    if (this.accountDispatchFailure || queued.claiming || this.state.queuedByTaskId.get(task.id) !== queued) return;
     const current = this.state.tasks.get(task.id)!;
-    this.state.queuedByTaskId.delete(task.id);
-    await this.runAutomaticTask(current, scheduledAt);
+    queued.claiming = true;
+    const claim: AccountQueueClaim = {
+      /** Writer 许可后核对停删是否已消费原触发。 */
+      assertPending: () => {
+        if (this.state.queuedByTaskId.get(task.id) !== queued) throw Object.assign(new Error("原账号排队触发已失效"), {
+          code: "SCHEDULED_TASK_ACCOUNT_UNAVAILABLE", taskId: task.id,
+        });
+        this.assertAccountDispatchAvailable(task.id);
+      },
+      /** 只消费本次认领的队列项，保留并发产生的新项。 */
+      consume: () => {
+        if (this.state.queuedByTaskId.get(task.id) === queued) this.state.queuedByTaskId.delete(task.id);
+        claimed = true;
+      },
+      isClaimed: () => claimed,
+    };
+    let claimed = false;
+    try {
+      await this.runAutomaticTask(current, queued.scheduledAt, undefined, claim);
+      claim.consume();
+    } catch (error) {
+      if (!blockedAccountClaims.has(error as Error)) {
+        claim.consume();
+        throw error;
+      }
+      const failure = preserveWorkspaceSidecarFailure(Object.assign(new Error("账号排队任务尚未认领", { cause: error }), {
+        code: (error as { code: string }).code, taskId: task.id,
+      }), error);
+      const workspaceId = workspaceSidecarFailureId(failure);
+      if (workspaceId) this.recordWorkspaceStorageScanFailure(failure, workspaceId, "account", `scheduled:${task.id}:${queued.scheduledAt}`, task.id);
+      throw failure;
+    } finally { queued.claiming = false; }
   }
 }
 
@@ -2079,6 +2258,7 @@ export function toErrorLog(error: unknown, depth = 0): { error: Record<string, u
   const fingerprintSource = error instanceof Error ? `${typeof fields.name === "string" ? fields.name : "Error"}:${typeof fields.message === "string" ? fields.message : ""}`
     : error === null || ["undefined", "string", "number", "boolean", "bigint", "symbol"].includes(type) ? String(error) : type;
   const errors = fields.errors;
+  const fileCheck = WorkspaceCodeflowaiDirectoryError.describeSqliteSidecarCheck(error);
   const length = Array.isArray(errors) ? Object.getOwnPropertyDescriptor(errors, "length") : undefined;
   const errorCount = length && "value" in length && Number.isSafeInteger(length.value) && length.value >= 0 ? Math.min(length.value, 8) : 0;
   return { error: {
@@ -2102,6 +2282,7 @@ export function toErrorLog(error: unknown, depth = 0): { error: Record<string, u
     upstreamRequestId: typeof fields.upstreamRequestId === "string" && /^[A-Za-z0-9._:-]{1,128}$/.test(fields.upstreamRequestId) ? fields.upstreamRequestId : undefined,
     reason: typeof fields.reason === "string" && ["transport_failed", "invalid_json", "rejected_response", "invalid_ack"].includes(fields.reason) ? fields.reason : undefined,
     fingerprint: crypto.createHash("sha256").update(fingerprintSource).digest("hex"),
+    ...(fileCheck ? { fileCheck } : {}),
     ...(depth < 3 && Object.prototype.hasOwnProperty.call(fields, "cause") ? { cause: toErrorLog(fields.cause, depth + 1).error } : {}),
     ...(depth < 3 && error instanceof AggregateError && Array.isArray(errors) ? { errors: Array.from({ length: errorCount }, (_, index) => {
       const descriptor = Object.getOwnPropertyDescriptor(errors, String(index));

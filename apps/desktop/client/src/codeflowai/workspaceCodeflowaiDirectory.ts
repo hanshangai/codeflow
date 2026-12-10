@@ -27,12 +27,31 @@ type WorkspaceCodeflowaiFileIdentity = {
   ino: number;
 };
 
+type WorkspaceCodeflowaiFileCheck = {
+  fileName: string;
+  stage: "lstat" | "realpath";
+  reason: "stat_failed" | "symbolic_link" | "not_regular_file" | "link_count" | "realpath_failed" | "outside_directory";
+  isFile?: boolean;
+  isSymbolicLink?: boolean;
+  nlink?: number;
+  systemCode?: string;
+};
+
 export class WorkspaceCodeflowaiDirectoryError extends Error {
   readonly code = "WORKSPACE_CODEFLOWAI_DIRECTORY_UNSAFE";
+  readonly #fileCheck: WorkspaceCodeflowaiFileCheck | undefined;
 
-  constructor(message: string, options?: ErrorOptions) {
+  /** 保存拒绝点的文件状态，供调用边界投影受控字段。 */
+  constructor(message: string, options?: ErrorOptions, fileCheck?: WorkspaceCodeflowaiFileCheck) {
     super(message, options);
     this.name = "WorkspaceCodeflowaiDirectoryError";
+    this.#fileCheck = fileCheck;
+  }
+
+  /** 仅从自产异常读取 SQLite 旁文件的固定校验信息。 */
+  static describeSqliteSidecarCheck(error: unknown): WorkspaceCodeflowaiFileCheck | undefined {
+    const check = error !== null && typeof error === "object" && #fileCheck in error ? error.#fileCheck : undefined;
+    return check && /^workspace\.db-(?:wal|shm|journal)$/u.test(check.fileName) ? check : undefined;
   }
 }
 
@@ -128,19 +147,21 @@ function inspectControlledFile(directory: WorkspaceCodeflowaiDirectoryIdentity, 
     if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") {
       return null;
     }
-    throw unsafeDirectoryError(`无法确认 codeflowai 控制文件类型：${fileName}`, error);
+    throw unsafeDirectoryError(`无法确认 codeflowai 控制文件类型：${fileName}`, error, { fileName, stage: "lstat", reason: "stat_failed" });
   }
-  if (fileStat.isSymbolicLink() || !fileStat.isFile() || fileStat.nlink !== 1) {
-    throw unsafeDirectoryError(`codeflowai 控制文件不是普通文件：${fileName}`);
+  const isFile = fileStat.isFile(), isSymbolicLink = fileStat.isSymbolicLink(), nlink = fileStat.nlink;
+  const reason = isSymbolicLink ? "symbolic_link" : !isFile ? "not_regular_file" : nlink !== 1 ? "link_count" : null;
+  if (reason) {
+    throw unsafeDirectoryError(`codeflowai 控制文件不是普通文件：${fileName}`, undefined, { fileName, isFile, isSymbolicLink, nlink, stage: "lstat", reason });
   }
   let realFilePath: string;
   try {
     realFilePath = fs.realpathSync.native(filePath);
   } catch (error) {
-    throw unsafeDirectoryError(`无法确认 codeflowai 控制文件物理位置：${fileName}`, error);
+    throw unsafeDirectoryError(`无法确认 codeflowai 控制文件物理位置：${fileName}`, error, { fileName, isFile, isSymbolicLink, nlink, stage: "realpath", reason: "realpath_failed" });
   }
   if (fsPathKey(realFilePath) !== fsPathKey(filePath)) {
-    throw unsafeDirectoryError(`codeflowai 控制文件位于工作区之外：${fileName}`);
+    throw unsafeDirectoryError(`codeflowai 控制文件位于工作区之外：${fileName}`, undefined, { fileName, isFile, isSymbolicLink, nlink, stage: "realpath", reason: "outside_directory" });
   }
   return { path: filePath, dev: fileStat.dev, ino: fileStat.ino };
 }
@@ -348,10 +369,13 @@ function fsPathKey(value: string): string {
   return process.platform === "win32" ? normalized.toLowerCase() : normalized;
 }
 
-function unsafeDirectoryError(message: string, cause?: unknown): WorkspaceCodeflowaiDirectoryError {
+/** 关联原始错误，同时将旁文件系统码限制为机器可读字段。 */
+function unsafeDirectoryError(message: string, cause?: unknown, fileCheck?: WorkspaceCodeflowaiFileCheck): WorkspaceCodeflowaiDirectoryError {
   const rootCause = cause instanceof Error ? cause.message : cause === undefined ? "" : String(cause);
+  const systemCode = fileCheck && cause instanceof Error ? Object.getOwnPropertyDescriptor(cause, "code")?.value : undefined;
   return new WorkspaceCodeflowaiDirectoryError(
     rootCause ? `${message}：${rootCause}` : message,
     cause === undefined ? undefined : { cause },
+    fileCheck && typeof systemCode === "string" && /^[A-Z][A-Z0-9_]{0,63}$/u.test(systemCode) ? { ...fileCheck, systemCode } : fileCheck,
   );
 }

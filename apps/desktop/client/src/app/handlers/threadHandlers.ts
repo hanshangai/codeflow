@@ -1272,10 +1272,12 @@ function trackThreadDeletion(ctx: ApiHandlerContext, task: ThreadDeletionTask, r
   start();
 }
 
-/** 启动恢复只调度已确认且未失败的任务，不等待大历史清理才开放请求。 */
-export async function resumeThreadDeletions(ctx: ApiHandlerContext): Promise<void> {
-  const tasks = await withThreadDatabase(ctx, "thread-delete:recovery", () => ctx.db.threads.listQueuedDeletions());
+/** 启动恢复只调度已确认且未失败的任务，关闭后保留待删除记录供下次启动。 */
+export async function resumeThreadDeletions(ctx: ApiHandlerContext, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return;
+  const tasks = await withThreadDatabase(ctx, "thread-delete:recovery", () => signal?.aborted ? [] : ctx.db.threads.listQueuedDeletions());
   for (const task of tasks) {
+    if (signal?.aborted) return;
     const release = ctx.sessions.beginThreadDeletion([task.threadId]);
     try { trackThreadDeletion(ctx, task, release); }
     catch (cause) { release(); throw cause; }

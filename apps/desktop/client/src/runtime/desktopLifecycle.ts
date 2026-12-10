@@ -185,7 +185,18 @@ export function createDesktopLifecycle(channel: DesktopChannel, requestId: strin
     try {
       startupOwner.controller.signal.throwIfAborted();
       startupHooks.recover({ requestId: controlRequestId, signal: startupOwner.controller.signal,
-        fail: (cause, stage) => failStartup(cause, stage, controlRequestId) });
+        /** 周期故障保留本轮身份并沿正常运行期关闭入口收口。 */
+        fail(cause, stage, scanRequestId) {
+          if (stage === "scheduled_tasks_interval") {
+            const error = Object.assign(new Error("DESKTOP_SCHEDULED_TASKS_FAILED", { cause }), {
+              code: "DESKTOP_SCHEDULED_TASKS_FAILED", requestId: scanRequestId,
+            });
+            requestStop("desktop_scheduled_tasks_failed", error, false);
+            return;
+          }
+          failStartup(cause, stage, scanRequestId ?? controlRequestId);
+        },
+      });
       if (startupOwner.failure) startupOwner.result = { status: 500, body: { ok: false, code: "DESKTOP_STARTUP_RECOVERY_FAILED", message: "启动接续失败" } };
     } catch (cause) {
       startupOwner.result = { status: 500, body: { ok: false, code: "DESKTOP_STARTUP_RECOVERY_FAILED", message: "启动接续失败" } };
@@ -513,7 +524,7 @@ export function createDesktopLifecycle(channel: DesktopChannel, requestId: strin
           ...(startup.mode === "held" ? { startup: { continuationId: startup.continuationId, admission: "paused" as const } } : {}) };
         await send(message);
         publishingEvents = !stopReason;
-        localEventRecovery = startupHooks?.recoverLocalEvents?.() ?? null;
+        localEventRecovery = startupHooks?.recoverLocalEvents?.(startupOwner.controller.signal) ?? null;
         if (localEventRecovery) {
           await localEventRecovery;
           localEventRecovery = null;

@@ -72,7 +72,7 @@ import type { ClientScheduledTaskSyncResponseBody, ScheduledTask } from "@codefl
 import type { SqliteDb } from "./sqliteTypes.js";
 import { logger, formatWorkspaceLogEntry, writeWorkspaceLogFile, type WorkspaceLogEntry } from "../logger.js";
 import { WorkspaceOperationGate } from "../workspace-migration/workspaceOperationGate.js";
-import { ensureWorkspaceCodeflowaiDirectory, inspectExistingWorkspaceCodeflowaiDirectory, inspectWorkspaceCodeflowaiFile, inspectWorkspaceCodeflowaiFiles, writeWorkspaceCodeflowaiFile,
+import { WorkspaceCodeflowaiDirectoryError, ensureWorkspaceCodeflowaiDirectory, inspectExistingWorkspaceCodeflowaiDirectory, inspectWorkspaceCodeflowaiFile, inspectWorkspaceCodeflowaiFiles, writeWorkspaceCodeflowaiFile,
   isWorkspaceCodeflowaiFileDeviceMatch } from "../codeflowai/workspaceCodeflowaiDirectory.js";
 import { ensureWorkspacePrivateRuntimeGitExclude } from "../git/workspacePrivateRuntimeGitExclude.js";
 
@@ -313,14 +313,17 @@ export function openClientDb(opts?: {
       workspaceOperationGate.assertWriteAllowed(workspaceId);
       if (cached.timer) clearTimeout(cached.timer);
       cached.timer = null;
+      let operationStarted = false;
       try {
         cached.verify();
+        operationStarted = true;
         const result = synchronousTaskResult(operation(cached.db));
         cached.verify();
         return result;
       } catch (error) {
         try { closeWorkspaceConnections(workspaceId); }
         catch (closeError) { throw new AggregateError([error, closeError], "WORKSPACE_PROFILE_CLEANUP_FAILED", { cause: error }); }
+        if (!operationStarted) throw profileStorageFailure(workspaceId, error, true);
         throw error;
       } finally {
         if (cachedWorkspaceConnections.get(workspaceId) === cached) scheduleWorkspaceConnectionClose(workspaceId, cached);
@@ -331,7 +334,7 @@ export function openClientDb(opts?: {
       : workspaceOperationGate.beginWrite(workspaceId);
     let profileDb: SqliteDb | null = null, unclosed: (() => void) | undefined;
     let verify: (() => void) | undefined;
-    let failure: unknown, hasFailure = false, operationStarted = false;
+    let failure: unknown, hasFailure = false, operationStarted = false, migrationStarted = false;
     try {
       const workspace = options?.includeDeleted ? workspaces.getIncludingDeleted(workspaceId) : workspaces.get(workspaceId);
       if (!workspace) throw new Error("WORKSPACE_PROFILE_WORKSPACE_NOT_FOUND");
@@ -376,7 +379,10 @@ export function openClientDb(opts?: {
           if (!options.whenMissing) throw new Error("WORKSPACE_DB_SCHEMA_INVALID");
           return options.whenMissing();
         }
-      } else migrateClientDb(profileDb, { scope: "workspace", journalMode: "wal" });
+      } else {
+        migrationStarted = true;
+        migrateClientDb(profileDb, { scope: "workspace", journalMode: "wal" });
+      }
       verify();
       operationStarted = true;
       const result = operation(profileDb);
@@ -400,7 +406,7 @@ export function openClientDb(opts?: {
         || error instanceof Error && ["SCHEDULED_TASK_RUNTIME_CORRUPT", "SCHEDULED_TASK_RUNTIME_CONFLICT", "SCHEDULED_TASK_ACCOUNT_QUEUE_RECONCILE_FAILED"].includes(String((error as { code?: unknown }).code)))) {
         throw Object.assign(error, { workspaceId });
       }
-      throw profileStorageFailure(workspaceId, error);
+      throw profileStorageFailure(workspaceId, error, !migrationStarted && !operationStarted && !unclosed);
     }
     finally {
       try { profileDb?.close(); }
@@ -1193,9 +1199,21 @@ function synchronousTaskResult<T>(result: T): T {
   return result;
 }
 
-/** 固定外层诊断携物理 workspace，原异常留 cause 供拥有上下文的边界记录。 */
-function profileStorageFailure(workspaceId: WorkspaceId, cause: unknown): Error {
-  return Object.assign(new Error("工作区执行 Profile 存储失败", { cause }), { code: "WORKSPACE_EXECUTION_PROFILE_STORAGE_FAILED", workspaceId });
+const workspaceSidecarFailures = new WeakSet<Error>();
+
+/** 只识别工作区事务开始前发现且相关资源已释放的 SHM 类型拒绝。 */
+export function isWorkspaceSqliteSidecarFailure(error: unknown): error is Error & { workspaceId: WorkspaceId } {
+  return workspaceSidecarFailures.has(error as Error);
+}
+
+/** 固定外层诊断携物理工作区；仅直接 SHM 拒绝且事务前资源已释放可重试。 */
+function profileStorageFailure(workspaceId: WorkspaceId, cause: unknown, retryableBeforeOperation = false): Error {
+  const failure = Object.assign(new Error("工作区执行 Profile 存储失败", { cause }), { code: "WORKSPACE_EXECUTION_PROFILE_STORAGE_FAILED", workspaceId });
+  const check = retryableBeforeOperation ? WorkspaceCodeflowaiDirectoryError.describeSqliteSidecarCheck(cause) : undefined;
+  if (check?.fileName === "workspace.db-shm" && ["symbolic_link", "not_regular_file", "link_count", "outside_directory"].includes(check.reason)) {
+    workspaceSidecarFailures.add(failure);
+  }
+  return failure;
 }
 
 /** Profile 日志保留固定原因、原 helper 错误码及有界因果树，不输出任意异常正文。 */
