@@ -45,7 +45,7 @@ test("instance navigation reuses cached snapshots instead of refetching full ins
 });
 
 /** 执行实际 Shell 注销函数，传输失败外的门禁、清理和导航保持可观察。 */
-function shellLogout(options: { failure?: Error; desktop?: boolean; takeoverAt?: "account" | "runtime" | "workspaces" }) {
+function shellLogout(options: { failure?: Error; desktop?: boolean; shuttingDown?: boolean; takeoverAt?: "account" | "runtime" | "workspaces" }) {
   const start = shellSource.indexOf("  async function logout()");
   const end = shellSource.indexOf("  function hasAccountSession", start);
   assert.ok(start >= 0 && end > start);
@@ -58,19 +58,26 @@ function shellLogout(options: { failure?: Error; desktop?: boolean; takeoverAt?:
   };
   const code = ts.transpile(shellSource.slice(start, end), { target: ts.ScriptTarget.ES2022 });
   const logout = new Function("logoutInProgress", "config", "cancelWorkspaceActivationTask", "cancelRuntimeReads", "ws",
-    "account", "resetAllStores", "message", "isCancelledRequestError", "createCancelledRequestError", "workspaces", "ctx", "router", "pushLoginRoute", "watch", code + "\nreturn logout;")(
+    "account", "resetAllStores", "message", "isCancelledRequestError", "isDesktopShuttingDown", "createCancelledRequestError", "workspaces", "ctx", "router", "pushLoginRoute", "watch", code + "\nreturn logout;")(
     gate, config, () => events.push("cancel-workspace"), () => events.push("cancel-reads"), { disconnect: () => events.push("disconnect") },
     { logout: async () => {
       if (options.failure) throw options.failure;
       if (options.takeoverAt === "account") queueMicrotask(() => { config.sessionToken = "session-B"; });
     } }, () => events.push("reset"),
-    { error: (text: string) => events.push(`error:${text}`) }, isCancelledRequestError, createCancelledRequestError,
+    { error: (text: string) => events.push(`error:${text}`) }, isCancelledRequestError, () => options.shuttingDown === true, createCancelledRequestError,
     { refresh: async () => { events.push("workspaces"); if (options.takeoverAt === "workspaces") config.sessionToken = "session-B"; } },
     { value: {} }, { currentRoute: { value: { name: "chat" } }, push: async () => { events.push("chat-navigation"); } },
     async () => { events.push("login-navigation"); }, watch,
   ) as () => Promise<void>;
   return { logout, events, gate, config };
 }
+
+test("Shell 退出期间注销失败不弹错误提示", async () => {
+  const failure = createCancelledRequestError("desktop-shutdown");
+  const fixture = shellLogout({ failure, shuttingDown: true });
+  await assert.rejects(fixture.logout(), (error) => error === failure);
+  assert.equal(fixture.events.some(event => event.startsWith("error:")), false);
+});
 
 test("Shell keeps owner-change cancellation explicit without a stale logout error or success cleanup", async () => {
   const failure = createCancelledRequestError("scope-change");

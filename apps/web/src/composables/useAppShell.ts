@@ -7,7 +7,7 @@ import type { ClientCapabilitySnapshot, ThreadId, ThreadSummary, WorkspaceId } f
 import { useViewport } from "./useViewport";
 import { useApiContext } from "./useApiContext";
 import { WS_CLIENT_KEY, createWebSocketClient } from "../services/ws";
-import { isDesktopWorkspace, subscribeDesktopEvents } from "../services/desktop";
+import { isDesktopShuttingDown, isDesktopWorkspace, subscribeDesktopEvents } from "../services/desktop";
 import { APP_MODALS_KEY } from "../services/appModals";
 import { createCancelledRequestError, isCancelledRequestError, requestJson, type AbortKind } from "../api/request";
 import { pushLoginRoute as navigateToLoginRoute } from "../features/account/loginRedirect";
@@ -1230,7 +1230,10 @@ export function useAppShell() {
         await pushLoginRoute();
       }
     } catch (error) {
-      if (!isCancelledRequestError(error) || error.kind !== "scope-change") {
+      // 退出取消即使超过提示抑制窗口也不应弹错误。
+      const shuttingDown = isDesktopShuttingDown()
+        || (isCancelledRequestError(error) && error.kind === "desktop-shutdown");
+      if (!shuttingDown && (!isCancelledRequestError(error) || error.kind !== "scope-change")) {
         message.error(error instanceof Error ? error.message : String(error));
       }
       throw error;
@@ -1400,8 +1403,8 @@ export function useAppShell() {
           await syncDesktopAccount();
         } catch (error) {
           if (isCancelledRequestError(error)) return;
-          // 退出中的结构化拒绝是正常收尾，不刷新为错误态或提示。
-          if ((error as { code?: string } | null)?.code === "APP_SHUTTING_DOWN") return;
+          // 退出中的结构化拒绝是正常收尾：保留轮询以便退出取消后恢复，只忽略本次失败。
+          if ((error as { code?: string } | null)?.code === "APP_SHUTTING_DOWN" || isDesktopShuttingDown()) return;
           config.desktopError = error instanceof Error ? error.message : String(error);
           config.desktopRuntime = { status: "failed", requestId: config.desktopRuntime?.requestId ?? null,
             releaseId: config.desktopRuntime?.releaseId ?? null, errorCode: "DESKTOP_RUNTIME_UNAVAILABLE" };

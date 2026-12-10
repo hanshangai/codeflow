@@ -43,6 +43,10 @@ export function handleCompletionHookUpsert(ctx: ApiHandlerContext, req: ApiReque
 export function handleCompletionHookDelete(ctx: ApiHandlerContext, req: ApiRequestMessage): void {
   try {
     const deleted = ctx.db.completionHook.delete(String((req.body as any)?.id ?? ""));
+    if (!deleted) {
+      ctx.send({ t: "api.res", id: req.id, status: 404, body: { ok: false, code: "COMPLETION_HOOK_NOT_FOUND", message: "会话钩子不存在" } });
+      return;
+    }
     ctx.send({ t: "api.res", id: req.id, status: 200, body: { ok: true, deleted } });
   } catch (error) {
     ctx.send({ t: "api.res", id: req.id, status: errorStatus(error), body: { ok: false, code: errorCode(error, "COMPLETION_HOOK_DELETE_FAILED"), message: errorMessage(error, "会话钩子删除失败") } });
@@ -91,7 +95,12 @@ export async function handleCompletionHookTest(ctx: ApiHandlerContext, req: ApiR
     workspacePath = ctx.workspaces.get(workspaceId as WorkspaceId) ?? null;
   }
   try {
-    const hook = normalizeCompletionHookInput((req.body as any)?.hook);
+    const raw = (req.body as any)?.hook;
+    // 测试运行只验证脚本，未命名表单使用默认名称，避免被保存校验拦住。
+    const hook = normalizeCompletionHookInput({
+      ...(raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {}),
+      name: String((raw as { name?: unknown } | null)?.name ?? "").trim() || "测试钩子",
+    });
     const result = await runner.test(hook, workspacePath);
     ctx.send({ t: "api.res", id: req.id, status: 200, body: { ok: true, ...result } });
   } catch (error) {

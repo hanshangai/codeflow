@@ -5055,6 +5055,7 @@ export class OrchestrationEngine {
     this.notifyOrchestrationCompletionIfNeeded(before, status);
     this.notifyChatWorkflowStatusChanged(before, status);
     if (before.status !== status) this.scheduleOrchestrationCompletionHook(instanceId, status);
+    else this.instanceCancelHookEligibility.delete(instanceId);
   }
 
   /**

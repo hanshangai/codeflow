@@ -70,13 +70,13 @@ function fixture(t: test.TestContext, options: { workspaces?: number; failure?: 
   const code = ts.transpile(`${mounted.getText(ast)}\n${unmounted.getText(ast)}`, { target: ts.ScriptTarget.ES2022 });
   new Function("config", "onMounted", "subscribeDesktopEvents", "ws", "syncDesktopAccount", "workspaces", "ctx", "openSettingsOrWizard",
     "message", "setInterval", "clearInterval", "window", "document", "handleThreadUrlChanged", "THREAD_URL_CHANGED_EVENT", "handleWorkspaceUrlSync", "WORKSPACE_URL_SYNC_EVENT",
-    "refreshEngineStatusAfterVisible", "console", "desktopStartupComplete", "isCancelledRequestError", "refreshWorkspaceListAfterConnect", "onUnmounted", "stopEngineStatusAutoRefresh",
+    "refreshEngineStatusAfterVisible", "console", "desktopStartupComplete", "isCancelledRequestError", "isDesktopShuttingDown", "refreshWorkspaceListAfterConnect", "onUnmounted", "stopEngineStatusAutoRefresh",
     `let stopDesktopEvents = null, desktopStatusTimer = null, desktopStatusDisposed = false;\n${code}`)(
     config, (fn: () => void) => fn(), () => () => {}, { receiveDesktopEvent() {}, replaceLocalWorkspaceSubscription() {} }, async () => { if (config.localRuntimeReady) events.push("sync-account"); await options.account; },
     workspaces,
     { value: {} }, () => events.push("settings"), { error: () => events.push("error") }, (fn: () => void, ms: number) => { intervals.push(ms); poll = fn; return 1; }, () => {},
     { addEventListener() {}, removeEventListener() {} }, { addEventListener() {}, removeEventListener() {} }, () => {}, "thread", () => {}, "workspace", () => {},
-    diagnostics, startupComplete, isCancelledRequestError, refreshWorkspaceList, (fn: () => void) => { dispose = fn; }, () => {},
+    diagnostics, startupComplete, isCancelledRequestError, () => false, refreshWorkspaceList, (fn: () => void) => { dispose = fn; }, () => {},
   );
   /** 排空真实状态查询、目录读取和轮询续体。 */
   const settle = async () => { for (let index = 0; index < 4; index++) await new Promise<void>(resolve => setImmediate(resolve)); };

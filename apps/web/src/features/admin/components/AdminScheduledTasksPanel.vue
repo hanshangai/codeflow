@@ -1019,7 +1019,7 @@ function workflowStatusLabel(status: OrchestrationStatus): string {
               <p>每次运行都会记录开始/结束时间、状态、耗时与错误摘要，可在「运行记录」页查看。</p>
               <p><strong>限制</strong></p>
               <ul>
-                <li>脚本任务继承 Client 进程的环境变量；</li>
+                <li>脚本任务继承 Client 环境变量（仅移除内部进程标记）；</li>
                 <li>任务失败会记录并在运行记录中显示，不会伪造成功；</li>
                 <li>桌面更新或工作区迁移期间暂停新调度。</li>
               </ul>

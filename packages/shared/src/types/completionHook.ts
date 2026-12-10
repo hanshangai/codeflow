@@ -1,6 +1,6 @@
 /** 本机全局「会话钩子」配置、运行记录与 Client API 契约。 */
 
-/** 触发来源：普通会话、编排实例、计划任务。 */
+/** 触发来源：普通会话、编排实例、定时任务。 */
 export type CompletionHookSource = "turn" | "orchestration" | "scheduled_task";
 
 /** 脚本执行方式；null 表示直接执行命令，不经 shell。 */

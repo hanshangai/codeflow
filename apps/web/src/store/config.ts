@@ -6,7 +6,7 @@ import { compareNumericVersion, isSharedWorkspaceSelectionId } from "@codeflowai
 import { buildServerWsWebUrl, createApiResultError, createCancelledRequestError, isCancelledRequestError, normalizeServerWsOrigin, throwIfRequestCancelled, wsOriginToHttpOrigin } from "../api/request";
 import { clearAnalyticsAccountContext, setAnalyticsAccountContext, trackProductEvent } from "../analytics/analytics";
 import { flushWorkspaceDraftsBeforeSwitch, useChatStore } from "./chat";
-import { getDesktopBridge, requestDesktopApi } from "../services/desktop";
+import { getDesktopBridge, markDesktopShuttingDown, requestDesktopApi } from "../services/desktop";
 
 export type ConnectionStatus = "disconnected" | "connecting" | "connected" | "reconnecting";
 
@@ -349,7 +349,10 @@ export const useConfigStore = defineStore("config", {
       } catch (error) {
         this.desktopClient = null;
         // 退出中的结构化拒绝是正常收尾，不刷新为错误态或弹窗。
-        if ((error as { code?: string } | null)?.code === "APP_SHUTTING_DOWN") return;
+        if ((error as { code?: string } | null)?.code === "APP_SHUTTING_DOWN") {
+          markDesktopShuttingDown();
+          return;
+        }
         this.desktopRuntime = { status: "failed", requestId: this.desktopRuntime?.requestId ?? null,
           releaseId: this.desktopRuntime?.releaseId ?? null, errorCode: "DESKTOP_RUNTIME_UNAVAILABLE" };
         this.desktopError = error instanceof Error ? error.message : String(error);

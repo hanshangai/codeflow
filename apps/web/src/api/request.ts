@@ -67,7 +67,8 @@ export type AbortKind =
   | "reconnect-scope-change"
   | "disconnect"
   | "component-unmount"
-  | "stale-result";
+  | "stale-result"
+  | "desktop-shutdown";
 
 const ABORT_KINDS = new Set<AbortKind>([
   "scope-change",
@@ -80,6 +81,7 @@ const ABORT_KINDS = new Set<AbortKind>([
   "disconnect",
   "component-unmount",
   "stale-result",
+  "desktop-shutdown",
 ]);
 
 const WS_WEB_SUFFIX = "/ws/web";

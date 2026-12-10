@@ -1,8 +1,10 @@
 import "./utils/errorFeedback";
 import { createApp } from "vue";
+import { message } from "ant-design-vue";
 import "ant-design-vue/dist/reset.css";
 
 import App from "./App.vue";
+import { isDesktopShuttingDown } from "./services/desktop";
 import router from "./router";
 import { migrateConfigDefaults } from "./store/config";
 import { migrateUiRightPanelState } from "./store/ui";
@@ -10,9 +12,19 @@ import { pinia } from "./store/pinia";
 import "./styles.css";
 import { installBaiduTracking } from "./analytics/analytics";
 
+installDesktopShutdownNoticeGuard();
 installMobileZoomGuards();
 installModalKeyboardShortcuts();
 installBaiduTracking();
+
+/** 退出是正常生命周期，不再把退出期间的请求失败弹成错误提示。 */
+function installDesktopShutdownNoticeGuard(): void {
+  const originalError = message.error;
+  message.error = ((...args: unknown[]) => {
+    if (isDesktopShuttingDown()) return;
+    return (originalError as (...values: unknown[]) => unknown)(...args);
+  }) as typeof message.error;
+}
 
 const app = createApp(App);
 migrateUiRightPanelState();

@@ -2,7 +2,7 @@
 import { onMounted, ref } from "vue";
 import { ENGINE_MODEL_PROVIDERS, type EngineModelProviderId, type RelayModelPriceView } from "@codeflowai/shared";
 import { getPublicRelayPricingCurrent } from "../../../api/relay-pricing";
-import { createApiResultError, isApiResultError } from "../../../api/request";
+import { createApiResultError, isApiResultError, isCancelledRequestError } from "../../../api/request";
 import { useApiContext } from "../../../composables/useApiContext";
 import { createBrowserUuid } from "../../../utils/browserUuid";
 
@@ -22,6 +22,8 @@ async function load(): Promise<void> {
     if (!result.ok) throw createApiResultError(result);
     rows.value = result.rows;
   } catch (error) {
+    // 请求取消不展示为业务错误。
+    if (isCancelledRequestError(error)) return;
     errorText.value = error instanceof Error ? error.message : String(error);
     const details = isApiResultError(error) && error.details && typeof error.details === "object"
       ? error.details as { requestId?: string } : undefined;
@@ -31,7 +33,7 @@ async function load(): Promise<void> {
       path: "/api/public/relay/pricing/current",
       rootCause: errorText.value,
     });
-    throw error;
+    // 失败已由面板 alert 展示，不再向全局抛出未处理拒绝。
   } finally {
     loading.value = false;
   }
@@ -50,7 +52,9 @@ onMounted(async () => { await load(); });
     <div class="relay-pricing-readonly-panel__heading">
       <h2>模型价格<span class="relay-pricing-readonly-panel__unit">（计价单位 RMB：元 / 百万 Token）</span></h2>
     </div>
-    <a-alert v-if="errorText" type="error" show-icon :message="errorText" />
+    <a-alert v-if="errorText" type="error" show-icon :message="errorText">
+      <template #action><a-button size="small" @click="load">重试</a-button></template>
+    </a-alert>
     <a-table v-else :loading="loading" :data-source="rows" row-key="id" :pagination="false" :scroll="{ x: 1294 }" size="small">
       <a-table-column title="模型供应商" :width="140">
         <template #default="{ record }">{{ providerLabel(record.providerId) }}</template>
@@ -84,6 +88,4 @@ onMounted(async () => { await load(); });
   font-size: 12px;
   font-weight: 400;
 }
-/* 价格表头第二行为口径说明，保留显式换行。 */
-.relay-pricing-readonly-panel :deep(.ant-table-thead th) { white-space: pre-line; }
 </style>

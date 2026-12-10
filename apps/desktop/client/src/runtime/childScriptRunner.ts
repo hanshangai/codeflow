@@ -73,13 +73,22 @@ export async function runChildScript(input: {
       detached: process.platform !== "win32",
     });
     if (input.owner) input.owner.child = child;
-    if (input.stdin !== undefined) child.stdin?.end(input.stdin);
+    if (input.stdin !== undefined) {
+      // 脚本不读取 stdin 时写入可能 EPIPE；结果仍由 close/exitCode 裁定，不能冒泡为未处理流错误。
+      child.stdin?.on("error", () => undefined);
+      child.stdin?.end(input.stdin);
+    }
     const append = (chunk: unknown) => {
       output = truncatePreserveTail(output + Buffer.from(chunk as any).toString("utf8"), outputLimit);
     };
     const timer = setTimeout(() => {
       timedOut = true;
       child.kill("SIGTERM");
+      // 脚本忽略 SIGTERM 时强制结束，避免长期占用并发槽；结果仍由 close 裁定。
+      const force = setTimeout(() => {
+        if (!settled) child.kill("SIGKILL");
+      }, 5_000);
+      force.unref?.();
     }, Math.max(1_000, input.timeoutMs));
     timer.unref?.();
     child.stdout.on("data", append);

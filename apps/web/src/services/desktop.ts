@@ -282,6 +282,20 @@ export async function getDesktopUpdateDiagnostics(): Promise<DesktopUpdateDiagno
   return value as DesktopUpdateDiagnostics;
 }
 
+/** 退出提示抑制只覆盖退出收尾窗口，超时后恢复真实错误提示，避免永久静默。 */
+const DESKTOP_SHUTDOWN_NOTICE_TTL_MS = 15_000;
+let desktopShuttingDownAt = 0;
+
+export function isDesktopShuttingDown(now = Date.now()): boolean {
+  // 系统时间回拨时不能把旧标记当成仍在退出窗口。
+  return desktopShuttingDownAt > 0 && now >= desktopShuttingDownAt
+    && now - desktopShuttingDownAt < DESKTOP_SHUTDOWN_NOTICE_TTL_MS;
+}
+
+export function markDesktopShuttingDown(now = Date.now()): void {
+  desktopShuttingDownAt = now;
+}
+
 /** JSON 快照隔离 reactive 草稿；不可序列化数据在派发前失败，缺桥不回落云端。 */
 export async function requestDesktopApi<T extends object>(request: DesktopApiRequest): Promise<ApiResult<T>> {
   const bridge = getDesktopBridge();
@@ -296,6 +310,16 @@ export async function requestDesktopApi<T extends object>(request: DesktopApiReq
     || (body.ok && response.status >= 400)
     || (!body.ok && (typeof body.code !== "string" || typeof body.message !== "string"))) {
     throw new Error("DESKTOP_API_RESPONSE_INVALID");
+  }
+  // 退出是正常生命周期：转为取消语义，避免调用方把它当作业务错误提示。
+  if (!body.ok && String(body.code) === "APP_SHUTTING_DOWN") {
+    markDesktopShuttingDown();
+    // 取消语义保留退出 code，便于调用边界排障与日志检索。
+    throw Object.assign(new Error(body.message || "CodeFlow 正在退出"), {
+      name: "CancelledRequestError",
+      kind: "desktop-shutdown",
+      code: "APP_SHUTTING_DOWN",
+    });
   }
   if (!body.ok && typeof snapshot.body?.workspaceId === "string") rememberWorkspacePersistenceFailure(body, snapshot.body.workspaceId, snapshot.method, scope);
   return body;

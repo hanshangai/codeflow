@@ -19,7 +19,8 @@ import {
   testCompletionHook,
   upsertCompletionHook,
 } from "../../../api/completionHook";
-import { isDesktopWorkspace } from "../../../services/desktop";
+import { isCancelledRequestError } from "../../../api/request";
+import { isDesktopShuttingDown, isDesktopWorkspace } from "../../../services/desktop";
 import { useConfigStore } from "../../../store/config";
 
 defineOptions({ name: "CompletionHookPanel" });
@@ -80,6 +81,11 @@ const form = reactive({
 
 /** 参数输入示例，换行分隔以匹配「每行一个参数」。 */
 const argsPlaceholder = "示例：\n-NoProfile\n-ExecutionPolicy Bypass\n-File C:\\hooks\\notify.ps1";
+
+/** 退出或请求取消不应展示为业务错误。 */
+function shouldIgnoreRequestError(error: unknown): boolean {
+  return isCancelledRequestError(error) || isDesktopShuttingDown();
+}
 
 const shellOptions = [
   { value: "", label: "直接执行命令（不经 shell）" },
@@ -159,6 +165,7 @@ async function load(): Promise<void> {
     }
     hooks.value = res.hooks;
   } catch (error) {
+    if (shouldIgnoreRequestError(error)) return;
     loadError.value = error instanceof Error ? error.message : "会话钩子读取失败";
   } finally {
     loading.value = false;
@@ -184,7 +191,9 @@ async function loadRuns(): Promise<void> {
     runs.value = res.items;
     runsTotal.value = res.total;
   } catch (error) {
-    if (seq === runsRequestSeq) message.error(error instanceof Error ? error.message : "运行记录读取失败");
+    if (seq === runsRequestSeq && !shouldIgnoreRequestError(error)) {
+      message.error(error instanceof Error ? error.message : "运行记录读取失败");
+    }
   } finally {
     if (seq === runsRequestSeq) runsLoading.value = false;
   }
@@ -265,19 +274,25 @@ function buildInput(): CompletionHookInput {
 }
 
 /** 从禁用切换为启用时确认脚本执行风险。 */
-async function confirmEnable(): Promise<boolean> {
-  const current = hooks.value.find(item => item.id === form.id);
-  if (!form.enabled || (current?.enabled && form.id)) return true;
+/** 启用脚本属于高危操作，保存与列表开关共用同一风险确认。 */
+async function confirmEnableHook(): Promise<boolean> {
   return await new Promise<boolean>((resolve) => {
     Modal.confirm({
       title: "启用会话钩子？",
-      content: "脚本会以当前系统用户权限在本机执行，可读取本机文件。请确认命令来源可信。",
+      content: "脚本会以当前系统用户权限在本机执行，可读取本机文件。请确认命令来源可信；环境变量只注入白名单，不包含 API Key。",
       okText: "启用",
       cancelText: "取消",
       onOk: () => resolve(true),
       onCancel: () => resolve(false),
     });
   });
+}
+
+/** 从禁用切换为启用时确认脚本执行风险。 */
+async function confirmEnable(): Promise<boolean> {
+  const current = hooks.value.find(item => item.id === form.id);
+  if (!form.enabled || (current?.enabled && form.id)) return true;
+  return await confirmEnableHook();
 }
 
 async function handleSave(): Promise<void> {
@@ -296,6 +311,7 @@ async function handleSave(): Promise<void> {
     message.success(form.id ? "会话钩子已保存" : "会话钩子已创建");
     await load();
   } catch (error) {
+    if (shouldIgnoreRequestError(error)) return;
     errorMessage.value = error instanceof Error ? error.message : "会话钩子保存失败";
   } finally {
     saving.value = false;
@@ -315,6 +331,7 @@ async function handleTest(): Promise<void> {
     }
     testResult.value = res;
   } catch (error) {
+    if (shouldIgnoreRequestError(error)) return;
     errorMessage.value = error instanceof Error ? error.message : "会话钩子测试运行失败";
   } finally {
     testing.value = false;
@@ -323,6 +340,7 @@ async function handleTest(): Promise<void> {
 
 async function handleToggle(hook: CompletionHookView, checked: boolean): Promise<void> {
   if (!canUse.value || togglingId.value) return;
+  if (checked && !hook.enabled && !(await confirmEnableHook())) return;
   togglingId.value = hook.id;
   try {
     const res = await setCompletionHookEnabled(hook.id, checked);
@@ -333,7 +351,7 @@ async function handleToggle(hook: CompletionHookView, checked: boolean): Promise
     const index = hooks.value.findIndex(item => item.id === hook.id);
     if (index >= 0) hooks.value[index] = res.hook;
   } catch (error) {
-    message.error(error instanceof Error ? error.message : "会话钩子状态更新失败");
+    if (!shouldIgnoreRequestError(error)) message.error(error instanceof Error ? error.message : "会话钩子状态更新失败");
   } finally {
     togglingId.value = null;
   }
@@ -350,7 +368,10 @@ function confirmDelete(hook: CompletionHookView): void {
       deletingId.value = hook.id;
       try {
         const res = await deleteCompletionHook(hook.id);
-        if (!res.ok) throw new Error(res.message);
+        if (!res.ok) {
+          message.error(res.message);
+          return;
+        }
         message.success("会话钩子已删除");
         await load();
         if (runsHookId.value === hook.id) {
@@ -358,6 +379,10 @@ function confirmDelete(hook: CompletionHookView): void {
           runsHookName.value = "";
           runsPage.value = 1;
           if (activeView.value === "runs") await loadRuns();
+        }
+      } catch (error) {
+        if (!shouldIgnoreRequestError(error)) {
+          message.error(error instanceof Error ? error.message : "会话钩子删除失败");
         }
       } finally {
         deletingId.value = null;
@@ -388,6 +413,7 @@ async function handleRunsPageChange(page: { current?: number }): Promise<void> {
 
 async function handleViewChange(key: string | number): Promise<void> {
   if (key === "runs") await loadRuns();
+  else await load();
 }
 
 /** 工具栏刷新按当前视图分别重载。 */
@@ -396,8 +422,9 @@ async function refresh(): Promise<void> {
   else await load();
 }
 
-onMounted(() => { if (props.active) void load(); });
-watch(() => props.active, (active) => { if (active) void load(); });
+// 激活时刷新当前视图；运行记录视图不能只刷新钩子列表。
+onMounted(() => { if (props.active) void refresh(); });
+watch(() => props.active, (active) => { if (active) void refresh(); });
 </script>
 
 <template>
@@ -483,6 +510,7 @@ macOS:  bash /Users/me/hooks/notify.sh</pre>
             :pagination="false"
             row-key="id"
             size="small"
+            :scroll="{ x: 1000 }"
             :locale="{ emptyText: '暂无会话钩子，点击「新建钩子」创建' }"
           >
             <template #bodyCell="{ column, record }">
@@ -523,6 +551,7 @@ macOS:  bash /Users/me/hooks/notify.sh</pre>
             row-key="id"
             size="small"
             :loading="runsLoading"
+            :scroll="{ x: 900 }"
             :locale="{ emptyText: '暂无运行记录' }"
             @change="handleRunsPageChange"
           >
