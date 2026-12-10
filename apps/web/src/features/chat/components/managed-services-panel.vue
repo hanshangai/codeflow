@@ -5,6 +5,7 @@ import {
   CaretUpOutlined,
   CloudServerOutlined,
   EyeOutlined,
+  LoadingOutlined,
   PoweroffOutlined,
   ReloadOutlined,
 } from "@ant-design/icons-vue";
@@ -175,11 +176,11 @@ onBeforeUnmount(() => {
         aria-label="切换进程"
         @click="toggleExpanded"
        data-analytics-event="managed_services_panel_toggle_expanded">
-        <CloudServerOutlined class="fc-bar__chip-icon" />
+        <LoadingOutlined v-if="activeCount > 0" class="fc-bar__chip-icon" spin />
+        <CloudServerOutlined v-else class="fc-bar__chip-icon" />
         <span class="fc-bar__chip-count">{{ totalCount }}</span>
-        <span class="fc-bar__chip-toggle">
-          <CaretDownOutlined v-if="props.expanded" />
-          <CaretUpOutlined v-else />
+        <span v-if="props.expanded" class="fc-bar__chip-toggle">
+          <CaretDownOutlined />
         </span>
       </button>
     </a-tooltip>
