@@ -156,7 +156,7 @@ test("remote tail cannot enter the newly selected local workspace before its sub
     else Reflect.deleteProperty(globalThis, "WebSocket");
   });
   Object.assign(f.config, { workspaceId: remote, serverWsOrigin: "ws://server", wsWebUrl: "ws://server/ws/web",
-    ensureSession: async () => "local-session", setLastBackfillCount() {} });
+    sessionToken: "local-session", ensureSession: async () => "local-session", setLastBackfillCount() {} });
   const subscription = f.client as any;
   await subscription.connect();
   const pending = subscription.replaceWorkspaceSubscription(remote);

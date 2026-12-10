@@ -147,6 +147,7 @@ async function fixture(t: test.TestContext, options?: {
     isDesktopWorkspace, shouldUseThreadOnlyActivationForRouteChange, AbortController,
     createCancelledRequestError, isCancelledRequestError, isWorkspaceClientOfflineError: () => false,
     handleWorkspaceClientOffline: () => false,
+    reportSharedHostReadRetirement: () => false,
     handleWorkspacePersistenceFailure: () => false,
     trackProductEvent: () => {}, message: { error: (error: unknown) => errors.push(error) },
   };

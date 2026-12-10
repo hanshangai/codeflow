@@ -35,7 +35,6 @@ import RollbackConfirmModal from "./rollback-confirm-modal.vue";
 import { prepareConversationItemsForDisplay } from "../../messages/prepareConversationItems";
 import { dismissedSystemMessageIds, dismissSystemMessage } from "../../messages/dismissedSystemMessages";
 import { canLoadMoreHistoryOnUnscrollableWheel, canLoadMoreHistoryOnUserScroll, shouldAutofillInitialHistory } from "../historyLoadPolicy";
-import { isDuplicateManagedTaskFailure, useManagedTaskNotices } from "../managedTaskNotices";
 import PendingInteractionStack from "./pending-interaction-stack.vue";
 import IconClaude from "../../../shared/icons/IconClaude.vue";
 import IconCodex from "../../../shared/icons/IconCodex.vue";
@@ -686,21 +685,13 @@ const managedServiceCount = computed(() => managedServicesVisible.value ? manage
 const managedServicesHasLiveItems = computed(() =>
   managedServicesState.value.items.some((item) => item.status === "starting" || item.status === "ready"),
 );
-// 进度和进程面板共用 Client 快照，按回合归属显示本次任务。
-const monitoredTasks = computed(() => {
-  if (!managedServicesVisible.value) return [];
+// 进程错误条只关心当前回合是否仍有未退出任务；任务明细由进程面板和 Client 快照读取。
+const hasLiveMonitoredTasks = computed(() => {
+  if (!managedServicesVisible.value) return false;
   const items = managedServicesState.value.items.filter(item => item.progress);
   const turnId = effectiveRunningState.value?.runningTurnId ?? items[0]?.progress?.turnId;
-  return items.filter(item => item.progress?.turnId === turnId).map(item => ({
-    ...item,
-    noticeId: JSON.stringify([props.workspaceId, managedServicesScopeKey.value, item.serviceId, item.startedAt]),
-    succeeded: item.progress?.outcome === "completed" || (item.progress?.outcome == null && item.exitCode === 0),
-  }));
+  return items.some(item => item.progress?.turnId === turnId && item.exitedAt == null);
 });
-const { visible: taskNotices, dismiss: dismissMonitoredTask } = useManagedTaskNotices(() => monitoredTasks.value);
-const visibleMonitoredTasks = computed(() => taskNotices.value.filter(task =>
-  !isDuplicateManagedTaskFailure(task, conversation.value?.items ?? [])));
-const hasLiveMonitoredTasks = computed(() => monitoredTasks.value.some(item => item.exitedAt == null));
 const managedServicesPanelVisible = computed(() => managedServicesVisible.value && managedServiceCount.value > 0);
 const managedServicesRefreshTick = computed(() => managedServicesState.value.refreshTick);
 const managedServicesStale = computed(() => managedServicesState.value.stale);
@@ -1335,23 +1326,6 @@ function formatDuration(ms: number): string {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
-/** 沿用监测状态与诊断字段，合并成一行提示。 */
-function monitoredTaskText(task: (typeof monitoredTasks.value)[number]): string {
-  const state = task.status === "stopped" ? "已中断" : task.exitedAt == null
-    ? (visibleManagedServicesError.value ? "状态未确认" : "监测中")
-    : task.startupFailure ? (task.readySummary ?? "启动失败") : task.succeeded ? "已完成" : "运行失败";
-  const checkedAt = task.exitedAt ?? (task.source === "engine" ? now.value : task.progress!.checkedAt);
-  const parts = [task.displayName || task.serviceId, state, `耗时 ${formatDuration(checkedAt - task.startedAt)}`];
-  if (task.progress?.phase) parts.push(`阶段 ${task.progress.phase}`);
-  if (task.exitedAt == null && task.source === "platform") {
-    parts.push(task.progress?.lastOutputAt ? `最近输出 ${new Date(task.progress.lastOutputAt).toLocaleTimeString()}` : "暂无输出");
-  } else if (task.exitCode != null) parts.push(`退出码 ${task.exitCode}`);
-  else if (task.exitSignal) parts.push(task.exitSignal);
-  return parts.join(" · ");
-}
-
-const monitoredTaskMessages = computed(() => new Map(visibleMonitoredTasks.value.map(task => [task.noticeId, monitoredTaskText(task)])));
-
 watch(
   () => isConversationActivelyProcessing(displayConversation.value),
   (running, prevRunning) => {
@@ -1778,21 +1752,6 @@ defineExpose({ locateMessage, prepareThreadSwitch });
 
         <div ref="composerHostEl" class="chat-panel__composer">
           <a-alert
-            v-for="task in visibleMonitoredTasks"
-            :key="task.noticeId"
-            class="chat-panel__task-notice"
-            :type="task.status === 'stopped' || (task.exitedAt == null && visibleManagedServicesError) ? 'warning' : task.exitedAt == null ? 'info' : task.succeeded ? 'success' : 'error'"
-            show-icon
-            closable
-            role="status"
-            @close="dismissMonitoredTask(task.noticeId)"
-          >
-            <template #closeText>关闭</template>
-            <template #message>
-              <span class="chat-panel__task-notice-text" :title="monitoredTaskMessages.get(task.noticeId)">{{ monitoredTaskMessages.get(task.noticeId) }}</span>
-            </template>
-          </a-alert>
-          <a-alert
             v-if="!effectiveAssistantMode && fileChangeCount === 0 && visibleFileChangesError"
             class="chat-panel__invalidated-banner"
             type="error"
@@ -1989,21 +1948,6 @@ defineExpose({ locateMessage, prepareThreadSwitch });
 </template>
 
 <style scoped>
-.chat-panel__task-notice {
-  padding-block: 4px;
-}
-
-.chat-panel__task-notice :deep(.ant-alert-content) {
-  min-width: 0;
-}
-
-.chat-panel__task-notice-text {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .chat-panel__conversation-empty {
   position: absolute;
   inset: 0;
