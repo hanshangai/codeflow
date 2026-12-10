@@ -27,7 +27,8 @@ test("resolvers prefer a recorded private runtime and surface a broken private b
   await fs.writeFile(path.join(codexRoot, "runtime.json"), JSON.stringify({ schemaVersion: 1, engine: "codex",
     npmPackage: "@openai/codex", version: "0.166.0", installedAt: "2026-11-05T00:00:00.000Z",
     verifiedAt: "2026-11-05T00:00:01.000Z", binPath: codexBin }));
-  assert.deepEqual(resolveClaudeCli(env), { command: path.join(claudeRoot, claudeBin), argsPrefix: [], label: "claude (private)" });
+  assert.deepEqual(resolveClaudeCli(env), { command: path.join(claudeRoot, claudeBin), argsPrefix: [], label: "claude (private)",
+    supportsSystemPromptSnapshot: true });
   const codex = resolveCodexCli(env);
   assert.equal(codex.command, process.execPath);
   assert.equal(codex.argsPrefix.at(-1), path.join(codexRoot, codexBin));
@@ -36,5 +37,8 @@ test("resolvers prefer a recorded private runtime and surface a broken private b
   assert.equal(resolveClaudeCli(env).command, path.join(claudeRoot, claudeBin));
   await fs.writeFile(path.join(claudeRoot, "runtime.json"), "{bad");
   assert.throws(() => resolveClaudeCli(env), /PRIVATE_CLI_RUNTIME_ENTRY_INVALID/u);
-  assert.equal(resolveClaudeCli({} as NodeJS.ProcessEnv).label, "claude");
+  const system = resolveClaudeCli({} as NodeJS.ProcessEnv);
+  assert.equal(system.label, "claude");
+  // 系统 CLI 版本不可控，不能默认传入新版才支持的恢复参数。
+  assert.equal(system.supportsSystemPromptSnapshot, false);
 });

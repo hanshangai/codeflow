@@ -45,8 +45,15 @@ const CLAUDE_MODEL_ALIASES: Record<string, string> = {
  * 应用私有运行时记录存在时优先使用其中的原生二进制路径，即使文件缺失也照常返回，
  * 让后续检测边界显式失败而不是静默回退系统 CLI；runtime.json 非法时错误向上抛出。
  * 未安装私有运行时时保持 Windows 包内真实入口 / 非 Windows 裸命令的既有行为。
+ * `supportsSystemPromptSnapshot` 仅在私有运行时时为真：系统 CLI 版本不可控，
+ * 旧版（如 2.1.220）不识别 `--system-prompt-snapshot`，传入后会直接退出。
  */
-export function resolveClaudeCli(env: NodeJS.ProcessEnv = process.env): { command: string; argsPrefix: string[]; label: string } {
+export function resolveClaudeCli(env: NodeJS.ProcessEnv = process.env): {
+  command: string;
+  argsPrefix: string[];
+  label: string;
+  supportsSystemPromptSnapshot: boolean;
+} {
   const runtimeRoot = String(env.CODEFLOWAI_CLI_RUNTIME_ROOT ?? "").trim();
   if (runtimeRoot) {
     const entry = readPrivateCliRuntimeEntry(runtimeRoot, "claude");
@@ -55,6 +62,7 @@ export function resolveClaudeCli(env: NodeJS.ProcessEnv = process.env): { comman
         command: path.resolve(privateCliEngineRoot(runtimeRoot, "claude"), entry.binPath),
         argsPrefix: [],
         label: "claude (private)",
+        supportsSystemPromptSnapshot: true,
       };
     }
   }
@@ -67,9 +75,9 @@ export function resolveClaudeCli(env: NodeJS.ProcessEnv = process.env): { comman
       // postinstall 未写回 bin 时，仍可通过 wrapper 直接定位原生包。
       "node_modules\\@anthropic-ai\\claude-code\\cli-wrapper.cjs",
     ]);
-    return { command: resolved.command, argsPrefix: resolved.argsPrefix, label: "claude" };
+    return { command: resolved.command, argsPrefix: resolved.argsPrefix, label: "claude", supportsSystemPromptSnapshot: false };
   }
-  return { command: "claude", argsPrefix: [], label: "claude" };
+  return { command: "claude", argsPrefix: [], label: "claude", supportsSystemPromptSnapshot: false };
 }
 
 export function shouldClaudeUseInterceptablePermissions(
@@ -217,6 +225,8 @@ export function buildClaudeArgs(opts: {
   appendSystemPromptFilePath?: string | null;
   mcpConfigPath?: string | null;
   strictMcpConfig?: boolean;
+  /** 恢复会话时是否追加 `--system-prompt-snapshot off`；仅对确认支持该参数的 CLI 开启。 */
+  supportsSystemPromptSnapshot?: boolean;
 }): string[] {
   const args: string[] = [];
   if (opts.inputFormat === "stream-json") {
@@ -252,7 +262,11 @@ export function buildClaudeArgs(opts: {
   if (model) args.push("--model", model);
   const effort = resolveClaudeLaunchEffort(opts.model, opts.effort);
   if (effort) args.push("--effort", effort);
-  if (opts.sessionId) args.push("--resume", opts.sessionId, "--system-prompt-snapshot", "off");
+  if (opts.sessionId) {
+    args.push("--resume", opts.sessionId);
+    // 旧版系统 CLI 不识别该参数会以未知选项退出，只对确认支持的 CLI 追加。
+    if (opts.supportsSystemPromptSnapshot) args.push("--system-prompt-snapshot", "off");
+  }
 
   // AIDT 模式规则注入：优先通过文件注入，避免 Windows 命令行长度限制。
   // 不污染 user message，避免对话历史中每条消息都重复规则块、浪费 token 并影响压缩效果。

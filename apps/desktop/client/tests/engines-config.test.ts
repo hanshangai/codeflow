@@ -76,9 +76,14 @@ test("Codex 新建和恢复时将本轮 MCP 配置合并进会话配置", () => 
   assert.deepEqual((buildThreadResumeRequestParams({ ...options, threadId: "provider-thread" }).config as any).mcp_servers, mcpServers);
 });
 
-test("Claude 恢复旧 session 时禁用旧系统提示快照", () => {
-  const args = buildClaudeArgs({ text: "继续", sessionId: "old-session" as any, planMode: false, accessMode: "current", inputFormat: "stream-json" });
-  assert.ok(args.some((arg, index) => arg === "--system-prompt-snapshot" && args[index + 1] === "off"));
+test("Claude 恢复旧 session 时仅对支持快照开关的 CLI 禁用旧系统提示快照", () => {
+  const base = { text: "继续", sessionId: "old-session" as any, planMode: false, accessMode: "current" as const, inputFormat: "stream-json" as const };
+  const supported = buildClaudeArgs({ ...base, supportsSystemPromptSnapshot: true });
+  assert.ok(supported.some((arg, index) => arg === "--system-prompt-snapshot" && supported[index + 1] === "off"));
+  // 系统安装的旧版 CLI 不识别该参数，恢复会话时只传 --resume。
+  const unsupported = buildClaudeArgs(base);
+  assert.ok(unsupported.some((arg, index) => arg === "--resume" && unsupported[index + 1] === "old-session"));
+  assert.ok(!unsupported.includes("--system-prompt-snapshot"));
 });
 
 test("Codex 配置写入锁按提交顺序执行", async () => {
