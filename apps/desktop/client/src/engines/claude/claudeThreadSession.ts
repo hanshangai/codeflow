@@ -585,6 +585,7 @@ export class ClaudeThreadSession implements ThreadEngineSession {
         contextWindow: input.contextWindow,
         inputFormat: "stream-json",
         autoCompactPct,
+        supportsSystemPromptSnapshot: cli.supportsSystemPromptSnapshot,
         appendSystemPrompt: appendSystemPromptFile ? null : appendSystemPrompt,
         appendSystemPromptFilePath: appendSystemPromptFile?.path ?? null,
         mcpConfigPath: platformToolBridge?.mcpConfigPath ?? null,
