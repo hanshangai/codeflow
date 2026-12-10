@@ -810,6 +810,7 @@ const fileChangesExpanded = ref(false);
 const threadQueueExpanded = ref(false);
 const managedServicesModalOpen = ref(false);
 const managedServicesSelectedServiceId = ref<string | null>(null);
+const managedServicesModalRefreshing = ref(false);
 const lastFileChangesSettledFetchKey = ref("");
 const lastManagedServicesSettledFetchKey = ref("");
 
@@ -882,6 +883,17 @@ async function refreshManagedServices(): Promise<void> {
     await chat.refreshThreadManagedServices(ctx.value, { workspaceId: props.workspaceId, threadId: id, force: true });
   } catch (error) {
     showAsyncError(error);
+  }
+}
+
+/** 弹窗内手动刷新：只在本次请求期间显示加载态，避免后台轮询让按钮反复闪烁。 */
+async function refreshManagedServicesFromModal(): Promise<void> {
+  if (managedServicesModalRefreshing.value) return;
+  managedServicesModalRefreshing.value = true;
+  try {
+    await refreshManagedServices();
+  } finally {
+    managedServicesModalRefreshing.value = false;
   }
 }
 
@@ -1940,13 +1952,13 @@ defineExpose({ locateMessage, prepareThreadSwitch });
 
       <ManagedServicesModal
         :open="managedServicesModalOpen"
-        :loading="managedServicesState.loading"
+        :loading="managedServicesModalRefreshing"
         :items="managedServicesState.items"
         :selected-service-id="managedServicesSelectedServiceId"
         :error="visibleManagedServicesError"
         :disabled="!canWrite || maintenanceBusy"
         @update:open="managedServicesModalOpen = $event"
-        @refresh="refreshManagedServices"
+        @refresh="refreshManagedServicesFromModal"
         @stop="stopManagedService"
       />
 

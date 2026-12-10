@@ -141,7 +141,7 @@ function sourceLabel(item: ManagedServiceSnapshot | null): string {
         </div>
         <div class="svc-modal__hero-actions">
           <a-button class="svc-modal__refresh" size="small" :loading="props.loading" @click="emit('refresh')" data-analytics-event="managed_services_drawer_refresh">
-            <ReloadOutlined />
+            <template #icon><ReloadOutlined /></template>
             刷新
           </a-button>
           <a-button
