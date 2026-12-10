@@ -66,6 +66,7 @@ async function fixture(t: TestContext, hooks: {
   startupTimeoutMs?: number;
   treeExitCode?: number;
   processSnapshots?: Array<Array<{ pid: number; parentPid: number; created: number }> | Error>;
+  processSnapshotDurationMs?: number;
   flush?: () => Promise<void>;
   withLegacyDatabase?: <T>(requestId: string, operation: () => T) => Promise<T>;
   onSessionId?: () => void;
@@ -96,7 +97,7 @@ async function fixture(t: TestContext, hooks: {
   });
   const processSnapshots = hooks.processSnapshots;
   if (process.platform === "win32") {
-    t.mock.method(childProcess, "execFile", (command: string, _args: unknown, _options: unknown,
+    t.mock.method(childProcess, "execFile", (command: string, _args: unknown, options: { timeout: number },
       callback: (error: Error | null, stdout: string) => void) => {
       assert.equal(command, "powershell.exe");
       const rows = processSnapshots ? processSnapshots.shift() : [
@@ -104,6 +105,10 @@ async function fixture(t: TestContext, hooks: {
         ...[...fakeChildren.values()].filter(item => !item.closed).map(item => ({ pid: item.pid, parentPid: process.pid, created: 1 })),
       ];
       assert.ok(rows, "只读取预期的进程快照");
+      if ((hooks.processSnapshotDurationMs ?? 0) > options.timeout) {
+        setImmediate(() => callback(Object.assign(new Error("fixture process query timed out"), { killed: true, signal: "SIGTERM" }), ""));
+        return;
+      }
       setImmediate(() => rows instanceof Error ? callback(rows, "") : callback(null, JSON.stringify(rows)));
     });
   }
@@ -989,6 +994,30 @@ for (const retry of ["interrupt", "dispose"] as const) {
     assert.equal(f.session.hasActiveTurn(), true, "未确认的失败 owner 必须保留");
   });
 }
+
+test("Windows Claude 可在进程快照耗时 6 秒时确认手动终止", { skip: process.platform !== "win32" }, async t => {
+  const f = await fixture(t, { processSnapshotDurationMs: 6_000, treeExitCode: 255 });
+  assert.equal(await f.session.interrupt("stdout-turn"), true);
+  assert.equal(f.treeStops(), 1);
+  assert.equal(f.session.hasActiveTurn(), false);
+  const result = await f.outcome;
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.equal(result.error.code, "turn_interrupted");
+});
+
+test("Windows Claude 等待手动终止快照时不触发启动与回合超时", { skip: process.platform !== "win32" }, async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = await fixture(t);
+  const stopping = f.session.interrupt("stdout-turn").then(value => ({ value }), error => ({ error }));
+  t.mock.timers.tick(11_000);
+  const result = await stopping;
+  assert.deepEqual(result, { value: true });
+  assert.equal(f.child.killed, false, "等待快照期间只允许进程树终止入口发信号");
+  assert.equal(f.treeStops(), 1);
+  const outcome = await f.outcome;
+  assert.equal(outcome.ok, false);
+  if (!outcome.ok) assert.equal(outcome.error.code, "turn_interrupted");
+});
 
 for (const exitCode of [128, 255]) {
   test(`Windows Claude 手动终止返回 ${exitCode} 且进程树已退出时解除运行态`, { skip: process.platform !== "win32" }, async t => {

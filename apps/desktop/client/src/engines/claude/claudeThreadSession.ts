@@ -134,6 +134,7 @@ type ActiveTurn = {
   killReason: ClaudeKillReason | null;
   failed: boolean;
   fail: (error: unknown, handled?: boolean) => void;
+  stopTimeouts: () => void;
   drainStdout: () => Promise<void>;
 };
 
@@ -181,6 +182,7 @@ type ClaudeSendBoundary = {
 
 const CLAUDE_INTERRUPT_GRACE_MS = 3_000;
 const CLAUDE_INTERRUPT_FORCE_MS = 3_000;
+const CLAUDE_WINDOWS_PROCESS_QUERY_TIMEOUT_MS = 10_000;
 const CLAUDE_CONTROL_REQUEST_TIMEOUT_MS = 15_000;
 const CLAUDE_LATE_CONTROL_RESPONSE_TTL_MS = 60_000;
 
@@ -701,6 +703,11 @@ export class ClaudeThreadSession implements ThreadEngineSession {
         stopStdoutAfterFailure?.(error);
         try { if (!child.kill()) throw new Error("CLAUDE_CALLBACK_FAILURE_SIGNAL_REJECTED"); }
         catch (killError) { secondaryErrors.push(killError); }
+      },
+      /** 显式停止接管后，撤销本回合的启动与运行超时信号。 */
+      stopTimeouts: () => {
+        clearTimeout(startupTimer);
+        timeoutController.stop();
       },
       drainStdout: () => waitForStdoutDrain(),
     };
@@ -1854,6 +1861,7 @@ export class ClaudeThreadSession implements ThreadEngineSession {
     active.manualInterruptError ??= createClaudeManualInterruptError();
     boundary.cancellation ??= active.manualInterruptError;
     active.killReason = active.killReason ?? reason;
+    active.stopTimeouts();
     if (boundary.stopFailed && (!boundary.facts.closed || process.platform === "win32")) {
       boundary.stopping = null;
       boundary.stopFailed = false;
@@ -2765,14 +2773,14 @@ function summarizeClaudePromptPreparationCause(error: unknown): Record<string, u
 
 type ClaudeWindowsProcess = { pid: number; parentPid: number; created: number; reusedAt?: number };
 
-/** 只采集 Windows 进程身份和父子归属，命令行与环境不进入查询结果。 */
+/** 查询 Windows 进程身份与父子归属，查询预算覆盖 PowerShell 启动与 CIM 枚举。 */
 function readClaudeWindowsProcessSnapshot(): Promise<ClaudeWindowsProcess[]> {
-  const script = "$ErrorActionPreference='Stop'; $rows=@(Get-CimInstance Win32_Process | ForEach-Object {"
+  const script = "$ErrorActionPreference='Stop'; $rows=@(Get-CimInstance -ClassName Win32_Process -Property ProcessId,ParentProcessId,CreationDate | ForEach-Object {"
     + "$created=0; if($null -ne $_.CreationDate){$created=([DateTimeOffset]$_.CreationDate.ToUniversalTime()).ToUnixTimeMilliseconds()};"
     + "@{pid=[int]$_.ProcessId;parentPid=[int]$_.ParentProcessId;created=$created}}); ConvertTo-Json -InputObject $rows -Compress";
   return new Promise((resolve, reject) => {
     execFile("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
-      { encoding: "utf8", windowsHide: true, timeout: 3_000, maxBuffer: 1024 * 1024 }, (error, stdout) => {
+      { encoding: "utf8", windowsHide: true, timeout: CLAUDE_WINDOWS_PROCESS_QUERY_TIMEOUT_MS, maxBuffer: 1024 * 1024 }, (error, stdout) => {
         if (error) { reject(error); return; }
         try {
           const rows: unknown = JSON.parse(stdout);
