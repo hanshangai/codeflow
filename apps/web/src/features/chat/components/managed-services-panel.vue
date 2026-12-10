@@ -363,6 +363,7 @@ onBeforeUnmount(() => {
   background: color-mix(in srgb, var(--app-muted, #666) 12%, transparent);
   color: var(--app-muted, #666);
   font-size: 12px;
+  white-space: nowrap;
 }
 
 .svc-bar__status--ready {

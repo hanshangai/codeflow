@@ -1097,6 +1097,12 @@
   transform: translate(-50%, -50%);
 }
 
+/* 进程行含状态、服务、命令、说明与操作，展开态需要比待办更宽。 */
+.chat-panel__floatbox--compact .fc-bar--expanded {
+  width: min(92vw, 720px);
+  max-width: min(92vw, 720px);
+}
+
 .chat-panel__floatbox--compact .todolist-bar--expanded .todolist-bar__header,
 .chat-panel__floatbox--compact .fc-bar--expanded .fc-bar__header {
   min-height: 48px;
