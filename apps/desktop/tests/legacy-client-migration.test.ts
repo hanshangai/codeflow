@@ -198,6 +198,120 @@ test("不再提醒跨启动跳过发现和账号恢复，设置恢复后重新�
   await reopening;
 });
 
+/** 构造已完成发布的磁盘记录，测试只替换 Worker 和账号网络边界。 */
+function completedJournal(dataDir: string, targetDeviceId: string) {
+  return {
+    schemaVersion: 1, stage: "completed", completed: true, migrationId: randomUUID(),
+    targetClientId: "local_11111111-1111-4111-8111-111111111111",
+    targetDeviceId, snapshotsReady: true, converted: true, snapshotGeneration: randomUUID(),
+    source: { workspaces: [] }, snapshotHashes: [{ name: "source-application.db", sha256: "a".repeat(64) }],
+    files: ["config.json", "codeflowai.db.meta.json", "codeflowai.db"].map(name => ({
+      target: path.join(dataDir, name), published: true,
+    })),
+  };
+}
+
+/** 写入启动预检所需的目标文件和已完成日志。 */
+async function writeCompletedJournal(dataDir: string, deviceId: string) {
+  const journal = completedJournal(dataDir, deviceId);
+  await fs.writeFile(path.join(dataDir, "config.json"), JSON.stringify({ clientId: journal.targetClientId }));
+  await fs.writeFile(path.join(dataDir, "codeflowai.db"), "fixture");
+  await fs.writeFile(path.join(dataDir, "codeflowai.db.meta.json"), "{}");
+  await fs.writeFile(path.join(dataDir, "legacy-client-migration-journal.json"), JSON.stringify(journal));
+  return journal;
+}
+
+test("有效已完成journal跳过启动发现与旧账号恢复", async t => {
+  const calls: string[] = [];
+  const f = await fixture(t, async request => {
+    calls.push(request.action);
+    return { candidateId: "source-1", workspaceCount: 1 };
+  });
+  await writeCompletedJournal(f.dataDir, f.identity.deviceId);
+  let restores = 0;
+  const owner = createLegacyClientMigration({ ...f, restoreAccount: async () => { restores++; throw new Error("unexpected restore"); } });
+  const preparing = owner.prepare();
+  t.after(async () => { await owner.stop(); await preparing.catch(() => {}); });
+  await owner.whenDiscovered();
+  assert.equal(owner.snapshot().status, "running");
+  await preparing;
+  await owner.runtimeReady();
+  assert.equal(owner.snapshot().status, "ready");
+  assert.equal(owner.snapshot().account.status, "not_requested");
+  assert.deepEqual(calls, []);
+  assert.equal(restores, 0);
+});
+
+for (const change of ["配置身份变化", "主库缺失", "主库为空", "主库元数据缺失"] as const) test(`已完成日志遇到${change}时由 Worker 诊断`, async t => {
+  const calls: string[] = [];
+  const f = await fixture(t, async request => {
+    calls.push(request.action);
+    throw Object.assign(new Error("目标库发布记录与磁盘状态不一致"), { code: "TARGET_CONFLICT" });
+  });
+  const journal = await writeCompletedJournal(f.dataDir, f.identity.deviceId);
+  await fs.writeFile(path.join(f.dataDir, "legacy-client-migration-account.json"), JSON.stringify({
+    schemaVersion: 1, targetClientId: journal.targetClientId, migrationId: journal.migrationId,
+    nonce: randomUUID(), cancelled: false, delivered: false,
+  }));
+  if (change === "配置身份变化") {
+    await fs.writeFile(path.join(f.dataDir, "config.json"), JSON.stringify({ clientId: `local_${randomUUID()}` }));
+  } else if (change === "主库为空") {
+    await fs.truncate(path.join(f.dataDir, "codeflowai.db"), 0);
+  } else {
+    await fs.unlink(path.join(f.dataDir, change === "主库缺失" ? "codeflowai.db" : "codeflowai.db.meta.json"));
+  }
+  const owner = createLegacyClientMigration(f);
+  const outcome = owner.prepare().then(() => null, error => error);
+  try {
+    await owner.whenDiscovered();
+    assert.deepEqual(calls, ["discover"]);
+    assert.equal(owner.snapshot().errorCode, "TARGET_CONFLICT");
+  } finally {
+    await owner.stop();
+  }
+  assert.match(String(await outcome), /MIGRATION_STOPPED/u);
+});
+
+for (const stopAt of ["准备前", "发布启动状态时"] as const) test(`${stopAt}停止会取消完成态启动`, async t => {
+  const f = await fixture(t, async () => {
+    assert.fail("停止中的完成态启动不应启动 Worker");
+  });
+  await writeCompletedJournal(f.dataDir, f.identity.deviceId);
+  const owner = createLegacyClientMigration(f);
+  let stopping: Promise<void> | undefined;
+  if (stopAt === "准备前") await owner.stop();
+  else owner.subscribe(state => {
+    if (state.stage === "runtime_starting") stopping ??= owner.stop();
+  });
+  await assert.rejects(owner.prepare(), { code: "MIGRATION_STOPPED" });
+  await owner.whenDiscovered();
+  await stopping;
+});
+
+for (const fields of [
+  { stage: "convert", completed: false },
+  { targetClientId: "other-client" },
+  { migrationId: "------------------------------------" },
+  { schemaVersion: 2 },
+  { deferred: "false" },
+  { source: undefined },
+  { files: [] },
+  { converted: false },
+]) test(`未完成、归属不符或发布记录无效时调用 Worker（${Object.keys(fields).join(",")}）`, async t => {
+  const calls: string[] = [];
+  const f = await fixture(t, async request => {
+    calls.push(request.action);
+    return { candidateId: null, workspaceCount: 0 };
+  });
+  const journal = await writeCompletedJournal(f.dataDir, f.identity.deviceId);
+  await fs.writeFile(path.join(f.dataDir, "legacy-client-migration-journal.json"), JSON.stringify({ ...journal, ...fields }));
+  const owner = createLegacyClientMigration(f);
+  await owner.prepare();
+  await owner.whenDiscovered();
+  assert.deepEqual(calls, ["discover"]);
+  assert.equal(owner.snapshot().status, "running");
+});
+
 test("记录了不再提醒后，新出现的迁移日志仍交 Worker 核验", async t => {
   let calls = 0;
   const f = await fixture(t, async () => { calls++; return { candidateId: "source-1", workspaceCount: 1 }; });

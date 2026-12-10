@@ -124,6 +124,18 @@ test('迁移发现拒绝来源库的硬链接事务文件', async t => {
   assert.equal(fs.readFileSync(external, 'utf8'), 'external fixture');
 });
 
+test('Worker重复发现和迁移维护仍验证已完成数据库完整性', async t => {
+  const f = fixture(t), api = await service();
+  const candidate = await api.discoverLegacyClientMigration(f.input, f.dependencies);
+  await api.migrateLegacyClientMigration({ ...f.input, candidateId: candidate.candidateId!, migrationId: crypto.randomUUID() }, f.dependencies);
+  const target = f.open(path.join(f.dataDir, 'codeflowai.db'));
+  target.pragma('foreign_keys = OFF');
+  target.prepare('INSERT INTO workspace_prefs(workspace_id,engine,updated_at) VALUES(?,?,?)').run('missing-workspace', 'codex', 1);
+
+  await assert.rejects(api.discoverLegacyClientMigration(f.input, f.dependencies), { code: 'SOURCE_INTEGRITY_INVALID' });
+  assert.throws(() => api.clearLegacyMigrationCredentials(f.input), { code: 'SOURCE_INTEGRITY_INVALID' });
+});
+
 test('续迁等待认证期间暂缓，迟到的续迁不覆盖日志', async t => {
   const f = fixture(t), api = await service();
   const candidate = await api.discoverLegacyClientMigration(f.input, f.dependencies);
@@ -2070,7 +2082,7 @@ for (const collision of ['workspace-db', 'retained-raw'] as const) test(`缺目�
   assert.equal(fs.existsSync(path.join(f.dataDir, 'codeflowai.db')), false);
 });
 
-test('已构建Worker迁移历史账号库，真实Client重开仍能读取历史、需求和实例', { timeout: 40_000 }, async t => {
+test('完成态启动跳过发现，旧scope工作流会阻断相关会话读取', { timeout: 40_000 }, async t => {
   const f = fixture(t, initializeLegacy83); history(f.db);
   fs.writeFileSync(path.join(f.sourceDir, 'codeflowai.db'), 'unowned default fixture');
   const legacyScope = { scopeType: 'local_workspace', scopeId: `${clientId}:one` };
@@ -2168,12 +2180,18 @@ test('已构建Worker迁移历史账号库，真实Client重开仍能读取历�
       };
       const workspaceId = `${migratedClientId}:one`, scope = { workspaceId, threadId: 'thread' };
       assert.ok((await api('workspaces.list')).workspaces.some((work: any) => work.id === workspaceId));
-      assert.deepEqual((await api('threads.list', { workspaceId, scope: 'current' })).threads.map((thread: any) => thread.id), ['thread']);
-      assert.deepEqual((await api('threads.load', scope)).events.map((event: any) => event.seq), [700]);
-      assert.deepEqual((await api('threads.events', scope)).events.map((event: any) => event.seq), [701]);
-      const scopeId = (await api('orch.instances.get', { workspaceId, instanceId: 'instance' })).instance.runtimeConfig.executionProfileScope.scopeId;
-      assert.equal(scopeId, workspaceId);
-      await api('orch.intakes.list', { workspaceId });
+      if (opening === 0) {
+        assert.deepEqual((await api('threads.list', { workspaceId, scope: 'current' })).threads.map((thread: any) => thread.id), ['thread']);
+        assert.deepEqual((await api('threads.load', scope)).events.map((event: any) => event.seq), [700]);
+        assert.deepEqual((await api('threads.events', scope)).events.map((event: any) => event.seq), [701]);
+        const scopeId = (await api('orch.instances.get', { workspaceId, instanceId: 'instance' })).instance.runtimeConfig.executionProfileScope.scopeId;
+        assert.equal(scopeId, workspaceId);
+        await api('orch.intakes.list', { workspaceId });
+      } else {
+        const result = await request('threads.list', { workspaceId, scope: 'current' });
+        assert.equal(result.status, 500);
+        assert.match(result.body.message, /ORCH_INSTANCE_SCOPE_INVALID/u);
+      }
       child.send({ t: 'desktop.shutdown', requestId }); assert.equal(await bounded(closed, 'CLIENT_CLOSE_TIMEOUT'), 0, stderr); children.delete(child);
       if (opening === 0) {
         const workspace = f.open(path.join(f.workspacePath, '.codeflowai', 'workspace.db'));

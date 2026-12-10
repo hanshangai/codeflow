@@ -66,6 +66,7 @@ export function createLegacyClientMigration(input: {
   let source: AccountSource | undefined;
   let lastProgressKey: string | undefined;
   let journalCanDefer = false, canBindDeferredJournal = false, journalSeen = false, dataDeferred = false;
+  let completedJournalSkipped = false;
   let account: DesktopMigrationAccount | null = null;
   let generation = 0;
   let release!: () => void;
@@ -233,12 +234,19 @@ export function createLegacyClientMigration(input: {
     publish();
   };
   const owner = {
-    /** 发现只读，候选存在时一直等待明确点击；失败保留同一页面供重试。 */
+    /** 有候选时等待明确选择，所有放行路径共用停止检查。 */
     prepare(): Promise<void> {
       prepared ??= (async () => {
         try {
+          if (stopped) return;
+          if (hasCompletedMigrationJournal(input.dataDir, record.targetClientId, input.identity.deviceId, record.migrationId)) {
+            completedJournalSkipped = true;
+            state = { ...state, status: "running", stage: "runtime_starting" };
+            publish();
+            release();
+            return;
+          }
           if (remindersSuppressed()) {
-            if (stopped) throw Object.assign(new Error("MIGRATION_STOPPED"), { code: "MIGRATION_STOPPED" });
             dataDeferred = true;
             state = { ...state, status: "running", stage: "runtime_starting" };
             publish();
@@ -288,8 +296,9 @@ export function createLegacyClientMigration(input: {
           publish();
         } finally { discovered(); }
         await gate;
+      })().then(() => {
         if (stopped) throw Object.assign(new Error("MIGRATION_STOPPED"), { code: "MIGRATION_STOPPED" });
-      })();
+      });
       return prepared;
     },
     /** 测试及启动协调只等待发现事实，不代表迁移门禁已放行。 */
@@ -424,7 +433,7 @@ export function createLegacyClientMigration(input: {
     },
     /** 正常 Client ready 后才开放页面；账号恢复有独立失败态及有限网络预算。 */
     async runtimeReady(): Promise<void> {
-      if (!dataDeferred && record.migrationId && !source && !record.cancelled && !record.delivered) {
+      if (!dataDeferred && !completedJournalSkipped && record.migrationId && !source && !record.cancelled && !record.delivered) {
         state = { ...state, account: { status: "failed", errorCode: "MIGRATION_ACCOUNT_SOURCE_MISSING",
           message: "本地数据迁移完成，旧登录凭据不可用，请重新登录。" } };
         log(new Error("MIGRATION_ACCOUNT_SOURCE_MISSING"), "MIGRATION_ACCOUNT_SOURCE_MISSING", "account");
@@ -537,6 +546,42 @@ function readMigrationJournalBytes(file: string): Buffer | null {
   if (!stat) return null;
   if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) throw new Error("MIGRATION_JOURNAL_INVALID");
   return fs.readFileSync(file);
+}
+
+/** 完成日志须匹配当前配置和目标文件，快速判定不打开数据库。 */
+function hasCompletedMigrationJournal(dataDir: string, targetClientId: string, deviceId: string, migrationId: string | null): boolean {
+  const bytes = readMigrationJournalBytes(path.join(dataDir, "legacy-client-migration-journal.json"));
+  if (!bytes) return false;
+  let value: unknown;
+  try { value = JSON.parse(bytes.toString("utf8")); }
+  catch (error) { if (error instanceof SyntaxError) return false; throw error; }
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const journal = value as Record<string, unknown>;
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
+  if ((journal.schemaVersion !== 1 && journal.schemaVersion !== 3)
+    || journal.stage !== "completed" || journal.completed !== true
+    || (journal.deferred !== undefined && journal.deferred !== false)
+    || journal.targetClientId !== targetClientId || journal.targetDeviceId !== deviceId
+    || typeof journal.migrationId !== "string" || !uuid.test(journal.migrationId)
+    || (migrationId !== null && journal.migrationId !== migrationId)
+    || journal.snapshotsReady !== true || journal.converted !== true
+    || typeof journal.snapshotGeneration !== "string" || !uuid.test(journal.snapshotGeneration)
+    || !Array.isArray(journal.snapshotHashes) || journal.snapshotHashes.length === 0
+    || !journal.source || typeof journal.source !== "object"
+    || !("workspaces" in journal.source) || !Array.isArray(journal.source.workspaces)
+    || !Array.isArray(journal.files)) return false;
+
+  const published = new Set<string>();
+  for (const file of journal.files) {
+    if (!file || typeof file.target !== "string" || !path.isAbsolute(file.target) || file.published !== true) return false;
+    published.add(path.relative(dataDir, file.target));
+  }
+  const targetsPresent = ["config.json", "codeflowai.db.meta.json", "codeflowai.db"].every(name => {
+    if (!published.has(name)) return false;
+    const file = fs.lstatSync(path.join(dataDir, name), { throwIfNoEntry: false });
+    return file?.isFile() && file.nlink === 1 && file.size > 0;
+  });
+  return targetsPresent && readTargetClientId(dataDir) === targetClientId;
 }
 
 /** 未绑定迁移时沿正常 Client 已生成的稳定身份；绑定后由原记录锁定身份。 */
