@@ -61,6 +61,116 @@ function persistenceFixture(t: test.TestContext) {
     cleanup() { t.mock.restoreAll(); buffer.dispose(); } };
 }
 
+test("编排和错误响应都记录客户端 API 请求总耗时", async t => {
+  const f = fixture(t), records: Array<{ tag: string; message: string; data: unknown }> = [];
+  t.mock.method(logger, "isDebugEnabled", () => true);
+  t.mock.method(logger, "debug", (tag, message, data) => { records.push({ tag, message, data }); });
+
+  await f.call("orch.roles.list");
+  const completed = records.find(record => record.tag === "client-api" && record.message === "api request finished");
+  assert.ok(completed);
+  assert.equal((completed.data as any).requestId, "request-log");
+  assert.equal((completed.data as any).method, "orch.roles.list");
+  assert.equal((completed.data as any).outcome, "success");
+  assert.equal(typeof (completed.data as any).durationMs, "number");
+
+  records.length = 0;
+  await f.call("unknown.method");
+  const failed = records.find(record => record.tag === "client-api" && record.message === "api request finished");
+  assert.ok(failed);
+  assert.equal((failed.data as any).outcome, "fail");
+  assert.equal(typeof (failed.data as any).durationMs, "number");
+});
+
+test("关闭 DEBUG 时不构造客户端 API 耗时日志", async t => {
+  const f = fixture(t);
+  t.mock.method(logger, "isDebugEnabled", () => false);
+  const debug = t.mock.method(logger, "debug", () => {});
+  await f.call("orch.roles.list");
+  assert.equal((f.sent[0] as any).status, 200);
+  assert.equal(debug.mock.calls.some(call => (call.arguments as unknown[])[0] === "client-api"), false);
+});
+
+test("准入拒绝提前返回也记录一次响应状态、错误码和耗时", async t => {
+  const f = fixture(t);
+  f.ctx.isTaskAdmissionPaused = () => true;
+  t.mock.method(logger, "isDebugEnabled", () => true);
+  const debug = t.mock.method(logger, "debug", (_tag: string, _message: string, _data?: unknown) => {});
+  await f.call("threads.sendMessage");
+  const entries = debug.mock.calls.filter(call => call.arguments[0] === "client-api");
+  assert.equal(entries.length, 1);
+  const data = entries[0]?.arguments[2] as Record<string, unknown>;
+  assert.equal(data.status, 409);
+  assert.equal(data.code, "DESKTOP_UPDATE_TASKS_PAUSED");
+  assert.equal(data.outcome, "fail");
+  assert.ok(typeof data.durationMs === "number" && data.durationMs >= 0);
+});
+
+test("首次准入和数据库诊断同时失败时仍可按单请求处置", async t => {
+  const f = fixture(t), admissionFailure = new Error("injected admission failure"), logFailure = new Error("injected database log failure");
+  f.ctx.isTaskAdmissionPaused = () => { throw admissionFailure; };
+  t.mock.method(logger, "isDebugEnabled", () => true);
+  t.mock.method(logger, "debug", tag => { if (tag === "client-db") throw logFailure; });
+  await assert.rejects(f.call("threads.sendMessage"), error => {
+    assert.ok(isWorkspaceApiRequestFailure(error));
+    assert.deepEqual(error.errors, [admissionFailure, logFailure]);
+    assert.equal(getWorkspaceApiRequestFailureDetails(error)?.responseAttempted, false);
+    return true;
+  });
+  assert.equal(f.sent.length, 0);
+});
+
+test("响应已投递后耗时日志失败仍保留原请求的响应事实", async t => {
+  const f = fixture(t), logFailure = new Error("injected completion log failure");
+  t.mock.method(logger, "isDebugEnabled", () => true);
+  t.mock.method(logger, "debug", tag => { if (tag === "client-api") throw logFailure; });
+  await assert.rejects(f.call("orch.roles.list"), error => {
+    assert.ok(isWorkspaceApiRequestFailure(error));
+    assert.deepEqual(error.errors, [logFailure]);
+    assert.deepEqual(getWorkspaceApiRequestFailureDetails(error), {
+      code: "WORKSPACE_API_REQUEST_LOG_FAILED", requestId: "request-log", method: "orch.roles.list",
+      workspaceId: f.workspaceId, responseAttempted: true, responseDelivered: true,
+    });
+    return true;
+  });
+  assert.equal(f.sent.length, 1);
+});
+
+test("请求清理和耗时日志同时失败时仍可按单请求处置", async t => {
+  const f = fixture(t), cleanupFailure = new Error("injected cleanup failure"), logFailure = new Error("injected completion log failure");
+  f.ctx.sessions.beginThreadOperation = () => () => { throw cleanupFailure; };
+  t.mock.method(logger, "isDebugEnabled", () => true);
+  t.mock.method(logger, "debug", tag => { if (tag === "client-api") throw logFailure; });
+  await assert.rejects(f.call("orch.roles.upsert", { workspaceId: f.workspaceId, threadId: "thread", role: null }), error => {
+    assert.ok(isWorkspaceApiRequestFailure(error));
+    const [requestFailure, secondFailure] = error.errors;
+    assert.ok(isWorkspaceApiRequestFailure(requestFailure));
+    assert.deepEqual(requestFailure.errors, [cleanupFailure]);
+    assert.equal(secondFailure, logFailure);
+    const details = getWorkspaceApiRequestFailureDetails(error);
+    assert.equal(details?.requestId, "request-log");
+    assert.equal(details?.responseAttempted, true);
+    assert.equal(details?.responseDelivered, true);
+    return true;
+  });
+  assert.equal(f.sent.length, 1);
+});
+
+test("Key 检测返回 200 时仍记录业务失败且不记录 Key", async t => {
+  const f = fixture(t);
+  t.mock.method(logger, "isDebugEnabled", () => true);
+  t.mock.method(logger, "warn", () => {});
+  t.mock.method(globalThis, "fetch", async () => new Response("invalid key", { status: 401 }));
+  const debug = t.mock.method(logger, "debug", (_tag: string, _message: string, _data?: unknown) => {});
+  await f.call("engineKeys.test", { engine: "codex", providerId: "openai", apiKey: "synthetic-test-key" });
+  const entries = debug.mock.calls.filter(call => call.arguments[0] === "client-api");
+  assert.equal(entries.length, 1);
+  const data = entries[0]?.arguments[2] as Record<string, unknown>;
+  assert.equal(data.status, 200);
+  assert.equal(data.outcome, "fail");
+  assert.equal(JSON.stringify(data).includes("synthetic-test-key"), false);
+});
+
 test("中央API失败仅写已核W诊断，异W与应用不重复记录", async t => {
   const f = fixture(t), business = Object.assign(new Error("private provider body"), { code: "INJECTED_READ_FAILURE" });
   const app = t.mock.method(logger, "error", () => {});
