@@ -54,6 +54,7 @@ import { ReminderIgnoreRepo } from "./repos/reminderIgnoreRepo.js";
 import { ReminderReceiptRepo } from "./repos/reminderReceiptRepo.js";
 import { ThreadReminderStateRepo } from "./repos/threadReminderStateRepo.js";
 import { ScheduledTaskRuntimeStateRepo, scheduledTaskRuntimeKey, scheduledTaskAccountRuntimeKey, type ScheduledTaskRuntimeState } from "./repos/scheduledTaskRuntimeStateRepo.js";
+import { isRetiredDevelopmentWorkflow } from "../orchestration/assetBundleService.js";
 import { ScheduledTaskConfigRepo, ScheduledTaskConfigError } from "./repos/scheduledTaskConfigRepo.js";
 import { ScheduledTaskRunRepo, ScheduledTaskRunError, assertScheduledTaskAccountOwner, type ScheduledTaskAccountOwner, type AccountScheduledTaskRun } from "./repos/scheduledTaskRunRepo.js";
 import { DingTalkReminderNotificationRepo } from "./repos/dingTalkReminderNotificationRepo.js";
@@ -591,8 +592,27 @@ export function openClientDb(opts?: {
     for (const item of corruptions) recovery!.onCorrupt(item.error, item.workspaceId);
     const saved = new Map<string, ScheduledTask>();
     for (const [workspaceId, configs] of grouped) {
-      for (const snapshot of withAccountScheduledTasks(workspaceId, repos => repos.accountConfigs.replace(owner,
-        configs.map(task => ({ task, localRevision: floors.get(task.id)! })), recovery ? repairs.get(workspaceId) ?? new Set<string>() : undefined), configs.length === 0)) {
+      const snapshots = withAccountScheduledTasks(workspaceId, repos => repos.db.transaction(() => {
+        if (workspaceId !== null) {
+          const incomingIds = new Set(configs.map(task => task.id));
+          const candidates = recovery ? repos.accountConfigs.inspectForResync(owner).flatMap(row => row.snapshot ? [row.snapshot] : [])
+            : repos.accountConfigs.list(owner);
+          for (const { task } of candidates) {
+            if (task.taskType !== "workflow" || !("workflowId" in task.payload)
+              || !isRetiredDevelopmentWorkflow(workspaceId, task.payload.workflowId)) continue;
+            if (!incomingIds.has(task.id)) continue;
+            const runtime = repos.runtime.getAccount(task.id, owner);
+            if (runtime?.queuedReason === "workspace_migration" && runtime.queuedScheduledAt !== null && runtime.queuedOperationId) {
+              repos.runtime.markMigrationQueuedSkipPending({ taskId: scheduledTaskAccountRuntimeKey(task.id, owner),
+                clientId: owner.clientId, deviceId: owner.deviceId, scheduledAt: runtime.queuedScheduledAt,
+                operationId: runtime.queuedOperationId, skipReason: "task_disabled", at: Date.now() });
+            }
+          }
+        }
+        return repos.accountConfigs.replace(owner, configs.map(task => ({ task, localRevision: floors.get(task.id)! })),
+          recovery ? repairs.get(workspaceId) ?? new Set<string>() : undefined);
+      })(), configs.length === 0);
+      for (const snapshot of snapshots) {
         if (snapshot.serverPresent && snapshot.stopIntent !== "deleted") saved.set(snapshot.task.id, effectiveAccountTask(snapshot));
       }
     }

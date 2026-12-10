@@ -6,7 +6,46 @@ import fsPromises from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { diff, diffFiles, listRepositories, log, stage, status } from "../src/git/gitService.ts";
+import { commitAuthorizedStagedFiles, diff, diffFiles, listRepositories, log, stage, status } from "../src/git/gitService.ts";
+
+test("本地交付只提交经授权的暂存内容", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "codeflow-delivery-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+  git("init", "-q");
+  git("config", "user.name", "CodeFlow Test");
+  git("config", "user.email", "test@example.invalid");
+  git("commit", "-q", "--allow-empty", "-m", "initial");
+  const base = git("rev-parse", "HEAD");
+  fs.writeFileSync(path.join(root, "a.txt"), "已暂存", "utf8");
+  fs.writeFileSync(path.join(root, "b.txt"), "未授权", "utf8");
+  git("add", "--", "a.txt", "b.txt");
+  await assert.rejects(commitAuthorizedStagedFiles(root, "a.txt", async () => {}), /暂存文件与授权清单不一致/);
+  assert.equal(git("rev-parse", "HEAD"), base);
+  git("update-index", "--force-remove", "--", "b.txt");
+  fs.writeFileSync(path.join(root, "a.txt"), "工作区后来改动", "utf8");
+  const receipt = await commitAuthorizedStagedFiles(root, "a.txt", async () => {}, "attempt-1");
+  assert.equal(git("rev-parse", "HEAD"), receipt.hash);
+  assert.equal(git("show", "HEAD:a.txt"), "已暂存");
+  assert.match(git("status", "--porcelain"), /\?\? b\.txt/);
+  assert.deepEqual(await commitAuthorizedStagedFiles(root, "a.txt", async () => {}, "attempt-1"), receipt);
+  assert.equal(git("rev-parse", "refs/codeflow/deliveries/attempt-1"), receipt.hash);
+});
+
+test("本地交付支持首次提交和带方括号的文件名", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "codeflow-delivery-root-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+  git("init", "-q");
+  git("config", "user.name", "CodeFlow Test");
+  git("config", "user.email", "test@example.invalid");
+  const filename = "report[final].md";
+  fs.writeFileSync(path.join(root, filename), "首次交付", "utf8");
+  git("--literal-pathspecs", "add", "--", filename);
+  const receipt = await commitAuthorizedStagedFiles(root, filename, async () => {}, "attempt-root");
+  assert.equal(git("show", `HEAD:${filename}`), "首次交付");
+  assert.deepEqual(await commitAuthorizedStagedFiles(root, filename, async () => {}, "attempt-root"), receipt);
+});
 
 test("GITW status singleflight isolates caller warning failures and retains all ordered stat reasons", async t => {
   const fixture = createMultiRepoFixture(), trace = path.join(fixture.workspace, "status.trace"), native = fsPromises.stat;

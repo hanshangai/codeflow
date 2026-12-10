@@ -255,6 +255,27 @@ test("workflow requires matching local workspace and preserves existing payload 
   }
 });
 
+test("工作流重新绑定后保留启用状态并消费旧延期", t => {
+  const { client, file } = fixture(t);
+  const workspaceId = "workspace-1" as WorkspaceId;
+  workspaceConfigRepo(client, file);
+  client.withLocalScheduledTasks(workspaceId, ({ configs, runtime }) => {
+    const config = scriptConfig({ taskType: "workflow", workspaceScope: { scopeType: "local_workspace", scopeId: workspaceId },
+      concurrencyPolicy: "queue_one", payload: { workflowId: "legacy" as never, contextWorkspaceId: workspaceId, intake: { goal: "旧任务" } } });
+    const key = scheduledTaskRuntimeKey(config.id, "local");
+    configs.create({ config, at: 1 });
+    runtime.markStarted({ taskId: key, clientId: config.clientId, deviceId: config.deviceId, scheduledAt: 60_000, runId: "running", startedAt: 60_000 });
+    runtime.queueLocalConcurrency({ taskId: config.id, clientId: config.clientId, deviceId: config.deviceId, runId: "running",
+      scheduledAt: 120_000, at: 120_000 });
+    const saved = configs.update({ config: { ...config, payload: { ...config.payload, workflowId: "current" as never } },
+      expectedRevision: 1, at: 120_001 });
+    assert.equal(saved.enabled, true);
+    assert.equal(runtime.get(key)?.lastScheduledAt, 120_000);
+    assert.equal(runtime.get(key)?.queuedScheduledAt, null);
+    assert.equal(runtime.get(key)?.runningRunId, "running");
+  });
+});
+
 test("disable and tombstone stop scheduling, retain evidence and cannot be revived", (t) => {
   const { client } = fixture(t);
   const repo = client.scheduledTaskConfigs;

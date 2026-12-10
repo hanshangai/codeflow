@@ -5,7 +5,7 @@ import { computeNextCronTimeMsList, parseCronExpression, type ApiErrorCode, type
 import type { ApiHandlerContext, ApiRequestMessage } from "../handleApiRequest.js";
 import { ScheduledTaskConfigError } from "../../db/repos/scheduledTaskConfigRepo.js";
 import { ScheduledTaskRunError } from "../../db/repos/scheduledTaskRunRepo.js";
-import { isScheduledTaskDiagnosticFailure, toErrorLog } from "../../scheduled-tasks/scheduledTaskScheduler.js";
+import { isScheduledTaskDiagnosticFailure, requiresScheduledWorkflowRebind, toErrorLog } from "../../scheduled-tasks/scheduledTaskScheduler.js";
 import { logger } from "../../logger.js";
 import { isDesktopLocalAssetWorkspace } from "../../orchestration/desktopBuiltinAssetService.js";
 import { WorkspaceOperationGateError } from "../../workspace-migration/workspaceOperationGate.js";
@@ -50,10 +50,12 @@ export async function handleAccountScheduledTaskConfigRequest(ctx: ApiHandlerCon
       });
     } catch (diagnostic) { throw Object.assign(new AggregateError([cause, diagnostic], "SCHEDULED_TASK_REQUEST_LOG_FAILED", { cause }), { code: "SCHEDULED_TASK_REQUEST_LOG_FAILED" }); }
     ctx.onApiFailureLogged?.();
-    const conflict = cause instanceof ScheduledTaskAccountConfigError && cause.code === "SCHEDULED_TASK_ACCOUNT_CONFIG_CONFLICT";
+    const rebind = safe.systemCode === "SCHEDULED_TASK_WORKFLOW_REBIND_REQUIRED";
+    const conflict = rebind || cause instanceof ScheduledTaskAccountConfigError && cause.code === "SCHEDULED_TASK_ACCOUNT_CONFIG_CONFLICT";
     const failureMessage = action === "runs" ? "账号任务历史读取失败，请查看诊断" : action === "runNow" ? "账号任务运行失败，请查看诊断" : "账号任务配置操作失败，请重新同步";
     ctx.send({ t: "api.res", id: req.id, status: conflict ? 409 : 500,
-      body: { ok: false, code: conflict ? "CONFLICT" : "CLIENT_ERROR", message: conflict ? "任务已变化，请刷新后重试" : failureMessage } });
+      body: { ok: false, code: conflict ? "CONFLICT" : "CLIENT_ERROR",
+        message: rebind ? "原工作流已退役，任务已暂停，请重新绑定工作流" : conflict ? "任务已变化，请刷新后重试" : failureMessage } });
     // 诊断和失败响应均完成后才标记；投递失败仍阻止退出排空成功。
     if (cause instanceof Error) Object.assign(cause, { scheduledTaskFailureLogged: true });
   }
@@ -84,7 +86,9 @@ export async function handleLocalScheduledTaskRequest(ctx: ApiHandlerContext, re
       const { offset, limit } = pagination(input);
       if (input.taskType !== undefined && input.taskType !== "script" && input.taskType !== "workflow") invalid("taskType");
       if (input.enabled !== undefined && typeof input.enabled !== "boolean") invalid("enabled");
-      const items = await withScheduledTaskDatabase(ctx, req.id, () => ctx.db.listLocalScheduledTaskConfigs(device).filter(config => (input.taskType === undefined || config.taskType === input.taskType)
+      const items = await withScheduledTaskDatabase(ctx, req.id, () => ctx.db.listLocalScheduledTaskConfigs(device).map(config =>
+        requiresScheduledWorkflowRebind(config) ? { ...config, enabled: false, requiresWorkflowRebind: true } : config,
+      ).filter(config => (input.taskType === undefined || config.taskType === input.taskType)
         && (input.enabled === undefined || config.enabled === input.enabled)));
       result = { items: items.slice(offset, offset + limit), total: items.length };
     } else if (action === "runs") {
@@ -115,6 +119,9 @@ export async function handleLocalScheduledTaskRequest(ctx: ApiHandlerContext, re
         throw new LocalTaskRequestError(404, "SCHEDULED_TASK_LOCAL_NOT_FOUND", "taskId", "本机任务不存在");
       }
       task = existing;
+      if ((action === "runNow" || action === "setEnabled" && input.enabled === true) && requiresScheduledWorkflowRebind(existing)) {
+        throw new LocalTaskRequestError(409, "SCHEDULED_TASK_WORKFLOW_REBIND_REQUIRED", "payload.workflowId", "原工作流已退役，请重新绑定工作流");
+      }
       if (action === "runNow") {
         if (!ctx.scheduledTaskScheduler) throw new LocalTaskRequestError(503, "SCHEDULED_TASK_SCHEDULER_UNAVAILABLE", "scheduler", "定时任务调度器未启动");
         result = { run: await ctx.scheduledTaskScheduler.runLocalNow(taskId) };
@@ -163,7 +170,11 @@ function prepareLocalConfig(ctx: ApiHandlerContext, input: Record<string, unknow
     workspaceScope = { scopeType: "local_workspace", scopeId: workspaceId };
   }
   const editable = Object.fromEntries(EDITABLE_FIELDS.map(field => [field, field === "payload" ? payload : input[field]]));
-  return { ...editable, id, clientId: ctx.clientId, deviceId: ctx.deviceId!, source: "local", workspaceScope } as LocalScheduledTaskConfigInput;
+  const config = { ...editable, id, clientId: ctx.clientId, deviceId: ctx.deviceId!, source: "local", workspaceScope } as LocalScheduledTaskConfigInput;
+  if (requiresScheduledWorkflowRebind(config)) {
+    throw new LocalTaskRequestError(409, "SCHEDULED_TASK_WORKFLOW_REBIND_REQUIRED", "payload.workflowId", "原工作流已退役，请重新绑定工作流");
+  }
+  return config;
 }
 
 /** 保存或启用前必须存在真实执行点；停用和删除不依赖下一执行时间。 */

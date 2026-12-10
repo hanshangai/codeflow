@@ -353,7 +353,7 @@ export class ScheduledTaskRuntimeStateRepo {
     }
   }
 
-  /** 原子持久化迁移延期的 skipped 决策，之后只允许补偿上报或完成清理。 */
+  /** 记录迁移延期的跳过决定，保留当前运行及其调度水位。 */
   markMigrationQueuedSkipPending(input: {
     taskId: string;
     clientId: string;
@@ -366,9 +366,10 @@ export class ScheduledTaskRuntimeStateRepo {
     const queuedReason = toMigrationSkipPendingReason(input.skipReason);
     const changed = this.db.prepare(`
       UPDATE scheduled_task_runtime_states
-         SET client_id = ?, device_id = ?, last_scheduled_at = ?,
+         SET client_id = ?, device_id = ?,
+             last_scheduled_at = CASE WHEN running_run_id IS NULL THEN ? ELSE last_scheduled_at END,
              queued_reason = ?, updated_at = ?
-       WHERE task_id = ? AND running_run_id IS NULL
+       WHERE task_id = ?
          AND queued_scheduled_at = ? AND queued_reason = 'workspace_migration'
          AND queued_operation_id = ?
     `).run(

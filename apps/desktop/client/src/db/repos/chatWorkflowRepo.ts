@@ -96,9 +96,9 @@ export class ChatWorkflowRepo {
     return this.deleteByTaskJsonValue(workspaceId, "$.intakeId", intakeIds);
   }
 
-  /** 按流程删除会话工作流卡片（含其操作回执）。 */
-  deleteByWorkflowIds(workspaceId: string, workflowIds: readonly string[]): ChatWorkflowCardRemoval {
-    return this.deleteByTaskJsonValue(workspaceId, "$.workflow.id", workflowIds);
+  /** 按流程删除卡片及回执，资产换版时可保留已关联实例的历史卡片。 */
+  deleteByWorkflowIds(workspaceId: string, workflowIds: readonly string[], options?: { preserveStarted?: boolean }): ChatWorkflowCardRemoval {
+    return this.deleteByTaskJsonValue(workspaceId, "$.workflow.id", workflowIds, options?.preserveStarted);
   }
 
   /**
@@ -107,14 +107,15 @@ export class ChatWorkflowRepo {
    * 跳过行数如实上报给调用方记日志。必须同事务删除 chat_workflow_actions，
    * 否则残留 request_id 会让后续同 requestId 的重试命中不一致的快照。
    */
-  private deleteByTaskJsonValue(workspaceId: string, jsonPath: string, values: readonly string[]): ChatWorkflowCardRemoval {
+  private deleteByTaskJsonValue(workspaceId: string, jsonPath: string, values: readonly string[], preserveStarted = false): ChatWorkflowCardRemoval {
     const keys = [...new Set(values.map(value => String(value ?? "").trim()).filter(Boolean))];
     if (!keys.length) return { taskIds: [], skippedInvalidJsonCount: 0 };
     return this.db.transaction(() => {
       const placeholders = keys.map(() => "?").join(", ");
       const skippedInvalidJsonCount = Number((this.db.prepare(
         "SELECT COUNT(1) AS count FROM chat_workflow_tasks WHERE workspace_id = ? AND NOT json_valid(task_json)").get(workspaceId) as { count: number } | undefined)?.count ?? 0);
-      const taskIds = (this.db.prepare(`SELECT id FROM chat_workflow_tasks WHERE workspace_id = ? AND CASE WHEN json_valid(task_json) THEN json_extract(task_json, '${jsonPath}') END IN (${placeholders})`)
+      const instanceFilter = preserveStarted ? "AND instance_id IS NULL" : "";
+      const taskIds = (this.db.prepare(`SELECT id FROM chat_workflow_tasks WHERE workspace_id = ? ${instanceFilter} AND CASE WHEN json_valid(task_json) THEN json_extract(task_json, '${jsonPath}') END IN (${placeholders})`)
         .all(workspaceId, ...keys) as Array<{ id: string }>).map(row => String(row.id));
       if (!taskIds.length) return { taskIds, skippedInvalidJsonCount };
       this.deleteTaskIds(taskIds);

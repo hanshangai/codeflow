@@ -114,6 +114,7 @@ import { NodeWorkItemRepoError, type NodeWorkItemUpdatePatch } from "../db/repos
 import type { ThreadStore } from "../threads/threadStore.js";
 import type { ThreadSessionManager } from "../engines/threadSessionManager.js";
 import type { HostToolExecutionResult, TurnTimeoutPolicy } from "../engines/threadSession.js";
+import { ThreadEventFlushError } from "../engines/threadSession.js";
 import { KnowledgeAssetStore, KnowledgeSpecificationLimitError } from "../knowledge/knowledgeAssetStore.js";
 import { buildKnowledgeAssetReadTools, KNOWLEDGE_SPECIFICATION_READ_RULE, renderKnowledgeSpecificationRules } from "../knowledge/knowledgeAssetTools.js";
 import { buildKnowledgeAcceptanceTool, createKnowledgeSpecificationTurn } from "../knowledge/knowledgeSpecificationTurn.js";
@@ -145,7 +146,7 @@ import {
   type ArtifactOutputPathValidationIssue,
   validateArtifactWorkspaceOutput,
 } from "./artifactPersistenceService.js";
-import { buildArtifactPathRuntimeTokens } from "./assetBundleService.js";
+import { buildArtifactPathRuntimeTokens, isUnifiedDevelopmentWorkflow } from "./assetBundleService.js";
 import { buildDefaultArtifactBaseDir, buildTaskTitlePathSegment } from "./artifactPathPolicy.js";
 import {
   toNodeResultValidationReport,
@@ -158,6 +159,7 @@ import {
   SKILL_PACKAGE_INSTALL_TOOL_ID,
 } from "./skillPackageService.js";
 import { logger } from "../logger.js";
+import { commitAuthorizedStagedFiles } from "../git/gitService.js";
 import { redactClientStartupText } from "../startup/clientStartupStatus.js";
 import type { ReminderCompletionNotifier } from "../notifications/reminderNotificationTypes.js";
 import { readClaudeNativeAuthState, readCodexNativeAuthState } from "../enginesConfig.js";
@@ -186,6 +188,10 @@ export type OrchestrationEngineContext = {
   timeoutPolicy: TurnTimeoutPolicy;
   emitConversation: (event: ConversationEventInput) => void;
   emitRaw: (event: RawEngineEventInput) => void;
+  /** 等待指定节点会话的事件与索引落盘。 */
+  flushLocalEvents?: (workspaceId: WorkspaceId, threadId: ThreadId) => Promise<void>;
+  /** 等待事件管道的可用容量。 */
+  waitForEventCapacity?: (workspaceId: WorkspaceId) => Promise<void> | undefined;
   emitOrchestration?: (workspaceId: WorkspaceId, event: {
     id: string;
     instanceId: OrchestrationId;
@@ -558,6 +564,7 @@ export class OrchestrationEngine {
   private readonly instanceCancelHookEligibility = new Map<OrchestrationId, boolean>();
   private stopping = false;
   private readonly workspaceEngines = new Map<WorkspaceId, OrchestrationEngine>();
+  private readonly activeDeliveries = new Map<OrchestrationId, Promise<void>>();
 
   /** 每个后台 owner 固定工作区视图；仅根引擎聚合生命周期，绝不跨 await 切换上下文。 */
   forWorkspace(workspaceId: WorkspaceId): OrchestrationEngine {
@@ -786,6 +793,7 @@ export class OrchestrationEngine {
     const promises = new Set<Promise<unknown>>([
       ...this.recoveryPromises.values(),
       ...this.continuationPromises,
+      ...this.activeDeliveries.values(),
       ...this.managedRuntimeDisposalPromises,
       ...[...this.cancellationPromises.values()].filter(owner => !pendingOnly || !owner.result).map(owner => owner.promise),
     ]);
@@ -1206,6 +1214,7 @@ export class OrchestrationEngine {
   async pause(instanceId: OrchestrationId): Promise<void> {
     const instance = (await this.withDatabase(() => this.ctx.db.orchInstances.get(instanceId)));
     if (!instance) throw new Error(`编排实例不存在: ${instanceId}`);
+    if (this.activeDeliveries.has(instanceId)) throw new Error("本地交付正在提交");
     this.advanceInstanceControlVersion(instanceId);
 
     const state = this.runningInstances.get(instanceId);
@@ -1315,6 +1324,7 @@ export class OrchestrationEngine {
 
   /** 同步记录取消终态，异步中断与清理归同一次取消，供等待入口确认。 */
   cancel(instanceId: OrchestrationId, options: { requestId?: string; completionHookEligible?: boolean } = {}): void {
+    if (this.activeDeliveries.has(instanceId)) throw new Error("本地交付正在提交");
     const previous = this.cancellationPromises.get(instanceId);
     if (previous && !previous.result) return;
     const pending: Promise<unknown>[] = [];
@@ -1500,6 +1510,17 @@ export class OrchestrationEngine {
     const previousStatus = nodeState.status;
     const approvedBy = String(actorUserId ?? "").trim() || null;
     const manualStartFeedback = String(feedback ?? "").trim();
+    if (node.id === "delivery" && isUnifiedDevelopmentWorkflow(instance.workflowSnapshot)) {
+      if (!manualStartFeedback) throw new Error("请填写本次授权提交的文件路径");
+      this.assertUnifiedDeliveryPrerequisites(instance);
+      if (this.activeDeliveries.has(instanceId)) throw new Error("本地交付正在提交");
+      const release = this.ctx.beginWorkspaceActivity?.(instance.workspaceId, instanceId);
+      const delivery = this.completeUnifiedDelivery(instance, node, manualStartFeedback, approvedBy);
+      this.activeDeliveries.set(instanceId, delivery);
+      try { await delivery; }
+      finally { this.activeDeliveries.delete(instanceId); release?.(); }
+      return;
+    }
     if (manualStartFeedback) {
       (await this.withDatabase(() => this.assertFeedbackContextBudgetForAppend(
         instance,
@@ -1534,6 +1555,39 @@ export class OrchestrationEngine {
     (await this.withDatabase(() => this.scheduleActiveRunAfterManualStart(instanceId)));
   }
 
+  /** 按指定暂存快照推进 Git 引用，持久化真实提交结果。 */
+  private async completeUnifiedDelivery(instance: OrchestrationInstance, node: WorkflowNode, paths: string, actor: string | null): Promise<void> {
+    const workspacePath = this.ctx.workspaces.get(instance.workspaceId);
+    if (!workspacePath || !actor) throw new Error("本地交付缺少工作区或授权人");
+    const attemptId = this.resolveNodeAttemptId(instance.nodeStates[node.id]);
+    if (!attemptId) throw new Error("本地交付缺少本轮执行标识");
+    const controlVersion = this.getInstanceControlVersion(instance.id);
+    const commit = await commitAuthorizedStagedFiles(workspacePath, paths, () => this.withDatabase(() => {
+      this.assertAcceptingExecution();
+      this.ctx.assertWorkspaceWriteAvailable?.(instance.workspaceId, instance.id);
+      const latest = this.ctx.db.orchInstances.get(instance.id);
+      if (!latest || latest.nodeStates[node.id]?.status !== "waiting-start"
+        || this.resolveNodeAttemptId(latest.nodeStates[node.id]) !== attemptId
+        || this.getInstanceControlVersion(instance.id) !== controlVersion) throw new Error("交付状态已变化，请重新确认");
+      this.assertUnifiedDeliveryPrerequisites(latest);
+    }), attemptId);
+    await this.withDatabase(() => {
+      const latest = this.ctx.db.orchInstances.get(instance.id);
+      const state = latest?.nodeStates[node.id];
+      if (!latest || !state || state.status !== "waiting-start") throw new Error(`提交 ${commit.hash} 已生成，请核对交付状态`);
+      const record = this.ctx.db.orchFeedback.create({ instanceId: latest.id, nodeId: node.id, action: "manual_start_context",
+        source: "human_input", feedback: commit.paths.join("\n"), artifactIds: [], createdAt: Date.now() });
+      this.appendFeedbackHistoryRecord(state, record.id);
+      state.manualStartApprovedBy = actor;
+      state.manualStartApprovedAt = Date.now();
+      state.output = `本地提交 ${commit.hash}`;
+      this.persistNodeState(latest.id, latest, node.id);
+      this.updateNodeStatus(latest.id, node, latest, "completed");
+      this.updateInstanceStatus(latest.id, "running");
+      this.scheduleActiveRunAfterManualStart(latest.id);
+    });
+  }
+
   /** 跳过等待人工启动的节点，并把实例重新交给 DAG 调度。 */
   async skipWaitingNode(instanceId: OrchestrationId, nodeId: string, actorUserId?: string | null): Promise<void> {
     const instance = await this.ensureAssetRuntimeSnapshotForExecution(instanceId);
@@ -1548,6 +1602,7 @@ export class OrchestrationEngine {
     if (nodeState.status !== "waiting-start") {
       throw new Error(`当前节点状态不可跳过: ${nodeState.status}`);
     }
+    if (this.activeDeliveries.has(instanceId)) throw new Error("本地交付正在提交");
     const recoveryBinding = this.captureCodexRecoveryFenceBinding(nodeState);
 
     const actor = String(actorUserId ?? "").trim();
@@ -1789,6 +1844,11 @@ export class OrchestrationEngine {
     this.resolveRerunNodeIds(instance, String(targetNodeId ?? "").trim(), rerunNodeIds);
   }
 
+  /** 预览当前分支下的重跑范围，与确认时使用相同规则。 */
+  previewRerunFromNode(instance: OrchestrationInstance, targetNodeId: string): string[] {
+    return [...this.resolveRerunNodeIds(instance, targetNodeId, null)];
+  }
+
   /**
    * 用户主动「从指定节点重跑」：刹停当前运行 → 重置明确影响集为 pending → resume 拉起调度。
    * 与 submitFeedback("rework_to_target") 的区别：
@@ -1812,6 +1872,7 @@ export class OrchestrationEngine {
     const initial = await this.ensureAssetRuntimeSnapshotForExecution(instanceId);
     this.assertAcceptingExecution();
     await this.withDatabase(() => this.ctx.assertWorkspaceWriteAvailable?.(initial.workspaceId, instanceId));
+    if (this.activeDeliveries.has(instanceId)) throw new Error("本地交付正在提交");
     if (this.getInstanceControlVersion(instanceId) !== initialControlVersion) {
       throw new Error("从指定节点重跑已被后续暂停或取消终止");
     }
@@ -2661,6 +2722,10 @@ export class OrchestrationEngine {
         await this.withDatabase(() => this.executeEndNode(instanceId, node, instance));
         break;
       case "role":
+        if (node.id === "delivery" && isUnifiedDevelopmentWorkflow(instance.workflowSnapshot)) {
+          await this.withDatabase(() => this.markNodeWaitingStart(instanceId, node, instance));
+          break;
+        }
         await this.executeRoleNode(instanceId, node, instance);
         break;
       case "condition":
@@ -3024,6 +3089,8 @@ export class OrchestrationEngine {
       if (!await this.withDatabase(() => this.canContinueNodeAttempt(instanceId, node, attempt.id, "execution-completed"))) return;
       await this.finalizeRoleExecution(instanceId, node, instance, role, execution, attempt.id);
     } catch (e) {
+      // 写入结果不明时保留原 Attempt，交由持久化恢复入口核对，避免重复派发。
+      if (e instanceof ThreadEventFlushError) throw e;
       // 已知诊断先于取消及终态，禁止 retry/failPolicy 再派发。
       if (OrchestrationWorkspaceLogFailure.is(e) || isSkillRuntimeDiagnosticFailure(e) || describeOrchestrationProfileFailure(e)) throw e;
       await this.withDatabase(() => {
@@ -3252,6 +3319,43 @@ export class OrchestrationEngine {
 
         let submittedResult: NodeFinalAnswerPayload | null = null;
         let forwardedTerminalKind: "completed" | "error" | null = null;
+        /** 持久化失败保留给本轮 owner，已提交节点结果也必须等待终态确认。 */
+        const flushTurnEvents = this.ctx.flushLocalEvents ? async () => {
+          try { await this.ctx.flushLocalEvents!(instance.workspaceId, threadId); }
+          catch (error) { throw new ThreadEventFlushError([error]); }
+        } : undefined;
+        let engineTerminalEvent: ConversationEventInput | undefined;
+        /** 引擎已给出的终态由原 Attempt 发布一次，并等待 Writer 确认。 */
+        const flushEngineTerminal = async () => {
+          if (!engineTerminalEvent || !isCurrentOutputOwner()) return;
+          await flushTurnEvents?.();
+          await this.ctx.waitForEventCapacity?.(instance.workspaceId);
+          if (!isCurrentOutputOwner()) return;
+          this.ctx.emitConversation(engineTerminalEvent);
+          engineTerminalEvent = undefined;
+          await flushTurnEvents?.();
+        };
+        /** 补齐缺失的终态，先确认输出，随后等待终态落盘。 */
+        const emitFallbackTerminal = async (outcome: "completed" | "error", error?: unknown) => {
+          if (forwardedTerminalKind || !isCurrentOutputOwner()) return;
+          await flushTurnEvents?.();
+          await this.ctx.waitForEventCapacity?.(instance.workspaceId);
+          if (!isCurrentOutputOwner() || !await this.withDatabase(() => this.isTurnStillStarted(turnId))) return;
+          await emitTurnTerminalWithAssistantReconcile({
+            session, turnId, outcome,
+            emitConversation: event => {
+              if (isCurrentOutputOwner()) this.ctx.emitConversation(event);
+            },
+            buildTerminalEvent: latestAssistantText => outcome === "completed" ? {
+              ts: Date.now(), workspaceId: instance.workspaceId, threadId, engine,
+              type: "turn.completed", payload: { turnId, result: { responseText: latestAssistantText ?? responseText } },
+            } : createTurnErrorEventInputFromError({
+              ts: Date.now(), workspaceId: instance.workspaceId, threadId, engine, turnId, error,
+            }),
+          });
+          forwardedTerminalKind = outcome;
+          await flushTurnEvents?.();
+        };
         const specificationTurn = projectStore && specificationRead.prompt ? createKnowledgeSpecificationTurn({
           store: projectStore, specifications: providedSpecifications ?? undefined, workspaceId: instance.workspaceId, threadId, turnId, engine,
           userRequirements: currentUserMessage, isActive: isCurrentOutputOwner, emit: event => this.ctx.emitConversation(event),
@@ -3532,8 +3636,9 @@ export class OrchestrationEngine {
                     return;
                   }
                   forwardedTerminalKind = terminalKind;
+                  engineTerminalEvent = event;
                 }
-                this.ctx.emitConversation(event);
+                if (!terminalKind) this.ctx.emitConversation(event);
                 if (event.type === "turn.error") {
                   terminalError = buildErrorFromTurnErrorPayload((event.payload as any) ?? {});
                 }
@@ -3545,10 +3650,16 @@ export class OrchestrationEngine {
                 if (!isCurrentOutputOwner()) return;
                 this.ctx.emitRaw(event);
               },
+              flush: flushTurnEvents,
             },
           );
           if (!responseText.trim()) {
             responseText = String(sendResult.responseText ?? "").trim();
+          }
+          if (engineTerminalEvent) {
+            await flushTurnEvents?.();
+            this.ctx.emitConversation(engineTerminalEvent);
+            await flushTurnEvents?.();
           }
           if (forwardedTerminalKind === "error" && !submittedResult) {
             throw terminalError ?? new Error("turn error");
@@ -3572,9 +3683,10 @@ export class OrchestrationEngine {
                 },
               }),
             });
+            await flushTurnEvents?.();
           }
         } catch (error) {
-          if (OrchestrationWorkspaceLogFailure.is(error)) throw error;
+          if (OrchestrationWorkspaceLogFailure.is(error) || error instanceof ThreadEventFlushError) throw error;
           if (submittedResult) {
             if (!forwardedTerminalKind && (await this.withDatabase(() => this.isTurnStillStarted(turnId)))) {
               forwardedTerminalKind = "completed";
@@ -3595,6 +3707,7 @@ export class OrchestrationEngine {
                   },
                 }),
               });
+              await flushTurnEvents?.();
             }
             (await this.withDatabase(() => this.ctx.db.orchNodeAttempts.saveResponseText(executionAttemptId, responseText)));
             return {
@@ -3628,6 +3741,7 @@ export class OrchestrationEngine {
                   },
                 }),
               });
+              await flushTurnEvents?.();
             }
           } else {
             if (!forwardedTerminalKind && (await this.withDatabase(() => this.isTurnStillStarted(turnId)))) {
@@ -3646,6 +3760,7 @@ export class OrchestrationEngine {
                   error,
                 }),
               });
+              await flushTurnEvents?.();
             }
             throw error;
           }
@@ -5628,11 +5743,28 @@ export class OrchestrationEngine {
     return true;
   }
 
-  /** 解析实例级启动策略；无人值守只覆盖节点人工启动门禁。 */
+  /** 解析启动方式，统一研发的本地交付始终由人工授权启动。 */
   private resolveNodeStartMode(instance: OrchestrationInstance, node: WorkflowNode): "auto" | "manual" {
     if (node.type !== "role") return "auto";
+    if (node.id === "delivery" && isUnifiedDevelopmentWorkflow(instance.workflowSnapshot)) return "manual";
     if (instance.runtimeConfig?.interactionMode === "unattended") return "auto";
     return node.startMode === "manual" ? "manual" : "auto";
+  }
+
+  /** 放行前核对本轮评审、测试以及人工选择的交付分支。 */
+  private assertUnifiedDeliveryPrerequisites(instance: OrchestrationInstance): void {
+    for (const nodeId of ["engineering-review", "test"]) {
+      const state = instance.nodeStates[nodeId];
+      if (state?.status !== "completed" || state.conclusion?.reviewVerdict !== "pass") {
+        throw new Error("本地交付需要本轮通过的评审和测试");
+      }
+    }
+    const authorization = instance.nodeStates["delivery-authorization"];
+    const edge = instance.workflowSnapshot.edges.find(edge => edge.sourceNodeId === "delivery-authorization" && edge.targetNodeId === "delivery");
+    if (!edge || authorization?.status !== "completed"
+      || !this.isConditionEdgeSelected(edge, authorization.branchTaken ?? "")) {
+      throw new Error("本地交付需要选择人工授权分支");
+    }
   }
 
   /** 判断就绪节点是否应先停在 waiting-start，已人工放行的同一轮不再拦截。 */
@@ -5773,6 +5905,9 @@ export class OrchestrationEngine {
     },
   ): void {
     const hasFeedbackImages = normalizeFeedbackImages(input?.images).length > 0;
+    if (action === "override" && node && isUnifiedDevelopmentWorkflow(instance.workflowSnapshot)) {
+      throw new Error("统一研发流程须按节点结果和人工审批推进");
+    }
     if (action === "reevaluate_gates") {
       if (!node || node.type !== "role") throw new Error("只有角色节点支持重新评估 AI 门禁");
       if (nodeState.status !== "waiting-feedback" || nodeState.humanActionSource !== "gate") throw new Error("当前节点不在可重新评估门禁状态");
@@ -6531,6 +6666,14 @@ export class OrchestrationEngine {
       const boundary = maximumNodeIds ? "工作流声明影响范围" : "起点有效下游";
       throw new Error(`精确重跑节点集合包含${boundary}之外的节点: ${outsideNodeIds.join(", ")}`);
     }
+    if (isUnifiedDevelopmentWorkflow(instance.workflowSnapshot)) {
+      const required = [...allowedNodeIds].filter(id => {
+        if (id === "end") return false;
+        const status = instance.nodeStates[id]?.status;
+        return status === "completed" || status === "waiting-start" || id === "engineering-review" && selectedNodeIds.has("dev");
+      });
+      if (required.some(id => !selectedNodeIds.has(id))) throw new Error("统一研发返工必须重跑受影响的开发、工程评审、测试和授权节点");
+    }
 
     const blockedRequiredBridgeNodes = new Map<string, string>();
     const inspectedPredecessorNodeIds = new Set<string>();
@@ -7013,10 +7156,12 @@ export class OrchestrationEngine {
     return true;
   }
 
+  /** 解析审批方式，统一研发的架构设计必须经人工确认。 */
   private resolveNodeApprovalMode(
     instance: OrchestrationInstance,
     node: WorkflowNode,
   ): "auto" | "manual" {
+    if (node.id === "architecture" && isUnifiedDevelopmentWorkflow(instance.workflowSnapshot)) return "manual";
     if (instance.runtimeConfig?.interactionMode === "unattended") {
       return "auto";
     }
@@ -9254,6 +9399,10 @@ export class OrchestrationEngine {
       throw new Error(withSubmitNodeResultExample("只有 control.nextAction=ask_human 时，才能返回节点结果.humanInput", SUBMIT_NODE_RESULT_ASK_HUMAN_EXAMPLE));
     }
 
+    if (finalAnswer.control.nextAction === "continue" && finalAnswer.review.verdict !== "pass"
+      && (node.id === "engineering-review" || node.id === "test") && isUnifiedDevelopmentWorkflow(instance.workflowSnapshot)) {
+      throw new Error(withSubmitNodeResultExample("工程评审和测试验证通过后才能继续", SUBMIT_NODE_RESULT_REWORK_EXAMPLE));
+    }
     if (finalAnswer.control.nextAction === "continue" && finalAnswer.review.verdict === "fail") {
       throw new Error(withSubmitNodeResultExample("review.verdict=fail 时，control.nextAction 不能是 continue", SUBMIT_NODE_RESULT_REWORK_EXAMPLE));
     }

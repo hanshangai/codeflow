@@ -294,6 +294,7 @@ const executionWorkflowRoles = computed(() => {
 });
 const skippableNodeRows = computed(() => {
   if (executionTargetType.value !== "workflow" || !previewWorkflow.value) return [] as Array<{ nodeId: string; label: string; typeLabel: string }>;
+  if (previewWorkflow.value.kind === "builtin" && previewWorkflow.value.name === "通用软件研发工作流") return [];
   return previewWorkflow.value.nodes
     .filter((node) => node.type !== "start" && node.type !== "end")
     .map((node) => ({

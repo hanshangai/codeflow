@@ -16,6 +16,7 @@ import {
   normalizeOrchAssetDefinitionKind,
   normalizeOrchAssetBundleImportMode,
   type RoleDefinition,
+  type RoleId,
   type KnowledgeBundleDefinition,
   type SkillDefinition,
   type ToolsetDefinition,
@@ -607,9 +608,9 @@ export function pruneStaleServerDefaultAssets(args: {
       pruned.toolsets += 1;
     }
   }
-  // 内置流程资产被清理后，引用它的会话卡片已无法启动；这里绕过了 orch.workflows.delete handler，需自行清理。
+  // 已启动的卡片仍可通过实例快照查看，未启动的卡片随过期资产清理。
   if (prunedWorkflowIds.length) {
-    const cardRemoval = new ChatWorkflowRepo(args.db.db).deleteByWorkflowIds(args.workspaceId, prunedWorkflowIds);
+    const cardRemoval = new ChatWorkflowRepo(args.db.db).deleteByWorkflowIds(args.workspaceId, prunedWorkflowIds, { preserveStarted: true });
     logger.info("orchestration", "chat workflow cards removed with pruned builtin workflows", {
       code: "ORCH_CHAT_WORKFLOW_CARD_REMOVED", workspaceId: args.workspaceId, workflowIds: prunedWorkflowIds,
       taskIds: cardRemoval.taskIds, removedCount: cardRemoval.taskIds.length,
@@ -997,6 +998,26 @@ export function buildLegacyBuiltinAssetId(input: {
   return buildTargetAssetId(input.bundleId, input.workspaceId, kind, input.sourceId);
 }
 
+const RETIRED_DEVELOPMENT_WORKFLOWS = ["workflow.feature-dev.full", "workflow.tech-dev.technical", "13c437d0-3841-4480-ad5f-d30aee566074"];
+
+/** 识别随包工作流 ID，兼容工作区历史别名。 */
+function matchesDefaultWorkflow(workspaceId: string, workflowId: string, sourceId: string): boolean {
+  return workspaceIdAliasChain(workspaceId).some(alias => workflowId === buildLegacyBuiltinAssetId({
+    bundleId: "codeflow-default-assets", workspaceId: alias, assetType: "workflow", sourceId,
+  }));
+}
+
+/** 识别升级后需要重绑的旧流程，包括曾沿用旧 ID 的 v76。 */
+export function isRetiredDevelopmentWorkflow(workspaceId: string, workflowId: string): boolean {
+  return RETIRED_DEVELOPMENT_WORKFLOWS.some(sourceId => matchesDefaultWorkflow(workspaceId, workflowId, sourceId));
+}
+
+/** 通过冻结定义识别具有统一研发门禁的执行。 */
+export function isUnifiedDevelopmentWorkflow(workflow: Pick<WorkflowDefinition, "id" | "workspaceId" | "kind" | "version">): boolean {
+  return workflow.kind === "builtin" && (matchesDefaultWorkflow(workflow.workspaceId, workflow.id, "workflow.development.unified")
+    || workflow.version >= 76 && matchesDefaultWorkflow(workflow.workspaceId, workflow.id, "workflow.feature-dev.full"));
+}
+
 /** 为当前服务端内置资产包集合计算仍应保留的稳定资产 ID。 */
 export function buildActiveServerDefaultAssetIds(args: {
   db: AssetLookupDb;
@@ -1052,6 +1073,34 @@ export function buildActiveServerDefaultAssetIds(args: {
     }));
   }
   return { roles, knowledgeBundles, skills, toolsets, workflows };
+}
+
+/** 为自定义图保留换版前的角色合同，继续支持原有工件引用和结果键。 */
+export function preserveBuiltinWorkflowRoleReferences(args: {
+  db: AssetLookupDb;
+  workspaceId: WorkspaceId;
+  roleIds: ReadonlySet<string>;
+}): void {
+  const replacements = new Map<string, RoleId>();
+  const occupied = new Set(args.db.orchRoles.listByWorkspace(args.workspaceId).map(role => role.name));
+  for (const item of args.db.orchWorkflows.listByWorkspace(args.workspaceId)) {
+    if (item.kind !== "custom") continue;
+    const workflow = args.db.orchWorkflows.get(item.id, { requireCompleteDefinition: true })!;
+    const nodes = workflow.nodes.map(node => {
+      if (!node.roleId || !args.roleIds.has(node.roleId)) return node;
+      let replacementId = replacements.get(node.roleId);
+      if (!replacementId) {
+        const role = args.db.orchRoles.get(node.roleId, { requireCompleteDefinition: true })!;
+        replacementId = args.db.orchRoles.upsert({ ...role, id: crypto.randomUUID() as RoleId,
+          name: takePersonalCopyName(role.name, occupied), kind: "custom", builtinGroup: null }).id;
+        replacements.set(node.roleId, replacementId);
+      }
+      return { ...node, roleId: replacementId };
+    });
+    if (nodes.some((node, index) => node !== workflow.nodes[index])) {
+      args.db.orchWorkflows.upsert({ ...workflow, nodes, version: workflow.version + 1 });
+    }
+  }
 }
 
 /** 把 sourceId 映射后的目标资产 ID 合并到保留集合。 */

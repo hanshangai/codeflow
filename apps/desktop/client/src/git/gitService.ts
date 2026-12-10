@@ -568,6 +568,58 @@ export async function commit(workspacePath: string, message: string, amend: bool
   };
 }
 
+/** 冻结暂存树，逐项核对授权路径，再以原分支提交为条件推进引用。 */
+export async function commitAuthorizedStagedFiles(workspacePath: string, input: string, authorize: () => Promise<void>, deliveryId?: string): Promise<{ hash: string; paths: string[] }> {
+  const paths = [...new Set(input.trim().split(/\r?\n/u).map(file => file.trim().replace(/\\/gu, "/")))].sort();
+  if (paths.some(file => !file || /[:*?\x00-\x1f]/u.test(file)
+    || file.split("/").some(part => !part || part === "." || part === ".." || part.toLowerCase() === ".git"))) {
+    throw new Error("请逐行填写本次授权提交的仓库相对文件路径");
+  }
+  const repo = await resolveRepositoryForOperation(workspacePath, "");
+  const gitText = async (args: string[]) => (await runGitBuffer(repo.absPath, args)).toString("utf8").trim();
+  const ref = await gitText(["symbolic-ref", "HEAD"]);
+  const parent = await gitText(["for-each-ref", "--format=%(objectname)", ref]);
+  if (deliveryId && !/^[a-z0-9-]+$/iu.test(deliveryId)) throw new Error("本地交付执行标识无效");
+  const receiptRef = deliveryId ? `refs/codeflow/deliveries/${deliveryId}` : null;
+  const matchesPaths = (actual: string[]) => actual.length === paths.length && paths.every((file, index) => file === actual[index]);
+  const diffPaths = async (args: string[]) => (await runGitBuffer(repo.absPath,
+    ["diff-tree", "-r", "--no-commit-id", "--name-only", "--no-renames", "-z", ...args])).toString("utf8").split("\0").filter(Boolean).sort();
+  if (receiptRef) {
+    const receipt = await gitText(["for-each-ref", "--format=%(objectname)", receiptRef]);
+    if (receipt) {
+      if (!matchesPaths(await diffPaths(["--root", receipt]))) throw new Error("已存在的交付提交与授权清单不一致");
+      await authorize();
+      return { hash: receipt, paths };
+    }
+  }
+  const operationPaths = await gitText(["rev-parse", "--path-format=absolute",
+    "--git-path", "MERGE_HEAD", "--git-path", "rebase-merge", "--git-path", "rebase-apply",
+    "--git-path", "CHERRY_PICK_HEAD", "--git-path", "REVERT_HEAD", "--git-path", "sequencer"]);
+  for (const operationPath of operationPaths.split(/\r?\n/u)) {
+    try {
+      await fs.lstat(operationPath);
+    } catch (error) {
+      if (isFileMissingError(error)) continue;
+      throw error;
+    }
+    throw new Error("合并、变基或应用提交期间无法执行本地交付");
+  }
+  const tree = await gitText(["write-tree"]);
+  const changed = parent ? await diffPaths([parent, tree]) : (await runGitBuffer(repo.absPath,
+    ["ls-tree", "-r", "--name-only", "-z", tree])).toString("utf8").split("\0").filter(Boolean).sort();
+  if (!matchesPaths(changed)) {
+    throw new Error("暂存文件与授权清单不一致，请核对后重试");
+  }
+  const hash = await gitText(["commit-tree", tree, ...(parent ? ["-p", parent] : []), "-m", "完成研发交付"]);
+  await authorize();
+  if (await gitText(["symbolic-ref", "HEAD"]) !== ref) throw new Error("当前分支已变化，请重新授权");
+  const updates = [parent ? `update ${ref} ${hash} ${parent}` : `create ${ref} ${hash}`,
+    ...(receiptRef ? [`create ${receiptRef} ${hash}`] : [])];
+  await runGitBuffer(repo.absPath, ["update-ref", "-m", "CodeFlow 研发交付", "--stdin"], updates.join("\n") + "\n");
+  advanceGitMutationGeneration(workspacePath);
+  return { hash, paths };
+}
+
 /** 按固定 HEAD 分页，提交总数只在同一仓库/HEAD 首次读取时统计。 */
 export async function log(workspacePath: string, maxCount: number, skip: number, repositoryPath?: string | null, headCommit?: string | null): Promise<{ entries: GitLogEntry[]; total: number }> {
   const repo = await resolveRepositoryForOperation(workspacePath, repositoryPath);
@@ -1132,7 +1184,7 @@ function sha256Text(value: string): string {
 }
 
 /** 执行有硬超时的 Git 命令并保留 stdout 原始字节；Windows 超时会等待整棵进程树回收结果。 */
-function runGitBuffer(gitRootPath: string, args: string[]): Promise<Buffer> {
+function runGitBuffer(gitRootPath: string, args: string[], input?: string): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
@@ -1150,7 +1202,7 @@ function runGitBuffer(gitRootPath: string, args: string[]): Promise<Buffer> {
 
     let child: ChildProcess;
     try {
-      child = spawn("git", args, { cwd: gitRootPath, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+      child = spawn("git", args, { cwd: gitRootPath, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"], windowsHide: true });
     } catch (error) {
       finish(new Error(`Git 命令启动失败：${formatGitCommand(gitRootPath, args)}（${error instanceof Error ? error.message : String(error)}）`));
       return;
@@ -1174,6 +1226,10 @@ function runGitBuffer(gitRootPath: string, args: string[]): Promise<Buffer> {
 
     child.stdout?.on("data", (chunk: Buffer) => stdout.push(chunk));
     child.stderr?.on("data", (chunk: Buffer) => stderr.push(chunk));
+    if (input !== undefined) {
+      child.stdin?.once("error", error => finish(new Error("Git 输入写入失败", { cause: error })));
+      child.stdin?.end(input);
+    }
     child.on("error", (error) => {
       if (timeoutStarted) return;
       finish(new Error(`Git 命令启动失败：${formatGitCommand(gitRootPath, args)}（${error.message}）`));

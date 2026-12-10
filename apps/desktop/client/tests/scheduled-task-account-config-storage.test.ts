@@ -10,6 +10,8 @@ import { ScheduledTaskScheduler } from "../src/scheduled-tasks/scheduledTaskSche
 import type { ApiHandlerContext } from "../src/app/handleApiRequest.js";
 import type { ClientConfig } from "../src/config.js";
 import { logger } from "../src/logger.js";
+import { buildLegacyBuiltinAssetId } from "../src/orchestration/assetBundleService.ts";
+import { parseMigrationSkipPendingReason, scheduledTaskAccountRuntimeKey } from "../src/db/repos/scheduledTaskRuntimeStateRepo.ts";
 import { assertWorkspaceDbReadOnlySchema, migrateClientDb, CLIENT_DB_SCHEMA_VERSION } from "../src/db/migrateClientDb.js";
 
 /** 原Scheduler与真实分库；云只提供可信owner和完整响应。 */
@@ -66,6 +68,33 @@ async function rejectSync(f: ReturnType<typeof fixture>, reason: string): Promis
   await assert.rejects(f.scheduler.syncAndTick(reason));
   await assert.rejects(f.scheduler.waitForInFlightWork());
 }
+
+test("账号任务重绑标记旧延期跳过并保留原在途运行", t => {
+  const f = fixture(t);
+  const oldId = buildLegacyBuiltinAssetId({ bundleId: "codeflow-default-assets", workspaceId: f.a,
+    assetType: "workflow", sourceId: "workflow.feature-dev.full" }) as never;
+  const previous: ScheduledTask = { ...task("legacy", f.a), enabled: true, taskType: "workflow",
+    payload: { workflowId: oldId, contextWorkspaceId: f.a, intake: { goal: "旧流程" } } };
+  const sync = (config: ScheduledTask) => f.db.replaceAccountScheduledTaskConfigs(f.owner, {
+    tasks: [config], configRevisionFloors: [{ taskId: config.id, localRevision: 0 }], serverNow: 1,
+  });
+  sync(previous);
+  f.db.withAccountScheduledTasks(f.a, ({ runtime }) => {
+    runtime.claimAccount({ taskId: previous.id, owner: f.owner, runId: "still-running", scheduledAt: 60_000, startedAt: 60_000 });
+    runtime.queueForWorkspaceMigration({ taskId: scheduledTaskAccountRuntimeKey(previous.id, f.owner),
+      clientId: f.owner.clientId, deviceId: f.owner.deviceId, operationId: "old-migration", scheduledAt: 120_000, at: 120_000 });
+  });
+  const next: ScheduledTask = { ...previous, configRevision: 2,
+    payload: { workflowId: "current" as never, contextWorkspaceId: f.a, intake: { goal: "新流程" } } };
+  assert.deepEqual(sync(next).get(next.id)?.payload, next.payload);
+  f.db.withAccountScheduledTasks(f.a, ({ runtime }) => {
+    const state = runtime.getAccount(previous.id, f.owner)!;
+    assert.equal(state.runningRunId, "still-running");
+    assert.equal(state.lastScheduledAt, 60_000);
+    assert.equal(state.queuedScheduledAt, 120_000);
+    assert.equal(parseMigrationSkipPendingReason(state.queuedReason), "task_disabled");
+  });
+});
 
 test("desktop sync commits account configuration to the fixed physical source and survives reopen", async t => {
   const f = fixture(t), app = task("app"), workspace = task("workspace", f.a);

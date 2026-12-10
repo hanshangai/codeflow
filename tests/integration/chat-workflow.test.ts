@@ -13,6 +13,7 @@ import { logger } from "../../apps/desktop/client/src/logger.ts";
 import { handleChatWorkflowRequest } from "../../apps/desktop/client/src/app/handlers/chatWorkflowHandlers.ts";
 import { ThreadQueueDispatcher } from "../../apps/desktop/client/src/queue/threadQueueDispatcher.ts";
 import { ThreadStore } from "../../apps/desktop/client/src/threads/threadStore.ts";
+import { OrchestrationEngine } from "../../apps/desktop/client/src/orchestration/orchestrationEngine.ts";
 import { setTimeout as delay } from "node:timers/promises";
 type Harness = ReturnType<typeof harness>;
 
@@ -97,6 +98,8 @@ function harness(t: test.TestContext) {
     },
     orchEngine, send: (message: unknown) => sent.push(message),
   } as unknown as ApiHandlerContext;
+  const engine = new OrchestrationEngine(ctx as unknown as ConstructorParameters<typeof OrchestrationEngine>[0]);
+  orchEngine.previewRerunFromNode = engine.previewRerunFromNode.bind(engine);
   const service = new ChatWorkflowService(ctx);
   service.repo.setEnabled(threadId, true);
   const recommend = (turnId = "turn-1") => service.recommend({ workspaceId, threadId, turnId, actorUserId: "owner", workflowId: "workflow-test", title: "导出订单", goal: "导出管理员可访问的订单", context: "来源：用户消息", rationale: "包含权限与验证", acceptanceCriteria: ["非管理员无法导出"] });
@@ -659,6 +662,27 @@ test("rework plan is read-only until confirmed and expires when results change",
   assert.deepEqual(h.db.orchInstances.get(before.id), before);
   h.db.db.prepare("UPDATE orch_instances SET status = 'completed' WHERE id = ?").run(before.id);
   await assert.rejects(h.service.action({ workspaceId: h.workspaceId, threadId: h.threadId, taskId: rec.task.id, expectedVersion: planned.task.version, requestId: "rework", action: "confirm_rework", resultVersion: planned.resultVersion! }, "owner"), /执行结果已变化/);
+});
+
+test("会话卡返工预览沿已选分支计算影响", async t => {
+  const h = harness(t);
+  const { definition } = h.asset.workflow;
+  definition.nodes.splice(2, 0,
+    { id: "choose", type: "condition", label: "分支", position: { x: 0, y: 60 } },
+    { id: "optional", type: "role", roleId: "role-test" as never, label: "可选节点", position: { x: 10, y: 80 } });
+  definition.edges.splice(1, 1,
+    { id: "dev-choose", sourceNodeId: "dev", targetNodeId: "choose", dataMappings: [] },
+    { id: "choose-optional", sourceNodeId: "choose", targetNodeId: "optional", conditionBranch: "执行", dataMappings: [] },
+    { id: "choose-end", sourceNodeId: "choose", targetNodeId: "end", conditionBranch: "跳过", dataMappings: [] },
+    { id: "optional-end", sourceNodeId: "optional", targetNodeId: "end", dataMappings: [] });
+  const started = await h.service.action(prepareAction(h), "owner");
+  const instance = h.db.orchInstances.get(started.task.instanceId as never)!;
+  instance.nodeStates.choose = { ...instance.nodeStates.choose!, status: "completed", branchTaken: "跳过" };
+  instance.nodeStates.optional = { ...instance.nodeStates.optional!, status: "skipped" };
+  h.db.db.prepare("UPDATE orch_instances SET node_states_json = ? WHERE id = ?")
+    .run(JSON.stringify(instance.nodeStates), instance.id);
+  const view = h.service.planRework(h.workspaceId, h.threadId, started.task.id, "dev", "修正实现", "owner");
+  assert.deepEqual(view.task.rework?.affectedNodeIds, ["dev", "choose", "end"]);
 });
 
 test("artifact changes invalidate the old approval while an unrelated branch stays actionable", async t => {

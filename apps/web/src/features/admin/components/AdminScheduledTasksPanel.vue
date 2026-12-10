@@ -1082,6 +1082,7 @@ function workflowStatusLabel(status: OrchestrationStatus): string {
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'name'">
           <div class="scheduled-tasks__name" :title="record.name">{{ record.name }}</div>
+          <div v-if="record.requiresWorkflowRebind" class="scheduled-tasks__sub">原工作流已退役，请编辑任务并重新绑定</div>
           <div v-if="!isOnDevice" class="scheduled-tasks__sub" :title="record.clientNameSnapshot || record.clientId">{{ record.clientNameSnapshot || record.clientId }}</div>
           <div v-if="isDesktopAccount && record.pending" class="scheduled-tasks__sub">等待同步</div>
           <div v-if="isDesktopAccount && record.stopIntent" class="scheduled-tasks__sub">{{ record.stopIntent === 'deleted' ? '已停止，等待删除' : '已停止' }}</div>
@@ -1091,7 +1092,7 @@ function workflowStatusLabel(status: OrchestrationStatus): string {
           <a-tag>{{ formatTaskType(record.taskType) }}</a-tag>
         </template>
         <template v-else-if="column.key === 'enabled'">
-          <a-switch v-if="isOnDevice" :checked="record.enabled && !record.stopIntent" :loading="togglingTaskId === record.id" :disabled="Boolean(togglingTaskId)" :aria-label="`启用 ${record.name}`" @change="(checked: boolean | string | number) => setTaskEnabled(record, Boolean(checked))" />
+          <a-switch v-if="isOnDevice" :checked="record.enabled && !record.stopIntent" :loading="togglingTaskId === record.id" :disabled="Boolean(togglingTaskId) || record.requiresWorkflowRebind" :aria-label="`启用 ${record.name}`" @change="(checked: boolean | string | number) => setTaskEnabled(record, Boolean(checked))" />
           <a-tag v-else :color="record.enabled ? 'green' : 'default'">{{ record.enabled ? "启用" : "停用" }}</a-tag>
         </template>
         <template v-else-if="column.key === 'nextRunAt'">
@@ -1103,7 +1104,7 @@ function workflowStatusLabel(status: OrchestrationStatus): string {
         <template v-else-if="column.key === 'actions'">
           <a-space class="scheduled-tasks__row-actions" :size="8">
             <a-tooltip title="立即运行">
-              <a-button size="small" aria-label="立即运行" @click="runTaskNow(record)">
+              <a-button size="small" aria-label="立即运行" :disabled="record.requiresWorkflowRebind" @click="runTaskNow(record)">
                 <PlayCircleOutlined />
               </a-button>
             </a-tooltip>

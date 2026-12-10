@@ -1,25 +1,86 @@
-import type { OrchAssetBundle, WorkspaceId } from "@codeflowai/shared";
+import { workspaceIdAliasChain, type OrchAssetBundle, type OrchestrationId, type WorkspaceId } from "@codeflowai/shared";
 import type { ClientDb } from "../db/clientDb.js";
-import { applyOrchAssetBundle, buildActiveServerDefaultAssetIds, pruneStaleServerDefaultAssets } from "./assetBundleService.js";
+import { isLocalOrchestrationExecutionFacts, OrchInstanceScopeError } from "../db/repos/orchInstanceRepo.js";
+import { applyOrchAssetBundle, buildActiveServerDefaultAssetIds, buildLegacyBuiltinAssetId, preserveBuiltinWorkflowRoleReferences,
+  pruneStaleServerDefaultAssets } from "./assetBundleService.js";
 import { assertDesktopBuiltinBundles } from "./orchAssetBundleValidation.js";
+import { OrchAssetAuthorityRuntimeReadService, createClientDbOrchAssetLegacyRuntimeReader } from "./orchAssetAuthorityRuntimeReadService.js";
+import { OrchAssetLaunchSnapshotError, OrchAssetLaunchSnapshotService } from "./orchAssetLaunchSnapshotService.js";
+import { OrchAssetLegacyInstanceBackfillService } from "./orchAssetLegacyInstanceBackfillService.js";
 export { readDesktopBuiltinAssetBundles } from "./orchAssetBundleValidation.js";
+
+const DEFAULT_ASSET_BUNDLE_ID = "codeflow-default-assets";
+const LEGACY_DEFAULT_ROLE_IDS = [
+  "role.loop.dev", "role.loop.dev-review", "role.loop.e2e", "role.loop.git",
+  "role.requirement-analysis", "role.requirement-review", "role.ui", "role.arc",
+  "role.solution-designer", "role.dgn", "role.plan", "role.dev", "role.runtime-verify",
+  "role.e2e", "role.git", "role.design-review", "role.dev-review",
+  "8065b00e-26ac-46aa-bf45-ff6be2ed91d1", "e325d698-e112-42fe-9d6b-5e40e1946fe1",
+];
 
 /** 先校验整组包，再逐工作区原子覆盖；失败停止后续，已提交工作区与个人副本保留。 */
 export function installDesktopBuiltinAssets(input: {
   db: ClientDb;
   bundles: readonly OrchAssetBundle[];
   workspaces: ReadonlyMap<WorkspaceId, string>;
+  onLegacyInstanceFailure?: (workspaceId: WorkspaceId, instanceId: OrchestrationId, error: OrchInstanceScopeError | OrchAssetLaunchSnapshotError) => void;
 }): void {
   assertDesktopBuiltinBundles(input.bundles);
   for (const [workspaceId, workspacePath] of input.workspaces) {
     input.db.withWorkspaceAssetWrite(workspaceId, db => {
       assertBuiltinTargets(db, workspaceId, input.bundles);
+      const defaultBundle = input.bundles.find(bundle => bundle.bundleId === DEFAULT_ASSET_BUNDLE_ID);
+      if (defaultBundle && defaultBundle.bundleVersion >= 102) {
+        preserveLegacyDefaultRoleContracts(db, workspaceId, defaultBundle, input.onLegacyInstanceFailure);
+      }
       for (const bundle of input.bundles) {
         applyOrchAssetBundle({ db, workspaceId, workspacePath, bundle,
           strictDependencies: true, overwriteExisting: true, workspaceConfigMode: "read" });
       }
+      assertPersonalBuiltinDependencies(db, workspaceId, input.bundles, buildActiveServerDefaultAssetIds({
+        db, workspaceId, bundles: [...input.bundles],
+      }));
       pruneStaleServerDefaultAssets({ db, workspaceId, bundles: [...input.bundles] });
     });
+  }
+}
+
+/** 为仍依赖旧版默认角色的本机实例和自定义流程保留原合同。 */
+function preserveLegacyDefaultRoleContracts(db: ClientDb, workspaceId: WorkspaceId, bundle: OrchAssetBundle,
+  onFailure: Parameters<typeof installDesktopBuiltinAssets>[0]["onLegacyInstanceFailure"]): void {
+  const nextNames = new Map(bundle.roles.map(({ sourceId, role }) => [sourceId, role.name]));
+  const legacyIds = LEGACY_DEFAULT_ROLE_IDS.flatMap(sourceId => workspaceIdAliasChain(workspaceId).map(alias => [
+    buildLegacyBuiltinAssetId({ bundleId: bundle.bundleId, workspaceId: alias, assetType: "role", sourceId }),
+    nextNames.get(sourceId),
+  ] as const));
+  const expectedNames = new Map(legacyIds);
+  const roleIds = new Set<string>(db.orchRoles.listByWorkspace(workspaceId)
+    .filter(role => role.kind === "builtin" && expectedNames.has(role.id) && role.name !== expectedNames.get(role.id))
+    .map(role => role.id));
+  if (!roleIds.size) return;
+  freezeLegacyBuiltinInstances(db, workspaceId, roleIds, onFailure);
+  preserveBuiltinWorkflowRoleReferences({ db, workspaceId, roleIds });
+}
+
+/** 在覆盖旧角色前补录未结束的本机实例，延续其冻结的流程和运行合同。 */
+function freezeLegacyBuiltinInstances(db: ClientDb, workspaceId: WorkspaceId, builtinRoles: ReadonlySet<string>,
+  onFailure: Parameters<typeof installDesktopBuiltinAssets>[0]["onLegacyInstanceFailure"]): void {
+  const rows = db.db.prepare(`SELECT id FROM orch_instances WHERE workspace_id = ? AND asset_runtime_snapshot_json IS NULL
+    AND status NOT IN ('completed', 'failed', 'cancelled') AND EXISTS (
+      SELECT 1 FROM json_each(CASE WHEN json_valid(workflow_snapshot_json) THEN workflow_snapshot_json ELSE '{}' END, '$.nodes') AS node
+      WHERE node.type = 'object' AND node.value ->> '$.roleId' IN (SELECT value FROM json_each(?))
+    )`).all(workspaceId, JSON.stringify([...builtinRoles])) as Array<{ id: OrchestrationId }>;
+  const reader = new OrchAssetAuthorityRuntimeReadService(createClientDbOrchAssetLegacyRuntimeReader(db, { requireCompleteDefinitions: true }));
+  const backfill = new OrchAssetLegacyInstanceBackfillService(db, new OrchAssetLaunchSnapshotService(reader));
+  for (const { id } of rows) {
+    try {
+      const instance = db.orchInstances.get(id, { strictScope: true });
+      if (!instance) throw new Error(`编排实例不存在：${id}`);
+      if (isLocalOrchestrationExecutionFacts(instance)) backfill.ensureForExecution(id, workspaceId);
+    } catch (error) {
+      if (!onFailure || !(error instanceof OrchInstanceScopeError || error instanceof OrchAssetLaunchSnapshotError)) throw error;
+      onFailure(workspaceId, id, error);
+    }
   }
 }
 
@@ -38,7 +99,6 @@ function assertBuiltinTargets(db: ClientDb, workspaceId: WorkspaceId, bundles: r
       }
     }
   }
-  assertPersonalBuiltinDependencies(db, workspaceId, bundles, ids);
 }
 
 /** 当前包删除仍被个人图引用的内置资产或工具时拒绝切换，不改写个人定义。 */

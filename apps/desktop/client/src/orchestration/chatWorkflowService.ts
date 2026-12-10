@@ -191,8 +191,9 @@ export class ChatWorkflowService {
                 ? [{ action: "approve", label: "审核通过", effect: "通过当前节点审核，继续推进依赖节点" }]
                 : [{ action: "resume_with_input", label: "补充并继续", effect: "将补充内容交给当前节点继续处理" }];
         return [{ nodeId: node.id, label: node.label, version: nodeVersion(instance, node.id, artifacts), status: state.status,
-          summary: String(state.output ?? "").slice(0, 3000), question: humanizeTurnErrorMessage(state.error) || "请审阅当前结果并选择下一步操作。", actions,
-          branches: instance.workflowSnapshot.edges.filter(e => e.sourceNodeId === node.id).map(e => ({ nodeId: e.targetNodeId, label: displayWorkflow.nodes.find(n => n.id === e.targetNodeId)?.label ?? e.targetNodeId })),
+          summary: String(state.output ?? "").slice(0, 3000),
+          question: (state.status === "waiting-start" ? node.manualStartPrompt?.trim() : "") || humanizeTurnErrorMessage(state.error) || "请审阅当前结果并选择下一步操作。", actions,
+          branches: instance.workflowSnapshot.edges.filter(e => e.sourceNodeId === node.id).map(e => ({ nodeId: e.targetNodeId, label: e.conditionBranch?.trim() || displayWorkflow.nodes.find(n => n.id === e.targetNodeId)?.label || e.targetNodeId })),
         }];
       }) : [],
       artifacts: artifacts.map(a => ({ id: a.id, title: a.title, nodeId: a.nodeId, version: a.version, summary: a.manifest?.summary ?? "" })),
@@ -249,18 +250,15 @@ export class ChatWorkflowService {
     return this.view(task, input.actorUserId);
   }
 
+  /** 保存当前有效分支上的返工预览，由用户确认后执行。 */
   planRework(workspaceId: string, threadId: string, taskId: string, nodeId: string, reason: string, actorUserId: string): ChatWorkflowView {
     const task = this.requireTask(workspaceId, threadId, taskId);
     const view = this.view(task, actorUserId);
     if (!task.instanceId || !view.resultVersion || !reason.trim()) throw chatWorkflowError("CHAT_WORKFLOW_REWORK_INVALID", "请提供已有执行任务和明确的修改意见", 400);
     const instance = this.ctx.db.orchInstances.get(task.instanceId as OrchestrationId)!;
     if (!instance.workflowSnapshot.nodes.some(n => n.id === nodeId && n.type === "role")) throw chatWorkflowError("CHAT_WORKFLOW_REWORK_INVALID", "返工起点必须是当前工作流中的角色节点", 400);
-    const affected = new Set([nodeId]);
-    for (let changed = true; changed;) {
-      changed = false;
-      for (const edge of instance.workflowSnapshot.edges) if (affected.has(edge.sourceNodeId) && !affected.has(edge.targetNodeId)) { affected.add(edge.targetNodeId); changed = true; }
-    }
-    const next = this.repo.update({ ...task, rework: { nodeId, reason: reason.trim().slice(0, 16000), affectedNodeIds: [...affected], resultVersion: view.resultVersion } }, task.version);
+    const affectedNodeIds = this.ctx.orchEngine.previewRerunFromNode(instance, nodeId);
+    const next = this.repo.update({ ...task, rework: { nodeId, reason: reason.trim().slice(0, 16000), affectedNodeIds, resultVersion: view.resultVersion } }, task.version);
     return this.view(next, actorUserId);
   }
 

@@ -215,7 +215,9 @@ export class ScheduledTaskConfigRepo {
       }
       if (Number(write(existing)) !== 1) throw new ScheduledTaskConfigError("SCHEDULED_TASK_CONFIG_CONFLICT", input.taskId, "revision");
       const saved = this.requireSaved(input.taskId);
-      this.runtime.consumeLocalQueuedOnConfigStop(saved, input.at);
+      const reboundWorkflow = existing.taskType === "workflow" && (saved.taskType !== "workflow"
+        || "workflowId" in existing.payload && "workflowId" in saved.payload && existing.payload.workflowId !== saved.payload.workflowId);
+      this.runtime.consumeLocalQueuedOnConfigStop(reboundWorkflow ? { ...saved, enabled: false } : saved, input.at);
       return saved;
     })());
   }

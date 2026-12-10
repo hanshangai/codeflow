@@ -21,6 +21,7 @@ import {
   handleOrchInstancesStart,
 } from "../src/app/handlers/orchestrationHandlers.ts";
 import { openClientDb } from "../src/db/clientDb.ts";
+import { buildLegacyBuiltinAssetId } from "../src/orchestration/assetBundleService.ts";
 
 /** 打开一个真实 Client SQLite，并装配可观测的启动资产图服务。 */
 function createHarness(options: { launchError?: Error; local?: boolean } = {}) {
@@ -269,6 +270,43 @@ test("proposal 启动保存完整图且不重读 legacy 工作流或角色", asy
     assert.equal(Object.hasOwn(instance?.roleSnapshots?.["role-launch"] ?? {}, "createdAt"), false);
     assert.equal(harness.db.orchEvents.listByInstance(instance!.id).length, 1);
     assert.deepEqual(harness.startedInstanceIds, [instance!.id]);
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test("统一研发流程拒绝在启动计划中预跳过必经节点", async () => {
+  const harness = createHarness();
+  try {
+    harness.workflow.kind = "builtin";
+    harness.workflow.version = 76;
+    harness.workflow.id = buildLegacyBuiltinAssetId({ bundleId: "codeflow-default-assets", workspaceId: harness.workspaceId,
+      assetType: "workflow", sourceId: "workflow.development.unified" }) as typeof harness.workflow.id;
+    const { proposal } = createProposal(harness);
+    const response = await startProposal(harness, proposal, { runPlan: { skippedNodeIds: ["role"] } });
+    assert.equal(response.status, 400);
+    assert.match(response.body.message, /统一研发流程须在流程内选择分支/);
+    assert.equal(countRows(harness, "orch_instances"), 0);
+    assert.deepEqual(harness.startedInstanceIds, []);
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test("旧提案必须重新生成确认，旧定时绑定不创建实例", async () => {
+  const harness = createHarness();
+  try {
+    harness.workflow.id = buildLegacyBuiltinAssetId({ bundleId: "codeflow-default-assets", workspaceId: harness.workspaceId,
+      assetType: "workflow", sourceId: "workflow.feature-dev.full" }) as typeof harness.workflow.id;
+    const { proposal } = createProposal(harness);
+    const response = await startProposal(harness, proposal);
+    assert.equal(response.status, 409);
+    assert.match(response.body.message, /重新生成并确认/);
+    assert.throws(() => createScheduledWorkflowInstance(harness.ctx, {
+      workspaceId: harness.workspaceId, workflowId: harness.workflow.id, taskName: "旧任务", intake: { goal: "旧流程目标" },
+    }), { code: "SCHEDULED_TASK_WORKFLOW_REBIND_REQUIRED" });
+    assert.deepEqual(harness.launchCalls, []);
+    assert.equal(countRows(harness, "orch_instances"), 0);
   } finally {
     harness.cleanup();
   }

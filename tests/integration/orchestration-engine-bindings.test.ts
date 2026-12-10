@@ -50,6 +50,7 @@ import { OrchNodeWorkItemRepo } from "../../apps/desktop/client/src/db/repos/orc
 import { openSqliteDb } from "../../apps/desktop/client/src/db/sqliteDb.ts";
 import { ThreadStore } from "../../apps/desktop/client/src/threads/threadStore.ts";
 import { RuntimeEvidenceService } from "../../apps/desktop/client/src/orchestration/runtimeEvidenceService.ts";
+import { buildLegacyBuiltinAssetId } from "../../apps/desktop/client/src/orchestration/assetBundleService.ts";
 import { buildSkillScriptToolEntries } from "../../apps/desktop/client/src/orchestration/skillPackageService.ts";
 import { KnowledgeAssetStore } from "../../apps/desktop/client/src/knowledge/knowledgeAssetStore.ts";
 import { KnowledgeChangeStore } from "../../apps/desktop/client/src/knowledge/knowledgeChangeStore.ts";
@@ -2824,6 +2825,46 @@ test("unattended interaction mode overrides manual start and approval gates", ()
   assert.equal((engine as any).shouldWaitForManualStart(instance, workflow.nodes[0], instance.nodeStates.knowledge), true);
 });
 
+test("通用研发流程保留人工架构审批和提交范围，并要求测试返工复评", async () => {
+  const role = createRole();
+  const roleNodes = ["architecture", "dev", "engineering-review", "test", "delivery"].map(id => ({
+    id, type: "role" as const, roleId: role.id, label: id, position: { x: 0, y: 0 },
+    ...(id === "architecture" ? { approvalMode: "manual" as const } : {}),
+    ...(id === "delivery" ? { startMode: "manual" as const } : {}),
+  }));
+  const workflow = createWorkflow(roleNodes, roleNodes.slice(1).map((node, index) => ({
+    id: node.id, sourceNodeId: roleNodes[index]!.id, targetNodeId: node.id, dataMappings: [],
+  })));
+  workflow.kind = "builtin";
+  workflow.version = 76;
+  workflow.id = buildLegacyBuiltinAssetId({ bundleId: "codeflow-default-assets", workspaceId: workflow.workspaceId,
+    assetType: "workflow", sourceId: "workflow.feature-dev.full" }) as WorkflowDefinition["id"];
+  const instance = createInstance(role, workflow, { interactionMode: "unattended" });
+  instance.status = "waiting-start";
+  instance.nodeStates = Object.fromEntries(roleNodes.map(node => [node.id, createNodeState(node.id, "completed")]));
+  const { engine } = createHarness();
+  bindSingleInstanceRepo(engine, instance);
+  const runtime = engine as any;
+  assert.equal(runtime.resolveNodeApprovalMode(instance, roleNodes[0]), "manual");
+  assert.equal(runtime.shouldWaitForManualStart(instance, roleNodes[4], createNodeState("delivery")), true);
+  instance.nodeStates.delivery = createNodeState("delivery", "waiting-start");
+  await assert.rejects(engine.startWaitingNode(instance.id, "delivery", "owner", " "), /授权提交的文件/);
+  await assert.rejects(engine.startWaitingNode(instance.id, "delivery", "owner", "README.md"), /通过的评审和测试|人工授权分支/);
+  assert.equal(instance.nodeStates.delivery.status, "waiting-start");
+  assert.throws(() => engine.validateRerunFromNodeScope(instance.id, "dev", ["dev"]), /工程评审/);
+  assert.throws(() => runtime.validateFeedbackActionInput(instance, roleNodes[3], instance.nodeStates.test, "override"), /节点结果和人工审批/);
+  instance.nodeStates.delivery = createNodeState("delivery");
+  const directive = { targetNodeId: "dev", reason: "回归失败", rerunNodeIds: ["dev", "test"] };
+  assert.throws(() => runtime.resolveModelReworkNodeIds(instance, roleNodes[3], directive), /工程评审/);
+  assert.deepEqual([...runtime.resolveModelReworkNodeIds(instance, roleNodes[3], {
+    ...directive, rerunNodeIds: ["dev", "engineering-review", "test"],
+  })].slice(0, 3), ["dev", "engineering-review", "test"]);
+  for (const node of roleNodes.filter(node => node.id === "engineering-review" || node.id === "test")) {
+    const incomplete = createTextFinalAnswer("部分验证", { review: { verdict: "partial" } });
+    assert.throws(() => runtime.validateFinalAnswerSemantics(instance, node, role, incomplete), /通过后才能继续/);
+  }
+});
+
 test("resolveDagIdleOutcome keeps instance active while waiting for manual approval", () => {
   const role = createRole();
   const workflow = createWorkflow([
@@ -3723,7 +3764,6 @@ test("executeSubThread keeps provider native tools enabled for orchestration rol
       rawEvents.push(event);
     },
   });
-
   const prompt = {
     systemMessage: "system",
     developerMessage: "developer",
@@ -4023,6 +4063,7 @@ test("executeSubThread keeps the turn completed when runtime.submitNodeResult is
   const promptSnapshots: NodePromptSnapshot[] = [];
   const threadRecords: Array<Record<string, unknown>> = [];
   const conversationEvents: Array<Record<string, unknown>> = [];
+  const flushTerminalCounts: number[] = [];
 
   const engine = new OrchestrationEngine({
     db: {
@@ -4086,6 +4127,7 @@ test("executeSubThread keeps the turn completed when runtime.submitNodeResult is
             emitters: {
               conversation: (event: Record<string, unknown>) => void;
               raw: (event: Record<string, unknown>) => void;
+              flush?: () => Promise<void>;
             },
           ) {
             sentInputs.push(input);
@@ -4121,6 +4163,7 @@ test("executeSubThread keeps the turn completed when runtime.submitNodeResult is
                 revision: 0,
               },
             });
+            await emitters.flush?.();
             throw new Error("late failure after submission");
           },
           async prepareAssistantTerminalEvents() {
@@ -4139,7 +4182,14 @@ test("executeSubThread keeps the turn completed when runtime.submitNodeResult is
       conversationEvents.push(event);
     },
     emitRaw() {},
+    async flushLocalEvents(workspaceId: string, threadId: string) {
+      assert.equal(workspaceId, workflow.workspaceId);
+      assert.ok(threadId);
+      flushTerminalCounts.push(conversationEvents.filter(event =>
+        event.type === "turn.completed" || event.type === "turn.error").length);
+    },
   });
+  bindSingleInstanceRepo(engine, instance);
 
   const prompt = {
     systemMessage: "system",
@@ -4224,6 +4274,7 @@ test("executeSubThread keeps the turn completed when runtime.submitNodeResult is
   const terminalEvents = conversationEvents.filter((event) => event.type === "turn.completed" || event.type === "turn.error");
   assert.equal(terminalEvents.length, 1);
   assert.equal(terminalEvents[0]?.type, "turn.completed");
+  assert.deepEqual(flushTerminalCounts, [0, 1], "先排空引擎输出，再确认平台生成的终态已落盘");
 });
 
 test("executeSubThread reuses a Codex thread without requiring frozen capability evidence", async () => {

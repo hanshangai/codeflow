@@ -101,6 +101,7 @@ export type LocalScheduledTaskConfigInput = Pick<ScheduledTask,
 
 /** 修订号约束配置写入；删除保留配置证据，不能恢复为可调度记录。 */
 export type LocalScheduledTaskConfig = LocalScheduledTaskConfigInput & {
+  requiresWorkflowRebind?: boolean;
   revision: number;
   deletedAt: number | null;
   createdAt: number;
@@ -269,7 +270,7 @@ export type ClientScheduledTaskConfigWritebackResponseBody = {
 } & ({ deleted: true; task: null } | { deleted: false; task: ScheduledTask });
 
 /** 桌面账号配置只投影本地CAS和同步状态，不把持久owner当执行许可。 */
-export type DesktopAccountScheduledTaskConfig = { task: ScheduledTask; localRevision: number; pending: boolean; stopIntent: "disabled" | "deleted" | null };
+export type DesktopAccountScheduledTaskConfig = { task: ScheduledTask; localRevision: number; pending: boolean; stopIntent: "disabled" | "deleted" | null; requiresWorkflowRebind?: boolean };
 /** 空列表也携带可信Host设备，身份不从renderer或任务首行推断。 */
 export type DesktopAccountScheduledTaskListResponseBody = { clientId: string; deviceId: string; items: DesktopAccountScheduledTaskConfig[] };
 export type DesktopAccountScheduledTaskEdit = Pick<ScheduledTask, "name" | "description" | "taskType" | "cronExpr" | "timezone" | "enabled"

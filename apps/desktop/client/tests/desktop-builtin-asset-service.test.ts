@@ -10,10 +10,30 @@ import { createDefaultRoleExecutionConfig, createDefaultRoleInputDefinition, cre
 import { openClientDb, type ClientDb } from "../src/db/clientDb.ts";
 import * as service from "../src/orchestration/desktopBuiltinAssetService.ts";
 import { copyPersonalOrchAsset } from "../src/orchestration/assetBundleService.ts";
+import { handleOrchRolesList } from "../src/app/handlers/orchestrationHandlers.ts";
+import type { ApiHandlerContext } from "../src/app/handleApiRequest.ts";
+import { listChatWorkflowActionRequestIds, listChatWorkflowCardIds, seedChatWorkflowCard } from "../../../../tests/support/chat-workflow-card-fixture.ts";
 
 const FIRST = "local-device:first" as WorkspaceId;
 const SECOND = "local-device:second" as WorkspaceId;
 const THIRD = "local-device:third" as WorkspaceId;
+
+test("内置 Agent 列表按统一研发流程排列", t => {
+  const h = setup(t);
+  const workspacePath = h.paths.get(FIRST)!;
+  h.db.workspaces.upsert({ id: FIRST, title: "列表排序", path: workspacePath });
+  const workspaces = new Map([[FIRST, workspacePath]]);
+  const bundles = service.readDesktopBuiltinAssetBundles(path.resolve(import.meta.dirname, "../assets/orchestration-builtin"));
+  service.installDesktopBuiltinAssets({ db: h.db, bundles, workspaces });
+  for (const [index, role] of h.view.orchRoles.listByWorkspace(FIRST).entries()) {
+    h.view.db.prepare("UPDATE orch_roles SET updated_at = ? WHERE id = ?").run(index, role.id);
+  }
+  const responses: Array<{ body: { roles: Array<{ name: string }> } }> = [];
+  handleOrchRolesList({ db: h.view, workspaces, send: (response: typeof responses[number]) => responses.push(response) } as unknown as ApiHandlerContext,
+    { t: "api.req", id: "list", method: "orch.roles.list", path: "/orch/roles", body: { workspaceId: FIRST } });
+  assert.deepEqual(responses[0]?.body.roles.map(role => role.name),
+    ["需求分析师", "UI/UX 设计师", "架构设计师", "软件工程师", "工程评审师", "测试工程师"]);
+});
 
 /** 每例使用真实 SQLite 和独占包目录，避免读取日常数据。 */
 function setup(t: test.TestContext) {
@@ -272,6 +292,98 @@ function referenceBundle(db: ClientDb, version: number): OrchAssetBundle {
   return value;
 }
 
+test("default asset upgrade preserves old workflow contracts and running instances", (t) => {
+  const h = setup(t);
+  h.db.workspaces.upsert({ id: FIRST, title: "first", path: h.paths.get(FIRST)! });
+  const workspaces = new Map([[FIRST, h.paths.get(FIRST)!]]);
+  const defaultBundle = (version: number): OrchAssetBundle => ({ ...bundle(version), bundleId: "codeflow-default-assets" });
+  const previous = defaultBundle(101);
+  const oldRoleIds = [
+    "role.loop.dev",
+    "role.loop.dev-review",
+    "role.loop.e2e",
+    "role.loop.git",
+    "role.requirement-review",
+    "role.solution-designer",
+    "role.dgn",
+    "role.plan",
+    "role.runtime-verify",
+    "role.design-review",
+    "role.git",
+    "8065b00e-26ac-46aa-bf45-ff6be2ed91d1",
+    "e325d698-e112-42fe-9d6b-5e40e1946fe1",
+  ];
+  const roleTemplate = bundle().roles[0]!;
+  previous.roles = oldRoleIds.map(sourceId => ({
+    ...roleTemplate,
+    sourceId,
+    role: { ...roleTemplate.role, name: sourceId },
+  }));
+  previous.workflows = [{ sourceId: "legacy-workflow", workflow: {
+    name: "旧流程",
+    description: "旧流程",
+    version: 1,
+    kind: "builtin",
+    nodes: oldRoleIds.map((roleId, index) => ({ id: `node-${index}`, type: "role" as const, label: roleId, roleId: roleId as any,
+      position: { x: index * 100, y: 0 } })),
+    edges: [],
+  } }];
+  service.installDesktopBuiltinAssets({ db: h.db, bundles: [previous], workspaces });
+
+  const legacyWorkflow = h.view.orchWorkflows.listByWorkspace(FIRST)[0]!;
+  const unrelated = h.view.orchInstances.create({
+    workspaceId: FIRST, workflowId: legacyWorkflow.id, workflowSnapshot: { ...legacyWorkflow, nodes: [], edges: [] },
+    intakeSnapshot: { id: "unrelated-intake", workspaceId: FIRST, triggerMode: "manual", taskType: "feature",
+      title: "不相关旧需求", goal: "不参与资产补录", workspaceScope: { scopeType: "local_workspace", scopeId: FIRST } } as never,
+  });
+  h.view.db.prepare("UPDATE orch_instances SET intake_snapshot_json = json_set(intake_snapshot_json, '$.workspaceScope.scopeId', 'old-scope') WHERE id = ?")
+    .run(unrelated.id);
+  const legacyRoles = legacyWorkflow.nodes.map(node => h.view.orchRoles.get(node.roleId!)!);
+  const instance = h.view.orchInstances.create({
+    workspaceId: FIRST,
+    workflowId: legacyWorkflow.id,
+    workflowSnapshot: legacyWorkflow,
+    intakeSnapshot: { id: "old-intake", workspaceId: FIRST, triggerMode: "manual", taskType: "feature",
+      title: "历史需求", goal: "保留原流程执行依据", workspaceScope: { scopeType: "local_workspace", scopeId: FIRST } } as never,
+  });
+  h.view.orchWorkflows.upsert({ ...legacyWorkflow, id: "personal-workflow" as any, kind: "custom", name: "个人旧流程" });
+  seedChatWorkflowCard(h.view, { id: "started-card", workspaceId: FIRST, workflowId: legacyWorkflow.id,
+    instanceId: instance.id, requestId: "started-request" });
+  seedChatWorkflowCard(h.view, { id: "retired-card", workspaceId: FIRST, workflowId: legacyWorkflow.id,
+    state: "recommended", requestId: "retired-request" });
+
+  const next = defaultBundle(102);
+  const nextRoleIds = ["role.requirement-analysis", "role.ui", "role.arc", "role.dev", "role.dev-review", "role.e2e"];
+  next.roles = nextRoleIds.map(sourceId => ({
+    ...roleTemplate,
+    sourceId,
+    role: { ...roleTemplate.role, name: sourceId },
+  }));
+  next.workflows = [];
+  service.installDesktopBuiltinAssets({ db: h.db, bundles: [next], workspaces });
+
+  const remapped = h.view.orchWorkflows.get("personal-workflow" as any)!;
+  for (const [index, node] of remapped.nodes.entries()) {
+    const role = h.view.orchRoles.get(node.roleId!)!;
+    const previousRole = legacyRoles[index]!;
+    assert.notEqual(role.id, previousRole.id);
+    assert.equal(role.kind, "custom");
+    assert.equal(role.systemPrompt, previousRole.systemPrompt);
+    assert.deepEqual(role.outputDefinition, previousRole.outputDefinition);
+    assert.equal(h.view.orchRoles.get(previousRole.id), null);
+  }
+  assert.equal(remapped.kind, "custom");
+  assert.equal(remapped.version, legacyWorkflow.version + 1);
+  assert.equal(h.view.orchRoles.listByWorkspace(FIRST).filter(role => role.kind === "builtin").length, nextRoleIds.length);
+  assert.deepEqual(listChatWorkflowCardIds(h.view), ["started-card"]);
+  assert.deepEqual(listChatWorkflowActionRequestIds(h.view), ["started-request"]);
+  const resumed = h.view.orchInstances.get(instance.id)!;
+  assert.deepEqual(resumed.workflowSnapshot, instance.workflowSnapshot);
+  assert.deepEqual(Object.keys(resumed.assetRuntimeSnapshot!.roles).sort(), legacyWorkflow.nodes.map(node => node.roleId!).sort());
+  service.installDesktopBuiltinAssets({ db: h.db, bundles: [next], workspaces });
+  assert.equal(h.view.orchWorkflows.get(remapped.id)?.version, remapped.version);
+});
+
 for (const direction of ["upgrade", "downgrade"] as const) {
   for (const dependency of ["role", "role-knowledge", "workflow-knowledge", "node-knowledge", "skill", "toolset", "tool"] as const) {
     test(`${direction} rejects removal of builtin ${dependency} referenced by a custom asset`, (t) => {
@@ -353,7 +465,7 @@ function buildFixture(t: test.TestContext) {
   }
   const entries = ["index.ts", "clientDaemonSupervisor.ts", "fs/workspacePathIndexWorker.ts", "fs/documentAttachmentWorker.ts",
     "db/clientDbReaderWorker.ts", "db/clientDbWriterWorker.ts", "engines/codex-app-server/codexAppServerDecodeWorker.ts",
-    "orchestration/orchAssetBundleValidation.ts", "workspace-migration/workspaceMigrationFileWorker.ts",
+    "orchestration/orchAssetBundleValidation.ts", "diagnostics/rawEventMaintenanceWorker.ts", "workspace-migration/workspaceMigrationFileWorker.ts",
     "desktopUninstallWorker.ts", "legacy-migration/legacyClientMigrationWorker.ts"];
   for (const file of entries) {
     const target = path.join(client, "src", file);

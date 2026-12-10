@@ -1658,6 +1658,7 @@ async function main(options?: { apiKeyOverride?: unknown }) {
     emitRaw: (event) => {
       sendToServer({ t: "raw.event", event } satisfies ClientToServerMessage);
     },
+    flushLocalEvents: (workspaceId, threadId) => eventPipeline?.flush(workspaceId, threadId) ?? Promise.resolve(),
     emitOrchestration: emitOrchestrationToServer,
     notifyReminderChanged: markReminderDirty,
     resolveChatWorkflowBinding: (instanceId, workspaceId) => {
@@ -1695,7 +1696,8 @@ async function main(options?: { apiKeyOverride?: unknown }) {
     const localWorkspaces = new Map([...workspaces]
       .filter(([workspaceId]) => isDesktopLocalAssetWorkspace(config.clientId, workspaces, workspaceId)));
     try {
-      installDesktopBuiltinAssets({ db, bundles: desktopBuiltinBundles, workspaces: localWorkspaces });
+      installDesktopBuiltinAssets({ db, bundles: desktopBuiltinBundles, workspaces: localWorkspaces,
+        onLegacyInstanceFailure: (workspaceId, instanceId, error) => isolatePersistedInstanceFailure(workspaceId, instanceId, "desktop", error, "prepare") });
     } catch (cause) {
       const failure = Object.assign(new Error("本地内置资产安装失败", { cause }), {
         code: "LOCAL_BUILTIN_ASSET_INSTALL_FAILED", requestId: desktopRequestId ?? "startup:" + config.clientId,
@@ -1709,7 +1711,6 @@ async function main(options?: { apiKeyOverride?: unknown }) {
       throw failure;
     }
   };
-  installLocalBuiltinAssets();
   let currentClientHello: Extract<ServerToClientMessage, { t: "client.helloAck" }> | null = null;
   /** 实例损坏只暂停所属实体；落库失败继续抛出，其他实例独立恢复。 */
   const isolatePersistedInstanceFailure = (workspaceId: WorkspaceId, instanceId: OrchestrationId, scope: "desktop" | "server", error: OrchInstanceScopeError | OrchAssetLaunchSnapshotError, phase: "prepare" | "recover") => {
@@ -1731,6 +1732,7 @@ async function main(options?: { apiKeyOverride?: unknown }) {
       target: { clientId: config.clientId, deviceId: deviceIdentity.deviceId, instanceId }, rootCause: error instanceof OrchInstanceScopeError ? error.details.reason : error.code,
     });
   };
+  installLocalBuiltinAssets();
   /** 本机与 Server 分别恢复各自实例，避免本机先恢复后抢占共享恢复入口。 */
   const recoverRunningOrchestrations = async (scope: "desktop" | "server") => {
     if (orchRecoveryStarted.has(scope)) return;

@@ -42,6 +42,7 @@ import { buildClientChildProcessEnv } from "../runtime/clientProcessEnv.js";
 import { buildShellCommand, runChildScript } from "../runtime/childScriptRunner.js";
 import { WorkspaceOperationGateError } from "../workspace-migration/workspaceOperationGate.js";
 import { isDesktopLocalAssetWorkspace } from "../orchestration/desktopBuiltinAssetService.js";
+import { isRetiredDevelopmentWorkflow } from "../orchestration/assetBundleService.js";
 import { ScheduledTaskRunError, assertScheduledTaskAccountOwner, type ScheduledTaskAccountOwner } from "../db/repos/scheduledTaskRunRepo.js";
 import { ScheduledTaskConfigError } from "../db/repos/scheduledTaskConfigRepo.js";
 import { validateAccountTaskSnapshot } from "./scheduledTaskAccountSnapshot.js";
@@ -62,6 +63,14 @@ function isAccountContextDeferred(error: unknown): boolean {
 }
 
 type ExecutableTask = ScheduledTask | LocalScheduledTaskConfig;
+
+/** 退役流程的定时绑定冻结，重新选择工作流即可恢复。 */
+export function requiresScheduledWorkflowRebind(task: Pick<ScheduledTask, "taskType" | "payload">): boolean {
+  if (task.taskType !== "workflow") return false;
+  const payload = task.payload as ScheduledTaskWorkflowPayload;
+  return typeof payload?.contextWorkspaceId === "string" && typeof payload.workflowId === "string"
+    && isRetiredDevelopmentWorkflow(payload.contextWorkspaceId, payload.workflowId);
+}
 export type ScheduledTaskAccountContext = ScheduledTaskAccountOwner & { generation: number; assertCurrent(): void };
 
 type SchedulerState = {
@@ -638,7 +647,12 @@ export class ScheduledTaskScheduler {
     if (!this.input.localApiContext) throw new Error("SCHEDULED_TASK_DESKTOP_REQUIRED");
     const owner = this.captureAccount();
     return this.input.apiContext.db.listAccountScheduledTaskConfigs(owner).filter(item => item.snapshot.stopIntent !== "deleted")
-      .map(({ snapshot }) => ({ task: effectiveAccountTask(snapshot), localRevision: snapshot.localRevision, pending: snapshot.pending.length > 0, stopIntent: snapshot.stopIntent }));
+      .map(({ snapshot }) => {
+        const task = effectiveAccountTask(snapshot);
+        const requiresWorkflowRebind = requiresScheduledWorkflowRebind(task);
+        return { task: requiresWorkflowRebind ? { ...task, enabled: false, nextRunAt: null } : task,
+          localRevision: snapshot.localRevision, pending: snapshot.pending.length > 0, stopIntent: snapshot.stopIntent, requiresWorkflowRebind };
+      });
   }
 
   /** 历史只读当前owner且不返回内部身份/结算，读取不触发同步或补报。 */
@@ -664,6 +678,9 @@ export class ScheduledTaskScheduler {
   private async performAccountConfigRevision(input: DesktopAccountScheduledTaskMutation & { operation: "update" | "delete"; config?: DesktopAccountScheduledTaskEdit }): Promise<DesktopAccountScheduledTaskConfig> {
     this.assertAccepting("修改账号任务");
     if (!this.input.localApiContext) throw new Error("SCHEDULED_TASK_DESKTOP_REQUIRED");
+    if (input.operation === "update" && input.config && requiresScheduledWorkflowRebind(input.config)) {
+      throw Object.assign(new Error("原工作流已退役，请重新绑定工作流"), { code: "SCHEDULED_TASK_WORKFLOW_REBIND_REQUIRED", taskId: input.taskId });
+    }
     const owner = this.captureAccount(), db = this.input.apiContext.db;
     const located = (await this.withDatabase(() => db.listAccountScheduledTaskConfigs(owner).find(item => item.snapshot.task.id === input.taskId)));
     if (!located) throw new ScheduledTaskAccountConfigError("SCHEDULED_TASK_ACCOUNT_CONFIG_CONFLICT", input.taskId, "task_missing");
@@ -672,17 +689,23 @@ export class ScheduledTaskScheduler {
       const staged = (await this.withDatabase(() => db.withAccountScheduledTasks(located.workspaceId, repos => repos.db.transaction(() => {
         this.assertAccountCurrent(owner);
         const saved = repos.accountConfigs.stage(owner, input);
-        if (saved.stopIntent !== null) {
+        if (saved.stopIntent !== null || requiresScheduledWorkflowRebind(located.snapshot.task)) {
           if (queued && queued.workspaceId !== located.workspaceId) throw new ScheduledTaskAccountConfigError("SCHEDULED_TASK_ACCOUNT_CONFIG_CONFLICT", input.taskId, "queue_workspace");
           if (queued) this.reconcileAccountQueuedTask(input.taskId, queued.scheduledAt, owner, false, repos);
           const runtime = repos.runtime.getAccount(input.taskId, owner);
           if (runtime?.queuedReason === "workspace_migration" && runtime.queuedScheduledAt !== null && runtime.queuedOperationId) {
-            repos.runtime.consumeAccountMigrationSkipped({ taskId: input.taskId, owner, scheduledAt: runtime.queuedScheduledAt, operationId: runtime.queuedOperationId, at: Date.now() });
+            if (runtime.runningRunId) {
+              repos.runtime.markMigrationQueuedSkipPending({ taskId: scheduledTaskAccountRuntimeKey(input.taskId, owner),
+                clientId: owner.clientId, deviceId: owner.deviceId, scheduledAt: runtime.queuedScheduledAt,
+                operationId: runtime.queuedOperationId, skipReason: input.operation === "delete" ? "task_deleted" : "task_disabled", at: Date.now() });
+            } else {
+              repos.runtime.consumeAccountMigrationSkipped({ taskId: input.taskId, owner, scheduledAt: runtime.queuedScheduledAt, operationId: runtime.queuedOperationId, at: Date.now() });
+            }
           }
         }
         return saved;
       })())));
-      if (staged.stopIntent !== null) this.state.queuedByTaskId.delete(input.taskId);
+      if (staged.stopIntent !== null || requiresScheduledWorkflowRebind(located.snapshot.task)) this.state.queuedByTaskId.delete(input.taskId);
       await this.syncExclusive("local_config_revision"); this.assertAccountCurrent(owner);
       const saved = (await this.withDatabase(() => db.listAccountScheduledTaskConfigs(owner).find(item => item.snapshot.task.id === input.taskId)))?.snapshot;
       if (!saved) throw new ScheduledTaskAccountConfigError("SCHEDULED_TASK_ACCOUNT_CONFIG_STORAGE_FAILED", input.taskId, "revision_readback");
@@ -849,18 +872,19 @@ export class ScheduledTaskScheduler {
   private publishAccountSnapshot(owner: ScheduledTaskAccountContext, tasks: Map<string, ScheduledTask>): void {
     this.assertAccountCurrent(owner);
     const previousTasks = this.state.tasks;
+    const canRun = (task: ScheduledTask | undefined) => task?.enabled === true && !requiresScheduledWorkflowRebind(task);
     try {
       const consumed: string[] = [];
       const taskIds = new Set(tasks.keys());
       const sources = new Set(this.input.apiContext.db.listAccountScheduledTaskRunSources(owner, taskIds));
       for (const [taskId, queued] of this.state.queuedByTaskId) {
-        if (!previousTasks.get(taskId)?.enabled || !tasks.get(taskId)?.enabled) sources.add(queued.workspaceId);
+        if (!canRun(previousTasks.get(taskId)) || !canRun(tasks.get(taskId))) sources.add(queued.workspaceId);
       }
       for (const workspaceId of sources) {
         this.input.apiContext.db.withAccountScheduledTasks(workspaceId, repos => repos.db.transaction(() => {
           repos.runs.discardMissingAccount(owner, taskIds, Date.now());
           for (const [taskId, queued] of this.state.queuedByTaskId) {
-            if (queued.workspaceId === workspaceId && (!previousTasks.get(taskId)?.enabled || !tasks.get(taskId)?.enabled)) {
+            if (queued.workspaceId === workspaceId && (!canRun(previousTasks.get(taskId)) || !canRun(tasks.get(taskId)))) {
               this.reconcileAccountQueuedTask(taskId, queued.scheduledAt, owner, false, repos); consumed.push(taskId);
             }
           }
@@ -996,7 +1020,7 @@ export class ScheduledTaskScheduler {
     const errors: unknown[] = [];
     for (const task of tasks) {
       if (this.stopping || this.input.isTaskAdmissionPaused?.() || this.state.tickPending) break;
-      if (!task.enabled) continue;
+      if (!task.enabled || requiresScheduledWorkflowRebind(task)) continue;
       let localTaskVerified = false;
       try {
         const ctx = (await this.withDatabase(() => this.taskContext(task)));
@@ -1120,7 +1144,7 @@ export class ScheduledTaskScheduler {
     const account = this.captureAccount();
     for (const location of (await this.withDatabase(() => this.input.apiContext.db.listAccountScheduledMigrationQueued(account)))) {
       const queued = location.runtime;
-      if (!queued.queuedOperationId || queued.queuedScheduledAt == null) continue;
+      if (queued.runningRunId || !queued.queuedOperationId || queued.queuedScheduledAt == null) continue;
       try {
         this.assertAccountCurrent(account);
         const operation = (await this.withDatabase(() => this.input.apiContext.db.workspaceDirectoryMigrations.get(queued.queuedOperationId!)));
@@ -1204,6 +1228,11 @@ export class ScheduledTaskScheduler {
     triggerSource: ScheduledTaskRun["triggerSource"],
     migrationQueue?: { operationId: string | null },
   ): Promise<ScheduledTaskRun> {
+    if (requiresScheduledWorkflowRebind(task)) {
+      throw Object.assign(new Error("原工作流已退役，任务已暂停，请重新绑定工作流"), {
+        code: "SCHEDULED_TASK_WORKFLOW_REBIND_REQUIRED", taskId: task.id, workspaceId: resolveTaskWorkspaceId(task),
+      });
+    }
     const { ctx, account, durableAccount, key, runId, startedAt, workspaceId, runningRun, owner } = await this.withDatabase(() => {
       const ctx = this.taskContext(task);
       this.assertAccepting("创建定时任务执行");
@@ -1628,7 +1657,7 @@ export class ScheduledTaskScheduler {
     const now = Date.now();
     const nextRuns = Array.from(this.state.tasks.values()).map((task) => ({
       taskId: task.id,
-      nextRunAt: task.enabled ? computeNextCronTimeMs(task.cronExpr, now, task.timezone) : null,
+      nextRunAt: task.enabled && !requiresScheduledWorkflowRebind(task) ? computeNextCronTimeMs(task.cronExpr, now, task.timezone) : null,
     }));
     await this.requestAccountTasks(owner, "report", { nextRuns });
     this.assertAccountCurrent(owner);
@@ -1907,7 +1936,7 @@ function resolveMigrationQueueConfigSkipReason(
   migrationWorkspaceId: WorkspaceId,
 ): ScheduledTaskMigrationQueueSkipReason | null {
   if (!task) return "task_deleted";
-  if (!task.enabled) return "task_disabled";
+  if (!task.enabled || requiresScheduledWorkflowRebind(task)) return "task_disabled";
   if (resolveTaskWorkspaceId(task) !== migrationWorkspaceId) return "workspace_changed";
   return null;
 }

@@ -185,6 +185,7 @@ import type { ApiHandlerContext, ApiRequestMessage } from "../handleApiRequest.j
 import { interruptTurnBestEffort } from "../turnInterrupt.js";
 import { normalizeTextFiles } from "../utils/promptWithAttachments.js";
 import { AssetDraftService, AssetDraftServiceError } from "../../orchestration/assetDraftService.js";
+import { orderWorkflowNodesForDisplay } from "../../orchestration/workflowStageOrder.js";
 import { logger } from "../../logger.js";
 import {
   applyOrchAssetBundle,
@@ -195,6 +196,8 @@ import {
   exportSkillDependencyBundle,
   exportToolsetDependencyBundle,
   exportWorkflowDependencyBundle,
+  isUnifiedDevelopmentWorkflow,
+  isRetiredDevelopmentWorkflow,
 } from "../../orchestration/assetBundleService.js";
 import {
   createProposalFromIntake as buildProposalFromIntake,
@@ -702,12 +705,23 @@ export function handleOrchRequirementAnalysisCreateIntakes(ctx: ApiHandlerContex
 
 // ── Roles ────────────────────────────────────────────────────────
 
+/** 统一研发角色按工作流首次出现的顺序展示，其余角色沿原列表顺序。 */
 export function handleOrchRolesList(ctx: ApiHandlerContext, req: ApiRequestMessage): void {
   const workspaceId = str(req, "workspaceId") as WorkspaceId;
   if (!workspaceId) return badParam(ctx, req, "workspaceId");
   if (!ctx.workspaces.has(workspaceId)) return notFoundWs(ctx, req, workspaceId);
 
   const roles = ctx.db.orchRoles.listByWorkspace(workspaceId);
+  if (roles.some(role => role.kind === "builtin")) {
+    const workflow = ctx.db.orchWorkflows.listByWorkspace(workspaceId).find(isUnifiedDevelopmentWorkflow);
+    if (workflow) {
+      const roleOrder = [...new Set(orderWorkflowNodesForDisplay(workflow.nodes, workflow.edges)
+        .flatMap(({ node }) => node.type === "role" && node.roleId ? [node.roleId] : []))];
+      const order = new Map(roleOrder.map((roleId, index) => [roleId, index]));
+      const rank = (role: (typeof roles)[number]) => role.kind === "builtin" ? order.get(role.id) ?? roleOrder.length : roleOrder.length;
+      roles.sort((left, right) => rank(left) - rank(right));
+    }
+  }
   ok(ctx, req, { roles });
 }
 
@@ -1605,6 +1619,10 @@ export function handleOrchProposalsConfirm(ctx: ApiHandlerContext, req: ApiReque
     return;
   }
 
+  if (isRetiredDevelopmentWorkflow(workspaceId, proposal.draftWorkflow.id)) {
+    ctx.send({ t: "api.res", id: req.id, status: 409, body: { ok: false, message: "该提案使用已退役的内置工作流，请选择当前工作流重新生成并确认" } });
+    return;
+  }
   const confirmed = ctx.db.orchProposals.confirm(proposalId);
   if (!confirmed) {
     ctx.send({ t: "api.res", id: req.id, status: 500, body: { ok: false, message: "提案确认失败" } });
@@ -2426,6 +2444,9 @@ export function createScheduledWorkflowInstance(
 ): ScheduledWorkflowLaunchResult {
   const workspaceId = input.workspaceId;
   if (!workspaceId || !ctx.workspaces.has(workspaceId)) throw new Error(`定时任务工作区不存在：${workspaceId}`);
+  if (isRetiredDevelopmentWorkflow(workspaceId, input.workflowId)) {
+    throw Object.assign(new Error("原工作流已退役，任务已暂停，请重新绑定工作流"), { code: "SCHEDULED_TASK_WORKFLOW_REBIND_REQUIRED", workspaceId });
+  }
   if (ctx.localWorkspaceOnly === true && (!isDesktopLocalAssetWorkspace(ctx.clientId, ctx.workspaces, workspaceId)
     || ctx.db.workspaces.get(workspaceId)?.path !== ctx.workspaces.get(workspaceId))) throw Object.assign(new Error("本机定时工作流工作区无效"), { code: "SCHEDULED_TASK_LOCAL_SCOPE_INVALID", workspaceId });
   const localActor = ctx.localWorkspaceOnly === true ? `local:${ctx.clientId}` : null;
@@ -2553,7 +2574,9 @@ export async function handleOrchInstancesStart(ctx: ApiHandlerContext, req: ApiR
     ctx.send({ t: "api.res", id: req.id, status: 404, body: { ok: false, message: `编排提案不存在：${proposalId}` } });
     return;
   }
-  const proposalBlockingReason = resolveProposalBlockingReason(proposal);
+  const proposalBlockingReason = isRetiredDevelopmentWorkflow(workspaceId, proposal.draftWorkflow.id)
+    ? "该提案使用已退役的内置工作流，请选择当前工作流重新生成并确认"
+    : resolveProposalBlockingReason(proposal);
   if (proposalBlockingReason) {
     ctx.send({
       t: "api.res",
@@ -3307,14 +3330,16 @@ function parseRunPlanForStart(
   };
 }
 
-/** 校验启动跳过节点必须存在，且不能跳过流程边界节点。 */
+/** 校验启动跳过节点存在，并保留流程边界与统一研发的必经节点。 */
 function validateSkippedNodeIdsForWorkflow(workflow: WorkflowRuntimeDefinition, skippedNodeIds: string[], label: string): string | null {
   if (skippedNodeIds.length === 0) return null;
   const nodeById = new Map(workflow.nodes.map((node) => [String(node.id ?? "").trim(), node]));
+  const unified = isUnifiedDevelopmentWorkflow(workflow);
   for (const nodeId of skippedNodeIds) {
     const node = nodeById.get(nodeId);
     if (!node) return `${label}包含不存在的节点：${nodeId}`;
     if (node.type === "start" || node.type === "end") return `${label}不能包含开始或结束节点：${nodeId}`;
+    if (unified) return `统一研发流程须在流程内选择分支，${label}不能包含节点：${node.label}`;
   }
   return null;
 }

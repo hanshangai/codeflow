@@ -39,29 +39,63 @@ test("client build and source runtime read client-owned builtin assets", () => {
   assert.doesNotMatch(source, /server[\/\\]src[\/\\]orchestration/u);
 });
 
-test("轻量 Loop 和 TDD 的角色跟随 Codex 默认模型并保留节点配置", () => {
+test("内置资产只发布通用工程角色和一套完整研发工作流", () => {
   const [bundle] = readDesktopBuiltinAssetBundles(assetDir);
   assert.ok(bundle);
+  assert.equal(bundle.roles.length, 6);
+  assert.equal(bundle.workflows.length, 1);
+  assert.deepEqual(bundle.roles.map(({ sourceId }) => sourceId), [
+    "role.requirement-analysis",
+    "role.ui",
+    "role.arc",
+    "role.dev",
+    "role.dev-review",
+    "role.e2e",
+  ]);
+  for (const { role } of bundle.roles) {
+    assert.doesNotMatch(`${role.name}\n${role.description}\n${role.responsibility}\n${role.systemPrompt}`, /Harness|Loop|TDD|仅服务/iu);
+  }
+
+  const workflow = bundle.workflows[0]!.workflow;
+  assert.equal(workflow.name, "通用软件研发工作流");
+  const nodeById = new Map(workflow.nodes.map(node => [node.id, node]));
+  assert.deepEqual(workflow.nodes.filter(node => node.type === "role").map(node => node.roleId), [
+    "role.requirement-analysis",
+    "role.ui",
+    "role.arc",
+    "role.dev",
+    "role.dev-review",
+    "role.e2e",
+    "role.dev",
+  ]);
+  assert.equal(nodeById.get("choose-ui")?.type, "condition");
+  assert.equal(nodeById.get("delivery-authorization")?.type, "condition");
+  for (const edge of workflow.edges) {
+    assert.ok(nodeById.has(edge.sourceNodeId), edge.id);
+    assert.ok(nodeById.has(edge.targetNodeId), edge.id);
+  }
+  assert.ok(workflow.edges.some(edge => edge.sourceNodeId === "choose-ui" && edge.conditionBranch === "需要 UI/UX 设计"));
+  assert.ok(workflow.edges.some(edge => edge.sourceNodeId === "delivery-authorization" && edge.conditionBranch === "授权本地提交"));
+  assert.equal(nodeById.get("architecture")?.approvalMode, "manual");
+  assert.deepEqual(nodeById.get("engineering-review")?.reworkPolicy?.allowedTargetNodeIds, ["architecture", "dev"]);
+  assert.deepEqual(nodeById.get("test")?.reworkPolicy?.allowedTargetNodeIds, ["dev"]);
+  assert.equal(nodeById.get("delivery-authorization")?.conditionDecisionMode, "manual");
+  assert.equal(nodeById.get("delivery")?.startMode, "manual");
+  assert.equal(nodeById.get("delivery")?.outputResultKey, "delivery-report");
+  assert.ok(nodeById.get("delivery")?.manualStartPrompt);
+  assert.deepEqual(workflow.edges.filter(edge => edge.targetNodeId === "delivery").map(edge => [
+    edge.sourceNodeId, edge.conditionBranch,
+  ]), [["delivery-authorization", "授权本地提交"]]);
+
   const codexDefault = getDefaultEngineModel("codex", getRuntimeEngineModels("codex"));
   assert.ok(codexDefault);
   const roles = new Map(bundle.roles.map(({ sourceId, role }) => [sourceId, role]));
-
-  for (const workflowName of ["轻量Loop开发工作流", "TDD 测试驱动开发工作流"]) {
-    const workflow = bundle.workflows.find(entry => entry.workflow.name === workflowName)?.workflow;
-    assert.ok(workflow, workflowName);
-    const roleNodes = workflow.nodes.filter(node => node.type === "role");
-    assert.equal(roleNodes.length, 4, workflowName);
-    for (const [index, node] of roleNodes.entries()) {
-      assert.ok(node.roleId, node.label);
-      const config = roles.get(node.roleId)?.executionConfig;
-      assert.ok(config, node.label);
-      assert.equal(config.preferredEngine, "codex", node.label);
-      assert.equal(config.engineProfiles.codex.customConfig?.model, "", node.label);
-      const resolved = resolveRuntimeRoleExecutionConfigForEngine(config, "codex");
-      assert.equal(resolved.model, codexDefault.id, node.label);
-      assert.equal(resolved.effort, ["high", "xhigh", "high", "medium"][index], node.label);
-      assert.equal(resolved.accessMode, "full-access", node.label);
-      assert.equal(resolved.serviceTier, "fast", node.label);
-    }
+  for (const node of workflow.nodes.filter(node => node.type === "role")) {
+    assert.ok(node.roleId, node.label);
+    const config = roles.get(node.roleId)?.executionConfig;
+    assert.ok(config, node.label);
+    assert.equal(config.preferredEngine, "codex", node.label);
+    const resolved = resolveRuntimeRoleExecutionConfigForEngine(config, "codex");
+    assert.equal(resolved.model, codexDefault.id, node.label);
   }
 });
