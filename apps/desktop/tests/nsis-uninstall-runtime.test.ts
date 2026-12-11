@@ -95,6 +95,7 @@ SectionEnd
   await fs.writeFile(includedHook, source, { encoding: "utf8", flag: "wx" });
   let initialization = `Function un.onInit
   StrCpy $INSTDIR "$EXEDIR"
+  StrCpy $installMode "CurrentUser"
   SetSilent silent
 FunctionEnd`;
   let definitions = '!define isUpdated \'"ordinary" == "updated"\'';
@@ -124,10 +125,11 @@ FunctionEnd`;
       .replace(/^FunctionEnd/mu, "  SetSilent silent\nFunctionEnd");
     await fs.writeFile(path.join(root, "template-init.nsh"), original![0], { encoding: "utf8", flag: "wx" });
   }
+  const installModeDeclaration = initialized ? "" : "Var installMode\n";
   const generator = await compile("generator", `SilentInstall silent
 !define BUILD_UNINSTALLER
 !define CODEFLOW_STOP_INSTALLED_INCLUDE "${nsisPath(fileURLToPath(new URL("../build/stop-installed-processes.nsh", import.meta.url)))}"
-!include "${nsisPath(includedHook)}"
+${installModeDeclaration}!include "${nsisPath(includedHook)}"
 ${definitions}
 ${initialization}
 Section

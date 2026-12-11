@@ -5,12 +5,17 @@ import { runMacOSUninstall, type MacOSUninstallPlan } from "./macosUninstall.js"
 function parseArguments(argv: string[]): MacOSUninstallPlan {
   const values = new Map<string, string>();
   const names = new Set(["--app-root", "--data-dir", "--user-data-dir", "--log-file", "--wait-pid", "--session-data-dir", "--request-id"]);
-  for (let index = 0; index < argv.length; index += 2) {
-    const name = argv[index], value = argv[index + 1];
+  let keepData = true;
+  for (let index = 0; index < argv.length;) {
+    const name = argv[index];
+    if (name === "--delete-data") { keepData = false; index += 1; continue; }
+    if (name === "--keep-data") { keepData = true; index += 1; continue; }
+    const value = argv[index + 1];
     if (!name || !names.has(name) || value === undefined || values.has(name)) {
       throw Object.assign(new Error("DESKTOP_MACOS_UNINSTALL_ARGUMENTS_INVALID"), { code: "DESKTOP_MACOS_UNINSTALL_ARGUMENTS_INVALID" });
     }
     values.set(name, value);
+    index += 2;
   }
   const required = ["--app-root", "--data-dir", "--user-data-dir", "--log-file"];
   if (required.some(name => !values.get(name))) {
@@ -26,6 +31,7 @@ function parseArguments(argv: string[]): MacOSUninstallPlan {
     logFile: values.get("--log-file")!,
     parentPid,
     requestId: values.get("--request-id"),
+    deleteData: !keepData,
   };
 }
 

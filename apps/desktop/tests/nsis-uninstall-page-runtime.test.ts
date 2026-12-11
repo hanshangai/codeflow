@@ -59,6 +59,7 @@ SectionEnd
   const inputHook = path.join(root, "observed-hook.nsh");
   await fs.writeFile(inputHook, current.replace(anchor, `    \${NSD_CreateTimer} un.TestNext 80\n${anchor}`), { encoding: "utf8", flag: "wx" });
   const generator = await compile("generator", `SilentInstall silent
+Var installMode
 !define BUILD_UNINSTALLER
 !define CODEFLOW_STOP_INSTALLED_INCLUDE "${fileURLToPath(new URL("../build/stop-installed-processes.nsh", import.meta.url))}"
 !include "MUI2.nsh"
@@ -86,6 +87,7 @@ FunctionEnd` : ""}
 !insertmacro MUI_LANGUAGE "English"
 Function un.onInit
   StrCpy $INSTDIR "$EXEDIR"
+  StrCpy $installMode "CurrentUser"
   StrCpy $visits 0
 FunctionEnd
 Function un.TestNext
@@ -139,9 +141,9 @@ for (const [choice, states] of [["default", "1\r\n"], ["back", "1\r\n2\r\n"]] as
     assert.equal(result.code, 0, JSON.stringify({ root: f.root, ...result }));
     assert.equal(await fs.readFile(path.join(f.root, "page-state.txt"), "ascii"), states);
     const copy = await fs.readFile(path.join(f.root, "page-copy.txt"), "utf16le");
-    assert.match(copy, /账号、设备身份、配置和业务任务原样保留/u);
-    assert.match(copy, /项目和工作区 \.codeflow 始终保留/u);
-    assert.match(copy, /在应用内显式操作并确认清理结果/u);
+    assert.match(copy, /默认仅卸载程序/u);
+    assert.match(copy, /同时删除.*CodeFlow 运行时数据/u);
+    assert.match(copy, /工作区中的源码、文档、\.git、\.codeflow 和其他文件不会删除/u);
     await assert.rejects(fs.access(path.join(f.root, "maintenance.txt")), { code: "ENOENT" });
     assert.equal(await fs.readFile(path.join(f.root, "profile.json"), "utf8"), '{"account":"账号","deviceId":"keep","tasks":[1]}');
     assert.equal(await fs.readFile(path.join(f.root, "continued.txt"), "ascii"), "continued");

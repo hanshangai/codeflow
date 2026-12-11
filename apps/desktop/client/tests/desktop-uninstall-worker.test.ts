@@ -45,6 +45,21 @@ test('uninstall refuses an unowned migration archive before clearing current cre
   assert.equal(f.secrets.get(f.ref), 'builtin-secret');
 });
 
+test('remove-runtime deletes registered workspace .codeflowai but preserves other workspace files', t => {
+  const f = fixture(t), workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'uninstall-workspace-'));
+  t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(workspace, '.codeflowai'));
+  fs.writeFileSync(path.join(workspace, '.codeflowai', 'workspace.db'), 'cache');
+  fs.writeFileSync(path.join(workspace, 'README.md'), 'keep');
+  const db = openClientDb({ dbPath: f.dbPath });
+  try { db.workspaces.upsert({ id: 'stable-client:project' as WorkspaceId, title: 'project', path: workspace }); }
+  finally { db.close(); }
+  const result = runDesktopUninstallCleanup({ ...f.input, action: 'remove_runtime' as const }, { credentialStore: f.store });
+  assert.equal(result.cleanedKeys, 2);
+  assert.throws(() => fs.lstatSync(path.join(workspace, '.codeflowai')), { code: 'ENOENT' });
+  assert.equal(fs.readFileSync(path.join(workspace, 'README.md'), 'utf8'), 'keep');
+});
+
 test('uninstall repo stops managed scopes without taking independent native scopes', t => {
   const f = fixture(t), db = openSqliteDb(f.dbPath, { fileMustExist: true });
   try {

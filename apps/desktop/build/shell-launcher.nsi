@@ -113,7 +113,8 @@ Function ReadLifecycleArguments
   maintenance_arguments:
     StrCmpS $lifecycleFlag "--codeflow-uninstall-maintenance" 0 invalid_arguments
     StrCmpS $lifecycleMode keep mode_valid
-    StrCmpS $lifecycleMode remove 0 invalid_arguments
+    StrCmpS $lifecycleMode remove mode_valid
+    StrCmpS $lifecycleMode remove-runtime 0 invalid_arguments
   mode_valid:
     StrLen $4 $lifecycleRequest
     IntCmp $4 1 request_length_valid invalid_arguments request_length_valid
