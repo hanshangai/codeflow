@@ -32,6 +32,9 @@ export type EngineFeatures = {
 
 export type EngineCliDetectionStatus = "available" | "unavailable" | "timeout";
 
+/** 超时发生在 CLI 返回版本信息前、退出前或进程树清理阶段。 */
+export type EngineCliDetectionStage = "version_output" | "process_exit" | "process_tree_cleanup";
+
 export type EngineCredentialSource = "codeflow_key" | "local_oauth" | "local_api_key" | "none";
 
 export type EngineCredentialStatus = {
@@ -106,6 +109,10 @@ export type EngineStatus = {
   models: EngineModelInfo[];
   /** CLI 探测结论；timeout 表示本次结果未知，不等同于未安装。 */
   detectionStatus?: EngineCliDetectionStatus;
+  /** CLI 超时阶段；只有探测超时时设置。 */
+  detectionStage?: EngineCliDetectionStage;
+  /** 本次探测首次取得标准输出的耗时，用于区别启动和退出慢。 */
+  detectionFirstOutputMs?: number | null;
   /** 本次 CLI 探测耗时，供生产排障使用。 */
   detectionDurationMs?: number;
   /** Host Client 探测到的执行凭据状态，用于 UI 禁用与发送前校验。 */

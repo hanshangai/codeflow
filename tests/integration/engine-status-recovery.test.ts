@@ -184,6 +184,40 @@ test("一次探测超时沿用上次已确认状态并保留失败详情", () =>
   assert.match(resolveEngineCliStatusIssue("codex", merged) ?? "", /已沿用上次可用状态/);
 });
 
+test("超时前已读取版本号时以本次安装信息为准并提示清理状态", () => {
+  const incoming = codexStatus({
+    installed: true,
+    version: "codex-cli 0.170.0",
+    detectionStatus: "timeout",
+    detectionStage: "process_tree_cleanup",
+    detectionFirstOutputMs: 1_140,
+    detectionDurationMs: 10_036,
+    error: "process tree termination failure",
+  });
+  const merged = mergeEngineStatusAfterDetection(codexStatus({ version: "codex-cli 0.169.0" }), incoming);
+
+  assert.equal(merged.installed, true);
+  assert.equal(merged.version, "codex-cli 0.170.0");
+  assert.equal(merged.detectionFirstOutputMs, 1_140);
+  assert.match(resolveEngineCliStatusIssue("codex", merged) ?? "", /清理未确认/u);
+  assert.equal(mergeEngineStatusAfterDetection(null, incoming).installed, true);
+});
+
+test("版本输出晚于预算时仍保留未知状态", () => {
+  const incoming = codexStatus({
+    installed: false,
+    version: null,
+    detectionStatus: "timeout",
+    detectionStage: "version_output",
+    detectionFirstOutputMs: null,
+    detectionDurationMs: 8_000,
+    error: "timeout",
+  });
+
+  assert.equal(mergeEngineStatusAfterDetection(null, incoming).installed, false);
+  assert.match(resolveEngineCliStatusIssue("codex", incoming) ?? "", /当前状态未知/u);
+});
+
 test("首次探测超时保持未知状态，不伪造成可用", () => {
   const timeout = codexStatus({
     installed: false,

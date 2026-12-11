@@ -5,9 +5,43 @@ import test from "node:test";
 
 import {
   createEngineCliDetectionLoader,
+  resolveCliDetectionResult,
   runCli,
   terminateCliProcessTree,
 } from "../src/app/handlers/engineHandlers.ts";
+
+test("版本输出已确认但超时收尾时保留安装结论并记录未确认阶段", () => {
+  const status = resolveCliDetectionResult("codex", "codex", {
+    ok: false,
+    stdout: "codex-cli 0.170.0",
+    error: "codex-cli 0.170.0; process tree termination failure: helper exit raced with child shutdown",
+    failureKind: "timeout",
+    firstOutputDurationMs: 1_140,
+    terminationError: "helper exit raced with child shutdown",
+  }, 10_036);
+
+  assert.equal(status.installed, true);
+  assert.equal(status.version, "codex-cli 0.170.0");
+  assert.equal(status.detectionStatus, "timeout");
+  assert.equal(status.detectionStage, "process_tree_cleanup");
+  assert.equal(status.detectionFirstOutputMs, 1_140);
+  assert.match(status.error ?? "", /termination failure/u);
+});
+
+test("CLI 版本输出不含版本号时超时仍保持未知安装状态", () => {
+  const status = resolveCliDetectionResult("codex", "codex", {
+    ok: false,
+    stdout: "starting",
+    error: "timeout",
+    failureKind: "timeout",
+    firstOutputDurationMs: 1_000,
+    terminationError: null,
+  }, 8_000);
+
+  assert.equal(status.installed, false);
+  assert.equal(status.version, null);
+  assert.equal(status.detectionStage, "process_exit");
+});
 
 test("forceRefresh bypasses cached engine CLI detection and refreshes the cache", async () => {
   let calls = 0;
@@ -46,6 +80,32 @@ test("forceRefresh 与普通请求共享同一个在途 CLI 探测", async () =>
   release();
   assert.equal(await first, await refreshed);
   assert.equal(calls, 1);
+});
+
+test("超时前收到版本输出时保留首字节耗时，单独报告进程退出未确认", async () => {
+  const child = Object.assign(new EventEmitter(), {
+    pid: 4521,
+    exitCode: null as number | null,
+    signalCode: null,
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+  });
+  const result = await runCli({
+    command: "codex",
+    args: ["--version"],
+    timeoutMs: 250,
+    platform: "darwin",
+    killProcess: () => true,
+    spawnProcess: (() => {
+      setTimeout(() => child.stdout.write("codex-cli 0.170.0"), 10);
+      return child;
+    }) as any,
+  });
+
+  assert.equal(result.failureKind, "timeout");
+  assert.equal(result.stdout, "codex-cli 0.170.0");
+  assert.equal(result.firstOutputDurationMs !== null && result.firstOutputDurationMs! < 250, true);
+  assert.match(result.terminationError ?? "", /process group termination did not confirm process exit/u);
 });
 
 test("非 Windows CLI 探测进程使用独立进程组", async () => {
@@ -119,6 +179,32 @@ test("taskkill 非零退出但 CLI 根进程已退出时按成功处理", async 
     setTimeout(() => child.emit("exit", 0, null), 10);
   });
   assert.equal(await resultPromise, null);
+});
+
+test("taskkill 成功但未确认 CLI 根进程退出时仍保留清理失败", async () => {
+  const child = new EventEmitter() as EventEmitter & {
+    pid: number;
+    exitCode: number | null;
+    signalCode: NodeJS.Signals | null;
+    kill: () => boolean;
+  };
+  child.pid = 1237;
+  child.exitCode = null;
+  child.signalCode = null;
+  child.kill = () => false;
+  const taskkill = new EventEmitter() as EventEmitter & { stdout: EventEmitter; stderr: EventEmitter };
+  taskkill.stdout = new EventEmitter();
+  taskkill.stderr = new EventEmitter();
+  const result = await terminateCliProcessTree(child as any, {
+    platform: "win32",
+    spawnProcess: (() => {
+      queueMicrotask(() => taskkill.emit("close", 0));
+      return taskkill;
+    }) as any,
+    timeoutMs: 500,
+  });
+
+  assert.match(result ?? "", /taskkill exit code=0 but CLI process exit was not confirmed/u);
 });
 
 test("Windows taskkill 超时显式失败且不会无限等待辅助进程", async () => {

@@ -38,7 +38,7 @@ export function mergeEngineStatusAfterDetection(
   previous: EngineStatus | null | undefined,
   incoming: EngineStatus,
 ): EngineStatus {
-  if (!isEngineDetectionTimeout(incoming) || !previous?.installed) return incoming;
+  if (!isEngineDetectionTimeout(incoming) || incoming.installed || !previous?.installed) return incoming;
   return {
     ...incoming,
     installed: true,
@@ -61,13 +61,20 @@ export function resolveEngineCliStatusIssue(
   if (!status) return null;
   const label = ENGINE_LABELS[engine];
   if (isEngineDetectionTimeout(status)) {
+    if (status.installed && status.detectionStage === "process_tree_cleanup") {
+      return `提示：${label} CLI 已返回版本信息，但探测进程清理未确认，实际运行以执行结果为准。`;
+    }
+    if (status.installed && status.detectionStage === "process_exit") {
+      return `提示：${label} CLI 已返回版本信息，但进程未及时退出，实际运行以执行结果为准。`;
+    }
     if (status.installed) {
       return `提示：${label} CLI 状态刷新超时，已沿用上次可用状态，实际运行以执行结果为准。`;
     }
     return `提示：${label} CLI 状态检测超时，当前状态未知，仍可尝试发送，实际运行以执行结果为准。`;
   }
   if (status.installed) return null;
-  return `${label} CLI 未安装或无法启动`;
+  const reason = normalizeEngineStatusIssue(status.error);
+  return reason ? `${label} CLI 未安装或无法启动：${reason}` : `${label} CLI 未安装或无法启动`;
 }
 
 /** 判断输入框是否允许图片；超时时按模型目录判断，不把未知状态误报为不支持。 */

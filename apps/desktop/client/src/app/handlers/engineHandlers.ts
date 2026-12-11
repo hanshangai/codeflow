@@ -9,6 +9,7 @@ import {
   type EngineCredentialSource,
   type EngineCredentialStatus,
   type EngineCliDetectionStatus,
+  type EngineCliDetectionStage,
   type EngineModelInfo,
   type EngineModelProviderId,
   type EngineProviderCredentialStatus,
@@ -38,6 +39,8 @@ export type CliDetectionResult = {
   binPath: string | null;
   error: string | null;
   detectionStatus: EngineCliDetectionStatus;
+  detectionStage?: EngineCliDetectionStage;
+  detectionFirstOutputMs?: number | null;
   durationMs: number;
 };
 
@@ -257,36 +260,63 @@ function resolveProviderCredentialIssue(
 
 /** 探测 CLI 是否可运行；慢启动时给足超时，避免把已安装误判为缺失。 */
 async function detectCli(opts: {
+  engineType: EngineType;
   command: string;
   argsPrefix: string[];
   versionArgs: string[];
 }): Promise<CliDetectionResult> {
   const binPath = resolveCliDisplayPath(opts);
   const startedAt = Date.now();
-  const { ok, stdout, error, failureKind } = await runCli({
+  const result = await runCli({
     command: opts.command,
     args: [...opts.argsPrefix, ...opts.versionArgs],
     timeoutMs: CLI_DETECT_TIMEOUT_MS,
   });
   const durationMs = Date.now() - startedAt;
-  if (!ok) {
+  return resolveCliDetectionResult(opts.engineType, binPath, result, durationMs);
+}
+
+/** 进程未退出但已返回有效版本号时，保留已确认安装事实和清理阶段。 */
+export function resolveCliDetectionResult(
+  engineType: EngineType,
+  binPath: string | null,
+  result: CliRunResult,
+  durationMs: number,
+): CliDetectionResult {
+  if (result.ok) {
     return {
-      installed: false,
-      version: null,
+      installed: true,
+      version: result.stdout || null,
       binPath,
-      error,
-      detectionStatus: failureKind === "timeout" ? "timeout" : "unavailable",
+      error: null,
+      detectionStatus: "available",
+      detectionFirstOutputMs: result.firstOutputDurationMs ?? null,
       durationMs,
     };
   }
+  const version = result.failureKind === "timeout" ? readCliVersionOutput(engineType, result.stdout) : null;
+  const detectionStage: EngineCliDetectionStage | undefined = result.failureKind === "timeout"
+    ? result.terminationError ? "process_tree_cleanup" : result.stdout.trim() ? "process_exit" : "version_output"
+    : undefined;
   return {
-    installed: true,
-    version: stdout || null,
+    installed: version !== null,
+    version,
     binPath,
-    error: null,
-    detectionStatus: "available",
+    error: result.error,
+    detectionStatus: result.failureKind === "timeout" ? "timeout" : "unavailable",
+    ...(detectionStage ? { detectionStage } : {}),
+    detectionFirstOutputMs: result.firstOutputDurationMs ?? null,
     durationMs,
   };
+}
+
+/** 只有当前引擎的标准版本格式能证明 CLI 已启动并返回版本信息。 */
+function readCliVersionOutput(engineType: EngineType, stdout: string): string | null {
+  const output = stdout.trim();
+  const versionPattern = engineType === "codex"
+    ? /\bcodex-cli\s+v?\d+\.\d+\.\d+(?:[-+][\w.-]+)?\b/iu
+    : /\b\d+\.\d+\.\d+(?:[-+][\w.-]+)?\s+\(Claude Code\)/iu;
+  return versionPattern.test(output) ? output : null;
 }
 
 /** 把解析/探测异常收敛为含稳定错误码的文本，未知异常保留原文。 */
@@ -307,6 +337,7 @@ async function detectSingleEngineCli(engine: EngineType): Promise<CliDetectionRe
   try {
     const resolved = engine === "claude" ? resolveClaudeCli() : resolveCodexCli();
     return await detectCli({
+      engineType: engine,
       command: resolved.command,
       argsPrefix: resolved.argsPrefix,
       versionArgs: ["--version"],
@@ -339,6 +370,8 @@ export type CliRunResult = {
   stdout: string;
   error: string | null;
   failureKind: CliRunFailureKind | null;
+  firstOutputDurationMs?: number | null;
+  terminationError?: string | null;
 };
 
 /** 按实际命令隔离进程环境；CLI 失败返回结构化类别和 error 文本。 */
@@ -352,11 +385,13 @@ export async function runCli(opts: {
   spawnProcess?: typeof spawn;
   killProcess?: KillProcess;
 }): Promise<CliRunResult> {
+  const startedAt = Date.now();
   return await new Promise((resolve) => {
     let stdout = "";
     let stderr = "";
     let done = false;
     let timeoutStarted = false;
+    let firstOutputDurationMs: number | null = null;
     let timeout: ReturnType<typeof setTimeout> | null = null;
 
     const finish = (result: CliRunResult) => {
@@ -413,19 +448,27 @@ export async function runCli(opts: {
             ? `${timeoutError}; process tree termination failure: ${terminationError}`
             : timeoutError,
           failureKind: "timeout",
+          firstOutputDurationMs,
+          terminationError,
         });
       }, (error) => {
+        const terminationError = error instanceof Error ? error.message : String(error);
         finish({
           ok: false,
           stdout: stdout.trim(),
-          error: `${timeoutError}; process tree termination failure: ${error instanceof Error ? error.message : String(error)}`,
+          error: `${timeoutError}; process tree termination failure: ${terminationError}`,
           failureKind: "timeout",
+          firstOutputDurationMs,
+          terminationError,
         });
       });
     }, Math.max(200, opts.timeoutMs));
     timeout.unref?.();
 
-    child.stdout.on("data", (buf) => (stdout += decodeCliOutput(buf)));
+    child.stdout.on("data", (buf) => {
+      if (firstOutputDurationMs === null) firstOutputDurationMs = Math.max(0, Date.now() - startedAt);
+      stdout += decodeCliOutput(buf);
+    });
     child.stderr.on("data", (buf) => (stderr += decodeCliOutput(buf)));
 
     child.on("error", (e) => {
@@ -435,18 +478,23 @@ export async function runCli(opts: {
         stdout: stdout.trim(),
         error: e instanceof Error ? e.message : String(e),
         failureKind: "spawn_error",
+        firstOutputDurationMs,
+        terminationError: null,
       });
     });
 
     child.on("close", (code) => {
       if (timeoutStarted) return;
-      if (code === 0) finish({ ok: true, stdout: stdout.trim(), error: null, failureKind: null });
+      if (code === 0) finish({ ok: true, stdout: stdout.trim(), error: null, failureKind: null,
+        firstOutputDurationMs, terminationError: null });
       else {
         finish({
           ok: false,
           stdout: stdout.trim(),
           error: formatCliFailure(`exit code=${code}`, stdout, stderr),
           failureKind: "nonzero_exit",
+          firstOutputDurationMs,
+          terminationError: null,
         });
       }
     });
@@ -556,7 +604,10 @@ export async function terminateCliProcessTree(
       if (timeoutHandling) return;
       void (async () => {
         if (code === 0) {
-          settle(null);
+          const childExited = await waitForChildExit(child, Math.min(250, timeoutMs));
+          settle(childExited
+            ? null
+            : `taskkill exit code=0 but CLI process exit was not confirmed within 250ms: pid=${pid}`);
           return;
         }
         const childExited = await waitForChildExit(child, 250);
@@ -687,6 +738,8 @@ function logEngineDetectionFailure(requestId: string, status: EngineStatus): voi
     requestId,
     engineType: status.engineType,
     detectionStatus: status.detectionStatus ?? "unavailable",
+    detectionStage: status.detectionStage ?? null,
+    firstOutputDurationMs: status.detectionFirstOutputMs ?? null,
     durationMs: status.detectionDurationMs ?? null,
     error: normalizeCliFailureForLog(status.error),
   });

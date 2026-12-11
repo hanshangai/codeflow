@@ -13,7 +13,7 @@ function status(overrides: Record<string, unknown>) {
 test("confirmed missing CLI blocks execution while timeout remains advisory", () => {
   const missing = status({});
   assert.equal(isEngineCliConfirmedMissing(missing), true);
-  assert.equal(resolveEngineCliStatusIssue("claude", missing), "Claude CLI 未安装或无法启动");
+  assert.equal(resolveEngineCliStatusIssue("claude", missing), "Claude CLI 未安装或无法启动：spawn claude ENOENT");
 
   const timeout = status({ detectionStatus: "timeout", error: "timeout" });
   assert.equal(isEngineCliConfirmedMissing(timeout), false);
