@@ -182,7 +182,7 @@ test("real NSIS build archives the versioned layout after builder validates and 
   assert.equal(launcherResource.fixedInfo.productVersionMS, 0x00010000);
   assert.equal(launcherResource.fixedInfo.productVersionLS, 0);
   const launcherVersions = launcherResource.getAllLanguagesForStringValues()
-    .map(language => launcherResource.getStringValues(language).ProductVersion);
+    .map((language: string) => launcherResource.getStringValues(language).ProductVersion);
   assert.ok(launcherVersions.includes("1.0.0"), JSON.stringify(launcherVersions));
   assert.ok(launcher.length < (await fs.stat(launch.executablePath)).size);
   assert.equal(await fs.readFile(path.join(launch.initialReleaseDir, "baseline-release-manifest.json"), "ascii"), "{}");
