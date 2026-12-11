@@ -99,3 +99,42 @@ test("内置资产只发布通用工程角色和一套完整研发工作流", ()
     assert.equal(resolved.model, codexDefault.id, node.label);
   }
 });
+
+test("内置工作流默认节点不重叠且同层保留间距", () => {
+  const [bundle] = readDesktopBuiltinAssetBundles(assetDir);
+  const nodes = bundle!.workflows[0]!.workflow.nodes;
+  const boxes = nodes.map(node => {
+    const terminal = node.type === "start" || node.type === "end";
+    return {
+      id: node.id,
+      left: node.position.x,
+      top: node.position.y,
+      width: terminal ? 126 : 208,
+      height: 126,
+    };
+  });
+  for (let i = 0; i < boxes.length; i += 1) {
+    for (let j = i + 1; j < boxes.length; j += 1) {
+      const a = boxes[i]!;
+      const b = boxes[j]!;
+      const overlaps = a.left < b.left + b.width && b.left < a.left + a.width
+        && a.top < b.top + b.height && b.top < a.top + a.height;
+      assert.ok(!overlaps, `${a.id} 与 ${b.id} 的默认位置重叠`);
+    }
+  }
+
+  // 与画布节点卡片的水平间距口径一致，避免只做到“边框不重叠”。
+  const rows = new Map<number, number[]>();
+  for (const node of nodes) {
+    if (node.type === "start" || node.type === "end") continue;
+    const xs = rows.get(node.position.y) ?? [];
+    xs.push(node.position.x);
+    rows.set(node.position.y, xs);
+  }
+  for (const [y, xs] of rows) {
+    xs.sort((a, b) => a - b);
+    for (let i = 1; i < xs.length; i += 1) {
+      assert.ok(xs[i]! - xs[i - 1]! >= 300, `y=${y} 的第 ${i} 个节点与前一节点间距不足`);
+    }
+  }
+});
