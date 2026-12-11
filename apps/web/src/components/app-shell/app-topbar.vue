@@ -1040,19 +1040,51 @@ function openAccountCenter() {
   void account.openAccountDrawer();
 }
 
-/** 退出整个桌面应用；宿主拒绝时保留窗口并明确提示。 */
+let desktopExitPending = false;
+/** 退出期间显示进度，失败时在同一个位置显示宿主提供的原因。 */
 async function exitDesktopApp(): Promise<void> {
   const bridge = getDesktopBridge();
-  if (!bridge) return;
+  if (!bridge || desktopExitPending) return;
+  desktopExitPending = true;
+  const key = "desktop-exit";
+  message.loading({ key, content: "正在结束会话并保存本地数据…", duration: 0 });
   try {
     await bridge.exit();
+    message.destroy(key);
   } catch (error) {
-    console.error("[desktop.exit.failed]", {
-      code: "DESKTOP_EXIT_FAILED",
-      requestId: null,
-      rootCause: error instanceof Error ? error.message : String(error),
-    });
-    message.error("退出应用失败，请重试");
+    message.destroy(key);
+    const detail = error instanceof Error
+      ? /^(?:Error invoking remote method 'desktop:exit': Error: )?DESKTOP_EXIT_MESSAGE: ([A-Z][A-Z0-9_]+): (.*?)(?:（诊断编号 ([^)]+)）)?$/u.exec(error.message)
+      : undefined;
+    if (detail && ["CLIENT_SHUTDOWN_CLEANUP_FAILED", "CLIENT_DRAIN_TIMEOUT"].includes(detail[1]!)) {
+      if (bridge.forceExitProtocol !== true) {
+        message.error({ key, content: `当前桌面版本不支持安全的强制退出，请先更新桌面版本。（诊断编号 ${detail[3] ?? "未知"}）`, duration: 8 });
+        return;
+      }
+      await new Promise<void>(resolve => {
+        Modal.confirm({
+          title: "本地数据尚未确认保存",
+          content: `强制退出会立即结束本机进程，可能丢失尚未保存的数据。下次启动时 SQLite 会尝试恢复 WAL。${detail[3] ? `诊断编号 ${detail[3]}。` : ""}确认后继续退出。`,
+          okText: "强制退出",
+          okType: "danger",
+          cancelText: "取消",
+          onCancel: resolve,
+          onOk: async () => {
+            try {
+              await bridge.exit({ forceAfterCleanupFailure: true });
+            } catch (forceError) {
+              message.error("强制退出未完成，请查看桌面日志后重试。");
+              throw forceError;
+            } finally { resolve(); }
+          },
+        });
+      });
+    } else {
+      message.error({ key, content: detail?.[2] ? `${detail[2]}（诊断编号 ${/诊断编号 ([^)]+)/u.exec(error instanceof Error ? error.message : "")?.[1] ?? "未知"}）`
+        : "退出应用失败，请查看桌面日志后重试。", duration: 8 });
+    }
+  } finally {
+    desktopExitPending = false;
   }
 }
 

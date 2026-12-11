@@ -20,6 +20,11 @@ test("账号菜单改为退出应用，退出登录迁入个人信息抽屉", ()
   assert.match(topbar, /@exit-app="exitDesktopApp"/u);
   assert.match(topbar, /@check-update="openAppUpdate"/u);
   assert.match(topbar, /await bridge\.exit\(\)/u);
+  assert.match(topbar, /Modal\.confirm\([\s\S]*强制退出/u);
+  assert.match(topbar, /bridge\.forceExitProtocol !== true/u);
+  assert.match(topbar, /forceAfterCleanupFailure:\s*true/u);
+  assert.match(topbar, /可能丢失尚未保存的数据/u);
+  assert.match(topbar, /\["CLIENT_SHUTDOWN_CLEANUP_FAILED", "CLIENT_DRAIN_TIMEOUT"\]/u);
 
   const drawer = read("../src/features/account/components/account-drawer.vue");
   assert.match(drawer, /退出登录/u);

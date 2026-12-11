@@ -1,4 +1,4 @@
-import type { DesktopApiRequest, DesktopApiRequestMessage, DesktopApiResponse, DesktopApiResponseMessage, DesktopClientHealth, DesktopClientReadyMessage, DesktopEvent, DesktopEventMessage, DesktopRuntimeRequest, DesktopUpdateControlRequest, DesktopStartupMode, DesktopStartupControlRequest } from "@codeflowai/shared";
+import type { DesktopApiRequest, DesktopApiRequestMessage, DesktopApiResponse, DesktopApiResponseMessage, DesktopClientHealth, DesktopClientReadyMessage, DesktopClientShutdownFailureMessage, DesktopEvent, DesktopEventMessage, DesktopRuntimeRequest, DesktopUpdateControlRequest, DesktopStartupMode, DesktopStartupControlRequest } from "@codeflowai/shared";
 import { isConversationChangedMessage, snapshotDesktopStartupMode, toConversationDisplayMessage } from "@codeflowai/shared";
 import type { DesktopStartupHooks } from "./desktopStartupRecovery.js";
 import type { SqliteDb } from "../db/sqliteTypes.js";
@@ -121,7 +121,7 @@ export function createDesktopLifecycle(channel: DesktopChannel, requestId: strin
     if (sent) scheduleProcessChanges();
   };
   /** IPC 发送结果必须可观察；失败交给所属生命周期边界关闭。 */
-  const send = (message: DesktopClientReadyMessage | DesktopApiResponseMessage | DesktopEventMessage): Promise<void> => new Promise((resolve, reject) => {
+  const send = (message: DesktopClientReadyMessage | DesktopApiResponseMessage | DesktopEventMessage | DesktopClientShutdownFailureMessage): Promise<void> => new Promise((resolve, reject) => {
     channel.send!(message, (error) => error ? reject(error) : resolve());
   });
   /** 让就绪发送失败等待同一次清理，避免全局启动异常提前退出。 */
@@ -476,6 +476,10 @@ export function createDesktopLifecycle(channel: DesktopChannel, requestId: strin
         : {};
       const pending = send({ t: "desktop.event", requestId, event });
       trackDelivery(pending, { requestId: `${requestId}:event:${event.t}`, ...metadata }, true);
+    },
+    /** 仅交付本地清理阶段，完整原因留在同一 Client 的停机日志。 */
+    reportShutdownFailure(phase: string): Promise<void> {
+      return send({ t: "desktop.shutdown.failed", requestId, phase: phase.replaceAll("_", "-") });
     },
     /** 先禁止新API并排空；关闭生产者前可保留事件发布，最终默认排空才关闭发布。 */
     async drainRequests(timeoutMs = 10_000, options?: { keepEventPublishing?: boolean }): Promise<void> {

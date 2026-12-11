@@ -87,6 +87,29 @@ test("drain called after exit only waits for the original close without sending 
   await draining;
 });
 
+test("Client 收尾失败立即返回具体阶段，升级重试仍拒绝异常退出", async t => {
+  const f = await fixture(t);
+  const requestId = f.runtime.snapshot().requestId;
+  const failed = assert.rejects(f.runtime.drain(), {
+    code: "CLIENT_SHUTDOWN_CLEANUP_FAILED", phase: "thread-sessions-drain",
+  });
+  f.child.emit("message", { t: "desktop.shutdown.failed", requestId, phase: "thread-sessions-drain" });
+  await failed;
+  f.child.emit("exit", 1, null);
+  f.child.emit("close", 1, null);
+  await assert.rejects(f.runtime.drain(), /CLIENT_EXIT_1|CLIENT_SHUTDOWN_CLEANUP_FAILED/u);
+  await assert.rejects(f.runtime.drain(), /CLIENT_SHUTDOWN_CLEANUP_FAILED/u);
+});
+
+test("普通退出重试可关闭已经退出的 Client，保留异常事实", async t => {
+  const f = await fixture(t);
+  f.child.emit("exit", 1, null);
+  f.child.emit("close", 1, null);
+  await f.runtime.drain(undefined, { force: false, allowClosedFailure: () => true });
+  assert.equal(f.runtime.snapshot().errorCode, "CLIENT_EXIT_1");
+  assert.equal(f.child.sent.length, 0);
+});
+
 test("close timeout retains ownership so a later drain can finish the same child", async t => {
   const f = await fixture(t);
   f.child.emit("exit", 0, null);

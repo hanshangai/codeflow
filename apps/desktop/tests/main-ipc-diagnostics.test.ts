@@ -15,7 +15,8 @@ import { appendDesktopDiagnosticRecord } from '../src/desktopDiagnosticLog.js';
 /** 执行原 main IPC 注册函数，只替换 Electron 传输和窗口边界。 */
 async function fixture(logFailure?: Error, getDiagnostics?: (...args: unknown[]) => Promise<unknown>, dataDir?: string,
   update?: { getUpdateState?: (...args: unknown[]) => Promise<unknown>; getUpdateDetails?: (...args: unknown[]) => Promise<unknown>;
-    checkForUpdates?: (...args: unknown[]) => Promise<unknown>; restartForUpdate?: (...args: unknown[]) => Promise<unknown> }, showOpenDialog?: (...args: any[]) => Promise<unknown>) {
+    checkForUpdates?: (...args: unknown[]) => Promise<unknown>; restartForUpdate?: (...args: unknown[]) => Promise<unknown>;
+    exit?: (options?: { forceAfterCleanupFailure?: true }) => Promise<void> }, showOpenDialog?: (...args: any[]) => Promise<unknown>) {
   const source = await fs.readFile(new URL('../src/main.ts', import.meta.url), 'utf8');
   const ast = ts.createSourceFile('main.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   const declarations = ast.statements.filter(ts.isFunctionDeclaration).map(node => node.getFullText(ast)).join('\n');
@@ -72,6 +73,38 @@ test('更新停止超时跨 IPC 保留可识别代码，提示手工关闭会话
     return true;
   });
   assert.equal(f.logs[0]!.error, failure);
+});
+
+test('退出 IPC 传递会话收尾说明和诊断编号，保留日志原始错误', async () => {
+  const failure = Object.assign(new Error('private failure'), {
+    code: 'CLIENT_SHUTDOWN_CLEANUP_FAILED', phase: 'thread-sessions-drain',
+  });
+  const f = await fixture(undefined, undefined, undefined, { exit: async () => { throw failure; } });
+  await assert.rejects(f.handlers.get('desktop:exit')!(f.event), error => {
+    assert.ok(error instanceof Error);
+    assert.match(error.message, /^DESKTOP_EXIT_MESSAGE: CLIENT_SHUTDOWN_CLEANUP_FAILED: 会话收尾失败.*诊断编号 ipc:request）$/u);
+    return true;
+  });
+  assert.equal(f.logs[0]!.error, failure);
+});
+
+test('退出 IPC 仅透传固定强制退出选项', async () => {
+  const calls: unknown[] = [];
+  const f = await fixture(undefined, undefined, undefined, { exit: async options => { calls.push(options); } });
+  await f.handlers.get("desktop:exit")!(f.event, { forceAfterCleanupFailure: true });
+  assert.equal(calls.length, 1);
+  assert.equal((calls[0] as { forceAfterCleanupFailure?: boolean }).forceAfterCleanupFailure, true);
+});
+
+test('退出 IPC 拒绝额外强制退出参数', async () => {
+  let called = false;
+  const f = await fixture(undefined, undefined, undefined, { exit: async () => { called = true; } });
+  await assert.rejects(f.handlers.get("desktop:exit")!(f.event, { forceAfterCleanupFailure: true, forUpdate: true }), error => {
+    assert.ok(error instanceof Error);
+    assert.match(error.message, /DESKTOP_EXIT_OPTIONS_INVALID/u);
+    return true;
+  });
+  assert.equal(called, false);
 });
 
 test('覆盖安装专用消息和旧安装器消息均沿有序停机入口', async () => {

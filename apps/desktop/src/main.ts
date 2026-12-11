@@ -203,7 +203,15 @@ function registerIpcHandlers(bridge: DesktopBridgeApi, window: BrowserWindow, we
   const operations: Record<string, (payload: unknown) => unknown> = {
     ...(takeUpdateCheckRequest ? { "desktop:takeUpdateCheckRequest": () => takeUpdateCheckRequest() } : {}),
     ...(takeFeedbackRequest ? { "desktop:takeFeedbackRequest": () => takeFeedbackRequest() } : {}),
-    "desktop:getState": bridge.getState, "desktop:openWindow": bridge.openWindow, "desktop:exit": bridge.exit,
+    "desktop:getState": bridge.getState, "desktop:openWindow": bridge.openWindow,
+    "desktop:exit": async (payload: unknown) => {
+      if (payload === undefined) return await bridge.exit();
+      if (!payload || typeof payload !== "object" || Array.isArray(payload)
+        || Object.keys(payload).length !== 1 || Object.getOwnPropertyDescriptor(payload, "forceAfterCleanupFailure")?.value !== true) {
+        throw Object.assign(new Error("DESKTOP_EXIT_OPTIONS_INVALID"), { code: "DESKTOP_EXIT_OPTIONS_INVALID" });
+      }
+      return await bridge.exit({ forceAfterCleanupFailure: true });
+    },
     ...(bridge.getMigrationState ? {
       "desktop:getMigrationState": () => bridge.getMigrationState!(),
       "desktop:startMigration": async (candidateId: unknown) => {
@@ -329,6 +337,10 @@ function registerIpcHandlers(bridge: DesktopBridgeApi, window: BrowserWindow, we
           if (trusted && cloudLink) return { status: 500, body: { ok: false,
             code: readDesktopErrorCode(error, 'DESKTOP_CLOUD_ACCOUNT_FAILED'), requestId,
             message: describeUserFacingError({ code: readDesktopErrorCode(error, 'DESKTOP_CLOUD_ACCOUNT_FAILED') }, '桌面账号关联失败，请检查账号服务器地址和网络后重试。') } };
+          if (trusted && channel === 'desktop:exit') {
+            const code = readDesktopErrorCode(error, "DESKTOP_EXIT_FAILED");
+            error = new Error(`DESKTOP_EXIT_MESSAGE: ${code}: ${describeDesktopExitFailure(error)}（诊断编号 ${requestId}）`, { cause: error });
+          }
           // Electron 仅传递 message，嵌套停止超时仍须让更新界面识别并提示用户处理会话。
           if (trusted && channel === 'desktop:restartForUpdate') {
             const codes = snapshotShellHandoffErrorContext(error).causeCodes;
@@ -564,25 +576,32 @@ if (process.versions.electron) {
     onError: (error, code) => logError(error, { errorCode: code, requestId: `reminder-notification:${crypto.randomUUID()}` }),
   });
   /** 主动退出与覆盖安装共用关闭入口，安装停机使用会话预排空和正常关库。 */
-  async function requestQuit(forUpdate = false): Promise<void> {
+  async function requestQuit(forUpdate = false, forceAfterCleanupFailure = false): Promise<void> {
     if (quitAllowed) { app.quit(); return; }
     try {
       if (!application) { quitAllowed = true; app.quit(); return; }
-      await application.exit(forUpdate ? { forUpdate: true } : undefined);
+      await application.exit(forUpdate ? { forUpdate: true } : forceAfterCleanupFailure ? { forceAfterCleanupFailure: true } : undefined);
     } catch (error) {
-      showQuitError(error);
+      showQuitError(error, !forUpdate ? () => requestQuit(false, true) : undefined);
     }
   }
-  /** 退出失败给出具体原因与日志位置，而不是通用运行环境错误。 */
-  function showQuitError(error: unknown): void {
+  /** 确认仅由用户发起的普通退出失败兜底，不允许安装器借用。 */
+  function showQuitError(error: unknown, forceExit?: () => void): void {
     const code = readDesktopErrorCode(error, "DESKTOP_EXIT_FAILED");
     try { recordDesktopError(dataDir, error, { errorCode: code, requestId: `quit:${process.pid}` }); }
     catch (logError) { console.error("[DESKTOP_QUIT_ERROR_LOG_FAILED]", logError); }
-    const message = code === "DESKTOP_OPERATION_IN_PROGRESS"
-      ? "CodeFlow 正在启动或更新，暂时无法退出。请等待完成后再从托盘退出。"
-      : code.startsWith("CLIENT_") || code === "CLIENT_DRAIN_TIMEOUT"
-        ? "无法确认本机运行环境已停止，CodeFlow 未退出。请重试，或查看日志中的具体原因。"
-        : describeUserFacingError(error, "退出失败，请稍后重试。");
+    const message = describeDesktopExitFailure(error);
+    const causeCodes = snapshotShellHandoffErrorContext(error).causeCodes;
+    if (forceExit && ["CLIENT_SHUTDOWN_CLEANUP_FAILED", "CLIENT_DRAIN_TIMEOUT"].some(item => causeCodes.includes(item))) {
+      void dialog.showMessageBox({ type: "warning", title: "本地数据尚未确认保存",
+        message: `${message}\n\n强制退出可能丢失尚未保存的数据；下次启动时 SQLite 会尝试恢复 WAL。`,
+        detail: `查看日志：${path.join(dataDir, "logs", "desktop-errors.jsonl")}`,
+        buttons: ["取消", "强制退出"], defaultId: 0, cancelId: 0, noLink: true,
+      }).then(result => { if (result.response === 1) forceExit(); }).catch(dialogError => {
+        logError(dialogError, { errorCode: "DESKTOP_FORCE_EXIT_CONFIRMATION_FAILED", requestId: `quit:${process.pid}` });
+      });
+      return;
+    }
     dialog.showErrorBox("退出 CodeFlow 失败", `${message}\n错误码：${code}\n日志：${path.join(dataDir, "logs", "desktop-errors.jsonl")}`);
   }
   /** 系统通知失败只记录，不改变启动或更新结果；平台不支持通知时跳过。 */
@@ -1598,4 +1617,18 @@ function recordDesktopError(dataDir: string, error: unknown, context?: DesktopEr
 function readDesktopErrorCode(error: unknown, fallback = "DESKTOP_UPDATE_CHECK_FAILED"): string {
   const code = error && typeof error === "object" ? Object.getOwnPropertyDescriptor(error, "code")?.value : undefined;
   return typeof code === "string" && /^[A-Z][A-Z0-9_]{0,63}$/u.test(code) ? code : fallback;
+}
+
+/** 顶栏和托盘共用退出语境，IPC 只传固定说明及诊断编号。 */
+function describeDesktopExitFailure(error: unknown): string {
+  const { causeCodes, phase } = snapshotShellHandoffErrorContext(error);
+  if (causeCodes.includes("DESKTOP_OPERATION_IN_PROGRESS")) return "CodeFlow 正在启动或更新，请等待完成后重试退出。";
+  if (causeCodes.includes("CLIENT_SHUTDOWN_CLEANUP_FAILED")) {
+    if (phase === "thread-sessions-drain" || phase === "ordinary-turns-drain") return "会话收尾失败，本地数据尚未确认保存。请查看诊断后重试退出。";
+    if (phase === "managed-turn-tasks-stop" || phase === "managed-services-drain") return "后台任务未能停止，本地数据尚未确认保存。请查看诊断后重试退出。";
+    return "本地资源收尾失败，请查看诊断后重试退出。";
+  }
+  if (causeCodes.includes("CLIENT_DRAIN_TIMEOUT")) return "等待本地数据保存并关闭超时，请等待收尾后重试退出。";
+  if (causeCodes.includes("CLIENT_EXIT_TREE_UNCONFIRMED")) return "仍无法确认本地子进程已退出，请查看诊断后重试。";
+  return "退出应用失败，请查看诊断后重试。";
 }

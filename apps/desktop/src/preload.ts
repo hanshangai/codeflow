@@ -1,5 +1,5 @@
 import type { DesktopApiRequest, DesktopApiResponse, DesktopEvent, DesktopWindowControls, DesktopUpdateDiagnostics, DesktopUpdateState, DesktopUpdateDetails, DesktopUpdateNotice, DesktopUpdateNoticeDismissAction, DesktopUpdateProgress, DesktopUpdateClientErrorReport, DesktopMigrationState, DesktopMigrationAccount, DesktopReminderNotificationInput, DesktopReminderNotificationShowResult, DesktopReminderNotificationClick } from "@codeflowai/shared";
-import type { DesktopBridgeApi, DesktopRuntimeState } from "./contracts.js";
+import type { DesktopBridgeApi, DesktopExitOptions, DesktopRuntimeState } from "./contracts.js";
 
 /** 旧 Web 的严格提醒合同只接收原字段。 */
 function projectUpdateNotice(notice: DesktopUpdateNotice, protocol?: "combined-v1"): DesktopUpdateNotice {
@@ -8,6 +8,7 @@ function projectUpdateNotice(notice: DesktopUpdateNotice, protocol?: "combined-v
 }
 
 export type DesktopBridgeDeps = {
+  forceExitProtocol?: true;
   getState: () => DesktopRuntimeState | Promise<DesktopRuntimeState>;
   getMigrationState?: () => Promise<DesktopMigrationState>;
   startMigration?: (candidateId: string) => Promise<void>;
@@ -47,7 +48,7 @@ export type DesktopBridgeDeps = {
   /** 固定的本机目录选择能力，不接受窗口或对话框配置。 */
   selectDirectory?: (initialPath?: string) => Promise<string | null>;
   openWindow: () => void | Promise<void>;
-  exit: () => void | Promise<void>;
+  exit: (options?: DesktopExitOptions) => void | Promise<void>;
   platform?: "win32" | "darwin" | "linux";
   /** 可选 macOS 手动安装包下载；由宿主固定服务器与架构，不接受页面参数。 */
   downloadMacInstaller?: () => Promise<void>;
@@ -69,6 +70,7 @@ export type ContextBridgeLike = {
 /** 创建受限桌面操作桥接，业务请求仍由 Client 白名单校验。 */
 export function createDesktopBridge(deps: DesktopBridgeDeps): DesktopBridgeApi {
   return Object.freeze({
+    ...(deps.forceExitProtocol ? { forceExitProtocol: true as const } : {}),
     async getState(): Promise<DesktopRuntimeState> {
       return { ...(await deps.getState()) };
     },
@@ -184,8 +186,8 @@ export function createDesktopBridge(deps: DesktopBridgeDeps): DesktopBridgeApi {
     async openWindow(): Promise<void> {
       await deps.openWindow();
     },
-    async exit(): Promise<void> {
-      await deps.exit();
+    async exit(options?: DesktopExitOptions): Promise<void> {
+      await deps.exit(options);
     },
     ...(deps.windowControls ? {
       windowControls: Object.freeze({

@@ -74,11 +74,13 @@ type ClientRuntimeDeps = {
   onReady?: (requestId: string) => void;
 };
 
+type ClientDrainOptions = { force: boolean; allowClosedFailure?: (error: Error) => boolean };
+
 export type ClientRuntime = {
   start(): Promise<void>;
   waitReady(timeoutMs?: number): Promise<void>;
   stop(reason?: "exit" | "update"): Promise<void>;
-  drain(timeoutMs?: number, options?: { force: boolean }): Promise<void>;
+  drain(timeoutMs?: number, options?: ClientDrainOptions): Promise<void>;
   snapshot(): ClientRuntimeSnapshot;
   request(request: DesktopRuntimeRequest, timeoutMs?: number): Promise<DesktopApiResponse>;
   onEvent(listener: (event: DesktopEvent) => void): () => void;
@@ -102,6 +104,8 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
   let spawnedAt: number | null = null;
   let childClosed: Promise<void> = Promise.resolve();
   let lastFailure: Error | null = null;
+  let shutdownFailure: (Error & { code: string }) | null = null;
+  let rejectShutdownWait: ((error: Error) => void) | undefined;
   // 树清理尚未确认不能像已交付业务错误一样消费；根丢失后也保留门禁，避免重试绕过。
   let forceStopFailure: Error | null = null;
   let drainFlight: Promise<void> | null = null;
@@ -193,7 +197,7 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
     const { status, requestId, health } = state;
     const uptimeMs = spawnedAt === null ? null : Math.round(performance.now() - spawnedAt);
     childExited = true;
-    if (!stopping && !deps.spawn) exitedTreePid = currentChild.pid;
+    if ((!stopping || code !== 0 || status === "failed") && !deps.spawn) exitedTreePid = currentChild.pid;
     detachMessages?.();
     detachMessages = null;
     const processFailure = lastFailure;
@@ -216,7 +220,7 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
       if (drainFlight || forceTermination) throw new Error("CLIENT_RUNTIME_STOPPING");
       if (exitedTreePid !== undefined) throw new Error("CLIENT_EXIT_TREE_UNCONFIRMED");
       const requestId = crypto.randomUUID();
-      lastFailure = null; stopping = false; spawnedAt = null;
+      lastFailure = null; shutdownFailure = null; stopping = false; spawnedAt = null;
       state = { ...state, status: "starting", requestId, errorCode: null, health: null, startup: undefined };
       try {
         fs.mkdirSync(dataDir, { recursive: true });
@@ -288,8 +292,16 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
         });
         /** 单一监听同时处理就绪与事件，旧 child 或旧父关联不能污染当前状态。 */
         const onMessage = (message: unknown): void => {
-          const value = message as { t?: unknown; requestId?: unknown; health?: unknown; startup?: unknown; event?: unknown } | null;
+          const value = message as { t?: unknown; requestId?: unknown; health?: unknown; startup?: unknown; event?: unknown; phase?: unknown } | null;
           if (child !== currentChild || childExited || state.requestId !== requestId || value?.requestId !== requestId) return;
+          if (value.t === "desktop.shutdown.failed" && stopping && !shutdownFailure) {
+            const phase = typeof value.phase === "string" && /^[a-z][a-z-]{0,63}$/u.test(value.phase) ? value.phase : undefined;
+            const code = phase ? "CLIENT_SHUTDOWN_CLEANUP_FAILED" : "CLIENT_SHUTDOWN_REPORT_INVALID";
+            const error = Object.assign(new Error(phase ? `${code}: ${phase}` : code), { code, phase, requestId });
+            shutdownFailure = error;
+            rejectShutdownWait?.(error);
+            return;
+          }
           if (value.t === "desktop.event") {
             let committed: DesktopEvent | undefined;
             try {
@@ -381,22 +393,28 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
       await this.drain();
     },
 
-    /** 有界等待原 Client；显式退出可强杀，必须确认物理关闭，保存错误保留原诊断。 */
-    async drain(timeoutMs?: number, options?: { force: boolean }): Promise<void> {
+    /** 等待原 Client 收尾；普通退出仅在关闭核验后可接受历史停机失败。 */
+    async drain(timeoutMs?: number, options?: ClientDrainOptions): Promise<void> {
       if (drainFlight) return await drainFlight;
+      const checkClosedFailure = options?.allowClosedFailure;
+      const closedFailure = checkClosedFailure && (!child || childExited) ? lastFailure ?? shutdownFailure : null;
       const flight = (async (): Promise<void> => {
         if (forceTermination) await forceTermination;
         if (forceStopFailure && (!child || childExited)) throw forceStopFailure;
         stopping = true;
         const currentChild = child;
         const closed = childClosed;
-        const pendingFailure = lastFailure;
+        const pendingFailure = lastFailure ?? shutdownFailure;
         if (currentChild && state.status !== "failed") state = { ...state, status: "draining" };
         try {
           if (forceStopFailure) throw forceStopFailure;
-          if (!currentChild) { if (pendingFailure) raise(pendingFailure); return; }
-          await requestClientStop(currentChild, state.requestId!, timeoutMs ?? (options?.force ? EXIT_DRAIN_TIMEOUT_MS : DEFAULT_DRAIN_TIMEOUT_MS), closed, () => child !== currentChild || childExited);
-          if (lastFailure || pendingFailure) raise(lastFailure ?? pendingFailure!);
+          if (currentChild) {
+            if (!childExited && shutdownFailure) throw shutdownFailure;
+            await requestClientStop(currentChild, state.requestId!, timeoutMs ?? (options?.force ? EXIT_DRAIN_TIMEOUT_MS : DEFAULT_DRAIN_TIMEOUT_MS), closed,
+              () => child !== currentChild || childExited, reject => { rejectShutdownWait = reject; });
+          }
+          const failure = lastFailure ?? shutdownFailure ?? pendingFailure;
+          if (failure && !closedFailure) raise(failure);
         } catch (error) {
           if (options?.force) {
             const termination = (async () => {
@@ -434,6 +452,7 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
               console.warn("[CLIENT_STOP_DIAGNOSTIC_FAILED]", { requestId: state.requestId, rootCause: logError instanceof Error ? logError.message : String(logError) });
             }
             lastFailure = null;
+            shutdownFailure = null;
             forceStopFailure = null;
             state = { ...state, status: "stopped", pid: null };
             return;
@@ -443,7 +462,11 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
           const original = lastFailure ?? pendingFailure;
           const failure = original && !containsRuntimeFailure(error, original) ? new AggregateError([original, error], "CLIENT_DRAIN_FAILED") : error;
           if (!currentChild) return raise(failure);
-          raise(fail(error instanceof Error ? error.message : "CLIENT_DRAIN_FAILED", failure, currentChild.pid ?? null));
+          const code = error === shutdownFailure && shutdownFailure ? shutdownFailure.code
+            : error instanceof Error ? error.message : "CLIENT_DRAIN_FAILED";
+          raise(fail(code, failure, currentChild.pid ?? null));
+        } finally {
+          rejectShutdownWait = undefined;
         }
       })().then(async () => {
         if (exitedTreePid === undefined) return;
@@ -476,6 +499,8 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
         }
         trace("confirmed");
         exitedTreePid = undefined;
+      }).then(() => {
+        if (closedFailure && !checkClosedFailure?.(closedFailure)) throw closedFailure;
       });
       drainFlight = flight;
       try { await flight; }
@@ -708,7 +733,8 @@ function assertClientHealth(input: unknown, expected?: ClientRuntimeExpectation)
 }
 
 /** 已退出只等同owner的close；发送失败或有界等待失败仍保留资源归属。 */
-function requestClientStop(child: ClientChild, requestId: string, timeoutMs: number, closed: Promise<void>, hasExited: () => boolean): Promise<void> {
+function requestClientStop(child: ClientChild, requestId: string, timeoutMs: number, closed: Promise<void>, hasExited: () => boolean,
+  registerFailure: (reject: (error: Error) => void) => void): Promise<void> {
   return new Promise((resolve, reject) => {
     let settled = false;
     const finish = (error?: Error): void => {
@@ -720,6 +746,7 @@ function requestClientStop(child: ClientChild, requestId: string, timeoutMs: num
     const timer = setTimeout(() => finish(Object.assign(new Error("CLIENT_DRAIN_TIMEOUT"), { code: "CLIENT_DRAIN_TIMEOUT" })), timeoutMs);
     void closed.then(() => finish());
     if (hasExited()) return;
+    registerFailure(finish);
     try {
       child.send({ t: "desktop.shutdown", requestId }, (error) => { if (error) finish(error); });
     } catch (error) {

@@ -322,6 +322,7 @@ export function createDesktopApplication(input: {
   let startupExitRequested = false;
   let startupExitFlight: Promise<void> | undefined;
   let exitFlight: Promise<void> | undefined;
+  let upgradeRequestedDuringExit = false;
   let currentReleaseId = "installation";
   let currentArchiveSha256: string | undefined;
   let currentVersion = "unknown";
@@ -2390,9 +2391,18 @@ export function createDesktopApplication(input: {
       window?.show();
       window?.focus();
     },
-    /** 覆盖安装先确认会话停止并正常关库；退出失败保留窗口和托盘以便重试。 */
-    async exit(options?: { forUpdate: boolean }): Promise<void> {
-      if (exitFlight) return await exitFlight;
+    /** 普通退出可收口已关闭的异常 Client；更新交接必须确认正常关库。 */
+    async exit(options?: { forUpdate?: boolean; forceAfterCleanupFailure?: true }): Promise<void> {
+      if (exitFlight) {
+        if (options?.forceAfterCleanupFailure) throw new Error("DESKTOP_OPERATION_IN_PROGRESS");
+        if (options?.forUpdate) upgradeRequestedDuringExit = true;
+        return await exitFlight;
+      }
+      if (options?.forceAfterCleanupFailure && (options.forUpdate || restartRequested || shellOwner
+        || operation !== "idle" || runtime.snapshot().status !== "failed"
+        || !["CLIENT_SHUTDOWN_CLEANUP_FAILED", "CLIENT_DRAIN_TIMEOUT"].includes(runtime.snapshot().errorCode ?? ""))) {
+        throw new Error("DESKTOP_FORCE_EXIT_UNAVAILABLE");
+      }
       if (options?.forUpdate && operation !== "starting") {
         if (operation !== "idle") throw new Error("DESKTOP_OPERATION_IN_PROGRESS");
         operation = "updating";
@@ -2434,7 +2444,19 @@ export function createDesktopApplication(input: {
           operation = "exiting";
           await migration?.stop();
           shellOwner?.check();
-          if (shellDrainedRuntime !== runtime) await runtime.drain(undefined, { force: false });
+          if (shellDrainedRuntime !== runtime) {
+            const standalone = !options?.forUpdate && !restartRequested && !shellOwner;
+            let closedFailure: Error | undefined;
+            await runtime.drain(undefined, { force: options?.forceAfterCleanupFailure === true,
+              ...(options?.forceAfterCleanupFailure || standalone ? { allowClosedFailure: error => {
+                closedFailure = error;
+                return !upgradeRequestedDuringExit;
+              } } : {}) });
+            if (closedFailure && upgradeRequestedDuringExit) throw closedFailure;
+          }
+          if (options?.forceAfterCleanupFailure && upgradeRequestedDuringExit) {
+            throw Object.assign(new Error("DESKTOP_UPGRADE_REQUESTED_DURING_EXIT"), { code: "DESKTOP_UPGRADE_REQUESTED_DURING_EXIT" });
+          }
           destroyShell();
           if (restartRequested) input.host.relaunch!();
           input.host.quit();
@@ -2462,6 +2484,7 @@ export function createDesktopApplication(input: {
         await closing;
       } finally {
         exitFlight = undefined;
+        upgradeRequestedDuringExit = false;
       }
     },
     /** 串行切换整组资源，首次更新失败时恢复安装包中的整组版本。 */

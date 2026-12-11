@@ -3088,6 +3088,76 @@ test("a failed exit keeps the window and tray available for a retry", async (t) 
   assert.equal(f.actions.at(-1), "quit");
 });
 
+test("仅已知 Client 收尾失败允许强制退出，且必须使用进程树关闭", async t => {
+  const f = await fixture(t);
+  const app = createDesktopApplication({ dataDir: f.dataDir, initialReleaseDir: f.dataDir, host: f.host, createRuntime: () => f.runtime });
+  await app.start();
+  const calls: boolean[] = [];
+  const snapshot = f.runtime.snapshot();
+  f.runtime.snapshot = () => ({ ...snapshot, status: "failed", pid: 123, errorCode: "CLIENT_SHUTDOWN_CLEANUP_FAILED" });
+  f.runtime.drain = async (_timeout, options) => {
+    calls.push(options?.force === true);
+    if (!options?.force) throw new Error("CLIENT_SHUTDOWN_CLEANUP_FAILED");
+  };
+  await assert.rejects(app.exit(), /CLIENT_SHUTDOWN_CLEANUP_FAILED/u);
+  await app.exit({ forceAfterCleanupFailure: true });
+  assert.deepEqual(calls, [false, true]);
+  assert.equal(f.actions.includes("quit"), true);
+});
+
+test("没有已知 Client 收尾故障时强制退出不可用", async t => {
+  const f = await fixture(t);
+  const app = createDesktopApplication({ dataDir: f.dataDir, initialReleaseDir: f.dataDir, host: f.host, createRuntime: () => f.runtime });
+  await app.start();
+  await assert.rejects(app.exit({ forceAfterCleanupFailure: true }), /DESKTOP_FORCE_EXIT_UNAVAILABLE/u);
+  assert.equal(f.actions.includes("quit"), false);
+  await app.exit();
+});
+
+test("升级请求在强制退出期间到达时仍阻止桌面和安装交接", async t => {
+  const f = await fixture(t);
+  const app = createDesktopApplication({ dataDir: f.dataDir, initialReleaseDir: f.dataDir, host: f.host, createRuntime: () => f.runtime });
+  await app.start();
+  const snapshot = f.runtime.snapshot();
+  f.runtime.snapshot = () => ({ ...snapshot, status: "failed", pid: 123, errorCode: "CLIENT_SHUTDOWN_CLEANUP_FAILED" });
+  let release!: () => void;
+  let entered!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  f.runtime.drain = async () => {
+    entered();
+    await pending;
+  };
+  const forceExit = assert.rejects(app.exit({ forceAfterCleanupFailure: true }), /DESKTOP_UPGRADE_REQUESTED_DURING_EXIT/u);
+  await started;
+  const installerExit = assert.rejects(app.exit({ forUpdate: true }), /DESKTOP_UPGRADE_REQUESTED_DURING_EXIT/u);
+  release();
+  await Promise.all([forceExit, installerExit]);
+  assert.equal(f.actions.includes("quit"), false);
+});
+
+test("普通退出核验异常关闭期间收到安装请求时保留窗口", async t => {
+  const f = await fixture(t);
+  const app = createDesktopApplication({ dataDir: f.dataDir, initialReleaseDir: f.dataDir, host: f.host, createRuntime: () => f.runtime });
+  await app.start();
+  let checked!: () => void, release!: () => void;
+  const checking = new Promise<void>(resolve => { checked = resolve; });
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const original = new Error("CLIENT_EXIT_1");
+  f.runtime.drain = async (_timeout, options) => {
+    assert.equal(options?.force, false);
+    assert.equal(options?.allowClosedFailure?.(original), true);
+    checked();
+    await pending;
+  };
+  const exit = assert.rejects(app.exit(), error => error === original);
+  await checking;
+  const installer = assert.rejects(app.exit({ forUpdate: true }), error => error === original);
+  release();
+  await Promise.all([exit, installer]);
+  assert.equal(f.actions.includes("quit"), false);
+});
+
 /** 创建真实目录及临时测试签名，更新测试仍走生产整组校验入口。 */
 async function createUpdatePackage(root: string, dbSchemaVersion = 88, releaseId = "new-release", clientSource = "client"): Promise<string> {
   const directory = path.join(root, "incoming");

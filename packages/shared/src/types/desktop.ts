@@ -102,6 +102,13 @@ export type DesktopClientHealth = {
   database: "ready";
 };
 
+/** 本地停机已失败，Client 暂留原父链以便宿主仍能核验进程归属。 */
+export type DesktopClientShutdownFailureMessage = {
+  t: "desktop.shutdown.failed";
+  requestId: string;
+  phase: string;
+};
+
 export type DesktopClientReadyMessage = {
   t: "desktop.ready";
   requestId: string;
@@ -494,8 +501,13 @@ export type DesktopReminderNotificationClick = {
   reminderId?: string;
 };
 
+/** 强制结束只适用于用户确认的普通退出，不用于更新交接。 */
+export type DesktopExitOptions = { forceAfterCleanupFailure?: true };
+
 /** 窗口只能调用声明的桌面操作，不能访问任意 IPC、文件或进程。 */
 export type DesktopBridgeApi = {
+  /** 壳声明此能力后页面才会提供进程树强制退出。 */
+  forceExitProtocol?: true;
   getState(): Promise<DesktopRuntimeState>;
   getMigrationState?: () => Promise<DesktopMigrationState>;
   startMigration?: (candidateId: string) => Promise<void>;
@@ -546,7 +558,7 @@ export type DesktopBridgeApi = {
   /** 旧壳缺少该能力时由 Web 显式拒绝，不能假装已有实时事件流。 */
   onEvent?: (listener: (event: DesktopEvent) => void) => () => void;
   openWindow(): Promise<void>;
-  exit(): Promise<void>;
+  exit(options?: DesktopExitOptions): Promise<void>;
   /** 宿主平台；旧壳缺省时页面按非 macOS 处理。 */
   platform?: "win32" | "darwin" | "linux";
   /** macOS 手动安装：按当前芯片下载完整安装包并在完成后打开；旧壳缺省时回落到下载页。 */

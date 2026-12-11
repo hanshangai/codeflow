@@ -3291,7 +3291,7 @@ async function main(options?: { apiKeyOverride?: unknown }) {
     runCleanupStep("event_flow_monitor_stop", () => eventFlowMonitor.dispose());
     runCleanupStep("client_db_cleanup_stop", () => dbCleanup?.dispose());
 
-    /** Client 自身保留清理预算；桌面宿主在 10 秒未关闭时统一强杀进程树。 */
+    /** Client 清理预算独立于桌面壳等待进程退出的预算。 */
     const shutdownDrainDeadline = shutdownStartedAt + 25_000;
     /** 关闭排空必须有界；超时保留资源未排空事实，但不允许进程永久挂起。 */
     const withShutdownTimeout = async <T>(step: string, run: () => Promise<T>, timeoutMs = shutdownDrainDeadline - Date.now()): Promise<T> => {
@@ -3389,8 +3389,10 @@ async function main(options?: { apiKeyOverride?: unknown }) {
       requestedExitCode: exitCode,
       failedSteps: cleanupErrors.map(failure => failure.step),
     }));
-    // 显式桌面关闭遇到真实资源失败时保留父链，交给宿主超时强杀，避免先退出后遗留孤儿进程。
+    // 保留父链供宿主核验进程，先通知已知失败。
     if (reason === "desktop_exit" && desktopLifecycle && process.connected && !resourcesDrained) {
+      await runAsyncCleanupStep("report_failure", () => withShutdownTimeout("report_failure",
+        () => desktopLifecycle!.reportShutdownFailure(cleanupErrors[0]!.step), 1000));
       await new Promise<void>(resolve => {
         process.once("disconnect", resolve);
         // 父进程失联后不再等待其强杀；沿原失败退出结束，避免永远等待不存在的宿主。

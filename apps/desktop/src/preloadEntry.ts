@@ -3,6 +3,7 @@ import { contextBridge, ipcRenderer } from "electron";
 import { exposeDesktopBridge, subscribeDesktopEvents, subscribeFixedChannel } from "./preload.js";
 
 exposeDesktopBridge(contextBridge, {
+  forceExitProtocol: true,
   platform: process.platform === "darwin" ? "darwin" : process.platform === "win32" ? "win32" : "linux",
   ...(process.platform === "darwin" ? { downloadMacInstaller: () => ipcRenderer.invoke("desktop:downloadMacInstaller") } : {}),
   showReminderNotification: (input) => ipcRenderer.invoke("desktop:showReminderNotification", input),
@@ -39,7 +40,7 @@ exposeDesktopBridge(contextBridge, {
   request: (request) => ipcRenderer.invoke("desktop:request", request),
   onEvent: (listener) => subscribeDesktopEvents(ipcRenderer, listener),
   openWindow: () => ipcRenderer.invoke("desktop:openWindow"),
-  exit: () => ipcRenderer.invoke("desktop:exit"),
+  exit: (options) => ipcRenderer.invoke("desktop:exit", options),
   windowControls: {
     minimize: () => ipcRenderer.invoke("desktop:windowControl.minimize"),
     toggleMaximize: () => ipcRenderer.invoke("desktop:windowControl.toggleMaximize"),

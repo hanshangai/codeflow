@@ -143,10 +143,14 @@ test("普通关闭等待托管服务真实停止，再排空事件和关闭数�
   assert.equal(f.released.includes("database"), true);
 });
 
-test("托管服务释放失败保留数据库，已连接桌面等待宿主强杀而不先丢失父链", async () => {
+test("托管服务释放失败向壳报告阶段，并保留数据库、进程锁和父链", async () => {
+  const reported: string[] = [];
   const f = shutdownFixture("none", dependencies => {
     dependencies.process.connected = true;
-    dependencies.desktopLifecycle = { async drainRequests() {} };
+    dependencies.desktopLifecycle = {
+      async drainRequests() {},
+      async reportShutdownFailure(phase: string) { reported.push(phase); },
+    };
     dependencies.orchEngine.disposeManagedServices = async () => { throw new Error("SERVICE_STOP_FAILED"); };
   });
   let settled = false;
@@ -155,6 +159,7 @@ test("托管服务释放失败保留数据库，已连接桌面等待宿主强�
   assert.equal(f.released.includes("reader"), true);
   assert.equal(f.released.includes("database"), false);
   assert.equal(f.released.includes("lock"), false);
+  assert.deepEqual(reported, ["managed_services_drain"]);
   assert.equal(settled, false);
   f.dependencies.process.connected = false;
   f.dependencies.process.emit("disconnect");
