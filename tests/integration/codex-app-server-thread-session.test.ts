@@ -23,6 +23,7 @@ import {
   resumeCodexProviderThreadForRead,
 } from "../../apps/desktop/client/src/engines/codex-app-server/codexAppServerThreadSession.ts";
 import { buildCodexSkillId } from "../../apps/desktop/client/src/engines/codex-app-server/codexInputActions.ts";
+import { extractCodexThreadReadRecoveryOutcome } from "../../apps/desktop/client/src/engines/codex-app-server/codexTurnRecovery.ts";
 import {
   CODEX_APP_SERVER_RECOVERY_REQUEST_TIMEOUT_MS,
   CodexAppServerWorkspace,
@@ -478,6 +479,166 @@ test("CodexAppServerThreadSession 实际 unexpected close 立即拒绝普通 act
     (harness.session as any).active?.resolve({});
     await outcome;
   }
+});
+
+test("Codex 通知处理故障在原进程退出后立即结算普通回合", async (t) => {
+  const diagnostics: Record<string, unknown>[] = [];
+  t.mock.method(logger, "isDebugEnabled", () => true);
+  t.mock.method(logger, "debug", (_tag: string, action: string, data: Record<string, unknown>) => {
+    if (action === "process.thread_handler_fault") diagnostics.push(data);
+  });
+  let finishTermination!: () => void;
+  const termination = new Promise<void>(resolve => { finishTermination = resolve; });
+  let terminationCalls = 0;
+  const workspace = new CodexAppServerWorkspace({
+    writeWorkspaceLog: testEngineWorkspaceLog,
+    workspaceId: "client-a:ws-demo" as any,
+    localThreadId: "test-thread",
+    workspacePath: "Z:/code/codeflowai",
+    clientInfo: { name: "test", title: "Test", version: "0.0.0" },
+    terminateProcessTree: () => {
+      terminationCalls += 1;
+      return termination;
+    },
+  });
+  const child = { pid: 42_427, exitCode: null, signalCode: null };
+  const workspaceRuntime = workspace as any;
+  workspaceRuntime.child = child;
+  workspaceRuntime.processGeneration = 7;
+  t.mock.method(workspaceRuntime, "start", async () => { throw new Error("unexpected app-server restart"); });
+  const harness = createSendHarness("session-demo", { workspace });
+  t.mock.method(workspace, "request", harness.workspace.request);
+  const secret = "private tool output";
+  const send = harness.session.sendMessage({
+    turnId: "turn-handler-fault" as any, userItemId: "user-handler-fault" as any,
+    text: "work", images: [], assistantItemId: "assistant-fault", reasoningItemId: "reasoning-fault",
+  }, { conversation() {}, raw(event) {
+    if ((event.data as any)?.method === "item/started") {
+      const error = Object.assign(new Error(secret), { code: "TEST_EVENT_WRITE_FAILED" });
+      Object.defineProperty(error, "stack", { value: `Error: ${secret}\n    at write (D:/test/index.ts:42:9)` });
+      throw error;
+    }
+  } });
+  let settled = false;
+  const outcome = send.then(() => null, error => error).finally(() => { settled = true; });
+  await waitForActiveTurn(harness.session);
+  const active = (harness.session as any).active;
+  try {
+    workspaceRuntime.onStdoutLine(JSON.stringify({
+      method: "item/started",
+      params: { threadId: "session-demo", turnId: "turn-engine", item: { type: "reasoning", id: "item-fault" } },
+    }));
+    assert.equal(settled, false, "回收开始时尚未确认退出");
+    const released = assert.rejects(workspace.kill(), { code: "codex_app_server_process_tree_termination_failed" });
+    finishTermination();
+    await released;
+    assert.equal(workspace.isReleaseComplete(), false);
+    await assert.rejects(workspace.kill(), { code: "codex_app_server_process_tree_termination_failed" });
+    assert.equal(terminationCalls, 2, "显式重试必须继续确认原进程");
+    workspaceRuntime.handleChildClose(child, 7, 1, null);
+    await flushMicrotasksUntil(() => settled, "故障进程退出后应立即结算回合");
+    const error = await outcome;
+    assert.equal(workspace.isReleaseComplete(), true);
+    assert.equal(error?.code, "codex_app_server_thread_handler_error");
+    assert.deepEqual(error?.processExit, { exitCode: 1, signal: null, processGeneration: 7, pid: 42_427 });
+    assert.deepEqual(harness.requests.map(request => request.method), ["thread/resume", "turn/start"]);
+    assert.equal(harness.session.getSessionId(), "session-demo");
+    assert.equal(diagnostics.length, 1);
+    assert.equal(diagnostics[0]?.itemType, "reasoning");
+    assert.equal(diagnostics[0]?.itemId, "item-fault");
+    assert.equal(diagnostics[0]?.requestId, error?.requestId);
+    assert.deepEqual(diagnostics[0]?.locations, ["index.ts:42:9"]);
+    assert.equal((diagnostics[0]?.rootCause as any)?.code, "TEST_EVENT_WRITE_FAILED");
+    assert.doesNotMatch(JSON.stringify(diagnostics), /private tool output/);
+  } finally {
+    finishTermination();
+    active.resolve({});
+    await outcome;
+  }
+});
+
+test("Codex 异步纯通知在实时与终态快照中显示为进度消息", async () => {
+  const liveNotice = { type: "agentMessage", id: "notice-live", delivery: "async", phase: "final_answer", text: "正在核对记录" };
+  const recoveredNotice = { ...liveNotice, id: "notice-recovered", questions: null };
+  const question = { ...liveNotice, id: "async-question", questions: [{ title: "是否继续？" }] };
+  const final = { type: "agentMessage", id: "assistant-final", phase: "final_answer", text: "核对完成" };
+  const harness = createSendHarness("session-demo", {
+    request: async method => {
+      if (method === "thread/resume") return { thread: { id: "session-demo", status: { type: "idle" } } };
+      if (method === "turn/start") return { turn: { id: "turn-engine", status: "inProgress" } };
+      assert.equal(method, "thread/read");
+      return { thread: { id: "session-demo", turns: [{ id: "turn-engine", status: "completed", items: [liveNotice, question, final, recoveredNotice] }] } };
+    },
+  });
+  const turnId = "turn-async-notice" as any;
+  const events: any[] = [];
+  const send = harness.session.sendMessage({
+    turnId, userItemId: "user-async-notice" as any, text: "核对", images: [],
+    assistantItemId: "assistant-async-notice", reasoningItemId: "reasoning-async-notice",
+  }, { conversation: event => events.push(event), raw() {} });
+  const outcome = send.then(value => ({ value, error: null }), error => ({ value: null, error }));
+  await waitForActiveTurn(harness.session);
+  const handler = harness.threadHandlers.at(-1)!.onMessage;
+  const active = (harness.session as any).active;
+  try {
+    const dispatch = (method: string, item: Record<string, unknown>) => handler({
+      method, params: { threadId: "session-demo", turnId: "turn-engine", item },
+    });
+    assert.throws(() => dispatch("item/started", { ...question, id: "" }), /缺少 itemId 或 questions/u);
+    dispatch("item/started", liveNotice);
+    dispatch("item/completed", liveNotice);
+    dispatch("item/completed", question);
+    dispatch("item/completed", final);
+    dispatch("item/completed", { ...liveNotice, id: "notice-after-answer", text: "仍在同步进度" });
+    assert.throws(() => dispatch("item/started", { ...liveNotice, id: "invalid-question", questions: [] }), /缺少 itemId 或 questions/u);
+    assert.equal(events.find(event => event.type === "item.agentMessage.completed" && event.payload.itemId === liveNotice.id)?.payload.phase, "commentary");
+    assert.deepEqual(events.filter(event => event.type === "userInput.requested").map(event => event.payload.request.requestId), [question.id]);
+    handler({ method: "turn/completed", params: { threadId: "session-demo", turn: { id: "turn-engine", status: "completed" } } });
+    assert.deepEqual(await outcome, { value: { responseText: final.text }, error: null });
+    const snapshot = await harness.session.prepareAssistantTerminalEvents({ turnId, outcome: "completed" });
+    assert.equal(snapshot.latestAssistantText, final.text);
+    assert.deepEqual(snapshot.events.flatMap(event => event.type === "item.agentMessage.completed"
+      ? [[event.payload.itemId, event.payload.phase, event.payload.text]] : []), [[recoveredNotice.id, "commentary", recoveredNotice.text]]);
+  } finally {
+    active.resolve({});
+    await outcome;
+  }
+});
+
+test("Codex 历史补齐对异步纯通知使用原回合的原生工具权限", async () => {
+  const notice = { type: "agentMessage", id: "notice-denied", delivery: "async", text: "核对中" };
+  const { session } = createSendHarness("session-demo", {
+    request: async method => {
+      assert.equal(method, "thread/read");
+      return { thread: { id: "session-demo", turns: [{ id: "turn-engine", status: "completed", items: [notice] }] } };
+    },
+  });
+  const turnId = "turn-denied-notice" as any;
+  const runtime = session as any;
+  runtime.assistantLifecycle.startTurn(turnId);
+  runtime.bindCodexTurn(turnId, "turn-engine");
+  runtime.nativeToolPolicyByClientTurnId.set(turnId, "deny");
+  runtime.currentProviderNativeToolPolicy = "allow";
+  await assert.rejects(session.prepareAssistantTerminalEvents({ turnId, outcome: "completed" }), /send_message_to_user_async/u);
+  assert.equal(runtime.assistantLifecycle.get(notice.id), null);
+});
+
+test("Codex 断线恢复仅展示具有有效消息 ID 的异步纯通知", () => {
+  const notice = { type: "agentMessage", delivery: "async", text: "正在核对" };
+  const outcome = extractCodexThreadReadRecoveryOutcome({
+    thread: {
+      id: "session-demo", status: "idle",
+      turns: [{ id: "turn-engine", status: "completed", items: [
+        { type: "agentMessage", id: "final", text: "核对完成", phase: "final_answer" },
+        { ...notice, id: 123 },
+        { ...notice, id: "notice" },
+      ] }],
+    },
+  }, { engineSessionId: "session-demo", engineTurnId: "turn-engine", reason: "test" });
+
+  assert.equal(outcome.kind, "completed");
+  assert.equal(outcome.responseText, "核对完成");
+  assert.deepEqual(outcome.assistantItems.map(item => item.itemId), ["final", "notice"]);
 });
 
 test("CodexAppServerThreadSession 已处理 completed 后 actual close 不覆盖成功", async (t) => {

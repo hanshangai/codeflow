@@ -155,6 +155,8 @@ export class CodexAppServerWorkspace {
   private readonly inFlightRecoveryRequests = new Map<string, Promise<unknown>>();
   private readonly threadHandlers = new Map<string, ThreadHandlerRegistration>();
   private readonly faultedChildren = new WeakSet<ChildProcessWithoutNullStreams>();
+  /** 回收请求可能早于实际退出完成，等原进程退出后才交付回合失败。 */
+  private pendingHandlerFaultExit: { child: ChildProcessWithoutNullStreams; error: CodexAppServerRuntimeError } | null = null;
   private readonly outputReaders = new Map<ChildProcessWithoutNullStreams, { stdout: CodexAppServerProtocolReader; stderr: CodexAppServerProtocolReader; closing?: Promise<void> }>();
 
   constructor(
@@ -199,7 +201,7 @@ export class CodexAppServerWorkspace {
   /** 确保 app-server 已启动并完成 initialize/initialized。 */
   async ensureStarted(): Promise<void> {
     if (this.terminationFailure) throw this.terminationFailure;
-    if (this.termination) {
+    if (this.termination || this.pendingHandlerFaultExit) {
       throw createCodexAppServerError(
         "codex_app_server_closed",
         "Codex app-server process tree termination is in progress",
@@ -233,6 +235,7 @@ export class CodexAppServerWorkspace {
     return this.releaseRequested
       && this.child == null
       && this.termination == null
+      && this.pendingHandlerFaultExit == null
       && (this.terminationFailure == null || isEngineWorkspaceLogFailure(this.terminationFailure));
   }
 
@@ -541,7 +544,7 @@ export class CodexAppServerWorkspace {
     // 显式释放即永久封存旧 Workspace；即使复用故障回收也不能再次拉起进程。
     this.releaseRequested = true;
     const activeTermination = this.termination;
-    if (activeTermination) return activeTermination.promise;
+    if (activeTermination) return this.confirmReleaseAfterTermination(activeTermination.promise);
     const child = this.child;
     if (!child) {
       return this.terminationFailure
@@ -564,7 +567,27 @@ export class CodexAppServerWorkspace {
       notifyThreads: true,
       reportFault: false,
     });
-    return termination;
+    return this.confirmReleaseAfterTermination(termination);
+  }
+
+  /** 显式释放复用进程树回收结果，并校验故障根进程确实退出。 */
+  private confirmReleaseAfterTermination(termination: Promise<void>): Promise<void> {
+    const pending = this.pendingHandlerFaultExit;
+    if (!pending) return termination;
+    return termination.then(() => {
+      const { child, error } = pending;
+      if (this.pendingHandlerFaultExit !== pending) return;
+      if (childHasExited(child)) {
+        this.confirmHandlerFaultExit(child, this.processGeneration, child.exitCode, child.signalCode);
+        return;
+      }
+      throw createCodexAppServerError(
+        "codex_app_server_process_tree_termination_failed",
+        "Codex app-server 根进程退出尚未确认，请重试重启。",
+        error.method,
+        { requestId: error.requestId, processGeneration: this.processGeneration, cause: error },
+      );
+    });
   }
 
   /** 按实际 CLI 命令构造环境并启动工作区唯一的 app-server。 */
@@ -699,6 +722,7 @@ export class CodexAppServerWorkspace {
         pid: child.pid, processGeneration, exitCode: code, signal,
       })); }
       catch (cause) { this.retainDiagnosticFailure(cause); }
+      this.confirmHandlerFaultExit(child, processGeneration, code, signal);
     });
     child.stdout.on("end", () => {
       void stdoutReader.end().then(() => stdoutReader.close(), () => stdoutReader.close()).catch(cause => this.retainDiagnosticFailure(cause));
@@ -893,14 +917,33 @@ export class CodexAppServerWorkspace {
         "codex_app_server_thread_handler_error",
         `Codex app-server thread handler failed: threadId=${threadId}, method=${method}`,
         method,
+        { requestId: `codex-app-server:${sourceChild.pid ?? "unknown"}:${sourceGeneration}:handler`, processGeneration: sourceGeneration, cause },
       );
-      Object.defineProperty(error, "cause", { value: cause, configurable: true });
+      this.pendingHandlerFaultExit = { child: sourceChild, error };
+      try {
+        logEngineInteraction("codex", this.opts.workspaceId, "process.thread_handler_fault", () => {
+          const params = msg.params as { turnId?: unknown; turn?: { id?: unknown }; item?: { type?: unknown; id?: unknown } } | undefined;
+          return {
+            code: error.code, requestId: error.requestId, pid: sourceChild.pid, processGeneration: sourceGeneration,
+            threadId: this.opts.localThreadId, engineThreadId: engineProtocolIdentifier(threadId),
+            turnId: engineProtocolIdentifier(params?.turnId ?? params?.turn?.id),
+            method: engineProtocolIdentifier(method), engineRequestId: engineProtocolIdentifier(msg.id),
+            itemType: engineProtocolIdentifier(params?.item?.type), itemId: engineProtocolIdentifier(params?.item?.id),
+            rootCause: engineDiagnosticCause(cause), locations: handlerFaultLocations(cause),
+          };
+        });
+      } catch (diagnosticError) {
+        this.retainDiagnosticFailure(new AggregateError([error, diagnosticError], "Codex 消息处理与调试日志均失败", { cause: error }));
+      }
       this.failWorkspace(error, {
         child: sourceChild,
         processGeneration: sourceGeneration,
         notifyThreads: true,
         killChild: true,
       });
+      if (childHasExited(sourceChild)) {
+        this.confirmHandlerFaultExit(sourceChild, sourceGeneration, sourceChild.exitCode, sourceChild.signalCode);
+      }
     }
   }
 
@@ -937,6 +980,7 @@ export class CodexAppServerWorkspace {
     code: number | null,
     signal: NodeJS.Signals | null,
   ): void {
+    this.confirmHandlerFaultExit(child, processGeneration, code, signal);
     const alreadyFaulted = this.faultedChildren.has(child);
     const isCurrent = this.child === child && this.processGeneration === processGeneration;
     if (!isCurrent) return;
@@ -964,6 +1008,25 @@ export class CodexAppServerWorkspace {
       notifyThreads: true,
       killChild: false,
     });
+  }
+
+  /** 故障通知先报告异常，根进程退出后再把退出事实交给原会话的收尾入口。 */
+  private confirmHandlerFaultExit(
+    child: ChildProcessWithoutNullStreams,
+    processGeneration: number,
+    exitCode: number | null,
+    signal: NodeJS.Signals | null,
+  ): void {
+    const pending = this.pendingHandlerFaultExit;
+    if (pending?.child !== child || this.processGeneration !== processGeneration || (exitCode == null && signal == null)) return;
+    this.pendingHandlerFaultExit = null;
+    if (!this.isTerminating(child, processGeneration)
+      && (!this.terminationFailure || isEngineWorkspaceLogFailure(this.terminationFailure))) {
+      this.clearCurrentProcess(child, processGeneration);
+    }
+    const error = pending.error;
+    error.processExit = { exitCode, signal, processGeneration, pid: child.pid };
+    this.notifyWorkspaceFaultThreads(error, child, processGeneration);
   }
 
   /** 同步收口 app-server 故障；需要时异步回收当前进程树并记录失败。 */
@@ -1047,28 +1110,35 @@ export class CodexAppServerWorkspace {
       this.timedOutPending.delete(requestId);
     }
 
-    if (opts.notifyThreads) {
-      const msg = buildCodexAppServerFaultMessage(error);
-      for (const registration of this.threadHandlers.values()) {
+    if (opts.notifyThreads) this.notifyWorkspaceFaultThreads(error, opts.child, opts.processGeneration);
+  }
+
+  /** 将同代故障或已确认退出事实投递给当前注册的会话。 */
+  private notifyWorkspaceFaultThreads(
+    error: CodexAppServerRuntimeError,
+    child: ChildProcessWithoutNullStreams | null,
+    processGeneration: number,
+  ): void {
+    const msg = buildCodexAppServerFaultMessage(error);
+    for (const registration of this.threadHandlers.values()) {
+      try {
+        registration.handler(msg);
+      } catch (handlerError) {
+        let failure: unknown = handlerError;
         try {
-          registration.handler(msg);
-        } catch (handlerError) {
-          let failure: unknown = handlerError;
-          try {
-            this.opts.onProcessFault?.({
-              code: error.code,
-              message: "Codex app-server fault handler failed",
-              method: error.method,
-              requestId: error.requestId,
-              cause: new AggregateError([error, handlerError], "Codex fault handler failed", { cause: error }),
-              pid: opts.child?.pid,
-              processGeneration: opts.processGeneration,
-              stream: error.stream,
-              phase: "fault-handler",
-            });
-          } catch (cause) { failure = new AggregateError([handlerError, cause], "Codex fault handler 与诊断均失败", { cause: handlerError }); }
-          this.retainDiagnosticFailure(failure);
-        }
+          this.opts.onProcessFault?.({
+            code: error.code,
+            message: "Codex app-server fault handler failed",
+            method: error.method,
+            requestId: error.requestId,
+            cause: new AggregateError([error, handlerError], "Codex fault handler failed", { cause: error }),
+            pid: child?.pid,
+            processGeneration,
+            stream: error.stream,
+            phase: "fault-handler",
+          });
+        } catch (cause) { failure = new AggregateError([handlerError, cause], "Codex fault handler 与诊断均失败", { cause: handlerError }); }
+        this.retainDiagnosticFailure(failure);
       }
     }
   }
@@ -1150,7 +1220,8 @@ export class CodexAppServerWorkspace {
         if (this.termination?.promise === operation) {
           this.termination = null;
           if (!isEngineWorkspaceLogFailure(this.terminationFailure)) this.terminationFailure = null;
-          this.clearCurrentProcess(child, processGeneration);
+          // 回收辅助程序可能早于根进程的退出事件返回，保留原句柄供确认或重试。
+          if (this.pendingHandlerFaultExit?.child !== child) this.clearCurrentProcess(child, processGeneration);
         }
         if (!operationSettled) {
           operationSettled = true;
@@ -1280,6 +1351,13 @@ export class CodexAppServerWorkspace {
     } catch (cause) { return this.retainDiagnosticFailure(new AggregateError([failure, cause], "Codex 进程回收和诊断均失败", { cause: failure })); }
     return failure instanceof Error ? failure : new Error("Codex process termination failed", { cause: failure });
   }
+}
+
+/** 调试日志只保留标准栈帧中的源码文件名和行列号。 */
+function handlerFaultLocations(cause: unknown): string[] {
+  const stack = engineDiagnosticField(cause, "stack");
+  if (typeof stack !== "string") return [];
+  return stack.split("\n", 6).slice(1).flatMap(frame => /^\s+at .*[/\\]([\w.-]+\.[cm]?[jt]s:\d+:\d+)\)?\r?$/.exec(frame)?.[1] ?? []);
 }
 
 /** 将普通异步终止器适配为同时描述调用结果与 helper 生命周期的句柄。 */

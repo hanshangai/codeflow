@@ -1,9 +1,10 @@
 import { normalizeAssistantMessagePhase, type AssistantLifecycleRecord } from "../assistantLifecycle.js";
+import { isCodexAsyncAgentNotice } from "./codexAppServerRequests.js";
 
 export type CodexRecoveredAssistantItem = Pick<
   AssistantLifecycleRecord,
   "itemId" | "engineMessageId" | "text" | "phase"
->;
+> & { asyncNotice?: true };
 
 export type CodexTurnRecoveryOutcome =
   | { kind: "completed"; responseText: string | null; assistantItems: CodexRecoveredAssistantItem[] }
@@ -58,19 +59,24 @@ export function extractCodexThreadReadRecoveryOutcome(
   return { kind: "pending" };
 }
 
+/** 恢复结果仍取普通助手正文，进度通知单独展示。 */
 function extractLatestAssistantText(turn: any): string | null {
-  const assistant = extractAssistantItems(turn).at(-1) ?? null;
+  const assistant = extractAssistantItems(turn, { includeAsyncNotices: false }).at(-1) ?? null;
   const text = assistant ? String((assistant as any).text ?? "").trim() : "";
   return text || null;
 }
 
-/** 仅补偿普通助手正文；异步问题由结构化交互事件展示。 */
-export function extractAssistantItems(turn: any): CodexRecoveredAssistantItem[] {
+/** 提取可展示的助手正文与纯通知，结构化问答由原交互入口补齐。 */
+export function extractAssistantItems(
+  turn: any,
+  { includeAsyncNotices = true }: { includeAsyncNotices?: boolean } = {},
+): CodexRecoveredAssistantItem[] {
   const items = Array.isArray(turn?.items) ? (turn.items as any[]) : [];
   const out: CodexRecoveredAssistantItem[] = [];
   for (const item of items) {
     if (String(item?.type ?? "").trim() !== "agentMessage") continue;
-    if (item.delivery === "async") continue;
+    const notice = isCodexAsyncAgentNotice(item);
+    if (item.delivery === "async" && (!notice || !includeAsyncNotices)) continue;
     const itemId = String(item?.id ?? "").trim();
     const text = String(item?.text ?? "");
     if (!itemId || !text.trim()) continue;
@@ -78,7 +84,8 @@ export function extractAssistantItems(turn: any): CodexRecoveredAssistantItem[] 
       itemId,
       engineMessageId: itemId,
       text,
-      phase: normalizeAssistantMessagePhase(item?.phase),
+      phase: notice ? "commentary" : normalizeAssistantMessagePhase(item?.phase),
+      ...(notice ? { asyncNotice: true } : {}),
     });
   }
   return out;

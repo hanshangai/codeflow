@@ -928,8 +928,10 @@ export class CodexAppServerThreadSession implements ThreadEngineSession {
     if (input.outcome === "completed" && this.sessionId && !this.disposed) {
       const snapshot = await this.readTerminalItemsFromThreadRead(input.turnId);
       const nativeToolPolicy = this.nativeToolPolicyByClientTurnId.get(input.turnId) ?? this.currentProviderNativeToolPolicy;
-      if (snapshot.userInputRequests.length && !providerNativeInteractionToolsAllowed(nativeToolPolicy)) {
-        throw new Error(buildProviderNativeToolDenyMessage("codex", "request_user_input_async"));
+      if (!providerNativeInteractionToolsAllowed(nativeToolPolicy)) {
+        const asyncTool = snapshot.userInputRequests.length ? "request_user_input_async"
+          : snapshot.assistantItems.some(item => item.asyncNotice) ? "send_message_to_user_async" : null;
+        if (asyncTool) throw new Error(buildProviderNativeToolDenyMessage("codex", asyncTool));
       }
       for (const request of snapshot.userInputRequests) {
         events.push({ ts: Date.now(), workspaceId: this.opts.workspaceId, threadId: this.opts.threadId as any,
@@ -996,16 +998,18 @@ export class CodexAppServerThreadSession implements ThreadEngineSession {
     };
   }
 
+  /** 异步通知按 provider ID 对账。普通正文沿用旧快照的文本关联。 */
   private resolveAssistantSnapshotRecord(
     turnId: TurnId,
     item: {
       itemId: string;
       text: string;
       phase?: AssistantMessagePhase;
+      asyncNotice?: true;
     },
   ): AssistantLifecycleRecord | null {
     const direct = this.assistantLifecycle.get(item.itemId);
-    if (direct) return direct;
+    if (direct || item.asyncNotice) return direct;
 
     const normalizedSnapshotText = normalizeAssistantReconcileText(item.text);
     if (!normalizedSnapshotText) return null;

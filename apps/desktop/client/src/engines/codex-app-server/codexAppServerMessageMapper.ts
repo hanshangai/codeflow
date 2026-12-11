@@ -4,7 +4,7 @@ import type { ConversationEmitFn } from "../threadSession.js";
 import { normalizeAssistantMessagePhase } from "../assistantLifecycle.js";
 import { createToolPresentation } from "../tool-presentation.js";
 import type { CodexAppServerMessage } from "./codexAppServerWorkspace.js";
-import { buildAsyncUserInputRequest } from "./codexAppServerRequests.js";
+import { buildAsyncUserInputRequest, isCodexAsyncAgentNotice } from "./codexAppServerRequests.js";
 
 export type ActiveTurnLike = {
   clientTurnId: TurnId;
@@ -259,15 +259,15 @@ export function applyCodexAppServerMessage(opts: {
     const item = ((params as any).item ?? null) as Record<string, unknown> | null;
     const itemId = String((item as any)?.id ?? "").trim();
     const itemType = String((item as any)?.type ?? "tool");
-    if (!itemId) return;
     const asyncRequest = buildAsyncUserInputRequest({ item, workspaceId: opts.workspaceId, threadId: opts.threadId,
       turnId: opts.getActiveTurn()?.clientTurnId ?? null });
+    if (!itemId) return;
     if (asyncRequest) {
       emitEvent(opts, { type: "userInput.requested", payload: { request: asyncRequest } });
       return;
     }
     if (itemType === "agentMessage") {
-      opts.ensureAssistantMessage(itemId, normalizeAssistantMessagePhase((item as any)?.phase));
+      opts.ensureAssistantMessage(itemId, isCodexAsyncAgentNotice(item) ? "commentary" : normalizeAssistantMessagePhase(item?.phase));
       return;
     }
     // 非 tool item：由更专门的事件处理（避免在 Web 侧出现“userMessage/reasoning 也被当成 tool 卡片”）。
@@ -302,7 +302,7 @@ export function applyCodexAppServerMessage(opts: {
       return;
     }
     if (itemType === "agentMessage" && itemId) {
-      const phase = normalizeAssistantMessagePhase((item as any)?.phase);
+      const phase = isCodexAsyncAgentNotice(item) ? "commentary" : normalizeAssistantMessagePhase(item?.phase);
       const assistant = opts.ensureAssistantMessage(itemId, phase);
       if (!assistant) return;
       const fullText = String((item as any)?.text ?? assistant.text ?? "");

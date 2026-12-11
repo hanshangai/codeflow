@@ -1481,11 +1481,15 @@ test("thread handler 异常只故障化当前 workspace，不逃出 stdout 分�
   await assert.rejects((fixture.workspace as any).termination.promise, /引擎工作区诊断或固定日志失败/);
 
   assert.equal(fixture.child.killCount, 1);
-  assert.equal(fixture.workspace.isRunning(), false);
+  assert.equal(fixture.workspace.isRunning(), true);
   assert.equal(failingHandlerCalls, 2);
   assert.equal(siblingFaultCount, 1);
   assert.equal(fixture.processFaults[0]?.code, "codex_app_server_thread_handler_error");
   assert.equal(fixture.processFaults[0]?.method, "turn/started");
   assert.match(fixture.processFaults[0]?.message ?? "", /threadId=provider-thread-failing/);
   assert.match(fixture.processFaults[0]?.message ?? "", /method=turn\/started/);
+  fixture.child.exitCode = 1;
+  (fixture.workspace as any).handleChildClose(fixture.child, 1, 1, null);
+  assert.equal(fixture.workspace.isRunning(), false);
+  assert.equal(siblingFaultCount, 2);
 });

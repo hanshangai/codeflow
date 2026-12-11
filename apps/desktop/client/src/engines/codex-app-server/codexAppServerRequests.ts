@@ -1,6 +1,13 @@
 import type { RequestUserInputQuestion, RequestUserInputRequest, TurnId, WorkspaceId } from "@codeflowai/shared";
 
-/** 只识别 provider 明确标记的异步问题；错误结构中止映射，不伪造普通消息。 */
+/** Provider 用没有 questions 的异步文本消息发送纯通知。 */
+export function isCodexAsyncAgentNotice(item: Record<string, unknown> | null): boolean {
+  return item?.type === "agentMessage" && item.delivery === "async"
+    && typeof item.id === "string" && item.id.trim() !== ""
+    && item.questions == null && typeof item.text === "string";
+}
+
+/** 识别结构化异步问答，错误结构中止映射。 */
 export function buildAsyncUserInputRequest(opts: {
   item: Record<string, unknown> | null;
   workspaceId: WorkspaceId;
@@ -9,6 +16,7 @@ export function buildAsyncUserInputRequest(opts: {
 }): RequestUserInputRequest | null {
   const item = opts.item;
   if (item?.type !== "agentMessage" || item.delivery !== "async") return null;
+  if (isCodexAsyncAgentNotice(item)) return null;
   if (typeof item.id !== "string" || !item.id.trim() || !Array.isArray(item.questions) || !item.questions.length) {
     throw new Error("Codex 异步问题缺少 itemId 或 questions");
   }
