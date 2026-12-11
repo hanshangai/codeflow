@@ -262,11 +262,6 @@ FunctionEnd
 
 ; Persist bounded NSIS diagnostics and exact conflicting roots; logging failure is a distinct failed install.
 Function D16FailInstallation
-  StrCpy $d16UpgradeSavedCause $d16InstallCause
-  Push $d16InstallNativeError
-  Call D16RestoreUpgrade
-  Pop $d16InstallNativeError
-  StrCpy $d16InstallCause $d16UpgradeSavedCause
   ${If} $d16InstallNativeError == ""
     StrCpy $d16InstallNativeError 0
   ${EndIf}
@@ -280,7 +275,7 @@ Function D16FailInstallation
   IfErrors diagnostic_failed
   FileOpen $1 "$d16InstallLog" w
   IfErrors diagnostic_failed
-  FileWrite $1 '{"errorCode":"$d16InstallErrorCode","requestId":"$d16InstallRequestId","appId":"ai.codeflow.codeflowai","stage":"$d16InstallStage","rootCause":"$d16InstallCause","recoveryRootCause":"$d16UpgradeFailure","exitCode":$d16InstallExitCode,"win32Error":$d16InstallNativeError,"registryRoot":'
+  FileWrite $1 '{"errorCode":"$d16InstallErrorCode","requestId":"$d16InstallRequestId","appId":"ai.codeflow.codeflowai","stage":"$d16InstallStage","rootCause":"$d16InstallCause","exitCode":$d16InstallExitCode,"win32Error":$d16InstallNativeError,"registryRoot":'
   IfErrors diagnostic_close_failed
   StrCpy $d16InstallDiagnosticValue $d16UpgradeRegistryRoot
   Call D16WriteDiagnosticString
@@ -308,8 +303,6 @@ Function D16FailInstallation
   SetErrorLevel 1
   ${If} $d16InstallCause == "GRACEFUL_CLOSE_TIMEOUT"
     MessageBox MB_ICONSTOP|MB_OK "升级准备超时，请手工关闭仍在运行的会话并正常退出 CodeFlow 后重新安装（$d16InstallRequestId）。日志：$d16InstallLog" /SD IDOK
-  ${ElseIf} $d16InstallCause == "LEGACY_INSTALL_COMPLETION_UNCONFIRMED"
-    MessageBox MB_ICONSTOP|MB_OK "无法确认上一次安装是否完成，本次安装已停止。请保留当前安装目录和日志以便排查（$d16InstallRequestId）。日志：$d16InstallLog" /SD IDOK
   ${Else}
     MessageBox MB_ICONSTOP|MB_OK "CodeFlow 安装失败（$d16InstallRequestId）。日志：$d16InstallLog" /SD IDOK
   ${EndIf}
@@ -373,17 +366,7 @@ Function D16RecordInstallation
     System::Call 'kernel32::CloseHandle(p $d16InstallMarkerHandle) i.r0'
     Goto marker_path_invalid
   marker_create:
-    ${If} $d16UpgradeState == publishing
-      ; Recovery reuses the transaction's marker and removes a partial write before retrying.
-      StrCpy $d16InstallMarkerTemporary "$d16UpgradeBackup\completion.tmp"
-      StrCpy $d16UpgradeMode remove
-      StrCpy $d16UpgradeExpectedType 0
-      StrCpy $d16UpgradePath $d16InstallMarkerTemporary
-      Call D16UpgradeWalk
-      StrCmp $d16UpgradeFailure "" 0 marker_write_failed
-    ${Else}
-      StrCpy $d16InstallMarkerTemporary "$INSTDIR\installation-completed.ini.$d16InstallRequestId.tmp"
-    ${EndIf}
+    StrCpy $d16InstallMarkerTemporary "$INSTDIR\installation-completed.ini.$d16InstallRequestId.tmp"
     System::Call 'kernel32::CreateFileW(w "$d16InstallMarkerTemporary", i 0x40000000, i 0, p 0, i 1, i 0x00200080, p 0) p.s ?e'
     Pop $d16InstallNativeError
     Pop $d16InstallMarkerHandle

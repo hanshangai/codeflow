@@ -214,14 +214,21 @@ RMDir /r "$LOCALAPPDATA\\${packageName}-updater"`);
     const target = path.join(installDirectory, relative); await fs.mkdir(path.dirname(target), { recursive: true }); await fs.writeFile(target, "obsolete", "ascii");
   }
   await fs.writeFile(path.join(installDirectory, "unknown-user-file.txt"), "保留账号身份配置任务", "utf8");
+  const legacySnapshot = path.join(installDirectory, ".codeflow-install-previous");
+  const legacyJournal = "[upgrade]\r\nschema=1\r\nstate=ready\r\nrequestId=nsis-install-16904-1010301125\r\n";
+  await fs.mkdir(legacySnapshot);
+  await fs.writeFile(path.join(legacySnapshot, "transaction.ini"), legacyJournal, "ascii");
   const seed = await nativeFixture("seed-registry", `WriteRegStr HKCU "${installKey}" InstallLocation "${installDirectory}"
 WriteRegStr HKCU "${installKey}" KeepShortcuts "true"
 WriteRegStr HKCU "${installKey}" ShortcutName "${shortcutName}"
 CreateShortCut "$SMPROGRAMS\\${shortcutName}.lnk" "${path.join(installDirectory, "CodeFlowAI.exe")}"
 WriteRegStr HKCU "${uninstallKey}" UninstallString '$\\"${path.join(installDirectory, "Uninstall CodeFlowAI.exe")}$\\" /currentuser'`);
   assert.equal((await execute(seed, [])).code, 0);
+  const upgradeStartedAt = performance.now();
   const upgrade = await execute(artifacts.find(file => file.endsWith(".exe"))!, ["/S", "/currentuser", `/D=${installDirectory}`]);
   assert.equal(upgrade.code, 0, upgrade.output);
+  t.diagnostic(`Windows installer overwrite elapsedMs=${Math.round(performance.now() - upgradeStartedAt)}`);
+  assert.equal(await fs.readFile(path.join(legacySnapshot, "transaction.ini"), "ascii"), legacyJournal);
   await assert.rejects(fs.access(sentinel), { code: "ENOENT" });
   await assert.rejects(fs.access(path.join(installDirectory, "shells/old")), { code: "ENOENT" });
   await assert.rejects(fs.access(path.join(installDirectory, "resources/obsolete.txt")), { code: "ENOENT" });
