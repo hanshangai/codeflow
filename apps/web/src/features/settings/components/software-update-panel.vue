@@ -699,7 +699,7 @@ watch(() => [configStore.serverWsOrigin, configStore.sessionToken, configStore.u
             </template>
           </div>
 
-          <a-alert v-if="!item.pending && item.error" type="warning" show-icon :message="formatCliProbeError(item.error, item.installed)" :title="item.error" />
+          <a-alert v-if="!item.pending && item.error" type="warning" show-icon :message="formatCliProbeError(item.error, item.installed)" />
 
           <div v-if="!compact && !item.pending && engineKeyNotice(item)" class="swupd__key-notice">
             <span>{{ engineKeyNotice(item) }}</span>
