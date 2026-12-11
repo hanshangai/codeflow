@@ -2,6 +2,7 @@
 import { computed } from "vue";
 import { ReloadOutlined, PoweroffOutlined } from "@ant-design/icons-vue";
 import type { ManagedServiceSnapshot } from "@codeflowai/shared";
+import { isManagedServiceFailure, managedServiceStateDescription, managedServiceStatusLabel } from "../managedServicePresentation";
 
 defineOptions({ name: "ManagedServicesModal" });
 
@@ -40,29 +41,14 @@ function canStop(item: ManagedServiceSnapshot | null): boolean {
   return !props.disabled && item.stopSupported !== false && item.status !== "stopped" && item.status !== "exited";
 }
 
-function statusLabel(status: ManagedServiceSnapshot["status"]): string {
-  switch (status) {
-    case "starting":
-      return "启动中";
-    case "ready":
-      return "运行中";
-    case "exited":
-      return "已退出";
-    case "stopped":
-      return "已停止";
-    default:
-      return status;
-  }
-}
-
-function statusColor(status: ManagedServiceSnapshot["status"]): string {
-  switch (status) {
+/** 区分运行、启动和失败状态的标签颜色。 */
+function statusColor(item: ManagedServiceSnapshot): string {
+  if (isManagedServiceFailure(item)) return "error";
+  switch (item.status) {
     case "ready":
       return "success";
     case "starting":
       return "processing";
-    case "exited":
-      return "error";
     default:
       return "default";
   }
@@ -90,23 +76,6 @@ function formatTime(ts: number | null): string {
   });
 }
 
-function stateDescription(item: ManagedServiceSnapshot | null): string {
-  if (!item) return "-";
-  const readySummary = String(item.readySummary ?? "").trim();
-  if (readySummary) {
-    const normalized = readySummary.toLowerCase();
-    if (normalized === "starting") return "等待就绪中";
-    if (normalized === "ready") return "已可用";
-    if (normalized === "stopped") return "已停止";
-    if (normalized === "exited") return "已退出";
-    return readySummary;
-  }
-  if (item.status === "starting") return "等待就绪中";
-  if (item.status === "ready") return "已可用";
-  if (item.status === "exited") return "进程已退出";
-  return "进程已停止";
-}
-
 function sourceLabel(item: ManagedServiceSnapshot | null): string {
   if (!item) return "平台";
   return item.source === "engine" ? "引擎" : "平台";
@@ -132,8 +101,8 @@ function sourceLabel(item: ManagedServiceSnapshot | null): string {
             <a-tag color="blue" style="margin: 0">
               {{ sourceLabel(selectedService) }}
             </a-tag>
-            <a-tag :color="statusColor(selectedService.status)" style="margin: 0">
-              {{ statusLabel(selectedService.status) }}
+            <a-tag :color="statusColor(selectedService)" style="margin: 0">
+              {{ managedServiceStatusLabel(selectedService) }}
             </a-tag>
             <span v-if="selectedService.pid" class="svc-modal__meta">PID {{ selectedService.pid }}</span>
           </div>
@@ -184,7 +153,7 @@ function sourceLabel(item: ManagedServiceSnapshot | null): string {
         </div>
         <div class="svc-modal__fact">
           <span class="svc-modal__label">状态说明</span>
-          <span>{{ stateDescription(selectedService) }}</span>
+          <span>{{ managedServiceStateDescription(selectedService) }}</span>
         </div>
       </div>
     </template>

@@ -9,6 +9,12 @@ import {
   ReloadOutlined,
 } from "@ant-design/icons-vue";
 import type { ManagedServiceSnapshot } from "@codeflowai/shared";
+import {
+  isManagedServiceFailure,
+  managedServiceStateDescription,
+  managedServiceStatusLabel,
+  summarizeManagedServices,
+} from "../managedServicePresentation";
 
 defineOptions({ name: "ManagedServicesPanel" });
 
@@ -39,25 +45,24 @@ const rootEl = ref<HTMLElement | null>(null);
 const PANEL_SOURCE = "managed-services";
 const isToolbarMode = computed(() => props.mode === "toolbar");
 
-const readyCount = computed(() =>
-  props.items.filter((item) => item.status === "ready").length,
-);
-const startingCount = computed(() =>
-  props.items.filter((item) => item.status === "starting").length,
-);
-const activeCount = computed(() => readyCount.value + startingCount.value);
-const historyCount = computed(() => Math.max(0, props.items.length - activeCount.value));
-const totalCount = computed(() => activeCount.value);
+const counts = computed(() => summarizeManagedServices(props.items));
+const activeCount = computed(() => counts.value.ready + counts.value.starting);
+const failedCount = computed(() => counts.value.failed);
+/** 工具栏提示运行和失败数量，并说明当前操作。 */
+const toolbarTitle = computed(() => {
+  const failureSummary = failedCount.value ? ` · 失败 ${failedCount.value} 个` : "";
+  const action = props.expanded ? "收起" : "展开";
+  return `活动进程 ${activeCount.value} 个${failureSummary} · 点击${action}`;
+});
+/** 汇总当前进程与历史记录，失败计数由徽标展示。 */
 const headerSummary = computed(() => {
-  const total = props.items.length;
-  const active = activeCount.value;
-  const history = historyCount.value;
-  if (!total) return "暂无进程";
-  if (!active) return history ? `无运行进程 · 历史 ${history}` : "暂无进程";
-  if (readyCount.value === active) return history ? `运行 ${readyCount.value} · 历史 ${history}` : `运行 ${readyCount.value}`;
-  if (!readyCount.value) return history ? `启动中 ${startingCount.value} · 历史 ${history}` : `启动中 ${startingCount.value}`;
-  if (!startingCount.value) return history ? `运行 ${readyCount.value} · 历史 ${history}` : `运行 ${readyCount.value}`;
-  return history ? `运行 ${readyCount.value} · 启动中 ${startingCount.value} · 历史 ${history}` : `运行 ${readyCount.value} · 启动中 ${startingCount.value}`;
+  const { ready, starting, history } = counts.value;
+  const parts = [];
+  if (!activeCount.value) parts.push("无运行进程");
+  if (ready) parts.push(`运行 ${ready}`);
+  if (starting) parts.push(`启动中 ${starting}`);
+  if (history) parts.push(`历史 ${history}`);
+  return parts.join(" · ");
 });
 
 function toggleExpanded(): void {
@@ -85,29 +90,14 @@ function canStop(item: ManagedServiceSnapshot): boolean {
   return !props.disabled && item.stopSupported !== false && item.status !== "stopped" && item.status !== "exited";
 }
 
-function statusLabel(status: ManagedServiceSnapshot["status"]): string {
-  switch (status) {
-    case "starting":
-      return "启动中";
-    case "ready":
-      return "运行中";
-    case "exited":
-      return "已退出";
-    case "stopped":
-      return "已停止";
-    default:
-      return status;
-  }
-}
-
-function statusClass(status: ManagedServiceSnapshot["status"]): string {
-  switch (status) {
+/** 只有失败的进程使用错误色。 */
+function statusClass(item: ManagedServiceSnapshot): string {
+  if (isManagedServiceFailure(item)) return "svc-bar__status svc-bar__status--failed";
+  switch (item.status) {
     case "ready":
       return "svc-bar__status svc-bar__status--ready";
     case "starting":
       return "svc-bar__status svc-bar__status--starting";
-    case "exited":
-      return "svc-bar__status svc-bar__status--exited";
     default:
       return "svc-bar__status";
   }
@@ -127,22 +117,6 @@ function displayName(item: ManagedServiceSnapshot): string {
   const text = String(item.displayName ?? "").trim();
   if (text) return text;
   return item.serviceId;
-}
-
-function summarizeState(item: ManagedServiceSnapshot): string {
-  const readySummary = String(item.readySummary ?? "").trim();
-  if (readySummary) {
-    const normalized = readySummary.toLowerCase();
-    if (normalized === "starting") return "等待就绪中";
-    if (normalized === "ready") return "已可用";
-    if (normalized === "stopped") return "已停止";
-    if (normalized === "exited") return "已退出";
-    return readySummary;
-  }
-  if (item.status === "starting") return "等待就绪中";
-  if (item.status === "ready") return "已可用";
-  if (item.status === "exited") return "进程已退出";
-  return "进程已停止";
 }
 
 function sourceLabel(item: ManagedServiceSnapshot): string {
@@ -167,16 +141,17 @@ onBeforeUnmount(() => {
     class="fc-bar-wrap svc-bar-wrap"
     :class="{ 'fc-bar-wrap--expanded': props.expanded, 'fc-bar-wrap--toolbar': isToolbarMode }"
   >
-    <a-tooltip v-if="isToolbarMode" :title="`后台进程 ${totalCount} 个 · 点击${props.expanded ? '收起' : '展开'}`" placement="top">
+    <a-tooltip v-if="isToolbarMode" :title="toolbarTitle" placement="top">
       <button
         type="button"
         class="fc-bar__chip"
         :aria-expanded="props.expanded"
-        aria-label="切换进程"
+        :aria-label="failedCount ? `切换进程，失败 ${failedCount} 个` : '切换进程'"
         @click="toggleExpanded"
        data-analytics-event="managed_services_panel_toggle_expanded">
         <CloudServerOutlined class="fc-bar__chip-icon" :class="{ 'agent-icon-breathe': activeCount > 0 }" />
-        <span class="fc-bar__chip-count">{{ totalCount }}</span>
+        <span class="fc-bar__chip-count">{{ activeCount }}</span>
+        <a-badge v-if="failedCount" :count="failedCount" size="small" />
         <span v-if="props.expanded" class="fc-bar__chip-toggle">
           <CaretDownOutlined />
         </span>
@@ -198,7 +173,8 @@ onBeforeUnmount(() => {
         <CloudServerOutlined class="fc-bar__icon" />
         <span class="fc-bar__title">进程</span>
         <span class="fc-bar__summary">{{ headerSummary }}</span>
-        <span class="fc-bar__count">{{ totalCount }}</span>
+        <span class="fc-bar__count">{{ activeCount }}</span>
+        <a-badge v-if="failedCount && !isToolbarMode" :count="failedCount" size="small" :title="`失败 ${failedCount} 个`" />
         <span class="fc-bar__toggle"><CaretDownOutlined v-if="props.expanded" /><CaretUpOutlined v-else /></span>
       </div>
 
@@ -207,7 +183,7 @@ onBeforeUnmount(() => {
           <a-alert v-if="props.error" type="error" show-icon :message="props.error" style="margin-bottom: 8px" />
           <div class="svc-bar__list">
             <div v-for="item in props.items" :key="item.serviceId" class="svc-bar__row">
-              <span :class="statusClass(item.status)">{{ statusLabel(item.status) }}</span>
+              <span :class="statusClass(item)">{{ managedServiceStatusLabel(item) }}</span>
               <div class="svc-bar__service">
                 <button
                   type="button"
@@ -220,7 +196,10 @@ onBeforeUnmount(() => {
                 <span class="svc-bar__source">{{ sourceLabel(item) }}</span>
               </div>
               <span class="svc-bar__command mono" :title="formatCommand(item)">{{ summarizeCommand(item) }}</span>
-              <span class="svc-bar__summary-text" :title="summarizeState(item)">{{ summarizeState(item) }}</span>
+              <span
+                class="svc-bar__summary-text"
+                :title="managedServiceStateDescription(item)"
+              >{{ managedServiceStateDescription(item) }}</span>
               <span class="svc-bar__actions">
                 <a-tooltip title="查看命令">
                   <button type="button" class="fc-table__action svc-bar__icon-btn" @click.stop="emit('inspect', item.serviceId)" data-analytics-event="managed_services_panel_inspect">
@@ -374,7 +353,7 @@ onBeforeUnmount(() => {
   color: var(--app-accent, #1677ff);
 }
 
-.svc-bar__status--exited {
+.svc-bar__status--failed {
   background: color-mix(in srgb, var(--app-danger, #ff4d4f) 12%, transparent);
   color: #cf1322;
 }

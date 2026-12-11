@@ -3454,10 +3454,7 @@ async function continueThreadTurnWithManagedServices(
       if (stopped) throw Object.assign(new Error(`后台任务「${stopped.serviceId}」已中断`), {
         code: MANUAL_TURN_INTERRUPT_CODE, terminationKind: "manual_interrupt",
       });
-      const failed = tasks.find(task => task.exitCode !== 0);
-      if (failed) throw Object.assign(new Error(`后台任务「${failed.serviceId}」运行失败（${failed.exitSignal ?? failed.exitCode ?? "未取得退出状态"}）`), {
-        code: "MANAGED_TURN_TASK_FAILED", serviceId: failed.serviceId, phase: failed.progress?.phase,
-      });
+      // 进程退出结果由进程面板展示，回合仍负责确认任务已经收口。
       input.execution.assertNotCancelled();
       if (unconfirmedCodexProcesses.size) throw Object.assign(new Error("Codex 原生后台命令未报告退出。请在进程面板核查，后续后台任务使用「管理进程」启动。"), {
         code: "CODEX_BACKGROUND_TASK_UNCONFIRMED",
@@ -3541,6 +3538,7 @@ function buildManagedServiceDeveloperMessage(
       "当前会话额外提供一个平台动作，用来管理当前聊天窗口里持续存活的进程。",
       "一次性命令、读取文件、搜索代码这类普通动作，继续优先使用引擎原生能力。",
       monitorBackground ? "发布、打包、测试等长耗时有限任务，必须通过此托管入口启动，让当前回合持续报告进度并在完成后回报结果。标准输出和标准错误应保留到托管入口供进度监测，如需保存日志可同时复制输出。需要持续运行的服务使用就绪探针，确认就绪后交由“进程”面板管理。" : "",
+      monitorBackground ? "如实报告后台任务的退出结果。未取得退出结果时，明确说明验证尚未完成。" : "",
       "如果某个持续存活的本地进程需要被页面里的“进程”区统一查看、停止、跨刷新保留，或者用户明确要求使用页面里的“进程”能力，必须直接调用下面这个已注册的平台动作。",
       `已注册动作: ${tool.toolId}`,
       `显示名称: ${tool.alias || tool.name}`,

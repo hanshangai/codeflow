@@ -480,7 +480,7 @@ function setupSendInterruptRaceHarness(engine: "claude" | "codex" = "codex") {
 
 for (const engineName of ["claude", "codex"] as const) for (const stop of [false, true]) test(engineName + (stop
   ? " 模型返回后停止本轮后台任务，确认退出并仅记录一次中断"
-  : " 普通桌面会话在模型返回后等待真实后台任务，退出失败只回写一次终态"), { timeout: 10_000 }, async () => {
+  : " 普通桌面会话在模型返回后等待任务，非零退出保留任务失败并完成回合"), { timeout: 10_000 }, async () => {
   const h = setupSendInterruptRaceHarness(engineName);
   const scope = { workspaceId: WORKSPACE_ID, threadId: THREAD_ID, turnId: TURN_ID };
   const workspacePath = h.ctx.workspaces.get(WORKSPACE_ID)!;
@@ -500,6 +500,7 @@ for (const engineName of ["claude", "codex"] as const) for (const stop of [false
     assert.match(descriptor?.usageGuidance ?? "", /自动监测直至退出/u);
     assert.match(input.developerMessage ?? "", /长耗时有限任务.*托管入口启动/u);
     assert.match(input.developerMessage ?? "", /标准输出和标准错误.*托管入口/u);
+    assert.match(input.developerMessage ?? "", /未取得退出结果时.*验证尚未完成/u);
     const result = await input.executeHostTool({ toolId: "runtime.manageBackgroundService", accessMode: "current", toolInput: {
       action: "ensure", serviceId: "local-job", command: process.execPath,
       args: ["-e", "const fs=require('node:fs');setInterval(()=>{if(fs.existsSync('finish-job'))process.exit(4)},20);setTimeout(()=>process.exit(99),6000)"],
@@ -526,13 +527,19 @@ for (const engineName of ["claude", "codex"] as const) for (const stop of [false
       await waitForOrdinaryTurnExecution(h.ctx.sessions, scope);
     } else {
       fs.writeFileSync(path.join(workspacePath, "finish-job"), "", "utf8");
-      await assert.rejects(waitForOrdinaryTurnExecution(h.ctx.sessions, scope), { code: "MANAGED_TURN_TASK_FAILED" });
+      await waitForOrdinaryTurnExecution(h.ctx.sessions, scope);
+      const failedService = h.ctx.orchEngine.listManagedServicesForThread(THREAD_ID, { threadId: THREAD_ID, visible: false })
+        .find(item => item.serviceId === "local-job");
+      assert.equal(failedService?.status, "exited");
+      assert.equal(failedService?.exitCode, 4);
     }
     const events = h.db.conversationEvents.listByThread(THREAD_ID);
     assert.deepEqual(taskActivity, [false, true, false]);
-    assert.equal(events.filter(item => item.type === "turn.completed").length, 0);
-    assert.deepEqual(events.filter(item => item.type === "turn.error").map(item => item.payload.code), [stop ? MANUAL_TURN_INTERRUPT_CODE : "MANAGED_TURN_TASK_FAILED"]);
+    assert.equal(events.filter(item => item.type === "turn.completed").length, stop ? 0 : 1);
+    assert.deepEqual(events.filter(item => item.type === "turn.error").map(item => item.payload.code),
+      stop ? [MANUAL_TURN_INTERRUPT_CODE] : []);
     assert.equal(h.queueTerminals.length, 1);
+    assert.equal(h.queueTerminals[0]?.outcome, stop ? "error" : "completed");
   } finally {
     await engine.disposeManagedServices();
     h.cleanup();
