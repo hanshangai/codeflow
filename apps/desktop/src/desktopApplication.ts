@@ -1842,7 +1842,11 @@ export function createDesktopApplication(input: {
         let installerOpened = false;
         operation = "updating";
         try {
-          const discovery = await discoverUpdatesInternal({ requestId });
+          /** 发布资格复核与本地包校验互不依赖，失败都不会进入会话停机。 */
+          const [discovery] = await Promise.all([
+            discoverUpdatesInternal({ requestId }),
+            verifyCombinedInstallerFile(prepared.file, prepared.installer),
+          ]);
           const current = discovery.combined?.installer;
           if (!current || Object.keys(prepared.installer).some(key =>
             current[key as keyof CombinedDesktopInstaller] !== prepared.installer[key as keyof CombinedDesktopInstaller])) {
@@ -1850,7 +1854,6 @@ export function createDesktopApplication(input: {
             throw Object.assign(new Error("DESKTOP_COMBINED_INSTALLER_CHANGED"), { code: "DESKTOP_COMBINED_INSTALLER_CHANGED", requestId });
           }
           verifyCombinedManifests(discovery, requestId);
-          await verifyCombinedInstallerFile(prepared.file, current);
           if (stoppingUpdates || !window) throw new Error("DESKTOP_RESTART_UNAVAILABLE");
           await stopSessionsForUpdate(currentRuntime);
           await currentRuntime.drain();

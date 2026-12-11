@@ -104,7 +104,8 @@ const presentation = computed<DesktopUpdateOutcome>(() => {
   if (error.value || snapshotError.value) return outcome.value!;
   if (restarting.value && restartDelayed.value) return { tone: "warning", title: "重启更新尚未完成",
     detail: "暂未确认应用已重启。可以关闭此提示，原更新请求仍在处理中，请勿重复启动更新。" };
-  if (restarting.value && details.value?.combined) return { tone: "info", title: "正在打开安装包", detail: "正在重新核对安装包，请稍候。" };
+  if (restarting.value && details.value?.combined) return { tone: "info", title: "正在退出并打开安装包",
+    detail: "正在停止后台任务并启动安装程序，应用即将关闭，请稍候。" };
   if (restarting.value) return { tone: "info", title: "正在重启更新", detail: "应用将关闭并重新启动，请稍候。" };
   const result = outcome.value;
   return result.title === "当前已是最新版本" ? { ...result, detail: `当前版本 ${currentVersion.value}` } : result;
@@ -113,7 +114,8 @@ const presentation = computed<DesktopUpdateOutcome>(() => {
 /** 每种结果只突出一个下一步；准备完成前不提供重启操作。 */
 const primaryAction = computed(() => {
   if (restarting.value && restartDelayed.value) return { kind: "close" as const, label: "关闭提示", disabled: false };
-  if (restarting.value) return { kind: "restart" as const, label: "正在重启…", disabled: true };
+  if (restarting.value) return { kind: "restart" as const,
+    label: details.value?.combined ? "正在退出…" : "正在重启…", disabled: true };
   if (error.value || snapshotError.value) {
     if (!snapshotError.value && prepared.value && capabilities.restart) return { kind: "restart" as const,
       label: details.value?.combined ? "打开安装包" : "重启并更新", disabled: restartDisabled.value };
@@ -277,7 +279,6 @@ async function restart(): Promise<void> {
   restartTimer = setTimeout(() => { if (!disposed && owner === run) restartDelayed.value = true; }, 60_000);
   error.value = "";
   const combined = Boolean(details.value?.combined);
-  if (combined) open.value = false;
   try {
     await restartDesktopForUpdate();
     if (combined) await refreshSnapshots(owner);

@@ -70,17 +70,38 @@ test("升级提醒停止超时保留弹窗并提示手工关闭会话", async t 
   assert.deepEqual(f.toastErrors, ["升级准备未完成或等待超时，请手工关闭仍在运行的会话后重试。"]);
 });
 
-test("联合安装器请求开始时关闭提醒弹框，失败后恢复弹框", async t => {
+test("联合安装器请求开始时保留提醒弹框并显示退出中，失败后恢复操作", async t => {
   const f = fixture(t);
   let reject!: (cause: Error) => void;
   f.setRestart(() => new Promise<void>((_resolve, fail) => { reject = fail; }));
   f.bindings.applyNotice({ ...notice, combinedInstaller: true });
   const pending = f.bindings.updateNow();
-  assert.equal(f.bindings.open.value, false);
+  assert.equal(f.bindings.open.value, true);
+  assert.equal(f.bindings.restarting.value, true);
   reject(new Error("DESKTOP_UPDATE_SESSION_STOP_FAILED"));
   await pending;
   assert.equal(f.bindings.open.value, true);
+  assert.equal(f.bindings.restarting.value, false);
   assert.equal(f.toastErrors.length, 1);
+});
+
+test("退出等待过久允许关闭提醒弹框，迟到失败仍重新提示", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture(t);
+  let reject!: (cause: Error) => void;
+  f.setRestart(() => new Promise<void>((_resolve, fail) => { reject = fail; }));
+  f.bindings.applyNotice({ ...notice, combinedInstaller: true });
+  const pending = f.bindings.updateNow();
+  await f.bindings.close("later");
+  assert.equal(f.bindings.open.value, true);
+  t.mock.timers.tick(60_000);
+  assert.equal(f.bindings.restartDelayed.value, true);
+  await f.bindings.close("later");
+  assert.equal(f.bindings.open.value, false);
+  reject(new Error("INSTALLER_OPEN_FAILED"));
+  await pending;
+  assert.equal(f.bindings.open.value, true);
+  assert.equal(f.bindings.restartDelayed.value, false);
 });
 
 test("安装器等待期间到达的新版本提醒不会被旧请求失败覆盖", async t => {

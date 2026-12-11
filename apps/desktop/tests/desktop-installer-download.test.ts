@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { downloadAndOpenMacInstaller, type DesktopInstallerDownloadInput } from "../src/desktopInstallerDownload.js";
+import { downloadAndOpenMacInstaller, verifyCombinedInstallerFile, type CombinedDesktopInstaller, type DesktopInstallerDownloadInput } from "../src/desktopInstallerDownload.js";
 
 const sampleBytes = Buffer.from("fake-dmg-content", "utf8");
 const sampleSha256 = crypto.createHash("sha256").update(sampleBytes).digest("hex");
@@ -114,4 +114,47 @@ test("列表响应不是有效 JSON 时返回固定代码", async t => {
   await assert.rejects(downloadAndOpenMacInstaller({ serverOrigin: "https://codeflow.example", arch: "arm64", targetDir: root,
     fetchImpl: async () => new Response("<html>bad gateway</html>", { status: 200 }), openPath: async () => "" }),
   error => (error as { code?: string }).code === "DESKTOP_INSTALLER_LIST_INVALID");
+});
+
+/** 组合安装包只校验类型所需字段，摘要按实际内容生成。 */
+function combinedInstaller(bytes: Buffer): CombinedDesktopInstaller {
+  return { releaseId: "release-1", version: "1.2.3", shellVersion: "1.0.0", platform: "win32", arch: "x64",
+    fileName: "CodeFlowAI-Update.exe", size: bytes.length,
+    sha256: crypto.createHash("sha256").update(bytes).digest("hex"), archiveSha256: "a".repeat(64) };
+}
+
+test("已校验的安装包身份不变时复用校验结果，文件被替换后重新校验并拒绝", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "desktop-installer-combined-verify-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = path.join(root, "CodeFlowAI-Update.exe");
+  const installer = combinedInstaller(sampleBytes);
+  fs.writeFileSync(file, sampleBytes);
+  await verifyCombinedInstallerFile(file, installer);
+  await verifyCombinedInstallerFile(file, installer);
+
+  // 同名替换会改变 inode，缓存身份失效，必须按新内容重新计算摘要。
+  const tampered = Buffer.from(sampleBytes);
+  tampered[0] = tampered[0]! ^ 0xff;
+  const replacement = path.join(root, "replacement.exe");
+  fs.writeFileSync(replacement, tampered);
+  fs.renameSync(replacement, file);
+  await assert.rejects(verifyCombinedInstallerFile(file, installer),
+    error => (error as { code?: string }).code === "DESKTOP_INSTALLER_VERIFY_FAILED");
+});
+
+test("安装包原地改写后修改时间变化，同样重新校验并拒绝", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "desktop-installer-combined-rewrite-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = path.join(root, "CodeFlowAI-Update.exe");
+  const installer = combinedInstaller(sampleBytes);
+  fs.writeFileSync(file, sampleBytes);
+  await verifyCombinedInstallerFile(file, installer);
+
+  const tampered = Buffer.from(sampleBytes);
+  tampered[1] = tampered[1]! ^ 0xff;
+  fs.writeFileSync(file, tampered);
+  const changed = new Date(Date.now() + 5_000);
+  fs.utimesSync(file, changed, changed);
+  await assert.rejects(verifyCombinedInstallerFile(file, installer),
+    error => (error as { code?: string }).code === "DESKTOP_INSTALLER_VERIFY_FAILED");
 });

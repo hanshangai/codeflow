@@ -35,6 +35,28 @@ export type CombinedDesktopInstaller = {
 
 const DOWNLOAD_TIMEOUT_MS = 30 * 60_000;
 
+type VerifiedInstallerIdentity = { dev: number; ino: number; size: number; mtimeMs: number; sha256: string };
+/** 同一壳进程内已完整校验的文件身份；打开前复核命中时跳过整包重算。 */
+const verifiedInstallerFiles = new Map<string, VerifiedInstallerIdentity>();
+const VERIFIED_INSTALLER_CACHE_LIMIT = 8;
+
+/** 只缓存摘要与文件身份，不延长文件句柄；超出上限按插入顺序淘汰。 */
+function rememberVerifiedInstaller(file: string, installer: CombinedDesktopInstaller, stat: fs.Stats): void {
+  verifiedInstallerFiles.set(path.resolve(file), { dev: stat.dev, ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs, sha256: installer.sha256 });
+  while (verifiedInstallerFiles.size > VERIFIED_INSTALLER_CACHE_LIMIT) {
+    const oldest = verifiedInstallerFiles.keys().next().value;
+    if (oldest === undefined) break;
+    verifiedInstallerFiles.delete(oldest);
+  }
+}
+
+/** 文件身份与最近一次完整校验一致才复用结果；替换、大小或修改时间变化都会强制重新计算摘要。 */
+function matchesVerifiedInstaller(file: string, installer: CombinedDesktopInstaller, stat: fs.Stats): boolean {
+  const cached = verifiedInstallerFiles.get(path.resolve(file));
+  return Boolean(cached) && cached!.dev === stat.dev && cached!.ino === stat.ino
+    && cached!.size === stat.size && cached!.mtimeMs === stat.mtimeMs && cached!.sha256 === installer.sha256;
+}
+
 /** 失败必须带可检索代码；调用方保留原错误对象。 */
 function installerError(code: string, message = code): Error {
   return Object.assign(new Error(message), { code });
@@ -57,19 +79,21 @@ export function readCombinedDesktopInstaller(value: unknown, platform: string, a
   return item as CombinedDesktopInstaller;
 }
 
-/** 打开前检查本地文件的大小与摘要，拒绝符号链接。 */
+/** 打开前检查本地文件的大小与摘要，拒绝符号链接；身份未变时复用本进程已完成的全量校验。 */
 export async function verifyCombinedInstallerFile(file: string, installer: CombinedDesktopInstaller): Promise<void> {
   await assertDesktopStoragePath(file);
   const stat = await fsp.lstat(file);
   if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size !== installer.size) {
     throw installerError("DESKTOP_INSTALLER_VERIFY_FAILED");
   }
+  if (matchesVerifiedInstaller(file, installer, stat)) return;
   const hash = crypto.createHash("sha256");
   for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
   await assertDesktopStoragePath(file);
   const current = await fsp.lstat(file);
   if (hash.digest("hex") !== installer.sha256 || current.dev !== stat.dev || current.ino !== stat.ino
     || current.size !== stat.size || current.mtimeMs !== stat.mtimeMs) throw installerError("DESKTOP_INSTALLER_VERIFY_FAILED");
+  rememberVerifiedInstaller(file, installer, current);
 }
 
 /** 先写独占临时文件，完成大小与摘要校验后才提供本地安装入口。 */
@@ -123,6 +147,11 @@ export async function prepareCombinedInstaller(input: {
     signal?.throwIfAborted();
     await assertDesktopStoragePath(temporary);
     await fsp.rename(temporary, file);
+    // 仅记录正常文件身份供打开前复核；异常身份留给后续完整校验处理，不引入新的失败路径。
+    const finalStat = await fsp.lstat(file);
+    if (finalStat.isFile() && !finalStat.isSymbolicLink() && finalStat.nlink === 1 && finalStat.size === installer.size) {
+      rememberVerifiedInstaller(file, installer, finalStat);
+    }
     return file;
   } catch (error) {
     try { await fsp.rm(temporary, { force: true }); }

@@ -22,6 +22,8 @@ const capabilities = getDesktopUpdateCapabilities();
 const notice = activeDesktopUpdateNotice;
 const suppressSession = ref(false);
 const restarting = ref(false);
+const restartDelayed = ref(false);
+let restartTimer: ReturnType<typeof setTimeout> | null = null;
 let unsubscribe: (() => void) | null = null;
 let disposed = false;
 
@@ -55,8 +57,9 @@ function applyNotice(value: DesktopUpdateNotice): void {
   if (isNewNotice) trackProductEvent("update_notice_shown", { kind: noticeKind(value) });
 }
 
-/** 勾选复选框时，稍后与关闭都按本次运行抑制处理。 */
+/** 勾选复选框时，稍后与关闭都按本次运行抑制处理；退出进行中且未超时不允许关闭。 */
 async function close(action: "later" | "session"): Promise<void> {
+  if (restarting.value && !restartDelayed.value) return;
   const current = notice.value;
   const effective = action === "session" || suppressSession.value ? "session" : "later";
   if (current) trackProductEvent("update_notice_action", { action: effective === "session" ? "later_session" : "later" });
@@ -77,8 +80,10 @@ async function updateNow(): Promise<void> {
   const combined = current.combinedInstaller === true;
   const action = combined ? "open_installer" : "restart";
   trackProductEvent("update_notice_action", { action, status: "start" });
+  // 组合包打开前要停止会话并等待 Client 退出；保持弹框可见，避免主窗口长时间无反馈。
   restarting.value = true;
-  if (combined) hideDesktopUpdateNotice();
+  restartDelayed.value = false;
+  restartTimer = setTimeout(() => { restartTimer = null; restartDelayed.value = true; }, 60_000);
   try {
     await restartDesktopForUpdate();
     if (combined) hideDesktopUpdateNotice();
@@ -89,7 +94,11 @@ async function updateNow(): Promise<void> {
     report("restart_failed", error, current.releaseId, current.shellOnly === true);
     message.error(describeUserFacingError(error, combined ? "打开安装包失败，请重新检查更新。" : "重启更新失败，请稍后重试。"));
     trackProductEvent("update_notice_action", { action, status: "failed", error_code_group: "update_failed" });
-  } finally { restarting.value = false; }
+  } finally {
+    if (restartTimer) { clearTimeout(restartTimer); restartTimer = null; }
+    restartDelayed.value = false;
+    restarting.value = false;
+  }
 }
 
 /** macOS 壳按当前芯片下载安装包并打开；旧壳回落到下载页，勾选复选框同样生效。 */
@@ -132,6 +141,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   disposed = true;
+  if (restartTimer) { clearTimeout(restartTimer); restartTimer = null; }
   unsubscribe?.();
   unsubscribe = null;
 });
@@ -145,6 +155,8 @@ onBeforeUnmount(() => {
     :width="440"
     centered
     :mask-closable="false"
+    :closable="!restarting || restartDelayed"
+    :keyboard="!restarting || restartDelayed"
     @cancel="close('later')"
   >
     <div class="update-notice">
@@ -153,11 +165,17 @@ onBeforeUnmount(() => {
         {{ notice?.combinedInstaller ? "的完整安装包已下载，打开后按提示完成更新。" : notice?.shellOnly ? "已下载完成，请下载安装包手动安装。" : "已下载完成，重启应用后生效。" }}
       </p>
       <p v-if="notice?.currentVersion" class="update-notice__meta">当前版本 <strong>{{ notice.currentVersion }}</strong></p>
-      <a-checkbox v-model:checked="suppressSession">本次不再提醒</a-checkbox>
+      <p v-if="restartDelayed" class="update-notice__status update-notice__status--warning" role="status" aria-live="polite">
+        退出尚未完成。可以关闭此提示，更新请求仍在处理中，请勿重复启动更新。
+      </p>
+      <p v-else-if="restarting" class="update-notice__status" role="status" aria-live="polite">
+        {{ notice?.combinedInstaller ? "正在停止后台任务并启动安装程序，应用即将关闭，请稍候…" : "应用即将关闭并重新启动，请稍候…" }}
+      </p>
+      <a-checkbox v-if="!restarting" v-model:checked="suppressSession">本次不再提醒</a-checkbox>
       <div class="update-notice__actions">
-        <a-button :disabled="restarting" @click="close('later')" data-analytics-event="desktop_update_notice_modal_close_later">稍后提醒</a-button>
+        <a-button :disabled="restarting && !restartDelayed" @click="close('later')" data-analytics-event="desktop_update_notice_modal_close_later">稍后提醒</a-button>
         <a-button v-if="notice?.shellOnly" type="primary" @click="downloadInstaller" data-analytics-event="desktop_update_notice_modal_download_installer">下载安装包</a-button>
-        <a-button v-else type="primary" :loading="restarting" @click="updateNow" data-analytics-event="desktop_update_notice_modal_update_now">{{ restarting ? '正在应用更新…' : notice?.combinedInstaller ? '打开安装包' : '立即更新' }}</a-button>
+        <a-button v-else type="primary" :loading="restarting" @click="updateNow" data-analytics-event="desktop_update_notice_modal_update_now">{{ restarting ? (notice?.combinedInstaller ? '正在退出…' : '正在应用更新…') : notice?.combinedInstaller ? '打开安装包' : '立即更新' }}</a-button>
       </div>
     </div>
   </a-modal>
@@ -167,5 +185,7 @@ onBeforeUnmount(() => {
 .update-notice { display: grid; gap: 12px; }
 .update-notice__lead { margin: 0; color: var(--app-text, #1f2937); font-size: 14px; line-height: 1.6; }
 .update-notice__meta { margin: 0; color: var(--app-muted, #8b95a7); font-size: 12px; }
+.update-notice__status { margin: 0; color: var(--app-accent, #1677ff); font-size: 13px; line-height: 1.6; }
+.update-notice__status--warning { color: var(--app-warning, #d48806); }
 .update-notice__actions { display: flex; justify-content: flex-end; gap: 8px; }
 </style>
