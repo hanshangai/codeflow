@@ -26,7 +26,9 @@ import { isDesktopWorkspace } from "../../../services/desktop";
 import { copyToClipboard } from "../../../composables/useClipboard";
 import CommandBlock from "../../landing/components/CommandBlock.vue";
 import {
+  formatCliInstallError,
   formatCliInstallSize,
+  formatCliProbeError,
   isPrivateInstallMode,
   privateInstallActionLabel,
   privateInstallUpdateAvailable,
@@ -697,7 +699,7 @@ watch(() => [configStore.serverWsOrigin, configStore.sessionToken, configStore.u
             </template>
           </div>
 
-          <a-alert v-if="!item.pending && item.error" type="warning" show-icon :message="item.error" />
+          <a-alert v-if="!item.pending && item.error" type="warning" show-icon :message="formatCliProbeError(item.error, item.installed)" :title="item.error" />
 
           <div v-if="!compact && !item.pending && engineKeyNotice(item)" class="swupd__key-notice">
             <span>{{ engineKeyNotice(item) }}</span>
@@ -723,14 +725,14 @@ watch(() => [configStore.serverWsOrigin, configStore.sessionToken, configStore.u
         </a-tag>
       </div>
       <div v-if="lastResult.message" style="font-size: 12px; color: var(--app-muted)">提示：{{ lastResult.message }}</div>
-      <div v-if="lastResult.error" style="font-size: 12px; color: var(--app-muted)">错误：{{ lastResult.error }}</div>
+      <div v-if="lastResult.error" style="font-size: 12px; color: var(--app-muted)" :title="lastResult.error">错误：{{ formatCliInstallError(lastResult.error) }}</div>
       <div v-if="lastResult.attempts?.length" class="swupd__attempts">
         <div v-for="attempt in lastResult.attempts" :key="`${attempt.source}-${attempt.durationMs}`" class="swupd__attempt">
           <a-tag :color="attempt.success ? 'green' : 'red'">{{ attempt.success ? "成功" : "失败" }}</a-tag>
           <span>{{ installSourceLabel(attempt.source) }}</span>
           <span v-if="attempt.registry" class="mono">{{ attempt.registry }}</span>
           <span>{{ Math.round(attempt.durationMs / 1000) }}s</span>
-          <span v-if="attempt.error" class="swupd__attempt-error">{{ attempt.error }}</span>
+          <span v-if="attempt.error" class="swupd__attempt-error" :title="attempt.error">{{ formatCliInstallError(attempt.error) }}</span>
         </div>
       </div>
       <div v-if="lastResult.output" style="font-size: 11px; color: var(--app-muted); white-space: pre-wrap; max-height: 120px; overflow: auto; background: var(--app-panel-bg); border-radius: 6px; padding: 8px; font-family: monospace">{{ lastResult.output }}</div>

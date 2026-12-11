@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 import {
+  formatCliInstallError,
   formatCliInstallSize,
+  formatCliProbeError,
   isPrivateInstallMode,
   privateInstallActionLabel,
 } from "../src/features/settings/softwareInstallPresentation.ts";
@@ -61,4 +63,20 @@ test("private install panel allows repair and suppresses npm-global privilege gu
   assert.match(panelSource, /installRequiresPrivilege[\s\S]*?!isPrivateMode\.value/u);
   assert.match(panelSource, /!isPrivateMode\.value && looksLikePrivilegeError/u);
   assert.match(panelSource, /:disabled="[^"]*!isPrivateMode && item\.installed && !item\.updateAvailable\)/u);
+});
+
+test("raw CLI probe and private install timeout errors become actionable copy", () => {
+  assert.equal(
+    formatCliProbeError("'codex' 不是内部或外部命令，也不是可运行的程序或批处理文件。", false),
+    "未检测到 CLI，请点击右侧“安装”。",
+  );
+  assert.equal(formatCliProbeError("'codex' is not recognized as an internal or external command", false),
+    "未检测到 CLI，请点击右侧“安装”。");
+  assert.equal(formatCliProbeError("codex : 无法将“codex”项识别为 cmdlet、函数、脚本文件或可运行程序的名称。", false),
+    "未检测到 CLI，请点击右侧“安装”。");
+  assert.equal(formatCliProbeError("其它错误", true), "其它错误");
+  assert.match(
+    formatCliInstallError("安装到应用私有目录失败: PRIVATE_CLI_PROBE_FAILED: 执行 node_modules/@openai/codex/bin/codex.js --version 失败：timeout"),
+    /启动探测超时/u,
+  );
 });

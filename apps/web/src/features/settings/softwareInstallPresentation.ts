@@ -31,3 +31,24 @@ export function privateInstallUpdateAvailable(item: SoftwareUpdateStatus, privat
   return privateMode && Boolean(item.installed && item.currentVersion && item.latestVersion
     && compareNumericVersion(item.latestVersion, item.currentVersion) > 0);
 }
+
+const COMMAND_NOT_FOUND_ERROR = /不是内部或外部命令|无法将[\s\S]*识别为|无法识别|is not recognized as an internal or external command|command not found/iu;
+const PRIVATE_PROBE_TIMEOUT_ERROR = /PRIVATE_CLI_PROBE_FAILED[\s\S]*timeout/iu;
+
+/** 未安装时把系统级“命令找不到”翻译成可操作提示，避免直接把 shell 错误展示给用户。 */
+export function formatCliProbeError(error: string | null | undefined, installed: boolean): string {
+  const text = String(error ?? "").trim();
+  if (!text) return "";
+  if (!installed && COMMAND_NOT_FOUND_ERROR.test(text)) return "未检测到 CLI，请点击右侧“安装”。";
+  return text;
+}
+
+/** 私有运行时安装后的探测超时给出排查方向；原始错误由调用方放在 title 中保留。 */
+export function formatCliInstallError(error: string | null | undefined): string {
+  const text = String(error ?? "").trim();
+  if (!text) return "";
+  if (PRIVATE_PROBE_TIMEOUT_ERROR.test(text)) {
+    return "安装后启动探测超时。请重试安装；若仍失败，请检查安全软件是否拦截应用运行时目录。";
+  }
+  return text;
+}
