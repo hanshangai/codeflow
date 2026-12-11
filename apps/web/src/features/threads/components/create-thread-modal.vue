@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { message } from "ant-design-vue";
-import type { EngineType, ThreadGroupId } from "@codeflowai/shared";
+import { ENGINE_MODEL_PROVIDERS, type EngineType, type ThreadGroupId } from "@codeflowai/shared";
 
 defineOptions({ name: "CreateThreadModal" });
 
@@ -41,6 +41,30 @@ const title = ref("");
 const selectedGroupValue = ref<string>(UNGROUPED_GROUP_VALUE);
 const groupTouched = ref(false);
 const selectedEngineDisabledReason = computed(() => getEngineDisabledReason(engine.value));
+/** 供应商展示名保持简短；新增供应商回退到目录中的正式名称。 */
+const PROVIDER_DISPLAY_NAMES: Record<string, string> = {
+  anthropic: "Anthropic",
+  deepseek: "DeepSeek",
+  moonshot: "Kimi",
+  qwen: "Qwen",
+  zai: "GLM",
+  openai: "OpenAI GPT",
+};
+const ENGINE_PROVIDER_ORDER = ["anthropic", "deepseek", "moonshot", "zai", "qwen", "openai"];
+const engineProviderLabels = computed<string[]>(() =>
+  Object.values(ENGINE_MODEL_PROVIDERS)
+    .filter(provider => provider.engines.includes(engine.value))
+    .sort((left, right) => {
+      const leftIndex = ENGINE_PROVIDER_ORDER.indexOf(left.providerId);
+      const rightIndex = ENGINE_PROVIDER_ORDER.indexOf(right.providerId);
+      return (leftIndex === -1 ? ENGINE_PROVIDER_ORDER.length : leftIndex)
+        - (rightIndex === -1 ? ENGINE_PROVIDER_ORDER.length : rightIndex);
+    })
+    .map(provider => PROVIDER_DISPLAY_NAMES[provider.providerId] ?? provider.providerLabel),
+);
+const engineProviderHint = computed(() => engine.value === "codex"
+  ? "如需 DeepSeek、Kimi、GLM、Qwen，请选择 Claude 引擎。"
+  : "创建后可在输入框下方切换具体模型。");
 const groupSelectOptions = computed<ThreadGroupOption[]>(() => {
   return props.groupOptions?.length ? props.groupOptions : [{ label: "未分组", value: UNGROUPED_GROUP_VALUE }];
 });
@@ -149,6 +173,10 @@ function markGroupTouched(): void {
             <a-radio value="claude" :disabled="Boolean(getEngineDisabledReason('claude'))">Claude</a-radio>
           </a-radio-group>
         </div>
+        <div class="create-thread-modal__engine-help">
+          <div class="create-thread-modal__engine-providers">支持供应商：{{ engineProviderLabels.join("、") }}</div>
+          <div class="create-thread-modal__engine-hint">{{ engineProviderHint }}</div>
+        </div>
         <a-alert
           v-if="selectedEngineDisabledReason"
           type="warning"
@@ -202,6 +230,21 @@ function markGroupTouched(): void {
   flex: 0 0 auto;
   color: var(--app-text);
   font-size: 14px;
+}
+
+.create-thread-modal__engine-help {
+  display: grid;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--app-bg);
+  color: var(--app-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.create-thread-modal__engine-providers {
+  color: var(--app-text);
 }
 
 .create-thread-modal__form--h5 .create-thread-modal__engine-field {
