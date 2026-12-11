@@ -485,9 +485,8 @@ function cancelPreviewRequest(reason: AbortKind): void {
        data-analytics-event="file_changes_panel_toggle_expanded">
         <FileTextOutlined class="fc-bar__chip-icon" />
         <span class="fc-bar__chip-count">{{ props.items.length }}</span>
-        <span class="fc-bar__chip-toggle">
-          <CaretDownOutlined v-if="props.expanded" />
-          <CaretUpOutlined v-else />
+        <span v-if="props.expanded" class="fc-bar__chip-toggle">
+          <CaretDownOutlined />
         </span>
       </button>
     </a-tooltip>

@@ -35,6 +35,10 @@ test("file changes fullscreen modals also start below the desktop topbar", () =>
   assert.match(fileChangesSource, /calc\(100dvh - 44px\)/u);
 });
 
+test("file changes chip hides its caret until expanded", () => {
+  assert.match(fileChangesSource, /<span v-if="props\.expanded" class="fc-bar__chip-toggle">\s*<CaretDownOutlined \/>/u);
+});
+
 test("workflow artifact and node detail fullscreen modals stay below the desktop topbar", () => {
   assert.match(chatWorkflowSource, /chat-workflow__preview-modal--desktop-fullscreen/u);
   assert.match(chatWorkflowSource, /chat-workflow__node-detail-modal--desktop-fullscreen/u);
