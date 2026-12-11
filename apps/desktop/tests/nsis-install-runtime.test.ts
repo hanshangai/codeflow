@@ -136,7 +136,7 @@ Section
   Sleep ${kind === "running" || kind === "versioned-running" ? 20000 : 150}
   FileWrite $1 "closed-work$\\r$\\n"
   FileClose $1
-  SetErrorLevel ${kind === "success" || kind === "preflight" ? 0 : 7}
+  SetErrorLevel ${kind === "nonzero" ? 7 : 0}
 SectionEnd
 `);
     await fs.copyFile(executable, child, fs.constants.COPYFILE_EXCL);
@@ -172,7 +172,14 @@ SectionEnd
       : "kernel32::TerminateProcess(p $d16StopHandle,";
     assert.equal(source.split(anchor).length, 2, "fault must target exactly one real Windows boundary");
     nativeInclude = path.join(root, "fault-stop.nsh");
-    await fs.writeFile(nativeInclude, source.replace(anchor, anchor.replace(/p \$d16Stop(?:Snapshot|Handle)/u, "p 0")), { encoding: "utf8", flag: "wx" });
+    let faultSource = source.replace(anchor, anchor.replace(/p \$d16Stop(?:Snapshot|Handle)/u, "p 0"));
+    if (fault === "termination") {
+      // 安装只等待正常退出。这个夹具单独进入卸载使用的强制结束分支。
+      const entry = "Function ${D16_STOP_PREFIX}D16StopNativeProcesses";
+      assert.equal(source.split(entry).length, 2);
+      faultSource = faultSource.replace(entry, entry + "\n  StrCpy $d16StopGracefulOnly 0");
+    }
+    await fs.writeFile(nativeInclude, faultSource, { encoding: "utf8", flag: "wx" });
   }
   if (kind === "junction-root") {
     await fs.rename(app, path.join(root, "actual-app"));
@@ -311,7 +318,8 @@ FunctionEnd
   });
 }
 
-for (const scenario of ["deleted-target", "empty-target", "partial-target", "changed-root", "uninstaller-only"] as const)
+for (const scenario of ["deleted-target", "empty-target", "partial-target", "changed-root", "uninstaller-only",
+  "legacy-marker-matches", "legacy-marker-missing", "legacy-marker-differs"] as const)
 test(`原生安装完整写入程序和完成标记，不被历史登记阻断：${scenario}`, { skip }, async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "nsis-fresh-install-"));
   const app = path.join(root, "app"), previous = path.join(root, "previous"), payload = path.join(root, "payload");
@@ -328,16 +336,47 @@ test(`原生安装完整写入程序和完成标记，不被历史登记阻断�
     await fs.writeFile(path.join(app, "CodeFlowAI.exe"), "broken old launcher", "ascii");
     await fs.writeFile(path.join(app, "user-data.txt"), "preserve user data", "ascii");
   }
+  const legacyRequest = "nsis-install-123-456";
+  const legacyJournal = "[upgrade]\r\nschema=1\r\nstate=ready\r\nrequestId=" + legacyRequest + "\r\n";
+  const backup = path.join(app, ".codeflow-install-previous");
+  if (scenario.startsWith("legacy-marker-")) {
+    await fs.mkdir(backup, { recursive: true });
+    await fs.writeFile(path.join(backup, "transaction.ini"), legacyJournal, "ascii");
+    await fs.writeFile(path.join(backup, "CodeFlowAI.exe"), "previous launcher", "ascii");
+    await fs.writeFile(path.join(app, "CodeFlowAI.exe"), "current launcher", "ascii");
+    await fs.writeFile(path.join(app, "Uninstall CodeFlowAI.exe"), "current uninstaller", "ascii");
+    if (scenario !== "legacy-marker-missing") {
+      await fs.writeFile(path.join(app, "installation-completed.ini"),
+        "[installation]\r\nschema=1\r\nrequestId=" + (scenario === "legacy-marker-matches" ? legacyRequest : "nsis-install-999-999") + "\r\n", "ascii");
+    }
+  }
   const source = path.join(root, "install.nsi"), executable = path.join(root, "install.exe");
+  const upgrade = fileURLToPath(new URL("../build/upgrade-installed-files.nsh", import.meta.url));
+  const instrumentedUpgrade = path.join(root, "instrumented-upgrade.nsh");
+  const upgradeSource = await fs.readFile(upgrade, "utf8");
+  const commit = "      Call D16CommitPreparedProgram";
+  assert.equal(upgradeSource.split(commit).length, 2);
+  // 保留准备文件的硬链接，发布后检查文件身份，区分移动与逐文件复制。
+  const preservePreparedFile = [
+    "      System::Call 'kernel32::CreateHardLinkW(w \"$EXEDIR\\prepared-resource.txt\", w \"$d16UpgradePrepared\\resources\\new.txt\", p 0) i.r0'",
+    '      ${If} $0 == 0',
+    '        SetErrorLevel 90',
+    '        Quit',
+    '      ${EndIf}',
+    commit,
+  ].join("\n");
+  await fs.writeFile(instrumentedUpgrade, upgradeSource.replace(commit, preservePreparedFile), "utf8");
   await fs.writeFile(source, `Unicode true
 RequestExecutionLevel user
 SilentInstall silent
 AutoCloseWindow true
 Name "Fresh installation fixture"
 OutFile "${nsisPath(executable)}"
+!define APP_ID "ai.codeflow.fixture.${path.basename(root)}"
 !define APP_BUILD_DIR "${nsisPath(payload)}"
 !define UNINSTALL_FILENAME "Uninstall CodeFlowAI.exe"
 !define UNINSTALLER_OUT_FILE "${nsisPath(uninstaller)}"
+!define CODEFLOW_UPGRADE_INSTALLED_INCLUDE "${nsisPath(instrumentedUpgrade)}"
 !include "${nsisPath(hook)}"
 !define INSTALL_REGISTRY_KEY "fixture-install"
 !define UNINSTALL_REGISTRY_KEY "fixture-uninstall"
@@ -369,12 +408,34 @@ Section
  !insertmacro installApplicationFiles
  !insertmacro customInstall
 SectionEnd
+Function .onInstFailed
+ FileOpen $1 "$EXEDIR\\failed.txt" w
+ FileWrite $1 "$d16InstallCause"
+ FileClose $1
+FunctionEnd
 `, "utf8");
   const compiled = await execute(compiler!, ["/V2", "/INPUTCHARSET", "UTF8", source]);
   assert.equal(compiled.code, 0, compiled.stdout + compiled.stderr);
-  const result = await execute(executable, []); assert.equal(result.code, 0, root);
+  const result = await execute(executable, []);
+  if (scenario === "legacy-marker-missing" || scenario === "legacy-marker-differs") {
+    assert.equal(result.code, 1, root);
+    assert.equal(await fs.readFile(path.join(root, "failed.txt"), "ascii"), "LEGACY_INSTALL_COMPLETION_UNCONFIRMED");
+    assert.equal(await fs.readFile(path.join(app, "CodeFlowAI.exe"), "ascii"), "current launcher");
+    assert.equal(await fs.readFile(path.join(app, "Uninstall CodeFlowAI.exe"), "ascii"), "current uninstaller");
+    assert.equal(await fs.readFile(path.join(backup, "CodeFlowAI.exe"), "ascii"), "previous launcher");
+    assert.equal(await fs.readFile(path.join(backup, "transaction.ini"), "ascii"), legacyJournal);
+    await assert.rejects(fs.access(path.join(root, "prepared-resource.txt")), { code: "ENOENT" });
+    return;
+  }
+  assert.equal(result.code, 0, root);
   assert.equal(await fs.readFile(path.join(app, "CodeFlowAI.exe"), "ascii"), "new launcher");
   assert.equal(await fs.readFile(path.join(app, "resources/new.txt"), "ascii"), "new resources");
+  const preparedFile = await fs.stat(path.join(root, "prepared-resource.txt"), { bigint: true });
+  const publishedFile = await fs.stat(path.join(app, "resources/new.txt"), { bigint: true });
+  assert.equal(publishedFile.ino, preparedFile.ino, "发布须保留安装盘上准备文件的身份");
+  await assert.rejects(fs.access(path.join(app, ".codeflow-install-previous/prepared")), { code: "ENOENT" });
+  assert.match(await fs.readFile(path.join(app, ".codeflow-install-previous/transaction.ini"), "ascii"),
+    /^schema=1\r?\nstate=preparing\r?$/mu, "完成后的旧快照只允许清理，兼容旧安装器");
   assert.equal(await fs.readFile(path.join(app, "Uninstall CodeFlowAI.exe"), "ascii"), "independent uninstaller");
   assert.match(await fs.readFile(path.join(app, "installation-completed.ini"), "ascii"), /requestId=nsis-install-/u);
   if (scenario === "changed-root") assert.equal(await fs.readFile(path.join(previous, "old-program.txt"), "ascii"), "preserve old installation");
@@ -478,7 +539,7 @@ FunctionEnd
     ? "CURRENT_SCOPE_REGISTRATION_NOT_CONFIRMED" : "OTHER_SCOPE_REGISTRATION_RETIRE_FAILED");
 });
 
-for (const interruption of ["copy-failure", "commit-interrupted", "snapshot-interrupted"] as const) {
+for (const interruption of ["copy-failure", "commit-interrupted", "snapshot-interrupted", "preparation-interrupted", "publish-interrupted", "journal-interrupted", "uninstaller-interrupted", "completion-interrupted"] as const) {
   test(`real NSIS replacement preserves a runnable and uninstallable old program after ${interruption}`, { skip }, async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "nsis-transaction-"));
     const app = path.join(root, "app"), payload = path.join(root, "payload");
@@ -525,10 +586,17 @@ SectionEnd`);
     await fs.copyFile(oldUninstaller, path.join(app, "Uninstall CodeFlowAI.exe"));
     await fs.copyFile(next, path.join(payload, "CodeFlowAI.exe"));
     const include = fileURLToPath(new URL("../build/upgrade-installed-files.nsh", import.meta.url));
-    const original = await fs.readFile(include, "utf8");
-    const anchor = interruption === "copy-failure"
-      ? "    System::Call 'kernel32::CopyFileW(w \"$d16UpgradePath\""
-      : `  StrCpy $d16UpgradeMode ${interruption === "commit-interrupted" ? "install" : "snapshot"}`;
+    const original = (await fs.readFile(include, "utf8")).replaceAll("\r\n", "\n");
+    const anchor = {
+      "copy-failure": "    System::Call 'kernel32::CopyFileW(w \"$d16UpgradePath\"",
+      "commit-interrupted": "  StrCpy $d16UpgradeMode install\n  !insertmacro D16UpgradeOwnedFiles",
+      "snapshot-interrupted": "  StrCpy $d16UpgradeMode snapshot",
+      "preparation-interrupted": "      Call D16CommitPreparedProgram",
+      "publish-interrupted": "  System::Call 'kernel32::MoveFileExW(w \"$d16UpgradePrepared\\Uninstall CodeFlowAI.exe\"",
+      "journal-interrupted": "  System::Call 'kernel32::MoveFileExW(w \"$d16UpgradeBackup\\transaction.tmp\"",
+      "uninstaller-interrupted": "  System::Call 'kernel32::MoveFileExW(w \"$d16UpgradeRoot\\.codeflow-install-uninstaller.exe\"",
+      "completion-interrupted": "  StrCpy $d16UpgradeRestore 0\n  Call D16CompleteProgramReplacement",
+    }[interruption];
     assert.equal(original.split(anchor).length, 2, "fault must target exactly one production transaction boundary");
     const injection = interruption === "copy-failure"
       ? '    ${If} $d16UpgradeMode == install\n      StrCpy $d16UpgradePath "$PLUGINSDIR\\missing-copy-source"\n    ${EndIf}\n'
@@ -538,6 +606,7 @@ SectionEnd`);
     /** 使用与 builder 相同的两次 include 和文件宏顺序，不访问系统安装登记。 */
     async function installer(name: string, upgrade: string) {
       return await compile(name, `!define CODEFLOW_UPGRADE_INSTALLED_INCLUDE "${nsisPath(upgrade)}"
+!define APP_ID "ai.codeflow.fixture.${path.basename(root)}"
 !define APP_BUILD_DIR "${nsisPath(payload)}"
 !define UNINSTALL_FILENAME "Uninstall CodeFlowAI.exe"
 !define UNINSTALLER_OUT_FILE "${nsisPath(oldUninstaller)}"
@@ -561,6 +630,7 @@ Function .onInstFailed
 FunctionEnd`);
     }
     const executable = await installer("fault-install", fault);
+    const retry = await installer("retry-install", include);
     if (interruption === "copy-failure") {
       const result = await execute(executable, []);
       assert.equal(result.code, 1, root);
@@ -575,21 +645,85 @@ FunctionEnd`);
         assert.ok(Date.now() < deadline, `replacement did not reach interruption boundary: ${root}`);
         await new Promise(resolve => setTimeout(resolve, 25));
       }
+      if (interruption === "preparation-interrupted") {
+        assert.equal((await execute(retry, [])).code, 1, "第二个安装器须拒绝接管仍在运行的安装事务");
+        assert.equal(await fs.readFile(path.join(app, ".codeflow-install-previous/prepared/resources/new.txt"), "ascii"), "new resource");
+        assert.equal(await fs.readFile(path.join(root, "failed.txt"), "ascii"), "PROGRAM_INSTALL_LOCK_UNAVAILABLE");
+      }
       running.kill();
       await closed;
     }
-    const oldRoot = interruption === "commit-interrupted"
+    if (interruption === "uninstaller-interrupted" || interruption === "completion-interrupted") {
+      await assert.rejects(fs.access(path.join(app, "installation-completed.ini")), { code: "ENOENT" });
+    }
+    const oldRoot = ["commit-interrupted", "publish-interrupted", "uninstaller-interrupted", "completion-interrupted"].includes(interruption)
       ? path.join(app, ".codeflow-install-previous") : app;
     assert.equal(await fs.readFile(path.join(oldRoot, "resources/old.txt"), "ascii"), "old resource", root);
     assert.equal((await execute(path.join(oldRoot, "CodeFlowAI.exe"), [])).code, 0, "complete old layout must remain runnable");
-    assert.equal((await execute(path.join(app, "Uninstall CodeFlowAI.exe"), [])).code, 0, "the original installation must retain its working uninstaller");
-    assert.equal(await fs.readFile(path.join(app, "old-uninstalled.txt"), "ascii"), "old uninstaller completed");
-    const retry = await installer("retry-install", include);
+    if (interruption !== "completion-interrupted") {
+      assert.equal((await execute(path.join(app, "Uninstall CodeFlowAI.exe"), [])).code, 0, "the original installation must retain its working uninstaller");
+      assert.equal(await fs.readFile(path.join(app, "old-uninstalled.txt"), "ascii"), "old uninstaller completed");
+    }
+    if (interruption === "uninstaller-interrupted" || interruption === "commit-interrupted") {
+      const anchor = interruption === "uninstaller-interrupted"
+        ? "  StrCpy $d16UpgradeTargetBase $d16UpgradeRoot\n  StrCpy $d16UpgradeMode restore"
+        : '  StrCpy $d16UpgradePath "$d16UpgradeBackup\\prepared"\n  Call D16UpgradeWalk';
+      assert.equal(original.split(anchor).length, 2);
+      const secondFault = path.join(root, "recovery-interrupted.nsh");
+      await fs.unlink(path.join(root, "commit-waiting.txt"));
+      await fs.writeFile(secondFault, original.replace(anchor, injection + anchor), "utf8");
+      const interruptedRetry = await installer("recovery-interrupted", secondFault);
+      const running = spawn(interruptedRetry, [], { windowsHide: true, stdio: "ignore" });
+      const closed = new Promise<void>((resolve, reject) => {
+        running.once("error", reject);
+        running.once("close", () => resolve());
+      });
+      t.after(async () => { if (running.exitCode === null) running.kill(); await closed; });
+      const deadline = Date.now() + 10_000;
+      for (;;) {
+        try { await fs.access(path.join(root, "commit-waiting.txt")); break; }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+        assert.ok(Date.now() < deadline, "第二次中断未到达恢复边界");
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      running.kill();
+      await closed;
+      const state = interruption === "uninstaller-interrupted" ? "ready" : "preparing";
+      assert.ok((await fs.readFile(path.join(app, ".codeflow-install-previous/transaction.ini"), "ascii")).includes("state=" + state));
+      await assert.rejects(fs.access(path.join(app, "installation-completed.ini")), { code: "ENOENT" });
+    }
+    if (interruption === "completion-interrupted") {
+      await fs.writeFile(path.join(app, ".codeflow-install-previous/completion.tmp"), "interrupted marker", "ascii");
+      const snapshot = await fs.readFile(path.join(app, ".codeflow-install-previous/transaction.ini"), "ascii");
+      const previousRequest = /^requestId=(.+)\r?$/mu.exec(snapshot)?.[1]?.trim();
+      assert.ok(previousRequest);
+      const badPayload = path.join(root, "bad-retry.nsh"), beforeCommit = "      Call D16CommitPreparedProgram";
+      assert.equal(original.split(beforeCommit).length, 2);
+      await fs.writeFile(badPayload, original.replace(beforeCommit,
+        '      Delete "$d16UpgradePrepared\\CodeFlowAI.exe"\n' + beforeCommit), "utf8");
+      const badRetry = await installer("bad-retry-install", badPayload);
+      assert.equal((await execute(badRetry, [])).code, 1);
+      assert.ok((await fs.readFile(path.join(app, "installation-completed.ini"), "ascii")).includes("requestId=" + previousRequest));
+      assert.equal(await fs.readFile(path.join(app, "resources/new.txt"), "ascii"), "new resource");
+    }
     assert.equal((await execute(retry, [])).code, 0, `same installer retry must recover then complete: ${root}`);
     assert.equal((await execute(path.join(app, "CodeFlowAI.exe"), [])).code, 0);
     assert.equal(await fs.readFile(path.join(app, "new-launched.txt"), "ascii"), "new program started");
     assert.equal(await fs.readFile(path.join(app, "unknown-user.txt"), "utf8"), "账号、设备、任务保留");
     await assert.rejects(fs.access(path.join(app, "shells/old")), { code: "ENOENT" });
+    if (interruption === "copy-failure") {
+      // 模拟应用首次启动消费完成标记，再让后续安装在准备后失败。
+      await fs.unlink(path.join(app, "installation-completed.ini"));
+      const badPayload = path.join(root, "bad-payload.nsh");
+      const beforeCommit = "      Call D16CommitPreparedProgram";
+      assert.equal(original.split(beforeCommit).length, 2);
+      await fs.writeFile(badPayload, original.replace(beforeCommit,
+        '      Delete "$d16UpgradePrepared\\CodeFlowAI.exe"\n' + beforeCommit), "utf8");
+      const followup = await installer("bad-followup-install", badPayload);
+      assert.equal((await execute(followup, [])).code, 1);
+      assert.equal(await fs.readFile(path.join(app, "resources/new.txt"), "ascii"), "new resource");
+      await assert.rejects(fs.access(path.join(app, "resources/old.txt")), { code: "ENOENT" });
+    }
   });
 }
 
@@ -680,7 +814,8 @@ for (const fault of [undefined, "path", "termination", "versioned-running"] as c
       assert.notEqual(child.exitCode, null, "program replacement must stop a versioned shell even if the root executable is missing");
       await closed;
       assert.equal(child.exitCode, 0, "the exact held process must exit before installation continues");
-      assert.equal(await fs.readFile(path.join(f.app, "order.txt"), "ascii"), fault === "versioned-running" ? "continued\r\n" : "started\r\ncontinued\r\n");
+      assert.equal(await fs.readFile(path.join(f.app, "order.txt"), "ascii"),
+        fault === "versioned-running" ? "continued\r\n" : "started\r\nclosed-work\r\ncontinued\r\n");
     }
   });
 }

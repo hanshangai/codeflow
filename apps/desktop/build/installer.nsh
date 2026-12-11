@@ -8,6 +8,36 @@
 !endif
 !include "${CODEFLOW_STOP_INSTALLED_INCLUDE}"
 
+; Keep installs and uninstalls of this application mutually exclusive across logon sessions.
+!macro D16AcquireProgramMaintenanceLock ERROR
+  !ifdef APP_ID
+    System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Global\${APP_ID}.ProgramMaintenance") p.s ?e'
+  !else
+    System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Global\ai.codeflow.codeflowai.ProgramMaintenance") p.s ?e'
+  !endif
+  Pop ${ERROR}
+  Pop $0
+  ${If} $0 != 0
+    ${If} ${ERROR} == 183
+      System::Call 'kernel32::CloseHandle(p r0) i.r0 ?e'
+      Pop $1
+      ${If} $0 == 0
+        StrCpy ${ERROR} $1
+      ${EndIf}
+    ${Else}
+      ; The OS releases the new handle when the maintenance process exits.
+      StrCpy ${ERROR} 0
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+; Let users expand the elapsed-time rows without opening details by default.
+!macro customHeader
+  !ifndef BUILD_UNINSTALLER
+    ShowInstDetails hide
+  !endif
+!macroend
+
 ; Native ownership checks and held process handles are independent of Electron, Client and PowerShell.
 !macro D16StopInstalledProcesses UNINSTALL
   !if "${UNINSTALL}" == "true"
@@ -20,6 +50,7 @@
       Call D16NewInstallRequestId
     ${EndIf}
     StrCpy $d16StopRequest $d16InstallRequestId
+    !insertmacro D16InstallPhase process-stop "正在检查并关闭旧版本"
     Call D16StopNativeProcesses
   !endif
   DetailPrint "CodeFlow process stop diagnostic: $R8"
@@ -155,6 +186,27 @@ Var d16InstallNativeError
 Var d16InstallMarkerHandle
 Var d16InstallMarkerTemporary
 Var d16InstallDiagnosticValue
+Var d16InstallPhase
+Var d16InstallPhaseStarted
+
+; Show the active stage and keep one elapsed-time row per completed stage in NSIS details.
+!macro D16InstallPhase PHASE MESSAGE
+  Push $0
+  System::Call 'kernel32::GetTickCount() i.r0'
+  ${If} $d16InstallPhase != ""
+    Push $1
+    IntOp $1 $0 - $d16InstallPhaseStarted
+    SetDetailsPrint listonly
+    DetailPrint "CodeFlow installation: requestId=$d16InstallRequestId stage=$d16InstallPhase elapsedMs=$1"
+    Pop $1
+  ${EndIf}
+  StrCpy $d16InstallPhase "${PHASE}"
+  StrCpy $d16InstallPhaseStarted $0
+  SetDetailsPrint textonly
+  DetailPrint "${MESSAGE}"
+  SetDetailsPrint none
+  Pop $0
+!macroend
 
 !ifndef CODEFLOW_UPGRADE_INSTALLED_INCLUDE
   !define CODEFLOW_UPGRADE_INSTALLED_INCLUDE "${__FILEDIR__}\upgrade-installed-files.nsh"
@@ -211,7 +263,9 @@ FunctionEnd
 ; Persist bounded NSIS diagnostics and exact conflicting roots; logging failure is a distinct failed install.
 Function D16FailInstallation
   StrCpy $d16UpgradeSavedCause $d16InstallCause
+  Push $d16InstallNativeError
   Call D16RestoreUpgrade
+  Pop $d16InstallNativeError
   StrCpy $d16InstallCause $d16UpgradeSavedCause
   ${If} $d16InstallNativeError == ""
     StrCpy $d16InstallNativeError 0
@@ -254,6 +308,8 @@ Function D16FailInstallation
   SetErrorLevel 1
   ${If} $d16InstallCause == "GRACEFUL_CLOSE_TIMEOUT"
     MessageBox MB_ICONSTOP|MB_OK "升级准备超时，请手工关闭仍在运行的会话并正常退出 CodeFlow 后重新安装（$d16InstallRequestId）。日志：$d16InstallLog" /SD IDOK
+  ${ElseIf} $d16InstallCause == "LEGACY_INSTALL_COMPLETION_UNCONFIRMED"
+    MessageBox MB_ICONSTOP|MB_OK "无法确认上一次安装是否完成，本次安装已停止。请保留当前安装目录和日志以便排查（$d16InstallRequestId）。日志：$d16InstallLog" /SD IDOK
   ${Else}
     MessageBox MB_ICONSTOP|MB_OK "CodeFlow 安装失败（$d16InstallRequestId）。日志：$d16InstallLog" /SD IDOK
   ${EndIf}
@@ -317,7 +373,17 @@ Function D16RecordInstallation
     System::Call 'kernel32::CloseHandle(p $d16InstallMarkerHandle) i.r0'
     Goto marker_path_invalid
   marker_create:
-    StrCpy $d16InstallMarkerTemporary "$INSTDIR\installation-completed.ini.$d16InstallRequestId.tmp"
+    ${If} $d16UpgradeState == publishing
+      ; Recovery reuses the transaction's marker and removes a partial write before retrying.
+      StrCpy $d16InstallMarkerTemporary "$d16UpgradeBackup\completion.tmp"
+      StrCpy $d16UpgradeMode remove
+      StrCpy $d16UpgradeExpectedType 0
+      StrCpy $d16UpgradePath $d16InstallMarkerTemporary
+      Call D16UpgradeWalk
+      StrCmp $d16UpgradeFailure "" 0 marker_write_failed
+    ${Else}
+      StrCpy $d16InstallMarkerTemporary "$INSTDIR\installation-completed.ini.$d16InstallRequestId.tmp"
+    ${EndIf}
     System::Call 'kernel32::CreateFileW(w "$d16InstallMarkerTemporary", i 0x40000000, i 0, p 0, i 1, i 0x00200080, p 0) p.s ?e'
     Pop $d16InstallNativeError
     Pop $d16InstallMarkerHandle
@@ -347,7 +413,6 @@ FunctionEnd
 
 ; Commit program files, then retire same-root registration in the other scope; profiles are never opened.
 !macro customInstall
-  Call D16RecordInstallation
   ; The template registers builder semver first; retain the exact planned shell display version.
   !ifdef CODEFLOW_SHELL_VERSION
     ClearErrors
@@ -359,7 +424,6 @@ FunctionEnd
       Call D16FailInstallation
     ${EndIf}
   !endif
-  Call D16FinishProgramReplacement
   !ifmacrodef registryAddInstallInfo
     ; The builder has registered this scope before customInstall. Never retire the old entry without that fact.
     ReadRegStr $R1 SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" InstallLocation
@@ -378,18 +442,29 @@ FunctionEnd
       StrCpy $d16InstallNativeError 0
       Call D16FailInstallation
     ${EndIf}
+  !endif
+  Call D16FinishProgramReplacement
+  !ifmacrodef registryAddInstallInfo
     ${If} $installMode == "all"
       !insertmacro D16RetireInstallRegistration HKCU
     ${Else}
       !insertmacro D16RetireInstallRegistration HKLM
     ${EndIf}
   !endif
+  !insertmacro D16InstallPhase "" "安装完成"
 !macroend
 !endif
 
 !ifdef BUILD_UNINSTALLER
 ; Stop only this installation's processes; never open or mutate business data.
 !macro customUnInstall
+  !insertmacro D16AcquireProgramMaintenanceLock $d16StopError
+  ${If} $d16StopError != 0
+    Call un.D16NewRequestId
+    StrCpy $d16FailureCode DESKTOP_UNINSTALL_PROGRAM_LOCK_FAILED
+    StrCpy $d16FailureDetails '"stage":"uninstall-program-lock","rootCause":"PROGRAM_INSTALL_LOCK_UNAVAILABLE","win32Error":$d16StopError'
+    Call un.D16FailUninstall
+  ${EndIf}
   ${IfNot} ${isUpdated}
     Call un.D16NewRequestId
     !insertmacro D16StopInstalledProcesses true

@@ -22,9 +22,11 @@ Var d16UpgradePrepared
 Var d16UpgradeBackup
 Var d16UpgradeRestore
 Var d16UpgradeState
+Var d16UpgradeSchema
 Var d16UpgradeSnapshotRequest
 Var d16UpgradeSavedCause
 Var d16UpgradeRecognized
+Var d16UpgradeSnapshotHasPayload
 
 ; Validate, copy or remove only owned paths; reject reparse points in every traversal.
 Function D16UpgradeWalk
@@ -64,6 +66,14 @@ Function D16UpgradeWalk
       ${If} ${Errors}
         StrCpy $d16UpgradeFailure PROGRAM_FILE_REMOVE_FAILED
       ${EndIf}
+    ${EndIf}
+    Return
+  ${EndIf}
+  ${If} $d16UpgradeMode == install-move
+    System::Call 'kernel32::MoveFileExW(w "$d16UpgradePath", w "$d16UpgradeTarget", i 8) i.r0 ?e'
+    Pop $d16InstallNativeError
+    ${If} $0 == 0
+      StrCpy $d16UpgradeFailure PROGRAM_DIRECTORY_PUBLISH_FAILED
     ${EndIf}
     Return
   ${EndIf}
@@ -209,7 +219,7 @@ FunctionEnd
   ${EndIf}
 !macroend
 
-; Only these owned subtrees grant recursive program cleanup authority.
+; Publish only validated, same-volume program subtrees by moving them as a unit.
 !macro D16UpgradeDirectory RELATIVE
   ${If} $d16UpgradeMode == recognize
     ${If} $d16UpgradeEntry == "${RELATIVE}"
@@ -220,7 +230,13 @@ FunctionEnd
     StrCpy $d16UpgradeRelative "${RELATIVE}"
     StrCpy $d16UpgradePath "$d16UpgradeBase\${RELATIVE}"
     StrCpy $d16UpgradeTarget "$d16UpgradeTargetBase\${RELATIVE}"
-    Call D16UpgradeWalk
+    ${If} $d16UpgradeMode == install
+      StrCpy $d16UpgradeMode install-move
+      Call D16UpgradeWalk
+      StrCpy $d16UpgradeMode install
+    ${Else}
+      Call D16UpgradeWalk
+    ${EndIf}
   ${EndIf}
 !macroend
 
@@ -232,6 +248,12 @@ Function D16RecognizeSnapshotEntry
   ${If} $d16UpgradeEntry == transaction.ini
   ${OrIf} $d16UpgradeEntry == transaction.tmp
     StrCpy $d16UpgradeRecognized 1
+  ${Else}
+    StrCpy $d16UpgradeSnapshotHasPayload 1
+    ${If} $d16UpgradeEntry == prepared
+    ${OrIf} $d16UpgradeEntry == completion.tmp
+      StrCpy $d16UpgradeRecognized 1
+    ${EndIf}
   ${EndIf}
   ${If} $d16UpgradeRecognized != 1
     StrCpy $d16UpgradeFailure PROGRAM_SNAPSHOT_CONTENT_CONFLICT
@@ -241,7 +263,6 @@ FunctionEnd
 
 ; Preflight must not remove any old files before a complete new payload exists.
 Function D16UpgradeSameRoot
-  Call D16NewInstallRequestId
   !insertmacro D16StopInstalledProcesses false
   StrCpy $d16UpgradeFailure ""
   StrCpy $d16UpgradeMode validate
@@ -279,7 +300,7 @@ Function D16WriteUpgradeState
   Pop $d16UpgradeHandle
   IntCmp $d16UpgradeHandle -1 upgrade_state_failed
   ClearErrors
-  FileWrite $d16UpgradeHandle '[upgrade]$\r$\nschema=1$\r$\nstate=$d16UpgradeState$\r$\nrequestId=$d16InstallRequestId$\r$\n'
+  FileWrite $d16UpgradeHandle '[upgrade]$\r$\nschema=$d16UpgradeSchema$\r$\nstate=$d16UpgradeState$\r$\nrequestId=$d16InstallRequestId$\r$\n'
   IfErrors upgrade_state_close_failed
   System::Call 'kernel32::FlushFileBuffers(p $d16UpgradeHandle) i.r0 ?e'
   Pop $d16InstallNativeError
@@ -303,11 +324,18 @@ Function D16RemoveUpgradeBackup
   StrCpy $d16UpgradeMode remove
   !insertmacro D16UpgradeOwnedFiles
   StrCmp $d16UpgradeFailure "" 0 upgrade_backup_remove_done
+  StrCpy $d16UpgradeExpectedType 16
+  StrCpy $d16UpgradePath "$d16UpgradeBackup\prepared"
+  Call D16UpgradeWalk
+  StrCmp $d16UpgradeFailure "" 0 upgrade_backup_remove_done
   StrCpy $d16UpgradeExpectedType 0
-  StrCpy $d16UpgradePath "$d16UpgradeBackup\transaction.ini"
+  StrCpy $d16UpgradePath "$d16UpgradeBackup\completion.tmp"
   Call D16UpgradeWalk
   StrCmp $d16UpgradeFailure "" 0 upgrade_backup_remove_done
   StrCpy $d16UpgradePath "$d16UpgradeBackup\transaction.tmp"
+  Call D16UpgradeWalk
+  StrCmp $d16UpgradeFailure "" 0 upgrade_backup_remove_done
+  StrCpy $d16UpgradePath "$d16UpgradeBackup\transaction.ini"
   Call D16UpgradeWalk
   StrCmp $d16UpgradeFailure "" 0 upgrade_backup_remove_done
   ClearErrors
@@ -322,6 +350,12 @@ FunctionEnd
 Function D16RestoreUpgrade
   StrCmp $d16UpgradeRestore 1 0 upgrade_restore_done
   StrCpy $d16UpgradeFailure ""
+  ${If} $d16UpgradeState == publishing
+    ; Rollback also removes the pending uninstaller, so restore the journal before touching it.
+    StrCpy $d16UpgradeState ready
+    Call D16WriteRecoveredUpgradeState
+    StrCmp $d16UpgradeFailure "" 0 upgrade_restore_done
+  ${EndIf}
   StrCpy $d16UpgradeBase $d16UpgradeRoot
   StrCpy $d16UpgradeMode validate
   !insertmacro D16UpgradeOwnedFiles
@@ -339,8 +373,19 @@ Function D16RestoreUpgrade
   upgrade_restore_done:
 FunctionEnd
 
+; Preserve the transaction ID when the current installer recovers a previous attempt.
+Function D16WriteRecoveredUpgradeState
+  Push $d16InstallRequestId
+  ${If} $d16UpgradeSnapshotRequest != ""
+    StrCpy $d16InstallRequestId $d16UpgradeSnapshotRequest
+  ${EndIf}
+  Call D16WriteUpgradeState
+  Pop $d16InstallRequestId
+FunctionEnd
+
 ; A previous interrupted attempt restores first; a committed/preparing snapshot only needs cleanup.
 Function D16RecoverUpgrade
+  StrCpy $d16UpgradeSnapshotHasPayload 0
   StrCpy $d16UpgradeMode validate
   StrCpy $d16UpgradeExpectedType 16
   StrCpy $d16UpgradePath $d16UpgradeBackup
@@ -348,7 +393,15 @@ Function D16RecoverUpgrade
   StrCmp $d16UpgradeFailure "" 0 upgrade_recover_done
   IfFileExists "$d16UpgradeBackup\*.*" 0 upgrade_recover_done
   ${IfNot} ${FileExists} "$d16UpgradeBackup\transaction.ini"
-    ; An interruption between directory creation and the first marker may leave only an empty directory.
+    ; Without a published journal, only the initial marker's temporary file may be removed.
+    StrCmp $d16UpgradeSnapshotHasPayload 0 +3
+      StrCpy $d16UpgradeFailure PROGRAM_SNAPSHOT_STATE_INVALID
+      Return
+    StrCpy $d16UpgradeMode remove
+    StrCpy $d16UpgradeExpectedType 0
+    StrCpy $d16UpgradePath "$d16UpgradeBackup\transaction.tmp"
+    Call D16UpgradeWalk
+    StrCmp $d16UpgradeFailure "" 0 upgrade_recover_done
     ClearErrors
     RMDir "$d16UpgradeBackup"
     ${If} ${Errors}
@@ -357,9 +410,18 @@ Function D16RecoverUpgrade
     Return
   ${EndIf}
   ClearErrors
-  ReadINIStr $0 "$d16UpgradeBackup\transaction.ini" upgrade schema
+  ReadINIStr $d16UpgradeSchema "$d16UpgradeBackup\transaction.ini" upgrade schema
   ${If} ${Errors}
-  ${OrIf} $0 != 1
+    StrCpy $d16UpgradeFailure PROGRAM_SNAPSHOT_STATE_INVALID
+    Return
+  ${EndIf}
+  ${If} $d16UpgradeSchema == 1
+    ${If} ${FileExists} "$d16UpgradeBackup\prepared"
+    ${OrIf} ${FileExists} "$d16UpgradeBackup\completion.tmp"
+      StrCpy $d16UpgradeFailure PROGRAM_SNAPSHOT_CONTENT_CONFLICT
+      Return
+    ${EndIf}
+  ${ElseIf} $d16UpgradeSchema != 2
     StrCpy $d16UpgradeFailure PROGRAM_SNAPSHOT_STATE_INVALID
     Return
   ${EndIf}
@@ -369,29 +431,108 @@ Function D16RecoverUpgrade
     StrCpy $d16UpgradeFailure PROGRAM_SNAPSHOT_STATE_INVALID
     Return
   ${EndIf}
-  ${If} $d16UpgradeState == ready
-    ReadINIStr $0 "$d16UpgradeRoot\installation-completed.ini" installation requestId
-    ${If} $0 != $d16UpgradeSnapshotRequest
+  ${If} $d16UpgradeSchema == 2
+  ${AndIf} $d16UpgradeState == publishing
+    ; The atomic rename consumes the pending uninstaller at the publication boundary.
+    StrCpy $d16UpgradePath "$d16UpgradeRoot\.codeflow-install-uninstaller.exe"
+    StrCpy $d16UpgradeExpectedType 0
+    Call D16UpgradeWalk
+    StrCmp $d16UpgradeFailure "" 0 upgrade_recover_done
+    ${If} ${FileExists} "$d16UpgradePath"
       StrCpy $d16UpgradeRestore 1
       Call D16RestoreUpgrade
+    ${Else}
+      ${IfNot} ${FileExists} "$d16UpgradeRoot\Uninstall CodeFlowAI.exe"
+        StrCpy $d16UpgradeFailure PROGRAM_SNAPSHOT_STATE_INVALID
+        Return
+      ${EndIf}
+      StrCpy $0 $d16UpgradeSnapshotRequest 13
+      StrCpy $1 $d16UpgradeSnapshotRequest "" 13
+      StrLen $2 $1
+      System::Call 'shlwapi::StrSpnW(w r1, w "0123456789-") i.r3'
+      ${If} $0 != "nsis-install-"
+      ${OrIf} $2 < 3
+      ${OrIf} $2 > 32
+      ${OrIf} $2 != $3
+        StrCpy $d16UpgradeFailure PROGRAM_SNAPSHOT_STATE_INVALID
+        Return
+      ${EndIf}
+      Push $d16InstallRequestId
+      StrCpy $d16InstallRequestId $d16UpgradeSnapshotRequest
+      Call D16CompleteProgramReplacement
+      Pop $d16InstallRequestId
     ${EndIf}
+  ${ElseIf} $d16UpgradeState == ready
+    ${If} $d16UpgradeSchema == 1
+      ReadINIStr $0 "$d16UpgradeRoot\installation-completed.ini" installation requestId
+      StrCmp $0 $d16UpgradeSnapshotRequest upgrade_recover_cleanup
+      ; The legacy startup marker may have been consumed after a successful install.
+      StrCpy $d16UpgradeFailure LEGACY_INSTALL_COMPLETION_UNCONFIRMED
+      StrCpy $d16InstallNativeError 0
+      Return
+    ${EndIf}
+    StrCpy $d16UpgradeRestore 1
+    Call D16RestoreUpgrade
   ${ElseIf} $d16UpgradeState != preparing
     StrCpy $d16UpgradeFailure PROGRAM_SNAPSHOT_STATE_INVALID
   ${EndIf}
+  upgrade_recover_cleanup:
   ${If} $d16UpgradeFailure == ""
+    ; Once recovery completes, a cleanup interruption must not restore a partially deleted snapshot.
+    ${If} $d16UpgradeState != preparing
+      StrCpy $d16UpgradeState preparing
+      Call D16WriteRecoveredUpgradeState
+      StrCmp $d16UpgradeFailure "" 0 upgrade_recover_done
+    ${EndIf}
     Call D16RemoveUpgradeBackup
   ${EndIf}
   upgrade_recover_done:
 FunctionEnd
 
-; Prepare an independent destination before extraction; never point package extraction at the live root.
+; Stage under the install root so published directories inherit its permissions and stay on its volume.
 Function D16PrepareProgramReplacement
   StrCpy $d16UpgradeRoot $INSTDIR
   StrCpy $d16UpgradeBackup "$INSTDIR\.codeflow-install-previous"
-  StrCpy $d16UpgradePrepared "$PLUGINSDIR\codeflow-install-new"
+  StrCpy $d16UpgradePrepared "$d16UpgradeBackup\prepared"
   StrCpy $d16UpgradeRestore 0
   StrCpy $d16UpgradeFailure ""
+  StrCpy $d16UpgradeSnapshotRequest ""
+  StrCpy $d16StopFailure ""
+  Call D16ValidateStopRoot
+  ${If} $d16StopFailure != ""
+    StrCpy $d16UpgradeFailure $d16StopFailure
+    Call D16FailProgramReplacement
+  ${EndIf}
+  ${If} $d16InstallRequestId == ""
+    Call D16NewInstallRequestId
+  ${EndIf}
+  !insertmacro D16InstallPhase prepare "正在准备安装"
+  !insertmacro D16AcquireProgramMaintenanceLock $d16InstallNativeError
+  ${If} $d16InstallNativeError != 0
+    StrCpy $d16UpgradeFailure PROGRAM_INSTALL_LOCK_UNAVAILABLE
+    Call D16FailProgramReplacement
+  ${EndIf}
+  ClearErrors
+  CreateDirectory "$INSTDIR"
+  ${If} ${Errors}
+    StrCpy $d16UpgradeFailure PROGRAM_PREPARATION_CREATE_FAILED
+    Call D16FailProgramReplacement
+  ${EndIf}
   Call D16RecoverUpgrade
+  ${If} $d16UpgradeFailure != ""
+    StrCpy $d16UpgradeRestore 0
+    Call D16FailProgramReplacement
+  ${EndIf}
+  StrCpy $d16UpgradeSnapshotRequest ""
+  System::Call 'kernel32::CreateDirectoryW(w "$d16UpgradeBackup", p 0) i.r0 ?e'
+  Pop $d16InstallNativeError
+  ${If} $0 == 0
+    StrCpy $d16UpgradeFailure PROGRAM_SNAPSHOT_CREATE_FAILED
+    Call D16FailProgramReplacement
+  ${EndIf}
+  StrCpy $d16UpgradeState preparing
+  StrCpy $d16UpgradeSchema 2
+  Call D16WriteUpgradeState
   ${If} $d16UpgradeFailure != ""
     Call D16FailProgramReplacement
   ${EndIf}
@@ -404,9 +545,10 @@ Function D16PrepareProgramReplacement
   ${EndIf}
 FunctionEnd
 
-; Snapshot all owned old files before cleanup, then copy only a validated complete new payload.
+; Snapshot old files before cleanup and publish the validated, same-volume new payload.
 Function D16CommitPreparedProgram
   StrCpy $INSTDIR $d16UpgradeRoot
+  !insertmacro D16InstallPhase validate "正在检查安装文件"
   StrCpy $d16UpgradeBase $d16UpgradePrepared
   StrCpy $d16UpgradeMode validate
   !insertmacro D16UpgradeOwnedFiles
@@ -417,12 +559,7 @@ Function D16CommitPreparedProgram
   StrCmp $d16UpgradeFailure "" 0 upgrade_commit_failed
   ; Recheck the live root after extraction and before gaining any cleanup authority.
   Call D16UpgradeSameRoot
-  ClearErrors
-  CreateDirectory "$d16UpgradeBackup"
-  IfErrors upgrade_snapshot_create_failed
-  StrCpy $d16UpgradeState preparing
-  Call D16WriteUpgradeState
-  StrCmp $d16UpgradeFailure "" 0 upgrade_commit_failed
+  !insertmacro D16InstallPhase snapshot "正在备份旧程序文件"
   StrCpy $d16UpgradeBase $d16UpgradeRoot
   StrCpy $d16UpgradeTargetBase $d16UpgradeBackup
   StrCpy $d16UpgradeMode snapshot
@@ -432,6 +569,13 @@ Function D16CommitPreparedProgram
   Call D16WriteUpgradeState
   StrCmp $d16UpgradeFailure "" 0 upgrade_commit_failed
   StrCpy $d16UpgradeRestore 1
+  !insertmacro D16InstallPhase replace "正在替换程序文件"
+  ClearErrors
+  SetOutPath "$INSTDIR"
+  ${If} ${Errors}
+    StrCpy $d16UpgradeFailure PROGRAM_DIRECTORY_OPEN_FAILED
+    Goto upgrade_commit_failed
+  ${EndIf}
   StrCpy $d16UpgradeMode remove
   !insertmacro D16UpgradeOwnedFiles
   StrCmp $d16UpgradeFailure "" 0 upgrade_commit_failed
@@ -440,29 +584,53 @@ Function D16CommitPreparedProgram
   StrCpy $d16UpgradeMode install
   !insertmacro D16UpgradeOwnedFiles
   StrCmp $d16UpgradeFailure "" 0 upgrade_commit_failed
-  SetOutPath "$INSTDIR"
+  System::Call 'kernel32::MoveFileExW(w "$d16UpgradePrepared\Uninstall CodeFlowAI.exe", w "$d16UpgradeRoot\.codeflow-install-uninstaller.exe", i 8) i.r0 ?e'
+  Pop $d16InstallNativeError
+  ${If} $0 == 0
+    StrCpy $d16UpgradeFailure PROGRAM_UNINSTALLER_PREPARE_FAILED
+    Goto upgrade_commit_failed
+  ${EndIf}
+  StrCpy $d16UpgradeMode remove
+  StrCpy $d16UpgradeExpectedType 16
+  StrCpy $d16UpgradePath $d16UpgradePrepared
+  Call D16UpgradeWalk
+  StrCmp $d16UpgradeFailure "" 0 upgrade_commit_failed
   Return
-  upgrade_snapshot_create_failed:
-    StrCpy $d16UpgradeFailure PROGRAM_SNAPSHOT_CREATE_FAILED
   upgrade_commit_failed:
     Call D16FailProgramReplacement
 FunctionEnd
 
-; Replace the independent root uninstaller last, using a same-volume atomic rename.
+; Publish the startup marker and seal the snapshot with the legacy cleanup-only state.
+Function D16CompleteProgramReplacement
+  Call D16RecordInstallation
+  StrCpy $d16UpgradeSchema 1
+  StrCpy $d16UpgradeState preparing
+  Call D16WriteUpgradeState
+  ${If} $d16UpgradeFailure != ""
+    Call D16FailProgramReplacement
+  ${EndIf}
+FunctionEnd
+
+; Write the publication intent before the atomic uninstaller rename.
 Function D16FinishProgramReplacement
-  StrCmp $d16UpgradePrepared "" upgrade_finish_done
-  System::Call 'kernel32::CopyFileW(w "$d16UpgradePrepared\Uninstall CodeFlowAI.exe", w "$d16UpgradeRoot\.codeflow-install-uninstaller.exe", i 1) i.r0 ?e'
-  Pop $d16InstallNativeError
-  IntCmp $0 0 upgrade_finish_failed
+  ${If} $d16UpgradePrepared == ""
+    Call D16RecordInstallation
+    Return
+  ${EndIf}
+  StrCpy $d16UpgradeState publishing
+  Call D16WriteUpgradeState
+  ${If} $d16UpgradeFailure != ""
+    Call D16FailProgramReplacement
+  ${EndIf}
   System::Call 'kernel32::MoveFileExW(w "$d16UpgradeRoot\.codeflow-install-uninstaller.exe", w "$d16UpgradeRoot\Uninstall CodeFlowAI.exe", i 9) i.r0 ?e'
   Pop $d16InstallNativeError
   IntCmp $0 0 upgrade_finish_failed
   StrCpy $d16UpgradeRestore 0
-  Goto upgrade_finish_done
+  Call D16CompleteProgramReplacement
+  Return
   upgrade_finish_failed:
     StrCpy $d16UpgradeFailure PROGRAM_UNINSTALLER_COMMIT_FAILED
     Call D16FailProgramReplacement
-  upgrade_finish_done:
 FunctionEnd
 
 ; Inspect only the selected target. Other historical roots never grant cleanup authority or block a new install.
@@ -563,6 +731,7 @@ FunctionEnd
     !macro installApplicationFiles
       Call D16PrepareProgramReplacement
       StrCpy $INSTDIR $d16UpgradePrepared
+      !insertmacro D16InstallPhase extract "正在解包安装文件"
       ClearErrors
       !ifdef APP_BUILD_DIR
         File /r "${APP_BUILD_DIR}\*.*"
@@ -579,6 +748,7 @@ FunctionEnd
         Call D16FailProgramReplacement
       ${EndIf}
       Call D16CommitPreparedProgram
+      !insertmacro D16InstallPhase finalize "正在完成安装登记"
     !macroend
   !endif
   !ifmacrodef extractUsing7za

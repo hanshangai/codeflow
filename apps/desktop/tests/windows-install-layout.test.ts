@@ -177,7 +177,13 @@ test("real NSIS build archives the versioned layout after builder validates and 
   assert.equal(launch.state.activeShellId, "installation");
   const launcher = await fs.readFile(path.join(installation, "CodeFlowAI.exe"));
   assert.equal(launcher.subarray(0, 2).toString("ascii"), "MZ");
-  assert.equal(launcher.includes(Buffer.from("1.0.0.0\0", "utf16le")), true, "固定启动器应保留安装包版本资源");
+  const launcherResource = Resource.VersionInfo.fromEntries(NtExecutableResource.from(NtExecutable.from(launcher)).entries)[0];
+  assert.ok(launcherResource, "固定启动器应保留安装包版本资源");
+  assert.equal(launcherResource.fixedInfo.productVersionMS, 0x00010000);
+  assert.equal(launcherResource.fixedInfo.productVersionLS, 0);
+  const launcherVersions = launcherResource.getAllLanguagesForStringValues()
+    .map(language => launcherResource.getStringValues(language).ProductVersion);
+  assert.ok(launcherVersions.includes("1.0.0"), JSON.stringify(launcherVersions));
   assert.ok(launcher.length < (await fs.stat(launch.executablePath)).size);
   assert.equal(await fs.readFile(path.join(launch.initialReleaseDir, "baseline-release-manifest.json"), "ascii"), "{}");
   assert.deepEqual(await fs.readdir(path.join(installation, "resources")), ["elevate.exe"]);
@@ -233,4 +239,41 @@ SetErrorLevel 9
 Quit`);
   assert.equal((await execute(inspect, [])).code, 0, "new template must preserve uninstall registration and start-menu shortcut");
   assert.match(await fs.readFile(path.join(f.root, "installed-registration.txt"), "ascii"), /Uninstall CodeFlowAI\.exe/u);
+
+  const lockReady = path.join(f.root, "maintenance-lock-ready.txt");
+  const locker = await nativeFixture("hold-maintenance-lock", `System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Global\\ai.codeflow.layout-fixture.${guid}.ProgramMaintenance") p.r0'
+StrCmp $0 0 0 +3
+SetErrorLevel 7
+Quit
+FileOpen $1 "${lockReady}" w
+FileClose $1
+Sleep 20000`);
+  const lockProcess = spawn(locker, [], { windowsHide: true, stdio: "ignore" });
+  const lockExited = new Promise<void>((resolve, reject) => {
+    lockProcess.once("error", reject);
+    lockProcess.once("close", () => resolve());
+  });
+  t.after(async () => {
+    if (lockProcess.exitCode === null) lockProcess.kill();
+    await lockExited;
+  });
+  const lockDeadline = Date.now() + 5_000;
+  for (;;) {
+    try { await fs.access(lockReady); break; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+    assert.ok(Date.now() < lockDeadline, "安装互斥锁未就绪");
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  const uninstaller = path.join(installDirectory, "Uninstall CodeFlowAI.exe");
+  // 直接运行临时副本并用 _?= 绑定安装根，确保拿到卸载主体本身的退出码。
+  const detachedUninstaller = path.join(f.root, "detached-uninstall.exe");
+  await fs.copyFile(uninstaller, detachedUninstaller);
+  const uninstallArgs = ["/S", "/currentuser", `_?=${installDirectory}`];
+  assert.equal((await execute(detachedUninstaller, uninstallArgs)).code, 1, "安装期间须拒绝卸载");
+  assert.equal((await readShellLaunchState(installDirectory)).state.activeShellId, "installation");
+  assert.equal((await execute(inspect, [])).code, 0, "冲突卸载须保留当前登记");
+  lockProcess.kill();
+  await lockExited;
+  assert.equal((await execute(detachedUninstaller, uninstallArgs)).code, 0, "释放互斥锁后应能卸载");
+  await assert.rejects(fs.access(path.join(installDirectory, "CodeFlowAI.exe")), { code: "ENOENT" });
 });
