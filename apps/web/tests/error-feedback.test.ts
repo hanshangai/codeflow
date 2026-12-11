@@ -106,7 +106,8 @@ test("关闭回调抛错仍完成其他调用者句柄并让后续错误收口",
 
 test("真实main导入顺序在App与router模块副作用之前安装统一入口", async () => {
   const main = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8");
-  const imports = main.slice(0, main.indexOf("installMobileZoomGuards();"));
+  // 只执行 import 段：首个入口调用之前必须已完成统一错误入口安装。
+  const imports = main.slice(0, main.indexOf("installDesktopShutdownNoticeGuard();"));
   const feedbackOrder: string[] = [];
   const cache = new Map<string, object>();
   const environment = vm.createContext({ window: {}, feedbackOrder, WeakSet, Symbol, Object, Promise });

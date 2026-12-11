@@ -45,10 +45,13 @@ test("进入页面先显示同账号缓存，后台失败保留余额，换账�
 
     const stale = next.refresh();
     key.value = "test-server/other-user/other-company";
-    assert.equal(next.overview.value, null);
+    // 经本地变量断言，避免 strict assert 把属性收窄为 null 影响后续读取类型。
+    const staleOverview: RelayUsageOverview | null = next.overview.value;
+    assert.equal(staleOverview, null);
     complete(overview("200000000"));
     await stale;
-    assert.equal(next.overview.value, null);
+    const afterStale: RelayUsageOverview | null = next.overview.value;
+    assert.equal(afterStale, null);
     const fresh = next.refresh();
     complete(overview("300000000"));
     await fresh;

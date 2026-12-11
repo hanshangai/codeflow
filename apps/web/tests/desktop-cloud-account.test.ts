@@ -49,10 +49,10 @@ function integratedShellLogout(config: ReturnType<typeof useConfigStore>, naviga
     webSessionId: config.webSessionId, desktopClientId: config.desktopClient?.clientId }));
   const code = ts.transpile(source.slice(start, end), { target: ts.ScriptTarget.ES2022 });
   return new Function("config", "account", "workspaces", "ctx", "logoutInProgress", "watch", "createCancelledRequestError", "isCancelledRequestError",
-    "cancelWorkspaceActivationTask", "cancelRuntimeReads", "ws", "resetAllStores", "router", "message", code + "\nreturn logout;")(
+    "cancelWorkspaceActivationTask", "cancelRuntimeReads", "ws", "resetAllStores", "router", "message", "isDesktopShuttingDown", code + "\nreturn logout;")(
     config, useAccountStore(), workspaces, context, ref(false), watch, createCancelledRequestError, isCancelledRequestError,
     () => {}, () => {}, { disconnect: () => {} }, () => workspaces.$reset(),
-    { push: async (path: string) => { navigations.push(path); } }, { error: () => {} },
+    { push: async (path: string) => { navigations.push(path); } }, { error: () => {} }, () => false,
   ) as () => Promise<void>;
 }
 

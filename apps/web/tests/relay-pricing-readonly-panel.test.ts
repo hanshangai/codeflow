@@ -117,27 +117,26 @@ test("匿名价格页通过公共HTTP接口读取，无Bearer且完整展示只�
   assert.equal(f.errors.length, 0);
 });
 
-test("503刷新保留可见失败、清除旧价、显式失败到Vue边界，恢复后可重试", async (t) => {
+test("503刷新保留可见失败、清除旧价并允许恢复重试", async (t) => {
   const f = await fixture(t);
   await until(() => visibleText(f.root).includes("model-before"), () => ({ requests: f.requests, text: visibleText(f.root), errors: f.errors.map(String), logs: f.logs }));
   f.setStatus(503); f.refresh();
-  await until(() => f.errors.length > 0);
+  await until(() => visibleText(f.root).includes("price unavailable"), () => ({ requests: f.requests, text: visibleText(f.root), logs: f.logs }));
   assert.ok(findNode(f.root, (item) => item.props.role === "alert"));
-  assert.match(visibleText(f.root), /price unavailable/u);
   assert.doesNotMatch(visibleText(f.root), /model-before|relay-channel/u);
   assert.ok(f.logs.some((args) => JSON.stringify(args).includes("pricing-request-503")), "失败日志应保留 requestId");
   f.setStatus(200); f.setModel("model-recovered"); f.refresh();
   await until(() => visibleText(f.root).includes("model-recovered"));
   assert.equal(findNode(f.root, (item) => item.props.role === "alert"), undefined);
-  assert.equal(f.errors.length, 1); assert.equal(f.requests.length, 3);
+  // 失败由面板 alert 展示，不再向全局错误边界重复抛出。
+  assert.equal(f.errors.length, 0); assert.equal(f.requests.length, 3);
 });
 
-test("首次加载503同样进入Vue生命周期错误边界并允许恢复", async (t) => {
+test("首次加载503显示失败提示并允许恢复重试", async (t) => {
   const f = await fixture(t, 503);
-  await until(() => f.errors.length > 0);
-  assert.match(visibleText(f.root), /price unavailable/u);
+  await until(() => visibleText(f.root).includes("price unavailable"), () => ({ requests: f.requests, text: visibleText(f.root), logs: f.logs }));
   assert.equal(findNode(f.root, (item) => item.tag === "table"), undefined);
   f.setStatus(200); f.refresh();
   await until(() => visibleText(f.root).includes("model-before"));
-  assert.equal(f.errors.length, 1); assert.equal(f.requests.length, 2);
+  assert.equal(f.errors.length, 0); assert.equal(f.requests.length, 2);
 });
