@@ -2,6 +2,8 @@ import type { ArtifactOutputMode, WorkflowNode } from "@codeflowai/shared";
 
 export const WORKFLOW_NODE_CARD_WIDTH = 208;
 export const WORKFLOW_NODE_CARD_HEIGHT = 126;
+/** 条件节点用菱形，外接正方形需要比矩形卡片更大才能放下文字。 */
+export const WORKFLOW_NODE_CONDITION_SIZE = 200;
 export const WORKFLOW_NODE_GAP_X = 304;
 export const WORKFLOW_NODE_GAP_Y = 160;
 
@@ -32,23 +34,23 @@ export function isWorkflowTerminalNodeType(type: string | null | undefined): boo
 }
 
 /**
- * 节点实际渲染尺寸：终止符取正方形 bbox（边长沿用该视图的节点高度），其余沿用卡片尺寸。
- * 正方形是圆的唯一外接框——连接点、迷你图与布局都以 bbox 为准，所以不需要额外补偿。
- * 注意单条连线时锚点落在圆切点上；同一侧多条连线会按既有槽位规则沿边分布，略微偏离圆面。
+ * 节点实际渲染尺寸：终止符取正方形 bbox（边长沿用该视图的节点高度）；
+ * 条件节点取更大的正方形 bbox 以容纳菱形内文字；其余沿用卡片尺寸。
+ * bbox 是连接点、迷你图与布局的唯一依据，菱形四个顶点正好落在四边中点。
  * 始终返回新对象，避免调用方改动返回值污染传入的基准尺寸常量。
  */
 export function workflowNodeBoxSize(
   type: string | null | undefined,
   base: { width: number; height: number },
 ): { width: number; height: number } {
-  return isWorkflowTerminalNodeType(type)
-    ? { width: base.height, height: base.height }
-    : { width: base.width, height: base.height };
+  if (isWorkflowTerminalNodeType(type)) return { width: base.height, height: base.height };
+  if (type === "condition") return { width: WORKFLOW_NODE_CONDITION_SIZE, height: WORKFLOW_NODE_CONDITION_SIZE };
+  return { width: base.width, height: base.height };
 }
 
 export function workflowNodeRadius(type: WorkflowNode["type"]): string {
   if (isWorkflowTerminalNodeType(type)) return "50%";
-  if (type === "condition") return "22px";
+  if (type === "condition") return "0";
   if (type === "parallel-fork" || type === "parallel-join") return "16px";
   return "12px";
 }

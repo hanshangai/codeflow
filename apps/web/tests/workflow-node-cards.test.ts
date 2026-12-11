@@ -6,6 +6,7 @@ import {
   buildConfigNodeCardViewModel,
   buildWorkflowNodeLabelIndex,
   isWorkflowTerminalNodeType,
+  WORKFLOW_NODE_CONDITION_SIZE,
   workflowNodeBoxSize,
   workflowNodeRadius,
 } from "../src/features/orchestration/workflow-node-cards.ts";
@@ -82,19 +83,20 @@ test("node card falls back to the node id when the label cannot be resolved", ()
 
 const BASE_SIZE = { width: 208, height: 134 };
 
-/** 开始/结束取正方形 bbox（边长沿用节点高度），其余节点保持卡片尺寸。 */
-test("start/end use a square box while other node types keep the card size", () => {
+/** 开始/结束取正方形 bbox；条件节点取更大的固定正方形 bbox；其余保持卡片尺寸。 */
+test("terminal and condition nodes use square boxes while other types keep the card size", () => {
   assert.deepEqual(workflowNodeBoxSize("start", BASE_SIZE), { width: 134, height: 134 });
   assert.deepEqual(workflowNodeBoxSize("end", BASE_SIZE), { width: 134, height: 134 });
+  assert.deepEqual(workflowNodeBoxSize("condition", BASE_SIZE), { width: WORKFLOW_NODE_CONDITION_SIZE, height: WORKFLOW_NODE_CONDITION_SIZE });
   assert.deepEqual(workflowNodeBoxSize("role", BASE_SIZE), BASE_SIZE);
   assert.deepEqual(workflowNodeBoxSize(null, BASE_SIZE), BASE_SIZE);
 });
 
-/** 只有开始/结束是圆形；其余节点沿用各自的圆角，不要被圆形化。 */
-test("only start/end get the circular radius", () => {
+/** 开始/结束是圆形，条件节点靠 clip-path 画菱形，其余沿用各自圆角。 */
+test("only start/end get the circular radius and condition has no card radius", () => {
   assert.equal(workflowNodeRadius("start"), "50%");
   assert.equal(workflowNodeRadius("end"), "50%");
-  assert.equal(workflowNodeRadius("condition"), "22px");
+  assert.equal(workflowNodeRadius("condition"), "0");
   assert.equal(workflowNodeRadius("role"), "12px");
   assert.equal(isWorkflowTerminalNodeType("start"), true);
   assert.equal(isWorkflowTerminalNodeType("role"), false);

@@ -1,10 +1,10 @@
 {
   "schemaVersion": "orch-asset-bundle/v1",
   "bundleId": "codeflow-default-assets",
-  "bundleVersion": 103,
+  "bundleVersion": 104,
   "title": "CodeFlow 通用软件工程角色与研发工作流",
   "description": "通用软件工程角色及研发工作流。角色按专业职责复用，工作流保留人工确认、评审返工、测试返工和交付授权。",
-  "generatedAt": 1796955753728,
+  "generatedAt": 1796957170728,
   "source": {
     "kind": "server-default",
     "label": "CodeFlow Server Builtin"
@@ -900,7 +900,7 @@
             "outputWritePolicy": null,
             "position": {
               "x": 634,
-              "y": 220
+              "y": 183
             },
             "reworkPolicy": null,
             "roleId": null,
@@ -923,8 +923,8 @@
             "outputResultKey": null,
             "outputWritePolicy": null,
             "position": {
-              "x": 952,
-              "y": 142
+              "x": 944,
+              "y": 120
             },
             "reworkPolicy": null,
             "roleId": "role.ui",
@@ -947,7 +947,7 @@
             "outputResultKey": null,
             "outputWritePolicy": null,
             "position": {
-              "x": 1270,
+              "x": 1262,
               "y": 220
             },
             "reworkPolicy": null,
@@ -971,7 +971,7 @@
             "outputResultKey": null,
             "outputWritePolicy": null,
             "position": {
-              "x": 1588,
+              "x": 1580,
               "y": 220
             },
             "reworkPolicy": null,
@@ -995,7 +995,7 @@
             "outputResultKey": null,
             "outputWritePolicy": null,
             "position": {
-              "x": 1906,
+              "x": 1898,
               "y": 220
             },
             "reworkPolicy": {
@@ -1024,7 +1024,7 @@
             "outputResultKey": null,
             "outputWritePolicy": null,
             "position": {
-              "x": 2224,
+              "x": 2216,
               "y": 220
             },
             "reworkPolicy": {
@@ -1052,8 +1052,8 @@
             "outputResultKey": null,
             "outputWritePolicy": null,
             "position": {
-              "x": 2542,
-              "y": 220
+              "x": 2534,
+              "y": 183
             },
             "reworkPolicy": null,
             "roleId": null,
@@ -1076,8 +1076,8 @@
             "outputResultKey": "delivery-report",
             "outputWritePolicy": null,
             "position": {
-              "x": 2860,
-              "y": 142
+              "x": 2844,
+              "y": 120
             },
             "reworkPolicy": null,
             "roleId": "role.dev",
@@ -1100,7 +1100,7 @@
             "outputResultKey": null,
             "outputWritePolicy": null,
             "position": {
-              "x": 3178,
+              "x": 3162,
               "y": 220
             },
             "reworkPolicy": null,
@@ -1110,7 +1110,7 @@
             "workItemPolicy": null
           }
         ],
-        "version": 77,
+        "version": 78,
         "workflowKnowledgeBundleIds": [
           "knowledge.project-context",
           "knowledge.workflow-docs",

@@ -105,12 +105,14 @@ test("内置工作流默认节点不重叠且同层保留间距", () => {
   const nodes = bundle!.workflows[0]!.workflow.nodes;
   const boxes = nodes.map(node => {
     const terminal = node.type === "start" || node.type === "end";
+    const condition = node.type === "condition";
     return {
       id: node.id,
       left: node.position.x,
       top: node.position.y,
-      width: terminal ? 126 : 208,
-      height: 126,
+      // 与 Web 端 WORKFLOW_NODE_CONDITION_SIZE / 卡片尺寸保持一致。
+      width: terminal ? 126 : condition ? 200 : 208,
+      height: condition ? 200 : 126,
     };
   });
   for (let i = 0; i < boxes.length; i += 1) {

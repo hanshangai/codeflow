@@ -121,6 +121,7 @@ const flowNodes = computed<Node[]>(() =>
     return {
       id: node.id,
       type: "orch",
+      class: node.type === "condition" ? "wf-graph-flow-node--condition" : undefined,
       position: {
         x: Math.round(node.position?.x ?? 0),
         y: Math.round(node.position?.y ?? 0),
@@ -199,6 +200,8 @@ type GraphNodeViewModel = {
   statusTone: WorkflowNodeCardTone;
   /** 开始/结束：渲染成圆形终止符，只显示居中节点名。 */
   terminal: boolean;
+  /** 条件节点：渲染成菱形，只显示居中节点名和状态。 */
+  condition: boolean;
   /** 终止符的运行态文案（如「失败」）；配置态为 null，此时类型名与节点名重复、无需展示。 */
   terminalStatusLabel: string | null;
   assigneeText: string | null;
@@ -228,6 +231,7 @@ function buildNodeViewModel(node: WorkflowNode, state: NodeExecutionState | null
     return {
       ...model,
       terminal,
+      condition: node.type === "condition",
       // 配置态的类型名与节点名重复，圆里不再重复展示。
       terminalStatusLabel: null,
       assigneeText: assignee.text,
@@ -278,6 +282,7 @@ function buildNodeViewModel(node: WorkflowNode, state: NodeExecutionState | null
     statusLabel: workbench.statusLabel,
     statusTone: statusTone(state),
     terminal,
+    condition: node.type === "condition",
     // 运行态的圆同样要能读出状态：结束节点的 danger 色与「失败」同色，只靠颜色区分不出来。
     terminalStatusLabel: terminal ? workbench.statusLabel : null,
     assigneeText: assignee.text,
@@ -336,7 +341,7 @@ function nodeStyle(node: WorkflowNode, state: NodeExecutionState | null, selecte
   const base = {
     width: `${size.width}px`,
     height: `${size.height}px`,
-    padding: "0",
+    padding: node.type === "condition" ? "0 42px" : "0",
     borderRadius: workflowNodeRadius(node.type),
     border: `1px solid ${palette.border}`,
     background: palette.background,
@@ -524,10 +529,23 @@ function onCanvasContextMenu(event: MouseEvent) {
       <template #node-orch="nodeProps">
         <div
           class="wf-graph-node"
-          :class="[`wf-graph-node--${nodeProps.data.statusTone}`, { 'wf-graph-node--terminal': nodeProps.data.terminal }]"
+          :class="[
+            `wf-graph-node--${nodeProps.data.statusTone}`,
+            {
+              'wf-graph-node--terminal': nodeProps.data.terminal,
+              'wf-graph-node--condition': nodeProps.data.condition,
+            },
+          ]"
         >
+          <!-- 条件节点是菱形：只留居中节点名和运行状态，避免文字被菱形边角裁切。 -->
+          <div v-if="nodeProps.data.condition" class="wf-graph-node__diamond">
+            <strong>{{ nodeProps.data.label }}</strong>
+            <span class="wf-graph-node__diamond-meta">
+              {{ nodeProps.data.statusLabel }}<template v-if="nodeProps.data.badges.length"> · {{ nodeProps.data.badges[0]?.text }}</template>
+            </span>
+          </div>
           <!-- 开始/结束是圆形的终止符：只留居中节点名，不再重复类型徽标与运行指标。 -->
-          <strong v-if="nodeProps.data.terminal" class="wf-graph-node__terminal-label">
+          <strong v-else-if="nodeProps.data.terminal" class="wf-graph-node__terminal-label">
             {{ nodeProps.data.label }}
           </strong>
           <span
@@ -536,7 +554,7 @@ function onCanvasContextMenu(event: MouseEvent) {
           >
             {{ nodeProps.data.terminalStatusLabel }}
           </span>
-          <div v-if="!nodeProps.data.terminal" class="wf-graph-node__head">
+          <div v-if="!nodeProps.data.terminal && !nodeProps.data.condition" class="wf-graph-node__head">
             <div class="wf-graph-node__copy">
               <span v-if="nodeProps.data.eyebrow" class="wf-graph-node__eyebrow">{{ nodeProps.data.eyebrow }}</span>
               <strong>{{ nodeProps.data.label }}</strong>
@@ -545,10 +563,10 @@ function onCanvasContextMenu(event: MouseEvent) {
               {{ nodeProps.data.statusLabel }}
             </span>
           </div>
-          <div v-if="!nodeProps.data.terminal && nodeProps.data.assigneeText" class="wf-graph-node__assignee" :title="nodeProps.data.assigneeTitle">
+          <div v-if="!nodeProps.data.terminal && !nodeProps.data.condition && nodeProps.data.assigneeText" class="wf-graph-node__assignee" :title="nodeProps.data.assigneeTitle">
             {{ nodeProps.data.assigneeText }}
           </div>
-          <div v-if="!nodeProps.data.terminal && nodeProps.data.metrics.length" class="wf-graph-node__metrics">
+          <div v-if="!nodeProps.data.terminal && !nodeProps.data.condition && nodeProps.data.metrics.length" class="wf-graph-node__metrics">
             <template
               v-for="metric in nodeProps.data.metrics"
               :key="metric.key"
@@ -576,7 +594,7 @@ function onCanvasContextMenu(event: MouseEvent) {
               </span>
             </template>
           </div>
-          <div v-if="!nodeProps.data.terminal && nodeProps.data.badges.length" class="wf-graph-node__badges">
+          <div v-if="!nodeProps.data.terminal && !nodeProps.data.condition && nodeProps.data.badges.length" class="wf-graph-node__badges">
             <span
               v-for="badge in nodeProps.data.badges"
               :key="badge.key"
@@ -715,6 +733,51 @@ function onCanvasContextMenu(event: MouseEvent) {
   line-height: 1.2;
   opacity: 0.75;
   text-align: center;
+}
+
+/* 条件节点用菱形；四边中点即 bbox 的四边中点。 */
+.wf-graph-node--condition {
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  padding: 0 42px;
+  text-align: center;
+  clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
+  filter: drop-shadow(0 8px 20px rgba(15, 23, 42, 0.12));
+}
+
+/* 矩形 wrapper 的选中阴影会露出四个角，菱形节点改为沿轮廓投影。 */
+:deep(.wf-graph-view__canvas .wf-graph-flow-node--condition) { box-shadow: none; }
+:deep(.wf-graph-view__canvas .wf-graph-flow-node--condition.selected .wf-graph-node--condition) {
+  filter: drop-shadow(0 0 2px var(--app-accent)) drop-shadow(0 8px 20px rgba(15, 23, 42, 0.14));
+}
+
+.wf-graph-node__diamond {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+}
+
+.wf-graph-node__diamond strong {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 1.35;
+  word-break: break-word;
+}
+
+.wf-graph-node__diamond-meta {
+  overflow: hidden;
+  max-width: 100%;
+  color: color-mix(in srgb, currentColor 62%, transparent);
+  font-size: 10px;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .wf-graph-node__head {

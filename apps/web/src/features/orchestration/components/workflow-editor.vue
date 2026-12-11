@@ -709,6 +709,7 @@ function toFlowNode(node: WorkflowNode, nodeLabels?: Map<string, string>): Node<
   return {
     id: workflowNode.id,
     type: "editor",
+    class: workflowNode.type === "condition" ? "wf-editor__flow-node--condition" : undefined,
     position: workflowNode.position,
     data: {
       label: workflowNode.label,
@@ -796,7 +797,7 @@ function nodeStyle(type: WorkflowNodeType): Record<string, string> {
   return {
     width: `${size.width}px`,
     height: `${size.height}px`,
-    padding: "0",
+    padding: type === "condition" ? "0 42px" : "0",
     borderRadius: workflowNodeRadius(type),
     border: `1px solid ${palette.border}`,
     background: palette.background,
@@ -1094,6 +1095,7 @@ function updateSelectedNode(mutator: (node: WorkflowNode) => void) {
     mutator(workflowNode);
     return {
       ...node,
+      class: workflowNode.type === "condition" ? "wf-editor__flow-node--condition" : undefined,
       style: nodeStyle(workflowNode.type),
       data: {
         label: workflowNode.label,
@@ -2076,12 +2078,25 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
                   class="wf-editor__node"
                   :class="[
                     `wf-editor__node--${nodeProps.data.card.statusTone}`,
-                    { 'wf-editor__node--terminal': isWorkflowTerminalNodeType(nodeProps.data.workflowNode.type) },
+                    {
+                      'wf-editor__node--terminal': isWorkflowTerminalNodeType(nodeProps.data.workflowNode.type),
+                      'wf-editor__node--condition': nodeProps.data.workflowNode.type === 'condition',
+                    },
                   ]"
                 >
+                  <!-- 条件节点是菱形：只保留居中标题和状态，细节在节点绑定弹窗里编辑。 -->
+                  <div
+                    v-if="nodeProps.data.workflowNode.type === 'condition'"
+                    class="wf-editor__node-diamond"
+                  >
+                    <strong>{{ nodeProps.data.card.label }}</strong>
+                    <span class="wf-editor__node-diamond-meta">
+                      {{ nodeProps.data.card.statusLabel }}<template v-if="nodeProps.data.card.badges.length"> · {{ nodeProps.data.card.badges[0]?.text }}</template>
+                    </span>
+                  </div>
                   <!-- 开始/结束是圆形的终止符：只留居中节点名，不再重复类型徽标。 -->
                   <strong
-                    v-if="isWorkflowTerminalNodeType(nodeProps.data.workflowNode.type)"
+                    v-else-if="isWorkflowTerminalNodeType(nodeProps.data.workflowNode.type)"
                     class="wf-editor__node-terminal-label"
                   >
                     {{ nodeProps.data.card.label }}
@@ -2672,6 +2687,12 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
 /* 选中光晕取主题色，阴影用固定黑透明度：亮暗两套都能用，不再需要暗色覆盖。 */
 :deep(.wf-editor__canvas .vue-flow__node.selected) { box-shadow: 0 0 0 2px color-mix(in srgb, var(--app-accent) 22%, transparent), 0 10px 24px rgba(0, 0, 0, 0.16); }
 :deep(.wf-editor__canvas .vue-flow__node.selected > div) { box-shadow: inherit; }
+/* 菱形节点的矩形选中框会露出四个角，改为沿菱形轮廓的投影。 */
+:deep(.wf-editor__canvas .vue-flow__node.selected.wf-editor__flow-node--condition) { box-shadow: none; }
+:deep(.wf-editor__canvas .wf-editor__node--condition) { filter: drop-shadow(0 8px 20px rgba(15, 23, 42, 0.12)); }
+:deep(.wf-editor__canvas .wf-editor__flow-node--condition.selected .wf-editor__node--condition) {
+  filter: drop-shadow(0 0 2px var(--app-accent)) drop-shadow(0 8px 20px rgba(15, 23, 42, 0.14));
+}
 :deep(.wf-editor__canvas .vue-flow__edge-path),
 :deep(.wf-editor__canvas .vue-flow__edge-interaction) {
   stroke-linecap: round;
@@ -2759,6 +2780,41 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
   line-height: 1.35;
   text-align: center;
   word-break: break-word;
+}
+
+/* 条件节点用菱形；四边中点即 bbox 的四边中点，handle 正好落在菱形顶点。 */
+.wf-editor__node--condition {
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  padding: 0 42px;
+  text-align: center;
+  clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
+}
+.wf-editor__node-diamond {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+}
+.wf-editor__node-diamond strong {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  font-size: 14px;
+  line-height: 1.35;
+  word-break: break-word;
+}
+.wf-editor__node-diamond-meta {
+  overflow: hidden;
+  max-width: 100%;
+  color: color-mix(in srgb, currentColor 62%, transparent);
+  font-size: 10px;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 :deep(.wf-editor__node-shell .wf-editor__handle) {
   position: absolute;

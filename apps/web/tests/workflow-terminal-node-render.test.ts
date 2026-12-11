@@ -34,3 +34,12 @@ test("运行画布的开始/结束保留运行态状态文字", () => {
     /v-if="nodeProps\.data\.terminal && nodeProps\.data\.terminalStatusLabel"/u,
   );
 });
+
+/** 条件节点在编辑器和运行画布都使用菱形，并保留标题和状态两个核心信息。 */
+test("条件节点渲染成菱形卡片", () => {
+  assert.match(editorSource, /wf-editor__node--condition/u);
+  assert.match(editorSource, /clip-path: polygon\(50% 0, 100% 50%, 50% 100%, 0 50%\)/u);
+  assert.match(editorSource, /class="wf-editor__node-diamond"/u);
+  assert.match(graphViewSource, /wf-graph-node--condition/u);
+  assert.match(graphViewSource, /class="wf-graph-node__diamond"/u);
+});
