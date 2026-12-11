@@ -31,7 +31,8 @@ type ThreadQueueSlot = {
 };
 
 const queueRefreshInFlight = new Map<string, Promise<void>>();
-const queueRefreshQueued = new Set<string>();
+const queueRefreshQueued = new Map<string, Promise<void>>();
+const queueAppendBarrierBySlot = new WeakMap<ThreadQueueSlot, Promise<void>>();
 
 /** 为同一 workspace/thread 生成刷新合并键。 */
 function queueRefreshKey(workspaceId: WorkspaceId, threadId: ThreadId): string {
@@ -93,43 +94,52 @@ export const useThreadQueueStore = defineStore("threadQueue", {
       return this.byThreadId[key];
     },
 
-    /** 合并队列快照刷新；失败保留旧数据，并交给调用边界显式上报。 */
+    /** 合并刷新。入队收口后再读，丢弃已被本地写入越过的快照。 */
     async refresh(ctx: ApiRequestContext, workspaceId: WorkspaceId, threadId: ThreadId): Promise<void> {
       const refreshKey = queueRefreshKey(workspaceId, threadId);
+      const queued = queueRefreshQueued.get(refreshKey);
+      if (queued) return queued;
       const existing = queueRefreshInFlight.get(refreshKey);
       if (existing) {
-        queueRefreshQueued.add(refreshKey);
-        return existing;
+        /** 后到的刷新单独读取快照，前一次请求的失败仍由原调用方接收。 */
+        const refreshNext = () => {
+          queueRefreshQueued.delete(refreshKey);
+          return this.refresh(ctx, workspaceId, threadId);
+        };
+        const next = existing.then(refreshNext, refreshNext);
+        queueRefreshQueued.set(refreshKey, next);
+        return next;
       }
 
       const slot = this.ensureSlot(threadId);
       const refreshPromise = (async () => {
         try {
-          do {
-            queueRefreshQueued.delete(refreshKey);
+          for (;;) {
             slot.loading = true;
             slot.error = null;
+            const appendBarrier = queueAppendBarrierBySlot.get(slot);
+            if (appendBarrier) await appendBarrier;
+            const { items, state } = slot;
             const result = await listThreadQueue(ctx, { workspaceId, threadId });
             if (!result.ok) {
               slot.error = result.message;
               throw createApiResultError(result);
-            } else {
-              // ApiOk<T> = { ok: true } & T —— T 字段直接展开在 result 上，不存在 .data 包装层
-              slot.items = result.items ?? [];
-              slot.state = result.state ?? defaultState(threadId);
             }
-          } while (queueRefreshQueued.has(refreshKey));
+            if (appendBarrier !== queueAppendBarrierBySlot.get(slot) || items !== slot.items || state !== slot.state) continue;
+            slot.items = result.items ?? [];
+            slot.state = result.state ?? defaultState(threadId);
+            return;
+          }
         } finally {
           slot.loading = false;
           queueRefreshInFlight.delete(refreshKey);
-          queueRefreshQueued.delete(refreshKey);
         }
       })();
       queueRefreshInFlight.set(refreshKey, refreshPromise);
       return refreshPromise;
     },
 
-    /** 入队（按方案要求：运行中或队列非空时所有 send 走入队）。 */
+    /** 入队后只在活跃队列保留仍待投递或投递中的回执。 */
     async append(
       ctx: ApiRequestContext,
       workspaceId: WorkspaceId,
@@ -159,18 +169,23 @@ export const useThreadQueueStore = defineStore("threadQueue", {
         sendOptions: payload.sendOptions,
         clientItemId: payload.clientItemId,
       };
-      const result = await appendThreadQueueItem(ctx, body);
-      if (!result.ok) {
-        throw createApiResultError(result);
-      }
-      // 乐观更新：把 item 添加到本地末尾；ws.thread.queue.changed 也会触发 refresh 拉权威态
-      // 幂等 ack（idempotent=true）时 server 不广播，本地也不重复 push 同 id 项
       const slot = this.ensureSlot(threadId);
-      const item = result.item;
-      if (item) {
-        const exists = slot.items.some((it) => it.id === item.id);
-        if (!exists) slot.items = [...slot.items, item];
-      }
+      const append = appendThreadQueueItem(ctx, body).then(result => {
+        if (!result.ok) throw createApiResultError(result);
+        const item = result.item;
+        if (!item) return;
+        // 幂等回执可能返回已经投递的队列项。
+        if (item.status === "pending" || item.status === "sending") {
+          const exists = slot.items.some((it) => it.id === item.id);
+          if (!exists) slot.items = [...slot.items, item];
+        } else {
+          slot.items = slot.items.filter((it) => it.id !== item.id);
+        }
+      });
+      // 读取只等待入队结算；入队失败仍交给原请求方。
+      const settled = Promise.allSettled([queueAppendBarrierBySlot.get(slot), append]).then(() => undefined);
+      queueAppendBarrierBySlot.set(slot, settled);
+      await append;
     },
 
     async moveUp(ctx: ApiRequestContext, workspaceId: WorkspaceId, threadId: ThreadId, queueItemId: string): Promise<void> {

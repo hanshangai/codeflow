@@ -12,6 +12,7 @@ import { useComposerStore } from "../../../store/composer";
 import { useConfigStore } from "../../../store/config";
 import { useExplorerStore } from "../../../store/explorer";
 import { useReminderStore } from "../../../store/reminders";
+import { useUiStore } from "../../../store/ui";
 import { getConversationItemsForMessageList, getPendingInteractionItems, getPendingInteractionState, isConversationActivelyProcessing, isConversationAwaitingInteraction, isConversationRunning } from "../chatTypes";
 import { formatToolDisplayName } from "../toolDisplayName";
 import { buildRollbackFeedback } from "../rollbackUiState";
@@ -85,6 +86,7 @@ const chat = useChatStore();
 const explorer = useExplorerStore();
 const composer = useComposerStore();
 const reminders = useReminderStore();
+const ui = useUiStore();
 const { ctx } = useApiContext();
 const appModals = inject(APP_MODALS_KEY, null);
 
@@ -1211,6 +1213,35 @@ watch(
   (count) => {
     if (count <= 0) threadQueueExpanded.value = false;
   },
+);
+
+// 浏览器个人队列缺少本机投递通知，队列非空时对照 Client 快照。
+watch(
+  () => [props.workspaceId, activeThreadId.value, presentationSurfaceActive.value && props.interactionActive !== false
+    && !config.isDesktop && !isSharedWorkspace.value && chatConnected.value && !workspaceClientOffline.value
+    && ui.mainView !== "admin" && presence.clientForWorkspace(props.workspaceId)?.runtimeSource === "desktop"
+    && showThreadQueuePanel.value] as const,
+  ([workspaceId, threadId, shouldReconcile], _previous, onCleanup) => {
+    if (!threadId || !shouldReconcile) return;
+    let disposed = false;
+    let reportedFailure = false;
+    const pollTimer = setInterval(() => {
+      const slot = threadQueueStore.byThreadId[threadId];
+      if (document.hidden || !slot?.items.length || slot.loading) return;
+      void threadQueueStore.refresh(ctx.value, workspaceId, threadId).then(() => {
+        reportedFailure = false;
+      }).catch((error: unknown) => {
+        if (disposed || isCancelledRequestError(error)) return;
+        showAsyncError(error, { notify: !reportedFailure });
+        reportedFailure = true;
+      });
+    }, 5_000);
+    onCleanup(() => {
+      disposed = true;
+      clearInterval(pollTimer);
+    });
+  },
+  { immediate: true },
 );
 
 watch(

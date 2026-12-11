@@ -44,6 +44,18 @@ test("节点会话隐藏通用队列控制面板", () => {
   );
 });
 
+test("浏览器可见的非空个人队列定期校验投递状态，离开时停止", () => {
+  const watcher = chatPanelSource.split("// 浏览器个人队列缺少本机投递通知")[1]?.split("watch(").slice(0, 2).join("watch(") ?? "";
+  assert.match(watcher, /showThreadQueuePanel\.value/u);
+  assert.match(watcher, /!config\.isDesktop && !isSharedWorkspace\.value/u);
+  assert.match(watcher, /presence\.clientForWorkspace\(props\.workspaceId\)\?\.runtimeSource === "desktop"/u);
+  assert.match(watcher, /ui\.mainView !== "admin"/u);
+  assert.match(watcher, /presentationSurfaceActive\.value/u);
+  assert.match(watcher, /document\.hidden/u);
+  assert.match(watcher, /threadQueueStore\.refresh\(ctx\.value, workspaceId, threadId\)/u);
+  assert.match(watcher, /onCleanup\(\(\) => \{[^}]*clearInterval\(pollTimer\)/u);
+});
+
 test("历史会话暂停不伪装成永久失效并允许继续投递", () => {
   assert.match(source, /case "session_invalidated": return "会话发送已暂停"/);
   assert.match(source, /v-if="paused && pendingItems\.length > 0"/);
