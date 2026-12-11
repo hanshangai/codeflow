@@ -14,9 +14,9 @@ import type { SqliteDb } from "../sqliteTypes.js";
 /** 单机最多保存的钩子数量，避免批量终态触发过多脚本。 */
 export const MAX_COMPLETION_HOOKS = 20;
 
-/** 默认触发范围：启用后覆盖会话、编排和脚本任务的全部终态。 */
+/** 默认触发范围：启用后覆盖会话终态和待补充请求。 */
 export const DEFAULT_COMPLETION_HOOK_TRIGGERS: CompletionHookTriggers = {
-  turn: { completed: true, error: true, interrupted: true },
+  turn: { completed: true, error: true, interrupted: true, awaitingInput: true },
   orchestration: { completed: true, failed: true, cancelled: true },
   scheduledTask: { success: true, failed: true, timeout: true },
 };
@@ -151,7 +151,7 @@ export function normalizeCompletionHookInput(input: unknown): CompletionHookInpu
   };
 }
 
-/** 收敛触发结构，拒绝缺组或非布尔值。 */
+/** 收敛触发结构；旧 trigger JSON 缺少 awaitingInput 时保持关闭。 */
 function normalizeTriggers(input: unknown): CompletionHookTriggers {
   const group = (value: unknown, keys: readonly string[], field: string): Record<string, boolean> => {
     if (!value || typeof value !== "object" || Array.isArray(value)) throw invalidConfig(field);
@@ -163,8 +163,13 @@ function normalizeTriggers(input: unknown): CompletionHookTriggers {
     }
     return result;
   };
+  const rawTurn = (input as Record<string, unknown> | null)?.turn;
+  const turn = group(rawTurn, ["completed", "error", "interrupted"], "triggers.turn");
+  const awaitingInput = (rawTurn as Record<string, unknown>).awaitingInput;
+  if (awaitingInput !== undefined && typeof awaitingInput !== "boolean") throw invalidConfig("triggers.turn.awaitingInput");
+  turn.awaitingInput = awaitingInput ?? false;
   return {
-    turn: group((input as Record<string, unknown> | null)?.turn, ["completed", "error", "interrupted"], "triggers.turn") as CompletionHookTriggers["turn"],
+    turn: turn as CompletionHookTriggers["turn"],
     orchestration: group((input as Record<string, unknown> | null)?.orchestration, ["completed", "failed", "cancelled"], "triggers.orchestration") as CompletionHookTriggers["orchestration"],
     scheduledTask: group((input as Record<string, unknown> | null)?.scheduledTask, ["success", "failed", "timeout"], "triggers.scheduledTask") as CompletionHookTriggers["scheduledTask"],
   };

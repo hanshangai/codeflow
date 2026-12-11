@@ -5,6 +5,8 @@ import type {
   CompletionHookInput,
   CompletionHookSource,
   CompletionHookView,
+  EngineType,
+  RequestUserInputRequest,
   TestCompletionHookResponseBody,
 } from "@codeflowai/shared";
 
@@ -50,10 +52,44 @@ type HookScriptConfig = Pick<CompletionHookInput, "command" | "args" | "shell" |
 /** 事务提交后的投递状态写入必须经 Writer 协调器许可，不能绕过唯一写入口。 */
 export type CompletionHookDatabaseAccess = <T>(requestId: string, operation: () => T) => Promise<T>;
 
+/** 将脚本状态标识映射到对应触发开关。 */
 function triggerEnabled(hook: CompletionHookView, source: CompletionHookSource, status: string): boolean {
+  if (source === "turn" && status === "awaiting_input") return hook.triggers.turn.awaitingInput;
   if (source === "turn") return hook.triggers.turn[status as keyof CompletionHookView["triggers"]["turn"]] === true;
   if (source === "orchestration") return hook.triggers.orchestration[status as keyof CompletionHookView["triggers"]["orchestration"]] === true;
   return hook.triggers.scheduledTask[status as keyof CompletionHookView["triggers"]["scheduledTask"]] === true;
+}
+
+/** 从已归属的补充请求构造摘要和每次请求独立的投递键。 */
+export function buildInputRequestCompletionHookEvent(input: {
+  request: RequestUserInputRequest;
+  engine: EngineType;
+  workspacePath: string | null;
+  title: string;
+}): CompletionHookEvent {
+  const { request, engine, workspacePath, title } = input;
+  const { workspaceId, threadId, turnId, questions } = request.params;
+  const { requestId } = request;
+  const invalid = () => Object.assign(new Error("会话钩子补充请求结构无效"), {
+    code: "COMPLETION_HOOK_INPUT_REQUEST_INVALID", requestId, workspaceId, threadId, turnId, engine,
+  });
+  if ((typeof requestId !== "string" || !requestId.trim()) && !Number.isSafeInteger(requestId)) throw invalid();
+  if (typeof turnId !== "string" || !turnId.trim() || typeof threadId !== "string" || !threadId.trim()
+    || typeof workspaceId !== "string" || !workspaceId.trim() || !Array.isArray(questions) || !questions.length) throw invalid();
+
+  const summary = questions.map(question => {
+    if (typeof question?.header !== "string" || typeof question.question !== "string" || !question.question.trim()
+      || (question.options !== undefined && !Array.isArray(question.options))) throw invalid();
+    const options = question.options?.map(option => {
+      if (typeof option?.label !== "string" || typeof option.description !== "string") throw invalid();
+      return option.description ? `- ${option.label}（${option.description}）` : `- ${option.label}`;
+    }) ?? [];
+    return [question.header, question.question, ...options].filter(Boolean).join("\n");
+  }).join("\n\n");
+  return {
+    source: "turn", status: "awaiting_input", entityId: JSON.stringify([turnId, requestId]),
+    workspaceId, workspacePath, threadId, turnId, engine, title, summary,
+  };
 }
 
 /** 只注入白名单环境变量 + 标准钩子上下文。 */

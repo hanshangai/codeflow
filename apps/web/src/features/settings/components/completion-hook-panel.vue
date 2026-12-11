@@ -71,6 +71,7 @@ const form = reactive({
   turnCompleted: true,
   turnError: true,
   turnInterrupted: true,
+  turnAwaitingInput: true,
   orchestrationCompleted: true,
   orchestrationFailed: true,
   orchestrationCancelled: true,
@@ -131,7 +132,8 @@ function formatTime(value: number | null): string {
 function triggerSummary(hook: CompletionHookView): string {
   const t = hook.triggers;
   const parts: string[] = [];
-  const turn = [t.turn.completed ? "完成" : "", t.turn.error ? "失败" : "", t.turn.interrupted ? "停止" : ""].filter(Boolean);
+  const turn = [t.turn.completed ? "完成" : "", t.turn.error ? "失败" : "", t.turn.interrupted ? "停止" : "",
+    t.turn.awaitingInput ? "待补充" : ""].filter(Boolean);
   if (turn.length) parts.push(`会话·${turn.join("/")}`);
   const orch = [t.orchestration.completed ? "完成" : "", t.orchestration.failed ? "失败" : "", t.orchestration.cancelled ? "取消" : ""].filter(Boolean);
   if (orch.length) parts.push(`编排·${orch.join("/")}`);
@@ -199,6 +201,7 @@ async function loadRuns(): Promise<void> {
   }
 }
 
+/** 新建钩子默认启用全部触发范围，包括待补充。 */
 function resetForm(): void {
   form.id = "";
   form.name = "";
@@ -210,6 +213,7 @@ function resetForm(): void {
   form.turnCompleted = true;
   form.turnError = true;
   form.turnInterrupted = true;
+  form.turnAwaitingInput = true;
   form.orchestrationCompleted = true;
   form.orchestrationFailed = true;
   form.orchestrationCancelled = true;
@@ -220,6 +224,7 @@ function resetForm(): void {
   testResult.value = null;
 }
 
+/** 编辑时从已保存的 trigger 填回全部范围。 */
 function applyHook(hook: CompletionHookView): void {
   form.id = hook.id;
   form.name = hook.name;
@@ -231,6 +236,7 @@ function applyHook(hook: CompletionHookView): void {
   form.turnCompleted = hook.triggers.turn.completed;
   form.turnError = hook.triggers.turn.error;
   form.turnInterrupted = hook.triggers.turn.interrupted;
+  form.turnAwaitingInput = hook.triggers.turn.awaitingInput;
   form.orchestrationCompleted = hook.triggers.orchestration.completed;
   form.orchestrationFailed = hook.triggers.orchestration.failed;
   form.orchestrationCancelled = hook.triggers.orchestration.cancelled;
@@ -251,9 +257,10 @@ function openEdit(hook: CompletionHookView): void {
   modalOpen.value = true;
 }
 
+/** 保存当前面板中的全部触发开关。 */
 function buildTriggers(): CompletionHookTriggers {
   return {
-    turn: { completed: form.turnCompleted, error: form.turnError, interrupted: form.turnInterrupted },
+    turn: { completed: form.turnCompleted, error: form.turnError, interrupted: form.turnInterrupted, awaitingInput: form.turnAwaitingInput },
     orchestration: { completed: form.orchestrationCompleted, failed: form.orchestrationFailed, cancelled: form.orchestrationCancelled },
     scheduledTask: { success: form.taskSuccess, failed: form.taskFailed, timeout: form.taskTimeout },
   };
@@ -453,7 +460,7 @@ watch(() => props.active, (active) => { if (active) void refresh(); });
             <div class="completion-hook__guide-body" :style="{ maxHeight: '60vh', overflow: 'auto' }">
               <p><strong>触发时机</strong></p>
               <ul>
-                <li>会话：正常完成、真实错误、用户主动停止；</li>
+                <li>会话：正常完成、真实错误、用户主动停止、待补充。待补充时，脚本通过 JSON 摘要收到问题和选项。</li>
                 <li>编排：完成、失败、用户取消；</li>
                 <li>定时任务：脚本任务成功、失败、超时。</li>
               </ul>
@@ -462,7 +469,7 @@ watch(() => props.active, (active) => { if (active) void refresh(); });
               <p>脚本在本机 Client 内以当前系统用户权限执行，配置只保存在本机，不上传 Server。完整事件 JSON 通过 stdin 传入，同时注入以下环境变量：</p>
               <ul class="completion-hook__vars">
                 <li><code>CODEFLOW_HOOK_SOURCE</code>：turn / orchestration / scheduled_task</li>
-                <li><code>CODEFLOW_HOOK_STATUS</code>：completed / error / interrupted / failed / cancelled / success / timeout</li>
+                <li><code>CODEFLOW_HOOK_STATUS</code>：completed / error / interrupted / awaiting_input / failed / cancelled / success / timeout</li>
                 <li><code>CODEFLOW_WORKSPACE_ID</code>、<code>CODEFLOW_WORKSPACE_PATH</code></li>
                 <li><code>CODEFLOW_THREAD_ID</code>、<code>CODEFLOW_TURN_ID</code>、<code>CODEFLOW_ENGINE</code></li>
                 <li><code>CODEFLOW_INSTANCE_ID</code>、<code>CODEFLOW_TASK_ID</code>、<code>CODEFLOW_RUN_ID</code></li>
@@ -621,6 +628,7 @@ macOS:  bash /Users/me/hooks/notify.sh</pre>
               <a-checkbox v-model:checked="form.turnCompleted">完成</a-checkbox>
               <a-checkbox v-model:checked="form.turnError">失败</a-checkbox>
               <a-checkbox v-model:checked="form.turnInterrupted">用户停止</a-checkbox>
+              <a-checkbox v-model:checked="form.turnAwaitingInput">待补充</a-checkbox>
             </div>
             <div class="completion-hook__trigger-group">
               <span class="completion-hook__group-title">编排</span>

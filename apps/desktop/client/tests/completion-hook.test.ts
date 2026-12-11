@@ -6,13 +6,13 @@ import test from "node:test";
 
 import { openClientDb, type ClientDb } from "../src/db/clientDb.ts";
 import { openSqliteDb } from "../src/db/sqliteDb.ts";
-import { MAX_COMPLETION_HOOKS } from "../src/db/repos/completionHookRepo.ts";
+import { DEFAULT_COMPLETION_HOOK_TRIGGERS, MAX_COMPLETION_HOOKS } from "../src/db/repos/completionHookRepo.ts";
 import { CompletionHookRunner, buildCompletionHookEnv, type CompletionHookDatabaseAccess } from "../src/notifications/completionHookRunner.ts";
 import { buildShellCommand, runChildScript } from "../src/runtime/childScriptRunner.ts";
 import { isUserInitiatedTurnInterrupt, markUserInitiatedTurnInterrupt } from "../src/app/turnInterruptRegistry.ts";
 
 const TRIGGERS = {
-  turn: { completed: true, error: true, interrupted: true },
+  turn: { completed: true, error: true, interrupted: true, awaitingInput: true },
   orchestration: { completed: true, failed: true, cancelled: true },
   scheduledTask: { success: true, failed: true, timeout: true },
 };
@@ -159,6 +159,30 @@ test("配置校验与不存在更新显式失败", () => {
       () => h.db.completionHook.upsert(hookInput({ triggers: { ...TRIGGERS, turn: { ...TRIGGERS.turn, completed: "yes" } } })),
       (error: unknown) => (error as { field?: string }).field === "triggers.turn.completed",
     );
+    assert.throws(
+      () => h.db.completionHook.upsert(hookInput({ triggers: { ...TRIGGERS, turn: { ...TRIGGERS.turn, awaitingInput: "yes" } } })),
+      (error: unknown) => (error as { field?: string }).field === "triggers.turn.awaitingInput",
+    );
+  } finally {
+    h.close();
+  }
+});
+
+test("待补充触发新建默认开启，缺少该键的旧配置读取为关闭", () => {
+  const h = createDb();
+  try {
+    assert.equal(DEFAULT_COMPLETION_HOOK_TRIGGERS.turn.awaitingInput, true);
+    const hook = h.db.completionHook.upsert(hookInput());
+    assert.equal(hook.triggers.turn.awaitingInput, true);
+
+    const legacyTriggers = JSON.stringify({
+      turn: { completed: true, error: true, interrupted: true },
+      orchestration: TRIGGERS.orchestration,
+      scheduledTask: TRIGGERS.scheduledTask,
+    });
+    h.db.db.prepare("UPDATE completion_hook_configs SET triggers_json = ? WHERE id = ?").run(legacyTriggers, hook.id);
+
+    assert.equal(h.db.completionHook.get(hook.id)?.triggers.turn.awaitingInput, false);
   } finally {
     h.close();
   }
@@ -232,6 +256,27 @@ test("prepare 按每个钩子的触发范围领取并拦截重复投递", () => 
     assert.deepEqual(runner.prepare({ ...base, status: "completed" }), []);
     const failed = runner.prepare({ ...base, entityId: "turn-2", status: "error" });
     assert.deepEqual(failed.map(hook => hook.name), ["只失败"]);
+  } finally {
+    h.close();
+  }
+});
+
+test("待补充只派给订阅钩子，同一回合的两个请求分别领取", () => {
+  const h = createDb();
+  try {
+    const hook = h.db.completionHook.upsert(hookInput());
+    h.db.completionHook.upsert(hookInput({ triggers: {
+      ...TRIGGERS, turn: { ...TRIGGERS.turn, awaitingInput: false },
+    } }));
+    const runner = new CompletionHookRunner(h.db, directAccess);
+    const event = {
+      source: "turn" as const, status: "awaiting_input", entityId: JSON.stringify(["turn-1", "ask-1"]),
+      workspaceId: null, workspacePath: null, turnId: "turn-1",
+    };
+    assert.deepEqual(runner.prepare(event).map(item => item.id), [hook.id]);
+    assert.deepEqual(runner.prepare(event), []);
+    assert.deepEqual(runner.prepare({ ...event, entityId: JSON.stringify(["turn-1", "ask-2"]) }).map(item => item.id), [hook.id]);
+    assert.equal(h.db.completionHook.listRuns({ offset: 0, limit: 10 }).total, 2);
   } finally {
     h.close();
   }

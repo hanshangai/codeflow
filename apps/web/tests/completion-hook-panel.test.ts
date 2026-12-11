@@ -19,6 +19,15 @@ test("会话钩子面板包含使用说明、变量与测试运行", () => {
   assert.match(source, /会话、编排与定时任务|会话：正常完成/);
 });
 
+test("会话钩子面板配置待补充触发并默认开启", () => {
+  const source = read("src/features/settings/components/completion-hook-panel.vue");
+  assert.match(source, /turnAwaitingInput: true/);
+  assert.match(source, /form\.turnAwaitingInput = hook\.triggers\.turn\.awaitingInput/);
+  assert.match(source, /awaitingInput: form\.turnAwaitingInput/);
+  assert.match(source, /v-model:checked="form\.turnAwaitingInput">待补充<\/a-checkbox>/);
+  assert.match(source, /t\.turn\.awaitingInput \? "待补充" : ""/);
+});
+
 test("会话钩子面板支持列表、新建编辑与运行记录", () => {
   const source = read("src/features/settings/components/completion-hook-panel.vue");
   assert.match(source, /PlusOutlined/);

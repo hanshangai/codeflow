@@ -7,7 +7,7 @@ export type CompletionHookSource = "turn" | "orchestration" | "scheduled_task";
 export type CompletionHookShell = "powershell" | "cmd" | "bash" | "sh";
 
 export type CompletionHookTriggers = {
-  turn: { completed: boolean; error: boolean; interrupted: boolean };
+  turn: { completed: boolean; error: boolean; interrupted: boolean; awaitingInput: boolean };
   orchestration: { completed: boolean; failed: boolean; cancelled: boolean };
   scheduledTask: { success: boolean; failed: boolean; timeout: boolean };
 };

@@ -11,6 +11,7 @@ import { DatabaseSync } from "node:sqlite";
 import type {
   Artifact,
   ArtifactFileEntry,
+  ConversationEventInput,
   EngineType,
   NodeFinalAnswerPayload,
   NodeExecutionState,
@@ -66,6 +67,7 @@ import { clearActiveThreadTurnIfMatches, resolveTurnErrorIndexScope } from "../.
 import { readTurnExecutionOptionsSnapshot } from "../../apps/desktop/client/src/queue/threadQueueExecutionPolicy.ts";
 import { persistOrStageCodexProviderTurn } from "../../apps/desktop/client/src/eventIndex/codexProviderTurnStarted.ts";
 import { applyThreadReminderStateEvent } from "../../apps/desktop/client/src/eventIndex/threadReminderStateEvents.ts";
+import * as completionHooks from "../../apps/desktop/client/src/notifications/completionHookRunner.ts";
 import { ToolRuntimeService } from "../../apps/desktop/client/src/orchestration/toolRuntimeService.ts";
 import { resetEngineModelCatalogRuntimeForTest, setEngineModelCatalogCustomModels } from "../../apps/desktop/client/src/engines/engineModelCatalogRuntime.ts";
 
@@ -3903,6 +3905,114 @@ test("executeSubThread keeps provider native tools enabled for orchestration rol
     },
   ]);
   assert.ok(orchestrationEvents.some((event) => event.type === "orchestration.nodeAttemptRejected"));
+});
+
+test("Claude 和 Codex 的待补充请求在工作区提交后领取钩子", async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "completion-hook-input-"));
+  const db = openClientDb({ dbPath: path.join(directory, "client.db") });
+  t.after(() => { db.close(); fs.rmSync(directory, { recursive: true, force: true }); });
+  db.completionHook.upsert({
+    name: "待补充", enabled: true, command: process.execPath, args: [], shell: null, timeoutMs: 5_000,
+    triggers: {
+      turn: { completed: false, error: false, interrupted: false, awaitingInput: true },
+      orchestration: { completed: false, failed: false, cancelled: false },
+      scheduledTask: { success: false, failed: false, timeout: false },
+    },
+  });
+  const source = fs.readFileSync(new URL("../../apps/desktop/client/src/index.ts", import.meta.url), "utf8");
+  const ast = ts.createSourceFile("index.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const names = new Set(["applyTurnIndexEvent", "deliverInputRequestCompletionHooks"]);
+  const code = ast.statements.filter(statement => ts.isFunctionDeclaration(statement) && names.has(statement.name?.text ?? ""))
+    .map(statement => statement.getText(ast)).join("\n");
+  const hookFailures: Array<{ code: string; requestId: string; threadId: string; turnId: string; rootCause: string }> = [];
+  const { indexEvent, deliverHooks } = vm.runInNewContext(ts.transpileModule(code + "\n({ indexEvent: applyTurnIndexEvent, deliverHooks: deliverInputRequestCompletionHooks });", {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+  }).outputText, { ...completionHooks,
+    logger: { error: (_tag: string, _message: string, details: typeof hookFailures[number]) => hookFailures.push(details) },
+    toErrorLogValue: (error: Error) => error.message,
+  });
+  const workspaceId = "ws-hook" as any;
+  const workspaces = new Map([[workspaceId, directory]]);
+  db.workspaces.upsert({ id: workspaceId, title: "测试工作区", path: directory });
+  const scoped = db.forWorkspace(workspaceId);
+  const runner = new completionHooks.CompletionHookRunner(db, async (_id, work) => work());
+  const ctx = { db: scoped, workspaces };
+  const makeEvent = (engine: "claude" | "codex", requestId: string) => ({
+    ts: Date.now(), type: "userInput.requested" as const, engine, workspaceId, threadId: ("thread-" + engine) as ThreadId,
+    payload: { request: { requestId, params: {
+      workspaceId, threadId: "thread-" + engine, turnId: "turn-" + engine, itemId: requestId,
+      questions: [{ id: "scope", header: "设计", question: "是否实施？", options: [{ label: "确认", description: "开始实施" }] }],
+    } } },
+  });
+  const claimedEvents: completionHooks.CompletionHookEvent[] = [];
+  const deliveryContext = {
+    db, workspaces,
+    completionHookRunner: {
+      prepare: runner.prepare.bind(runner),
+      dispatch: (event: completionHooks.CompletionHookEvent) => claimedEvents.push(event),
+    },
+  };
+  const withDatabase = async (_id: string, work: () => unknown) => work();
+  const persistence = createLocalEventPersistence({ db, applyConversation() {}, applyRaw() {} });
+  const foreignThreadId = "foreign-thread" as ThreadId;
+  const foreignTurnId = "foreign-turn" as TurnId;
+  scoped.threads.create({ id: foreignThreadId, workspaceId, engine: "codex", title: "其他会话" });
+  scoped.turns.insertStarted({
+    threadId: foreignThreadId, turnId: foreignTurnId, workspaceId, engine: "codex", startedAt: 1, startEventSeq: null,
+  });
+  for (const [offset, engine] of (["claude", "codex"] as const).entries()) {
+    const first = makeEvent(engine, "request-1");
+    scoped.threads.create({ id: first.threadId, workspaceId, engine: first.engine, title: "设计" });
+    const invalid = makeEvent(first.engine, "invalid");
+    invalid.payload.request.params.questions = [];
+    const mismatched = makeEvent(first.engine, "mismatched");
+    mismatched.payload.request.params.threadId = "another-thread";
+    const foreignTurn = makeEvent(first.engine, "foreign-turn");
+    foreignTurn.payload.request.params.turnId = foreignTurnId;
+    const ordinary = { ...first, type: "item.agentMessage.completed", payload: {
+      itemId: "assistant-message", text: "普通进度消息",
+    } } as ConversationEventInput;
+    const batch = { batchId: "hook-" + engine, workspaceId, ownerGeneration: 1,
+      events: [invalid, first, first, makeEvent(first.engine, "request-2"), mismatched, foreignTurn, ordinary].map(event => ({
+        t: "conversation.event" as const, event: event as ConversationEventInput,
+      })) };
+    persistence.commitBatch(batch);
+    persistence.applyBatchEffects(workspaceId, batch.batchId, message => {
+      assert.equal(message.t, "conversation.event");
+      indexEvent(ctx, message.event, true);
+      assert.equal(db.completionHook.listRuns({ offset: 0, limit: 10 }).total, offset * 2);
+    });
+    const recovery = createLocalEventPersistence({ db, applyConversation() {}, applyRaw() {} });
+    const pending = recovery.readPendingBatch(workspaceId);
+    assert.ok(pending);
+    const receipt = recovery.commitBatch(pending);
+    assert.equal(receipt.indexedCount, receipt.messages.length);
+    if (offset === 0) {
+      await deliverHooks({ ...deliveryContext, withDatabase: async () => {
+        throw Object.assign(new Error("writer unavailable"), { code: "CLIENT_DB_WRITER_FAILED" });
+      } }, receipt.batchId, [receipt.messages[1]]);
+      assert.deepEqual(claimedEvents, []);
+    }
+    await deliverHooks({ ...deliveryContext, withDatabase }, receipt.batchId, receipt.messages);
+    recovery.confirmBatch(workspaceId, batch.batchId);
+  }
+  assert.deepEqual(hookFailures.map(({ code, requestId, threadId, turnId, rootCause }) => ({ code, requestId, threadId, turnId, rootCause })), [
+    { code: "CLIENT_DB_WRITER_FAILED", requestId: "request-1", threadId: "thread-claude", turnId: "turn-claude", rootCause: "writer unavailable" },
+    { code: "COMPLETION_HOOK_INPUT_REQUEST_INVALID", requestId: "invalid", threadId: "thread-claude", turnId: "turn-claude", rootCause: "会话钩子补充请求结构无效" },
+    { code: "COMPLETION_HOOK_INPUT_REQUEST_SCOPE_INVALID", requestId: "mismatched", threadId: "thread-claude", turnId: "turn-claude", rootCause: "会话钩子补充请求归属无效" },
+    { code: "COMPLETION_HOOK_INPUT_REQUEST_SCOPE_INVALID", requestId: "foreign-turn", threadId: "thread-claude", turnId: foreignTurnId, rootCause: "会话钩子补充请求归属无效" },
+    { code: "COMPLETION_HOOK_INPUT_REQUEST_INVALID", requestId: "invalid", threadId: "thread-codex", turnId: "turn-codex", rootCause: "会话钩子补充请求结构无效" },
+    { code: "COMPLETION_HOOK_INPUT_REQUEST_SCOPE_INVALID", requestId: "mismatched", threadId: "thread-codex", turnId: "turn-codex", rootCause: "会话钩子补充请求归属无效" },
+    { code: "COMPLETION_HOOK_INPUT_REQUEST_SCOPE_INVALID", requestId: "foreign-turn", threadId: "thread-codex", turnId: foreignTurnId, rootCause: "会话钩子补充请求归属无效" },
+  ]);
+  assert.equal(db.completionHook.listRuns({ offset: 0, limit: 10 }).total, 4);
+  assert.deepEqual(claimedEvents.map(event => event.engine), ["claude", "claude", "codex", "codex"]);
+  for (const event of claimedEvents) {
+    assert.equal(event.status, "awaiting_input");
+    const payload = JSON.parse(completionHooks.buildCompletionHookPayload(event));
+    assert.match(payload.summary, /设计[\s\S]*是否实施？[\s\S]*确认[\s\S]*开始实施/u);
+    assert.equal(payload.title, "设计");
+  }
 });
 
 test("实际 provider unexpected close 沿原编排消费写唯一 turn.error 和 ended_at，默认等待反馈并停止下游", async (t) => {

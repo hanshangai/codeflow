@@ -52,7 +52,7 @@ import { interruptTurnBestEffort, getPendingTurnTerminalFailure } from "./app/tu
 import { hasActiveKnowledgeGeneration, stopKnowledgeGenerationForUpdate } from "./knowledge/knowledgeGenerationService.js";
 import { hasActiveKnowledgeUpdate, waitForKnowledgeUpdateCheck } from "./knowledge/knowledgeUpdateService.js";
 import { hasInFlightAssetDraftWork, stopAssetDraftJobsForUpdate } from "./orchestration/assetDraftService.js";
-import { createLocalEventPersistence, createLocalEventPipeline } from "./runtime/localEventPersistence.js";
+import { createLocalEventPersistence, createLocalEventPipeline, type LocalEventCommitReceipt } from "./runtime/localEventPersistence.js";
 import { resumeThreadDeletions } from "./app/handlers/threadHandlers.js";
 import { hasLocalEventOwnerEffects } from "./runtime/localEventIndex.js";
 import { createLocalEventRelay } from "./runtime/localEventRelay.js";
@@ -201,7 +201,7 @@ import { WorkspacePathIndexService } from "./fs/workspacePathIndexService.js";
 import { createServerReminderNotifier, createReminderDeliveryOwner } from "./notifications/serverReminderNotifier.js";
 import type { ReminderCompletionNotifier } from "./notifications/reminderNotificationTypes.js";
 import { shouldSendThreadCompletionNotification } from "./notifications/threadCompletionNotificationPolicy.js";
-import { CompletionHookRunner, type CompletionHookEvent } from "./notifications/completionHookRunner.js";
+import { buildInputRequestCompletionHookEvent, CompletionHookRunner, type CompletionHookEvent } from "./notifications/completionHookRunner.js";
 import { isUserInitiatedTurnInterrupt } from "./app/turnInterruptRegistry.js";
 import {
   confirmPlainClientDbInitialized,
@@ -3485,6 +3485,9 @@ async function main(options?: { apiKeyOverride?: unknown }) {
           }, true);
         }, receipt.batchId);
         for (const pending of hookDispatches) completionHookRunner.dispatch(pending.event, pending.hook);
+        await deliverInputRequestCompletionHooks(
+          { db, workspaces, withDatabase, completionHookRunner }, receipt.batchId, receipt.messages,
+        );
         batchPublicationScopes.set(receipt.batchId, localThreads);
       },
       publish() { throw new Error("LOCAL_EVENT_BATCH_PUBLISH_OWNER_REQUIRED"); },
@@ -4483,6 +4486,55 @@ function queueThreadCompletionHook(
   const hookEvent = resolveThreadCompletionHookEvent(ctx, event, turnId);
   if (!hookEvent) return;
   for (const hook of runner.prepare(hookEvent)) dispatches.push({ event: hookEvent, hook });
+}
+
+/** 从已提交的批次回执投递补充请求，恢复未确认批次时复用应用库去重。 */
+async function deliverInputRequestCompletionHooks(
+  ctx: { db: ClientDb; workspaces: Map<WorkspaceId, string>; completionHookRunner: CompletionHookRunner;
+    withDatabase: <T>(requestId: string, operation: () => T) => Promise<T> },
+  batchId: string,
+  messages: LocalEventCommitReceipt["messages"],
+): Promise<void> {
+  const candidates = messages.flatMap(message =>
+    message.t === "conversation.event" && message.event.type === "userInput.requested" ? [message.event] : []);
+  if (!candidates.length) return;
+  /** 保留通知请求的归属和根因，省略问题正文。 */
+  const reportFailure = (event: typeof candidates[number], error: unknown) => {
+    const request = event.payload.request;
+    logger.error("completion-hook", "conversation hook delivery failed", {
+      code: (error as { code?: string } | null)?.code ?? "COMPLETION_HOOK_DELIVERY_FAILED",
+      requestId: request?.requestId ?? batchId, batchId, workspaceId: event.workspaceId, threadId: event.threadId,
+      turnId: request?.params?.turnId,
+      engine: event.engine, rootCause: toErrorLogValue(error),
+    });
+  };
+  try {
+    const deliveries = await ctx.withDatabase(`event-hooks:${batchId}`, () => candidates.flatMap(event => {
+      try {
+        const request = event.payload.request;
+        const params = request?.params;
+        const scoped = ctx.db.forWorkspace(event.workspaceId);
+        // Codex 的输入请求可能先于回合记录；已有记录时必须与事件归属一致。
+        const turn = typeof params?.turnId === "string" ? scoped.turns.get(params.turnId) : null;
+        if (params?.workspaceId !== event.workspaceId || params?.threadId !== event.threadId
+          || (turn && (turn.workspaceId !== event.workspaceId || turn.threadId !== event.threadId || turn.engine !== event.engine))) {
+          throw Object.assign(new Error("会话钩子补充请求归属无效"), { code: "COMPLETION_HOOK_INPUT_REQUEST_SCOPE_INVALID" });
+        }
+        const thread = scoped.threads.get(event.threadId);
+        const hookEvent = buildInputRequestCompletionHookEvent({
+          request, engine: event.engine, workspacePath: ctx.workspaces.get(event.workspaceId) ?? null,
+          title: String(thread?.title ?? "").trim() || "未命名会话",
+        });
+        return ctx.completionHookRunner.prepare(hookEvent).map(hook => ({ event: hookEvent, hook }));
+      } catch (error) {
+        reportFailure(event, error);
+        return [];
+      }
+    }));
+    for (const { event, hook } of deliveries) ctx.completionHookRunner.dispatch(event, hook);
+  } catch (error) {
+    for (const event of candidates) reportFailure(event, error);
+  }
 }
 
 /** 普通会话首次派生待查收时上报 Server，由 Server 按目标用户配置发送外部通知。 */
