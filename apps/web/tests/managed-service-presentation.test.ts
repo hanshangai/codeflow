@@ -69,7 +69,7 @@ test("启动失败原因与非零退出码同时展示", () => {
   assert.equal(managedServiceStateDescription(service), "启动失败（ENOENT） · 退出码 1");
 });
 
-test("工具栏和紧凑面板折叠时都能显示失败数", async () => {
+test("工具栏折叠时不再展示失败数，紧凑面板展开仍保留失败徽标", async () => {
   const source = await readFile(new URL("../src/features/chat/components/managed-services-panel.vue", import.meta.url), "utf8");
   const chipStart = source.indexOf('class="fc-bar__chip"');
   const chipEnd = source.indexOf("</button>", chipStart);
@@ -77,8 +77,8 @@ test("工具栏和紧凑面板折叠时都能显示失败数", async () => {
 
   assert.notEqual(chipStart, -1);
   assert.ok(chipEnd > chipStart);
-  assert.match(chip, /<a-badge v-if="failedCount" :count="failedCount" size="small"\s*\/>/u);
-  assert.match(chip, /:aria-label="failedCount \?/u);
+  assert.doesNotMatch(chip, /<a-badge/u);
+  assert.match(chip, /aria-label="切换进程"/u);
   const header = source.slice(source.indexOf('class="fc-bar__header"'), source.indexOf('<template v-if="props.expanded">'));
   assert.match(header, /<a-badge v-if="failedCount && !isToolbarMode" :count="failedCount" size="small"\s/u);
 });

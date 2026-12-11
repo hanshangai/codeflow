@@ -48,11 +48,10 @@ const isToolbarMode = computed(() => props.mode === "toolbar");
 const counts = computed(() => summarizeManagedServices(props.items));
 const activeCount = computed(() => counts.value.ready + counts.value.starting);
 const failedCount = computed(() => counts.value.failed);
-/** 工具栏提示运行和失败数量，并说明当前操作。 */
+/** 工具栏提示活动数量，并说明当前操作。 */
 const toolbarTitle = computed(() => {
-  const failureSummary = failedCount.value ? ` · 失败 ${failedCount.value} 个` : "";
   const action = props.expanded ? "收起" : "展开";
-  return `活动进程 ${activeCount.value} 个${failureSummary} · 点击${action}`;
+  return `活动进程 ${activeCount.value} 个 · 点击${action}`;
 });
 /** 汇总当前进程与历史记录，失败计数由徽标展示。 */
 const headerSummary = computed(() => {
@@ -146,12 +145,11 @@ onBeforeUnmount(() => {
         type="button"
         class="fc-bar__chip"
         :aria-expanded="props.expanded"
-        :aria-label="failedCount ? `切换进程，失败 ${failedCount} 个` : '切换进程'"
+        aria-label="切换进程"
         @click="toggleExpanded"
        data-analytics-event="managed_services_panel_toggle_expanded">
         <CloudServerOutlined class="fc-bar__chip-icon" :class="{ 'agent-icon-breathe': activeCount > 0 }" />
         <span class="fc-bar__chip-count">{{ activeCount }}</span>
-        <a-badge v-if="failedCount" :count="failedCount" size="small" />
         <span v-if="props.expanded" class="fc-bar__chip-toggle">
           <CaretDownOutlined />
         </span>
