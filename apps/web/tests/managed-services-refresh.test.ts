@@ -53,6 +53,20 @@ test("markManagedServicesChanged keeps issuing refresh signals while list is alr
   assert.equal(state.version, 0);
 });
 
+test("Claude 进程工具完成事件可刷新对应会话的进程列表", () => {
+  setActivePinia(createPinia());
+  const store = useChatStore();
+  const threadId = "thread-claude" as any;
+  store.setThreadManagedServicesScope(threadId, { visible: true, threadId });
+  const event = { schema: 1 as const, ts: 1, workspaceId: "workspace" as any, threadId, engine: "claude" as const,
+    type: "item.tool.completed" as const, payload: { itemId: "tool" as any, status: "completed" as const,
+      output: '{"ok":true,"output":{"serviceId":"demo","action":"ensure","status":"ready"}}' } };
+  store.applyEngineEvent({ ...event, seq: 1, payload: { ...event.payload, toolName: "mcp__codeflow__manageBackgroundService" } });
+  assert.equal(store.managedServicesStateForThread(threadId).refreshTick, 1);
+  store.applyEngineEvent({ ...event, seq: 2, payload: { ...event.payload, toolName: "mcp__other__manageBackgroundService" } });
+  assert.equal(store.managedServicesStateForThread(threadId).refreshTick, 1);
+});
+
 test("workspace refresh scope no longer varies with web session id", () => {
   const first = buildWorkspacesRefreshScopeKey({
     serverWsOrigin: "ws://127.0.0.1:39280/ws/web",

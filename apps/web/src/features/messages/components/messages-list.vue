@@ -13,6 +13,7 @@ import type {
 import MessageItem from "./items/message-item.vue";
 import ProcessDetails from "./process-details.vue";
 import { useThreadProcessExpansion } from "../../chat/useProcessExpansion";
+import { formatManagedServiceToolName } from "../../chat/toolDisplayName";
 import type { ApiRequestContext } from "../../../api/request";
 import SystemMessageItem from "./items/system-message-item.vue";
 import ReasoningItem from "./items/reasoning-item.vue";
@@ -221,7 +222,7 @@ function getAssistantRenderNodes(groupKey: string): AssistantRenderNode[] {
               <summary class="msg__summary-row">
                 <div class="msg__summary-left">
                   <span class="msg__role">过程</span>
-                  <span v-if="node.preview" class="msg__summary-preview">{{ node.preview }}</span>
+                  <span v-if="node.preview" class="msg__summary-preview">{{ formatManagedServiceToolName(node.preview) }}</span>
                 </div>
                 <div class="msg__summary-right msg__batch-statuses">
                   <span class="msg__hint-inline">{{ node.entries.length }} 条</span>

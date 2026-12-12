@@ -11,6 +11,7 @@ import { useApiContext } from "../../../composables/useApiContext";
 import EngineEventsPanel from "./engine-events-panel.vue";
 import ProcessDetails from "../../messages/components/process-details.vue";
 import { useThreadProcessExpansion } from "../../chat/useProcessExpansion";
+import { formatManagedServiceToolName } from "../../chat/toolDisplayName";
 
 defineOptions({ name: "InspectorPanel" });
 
@@ -223,7 +224,7 @@ function groupStatus(tools: ConversationTool[]): { label: string; color: string 
           <!-- 独立工具 -->
           <div v-else class="inspector__tool" @click="openToolDetail(group.tool)">
             <div class="inspector__tool-title">
-              <span>{{ group.tool.title }}</span>
+              <span>{{ formatManagedServiceToolName(group.tool.title) }}</span>
               <a-tag :color="statusTag(group.tool).color">{{ statusTag(group.tool).label }}</a-tag>
             </div>
             <div class="inspector__tool-sub mono">#{{ group.tool.id }}</div>
@@ -250,7 +251,7 @@ function groupStatus(tools: ConversationTool[]): { label: string; color: string 
     :body-style="{ maxHeight: '70vh', overflow: 'auto' }"
   >
     <div v-if="selectedTool" style="display: grid; gap: 10px">
-      <div class="inspector__muted">类型：{{ selectedTool.toolType }}，状态：{{ selectedTool.status }}</div>
+      <div class="inspector__muted">类型：{{ formatManagedServiceToolName(selectedTool.toolType) }}，状态：{{ selectedTool.status }}</div>
       <pre v-if="selectedTool.detail" class="msg__pre">{{ selectedTool.detail }}</pre>
       <pre v-if="selectedTool.output" class="msg__pre msg__pre--output">{{ selectedTool.output }}</pre>
     </div>

@@ -126,6 +126,22 @@ export function buildThreadPresentation(state: ThreadConversationState, version:
   return { version, items, state: snapshotConversationState(state) };
 }
 
+const MANAGED_SERVICE_TOOL_NAMES = new Set([
+  "mcp__codeflow__manageBackgroundService",
+  "mcp__codeflow_manageBackgroundService",
+  "mcp__aidt_runtime__aidt_runtime_manageBackgroundService",
+  "aidt_runtime_manageBackgroundService",
+  "runtime.manageBackgroundService",
+  "manageBackgroundService",
+  "管理进程",
+  "管理本地进程",
+]);
+
+/** 识别进程工具当前及历史事件使用的名称。 */
+export function isManagedServiceToolName(name: unknown): boolean {
+  return typeof name === "string" && MANAGED_SERVICE_TOOL_NAMES.has(name.trim());
+}
+
 /** 过程事件只通知已提交版本；正文、审批、待输入和回合终态继续直接推送。 */
 export function toConversationDisplayMessage(event: ConversationEventEnvelope): ConversationChangedMessage | { t: "conversation.event"; event: ConversationEventEnvelope } {
   const process = /^(?:item\.(?:reasoning|tool|diff|review|explore|subagent)\.)/.test(event.type);
@@ -136,7 +152,7 @@ export function toConversationDisplayMessage(event: ConversationEventEnvelope): 
   if (event.type === "item.tool.completed") {
     const output = event.payload.output;
     const service = output && typeof output === "object" && !Array.isArray(output) ? output as Record<string, unknown> : null;
-    const managedServicesChanged = ["管理进程", "管理本地进程"].includes(event.payload.toolName ?? "")
+    const managedServicesChanged = isManagedServiceToolName(event.payload.toolName)
       || Boolean(service?.serviceId && service.action && ["starting", "ready", "stopped", "exited"].includes(String(service.status ?? "")));
     message.toolCompleted = { seq: event.seq, toolName: event.payload.toolName ?? "",
       hasFileChanges: Boolean(event.payload.changes?.length), managedServicesChanged };

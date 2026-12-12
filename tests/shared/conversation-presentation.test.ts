@@ -105,6 +105,18 @@ test("工具完成通知保留资源刷新信号并剥离输出和diff正文", (
   assert.ok(!JSON.stringify(shared.toConversationDisplayMessage(event)).includes("private"));
 });
 
+test("Claude 进程工具的文本结果仍通知面板刷新，并省略结果正文", () => {
+  for (const toolName of ["mcp__codeflow__manageBackgroundService", "mcp__aidt_runtime__aidt_runtime_manageBackgroundService"]) {
+    const event = { schema: 1, seq: 29, ts: 1, workspaceId: "workspace", threadId: "thread", engine: "claude",
+      type: "item.tool.completed", payload: { itemId: "tool", toolName, status: "completed",
+        output: '{"ok":true,"output":{"serviceId":"demo","action":"ensure","status":"ready"}}' } } as shared.ConversationEventEnvelope;
+    assert.deepEqual(shared.toConversationDisplayMessage(event), {
+      t: "conversation.changed", workspaceId: "workspace", threadId: "thread", version: 29,
+      toolCompleted: { seq: 29, toolName, hasFileChanges: false, managedServicesChanged: true },
+    });
+  }
+});
+
 test("没有toolName的任务清单状态仍独立直达", () => {
   const event = { schema: 1, seq: 29, ts: 1, workspaceId: "workspace", threadId: "thread", engine: "codex",
     type: "item.tool.inputUpdated", payload: { itemId: "plan", todolistItems: [{ step: "检查", status: "in_progress" }] } } as shared.ConversationEventEnvelope;

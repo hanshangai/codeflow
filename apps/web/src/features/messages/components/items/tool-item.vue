@@ -7,6 +7,7 @@ import type { ConversationTool, ConversationDiff } from "@codeflowai/shared";
 import { copyToClipboard } from "@/composables/useClipboard";
 import { useUiStore } from "../../../../store/ui";
 import KnowledgeExecutionRecord from "../../../project-knowledge/components/knowledge-execution-record.vue";
+import { formatManagedServiceToolName } from "../../../chat/toolDisplayName";
 
 defineOptions({ name: "ToolItem" });
 
@@ -128,7 +129,7 @@ function lineClass(line: string): string {
     <summary class="msg__summary-row">
       <div class="msg__summary-left">
         <span class="msg__role">{{ isKnowledgeRecord ? '规格' : isTodoListToolItem ? '任务' : '工具调用' }}</span>
-        <span v-if="!isTodoListToolItem" class="msg__title" style="margin: 0">{{ item.title }}</span>
+        <span v-if="!isTodoListToolItem" class="msg__title" style="margin: 0">{{ formatManagedServiceToolName(item.title) }}</span>
         <span v-if="summaryPreview" class="msg__summary-preview">{{ summaryPreview }}</span>
       </div>
       <div class="msg__summary-right">

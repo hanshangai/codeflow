@@ -14,12 +14,13 @@ import { initializeLocalEngineModelCatalog, resetEngineModelCatalogRuntimeForTes
 import type { SendMessageInput } from "../src/engines/threadSession.js";
 
 /** 生成可应答 initialize/mcp_status 的隔离 Claude 测试子进程。 */
-function createPreflightProviderCode(servers: Array<{ name: string; url: string; token: string; tools: string[] }>, ready: boolean, sessionId: string): string {
+function createPreflightProviderCode(servers: Array<{ name: string; url: string; token: string; tools: string[] }>, ready: boolean, sessionId: string, legacyPending: boolean): string {
   return String.raw`
     let buffer = '';
     const servers = ${JSON.stringify(servers)};
     const sessionId = ${JSON.stringify(sessionId)};
     const ready = ${JSON.stringify(ready)};
+    const legacyPending = ${JSON.stringify(legacyPending)};
     const emit = event => process.stdout.write(JSON.stringify(event) + '\n');
     process.stdin.on('data', chunk => {
       buffer += chunk;
@@ -31,7 +32,8 @@ function createPreflightProviderCode(servers: Array<{ name: string; url: string;
           const response = m.request.subtype === 'mcp_status' ? {
             mcpServers: servers.map(server => ({
               name: server.name,
-              status: ready || server.name !== 'codeflow' ? 'connected' : 'failed',
+              status: server.name === 'codeflow' && !ready ? 'failed'
+                : server.name === 'aidt_runtime' && legacyPending ? 'pending' : 'connected',
               tools: server.tools.map(name => ({ name })),
             })),
           } : {};
@@ -55,7 +57,7 @@ function createPreflightProviderCode(servers: Array<{ name: string; url: string;
 async function fixture(t: test.TestContext, stage: "prompt" | "bridge" | "stdin" | "stdin-no-prompt", failCleanup = false,
   termination?: { failure: boolean; exitCode?: number }, complete = false,
   providerOptions: { outputBeforeInput?: boolean; descendant?: boolean; failBridgeCleanup?: boolean; localImage?: boolean; passThroughStdin?: boolean;
-    preflight?: boolean; mcpReady?: boolean; initialSessionId?: string | null; actualSessionId?: string; backgroundShell?: boolean } = {}) {
+    preflight?: boolean; mcpReady?: boolean; legacyMcpPending?: boolean; initialSessionId?: string | null; actualSessionId?: string; backgroundShell?: boolean } = {}) {
   const root = await fsp.mkdtemp(path.join(os.tmpdir(), "claude-start-interrupt-"));
   const imagePath = path.join(root, "input.png");
   if (providerOptions.localImage) await fsp.writeFile(imagePath, Buffer.from([0, 1, 2, 3, 4]));
@@ -143,7 +145,7 @@ async function fixture(t: test.TestContext, stage: "prompt" | "bridge" | "stdin"
       });
       setInterval(() => {}, 1000);
     ` : providerOptions.preflight
-      ? createPreflightProviderCode(preflightServers, providerOptions.mcpReady !== false, providerOptions.actualSessionId ?? providerOptions.initialSessionId ?? "new-session")
+      ? createPreflightProviderCode(preflightServers, providerOptions.mcpReady !== false, providerOptions.actualSessionId ?? providerOptions.initialSessionId ?? "new-session", providerOptions.legacyMcpPending === true)
       : complete
       ? `process.stdin.once('data',()=>{process.stdout.write(JSON.stringify({type:'result',subtype:'success',is_error:false,result:'ok'})+'\\n');process.stdin.destroy();});`
       : "process.stdin.resume();setInterval(()=>{},1000)";
@@ -280,6 +282,15 @@ test("Claude 必需 MCP 失败时不写用户消息", { timeout: 12_000 }, async
   if (!result.ok) assert.match(String(result.error), /server=codeflow, status=failed/);
   assert.deepEqual(f.stdinWrites.map(line => JSON.parse(line).type === "control_request" ? JSON.parse(line).request.subtype : JSON.parse(line).type), ["initialize", "mcp_status"]);
   assert.equal(f.session.getSessionId(), null);
+});
+
+test("Claude 有必需 MCP 已失败时不继续等待另一个连接", { timeout: 12_000 }, async t => {
+  const f = await fixture(t, "bridge", false, undefined, true, { preflight: true, mcpReady: false, legacyMcpPending: true });
+  f.release();
+  const result = await f.outcome;
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.match(String(result.error), /server=codeflow, status=failed/);
+  assert.deepEqual(f.stdinWrites.map(line => JSON.parse(line).request?.subtype), ["initialize", "mcp_status"]);
 });
 
 test("Windows Claude 成功收口后有界回收仍占用 stdout 的进程树", {

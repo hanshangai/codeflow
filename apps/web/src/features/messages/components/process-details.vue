@@ -5,6 +5,7 @@ import type { ConversationProcess, ThreadId, WorkspaceId } from "@codeflowai/sha
 import { createApiResultError, type ApiRequestContext } from "../../../api/request";
 import { getThreadProcess } from "../../../api/threads";
 import { createProcessDetailsLoader } from "../../chat/processDetails";
+import { formatManagedServiceToolName } from "../../chat/toolDisplayName";
 import { buildAssistantRenderNodes } from "../assistantRenderNodes";
 import { prepareConversationItemsForDisplay } from "../prepareConversationItems";
 import ReasoningItem from "./items/reasoning-item.vue";
@@ -77,7 +78,7 @@ onBeforeUnmount(loader.dispose);
     <summary class="msg__summary-row">
       <div class="msg__summary-left">
         <span class="msg__role">过程</span>
-        <span v-if="item.preview" class="msg__summary-preview">{{ item.preview }}</span>
+        <span v-if="item.preview" class="msg__summary-preview">{{ formatManagedServiceToolName(item.preview) }}</span>
       </div>
       <div class="msg__summary-right process-statuses">
         <span class="msg__hint-inline">{{ item.itemCount }} 条</span>

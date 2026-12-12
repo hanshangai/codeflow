@@ -783,6 +783,7 @@ test("删除和回滚使过程组件缓存换代，销毁后的迟到读取不�
     if (id === "../../../api/request") return requestApi;
     if (id === "../../../api/threads") return threadApi;
     if (id === "../../chat/processDetails") return { createProcessDetailsLoader };
+    if (id === "../../chat/toolDisplayName") return { formatManagedServiceToolName: (text: string) => text };
     if (id === "../assistantRenderNodes") return renderNodes;
     if (id === "../prepareConversationItems") return prepareItems;
     if (id.endsWith(".vue") || id === "@ant-design/icons-vue") return {};

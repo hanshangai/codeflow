@@ -161,7 +161,7 @@ test("过程块折叠时只渲染摘要，展开后才渲染条目", () => {
   assert.match(listSource, /<div v-if="renderedProcessBatches\.has\(node\.key\)" class="msg__body msg__batch-list">/u);
   // 摘要（条数与预览）不能被门控：折叠时必须照常显示。
   assert.match(listSource, /<span class="msg__role">过程<\/span>/u);
-  assert.match(listSource, /<span v-if="node\.preview" class="msg__summary-preview">\{\{ node\.preview \}\}<\/span>/u);
+  assert.match(listSource, /<span v-if="node\.preview" class="msg__summary-preview">\{\{ formatManagedServiceToolName\(node\.preview\) \}\}<\/span>/u);
   assert.match(listSource, /<span class="msg__hint-inline">\{\{ node\.entries\.length \}\} 条<\/span>/u);
   assert.match(listSource, /renderedProcessBatches\.value = markProcessBatchRendered\(/u);
 });

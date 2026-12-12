@@ -457,9 +457,9 @@ test("prompt failure still preserves original bridge disposal Error after stoppi
   assert.equal(h.servers[0]!.listening, false);
   unlink.mock.restore(); bridgeRemove.mock.restore();
   // 原 bridge helper 不保 owner，本例仅显式移除它的两个固定自有夹具文件。
-  assert.deepEqual((await fsp.readdir(retainedBridge)).sort(), ["mcp.json", "registry.json"]);
-  await fsp.unlink(path.join(retainedBridge, "mcp.json"));
-  await fsp.unlink(path.join(retainedBridge, "registry.json"));
+  const bridgeFiles = ["aidt_runtime-registry.json", "mcp.json"];
+  assert.deepEqual((await fsp.readdir(retainedBridge)).sort(), bridgeFiles);
+  for (const file of bridgeFiles) await fsp.unlink(path.join(retainedBridge, file));
   await fsp.rmdir(retainedBridge);
   await h.session.dispose();
   assert.deepEqual(await fsp.readdir(h.root), []);

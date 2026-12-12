@@ -1,3 +1,5 @@
+import { isManagedServiceToolName } from "@codeflowai/shared";
+
 /** 知识工具在会话状态里的中文名；键为去掉 MCP 前缀后的工具 ID。 */
 const KNOWLEDGE_TOOL_LABELS: Record<string, string> = {
   "knowledge.source.read": "读取项目来源",
@@ -10,19 +12,16 @@ const KNOWLEDGE_TOOL_LABELS: Record<string, string> = {
 };
 
 const MANAGED_SERVICE_TOOL_DISPLAY_NAME = "mcp__codeflow_manageBackgroundService";
-const MANAGED_SERVICE_TOOL_NAMES = new Set([
-  "mcp__codeflow__manageBackgroundService",
-  "mcp__aidt_runtime__aidt_runtime_manageBackgroundService",
-  "aidt_runtime_manageBackgroundService",
-  "runtime.manageBackgroundService",
-  "manageBackgroundService",
-]);
+
+/** 在工具卡片和过程摘要中只转换已知的进程工具名，保留其他原文。 */
+export function formatManagedServiceToolName(text: string): string {
+  return isManagedServiceToolName(text) ? MANAGED_SERVICE_TOOL_DISPLAY_NAME : text;
+}
 
 /** 把 provider 侧工具名转成用户可读文案；未知工具保留去掉 MCP 前缀后的名字。 */
 export function formatToolDisplayName(raw: string | null | undefined): string {
-  const name = String(raw ?? "").trim();
+  const name = formatManagedServiceToolName(String(raw ?? "").trim());
   if (!name) return "调用工具";
-  if (MANAGED_SERVICE_TOOL_NAMES.has(name)) return MANAGED_SERVICE_TOOL_DISPLAY_NAME;
   const id = stripMcpPrefix(name).replace(/^aidt_/i, "");
   return KNOWLEDGE_TOOL_LABELS[id.replace(/_/g, ".").toLowerCase()] ?? id;
 }

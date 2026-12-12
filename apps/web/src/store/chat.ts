@@ -10,6 +10,7 @@ import {
   extractThreadPrefsPatchFromConversationEvent,
   filterEngineModelsByProviderIds,
   getConversationMessageItemId,
+  isManagedServiceToolName,
   mergeThreadPrefs,
   normalizeThreadListSort,
   normalizeThreadListScope,
@@ -4753,9 +4754,9 @@ function hasManagedServicesStructuralChange(
   return false;
 }
 
+/** 通过工具名称或历史结构化结果识别需要刷新进程列表的事件。 */
 function isManagedServiceToolEvent(payload: { toolName?: unknown; output?: unknown } | null | undefined): boolean {
-  const toolName = String(payload?.toolName ?? "").trim();
-  if (toolName === "管理进程" || toolName === "管理本地进程") return true;
+  if (isManagedServiceToolName(payload?.toolName)) return true;
   const output = payload?.output;
   if (!output || typeof output !== "object" || Array.isArray(output)) return false;
   const status = String((output as Record<string, unknown>).status ?? "").trim();

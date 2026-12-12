@@ -9,12 +9,13 @@ import { useChatStore } from "../src/store/chat.ts";
 import { useConfigStore } from "../src/store/config.ts";
 import * as requestApi from "../src/api/request.ts";
 import * as threadApi from "../src/api/threads/index.ts";
+import * as toolDisplay from "../src/features/chat/toolDisplayName.ts";
 import { createProcessDetailsLoader } from "../src/features/chat/processDetails.ts";
 import { useThreadProcessExpansion } from "../src/features/chat/useProcessExpansion";
 import * as renderNodes from "../src/features/messages/assistantRenderNodes.ts";
 import * as prepareItems from "../src/features/messages/prepareConversationItems.ts";
 
-type HostNode = { type: string; props: Record<string, any>; children: HostNode[]; style: Record<string, unknown>; parent?: HostNode };
+type HostNode = { type: string; props: Record<string, any>; children: HostNode[]; style: Record<string, unknown>; text?: string; parent?: HostNode };
 const process = { kind: "process", id: "process:read", preview: "Read", itemCount: 3,
   statusCounts: { done: 2, running: 0, warning: 0, failed: 0 }, version: 10 };
 const workspaceId = "desktop:inspector", threadId = "inspector-thread";
@@ -36,7 +37,9 @@ function mountSfc(t: test.TestContext, file: string, props: Record<string, unkno
   const create = (type: string): HostNode => ({ type, props: {}, children: [], style: {} });
   const renderer = vue.createRenderer<HostNode, HostNode>({
     createElement: create, createText: () => create("text"), createComment: () => create("comment"),
-    setText() {}, setElementText() {}, parentNode: node => node.parent ?? null,
+    setText: (node, text) => { node.text = text; },
+    setElementText: (node, text) => { node.text = text; },
+    parentNode: node => node.parent ?? null,
     nextSibling: node => node.parent?.children[node.parent.children.indexOf(node) + 1] ?? null,
     patchProp: (node, key, _previous, next) => { node.props[key] = next; },
     insert(node, parent, anchor) {
@@ -79,6 +82,7 @@ function inspector(t: test.TestContext) {
     "../../../composables/useApiContext": { useApiContext: () => ({ ctx: vue.ref(apiContext) }) },
     "../../messages/components/process-details.vue": ProcessDetails,
     "../../chat/useProcessExpansion": { useThreadProcessExpansion },
+    "../../chat/toolDisplayName": toolDisplay,
     "./engine-events-panel.vue": vue.defineComponent({ setup: () => { eventMounts++; return () => vue.h("engine-events"); } }),
   });
   return { ...mounted, chat, eventMounts: () => eventMounts };
@@ -96,6 +100,39 @@ test("调试工具页保留过程入口并传递本机读取上下文", t => {
 test("工具页不会挂载原始事件页", t => {
   const f = inspector(t);
   assert.equal(f.eventMounts(), 0);
+});
+
+test("调试面板的独立进程工具和详情显示统一名称", async t => {
+  const f = inspector(t);
+  const title = "mcp__aidt_runtime__aidt_runtime_manageBackgroundService";
+  f.chat.ensureConversation(threadId as never).items.push({ kind: "tool", id: "managed", title, toolType: title, status: "completed" } as never);
+  await vue.nextTick();
+  const row = f.find("div").find(node => node.props.class === "inspector__tool");
+  const expected = "mcp__codeflow_manageBackgroundService";
+  assert.equal(row?.children[0]?.children[0]?.text, expected);
+  row?.props.onClick();
+  await vue.nextTick();
+  assert.equal(f.find("div").find(node => node.props.class === "inspector__muted")?.text, `类型：${expected}，状态：completed`);
+});
+
+test("进程工具卡片显示统一名称，其他工具标题保留原样", t => {
+  const component = "../src/features/messages/components/items/tool-item.vue";
+  const modules = {
+    "ant-design-vue": { message: {} },
+    "@/composables/useClipboard": {},
+    "../../../../store/ui": { useUiStore: () => ({ inspectorVisible: false }) },
+    "../../../project-knowledge/components/knowledge-execution-record.vue": vue.defineComponent(() => () => null),
+    "../../../chat/toolDisplayName": toolDisplay,
+  };
+  for (const [title, expected] of [
+    ["mcp__codeflow__manageBackgroundService", "mcp__codeflow_manageBackgroundService"],
+    ["mcp__aidt_runtime__aidt_runtime_manageBackgroundService", "mcp__codeflow_manageBackgroundService"],
+    ["管理进程", "mcp__codeflow_manageBackgroundService"],
+    ["mcp__github__create_issue", "mcp__github__create_issue"],
+  ]) {
+    const f = mountSfc(t, component, { item: { title, toolType: title, status: "completed" } }, modules);
+    assert.equal(f.find("span").find(node => node.props.class === "msg__title")?.text, expected);
+  }
 });
 
 test("调试工具页收到归并摘要后将展开状态交给新组件", async t => {
@@ -137,14 +174,17 @@ test("调试过程展开才读取，直接展示原始工具且保留分页", as
   } } });
   t.after(() => original ? Object.defineProperty(globalThis, "window", original) : Reflect.deleteProperty(globalThis, "window"));
   const row = (type: string) => vue.defineComponent({ props: ["item"], setup: props => () => vue.h(type, { item: props.item }) });
-  const f = mountSfc(t, "../src/features/messages/components/process-details.vue", { item: process, workspaceId, threadId, apiContext, toolsOnly: true }, {
+  const item = { ...process, preview: "mcp__aidt_runtime__aidt_runtime_manageBackgroundService" };
+  const f = mountSfc(t, "../src/features/messages/components/process-details.vue", { item, workspaceId, threadId, apiContext, toolsOnly: true }, {
     "../../../api/request": requestApi, "../../../api/threads": threadApi,
     "../../chat/processDetails": { createProcessDetailsLoader }, "../assistantRenderNodes": renderNodes, "../prepareConversationItems": prepareItems,
+    "../../chat/toolDisplayName": toolDisplay,
     "./items/tool-item.vue": row("tool-row"), "./items/reasoning-item.vue": row("reasoning-row"),
     "./items/diff-item.vue": row("diff-row"), "./items/review-item.vue": row("review-row"),
     "./items/explore-item.vue": row("explore-row"), "./items/subagent-item.vue": row("subagent-row"),
   });
   assert.equal(requests.length, 0);
+  assert.equal(f.find("span").find(node => node.props.class === "msg__summary-preview")?.text, "mcp__codeflow_manageBackgroundService");
   f.find("details")[0]!.props.onToggle({ target: { open: true } });
   await new Promise(resolve => setImmediate(resolve));
   await vue.nextTick();
