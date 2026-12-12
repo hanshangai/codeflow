@@ -5,10 +5,11 @@ import path from "node:path";
 import test from "node:test";
 import { execFileSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
+import { Worker } from "node:worker_threads";
 import type { WorkspaceId } from "@codeflowai/shared";
 import { describeWorkspaceProfileFailure, openClientDb, type ClientDb } from "../src/db/clientDb.js";
 import { openSqliteDb } from "../src/db/sqliteDb.js";
-import { getSqliteErrorDiagnostics } from "../src/db/sqliteDiagnostics.js";
+import { getSqliteDiagnostics, getSqliteErrorDiagnostics } from "../src/db/sqliteDiagnostics.js";
 import { migrateClientDb, CLIENT_DB_SCHEMA_VERSION } from "../src/db/migrateClientDb.js";
 import { WorkspaceOperationGate, WorkspaceOperationGateError } from "../src/workspace-migration/workspaceOperationGate.js";
 import { WorkspaceExecutionProfileRepo } from "../src/db/repos/workspaceExecutionProfileRepo.js";
@@ -499,10 +500,37 @@ for (const kind of ["application", "foreign", "future", "unmarked", "view", "mar
   });
 }
 
-test("writer 许可下工作区连接保留短暂等待", t => {
+test("writer 许可下工作区连接保留有界锁等待", t => {
   const f = fixture(t);
   f.db.configureLegacyAccessGuard(() => {});
   const view = f.db.forWorkspace(f.aId);
   const timeout = view.withWorkspaceCoreRepos(f.aId, () => view.db.pragma("busy_timeout", { simple: true }));
-  assert.equal(timeout, 25);
+  assert.equal(timeout, 5_000);
+});
+
+test("资产写入等待外部写锁而不是立即失败", async t => {
+  const f = fixture(t);
+  f.db.configureLegacyAccessGuard(() => {});
+  f.db.forWorkspace(f.aId);
+  const file = path.join(f.a, ".codeflowai", "workspace.db");
+  const worker = new Worker(`const { parentPort, workerData } = require("node:worker_threads");
+const { DatabaseSync } = require("node:sqlite");
+const db = new DatabaseSync(workerData.file);
+db.exec("BEGIN IMMEDIATE");
+parentPort.postMessage("locked");
+setTimeout(() => { db.exec("COMMIT"); db.close(); }, 300);`, { eval: true, workerData: { file } });
+  t.after(() => worker.terminate());
+  await new Promise<void>((resolve, reject) => {
+    worker.once("message", () => resolve());
+    worker.once("error", reject);
+  });
+  let transactionMode: string | null = null;
+  const startedAt = Date.now();
+  f.db.withWorkspaceAssetWrite(f.aId, view => {
+    const connection = getSqliteDiagnostics().connections.find(item => item.nativeInTransaction === true);
+    transactionMode = connection?.transactionMode ?? null;
+    view.db.prepare("CREATE TABLE IF NOT EXISTS busy_wait_probe(value INTEGER)").run();
+  });
+  assert.equal(transactionMode, "IMMEDIATE");
+  assert.ok(Date.now() - startedAt >= 250, "必须在写锁释放后才提交");
 });

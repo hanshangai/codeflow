@@ -130,9 +130,10 @@ test("legacy运行读取按W固定资产和快照，同ID不会读应用或其�
   f.resources.push(() => contender.close());
   reader.withWorkspace(a, session => {
     assert.equal(session.listAssets("role")[0]?.definition.name, "角色A");
-    assert.throws(() => contender.prepare("UPDATE orch_roles SET name='changed' WHERE id='same-role'").run(),
-      error => (error as { errcode?: number }).errcode === 5);
+    // WAL 快照允许外部写入提交；快照内的读取仍固定旧版本。
+    contender.prepare("UPDATE orch_roles SET name='changed' WHERE id='same-role'").run();
     assert.equal(session.getAsset("role", "same-role")?.definition.name, "角色A");
   });
-  contender.prepare("UPDATE orch_roles SET name='changed' WHERE id='same-role'").run();
+  // 仓储名称来自 definition_json，这里只核对外部写入已提交。
+  assert.equal((contender.prepare("SELECT name FROM orch_roles WHERE id='same-role'").get() as { name?: string })?.name, "changed");
 });

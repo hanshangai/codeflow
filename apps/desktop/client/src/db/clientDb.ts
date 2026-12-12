@@ -300,8 +300,8 @@ export function openClientDb(opts?: {
       });
     } finally { finishWorkspaceOperation(workspaceId, release); }
   };
-  /** writer 许可下的工作区连接保留短暂等待：容忍跨线程瞬时锁竞争，超时仍显式失败。 */
-  const WORKSPACE_SQLITE_BUSY_TIMEOUT_MS = 25;
+  /** writer 许可下的工作区连接保留有界等待：跨线程或残留进程短暂持锁时先等待，超时仍显式失败。 */
+  const WORKSPACE_SQLITE_BUSY_TIMEOUT_MS = 5_000;
   /** 每次同步开关工作区库；只有未关闭资源留在原 ClientDb 生命周期内。 */
   const withWorkspaceDb = <T>(workspaceId: WorkspaceId, operation: (database: SqliteDb) => T,
     options?: { readonly?: boolean; existingFile?: TaskFileIdentity; operationId?: string | null; defer?: boolean; task?: boolean; core?: boolean; includeDeleted?: boolean; whenMissing?: () => T }): T => {
@@ -949,10 +949,10 @@ export function openClientDb(opts?: {
     try { await build; }
     finally { presentationBuilds.delete(key); }
   };
-  /** 整组本地资产写入固定工作区事务；嵌套仓储共享同一提交。 */
+  /** 整组本地资产写入固定工作区事务；IMMEDIATE 先取写锁，避免读后升级被外部写事务立即拒绝。 */
   const withWorkspaceAssetWrite: ClientDb["withWorkspaceAssetWrite"] = (workspaceId, operation) => {
     const view = forWorkspace(workspaceId);
-    return view.db.transaction(() => synchronousTaskResult(operation(view)))();
+    return view.db.transaction(() => synchronousTaskResult(operation(view)), { mode: "immediate" })();
   };
   /** 迁移 owner 的只读短快照不修库；从未初始化核心库时只返回无持久执行事实。 */
   const withWorkspaceCoreSnapshot: ClientDb["withWorkspaceCoreSnapshot"] = (workspaceId, operationId, operation) =>
