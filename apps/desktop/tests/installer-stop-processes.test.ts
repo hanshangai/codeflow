@@ -34,14 +34,18 @@ function cleanUpFixtureInstaller(executable: string): void {
   });
 }
 
-test("交互安装超时后提示并可确认强制关闭，静默安装超时后强制结束", async () => {
+test("交互安装超时后提示并可确认强制关闭，静默安装等待两轮后强制结束", async () => {
   const source = await fs.readFile(new URL("../build/stop-installed-processes.nsh", import.meta.url), "utf8");
   assert.match(source, /StrCpy \$d16StopDeadline 150/u);
-  assert.match(source, /IfSilent d16_stop_force_close/u);
+  assert.match(source, /IfSilent d16_stop_retry_close/u);
   assert.match(source, /MessageBox MB_YESNO/u);
   assert.match(source, /\/SD IDNO IDYES d16_stop_force_close IDNO d16_stop_retry_close/u);
   assert.match(source, /d16_stop_force_close/u);
   assert.match(source, /d16_stop_retry_close/u);
+  // 强制/重试分支直接跳到 stop_pass，必须在跳转前完成循环计数初始化。
+  const passInit = source.indexOf("StrCpy $d16StopPass 0");
+  const passLabel = source.indexOf("stop_pass:");
+  assert.ok(passInit >= 0 && passInit < passLabel, "stop_pass 入口必须在跳转前重置循环状态");
 });
 
 test("旧壳仅支持历史关闭消息时，应用内安装器自动关闭旧壳后继续安装", {

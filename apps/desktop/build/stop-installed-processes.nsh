@@ -384,6 +384,8 @@ Function ${D16_STOP_PREFIX}D16StopNativeProcesses
   StrCpy $d16StopError 0
   StrCpy $d16StopPid 0
   StrCpy $d16StopList 0
+  StrCpy $d16StopPass 0
+  StrCpy $d16StopRecheck 0
   ClearErrors
   GetTempFileName $R8
   FileOpen $d16StopLog "$R8" w
@@ -409,8 +411,8 @@ Function ${D16_STOP_PREFIX}D16StopNativeProcesses
   StrCmp $d16StopFailure "" 0 stop_cleanup
   ${If} $d16StopFound != 0
   ${AndIf} $d16StopGracefulOnly == 1
-    ; 超时后必须收口：静默安装直接强制结束；交互安装先让用户选择，否则再等一轮后强制。
-    IfSilent d16_stop_force_close
+    ; 超时后必须收口：静默安装再等一轮（约 30 秒）后强制；交互安装先让用户选择，否则同样再等一轮。
+    IfSilent d16_stop_retry_close
     MessageBox MB_YESNO|MB_ICONEXCLAMATION "旧版本 CodeFlow 仍在运行，可能有任务尚未结束。$\r$\n$\r$\n是：强制关闭并继续安装（未保存数据下次启动尝试恢复）$\r$\n否：再等待 15 秒后强制关闭" /SD IDNO IDYES d16_stop_force_close IDNO d16_stop_retry_close
   d16_stop_force_close:
     StrCpy $d16StopGracefulOnly 0
@@ -424,8 +426,6 @@ Function ${D16_STOP_PREFIX}D16StopNativeProcesses
     StrCpy $d16StopGracefulOnly 0
     Goto stop_pass
   ${EndIf}
-  StrCpy $d16StopPass 0
-  StrCpy $d16StopRecheck 0
   stop_pass:
   StrCpy $d16StopDeferred 0
   StrCpy $d16StopProgress 0
