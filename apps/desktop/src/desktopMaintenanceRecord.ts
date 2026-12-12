@@ -9,7 +9,7 @@ import { assertDesktopStoragePath, readDesktopJsonFile, verifyDesktopReinstallSt
   assertDesktopUnregisteredStorage, rebindDesktopStorageLocation,
   type DesktopStorageLocation, type DesktopReinstallAuthorization, type DesktopRemovalRoots } from "./desktopStorageLocation.js";
 
-export type MaintenanceMode = "keep" | "remove";
+export type MaintenanceMode = "keep" | "remove" | "remove-runtime";
 type MaintenancePhase = "started" | "data_action_authorized" | "completed" | "reinstalling" | "consumed";
 type MaintenanceContext = {
   maintenanceRequestId: string; clientId: string | null; oldDeviceId: string | null; mode: MaintenanceMode; maintenancePhase: MaintenancePhase;
@@ -64,7 +64,7 @@ export async function beginDesktopMaintenance(input: MaintenanceInput & { reques
     const value = await readDesktopJsonFile(path.join(userDataDir, "desktop-uninstall-result.json"));
     const previous = value === null ? null : parseRecord(value);
     if (started.clientId === null) {
-      if (previous && !(previous.phase === "completed" && (previous.clientId === null || previous.mode === "remove"))
+      if (previous && !(previous.phase === "completed" && (previous.clientId === null || (previous.mode === "remove" || previous.mode === "remove-runtime")))
         && (previous.requestId !== requestId || previous.mode !== mode || previous.clientId !== null)) {
         throw new DesktopMaintenanceStartupError("DESKTOP_MAINTENANCE_PENDING", context(previous));
       }
@@ -81,7 +81,7 @@ export async function beginDesktopMaintenance(input: MaintenanceInput & { reques
       await replaceRecord(userDataDir, previous, started, undefined, () => assertDesktopUnregisteredStorage(location));
       return started;
     }
-    const historical = previous?.phase === "completed" && (previous.mode === "remove" || previous.clientId === null);
+    const historical = previous?.phase === "completed" && ((previous.mode === "remove" || previous.mode === "remove-runtime") || previous.clientId === null);
     if (previous && previous.phase !== "consumed" && (!historical || previous.requestId === requestId)) {
       if (previous.requestId !== requestId || previous.mode !== mode || !["started", "data_action_authorized", "completed"].includes(previous.phase)) {
         throw new DesktopMaintenanceStartupError("DESKTOP_MAINTENANCE_PENDING", context(previous));
@@ -96,7 +96,7 @@ export async function beginDesktopMaintenance(input: MaintenanceInput & { reques
         await completeEmptyRemovalAuth(input, previous); assertDesktopRemovalRoots(location, previous.removalRoots!);
       }
       await assertRecordCurrent(userDataDir, previous);
-      if (previous.mode === "remove" && previous.removalRoots) assertDesktopRemovalRoots(location, previous.removalRoots);
+      if ((previous.mode === "remove" || previous.mode === "remove-runtime") && previous.removalRoots) assertDesktopRemovalRoots(location, previous.removalRoots);
       return previous;
     }
     await verifyDesktopStorageLocation(location);
@@ -131,7 +131,7 @@ export async function authorizeDesktopMaintenance(input: MaintenanceInput, value
     if (!config || typeof config !== "object" || (config as Record<string, unknown>).apiKey !== "") {
       throw new DesktopMaintenanceStartupError("DESKTOP_MAINTENANCE_CREDENTIALS_NOT_CLEARED", details);
     }
-    if (record.mode === "remove") {
+    if (record.mode === "remove" || record.mode === "remove-runtime") {
       const roots = await inspectDesktopRemovalRoots(input.location); assertDesktopRemovalRoots(input.location, roots);
       const archived = retiredUpdateAttemptArchives(record.dataDir);
       const authorized: MaintenanceRecord = { ...record, phase: "data_action_authorized",
@@ -175,7 +175,7 @@ export async function completeDesktopMaintenance(input: MaintenanceInput, value:
       });
       return;
     }
-    if (record.mode === "remove") {
+    if (record.mode === "remove" || record.mode === "remove-runtime") {
       if (record.phase === "completed") return;
       const roots = record.removalRoots!;
       await verifyDesktopRemovalLocation(input.location, roots, true); assertDesktopRemovalRoots(input.location, roots);
@@ -239,7 +239,7 @@ export async function rebindDesktopKeepInstallation(input: MaintenanceInput & { 
   await assertDesktopStoragePath(installRoot);
   const value = await readDesktopJsonFile(path.join(userDataDir, "desktop-uninstall-result.json"));
   const record = value === null ? null : parseRecord(value);
-  if (!record || record.phase === "consumed" || record.phase === "completed" && (record.mode === "remove" || record.clientId === null)) {
+  if (!record || record.phase === "consumed" || record.phase === "completed" && ((record.mode === "remove" || record.mode === "remove-runtime") || record.clientId === null)) {
     if (path.relative(location.installRoot, installRoot) !== "") throw new DesktopMaintenanceStartupError("DESKTOP_MAINTENANCE_CONTEXT_MISMATCH", record ? context(record) : undefined);
     await verifyDesktopStorageLocation(location); return location;
   }
@@ -580,7 +580,7 @@ export async function readDesktopMaintenanceStartup(input: { userDataDir: string
     const value = await readDesktopJsonFile(path.join(input.userDataDir, "desktop-uninstall-result.json"));
     if (value === null) return null;
     const record = parseRecord(value); details = context(record);
-    if ((record.mode === "remove" || record.clientId === null) && record.phase === "completed") {
+    if (((record.mode === "remove" || record.mode === "remove-runtime") || record.clientId === null) && record.phase === "completed") {
       const locator = path.join(input.userDataDir, "desktop-data-location.json");
       if (record.requestId !== input.requestId && !input.resumePending) return null;
       if (input.resumePending && await readDesktopJsonFile(locator) !== null) {
@@ -777,7 +777,7 @@ function parseRecord(value: unknown): MaintenanceRecord {
   const record = value as Record<string, unknown>;
   if (record.schemaVersion !== 1 || record.appId !== "ai.codeflow.codeflowai"
     || typeof record.requestId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:+-]{0,127}$/u.test(record.requestId)
-    || (record.mode !== "keep" && record.mode !== "remove") || !PHASES.includes(record.phase as MaintenancePhase)
+    || (record.mode !== "keep" && record.mode !== "remove" && record.mode !== "remove-runtime") || !PHASES.includes(record.phase as MaintenancePhase)
     || typeof record.installRoot !== "string" || typeof record.dataDir !== "string"
     || !((record.clientId === null && record.oldDeviceId === null) || clientId(record.clientId) && deviceId(record.oldDeviceId))) throw invalid;
   if ([record.installRoot, record.dataDir].some(value => !path.isAbsolute(value as string) || path.resolve(value as string) !== value || /[\x00-\x1f]/u.test(value as string))) throw invalid;
@@ -795,7 +795,7 @@ function parseRecord(value: unknown): MaintenanceRecord {
       if (!digests || typeof digests !== "object" || Array.isArray(digests) || Object.keys(digests).length !== names.length
         || Object.entries(digests).some(([key, value]) => !names.includes(key) || typeof value !== "string" || !/^[0-9a-f]{64}$/u.test(value))) throw invalid;
     }
-  } else if (record.mode === "remove" || record.clientId === null) {
+  } else if ((record.mode === "remove" || record.mode === "remove-runtime") || record.clientId === null) {
     if (record.phase === "reinstalling" || record.phase === "consumed") throw invalid;
     if (record.phase === "data_action_authorized") {
       fields = [...fields, "authorizedPaths", "removalRoots"];
@@ -866,7 +866,7 @@ export async function assertDesktopMaintenanceStartup(input: { userDataDir: stri
     const value = await readDesktopJsonFile(recordPath);
     if (value === null) return;
     const record = parseRecord(value); details = context(record);
-    if ((record.mode === "remove" || record.clientId === null) && record.phase === "completed") {
+    if (((record.mode === "remove" || record.mode === "remove-runtime") || record.clientId === null) && record.phase === "completed") {
       if (JSON.stringify(await readDesktopJsonFile(recordPath)) !== JSON.stringify(value)) {
         throw new DesktopMaintenanceStartupError("DESKTOP_MAINTENANCE_RECORD_CHANGED", details);
       }

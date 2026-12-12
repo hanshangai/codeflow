@@ -132,6 +132,7 @@ for (const [args, exitCode] of [
   [["--codeflow-register-installation"], 7],
   [["--codeflow-uninstall-maintenance", "nsis:request+1", "keep"], 0],
   [["--codeflow-uninstall-maintenance", "nsis:request+1", "remove"], 7],
+  [["--codeflow-uninstall-maintenance", "nsis:request+1", "remove-runtime"], 7],
   [["--codeflow-uninstall-maintenance", "nsis:request+1", "keep", "--resume-pending"], 0],
   [["--codeflow-uninstall-maintenance", "nsis:request+1", "remove", "--resume-pending"], 7],
   [["--codeflow-register-installation"], 259],

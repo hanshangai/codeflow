@@ -481,8 +481,9 @@ if (process.versions.electron) {
     const location = currentLocation;
     const confirmation = await dialog.showMessageBox({
       type: "warning", buttons: ["取消", "卸载"], defaultId: 0, cancelId: 0,
-      title: "卸载 CodeFlow", message: "卸载 CodeFlow 并清理本地数据？",
-      detail: `将删除 ${location.dataDir} 中 CodeFlow 生成的数据与缓存，默认工作区会保留；应用随后移入废纸篓。`,
+      title: "卸载 CodeFlow", message: "卸载 CodeFlow？",
+      detail: "默认仅卸载程序，账号、配置、本地会话和工作区 .codeflowai 会保留。勾选后额外删除运行时数据，但工作区中的源码、文档、.git 和其他文件仍保留。",
+      checkboxLabel: "同时删除 CodeFlow 运行时数据（不可恢复）", checkboxChecked: false,
     });
     if (confirmation.response !== 1) return;
     const helper = path.join(process.resourcesPath, "macosUninstallHelper.cjs");
@@ -495,7 +496,7 @@ if (process.versions.electron) {
     try {
       child = spawn(process.execPath, [helper, "--app-root", location.installRoot, "--data-dir", location.dataDir,
         "--user-data-dir", location.userDataDir, "--session-data-dir", sessionDataDir, "--log-file", logFile,
-        "--request-id", requestId, "--wait-pid", String(process.pid)],
+        "--request-id", requestId, "--wait-pid", String(process.pid), ...(confirmation.checkboxChecked ? ["--delete-data"] : [])],
         { env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, detached: true, stdio: ["ignore", logFd, logFd] });
       // 等 spawn 成功再退出：失败会显式报错并保留应用，而不是丢给未处理 error 事件。
       await new Promise<void>((resolve, reject) => {
@@ -796,11 +797,12 @@ if (process.versions.electron) {
           if (record.clientId !== null && record.oldDeviceId !== null && (record.phase === "started" || migrationOnly)) {
             maintenanceStage = "release";
             const trust = readInstalledReleaseTrust(app.isPackaged ? process.resourcesPath : path.resolve(currentDirectory, ".."));
-            const active = await resolveActiveRelease(dataDir, { trustedReleaseKeys: trust });
+            // remove-runtime 固定使用安装基线 worker；旧活动包可能尚未升级（甚至已损坏）。
+            const active = record.mode === "remove-runtime" ? null : await resolveActiveRelease(dataDir, { trustedReleaseKeys: trust });
             const release = active ?? await resolveBaselineRelease(initialReleaseDir, { trustedReleaseKeys: trust });
             maintenanceStage = "worker";
             const worker = startDesktopMaintenanceWorker(path.join(release.releaseDir, "client", "dist", "desktopUninstallWorker.cjs"), dataDir,
-              { schemaVersion: 1, ...(migrationOnly ? { action: "migration_credentials" as const } : {}),
+              { schemaVersion: 1, ...(migrationOnly ? { action: "migration_credentials" as const } : record.mode === "remove-runtime" ? { action: "remove_runtime" as const } : {}),
                 requestId: record.requestId, dataDir, clientId: record.clientId, deviceId: record.oldDeviceId });
             maintenanceOwner = worker;
             await worker.done;
@@ -1302,7 +1304,7 @@ function readCompletedInstallation(installRoot: string): { file: string; request
 
 /** 安装与维护共用有限参数入口；不接受外来路径、静默删除或混用选项。 */
 function readDesktopLifecycleRequest(argv: string[], packaged: boolean, platform: string):
-  { kind: 'check' } | { kind: "installation"; requestId: string } | { kind: "maintenance"; requestId: string; mode: "keep" | "remove"; resumePending?: true } | null {
+  { kind: 'check' } | { kind: "installation"; requestId: string } | { kind: "maintenance"; requestId: string; mode: "keep" | "remove" | "remove-runtime"; resumePending?: true } | null {
   if (argv.some(argument => argument.startsWith('--codeflow-check-installation'))) {
     if (!packaged || platform !== 'win32' || argv.length !== 2 || argv[1] !== '--codeflow-check-installation') {
       throw Object.assign(new Error('DESKTOP_INSTALL_REQUEST_INVALID'), { code: 'DESKTOP_INSTALL_REQUEST_INVALID' });
@@ -1322,7 +1324,7 @@ function readDesktopLifecycleRequest(argv: string[], packaged: boolean, platform
   if (!packaged || platform !== "win32" || positions.length !== 1 || positions[0] !== 1
     || (argv.length !== 4 && !(argv.length === 5 && argv[4] === "--resume-pending"))
     || argv[1] !== "--codeflow-uninstall-maintenance" || !/^[A-Za-z0-9][A-Za-z0-9._:+-]{0,127}$/u.test(argv[2]!)
-    || (argv[3] !== "keep" && argv[3] !== "remove")) {
+    || (argv[3] !== "keep" && argv[3] !== "remove" && argv[3] !== "remove-runtime")) {
     throw Object.assign(new Error("DESKTOP_UNINSTALL_REQUEST_INVALID"), { code: "DESKTOP_UNINSTALL_REQUEST_INVALID" });
   }
   return { kind: "maintenance", requestId: argv[2]!, mode: argv[3], ...(argv.length === 5 ? { resumePending: true } : {}) };
@@ -1491,7 +1493,7 @@ async function awaitMaintenance<T>(flight: Promise<T>, onTimeout: (error: Error)
 /** 有限维护IPC仅在真实close后成功；缺Worker显式失败，超时仍持有owner与锁。 */
 function startDesktopMaintenanceWorker(entry: string, dataDir: string, request: {
   schemaVersion: 1; requestId: string; dataDir: string; clientId: string;
-} & ({ action: "reinstall_local_tasks"; oldDeviceId: string; nextDeviceId: string } | { deviceId: string; action?: "migration_credentials" })): {
+} & ({ action: "reinstall_local_tasks"; oldDeviceId: string; nextDeviceId: string } | { deviceId: string; action?: "migration_credentials" | "remove_runtime" })): {
   done: Promise<void>; closed: Promise<Error | undefined>; released: boolean;
 } {
   const codePrefix = request.action === "reinstall_local_tasks" ? "DESKTOP_REINSTALL_WORKER" : "DESKTOP_UNINSTALL_WORKER";
@@ -1514,6 +1516,9 @@ function startDesktopMaintenanceWorker(entry: string, dataDir: string, request: 
     const failure = Object.assign(new Error(`${codePrefix}_TIMEOUT`), { code: `${codePrefix}_TIMEOUT` });
     failures.push(failure); timedOutFailureCount = failures.length;
     rejectDone(failures.length === 1 ? failure : new AggregateError([...failures], `${codePrefix}_FAILED`));
+    // 同步阻塞的 worker 可能来不及处理消息；必须有界终止，避免 NSIS ExecWait 永久等待。
+    child.kill("SIGTERM");
+    setTimeout(() => child.kill("SIGKILL"), 5_000).unref();
   }, 120_000);
   child.once("spawn", () => {
     try {

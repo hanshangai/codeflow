@@ -92,6 +92,9 @@
   Var d16FailureLog
   Var d16FailureCode
   Var d16FailureDetails
+  Var d16DeleteRuntimeData
+  Var d16RuntimeDataCheckbox
+  Var d16PreservedWorkspace
 
 ; Persist bounded failure context before exiting; never create a maintenance result.
 Function un.D16FailUninstall
@@ -136,6 +139,7 @@ FunctionEnd
 ; Use the template's upgrade predicate and actual silent state before any file removal.
 !ifdef BUILD_UNINSTALLER
 !macro customUnInit
+  StrCpy $d16DeleteRuntimeData 0
   ${GetParameters} $d16Parameters
   ClearErrors
   ${GetOptions} $d16Parameters "--delete-app-data" $0
@@ -151,9 +155,9 @@ FunctionEnd
   ${EndIf}
 !macroend
 
-; Program removal preserves all user data; destructive data maintenance is a separate action.
+; Program removal preserves all user data unless the user explicitly opts into runtime-data deletion; upgrades skip this page.
 !macro customUnWelcomePage
-  UninstPage custom un.D16UninstallWelcomePage
+  UninstPage custom un.D16UninstallWelcomePage un.D16UninstallWelcomePageLeave
   ; Explain the exact retention boundary; upgrades skip this page.
   Function un.D16UninstallWelcomePage
     ${If} ${isUpdated}
@@ -167,11 +171,17 @@ FunctionEnd
       StrCpy $d16FailureDetails '"stage":"uninstall-page","rootCause":"DIALOG_CREATE_FAILED"'
       Call un.D16FailUninstall
     ${EndIf}
-    ${NSD_CreateLabel} 0 0u 100% 36u "仅卸载程序，账号、设备身份、配置和业务任务原样保留。"
+    ${NSD_CreateLabel} 0 0u 100% 16u "默认仅卸载程序：账号、设备身份、配置和业务任务原样保留。"
     Pop $0
-    ${NSD_CreateLabel} 0 48u 100% 36u "项目和工作区 .codeflow 始终保留。若需清理数据，请先在应用内显式操作并确认清理结果。"
+    ${NSD_CreateCheckBox} 0 26u 100% 16u "同时删除当前 Windows 用户的 CodeFlow 运行时数据（不可恢复）"
+    Pop $d16RuntimeDataCheckbox
+    ${NSD_CreateLabel} 12u 48u 88% 52u "将删除应用数据目录（默认工作区文件保留），以及所有已登记工作区中的 .codeflowai 目录。工作区中的源码、文档、.git、.codeflow 和其他文件不会删除。"
     Pop $0
     nsDialogs::Show
+  FunctionEnd
+
+  Function un.D16UninstallWelcomePageLeave
+    ${NSD_GetState} $d16RuntimeDataCheckbox $d16DeleteRuntimeData
   FunctionEnd
 !macroend
 
@@ -439,7 +449,7 @@ FunctionEnd
 !endif
 
 !ifdef BUILD_UNINSTALLER
-; Stop only this installation's processes; never open or mutate business data.
+; Stop this installation, then optionally run the explicit runtime-data maintenance before program removal.
 !macro customUnInstall
   !insertmacro D16AcquireProgramMaintenanceLock $d16StopError
   ${If} $d16StopError != 0
@@ -451,8 +461,96 @@ FunctionEnd
   ${IfNot} ${isUpdated}
     Call un.D16NewRequestId
     !insertmacro D16StopInstalledProcesses true
+    ${If} $d16DeleteRuntimeData == 1
+      Call un.D16DeleteRuntimeData
+    ${EndIf}
   ${EndIf}
 !macroend
+
+; 运行时数据由已安装应用维护进程删除，避免卸载器直接跟随工作区链接；随后删除应用 profile 根目录。
+Function un.D16DeleteRuntimeData
+  ${If} $installMode == "all"
+    SetShellVarContext current
+  ${EndIf}
+  Call un.D16NewRequestId
+  IfFileExists "$APPDATA\@codeflowai\desktop\desktop-data-location.json" 0 check_default_db
+  Goto run_maintenance
+  check_default_db:
+  IfFileExists "$APPDATA\@codeflowai\desktop\runtime\codeflowai.db" 0 skip_maintenance
+  run_maintenance:
+  ClearErrors
+  ExecWait '"$INSTDIR\CodeFlowAI.exe" --codeflow-uninstall-maintenance "$d16RequestId" remove-runtime --resume-pending' $0
+  IfErrors maintenance_start_failed
+  ${If} $0 != 0
+    StrCpy $d16FailureCode DESKTOP_UNINSTALL_RUNTIME_DATA_FAILED
+    StrCpy $d16FailureDetails '"stage":"runtime-data","rootCause":"MAINTENANCE_EXIT_$0"'
+    Call un.D16FailUninstall
+  ${EndIf}
+  Goto skip_maintenance
+  maintenance_start_failed:
+    StrCpy $d16FailureCode DESKTOP_UNINSTALL_RUNTIME_DATA_FAILED
+    StrCpy $d16FailureDetails '"stage":"runtime-data","rootCause":"PROCESS_START_FAILED"'
+    Call un.D16FailUninstall
+  skip_maintenance:
+  IfFileExists "$APPDATA\@codeflowai" 0 no_root
+  StrCpy $d16PreservedWorkspace ""
+  IfFileExists "$APPDATA\@codeflowai\desktop\runtime\workspace" 0 check_orphan
+  StrCpy $d16PreservedWorkspace "$APPDATA\@codeflowai.workspace-preserve"
+  IfFileExists "$d16PreservedWorkspace" 0 preserve
+    StrCpy $d16PreservedWorkspace "$APPDATA\@codeflowai.workspace-preserve-$d16RequestId"
+    IfFileExists "$d16PreservedWorkspace" 0 preserve
+      StrCpy $d16FailureCode DESKTOP_UNINSTALL_RUNTIME_DATA_FAILED
+      StrCpy $d16FailureDetails '"stage":"runtime-data","rootCause":"WORKSPACE_PRESERVE_COLLISION"'
+      Call un.D16FailUninstall
+  preserve:
+    Rename "$APPDATA\@codeflowai\desktop\runtime\workspace" "$d16PreservedWorkspace"
+    IfErrors preserve_failed
+    Goto delete_root
+  check_orphan:
+    StrCpy $d16PreservedWorkspace "$APPDATA\@codeflowai.workspace-preserve"
+    IfFileExists "$d16PreservedWorkspace" 0 no_orphan
+    Goto delete_root
+  no_orphan:
+    StrCpy $d16PreservedWorkspace ""
+  delete_root:
+    RMDir /r "$APPDATA\@codeflowai\desktop"
+    IfErrors remove_failed
+  StrCmp $d16PreservedWorkspace "" done
+    CreateDirectory "$APPDATA\@codeflowai\desktop\runtime"
+    Rename "$d16PreservedWorkspace" "$APPDATA\@codeflowai\desktop\runtime\workspace"
+    IfErrors restore_failed
+  done:
+    ${If} $installMode == "all"
+      SetShellVarContext all
+    ${EndIf}
+    Return
+  preserve_failed:
+    StrCpy $d16FailureCode DESKTOP_UNINSTALL_RUNTIME_DATA_FAILED
+    StrCpy $d16FailureDetails '"stage":"runtime-data","rootCause":"WORKSPACE_PRESERVE_FAILED"'
+    Call un.D16FailUninstall
+  remove_failed:
+    StrCmp $d16PreservedWorkspace "" remove_failed_reported
+      CreateDirectory "$APPDATA\@codeflowai\desktop\runtime"
+      Rename "$d16PreservedWorkspace" "$APPDATA\@codeflowai\desktop\runtime\workspace"
+      IfErrors restore_failed
+    remove_failed_reported:
+    StrCpy $d16FailureCode DESKTOP_UNINSTALL_RUNTIME_DATA_FAILED
+    StrCpy $d16FailureDetails '"stage":"runtime-data","rootCause":"APPDATA_REMOVE_FAILED"'
+    Call un.D16FailUninstall
+  no_root:
+    StrCpy $d16PreservedWorkspace "$APPDATA\@codeflowai.workspace-preserve"
+    IfFileExists "$d16PreservedWorkspace" 0 done
+    Goto restore_workspace
+  restore_workspace:
+    CreateDirectory "$APPDATA\@codeflowai\desktop\runtime"
+    Rename "$d16PreservedWorkspace" "$APPDATA\@codeflowai\desktop\runtime\workspace"
+    IfErrors restore_failed
+    Goto done
+  restore_failed:
+    StrCpy $d16FailureCode DESKTOP_UNINSTALL_RUNTIME_DATA_FAILED
+    StrCpy $d16FailureDetails '"stage":"runtime-data","rootCause":"WORKSPACE_RESTORE_FAILED"'
+    Call un.D16FailUninstall
+FunctionEnd
 !endif
 
 ; Keep the assisted-installer vocabulary explicit when a bundled template references it.

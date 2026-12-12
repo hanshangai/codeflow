@@ -10,24 +10,26 @@ test("Windows installed name excludes version and display version uses the exact
   assert.match(source, /WriteRegStr SHELL_CONTEXT "\$\{UNINSTALL_REGISTRY_KEY\}" "DisplayVersion" "\$\{CODEFLOW_SHELL_VERSION\}"/u);
 });
 
-test("NSIS program lifecycle never starts Electron registration or business maintenance", () => {
+test("NSIS program lifecycle runs only the explicit installed runtime-data maintenance when selected", () => {
   assert.match(source, /!include "nsDialogs\.nsh"/u);
   assert.doesNotMatch(source, /StrFunc\.nsh|FUNCTION_STRING_StrStr/u);
-  assert.doesNotMatch(source, /--codeflow-register-installation|--codeflow-uninstall-maintenance|--codeflow-check-installation/u);
+  assert.doesNotMatch(source, /--codeflow-register-installation|--codeflow-check-installation/u);
+  assert.match(source, /--codeflow-uninstall-maintenance[^\n]*remove-runtime/u);
   assert.match(source, /Function un\.D16NewRequestId[\s\S]*?Call un\.D16NewRequestId/u);
   assert.match(source, /Call un\.D16StopNativeProcesses/u);
-  assert.doesNotMatch(source, /powershell\.exe|ExecWait/u);
+  assert.match(source, /ExecWait/u);
   assert.match(source, /MessageBox MB_ICONSTOP\|MB_OK[\s\S]*?Abort/u);
   assert.doesNotMatch(source, /Stop-Process|taskkill/iu);
 });
 
-test("NSIS uninstall page explains exact retention and keeps data deletion outside program removal", () => {
+test("NSIS uninstall page explains retention and gates explicit runtime-data maintenance", () => {
   assert.match(source, /!macro customUnWelcomePage[\s\S]*?UninstPage custom/u);
-  assert.doesNotMatch(source, /NSD_CreateCheckbox|d16KeepData|d16Mode/u);
-  assert.match(source, /账号、设备身份、配置和业务任务原样保留/u);
-  assert.match(source, /在应用内显式操作并确认清理结果/u);
+  assert.match(source, /NSD_CreateCheckBox/u);
+  assert.match(source, /d16DeleteRuntimeData/u);
+  assert.match(source, /默认仅卸载程序/u);
+  assert.match(source, /工作区中的源码、文档、\.git、\.codeflow 和其他文件不会删除/u);
   assert.match(source, /DELETE_APP_DATA_UNSUPPORTED/u);
-  assert.doesNotMatch(source.match(/!macro customUnInstall[\s\S]*?!macroend/u)?.[0] ?? "", /Return/u);
+  assert.match(source, /Call un\.D16DeleteRuntimeData/u);
 });
 
 test("assisted language contract names all required keys and wires the include", () => {

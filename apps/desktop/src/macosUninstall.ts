@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import { constants } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
 import os from "node:os";
 import { REMOVE_FILES, REMOVE_DIRECTORIES } from "./desktopRemovalPaths.js";
@@ -19,6 +20,7 @@ export type MacOSUninstallPlan = {
   sessionDataDir?: string;
   logFile: string;
   parentPid?: number;
+  deleteData?: boolean;
   requestId?: string;
 };
 
@@ -99,8 +101,8 @@ async function removeDirectory(target: string, removed: string[]): Promise<void>
   removed.push(target);
 }
 
-/** 移除受权文件与缓存；默认工作区、未知数据目录内容保留并返回给调用方记录。 */
-export async function removeMacOSUninstallData(plan: MacOSUninstallPlan): Promise<{ removed: string[]; retained: string[] }> {
+/** 数据删除与仅卸载程序都先验证同一应用根、数据根和 locator 归属。 */
+async function assertMacOSUninstallPlan(plan: MacOSUninstallPlan): Promise<{ realUser: string; realData: string; realSession?: string }> {
   const applicationRoot = assertAbsolute(plan.applicationRoot, "DESKTOP_MACOS_UNINSTALL_PATH_INVALID");
   const userDataDir = assertAbsolute(plan.userDataDir, "DESKTOP_MACOS_UNINSTALL_PATH_INVALID");
   const dataDir = assertAbsolute(plan.dataDir, "DESKTOP_MACOS_UNINSTALL_PATH_INVALID");
@@ -122,6 +124,27 @@ export async function removeMacOSUninstallData(plan: MacOSUninstallPlan): Promis
     throw Object.assign(new Error("DESKTOP_MACOS_UNINSTALL_PATH_INVALID"), { code: "DESKTOP_MACOS_UNINSTALL_PATH_INVALID" });
   }
   await readOwnedDataDir(realUser, realData);
+  return { realUser, realData, realSession };
+}
+
+/** 删除工作区缓存前先完整预检应用数据目标，避免后续失败留下半删除状态。 */
+async function preflightMacOSUninstallTargets(plan: MacOSUninstallPlan): Promise<void> {
+  const { realUser, realData } = await assertMacOSUninstallPlan(plan);
+  const dataInsideProfile = contains(realUser, realData);
+  const identities = (await fs.readdir(realData)).filter(name => name === "device-identity.json" || name.startsWith("device-identity.json.removing-"));
+  for (const name of REMOVE_FILES) await inspectFile(path.join(realData, name));
+  for (const name of REMOVE_DIRECTORIES) await inspectDirectory(path.join(realData, name));
+  for (const name of identities) await inspectFile(path.join(realData, name));
+  await inspectFile(path.join(realUser, LOCATOR));
+  if (dataInsideProfile) {
+    for (const name of PROFILE_DIRECTORIES) await inspectDirectory(path.join(realUser, name));
+    for (const name of PROFILE_FILES) await inspectFile(path.join(realUser, name));
+  }
+}
+
+/** 移除受权文件与缓存；默认工作区、未知数据目录内容保留并返回给调用方记录。 */
+export async function removeMacOSUninstallData(plan: MacOSUninstallPlan): Promise<{ removed: string[]; retained: string[] }> {
+  const { realUser, realData, realSession } = await assertMacOSUninstallPlan(plan);
   const dataInsideProfile = contains(realUser, realData);
   const identities = (await fs.readdir(realData)).filter(name => name === "device-identity.json" || name.startsWith("device-identity.json.removing-"));
   // 先完整预检，避免中间一个链接或类型错误留下半删除状态。
@@ -182,6 +205,9 @@ export async function assertMacOSApplicationTrashable(applicationRoot: string): 
   if (!trashStat!.isDirectory() || trashStat!.isSymbolicLink() || !appStat!.isDirectory() || appStat!.isSymbolicLink()) {
     fail("DESKTOP_MACOS_UNINSTALL_TRASH_INVALID");
   }
+  const home = await fs.realpath(os.homedir());
+  const realApp = await fs.realpath(applicationRoot);
+  if (path.extname(realApp).toLowerCase() !== ".app" || contains(realApp, home)) fail("DESKTOP_MACOS_UNINSTALL_PATH_INVALID");
   if (trashStat!.dev !== appStat!.dev) fail("DESKTOP_MACOS_UNINSTALL_TRASH_DEVICE_CHANGED");
   await fs.access(path.dirname(applicationRoot), constants.W_OK);
   await fs.access(trash, constants.W_OK);
@@ -214,14 +240,63 @@ async function appendUninstallLog(logFile: string, record: Record<string, unknow
   }
 }
 
+/** 读取登记工作区，只删除各工作区真实根下的 .codeflowai，保留其他项目文件。 */
+async function removeWorkspaceRuntimeDirectories(dataDir: string): Promise<void> {
+  const dbPath = path.join(dataDir, "codeflowai.db");
+  try { await fs.lstat(dbPath); }
+  catch (error) { if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") return; throw error; }
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  let paths: string[];
+  try {
+    paths = (db.prepare("SELECT path FROM workspaces WHERE is_deleted = 0").all() as Array<{ path?: unknown }>).map(row => {
+      if (typeof row.path !== "string" || !path.isAbsolute(row.path)) throw Object.assign(new Error("DESKTOP_MACOS_UNINSTALL_WORKSPACE_RUNTIME_INVALID"), { code: "DESKTOP_MACOS_UNINSTALL_WORKSPACE_RUNTIME_INVALID" });
+      return row.path;
+    });
+  } catch (error) {
+    if (/no such table|SQLITE_NOTADB|not a database/iu.test(String((error as Error)?.message ?? error))) paths = [];
+    else throw error;
+  } finally { db.close(); }
+  for (const workspacePath of paths) {
+    let root;
+    try { root = await fs.lstat(workspacePath); }
+    catch (error) {
+      console.warn(JSON.stringify({ code: "DESKTOP_MACOS_UNINSTALL_WORKSPACE_SKIPPED", workspacePath, rootCause: (error as NodeJS.ErrnoException | null)?.code ?? "UNKNOWN" }));
+      continue;
+    }
+    if (!root.isDirectory() || root.isSymbolicLink()) {
+      console.warn(JSON.stringify({ code: "DESKTOP_MACOS_UNINSTALL_WORKSPACE_SKIPPED", workspacePath, rootCause: "WORKSPACE_NOT_PLAIN_DIRECTORY" }));
+      continue;
+    }
+    const workspaceRoot = await fs.realpath(workspacePath);
+    const directory = path.join(workspaceRoot, ".codeflowai");
+    let stat;
+    try { stat = await fs.lstat(directory); }
+    catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code === "ENOENT") continue;
+      throw error;
+    }
+    if (!stat.isDirectory() || stat.isSymbolicLink()) throw Object.assign(new Error("DESKTOP_MACOS_UNINSTALL_WORKSPACE_RUNTIME_INVALID"), { code: "DESKTOP_MACOS_UNINSTALL_WORKSPACE_RUNTIME_INVALID" });
+    if (path.resolve(await fs.realpath(directory)) !== path.resolve(directory)) throw Object.assign(new Error("DESKTOP_MACOS_UNINSTALL_WORKSPACE_RUNTIME_INVALID"), { code: "DESKTOP_MACOS_UNINSTALL_WORKSPACE_RUNTIME_INVALID" });
+    await fs.rm(directory, { recursive: true, force: false });
+  }
+}
+
 /** 完整卸载：等待父进程退出、清理授权数据、移入废纸篓，并把结果写入可检索日志。 */
 export async function runMacOSUninstall(plan: MacOSUninstallPlan, dependencies: UninstallDependencies = {}): Promise<{ removed: string[]; retained: string[] }> {
   const logFile = assertAbsolute(plan.logFile, "DESKTOP_MACOS_UNINSTALL_PATH_INVALID");
   const parentPid = plan.parentPid ?? null;
   try {
     if (plan.parentPid !== undefined) await (dependencies.waitForExit ?? waitForMacOSParentExit)(plan.parentPid);
+    if (plan.deleteData !== false) await assertMacOSUninstallPlan(plan);
     await (dependencies.prepareTrash ?? assertMacOSApplicationTrashable)(plan.applicationRoot);
-    const result = await removeMacOSUninstallData(plan);
+    const result = plan.deleteData === false
+      ? { removed: [] as string[], retained: [] as string[] }
+      : await (async () => {
+        await preflightMacOSUninstallTargets(plan);
+        await removeWorkspaceRuntimeDirectories(plan.dataDir);
+        return await removeMacOSUninstallData(plan);
+      })();
     await (dependencies.trashApplication ?? trashMacOSApplication)(plan.applicationRoot);
     await appendUninstallLog(logFile, { code: "DESKTOP_MACOS_UNINSTALL_COMPLETED", requestId: plan.requestId ?? null, parentPid, ...result });
     return result;

@@ -14,10 +14,11 @@ import {
   type CredentialStore,
 } from './security/credentialStore.js';
 import { clearLegacyMigrationCredentials, rebindLegacyMigrationForReinstall } from './legacy-migration/legacyClientMigration.js';
+import { inspectExistingWorkspaceCodeflowaiDirectory } from './codeflowai/workspaceCodeflowaiDirectory.js';
 
 export type DesktopUninstallRequest = {
   schemaVersion: 1;
-  action?: 'migration_credentials';
+  action?: 'migration_credentials' | 'remove_runtime';
   requestId: string;
   dataDir: string;
   clientId: string;
@@ -95,8 +96,9 @@ export function parseDesktopUninstallRequest(value: unknown): DesktopUninstallRe
   if (!value || typeof value !== 'object' || types.isProxy(value) || Array.isArray(value)
     || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) throw new Error('DESKTOP_UNINSTALL_REQUEST_INVALID');
   const raw = value as Record<string, unknown>;
+  const action = Object.getOwnPropertyDescriptor(raw, 'action')?.value;
   const fields = ['schemaVersion', 'requestId', 'dataDir', 'clientId', 'deviceId',
-    ...(Object.getOwnPropertyDescriptor(raw, 'action')?.value === 'migration_credentials' ? ['action'] : [])];
+    ...(action === 'migration_credentials' || action === 'remove_runtime' ? ['action'] : [])];
   const keys = Reflect.ownKeys(raw);
   if (keys.length !== fields.length || keys.some(key => typeof key !== 'string' || !fields.includes(key)
     || !('value' in Object.getOwnPropertyDescriptor(raw, key)!)) || raw.schemaVersion !== 1) {
@@ -147,6 +149,42 @@ function readManagedKeys(db: SqliteDb, clientId: string): PersistedEngineKey[] {
   return new EngineKeyRepo(db).list();
 }
 
+/** 读取登记工作区路径；只读打开数据库，不创建或迁移。 */
+function readWorkspacePaths(dbPath: string): string[] {
+  const db = openSqliteDb(dbPath, { readonly: true, fileMustExist: true, busyTimeoutMs: 0 });
+  try {
+    return (db.prepare('SELECT path FROM workspaces WHERE is_deleted = 0').all() as Array<{ path?: unknown }>).map(row => {
+      if (typeof row.path !== 'string' || !path.isAbsolute(row.path)) throw new Error('DESKTOP_UNINSTALL_WORKSPACE_PATH_INVALID');
+      return row.path;
+    });
+  } catch (error) {
+    if (/no such table|SQLITE_NOTADB|not a database/iu.test(String((error as Error)?.message ?? error))) return [];
+    throw error;
+  } finally { db.close(); }
+}
+
+/** 只删除工作区真实根下的 .codeflowai 直接子目录，保留工作区其他文件。 */
+function removeWorkspaceRuntimeDirectories(workspacePaths: string[]): void {
+  for (const workspacePath of workspacePaths) {
+    let root;
+    try { root = fs.lstatSync(workspacePath); }
+    catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code ?? 'UNKNOWN';
+      console.warn(JSON.stringify({ code: 'DESKTOP_UNINSTALL_WORKSPACE_SKIPPED', workspacePath, rootCause: code }));
+      continue;
+    }
+    if (!root.isDirectory() || root.isSymbolicLink()) {
+      console.warn(JSON.stringify({ code: 'DESKTOP_UNINSTALL_WORKSPACE_SKIPPED', workspacePath, rootCause: 'WORKSPACE_NOT_PLAIN_DIRECTORY' }));
+      continue;
+    }
+    const directory = inspectExistingWorkspaceCodeflowaiDirectory(workspacePath);
+    if (!directory) continue;
+    fs.rmSync(directory.directoryPath, { recursive: true, force: false });
+    try { fs.lstatSync(directory.directoryPath); throw new Error('DESKTOP_UNINSTALL_WORKSPACE_RUNTIME_REMAINED'); }
+    catch (error) { if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') throw error; }
+  }
+}
+
 /** 先清迁移归档；显式补清到此结束，完整卸载再沿原repo/store清当前凭据。 */
 export function runDesktopUninstallCleanup(value: unknown, dependencies: CleanupDependencies = {}): { cleanedKeys: number } {
   dependencies.onStage?.('preflight');
@@ -167,6 +205,10 @@ export function runDesktopUninstallCleanup(value: unknown, dependencies: Cleanup
   assertExistingDesktopClientDbStorage(dbPath);
   dependencies.onStage?.('migration_credentials');
   clearLegacyMigrationCredentials({ dataDir, targetClientId: input.clientId, targetDeviceId: input.deviceId });
+  if (input.action === 'remove_runtime') {
+    dependencies.onStage?.('workspace_runtime');
+    removeWorkspaceRuntimeDirectories(readWorkspacePaths(dbPath));
+  }
   if (input.action === 'migration_credentials') return { cleanedKeys: 0 };
   const open = dependencies.openDb ?? openSqliteDb;
   dependencies.onStage?.('database_open');
@@ -310,8 +352,8 @@ export function startDesktopUninstallWorker(): void {
     }
     handled = true;
     try {
-      const reinstall = value && typeof value === 'object' && Object.hasOwn(value, 'action')
-        && Object.getOwnPropertyDescriptor(value, 'action')?.value !== 'migration_credentials';
+      const action = value && typeof value === 'object' ? Object.getOwnPropertyDescriptor(value, 'action')?.value : undefined;
+      const reinstall = action === 'reinstall_local_tasks';
       input = reinstall ? parseDesktopReinstallRequest(value) : parseDesktopUninstallRequest(value);
       const onStage = (value: string): void => { stage = value; };
       outcome = { ok: true, result: reinstall ? runDesktopReinstallLocalTasks(input, { onStage }) : runDesktopUninstallCleanup(input, { onStage }) };
