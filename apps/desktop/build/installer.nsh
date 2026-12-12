@@ -470,9 +470,9 @@ FunctionEnd
 
 ; 运行时数据由已安装应用维护进程删除，避免卸载器直接跟随工作区链接；随后删除应用 profile 根目录。
 Function un.D16DeleteRuntimeData
-  ; 卸载器不包含 installer 的 $installMode；HKLM 存在安装键即 per-machine，需切到当前用户 APPDATA。
+  ; 卸载器不包含 installer 的 $installMode 与安装键常量；HKLM 存在卸载注册项即 per-machine。
   StrCpy $d16AllUsers 0
-  ReadRegStr $0 HKLM "${INSTALL_REGISTRY_KEY}" InstallLocation
+  ReadRegStr $0 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${UNINSTALL_APP_KEY}" InstallLocation
   ${If} $0 != ""
     StrCpy $d16AllUsers 1
     SetShellVarContext current
