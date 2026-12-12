@@ -626,6 +626,7 @@ export async function handleThreadsLoad(ctx: ApiHandlerContext, req: ApiRequestM
         knowledgeEnabled: thread.knowledgeEnabled,
         autoCompactPct: thread.autoCompactPct,
         contextWindow: thread.contextWindow,
+        contextWindowTier: thread.contextWindowTier,
         serviceTier: thread.serviceTier,
         roleId: thread.roleId,
       },
@@ -762,6 +763,7 @@ export function handleThreadsPrefs(ctx: ApiHandlerContext, req: ApiRequestMessag
         knowledgeEnabled: thread.knowledgeEnabled,
         autoCompactPct: thread.autoCompactPct,
         contextWindow: thread.contextWindow,
+        contextWindowTier: thread.contextWindowTier,
         serviceTier: thread.serviceTier,
         roleId: thread.roleId,
       },
@@ -1779,6 +1781,8 @@ function normalizeInitialThreadPrefs(threadSubtype: ThreadSubtype | null, raw: u
     knowledgeEnabled: threadSubtype == null && prefs.knowledgeEnabled === true,
     autoCompactPct: normalizeAutoCompactPct(prefs.autoCompactPct),
     contextWindow: normalizeContextWindow(prefs.contextWindow),
+    contextWindowTier: prefs.contextWindowTier === "standard" || prefs.contextWindowTier === "extended"
+      ? prefs.contextWindowTier : null,
     serviceTier: prefs.serviceTier === undefined ? undefined : prefs.serviceTier === "fast" ? "fast" : null,
     roleId: threadSubtype == null ? normalizeRoleId(prefs.roleId) : null,
   };
@@ -1796,6 +1800,7 @@ type ThreadPrefsPatchInput = {
   planMode?: unknown;
   autoCompactPct?: unknown;
   contextWindow?: unknown;
+  contextWindowTier?: unknown;
   serviceTier?: unknown;
   roleId?: unknown;
   knowledgeEnabled?: unknown;
@@ -1832,6 +1837,10 @@ function assertThreadPrefsPatchInput(prefs: ThreadPrefsPatchInput): void {
       invalid("contextWindow", "正数");
     }
   }
+  if (has("contextWindowTier")) {
+    const value = prefs.contextWindowTier;
+    if (value !== null && value !== "standard" && value !== "extended") invalid("contextWindowTier", "standard/extended");
+  }
   if (has("serviceTier")) {
     const value = prefs.serviceTier;
     if (value !== null && value !== "" && value !== "fast") invalid("serviceTier", "fast");
@@ -1862,6 +1871,10 @@ function normalizeLockedThreadPrefs(
   if (has("knowledgeEnabled")) normalized.knowledgeEnabled = prefs.knowledgeEnabled != null ? Boolean(prefs.knowledgeEnabled) : null;
   if (has("autoCompactPct")) normalized.autoCompactPct = normalizeAutoCompactPct(prefs.autoCompactPct);
   if (has("contextWindow")) normalized.contextWindow = normalizeContextWindow(prefs.contextWindow);
+  if (has("contextWindowTier")) {
+    normalized.contextWindowTier = prefs.contextWindowTier === "standard" || prefs.contextWindowTier === "extended"
+      ? prefs.contextWindowTier : null;
+  }
   if (has("serviceTier")) normalized.serviceTier = prefs.serviceTier === "fast" ? "fast" : null;
   if (thread.threadSubtype == null && has("roleId")) normalized.roleId = normalizeRoleId(prefs.roleId);
   if (thread.threadSubtype === "node-discussion" || thread.threadSubtype === "knowledge-review") {

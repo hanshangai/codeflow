@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { createPinia, setActivePinia } from "pinia";
 import { type EngineType, type ThreadId, type ThreadPrefs, type WorkspaceId } from "@codeflowai/shared";
@@ -8,7 +9,7 @@ import { useEngineKeysStore } from "../src/store/engineKeys.ts";
 import { useConfigStore } from "../src/store/config.ts";
 
 for (const engine of ["codex", "claude"] as EngineType[]) {
-  test(`${engine} 新会话使用目录最大窗口且不请求账号偏好`, async t => {
+  test(`${engine} 新会话按目录标准档或最大窗口创建且不请求账号偏好`, async t => {
     setActivePinia(createPinia());
     const chat = useChatStore();
     const engines = useEngineStore();
@@ -37,9 +38,20 @@ for (const engine of ["codex", "claude"] as EngineType[]) {
     const context = { serverWsOrigin: "ws://localhost:39280", sessionToken: "test-session", webSessionId: "test",
       ensureSession: async () => "test-session", clearSession() {} };
     await chat.createThread(context, { workspaceId, engine, title: "最大窗口" });
-    assert.equal((submittedPrefs as ThreadPrefs | null)?.contextWindow, 800_000);
+    // Codex 默认标准档，Claude 保持目录最大窗口。
+    const expectedWindow = engine === "codex" ? 200_000 : 800_000;
+    assert.equal((submittedPrefs as ThreadPrefs | null)?.contextWindow, expectedWindow);
+    assert.equal((submittedPrefs as ThreadPrefs | null)?.contextWindowTier, engine === "codex" ? "standard" : null);
     assert.equal((submittedPrefs as ThreadPrefs | null)?.autoCompactPct, 80);
-    assert.equal(chat.threadPrefsByThreadId["maximum-thread" as ThreadId]?.contextWindow, 800_000);
+    assert.equal(chat.threadPrefsByThreadId["maximum-thread" as ThreadId]?.contextWindow, expectedWindow);
     assert.deepEqual(requests, ["/api/threads/latest-prefs", "/api/threads/create"]);
   });
 }
+
+test("聊天输入框提供标准/扩展两档窗口并在首条消息后锁定", () => {
+  const source = readFileSync(new URL("../src/features/composer/components/chat-composer.vue", import.meta.url), "utf8");
+  assert.match(source, /getModelContextWindowTiers/u);
+  assert.match(source, /标准 \{\{ formatTierTokens\(contextWindowTiers\.standard\) \}\}/u);
+  assert.match(source, /扩展 \{\{ formatTierTokens\(contextWindowTiers\.extended\) \}\}/u);
+  assert.match(source, /:disabled="threadConfigLocked"/u);
+});

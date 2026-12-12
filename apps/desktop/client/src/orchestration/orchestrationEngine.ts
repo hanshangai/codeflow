@@ -95,6 +95,7 @@ import {
   getArtifactRevisionMetadata,
   getTaskIntakeTitle,
   inferRoleArtifactOutputMode,
+  inferContextWindowTier,
   isOrchestrationDeterministicRecoveryDiagnostic,
   normalizeEngineKeyProviderId,
   normalizeCodexServiceTier,
@@ -3835,6 +3836,13 @@ export class OrchestrationEngine {
   ): { threadId: ThreadId; thread: ReturnType<ThreadStore["create"]>; reused: boolean } {
     const persistedTitle = `[编排] ${role.name} - ${instance.workflowSnapshot.name}`;
     const runtimeTitle = `[编排] ${role.name}`;
+    // 角色显式窗口映射到档位：无配置默认标准档，等于最大窗口时使用扩展档。
+    const contextWindowTier = inferContextWindowTier(
+      executionPrefs.engine,
+      executionPrefs.model,
+      executionPrefs.contextWindow,
+      getRuntimeEngineModels(executionPrefs.engine),
+    );
     const nodeState = instance.nodeStates[node.id] ?? null;
     const threadReusePolicy = executionPrefs.threadReusePolicy ?? "reuse-existing";
     if (threadReusePolicy === "new-thread" && nodeState?.threadId) {
@@ -3875,6 +3883,7 @@ export class OrchestrationEngine {
           accessMode: executionPrefs.accessMode,
           autoCompactPct: executionPrefs.autoCompactPct,
           contextWindow: executionPrefs.contextWindow,
+          contextWindowTier,
           serviceTier: executionPrefs.serviceTier,
         });
 
@@ -3921,6 +3930,7 @@ export class OrchestrationEngine {
       accessMode: executionPrefs.accessMode,
       autoCompactPct: executionPrefs.autoCompactPct,
       contextWindow: executionPrefs.contextWindow,
+      contextWindowTier,
       serviceTier: executionPrefs.serviceTier,
     });
 

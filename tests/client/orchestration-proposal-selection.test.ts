@@ -143,14 +143,14 @@ test("createDefaultRoleExecutionConfig enables both engines and keeps the prefer
   });
 });
 
-test("createDefaultRoleExecutionConfig keeps orchestration roles on automatic execution and sets Codex to xhigh", () => {
+test("createDefaultRoleExecutionConfig keeps orchestration roles on automatic execution and sets Codex to high", () => {
   const claude = resolveRoleExecutionConfigForEngine(createDefaultRoleExecutionConfig("claude"), "claude");
   const codex = resolveRoleExecutionConfigForEngine(createDefaultRoleExecutionConfig("codex"), "codex");
 
   assert.equal(claude.accessMode, "full-access");
   assert.equal(codex.accessMode, "full-access");
   assert.equal(claude.effort, "high");
-  assert.equal(codex.effort, "xhigh");
+  assert.equal(codex.effort, "high");
 });
 
 test("createProposalFromIntake materializes the selected workflow template", () => {

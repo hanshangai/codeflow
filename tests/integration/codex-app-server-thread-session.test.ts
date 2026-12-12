@@ -5041,7 +5041,7 @@ test("CodexAppServerThreadSession 已有 binding 在 resume ACK 后由 turn/star
     reasoningItemId: "item-reasoning-live",
     systemMessage: "system-live-head",
     developerMessage: "developer-live-head",
-    model: "gpt-6-astra",
+    model: "gpt-6.2-astra",
     effort: "high",
   }, {
     conversation() {},
@@ -5057,7 +5057,7 @@ test("CodexAppServerThreadSession 已有 binding 在 resume ACK 后由 turn/star
   const resumeParams = requests[0]?.params as Record<string, any>;
   const turnStartParams = requests[1]?.params as Record<string, any>;
   assert.equal(resumeParams.developerInstructions, withCodexExecutionInstructions("system-live-head", "developer-live-head"));
-  assert.equal(turnStartParams.model, "gpt-6-astra");
+  assert.equal(turnStartParams.model, "gpt-6.2-astra");
   assert.equal(turnStartParams.collaborationMode.settings.developer_instructions, undefined);
   assert.equal(requests.some((request) => request.method === "thread/turns/list"), false);
   assert.equal(requests.filter((request) => request.method === "turn/start").length, 1);
@@ -5166,13 +5166,13 @@ test("CodexAppServerThreadSession 在 Astra 模型切换时通过 thread/resume 
   };
 
   await sendAndComplete("turn-terra", "gpt-5.6-luna", "turn-engine");
-  await sendAndComplete("turn-astra", "gpt-6-astra", "turn-engine-2");
+  await sendAndComplete("turn-astra", "gpt-6.2-astra", "turn-engine-2");
 
   const resumes = requests.filter((request) => request.method === "thread/resume");
   assert.equal(resumes.length, 2);
   assert.equal((resumes[1]!.params as any).developerInstructions, withCodexExecutionInstructions("系统规则", "角色规则和输出骨架"));
   const astraTurn = requests.filter((request) => request.method === "turn/start")[1]!.params as any;
-  assert.equal(astraTurn.model, "gpt-6-astra");
+  assert.equal(astraTurn.model, "gpt-6.2-astra");
   assert.equal(astraTurn.collaborationMode.settings.developer_instructions, undefined);
 });
 
@@ -5187,7 +5187,7 @@ test("CodexAppServerThreadSession 续聊更换角色规则时重新加载并可�
       assistantItemId: `assistant-role-${index}`,
       reasoningItemId: `reasoning-role-${index}`,
       developerMessage,
-      model: "gpt-6-astra",
+      model: "gpt-6.2-astra",
     }, { conversation() {}, raw() {} });
     await waitForActiveTurn(session);
     threadHandlers.at(-1)!.onMessage({
@@ -10477,7 +10477,7 @@ test("Codex 补充输入在终止请求后拒绝回传，回合结束后清理�
   assert.deepEqual(harness.responses, []);
 });
 
-test("CodexAppServerThreadSession 创建会话忽略历史窗口并下发模型最大容量", async () => {
+test("CodexAppServerThreadSession 创建会话忽略历史窗口并按标准档下发", async () => {
   const { session, requests } = createSendHarness(null);
   const pending = session.sendMessage({
     turnId: "turn-client" as any,
@@ -10499,7 +10499,7 @@ test("CodexAppServerThreadSession 创建会话忽略历史窗口并下发模型�
   assert.deepEqual(requests[0]?.params, {
     cwd: "Z:/code/codeflowai",
     approvalPolicy: "on-request",
-    config: { "features.default_mode_request_user_input": true, model_context_window: 872_000, model_auto_compact_token_limit: 828_400 },
+    config: { "features.default_mode_request_user_input": true, model_context_window: 500_000, model_auto_compact_token_limit: 475_000 },
     developerInstructions: withCodexExecutionInstructions(),
   });
 });
@@ -10937,7 +10937,7 @@ test("CodexAppServerThreadSession does not clear a healthy session binding on un
   assert.equal(session.resolvePlatformToolTransport(toolRegistry), "native-dynamic");
 });
 
-test("CodexAppServerThreadSession 恢复会话忽略历史窗口并下发模型最大容量", async () => {
+test("CodexAppServerThreadSession 恢复会话忽略历史窗口并按标准档下发", async () => {
   const { session, requests } = createSendHarness("session-demo");
   const pending = session.sendMessage({
     turnId: "turn-client" as any,
@@ -10961,13 +10961,13 @@ test("CodexAppServerThreadSession 恢复会话忽略历史窗口并下发模型�
     excludeTurns: true,
     cwd: "Z:/code/codeflowai",
     approvalPolicy: "on-request",
-    config: { "features.default_mode_request_user_input": true, model_context_window: 872_000, model_auto_compact_token_limit: 828_400 },
+    config: { "features.default_mode_request_user_input": true, model_context_window: 500_000, model_auto_compact_token_limit: 475_000 },
     developerInstructions: withCodexExecutionInstructions(),
   });
   assert.equal(requests[1]?.method, "turn/start");
 });
 
-test("CodexAppServerThreadSession 旧窗口值变化不改变模型最大容量且不退订", async () => {
+test("CodexAppServerThreadSession 旧窗口值不再改变标准档且不退订", async () => {
   let turnStartCount = 0;
   const { session, requests } = createSendHarness(null, {
     async request(method) {
@@ -11018,7 +11018,7 @@ test("CodexAppServerThreadSession 旧窗口值变化不改变模型最大容量�
     excludeTurns: true,
     cwd: "Z:/code/codeflowai",
     approvalPolicy: "on-request",
-    config: { "features.default_mode_request_user_input": true, model_context_window: 872_000, model_auto_compact_token_limit: 828_400 },
+    config: { "features.default_mode_request_user_input": true, model_context_window: 500_000, model_auto_compact_token_limit: 475_000 },
     developerInstructions: withCodexExecutionInstructions(),
   });
   const startIndex = requests.findIndex((request) => request.method === "turn/start");
@@ -11070,7 +11070,7 @@ test("CodexAppServerThreadSession 配置变化直接在原 binding 上 resume �
   assert.equal(harness.requests.some((request) => request.method === "thread/fork"), false);
 });
 
-test("CodexAppServerThreadSession 切换模型时改用新模型最大窗口", async () => {
+test("CodexAppServerThreadSession 切换模型时改用新模型标准窗口", async () => {
   const { session, requests } = createSendHarness(null);
 
   const firstPending = session.sendMessage({
@@ -11098,7 +11098,7 @@ test("CodexAppServerThreadSession 切换模型时改用新模型最大窗口", a
     images: [],
     assistantItemId: "item-assistant-2",
     reasoningItemId: "item-reasoning-2",
-    model: "gpt-6-astra",
+    model: "gpt-6.2-astra",
   }, {
     conversation() {},
     raw() {},
@@ -11112,7 +11112,7 @@ test("CodexAppServerThreadSession 切换模型时改用新模型最大窗口", a
     excludeTurns: true,
     cwd: "Z:/code/codeflowai",
     approvalPolicy: "on-request",
-    config: { "features.default_mode_request_user_input": true, model_context_window: 872_000, model_auto_compact_token_limit: 828_400 },
+    config: { "features.default_mode_request_user_input": true, model_context_window: 272_000, model_auto_compact_token_limit: 258_400 },
     developerInstructions: withCodexExecutionInstructions(),
   });
   assert.equal(requests.some((request) => request.method === "thread/unsubscribe"), false);
@@ -11120,7 +11120,7 @@ test("CodexAppServerThreadSession 切换模型时改用新模型最大窗口", a
   assert.equal(requests.some((request) => request.method === "thread/goal/get"), false);
   assert.equal(requests.some((request) => request.method === "thread/read"), false);
   assert.equal(startIndex, 1);
-  assert.equal((requests[startIndex]?.params as any)?.model, "gpt-6-astra");
+  assert.equal((requests[startIndex]?.params as any)?.model, "gpt-6.2-astra");
 });
 
 test("CodexAppServerThreadSession required dynamic tools 能力未知时拒绝恢复且不伪造绑定", async () => {

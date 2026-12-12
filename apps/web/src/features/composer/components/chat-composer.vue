@@ -16,6 +16,9 @@ import {
 import {
   getEngineModelInfo,
   getModelContextWindowBounds as resolveModelContextBounds,
+  getModelContextWindowTiers,
+  getContextWindowForTier,
+  normalizeContextWindowTier,
   normalizeThreadContextWindow,
   getDefaultReasoningEffortForModel,
   getEngineProviderLabel,
@@ -37,6 +40,7 @@ import {
   type AccessMode,
   type CodexServiceTier,
   type CodexSkillMentionBinding,
+  type ContextWindowTier,
   type EngineType,
   type FsSearchResult,
   type RoleId,
@@ -1612,6 +1616,7 @@ type ThreadPrefsPatch = {
   planMode?: boolean | null;
   autoCompactPct?: number | null;
   contextWindow?: number | null;
+  contextWindowTier?: ContextWindowTier | null;
   serviceTier?: CodexServiceTier | null;
   roleId?: RoleId | null;
 };
@@ -1847,18 +1852,26 @@ function handleModelChange(nextValue: string, manual = false): void {
   const nextDefaultEffort = getDefaultReasoningEffortForModel(engine.value, nextModel, engineStatus.value?.models);
   const shouldFollowModelDefault = !previousExplicitEffort
     || (!!previousDefaultEffort && previousEffectiveEffort === previousDefaultEffort);
-  const nextContextWindow = normalizeThreadContextWindowForModel(nextModel);
+  // 切换模型保留一/二档选择；新模型不可扩展时回到标准档。
+  const nextTier = engine.value === "codex"
+    ? normalizeContextWindowTier(engine.value, nextModel, contextWindowTier.value, engineStatus.value?.models)
+    : null;
+  const nextContextWindow = engine.value === "codex"
+    ? getContextWindowForTier(engine.value, nextModel, nextTier, engineStatus.value?.models)
+    : normalizeThreadContextWindowForModel(nextModel);
   const nextServiceTier = effectiveThreadPrefs.value?.serviceTier === "fast" && supportsCodexFastMode(nextModel) ? "fast" : null;
 
   const nextPatch: {
     model: string | null;
     effort: string | null;
     contextWindow: number | null;
+    contextWindowTier?: ContextWindowTier | null;
     serviceTier: CodexServiceTier | null;
   } = {
     model: nextModel,
     effort: shouldFollowModelDefault ? (nextDefaultEffort ?? null) : (previousExplicitEffort || null),
     contextWindow: nextContextWindow,
+    ...(engine.value === "codex" ? { contextWindowTier: nextTier } : {}),
     serviceTier: nextServiceTier,
   };
   patchThreadPrefs(nextPatch);
@@ -1885,9 +1898,24 @@ const autoCompactPct = computed<number>({
 
 const modelContextBounds = computed(() => resolveModelContextBounds(engine.value, resolvedModelInfo.value));
 const showContextWindowInfo = computed(() => modelContextBounds.value.maxContextWindow > 0);
+const contextWindowTiers = computed(() => getModelContextWindowTiers(resolvedModelInfo.value));
 
-/** 当前窗口始终跟随模型目录最大值，历史会话覆盖不再参与。 */
-const effectiveContextWindow = computed(() => normalizeThreadContextWindowForModel(resolvedModelId.value));
+/** GPT 模型按档位取窗口；Claude 保持原有最大窗口口径。 */
+const effectiveContextWindow = computed(() => engine.value === "codex"
+  ? getContextWindowForTier(engine.value, resolvedModelId.value, contextWindowTier.value, engineStatus.value?.models)
+  : normalizeThreadContextWindowForModel(resolvedModelId.value));
+
+const contextWindowTier = computed<ContextWindowTier | null>({
+  get: () => engine.value === "codex" ? (effectiveThreadPrefs.value?.contextWindowTier ?? "standard") : null,
+  set: (value: ContextWindowTier | null) => {
+    if (threadConfigLocked.value || engine.value !== "codex") return;
+    const next = value === "extended" && contextWindowTiers.value.extensible ? "extended" : "standard";
+    patchThreadPrefs({
+      contextWindowTier: next,
+      contextWindow: getContextWindowForTier(engine.value, resolvedModelId.value, next, engineStatus.value?.models),
+    }, { immediateSave: true });
+  },
+});
 
 /** 上下文设置组：压缩阈值与上下文窗口按引擎与模型能力出现。 */
 const showAutoCompactControl = computed(() =>
@@ -1903,6 +1931,14 @@ function formatTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
   return String(n);
+}
+
+/** 档位标签使用紧凑写法：500K / 872K / 1M / 1.05M，省略无意义的小数零。 */
+function formatTierTokens(n: number): string {
+  if (n % 1_000_000 === 0) return `${n / 1_000_000}M`;
+  if (n > 1_000_000) return `${String(Number((n / 1_000_000).toFixed(2)))}M`;
+  if (n % 1_000 === 0) return `${n / 1_000}K`;
+  return `${String(Number((n / 1_000).toFixed(1)))}K`;
 }
 
 /** 按执行端模型目录派生最大窗口。 */
@@ -1953,12 +1989,13 @@ const baseContextWindowHint = computed(() => {
     ? `基础窗口：${baseWindow.toLocaleString("zh-CN")} tokens。`
     : "";
 });
-const contextWindowHelp = computed(() =>
-  "自动使用当前模型支持的最大上下文窗口：" + formatTokens(effectiveContextWindow.value) + "。"
+const contextWindowHelp = computed(() => engine.value === "codex" && contextWindowTiers.value.extensible
+  ? `标准档 ${formatTierTokens(contextWindowTiers.value.standard)}，扩展档 ${formatTierTokens(contextWindowTiers.value.extended)}；扩展档使用模型最大窗口，超过基础窗口的请求按长上下文计费。`
+  : "自动使用当前模型支持的最大上下文窗口：" + formatTokens(effectiveContextWindow.value) + "。"
 );
 
 const threadConfigLockHint = computed(() =>
-  threadConfigLocked.value ? "已有对话后，压缩阈值已锁定。" : ""
+  threadConfigLocked.value ? "已有对话后，压缩阈值与上下文窗口已锁定。" : ""
 );
 
 // ── 会话级 prefs 自动持久化（debounce 300ms） ──
@@ -4108,9 +4145,16 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
                           <QuestionCircleOutlined class="composer__help-icon" />
                         </a-tooltip>
                       </div>
-                      <span class="composer__ctx-value">{{ formatTokens(effectiveContextWindow) }}</span>
+                      <a-radio-group v-if="engine === 'codex' && contextWindowTiers.extensible" v-model:value="contextWindowTier"
+                        size="small" option-type="button" button-style="solid" :disabled="threadConfigLocked">
+                        <a-radio-button value="standard">标准 {{ formatTierTokens(contextWindowTiers.standard) }}</a-radio-button>
+                        <a-radio-button value="extended">扩展 {{ formatTierTokens(contextWindowTiers.extended) }}</a-radio-button>
+                      </a-radio-group>
+                      <span v-else class="composer__ctx-value">{{ formatTokens(effectiveContextWindow) }}</span>
                     </div>
-                    <div v-if="baseContextWindowHint" class="composer__ctx-bound">{{ baseContextWindowHint }}</div>
+                    <div v-if="baseContextWindowHint" class="composer__ctx-bound">
+                      {{ baseContextWindowHint }}<template v-if="contextWindowTier === 'extended'"> 扩展档超过基础窗口的请求按长上下文计费。</template>
+                    </div>
                   </div>
                 </div>
                 <div v-if="threadConfigLocked" class="composer__ctx-bound">

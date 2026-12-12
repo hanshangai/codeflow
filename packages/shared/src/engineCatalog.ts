@@ -9,7 +9,7 @@ import type {
   ReasoningEffort,
   ReasoningEffortOption,
 } from "./types/engine.js";
-import type { ThreadPrefs } from "./types/http.js";
+import type { ContextWindowTier, ThreadPrefs } from "./types/http.js";
 
 const CLAUDE_EFFORTS_STANDARD: NonNullable<EngineModelInfo["supportedReasoningEfforts"]> = [
   { reasoningEffort: "low", description: "快速响应，减少思考" },
@@ -59,16 +59,6 @@ const CODEX_EFFORTS_LOW_TO_MAX: NonNullable<EngineModelInfo["supportedReasoningE
 const CODEX_EFFORTS_LOW_TO_ULTRA: NonNullable<EngineModelInfo["supportedReasoningEfforts"]> = [
   ...CODEX_EFFORTS_LOW_TO_MAX,
   { reasoningEffort: "ultra", description: "极限思考，适合最复杂代理任务" },
-];
-
-// GPT-6 Luna 支持 none、low、medium、high、xhigh、max。
-const CODEX_EFFORTS_GPT6: NonNullable<EngineModelInfo["supportedReasoningEfforts"]> = [
-  { reasoningEffort: "none", description: "禁用思考，极速响应" },
-  { reasoningEffort: "low", description: "低强度思考" },
-  { reasoningEffort: "medium", description: "均衡思考与速度" },
-  { reasoningEffort: "high", description: "深度思考" },
-  { reasoningEffort: "xhigh", description: "最强思考，适合复杂任务" },
-  { reasoningEffort: "max", description: "最大思考强度" },
 ];
 
 const REASONING_EFFORT_DESCRIPTIONS: Record<ReasoningEffort, string> = {
@@ -354,8 +344,10 @@ const RETIRED_THREAD_MODELS: Record<EngineType, Readonly<Record<string, string>>
     "gpt-5.5": "gpt-6.2-sol",
     "gpt-5.6-sol": "gpt-6.2-sol",
     "gpt-5.6-terra": "gpt-6.2-astra",
-    "gpt-5.6-luna": "gpt-6-luna",
+    "gpt-5.6-luna": "gpt-6.2-sol",
     "gpt-6-sol": "gpt-6.1-sol",
+    "gpt-6-astra": "gpt-6.3-astra",
+    "gpt-6-luna": "gpt-6.2-sol",
   },
   claude: {
     "claude-fable-5": "claude-fable-5-2",
@@ -383,12 +375,27 @@ const RETIRED_THREAD_MODELS: Record<EngineType, Readonly<Record<string, string>>
 export const CODEX_MODELS: EngineModelInfo[] = [
   {
     ...MODEL_PROVIDER_OPENAI,
+    id: "gpt-6.3-astra",
+    displayName: "GPT-6.3 Astra",
+    description: "6.2 Astra 升级版，适合复杂编码、视觉设计与长程自主任务",
+    isDefault: false,
+    supportedReasoningEfforts: CODEX_EFFORTS_LOW_TO_MAX,
+    defaultReasoningEffort: "high",
+    inputModalities: ["text", "image"],
+    contextWindow: 272_000,
+    baseContextWindow: 272_000,
+    maxContextWindow: 1_050_000,
+    supportsFastMode: true,
+    supports1MContext: true,
+  },
+  {
+    ...MODEL_PROVIDER_OPENAI,
     id: "gpt-6.2-sol",
     displayName: "GPT-6.2 Sol",
     description: "适合日常编码与代理任务",
     isDefault: true,
     supportedReasoningEfforts: CODEX_EFFORTS_LOW_TO_ULTRA,
-    defaultReasoningEffort: "xhigh",
+    defaultReasoningEffort: "high",
     inputModalities: ["text", "image"],
     contextWindow: 500_000,
     baseContextWindow: 500_000,
@@ -403,7 +410,7 @@ export const CODEX_MODELS: EngineModelInfo[] = [
     description: "适合复杂编码、调试与长程代理任务",
     isDefault: false,
     supportedReasoningEfforts: CODEX_EFFORTS_LOW_TO_ULTRA,
-    defaultReasoningEffort: "xhigh",
+    defaultReasoningEffort: "high",
     inputModalities: ["text", "image"],
     contextWindow: 272_000,
     baseContextWindow: 272_000,
@@ -418,42 +425,13 @@ export const CODEX_MODELS: EngineModelInfo[] = [
     description: "GPT-6 Sol 升级版，接近 Astra 的智能水平，适合复杂编码、计算机使用与专业工作",
     isDefault: false,
     supportedReasoningEfforts: CODEX_EFFORTS_LOW_TO_MAX,
-    defaultReasoningEffort: "medium",
+    defaultReasoningEffort: "high",
     inputModalities: ["text", "image"],
     contextWindow: 1_000_000,
     baseContextWindow: 500_000,
     supportsFastMode: true,
     supports1MContext: true,
     maxContextWindow: 1_000_000,
-  },
-  {
-    ...MODEL_PROVIDER_OPENAI,
-    id: "gpt-6-astra",
-    displayName: "GPT-6 Astra",
-    description: "适合复杂代理与高要求任务",
-    isDefault: false,
-    supportedReasoningEfforts: CODEX_EFFORTS_LOW_TO_ULTRA,
-    defaultReasoningEffort: "xhigh",
-    inputModalities: ["text", "image"],
-    contextWindow: 272_000,
-    baseContextWindow: 272_000,
-    supportsFastMode: true,
-    supports1MContext: true,
-    maxContextWindow: 872_000,
-  },
-  {
-    ...MODEL_PROVIDER_OPENAI,
-    id: "gpt-6-luna",
-    displayName: "GPT-6 Luna",
-    description: "Codex 高效模型，适合聚焦、重复与高吞吐任务",
-    isDefault: false,
-    supportedReasoningEfforts: CODEX_EFFORTS_GPT6,
-    defaultReasoningEffort: "medium",
-    inputModalities: ["text", "image"],
-    contextWindow: 1_050_000,
-    supportsFastMode: true,
-    supports1MContext: true,
-    maxContextWindow: 1_050_000,
   },
 ];
 
@@ -474,6 +452,8 @@ export type ResolvedThreadPrefs = {
   planMode: boolean;
   autoCompactPct: number;
   contextWindow: number;
+  /** 仅 Codex 返回档位；Claude 为 null。 */
+  contextWindowTier: ContextWindowTier | null;
   serviceTier: CodexServiceTier | null;
 };
 
@@ -766,20 +746,22 @@ export function assertReasoningEffortSupportedForModel(
   }
 }
 
-/** 按目录最大窗口生成会话默认值；Fast 由用户显式开启。 */
+/** 会话默认使用标准档；Claude 保持原有最大窗口行为。 */
 export function resolveCatalogDefaultThreadPrefs(
   engine: EngineType,
   models?: EngineModelInfo[] | null,
 ): ResolvedThreadPrefs {
   const defaultModel = getDefaultEngineModel(engine, models);
   const modelId = defaultModel?.id ?? null;
+  const tiers = getModelContextWindowTiers(defaultModel);
   return {
     model: modelId,
     effort: getDefaultReasoningEffortForModel(engine, modelId, models),
     accessMode: PRODUCT_DEFAULT_THREAD_PREFS.accessMode,
     planMode: PRODUCT_DEFAULT_THREAD_PREFS.planMode,
     autoCompactPct: PRODUCT_DEFAULT_AUTO_COMPACT_PCT,
-    contextWindow: getModelContextWindowBounds(engine, defaultModel).maxContextWindow,
+    contextWindow: engine === "codex" ? tiers.standard : getModelContextWindowBounds(engine, defaultModel).maxContextWindow,
+    contextWindowTier: engine === "codex" ? "standard" : null,
     serviceTier: null,
   };
 }
@@ -822,7 +804,12 @@ export function resolveThreadPrefsWithCatalogDefaults(
   const autoCompactPct = Number.isFinite(rawAutoCompactPct) && rawAutoCompactPct >= 50 && rawAutoCompactPct <= 99
     ? Math.round(rawAutoCompactPct)
     : defaults.autoCompactPct;
-  const contextWindow = normalizeThreadContextWindow(engine, resolvedModel, prefs?.contextWindow, models);
+  const contextWindowTier = engine === "codex"
+    ? normalizeContextWindowTier(engine, resolvedModel, prefs?.contextWindowTier, models)
+    : null;
+  const contextWindow = engine === "codex"
+    ? getContextWindowForTier(engine, resolvedModel, contextWindowTier, models)
+    : normalizeThreadContextWindow(engine, resolvedModel, prefs?.contextWindow, models);
   const serviceTier = normalizeCodexServiceTier(
     engine, resolvedModel, prefs?.serviceTier, models,
   );
@@ -833,6 +820,7 @@ export function resolveThreadPrefsWithCatalogDefaults(
     planMode,
     autoCompactPct,
     contextWindow,
+    contextWindowTier,
     serviceTier,
   };
 }
@@ -872,6 +860,63 @@ export function getModelContextWindowBounds(engine: EngineType, modelInfo: Engin
   const maxContextWindow = Number(modelInfo?.maxContextWindow ?? modelInfo?.contextWindow ?? 200_000);
   const defaultContextWindow = maxContextWindow;
   return { defaultContextWindow, maxContextWindow, minContextWindow: Math.min(engine === "claude" ? 100_000 : 1, maxContextWindow) };
+}
+
+export type ModelContextWindowTiers = {
+  /** 标准档：模型基础窗口。 */
+  standard: number;
+  /** 扩展档：模型最大窗口；与标准档相同表示不可扩展。 */
+  extended: number;
+  extensible: boolean;
+};
+
+/** 读取模型的上下文窗口两档；没有独立基础窗口时沿用最大窗口。 */
+export function getModelContextWindowTiers(
+  modelInfo: EngineModelInfo | null | undefined,
+): ModelContextWindowTiers {
+  const fallback = Math.max(1, Number(modelInfo?.contextWindow ?? modelInfo?.maxContextWindow ?? 200_000));
+  const standard = Math.max(1, Number(modelInfo?.baseContextWindow ?? modelInfo?.contextWindow ?? modelInfo?.maxContextWindow ?? fallback));
+  const extended = Math.max(standard, Number(modelInfo?.maxContextWindow ?? standard));
+  return { standard, extended, extensible: extended > standard };
+}
+
+/** 校验并归一档位：非 Codex 或不可扩展模型一律标准档。 */
+export function normalizeContextWindowTier(
+  engine: EngineType,
+  modelId: string | null | undefined,
+  tier: ContextWindowTier | null | undefined,
+  models?: EngineModelInfo[] | null,
+): ContextWindowTier | null {
+  if (engine !== "codex") return null;
+  const modelInfo = getEngineModelInfo(engine, modelId, models) ?? getDefaultEngineModel(engine, models);
+  return getModelContextWindowTiers(modelInfo).extensible && tier === "extended" ? "extended" : "standard";
+}
+
+/** 由档位派生实际窗口；Codex 之外退回原最大窗口口径。 */
+export function getContextWindowForTier(
+  engine: EngineType,
+  modelId: string | null | undefined,
+  tier: ContextWindowTier | null | undefined,
+  models?: EngineModelInfo[] | null,
+): number {
+  const modelInfo = getEngineModelInfo(engine, modelId, models) ?? getDefaultEngineModel(engine, models);
+  if (engine !== "codex") return getModelContextWindowBounds(engine, modelInfo).maxContextWindow;
+  const tiers = getModelContextWindowTiers(modelInfo);
+  return tier === "extended" && tiers.extensible ? tiers.extended : tiers.standard;
+}
+
+/** 从显式数值推断档位，用于编排角色已有的 contextWindow 配置。 */
+export function inferContextWindowTier(
+  engine: EngineType,
+  modelId: string | null | undefined,
+  requested: number | null | undefined,
+  models?: EngineModelInfo[] | null,
+): ContextWindowTier | null {
+  if (engine !== "codex") return null;
+  const modelInfo = getEngineModelInfo(engine, modelId, models) ?? getDefaultEngineModel(engine, models);
+  const tiers = getModelContextWindowTiers(modelInfo);
+  const value = Number(requested);
+  return tiers.extensible && Number.isFinite(value) && value >= tiers.extended ? "extended" : "standard";
 }
 
 /** 没有声明阈值时明确说明，不能从默认上下文推断计费规则。 */

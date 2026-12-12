@@ -92,7 +92,7 @@ test("desktop packaged preview needs no workspace or account and pending reads s
 test("废弃窗口配置接口显式拒绝请求，不再写入本机偏好", async t => {
   const f = await fixture(t);
   for (const method of ["modelContext.list", "modelContext.save", "modelContext.replace"]) {
-    const result = await f.call({ method, body: { engine: "codex", modelId: "gpt-6-astra", contextWindow: 32000 } } as unknown as DesktopApiRequest);
+    const result = await f.call({ method, body: { engine: "codex", modelId: "gpt-6.2-astra", contextWindow: 32000 } } as unknown as DesktopApiRequest);
     assert.equal(result.status, 404, JSON.stringify(result));
     assert.equal((result.body as any).ok, false);
   }
@@ -171,9 +171,10 @@ test("desktop strict export preserves a complete role dependency closure and Ski
 test("历史本机窗口偏好不再压低目录及执行窗口", async t => {
   const f = await fixture(t);
   f.db.applicationDb.prepare("INSERT INTO local_model_context_preferences(engine, model_id, context_window, max_context_window) VALUES (?, ?, ?, ?)")
-    .run("codex", "gpt-6-astra", 32000, 64000);
-  const model = getRuntimeEngineModels("codex").find(item => item.id === "gpt-6-astra")!;
+    .run("codex", "gpt-6.2-astra", 32000, 64000);
+  const model = getRuntimeEngineModels("codex").find(item => item.id === "gpt-6.2-astra")!;
   assert.equal(model.maxContextWindow, 872000);
-  assert.equal(resolveRuntimeThreadPrefsWithCatalogDefaults("codex", { model: model.id, contextWindow: 32000 }).contextWindow, 872000);
+  assert.equal(resolveRuntimeThreadPrefsWithCatalogDefaults("codex", { model: model.id, contextWindow: 32000 }).contextWindow, 272000);
+  assert.equal(resolveRuntimeThreadPrefsWithCatalogDefaults("codex", { model: model.id, contextWindowTier: "extended" }).contextWindow, 872000);
 
 });

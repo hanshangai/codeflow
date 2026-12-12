@@ -230,7 +230,7 @@ test("provider helpers map model ids and key providers by engine", () => {
   assert.equal(getEngineModelProviderId("codex", "gpt-5.5"), "openai");
   assert.equal(getEngineModelProviderId("codex", "gpt-6.1-sol"), "openai");
   assert.equal(getEngineModelProviderId("codex", "gpt-6-sol"), "openai");
-  assert.equal(getEngineModelProviderId("codex", "gpt-6-luna"), "openai");
+  assert.equal(getEngineModelProviderId("codex", "gpt-6.3-astra"), "openai");
   assert.equal(normalizeEngineKeyProviderId("claude", null), "anthropic");
   assert.equal(normalizeEngineKeyProviderId("claude", "deepseek"), "deepseek");
   assert.equal(normalizeEngineKeyProviderId("claude", "moonshot"), "moonshot");
@@ -256,82 +256,73 @@ test("Claude catalog does not expose deprecated DeepSeek compatibility aliases",
   assert.equal(getEngineModelInfo("claude", "deepseek-reasoner"), null);
 });
 
-test("Codex defaults to GPT-6.2 Sol with an 872K window, xhigh and standard tier", () => {
+test("Codex defaults to GPT-6.2 Sol with a 500K standard tier, high effort and standard service", () => {
   const defaultModel = getDefaultEngineModel("codex");
   assert.equal(defaultModel?.id, "gpt-6.2-sol");
   assert.equal(defaultModel?.contextWindow, 500_000);
   const defaults = resolveCatalogDefaultThreadPrefs("codex");
   assert.equal(defaults.model, "gpt-6.2-sol");
-  assert.equal(defaults.effort, "xhigh");
+  assert.equal(defaults.effort, "high");
   assert.equal(defaults.autoCompactPct, 95);
-  assert.equal(defaults.contextWindow, 872_000);
+  assert.equal(defaults.contextWindow, 500_000);
+  assert.equal(defaults.contextWindowTier, "standard");
   assert.equal(defaults.serviceTier, null);
 });
 
-test("Codex catalog lists supported models in descending version order", () => {
+test("Codex catalog puts 6.3 first while GPT-6.2 Sol stays the default", () => {
   assert.deepEqual(CODEX_MODELS.map((item) => item.id), [
-    "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6-astra", "gpt-6-luna",
+    "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol",
   ]);
-  for (const modelId of ["gpt-6-sol", "gpt-5.5", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.4", "gpt-5.4-mini"]) {
+  assert.equal(CODEX_MODELS[0]?.id, "gpt-6.3-astra");
+  assert.equal(getDefaultEngineModel("codex")?.id, "gpt-6.2-sol");
+  for (const modelId of ["gpt-6-astra", "gpt-6-luna", "gpt-6-sol", "gpt-5.5", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.4", "gpt-5.4-mini"]) {
     assert.equal(getEngineModelInfo("codex", modelId), null);
   }
 });
 
-test("GPT-6 Astra is opt-in and exposes current Codex capabilities", () => {
-  const astra = getEngineModelInfo("codex", "gpt-6-astra");
-  assert.equal(astra?.isDefault, false);
-  assert.deepEqual(astra?.inputModalities, ["text", "image"]);
-  assert.deepEqual(
-    astra?.supportedReasoningEfforts?.map((item) => item.reasoningEffort),
-    ["low", "medium", "high", "xhigh", "max", "ultra"],
-  );
-  assert.equal(astra?.defaultReasoningEffort, "xhigh");
-  assert.equal(astra?.contextWindow, 272_000);
-  assert.equal(astra?.supports1MContext, true);
-  assert.equal(astra?.maxContextWindow, 872_000);
-  assert.equal(
-    resolveThreadPrefsWithCatalogDefaults("codex", { model: "gpt-6-astra", contextWindow: 1_000_000 }).contextWindow,
-    872_000,
-  );
-});
-
-test("GPT-6 Luna exposes its documented 1.05M multimodal capability", () => {
-  const modelId = "gpt-6-luna";
-  const model = getEngineModelInfo("codex", modelId);
-  assert.equal(model?.displayName, "GPT-6 Luna");
-  assert.equal(model?.description, "Codex 高效模型，适合聚焦、重复与高吞吐任务");
+test("GPT-6.3 Astra 支持 low 到 max、Fast 与 1.05M 窗口，不提供 ultra", () => {
+  const model = getEngineModelInfo("codex", "gpt-6.3-astra");
+  assert.equal(model?.displayName, "GPT-6.3 Astra");
   assert.equal(model?.isDefault, false);
   assert.deepEqual(model?.inputModalities, ["text", "image"]);
   assert.deepEqual(
     model?.supportedReasoningEfforts?.map((item) => item.reasoningEffort),
-    ["none", "low", "medium", "high", "xhigh", "max"],
+    ["low", "medium", "high", "xhigh", "max"],
   );
-  assert.equal(model?.defaultReasoningEffort, "medium");
-  assert.equal(model?.contextWindow, 1_050_000);
+  assert.equal(model?.defaultReasoningEffort, "high");
+  assert.equal(model?.baseContextWindow, 272_000);
   assert.equal(model?.maxContextWindow, 1_050_000);
-  assert.equal(model?.supports1MContext, true);
   assert.equal(model?.supportsFastMode, true);
-  assert.throws(() => assertReasoningEffortSupportedForModel("codex", modelId, "minimal"), /不支持/);
-  assert.throws(() => assertReasoningEffortSupportedForModel("codex", modelId, "ultra"), /不支持/);
+  assert.equal(model?.supports1MContext, true);
+  assert.throws(() => assertReasoningEffortSupportedForModel("codex", "gpt-6.3-astra", "ultra"), /不支持/);
   assert.equal(
-    resolveThreadPrefsWithCatalogDefaults("codex", { model: modelId, contextWindow: 200_000 }).contextWindow,
+    resolveThreadPrefsWithCatalogDefaults("codex", { model: "gpt-6.3-astra" }).contextWindow,
+    272_000,
+  );
+  assert.equal(
+    resolveThreadPrefsWithCatalogDefaults("codex", { model: "gpt-6.3-astra", contextWindowTier: "extended" }).contextWindow,
     1_050_000,
   );
-  assert.equal(
-    resolveThreadPrefsWithCatalogDefaults("codex", { model: modelId, serviceTier: "fast" }).serviceTier,
-    "fast",
-  );
+});
+
+test("已下线的 GPT-6 Astra/Luna 迁移到当前内置模型", () => {
+  assert.equal(getEngineModelInfo("codex", "gpt-6-astra"), null);
+  assert.equal(getEngineModelInfo("codex", "gpt-6-luna"), null);
+  assert.equal(resolveThreadPrefsWithCatalogDefaults("codex", { model: "gpt-6-astra" }).model, "gpt-6.3-astra");
+  assert.equal(resolveThreadPrefsWithCatalogDefaults("codex", { model: "gpt-6-luna" }).model, "gpt-6.2-sol");
 });
 
 test("会话读取时迁移已知退役型号，并按目标模型解析偏好", () => {
   const codex = resolveThreadPrefsWithCatalogDefaults("codex", { model: "gpt-5.6-sol", effort: "none", serviceTier: "fast" });
   assert.equal(codex.model, "gpt-6.2-sol");
-  assert.equal(codex.effort, "xhigh");
-  assert.equal(codex.contextWindow, 872_000);
+  assert.equal(codex.effort, "high");
+  assert.equal(codex.contextWindow, 500_000);
+  assert.equal(codex.contextWindowTier, "standard");
   assert.equal(codex.serviceTier, "fast");
   const gpt6Sol = resolveThreadPrefsWithCatalogDefaults("codex", { model: "gpt-6-sol", contextWindow: 1_050_000 });
   assert.equal(gpt6Sol.model, "gpt-6.1-sol");
-  assert.equal(gpt6Sol.contextWindow, 1_000_000);
+  assert.equal(gpt6Sol.contextWindow, 500_000);
+  assert.equal(gpt6Sol.contextWindowTier, "standard");
   assert.equal(resolveThreadPrefsWithCatalogDefaults("claude", { model: "claude-fable-5[1m]" }).model, "claude-fable-5-2");
   assert.equal(resolveThreadPrefsWithCatalogDefaults("claude", { model: "kimi-k2.7-code-highspeed" }).model, "kimi-k3.1-pro-highspeed");
   assert.equal(resolveThreadPrefsWithCatalogDefaults("codex", { model: "unknown-model" }).model, "unknown-model");
@@ -351,7 +342,7 @@ test("GPT-6.1 Sol exposes its documented effort ladder and Fast mode", () => {
     model?.supportedReasoningEfforts?.map((item) => item.reasoningEffort),
     ["low", "medium", "high", "xhigh", "max"],
   );
-  assert.equal(model?.defaultReasoningEffort, "medium");
+  assert.equal(model?.defaultReasoningEffort, "high");
   assert.equal(model?.contextWindow, 1_000_000);
   assert.equal(model?.baseContextWindow, 500_000);
   assert.equal(model?.maxContextWindow, 1_000_000);
@@ -366,14 +357,17 @@ test("GPT-6.1 Sol exposes its documented effort ladder and Fast mode", () => {
   );
   assert.equal(
     resolveThreadPrefsWithCatalogDefaults("codex", { model: "gpt-6.1-sol", contextWindow: 200_000 }).contextWindow,
+    500_000,
+  );
+  assert.equal(
+    resolveThreadPrefsWithCatalogDefaults("codex", { model: "gpt-6.1-sol", contextWindowTier: "extended" }).contextWindow,
     1_000_000,
   );
 });
 
 test("Codex Fast mode is exposed as a model capability for eligible GPT models", () => {
-  assert.equal(getEngineModelInfo("codex", "gpt-6-astra")?.supportsFastMode, true);
+  assert.equal(getEngineModelInfo("codex", "gpt-6.3-astra")?.supportsFastMode, true);
   assert.equal(getEngineModelInfo("codex", "gpt-6.1-sol")?.supportsFastMode, true);
-  assert.equal(getEngineModelInfo("codex", "gpt-6-luna")?.supportsFastMode, true);
   assert.equal(getEngineModelInfo("codex", "gpt-6.2-sol")?.supportsFastMode, true);
   assert.equal(getEngineModelInfo("codex", "gpt-6.2-astra")?.supportsFastMode, true);
 });
@@ -411,24 +405,28 @@ test("GPT 默认使用标准档，仅在显式开启且模型支持时保留 Fas
   assert.equal(resolveThreadPrefsWithCatalogDefaults("codex", { model: models[0]!.id }, models).serviceTier, null);
 });
 
-test("GPT-6.2 Sol and Astra expose the supported reasoning ladder and 872K windows", () => {
+test("GPT-6.2 Sol and Astra expose the supported reasoning ladder and two window tiers", () => {
   for (const modelId of ["gpt-6.2-sol", "gpt-6.2-astra"]) {
     const model = getEngineModelInfo("codex", modelId);
     assert.deepEqual(model?.supportedReasoningEfforts?.map((item) => item.reasoningEffort), ["low", "medium", "high", "xhigh", "max", "ultra"]);
     assert.deepEqual(model?.inputModalities, ["text", "image"]);
-    assert.equal(resolveThreadPrefsWithCatalogDefaults("codex", { model: modelId }).contextWindow, 872_000);
+    const standard = resolveThreadPrefsWithCatalogDefaults("codex", { model: modelId });
+    assert.equal(standard.contextWindow, model?.baseContextWindow);
+    assert.equal(standard.contextWindowTier, "standard");
+    const extended = resolveThreadPrefsWithCatalogDefaults("codex", { model: modelId, contextWindowTier: "extended" });
+    assert.equal(extended.contextWindow, 872_000);
+    assert.equal(extended.contextWindowTier, "extended");
   }
 });
 
-test("新旧会话统一使用模型最大窗口，历史覆盖值不再生效", () => {
+test("GPT 默认标准档且忽略历史窗口值，扩展档使用最大窗口", () => {
   const models = [{ id: "context-model", displayName: "Context", isDefault: true,
     contextWindow: 200_000, maxContextWindow: 800_000, supports1MContext: false }];
-  for (const engine of ["claude", "codex"] as const) {
-    assert.equal(resolveThreadPrefsWithCatalogDefaults(engine, { model: "context-model" }, models).contextWindow, 800_000);
-    assert.equal(resolveThreadPrefsWithCatalogDefaults(engine, { model: "context-model", contextWindow: 150_000 }, models).contextWindow, 800_000);
-    assert.equal(resolveThreadPrefsWithCatalogDefaults(engine, { model: "context-model", contextWindow: 450_000 }, models).contextWindow, 800_000);
-    assert.equal(resolveThreadPrefsWithCatalogDefaults(engine, { model: "context-model", contextWindow: 1_000_000 }, models).contextWindow, 800_000);
+  for (const legacy of [undefined, 150_000, 800_000, 1_000_000]) {
+    assert.equal(resolveThreadPrefsWithCatalogDefaults("codex", { model: "context-model", contextWindow: legacy }, models).contextWindow, 200_000);
   }
+  assert.equal(resolveThreadPrefsWithCatalogDefaults("codex", { model: "context-model", contextWindowTier: "extended" }, models).contextWindow, 800_000);
+  assert.equal(resolveThreadPrefsWithCatalogDefaults("claude", { model: "context-model" }, models).contextWindow, 800_000);
   assert.equal(resolveThreadPrefsWithCatalogDefaults("claude", { model: "context-model", contextWindow: 50_000 }, models).contextWindow, 800_000);
 });
 
@@ -443,7 +441,7 @@ test("仅声明最大容量的旧自定义模型不被缺省容量抬高", () =>
 test("provider effort options follow engine/provider capabilities", () => {
   assert.deepEqual(
     getSupportedReasoningEffortsForProvider("codex", "openai").map((item) => item.reasoningEffort),
-    ["none", "low", "medium", "high", "xhigh", "max", "ultra"],
+    ["low", "medium", "high", "xhigh", "max", "ultra"],
   );
   assert.deepEqual(
     getSupportedReasoningEffortsForProvider("claude", "deepseek").map((item) => item.reasoningEffort),

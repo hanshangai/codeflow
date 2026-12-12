@@ -80,7 +80,7 @@ export function migrateClientDb(db: SqliteDb, options?: { scope: "application" }
     [72, applyV72],
     [76, applyV76], [77, applyV77], [78, applyV78], [79, applyV79], [80, applyV80], [81, applyV81],
     [82, applyV82], [83, applyV83], [84, applyV84], [84, createChatWorkflowTables],
-    [85, createWorkflowExecutionDefaultTables], [86, applyV86], [87, applyV87], [88, applyV88], [89, applyV89], [90, applyV90], [91, applyV91], [92, applyV92], [93, applyV93], [94, applyV94], [95, applyV95], [96, applyV96], [97, applyV97], [98, applyV98], [99, applyV99], [100, applyV100], [101, applyV101], [102, applyV102], [103, applyV103], [104, applyV104], [105, applyV105],
+    [85, createWorkflowExecutionDefaultTables], [86, applyV86], [87, applyV87], [88, applyV88], [89, applyV89], [90, applyV90], [91, applyV91], [92, applyV92], [93, applyV93], [94, applyV94], [95, applyV95], [96, applyV96], [97, applyV97], [98, applyV98], [99, applyV99], [100, applyV100], [101, applyV101], [102, applyV102], [103, applyV103], [104, applyV104], [105, applyV105], [106, applyV106],
   ];
   applyClientDbMigrations(db, migrations.filter(([version]) => current < version));
   repairKnownSchemaDrift(db);
@@ -180,6 +180,7 @@ export function ensureWorkspaceCoreQueueTables(db: SqliteDb): void {
   if (version !== undefined) {
     if (version !== String(WORKSPACE_CORE_SCHEMA_VERSION)) throw new Error("WORKSPACE_CORE_SCHEMA_VERSION_UNSUPPORTED");
     assertWorkspaceCoreQueueSchema(db);
+    ensureColumn(db, "threads", "context_window_tier", "TEXT NULL");
     createConversationPresentationTables(db);
     return;
   }
@@ -187,6 +188,7 @@ export function ensureWorkspaceCoreQueueTables(db: SqliteDb): void {
   if (existing) throw new Error(`WORKSPACE_CORE_SCHEMA_INVALID:${existing}`);
   db.transaction(() => {
     createWorkspaceCoreTables(db);
+    ensureColumn(db, "threads", "context_window_tier", "TEXT NULL");
     createConversationPresentationTables(db);
     assertWorkspaceCoreQueueSchema(db);
     db.prepare("INSERT INTO meta(key, value) VALUES ('workspace_core_schema_version', ?)").run(String(WORKSPACE_CORE_SCHEMA_VERSION));
@@ -448,6 +450,11 @@ function applyV104(db: SqliteDb): void {
     CREATE INDEX IF NOT EXISTS idx_completion_hook_deliveries_created_at
       ON completion_hook_deliveries(created_at);
   `);
+}
+
+/** v106：GPT 会话记录上下文窗口档位；历史窗口值不再作为档位依据。 */
+function applyV106(db: SqliteDb): void {
+  ensureColumn(db, "threads", "context_window_tier", "TEXT NULL");
 }
 
 /** v105：单钩子配置迁移为多钩子；旧投递记录归入默认钩子。 */

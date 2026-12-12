@@ -1875,7 +1875,7 @@ test("resolveExecutionPrefs supports instance-level engine override", () => {
   assert.equal(forcedCodexPrefs.model, "gpt-6.2-sol");
   assert.equal(forcedCodexPrefs.sourceMode, "auto");
   assert.equal(forcedCodexPrefs.accessMode, "full-access");
-  assert.equal(forcedCodexPrefs.effort, "xhigh");
+  assert.equal(forcedCodexPrefs.effort, "high");
   assert.equal(forcedCodexPrefs.maxRetries, 0);
   assert.equal(forcedCodexPrefs.autoCompactPct, 95);
 

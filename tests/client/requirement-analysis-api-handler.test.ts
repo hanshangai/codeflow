@@ -1973,6 +1973,7 @@ test("threads.updatePrefs 的 partial prefs 不会把省略的模型字段重置
         planMode: true,
         autoCompactPct: 88,
         contextWindow: 272_000,
+        contextWindowTier: "extended",
         serviceTier: "fast",
         roleId: "role-prefs-api",
       },
@@ -1990,9 +1991,16 @@ test("threads.updatePrefs 的 partial prefs 不会把省略的模型字段重置
     assert.equal(storedThread?.model, "gpt-6.2-astra");
     assert.equal(storedThread?.effort, "medium");
     assert.equal(storedThread?.contextWindow, 872_000);
+    assert.equal(storedThread?.contextWindowTier, "extended");
     assert.equal(storedThread?.serviceTier, "fast");
     assert.equal(storedThread?.planMode, true);
     assert.equal(storedThread?.roleId, "role-prefs-api");
+
+    // 重新读取偏好时必须回传档位，否则刷新后 UI 会退回标准档。
+    const prefsRes = await harness.call("threads.prefs", { workspaceId: harness.workspaceId, threadId });
+    assert.equal(prefsRes.status, 200);
+    assert.equal((prefsRes.body as any).prefs.contextWindowTier, "extended");
+    assert.equal((prefsRes.body as any).prefs.contextWindow, 872_000);
   } finally {
     harness.cleanup();
   }
@@ -2022,7 +2030,8 @@ test("threads.updatePrefs 保留显式 model null 的恢复默认语义", async 
 
     const storedThread = harness.db.threads.get(threadId as any);
     assert.equal(storedThread?.model, "gpt-6.2-sol");
-    assert.equal(storedThread?.contextWindow, 872_000);
+    assert.equal(storedThread?.contextWindow, 500_000);
+    assert.equal(storedThread?.contextWindowTier, "standard");
     assert.equal(storedThread?.effort, "ultra");
     assert.equal(storedThread?.serviceTier, "fast");
   } finally {

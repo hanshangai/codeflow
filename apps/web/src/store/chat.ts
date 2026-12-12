@@ -1898,7 +1898,7 @@ export const useChatStore = defineStore("chat", {
       const sourceModel = String(sourcePrefs?.model ?? "").trim();
       const sourcePrefsForProvider = sourcePrefs && sourceModel && availableModels?.length
         && !availableModels.some((model) => model.id === sourceModel)
-          ? { ...sourcePrefs, model: null, effort: null, contextWindow: null, serviceTier: null }
+          ? { ...sourcePrefs, model: null, effort: null, contextWindow: null, contextWindowTier: null, serviceTier: null }
           : sourcePrefs;
       const initialPrefs: ThreadPrefs = {
         ...resolveThreadPrefsWithCatalogDefaults(body.engine, {
@@ -3462,6 +3462,7 @@ export const useChatStore = defineStore("chat", {
               knowledgeEnabled: t.knowledgeEnabled,
               autoCompactPct: t.autoCompactPct,
               contextWindow: t.contextWindow,
+              contextWindowTier: t.contextWindowTier,
               serviceTier: t.serviceTier,
               roleId: t.roleId,
             };

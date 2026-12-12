@@ -6,6 +6,7 @@ import {
   resolveThreadPrefsWithCatalogDefaults,
   type AccessMode,
   type CodexServiceTier,
+  type ContextWindowTier,
   type EngineModelInfo,
   type EngineType,
   type RoleId,
@@ -80,6 +81,8 @@ export type PersistedThread = {
   autoCompactPct: number | null;
   /** 会话级偏好：contextWindow */
   contextWindow: number | null;
+  /** 会话级偏好：GPT 上下文窗口档位 */
+  contextWindowTier: ContextWindowTier | null;
   /** 会话级偏好：Codex Fast mode 服务档位 */
   serviceTier: CodexServiceTier | null;
   /** 会话级偏好：普通聊天角色 */
@@ -208,10 +211,10 @@ export class ThreadRepo {
     private readonly resolveEngineModels?: (engine: EngineType) => EngineModelInfo[] | null,
   ) {
     this.createStmt = this.db.prepare(
-      "INSERT INTO threads (id, workspace_id, engine, title, thread_type, thread_subtype, session_id, session_capabilities_json, archived, pinned_at, group_id, created_at, updated_at, model, effort, access_mode, plan_mode, knowledge_enabled, auto_compact_pct, context_window, service_tier, role_id, owner_user_id, shared_workspace_id, shared_visibility, shared_participant_user_ids_json, shared_acl_updated_at) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, 0, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO threads (id, workspace_id, engine, title, thread_type, thread_subtype, session_id, session_capabilities_json, archived, pinned_at, group_id, created_at, updated_at, model, effort, access_mode, plan_mode, knowledge_enabled, auto_compact_pct, context_window, context_window_tier, service_tier, role_id, owner_user_id, shared_workspace_id, shared_visibility, shared_participant_user_ids_json, shared_acl_updated_at) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, 0, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     );
     this.getStmt = this.db.prepare(
-      `SELECT id, workspace_id, engine, title, thread_type, thread_subtype, session_id, session_capabilities_json, archived, pinned_at, group_id, created_at, updated_at, model, effort, access_mode, plan_mode, knowledge_enabled, auto_compact_pct, context_window, service_tier, role_id, owner_user_id, shared_workspace_id, shared_visibility, shared_participant_user_ids_json, shared_acl_updated_at FROM threads WHERE id = ?
+      `SELECT id, workspace_id, engine, title, thread_type, thread_subtype, session_id, session_capabilities_json, archived, pinned_at, group_id, created_at, updated_at, model, effort, access_mode, plan_mode, knowledge_enabled, auto_compact_pct, context_window, context_window_tier, service_tier, role_id, owner_user_id, shared_workspace_id, shared_visibility, shared_participant_user_ids_json, shared_acl_updated_at FROM threads WHERE id = ?
        AND (? = 1 OR NOT EXISTS (SELECT 1 FROM meta WHERE key = '${THREAD_DELETION_META_PREFIX}' || threads.id))`,
     );
     this.setSessionIdStmt = this.db.prepare("UPDATE threads SET session_id = ?, updated_at = ? WHERE id = ?");
@@ -455,6 +458,7 @@ export class ThreadRepo {
       prefs?.knowledgeEnabled === true ? 1 : 0,
       prefs?.autoCompactPct ?? null,
       prefs?.contextWindow ?? null,
+      prefs?.contextWindowTier ?? null,
       prefs?.serviceTier ?? null,
       prefs?.roleId ?? null,
       sharedAcl?.ownerUserId ?? null,
@@ -485,6 +489,7 @@ export class ThreadRepo {
       knowledgeEnabled: prefs?.knowledgeEnabled === true,
       autoCompactPct: prefs?.autoCompactPct ?? null,
       contextWindow: prefs?.contextWindow ?? null,
+      contextWindowTier: prefs?.contextWindowTier ?? null,
       serviceTier: prefs?.serviceTier ?? null,
       roleId: prefs?.roleId ?? null,
       sharedWorkspaceId: sharedAcl?.sharedWorkspaceId ?? null,
@@ -898,6 +903,7 @@ export class ThreadRepo {
           knowledge_enabled: number | null;
           auto_compact_pct: number | null;
           context_window: number | null;
+          context_window_tier: string | null;
           service_tier: string | null;
           role_id: string | null;
           owner_user_id: string | null;
@@ -1234,7 +1240,7 @@ export class ThreadRepo {
     const row = this.db
       .prepare(
         [
-          "SELECT model, effort, access_mode, plan_mode, auto_compact_pct, context_window, service_tier",
+          "SELECT model, effort, access_mode, plan_mode, auto_compact_pct, context_window, context_window_tier, service_tier",
           "FROM threads",
           "WHERE workspace_id = ?",
           `  AND NOT EXISTS (SELECT 1 FROM meta WHERE key = '${THREAD_DELETION_META_PREFIX}' || threads.id)`,
@@ -1249,7 +1255,7 @@ export class ThreadRepo {
         ].join("\n"),
       )
       .get(String(workspaceId), String(engine)) as
-      | { model: string | null; effort: string | null; access_mode: string | null; plan_mode: number | null; auto_compact_pct: number | null; context_window: number | null; service_tier: string | null }
+      | { model: string | null; effort: string | null; access_mode: string | null; plan_mode: number | null; auto_compact_pct: number | null; context_window: number | null; context_window_tier: string | null; service_tier: string | null }
       | undefined;
     if (!row) return null;
     return resolvePersistedThreadPrefs(engine, null, {
@@ -1259,6 +1265,8 @@ export class ThreadRepo {
       planMode: row.plan_mode != null ? Boolean(row.plan_mode) : null,
       autoCompactPct: row.auto_compact_pct ?? null,
       contextWindow: row.context_window ?? null,
+      contextWindowTier: row.context_window_tier === "standard" || row.context_window_tier === "extended"
+        ? row.context_window_tier : null,
       serviceTier: normalizeServiceTier(row.service_tier),
     }, this.resolveEngineModels?.(engine));
   }
@@ -1272,6 +1280,7 @@ export class ThreadRepo {
     knowledgeEnabled?: boolean | null;
     autoCompactPct?: number | null;
     contextWindow?: number | null;
+    contextWindowTier?: ContextWindowTier | null;
     serviceTier?: CodexServiceTier | null;
     roleId?: RoleId | null;
   }): void {
@@ -1288,6 +1297,7 @@ export class ThreadRepo {
             knowledgeEnabled: current.knowledgeEnabled,
             autoCompactPct: current.autoCompactPct,
             contextWindow: current.contextWindow,
+            contextWindowTier: current.contextWindowTier,
             serviceTier: current.serviceTier,
             roleId: current.roleId,
           }
@@ -1302,7 +1312,7 @@ export class ThreadRepo {
       this.resolveEngineModels?.(engine),
     );
     this.db
-      .prepare("UPDATE threads SET model = ?, effort = ?, access_mode = ?, plan_mode = ?, knowledge_enabled = ?, auto_compact_pct = ?, context_window = ?, service_tier = ?, role_id = ?, updated_at = ? WHERE id = ?")
+      .prepare("UPDATE threads SET model = ?, effort = ?, access_mode = ?, plan_mode = ?, knowledge_enabled = ?, auto_compact_pct = ?, context_window = ?, context_window_tier = ?, service_tier = ?, role_id = ?, updated_at = ? WHERE id = ?")
       .run(
         normalizedPrefs?.model ?? null,
         normalizedPrefs?.effort ?? null,
@@ -1311,6 +1321,7 @@ export class ThreadRepo {
         normalizedPrefs?.knowledgeEnabled === true ? 1 : 0,
         normalizedPrefs?.autoCompactPct ?? null,
         normalizedPrefs?.contextWindow ?? null,
+        normalizedPrefs?.contextWindowTier ?? null,
         normalizedPrefs?.serviceTier ?? null,
         normalizedPrefs?.roleId ?? null,
         Date.now(),
@@ -1340,6 +1351,7 @@ function rowToPersistedThread(
   knowledge_enabled: number | null;
   auto_compact_pct: number | null;
   context_window: number | null;
+  context_window_tier: string | null;
   service_tier: string | null;
   role_id: string | null;
   group_id: string | null;
@@ -1362,6 +1374,8 @@ function rowToPersistedThread(
     knowledgeEnabled: row.knowledge_enabled != null ? Boolean(row.knowledge_enabled) : false,
     autoCompactPct: normalizeAutoCompactPct(row.auto_compact_pct),
     contextWindow: normalizeContextWindow(row.context_window),
+    contextWindowTier: row.context_window_tier === "standard" || row.context_window_tier === "extended"
+      ? row.context_window_tier : null,
     serviceTier: normalizeServiceTier(row.service_tier),
     roleId: normalizeRoleId(row.role_id),
   }, resolveEngineModels?.(engine));
@@ -1385,6 +1399,7 @@ function rowToPersistedThread(
     knowledgeEnabled: prefs.knowledgeEnabled === true,
     autoCompactPct: prefs.autoCompactPct ?? null,
     contextWindow: prefs.contextWindow ?? null,
+    contextWindowTier: prefs.contextWindowTier ?? null,
     serviceTier: prefs.serviceTier ?? null,
     roleId: prefs.roleId ?? null,
     groupId: normalizeThreadGroupId(row.group_id),
@@ -1933,6 +1948,8 @@ function normalizeThreadPrefsInput(
     knowledgeEnabled: prefs.knowledgeEnabled != null ? Boolean(prefs.knowledgeEnabled) : null,
     autoCompactPct: normalizeAutoCompactPct(prefs.autoCompactPct),
     contextWindow: normalizeContextWindow(prefs.contextWindow),
+    contextWindowTier: prefs.contextWindowTier === "standard" || prefs.contextWindowTier === "extended"
+      ? prefs.contextWindowTier : null,
     serviceTier: prefs.serviceTier === undefined ? undefined : normalizeServiceTier(prefs.serviceTier),
     roleId: threadSubtype == null ? normalizeRoleId(prefs.roleId) : null,
   };
@@ -1969,6 +1986,7 @@ function resolvePersistedThreadPrefs(
     knowledgeEnabled,
     autoCompactPct: resolved.autoCompactPct,
     contextWindow: resolved.contextWindow,
+    contextWindowTier: resolved.contextWindowTier,
     serviceTier: resolved.serviceTier,
     roleId: normalizedInput?.roleId ?? null,
   };

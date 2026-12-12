@@ -1059,6 +1059,7 @@ async function readContextDetail(
         planMode: thread.planMode,
         autoCompactPct: thread.autoCompactPct,
         contextWindow: thread.contextWindow,
+        contextWindowTier: thread.contextWindowTier,
         serviceTier: thread.serviceTier,
       };
       response.managedServices = { visible: true, threadId: thread.id };

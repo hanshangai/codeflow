@@ -475,8 +475,10 @@ export type LoadThreadResponseBody = {
     knowledgeEnabled?: boolean | null;
     /** 会话级偏好：自动压缩阈值（百分比 50-99，null 表示使用产品默认值 90%）。 */
     autoCompactPct?: number | null;
-    /** 会话级偏好：上下文窗口覆盖值（token 数，null 表示使用模型默认值）。 */
+    /** 会话级偏好：上下文窗口派生值（由档位计算，仅用于兼容旧读取方）。 */
     contextWindow?: number | null;
+    /** 会话级偏好：GPT 上下文窗口档位；标准/扩展。 */
+    contextWindowTier?: ContextWindowTier | null;
     /** 会话级偏好：Codex Fast mode 服务档位；null 表示标准档。 */
     serviceTier?: CodexServiceTier | null;
     /** 会话级偏好：普通聊天角色；null 表示不启用角色注入。 */
@@ -1260,6 +1262,8 @@ export type GetSkillSuitesResponseBody = {
 };
 
 // ── Thread Prefs（会话级偏好持久化） ─────────────────────────
+export type ContextWindowTier = "standard" | "extended";
+
 export type ThreadPrefs = {
   model?: string | null;
   effort?: string | null;
@@ -1269,6 +1273,8 @@ export type ThreadPrefs = {
   knowledgeEnabled?: boolean | null;
   autoCompactPct?: number | null;
   contextWindow?: number | null;
+  /** GPT 模型上下文窗口档位；缺省按标准档，历史已保存的 contextWindow 不再作为档位依据。 */
+  contextWindowTier?: ContextWindowTier | null;
   serviceTier?: CodexServiceTier | null;
   roleId?: RoleId | null;
 };

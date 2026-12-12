@@ -4,6 +4,7 @@ import {
   MANUAL_TURN_INTERRUPT_CODE,
   PRODUCT_DEFAULT_AUTO_COMPACT_PCT,
   buildCodexCliSlashInputActions,
+  inferContextWindowTier,
   ThreadInputContractError,
   type AssistantMessagePhase,
   type AccessMode,
@@ -89,6 +90,7 @@ import {
   acquireEngineModelCatalogDispatchLease,
   assertEngineModelCatalogDispatchLeaseCurrent,
   assertRuntimeEngineModelAvailable,
+  getRuntimeEngineModels,
   resolveRuntimeThreadPrefsWithCatalogDefaults,
 } from "../engineModelCatalogRuntime.js";
 import {
@@ -1491,7 +1493,10 @@ export class CodexAppServerThreadSession implements ThreadEngineSession {
         assertRuntimeEngineModelAvailable("codex", input.model);
         const modelProvider = this.resolveCurrentCodexModelProvider();
         const accessMode = input.accessMode ?? "current";
-        const threadConfigContextWindow = resolveRuntimeThreadPrefsWithCatalogDefaults("codex", { model: input.model }).contextWindow;
+        const threadConfigContextWindow = resolveRuntimeThreadPrefsWithCatalogDefaults("codex", {
+          model: input.model,
+          contextWindowTier: inferContextWindowTier("codex", input.model, input.contextWindow, getRuntimeEngineModels("codex")),
+        }).contextWindow;
         const autoCompactPct = normalizeAutoCompactPct(input.autoCompactPct);
         const threadConfigOverrides = resolveCodexThreadConfigOverrides({
           contextWindow: threadConfigContextWindow,
@@ -2568,7 +2573,10 @@ export class CodexAppServerThreadSession implements ThreadEngineSession {
       try {
         const accessMode = input.accessMode ?? "current";
         const modelProvider = this.resolveCurrentCodexModelProvider();
-        const threadConfigContextWindow = resolveRuntimeThreadPrefsWithCatalogDefaults("codex", { model: catalogModel }).contextWindow;
+        const threadConfigContextWindow = resolveRuntimeThreadPrefsWithCatalogDefaults("codex", {
+          model: catalogModel,
+          contextWindowTier: inferContextWindowTier("codex", catalogModel, input.contextWindow, getRuntimeEngineModels("codex")),
+        }).contextWindow;
         const autoCompactPct = normalizeAutoCompactPct(input.autoCompactPct);
         const threadConfigOverrides = resolveCodexThreadConfigOverrides({
           contextWindow: threadConfigContextWindow,

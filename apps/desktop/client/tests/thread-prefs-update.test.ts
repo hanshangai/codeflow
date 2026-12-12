@@ -29,13 +29,14 @@ test("ThreadRepo partial update 保留未修改的模型和其它偏好", () => 
       engine: "codex",
       title: "partial prefs",
       prefs: {
-        model: "gpt-6-luna",
+        model: "gpt-6.3-astra",
         effort: "high",
         accessMode: "full-access",
         planMode: true,
         knowledgeEnabled: true,
         autoCompactPct: 88,
         contextWindow: 1_050_000,
+        contextWindowTier: "extended",
         serviceTier: "fast",
         roleId: "role-prefs" as RoleId,
       },
@@ -52,7 +53,7 @@ test("ThreadRepo partial update 保留未修改的模型和其它偏好", () => 
     repo.updatePrefs(threadId, { effort: "medium" });
 
     const thread = repo.get(threadId);
-    assert.equal(thread?.model, "gpt-6-luna");
+    assert.equal(thread?.model, "gpt-6.3-astra");
     assert.equal(thread?.effort, "medium");
     assert.equal(thread?.accessMode, "full-access");
     assert.equal(thread?.planMode, true);
@@ -72,7 +73,7 @@ test("ThreadRepo 读取旧会话时解析退役模型及其窗口", () => {
   const { db, repo } = setupDb();
   try {
     const cases = [
-      { engine: "codex", retired: "gpt-5.6-sol", model: "gpt-6.2-sol", contextWindow: 872_000 },
+      { engine: "codex", retired: "gpt-5.6-sol", model: "gpt-6.2-sol", contextWindow: 500_000 },
       { engine: "claude", retired: "claude-fable-5", model: "claude-fable-5-2", contextWindow: 1_000_000 },
     ] as const;
     for (const { engine, retired, model, contextWindow } of cases) {
@@ -109,7 +110,8 @@ test("ThreadRepo 将显式 null 解释为清空并恢复引擎默认", () => {
 
     const thread = repo.get(threadId);
     assert.equal(thread?.model, "gpt-6.2-sol");
-    assert.equal(thread?.contextWindow, 872_000);
+    assert.equal(thread?.contextWindow, 500_000);
+    assert.equal(thread?.contextWindowTier, "standard");
     assert.equal(thread?.serviceTier, null);
     assert.equal(thread?.effort, "high");
   } finally {
@@ -157,7 +159,7 @@ test("ThreadRepo 新建 GPT 会话默认关闭 Fast，显式开启可持久化�
       repo.create({ id: threadId, workspaceId: WORKSPACE_ID, engine: "codex", title: id, prefs });
       const thread = repo.get(threadId);
       assert.equal(thread?.model, "gpt-6.2-sol");
-      assert.equal(thread?.contextWindow, 872_000);
+      assert.equal(thread?.contextWindow, 500_000);
       assert.equal(thread?.serviceTier, id === "fast-enabled" ? "fast" : null);
     }
     const threadId = "fast-model-only" as ThreadId;
