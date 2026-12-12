@@ -221,9 +221,8 @@ async function pauseNow(): Promise<void> {
         <InboxOutlined class="fc-bar__chip-icon" />
         <span class="fc-bar__chip-count">{{ items.length }}</span>
         <span v-if="paused" class="tq-bar__chip-state">暂停</span>
-        <span class="fc-bar__chip-toggle">
-          <CaretDownOutlined v-if="props.expanded" />
-          <CaretUpOutlined v-else />
+        <span v-if="props.expanded" class="fc-bar__chip-toggle">
+          <CaretDownOutlined />
         </span>
       </button>
     </a-tooltip>

@@ -99,7 +99,7 @@ onBeforeUnmount(() => {
      data-analytics-event="todolist_bar_toggle_expanded">
       <UnorderedListOutlined class="todolist-bar__chip-icon" :class="{ 'agent-icon-breathe': hasInProgressTaskStep }" />
       <span class="todolist-bar__chip-progress">{{ summary }}</span>
-      <span class="todolist-bar__chip-toggle"><CaretDownOutlined v-if="expanded" /><CaretUpOutlined v-else /></span>
+      <span v-if="expanded" class="todolist-bar__chip-toggle"><CaretDownOutlined /></span>
     </button>
     <button v-if="expanded && !isToolbarMode" type="button" class="todolist-bar__backdrop" aria-label="关闭任务" @click="expanded = false"  data-analytics-event="todolist_bar_expanded"/>
     <div
