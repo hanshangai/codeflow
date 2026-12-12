@@ -95,6 +95,7 @@
   Var d16DeleteRuntimeData
   Var d16RuntimeDataCheckbox
   Var d16PreservedWorkspace
+  Var d16AllUsers
 
 ; Persist bounded failure context before exiting; never create a maintenance result.
 Function un.D16FailUninstall
@@ -469,7 +470,11 @@ FunctionEnd
 
 ; 运行时数据由已安装应用维护进程删除，避免卸载器直接跟随工作区链接；随后删除应用 profile 根目录。
 Function un.D16DeleteRuntimeData
-  ${If} $installMode == "all"
+  ; 卸载器不包含 installer 的 $installMode；HKLM 存在安装键即 per-machine，需切到当前用户 APPDATA。
+  StrCpy $d16AllUsers 0
+  ReadRegStr $0 HKLM "${INSTALL_REGISTRY_KEY}" InstallLocation
+  ${If} $0 != ""
+    StrCpy $d16AllUsers 1
     SetShellVarContext current
   ${EndIf}
   Call un.D16NewRequestId
@@ -520,7 +525,7 @@ Function un.D16DeleteRuntimeData
     Rename "$d16PreservedWorkspace" "$APPDATA\@codeflowai\desktop\runtime\workspace"
     IfErrors restore_failed
   done:
-    ${If} $installMode == "all"
+    ${If} $d16AllUsers == 1
       SetShellVarContext all
     ${EndIf}
     Return
