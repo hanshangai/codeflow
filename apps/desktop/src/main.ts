@@ -583,7 +583,17 @@ if (process.versions.electron) {
       if (!application) { quitAllowed = true; app.quit(); return; }
       await application.exit(forUpdate ? { forUpdate: true } : forceAfterCleanupFailure ? { forceAfterCleanupFailure: true } : undefined);
     } catch (error) {
-      showQuitError(error, !forUpdate ? () => requestQuit(false, true) : undefined);
+      if (forUpdate) {
+        // 安装器/更新已请求停机；排空失败时记录并强制退出，避免安装器等待超时。
+        try {
+          recordDesktopError(dataDir, error, { errorCode: "DESKTOP_UPDATE_EXIT_FORCED", requestId: `quit:${process.pid}` });
+        } catch (logError) {
+          console.error("[DESKTOP_UPDATE_EXIT_FORCED_LOG_FAILED]", logError);
+        }
+        exitApplication(1);
+        return;
+      }
+      showQuitError(error, () => requestQuit(false, true));
     }
   }
   /** 确认仅由用户发起的普通退出失败兜底，不允许安装器借用。 */

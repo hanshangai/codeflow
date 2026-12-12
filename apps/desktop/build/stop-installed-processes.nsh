@@ -323,7 +323,8 @@ Function ${D16_STOP_PREFIX}D16CloseInstalledWindows
   close_windows_done:
     StrCpy $d16StopDeadline 80
     ${If} $d16StopGracefulOnly == 1
-      StrCpy $d16StopDeadline 900
+      ; 交互安装先等待 15 秒；超时后询问用户，而不是静默等待 90 秒。
+      StrCpy $d16StopDeadline 150
     ${EndIf}
   close_wait_pass:
     StrCpy $d16StopNode $d16StopList
@@ -406,6 +407,23 @@ Function ${D16_STOP_PREFIX}D16StopNativeProcesses
   StrCmp $d16StopFailure "" 0 stop_cleanup
   Call ${D16_STOP_PREFIX}D16FindInstalledProcesses
   StrCmp $d16StopFailure "" 0 stop_cleanup
+  ${If} $d16StopFound != 0
+  ${AndIf} $d16StopGracefulOnly == 1
+    ; 超时后必须收口：静默安装直接强制结束；交互安装先让用户选择，否则再等一轮后强制。
+    IfSilent d16_stop_force_close
+    MessageBox MB_YESNO|MB_ICONEXCLAMATION "旧版本 CodeFlow 仍在运行，可能有任务尚未结束。$\r$\n$\r$\n是：强制关闭并继续安装（未保存数据下次启动尝试恢复）$\r$\n否：再等待 15 秒后强制关闭" /SD IDNO IDYES d16_stop_force_close IDNO d16_stop_retry_close
+  d16_stop_force_close:
+    StrCpy $d16StopGracefulOnly 0
+    Goto stop_pass
+  d16_stop_retry_close:
+    ; 再等待一轮；仍未退出时直接强制，避免无限循环。
+    Call ${D16_STOP_PREFIX}D16CloseInstalledWindows
+    StrCmp $d16StopFailure "" 0 stop_cleanup
+    Call ${D16_STOP_PREFIX}D16FindInstalledProcesses
+    StrCmp $d16StopFailure "" 0 stop_cleanup
+    StrCpy $d16StopGracefulOnly 0
+    Goto stop_pass
+  ${EndIf}
   StrCpy $d16StopPass 0
   StrCpy $d16StopRecheck 0
   stop_pass:
@@ -424,9 +442,8 @@ Function ${D16_STOP_PREFIX}D16StopNativeProcesses
       Goto stop_cleanup
     ${EndIf}
     ${If} $d16StopGracefulOnly == 1
-      StrCpy $d16StopFailure GRACEFUL_CLOSE_TIMEOUT
-      StrCpy $d16StopError 0
-      Goto stop_cleanup
+      ; 等待窗口已耗尽：保底强制结束，避免升级被残留进程永久阻塞。
+      StrCpy $d16StopGracefulOnly 0
     ${EndIf}
     Call ${D16_STOP_PREFIX}D16HasLiveStopParent
     StrCmp $d16StopFailure "" 0 stop_cleanup

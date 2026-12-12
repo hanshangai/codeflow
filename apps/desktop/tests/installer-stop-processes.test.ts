@@ -34,6 +34,16 @@ function cleanUpFixtureInstaller(executable: string): void {
   });
 }
 
+test("交互安装超时后提示并可确认强制关闭，静默安装超时后强制结束", async () => {
+  const source = await fs.readFile(new URL("../build/stop-installed-processes.nsh", import.meta.url), "utf8");
+  assert.match(source, /StrCpy \$d16StopDeadline 150/u);
+  assert.match(source, /IfSilent d16_stop_force_close/u);
+  assert.match(source, /MessageBox MB_YESNO/u);
+  assert.match(source, /\/SD IDNO IDYES d16_stop_force_close IDNO d16_stop_retry_close/u);
+  assert.match(source, /d16_stop_force_close/u);
+  assert.match(source, /d16_stop_retry_close/u);
+});
+
 test("旧壳仅支持历史关闭消息时，应用内安装器自动关闭旧壳后继续安装", {
   skip: process.platform !== "win32" || !process.env.CF_NSIS_COMPILER, timeout: 35000,
 }, async t => {
@@ -146,7 +156,7 @@ for (const { sideBySide, terminationDenied } of [
 const scenario = terminationDenied === "exiting" ? "installation tree whose root exits after termination is denied"
   : terminationDenied === "parent-exits" ? "installation tree whose root exits after its Client is deferred"
   : sideBySide ? "side-by-side installation tree" : "root installation tree";
-const name = terminationDenied === "graceful" ? "覆盖安装等待超时明确失败，保留运行中的壳和Client且不强杀"
+const name = terminationDenied === "graceful" ? "覆盖安装等待超时后强制结束旧壳和Client并保留数据"
   : terminationDenied === "alive" ? "installer reports Win32 access denied when the held process stays alive"
   : `installer stops only its ${scenario} and preserves data`;
 test(name, {
@@ -241,7 +251,7 @@ class Fixture { static void Main(string[] args) {
       assert.ok(script.includes(nativeCall));
       // 只替换目标进程的 Win32 返回，保留真实句柄、退出等候与重新枚举。
       if (terminationDenied === "graceful") {
-        await fs.writeFile(stopScript, script.replace('StrCpy $d16StopDeadline 900', 'StrCpy $d16StopDeadline 1'));
+        await fs.writeFile(stopScript, script.replace('StrCpy $d16StopDeadline 150', 'StrCpy $d16StopDeadline 1'));
       } else if (terminationDenied === "parent-exits") {
         const defer = '      StrCpy $d16StopDeferred 1';
         assert.ok(script.includes(defer));
@@ -286,17 +296,9 @@ class Fixture { static void Main(string[] args) {
   }
   const stopLog = await fs.readFile(log, "utf8");
   if (terminationDenied === "graceful") {
-    assert.equal(code, 1, errors + stopLog);
-    const entries = stopLog.trim().split(/\r?\n/u).map(line => JSON.parse(line));
-    assert.equal(entries.at(-1).rootCause, "GRACEFUL_CLOSE_TIMEOUT");
-    assert.equal(entries.at(-1).win32Error, 0);
-    assert.equal(entries.some(entry => entry.code === "DESKTOP_INSTALL_PROCESS_FORCED"), false);
-    assert.equal(target.exitCode, null);
-    assert.equal(unrelated.exitCode, null);
-    assert.doesNotThrow(() => process.kill(engineIds[0]!, 0));
+    // 静默安装等待窗口耗尽后转入强制结束，仍只按带标记的关闭消息收口。
+    assert.equal(code, 0, errors + stopLog);
     await assert.rejects(fs.access(unsafeClose), { code: "ENOENT" });
-    assert.equal(await fs.readFile(path.join(install, "user-data.db"), "utf8"), "preserve-me");
-    return;
   }
   if (terminationDenied === "alive") {
     assert.equal(code, 1, errors + stopLog);
