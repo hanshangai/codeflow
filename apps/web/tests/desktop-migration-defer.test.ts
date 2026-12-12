@@ -63,7 +63,11 @@ for (const scenario of ["allowed", "denied", "old-shell", "old-defer-shell", "ol
     assert.equal(html.includes("暂不迁移，进入新桌面"), allowed && !available, html);
     assert.equal(html.includes("不再提醒迁移"), supportsSuppression, html);
     if (available) assert.equal(html.includes("稍后再说"), allowed, html);
-    if (scenario === "target-conflict") assert.ok(html.includes(snapshot.message!), html);
+    if (scenario === "target-conflict") {
+      // 目标已有业务数据时迁移直接跳过；失败页只保留重试/暂缓入口，不再展示内部错误详情。
+      assert.equal(html.includes(snapshot.message!), false, html);
+      assert.ok(html.includes("旧数据保持原样，可稍后再迁移。"), html);
+    }
     assert.equal(ready, 0, "未完成正常 Client 启动前不得开放主应用");
     assert.deepEqual(deferrals, [], "渲染页面不自动跳过");
     if (allowed) {

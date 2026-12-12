@@ -41,26 +41,6 @@ let applying = false;
 let accountEpoch = 0;
 let stateRevision = 0;
 const percent = computed(() => state.value?.total ? Math.min(99, Math.floor(state.value.completed * 100 / state.value.total)) : undefined);
-/** 页面只显示宿主白名单里的错误码、阶段和记录上下文。 */
-const failureDetails = computed(() => {
-  const current = state.value;
-  if (!current?.errorCode) return null;
-  const details = current.errorDetails ?? {};
-  const labels: Record<string, string> = {
-    rootCauseCode: "根因码", rootCauseType: "根因类型", primaryErrorCode: "原始错误码",
-    secondaryErrorCode: "续迁检查错误码", secondary_rootCauseCode: "续迁根因码", secondary_rootCauseType: "续迁根因类型",
-    secondary_requestId: "续迁检查请求编号", secondary_phase: "续迁检查阶段", phase: "子阶段", workspaceId: "工作区",
-    threadId: "会话", table: "数据表", recordId: "记录", blobId: "文件块", reason: "原因",
-    expectedSize: "预期大小", actualSize: "实际大小", storedSize: "存储大小", endpoint: "接口",
-    status: "状态码", remoteCode: "服务端错误码", serverRequestId: "服务端请求编号", requestId: "请求编号",
-  };
-  const identifier = /^[A-Za-z0-9_:.@-]{1,256}$/u;
-  const context = Object.entries(details).filter(([key, value]) => labels[key] && typeof value === "number"
-    || labels[key] && typeof value === "string" && (key === "endpoint"
-      ? /^\/api\/[A-Za-z0-9_./:-]{1,240}$/u.test(value) && !value.includes("..")
-      : identifier.test(value))).map(([key, value]) => `${labels[key]} ${value}`);
-  return [`错误码 ${current.errorCode}`, `阶段 ${current.stage}`, ...context].join(" · ");
-});
 // 启动与迁移共用入口，尚未拿到状态时不提前显示迁移文案。
 const stageLabel = computed(() => ({ discover: "正在检查本地数据", quiesce: "正在停止旧 Client", snapshot: "正在备份旧数据",
   convert: "正在迁移工作区与会话", verify: "正在校验数据", publish: "正在保存迁移结果", defer: "正在保留旧数据并进入桌面",
@@ -199,7 +179,7 @@ onBeforeUnmount(() => { unsubscribe?.(); });
           <h1>{{ state?.status === 'available' ? '把工作带到新桌面' : state?.status === 'failed' ? '迁移暂未完成' : '正在准备您的工作台' }}</h1>
           <p v-if="state?.status === 'available'">发现旧版 Client 数据，迁移后即可继续工作。</p>
           <p v-else-if="canDeferMigration">旧数据保持原样，可稍后再迁移。</p>
-          <p v-else-if="state?.status === 'failed'">请查看下方信息，然后重试迁移。</p>
+          <p v-else-if="state?.status === 'failed'">{{ state.candidateId ? '迁移未完成，可重试。' : '迁移未完成，原数据已保留。' }}</p>
         </div>
         <template v-if="state?.status === 'available'">
           <div class="desktop-migration__summary">
@@ -213,8 +193,6 @@ onBeforeUnmount(() => { unsubscribe?.(); });
           </Space>
         </template>
         <template v-else-if="state?.status === 'failed'">
-          <Alert class="desktop-migration__error" type="error" show-icon :message="state.message || '迁移失败，原数据保留'"
-            :description="failureDetails" />
           <Space :size="12" wrap class="desktop-migration__actions">
             <Button v-if="state.candidateId" type="primary" size="large" :loading="busy" @click="perform('start')">重试迁移</Button>
             <Button v-if="canDeferMigration" type="primary" size="large" :loading="busy" @click="perform('defer')">暂不迁移，进入新桌面</Button>

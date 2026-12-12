@@ -1896,6 +1896,18 @@ test('不适用标记损坏时重新判定并覆盖，不阻断迁移判定', as
   assert.equal(JSON.parse(fs.readFileSync(targetInUseMarker(f), 'utf8')).schemaVersion, 1);
 });
 
+test('新桌面已有业务数据但目标版本不一致时直接跳过迁移', async t => {
+  const f = fixture(t), { discoverLegacyClientMigration } = await service();
+  usedTarget(f, useEngine);
+  const target = f.open(path.join(f.dataDir, 'codeflowai.db'));
+  target.pragma('user_version = 82'); target.close();
+  const result = await discoverLegacyClientMigration(f.input, f.dependencies);
+  assert.equal(result.candidateId, null); assert.equal(result.workspaceCount, 0);
+  assert.deepEqual(result.targetInUse, { reason: 'business_data', table: 'engine_keys' });
+  assert.equal(JSON.parse(fs.readFileSync(targetInUseMarker(f), 'utf8')).reason, 'business_data');
+  assert.deepEqual(await discoverLegacyClientMigration(f.input, f.dependencies), { candidateId: null, workspaceCount: 0 });
+});
+
 test('目标库损坏或身份不符仍显式失败且不写不适用标记', async t => {
   const f = fixture(t), { discoverLegacyClientMigration } = await service();
   fs.writeFileSync(path.join(f.dataDir, 'codeflowai.db'), 'not a sqlite database');

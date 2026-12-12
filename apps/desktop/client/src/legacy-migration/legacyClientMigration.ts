@@ -108,10 +108,27 @@ export async function discoverLegacyClientMigration(input: Input, dependencies: 
   }
   const marker = readTargetInUseMarker(input);
   // 标记命中且目标仍在使用时直接跳过：不再扫描旧数据、不联网、不重复提示。
-  if (marker?.targetClientId === input.targetClientId && targetStillInUse(input)) {
-    return { candidateId: null, workspaceCount: 0 };
+  if (marker?.targetClientId === input.targetClientId) {
+    try {
+      if (targetStillInUse(input)) return { candidateId: null, workspaceCount: 0 };
+    } catch (error) {
+      // 目标结构/版本已变化但仍能读到业务数据时按“已在使用”跳过，不阻断新桌面启动。
+      const business = isTargetConflictError(error) ? detectTargetBusinessData(input) : null;
+      if (!business) throw error;
+      persistTargetInUseMarker(input, business);
+      return { candidateId: null, workspaceCount: 0 };
+    }
   }
-  const inspection = inspectTarget(input);
+  let inspection: ReturnType<typeof inspectTarget>;
+  try {
+    inspection = inspectTarget(input);
+  } catch (error) {
+    // 目标形态或版本不一致时，有业务数据即视为已在使用，跳过迁移而不是报冲突。
+    const business = isTargetConflictError(error) ? detectTargetBusinessData(input) : null;
+    if (!business) throw error;
+    persistTargetInUseMarker(input, business);
+    return { candidateId: null, workspaceCount: 0, targetInUse: business };
+  }
   if (inspection.state === 'in_use') {
     persistTargetInUseMarker(input, inspection.evidence);
     return { candidateId: null, workspaceCount: 0, targetInUse: inspection.evidence };
@@ -1963,6 +1980,38 @@ function hasDefaultWorkspaceData(input: Input): boolean {
       throw migrationError('TARGET_CONFLICT', error, { reason: 'workspace_database_unreadable' });
     }
   });
+}
+
+/** 仅识别迁移冲突，其他磁盘/身份错误继续显式失败。 */
+function isTargetConflictError(error: unknown): boolean {
+  return (error as { code?: unknown } | null)?.code === 'TARGET_CONFLICT';
+}
+
+/** 目标形态或版本不一致时仍只读探测业务数据；有数据说明新桌面已在用，迁移可跳过。 */
+function detectTargetBusinessData(input: Input): NonNullable<LegacyClientMigrationResult["targetInUse"]> | null {
+  const target = path.join(input.dataDir, 'codeflowai.db');
+  if (exists(target)) {
+    try {
+      const table = withDatabase(target, true, db => {
+        for (const name of listTables(db)) {
+          if (['meta', 'workspaces'].includes(name) || name.includes('_fts_')) continue;
+          if (name === 'local_quick_phrase_collection') {
+            // 初始化为 revision=0；用户改过集合即视为已使用。
+            const revision = (db.prepare('SELECT revision FROM local_quick_phrase_collection WHERE id=1').get() as Row | undefined)?.revision;
+            if (Number(revision) > 0) return name;
+            continue;
+          }
+          if (db.prepare(`SELECT 1 FROM ${quote(name)} LIMIT 1`).get()) return name;
+        }
+        return null;
+      });
+      if (table) return { reason: 'business_data', table };
+    } catch { /* 结构不兼容时继续检查工作区分库 */ }
+  }
+  try {
+    if (hasDefaultWorkspaceData(input)) return { reason: 'workspace_database' };
+  } catch { /* 工作区不可读时没有可确认的业务数据 */ }
+  return null;
 }
 
 /** 标记命中时核对目标身份和结构；应用库消失时检查仍在磁盘上的业务证据。 */
