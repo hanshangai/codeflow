@@ -127,7 +127,7 @@ function lineClass(line: string): string {
   <details class="msg msg--tool msg--collapsible">
     <summary class="msg__summary-row">
       <div class="msg__summary-left">
-        <span class="msg__role">{{ isKnowledgeRecord ? '规格' : isTodoListToolItem ? '任务' : '工具' }}</span>
+        <span class="msg__role">{{ isKnowledgeRecord ? '规格' : isTodoListToolItem ? '任务' : '工具调用' }}</span>
         <span v-if="!isTodoListToolItem" class="msg__title" style="margin: 0">{{ item.title }}</span>
         <span v-if="summaryPreview" class="msg__summary-preview">{{ summaryPreview }}</span>
       </div>

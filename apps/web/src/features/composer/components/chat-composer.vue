@@ -4153,7 +4153,8 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
                       <span v-else class="composer__ctx-value">{{ formatTokens(effectiveContextWindow) }}</span>
                     </div>
                     <div v-if="baseContextWindowHint" class="composer__ctx-bound">
-                      {{ baseContextWindowHint }}<template v-if="contextWindowTier === 'extended'"> 扩展档超过基础窗口的请求按长上下文计费。</template>
+                      <template v-if="contextWindowTier === 'extended'">超过标准档窗口的请求按长上下文计费，费用约 2 倍。</template>
+                      <template v-else>{{ baseContextWindowHint }}</template>
                     </div>
                   </div>
                 </div>
