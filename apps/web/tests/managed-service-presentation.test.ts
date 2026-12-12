@@ -80,7 +80,7 @@ test("工具栏折叠时不再展示失败数，紧凑面板展开仍保留失�
   assert.doesNotMatch(chip, /<a-badge/u);
   assert.match(chip, /aria-label="切换进程"/u);
   const header = source.slice(source.indexOf('class="fc-bar__header"'), source.indexOf('<template v-if="props.expanded">'));
-  assert.match(header, /<a-badge v-if="failedCount && !isToolbarMode" :count="failedCount" size="small"\s/u);
+  assert.match(header, /<a-badge v-if="failedCount && !isToolbarMode && props\.expanded" :count="failedCount" size="small"\s/u);
 });
 
 test("正常退出、停止和运行状态保留原有文案", () => {

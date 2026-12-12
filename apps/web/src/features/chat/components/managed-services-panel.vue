@@ -172,7 +172,7 @@ onBeforeUnmount(() => {
         <span class="fc-bar__title">进程</span>
         <span class="fc-bar__summary">{{ headerSummary }}</span>
         <span class="fc-bar__count">{{ activeCount }}</span>
-        <a-badge v-if="failedCount && !isToolbarMode" :count="failedCount" size="small" :title="`失败 ${failedCount} 个`" />
+        <a-badge v-if="failedCount && !isToolbarMode && props.expanded" :count="failedCount" size="small" :title="`失败 ${failedCount} 个`" />
         <span class="fc-bar__toggle"><CaretDownOutlined v-if="props.expanded" /><CaretUpOutlined v-else /></span>
       </div>
 
