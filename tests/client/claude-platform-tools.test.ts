@@ -101,6 +101,60 @@ test("isClaudePlatformToolName accepts raw and Claude MCP-prefixed tool names", 
   assert.equal(isClaudePlatformToolName("Bash", toolNames), false);
 });
 
+test("Claude 进程管理使用独立 MCP 名称并转发原平台工具 ID", async () => {
+  const registry = createToolRegistry();
+  registry.tools.push({ ...registry.tools[0]!, toolId: "runtime.manageBackgroundService" as any });
+  const calls: unknown[] = [];
+  const bridge = await createClaudePlatformToolBridge({
+    toolRegistry: registry,
+    accessMode: "current",
+    executeHostTool: async (input) => {
+      calls.push(input);
+      return { ok: true };
+    },
+    onFatalError(error) { throw error; },
+  });
+  assert.ok(bridge);
+  try {
+    assert.equal(bridge.isPlatformToolName("mcp__codeflow__manageBackgroundService"), true);
+    assert.equal(bridge.isPlatformToolName("mcp__codeflow__aidt_runtime_submitNodeResult"), false);
+    assert.equal(bridge.isPlatformToolName("mcp__aidt_runtime__aidt_runtime_submitNodeResult"), true);
+    const config = JSON.parse(fs.readFileSync(bridge.mcpConfigPath, "utf8"));
+    const processEnv = config.mcpServers.codeflow.env;
+    const legacyEnv = config.mcpServers.aidt_runtime.env;
+    const readNames = (filename: string) => JSON.parse(fs.readFileSync(filename, "utf8")).tools.map((tool: { name: string }) => tool.name);
+    assert.deepEqual(readNames(processEnv.CODEFLOWAI_PLATFORM_TOOLS_REGISTRY_PATH), ["manageBackgroundService"]);
+    assert.deepEqual(readNames(legacyEnv.CODEFLOWAI_PLATFORM_TOOLS_REGISTRY_PATH), ["aidt_runtime_submitNodeResult", "aidt_runtime_submitNodeResult_2"]);
+
+    const legacyReady = await fetch(`${legacyEnv.CODEFLOWAI_PLATFORM_TOOLS_BRIDGE_URL}/ready`, {
+      method: "POST", headers: { authorization: `Bearer ${legacyEnv.CODEFLOWAI_PLATFORM_TOOLS_BRIDGE_TOKEN}` },
+    });
+    assert.equal(legacyReady.ok, true);
+    await assert.rejects(bridge.waitUntilReady(20), /初始化确认超时/);
+    const processReady = await fetch(`${processEnv.CODEFLOWAI_PLATFORM_TOOLS_BRIDGE_URL}/ready`, {
+      method: "POST", headers: { authorization: `Bearer ${processEnv.CODEFLOWAI_PLATFORM_TOOLS_BRIDGE_TOKEN}` },
+    });
+    assert.equal(processReady.ok, true);
+    await bridge.waitUntilReady(1_000);
+
+    const headers = { authorization: `Bearer ${processEnv.CODEFLOWAI_PLATFORM_TOOLS_BRIDGE_TOKEN}`, "content-type": "application/json" };
+    bridge.setExecutionEnabled(true);
+    const response = await fetch(`${processEnv.CODEFLOWAI_PLATFORM_TOOLS_BRIDGE_URL}/call`, {
+      method: "POST", headers,
+      body: JSON.stringify({ name: "manageBackgroundService", arguments: { action: "status" } }),
+    });
+    assert.equal(response.ok, true);
+    assert.deepEqual(await response.json(), { ok: true });
+    const wrongServer = await fetch(`${processEnv.CODEFLOWAI_PLATFORM_TOOLS_BRIDGE_URL}/call`, {
+      method: "POST", headers, body: JSON.stringify({ name: "aidt_runtime_submitNodeResult" }),
+    });
+    assert.equal((await wrongServer.json()).code, "TOOL_NOT_FOUND");
+    assert.deepEqual(calls, [{ toolId: "runtime.manageBackgroundService", toolInput: { action: "status" }, accessMode: "current" }]);
+  } finally {
+    await bridge.dispose();
+  }
+});
+
 test("Claude platform MCP server forwards tool calls to executeHostTool bridge", async () => {
   const calls: unknown[] = [];
   const bridge = await createClaudePlatformToolBridge({
@@ -118,7 +172,6 @@ test("Claude platform MCP server forwards tool calls to executeHostTool bridge",
     },
   });
   assert.ok(bridge);
-
   const config = JSON.parse(fs.readFileSync(bridge.mcpConfigPath, "utf8"));
   const serverConfig = config.mcpServers[CLAUDE_PLATFORM_MCP_SERVER_NAME];
   const child = spawn(serverConfig.command, serverConfig.args, {
@@ -141,6 +194,10 @@ test("Claude platform MCP server forwards tool calls to executeHostTool bridge",
       method: "initialize",
       params: { protocolVersion: "2025-06-18" },
     }) + "\n");
+    await waitForResponses(responses, 1);
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+    await bridge.waitUntilReady(3_000);
+    bridge.setExecutionEnabled(true);
     child.stdin.write(JSON.stringify({
       jsonrpc: "2.0",
       id: 2,
@@ -191,6 +248,7 @@ test("Claude platform bridge trips after five consecutive tool failures", async 
     },
   });
   assert.ok(bridge);
+  bridge.setExecutionEnabled(true);
 
   const config = JSON.parse(fs.readFileSync(bridge.mcpConfigPath, "utf8"));
   const serverConfig = config.mcpServers[CLAUDE_PLATFORM_MCP_SERVER_NAME];
@@ -249,6 +307,7 @@ test("Claude platform bridge resets failure count when the failed call changes",
     },
   });
   assert.ok(bridge);
+  bridge.setExecutionEnabled(true);
 
   const config = JSON.parse(fs.readFileSync(bridge.mcpConfigPath, "utf8"));
   const serverConfig = config.mcpServers[CLAUDE_PLATFORM_MCP_SERVER_NAME];

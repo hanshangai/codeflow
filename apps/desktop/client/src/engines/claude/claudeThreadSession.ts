@@ -47,7 +47,6 @@ import {
   type ClaudeControlMode,
 } from "./claudeApproval.js";
 import {
-  CLAUDE_PLATFORM_MCP_SERVER_NAME,
   createClaudePlatformToolBridge,
   isClaudePlatformToolName,
   type ClaudePlatformToolBridge,
@@ -1501,7 +1500,7 @@ export class ClaudeThreadSession implements ThreadEngineSession {
         ]);
         if (platformToolBridge) {
           const deadline = Date.now() + STARTUP_TIMEOUT_MS;
-          let server: any;
+          let serverStates: Array<{ name: string; status: string; missing: string[] }>;
           do {
             const status = await Promise.race([
               requestControl("mcp_status", Math.max(1, deadline - Date.now())),
@@ -1509,14 +1508,17 @@ export class ClaudeThreadSession implements ThreadEngineSession {
               childFacts.close.then(() => { throw new Error("Claude 在 MCP 预检期间退出。"); }),
             ]);
             const servers = Array.isArray(status.mcpServers) ? status.mcpServers : [];
-            server = servers.find((item: any) => String(item?.name ?? "") === CLAUDE_PLATFORM_MCP_SERVER_NAME);
-            if (server?.status !== "pending") break;
+            serverStates = Array.from(platformToolBridge.toolNamesByServer, ([name, names]) => {
+              const server = servers.find((item: any) => item?.name === name);
+              const available = new Set((Array.isArray(server?.tools) ? server.tools : []).map((tool: any) => String(tool?.name ?? "")));
+              return { name, status: String(server?.status ?? "missing"), missing: names.filter(tool => !available.has(tool)) };
+            });
+            if (!serverStates.some(server => server.status === "pending")) break;
             await new Promise(resolve => setTimeout(resolve, Math.min(100, Math.max(1, deadline - Date.now()))));
           } while (Date.now() < deadline);
-          const available = new Set((Array.isArray(server?.tools) ? server.tools : []).map((tool: any) => String(tool?.name ?? "")));
-          const missing = platformToolBridge.toolNames.filter(name => !available.has(name));
-          if (server?.status !== "connected" || missing.length) {
-            throw new Error(`Claude MCP 工具未就绪：status=${String(server?.status ?? "missing")}, missing=${missing.join(",")}`);
+          const unavailable = serverStates.find(server => server.status !== "connected" || server.missing.length);
+          if (unavailable) {
+            throw new Error(`Claude MCP 工具未就绪：server=${unavailable.name}, status=${unavailable.status}, missing=${unavailable.missing.join(",")}`);
           }
           await platformToolBridge.waitUntilReady(Math.max(1, deadline - Date.now()));
           platformToolBridge.setExecutionEnabled(true);

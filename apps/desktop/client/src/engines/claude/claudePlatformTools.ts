@@ -7,9 +7,12 @@ import path from "node:path";
 
 import type { AccessMode, ExecutableToolRegistry } from "@codeflowai/shared";
 
+import { MANAGED_SERVICE_TOOL_ID } from "../../orchestration/managedServiceRuntime.js";
 import { clearPlatformToolFailureCounts, isNonBlockingSpecificationToolFailure, platformToolFailureKey, type HostToolExecutionResult, type HostToolExecutor } from "../threadSession.js";
 
 export const CLAUDE_PLATFORM_MCP_SERVER_NAME = "aidt_runtime";
+const MANAGED_SERVICE_MCP_SERVER_NAME = "codeflow";
+const MANAGED_SERVICE_MCP_TOOL_NAME = "manageBackgroundService";
 
 type ClaudePlatformToolSpec = {
   toolId: string;
@@ -22,6 +25,7 @@ export type ClaudePlatformToolBridge = {
   mcpConfigPath: string;
   mcpServers: Record<string, unknown>;
   toolNames: string[];
+  toolNamesByServer: ReadonlyMap<string, readonly string[]>;
   waitUntilReady: (timeoutMs: number) => Promise<void>;
   setExecutionEnabled: (enabled: boolean) => void;
   isPlatformToolName: (name: string) => boolean;
@@ -95,7 +99,7 @@ export function buildClaudePlatformToolNameByToolId(
 }
 
 /**
- * 启动本 turn 专用 bridge；MCP 使用当前可执行文件时显式保留 Electron Node 模式。
+ * 按 MCP 服务器注册工具，共用本轮的执行 bridge。
  */
 export async function createClaudePlatformToolBridge(opts: {
   toolRegistry: ExecutableToolRegistry | null | undefined;
@@ -110,23 +114,31 @@ export async function createClaudePlatformToolBridge(opts: {
   }
 
   const scriptPath = resolveClaudePlatformToolMcpServerScriptPath();
+  const specsByServer = new Map<string, ClaudePlatformToolSpec[]>();
+  for (const spec of toolSpecs) {
+    const serverName = getClaudePlatformMcpServerName(spec.name);
+    const specs = specsByServer.get(serverName) ?? [];
+    specs.push(spec);
+    specsByServer.set(serverName, specs);
+  }
+  const servers = Array.from(specsByServer, ([name, specs]) => ({
+    name, specs, token: crypto.randomBytes(24).toString("hex"),
+  }));
   const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "codeflowai-claude-platform-tools-"));
-  const registryPath = path.join(tmpDir, "registry.json");
   const configPath = path.join(tmpDir, "mcp.json");
-  const token = crypto.randomBytes(24).toString("hex");
   const bridge = new PlatformToolHttpBridge({
-    toolSpecs,
+    specsByToken: new Map(servers.map(({ token, specs }) => [token, specs])),
     executeHostTool: opts.executeHostTool,
     accessMode: opts.accessMode,
-    token,
     onFatalError: opts.onFatalError,
   });
-  let mcpServers: Record<string, unknown>;
+  const mcpServers: Record<string, unknown> = {};
 
   try {
     const bridgeUrl = await bridge.listen();
-    mcpServers = {
-      [CLAUDE_PLATFORM_MCP_SERVER_NAME]: {
+    for (const { name, specs, token } of servers) {
+      const registryPath = path.join(tmpDir, `${name}-registry.json`);
+      mcpServers[name] = {
         command: process.execPath,
         args: [scriptPath],
         env: {
@@ -135,9 +147,9 @@ export async function createClaudePlatformToolBridge(opts: {
           CODEFLOWAI_PLATFORM_TOOLS_BRIDGE_URL: bridgeUrl,
           CODEFLOWAI_PLATFORM_TOOLS_BRIDGE_TOKEN: token,
         },
-      },
-    };
-    await fsp.writeFile(registryPath, JSON.stringify({ tools: toolSpecs }, null, 2), "utf8");
+      };
+      await fsp.writeFile(registryPath, JSON.stringify({ tools: specs }, null, 2), "utf8");
+    }
     await fsp.writeFile(configPath, JSON.stringify({
       mcpServers,
     }, null, 2), "utf8");
@@ -164,6 +176,7 @@ export async function createClaudePlatformToolBridge(opts: {
     mcpConfigPath: configPath,
     mcpServers,
     toolNames,
+    toolNamesByServer: new Map(servers.map(({ name, specs }) => [name, specs.map(spec => spec.name)])),
     waitUntilReady: (timeoutMs) => bridge.waitUntilReady(timeoutMs),
     setExecutionEnabled: (enabled) => bridge.setExecutionEnabled(enabled),
     isPlatformToolName: (name: string) => isClaudePlatformToolName(name, toolNames),
@@ -187,14 +200,14 @@ export function isClaudePlatformToolName(name: string, toolNames: Iterable<strin
     const safeName = normalizeToolName(toolName);
     if (!safeName) continue;
     if (normalized === safeName) return true;
-    if (normalized === normalizeToolName(`mcp__${CLAUDE_PLATFORM_MCP_SERVER_NAME}__${safeName}`)) return true;
+    if (normalized === `mcp__${getClaudePlatformMcpServerName(safeName)}__${safeName}`) return true;
   }
   return false;
 }
 
 class PlatformToolHttpBridge {
   private server: http.Server | null = null;
-  private readonly toolIdByName: Map<string, string>;
+  private readonly pendingTokens: Set<string>;
   private readonly failureCounts = new Map<string, number>();
   private fatal = false;
   private executionEnabled = false;
@@ -203,14 +216,13 @@ class PlatformToolHttpBridge {
 
   constructor(
     private readonly opts: {
-      toolSpecs: ClaudePlatformToolSpec[];
+      specsByToken: ReadonlyMap<string, readonly ClaudePlatformToolSpec[]>;
       executeHostTool: HostToolExecutor;
       accessMode: AccessMode;
-      token: string;
       onFatalError: (error: Error) => void;
     },
   ) {
-    this.toolIdByName = new Map(opts.toolSpecs.map((tool) => [tool.name, tool.toolId]));
+    this.pendingTokens = new Set(opts.specsByToken.keys());
   }
 
   /**
@@ -269,7 +281,7 @@ class PlatformToolHttpBridge {
     });
   }
 
-  /** Waits for the configured MCP child to acknowledge initialization. */
+  /** 等待所有已注册的 MCP 子进程确认初始化。 */
   waitUntilReady(timeoutMs: number): Promise<void> {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error("Claude 平台工具 MCP bridge 初始化确认超时。")), timeoutMs);
@@ -282,25 +294,24 @@ class PlatformToolHttpBridge {
     this.executionEnabled = enabled;
   }
 
+  /** 用各 MCP 子进程的令牌验证就绪回执和工具调用范围。 */
   private async handleRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
-    if (req.method === "POST" && req.url === "/ready") {
-      const auth = String(req.headers.authorization ?? "").trim();
-      if (auth !== `Bearer ${this.opts.token}`) {
-        writeJson(res, 401, { ok: false, message: "unauthorized", code: "UNAUTHORIZED" });
-        return;
-      }
-      this.readyResolve();
-      writeJson(res, 200, { ok: true });
-      return;
-    }
-    if (req.method !== "POST" || req.url !== "/call") {
+    if (req.method !== "POST" || (req.url !== "/call" && req.url !== "/ready")) {
       writeJson(res, 404, { ok: false, message: "not found", code: "NOT_FOUND" });
       return;
     }
     const auth = String(req.headers.authorization ?? "").trim();
-    const token = auth.startsWith("Bearer ") ? auth.slice("Bearer ".length).trim() : String(req.headers["x-codeflowai-token"] ?? "").trim();
-    if (token !== this.opts.token) {
+    const token = auth.startsWith("Bearer ") ? auth.slice("Bearer ".length).trim()
+      : req.url === "/call" ? String(req.headers["x-codeflowai-token"] ?? "").trim() : "";
+    const tools = this.opts.specsByToken.get(token);
+    if (!tools) {
       writeJson(res, 401, { ok: false, message: "unauthorized", code: "UNAUTHORIZED" });
+      return;
+    }
+    if (req.url === "/ready") {
+      this.pendingTokens.delete(token);
+      if (!this.pendingTokens.size) this.readyResolve();
+      writeJson(res, 200, { ok: true });
       return;
     }
 
@@ -316,17 +327,18 @@ class PlatformToolHttpBridge {
       return;
     }
 
-    const result = await this.callTool(body);
+    const result = await this.callTool(body, tools);
     writeJson(res, 200, result);
   }
 
-  private async callTool(body: BridgeRequestBody): Promise<HostToolExecutionResult> {
+  /** 将当前服务器公开的工具名还原成平台工具 ID。 */
+  private async callTool(body: BridgeRequestBody, tools: readonly ClaudePlatformToolSpec[]): Promise<HostToolExecutionResult> {
     if (!this.executionEnabled) {
       return { ok: false, code: "PLATFORM_TOOL_NOT_READY", message: "本轮平台工具尚未通过引擎就绪校验。" };
     }
     const toolName = String(body.name ?? "").trim();
-    const toolId = this.toolIdByName.get(toolName) ?? "";
-    if (!toolId) {
+    const tool = tools.find(spec => spec.name === toolName);
+    if (!tool) {
       return {
         ok: false,
         message: `当前回合未注册 Claude 平台工具：${toolName || "<empty>"}`,
@@ -336,14 +348,14 @@ class PlatformToolHttpBridge {
 
     try {
       const result = await this.opts.executeHostTool({
-        toolId,
+        toolId: tool.toolId,
         toolInput: body.arguments,
         accessMode: this.opts.accessMode,
       });
       if (result.ok) {
-        clearPlatformToolFailureCounts(this.failureCounts, toolId);
+        clearPlatformToolFailureCounts(this.failureCounts, tool.toolId);
       } else {
-        this.recordFailure(toolId, body.arguments, result);
+        this.recordFailure(tool, body.arguments, result);
       }
       return result;
     } catch (error) {
@@ -352,33 +364,32 @@ class PlatformToolHttpBridge {
         message: error instanceof Error ? error.message : String(error),
         code: "TOOL_EXECUTION_FAILED",
       };
-      this.recordFailure(toolId, body.arguments, result);
+      this.recordFailure(tool, body.arguments, result);
       return result;
     }
   }
 
   /** 记录平台工具失败；知识读取上限直接终止当前 turn，不进入通用重试。 */
   private recordFailure(
-    toolId: string,
+    tool: ClaudePlatformToolSpec,
     toolInput: unknown,
     result: Extract<HostToolExecutionResult, { ok: false }>,
   ): void {
-    if (isNonBlockingSpecificationToolFailure(toolId, result.code)) return;
-    const displayName = this.opts.toolSpecs.find((tool) => tool.toolId === toolId)?.name ?? toolId;
+    if (isNonBlockingSpecificationToolFailure(tool.toolId, result.code)) return;
     if (result.code === "KNOWLEDGE_ASSET_READ_LIMIT_REACHED") {
       if (this.fatal) return;
       this.fatal = true;
-      this.opts.onFatalError(createPlatformToolReadLimitError(displayName, result.message));
+      this.opts.onFatalError(createPlatformToolReadLimitError(tool.name, result.message));
       return;
     }
-    const failureKey = platformToolFailureKey(toolId, toolInput, result);
+    const failureKey = platformToolFailureKey(tool.toolId, toolInput, result);
     const failureCount = (this.failureCounts.get(failureKey) ?? 0) + 1;
     this.failureCounts.set(failureKey, failureCount);
     if (failureCount < PLATFORM_TOOL_FAILURE_RETRY_LIMIT || this.fatal) return;
     this.failureCounts.delete(failureKey);
     this.fatal = true;
     this.opts.onFatalError(createPlatformToolRetryExhaustedError(
-      displayName,
+      tool.name,
       failureCount,
       result.message,
       result.code ?? null,
@@ -448,7 +459,9 @@ function buildClaudePlatformToolDescription(tool: ExecutableToolRegistry["tools"
   return lines.join("\n");
 }
 
+/** 为进程管理和其他平台工具生成各自的 MCP 工具名。 */
 function sanitizeClaudePlatformToolName(toolId: string): string {
+  if (toolId === MANAGED_SERVICE_TOOL_ID) return MANAGED_SERVICE_MCP_TOOL_NAME;
   const normalized = String(toolId ?? "")
     .trim()
     .replace(/[^a-zA-Z0-9_-]+/g, "_")
@@ -459,6 +472,11 @@ function sanitizeClaudePlatformToolName(toolId: string): string {
     return `${CLAUDE_PLATFORM_TOOL_NAME_FALLBACK}_${withPrefix}`;
   }
   return withPrefix;
+}
+
+/** 返回 MCP 工具名所在的服务器，用于注册和识别调用。 */
+function getClaudePlatformMcpServerName(toolName: string): string {
+  return toolName === MANAGED_SERVICE_MCP_TOOL_NAME ? MANAGED_SERVICE_MCP_SERVER_NAME : CLAUDE_PLATFORM_MCP_SERVER_NAME;
 }
 
 /** 解析平台工具 schema；无 schema 时给默认 object，非法 JSON 则显式失败。 */

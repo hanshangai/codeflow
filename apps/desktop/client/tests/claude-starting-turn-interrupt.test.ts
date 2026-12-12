@@ -14,8 +14,41 @@ import { initializeLocalEngineModelCatalog, resetEngineModelCatalogRuntimeForTes
 import type { SendMessageInput } from "../src/engines/threadSession.js";
 
 /** 生成可应答 initialize/mcp_status 的隔离 Claude 测试子进程。 */
-function createPreflightProviderCode(setup: { url: string; token: string; tools: string[] } | null, ready: boolean, sessionId: string): string {
-  return String.raw`let buffer='';const setup=${JSON.stringify(setup)};const ready=${JSON.stringify(ready)};const sessionId=${JSON.stringify(sessionId)};process.stdin.on('data',chunk=>{buffer+=chunk;let i;while((i=buffer.indexOf('\n'))>=0){const m=JSON.parse(buffer.slice(0,i));buffer=buffer.slice(i+1);if(m.type==='control_request'){const response=m.request.subtype==='mcp_status'?{mcpServers:setup?[{name:'aidt_runtime',status:ready?'connected':'failed',tools:setup.tools.map(name=>({name}))}]:[]}:{};process.stdout.write(JSON.stringify({type:'control_response',response:{subtype:'success',request_id:m.request_id,response}})+'\n');}else if(m.type==='user'){process.stdout.write(JSON.stringify({type:'system',subtype:'init',session_id:sessionId})+'\n');process.stdout.write(JSON.stringify({type:'result',subtype:'success',is_error:false,result:'ok'})+'\n');process.stdin.end();}}});if(setup)fetch(setup.url+'/ready',{method:'POST',headers:{authorization:'Bearer '+setup.token}}).catch(error=>{throw error});`;
+function createPreflightProviderCode(servers: Array<{ name: string; url: string; token: string; tools: string[] }>, ready: boolean, sessionId: string): string {
+  return String.raw`
+    let buffer = '';
+    const servers = ${JSON.stringify(servers)};
+    const sessionId = ${JSON.stringify(sessionId)};
+    const ready = ${JSON.stringify(ready)};
+    const emit = event => process.stdout.write(JSON.stringify(event) + '\n');
+    process.stdin.on('data', chunk => {
+      buffer += chunk;
+      let i;
+      while ((i = buffer.indexOf('\n')) >= 0) {
+        const m = JSON.parse(buffer.slice(0, i));
+        buffer = buffer.slice(i + 1);
+        if (m.type === 'control_request') {
+          const response = m.request.subtype === 'mcp_status' ? {
+            mcpServers: servers.map(server => ({
+              name: server.name,
+              status: ready || server.name !== 'codeflow' ? 'connected' : 'failed',
+              tools: server.tools.map(name => ({ name })),
+            })),
+          } : {};
+          emit({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response } });
+        } else if (m.type === 'user') {
+          emit({ type: 'system', subtype: 'init', session_id: sessionId });
+          emit({ type: 'result', subtype: 'success', is_error: false, result: 'ok' });
+          process.stdin.end();
+        }
+      }
+    });
+    for (const server of servers) {
+      fetch(server.url + '/ready', { method: 'POST', headers: { authorization: 'Bearer ' + server.token } }).then(response => {
+        if (!response.ok) throw new Error('MCP readiness rejected: ' + response.status);
+      });
+    }
+  `;
 }
 
 /** 在真实准备边界插入门闩；provider 只运行测试拥有的 Node 进程。 */
@@ -86,14 +119,16 @@ async function fixture(t: test.TestContext, stage: "prompt" | "bridge" | "stdin"
       return spawn(command, args, options);
     }
     spawns++;
-    let preflightSetup: { url: string; token: string; tools: string[] } | null = null;
+    const preflightServers: Parameters<typeof createPreflightProviderCode>[0] = [];
     if (providerOptions.preflight) {
       const configIndex = args.indexOf("--mcp-config");
       if (configIndex >= 0) {
         const config = JSON.parse(fs.readFileSync(String(args[configIndex + 1]), "utf8"));
-        const server = config.mcpServers.aidt_runtime;
-        const registry = JSON.parse(fs.readFileSync(server.env.CODEFLOWAI_PLATFORM_TOOLS_REGISTRY_PATH, "utf8"));
-        preflightSetup = { url: server.env.CODEFLOWAI_PLATFORM_TOOLS_BRIDGE_URL, token: server.env.CODEFLOWAI_PLATFORM_TOOLS_BRIDGE_TOKEN, tools: registry.tools.map((tool: any) => tool.name) };
+        for (const [name, server] of Object.entries<{ env: Record<string, string> }>(config.mcpServers)) {
+          const registry = JSON.parse(fs.readFileSync(server.env.CODEFLOWAI_PLATFORM_TOOLS_REGISTRY_PATH!, "utf8"));
+          preflightServers.push({ name, url: server.env.CODEFLOWAI_PLATFORM_TOOLS_BRIDGE_URL!,
+            token: server.env.CODEFLOWAI_PLATFORM_TOOLS_BRIDGE_TOKEN!, tools: registry.tools.map((tool: { name: string }) => tool.name) });
+        }
       }
     }
     const providerCode = providerOptions.backgroundShell ? String.raw`
@@ -108,7 +143,7 @@ async function fixture(t: test.TestContext, stage: "prompt" | "bridge" | "stdin"
       });
       setInterval(() => {}, 1000);
     ` : providerOptions.preflight
-      ? createPreflightProviderCode(preflightSetup, providerOptions.mcpReady !== false, providerOptions.actualSessionId ?? providerOptions.initialSessionId ?? "new-session")
+      ? createPreflightProviderCode(preflightServers, providerOptions.mcpReady !== false, providerOptions.actualSessionId ?? providerOptions.initialSessionId ?? "new-session")
       : complete
       ? `process.stdin.once('data',()=>{process.stdout.write(JSON.stringify({type:'result',subtype:'success',is_error:false,result:'ok'})+'\\n');process.stdin.destroy();});`
       : "process.stdin.resume();setInterval(()=>{},1000)";
@@ -151,11 +186,13 @@ async function fixture(t: test.TestContext, stage: "prompt" | "bridge" | "stdin"
     hasConfiguredProviderCredentials: () => true,
     readProviderCredentials: () => ({ apiKey: "synthetic-test-key", baseUrl: "http://invalid.local" }),
   });
+  const testTool = { toolsetId: "test", toolsetName: "Test", toolId: "test", name: "Test",
+    description: "test", runtime: "node" as const, code: "", permissions: { requiresWrite: false } };
+  const tools = providerOptions.preflight ? [testTool, { ...testTool, toolId: "runtime.manageBackgroundService" }] : [testTool];
   const input: SendMessageInput = { turnId: "starting-turn", userItemId: "user", assistantItemId: "assistant", reasoningItemId: "reasoning",
     text: "synthetic", images: providerOptions.localImage ? [imagePath] : [], systemMessage: stage === "bridge" || stage === "stdin-no-prompt" ? null : "synthetic system prompt",
     monitorNativeBackgroundTasks: providerOptions.backgroundShell,
-    ...(stage === "bridge" ? { toolRegistry: { tools: [{ toolsetId: "test", toolsetName: "Test", toolId: "test", name: "Test",
-      description: "test", runtime: "node" as const, code: "", permissions: { requiresWrite: false } }] },
+    ...(stage === "bridge" ? { toolRegistry: { tools },
     executeHostTool: async () => { throw new Error("provider tool must not run"); } } : {}),
     timeoutPolicy: { mode: "legacy-turn", timeoutMs: 5_000, startupTimeoutMs: 2_000 },
   };
@@ -240,6 +277,7 @@ test("Claude 必需 MCP 失败时不写用户消息", { timeout: 12_000 }, async
   f.release();
   const result = await f.outcome;
   assert.equal(result.ok, false);
+  if (!result.ok) assert.match(String(result.error), /server=codeflow, status=failed/);
   assert.deepEqual(f.stdinWrites.map(line => JSON.parse(line).type === "control_request" ? JSON.parse(line).request.subtype : JSON.parse(line).type), ["initialize", "mcp_status"]);
   assert.equal(f.session.getSessionId(), null);
 });
