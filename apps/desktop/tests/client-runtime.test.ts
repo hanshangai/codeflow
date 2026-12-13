@@ -490,6 +490,71 @@ test("failed force termination still blocks release of the live Client", async t
   child.emit("exit", 0, null);
 });
 
+test("a confirmed force retry can stop the same live Client after a failed attempt", async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "codeflow-force-retry-"));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const child = new FakeChild(false);
+  let attempts = 0;
+  const runtime = createClientRuntime({ entry: "fixture.cjs", dataDir, spawn: () => child,
+    forceKill: async target => {
+      assert.equal(target, child);
+      if (++attempts === 1) throw new Error("FORCE_TERMINATION_DENIED");
+      child.emit("exit", 0, null);
+    } });
+  await runtime.start();
+  await assert.rejects(runtime.drain(1, { force: true }), /CLIENT_FORCE_STOP_FAILED/);
+  await runtime.drain(1, { force: true });
+  assert.equal(attempts, 2);
+  assert.equal(runtime.snapshot().status, "stopped");
+});
+
+test("ordinary exit rechecks the tree after a failed force stop and late root close", async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "codeflow-force-recheck-"));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const child = Object.assign(new FakeChild(false), { pid: 4321 });
+  let attempts = 0, checks = 0;
+  const runtime = createClientRuntime({ entry: "fixture.cjs", dataDir, spawn: () => child,
+    forceKill: async () => { attempts++; throw new Error("FORCE_TERMINATION_DENIED"); },
+    confirmExitedTree: async pid => {
+      assert.equal(pid, child.pid);
+      if (++checks === 1) throw Object.assign(new Error("CLIENT_EXIT_TREE_REMAINS"), { code: "CLIENT_EXIT_TREE_REMAINS" });
+    } });
+  await runtime.start();
+  let firstFailure: unknown;
+  await assert.rejects(runtime.drain(1, { force: true }), error => {
+    firstFailure = error;
+    return (error as { code?: string }).code === "CLIENT_FORCE_STOP_FAILED";
+  });
+  child.emit("exit", 0, null);
+  const options = { force: false, allowClosedFailure: (error: Error) => { assert.equal(error, firstFailure); return true; } };
+  await assert.rejects(runtime.drain(1, options), { code: "CLIENT_EXIT_TREE_UNCONFIRMED" });
+  await assert.rejects(runtime.drain(1, { force: false, allowClosedFailure: () => false }), error => error === firstFailure);
+  await runtime.drain(1, options);
+  assert.equal(attempts, 1);
+  assert.equal(checks, 3);
+  assert.equal(runtime.snapshot().status, "stopped");
+});
+
+test("ordinary exit rechecks a previously reported nonzero Client exit before allowing the shell to quit", async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "codeflow-closed-exit-recheck-"));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const child = Object.assign(new FakeChild(false), { pid: 4321 });
+  let checks = 0;
+  const runtime = createClientRuntime({ entry: "fixture.cjs", dataDir, spawn: () => child,
+    confirmExitedTree: async () => {
+      if (++checks === 1) throw Object.assign(new Error("CLIENT_EXIT_TREE_REMAINS"), { code: "CLIENT_EXIT_TREE_REMAINS" });
+    } });
+  await runtime.start();
+  const closing = assert.rejects(runtime.drain(1_000), /CLIENT_EXIT_7/u);
+  child.emit("exit", 7, null);
+  await closing;
+  const options = { force: false, allowClosedFailure: () => false };
+  await assert.rejects(runtime.drain(1_000, options), { code: "CLIENT_EXIT_TREE_UNCONFIRMED" });
+  await assert.rejects(runtime.drain(1_000, options), /CLIENT_EXIT_7/u);
+  await runtime.drain(1_000, { ...options, allowClosedFailure: () => true });
+  assert.equal(checks, 3);
+});
+
 test("a Client that already exited waits for close without targeting its old PID", async t => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "codeflow-late-close-"));
   t.after(() => fs.rm(dataDir, { recursive: true, force: true }));

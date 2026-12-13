@@ -3304,12 +3304,12 @@ async function main(options?: { apiKeyOverride?: unknown }) {
       finally { if (timer !== undefined) clearTimeout(timer); }
     };
 
-    /** 执行异步关闭步骤；每步受关闭总预算限制，失败进入统一 cleanupErrors 并阻止成功退出码。 */
-    const runAsyncCleanupStep = async (step: string, action: () => Promise<void>): Promise<void> => {
+    /** 异步清理共享总预算，失败回执可以使用独立预算。 */
+    const runAsyncCleanupStep = async (step: string, action: () => Promise<void>, timeoutMs?: number): Promise<void> => {
       const startedAt = Date.now();
       try {
         await runClientAsyncCleanupStep(async () => {
-          try { await withShutdownTimeout(step, action); }
+          try { await withShutdownTimeout(step, action, timeoutMs); }
           catch (error) { resourcesDrained = false; throw error; }
         }, (phase, error) => logClientStep(phase === "fail" ? "error" : "info", `shutdown.${step}`, phase,
           `shutdown ${step} ${phase}`, { target: { clientId: config.clientId }, requestId: `shutdown:${process.pid}`, reason, durationMs: Date.now() - startedAt,
@@ -3389,11 +3389,11 @@ async function main(options?: { apiKeyOverride?: unknown }) {
       requestedExitCode: exitCode,
       failedSteps: cleanupErrors.map(failure => failure.step),
     }));
-    // 保留父链供宿主核验进程，先通知已知失败。
-    if (reason === "desktop_exit" && desktopLifecycle && process.connected && !resourcesDrained) {
-      await runAsyncCleanupStep("report_failure", () => withShutdownTimeout("report_failure",
-        () => desktopLifecycle!.reportShutdownFailure(cleanupErrors[0]!.step), 1000));
-      await new Promise<void>(resolve => {
+    // 已知收尾失败先上报；只有资源尚未确认释放才保留父链供宿主终止进程树。
+    if (reason === "desktop_exit" && desktopLifecycle && process.connected && hasCleanupErrors) {
+      const keepParentChain = !resourcesDrained;
+      await runAsyncCleanupStep("report_failure", () => desktopLifecycle.reportShutdownFailure(cleanupErrors[0]!.step), 1_000);
+      if (keepParentChain) await new Promise<void>(resolve => {
         process.once("disconnect", resolve);
         // 父进程失联后不再等待其强杀；沿原失败退出结束，避免永远等待不存在的宿主。
         if (!process.connected) { process.removeListener("disconnect", resolve); resolve(); }

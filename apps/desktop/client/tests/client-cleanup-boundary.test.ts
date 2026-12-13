@@ -110,6 +110,44 @@ for (const owner of ["desktop", "migration", "pathIndex"]) {
   });
 }
 
+test("清理总预算耗尽后仍独立上报失败阶段", async () => {
+  let now = 0;
+  const phases: string[] = [];
+  const f = shutdownFixture("none", dependencies => {
+    dependencies.Date = { now: () => now };
+    const parent = dependencies.process;
+    parent.connected = true;
+    dependencies.desktopLifecycle = {
+      async drainRequests() {},
+      async reportShutdownFailure(phase: string) {
+        phases.push(phase);
+        parent.connected = false;
+      },
+    };
+  });
+  f.dependencies.rawEventRetention.dispose = async () => { now = 25_000; throw new Error("RETENTION_STOP_FAILED"); };
+  const stopping = f.run("desktop_exit", 0);
+  await new Promise(setImmediate);
+  f.dependencies.process.connected = false;
+  f.dependencies.process.emit("disconnect");
+  assert.equal(await stopping, 1);
+  assert.deepEqual(phases, ["raw_event_retention_stop"]);
+});
+
+test("进程锁释放失败仍上报阶段，并按非零退出码关闭", async () => {
+  const phases: string[] = [];
+  const f = shutdownFixture("none", dependencies => {
+    dependencies.process.connected = true;
+    dependencies.desktopLifecycle = {
+      async drainRequests() {},
+      async reportShutdownFailure(phase: string) { phases.push(phase); },
+    };
+    dependencies.clientProcessLock.release = () => { throw new Error("LOCK_RELEASE_FAILED"); };
+  });
+  assert.equal(await f.run("desktop_exit", 0), 1);
+  assert.deepEqual(phases, ["process_lock_release"]);
+});
+
 test("数据库关闭失败保留进程锁，避免未退出时允许第二个writer进入", async () => {
   const f = shutdownFixture("none");
   f.dependencies.db.close = () => { throw 0; };

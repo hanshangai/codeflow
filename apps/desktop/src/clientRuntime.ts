@@ -68,6 +68,8 @@ type ClientRuntimeDeps = {
   spawn?: (file: string, args: string[], options: SpawnOptions) => ClientChild;
   /** 仅终止本实例持有的 Client 进程树；真实关闭仍由 close 事件确认。 */
   forceKill?: (child: ClientChild) => Promise<void>;
+  /** 核验已关闭 Client 仍可识别的后代，失败时保留进程所有权。 */
+  confirmExitedTree?: (pid: number) => Promise<void>;
   /** 子进程退出观察；主动停止以 expected 标记，不进入崩溃证据。 */
   onExit?: (facts: ClientExitFacts) => void;
   /** 已校验同一进程的就绪握手后通知诊断采集。 */
@@ -100,6 +102,7 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
   let child: ClientChild | null = null;
   let childExited = false;
   let exitedTreePid: number | undefined;
+  let exitedTreeFailure: Error | null = null;
   let stopping = false;
   let spawnedAt: number | null = null;
   let childClosed: Promise<void> = Promise.resolve();
@@ -197,7 +200,9 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
     const { status, requestId, health } = state;
     const uptimeMs = spawnedAt === null ? null : Math.round(performance.now() - spawnedAt);
     childExited = true;
-    if ((!stopping || code !== 0 || status === "failed") && !deps.spawn) exitedTreePid = currentChild.pid;
+    if ((!stopping || code !== 0 || status === "failed" || forceStopFailure) && (!deps.spawn || deps.confirmExitedTree)) {
+      exitedTreePid = currentChild.pid;
+    }
     detachMessages?.();
     detachMessages = null;
     const processFailure = lastFailure;
@@ -208,6 +213,8 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
       fail(errorCode, new Error(errorCode), currentChild.pid ?? null);
       if (processFailure) lastFailure = new AggregateError([processFailure, lastFailure], errorCode);
     }
+    // 复查可能跨多次 drain；保留原退出事实供最终决定是否可关闭壳。
+    if (exitedTreePid !== undefined) exitedTreeFailure = lastFailure ?? shutdownFailure;
     deps.onExit?.({ exitCode: code, signal, expected: stopping, status, requestId, wasReady: health !== null, uptimeMs,
       pid: currentChild.pid ?? null });
   };
@@ -393,29 +400,33 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
       await this.drain();
     },
 
-    /** 等待原 Client 收尾；普通退出仅在关闭核验后可接受历史停机失败。 */
+    /** 普通退出可重查已关闭的原 Client，强制重试只针对仍由本实例持有的进程。 */
     async drain(timeoutMs?: number, options?: ClientDrainOptions): Promise<void> {
       if (drainFlight) return await drainFlight;
       const checkClosedFailure = options?.allowClosedFailure;
-      const closedFailure = checkClosedFailure && (!child || childExited) ? lastFailure ?? shutdownFailure : null;
+      const closedFailure = checkClosedFailure && (!child || childExited)
+        ? forceStopFailure ?? exitedTreeFailure ?? lastFailure ?? shutdownFailure : null;
       const flight = (async (): Promise<void> => {
         if (forceTermination) await forceTermination;
-        if (forceStopFailure && (!child || childExited)) throw forceStopFailure;
+        const recheckFailedTree = forceStopFailure && (!child || childExited)
+          && exitedTreePid !== undefined && (checkClosedFailure || options?.force);
+        if (forceStopFailure && (!child || childExited) && !recheckFailedTree) throw forceStopFailure;
         stopping = true;
         const currentChild = child;
         const closed = childClosed;
         const pendingFailure = lastFailure ?? shutdownFailure;
         if (currentChild && state.status !== "failed") state = { ...state, status: "draining" };
         try {
-          if (forceStopFailure) throw forceStopFailure;
+          if (forceStopFailure && !recheckFailedTree) throw forceStopFailure;
           if (currentChild) {
             if (!childExited && shutdownFailure) throw shutdownFailure;
             await requestClientStop(currentChild, state.requestId!, timeoutMs ?? (options?.force ? EXIT_DRAIN_TIMEOUT_MS : DEFAULT_DRAIN_TIMEOUT_MS), closed,
               () => child !== currentChild || childExited, reject => { rejectShutdownWait = reject; });
           }
           const failure = lastFailure ?? shutdownFailure ?? pendingFailure;
-          if (failure && !closedFailure) raise(failure);
+          if (failure && !closedFailure && !recheckFailedTree) raise(failure);
         } catch (error) {
+          if (recheckFailedTree) throw error;
           if (options?.force) {
             const termination = (async () => {
               if (!currentChild || child !== currentChild || childExited) return;
@@ -425,6 +436,7 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
                 if ((forceError as NodeJS.ErrnoException | null)?.code !== "ESRCH" || child === currentChild && !childExited) throw forceError;
               }
             })().catch(forceError => {
+              if ((childExited || !child) && (!deps.spawn || deps.confirmExitedTree)) exitedTreePid = currentChild?.pid;
               forceStopFailure = fail("CLIENT_FORCE_STOP_FAILED", Object.assign(new AggregateError([error, forceError], "CLIENT_FORCE_STOP_FAILED"),
                 { code: "CLIENT_FORCE_STOP_FAILED" }), currentChild?.pid ?? null);
               throw forceStopFailure;
@@ -440,7 +452,7 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
                 waitForClientClose(closed, FORCE_STOP_TIMEOUT_MS),
               ]);
             } catch (forceError) {
-              stopping = false;
+              stopping = true;
               raise(forceStopFailure ?? fail("CLIENT_FORCE_STOP_FAILED", Object.assign(new AggregateError([error, forceError], "CLIENT_FORCE_STOP_FAILED"),
                 { code: "CLIENT_FORCE_STOP_FAILED" }), currentChild?.pid ?? null));
             }
@@ -486,7 +498,7 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
         };
         trace("checking");
         try {
-          await confirmExitedClientTree(pid);
+          await (deps.confirmExitedTree ?? confirmExitedClientTree)(pid);
         } catch (cause) {
           const code = "CLIENT_EXIT_TREE_UNCONFIRMED";
           const nativeError = cause as NodeJS.ErrnoException | null;
@@ -498,9 +510,16 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
           raise(fail(code, Object.assign(new AggregateError([cause], code), { code, retryable }), pid));
         }
         trace("confirmed");
-        exitedTreePid = undefined;
       }).then(() => {
         if (closedFailure && !checkClosedFailure?.(closedFailure)) throw closedFailure;
+        exitedTreePid = undefined;
+        exitedTreeFailure = null;
+        if (forceStopFailure) {
+          forceStopFailure = null;
+          lastFailure = null;
+          shutdownFailure = null;
+          state = { ...state, status: "stopped", pid: null };
+        }
       });
       drainFlight = flight;
       try { await flight; }

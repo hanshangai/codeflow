@@ -51,6 +51,8 @@ type ClientRecoveryDiagnostic = Omit<ClientRecovery, "runtime" | "facts"> & Clie
 const CLIENT_RECOVERY_DELAYS_MS = [2_000, 5_000, 15_000];
 const CLIENT_RECOVERY_STABLE_MS = 10 * 60_000;
 const CLIENT_RECOVERY_CANCELLED = new Error("DESKTOP_CLIENT_RECOVERY_CANCELLED");
+const EXIT_PREPARATION_TIMEOUT_MS = 30_000;
+export type DesktopExitPhase = "downloading" | "flushing" | "maintenance" | "recovering" | "checking" | "migration" | "client" | "force";
 
 type DesktopWindow = {
   show(): void;
@@ -81,6 +83,7 @@ export type DesktopHost = {
   onStartupStageStart?(facts: { requestId: string; stage: string }): void;
   createTray(open: () => void, exit: () => Promise<void>, checkForUpdates?: () => void, retryClient?: () => void): {
     destroy(): void; setClientRecovery?(phase: ClientRecoveryDiagnostic["phase"]): void;
+    setExitPhase?(phase: DesktopExitPhase | null): void;
   };
   /** 记录当前 Client 的恢复阶段及根因。 */
   onClientRecovery?(facts: ClientRecoveryDiagnostic): void;
@@ -210,6 +213,8 @@ export function createDesktopApplication(input: {
   let updatesSuppressed = false;
   let stoppingUpdates = false;
   let finishExitWait: (() => void) | undefined;
+  let manualDownload: AbortController | undefined;
+  let exitMigrationStop: Promise<void> | undefined;
   let updateTimer: ReturnType<typeof setTimeout> | undefined;
   let presenceTimer: ReturnType<typeof setInterval> | undefined;
   let presenceTransport: ReturnType<typeof createDesktopUpdateTransport> | undefined;
@@ -1306,8 +1311,15 @@ export function createDesktopApplication(input: {
   async function downloadDiscoveredRelease(options: ApplicationDiscoveryOptions, conditional: boolean): Promise<DownloadedRelease | null> {
     if (operation !== "idle" || !window) throw new Error("DESKTOP_OPERATION_IN_PROGRESS");
     operation = "downloading";
-    try { return conditional ? await downloadDiscoveredReleaseInternal(options, true) : await downloadDiscoveredReleaseInternal(options, false); }
-    finally { finishMaintenance(); }
+    const controller = manualDownload = new AbortController();
+    const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
+    try {
+      return conditional ? await downloadDiscoveredReleaseInternal({ ...options, signal }, true)
+        : await downloadDiscoveredReleaseInternal({ ...options, signal }, false);
+    } finally {
+      manualDownload = undefined;
+      finishMaintenance();
+    }
   }
 
   /** 内部切换不重入生命周期锁；已下载尝试继续沿原协调器、准入和回退入口。 */
@@ -1948,9 +1960,14 @@ export function createDesktopApplication(input: {
       if (operation !== "idle" || !window) throw new Error("DESKTOP_OPERATION_IN_PROGRESS");
       if (!transport || !identity) throw new Error("DESKTOP_UPDATE_UNAVAILABLE");
       operation = "downloading";
+      const controller = manualDownload = new AbortController();
+      const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
       try {
-        return await downloadReleaseInternal(options);
-      } finally { finishMaintenance(); }
+        return await downloadReleaseInternal({ ...options, signal });
+      } finally {
+        manualDownload = undefined;
+        finishMaintenance();
+      }
     },
     /** 自行发现唯一授权清单并下载；下载器完成验签前不会请求归档或写暂存。 */
     async downloadAvailableReleaseBundle(options: ApplicationDiscoveryOptions = {}): Promise<DownloadedRelease> {
@@ -2400,7 +2417,7 @@ export function createDesktopApplication(input: {
       }
       if (options?.forceAfterCleanupFailure && (options.forUpdate || restartRequested || shellOwner
         || operation !== "idle" || runtime.snapshot().status !== "failed"
-        || !["CLIENT_SHUTDOWN_CLEANUP_FAILED", "CLIENT_DRAIN_TIMEOUT"].includes(runtime.snapshot().errorCode ?? ""))) {
+        || !["CLIENT_SHUTDOWN_CLEANUP_FAILED", "CLIENT_DRAIN_TIMEOUT", "CLIENT_FORCE_STOP_FAILED"].includes(runtime.snapshot().errorCode ?? ""))) {
         throw new Error("DESKTOP_FORCE_EXIT_UNAVAILABLE");
       }
       if (options?.forUpdate && operation !== "starting") {
@@ -2411,7 +2428,24 @@ export function createDesktopApplication(input: {
       }
       const waitForMaintenance = operation === "downloading" || operation === "flushing";
       if (stoppingUpdates || (!waitForMaintenance && operation !== "idle" && operation !== "checking" && operation !== "recovering"
-        && !(operation === "starting" && (migration || window)))) throw new Error("DESKTOP_OPERATION_IN_PROGRESS");
+        && !(operation === "starting" && (migration || window)))) {
+        throw Object.assign(new Error("DESKTOP_OPERATION_IN_PROGRESS"), { code: "DESKTOP_OPERATION_IN_PROGRESS", phase: "maintenance" });
+      }
+      const maintenancePhase = operation === "downloading" ? "downloading" : "flushing";
+      const requestId = `quit:${crypto.randomUUID()}`;
+      const preparationDeadline = Date.now() + EXIT_PREPARATION_TIMEOUT_MS;
+      /** 等待原操作安全收尾，超时只结束本次退出请求。 */
+      const waitForExitPreparation = async (phase: DesktopExitPhase, pending: Promise<unknown>): Promise<void> => {
+        tray?.setExitPhase?.(phase);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([pending, new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(() => reject(Object.assign(new Error("DESKTOP_EXIT_PREPARATION_TIMEOUT"), {
+              code: "DESKTOP_EXIT_PREPARATION_TIMEOUT", phase, requestId,
+            })), Math.max(0, preparationDeadline - Date.now()));
+          })]);
+        } finally { clearTimeout(timer); }
+      };
       stoppingUpdates = true;
       recoveryStopped = true;
       cancelClientRecovery("application-exit");
@@ -2428,25 +2462,34 @@ export function createDesktopApplication(input: {
       presenceTransport = undefined;
       /** 启动取消与启动失败共享这一退出结果，清理失败不能被 STOPPED 掩盖。 */
       const closing = (async (): Promise<void> => {
+        let closedFailure: Error | undefined;
+        const upgradeConflict = Object.assign(new Error("DESKTOP_UPGRADE_REQUESTED_DURING_EXIT"), {
+          code: "DESKTOP_UPGRADE_REQUESTED_DURING_EXIT",
+        });
         try {
           if (waitForMaintenance) {
-            await new Promise<void>(resolve => { finishExitWait = resolve; });
-            finishExitWait = undefined;
+            const pending = new Promise<void>(resolve => { finishExitWait = resolve; });
+            manualDownload?.abort(updateStopReason);
+            try { await waitForExitPreparation(maintenancePhase, pending); }
+            finally { finishExitWait = undefined; }
           }
-          if (recoveryFlight) await recoveryFlight;
+          if (recoveryFlight) await waitForExitPreparation("recovering", recoveryFlight);
           if (shellOwner && shellUpdateFailure) throw shellUpdateFailure.error;
           if (updateFlight) {
             if (!switchCommitted) updateController?.abort(updateStopReason);
-            await updateSettled;
+            if (updateSettled) await waitForExitPreparation("checking", updateSettled);
             // 更新错误已在所属边界上报；普通退出只等待交接收口，不重抛历史更新失败。
             if (shellOwner && shellUpdateFailure) throw shellUpdateFailure.error;
           }
           operation = "exiting";
-          await migration?.stop();
+          if (migration) {
+            exitMigrationStop ??= migration.stop().finally(() => { exitMigrationStop = undefined; });
+            await waitForExitPreparation("migration", exitMigrationStop);
+          }
           shellOwner?.check();
           if (shellDrainedRuntime !== runtime) {
+            tray?.setExitPhase?.(options?.forceAfterCleanupFailure ? "force" : "client");
             const standalone = !options?.forUpdate && !restartRequested && !shellOwner;
-            let closedFailure: Error | undefined;
             await runtime.drain(undefined, { force: options?.forceAfterCleanupFailure === true,
               ...(options?.forceAfterCleanupFailure || standalone ? { allowClosedFailure: error => {
                 closedFailure = error;
@@ -2455,7 +2498,7 @@ export function createDesktopApplication(input: {
             if (closedFailure && upgradeRequestedDuringExit) throw closedFailure;
           }
           if (options?.forceAfterCleanupFailure && upgradeRequestedDuringExit) {
-            throw Object.assign(new Error("DESKTOP_UPGRADE_REQUESTED_DURING_EXIT"), { code: "DESKTOP_UPGRADE_REQUESTED_DURING_EXIT" });
+            throw upgradeConflict;
           }
           destroyShell();
           if (restartRequested) input.host.relaunch!();
@@ -2463,7 +2506,14 @@ export function createDesktopApplication(input: {
           shellOwner?.release();
           shellOwner = undefined;
         } catch (cause) {
-          if (!shellOwner) throw cause;
+          if (!shellOwner) {
+            // 保留原收尾错误，让主进程识别本次安装交接必须保留窗口。
+            if (upgradeRequestedDuringExit && (options?.forceAfterCleanupFailure || closedFailure)) {
+              if (cause !== upgradeConflict) upgradeConflict.cause = cause;
+              throw upgradeConflict;
+            }
+            throw cause;
+          }
           const failure = await shellOwner.recover(cause, Boolean(window));
           // 恢复端确认已归还原运行时且没有遗留执行器，解除生命周期所有权。
           const state = Object.getOwnPropertyDescriptors(failure);
@@ -2474,7 +2524,8 @@ export function createDesktopApplication(input: {
           throw reportShellFailure(failure, readReceiptErrorRequestId(failure) ?? shellUpdateFailure?.requestId ?? "unknown");
         } finally {
           stoppingUpdates = false;
-          operation = "idle";
+          if (operation === "exiting") operation = "idle";
+          tray?.setExitPhase?.(null);
           if (automaticUpdates) scheduleUpdateCheck();
         }
       })();
