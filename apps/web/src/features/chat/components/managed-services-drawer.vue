@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, shallowRef, watch } from "vue";
 import { ReloadOutlined, PoweroffOutlined } from "@ant-design/icons-vue";
 import type { ManagedServiceSnapshot } from "@codeflowai/shared";
-import { isManagedServiceFailure, managedServiceStateDescription, managedServiceStatusLabel } from "../managedServicePresentation";
+import { findManagedServiceAttempt, isManagedServiceFailure, managedServiceStateDescription, managedServiceStatusLabel } from "../managedServicePresentation";
 
 defineOptions({ name: "ManagedServicesModal" });
 
@@ -30,11 +30,12 @@ const modalWidth = computed(() =>
   typeof window !== "undefined" && window.innerWidth <= 767 ? "calc(100vw - 24px)" : 760,
 );
 
-const selectedService = computed(() => {
-  const selectedId = String(props.selectedServiceId ?? "").trim();
-  if (!props.items.length) return null;
-  return props.items.find((item) => item.serviceId === selectedId) ?? props.items[0] ?? null;
-});
+const openedAttempt = shallowRef<ManagedServiceSnapshot | null>(null);
+/** 弹窗打开时固定原进程，列表刷新和同名重试不会改变停止目标。 */
+watch(() => props.open, open => {
+  openedAttempt.value = open ? props.items.find(item => item.serviceId === props.selectedServiceId) ?? null : null;
+}, { immediate: true });
+const selectedService = computed(() => openedAttempt.value && findManagedServiceAttempt(props.items, openedAttempt.value));
 
 function canStop(item: ManagedServiceSnapshot | null): boolean {
   if (!item) return false;
@@ -153,16 +154,20 @@ function sourceLabel(item: ManagedServiceSnapshot | null): string {
         </div>
         <div class="svc-modal__fact">
           <span class="svc-modal__label">状态说明</span>
-          <span>{{ managedServiceStateDescription(selectedService) }}</span>
+          <span class="svc-modal__state">{{ managedServiceStateDescription(selectedService) }}</span>
         </div>
       </div>
     </template>
 
-    <a-empty v-else description="当前没有进程" />
+    <a-empty v-else description="该进程记录已不可用" />
   </a-modal>
 </template>
 
 <style scoped>
+.svc-modal__state {
+  overflow-wrap: anywhere;
+}
+
 .svc-modal__hero {
   display: flex;
   align-items: flex-start;

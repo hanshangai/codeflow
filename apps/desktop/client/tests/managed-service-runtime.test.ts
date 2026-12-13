@@ -8,6 +8,7 @@ import path from "node:path";
 import type { OrchestrationId, ThreadId, TurnId, WorkspaceId } from "@codeflowai/shared";
 
 import { ManagedServiceRuntime } from "../src/orchestration/managedServiceRuntime.ts";
+import { resolveManagedServiceCommand } from "../src/orchestration/managedServiceCommand.ts";
 import { openClientDb } from "../src/db/clientDb.js";
 import type { WorkspaceLogEntry } from "../src/logger.js";
 
@@ -101,11 +102,130 @@ test("停止回合会回收仍在等待就绪的服务", { timeout: 5000 }, asyn
   assert.equal(runtime.listThreadServices(ctx.threadId)[0]?.status, "stopped");
 });
 
+test("Windows 托管命令从任务 PATH 解析批处理，并保留空参数与带空格参数", { skip: process.platform !== "win32", timeout: 8000 }, async t => {
+  const runtime = createRuntime(t), tool = getBuiltinTool(runtime);
+  const ctx = { ...runtimeContext(runtime, "windows-launch" as ThreadId), turnId: "windows-launch-turn" as TurnId };
+  const bin = path.join(ctx.workspacePath, "shim bin");
+  fs.mkdirSync(bin);
+  const fixture = path.join(bin, "arg probe.cjs");
+  const resultFile = path.join(bin, "args.json");
+  fs.writeFileSync(fixture, "require('node:fs').writeFileSync(process.env.MANAGED_TEST_RESULT, JSON.stringify(process.argv.slice(2))); console.log('args-recorded');");
+  fs.writeFileSync(path.join(bin, "managed-fixture.cmd"), `@echo off\r\n"${process.execPath}" "${fixture}" %*\r\n`);
+  const env = { PATH: bin, MANAGED_TEST_RESULT: resultFile };
+  const args = ["--filter", "@scope/pkg", "含 空格", "", "C:\\Program Files\\test\\"];
+  await runtime.executeBuiltinTool(tool, { serviceId: "shim", command: "managed-fixture", args, env }, ctx);
+  assert.equal((await runtime.waitForTurnTasks(ctx.threadId, ctx.turnId))[0]?.exitCode, 0);
+  assert.deepEqual(JSON.parse(fs.readFileSync(resultFile, "utf8")), args);
+  const invalid = { serviceId: "invalid-shim", command: "managed-fixture", args: ["%MANAGED_TEST_RESULT%"], env };
+  await assert.rejects(runtime.executeBuiltinTool(tool, invalid, ctx), /MANAGED_SERVICE_BATCH_ARGUMENT_INVALID/u);
+  assert.equal(runtime.listThreadServices(ctx.threadId).find(item => item.serviceId === invalid.serviceId)?.startupFailure?.code,
+    "MANAGED_SERVICE_BATCH_ARGUMENT_INVALID");
+});
+
+test("Windows 批处理的位置参数保留等号、逗号和分号", { skip: process.platform !== "win32", timeout: 8000 }, async t => {
+  const runtime = createRuntime(t), tool = getBuiltinTool(runtime);
+  const ctx = runtimeContext(runtime, "windows-batch-delimiters" as ThreadId);
+  await using _cleanup = { [Symbol.asyncDispose]: () => runtime.disposeAllServices() };
+  const batch = path.join(ctx.workspacePath, "args.cmd");
+  fs.writeFileSync(batch, `@echo off\r\nif not "%~1:%~2:%~3"=="--filter=app:a,b:a;b" exit /b 1\r\necho ready\r\n"${process.execPath}" -e "setTimeout(()=>{},5000)"\r\n`);
+  await runtime.executeBuiltinTool(tool, { serviceId: "args", command: batch, args: ["--filter=app", "a,b", "a;b"],
+    ready: { stdoutPattern: "ready" } }, ctx);
+});
+
+test("Windows 拒绝在命令解释器会换目录的路径下启动批处理，且查找遵循 PATHEXT", { skip: process.platform !== "win32" }, t => {
+  const runtime = createRuntime(t);
+  const ctx = runtimeContext(runtime, "windows-command-boundary" as ThreadId);
+  const batch = path.join(ctx.workspacePath, "service.cmd");
+  fs.writeFileSync(batch, "@echo off\r\n");
+  assert.throws(() => resolveManagedServiceCommand(batch, [], "\\\\example.invalid\\repo", {}),
+    { code: "MANAGED_SERVICE_BATCH_CWD_UNSUPPORTED" });
+  assert.throws(() => resolveManagedServiceCommand(path.basename(process.execPath, ".exe"), [], ctx.workspacePath,
+    { PATH: path.dirname(process.execPath), PATHEXT: ".CMD" }), { code: "ENOENT" });
+});
+
+test("取消 Windows 批处理任务时回收命令解释器和其子进程", { skip: process.platform !== "win32", timeout: 12000 }, async t => {
+  const runtime = createRuntime(t), tool = getBuiltinTool(runtime);
+  const ctx = { ...runtimeContext(runtime, "windows-cancel" as ThreadId), turnId: "windows-cancel-turn" as TurnId };
+  const childScript = path.join(ctx.workspacePath, "wait.cjs");
+  const childPidFile = path.join(ctx.workspacePath, "child.pid");
+  const batch = path.join(ctx.workspacePath, "wait.cmd");
+  fs.writeFileSync(childScript, "require('node:fs').writeFileSync(process.argv[2], String(process.pid)); setInterval(() => {}, 1000);");
+  fs.writeFileSync(batch, `@echo off\r\n"${process.execPath}" "${childScript}" "${childPidFile}"\r\n`);
+  const started = await runtime.executeBuiltinTool(tool, { serviceId: "wait", command: batch }, ctx) as { pid: number };
+  t.after(async () => { await runtime.stopTurnTasks(ctx.threadId, ctx.turnId); });
+  const deadline = Date.now() + 3000;
+  while (!fs.existsSync(childPidFile) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
+  const childPid = Number(fs.readFileSync(childPidFile, "utf8"));
+  assert.ok(childPid > 0 && started.pid > 0);
+  assert.equal(await runtime.stopTurnTasks(ctx.threadId, ctx.turnId), true);
+  assert.throws(() => process.kill(started.pid, 0), { code: "ESRCH" });
+  assert.throws(() => process.kill(childPid, 0), { code: "ESRCH" });
+});
+
+test("停止独立 Windows 批处理服务时回收实际服务进程", { skip: process.platform !== "win32", timeout: 12000 }, async t => {
+  const runtime = createRuntime(t), tool = getBuiltinTool(runtime);
+  const ctx = runtimeContext(runtime, "windows-standalone" as ThreadId);
+  const script = path.join(ctx.workspacePath, "service.cjs");
+  const pidFile = path.join(ctx.workspacePath, "child.pid");
+  const batch = path.join(ctx.workspacePath, "service.cmd");
+  fs.writeFileSync(script, "require('node:fs').writeFileSync(process.argv[2], String(process.pid)); console.log('service-ready'); setTimeout(() => {}, 5000);");
+  fs.writeFileSync(batch, `@echo off\r\n"${process.execPath}" "${script}" "${pidFile}"\r\n`);
+  const running = await runtime.executeBuiltinTool(tool, { serviceId: "service", command: batch,
+    ready: { stdoutPattern: "service-ready" } }, ctx) as { pid: number };
+  const childPid = Number(fs.readFileSync(pidFile, "utf8"));
+  assert.ok(childPid > 0 && running.pid > 0);
+  const stopped = await runtime.stopThreadService(ctx.threadId, "service");
+  assert.equal(stopped, true);
+  assert.throws(() => process.kill(running.pid, 0), { code: "ESRCH" });
+  assert.throws(() => process.kill(childPid, 0), { code: "ESRCH" });
+});
+
+test("等待就绪超时保留同一请求编号，回收后仍显示启动失败", { timeout: 8000 }, async t => {
+  const runtime = createRuntime(t), tool = getBuiltinTool(runtime);
+  const ctx = runtimeContext(runtime, "probe-timeout" as ThreadId);
+  await using _cleanup = { [Symbol.asyncDispose]: () => runtime.disposeAllServices() };
+  const input = { serviceId: "server", command: process.execPath,
+    args: ["-e", "console.log('probe-output-sentinel'); setInterval(()=>{},1000)"],
+    ready: { stdoutPattern: "service-ready" }, startupTimeoutMs: 1000 };
+  let message = "";
+  await assert.rejects(runtime.executeBuiltinTool(tool, input, ctx), (error: Error) => {
+    message = error.message;
+    return /MANAGED_SERVICE_READY_TIMEOUT/u.test(message) && !message.includes("probe-output-sentinel");
+  });
+  const [failed] = runtime.listThreadServices(ctx.threadId);
+  assert.equal(failed?.pid, null);
+  assert.equal(failed?.startupFailure?.code, "MANAGED_SERVICE_READY_TIMEOUT");
+  assert.ok(failed.startupFailure.requestId && message.includes(failed.startupFailure.requestId));
+  await runtime.executeBuiltinTool(tool, { ...input, args: ["-e", "console.log('service-ready'); setInterval(()=>{},1000)"],
+    startupTimeoutMs: 4000 }, ctx);
+  assert.ok(runtime.listThreadServices(ctx.threadId).some(item => item.serviceId !== input.serviceId
+    && item.startupFailure?.requestId === failed.startupFailure?.requestId));
+});
+
+test("就绪前正常退出也保留启动失败原因", { timeout: 5000 }, async t => {
+  const runtime = createRuntime(t), tool = getBuiltinTool(runtime);
+  const ctx = runtimeContext(runtime, "probe-early-exit" as ThreadId);
+  await assert.rejects(runtime.executeBuiltinTool(tool, { serviceId: "server", command: process.execPath,
+    args: ["-e", "process.exit(0)"], ready: { stdoutPattern: "service-ready" } }, ctx), /MANAGED_SERVICE_EXIT_BEFORE_READY/u);
+  const [failed] = runtime.listThreadServices(ctx.threadId);
+  assert.equal(failed?.startupFailure?.code, "MANAGED_SERVICE_EXIT_BEFORE_READY");
+  assert.equal(failed?.exitCode, 0);
+});
+
 test("启动失败保持失败结果，重复停止也不能改成用户中断", async t => {
   const runtime = createRuntime(t), tool = getBuiltinTool(runtime);
-  const ctx = { ...runtimeContext(runtime, "failed-spawn" as ThreadId), turnId: "turn-spawn" as TurnId };
+  const progress: string[] = [];
+  const ctx = { ...runtimeContext(runtime, "failed-spawn" as ThreadId), turnId: "turn-spawn" as TurnId,
+    onProgress: (snapshot: { startupFailure?: { requestId: string } }) => {
+      if (snapshot.startupFailure) progress.push(snapshot.startupFailure.requestId);
+    } };
   await assert.rejects(runtime.executeBuiltinTool(tool, { serviceId: "missing",
-    command: path.join(ctx.workspacePath, "missing-executable") }, ctx), /ENOENT/u);
+    command: path.join(ctx.workspacePath, "missing-executable") }, ctx), (error: Error) => {
+    assert.match(error.message, /missing.*missing-executable.*ENOENT.*requestId/u);
+    assert.ok(progress[0] && error.message.includes(progress[0]));
+    assert.ok(!error.message.includes(ctx.workspacePath));
+    return true;
+  });
   await assert.rejects(runtime.waitForTurnTasks(ctx.threadId, ctx.turnId), /MANAGED_SERVICE_PROCESS_FAILED|ENOENT/u);
   await assert.rejects(runtime.stopThreadService(ctx.threadId, "missing"), /MANAGED_SERVICE_PROCESS_FAILED|ENOENT/u);
   await runtime.executeBuiltinTool(tool, { serviceId: "healthy", command: process.execPath,
@@ -141,7 +261,14 @@ test("后台任务未启动时允许在同一回合用同名修正命令，并�
   await assert.rejects(runtime.executeBuiltinTool(tool, input, ctx), /ENOENT/u);
   await assert.rejects(runtime.executeBuiltinTool(tool, input, ctx), /MANAGED_SERVICE_PROCESS_FAILED|ENOENT/u);
   await runtime.executeBuiltinTool(tool, { ...input, command: process.execPath, args: ["-e", "process.exit(0)"] }, ctx);
-  assert.equal((await runtime.waitForTurnTasks(ctx.threadId, ctx.turnId))[0]?.exitCode, 0);
+  const completed = await runtime.waitForTurnTasks(ctx.threadId, ctx.turnId);
+  assert.deepEqual(completed.map(item => [item.serviceId, item.exitCode]), [["build", 0]]);
+  const attempts = runtime.listThreadServices(ctx.threadId);
+  const previous = attempts.find(item => item.startupFailure);
+  assert.equal(attempts.length, 2);
+  assert.equal(previous?.startupFailure?.code, "ENOENT");
+  assert.equal(previous?.stopSupported, false);
+  assert.notEqual(previous?.serviceId, "build");
   await runtime.disposeThreadServices(ctx.threadId);
   assert.deepEqual(runtime.listThreadServices(ctx.threadId), []);
 });
@@ -200,8 +327,8 @@ test("不带回合的托管服务保留启动失败，手动停止不会改写�
   const [failed] = runtime.listThreadServices(ctx.threadId);
   assert.equal(failed?.status, "exited");
   assert.ok(failed?.startupFailure?.requestId.includes(serviceId));
-  await assert.rejects(runtime.executeBuiltinTool(tool, { serviceId, action: "status" }, ctx), /MANAGED_SERVICE_PROCESS_FAILED/u);
-  await assert.rejects(runtime.stopThreadService(ctx.threadId, serviceId), /MANAGED_SERVICE_PROCESS_FAILED/u);
+  await assert.rejects(runtime.executeBuiltinTool(tool, { serviceId, action: "status" }, ctx), { code: "MANAGED_SERVICE_PROCESS_FAILED" });
+  await assert.rejects(runtime.stopThreadService(ctx.threadId, serviceId), { code: "MANAGED_SERVICE_PROCESS_FAILED" });
   assert.equal(runtime.listThreadServices(ctx.threadId)[0]?.status, "exited");
   await runtime.disposeAllServices();
   assert.deepEqual(runtime.listThreadServices(ctx.threadId), []);

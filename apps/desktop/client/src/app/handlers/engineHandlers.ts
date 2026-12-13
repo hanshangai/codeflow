@@ -661,12 +661,19 @@ function terminateConfirmedProcessTree(child: ChildProcess, options: CliProcessT
     try {
       helper = (options.spawnProcess ?? spawn)("taskkill.exe", ["/PID", String(pid), "/T", "/F"], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     } catch (error) { options.onFailure?.(error); finish("taskkill spawn failed"); return; }
-    helper.stdout?.resume();
-    helper.stderr?.resume();
+    // 保留有限的系统诊断，供调用方记录失败根因。
+    let stdout = "", stderr = "";
+    helper.stdout?.on("data", (chunk: Buffer) => { stdout = (stdout + decodeCliOutput(chunk)).slice(-1024); });
+    helper.stderr?.on("data", (chunk: Buffer) => { stderr = (stderr + decodeCliOutput(chunk)).slice(-1024); });
     helper.once("error", error => { options.onFailure?.(error); if (!timeoutHandling) finish("taskkill spawn failed"); });
     helper.once("close", code => {
       if (timeoutHandling) return;
-      if (code !== 0) { finish(`taskkill exit code=${code ?? "unknown"}`); return; }
+      if (code !== 0) {
+        const detail = stderr.trim() || stdout.trim();
+        if (detail) options.onFailure?.(new Error(detail));
+        finish(`taskkill exit code=${code ?? "unknown"}`);
+        return;
+      }
       treeConfirmed = true;
       if (closed) finish(null);
     });

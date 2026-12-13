@@ -5,8 +5,9 @@ type ManagedServicePresentationInput = Pick<ManagedServiceSnapshot,
 
 /** 根据启动、监测或退出结果识别进程失败。 */
 export function isManagedServiceFailure(item: ManagedServicePresentationInput): boolean {
+  if (item.startupFailure) return true;
   if (item.status === "stopped") return false;
-  if (item.startupFailure || item.progress?.outcome === "failed") return true;
+  if (item.progress?.outcome === "failed") return true;
   return item.status === "exited" && (item.exitCode !== 0 || Boolean(item.exitSignal));
 }
 
@@ -34,10 +35,10 @@ export function managedServiceStateDescription(item: ManagedServicePresentationI
 
   const readySummary = String(item.readySummary ?? "").trim();
   if (isManagedServiceFailure(item)) {
-    const exitDetail = describeFailedExit(item);
+    const exitDetail = item.status === "stopped" ? null : describeFailedExit(item);
     if (item.startupFailure) {
       const startupSummary = readySummary || `启动失败（${item.startupFailure.code}）`;
-      return exitDetail ? `${startupSummary} · ${exitDetail}` : startupSummary;
+      return [startupSummary, exitDetail, item.startupFailure.requestId && `请求编号 ${item.startupFailure.requestId}`].filter(Boolean).join(" · ");
     }
     if (exitDetail) return exitDetail;
     if (item.status !== "exited") return "任务失败，退出状态未确认";
@@ -65,6 +66,15 @@ function describeFailedExit(item: ManagedServicePresentationInput): string | nul
   if (item.exitSignal) return `退出信号 ${item.exitSignal}`;
   if (typeof item.exitCode === "number" && item.exitCode !== 0) return `退出码 ${item.exitCode}`;
   return null;
+}
+
+/** 刷新时沿用详情打开时的同一次运行，启动失败归档后按请求编号查找。 */
+export function findManagedServiceAttempt(items: readonly ManagedServiceSnapshot[], selected: ManagedServiceSnapshot): ManagedServiceSnapshot | null {
+  const requestId = selected.startupFailure?.requestId;
+  if (requestId) return items.find(item => item.startupFailure?.requestId === requestId) ?? null;
+  return items.find(item => item.serviceId === selected.serviceId && item.startedAt === selected.startedAt)
+    ?? items.find(item => item.startupFailure && item.displayName === selected.serviceId && item.startedAt === selected.startedAt)
+    ?? null;
 }
 
 /** 从同一快照计算进程栏计数，只有已退出或已停止的记录计入历史。 */

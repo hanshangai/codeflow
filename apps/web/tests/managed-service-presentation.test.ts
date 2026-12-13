@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 
 import type { ManagedServiceSnapshot, TurnId } from "@codeflowai/shared";
 import {
+  findManagedServiceAttempt,
   isManagedServiceFailure,
   managedServiceStateDescription,
   managedServiceStatusLabel,
@@ -66,7 +67,7 @@ test("启动失败原因与非零退出码同时展示", () => {
   });
 
   assert.equal(managedServiceStatusLabel(service), "启动失败");
-  assert.equal(managedServiceStateDescription(service), "启动失败（ENOENT） · 退出码 1");
+  assert.equal(managedServiceStateDescription(service), "启动失败（ENOENT） · 退出码 1 · 请求编号 managed-start-request");
 });
 
 test("工具栏折叠时不再展示失败数，紧凑面板展开仍保留失败徽标", async () => {
@@ -78,9 +79,28 @@ test("工具栏折叠时不再展示失败数，紧凑面板展开仍保留失�
   assert.notEqual(chipStart, -1);
   assert.ok(chipEnd > chipStart);
   assert.doesNotMatch(chip, /<a-badge/u);
-  assert.match(chip, /aria-label="切换进程"/u);
+  assert.match(chip, /:aria-label="failedCount \?/u);
   const header = source.slice(source.indexOf('class="fc-bar__header"'), source.indexOf('<template v-if="props.expanded">'));
   assert.match(header, /<a-badge v-if="failedCount && !isToolbarMode && props\.expanded" :count="failedCount" size="small"\s/u);
+});
+
+test("同名重试后详情仍指向原失败记录，原记录移除后不切到新进程", () => {
+  const failed = serviceSnapshot({ startupFailure: { code: "ENOENT", requestId: "initial-request" } });
+  const archived = { ...failed, serviceId: "build:failed:history", displayName: "build", stopSupported: false };
+  const retry = serviceSnapshot({ status: "ready", startedAt: 20 });
+  const opening = serviceSnapshot({ status: "starting" });
+  assert.equal(findManagedServiceAttempt([retry, archived], failed), archived);
+  assert.equal(findManagedServiceAttempt([retry, archived], opening), archived);
+  assert.equal(findManagedServiceAttempt([retry], failed), null);
+  assert.equal(findManagedServiceAttempt([retry], opening), null);
+});
+
+test("为启动失败回收进程后仍呈现原始失败", () => {
+  const service = serviceSnapshot({ status: "stopped", exitCode: null, exitSignal: "SIGTERM", readySummary: "等待就绪超时",
+    startupFailure: { code: "MANAGED_SERVICE_READY_TIMEOUT", requestId: "probe-request" } });
+  assert.equal(managedServiceStatusLabel(service), "启动失败");
+  assert.equal(managedServiceStateDescription(service), "等待就绪超时 · 请求编号 probe-request");
+  assert.deepEqual(summarizeManagedServices([service]), { ready: 0, starting: 0, history: 1, failed: 1 });
 });
 
 test("正常退出、停止和运行状态保留原有文案", () => {

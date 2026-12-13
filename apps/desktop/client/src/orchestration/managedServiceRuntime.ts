@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import net from "node:net";
 import path from "node:path";
@@ -9,6 +9,7 @@ import { terminateCliProcessTree } from "../app/handlers/engineHandlers.js";
 import type { ClientDb } from "../db/clientDb.js";
 import { buildClientChildProcessEnv } from "../runtime/clientProcessEnv.js";
 import { redactClientStartupText } from "../startup/clientStartupStatus.js";
+import { mergeManagedServiceEnv, resolveManagedServiceCommand } from "./managedServiceCommand.js";
 
 const MANAGED_SERVICE_TOOLSET_ID = "__runtime_managed_service__";
 export const MANAGED_SERVICE_TOOL_ID = "runtime.manageBackgroundService";
@@ -51,6 +52,7 @@ type ManagedServiceRecord = {
   stopPromise: Promise<void> | null;
   processFailure: Error | null;
   startupFailure?: { publicDetails: NonNullable<ManagedServiceSnapshot["startupFailure"]>; error: Error };
+  archivedFromServiceId?: string;
   child: ReturnType<typeof spawn> | null;
   stopRequested: boolean;
   databaseWork: Promise<void> | null;
@@ -303,7 +305,8 @@ export class ManagedServiceRuntime {
   /** 有限任务和未就绪服务属于当前回合，已交付服务可独立运行。 */
   private hasTurnProcess(record: ManagedServiceRecord, turnId?: TurnId): boolean {
     const owner = record.task?.progress.turnId ?? record.startingTurnId;
-    return Boolean(record.child && owner && (turnId === undefined || owner === turnId));
+    const starting = record.status === "starting" && record.startPromise;
+    return Boolean((record.child || starting) && owner && (turnId === undefined || owner === turnId));
   }
 
   /** 先停止在途任务，让等待退出的普通回合可以完成停机收尾。 */
@@ -398,7 +401,7 @@ export class ManagedServiceRuntime {
       .sort((left, right) => right.startedAt - left.startedAt || left.serviceId.localeCompare(right.serviceId));
   }
 
-  /** 原进程未启动且已收口，此失败只属于任务执行。 */
+  /** 启动失败已收口且没有待回收进程，此失败只属于任务执行。 */
   private hasSettledStartupFailure(record: ManagedServiceRecord): boolean {
     return Boolean(record.startupFailure && !record.child && record.exitedAt !== null
       && record.processFailure === record.startupFailure.error);
@@ -484,7 +487,13 @@ export class ManagedServiceRuntime {
       await this.stopProcess(existing, "reconfigured");
     }
 
-    const env = buildClientChildProcessEnv({ ...process.env, ...input.env });
+    const previous = bucket.get(input.serviceId);
+    if (previous && !previous.archivedFromServiceId && this.hasSettledStartupFailure(previous)) {
+      // 历史记录可查看，回合仅等待当前尝试。
+      const historyId = `${previous.serviceId}:failed:${randomUUID()}`;
+      bucket.set(historyId, { ...previous, serviceId: historyId, archivedFromServiceId: previous.serviceId, task: undefined });
+    }
+    const env = buildClientChildProcessEnv(mergeManagedServiceEnv(process.env, input.env));
     const record: ManagedServiceRecord = {
       workspaceId,
       instanceId,
@@ -524,19 +533,41 @@ export class ManagedServiceRuntime {
         done, finish, onProgress: monitor.onProgress };
     }
 
-    const child = spawn(input.command, input.args, {
-      cwd: input.workingDirectory,
-      env,
-      windowsHide: true,
-      detached: record.ownedProcessTree && process.platform !== "win32",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    bucket.set(input.serviceId, record);
+    this.pruneTerminalRecords(threadId);
+
+    let child: ReturnType<typeof spawn>;
+    try {
+      const launch = resolveManagedServiceCommand(input.command, input.args, input.workingDirectory, env);
+      // Windows 批处理由 cmd.exe 启动，独立服务也必须回收整个进程树。
+      record.ownedProcessTree ||= launch.windowsVerbatimArguments === true;
+      child = spawn(launch.command, launch.args, {
+        cwd: input.workingDirectory,
+        env,
+        windowsHide: true,
+        windowsVerbatimArguments: launch.windowsVerbatimArguments,
+        detached: record.ownedProcessTree && process.platform !== "win32",
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    } catch (error) {
+      // 同步解析失败也先登记启动 Promise，停止和释放才能等待同一次启动结果。
+      record.startPromise = Promise.resolve().then(async () => {
+        let notification: { cause: unknown } | undefined;
+        try { this.notifyChanged(record, "starting"); }
+        catch (cause) { notification = { cause }; }
+        const failure = this.handleProcessError(record, error);
+        if (notification) {
+          this.recordEventFailure(record, new AggregateError([failure, notification.cause],
+            "MANAGED_SERVICE_STARTUP_NOTIFY_FAILED", { cause: failure }), "startup-notify-failed");
+        }
+        await this.drainDatabaseWork(record);
+        throw record.processFailure ?? failure;
+      }).finally(() => { record.startPromise = null; });
+      return await record.startPromise;
+    }
     record.child = child;
     record.pid = typeof child.pid === "number" ? child.pid : null;
     const spawned = monitor ? once(child, "spawn") : null;
-
-    bucket.set(input.serviceId, record);
-    this.pruneTerminalRecords(threadId);
 
     const appendOutput = (field: "readinessStdoutTail" | "readinessStderrTail", chunk: Buffer | string) => {
       const text = Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);
@@ -558,20 +589,7 @@ export class ManagedServiceRuntime {
     child.on("error", (error) => {
       // 停止 owner 会显式交付 kill 错误，生命周期监听不能抢先伪装已经退出。
       if (record.child == null || record.stopPromise) return;
-      record.readinessStderrTail = appendReadinessTail(record.readinessStderrTail, "managed service process error\n");
-      const requestId = `managed-service-process:${record.threadId}:${record.serviceId}:${Date.now()}`;
-      const failure = Object.assign(new Error("MANAGED_SERVICE_PROCESS_FAILED", { cause: error }), { code: "MANAGED_SERVICE_PROCESS_FAILED" });
-      if (record.pid === null && record.readyAt === null) {
-        const code = Object.getOwnPropertyDescriptor(error, "code")?.value;
-        record.startupFailure = { error: failure, publicDetails: {
-          code: typeof code === "string" && /^[A-Z][A-Z0-9_]{0,63}$/u.test(code) ? code : failure.code, requestId,
-        } };
-        if (record.task) record.task.progress.outcome = "failed";
-      }
-      this.recordEventFailure(record, failure, "process-error", requestId);
-      if (typeof child.pid === "number" && child.exitCode == null && child.signalCode == null) return;
-      try { this.finalizeTerminalRecord(record, record.stopRequested ? "stopped" : "exited", record.stopRequested ? "stopped" : "spawn-error"); }
-      catch (failure) { this.recordEventFailure(record, failure, "spawn-error"); }
+      this.handleProcessError(record, error);
     });
     if (record.task) child.once("exit", () => {
       const task = record.task!;
@@ -615,21 +633,36 @@ export class ManagedServiceRuntime {
         // 子进程事件已经持有本次诊断，等其提交后交付原错误或诊断异常。
         await this.drainDatabaseWork(record);
         if (record.processFailure && record.processFailure !== spawnFailure) throw record.processFailure;
-        throw error;
+        throw spawnFailure;
       }
-      let failure = error;
+      const code = error instanceof Error ? Object.getOwnPropertyDescriptor(error, "code")?.value : undefined;
+      const requestId = `managed-service-start:${threadId}:${input.serviceId}:${randomUUID()}`;
+      const probeFailure = code === "MANAGED_SERVICE_READY_TIMEOUT" || code === "MANAGED_SERVICE_EXIT_BEFORE_READY"
+        ? Object.assign(new Error(`${this.describeStartupFailure(record, code)} [requestId=${requestId}]`, { cause: error }), { code })
+        : undefined;
+      let failure = probeFailure ?? error;
       if (error !== record.processFailure) {
-        try { await this.withDatabase(`managed-service-start:${threadId}:${input.serviceId}`, () => this.logProcessFailure(record, error, `managed-service-start:${threadId}:${input.serviceId}:${Date.now()}`, "startup-failed")); }
+        try { await this.withDatabase(requestId, () => this.logProcessFailure(record, failure, requestId, "startup-failed")); }
         catch (diagnostic) { failure = diagnostic; }
       }
-      if (!record.child && (record.ownedProcessTree || record.startupFailure)) throw failure;
-      try { await this.stopProcess(record, "startup-failed"); }
+      try {
+        if (record.child || !record.ownedProcessTree && !record.startupFailure && !probeFailure) {
+          await this.stopProcess(record, "startup-failed");
+        }
+      }
       catch (cleanupError) {
         if (cleanupError === failure) throw failure;
         if (isDiagnosticFailure(failure)) throw cleanupError;
         const combined = new AggregateError([failure, cleanupError], "MANAGED_SERVICE_STARTUP_CLEANUP_FAILED", { cause: failure });
         if (isDiagnosticFailure(record.processFailure)) record.processFailure = Object.assign(combined, { code: FAILURE_LOG_FAILED });
         throw combined;
+      }
+      if (probeFailure && failure === probeFailure) {
+        // 回收已确认后保留原就绪失败，供状态查询和同名重试归档。
+        record.startupFailure = { error: probeFailure, publicDetails: { code: probeFailure.code, requestId } };
+        record.processFailure = probeFailure;
+        this.notifyChanged(record, "startup-failed");
+        await this.drainDatabaseWork(record);
       }
       throw failure;
     }).finally(() => {
@@ -638,6 +671,40 @@ export class ManagedServiceRuntime {
 
     await record.startPromise;
     return this.describeService(threadId, input.serviceId, "ensure", false);
+  }
+
+  /** 解析或创建进程失败沿相同事件上报，工具立即收到去敏提示和请求编号。 */
+  private handleProcessError(record: ManagedServiceRecord, error: unknown): Error {
+    const requestId = `managed-service-process:${record.threadId}:${record.serviceId}:${randomUUID()}`;
+    const failureCode = "MANAGED_SERVICE_PROCESS_FAILED";
+    const startup = record.pid === null && record.readyAt === null;
+    const rawCode = error instanceof Error ? Object.getOwnPropertyDescriptor(error, "code")?.value : undefined;
+    const code = typeof rawCode === "string" && /^[A-Z][A-Z0-9_]{0,63}$/u.test(rawCode) ? rawCode : failureCode;
+    const message = startup ? `${this.describeStartupFailure(record, code)} [requestId=${requestId}]` : failureCode;
+    const failure = Object.assign(new Error(message, { cause: error }), { code: failureCode });
+    if (startup) {
+      record.startupFailure = { error: failure, publicDetails: { code, requestId } };
+      if (record.task) record.task.progress.outcome = "failed";
+    }
+    this.recordEventFailure(record, failure, "process-error", requestId);
+    const child = record.child;
+    if (child && typeof child.pid === "number" && child.exitCode == null && child.signalCode == null) return failure;
+    try { this.finalizeTerminalRecord(record, record.stopRequested ? "stopped" : "exited", record.stopRequested ? "stopped" : "spawn-error"); }
+    catch (error) { this.recordEventFailure(record, error, "spawn-error"); }
+    return failure;
+  }
+
+  /** 启动提示只展示任务名、命令文件名和可操作的原因。 */
+  private describeStartupFailure(record: ManagedServiceRecord, code: string): string {
+    const name = redactClientStartupText(record.archivedFromServiceId ?? record.serviceId).slice(0, 120);
+    const command = redactClientStartupText(path.basename(record.command)).slice(0, 120);
+    const detail = code === "ENOENT" ? "找不到程序或工作目录，请检查启动命令"
+      : code === "MANAGED_SERVICE_BATCH_ARGUMENT_INVALID" ? "批处理路径或参数包含无法安全传递的字符"
+      : code === "MANAGED_SERVICE_BATCH_CWD_UNSUPPORTED" ? "批处理需要普通的盘符工作目录"
+      : code === "MANAGED_SERVICE_READY_TIMEOUT" ? `等待就绪超时（${record.startupTimeoutMs}ms）`
+      : code === "MANAGED_SERVICE_EXIT_BEFORE_READY" ? "进程在达到就绪条件前已退出"
+      : "无法启动进程";
+    return `${name} 启动失败：${command}（${code}）。${detail}。`;
   }
 
   /** 根退出后仍有输出句柄时，交付明确失败并保留原进程身份。 */
@@ -660,7 +727,10 @@ export class ManagedServiceRuntime {
     if (record.stopRequested || this.servicesByThread.get(record.threadId)?.get(record.serviceId) !== record) {
       throw Object.assign(new Error(`进程 ${record.serviceId} 启动已被停止或替换`), { code: "MANAGED_SERVICE_STARTUP_INTERRUPTED" });
     }
-    if (!this.isAlive(record)) throw new Error(this.buildStartupFailureMessage(record, "进程在达到就绪条件前已退出"));
+    if (!this.isAlive(record)) {
+      throw Object.assign(new Error(this.buildStartupFailureMessage(record, "进程在达到就绪条件前已退出")),
+        { code: "MANAGED_SERVICE_EXIT_BEFORE_READY" });
+    }
   }
 
   /** 探针跨 await 后复核活动与归属，已停止服务不能被迟到结果复活。 */
@@ -682,7 +752,10 @@ export class ManagedServiceRuntime {
       }
       await delay(200);
     }
-    throw new Error(this.buildStartupFailureMessage(record, `等待就绪超时（>${record.startupTimeoutMs}ms）`));
+    this.assertStartupActive(record);
+    assertCurrent?.();
+    throw Object.assign(new Error(this.buildStartupFailureMessage(record, `等待就绪超时（>${record.startupTimeoutMs}ms）`)),
+      { code: "MANAGED_SERVICE_READY_TIMEOUT" });
   }
 
   private async checkReady(record: ManagedServiceRecord): Promise<string | null> {
@@ -704,7 +777,7 @@ export class ManagedServiceRuntime {
     return null;
   }
 
-  /** 手动停止等待启动结果，确认未启动时返回该任务的启动错误。 */
+  /** 手动停止等待启动结果，启动失败且已收口时返回原任务错误。 */
   private async stopService(threadId: ThreadId, serviceId: string, reason: string): Promise<unknown> {
     const bucket = this.servicesByThread.get(threadId);
     const record = bucket?.get(serviceId) ?? null;
@@ -730,7 +803,7 @@ export class ManagedServiceRuntime {
   /** 生命周期释放先确认无 PID 的启动结果，保留仍待处理的回收和诊断错误。 */
   private async releaseProcess(record: ManagedServiceRecord, reason: string): Promise<void> {
     const starting = record.startPromise;
-    const startup = starting && (record.startupFailure || record.child && record.pid === null)
+    const startup = starting && (record.startupFailure || record.pid === null && record.status === "starting")
       ? (await Promise.allSettled([starting]))[0] : undefined;
     if (record.startupFailure && !record.child) {
       await this.drainDatabaseWork(record);
@@ -964,18 +1037,16 @@ export class ManagedServiceRuntime {
     const startupFailure = record.startupFailure?.publicDetails;
     return {
       serviceId: record.serviceId,
-      displayName: record.serviceId,
+      displayName: record.archivedFromServiceId ?? record.serviceId,
       source: "platform",
-      stopSupported: true,
+      stopSupported: !record.archivedFromServiceId,
       status: record.status,
       pid: record.pid,
       command: record.command,
       args: [...record.args],
       workingDirectory: record.workingDirectory,
       startupTimeoutMs: record.startupTimeoutMs,
-      readySummary: startupFailure
-        ? startupFailure.code === "ENOENT" ? "启动失败：找不到程序或工作目录，请检查启动命令。" : `启动失败（${startupFailure.code}）`
-        : record.readySummary,
+      readySummary: startupFailure ? this.describeStartupFailure(record, startupFailure.code) : record.readySummary,
       startedAt: record.startedAt,
       readyAt: record.readyAt,
       exitedAt: record.exitedAt,
@@ -1154,6 +1225,7 @@ export class ManagedServiceRuntime {
     return Boolean(record.child && record.child.exitCode == null && record.child.signalCode == null && record.status !== "stopped" && record.status !== "exited");
   }
 
+  /** 详细诊断留在日志根因中，工具结果仅返回简短的失败说明。 */
   private buildStartupFailureMessage(record: ManagedServiceRecord, reason: string): string {
     const stderr = trimForMessage(record.readinessStderrTail);
     const stdout = trimForMessage(record.readinessStdoutTail);
@@ -1218,13 +1290,13 @@ function readNonEmptyString(value: unknown, fieldName: string): string {
   return text;
 }
 
+/** 参数原样传给子进程，保留空字符串及首尾空格。 */
 function readStringArray(value: unknown, fieldName: string): string[] {
   if (value == null) return [];
   if (!Array.isArray(value)) throw new Error(`参数错误：${fieldName} 必须是字符串数组`);
   return value.map((item, index) => {
-    const text = String(item ?? "").trim();
-    if (!text) throw new Error(`参数错误：${fieldName}[${index}] 不能为空`);
-    return text;
+    if (typeof item !== "string" || item.includes("\0")) throw new Error(`参数错误：${fieldName}[${index}] 必须是不含 NUL 的字符串`);
+    return item;
   });
 }
 
