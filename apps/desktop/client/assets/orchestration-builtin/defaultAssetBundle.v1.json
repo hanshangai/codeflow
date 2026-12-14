@@ -1,7 +1,7 @@
 {
   "schemaVersion": "orch-asset-bundle/v1",
   "bundleId": "codeflow-default-assets",
-  "bundleVersion": 112,
+  "bundleVersion": 113,
   "title": "CodeFlow 通用软件工程角色与研发工作流",
   "description": "通用软件工程角色及研发工作流。角色按专业职责复用，工作流保留人工确认、评审返工、测试返工和交付授权。",
   "generatedAt": 1796957170728,
@@ -59,13 +59,13 @@
           "deliveryMode": "file",
           "format": "markdown",
           "resultKey": "requirement-analysis-doc",
-          "filePathRule": "默认交付 1 个需求分析文档：{{workflowDocsRoot}}/功能交付库/功能开发/{{topicDirName}}/需求分析/REQ-{{topicName}}-{{date}}.md。",
+          "filePathRule": "默认交付 1 个需求分析文档：{{workflowDocsRoot}}/功能开发/{{topicDirName}}/需求分析/REQ-{{topicName}}-{{date}}.md。",
           "files": [
             {
               "key": "req",
               "name": "需求分析文档",
               "format": "markdown",
-              "pathRule": "{{workflowDocsRoot}}/功能交付库/功能开发/{{topicDirName}}/需求分析/REQ-{{topicName}}-{{date}}.md",
+              "pathRule": "{{workflowDocsRoot}}/功能开发/{{topicDirName}}/需求分析/REQ-{{topicName}}-{{date}}.md",
               "description": "需求分析正式交付文档。",
               "required": true,
               "templateText": "# 需求分析\n\n## 结论\n\n## 背景、需求目标与成功标准\n\n## 用户角色与入口\n\n## 范围与非目标\n\n## 约束条件与偏好\n\n## 业务规则\n\n## 验收标准（编号、前置条件、操作、预期结果）\n\n## 假设、待确认事项与确认结果\n"
@@ -150,7 +150,7 @@
           "deliveryMode": "file-set",
           "format": "markdown",
           "resultKey": "ui-spec",
-          "filePathRule": "UI 主文档：{{workflowDocsRoot}}/功能交付库/功能开发/{{topicDirName}}/{{uiDirName}}/UI-{{topicName}}-{{date}}.md。prototype_style 仅在缺少全局风格基线时输出。",
+          "filePathRule": "UI 主文档：{{workflowDocsRoot}}/功能开发/{{topicDirName}}/{{uiDirName}}/UI-{{topicName}}-{{date}}.md。prototype_style 仅在缺少全局风格基线时输出。",
           "files": [
             {
               "key": "prototype_style",
@@ -165,7 +165,7 @@
               "key": "ui",
               "name": "UI 主文档",
               "format": "markdown",
-              "pathRule": "{{workflowDocsRoot}}/功能交付库/功能开发/{{topicDirName}}/{{uiDirName}}/UI-{{topicName}}-{{date}}.md",
+              "pathRule": "{{workflowDocsRoot}}/功能开发/{{topicDirName}}/{{uiDirName}}/UI-{{topicName}}-{{date}}.md",
               "description": "UI/UX 设计正式交付文档。",
               "required": true,
               "templateText": "# UI/UX 设计\n\n## UI_SCOPE 与结论\n\n## 页面结构和用户路径\n\n## 验收编号、交互状态与反馈\n\n## 组件复用、原型入口与正式实现待补项\n\n## 未决事项\n"
@@ -261,13 +261,13 @@
           "deliveryMode": "file",
           "format": "markdown",
           "resultKey": "arc-doc",
-          "filePathRule": "默认交付 1 份 ARC 主文档：{{workflowDocsRoot}}/功能交付库/功能开发/{{topicDirName}}/{{arcDirName}}/ARC-{{topicName}}-{{date}}.md。",
+          "filePathRule": "默认交付 1 份 ARC 主文档：{{workflowDocsRoot}}/功能开发/{{topicDirName}}/{{arcDirName}}/ARC-{{topicName}}-{{date}}.md。",
           "files": [
             {
               "key": "arc",
               "name": "架构设计文档",
               "format": "markdown",
-              "pathRule": "{{workflowDocsRoot}}/功能交付库/功能开发/{{topicDirName}}/{{arcDirName}}/ARC-{{topicName}}-{{date}}.md",
+              "pathRule": "{{workflowDocsRoot}}/功能开发/{{topicDirName}}/{{arcDirName}}/ARC-{{topicName}}-{{date}}.md",
               "description": "架构与技术设计正式交付文档。",
               "required": true,
               "templateText": "# 架构与技术设计\n\n## 结论与范围\n\n## 现状和职责边界\n\n## 方案与主要模块\n\n## 接口、数据与权限变化\n\n## 风险、兼容和回滚\n\n## 开发前置条件、实施任务与依赖顺序\n\n## 验收编号、实现入口与验证方式\n\n## 待确认事项\n"
@@ -411,13 +411,13 @@
           "deliveryMode": "file",
           "format": "markdown",
           "resultKey": "code-review-report",
-          "filePathRule": "默认交付 1 份代码评审报告：{{workflowDocsRoot}}/功能交付库/功能开发/{{topicDirName}}/评审/REVIEW-CODE-{{ordinal}}-{{topicName}}-{{date}}.md。",
+          "filePathRule": "默认交付 1 份代码评审报告：{{workflowDocsRoot}}/功能开发/{{topicDirName}}/评审/REVIEW-CODE-{{ordinal}}-{{topicName}}-{{date}}.md。",
           "files": [
             {
               "key": "dev_review",
               "name": "代码评审报告",
               "format": "markdown",
-              "pathRule": "{{workflowDocsRoot}}/功能交付库/功能开发/{{topicDirName}}/评审/REVIEW-CODE-{{ordinal}}-{{topicName}}-{{date}}.md",
+              "pathRule": "{{workflowDocsRoot}}/功能开发/{{topicDirName}}/评审/REVIEW-CODE-{{ordinal}}-{{topicName}}-{{date}}.md",
               "description": "工程评审报告正式交付文档。",
               "required": true,
               "templateText": "# 工程评审报告\n\n## 评审结论\n\n## 评审范围与证据\n\n## 阻断问题、触发条件与影响\n\n## 建议与未验证事项\n\n## 返工目标、修复要求与复验方式\n"
@@ -505,13 +505,13 @@
           "deliveryMode": "file",
           "format": "markdown",
           "resultKey": "integration-test-report",
-          "filePathRule": "默认交付 1 份集成测试报告：{{workflowDocsRoot}}/功能交付库/功能开发/{{topicDirName}}/{{testDirName}}/TEST-INTEGRATION-{{ordinal}}-{{topicName}}-{{date}}.md。",
+          "filePathRule": "默认交付 1 份集成测试报告：{{workflowDocsRoot}}/功能开发/{{topicDirName}}/{{testDirName}}/TEST-INTEGRATION-{{ordinal}}-{{topicName}}-{{date}}.md。",
           "files": [
             {
               "key": "e2e",
               "name": "集成测试报告",
               "format": "markdown",
-              "pathRule": "{{workflowDocsRoot}}/功能交付库/功能开发/{{topicDirName}}/{{testDirName}}/TEST-INTEGRATION-{{ordinal}}-{{topicName}}-{{date}}.md",
+              "pathRule": "{{workflowDocsRoot}}/功能开发/{{topicDirName}}/{{testDirName}}/TEST-INTEGRATION-{{ordinal}}-{{topicName}}-{{date}}.md",
               "description": "测试验证报告正式交付文档。",
               "required": true,
               "templateText": "# 测试验证报告\n\n## 验证结论\n\n## 运行版本证据、环境与测试前置条件\n\n## 验收编号、执行命令和结果\n\n## 证据索引\n\n## 失败、未执行项与风险\n"
@@ -616,9 +616,9 @@
           {
             "id": "knowledge-tree-root",
             "kind": "workbench-dir",
-            "title": "项目资产知识库",
-            "description": "新知识库资产树、正文版本、来源和待审批变更。",
-            "ref": "{{workflowDocsRoot}}/知识库",
+            "title": "规格知识库",
+            "description": "规格知识库资产树、正文版本、来源和待审批变更。",
+            "ref": "{{workflowDocsRoot}}/规格知识库",
             "inlineBody": null,
             "enabled": true
           }
@@ -635,9 +635,9 @@
           {
             "id": "knowledge-tree-root",
             "kind": "workbench-dir",
-            "title": "项目资产知识库",
-            "description": "新知识库资产树、正文版本、来源和待审批变更。",
-            "ref": "{{workflowDocsRoot}}/知识库",
+            "title": "规格知识库",
+            "description": "规格知识库资产树、正文版本、来源和待审批变更。",
+            "ref": "{{workflowDocsRoot}}/规格知识库",
             "inlineBody": null,
             "enabled": true
           }
@@ -654,9 +654,9 @@
           {
             "id": "knowledge-tree-root",
             "kind": "workbench-dir",
-            "title": "项目资产知识库",
-            "description": "新知识库资产树、正文版本、来源和待审批变更。",
-            "ref": "{{workflowDocsRoot}}/知识库",
+            "title": "规格知识库",
+            "description": "规格知识库资产树、正文版本、来源和待审批变更。",
+            "ref": "{{workflowDocsRoot}}/规格知识库",
             "inlineBody": null,
             "enabled": true
           }
@@ -673,9 +673,9 @@
           {
             "id": "knowledge-tree-root",
             "kind": "workbench-dir",
-            "title": "项目资产知识库",
-            "description": "新知识库资产树、正文版本、来源和待审批变更。",
-            "ref": "{{workflowDocsRoot}}/知识库",
+            "title": "规格知识库",
+            "description": "规格知识库资产树、正文版本、来源和待审批变更。",
+            "ref": "{{workflowDocsRoot}}/规格知识库",
             "inlineBody": null,
             "enabled": true
           }
@@ -692,9 +692,9 @@
           {
             "id": "knowledge-tree-root",
             "kind": "workbench-dir",
-            "title": "项目资产知识库",
-            "description": "新知识库资产树、正文版本、来源和待审批变更。",
-            "ref": "{{workflowDocsRoot}}/知识库",
+            "title": "规格知识库",
+            "description": "规格知识库资产树、正文版本、来源和待审批变更。",
+            "ref": "{{workflowDocsRoot}}/规格知识库",
             "inlineBody": null,
             "enabled": true
           }
@@ -704,16 +704,16 @@
     {
       "sourceId": "knowledge.flow-directory-map",
       "knowledgeBundle": {
-        "name": "三库目录与流程交付规则",
+        "name": "规格知识库与文档知识库目录规则",
         "scope": "shared",
-        "description": "统一代码知识库、文档知识库、功能交付库三类目录：代码反推知识进入代码知识库；用户资料形成文档知识库；工作流和会话方案进入功能交付库。",
+        "description": "统一规格知识库与文档知识库两类目录：规范与知识资产进入规格知识库；用户资料进入文档知识库；工作流和会话方案写入功能开发目录。",
         "sourceRefs": [
           {
             "id": "knowledge-tree-root",
             "kind": "workbench-dir",
-            "title": "项目资产知识库",
-            "description": "新知识库资产树、正文版本、来源和待审批变更。",
-            "ref": "{{workflowDocsRoot}}/知识库",
+            "title": "规格知识库",
+            "description": "规格知识库资产树、正文版本、来源和待审批变更。",
+            "ref": "{{workflowDocsRoot}}/规格知识库",
             "inlineBody": null,
             "enabled": true
           },
@@ -723,15 +723,6 @@
             "title": "保留项目资料",
             "description": "用户准备的资料与未迁移的文档资料目录。",
             "ref": "{{workflowDocsRoot}}/文档知识库",
-            "inlineBody": null,
-            "enabled": true
-          },
-          {
-            "id": "delivery-knowledge-root",
-            "kind": "workbench-dir",
-            "title": "功能交付库",
-            "description": "工作流产生的需求、设计、开发、测试、交付文档和会话方案。",
-            "ref": "{{workflowDocsRoot}}/功能交付库",
             "inlineBody": null,
             "enabled": true
           }

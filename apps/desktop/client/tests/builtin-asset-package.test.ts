@@ -46,7 +46,7 @@ test("内置 UI 角色可提交项目集成原型，也可单独交付设计文�
   const [bundle] = readDesktopBuiltinAssetBundles(assetDir);
   const role = bundle?.roles.find(({ sourceId }) => sourceId === "role.ui")?.role;
   assert.ok(role);
-  const design = { key: "ui", path: "codeflow-docs/功能交付库/UI.md" };
+  const design = { key: "ui", path: "codeflow-docs/功能开发/UI.md" };
   const prototype = { key: "integrated-prototype", path: "apps/web/src/prototypes/feature/index.vue" };
   for (const files of [[design, prototype], [design]]) {
     const result = validateNodeResultContract({

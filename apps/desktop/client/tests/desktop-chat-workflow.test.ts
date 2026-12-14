@@ -378,6 +378,7 @@ test("桌面 Super Agent 请求筛选后仍能启动指定工作流并写入源�
   assert.equal(result.status, 200, JSON.stringify(result.body));
   const { view } = result.body as { view: ChatWorkflowView };
   assert.equal(view.task.workflow.id, "local-workflow");
+  assert.equal(view.task.title, "本机原始需求", "直达启动的需求标题应取用户需求文本，而非工作流名称");
   assert.equal(view.task.initiatorUserId, actorUserId);
   assert.ok(view.task.instanceId);
   assert.deepEqual(h.db.conversationEvents.listByThreadType(threadId, "item.userMessage.created").map(event => event.payload), [{

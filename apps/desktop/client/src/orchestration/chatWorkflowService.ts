@@ -9,6 +9,7 @@ import {
   type OrchestrationExecutionEngineStrategy, type OrchestrationRoleExecutionOverride,
   type EngineType, type CodexServiceTier, type WorkflowRuntimeDefinition,
   humanizeTurnErrorMessage,
+  normalizeTaskIntakeTitle,
 } from "@codeflowai/shared";
 import type { ApiHandlerContext, ApiRequestMessage } from "../app/handleApiRequest.js";
 import { ChatWorkflowRepo } from "../db/repos/chatWorkflowRepo.js";
@@ -378,13 +379,14 @@ export class ChatWorkflowService {
     this.assertThreadAvailable(threadId);
     const description = String(asset.workflow.definition.description ?? "").trim();
     const now = Date.now();
-    const title = String(asset.workflow.definition.name ?? "").trim() || goal.slice(0, 60);
+    // 需求标题取用户输入的需求文本，避免用工作流名称充当主题目录名。
+    const title = normalizeTaskIntakeTitle(goal);
     return this.ctx.db.db.transaction(() => {
       const raced = this.findDirectStartRetry(workspaceId, threadId, requestId, actorUserId);
       if (raced) return raced;
       const task: ChatWorkflowTask = {
         id: crypto.randomUUID(), workspaceId, threadId, sourceTurnId: latestTurn?.turn_id ?? "",
-        initiatorUserId: actorUserId, ...(requestId ? { requestId } : {}), version: 1, state: "recommended", title: title.slice(0, 60), goal,
+        initiatorUserId: actorUserId, ...(requestId ? { requestId } : {}), version: 1, state: "recommended", title, goal,
         context, rationale: "", acceptanceCriteria: description ? [description] : [],
         workflow: asset.workflow.definition, assetHash: chatWorkflowHash(asset),
         proposalId: null, intakeId: null, instanceId: null, acceptedResultVersion: null, acceptedBy: null, acceptedAt: null, rework: null, createdAt: now, updatedAt: now,
