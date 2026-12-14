@@ -341,7 +341,7 @@ function nodeStyle(node: WorkflowNode, state: NodeExecutionState | null, selecte
   const base = {
     width: `${size.width}px`,
     height: `${size.height}px`,
-    padding: node.type === "condition" ? "0 42px" : "0",
+    padding: "0",
     borderRadius: workflowNodeRadius(node.type),
     border: `1px solid ${palette.border}`,
     background: palette.background,
@@ -349,7 +349,10 @@ function nodeStyle(node: WorkflowNode, state: NodeExecutionState | null, selecte
     boxShadow: selected ? `0 0 0 2px ${palette.focus}` : "0 8px 20px rgba(15, 23, 42, 0.08)",
     overflow: "hidden",
   };
-  return base;
+  if (node.type !== "condition") return base;
+  // 条件节点把矩形底色移出渲染，菱形由内层伪元素绘制，避免外层方框露出。
+  return { ...base, border: "none", background: "transparent", boxShadow: "none", overflow: "visible",
+    "--wf-condition-bg": palette.background, "--wf-condition-border": palette.border };
 }
 
 function edgeStyle(edge: WorkflowEdge, selected: boolean): Record<string, string | number> {
@@ -735,15 +738,28 @@ function onCanvasContextMenu(event: MouseEvent) {
   text-align: center;
 }
 
-/* 条件节点用菱形；四边中点即 bbox 的四边中点。 */
+/* 条件节点用菱形；底色画在内层伪元素上，外层矩形不参与渲染。 */
 .wf-graph-node--condition {
+  position: relative;
   align-items: center;
   justify-content: center;
   gap: 0;
   padding: 0 42px;
   text-align: center;
-  clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
+  overflow: visible;
+  border: none;
+  background: transparent;
+  box-shadow: none;
   filter: drop-shadow(0 8px 20px rgba(15, 23, 42, 0.12));
+}
+.wf-graph-node--condition::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background: var(--wf-condition-bg, #fffbe6);
+  box-shadow: inset 0 0 0 1px var(--wf-condition-border, #ffe58f);
+  clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
 }
 
 /* 矩形 wrapper 的选中阴影会露出四个角，菱形节点改为沿轮廓投影。 */
@@ -753,6 +769,8 @@ function onCanvasContextMenu(event: MouseEvent) {
 }
 
 .wf-graph-node__diamond {
+  position: relative;
+  z-index: 1;
   display: flex;
   flex-direction: column;
   gap: 6px;
