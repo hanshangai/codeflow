@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, onMounted, onBeforeUnmount, watch } from "vue";
 import { Modal, message } from "ant-design-vue";
-import { CaretDownOutlined, CaretUpOutlined, CheckCircleOutlined, FileTextOutlined, FileExclamationOutlined, EyeOutlined, SwapOutlined, UndoOutlined, ReloadOutlined, CodeOutlined, MinusOutlined, PlusOutlined, CopyOutlined, LoadingOutlined, FullscreenExitOutlined, FullscreenOutlined } from "@ant-design/icons-vue";
+import { CaretDownOutlined, CaretUpOutlined, CheckCircleOutlined, FileTextOutlined, FileExclamationOutlined, EyeOutlined, SwapOutlined, UndoOutlined, ReloadOutlined, CodeOutlined, MinusOutlined, PlusOutlined, CopyOutlined, LoadingOutlined, FullscreenExitOutlined, FullscreenOutlined, CloseOutlined } from "@ant-design/icons-vue";
 import { copyToClipboard } from "@/composables/useClipboard";
 import { getPathDisplayInfo } from "@codeflowai/shared";
 import type { GetThreadFileChangeDiffResponseBody, ThreadFileChangeSummary, ThreadId, WorkspaceId } from "@codeflowai/shared";
@@ -130,16 +130,11 @@ const previewModalWidth = computed(() => previewFullscreen.value ? "100vw" : "80
 /** 桌面全屏只覆盖内容区，保留 44px 应用顶栏与窗口控制。 */
 const viewDesktopFullscreen = computed(() => viewFullscreen.value && config.isDesktop);
 const previewDesktopFullscreen = computed(() => previewFullscreen.value && config.isDesktop);
-const viewModalBodyStyle = computed(() => {
-  if (!viewFullscreen.value) return { padding: "2px 0" };
-  if (viewDesktopFullscreen.value) return { padding: "2px 0", overflow: "hidden" };
-  return { padding: "2px 0", height: "calc(100dvh - 56px)", maxHeight: "calc(100dvh - 56px)", overflow: "hidden" };
-});
-const previewModalBodyStyle = computed(() => {
-  if (!previewFullscreen.value) return { padding: "2px 0" };
-  if (previewDesktopFullscreen.value) return { padding: "2px 0", overflow: "hidden" };
-  return { padding: "2px 0", height: "calc(100dvh - 56px)", maxHeight: "calc(100dvh - 56px)", overflow: "hidden" };
-});
+/** 全屏时高度由弹窗 body flex 布局决定，避免按标题高度硬算产生缝隙。 */
+const viewModalBodyStyle = computed(() =>
+  viewFullscreen.value ? { padding: "2px 0", overflow: "hidden" } : { padding: "2px 0" });
+const previewModalBodyStyle = computed(() =>
+  previewFullscreen.value ? { padding: "2px 0", overflow: "hidden" } : { padding: "2px 0" });
 const viewModalWrapClassName = computed(() => [
   "file-changes-diff-modal",
   viewFullscreen.value ? "file-changes-diff-modal--fullscreen" : "",
@@ -475,21 +470,21 @@ function cancelPreviewRequest(reason: AbortKind): void {
     class="fc-bar-wrap"
     :class="{ 'fc-bar-wrap--expanded': props.expanded, 'fc-bar-wrap--toolbar': isToolbarMode }"
   >
-    <a-tooltip v-if="isToolbarMode" :title="`文件变更 ${props.items.length} 个 · 点击${props.expanded ? '收起' : '展开'}`" placement="top">
-      <button
-        type="button"
-        class="fc-bar__chip"
-        :aria-expanded="props.expanded"
-        aria-label="切换文件"
-        @click="toggleExpanded"
-       data-analytics-event="file_changes_panel_toggle_expanded">
-        <FileTextOutlined class="fc-bar__chip-icon" />
-        <span class="fc-bar__chip-count">{{ props.items.length }}</span>
-        <span v-if="props.expanded" class="fc-bar__chip-toggle">
-          <CaretDownOutlined />
-        </span>
-      </button>
-    </a-tooltip>
+    <button
+      v-if="isToolbarMode"
+      type="button"
+      class="fc-bar__chip"
+      :title="`文件变更 ${props.items.length} 个 · 点击${props.expanded ? '收起' : '展开'}`"
+      :aria-expanded="props.expanded"
+      aria-label="切换文件"
+      @click="toggleExpanded"
+     data-analytics-event="file_changes_panel_toggle_expanded">
+      <FileTextOutlined class="fc-bar__chip-icon" />
+      <span class="fc-bar__chip-count">{{ props.items.length }}</span>
+      <span v-if="props.expanded" class="fc-bar__chip-toggle">
+        <CaretDownOutlined />
+      </span>
+    </button>
     <button v-if="props.expanded && !isToolbarMode" type="button" class="fc-bar__backdrop" aria-label="关闭文件" @click="emit('expandedChange', false)"  data-analytics-event="file_changes_panel_expanded_change"/>
     <div
       v-if="!isToolbarMode || props.expanded"
@@ -562,6 +557,7 @@ function cancelPreviewRequest(reason: AbortKind): void {
     :width="viewModalWidth"
     :body-style="viewModalBodyStyle"
     :wrap-class-name="viewModalWrapClassName"
+    :closable="false"
     @cancel="closeView"
   >
     <template #title>
@@ -585,6 +581,9 @@ function cancelPreviewRequest(reason: AbortKind): void {
           </a-tooltip>
           <a-tooltip title="放大" placement="bottom">
             <a-button size="small" type="text" aria-label="放大" :disabled="!canZoomIn" @click="zoomIn" data-analytics-event="file_changes_panel_zoom_in"><PlusOutlined /></a-button>
+          </a-tooltip>
+          <a-tooltip title="关闭" placement="bottom">
+            <a-button size="small" type="text" aria-label="关闭文件差异弹框" @click.stop="closeView" data-analytics-event="file_changes_panel_close_view_modal"><CloseOutlined /></a-button>
           </a-tooltip>
         </div>
       </div>
@@ -610,6 +609,7 @@ function cancelPreviewRequest(reason: AbortKind): void {
     :width="previewModalWidth"
     :body-style="previewModalBodyStyle"
     :wrap-class-name="previewModalWrapClassName"
+    :closable="false"
     @cancel="closePreview"
   >
     <template #title>
@@ -638,6 +638,9 @@ function cancelPreviewRequest(reason: AbortKind): void {
               <a-button size="small" type="text" aria-label="放大" :disabled="!canZoomIn" @click="zoomIn" data-analytics-event="file_changes_panel_zoom_in"><PlusOutlined /></a-button>
             </a-tooltip>
           </template>
+          <a-tooltip title="关闭" placement="bottom">
+            <a-button size="small" type="text" aria-label="关闭文件预览弹框" @click.stop="closePreview" data-analytics-event="file_changes_panel_close_preview_modal"><CloseOutlined /></a-button>
+          </a-tooltip>
         </div>
       </div>
     </template>
@@ -697,9 +700,10 @@ function cancelPreviewRequest(reason: AbortKind): void {
 .diff-modal__header {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
   min-width: 0;
-  width: calc(100% - 44px);
+  width: 100%;
   box-sizing: border-box;
 }
 
@@ -749,16 +753,52 @@ function cancelPreviewRequest(reason: AbortKind): void {
   height: 70vh;
 }
 
+:global(.file-changes-diff-modal .ant-modal-header),
+:global(.file-changes-preview-modal .ant-modal-header) {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  min-height: 56px;
+  padding: 0;
+  margin: 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--app-border, #d9d9d9) 86%, transparent);
+}
+
+:global(.file-changes-diff-modal--fullscreen .ant-modal-header),
+:global(.file-changes-preview-modal--fullscreen .ant-modal-header) {
+  padding: 0 24px;
+}
+
+:global(.file-changes-diff-modal .ant-modal-title),
+:global(.file-changes-preview-modal .ant-modal-title) {
+  width: 100%;
+  min-width: 0;
+}
+
+@media (max-width: 640px) {
+  :global(.file-changes-diff-modal .ant-modal-header),
+  :global(.file-changes-preview-modal .ant-modal-header) {
+    min-height: 52px;
+    padding: 0;
+  }
+
+  :global(.file-changes-diff-modal--fullscreen .ant-modal-header),
+  :global(.file-changes-preview-modal--fullscreen .ant-modal-header) {
+    padding: 0 16px;
+  }
+}
+
 :global(.file-changes-diff-modal--fullscreen.ant-modal-wrap),
 :global(.file-changes-preview-modal--fullscreen.ant-modal-wrap) {
   overflow: hidden !important;
 }
 
-/* 桌面全屏从 44px 应用顶栏下方开始，保留导航与窗口控制可点击。 */
+/* 桌面全屏从 44px 应用顶栏下方开始并锚定到窗口底部，保留导航与窗口控制可点击。 */
 :global(.file-changes-diff-modal--desktop-fullscreen.ant-modal-wrap),
 :global(.file-changes-preview-modal--desktop-fullscreen.ant-modal-wrap) {
   top: 44px !important;
-  height: calc(100dvh - 44px) !important;
+  bottom: 0 !important;
+  height: auto !important;
 }
 
 :global(.file-changes-diff-modal--fullscreen .ant-modal),
@@ -780,6 +820,12 @@ function cancelPreviewRequest(reason: AbortKind): void {
   max-height: 100% !important;
 }
 
+/* 补齐 Ant Design 焦点容器高度，让百分比高度沿全屏弹框传递，内容区才能滚动。 */
+:global(.file-changes-diff-modal--desktop-fullscreen .ant-modal > div:first-child),
+:global(.file-changes-preview-modal--desktop-fullscreen .ant-modal > div:first-child) {
+  height: 100%;
+}
+
 :global(.file-changes-diff-modal--fullscreen .ant-modal-content),
 :global(.file-changes-preview-modal--fullscreen .ant-modal-content) {
   display: flex;
@@ -798,22 +844,32 @@ function cancelPreviewRequest(reason: AbortKind): void {
 
 :global(.file-changes-diff-modal--fullscreen .ant-modal-body),
 :global(.file-changes-preview-modal--fullscreen .ant-modal-body) {
+  display: flex;
+  flex-direction: column;
   flex: 1 1 auto;
   min-height: 0;
   overflow: hidden !important;
 }
 
 :global(.file-changes-diff-modal--fullscreen) .diff-modal__body,
-:global(.file-changes-preview-modal--fullscreen) .diff-modal__body,
+:global(.file-changes-preview-modal--fullscreen) .diff-modal__body {
+  flex: 1 1 auto;
+  height: auto;
+  max-height: none;
+  min-height: 0;
+}
+
 :global(.file-changes-diff-modal--fullscreen) .diff-modal__diff-frame,
 :global(.file-changes-preview-modal--fullscreen) .diff-modal__preview-frame {
-  height: 100%;
+  flex: 1 1 auto;
+  height: auto;
   max-height: none;
   min-height: 0;
 }
 
 .diff-modal__body--fullscreen {
-  height: 100%;
+  flex: 1 1 auto;
+  height: auto;
   max-height: none;
   min-height: 0;
 }
@@ -827,10 +883,6 @@ function cancelPreviewRequest(reason: AbortKind): void {
 }
 
 @media (max-width: 767px) {
-  .diff-modal__header {
-    width: calc(100% - 48px);
-  }
-
   .diff-modal__tools {
     gap: 2px;
   }

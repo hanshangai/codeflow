@@ -3,6 +3,7 @@ import { computed, inject, nextTick, onUnmounted, ref, watch } from "vue";
 import { Modal, message } from "ant-design-vue";
 import { useRouter } from "vue-router";
 import {
+  CloseOutlined,
   FullscreenExitOutlined,
   FullscreenOutlined,
   PaperClipOutlined,
@@ -474,14 +475,18 @@ const attachmentPreviewFullscreen = ref(false);
 const attachmentPreviewFullscreenTitle = computed(() => attachmentPreviewFullscreen.value ? "还原附件预览" : "全屏查看附件预览");
 const attachmentPreviewModalWidth = computed(() => attachmentPreviewFullscreen.value ? "100vw" : "70%");
 const attachmentPreviewModalStyle = computed(() => attachmentPreviewFullscreen.value ? { top: "0", paddingBottom: "0" } : { top: "10%" });
+/** 全屏时高度由弹窗 body flex 布局决定，避免按标题高度硬算产生缝隙。 */
 const attachmentPreviewBodyStyle = computed(() =>
   attachmentPreviewFullscreen.value
-    ? { height: "calc(100dvh - 56px)", maxHeight: "calc(100dvh - 56px)", overflow: "hidden" }
+    ? { overflow: "hidden" }
     : { maxHeight: "70vh", overflow: "auto" });
-const attachmentPreviewWrapClassName = computed(() =>
-  attachmentPreviewFullscreen.value
-    ? "composer-attachment-preview-modal composer-attachment-preview-modal--fullscreen"
-    : "composer-attachment-preview-modal");
+/** 桌面全屏只覆盖内容区，保留 44px 应用顶栏与窗口控制。 */
+const attachmentPreviewDesktopFullscreen = computed(() => attachmentPreviewFullscreen.value && config.isDesktop);
+const attachmentPreviewWrapClassName = computed(() => [
+  "composer-attachment-preview-modal",
+  attachmentPreviewFullscreen.value ? "composer-attachment-preview-modal--fullscreen" : "",
+  attachmentPreviewDesktopFullscreen.value ? "composer-attachment-preview-modal--desktop-fullscreen" : "",
+].filter(Boolean).join(" "));
 
 watch(previewOpen, (open) => {
   if (!open) attachmentPreviewFullscreen.value = false;
@@ -1844,8 +1849,6 @@ const RUNNING_LIKE_STATUSES = new Set<NodeExecutionStatus>([
 const superAgentSnapshot = computed<ChatWorkflowSnapshot | null>(() =>
   chat.chatWorkflowSnapshotByThreadId[String(props.threadId)] ?? null,
 );
-/** 即使未开启模式或工作流已从列表移除，也能回看已有运行。 */
-const hasSuperAgentRuns = computed(() => superAgentSnapshot.value?.tasks.some(view => view.task.state === "starting" || view.task.state === "linked"));
 
 /** 当前工作流在本会话的已链接任务视图，按创建时间取最新；未启动时返回 null。 */
 const superAgentLatestView = computed(() => {
@@ -1930,6 +1933,12 @@ const superAgentRosterItems = computed<Array<{ roleId: string; name: string; ava
   return items;
 });
 
+/** 打开整个工作流的运行详情，清除上一次的角色筛选。 */
+function openSuperAgentRun(): void {
+  focusedSuperAgentRole.value = null;
+  superAgentDrawerOpen.value = true;
+}
+
 /** 打开所选角色在当前工作流运行中的详情。 */
 function openSuperAgentRole(roleId: string): void {
   const role = superAgentRosterItems.value.find((item) => item.roleId === roleId);
@@ -1942,9 +1951,14 @@ watch(() => [props.workspaceId, props.threadId, superAgentWorkflowId.value], () 
   focusedSuperAgentRole.value = null;
 });
 
-/** 有待补充输入或待确认时，浮窗让位给工具栏入口。 */
+/** 有待补充输入或待确认时，收起团队浮层。 */
 const superAgentFloatCollapsed = computed(() =>
   shouldCollapseSuperAgentFloat(superAgentRosterItems.value.length, chat.conversations[String(props.threadId)] ?? null),
+);
+
+/** 有角色且无需给待办让位时，在浮层展示完整团队。 */
+const showSuperAgentRoster = computed(() =>
+  props.workflowToggleVisible && recommendationEnabled.value && superAgentRosterItems.value.length > 0 && !superAgentFloatCollapsed.value,
 );
 
 /** 拉取可执行工作流；单条自动选中，切换工作区或关闭模式时清空。 */
@@ -2136,13 +2150,13 @@ function resolveAutoCompactPctForSend(): number {
 }
 
 const settingsHelp = {
-  accessMode: '访问模式 (Permission Mode)\n控制 AI 对文件系统和工具的访问权限\n1. Claude → --permission-mode\n2. Codex → approvalPolicy + sandboxPolicy',
+  accessMode: '访问模式 (Permission Mode)\n控制 AI 对文件系统和工具的访问权限\n',
   model: '模型 (Model)\nClaude → --model <id>\nCodex → turn/start.model\n留空使用引擎默认模型',
   effort: '思考强度 (Reasoning Effort)\n可选项由当前模型配置动态决定\nClaude → --effort\nCodex → effort\n更高 = 更深入推理，消耗更多 token',
-  fastMode: 'Fast 模式\nCodex 请求响应会更快，但费用消耗可能增加30%~50%',
-  recommendation: 'Super Agent 模式\n先在当前会话澄清需求；完成后发送“确认启动 Super Agent”启动协作。您可在主会话决策、评审和验收。',
+  fastMode: 'Fast 模式\n请求响应会更快，但计费增加30%左右',
+  recommendation: 'Super Agent 模式\n开启后Super Agent将驱动AI团队按预设分工完成开发任务。\n您在当前会话中可澄清需求、评审决策和验收结果等。',
   planMode: '计划模式\nAI 仅做分析和规划，不执行任何修改',
-  autoCompactPct: `压缩阈值 (Auto-Compact %)\n上下文使用达到此百分比时自动触发压缩\n默认值：${PRODUCT_DEFAULT_AUTO_COMPACT_PCT}%\nClaude → --settings env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE\nCodex → 运行时换算为 model_auto_compact_token_limit`,
+  autoCompactPct: `压缩阈值 (Auto-Compact %)\n上下文使用达到此百分比时自动触发压缩\n默认值：${PRODUCT_DEFAULT_AUTO_COMPACT_PCT}%\n`,
 };
 
 /** 只展示模型目录明确声明的基础窗口。 */
@@ -4212,12 +4226,12 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
 
     <div class="composer__input-row">
       <div
-        v-if="workflowToggleVisible && recommendationEnabled && superAgentRosterItems.length && !superAgentFloatCollapsed"
+        v-if="showSuperAgentRoster"
         class="composer__super-agent-float"
         role="group"
         aria-label="Super Agent 角色"
       >
-        <SuperAgentRoster :items="superAgentRosterItems" @select="openSuperAgentRole" />
+        <SuperAgentRoster :items="superAgentRosterItems" @select="openSuperAgentRole" @open-run="openSuperAgentRun" />
       </div>
       <div class="composer__toolbar">
         <input ref="localFileInputEl" type="file" :accept="fileAccept" multiple style="display: none" @change="onFileChange" />
@@ -4294,39 +4308,36 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
               :dropdown-match-select-width="false"
               placement="topLeft"
               placeholder="Effort"
+              title="思考强度"
             />
             <!-- 执行/计划模式统一放入完整设置弹层。 -->
             <span v-if="fastModeAvailable" class="composer__toolbar-sep" />
 
-            <a-tooltip v-if="fastModeAvailable" :title="settingsHelp.fastMode" placement="top" color="var(--app-panel-bg)"
-              :overlay-style="{ whiteSpace: 'pre-line', maxWidth: '300px' }"
-              overlay-class-name="composer__tooltip">
-              <a-button
-                size="small"
-                type="text"
-                :disabled="composerWriteBlocked"
-                :class="fastMode ? 'composer__toggle--on' : ''"
-                @click="fastMode = !fastMode"
-               data-analytics-event="chat_composer_fast_mode">
-                Fast
-              </a-button>
-            </a-tooltip>
+            <a-button
+              v-if="fastModeAvailable"
+              size="small"
+              type="text"
+              :title="settingsHelp.fastMode"
+              :disabled="composerWriteBlocked"
+              :class="fastMode ? 'composer__toggle--on' : ''"
+              @click="fastMode = !fastMode"
+             data-analytics-event="chat_composer_fast_mode">
+              Fast
+            </a-button>
             <span v-if="workflowToggleVisible" class="composer__toolbar-sep" />
 
-            <a-tooltip v-if="workflowToggleVisible" :title="settingsHelp.recommendation" placement="top" color="var(--app-panel-bg)"
-              :overlay-style="{ whiteSpace: 'pre-line', maxWidth: '300px' }"
-              overlay-class-name="composer__tooltip">
-              <a-button
-                size="small"
-                type="text"
-                :disabled="composerWriteBlocked || workflowToggleBusy"
-                :class="recommendationEnabled ? 'composer__toggle--on' : ''"
-                :aria-pressed="recommendationEnabled"
-                @click="toggleWorkflowRecommendation"
-               data-analytics-event="chat_composer_toggle_super_agent">
-                Super Agent
-              </a-button>
-            </a-tooltip>
+            <a-button
+              v-if="workflowToggleVisible"
+              size="small"
+              type="text"
+              :title="settingsHelp.recommendation"
+              :disabled="composerWriteBlocked || workflowToggleBusy"
+              :class="recommendationEnabled ? 'composer__toggle--on' : ''"
+              :aria-pressed="recommendationEnabled"
+              @click="toggleWorkflowRecommendation"
+             data-analytics-event="chat_composer_toggle_super_agent">
+              Super Agent
+            </a-button>
             <a-select
               v-if="workflowToggleVisible && recommendationEnabled && superAgentWorkflowOptions.length > 1"
               v-model:value="superAgentWorkflowId"
@@ -4341,11 +4352,6 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
               placement="topLeft"
               placeholder="选择工作流"
             />
-            <a-button v-if="workflowToggleVisible && (hasSuperAgentRuns || recommendationEnabled && superAgentFloatCollapsed)"
-              size="small" type="text" @click="focusedSuperAgentRole = null; superAgentDrawerOpen = true"
-              data-analytics-event="chat_composer_super_agent_roles">
-              {{ hasSuperAgentRuns ? "运行详情" : `角色 ${superAgentRosterItems.length}` }}
-            </a-button>
           </template>
         </div>
 
@@ -4597,15 +4603,23 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
     :style="attachmentPreviewModalStyle"
     :body-style="attachmentPreviewBodyStyle"
     :wrap-class-name="attachmentPreviewWrapClassName"
+    :closable="false"
   >
     <template #title>
       <div class="composer-attachment-preview__titlebar">
         <span>附件预览</span>
-        <a-tooltip :title="attachmentPreviewFullscreenTitle">
-          <a-button size="small" type="text" :aria-label="attachmentPreviewFullscreenTitle" @click.stop="toggleAttachmentPreviewFullscreen" data-analytics-event="chat_composer_toggle_attachment_preview_fullscreen">
-            <component :is="attachmentPreviewFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
-          </a-button>
-        </a-tooltip>
+        <div class="composer-attachment-preview__title-actions">
+          <a-tooltip :title="attachmentPreviewFullscreenTitle">
+            <a-button size="small" type="text" :aria-label="attachmentPreviewFullscreenTitle" @click.stop="toggleAttachmentPreviewFullscreen" data-analytics-event="chat_composer_toggle_attachment_preview_fullscreen">
+              <component :is="attachmentPreviewFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
+            </a-button>
+          </a-tooltip>
+          <a-tooltip title="关闭">
+            <a-button size="small" type="text" aria-label="关闭附件预览" @click.stop="handleCloseTextFilePreview" data-analytics-event="chat_composer_close_attachment_preview">
+              <CloseOutlined />
+            </a-button>
+          </a-tooltip>
+        </div>
       </div>
     </template>
     <div
@@ -4729,15 +4743,23 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  width: calc(100% - 44px);
+  width: 100%;
   min-width: 0;
 }
 
 .composer-attachment-preview__titlebar span {
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.composer-attachment-preview__title-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
 }
 
 .composer-attachment-preview {
@@ -4758,8 +4780,45 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
   overflow: auto;
 }
 
+:global(.composer-attachment-preview-modal .ant-modal-header) {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  min-height: 56px;
+  padding: 0;
+  margin: 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--app-border, #d9d9d9) 86%, transparent);
+}
+
+:global(.composer-attachment-preview-modal--fullscreen .ant-modal-header) {
+  padding: 0 24px;
+}
+
+:global(.composer-attachment-preview-modal .ant-modal-title) {
+  width: 100%;
+  min-width: 0;
+}
+
+@media (max-width: 640px) {
+  :global(.composer-attachment-preview-modal .ant-modal-header) {
+    min-height: 52px;
+    padding: 0;
+  }
+
+  :global(.composer-attachment-preview-modal--fullscreen .ant-modal-header) {
+    padding: 0 16px;
+  }
+}
+
 :global(.composer-attachment-preview-modal--fullscreen.ant-modal-wrap) {
   overflow: hidden !important;
+}
+
+/* 桌面全屏从 44px 应用顶栏下方开始并锚定到窗口底部，保留导航与窗口控制可点击。 */
+:global(.composer-attachment-preview-modal--desktop-fullscreen.ant-modal-wrap) {
+  top: 44px !important;
+  bottom: 0 !important;
+  height: auto !important;
 }
 
 :global(.composer-attachment-preview-modal--fullscreen .ant-modal) {
@@ -4782,14 +4841,36 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
   overflow: hidden;
 }
 
+:global(.composer-attachment-preview-modal--desktop-fullscreen .ant-modal) {
+  height: 100% !important;
+  min-height: 100% !important;
+  max-height: 100% !important;
+}
+
+/* 补齐 Ant Design 焦点容器高度，让百分比高度沿全屏弹框传递，内容区才能滚动。 */
+:global(.composer-attachment-preview-modal--desktop-fullscreen .ant-modal > div:first-child) {
+  height: 100%;
+}
+
+:global(.composer-attachment-preview-modal--desktop-fullscreen .ant-modal-content) {
+  height: 100% !important;
+  max-height: 100% !important;
+}
+
 :global(.composer-attachment-preview-modal--fullscreen .ant-modal-body) {
+  display: flex;
+  flex-direction: column;
   flex: 1 1 auto;
   min-height: 0;
+  padding: 12px 24px !important;
+  box-sizing: border-box;
   overflow: hidden !important;
 }
 
 :global(.composer-attachment-preview-modal--fullscreen) .composer-attachment-preview {
-  height: 100%;
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
 }
 
 :global(.composer-attachment-preview-modal--fullscreen) .composer-attachment-preview__rendered,
@@ -4801,7 +4882,9 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
 }
 
 .composer-attachment-preview--fullscreen {
-  height: 100%;
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
 }
 
 .composer-attachment-preview--fullscreen .composer-attachment-preview__rendered,

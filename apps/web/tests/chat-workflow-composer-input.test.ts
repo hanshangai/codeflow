@@ -32,7 +32,7 @@ test("模板按接管结果二选一，提示与流程级动作留在原位", ()
   assert.match(source, /<p class="chat-workflow__todo-hint">请在下方会话框输入补充说明并发送<\/p>/u);
   // 待审核只叠加提示并隐藏 textarea：批准/提出修改按钮与分支选择必须在 v-else 分支里原样保留。
   assert.match(source, /<p v-if="isComposerApproval\(view, todo\)" class="chat-workflow__todo-hint">可在下方会话框输入「审核通过：审核意见」提交；要打回重跑请点「提出修改」<\/p>/u);
-  assert.match(source, /<a-textarea v-else v-model:value="feedback\[todo\.nodeId\]"/u);
+  assert.match(source, /<a-textarea v-else v-model:value="feedback\[todoKey\(view, todo\)\]"/u);
   assert.match(source, /todo\.actions\.some\(a => a\.action === 'choose_branch'\)/u);
   // 未接管分支必须原样保留：placeholder 是 e2e 契约，startRework 是流程级动作，会话框表达不了。
   assert.match(source, /placeholder="审核意见或补充内容"/u);

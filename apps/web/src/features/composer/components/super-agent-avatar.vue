@@ -9,7 +9,9 @@ type Props = {
   name: string;
   /** 角色卡通头像（本地 SVG 路径）；为空时回退角色名首字。 */
   avatar?: string;
-  status: NodeExecutionStatus;
+  status?: NodeExecutionStatus;
+  caption?: string;
+  analyticsEvent?: string;
   statusLabel: string;
   /** 运行中但长时间无进展时由上层派生，仅影响展示。 */
   stalled?: boolean;
@@ -49,8 +51,8 @@ const toneClass = computed(() => (props.stalled ? "stalled" : tone.value));
 
 const initial = computed(() => roleAvatarInitial(props.roleId, props.name));
 
-/** 仅内置角色显示英文短名，未知角色保持原布局。 */
-const shortName = computed(() => roleAvatarShortName(props.name));
+/** 优先显示指定标题，否则使用内置角色短名。 */
+const shortName = computed(() => props.caption ?? roleAvatarShortName(props.name));
 </script>
 
 <template>
@@ -62,6 +64,7 @@ const shortName = computed(() => roleAvatarShortName(props.name));
         :class="`sa-avatar--${toneClass}`"
         :style="{ '--sa-color': color }"
         :aria-label="`${name}：${statusLabel}`"
+        :data-analytics-event="analyticsEvent"
         @click="emit('select', roleId)"
       >
         <img v-if="avatar" class="sa-avatar__img" :src="avatar" :alt="name" />

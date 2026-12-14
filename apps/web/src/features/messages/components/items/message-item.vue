@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { message } from "ant-design-vue";
-import { RightOutlined, DownOutlined, CopyOutlined, CodeOutlined, EyeOutlined, RollbackOutlined, DeleteOutlined, LoadingOutlined, FullscreenExitOutlined, FullscreenOutlined } from "@ant-design/icons-vue";
+import { RightOutlined, DownOutlined, CopyOutlined, CodeOutlined, EyeOutlined, RollbackOutlined, DeleteOutlined, LoadingOutlined, FullscreenExitOutlined, FullscreenOutlined, CloseOutlined } from "@ant-design/icons-vue";
 import type { ConversationMessage, EngineType, TurnId, TextFileAttachment, WorkspaceId } from "@codeflowai/shared";
 
 import { copyToClipboard } from "@/composables/useClipboard";
@@ -71,14 +71,18 @@ const previewFileKind = computed<TextAttachmentPreviewKind>(() => detectTextAtta
 const previewFullscreenTitle = computed(() => previewFullscreen.value ? "还原附件预览" : "全屏查看附件预览");
 const previewModalWidth = computed(() => previewFullscreen.value ? "100vw" : "70%");
 const previewModalStyle = computed(() => previewFullscreen.value ? { top: "0", paddingBottom: "0" } : { top: "10%" });
+/** 全屏时高度由弹窗 body flex 布局决定，避免按标题高度硬算产生缝隙。 */
 const previewBodyStyle = computed(() =>
   previewFullscreen.value
-    ? { height: "calc(100dvh - 56px)", maxHeight: "calc(100dvh - 56px)", overflow: "hidden" }
+    ? { overflow: "hidden" }
     : { maxHeight: "70vh", overflow: "auto" });
-const previewWrapClassName = computed(() =>
-  previewFullscreen.value
-    ? "message-attachment-preview-modal message-attachment-preview-modal--fullscreen"
-    : "message-attachment-preview-modal");
+/** 桌面全屏只覆盖内容区，保留 44px 应用顶栏与窗口控制。 */
+const previewDesktopFullscreen = computed(() => previewFullscreen.value && config.isDesktop);
+const previewWrapClassName = computed(() => [
+  "message-attachment-preview-modal",
+  previewFullscreen.value ? "message-attachment-preview-modal--fullscreen" : "",
+  previewDesktopFullscreen.value ? "message-attachment-preview-modal--desktop-fullscreen" : "",
+].filter(Boolean).join(" "));
 
 
 /** 按当前模式复制原文或清理引用后的正文。 */
@@ -387,15 +391,23 @@ function formatMessageTime(ts: number | null | undefined, mode: "short" | "full"
     :style="previewModalStyle"
     :body-style="previewBodyStyle"
     :wrap-class-name="previewWrapClassName"
+    :closable="false"
   >
     <template #title>
       <div class="message-attachment-preview__titlebar">
         <span>附件预览</span>
-        <a-tooltip :title="previewFullscreenTitle">
-          <a-button size="small" type="text" :aria-label="previewFullscreenTitle" @click.stop="togglePreviewFullscreen" data-analytics-event="message_item_toggle_preview_fullscreen">
-            <component :is="previewFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
-          </a-button>
-        </a-tooltip>
+        <div class="message-attachment-preview__title-actions">
+          <a-tooltip :title="previewFullscreenTitle">
+            <a-button size="small" type="text" :aria-label="previewFullscreenTitle" @click.stop="togglePreviewFullscreen" data-analytics-event="message_item_toggle_preview_fullscreen">
+              <component :is="previewFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
+            </a-button>
+          </a-tooltip>
+          <a-tooltip title="关闭">
+            <a-button size="small" type="text" aria-label="关闭附件预览" @click.stop="closeTextFilePreview" data-analytics-event="message_item_close_preview">
+              <CloseOutlined />
+            </a-button>
+          </a-tooltip>
+        </div>
       </div>
     </template>
     <div
@@ -443,15 +455,23 @@ function formatMessageTime(ts: number | null | undefined, mode: "short" | "full"
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  width: calc(100% - 44px);
+  width: 100%;
   min-width: 0;
 }
 
 .message-attachment-preview__titlebar span {
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.message-attachment-preview__title-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
 }
 
 .message-attachment-preview {
@@ -472,8 +492,45 @@ function formatMessageTime(ts: number | null | undefined, mode: "short" | "full"
   overflow: auto;
 }
 
+:global(.message-attachment-preview-modal .ant-modal-header) {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  min-height: 56px;
+  padding: 0;
+  margin: 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--app-border, #d9d9d9) 86%, transparent);
+}
+
+:global(.message-attachment-preview-modal--fullscreen .ant-modal-header) {
+  padding: 0 24px;
+}
+
+:global(.message-attachment-preview-modal .ant-modal-title) {
+  width: 100%;
+  min-width: 0;
+}
+
+@media (max-width: 640px) {
+  :global(.message-attachment-preview-modal .ant-modal-header) {
+    min-height: 52px;
+    padding: 0;
+  }
+
+  :global(.message-attachment-preview-modal--fullscreen .ant-modal-header) {
+    padding: 0 16px;
+  }
+}
+
 :global(.message-attachment-preview-modal--fullscreen.ant-modal-wrap) {
   overflow: hidden !important;
+}
+
+/* 桌面全屏从 44px 应用顶栏下方开始并锚定到窗口底部，保留导航与窗口控制可点击。 */
+:global(.message-attachment-preview-modal--desktop-fullscreen.ant-modal-wrap) {
+  top: 44px !important;
+  bottom: 0 !important;
+  height: auto !important;
 }
 
 :global(.message-attachment-preview-modal--fullscreen .ant-modal) {
@@ -496,14 +553,36 @@ function formatMessageTime(ts: number | null | undefined, mode: "short" | "full"
   overflow: hidden;
 }
 
+:global(.message-attachment-preview-modal--desktop-fullscreen .ant-modal) {
+  height: 100% !important;
+  min-height: 100% !important;
+  max-height: 100% !important;
+}
+
+/* 补齐 Ant Design 焦点容器高度，让百分比高度沿全屏弹框传递，内容区才能滚动。 */
+:global(.message-attachment-preview-modal--desktop-fullscreen .ant-modal > div:first-child) {
+  height: 100%;
+}
+
+:global(.message-attachment-preview-modal--desktop-fullscreen .ant-modal-content) {
+  height: 100% !important;
+  max-height: 100% !important;
+}
+
 :global(.message-attachment-preview-modal--fullscreen .ant-modal-body) {
+  display: flex;
+  flex-direction: column;
   flex: 1 1 auto;
   min-height: 0;
+  padding: 12px 24px !important;
+  box-sizing: border-box;
   overflow: hidden !important;
 }
 
 :global(.message-attachment-preview-modal--fullscreen) .message-attachment-preview {
-  height: 100%;
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
 }
 
 :global(.message-attachment-preview-modal--fullscreen) .message-attachment-preview__rendered,
@@ -515,7 +594,9 @@ function formatMessageTime(ts: number | null | undefined, mode: "short" | "full"
 }
 
 .message-attachment-preview--fullscreen {
-  height: 100%;
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
 }
 
 .message-attachment-preview--fullscreen .message-attachment-preview__rendered,

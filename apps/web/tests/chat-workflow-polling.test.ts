@@ -260,7 +260,7 @@ test("本面板操作后成功刷新同一实例会恢复定时轮询", async ()
   h.requests[0]!.resolve({ ok: false, code: "CLIENT_UPGRADE_REQUIRED", message: "旧查询要求升级" });
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.equal(h.timers.size, 0);
-  h.actions[0]!({ ok: true });
+  h.actions[0]!({ ok: true, view: { task: { id: "task", version: 2 } } });
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.equal(h.requests.length, 2);
   h.requests[1]!.resolve({ ok: true, recommendationEnabled: true, tasks: [] });
@@ -278,7 +278,7 @@ test("操作在页面隐藏时完成，回到前台再读取工作流快照", as
   h.context.document.hidden = true;
   h.lifecycle.visibilityChanged!();
   h.requests[0]!.resolve({ ok: true, recommendationEnabled: false, tasks: [] });
-  h.actions[0]!({ ok: true });
+  h.actions[0]!({ ok: true, view: { task: { id: "task", version: 2 } } });
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.equal(h.requests.length, 1);
   await action;
@@ -303,10 +303,42 @@ test("旧面板卸载时取消在途和排队的刷新", async () => {
   assert.equal(h.timers.size, 0);
 });
 
+test("待办提交成功后立即采用回包，查询失败仍保留已提交状态", async () => {
+  const h = pollingHarness();
+  const pending = { task: { id: "task", version: 1 }, status: "waiting-feedback", todos: [{ nodeId: "input" }] };
+  const submitted = { task: { id: "task", version: 2 }, status: "running", todos: [] };
+  h.requests[0]!.resolve({ ok: true, recommendationEnabled: true, tasks: [pending] });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const action = h.context.action(pending, "feedback");
+  h.actions[0]!({ ok: true, view: submitted });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(h.requests.length, 2);
+  h.requests[1]!.resolve({ ok: false, code: "INTERNAL_ERROR", message: "刷新失败" });
+  await action;
+  assert.deepEqual(h.context.snapshot.value.tasks[0], submitted);
+  assert.match(h.context.error.value, /刷新失败/u);
+  h.lifecycle.unmounted!();
+});
+
+test("迟到的待办提交回包不覆盖已刷新的任务", async () => {
+  const h = pollingHarness();
+  const pending = { task: { id: "task", version: 1 }, status: "waiting-feedback" };
+  const newer = { task: { id: "task", version: 2 }, status: "completed" };
+  const action = h.context.action(pending, "feedback");
+  h.requests[0]!.resolve({ ok: true, recommendationEnabled: true, tasks: [newer] });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  h.actions[0]!({ ok: true, view: { ...newer, status: "running" } });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(h.context.snapshot.value.tasks[0], newer);
+  h.requests[1]!.resolve({ ok: true, recommendationEnabled: true, tasks: [newer] });
+  await action;
+  h.lifecycle.unmounted!();
+});
+
 test("操作等待排队的刷新完成后才解除忙碌状态", async () => {
   const h = pollingHarness();
   const action = h.context.action({ task: { id: "task", version: 1 } }, "accept");
-  h.actions[0]!({ ok: true });
+  h.actions[0]!({ ok: true, view: { task: { id: "task", version: 2 } } });
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.equal(h.requests[0]!.signal.aborted, true);
   assert.equal(h.context.busy.value, true);

@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { message } from "ant-design-vue";
-import { FullscreenExitOutlined, FullscreenOutlined } from "@ant-design/icons-vue";
+import { CloseOutlined, FullscreenExitOutlined, FullscreenOutlined } from "@ant-design/icons-vue";
 import { type Artifact, type ArtifactFileEntry, type WorkspaceId } from "@codeflowai/shared";
 
 import { listOrchArtifactFiles } from "../../../api/orchestration";
 import { trackProductEvent } from "../../../analytics/analytics";
 import { useApiContext } from "../../../composables/useApiContext";
 import { useOrchestrationStore } from "../../../store/orchestration";
+import { useConfigStore } from "../../../store/config";
 import DiffViewer from "../../chat/components/diff-viewer.vue";
 import ArtifactFilePreview from "./artifact-file-preview.vue";
 import {
@@ -29,6 +30,7 @@ type ArtifactCompareDiffPayload = {
 const props = defineProps<{ workspaceId: WorkspaceId }>();
 
 const orch = useOrchestrationStore();
+const config = useConfigStore();
 const { ctx } = useApiContext();
 const compareOpen = ref(false);
 const compareFullscreen = ref(false);
@@ -154,14 +156,18 @@ const compareFallbackReason = computed(() => {
 });
 const compareFullscreenTitle = computed(() => compareFullscreen.value ? "还原结果版本对比" : "全屏查看结果版本对比");
 const compareModalWidth = computed(() => compareFullscreen.value ? "100vw" : 1320);
+/** 全屏时高度由弹窗 body flex 布局决定，避免按标题高度硬算产生缝隙。 */
 const compareModalBodyStyle = computed(() =>
   compareFullscreen.value
-    ? { padding: "16px 20px", height: "calc(100dvh - 56px)", maxHeight: "calc(100dvh - 56px)", overflow: "hidden" }
+    ? { padding: "16px 20px", overflow: "hidden" }
     : { padding: "16px 20px", maxHeight: "calc(100vh - 140px)", overflowY: "auto" });
-const compareModalWrapClassName = computed(() =>
-  compareFullscreen.value
-    ? "artifact-browser__compare-modal-wrap artifact-browser__compare-modal-wrap--fullscreen"
-    : "artifact-browser__compare-modal-wrap");
+/** 桌面全屏只覆盖内容区，保留 44px 应用顶栏与窗口控制。 */
+const compareDesktopFullscreen = computed(() => compareFullscreen.value && config.isDesktop);
+const compareModalWrapClassName = computed(() => [
+  "artifact-browser__compare-modal-wrap",
+  compareFullscreen.value ? "artifact-browser__compare-modal-wrap--fullscreen" : "",
+  compareDesktopFullscreen.value ? "artifact-browser__compare-modal-wrap--desktop-fullscreen" : "",
+].filter(Boolean).join(" "));
 const visibleSelectedPreviewItems = computed(() =>
   resolveVisiblePreviewItems(selectedPreviewItems.value, activeSelectedPreview.value.filePath, 4),
 );
@@ -575,17 +581,25 @@ function resolveVisiblePreviewItems(
       :width="compareModalWidth"
       :body-style="compareModalBodyStyle"
       :wrap-class-name="compareModalWrapClassName"
+      :closable="false"
       destroy-on-close
       @cancel="closeCompareModal"
     >
       <template #title>
         <div class="artifact-browser__modal-titlebar">
           <span>结果版本对比</span>
-          <a-tooltip :title="compareFullscreenTitle">
-            <a-button size="small" type="text" :aria-label="compareFullscreenTitle" @click.stop="toggleCompareFullscreen" data-analytics-event="artifact_browser_toggle_compare_fullscreen">
-              <component :is="compareFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
-            </a-button>
-          </a-tooltip>
+          <div class="artifact-browser__modal-title-actions">
+            <a-tooltip :title="compareFullscreenTitle">
+              <a-button size="small" type="text" :aria-label="compareFullscreenTitle" @click.stop="toggleCompareFullscreen" data-analytics-event="artifact_browser_toggle_compare_fullscreen">
+                <component :is="compareFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
+              </a-button>
+            </a-tooltip>
+            <a-tooltip title="关闭">
+              <a-button size="small" type="text" aria-label="关闭结果版本对比弹框" @click.stop="closeCompareModal" data-analytics-event="artifact_browser_close_compare_modal">
+                <CloseOutlined />
+              </a-button>
+            </a-tooltip>
+          </div>
         </div>
       </template>
       <div
@@ -1088,15 +1102,23 @@ function resolveVisiblePreviewItems(
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  width: calc(100% - 44px);
+  width: 100%;
   min-width: 0;
 }
 
 .artifact-browser__modal-titlebar span {
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.artifact-browser__modal-title-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
 }
 
 .artifact-browser__compare-modal {
@@ -1186,8 +1208,45 @@ function resolveVisiblePreviewItems(
   min-height: 420px;
 }
 
+:global(.artifact-browser__compare-modal-wrap .ant-modal-header) {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  min-height: 56px;
+  padding: 0;
+  margin: 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--app-border, #d9d9d9) 86%, transparent);
+}
+
+:global(.artifact-browser__compare-modal-wrap--fullscreen .ant-modal-header) {
+  padding: 0 24px;
+}
+
+:global(.artifact-browser__compare-modal-wrap .ant-modal-title) {
+  width: 100%;
+  min-width: 0;
+}
+
+@media (max-width: 640px) {
+  :global(.artifact-browser__compare-modal-wrap .ant-modal-header) {
+    min-height: 52px;
+    padding: 0;
+  }
+
+  :global(.artifact-browser__compare-modal-wrap--fullscreen .ant-modal-header) {
+    padding: 0 16px;
+  }
+}
+
 :global(.artifact-browser__compare-modal-wrap--fullscreen.ant-modal-wrap) {
   overflow: hidden !important;
+}
+
+/* 桌面全屏从 44px 应用顶栏下方开始并锚定到窗口底部，保留导航与窗口控制可点击。 */
+:global(.artifact-browser__compare-modal-wrap--desktop-fullscreen.ant-modal-wrap) {
+  top: 44px !important;
+  bottom: 0 !important;
+  height: auto !important;
 }
 
 :global(.artifact-browser__compare-modal-wrap--fullscreen .ant-modal) {
@@ -1210,13 +1269,36 @@ function resolveVisiblePreviewItems(
   overflow: hidden;
 }
 
+:global(.artifact-browser__compare-modal-wrap--desktop-fullscreen .ant-modal) {
+  height: 100% !important;
+  min-height: 100% !important;
+  max-height: 100% !important;
+}
+
+/* 补齐 Ant Design 焦点容器高度，让百分比高度沿全屏弹框传递，内容区才能滚动。 */
+:global(.artifact-browser__compare-modal-wrap--desktop-fullscreen .ant-modal > div:first-child) {
+  height: 100%;
+}
+
+:global(.artifact-browser__compare-modal-wrap--desktop-fullscreen .ant-modal-content) {
+  height: 100% !important;
+  max-height: 100% !important;
+}
+
 :global(.artifact-browser__compare-modal-wrap--fullscreen .ant-modal-body) {
+  display: flex;
+  flex-direction: column;
   flex: 1 1 auto;
   min-height: 0;
   overflow: hidden !important;
 }
 
-:global(.artifact-browser__compare-modal-wrap--fullscreen) .artifact-browser__compare-modal,
+:global(.artifact-browser__compare-modal-wrap--fullscreen) .artifact-browser__compare-modal {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
+}
+
 :global(.artifact-browser__compare-modal-wrap--fullscreen) .artifact-browser__compare-diff,
 :global(.artifact-browser__compare-modal-wrap--fullscreen) .artifact-browser__compare-pane {
   height: 100%;

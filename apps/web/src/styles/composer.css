@@ -300,6 +300,8 @@
   line-height: 24px !important;
   color: var(--app-fg);
   padding-inline-end: 16px !important;
+  /* a-select 固定给选中项写入 title=模型名，悬停会弹出与名称重复的原生提示；让悬停命中下层选择器。 */
+  pointer-events: none;
 }
 
 .composer__model-select--unavailable .ant-select-selection-item {
@@ -431,6 +433,8 @@
   line-height: 24px !important;
   color: var(--app-fg);
   padding-inline-end: 16px !important;
+  /* 屏蔽 a-select 选中项自带的 title=当前强度，让悬停提示使用选择器的固定 title。 */
+  pointer-events: none;
 }
 
 .composer__effort-select .ant-select-arrow {
@@ -804,18 +808,6 @@
   white-space: nowrap;
   font-size: 12px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
-}
-
-/* ── Tooltip (panel-bg background) ── */
-
-.composer__tooltip .ant-tooltip-inner {
-  color: var(--app-fg);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
-  border: 1px solid var(--app-border);
-}
-
-.composer__tooltip .ant-tooltip-arrow::before {
-  background: var(--app-panel-bg);
 }
 
 .composer__hint {

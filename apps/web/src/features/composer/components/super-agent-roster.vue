@@ -13,11 +13,20 @@ type RosterItem = {
 };
 
 defineProps<{ items: RosterItem[] }>();
-const emit = defineEmits<{ select: [roleId: string] }>();
+const emit = defineEmits<{ select: [roleId: string]; "open-run": [] }>();
 </script>
 
 <template>
   <div class="sa-roster" role="group" aria-label="Super Agent 角色">
+    <SuperAgentAvatar
+      role-id="super-agent"
+      name="Super"
+      caption="Super"
+      avatar="/favicon.svg"
+      status-label="运行详情"
+      analytics-event="chat_composer_super_agent_roles"
+      @select="emit('open-run')"
+    />
     <SuperAgentAvatar
       v-for="item in items"
       :key="item.roleId"

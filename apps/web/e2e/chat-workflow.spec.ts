@@ -6,8 +6,7 @@ function createSnapshot(): ChatWorkflowSnapshot {
   return { recommendationEnabled: true, tasks: [{ task, status: null, resultVersion: null, stages: [{ nodeId: "dev", label: "实现与验证", status: "pending", error: null }], todos: [], artifacts: [], checks: [], canAccept: true, accepted: false, updates: [], acceptance: [] }] };
 }
 
-async function setup(page: Page) {
-  const snapshot = createSnapshot();
+async function setup(page: Page, snapshot = createSnapshot()) {
   const actions: Record<string, unknown>[] = [];
   const naturalRequests: Record<string, unknown>[] = [];
   const ordinarySends: Record<string, unknown>[] = [];
@@ -90,8 +89,9 @@ async function setup(page: Page) {
       accessContext: { identityType: "ENTERPRISE_ADMIN", editionType: "COMMUNITY", editionStatus: "ACTIVE", effectiveAccessScope: "ENTERPRISE_ADMIN", enterpriseId: "enterprise_chat_core_e2e", enterpriseName: "E2E 企业" } }));
   });
   await page.goto("/chat");
+  await page.getByRole("button", { name: "暂时继续使用 Web" }).click();
   await page.getByText("+ 新建").click();
-  await page.getByRole("dialog").getByPlaceholder(/例如：修复登录页样式/).fill("工作流会话");
+  await page.getByRole("dialog").getByPlaceholder("请输入会话名称").fill("工作流会话");
   await page.getByRole("dialog").getByRole("button", { name: /确\s*定/ }).click();
   await expect(page.getByText("工作流会话").first()).toBeVisible();
   // 任务列表可在用例中被置空，仅在非空场景断言面板可见。
@@ -173,6 +173,60 @@ async function setupNodeDetailReads(page: Page, failInstanceOnce = false) {
 }
 
 test.beforeEach(async ({ request }) => { await request.post("http://127.0.0.1:39290/api/test/reset"); });
+
+test("切换 Super Agent 及加载团队时输入区位置保持稳定", async ({ page }) => {
+  const snapshot = createSnapshot();
+  snapshot.recommendationEnabled = false;
+  const view = snapshot.tasks[0]!;
+  view.task.state = "linked";
+  view.task.instanceId = "instance-e2e";
+  view.status = "completed";
+  const workflow = { ...view.task.workflow, nodes: [{ ...view.task.workflow.nodes[0]!, roleId: "developer" }] };
+  view.task.workflow = workflow;
+  const workflowRead = createReadGate();
+  await page.route("**/api/orch/workflows?**", async route => {
+    if (new URL(route.request().url()).searchParams.get("purpose") !== "execution") return route.fallback();
+    await workflowRead.promise;
+    await route.fulfill({ json: { ok: true, workflows: [workflow] } });
+  });
+  await setup(page, snapshot);
+  const toggle = page.getByRole("button", { name: "Super Agent", exact: true });
+  const toolbar = page.locator(".composer__toolbar");
+  const toolbarSuper = toolbar.getByRole("button", { name: "Super：运行详情" });
+  const float = page.locator(".composer__super-agent-float");
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await expect(toolbarSuper).toHaveCount(0);
+  await page.evaluate(() => document.fonts.ready);
+  /** 测量输入区垂直布局，避免加载过程出现一帧后又还原的跳动。 */
+  const measure = () => toolbar.evaluate(element => {
+    const bar = element.getBoundingClientRect();
+    const input = element.parentElement!.querySelector("textarea")!.getBoundingClientRect();
+    return { toolbarTop: bar.top, toolbarHeight: bar.height, inputTop: input.top, inputHeight: input.height };
+  });
+  const before = await measure();
+  try {
+    await toggle.press("Space");
+    await expect(toggle).toHaveAttribute("aria-pressed", "true");
+    await expect(toolbarSuper).toHaveCount(0);
+    expect(await measure()).toEqual(before);
+  } finally {
+    workflowRead.release();
+  }
+  const teamSuper = float.getByRole("button").first();
+  await expect(teamSuper).toHaveAccessibleName("Super：运行详情");
+  await expect(toolbarSuper).toHaveCount(0);
+  expect(await measure()).toEqual(before);
+  await teamSuper.click();
+  const runDrawer = page.locator(".ant-drawer-content").filter({ hasText: "Super Agent 运行" });
+  await expect(runDrawer).toBeVisible();
+  await runDrawer.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(runDrawer).toBeHidden();
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await expect(toolbarSuper).toHaveCount(0);
+  await expect(float).toHaveCount(0);
+  expect(await measure()).toEqual(before);
+});
 
 test("节点详情立即打开，慢目录不阻塞正文且版本对比保持高度", async ({ page }) => {
   const reads = await setupNodeDetailReads(page);

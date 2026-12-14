@@ -144,23 +144,16 @@ function todoKey(view: ChatWorkflowView, todo: ChatWorkflowTodo): string {
   return `${view.task.id}:${todo.nodeId}:${todo.version}`;
 }
 /**
- * 可由会话框裸文本直接提交的唯一待补充待办键；空串表示不能，卡片须保留内联控件。
- * 三条件缺一不可，缺任一「请在会话框补充」都会变成假话：
- * 1) 含 resume_with_input —— 服务端只在 else 分支对这类待办做裸文本路由；
- * 2) 全局此类待办恰好 1 个 —— 与 store 的 hasSingleInputTodo 同口径；
- * 3) 所在流程 isActive —— 对齐服务端 active 过滤。
- * 必须读 snapshot.value.tasks 而非模板的 tasks（剔掉了 superseded / 已丢弃的 dismissed），
- * 否则「实际 2 个」会被误判为唯一，从而错误地隐藏控件。
- * 同理也不得改读 visibleTasks：它还剔掉了已折叠隐藏的卡，会让被隐藏卡上的待办漏算。
+ * 全量快照中恰有一条待补充且所在流程活跃时，才允许会话框接管。
+ * 门禁待办也参与计数，但需要保留重新评估和忽略等人工动作。
  */
 const composerInputKey = computed(() => {
   const candidates = snapshot.value.tasks.flatMap(view => view.todos
-    // 门禁待办的选项是「重新评估 / 忽略门禁继续」，必须留在卡片上：被会话框接管会连按钮一起隐藏。
-    .filter(todo => todo.actions.some(a => a.action === "resume_with_input")
-      && !todo.actions.some(a => a.action === "override"))
+    .filter(todo => todo.actions.some(a => a.action === "resume_with_input"))
     .map(todo => ({ view, todo })));
   if (candidates.length !== 1) return "";
   const { view, todo } = candidates[0]!;
+  if (todo.actions.some(a => a.action === "override")) return "";
   return isActive(view) ? todoKey(view, todo) : "";
 });
 /** 该待办已改由会话框补充：命中唯一键时隐藏内联输入与其自身动作按钮。readOnly 下不接管。 */
@@ -458,6 +451,17 @@ onUnmounted(() => {
   document.removeEventListener("visibilitychange", onVisibilityChanged);
 });
 
+/** 合并当前会话的动作回包，只用它更新较旧的任务视图。 */
+function applyActionView(view: ChatWorkflowView) {
+  const current = snapshot.value;
+  const previous = current.tasks.find(item => item.task.id === view.task.id);
+  if (!previous || previous.task.version >= view.task.version) return;
+  chat.setChatWorkflowSnapshot(props.threadId, {
+    ...current,
+    tasks: current.tasks.map(item => item.task.id === view.task.id ? view : item),
+  });
+}
+
 /** 提交流程动作并刷新状态；失败后释放 busy，允许用户重试。 */
 async function action(view: ChatWorkflowView, actionName: ChatWorkflowActionInput["action"], extras: Partial<ChatWorkflowActionInput> = {}) {
   if (busy.value || props.readOnly || props.replyRunning || props.focusedRoleId) return;
@@ -465,7 +469,9 @@ async function action(view: ChatWorkflowView, actionName: ChatWorkflowActionInpu
   const scope = generation;
   try {
     const result = await actOnChatWorkflow(ctx.value, { workspaceId: props.workspaceId, threadId: props.threadId, taskId: view.task.id, requestId: createBrowserUuid(), expectedVersion: view.task.version, resultVersion: view.resultVersion ?? undefined, action: actionName, ...extras });
+    if (scope !== generation) return;
     if (!result.ok) throw createApiResultError(result);
+    applyActionView(result.view);
     await poll(scope, true);
   } catch (cause) {
     if (scope === generation) {
@@ -477,9 +483,10 @@ async function action(view: ChatWorkflowView, actionName: ChatWorkflowActionInpu
   }
   finally { if (scope === generation) busy.value = false; }
 }
-/** 待办动作的提交负载；忽略门禁属高风险动作，模板里先做危险确认再调用同一个 action()。 */
-function todoActionPayload(todo: ChatWorkflowTodo) {
-  return { nodeId: todo.nodeId, nodeVersion: todo.version, feedback: feedback.value[todo.nodeId], targetNodeId: branches.value[todo.nodeId] };
+/** 构造待办动作负载，只读取当前任务和节点版本的输入。 */
+function todoActionPayload(view: ChatWorkflowView, todo: ChatWorkflowTodo) {
+  const key = todoKey(view, todo);
+  return { nodeId: todo.nodeId, nodeVersion: todo.version, feedback: feedback.value[key], targetNodeId: branches.value[key] };
 }
 
 /** 等待编排工作区首屏需求列表加载完成，避免列表刷新把刚落下的选择清掉。 */
@@ -570,6 +577,7 @@ async function prepareRework() {
     const result = await planChatWorkflowRework(ctx.value, { workspaceId: props.workspaceId, threadId: props.threadId, taskId: reworkTask.value.task.id, nodeId: reworkNode.value, reason: reworkReason.value });
     if (scope !== generation) return;
     if (!result.ok) throw createApiResultError(result);
+    applyActionView(result.view);
     reworkTask.value = null;
     await poll(scope, true);
   } catch (cause) {
@@ -608,9 +616,8 @@ async function prepareRework() {
         <a-popconfirm v-if="!readOnly" title="仅在本机隐藏此工作流卡片？需求编排工作区中的记录不受影响。" @confirm="hideCard(view.task.id)"><a-button size="small" :disabled="busy" data-analytics-event="chat_workflow_panel_hide_card"><EyeOff :size="14" />隐藏</a-button></a-popconfirm>
       </div>
       <template v-else>
-      <div v-if="!props.compact" class="chat-workflow__title"><strong>{{ view.task.title }}</strong><a-button v-if="isFoldable(view)" size="small" aria-expanded="true" @click="toggleCardExpanded(view.task.id)" data-analytics-event="chat_workflow_panel_toggle_card_expanded"><ChevronUp :size="14" />收起</a-button></div>
-      <div v-if="props.detailOnly" class="chat-workflow__meta">{{ props.focusedRoleId ? view.task.workflow.name + " · 角色详情" : view.task.workflow.name }}</div>
-      <template>
+        <div v-if="!props.compact" class="chat-workflow__title"><strong>{{ view.task.title }}</strong><a-button v-if="isFoldable(view)" size="small" aria-expanded="true" @click="toggleCardExpanded(view.task.id)" data-analytics-event="chat_workflow_panel_toggle_card_expanded"><ChevronUp :size="14" />收起</a-button></div>
+        <div v-if="props.detailOnly" class="chat-workflow__meta">{{ props.focusedRoleId ? view.task.workflow.name + " · 角色详情" : view.task.workflow.name }}</div>
         <div v-if="!props.compact" class="chat-workflow__stages"><template v-for="(stage, index) in stageItems(view)" :key="stage.nodeId"><span v-if="index > 0" class="chat-workflow__arrow" :class="{ 'chat-workflow__arrow--done': stage.arrowDone, 'chat-workflow__arrow--parallel': stage.parallelLink }" aria-hidden="true"></span><a-tooltip :title="stage.title" placement="bottom"><button type="button" class="chat-workflow__stage" :class="[`chat-workflow__stage--${stage.tone}`, { 'chat-workflow__stage--terminal': stage.terminal, 'chat-workflow__stage--alert': Boolean(stage.error) }]" @click="openStageDetail(view, stage)" data-analytics-event="chat_workflow_panel_open_stage_detail"><span class="chat-workflow__stage-head"><Check v-if="stage.tone === 'done'" :size="12" /><X v-else-if="stage.tone === 'failed'" :size="12" /><Ban v-else-if="stage.tone === 'cancelled'" :size="12" /><LoaderCircle v-else-if="stage.spinning" class="chat-workflow__spinner" :size="12" /><Circle v-else :size="12" /><span v-if="stage.branchBadge" class="chat-workflow__stage-branch">{{ stage.branchBadge }}</span><span class="chat-workflow__stage-label">{{ stage.label }}</span></span><span class="chat-workflow__stage-status">{{ stage.statusLine }}</span></button></a-tooltip></template></div>
         <div v-if="!props.compact" class="chat-workflow__actions">
           <a-tag :color="labelColor(view)">{{ label(view) }}</a-tag>
@@ -627,9 +634,9 @@ async function prepareRework() {
           </template>
           <template v-else>
             <p v-if="isComposerApproval(view, todo)" class="chat-workflow__todo-hint">可在下方会话框输入「审核通过：审核意见」提交；要打回重跑请点「提出修改」</p>
-            <a-textarea v-else v-model:value="feedback[todo.nodeId]" placeholder="审核意见或补充内容" :rows="2" :disabled="readOnly || busy" />
-            <a-select v-if="todo.actions.some(a => a.action === 'choose_branch')" v-model:value="branches[todo.nodeId]" placeholder="选择分支" :options="todo.branches.map(b => ({ label: b.label, value: b.nodeId }))" :disabled="readOnly || busy" />
-            <div class="chat-workflow__actions"><template v-for="choice in todo.actions" :key="choice.action"><a-tooltip :title="choice.effect"><a-popconfirm v-if="choice.action === 'override'" title="确认忽略门禁并通过该节点？后续流程可能因缺少可靠结果而失败。" ok-text="确认忽略门禁" cancel-text="取消" @confirm="action(view, 'feedback', { ...todoActionPayload(todo), feedbackAction: choice.action })"><a-button danger :disabled="readOnly || busy" data-analytics-event="chat_workflow_panel_action_override"><Check :size="14" />{{ choice.label }}</a-button></a-popconfirm><a-button v-else :type="choice.action === 'approve' ? 'primary' : 'default'" :disabled="readOnly || busy" @click="action(view, 'feedback', { ...todoActionPayload(todo), feedbackAction: choice.action })" data-analytics-event="chat_workflow_panel_action_feedback"><Check :size="14" />{{ choice.label }}</a-button></a-tooltip></template><a-button :disabled="readOnly || busy" @click="startRework(view)" data-analytics-event="chat_workflow_panel_start_rework"><RotateCcw :size="14" />提出修改</a-button></div>
+            <a-textarea v-else v-model:value="feedback[todoKey(view, todo)]" placeholder="审核意见或补充内容" :rows="2" :disabled="readOnly || busy" />
+            <a-select v-if="todo.actions.some(a => a.action === 'choose_branch')" v-model:value="branches[todoKey(view, todo)]" placeholder="选择分支" :options="todo.branches.map(b => ({ label: b.label, value: b.nodeId }))" :disabled="readOnly || busy" />
+            <div class="chat-workflow__actions"><template v-for="choice in todo.actions" :key="choice.action"><a-tooltip :title="choice.effect"><a-popconfirm v-if="choice.action === 'override'" title="确认忽略门禁并通过该节点？后续流程可能因缺少可靠结果而失败。" ok-text="确认忽略门禁" cancel-text="取消" @confirm="action(view, 'feedback', { ...todoActionPayload(view, todo), feedbackAction: choice.action })"><a-button danger :disabled="readOnly || busy" data-analytics-event="chat_workflow_panel_action_override"><Check :size="14" />{{ choice.label }}</a-button></a-popconfirm><a-button v-else :type="choice.action === 'approve' ? 'primary' : 'default'" :disabled="readOnly || busy || (choice.action === 'choose_branch' && !branches[todoKey(view, todo)])" @click="action(view, 'feedback', { ...todoActionPayload(view, todo), feedbackAction: choice.action })" data-analytics-event="chat_workflow_panel_action_feedback"><Check :size="14" />{{ choice.label }}</a-button></a-tooltip></template><a-button :disabled="readOnly || busy" @click="startRework(view)" data-analytics-event="chat_workflow_panel_start_rework"><RotateCcw :size="14" />提出修改</a-button></div>
           </template>
         </div>
         <div v-for="artifact in props.compact ? [] : latestArtifacts(roleDetailsByTask.get(view.task.id)?.artifacts ?? [])" :key="artifact.id" class="chat-workflow__artifacts">
@@ -645,7 +652,6 @@ async function prepareRework() {
         <ul v-if="!props.compact && roleDetailsByTask.get(view.task.id)?.checks.length"><li v-for="check in roleDetailsByTask.get(view.task.id)?.checks" :key="`${check.nodeId}:${check.criterion}`">{{ check.passed ? "通过" : "未通过" }}：{{ check.message || check.criterion }}</li></ul>
         <details v-if="!props.compact && roleDetailsByTask.get(view.task.id)?.updates.length" class="chat-workflow__history" :open="props.detailOnly || undefined"><summary>执行记录</summary><div v-for="update in roleDetailsByTask.get(view.task.id)?.updates" :key="update.id"><time>{{ new Date(update.createdAt).toLocaleTimeString() }}</time> {{ update.text }}</div></details>
       </template>
-      </template>
     </article>
     <a-modal :open="Boolean(reworkTask)" title="准备返工方案" ok-text="查看返工影响" :confirm-loading="busy" @ok="prepareRework" @cancel="reworkTask = null">
       <a-select v-model:value="reworkNode" class="chat-workflow__full" :options="reworkTask?.task.workflow.nodes.filter(n => n.type === 'role').map(n => ({ label: n.label, value: n.id }))" />
@@ -656,16 +662,24 @@ async function prepareRework() {
       :width="artifactPreviewFullscreen ? '100vw' : '800px'"
       :wrap-class-name="artifactPreviewWrapClass"
       :footer="null"
+      :closable="false"
       @cancel="artifactPreview = null"
     >
       <template #title>
         <div class="chat-workflow__preview-titlebar">
           <span class="chat-workflow__preview-titletext">{{ artifactTitle }}</span>
-          <a-tooltip :title="artifactPreviewFullscreen ? '还原' : '全屏查看'">
-            <a-button size="small" type="text" :aria-label="artifactPreviewFullscreen ? '还原产物预览弹框' : '全屏查看产物预览弹框'" @click.stop="toggleArtifactPreviewFullscreen" data-analytics-event="chat_workflow_panel_toggle_artifact_preview_fullscreen">
-              <component :is="artifactPreviewFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
-            </a-button>
-          </a-tooltip>
+          <div class="chat-workflow__preview-actions">
+            <a-tooltip :title="artifactPreviewFullscreen ? '还原' : '全屏查看'">
+              <a-button size="small" type="text" :aria-label="artifactPreviewFullscreen ? '还原产物预览弹框' : '全屏查看产物预览弹框'" @click.stop="toggleArtifactPreviewFullscreen" data-analytics-event="chat_workflow_panel_toggle_artifact_preview_fullscreen">
+                <component :is="artifactPreviewFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
+              </a-button>
+            </a-tooltip>
+            <a-tooltip title="关闭预览">
+              <a-button size="small" type="text" aria-label="关闭产物预览弹框" @click.stop="artifactPreview = null" data-analytics-event="chat_workflow_panel_close_artifact_preview">
+                <X :size="14" />
+              </a-button>
+            </a-tooltip>
+          </div>
         </div>
       </template>
       <div v-if="artifactPreview" class="chat-workflow__preview" :class="{ 'chat-workflow__preview--fullscreen': artifactPreviewFullscreen }"><ArtifactFilePreview :workspace-id="workspaceId" :preview="artifactPreview" /></div>
@@ -675,17 +689,25 @@ async function prepareRework() {
       :width="stageDetailFullscreen ? '100vw' : '90%'"
       :wrap-class-name="stageDetailWrapClass"
       :footer="null"
+      :closable="false"
       destroy-on-close
       @cancel="stageDetail = null"
     >
       <template #title>
         <div class="chat-workflow__node-detail-titlebar">
           <span class="chat-workflow__node-detail-titletext">{{ stageDetail?.title }}</span>
-          <a-tooltip :title="stageDetailFullscreen ? '还原' : '全屏查看'">
-            <a-button size="small" type="text" :aria-label="stageDetailFullscreen ? '还原节点详情弹框' : '全屏查看节点详情弹框'" @click.stop="toggleStageDetailFullscreen" data-analytics-event="chat_workflow_panel_toggle_stage_detail_fullscreen">
-              <component :is="stageDetailFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
-            </a-button>
-          </a-tooltip>
+          <div class="chat-workflow__preview-actions">
+            <a-tooltip :title="stageDetailFullscreen ? '还原' : '全屏查看'">
+              <a-button size="small" type="text" :aria-label="stageDetailFullscreen ? '还原节点详情弹框' : '全屏查看节点详情弹框'" @click.stop="toggleStageDetailFullscreen" data-analytics-event="chat_workflow_panel_toggle_stage_detail_fullscreen">
+                <component :is="stageDetailFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
+              </a-button>
+            </a-tooltip>
+            <a-tooltip title="关闭预览">
+              <a-button size="small" type="text" aria-label="关闭节点详情弹框" @click.stop="stageDetail = null" data-analytics-event="chat_workflow_panel_close_stage_detail">
+                <X :size="14" />
+              </a-button>
+            </a-tooltip>
+          </div>
         </div>
       </template>
       <div v-if="stageDetail" class="chat-workflow__node-detail" :class="{ 'chat-workflow__node-detail--fullscreen': stageDetailFullscreen }">
@@ -793,31 +815,48 @@ async function prepareRework() {
 .chat-workflow__history time { color: var(--text-secondary, #777); }
 /* 预览器内部按 height:100% 布局，弹窗内需要一个确定高度的容器。 */
 .chat-workflow__preview { height: 70vh; overflow: hidden; }
-/* 全屏时高度改由 .ant-modal-body 的可用高度决定；与上一行特异性相同，必须写在它之后才生效。 */
-.chat-workflow__preview--fullscreen { height: 100%; min-height: 0; }
-/* 标题栏右侧按钮要避开 antd 绝对定位的关闭按钮，故预留 44px。 */
-.chat-workflow__preview-titlebar, .chat-workflow__node-detail-titlebar { display: flex; align-items: center; gap: 8px; min-width: 0; width: calc(100% - 44px); box-sizing: border-box; }
+/* 全屏时高度由弹窗 flex 布局决定；必须写在上一行之后。 */
+.chat-workflow__preview--fullscreen { flex: 1 1 auto; height: auto; min-height: 0; }
+/* 标题栏与项目全屏详情弹窗一致：标题左对齐，右上方全屏/关闭按钮成组对齐。 */
+.chat-workflow__preview-titlebar, .chat-workflow__node-detail-titlebar { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; width: 100%; box-sizing: border-box; }
 .chat-workflow__preview-titletext, .chat-workflow__node-detail-titletext { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-workflow__preview-actions { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; }
 /* 弹框内容被 antd teleport 到 body，scoped 选择器够不到内部元素，只能用整体包裹的 :global(A B)；
    width/top/margin 必须 !important，因为 antd 把宽度写进 .ant-modal 的内联 style。 */
-:global(.chat-workflow__preview-modal--fullscreen.ant-modal-wrap) { overflow: hidden !important; }
-:global(.chat-workflow__preview-modal--desktop-fullscreen.ant-modal-wrap) { top: 44px !important; height: calc(100dvh - 44px) !important; }
-:global(.chat-workflow__preview-modal--fullscreen .ant-modal) { width: 100vw !important; max-width: 100vw !important; height: 100dvh !important; min-height: 100dvh !important; max-height: 100dvh !important; margin: 0 !important; top: 0 !important; padding-bottom: 0 !important; }
-:global(.chat-workflow__preview-modal--desktop-fullscreen .ant-modal) { height: 100% !important; min-height: 100% !important; max-height: 100% !important; }
-:global(.chat-workflow__preview-modal--fullscreen .ant-modal-content) { display: flex; flex-direction: column; height: 100dvh !important; max-height: 100dvh !important; border-radius: 0; overflow: hidden; }
-:global(.chat-workflow__preview-modal--desktop-fullscreen .ant-modal-content) { height: 100% !important; max-height: 100% !important; }
-:global(.chat-workflow__preview-modal--fullscreen .ant-modal-body) { flex: 1 1 auto; min-height: 0; overflow: hidden !important; }
+:global(.chat-workflow__preview-modal .ant-modal-header),
+:global(.chat-workflow__node-detail-modal .ant-modal-header) { display: flex; align-items: center; flex: 0 0 auto; min-height: 56px; padding: 0; margin: 0; border-bottom: 1px solid color-mix(in srgb, var(--app-border, #d9d9d9) 86%, transparent); }
+:global(.chat-workflow__preview-modal--fullscreen .ant-modal-header),
+:global(.chat-workflow__node-detail-modal--fullscreen .ant-modal-header) { padding: 0 24px; }
+:global(.chat-workflow__preview-modal .ant-modal-title),
+:global(.chat-workflow__node-detail-modal .ant-modal-title) { width: 100%; min-width: 0; }
+@media (max-width: 640px) {
+  :global(.chat-workflow__preview-modal .ant-modal-header),
+  :global(.chat-workflow__node-detail-modal .ant-modal-header) { min-height: 52px; padding: 0; }
+  :global(.chat-workflow__preview-modal--fullscreen .ant-modal-header),
+  :global(.chat-workflow__node-detail-modal--fullscreen .ant-modal-header) { padding: 0 16px; }
+}
+/* 全屏铺满视口；桌面全屏保留 44px 顶栏，用 top/bottom 锚定避免视口单位缝隙。 */
+:global(.chat-workflow__preview-modal--fullscreen.ant-modal-wrap),
+:global(.chat-workflow__node-detail-modal--fullscreen.ant-modal-wrap) { overflow: hidden !important; }
+:global(.chat-workflow__preview-modal--desktop-fullscreen.ant-modal-wrap),
+:global(.chat-workflow__node-detail-modal--desktop-fullscreen.ant-modal-wrap) { top: 44px !important; bottom: 0 !important; height: auto !important; }
+:global(.chat-workflow__preview-modal--fullscreen .ant-modal),
+:global(.chat-workflow__node-detail-modal--fullscreen .ant-modal) { width: 100vw !important; max-width: 100vw !important; height: 100dvh !important; min-height: 100dvh !important; max-height: 100dvh !important; margin: 0 !important; top: 0 !important; padding-bottom: 0 !important; }
+:global(.chat-workflow__preview-modal--desktop-fullscreen .ant-modal),
+:global(.chat-workflow__node-detail-modal--desktop-fullscreen .ant-modal) { height: 100% !important; min-height: 100% !important; max-height: 100% !important; }
+/* 补齐 Ant Design 焦点容器的高度，让百分比高度沿全屏弹框传递，预览内容才有确定高度可滚动。 */
+:global(.chat-workflow__preview-modal--desktop-fullscreen .ant-modal > div:first-child),
+:global(.chat-workflow__node-detail-modal--desktop-fullscreen .ant-modal > div:first-child) { height: 100%; }
+:global(.chat-workflow__preview-modal--fullscreen .ant-modal-content),
+:global(.chat-workflow__node-detail-modal--fullscreen .ant-modal-content) { display: flex; flex-direction: column; height: 100dvh !important; max-height: 100dvh !important; border-radius: 0; overflow: hidden; }
+:global(.chat-workflow__preview-modal--desktop-fullscreen .ant-modal-content),
+:global(.chat-workflow__node-detail-modal--desktop-fullscreen .ant-modal-content) { height: 100% !important; max-height: 100% !important; }
+/* 全屏 body 作为纵向 flex 容器，内容区自身滚动，避免裁剪无滚动条。 */
+:global(.chat-workflow__preview-modal--fullscreen .ant-modal-body),
+:global(.chat-workflow__node-detail-modal--fullscreen .ant-modal-body) { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: hidden !important; }
 /* 节点详情同样按 fill-height 布局，容器给确定高度。 */
 .chat-workflow__node-detail { height: 70vh; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
-/* 全屏时高度改由 .ant-modal-body 的可用高度决定；与上一行特异性相同，必须写在它之后才生效。 */
-.chat-workflow__node-detail--fullscreen { height: 100%; min-height: 0; }
-/* 同 392-393 行的约束：必须整体包裹成 :global(A B)，宽度类覆盖必须 !important。 */
-:global(.chat-workflow__node-detail-modal--fullscreen.ant-modal-wrap) { overflow: hidden !important; }
-:global(.chat-workflow__node-detail-modal--desktop-fullscreen.ant-modal-wrap) { top: 44px !important; height: calc(100dvh - 44px) !important; }
-:global(.chat-workflow__node-detail-modal--fullscreen .ant-modal) { width: 100vw !important; max-width: 100vw !important; height: 100dvh !important; min-height: 100dvh !important; max-height: 100dvh !important; margin: 0 !important; top: 0 !important; padding-bottom: 0 !important; }
-:global(.chat-workflow__node-detail-modal--desktop-fullscreen .ant-modal) { height: 100% !important; min-height: 100% !important; max-height: 100% !important; }
-:global(.chat-workflow__node-detail-modal--fullscreen .ant-modal-content) { display: flex; flex-direction: column; height: 100dvh !important; max-height: 100dvh !important; border-radius: 0; overflow: hidden; }
-:global(.chat-workflow__node-detail-modal--desktop-fullscreen .ant-modal-content) { height: 100% !important; max-height: 100% !important; }
-:global(.chat-workflow__node-detail-modal--fullscreen .ant-modal-body) { flex: 1 1 auto; min-height: 0; overflow: hidden !important; }
+/* 全屏时高度由弹窗 flex 布局决定；必须写在上一行之后。 */
+.chat-workflow__node-detail--fullscreen { flex: 1 1 auto; height: auto; min-height: 0; }
 .chat-workflow p { margin: 8px 0; }
 </style>

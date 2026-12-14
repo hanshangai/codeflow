@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useSlots, watch } from "vue";
 import { message } from "ant-design-vue";
-import { FullscreenExitOutlined, FullscreenOutlined, LoadingOutlined, QuestionCircleOutlined, ReloadOutlined, UnorderedListOutlined, WarningOutlined } from "@ant-design/icons-vue";
+import { CloseOutlined, FullscreenExitOutlined, FullscreenOutlined, LoadingOutlined, QuestionCircleOutlined, ReloadOutlined, UnorderedListOutlined, WarningOutlined } from "@ant-design/icons-vue";
 import {
   type Artifact,
   type ArtifactFileEntry,
@@ -24,6 +24,7 @@ import { fetchGitDiff, fetchGitDiffFiles, fetchGitStatus } from "../../../api/gi
 import { listOrchNodeWorkItemEvents, listOrchNodeWorkItems } from "../../../api/orchestration";
 import { useApiContext } from "../../../composables/useApiContext";
 import { useOrchestrationStore } from "../../../store/orchestration";
+import { useConfigStore } from "../../../store/config";
 import {
   buildArtifactRevisionSubmission,
   buildDefaultArtifactRevisionNote,
@@ -114,6 +115,7 @@ const props = defineProps<{
 }>();
 
 const orch = useOrchestrationStore();
+const config = useConfigStore();
 const { ctx } = useApiContext();
 const slots = useSlots();
 const activeView = ref<DetailView>("result");
@@ -430,24 +432,30 @@ const comparePendingArtifact = computed(() =>
 );
 const compareModalFullscreenTitle = computed(() => compareModalFullscreen.value ? "还原节点产出版本对比" : "全屏查看节点产出版本对比");
 const compareModalWidth = computed(() => compareModalFullscreen.value ? "100vw" : 1320);
+/** 全屏时高度由弹窗 body flex 布局决定，避免按标题高度硬算产生缝隙。 */
 const compareModalBodyStyle = computed(() =>
   compareModalFullscreen.value
-    ? { padding: "16px 20px", height: "calc(100dvh - 56px)", maxHeight: "calc(100dvh - 56px)", overflow: "hidden" }
+    ? { padding: "16px 20px", overflow: "hidden" }
     : { padding: "16px 20px", height: "min(74dvh, calc(100dvh - 140px))", overflow: "hidden" });
-const compareModalWrapClassName = computed(() =>
-  compareModalFullscreen.value
-    ? "node-detail__compare-modal-wrap node-detail__compare-modal-wrap--fullscreen"
-    : "node-detail__compare-modal-wrap");
+/** 桌面全屏只覆盖内容区，保留 44px 应用顶栏与窗口控制。 */
+const compareModalDesktopFullscreen = computed(() => compareModalFullscreen.value && config.isDesktop);
+const compareModalWrapClassName = computed(() => [
+  "node-detail__compare-modal-wrap",
+  compareModalFullscreen.value ? "node-detail__compare-modal-wrap--fullscreen" : "",
+  compareModalDesktopFullscreen.value ? "node-detail__compare-modal-wrap--desktop-fullscreen" : "",
+].filter(Boolean).join(" "));
 const outputGitDiffModalFullscreenTitle = computed(() => outputGitDiffModalFullscreen.value ? "还原交付物 Git 差异" : "全屏查看交付物 Git 差异");
 const outputGitDiffModalWidth = computed(() => outputGitDiffModalFullscreen.value ? "100vw" : 1320);
 const outputGitDiffModalBodyStyle = computed(() =>
   outputGitDiffModalFullscreen.value
-    ? { padding: "16px 20px", height: "calc(100dvh - 56px)", maxHeight: "calc(100dvh - 56px)", overflow: "hidden" }
+    ? { padding: "16px 20px", overflow: "hidden" }
     : { padding: "16px 20px", maxHeight: "calc(100vh - 140px)", overflowY: "auto" });
-const outputGitDiffModalWrapClassName = computed(() =>
-  outputGitDiffModalFullscreen.value
-    ? "node-detail__git-diff-modal-wrap node-detail__git-diff-modal-wrap--fullscreen"
-    : "node-detail__git-diff-modal-wrap");
+const outputGitDiffModalDesktopFullscreen = computed(() => outputGitDiffModalFullscreen.value && config.isDesktop);
+const outputGitDiffModalWrapClassName = computed(() => [
+  "node-detail__git-diff-modal-wrap",
+  outputGitDiffModalFullscreen.value ? "node-detail__git-diff-modal-wrap--fullscreen" : "",
+  outputGitDiffModalDesktopFullscreen.value ? "node-detail__git-diff-modal-wrap--desktop-fullscreen" : "",
+].filter(Boolean).join(" "));
 const selectedInputPresentation = computed(() =>
   buildArtifactPresentation(selectedInputArtifact.value, selectedInputArtifactFiles.value),
 );
@@ -2320,17 +2328,25 @@ onBeforeUnmount(() => {
         :width="compareModalWidth"
         :body-style="compareModalBodyStyle"
         :wrap-class-name="compareModalWrapClassName"
+        :closable="false"
         destroy-on-close
         @cancel="closeCompareModal"
       >
         <template #title>
           <div class="node-detail__modal-titlebar">
             <span>节点产出版本对比</span>
-            <a-tooltip :title="compareModalFullscreenTitle">
-              <a-button size="small" type="text" :aria-label="compareModalFullscreenTitle" @click.stop="toggleCompareModalFullscreen" data-analytics-event="node_execution_detail_toggle_compare_modal_fullscreen">
-                <component :is="compareModalFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
-              </a-button>
-            </a-tooltip>
+            <div class="node-detail__modal-title-actions">
+              <a-tooltip :title="compareModalFullscreenTitle">
+                <a-button size="small" type="text" :aria-label="compareModalFullscreenTitle" @click.stop="toggleCompareModalFullscreen" data-analytics-event="node_execution_detail_toggle_compare_modal_fullscreen">
+                  <component :is="compareModalFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
+                </a-button>
+              </a-tooltip>
+              <a-tooltip title="关闭">
+                <a-button size="small" type="text" aria-label="关闭节点产出版本对比弹框" @click.stop="closeCompareModal" data-analytics-event="node_execution_detail_close_compare_modal">
+                  <CloseOutlined />
+                </a-button>
+              </a-tooltip>
+            </div>
           </div>
         </template>
         <div
@@ -2432,17 +2448,25 @@ onBeforeUnmount(() => {
         :width="outputGitDiffModalWidth"
         :body-style="outputGitDiffModalBodyStyle"
         :wrap-class-name="outputGitDiffModalWrapClassName"
+        :closable="false"
         destroy-on-close
         @cancel="closeOutputGitDiffModal"
       >
         <template #title>
           <div class="node-detail__modal-titlebar">
             <span>交付物 Git 差异</span>
-            <a-tooltip :title="outputGitDiffModalFullscreenTitle">
-              <a-button size="small" type="text" :aria-label="outputGitDiffModalFullscreenTitle" @click.stop="toggleOutputGitDiffModalFullscreen" data-analytics-event="node_execution_detail_toggle_output_git_diff_modal_fullscreen">
-                <component :is="outputGitDiffModalFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
-              </a-button>
-            </a-tooltip>
+            <div class="node-detail__modal-title-actions">
+              <a-tooltip :title="outputGitDiffModalFullscreenTitle">
+                <a-button size="small" type="text" :aria-label="outputGitDiffModalFullscreenTitle" @click.stop="toggleOutputGitDiffModalFullscreen" data-analytics-event="node_execution_detail_toggle_output_git_diff_modal_fullscreen">
+                  <component :is="outputGitDiffModalFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
+                </a-button>
+              </a-tooltip>
+              <a-tooltip title="关闭">
+                <a-button size="small" type="text" aria-label="关闭交付物 Git 差异弹框" @click.stop="closeOutputGitDiffModal" data-analytics-event="node_execution_detail_close_output_git_diff_modal">
+                  <CloseOutlined />
+                </a-button>
+              </a-tooltip>
+            </div>
           </div>
         </template>
         <div class="node-detail__git-diff-modal" :class="{ 'node-detail__git-diff-modal--fullscreen': outputGitDiffModalFullscreen }">
@@ -4236,15 +4260,23 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  width: calc(100% - 44px);
+  width: 100%;
   min-width: 0;
 }
 
 .node-detail__modal-titlebar span {
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.node-detail__modal-title-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
 }
 
 .node-detail__compare-modal {
@@ -4331,9 +4363,52 @@ onBeforeUnmount(() => {
   overflow: hidden;
 }
 
+:global(.node-detail__compare-modal-wrap .ant-modal-header),
+:global(.node-detail__git-diff-modal-wrap .ant-modal-header) {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  min-height: 56px;
+  padding: 0;
+  margin: 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--app-border, #d9d9d9) 86%, transparent);
+}
+
+:global(.node-detail__compare-modal-wrap--fullscreen .ant-modal-header),
+:global(.node-detail__git-diff-modal-wrap--fullscreen .ant-modal-header) {
+  padding: 0 24px;
+}
+
+:global(.node-detail__compare-modal-wrap .ant-modal-title),
+:global(.node-detail__git-diff-modal-wrap .ant-modal-title) {
+  width: 100%;
+  min-width: 0;
+}
+
+@media (max-width: 640px) {
+  :global(.node-detail__compare-modal-wrap .ant-modal-header),
+  :global(.node-detail__git-diff-modal-wrap .ant-modal-header) {
+    min-height: 52px;
+    padding: 0;
+  }
+
+  :global(.node-detail__compare-modal-wrap--fullscreen .ant-modal-header),
+  :global(.node-detail__git-diff-modal-wrap--fullscreen .ant-modal-header) {
+    padding: 0 16px;
+  }
+}
+
 :global(.node-detail__compare-modal-wrap--fullscreen.ant-modal-wrap),
 :global(.node-detail__git-diff-modal-wrap--fullscreen.ant-modal-wrap) {
   overflow: hidden !important;
+}
+
+/* 桌面全屏从 44px 应用顶栏下方开始并锚定到窗口底部，保留导航与窗口控制可点击。 */
+:global(.node-detail__compare-modal-wrap--desktop-fullscreen.ant-modal-wrap),
+:global(.node-detail__git-diff-modal-wrap--desktop-fullscreen.ant-modal-wrap) {
+  top: 44px !important;
+  bottom: 0 !important;
+  height: auto !important;
 }
 
 :global(.node-detail__compare-modal-wrap--fullscreen .ant-modal),
@@ -4358,12 +4433,35 @@ onBeforeUnmount(() => {
   overflow: hidden;
 }
 
+:global(.node-detail__compare-modal-wrap--desktop-fullscreen .ant-modal),
+:global(.node-detail__git-diff-modal-wrap--desktop-fullscreen .ant-modal) {
+  height: 100% !important;
+  min-height: 100% !important;
+  max-height: 100% !important;
+}
+
+/* 补齐 Ant Design 焦点容器高度，让百分比高度沿全屏弹框传递，内容区才能滚动。 */
+:global(.node-detail__compare-modal-wrap--desktop-fullscreen .ant-modal > div:first-child),
+:global(.node-detail__git-diff-modal-wrap--desktop-fullscreen .ant-modal > div:first-child) {
+  height: 100%;
+}
+
+:global(.node-detail__compare-modal-wrap--desktop-fullscreen .ant-modal-content),
+:global(.node-detail__git-diff-modal-wrap--desktop-fullscreen .ant-modal-content) {
+  height: 100% !important;
+  max-height: 100% !important;
+}
+
 :global(.node-detail__compare-modal-wrap--fullscreen .ant-modal-body),
 :global(.node-detail__git-diff-modal-wrap--fullscreen .ant-modal-body) {
+  display: flex;
+  flex-direction: column;
   flex: 1 1 auto;
   min-height: 0;
   overflow: hidden !important;
 }
+
+
 
 :global(.node-detail__compare-modal-wrap--fullscreen) .node-detail__compare-modal,
 :global(.node-detail__compare-modal-wrap--fullscreen) .node-detail__compare-diff,
@@ -4505,6 +4603,13 @@ onBeforeUnmount(() => {
   flex: 1 1 auto;
   height: auto;
   max-height: none;
+  min-height: 0;
+}
+
+:global(.node-detail__compare-modal-wrap--fullscreen) .node-detail__compare-modal,
+:global(.node-detail__git-diff-modal-wrap--fullscreen) .node-detail__git-diff-modal {
+  flex: 1 1 auto;
+  height: auto;
   min-height: 0;
 }
 

@@ -1,9 +1,42 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import test from "node:test";
 import vm from "node:vm";
 
 const source = readFileSync(new URL("../src/features/chat/components/chat-workflow-panel.vue", import.meta.url), "utf8");
+
+test("主会话待办编译后不会留在不可见的 HTML template 中", () => {
+  const { parse, compileTemplate } = createRequire(import.meta.url)("vue/compiler-sfc") as typeof import("vue/compiler-sfc");
+  const filename = "chat-workflow-panel.vue";
+  const { descriptor, errors } = parse(source, { filename });
+  assert.deepEqual(errors, []);
+  assert.ok(descriptor.template);
+  const compiled = compileTemplate({ source: descriptor.template.content, filename, id: "chat-workflow-panel" });
+  assert.deepEqual(compiled.errors, []);
+  assert.match(compiled.code, /key: `\$\{todo\.nodeId\}:\$\{todo\.version\}`/u);
+  assert.doesNotMatch(compiled.code, /_create(?:Element(?:VNode|Block)|VNode|Block)\("template",\s*null,\s*\[[\s\S]*?key: `\$\{todo\.nodeId\}:\$\{todo\.version\}`/u);
+});
+
+test("待办只提交当前任务及版本的分支选择和意见", () => {
+  const ts = createRequire(import.meta.url)("typescript") as typeof import("typescript");
+  const functions = ["todoKey", "todoActionPayload"].map(name => {
+    const declaration = source.match(new RegExp(`^function ${name}\\([^]*?^\\}`, "mu"));
+    assert.ok(declaration, `未找到 ${name}`);
+    return declaration[0];
+  });
+  const { outputText } = ts.transpileModule(functions.join("\n"), { compilerOptions: { target: ts.ScriptTarget.ES2022 } });
+  const branches = { value: { "run:choose-ui:v1": "architecture" } };
+  const payload = vm.runInNewContext(`${outputText}\ntodoActionPayload`, { branches, feedback: { value: { "run:choose-ui:v1": "当前待办意见" } } });
+  const view = { task: { id: "run" } };
+  const todo = { nodeId: "choose-ui", version: "v1" };
+  assert.equal(payload(view, todo).targetNodeId, "architecture");
+  assert.equal(payload(view, todo).feedback, "当前待办意见");
+  assert.equal(payload(view, { ...todo, version: "v2" }).feedback, undefined);
+  assert.equal(payload({ task: { id: "other-run" } }, todo).feedback, undefined);
+  assert.equal(payload(view, { ...todo, version: "v2" }).targetNodeId, undefined);
+  assert.equal(payload({ task: { id: "other-run" } }, todo).targetNodeId, undefined);
+});
 
 /** 折叠行模板块：从摘要容器类名到包住完整卡片的 <template v-else>。 */
 function summaryBlock(): string {
@@ -107,10 +140,10 @@ test("折叠行样式不引入滚动盒、断点与保留类名", () => {
   assert.ok(rules.length >= 2, "未找到折叠行样式规则");
   for (const rule of rules) assert.doesNotMatch(rule[1], /overflow/u, "折叠行不得新增滚动盒（会连带改滚动条分组断言）");
   assert.match(source, /\.chat-workflow__summary :deep\(\.ant-btn\)/u);
-  // 折叠行不得新增断点：目前只允许无障碍降级与既有移动端断点各一条。
+  // 折叠行不得新增断点：目前允许无障碍降级、既有移动端断点与弹窗标题移动端断点各一条。
   assert.deepEqual(
     [...source.matchAll(/@media[^{]*/gu)].map((match) => match[0].trim()),
-    ["@media (prefers-reduced-motion: reduce)", "@media (max-width: 767px)"],
+    ["@media (prefers-reduced-motion: reduce)", "@media (max-width: 767px)", "@media (max-width: 640px)"],
   );
   assert.doesNotMatch(source, /chat-workflow__toggle|chat-workflow__toolbar|chat-workflow__icon|刷新工作流状态/u);
 });

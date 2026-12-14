@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
 import { message } from "ant-design-vue";
-import { FullscreenExitOutlined, FullscreenOutlined } from "@ant-design/icons-vue";
+import { CloseOutlined, FullscreenExitOutlined, FullscreenOutlined } from "@ant-design/icons-vue";
 import type { FsDocumentPreviewResponseBody, FsReadFileResponseBody, FsSpreadsheetPreviewResponseBody, FsTreeNode, WorkspaceId } from "@codeflowai/shared";
 
 import { fetchFsDocumentPreview, fetchFsReadFile, fetchFsSpreadsheetPreview, fetchFsStat, fetchFsTree } from "../../../api/fs";
 import { useApiContext } from "../../../composables/useApiContext";
+import { useConfigStore } from "../../../store/config";
 import PdfPreview from "../../explorer/components/pdf-preview.vue";
 import PresentationPreview from "../../explorer/components/presentation-preview.vue";
 import SpreadsheetPreview from "../../explorer/components/spreadsheet-preview.vue";
@@ -38,6 +39,7 @@ const emit = defineEmits<{
   (e: "pick", value: string): void;
 }>();
 
+const config = useConfigStore();
 const { ctx } = useApiContext();
 
 const treeNodes = ref<FsTreeNode[]>([]);
@@ -79,14 +81,16 @@ const treeSpinning = computed(() => treeLoading.value || previewLoading.value);
 const pickerFullscreenTitle = computed(() => pickerFullscreen.value ? "还原知识源选择" : "全屏查看知识源选择");
 const pickerModalWidth = computed(() => pickerFullscreen.value ? "100vw" : 980);
 const pickerModalStyle = computed(() => pickerFullscreen.value ? { top: "0", paddingBottom: "0" } : {});
+/** 全屏时高度由弹窗 body flex 布局决定，避免按标题与底栏高度硬算产生缝隙。 */
 const pickerModalBodyStyle = computed(() =>
-  pickerFullscreen.value
-    ? { height: "calc(100dvh - 108px)", maxHeight: "calc(100dvh - 108px)", overflow: "hidden" }
-    : {});
-const pickerModalWrapClassName = computed(() =>
-  pickerFullscreen.value
-    ? "knowledge-source-picker-modal knowledge-source-picker-modal--fullscreen"
-    : "knowledge-source-picker-modal");
+  pickerFullscreen.value ? { overflow: "hidden" } : {});
+/** 桌面全屏只覆盖内容区，保留 44px 应用顶栏与窗口控制。 */
+const pickerDesktopFullscreen = computed(() => pickerFullscreen.value && config.isDesktop);
+const pickerModalWrapClassName = computed(() => [
+  "knowledge-source-picker-modal",
+  pickerFullscreen.value ? "knowledge-source-picker-modal--fullscreen" : "",
+  pickerDesktopFullscreen.value ? "knowledge-source-picker-modal--desktop-fullscreen" : "",
+].filter(Boolean).join(" "));
 
 const selectedNode = computed(() => findNodeByPath(treeNodes.value, selectedActualPath.value));
 const selectedDirChildren = computed(() => {
@@ -378,17 +382,25 @@ function findNodeByPath(nodes: FsTreeNode[], actualPath: string): FsTreeNode | n
     :ok-text="isDirectoryMode ? '使用当前目录' : '使用当前文件'"
     cancel-text="取消"
     :mask-closable="true"
+    :closable="false"
     @ok="confirmPick"
     @cancel="close"
   >
     <template #title>
       <div class="picker-modal__titlebar">
         <span>{{ pickerTitle }}</span>
-        <a-tooltip :title="pickerFullscreenTitle">
-          <a-button size="small" type="text" :aria-label="pickerFullscreenTitle" @click.stop="togglePickerFullscreen" data-analytics-event="knowledge_source_picker_modal_toggle_picker_fullscreen">
-            <component :is="pickerFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
-          </a-button>
-        </a-tooltip>
+        <div class="picker-modal__title-actions">
+          <a-tooltip :title="pickerFullscreenTitle">
+            <a-button size="small" type="text" :aria-label="pickerFullscreenTitle" @click.stop="togglePickerFullscreen" data-analytics-event="knowledge_source_picker_modal_toggle_picker_fullscreen">
+              <component :is="pickerFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
+            </a-button>
+          </a-tooltip>
+          <a-tooltip title="关闭">
+            <a-button size="small" type="text" aria-label="关闭知识源选择弹框" @click.stop="close" data-analytics-event="knowledge_source_picker_modal_close_modal">
+              <CloseOutlined />
+            </a-button>
+          </a-tooltip>
+        </div>
       </div>
     </template>
     <div class="picker-modal" :class="{ 'picker-modal--fullscreen': pickerFullscreen }">
@@ -501,15 +513,23 @@ function findNodeByPath(nodes: FsTreeNode[], actualPath: string): FsTreeNode | n
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  width: calc(100% - 44px);
+  width: 100%;
   min-width: 0;
 }
 
 .picker-modal__titlebar span {
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.picker-modal__title-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
 }
 
 .picker-modal__toolbar {
@@ -685,8 +705,45 @@ function findNodeByPath(nodes: FsTreeNode[], actualPath: string): FsTreeNode | n
   height: 100%;
 }
 
+:global(.knowledge-source-picker-modal .ant-modal-header) {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  min-height: 56px;
+  padding: 0;
+  margin: 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--app-border, #d9d9d9) 86%, transparent);
+}
+
+:global(.knowledge-source-picker-modal--fullscreen .ant-modal-header) {
+  padding: 0 24px;
+}
+
+:global(.knowledge-source-picker-modal .ant-modal-title) {
+  width: 100%;
+  min-width: 0;
+}
+
+@media (max-width: 640px) {
+  :global(.knowledge-source-picker-modal .ant-modal-header) {
+    min-height: 52px;
+    padding: 0;
+  }
+
+  :global(.knowledge-source-picker-modal--fullscreen .ant-modal-header) {
+    padding: 0 16px;
+  }
+}
+
 :global(.knowledge-source-picker-modal--fullscreen.ant-modal-wrap) {
   overflow: hidden !important;
+}
+
+/* 桌面全屏从 44px 应用顶栏下方开始并锚定到窗口底部，保留导航与窗口控制可点击。 */
+:global(.knowledge-source-picker-modal--desktop-fullscreen.ant-modal-wrap) {
+  top: 44px !important;
+  bottom: 0 !important;
+  height: auto !important;
 }
 
 :global(.knowledge-source-picker-modal--fullscreen .ant-modal) {
@@ -709,14 +766,41 @@ function findNodeByPath(nodes: FsTreeNode[], actualPath: string): FsTreeNode | n
   overflow: hidden;
 }
 
+:global(.knowledge-source-picker-modal--desktop-fullscreen .ant-modal) {
+  height: 100% !important;
+  min-height: 100% !important;
+  max-height: 100% !important;
+}
+
+/* 补齐 Ant Design 焦点容器高度，让百分比高度沿全屏弹框传递。 */
+:global(.knowledge-source-picker-modal--desktop-fullscreen .ant-modal > div:first-child) {
+  height: 100%;
+}
+
+:global(.knowledge-source-picker-modal--desktop-fullscreen .ant-modal-content) {
+  height: 100% !important;
+  max-height: 100% !important;
+}
+
 :global(.knowledge-source-picker-modal--fullscreen .ant-modal-body) {
+  display: flex;
+  flex-direction: column;
   flex: 1 1 auto;
   min-height: 0;
+  padding: 12px 24px !important;
   overflow: hidden !important;
 }
 
+:global(.knowledge-source-picker-modal--fullscreen .ant-modal-footer) {
+  flex: 0 0 auto;
+  margin-top: 0;
+  padding: 8px 24px 16px;
+}
+
 :global(.knowledge-source-picker-modal--fullscreen) .picker-modal {
-  height: 100%;
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
 }
 
 :global(.knowledge-source-picker-modal--fullscreen) .picker-modal__body {
@@ -729,7 +813,9 @@ function findNodeByPath(nodes: FsTreeNode[], actualPath: string): FsTreeNode | n
 }
 
 .picker-modal--fullscreen {
-  height: 100%;
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
 }
 
 .picker-modal--fullscreen .picker-modal__body {
