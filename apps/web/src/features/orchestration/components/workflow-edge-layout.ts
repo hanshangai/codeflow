@@ -117,6 +117,17 @@ export function withWorkflowEdgeAnchorLayout<T extends Edge>(
     });
   }
 
+  // 菱形只有四个顶点锚点，不能沿边分布多个落点；同一顶点上的多条线从锚点出发再分叉。
+  const conditionNodeIds = new Set(nodes.filter((node) => node.type === "condition").map((node) => node.id));
+  if (conditionNodeIds.size > 0) {
+    for (const edge of edges) {
+      const layout = layoutByEdgeId.get(edge.id);
+      if (!layout) continue;
+      if (conditionNodeIds.has(edge.source)) { layout.sourceSlotIndex = 0; layout.sourceSlotCount = 1; }
+      if (conditionNodeIds.has(edge.target)) { layout.targetSlotIndex = 0; layout.targetSlotCount = 1; }
+    }
+  }
+
   return edges.map((edge) => {
     const anchorLayout = layoutByEdgeId.get(edge.id);
     if (!anchorLayout) return edge;
@@ -276,10 +287,51 @@ export function withWorkflowEdgeRouting<T extends Edge>(
   nodeSize: WorkflowNodeSizeSpec,
 ): T[] {
   return withWorkflowEdgeDetourRoutes(
-    withWorkflowEdgeAnchorLayout(edges, nodes, nodeSize),
+    withWorkflowEdgeRouteValidation(
+      withWorkflowEdgeAnchorLayout(edges, nodes, nodeSize),
+      nodes,
+      nodeSize,
+    ),
     nodes,
     nodeSize,
   );
+}
+
+/** 节点尺寸或位置变化后，旧路由的首尾点会离开锚点；这类缓存路由必须丢弃并由锚点重算。 */
+function withWorkflowEdgeRouteValidation<T extends Edge>(
+  edges: T[],
+  nodes: NodePositionLike[],
+  nodeSize: WorkflowNodeSizeSpec,
+): T[] {
+  if (edges.length === 0) return edges;
+  const boundsByNodeId = new Map<string, ReturnType<typeof normalizeNodeBounds>>();
+  for (const node of nodes) boundsByNodeId.set(node.id, normalizeNodeBounds(node, nodeSize));
+  return edges.map((edge) => {
+    const data = isRecord(edge.data) ? edge.data : null;
+    const points = data && Array.isArray((data as { routePoints?: unknown }).routePoints)
+      ? (data as { routePoints: WorkflowRoutePoint[] }).routePoints : null;
+    const layout = data ? (data as { anchorLayout?: WorkflowEdgeAnchorLayout }).anchorLayout : undefined;
+    const sourceBounds = boundsByNodeId.get(edge.source);
+    const targetBounds = boundsByNodeId.get(edge.target);
+    if (!data || !points || points.length < 2 || !layout || !sourceBounds || !targetBounds) return edge;
+    const start = {
+      x: resolveAnchorX(sourceBounds, layout.sourcePosition, layout.sourceSlotIndex, layout.sourceSlotCount),
+      y: resolveAnchorY(sourceBounds, layout.sourcePosition, layout.sourceSlotIndex, layout.sourceSlotCount),
+    };
+    const end = {
+      x: resolveAnchorX(targetBounds, layout.targetPosition, layout.targetSlotIndex, layout.targetSlotCount),
+      y: resolveAnchorY(targetBounds, layout.targetPosition, layout.targetSlotIndex, layout.targetSlotCount),
+    };
+    const close = (point: WorkflowRoutePoint | undefined, anchor: WorkflowRoutePoint): boolean =>
+      Boolean(point) && Math.abs(point!.x - anchor.x) <= 2 && Math.abs(point!.y - anchor.y) <= 2;
+    if (close(points[0], start) && close(points.at(-1), end)) return edge;
+    const { routePoints: _staleRoutePoints, ...rest } = data;
+    const workflowEdge = isRecord(rest.workflowEdge) ? rest.workflowEdge : null;
+    const nextWorkflowEdge = workflowEdge
+      ? (() => { const { routePoints: _staleDefinitionRoutePoints, ...definition } = workflowEdge; return definition; })()
+      : null;
+    return { ...edge, data: { ...rest, ...(nextWorkflowEdge ? { workflowEdge: nextWorkflowEdge } : {}) } };
+  });
 }
 
 /**

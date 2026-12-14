@@ -1,7 +1,7 @@
 {
   "schemaVersion": "orch-asset-bundle/v1",
   "bundleId": "codeflow-default-assets",
-  "bundleVersion": 104,
+  "bundleVersion": 105,
   "title": "CodeFlow 通用软件工程角色与研发工作流",
   "description": "通用软件工程角色及研发工作流。角色按专业职责复用，工作流保留人工确认、评审返工、测试返工和交付授权。",
   "generatedAt": 1796957170728,
@@ -900,7 +900,7 @@
             "outputWritePolicy": null,
             "position": {
               "x": 634,
-              "y": 183
+              "y": 187
             },
             "reworkPolicy": null,
             "roleId": null,
@@ -1053,7 +1053,7 @@
             "outputWritePolicy": null,
             "position": {
               "x": 2534,
-              "y": 183
+              "y": 187
             },
             "reworkPolicy": null,
             "roleId": null,

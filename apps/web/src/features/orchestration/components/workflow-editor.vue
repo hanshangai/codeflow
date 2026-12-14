@@ -2880,6 +2880,8 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
 :deep(.wf-editor__node-shell .wf-editor__handle.valid) {
   opacity: 1;
 }
+/* 条件节点是菱形，连线端点落在顶点；常驻显示四个锚点，便于确认连接位置。 */
+:deep(.wf-editor__canvas .wf-editor__flow-node--condition .wf-editor__handle) { opacity: 0.9; }
 :deep(.wf-editor__canvas .vue-flow__node:hover .wf-editor__handle--left),
 :deep(.wf-editor__canvas .vue-flow__node.selected .wf-editor__handle--left),
 :deep(.wf-editor__node-shell .wf-editor__handle--left.connecting),

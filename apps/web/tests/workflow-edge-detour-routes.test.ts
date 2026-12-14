@@ -48,7 +48,19 @@ test("横穿中间卡片的直连边改走卡片下方的通道", () => {
   assert.ok(readHorizontalRail(points) > 126, `通道 y=${readHorizontalRail(points)} 未绕开卡片`);
 });
 
-test("已带自动布局路由的边保持原样", () => {
+test("已带自动布局路由且端点仍贴合锚点的边保持原样", () => {
+  const nodes = [buildNode("start", 0), buildNode("mid", 300), buildNode("end", 600)];
+  const stored = [{ x: 208, y: 63 }, { x: 600, y: 63 }];
+  const routed = withWorkflowEdgeRouting(
+    [buildEdge("e1", "start", "end", { routePoints: stored })],
+    nodes,
+    NODE_SIZE,
+  );
+
+  assert.deepEqual(readRoutePoints(routed[0]!), stored);
+});
+
+test("旧路由端点离开当前锚点时丢弃并重新生成", () => {
   const nodes = [buildNode("start", 0), buildNode("mid", 300), buildNode("end", 600)];
   const stored = [{ x: 1, y: 1 }, { x: 2, y: 2 }];
   const routed = withWorkflowEdgeRouting(
@@ -57,7 +69,10 @@ test("已带自动布局路由的边保持原样", () => {
     NODE_SIZE,
   );
 
-  assert.deepEqual(readRoutePoints(routed[0]!), stored);
+  assert.notDeepEqual(readRoutePoints(routed[0]!), stored);
+  const points = readRoutePoints(routed[0]!);
+  assert.deepEqual(points?.[0], { x: 208, y: 63 });
+  assert.deepEqual(points?.at(-1), { x: 600, y: 63 });
 });
 
 /** 开始/结束是正方形 bbox：锚点必须落在正方形的边上，而不是卡片矩形的边上。 */
