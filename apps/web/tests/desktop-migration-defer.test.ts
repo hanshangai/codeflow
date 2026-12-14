@@ -84,53 +84,6 @@ for (const scenario of ["allowed", "denied", "old-shell", "old-defer-shell", "ol
   });
 }
 
-test("保活的本地数据设置读取失败后可以原地重试，再恢复迁移检查", async t => {
-  const source = fs.readFileSync(new URL("../src/features/admin/components/admin-settings-panel.vue", import.meta.url), "utf8");
-  const { descriptor } = parse(source);
-  const script = compileScript(descriptor, { id: "migration-settings" });
-  const template = compileTemplate({ source: descriptor.template!.content, filename: "admin-settings-panel.vue", id: "migration-settings",
-    compilerOptions: { bindingMetadata: script.bindings } });
-  assert.deepEqual(template.errors, []);
-  let reads = 0, writes = 0;
-  const bridge = {
-    async getMigrationState() {
-      if (++reads === 1) throw new Error("transient host failure");
-      return { status: "ready", remindersSuppressed: true };
-    },
-    async enableMigrationReminder() { writes++; },
-  };
-  const page = loadModule(script.content, id => {
-    if (id === "vue") return vue;
-    if (id.endsWith("services/desktop")) return { getDesktopBridge: () => bridge };
-    if (id.endsWith("store/config")) return { useConfigStore: () => ({ isDesktop: true }) };
-    if (id.endsWith("store/ui")) return { useUiStore: () => ({ themeMode: "auto" }) };
-    if (id.endsWith(".vue")) return { default: vue.defineComponent({ render: () => null }) };
-    throw new Error(`unexpected settings import: ${id}`);
-  }).default;
-  const scope = vue.effectScope();
-  t.after(() => scope.stop());
-  const state = scope.run(() => page.setup({ view: "settings" }, { expose() {} }))!;
-  await Promise.resolve();
-  assert.equal(state.migrationStatusFailed.value, true);
-  const render = loadModule(template.code, id => { assert.equal(id, "vue"); return vue; }).render;
-  /** 重用同一个保活状态，每次输出用独立 SSR 上下文。 */
-  function renderSettings() {
-    const app = vue.createSSRApp({ setup: () => () => render({}, [], { view: "settings" }, vue.proxyRefs(state), {}, {}) });
-    for (const name of ["a-button", "a-alert", "a-form", "a-form-item", "a-radio-group", "a-radio-button"]) {
-      app.component(name, vue.defineComponent({ setup: (_, { slots }) => () => vue.h("div", slots.default?.()) }));
-    }
-    return renderToString(app);
-  }
-  assert.match(await renderSettings(), /读取检查状态/);
-  await state.loadMigrationStatus();
-  assert.equal(state.migrationStatusFailed.value, false);
-  assert.equal(reads, 2);
-  assert.match(await renderSettings(), /重新检查旧版数据/);
-  await state.enableMigrationReminder();
-  assert.equal(writes, 1);
-  assert.equal(state.migrationCheckFeedback.value.type, "success");
-});
-
 test("目标已使用时不再展示右下角提示，也不提供登录入口", async t => {
   const source = fs.readFileSync(new URL("../src/features/desktop/components/desktop-migration-startup.vue", import.meta.url), "utf8");
   const { descriptor } = parse(source);

@@ -253,24 +253,24 @@ const tabMeta: Record<OrchTab, { label: string; hint: string }> = {
 
 const assetNavMeta: Record<AssetTab, { label: string; hint: string }> = {
   workflows: {
-    label: "WF",
+    label: "协作",
     hint: "复用固定执行路径，适合长期沉淀稳定做法。",
   },
   roles: {
-    label: "Agent",
+    label: "角色",
     hint: "定义角色职责、提示词、输入输出契约和执行模型。",
   },
   skills: {
-    label: "Skill",
-    hint: "维护平台自定义技能，并绑定到需要使用它的 Agent。",
+    label: "技能",
+    hint: "维护平台自定义技能，并绑定到需要使用它的角色。",
   },
   knowledge: {
-    label: "KB",
+    label: "规格",
     hint: "维护流程级与角色级可读取的上下文资料。",
   },
   tools: {
-    label: "Tool",
-    hint: "维护可复用的平台工具，Agent 从这里挑选可用工具。",
+    label: "工具",
+    hint: "维护可复用的平台工具，角色从这里挑选可用工具。",
   },
   mcp: {
     label: "MCP",
@@ -289,8 +289,8 @@ const assetTypesByTab: Record<AssetTab, readonly OrchAssetType[]> = {
 
 const plannedAssetNavMeta: Record<PlannedAssetEntry, { label: string; hint: string }> = {
   assistant: {
-    label: "AI 辅助创建 Agent 和 Skill",
-    hint: "AI 辅助创建 Agent 和 Skill",
+    label: "AI 辅助创建角色和技能",
+    hint: "AI 辅助创建角色和技能",
   },
 };
 
