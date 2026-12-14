@@ -441,6 +441,25 @@ test("readiness contains the actual runtime health", async () => {
   } }]);
 });
 
+test("正常关闭排空已持久化的待发送会话版本通知", async () => {
+  const channel = createChannel(), sent: any[] = [];
+  channel.send = (message, callback) => { sent.push(message); callback(null); };
+  const lifecycle = createDesktopLifecycle(channel, "drain-versions", { abortStartup: () => assert.fail("unexpected abort") });
+  let drained!: () => void;
+  const closed = new Promise<void>(resolve => { drained = resolve; });
+  await lifecycle.ready(async reason => {
+    assert.equal(reason, "desktop_exit");
+    await lifecycle.drainRequests();
+    drained();
+  }, healthy);
+  lifecycle.publishEvent({ t: "conversation.changed", workspaceId: "workspace", threadId: "thread", version: 2 } as any);
+  lifecycle.publishEvent({ t: "conversation.changed", workspaceId: "workspace", threadId: "thread", version: 3 } as any);
+  assert.equal(sent.some(row => row.t === "desktop.event"), false);
+  channel.emit("message", { t: "desktop.shutdown", requestId: "drain-versions" });
+  await closed;
+  assert.deepEqual(sent.filter(row => row.t === "desktop.event").map(row => row.event.version), [3]);
+});
+
 test("关闭先拒绝API并保留晚到终态发布，最终排空后禁止发布", async () => {
   const channel = createChannel(), sent: any[] = [];
   channel.send = (message, callback) => { sent.push(message); callback(null); };

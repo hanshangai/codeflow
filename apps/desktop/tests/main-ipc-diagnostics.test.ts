@@ -43,6 +43,38 @@ async function fixture(logFailure?: Error, getDiagnostics?: (...args: unknown[])
   return { handlers, event: { sender: contents, senderFrame: frame }, failure, logs, unregister };
 }
 
+test("安装停机遇到并发退出冲突时保留 Electron", async () => {
+  const source = await fs.readFile(new URL("../src/main.ts", import.meta.url), "utf8");
+  const tree = ts.createSourceFile("main.ts", source, ts.ScriptTarget.Latest, true);
+  let declaration: ts.FunctionDeclaration | undefined;
+  /** 提取实际托盘和安装停机共同使用的入口。 */
+  const visit = (node: ts.Node): void => {
+    if (ts.isFunctionDeclaration(node) && node.name?.text === "requestQuit") declaration = node;
+    ts.forEachChild(node, visit);
+  };
+  visit(tree);
+  assert.ok(declaration);
+  const records: unknown[] = [];
+  const forced: number[] = [];
+  const conflict = Object.assign(new Error("DESKTOP_UPGRADE_REQUESTED_DURING_EXIT"), { code: "DESKTOP_UPGRADE_REQUESTED_DURING_EXIT" });
+  let failure = conflict;
+  const run = vm.runInNewContext(ts.transpileModule(declaration.getText(tree) + "\nrequestQuit;", {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+  }).outputText, {
+    quitAllowed: false, application: { async exit() { throw failure; } },
+    dataDir: "fixture", process: { pid: 123 },
+    recordDesktopError: (_dir: string, _error: unknown, context: unknown) => records.push(context),
+    exitApplication: (code: number) => forced.push(code),
+    snapshotShellHandoffErrorContext,
+  }) as (forUpdate: boolean) => Promise<void>;
+  await run(true);
+  assert.deepEqual(forced, []);
+  assert.equal((records.at(-1) as { errorCode: string }).errorCode, conflict.code);
+  failure = Object.assign(new Error("CLIENT_DRAIN_TIMEOUT"), { code: "CLIENT_DRAIN_TIMEOUT" });
+  await run(true);
+  assert.deepEqual(forced, [1]);
+});
+
 test('directory picker uses the owning window, restricts selection to a single folder and preserves cancellation', async () => {
   let cancelled = false;
   const f = await fixture(undefined, undefined, undefined, undefined, async (owner, options) => {

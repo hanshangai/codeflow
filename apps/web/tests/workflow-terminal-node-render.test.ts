@@ -40,6 +40,15 @@ test("条件节点渲染成菱形卡片", () => {
   assert.match(editorSource, /wf-editor__node--condition/u);
   assert.match(editorSource, /clip-path: polygon\(50% 0, 100% 50%, 50% 100%, 0 50%\)/u);
   assert.match(editorSource, /class="wf-editor__node-diamond"/u);
+  // 底色必须在菱形内层绘制：外层矩形保持透明，否则方框会露在菱形后面。
+  assert.match(editorSource, /wf-editor__node--condition::before/u);
+  assert.match(editorSource, /type !== "condition"\) return base/u);
+  assert.match(editorSource, /background: "transparent"/u);
+  // 条件节点四边中点是连线锚点，常驻显示锚点便于确认连接位置。
+  assert.match(editorSource, /wf-editor__flow-node--condition \.wf-editor__handle\) \{ opacity: 0\.9; \}/u);
   assert.match(graphViewSource, /wf-graph-node--condition/u);
+  assert.match(graphViewSource, /wf-graph-node--condition::before/u);
+  assert.match(graphViewSource, /node\.type !== "condition"\) return base/u);
+  assert.match(graphViewSource, /background: "transparent"/u);
   assert.match(graphViewSource, /class="wf-graph-node__diamond"/u);
 });

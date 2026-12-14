@@ -29,32 +29,26 @@ const pathState = computed(() => {
   const sourceBounds = resolveNodeBounds(props.sourceNode, props.sourceX, props.sourceY);
   const targetBounds = resolveNodeBounds(props.targetNode, props.targetX, props.targetY);
   const anchorLayout = resolveAnchorLayout(sourceBounds, targetBounds, props.data);
+  let sourceX = resolveAnchorX(sourceBounds, anchorLayout.sourcePosition, anchorLayout.sourceSlotIndex, anchorLayout.sourceSlotCount);
+  let sourceY = resolveAnchorY(sourceBounds, anchorLayout.sourcePosition, anchorLayout.sourceSlotIndex, anchorLayout.sourceSlotCount);
+  let targetX = resolveAnchorX(targetBounds, anchorLayout.targetPosition, anchorLayout.targetSlotIndex, anchorLayout.targetSlotCount);
+  let targetY = resolveAnchorY(targetBounds, anchorLayout.targetPosition, anchorLayout.targetSlotIndex, anchorLayout.targetSlotCount);
+  const horizontal = [Position.Left, Position.Right].includes(anchorLayout.sourcePosition)
+    && [Position.Left, Position.Right].includes(anchorLayout.targetPosition);
+  const vertical = [Position.Top, Position.Bottom].includes(anchorLayout.sourcePosition)
+    && [Position.Top, Position.Bottom].includes(anchorLayout.targetPosition);
+  // 仅差几个像素的同排锚点直接拉平，避免默认连线出现没有意义的短折线。
+  if (horizontal && Math.abs(sourceY - targetY) > 0 && Math.abs(sourceY - targetY) <= 6) {
+    sourceY = targetY = (sourceY + targetY) / 2;
+  } else if (vertical && Math.abs(sourceX - targetX) > 0 && Math.abs(sourceX - targetX) <= 6) {
+    sourceX = targetX = (sourceX + targetX) / 2;
+  }
   const [path, labelX, labelY] = getSmoothStepPath({
-    sourceX: resolveAnchorX(
-      sourceBounds,
-      anchorLayout.sourcePosition,
-      anchorLayout.sourceSlotIndex,
-      anchorLayout.sourceSlotCount,
-    ),
-    sourceY: resolveAnchorY(
-      sourceBounds,
-      anchorLayout.sourcePosition,
-      anchorLayout.sourceSlotIndex,
-      anchorLayout.sourceSlotCount,
-    ),
+    sourceX,
+    sourceY,
     sourcePosition: anchorLayout.sourcePosition,
-    targetX: resolveAnchorX(
-      targetBounds,
-      anchorLayout.targetPosition,
-      anchorLayout.targetSlotIndex,
-      anchorLayout.targetSlotCount,
-    ),
-    targetY: resolveAnchorY(
-      targetBounds,
-      anchorLayout.targetPosition,
-      anchorLayout.targetSlotIndex,
-      anchorLayout.targetSlotCount,
-    ),
+    targetX,
+    targetY,
     targetPosition: anchorLayout.targetPosition,
     ...WORKFLOW_EDGE_PATH_OPTIONS,
   });

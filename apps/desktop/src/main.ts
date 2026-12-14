@@ -9,7 +9,7 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, ne
 import type { DesktopApiRequest, DesktopUpdateClientErrorReport } from "@codeflowai/shared";
 import { assertTrustedReleaseKeys, type TrustedReleaseKeys } from "@codeflowai/shared/desktop-release-signing";
 
-import { createDesktopApplication, DesktopStartupCleanupError } from "./desktopApplication.js";
+import { createDesktopApplication, DesktopStartupCleanupError, type DesktopExitPhase } from "./desktopApplication.js";
 import { downloadAndOpenMacInstaller } from "./desktopInstallerDownload.js";
 import { createReminderNotificationCenter, type ReminderNotificationCenter } from "./desktopReminderNotifications.js";
 import { resolveClientCliRuntime } from "./clientRuntime.js";
@@ -173,25 +173,43 @@ function createTray(open: () => void, exit: () => Promise<void>, onExitError: (e
   // 菜单栏随系统明暗切换，按模板图渲染避免深色模式下不可见。
   if (process.platform === "darwin") icon.setTemplateImage(true);
   const tray = new Tray(icon);
-  /** 恢复状态在托盘可见，失败时展示手动重试。 */
-  const setClientRecovery = (phase: "waiting" | "starting" | "retrying" | "ready" | "failed" | "cancelled"): void => {
-    const status = phase === "failed" ? "本地服务恢复失败" : ["waiting", "starting", "retrying"].includes(phase) ? "正在恢复本地服务" : undefined;
+  let recovery: "waiting" | "starting" | "retrying" | "ready" | "failed" | "cancelled" = "ready";
+  let exitPhase: DesktopExitPhase | null = null;
+  /** 退出阶段在隐藏主窗口时仍通过托盘显示。 */
+  const updateMenu = (): void => {
+    const status = exitPhase ? desktopExitPhaseLabels[exitPhase] : recovery === "failed"
+      ? "本地服务恢复失败" : ["waiting", "starting", "retrying"].includes(recovery) ? "正在恢复本地服务" : undefined;
     tray.setToolTip(status ? `CodeFlow · ${status}` : "CodeFlow");
     tray.setContextMenu(Menu.buildFromTemplate([
       { label: "打开窗口", click: open },
       { label: "意见反馈", click: openFeedback ?? (() => {}) },
-      { label: "检查更新", enabled: !!checkForUpdates, click: checkForUpdates },
+      { label: "检查更新", enabled: !!checkForUpdates && !exitPhase, click: checkForUpdates },
       ...(status ? [{ label: status, enabled: false }] : []),
-      ...(phase === "failed" && retryClient ? [{ label: "重试本地服务", click: retryClient }] : []),
+      ...(!exitPhase && recovery === "failed" && retryClient ? [{ label: "重试本地服务", click: retryClient }] : []),
       { type: "separator" },
-      ...(uninstall ? [{ label: "卸载 CodeFlow…", click: uninstall }] : []),
-      { label: "退出应用", click: () => { void exit().catch(onExitError); } },
+      ...(uninstall ? [{ label: "卸载 CodeFlow…", enabled: !exitPhase, click: uninstall }] : []),
+      { label: "退出应用", enabled: !exitPhase, click: () => { void exit().catch(onExitError); } },
     ]));
   };
-  setClientRecovery("ready");
+  updateMenu();
   tray.on("click", open);
-  return { destroy: () => tray.destroy(), setClientRecovery };
+  return {
+    destroy: () => tray.destroy(),
+    setClientRecovery(phase: typeof recovery) { recovery = phase; updateMenu(); },
+    setExitPhase(phase: DesktopExitPhase | null) { exitPhase = phase; updateMenu(); },
+  };
 }
+
+const desktopExitPhaseLabels: Record<DesktopExitPhase, string> = {
+  downloading: "正在停止更新下载",
+  flushing: "正在等待更新回执收尾",
+  maintenance: "正在等待桌面操作收尾",
+  recovering: "正在停止本地服务恢复",
+  checking: "正在等待更新操作收尾",
+  migration: "正在等待数据迁移收尾",
+  client: "正在停止任务并保存本地数据",
+  force: "正在强制停止本地服务",
+};
 
 /** 在唯一 IPC 边界校验窗口与主 frame，并把失败交给调用方。 */
 function registerIpcHandlers(bridge: DesktopBridgeApi, window: BrowserWindow, webEntry: string,
@@ -576,6 +594,7 @@ if (process.versions.electron) {
     },
     onError: (error, code) => logError(error, { errorCode: code, requestId: `reminder-notification:${crypto.randomUUID()}` }),
   });
+  let quitErrorDialogOpen = false;
   /** 主动退出与覆盖安装共用关闭入口，安装停机使用会话预排空和正常关库。 */
   async function requestQuit(forUpdate = false, forceAfterCleanupFailure = false): Promise<void> {
     if (quitAllowed) { app.quit(); return; }
@@ -584,36 +603,45 @@ if (process.versions.electron) {
       await application.exit(forUpdate ? { forUpdate: true } : forceAfterCleanupFailure ? { forceAfterCleanupFailure: true } : undefined);
     } catch (error) {
       if (forUpdate) {
+        const { causeCodes } = snapshotShellHandoffErrorContext(error);
+        const conflict = causeCodes.includes("DESKTOP_UPGRADE_REQUESTED_DURING_EXIT");
+        const errorCode = conflict ? "DESKTOP_UPGRADE_REQUESTED_DURING_EXIT" : "DESKTOP_UPDATE_EXIT_FORCED";
         // 安装器/更新已请求停机；排空失败时记录并强制退出，避免安装器等待超时。
         try {
-          recordDesktopError(dataDir, error, { errorCode: "DESKTOP_UPDATE_EXIT_FORCED", requestId: `quit:${process.pid}` });
+          recordDesktopError(dataDir, error, { errorCode, requestId: `quit:${process.pid}` });
         } catch (logError) {
-          console.error("[DESKTOP_UPDATE_EXIT_FORCED_LOG_FAILED]", logError);
+          console.error("[DESKTOP_UPDATE_EXIT_LOG_FAILED]", logError);
         }
-        exitApplication(1);
+        if (!conflict) exitApplication(1);
         return;
       }
-      showQuitError(error, () => requestQuit(false, true));
+      showQuitError(error, () => requestQuit(false, true), () => requestQuit());
     }
   }
   /** 确认仅由用户发起的普通退出失败兜底，不允许安装器借用。 */
-  function showQuitError(error: unknown, forceExit?: () => void): void {
+  function showQuitError(error: unknown, forceExit?: () => void, retry?: () => void): void {
     const code = readDesktopErrorCode(error, "DESKTOP_EXIT_FAILED");
-    try { recordDesktopError(dataDir, error, { errorCode: code, requestId: `quit:${process.pid}` }); }
+    const { causeCodes, requestId: failureRequestId } = snapshotShellHandoffErrorContext(error);
+    const requestId = failureRequestId ?? `quit:${crypto.randomUUID()}`;
+    try { recordDesktopError(dataDir, error, { errorCode: code, requestId }); }
     catch (logError) { console.error("[DESKTOP_QUIT_ERROR_LOG_FAILED]", logError); }
     const message = describeDesktopExitFailure(error);
-    const causeCodes = snapshotShellHandoffErrorContext(error).causeCodes;
-    if (forceExit && ["CLIENT_SHUTDOWN_CLEANUP_FAILED", "CLIENT_DRAIN_TIMEOUT"].some(item => causeCodes.includes(item))) {
-      void dialog.showMessageBox({ type: "warning", title: "本地数据尚未确认保存",
-        message: `${message}\n\n强制退出可能丢失尚未保存的数据；下次启动时 SQLite 会尝试恢复 WAL。`,
-        detail: `查看日志：${path.join(dataDir, "logs", "desktop-errors.jsonl")}`,
-        buttons: ["取消", "强制退出"], defaultId: 0, cancelId: 0, noLink: true,
-      }).then(result => { if (result.response === 1) forceExit(); }).catch(dialogError => {
-        logError(dialogError, { errorCode: "DESKTOP_FORCE_EXIT_CONFIRMATION_FAILED", requestId: `quit:${process.pid}` });
-      });
-      return;
-    }
-    dialog.showErrorBox("退出 CodeFlow 失败", `${message}\n错误码：${code}\n日志：${path.join(dataDir, "logs", "desktop-errors.jsonl")}`);
+    if (quitErrorDialogOpen) return;
+    const mayForce = !!forceExit && ["CLIENT_SHUTDOWN_CLEANUP_FAILED", "CLIENT_DRAIN_TIMEOUT", "CLIENT_FORCE_STOP_FAILED"]
+      .some(item => causeCodes.includes(item));
+    const buttons = ["关闭提示", ...(retry ? ["重试退出"] : []), ...(mayForce ? ["强制退出"] : [])];
+    quitErrorDialogOpen = true;
+    void dialog.showMessageBox({ type: "warning", title: "退出 CodeFlow 失败",
+      message: mayForce ? `${message}\n\n强制退出可能丢失尚未保存的数据。下次启动时 SQLite 会尝试恢复 WAL。` : message,
+      detail: `错误码：${code}\n诊断编号：${requestId}\n日志：${path.join(dataDir, "logs", "desktop-errors.jsonl")}`,
+      buttons, defaultId: 0, cancelId: 0, noLink: true,
+    }).finally(() => { quitErrorDialogOpen = false; }).then(({ response }) => {
+      if (buttons[response] === "重试退出") retry?.();
+      if (buttons[response] === "强制退出") forceExit?.();
+    }).catch(dialogError => {
+      logError(dialogError, { errorCode: "DESKTOP_QUIT_DIALOG_FAILED", requestId });
+      dialog.showErrorBox("退出 CodeFlow 失败", `${message}\n诊断编号：${requestId}`);
+    });
   }
   /** 系统通知失败只记录，不改变启动或更新结果；平台不支持通知时跳过。 */
   function notifyDesktopUpdate(title: string, body: string, dataDir: string): void {
@@ -1637,13 +1665,22 @@ function readDesktopErrorCode(error: unknown, fallback = "DESKTOP_UPDATE_CHECK_F
 /** 顶栏和托盘共用退出语境，IPC 只传固定说明及诊断编号。 */
 function describeDesktopExitFailure(error: unknown): string {
   const { causeCodes, phase } = snapshotShellHandoffErrorContext(error);
+  if (causeCodes.includes("DESKTOP_UPGRADE_REQUESTED_DURING_EXIT")) return "退出期间收到安装请求，已保留窗口。请在本地资源收尾后重试退出。";
   if (causeCodes.includes("DESKTOP_OPERATION_IN_PROGRESS")) return "CodeFlow 正在启动或更新，请等待完成后重试退出。";
+  if (causeCodes.includes("DESKTOP_EXIT_PREPARATION_TIMEOUT")) {
+    const stage = phase && Object.hasOwn(desktopExitPhaseLabels, phase)
+      ? desktopExitPhaseLabels[phase as DesktopExitPhase] : "退出准备";
+    return `${stage}，已超过等待时限。原操作仍在收尾，可以稍后重试退出。`;
+  }
+  if (causeCodes.includes("CLIENT_EXIT_TREE_UNCONFIRMED") || causeCodes.includes("CLIENT_FORCE_STOP_FAILED")) {
+    const monitor = process.platform === "darwin" ? "活动监视器" : "任务管理器";
+    return `仍无法确认本地子进程已退出。可以重试核验，或在${monitor}按日志中的 PID 检查残留进程。`;
+  }
   if (causeCodes.includes("CLIENT_SHUTDOWN_CLEANUP_FAILED")) {
     if (phase === "thread-sessions-drain" || phase === "ordinary-turns-drain") return "会话收尾失败，本地数据尚未确认保存。请查看诊断后重试退出。";
     if (phase === "managed-turn-tasks-stop" || phase === "managed-services-drain") return "后台任务未能停止，本地数据尚未确认保存。请查看诊断后重试退出。";
     return "本地资源收尾失败，请查看诊断后重试退出。";
   }
   if (causeCodes.includes("CLIENT_DRAIN_TIMEOUT")) return "等待本地数据保存并关闭超时，请等待收尾后重试退出。";
-  if (causeCodes.includes("CLIENT_EXIT_TREE_UNCONFIRMED")) return "仍无法确认本地子进程已退出，请查看诊断后重试。";
   return "退出应用失败，请查看诊断后重试。";
 }

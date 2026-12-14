@@ -70,6 +70,7 @@
   ${EndIf}
 !macroend
 
+; Refresh the builder's install macros here. The installer stops processes only after payload validation.
 !macro customCheckAppRunning
   !ifdef BUILD_UNINSTALLER
     ${If} ${isUpdated}
@@ -78,10 +79,6 @@
     ${EndIf}
   !else
     !include "${CODEFLOW_UPGRADE_INSTALLED_INCLUDE}"
-    ${If} ${FileExists} "$INSTDIR\*.*"
-      Call D16NewInstallRequestId
-      !insertmacro D16StopInstalledProcesses false
-    ${EndIf}
   !endif
 !macroend
 

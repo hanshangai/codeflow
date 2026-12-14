@@ -267,7 +267,7 @@ test('availability validates requestId before registration or evidence writes', 
   assert.deepEqual(f.requests, []); assert.deepEqual(f.failures(), []); assert.deepEqual(f.receipts, []);
 });
 
-test('availability owns one lifecycle operation until discovery finishes', async t => {
+test('exit cancels availability discovery and waits for its lifecycle to settle', async t => {
   const f = await fixture(t); const started = barrier(); const answer = barrier();
   f.control.available = false;
   f.control.respond = async (ack, response) => { started.release(); await answer.promise; response.end(JSON.stringify(ack)); };
@@ -275,12 +275,13 @@ test('availability owns one lifecycle operation until discovery finishes', async
   await assert.rejects(() => f.app.downloadReleaseUpdateIfAvailable(), /DESKTOP_OPERATION_IN_PROGRESS/u);
   await assert.rejects(() => f.app.downloadAvailableReleaseBundle(), /DESKTOP_OPERATION_IN_PROGRESS/u);
   await assert.rejects(() => f.app.flushReceipts(), /DESKTOP_OPERATION_IN_PROGRESS/u);
-  let exited = false;
-  const exiting = f.app.exit().then(() => { exited = true; });
-  await Promise.resolve();
-  assert.equal(exited, false); assert.deepEqual(f.actions, []);
-  answer.release(); assert.equal(await pending, null); await exiting;
-  assert.equal(exited, true); await assertNoUpdateEffects(f, ['drain']);
+  const cancelled = assert.rejects(pending, { code: 'DESKTOP_UPDATE_TRANSPORT_FAILED' });
+  try {
+    await Promise.all([f.app.exit(), cancelled]);
+    await assertNoUpdateEffects(f, ['drain']);
+  } finally {
+    answer.release();
+  }
 });
 
 test('a cancelled availability request explicitly fails and releases the lifecycle', async t => {

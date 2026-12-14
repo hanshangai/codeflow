@@ -126,7 +126,7 @@ export function createDesktopLifecycle(channel: DesktopChannel, requestId: strin
   });
   /** 让就绪发送失败等待同一次清理，避免全局启动异常提前退出。 */
   const runShutdown = async (): Promise<void> => { await shutdown!(stopReason!, stopError); };
-  /** 关闭只执行一次；保留首个原因，并升级已有关闭流程的失败事实。 */
+  /** 关闭只执行一次。正常退出保留已提交的版本通知，交给 drainRequests 发送。 */
   const stop = (reason: string, error?: Error, blocksDrain = true): Promise<void> | undefined => {
     stopError ??= error;
     if (blocksDrain) deliveryError ??= error;
@@ -135,7 +135,7 @@ export function createDesktopLifecycle(channel: DesktopChannel, requestId: strin
     stopReason = reason;
     if (processChangeTimer) clearTimeout(processChangeTimer);
     processChangeTimer = undefined;
-    processChanges.clear();
+    if (reason !== "desktop_exit") processChanges.clear();
     taskAdmissionPaused = true;
     startupOwner.controller.abort(error ?? new Error("DESKTOP_RUNTIME_NOT_READY"));
     controllingUpdate?.controller.abort(Object.assign(new Error("本地运行时正在关闭"), { code: "DESKTOP_RUNTIME_NOT_READY" }));

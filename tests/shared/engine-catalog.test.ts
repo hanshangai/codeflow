@@ -280,21 +280,21 @@ test("Codex catalog puts 6.3 first while GPT-6.2 Sol stays the default", () => {
   }
 });
 
-test("GPT-6.3 Astra 支持 low 到 max、Fast 与 1.05M 窗口，不提供 ultra", () => {
+test("GPT-6.3 Astra 支持 low 到 ultra、Fast 与 1.05M 窗口", () => {
   const model = getEngineModelInfo("codex", "gpt-6.3-astra");
   assert.equal(model?.displayName, "GPT-6.3 Astra");
   assert.equal(model?.isDefault, false);
   assert.deepEqual(model?.inputModalities, ["text", "image"]);
   assert.deepEqual(
     model?.supportedReasoningEfforts?.map((item) => item.reasoningEffort),
-    ["low", "medium", "high", "xhigh", "max"],
+    ["low", "medium", "high", "xhigh", "max", "ultra"],
   );
   assert.equal(model?.defaultReasoningEffort, "high");
   assert.equal(model?.baseContextWindow, 272_000);
   assert.equal(model?.maxContextWindow, 1_050_000);
   assert.equal(model?.supportsFastMode, true);
   assert.equal(model?.supports1MContext, true);
-  assert.throws(() => assertReasoningEffortSupportedForModel("codex", "gpt-6.3-astra", "ultra"), /不支持/);
+  assert.doesNotThrow(() => assertReasoningEffortSupportedForModel("codex", "gpt-6.3-astra", "ultra"));
   assert.equal(
     resolveThreadPrefsWithCatalogDefaults("codex", { model: "gpt-6.3-astra" }).contextWindow,
     272_000,
@@ -340,7 +340,7 @@ test("GPT-6.1 Sol exposes its documented effort ladder and Fast mode", () => {
   assert.deepEqual(model?.inputModalities, ["text", "image"]);
   assert.deepEqual(
     model?.supportedReasoningEfforts?.map((item) => item.reasoningEffort),
-    ["low", "medium", "high", "xhigh", "max"],
+    ["low", "medium", "high", "xhigh", "max", "ultra"],
   );
   assert.equal(model?.defaultReasoningEffort, "high");
   assert.equal(model?.contextWindow, 1_000_000);
@@ -350,7 +350,7 @@ test("GPT-6.1 Sol exposes its documented effort ladder and Fast mode", () => {
   assert.equal(model?.supportsFastMode, true);
   assert.throws(() => assertReasoningEffortSupportedForModel("codex", "gpt-6.1-sol", "none"), /不支持/);
   assert.throws(() => assertReasoningEffortSupportedForModel("codex", "gpt-6.1-sol", "minimal"), /不支持/);
-  assert.throws(() => assertReasoningEffortSupportedForModel("codex", "gpt-6.1-sol", "ultra"), /不支持/);
+  assert.doesNotThrow(() => assertReasoningEffortSupportedForModel("codex", "gpt-6.1-sol", "ultra"));
   assert.equal(
     resolveThreadPrefsWithCatalogDefaults("codex", { model: "gpt-6.1-sol", serviceTier: "fast" }).serviceTier,
     "fast",

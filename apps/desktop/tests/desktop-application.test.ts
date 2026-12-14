@@ -91,7 +91,7 @@ test("successful shell recovery releases the application owner before the next e
     recoveryStopped: false, recoveryFlight: undefined, cancelClientRecovery() {},
     destroyShell() {}, cancelCloudLinkPreparation() {}, readReceiptErrorRequestId: () => "request",
     reportShellFailure: (error: unknown) => error, scheduleUpdateCheck() {},
-    Error, Object,
+    Error, Object, crypto, EXIT_PREPARATION_TIMEOUT_MS: 30_000, tray: null,
   };
   const compiled = ts.transpileModule(`({${exit.getText(source)}}).exit;`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const close = vm.runInNewContext(compiled, context);
@@ -1545,6 +1545,30 @@ test('quit during receipt delivery cancels recovery before the busy operation se
   assert.equal(controls.calls, 1);
   assert.deepEqual(diagnostics, []);
   assert.ok(f.actions.includes('quit'));
+});
+
+test("退出准备超时保留原回执所有者，结算后可重试退出", { timeout: 5_000 }, async t => {
+  const { app, f, controls } = await clientRecoveryFixture(t);
+  const receipt = createDesktopUpdateReceipt({ schemaVersion: 1, deviceId: (await loadOrCreateDeviceIdentity(f.dataDir)).deviceId,
+    requestId: crypto.randomUUID(), releaseId: "release-1", archiveSha256: "a".repeat(64), stage: "received",
+    at: new Date().toISOString(), errorCode: null, errorId: null });
+  let release!: () => void, entered!: () => void;
+  const delivery = new Promise<void>(resolve => { entered = resolve; });
+  controls.receipt = () => new Promise<void>(resolve => { release = resolve; entered(); });
+  const reporting = app.reportReceipt(receipt);
+  await Promise.race([reporting, delivery]);
+  try {
+    const exiting = assert.rejects(app.exit(), { code: "DESKTOP_EXIT_PREPARATION_TIMEOUT", phase: "flushing" });
+    t.mock.timers.tick(30_000);
+    await exiting;
+    assert.equal(f.actions.includes("quit"), false);
+    await assert.rejects(app.reportReceipt(receipt), /DESKTOP_OPERATION_IN_PROGRESS/);
+  } finally {
+    release();
+    await reporting;
+  }
+  await app.exit();
+  assert.equal(f.actions.at(-1), "quit");
 });
 
 test('only a full stable interval replenishes the Client recovery budget', async t => {
@@ -3124,13 +3148,16 @@ test("升级请求在强制退出期间到达时仍阻止桌面和安装交接",
   let entered!: () => void;
   const pending = new Promise<void>(resolve => { release = resolve; });
   const started = new Promise<void>(resolve => { entered = resolve; });
+  const stopFailure = new Error("CLIENT_FORCE_STOP_FAILED");
   f.runtime.drain = async () => {
     entered();
     await pending;
+    throw stopFailure;
   };
-  const forceExit = assert.rejects(app.exit({ forceAfterCleanupFailure: true }), /DESKTOP_UPGRADE_REQUESTED_DURING_EXIT/u);
+  const conflict = { code: "DESKTOP_UPGRADE_REQUESTED_DURING_EXIT", cause: stopFailure };
+  const forceExit = assert.rejects(app.exit({ forceAfterCleanupFailure: true }), conflict);
   await started;
-  const installerExit = assert.rejects(app.exit({ forUpdate: true }), /DESKTOP_UPGRADE_REQUESTED_DURING_EXIT/u);
+  const installerExit = assert.rejects(app.exit({ forUpdate: true }), conflict);
   release();
   await Promise.all([forceExit, installerExit]);
   assert.equal(f.actions.includes("quit"), false);
@@ -3150,9 +3177,10 @@ test("普通退出核验异常关闭期间收到安装请求时保留窗口", as
     checked();
     await pending;
   };
-  const exit = assert.rejects(app.exit(), error => error === original);
+  const conflict = { code: "DESKTOP_UPGRADE_REQUESTED_DURING_EXIT", cause: original };
+  const exit = assert.rejects(app.exit(), conflict);
   await checking;
-  const installer = assert.rejects(app.exit({ forUpdate: true }), error => error === original);
+  const installer = assert.rejects(app.exit({ forUpdate: true }), conflict);
   release();
   await Promise.all([exit, installer]);
   assert.equal(f.actions.includes("quit"), false);

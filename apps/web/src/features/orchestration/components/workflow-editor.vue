@@ -794,10 +794,10 @@ function editorNodeBoxSize(type: string | null | undefined): { width: number; he
 function nodeStyle(type: WorkflowNodeType): Record<string, string> {
   const palette = editorNodePalette(type, isDarkTheme.value);
   const size = editorNodeBoxSize(type);
-  return {
+  const base = {
     width: `${size.width}px`,
     height: `${size.height}px`,
-    padding: type === "condition" ? "0 42px" : "0",
+    padding: "0",
     borderRadius: workflowNodeRadius(type),
     border: `1px solid ${palette.border}`,
     background: palette.background,
@@ -805,6 +805,10 @@ function nodeStyle(type: WorkflowNodeType): Record<string, string> {
     boxShadow: "0 8px 20px rgba(15, 23, 42, 0.08)",
     overflow: "visible",
   };
+  if (type !== "condition") return base;
+  // 条件节点把底色和描边交给内层菱形，外层只保留外接框与连接点，避免矩形底色露出四角。
+  return { ...base, border: "none", background: "transparent", boxShadow: "none",
+    "--wf-condition-bg": palette.background, "--wf-condition-border": palette.border };
 }
 
 function clearTransientRoutePoints(edge: Edge): Edge {
@@ -2782,16 +2786,31 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
   word-break: break-word;
 }
 
-/* 条件节点用菱形；四边中点即 bbox 的四边中点，handle 正好落在菱形顶点。 */
+/* 条件节点用菱形；底色画在内层伪元素上，外层矩形不参与渲染，四边中点正好是连接点。 */
 .wf-editor__node--condition {
+  position: relative;
   align-items: center;
   justify-content: center;
   gap: 0;
   padding: 0 42px;
   text-align: center;
+  overflow: visible;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+}
+.wf-editor__node--condition::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background: var(--wf-condition-bg, #fffbe6);
+  box-shadow: inset 0 0 0 1px var(--wf-condition-border, #ffe58f);
   clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
 }
 .wf-editor__node-diamond {
+  position: relative;
+  z-index: 1;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -2826,6 +2845,7 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
   background: var(--wf-editor-edge-handle-bg, #6f869f);
   box-shadow: 0 2px 8px rgba(15, 23, 42, 0.2);
   opacity: 0;
+  z-index: 2;
   transition: opacity 0.14s ease, transform 0.14s ease, background-color 0.16s ease, border-color 0.16s ease;
 }
 :deep(.wf-editor__node-shell .wf-editor__handle::before) {
@@ -2860,6 +2880,8 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
 :deep(.wf-editor__node-shell .wf-editor__handle.valid) {
   opacity: 1;
 }
+/* 条件节点是菱形，连线端点落在顶点；常驻显示四个锚点，便于确认连接位置。 */
+:deep(.wf-editor__canvas .wf-editor__flow-node--condition .wf-editor__handle) { opacity: 0.9; }
 :deep(.wf-editor__canvas .vue-flow__node:hover .wf-editor__handle--left),
 :deep(.wf-editor__canvas .vue-flow__node.selected .wf-editor__handle--left),
 :deep(.wf-editor__node-shell .wf-editor__handle--left.connecting),
