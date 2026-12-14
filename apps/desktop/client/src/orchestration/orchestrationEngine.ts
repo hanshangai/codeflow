@@ -100,6 +100,7 @@ import {
   normalizeEngineKeyProviderId,
   normalizeCodexServiceTier,
   normalizeRoleOutputDefinition,
+  resolveRoleAvatar,
   resolveRelayInvocationPriceSnapshot,
   OrchestrationRuntimeConflictError,
   validateInlineThreadPayload,
@@ -7038,6 +7039,48 @@ export class OrchestrationEngine {
     });
   }
 
+  /**
+   * 把节点汇报以带 actor 的真消息转发到绑定的源 chat 线程。
+   * 普通编排实例没有 chat 任务绑定，直接跳过；不在节点线程内混写。
+   */
+  private forwardNodeReportToSourceChatThread(
+    instance: OrchestrationInstance,
+    node: WorkflowNode,
+    role: RoleDefinition,
+    attemptId: string,
+    conclusion: NodeExecutionConclusion,
+    rawOutput: string,
+  ): void {
+    const binding = this.ctx.resolveChatWorkflowBinding?.(instance.id, instance.workspaceId);
+    const threadId = String(binding?.threadId ?? "").trim();
+    if (!threadId) return;
+    const thread = this.ctx.db.threads.get(threadId);
+    if (!thread || !thread.engine || thread.workspaceId !== instance.workspaceId) return;
+    // 汇报正文限长，避免 rawOutput 回退时把超长全文灌进会话。
+    const report = (String(conclusion.summary ?? "").trim() || String(rawOutput ?? "").trim()).slice(0, 4000);
+    if (!report) return;
+    const nodeState = instance.nodeStates[node.id] ?? null;
+    const attemptNo = typeof nodeState?.attemptNo === "number" && Number.isFinite(nodeState.attemptNo)
+      ? nodeState.attemptNo
+      : 1;
+    const itemId = `item_orch_report_${attemptId}`;
+    this.ctx.emitConversation({
+      ts: Date.now(),
+      workspaceId: instance.workspaceId,
+      threadId,
+      engine: thread.engine,
+      type: "item.agentMessage.completed",
+      payload: {
+        itemId,
+        engineMessageId: itemId,
+        text: attemptNo > 1 ? `第 ${attemptNo} 次尝试\n\n${report}` : report,
+        revision: attemptNo,
+        phase: "final_answer",
+        actor: { roleId: role.id, name: role.name, avatar: resolveRoleAvatar(role) },
+      },
+    });
+  }
+
   private buildArtifactRevisedEventPayload(
     instance: OrchestrationInstance,
     nodeId: string,
@@ -7851,6 +7894,8 @@ export class OrchestrationEngine {
         const fields = this.buildArtifactInputFields(artifact);
         const workspaceFileRefs = this.buildArtifactInputFileRefs(artifact, artifactFiles);
         const workspaceAttachmentRefs = this.buildArtifactInputAttachmentRefs(artifact, artifactFiles);
+        // 直接输出的报告正文在数据库中，附件没有对应的正文文件。
+        const hasInlineBody = !artifactFiles.length || artifact.payloadMode === "text" && artifact.persistenceMode === "db-only";
         return {
           artifactId: artifact.id,
           kind: artifact.kind,
@@ -7859,7 +7904,7 @@ export class OrchestrationEngine {
           version: artifact.version,
           status: artifact.status,
           summaryText: this.extractArtifactSummary(artifact),
-          textContent: artifactFiles.length ? "" : this.extractArtifactText(artifact),
+          textContent: hasInlineBody ? this.extractArtifactText(artifact) : "",
           workspaceFiles: artifactFiles.map((item) => item.publishedPath || item.stagingPath || item.relPath),
           fields: fields.length ? fields : null,
           workspaceFileRefs: workspaceFileRefs.length ? workspaceFileRefs : null,
@@ -9567,6 +9612,9 @@ export class OrchestrationEngine {
       instance.nodeStates[node.id].conclusion = conclusion;
       (await this.withDatabase(() => this.persistNodeState(instanceId, instance, node.id)));
     }
+
+    // 主会话绑定和线程均从工作区库读取，与汇报发送共用一次同步许可。
+    await this.withDatabase(() => this.forwardNodeReportToSourceChatThread(instance, node, role, attemptId, conclusion, execution.rawOutput));
 
     (await this.withDatabase(() => this.emitOrchEvent(instance, "orchestration.artifactWritten", {
       instanceId,

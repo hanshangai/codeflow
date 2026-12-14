@@ -7,6 +7,8 @@ export type ChatWorkflowTask = {
   threadId: string;
   sourceTurnId: string;
   initiatorUserId: string;
+  /** 直达启动的请求标识；同一请求重试复用同一张任务，避免重复创建实例。 */
+  requestId?: string;
   version: number;
   state: "recommended" | "dismissed" | "starting" | "linked" | "superseded";
   title: string;
@@ -58,7 +60,7 @@ export type ChatWorkflowView = {
   checks: Array<{ nodeId: string; criterion: string; passed: boolean; message: string }>;
   canAccept: boolean;
   accepted: boolean;
-  updates: Array<{ id: string; createdAt: number; text: string }>;
+  updates: Array<{ id: string; createdAt: number; text: string; nodeId?: string | null; error?: string }>;
   acceptance: Array<{ text: string; status: "passed" | "failed" | "unverified"; evidence: string }>;
 };
 
@@ -75,6 +77,12 @@ export type ChatWorkflowActionInput = {
   requestId: string;
   action: ChatWorkflowAction;
   expectedVersion: number;
+  /** Super Agent 直达启动：按工作流创建任务；taskId 为空时生效。 */
+  workflowId?: string;
+  /** 直达启动的初始需求；缺省回退会话最新的用户消息。 */
+  goal?: string;
+  /** 用户明确确认启动时，从主会话完整消息记录整理的澄清上下文。 */
+  context?: string;
   resultVersion?: string;
   nodeId?: string;
   nodeVersion?: string;

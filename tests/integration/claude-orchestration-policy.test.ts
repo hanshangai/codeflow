@@ -208,6 +208,22 @@ test("buildClaudeArgs adds per-turn MCP config without hiding local MCP configs"
   assert.equal(args.includes("--strict-mcp-config"), false);
 });
 
+test("Super Agent 澄清只加载本轮 Client 注册的 MCP", () => {
+  for (const mcpConfigPath of ["C:/tmp/aidt-runtime-mcp.json", null]) {
+    const args = buildClaudeArgs({
+      text: "澄清需求",
+      sessionId: null,
+      planMode: false,
+      accessMode: "read-only",
+      conversationProfile: "super-agent-clarify",
+      inputFormat: "stream-json",
+      mcpConfigPath,
+    });
+    assert.ok(args.includes("--strict-mcp-config"));
+    assert.equal(args[args.indexOf("--mcp-config") + 1], mcpConfigPath ?? '{"mcpServers":{}}');
+  }
+});
+
 test("buildClaudeArgs uses append system prompt file when provided", () => {
   const args = buildClaudeArgs({
     text: "orchestration with long system prompt",

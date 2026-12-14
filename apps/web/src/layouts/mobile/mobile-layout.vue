@@ -274,7 +274,7 @@ const h5ThreadStatusLabel = computed(() => {
 });
 const h5ThreadMenuSummary = computed(() => {
   const engine = selectedThread.value?.engine === "claude" ? "Claude" : "Codex";
-  return `${engine} · Agent、模型、强度与计划模式`;
+  return `${engine} · 模型、强度与计划模式`;
 });
 // ── 设置页面 ──
 const settingsPageTab = computed(() => {
@@ -1106,7 +1106,7 @@ function confirmDelete(): void {
           </button>
           <button type="button" @click="openH5ThreadTool('thread-preferences')" data-analytics-event="mobile_layout_open_h5_thread_tool_thread_preferences">
             <span class="h5-thread-menu__icon settings"><SettingOutlined /></span>
-            <span class="h5-thread-menu__copy"><strong>会话设置</strong><small>Agent、模型、强度与计划模式</small></span>
+            <span class="h5-thread-menu__copy"><strong>会话设置</strong><small>模型、强度与计划模式</small></span>
             <RightOutlined class="h5-thread-menu__chevron" aria-hidden="true" />
           </button>
         </div>

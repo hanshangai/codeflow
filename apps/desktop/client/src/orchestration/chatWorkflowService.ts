@@ -3,9 +3,11 @@ import {
   CHAT_WORKFLOW_ACTIVE_STATUSES,
   type ChatWorkflowTask, type ChatWorkflowSnapshot, type ChatWorkflowView, type ChatWorkflowTodo,
   type ChatWorkflowActionInput, type OrchestrationInstance, type WorkspaceId, type ThreadId,
-  type WorkflowId, type OrchestrationId, type Artifact, type ExecutableToolRegistry,
+  type WorkflowId, type OrchestrationId, type Artifact,
   type ThreadQueueSharedWorkspaceContext,
   type IntakeId, type ProposalId, type NodeExecutionProfileScope,
+  type OrchestrationExecutionEngineStrategy, type OrchestrationRoleExecutionOverride,
+  type EngineType, type CodexServiceTier, type WorkflowRuntimeDefinition,
   humanizeTurnErrorMessage,
 } from "@codeflowai/shared";
 import type { ApiHandlerContext, ApiRequestMessage } from "../app/handleApiRequest.js";
@@ -27,7 +29,6 @@ import { OrchCurrentWorkflowLabelResolver, relabelWorkflowDefinition } from "./o
 import { assertChatWorkflowDirectoryAvailable } from "./workspaceExecutionGuard.js";
 export { assertChatWorkflowDirectoryAvailable } from "./workspaceExecutionGuard.js";
 
-export const CHAT_WORKFLOW_TOOL_ID = "runtime.chatWorkflow";
 const taskOperations = new WeakMap<object, Set<string>>();
 
 export function chatWorkflowError(code: string, message: string, status = 409): Error {
@@ -86,6 +87,43 @@ function nodeActiveDurations(transitions: OrchNodeStatusTransition[], instance: 
     durations.set(nodeId, { activeMs, activeSinceAt });
   }
   return durations;
+}
+
+/** 用源会话偏好构造流程启动覆盖：会话引擎/模型/思考强度必须作用于流程全部角色。 */
+export function buildChatSessionExecutionOverride(
+  thread: {
+    engine: EngineType;
+    model: string | null;
+    effort: string | null;
+    autoCompactPct: number | null;
+    contextWindow: number | null;
+    serviceTier: CodexServiceTier | null;
+  } | null,
+  nodes: WorkflowRuntimeDefinition["nodes"],
+): {
+  executionEngineStrategy?: OrchestrationExecutionEngineStrategy;
+  roleExecutionOverrides?: Record<string, OrchestrationRoleExecutionOverride>;
+} {
+  if (!thread?.engine) return {};
+  const roleIds = new Set(nodes
+    .filter((node) => node.type === "role" && node.roleId)
+    .map((node) => String(node.roleId)));
+  if (!roleIds.size) return {};
+  const model = String(thread.model ?? "").trim();
+  const override: OrchestrationRoleExecutionOverride = {
+    engine: thread.engine,
+    ...(model ? { model } : {}),
+    effort: thread.effort ?? null,
+    autoCompactPct: thread.autoCompactPct ?? null,
+    contextWindow: thread.contextWindow ?? null,
+    serviceTier: thread.serviceTier ?? null,
+  };
+  const roleExecutionOverrides: Record<string, OrchestrationRoleExecutionOverride> = {};
+  for (const roleId of roleIds) roleExecutionOverrides[roleId] = { ...override };
+  return {
+    executionEngineStrategy: thread.engine === "claude" ? "force-claude" : "force-codex",
+    roleExecutionOverrides,
+  };
 }
 
 export class ChatWorkflowService {
@@ -202,16 +240,19 @@ export class ChatWorkflowService {
       accepted: Boolean(resultVersion && task.acceptedResultVersion === resultVersion),
       updates: instance ? this.ctx.db.orchEvents.listByInstance(instance.id, { limit: 100, includePayload: false }).flatMap(event => {
         const p = JSON.parse(event.payloadJson) as Record<string, unknown>;
-        const name = String(displayNodeLabels.get(String(p.nodeId ?? "")) ?? p.nodeLabel ?? p.nodeId ?? task.title);
+        const nodeId = String(event.nodeId ?? p.nodeId ?? "").trim() || null;
+        const name = String((nodeId ? displayNodeLabels.get(nodeId) : null) ?? p.nodeLabel ?? nodeId ?? task.title);
         const type = event.type;
+        // 错误摘要沿用事件投影，保留归属及独立文案供主会话和角色详情复用。
+        const error = type === "orchestration.error" ? humanizeTurnErrorMessage(String(p.error ?? "")) ?? "执行失败" : null;
         const text = type === "orchestration.started" ? "工作流已启动"
           : type === "orchestration.completed" ? `执行已结束：${String(p.status ?? instance.status)}`
           : type === "orchestration.paused" ? "工作流已暂停"
           : type === "orchestration.approvalRequested" ? `${name}：等待审核`
           : type === "orchestration.feedbackRequested" ? `${name}：需要补充或决定`
-          : type === "orchestration.error" ? `${name}：${String(p.error ?? "执行失败")}`
+          : error ? `${name}：${error}`
           : type === "orchestration.nodeStateChanged" && p.status === "completed" ? `${name}：阶段完成` : null;
-        return text ? [{ id: event.id, createdAt: event.createdAt, text }] : [];
+        return text ? [{ id: event.id, createdAt: event.createdAt, text, nodeId, ...(error ? { error } : {}) }] : [];
       }) : [],
       acceptance: task.acceptanceCriteria.map((text, index) => {
         const checks = instance ? Object.values(instance.nodeStates).flatMap(s => s.gateResults ?? []).filter(g => g.criterionId === `acceptance-${index + 1}`) : [];
@@ -311,6 +352,50 @@ export class ChatWorkflowService {
   }
 
   /**
+   * 按 workflowId 直接创建推荐任务（Super Agent 显式启动）。
+   * 只落 task；随后由 action(start) 经 prepareStart 生成需求与提案。
+   */
+  prepareDirectStart(
+    workspaceId: string,
+    threadId: string,
+    input: { workflowId: string; goal: string; context?: string; requestId?: string },
+    actorUserId: string,
+  ): ChatWorkflowTask {
+    this.requireThread(workspaceId, threadId);
+    if (!actorUserId) throw chatWorkflowError("CHAT_WORKFLOW_ACTOR_REQUIRED", "缺少真实发起人身份", 403);
+    const workflowId = String(input.workflowId ?? "").trim();
+    if (!workflowId) throw chatWorkflowError("CHAT_WORKFLOW_INPUT_REQUIRED", "缺少工作流", 400);
+    const requestId = String(input.requestId ?? "").trim();
+    const prior = this.findDirectStartRetry(workspaceId, threadId, requestId, actorUserId);
+    if (prior) return prior;
+    const asset = this.ctx.orchAssetLaunchSnapshot?.createFromWorkflowId(workspaceId as WorkspaceId, workflowId as WorkflowId);
+    if (!asset) throw chatWorkflowError("CHAT_WORKFLOW_ASSETS_UNAVAILABLE", "工作流资产暂不可用");
+    const latestTurn = this.ctx.db.db.prepare("SELECT turn_id, user_text FROM thread_turns WHERE thread_id = ? ORDER BY started_at DESC, rowid DESC LIMIT 1").get(threadId) as { turn_id: string; user_text: string } | undefined;
+    const goal = String(input.goal ?? "").trim() || String(latestTurn?.user_text ?? "").trim();
+    const context = String(input.context ?? "").trim();
+    if (!goal) throw chatWorkflowError("CHAT_WORKFLOW_INPUT_REQUIRED", "请先输入本次要完成的需求", 400);
+    if (goal.length + context.length > 32000) throw chatWorkflowError("CHAT_WORKFLOW_INPUT_LIMIT", "需求上下文过长，请先整理摘要", 400);
+    this.assertThreadAvailable(threadId);
+    const description = String(asset.workflow.definition.description ?? "").trim();
+    const now = Date.now();
+    const title = String(asset.workflow.definition.name ?? "").trim() || goal.slice(0, 60);
+    return this.ctx.db.db.transaction(() => {
+      const raced = this.findDirectStartRetry(workspaceId, threadId, requestId, actorUserId);
+      if (raced) return raced;
+      const task: ChatWorkflowTask = {
+        id: crypto.randomUUID(), workspaceId, threadId, sourceTurnId: latestTurn?.turn_id ?? "",
+        initiatorUserId: actorUserId, ...(requestId ? { requestId } : {}), version: 1, state: "recommended", title: title.slice(0, 60), goal,
+        context, rationale: "", acceptanceCriteria: description ? [description] : [],
+        workflow: asset.workflow.definition, assetHash: chatWorkflowHash(asset),
+        proposalId: null, intakeId: null, instanceId: null, acceptedResultVersion: null, acceptedBy: null, acceptedAt: null, rework: null, createdAt: now, updatedAt: now,
+      };
+      for (const old of this.repo.list(threadId).filter(t => t.state === "recommended")) this.repo.update({ ...old, state: "superseded" }, old.version);
+      this.repo.create(task);
+      return task;
+    })();
+  }
+
+  /**
    * 硬删未启动的推荐卡及其操作回执，真实用户可见范围随之在所有设备与协作者处收敛。
    * 仅发起人可删；已启动（instanceId 非空）或正在启动的卡必须先终止流程。
    * 续跑队列项为 pending 时同事务取消，为 sending 时拒绝删除（避免「删了但消息仍发出」的错位）；
@@ -364,6 +449,36 @@ export class ChatWorkflowService {
       const view = this.view(task, "");
       if (task.state === "starting" || (view.status && CHAT_WORKFLOW_ACTIVE_STATUSES.has(view.status))) throw chatWorkflowError("CHAT_WORKFLOW_THREAD_OCCUPIED", "当前会话已有进行中的工作流，请先完成或终止该流程");
     }
+  }
+
+  /** 核对已落库回执及准备中的任务，在写入前拒绝跨会话或跨发起人的请求标识。 */
+  private findDirectStartRetry(workspaceId: string, threadId: string, requestId: string, actorUserId: string): ChatWorkflowTask | undefined {
+    if (!requestId) return undefined;
+    const ownTask = this.repo.list(threadId).find(task => task.requestId === requestId && task.workspaceId === workspaceId);
+    const receipt = this.ctx.db.db.prepare("SELECT task_id, actor_user_id FROM chat_workflow_actions WHERE request_id = ?")
+      .get(requestId) as { task_id: string; actor_user_id: string } | undefined;
+    const otherTask = !receipt && this.ctx.db.db.prepare(`SELECT id FROM chat_workflow_tasks
+      WHERE (workspace_id <> ? OR thread_id <> ?) AND json_extract(task_json, '$.requestId') = ? LIMIT 1`)
+      .get(workspaceId, threadId, requestId);
+    if (otherTask || (ownTask && ownTask.initiatorUserId !== actorUserId)
+      || (receipt && (receipt.task_id !== ownTask?.id || receipt.actor_user_id !== actorUserId))) {
+      throw chatWorkflowError("CHAT_WORKFLOW_REQUEST_CONFLICT", "重复请求的会话或发起人不一致");
+    }
+    return ownTask;
+  }
+
+  /**
+   * 会话内启动的流程必须与会话使用同一引擎/模型/思考强度：
+   * 用源 chat 线程偏好为该流程全部角色生成执行覆盖，避免回落到角色自身配置。
+   */
+  private async chatSessionExecutionOverride(task: ChatWorkflowTask, requestId: string): Promise<{
+    executionEngineStrategy?: OrchestrationExecutionEngineStrategy;
+    roleExecutionOverrides?: Record<string, OrchestrationRoleExecutionOverride>;
+  }> {
+    const thread = await this.withDatabase(requestId, () => this.ctx.db.threads.get(task.threadId as ThreadId));
+    // 源会话缺失时不能静默回落到角色配置，否则工作流模型会偏离会话。
+    if (!thread) throw chatWorkflowError("CHAT_WORKFLOW_THREAD_INVALID", "发起工作流的会话不存在", 404);
+    return buildChatSessionExecutionOverride(thread, task.workflow.nodes);
   }
 
   /** 动作准入与结果各持短许可，实例控制等待期间释放数据库。 */
@@ -424,7 +539,11 @@ export class ChatWorkflowService {
       switch (input.action) {
         case "start": {
           await this.withDatabase(input.requestId, () => this.ctx.db.orchProposals.confirm(task.proposalId as any));
-          const result = await invokeHandler(this.ctx, handleOrchInstancesStart, { ...body, proposalId: task.proposalId, initiatorUserId: actorUserId });
+          // 会话启动的流程沿用当前会话的引擎/模型/思考强度，不回落角色自身配置。
+          const sessionExecution = await this.chatSessionExecutionOverride(task, input.requestId);
+          const result = await invokeHandler(this.ctx, handleOrchInstancesStart, {
+            ...body, ...sessionExecution, proposalId: task.proposalId, initiatorUserId: actorUserId,
+          });
           task = await this.withDatabase(input.requestId, () => this.repo.linkInstance(task.id, String(result.instanceId)));
           break;
         }
@@ -549,34 +668,4 @@ async function invokeHandler(ctx: ApiHandlerContext, handler: Handler, body: Rec
   const result = response as { status: number; body: Record<string, unknown> } | null;
   if (!result || result.status >= 400 || result.body.ok !== true) throw chatWorkflowError(String(result?.body.code ?? "CHAT_WORKFLOW_EXECUTION_FAILED"), String(result?.body.message ?? "工作流操作未返回结果"), result?.status ?? 500);
   return result.body;
-}
-
-/** 模型工具只读取和准备方案；用户决定必须走经认证的会话操作接口。 */
-export function buildChatWorkflowToolRegistry(): ExecutableToolRegistry {
-  return { tools: [{ toolsetId: "__runtime_chat_workflow__" as any, toolsetName: "会话工作流", toolId: CHAT_WORKFLOW_TOOL_ID as any,
-    name: "会话工作流", runtime: "builtin", code: "", permissions: { requiresWrite: false },
-    description: "查询当前会话工作流与可用流程，推荐执行方案，或准备返工方案。方案以卡片展示，只有用户确认才执行。",
-    inputSchema: JSON.stringify({ type: "object", required: ["action"], properties: {
-      action: { type: "string", enum: ["list", "recommend", "plan_rework"] }, workflowId: { type: "string" }, taskId: { type: "string" }, nodeId: { type: "string" },
-      title: { type: "string" }, goal: { type: "string" }, context: { type: "string" }, rationale: { type: "string" }, reason: { type: "string" }, acceptanceCriteria: { type: "array", items: { type: "string" } },
-    }, additionalProperties: false }),
-  }] };
-}
-
-export function executeChatWorkflowTool(ctx: ApiHandlerContext, input: { workspaceId: string; threadId: string; turnId: string; actorUserId: string }, raw: unknown) {
-  try {
-    const service = new ChatWorkflowService(ctx);
-    const args = raw as Record<string, unknown>;
-    let output: unknown;
-    if (args?.action === "list") output = { ...service.snapshot(input.workspaceId, input.threadId, input.actorUserId), workflows: ctx.orchAssetRuntimeRead?.openWorkspace(input.workspaceId as WorkspaceId).listAssets("workflow").map(w => ({ id: w.assetId, name: w.definition.name, description: w.definition.description, stages: w.definition.nodes.map(n => n.label) })) ?? [] };
-    else if (args?.action === "recommend") output = service.recommend({ ...input, workflowId: String(args.workflowId ?? ""), title: String(args.title ?? ""), goal: String(args.goal ?? ""), context: String(args.context ?? ""), rationale: String(args.rationale ?? ""), acceptanceCriteria: Array.isArray(args.acceptanceCriteria) ? args.acceptanceCriteria.map(String).filter(t => t.trim()) : [] });
-    else if (args?.action === "plan_rework") output = service.planRework(input.workspaceId, input.threadId, String(args.taskId ?? ""), String(args.nodeId ?? ""), String(args.reason ?? ""), input.actorUserId);
-    else throw chatWorkflowError("CHAT_WORKFLOW_TOOL_INPUT_INVALID", "不支持的工作流工具操作", 400);
-    return { ok: true as const, output, durationMs: 0 };
-  } catch (error) {
-    const code = String((error as { code?: string }).code ?? "CHAT_WORKFLOW_TOOL_FAILED");
-    const message = error instanceof Error ? error.message : String(error);
-    logger.error("chat-workflow", "workflow tool failed", { code, requestId: input.turnId, workspaceId: input.workspaceId, threadId: input.threadId, cause: message });
-    return { ok: false as const, code, message, output: { code, message }, durationMs: 0 };
-  }
 }

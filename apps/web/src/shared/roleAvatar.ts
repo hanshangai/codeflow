@@ -1,0 +1,30 @@
+export { isRoleAvatarChoice, resolveRoleAvatar, ROLE_AVATAR_CHOICES } from "@codeflowai/shared";
+
+/** 由 roleId 稳定生成角色头像底色（色相 0-359），用于无上传头像期的占位。 */
+export function roleAvatarColor(roleId: string): string {
+  let hash = 0;
+  for (let index = 0; index < roleId.length; index += 1) {
+    hash = (hash * 31 + roleId.charCodeAt(index)) % 360;
+  }
+  return `hsl(${hash} 45% 55%)`;
+}
+
+/** 角色头像首字；名称缺省时回退 roleId。 */
+export function roleAvatarInitial(roleId: string, name?: string | null): string {
+  return (String(name ?? "").trim() || roleId).trim().slice(0, 1).toUpperCase();
+}
+
+/** 内置角色在头像下展示的英文短名；自定义角色不显示，避免撑开头像行。 */
+const ROLE_AVATAR_SHORT_NAMES: Readonly<Record<string, string>> = {
+  需求分析师: "Req",
+  "UI/UX 设计师": "UI",
+  架构设计师: "Arch",
+  软件工程师: "Dev",
+  工程评审师: "Review",
+  测试工程师: "Test",
+};
+
+/** 按角色名返回头像下方英文短名；未匹配内置角色时返回空串。 */
+export function roleAvatarShortName(name?: string | null): string {
+  return ROLE_AVATAR_SHORT_NAMES[String(name ?? "").trim()] ?? "";
+}

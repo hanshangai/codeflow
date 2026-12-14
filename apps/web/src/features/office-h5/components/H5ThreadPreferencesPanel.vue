@@ -4,15 +4,12 @@ import { message } from "ant-design-vue";
 import {
   CheckOutlined,
   DeploymentUnitOutlined,
-  RobotOutlined,
   ThunderboltOutlined,
 } from "@ant-design/icons-vue";
 import {
   getDefaultReasoningEffortForModel,
   resolveThreadPrefsWithCatalogDefaults,
   type EngineType,
-  type RoleDefinition,
-  type RoleId,
   type ThreadId,
   type ThreadPrefs,
   type WorkspaceId,
@@ -22,7 +19,6 @@ import { useApiContext } from "../../../composables/useApiContext";
 import { useChatStore } from "../../../store/chat";
 import { useConfigStore } from "../../../store/config";
 import { useEngineStore } from "../../../store/engine";
-import { useOrchestrationStore } from "../../../store/orchestration";
 import { isDesktopWorkspace } from "../../../services/desktop";
 
 defineOptions({ name: "H5ThreadPreferencesPanel" });
@@ -37,9 +33,8 @@ const { ctx } = useApiContext();
 const chat = useChatStore();
 const config = useConfigStore();
 const engines = useEngineStore();
-const orchestration = useOrchestrationStore();
 const loading = ref(false);
-const savingField = ref<"agent" | "model" | "effort" | "plan" | null>(null);
+const savingField = ref<"model" | "effort" | "plan" | null>(null);
 const loadError = ref("");
 const saveError = ref("");
 
@@ -57,21 +52,14 @@ const selectedModelRemoved = computed(() => Boolean(
 ));
 const effortOptions = computed(() => selectedModelInfo.value?.supportedReasoningEfforts ?? []);
 const selectedEffort = computed(() => String(effectivePrefs.value?.effort ?? threadPrefs.value.effort ?? ""));
-const selectedRoleId = computed(() => String(threadPrefs.value.roleId ?? ""));
-const roleOptions = computed(() => (
-  orchestration.roles as Array<RoleDefinition & { availability?: { available?: boolean; message?: string | null } }>
-).filter((role) => role.availability?.available !== false));
 const planMode = computed(() => Boolean(effectivePrefs.value?.planMode ?? threadPrefs.value.planMode));
 
-/** 加载模型目录和目标 Client 的 Agent，任一失败都在页面内显式呈现。 */
+/** 加载模型目录；失败在页面内显式呈现。 */
 async function loadOptions(): Promise<void> {
   loading.value = true;
   loadError.value = "";
   try {
-    await Promise.all([
-      engines.refresh(ctx.value, props.workspaceId),
-      orchestration.refreshRoles(ctx.value, props.workspaceId, "execution"),
-    ]);
+    await engines.refresh(ctx.value, props.workspaceId);
     if (engines.lastError) throw new Error(engines.lastError);
   } catch (error) {
     loadError.value = error instanceof Error ? error.message : String(error);
@@ -82,7 +70,7 @@ async function loadOptions(): Promise<void> {
 }
 
 /** 合并会话偏好并立即持久化，避免离开子页时丢失最后一次调整。 */
-async function savePreference(field: "agent" | "model" | "effort" | "plan", patch: ThreadPrefs): Promise<void> {
+async function savePreference(field: "model" | "effort" | "plan", patch: ThreadPrefs): Promise<void> {
   if (savingField.value) return;
   if ((field === "model" || field === "effort") && !catalogReady.value) {
     saveError.value = "模型目录尚未加载完成，请刷新后重试";
@@ -119,29 +107,14 @@ function changeEffort(value: string): void {
   void savePreference("effort", { effort: String(value ?? "").trim() || null });
 }
 
-/** 更新普通会话绑定的 Agent；空值表示恢复无 Agent。 */
-function changeAgent(value: string | undefined): void {
-  const roleId = String(value ?? "").trim();
-  void savePreference("agent", { roleId: roleId ? roleId as RoleId : null });
-}
-
 /** 更新计划模式，并用 null 表示产品默认关闭态。 */
 function changePlanMode(enabled: boolean): void {
   void savePreference("plan", { planMode: enabled ? true : null });
 }
 
-/** Agent 下拉按名称、描述和 ID 搜索。 */
-function filterRoleOption(input: string, option: unknown): boolean {
-  const keyword = String(input ?? "").trim().toLowerCase();
-  if (!keyword) return true;
-  const item = option as { label?: string; value?: string; title?: string };
-  return [item.label, item.value, item.title]
-    .some((value) => String(value ?? "").toLowerCase().includes(keyword));
-}
-
 onMounted(() => {
   if (!config.connected && !isDesktopWorkspace(config, config.workspaceId)) {
-    loadError.value = "当前工作区不可用，暂时无法刷新模型和 Agent 列表";
+    loadError.value = "当前工作区不可用，暂时无法刷新模型列表";
     return;
   }
   void loadOptions();
@@ -172,26 +145,6 @@ onMounted(() => {
 
     <div class="h5-thread-prefs__group">
       <span class="h5-thread-prefs__group-title">运行配置</span>
-      <label class="h5-thread-prefs__row">
-        <span class="h5-thread-prefs__row-icon agent"><RobotOutlined /></span>
-        <span class="h5-thread-prefs__copy"><strong>Agent</strong><small>当前会话角色</small></span>
-        <a-select
-          :value="selectedRoleId || undefined"
-          :loading="loading || orchestration.rolesLoading"
-          :disabled="Boolean(savingField)"
-          :filter-option="filterRoleOption"
-          allow-clear
-          show-search
-          placeholder="不使用 Agent"
-          popup-class-name="h5-thread-prefs__dropdown"
-          @update:value="changeAgent"
-        >
-          <a-select-option v-for="role in roleOptions" :key="String(role.id)" :value="String(role.id)" :label="role.name" :title="role.description">
-            {{ role.name || role.id }}
-          </a-select-option>
-        </a-select>
-      </label>
-
       <label class="h5-thread-prefs__row">
         <span class="h5-thread-prefs__row-icon model"><DeploymentUnitOutlined /></span>
         <span class="h5-thread-prefs__copy"><strong>模型</strong><small>生成与理解能力</small></span>
@@ -252,7 +205,6 @@ onMounted(() => {
 .h5-thread-prefs__row { min-height: 70px; display: grid; grid-template-columns: 38px minmax(78px, 1fr) minmax(112px, 42%); align-items: center; gap: 10px; margin: 0 12px; border-bottom: 1px solid var(--app-divider); }
 .h5-thread-prefs__row:last-child { border-bottom: 0; }
 .h5-thread-prefs__row-icon { width: 38px; height: 38px; display: grid; place-items: center; border-radius: 12px; color: #fff; font-size: 17px; }
-.h5-thread-prefs__row-icon.agent { background: #258466; }
 .h5-thread-prefs__row-icon.model { background: #3977c6; }
 .h5-thread-prefs__row-icon.effort { background: #a66b1f; }
 .h5-thread-prefs__row-icon.plan { background: #6864ad; }

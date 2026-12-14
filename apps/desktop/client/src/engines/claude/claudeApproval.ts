@@ -37,11 +37,13 @@ const EXIT_PLAN_OPTION_STAY = "no";
 const ENTER_PLAN_OPTION_YES = "yes";
 const ENTER_PLAN_OPTION_NO = "no";
 
+/** 将当前会话配置映射到处理控制请求所用的权限模式。 */
 export function resolveClaudeControlMode(opts: {
   planMode: boolean;
   accessMode: AccessMode;
   conversationProfile?: ConversationProfile | null;
 }): ClaudeControlMode {
+  if (opts.conversationProfile === "super-agent-clarify") return "default";
   if (opts.planMode) return "plan";
   if (opts.accessMode === "full-access") return "bypassPermissions";
   if (opts.accessMode === "read-only" && opts.conversationProfile === "orchestration") return "default";

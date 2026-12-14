@@ -119,6 +119,16 @@ test("NodePromptBuilder renders xml prompt layers and keeps task content out of 
           },
         ],
       },
+      {
+        artifactId: "artifact-report" as any,
+        nodeId: "dev",
+        kind: "unit-self-test-report",
+        title: "实现报告",
+        version: 1,
+        textContent: "报告正文和测试结果",
+        workspaceFiles: ["docs/test.log"],
+        workspaceAttachmentRefs: [{ key: "log", path: "docs/test.log" }],
+      },
     ],
     fieldBindings: { specDoc: "docs/plan.md" },
   };
@@ -279,7 +289,8 @@ test("NodePromptBuilder renders xml prompt layers and keeps task content out of 
   assert.match(built.developerMessage ?? "", /<item key="output_schema">对象<\/item>/);
   assert.match(built.developerMessage ?? "", /control\.nextAction/);
   assert.match(built.developerMessage ?? "", /review\.verdict/);
-  assert.match(built.developerMessage ?? "", /criterionId 只能引用本轮需求里已经出现过的验收项 ID/);
+  assert.match(built.developerMessage ?? "", /criterionId 只能填写 &lt;acceptance_criteria&gt; 中已有的 id/);
+  assert.match(built.developerMessage ?? "", /仅在上游文档新增的编号写入 label，省略 criterionId/);
   assert.match(built.developerMessage ?? "", /acceptanceChecks\[\]\.verdict 只能填写 pass \/ fail \/ not_evaluated/);
   assert.match(built.developerMessage ?? "", /先直接写入工作区目标目录/);
   assert.match(built.developerMessage ?? "", /不要把文件正文内联进工具入参/);
@@ -328,6 +339,9 @@ test("NodePromptBuilder renders xml prompt layers and keeps task content out of 
   assert.match(built.userMessage, /<attachments>/);
   assert.match(built.userMessage, /<attachment key="ddl" kind="data" status="valid">/);
   assert.match(built.userMessage, /<path>docs\/supporting\.sql<\/path>/);
+  assert.match(built.userMessage, /<path>docs\/test\.log<\/path>/);
+  assert.equal(built.userMessage.match(/<body>报告正文和测试结果<\/body>/gu)?.length, 1);
+  assert.doesNotMatch(built.userMessage, /<body>需要新增人工审核门禁<\/body>/);
   assert.match(built.userMessage, /<item key="summary">补充 DDL<\/item>/);
   assert.match(built.userMessage, /<field_bindings>/);
   assert.match(built.userMessage, /<field key="specDoc">docs\/plan\.md<\/field>/);

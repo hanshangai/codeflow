@@ -33,7 +33,7 @@ function captureFixtureLogs(t: test.TestContext) {
 }
 
 /** 用真实 session 和内存管道验证 stdin 生命周期，不启动 CLI 或网络请求。 */
-async function harness(t: test.TestContext, opts?: { planMode?: boolean; accessMode?: "current" | "read-only" | "full-access" }) {
+async function harness(t: test.TestContext, opts?: Pick<Parameters<ClaudeThreadSession["sendMessage"]>[0], "planMode" | "accessMode" | "conversationProfile">) {
   const logs = captureFixtureLogs(t);
   const child = Object.assign(new EventEmitter(), {
     stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
@@ -54,6 +54,7 @@ async function harness(t: test.TestContext, opts?: { planMode?: boolean; accessM
     turnId: "test-turn" as any, userItemId: "user-1" as any, text: "review", images: [],
     assistantItemId: "assistant-1", reasoningItemId: "reasoning-1",
     accessMode: opts?.accessMode ?? "full-access", planMode: opts?.planMode ?? false,
+    conversationProfile: opts?.conversationProfile,
     model: "claude-sonnet-5",
   }, { conversation: event => events.push(event), raw() {} });
   // Capture early setup failures and wait for stdout listeners, not merely spawn.
@@ -74,9 +75,10 @@ async function harness(t: test.TestContext, opts?: { planMode?: boolean; accessM
     if (failure) throw failure.error;
   }
   assert.equal(spawnMock.mock.callCount(), 1);
-  assert.ok((spawnMock.mock.calls[0]?.arguments[1] as string[]).includes("--replay-user-messages"));
+  const args = spawnMock.mock.calls[0]?.arguments[1] as string[];
+  assert.ok(args.includes("--replay-user-messages"));
   assert.ok(child.stdout.listenerCount("data"));
-  return { child, session, writes, events, logs, done, expectFailure: (predicate: (error: unknown) => boolean) => { expectedFailure = predicate; }, emit: (event: unknown) => child.stdout.write(`${JSON.stringify(event)}\n`) };
+  return { args, child, session, writes, events, logs, done, expectFailure: (predicate: (error: unknown) => boolean) => { expectedFailure = predicate; }, emit: (event: unknown) => child.stdout.write(`${JSON.stringify(event)}\n`) };
 }
 
 const started = (id: string, extra = {}) => ({ type: "system", subtype: "task_started", task_id: id, task_type: "local_agent", is_backgrounded: true, ...extra });
@@ -173,6 +175,29 @@ async function ask(h: Awaited<ReturnType<typeof harness>>, id = "ask") {
   }
   assert.fail("AskUserQuestion request was not emitted");
 }
+
+test("Super Agent 澄清阻止 Claude 原生计划审批并保留提问", async t => {
+  const h = await harness(t, { conversationProfile: "super-agent-clarify", planMode: true, accessMode: "read-only" });
+  for (const tool of ["EnterPlanMode", "ExitPlanMode", "Edit"]) {
+    h.emit({ type: "control_request", request_id: tool, request: { subtype: "can_use_tool", tool_use_id: tool, tool_name: tool, input: {} } });
+  }
+  await flushStdout();
+  assert.deepEqual(h.writes.filter(frame => frame.type === "control_response").map(frame => [frame.response.request_id, frame.response.response.behavior]), [
+    ["EnterPlanMode", "deny"], ["ExitPlanMode", "deny"], ["Edit", "deny"],
+  ]);
+  assert.equal(h.events.some(event => event.type === "approval.request"), false);
+  assert.equal(h.args[h.args.indexOf("--permission-mode") + 1], "default");
+  assert.equal(h.args[h.args.indexOf("--tools") + 1], "Read,Glob,Grep,AskUserQuestion");
+
+  const request = await ask(h);
+  assert.equal(request.params.questions[0].question, "使用该方案？");
+  await h.session.respondUserInput(request.requestId, { q_0: { answers: ["同意"] } });
+  assert.equal(h.writes.at(-1).response.response.behavior, "allow");
+  await assert.rejects(h.session.applyPermissionPrefs({ planMode: true }), /Super Agent 澄清期间/);
+  h.emit(result(0));
+  await flushStdout();
+  assert.equal(h.child.stdin.writableEnded, true);
+});
 
 /** 应答 MCP 预检，只挂起首条用户输入的写入回调。 */
 async function promptHarness(t: test.TestContext, bridge = false, executeHostTool?: () => Promise<any>) {

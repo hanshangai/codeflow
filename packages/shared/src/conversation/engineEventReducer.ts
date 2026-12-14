@@ -206,6 +206,7 @@ export function applyEngineEventToConversation(
         turnId: event.payload.turnId,
       });
       if (shouldIgnoreAssistantMessageEvent(event, msg)) return;
+      if (event.payload.actor) msg.actor = event.payload.actor;
       if (shouldResetAssistantMessageStream(event, msg)) {
         resetAssistantMessageStream(msg, {
           engineMessageId: event.payload.engineMessageId,
@@ -233,6 +234,7 @@ export function applyEngineEventToConversation(
         turnId: event.payload.turnId,
       });
       if (shouldIgnoreAssistantMessageEvent(event, msg)) return;
+      if (event.payload.actor) msg.actor = event.payload.actor;
       if (shouldResetAssistantMessageStream(event, msg)) {
         resetAssistantMessageStream(msg, {
           engineMessageId: event.payload.engineMessageId,
@@ -257,6 +259,7 @@ export function applyEngineEventToConversation(
         turnId: event.payload.turnId,
       });
       if (shouldIgnoreAssistantMessageEvent(event, msg)) return;
+      if (event.payload.actor) msg.actor = event.payload.actor;
       if (shouldResetAssistantMessageStream(event, msg)) {
         resetAssistantMessageStream(msg, {
           engineMessageId: event.payload.engineMessageId,
@@ -284,6 +287,7 @@ export function applyEngineEventToConversation(
         turnId: event.payload.turnId,
       });
       if (shouldIgnoreAssistantMessageEvent(event, msg)) return;
+      if (event.payload.actor) msg.actor = event.payload.actor;
       if (shouldResetAssistantMessageStream(event, msg)) {
         resetAssistantMessageStream(msg, {
           engineMessageId: event.payload.engineMessageId,

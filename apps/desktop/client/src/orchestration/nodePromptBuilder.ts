@@ -155,6 +155,7 @@ function buildPromptEnvelope(input: NodePromptBuilderInput): NodePromptEnvelope 
     role: {
       roleId: input.role.id,
       name: input.role.name,
+      kind: input.role.kind ?? null,
       description: input.role.description ?? null,
       responsibility: input.role.responsibility ?? null,
       systemPrompt: input.role.systemPrompt ?? null,

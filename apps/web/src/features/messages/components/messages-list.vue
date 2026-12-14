@@ -2,6 +2,7 @@
 import { computed, isReactive, provide, ref, type ComputedRef } from "vue";
 import { CheckCircleFilled, ClockCircleOutlined, CloseCircleFilled, SyncOutlined } from "@ant-design/icons-vue";
 import type {
+  ConversationActor,
   ConversationMessage,
   ConversationSystemMessage,
   EngineType,
@@ -28,6 +29,7 @@ import RequirementAnalysisItem from "./items/requirement-analysis-item.vue";
 import VirtualGroup from "./virtual-group.vue";
 import IconClaude from "@/shared/icons/IconClaude.vue";
 import IconCodex from "@/shared/icons/IconCodex.vue";
+import { roleAvatarColor, roleAvatarInitial } from "@/shared/roleAvatar";
 import { buildAssistantRenderNodes, type AssistantRenderNode } from "../assistantRenderNodes";
 import { markProcessBatchRendered } from "../processBatchRendering";
 import type { DisplayConversationItem } from "../prepareConversationItems";
@@ -88,6 +90,7 @@ const engineLabel = computed(() => {
 type DisplayGroup =
   | { type: "user"; key: string; item: ConversationMessage }
   | { type: "system"; key: string; item: ConversationSystemMessage }
+  | { type: "actor"; key: string; item: ConversationMessage; actor: ConversationActor }
   | { type: "assistant-group"; key: string; items: DisplayConversationItem[] };
 
 /** 为同级消息组生成带类型命名空间的 Vue key，避免不同 item 类型 id 碰撞。 */
@@ -95,7 +98,7 @@ function groupKeyForItem(item: DisplayConversationItem, groupType: DisplayGroup[
   return `${groupType}:${String(item.kind)}:${String(item.id)}`;
 }
 
-const groupedItems = computed<DisplayGroup[]>(() => {
+const candidateGroups = computed<DisplayGroup[]>(() => {
   const groups: DisplayGroup[] = [];
   let pending: DisplayConversationItem[] = [];
 
@@ -109,12 +112,17 @@ const groupedItems = computed<DisplayGroup[]>(() => {
   }
 
   for (const item of props.items) {
+    // 空助手消息保留为分组锚点，内容过滤交给渲染节点派生。
     if (item.kind === "message" && item.role === "user") {
       flush();
       groups.push({ type: "user", key: groupKeyForItem(item, "user"), item });
     } else if (item.kind === "systemMessage") {
       flush();
       groups.push({ type: "system", key: groupKeyForItem(item, "system"), item });
+    } else if (item.kind === "message" && item.role === "assistant" && item.actor) {
+      // 角色汇报独立成组，不并入主助手分组，避免共享主助手头像。
+      flush();
+      groups.push({ type: "actor", key: groupKeyForItem(item, "actor"), item, actor: item.actor });
     } else {
       pending.push(item);
     }
@@ -123,10 +131,6 @@ const groupedItems = computed<DisplayGroup[]>(() => {
   flush();
   return groups;
 });
-
-/** 最后 N 个 group 始终渲染（streaming 底部区域不虚拟化）。 */
-const ALWAYS_RENDER_TAIL = 20;
-const alwaysRenderIndex = computed(() => Math.max(0, groupedItems.value.length - ALWAYS_RENDER_TAIL));
 
 const assistantNodesByFirstItem = new WeakMap<DisplayConversationItem, {
   items: DisplayConversationItem[];
@@ -147,12 +151,21 @@ function assistantNodesForItems(items: DisplayConversationItem[]): AssistantRend
 
 const assistantRenderNodesMap = computed(() => {
   const map = new Map<string, AssistantRenderNode[]>();
-  for (const group of groupedItems.value) {
+  for (const group of candidateGroups.value) {
     if (group.type !== "assistant-group") continue;
     map.set(group.key, assistantNodesForItems(group.items));
   }
   return map;
 });
+
+/** 只有可见内容的助手组才创建头像和虚拟列表行，流式占位仍供组内更新。 */
+const groupedItems = computed(() => candidateGroups.value.filter(group =>
+  group.type !== "assistant-group" || getAssistantRenderNodes(group.key).length > 0,
+));
+
+/** 最后 N 个可见组始终渲染，流式输出不受虚拟化影响。 */
+const ALWAYS_RENDER_TAIL = 20;
+const alwaysRenderIndex = computed(() => Math.max(0, groupedItems.value.length - ALWAYS_RENDER_TAIL));
 
 function getAssistantRenderNodes(groupKey: string): AssistantRenderNode[] {
   return assistantRenderNodesMap.value.get(groupKey) ?? [];
@@ -187,6 +200,32 @@ function getAssistantRenderNodes(groupKey: string): AssistantRenderNode[] {
         :item="group.item"
         @close="(id) => emit('closeSystemMessage', id)"
       />
+
+      <!-- 角色汇报：独立角色气泡 -->
+      <div v-else-if="group.type === 'actor'" class="msg-row msg-row--assistant">
+        <div
+          class="msg-avatar msg-avatar--role"
+          :style="{ background: roleAvatarColor(group.actor.roleId) }"
+          :title="group.actor.name || group.actor.roleId"
+          :aria-label="`角色 ${group.actor.name || group.actor.roleId}`"
+        >
+          <img v-if="group.actor.avatar" class="msg-avatar__img" :src="group.actor.avatar" :alt="group.actor.name || group.actor.roleId" />
+          <span v-else class="msg-avatar__glyph">{{ roleAvatarInitial(group.actor.roleId, group.actor.name) }}</span>
+        </div>
+        <div class="msg-row__content">
+          <div class="msg-role__name">{{ group.actor.name || group.actor.roleId }}</div>
+          <MessageItem
+            :item="group.item"
+            :engine="engine"
+            :workspace-id="props.workspaceId ?? null"
+            :busy="props.busy"
+            :can-delete="props.canDelete"
+            :delete-busy="props.deletingMessageId === String(group.item.id)"
+            @delete-message="(id) => emit('deleteMessage', id)"
+            bare
+          />
+        </div>
+      </div>
 
       <!-- Assistant 分组：共享 avatar -->
       <div v-else class="msg-row msg-row--assistant">

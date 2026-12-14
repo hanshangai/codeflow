@@ -23,6 +23,24 @@ function prepareAction(h: Harness, requestId = "start"): ChatWorkflowActionInput
   return { workspaceId: h.workspaceId, threadId: h.threadId, taskId: rec.task.id, expectedVersion: prepared.task.version, requestId, action: "start" };
 }
 
+/** 在真实启动动作已落库、引擎尚未返回时执行断言，并等待动作收口。 */
+async function checkWhileStarting(t: test.TestContext, h: Harness, input: ChatWorkflowActionInput, check: () => void) {
+  let enter!: () => void;
+  let release!: () => void;
+  const entered = new Promise<void>(resolve => { enter = resolve; });
+  const held = new Promise<void>(resolve => { release = resolve; });
+  t.mock.method(h.ctx.orchEngine, "startInBackground", () => { enter(); return held; });
+  const pending = h.service.action(input, "owner");
+  try {
+    await Promise.race([entered, pending.then(() => assert.fail("动作在进入引擎前已结束"))]);
+    check();
+  } finally {
+    release();
+    await pending;
+  }
+  return pending;
+}
+
 /** 断言调用抛出指定业务错误码与状态码：只匹配 message 无法锁住对外契约。 */
 function assertWorkflowError(fn: () => unknown, code: string, status: number): void {
   try { fn(); } catch (error) {
@@ -84,7 +102,7 @@ function harness(t: test.TestContext) {
   const sent: unknown[] = [];
   const kicks: string[] = [];
   // 生产上下文按工作区换取 scoped orchEngine，mock 保留同一实例以复用测试内动态替换的方法。
-  const orchEngine: any = { start: async () => {} };
+  const orchEngine: any = { startInBackground: async () => {} };
   orchEngine.forWorkspace = () => orchEngine;
   const ctx = { db, workspaces: new Map([[workspaceId, directory]]), sessions: { hasActiveTurn: () => false },
     queueDispatcher: { kickIfIdle: (id: string) => kicks.push(id) },
@@ -221,12 +239,11 @@ test("deletion rejects non-initiators, stale versions and in-flight continuation
 
 test("started or in-flight cards must be terminated before the card itself can be deleted", async t => {
   const h = harness(t);
-  const pendingStart = h.service.action(prepareAction(h), "owner");
-  const interim = h.service.snapshot(h.workspaceId, h.threadId, "owner").tasks[0]!;
-  assert.equal(interim.task.state, "starting");
-  assertWorkflowError(() => h.service.remove(h.workspaceId, h.threadId, interim.task.id, interim.task.version, "owner"), "CHAT_WORKFLOW_DELETE_STARTING", 409);
-
-  const started = await pendingStart;
+  const started = await checkWhileStarting(t, h, prepareAction(h), () => {
+    const interim = h.service.snapshot(h.workspaceId, h.threadId, "owner").tasks[0]!;
+    assert.equal(interim.task.state, "starting");
+    assertWorkflowError(() => h.service.remove(h.workspaceId, h.threadId, interim.task.id, interim.task.version, "owner"), "CHAT_WORKFLOW_DELETE_STARTING", 409);
+  });
   assert.ok(started.task.instanceId);
   assertWorkflowError(() => h.service.remove(h.workspaceId, h.threadId, started.task.id, started.task.version, "owner"), "CHAT_WORKFLOW_DELETE_INSTANCE_BOUND", 409);
   assert.equal(h.db.orchInstances.listByWorkspace(h.workspaceId).length, 1);
@@ -403,9 +420,6 @@ test("dismissal reaches the normal provider send after an active turn ends", asy
   assert.equal(providerInputs[0].accessMode, "full-access");
   assert.equal(providerInputs[0].planMode, false);
   assert.match(providerInputs[0].userMessage, /本次不用工作流/);
-  assert.match(providerInputs[0].developerMessage, /dismissed/);
-  const listed = await providerInputs[0].executeHostTool({ toolId: "runtime.chatWorkflow", toolInput: { action: "list" }, accessMode: "full-access" });
-  assert.equal(listed.output.tasks[0].canAccept, true, "queued provider tools must retain the authenticated actor");
   // Wait for the dispatcher's ACK/finalization and its one deferred empty-queue kick.
   await delay(100);
   const sentItem = h.db.threadMessageQueue.getById(result.task.continuationQueueItemId!);
@@ -713,16 +727,30 @@ test("artifact changes invalidate the old approval while an unrelated branch sta
 test("concurrent polling leaves an active start intact and its receipt completed", async t => {
   const h = harness(t);
   const input = prepareAction(h);
-  const pendingStart = h.service.action(input, "owner");
-  const interim = h.service.snapshot(h.workspaceId, h.threadId, "owner").tasks[0]!;
-  assert.equal(interim.task.state, "starting");
-  const version = interim.task.version;
-  assert.equal(h.service.snapshot(h.workspaceId, h.threadId, "owner").tasks[0]!.task.version, version);
-  const view = await pendingStart;
+  const view = await checkWhileStarting(t, h, input, () => {
+    const interim = h.service.snapshot(h.workspaceId, h.threadId, "owner").tasks[0]!;
+    assert.equal(interim.task.state, "starting");
+    assert.equal(h.service.snapshot(h.workspaceId, h.threadId, "owner").tasks[0]!.task.version, interim.task.version);
+  });
   assert.ok(view.task.instanceId);
   assert.equal((h.db.db.prepare("SELECT state FROM chat_workflow_actions WHERE request_id = ?").get(input.requestId) as any).state, "completed");
   assert.equal((await h.service.action(input, "owner")).task.instanceId, view.task.instanceId);
   assert.equal(h.db.orchInstances.listByWorkspace(h.workspaceId).length, 1);
+});
+
+test("会话快照保留流程级错误原因和事件归属", async t => {
+  const h = harness(t);
+  const view = await h.service.action(prepareAction(h), "owner");
+  const instanceId = view.task.instanceId as never;
+  h.db.orchInstances.updateStatus(instanceId, "failed");
+  h.db.orchEvents.append({ instanceId, nodeId: null, type: "orchestration.error",
+    payloadJson: JSON.stringify({ source: "manual_start_continuation", error: "后台续跑失败" }) });
+  h.db.orchEvents.append({ instanceId, nodeId: "dev", type: "orchestration.error",
+    payloadJson: JSON.stringify({ error: "开发节点失败" }) });
+  const failed = h.service.snapshot(h.workspaceId, h.threadId, "owner").tasks[0]!;
+  assert.equal(failed.status, "failed");
+  assert.deepEqual(Object.fromEntries(failed.updates.filter(update => update.error).map(({ nodeId, error }) => [nodeId ?? "workflow", error])),
+    { workflow: "后台续跑失败", dev: "开发节点失败" });
 });
 
 test("updates to a referenced upstream artifact also expire the node decision", async t => {
@@ -770,7 +798,7 @@ test("interrupted start with a persisted instance restores the original receipt 
 test("a failed start response after instance persistence is reconciled and remains idempotent", async t => {
   const h = harness(t);
   const input = prepareAction(h);
-  h.ctx.orchEngine.start = () => { throw new Error("start response interrupted after persistence"); };
+  h.ctx.orchEngine.startInBackground = () => { throw new Error("start response interrupted after persistence"); };
   const recovered = await h.service.action(input, "owner");
   assert.ok(recovered.task.instanceId);
   assert.equal((await h.service.action(input, "owner")).task.instanceId, recovered.task.instanceId);

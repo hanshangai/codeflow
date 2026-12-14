@@ -12,6 +12,8 @@ import {
   PRODUCT_DEFAULT_AUTO_COMPACT_PCT,
   normalizeRoleInputDefinition,
   normalizeRoleOutputDefinition,
+  ROLE_AVATAR_CHOICES,
+  isRoleAvatarChoice,
   type EngineType,
   type KnowledgeBundleDefinition,
   type RoleDefinition,
@@ -39,6 +41,7 @@ import { useConfigStore } from "../../../store/config";
 import { isDesktopWorkspace } from "../../../services/desktop";
 import { useEngineStore } from "../../../store/engine";
 import { useOrchestrationStore } from "../../../store/orchestration";
+import { roleAvatarShortName } from "../../../shared/roleAvatar";
 import { useOrchAssetDirtyState } from "../composables/useOrchAssetDirtyState";
 
 defineOptions({ name: "RoleDefinitionForm" });
@@ -75,6 +78,7 @@ const form = ref<Omit<RoleDefinition, "createdAt" | "updatedAt">>({
   name: "",
   description: "",
   responsibility: "",
+  avatar: null,
   systemPrompt: "",
   inputDefinition: createDefaultRoleInputDefinition(),
   outputDefinition: createDefaultRoleOutputDefinition(),
@@ -87,6 +91,9 @@ const form = ref<Omit<RoleDefinition, "createdAt" | "updatedAt">>({
   builtinGroup: null,
 });
 const { hasUnsavedChanges, isDirty, markCleanFromCurrentDraft } = useOrchAssetDirtyState(() => form.value);
+
+/** 资产页只读展示的角色简称，不写入角色定义；内置角色改名后随之消失。 */
+const roleShortName = computed(() => roleAvatarShortName(form.value.name));
 
 const selectedExecutionEngine = ref<EngineType>("codex");
 const executionEngines: EngineType[] = ["codex", "claude"];
@@ -209,6 +216,7 @@ watch([() => props.roleId, () => props.sourceDefinition], ([roleId, sourceDefini
     name: role.name,
     description: role.description,
     responsibility: role.responsibility ?? "",
+    avatar: isRoleAvatarChoice(role.avatar) ? String(role.avatar).trim() : null,
     systemPrompt: role.systemPrompt,
     inputDefinition: { ...normalizeRoleInputDefinition(role.inputDefinition), requiredFields: cloneRoleFields(role.inputDefinition.requiredFields) },
     outputDefinition: {
@@ -296,6 +304,7 @@ function discardUnsavedChanges(): void {
     name: role.name,
     description: role.description,
     responsibility: role.responsibility ?? "",
+    avatar: isRoleAvatarChoice(role.avatar) ? String(role.avatar).trim() : null,
     systemPrompt: role.systemPrompt,
     inputDefinition: { ...normalizeRoleInputDefinition(role.inputDefinition), requiredFields: cloneRoleFields(role.inputDefinition.requiredFields) },
     outputDefinition: {
@@ -341,6 +350,7 @@ function buildRolePayload(): Omit<RoleDefinition, "createdAt" | "updatedAt"> {
     name: form.value.name.trim(),
     description: form.value.description.trim(),
     responsibility: form.value.responsibility?.trim() || "",
+    avatar: isRoleAvatarChoice(form.value.avatar) ? String(form.value.avatar) : null,
     systemPrompt: form.value.systemPrompt.replace(/\r\n/g, "\n").trim(),
     inputDefinition: {
       instructions: form.value.inputDefinition.instructions.replace(/\r\n/g, "\n").trim(),
@@ -918,7 +928,27 @@ watch(
 
     <fieldset :disabled="isBuiltinReadonly" class="role-form__readonly-fieldset role-form__readonly-fieldset--main">
     <div v-if="formTab === 'basic'" class="role-form__section role-form__section--basic">
-      <label class="role-form__field"><span>角色名称</span><input v-model="form.name" class="role-form__input" placeholder="例如：开发工程师 / 测试工程师 / 需求分析师" /></label>
+      <div class="role-form__field role-form__avatar-field">
+        <span>角色头像</span>
+        <div class="role-form__avatar-picker" role="radiogroup" aria-label="角色头像">
+          <button
+            v-for="choice in ROLE_AVATAR_CHOICES"
+            :key="choice"
+            type="button"
+            class="role-form__avatar-choice"
+            :class="{ 'role-form__avatar-choice--active': form.avatar === choice }"
+            role="radio"
+            :aria-checked="form.avatar === choice"
+            :aria-label="`选择头像 ${choice}`"
+            @click="form.avatar = choice"
+           data-analytics-event="role_definition_form_avatar_choice"><img :src="choice" alt="" class="role-form__avatar-choice-img" /></button>
+        </div>
+        <small class="role-form__field-help">默认按角色生成卡通头像，可在此改选；保存后用于工具栏与对话气泡。</small>
+      </div>
+      <label class="role-form__field">
+        <span>角色名称<small v-if="roleShortName" class="role-form__short-name">{{ roleShortName }}</small></span>
+        <input v-model="form.name" class="role-form__input" placeholder="例如：开发工程师 / 测试工程师 / 需求分析师" />
+      </label>
       <div class="role-form__field">
         <label class="role-form__field-label" for="orch-role-description">描述</label>
         <textarea id="orch-role-description" v-model="form.description" class="role-form__textarea" rows="5" placeholder="一句话说明这个角色存在的价值" />
@@ -1489,10 +1519,25 @@ watch(
 .role-form__engine-switch small { font-size:11px; color:var(--app-muted,#8a96a3); }
 .role-form__engine-switch--active { border-color:var(--app-primary,#1677ff); background:#eaf3ff; box-shadow: inset 0 0 0 1px rgba(22,119,255,0.08); }
 .role-form__field { display:flex; flex-direction:column; gap:4px; }
+.role-form__avatar-picker { display:flex; flex-wrap:wrap; gap:6px; }
+.role-form__avatar-choice { width:34px; height:34px; border:1px solid var(--app-border,#e8e8e8); border-radius:10px; background:var(--app-panel-bg,#ffffff); font-size:18px; line-height:1; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; }
+.role-form__avatar-choice--active { border-color:var(--app-accent,#c96442); box-shadow:0 0 0 2px rgba(201,100,66,.25); }
+.role-form__avatar-choice-img { width:26px; height:26px; border-radius:50%; object-fit:cover; display:block; }
 .role-form__field--grow { flex:0 0 auto; }
 .role-form__field-head { display:flex; align-items:center; justify-content:space-between; gap:12px; }
 .role-form__field-label { font-size:12px; color:var(--app-muted,#666); }
 .role-form__field span { font-size:12px; color:var(--app-muted,#666); }
+.role-form__short-name {
+  display:inline-block;
+  margin-left:6px;
+  padding:1px 6px;
+  border-radius:4px;
+  background:rgba(201,100,66,.1);
+  color:var(--app-accent,#c96442);
+  font-size:10px;
+  font-weight:600;
+  line-height:1.4;
+}
 .role-form__input,.role-form__select,.role-form__textarea {
   width:100%;
   padding:10px 12px;

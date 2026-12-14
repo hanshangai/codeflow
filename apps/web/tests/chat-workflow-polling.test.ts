@@ -47,20 +47,24 @@ test("面板取消查询后，迟到的工作流成功响应按取消处理", as
 function pollingHarness() {
   const source = readFileSync(new URL("../src/features/chat/components/chat-workflow-panel.vue", import.meta.url), "utf8");
   const start = source.indexOf("function invalidateCurrentRefresh(");
-  const end = source.indexOf("async function action(", start);
+  const end = source.indexOf("function todoActionPayload(", start);
   assert.ok(start >= 0 && end > start);
   const watchers: Array<{ read: () => any; changed: (...args: any[]) => void; value: any }> = [];
   const requests: Array<{ signal: AbortSignal; resolve: (value: unknown) => void; reject: (cause: unknown) => void }> = [];
+  const actions: Array<(value: unknown) => void> = [];
   const timers = new Map<number, { callback: () => void; delay: number }>();
   const lifecycle: Record<string, () => void> = {};
   const snapshots: ChatWorkflowSnapshot[] = [];
   const warnings: unknown[] = [];
   const client = { connectedAt: 1 };
   let timerId = 0;
+  let nextOrder = 0;
+  let snapshotOrder = 0;
   const context = {
     AbortController, createApiResultError, isCancelledRequestError, chatWorkflowPollDelay,
     getWorkspacePersistenceFailure, handleWorkspacePersistenceFailure,
     handleWorkspaceClientOffline: () => false,
+    isDesktopWorkspace: () => false,
     document: {
       hidden: false,
       /** 记录面板实际注册的可见性监听，供前后台测试触发。 */
@@ -74,11 +78,24 @@ function pollingHarness() {
     feedback: { value: {} }, branches: { value: {} }, reworkTask: { value: null }, expandedTaskIds: { value: new Set() },
     // 切换会话/线程时会清空节点详情弹层；这里只需要一个可写桩。
     stageDetail: { value: null },
-    chat: { threadWorkflowByThreadId: {}, setChatWorkflowSnapshot: (_id: string, value: ChatWorkflowSnapshot) => snapshots.push(value) },
+    chat: {
+      threadWorkflowByThreadId: {},
+      chatWorkflowSnapshotOrderByThreadId: {} as Record<string, number>,
+      beginChatWorkflowSnapshotRead: () => ++nextOrder,
+      isChatWorkflowSnapshotCurrent: (_id: string, order: number) => order >= snapshotOrder,
+      /** 模拟共享快照的发布，让其他面板也能在请求期间写入新结果。 */
+      setChatWorkflowSnapshot(id: string, value: ChatWorkflowSnapshot, order = ++nextOrder) {
+        snapshotOrder = order;
+        this.chatWorkflowSnapshotOrderByThreadId[id] = order;
+        context.snapshot.value = value;
+        snapshots.push(value);
+      },
+    },
     console: { warn: (...args: unknown[]) => warnings.push(args) }, ticker: 0,
     setTimeout: (callback: () => void, delay: number) => { timers.set(++timerId, { callback, delay }); return timerId; },
     clearTimeout: (id: number) => timers.delete(id), clearInterval() {},
-    watch: (read: () => any, changed: (...args: any[]) => void, options?: { immediate?: boolean }) => {
+    watch: (source: (() => any) | Array<() => any>, changed: (...args: any[]) => void, options?: { immediate?: boolean }) => {
+      const read = Array.isArray(source) ? () => source.map(get => get()) : source;
       const value = read();
       watchers.push({ read, changed, value });
       if (options?.immediate) changed(value);
@@ -87,10 +104,12 @@ function pollingHarness() {
     onActivated: (callback: () => void) => { lifecycle.activated = callback; },
     onDeactivated: (callback: () => void) => { lifecycle.deactivated = callback; },
     onUnmounted: (callback: () => void) => { lifecycle.unmounted = callback; },
+    createBrowserUuid: () => "action-request",
+    actOnChatWorkflow: () => new Promise(resolve => actions.push(resolve)),
     getChatWorkflow: (_ctx: unknown, _workspaceId: string, _threadId: string, signal: AbortSignal) =>
       new Promise((resolve, reject) => requests.push({ signal, resolve, reject })),
   };
-  const state = "let generation = 0, refreshSequence = 0, timer, requestController = null, pollInFlight = false, pollAgain = false, failures = 0, failureCode = null, panelActive = true;\n";
+  const state = "let generation = 0, refreshSequence = 0, timer, requestController = null, pollInFlight = null, pollAgainAfterAction = null, failures = 0, failureCode = null, failedSnapshotOrder = null, panelActive = true;\n";
   vm.runInNewContext(ts.transpileModule(state + source.slice(start, end), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, context);
   /** 只触发真实读取值已变化的 watcher，避免依赖注册顺序或伪造通知入口。 */
   function flushWatchers(): void {
@@ -101,7 +120,7 @@ function pollingHarness() {
       watcher.changed(value, previous);
     }
   }
-  return { context, client, requests, timers, lifecycle, snapshots, warnings, flushWatchers };
+  return { context, client, requests, actions, timers, lifecycle, snapshots, warnings, flushWatchers };
 }
 
 test("工作区持久化失败时停止工作流轮询，宿主健康检查完成后才继续", async t => {
@@ -112,14 +131,14 @@ test("工作区持久化失败时停止工作流轮询，宿主健康检查完�
   const h = pollingHarness();
   assert.equal(h.requests.length, 0);
   assert.equal(h.timers.size, 0);
-  assert.equal(h.snapshots.length, 1, "挂载先保留既有空快照，不伪造读取成功");
+  assert.equal(h.snapshots.length, 0, "未读取到结果时保留现有快照");
   const expected = getWorkspacePersistenceFailure("ws")!;
   assert.equal(await checkWorkspacePersistenceRecovery(expected, async () => ({ ok: true, workspaceId: "ws", status: "ready" })), true);
   h.flushWatchers();
   assert.equal(h.requests.length, 1);
   h.requests[0]!.resolve({ ok: true, recommendationEnabled: false, tasks: [] });
   await new Promise<void>(resolve => setImmediate(resolve));
-  assert.equal(h.snapshots.length, 2);
+  assert.equal(h.snapshots.length, 1);
 });
 
 test("连接恢复隔离旧升级错误及迟到成功，且仅追加一次查询", async () => {
@@ -187,6 +206,119 @@ test("页面隐藏取消查询，回到前台重新核对且不采用后台迟�
   assert.equal(h.timers.size, 1);
   h.lifecycle.unmounted!();
   assert.equal(h.timers.size, 0);
+});
+
+test("启动回包先更新快照时，轮询不采用启动前的迟到结果", async () => {
+  const h = pollingHarness();
+  const old = h.requests[0]!;
+  const running = { ok: true, recommendationEnabled: true, tasks: [{ task: { instanceId: "started" }, status: "running" }] } as const;
+  h.context.snapshot.value = running as unknown as ChatWorkflowSnapshot;
+  h.flushWatchers();
+  assert.equal(old.signal.aborted, true);
+  old.resolve({ ok: true, recommendationEnabled: true, tasks: [] });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(h.context.snapshot.value.tasks[0]?.task.instanceId, "started");
+  assert.equal(h.requests.length, 2);
+  h.requests[1]!.resolve(running);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(h.context.snapshot.value.tasks[0]?.task.instanceId, "started");
+});
+
+test("其他面板已刷新同一会话时，迟到的查询失败不显示错误或退避", async () => {
+  const h = pollingHarness();
+  h.context.chat.setChatWorkflowSnapshot("thread", { recommendationEnabled: true, tasks: [] });
+  h.requests[0]!.resolve({ ok: false, code: "INTERNAL_ERROR", message: "旧查询失败" });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(h.context.error.value, "");
+  assert.equal(h.warnings.length, 0);
+  assert.equal([...h.timers.values()][0]!.delay, 30_000);
+  h.lifecycle.unmounted!();
+});
+
+test("同一会话收到更新的成功快照后清除升级提示并恢复轮询", async () => {
+  const h = pollingHarness();
+  const newerRead = h.context.chat.beginChatWorkflowSnapshotRead();
+  h.requests[0]!.resolve({ ok: false, code: "CLIENT_UPGRADE_REQUIRED", message: "旧查询要求升级" });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  h.flushWatchers();
+  assert.match(h.context.error.value, /旧查询要求升级/);
+  assert.equal(h.timers.size, 0);
+  h.context.chat.setChatWorkflowSnapshot("thread", { recommendationEnabled: true, tasks: [] }, newerRead);
+  h.flushWatchers();
+  assert.equal(h.context.error.value, "");
+  assert.equal(h.requests.length, 2);
+  h.requests[1]!.resolve({ ok: true, recommendationEnabled: true, tasks: [] });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  h.flushWatchers();
+  assert.equal([...h.timers.values()][0]!.delay, 30_000);
+  h.lifecycle.unmounted!();
+});
+
+test("本面板操作后成功刷新同一实例会恢复定时轮询", async () => {
+  const h = pollingHarness();
+  const action = h.context.action({ task: { id: "task", version: 1 } }, "feedback");
+  h.requests[0]!.resolve({ ok: false, code: "CLIENT_UPGRADE_REQUIRED", message: "旧查询要求升级" });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(h.timers.size, 0);
+  h.actions[0]!({ ok: true });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(h.requests.length, 2);
+  h.requests[1]!.resolve({ ok: true, recommendationEnabled: true, tasks: [] });
+  await action;
+  h.flushWatchers();
+  assert.equal(h.context.error.value, "");
+  assert.equal([...h.timers.values()][0]?.delay, 30_000);
+  h.lifecycle.unmounted!();
+});
+
+test("操作在页面隐藏时完成，回到前台再读取工作流快照", async () => {
+  const h = pollingHarness();
+  const action = h.context.action({ task: { id: "task", version: 1 } }, "feedback");
+  h.lifecycle.mounted!();
+  h.context.document.hidden = true;
+  h.lifecycle.visibilityChanged!();
+  h.requests[0]!.resolve({ ok: true, recommendationEnabled: false, tasks: [] });
+  h.actions[0]!({ ok: true });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(h.requests.length, 1);
+  await action;
+  h.context.document.hidden = false;
+  h.lifecycle.visibilityChanged!();
+  assert.equal(h.requests.length, 2);
+  h.requests[1]!.resolve({ ok: true, recommendationEnabled: true, tasks: [] });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(h.context.snapshot.value.recommendationEnabled, true);
+  h.lifecycle.unmounted!();
+});
+
+test("旧面板卸载时取消在途和排队的刷新", async () => {
+  const h = pollingHarness();
+  h.context.props.replyRunning = true;
+  h.flushWatchers();
+  h.lifecycle.unmounted!();
+  assert.equal(h.requests[0]!.signal.aborted, true);
+  h.requests[0]!.resolve({ ok: true, recommendationEnabled: false, tasks: [] });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(h.requests.length, 1);
+  assert.equal(h.timers.size, 0);
+});
+
+test("操作等待排队的刷新完成后才解除忙碌状态", async () => {
+  const h = pollingHarness();
+  const action = h.context.action({ task: { id: "task", version: 1 } }, "accept");
+  h.actions[0]!({ ok: true });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(h.requests[0]!.signal.aborted, true);
+  assert.equal(h.context.busy.value, true);
+  h.requests[0]!.resolve({ ok: true, recommendationEnabled: false, tasks: [] });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(h.requests.length, 2);
+  assert.equal(h.context.busy.value, true);
+  h.requests[1]!.resolve({ ok: true, recommendationEnabled: true, tasks: [] });
+  await action;
+  assert.equal(h.context.busy.value, false);
+  assert.equal(h.context.snapshot.value.recommendationEnabled, true);
+  h.lifecycle.unmounted!();
 });
 
 test("HTTP 升级要求停止轮询，在连接恢复后重新查询", async () => {

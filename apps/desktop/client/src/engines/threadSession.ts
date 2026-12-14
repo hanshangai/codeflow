@@ -143,7 +143,7 @@ function sanitizeEngineLogData(value: unknown, depth = 0, visited = new Set<unkn
 export type ConversationEmitFn = (event: ConversationEventInput) => void;
 export type RawEmitFn = (event: RawEngineEventInput) => void;
 export type ProviderNativeToolPolicy = "allow" | "deny" | "interactive-only";
-export type ConversationProfile = "default" | "orchestration";
+export type ConversationProfile = "default" | "orchestration" | "super-agent-clarify";
 export type PlatformToolTransportRequirement = "optional" | "required";
 export type RequiredWorkspaceSkill = {
   name: string;

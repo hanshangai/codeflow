@@ -1,10 +1,10 @@
 import type { TextFileAttachment } from "./attachments";
 import type { WorkspacePathReference } from "./pathReferences";
-import type { AssistantCompletionSource, AssistantMessagePhase, ConversationExplore } from "./conversation";
+import type { AssistantCompletionSource, AssistantMessagePhase, ConversationActor, ConversationExplore } from "./conversation";
 import type { AccessMode, CodexServiceTier, EngineType, TokenUsageSnapshot } from "./engine";
 import type { EngineCallTrace } from "./engineCall";
 import type { ItemId, OrchestrationId, SessionId, ThreadId, TurnId, WorkspaceId } from "./ids";
-import type { FeedbackAction, GateResult, ManagedServiceStatus, NodeExecutionStatus, NodeNextAction, NodeReviewVerdict, OrchestrationStatus } from "./orchestration";
+import type { FeedbackAction, GateResult, ManagedServiceStatus, NodeExecutionState, NodeExecutionStatus, NodeNextAction, NodeReviewVerdict, OrchestrationStatus } from "./orchestration";
 import type { RequestUserInputRequest, RequestUserInputResponse } from "./userInput";
 import type { CodexSkillMentionBinding, ThreadInputKind } from "../inputActions";
 
@@ -188,6 +188,8 @@ export type AgentMessageStartedPayload = {
   engineMessageId: string;
   turnId?: TurnId;
   phase?: AssistantMessagePhase;
+  /** 可选：角色输出来源（Super Agent 模式）。 */
+  actor?: ConversationActor;
 };
 
 export type AgentMessageDeltaPayload = {
@@ -195,6 +197,8 @@ export type AgentMessageDeltaPayload = {
   engineMessageId: string;
   turnId?: TurnId;
   delta: string;
+  /** 可选：角色输出来源（Super Agent 模式）。 */
+  actor?: ConversationActor;
 };
 
 export type AgentMessageSnapshotPayload = {
@@ -204,6 +208,8 @@ export type AgentMessageSnapshotPayload = {
   text: string;
   revision: number;
   phase?: AssistantMessagePhase;
+  /** 可选：角色输出来源（Super Agent 模式）。 */
+  actor?: ConversationActor;
 };
 
 export type AgentMessageCompletedPayload = {
@@ -215,6 +221,8 @@ export type AgentMessageCompletedPayload = {
   phase?: AssistantMessagePhase;
   completionSource?: AssistantCompletionSource;
   structuredPayloadJson?: string | null;
+  /** 可选：角色输出来源（Super Agent 模式）。 */
+  actor?: ConversationActor;
 };
 
 export type ReasoningStartedPayload = {
@@ -467,6 +475,8 @@ export type OrchestrationNodeStateChangedPayload = {
   attemptNo?: number | null;
   parentExecutionId?: string | null;
   threadId?: ThreadId | null;
+  /** 运行时附加的节点完整状态（含 output），供角色汇报与头像状态使用。 */
+  nodeState?: NodeExecutionState;
 };
 
 export type OrchestrationNodeRecoveredPayload = {

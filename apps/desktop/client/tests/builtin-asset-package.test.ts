@@ -4,9 +4,12 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { getDefaultEngineModel } from "@codeflowai/shared";
+import { getDefaultEngineModel, type Artifact, type ArtifactId, type OrchestrationInstance, type RoleDefinition } from "@codeflowai/shared";
 import { getRuntimeEngineModels, resolveRuntimeRoleExecutionConfigForEngine } from "../src/engines/engineModelCatalogRuntime.js";
 import { readDesktopBuiltinAssetBundles } from "../src/orchestration/orchAssetBundleValidation.js";
+import { validateNodeResultContract } from "../src/orchestration/nodeResultContractValidator.js";
+import { OrchestrationEngine } from "../src/orchestration/orchestrationEngine.js";
+import { buildRoleExecutionGuidance } from "../src/orchestration/roleExecutionGuidance.js";
 
 const clientDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const assetDir = path.join(clientDir, "assets", "orchestration-builtin");
@@ -39,6 +42,38 @@ test("client build and source runtime read client-owned builtin assets", () => {
   assert.doesNotMatch(source, /server[\/\\]src[\/\\]orchestration/u);
 });
 
+test("内置 UI 角色可提交项目集成原型，也可单独交付设计文档", () => {
+  const [bundle] = readDesktopBuiltinAssetBundles(assetDir);
+  const role = bundle?.roles.find(({ sourceId }) => sourceId === "role.ui")?.role;
+  assert.ok(role);
+  const design = { key: "ui", path: "codeflow-docs/功能交付库/UI.md" };
+  const prototype = { key: "integrated-prototype", path: "apps/web/src/prototypes/feature/index.vue" };
+  for (const files of [[design, prototype], [design]]) {
+    const result = validateNodeResultContract({
+      instanceId: "instance-ui" as OrchestrationInstance["id"],
+      nodeId: "ui",
+      resultName: "ui-spec",
+      role,
+      answer: { mode: "file-set", files },
+      nextAction: "continue",
+      reviewVerdict: "pass",
+    });
+    assert.equal(result.accepted, true, JSON.stringify(result.blockingIssues));
+    assert.deepEqual(result.normalizedFiles.map(({ relPath }) => relPath), files.map(({ path }) => path));
+  }
+});
+
+test("角色执行引导由聊天与编排提示词在代码侧注入", () => {
+  const chatRuntime = fs.readFileSync(path.join(clientDir, "src", "app", "chatRoleRuntime.ts"), "utf8");
+  const promptRenderer = fs.readFileSync(path.join(clientDir, "src", "orchestration", "promptRenderer.ts"), "utf8");
+  const promptBuilder = fs.readFileSync(path.join(clientDir, "src", "orchestration", "nodePromptBuilder.ts"), "utf8");
+  for (const source of [chatRuntime, promptRenderer]) {
+    assert.match(source, /buildRoleExecutionGuidance\(role\)/u);
+    assert.match(source, /role_execution_guidance/u);
+  }
+  assert.match(promptBuilder, /kind: input\.role\.kind/u, "编排提示词必须保留角色来源以注入内置引导");
+});
+
 test("内置资产只发布通用工程角色和一套完整研发工作流", () => {
   const [bundle] = readDesktopBuiltinAssetBundles(assetDir);
   assert.ok(bundle);
@@ -55,6 +90,24 @@ test("内置资产只发布通用工程角色和一套完整研发工作流", ()
   for (const { role } of bundle.roles) {
     assert.doesNotMatch(`${role.name}\n${role.description}\n${role.responsibility}\n${role.systemPrompt}`, /Harness|Loop|TDD|仅服务/iu);
   }
+
+  // 技能协作与并行执行引导由代码注入，不写入用户可见的角色提示词。
+  const guidancePattern = /优先使用 ([a-z][a-z-]+) 技能/u;
+  const skills = bundle.roles.map(({ role }) => {
+    assert.doesNotMatch(role.systemPrompt, /技能协作|并行执行|Superpowers/u, `${role.name} 提示词不应包含平台执行引导`);
+    const guidance = buildRoleExecutionGuidance(role);
+    assert.ok(guidance, `${role.name} 缺少代码侧执行引导`);
+    assert.match(guidance, /并行执行：[\s\S]*子代理/u, `${role.name} 缺少并行子代理引导`);
+    return guidancePattern.exec(guidance)?.[1] ?? null;
+  });
+  assert.ok(skills.every(Boolean), `每个内置角色都应声明 Superpowers 技能引导：${JSON.stringify(skills)}`);
+  assert.equal(new Set(skills).size, skills.length, `内置角色技能引导应互不相同：${JSON.stringify(skills)}`);
+  assert.equal(buildRoleExecutionGuidance({ name: "软件工程师", kind: "custom" }), null, "自定义角色不注入内置技能引导");
+  assert.equal(buildRoleExecutionGuidance({ name: "软件工程师", kind: "builtin", systemPrompt: "技能协作：旧版提示词已含引导" }), null, "旧提示词已含引导时不重复注入");
+  // 内置角色头像必须是角色专属资源，且互不相同（不能复用用户头像）。
+  const avatars = bundle.roles.map(({ role }) => role.avatar ?? "");
+  assert.ok(avatars.every(avatar => avatar.startsWith("/images/role-avatars/")), `内置角色头像必须是角色专属资源：${JSON.stringify(avatars)}`);
+  assert.equal(new Set(avatars).size, avatars.length, `内置角色头像应互不相同：${JSON.stringify(avatars)}`);
 
   const workflow = bundle.workflows[0]!.workflow;
   assert.equal(workflow.name, "通用软件研发工作流");
@@ -97,6 +150,85 @@ test("内置资产只发布通用工程角色和一套完整研发工作流", ()
     assert.equal(config.preferredEngine, "codex", node.label);
     const resolved = resolveRuntimeRoleExecutionConfigForEngine(config, "codex");
     assert.equal(resolved.model, codexDefault.id, node.label);
+  }
+});
+
+test("内置工作流按分支和返工轮次交接产物", () => {
+  const [bundle] = readDesktopBuiltinAssetBundles(assetDir);
+  assert.ok(bundle);
+  const { workflow } = bundle.workflows[0]!;
+  const nodes = new Map(workflow.nodes.map(node => [node.id, node]));
+  const instance = { id: "builtin-handoff", workflowSnapshot: workflow, nodeStates: {} } as OrchestrationInstance;
+  const artifacts: Artifact[] = [];
+  const longReport = "完整报告\n" + "核对结果\n".repeat(3000) + "命令输出结束";
+  const engine = new OrchestrationEngine({
+    db: {
+      orchArtifacts: {
+        listByInstance: () => artifacts,
+        get: (id: string) => artifacts.find(artifact => artifact.id === id),
+      },
+      orchArtifactFields: { listByArtifact: () => [] },
+      orchArtifactFiles: { listByArtifact: (id: string) => id === "dev-2" ? [
+        { fileRole: "attachment", relPath: "evidence.log", publishedPath: "evidence.log" },
+      ] : [] },
+    },
+  } as unknown as ConstructorParameters<typeof OrchestrationEngine>[0]);
+
+  /** 用角色实际输出类型模拟已完成节点，并保留不同版本供输入解析。 */
+  function complete(nodeId: string, version = 1, status: Artifact["status"] = "approved"): ArtifactId {
+    const node = nodes.get(nodeId)!;
+    const role = bundle!.roles.find(item => item.sourceId === node.roleId)!.role as RoleDefinition;
+    const { kind } = engine["resolveOutputArtifactSpec"](node, role);
+    const id = `${nodeId}-${version}` as ArtifactId;
+    artifacts.push({
+      id, instanceId: instance.id, nodeId, kind, version, status,
+      payloadMode: nodeId === "dev" ? "text" : null,
+      persistenceMode: nodeId === "dev" ? "db-only" : "dual-write",
+      contentJson: JSON.stringify({ text: nodeId === "dev" && version === 2 ? longReport : id }),
+    } as Artifact);
+    return id;
+  }
+
+  /** 使用真实解析入口检查当前节点收到的输入，而不是复写配置解析逻辑。 */
+  function resolve(nodeId: string) {
+    const node = nodes.get(nodeId)!;
+    const role = bundle!.roles.find(item => item.sourceId === node.roleId)!.role as RoleDefinition;
+    return engine["resolveNodeInputArtifacts"](instance, node, role);
+  }
+
+  assert.equal(resolve("architecture").resolutionStatus, "missing_required");
+  const req = complete("req");
+  assert.deepEqual(resolve("ui").ids, [req]);
+  assert.equal(resolve("architecture").resolutionStatus, "resolved");
+  assert.deepEqual(resolve("architecture").ids, [req]);
+  const ui = complete("ui");
+  assert.deepEqual(resolve("architecture").ids, [req, ui]);
+  const architecture = complete("architecture");
+  assert.deepEqual(resolve("dev").ids, [req, ui, architecture]);
+  assert.equal(resolve("engineering-review").resolutionStatus, "missing_required");
+  complete("dev");
+  const latestDev = complete("dev", 2);
+  complete("dev", 3, "superseded");
+  complete("dev", 4, "rejected");
+  assert.deepEqual(resolve("engineering-review").ids, [req, ui, architecture, latestDev]);
+  assert.equal(resolve("test").resolutionStatus, "missing_required");
+  const review = complete("engineering-review");
+  assert.deepEqual(resolve("test").ids, [req, ui, architecture, latestDev, review]);
+  for (const nodeId of ["engineering-review", "test"]) {
+    const input = resolve(nodeId);
+    const snapshot = engine["buildArtifactInputSnapshot"](instance, input.ids, input.fieldValues);
+    const report = snapshot.artifacts.find(item => item.artifactId === latestDev);
+    assert.ok(report);
+    assert.ok(report.textContent.endsWith("命令输出结束"), nodeId);
+    assert.equal(report.textContent.length, longReport.length);
+    assert.equal(report.workspaceAttachmentRefs?.[0]?.path, "evidence.log");
+  }
+
+  artifacts.splice(artifacts.findIndex(artifact => artifact.id === ui), 1);
+  for (const nodeId of ["dev", "engineering-review", "test"]) {
+    const result = resolve(nodeId);
+    assert.equal(result.resolutionStatus, "resolved", nodeId);
+    assert.ok(!result.ids?.includes(ui), nodeId);
   }
 });
 

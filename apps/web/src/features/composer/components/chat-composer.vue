@@ -37,31 +37,37 @@ import {
   DOCUMENT_ATTACHMENT_EXTENSIONS,
   DOCUMENT_ATTACHMENT_LIMITS,
   TEXT_FILE_ATTACHMENT_EXTENSIONS,
+  CHAT_WORKFLOW_ACTIVE_STATUSES,
   type AccessMode,
+  type ChatWorkflowSnapshot,
   type CodexServiceTier,
   type CodexSkillMentionBinding,
   type ContextWindowTier,
   type EngineType,
   type FsSearchResult,
-  type RoleId,
+  type NodeExecutionStatus,
   type ThreadDraft,
   type ThreadDraftPayload,
   type TextFileAttachment,
   type ThreadId,
   type ThreadInputAction,
   type ThreadInputKind,
+  type WorkflowDefinition,
   type WorkspacePathReference,
   type WorkspaceId,
   createWorkspacePathReference,
   formatWorkspacePathMention,
   isWorkspacePathMentionStart,
   parseWorkspacePathMentions,
+  resolveRoleAvatar,
+  summaryNodeStatusLabel,
   WORKSPACE_PATH_REFERENCE_LIMITS,
 } from "@codeflowai/shared";
 
 import { createApiResultError, isApiResultError, isCancelledRequestError, type ApiRequestContext } from "../../../api/request";
 import { extractDocumentAttachment, fetchFsSearch, fetchFsStat } from "../../../api/fs";
-import { getChatWorkflow, setChatWorkflowEnabled } from "../../../api/chatWorkflow";
+import { actOnChatWorkflow, getChatWorkflow, setChatWorkflowEnabled } from "../../../api/chatWorkflow";
+import { listOrchWorkflows } from "../../../api/orchestration";
 import { listThreadInputActions } from "../../../api/threads";
 import { copyToClipboard } from "../../../composables/useClipboard";
 import {
@@ -95,6 +101,7 @@ import {
 import { getSoftwareUpdateStatus, npmInstall } from "../../../api/software";
 import { canLoadSoftwareUpdateStatus, resolveSoftwareUpdateWorkspaceId } from "../../settings/softwareUpdateScope";
 import { isSharedWorkspaceSelectionId } from "../../../utils/workspaceId";
+import { createBrowserUuid } from "../../../utils/browserUuid";
 import { handleWorkspaceClientOffline } from "../../../utils/clientOfflineNotice";
 import { handleWorkspacePersistenceFailure } from "../../../utils/workspacePersistenceFailure";
 import ImagePreview from "../../../shared/components/ImagePreview.vue";
@@ -124,6 +131,9 @@ import {
 import ContextUsageBar from "./context-usage-bar.vue";
 import RelayBalanceReminder from "./relay-balance-reminder.vue";
 import QuickPhrasePicker from "./quick-phrase-picker.vue";
+import SuperAgentRoster from "./super-agent-roster.vue";
+import SuperAgentRunDrawer from "./super-agent-run-drawer.vue";
+import { buildSuperAgentLaunchContext, hasPendingSuperAgentInteraction, shouldCollapseSuperAgentFloat, SUPER_AGENT_START_CONFIRMATION } from "../super-agent-float";
 import {
   shouldAllowComposerSend,
   shouldEnqueueInsteadOfSend,
@@ -145,7 +155,7 @@ type Props = {
   allowQueue?: boolean;
   /** 嵌入页临时校验绑定时保留同一会话尚未发送的输入。 */
   preserveDraftOnDisable?: boolean;
-  /** 主动推荐开关的可见性，由会话面板按工作流面板同源条件下发；H5 不渲染该开关。 */
+  /** Super Agent 模式开关的可见性，由会话面板按工作流面板同源条件下发；H5 不渲染该开关。 */
   workflowToggleVisible?: boolean;
   /** H5 使用紧凑输入栏，运行参数统一由会话设置页维护。 */
   surface?: "default" | "h5";
@@ -270,6 +280,8 @@ function ensureClientItemId(): string {
   return currentClientItemId.value;
 }
 const sending = ref(false);
+// 同一会话的原文重试复用启动请求，即使轮询已看到实例也继续核对原请求。
+const pendingSuperAgentStarts = new Map<string, { workflowId: string; goal: string; context: string; requestId: string }>();
 /** 在途提交固定分流；运行事件只影响下一次发送，不能改变本次文案。 */
 const sendingViaQueue = ref(false);
 const interrupting = ref(false);
@@ -302,9 +314,7 @@ const canAddAttachments = computed(() => !composerWriteBlocked.value);
 const quickPhrasesAvailable = computed(() => config.isDesktop || (config.isAccountSession && config.hasActiveSession && Boolean(config.userSummary?.userId)));
 const toolbarScrollEl = ref<HTMLDivElement | null>(null);
 const modelSelectRef = ref<any>(null);
-const roleSelectRef = ref<any>(null);
 const modelSelectOpen = ref(false);
-const roleSelectOpen = ref(false);
 const toolbarDragging = ref(false);
 let suppressToolbarClickUntil = 0;
 let toolbarDragState: {
@@ -1522,6 +1532,9 @@ const engine = computed<EngineType>(() => (thread.value?.engine ?? "codex") as E
 const composerPlaceholder = computed(() => {
   if (props.surface === "h5") return "输入消息";
   if (isKnowledgeSession.value) return "";
+  if (props.workflowToggleVisible && recommendationEnabled.value && !superAgentActiveView.value) {
+    return `先在主会话澄清需求，完成后发送「${SUPER_AGENT_START_CONFIRMATION}」`;
+  }
   const actionHint = engine.value === "claude" ? "/ 命令或技能" : "/ 命令, $ 技能";
   if (isMobile) return `${actionHint}, @ 文件`;
   return `${actionHint}, @ 文件, Enter发送, Shift / Ctrl / Alt + Enter换行`;
@@ -1574,7 +1587,6 @@ watch(
     closeInputActionPicker();
     closeResumePicker();
     modelSelectOpen.value = false;
-    roleSelectOpen.value = false;
     const contract = reconcileComposerInputContract({
       enabled: inputActionsEnabled.value,
       engine: engine.value,
@@ -1618,7 +1630,6 @@ type ThreadPrefsPatch = {
   contextWindow?: number | null;
   contextWindowTier?: ContextWindowTier | null;
   serviceTier?: CodexServiceTier | null;
-  roleId?: RoleId | null;
 };
 
 /** 合并本地 thread prefs，并按配置选择立即或延迟持久化。 */
@@ -1664,30 +1675,18 @@ const fastMode = computed<boolean>({
   ),
 });
 const roleOptions = ref<ComposerRoleOption[]>([]);
-const roleOptionsLoading = ref(false);
 const roleOptionsScopeEpoch = ref(0);
 let roleOptionsRefreshVersion = 0;
-const roleSelectorVisible = computed(() =>
+/** 角色目录只用于 Super Agent 头像条展示角色名称与头像，不再提供单 Agent 选择。 */
+const roleCatalogVisible = computed(() =>
   Boolean(thread.value && thread.value.threadType !== "orchestration" && thread.value.threadSubtype == null)
 );
-const selectedRoleId = computed<RoleId | undefined>({
-  get: () => {
-    if (!roleSelectorVisible.value) return undefined;
-    const roleId = String(threadPrefs.value.roleId ?? "").trim();
-    return roleId ? (roleId as RoleId) : undefined;
-  },
-  set: (value: RoleId | undefined) => {
-    patchThreadPrefs({ roleId: value ? (String(value).trim() as RoleId) : null }, { immediateSave: true });
-  },
-});
 const accessModeLocked = computed(() => isNodeDiscussionThread.value);
 
-/** 只提交当前作用域的最新 Agent 结果；恢复、切换和卸载会使旧请求失效。 */
+/** 只提交当前作用域的最新角色目录结果；恢复、切换和卸载会使旧请求失效。 */
 async function refreshComposerRoles(): Promise<void> {
   const refreshVersion = ++roleOptionsRefreshVersion;
   const workspaceId = props.workspaceId;
-  // 静默刷新：已有选项时不清空、不转圈，避免切换界面时下拉闪一下；只有首次加载才显示加载态。
-  if (roleOptions.value.length === 0) roleOptionsLoading.value = true;
   try {
     const options = await loadComposerRoleOptions(ctx.value, workspaceId);
     if (refreshVersion !== roleOptionsRefreshVersion || workspaceId !== props.workspaceId) return;
@@ -1696,19 +1695,7 @@ async function refreshComposerRoles(): Promise<void> {
     // 已切换工作区的迟到失败不能干扰当前会话框；当前请求仍需显式抛出并提示。
     if (refreshVersion !== roleOptionsRefreshVersion || workspaceId !== props.workspaceId) return;
     throw error;
-  } finally {
-    if (refreshVersion === roleOptionsRefreshVersion) roleOptionsLoading.value = false;
   }
-}
-
-/** 角色选择器按名称、描述和 ID 做本地搜索。 */
-function filterRoleOption(input: string, option: unknown): boolean {
-  const keyword = String(input ?? "").trim().toLowerCase();
-  if (!keyword) return true;
-  const item = option as { label?: string; value?: string; title?: string };
-  return [item.label, item.value, item.title]
-    .map((value) => String(value ?? "").toLowerCase())
-    .some((value) => value.includes(keyword));
 }
 
 /** 账号与运行时身份同步围栏，防止同 tick 切回原账号时旧请求复活。 */
@@ -1720,12 +1707,11 @@ function roleOwnerScope(): string {
 watch(roleOwnerScope, () => {
   roleOptionsRefreshVersion += 1;
   roleOptions.value = [];
-  roleOptionsLoading.value = false;
   roleOptionsScopeEpoch.value += 1;
 }, { flush: "sync" });
 
 watch(
-  () => [roleSelectorVisible.value, props.workspaceId, composerConnected.value, presence.isCurrentWorkspaceClientOnline, roleOwnerScope(), roleOptionsScopeEpoch.value] as const,
+  () => [roleCatalogVisible.value, props.workspaceId, composerConnected.value, presence.isCurrentWorkspaceClientOnline, roleOwnerScope(), roleOptionsScopeEpoch.value] as const,
   ([visible, workspaceId, connected, clientOnline, ownerScope, scopeEpoch], previous) => {
     const visibleChanged = !previous || visible !== previous[0];
     const workspaceChanged = !previous || workspaceId !== previous[1];
@@ -1739,14 +1725,10 @@ watch(
     if (!visible || !connected || !clientOnline) {
       roleOptionsRefreshVersion += 1;
       roleOptions.value = [];
-      roleOptionsLoading.value = false;
       return;
     }
     // 旧工作区的选项不属于当前项目，切换时必须丢弃；同工作区的刷新保持静默。
-    if (workspaceChanged) {
-      roleOptions.value = [];
-      roleOptionsLoading.value = false;
-    }
+    if (workspaceChanged) roleOptions.value = [];
     const request = refreshComposerRoles();
     const refreshVersion = roleOptionsRefreshVersion;
     void request.catch((error) => {
@@ -1756,7 +1738,7 @@ watch(
       console.warn("[composer.roles.failed]", { code: (error as { code?: unknown })?.code ?? "COMPOSER_ROLES_FAILED",
         requestId: details?.serverRequestId ?? details?.requestId ?? null, workspaceId, threadId: props.threadId,
         rootCause: error instanceof Error ? error.message : String(error) });
-      if (!handleWorkspacePersistenceFailure(error, { workspaceId, operation: "composer.roles" })) message.error(error instanceof Error ? `Agent 列表加载失败：${error.message}` : "Agent 列表加载失败");
+      if (!handleWorkspacePersistenceFailure(error, { workspaceId, operation: "composer.roles" })) message.error(error instanceof Error ? `角色列表加载失败：${error.message}` : "角色列表加载失败");
     });
   },
   { immediate: true },
@@ -1764,7 +1746,7 @@ watch(
 
 onUnmounted(() => { roleOptionsRefreshVersion += 1; });
 
-// ── 主动推荐开关（会话级行为开关，与工作流面板同源可见） ──
+// ── Super Agent 模式开关（会话级行为开关，与工作流面板同源可见） ──
 const recommendationEnabled = ref(false);
 const workflowToggleBusy = ref(false);
 let workflowPrefVersion = 0;
@@ -1799,7 +1781,7 @@ async function refreshWorkflowPreference(): Promise<void> {
   }
 }
 
-/** 切换主动推荐开关；以服务端返回的快照为准，失败时提示且不改动本地状态。 */
+/** 切换 Super Agent 模式开关；以服务端返回的快照为准，失败时提示且不改动本地状态。 */
 async function toggleWorkflowRecommendation(): Promise<void> {
   if (composerWriteBlocked.value || workflowToggleBusy.value) return;
   const version = workflowPrefVersion;
@@ -1815,7 +1797,7 @@ async function toggleWorkflowRecommendation(): Promise<void> {
     if (version !== workflowPrefVersion || workspaceId !== props.workspaceId || threadId !== props.threadId) return;
     if (handleWorkspaceClientOffline(error, { scope: "composer.workflow-toggle", workspaceId, threadId })) return;
     console.error("[chat-recommendation.toggle.failed]", { ...describeWorkflowFailure(error), workspaceId, threadId, error });
-    if (!handleWorkspacePersistenceFailure(error, { workspaceId, operation: "composer.workflow-update" })) message.error(error instanceof Error ? `主动推荐开关更新失败：${error.message}` : "主动推荐开关更新失败");
+    if (!handleWorkspacePersistenceFailure(error, { workspaceId, operation: "composer.workflow-update" })) message.error(error instanceof Error ? `Super Agent 开关更新失败：${error.message}` : "Super Agent 开关更新失败");
   } finally {
     if (version === workflowPrefVersion) workflowToggleBusy.value = false;
   }
@@ -1827,6 +1809,192 @@ watch(
     workflowToggleBusy.value = false;
     await refreshWorkflowPreference();
   },
+  { immediate: true },
+);
+
+// ── Super Agent 模式（工具栏角色头像条） ──
+const superAgentWorkflows = ref<WorkflowDefinition[]>([]);
+const superAgentWorkflowId = ref<string | null>(null);
+const superAgentWorkflowsLoading = ref(false);
+const superAgentDrawerOpen = ref(false);
+const focusedSuperAgentRole = ref<{ roleId: string; name: string } | null>(null);
+let superAgentRefreshVersion = 0;
+let superAgentWorkflowScope = "";
+
+const superAgentWorkflowOptions = computed(() =>
+  superAgentWorkflows.value.map((workflow) => ({ label: workflow.name || workflow.id, value: workflow.id })),
+);
+
+const superAgentSelectedWorkflow = computed(() =>
+  superAgentWorkflows.value.find((workflow) => workflow.id === superAgentWorkflowId.value) ?? null,
+);
+
+/** 疑似停滞阈值：运行中节点超过该时长视为可能卡住，仅做展示提示。 */
+const SUPER_AGENT_STALL_MS = 10 * 60 * 1000;
+
+const RUNNING_LIKE_STATUSES = new Set<NodeExecutionStatus>([
+  "running",
+  "result-submitted",
+  "finalizing",
+  "artifact-writing",
+  "gate-checking",
+]);
+
+/** 会话 store 里由工作流面板轮询维护的快照，作为角色状态的唯一来源。 */
+const superAgentSnapshot = computed<ChatWorkflowSnapshot | null>(() =>
+  chat.chatWorkflowSnapshotByThreadId[String(props.threadId)] ?? null,
+);
+/** 即使未开启模式或工作流已从列表移除，也能回看已有运行。 */
+const hasSuperAgentRuns = computed(() => superAgentSnapshot.value?.tasks.some(view => view.task.state === "starting" || view.task.state === "linked"));
+
+/** 当前工作流在本会话的已链接任务视图，按创建时间取最新；未启动时返回 null。 */
+const superAgentLatestView = computed(() => {
+  const workflowId = superAgentWorkflowId.value;
+  if (!workflowId) return null;
+  const views = (superAgentSnapshot.value?.tasks ?? []).filter(
+    (view) => view.task.workflow.id === workflowId && view.task.instanceId,
+  );
+  return views.sort((a, b) => b.task.createdAt - a.task.createdAt)[0] ?? null;
+});
+
+/** 启动互斥以会话为范围，切换所选工作流也不能绕过已有运行。 */
+const superAgentActiveView = computed(() => superAgentSnapshot.value?.tasks.find(view =>
+  view.task.state === "starting" || (view.status && CHAT_WORKFLOW_ACTIVE_STATUSES.has(view.status)),
+));
+/** 使用最近启动的任务定位下一轮需求，保留历史对话作为背景。 */
+const lastSuperAgentTask = computed(() => superAgentSnapshot.value?.tasks.find(view => view.task.instanceId)?.task);
+
+/** 取节点活跃时长（毫秒）：优先 activeMs，其次 activeSinceAt 到当前。 */
+function stageActiveMs(stage: { activeMs?: number; activeSinceAt?: number | null }): number {
+  if (typeof stage.activeMs === "number" && Number.isFinite(stage.activeMs) && stage.activeMs > 0) return stage.activeMs;
+  if (typeof stage.activeSinceAt === "number" && Number.isFinite(stage.activeSinceAt)) return Math.max(0, Date.now() - stage.activeSinceAt);
+  return 0;
+}
+
+/** 多节点归属同一角色时取最需要关注的节点状态：失败/等待 > 运行中 > 待启动 > 终态。 */
+function roleStatusPriority(status: NodeExecutionStatus): number {
+  if (status === "failed" || status === "cancelled") return 5;
+  if (status === "waiting-approval" || status === "waiting-feedback") return 4;
+  if (RUNNING_LIKE_STATUSES.has(status)) return 3;
+  if (status === "pending" || status === "ready" || status === "queued" || status === "waiting-start") return 2;
+  return 1;
+}
+
+/** 选中工作流里绑定的角色，按节点顺序去重，并聚合当前任务视图里的真实状态。 */
+const superAgentRosterItems = computed<Array<{ roleId: string; name: string; avatar: string; status: NodeExecutionStatus; statusLabel: string; stalled: boolean }>>(() => {
+  const workflow = superAgentSelectedWorkflow.value;
+  if (!workflow) return [];
+  // 最新已启动实例（含已结束）用于展示真实终态；未启动时回退工作流定义。
+  const latestView = superAgentLatestView.value;
+  const stageByNodeId = new Map<string, { status: NodeExecutionStatus; activeMs: number }>();
+  for (const stage of latestView?.stages ?? []) {
+    stageByNodeId.set(stage.nodeId, { status: stage.status, activeMs: stageActiveMs(stage) });
+  }
+  // 有实例时优先用任务冻结的 workflow 快照，避免工作流被编辑后 nodeId→roleId 错位。
+  const roleSourceNodes = latestView?.task.workflow.nodes ?? workflow.nodes;
+  const nodeById = new Map([...workflow.nodes, ...roleSourceNodes].map((node) => [node.id, node] as const));
+  // 有实例时按服务端已排好的 DAG 顺序（stages）；否则按定义顺序。
+  const orderedNodeIds = latestView ? latestView.stages.map((stage) => stage.nodeId) : roleSourceNodes.map((node) => node.id);
+  const roleNodes = new Map<string, Array<{ status: NodeExecutionStatus; activeMs: number }>>();
+  for (const nodeId of orderedNodeIds) {
+    const node = nodeById.get(nodeId);
+    if (!node || node.type !== "role") continue;
+    const roleId = String(node.roleId ?? "").trim();
+    if (!roleId) continue;
+    const stage = stageByNodeId.get(node.id);
+    const list = roleNodes.get(roleId) ?? [];
+    if (stage) list.push(stage);
+    roleNodes.set(roleId, list);
+  }
+  const items: Array<{ roleId: string; name: string; avatar: string; status: NodeExecutionStatus; statusLabel: string; stalled: boolean }> = [];
+  for (const [roleId, stages] of roleNodes) {
+    const option = roleOptions.value.find((entry) => entry.value === roleId);
+    const name = option?.label ?? roleId;
+    const avatar = option?.avatar ?? resolveRoleAvatar({ id: roleId });
+    const chosen = stages.reduce<{ status: NodeExecutionStatus; activeMs: number } | null>(
+      (best, current) => (!best || roleStatusPriority(current.status) > roleStatusPriority(best.status) ? current : best),
+      null,
+    );
+    const status = chosen?.status ?? "pending";
+    const stalled = RUNNING_LIKE_STATUSES.has(status)
+      && stages.some((stage) => RUNNING_LIKE_STATUSES.has(stage.status) && stage.activeMs >= SUPER_AGENT_STALL_MS);
+    items.push({
+      roleId,
+      name,
+      avatar,
+      status,
+      statusLabel: stalled ? "疑似停滞" : chosen ? summaryNodeStatusLabel(status) : "待启动",
+      stalled,
+    });
+  }
+  return items;
+});
+
+/** 打开所选角色在当前工作流运行中的详情。 */
+function openSuperAgentRole(roleId: string): void {
+  const role = superAgentRosterItems.value.find((item) => item.roleId === roleId);
+  focusedSuperAgentRole.value = role ? { roleId: role.roleId, name: role.name } : null;
+  superAgentDrawerOpen.value = true;
+}
+
+watch(() => [props.workspaceId, props.threadId, superAgentWorkflowId.value], () => {
+  superAgentDrawerOpen.value = false;
+  focusedSuperAgentRole.value = null;
+});
+
+/** 有待补充输入或待确认时，浮窗让位给工具栏入口。 */
+const superAgentFloatCollapsed = computed(() =>
+  shouldCollapseSuperAgentFloat(superAgentRosterItems.value.length, chat.conversations[String(props.threadId)] ?? null),
+);
+
+/** 拉取可执行工作流；单条自动选中，切换工作区或关闭模式时清空。 */
+async function refreshSuperAgentWorkflows(): Promise<void> {
+  if (!props.workflowToggleVisible || !recommendationEnabled.value || !composerConnected.value) {
+    superAgentWorkflows.value = [];
+    superAgentWorkflowId.value = null;
+    return;
+  }
+  const version = ++superAgentRefreshVersion;
+  const workspaceId = props.workspaceId;
+  // 切换工作区时丢弃上一工作区的列表与选中项，避免跨工作区残留。
+  if (String(workspaceId) !== superAgentWorkflowScope) {
+    superAgentWorkflowScope = String(workspaceId);
+    superAgentWorkflows.value = [];
+    superAgentWorkflowId.value = null;
+  }
+  superAgentWorkflowsLoading.value = true;
+  try {
+    const result = await listOrchWorkflows(ctx.value, workspaceId, "execution");
+    if (version !== superAgentRefreshVersion || workspaceId !== props.workspaceId) return;
+    if (!result.ok) throw createApiResultError(result);
+    superAgentWorkflows.value = result.workflows;
+    if (result.workflows.length === 1) {
+      superAgentWorkflowId.value = result.workflows[0].id;
+    } else if (!result.workflows.some((workflow) => workflow.id === superAgentWorkflowId.value)) {
+      superAgentWorkflowId.value = null;
+    }
+  } catch (error) {
+    if (version !== superAgentRefreshVersion || workspaceId !== props.workspaceId) return;
+    if (handleWorkspaceClientOffline(error, { scope: "composer.super-agent-workflows", workspaceId, threadId: props.threadId }, { notify: false })) return;
+    const details = (error as { details?: { requestId?: unknown; serverRequestId?: unknown } })?.details;
+    console.warn("[composer.super-agent.workflows.failed]", {
+      code: (error as { code?: unknown })?.code ?? "SUPER_AGENT_WORKFLOWS_FAILED",
+      requestId: details?.serverRequestId ?? details?.requestId ?? null,
+      workspaceId,
+      threadId: props.threadId,
+      rootCause: error instanceof Error ? error.message : String(error),
+    });
+    if (!handleWorkspacePersistenceFailure(error, { workspaceId, operation: "composer.super-agent-workflows" })) {
+      message.error(error instanceof Error ? `工作流列表加载失败：${error.message}` : "工作流列表加载失败");
+    }
+  } finally {
+    if (version === superAgentRefreshVersion) superAgentWorkflowsLoading.value = false;
+  }
+}
+
+watch(
+  () => [props.workspaceId, props.workflowToggleVisible, composerConnected.value, recommendationEnabled.value] as const,
+  () => { void refreshSuperAgentWorkflows(); },
   { immediate: true },
 );
 
@@ -1967,17 +2135,12 @@ function resolveAutoCompactPctForSend(): number {
   return autoCompactPct.value;
 }
 
-/** 发送前冻结当前普通聊天角色；非普通聊天不注入角色。 */
-function resolveRoleIdForSend(): RoleId | null {
-  return roleSelectorVisible.value ? (selectedRoleId.value ?? null) : null;
-}
-
 const settingsHelp = {
   accessMode: '访问模式 (Permission Mode)\n控制 AI 对文件系统和工具的访问权限\n1. Claude → --permission-mode\n2. Codex → approvalPolicy + sandboxPolicy',
   model: '模型 (Model)\nClaude → --model <id>\nCodex → turn/start.model\n留空使用引擎默认模型',
   effort: '思考强度 (Reasoning Effort)\n可选项由当前模型配置动态决定\nClaude → --effort\nCodex → effort\n更高 = 更深入推理，消耗更多 token',
   fastMode: 'Fast 模式\nCodex 请求响应会更快，但费用消耗可能增加30%~50%',
-  recommendation: '工作流模式\n开启后，会话中会根据需要，主动推荐您合适的工作流，您可以在会话中选择工作流来实现需求开发与验证。',
+  recommendation: 'Super Agent 模式\n先在当前会话澄清需求；完成后发送“确认启动 Super Agent”启动协作。您可在主会话决策、评审和验收。',
   planMode: '计划模式\nAI 仅做分析和规划，不执行任何修改',
   autoCompactPct: `压缩阈值 (Auto-Compact %)\n上下文使用达到此百分比时自动触发压缩\n默认值：${PRODUCT_DEFAULT_AUTO_COMPACT_PCT}%\nClaude → --settings env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE\nCodex → 运行时换算为 model_auto_compact_token_limit`,
 };
@@ -2589,7 +2752,6 @@ async function sendCodexHostPrompt(prompt: string): Promise<void> {
     text: prompt,
     inputKind: "message",
     workMode: workMode.value,
-    roleId: null,
     planMode: planMode.value,
     accessMode: accessMode.value,
     model: model.value || null,
@@ -2604,7 +2766,7 @@ async function sendCodexHostPrompt(prompt: string): Promise<void> {
   });
 }
 
-/** 受控打开现有选择器，复用 Composer 的模型/权限/Agent 配置入口。 */
+/** 受控打开现有选择器，复用 Composer 的模型配置入口。 */
 function focusHostActionSelect(
   selectRef: { value?: { focus?: () => void } | null },
   openState: { value: boolean },
@@ -2830,7 +2992,7 @@ async function executeCodexHostAction(
     }
     case "agent":
     case "subagents":
-      return focusHostActionSelect(roleSelectRef, roleSelectOpen, "Agent");
+      return { successMessage: "当前会话已移除单 Agent 选择，请使用 Super Agent 模式", noticeType: "info" };
     case "keymap":
       return showCodexHostInfo(
         "Web 快捷键",
@@ -3156,7 +3318,7 @@ async function executeCodexHostAction(
 
 /** 附件读取结束后冻结输入，再分流本机或已认证远程动作、普通发送及队列。 */
 const send = async () => {
-  if (!canSubmitDuringTurn.value && props.runningTurnId) return;
+  if (sending.value || (!canSubmitDuringTurn.value && props.runningTurnId)) return;
   // 等待同一输入事件的 watcher 收敛，避免 Slash 选中后立即执行时误判草稿代际已切换。
   await nextTick();
   if (pendingReads.value) {
@@ -3175,10 +3337,8 @@ const send = async () => {
   const files = textFileAttachments.value.map((item) => ({ ...item }));
   const existingPathReferences = pathReferences.value.map((item) => ({ ...item }));
   const queueLength = threadQueueStore.itemCountFor(sendThreadId);
-  const sendRoleId = resolveRoleIdForSend();
   const actionConflict = validateComposerActionSubmission({
     submission,
-    hasRole: Boolean(sendRoleId),
     imageCount: images.length,
     fileCount: files.length,
     pathReferenceCount: existingPathReferences.length,
@@ -3258,6 +3418,116 @@ const send = async () => {
     return;
   }
 
+  const submittedText = String(submission.text ?? "").trim();
+  const isSuperAgentStartConfirmation = submission.mode === "message"
+    && submittedText === SUPER_AGENT_START_CONFIRMATION
+    && props.workflowToggleVisible && recommendationEnabled.value;
+  if (isSuperAgentStartConfirmation) {
+    if (sending.value) return;
+    const workflowId = superAgentWorkflowId.value;
+    if (isSharedWorkspaceSelectionId(props.workspaceId)) {
+      message.warning("请先切换到具体工作区，再启动 Super Agent");
+      return;
+    }
+    if (!workflowId) {
+      message.warning(superAgentWorkflowsLoading.value ? "Super Agent 工作流加载中，请稍候" : "请先选择一条 Super Agent 工作流");
+      return;
+    }
+    if (imageAttachments.value.length || textFileAttachments.value.length || pathReferences.value.length || submission.skillMentions?.length) {
+      message.warning("请先移除当前输入中的附件、路径引用或 Skill，再发送启动确认语");
+      return;
+    }
+    const startScope = JSON.stringify([sendWorkspaceId, sendThreadId]);
+    const previousStart = pendingSuperAgentStarts.get(startScope);
+    const matchingStart = previousStart?.workflowId === workflowId ? previousStart : null;
+    const conversation = chat.conversations[String(sendThreadId)];
+    if (hasPendingSuperAgentInteraction(conversation) && !matchingStart) {
+      message.warning("请先处理主会话中的补充输入或确认");
+      return;
+    }
+    if (chat.threadLoadMetaByThreadId[String(sendThreadId)]?.hasMore && !matchingStart) {
+      message.warning("请向上加载完整会话记录后，再确认启动 Super Agent");
+      return;
+    }
+    const launchContext = matchingStart ?? buildSuperAgentLaunchContext(conversation, lastSuperAgentTask.value);
+    if (superAgentActiveView.value && !matchingStart) {
+      message.warning("当前已有进行中的工作流，请在主会话处理");
+      return;
+    }
+    if (!launchContext) {
+      message.warning("请先在主会话描述需求并完成澄清，再发送确认启动语");
+      return;
+    }
+    if (launchContext.goal.length + launchContext.context.length > 32000) {
+      message.warning("主会话记录超过 32,000 字符，请整理需求并在新会话中确认启动");
+      return;
+    }
+    if (composerWriteBlocked.value) {
+      message.warning(composerWriteBlockedReason.value);
+      return;
+    }
+    if (props.runningTurnId) {
+      message.warning("请等待当前回复结束后再确认启动 Super Agent");
+      return;
+    }
+    if (engineCliMissing.value) {
+      message.warning("当前引擎 CLI 不可用，请先修复后再启动 Super Agent 工作流");
+      return;
+    }
+    if (currentModelProviderIssue.value) {
+      message.warning(currentModelProviderIssue.value);
+      return;
+    }
+    if (flatModelOptions.value.length && !model.value) {
+      modelSelectRef.value?.focus();
+      message.warning("请先选择模型");
+      return;
+    }
+    if (!canSend.value || sending.value) return;
+    sendingViaQueue.value = false;
+    sending.value = true;
+    try {
+      if (await relayBalanceReminderRef.value?.ensureCanStartTurn() === false) return;
+      if (sendWorkspaceId !== props.workspaceId || sendThreadId !== props.threadId || workflowId !== superAgentWorkflowId.value
+        || !recommendationEnabled.value || props.runningTurnId) return;
+      if (!matchingStart && launchContext.context !== buildSuperAgentLaunchContext(chat.conversations[String(sendThreadId)], lastSuperAgentTask.value)?.context) {
+        message.warning("会话内容已更新，请重新确认启动 Super Agent");
+        return;
+      }
+      const requestId = matchingStart?.requestId ?? createBrowserUuid();
+      pendingSuperAgentStarts.set(startScope, { workflowId, goal: launchContext.goal, context: launchContext.context, requestId });
+      const result = await actOnChatWorkflow(ctx.value, {
+        workspaceId: sendWorkspaceId, threadId: sendThreadId, taskId: "", action: "start",
+        requestId, expectedVersion: 0, workflowId, goal: launchContext.goal, context: launchContext.context,
+      });
+      if (!result.ok) {
+        if (["CHAT_WORKFLOW_START_INTERRUPTED", "CHAT_WORKFLOW_ASSET_CHANGED", "CHAT_WORKFLOW_SOURCE_EXPIRED",
+          "CHAT_WORKFLOW_PROPOSAL_EXPIRED"].includes(String(result.code))) pendingSuperAgentStarts.delete(startScope);
+        throw createApiResultError(result);
+      }
+      pendingSuperAgentStarts.delete(startScope);
+      if (chat.isThreadDraftWorkspaceScopeCurrent(sendDraftWorkspaceScopeToken)) {
+        const existing = chat.chatWorkflowSnapshotByThreadId[String(sendThreadId)];
+        const tasks = [result.view, ...(existing?.tasks ?? []).filter((view) => view.task.id !== result.view.task.id)];
+        chat.setChatWorkflowSnapshot(sendThreadId, { recommendationEnabled: existing?.recommendationEnabled ?? true, tasks });
+      }
+      clearSubmittedDraftAfterSuccess({ workspaceId: sendWorkspaceId, threadId: sendThreadId,
+        draftScopeEpoch: sendDraftScopeEpoch, workspaceScopeToken: sendDraftWorkspaceScopeToken,
+        draftEditSeq: sendDraftEditSeq, draft: sendDraftSnapshot, successLabel: "Super Agent 已启动" });
+    } catch (error) {
+      const scope = "composer.super-agent-start";
+      if (handleWorkspaceClientOffline(error, { scope, workspaceId: sendWorkspaceId, threadId: sendThreadId })) return;
+      console.error("[composer.super-agent.start.failed]", { ...describeWorkflowFailure(error), workspaceId: sendWorkspaceId,
+        threadId: sendThreadId, workflowId, rootCause: error instanceof Error ? error.message : String(error) });
+      if (!handleWorkspacePersistenceFailure(error, { workspaceId: sendWorkspaceId, operation: scope })) {
+        message.error(error instanceof Error ? "工作流启动失败：" + error.message : "工作流启动失败");
+      }
+    } finally {
+      sending.value = false;
+    }
+    return;
+  }
+
   // 普通消息与 Provider Slash 仍要求当前线程已有可用模型。
   if (flatModelOptions.value.length && !model.value) {
     modelSelectRef.value?.focus();
@@ -3276,7 +3546,17 @@ const send = async () => {
   const sendShouldEnqueue = enqueueMode.value;
   const sendWorkMode = workMode.value;
   const sendPlanMode = planMode.value;
-  const sendAccessMode = accessMode.value;
+  const clarifyWorkflowId = superAgentWorkflowId.value;
+  const shouldClarify = submission.mode === "message" && props.workflowToggleVisible && recommendationEnabled.value
+    && !superAgentActiveView.value && !isSharedWorkspaceSelectionId(sendWorkspaceId);
+  if (shouldClarify && !clarifyWorkflowId) {
+    message.warning(superAgentWorkflowsLoading.value ? "Super Agent 工作流加载中，请稍候" : "请先选择一条 Super Agent 工作流");
+    return;
+  }
+  const superAgent = shouldClarify && clarifyWorkflowId
+    ? { phase: "clarify" as const, workflowId: clarifyWorkflowId, workflowName: superAgentSelectedWorkflow.value?.name ?? clarifyWorkflowId }
+    : undefined;
+  const sendAccessMode = superAgent ? "read-only" : accessMode.value;
   const sendEffort = effort.value || null;
   const sendContextWindow = resolveContextWindowForSend();
   const sendAutoCompactPct = resolveAutoCompactPctForSend();
@@ -3304,6 +3584,10 @@ const send = async () => {
     }
 
     const clientItemId = ensureClientItemId();
+    if (sendShouldEnqueue && superAgent) {
+      message.warning("请等待当前澄清回复结束，再发送补充内容");
+      return;
+    }
     if (sendShouldEnqueue) {
       // 节点线程始终经编排队列持久化；dispatcher 会在 idle 时开新 turn、active 时走追加投递。
       await threadQueueStore.append(ctx.value, sendWorkspaceId as any, sendThreadId as any, {
@@ -3315,7 +3599,6 @@ const send = async () => {
         pathReferences: submitPathReferences,
         sendOptions: {
           workMode: sendWorkMode,
-          roleId: sendRoleId,
           planMode: sendPlanMode,
           accessMode: sendAccessMode,
           model: resolvedModel,
@@ -3324,7 +3607,7 @@ const send = async () => {
           contextWindow: sendContextWindow ?? null,
           autoCompactPct: sendAutoCompactPct,
           serviceTier: sendServiceTier,
-        },
+          },
         clientItemId,
       });
       notifyThreadQueueAppended(sendThreadId);
@@ -3336,9 +3619,9 @@ const send = async () => {
         ...(sendInputKind ? { inputKind: sendInputKind } : {}),
         ...(sendSkillMentions?.length ? { skillMentions: sendSkillMentions } : {}),
         workMode: sendWorkMode,
-        roleId: sendRoleId,
         planMode: sendPlanMode,
         accessMode: sendAccessMode,
+        ...(superAgent ? { superAgent } : {}),
         model: resolvedModel,
         effort: sendEffort,
         images,
@@ -3928,6 +4211,14 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
     </div>
 
     <div class="composer__input-row">
+      <div
+        v-if="workflowToggleVisible && recommendationEnabled && superAgentRosterItems.length && !superAgentFloatCollapsed"
+        class="composer__super-agent-float"
+        role="group"
+        aria-label="Super Agent 角色"
+      >
+        <SuperAgentRoster :items="superAgentRosterItems" @select="openSuperAgentRole" />
+      </div>
       <div class="composer__toolbar">
         <input ref="localFileInputEl" type="file" :accept="fileAccept" multiple style="display: none" @change="onFileChange" />
         <div
@@ -4032,32 +4323,29 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
                 :class="recommendationEnabled ? 'composer__toggle--on' : ''"
                 :aria-pressed="recommendationEnabled"
                 @click="toggleWorkflowRecommendation"
-               data-analytics-event="chat_composer_toggle_workflow_recommendation">
-                workflow
+               data-analytics-event="chat_composer_toggle_super_agent">
+                Super Agent
               </a-button>
             </a-tooltip>
-            <span v-if="roleSelectorVisible" class="composer__toolbar-sep" />
-
             <a-select
-              ref="roleSelectRef"
-              v-if="roleSelectorVisible"
-              v-model:value="selectedRoleId"
-              :open="roleSelectOpen"
+              v-if="workflowToggleVisible && recommendationEnabled && superAgentWorkflowOptions.length > 1"
+              v-model:value="superAgentWorkflowId"
               size="small"
               :bordered="false"
-              :options="roleOptions"
+              :options="superAgentWorkflowOptions"
               :disabled="composerWriteBlocked"
-              :loading="roleOptionsLoading"
-              class="composer__role-select"
+              :loading="superAgentWorkflowsLoading"
+              class="composer__role-select composer__workflow-select"
               popup-class-name="composer__role-dropdown"
               :dropdown-match-select-width="false"
               placement="topLeft"
-              placeholder="Agent"
-              allow-clear
-              show-search
-              :filter-option="filterRoleOption"
-              @dropdownVisibleChange="roleSelectOpen = $event"
+              placeholder="选择工作流"
             />
+            <a-button v-if="workflowToggleVisible && (hasSuperAgentRuns || recommendationEnabled && superAgentFloatCollapsed)"
+              size="small" type="text" @click="focusedSuperAgentRole = null; superAgentDrawerOpen = true"
+              data-analytics-event="chat_composer_super_agent_roles">
+              {{ hasSuperAgentRuns ? "运行详情" : `角色 ${superAgentRosterItems.length}` }}
+            </a-button>
           </template>
         </div>
 
@@ -4393,12 +4681,40 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
     </div>
   </a-modal>
   <ImagePreview :src="imagePreviewSrc" :visible="imagePreviewVisible" @close="closeImagePreview" />
+  <SuperAgentRunDrawer
+    v-model:open="superAgentDrawerOpen"
+    :workspace-id="props.workspaceId"
+    :thread-id="props.threadId"
+    :read-only="composerWriteBlocked"
+    :reply-running="Boolean(props.runningTurnId)"
+    :focused-task-id="focusedSuperAgentRole ? superAgentLatestView?.task.id ?? null : undefined"
+    :focused-role-id="focusedSuperAgentRole?.roleId ?? null"
+    :focused-role-name="focusedSuperAgentRole?.name ?? null"
+  />
 </template>
 
 <style scoped>
 /* 作为入队提示的定位上下文，浮层相对输入框区域定位。 */
 .composer {
   position: relative;
+}
+
+.composer__super-agent-float {
+  position: absolute;
+  right: 12px;
+  bottom: calc(100% + 8px);
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  padding: 8px 14px;
+  border: 1px solid var(--app-border, #e8eaee);
+  border-radius: 12px;
+  background: var(--app-panel-bg, #ffffff);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+  overflow-x: auto;
 }
 
 /* Select 无内容自适应宽度属性；仅覆盖知识工具栏原有的宽度上下限。 */

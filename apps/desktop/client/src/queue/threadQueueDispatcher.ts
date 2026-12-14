@@ -41,7 +41,7 @@ import {
 } from "./threadQueueExecutionPolicy.js";
 
 type ActiveQueueTurn = NonNullable<ReturnType<NonNullable<ApiHandlerContext["getActiveThreadTurn"]>>>;
-type QueueOperation = { running: boolean; promise: Promise<void>; failure?: { error: unknown } };
+type QueueOperation = { running: boolean; promise: Promise<void>; failure?: { error: unknown }; blocksUpdate?: boolean; updateFailureRecorded?: boolean; queueItemId?: string };
 
 /**
  * 运行中输入队列调度器。
@@ -79,9 +79,8 @@ export class ThreadQueueDispatcher {
 
   /** kick准入与真实派发分开记录，避免预先占用inFlight把自己的claim短路。 */
   private admitKick(threadId: ThreadId, operation: () => void): void {
-    const task = this.withDatabase(operation).catch(async error => {
-      try { await this.withDatabase(() => this.retainBackgroundFailure(threadId, { running: false, promise: Promise.resolve() }, error)); }
-      catch (cause) { this.retainAdmissionFailure(threadId, { running: false, promise: Promise.resolve() }, error, cause); }
+    const task = this.withDatabase(operation).catch(error => {
+      this.retainAdmissionFailure(threadId, { running: false, promise: Promise.resolve() }, error, error);
     });
     this.databaseAdmissions.add(task);
     void task.then(() => this.databaseAdmissions.delete(task));
@@ -89,14 +88,27 @@ export class ThreadQueueDispatcher {
 
   /** 准入自身失效时不再次访问数据库，原失败保留给waitForIdle并通知owner。 */
   private retainAdmissionFailure(threadId: ThreadId, operation: QueueOperation, error: unknown, cause: unknown): void {
-    const failure = new AggregateError([error, cause], "QUEUE_ADMISSION_FAILED", { cause: error });
-    operation.running = false; operation.failure = { error: failure };
+    const failure = new AggregateError(error === cause ? [error] : [error, cause], "QUEUE_ADMISSION_FAILED", { cause: error });
+    operation.running = false; operation.failure = { error: failure }; operation.blocksUpdate = true;
     this.inFlight.set(String(threadId), operation);
     try { this.onBackgroundFailure?.(this.ctx.db.workspaceId as WorkspaceId, threadId, failure); }
     catch (notification) { operation.failure = { error: new AggregateError([failure, notification], "QUEUE_FAILURE_OWNER_NOTIFICATION_FAILED", { cause: failure }) }; }
   }
 
-  /** 更新准入只观察已收口失败；不等待运行任务、不消费原结果。 */
+  /** 更新准备忽略已记录并通知的普通任务失败，保留准入与诊断收口失败。 */
+  assertNoUpdateBlockingFailure(): void {
+    const failures: unknown[] = [];
+    for (const operation of this.inFlight.values()) {
+      if (!operation.running && operation.failure && operation.blocksUpdate !== false) failures.push(operation.failure.error);
+    }
+    for (const dispatcher of this.workspaceDispatchers.values()) {
+      try { dispatcher.assertNoUpdateBlockingFailure(); } catch (error) { failures.push(error); }
+    }
+    if (failures.length === 1) throw failures[0];
+    if (failures.length) throw new AggregateError(failures, "QUEUE_BACKGROUND_OPERATIONS_FAILED", { cause: failures[0] });
+  }
+
+  /** 关闭仍需观察全部收口错误，并在最终owner消费失败记录。 */
   assertNoFailure(): void {
     const failures: unknown[] = [];
     for (const operation of this.inFlight.values()) if (!operation.running && operation.failure) failures.push(operation.failure.error);
@@ -138,25 +150,35 @@ export class ThreadQueueDispatcher {
     this.cancelScheduledKick(threadId);
     this.clearOrchestrationWakeRequest(threadId);
     let failure = error;
+    let settledQueueFailure = false;
     try {
-      const state = this.ctx.db.threadQueueStates.getState(threadId);
-      if (!state.paused && this.ctx.db.threadMessageQueue.hasActiveByThread(threadId)) {
+      const hasActive = this.ctx.db.threadMessageQueue.hasActiveByThread(threadId);
+      let state = this.ctx.db.threadQueueStates.getState(threadId);
+      if (!state.paused && hasActive) {
         this.ctx.db.threadQueueStates.pause(threadId, this.ctx.db.workspaceId as WorkspaceId, "send_failed");
+        state = this.ctx.db.threadQueueStates.getState(threadId);
       }
+      const failedItem = operation.queueItemId ? this.ctx.db.threadMessageQueue.getById(operation.queueItemId) : null;
+      settledQueueFailure = !hasActive && state.pausedReason === "send_failed" && failedItem?.status === "failed"
+        && failedItem.threadId === threadId && failedItem.workspaceId === this.ctx.db.workspaceId;
     } catch (cleanupError) { failure = new WorkspaceApiRequestFailure([error, cleanupError], { code: "WORKSPACE_API_REQUEST_CLEANUP_FAILED",
       workspaceId: this.ctx.db.workspaceId, requestId: `queue:${threadId}`, method: "queue.dispatch" }); }
     operation.failure = { error: failure };
+    operation.blocksUpdate = true;
     this.inFlight.set(String(threadId), operation);
-    try { this.onBackgroundFailure?.(this.ctx.db.workspaceId as WorkspaceId, threadId, failure); }
-    catch (notificationError) {
+    try {
+      this.onBackgroundFailure?.(this.ctx.db.workspaceId as WorkspaceId, threadId, failure);
+      if (this.onBackgroundFailure && operation.updateFailureRecorded && settledQueueFailure && failure === error
+        && !(error instanceof QueueChangeNotificationError) && !isWorkspaceApiRequestFailure(error)) operation.blocksUpdate = false;
+    } catch (notificationError) {
       operation.failure = { error: new AggregateError([failure, notificationError], "QUEUE_FAILURE_OWNER_NOTIFICATION_FAILED", { cause: failure }) };
       this.inFlight.set(String(threadId), operation);
     }
   }
 
-  /** 后台任务总有已处理结果，隔离通知沿原合同结束，其余失败保留到等待入口。 */
-  private trackBackgroundOperation(threadId: ThreadId, task: Promise<void>, completed?: () => void): void {
-    const operation: QueueOperation = { running: true, promise: Promise.resolve() };
+  /** 后台任务保留队列项归属，隔离通知按原合同结束，其余失败交由等待入口。 */
+  private trackBackgroundOperation(threadId: ThreadId, task: Promise<void>, completed?: () => void, queueItemId?: string): void {
+    const operation: QueueOperation = { running: true, promise: Promise.resolve(), queueItemId };
     this.inFlight.set(String(threadId), operation);
     operation.promise = task.then(async () => {
       this.inFlight.delete(String(threadId));
@@ -167,7 +189,10 @@ export class ThreadQueueDispatcher {
       try {
       await this.withDatabase(() => {
       if (!(error instanceof QueueChangeNotificationError) && !isWorkspaceApiRequestFailure(error)) {
-        try { this.writeLog("error", "queue background task failed", { code: "QUEUE_BACKGROUND_TASK_FAILED", threadId }, { error }); }
+        try {
+          this.writeLog("error", "queue background task failed", { code: "QUEUE_BACKGROUND_TASK_FAILED", threadId }, { error });
+          operation.updateFailureRecorded = true;
+        }
         catch (loggingError) { failure = loggingError; }
       }
       this.retainBackgroundFailure(threadId, operation, failure);
@@ -266,9 +291,10 @@ export class ThreadQueueDispatcher {
     return result.sort((left, right) => String(left.threadId).localeCompare(String(right.threadId)));
   }
 
-  /** 更新冻结后等待所有已受理队列操作收口，仅读取原在途集合。 */
+  /** 报告运行中、待准入及定时队列工作；已收口失败由更新断言单独判定。 */
   hasInFlightWork(): boolean {
-    return this.inFlight.size > 0 || this.persistedOrchestrationWakeRequests.size > 0
+    return this.databaseAdmissions.size > 0 || [...this.inFlight.values()].some(operation => operation.running)
+      || this.persistedOrchestrationWakeRequests.size > 0 || this.scheduledKickTimers.size > 0
       || [...this.workspaceDispatchers.values()].some(dispatcher => dispatcher.hasInFlightWork());
   }
 
@@ -867,7 +893,7 @@ export class ThreadQueueDispatcher {
         return;
       }
       this.scheduleKickIfIdle(threadId);
-    });
+    }, next.id);
   }
 
   /** 模型边界、Role 或输入合同要求 fresh turn 时，不得退化为 active append。 */
@@ -1149,7 +1175,7 @@ export class ThreadQueueDispatcher {
         }
         });
       });
-    this.trackBackgroundOperation(threadId, task);
+    this.trackBackgroundOperation(threadId, task, undefined, queueItemId);
   }
 
   private orchestrationWakeKey(instanceId: OrchestrationId, threadId: ThreadId): string {
@@ -1341,7 +1367,12 @@ export class ThreadQueueDispatcher {
         if (e instanceof QueueChangeNotificationError && e.isolated) return;
         let failure = e;
         if (!isWorkspaceApiRequestFailure(e)) {
-          try { this.writeLog("error", "scheduled queue kick failed", { threadId, attempt }, { error: e }); }
+          try {
+            this.writeLog("error", "scheduled queue kick failed", { threadId, attempt }, { error: e });
+            const operation = { running: false, promise: Promise.resolve(), updateFailureRecorded: true };
+            this.retainBackgroundFailure(threadId, operation, failure);
+            return;
+          }
           catch (loggingError) { failure = loggingError; }
         }
         this.retainBackgroundFailure(threadId, { running: false, promise: Promise.resolve() }, failure);

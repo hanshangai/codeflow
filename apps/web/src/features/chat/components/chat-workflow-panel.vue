@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
-import { ExternalLink, Play, Pause, Square, Check, RotateCcw, FileText, LoaderCircle, Circle, X, Ban, ChevronDown, ChevronUp, EyeOff, Trash2 } from "lucide-vue-next";
+import { ExternalLink, Play, Pause, Square, Check, RotateCcw, FileText, LoaderCircle, Circle, CircleX, X, Ban, ChevronDown, ChevronUp, EyeOff } from "lucide-vue-next";
 import { message } from "ant-design-vue";
 import { handleWorkspaceClientOffline } from "../../../utils/clientOfflineNotice";
 import { getWorkspacePersistenceFailure, handleWorkspacePersistenceFailure } from "../../../utils/workspacePersistenceFailure";
@@ -9,7 +9,7 @@ import { FullscreenExitOutlined, FullscreenOutlined } from "@ant-design/icons-vu
 import type { ChatWorkflowActionInput, ChatWorkflowSnapshot, ChatWorkflowTodo, ChatWorkflowView, NodeExecutionState, OrchestrationId, WorkflowNode, WorkspaceId, ThreadId } from "@codeflowai/shared";
 import { CHAT_WORKFLOW_ACTIVE_STATUSES } from "@codeflowai/shared";
 import { useApiContext } from "../../../composables/useApiContext";
-import { actOnChatWorkflow, deleteChatWorkflow, getChatWorkflow, planChatWorkflowRework } from "../../../api/chatWorkflow";
+import { actOnChatWorkflow, getChatWorkflow, planChatWorkflowRework } from "../../../api/chatWorkflow";
 import { getOrchArtifact, listOrchArtifactFiles } from "../../../api/orchestration";
 import { useOrchestrationStore } from "../../../store/orchestration";
 import { useRequirementAnalysisStore } from "../../../store/requirementAnalysis";
@@ -27,8 +27,10 @@ import { isChatWorkflowCardFoldable, isChatWorkflowCardFolded, visibleChatWorkfl
 import { hideChatWorkflowCard, hiddenWorkflowTaskIds } from "../hiddenWorkflowCards";
 import { isDesktopWorkspace } from "../../../services/desktop";
 import { createBrowserUuid } from "../../../utils/browserUuid";
+import { filterSuperAgentRoleDetails, resolveSuperAgentFailures } from "../../composer/super-agent-float";
 
-const props = defineProps<{ workspaceId: WorkspaceId; threadId: ThreadId; readOnly?: boolean; replyRunning?: boolean }>();
+const props = defineProps<{ workspaceId: WorkspaceId; threadId: ThreadId; readOnly?: boolean; replyRunning?: boolean; focusedTaskId?: string | null; focusedRoleId?: string | null; detailOnly?: boolean; compact?: boolean }>();
+const emit = defineEmits<{ "return-to-chat": [] }>();
 const { ctx } = useApiContext();
 const orch = useOrchestrationStore();
 const analysis = useRequirementAnalysisStore();
@@ -36,7 +38,8 @@ const chat = useChatStore();
 const presence = usePresenceStore();
 const config = useConfigStore();
 const router = useRouter();
-const snapshot = ref<ChatWorkflowSnapshot>({ recommendationEnabled: false, tasks: [] });
+const emptySnapshot: ChatWorkflowSnapshot = { recommendationEnabled: false, tasks: [] };
+const snapshot = computed(() => chat.chatWorkflowSnapshotByThreadId[String(props.threadId)] ?? emptySnapshot);
 const busy = ref(false);
 const error = ref("");
 const feedback = ref<Record<string, string>>({});
@@ -63,28 +66,49 @@ let generation = 0;
 let refreshSequence = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let requestController: AbortController | null = null;
-let pollInFlight = false;
-let pollAgain = false;
+let pollInFlight: Promise<void> | null = null;
+let pollAgainAfterAction: boolean | null = null;
 let failures = 0;
 let failureCode: string | null = null;
+let failedSnapshotOrder: number | null = null;
 let panelActive = true;
 // 运行中节点的耗时按秒递增；常开定时器只用于驱动本面板重渲染。
 const now = ref(Date.now());
 const ticker = setInterval(() => { now.value = Date.now(); }, 1000);
-const tasks = computed(() => snapshot.value.tasks.filter(v => v.task.state !== "superseded"
-  && (v.task.state !== "dismissed" || !v.continuation || ["pending", "sending", "failed"].includes(v.continuation.status))));
+/** 推荐能力已移除：只展示启动中与已关联实例的任务，推荐/已交回会话的旧卡不再渲染。 */
+const tasks = computed(() => snapshot.value.tasks.filter(v => v.task.state === "starting" || v.task.state === "linked"));
 /** 本机已隐藏的卡片 id 集合（localStorage 按会话，刷新与切回会话都仍命中）。 */
 const hiddenTaskIds = computed(() => hiddenWorkflowTaskIds(props.threadId));
 /** 回复期间隐藏卡片；结束后从已加载快照中过滤本机隐藏的卡片。 */
-const visibleTasks = computed(() => props.replyRunning
-  ? []
-  : visibleChatWorkflowCards(tasks.value, hiddenTaskIds.value));
+const visibleTasks = computed(() => {
+  if (props.replyRunning && !props.detailOnly) return [];
+  // 主会话只显示用户可以处理的待办。历史隐藏设置不影响这些操作。
+  if (props.compact) return tasks.value.filter(view => view.todos.length || view.task.rework
+    || (view.status === "completed" && !view.accepted && view.canAccept));
+  if (props.focusedRoleId) return tasks.value.filter(view => view.task.id === props.focusedTaskId);
+  return props.detailOnly ? tasks.value : visibleChatWorkflowCards(tasks.value, hiddenTaskIds.value);
+});
+const roleDetailsByTask = computed(() => new Map(visibleTasks.value.map(view => [view.task.id, filterSuperAgentRoleDetails(view, props.focusedRoleId)])));
+/** 角色详情只在该角色有待办时引导用户回主会话处理。 */
+const hasDrawerTodo = computed(() => props.detailOnly && visibleTasks.value.some(view => {
+  if (!props.focusedRoleId) return view.todos.length > 0;
+  const stages = roleDetailsByTask.value.get(view.task.id)?.stages ?? [];
+  return view.todos.some(todo => stages.some(stage => stage.nodeId === todo.nodeId));
+}));
+/** 主会话关注最近启动的运行，抽屉反馈跟随所选任务和角色。 */
+const visibleFailures = computed(() => {
+  if (props.detailOnly) return visibleTasks.value.flatMap(view => resolveSuperAgentFailures(view, props.focusedRoleId)
+    .map(failure => ({ ...failure, taskId: view.task.id })));
+  if (!props.compact) return [];
+  const latest = [...tasks.value].sort((a, b) => b.task.createdAt - a.task.createdAt)[0];
+  return latest ? resolveSuperAgentFailures(latest).map(failure => ({ ...failure, taskId: latest.task.id })) : [];
+});
 /** 用户手动展开过的卡片 id；默认折叠态完全由判定函数推出，这里只记「点开过」的。 */
 const expandedTaskIds = ref<Set<string>>(new Set());
 /** 该卡是否可折叠成一行摘要（已结束、无待办、无待确认返工）。 */
-function isFoldable(view: ChatWorkflowView): boolean { return isChatWorkflowCardFoldable(view); }
+function isFoldable(view: ChatWorkflowView): boolean { return !props.compact && !props.detailOnly && isChatWorkflowCardFoldable(view); }
 /** 该卡当前是否处于折叠态：可折叠且用户未手动展开。 */
-function isFolded(view: ChatWorkflowView): boolean { return isChatWorkflowCardFolded(view, expandedTaskIds.value); }
+function isFolded(view: ChatWorkflowView): boolean { return !props.compact && !props.detailOnly && isChatWorkflowCardFolded(view, expandedTaskIds.value); }
 /**
  * 切换单卡的展开态。写时复制：轮询只替换 snapshot 引用，按稳定 task.id 索引的集合不受影响。
  * 不清理已失效的 id：后端瞬时返回部分列表时清理会吞掉用户刚点开的展开，会话切换即整体释放。
@@ -99,12 +123,6 @@ function toggleCardExpanded(taskId: string): void {
 function hideCard(taskId: string): void {
   if (props.readOnly) return;
   hideChatWorkflowCard(props.threadId, taskId);
-}
-function continuationMessage(view: ChatWorkflowView): string {
-  if (!view.continuation) return "已选择在当前会话处理，但尚未提交续跑任务。点击下方按钮继续。";
-  if (view.continuation.status === "failed") return `会话续跑发送失败：${view.continuation.failureReason || "请查看会话队列中的失败原因"}`;
-  if (view.continuation.paused) return "已交回当前会话，消息队列已暂停，请在会话队列中继续发送。";
-  return view.continuation.status === "sending" ? "正在当前会话中启动执行。" : "已交回当前会话，等待前序消息完成后执行。";
 }
 const statusLabels: Record<string, string> = { pending: "等待执行", running: "执行中", paused: "已暂停", "waiting-start": "待启动", "waiting-approval": "待审核", "waiting-feedback": "待补充", completed: "执行完成", failed: "执行失败", cancelled: "已终止", queued: "排队中", skipped: "已跳过", ready: "待执行" };
 function label(view: ChatWorkflowView): string {
@@ -203,11 +221,13 @@ function formatActiveDuration(ms: number): string {
 /** 并行分支序号用带圈数字，超出十个时退回 #n，保证再长的分支也能标出归属。 */
 const BRANCH_BADGES = ["①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧", "⑨", "⑩"];
 
+/** 生成当前视图的节点状态与耗时。 */
 function stageItems(view: ChatWorkflowView) {
-  return view.stages.map((stage, index) => {
+  const stages = roleDetailsByTask.value.get(view.task.id)?.stages ?? view.stages;
+  return stages.map((stage, index) => {
     const tone = stageToneOf(stage);
     const statusText = nodeStatusLabel(stage.status);
-    const previous = view.stages[index - 1];
+    const previous = stages[index - 1];
     const branchIndex = typeof stage.parallelBranchIndex === "number" ? stage.parallelBranchIndex : null;
     return {
       ...stage,
@@ -293,25 +313,32 @@ function invalidateCurrentRefresh(): void {
   requestController?.abort();
 }
 
+/** 清除当前会话查询的错误提示及退避状态。 */
+function clearRefreshFailure(): void {
+  error.value = "";
+  failures = 0;
+  failureCode = null;
+  failedSnapshotOrder = null;
+}
+
 /** 当前请求才可回写快照；切换、隐藏或替换请求时取消旧读取。 */
-async function refresh(scope = generation): Promise<void> {
+async function refresh(scope: number): Promise<void> {
   if (scope !== generation) return;
   requestController?.abort();
   const controller = new AbortController();
   requestController = controller;
   const sequence = ++refreshSequence;
+  const snapshotOrder = chat.beginChatWorkflowSnapshotRead();
   try {
     const result = await getChatWorkflow(ctx.value, props.workspaceId, props.threadId, controller.signal);
     if (scope !== generation || sequence !== refreshSequence || controller.signal.aborted) return;
     if (!result.ok) throw createApiResultError(result);
-    snapshot.value = result;
-    chat.setChatWorkflowSnapshot(props.threadId, result);
-    error.value = "";
-    failures = 0;
-    failureCode = null;
+    chat.setChatWorkflowSnapshot(props.threadId, result, snapshotOrder);
+    clearRefreshFailure();
   } catch (cause) {
     if (scope !== generation || sequence !== refreshSequence || controller.signal.aborted) return;
-    if (isCancelledRequestError(cause)) return;
+    if (!chat.isChatWorkflowSnapshotCurrent(props.threadId, snapshotOrder) || isCancelledRequestError(cause)) return;
+    failedSnapshotOrder = snapshotOrder;
     if (handleWorkspacePersistenceFailure(cause, { workspaceId: props.workspaceId, operation: "chat-workflow.refresh" })) {
       failureCode = "CLIENT_DB_LOCK_TIMEOUT";
       error.value = "";
@@ -334,20 +361,33 @@ async function refresh(scope = generation): Promise<void> {
     if (requestController === controller) requestController = null;
   }
 }
-/** 串行查询；通知打断退避，已有请求完成后最多追加一次刷新。 */
-async function poll(scope: number) {
-  if (scope !== generation || document.hidden || !panelActive
-    || failureCode === "CLIENT_UPGRADE_REQUIRED" || getWorkspacePersistenceFailure(props.workspaceId)) return;
-  if (pollInFlight) { pollAgain = true; return; }
+/** 串行核对工作流；操作成功允许重新验证升级状态，详情面板只按需刷新。 */
+async function poll(scope: number, afterAction = false): Promise<void> {
+  if (scope !== generation || getWorkspacePersistenceFailure(props.workspaceId)) return;
+  if (afterAction && failureCode === "CLIENT_UPGRADE_REQUIRED") failureCode = null;
+  if (document.hidden || !panelActive || (props.detailOnly && !afterAction) || failureCode === "CLIENT_UPGRADE_REQUIRED") return;
+  if (pollInFlight) {
+    if (afterAction) invalidateCurrentRefresh();
+    pollAgainAfterAction = afterAction || pollAgainAfterAction === true;
+    return pollInFlight;
+  }
   clearTimeout(timer);
-  pollInFlight = true;
-  await refresh(scope);
-  pollInFlight = false;
-  if (pollAgain) { pollAgain = false; void poll(generation); return; }
-  if (scope !== generation) return;
-  clearTimeout(timer);
-  const delay = chatWorkflowPollDelay({ visible: panelActive && !document.hidden, snapshot: snapshot.value, errorCode: failureCode, failures });
-  if (delay !== null) timer = setTimeout(() => void poll(scope), delay);
+  pollInFlight = (async () => {
+    try {
+      await refresh(scope);
+    } finally {
+      pollInFlight = null;
+    }
+    if (pollAgainAfterAction !== null) {
+      const queuedAfterAction = pollAgainAfterAction;
+      pollAgainAfterAction = null;
+      return poll(generation, queuedAfterAction);
+    }
+    if (scope !== generation || props.detailOnly || getWorkspacePersistenceFailure(props.workspaceId)) return;
+    const delay = chatWorkflowPollDelay({ visible: panelActive && !document.hidden, snapshot: snapshot.value, errorCode: failureCode, failures });
+    if (delay !== null) timer = setTimeout(() => void poll(scope), delay);
+  })();
+  return pollInFlight;
 }
 // 故障期间停掉后台轮询；只有统一健康检查解除后才重新读取真实状态。
 watch(() => Boolean(getWorkspacePersistenceFailure(props.workspaceId)), blocked => {
@@ -368,16 +408,31 @@ watch(() => [config.connectionStatus, presence.clientForWorkspace(props.workspac
     failures = 0; failureCode = null; invalidateCurrentRefresh(); void poll(generation);
   }
 });
-watch(() => [props.replyRunning, chat.threadWorkflowByThreadId[String(props.threadId)]], () => void poll(generation));
+watch([() => props.replyRunning, () => chat.threadWorkflowByThreadId[String(props.threadId)]], () => void poll(generation));
+// 同一会话收到新快照时，清除较早查询的失败；切换实例时隔离启动前已发出的查询。
+watch([
+  () => props.threadId,
+  () => snapshot.value.tasks[0]?.task.instanceId,
+  () => chat.chatWorkflowSnapshotOrderByThreadId[String(props.threadId)],
+], ([threadId, instanceId], [previousThreadId, previousInstanceId]) => {
+  if (threadId !== previousThreadId) return;
+  const recovered = failedSnapshotOrder !== null && !chat.isChatWorkflowSnapshotCurrent(threadId, failedSnapshotOrder);
+  if (recovered) clearRefreshFailure();
+  if (instanceId !== previousInstanceId) {
+    invalidateCurrentRefresh();
+    void poll(generation);
+  } else if (recovered && !pollInFlight) {
+    void poll(generation);
+  }
+});
 watch(() => [props.workspaceId, props.threadId], () => {
   generation++;
+  pollAgainAfterAction = null;
   stageDetail.value = null;
   invalidateCurrentRefresh();
-  failures = 0; failureCode = null;
+  clearRefreshFailure();
   busy.value = false;
   clearTimeout(timer);
-  snapshot.value = { recommendationEnabled: false, tasks: [] };
-  chat.setChatWorkflowSnapshot(props.threadId, snapshot.value);
   feedback.value = {}; branches.value = {}; reworkTask.value = null;
   // :key="thread.id" 重挂载已覆盖大部分场景，这处兜底 key 未变而 threadId 变的情况。
   expandedTaskIds.value = new Set();
@@ -393,23 +448,31 @@ watch(() => [config.localRuntimeReady, config.desktopClient?.connectedAt], (curr
 onMounted(() => document.addEventListener("visibilitychange", onVisibilityChanged));
 onActivated(() => { panelActive = true; void poll(generation); });
 onDeactivated(() => { panelActive = false; stageDetail.value = null; clearTimeout(timer); requestController?.abort(); });
-onUnmounted(() => { generation++; requestController?.abort(); clearTimeout(timer); clearInterval(ticker); document.removeEventListener("visibilitychange", onVisibilityChanged); });
+onUnmounted(() => {
+  panelActive = false;
+  generation++;
+  pollAgainAfterAction = null;
+  invalidateCurrentRefresh();
+  clearTimeout(timer);
+  clearInterval(ticker);
+  document.removeEventListener("visibilitychange", onVisibilityChanged);
+});
 
 /** 提交流程动作并刷新状态；失败后释放 busy，允许用户重试。 */
 async function action(view: ChatWorkflowView, actionName: ChatWorkflowActionInput["action"], extras: Partial<ChatWorkflowActionInput> = {}) {
-  if (busy.value || props.readOnly || props.replyRunning) return;
+  if (busy.value || props.readOnly || props.replyRunning || props.focusedRoleId) return;
   busy.value = true;
   const scope = generation;
   try {
     const result = await actOnChatWorkflow(ctx.value, { workspaceId: props.workspaceId, threadId: props.threadId, taskId: view.task.id, requestId: createBrowserUuid(), expectedVersion: view.task.version, resultVersion: view.resultVersion ?? undefined, action: actionName, ...extras });
     if (!result.ok) throw createApiResultError(result);
-    await refresh(scope);
+    await poll(scope, true);
   } catch (cause) {
     if (scope === generation) {
       if (handleWorkspaceClientOffline(cause, { scope: "chat-workflow.action", workspaceId: props.workspaceId, threadId: props.threadId })) return;
       if (handleWorkspacePersistenceFailure(cause, { workspaceId: props.workspaceId, operation: "chat-workflow.action" })) return;
       message.error(cause instanceof Error ? cause.message : String(cause));
-      await refresh(scope);
+      await poll(scope);
     }
   }
   finally { if (scope === generation) busy.value = false; }
@@ -419,25 +482,6 @@ function todoActionPayload(todo: ChatWorkflowTodo) {
   return { nodeId: todo.nodeId, nodeVersion: todo.version, feedback: feedback.value[todo.nodeId], targetNodeId: branches.value[todo.nodeId] };
 }
 
-/** 硬删未启动的推荐卡：不可恢复，成功后刷新面板让卡片在所有端消失；失败也刷新以免界面停在过期态。 */
-async function removeCard(view: ChatWorkflowView): Promise<void> {
-  if (busy.value || props.readOnly) return;
-  busy.value = true;
-  const scope = generation;
-  try {
-    const result = await deleteChatWorkflow(ctx.value, { workspaceId: props.workspaceId, threadId: props.threadId, taskId: view.task.id, expectedVersion: view.task.version, requestId: createBrowserUuid() });
-    if (!result.ok) throw createApiResultError(result);
-    await refresh(scope);
-  } catch (cause) {
-    if (scope === generation) {
-      if (handleWorkspaceClientOffline(cause, { scope: "chat-workflow.remove-card", workspaceId: props.workspaceId, threadId: props.threadId })) return;
-      if (handleWorkspacePersistenceFailure(cause, { workspaceId: props.workspaceId, operation: "chat-workflow.remove-card" })) return;
-      message.error(cause instanceof Error ? cause.message : String(cause));
-      await refresh(scope);
-    }
-  }
-  finally { if (scope === generation) busy.value = false; }
-}
 /** 等待编排工作区首屏需求列表加载完成，避免列表刷新把刚落下的选择清掉。 */
 async function waitForOrchestrationIntakesReady(timeoutMs = 10_000): Promise<void> {
   await nextTick();
@@ -517,27 +561,44 @@ function startRework(view: ChatWorkflowView) {
   reworkTask.value = view; reworkReason.value = "";
   reworkNode.value = view.task.workflow.nodes.find(n => n.type === "role")?.id ?? "";
 }
+/** 提交返工方案后核对当前会话，切换会话时不接受旧回包。 */
 async function prepareRework() {
-  if (!reworkTask.value || !reworkReason.value.trim()) return;
+  if (busy.value || !reworkTask.value || !reworkReason.value.trim()) return;
   busy.value = true;
+  const scope = generation;
   try {
     const result = await planChatWorkflowRework(ctx.value, { workspaceId: props.workspaceId, threadId: props.threadId, taskId: reworkTask.value.task.id, nodeId: reworkNode.value, reason: reworkReason.value });
+    if (scope !== generation) return;
     if (!result.ok) throw createApiResultError(result);
     reworkTask.value = null;
-    await refresh();
+    await poll(scope, true);
   } catch (cause) {
+    if (scope !== generation) return;
     if (handleWorkspaceClientOffline(cause, { scope: "chat-workflow.rework", workspaceId: props.workspaceId, threadId: props.threadId })) return;
     if (handleWorkspacePersistenceFailure(cause, { workspaceId: props.workspaceId, operation: "chat-workflow.rework" })) return;
     message.error(cause instanceof Error ? cause.message : String(cause));
   }
-  finally { busy.value = false; }
+  finally { if (scope === generation) busy.value = false; }
 }
 </script>
 
 <template>
-  <section v-if="visibleTasks.length || error" class="chat-workflow" aria-label="会话工作流">
+  <a-empty v-if="props.detailOnly && !visibleTasks.length" description="尚无该角色的执行记录" />
+  <section v-if="visibleTasks.length || visibleFailures.length || error" class="chat-workflow" aria-label="会话工作流">
     <a-alert v-if="error" type="warning" :message="error" show-icon />
-    <article v-for="view in visibleTasks" :key="view.task.id" class="chat-workflow__task">
+    <a-button v-if="hasDrawerTodo" size="small" type="link" @click="emit('return-to-chat')">
+      返回主会话处理
+    </a-button>
+    <details v-for="failure in visibleFailures" :key="`${failure.taskId}:${failure.nodeId}`" class="chat-workflow__failure">
+      <summary>
+        <CircleX :size="16" class="chat-workflow__failure-icon" aria-hidden="true" />
+        <strong>{{ failure.label }}执行失败</strong>
+        <span v-if="failure.reason === 'CLIENT_DB_LEGACY_ACCESS_REQUIRED'" class="chat-workflow__failure-meta">本地数据访问失败</span>
+        <span class="chat-workflow__failure-toggle">详情 <ChevronDown :size="12" aria-hidden="true" /></span>
+      </summary>
+      <div class="chat-workflow__failure-detail">{{ failure.reason }}</div>
+    </details>
+    <article v-for="view in visibleTasks" :key="view.task.id" :class="{ 'chat-workflow__task': !props.compact }">
       <!-- 已结束且无人工信号的卡收成一行摘要，可展开回看完整卡片、也可仅在本机隐藏。 -->
       <div v-if="isFolded(view)" class="chat-workflow__summary">
         <a-tag :color="labelColor(view)">{{ label(view) }}</a-tag>
@@ -547,32 +608,18 @@ async function prepareRework() {
         <a-popconfirm v-if="!readOnly" title="仅在本机隐藏此工作流卡片？需求编排工作区中的记录不受影响。" @confirm="hideCard(view.task.id)"><a-button size="small" :disabled="busy" data-analytics-event="chat_workflow_panel_hide_card"><EyeOff :size="14" />隐藏</a-button></a-popconfirm>
       </div>
       <template v-else>
-      <div class="chat-workflow__title"><strong>{{ view.task.title }}</strong><a-button v-if="isFoldable(view)" size="small" aria-expanded="true" @click="toggleCardExpanded(view.task.id)" data-analytics-event="chat_workflow_panel_toggle_card_expanded"><ChevronUp :size="14" />收起</a-button></div>
-      <div class="chat-workflow__meta">{{ view.task.workflow.name }}</div>
-      <template v-if="view.task.state === 'dismissed'">
-        <a-alert :type="view.continuation?.status === 'failed' ? 'error' : 'info'" :message="continuationMessage(view)" show-icon />
-        <div class="chat-workflow__actions">
-          <a-button v-if="!view.continuation || (view.continuation.status === 'pending' && !view.continuation.paused)" :disabled="readOnly || busy" @click="action(view, 'dismiss')" data-analytics-event="chat_workflow_panel_action_dismiss">继续在会话处理</a-button>
-          <!-- 删除仅限发起人（canAccept 即 actorUserId === 发起人），共享会话里的旁观者可无条件读卡但删不动。 -->
-          <a-popconfirm v-if="!readOnly && view.canAccept" title="删除此工作流卡片？删除后不可恢复，关联的需求与提案一并删除。" @confirm="removeCard(view)"><a-button size="small" danger :disabled="busy" data-analytics-event="chat_workflow_panel_delete_card"><Trash2 :size="14" />删除</a-button></a-popconfirm>
-        </div>
-      </template>
-      <template v-else-if="view.task.state === 'recommended'">
-        <p>{{ view.task.rationale }}</p><p>{{ view.task.goal }}</p>
-        <ul><li v-for="criterion in view.task.acceptanceCriteria" :key="criterion">{{ criterion }}</li></ul>
-        <div class="chat-workflow__stages" :class="{ 'chat-workflow__stages--preview': !view.task.instanceId }"><template v-for="(stage, index) in stageItems(view)" :key="stage.nodeId"><span v-if="index > 0" class="chat-workflow__arrow" :class="{ 'chat-workflow__arrow--done': stage.arrowDone, 'chat-workflow__arrow--parallel': stage.parallelLink }" aria-hidden="true"></span><a-tooltip :title="stage.title" placement="bottom"><button type="button" class="chat-workflow__stage" :class="[`chat-workflow__stage--${stage.tone}`, { 'chat-workflow__stage--terminal': stage.terminal, 'chat-workflow__stage--alert': Boolean(stage.error) }]" @click="openStageDetail(view, stage)" data-analytics-event="chat_workflow_panel_open_stage_detail"><span class="chat-workflow__stage-head"><Check v-if="stage.tone === 'done'" :size="12" /><X v-else-if="stage.tone === 'failed'" :size="12" /><Ban v-else-if="stage.tone === 'cancelled'" :size="12" /><LoaderCircle v-else-if="stage.spinning" class="chat-workflow__spinner" :size="12" /><Circle v-else :size="12" /><span v-if="stage.branchBadge" class="chat-workflow__stage-branch">{{ stage.branchBadge }}</span><span class="chat-workflow__stage-label">{{ stage.label }}</span></span><span class="chat-workflow__stage-status">{{ stage.statusLine }}</span></button></a-tooltip></template></div>
-        <div class="chat-workflow__actions"><a-tag :color="labelColor(view)">{{ label(view) }}</a-tag><a-button type="primary" :disabled="readOnly || busy" @click="action(view, 'start')" data-analytics-event="chat_workflow_panel_action_start"><Play :size="14" />确认使用并启动</a-button><a-button :disabled="readOnly || busy" @click="action(view, 'dismiss')" data-analytics-event="chat_workflow_panel_action_dismiss">本次直接在会话处理</a-button><a-popconfirm v-if="!readOnly && view.canAccept" title="删除此工作流卡片？删除后不可恢复，关联的需求与提案一并删除。" @confirm="removeCard(view)"><a-button size="small" danger :disabled="busy" data-analytics-event="chat_workflow_panel_delete_card"><Trash2 :size="14" />删除</a-button></a-popconfirm></div>
-      </template>
-      <template v-else>
-        <div class="chat-workflow__stages"><template v-for="(stage, index) in stageItems(view)" :key="stage.nodeId"><span v-if="index > 0" class="chat-workflow__arrow" :class="{ 'chat-workflow__arrow--done': stage.arrowDone, 'chat-workflow__arrow--parallel': stage.parallelLink }" aria-hidden="true"></span><a-tooltip :title="stage.title" placement="bottom"><button type="button" class="chat-workflow__stage" :class="[`chat-workflow__stage--${stage.tone}`, { 'chat-workflow__stage--terminal': stage.terminal, 'chat-workflow__stage--alert': Boolean(stage.error) }]" @click="openStageDetail(view, stage)" data-analytics-event="chat_workflow_panel_open_stage_detail"><span class="chat-workflow__stage-head"><Check v-if="stage.tone === 'done'" :size="12" /><X v-else-if="stage.tone === 'failed'" :size="12" /><Ban v-else-if="stage.tone === 'cancelled'" :size="12" /><LoaderCircle v-else-if="stage.spinning" class="chat-workflow__spinner" :size="12" /><Circle v-else :size="12" /><span v-if="stage.branchBadge" class="chat-workflow__stage-branch">{{ stage.branchBadge }}</span><span class="chat-workflow__stage-label">{{ stage.label }}</span></span><span class="chat-workflow__stage-status">{{ stage.statusLine }}</span></button></a-tooltip></template></div>
-        <div class="chat-workflow__actions">
+      <div v-if="!props.compact" class="chat-workflow__title"><strong>{{ view.task.title }}</strong><a-button v-if="isFoldable(view)" size="small" aria-expanded="true" @click="toggleCardExpanded(view.task.id)" data-analytics-event="chat_workflow_panel_toggle_card_expanded"><ChevronUp :size="14" />收起</a-button></div>
+      <div v-if="props.detailOnly" class="chat-workflow__meta">{{ props.focusedRoleId ? view.task.workflow.name + " · 角色详情" : view.task.workflow.name }}</div>
+      <template>
+        <div v-if="!props.compact" class="chat-workflow__stages"><template v-for="(stage, index) in stageItems(view)" :key="stage.nodeId"><span v-if="index > 0" class="chat-workflow__arrow" :class="{ 'chat-workflow__arrow--done': stage.arrowDone, 'chat-workflow__arrow--parallel': stage.parallelLink }" aria-hidden="true"></span><a-tooltip :title="stage.title" placement="bottom"><button type="button" class="chat-workflow__stage" :class="[`chat-workflow__stage--${stage.tone}`, { 'chat-workflow__stage--terminal': stage.terminal, 'chat-workflow__stage--alert': Boolean(stage.error) }]" @click="openStageDetail(view, stage)" data-analytics-event="chat_workflow_panel_open_stage_detail"><span class="chat-workflow__stage-head"><Check v-if="stage.tone === 'done'" :size="12" /><X v-else-if="stage.tone === 'failed'" :size="12" /><Ban v-else-if="stage.tone === 'cancelled'" :size="12" /><LoaderCircle v-else-if="stage.spinning" class="chat-workflow__spinner" :size="12" /><Circle v-else :size="12" /><span v-if="stage.branchBadge" class="chat-workflow__stage-branch">{{ stage.branchBadge }}</span><span class="chat-workflow__stage-label">{{ stage.label }}</span></span><span class="chat-workflow__stage-status">{{ stage.statusLine }}</span></button></a-tooltip></template></div>
+        <div v-if="!props.compact" class="chat-workflow__actions">
           <a-tag :color="labelColor(view)">{{ label(view) }}</a-tag>
-          <a-button size="small" @click="openDetails(view)" data-analytics-event="chat_workflow_panel_open_details"><ExternalLink :size="14" />执行详情</a-button>
-          <a-button v-if="view.status === 'paused'" size="small" :disabled="readOnly || busy" @click="action(view, 'resume')" data-analytics-event="chat_workflow_panel_action_resume"><Play :size="14" />恢复流程</a-button>
-          <a-button v-else-if="isActive(view)" size="small" :disabled="readOnly || busy" @click="action(view, 'pause')" data-analytics-event="chat_workflow_panel_action_pause"><Pause :size="14" />暂停流程</a-button>
-          <a-popconfirm v-if="isActive(view)" title="终止此工作流？已产生的结果将保留。" @confirm="action(view, 'cancel')"><a-button size="small" danger :disabled="readOnly || busy" data-analytics-event="chat_workflow_panel_action_cancel"><Square :size="14" />终止流程</a-button></a-popconfirm>
+          <a-button v-if="!props.focusedRoleId" size="small" @click="openDetails(view)" data-analytics-event="chat_workflow_panel_open_details"><ExternalLink :size="14" />执行详情</a-button>
+          <a-button v-if="!props.focusedRoleId && view.status === 'paused'" size="small" :disabled="readOnly || busy || replyRunning" @click="action(view, 'resume')" data-analytics-event="chat_workflow_panel_action_resume"><Play :size="14" />恢复流程</a-button>
+          <a-button v-else-if="!props.focusedRoleId && isActive(view)" size="small" :disabled="readOnly || busy || replyRunning" @click="action(view, 'pause')" data-analytics-event="chat_workflow_panel_action_pause"><Pause :size="14" />暂停流程</a-button>
+          <a-popconfirm v-if="!props.focusedRoleId && isActive(view)" title="终止此工作流？已产生的结果将保留。" @confirm="action(view, 'cancel')"><a-button size="small" danger :disabled="readOnly || busy || replyRunning" data-analytics-event="chat_workflow_panel_action_cancel"><Square :size="14" />终止流程</a-button></a-popconfirm>
         </div>
-        <div v-for="todo in view.todos" :key="`${todo.nodeId}:${todo.version}`" class="chat-workflow__todo">
+        <div v-for="todo in props.detailOnly ? [] : view.todos" :key="`${todo.nodeId}:${todo.version}`" class="chat-workflow__todo">
           <strong>{{ todo.label }} · {{ statusLabels[todo.status] }}</strong><p>{{ todo.question }}</p><pre v-if="todo.summary">{{ todo.summary }}</pre>
           <template v-if="isComposerInput(view, todo)">
             <p class="chat-workflow__todo-hint">请在下方会话框输入补充说明并发送</p>
@@ -582,18 +629,21 @@ async function prepareRework() {
             <p v-if="isComposerApproval(view, todo)" class="chat-workflow__todo-hint">可在下方会话框输入「审核通过：审核意见」提交；要打回重跑请点「提出修改」</p>
             <a-textarea v-else v-model:value="feedback[todo.nodeId]" placeholder="审核意见或补充内容" :rows="2" :disabled="readOnly || busy" />
             <a-select v-if="todo.actions.some(a => a.action === 'choose_branch')" v-model:value="branches[todo.nodeId]" placeholder="选择分支" :options="todo.branches.map(b => ({ label: b.label, value: b.nodeId }))" :disabled="readOnly || busy" />
-            <div class="chat-workflow__actions"><template v-for="choice in todo.actions" :key="choice.action"><a-tooltip :title="choice.effect"><a-popconfirm v-if="choice.action === 'override'" title="确认忽略门禁并通过该节点？后续流程可能因缺少可靠结果而失败。" ok-text="确认忽略门禁" cancel-text="取消" @confirm="action(view, 'feedback', { ...todoActionPayload(todo), feedbackAction: choice.action })"><a-button danger :disabled="readOnly || busy" data-analytics-event="chat_workflow_panel_action_override"><Check :size="14" />{{ choice.label }}</a-button></a-popconfirm><a-button v-else :disabled="readOnly || busy" @click="action(view, 'feedback', { ...todoActionPayload(todo), feedbackAction: choice.action })" data-analytics-event="chat_workflow_panel_action_feedback"><Check :size="14" />{{ choice.label }}</a-button></a-tooltip></template><a-button :disabled="readOnly || busy" @click="startRework(view)" data-analytics-event="chat_workflow_panel_start_rework"><RotateCcw :size="14" />提出修改</a-button></div>
+            <div class="chat-workflow__actions"><template v-for="choice in todo.actions" :key="choice.action"><a-tooltip :title="choice.effect"><a-popconfirm v-if="choice.action === 'override'" title="确认忽略门禁并通过该节点？后续流程可能因缺少可靠结果而失败。" ok-text="确认忽略门禁" cancel-text="取消" @confirm="action(view, 'feedback', { ...todoActionPayload(todo), feedbackAction: choice.action })"><a-button danger :disabled="readOnly || busy" data-analytics-event="chat_workflow_panel_action_override"><Check :size="14" />{{ choice.label }}</a-button></a-popconfirm><a-button v-else :type="choice.action === 'approve' ? 'primary' : 'default'" :disabled="readOnly || busy" @click="action(view, 'feedback', { ...todoActionPayload(todo), feedbackAction: choice.action })" data-analytics-event="chat_workflow_panel_action_feedback"><Check :size="14" />{{ choice.label }}</a-button></a-tooltip></template><a-button :disabled="readOnly || busy" @click="startRework(view)" data-analytics-event="chat_workflow_panel_start_rework"><RotateCcw :size="14" />提出修改</a-button></div>
           </template>
         </div>
-        <div v-if="view.artifacts.length" class="chat-workflow__artifacts"><a-button v-for="artifact in latestArtifacts(view.artifacts)" :key="artifact.id" type="link" @click="openArtifact(artifact.id, artifact.title)" data-analytics-event="chat_workflow_panel_open_artifact"><FileText :size="14" />{{ artifact.title }}</a-button></div>
-        <template v-if="view.status === 'completed' || view.status === 'failed' || view.status === 'cancelled'">
+        <div v-for="artifact in props.compact ? [] : latestArtifacts(roleDetailsByTask.get(view.task.id)?.artifacts ?? [])" :key="artifact.id" class="chat-workflow__artifacts">
+          <a-button type="link" @click="openArtifact(artifact.id, artifact.title)" data-analytics-event="chat_workflow_panel_open_artifact"><FileText :size="14" />{{ artifact.title }}</a-button>
+          <p v-if="artifact.summary">{{ artifact.summary }}</p>
+        </div>
+        <template v-if="!props.focusedRoleId && (!props.compact && ['completed', 'failed', 'cancelled'].includes(view.status ?? '')
+          || props.compact && view.status === 'completed' && !view.accepted && view.canAccept)">
           <ul><li v-for="criterion in view.acceptance" :key="criterion.text">{{ criterion.status === 'passed' ? '通过' : criterion.status === 'failed' ? '未通过' : '未验证' }}：{{ criterion.text }}<span v-if="criterion.evidence"> · {{ criterion.evidence }}</span></li></ul>
-          <p v-if="!view.checks.length">暂无验证记录</p>
-          <ul v-else><li v-for="check in view.checks" :key="`${check.nodeId}:${check.criterion}`">{{ check.passed ? '通过' : '未通过' }}：{{ check.message || check.criterion }}</li></ul>
-          <div class="chat-workflow__actions"><a-button v-if="view.status === 'completed' && !view.accepted" type="primary" :disabled="readOnly || busy || !view.canAccept" @click="action(view, 'accept')" data-analytics-event="chat_workflow_panel_action_accept"><Check :size="14" />最终验收通过</a-button><a-button :disabled="readOnly || busy" @click="startRework(view)" data-analytics-event="chat_workflow_panel_start_rework"><RotateCcw :size="14" />提出修改</a-button></div>
+          <div class="chat-workflow__actions"><a-button v-if="view.status === 'completed' && !view.accepted" type="primary" :disabled="readOnly || busy || replyRunning || !view.canAccept" @click="action(view, 'accept')" data-analytics-event="chat_workflow_panel_action_accept"><Check :size="14" />最终验收通过</a-button><a-button :disabled="readOnly || busy" @click="startRework(view)" data-analytics-event="chat_workflow_panel_start_rework"><RotateCcw :size="14" />提出修改</a-button></div>
         </template>
-        <div v-if="view.task.rework" class="chat-workflow__todo"><strong>待确认返工</strong><p>{{ view.task.rework.reason }}</p><p>影响阶段：{{ view.task.rework.affectedNodeIds.map(id => view.stages.find(s => s.nodeId === id)?.label ?? id).join(' / ') }}</p><a-button :disabled="readOnly || busy || view.resultVersion !== view.task.rework.resultVersion" @click="action(view, 'confirm_rework')" data-analytics-event="chat_workflow_panel_action_confirm_rework"><RotateCcw :size="14" />确认返工</a-button></div>
-        <details v-if="view.updates.length" class="chat-workflow__history"><summary>执行记录</summary><div v-for="update in view.updates" :key="update.id"><time>{{ new Date(update.createdAt).toLocaleTimeString() }}</time> {{ update.text }}</div></details>
+        <div v-if="!props.detailOnly && view.task.rework" class="chat-workflow__todo"><strong>待确认返工</strong><p>{{ view.task.rework.reason }}</p><p>影响阶段：{{ view.task.rework.affectedNodeIds.map(id => view.stages.find(s => s.nodeId === id)?.label ?? id).join(' / ') }}</p><a-button :disabled="readOnly || busy || view.resultVersion !== view.task.rework.resultVersion" @click="action(view, 'confirm_rework')" data-analytics-event="chat_workflow_panel_action_confirm_rework"><RotateCcw :size="14" />确认返工</a-button></div>
+        <ul v-if="!props.compact && roleDetailsByTask.get(view.task.id)?.checks.length"><li v-for="check in roleDetailsByTask.get(view.task.id)?.checks" :key="`${check.nodeId}:${check.criterion}`">{{ check.passed ? "通过" : "未通过" }}：{{ check.message || check.criterion }}</li></ul>
+        <details v-if="!props.compact && roleDetailsByTask.get(view.task.id)?.updates.length" class="chat-workflow__history" :open="props.detailOnly || undefined"><summary>执行记录</summary><div v-for="update in roleDetailsByTask.get(view.task.id)?.updates" :key="update.id"><time>{{ new Date(update.createdAt).toLocaleTimeString() }}</time> {{ update.text }}</div></details>
       </template>
       </template>
     </article>
@@ -663,6 +713,14 @@ async function prepareRework() {
 /* 左缩进与消息内容列对齐：消息行是「头像 + 行内间距」再放内容，卡片没有头像，需要补同样的偏移。
    取值跟随 apps/web/src/styles/messages.css 的 .msg-row gap 与 .msg-avatar width，改动需同步。 */
 .chat-workflow { min-width: 0; margin: 12px 0 12px 38px; font-size: 13px; }
+.chat-workflow__failure { color: var(--app-text); overflow-wrap: anywhere; }
+.chat-workflow__failure > summary { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; padding: 5px 0; cursor: pointer; }
+.chat-workflow__failure > summary::-webkit-details-marker { display: none; }
+.chat-workflow__failure-icon { flex: none; color: var(--app-danger); }
+.chat-workflow__failure-meta, .chat-workflow__failure-toggle, .chat-workflow__failure-detail { color: var(--app-muted); }
+.chat-workflow__failure-toggle { display: inline-flex; align-items: center; gap: 2px; font-size: 12px; }
+.chat-workflow__failure[open] .chat-workflow__failure-toggle svg { transform: rotate(180deg); }
+.chat-workflow__failure-detail { padding: 2px 0 6px 24px; font-size: 12px; white-space: pre-wrap; }
 .chat-workflow__title, .chat-workflow__actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .chat-workflow__task { border: 1px solid var(--border-color, #d9d9d9); border-radius: 6px; padding: 12px; margin-top: 10px; overflow-wrap: anywhere; }
 .chat-workflow__title { justify-content: space-between; }

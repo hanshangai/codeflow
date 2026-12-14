@@ -76,6 +76,8 @@ import type {
 } from "@codeflowai/shared";
 import {
   ORCH_ASSET_GROUP_TYPES,
+  ROLE_AVATAR_CHOICES,
+  isRoleAvatarChoice,
   getEnabledRoleExecutionEngines,
   isAssigneeTemplateStatus,
   isRoleExecutionEngineEnabled,
@@ -712,6 +714,24 @@ export function handleOrchRolesList(ctx: ApiHandlerContext, req: ApiRequestMessa
   if (!ctx.workspaces.has(workspaceId)) return notFoundWs(ctx, req, workspaceId);
 
   const roles = ctx.db.orchRoles.listByWorkspace(workspaceId);
+  // 为缺失/旧格式头像的角色持久化分配互不重复的卡通头像；不改 updated_at，保持列表顺序。
+  const missingAvatar = roles.filter(role => !isRoleAvatarChoice(role.avatar));
+  if (missingAvatar.length) {
+    const usedAvatars = new Set(roles.map(role => String(role.avatar ?? "").trim()).filter(isRoleAvatarChoice));
+    for (const role of missingAvatar) {
+      const avatar = ROLE_AVATAR_CHOICES.find(choice => !usedAvatars.has(choice));
+      if (!avatar) break;
+      usedAvatars.add(avatar);
+      role.avatar = avatar;
+    }
+    const assigned = missingAvatar.filter(role => isRoleAvatarChoice(role.avatar));
+    if (assigned.length) {
+      ctx.db.db.transaction(() => {
+        const update = ctx.db.db.prepare("UPDATE orch_roles SET definition_json = ? WHERE id = ?");
+        for (const role of assigned) update.run(JSON.stringify(role), String(role.id));
+      })();
+    }
+  }
   if (roles.some(role => role.kind === "builtin")) {
     const workflow = ctx.db.orchWorkflows.listByWorkspace(workspaceId).find(isUnifiedDevelopmentWorkflow);
     if (workflow) {
@@ -745,8 +765,17 @@ export function handleOrchRolesUpsert(ctx: ApiHandlerContext, req: ApiRequestMes
   }
   if (rejectBuiltinAssetUpsert(ctx, req, existing, roleInput.kind, "内置角色")) return;
 
+  // 缺少头像时分配一个当前工作区未使用的卡通头像；显式选择保持不变。
+  const existingRoles = ctx.db.orchRoles.listByWorkspace(workspaceId);
+  const usedAvatars = new Set(existingRoles
+    .filter(role => String(role.id) !== String(roleInput.id ?? ""))
+    .map(role => String(role.avatar ?? "").trim())
+    .filter(isRoleAvatarChoice));
+  const requestedAvatar = isRoleAvatarChoice(roleInput.avatar) ? String(roleInput.avatar).trim() : "";
+  const existingAvatar = isRoleAvatarChoice(existing?.avatar) ? String(existing?.avatar).trim() : "";
   const role = ctx.db.orchRoles.upsert({
     ...roleInput,
+    avatar: requestedAvatar || existingAvatar || ROLE_AVATAR_CHOICES.find(choice => !usedAvatars.has(choice)) || null,
     workspaceId,
     executionConfig: normalizeRoleExecutionConfig(roleInput.executionConfig, roleInput.executionConfig?.preferredEngine ?? "codex"),
   });

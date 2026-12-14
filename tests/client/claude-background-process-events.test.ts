@@ -1,10 +1,65 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { applyEngineEventToConversation, createConversationState, type ConversationEventEnvelope, type ThreadId } from "@codeflowai/shared";
 
 import { applyClaudeStreamLine, createClaudeStreamProcessorState } from "../../apps/desktop/client/src/engines/claude/claudeStreamProcessor.ts";
 import { AssistantLifecycleTracker } from "../../apps/desktop/client/src/engines/assistantLifecycle.ts";
 import { createToolState } from "../../apps/desktop/client/src/engines/claude/claudeTools.ts";
 import { ClaudeStdinLifecycle } from "../../apps/desktop/client/src/engines/claude/claudeStdinLifecycle.ts";
+
+for (const scenario of [
+  { outcome: "completed", status: "completed", result: "service ready", output: /service ready/u },
+  { outcome: "failed", status: "failed", result: "ready timeout", output: /ready timeout/u },
+  { outcome: "empty failure", status: "failed", result: "", output: /tool_result\.is_error/u },
+  { outcome: "cancelled", status: "failed", result: null, output: /300s[\s\S]*轮次已异常结束/u },
+]) test(`Claude 托管进程的进度与终态使用同一张卡片 (${scenario.outcome})`, () => {
+  const tool = createToolState();
+  const state = createClaudeStreamProcessorState();
+  const assistantLifecycle = new AssistantLifecycleTracker();
+  const toolName = "mcp__codeflow__manageBackgroundService";
+  const toolUseId = "call_00_desktop_local";
+  const conversation = createConversationState("thread" as ThreadId);
+  let seq = 0;
+  const envelope = { schema: 1, ts: Date.now(), engine: "claude", workspaceId: "test:ws", threadId: "thread" } as const;
+  applyEngineEventToConversation(conversation, {
+    ...envelope, seq: ++seq, type: "turn.started", payload: { turnId: "turn" },
+  } as ConversationEventEnvelope);
+  const updates: string[] = [];
+  for (const parsed of [
+    { type: "assistant", message: { id: "msg-start", content: [{ type: "tool_use", id: toolUseId, name: toolName, input: { action: "ensure" } }] } },
+    ...Array.from({ length: 10 }, (_, index) => ({
+      type: "tool_progress", tool_use_id: `${toolUseId}-heartbeat-${index}`, tool_name: toolName,
+      heartbeat: true, elapsed_time_seconds: (index + 1) * 30,
+    })),
+    { type: "tool_progress", tool_use_id: "unknown-heartbeat-0", tool_name: toolName, heartbeat: true, elapsed_time_seconds: 30 },
+    ...(scenario.result === null ? [] : [
+      { type: "user", message: { content: [{ type: "tool_result", tool_use_id: toolUseId, content: scenario.result, is_error: scenario.status === "failed" }] } },
+      { type: "tool_progress", tool_use_id: `${toolUseId}-heartbeat-10`, tool_name: toolName, heartbeat: true, elapsed_time_seconds: 330 },
+    ]),
+  ]) applyClaudeStreamLine({
+    line: "", parsed, workspacePath: "Z:/test", workspaceId: "test:ws" as any, threadId: "thread",
+    input: { turnId: "turn", userItemId: "user", text: "", images: [], assistantItemId: "assistant", reasoningItemId: "reasoning" } as any,
+    tool, state, assistantLifecycle, onSessionId() {},
+    emit(event) {
+      applyEngineEventToConversation(conversation, { ...event, schema: 1, seq: ++seq });
+      if (event.type === "item.tool.started" || event.type === "item.tool.outputDelta" || event.type === "item.tool.completed") {
+        updates.push(String(event.payload.itemId));
+      }
+    },
+  });
+  if (scenario.result === null) {
+    applyEngineEventToConversation(conversation, {
+      ...envelope, seq: ++seq, type: "turn.error",
+      payload: { turnId: "turn", error: "user cancelled" },
+    } as ConversationEventEnvelope);
+  }
+  assert.equal(updates.length, scenario.result === null ? 11 : 12);
+  assert.deepEqual([...new Set(updates)], [toolUseId]);
+  const cards = conversation.items.filter(item => item.kind === "tool");
+  assert.equal(cards.length, 1);
+  assert.equal(cards[0]?.status, scenario.status);
+  assert.match(cards[0]?.output ?? "", scenario.output);
+});
 
 test("已登记的 Claude Bash 后台任务可由 task_updated 提供终态", () => {
   const tool = createToolState(), state = createClaudeStreamProcessorState(), assistantLifecycle = new AssistantLifecycleTracker();

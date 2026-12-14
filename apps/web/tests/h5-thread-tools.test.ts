@@ -29,12 +29,12 @@ test("history search supports keyword, date scopes, pagination and message locat
   assert.match(messageItemSource, /:data-message-id="String\(item\.id\)"/u);
 });
 
-test("conversation preferences reuse model, Agent and thread preference owners", () => {
-  for (const label of ["Agent", "模型", "推理强度", "计划模式"]) {
+test("conversation preferences reuse model and thread preference owners without single Agent selection", () => {
+  for (const label of ["模型", "推理强度", "计划模式"]) {
     assert.match(preferencesSource, new RegExp(label, "u"));
   }
+  assert.doesNotMatch(preferencesSource, /当前会话角色|不使用 Agent|refreshRoles/u, "单 Agent 选择已移除");
   assert.match(preferencesSource, /engines\.refresh/u);
-  assert.match(preferencesSource, /orchestration\.refreshRoles/u);
   assert.match(preferencesSource, /chat\.patchThreadPrefs/u);
   assert.match(preferencesSource, /chat\.saveThreadPrefs/u);
   assert.match(preferencesSource, /finally\s*\{/u);
@@ -51,7 +51,7 @@ test("H5 thread subpages keep a fixed back header and internal scrolling", () =>
 test("H5 thread detail uses its dedicated header, action sheet and compact composer", () => {
   assert.match(layoutSource, /mobile-page--h5-chat/u);
   assert.match(layoutSource, /h5-thread-menu-drawer/u);
-  assert.match(layoutSource, /Agent、模型、强度与计划模式/u);
+  assert.match(layoutSource, /模型、强度与计划模式/u);
   assert.match(layoutSource, /:surface="isH5Surface \? 'h5' : 'default'"/u);
   assert.match(chatPanelSource, /chat-panel--h5/u);
   assert.match(chatPanelSource, /:surface="props\.surface"/u);

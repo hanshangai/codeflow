@@ -17,6 +17,7 @@ import type {
   WorkspaceId,
 } from "@codeflowai/shared";
 import { KnowledgeRuntimeService } from "../orchestration/knowledgeRuntimeService.js";
+import { buildRoleExecutionGuidance } from "../orchestration/roleExecutionGuidance.js";
 import type { OrchAssetAuthorityRuntimeReadService, OrchAssetAuthorityRuntimeReadSession } from "../orchestration/orchAssetAuthorityRuntimeReadService.js";
 import type { OrchestrationRuntimeAssetDefinitionByType } from "@codeflowai/shared";
 import { buildSkillScriptToolEntries, ensureSkillPackageInstalled } from "../orchestration/skillPackageService.js";
@@ -214,6 +215,7 @@ function toExecutableTool(
 /** 构造 system 层的角色身份与普通聊天边界。 */
 function buildRoleSystemRule(role: RoleDefinition): string {
   const coreResponsibility = String(role.responsibility ?? role.description ?? "").trim();
+  const executionGuidance = buildRoleExecutionGuidance(role);
   return xmlBlockNode("chat_role_system", [
     xmlTextNode("role_identity", coreResponsibility || role.name, {
       roleId: role.id,
@@ -221,6 +223,7 @@ function buildRoleSystemRule(role: RoleDefinition): string {
       kind: role.kind,
     }),
     role.systemPrompt ? xmlTextNode("role_rules", role.systemPrompt) : "",
+    executionGuidance ? xmlTextNode("role_execution_guidance", executionGuidance) : "",
     xmlTextNode(
       "ordinary_chat_boundary",
       "当前是普通聊天，不是编排节点执行。角色只影响本轮提示、知识引用和角色工具；不得引入节点结果提交协议。",

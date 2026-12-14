@@ -110,12 +110,56 @@ test("定时kick的诊断失败存入原在途结果并通知最终owner", async
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try { await Promise.race([notified, new Promise<never>((_, reject) => { timeout = setTimeout(() => reject(new Error("QUEUE_OWNER_NOT_NOTIFIED")), 2_000); })]); }
   finally { if (timeout) clearTimeout(timeout); }
-  assert.equal(dispatcher.hasInFlightWork(), true);
+  assert.equal(dispatcher.hasInFlightWork(), false);
   assert.throws(() => dispatcher.assertNoFailure(), error => isWorkspaceApiRequestFailure(error) && error.errors[0] === logging);
-  assert.equal(dispatcher.hasInFlightWork(), true);
+  assert.throws(() => dispatcher.assertNoUpdateBlockingFailure(), error => isWorkspaceApiRequestFailure(error) && error.errors[0] === logging);
+  assert.equal(dispatcher.hasInFlightWork(), false);
   await assert.rejects(dispatcher.waitForIdle(), error => isWorkspaceApiRequestFailure(error) && error.errors[0] === logging);
   assert.doesNotThrow(() => dispatcher.assertNoFailure());
   assert.equal(dispatcher.hasInFlightWork(), false); assert.equal(f.calls.business, 0);
+});
+
+test("已完成并通知的普通队列失败不阻断更新，准入失败仍阻断", async t => {
+  const f = fixture(t), notified: string[] = [];
+  const dispatcher = new ThreadQueueDispatcher(f.ctx, undefined, (_workspaceId, threadId) => { notified.push(String(threadId)); });
+  const failedItem = f.append();
+  f.db.threadMessageQueue.markFailed(failedItem.id, "send_failed", "persisted queue failure");
+  f.db.threadQueueStates.pause(f.threadId, f.workspaceId, "send_failed");
+  f.db.writeWorkspaceLog(f.workspaceId, { level: "error", tag: "queue", message: "queue background task failed", data: { code: "QUEUE_BACKGROUND_TASK_FAILED" } });
+  const operation = { running: false, promise: Promise.resolve(), updateFailureRecorded: true, queueItemId: failedItem.id };
+  (dispatcher as any).retainBackgroundFailure(f.threadId, operation, new Error("persisted queue failure"));
+  assert.deepEqual(notified, [String(f.threadId)]);
+  assert.throws(() => dispatcher.assertNoFailure());
+  assert.doesNotThrow(() => dispatcher.assertNoUpdateBlockingFailure());
+  assert.equal(dispatcher.hasInFlightWork(), false);
+
+  const stalePause = { running: false, promise: Promise.resolve() };
+  (dispatcher as any).retainBackgroundFailure(f.threadId, stalePause, new Error("unrecorded queue failure"));
+  assert.throws(() => dispatcher.assertNoUpdateBlockingFailure(), /unrecorded queue failure/);
+  (dispatcher as any).inFlight.clear();
+
+  const pendingItem = f.append();
+  const activeFailure = { running: false, promise: Promise.resolve() };
+  (dispatcher as any).retainBackgroundFailure(f.threadId, activeFailure, new Error("unfinished queue item"));
+  assert.throws(() => dispatcher.assertNoUpdateBlockingFailure(), /unfinished queue item/);
+  f.db.threadMessageQueue.markFailed(pendingItem.id, "send_failed", "unfinished queue item");
+
+  const notificationFailure = new QueueChangeNotificationError(false, new Error("owner notification failed"));
+  const notificationOperation = { running: false, promise: Promise.resolve() };
+  (dispatcher as any).retainBackgroundFailure(f.threadId, notificationOperation, notificationFailure);
+  assert.throws(() => dispatcher.assertNoUpdateBlockingFailure(), error => error === notificationFailure);
+
+  const admission = { running: false, promise: Promise.resolve(), blocksUpdate: false };
+  (dispatcher as any).retainAdmissionFailure(f.threadId, admission, new Error("admission"), new Error("database"));
+  assert.throws(() => dispatcher.assertNoUpdateBlockingFailure(), /QUEUE_ADMISSION_FAILED/);
+  assert.equal(admission.blocksUpdate, true);
+  (dispatcher as any).databaseAdmissions.add(Promise.resolve());
+  assert.equal(dispatcher.hasInFlightWork(), true);
+  const timer = setTimeout(() => {}, 60_000);
+  (dispatcher as any).scheduledKickTimers.set("pending-kick", timer);
+  assert.equal(dispatcher.hasInFlightWork(), true);
+  clearTimeout(timer);
+  (dispatcher as any).scheduledKickTimers.delete("pending-kick");
 });
 
 test("业务与W诊断双错保留falsy首因，多个在途等待者都观察原失败", async t => {

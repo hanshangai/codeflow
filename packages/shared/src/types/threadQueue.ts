@@ -2,7 +2,7 @@ import type { RoleId, ThreadId, TurnId, WorkspaceId } from "./ids.js";
 import type { AccessMode, CodexServiceTier } from "./engine.js";
 import type { TextFileAttachment } from "./attachments.js";
 import type { WorkspacePathReference } from "./pathReferences.js";
-import type { ThreadDraftImageAttachment } from "./http.js";
+import type { SuperAgentClarifyRequest, ThreadDraftImageAttachment } from "./http.js";
 import type { CodexSkillMentionBinding, ThreadInputKind } from "../inputActions.js";
 import type {
   SharedWorkspaceOperationId,
@@ -41,6 +41,8 @@ export type ThreadQueueSendOptions = {
   roleId?: RoleId | null;
   /** 当前模型与运行中 turn 不一致时，等待该 turn 结束后再启动新 turn。 */
   forceNewTurn?: boolean;
+  /** Super Agent 澄清阶段上下文；随队列消息一起保留。 */
+  superAgent?: SuperAgentClarifyRequest | null;
 };
 
 /** 共享工作区队列消费时必须还原的 Host 工具策略上下文；不随队列 DTO 下发给 Web。 */

@@ -254,17 +254,15 @@ test("local compact candidate and action conflicts reflect live execution bounda
   });
   assert.match(validateComposerActionSubmission({
     submission: providerSlash,
-    hasRole: true,
-    imageCount: 0,
+    imageCount: 1,
     fileCount: 0,
     pathReferenceCount: 0,
     skillMentionCount: 0,
     runningTurnId: null,
     queueLength: 0,
-  }) ?? "", /不能同时携带角色/u);
+  }) ?? "", /不能同时携带附件/u);
   assert.match(validateComposerActionSubmission({
     submission: { mode: "provider-slash", text: "/status\nnext", inputKind: "provider-slash" },
-    hasRole: false,
     imageCount: 0,
     fileCount: 0,
     pathReferenceCount: 0,
@@ -275,7 +273,6 @@ test("local compact candidate and action conflicts reflect live execution bounda
   const resume = resolveComposerInputSubmission({ enabled: true, engine: "codex", rawText: "/resume" });
   assert.match(validateComposerActionSubmission({
     submission: resume,
-    hasRole: false,
     imageCount: 0,
     fileCount: 0,
     pathReferenceCount: 0,
@@ -333,7 +330,6 @@ test("Codex host submissions carry inline args and canonical clean action", () =
   const fork = resolveComposerInputSubmission({ enabled: true, engine: "codex", rawText: "/fork" });
   assert.equal(validateComposerActionSubmission({
     submission: fork,
-    hasRole: false,
     imageCount: 0,
     fileCount: 0,
     pathReferenceCount: 0,

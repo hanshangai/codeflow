@@ -32,7 +32,7 @@ import {
   AssistantLifecycleTracker,
   buildAssistantCompletedEvent,
 } from "../assistantLifecycle.js";
-import { buildClaudeArgs, buildSingleModelProviderRuntimeEnv, CLAUDE_FIXED_PROMPT_CACHING_ENV, resolveClaudeCli, resolveClaudeLaunchModelId, resolveClaudeModelRuntimeEnv, resolveClaudeModelSettingsEnv, shouldClaudeForceSandboxEnv } from "./claudeCli.js";
+import { buildClaudeArgs, buildSingleModelProviderRuntimeEnv, CLAUDE_FIXED_PROMPT_CACHING_ENV, CLAUDE_SUPER_AGENT_CLARIFY_TOOLS, resolveClaudeCli, resolveClaudeLaunchModelId, resolveClaudeModelRuntimeEnv, resolveClaudeModelSettingsEnv, shouldClaudeForceSandboxEnv } from "./claudeCli.js";
 import {
   assertRuntimeEngineModelAvailable,
   resolveRuntimeEngineModelProviderId,
@@ -969,6 +969,8 @@ export class ClaudeThreadSession implements ThreadEngineSession {
             this.tool.controlRequestInputByToolUseId.set(toolUseId, req?.input);
           }
           const platformTool = this.isCurrentPlatformToolName(toolName);
+          const clarifyToolDenied = this.currentConversationProfile === "super-agent-clarify" &&
+            !CLAUDE_SUPER_AGENT_CLARIFY_TOOLS.some(name => name.toLowerCase() === toolName.toLowerCase());
           const nativeToolsDenied = providerNativeToolsDenied(this.currentProviderNativeToolPolicy);
           const interactiveTool = isAskUserQuestionTool(toolName) || isInteractiveControlTool(toolName);
           if (platformTool) {
@@ -1003,8 +1005,10 @@ export class ClaudeThreadSession implements ThreadEngineSession {
             return true;
           })()) {
             // handled by shared workspace policy guard
-          } else if (nativeToolsDenied && !(interactiveTool && providerNativeInteractionToolsAllowed(this.currentProviderNativeToolPolicy))) {
-            const denyMessage = buildProviderNativeToolDenyMessage("claude", toolName);
+          } else if (clarifyToolDenied || (nativeToolsDenied && !(interactiveTool && providerNativeInteractionToolsAllowed(this.currentProviderNativeToolPolicy)))) {
+            const denyMessage = clarifyToolDenied
+              ? "当前处于 Super Agent 澄清阶段，只能检索和提问。澄清后请提示用户发送「确认启动 Super Agent」。"
+              : buildProviderNativeToolDenyMessage("claude", toolName);
             const autoDeny = {
               type: "control_response",
               response: {
@@ -2143,6 +2147,9 @@ export class ClaudeThreadSession implements ThreadEngineSession {
     const hasPlan = patch.planMode !== undefined;
     const hasAccess = patch.accessMode !== undefined;
     if (!hasPlan && !hasAccess) return;
+    if (this.active && this.currentConversationProfile === "super-agent-clarify") {
+      throw new Error("Super Agent 澄清期间不能切换 Claude 权限，请等待本轮结束");
+    }
     // 计划模式优先：计划中修改执行模式不立即生效，与设置面板提示一致。
     if (!hasPlan && this.currentControlMode === "plan") return;
 

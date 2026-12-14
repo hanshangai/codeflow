@@ -5,14 +5,15 @@ import os from "node:os";
 import path from "node:path";
 import { createDefaultRoleExecutionConfig, type ChatWorkflowView, type OrchestrationAssetRuntimeSnapshot, type ThreadId, type WorkspaceId } from "@codeflowai/shared";
 import type { ApiHandlerContext, ApiRequestMessage } from "../src/app/handleApiRequest.ts";
+import { executeDesktopApiRequest } from "../src/app/executeDesktopApiRequest.ts";
 import { handleChatWorkflowRequest } from "../src/app/handlers/chatWorkflowHandlers.ts";
 import { openClientDb } from "../src/db/clientDb.ts";
 import { ClientDbWriterService } from "../src/db/clientDbWriterService.ts";
-import { ChatWorkflowService, executeChatWorkflowTool } from "../src/orchestration/chatWorkflowService.ts";
+import { ChatWorkflowService, buildChatSessionExecutionOverride } from "../src/orchestration/chatWorkflowService.ts";
 import { handleOrchInstancesPause, handleOrchInstancesResume, handleOrchInstancesCancel, handleOrchInstancesFeedback,
   handleOrchInstancesRerunFromNode, handleOrchNodesStart, handleOrchNodesCancel, handleOrchNodesSkip,
   handleOrchIntakesDelete, handleOrchKnowledgeBundlesDelete, handleOrchArtifactRevise } from "../src/app/handlers/orchestrationHandlers.ts";
-import { ClientDbWriterService } from "../src/db/clientDbWriterService.ts";
+import { createLocalEventPersistence } from "../src/runtime/localEventPersistence.ts";
 
 const workspaceId = "desktop:project" as WorkspaceId;
 const threadId = "desktop-workflow" as ThreadId;
@@ -50,27 +51,28 @@ function fixture(t: test.TestContext) {
     cancel: (instanceId: string) => { db.orchInstances.updateStatus(instanceId as never, "cancelled"); },
     forWorkspace() { return this; },
   };
+  const persistence = createLocalEventPersistence({ db: rootDb, applyRaw() {}, applyConversation() {} });
   const ctx = {
     db, clientId: "desktop", localWorkspaceOnly: true,
     intakeWorkspaceScope: { scopeType: "local_workspace", scopeId: workspaceId },
-    workspaces: new Map([[workspaceId, directory]]), sessions: { hasActiveTurn: () => false }, orchEngine,
+    workspaces: new Map([[workspaceId, directory]]), sessions: { hasActiveTurn: () => false, beginThreadOperation: () => () => {} }, orchEngine,
     orchAssetLaunchSnapshot: { createFromWorkflowId: () => asset, createFromWorkflow: () => asset },
-    send: () => {},
+    send: (message: Parameters<ApiHandlerContext["send"]>[0]) => {
+      if (message.t === "conversation.event") persistence.persist(message);
+    },
   } as unknown as ApiHandlerContext;
   const service = new ChatWorkflowService(ctx);
   service.repo.setEnabled(threadId, true);
-  /** 走真实宿主工具创建待确认卡片，推荐本身不能启动实例。 */
-  const recommend = () => {
-    const result = executeChatWorkflowTool(ctx, { workspaceId, threadId, turnId: "turn-1", actorUserId }, {
-      action: "recommend", workflowId: "local-workflow", title: "恢复本机工作流", goal: "执行本机流程", rationale: "用户要求使用", acceptanceCriteria: ["确认后启动"],
-    });
-    assert.equal(result.ok, true, JSON.stringify(result));
-    return result.output as ChatWorkflowView;
-  };
+  /** 用服务内部建卡原语准备待启动任务，测试直接覆盖后续启动与动作链路。 */
+  const recommend = () => service.recommend({
+    workspaceId, threadId, turnId: "turn-1", actorUserId, workflowId: "local-workflow",
+    title: "恢复本机工作流", goal: "执行本机流程", context: "来源：用户消息", rationale: "用户要求使用", acceptanceCriteria: ["确认后启动"],
+  });
   /** 捕获 handler 的显式成功或失败响应，不调用 Server。 */
   const request = async (method: ApiRequestMessage["method"], body: Record<string, unknown>) => {
     let response: { status: number; body: Record<string, any> } | undefined;
     await handleChatWorkflowRequest({ ...ctx, send: message => {
+      if (message.t !== "api.res") return ctx.send(message);
       if (message.t === "api.res") response = { status: message.status, body: message.body as Record<string, any> };
     } }, { t: "api.req", id: "desktop-request", method, path: "/desktop", body: {
       workspaceId, threadId, actorUserId, executionProfileScope: { scopeType: "local_workspace", scopeId: workspaceId }, ...body,
@@ -259,8 +261,161 @@ test("本机卡片直接启动自动准备，远程入口仍要求 Server 已完
     const result = await h.request("orch.chat.action", { taskId: recommended.task.id, expectedVersion: recommended.task.version, action: "start", requestId: `start-${local}` });
     assert.equal(result.status, local ? 200 : 409, JSON.stringify(result.body));
     assert.equal(h.db.orchInstances.listByWorkspace(workspaceId).length, local ? 1 : 0);
-    if (!local) assert.equal(result.body.code, "CHAT_WORKFLOW_START_INVALID");
+    if (local) {
+      const [instance] = h.db.orchInstances.listByWorkspace(workspaceId);
+      assert.equal(instance.runtimeConfig?.executionEngineStrategy, "force-codex", "会话启动应强制会话引擎");
+      assert.equal(instance.runtimeConfig?.roleExecutionOverrides?.developer?.engine, "codex", "角色覆盖应继承会话引擎");
+    } else {
+      assert.equal(result.body.code, "CHAT_WORKFLOW_START_INVALID");
+    }
   }
+});
+
+test("Server 转发的 Super Agent 直达启动由本机建卡并启动", async t => {
+  const h = fixture(t);
+  // 模拟经 Server 转发到本机 Host 的请求：没有卡片，也没有 localWorkspaceOnly 标记。
+  h.ctx.localWorkspaceOnly = false;
+  const result = await h.request("orch.chat.action", {
+    taskId: "", action: "start", expectedVersion: 0, workflowId: "local-workflow",
+    goal: "执行本机流程", context: "用户：执行本机流程\n助手：范围只包括当前筛选结果。", requestId: "remote-direct-start",
+  });
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  assert.equal(result.body.view.task.context, "用户：执行本机流程\n助手：范围只包括当前筛选结果。");
+  const instances = h.db.orchInstances.listByWorkspace(workspaceId);
+  assert.equal(instances.length, 1);
+  assert.ok(result.body.view.task.instanceId);
+  // 同一 requestId 重试复用已有任务，不再创建第二个实例。
+  const retried = await h.request("orch.chat.action", {
+    taskId: "", action: "start", expectedVersion: 0, workflowId: "local-workflow",
+    goal: "执行本机流程", context: "用户：执行本机流程\n助手：范围只包括当前筛选结果。", requestId: "remote-direct-start",
+  });
+  assert.equal(retried.status, 200, JSON.stringify(retried.body));
+  assert.equal(retried.body.view.task.instanceId, result.body.view.task.instanceId);
+  assert.equal(h.db.orchInstances.listByWorkspace(workspaceId).length, 1);
+  const retriedWithoutContext = await h.request("orch.chat.action", {
+    taskId: "", action: "start", expectedVersion: 0, workflowId: "local-workflow",
+    goal: "执行本机流程", requestId: "remote-direct-start",
+  });
+  assert.equal(retriedWithoutContext.status, 200, JSON.stringify(retriedWithoutContext.body));
+  const changedContext = await h.request("orch.chat.action", {
+    taskId: "", action: "start", expectedVersion: 0, workflowId: "local-workflow",
+    goal: "执行本机流程", context: "不同的澄清记录", requestId: "remote-direct-start",
+  });
+  assert.equal(changedContext.body.code, "CHAT_WORKFLOW_REQUEST_CONFLICT");
+  const messages = h.db.conversationEvents.listByThreadType(threadId, "item.userMessage.created");
+  assert.deepEqual(messages.map(event => event.payload), [], "会话已有完整澄清记录时不重复插入合成用户消息");
+  assert.deepEqual(h.db.conversationEvents.listByThreadType(threadId, "turn.started"), []);
+});
+
+test("其他会话已占用启动请求标识时，不创建任务或需求", async t => {
+  const h = fixture(t);
+  const command = { taskId: "", action: "start", expectedVersion: 0, workflowId: "local-workflow",
+    goal: "启动一次", context: "用户：启动一次", requestId: "shared-start-id" };
+  const otherThreadId = "other-thread" as ThreadId;
+  h.db.threads.create({ id: otherThreadId, workspaceId, engine: "codex", title: "另一会话" });
+  assert.equal((await h.request("orch.chat.action", { ...command, threadId: otherThreadId })).status, 200);
+  const conflict = await h.request("orch.chat.action", command);
+  assert.equal(conflict.body.code, "CHAT_WORKFLOW_REQUEST_CONFLICT");
+  assert.deepEqual(h.service.repo.list(threadId), []);
+  assert.equal(h.db.orchInstances.listByWorkspace(workspaceId).length, 1);
+});
+
+test("Super Agent 落库失败后重试原启动请求，且不会重现已清理的需求", async t => {
+  const h = fixture(t);
+  const command = { taskId: "", action: "start", expectedVersion: 0, workflowId: "local-workflow",
+    goal: "只启动一次", requestId: "interrupted-direct-start" };
+  const send = h.ctx.send;
+  h.ctx.send = message => {
+    if (message.t === "conversation.event") throw new Error("SOURCE_MESSAGE_WRITE_FAILED");
+    return send(message);
+  };
+  const failed = await h.request("orch.chat.action", command);
+  assert.equal(failed.status, 500);
+  assert.deepEqual(h.db.conversationEvents.listByThreadType(threadId, "item.userMessage.created"), []);
+  const [instance] = h.db.orchInstances.listByWorkspace(workspaceId);
+  assert.ok(instance);
+  h.ctx.send = send;
+  const changed = await h.request("orch.chat.action", { ...command, goal: "改过的需求" });
+  assert.equal(changed.body.code, "CHAT_WORKFLOW_REQUEST_CONFLICT");
+  h.ctx.flushLocalEvents = async () => { throw new Error("SOURCE_MESSAGE_RETURN_FAILED"); };
+  const interrupted = await h.request("orch.chat.action", command);
+  assert.equal(interrupted.status, 500);
+  assert.equal(h.db.orchInstances.listByWorkspace(workspaceId)[0]?.id, instance.id);
+  const [event] = h.db.conversationEvents.listByThreadType(threadId, "item.userMessage.created");
+  assert.ok(event);
+  h.db.conversationEvents.deleteByThreadThroughSeq(threadId, event.seq, 50);
+  delete h.ctx.flushLocalEvents;
+  const retry = await h.request("orch.chat.action", command);
+  assert.equal(retry.status, 200, JSON.stringify(retry.body));
+  assert.equal(retry.body.view.task.instanceId, instance.id);
+  assert.deepEqual(h.db.conversationEvents.listByThreadType(threadId, "item.userMessage.created"), []);
+  assert.equal(h.db.orchInstances.listByWorkspace(workspaceId).length, 1);
+});
+
+test("Super Agent 中断且没有实例时返回可重新提交的原因", async t => {
+  const h = fixture(t);
+  const command = { taskId: "", action: "start", expectedVersion: 0, workflowId: "local-workflow",
+    goal: "恢复后继续开发", requestId: "startup-interrupted" };
+  const task = h.service.prepareDirectStart(workspaceId, threadId, command, actorUserId);
+  h.service.repo.update({ ...task, state: "starting" }, task.version);
+  h.db.db.prepare(`INSERT INTO chat_workflow_actions
+    (request_id, task_id, actor_user_id, input_hash, state, created_at, updated_at) VALUES (?, ?, ?, ?, 'processing', ?, ?)`)
+    .run(command.requestId, task.id, actorUserId, "original-hash", Date.now(), Date.now());
+  const failed = await h.request("orch.chat.action", command);
+  assert.equal(failed.body.code, "CHAT_WORKFLOW_START_INTERRUPTED");
+  assert.equal(h.db.orchInstances.listByWorkspace(workspaceId).length, 0);
+  const retry = await h.request("orch.chat.action", { ...command, requestId: "startup-fresh" });
+  assert.equal(retry.status, 200, JSON.stringify(retry.body));
+  assert.ok(retry.body.view.task.instanceId);
+});
+
+test("桌面 Super Agent 请求筛选后仍能启动指定工作流并写入源会话", async t => {
+  const h = fixture(t);
+  const result = await executeDesktopApiRequest(h.ctx, {
+    method: "orch.chat.action", body: { workspaceId, threadId, taskId: "", action: "start",
+      expectedVersion: 0, workflowId: "local-workflow", goal: "本机原始需求", requestId: "local-direct-start" },
+  }, { requestId: "local-desktop-bridge", clientVersion: null, startedAt: Date.now() });
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  const { view } = result.body as { view: ChatWorkflowView };
+  assert.equal(view.task.workflow.id, "local-workflow");
+  assert.equal(view.task.initiatorUserId, actorUserId);
+  assert.ok(view.task.instanceId);
+  assert.deepEqual(h.db.conversationEvents.listByThreadType(threadId, "item.userMessage.created").map(event => event.payload), [{
+    itemId: `item_super_agent_${view.task.id}`, text: "本机原始需求",
+  }]);
+});
+
+test("桌面桥转发澄清记录，启动后保留原会话消息", async t => {
+  const h = fixture(t);
+  const context = "用户：导出筛选结果\n助手：交付须支持 CSV。";
+  const result = await executeDesktopApiRequest(h.ctx, {
+    method: "orch.chat.action", body: { workspaceId, threadId, taskId: "", action: "start",
+      expectedVersion: 0, workflowId: "local-workflow", goal: "导出筛选结果", context, requestId: "local-clarified-start" },
+  }, { requestId: "local-desktop-bridge-clarified", clientVersion: null, startedAt: Date.now() });
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  const { view } = result.body as { view: ChatWorkflowView };
+  assert.equal(view.task.context, context);
+  assert.ok(view.task.instanceId);
+  assert.deepEqual(h.db.conversationEvents.listByThreadType(threadId, "item.userMessage.created"), []);
+});
+
+test("会话启动的工作流继承当前会话的引擎/模型/思考强度", () => {
+  const nodes = [
+    { id: "start", type: "start", label: "开始", position: { x: 0, y: 0 } },
+    { id: "dev", type: "role", roleId: "developer", label: "开发", position: { x: 0, y: 50 } },
+    { id: "review", type: "role", roleId: "reviewer", label: "审核", position: { x: 0, y: 100 } },
+  ] as never;
+  const overrides = buildChatSessionExecutionOverride({
+    engine: "claude", model: "deepseek-v4-pro[1m]", effort: "high",
+    autoCompactPct: 80, contextWindow: 1_000_000, serviceTier: null,
+  }, nodes);
+  assert.equal(overrides.executionEngineStrategy, "force-claude");
+  assert.deepEqual(Object.keys(overrides.roleExecutionOverrides ?? {}).sort(), ["developer", "reviewer"]);
+  assert.deepEqual(overrides.roleExecutionOverrides?.developer, {
+    engine: "claude", model: "deepseek-v4-pro[1m]", effort: "high",
+    autoCompactPct: 80, contextWindow: 1_000_000, serviceTier: null,
+  });
+  assert.deepEqual(buildChatSessionExecutionOverride(null, nodes), {});
 });
 
 test("自然意图未命中返回未处理，准备失败则显式失败且没有实例副作用", async t => {

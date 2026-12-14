@@ -983,7 +983,6 @@ async function sendMessage(): Promise<void> {
       threadId: thread.id,
       text,
       workMode: "general",
-      roleId: threadPrefs?.roleId ?? null,
       planMode: executionPrefs.planMode,
       accessMode: executionPrefs.accessMode,
       model: resolvedModel,

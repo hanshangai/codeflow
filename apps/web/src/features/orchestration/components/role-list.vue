@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { ref, computed, toRef, watch } from "vue";
-import { CopyOutlined, DeleteOutlined, ExportOutlined, ImportOutlined, Loading3QuartersOutlined, PlusOutlined, ReloadOutlined, SearchOutlined, SwapOutlined, TeamOutlined } from "@ant-design/icons-vue";
+import { CopyOutlined, DeleteOutlined, ExportOutlined, ImportOutlined, Loading3QuartersOutlined, PlusOutlined, ReloadOutlined, SearchOutlined, SwapOutlined } from "@ant-design/icons-vue";
 import { message, Modal } from "ant-design-vue";
+import { resolveRoleAvatar } from "@/shared/roleAvatar";
 import {
   canCreateSpecRole,
   canExportBuiltinSpecRole,
@@ -444,7 +445,7 @@ function isRoleAvailable(role: unknown): boolean {
         }"
         @click="selectRole(role.id)"
       >
-        <span class="role-list__item-icon" aria-hidden="true"><TeamOutlined /></span>
+        <span class="role-list__item-icon role-list__item-avatar" aria-hidden="true"><img :src="resolveRoleAvatar(role)" alt="" /></span>
         <div class="role-list__item-body">
           <div class="role-list__item-name">
             <span class="role-list__item-name-text">{{ role.name }}</span>
@@ -651,6 +652,19 @@ function isRoleAvailable(role: unknown): boolean {
   background: linear-gradient(135deg, #10b981, #0d9488);
   color: #fff;
   font-size: 13px;
+}
+
+.role-list__item-avatar {
+  background: var(--app-panel-bg, #ffffff);
+  font-size: 14px;
+}
+
+.role-list__item-avatar img {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+  display: block;
 }
 
 .role-list__item-body {

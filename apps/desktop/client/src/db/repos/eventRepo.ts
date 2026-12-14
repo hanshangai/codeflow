@@ -101,6 +101,8 @@ export function recordWorkspaceEventSeqFloor(db: SqliteDb, seq: number): void {
 }
 
 /** 会话事件仓储：持久化 canonical conversation 事件（用于渲染/回放/索引）。 */
+export const SUPER_AGENT_SOURCE_MESSAGE_PREFIX = "item_super_agent_";
+
 export class ConversationEventRepo {
   private readonly presentation: ConversationPresentationStore;
   private readonly presentationBuilds = new Map<ThreadId, Promise<void>>();
@@ -186,8 +188,21 @@ export class ConversationEventRepo {
   /** 检查受理结果，本地新事件冲突时回滚所在事务。 */
   private insertEvent(event: ConversationEventEnvelope, requireInsert: boolean): boolean {
     const inserted = this.insertNormalizedEnvelope(event);
+    if (inserted && event.type === "item.userMessage.created" && typeof event.payload.itemId === "string" && event.payload.itemId.startsWith(SUPER_AGENT_SOURCE_MESSAGE_PREFIX)) {
+      this.recordSuperAgentSourceMessage(event);
+    }
     if (!inserted && requireInsert) throw new Error(`Canonical event 未写入：threadId=${event.threadId}, seq=${event.seq}`);
     return inserted;
+  }
+
+  /** 同事务标记源需求已写入，即使历史被清理也能识别原启动请求已记录。 */
+  private recordSuperAgentSourceMessage(event: Extract<ConversationEventEnvelope, { type: "item.userMessage.created" }>): void {
+    const taskId = event.payload.itemId.slice(SUPER_AGENT_SOURCE_MESSAGE_PREFIX.length);
+    this.db.prepare(`UPDATE chat_workflow_actions
+      SET result_json = json_set(COALESCE(result_json, '{}'), '$.sourceMessageRecorded', 1)
+      WHERE request_id = (SELECT json_extract(task_json, '$.requestId') FROM chat_workflow_tasks
+        WHERE id = ? AND workspace_id = ? AND thread_id = ?) AND task_id = ?`)
+      .run(taskId, event.workspaceId, event.threadId, taskId);
   }
 
   getLatestSeq(): number {

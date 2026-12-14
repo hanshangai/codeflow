@@ -16,12 +16,13 @@ import { createDefaultRoleExecutionConfig } from "@codeflowai/shared";
 import { resetEngineModelCatalogRuntimeForTest } from "../src/engines/engineModelCatalogRuntime.js";
 
 /** 真实W库和低层SQL许可断言；仅替换外部引擎，不伪造编排持久状态。 */
-function fixture(t: test.TestContext, roleNode = false) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "orch-db-coordination-"));
+function fixture(t: test.TestContext, roleNode = false, sourceThreadId?: string) {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "orch-db-coordination-")));
   const app = openClientDb({ dbPath: path.join(root, "app.db") });
   const workspaceId = "orch:coordinated";
   app.workspaces.upsert({ id: workspaceId, title: "编排许可", path: root });
   const db = app.forWorkspace(workspaceId);
+  if (sourceThreadId) db.threads.create({ id: sourceThreadId as any, workspaceId, engine: "claude", title: "主会话" });
   const role = { id: "role", workspaceId, name: "许可角色", description: "", responsibility: "验证", systemPrompt: "验证",
     inputDefinition: { instructions: "验证", requiredFields: [] },
     outputDefinition: { instructions: "", deliveryMode: "direct", format: "markdown", resultKey: "report", filePathRule: null, requiredFields: [] },
@@ -58,6 +59,7 @@ function fixture(t: test.TestContext, roleNode = false) {
     async interrupt() { assert.equal(permitted, false); await new Promise(resolve => setImmediate(resolve)); return true; } };
   const engine = new OrchestrationEngine({ db, withLegacyDatabase, threads: new ThreadStore(), sessions: sessions as any,
     workspaces: new Map([[workspaceId, root]]), timeoutPolicy: { mode: "activity", startupTimeoutMs: 1000, engineIdleTimeoutMs: 1000 },
+    resolveChatWorkflowBinding: id => sourceThreadId && id === instance.id ? { threadId: sourceThreadId, taskId: "source-task" } : null,
     emitConversation(event) { conversations.push(event); }, emitRaw() {} });
   app.configureLegacyAccessGuard(() => { if (!permitted) throw new Error("TEST_ORCHESTRATION_DB_PERMISSION_REQUIRED"); });
   t.after(async () => { app.configureLegacyAccessGuard(null); await engine.stopAndDrain(); app.close(); resetEngineModelCatalogRuntimeForTest(); fs.rmSync(root, { recursive: true, force: true }); });
@@ -94,8 +96,9 @@ test("角色节点准备和失败收尾持短许可，模型执行期间无数�
   assert.match(String(instance?.nodeStates.next?.error), /CONTROLLED_ENGINE_FAILURE/u);
 });
 
-test("角色结果提交和产物结算通过低层许可，已结束owner拒绝迟到输出", async t => {
-  const f = fixture(t, true);
+test("角色结果提交、产物结算和主会话汇报通过低层许可，已结束owner拒绝迟到输出", async t => {
+  const sourceThreadId = "workflow-source-thread";
+  const f = fixture(t, true, sourceThreadId);
   let lateOutput!: () => void;
   (f.sessions as any).getOrCreate = () => ({
     resolvePlatformToolTransport() { return "native-dynamic"; },
@@ -117,8 +120,13 @@ test("角色结果提交和产物结算通过低层许可，已结束owner拒绝
   const final = await f.withLegacyDatabase("verify-result", () => ({
     instance: f.db.orchInstances.get(f.instance.id), artifacts: f.db.orchArtifacts.listByInstance(f.instance.id),
   }));
-  assert.equal(final.instance?.status, "completed");
+  assert.equal(final.instance?.status, "completed", final.instance?.nodeStates.next?.error ?? undefined);
   assert.equal(final.artifacts.length, 1);
+  const reports = f.conversations.filter((event): event is { threadId: string; type: string; payload: { actor?: { roleId: string }; text: string } } =>
+    (event as { threadId?: string }).threadId === sourceThreadId && (event as { type?: string }).type === "item.agentMessage.completed");
+  assert.equal(reports.length, 1);
+  assert.equal(reports[0]?.payload.actor?.roleId, "role");
+  assert.ok(reports[0]?.payload.text.trim());
   const count = f.conversations.length;
   lateOutput();
   assert.equal(f.conversations.length, count);

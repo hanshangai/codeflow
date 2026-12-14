@@ -302,6 +302,13 @@ export type CompactThreadResponseBody = {
   rollbackProjectionSyncWarning?: string;
 };
 
+/** Super Agent 澄清阶段：普通会话助手先澄清需求，用户确认后由系统启动工作流。 */
+export type SuperAgentClarifyRequest = {
+  workflowId: string;
+  workflowName?: string | null;
+  phase: "clarify";
+};
+
 export type SendMessageRequestBody = {
   workspaceId: WorkspaceId;
   threadId: ThreadId;
@@ -348,6 +355,8 @@ export type SendMessageRequestBody = {
    * 适用于网络重试 / 多端并发 / 用户连点（虽然 web 端 sending 锁已先一步拦截）。
    */
   clientItemId?: string;
+  /** 可选：Super Agent 澄清阶段上下文；只用于普通会话先澄清、确认后启动工作流。 */
+  superAgent?: SuperAgentClarifyRequest | null;
 };
 export type SendMessageResponseBody = {
   turnId?: TurnId | null;

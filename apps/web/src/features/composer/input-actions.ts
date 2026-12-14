@@ -210,7 +210,6 @@ export function describeComposerInputAction(action: ThreadInputAction): string {
 /** 对 host action 与 Provider Slash 做可即时判断的无副作用冲突预检。 */
 export function validateComposerActionSubmission(input: {
   submission: ComposerInputSubmission;
-  hasRole: boolean;
   imageCount: number;
   fileCount: number;
   pathReferenceCount: number;
@@ -225,12 +224,11 @@ export function validateComposerActionSubmission(input: {
     && (input.submission.text.includes("\n") || input.submission.text.includes("\r"))) {
     return "Provider Slash 仅支持单行输入";
   }
-  if (input.hasRole
-    || input.imageCount > 0
+  if (input.imageCount > 0
     || input.fileCount > 0
     || input.pathReferenceCount > 0
     || input.skillMentionCount > 0) {
-    return `${actionLabel}不能同时携带角色、附件、路径引用或 Skill binding`;
+    return `${actionLabel}不能同时携带附件、路径引用或 Skill binding`;
   }
   if (input.runningTurnId) {
     const command = input.submission.mode === "host-action"

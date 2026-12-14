@@ -10,6 +10,7 @@ import type {
 } from "@codeflowai/shared";
 
 import { MANAGED_SERVICE_TOOL_ID } from "./managedServiceRuntime.js";
+import { buildRoleExecutionGuidance } from "./roleExecutionGuidance.js";
 import { TEXT_EDITING_SAFETY_RULES } from "../prompt/textEditingSafetyRules.js";
 
 const ORCH_SUBMIT_NODE_RESULT_TOOL_ID = "runtime.submitNodeResult";
@@ -44,6 +45,7 @@ export class XmlNodePromptRenderer implements NodePromptRenderer {
 
 function renderSystemMessage(envelope: NodePromptEnvelope): string {
   const role = envelope.role;
+  const executionGuidance = buildRoleExecutionGuidance(role);
   const runtimePolicy = envelope.runtime.runtimePolicy;
   const tagSemantics = [
     ["system_prompt", "system 层总容器，只放稳定规则、角色身份和标签语义。"],
@@ -54,6 +56,7 @@ function renderSystemMessage(envelope: NodePromptEnvelope): string {
     ["tag", "说明单个 XML 标签的用途，依赖 name 属性标识具体标签。"],
     ["role_identity", "当前角色身份与正式模板，name/template 属性给出角色名和模板名，正文描述核心职责。"],
     ["role_rules", "角色自带的 system 规则原文。"],
+    ["role_execution_guidance", "内置角色的技能协作与并行子代理平台引导，由代码注入。"],
     ["skills", "角色绑定的平台自定义技能集合，只放稳定行为规则。"],
     ["skill", "单个 Skill；id/name/target_engines/trigger 属性表达适用边界。"],
     ["description", "Skill 的简要说明。"],
@@ -125,6 +128,7 @@ function renderSystemMessage(envelope: NodePromptEnvelope): string {
       { name: role.name, template: role.formalTemplateName },
     ),
     role.systemPrompt ? xmlTextNode("role_rules", role.systemPrompt) : "",
+    executionGuidance ? xmlTextNode("role_execution_guidance", executionGuidance) : "",
     renderSkillsBlock(envelope),
     xmlTextNode("access_discipline", buildAccessModeDisciplineLine(runtimePolicy.accessMode)),
     xmlTextNode(
@@ -690,8 +694,8 @@ function buildOutputProtocol(outputMode: ArtifactOutputMode, outputDefinition: R
         ]),
     "control.nextAction 用来告诉编排下一步应该怎么做：continue=继续，rework=退回上游节点修改，ask_human=需要用户补充信息，stop=建议暂停并等待人工决策。",
     "review.verdict 必须明确表达业务结论：pass=通过，fail=不通过，partial=部分满足但还需要补充判断。",
-    "acceptanceChecks 用来逐条说明您对验收标准的判断。引用需求里的验收项时，优先回填 criterionId。",
-    "criterionId 只能引用本轮需求里已经出现过的验收项 ID；如果某条判断不对应需求验收项，可以省略 criterionId，但不要自造新的 ID。",
+    "acceptanceChecks 用来逐条说明您对验收标准的判断。对应任务验收条目时，优先回填任务上下文中登记的 criterionId。",
+    "criterionId 只能填写 <acceptance_criteria> 中已有的 id。仅在上游文档新增的编号写入 label，省略 criterionId。",
     "acceptanceChecks[].verdict 只能填写 pass / fail / not_evaluated；不要把 review.verdict 里的 partial 复用到 acceptanceChecks 里。",
     "当 control.nextAction=\"rework\" 时，必须同时填写 rework.targetNodeId、rework.reason 和非空 rework.rerunNodeIds；该数组必须同时包含 targetNodeId 和当前 nodeId，确保上游修正后当前节点会重新评审，且只能缩小工作流声明的最大影响范围。字段缺失时系统会拒绝提交，不会自动扩大返工范围。",
     "当 control.nextAction=\"ask_human\" 时，必须同时填写 humanInput.summary；如能说明希望用户补充哪些字段，再补 humanInput.fields。",
@@ -858,6 +862,7 @@ function renderFeedbackArtifactsBlock(envelope: NodePromptEnvelope): string {
 }
 
 /** Renders artifact references with paths instead of inlining large bodies. */
+/** 渲染正式文件引用和直接输出的正文，附件可与正文同时出现。 */
 function renderArtifactRefsBlock(
   blockName: "upstream_artifacts" | "feedback_artifacts",
   artifacts: NodePromptEnvelope["artifacts"]["upstreamArtifacts"],
@@ -878,7 +883,9 @@ function renderArtifactRefsBlock(
         artifact.workspaceFiles?.length || artifact.workspaceFileRefs?.length || artifact.workspaceAttachmentRefs?.length
           ? xmlTextNode("item", "如需正文或细节，请直接使用引擎原生 Read/Glob/Bash 读取上述文件，不要把未读取的文件内容当成已知事实。", { key: "usage_hint" })
           : "",
-        artifact.textContent && !artifact.workspaceFiles?.length && !artifact.workspaceFileRefs?.length && !artifact.workspaceAttachmentRefs?.length ? xmlTextNode("body", artifact.textContent) : "",
+        artifact.textContent && !artifact.workspaceFileRefs?.length
+          && (!artifact.workspaceFiles?.length || artifact.workspaceAttachmentRefs?.length)
+          ? xmlTextNode("body", artifact.textContent) : "",
       ].filter(Boolean),
       {
         artifactId: artifact.artifactId,

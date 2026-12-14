@@ -61,6 +61,21 @@ test("本机工作流失败显式抛出，不能继续普通消息副作用", as
   assert.equal(h.chat.threadHasRealTurnActivityByThreadId[threadId], undefined);
 });
 
+test("主会话旧轮询不能覆盖抽屉新快照或操作回包", async t => {
+  const { chat } = fixture(t);
+  const initial = chat.chatWorkflowSnapshotByThreadId[threadId]!;
+  const snapshotWith = (status: ChatWorkflowView["status"]) => ({ ...initial, tasks: [{ ...initial.tasks[0]!, status }] });
+  const poll = chat.beginChatWorkflowSnapshotRead();
+  const drawer = chat.beginChatWorkflowSnapshotRead();
+  chat.setChatWorkflowSnapshot(threadId, snapshotWith("failed"), drawer);
+  chat.setChatWorkflowSnapshot(threadId, snapshotWith("running"), poll);
+  assert.equal(chat.chatWorkflowSnapshotByThreadId[threadId]!.tasks[0]!.status, "failed");
+  const nextPoll = chat.beginChatWorkflowSnapshotRead();
+  chat.setChatWorkflowSnapshot(threadId, snapshotWith("running"));
+  chat.setChatWorkflowSnapshot(threadId, snapshotWith("failed"), nextPoll);
+  assert.equal(chat.chatWorkflowSnapshotByThreadId[threadId]!.tasks[0]!.status, "running");
+});
+
 test("本机执行端恢复就绪立即解除工作流查询退避，远程会话不受本机通知影响", () => {
   const source = readFileSync(new URL("../src/features/chat/components/chat-workflow-panel.vue", import.meta.url), "utf8");
   const script = source.split("</script>")[0]!.replace(/^<script setup lang="ts">/u, "");
@@ -73,6 +88,7 @@ test("本机执行端恢复就绪立即解除工作流查询退避，远程会�
   let invalidations = 0;
   const sandbox = {
     props: { workspaceId, threadId }, config, isDesktopWorkspace,
+    snapshot: { value: { tasks: [] } },
     presence: { clientForWorkspace: () => null, runtimeStateForWorkspace: () => ({ status: "offline" }) },
     chat: { threadWorkflowByThreadId: {} },
     watch: (read: () => unknown, changed: (current: any, previous: any) => void) => registered.push({ read, changed }),

@@ -10,7 +10,7 @@ type UpdateControlInput = {
   context: UpdateContext;
   requestId: string;
   timeoutMs?: number;
-  queueDispatcher: { hasInFlightWork(): boolean; assertNoFailure(): void; resumeWorkspace(workspaceId: WorkspaceId): void };
+  queueDispatcher: { hasInFlightWork(): boolean; assertNoUpdateBlockingFailure(): void; resumeWorkspace(workspaceId: WorkspaceId): void };
   scheduledTaskScheduler: { hasInFlightWork(): boolean; beginUpdateStop(requestId: string): void; stopForUpdate(input: { requestId: string; timeoutMs?: number }): Promise<void>; resumeAfterUpdate(requestId: string): void };
   hasBlockingTransaction(): boolean | Promise<boolean>;
   hasKnowledgeWork(): boolean;
@@ -105,7 +105,7 @@ export function createDesktopUpdateControl(input: UpdateControlInput): DesktopUp
       assertPrepared(operation);
       preparedOrdinaryExecutions = [];
       await waitUntil(input.hasBlockingTransaction, operation);
-      input.queueDispatcher.assertNoFailure();
+      input.queueDispatcher.assertNoUpdateBlockingFailure();
       await waitKnowledgeChecks(operation);
       preparedOrdinaryExecutions = listOrdinaryTurnExecutions(ctx.sessions);
       const active = await hasRunningSessions(operation);
@@ -117,7 +117,7 @@ export function createDesktopUpdateControl(input: UpdateControlInput): DesktopUp
       assertPrepared(operation);
       input.scheduledTaskScheduler.beginUpdateStop(operation.requestId);
       await waitUntil(input.hasBlockingTransaction, operation);
-      input.queueDispatcher.assertNoFailure();
+      input.queueDispatcher.assertNoUpdateBlockingFailure();
       const pendingOrdinaryExecutions = listOrdinaryTurnExecutions(ctx.sessions);
       const ordinaryExecutions = [...new Map([...preparedOrdinaryExecutions, ...pendingOrdinaryExecutions].map(scope =>
         [JSON.stringify([scope.workspaceId, scope.threadId, scope.turnId]), scope])).values()];
@@ -166,7 +166,7 @@ export function createDesktopUpdateControl(input: UpdateControlInput): DesktopUp
       assertPrepared(operation);
       await input.scheduledTaskScheduler.stopForUpdate({ requestId: operation.requestId, timeoutMs });
       assertPrepared(operation);
-      await waitUntil(async () => { input.queueDispatcher.assertNoFailure(); return await input.hasBlockingTransaction() || await hasRunningSessions(operation); }, operation);
+      await waitUntil(async () => { input.queueDispatcher.assertNoUpdateBlockingFailure(); return await input.hasBlockingTransaction() || await hasRunningSessions(operation); }, operation);
     },
     /** 生命周期解除围栏后恢复队列与原后台调度，控制响应不等待网络同步。 */
     async resume(operation = { requestId: input.requestId, signal: new AbortController().signal }) {

@@ -6,40 +6,50 @@ import ts from "typescript";
 import { computed, nextTick, reactive, ref } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 import { useChatStore } from "../src/store/chat.ts";
+import { buildSuperAgentLaunchContext, hasPendingSuperAgentInteraction, SUPER_AGENT_START_CONFIRMATION } from "../src/features/composer/super-agent-float.ts";
 
 /** 执行真实提交与按钮计算，仅控制传输完成时机和无关输入资源。 */
-function fixture(opts: { clearFailures?: number } = {}) {
+function fixture(opts: { clearFailures?: number; superAgent?: boolean; missingModel?: boolean } = {}) {
   let clearFailures = opts.clearFailures ?? 0;
   const source = readFileSync(new URL("../src/features/composer/components/chat-composer.vue", import.meta.url), "utf8");
   const script = source.slice(source.indexOf(">") + 1, source.indexOf("</script>"));
   const ast = ts.createSourceFile("composer.ts", script, ts.ScriptTarget.Latest, true);
-  const names = new Set(["sending", "sendingViaQueue", "sendButtonLabel", "send", "clearSubmittedDraftAfterSuccess", "clearRemoteDraftAfterSubmit"]);
+  const names = new Set(["sending", "sendingViaQueue", "pendingSuperAgentStarts", "sendButtonLabel", "send", "clearSubmittedDraftAfterSuccess", "clearRemoteDraftAfterSubmit"]);
   const selected = ast.statements.filter(node => ts.isFunctionDeclaration(node) && names.has(node.name?.text ?? "")
     || ts.isVariableStatement(node) && node.declarationList.declarations.some(declaration => names.has(declaration.name.getText(ast))));
   let resolve!: () => void, reject!: (error: unknown) => void;
   const pending = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
-  const props = reactive({ allowQueue: true, runningTurnId: null as string | null, workspaceId: "workspace", threadId: "thread", disabled: false });
+  const superAgentActiveView = ref<object | null>(null);
+  const startRequestIds: string[] = [];
+  let startId = 0;
+  const props = reactive({ allowQueue: true, runningTurnId: null as string | null, workspaceId: "workspace", threadId: "thread", disabled: false, workflowToggleVisible: opts.superAgent === true });
   const enqueueMode = computed(() => Boolean(props.runningTurnId));
-  const draft = ref("分析项目"), errors: unknown[] = [], messageErrors: unknown[] = [], calls: string[] = [], cleared: string[] = [],
+  const draft = ref(opts.superAgent ? SUPER_AGENT_START_CONFIRMATION : "分析项目"), errors: unknown[] = [], messageErrors: unknown[] = [], calls: string[] = [], cleared: string[] = [],
     notices: string[] = [], localDrafts: Array<[string, unknown]> = [];
   const pendingDrafts: Record<string, { text: string }> = {};
   const pendingDraftEpochs: Record<string, number> = {};
   const cachedDrafts: Record<string, { text: string } | null> = {};
-  const context = vm.createContext({ ref, computed, nextTick, props, enqueueMode, text: draft,
+  const context = vm.createContext({ ref, computed, nextTick, props, enqueueMode, text: draft, Error,
     pendingReads: ref(false), draftScopeEpoch: 1, draftWorkspaceScopeToken: 1, draftEditSeq: 1,
     snapshotDraft: () => ({ text: draft.value }),
     sameThreadDraftPayloadContent: (left: { text: string }, right: { text: string }) => left.text === right.text,
     currentComposerInputSubmission: computed(() => ({ mode: "message", text: draft.value })),
     imageAttachments: ref([]), textFileAttachments: ref([]), pathReferences: ref([]), skillMentions: ref([]),
     threadQueueStore: { itemCountFor: () => 0, async append() { calls.push("enqueue"); await pending; } },
-    resolveRoleIdForSend: () => null, validateComposerActionSubmission: () => null,
-    flatModelOptions: ref([]), model: ref("model"), currentModelProviderIssue: ref(null), canSend: computed(() => !context.isSending()),
+    validateComposerActionSubmission: () => null,
+    flatModelOptions: ref(opts.missingModel ? ["model"] : []), model: ref(opts.missingModel ? "" : "model"), modelSelectRef: ref(null), currentModelProviderIssue: ref(null), canSend: computed(() => !context.isSending()),
     workMode: ref("general"), planMode: ref(false), accessMode: ref("full-access"), effort: ref("high"),
     resolveContextWindowForSend: () => undefined, resolveAutoCompactPctForSend: () => 80,
     resolveCodexServiceTierForSend: () => null, relayBalanceReminderRef: ref(null),
     resolvePathReferencesForSubmit: async () => [], validateInlineThreadPayload: () => ({ ok: true }),
     ensureClientItemId: () => "submission", currentClientItemId: ref("submission"), ctx: ref({}),
-    chat: { async sendMessage() { calls.push("send"); await pending; },
+    chat: { async sendMessage(_ctx: unknown, body: { superAgent?: { phase: string }; accessMode: string }) {
+      calls.push(body.superAgent ? `${body.superAgent.phase}:${body.accessMode}` : "send"); await pending;
+    },
+      conversations: { thread: { items: [{ kind: "message", role: "user", text: "分析项目" }, { kind: "message", role: "assistant", text: "先分析目录结构" }] } },
+      threadLoadMetaByThreadId: {},
+      chatWorkflowSnapshotByThreadId: {},
+      setChatWorkflowSnapshot() { calls.push("snapshot"); },
       isThreadDraftWorkspaceScopeCurrent: (token: number) => token === context.draftWorkspaceScopeToken,
       pendingLocalThreadDraftByThreadId: pendingDrafts,
       pendingLocalThreadDraftEpochByThreadId: pendingDraftEpochs,
@@ -67,12 +77,28 @@ function fixture(opts: { clearFailures?: number } = {}) {
     hasComposerPayload: computed(() => Boolean(draft.value)),
     canSubmitDuringTurn: computed(() => Boolean(props.allowQueue)),
     handleWorkspacePersistenceFailure: () => false,
+    recommendationEnabled: ref(opts.superAgent === true),
+    superAgentWorkflowId: ref(opts.superAgent ? "workflow" : null),
+    superAgentActiveView,
+    SUPER_AGENT_START_CONFIRMATION, buildSuperAgentLaunchContext, hasPendingSuperAgentInteraction,
+    superAgentSelectedWorkflow: ref({ name: "需求开发" }),
+    lastSuperAgentTask: ref(undefined),
+    superAgentPendingInteraction: ref(false),
+    composerWriteBlocked: computed(() => context.isSending()),
+    createBrowserUuid: () => `start-${++startId}`,
+    async actOnChatWorkflow(_ctx: unknown, body: { goal: string; workflowId: string; requestId: string }) {
+      calls.push(`start:${body.workflowId}:${body.goal}`);
+      startRequestIds.push(body.requestId);
+      if (startRequestIds.length === 1) await pending;
+      return { ok: true, view: { task: { id: "task" } } };
+    },
+    isSharedWorkspaceSelectionId: () => false,
   });
   const code = ts.transpileModule(selected.map(node => node.getText(ast)).join("\n"), {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
   }).outputText;
   vm.runInContext(`${code}\nglobalThis.runSend = send; globalThis.buttonLabel = () => sendButtonLabel.value; globalThis.isSending = () => sending.value;`, context);
-  return { props, draft, errors, messageErrors, calls, cleared, notices, localDrafts, pendingDrafts, pendingDraftEpochs, resolve, reject,
+  return { props, draft, errors, messageErrors, calls, cleared, notices, localDrafts, pendingDrafts, pendingDraftEpochs, resolve, reject, superAgentActiveView, startRequestIds,
     send: () => context.runSend() as Promise<void>,
     /** 模拟既有切换 watcher 更新草稿代际，不触发任何真实传输。 */
     switchDraft(scope: "workspace" | "thread") {
@@ -91,6 +117,90 @@ function fixture(opts: { clearFailures?: number } = {}) {
     submissionId: () => context.currentClientItemId.value as string | null,
     label: () => context.buttonLabel() as string, sending: () => context.isSending() as boolean };
 }
+
+test("Super Agent 普通消息只启动主会话澄清回合", async () => {
+  const f = fixture({ superAgent: true });
+  f.draft.value = "分析项目";
+  f.resolve();
+  await f.send();
+  assert.deepEqual(f.calls, ["clarify:read-only"]);
+  assert.deepEqual(f.startRequestIds, []);
+});
+
+test("Super Agent 近似确认语仍走主会话澄清", async () => {
+  const f = fixture({ superAgent: true });
+  f.draft.value = "可以确认启动 Super Agent 吗？";
+  f.resolve();
+  await f.send();
+  assert.deepEqual(f.calls, ["clarify:read-only"]);
+  assert.deepEqual(f.startRequestIds, []);
+});
+
+test("Super Agent 澄清跳过旧的工作流启动指令识别", async () => {
+  setActivePinia(createPinia());
+  const chat = useChatStore();
+  chat.getThreadSummary = () => ({ threadType: "chat", engine: "codex" }) as ReturnType<typeof chat.getThreadSummary>;
+  const previousFetch = globalThis.fetch;
+  const requests: string[] = [];
+  globalThis.fetch = async input => {
+    const path = new URL(String(input)).pathname;
+    requests.push(path);
+    if (path === "/api/orch/chat/natural") return Response.json({ ok: true, handled: false });
+    return Response.json({ ok: true, turnId: "clarify-turn" });
+  };
+  try {
+    const ctx = { serverWsOrigin: "ws://127.0.0.1:39280", sessionToken: "test", webSessionId: "test-web" };
+    await chat.sendMessage(ctx, { workspaceId: "workspace", threadId: "thread", text: "确认启动工作流", accessMode: "read-only",
+      superAgent: { phase: "clarify", workflowId: "workflow", workflowName: "需求开发" } } as Parameters<typeof chat.sendMessage>[1]);
+    assert.deepEqual(requests, ["/api/threads/send"]);
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test("Super Agent 只在启动受理后更新状态并清理草稿", async () => {
+  const f = fixture({ superAgent: true }), sending = f.send();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(f.calls, ["start:workflow:分析项目"]);
+  assert.equal(f.draft.value, SUPER_AGENT_START_CONFIRMATION);
+  await f.send();
+  assert.deepEqual(f.calls, ["start:workflow:分析项目"]);
+  f.resolve();
+  await sending;
+  assert.deepEqual(f.calls, ["start:workflow:分析项目", "snapshot"]);
+  assert.equal(f.draft.value, "");
+  assert.deepEqual(f.cleared, ["thread"]);
+});
+
+test("Super Agent 启动失败保留草稿且不显示未发送的需求", async () => {
+  const f = fixture({ superAgent: true }), sending = f.send();
+  await new Promise(resolve => setImmediate(resolve));
+  f.reject(new Error("工作流资产暂不可用"));
+  await sending;
+  assert.deepEqual(f.calls, ["start:workflow:分析项目"]);
+  assert.equal(f.draft.value, SUPER_AGENT_START_CONFIRMATION);
+  assert.deepEqual(f.cleared, []);
+  assert.match(String(f.messageErrors[0]), /工作流资产暂不可用/u);
+});
+
+test("Super Agent 回包失败后，发现进行中实例也用原请求重试", async () => {
+  const f = fixture({ superAgent: true }), sending = f.send();
+  await new Promise(resolve => setImmediate(resolve));
+  f.reject(new Error("连接中断"));
+  await sending;
+  f.superAgentActiveView.value = {};
+  await f.send();
+  assert.deepEqual(f.startRequestIds, ["start-1", "start-1"]);
+  assert.equal(f.draft.value, "");
+});
+
+test("Super Agent 通过键盘触发发送时仍要求选中模型", async () => {
+  const f = fixture({ superAgent: true, missingModel: true });
+  await f.send();
+  assert.deepEqual(f.startRequestIds, []);
+  assert.deepEqual(f.notices, ["请先选择模型"]);
+  assert.equal(f.draft.value, SUPER_AGENT_START_CONFIRMATION);
+});
 
 test("H5 发送中不再叠加发送图标，避免出现两个圆形按钮", () => {
   const source = readFileSync(new URL("../src/features/composer/components/chat-composer.vue", import.meta.url), "utf8");

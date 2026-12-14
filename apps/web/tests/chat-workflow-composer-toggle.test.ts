@@ -26,18 +26,17 @@ function desktopToolbarSource(): string {
   throw new Error("桌面端工具栏模板块未闭合");
 }
 
-test("桌面工具栏按 Fast、workflow、Agent 排列，H5 不渲染", () => {
+test("桌面工具栏按 Fast、Super Agent 排列，单 Agent 选择已移除，H5 不渲染", () => {
   const toolbar = desktopToolbarSource();
   const fastIndex = toolbar.indexOf('data-analytics-event="chat_composer_fast_mode"');
-  const recommendIndex = toolbar.indexOf('data-analytics-event="chat_composer_toggle_workflow_recommendation"');
-  const agentIndex = toolbar.indexOf(`placeholder="Agent"`);
-  assert.ok(fastIndex >= 0 && recommendIndex > fastIndex, "主动推荐按钮应排在 Fast 之后");
-  assert.ok(agentIndex > recommendIndex, "主动推荐按钮应排在 Agent 之前");
-  assert.match(toolbar, /data-analytics-event="chat_composer_toggle_workflow_recommendation">\s*workflow\s*<\/a-button>/u, "主动推荐按钮文案应为 workflow");
+  const recommendIndex = toolbar.indexOf('data-analytics-event="chat_composer_toggle_super_agent"');
+  assert.ok(fastIndex >= 0 && recommendIndex > fastIndex, "Super Agent 按钮应排在 Fast 之后");
+  assert.match(toolbar, /data-analytics-event="chat_composer_toggle_super_agent">\s*Super Agent\s*<\/a-button>/u, "Super Agent 按钮文案应为 Super Agent");
+  assert.doesNotMatch(composerSource, /placeholder="Agent"/u, "单 Agent 选择已移除");
+  assert.doesNotMatch(composerSource, /selectedRoleId|roleSelectorVisible|resolveRoleIdForSend/u, "单 Agent 选择状态与发送字段已移除");
 
   const separators = (start: number, end: number) => toolbar.slice(start, end).split("composer__toolbar-sep").length - 1;
-  assert.equal(separators(fastIndex, recommendIndex), 1, "Fast 与主动推荐之间应恰好一个分隔符");
-  assert.equal(separators(recommendIndex, agentIndex), 1, "主动推荐与 Agent 之间应恰好一个分隔符");
+  assert.equal(separators(fastIndex, recommendIndex), 1, "Fast 与 Super Agent 之间应恰好一个分隔符");
 
   assert.match(composerSource, /workflowToggleVisible\?: boolean;/u);
   assert.doesNotMatch(composerSource, /knowledgeToggleVisible/u);
@@ -51,11 +50,11 @@ test("主动推荐开关复用现有激活态样式与可访问属性", () => {
   assert.match(composerSource, /:class="recommendationEnabled \? 'composer__toggle--on' : ''"/u);
   assert.match(composerSource, /:aria-pressed="recommendationEnabled"/u);
   assert.match(composerSource, /:disabled="composerWriteBlocked \|\| workflowToggleBusy"/u);
-  assert.match(composerSource, /recommendation: '工作流模式/u);
+  assert.match(composerSource, /recommendation: 'Super Agent 模式/u);
 });
 
 test("主动推荐开关读走 getChatWorkflow、写走 setChatWorkflowEnabled，并丢弃迟到结果", () => {
-  assert.match(composerSource, /import \{ getChatWorkflow, setChatWorkflowEnabled \} from "\.\.\/\.\.\/\.\.\/api\/chatWorkflow";/u);
+  assert.match(composerSource, /import \{ actOnChatWorkflow, getChatWorkflow, setChatWorkflowEnabled \} from "\.\.\/\.\.\/\.\.\/api\/chatWorkflow";/u);
   assert.match(composerSource, /getChatWorkflow\(ctx\.value, workspaceId, threadId\)/u);
   assert.match(composerSource, /setChatWorkflowEnabled\(ctx\.value, workspaceId, threadId, !recommendationEnabled\.value\)/u);
   assert.match(composerSource, /let workflowPrefVersion = 0;/u);
@@ -66,9 +65,8 @@ test("主动推荐开关读走 getChatWorkflow、写走 setChatWorkflowEnabled�
 test("会话面板按工作流面板同源条件下发开关可见性，H5 不下发", () => {
   assert.match(chatPanelSource, /const chatWorkflowVisible = computed\(\(\) => \{[\s\S]*?threadType === "chat" && !current\.threadSubtype && !props\.assistantMode[\s\S]*?\}\);/u);
   assert.match(chatPanelSource, /const chatWorkflowToggleVisible = computed\(\(\) => chatWorkflowVisible\.value && props\.surface !== "h5"\);/u);
-  assert.match(chatPanelSource, /<ChatWorkflowPanel v-if="chatWorkflowVisible"[^>]*:reply-running="isConversationRunning\(displayConversation\)"/u);
-  assert.match(workflowPanelSource, /const visibleTasks = computed\(\(\) => props\.replyRunning\s*\? \[\]\s*:\s*visibleChatWorkflowCards\(tasks\.value, hiddenTaskIds\.value\)\);/u);
-  assert.match(workflowPanelSource, /if \(busy\.value \|\| props\.readOnly \|\| props\.replyRunning\) return;/u);
+  assert.match(chatPanelSource, /<ChatWorkflowPanel[\s\S]*?compact/u);
+  assert.match(workflowPanelSource, /props\.replyRunning && !props\.detailOnly/u);
   assert.match(chatPanelSource, /:workflow-toggle-visible="chatWorkflowToggleVisible"/u);
 });
 
@@ -122,4 +120,25 @@ test("主动推荐开关失败路径保留 code 与 requestId 供排障", async 
     assert.equal(logs[0]!.details.threadId, "thread");
     assert.ok(isApiResultError(logs[0]!.details.error));
   }
+});
+
+test("普通消息先交主助手澄清，精确确认语才启动 Super Agent", () => {
+  assert.match(composerSource, /submittedText === SUPER_AGENT_START_CONFIRMATION/u);
+  assert.match(composerSource, /buildSuperAgentLaunchContext\(conversation, lastSuperAgentTask\.value\)/u);
+  assert.match(composerSource, /workflowId, goal: launchContext.goal, context: launchContext.context/u);
+  assert.doesNotMatch(composerSource, /superAgentDirectStart/u);
+  assert.match(composerSource, /Super Agent 模式[\s\S]*确认启动 Super Agent/u);
+  assert.match(composerSource, /先在主会话澄清需求，完成后发送/u);
+});
+
+test("待补充输入/待确认时浮窗折叠为工具栏角色入口", () => {
+  assert.match(composerSource, /!superAgentFloatCollapsed/u, "待办出现时应隐藏浮动头像条");
+  assert.match(composerSource, /chat_composer_super_agent_roles/u, "折叠后应保留工具栏角色入口");
+  assert.match(composerSource, /shouldCollapseSuperAgentFloat/u);
+});
+
+test("普通需求可先在主会话澄清，确认启动时校验工作流选择", () => {
+  assert.match(composerSource, /请先选择一条 Super Agent 工作流/u);
+  assert.match(composerSource, /请先在主会话描述需求并完成澄清，再发送确认启动语/u);
+  assert.doesNotMatch(composerSource, /sendAccessMode = superAgentClarify|writeSuperAgentPendingGoal|readSuperAgentPendingGoal/u);
 });

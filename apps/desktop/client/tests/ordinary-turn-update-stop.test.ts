@@ -43,7 +43,7 @@ function continuationFixture() {
       async sendMessage() { sends++; return { responseText: "完成" }; }, releasePreparedInputActions() { released++; } },
   };
   const ctx: any = { isTaskAdmissionPaused: () => paused,
-    db: { threads: { get: () => ({ workspaceId: "workspace", threadType: "chat", threadSubtype: "node-discussion" }) }, turns: { get: () => turn } },
+    db: { threads: { get: () => ({ workspaceId: "workspace", threadType: "chat", threadSubtype: "node-discussion" }) }, turns: { get: () => turn }, conversationEvents: { listByThreadType: () => [] } },
     orchEngine: { buildManagedServiceToolRegistry: () => null },
   };
   const source = fs.readFileSync(new URL("../src/app/handleApiRequest.ts", import.meta.url), "utf8");
@@ -56,13 +56,14 @@ function continuationFixture() {
     reserveChatWorkflowDirectory: () => () => directoryRelease(), resolveChatRoleRuntime: () => null,
     prepareChatRoleSkills: async () => { prepared.resolve(); return await prepare.promise; },
     createKnowledgeConversationTurn: () => knowledgeTurn,
-    KnowledgeAssetStore: class {}, ChatWorkflowService: class { snapshot() { return null; } }, buildChatWorkflowToolRegistry: () => null,
+    createKnowledgeSpecificationTurn: () => ({ finish() {} }),
+    KnowledgeAssetStore: class {},
     KnowledgeAssetError: class extends Error { code: string; constructor(code: string, message: string) { super(message); this.code = code; } },
     resolveWorkspaceKnowledgeChatContext: () => ({ systemRule: null, requiredWorkspaceSkills: [], knowledgeAssetTools: workspaceKnowledgeTools }),
     mergeExecutableToolRegistries: () => null, createKnowledgeSuggestionTurn: () => null,
     buildDefaultChatSystemPrompt: () => "system", buildThreadExecutionProfileSystemRule: () => null,
     buildManagedServiceDeveloperMessage: () => null, buildNativeDynamicToolDeveloperMessageForChat: () => null,
-    logger: { debug() {}, error() {}, warn() {} }, knowledgeFailure: () => ({ code: "PREPARATION_FAILED" }),
+    logger: { isDebugEnabled: () => false, debug() {}, error() {}, warn() {} }, knowledgeFailure: () => ({ code: "PREPARATION_FAILED" }),
     writeWorkspaceTurnLog() {},
   });
   const code = ts.transpileModule(selected, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText;
@@ -1057,6 +1058,25 @@ test("普通Codex已受理但尚未派发时精确停止，不要求不存在的
     f.sending.resolve({ responseText: "停止后禁止发送" });
     await owners.waitForOrdinaryTurnExecution(f.sessions, f.scope);
   }
+});
+
+test("Super Agent 澄清从发送入口以只读、非计划模式派发", async t => {
+  const f = apiFixture(t);
+  f.db.db.prepare("UPDATE threads SET thread_type = 'chat', thread_subtype = NULL WHERE id = ?").run(f.scope.threadId);
+  const send = t.mock.method(f.session, "sendMessage");
+  await handleApiRequest(f.ctx, { t: "api.req", id: "super-agent-clarify", method: "threads.sendMessage", path: "/send",
+    body: { ...f.scope, text: "澄清需求", model: "claude-sonnet-5", planMode: true, accessMode: "full-access",
+      superAgent: { phase: "clarify", workflowId: "development", workflowName: "需求开发" } } });
+  assert.equal(f.responses.find(message => message.t === "api.res" && message.id === "super-agent-clarify")?.status, 200);
+  await f.entered.promise;
+  f.sending.resolve({ responseText: "完成" });
+  await owners.waitForOrdinaryTurnExecution(f.sessions, f.scope);
+  assert.equal(send.mock.callCount(), 1);
+  const [input] = send.mock.calls[0]!.arguments as unknown as [{ conversationProfile?: string; accessMode?: string; planMode?: boolean; developerMessage?: string }];
+  assert.equal(input.conversationProfile, "super-agent-clarify");
+  assert.equal(input.accessMode, "read-only");
+  assert.equal(input.planMode, false);
+  assert.match(input.developerMessage ?? "", /确认启动 Super Agent/);
 });
 
 test("普通会话省略模型时按旧会话迁移后的型号派发", async t => {

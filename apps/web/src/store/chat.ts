@@ -125,6 +125,7 @@ const ACTIVE_TURN_CONFLICT_RUNNING_SYNC_INTERVAL_MS = 150;
 /** 已接受回合的正文兜底回放窗口；正常 WS 实时事件不会触发完整回放。 */
 const ACCEPTED_TURN_CONTENT_RECONCILE_DELAYS_MS = [2_500, 8_000, 20_000] as const;
 const managedServiceLastRefreshAtByThreadId = new Map<string, number>();
+let chatWorkflowSnapshotOrder = 0;
 /** 以稳定 $state 兼容 devtools action 代理；可见性登记属于面板实例，不持久化。 */
 const threadPresentationSurfaces = new WeakMap<object, Map<object, { workspaceId: WorkspaceId; threadId: ThreadId }>>();
 const threadReplayLoadTokenByThreadId = new Map<string, number>();
@@ -540,8 +541,9 @@ export type ChatState = {
   fileChangesByThreadId: Record<string, FileChangesResourceState>;
   managedServicesByThreadId: Record<string, ManagedServicesResourceState>;
   threadManagedServicesScopeByThreadId: Record<string, ThreadManagedServicesScope | null>;
-  /** 工作流面板的最近快照；仅用于判断会话框文字是否应进入唯一待补充待办。 */
+  /** 主会话与抽屉共用的工作流快照。 */
   chatWorkflowSnapshotByThreadId: Record<string, ChatWorkflowSnapshot>;
+  chatWorkflowSnapshotOrderByThreadId: Record<string, number>;
   /** 会话工作流活跃态：列表响应全量覆盖，编排事件按会话增量修补，供会话行标签判定。 */
   threadWorkflowByThreadId: Record<string, ThreadWorkflowState>;
   /** 每个 thread 的会话级偏好缓存（唯一来源，用于 UI 展示、发送参数与持久化）。 */
@@ -642,6 +644,7 @@ export const useChatStore = defineStore("chat", {
     managedServicesByThreadId: {},
     threadManagedServicesScopeByThreadId: {},
     chatWorkflowSnapshotByThreadId: {},
+    chatWorkflowSnapshotOrderByThreadId: {},
     threadWorkflowByThreadId: {},
     threadPrefsByThreadId: {},
     pendingThreadPrefsByThreadId: {},
@@ -948,9 +951,22 @@ export const useChatStore = defineStore("chat", {
       this.threadManagedServicesScopeByThreadId[key] = next;
     },
 
-    /** 同步面板读取的工作流事实，发送时仍由服务端重新校验版本和唯一待办。 */
-    setChatWorkflowSnapshot(threadId: ThreadId, snapshot: ChatWorkflowSnapshot): void {
-      this.chatWorkflowSnapshotByThreadId[String(threadId)] = snapshot;
+    /** 读取前领取顺序，主面板和抽屉使用同一个序列。 */
+    beginChatWorkflowSnapshotRead(): number {
+      return ++chatWorkflowSnapshotOrder;
+    },
+
+    /** 判断会话是否已接收比该查询更新的快照。 */
+    isChatWorkflowSnapshotCurrent(threadId: ThreadId, order: number): boolean {
+      return order >= (this.chatWorkflowSnapshotOrderByThreadId[String(threadId)] ?? 0);
+    },
+
+    /** 拒绝比已显示快照更早的请求，直接操作回包也会推进顺序。 */
+    setChatWorkflowSnapshot(threadId: ThreadId, snapshot: ChatWorkflowSnapshot, order = ++chatWorkflowSnapshotOrder): void {
+      if (!this.isChatWorkflowSnapshotCurrent(threadId, order)) return;
+      const key = String(threadId);
+      this.chatWorkflowSnapshotOrderByThreadId[key] = order;
+      this.chatWorkflowSnapshotByThreadId[key] = snapshot;
     },
 
     clearThreadManagedServicesScope(threadId: ThreadId, reason: AbortKind = "selection-change"): void {
@@ -2613,6 +2629,9 @@ export const useChatStore = defineStore("chat", {
     ): Promise<string | null> {
       const threadKey = String(body.threadId);
       const workflowThread = this.getThreadSummary(body.threadId);
+      // 澄清回合的普通文字直接发给主助手，不进入旧工作流指令识别。
+      const canRouteWorkflowIntent = body.superAgent?.phase !== "clarify" && workflowThread?.threadType === "chat"
+        && !workflowThread.threadSubtype && !body.images?.length && !body.files?.length && !body.pathReferences?.length;
       const workflowSnapshot = this.chatWorkflowSnapshotByThreadId[threadKey];
       const composerIntentText = body.text.trim().replace(/[。！!]+$/u, "");
       const explicitWorkflowIntent = CHAT_WORKFLOW_EXPLICIT_PREFIX_PATTERN.test(composerIntentText);
@@ -2623,15 +2642,15 @@ export const useChatStore = defineStore("chat", {
       const pendingApprovalTodos = workflowSnapshot?.tasks
         .filter(view => view.status && CHAT_WORKFLOW_ACTIVE_STATUSES.has(view.status))
         .flatMap(view => view.todos.filter(todo => todo.actions.some(a => a.action === "approve"))) ?? [];
-      if (workflowThread?.threadType === "chat" && !workflowThread.threadSubtype && !body.images?.length && !body.files?.length && !body.pathReferences?.length
-        && (hasSingleInputTodo || workflowIntent)) {
+      if (canRouteWorkflowIntent && (hasSingleInputTodo || workflowIntent)) {
         const workflowResult = await respondToChatWorkflow(ctx, { workspaceId: body.workspaceId, threadId: body.threadId, text: body.text, requestId: createBrowserUuid() });
         if (!workflowResult.ok) throw createApiResultError(workflowResult);
         if (workflowResult.handled) {
-          if (workflowResult.view && workflowSnapshot) {
+          const currentSnapshot = this.chatWorkflowSnapshotByThreadId[threadKey];
+          if (workflowResult.view && currentSnapshot) {
             this.setChatWorkflowSnapshot(body.threadId, {
-              ...workflowSnapshot,
-              tasks: workflowSnapshot.tasks.map(view => view.task.id === workflowResult.view?.task.id ? workflowResult.view : view),
+              ...currentSnapshot,
+              tasks: currentSnapshot.tasks.map(view => view.task.id === workflowResult.view?.task.id ? workflowResult.view : view),
             });
           }
           message.success(workflowResult.action === "feedback" ? "审核意见已提交到工作流待办" : "工作流操作已提交");
@@ -2642,7 +2661,7 @@ export const useChatStore = defineStore("chat", {
           throw new Error("这条消息未提交到工作流待办，请刷新后重试");
         }
       }
-      if (workflowThread?.threadType === "chat" && !workflowThread.threadSubtype && !body.images?.length && !body.files?.length && !body.pathReferences?.length && pendingApprovalTodos.length) {
+      if (canRouteWorkflowIntent && pendingApprovalTodos.length) {
         // 有节点等审核时不让自由文本流入 AI 对话：与编排侧 waiting-approval 禁用输入框同口径。
         throw new Error(pendingApprovalTodos.length === 1
           ? "当前节点等待审核，这条消息未发送：请发送「审核通过：审核意见」，或点卡片「提出修改」打回重跑"
@@ -4217,6 +4236,7 @@ function dropDeletedThreadState(store: ChatStore, threadId: ThreadId): void {
   delete store.threadContentEpochByThreadId[key];
   delete store.threadActivationByThreadId[key];
   delete store.chatWorkflowSnapshotByThreadId[key];
+  delete store.chatWorkflowSnapshotOrderByThreadId[key];
   threadHistoryScopeEpochByThreadId.delete(key);
   threadDraftVersionSignalByThreadId.delete(key);
   bufferedLiveReplayEventsByThreadId.delete(key);

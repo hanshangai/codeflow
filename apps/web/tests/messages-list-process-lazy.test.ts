@@ -63,6 +63,43 @@ test("尾部原地流式更新复用历史节点，当前正文与过程状态�
   assert.equal(list.getAssistantRenderNodes(historicalKey), old);
 });
 
+test("空的流式助手组不占消息行，收到过程或正文后原地显示", () => {
+  const items = reactive([
+    { kind: "message", id: "old-empty", role: "assistant", text: "", streamState: "streaming" },
+    { kind: "message", id: "user", role: "user", text: "新需求" },
+    { kind: "message", id: "answer", role: "assistant", text: " ", streamState: "streaming" },
+  ] as any[]);
+  const list = createList(items, []);
+  const displayedKeys = () => list.groupedItems.value.map((group: { key: string }) => group.key);
+  const userKey = "user:message:user";
+  const assistantKey = "assistant-group:message:answer";
+  assert.deepEqual(displayedKeys(), [userKey]);
+
+  items[0]!.streamState = "completed";
+  items.push({ kind: "reasoning", id: "thinking", content: "分析需求" });
+  assert.deepEqual(displayedKeys(), [userKey, assistantKey]);
+  assert.equal(list.getAssistantRenderNodes(assistantKey)[0]?.item?.id, "thinking");
+
+  items[2]!.text = "请补充验收标准";
+  assert.deepEqual(displayedKeys(), [userKey, assistantKey]);
+  assert.equal(list.getAssistantRenderNodes(assistantKey)[0]?.item?.text, "请补充验收标准");
+});
+
+test("空助手消息完成时保留已呈现的过程组和过程卡标识", () => {
+  const items = reactive([
+    { kind: "message", id: "answer", role: "assistant", text: "", streamState: "streaming" },
+    { kind: "tool", id: "read", toolType: "exec", status: "completed", title: "读取" },
+    { kind: "tool", id: "check", toolType: "exec", status: "completed", title: "检查" },
+  ]);
+  const list = createList(items, []);
+  const key = list.groupedItems.value[0].key;
+  const batch = list.getAssistantRenderNodes(key)[0];
+  assert.equal(batch?.kind, "process-batch");
+  items[0]!.streamState = "completed";
+  assert.equal(list.groupedItems.value[0].key, key);
+  assert.equal(list.getAssistantRenderNodes(key)[0]?.key, batch?.key);
+});
+
 for (const mixed of [false, true]) {
   test(`普通成员收到正文或完成状态后，新数组触发重新派生，mixed=${mixed}`, () => {
     const message = { kind: "message", id: "answer", role: "assistant", text: "" };

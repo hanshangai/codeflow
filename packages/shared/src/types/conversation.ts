@@ -42,10 +42,21 @@ export type AssistantCompletionSource =
   | "runtime_close_reconcile"
   | "synthetic_structured_result";
 
+/** 角色输出消息的来源角色（Super Agent 多角色模式）。 */
+export type ConversationActor = {
+  roleId: string;
+  /** 角色展示名；缺省时前端回退 roleId。 */
+  name?: string;
+  /** 角色头像（内置卡通头像路径）；缺省时前端回退首字。 */
+  avatar?: string;
+};
+
 export type ConversationMessage = {
   kind: "message";
   id: ItemId;
   role: "user" | "assistant";
+  /** 可选：角色输出来源（Super Agent 模式）；缺省表示主助手消息。 */
+  actor?: ConversationActor;
   /** 消息显示时间（来自 canonical 事件时间戳），用于聊天区展示。 */
   createdAt?: number;
   /** assistant 消息对应的引擎原生 messageId；user message 为空。 */

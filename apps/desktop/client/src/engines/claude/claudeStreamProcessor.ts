@@ -28,6 +28,8 @@ type ClaudeAssistantMessageState = {
 };
 
 export type ClaudeStreamProcessorState = {
+  /** 迟到的心跳不得覆盖已完成工具的结果。 */
+  settledToolIds: Set<string>;
   /** local_bash 身份先于完整工具输入时暂存，核验当前回合输入后交回同一任务入口。 */
   pendingBackgroundShellEventsByTaskId: Map<string, { started: Record<string, any>; terminal?: Record<string, any> }>;
   currentAssistant: ClaudeAssistantMessageState | null;
@@ -58,6 +60,7 @@ export type ClaudeStreamProcessorState = {
 /** 创建一轮 turn 的 Claude stream-json 处理状态。 */
 export function createClaudeStreamProcessorState(): ClaudeStreamProcessorState {
   return {
+    settledToolIds: new Set(),
     pendingBackgroundShellEventsByTaskId: new Map(),
     currentAssistant: null,
     currentReasoningItemId: null,
@@ -774,6 +777,7 @@ function handleAssistantMessage(
       const index = typeof block?.index === "number" ? (block.index as number) : null;
       const toolId = resolveToolResultId(block, index, opts.tool);
       if (!toolId) continue;
+      opts.state.settledToolIds.add(toolId);
       // AskUserQuestion 的 tool_result：清理 pending + 推进 cycle + 如果是 error 通知前端
       const toolNameForResult = opts.tool.toolNameById.get(toolId);
       const isError = Boolean(block?.is_error ?? block?.isError ?? false);
@@ -795,7 +799,7 @@ function handleAssistantMessage(
           itemId: toolId as any,
           toolName,
           output,
-          error: isError ? "tool_result.is_error" : undefined,
+          error: getToolResultFallbackError(isError, output),
           status: isError ? "failed" : "completed",
           summary: presentation.summary,
           changes: presentation.changes,
@@ -843,6 +847,7 @@ function handleUserMessage(
     const index = typeof block?.index === "number" ? (block.index as number) : null;
     const toolId = resolveToolResultId(block, index, opts.tool);
     if (!toolId) continue;
+    opts.state.settledToolIds.add(toolId);
     // AskUserQuestion 的 tool_result：清理 pending + 推进 cycle + 如果是 error 通知前端
     const toolNameForResult = opts.tool.toolNameById.get(toolId);
     const isError = Boolean(block?.is_error ?? block?.isError ?? false);
@@ -866,7 +871,7 @@ function handleUserMessage(
         itemId: toolId as any,
         toolName,
         output,
-        error: isError ? "tool_result.is_error" : undefined,
+        error: getToolResultFallbackError(isError, output),
         status: isError ? "failed" : "completed",
         summary: presentation.summary,
         changes: presentation.changes,
@@ -963,6 +968,7 @@ function handleStreamEvent(
     if (blockType === "tool_result") {
       const toolId = resolveToolResultId(block, index, opts.tool);
       if (!toolId) return;
+      opts.state.settledToolIds.add(toolId);
       // AskUserQuestion tool_result：清理 pending + 推进 cycle + 如果是 error 通知前端
       const toolNameForResult = opts.tool.toolNameById.get(toolId);
       const isError = Boolean(block?.is_error ?? block?.isError ?? false);
@@ -984,7 +990,7 @@ function handleStreamEvent(
           itemId: toolId as any,
           toolName,
           output,
-          error: isError ? "tool_result.is_error" : undefined,
+          error: getToolResultFallbackError(isError, output),
           status: isError ? "failed" : "completed",
           summary: presentation.summary,
           changes: presentation.changes,
@@ -1041,6 +1047,7 @@ function handleStreamEvent(
   if (deltaType === "tool_result") {
     const toolId = resolveToolResultId(deltaObj, index, opts.tool);
     if (!toolId) return;
+    opts.state.settledToolIds.add(toolId);
     // AskUserQuestion tool_result：清理 pending + 推进 cycle + 如果是 error 通知前端
     const toolNameForResult = opts.tool.toolNameById.get(toolId);
     const isError = Boolean(deltaObj?.is_error ?? deltaObj?.isError ?? false);
@@ -1062,7 +1069,7 @@ function handleStreamEvent(
         itemId: toolId as any,
         toolName,
         output,
-        error: isError ? "tool_result.is_error" : undefined,
+        error: getToolResultFallbackError(isError, output),
         status: isError ? "failed" : "completed",
         summary: presentation.summary,
         changes: presentation.changes,
@@ -1521,18 +1528,33 @@ function formatTokenCount(n: number): string {
   return String(n);
 }
 
+/** 失败结果没有正文时才补充错误标记，避免覆盖工具返回的原因。 */
+function getToolResultFallbackError(isError: boolean, output: unknown): string | undefined {
+  if (!isError || (typeof output === "string" && output.trim())) return;
+  if (output == null || typeof output === "string" || (Array.isArray(output) && output.length === 0)) {
+    return "tool_result.is_error";
+  }
+}
+
+/** 将合成心跳绑定到真实工具调用，忽略无法关联或已收口的进度。 */
 function handleToolProgress(
   opts: {
     workspaceId: WorkspaceId;
     threadId: string;
+    tool: ToolState;
+    state: ClaudeStreamProcessorState;
     emit: ConversationEmitFn;
   },
   parsed: any,
 ): void {
-  const toolUseId = String(parsed.tool_use_id ?? "");
+  const rawToolUseId = String(parsed.tool_use_id ?? "");
+  const toolUseId = parsed.heartbeat === true && !opts.tool.toolStartedEmitted.has(rawToolUseId)
+    ? rawToolUseId.replace(/-heartbeat-\d+$/u, "")
+    : rawToolUseId;
   const toolName = String(parsed.tool_name ?? "");
   const elapsed = Number(parsed.elapsed_time_seconds ?? 0);
-  if (!toolUseId) return;
+  if (!toolUseId || opts.state.settledToolIds.has(toolUseId)) return;
+  if (parsed.heartbeat === true && !opts.tool.toolStartedEmitted.has(toolUseId)) return;
 
   // 如果有 task_id，说明这是 subagent 内部的工具进度，暂不处理（由 subagent progress 覆盖）。
   if (parsed.task_id) return;

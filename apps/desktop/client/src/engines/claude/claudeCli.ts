@@ -86,11 +86,18 @@ export function shouldClaudeUseInterceptablePermissions(
   return conversationProfile === "orchestration";
 }
 
+/** 只向 Claude 暴露澄清所需的原生检索和提问工具。 */
+export const CLAUDE_SUPER_AGENT_CLARIFY_TOOLS = ["Read", "Glob", "Grep", "AskUserQuestion"] as const;
+
+/** 将会话配置映射到 Claude 启动权限；澄清不继承原生计划模式。 */
 export function resolveClaudePermissionLaunchMode(opts: {
   planMode: boolean;
   accessMode: AccessMode;
   conversationProfile?: ConversationProfile | null;
 }): { permissionMode: "plan" | "default" | "acceptEdits" | null; dangerouslySkipPermissions: boolean } {
+  if (opts.conversationProfile === "super-agent-clarify") {
+    return { permissionMode: "default", dangerouslySkipPermissions: false };
+  }
   if (opts.planMode) {
     return { permissionMode: "plan", dangerouslySkipPermissions: false };
   }
@@ -229,6 +236,7 @@ export function buildClaudeArgs(opts: {
   supportsSystemPromptSnapshot?: boolean;
 }): string[] {
   const args: string[] = [];
+  const isSuperAgentClarify = opts.conversationProfile === "super-agent-clarify";
   if (opts.inputFormat === "stream-json") {
     // 真实内容持续从 stdin 写入；不要传 -p 或占位 prompt。
     args.push("--input-format", "stream-json");
@@ -252,6 +260,10 @@ export function buildClaudeArgs(opts: {
     args.push("--dangerously-skip-permissions");
   } else if (permissionLaunchMode.permissionMode) {
     args.push("--permission-mode", permissionLaunchMode.permissionMode);
+  }
+
+  if (isSuperAgentClarify) {
+    args.push("--tools", CLAUDE_SUPER_AGENT_CLARIFY_TOOLS.join(","));
   }
 
   // stdio 权限通道：权限请求通过 stdout stream-json 输出，响应通过 stdin 写回（与 VS Code 扩展 / Agent SDK 同机制）。
@@ -279,7 +291,10 @@ export function buildClaudeArgs(opts: {
   }
 
   const mcpConfigPath = String(opts.mcpConfigPath ?? "").trim();
-  if (mcpConfigPath) {
+  if (isSuperAgentClarify) {
+    // 原生工具白名单不包含 MCP，只加载经过 Client 校验的本轮工具。
+    args.push("--mcp-config", mcpConfigPath || '{"mcpServers":{}}', "--strict-mcp-config");
+  } else if (mcpConfigPath) {
     args.push("--mcp-config", mcpConfigPath);
     if (opts.strictMcpConfig) args.push("--strict-mcp-config");
   }

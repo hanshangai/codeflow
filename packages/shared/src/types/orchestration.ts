@@ -552,6 +552,8 @@ export type RoleDefinition = {
   name: string;
   description: string;
   responsibility?: string | null;
+  /** 角色头像（内置卡通头像路径）；为空时按 roleId 稳定选取默认头像。 */
+  avatar?: string | null;
   /** 注入 AI 的系统提示词。 */
   systemPrompt: string;
   /** 角色输入定义：统一承载输入说明与必须字段。 */
@@ -574,6 +576,39 @@ export type RoleDefinition = {
 
 /** Role content frozen for runtime use without asset presentation timestamps. */
 export type RoleRuntimeDefinition = Omit<RoleDefinition, "createdAt" | "updatedAt">;
+
+/** 角色专属卡通头像（与用户头像 /images/avatars/* 分离）；未配置时按 roleId 稳定选取。 */
+export const ROLE_AVATAR_CHOICES = [
+  "/images/role-avatars/owl.svg",
+  "/images/role-avatars/frog.svg",
+  "/images/role-avatars/tiger.svg",
+  "/images/role-avatars/koala.svg",
+  "/images/role-avatars/penguin.svg",
+  "/images/role-avatars/lion.svg",
+  "/images/role-avatars/monkey.svg",
+  "/images/role-avatars/elephant.svg",
+  "/images/role-avatars/giraffe.svg",
+  "/images/role-avatars/zebra.svg",
+  "/images/role-avatars/hippo.svg",
+  "/images/role-avatars/crocodile.svg",
+] as const;
+
+const ROLE_AVATAR_CHOICE_SET: ReadonlySet<string> = new Set(ROLE_AVATAR_CHOICES);
+
+/** 是否为内置卡通头像；用于拒绝旧 emoji、任意路径或外部 URL。 */
+export function isRoleAvatarChoice(value: string | null | undefined): boolean {
+  return ROLE_AVATAR_CHOICE_SET.has(String(value ?? "").trim());
+}
+
+/** 解析角色头像：仅接受内置卡通头像，否则按 roleId 稳定选取默认头像。 */
+export function resolveRoleAvatar(role: { id: string; avatar?: string | null } | null | undefined): string {
+  const explicit = String(role?.avatar ?? "").trim();
+  if (ROLE_AVATAR_CHOICE_SET.has(explicit)) return explicit;
+  const id = String(role?.id ?? "");
+  let hash = 0;
+  for (let index = 0; index < id.length; index += 1) hash = (hash * 31 + id.charCodeAt(index)) % ROLE_AVATAR_CHOICES.length;
+  return ROLE_AVATAR_CHOICES[hash]!;
+}
 
 export type WorkflowNodeType = "role" | "condition" | "parallel-fork" | "parallel-join" | "start" | "end";
 export type OrchestrationRunMode = "independent" | "collaborative";
@@ -2369,6 +2404,8 @@ export type NodePromptIntent =
 export type NodePromptRoleContext = {
   roleId: RoleId;
   name: string;
+  /** 角色来源；内置角色由代码注入技能与并行执行引导。 */
+  kind?: RoleDefinition["kind"] | null;
   description?: string | null;
   responsibility?: string | null;
   systemPrompt?: string | null;
@@ -3546,7 +3583,7 @@ function resolveSummaryGenericFeedbackReason(state: NodeExecutionState): string 
   );
 }
 
-function summaryNodeStatusLabel(status: NodeExecutionStatus | null | undefined): string {
+export function summaryNodeStatusLabel(status: NodeExecutionStatus | null | undefined): string {
   const map: Record<NodeExecutionStatus, string> = {
     pending: "等待",
     ready: "就绪",

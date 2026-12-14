@@ -1,4 +1,4 @@
-import type { RoleDefinition, WorkspaceId } from "@codeflowai/shared";
+import { resolveRoleAvatar, type RoleDefinition, type WorkspaceId } from "@codeflowai/shared";
 
 import { createApiResultError, type ApiRequestContext } from "../../api/request";
 import { listOrchRoles } from "../../api/orchestration";
@@ -11,11 +11,13 @@ export type ComposerRoleOption = {
   label: string;
   value: string;
   title: string;
+  /** 角色卡通头像（显式配置或按 roleId 生成的默认值）。 */
+  avatar: string;
 };
 
 export type ComposerRoleListLoader = typeof listOrchRoles;
 
-/** 将目标 Client 的可用 Agent 转为会话选项，失败时保持 API 的显式错误语义。 */
+/** 将目标 Client 的可用角色转为 Super Agent 头像条选项，失败时保持 API 的显式错误语义。 */
 export async function loadComposerRoleOptions(
   ctx: ApiRequestContext,
   workspaceId: WorkspaceId,
@@ -30,5 +32,6 @@ export async function loadComposerRoleOptions(
       label: role.name || role.id,
       value: role.id,
       title: role.description || role.name || role.id,
+      avatar: resolveRoleAvatar(role),
     }));
 }

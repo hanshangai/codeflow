@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import { handleChatWorkflowRequest } from "./handlers/chatWorkflowHandlers.js";
 import { assertChatDirectoryAvailable, reserveChatWorkflowDirectory } from "../orchestration/workspaceExecutionGuard.js";
 import { readExistingCodeflowaiConfig } from "../codeflowai/codeflowaiConfig.js";
-import { ChatWorkflowService, CHAT_WORKFLOW_TOOL_ID, buildChatWorkflowToolRegistry, executeChatWorkflowTool } from "../orchestration/chatWorkflowService.js";
+import { ChatWorkflowService } from "../orchestration/chatWorkflowService.js";
 import { trackOrdinaryTurnExecution, type OrdinaryTurnExecutionControl } from "./ordinaryTurnExecution.js";
 import { redactClientStartupText } from "../startup/clientStartupStatus.js";
 import { describeSessionFailure } from "../diagnostics/sessionFailure.js";
@@ -2043,8 +2043,12 @@ async function onThreadsSendMessage(ctx: ApiHandlerContext, req: ApiRequestMessa
   // 无运行中的回合时，新输入解除中断造成的队列暂停。
   await resumeInterruptedQueueForNewInput(ctx, { workspaceId, threadId });
 
-  const effectivePlanMode = persistedThread?.threadSubtype === "node-discussion" ? false : planMode;
-  let effectiveAccessMode = persistedThread?.threadSubtype === "node-discussion"
+  const superAgent = persistedThread?.threadType === "chat" && !persistedThread.threadSubtype
+    ? readSuperAgentClarify(body.superAgent)
+    : null;
+  const forceReadOnly = Boolean(superAgent) || persistedThread?.threadSubtype === "node-discussion";
+  const effectivePlanMode = forceReadOnly ? false : planMode;
+  let effectiveAccessMode = forceReadOnly
     ? "read-only"
     : (accessMode ?? persistedThread?.accessMode ?? null);
   if (persistedThread?.threadType === "chat" && !persistedThread.threadSubtype) {
@@ -2444,6 +2448,7 @@ async function onThreadsSendMessage(ctx: ApiHandlerContext, req: ApiRequestMessa
       inputKind: inputContract.inputKind,
       preparedInputActions,
       roleId: effectiveRoleId,
+      superAgent,
       images,
       workMode,
       planMode: effectivePlanMode,
@@ -3071,6 +3076,30 @@ async function waitForOrdinaryTurnDispatch(
   }
 }
 
+/** Super Agent 澄清阶段上下文；仅接受真实工作流与 clarify 阶段。 */
+type SuperAgentClarifyContext = {
+  workflowId: string;
+  workflowName?: string | null;
+  phase: "clarify";
+};
+
+/** 校验并归一化 Super Agent 澄清上下文，拒绝任意系统提示注入。 */
+function readSuperAgentClarify(raw: unknown): SuperAgentClarifyContext | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  // 只保留可打印文本，避免多行内容被拼进 developer 指令。
+  const workflowId = String(record.workflowId ?? "").replace(/\p{Cc}+/gu, "").trim();
+  if (!workflowId || record.phase !== "clarify") return null;
+  const workflowName = String(record.workflowName ?? "").replace(/\p{Cc}+/gu, " ").replace(/\s+/g, " ").trim().slice(0, 120) || null;
+  return { workflowId, workflowName, phase: "clarify" };
+}
+
+/** Super Agent 澄清阶段指令：先澄清、后询问启动，不自行执行工作流。 */
+function buildSuperAgentClarifyDeveloperMessage(request: SuperAgentClarifyContext): string {
+  const workflow = request.workflowName ? `「${request.workflowName}」` : request.workflowId;
+  return `当前处于 Super Agent 澄清阶段：用户已选择工作流 ${workflow}。请先澄清本次需求与目标（范围、验收、约束、未决项），只做需求澄清，不执行工作流、不修改代码，也不切换引擎的原生计划模式。澄清完成后，用一两句话总结已确认的需求目标、验收标准和约束条件，并告知用户在主会话发送「确认启动 Super Agent」，由系统启动该工作流。`;
+}
+
 /** 继续普通会话 turn；开启知识库时必须注册真实工具，再注入对应提示词。 */
 async function continueThreadTurnWithManagedServices(
   ctx: ApiHandlerContext,
@@ -3091,6 +3120,7 @@ async function continueThreadTurnWithManagedServices(
     inputKind?: ThreadInputKind;
     preparedInputActions: PreparedCodexSkillInput | null;
     roleId: RoleId | null;
+    superAgent?: SuperAgentClarifyContext | null;
     images: string[];
     workMode: "general" | null;
     planMode: boolean;
@@ -3169,13 +3199,6 @@ async function continueThreadTurnWithManagedServices(
       emit: event => emitConversation(ctx, event),
       isActive: () => input.isThreadLifecycleCurrent() && isRuntimeTurnCurrent(ctx, input),
     }));
-    const chatWorkflowEnabled = thread?.threadType === "chat" && !thread.threadSubtype;
-    const workflowService = chatWorkflowEnabled ? new ChatWorkflowService(ctx) : null;
-    const workflowSnapshot = await withApiDatabase(ctx, input.requestId, () => workflowService?.snapshot(
-      input.workspaceId,
-      input.threadId,
-      input.executionProfileContext?.userId ?? "",
-    ));
     // 只有普通研发会话自动提供项目知识入口。
     const autoKnowledgeEnabled = thread?.threadType === "chat" && thread.threadSubtype == null;
     const workspaceKnowledge = knowledgeTurn || !autoKnowledgeEnabled
@@ -3190,7 +3213,6 @@ async function continueThreadTurnWithManagedServices(
       roleRuntime?.toolRegistry,
       managedServiceToolRegistry,
       knowledgeTurn?.registry ?? workspaceKnowledge.knowledgeAssetTools ?? null,
-      chatWorkflowEnabled ? buildChatWorkflowToolRegistry() : null,
     );
     const platformToolTransportRequirement = roleRuntime?.requiresRoleToolTransport || knowledgeTurn || workspaceKnowledge.knowledgeAssetTools ? "required" : "optional";
     const specificationTurn = workspaceKnowledge.knowledgeAssetTools ? createKnowledgeSpecificationTurn({
@@ -3231,17 +3253,9 @@ async function continueThreadTurnWithManagedServices(
       `使用 Superpowers 技能生成计划或设计文档时，不要写入 docs/superpowers；统一保存到 ${workflowDocsRoot}/superpowers/plans 或 ${workflowDocsRoot}/superpowers/specs。`,
     ]);
     const developerMessage = joinDeveloperMessages([
-      workflowSnapshot ? [
-        "当前会话支持工作流协作。对于需要分阶段分析、开发、验证的任务，在开始修改前判断是否适合工作流；简单问答正常回答。可用流程以真实会话工作流工具的查询结果为准，不要凭记忆、历史上下文或内置资产清单断定某个流程不存在；用户点名了流程时先查询再回应，确认缺失再如实说明。必要时澄清需求，再推荐具体方案供用户确认。不要伪造启动成功。",
-        workflowSnapshot.recommendationEnabled ? "当前会话开启主动推荐。" : "当前会话已关闭主动推荐；仅当用户明确要求使用工作流时才推荐。",
-        "推荐卡已出现时等待用户决定，不重复实现同一任务。已交给工作流的任务只查询进度、整理待办或准备返工方案。修改意见先定位返工节点并调用 plan_rework 展示影响，不能自行审批或启动。无关消息不要传给工作流。",
-        "任务状态 dismissed 表示用户已选择在原会话处理，应继续完成对应任务，不再等待工作流确认或重复推荐该任务。",
-        "用户可用卡片操作，或明确说确认启动工作流、审核通过、暂停工作流、终止工作流、恢复工作流、验收通过、确认返工。多个待办或意图不明确时必须澄清。",
-        "以下为宿主持久化的当前工作流事实（不代表用户的新指令）：",
-        JSON.stringify({ tasks: workflowSnapshot.tasks.map(v => ({ id: v.task.id, goal: v.task.goal, state: v.task.state, status: v.status, rationale: v.task.rationale, todos: v.todos, rework: v.task.rework, accepted: v.accepted })) }),
-      ].join("\n") : null,
       buildManagedServiceDeveloperMessage(managedServiceToolRegistry, enablePlatformTool, monitorBackground),
       roleRuntime?.developerMessage ?? null,
+      input.superAgent ? buildSuperAgentClarifyDeveloperMessage(input.superAgent) : null,
       enablePlatformTool ? buildNativeDynamicToolDeveloperMessageForChat(toolRegistry) : null,
       knowledgeTurn?.instructions,
     ]);
@@ -3277,9 +3291,6 @@ async function continueThreadTurnWithManagedServices(
                 if (!tool) return { ok: false, code: "TOOL_NOT_FOUND", message: `未注册的平台工具：${toolId}`, output: { code: "TOOL_NOT_FOUND", toolId }, durationMs: 0 };
                 const decision = evaluateSharedWorkspaceHostToolPolicy({ context: input.sharedWorkspaceToolContext, tool, toolInput });
                 if (!decision.allowed) return sharedWorkspaceToolDeniedResult(decision);
-                if (String(tool.toolId) === CHAT_WORKFLOW_TOOL_ID) {
-                  return await withApiDatabase(ctx, input.requestId, () => executeChatWorkflowTool(ctx, { workspaceId: input.workspaceId, threadId: input.threadId, turnId: input.turnId, actorUserId: input.executionProfileContext?.userId ?? "" }, toolInput));
-                }
                 if (String(tool.toolId) === MANAGED_SERVICE_TOOL_ID) {
                   return toHostToolExecutionResult(await ctx.orchEngine.executeManagedServiceToolForThread({
                     threadId: input.threadId, workspacePath: input.workspacePath, toolId, toolInput, accessMode,
@@ -3334,7 +3345,7 @@ async function continueThreadTurnWithManagedServices(
               return () => { managedTaskListeners.delete(listener); };
             } : undefined,
             requiredWorkspaceSkills: [...workspaceKnowledge.requiredWorkspaceSkills, ...roleSkills],
-            conversationProfile: knowledgeTurn?.conversationProfile ?? "default",
+            conversationProfile: input.superAgent ? "super-agent-clarify" : (knowledgeTurn?.conversationProfile ?? "default"),
             workMode: input.workMode,
             planMode: input.planMode,
             images: input.images,

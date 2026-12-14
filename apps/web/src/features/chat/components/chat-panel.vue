@@ -14,19 +14,20 @@ import { useExplorerStore } from "../../../store/explorer";
 import { useReminderStore } from "../../../store/reminders";
 import { useUiStore } from "../../../store/ui";
 import { getConversationItemsForMessageList, getPendingInteractionItems, getPendingInteractionState, isConversationActivelyProcessing, isConversationAwaitingInteraction, isConversationRunning } from "../chatTypes";
+import { resolveSuperAgentSessionStatus } from "../../composer/super-agent-float";
 import { formatToolDisplayName } from "../toolDisplayName";
 import { buildRollbackFeedback } from "../rollbackUiState";
 import { getThreadIdFromUrl, THREAD_URL_CHANGED_EVENT } from "../../threads/thread-url";
 import TodolistBar from "./todolist-bar.vue";
 import ManagedServicesPanel from "./managed-services-panel.vue";
 import ThreadQueueBar from "./thread-queue-bar.vue";
-import ChatWorkflowPanel from "./chat-workflow-panel.vue";
 import UserMessageFloat from "./user-message-float.vue";
 import { useThreadQueueStore } from "../../../store/threadQueue";
 import { usePresenceStore } from "../../../store/presence";
 import { handleWorkspaceClientOffline, isWorkspaceClientOfflineError, reportSharedHostReadRetirement } from "../../../utils/clientOfflineNotice";
 import { handleWorkspacePersistenceFailure, isWorkspacePersistenceFailure } from "../../../utils/workspacePersistenceFailure";
 import ManagedServicesModal from "./managed-services-drawer.vue";
+import ChatWorkflowPanel from "./chat-workflow-panel.vue";
 import ChatComposer from "../../composer/components/chat-composer.vue";
 import ChatContextMenu from "../../../shared/components/ChatContextMenu.vue";
 import KnowledgeThreadContext from "../../project-knowledge/components/knowledge-thread-context.vue";
@@ -213,6 +214,9 @@ const conversation = computed(() => {
 });
 const effectiveRunningState = computed(() => chat.threadDisplayRunningStateForThread(activeThreadId.value));
 const displayConversation = computed(() => chat.threadDisplayConversationForThread(activeThreadId.value));
+const superAgentSessionStatus = computed(() =>
+  resolveSuperAgentSessionStatus(chat.chatWorkflowSnapshotByThreadId[String(activeThreadId.value ?? "")]),
+);
 const pendingInteractionOwner = "assistant-helper" as const;
 const messageListItems = computed(() => getConversationItemsForMessageList(displayConversation.value, { pendingInteractionOwner }));
 /** 当前会话已被用户关闭的提示条 id（持久层 ∪ 会话层）。 */
@@ -1783,11 +1787,16 @@ defineExpose({ locateMessage, prepareThreadSwitch });
               @rollback="confirmRollback"
               @close-system-message="closeSystemMessage"
             />
-            <ChatWorkflowPanel v-if="chatWorkflowVisible" :key="thread.id" :workspace-id="props.workspaceId" :thread-id="thread.id" :read-only="threadReadOnly" :reply-running="isConversationRunning(displayConversation)" />
             <div v-if="showTypingIndicator" class="chat-panel__typing">
               <span class="typing__spinner" />
               <span class="typing__text">
                 AI 正在处理 · {{ formatDuration(runningMs) }}<template v-if="runningHint"> · {{ runningHint }}</template>
+              </span>
+            </div>
+            <div v-else-if="superAgentSessionStatus && !showPendingIndicator && !workspaceClientOffline" class="chat-panel__typing">
+              <span v-if="superAgentSessionStatus.kind === 'running'" class="typing__spinner" />
+              <span class="typing__text">
+                {{ superAgentSessionStatus.kind === "waiting" ? "Super Agent 等待您的决策" : "AI 正在处理（Super Agent）" }} · {{ superAgentSessionStatus.summary }}
               </span>
             </div>
             <div v-else-if="showPendingIndicator" class="chat-panel__typing">
@@ -1914,6 +1923,15 @@ defineExpose({ locateMessage, prepareThreadSwitch });
           </div>
           <div class="chat-panel__composer-inner">
             <slot name="composer-notice" />
+            <ChatWorkflowPanel
+              v-if="chatWorkflowToggleVisible && props.interactionActive !== false && chatConnected && !workspaceClientOffline"
+              :key="thread.id"
+              :workspace-id="props.workspaceId"
+              :thread-id="thread.id"
+              :read-only="!canWrite || maintenanceBusy || composerBlocked"
+              :reply-running="Boolean(effectiveRunningState?.runningTurnId)"
+              compact
+            />
             <ChatComposer
               ref="composerRef"
               :workspace-id="props.workspaceId"

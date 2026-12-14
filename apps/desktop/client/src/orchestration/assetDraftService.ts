@@ -74,6 +74,8 @@ import { extractTurnErrorMetadata } from "@codeflowai/shared";
 import { createTurnErrorEventInput } from "../errors/turnErrors.js";
 import {
   createDefaultRoleExecutionConfig,
+  ROLE_AVATAR_CHOICES,
+  isRoleAvatarChoice,
   isRoleExecutionEngineEnabled,
   createDefaultRoleInputDefinition,
   createDefaultRoleOutputDefinition,
@@ -953,8 +955,19 @@ export class AssetDraftService {
     }
 
     const tx = () => this.deps.db.db.transaction(() => {
+      // AI 草案通常不带头像：修订沿用原头像；新建分配工作区未使用的卡通头像。
+      const targetRole = payload.targetAssetId ? this.deps.db.orchRoles.get(payload.targetAssetId) : null;
+      const existingRoles = this.deps.db.orchRoles.listByWorkspace(input.workspaceId);
+      const usedAvatars = new Set(existingRoles
+        .filter(role => String(role.id) !== String(payload.targetAssetId ?? ""))
+        .map(role => String(role.avatar ?? "").trim())
+        .filter(isRoleAvatarChoice));
+      const requestedAvatar = isRoleAvatarChoice(payload.draft.avatar) ? String(payload.draft.avatar).trim() : "";
+      const targetAvatar = isRoleAvatarChoice(targetRole?.avatar) ? String(targetRole?.avatar).trim() : "";
       const savedRole = this.deps.db.orchRoles.upsert({
         ...payload.draft,
+        // 修订优先沿用目标角色头像；新建才采用草案头像或分配未使用头像。
+        avatar: targetAvatar || requestedAvatar || ROLE_AVATAR_CHOICES.find(choice => !usedAvatars.has(choice)) || null,
         id: payload.targetAssetId ?? ("" as RoleId),
         workspaceId: input.workspaceId,
       });
@@ -2649,7 +2662,7 @@ function buildRoleDraftDeveloperMessage(
     "硬约束：",
     `1. 当您准备好最终角色草案时，必须调用工具 ${ROLE_DRAFT_SUBMIT_TOOL_ID} 提交结果；不要把角色草案放在 assistant 文本里。`,
     "2. 如果信息不足，可以先请求用户补充；拿到补充信息后继续完成当前任务。",
-    "3. draft 只能包含：name,description,responsibility,systemPrompt,inputDefinition,outputDefinition,gateCriteria,executionConfig,defaultKnowledgeBundleIds,toolRefs,kind。",
+    "3. draft 只能包含：name,description,responsibility,avatar,systemPrompt,inputDefinition,outputDefinition,gateCriteria,executionConfig,defaultKnowledgeBundleIds,toolRefs,kind。",
     "4. draft 中不能包含 id/workspaceId/createdAt/updatedAt；draft.kind 必须是 custom。",
     "5. inputDefinition / outputDefinition 必须使用统一新模型，不能输出 inputSchema/outputSchema/inputContracts/outputContracts。",
     "6. defaultKnowledgeBundleIds / toolRefs 只能引用上下文里真实存在的 ID；没有真实 ID 时必须留空，禁止沿用历史 ID 或编造 ID。",
@@ -3483,6 +3496,7 @@ function normalizeRoleDraftDefinition(raw: any, options?: { defaultLatestModel?:
     "name",
     "description",
     "responsibility",
+    "avatar",
     "systemPrompt",
     "inputDefinition",
     "outputDefinition",
@@ -3497,6 +3511,7 @@ function normalizeRoleDraftDefinition(raw: any, options?: { defaultLatestModel?:
     name: String(raw.name ?? "").trim(),
     description: String(raw.description ?? "").trim(),
     responsibility: nullableString(raw.responsibility),
+    avatar: isRoleAvatarChoice(raw.avatar) ? String(raw.avatar).trim() : null,
     systemPrompt: String(raw.systemPrompt ?? "").trim(),
     inputDefinition: sanitizeDraftInputDefinition(normalizeRoleInputDefinition(raw.inputDefinition)),
     outputDefinition: sanitizeDraftOutputDefinition(normalizeRoleOutputDefinition(raw.outputDefinition)),
@@ -4386,6 +4401,7 @@ function stripRuntimeRoleFields(role: RoleDefinition): Omit<RoleDefinition, "cre
     name: role.name,
     description: role.description,
     responsibility: role.responsibility ?? null,
+    avatar: role.avatar ?? null,
     systemPrompt: role.systemPrompt,
     inputDefinition: normalizeRoleInputDefinition(role.inputDefinition),
     outputDefinition: normalizeRoleOutputDefinition(role.outputDefinition),
@@ -4520,6 +4536,7 @@ function sanitizeRoleDefinition(role: RoleDefinition): Record<string, unknown> {
     name: role.name,
     description: role.description,
     responsibility: role.responsibility ?? null,
+    avatar: role.avatar ?? null,
     systemPrompt: role.systemPrompt,
     inputDefinition: sanitizeDraftInputDefinition(role.inputDefinition),
     outputDefinition: sanitizeDraftOutputDefinition(role.outputDefinition),

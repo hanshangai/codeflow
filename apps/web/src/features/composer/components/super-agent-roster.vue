@@ -1,0 +1,43 @@
+<script setup lang="ts">
+import type { NodeExecutionStatus } from "@codeflowai/shared";
+
+import SuperAgentAvatar from "./super-agent-avatar.vue";
+
+type RosterItem = {
+  roleId: string;
+  name: string;
+  avatar: string;
+  status: NodeExecutionStatus;
+  statusLabel: string;
+  stalled: boolean;
+};
+
+defineProps<{ items: RosterItem[] }>();
+const emit = defineEmits<{ select: [roleId: string] }>();
+</script>
+
+<template>
+  <div class="sa-roster" role="group" aria-label="Super Agent 角色">
+    <SuperAgentAvatar
+      v-for="item in items"
+      :key="item.roleId"
+      :role-id="item.roleId"
+      :name="item.name"
+      :avatar="item.avatar"
+      :status="item.status"
+      :status-label="item.statusLabel"
+      :stalled="item.stalled"
+      @select="emit('select', $event)"
+    />
+  </div>
+</template>
+
+<style scoped>
+.sa-roster {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  flex: 0 0 auto;
+  padding: 0 4px;
+}
+</style>

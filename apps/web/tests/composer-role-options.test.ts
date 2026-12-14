@@ -11,6 +11,7 @@ import {
   createDefaultRoleExecutionConfig,
   createDefaultRoleInputDefinition,
   createDefaultRoleOutputDefinition,
+  resolveRoleAvatar,
   type RoleDefinition,
 } from "@codeflowai/shared";
 
@@ -49,7 +50,7 @@ function roleFixture(overrides: Partial<RoleFixture> & Pick<RoleFixture, "id">):
   };
 }
 
-test("会话 Agent 选项只保留可用角色并保留检索字段", async () => {
+test("会话角色目录只保留可用角色并保留检索字段", async () => {
   const loader: ComposerRoleListLoader = async () => ({
     ok: true,
     roles: [
@@ -60,10 +61,10 @@ test("会话 Agent 选项只保留可用角色并保留检索字段", async () =
 
   const options = await loadComposerRoleOptions(ctx, "workspace-a", loader);
 
-  assert.deepEqual(options, [{ label: "可用 Agent", value: "role-visible", title: "用于测试" }]);
+  assert.deepEqual(options, [{ label: "可用 Agent", value: "role-visible", title: "用于测试", avatar: resolveRoleAvatar({ id: "role-visible" }) }]);
 });
 
-test("会话 Agent 读取失败必须向调用方返回 API 错误", async () => {
+test("会话角色目录读取失败必须向调用方返回 API 错误", async () => {
   const loader: ComposerRoleListLoader = async () => ({
     ok: false,
     code: "INTERNAL_ERROR",
@@ -76,7 +77,7 @@ test("会话 Agent 读取失败必须向调用方返回 API 错误", async () =>
   );
 });
 
-test("Web 会话 Agent 通过执行用途 HTTP 列表选择 Client 角色", async t => {
+test("Web 会话角色目录通过执行用途 HTTP 列表选择 Client 角色", async t => {
   const requests: string[] = [];
   const server = createServer((request, response) => {
     requests.push(request.url ?? "");
@@ -100,7 +101,7 @@ test("Web 会话 Agent 通过执行用途 HTTP 列表选择 Client 角色", asyn
   }, "workspace-a");
 
   assert.deepEqual(requests, ["/api/orch/roles?workspaceId=workspace-a&purpose=execution"]);
-  assert.deepEqual(options, [{ label: "本机 Agent", value: "client-role", title: "本机 Agent" }]);
+  assert.deepEqual(options, [{ label: "本机 Agent", value: "client-role", title: "本机 Agent", avatar: resolveRoleAvatar({ id: "client-role" }) }]);
 });
 
 /** 执行真实 watcher，以可替换的在线快照和可控响应验证刷新边界。 */
@@ -117,7 +118,7 @@ function composerRolesHarness() {
       userSummary: null as null | { userId: string }, serverWsOrigin: "ws://test", sessionToken: null as string | null,
       desktopRuntime: null as null | { requestId: string }, desktopCloudAccount: null as null | { generation: number; status: string } }),
     roleOptionsScopeEpoch: ref(0),
-    localReady: ref(false), roleSelectorVisible: ref(true), roleOptions: ref<unknown[]>([]), roleOptionsLoading: ref(false), ctx: { value: ctx },
+    localReady: ref(false), roleCatalogVisible: ref(true), roleOptions: ref<unknown[]>([]), ctx: { value: ctx },
     presence: reactive({
       isCurrentWorkspaceClientOnline: true,
       online: { onlineClients: [{ connectedAt: 1, workspaceIds: ["workspace-a", "workspace-b"] }] },
@@ -161,7 +162,7 @@ test("本机角色入口在无云端连接时读取原列表，运行时失效�
   assert.equal(h.context.roleOptions.value.length, 0);
 });
 
-test("首次 Agent 加载失败后，连接恢复通过原列表入口重新读取", async t => {
+test("首次角色目录加载失败后，连接恢复通过原列表入口重新读取", async t => {
   const h = composerRolesHarness();
   t.after(() => h.dispose());
   h.requests[0]!.reject(new ApiResultError({ ok: false, code: "INTERNAL_ERROR", message: "角色服务不可用", details: { requestId: "request-1" } }));
@@ -177,18 +178,16 @@ test("首次 Agent 加载失败后，连接恢复通过原列表入口重新读�
   h.requests[1]!.resolve([{ value: "role-restored" }]);
   await h.flush();
   assert.deepEqual(h.context.roleOptions.value, [{ value: "role-restored" }]);
-  assert.equal(h.context.roleOptionsLoading.value, false);
   assert.equal(h.errors.length, 1);
 });
 
-test("普通在线快照不重载 Agent，也不作废在途结果", async t => {
+test("普通在线快照不重载角色目录，也不作废在途结果", async t => {
   const h = composerRolesHarness();
   t.after(() => h.dispose());
   for (let count = 0; count < 2; count++) {
     h.context.presence.online = { onlineClients: [{ connectedAt: count + 2, workspaceIds: ["workspace-a", "workspace-b"] }] };
     await h.flush();
     assert.equal(h.requests.length, 1);
-    assert.equal(h.context.roleOptionsLoading.value, true);
   }
   h.requests[0]!.resolve([{ value: "initial" }]);
   await h.flush();
@@ -197,7 +196,6 @@ test("普通在线快照不重载 Agent，也不作废在途结果", async t => 
   await h.flush();
   assert.equal(h.requests.length, 1);
   assert.equal(h.context.roleOptions.value, options);
-  assert.equal(h.context.roleOptionsLoading.value, false);
   assert.equal(h.errors.length, 0);
 });
 
@@ -225,18 +223,18 @@ test("账号和工作区切换隔离迟到响应，卸载后的失败不再提�
   assert.equal(h.warnings.length, 0);
 });
 
-test("断线或 Agent 入口隐藏期间不刷新，恢复可见后重新读取", async t => {
+test("断线或角色目录隐藏期间不刷新，恢复可见后重新读取", async t => {
   const h = composerRolesHarness();
   t.after(() => h.dispose());
   h.context.config.connected = false;
   await h.flush();
   await h.flush();
   assert.equal(h.requests.length, 1);
-  h.context.roleSelectorVisible.value = false;
+  h.context.roleCatalogVisible.value = false;
   h.context.config.connected = true;
   await h.flush();
   assert.equal(h.requests.length, 1);
-  h.context.roleSelectorVisible.value = true;
+  h.context.roleCatalogVisible.value = true;
   await h.flush();
   assert.equal(h.requests.length, 2);
   h.requests[0]!.resolve([{ value: "旧选项" }]);
@@ -245,7 +243,7 @@ test("断线或 Agent 入口隐藏期间不刷新，恢复可见后重新读取"
   assert.equal(h.context.roleOptions.value.length, 0);
 });
 
-test("账号切换后的 Agent 列表失败保持空候选并明确提示", async t => {
+test("账号切换后的角色目录加载失败保持空候选并明确提示", async t => {
   const h = composerRolesHarness();
   t.after(() => h.dispose());
   h.requests[0]!.resolve([{ value: "owner-a" }]);

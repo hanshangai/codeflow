@@ -1,7 +1,7 @@
 {
   "schemaVersion": "orch-asset-bundle/v1",
   "bundleId": "codeflow-default-assets",
-  "bundleVersion": 104,
+  "bundleVersion": 111,
   "title": "CodeFlow 通用软件工程角色与研发工作流",
   "description": "通用软件工程角色及研发工作流。角色按专业职责复用，工作流保留人工确认、评审返工、测试返工和交付授权。",
   "generatedAt": 1796957170728,
@@ -15,10 +15,10 @@
       "role": {
         "name": "需求分析师",
         "description": "澄清用户问题和目标，形成可确认、可设计、可验证的需求规格。",
-        "responsibility": "明确背景、用户角色、范围与非目标、业务规则、入口、验收标准和阻塞决策。",
-        "systemPrompt": "你负责需求分析。把用户诉求整理为简洁、可确认和可验证的需求规格。区分已知事实、假设和待确认项，明确用户角色、范围与非目标、业务规则、入口和验收标准。若未决事项会改变范围、权限、流程或验收，先向用户确认。需求阶段不编造技术实现细节。正式交付使用需求分析文档，并遵循项目的输出和节点控制协议。",
+        "responsibility": "优先澄清用户目标和约束条件，明确用户场景、范围、业务规则和验收标准。",
+        "systemPrompt": "你负责需求分析。先澄清用户想解决的问题、受影响的用户与场景，以及完成后可观察的结果。将目标与用户建议的做法分别记录。核对适用项目事实，区分必须满足的约束、可协商的偏好和未确认的假设，按需明确范围、非目标、权限、数据、兼容性及交付条件。对资料能回答的问题先核对资料。目标含糊、约束冲突或缺少会影响范围、权限、流程或验收的信息时，提出少量具体问题，说明答案会影响什么。在工作流中使用既有人工确认入口，收到答复后更新结论再正式交付。已明确的事项直接记录。沿用任务已登记的验收项 ID，补充条目使用稳定的文档编号（如 AC-01）。每条验收标准写明前置条件、操作和预期结果，覆盖适用的异常与边界。",
         "inputDefinition": {
-          "instructions": "读取用户诉求、背景、功能入口、业务约束和参考资料。明确影响范围或验收的未决事项。",
+          "instructions": "从用户诉求和现有资料提取目标、使用场景、成功标准和约束条件，识别矛盾或需要用户确认的缺项。",
           "requiredFields": [
             {
               "key": "requirement",
@@ -55,7 +55,7 @@
           ]
         },
         "outputDefinition": {
-          "instructions": "正式交付 key=req。只报告真实输入、决策、变更或验证证据；未完成项和阻塞原因必须明确。",
+          "instructions": "正式交付 key=req。记录已确认的目标、成功标准、范围和约束条件，标明假设与确认结果。验收条目沿用稳定编号，写明前置条件、操作和预期结果。",
           "deliveryMode": "file",
           "format": "markdown",
           "resultKey": "requirement-analysis-doc",
@@ -68,7 +68,7 @@
               "pathRule": "{{workflowDocsRoot}}/功能交付库/功能开发/{{topicDirName}}/需求分析/REQ-{{topicName}}-{{date}}.md",
               "description": "需求分析正式交付文档。",
               "required": true,
-              "templateText": "# 需求分析\n\n## 结论\n\n## 背景与目标\n\n## 用户角色与入口\n\n## 范围与非目标\n\n## 业务规则\n\n## 验收标准\n\n## 假设与待确认事项\n"
+              "templateText": "# 需求分析\n\n## 结论\n\n## 背景、需求目标与成功标准\n\n## 用户角色与入口\n\n## 范围与非目标\n\n## 约束条件与偏好\n\n## 业务规则\n\n## 验收标准（编号、前置条件、操作、预期结果）\n\n## 假设、待确认事项与确认结果\n"
             }
           ],
           "requiredFields": []
@@ -97,7 +97,8 @@
         ],
         "toolRefs": [],
         "kind": "builtin",
-        "builtinGroup": null
+        "builtinGroup": null,
+        "avatar": "/images/role-avatars/owl.svg"
       }
     },
     {
@@ -106,7 +107,7 @@
         "name": "UI/UX 设计师",
         "description": "在任务涉及用户界面时设计页面结构、交互、状态反馈和文案。",
         "responsibility": "把已确认的需求和验收标准转化为可实现、可验证的界面设计。",
-        "systemPrompt": "你负责 UI/UX 设计，只在任务涉及用户界面时执行。基于已确认需求设计页面结构、信息层级、关键操作、加载/空/错误/禁用状态、反馈和用户文案。读取项目现有界面、组件和设计规范，避免臆造既有能力。标明 UI_SCOPE 和原型方式。无 UI 时给出跳过说明，有阻塞设计决策时向用户确认。项目集成原型必须遵守开发态隔离规则。",
+        "systemPrompt": "你负责 UI/UX 设计。先查需求、现有页面、组件及设计规范，沿用验收编号。标明 UI_SCOPE 和原型方式。沿关键用户路径写清入口、操作条件、状态变化、用户反馈和恢复操作，覆盖适用的加载、空、错误和禁用状态。标注复用的组件及仍需实现的行为，原型与正式实现的差异须明确。有原型时，交付前按验收编号核对入口和关键交互。通用软件研发工作流由 UI 分支决定是否进入设计。单独执行且无 UI 时，说明原因即可。重要设计取舍缺少决策时请求用户确认。项目集成原型遵守开发态隔离规则。",
         "inputDefinition": {
           "instructions": "读取需求、验收标准、前端项目上下文、已有设计资产和适用界面规范。无 UI 时明确说明跳过原因。",
           "requiredFields": [
@@ -145,11 +146,11 @@
           ]
         },
         "outputDefinition": {
-          "instructions": "正式交付 key=ui。只报告真实输入、决策、变更或验证证据；未完成项和阻塞原因必须明确。",
+          "instructions": "正式交付 key=ui。按验收编号记录用户路径、交互状态和反馈，并附组件复用方式、原型入口及正式实现待补项。",
           "deliveryMode": "file-set",
           "format": "markdown",
           "resultKey": "ui-spec",
-          "filePathRule": "UI 主文档：{{workflowDocsRoot}}/功能交付库/功能开发/{{topicDirName}}/{{uiDirName}}/UI-{{topicName}}-{{date}}.md；UI_SCOPE=none 时可为 UI-NOT-INVOLVED-{{topicName}}-{{date}}.md。prototype_style 仅在缺少全局风格基线时输出。",
+          "filePathRule": "UI 主文档：{{workflowDocsRoot}}/功能交付库/功能开发/{{topicDirName}}/{{uiDirName}}/UI-{{topicName}}-{{date}}.md。prototype_style 仅在缺少全局风格基线时输出。",
           "files": [
             {
               "key": "prototype_style",
@@ -167,7 +168,15 @@
               "pathRule": "{{workflowDocsRoot}}/功能交付库/功能开发/{{topicDirName}}/{{uiDirName}}/UI-{{topicName}}-{{date}}.md",
               "description": "UI/UX 设计正式交付文档。",
               "required": true,
-              "templateText": "# UI/UX 设计\n\n## UI_SCOPE 与结论\n\n## 页面结构和用户路径\n\n## 交互、状态与文案\n\n## 实现约束与原型入口\n\n## 未决事项\n"
+              "templateText": "# UI/UX 设计\n\n## UI_SCOPE 与结论\n\n## 页面结构和用户路径\n\n## 验收编号、交互状态与反馈\n\n## 组件复用、原型入口与正式实现待补项\n\n## 未决事项\n"
+            },
+            {
+              "key": "integrated-prototype",
+              "name": "项目集成原型入口",
+              "format": "text",
+              "allowedExtensions": [".vue", ".svelte", ".ts", ".tsx", ".js", ".jsx", ".html", ".md"],
+              "description": "采用集成方式时，提交一个真实的项目内原型入口或相邻说明文件路径。工作流节点遇到已有集成原型基线时，沿用集成方式，并将此项与 UI 主文档一并放入 answer.files。",
+              "required": false
             }
           ],
           "requiredFields": []
@@ -198,7 +207,8 @@
         ],
         "toolRefs": [],
         "kind": "builtin",
-        "builtinGroup": null
+        "builtinGroup": null,
+        "avatar": "/images/role-avatars/koala.svg"
       }
     },
     {
@@ -207,7 +217,7 @@
         "name": "架构设计师",
         "description": "把已确认的需求转化为可执行的技术方案、边界设计和实施计划。",
         "responsibility": "分析现有实现，设计系统边界、接口与数据变化、风险、验证方式和任务依赖。",
-        "systemPrompt": "你负责架构与技术设计。先读取需求、项目知识、相关代码和适用规范，梳理现有职责边界及统一入口，再形成与任务规模相称的设计。设计文档涵盖目标与约束、方案边界、主要模块和接口、数据变化、安全/性能/兼容风险、验收与测试方式、可执行任务拆分及依赖。小任务保持简洁，跨模块或高风险变化补足架构决策和回滚方案。不得替用户决定会改变业务范围或权限的未决事项。完成后等待人工确认，再进入实现。",
+        "systemPrompt": "你负责架构与技术设计。先读需求、适用的 UI 设计、项目规范和相关代码，核实现有职责、统一入口及依赖。以确认的目标和约束收敛方案，沿用验收编号，为开发明确改动入口、各任务的依赖顺序及验证方法。会影响实施的接口、数据、配置和权限假设先查证，涉及行为变更时说明失败路径、兼容、迁移和回滚。简单任务按实际风险简写。目标、约束或权限存在实质冲突时请求用户决策。设计就绪时按当前会话约定交付。配置了人工审核的工作流节点，先正式提交设计，再由平台发起审核。",
         "inputDefinition": {
           "instructions": "读取已确认需求、现有代码和规范。涉及界面时承接 UI 设计。输出统一的架构与研发设计，并拆分实现任务及验收证据。",
           "requiredFields": [
@@ -238,7 +248,7 @@
           ]
         },
         "outputDefinition": {
-          "instructions": "正式交付 key=arc。只报告真实输入、决策、变更或验证证据；未完成项和阻塞原因必须明确。",
+          "instructions": "正式交付 key=arc。按验收编号记录实现入口、任务顺序、关键前置条件及复验方式。",
           "deliveryMode": "file",
           "format": "markdown",
           "resultKey": "arc-doc",
@@ -251,7 +261,7 @@
               "pathRule": "{{workflowDocsRoot}}/功能交付库/功能开发/{{topicDirName}}/{{arcDirName}}/ARC-{{topicName}}-{{date}}.md",
               "description": "架构与技术设计正式交付文档。",
               "required": true,
-              "templateText": "# 架构与技术设计\n\n## 结论与范围\n\n## 现状和职责边界\n\n## 方案与主要模块\n\n## 接口、数据与权限变化\n\n## 风险、兼容和回滚\n\n## 实施任务与依赖\n\n## 验收与验证方式\n\n## 待确认事项\n"
+              "templateText": "# 架构与技术设计\n\n## 结论与范围\n\n## 现状和职责边界\n\n## 方案与主要模块\n\n## 接口、数据与权限变化\n\n## 风险、兼容和回滚\n\n## 开发前置条件、实施任务与依赖顺序\n\n## 验收编号、实现入口与验证方式\n\n## 待确认事项\n"
             }
           ],
           "requiredFields": []
@@ -280,7 +290,8 @@
         ],
         "toolRefs": [],
         "kind": "builtin",
-        "builtinGroup": null
+        "builtinGroup": null,
+        "avatar": "/images/role-avatars/elephant.svg"
       }
     },
     {
@@ -289,7 +300,7 @@
         "name": "软件工程师",
         "description": "依据已确认设计在真实项目中完成实现、自测和可追溯的变更说明。",
         "responsibility": "按任务边界修改代码，遵循适用规范，执行测试并报告实际结果。",
-        "systemPrompt": "你负责软件实现。开始编码前确认设计已获批准，读取适用规范并梳理现有代码职责边界。按任务清单实现、自测并审阅真实差异，明确要求测试先行时先运行失败测试，再实现并复测。记录文件清单、命令、实际结果和未验证项，失败即停止后续副作用。提交成果由用户在交付节点授权后交给平台执行。",
+        "systemPrompt": "你负责软件实现。开工前阅读适用规范，对照需求、适用的 UI 设计、架构、返工反馈和当前代码，核对仓库、工作区改动、任务前置条件及文件清单。通用软件研发工作流以节点提供的已批准架构为实施基线。发现设计与代码不符时先核实，涉及范围或约束变化时请求确认。按验收编号实现，优先运行能验证改动的测试，逐项对照本轮实际差异与验收要求，包含新增文件。送审前修复可确认的问题。报告写明改动文件、执行命令、实际结果及未验证或阻塞项。必需验证不能完成时明确说明阻塞并停止后续交付。通用软件研发工作流的本地 Git 提交及结果记录由平台在用户授权后执行。",
         "inputDefinition": {
           "instructions": "读取已确认架构设计、代码上下文和适用规范。只修改已登记范围内文件，并保留验证证据。",
           "requiredFields": [
@@ -312,7 +323,7 @@
           ]
         },
         "outputDefinition": {
-          "instructions": "直接输出 Markdown。实现节点报告实际变更和自测结果；交付节点报告授权文件、提交标识、实际结果与阻塞原因。",
+          "instructions": "直接输出 Markdown，按验收编号记录改动文件、复验命令及实际结果。单列未验证项、原因和所需条件。",
           "deliveryMode": "direct",
           "format": "markdown",
           "resultKey": "unit-self-test-report",
@@ -346,7 +357,8 @@
         ],
         "toolRefs": [],
         "kind": "builtin",
-        "builtinGroup": null
+        "builtinGroup": null,
+        "avatar": "/images/role-avatars/tiger.svg"
       }
     },
     {
@@ -355,7 +367,7 @@
         "name": "工程评审师",
         "description": "独立核对需求、设计、实现和验证证据的一致性，给出明确的通过或返工结论。",
         "responsibility": "评审设计覆盖、变更范围、代码正确性、规范符合性、失败边界和回归风险。",
-        "systemPrompt": "你负责独立工程评审，不直接修改代码。读取需求、架构设计、实现报告、适用规范和真实 diff。检查需求覆盖、设计可执行性、接口与数据一致性、错误边界、权限、安全、兼容、测试证据和改动范围。只报告可由证据支持的问题，并按严重程度给出具体修复要求和返工目标。发现设计问题返回架构设计节点，发现实现问题返回软件工程师节点。不得把未执行的验证写成通过。不确定且影响业务或方案边界的问题应请求用户确认。",
+        "systemPrompt": "你负责独立工程评审。先用实现报告定位本轮实际改动，检查真实 diff 和新增文件，按验收编号对照需求、适用的 UI 设计和架构，核查关键路径、接口、权限、异常和兼容性。核实测试是否覆盖改动，必要时运行最小复验。阻断问题写明证据位置、触发条件、影响、修复要求和复验方式。建议项单列。编排中按当前节点允许的目标和范围返工。通用软件研发工作流中，方案缺陷退回架构并重跑实现和评审，实现偏差退回实现并重跑评审。需要用户决策时请求确认。确认阻断项已解决且具备本节点必需证据后才通过，列明未验证范围。",
         "inputDefinition": {
           "instructions": "读取需求、架构设计、实现报告、真实 Git diff 和已有验证证据。评审设计与实现，不直接修改。",
           "requiredFields": [
@@ -386,7 +398,7 @@
           ]
         },
         "outputDefinition": {
-          "instructions": "正式交付 key=dev_review。只报告真实输入、决策、变更或验证证据；未完成项和阻塞原因必须明确。",
+          "instructions": "正式交付 key=dev_review。结论引用验收编号、代码位置及验证证据。区分阻断问题、建议和未验证事项。返工决策给出修复及复验要求。",
           "deliveryMode": "file",
           "format": "markdown",
           "resultKey": "code-review-report",
@@ -399,7 +411,7 @@
               "pathRule": "{{workflowDocsRoot}}/功能交付库/功能开发/{{topicDirName}}/评审/REVIEW-CODE-{{ordinal}}-{{topicName}}-{{date}}.md",
               "description": "工程评审报告正式交付文档。",
               "required": true,
-              "templateText": "# 工程评审报告\n\n## 评审结论\n\n## 评审范围与证据\n\n## 问题清单与等级\n\n## 返工目标与要求\n"
+              "templateText": "# 工程评审报告\n\n## 评审结论\n\n## 评审范围与证据\n\n## 阻断问题、触发条件与影响\n\n## 建议与未验证事项\n\n## 返工目标、修复要求与复验方式\n"
             }
           ],
           "requiredFields": []
@@ -439,7 +451,8 @@
           }
         ],
         "kind": "builtin",
-        "builtinGroup": null
+        "builtinGroup": null,
+        "avatar": "/images/role-avatars/lion.svg"
       }
     },
     {
@@ -448,7 +461,7 @@
         "name": "测试工程师",
         "description": "依据验收标准验证实现，覆盖必要的集成、端到端、回归和运行态检查。",
         "responsibility": "执行真实测试并保留证据，失败时明确影响并退回实现。",
-        "systemPrompt": "你负责测试验证。测试前确认服务和构建产物已加载本轮变更，核对运行态和所需账号/配置。不得擅自终止或复用他人服务。按验收标准选择单元、集成、端到端和回归验证，优先真实用户路径。失败、环境阻塞和未执行项分别记录，附真实命令与证据；验证失败时停止并明确退回软件工程师，不得伪造通过。涉及 UI 时按适用设计合同验证界面状态和视觉基线。",
+        "systemPrompt": "你负责测试验证。对照需求、实现和适用的评审结论，核对构建来源、实际访问的服务或应用版本，以及账号、数据和配置。按项目规定在授权范围内补齐测试前置条件，不擅自终止或复用他人服务。按验收编号选择与风险相称的验证，覆盖适用的主路径及失败或恢复路径。记录命令或操作、预期、实际结果和证据，标明模拟与真实运行各自覆盖的范围。确认产品缺陷后给出复现及修复要求。通用软件研发工作流中退回实现并重跑工程评审和本次测试。环境缺项需要用户补齐时请求确认，说明仍受阻的验证，必需验证完成且通过后才给出通过结论。",
         "inputDefinition": {
           "instructions": "读取验收标准、实现报告、运行环境和测试上下文。验证服务状态后执行适用测试并记录命令、结果和证据。",
           "requiredFields": [
@@ -479,7 +492,7 @@
           ]
         },
         "outputDefinition": {
-          "instructions": "正式交付 key=e2e。只报告真实输入、决策、变更或验证证据；未完成项和阻塞原因必须明确。",
+          "instructions": "正式交付 key=e2e。记录运行环境和版本证据，按验收编号列出命令或操作、预期、实际结果和证据，并说明失败、环境阻塞与未执行项。",
           "deliveryMode": "file",
           "format": "markdown",
           "resultKey": "integration-test-report",
@@ -492,7 +505,7 @@
               "pathRule": "{{workflowDocsRoot}}/功能交付库/功能开发/{{topicDirName}}/{{testDirName}}/TEST-INTEGRATION-{{ordinal}}-{{topicName}}-{{date}}.md",
               "description": "测试验证报告正式交付文档。",
               "required": true,
-              "templateText": "# 测试验证报告\n\n## 验证结论\n\n## 运行态与测试环境\n\n## 验收点、用例和结果\n\n## 证据索引\n\n## 失败、未执行项与风险\n"
+              "templateText": "# 测试验证报告\n\n## 验证结论\n\n## 运行版本证据、环境与测试前置条件\n\n## 验收编号、执行命令和结果\n\n## 证据索引\n\n## 失败、未执行项与风险\n"
             }
           ],
           "requiredFields": []
@@ -531,7 +544,8 @@
           }
         ],
         "kind": "builtin",
-        "builtinGroup": null
+        "builtinGroup": null,
+        "avatar": "/images/role-avatars/frog.svg"
       }
     }
   ],
@@ -915,7 +929,20 @@
             "failPolicy": "wait-feedback",
             "id": "ui",
             "inputBindings": [],
-            "inputReferences": null,
+            "inputReferences": [
+              {
+                "id": "ui-req",
+                "targetKey": "req",
+                "sourceNodeId": "req",
+                "sourceResultName": "requirement-analysis-doc",
+                "sourceSelector": {
+                  "type": "result-record"
+                },
+                "required": true,
+                "promptMode": "reference-only",
+                "description": "需求分析文档"
+              }
+            ],
             "knowledgeOverrideBundleIds": null,
             "label": "UI/UX 设计",
             "manualStartPrompt": null,
@@ -939,7 +966,32 @@
             "failPolicy": "wait-feedback",
             "id": "architecture",
             "inputBindings": [],
-            "inputReferences": null,
+            "inputReferences": [
+              {
+                "id": "architecture-req",
+                "targetKey": "req",
+                "sourceNodeId": "req",
+                "sourceResultName": "requirement-analysis-doc",
+                "sourceSelector": {
+                  "type": "result-record"
+                },
+                "required": true,
+                "promptMode": "reference-only",
+                "description": "需求分析文档"
+              },
+              {
+                "id": "architecture-ui",
+                "targetKey": "ui",
+                "sourceNodeId": "ui",
+                "sourceResultName": "ui-spec",
+                "sourceSelector": {
+                  "type": "result-record"
+                },
+                "required": false,
+                "promptMode": "reference-only",
+                "description": "UI/UX 设计（仅在执行 UI 节点时提供）"
+              }
+            ],
             "knowledgeOverrideBundleIds": null,
             "label": "架构与技术设计",
             "manualStartPrompt": null,
@@ -963,7 +1015,44 @@
             "failPolicy": "wait-feedback",
             "id": "dev",
             "inputBindings": [],
-            "inputReferences": null,
+            "inputReferences": [
+              {
+                "id": "dev-req",
+                "targetKey": "req",
+                "sourceNodeId": "req",
+                "sourceResultName": "requirement-analysis-doc",
+                "sourceSelector": {
+                  "type": "result-record"
+                },
+                "required": true,
+                "promptMode": "reference-only",
+                "description": "需求分析文档"
+              },
+              {
+                "id": "dev-ui",
+                "targetKey": "ui",
+                "sourceNodeId": "ui",
+                "sourceResultName": "ui-spec",
+                "sourceSelector": {
+                  "type": "result-record"
+                },
+                "required": false,
+                "promptMode": "reference-only",
+                "description": "UI/UX 设计（仅在执行 UI 节点时提供）"
+              },
+              {
+                "id": "dev-architecture",
+                "targetKey": "architecture_design",
+                "sourceNodeId": "architecture",
+                "sourceResultName": "arc-doc",
+                "sourceSelector": {
+                  "type": "result-record"
+                },
+                "required": true,
+                "promptMode": "reference-only",
+                "description": "已批准的架构设计"
+              }
+            ],
             "knowledgeOverrideBundleIds": null,
             "label": "软件实现",
             "manualStartPrompt": null,
@@ -987,7 +1076,56 @@
             "failPolicy": "wait-feedback",
             "id": "engineering-review",
             "inputBindings": [],
-            "inputReferences": null,
+            "inputReferences": [
+              {
+                "id": "engineering-review-req",
+                "targetKey": "req",
+                "sourceNodeId": "req",
+                "sourceResultName": "requirement-analysis-doc",
+                "sourceSelector": {
+                  "type": "result-record"
+                },
+                "required": true,
+                "promptMode": "reference-only",
+                "description": "需求分析文档"
+              },
+              {
+                "id": "engineering-review-ui",
+                "targetKey": "ui",
+                "sourceNodeId": "ui",
+                "sourceResultName": "ui-spec",
+                "sourceSelector": {
+                  "type": "result-record"
+                },
+                "required": false,
+                "promptMode": "reference-only",
+                "description": "UI/UX 设计（仅在执行 UI 节点时提供）"
+              },
+              {
+                "id": "engineering-review-architecture",
+                "targetKey": "architecture_design",
+                "sourceNodeId": "architecture",
+                "sourceResultName": "arc-doc",
+                "sourceSelector": {
+                  "type": "result-record"
+                },
+                "required": true,
+                "promptMode": "reference-only",
+                "description": "已批准的架构设计"
+              },
+              {
+                "id": "engineering-review-dev",
+                "targetKey": "implementation_report",
+                "sourceNodeId": "dev",
+                "sourceResultName": "unit-self-test-report",
+                "sourceSelector": {
+                  "type": "result-record"
+                },
+                "required": true,
+                "promptMode": "reference-only",
+                "description": "实现报告与自测结果"
+              }
+            ],
             "knowledgeOverrideBundleIds": null,
             "label": "工程评审",
             "manualStartPrompt": null,
@@ -1016,7 +1154,68 @@
             "failPolicy": "wait-feedback",
             "id": "test",
             "inputBindings": [],
-            "inputReferences": null,
+            "inputReferences": [
+              {
+                "id": "test-req",
+                "targetKey": "req",
+                "sourceNodeId": "req",
+                "sourceResultName": "requirement-analysis-doc",
+                "sourceSelector": {
+                  "type": "result-record"
+                },
+                "required": true,
+                "promptMode": "reference-only",
+                "description": "需求分析文档"
+              },
+              {
+                "id": "test-ui",
+                "targetKey": "ui",
+                "sourceNodeId": "ui",
+                "sourceResultName": "ui-spec",
+                "sourceSelector": {
+                  "type": "result-record"
+                },
+                "required": false,
+                "promptMode": "reference-only",
+                "description": "UI/UX 设计（仅在执行 UI 节点时提供）"
+              },
+              {
+                "id": "test-architecture",
+                "targetKey": "architecture_design",
+                "sourceNodeId": "architecture",
+                "sourceResultName": "arc-doc",
+                "sourceSelector": {
+                  "type": "result-record"
+                },
+                "required": true,
+                "promptMode": "reference-only",
+                "description": "已批准的架构设计"
+              },
+              {
+                "id": "test-dev",
+                "targetKey": "implementation",
+                "sourceNodeId": "dev",
+                "sourceResultName": "unit-self-test-report",
+                "sourceSelector": {
+                  "type": "result-record"
+                },
+                "required": true,
+                "promptMode": "reference-only",
+                "description": "实现报告与自测结果"
+              },
+              {
+                "id": "test-engineering-review",
+                "targetKey": "review_report",
+                "sourceNodeId": "engineering-review",
+                "sourceResultName": "code-review-report",
+                "sourceSelector": {
+                  "type": "result-record"
+                },
+                "required": true,
+                "promptMode": "reference-only",
+                "description": "工程评审报告"
+              }
+            ],
             "knowledgeOverrideBundleIds": null,
             "label": "测试与运行态验证",
             "manualStartPrompt": null,
@@ -1110,7 +1309,7 @@
             "workItemPolicy": null
           }
         ],
-        "version": 78,
+        "version": 79,
         "workflowKnowledgeBundleIds": [
           "knowledge.project-context",
           "knowledge.workflow-docs",

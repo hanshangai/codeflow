@@ -36,7 +36,7 @@ function fixture() {
   };
   const input: any = {
     context: ctx, requestId: "update-request", timeoutMs: 100,
-    queueDispatcher: { hasInFlightWork: () => queue, assertNoFailure() {}, resumeWorkspace: (id: string) => { calls.push(`queue:${id}`); } },
+    queueDispatcher: { hasInFlightWork: () => queue, assertNoFailure() {}, assertNoUpdateBlockingFailure() {}, resumeWorkspace: (id: string) => { calls.push(`queue:${id}`); } },
     scheduledTaskScheduler: { hasInFlightWork: () => scheduler, beginUpdateStop: () => {}, stopForUpdate: async () => {}, resumeAfterUpdate: () => { calls.push("scheduler"); } },
     hasBlockingTransaction: () => transaction,
     hasKnowledgeWork: () => knowledge,
@@ -253,10 +253,16 @@ test("排队及无工作区调度在途必须提示确认，不能提前等待�
   assert.equal((await f.control().prepare()).hasRunningSessions, true);
 });
 
-test("队列已结算失败在更新准备直接保因，不等待活动模型或启动停止副作用", async () => {
+test("已记录的队列任务失败不阻断更新准备", async () => {
   const f = fixture(), cause = new Error("QUEUE_SETTLED_FAILURE");
-  f.queue(true);
   f.input.queueDispatcher.assertNoFailure = () => { throw cause; };
+  assert.equal((await f.control().prepare()).hasRunningSessions, false);
+  assert.deepEqual(f.calls, []);
+});
+
+test("队列更新收口失败仍阻断更新准备", async () => {
+  const f = fixture(), cause = new Error("QUEUE_ADMISSION_FAILED");
+  f.input.queueDispatcher.assertNoUpdateBlockingFailure = () => { throw cause; };
   await assert.rejects(f.control().prepare(), error => error === cause);
   assert.deepEqual(f.calls, []);
 });

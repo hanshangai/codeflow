@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import vm from "node:vm";
 
 const source = readFileSync(new URL("../src/features/chat/components/chat-workflow-panel.vue", import.meta.url), "utf8");
 
@@ -12,11 +13,56 @@ function summaryBlock(): string {
   return source.slice(start, end);
 }
 
+test("主会话不展示流程状态卡，只保留待办、待返工和待验收操作", () => {
+  const failed = { status: "failed", task: {}, todos: [] };
+  const running = { status: "running", task: {}, todos: [] };
+  const waiting = { status: "waiting-feedback", task: {}, todos: [{ label: "补充需求" }] };
+  const completed = { status: "completed", task: {}, todos: [], canAccept: true };
+  const rework = { status: "completed", task: { rework: {} }, todos: [], accepted: true };
+  const all = [failed, running, waiting, completed, rework];
+  const start = source.indexOf("const visibleTasks = computed(");
+  const end = source.indexOf("const roleDetailsByTask", start);
+  const expression = source.slice(start, end) + "\nvisibleTasks";
+  const select = (props: object) => vm.runInNewContext(expression, { props, tasks: { value: all }, computed: (fn: () => unknown) => fn() });
+  assert.deepEqual(select({ compact: true }), [waiting, completed, rework]);
+  assert.deepEqual(select({ detailOnly: true }), all);
+  assert.match(source, /<article v-for="view in visibleTasks" :key="view\.task\.id" :class="\{ 'chat-workflow__task': !props\.compact \}"/u);
+});
+
 test("模板改读可见列表，折叠行取代完整卡片", () => {
-  assert.match(source, /<section v-if="visibleTasks\.length \|\| error" class="chat-workflow"/u);
+  assert.match(source, /<section v-if="visibleTasks\.length \|\| visibleFailures\.length \|\| error" class="chat-workflow"/u);
+  const failureRow = source.match(/<details v-for="failure in visibleFailures"[\s\S]*?<\/details>/u)?.[0];
+  assert.ok(failureRow);
+  const summary = failureRow.match(/<summary[^>]*>[\s\S]*?<\/summary>/u)?.[0];
+  assert.ok(summary);
+  assert.match(summary, /本地数据访问失败/u);
+  assert.doesNotMatch(summary, /\{\{\s*failure\.reason\s*\}\}/u);
+  assert.match(failureRow.slice(failureRow.indexOf("</summary>")), /\{\{\s*failure\.reason\s*\}\}/u);
   assert.match(source, /<article v-for="view in visibleTasks" :key="view\.task\.id"/u);
   // 流程级动作仍是 3 处：折叠行与「收起」按钮不得掺进 startRework（会话框表达不了返工）。
   assert.equal(source.match(/@click="startRework\(view\)"/gu)?.length, 3);
+});
+
+test("待审核角色的抽屉提供返回主会话的入口，主会话保留审核动作", () => {
+  const drawer = readFileSync(new URL("../src/features/composer/components/super-agent-run-drawer.vue", import.meta.url), "utf8");
+  assert.match(drawer, /@return-to-chat="emit\('update:open', false\)"/u);
+  assert.match(source, /<a-button v-if="hasDrawerTodo"[^>]*@click="emit\('return-to-chat'\)"[^>]*>\s*返回主会话处理/u);
+  assert.match(source, /:type="choice\.action === 'approve' \? 'primary' : 'default'"/u);
+  const start = source.indexOf("const hasDrawerTodo = computed(");
+  const end = source.indexOf("const visibleFailures", start);
+  const waiting = { task: { id: "run" }, todos: [{ nodeId: "requirements" }] };
+  const detailsFor = (nodeId: string) => new Map([["run", { stages: [{ nodeId }] }]]);
+  const showReturn = (detailOnly: boolean, focusedRoleId: string | null, nodeId: string, tasks: object[]) => vm.runInNewContext(
+    source.slice(start, end) + "\nhasDrawerTodo", {
+      props: { detailOnly, focusedRoleId }, visibleTasks: { value: tasks },
+      roleDetailsByTask: { value: detailsFor(nodeId) }, computed: (read: () => unknown) => read(),
+    },
+  );
+  assert.equal(showReturn(true, "analyst", "requirements", [waiting]), true);
+  assert.equal(showReturn(true, "developer", "development", [waiting]), false);
+  assert.equal(showReturn(true, null, "development", [waiting]), true);
+  assert.equal(showReturn(true, "analyst", "requirements", []), false);
+  assert.equal(showReturn(false, null, "requirements", [waiting]), false);
 });
 
 test("折叠行只放状态标签、标题、工作流名与展开 / 隐藏", () => {
@@ -52,7 +98,7 @@ test("判定用的原始快照不被隐藏过滤污染", () => {
   assert.match(source, /const composerInputKey = computed\(\(\) => \{\s*const candidates = snapshot\.value\.tasks\.flatMap\(/u);
   assert.match(source, /const composerApprovalKey = computed\(\(\) => \{\s*const candidates = snapshot\.value\.tasks\.flatMap\(/u);
   // 失败分支改为抛带 code 的结构化错误（createApiResultError），快照只接成功结果。
-  assert.match(source, /if \(!result\.ok\) throw createApiResultError\(result\);\s*snapshot\.value = result;/u);
+  assert.match(source, /if \(!result\.ok\) throw createApiResultError\(result\);\s*chat\.setChatWorkflowSnapshot\(props\.threadId, result, snapshotOrder\);/u);
   assert.doesNotMatch(source, /snapshot\.value = [^\n]*visibleTasks/u);
 });
 
