@@ -11,7 +11,6 @@ Var d16UpgradeMode
 Var d16UpgradeRegisteredRoot
 Var d16UpgradeUninstallString
 Var d16UpgradeRegistryRoot
-Var d16UpgradeRootAbsent
 Var d16UpgradeExpectedType
 Var d16UpgradeFindBuffer
 Var d16UpgradeBase
@@ -50,9 +49,9 @@ Function D16UpgradeWalk
       ${EndIf}
     ${EndIf}
     ${If} $d16UpgradeMode == remove
-      ClearErrors
-      Delete "$d16UpgradePath"
-      ${If} ${Errors}
+      System::Call 'kernel32::DeleteFileW(w "$d16UpgradePath") i.r0 ?e'
+      Pop $d16InstallNativeError
+      ${If} $0 == 0
         StrCpy $d16UpgradeFailure PROGRAM_FILE_REMOVE_FAILED
       ${EndIf}
     ${EndIf}
@@ -143,9 +142,11 @@ Function D16UpgradeWalk
     ${EndIf}
 FunctionEnd
 
-; Keep the root uninstaller usable until the final atomic replacement.
+; Walk shells for validation and removal. Publish the new tree as one directory.
 !macro D16UpgradeOwnedFiles
-  !insertmacro D16UpgradeDirectory "shells"
+  ${If} $d16UpgradeMode != install
+    !insertmacro D16UpgradeDirectory "shells"
+  ${EndIf}
   !insertmacro D16UpgradeDirectory "resources"
   !insertmacro D16UpgradeDirectory "locales"
   !insertmacro D16UpgradeEntity "CodeFlowAI.exe"
@@ -202,9 +203,8 @@ FunctionEnd
   ${EndIf}
 !macroend
 
-; Preflight must not remove any old files before a complete new payload exists.
-Function D16UpgradeSameRoot
-  !insertmacro D16StopInstalledProcesses false
+; Check the live program tree before requesting shutdown or changing owned files.
+Function D16ValidateProgramDestination
   StrCpy $d16UpgradeFailure ""
   StrCpy $d16UpgradeMode validate
   StrCpy $d16UpgradeBase $INSTDIR
@@ -222,6 +222,7 @@ FunctionEnd
 ; Fail explicitly with the original root restored as the diagnostic entity.
 Function D16FailProgramReplacement
   StrCpy $INSTDIR $d16UpgradeRoot
+  DetailPrint "CodeFlow program replacement failed: $d16UpgradePath"
   StrCpy $d16InstallCause $d16UpgradeFailure
   StrCpy $d16InstallStage program-files-upgrade
   StrCpy $d16InstallErrorCode DESKTOP_INSTALL_PROGRAM_REPLACE_FAILED
@@ -270,22 +271,48 @@ Function D16PrepareProgramReplacement
     StrCpy $d16UpgradeFailure PROGRAM_PREPARATION_CREATE_FAILED
     Call D16FailProgramReplacement
   ${EndIf}
+  ; Probe root file permission with a new temporary file removed on handle close.
+  System::Call 'kernel32::CreateFileW(w "$INSTDIR\.$d16InstallRequestId.tmp", i 0x40010000, i 0, p 0, i 1, i 0x04000100, p 0) p.r0 ?e'
+  Pop $d16InstallNativeError
+  ${If} $0 == -1
+    StrCpy $d16UpgradeFailure PROGRAM_PREPARATION_WRITE_FAILED
+    Call D16FailProgramReplacement
+  ${EndIf}
+  System::Call 'kernel32::CloseHandle(p r0) i.r0 ?e'
+  Pop $d16InstallNativeError
+  ${If} $0 == 0
+    StrCpy $d16UpgradeFailure PROGRAM_PREPARATION_WRITE_CHECK_FAILED
+    Call D16FailProgramReplacement
+  ${EndIf}
 FunctionEnd
 
-; Replace the owned files with the validated payload.
+; Require a regular staged file before stopping the old program.
+!macro D16RequireStagedFile RELATIVE
+  StrCpy $d16UpgradePath "$d16UpgradePrepared\${RELATIVE}"
+  System::Call 'kernel32::GetFileAttributesW(w "$d16UpgradePath") i.r0 ?e'
+  Pop $d16InstallNativeError
+  IntOp $1 $0 & 0x410
+  ${If} $1 != 0
+    StrCpy $d16UpgradeFailure PROGRAM_PREPARATION_INCOMPLETE
+    Goto upgrade_commit_failed
+  ${EndIf}
+!macroend
+
+; Validate the staged startup files before replacing the owned program.
 Function D16CommitPreparedProgram
   StrCpy $INSTDIR $d16UpgradeRoot
   !insertmacro D16InstallPhase validate "正在检查安装文件"
   StrCpy $d16UpgradeBase $d16UpgradePrepared
   StrCpy $d16UpgradeMode validate
   !insertmacro D16UpgradeOwnedFiles
-  ${IfNot} ${FileExists} "$d16UpgradePrepared\CodeFlowAI.exe"
-  ${OrIfNot} ${FileExists} "$d16UpgradePrepared\Uninstall CodeFlowAI.exe"
-    StrCpy $d16UpgradeFailure PROGRAM_PREPARATION_INCOMPLETE
-  ${EndIf}
   StrCmp $d16UpgradeFailure "" 0 upgrade_commit_failed
-  ; Recheck the live root after extraction and before gaining any cleanup authority.
-  Call D16UpgradeSameRoot
+  !insertmacro D16RequireStagedFile "CodeFlowAI.exe"
+  !insertmacro D16RequireStagedFile "Uninstall CodeFlowAI.exe"
+  !insertmacro D16RequireStagedFile "shell-launch.ini"
+  !insertmacro D16RequireStagedFile "shells\installation\CodeFlowAI.exe"
+  Call D16ValidateProgramDestination
+  ; Stop and re-enumerate only now, immediately before changing the live tree.
+  !insertmacro D16StopInstalledProcesses false
   StrCpy $d16UpgradeBase $d16UpgradeRoot
   !insertmacro D16InstallPhase replace "正在替换程序文件"
   ClearErrors
@@ -297,6 +324,14 @@ Function D16CommitPreparedProgram
   StrCpy $d16UpgradeMode remove
   !insertmacro D16UpgradeOwnedFiles
   StrCmp $d16UpgradeFailure "" 0 upgrade_commit_failed
+  ; The staged tree and the absent destination share a volume. Move before publishing the launcher.
+  StrCpy $d16UpgradePath "$d16UpgradeRoot\shells"
+  System::Call 'kernel32::MoveFileExW(w "$d16UpgradePrepared\shells", w "$d16UpgradePath", i 8) i.r0 ?e'
+  Pop $d16InstallNativeError
+  ${If} $0 == 0
+    StrCpy $d16UpgradeFailure PROGRAM_SHELLS_PUBLISH_FAILED
+    Goto upgrade_commit_failed
+  ${EndIf}
   StrCpy $d16UpgradeBase $d16UpgradePrepared
   StrCpy $d16UpgradeTargetBase $d16UpgradeRoot
   StrCpy $d16UpgradeMode install
@@ -336,7 +371,6 @@ FunctionEnd
 
 ; Inspect only the selected target. Other historical roots never grant cleanup authority or block a new install.
 Function D16InspectRegisteredRoot
-  StrCpy $d16UpgradeRootAbsent 0
   System::Call 'kernel32::GetFileAttributesW(w "$d16UpgradeRegisteredRoot") i.r0 ?e'
   Pop $d16InstallNativeError
   ${If} $0 != -1
@@ -351,7 +385,6 @@ Function D16InspectRegisteredRoot
   ; User-approved: deleted programs may be reinstalled despite stale registry/uninstaller records.
   ; Only this attempt ignores the record; successful normal registration replaces it. No old paths are deleted.
   DetailPrint 'LEGACY_INSTALL_ROOT_ABSENT: requestId=$d16InstallRequestId registry=$d16UpgradeRegistryRoot old=$d16UpgradeRegisteredRoot target=$INSTDIR'
-  StrCpy $d16UpgradeRootAbsent 1
   StrCpy $d16InstallNativeError 0
   Return
   registered_root_failed:
@@ -406,15 +439,11 @@ FunctionEnd
         Call D16NewInstallRequestId
       ${EndIf}
       StrCpy $d16UpgradeRegistryRoot "${ROOT_KEY}"
-      StrCpy $d16UpgradeRootAbsent 0
       !insertmacro readReg $d16UpgradeRegisteredRoot "${ROOT_KEY}" "${INSTALL_REGISTRY_KEY}" InstallLocation
       !insertmacro readReg $d16UpgradeUninstallString "${ROOT_KEY}" "${UNINSTALL_REGISTRY_KEY}" UninstallString
       ${If} $d16UpgradeRegisteredRoot == $INSTDIR
       ${AndIf} $d16UpgradeRegisteredRoot != ""
         Call D16InspectRegisteredRoot
-        ${If} $d16UpgradeRootAbsent != 1
-          Call D16UpgradeSameRoot
-        ${EndIf}
       ${ElseIf} $d16UpgradeRegisteredRoot != ""
       ${OrIf} $d16UpgradeUninstallString != ""
         ; User-approved: preserve unrelated/unknown old programs and let normal registration bind this target.
@@ -431,6 +460,23 @@ FunctionEnd
     ; Prepare bundled files independently; web installers are outside this product's supported target.
     !macro installApplicationFiles
       Call D16PrepareProgramReplacement
+      !ifdef INSTALL_SECTION_ID
+        ; Use the builder's architecture-specific unpacked size as the staging minimum.
+        SectionGetSize ${INSTALL_SECTION_ID} $3
+        System::Call 'kernel32::GetDiskFreeSpaceExW(w "$d16UpgradeRoot", *l .r1, p 0, p 0) i.r0 ?e'
+        Pop $d16InstallNativeError
+        ${If} $0 == 0
+          StrCpy $d16UpgradeFailure PROGRAM_SPACE_CHECK_FAILED
+          Call D16FailProgramReplacement
+        ${EndIf}
+        System::Int64Op $1 / 1024
+        Pop $1
+        ${If} $1 L< $3
+          StrCpy $d16InstallNativeError 112
+          StrCpy $d16UpgradeFailure PROGRAM_SPACE_INSUFFICIENT
+          Call D16FailProgramReplacement
+        ${EndIf}
+      !endif
       StrCpy $INSTDIR $d16UpgradePrepared
       !insertmacro D16InstallPhase extract "正在解包安装文件"
       ClearErrors
