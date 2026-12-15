@@ -22,7 +22,8 @@ type ClientLogCleanupResult = {
 
 export const CLIENT_LOG_DEFAULT_DIR = path.join(os.homedir(), ".codeflowai", "logs");
 export const CLIENT_LOG_DEFAULT_FILE = "client.log";
-export const CLIENT_LOG_DEFAULT_RETENTION_DAYS = 7;
+/** 与 Server 业务日志保留口径对齐为 30 天，保证崩溃/更新问题可回溯同一窗口。 */
+export const CLIENT_LOG_DEFAULT_RETENTION_DAYS = 30;
 
 const MANAGED_CLIENT_LOG_FILE_PATTERN = /^(client|client-daemon)(?:[-.][\w.-]+)?\.log(?:\.\d+)?$/i;
 

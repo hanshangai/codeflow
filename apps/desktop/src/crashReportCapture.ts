@@ -6,6 +6,7 @@ import { DESKTOP_CRASH_STACK_MAX_FRAMES, DESKTOP_CRASH_STACK_MAX_LENGTH, DESKTOP
   type DesktopCrashSessionMarker, type DesktopCrashVersions, type DesktopCrashDiagnostics, type DesktopCrashTimelineEntry } from "@codeflowai/shared/desktop-crash-report";
 import type { ClientExitFacts } from "./clientRuntime.js";
 import { mergeCrashTimeline, readClientCrashTimeline } from "./crashReportTimeline.js";
+import { readClientFatalRecord } from "./clientFatalReport.js";
 import { createCrashReportJournal, prepareDesktopCrashReport, readCrashCleanMarker, readCrashRetryMarker, readCrashSessionMarker, removeCrashCleanMarker,
   removeCrashRetryMarker, removeCrashSessionMarker, writeCrashCleanMarker, writeCrashRetryMarker, writeCrashSessionMarker,
   type CrashReportJournal } from "./crashReportJournal.js";
@@ -140,6 +141,7 @@ export function createDesktopCrashCapture(input: {
     errorCode: string | null; requestId: string | null; phase: string | null; causeCodes: string[]; occurredAt?: string;
     stack?: string | null;
     diagnostics?: DesktopCrashDiagnostics;
+    extraRecentErrors?: DesktopCrashRecentError[];
     clientPid?: number | null;
     clientUptimeMs?: number | null;
   }): DesktopCrashReport | null => {
@@ -150,8 +152,10 @@ export function createDesktopCrashCapture(input: {
     const detectedAt = new Date(at).toISOString(), sessionId = session?.sessionId ?? crypto.randomUUID();
     const isRecovery = facts.event === "client_recovery";
     const from = session?.startedAt ?? detectedAt;
-    const recent = isRecovery ? { errors: [], failed: false, activity: undefined } : readRecentErrors(dataDir, from, detectedAt);
+    const recent = isRecovery ? { errors: [] as DesktopCrashRecentError[], failed: false, activity: undefined } : readRecentErrors(dataDir, from, detectedAt);
     const observations = isRecovery ? { timeline: [], failed: false } : collectTimeline(timeline, from, detectedAt, facts.clientPid, facts.clientUptimeMs);
+    const mergedErrors = [...recent.errors, ...(facts.extraRecentErrors ?? [])]
+      .sort((left, right) => Date.parse(left.at) - Date.parse(right.at)).slice(-20);
     const causeCodes = [...new Set([...facts.causeCodes, ...(recent.failed ? ["DESKTOP_CRASH_RECENT_ERRORS_UNAVAILABLE"] : []),
       ...(observations.failed ? [TIMELINE_WARNING] : [])])].slice(0, 16);
     try {
@@ -159,7 +163,7 @@ export function createDesktopCrashCapture(input: {
         reportId: crypto.randomUUID(), deviceId, sessionId, sessionStartedAt: session?.startedAt ?? detectedAt,
         event: facts.event, processType: facts.processType, reason: facts.reason, exitCode: facts.exitCode,
         occurredAt: facts.occurredAt && facts.occurredAt <= detectedAt ? facts.occurredAt : detectedAt, detectedAt,
-        phase: facts.phase, errorCode: facts.errorCode, requestId: facts.requestId, causeCodes, recentErrors: recent.errors,
+        phase: facts.phase, errorCode: facts.errorCode, requestId: facts.requestId, causeCodes, recentErrors: mergedErrors,
         versions: { ...versions }, platform, arch,
         ...(recent.activity ? { lastActivity: recent.activity } : {}),
         ...(facts.stack ? { stack: facts.stack } : {}),
@@ -279,9 +283,18 @@ export function createDesktopCrashCapture(input: {
       if (facts.expected || expectedExit) return null;
       const requestId = facts.requestId && REQUEST_ID.test(facts.requestId) ? facts.requestId : null;
       const reason = facts.signal !== null ? "killed" : facts.exitCode === 0 ? "abnormal-exit" : facts.exitCode === null ? "unknown" : "crashed";
+      const fatal = readClientFatalRecord(dataDir, now(), facts.pid, session?.startedAt);
+      const fatalRecord = fatal.record;
+      const extraRecentErrors: DesktopCrashRecentError[] = fatalRecord ? [{
+        at: fatalRecord.at, errorCode: fatalRecord.errorCode, requestId: fatalRecord.requestId, channel: "client", method: null,
+      }] : [];
       const record = report({ event: "client_process_exit", processType: "client", reason, clientPid: facts.pid, clientUptimeMs: facts.uptimeMs,
-        exitCode: readExitCode(facts.exitCode), errorCode: reason === "unknown" ? "DESKTOP_CLIENT_EXIT_UNKNOWN" : "DESKTOP_CLIENT_EXIT_ABNORMAL",
-        requestId, phase: null, causeCodes: [],
+        exitCode: readExitCode(facts.exitCode),
+        errorCode: fatalRecord?.errorCode ?? (reason === "unknown" ? "DESKTOP_CLIENT_EXIT_UNKNOWN" : "DESKTOP_CLIENT_EXIT_ABNORMAL"),
+        requestId: requestId ?? fatalRecord?.requestId ?? null, phase: null,
+        causeCodes: fatal.failed ? ["DESKTOP_CLIENT_FATAL_EVIDENCE_UNAVAILABLE"] : [],
+        ...(fatalRecord?.stack ? { stack: fatalRecord.stack } : {}),
+        extraRecentErrors,
         diagnostics: facts.status ? { clientExit: { signal: facts.signal, status: facts.status,
           wasReady: facts.wasReady ?? false, uptimeMs: facts.uptimeMs ?? null } } : undefined });
       if (record && requestId) {
@@ -289,6 +302,31 @@ export function createDesktopCrashCapture(input: {
         if (clientExitReports.size > 20) clientExitReports.delete(clientExitReports.keys().next().value!);
       }
       return record;
+    },
+
+    /** 渲染进程无响应时生成独立事件；恢复仅记入时间线，不重复上报。 */
+    reportRendererUnresponsive(requestId?: string | null): DesktopCrashReport | null {
+      if (expectedExit) return null;
+      return report({ event: "renderer_unresponsive", processType: "renderer", reason: "unresponsive", exitCode: null,
+        errorCode: "DESKTOP_WEB_RENDERER_UNRESPONSIVE", phase: null,
+        requestId: requestId && REQUEST_ID.test(requestId) ? requestId : null, causeCodes: [] });
+    },
+
+    /** 接收 Web 渲染层异常摘要，只保留固定分类、脱敏调用帧与源码位置，不上传消息正文。 */
+    reportWebError(input: { kind: "error" | "rejection" | "vue"; stack?: string | null; source?: string | null;
+      line?: number | null; column?: number | null }): DesktopCrashReport | null {
+      if (expectedExit) return null;
+      const errorCode = input.kind === "rejection" ? "WEB_UNHANDLED_REJECTION"
+        : input.kind === "vue" ? "WEB_RENDER_ERROR" : "WEB_UNCAUGHT_ERROR";
+      const stack = toAtFrames(input.stack ?? null);
+      return report({ event: "web_error", processType: "renderer", reason: "web-error", exitCode: null,
+        errorCode, requestId: null, phase: null, causeCodes: [], ...(stack ? { stack } : {}),
+        diagnostics: { webError: {
+          kind: input.kind,
+          source: safeWebSource(input.source),
+          line: readWebPosition(input.line),
+          column: readWebPosition(input.column),
+        } } });
     },
 
     /** 恢复结果以独立记录关联原退出报告，保留原报告和摘要。 */
@@ -473,6 +511,39 @@ function recordedActivity(value: Record<string, unknown>): string | undefined {
   if (value.event === "desktop_power" && (value.phase === "suspend" || value.phase === "resume")) return value.phase;
   if (value.event === "desktop_web_navigation" && value.outcome === "finished") return "web-ready";
   return undefined;
+}
+
+/** Web 调用栈转为脱敏帧；仅保留 at 帧并移除远端地址中的主机与目录。 */
+function toAtFrames(value: string | null): string | null {
+  if (typeof value !== "string" || !value.trim()) return null;
+  const frames = value.split("\n").map(line => line.trim())
+    .filter(line => line.startsWith("at ") || /^[^\s@]+@\S+:\d+(?::\d+)?$/u.test(line))
+    .slice(0, DESKTOP_CRASH_STACK_MAX_FRAMES)
+    .map(line => `at ${redactWebFrame(line.startsWith("at ") ? line.replace(/^at\s+/u, "") : line.replace(/^[^\s@]+@/u, ""))}`);
+  const stack = frames.join("\n").slice(0, DESKTOP_CRASH_STACK_MAX_LENGTH);
+  return stack || null;
+}
+
+/** 移除 URL 协议、主机与目录，只保留文件名和调用位置。 */
+function redactWebFrame(body: string): string {
+  const withoutUrl = body.replace(/(?:https?:)?\/\/[^\s)]+/giu, raw => {
+    const clean = raw.replace(/[?#].*$/u, "");
+    const name = clean.split("/").pop()?.replace(/[^A-Za-z0-9._:-]/gu, "") ?? "";
+    return /^[A-Za-z0-9._-]+(?::\d+(?::\d+)?)?$/u.test(name) ? `<web>/${name}` : "<web>";
+  });
+  return withoutUrl.replace(/(^|[\s(])(?:\/|[A-Za-z]:[\\/])[^\s)]+/gu, (_match, prefix: string) => `${prefix}<web>`);
+}
+
+/** 源码只保留资源文件名，避免上传 URL 查询串与绝对路径。 */
+function safeWebSource(value: string | null | undefined): string | null {
+  if (typeof value !== "string") return null;
+  const clean = value.replace(/[?#].*$/u, "").trim();
+  const name = clean.split(/[/\\]/u).pop() ?? "";
+  return /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(name) ? name : null;
+}
+
+function readWebPosition(value: number | null | undefined): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= 100_000_000 ? value : null;
 }
 
 /** Electron 退出原因映射；clean-exit 不产生崩溃证据。 */

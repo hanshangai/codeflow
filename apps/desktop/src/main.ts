@@ -6,7 +6,7 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, Tray, powerMonitor, protocol, shell, session } from "electron";
-import type { DesktopApiRequest, DesktopUpdateClientErrorReport } from "@codeflowai/shared";
+import type { DesktopApiRequest, DesktopUpdateClientErrorReport, DesktopWebErrorReport } from "@codeflowai/shared";
 import { assertTrustedReleaseKeys, type TrustedReleaseKeys } from "@codeflowai/shared/desktop-release-signing";
 
 import { createDesktopApplication, DesktopStartupCleanupError, type DesktopExitPhase } from "./desktopApplication.js";
@@ -15,6 +15,7 @@ import { createReminderNotificationCenter, type ReminderNotificationCenter } fro
 import { resolveClientCliRuntime } from "./clientRuntime.js";
 import { createLegacyClientMigration, resolveLegacyClientMigrationWorker, cancelLegacyMigrationAccountForUninstall } from "./legacyClientMigration.js";
 import { createDesktopCrashCapture } from "./crashReportCapture.js";
+import { exportDesktopDiagnosticBundle } from "./desktopDiagnosticBundle.js";
 import { appendDesktopDiagnosticRecord } from "./desktopDiagnosticLog.js";
 import type { DesktopBridgeApi } from "./contracts.js";
 import { loadWeb, loadStartupWeb, updateStartupWeb } from "./webLoader.js";
@@ -211,6 +212,31 @@ const desktopExitPhaseLabels: Record<DesktopExitPhase, string> = {
   force: "正在强制停止本地服务",
 };
 
+/** 校验页面侧 Web 异常上报字段；消息只做长度边界检查，不进入报告正文。 */
+function parseWebErrorReportPayload(payload: unknown): DesktopWebErrorReport {
+  const invalid = () => Object.assign(new Error("DESKTOP_WEB_ERROR_INVALID"), { code: "DESKTOP_WEB_ERROR_INVALID" });
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) throw invalid();
+  const input = payload as Record<string, unknown>;
+  if (Object.keys(input).some(key => !["kind", "message", "stack", "source", "line", "column"].includes(key))
+    || !["error", "rejection", "vue"].includes(String(input.kind))
+    || typeof input.message !== "string" || input.message.length > 1000
+    || (input.stack !== undefined && (typeof input.stack !== "string" || input.stack.length > 16_000))
+    || (input.source !== undefined && input.source !== null && (typeof input.source !== "string" || input.source.length > 512))
+    || (input.line !== undefined && input.line !== null && !isWebPosition(input.line))
+    || (input.column !== undefined && input.column !== null && !isWebPosition(input.column))) throw invalid();
+  return {
+    kind: input.kind as DesktopWebErrorReport["kind"], message: input.message,
+    ...(typeof input.stack === "string" ? { stack: input.stack } : {}),
+    ...(typeof input.source === "string" || input.source === null ? { source: input.source as string | null } : {}),
+    ...(typeof input.line === "number" || input.line === null ? { line: input.line as number | null } : {}),
+    ...(typeof input.column === "number" || input.column === null ? { column: input.column as number | null } : {}),
+  };
+}
+
+function isWebPosition(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= 100_000_000;
+}
+
 /** 在唯一 IPC 边界校验窗口与主 frame，并把失败交给调用方。 */
 function registerIpcHandlers(bridge: DesktopBridgeApi, window: BrowserWindow, webEntry: string,
   logError: (error: unknown, context?: DesktopErrorContext) => void,
@@ -269,6 +295,10 @@ function registerIpcHandlers(bridge: DesktopBridgeApi, window: BrowserWindow, we
         reminderNotifications.acknowledgeClick(notificationId);
       },
     } : {}),
+    ...(bridge.reportWebError ? { "desktop:reportWebError": async (payload: unknown) => {
+      await bridge.reportWebError!(parseWebErrorReportPayload(payload));
+    } } : {}),
+    ...(bridge.exportDiagnosticBundle ? { "desktop:exportDiagnosticBundle": async () => await bridge.exportDiagnosticBundle!() } : {}),
     ...(bridge.reportUpdateError ? { "desktop:reportUpdateError": async (payload: unknown) => {
       if (!payload || typeof payload !== "object" || Array.isArray(payload)) throw Object.assign(new Error("DESKTOP_UPDATE_ERROR_INVALID"), { code: "DESKTOP_UPDATE_ERROR_INVALID" });
       const input = payload as Record<string, unknown>;
@@ -943,6 +973,7 @@ if (process.versions.electron) {
       let normalWindow: BrowserWindow | undefined, loadedFrame = false;
       let webDiagnosticContext: { requestId: string; releaseId: string } = { requestId: startupRequestId, releaseId: "installation" };
       let webConsoleErrorCount = 0;
+      let rendererUnresponsive = false;
       let pendingUpdateCheck = false;
       /** 下载进度推送节流时间戳；进度事件高频，避免每条数据块都做窗口与来源校验。 */
       let lastUpdateProgressAt = 0;
@@ -1004,6 +1035,8 @@ if (process.versions.electron) {
         },
         onClientExit: facts => capture.reportClientExit(facts),
         onClientReady: requestId => capture.noteActivity("client-ready", requestId),
+        reportWebError: report => { capture.reportWebError(report); },
+        exportDiagnosticBundle: () => exportDesktopDiagnosticBundle({ dataDir, shellVersion }),
         onShutdown: () => capture.expectExit(),
         shellUpdate: startup && configuredServerOrigin ? {
           /** 仅壳通道准备候选时读取原生进程身份。 */
@@ -1030,8 +1063,17 @@ if (process.versions.electron) {
               });
             }
             const contents = normalWindow.webContents;
-            contents.on("unresponsive", () => traceDesktopSignal("desktop_web_renderer", "unresponsive", webDiagnosticContext));
-            contents.on("responsive", () => traceDesktopSignal("desktop_web_renderer", "responsive", webDiagnosticContext));
+            contents.on("unresponsive", () => {
+              if (!rendererUnresponsive) {
+                rendererUnresponsive = true;
+                capture.reportRendererUnresponsive(webDiagnosticContext.requestId);
+              }
+              traceDesktopSignal("desktop_web_renderer", "unresponsive", webDiagnosticContext);
+            });
+            contents.on("responsive", () => {
+              rendererUnresponsive = false;
+              traceDesktopSignal("desktop_web_renderer", "responsive", webDiagnosticContext);
+            });
             contents.on("did-start-navigation", (_event, url, _inPlace, isMainFrame) => {
               if (isMainFrame) {
                 webConsoleErrorCount = 0;

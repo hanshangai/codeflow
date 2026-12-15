@@ -11,7 +11,9 @@ import { migrateUiRightPanelState } from "./store/ui";
 import { pinia } from "./store/pinia";
 import "./styles.css";
 import { installBaiduTracking } from "./analytics/analytics";
+import { installWebErrorReporting, reportWebError } from "./utils/webErrorReporting";
 
+installWebErrorReporting();
 installDesktopShutdownNoticeGuard();
 installMobileZoomGuards();
 installModalKeyboardShortcuts();
@@ -27,6 +29,10 @@ function installDesktopShutdownNoticeGuard(): void {
 }
 
 const app = createApp(App);
+app.config.errorHandler = (error, _instance, info) => {
+  console.error(error);
+  reportWebError("vue", error, info);
+};
 migrateUiRightPanelState();
 app.use(pinia).use(router);
 migrateConfigDefaults();

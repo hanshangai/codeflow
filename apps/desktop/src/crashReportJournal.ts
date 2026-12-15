@@ -136,9 +136,38 @@ export function createCrashReportJournal(rootDir: string) {
       appendWithLimit(report);
       return report;
     },
-    /** 只取当前设备待报；未绑定设备的证据留在本地，不冒用其他身份上传。 */
+    /** 取当前设备待报，包含尚未绑定设备的证据；其他设备的证据不冒用当前身份上传。 */
     pending(deviceId: string): DesktopCrashReport[] {
-      return readRecords().pending.filter(report => report.deviceId === deviceId);
+      return readRecords().pending.filter(report => report.deviceId === deviceId || report.deviceId === null);
+    },
+    /** 把未绑定设备的待报证据归并到当前安装身份并重算摘要，保留报告 ID 与确认历史。 */
+    claimUnbound(deviceId: string): number {
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(deviceId)) {
+        throw new Error("DESKTOP_CRASH_DEVICE_INVALID");
+      }
+      const { reports, pending } = readRecords();
+      const pendingIds = new Set(pending.map(report => report.reportId));
+      let claimed = 0;
+      const nextReports = reports.map(report => {
+        if (report.deviceId !== null || !pendingIds.has(report.reportId)) return report;
+        claimed += 1;
+        const { payloadSha256: _digest, ...payload } = report;
+        const bound = { ...payload, deviceId };
+        const next: DesktopCrashReport = { ...bound, payloadSha256: digestDesktopCrashReport(bound) };
+        assertDesktopCrashReport(next);
+        return next;
+      });
+      if (claimed === 0) return 0;
+      const lines: string[] = [];
+      for (const report of nextReports) {
+        lines.push(JSON.stringify(report));
+        if (!pendingIds.has(report.reportId)) {
+          lines.push(JSON.stringify({ schemaVersion: 1, kind: "ack", reportId: report.reportId, deviceId: report.deviceId,
+            payloadSha256: report.payloadSha256 }));
+        }
+      }
+      writeTempAtomically(filePath, `${filePath}.${process.pid}.${crypto.randomUUID()}.tmp`, `${lines.join("\n")}\n`);
+      return claimed;
     },
     /** 本机全部待报计数用于诊断，不向页面暴露正文。 */
     pendingCount(): number { return readRecords().pending.length; },
@@ -146,6 +175,7 @@ export function createCrashReportJournal(rootDir: string) {
     async flush(deviceId: string, send: (report: DesktopCrashReport) => Promise<DesktopCrashReportAck>): Promise<void> {
       if (flushing) throw new Error("DESKTOP_CRASH_DELIVERY_IN_PROGRESS");
       // 读取失败必须发生在占用投递锁之前，否则同进程后续补报会被永久拒绝。
+      this.claimUnbound(deviceId);
       const batch = this.pending(deviceId);
       flushing = true;
       // 整批发送期间都禁止淘汰，避免后续确认落空。

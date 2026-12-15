@@ -31,6 +31,7 @@ import type {
 } from "@codeflowai/shared";
 
 import { cleanupClientLogRetention, flushClientLogger, logger, resolveClientLogRetentionDays } from "./logger.js";
+import { writeClientFatalRecord } from "./fatalReport.js";
 import { formatClientHelp, parseClientCliArgs } from "./cliArgs.js";
 import { assertEngineKeySourceVerified } from "./db/repos/engineKeyRepo.js";
 import {
@@ -362,6 +363,7 @@ function installProcessDiagnostics(): void {
     });
   });
   process.on("unhandledRejection", (reason) => {
+    recordFatalEvidence("rejection", reason);
     logClientStep("error", "runtime.unhandled_rejection", "fail", "unhandled promise rejection", {
       error: toErrorLogValue(reason),
     });
@@ -371,6 +373,7 @@ function installProcessDiagnostics(): void {
     });
   });
   process.on("uncaughtExceptionMonitor", (error) => {
+    recordFatalEvidence("exception", error);
     logClientStep("error", "runtime.uncaught_exception", "fail", "uncaught exception", {
       error: toErrorLogValue(error),
       // 保留进程存活时长、内存与启动参数，便于关联崩溃前负载和复现环境。
@@ -381,6 +384,17 @@ function installProcessDiagnostics(): void {
 }
 
 installProcessDiagnostics();
+
+/** 致命摘要写入失败只补记结构化 stderr，不改变原进程退出语义。 */
+function recordFatalEvidence(kind: "rejection" | "exception" | "startup", error: unknown): void {
+  try { writeClientFatalRecord(kind, error); }
+  catch (cause) {
+    try {
+      process.stderr.write(`${JSON.stringify({ code: "CLIENT_FATAL_REPORT_WRITE_FAILED", requestId: process.env.CODEFLOWAI_DESKTOP_REQUEST_ID ?? null,
+        rootCause: cause instanceof Error ? cause.message : String(cause) })}\n`);
+    } catch { /* stderr 不可用时仍继续原退出流程 */ }
+  }
+}
 
 /** 用户批准普通诊断失败不阻断退出；保存错误已由业务边界记录，日志失败补记 stderr。 */
 async function exitAfterLogFlush(exitCode: number): Promise<never> {
@@ -3653,6 +3667,7 @@ void (async () => {
   } catch {
     // 状态文件可能已由 supervisor 清理；原始启动错误仍继续向上报告。
   }
+  recordFatalEvidence("startup", err);
   logClientStep("error", "startup.fatal", "fail", "client fatal error", {
     errorCode: "CLIENT_STARTUP_FATAL", requestId: process.env.CODEFLOWAI_DESKTOP_REQUEST_ID ?? `client-startup-${process.pid}`,
     error: toErrorLogValue(err),
