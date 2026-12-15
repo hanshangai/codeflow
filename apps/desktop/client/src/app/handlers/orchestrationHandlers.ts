@@ -3428,11 +3428,11 @@ function parseRoleExecutionOverride(
   const effectiveOverride = { ...(existingOverride ?? {}), ...override };
   try {
     const resolvedConfig = effectiveOverride.engine
-      ? resolveRuntimeRoleExecutionConfigForEngine(role.executionConfig, effectiveOverride.engine, role.executionConfig.preferredEngine)
+      ? resolveRuntimeRoleExecutionConfigForEngine(
+          role.executionConfig, effectiveOverride.engine, role.executionConfig.preferredEngine, effectiveOverride.model,
+        )
       : resolveRuntimeRoleExecutionConfigForStrategy(
-          role.executionConfig,
-          executionEngineStrategy,
-          role.executionConfig.preferredEngine,
+          role.executionConfig, executionEngineStrategy, role.executionConfig.preferredEngine, effectiveOverride.model,
         );
     const effectiveEffort = Object.prototype.hasOwnProperty.call(effectiveOverride, "effort")
       ? effectiveOverride.effort
@@ -3440,7 +3440,7 @@ function parseRoleExecutionOverride(
     assertClientReasoningEffortSupported(
       ctx.db,
       resolvedConfig.engine,
-      effectiveOverride.model ?? resolvedConfig.model,
+      resolvedConfig.model,
       effectiveEffort,
     );
   } catch (error) {

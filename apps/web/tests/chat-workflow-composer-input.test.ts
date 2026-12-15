@@ -38,7 +38,7 @@ test("模板按接管结果二选一，提示与流程级动作留在原位", ()
   assert.match(source, /placeholder="审核意见或补充内容"/u);
   assert.equal(source.match(/@click="startRework\(view\)"/gu)?.length, 3);
   assert.match(source, /:key="`\$\{todo\.nodeId\}:\$\{todo\.version\}`"/u);
-  assert.match(source, /<pre v-if="todo\.summary">/u);
+  assert.match(source, /<MarkdownContent v-if="todo\.summary"[^>]*:text="todo\.summary"/u);
 });
 
 test("提示样式不声明 overflow，不新增滚动容器", () => {

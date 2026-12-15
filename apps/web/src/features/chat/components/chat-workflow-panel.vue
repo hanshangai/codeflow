@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
-import { ExternalLink, Play, Pause, Square, Check, RotateCcw, FileText, LoaderCircle, Circle, CircleX, X, Ban, ChevronDown, ChevronUp, EyeOff } from "lucide-vue-next";
+import { ExternalLink, Play, Pause, Square, Check, RotateCcw, FileText, LoaderCircle, Circle, CircleX, CircleAlert, ArrowRight, X, Ban, ChevronDown, ChevronUp, EyeOff } from "lucide-vue-next";
 import { message } from "ant-design-vue";
 import { handleWorkspaceClientOffline } from "../../../utils/clientOfflineNotice";
 import { getWorkspacePersistenceFailure, handleWorkspacePersistenceFailure } from "../../../utils/workspacePersistenceFailure";
@@ -19,6 +19,7 @@ import { useConfigStore } from "../../../store/config";
 import { createApiResultError, isCancelledRequestError } from "../../../api/request";
 import { chatWorkflowPollDelay } from "../chatWorkflowPolling";
 import SuperAgentRoleConversation from "./super-agent-role-conversation.vue";
+import MarkdownContent from "../../markdown/MarkdownContent.vue";
 import ArtifactFilePreview from "../../orchestration/components/artifact-file-preview.vue";
 import NodeExecutionDetail from "../../orchestration/components/node-execution-detail.vue";
 import { buildArtifactPresentation, type ArtifactPresentationFile } from "../../orchestration/components/artifact-preview-utils";
@@ -555,6 +556,19 @@ async function action(view: ChatWorkflowView, actionName: ChatWorkflowActionInpu
   }
   finally { if (scope === generation) busy.value = false; }
 }
+/** 识别主会话中语义固定的内置提交授权，其他分支继续使用通用待办。 */
+function isDeliveryAuthorization(view: ChatWorkflowView, todo: ChatWorkflowTodo): boolean {
+  return Boolean(props.compact) && view.task.workflow.kind === "builtin" && todo.nodeId === "delivery-authorization"
+    && todo.actions.length === 1 && todo.actions[0]?.action === "choose_branch"
+    && todo.branches.length === 2 && todo.branches.some(branch => branch.nodeId === "end")
+    && todo.branches.some(branch => branch.nodeId === "delivery");
+}
+
+const deliveryAuthorizationOptions = [
+  { value: "end", title: "仅完成验证", description: "保留工作区改动" },
+  { value: "delivery", title: "授权本地提交", description: "执行本地 Git 提交" },
+] as const;
+
 /** 构造待办动作负载，只读取当前任务和节点版本的输入。 */
 function todoActionPayload(view: ChatWorkflowView, todo: ChatWorkflowTodo) {
   const key = todoKey(view, todo);
@@ -675,11 +689,21 @@ async function prepareRework() {
       <div v-if="roleStage.attempt || activeDurationText(roleStage)" class="role-run__meta">
         <span v-if="roleStage.attempt">第 {{ roleStage.attempt.number }} 轮</span>
         <span v-if="activeDurationText(roleStage)">{{ activeDurationText(roleStage) }}</span>
+        <a-tag v-if="roleStage.attempt?.execution?.model" :bordered="false">
+          {{ roleStage.attempt.execution.model }}<template v-if="roleStage.attempt.execution.effort"> · {{ roleStage.attempt.execution.effort }}</template>
+        </a-tag>
       </div>
       <a-alert v-if="roleStage.error && roleStage.tone === 'failed'" type="error" show-icon message="执行失败" :description="roleStage.error" />
-      <a-alert v-if="roleTodo" type="warning" show-icon :message="roleTodo.label" :description="roleTodo.question">
-        <template #action><a-button size="small" @click="emit('return-to-chat', { taskId: roleView.task.id, nodeId: roleTodo.nodeId })">去主会话处理</a-button></template>
-      </a-alert>
+      <div v-if="roleTodo" class="role-run__pending" role="status" aria-live="polite">
+        <span class="role-run__pending-icon" aria-hidden="true"><CircleAlert :size="17" /></span>
+        <div class="role-run__pending-copy">
+          <strong class="role-run__pending-title">{{ roleTodo.label }}</strong>
+          <p v-if="roleTodo.question" class="role-run__pending-question">{{ roleTodo.question }}</p>
+        </div>
+        <a-button class="role-run__pending-action" size="small" @click="emit('return-to-chat', { taskId: roleView.task.id, nodeId: roleTodo.nodeId })">
+          去主会话处理<ArrowRight :size="14" />
+        </a-button>
+      </div>
     </header>
     <a-alert v-if="error" class="role-run__error" type="error" show-icon :message="error">
       <template #action><a-button size="small" @click="poll(generation)">重试</a-button></template>
@@ -751,17 +775,63 @@ async function prepareRework() {
           <a-popconfirm v-if="!props.focusedRoleId && isActive(view)" title="终止此工作流？已产生的结果将保留。" @confirm="action(view, 'cancel')"><a-button size="small" danger :disabled="readOnly || busy || replyRunning" data-analytics-event="chat_workflow_panel_action_cancel"><Square :size="14" />终止流程</a-button></a-popconfirm>
         </div>
         <div v-for="todo in props.detailOnly ? [] : view.todos" :key="`${todo.nodeId}:${todo.version}`" class="chat-workflow__todo"
+          :class="{ 'chat-workflow__delivery': isDeliveryAuthorization(view, todo) }"
           :data-workflow-task="view.task.id" :data-workflow-todo="todo.nodeId" tabindex="-1">
-          <strong>{{ todo.label }} · {{ statusLabels[todo.status] }}</strong><p>{{ todo.question }}</p><pre v-if="todo.summary">{{ todo.summary }}</pre>
+          <template v-if="isDeliveryAuthorization(view, todo)">
+            <strong class="chat-workflow__delivery-title">交付 · 待授权</strong>
+            <p>是否授权本地 Git 提交？</p>
+          </template>
+          <template v-else>
+            <strong>{{ todo.label }} · {{ statusLabels[todo.status] }}</strong>
+            <p>{{ todo.question }}</p>
+          </template>
+          <MarkdownContent v-if="todo.summary" class="chat-workflow__todo-summary" :text="todo.summary" />
           <template v-if="isComposerInput(view, todo)">
             <p class="chat-workflow__todo-hint">请在下方会话框输入补充说明并发送</p>
             <div class="chat-workflow__actions"><a-button :disabled="readOnly || busy" @click="startRework(view)" data-analytics-event="chat_workflow_panel_start_rework"><RotateCcw :size="14" />提出修改</a-button></div>
           </template>
           <template v-else>
-            <p v-if="isComposerApproval(view, todo)" class="chat-workflow__todo-hint">可在下方会话框输入「审核通过：审核意见」提交；要打回重跑请点「提出修改」</p>
-            <a-textarea v-else v-model:value="feedback[todoKey(view, todo)]" placeholder="审核意见或补充内容" :rows="2" :disabled="readOnly || busy" />
-            <a-select v-if="todo.actions.some(a => a.action === 'choose_branch')" v-model:value="branches[todoKey(view, todo)]" placeholder="选择分支" :options="todo.branches.map(b => ({ label: b.label, value: b.nodeId }))" :disabled="readOnly || busy" />
-            <div class="chat-workflow__actions"><template v-for="choice in todo.actions" :key="choice.action"><a-tooltip :title="choice.effect"><a-popconfirm v-if="choice.action === 'override'" title="确认忽略门禁并通过该节点？后续流程可能因缺少可靠结果而失败。" ok-text="确认忽略门禁" cancel-text="取消" @confirm="action(view, 'feedback', { ...todoActionPayload(view, todo), feedbackAction: choice.action })"><a-button danger :disabled="readOnly || busy" data-analytics-event="chat_workflow_panel_action_override"><Check :size="14" />{{ choice.label }}</a-button></a-popconfirm><a-button v-else :type="choice.action === 'approve' ? 'primary' : 'default'" :disabled="readOnly || busy || (choice.action === 'choose_branch' && !branches[todoKey(view, todo)])" @click="action(view, 'feedback', { ...todoActionPayload(view, todo), feedbackAction: choice.action })" data-analytics-event="chat_workflow_panel_action_feedback"><Check :size="14" />{{ choice.label }}</a-button></a-tooltip></template><a-button :disabled="readOnly || busy" @click="startRework(view)" data-analytics-event="chat_workflow_panel_start_rework"><RotateCcw :size="14" />提出修改</a-button></div>
+            <template v-if="isDeliveryAuthorization(view, todo)">
+              <a-radio-group v-model:value="branches[todoKey(view, todo)]" class="chat-workflow__delivery-options"
+                :name="todoKey(view, todo)" :disabled="readOnly || busy || replyRunning" role="radiogroup" aria-label="本地 Git 提交授权">
+                <a-radio v-for="option in deliveryAuthorizationOptions" :key="option.value" :value="option.value"
+                  class="chat-workflow__delivery-option"
+                  :class="{ 'chat-workflow__delivery-option--selected': branches[todoKey(view, todo)] === option.value }">
+                  <strong>{{ option.title }}</strong>
+                  <span class="chat-workflow__delivery-description">{{ option.description }}</span>
+                </a-radio>
+              </a-radio-group>
+              <details class="chat-workflow__delivery-note">
+                <summary>添加说明（可选）</summary>
+                <a-textarea v-model:value="feedback[todoKey(view, todo)]" aria-label="交付说明（可选）" :rows="2"
+                  :disabled="readOnly || busy || replyRunning" />
+              </details>
+            </template>
+            <template v-else>
+              <p v-if="isComposerApproval(view, todo)" class="chat-workflow__todo-hint">可在下方会话框输入「审核通过：审核意见」提交；要打回重跑请点「提出修改」</p>
+              <a-textarea v-else v-model:value="feedback[todoKey(view, todo)]" placeholder="审核意见或补充内容" :rows="2" :disabled="readOnly || busy" />
+              <a-select v-if="todo.actions.some(a => a.action === 'choose_branch')" v-model:value="branches[todoKey(view, todo)]" placeholder="选择分支" :options="todo.branches.map(b => ({ label: b.label, value: b.nodeId }))" :disabled="readOnly || busy" />
+            </template>
+            <div class="chat-workflow__actions">
+              <a-button v-if="isDeliveryAuthorization(view, todo)" type="primary" data-analytics-event="chat_workflow_panel_action_feedback"
+                :disabled="readOnly || busy || replyRunning || !todo.branches.some(branch => branch.nodeId === branches[todoKey(view, todo)])"
+                @click="action(view, 'feedback', { ...todoActionPayload(view, todo), feedbackAction: 'choose_branch' })">
+                {{ branches[todoKey(view, todo)] === 'delivery' ? '授权并提交' : branches[todoKey(view, todo)] === 'end' ? '仅完成验证' : '确认选择' }}
+              </a-button>
+              <template v-else>
+                <a-tooltip v-for="choice in todo.actions" :key="choice.action" :title="choice.effect">
+                  <a-popconfirm v-if="choice.action === 'override'" title="确认忽略门禁并通过该节点？后续流程可能因缺少可靠结果而失败。" ok-text="确认忽略门禁" cancel-text="取消"
+                    @confirm="action(view, 'feedback', { ...todoActionPayload(view, todo), feedbackAction: choice.action })">
+                    <a-button danger :disabled="readOnly || busy" data-analytics-event="chat_workflow_panel_action_override"><Check :size="14" />{{ choice.label }}</a-button>
+                  </a-popconfirm>
+                  <a-button v-else :type="choice.action === 'approve' ? 'primary' : 'default'"
+                    :disabled="readOnly || busy || (choice.action === 'choose_branch' && !branches[todoKey(view, todo)])"
+                    @click="action(view, 'feedback', { ...todoActionPayload(view, todo), feedbackAction: choice.action })"
+                    data-analytics-event="chat_workflow_panel_action_feedback"><Check :size="14" />{{ choice.label }}</a-button>
+                </a-tooltip>
+              </template>
+              <a-button :disabled="readOnly || busy" @click="startRework(view)" data-analytics-event="chat_workflow_panel_start_rework"><RotateCcw :size="14" />提出修改</a-button>
+            </div>
           </template>
         </div>
         <div v-for="artifact in props.compact ? [] : latestArtifacts(roleDetailsByTask.get(view.task.id)?.artifacts ?? [])" :key="artifact.id" class="chat-workflow__artifacts">
@@ -869,6 +939,15 @@ async function prepareRework() {
 .role-run__task { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .role-run__heading, .role-run__meta, .role-run__file { display: flex; align-items: center; gap: 10px; }
 .role-run__heading strong { font-size: 17px; }
+/* 角色抽屉待办提示：低饱和暖色卡片承载待人工确认事项，避免默认告警条的大块黄底。 */
+.role-run__pending { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--app-warning, #f59e0b) 26%, var(--app-border)); border-radius: 12px; background: color-mix(in srgb, var(--app-warning, #f59e0b) 7%, var(--app-panel-bg)); }
+.role-run__pending-icon { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 999px; color: color-mix(in srgb, var(--app-warning, #f59e0b) 88%, var(--app-text)); background: color-mix(in srgb, var(--app-warning, #f59e0b) 16%, transparent); }
+.role-run__pending-copy { flex: 1 1 180px; min-width: 0; display: grid; gap: 2px; }
+.role-run__pending-title { font-size: 13px; font-weight: 600; line-height: 1.45; color: var(--app-text); overflow-wrap: anywhere; }
+.role-run__pending-question { margin: 0; font-size: 12px; line-height: 1.5; color: var(--app-muted); overflow-wrap: anywhere; }
+.role-run__pending-action.ant-btn { flex: none; display: inline-flex; align-items: center; gap: 4px; margin-left: auto; height: 28px; padding: 0 10px; border-radius: 999px; border-color: color-mix(in srgb, var(--app-warning, #f59e0b) 28%, var(--app-border)); background: var(--app-panel-bg); color: var(--app-text); font-size: 12px; box-shadow: none; }
+.role-run__pending-action.ant-btn:hover,
+.role-run__pending-action.ant-btn:focus-visible { color: var(--app-accent); border-color: color-mix(in srgb, var(--app-accent) 42%, var(--app-border)); background: color-mix(in srgb, var(--app-accent) 6%, var(--app-panel-bg)); }
 .role-run__error { margin: 12px 20px; }
 .role-run__tabs { padding: 0 20px; flex: none; }
 .role-run__content { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 12px 20px 20px; }
@@ -949,8 +1028,39 @@ async function prepareRework() {
 .chat-workflow__todo { border-top: 1px solid var(--border-color, #ddd); padding-top: 10px; margin-top: 12px; }
 /* 会话框接管的待补充待办只留一句原位提示；层次沿用 --app-muted，自动跟随亮/暗主题。 */
 .chat-workflow__todo-hint { color: var(--app-muted); font-size: 12px; }
-.chat-workflow pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; font: inherit; }
+.chat-workflow__todo-summary { max-height: 240px; overflow: auto; overflow-wrap: anywhere; font-size: inherit; }
 .chat-workflow__todo :deep(.ant-select) { width: 100%; margin-top: 8px; }
+.chat-workflow__delivery {
+  box-sizing: border-box;
+  max-width: 720px;
+  padding: 14px;
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius-sm);
+  background: var(--app-panel-bg);
+}
+.chat-workflow__delivery-title { font-size: 14px; }
+.chat-workflow__delivery-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+.chat-workflow__delivery-option {
+  align-items: center;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius-sm);
+}
+.chat-workflow__delivery-option--selected {
+  border-color: var(--app-accent);
+  background: color-mix(in srgb, var(--app-accent) 8%, transparent);
+}
+.chat-workflow__delivery-option:focus-within { outline: 2px solid var(--app-accent); outline-offset: 2px; }
+.chat-workflow__delivery-description { display: block; color: var(--app-muted); font-size: 12px; }
+.chat-workflow__delivery-note { margin-top: 10px; }
+.chat-workflow__delivery-note > summary { width: fit-content; color: var(--app-muted); cursor: pointer; }
+.chat-workflow__delivery-note[open] > summary { margin-bottom: 6px; }
 .chat-workflow__spinner { vertical-align: -0.125em; animation: chat-workflow-spin 1s linear infinite; }
 @keyframes chat-workflow-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .chat-workflow__spinner { animation: none; } }

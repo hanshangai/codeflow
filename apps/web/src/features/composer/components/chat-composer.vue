@@ -1951,12 +1951,12 @@ watch(() => [props.workspaceId, props.threadId, superAgentWorkflowId.value], () 
   focusedSuperAgentRole.value = null;
 });
 
-/** 有待补充输入或待确认时，收起团队浮层。 */
+/** 待补充输入或确认接管会话时，收起团队头像。 */
 const superAgentFloatCollapsed = computed(() =>
   shouldCollapseSuperAgentFloat(superAgentRosterItems.value.length, chat.conversations[String(props.threadId)] ?? null),
 );
 
-/** 有角色且无需给待办让位时，在浮层展示完整团队。 */
+/** Super Agent 启用且角色可用时展示团队头像。 */
 const showSuperAgentRoster = computed(() =>
   props.workflowToggleVisible && recommendationEnabled.value && superAgentRosterItems.value.length > 0 && !superAgentFloatCollapsed.value,
 );
@@ -3499,12 +3499,19 @@ const send = async () => {
       return;
     }
     if (!canSend.value || sending.value) return;
+    const prefsScope = captureThreadPrefsSaveScope();
     sendingViaQueue.value = false;
     sending.value = true;
     try {
       if (await relayBalanceReminderRef.value?.ensureCanStartTurn() === false) return;
+      // Client 启动流程时读取主会话已保存的配置，必须等待当前补丁确认。
+      await flushPrefsSave(prefsScope, { propagateError: true });
       if (sendWorkspaceId !== props.workspaceId || sendThreadId !== props.threadId || workflowId !== superAgentWorkflowId.value
-        || !recommendationEnabled.value || props.runningTurnId) return;
+        || !recommendationEnabled.value || props.runningTurnId
+        || !chat.isThreadDraftWorkspaceScopeCurrent(sendDraftWorkspaceScopeToken)) return;
+      if (Object.keys(chat.pendingThreadPrefsByThreadId[String(sendThreadId)] ?? {}).length) {
+        throw new Error("会话配置仍有变更，请保存后重新确认启动 Super Agent");
+      }
       if (!matchingStart && launchContext.context !== buildSuperAgentLaunchContext(chat.conversations[String(sendThreadId)], lastSuperAgentTask.value)?.context) {
         message.warning("会话内容已更新，请重新确认启动 Super Agent");
         return;
@@ -4225,15 +4232,10 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
       </div>
     </div>
 
+    <div v-if="showSuperAgentRoster" class="composer__super-agent-roster">
+      <SuperAgentRoster :items="superAgentRosterItems" @select="openSuperAgentRole" @open-run="openSuperAgentRun" />
+    </div>
     <div class="composer__input-row">
-      <div
-        v-if="showSuperAgentRoster"
-        class="composer__super-agent-float"
-        role="group"
-        aria-label="Super Agent 角色"
-      >
-        <SuperAgentRoster :items="superAgentRosterItems" @select="openSuperAgentRole" @open-run="openSuperAgentRun" />
-      </div>
       <div class="composer__toolbar">
         <input ref="localFileInputEl" type="file" :accept="fileAccept" multiple style="display: none" @change="onFileChange" />
         <div
@@ -4716,21 +4718,11 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
   position: relative;
 }
 
-.composer__super-agent-float {
-  position: absolute;
-  right: 12px;
-  bottom: calc(100% + 8px);
-  z-index: 20;
+.composer__super-agent-roster {
+  align-self: flex-end;
   display: flex;
-  align-items: center;
-  gap: 12px;
-  width: max-content;
-  max-width: calc(100% - 24px);
-  padding: 8px 14px;
-  border: 1px solid var(--app-border, #e8eaee);
-  border-radius: 12px;
-  background: var(--app-panel-bg, #ffffff);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+  max-width: 100%;
+  padding: 3px 4px;
   overflow-x: auto;
 }
 

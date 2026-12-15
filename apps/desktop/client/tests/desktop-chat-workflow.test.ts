@@ -81,7 +81,7 @@ function fixture(t: test.TestContext) {
     assert.ok(response);
     return response;
   };
-  return { ctx, db, service, recommend, request,
+  return { ctx, db, asset, service, recommend, request,
     /** 启用真实Worker许可，保留原资产和实例仓储。 */
     async enableWriter() {
       writer = new ClientDbWriterService({ db: rootDb, dbPath: path.join(directory, "test.db"), onFatalError(error) { throw error; } });
@@ -112,7 +112,15 @@ test("会话摘要不会把返工前的子会话轮次交给角色面板", async
   h.db.orchInstances.updateNodeStates(instanceId, { ...base, dev: { ...base.dev!, nodeExecutionId: old.id, attemptId: latest.id, threadId: child } });
   assert.deepEqual(await read(), { id: latest.id, number: 2, startedAt: latest.createdAt, threadId: null, turnIds: [] });
   h.db.orchNodeAttempts.bindExecution(latest.id, child, "turn-new");
-  assert.deepEqual(await read(), { id: latest.id, number: 2, startedAt: latest.createdAt, threadId: child, turnIds: ["turn-new"] });
+  const expected = { id: latest.id, number: 2, startedAt: latest.createdAt, threadId: child, turnIds: ["turn-new"] };
+  assert.deepEqual(await read(), expected);
+  h.db.orchPromptSnapshots.create({ instanceId, nodeId: "dev", attemptNo: 2, threadId: child, turnId: "turn-new",
+    engine: "claude", model: "deepseek-flash[1m]", effort: "high", purpose: "node-execution",
+    promptEnvelope: { schemaVersion: "node-prompt-envelope/v1" }, systemMessage: "", userMessage: "",
+    renderedInputPreview: "", runtimePolicy: {}, knowledgeCatalogs: [], artifactInput: { artifacts: [], fieldBindings: {} },
+    createdAt: latest.createdAt,
+  } as Parameters<typeof h.db.orchPromptSnapshots.create>[0]);
+  assert.deepEqual(await read(), { ...expected, execution: { engine: "claude", model: "deepseek-flash[1m]", effort: "high" } });
 });
 
 test("角色验收结论和证据出现在节点详情与主会话验收摘要", async t => {
@@ -337,6 +345,26 @@ test("本机卡片直接启动自动准备，远程入口仍要求 Server 已完
   }
 });
 
+test("会话工作流使用主会话模型启动，即使角色旧模型已不可用", async t => {
+  const h = fixture(t);
+  const developer = h.asset.roles.developer!.definition;
+  developer.executionConfig.engineProfiles.codex = {
+    enabled: true,
+    mode: "custom",
+    customConfig: { model: "removed-role-model", effort: "medium", accessMode: "current" },
+  };
+  const recommended = h.recommend();
+  const expected = buildChatSessionExecutionOverride(h.db.threads.get(threadId), recommended.task.workflow.nodes)
+    .roleExecutionOverrides?.developer?.model;
+  assert.ok(expected);
+  const result = await h.request("orch.chat.action", {
+    taskId: recommended.task.id, expectedVersion: recommended.task.version, action: "start", requestId: "start-with-session-model",
+  });
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  const [instance] = h.db.orchInstances.listByWorkspace(workspaceId);
+  assert.equal(instance.runtimeConfig?.roleExecutionOverrides?.developer?.model, expected);
+});
+
 test("Server 转发的 Super Agent 直达启动由本机建卡并启动", async t => {
   const h = fixture(t);
   // 模拟经 Server 转发到本机 Host 的请求：没有卡片，也没有 localWorkspaceOnly 标记。
@@ -484,6 +512,9 @@ test("会话启动的工作流继承当前会话的引擎/模型/思考强度", 
     engine: "claude", model: "deepseek-v4-pro[1m]", effort: "high",
     autoCompactPct: 80, contextWindow: 1_000_000, serviceTier: null,
   });
+  const defaults = buildChatSessionExecutionOverride({ engine: "claude", model: null, effort: null }, nodes);
+  assert.ok(defaults.roleExecutionOverrides?.developer?.model, "未显式选模型时应使用会话目录的默认模型");
+  assert.deepEqual(defaults.roleExecutionOverrides?.developer, defaults.roleExecutionOverrides?.reviewer);
   assert.deepEqual(buildChatSessionExecutionOverride(null, nodes), {});
 });
 

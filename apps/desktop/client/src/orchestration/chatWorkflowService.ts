@@ -7,7 +7,7 @@ import {
   type ThreadQueueSharedWorkspaceContext,
   type IntakeId, type ProposalId, type NodeExecutionProfileScope,
   type OrchestrationExecutionEngineStrategy, type OrchestrationRoleExecutionOverride,
-  type EngineType, type CodexServiceTier, type WorkflowRuntimeDefinition,
+  type EngineType, type ThreadPrefs, type WorkflowRuntimeDefinition,
   humanizeTurnErrorMessage,
   normalizeTaskIntakeTitle,
 } from "@codeflowai/shared";
@@ -26,6 +26,7 @@ import {
 } from "../app/handlers/orchestrationHandlers.js";
 import { emitQueueChanged } from "../app/handleThreadQueueRequest.js";
 import { logger } from "../logger.js";
+import { resolveRuntimeThreadPrefsWithCatalogDefaults } from "../engines/engineModelCatalogRuntime.js";
 import { notifyChatWorkflowThreadActivity } from "./chatWorkflowActivity.js";
 import { OrchCurrentWorkflowLabelResolver, relabelWorkflowDefinition } from "./orchCurrentDefinitionLabels.js";
 import { assertChatWorkflowDirectoryAvailable } from "./workspaceExecutionGuard.js";
@@ -93,14 +94,7 @@ function nodeActiveDurations(transitions: OrchNodeStatusTransition[], instance: 
 
 /** 用源会话偏好构造流程启动覆盖：会话引擎/模型/思考强度必须作用于流程全部角色。 */
 export function buildChatSessionExecutionOverride(
-  thread: {
-    engine: EngineType;
-    model: string | null;
-    effort: string | null;
-    autoCompactPct: number | null;
-    contextWindow: number | null;
-    serviceTier: CodexServiceTier | null;
-  } | null,
+  thread: (Pick<ThreadPrefs, "model" | "effort" | "autoCompactPct" | "contextWindow" | "contextWindowTier" | "serviceTier"> & { engine: EngineType }) | null,
   nodes: WorkflowRuntimeDefinition["nodes"],
 ): {
   executionEngineStrategy?: OrchestrationExecutionEngineStrategy;
@@ -111,14 +105,9 @@ export function buildChatSessionExecutionOverride(
     .filter((node) => node.type === "role" && node.roleId)
     .map((node) => String(node.roleId)));
   if (!roleIds.size) return {};
-  const model = String(thread.model ?? "").trim();
+  const { model, effort, autoCompactPct, contextWindow, serviceTier } = resolveRuntimeThreadPrefsWithCatalogDefaults(thread.engine, thread);
   const override: OrchestrationRoleExecutionOverride = {
-    engine: thread.engine,
-    ...(model ? { model } : {}),
-    effort: thread.effort ?? null,
-    autoCompactPct: thread.autoCompactPct ?? null,
-    contextWindow: thread.contextWindow ?? null,
-    serviceTier: thread.serviceTier ?? null,
+    engine: thread.engine, model, effort, autoCompactPct, contextWindow, serviceTier,
   };
   const roleExecutionOverrides: Record<string, OrchestrationRoleExecutionOverride> = {};
   for (const roleId of roleIds) roleExecutionOverrides[roleId] = { ...override };
@@ -316,15 +305,16 @@ export class ChatWorkflowService {
     const attempt = this.ctx.db.orchNodeAttempts.get(attemptId);
     if (!attempt || attempt.instanceId !== instanceId || attempt.nodeId !== nodeId || attempt.invalidatedAt != null) return undefined;
     const threadId = attempt.threadId as ThreadId | null;
-    const turnIds = new Set<string>();
-    if (threadId) {
-      const snapshots = this.ctx.db.orchPromptSnapshots.listByNode(instanceId, nodeId, { attemptNo: attempt.attemptNo, includeContent: false });
-      for (const snapshot of snapshots) {
-        if (snapshot.threadId === threadId && snapshot.turnId) turnIds.add(snapshot.turnId);
-      }
-      if (attempt.turnId) turnIds.add(attempt.turnId);
-    }
-    return { id: attempt.id, number: attempt.attemptNo, startedAt: attempt.createdAt, threadId, turnIds: [...turnIds] };
+    const snapshots = threadId
+      ? this.ctx.db.orchPromptSnapshots.listByNode(instanceId, nodeId, { attemptNo: attempt.attemptNo, includeContent: false })
+        .filter(snapshot => snapshot.threadId === threadId)
+      : [];
+    const turnIds = new Set(snapshots.flatMap(snapshot => snapshot.turnId ? [snapshot.turnId] : []));
+    if (threadId && attempt.turnId) turnIds.add(attempt.turnId);
+    const execution = snapshots.filter(snapshot => snapshot.purpose !== "gate-evaluation").pop();
+    return { id: attempt.id, number: attempt.attemptNo, startedAt: attempt.createdAt, threadId, turnIds: [...turnIds],
+      ...(execution ? { execution: { engine: execution.engine, model: execution.model ?? null, effort: execution.effort ?? null } } : {}),
+    };
   }
 
   /** 保存当前有效分支上的返工预览，由用户确认后执行。 */

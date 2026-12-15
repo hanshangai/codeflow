@@ -136,7 +136,7 @@ watch([sourceKey, () => props.attempt?.turnIds.join(" "), () => props.running], 
       <a-button type="link" :loading="loading && !messages.length" :disabled="loading" @click="readOlder?.()">加载较早消息</a-button>
     </div>
     <MessagesList v-if="messages.length" :items="messages" :workspace-id="workspaceId"
-      :thread-id="attempt?.threadId ?? undefined" :api-context="ctx" />
+      :thread-id="attempt?.threadId ?? undefined" :engine="attempt?.execution?.engine" :api-context="ctx" />
     <div v-else-if="!failure" class="role-conversation__empty" aria-live="polite">
       <a-spin v-if="loading" size="small" />
       <span>{{ loading ? "正在读取执行对话" : emptyText }}</span>

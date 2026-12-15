@@ -9,7 +9,7 @@ import { useChatStore } from "../src/store/chat.ts";
 import { buildSuperAgentLaunchContext, hasPendingSuperAgentInteraction, SUPER_AGENT_START_CONFIRMATION } from "../src/features/composer/super-agent-float.ts";
 
 /** 执行真实提交与按钮计算，仅控制传输完成时机和无关输入资源。 */
-function fixture(opts: { clearFailures?: number; superAgent?: boolean; missingModel?: boolean } = {}) {
+function fixture(opts: { clearFailures?: number; superAgent?: boolean; missingModel?: boolean; savePrefs?: () => Promise<void> } = {}) {
   let clearFailures = opts.clearFailures ?? 0;
   const source = readFileSync(new URL("../src/features/composer/components/chat-composer.vue", import.meta.url), "utf8");
   const script = source.slice(source.indexOf(">") + 1, source.indexOf("</script>"));
@@ -31,6 +31,7 @@ function fixture(opts: { clearFailures?: number; superAgent?: boolean; missingMo
   const cachedDrafts: Record<string, { text: string } | null> = {};
   const context = vm.createContext({ ref, computed, nextTick, props, enqueueMode, text: draft, Error,
     pendingReads: ref(false), draftScopeEpoch: 1, draftWorkspaceScopeToken: 1, draftEditSeq: 1,
+    captureThreadPrefsSaveScope: () => ({}), flushPrefsSave: opts.savePrefs ?? (() => null),
     snapshotDraft: () => ({ text: draft.value }),
     sameThreadDraftPayloadContent: (left: { text: string }, right: { text: string }) => left.text === right.text,
     currentComposerInputSubmission: computed(() => ({ mode: "message", text: draft.value })),
@@ -48,6 +49,7 @@ function fixture(opts: { clearFailures?: number; superAgent?: boolean; missingMo
     },
       conversations: { thread: { items: [{ kind: "message", role: "user", text: "分析项目" }, { kind: "message", role: "assistant", text: "先分析目录结构" }] } },
       threadLoadMetaByThreadId: {},
+      pendingThreadPrefsByThreadId: {},
       chatWorkflowSnapshotByThreadId: {},
       setChatWorkflowSnapshot() { calls.push("snapshot"); },
       isThreadDraftWorkspaceScopeCurrent: (token: number) => token === context.draftWorkspaceScopeToken,
@@ -170,6 +172,28 @@ test("Super Agent 只在启动受理后更新状态并清理草稿", async () =>
   assert.deepEqual(f.calls, ["start:workflow:分析项目", "snapshot"]);
   assert.equal(f.draft.value, "");
   assert.deepEqual(f.cleared, ["thread"]);
+});
+
+test("Super Agent 等主会话配置保存完成才发送启动请求", async () => {
+  let saved!: () => void;
+  const save = new Promise<void>(resolve => { saved = resolve; });
+  const f = fixture({ superAgent: true, savePrefs: () => save });
+  const sending = f.send();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(f.startRequestIds, []);
+  saved();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(f.startRequestIds, ["start-1"]);
+  f.resolve();
+  await sending;
+});
+
+test("Super Agent 会话配置保存失败时保留草稿和启动状态", async () => {
+  const f = fixture({ superAgent: true, savePrefs: async () => { throw new Error("模型配置保存失败"); } });
+  await f.send();
+  assert.deepEqual(f.startRequestIds, []);
+  assert.equal(f.draft.value, SUPER_AGENT_START_CONFIRMATION);
+  assert.match(String(f.messageErrors[0]), /模型配置保存失败/u);
 });
 
 test("Super Agent 启动失败保留草稿且不显示未发送的需求", async () => {

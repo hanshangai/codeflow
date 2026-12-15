@@ -8895,12 +8895,13 @@ export class OrchestrationEngine {
     maxRetries: number;
   } {
     const roleOverride = this.resolveRoleExecutionOverride(instance, role);
+    const modelOverride = nodeOverride?.model ?? roleOverride?.model;
     const executionConfig = roleOverride?.engine
-      ? resolveRuntimeRoleExecutionConfigForEngine(role.executionConfig, roleOverride.engine, role.executionConfig.preferredEngine)
+      ? resolveRuntimeRoleExecutionConfigForEngine(
+          role.executionConfig, roleOverride.engine, role.executionConfig.preferredEngine, modelOverride,
+        )
       : resolveRuntimeRoleExecutionConfigForStrategy(
-          role.executionConfig,
-          instance.runtimeConfig?.executionEngineStrategy,
-          role.executionConfig.preferredEngine,
+          role.executionConfig, instance.runtimeConfig?.executionEngineStrategy, role.executionConfig.preferredEngine, modelOverride,
         );
     const engine = executionConfig.engine;
     const effectiveAccessMode = executionConfig.accessMode;
@@ -8927,7 +8928,7 @@ export class OrchestrationEngine {
         : executionConfig.serviceTier ?? null;
     const resolvedModel = this.resolveExecutionModel({
       engine,
-      model: nodeOverride?.model ?? roleOverride?.model ?? executionConfig.model,
+      model: executionConfig.model,
       contextWindow,
     });
     // 直接复用线程偏好路径的 Fast 能力闸门：它包含本地自定义模型，
@@ -8977,7 +8978,7 @@ export class OrchestrationEngine {
     return status !== "queued" && status !== "running";
   }
 
-  /** 读取本次流程实例冻结的角色执行覆盖；显式空 effort 表示不发送该参数。 */
+  /** 读取流程启动时冻结的角色配置，保留显式清空的思考强度和服务档位。 */
   private resolveRoleExecutionOverride(
     instance: OrchestrationInstance,
     role: RoleDefinition,
@@ -8996,7 +8997,7 @@ export class OrchestrationEngine {
     if (Number.isFinite(autoCompactPct) && autoCompactPct >= 50 && autoCompactPct <= 99) override.autoCompactPct = Math.round(autoCompactPct);
     const contextWindow = Number(raw.contextWindow);
     if (Number.isFinite(contextWindow) && contextWindow > 0) override.contextWindow = Math.round(contextWindow);
-    if (raw.serviceTier === "fast") override.serviceTier = "fast";
+    if (raw.serviceTier === "fast" || raw.serviceTier === null) override.serviceTier = raw.serviceTier;
     return Object.keys(override).length ? override : null;
   }
 

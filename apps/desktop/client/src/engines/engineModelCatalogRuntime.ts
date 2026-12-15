@@ -175,39 +175,39 @@ export function resolveRuntimeThreadPrefsWithCatalogDefaults(
   return resolveThreadPrefsWithCatalogDefaults(engine, prefs, getRuntimeEngineModels(engine));
 }
 
-/** 编排 auto 档案按本地模型解析默认项。 */
+/** 解析指定引擎的角色配置，并校验覆盖后的实际模型。 */
 export function resolveRuntimeRoleExecutionConfigForEngine(
   raw: Partial<RoleExecutionConfig> | RoleExecutionConfig | null | undefined,
   engine: EngineType,
   fallbackPreferredEngine: EngineType = "codex",
+  modelOverride?: string | null,
 ): ResolvedRoleExecutionConfig {
-  return applyRuntimeAutoDefaults(resolveRoleExecutionConfigForEngine(raw, engine, fallbackPreferredEngine));
+  return resolveRuntimeRoleModel(resolveRoleExecutionConfigForEngine(raw, engine, fallbackPreferredEngine), modelOverride);
 }
 
-/** 按编排策略选择引擎后，再从本地模型解析 auto 默认项。 */
+/** 按编排策略选择引擎，再解析并校验实际运行模型。 */
 export function resolveRuntimeRoleExecutionConfigForStrategy(
   raw: Partial<RoleExecutionConfig> | RoleExecutionConfig | null | undefined,
   strategy: OrchestrationExecutionEngineStrategy | null | undefined,
   fallbackEngine: EngineType = "codex",
+  modelOverride?: string | null,
 ): ResolvedRoleExecutionConfig {
-  return applyRuntimeAutoDefaults(resolveRoleExecutionConfigForStrategy(raw, strategy, fallbackEngine));
+  return resolveRuntimeRoleModel(resolveRoleExecutionConfigForStrategy(raw, strategy, fallbackEngine), modelOverride);
 }
 
-function applyRuntimeAutoDefaults(config: ResolvedRoleExecutionConfig): ResolvedRoleExecutionConfig {
-  if (config.sourceMode !== "auto") {
-    const model = resolveRetiredEngineModelId(config.engine, config.model) ?? config.model;
-    assertRuntimeEngineModelAvailable(config.engine, model);
-    return { ...config, model };
-  }
-  const models = getRuntimeEngineModels(config.engine);
-  const defaults = resolveCatalogDefaultThreadPrefs(config.engine, models);
-  if (!defaults.model) {
+/** 先确定实际执行的模型，再处理退役型号、可用性和自动思考档位。 */
+function resolveRuntimeRoleModel(config: ResolvedRoleExecutionConfig, modelOverride?: string | null): ResolvedRoleExecutionConfig {
+  const models = config.sourceMode === "auto" ? getRuntimeEngineModels(config.engine) : null;
+  const requestedModel = modelOverride ?? (models ? resolveCatalogDefaultThreadPrefs(config.engine, models).model : config.model);
+  if (!requestedModel) {
     throw catalogRuntimeError("ENGINE_MODEL_CATALOG_INVALID", `当前 ${config.engine} 模型目录缺少默认模型`);
   }
+  const model = resolveRetiredEngineModelId(config.engine, requestedModel) ?? requestedModel;
+  assertRuntimeEngineModelAvailable(config.engine, model);
   return {
     ...config,
-    model: defaults.model,
-    effort: getDefaultReasoningEffortForModel(config.engine, defaults.model, models) ?? "",
+    model,
+    effort: models ? getDefaultReasoningEffortForModel(config.engine, model, models) ?? "" : config.effort,
   };
 }
 

@@ -38,6 +38,26 @@ test("待办只提交当前任务及版本的分支选择和意见", () => {
   assert.equal(payload({ task: { id: "other-run" } }, todo).targetNodeId, undefined);
 });
 
+test("交付授权卡限定为主会话中的内置交付待办", () => {
+  const ts = createRequire(import.meta.url)("typescript") as typeof import("typescript");
+  const declaration = source.match(/^function isDeliveryAuthorization\([^]*?^\}/mu);
+  assert.ok(declaration);
+  const { outputText } = ts.transpileModule(declaration[0], { compilerOptions: { target: ts.ScriptTarget.ES2022 } });
+  const supports = (compact: boolean) => vm.runInNewContext(`${outputText}\nisDeliveryAuthorization`, { props: { compact } });
+  const builtin = { task: { workflow: { kind: "builtin" } } };
+  const todo = {
+    nodeId: "delivery-authorization",
+    actions: [{ action: "choose_branch" }],
+    branches: [{ nodeId: "delivery" }, { nodeId: "end" }],
+  };
+  assert.equal(supports(true)(builtin, todo), true);
+  assert.equal(supports(false)(builtin, todo), false);
+  assert.equal(supports(true)({ task: { workflow: { kind: "custom" } } }, todo), false);
+  assert.equal(supports(true)(builtin, { ...todo, nodeId: "select-design" }), false);
+  assert.equal(supports(true)(builtin, { ...todo, actions: [] }), false);
+  assert.equal(supports(true)(builtin, { ...todo, branches: [{ nodeId: "delivery" }, { nodeId: "other" }] }), false);
+});
+
 /** 折叠行模板块：从摘要容器类名到包住完整卡片的 <template v-else>。 */
 function summaryBlock(): string {
   const start = source.indexOf('<div v-if="isFolded(view)" class="chat-workflow__summary"');
@@ -63,7 +83,7 @@ test("主会话不展示流程状态卡，只保留待办、待返工和待验�
 });
 
 test("模板改读可见列表，折叠行取代完整卡片", () => {
-  assert.match(source, /<section v-if="visibleTasks\.length \|\| visibleFailures\.length \|\| error" class="chat-workflow"/u);
+  assert.match(source, /<section v-if="props\.focusedRoleId \|\| visibleTasks\.length \|\| visibleFailures\.length \|\| error"[^>]*:class="\{ 'chat-workflow': !props\.focusedRoleId \}"/u);
   const failureRow = source.match(/<details v-for="failure in visibleFailures"[\s\S]*?<\/details>/u)?.[0];
   assert.ok(failureRow);
   const summary = failureRow.match(/<summary[^>]*>[\s\S]*?<\/summary>/u)?.[0];
@@ -78,7 +98,8 @@ test("模板改读可见列表，折叠行取代完整卡片", () => {
 
 test("待审核角色的抽屉提供返回主会话的入口，主会话保留审核动作", () => {
   const drawer = readFileSync(new URL("../src/features/composer/components/super-agent-run-drawer.vue", import.meta.url), "utf8");
-  assert.match(drawer, /@return-to-chat="emit\('update:open', false\)"/u);
+  assert.match(drawer, /@return-to-chat="returnToChat"/u);
+  assert.match(drawer, /pendingTodo\.value = target;\s*emit\("update:open", false\)/u);
   assert.match(source, /<a-button v-if="hasDrawerTodo"[^>]*@click="emit\('return-to-chat'\)"[^>]*>\s*返回主会话处理/u);
   assert.match(source, /:type="choice\.action === 'approve' \? 'primary' : 'default'"/u);
   const start = source.indexOf("const hasDrawerTodo = computed(");
@@ -133,6 +154,16 @@ test("判定用的原始快照不被隐藏过滤污染", () => {
   // 失败分支改为抛带 code 的结构化错误（createApiResultError），快照只接成功结果。
   assert.match(source, /if \(!result\.ok\) throw createApiResultError\(result\);\s*chat\.setChatWorkflowSnapshot\(props\.threadId, result, snapshotOrder\);/u);
   assert.doesNotMatch(source, /snapshot\.value = [^\n]*visibleTasks/u);
+});
+
+test("角色抽屉待办提示使用自定义提示卡", () => {
+  const block = source.match(/<div v-if="roleTodo" class="role-run__pending"[\s\S]*?<\/div>\s*<\/header>/u)?.[0];
+  assert.ok(block, "未找到角色待办提示卡");
+  assert.match(block, /\{\{ roleTodo\.label \}\}/u);
+  assert.match(block, /\{\{ roleTodo\.question \}\}/u);
+  assert.match(block, /@click="emit\('return-to-chat', \{ taskId: roleView\.task\.id, nodeId: roleTodo\.nodeId \}\)"/u);
+  assert.match(block, /去主会话处理/u);
+  assert.doesNotMatch(source, /<a-alert v-if="roleTodo"/u);
 });
 
 test("折叠行样式不引入滚动盒、断点与保留类名", () => {

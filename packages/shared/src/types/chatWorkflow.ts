@@ -1,4 +1,5 @@
 import type { ThreadId } from "./ids.js";
+import type { EngineType } from "./engine.js";
 import type { FeedbackAction, NodeExecutionStatus, OrchestrationStatus, WorkflowNodeType, WorkflowRuntimeDefinition } from "./orchestration.js";
 
 /** 会话入口的用户决定与编排运行事实分开保存。 */
@@ -56,7 +57,9 @@ export type ChatWorkflowView = {
   stages: Array<{ nodeId: string; nodeType: WorkflowNodeType; label: string; status: NodeExecutionStatus; error: string | null;
     activeMs?: number; activeSinceAt?: number | null;
     /** 只投影当前执行轮次及已绑定的可见消息轮次。 */
-    attempt?: { id: string; number: number; startedAt: number; threadId: ThreadId | null; turnIds: string[] };
+    attempt?: { id: string; number: number; startedAt: number; threadId: ThreadId | null; turnIds: string[];
+      /** 本轮运行快照中的引擎与模型。历史缺失时省略。 */
+      execution?: { engine: EngineType; model: string | null; effort: string | null } };
     deliveryReceipt?: string | null;
     parallelBranchIndex?: number | null; isBranchStart?: boolean }>;
   todos: ChatWorkflowTodo[];

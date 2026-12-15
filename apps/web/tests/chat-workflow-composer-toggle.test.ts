@@ -135,10 +135,11 @@ test("Super 仅在 AI 团队内作为首个头像打开运行详情", () => {
   const roster = fs.readFileSync("apps/web/src/features/composer/components/super-agent-roster.vue", "utf8");
   assert.match(roster, /<SuperAgentAvatar\s+[^>]*name="Super"[^>]*@select="emit\('open-run'\)"[^>]*\/\s*>\s*<SuperAgentAvatar\s+v-for=/u);
   assert.match(composerSource, /<SuperAgentRoster :items="superAgentRosterItems" @select="openSuperAgentRole" @open-run="openSuperAgentRun"/u);
+  assert.match(composerSource, /<div v-if="showSuperAgentRoster" class="composer__super-agent-roster">\s*<SuperAgentRoster[^>]*\/>\s*<\/div>\s*<div class="composer__input-row">/u);
   assert.doesNotMatch(desktopToolbarSource(), /<SuperAgentRoster|openSuperAgentRun/u);
   assert.doesNotMatch(desktopToolbarSource(), /运行详情/u, "工具栏不再显示旧文字按钮");
   assert.match(composerSource, /function openSuperAgentRun\(\): void \{\s*focusedSuperAgentRole\.value = null;\s*superAgentDrawerOpen\.value = true;/u);
-  assert.match(composerSource, /!superAgentFloatCollapsed/u, "待办出现时仍应隐藏浮动头像条");
+  assert.match(composerSource, /!superAgentFloatCollapsed/u, "会话接管待补充或确认时收起团队头像");
 });
 
 test("普通需求可先在主会话澄清，确认启动时校验工作流选择", () => {
