@@ -1,6 +1,9 @@
 <script setup lang="ts">
-import { ref, watch, onUnmounted } from "vue";
+import { computed, ref, watch, onUnmounted } from "vue";
+import { message } from "ant-design-vue";
 import { CloseOutlined } from "@ant-design/icons-vue";
+import ChatContextMenu from "./ChatContextMenu.vue";
+import { copyImageToClipboard } from "../../composables/useClipboard";
 
 defineOptions({ name: "ImagePreview" });
 
@@ -12,6 +15,47 @@ const imgRef = ref<HTMLImageElement | null>(null);
 const scale = ref(1);
 const tx = ref(0);
 const ty = ref(0);
+const imageMenu = ref<{ x: number; y: number } | null>(null);
+const imageMenuEl = ref<HTMLElement | null>(null);
+
+/** 图片预览右键菜单：复制当前预览图片。 */
+const imageMenuItems = computed(() => [{ label: "复制", onClick: copyImage }]);
+
+/** 在图片上右键时打开菜单，并按视口边界回推位置避免被裁切。 */
+function openImageMenu(event: MouseEvent): void {
+  if (!props.visible) return;
+  event.preventDefault();
+  imageMenu.value = {
+    x: Math.max(4, Math.min(event.clientX, window.innerWidth - 172)),
+    y: Math.max(4, Math.min(event.clientY, window.innerHeight - 88)),
+  };
+}
+
+/** 关闭图片右键菜单。 */
+function closeImageMenu(): void {
+  imageMenu.value = null;
+}
+
+/** 点击菜单外部时关闭菜单；菜单内部点击保留当前操作。 */
+function onImageMenuDismiss(event: MouseEvent): void {
+  if (!imageMenu.value) return;
+  const target = event.target;
+  if (target instanceof Node && imageMenuEl.value?.contains(target)) return;
+  closeImageMenu();
+}
+
+/** 复制当前预览图片到剪贴板；失败显式提示，不静默忽略。 */
+async function copyImage(): Promise<void> {
+  const src = props.src;
+  closeImageMenu();
+  if (!src) return;
+  try {
+    await copyImageToClipboard(src);
+    message.success("已复制图片");
+  } catch (error) {
+    message.error(error instanceof Error ? error.message : "复制图片失败");
+  }
+}
 
 let startDist = 0;
 let startScale = 1;
@@ -73,6 +117,7 @@ function onTap() {
 }
 
 function close() {
+  closeImageMenu();
   scale.value = 1;
   tx.value = 0;
   ty.value = 0;
@@ -81,6 +126,7 @@ function close() {
 
 watch(() => props.visible, (visible) => {
   if (!visible) {
+    closeImageMenu();
     scale.value = 1;
     tx.value = 0;
     ty.value = 0;
@@ -88,7 +134,12 @@ watch(() => props.visible, (visible) => {
 });
 
 function onKeydown(e: KeyboardEvent) {
-  if (e.key === "Escape") close();
+  if (e.key !== "Escape") return;
+  if (imageMenu.value) {
+    closeImageMenu();
+    return;
+  }
+  close();
 }
 
 watch(() => props.visible, (visible) => {
@@ -96,7 +147,20 @@ watch(() => props.visible, (visible) => {
   else document.removeEventListener("keydown", onKeydown);
 }, { immediate: true });
 
-onUnmounted(() => document.removeEventListener("keydown", onKeydown));
+watch(imageMenu, (menu) => {
+  if (typeof document === "undefined") return;
+  if (menu) {
+    document.addEventListener("mousedown", onImageMenuDismiss, { capture: true });
+    return;
+  }
+  document.removeEventListener("mousedown", onImageMenuDismiss, { capture: true });
+});
+
+onUnmounted(() => {
+  if (typeof document === "undefined") return;
+  document.removeEventListener("keydown", onKeydown);
+  document.removeEventListener("mousedown", onImageMenuDismiss, { capture: true });
+});
 </script>
 
 <template>
@@ -115,10 +179,14 @@ onUnmounted(() => document.removeEventListener("keydown", onKeydown));
           @touchstart="onTouchStart"
           @touchmove="onTouchMove"
           @touchend="onTouchEnd"
+          @contextmenu="openImageMenu"
           @click.stop="onTap"
         />
       </div>
     </Transition>
+    <div v-if="imageMenu" ref="imageMenuEl">
+      <ChatContextMenu :x="imageMenu.x" :y="imageMenu.y" :items="imageMenuItems" />
+    </div>
   </Teleport>
 </template>
 

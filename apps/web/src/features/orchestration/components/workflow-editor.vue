@@ -456,6 +456,7 @@ function applyRestoredWorkflowDraft(): void {
 watch(draftSnapshot, scheduleWorkflowDraftPersist);
 const visibleRoles = computed(() => (props.roleDefinitions ?? orch.roles).filter(role => props.previewReadonly === true
   || !orch.assetListHostIds.role.includes(role.id) || orch.roles.find(item => item.id === role.id)?.kind === "builtin"));
+const visibleRoleNames = computed(() => new Map(visibleRoles.value.map(role => [String(role.id), role.name])));
 const visibleKnowledgeBundles = computed(() => orch.knowledgeBundles.filter(bundle => props.previewReadonly === true
   || !orch.assetListHostIds.knowledge_bundle.includes(bundle.id) || bundle.kind === "builtin"));
 const permissionInput = computed(() => ({
@@ -633,6 +634,13 @@ watch(bindingEditorOpen, (open) => {
 
 watch(selectedEdgeId, () => {
   editorEdges.value = applyEditorEdgePresentation(editorEdges.value);
+});
+
+// 角色列表可能晚于流程到达，只更新卡片，保留画布位置和编辑草稿。
+watch(visibleRoleNames, () => {
+  for (const { data } of editorNodes.value) {
+    if (data?.workflowNode.type === "role") data.card = buildEditorNodeCardViewModel(data.workflowNode);
+  }
 });
 
 watch(isDarkTheme, () => {
@@ -994,23 +1002,18 @@ function editorNodePalette(type: WorkflowNodeType, isDark: boolean): { backgroun
   };
 }
 
-function resolveRoleName(roleId: string | null | undefined): string | null {
-  const id = String(roleId ?? "").trim();
-  if (!id) return null;
-  return visibleRoles.value.find((role) => role.id === id)?.name ?? null;
-}
-
 /** 当前画布的节点 id → 节点名索引，供画布内就地重建卡片时解析退回目标名。 */
 const editorNodeLabelIndex = computed(() => buildWorkflowNodeLabelIndex(
   editorNodes.value.flatMap((node) => (node.data?.workflowNode ? [node.data.workflowNode] : [])),
 ));
 
+/** 根据当前可见角色和节点名称构造画布卡片。 */
 function buildEditorNodeCardViewModel(
   node: WorkflowNode,
   nodeLabels: Map<string, string> = editorNodeLabelIndex.value,
 ): WorkflowNodeCardViewModel {
   return buildConfigNodeCardViewModel(node, {
-    roleName: resolveRoleName(node.roleId),
+    roleName: node.roleId ? visibleRoleNames.value.get(node.roleId.trim()) : null,
     // 退回徽标要显示节点名而不是 id；索引由调用方给，避免依赖正在构建中的 editorNodes。
     resolveNodeLabel: (nodeId) => nodeLabels.get(nodeId) ?? null,
   });

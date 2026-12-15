@@ -83,7 +83,7 @@ test("主会话不展示流程状态卡，只保留待办、待返工和待验�
 });
 
 test("模板改读可见列表，折叠行取代完整卡片", () => {
-  assert.match(source, /<section v-if="props\.focusedRoleId \|\| visibleTasks\.length \|\| visibleFailures\.length \|\| error"[^>]*:class="\{ 'chat-workflow': !props\.focusedRoleId \}"/u);
+  assert.match(source, /<section v-if="props\.focusedRoleId \|\| visibleTasks\.length \|\| visibleFailures\.length \|\| error"[^>]*:class="\{ 'chat-workflow': !props\.focusedRoleId, 'chat-workflow--detail': !props\.focusedRoleId && props\.detailOnly \}"/u);
   const failureRow = source.match(/<details v-for="failure in visibleFailures"[\s\S]*?<\/details>/u)?.[0];
   assert.ok(failureRow);
   const summary = failureRow.match(/<summary[^>]*>[\s\S]*?<\/summary>/u)?.[0];
@@ -101,6 +101,9 @@ test("待审核角色的抽屉提供返回主会话的入口，主会话保留�
   assert.match(drawer, /@return-to-chat="returnToChat"/u);
   assert.match(drawer, /pendingTodo\.value = target;\s*emit\("update:open", false\)/u);
   assert.match(source, /<a-button v-if="hasDrawerTodo"[^>]*@click="emit\('return-to-chat'\)"[^>]*>\s*返回主会话处理/u);
+  assert.match(drawer, /<template v-else>Super Agent 总调度<\/template>/u);
+  assert.match(source, /'chat-workflow--detail': !props\.focusedRoleId && props\.detailOnly/u);
+  assert.match(source, /\.chat-workflow\.chat-workflow--detail \{ margin-left: 0; \}/u);
   assert.match(source, /:type="choice\.action === 'approve' \? 'primary' : 'default'"/u);
   const start = source.indexOf("const hasDrawerTodo = computed(");
   const end = source.indexOf("const visibleFailures", start);

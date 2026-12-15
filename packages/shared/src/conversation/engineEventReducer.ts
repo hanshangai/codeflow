@@ -159,6 +159,7 @@ export function applyEngineEventToConversation(
           applyMessageTimestamp(existing, event.ts);
           if (event.payload.turnId) existing.turnId = event.payload.turnId;
           existing.text = event.payload.text;
+          if (event.payload.superAgentWorkflowId) existing.superAgentWorkflowId = event.payload.superAgentWorkflowId;
           existing.inputKind = event.payload.inputKind;
           existing.skillMentions = event.payload.skillMentions;
           existing.images = event.payload.images;
@@ -173,6 +174,7 @@ export function applyEngineEventToConversation(
           createdAt: event.ts,
           turnId: event.payload.turnId,
           text: event.payload.text,
+          ...(event.payload.superAgentWorkflowId ? { superAgentWorkflowId: event.payload.superAgentWorkflowId } : {}),
           inputKind: event.payload.inputKind,
           skillMentions: event.payload.skillMentions,
           images: event.payload.images,

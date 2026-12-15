@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { applyEngineEventToConversation, createConversationState } from "@codeflowai/shared";
 import { selectRoleAttemptMessages, buildSuperAgentLaunchContext, filterSuperAgentRoleDetails, hasPendingSuperAgentInteraction, resolveSuperAgentFailures, resolveSuperAgentSessionStatus, shouldCollapseSuperAgentFloat, SUPER_AGENT_START_CONFIRMATION } from "../src/features/composer/super-agent-float.ts";
 
 const pendingAsyncQuestion = { id: "question", kind: "userInputRequest", state: "pending", delivery: "async" } as never;
@@ -17,33 +18,46 @@ test("Super Agent 浮窗在待补充输入或待确认时折叠，其余状态�
   assert.equal(hasPendingSuperAgentInteraction({ items: [] } as never), false);
 });
 
-test("Super Agent 只将精确确认语转换为完整会话启动上下文", () => {
+test("旧会话中首次启动使用本次澄清的首条需求和后续补充", () => {
   assert.equal(SUPER_AGENT_START_CONFIRMATION, "确认启动 Super Agent");
-  const conversation = { items: [
-    { kind: "message", role: "user", text: "帮我实现导出功能" },
-    { kind: "message", role: "assistant", text: "导出范围是全部数据还是筛选结果？" },
-    { kind: "message", role: "user", text: "仅导出当前筛选结果，需支持 CSV" },
-    { kind: "message", role: "assistant", text: "验收包括权限校验和空结果处理。" },
-  ] };
-  assert.deepEqual(buildSuperAgentLaunchContext(conversation as never), {
-    goal: "帮我实现导出功能",
-    context: "用户：帮我实现导出功能\n助手：导出范围是全部数据还是筛选结果？\n用户：仅导出当前筛选结果，需支持 CSV\n助手：验收包括权限校验和空结果处理。",
+  const conversation = createConversationState("thread" as never);
+  const messages = [
+    { text: "删除当前工作区的项目文件", role: "user", turnId: "old" },
+    { text: "旧任务已结束。", role: "assistant", turnId: "old" },
+    { text: "创建一个 Node.js 登录演示", role: "user", turnId: "start", superAgentWorkflowId: "dev" },
+    { text: "是否需要界面？", role: "assistant", turnId: "start" },
+    { text: "仅提供登录接口。", role: "user", turnId: "follow-up", superAgentWorkflowId: "dev" },
+    { text: "旧任务的迟到回复。", role: "assistant", turnId: "old" },
+    { text: "只验收登录接口。", role: "assistant", turnId: "follow-up" },
+  ];
+  messages.forEach((message, index) => {
+    const itemId = `item-${index}`;
+    applyEngineEventToConversation(conversation, {
+      threadId: "thread", ts: index + 1,
+      ...(message.role === "user"
+        ? { type: "item.userMessage.created", payload: { itemId, turnId: message.turnId, text: message.text, superAgentWorkflowId: message.superAgentWorkflowId } }
+        : { type: "item.agentMessage.completed", payload: { itemId, turnId: message.turnId, text: message.text, revision: 1 } }),
+    } as never);
   });
-  assert.equal(buildSuperAgentLaunchContext({ items: [] } as never), null);
+  assert.deepEqual(buildSuperAgentLaunchContext(conversation, "dev"), {
+    goal: "创建一个 Node.js 登录演示",
+    context: "用户：创建一个 Node.js 登录演示\n助手：是否需要界面？\n用户：仅提供登录接口。\n助手：只验收登录接口。",
+  });
+  assert.equal(buildSuperAgentLaunchContext({ ...conversation, items: conversation.items.slice(0, -1) }, "dev"), null);
+  assert.equal(buildSuperAgentLaunchContext(conversation, "other-workflow"), null);
+  assert.equal(buildSuperAgentLaunchContext({ ...conversation, items: conversation.items.slice(0, 2) }, "dev"), null);
 });
 
-test("同一会话再次启动时交接新目标，来源已删除仍能识别新需求", () => {
-  const original = { kind: "message", role: "user", text: "旧需求", turnId: "original-turn", createdAt: 10 };
-  const background = { kind: "message", role: "assistant", text: "之前的设计约束。", createdAt: 11 };
-  const next = { kind: "message", role: "user", text: "新需求", turnId: "next-turn", createdAt: 21 };
-  const reply = { kind: "message", role: "assistant", text: "新需求的验收条件。", createdAt: 22 };
+test("同一会话再次启动只交接新需求，旧来源已删除时仍能划出边界", () => {
+  const original = { kind: "message", role: "user", text: "旧需求", turnId: "original-turn", createdAt: 10, superAgentWorkflowId: "dev" };
+  const oldClarification = { kind: "message", role: "assistant", text: "之前的设计约束。", createdAt: 11 };
+  const next = { kind: "message", role: "user", text: "新需求", turnId: "next-turn", createdAt: 21, superAgentWorkflowId: "dev" };
+  const reply = { kind: "message", role: "assistant", text: "新需求的验收条件。", turnId: "next-turn", createdAt: 22 };
   const previousTask = { sourceTurnId: "original-turn", createdAt: 20 };
-  assert.equal(buildSuperAgentLaunchContext({ items: [original, background, next] } as never, previousTask), null);
-  assert.equal(buildSuperAgentLaunchContext({ items: [original, background, next, reply] } as never, previousTask)?.goal, "新需求");
-  assert.deepEqual(buildSuperAgentLaunchContext({ items: [background, next, reply] } as never, previousTask), {
-    goal: "新需求",
-    context: "助手：之前的设计约束。\n用户：新需求\n助手：新需求的验收条件。",
-  });
+  assert.equal(buildSuperAgentLaunchContext({ items: [original, oldClarification, next] } as never, "dev", previousTask), null);
+  const expected = { goal: "新需求", context: "用户：新需求\n助手：新需求的验收条件。" };
+  assert.deepEqual(buildSuperAgentLaunchContext({ items: [original, oldClarification, next, reply] } as never, "dev", previousTask), expected);
+  assert.deepEqual(buildSuperAgentLaunchContext({ items: [oldClarification, next, reply] } as never, "dev", previousTask), expected);
 });
 
 test("主会话只显示工作流执行和人工等待状态", () => {

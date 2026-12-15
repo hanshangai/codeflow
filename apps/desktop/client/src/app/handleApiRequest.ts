@@ -2315,6 +2315,7 @@ async function onThreadsSendMessage(ctx: ApiHandlerContext, req: ApiRequestMessa
             turnId,
             itemId: userItemId,
             text: displayText,
+            ...(superAgent ? { superAgentWorkflowId: superAgent.workflowId } : {}),
             ...(inputContract.inputKind ? { inputKind: inputContract.inputKind } : {}),
             ...(inputContract.skillMentions ? { skillMentions: inputContract.skillMentions } : {}),
             images: images.length ? images : undefined,

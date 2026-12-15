@@ -1,7 +1,7 @@
 {
   "schemaVersion": "orch-asset-bundle/v1",
   "bundleId": "codeflow-default-assets",
-  "bundleVersion": 120,
+  "bundleVersion": 124,
   "title": "CodeFlow 通用软件工程角色与研发工作流",
   "description": "通用软件工程角色及研发工作流。需求澄清后完成方案、开发、代码评审与验证，需要用户决策时进入待补充。",
   "generatedAt": 1796957170728,
@@ -602,7 +602,7 @@
     {
       "sourceId": "workflow.development.unified",
       "workflow": {
-        "description": "产品经理澄清目标、约束和验收标准，技术专家在研发实现节点完成方案、开发和自测，随后进入代码评审和 E2E 验证。明确问题退回研发实现，需要用户决策时进入待补充。本地提交须经用户明确授权。",
+        "description": "产品经理澄清目标、约束和验收标准，技术专家在研发实现节点完成方案、开发和自测，随后进入代码评审和集成测试。明确问题退回研发实现，需要用户决策时进入待补充。本地提交须经用户明确授权。",
         "edges": [
           {
             "id": "start-req",
@@ -698,13 +698,13 @@
             "inputBindings": [],
             "inputReferences": null,
             "knowledgeOverrideBundleIds": null,
-            "label": "产品需求澄清",
+            "label": "需求分析",
             "manualStartPrompt": null,
             "outputArtifactMode": null,
             "outputResultKey": null,
             "outputWritePolicy": null,
             "position": {
-              "x": 400,
+              "x": 330,
               "y": 220
             },
             "reworkPolicy": null,
@@ -754,7 +754,7 @@
             "outputResultKey": null,
             "outputWritePolicy": null,
             "position": {
-              "x": 720,
+              "x": 580,
               "y": 220
             },
             "reworkPolicy": null,
@@ -816,7 +816,7 @@
             "outputResultKey": null,
             "outputWritePolicy": null,
             "position": {
-              "x": 1040,
+              "x": 830,
               "y": 220
             },
             "reworkPolicy": {
@@ -888,13 +888,13 @@
               }
             ],
             "knowledgeOverrideBundleIds": null,
-            "label": "E2E 验证",
+            "label": "集成测试",
             "manualStartPrompt": null,
             "outputArtifactMode": null,
             "outputResultKey": null,
             "outputWritePolicy": null,
             "position": {
-              "x": 1360,
+              "x": 1080,
               "y": 220
             },
             "reworkPolicy": {
@@ -922,8 +922,8 @@
             "outputResultKey": null,
             "outputWritePolicy": null,
             "position": {
-              "x": 1680,
-              "y": 187
+              "x": 1330,
+              "y": 203
             },
             "reworkPolicy": null,
             "roleId": null,
@@ -946,8 +946,8 @@
             "outputResultKey": "delivery-report",
             "outputWritePolicy": null,
             "position": {
-              "x": 2000,
-              "y": 120
+              "x": 1630,
+              "y": 64
             },
             "reworkPolicy": null,
             "roleId": "role.delivery-specialist",
@@ -970,7 +970,7 @@
             "outputResultKey": null,
             "outputWritePolicy": null,
             "position": {
-              "x": 2320,
+              "x": 1930,
               "y": 220
             },
             "reworkPolicy": null,
@@ -980,7 +980,7 @@
             "workItemPolicy": null
           }
         ],
-        "version": 85,
+        "version": 89,
         "workflowKnowledgeBundleIds": [
           "knowledge.project-context",
           "knowledge.workflow-docs",

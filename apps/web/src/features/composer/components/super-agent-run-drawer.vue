@@ -50,7 +50,7 @@ function afterOpenChange(open: boolean) {
         <a-avatar :src="focusedRoleAvatar ?? undefined" :size="36">{{ focusedRoleName.slice(0, 1) }}</a-avatar>
         <span>{{ focusedRoleName }}</span>
       </div>
-      <template v-else>Super Agent 运行</template>
+      <template v-else>Super Agent 总调度</template>
     </template>
     <ChatWorkflowPanel
       v-if="open"

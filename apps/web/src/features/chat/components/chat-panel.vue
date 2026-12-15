@@ -580,13 +580,13 @@ function syncViewportMode(): void {
   scheduleComposerAuxMeasure();
 }
 
-/** 内容高度变化（流式 delta / 回放）时，若用户未上滑则自动粘底。 */
+/** 内容或可视区高度变化时，若用户未上滑则保持消息贴底。 */
 function scheduleAutoScrollToBottom(): void {
   if (!stickToBottom.value) return;
   if (autoScrollRaf != null) return;
   autoScrollRaf = requestAnimationFrame(() => {
     autoScrollRaf = null;
-    scrollToBottom();
+    if (stickToBottom.value) scrollToBottom();
   });
 }
 
@@ -1147,14 +1147,15 @@ async function handleRollbackConfirmed(opts: {
 }
 
 watch(
-  () => messagesInnerEl.value,
-  (el) => {
+  () => [messagesEl.value, messagesInnerEl.value] as const,
+  ([viewport, content]) => {
     if (resizeObserver) resizeObserver.disconnect();
     resizeObserver = null;
-    if (!el) return;
-    if (typeof ResizeObserver === "undefined") return;
+    if (!viewport || !content || typeof ResizeObserver === "undefined") return;
     resizeObserver = new ResizeObserver(() => scheduleAutoScrollToBottom());
-    resizeObserver.observe(el);
+    // 待办卡片展开会缩小消息可视区，消息内容本身的高度可能不变。
+    resizeObserver.observe(viewport);
+    resizeObserver.observe(content);
   },
   { immediate: true },
 );
@@ -1794,10 +1795,10 @@ defineExpose({ locateMessage, prepareThreadSwitch });
                 AI 正在处理 · {{ formatDuration(runningMs) }}<template v-if="runningHint"> · {{ runningHint }}</template>
               </span>
             </div>
-            <div v-else-if="superAgentSessionStatus && !showPendingIndicator && !workspaceClientOffline" class="chat-panel__typing">
-              <span v-if="superAgentSessionStatus.kind === 'running'" class="typing__spinner" />
+            <div v-else-if="superAgentSessionStatus?.kind === 'running' && !showPendingIndicator && !workspaceClientOffline" class="chat-panel__typing">
+              <span class="typing__spinner" />
               <span class="typing__text">
-                {{ superAgentSessionStatus.kind === "waiting" ? "Super Agent 等待您的决策" : "AI 正在处理（Super Agent）" }} · {{ superAgentSessionStatus.summary }}
+                AI 正在处理（Super Agent） · {{ superAgentSessionStatus.summary }}
               </span>
             </div>
             <div v-else-if="showPendingIndicator" class="chat-panel__typing">
@@ -1948,6 +1949,13 @@ defineExpose({ locateMessage, prepareThreadSwitch });
               @model-prefs-change="emit('modelPrefsChange', $event)"
               @focus-workflow-todo="chatWorkflowPanelRef?.focusTodo($event)"
             >
+              <template v-if="superAgentSessionStatus?.kind === 'waiting' && !showTypingIndicator && !showPendingIndicator && !workspaceClientOffline" #workflow-status>
+                <div class="chat-panel__typing chat-panel__typing--workflow-waiting">
+                  <span class="typing__text">
+                    Super Agent 等待您的决策 · {{ superAgentSessionStatus.summary }}
+                  </span>
+                </div>
+              </template>
               <template v-if="slots['toolbar-before-model']" #toolbar-before-model="slotProps"><slot name="toolbar-before-model" v-bind="slotProps" /></template>
               <template #toolbar-extra>
                 <div v-if="hasAuxiliaryComposerPanels && !useCompactComposerAux" class="composer__toolbar-widgets">
@@ -2050,6 +2058,10 @@ defineExpose({ locateMessage, prepareThreadSwitch });
   outline: 2px solid color-mix(in srgb, var(--app-accent) 58%, transparent);
   outline-offset: 3px;
   border-radius: 10px;
+}
+
+.chat-panel__typing--workflow-waiting {
+  padding: 0 4px;
 }
 
 .chat-panel--h5 {

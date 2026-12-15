@@ -254,32 +254,21 @@ test("内置工作流默认节点不重叠且同层保留间距", () => {
       left: node.position.x,
       top: node.position.y,
       // 与 Web 端 WORKFLOW_NODE_CONDITION_SIZE / 卡片尺寸保持一致。
-      width: terminal ? 126 : condition ? 200 : 208,
-      height: condition ? 200 : 126,
+      width: terminal ? 134 : 168,
+      height: condition ? 168 : 134,
     };
-  });
+  }).sort((a, b) => a.left - b.left);
+  for (let i = 1; i < boxes.length; i += 1) {
+    const expectedPitch = ["delivery", "end"].includes(boxes[i]!.id) ? 300 : 250;
+    assert.equal(boxes[i]!.left - boxes[i - 1]!.left, expectedPitch, `${boxes[i]!.id} 的默认列距`);
+  }
   for (let i = 0; i < boxes.length; i += 1) {
     for (let j = i + 1; j < boxes.length; j += 1) {
       const a = boxes[i]!;
       const b = boxes[j]!;
-      const overlaps = a.left < b.left + b.width && b.left < a.left + a.width
-        && a.top < b.top + b.height && b.top < a.top + a.height;
-      assert.ok(!overlaps, `${a.id} 与 ${b.id} 的默认位置重叠`);
-    }
-  }
-
-  // 与画布节点卡片的水平间距口径一致，避免只做到“边框不重叠”。
-  const rows = new Map<number, number[]>();
-  for (const node of nodes) {
-    if (node.type === "start" || node.type === "end") continue;
-    const xs = rows.get(node.position.y) ?? [];
-    xs.push(node.position.x);
-    rows.set(node.position.y, xs);
-  }
-  for (const [y, xs] of rows) {
-    xs.sort((a, b) => a - b);
-    for (let i = 1; i < xs.length; i += 1) {
-      assert.ok(xs[i]! - xs[i - 1]! >= 300, `y=${y} 的第 ${i} 个节点与前一节点间距不足`);
+      if (a.top >= b.top + b.height || b.top >= a.top + a.height) continue;
+      const gap = b.left - (a.left + a.width);
+      assert.ok(gap >= 32, `${a.id} 与 ${b.id} 的水平留白不足：${gap}`);
     }
   }
 });

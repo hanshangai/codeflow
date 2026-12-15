@@ -3464,17 +3464,17 @@ const send = async () => {
       message.warning("请向上加载完整会话记录后，再确认启动 Super Agent");
       return;
     }
-    const launchContext = matchingStart ?? buildSuperAgentLaunchContext(conversation, lastSuperAgentTask.value);
+    const launchContext = matchingStart ?? buildSuperAgentLaunchContext(conversation, workflowId, lastSuperAgentTask.value);
     if (superAgentActiveView.value && !matchingStart) {
       message.warning("当前已有进行中的工作流，请在主会话处理");
       return;
     }
     if (!launchContext) {
-      message.warning("请先在主会话描述需求并完成澄清，再发送确认启动语");
+      message.warning("请先用 Super Agent 发送本次需求并完成澄清，再发送确认启动语");
       return;
     }
     if (launchContext.goal.length + launchContext.context.length > 32000) {
-      message.warning("主会话记录超过 32,000 字符，请整理需求并在新会话中确认启动");
+      message.warning("本次需求和澄清内容超过 32,000 字符，请整理后重新发送");
       return;
     }
     if (composerWriteBlocked.value) {
@@ -3512,9 +3512,12 @@ const send = async () => {
       if (Object.keys(chat.pendingThreadPrefsByThreadId[String(sendThreadId)] ?? {}).length) {
         throw new Error("会话配置仍有变更，请保存后重新确认启动 Super Agent");
       }
-      if (!matchingStart && launchContext.context !== buildSuperAgentLaunchContext(chat.conversations[String(sendThreadId)], lastSuperAgentTask.value)?.context) {
-        message.warning("会话内容已更新，请重新确认启动 Super Agent");
-        return;
+      if (!matchingStart) {
+        const latest = buildSuperAgentLaunchContext(chat.conversations[String(sendThreadId)], workflowId, lastSuperAgentTask.value);
+        if (latest?.goal !== launchContext.goal || latest.context !== launchContext.context) {
+          message.warning("会话内容已更新，请重新确认启动 Super Agent");
+          return;
+        }
       }
       const requestId = matchingStart?.requestId ?? createBrowserUuid();
       pendingSuperAgentStarts.set(startScope, { workflowId, goal: launchContext.goal, context: launchContext.context, requestId });
@@ -4232,8 +4235,13 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
       </div>
     </div>
 
-    <div v-if="showSuperAgentRoster" class="composer__super-agent-roster">
-      <SuperAgentRoster :items="superAgentRosterItems" @select="openSuperAgentRole" @open-run="openSuperAgentRun" />
+    <div v-if="showSuperAgentRoster || $slots['workflow-status']" class="composer__workflow-row">
+      <div v-if="$slots['workflow-status']" class="composer__workflow-status">
+        <slot name="workflow-status" />
+      </div>
+      <div v-if="showSuperAgentRoster" class="composer__super-agent-roster">
+        <SuperAgentRoster :items="superAgentRosterItems" @select="openSuperAgentRole" @open-run="openSuperAgentRun" />
+      </div>
     </div>
     <div class="composer__input-row">
       <div class="composer__toolbar">
@@ -4718,8 +4726,20 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
   position: relative;
 }
 
+.composer__workflow-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
+.composer__workflow-status {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
 .composer__super-agent-roster {
-  align-self: flex-end;
+  margin-inline-start: auto;
   display: flex;
   max-width: 100%;
   padding: 3px 4px;

@@ -739,7 +739,7 @@ async function prepareRework() {
     </template>
     <a-empty v-else-if="!error" class="role-run__empty" description="该角色尚无执行记录" />
   </div>
-  <section v-if="props.focusedRoleId || visibleTasks.length || visibleFailures.length || error" ref="panelRoot" :class="{ 'chat-workflow': !props.focusedRoleId }" :aria-label="props.focusedRoleId ? undefined : '会话工作流'">
+  <section v-if="props.focusedRoleId || visibleTasks.length || visibleFailures.length || error" ref="panelRoot" :class="{ 'chat-workflow': !props.focusedRoleId, 'chat-workflow--detail': !props.focusedRoleId && props.detailOnly }" :aria-label="props.focusedRoleId ? undefined : '会话工作流'">
     <template v-if="!props.focusedRoleId">
     <a-alert v-if="error" type="warning" :message="error" show-icon />
     <a-button v-if="hasDrawerTodo" size="small" type="link" @click="emit('return-to-chat')">
@@ -777,10 +777,10 @@ async function prepareRework() {
         <div v-for="todo in props.detailOnly ? [] : view.todos" :key="`${todo.nodeId}:${todo.version}`" class="chat-workflow__todo"
           :class="{ 'chat-workflow__delivery': isDeliveryAuthorization(view, todo) }"
           :data-workflow-task="view.task.id" :data-workflow-todo="todo.nodeId" tabindex="-1">
-          <template v-if="isDeliveryAuthorization(view, todo)">
+          <div v-if="isDeliveryAuthorization(view, todo)" class="chat-workflow__delivery-header">
             <strong class="chat-workflow__delivery-title">交付 · 待授权</strong>
-            <p>是否授权本地 Git 提交？</p>
-          </template>
+            <span>是否授权本地 Git 提交？</span>
+          </div>
           <template v-else>
             <strong>{{ todo.label }} · {{ statusLabels[todo.status] }}</strong>
             <p>{{ todo.question }}</p>
@@ -952,9 +952,10 @@ async function prepareRework() {
 .role-run__tabs { padding: 0 20px; flex: none; }
 .role-run__content { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 12px 20px 20px; }
 .role-run__result { padding: 12px 0; border-bottom: 1px solid var(--app-border); overflow-wrap: anywhere; }
-.role-run__file { width: 100%; padding: 0; border: 0; background: transparent; color: inherit; text-align: left; cursor: pointer; }
+/* 成果文件为可点击链接，使用蓝色链接色区分普通文本；版本等元信息仍沿用次级灰。 */
+.role-run__file { width: 100%; padding: 0; border: 0; background: transparent; color: #1677ff; text-align: left; cursor: pointer; }
 .role-run__file strong { flex: 1; }
-.role-run__file:hover { color: var(--app-accent); }
+.role-run__file:hover { color: #4096ff; }
 .role-run__result p, .role-run__content p { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .role-run__empty { flex: 1; display: grid; place-content: center; }
 .chat-workflow__todo:focus { outline: 2px solid var(--app-accent); outline-offset: 2px; }
@@ -962,6 +963,8 @@ async function prepareRework() {
 /* 左缩进与消息内容列对齐：消息行是「头像 + 行内间距」再放内容，卡片没有头像，需要补同样的偏移。
    取值跟随 apps/web/src/styles/messages.css 的 .msg-row gap 与 .msg-avatar width，改动需同步。 */
 .chat-workflow { min-width: 0; margin: 12px 0 12px 38px; font-size: 13px; }
+/* 抽屉内不跟随主会话的消息列缩进，与抽屉内容内边距保持左右一致。 */
+.chat-workflow.chat-workflow--detail { margin-left: 0; }
 .chat-workflow__failure { color: var(--app-text); overflow-wrap: anywhere; }
 .chat-workflow__failure > summary { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; padding: 5px 0; cursor: pointer; }
 .chat-workflow__failure > summary::-webkit-details-marker { display: none; }
@@ -1033,11 +1036,12 @@ async function prepareRework() {
 .chat-workflow__delivery {
   box-sizing: border-box;
   max-width: 720px;
-  padding: 14px;
+  padding: 10px 12px;
   border: 1px solid var(--app-border);
   border-radius: var(--app-radius-sm);
-  background: var(--app-panel-bg);
+  background: var(--app-bg-secondary);
 }
+.chat-workflow__delivery-header { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 10px; }
 .chat-workflow__delivery-title { font-size: 14px; }
 .chat-workflow__delivery-options {
   display: grid;
@@ -1048,17 +1052,17 @@ async function prepareRework() {
 .chat-workflow__delivery-option {
   align-items: center;
   margin: 0;
-  padding: 8px 10px;
+  padding: 6px 10px;
   border: 1px solid var(--app-border);
   border-radius: var(--app-radius-sm);
 }
 .chat-workflow__delivery-option--selected {
-  border-color: var(--app-accent);
   background: color-mix(in srgb, var(--app-accent) 8%, transparent);
 }
-.chat-workflow__delivery-option:focus-within { outline: 2px solid var(--app-accent); outline-offset: 2px; }
+/* 关闭鼠标选中波纹，键盘焦点继续由 Radio 本身显示。 */
+.chat-workflow__delivery-option :deep(.ant-radio-checked::after) { content: none; }
 .chat-workflow__delivery-description { display: block; color: var(--app-muted); font-size: 12px; }
-.chat-workflow__delivery-note { margin-top: 10px; }
+.chat-workflow__delivery-note { margin-top: 6px; }
 .chat-workflow__delivery-note > summary { width: fit-content; color: var(--app-muted); cursor: pointer; }
 .chat-workflow__delivery-note[open] > summary { margin-bottom: 6px; }
 .chat-workflow__spinner { vertical-align: -0.125em; animation: chat-workflow-spin 1s linear infinite; }

@@ -192,7 +192,7 @@ test("切换 Super Agent 及加载团队时输入区位置保持稳定", async (
   await setup(page, snapshot);
   const toggle = page.getByRole("button", { name: "Super Agent", exact: true });
   const toolbar = page.locator(".composer__toolbar");
-  const toolbarSuper = toolbar.getByRole("button", { name: "Super：运行详情" });
+  const toolbarSuper = toolbar.getByRole("button", { name: "Super Agent 总调度" });
   const float = page.locator(".composer__super-agent-float");
   await expect(toggle).toHaveAttribute("aria-pressed", "false");
   await expect(toolbarSuper).toHaveCount(0);
@@ -213,11 +213,11 @@ test("切换 Super Agent 及加载团队时输入区位置保持稳定", async (
     workflowRead.release();
   }
   const teamSuper = float.getByRole("button").first();
-  await expect(teamSuper).toHaveAccessibleName("Super：运行详情");
+  await expect(teamSuper).toHaveAccessibleName("Super Agent 总调度");
   await expect(toolbarSuper).toHaveCount(0);
   expect(await measure()).toEqual(before);
   await teamSuper.click();
-  const runDrawer = page.locator(".ant-drawer-content").filter({ hasText: "Super Agent 运行" });
+  const runDrawer = page.locator(".ant-drawer-content").filter({ hasText: "Super Agent 总调度" });
   await expect(runDrawer).toBeVisible();
   await runDrawer.getByRole("button", { name: "Close", exact: true }).click();
   await expect(runDrawer).toBeHidden();

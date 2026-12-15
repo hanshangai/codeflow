@@ -124,18 +124,20 @@ test("主动推荐开关失败路径保留 code 与 requestId 供排障", async 
 
 test("普通消息先交主助手澄清，精确确认语才启动 Super Agent", () => {
   assert.match(composerSource, /submittedText === SUPER_AGENT_START_CONFIRMATION/u);
-  assert.match(composerSource, /buildSuperAgentLaunchContext\(conversation, lastSuperAgentTask\.value\)/u);
+  assert.match(composerSource, /buildSuperAgentLaunchContext\(conversation, workflowId, lastSuperAgentTask\.value\)/u);
   assert.match(composerSource, /workflowId, goal: launchContext.goal, context: launchContext.context/u);
   assert.doesNotMatch(composerSource, /superAgentDirectStart/u);
   assert.match(composerSource, /Super Agent 模式[\s\S]*确认启动 Super Agent/u);
   assert.match(composerSource, /先在主会话澄清需求，完成后发送/u);
 });
 
-test("Super 仅在 AI 团队内作为首个头像打开运行详情", () => {
+test("Super Agent 总调度仅在 AI 团队内作为首个头像打开运行详情", () => {
   const roster = fs.readFileSync("apps/web/src/features/composer/components/super-agent-roster.vue", "utf8");
-  assert.match(roster, /<SuperAgentAvatar\s+[^>]*name="Super"[^>]*@select="emit\('open-run'\)"[^>]*\/\s*>\s*<SuperAgentAvatar\s+v-for=/u);
+  const avatar = fs.readFileSync("apps/web/src/features/composer/components/super-agent-avatar.vue", "utf8");
+  assert.match(roster, /<SuperAgentAvatar\s+[^>]*name="Super Agent 总调度"[^>]*caption="SA"[^>]*tooltip="Super Agent 总调度"[^>]*@select="emit\('open-run'\)"[^>]*\/\s*>\s*<SuperAgentAvatar\s+v-for=/u);
+  assert.match(avatar, /const tooltipText = computed\(\(\) => props\.tooltip/u);
   assert.match(composerSource, /<SuperAgentRoster :items="superAgentRosterItems" @select="openSuperAgentRole" @open-run="openSuperAgentRun"/u);
-  assert.match(composerSource, /<div v-if="showSuperAgentRoster" class="composer__super-agent-roster">\s*<SuperAgentRoster[^>]*\/>\s*<\/div>\s*<div class="composer__input-row">/u);
+  assert.match(composerSource, /<div v-if="showSuperAgentRoster" class="composer__super-agent-roster">\s*<SuperAgentRoster[^>]*\/>\s*<\/div>\s*<\/div>\s*<div class="composer__input-row">/u);
   assert.doesNotMatch(desktopToolbarSource(), /<SuperAgentRoster|openSuperAgentRun/u);
   assert.doesNotMatch(desktopToolbarSource(), /运行详情/u, "工具栏不再显示旧文字按钮");
   assert.match(composerSource, /function openSuperAgentRun\(\): void \{\s*focusedSuperAgentRole\.value = null;\s*superAgentDrawerOpen\.value = true;/u);
@@ -144,6 +146,6 @@ test("Super 仅在 AI 团队内作为首个头像打开运行详情", () => {
 
 test("普通需求可先在主会话澄清，确认启动时校验工作流选择", () => {
   assert.match(composerSource, /请先选择一条 Super Agent 工作流/u);
-  assert.match(composerSource, /请先在主会话描述需求并完成澄清，再发送确认启动语/u);
+  assert.match(composerSource, /请先用 Super Agent 发送本次需求并完成澄清，再发送确认启动语/u);
   assert.doesNotMatch(composerSource, /sendAccessMode = superAgentClarify|writeSuperAgentPendingGoal|readSuperAgentPendingGoal/u);
 });

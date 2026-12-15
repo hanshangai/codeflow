@@ -49,6 +49,11 @@ test("node card falls back when no role is bound", () => {
   assert.deepEqual(card.badges, []);
 });
 
+test("node card distinguishes an unresolved role name from an unbound role", () => {
+  const card = buildConfigNodeCardViewModel(roleNode(), { roleName: null });
+  assert.equal(card.eyebrow, "角色名称未获取");
+});
+
 /** 其余 badge 不受影响；超过两个时按既有规则聚合，角色名不得借聚合重新混进来。 */
 test("node card keeps the other role badges and aggregates beyond two", () => {
   const card = buildConfigNodeCardViewModel(

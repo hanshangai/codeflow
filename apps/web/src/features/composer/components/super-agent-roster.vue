@@ -20,10 +20,11 @@ const emit = defineEmits<{ select: [roleId: string]; "open-run": [] }>();
   <div class="sa-roster" role="group" aria-label="Super Agent 角色">
     <SuperAgentAvatar
       role-id="super-agent"
-      name="Super"
-      caption="Super"
+      name="Super Agent 总调度"
+      caption="SA"
       avatar="/favicon.svg"
       status-label="运行详情"
+      tooltip="Super Agent 总调度"
       analytics-event="chat_composer_super_agent_roles"
       @select="emit('open-run')"
     />

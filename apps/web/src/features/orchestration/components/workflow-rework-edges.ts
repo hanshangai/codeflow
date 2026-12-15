@@ -3,6 +3,10 @@ import type { WorkflowNode } from "@codeflowai/shared";
 
 import type { WorkflowRoutePoint } from "./workflow-auto-layout";
 
+const REWORK_RAIL_GAP = 52;
+const REWORK_LANE_GAP = 32;
+const HORIZONTAL_REWORK_HEIGHT_RATIO = 0.7;
+
 type ReworkConnection = {
   id: string;
   source: WorkflowNode;
@@ -61,8 +65,8 @@ export function buildWorkflowReworkEdges(
     }
   }
 
-  // 复用互不相交的轨道；相交的回退关系分别占一条轨道，避免线段重叠。
-  connections.sort((a, b) => a.start - b.start || b.end - a.end || a.id.localeCompare(b.id));
+  // 共用较小坐标端点时，跨度较短的退回线先占靠近节点的轨道。
+  connections.sort((a, b) => a.start - b.start || a.end - b.end || a.id.localeCompare(b.id));
   const laneEnds: number[] = [];
   for (const connection of connections) {
     let lane = laneEnds.findIndex((end) => end + 30 < connection.start);
@@ -71,7 +75,11 @@ export function buildWorkflowReworkEdges(
     connection.lane = lane;
   }
 
-  const slots = endpointSlots(connections);
+  if (!connections.length) return [];
+  const railBase = vertical
+    ? bounds.minX - REWORK_RAIL_GAP
+    : horizontalReworkRail(nodes, connections, bounds.minY, options);
+  const slots = endpointSlots(connections, axis);
   const stroke = options.dark ? "#ffab8a" : "#ce6247";
   return connections.map((connection) => ({
     id: connection.id,
@@ -88,7 +96,7 @@ export function buildWorkflowReworkEdges(
     style: { stroke, strokeWidth: 1.7, strokeDasharray: "6 4" },
     data: {
       visualKind: "rework",
-      routePoints: routePoints(connection, bounds, options, vertical, slots),
+      routePoints: routePoints(connection, railBase, options, vertical, slots),
     },
     selectable: false,
     updatable: false,
@@ -97,17 +105,24 @@ export function buildWorkflowReworkEdges(
   }));
 }
 
-function endpointSlots(connections: ReworkConnection[]) {
-  const groups = new Map<string, Array<{ connection: ReworkConnection; endpoint: "source" | "target" }>>();
+/** 按连线另一端的坐标反向分布锚点，让跨度不同的同侧退回线可以嵌套。 */
+function endpointSlots(connections: ReworkConnection[], axis: (node: WorkflowNode) => number) {
+  const groups = new Map<string, Array<{
+    connection: ReworkConnection;
+    endpoint: "source" | "target";
+    oppositeAxis: number;
+  }>>();
   for (const connection of connections) {
     for (const endpoint of ["source", "target"] as const) {
       const id = connection[endpoint].id;
-      groups.set(id, [...(groups.get(id) ?? []), { connection, endpoint }]);
+      const opposite = endpoint === "source" ? connection.target : connection.source;
+      groups.set(id, [...(groups.get(id) ?? []), { connection, endpoint, oppositeAxis: axis(opposite) }]);
     }
   }
   const slots = new Map<string, number>();
   for (const group of groups.values()) {
-    group.sort((a, b) => a.connection.lane - b.connection.lane
+    group.sort((a, b) => b.oppositeAxis - a.oppositeAxis
+      || a.connection.lane - b.connection.lane
       || a.connection.id.localeCompare(b.connection.id)
       || a.endpoint.localeCompare(b.endpoint));
     group.forEach(({ connection, endpoint }, index) => {
@@ -117,9 +132,22 @@ function endpointSlots(connections: ReworkConnection[]) {
   return slots;
 }
 
+/** 以连线端点为基准压低横向轨道，并在跨越的节点上方保留间距。 */
+function horizontalReworkRail(nodes: WorkflowNode[], connections: ReworkConnection[], graphTop: number, options: ReworkEdgeOptions): number {
+  const endpoints = connections.flatMap(({ source, target }) => [source, target]);
+  const endpointBounds = graphBounds(endpoints, options);
+  const right = endpointBounds.minX + endpointBounds.width;
+  const crossedNodes = nodes.filter(node => node.position.x < right
+    && node.position.x + nodeSizeOf(node, options).width > endpointBounds.minX);
+  const clearance = REWORK_RAIL_GAP * HORIZONTAL_REWORK_HEIGHT_RATIO;
+  const compacted = endpointBounds.minY - (endpointBounds.minY - graphTop + REWORK_RAIL_GAP) * HORIZONTAL_REWORK_HEIGHT_RATIO;
+  return Math.min(compacted, Math.min(...crossedNodes.map(node => node.position.y)) - clearance);
+}
+
+/** 连接两端锚点与各自的轨道，横排压低分轨高度，竖排从左侧绕行。 */
 function routePoints(
   connection: ReworkConnection,
-  bounds: { minX: number; minY: number },
+  railBase: number,
   options: ReworkEdgeOptions,
   vertical: boolean,
   slots: Map<string, number>,
@@ -129,7 +157,7 @@ function routePoints(
   const sourceRatio = slots.get(`${connection.id}:source`) ?? 0.5;
   const targetRatio = slots.get(`${connection.id}:target`) ?? 0.5;
   if (vertical) {
-    const railX = bounds.minX - 52 - connection.lane * 32;
+    const railX = railBase - connection.lane * REWORK_LANE_GAP;
     const sourceY = connection.source.position.y + sourceSize.height * sourceRatio;
     const targetY = connection.target.position.y + targetSize.height * targetRatio;
     return [
@@ -139,7 +167,7 @@ function routePoints(
       { x: connection.target.position.x, y: targetY },
     ];
   }
-  const railY = bounds.minY - 52 - connection.lane * 32;
+  const railY = railBase - connection.lane * REWORK_LANE_GAP * HORIZONTAL_REWORK_HEIGHT_RATIO;
   const sourceX = connection.source.position.x + sourceSize.width * sourceRatio;
   const targetX = connection.target.position.x + targetSize.width * targetRatio;
   return [

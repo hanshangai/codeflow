@@ -47,6 +47,28 @@ test("横向流程的多条回退线指向目标节点，并占用不同的上�
   assert.equal(new Set(devPorts).size, 2);
 });
 
+test("代码评审退回线位于集成测试退回线内侧，两条线不相交", () => {
+  const nodes = [
+    role("dev", 600, 500),
+    role("review", 900, 500, ["dev"]),
+    role("test", 1200, 500, ["dev"]),
+    role("delivery", 1500, 344),
+  ];
+  const edges = buildWorkflowReworkEdges(nodes, dimensions);
+  const short = edges.find((edge) => edge.source === "review")!.data.routePoints;
+  const long = edges.find((edge) => edge.source === "test")!.data.routePoints;
+
+  assert.ok(Math.abs((500 - short[1].y) - 208 * 0.7) < 1e-6, "内侧线高度降低 30%");
+  assert.ok(Math.abs((500 - long[1].y) - 240 * 0.7) < 1e-6, "外侧线高度降低 30%");
+  assert.ok(short[1].y > long[1].y, "短线应更靠近节点");
+
+  const obstructed = buildWorkflowReworkEdges([...nodes, role("above-dev", 800, 344)], dimensions);
+  const inner = obstructed.find((edge) => edge.source === "review")!.data.routePoints;
+  assert.ok(inner[1].y < 344, "轨道经过更高的节点时应从节点上方绕开");
+  assert.ok(short[2].x > long[2].x, "外侧线在目标节点左侧落点");
+  assert.ok(short[1].x < long[1].x, "外侧线从短线的右侧引出");
+});
+
 test("竖向流程从左侧分轨回到上游，失效目标不会生成连线", () => {
   const nodes = [
     role("solution", 400, 100),

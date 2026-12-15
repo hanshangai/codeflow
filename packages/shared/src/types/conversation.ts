@@ -55,6 +55,8 @@ export type ConversationMessage = {
   kind: "message";
   id: ItemId;
   role: "user" | "assistant";
+  /** 用户消息进入 Super Agent 澄清时选中的工作流。 */
+  superAgentWorkflowId?: string;
   /** 可选：角色输出来源（Super Agent 模式）；缺省表示主助手消息。 */
   actor?: ConversationActor;
   /** 消息显示时间（来自 canonical 事件时间戳），用于聊天区展示。 */

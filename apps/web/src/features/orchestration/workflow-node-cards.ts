@@ -1,9 +1,9 @@
 import type { ArtifactOutputMode, WorkflowNode } from "@codeflowai/shared";
 
-export const WORKFLOW_NODE_CARD_WIDTH = 208;
+export const WORKFLOW_NODE_CARD_WIDTH = 168;
 export const WORKFLOW_NODE_CARD_HEIGHT = 126;
-/** 条件节点用菱形，外接正方形需要比矩形卡片更大才能放下文字。 */
-export const WORKFLOW_NODE_CONDITION_SIZE = 200;
+/** 条件节点的菱形外接框，与普通卡片等宽。 */
+export const WORKFLOW_NODE_CONDITION_SIZE = 168;
 export const WORKFLOW_NODE_GAP_X = 304;
 export const WORKFLOW_NODE_GAP_Y = 160;
 
@@ -170,7 +170,8 @@ export function buildConfigNodeCardViewModel(
 /** 生成节点卡片副标题，按节点类型展示最关键配置状态。 */
 function resolveEyebrow(node: WorkflowNode, roleName: string | null): string | null {
   if (node.type === "role") {
-    return roleName || "未绑定角色";
+    if (!node.roleId?.trim()) return "未绑定角色";
+    return roleName?.trim() || "角色名称未获取";
   }
   if (node.type === "condition") {
     if (node.conditionDecisionMode === "manual") return "运行时等待人工选择分支";

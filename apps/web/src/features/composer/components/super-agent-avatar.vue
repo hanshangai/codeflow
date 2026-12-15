@@ -12,6 +12,8 @@ type Props = {
   status?: NodeExecutionStatus;
   caption?: string;
   analyticsEvent?: string;
+  /** 自定义悬停提示与无障碍名称；缺省时使用「名称 · 状态」。 */
+  tooltip?: string;
   statusLabel: string;
   /** 运行中但长时间无进展时由上层派生，仅影响展示。 */
   stalled?: boolean;
@@ -53,26 +55,31 @@ const initial = computed(() => roleAvatarInitial(props.roleId, props.name));
 
 /** 优先显示指定标题，否则使用内置角色短名。 */
 const shortName = computed(() => props.caption ?? roleAvatarShortName(props.name));
+
+/** 悬停提示优先使用显式 tooltip，否则拼出角色名称与状态。 */
+const tooltipText = computed(() => props.tooltip ?? `${props.name} · ${props.statusLabel}`);
+
+/** 无障碍名称优先使用显式 tooltip，否则保留名称与状态说明。 */
+const ariaLabel = computed(() => props.tooltip ?? `${props.name}：${props.statusLabel}`);
 </script>
 
 <template>
   <div class="sa-avatar-item">
-    <a-tooltip :title="`${name} · ${statusLabel}`" placement="top">
-      <button
-        type="button"
-        class="sa-avatar"
-        :class="`sa-avatar--${toneClass}`"
-        :style="{ '--sa-color': color }"
-        :aria-label="`${name}：${statusLabel}`"
-        :data-analytics-event="analyticsEvent"
-        @click="emit('select', roleId)"
-      >
-        <img v-if="avatar" class="sa-avatar__img" :src="avatar" :alt="name" />
-        <span v-else class="sa-avatar__glyph">{{ initial }}</span>
-        <span v-if="tone === 'done'" class="sa-avatar__badge sa-avatar__badge--done" aria-hidden="true">✓</span>
-        <span v-else-if="tone === 'failed'" class="sa-avatar__badge sa-avatar__badge--failed" aria-hidden="true">!</span>
-      </button>
-    </a-tooltip>
+    <button
+      type="button"
+      class="sa-avatar"
+      :class="`sa-avatar--${toneClass}`"
+      :style="{ '--sa-color': color }"
+      :aria-label="ariaLabel"
+      :title="tooltipText"
+      :data-analytics-event="analyticsEvent"
+      @click="emit('select', roleId)"
+    >
+      <img v-if="avatar" class="sa-avatar__img" :src="avatar" :alt="name" />
+      <span v-else class="sa-avatar__glyph">{{ initial }}</span>
+      <span v-if="tone === 'done'" class="sa-avatar__badge sa-avatar__badge--done" aria-hidden="true">✓</span>
+      <span v-else-if="tone === 'failed'" class="sa-avatar__badge sa-avatar__badge--failed" aria-hidden="true">!</span>
+    </button>
     <span v-if="shortName" class="sa-avatar__name">{{ shortName }}</span>
   </div>
 </template>

@@ -20,27 +20,36 @@ export const SUPER_AGENT_START_CONFIRMATION = "确认启动 Super Agent";
 
 type SuperAgentLaunchContext = { goal: string; context: string };
 
-/** 从当前主会话完整消息记录生成工作流需求与澄清上下文；没有用户需求时不允许启动。 */
+/** 以所选工作流本次澄清的首条用户需求作为标题来源，交接内容从这条消息起算。 */
 export function buildSuperAgentLaunchContext(
   conversation: ThreadConversationState | null | undefined,
+  workflowId: string,
   previousTask?: Pick<ChatWorkflowView["task"], "sourceTurnId" | "createdAt">,
 ): SuperAgentLaunchContext | null {
   const messages = (conversation?.items ?? []).filter((item): item is Extract<ThreadConversationState["items"][number], { kind: "message" }> =>
-    item.kind === "message" && !item.actor && item.id?.startsWith("item_super_agent_") !== true && Boolean(item.text.trim()),
+    item.kind === "message" && !item.actor && item.id?.startsWith("item_super_agent_") !== true,
   );
-  const boundary = previousTask?.sourceTurnId
+  const lastUser = messages.findLastIndex(item => item.role === "user");
+  if (messages[lastUser]?.superAgentWorkflowId !== workflowId) return null;
+  const previousLaunch = previousTask?.sourceTurnId
     ? messages.findIndex(item => item.role === "user" && item.turnId === previousTask.sourceTurnId)
     : -1;
-  // 来源消息被删除时，以已保存的启动时间识别下一轮需求。
-  const nextUser = messages.findIndex((item, index) => item.role === "user" && (
-    boundary >= 0 ? index > boundary : !previousTask || (item.createdAt ?? 0) > previousTask.createdAt
-  ));
-  const lastUser = messages.findLastIndex(item => item.role === "user");
-  if (nextUser < 0 || !messages.slice(lastUser + 1).some(item => item.role === "assistant" && item.streamState !== "streaming" && item.phase !== "commentary")) return null;
-  const firstUserMessage = messages[nextUser]!;
+  const otherConversation = messages.findLastIndex(item => item.role === "user" && item.superAgentWorkflowId !== workflowId);
+  const boundary = Math.max(previousLaunch, otherConversation);
+  // 上一次启动的来源被删除时，按时间排除那次澄清记录。
+  const nextUser = messages.findIndex((item, index) => index > boundary && item.role === "user" && Boolean(item.text.trim())
+    && (!previousTask || previousLaunch >= 0 || (item.createdAt ?? 0) > previousTask.createdAt));
+  if (nextUser < 0) return null;
+  const lastTurnId = messages[lastUser]!.turnId;
+  if (!messages.slice(lastUser + 1).some(item => item.role === "assistant" && Boolean(item.text.trim())
+    && (!lastTurnId || item.turnId === lastTurnId)
+    && item.streamState !== "streaming" && item.phase !== "commentary")) return null;
+  const clarification = messages.slice(nextUser);
+  const clarificationTurns = new Set(clarification.filter(item => item.role === "user").map(item => item.turnId));
   return {
-    goal: firstUserMessage.text.trim(),
-    context: messages.map((item) => `${item.role === "user" ? "用户" : "助手"}：${item.text.trim()}`).join("\n"),
+    goal: messages[nextUser]!.text.trim(),
+    context: clarification.filter(item => item.text.trim() && (item.role === "user" || !item.turnId || clarificationTurns.has(item.turnId)))
+      .map(item => `${item.role === "user" ? "用户" : "助手"}：${item.text.trim()}`).join("\n"),
   };
 }
 
