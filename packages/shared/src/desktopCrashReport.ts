@@ -65,7 +65,7 @@ export function assertDesktopCrashReport(value: unknown): asserts value is Deskt
   assertCodeList(record.causeCodes);
   assertRecentErrors(record.recentErrors);
   if (Object.hasOwn(record, "diagnostics")) assertDiagnostics(record);
-  else if (record.event === "client_recovery") throw new Error("missing client recovery evidence");
+  else if (record.event === "client_recovery" || record.event === "web_error") throw new Error("missing crash diagnostics evidence");
   if (Object.hasOwn(record, "lastActivity")) {
     const activity = record.lastActivity;
     if (!activity || typeof activity !== "object" || Array.isArray(activity)) throw new Error("invalid last activity");

@@ -112,7 +112,7 @@ async function exportDiagnosticsBundle(): Promise<void> {
   bundleExporting.value = true;
   try {
     const result = await exportDesktopDiagnosticBundle();
-    void message.success(`诊断包已导出：${result.directory}\\${result.fileName}`);
+    void message.success(`诊断包已导出：${result.directory}/${result.fileName}`);
   } catch (error) {
     void message.error(describeUserFacingError(error, "诊断包导出失败，请稍后重试。"));
   } finally { bundleExporting.value = false; }

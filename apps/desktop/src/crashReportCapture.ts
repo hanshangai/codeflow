@@ -146,7 +146,10 @@ export function createDesktopCrashCapture(input: {
     clientUptimeMs?: number | null;
   }): DesktopCrashReport | null => {
     const at = Math.max(now(), session ? Date.parse(session.startedAt) : 0);
-    const key = `${facts.event}|${facts.processType}|${facts.errorCode ?? "none"}|${facts.exitCode ?? "none"}|${facts.requestId ?? "none"}`;
+    // Web 异常没有 requestId，按来源/行号/首帧区分同一秒内的不同错误。
+    const webLocation = facts.event === "web_error"
+      ? `|${facts.diagnostics?.webError?.source ?? ""}|${facts.diagnostics?.webError?.line ?? ""}|${facts.stack?.split("\n")[0] ?? ""}` : "";
+    const key = `${facts.event}|${facts.processType}|${facts.errorCode ?? "none"}|${facts.exitCode ?? "none"}|${facts.requestId ?? "none"}${webLocation}`;
     if (facts.event !== "client_recovery" && lastEvent.key === key && at - lastEvent.at < 2_000) return null;
     lastEvent = { key, at };
     const detectedAt = new Date(at).toISOString(), sessionId = session?.sessionId ?? crypto.randomUUID();

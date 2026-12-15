@@ -72,6 +72,25 @@ test("client exit attaches the matching fatal summary and redacts local paths", 
   assert.doesNotMatch(JSON.stringify(record), /Users\\\\private/u);
 });
 
+test("stale client fatal summary is ignored without reporting collection failure", async t => {
+  const directory = await tempDir(t);
+  fs.mkdirSync(path.join(directory, "logs"), { recursive: true });
+  fs.writeFileSync(path.join(directory, "device-identity.json"), JSON.stringify({ deviceId }));
+  let now = Date.parse("2026-01-01T00:00:00.000Z");
+  const capture = createDesktopCrashCapture({ dataDir: directory, app: new EventEmitter() as never, shellVersion: "1.0.0", now: () => now });
+  t.after(() => capture.dispose());
+  capture.initialize();
+  now = Date.parse("2026-01-01T01:00:00.000Z");
+  fs.writeFileSync(path.join(directory, "logs", "client-fatal.json"), JSON.stringify({
+    schemaVersion: 1, kind: "rejection", at: "2026-01-01T00:00:20.000Z", pid: 4242,
+    requestId: null, errorCode: "CLIENT_DB_WRITER_FAILED", stack: [],
+  }));
+  const record = capture.reportClientExit({ exitCode: 9, signal: null, expected: false, pid: 4242 });
+  assert.equal(record?.errorCode, "DESKTOP_CLIENT_EXIT_ABNORMAL");
+  assert.deepEqual(record?.causeCodes, []);
+  assert.equal(record?.stack, undefined);
+});
+
 test("client exit marks corrupt fatal evidence explicitly", async t => {
   const directory = await tempDir(t);
   fs.mkdirSync(path.join(directory, "logs"), { recursive: true });

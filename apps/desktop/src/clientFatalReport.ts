@@ -37,9 +37,9 @@ export function readClientFatalRecord(dataDir: string, now: number, pid?: number
   const pidValue = typeof value.pid === "number" && Number.isSafeInteger(value.pid) && value.pid > 0 ? value.pid : null;
   const errorCode = typeof value.errorCode === "string" && ERROR_CODE.test(value.errorCode) ? value.errorCode : null;
   const sessionStart = sessionStartedAt && Number.isFinite(Date.parse(sessionStartedAt)) ? Date.parse(sessionStartedAt) : 0;
-  if (!at || !Number.isFinite(atMs) || !errorCode || atMs < sessionStart || atMs > now + 5_000 || now - atMs > EXIT_WINDOW_MS) {
-    return { record: null, failed: true };
-  }
+  if (!at || !Number.isFinite(atMs) || !errorCode) return { record: null, failed: true };
+  // 很久以前或不属于本次会话的合法摘要只是过期证据，不能把普通退出标成采集失败。
+  if (atMs < sessionStart || atMs > now + 5_000 || now - atMs > EXIT_WINDOW_MS) return { record: null, failed: false };
   if (pid != null && pidValue != null && pidValue !== pid) return { record: null, failed: false };
   const requestId = typeof value.requestId === "string" && REQUEST_ID.test(value.requestId) ? value.requestId : null;
   return { record: { at, pid: pidValue, requestId, errorCode, stack: sanitizeClientStack(value.stack) }, failed: false };

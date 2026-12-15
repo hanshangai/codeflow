@@ -16,12 +16,23 @@ export function reportWebError(kind: WebErrorKind, error: unknown, info?: string
   const payload = buildWebErrorReport(kind, error, info, location);
   if (!payload || !shouldReport(payload)) return;
   reporting = true;
-  void bridge.reportWebError(payload).catch((cause) => {
+  const fail = (cause: unknown): void => {
     console.error("[web_error_report_failed]", {
       code: kind === "rejection" ? "WEB_UNHANDLED_REJECTION" : kind === "vue" ? "WEB_RENDER_ERROR" : "WEB_UNCAUGHT_ERROR",
       rootCause: cause instanceof Error ? cause.message : String(cause),
     });
-  }).finally(() => { reporting = false; });
+  };
+  try {
+    const result = bridge.reportWebError(payload);
+    if (result && typeof result.then === "function") {
+      void result.catch(fail).finally(() => { reporting = false; });
+    } else {
+      reporting = false;
+    }
+  } catch (cause) {
+    reporting = false;
+    fail(cause);
+  }
 }
 
 /** 安装浏览器级错误监听；返回清理函数供测试或宿主卸载。 */
