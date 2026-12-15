@@ -7,7 +7,8 @@ import { createPinia, setActivePinia } from "pinia";
 import { computed, reactive, ref, unref } from "vue";
 import { createApiResultError, isApiResultError, isCancelledRequestError } from "../src/api/request.ts";
 import { useEngineStore } from "../src/store/engine.ts";
-import { resolveEngineUnavailableIssue } from "../src/utils/engineAvailability.ts";
+import { resolveEngineKeyActivationIssue, resolveEngineUnavailableIssue } from "../src/utils/engineAvailability.ts";
+import { getEngineProviderLabel } from "@codeflowai/shared";
 import { isSharedWorkspaceSelectionId } from "../src/utils/workspaceId.ts";
 
 const ctx = { serverWsOrigin: "ws://127.0.0.1:39280", sessionToken: "test", webSessionId: "web" };
@@ -69,6 +70,31 @@ test("输入框展示当前工作区引擎读取根因，加载和空目录有�
   engines.byWorkspaceId.ws.loading = false;
   engines.byWorkspaceId.ws.lastUpdatedAt = 1;
   assert.match(issue.value, /没有可用模型/);
+});
+
+test("会话打开时 Key 供应商仍在加载不显示模型不匹配警告", () => {
+  const keyScope = ref({ phase: "loading", keys: [{ engine: "claude", providerId: "deepseek", isActive: false }] as any[] });
+  const activeProviderIds = computed(() => keyScope.value.keys.filter(key => key.isActive).map(key => key.providerId));
+  const engineUnavailableIssue = computed(() => resolveEngineUnavailableIssue("claude", null, {
+    isSharedWorkspace: false,
+    hasMaintainedKeys: keyScope.value.keys.some(key => key.engine === "claude"),
+    activeProviderIds: activeProviderIds.value,
+  }));
+  const engines = reactive({ byWorkspaceId: { ws: { lastError: "", loading: false, lastUpdatedAt: 1 } } });
+  const context = {
+    computed, engines, props: { workspaceId: "ws" }, modelCatalogReady: ref(true),
+    engineCliMissingIssue: ref(null), keyProviderLoadIssue: ref(null),
+    resolvedModelId: ref("claude-fable-5.2"), resolvedModelInfo: ref({ id: "claude-fable-5.2", displayName: "Claude Fable 5.2", providerId: "anthropic" }),
+    restrictModelsByKeyProvider: ref(true), engineStatus: ref(null), workspaceKeyScope: keyScope,
+    engine: ref("claude"), isSharedWorkspace: ref(false), engineUnavailableIssue, engineKeys: { hasKeysForEngine: () => keyScope.value.keys.some(key => key.engine === "claude") },
+    configuredProviderIdsForEngine: activeProviderIds, resolveEngineKeyActivationIssue, resolveEngineUnavailableIssue,
+    selectedModelProvider: ref({ id: "anthropic", label: "Anthropic Claude" }),
+    allowedModelProviderIds: computed(() => activeProviderIds.value), getEngineProviderLabel,
+  };
+  const issue = execute(functions(source("features/composer/components/chat-composer.vue"), ["currentModelProviderIssue"]), context, "currentModelProviderIssue");
+  assert.equal(issue.value, null);
+  keyScope.value = { phase: "success", keys: [{ engine: "claude", providerId: "deepseek", isActive: true }] };
+  assert.match(issue.value, /当前 Key 供应商为.*不支持 Claude Fable 5\.2/);
 });
 
 test("引擎状态刷新保留 Host 连接退役的错误码和请求编号", async t => {

@@ -2444,11 +2444,12 @@ const currentModelProviderIssue = computed(() => {
     ? "正在加载模型引擎状态，请稍候。"
     : "当前引擎没有可用模型，请检查模型配置。";
   if (engineCliMissingIssue.value) return engineCliMissingIssue.value;
-  if (engineUnavailableIssue.value) return engineUnavailableIssue.value;
   if (keyProviderLoadIssue.value) return keyProviderLoadIssue.value;
   if (resolvedModelId.value && !resolvedModelInfo.value) {
     return `当前模型 ${resolvedModelId.value} 已从模型目录移除，请重新选择模型。`;
   }
+  if (restrictModelsByKeyProvider.value && workspaceKeyScope.value.phase !== "success") return null;
+  if (engineUnavailableIssue.value) return engineUnavailableIssue.value;
   if (!restrictModelsByKeyProvider.value) return null;
   const activationIssue = resolveEngineKeyActivationIssue(engine.value, engineStatus.value, {
     isSharedWorkspace: isSharedWorkspace.value,
