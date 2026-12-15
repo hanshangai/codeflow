@@ -457,12 +457,14 @@ function resetProfilePanel(): void {
   /* 按容器宽度自动排布；min(100%, 300px) 保证窄屏单列也不会溢出 */
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
   gap: 12px;
+  min-width: 0;
 }
 
 .ws-manager__card {
   position: relative;
   display: flex;
   min-width: 0;
+  max-width: 100%;
   flex-direction: column;
   border: 1px solid var(--app-border);
   border-radius: 12px;
@@ -482,10 +484,12 @@ function resetProfilePanel(): void {
   display: flex;
   width: 100%;
   min-width: 0;
+  max-width: 100%;
   flex: 1 1 auto;
   flex-direction: column;
   gap: 5px;
   padding: 12px;
+  box-sizing: border-box;
   appearance: none;
   border: 0;
   border-radius: inherit;
@@ -543,6 +547,8 @@ function resetProfilePanel(): void {
 }
 
 .ws-manager__card-title {
+  max-width: 100%;
+  min-width: 0;
   padding-right: 44px;
   overflow: hidden;
   font-weight: 600;
@@ -558,6 +564,10 @@ function resetProfilePanel(): void {
 }
 
 .ws-manager__card-path {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   font-size: 12px;
   color: var(--app-muted);
   overflow: hidden;
@@ -566,6 +576,10 @@ function resetProfilePanel(): void {
 }
 
 .ws-manager__card-id {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   overflow: hidden;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
   font-size: 11px;
@@ -585,7 +599,10 @@ function resetProfilePanel(): void {
 /* H5 用单列工作区卡片承载切换与维护动作，避免缩放桌面双栏。 */
 .ws-manager--h5 {
   height: 100%;
+  min-width: 0;
+  max-width: 100%;
   min-height: 0;
+  overflow-x: hidden;
   overflow-y: auto;
   padding: 2px 0 calc(18px + var(--safe-bottom, 0px));
   scrollbar-width: none;
@@ -612,8 +629,10 @@ function resetProfilePanel(): void {
 
 .ws-manager--h5 .ws-manager__card-select {
   gap: 8px;
+  align-items: stretch;
   min-height: 116px;
   padding: 14px;
+  overflow: hidden;
 }
 
 .ws-manager--h5 .ws-manager__card--active {
@@ -625,6 +644,10 @@ function resetProfilePanel(): void {
   padding-right: 48px;
   font-size: 16px;
   font-weight: 700;
+  line-height: 1.35;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .ws-manager--h5 .ws-manager__badges {
@@ -638,8 +661,20 @@ function resetProfilePanel(): void {
   line-height: 20px;
 }
 
+/* 移动端路径与 ID 较长，换行完整展示，避免撑破卡片导致左右滑动。 */
 .ws-manager--h5 .ws-manager__card-path {
   font-size: 12px;
+  line-height: 1.45;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.ws-manager--h5 .ws-manager__card-id {
+  line-height: 1.4;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .ws-manager--h5 .ws-manager__card-actions {
