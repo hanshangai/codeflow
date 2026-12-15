@@ -509,6 +509,12 @@ export async function handleThreadsLoad(ctx: ApiHandlerContext, req: ApiRequestM
   const requestedWorkspaceId = String((req.body as any)?.workspaceId ?? "").trim() as WorkspaceId;
   const workspaceId = resolveExistingWorkspaceId(ctx, requestedWorkspaceId);
   const threadId = String((req.body as any)?.threadId ?? "").trim() as ThreadId;
+  const debug = ctx.localWorkspaceOnly === true && logger.isDebugEnabled();
+  /** 记录本机历史读取阶段及累计耗时，不包含会话正文。 */
+  const traceLoad = (phase: string, details: Record<string, unknown> = {}): void => {
+    if (debug) logger.debug("api", "thread history load phase", { requestId: req.id, workspaceId, threadId,
+      phase, elapsedMs: Math.round(performance.now() - startedAt), ...details });
+  };
   const limit = parseLoadLimit((req.body as any)?.limit);
   const beforeSeq = parseBeforeSeq((req.body as any)?.beforeSeq);
   const presentationLimit = parsePresentationLimit((req.body as any)?.presentationLimit);
@@ -521,8 +527,14 @@ export async function handleThreadsLoad(ctx: ApiHandlerContext, req: ApiRequestM
     ctx.send({ t: "api.res", id: req.id, status: 404, body: { ok: false, message: `未知 workspaceId：${requestedWorkspaceId}` } });
     return;
   }
+  traceLoad("events_flush_before_started");
+  const flushStartedAt = performance.now();
   await ctx.flushLocalEvents?.(workspaceId, threadId);
+  const flushBeforeMs = performance.now() - flushStartedAt;
+  traceLoad("events_flush_before_completed", { flushMs: Math.round(flushBeforeMs) });
+  const threadLookupStartedAt = performance.now();
   const thread = await withThreadDatabase(ctx, req.id, () => ctx.db.threads.get(threadId));
+  traceLoad("thread_lookup_completed", { threadLookupMs: Math.round(performance.now() - threadLookupStartedAt) });
   if (!thread) {
     ctx.send({ t: "api.res", id: req.id, status: 404, body: { ok: false, message: "thread 不存在" } });
     return;
@@ -584,6 +596,9 @@ export async function handleThreadsLoad(ctx: ApiHandlerContext, req: ApiRequestM
     ctx.onApiFailureLogged?.();
     throw error;
   }
+  traceLoad("history_read_completed", { historyMs: Math.round(performance.now() - historyStartedAt),
+    databaseWaitMs: Math.round(databaseWaitMs), presentationPending, presentationPrepareMs: Math.round(presentationPrepareMs),
+    presentationReadMs: Math.round(presentationReadMs), rawEventCount: history.rawEventCount, eventCount: history.events.length });
   const { events, hasMore, oldestSeq, latestSeq, rawEventCount } = history;
   const stateStartedAt = performance.now();
   const { running, hasRealTurnActivity, managedServices, draft, deletedMessageIds } = await withThreadDatabase(ctx, req.id, () => ctx.db.db.transaction(() => ({
@@ -595,12 +610,16 @@ export async function handleThreadsLoad(ctx: ApiHandlerContext, req: ApiRequestM
     deletedMessageIds: ctx.db.conversationEvents.listDeletedMessageIds(threadId),
   }))());
   const completedAt = performance.now();
+  traceLoad("thread_state_completed", { stateMs: Math.round(completedAt - stateStartedAt),
+    totalMs: Math.round(completedAt - startedAt), rawEventCount, eventCount: events.length });
   if (completedAt - startedAt >= 500) logger.warn("api", "thread history load slow", {
     code: "THREAD_HISTORY_LOAD_SLOW", requestId: req.id, workspaceId, threadId, beforeSeq, limit,
     ms: completedAt - startedAt, historyMs: stateStartedAt - historyStartedAt, stateMs: completedAt - stateStartedAt,
     presentationPending, presentationPrepareMs, presentationReadMs, databaseWaitMs,
     rawEventCount, eventCount: events.length,
   });
+  traceLoad("response_ready", { totalMs: Math.round(performance.now() - startedAt), rawEventCount, eventCount: events.length,
+    presentationItemCount: history.presentation?.items.length ?? 0 });
   ctx.send({
     t: "api.res",
     id: req.id,
@@ -649,20 +668,35 @@ export async function handleThreadsLoad(ctx: ApiHandlerContext, req: ApiRequestM
 /** 展示与过程明细沿本机仓储读取；失败在请求边界带上下文记录并向上返回。 */
 export async function handleThreadsPresentation(ctx: ApiHandlerContext, req: ApiRequestMessage): Promise<void> {
   const startedAt = performance.now();
+  const debug = ctx.localWorkspaceOnly === true && logger.isDebugEnabled();
+  const bodyScope = req.body as { workspaceId?: WorkspaceId; threadId?: ThreadId };
+  /** 记录展示读取前后的刷新、投影准备和数据库读取阶段。 */
+  const tracePresentation = (phase: string, details: Record<string, unknown> = {}): void => {
+    if (debug) logger.debug("api", "thread presentation read phase", { requestId: req.id, workspaceId: bodyScope.workspaceId ?? null,
+      threadId: bodyScope.threadId ?? null, method: req.method, phase,
+      elapsedMs: Math.round(performance.now() - startedAt), ...details });
+  };
   let prepareMs = 0, readMs = 0, databaseWaitMs = 0;
   /** 单独记录Writer准入等待，冷建、投影读取和锁排队不可混成一个历史时间。 */
   const access = <T>(operation: () => T): Promise<T> => {
     const queuedAt = performance.now();
     return withThreadDatabase(ctx, req.id, () => { databaseWaitMs += performance.now() - queuedAt; return operation(); });
   };
-  const bodyScope = req.body as { workspaceId?: WorkspaceId; threadId?: ThreadId };
-  if (bodyScope.workspaceId && bodyScope.threadId) await ctx.flushLocalEvents?.(bodyScope.workspaceId, bodyScope.threadId);
+  let flushBeforeMs = 0, flushAfterMs = 0;
+  if (bodyScope.workspaceId && bodyScope.threadId) {
+    tracePresentation("events_flush_before_started");
+    const flushStartedAt = performance.now();
+    await ctx.flushLocalEvents?.(bodyScope.workspaceId, bodyScope.threadId);
+    flushBeforeMs = performance.now() - flushStartedAt;
+    tracePresentation("events_flush_before_completed", { flushMs: Math.round(flushBeforeMs) });
+  }
   const thread = await withThreadDatabase(ctx, req.id, () => requireWorkspaceThread(ctx, req));
   if (!thread) return;
   try {
     const prepareStartedAt = performance.now();
     await ctx.db.ensureThreadPresentation(thread.workspaceId, thread.id, { withDatabase: access });
     prepareMs = performance.now() - prepareStartedAt;
+    tracePresentation("presentation_prepare_completed", { prepareMs: Math.round(prepareMs), databaseWaitMs: Math.round(databaseWaitMs) });
     const body = req.body as { processId?: string; afterSeq?: number; cursor?: string; throughSeq?: number; limit?: number;
       presentationLimit?: number; presentationBeforePosition?: number };
     const presentationLimit = parsePresentationLimit(body.presentationLimit);
@@ -676,9 +710,16 @@ export async function handleThreadsPresentation(ctx: ApiHandlerContext, req: Api
     readMs = performance.now() - readStartedAt;
     if (ctx.localWorkspaceOnly && "presentation" in result) {
       // 读取期间的新提交可能已进入投影，先让所属实时事件排入桌面 IPC。
+      tracePresentation("events_flush_after_started", { readMs: Math.round(readMs) });
+      const flushStartedAt = performance.now();
       await ctx.flushLocalEvents?.(thread.workspaceId, thread.id, result.presentation.version);
+      flushAfterMs = performance.now() - flushStartedAt;
+      tracePresentation("events_flush_after_completed", { flushMs: Math.round(flushAfterMs) });
     }
     const elapsedMs = performance.now() - startedAt;
+    tracePresentation("response_ready", { totalMs: Math.round(elapsedMs), flushBeforeMs: Math.round(flushBeforeMs),
+      flushAfterMs: Math.round(flushAfterMs), prepareMs: Math.round(prepareMs), readMs: Math.round(readMs),
+      databaseWaitMs: Math.round(databaseWaitMs), itemCount: "presentation" in result ? result.presentation.items.length : result.items.length });
     if (elapsedMs >= 500) logger.warn("api", "thread presentation read slow", {
       code: "THREAD_PRESENTATION_READ_SLOW", requestId: req.id, workspaceId: thread.workspaceId, threadId: thread.id,
       method: req.method, elapsedMs, prepareMs, readMs, databaseWaitMs,
@@ -687,6 +728,9 @@ export async function handleThreadsPresentation(ctx: ApiHandlerContext, req: Api
     });
     ctx.send({ t: "api.res", id: req.id, status: 200, body: { ok: true, ...result } });
   } catch (error) {
+    tracePresentation("failed", { totalMs: Math.round(performance.now() - startedAt), flushBeforeMs: Math.round(flushBeforeMs),
+      flushAfterMs: Math.round(flushAfterMs), prepareMs: Math.round(prepareMs), readMs: Math.round(readMs),
+      databaseWaitMs: Math.round(databaseWaitMs) });
     logger.error("api", "thread presentation read failed", {
       code: "THREAD_PRESENTATION_READ_FAILED", requestId: req.id, workspaceId: thread.workspaceId, threadId: thread.id,
       method: req.method, prepareMs, readMs, databaseWaitMs, elapsedMs: performance.now() - startedAt,
