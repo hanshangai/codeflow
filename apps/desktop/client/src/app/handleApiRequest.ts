@@ -3455,14 +3455,14 @@ async function continueThreadTurnWithManagedServices(
       if (logger.isDebugEnabled()) logger.debug("turn-background", "managed turn tasks settled", {
         requestId: input.requestId, threadId: input.threadId, turnId: input.turnId,
         taskCount: tasks.length,
-        tasks: tasks.slice(0, 16).map(task => ({ serviceId: task.serviceId, status: task.status, exitCode: task.exitCode })),
+        tasks: tasks.slice(0, 16).map(task => ({ serviceId: task.serviceId, status: task.status, exitCode: task.exitCode, stopReason: task.stopReason })),
       });
-      const stopped = tasks.find(task => task.status === "stopped");
+      input.execution.assertNotCancelled();
+      // 单个进程停止已由进程面板呈现，只有生命周期停止影响回合终态。
+      const stopped = tasks.find(task => task.status === "stopped" && task.stopReason !== "manual-stop");
       if (stopped) throw Object.assign(new Error(`后台任务「${stopped.serviceId}」已中断`), {
         code: MANUAL_TURN_INTERRUPT_CODE, terminationKind: "manual_interrupt",
       });
-      // 进程退出结果由进程面板展示，回合仍负责确认任务已经收口。
-      input.execution.assertNotCancelled();
       if (unconfirmedCodexProcesses.size) throw Object.assign(new Error("Codex 原生后台命令未报告退出。请在进程面板核查，后续后台任务使用「管理进程」启动。"), {
         code: "CODEX_BACKGROUND_TASK_UNCONFIRMED",
       });

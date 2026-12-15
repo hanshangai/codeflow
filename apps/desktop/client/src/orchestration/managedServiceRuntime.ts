@@ -53,6 +53,7 @@ type ManagedServiceRecord = {
   startupFailure?: { publicDetails: NonNullable<ManagedServiceSnapshot["startupFailure"]>; error: Error };
   child: ReturnType<typeof spawn> | null;
   stopRequested: boolean;
+  stopReason?: string;
   databaseWork: Promise<void> | null;
   startingTurnId?: TurnId;
   ownedProcessTree: boolean;
@@ -72,6 +73,9 @@ export type ManagedServiceTurnContext = {
   assertCurrent?: () => void;
   onProgress?: (snapshot: ManagedServiceSnapshot) => void;
 };
+
+/** 仅供 Client 回合收尾读取进程的停止原因。 */
+export type ManagedTurnTaskResult = ManagedServiceSnapshot & { stopReason?: string };
 
 type ReadyConfig =
   | { kind: "url"; url: string }
@@ -262,19 +266,21 @@ export class ManagedServiceRuntime {
     return this.ensureService(thread.workspaceId, ctx.threadId, ctx.instanceId, parsed, turn, asRecord(input).ready != null);
   }
 
-  /** 正常等待交付执行失败，异常收尾只报告还未解决的回收或诊断失败。 */
-  async waitForTurnTasks(threadId: ThreadId, turnId: TurnId, options?: { cleanup: boolean }): Promise<ManagedServiceSnapshot[]> {
+  /** 等待进程收尾并交付终态和停止原因；回收或诊断失败继续向上传递。 */
+  async waitForTurnTasks(threadId: ThreadId, turnId: TurnId, options?: { cleanup: boolean }): Promise<ManagedTurnTaskResult[]> {
     const records = [...(this.servicesByThread.get(threadId)?.values() ?? [])]
       .filter(record => record.task?.progress.turnId === turnId);
     const results = await Promise.allSettled(records.map(async record => {
       await record.task!.done;
+      // 进程退出会先唤醒等待方，停止通知和诊断仍由原停止请求交付。
+      if (record.stopPromise) await record.stopPromise;
       const startup = record.startupFailure && record.startPromise
         ? (await Promise.allSettled([record.startPromise]))[0] : undefined;
       await this.drainDatabaseWork(record);
       if (startup?.status === "rejected" && !this.isSettledStartupRejection(record, startup.reason)) throw startup.reason;
       if (options?.cleanup && this.hasSettledStartupFailure(record)) return null;
       if (record.processFailure) throw record.processFailure;
-      return this.toManagedServiceSnapshot(record);
+      return { ...this.toManagedServiceSnapshot(record), stopReason: record.stopReason };
     }));
     for (const record of records) record.task!.consumed = true;
     this.pruneTerminalRecords(threadId);
@@ -300,10 +306,11 @@ export class ManagedServiceRuntime {
       .some(record => this.hasTurnProcess(record, turnId));
   }
 
-  /** 有限任务和未就绪服务属于当前回合，已交付服务可独立运行。 */
+  /** 有限任务保留归属直到停止收尾完成，常驻服务只在就绪前属于回合。 */
   private hasTurnProcess(record: ManagedServiceRecord, turnId?: TurnId): boolean {
     const owner = record.task?.progress.turnId ?? record.startingTurnId;
-    return Boolean(record.child && owner && (turnId === undefined || owner === turnId));
+    const pending = record.child || (record.task && record.stopPromise);
+    return Boolean(pending && owner && (turnId === undefined || owner === turnId));
   }
 
   /** 先停止在途任务，让等待退出的普通回合可以完成停机收尾。 */
@@ -743,9 +750,12 @@ export class ManagedServiceRuntime {
     await this.stopProcess(record, reason);
   }
 
-  /** 同一服务共用有界停止，失败结算读取当前诊断，保留在途新增原因供重试清理。 */
+  /** 同一服务共用有界停止；并发的生命周期停止优先于单个进程停止。 */
   private async stopProcess(record: ManagedServiceRecord, reason: string): Promise<void> {
-    if (record.stopPromise) return record.stopPromise;
+    if (record.stopPromise) {
+      if (record.stopReason === "manual-stop" && reason !== "manual-stop") record.stopReason = reason;
+      return record.stopPromise;
+    }
     const previousFailure = isDiagnosticFailure(record.processFailure) ? record.processFailure : null;
     const child = record.child;
     if (!child && (record.ownedProcessTree || record.startupFailure)) {
@@ -755,6 +765,7 @@ export class ManagedServiceRuntime {
     }
     if (!child && previousFailure) throw previousFailure;
     record.stopRequested = true;
+    record.stopReason = reason;
     const requestId = `managed-service-stop:${record.threadId}:${record.serviceId}:${Date.now()}`;
     const pid = record.pid;
     const stopping = Promise.resolve().then(() => new Promise<void>((resolve, reject) => {
@@ -827,14 +838,33 @@ export class ManagedServiceRuntime {
       sendSignal();
     })).catch(async error => {
       const currentFailure = isDiagnosticFailure(record.processFailure) ? record.processFailure : previousFailure;
-      const failure = currentFailure && error !== currentFailure
+      let failure = currentFailure && error !== currentFailure
         ? Object.assign(new AggregateError([currentFailure, error], FAILURE_LOG_FAILED, { cause: currentFailure }), { code: FAILURE_LOG_FAILED }) : error;
       if (currentFailure) record.processFailure = failure;
-      if (record.ownedProcessTree && record.status !== "stopped") record.stopRequested = false;
+      if (record.ownedProcessTree && record.status !== "stopped") {
+        record.stopRequested = false;
+        record.stopReason = undefined;
+      }
       if (record.ownedProcessTree && record.exitedAt != null) {
         record.processFailure = failure instanceof Error ? failure : new Error("MANAGED_TURN_TASK_INTERRUPT_FAILED", { cause: failure });
         if (record.task) record.task.progress.outcome = "failed";
-        this.finalizeTerminalRecord(record, "exited", "process-exit");
+        // 已确认停止的进程保留原终态，停止通知失败由本请求交付。
+        if (record.status !== "stopped") {
+          let terminalWork: Promise<void> | null = null;
+          try {
+            this.finalizeTerminalRecord(record, "exited", "process-exit");
+            terminalWork = record.databaseWork;
+            if (terminalWork) await terminalWork;
+          } catch (notificationError) {
+            if (notificationError !== failure) {
+              const combined = Object.assign(new AggregateError([failure, notificationError], FAILURE_LOG_FAILED, { cause: failure }), { code: FAILURE_LOG_FAILED });
+              record.processFailure = combined;
+              failure = combined;
+            }
+            // 已归并的通知错误由进程记录交付，重复停止会看到完整根因。
+            if (terminalWork && record.databaseWork === terminalWork) record.databaseWork = null;
+          }
+        }
       }
       await this.withDatabase(requestId, () => this.logProcessFailure(record, failure, requestId, reason, pid));
       throw failure;
@@ -1014,7 +1044,7 @@ export class ManagedServiceRuntime {
     }
   }
 
-  /** 真实退出不回滚；资源释放保留诊断和在途 owner，通知失败由调用边界交付。 */
+  /** 记录实际终态，保留停止请求的来源，通知失败由调用边界交付。 */
   private finalizeTerminalRecord(
     record: ManagedServiceRecord,
     status: "exited" | "stopped",
@@ -1022,6 +1052,7 @@ export class ManagedServiceRuntime {
   ): void {
     record.status = status;
     record.stopRequested = status === "stopped";
+    if (status === "exited") record.stopReason = undefined;
     record.readySummary = buildTerminalSummary(status, String(reason ?? ""));
     try {
       this.notifyChanged(record, this.normalizeChangeReason(reason, status));

@@ -137,7 +137,7 @@ import { evaluateGates, hasBlockingFailure } from "./gateEvaluator.js";
 import { AiGateEvaluationService } from "./aiGateEvaluationService.js";
 import { notifyChatWorkflowThreadActivity } from "./chatWorkflowActivity.js";
 import { KnowledgeRuntimeService } from "./knowledgeRuntimeService.js";
-import { ManagedServiceRuntime, type ManagedServiceTurnContext } from "./managedServiceRuntime.js";
+import { ManagedServiceRuntime, type ManagedServiceTurnContext, type ManagedTurnTaskResult } from "./managedServiceRuntime.js";
 import { NodePromptBuilder, type BuiltNodePrompt } from "./nodePromptBuilder.js";
 import { XmlNodePromptRenderer } from "./promptRenderer.js";
 import { ToolRuntimeService, type ToolExecutionResult } from "./toolRuntimeService.js";
@@ -1049,8 +1049,8 @@ export class OrchestrationEngine {
     await this.managedServiceRuntime.disposeThreadServices(threadId, reason);
   }
 
-  /** 等待回合的平台任务，异常清理沿原记录检查资源是否已收口。 */
-  waitForManagedTurnTasks(threadId: ThreadId, turnId: TurnId, options?: { cleanup: boolean }): Promise<ManagedServiceSnapshot[]> {
+  /** 等待回合的平台任务并返回停止原因；清理失败由进程运行器交付。 */
+  waitForManagedTurnTasks(threadId: ThreadId, turnId: TurnId, options?: { cleanup: boolean }): Promise<ManagedTurnTaskResult[]> {
     return this.managedServiceRuntime.waitForTurnTasks(threadId, turnId, options);
   }
 

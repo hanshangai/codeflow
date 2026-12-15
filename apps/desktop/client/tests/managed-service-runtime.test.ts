@@ -297,7 +297,7 @@ test("根进程退出但子进程继续占用管道时，监测按时返回未�
   } finally { await closed; }
 });
 
-test("托管任务定时刷新检查时间，退出应用时回合等待收口", { timeout: 5000 }, async t => {
+test("托管任务定时刷新检查时间，应用退出接管在途的单进程停止", { timeout: 5000 }, async t => {
   const runtime = createRuntime(t), tool = getBuiltinTool(runtime);
   const ctx = { ...runtimeContext(runtime, "monitored-progress" as ThreadId), turnId: "turn-progress" as TurnId };
   const setIntervalReal = globalThis.setInterval;
@@ -312,10 +312,56 @@ test("托管任务定时刷新检查时间，退出应用时回合等待收口",
   await tick;
   assert.ok((runtime.listThreadServices(ctx.threadId)[0]?.progress?.checkedAt ?? 0) > initial);
   const completion = runtime.waitForTurnTasks(ctx.threadId, ctx.turnId);
-  await runtime.stopAllTurnTasks();
-  assert.equal((await completion)[0]?.status, "stopped");
+  await Promise.all([runtime.stopThreadService(ctx.threadId, "progress"), runtime.stopAllTurnTasks()]);
+  const [task] = await completion;
+  assert.equal(task?.status, "stopped");
+  assert.equal(task?.stopReason, "client-shutdown");
   await assert.rejects(runtime.executeBuiltinTool(tool, { serviceId: "late", command: process.execPath, args: ["-e", "process.exit(0)"] }, ctx),
     { code: "MANAGED_TURN_TASK_ADMISSION_CLOSED" });
+});
+
+test("子进程已退出但停止通知仍在写入时，应用退出接管该任务", { timeout: 5000 }, async t => {
+  let entered!: () => void, resume!: () => void;
+  const notifying = new Promise<void>(resolve => { entered = resolve; });
+  const permit = new Promise<void>(resolve => { resume = resolve; });
+  const threadId = "shutdown-during-stop-notification" as ThreadId;
+  let holdNotification = false;
+  const runtime = createRuntime(t, { async withLegacyDatabase(requestId, operation) {
+    if (holdNotification && requestId === `managed-service:${threadId}:job`) {
+      entered();
+      await permit;
+    }
+    return operation();
+  } });
+  const ctx = { ...runtimeContext(runtime, threadId), turnId: "turn-shutdown" as TurnId };
+  await using _cleanup = { [Symbol.asyncDispose]: () => runtime.disposeAllServices() };
+  await runtime.executeBuiltinTool(getBuiltinTool(runtime), { serviceId: "job", command: process.execPath,
+    args: ["-e", "setInterval(()=>{},1000)"] }, ctx);
+  holdNotification = true;
+  const tasks = runtime.waitForTurnTasks(ctx.threadId, ctx.turnId);
+  const stopped = runtime.stopThreadService(ctx.threadId, "job");
+  await notifying;
+  const shutdown = runtime.stopAllTurnTasks();
+  resume();
+  const [[task]] = await Promise.all([tasks, stopped, shutdown]);
+  assert.equal(task?.status, "stopped");
+  assert.equal(task?.stopReason, "client-shutdown");
+});
+
+test("单个进程已退出但停止通知失败时，回合等待返回原错误", { timeout: 5000 }, async t => {
+  const cause = new Error("managed-task-stop-notification-failed");
+  const repeated = new Error("managed-task-terminal-notification-repeated");
+  const runtime = createRuntime(t, { onChanged(event) {
+    if (event.status === "stopped") throw cause;
+    if (event.status === "exited") throw repeated;
+  } });
+  const ctx = { ...runtimeContext(runtime, "turn-stop-notification-failure" as ThreadId), turnId: "turn-stop" as TurnId };
+  await runtime.executeBuiltinTool(getBuiltinTool(runtime), { serviceId: "job", command: process.execPath,
+    args: ["-e", "setInterval(()=>{},1000)"] }, ctx);
+  const tasks = runtime.waitForTurnTasks(ctx.threadId, ctx.turnId);
+  const stopped = runtime.stopThreadService(ctx.threadId, "job");
+  await Promise.all([assert.rejects(stopped, error => error === cause), assert.rejects(tasks, error => error === cause)]);
+  await assert.rejects(runtime.waitForTurnTasks(ctx.threadId, ctx.turnId), error => error === cause);
 });
 
 test("Client关闭释放全部已持有线程的托管服务，无需重新查询线程列表", async t => {
@@ -848,6 +894,29 @@ test("已退出进程终态通知失败仍经停止边界记录并保留失败",
   assert.equal(f.logs.length, 1);
   assert.equal(f.logs[0].rootCause.message, cause.message);
   assert.equal(f.record.child, null);
+});
+
+for (const queued of [false, true]) test(`进程树停止与${queued ? "异步" : "同步"}退出通知同时失败时保留两个根因`, async t => {
+  const f = stopFixture(t), notification = new Error("owned-process-exit-notification-failed");
+  // 模拟停止确认期间已观察到根进程关闭，记录仍由停止请求持有。
+  Object.assign(f.record, { ownedProcessTree: true, exitedAt: Date.now() });
+  f.child.exitCode = 0;
+  const options = (f.runtime as any).options as ConstructorParameters<typeof ManagedServiceRuntime>[0];
+  options.onChanged = () => { throw notification; };
+  if (queued) options.withLegacyDatabase = async (_requestId, operation) => operation();
+  let original: AggregateError | undefined;
+  await assert.rejects(f.runtime.stopThreadService(f.threadId, f.record.serviceId), error => {
+    assert.ok(error instanceof AggregateError);
+    assert.equal(error.errors[0]?.code, "MANAGED_SERVICE_KILL_FAILED");
+    assert.equal(error.errors[1], notification);
+    original = error;
+    return true;
+  });
+  await assert.rejects(f.runtime.stopThreadService(f.threadId, f.record.serviceId), error => error === original);
+  assert.equal(f.record.child, null);
+  const stopLogs = f.logs.filter(entry => entry.reason === "manual-stop");
+  assert.equal(stopLogs.length, 1);
+  assert.equal(stopLogs[0].rootCause.errors[1].message, notification.message);
 });
 
 test("服务正在停止时不能被 ensure 复用", async t => {

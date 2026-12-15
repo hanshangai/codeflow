@@ -478,9 +478,15 @@ function setupSendInterruptRaceHarness(engine: "claude" | "codex" = "codex") {
   };
 }
 
-for (const engineName of ["claude", "codex"] as const) for (const stop of [false, true]) test(engineName + (stop
-  ? " 模型返回后停止本轮后台任务，确认退出并仅记录一次中断"
-  : " 普通桌面会话在模型返回后等待任务，非零退出保留任务失败并完成回合"), { timeout: 10_000 }, async () => {
+const managedTaskScenarios = {
+  exit: "普通桌面会话在模型返回后等待任务，非零退出保留任务失败并完成回合",
+  "stop-one": "单个后台进程停止后保留进程状态并完成回合",
+  interrupt: "模型返回后停止本轮后台任务，确认退出并仅记录一次中断",
+  shutdown: "模型返回后退出 Client，停止本轮后台任务并保留中断",
+} as const;
+
+for (const engineName of ["claude", "codex"] as const) for (const [action, description] of Object.entries(managedTaskScenarios)) test(
+  `${engineName} ${description}`, { timeout: 10_000 }, async () => {
   const h = setupSendInterruptRaceHarness(engineName);
   const scope = { workspaceId: WORKSPACE_ID, threadId: THREAD_ID, turnId: TURN_ID };
   const workspacePath = h.ctx.workspaces.get(WORKSPACE_ID)!;
@@ -507,6 +513,12 @@ for (const engineName of ["claude", "codex"] as const) for (const stop of [false
     } });
     assert.equal(result.ok, true, JSON.stringify(result));
     assert.deepEqual(taskActivity, [false, true]);
+    if (action === "stop-one") {
+      const stopped = await input.executeHostTool({ toolId: "runtime.manageBackgroundService", accessMode: "current", toolInput: {
+        action: "stop", serviceId: "local-job",
+      } });
+      assert.equal(stopped.ok, true, JSON.stringify(stopped));
+    }
     taskStarted();
     return { responseText: "任务已启动" };
   };
@@ -516,30 +528,35 @@ for (const engineName of ["claude", "codex"] as const) for (const stop of [false
     assert.equal((h.sent.find(item => item.t === "api.res" && item.id === "monitored-send") as any)?.status, 200);
     await Promise.race([started, waitForOrdinaryTurnExecution(h.ctx.sessions, scope)]);
     await new Promise<void>(resolve => setImmediate(resolve));
-    assert.equal(h.db.turns.get(TURN_ID)?.status, "started");
-    assert.equal(h.queueTerminals.length, 0);
-    if (stop) {
+    if (action !== "stop-one") {
+      assert.equal(h.db.turns.get(TURN_ID)?.status, "started");
+      assert.equal(h.queueTerminals.length, 0);
+    }
+    if (action === "interrupt") {
       h.ctx.getActiveThreadTurn = () => h.db.turns.get(TURN_ID)?.status === "started"
         ? { turnId: TURN_ID, startedAt: Date.now(), source: "runtime" } : null;
       assert.equal(engine.hasLiveManagedTurnTasks(THREAD_ID, TURN_ID, WORKSPACE_ID), true);
       await interruptTurnBestEffort({ ...h.ctx, orchEngine: engine }, scope, { userInitiated: true, ensureTerminalEvent: true });
       assert.equal(engine.hasLiveManagedTurnTasks(THREAD_ID, TURN_ID, WORKSPACE_ID), false);
-      await waitForOrdinaryTurnExecution(h.ctx.sessions, scope);
-    } else {
+    } else if (action === "shutdown") {
+      await engine.stopAllManagedTurnTasks();
+    } else if (action === "exit") {
       fs.writeFileSync(path.join(workspacePath, "finish-job"), "", "utf8");
-      await waitForOrdinaryTurnExecution(h.ctx.sessions, scope);
-      const failedService = h.ctx.orchEngine.listManagedServicesForThread(THREAD_ID, { threadId: THREAD_ID, visible: false })
-        .find(item => item.serviceId === "local-job");
-      assert.equal(failedService?.status, "exited");
-      assert.equal(failedService?.exitCode, 4);
     }
+    await waitForOrdinaryTurnExecution(h.ctx.sessions, scope);
+    const service = h.ctx.orchEngine.listManagedServicesForThread(THREAD_ID, { threadId: THREAD_ID, visible: false })
+      .find(item => item.serviceId === "local-job");
+    assert.equal(service?.status, action === "exit" ? "exited" : "stopped");
+    if (action === "exit") assert.equal(service?.exitCode, 4);
+    const interrupted = action === "interrupt" || action === "shutdown";
     const events = h.db.conversationEvents.listByThread(THREAD_ID);
     assert.deepEqual(taskActivity, [false, true, false]);
-    assert.equal(events.filter(item => item.type === "turn.completed").length, stop ? 0 : 1);
+    assert.equal(h.db.turns.get(TURN_ID)?.status, interrupted ? "error" : "completed");
+    assert.equal(events.filter(item => item.type === "turn.completed").length, interrupted ? 0 : 1);
     assert.deepEqual(events.filter(item => item.type === "turn.error").map(item => item.payload.code),
-      stop ? [MANUAL_TURN_INTERRUPT_CODE] : []);
+      interrupted ? [MANUAL_TURN_INTERRUPT_CODE] : []);
     assert.equal(h.queueTerminals.length, 1);
-    assert.equal(h.queueTerminals[0]?.outcome, stop ? "error" : "completed");
+    assert.equal(h.queueTerminals[0]?.outcome, interrupted ? "error" : "completed");
   } finally {
     await engine.disposeManagedServices();
     h.cleanup();

@@ -43,7 +43,8 @@ function continuationFixture() {
       async sendMessage() { sends++; return { responseText: "完成" }; }, releasePreparedInputActions() { released++; } },
   };
   const ctx: any = { isTaskAdmissionPaused: () => paused,
-    db: { threads: { get: () => ({ workspaceId: "workspace", threadType: "chat", threadSubtype: "node-discussion" }) }, turns: { get: () => turn } },
+    db: { threads: { get: () => ({ workspaceId: "workspace", threadType: "chat", threadSubtype: "node-discussion" }) },
+      turns: { get: () => turn }, conversationEvents: { listByThreadType: () => [] } },
     orchEngine: { buildManagedServiceToolRegistry: () => null },
   };
   const source = fs.readFileSync(new URL("../src/app/handleApiRequest.ts", import.meta.url), "utf8");
@@ -56,13 +57,14 @@ function continuationFixture() {
     reserveChatWorkflowDirectory: () => () => directoryRelease(), resolveChatRoleRuntime: () => null,
     prepareChatRoleSkills: async () => { prepared.resolve(); return await prepare.promise; },
     createKnowledgeConversationTurn: () => knowledgeTurn,
+    createKnowledgeSpecificationTurn: () => ({ observe() {}, provided() {} }),
     KnowledgeAssetStore: class {}, ChatWorkflowService: class { snapshot() { return null; } }, buildChatWorkflowToolRegistry: () => null,
     KnowledgeAssetError: class extends Error { code: string; constructor(code: string, message: string) { super(message); this.code = code; } },
     resolveWorkspaceKnowledgeChatContext: () => ({ systemRule: null, requiredWorkspaceSkills: [], knowledgeAssetTools: workspaceKnowledgeTools }),
     mergeExecutableToolRegistries: () => null, createKnowledgeSuggestionTurn: () => null,
     buildDefaultChatSystemPrompt: () => "system", buildThreadExecutionProfileSystemRule: () => null,
     buildManagedServiceDeveloperMessage: () => null, buildNativeDynamicToolDeveloperMessageForChat: () => null,
-    logger: { debug() {}, error() {}, warn() {} }, knowledgeFailure: () => ({ code: "PREPARATION_FAILED" }),
+    logger: { isDebugEnabled: () => false, debug() {}, error() {}, warn() {} }, knowledgeFailure: () => ({ code: "PREPARATION_FAILED" }),
     writeWorkspaceTurnLog() {},
   });
   const code = ts.transpileModule(selected, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText;
