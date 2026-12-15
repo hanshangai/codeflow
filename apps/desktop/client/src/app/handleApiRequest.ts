@@ -1825,7 +1825,9 @@ async function onThreadsSendMessage(ctx: ApiHandlerContext, req: ApiRequestMessa
     ctx.send({ t: "api.res", id: req.id, status: 404, body: { ok: false, message: `未知 workspaceId：${workspaceId}` } });
     return;
   }
+  traceSend("workspace_scope_check_started");
   await withApiDatabase(ctx, req.id, () => createRequirementAnalysisService(ctx).assertThreadWorkspaceScope(workspaceId, threadId));
+  traceSend("workspace_scope_check_completed");
   let thread = ctx.threads.get(threadId);
   if (!thread) {
     const fromDb = await withApiDatabase(ctx, req.id, () => ctx.db.threads.get(threadId));
@@ -1853,7 +1855,9 @@ async function onThreadsSendMessage(ctx: ApiHandlerContext, req: ApiRequestMessa
     });
   }
   const engine = thread.engine;
+  traceSend("thread_state_read_started");
   const persistedThread = await withApiDatabase(ctx, req.id, () => ctx.db.threads.get(threadId));
+  traceSend("thread_state_read_completed");
   const explicitInputContract = hasExplicitThreadInputContract(body);
   const isOrdinaryChatThread = persistedThread?.threadSubtype == null
     && persistedThread?.threadType !== "orchestration";
@@ -1919,6 +1923,7 @@ async function onThreadsSendMessage(ctx: ApiHandlerContext, req: ApiRequestMessa
     });
     return;
   }
+  traceSend("model_capability_check_started");
   try {
     await withApiDatabase(ctx, req.id, () => assertClientReasoningEffortSupported(
       ctx.db,
@@ -1931,6 +1936,8 @@ async function onThreadsSendMessage(ctx: ApiHandlerContext, req: ApiRequestMessa
     ctx.send({ t: "api.res", id: req.id, status: 400, body: { ok: false, message } });
     return;
   }
+  traceSend("model_capability_check_completed");
+  traceSend("preflight_completed");
   traceSend("rollback_check_started");
   const initialRollbackReconciliation = await reconcileUnresolvedRollbackBeforeMutation(ctx, req, { workspaceId, threadId });
   if (!initialRollbackReconciliation) return;
@@ -3460,14 +3467,14 @@ async function continueThreadTurnWithManagedServices(
       if (logger.isDebugEnabled()) logger.debug("turn-background", "managed turn tasks settled", {
         requestId: input.requestId, threadId: input.threadId, turnId: input.turnId,
         taskCount: tasks.length,
-        tasks: tasks.slice(0, 16).map(task => ({ serviceId: task.serviceId, status: task.status, exitCode: task.exitCode })),
+        tasks: tasks.slice(0, 16).map(task => ({ serviceId: task.serviceId, status: task.status, exitCode: task.exitCode, stopReason: task.stopReason })),
       });
-      const stopped = tasks.find(task => task.status === "stopped");
+      input.execution.assertNotCancelled();
+      // 单个进程停止已由进程面板呈现，只有生命周期停止影响回合终态。
+      const stopped = tasks.find(task => task.status === "stopped" && task.stopReason !== "manual-stop");
       if (stopped) throw Object.assign(new Error(`后台任务「${stopped.serviceId}」已中断`), {
         code: MANUAL_TURN_INTERRUPT_CODE, terminationKind: "manual_interrupt",
       });
-      // 进程退出结果由进程面板展示，回合仍负责确认任务已经收口。
-      input.execution.assertNotCancelled();
       if (unconfirmedCodexProcesses.size) throw Object.assign(new Error("Codex 原生后台命令未报告退出。请在进程面板核查，后续后台任务使用「管理进程」启动。"), {
         code: "CODEX_BACKGROUND_TASK_UNCONFIRMED",
       });
@@ -3674,14 +3681,24 @@ async function onTurnsInterrupt(ctx: ApiHandlerContext, req: ApiRequestMessage):
     ctx.send({ t: "api.res", id: req.id, status: 400, body: { ok: false, message: "参数错误：workspaceId/threadId/turnId" } });
     return;
   }
+  const debug = ctx.localWorkspaceOnly === true && logger.isDebugEnabled();
+  const interruptStartedAt = debug ? performance.now() : 0;
+  /** 记录本机停止确认和终态收尾的分界，不记录会话内容。 */
+  const traceInterrupt = (phase: string): void => {
+    if (debug) logger.debug("client-api", "desktop turn interrupt phase", { requestId: req.id, method: req.method,
+      workspaceId, threadId, turnId, phase, elapsedMs: Math.round(performance.now() - interruptStartedAt) });
+  };
+  traceInterrupt("request_started");
   markUserInitiatedTurnInterrupt(turnId);
   let responded = false;
   try {
+    traceInterrupt("stop_requested");
     const result = await interruptTurnBestEffort(
       ctx,
       { workspaceId, threadId, turnId: turnId as TurnId },
       { ensureTerminalEvent: true, userInitiated: true, onStopConfirmed() {
         if (responded) return;
+        traceInterrupt("stop_confirmed");
         const active = ctx.getActiveThreadTurn?.({ workspaceId, threadId, includeDb: false });
         ctx.send({ t: "api.res", id: req.id, status: 200, body: { ok: true, phase: "draining", running: {
           runningTurnId: turnId, runningTurnStartedAt: active?.startedAt ?? Date.now(), runningSource: "runtime", phase: "draining",
@@ -3689,8 +3706,10 @@ async function onTurnsInterrupt(ctx: ApiHandlerContext, req: ApiRequestMessage):
         responded = true;
       } },
     );
+    traceInterrupt("terminal_settlement_completed");
     if (!responded) ctx.send({ t: "api.res", id: req.id, status: 200, body: { ok: true, ...result, phase: "completed" } });
   } catch (error) {
+    traceInterrupt("failed");
     await writeWorkspaceTurnLog(ctx, "error", "api", "turn interrupt request failed", {
       errorCode: "TURN_INTERRUPT_REQUEST_FAILED",
       requestId: req.id, method: req.method,
