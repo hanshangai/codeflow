@@ -401,6 +401,8 @@ export type DesktopApiMethod =
 export type DesktopApiRequest = {
   method: DesktopApiMethod;
   body?: Record<string, unknown>;
+  /** 手动刷新编号由壳记录，Client 继续使用独立 IPC 请求号。 */
+  refreshRequestId?: string;
 };
 
 /** 仅桌面父进程控制更新，渲染器业务桥不接收该请求。 */

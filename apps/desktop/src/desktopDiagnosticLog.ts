@@ -8,6 +8,20 @@ export const DESKTOP_DIAGNOSTIC_LOG_MAX_BYTES = 5 * 1024 * 1024;
 /** 保留当前文件及 5 份滚动文件，避免诊断日志无限增长。 */
 export const DESKTOP_DIAGNOSTIC_LOG_MAX_FILES = 5;
 
+export const THREAD_LIST_REFRESH_REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+
+/** 只持久化可信页面发出的固定会话刷新字段，其他控制台内容走原入口。 */
+export function appendThreadListRefreshDiagnostic(filePath: string, message: string): boolean {
+  if (!isDesktopLogLevelEnabled("debug")) return false;
+  const fields = /^\[thread-list\.refresh\] ([0-9a-f-]{36}) (all|current|archived|orchestration|knowledge) (threads|groups|threads-after-group-change|instances|requests|feedback|render|total) (\d{1,10}) (success|failure|finished)$/u.exec(message);
+  if (!fields || fields[0] !== message) return false;
+  const [, requestId, tab, phase, elapsedMs, outcome] = fields;
+  if (!THREAD_LIST_REFRESH_REQUEST_ID.test(requestId!)) return false;
+  return appendDesktopDiagnosticRecord(filePath, "debug", {
+    at: new Date().toISOString(), event: "thread_list_refresh", requestId, tab, phase, elapsedMs: Number(elapsedMs), outcome,
+  });
+}
+
 /** 从原始 JSONL 行提取级别；坏行按 info 处理，调用方仍可显式覆盖。 */
 export function normalizeDesktopDiagnosticLine(line: string, fallback: DesktopLogLevel = "info", bypassLevel = false): string | null {
   let value: Record<string, unknown> | null = null;

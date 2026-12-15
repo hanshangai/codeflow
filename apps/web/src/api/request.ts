@@ -8,6 +8,8 @@ export type ApiRequestContext = {
   webSessionId: string | null;
   /** 实际本机运行时标识，用于区分本机与其他 Client 的请求。 */
   desktopClientId?: string | null;
+  /** 手动刷新期间关联渲染和桌面 IPC 日志，不写入业务请求体。 */
+  refreshRequestId?: string;
   /** 判断认证失败是否由用户主动退出触发；此时应按请求取消处理。 */
   isLogoutInProgress?: () => boolean;
   /** 确保 session 可用（缺失/过期时退出登录）。 */
@@ -240,6 +242,7 @@ export async function requestJson<T extends object>(
     if (cached) return cached;
     const scope = captureWorkspacePersistenceRequest(typeof localRequest.body?.workspaceId === "string" ? localRequest.body.workspaceId : "");
     const serializableRequest = JSON.parse(JSON.stringify(localRequest)) as typeof localRequest;
+    if (ctx.refreshRequestId) serializableRequest.refreshRequestId = ctx.refreshRequestId;
     const response = await awaitWithAbortSignal(bridge.request(serializableRequest), opts.signal);
     throwIfRequestCancelled(opts.signal);
     if (!response || !response.body || typeof response.body !== "object" || typeof (response.body as { ok?: unknown }).ok !== "boolean") {

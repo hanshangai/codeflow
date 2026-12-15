@@ -40,6 +40,12 @@ test("刷新期间禁用按钮，停止转圈渲染后才显示成功提示", ()
   assert.match(threadListSource, /:disabled="!canRead \|\| refreshing"\s*:aria-busy="refreshing"\s*aria-label="刷新列表"/u);
   const body = threadListSource.match(/async function refreshActiveThreadList\(\): Promise<void> \{[\s\S]*?\n\}/u)?.[0] ?? "";
   assert.match(body, /if \(refreshing\.value\) return;/u);
-  assert.match(body, /await holdRefreshFeedback\(startedAt\);\s*refreshing\.value = false;\s*await nextTick\(\);/u);
+  assert.match(body, /await holdRefreshFeedback\(startedAt\);[\s\S]*?refreshing\.value = false;\s*await nextTick\(\);/u);
   assert.match(body, /if \(refreshed\) message\.success\("列表已刷新"\);/u);
+});
+
+test("手动刷新区分并行读取、交互等待和视图更新耗时", () => {
+  assert.match(threadListSource, /Promise\.all\(\[loadThreads\(\), refreshThreadGroupsForCurrentWorkspace\(\{ trace \}\)\]\)/u);
+  assert.match(threadListSource, /trace\.measure\("threads-after-group-change"/u);
+  assert.match(threadListSource, /logPhase\("requests", started, outcome\)[\s\S]*await holdRefreshFeedback\(startedAt\)[\s\S]*logPhase\("feedback", feedbackStarted, "finished"\)[\s\S]*await nextTick\(\)[\s\S]*logPhase\("render", renderStarted, "finished"\)[\s\S]*logPhase\("total", started, outcome\)/u);
 });
