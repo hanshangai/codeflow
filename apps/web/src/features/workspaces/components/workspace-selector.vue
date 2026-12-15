@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { Modal, message, type TourProps } from "ant-design-vue";
-import { DownOutlined, FolderOutlined, PlusOutlined, ReloadOutlined } from "@ant-design/icons-vue";
+import { DownOutlined, FolderOutlined, PlusOutlined, ReloadOutlined, TeamOutlined } from "@ant-design/icons-vue";
 import type { WorkspaceId, WorkspaceSummary } from "@codeflowai/shared";
 
 import { useApiContext } from "../../../composables/useApiContext";
@@ -221,6 +221,8 @@ const options = computed(() =>
 const selectedPath = computed(() => workspaces.byId.get(config.workspaceId as WorkspaceId)?.path ?? null);
 const selectedWorkspace = computed(() => workspaces.byId.get(config.workspaceId as WorkspaceId) ?? null);
 const selectedWorkspaceValue = computed(() => selectedWorkspace.value?.id);
+/** 共享工作区用团队图标与本地文件夹区分。 */
+const selectedWorkspaceIsShared = computed(() => isSharedWorkspace(selectedWorkspace.value));
 const otherWorkspaceReminderSummary = computed(() =>
   options.value
     .filter((option) => option.value !== selectedWorkspaceValue.value)
@@ -497,7 +499,8 @@ const handleCompactSelect = (workspaceId: string) => {
       :aria-label="selectedWorkspace ? `切换工作区，当前 ${getWorkspaceDisplayTitle(selectedWorkspace)}` : '切换工作区'"
       data-analytics-event="workspace_selector_open_compact_panel"
     >
-      <FolderOutlined class="ws-compact-trigger__icon" aria-hidden="true" />
+      <TeamOutlined v-if="selectedWorkspaceIsShared" class="ws-compact-trigger__icon" aria-hidden="true" />
+      <FolderOutlined v-else class="ws-compact-trigger__icon" aria-hidden="true" />
       <span class="ws-compact-trigger__main">
         <span class="ws-compact-trigger__title">{{ selectedWorkspace ? getWorkspaceDisplayTitle(selectedWorkspace) : "选择工作区" }}</span>
       </span>
