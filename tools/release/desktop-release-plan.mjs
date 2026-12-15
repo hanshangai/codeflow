@@ -9,6 +9,11 @@ const releaseVersioning = requireRelease("./release-versioning.cjs");
 const PLAN_SCHEMA_VERSION = 1;
 export const DESKTOP_PLAN_PLATFORMS = Object.freeze(["win32/x64", "darwin/x64", "darwin/arm64"]);
 
+/** 测试计划允许脏工作区读写；生产计划默认要求干净提交，仅显式 allowDirty 可覆盖。 */
+export function allowsDirtyWorktree(environment, allowDirty = false) {
+  return allowDirty === true || environment === "test";
+}
+
 /** 读取当前源码事实；计划必须绑定同一提交和同一数据库 schema。 */
 export async function readDesktopPlanFacts(root, { allowDirty = false } = {}) {
   const versionSource = await fs.readFile(path.join(root, "apps/desktop/client/src/db/clientDbSchemaVersion.ts"), "utf8");
@@ -53,7 +58,7 @@ export async function createDesktopReleasePlan({ root, platforms, keyId, expires
   }
   const expiry = new Date(expiresAt ?? new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000).toISOString());
   if (!Number.isFinite(expiry.getTime()) || expiry.getTime() <= now.getTime()) throw new Error("DESKTOP_PLAN_EXPIRY_INVALID");
-  const facts = await readDesktopPlanFacts(root, { allowDirty });
+  const facts = await readDesktopPlanFacts(root, { allowDirty: allowsDirtyWorktree(environment, allowDirty) });
   const directory = planDir ?? path.join(root, "release", "desktop-plans");
   await fs.mkdir(directory, { recursive: true });
   const lockPath = path.join(directory, ".allocation.lock");
@@ -100,7 +105,8 @@ export async function createDesktopReleasePlan({ root, platforms, keyId, expires
 /** 读取并校验计划；Mac 构建必须和 Windows 分配时处于同一提交、同一 schema。 */
 export async function readDesktopReleasePlan({ root, file, allowDirty = false }) {
   const plan = JSON.parse(await fs.readFile(file, "utf8"));
-  const facts = await readDesktopPlanFacts(root, { allowDirty });
+  const environment = plan?.environment === "test" ? "test" : "production";
+  const facts = await readDesktopPlanFacts(root, { allowDirty: allowsDirtyWorktree(environment, allowDirty) });
   if (!plan || typeof plan !== "object" || plan.schemaVersion !== PLAN_SCHEMA_VERSION
     || !["test", "production"].includes(plan.environment)
     || typeof plan.releaseId !== "string" || !/^desktop-\d{4}\.\d{2}\.\d{2}\.\d+$/u.test(plan.releaseId)

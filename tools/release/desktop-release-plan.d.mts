@@ -17,6 +17,7 @@ export type DesktopReleasePlan = {
   createdAt: string;
   expiresAt: string;
 };
+export function allowsDirtyWorktree(environment: string, allowDirty?: boolean): boolean;
 export function readDesktopPlanFacts(root: string, options?: { allowDirty?: boolean }): Promise<{ sourceCommit: string; dbSchemaVersion: number }>;
 export function createDesktopReleasePlan(input: {
   root: string;
