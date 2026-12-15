@@ -986,9 +986,14 @@ const confirmClear = (item: ThreadSummary) => {
   });
 };
 
-/** 删除会话；Client 的工作流运行态门禁错误由请求结果原样提示。 */
+/** 当前账号可删除自己的知识会话和普通会话，共享只读会话保持受限。 */
+function canDeleteThread(item: ThreadSummary): boolean {
+  return canOperate.value && !isReadonlyThread(item);
+}
+
+/** 删除会话；Client 的运行态门禁错误由请求结果原样提示。 */
 const confirmDelete = (item: ThreadSummary) => {
-  if (!canOperate.value || isKnowledgeThread(item)) return;
+  if (!canOperate.value) return;
   if (isReadonlyThread(item)) {
     message.info("这条共享会话只读，不能删除");
     return;
@@ -996,7 +1001,9 @@ const confirmDelete = (item: ThreadSummary) => {
   // 删除结果由服务端广播同步。
   Modal.confirm({
     title: "删除会话",
-    content: "将删除该会话的本地元数据与历史事件（不可恢复）。",
+    content: isKnowledgeThread(item)
+      ? "将删除该知识会话及其历史上下文，关联任务结果会保留。未完成任务解除原会话引用后不能再从本会话恢复，删除不可恢复。"
+      : "将删除该会话的本地元数据与历史事件（不可恢复）。",
     okText: "删除",
     okType: "danger",
     cancelText: "取消",
@@ -1172,6 +1179,7 @@ function resolveThreadStatusBadge(threadId: ThreadId): ThreadListStatusBadge | n
 function getThreadSubtypeLabel(subtype: ThreadSubtype | null): string {
   if (subtype === "knowledge-conversation") return "规格";
   if (subtype === "knowledge-assets") return "规格执行";
+  if (subtype === "knowledge-review") return "规格复检";
   if (subtype === "master") return "主线程";
   if (subtype === "node") return "节点";
   if (subtype === "node-discussion") return "讨论";
@@ -1442,7 +1450,7 @@ function getThreadSubtypeLabel(subtype: ThreadSubtype | null): string {
                               <template #icon><ReloadOutlined /></template>
                               {{ restartCodexMenuLabel() }}
                             </a-menu-item>
-                            <a-menu-item v-if="!isKnowledgeThread(item)" @click="confirmDelete(item)">
+                            <a-menu-item v-if="canDeleteThread(item)" @click="confirmDelete(item)">
                               <template #icon><DeleteOutlined /></template>
                               删除
                             </a-menu-item>
@@ -1496,6 +1504,17 @@ function getThreadSubtypeLabel(subtype: ThreadSubtype | null): string {
                   <span class="thread-list__item-time" :title="getThreadTimeTitle(item)">{{ getThreadTimeLabel() }} {{ formatThreadListTime(item) }}</span>
                   <span v-if="item.threadSubtype" class="thread-list__meta-tag">{{ getThreadSubtypeLabel(item.threadSubtype ?? null) }}</span>
                 </div>
+                <a-dropdown v-if="isKnowledgeThread(item) && canDeleteThread(item)" :trigger="['click']">
+                  <button type="button" class="thread-list__item-menu" aria-label="更多" @click.stop>⋯</button>
+                  <template #overlay>
+                    <a-menu>
+                      <a-menu-item danger @click="confirmDelete(item)">
+                        <template #icon><DeleteOutlined /></template>
+                        删除
+                      </a-menu-item>
+                    </a-menu>
+                  </template>
+                </a-dropdown>
               </div>
             </div>
           </div>
@@ -1586,7 +1605,7 @@ function getThreadSubtypeLabel(subtype: ThreadSubtype | null): string {
                       <template #icon><ReloadOutlined /></template>
                       {{ restartCodexMenuLabel() }}
                     </a-menu-item>
-                    <a-menu-item v-if="!isKnowledgeThread(item)" @click="confirmDelete(item)">
+                    <a-menu-item v-if="canDeleteThread(item)" @click="confirmDelete(item)">
                       <template #icon><DeleteOutlined /></template>
                       删除
                     </a-menu-item>

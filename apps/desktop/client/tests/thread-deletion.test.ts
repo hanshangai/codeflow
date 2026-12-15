@@ -13,6 +13,7 @@ import { executeDesktopApiRequest } from "../src/app/executeDesktopApiRequest.js
 import { handleSharedWorkspaceCommand } from "../src/app/handlers/sharedWorkspaceHandlers.js";
 import { resolveSharedWorkspaceEffectiveOperationPolicy, type SharedWorkspaceCommandEnvelope } from "@codeflowai/shared";
 import { logger } from "../src/logger.js";
+import { KnowledgeAssetStore } from "../src/knowledge/knowledgeAssetStore.js";
 
 /** 真实临时工作区隔离删除标记与物理清理，不读取用户数据库。 */
 function fixture(t: test.TestContext) {
@@ -188,6 +189,70 @@ test("后台清理登记工作区活动，迁移等待全部批次结束而不�
   release();
   assert.equal(f.scoped.threads.getDeletion(f.threadId)?.status, "completed");
   assert.equal(f.workspaceOperationGate.listActivities(f.workspaceId).length, 0);
+});
+
+test("会话历史清理末尾解除任务文件中的讨论、规划、执行与复检线程引用", async t => {
+  const f = handlerFixture(t);
+  f.scoped.db.prepare("UPDATE threads SET thread_subtype = 'knowledge-conversation' WHERE id = ?").run(f.threadId);
+  const store = new KnowledgeAssetStore(f.root);
+  const run = { schemaVersion: 1, id: "run-delete-thread", createdAt: new Date().toISOString(), mode: "batch", nodeId: null,
+    prompt: "", engine: "codex", threadId: f.threadId, ownerThreadId: f.threadId, planningThreadId: f.threadId,
+    model: null, effort: null, treeHash: null, proposedTree: null, rationale: "", gaps: [],
+    items: [{ id: "item", nodeId: "node", title: "节点", instructions: "", executionThreadId: f.threadId, status: "completed",
+      revisionId: null, error: null, review: { status: "completed", executionThreadId: f.threadId, parentThreadId: f.threadId,
+        round: 1, maxRounds: 1, error: null } }], phase: "completed", error: null } as any;
+  store.saveRun(run);
+  assert.equal(store.readRun(run.id).ownerThreadId, f.threadId);
+
+  await handleThreadsDelete(f.ctx, f.request);
+
+  assert.equal(f.responses.at(-1)?.status, 200);
+  assert.equal(store.readRun(run.id).ownerThreadId, f.threadId, "响应确认后、后台清理完成前保留原线程归属");
+  await Promise.all(f.tails);
+  const saved = store.readRun(run.id);
+  assert.equal(saved.threadId, null);
+  assert.equal(saved.ownerThreadId, undefined);
+  assert.equal(saved.planningThreadId, null);
+  assert.equal(saved.items[0]?.executionThreadId, null);
+  assert.equal(saved.items[0]?.review?.executionThreadId, null);
+  assert.equal(saved.items[0]?.review?.parentThreadId, null);
+});
+
+test("仍有活动知识生成进程时拒绝手动删除会话", async t => {
+  const f = handlerFixture(t);
+  f.scoped.db.prepare("UPDATE threads SET thread_subtype = 'knowledge-assets', thread_type = 'orchestration' WHERE id = ?").run(f.threadId);
+  const store = new KnowledgeAssetStore(f.root);
+  store.saveRun({ schemaVersion: 1, id: "run_active_delete_guard", createdAt: new Date().toISOString(), mode: "batch", nodeId: null,
+    prompt: "", engine: "codex", ownerThreadId: f.threadId, model: null, effort: null, treeHash: null, proposedTree: null,
+    rationale: "", gaps: [], items: [], phase: "completed", error: null } as any);
+  const releaseRun = store.claimRunExecution("run_active_delete_guard");
+
+  try {
+    await handleThreadsDelete(f.ctx, f.request);
+    assert.equal(f.responses.at(-1)?.status, 409);
+    assert.ok(f.scoped.threads.get(f.threadId));
+    assert.equal(store.readRun("run_active_delete_guard").ownerThreadId, f.threadId);
+    assert.equal(f.tails.length, 0);
+  } finally { releaseRun(); }
+});
+
+test("知识删除标记提交失败时保留任务线程归属", async t => {
+  const f = handlerFixture(t);
+  f.scoped.db.prepare("UPDATE threads SET thread_subtype = 'knowledge-conversation' WHERE id = ?").run(f.threadId);
+  const store = new KnowledgeAssetStore(f.root);
+  const run = { schemaVersion: 1, id: "run-delete-marker-failure", createdAt: new Date().toISOString(), mode: "batch", nodeId: null,
+    prompt: "", engine: "codex", threadId: f.threadId, ownerThreadId: f.threadId, planningThreadId: f.threadId,
+    model: null, effort: null, treeHash: null, proposedTree: null, rationale: "", gaps: [], items: [], phase: "completed", error: null } as any;
+  store.saveRun(run);
+  assert.equal(store.readRun(run.id).ownerThreadId, f.threadId);
+  f.scoped.db.exec("CREATE TRIGGER reject_knowledge_deletion BEFORE INSERT ON meta WHEN NEW.key LIKE 'thread_deletion:%' BEGIN SELECT RAISE(ABORT, 'knowledge marker disk failure'); END");
+
+  await handleThreadsDelete(f.ctx, f.request);
+
+  assert.equal(f.responses.at(-1)?.status, 500);
+  assert.ok(f.scoped.threads.get(f.threadId));
+  assert.equal(store.readRun(run.id).ownerThreadId, f.threadId);
+  assert.equal(f.tails.length, 0);
 });
 
 test("真实桌面入口重复删除 queued/completed 幂等，failed 保留真实错误", async t => {

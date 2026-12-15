@@ -1339,6 +1339,11 @@ async function purgeDeletedThread(ctx: ApiHandlerContext, task: ThreadDeletionTa
     const thread = await withThreadDatabase(ctx, task.requestId, () => ctx.db.threads.get(task.threadId, { includeDeleted: true }));
     if (!thread || thread.workspaceId !== task.workspaceId) throw new Error("THREAD_DELETION_TARGET_MISSING");
     const stats = await deleteThreadEventsInBatches(ctx, task, next => { phase = next; });
+    if (isKnowledgeThreadSubtype(thread.threadSubtype)) {
+      const workspacePath = ctx.workspaces.get(thread.workspaceId);
+      if (!workspacePath) throw new Error("KNOWLEDGE_THREAD_WORKSPACE_PATH_MISSING");
+      new KnowledgeAssetStore(workspacePath).detachThreadReferences([String(thread.id)]);
+    }
     phase = "finalize";
     const finalizeStartedAt = Date.now();
     await withThreadDatabase(ctx, task.requestId, () => ctx.db.db.transaction((): void => {
@@ -1501,6 +1506,18 @@ function assertThreadDeletable(ctx: ApiHandlerContext, expected: PersistedThread
     ? "running_turn"
     : ctx.db.threads.getCleanupBusinessBlockedReasons([expected.id]).get(String(expected.id)) ?? null;
   if (blockedReason) throw threadDeletionBlockedError(expected.id, blockedReason);
+  if (isKnowledgeThreadSubtype(expected.threadSubtype)) {
+    const workspacePath = ctx.workspaces.get(expected.workspaceId);
+    if (!workspacePath) throw new Error("KNOWLEDGE_THREAD_WORKSPACE_PATH_MISSING");
+    if (new KnowledgeAssetStore(workspacePath).hasActiveRunReferencingThread(String(expected.id))) {
+      throw threadDeletionBlockedError(expected.id, "active_asset_job");
+    }
+  }
+}
+
+/** 仅知识协作、执行与复检线程需要解除项目任务文件中的关联。 */
+function isKnowledgeThreadSubtype(subtype: string | null | undefined): boolean {
+  return subtype === "knowledge-conversation" || subtype === "knowledge-assets" || subtype === "knowledge-review";
 }
 
 /** 构造带稳定阻断原因的删除冲突。 */

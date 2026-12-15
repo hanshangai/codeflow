@@ -597,7 +597,7 @@ export class ThreadRepo {
       sql += "\n  AND COALESCE(thread_type, 'chat') <> 'orchestration'";
       sql += "\n  AND COALESCE(thread_subtype, '') NOT IN ('requirement-analysis', 'node-discussion', 'knowledge-conversation')";
     } else if (filter === "knowledge") {
-      sql += "\n  AND archived = 0 AND thread_subtype IN ('knowledge-conversation', 'knowledge-assets')";
+      sql += "\n  AND archived = 0 AND thread_subtype IN ('knowledge-conversation', 'knowledge-assets', 'knowledge-review')";
     } else if (filter === "orchestration") {
       sql += "\n  AND (COALESCE(thread_type, 'chat') = 'orchestration' OR COALESCE(thread_subtype, '') IN ('requirement-analysis', 'node-discussion'))";
     } else if (filter === "unarchived") {
@@ -698,6 +698,24 @@ export class ThreadRepo {
       instanceStatus: row.instance_status == null ? null : String(row.instance_status),
       createdAt: Number(row.created_at ?? 0),
     }));
+  }
+
+  /** 返回超过截止时间且未置顶、未激活、非共享的知识会话。 */
+  listExpiredKnowledgeThreadIds(workspaceId: WorkspaceId, cutoff: number, limit = 1000): ThreadId[] {
+    if (!Number.isSafeInteger(cutoff) || cutoff <= 0) throw new Error("Invalid knowledge thread retention cutoff");
+    const boundedLimit = Math.min(1000, Math.max(1, Math.floor(Number(limit) || 1000)));
+    const sql = [
+      "SELECT t.id FROM threads t",
+      "WHERE t.workspace_id = ? AND t.updated_at < ?",
+      "  AND t.thread_subtype IN ('knowledge-conversation', 'knowledge-assets', 'knowledge-review')",
+      "  AND t.shared_workspace_id IS NULL AND t.pinned_at IS NULL",
+      `  AND NOT EXISTS (SELECT 1 FROM meta WHERE key = '${THREAD_DELETION_META_PREFIX}' || t.id)`,
+      "  AND (t.thread_subtype <> 'knowledge-conversation' OR EXISTS (",
+      "    SELECT 1 FROM knowledge_conversations conversation WHERE conversation.thread_id = t.id AND conversation.active = 0))",
+      "ORDER BY t.updated_at ASC, t.id ASC LIMIT ?",
+    ].join("\n");
+    return (this.db.prepare(sql).all(String(workspaceId), cutoff, boundedLimit) as Array<{ id: string }>)
+      .map(row => String(row.id) as ThreadId);
   }
 
   /** 按活动时间游标快照一页历史清理目标及逐表高水位。 */

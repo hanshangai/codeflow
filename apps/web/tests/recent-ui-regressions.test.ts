@@ -39,11 +39,19 @@ test("Codex app-server restart is exposed only from the thread list menus", () =
     const clearIndex = menuSource.indexOf('@click="confirmClear(item)"');
     const inspectorIndex = menuSource.indexOf('@click="toggleInspector"');
     const restartIndex = menuSource.indexOf('@click="confirmRestartCodexAppServer(item)"');
-    const deleteIndex = menuSource.indexOf('@click="confirmDelete(item)"');
+    const deleteIndex = menuSource.indexOf('@click="confirmDelete(item)"', clearIndex);
     assert.ok(clearIndex < inspectorIndex, "debug should follow clear history");
     assert.ok(inspectorIndex < restartIndex, "restart Codex should follow debug");
-    assert.ok(restartIndex < deleteIndex, "delete should remain after restart Codex");
+    assert.ok(deleteIndex >= 0, "delete should remain available for writable sessions");
+    if (restartIndex >= 0) assert.ok(restartIndex < deleteIndex, "delete should remain after restart Codex");
   }
+});
+
+test("知识协作与孤立知识执行会话提供手动删除入口", () => {
+  const source = fs.readFileSync("apps/web/src/features/threads/components/thread-list.vue", "utf8");
+  assert.match(source, /<a-menu-item v-if="canDeleteThread\(item\)" @click="confirmDelete\(item\)">[\s\S]*?删除/u);
+  const orphanSection = source.slice(source.indexOf("其他编排会话"), source.indexOf("ui.threadFilterTab === 'knowledge'"));
+  assert.match(orphanSection, /@click="confirmDelete\(item\)"/u);
 });
 
 test("thread load 回放不会用空 binding 覆盖已有引擎会话 ID", () => {
