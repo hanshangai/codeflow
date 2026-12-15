@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { shallowRef } from "vue";
 import type { ThreadId, WorkspaceId } from "@codeflowai/shared";
 
 import ChatWorkflowPanel from "../../chat/components/chat-workflow-panel.vue";
@@ -12,21 +13,45 @@ type Props = {
   focusedTaskId?: string | null;
   focusedRoleId?: string | null;
   focusedRoleName?: string | null;
+  focusedRoleAvatar?: string | null;
 };
 
 defineProps<Props>();
-const emit = defineEmits<{ "update:open": [value: boolean] }>();
+const emit = defineEmits<{ "update:open": [value: boolean]; "focus-workflow-todo": [target: { taskId: string; nodeId: string }] }>();
+
+const pendingTodo = shallowRef<{ taskId: string; nodeId: string }>();
+
+/** 保存目标，在抽屉结束退场后再聚焦主会话。 */
+function returnToChat(target?: { taskId: string; nodeId: string }) {
+  pendingTodo.value = target;
+  emit("update:open", false);
+}
+
+/** 等待抽屉释放焦点，避免退场时把焦点抢回头像。 */
+function afterOpenChange(open: boolean) {
+  const target = pendingTodo.value;
+  if (open || !target) return;
+  pendingTodo.value = undefined;
+  emit("focus-workflow-todo", target);
+}
 </script>
 
 <template>
   <a-drawer
     :open="open"
     placement="right"
-    width="min(560px, calc(100vw - 24px))"
-    :body-style="{ padding: '12px' }"
+    :width="focusedRoleId ? 'min(680px, 100vw)' : 'min(560px, calc(100vw - 24px))'"
+    :body-style="focusedRoleId ? { padding: 0, overflow: 'hidden' } : { padding: '12px' }"
     @close="emit('update:open', false)"
+    @after-open-change="afterOpenChange"
   >
-    <template #title>{{ focusedRoleName ? "Super Agent · " + focusedRoleName : "Super Agent 运行" }}</template>
+    <template #title>
+      <div v-if="focusedRoleName" class="role-drawer-title">
+        <a-avatar :src="focusedRoleAvatar ?? undefined" :size="36">{{ focusedRoleName.slice(0, 1) }}</a-avatar>
+        <span>{{ focusedRoleName }}</span>
+      </div>
+      <template v-else>Super Agent 运行</template>
+    </template>
     <ChatWorkflowPanel
       v-if="open"
       :key="threadId"
@@ -37,7 +62,11 @@ const emit = defineEmits<{ "update:open": [value: boolean] }>();
       :focused-task-id="focusedTaskId"
       :focused-role-id="focusedRoleId"
       detail-only
-      @return-to-chat="emit('update:open', false)"
+      @return-to-chat="returnToChat"
     />
   </a-drawer>
 </template>
+
+<style scoped>
+.role-drawer-title { display: flex; align-items: center; gap: 12px; }
+</style>

@@ -19,6 +19,7 @@ import type { ApiHandlerContext, ApiRequestMessage } from "../src/app/handleApiR
 import {
   createScheduledWorkflowInstance,
   handleOrchInstancesStart,
+  handleOrchProposalsConfirm,
 } from "../src/app/handlers/orchestrationHandlers.ts";
 import { openClientDb } from "../src/db/clientDb.ts";
 import { buildLegacyBuiltinAssetId } from "../src/orchestration/assetBundleService.ts";
@@ -279,7 +280,7 @@ test("统一研发流程拒绝在启动计划中预跳过必经节点", async ()
   const harness = createHarness();
   try {
     harness.workflow.kind = "builtin";
-    harness.workflow.version = 76;
+    harness.workflow.version = 85;
     harness.workflow.id = buildLegacyBuiltinAssetId({ bundleId: "codeflow-default-assets", workspaceId: harness.workspaceId,
       assetType: "workflow", sourceId: "workflow.development.unified" }) as typeof harness.workflow.id;
     const { proposal } = createProposal(harness);
@@ -307,6 +308,38 @@ test("旧提案必须重新生成确认，旧定时绑定不创建实例", async
     }), { code: "SCHEDULED_TASK_WORKFLOW_REBIND_REQUIRED" });
     assert.deepEqual(harness.launchCalls, []);
     assert.equal(countRows(harness, "orch_instances"), 0);
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test("升级后的统一研发只允许当前成果契约的新提案确认和启动", async () => {
+  const harness = createHarness();
+  try {
+    harness.workflow.kind = "builtin";
+    harness.workflow.id = buildLegacyBuiltinAssetId({ bundleId: "codeflow-default-assets", workspaceId: harness.workspaceId,
+      assetType: "workflow", sourceId: "workflow.development.unified" }) as typeof harness.workflow.id;
+    harness.workflow.version = 84;
+    const { proposal: draft } = createProposal(harness, { status: "draft" });
+    handleOrchProposalsConfirm(harness.ctx, {
+      t: "api.req", id: "confirm-legacy", method: "orch.proposals.confirm", path: "/orch/proposals/confirm",
+      body: { workspaceId: harness.workspaceId, proposalId: draft.id },
+    });
+    assert.equal(harness.responses.at(-1)?.status, 409);
+    assert.match(harness.responses.at(-1)?.body.message, /重新生成并确认/);
+    assert.equal(harness.db.orchProposals.get(draft.id)?.status, "draft");
+    const { proposal: confirmed } = createProposal(harness);
+    const outdated = await startProposal(harness, confirmed);
+    assert.equal(outdated.status, 409);
+    assert.match(outdated.body.message, /重新生成并确认/);
+    assert.deepEqual(harness.launchCalls, []);
+    assert.equal(countRows(harness, "orch_instances"), 0);
+
+    harness.workflow.version = 85;
+    const { proposal: current } = createProposal(harness);
+    const started = await startProposal(harness, current);
+    assert.equal(started.status, 200);
+    assert.equal(countRows(harness, "orch_instances"), 1);
   } finally {
     harness.cleanup();
   }

@@ -1648,8 +1648,9 @@ export function handleOrchProposalsConfirm(ctx: ApiHandlerContext, req: ApiReque
     return;
   }
 
-  if (isRetiredDevelopmentWorkflow(workspaceId, proposal.draftWorkflow.id)) {
-    ctx.send({ t: "api.res", id: req.id, status: 409, body: { ok: false, message: "该提案使用已退役的内置工作流，请选择当前工作流重新生成并确认" } });
+  const outdatedReason = resolveOutdatedDevelopmentProposal(proposal);
+  if (outdatedReason) {
+    ctx.send({ t: "api.res", id: req.id, status: 409, body: { ok: false, message: outdatedReason } });
     return;
   }
   const confirmed = ctx.db.orchProposals.confirm(proposalId);
@@ -2603,9 +2604,7 @@ export async function handleOrchInstancesStart(ctx: ApiHandlerContext, req: ApiR
     ctx.send({ t: "api.res", id: req.id, status: 404, body: { ok: false, message: `编排提案不存在：${proposalId}` } });
     return;
   }
-  const proposalBlockingReason = isRetiredDevelopmentWorkflow(workspaceId, proposal.draftWorkflow.id)
-    ? "该提案使用已退役的内置工作流，请选择当前工作流重新生成并确认"
-    : resolveProposalBlockingReason(proposal);
+  const proposalBlockingReason = resolveOutdatedDevelopmentProposal(proposal) ?? resolveProposalBlockingReason(proposal);
   if (proposalBlockingReason) {
     ctx.send({
       t: "api.res",
@@ -3224,6 +3223,18 @@ function createSessionRoleReader(session: OrchAssetAuthorityRuntimeReadSession):
     if (!roles.has(roleId)) roles.set(roleId, session.getAsset("role", roleId)?.definition ?? null);
     return roles.get(roleId) ?? null;
   };
+}
+
+/** 未启动的旧提案只有流程图；v85 调整了研发成果契约，必须使用新图重新生成。 */
+function resolveOutdatedDevelopmentProposal(proposal: WorkflowProposal): string | null {
+  const workflow = proposal.draftWorkflow;
+  if (isRetiredDevelopmentWorkflow(proposal.workspaceId, workflow.id)) {
+    return "该提案使用已退役的内置工作流，请选择当前工作流重新生成并确认";
+  }
+  if (isUnifiedDevelopmentWorkflow(workflow) && workflow.version < 85) {
+    return "内置研发流程已更新，请使用当前流程重新生成并确认提案";
+  }
+  return null;
 }
 
 function resolveProposalBlockingReason(proposal: WorkflowProposal): string | null {

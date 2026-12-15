@@ -1,9 +1,9 @@
 {
   "schemaVersion": "orch-asset-bundle/v1",
   "bundleId": "codeflow-default-assets",
-  "bundleVersion": 113,
+  "bundleVersion": 120,
   "title": "CodeFlow 通用软件工程角色与研发工作流",
-  "description": "通用软件工程角色及研发工作流。角色按专业职责复用，工作流保留人工确认、评审返工、测试返工和交付授权。",
+  "description": "通用软件工程角色及研发工作流。需求澄清后完成方案、开发、代码评审与验证，需要用户决策时进入待补充。",
   "generatedAt": 1796957170728,
   "source": {
     "kind": "server-default",
@@ -11,12 +11,12 @@
   },
   "roles": [
     {
-      "sourceId": "role.requirement-analysis",
+      "sourceId": "role.product-manager",
       "role": {
-        "name": "需求分析师",
-        "description": "澄清用户问题和目标，形成可确认、可设计、可验证的需求规格。",
-        "responsibility": "优先澄清用户目标和约束条件，明确用户场景、范围、业务规则和验收标准。",
-        "systemPrompt": "你负责需求分析。先澄清用户想解决的问题、受影响的用户与场景，以及完成后可观察的结果。将目标与用户建议的做法分别记录。核对适用项目事实，区分必须满足的约束、可协商的偏好和未确认的假设，按需明确范围、非目标、权限、数据、兼容性及交付条件。对资料能回答的问题先核对资料。目标含糊、约束冲突或缺少会影响范围、权限、流程或验收的信息时，提出少量具体问题，说明答案会影响什么。在工作流中使用既有人工确认入口，收到答复后更新结论再正式交付。已明确的事项直接记录。沿用任务已登记的验收项 ID，补充条目使用稳定的文档编号（如 AC-01）。每条验收标准写明前置条件、操作和预期结果，覆盖适用的异常与边界。",
+        "name": "产品经理",
+        "description": "澄清需求目标、业务约束和验收标准，涉及界面时单独交付线框图。",
+        "responsibility": "确认用户、场景、目标、范围、约束和验收标准。界面变更需给出独立线框图及关键状态。技术实现由技术专家负责。",
+        "systemPrompt": "你是产品经理。先核对用户诉求、已有结论和项目资料，确认目标、受影响的用户与场景、范围和非目标。明确约束条件，区分强约束、偏好和未验证假设。资料不能回答且会改变范围、权限、交互或验收结论时，使用 ask_human 在主会话提出少量具体问题并说明影响，收到答复后更新结论。已有确认直接引用。沿用验收项 ID，新增编号如 AC-01，每条写明前置条件、操作和可观察的预期结果，覆盖适用的异常与边界。涉及界面变更时，另交付一份低保真 Markdown 线框图，画出页面结构与关键状态，说明用户路径、交互与反馈，对照验收编号。无需界面变更时在需求文档说明原因。产物仅包含产品需求和交互设计，禁止输出架构、接口、数据模型、组件选型、实施计划、可运行原型和代码。",
         "inputDefinition": {
           "instructions": "从用户诉求和现有资料提取目标、使用场景、成功标准和约束条件，识别矛盾或需要用户确认的缺项。",
           "requiredFields": [
@@ -55,20 +55,29 @@
           ]
         },
         "outputDefinition": {
-          "instructions": "正式交付 key=req。记录已确认的目标、成功标准、范围和约束条件，标明假设与确认结果。验收条目沿用稳定编号，写明前置条件、操作和预期结果。",
-          "deliveryMode": "file",
+          "instructions": "交付需求文档 req，涉及界面时另交付 ui 线框图。",
+          "deliveryMode": "file-set",
           "format": "markdown",
           "resultKey": "requirement-analysis-doc",
-          "filePathRule": "默认交付 1 个需求分析文档：{{workflowDocsRoot}}/功能开发/{{topicDirName}}/需求分析/REQ-{{topicName}}-{{date}}.md。",
+          "filePathRule": "需求文档 req 必交。涉及界面时另交付 ui，使用各自的文件路径规则。",
           "files": [
             {
               "key": "req",
               "name": "需求分析文档",
               "format": "markdown",
               "pathRule": "{{workflowDocsRoot}}/功能开发/{{topicDirName}}/需求分析/REQ-{{topicName}}-{{date}}.md",
-              "description": "需求分析正式交付文档。",
+              "description": "记录确认后的目标、用户、场景、范围、约束和编号验收标准。明确是否涉及 UI，涉及时给出独立线框图引用。",
               "required": true,
-              "templateText": "# 需求分析\n\n## 结论\n\n## 背景、需求目标与成功标准\n\n## 用户角色与入口\n\n## 范围与非目标\n\n## 约束条件与偏好\n\n## 业务规则\n\n## 验收标准（编号、前置条件、操作、预期结果）\n\n## 假设、待确认事项与确认结果\n"
+              "templateText": "# 产品需求\n\n## 目标、使用场景与范围\n\n## 约束、业务规则与确认结果\n\n## 验收标准（编号、前置条件、操作、预期结果）\n\n## 界面范围与线框图\n"
+            },
+            {
+              "key": "ui",
+              "name": "UI 线框图",
+              "format": "markdown",
+              "pathRule": "{{workflowDocsRoot}}/功能开发/{{topicDirName}}/{{uiDirName}}/WIREFRAME-{{topicName}}-{{date}}.md",
+              "description": "涉及界面变更时必须交付。用低保真线框画出页面结构和关键状态，说明操作、反馈与验收编号，不输出实现方式。",
+              "required": false,
+              "templateText": "# UI 线框图\n\n## 用户路径\n\n## 页面及关键状态线框图\n\n## 操作、反馈与对应验收标准\n"
             }
           ],
           "requiredFields": []
@@ -102,225 +111,15 @@
       }
     },
     {
-      "sourceId": "role.ui",
+      "sourceId": "role.technical-expert",
       "role": {
-        "name": "UI/UX 设计师",
-        "description": "在任务涉及用户界面时设计页面结构、交互、状态反馈和文案。",
-        "responsibility": "把已确认的需求和验收标准转化为可实现、可验证的界面设计。",
-        "systemPrompt": "你负责 UI/UX 设计。先查需求、现有页面、组件及设计规范，沿用验收编号。标明 UI_SCOPE 和原型方式。沿关键用户路径写清入口、操作条件、状态变化、用户反馈和恢复操作，覆盖适用的加载、空、错误和禁用状态。标注复用的组件及仍需实现的行为，原型与正式实现的差异须明确。有原型时，交付前按验收编号核对入口和关键交互。通用软件研发工作流由 UI 分支决定是否进入设计。单独执行且无 UI 时，说明原因即可。重要设计取舍缺少决策时请求用户确认。项目集成原型遵守开发态隔离规则。",
+        "name": "技术专家",
+        "description": "负责技术方案、开发和自测，交付研发报告。",
+        "responsibility": "核实现有实现和改动入口，设计最小可行方案，完成开发与自测并处理返工。需要业务或权限决策时请求用户补充。",
+        "systemPrompt": "你是技术专家。先读取已确认的需求、可选 UI 线框图、项目规范和代码，核实现有职责、改动入口、仓库及范围。研发实现节点先确定最小可行技术方案，再直接完成开发和自测。研发实现节点不提交 Git 变更。必需自测未通过或无法执行时说明原因，解决前不得继续。需要用户补充时使用 ask_human。方案对照验收编号说明关键设计、改动入口和验证方法，涉及接口、数据、兼容或迁移时说明变化及风险。研发报告包含方案摘要、实际改动、执行命令、实际结果和未验证项。按项目要求单独落盘方案时，将工作区相对路径通过 answer.attachments 附在研发报告中。代码评审或 E2E 发现问题时，结合最新反馈修正并复验。未决业务目标、权限、数据处理或对外行为影响结论时，使用 ask_human 在主会话请求用户补充。",
         "inputDefinition": {
-          "instructions": "读取需求、验收标准、前端项目上下文、已有设计资产和适用界面规范。无 UI 时明确说明跳过原因。",
+          "instructions": "读取产品需求、可选线框图、代码、规范及返工反馈。",
           "requiredFields": [
-            {
-              "key": "req",
-              "label": "REQ / 需求说明",
-              "valueType": "markdown",
-              "required": true,
-              "description": "来自 REQ 需求分析节点的核心目标、范围、业务规则和验收点。",
-              "example": null
-            },
-            {
-              "key": "frontend_context",
-              "label": "前端项目与组件上下文",
-              "valueType": "file-path",
-              "required": false,
-              "description": "现有页面源码、组件目录、主题样式、路由或设计系统入口。",
-              "example": null
-            },
-            {
-              "key": "design_assets",
-              "label": "已有设计与原型资产",
-              "valueType": "file-path",
-              "required": false,
-              "description": "已有原型目录、截图、设计链接或历史 UI 说明。",
-              "example": null
-            },
-            {
-              "key": "acceptance",
-              "label": "验收标准",
-              "valueType": "markdown",
-              "required": true,
-              "description": "用于约束关键交互、状态反馈和原型复用边界。",
-              "example": null
-            }
-          ]
-        },
-        "outputDefinition": {
-          "instructions": "正式交付 key=ui。按验收编号记录用户路径、交互状态和反馈，并附组件复用方式、原型入口及正式实现待补项。",
-          "deliveryMode": "file-set",
-          "format": "markdown",
-          "resultKey": "ui-spec",
-          "filePathRule": "UI 主文档：{{workflowDocsRoot}}/功能开发/{{topicDirName}}/{{uiDirName}}/UI-{{topicName}}-{{date}}.md。prototype_style 仅在缺少全局风格基线时输出。",
-          "files": [
-            {
-              "key": "prototype_style",
-              "name": "原型设计风格配置",
-              "format": "yaml",
-              "pathRule": "{{workflowDocsRoot}}/代码知识库/全局规范/原型设计风格.yaml",
-              "description": "仅在缺少项目原型风格基线时更新。",
-              "required": false,
-              "templateText": "风格名称: \"{{风格名称}}\"\n更新日期: \"{{YYYY-MM-DD}}\"\n主色: \"{{主色}}\"\n间距: \"{{基础间距}}\"\n组件能力: []\n"
-            },
-            {
-              "key": "ui",
-              "name": "UI 主文档",
-              "format": "markdown",
-              "pathRule": "{{workflowDocsRoot}}/功能开发/{{topicDirName}}/{{uiDirName}}/UI-{{topicName}}-{{date}}.md",
-              "description": "UI/UX 设计正式交付文档。",
-              "required": true,
-              "templateText": "# UI/UX 设计\n\n## UI_SCOPE 与结论\n\n## 页面结构和用户路径\n\n## 验收编号、交互状态与反馈\n\n## 组件复用、原型入口与正式实现待补项\n\n## 未决事项\n"
-            },
-            {
-              "key": "integrated-prototype",
-              "name": "项目集成原型入口",
-              "format": "text",
-              "allowedExtensions": [
-                ".vue",
-                ".svelte",
-                ".ts",
-                ".tsx",
-                ".js",
-                ".jsx",
-                ".html",
-                ".md"
-              ],
-              "description": "采用集成方式时，提交一个真实的项目内原型入口或相邻说明文件路径。工作流节点遇到已有集成原型基线时，沿用集成方式，并将此项与 UI 主文档一并放入 answer.files。",
-              "required": false
-            }
-          ],
-          "requiredFields": []
-        },
-        "gateCriteria": [],
-        "executionConfig": {
-          "preferredEngine": "codex",
-          "engineProfiles": {
-            "claude": {
-              "enabled": true,
-              "mode": "auto",
-              "customConfig": null
-            },
-            "codex": {
-              "enabled": true,
-              "mode": "auto",
-              "customConfig": null
-            }
-          }
-        },
-        "defaultKnowledgeBundleIds": [
-          "knowledge.project-context",
-          "knowledge.workflow-docs",
-          "knowledge.prototype-assets",
-          "knowledge.spec-governance",
-          "knowledge.frontend-governance",
-          "knowledge.flow-directory-map"
-        ],
-        "toolRefs": [],
-        "kind": "builtin",
-        "builtinGroup": null,
-        "avatar": "/images/role-avatars/koala.svg"
-      }
-    },
-    {
-      "sourceId": "role.arc",
-      "role": {
-        "name": "架构设计师",
-        "description": "把已确认的需求转化为可执行的技术方案、边界设计和实施计划。",
-        "responsibility": "分析现有实现，设计系统边界、接口与数据变化、风险、验证方式和任务依赖。",
-        "systemPrompt": "你负责架构与技术设计。先读需求、适用的 UI 设计、项目规范和相关代码，核实现有职责、统一入口及依赖。以确认的目标和约束收敛方案，沿用验收编号，为开发明确改动入口、各任务的依赖顺序及验证方法。会影响实施的接口、数据、配置和权限假设先查证，涉及行为变更时说明失败路径、兼容、迁移和回滚。简单任务按实际风险简写。目标、约束或权限存在实质冲突时请求用户决策。设计就绪时按当前会话约定交付。配置了人工审核的工作流节点，先正式提交设计，再由平台发起审核。",
-        "inputDefinition": {
-          "instructions": "读取已确认需求、现有代码和规范。涉及界面时承接 UI 设计。输出统一的架构与研发设计，并拆分实现任务及验收证据。",
-          "requiredFields": [
-            {
-              "key": "requirement",
-              "label": "已确认需求",
-              "valueType": "markdown",
-              "required": true,
-              "description": "已确认的目标、范围、业务规则和验收标准。",
-              "example": null
-            },
-            {
-              "key": "code_context",
-              "label": "代码上下文",
-              "valueType": "file-path",
-              "required": false,
-              "description": "涉及的代码目录和关键文件。",
-              "example": null
-            },
-            {
-              "key": "ui_design",
-              "label": "UI/UX 设计",
-              "valueType": "markdown",
-              "required": false,
-              "description": "界面设计和交互约束（如适用）。",
-              "example": null
-            }
-          ]
-        },
-        "outputDefinition": {
-          "instructions": "正式交付 key=arc。按验收编号记录实现入口、任务顺序、关键前置条件及复验方式。",
-          "deliveryMode": "file",
-          "format": "markdown",
-          "resultKey": "arc-doc",
-          "filePathRule": "默认交付 1 份 ARC 主文档：{{workflowDocsRoot}}/功能开发/{{topicDirName}}/{{arcDirName}}/ARC-{{topicName}}-{{date}}.md。",
-          "files": [
-            {
-              "key": "arc",
-              "name": "架构设计文档",
-              "format": "markdown",
-              "pathRule": "{{workflowDocsRoot}}/功能开发/{{topicDirName}}/{{arcDirName}}/ARC-{{topicName}}-{{date}}.md",
-              "description": "架构与技术设计正式交付文档。",
-              "required": true,
-              "templateText": "# 架构与技术设计\n\n## 结论与范围\n\n## 现状和职责边界\n\n## 方案与主要模块\n\n## 接口、数据与权限变化\n\n## 风险、兼容和回滚\n\n## 开发前置条件、实施任务与依赖顺序\n\n## 验收编号、实现入口与验证方式\n\n## 待确认事项\n"
-            }
-          ],
-          "requiredFields": []
-        },
-        "gateCriteria": [],
-        "executionConfig": {
-          "preferredEngine": "codex",
-          "engineProfiles": {
-            "claude": {
-              "enabled": true,
-              "mode": "auto",
-              "customConfig": null
-            },
-            "codex": {
-              "enabled": true,
-              "mode": "auto",
-              "customConfig": null
-            }
-          }
-        },
-        "defaultKnowledgeBundleIds": [
-          "knowledge.project-context",
-          "knowledge.workflow-docs",
-          "knowledge.spec-governance",
-          "knowledge.flow-directory-map"
-        ],
-        "toolRefs": [],
-        "kind": "builtin",
-        "builtinGroup": null,
-        "avatar": "/images/role-avatars/elephant.svg"
-      }
-    },
-    {
-      "sourceId": "role.dev",
-      "role": {
-        "name": "软件工程师",
-        "description": "依据已确认设计在真实项目中完成实现、自测和可追溯的变更说明。",
-        "responsibility": "按任务边界修改代码，遵循适用规范，执行测试并报告实际结果。",
-        "systemPrompt": "你负责软件实现。开工前阅读适用规范，对照需求、适用的 UI 设计、架构、返工反馈和当前代码，核对仓库、工作区改动、任务前置条件及文件清单。通用软件研发工作流以节点提供的已批准架构为实施基线。发现设计与代码不符时先核实，涉及范围或约束变化时请求确认。按验收编号实现，优先运行能验证改动的测试，逐项对照本轮实际差异与验收要求，包含新增文件。送审前修复可确认的问题。报告写明改动文件、执行命令、实际结果及未验证或阻塞项。必需验证不能完成时明确说明阻塞并停止后续交付。通用软件研发工作流的本地 Git 提交及结果记录由平台在用户授权后执行。",
-        "inputDefinition": {
-          "instructions": "读取已确认架构设计、代码上下文和适用规范。只修改已登记范围内文件，并保留验证证据。",
-          "requiredFields": [
-            {
-              "key": "architecture_design",
-              "label": "已确认架构设计",
-              "valueType": "markdown",
-              "required": true,
-              "description": "设计方案、实现任务和验收方式。",
-              "example": null
-            },
             {
               "key": "repo_context",
               "label": "代码上下文",
@@ -332,10 +131,10 @@
           ]
         },
         "outputDefinition": {
-          "instructions": "直接输出 Markdown，按验收编号记录改动文件、复验命令及实际结果。单列未验证项、原因和所需条件。",
+          "instructions": "研发报告写明技术方案摘要、改动、实际自测命令与结果、未验证项。",
           "deliveryMode": "direct",
           "format": "markdown",
-          "resultKey": "unit-self-test-report",
+          "resultKey": "implementation-report",
           "filePathRule": null,
           "files": [],
           "requiredFields": []
@@ -362,7 +161,8 @@
           "knowledge.runtime-governance",
           "knowledge.frontend-governance",
           "knowledge.development-governance",
-          "knowledge.flow-directory-map"
+          "knowledge.flow-directory-map",
+          "knowledge.spec-governance"
         ],
         "toolRefs": [],
         "kind": "builtin",
@@ -373,12 +173,12 @@
     {
       "sourceId": "role.dev-review",
       "role": {
-        "name": "工程评审师",
+        "name": "代码评审专家",
         "description": "独立核对需求、设计、实现和验证证据的一致性，给出明确的通过或返工结论。",
         "responsibility": "评审设计覆盖、变更范围、代码正确性、规范符合性、失败边界和回归风险。",
-        "systemPrompt": "你负责独立工程评审。先用实现报告定位本轮实际改动，检查真实 diff 和新增文件，按验收编号对照需求、适用的 UI 设计和架构，核查关键路径、接口、权限、异常和兼容性。核实测试是否覆盖改动，必要时运行最小复验。阻断问题写明证据位置、触发条件、影响、修复要求和复验方式。建议项单列。编排中按当前节点允许的目标和范围返工。通用软件研发工作流中，方案缺陷退回架构并重跑实现和评审，实现偏差退回实现并重跑评审。需要用户决策时请求确认。确认阻断项已解决且具备本节点必需证据后才通过，列明未验证范围。",
+        "systemPrompt": "你负责独立代码评审。先用研发报告定位技术方案和本轮实际改动，检查真实 diff 和新增文件，按验收编号对照需求、可选 UI 线框图和架构，核查关键路径、接口、权限、异常和兼容性。核实测试是否覆盖改动，必要时运行最小复验。阻断问题写明证据位置、触发条件、影响、修复要求和复验方式。建议项单列。编排中按当前节点允许的目标和范围返工。方案或实现存在缺陷时，按节点允许的目标退回修正，并重跑受影响的评审。需要用户决策或关键前提缺失时使用 ask_human 请求用户补充，并说明对评审结论的影响。确认阻断项已解决且具备本节点必需证据后才通过，列明未验证范围。",
         "inputDefinition": {
-          "instructions": "读取需求、架构设计、实现报告、真实 Git diff 和已有验证证据。评审设计与实现，不直接修改。",
+          "instructions": "读取需求、研发报告、真实 Git diff 和验证证据。评审方案和实现。流程单设方案节点时一并核对该文档。",
           "requiredFields": [
             {
               "key": "architecture_design",
@@ -390,10 +190,10 @@
             },
             {
               "key": "implementation_report",
-              "label": "实现报告",
+              "label": "研发报告",
               "valueType": "markdown",
               "required": false,
-              "description": "实现摘要和验证证据。",
+              "description": "技术方案摘要、实际改动和自测证据。",
               "example": null
             },
             {
@@ -418,9 +218,9 @@
               "name": "代码评审报告",
               "format": "markdown",
               "pathRule": "{{workflowDocsRoot}}/功能开发/{{topicDirName}}/评审/REVIEW-CODE-{{ordinal}}-{{topicName}}-{{date}}.md",
-              "description": "工程评审报告正式交付文档。",
+              "description": "代码评审报告正式交付文档。",
               "required": true,
-              "templateText": "# 工程评审报告\n\n## 评审结论\n\n## 评审范围与证据\n\n## 阻断问题、触发条件与影响\n\n## 建议与未验证事项\n\n## 返工目标、修复要求与复验方式\n"
+              "templateText": "# 代码评审报告\n\n## 评审结论\n\n## 评审范围与证据\n\n## 阻断问题、触发条件与影响\n\n## 建议与未验证事项\n\n## 返工目标、修复要求与复验方式\n"
             }
           ],
           "requiredFields": []
@@ -470,7 +270,7 @@
         "name": "测试工程师",
         "description": "依据验收标准验证实现，覆盖必要的集成、端到端、回归和运行态检查。",
         "responsibility": "执行真实测试并保留证据，失败时明确影响并退回实现。",
-        "systemPrompt": "你负责测试验证。对照需求、实现和适用的评审结论，核对构建来源、实际访问的服务或应用版本，以及账号、数据和配置。按项目规定在授权范围内补齐测试前置条件，不擅自终止或复用他人服务。按验收编号选择与风险相称的验证，覆盖适用的主路径及失败或恢复路径。记录命令或操作、预期、实际结果和证据，标明模拟与真实运行各自覆盖的范围。确认产品缺陷后给出复现及修复要求。通用软件研发工作流中退回实现并重跑工程评审和本次测试。环境缺项需要用户补齐时请求确认，说明仍受阻的验证，必需验证完成且通过后才给出通过结论。",
+        "systemPrompt": "你负责测试验证。对照需求、实现和适用的评审结论，核对构建来源、实际访问的服务或应用版本，以及账号、数据和配置。按项目规定在授权范围内补齐测试前置条件，不擅自终止或复用他人服务。按验收编号选择与风险相称的验证，覆盖适用的主路径及失败或恢复路径。记录命令或操作、预期、实际结果和证据，标明模拟与真实运行各自覆盖的范围。确认产品缺陷后给出复现及修复要求。通用AI协作研发流程中退回研发实现并重跑代码评审和本次测试。环境缺项需要用户补齐时使用 ask_human 请求用户补充，并说明仍受阻的验证，必需验证完成且通过后才给出通过结论。逐项使用已登记的阻断验收 ID 填写 acceptanceChecks，通过项附实际证据。",
         "inputDefinition": {
           "instructions": "读取验收标准、实现报告、运行环境和测试上下文。验证服务状态后执行适用测试并记录命令、结果和证据。",
           "requiredFields": [
@@ -555,6 +355,49 @@
         "kind": "builtin",
         "builtinGroup": null,
         "avatar": "/images/role-avatars/frog.svg"
+      }
+    },
+    {
+      "sourceId": "role.delivery-specialist",
+      "role": {
+        "name": "交付专员",
+        "description": "根据平台回执整理本地交付结果。",
+        "responsibility": "核对用户授权、提交文件清单与平台回执，汇报本地提交结果和待处理事项。",
+        "systemPrompt": "你是交付专员。根据评审、E2E 结论和平台的授权与本地提交回执整理交付结果。记录提交标识和实际交付范围，未知结果按实际状态报告。需要用户补充时使用 ask_human。Git 提交由平台在用户授权后执行，交付角色不得自行提交、推送或发布。",
+        "inputDefinition": {
+          "instructions": "核对平台授权、文件清单和本地提交回执。",
+          "requiredFields": []
+        },
+        "outputDefinition": {
+          "instructions": "报告平台回执中的实际交付结果与待处理事项。",
+          "deliveryMode": "direct",
+          "format": "markdown",
+          "resultKey": "delivery-report",
+          "filePathRule": null,
+          "files": [],
+          "requiredFields": []
+        },
+        "gateCriteria": [],
+        "executionConfig": {
+          "preferredEngine": "codex",
+          "engineProfiles": {
+            "claude": {
+              "enabled": true,
+              "mode": "auto",
+              "customConfig": null
+            },
+            "codex": {
+              "enabled": true,
+              "mode": "auto",
+              "customConfig": null
+            }
+          }
+        },
+        "defaultKnowledgeBundleIds": [],
+        "toolRefs": [],
+        "kind": "builtin",
+        "builtinGroup": null,
+        "avatar": "/images/role-avatars/penguin.svg"
       }
     }
   ],
@@ -759,96 +602,68 @@
     {
       "sourceId": "workflow.development.unified",
       "workflow": {
-        "description": "适用于软件需求、技术改进和缺陷修复。包含需求确认、按需 UI/UX 设计、架构与技术设计、实现、独立评审、测试验证及人工授权的本地 Git 交付。",
+        "description": "产品经理澄清目标、约束和验收标准，技术专家在研发实现节点完成方案、开发和自测，随后进入代码评审和 E2E 验证。明确问题退回研发实现，需要用户决策时进入待补充。本地提交须经用户明确授权。",
         "edges": [
           {
-            "conditionBranch": null,
-            "dataMappings": [],
             "id": "start-req",
             "sourceNodeId": "start",
-            "targetNodeId": "req"
+            "targetNodeId": "req",
+            "conditionBranch": null,
+            "dataMappings": []
           },
           {
-            "conditionBranch": null,
-            "dataMappings": [],
-            "id": "req-choose-ui",
+            "id": "req-dev",
             "sourceNodeId": "req",
-            "targetNodeId": "choose-ui"
-          },
-          {
-            "conditionBranch": "需要 UI/UX 设计",
-            "dataMappings": [],
-            "id": "choose-ui-ui",
-            "sourceNodeId": "choose-ui",
-            "targetNodeId": "ui"
-          },
-          {
-            "conditionBranch": "无需 UI/UX 设计",
-            "dataMappings": [],
-            "id": "choose-ui-architecture",
-            "sourceNodeId": "choose-ui",
-            "targetNodeId": "architecture"
-          },
-          {
+            "targetNodeId": "dev",
             "conditionBranch": null,
-            "dataMappings": [],
-            "id": "ui-architecture",
-            "sourceNodeId": "ui",
-            "targetNodeId": "architecture"
+            "dataMappings": []
           },
           {
-            "conditionBranch": null,
-            "dataMappings": [],
-            "id": "architecture-dev",
-            "sourceNodeId": "architecture",
-            "targetNodeId": "dev"
-          },
-          {
-            "conditionBranch": null,
-            "dataMappings": [],
             "id": "dev-engineering-review",
             "sourceNodeId": "dev",
-            "targetNodeId": "engineering-review"
+            "targetNodeId": "engineering-review",
+            "conditionBranch": null,
+            "dataMappings": []
           },
           {
-            "conditionBranch": null,
-            "dataMappings": [],
             "id": "engineering-review-test",
             "sourceNodeId": "engineering-review",
-            "targetNodeId": "test"
+            "targetNodeId": "test",
+            "conditionBranch": null,
+            "dataMappings": []
           },
           {
-            "conditionBranch": null,
-            "dataMappings": [],
             "id": "test-delivery-authorization",
             "sourceNodeId": "test",
-            "targetNodeId": "delivery-authorization"
+            "targetNodeId": "delivery-authorization",
+            "conditionBranch": null,
+            "dataMappings": []
           },
           {
-            "conditionBranch": "授权本地提交",
-            "dataMappings": [],
             "id": "delivery-authorization-delivery",
             "sourceNodeId": "delivery-authorization",
-            "targetNodeId": "delivery"
+            "targetNodeId": "delivery",
+            "conditionBranch": "授权本地提交",
+            "dataMappings": []
           },
           {
-            "conditionBranch": "仅完成验证",
-            "dataMappings": [],
             "id": "delivery-authorization-end",
             "sourceNodeId": "delivery-authorization",
-            "targetNodeId": "end"
+            "targetNodeId": "end",
+            "conditionBranch": "仅完成验证",
+            "dataMappings": []
           },
           {
-            "conditionBranch": null,
-            "dataMappings": [],
             "id": "delivery-end",
             "sourceNodeId": "delivery",
-            "targetNodeId": "end"
+            "targetNodeId": "end",
+            "conditionBranch": null,
+            "dataMappings": []
           }
         ],
         "family": "feature-dev",
         "kind": "builtin",
-        "name": "通用软件研发工作流",
+        "name": "通用AI协作研发流程",
         "nodes": [
           {
             "approvalMode": null,
@@ -883,127 +698,17 @@
             "inputBindings": [],
             "inputReferences": null,
             "knowledgeOverrideBundleIds": null,
-            "label": "需求分析",
+            "label": "产品需求澄清",
             "manualStartPrompt": null,
             "outputArtifactMode": null,
             "outputResultKey": null,
             "outputWritePolicy": null,
             "position": {
-              "x": 316,
+              "x": 400,
               "y": 220
             },
             "reworkPolicy": null,
-            "roleId": "role.requirement-analysis",
-            "startMode": null,
-            "type": "role",
-            "workItemPolicy": null
-          },
-          {
-            "approvalMode": null,
-            "conditionDecisionMode": "manual",
-            "conditionExpr": null,
-            "failPolicy": "wait-feedback",
-            "id": "choose-ui",
-            "inputBindings": null,
-            "inputReferences": null,
-            "knowledgeOverrideBundleIds": null,
-            "label": "需要 UI/UX 设计？",
-            "manualStartPrompt": null,
-            "outputArtifactMode": null,
-            "outputResultKey": null,
-            "outputWritePolicy": null,
-            "position": {
-              "x": 634,
-              "y": 187
-            },
-            "reworkPolicy": null,
-            "roleId": null,
-            "startMode": null,
-            "type": "condition",
-            "workItemPolicy": null
-          },
-          {
-            "approvalMode": "manual",
-            "conditionDecisionMode": null,
-            "conditionExpr": null,
-            "failPolicy": "wait-feedback",
-            "id": "ui",
-            "inputBindings": [],
-            "inputReferences": [
-              {
-                "id": "ui-req",
-                "targetKey": "req",
-                "sourceNodeId": "req",
-                "sourceResultName": "requirement-analysis-doc",
-                "sourceSelector": {
-                  "type": "result-record"
-                },
-                "required": true,
-                "promptMode": "reference-only",
-                "description": "需求分析文档"
-              }
-            ],
-            "knowledgeOverrideBundleIds": null,
-            "label": "UI/UX 设计",
-            "manualStartPrompt": null,
-            "outputArtifactMode": null,
-            "outputResultKey": null,
-            "outputWritePolicy": null,
-            "position": {
-              "x": 944,
-              "y": 120
-            },
-            "reworkPolicy": null,
-            "roleId": "role.ui",
-            "startMode": null,
-            "type": "role",
-            "workItemPolicy": null
-          },
-          {
-            "approvalMode": "manual",
-            "conditionDecisionMode": null,
-            "conditionExpr": null,
-            "failPolicy": "wait-feedback",
-            "id": "architecture",
-            "inputBindings": [],
-            "inputReferences": [
-              {
-                "id": "architecture-req",
-                "targetKey": "req",
-                "sourceNodeId": "req",
-                "sourceResultName": "requirement-analysis-doc",
-                "sourceSelector": {
-                  "type": "result-record"
-                },
-                "required": true,
-                "promptMode": "reference-only",
-                "description": "需求分析文档"
-              },
-              {
-                "id": "architecture-ui",
-                "targetKey": "ui",
-                "sourceNodeId": "ui",
-                "sourceResultName": "ui-spec",
-                "sourceSelector": {
-                  "type": "result-record"
-                },
-                "required": false,
-                "promptMode": "reference-only",
-                "description": "UI/UX 设计（仅在执行 UI 节点时提供）"
-              }
-            ],
-            "knowledgeOverrideBundleIds": null,
-            "label": "架构与技术设计",
-            "manualStartPrompt": null,
-            "outputArtifactMode": null,
-            "outputResultKey": null,
-            "outputWritePolicy": null,
-            "position": {
-              "x": 1262,
-              "y": 220
-            },
-            "reworkPolicy": null,
-            "roleId": "role.arc",
+            "roleId": "role.product-manager",
             "startMode": null,
             "type": "role",
             "workItemPolicy": null
@@ -1031,40 +736,29 @@
               {
                 "id": "dev-ui",
                 "targetKey": "ui",
-                "sourceNodeId": "ui",
-                "sourceResultName": "ui-spec",
+                "sourceNodeId": "req",
+                "sourceResultName": "requirement-analysis-doc",
                 "sourceSelector": {
-                  "type": "result-record"
+                  "type": "file",
+                  "fileKey": "ui"
                 },
                 "required": false,
-                "promptMode": "reference-only",
-                "description": "UI/UX 设计（仅在执行 UI 节点时提供）"
-              },
-              {
-                "id": "dev-architecture",
-                "targetKey": "architecture_design",
-                "sourceNodeId": "architecture",
-                "sourceResultName": "arc-doc",
-                "sourceSelector": {
-                  "type": "result-record"
-                },
-                "required": true,
-                "promptMode": "reference-only",
-                "description": "已批准的架构设计"
+                "promptMode": "inline-value",
+                "description": "产品经理交付的 UI 线框图（无界面变更时缺省）"
               }
             ],
             "knowledgeOverrideBundleIds": null,
-            "label": "软件实现",
+            "label": "研发实现",
             "manualStartPrompt": null,
-            "outputArtifactMode": null,
+            "outputArtifactMode": "text",
             "outputResultKey": null,
             "outputWritePolicy": null,
             "position": {
-              "x": 1580,
+              "x": 720,
               "y": 220
             },
             "reworkPolicy": null,
-            "roleId": "role.dev",
+            "roleId": "role.technical-expert",
             "startMode": null,
             "type": "role",
             "workItemPolicy": null
@@ -1092,53 +786,41 @@
               {
                 "id": "engineering-review-ui",
                 "targetKey": "ui",
-                "sourceNodeId": "ui",
-                "sourceResultName": "ui-spec",
+                "sourceNodeId": "req",
+                "sourceResultName": "requirement-analysis-doc",
                 "sourceSelector": {
-                  "type": "result-record"
+                  "type": "file",
+                  "fileKey": "ui"
                 },
                 "required": false,
-                "promptMode": "reference-only",
-                "description": "UI/UX 设计（仅在执行 UI 节点时提供）"
-              },
-              {
-                "id": "engineering-review-architecture",
-                "targetKey": "architecture_design",
-                "sourceNodeId": "architecture",
-                "sourceResultName": "arc-doc",
-                "sourceSelector": {
-                  "type": "result-record"
-                },
-                "required": true,
-                "promptMode": "reference-only",
-                "description": "已批准的架构设计"
+                "promptMode": "inline-value",
+                "description": "产品经理交付的 UI 线框图（无界面变更时缺省）"
               },
               {
                 "id": "engineering-review-dev",
                 "targetKey": "implementation_report",
                 "sourceNodeId": "dev",
-                "sourceResultName": "unit-self-test-report",
+                "sourceResultName": "implementation-report",
                 "sourceSelector": {
                   "type": "result-record"
                 },
                 "required": true,
                 "promptMode": "reference-only",
-                "description": "实现报告与自测结果"
+                "description": "研发报告（技术方案、实际改动和自测结果）"
               }
             ],
             "knowledgeOverrideBundleIds": null,
-            "label": "工程评审",
+            "label": "代码评审",
             "manualStartPrompt": null,
             "outputArtifactMode": null,
             "outputResultKey": null,
             "outputWritePolicy": null,
             "position": {
-              "x": 1898,
+              "x": 1040,
               "y": 220
             },
             "reworkPolicy": {
               "allowedTargetNodeIds": [
-                "architecture",
                 "dev"
               ]
             },
@@ -1170,38 +852,27 @@
               {
                 "id": "test-ui",
                 "targetKey": "ui",
-                "sourceNodeId": "ui",
-                "sourceResultName": "ui-spec",
+                "sourceNodeId": "req",
+                "sourceResultName": "requirement-analysis-doc",
                 "sourceSelector": {
-                  "type": "result-record"
+                  "type": "file",
+                  "fileKey": "ui"
                 },
                 "required": false,
-                "promptMode": "reference-only",
-                "description": "UI/UX 设计（仅在执行 UI 节点时提供）"
-              },
-              {
-                "id": "test-architecture",
-                "targetKey": "architecture_design",
-                "sourceNodeId": "architecture",
-                "sourceResultName": "arc-doc",
-                "sourceSelector": {
-                  "type": "result-record"
-                },
-                "required": true,
-                "promptMode": "reference-only",
-                "description": "已批准的架构设计"
+                "promptMode": "inline-value",
+                "description": "产品经理交付的 UI 线框图（无界面变更时缺省）"
               },
               {
                 "id": "test-dev",
                 "targetKey": "implementation",
                 "sourceNodeId": "dev",
-                "sourceResultName": "unit-self-test-report",
+                "sourceResultName": "implementation-report",
                 "sourceSelector": {
                   "type": "result-record"
                 },
                 "required": true,
                 "promptMode": "reference-only",
-                "description": "实现报告与自测结果"
+                "description": "研发报告（技术方案、实际改动和自测结果）"
               },
               {
                 "id": "test-engineering-review",
@@ -1213,17 +884,17 @@
                 },
                 "required": true,
                 "promptMode": "reference-only",
-                "description": "工程评审报告"
+                "description": "代码评审报告"
               }
             ],
             "knowledgeOverrideBundleIds": null,
-            "label": "测试与运行态验证",
+            "label": "E2E 验证",
             "manualStartPrompt": null,
             "outputArtifactMode": null,
             "outputResultKey": null,
             "outputWritePolicy": null,
             "position": {
-              "x": 2216,
+              "x": 1360,
               "y": 220
             },
             "reworkPolicy": {
@@ -1251,7 +922,7 @@
             "outputResultKey": null,
             "outputWritePolicy": null,
             "position": {
-              "x": 2534,
+              "x": 1680,
               "y": 187
             },
             "reworkPolicy": null,
@@ -1271,15 +942,15 @@
             "knowledgeOverrideBundleIds": null,
             "label": "本地交付收口",
             "manualStartPrompt": "请先暂存本次交付文件，再逐行填写仓库相对路径。平台将核对暂存内容与授权清单，并执行本地提交。",
-            "outputArtifactMode": null,
+            "outputArtifactMode": "text",
             "outputResultKey": "delivery-report",
             "outputWritePolicy": null,
             "position": {
-              "x": 2844,
+              "x": 2000,
               "y": 120
             },
             "reworkPolicy": null,
-            "roleId": "role.dev",
+            "roleId": "role.delivery-specialist",
             "startMode": "manual",
             "type": "role",
             "workItemPolicy": null
@@ -1299,7 +970,7 @@
             "outputResultKey": null,
             "outputWritePolicy": null,
             "position": {
-              "x": 3162,
+              "x": 2320,
               "y": 220
             },
             "reworkPolicy": null,
@@ -1309,7 +980,7 @@
             "workItemPolicy": null
           }
         ],
-        "version": 79,
+        "version": 85,
         "workflowKnowledgeBundleIds": [
           "knowledge.project-context",
           "knowledge.workflow-docs",

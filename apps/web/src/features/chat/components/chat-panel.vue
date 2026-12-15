@@ -337,6 +337,7 @@ const stickToBottom = ref(true);
 const nearTop = ref(false);
 const userScrolledSinceSelect = ref(false);
 const composerRef = ref<InstanceType<typeof ChatComposer> | null>(null);
+const chatWorkflowPanelRef = ref<InstanceType<typeof ChatWorkflowPanel> | null>(null);
 const composerViewportWidth = ref(0);
 const maintenanceBusy = ref(false);
 const deletingMessageId = ref<string | null>(null);
@@ -1924,6 +1925,7 @@ defineExpose({ locateMessage, prepareThreadSwitch });
           <div class="chat-panel__composer-inner">
             <slot name="composer-notice" />
             <ChatWorkflowPanel
+              ref="chatWorkflowPanelRef"
               v-if="chatWorkflowToggleVisible && props.interactionActive !== false && chatConnected && !workspaceClientOffline"
               :key="thread.id"
               :workspace-id="props.workspaceId"
@@ -1944,6 +1946,7 @@ defineExpose({ locateMessage, prepareThreadSwitch });
               :allow-queue="primaryKnowledgeThread ? false : props.allowQueue"
               :preserve-draft-on-disable="(props.preserveDraftOnDisable || primaryKnowledgeThread) && !threadReadOnly && !conversation?.invalidated"
               @model-prefs-change="emit('modelPrefsChange', $event)"
+              @focus-workflow-todo="chatWorkflowPanelRef?.focusTodo($event)"
             >
               <template v-if="slots['toolbar-before-model']" #toolbar-before-model="slotProps"><slot name="toolbar-before-model" v-bind="slotProps" /></template>
               <template #toolbar-extra>

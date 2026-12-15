@@ -16,12 +16,13 @@ import { ChatWorkflowRepo } from "../db/repos/chatWorkflowRepo.js";
 import { readIntakeWorkspaceScope } from "../db/repos/orchIntakeRepo.js";
 import type { OrchNodeStatusTransition } from "../db/repos/orchEventRepo.js";
 import { mapNodeStatusToSegment } from "../app/handlers/orchMetricsHandlers.js";
+import { isUnifiedDevelopmentWorkflow } from "./assetBundleService.js";
 import { createProposalFromIntake } from "./proposalBuilder.js";
 import { orderWorkflowNodesForDisplay } from "./workflowStageOrder.js";
 import {
   handleOrchInstancesStart, handleOrchInstancesPause, handleOrchInstancesResume,
   handleOrchInstancesCancel, handleOrchInstancesFeedback, handleOrchInstancesRerunFromNode,
-  handleOrchNodesStart,
+  handleOrchNodesStart, handleOrchProposalsConfirm,
 } from "../app/handlers/orchestrationHandlers.js";
 import { emitQueueChanged } from "../app/handleThreadQueueRequest.js";
 import { logger } from "../logger.js";
@@ -187,12 +188,20 @@ export class ChatWorkflowService {
     const continuation = task.continuationQueueItemId ? this.ctx.db.threadMessageQueue.getById(task.continuationQueueItemId) : null;
     const instance = task.instanceId ? this.ctx.db.orchInstances.get(task.instanceId as OrchestrationId) : null;
     const artifacts = instance ? this.ctx.db.orchArtifacts.listSummariesByInstance(instance.id) : [];
+    const checks: ChatWorkflowView["checks"] = Object.entries(instance?.nodeStates ?? {}).flatMap(([nodeId, state]) => [
+      ...(state.gateResults ?? []).map(gate => ({ nodeId, criterion: gate.criterionId, passed: gate.passed, message: gate.message })),
+      ...(state.conclusion?.acceptanceChecks ?? []).map(check => ({
+        nodeId, criterion: check.criterionId ?? null, label: check.label,
+        passed: check.verdict === "not_evaluated" ? null : check.verdict === "pass", message: check.evidence ?? "",
+      })),
+    ]);
     const activeByNode = instance ? nodeActiveDurations(this.ctx.db.orchEvents.listNodeStatusTransitions(instance.id), instance) : new Map<string, NodeActiveDuration>();
     const resultVersion = instance ? chatWorkflowHash({ status: instance.status, nodes: instance.nodeStates, artifacts: artifacts.map(artifactRevision).sort((a, b) => a.id.localeCompare(b.id)) }) : null;
     // 展示用的流程名与节点名取当前工作流定义；task 必须复制后覆盖，禁止就地改写，否则会污染冻结的 task_json。
     const labels = this.currentLabels.resolve(task.workspaceId, task.workflow.id);
     const displayTaskWorkflow = relabelWorkflowDefinition(task.workflow, labels);
     const displayWorkflow = instance ? relabelWorkflowDefinition(instance.workflowSnapshot, labels) : displayTaskWorkflow;
+    const hasPlatformDelivery = Boolean(instance && isUnifiedDevelopmentWorkflow(instance.workflowSnapshot));
     // 事件文案里的节点名按 nodeId 取当前定义；节点已删除时该 id 仍落在快照旧名上。
     const displayNodeLabels = new Map(displayWorkflow.nodes.map(node => [node.id, node.label] as const));
     // 卡片按 DAG 依赖展示，不沿用 nodes 数组顺序：自定义工作流的数组是添加顺序，与流程先后无关。
@@ -208,7 +217,10 @@ export class ChatWorkflowService {
       status: instance?.status ?? null, resultVersion,
       stages: orderedStages.map(({ node: n, parallelBranchIndex, isBranchStart }) => {
         const active = activeByNode.get(n.id);
-        return { nodeId: n.id, nodeType: n.type, label: n.label, status: instance?.nodeStates[n.id]?.status ?? "pending", error: humanizeTurnErrorMessage(instance?.nodeStates[n.id]?.error),
+        const state = instance?.nodeStates[n.id];
+        return { nodeId: n.id, nodeType: n.type, label: n.label, status: state?.status ?? "pending", error: humanizeTurnErrorMessage(state?.error),
+          attempt: instance && state ? this.projectCurrentAttempt(instance.id, n.id, state.attemptId?.trim() || state.nodeExecutionId?.trim()) : undefined,
+          deliveryReceipt: hasPlatformDelivery && n.id === "delivery" && n.type === "role" && state?.status === "completed" ? state.output ?? null : null,
           activeMs: active?.activeMs ?? 0, activeSinceAt: active?.activeSinceAt ?? null, parallelBranchIndex, isBranchStart };
       }),
       todos: instance ? orderedStages.flatMap(({ node }) => {
@@ -235,8 +247,9 @@ export class ChatWorkflowService {
           branches: instance.workflowSnapshot.edges.filter(e => e.sourceNodeId === node.id).map(e => ({ nodeId: e.targetNodeId, label: e.conditionBranch?.trim() || displayWorkflow.nodes.find(n => n.id === e.targetNodeId)?.label || e.targetNodeId })),
         }];
       }) : [],
-      artifacts: artifacts.map(a => ({ id: a.id, title: a.title, nodeId: a.nodeId, version: a.version, summary: a.manifest?.summary ?? "" })),
-      checks: instance ? Object.entries(instance.nodeStates).flatMap(([nodeId, state]) => (state.gateResults ?? []).map(g => ({ nodeId, criterion: g.criterionId, passed: g.passed, message: g.message }))) : [],
+      artifacts: artifacts.map(a => ({ id: a.id, title: a.title, nodeId: a.nodeId, version: a.version, summary: a.manifest?.summary ?? "",
+        attemptId: typeof a.metadata?.nodeAttemptId === "string" ? a.metadata.nodeAttemptId : null })),
+      checks,
       canAccept: Boolean(actorUserId && actorUserId === task.initiatorUserId),
       accepted: Boolean(resultVersion && task.acceptedResultVersion === resultVersion),
       updates: instance ? this.ctx.db.orchEvents.listByInstance(instance.id, { limit: 100, includePayload: false }).flatMap(event => {
@@ -249,6 +262,9 @@ export class ChatWorkflowService {
         const text = type === "orchestration.started" ? "工作流已启动"
           : type === "orchestration.completed" ? `执行已结束：${String(p.status ?? instance.status)}`
           : type === "orchestration.paused" ? "工作流已暂停"
+          : type === "orchestration.resumed" ? "工作流已恢复"
+          : type === "orchestration.nodeAttemptStarted" ? `${name}：开始执行`
+          : type === "orchestration.reworkRequested" ? `${name}：发起返工`
           : type === "orchestration.approvalRequested" ? `${name}：等待审核`
           : type === "orchestration.feedbackRequested" ? `${name}：需要补充或决定`
           : error ? `${name}：${error}`
@@ -256,8 +272,10 @@ export class ChatWorkflowService {
         return text ? [{ id: event.id, createdAt: event.createdAt, text, nodeId, ...(error ? { error } : {}) }] : [];
       }) : [],
       acceptance: task.acceptanceCriteria.map((text, index) => {
-        const checks = instance ? Object.values(instance.nodeStates).flatMap(s => s.gateResults ?? []).filter(g => g.criterionId === `acceptance-${index + 1}`) : [];
-        return { text, status: checks.length ? checks.every(g => g.passed) ? "passed" as const : "failed" as const : "unverified" as const, evidence: checks.map(g => g.message).join("；") };
+        const matching = checks.filter(check => check.criterion === `acceptance-${index + 1}`);
+        const status = matching.some(check => check.passed === false) ? "failed"
+          : matching.some(check => check.passed === true) ? "passed" : "unverified";
+        return { text, status, evidence: matching.map(check => check.message).filter(Boolean).join("；") };
       }),
     };
   }
@@ -290,6 +308,23 @@ export class ChatWorkflowService {
       this.repo.create(task);
     })();
     return this.view(task, input.actorUserId);
+  }
+
+  /** 返回当前执行的消息边界，返工尚未绑定新轮次时不读取旧子会话。 */
+  private projectCurrentAttempt(instanceId: OrchestrationId, nodeId: string, attemptId?: string | null): ChatWorkflowView["stages"][number]["attempt"] {
+    if (!attemptId) return undefined;
+    const attempt = this.ctx.db.orchNodeAttempts.get(attemptId);
+    if (!attempt || attempt.instanceId !== instanceId || attempt.nodeId !== nodeId || attempt.invalidatedAt != null) return undefined;
+    const threadId = attempt.threadId as ThreadId | null;
+    const turnIds = new Set<string>();
+    if (threadId) {
+      const snapshots = this.ctx.db.orchPromptSnapshots.listByNode(instanceId, nodeId, { attemptNo: attempt.attemptNo, includeContent: false });
+      for (const snapshot of snapshots) {
+        if (snapshot.threadId === threadId && snapshot.turnId) turnIds.add(snapshot.turnId);
+      }
+      if (attempt.turnId) turnIds.add(attempt.turnId);
+    }
+    return { id: attempt.id, number: attempt.attemptNo, startedAt: attempt.createdAt, threadId, turnIds: [...turnIds] };
   }
 
   /** 保存当前有效分支上的返工预览，由用户确认后执行。 */
@@ -354,7 +389,7 @@ export class ChatWorkflowService {
 
   /**
    * 按 workflowId 直接创建推荐任务（Super Agent 显式启动）。
-   * 只落 task；随后由 action(start) 经 prepareStart 生成需求与提案。
+   * 直启只有目标和上下文；随后由 prepareStart 生成需求与提案，验收条件由需求节点澄清。
    */
   prepareDirectStart(
     workspaceId: string,
@@ -377,7 +412,6 @@ export class ChatWorkflowService {
     if (!goal) throw chatWorkflowError("CHAT_WORKFLOW_INPUT_REQUIRED", "请先输入本次要完成的需求", 400);
     if (goal.length + context.length > 32000) throw chatWorkflowError("CHAT_WORKFLOW_INPUT_LIMIT", "需求上下文过长，请先整理摘要", 400);
     this.assertThreadAvailable(threadId);
-    const description = String(asset.workflow.definition.description ?? "").trim();
     const now = Date.now();
     // 需求标题取用户输入的需求文本，避免用工作流名称充当主题目录名。
     const title = normalizeTaskIntakeTitle(goal);
@@ -387,7 +421,7 @@ export class ChatWorkflowService {
       const task: ChatWorkflowTask = {
         id: crypto.randomUUID(), workspaceId, threadId, sourceTurnId: latestTurn?.turn_id ?? "",
         initiatorUserId: actorUserId, ...(requestId ? { requestId } : {}), version: 1, state: "recommended", title, goal,
-        context, rationale: "", acceptanceCriteria: description ? [description] : [],
+        context, rationale: "", acceptanceCriteria: [],
         workflow: asset.workflow.definition, assetHash: chatWorkflowHash(asset),
         proposalId: null, intakeId: null, instanceId: null, acceptedResultVersion: null, acceptedBy: null, acceptedAt: null, rework: null, createdAt: now, updatedAt: now,
       };
@@ -540,7 +574,9 @@ export class ChatWorkflowService {
       const body = { ...runtimeContext, workspaceId: task.workspaceId, instanceId, actorUserId };
       switch (input.action) {
         case "start": {
-          await this.withDatabase(input.requestId, () => this.ctx.db.orchProposals.confirm(task.proposalId as any));
+          await this.withDatabase(input.requestId, () => captureHandlerResponse(this.ctx, handleOrchProposalsConfirm, {
+            ...body, proposalId: task.proposalId,
+          }).read());
           // 会话启动的流程沿用当前会话的引擎/模型/思考强度，不回落角色自身配置。
           const sessionExecution = await this.chatSessionExecutionOverride(task, input.requestId);
           const result = await invokeHandler(this.ctx, handleOrchInstancesStart, {
@@ -660,14 +696,23 @@ export class ChatWorkflowService {
 }
 
 type Handler = (ctx: ApiHandlerContext, req: ApiRequestMessage) => void | Promise<void>;
-async function invokeHandler(ctx: ApiHandlerContext, handler: Handler, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+/** 记录内部 Handler 的响应，允许同步 Handler 在数据库写入许可内完成。 */
+function captureHandlerResponse(ctx: ApiHandlerContext, handler: Handler, body: Record<string, unknown>) {
   let response: { status: number; body: Record<string, unknown> } | null = null;
   const id = crypto.randomUUID();
-  await handler({ ...ctx, send: message => {
+  const completion = handler({ ...ctx, send: message => {
     if (message.t === "api.res" && message.id === id) response = { status: message.status, body: message.body as Record<string, unknown> };
     else ctx.send(message);
   } }, { id, method: "orch.chat.internal", path: "/orch/chat/internal", body } as ApiRequestMessage);
-  const result = response as { status: number; body: Record<string, unknown> } | null;
-  if (!result || result.status >= 400 || result.body.ok !== true) throw chatWorkflowError(String(result?.body.code ?? "CHAT_WORKFLOW_EXECUTION_FAILED"), String(result?.body.message ?? "工作流操作未返回结果"), result?.status ?? 500);
-  return result.body;
+  return { completion, read: () => {
+    if (!response || response.status >= 400 || response.body.ok !== true) throw chatWorkflowError(String(response?.body.code ?? "CHAT_WORKFLOW_EXECUTION_FAILED"), String(response?.body.message ?? "工作流操作未返回结果"), response?.status ?? 500);
+    return response.body;
+  } };
+}
+
+/** 等待内部异步操作结束后读取响应并传播失败。 */
+async function invokeHandler(ctx: ApiHandlerContext, handler: Handler, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const response = captureHandlerResponse(ctx, handler, body);
+  await response.completion;
+  return response.read();
 }

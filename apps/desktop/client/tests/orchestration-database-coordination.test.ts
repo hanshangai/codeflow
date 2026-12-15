@@ -6,6 +6,7 @@ import crypto from "node:crypto";
 import test from "node:test";
 import { openClientDb } from "../src/db/clientDb.js";
 import { OrchestrationEngine } from "../src/orchestration/orchestrationEngine.js";
+import { buildLegacyBuiltinAssetId } from "../src/orchestration/assetBundleService.js";
 import { ManagedServiceRuntime } from "../src/orchestration/managedServiceRuntime.js";
 import { RequirementAnalysisService } from "../src/orchestration/requirementAnalysisService.js";
 import { AiGateEvaluationService } from "../src/orchestration/aiGateEvaluationService.js";
@@ -65,6 +66,37 @@ function fixture(t: test.TestContext, roleNode = false, sourceThreadId?: string)
   t.after(async () => { app.configureLegacyAccessGuard(null); await engine.stopAndDrain(); app.close(); resetEngineModelCatalogRuntimeForTest(); fs.rmSync(root, { recursive: true, force: true }); });
   return { app, db, engine, instance, root, withLegacyDatabase, sessions, conversations, sends: () => sends };
 }
+
+test("研发流程的 E2E 必须逐项提交已登记的阻断验收证据才能继续", t => {
+  const { engine, instance } = fixture(t, true);
+  const { workflowSnapshot, intakeSnapshot } = instance;
+  workflowSnapshot.kind = "builtin";
+  workflowSnapshot.version = 84;
+  workflowSnapshot.id = buildLegacyBuiltinAssetId({ bundleId: "codeflow-default-assets", workspaceId: instance.workspaceId,
+    assetType: "workflow", sourceId: "workflow.development.unified" }) as typeof workflowSnapshot.id;
+  intakeSnapshot.acceptanceCriteria = [
+    { id: "AC-01", text: "可以保存设置", blocking: true },
+    { id: "AC-02", text: "检查辅助提示", blocking: false },
+  ];
+  const node = { ...workflowSnapshot.nodes[1]!, id: "test" };
+  const role = instance.assetRuntimeSnapshot!.roles.role!.definition;
+  const validate = (checks: Parameters<typeof engine.validateFinalAnswerSemantics>[3]["acceptanceChecks"], askHuman = false) =>
+    engine["validateFinalAnswerSemantics"](instance, node, role, {
+      review: { verdict: askHuman ? "partial" : "pass", summary: "验收" },
+      control: { nextAction: askHuman ? "ask_human" : "continue" },
+      answer: { mode: "text", text: "验收结果" },
+      acceptanceChecks: checks,
+      ...(askHuman ? { humanInput: { summary: "请补充测试账号" } } : {}),
+    });
+  const check = { criterionId: "AC-01", label: "可以保存设置", blocking: false, verdict: "pass", evidence: "保存后重新打开，设置已保留" } as const;
+  assert.throws(() => validate(null), /AC-01/u);
+  assert.throws(() => validate([{ ...check, verdict: "not_evaluated" }]), /AC-01/u);
+  assert.throws(() => validate([{ ...check, evidence: null }]), /AC-01/u);
+  assert.doesNotThrow(() => validate([check]));
+  assert.doesNotThrow(() => validate(null, true));
+  intakeSnapshot.acceptanceCriteria = null;
+  assert.doesNotThrow(() => validate(null));
+});
 
 test("编排start与DAG完成阶段在低层guard启用时逐段写入", async t => {
   const f = fixture(t);

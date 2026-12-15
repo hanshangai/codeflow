@@ -9510,6 +9510,19 @@ export class OrchestrationEngine {
       throw new Error(withSubmitNodeResultExample("存在阻断性验收未通过项，control.nextAction 不能是 continue", SUBMIT_NODE_RESULT_REWORK_EXAMPLE));
     }
 
+    if (node.id === "test" && finalAnswer.control.nextAction === "continue"
+      && instance.workflowSnapshot.version >= 84 && isUnifiedDevelopmentWorkflow(instance.workflowSnapshot)) {
+      const verifiedIds = new Set((finalAnswer.acceptanceChecks ?? [])
+        .filter((check) => check.verdict === "pass" && check.evidence?.trim())
+        .map((check) => check.criterionId));
+      const unverified = (instance.intakeSnapshot.acceptanceCriteria ?? [])
+        .filter((criterion) => criterion.blocking && !verifiedIds.has(criterion.id));
+      if (unverified.length) {
+        const ids = unverified.map((criterion) => criterion.id).join("、");
+        throw new Error(withSubmitNodeResultExample(`E2E 继续前须逐项填写阻断验收的 criterionId、通过结果和实际证据：${ids}`, SUBMIT_NODE_RESULT_ACCEPTANCE_EXAMPLE));
+      }
+    }
+
     this.validateUiPrototypeDeliveryMode(instance, finalAnswer, primaryKind ?? this.resolveOutputArtifactSpec(node, role).kind);
   }
 

@@ -1,3 +1,4 @@
+import type { ThreadId } from "./ids.js";
 import type { FeedbackAction, NodeExecutionStatus, OrchestrationStatus, WorkflowNodeType, WorkflowRuntimeDefinition } from "./orchestration.js";
 
 /** 会话入口的用户决定与编排运行事实分开保存。 */
@@ -54,10 +55,13 @@ export type ChatWorkflowView = {
    */
   stages: Array<{ nodeId: string; nodeType: WorkflowNodeType; label: string; status: NodeExecutionStatus; error: string | null;
     activeMs?: number; activeSinceAt?: number | null;
+    /** 只投影当前执行轮次及已绑定的可见消息轮次。 */
+    attempt?: { id: string; number: number; startedAt: number; threadId: ThreadId | null; turnIds: string[] };
+    deliveryReceipt?: string | null;
     parallelBranchIndex?: number | null; isBranchStart?: boolean }>;
   todos: ChatWorkflowTodo[];
-  artifacts: Array<{ id: string; title: string; nodeId: string; version: number; summary: string }>;
-  checks: Array<{ nodeId: string; criterion: string; passed: boolean; message: string }>;
+  artifacts: Array<{ id: string; title: string; nodeId: string; version: number; summary: string; attemptId?: string | null }>;
+  checks: Array<{ nodeId: string; criterion: string | null; label?: string; passed: boolean | null; message: string }>;
   canAccept: boolean;
   accepted: boolean;
   updates: Array<{ id: string; createdAt: number; text: string; nodeId?: string | null; error?: string }>;

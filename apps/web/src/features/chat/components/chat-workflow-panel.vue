@@ -18,6 +18,7 @@ import { usePresenceStore } from "../../../store/presence";
 import { useConfigStore } from "../../../store/config";
 import { createApiResultError, isCancelledRequestError } from "../../../api/request";
 import { chatWorkflowPollDelay } from "../chatWorkflowPolling";
+import SuperAgentRoleConversation from "./super-agent-role-conversation.vue";
 import ArtifactFilePreview from "../../orchestration/components/artifact-file-preview.vue";
 import NodeExecutionDetail from "../../orchestration/components/node-execution-detail.vue";
 import { buildArtifactPresentation, type ArtifactPresentationFile } from "../../orchestration/components/artifact-preview-utils";
@@ -30,7 +31,7 @@ import { createBrowserUuid } from "../../../utils/browserUuid";
 import { filterSuperAgentRoleDetails, resolveSuperAgentFailures } from "../../composer/super-agent-float";
 
 const props = defineProps<{ workspaceId: WorkspaceId; threadId: ThreadId; readOnly?: boolean; replyRunning?: boolean; focusedTaskId?: string | null; focusedRoleId?: string | null; detailOnly?: boolean; compact?: boolean }>();
-const emit = defineEmits<{ "return-to-chat": [] }>();
+const emit = defineEmits<{ "return-to-chat": [target?: { taskId: string; nodeId: string }] }>();
 const { ctx } = useApiContext();
 const orch = useOrchestrationStore();
 const analysis = useRequirementAnalysisStore();
@@ -41,6 +42,19 @@ const router = useRouter();
 const emptySnapshot: ChatWorkflowSnapshot = { recommendationEnabled: false, tasks: [] };
 const snapshot = computed(() => chat.chatWorkflowSnapshotByThreadId[String(props.threadId)] ?? emptySnapshot);
 const busy = ref(false);
+const panelRoot = ref<HTMLElement | null>(null);
+const spotlight = ref<{ taskId: string; nodeId: string } | null>(null);
+
+/** 聚焦来自角色抽屉的精确待办，避免在并行节点中定位到其他任务。 */
+async function focusTodo(target: { taskId: string; nodeId: string }) {
+  spotlight.value = target;
+  await nextTick();
+  const todo = Array.from(panelRoot.value?.querySelectorAll<HTMLElement>("[data-workflow-todo]") ?? []).find(el =>
+    el.dataset.workflowTask === target.taskId && el.dataset.workflowTodo === target.nodeId);
+  todo?.focus({ preventScroll: true });
+  todo?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+}
+defineExpose({ focusTodo });
 const error = ref("");
 const feedback = ref<Record<string, string>>({});
 const branches = ref<Record<string, string>>({});
@@ -81,7 +95,10 @@ const tasks = computed(() => snapshot.value.tasks.filter(v => v.task.state === "
 const hiddenTaskIds = computed(() => hiddenWorkflowTaskIds(props.threadId));
 /** 回复期间隐藏卡片；结束后从已加载快照中过滤本机隐藏的卡片。 */
 const visibleTasks = computed(() => {
-  if (props.replyRunning && !props.detailOnly) return [];
+  if (props.replyRunning && !props.detailOnly) {
+    return props.compact && spotlight.value ? tasks.value.filter(view => view.task.id === spotlight.value?.taskId
+      && view.todos.some(todo => todo.nodeId === spotlight.value?.nodeId)) : [];
+  }
   // 主会话只显示用户可以处理的待办。历史隐藏设置不影响这些操作。
   if (props.compact) return tasks.value.filter(view => view.todos.length || view.task.rework
     || (view.status === "completed" && !view.accepted && view.canAccept));
@@ -90,6 +107,61 @@ const visibleTasks = computed(() => {
 });
 const roleDetailsByTask = computed(() => new Map(visibleTasks.value.map(view => [view.task.id, filterSuperAgentRoleDetails(view, props.focusedRoleId)])));
 /** 角色详情只在该角色有待办时引导用户回主会话处理。 */
+const roleTab = ref("conversation");
+const selectedRoleNodeId = ref<string>();
+const roleView = computed(() => props.focusedRoleId ? visibleTasks.value[0] : undefined);
+const roleStages = computed(() => roleView.value ? stageItems(roleView.value) : []);
+/** 兼容同一角色参与多个节点的旧流程，优先定位正在运行或最近执行的节点。 */
+const roleStage = computed(() => {
+  const stages = roleStages.value;
+  const recent = stages.filter(stage => stage.attempt)
+    .sort((a, b) => (b.attempt?.startedAt ?? 0) - (a.attempt?.startedAt ?? 0));
+  return stages.find(stage => stage.nodeId === selectedRoleNodeId.value)
+    ?? recent.find(stage => stage.tone === "running")
+    ?? stages.find(stage => stage.tone === "running")
+    ?? recent[0]
+    ?? stages.findLast(stage => stage.tone !== "idle")
+    ?? stages[0];
+});
+watch([() => props.focusedRoleId, () => props.focusedTaskId], () => {
+  roleTab.value = "conversation";
+  selectedRoleNodeId.value = undefined;
+});
+const roleTodo = computed(() => {
+  const nodeId = roleStage.value?.nodeId;
+  const view = roleView.value;
+  const deliveryAuthorization = nodeId === "delivery" && view?.task.workflow.edges.some(edge =>
+    edge.sourceNodeId === "delivery-authorization" && edge.targetNodeId === nodeId);
+  return view?.todos.find(todo => todo.nodeId === nodeId)
+    ?? (deliveryAuthorization ? view?.todos.find(todo => todo.nodeId === "delivery-authorization") : undefined);
+});
+const roleArtifacts = computed(() => {
+  const stage = roleStage.value;
+  if (!stage) return [];
+  return latestArtifacts((roleView.value?.artifacts ?? []).filter(artifact => artifact.nodeId === stage.nodeId
+    && (stage.attempt ? artifact.attemptId === stage.attempt.id : !artifact.attemptId && stage.status === "completed")));
+});
+const roleChecks = computed(() => (roleView.value?.checks ?? []).filter(check => check.nodeId === roleStage.value?.nodeId));
+
+/** 显示门禁和验收结论，保留尚未验证的状态。 */
+function checkStatusLabel(passed: boolean | null): string {
+  if (passed === null) return "未验证";
+  return passed ? "通过" : "未通过";
+}
+const roleUpdates = computed(() => {
+  const stage = roleStage.value;
+  if (!stage || (!stage.attempt && stage.tone === "idle")) return [];
+  return (roleView.value?.updates ?? []).filter(event =>
+    (event.nodeId === stage.nodeId || (stage.attempt && !event.nodeId && !event.error))
+    && (!stage.attempt || event.createdAt >= stage.attempt.startedAt)).sort((a, b) => a.createdAt - b.createdAt);
+});
+const roleEmptyText = computed(() => {
+  if (roleStage.value?.deliveryReceipt) return "该节点由平台执行，交付回执见「成果与验证」。";
+  if (roleStage.value?.tone === "running") return "正在等待本轮执行消息";
+  if (roleStage.value?.status === "skipped") return "本次运行已跳过该节点";
+  if (roleStage.value?.tone === "idle") return "节点尚未启动";
+  return "本轮暂无执行对话";
+});
 const hasDrawerTodo = computed(() => props.detailOnly && visibleTasks.value.some(view => {
   if (!props.focusedRoleId) return view.todos.length > 0;
   const stages = roleDetailsByTask.value.get(view.task.id)?.stages ?? [];
@@ -591,8 +663,60 @@ async function prepareRework() {
 </script>
 
 <template>
-  <a-empty v-if="props.detailOnly && !visibleTasks.length" description="尚无该角色的执行记录" />
-  <section v-if="visibleTasks.length || visibleFailures.length || error" class="chat-workflow" aria-label="会话工作流">
+  <div v-if="props.focusedRoleId" class="role-run">
+    <header v-if="roleStage && roleView" class="role-run__summary">
+      <div class="role-run__task" :title="roleView.task.title">{{ roleView.task.title }}</div>
+      <div class="role-run__heading">
+        <a-select v-if="roleStages.length > 1" :value="roleStage.nodeId" aria-label="执行节点"
+          :options="roleStages.map(stage => ({ value: stage.nodeId, label: stage.label }))" @update:value="selectedRoleNodeId = String($event)" />
+        <strong v-else>{{ roleStage.label }}</strong>
+        <a-tag :bordered="false" :color="({ running: 'processing', attention: 'warning', failed: 'error', done: 'success' } as Record<string, string>)[roleStage.tone]">{{ roleTodo ? statusLabels[roleTodo.status] : roleStage.statusText }}</a-tag>
+      </div>
+      <div v-if="roleStage.attempt || activeDurationText(roleStage)" class="role-run__meta">
+        <span v-if="roleStage.attempt">第 {{ roleStage.attempt.number }} 轮</span>
+        <span v-if="activeDurationText(roleStage)">{{ activeDurationText(roleStage) }}</span>
+      </div>
+      <a-alert v-if="roleStage.error && roleStage.tone === 'failed'" type="error" show-icon message="执行失败" :description="roleStage.error" />
+      <a-alert v-if="roleTodo" type="warning" show-icon :message="roleTodo.label" :description="roleTodo.question">
+        <template #action><a-button size="small" @click="emit('return-to-chat', { taskId: roleView.task.id, nodeId: roleTodo.nodeId })">去主会话处理</a-button></template>
+      </a-alert>
+    </header>
+    <a-alert v-if="error" class="role-run__error" type="error" show-icon :message="error">
+      <template #action><a-button size="small" @click="poll(generation)">重试</a-button></template>
+    </a-alert>
+    <template v-if="roleStage">
+      <a-tabs v-model:active-key="roleTab" class="role-run__tabs" size="small" :tab-bar-gutter="24" :tab-bar-style="{ marginBottom: 0 }">
+        <a-tab-pane key="conversation" tab="执行对话" />
+        <a-tab-pane key="results" :tab="roleArtifacts.length ? '成果与验证 (' + roleArtifacts.length + ')' : '成果与验证'" />
+        <a-tab-pane key="timeline" tab="运行记录" />
+      </a-tabs>
+      <SuperAgentRoleConversation v-if="roleTab === 'conversation'" :key="roleStage.nodeId"
+        :workspace-id="workspaceId" :attempt="roleStage.attempt" :running="roleStage.tone === 'running'" :empty-text="roleEmptyText" />
+      <div v-else class="role-run__content">
+        <template v-if="roleTab === 'results'">
+          <a-alert v-if="roleStage.deliveryReceipt" type="success" show-icon message="本地交付回执" :description="roleStage.deliveryReceipt" />
+          <div v-for="artifact in roleArtifacts" :key="artifact.id" class="role-run__result">
+            <button type="button" class="role-run__file" @click="openArtifact(artifact.id, artifact.title)"><FileText :size="17" /><strong>{{ artifact.title }}</strong><span>版本 {{ artifact.version }}</span><ExternalLink :size="14" /></button>
+            <p v-if="artifact.summary">{{ artifact.summary }}</p>
+          </div>
+          <div v-for="(check, index) in roleChecks" :key="`${check.criterion}:${index}`" class="role-run__result">
+            <a-tag :bordered="false" :color="check.passed === null ? undefined : check.passed ? 'success' : 'error'">{{ checkStatusLabel(check.passed) }}</a-tag>
+            <strong>{{ check.label || check.criterion }}</strong><p v-if="check.message">{{ check.message }}</p>
+          </div>
+          <a-empty v-if="!roleArtifacts.length && !roleChecks.length && !roleStage.deliveryReceipt" description="本轮暂无成果和验证结果" />
+        </template>
+        <a-timeline v-else-if="roleUpdates.length">
+          <a-timeline-item v-for="event in roleUpdates" :key="event.id" :color="event.error ? 'red' : 'gray'">
+            <time>{{ new Date(event.createdAt).toLocaleTimeString() }}</time><p>{{ event.text }}</p>
+          </a-timeline-item>
+        </a-timeline>
+        <a-empty v-else description="本轮暂无运行记录" />
+      </div>
+    </template>
+    <a-empty v-else-if="!error" class="role-run__empty" description="该角色尚无执行记录" />
+  </div>
+  <section v-if="props.focusedRoleId || visibleTasks.length || visibleFailures.length || error" ref="panelRoot" :class="{ 'chat-workflow': !props.focusedRoleId }" :aria-label="props.focusedRoleId ? undefined : '会话工作流'">
+    <template v-if="!props.focusedRoleId">
     <a-alert v-if="error" type="warning" :message="error" show-icon />
     <a-button v-if="hasDrawerTodo" size="small" type="link" @click="emit('return-to-chat')">
       返回主会话处理
@@ -626,7 +750,8 @@ async function prepareRework() {
           <a-button v-else-if="!props.focusedRoleId && isActive(view)" size="small" :disabled="readOnly || busy || replyRunning" @click="action(view, 'pause')" data-analytics-event="chat_workflow_panel_action_pause"><Pause :size="14" />暂停流程</a-button>
           <a-popconfirm v-if="!props.focusedRoleId && isActive(view)" title="终止此工作流？已产生的结果将保留。" @confirm="action(view, 'cancel')"><a-button size="small" danger :disabled="readOnly || busy || replyRunning" data-analytics-event="chat_workflow_panel_action_cancel"><Square :size="14" />终止流程</a-button></a-popconfirm>
         </div>
-        <div v-for="todo in props.detailOnly ? [] : view.todos" :key="`${todo.nodeId}:${todo.version}`" class="chat-workflow__todo">
+        <div v-for="todo in props.detailOnly ? [] : view.todos" :key="`${todo.nodeId}:${todo.version}`" class="chat-workflow__todo"
+          :data-workflow-task="view.task.id" :data-workflow-todo="todo.nodeId" tabindex="-1">
           <strong>{{ todo.label }} · {{ statusLabels[todo.status] }}</strong><p>{{ todo.question }}</p><pre v-if="todo.summary">{{ todo.summary }}</pre>
           <template v-if="isComposerInput(view, todo)">
             <p class="chat-workflow__todo-hint">请在下方会话框输入补充说明并发送</p>
@@ -645,14 +770,20 @@ async function prepareRework() {
         </div>
         <template v-if="!props.focusedRoleId && (!props.compact && ['completed', 'failed', 'cancelled'].includes(view.status ?? '')
           || props.compact && view.status === 'completed' && !view.accepted && view.canAccept)">
-          <ul><li v-for="criterion in view.acceptance" :key="criterion.text">{{ criterion.status === 'passed' ? '通过' : criterion.status === 'failed' ? '未通过' : '未验证' }}：{{ criterion.text }}<span v-if="criterion.evidence"> · {{ criterion.evidence }}</span></li></ul>
+          <ul v-if="view.acceptance.length"><li v-for="criterion in view.acceptance" :key="criterion.text">{{ criterion.status === 'passed' ? '通过' : criterion.status === 'failed' ? '未通过' : '未验证' }}：{{ criterion.text }}<span v-if="criterion.evidence"> · {{ criterion.evidence }}</span></li></ul>
+          <ul v-else-if="props.compact && view.checks.some(check => check.label)">
+            <li v-for="(check, index) in view.checks.filter(check => check.label)" :key="`${check.nodeId}:${index}`">
+              {{ checkStatusLabel(check.passed) }}：{{ check.label }}<span v-if="check.message"> · {{ check.message }}</span>
+            </li>
+          </ul>
           <div class="chat-workflow__actions"><a-button v-if="view.status === 'completed' && !view.accepted" type="primary" :disabled="readOnly || busy || replyRunning || !view.canAccept" @click="action(view, 'accept')" data-analytics-event="chat_workflow_panel_action_accept"><Check :size="14" />最终验收通过</a-button><a-button :disabled="readOnly || busy" @click="startRework(view)" data-analytics-event="chat_workflow_panel_start_rework"><RotateCcw :size="14" />提出修改</a-button></div>
         </template>
         <div v-if="!props.detailOnly && view.task.rework" class="chat-workflow__todo"><strong>待确认返工</strong><p>{{ view.task.rework.reason }}</p><p>影响阶段：{{ view.task.rework.affectedNodeIds.map(id => view.stages.find(s => s.nodeId === id)?.label ?? id).join(' / ') }}</p><a-button :disabled="readOnly || busy || view.resultVersion !== view.task.rework.resultVersion" @click="action(view, 'confirm_rework')" data-analytics-event="chat_workflow_panel_action_confirm_rework"><RotateCcw :size="14" />确认返工</a-button></div>
-        <ul v-if="!props.compact && roleDetailsByTask.get(view.task.id)?.checks.length"><li v-for="check in roleDetailsByTask.get(view.task.id)?.checks" :key="`${check.nodeId}:${check.criterion}`">{{ check.passed ? "通过" : "未通过" }}：{{ check.message || check.criterion }}</li></ul>
+        <ul v-if="!props.compact && roleDetailsByTask.get(view.task.id)?.checks.length"><li v-for="(check, index) in roleDetailsByTask.get(view.task.id)?.checks" :key="`${check.nodeId}:${check.criterion}:${index}`">{{ checkStatusLabel(check.passed) }}：{{ check.message || check.label || check.criterion }}</li></ul>
         <details v-if="!props.compact && roleDetailsByTask.get(view.task.id)?.updates.length" class="chat-workflow__history" :open="props.detailOnly || undefined"><summary>执行记录</summary><div v-for="update in roleDetailsByTask.get(view.task.id)?.updates" :key="update.id"><time>{{ new Date(update.createdAt).toLocaleTimeString() }}</time> {{ update.text }}</div></details>
       </template>
     </article>
+    </template>
     <a-modal :open="Boolean(reworkTask)" title="准备返工方案" ok-text="查看返工影响" :confirm-loading="busy" @ok="prepareRework" @cancel="reworkTask = null">
       <a-select v-model:value="reworkNode" class="chat-workflow__full" :options="reworkTask?.task.workflow.nodes.filter(n => n.type === 'role').map(n => ({ label: n.label, value: n.id }))" />
       <a-textarea v-model:value="reworkReason" :rows="4" placeholder="修改意见" class="chat-workflow__reason" />
@@ -732,6 +863,23 @@ async function prepareRework() {
 </template>
 
 <style scoped>
+.role-run { height: 100%; min-height: 0; display: flex; flex-direction: column; }
+.role-run__summary { display: grid; gap: 10px; flex: none; max-height: 48dvh; overflow: auto; padding: 16px 20px; background: var(--app-panel-bg); }
+.role-run__task, .role-run__meta, .role-run__file span, .role-run__content time { color: var(--app-muted); font-size: 12px; }
+.role-run__task { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.role-run__heading, .role-run__meta, .role-run__file { display: flex; align-items: center; gap: 10px; }
+.role-run__heading strong { font-size: 17px; }
+.role-run__error { margin: 12px 20px; }
+.role-run__tabs { padding: 0 20px; flex: none; }
+.role-run__content { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 12px 20px 20px; }
+.role-run__result { padding: 12px 0; border-bottom: 1px solid var(--app-border); overflow-wrap: anywhere; }
+.role-run__file { width: 100%; padding: 0; border: 0; background: transparent; color: inherit; text-align: left; cursor: pointer; }
+.role-run__file strong { flex: 1; }
+.role-run__file:hover { color: var(--app-accent); }
+.role-run__result p, .role-run__content p { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.role-run__empty { flex: 1; display: grid; place-content: center; }
+.chat-workflow__todo:focus { outline: 2px solid var(--app-accent); outline-offset: 2px; }
+
 /* 左缩进与消息内容列对齐：消息行是「头像 + 行内间距」再放内容，卡片没有头像，需要补同样的偏移。
    取值跟随 apps/web/src/styles/messages.css 的 .msg-row gap 与 .msg-avatar width，改动需同步。 */
 .chat-workflow { min-width: 0; margin: 12px 0 12px 38px; font-size: 13px; }

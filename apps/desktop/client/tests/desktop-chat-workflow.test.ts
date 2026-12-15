@@ -14,6 +14,7 @@ import { handleOrchInstancesPause, handleOrchInstancesResume, handleOrchInstance
   handleOrchInstancesRerunFromNode, handleOrchNodesStart, handleOrchNodesCancel, handleOrchNodesSkip,
   handleOrchIntakesDelete, handleOrchKnowledgeBundlesDelete, handleOrchArtifactRevise } from "../src/app/handlers/orchestrationHandlers.ts";
 import { createLocalEventPersistence } from "../src/runtime/localEventPersistence.ts";
+import { buildLegacyBuiltinAssetId } from "../src/orchestration/assetBundleService.ts";
 
 const workspaceId = "desktop:project" as WorkspaceId;
 const threadId = "desktop-workflow" as ThreadId;
@@ -31,7 +32,7 @@ function fixture(t: test.TestContext) {
   const asset = {
     authorityMode: "legacy",
     workflow: { assetId: "local-workflow", assetType: "workflow", source: { authorityMode: "legacy", createdAt: 1, updatedAt: 1 }, definition: {
-      id: "local-workflow", workspaceId, name: "本机流程", description: "", family: "feature-dev", version: 1,
+      id: "local-workflow", workspaceId, name: "本机流程", description: "这是流程简介，不是验收条件", family: "feature-dev", version: 1,
       nodes: [{ id: "start", type: "start", label: "开始", position: { x: 0, y: 0 } }, { id: "dev", type: "role", roleId: "developer", label: "开发", position: { x: 0, y: 50 } }, { id: "end", type: "end", label: "结束", position: { x: 0, y: 100 } }],
       edges: [{ id: "edge", sourceNodeId: "start", targetNodeId: "dev", dataMappings: [] }, { id: "edge-end", sourceNodeId: "dev", targetNodeId: "end", dataMappings: [] }],
     } }, roles: { developer: { assetId: "developer", assetType: "role", source: { authorityMode: "legacy", createdAt: 1, updatedAt: 1 }, definition: {
@@ -90,6 +91,71 @@ function fixture(t: test.TestContext) {
     },
   };
 }
+
+test("会话摘要不会把返工前的子会话轮次交给角色面板", async t => {
+  const h = fixture(t);
+  h.recommend();
+  const started = await h.request("orch.chat.natural", { text: "确认启动工作流", requestId: "start-attempt-view" });
+  assert.equal(started.status, 200, JSON.stringify(started.body));
+  const instanceId = (started.body.view as ChatWorkflowView).task.instanceId as never;
+  const child = "reused-role-thread" as ThreadId;
+  h.db.threads.create({ id: child, workspaceId, engine: "codex", title: "角色执行" });
+  const old = h.db.orchNodeAttempts.begin({ instanceId, nodeId: "dev" });
+  h.db.orchNodeAttempts.bindExecution(old.id, child, "turn-old");
+  const latest = h.db.orchNodeAttempts.begin({ instanceId, nodeId: "dev" });
+  const base = h.db.orchInstances.get(instanceId)!.nodeStates;
+  const read = async () => {
+    const response = await h.request("orch.chat.get", {});
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    return (response.body.tasks[0] as ChatWorkflowView).stages.find(stage => stage.nodeId === "dev")?.attempt;
+  };
+  h.db.orchInstances.updateNodeStates(instanceId, { ...base, dev: { ...base.dev!, nodeExecutionId: old.id, attemptId: latest.id, threadId: child } });
+  assert.deepEqual(await read(), { id: latest.id, number: 2, startedAt: latest.createdAt, threadId: null, turnIds: [] });
+  h.db.orchNodeAttempts.bindExecution(latest.id, child, "turn-new");
+  assert.deepEqual(await read(), { id: latest.id, number: 2, startedAt: latest.createdAt, threadId: child, turnIds: ["turn-new"] });
+});
+
+test("角色验收结论和证据出现在节点详情与主会话验收摘要", async t => {
+  const h = fixture(t);
+  h.recommend();
+  const started = await h.request("orch.chat.natural", { text: "确认启动工作流", requestId: "start-acceptance-view" });
+  assert.equal(started.status, 200, JSON.stringify(started.body));
+  const instanceId = (started.body.view as ChatWorkflowView).task.instanceId as never;
+  const states = h.db.orchInstances.get(instanceId)!.nodeStates;
+  h.db.orchInstances.updateNodeStates(instanceId, { ...states, dev: { ...states.dev!, status: "completed", conclusion: {
+    nextAction: "continue", reviewVerdict: "pass", decidedBy: "model", decidedAt: 1,
+    acceptanceChecks: [
+      { criterionId: "acceptance-1", label: "确认后启动", verdict: "pass", blocking: true, evidence: "已观察到实例进入运行状态" },
+      { label: "可选环境", verdict: "not_evaluated", blocking: false },
+    ],
+  } } });
+  const response = await h.request("orch.chat.get", {});
+  assert.equal(response.status, 200, JSON.stringify(response.body));
+  const view = response.body.tasks[0] as ChatWorkflowView;
+  assert.deepEqual(view.checks.filter(check => check.nodeId === "dev"), [
+    { nodeId: "dev", criterion: "acceptance-1", label: "确认后启动", passed: true, message: "已观察到实例进入运行状态" },
+    { nodeId: "dev", criterion: null, label: "可选环境", passed: null, message: "" },
+  ]);
+  assert.deepEqual(view.acceptance, [{ text: "确认后启动", status: "passed", evidence: "已观察到实例进入运行状态" }]);
+});
+
+test("平台提交回执只属于内置交付节点", t => {
+  const h = fixture(t);
+  const { task } = h.recommend();
+  const delivery = { ...task.workflow.nodes.find(node => node.id === "dev")!, id: "delivery" };
+  const unifiedId = buildLegacyBuiltinAssetId({ bundleId: "codeflow-default-assets", workspaceId,
+    assetType: "workflow", sourceId: "workflow.development.unified" }) as typeof task.workflow.id;
+  for (const builtin of [false, true]) {
+    const workflow = { ...task.workflow, id: builtin ? unifiedId : task.workflow.id, kind: builtin ? "builtin" as const : "custom" as const,
+      version: 85, nodes: [delivery], edges: [] };
+    const instance = h.db.orchInstances.create({ workspaceId, workflowId: workflow.id, workflowSnapshot: workflow,
+      intakeSnapshot: { id: "delivery-test", workspaceId } as never });
+    const output = builtin ? "已创建本地提交 abc123" : "角色输出";
+    h.db.orchInstances.updateNodeStates(instance.id, { delivery: { ...instance.nodeStates.delivery!, status: "completed", output } });
+    const view = h.service.view({ ...task, workflow, instanceId: instance.id }, actorUserId);
+    assert.equal(view.stages[0]?.deliveryReceipt, builtin ? output : null);
+  }
+});
 
 test("会话工作流卡片读取、设置和准备在真实Writer短许可内完成", async t => {
   const h = fixture(t), recommended = h.recommend();
@@ -284,6 +350,8 @@ test("Server 转发的 Super Agent 直达启动由本机建卡并启动", async 
   const instances = h.db.orchInstances.listByWorkspace(workspaceId);
   assert.equal(instances.length, 1);
   assert.ok(result.body.view.task.instanceId);
+  assert.deepEqual(result.body.view.task.acceptanceCriteria, []);
+  assert.deepEqual(instances[0]!.intakeSnapshot.acceptanceCriteria ?? [], []);
   // 同一 requestId 重试复用已有任务，不再创建第二个实例。
   const retried = await h.request("orch.chat.action", {
     taskId: "", action: "start", expectedVersion: 0, workflowId: "local-workflow",

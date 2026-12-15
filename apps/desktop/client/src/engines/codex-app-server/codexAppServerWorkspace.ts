@@ -64,10 +64,15 @@ export type CodexProcessTreeTerminationOptions = {
   spawnProcess?: typeof spawn;
   timeoutMs?: number;
   stopGraceMs?: number;
+  /** 进程存活探针；测试注入替身，默认读取操作系统进程表。 */
+  isProcessAlive?: (pid: number) => boolean;
 };
 
 const PROCESS_TREE_TERMINATION_TIMEOUT_MS = 15_000;
 const TASKKILL_STOP_GRACE_MS = 1_000;
+/** taskkill 报告子进程已不存在后，等待根进程退出同步的最长复核预算。 */
+const BENIGN_ALREADY_EXITED_CONFIRM_TIMEOUT_MS = 500;
+const BENIGN_ALREADY_EXITED_CONFIRM_POLL_MS = 25;
 const CODEX_APP_SERVER_LATE_SETTLEMENT_TTL_MS = 10 * 60_000;
 
 export type CodexAppServerMessage = Record<string, unknown>;
@@ -1430,6 +1435,7 @@ export function terminateCodexProcessTree(
   const spawnProcess = options.spawnProcess ?? spawn;
   const timeoutMs = normalizePositiveTimeout(options.timeoutMs, PROCESS_TREE_TERMINATION_TIMEOUT_MS);
   const stopGraceMs = normalizePositiveTimeout(options.stopGraceMs, TASKKILL_STOP_GRACE_MS);
+  const probeProcessAlive = options.isProcessAlive ?? isProcessAlive;
 
   let resolveOutcome!: () => void;
   let rejectOutcome!: (error: Error) => void;
@@ -1447,6 +1453,8 @@ export function terminateCodexProcessTree(
   let stopGraceTimeout: NodeJS.Timeout | null = null;
   let helperLifecycleTimeout: NodeJS.Timeout | null = null;
   let helperExitFallbackTimeout: NodeJS.Timeout | null = null;
+  let benignConfirmPoll: NodeJS.Timeout | null = null;
+  let helperResultHandled = false;
   let timeoutFailure: Error | null = null;
   let helperError: Error | null = null;
   let helperExit: { code: number | null; signal: NodeJS.Signals | null } | null = null;
@@ -1467,6 +1475,7 @@ export function terminateCodexProcessTree(
     if (stopGraceTimeout) clearTimeout(stopGraceTimeout);
     if (helperLifecycleTimeout) clearTimeout(helperLifecycleTimeout);
     if (helperExitFallbackTimeout) clearTimeout(helperExitFallbackTimeout);
+    if (benignConfirmPoll) clearTimeout(benignConfirmPoll);
     resolveCompletion(result);
   };
 
@@ -1533,16 +1542,8 @@ export function terminateCodexProcessTree(
     stopGraceTimeout.unref?.();
   }, timeoutMs);
   terminationTimeout.unref?.();
-  /** 根据 helper 最终退出结果收口；零退出码是唯一整树成功证据。 */
-  const settleHelperResult = (code: number | null, signal: NodeJS.Signals | null) => {
-    if (timeoutFailure && !outcomeSettled) return;
-    // /T /F 的零退出码是完整进程树回收的权威结果，避免裸 PID 复用误判。
-    if (code === 0 && signal == null) {
-      settleOutcome();
-      settleCompletion({ status: "confirmed" });
-      return;
-    }
-    const output = readTerminationOutput(stderr, stdout);
+  /** 以 taskkill 最终输出和上下文收口失败。 */
+  const finalizeHelperFailure = (code: number | null, signal: NodeJS.Signals | null, output: string) => {
     const timeoutContext = timeoutFailure ? `${timeoutFailure.message}; ` : "";
     const helperContext = helperError ? `; helperError=${helperError.message}` : "";
     const failure = new Error(
@@ -1550,6 +1551,66 @@ export function terminateCodexProcessTree(
     );
     settleOutcome(failure);
     settleCompletion({ status: "failed", error: failure, helperExited: true });
+  };
+  /**
+   * 128 已退出竞态收口：根进程可能刚收到 TerminateProcess 尚未从进程表消失，短暂轮询确认；
+   * 根退出且列出的子进程均不存在才确认整树回收，超时或子进程仍存活仍按失败处理。
+   */
+  const confirmAlreadyExitedRace = (
+    code: number | null,
+    signal: NodeJS.Signals | null,
+    output: string,
+    failedPids: number[],
+  ) => {
+    const deadline = Date.now() + BENIGN_ALREADY_EXITED_CONFIRM_TIMEOUT_MS;
+    const check = () => {
+      benignConfirmPoll = null;
+      if (timeoutFailure) {
+        finalizeHelperFailure(code, signal, output);
+        return;
+      }
+      if (probeProcessAlive(pid)) {
+        if (Date.now() >= deadline) {
+          finalizeHelperFailure(code, signal, output);
+          return;
+        }
+        benignConfirmPoll = setTimeout(check, BENIGN_ALREADY_EXITED_CONFIRM_POLL_MS);
+        benignConfirmPoll.unref?.();
+        return;
+      }
+      if (failedPids.some(failedPid => probeProcessAlive(failedPid))) {
+        finalizeHelperFailure(code, signal, output);
+        return;
+      }
+      settleOutcome();
+      settleCompletion({ status: "confirmed" });
+    };
+    check();
+  };
+  /** 根据 helper 最终退出结果收口；零退出码主要证据，128 已退出竞态需存活性复核。 */
+  const settleHelperResult = (code: number | null, signal: NodeJS.Signals | null) => {
+    if (timeoutFailure && !outcomeSettled) return;
+    if (helperResultHandled) return;
+    // /T /F 的零退出码是完整进程树回收的权威结果，避免裸 PID 复用误判。
+    if (code === 0 && signal == null) {
+      helperResultHandled = true;
+      settleOutcome();
+      settleCompletion({ status: "confirmed" });
+      return;
+    }
+    const output = readTerminationOutput(stderr, stdout);
+    // 树内子进程可能在 taskkill 枚举后先行退出，taskkill 会以 128 报告“没有该任务的实例”；
+    // 仅在失败项全是已退出的非根进程时，再用根进程存活性复核是否整树已回收。
+    if (!timeoutFailure && !helperError && signal == null && code === 128) {
+      const failedPids = parseAlreadyExitedTaskkillFailure({ rootPid: pid, output });
+      if (failedPids) {
+        helperResultHandled = true;
+        confirmAlreadyExitedRace(code, signal, output, failedPids);
+        return;
+      }
+    }
+    helperResultHandled = true;
+    finalizeHelperFailure(code, signal, output);
   };
   taskkill.on("exit", (code, signal) => {
     helperExit = { code, signal };
@@ -1575,6 +1636,26 @@ function appendBoundedOutput(chunks: Buffer[], currentBytes: number, chunk: Buff
 /** 优先读取 stderr，并截断为可检索的单行终止上下文。 */
 function readTerminationOutput(stderr: Buffer[], stdout: Buffer[]): string {
   return Buffer.concat(stderr.length > 0 ? stderr : stdout).toString("utf8").trim().slice(0, 500);
+}
+
+const TASKKILL_ALREADY_EXITED_REASON_RE = /There is no running instance of the task|没有(?:该|此)任务的?(?:运行)?实例(?:运行)?/iu;
+
+/**
+ * 校验 taskkill /T /F 的失败输出是否全部是「进程已不存在」的非根进程错误。
+ * 全部匹配时返回失败项 PID 供存活复核；包含根进程或其他失败原因时返回 null。
+ */
+function parseAlreadyExitedTaskkillFailure(input: { rootPid: number; output: string }): number[] | null {
+  const blocks = input.output.split(/(?=(?:ERROR:|错误[:：]))/u).map(block => block.trim()).filter(Boolean);
+  if (!blocks.length) return null;
+  const failedPids: number[] = [];
+  for (const block of blocks) {
+    if (!TASKKILL_ALREADY_EXITED_REASON_RE.test(block)) return null;
+    const match = /PID\s*(\d+)/iu.exec(block);
+    const failedPid = Number(match?.[1] ?? 0);
+    if (!Number.isSafeInteger(failedPid) || failedPid <= 0 || failedPid === input.rootPid) return null;
+    failedPids.push(failedPid);
+  }
+  return failedPids.length ? failedPids : null;
 }
 
 /** 将可配置超时规范化为正整数毫秒。 */

@@ -32,7 +32,7 @@ test("内置 Agent 列表按统一研发流程排列", t => {
   handleOrchRolesList({ db: h.view, workspaces, send: (response: typeof responses[number]) => responses.push(response) } as unknown as ApiHandlerContext,
     { t: "api.req", id: "list", method: "orch.roles.list", path: "/orch/roles", body: { workspaceId: FIRST } });
   assert.deepEqual(responses[0]?.body.roles.map(role => role.name),
-    ["需求分析师", "UI/UX 设计师", "架构设计师", "软件工程师", "工程评审师", "测试工程师"]);
+    ["产品经理", "技术专家", "代码评审专家", "测试工程师", "交付专员"]);
 });
 
 /** 每例使用真实 SQLite 和独占包目录，避免读取日常数据。 */
@@ -383,6 +383,72 @@ test("default asset upgrade preserves old workflow contracts and running instanc
   service.installDesktopBuiltinAssets({ db: h.db, bundles: [next], workspaces });
   assert.equal(h.view.orchWorkflows.get(remapped.id)?.version, remapped.version);
 });
+
+for (const [bundleVersion, workflowVersion, retired] of [
+  [113, 79, ["role.requirement-analysis", "role.ui", "role.arc", "role.dev", "role.dev-review"]],
+  [115, 81, ["role.independent-reviewer"]],
+  [117, 83, ["role.technical-expert"]],
+  [113, 79, ["role.e2e"]],
+  [118, 84, ["role.technical-expert"]],
+] as const) {
+  test(`从内置资产 ${bundleVersion} 升级时保留变更角色的自定义引用和未结束实例合同（${retired.join("、")}）`, t => {
+    const h = setup(t);
+    const workspacePath = h.paths.get(FIRST)!;
+    h.db.workspaces.upsert({ id: FIRST, title: "内置角色升级", path: workspacePath });
+    const workspaces = new Map([[FIRST, workspacePath]]);
+    const bundles = service.readDesktopBuiltinAssetBundles(path.resolve(import.meta.dirname, "../assets/orchestration-builtin"));
+    const current = bundles[0]!;
+    const previous: OrchAssetBundle = { ...current, bundleVersion };
+    previous.roles = retired.map(sourceId => ({ sourceId, role: {
+      ...(current.roles.find(entry => entry.sourceId === sourceId)?.role ?? current.roles[0]!.role),
+      name: sourceId === "role.e2e" ? "测试工程师" : sourceId === "role.independent-reviewer" ? "独立评审Agent"
+        : sourceId === "role.technical-expert" ? "技术专家" : sourceId,
+      systemPrompt: `原角色工作要求 ${sourceId}`,
+      ...(sourceId === "role.technical-expert" ? { outputDefinition: {
+        ...current.roles.find(entry => entry.sourceId === sourceId)!.role.outputDefinition,
+        deliveryMode: "file", resultKey: "unit-self-test-report",
+        files: [{ key: "arc", name: "架构设计文档", format: "markdown", pathRule: "docs/ARC.md", required: true }],
+      } } : {}),
+    } }));
+    previous.workflows = [{
+      sourceId: current.workflows[0]!.sourceId,
+      workflow: {
+        ...current.workflows[0]!.workflow,
+        version: workflowVersion,
+        nodes: retired.map((roleId, index) => ({ id: `legacy-${index}`, type: "role", roleId: roleId as never,
+          label: roleId, position: { x: index * 320, y: 0 } })),
+        edges: [],
+      },
+    }];
+    service.installDesktopBuiltinAssets({ db: h.db, bundles: [previous], workspaces });
+    const prior = h.view.orchWorkflows.listByWorkspace(FIRST)[0]!;
+    const priorRoles = prior.nodes.map(node => h.view.orchRoles.get(node.roleId!)!);
+    h.view.orchWorkflows.upsert({ ...prior, id: "personal-legacy" as never, kind: "custom", name: "个人旧流程" });
+    const instance = h.view.orchInstances.create({
+      workspaceId: FIRST, workflowId: prior.id, workflowSnapshot: prior,
+      intakeSnapshot: { id: "intake-legacy", workspaceId: FIRST, triggerMode: "manual", taskType: "feature",
+        title: "资产升级前的任务", goal: "保留运行合同", workspaceScope: { scopeType: "local_workspace", scopeId: FIRST } } as never,
+    });
+
+    service.installDesktopBuiltinAssets({ db: h.db, bundles, workspaces });
+
+    const custom = h.view.orchWorkflows.get("personal-legacy" as never)!;
+    const resumed = h.view.orchInstances.get(instance.id)!;
+    assert.deepEqual(resumed.workflowSnapshot, instance.workflowSnapshot);
+    for (const [index, original] of priorRoles.entries()) {
+      const copy = h.view.orchRoles.get(custom.nodes[index]!.roleId!)!;
+      assert.equal(copy.kind, "custom");
+      assert.equal(copy.systemPrompt, original.systemPrompt);
+      assert.deepEqual(copy.outputDefinition, original.outputDefinition);
+      const frozenRole = resumed.assetRuntimeSnapshot?.roles[original.id]?.definition;
+      assert.equal(frozenRole?.systemPrompt, original.systemPrompt);
+      assert.deepEqual(frozenRole?.outputDefinition, original.outputDefinition);
+    }
+    assert.equal(h.view.orchWorkflows.get(prior.id)?.version, current.workflows[0]!.workflow.version);
+    assert.deepEqual(h.view.orchRoles.listByWorkspace(FIRST).filter(item => item.kind === "builtin").map(item => item.name).sort(),
+      ["产品经理", "技术专家", "代码评审专家", "测试工程师", "交付专员"].sort());
+  });
+}
 
 for (const direction of ["upgrade", "downgrade"] as const) {
   for (const dependency of ["role", "role-knowledge", "workflow-knowledge", "node-knowledge", "skill", "toolset", "tool"] as const) {

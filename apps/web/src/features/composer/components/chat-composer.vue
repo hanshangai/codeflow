@@ -1605,7 +1605,7 @@ watch(
   { flush: "sync" },
 );
 const threadPrefs = computed(() => chat.threadPrefsByThreadId[String(props.threadId)] ?? {});
-const emit = defineEmits<{ modelPrefsChange: [prefs: { model: string | null; effort: string | null }] }>();
+const emit = defineEmits<{ modelPrefsChange: [prefs: { model: string | null; effort: string | null }]; focusWorkflowTodo: [target: { taskId: string; nodeId: string }] }>();
 
 /** 仅把用户主动选择的模型配置通知宿主，恢复历史会话不覆盖项目偏好。 */
 function notifyModelPrefsChange(): void {
@@ -1822,7 +1822,7 @@ const superAgentWorkflows = ref<WorkflowDefinition[]>([]);
 const superAgentWorkflowId = ref<string | null>(null);
 const superAgentWorkflowsLoading = ref(false);
 const superAgentDrawerOpen = ref(false);
-const focusedSuperAgentRole = ref<{ roleId: string; name: string } | null>(null);
+const focusedSuperAgentRole = ref<{ roleId: string; name: string; avatar: string } | null>(null);
 let superAgentRefreshVersion = 0;
 let superAgentWorkflowScope = "";
 
@@ -1942,7 +1942,7 @@ function openSuperAgentRun(): void {
 /** 打开所选角色在当前工作流运行中的详情。 */
 function openSuperAgentRole(roleId: string): void {
   const role = superAgentRosterItems.value.find((item) => item.roleId === roleId);
-  focusedSuperAgentRole.value = role ? { roleId: role.roleId, name: role.name } : null;
+  focusedSuperAgentRole.value = role ? { roleId: role.roleId, name: role.name, avatar: role.avatar } : null;
   superAgentDrawerOpen.value = true;
 }
 
@@ -4704,6 +4704,8 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
     :focused-task-id="focusedSuperAgentRole ? superAgentLatestView?.task.id ?? null : undefined"
     :focused-role-id="focusedSuperAgentRole?.roleId ?? null"
     :focused-role-name="focusedSuperAgentRole?.name ?? null"
+    :focused-role-avatar="focusedSuperAgentRole?.avatar ?? null"
+    @focus-workflow-todo="emit('focusWorkflowTodo', $event)"
   />
 </template>
 

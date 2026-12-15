@@ -1,4 +1,4 @@
-﻿import { CHAT_WORKFLOW_ACTIVE_STATUSES, getPendingInteractionItems, type ChatWorkflowSnapshot, type ChatWorkflowView, type ThreadConversationState } from "@codeflowai/shared";
+﻿import { CHAT_WORKFLOW_ACTIVE_STATUSES, getPendingInteractionItems, type ChatWorkflowSnapshot, type ChatWorkflowView, type ConversationItem, type ThreadConversationState } from "@codeflowai/shared";
 
 /** 会话是否存在待补充输入或待确认交互。 */
 export function hasPendingSuperAgentInteraction(conversation: ThreadConversationState | null | undefined): boolean {
@@ -87,4 +87,17 @@ export function filterSuperAgentRoleDetails(view: ChatWorkflowView, roleId: stri
     updates: view.updates.filter(update => update.nodeId ? nodeIds.has(update.nodeId) : !update.error),
     checks: view.checks.filter((check) => nodeIds.has(check.nodeId)),
   };
+}
+
+
+/** 节点子会话可以复用，只保留当前执行绑定的用户消息及其后续回复和过程。 */
+export function selectRoleAttemptMessages(items: ConversationItem[], turnIds: readonly string[]): ConversationItem[] {
+  const selected = new Set(turnIds);
+  let inAttempt = false;
+  return items.filter(item => {
+    const belongsToAttempt = "turnId" in item && item.turnId ? selected.has(item.turnId) : null;
+    if (item.kind === "message" && item.role === "user") inAttempt = belongsToAttempt === true;
+    if (belongsToAttempt === false || (belongsToAttempt === null && !inAttempt)) return false;
+    return item.kind === "message" || item.kind === "process" || item.kind === "systemMessage";
+  });
 }

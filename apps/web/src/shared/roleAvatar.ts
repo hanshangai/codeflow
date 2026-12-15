@@ -16,12 +16,16 @@ export function roleAvatarInitial(roleId: string, name?: string | null): string 
 
 /** 内置角色在头像下展示的英文短名；自定义角色不显示，避免撑开头像行。 */
 const ROLE_AVATAR_SHORT_NAMES: Readonly<Record<string, string>> = {
+  产品经理: "PM",
+  技术专家: "Tech",
+  代码评审专家: "Review",
   需求分析师: "Req",
   "UI/UX 设计师": "UI",
   架构设计师: "Arch",
   软件工程师: "Dev",
   工程评审师: "Review",
-  测试工程师: "Test",
+  测试工程师: "E2E",
+  交付专员: "Delivery",
 };
 
 /** 按角色名返回头像下方英文短名；未匹配内置角色时返回空串。 */

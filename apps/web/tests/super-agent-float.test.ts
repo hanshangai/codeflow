@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildSuperAgentLaunchContext, filterSuperAgentRoleDetails, hasPendingSuperAgentInteraction, resolveSuperAgentFailures, resolveSuperAgentSessionStatus, shouldCollapseSuperAgentFloat, SUPER_AGENT_START_CONFIRMATION } from "../src/features/composer/super-agent-float.ts";
+import { selectRoleAttemptMessages, buildSuperAgentLaunchContext, filterSuperAgentRoleDetails, hasPendingSuperAgentInteraction, resolveSuperAgentFailures, resolveSuperAgentSessionStatus, shouldCollapseSuperAgentFloat, SUPER_AGENT_START_CONFIRMATION } from "../src/features/composer/super-agent-float.ts";
 
 const pendingAsyncQuestion = { id: "question", kind: "userInputRequest", state: "pending", delivery: "async" } as never;
 const pendingApproval = { id: "approval", kind: "approvalRequest", state: "pending" } as never;
@@ -109,4 +109,24 @@ test("角色详情只保留该角色的阶段、成果、验证和节点记录",
     updates: [{ id: "u0", text: "流程启动" }, { id: "u1", nodeId: "analysis", text: "需求已澄清" }],
     checks: [{ nodeId: "analysis" }],
   });
+});
+
+
+test("返工复用线程时只显示最新一轮的对话与过程", () => {
+  const items = [
+    { id: "old-input", kind: "message", role: "user", turnId: "old" },
+    { id: "old-process", kind: "process" },
+    { id: "new-input", kind: "message", role: "user", turnId: "new-1" },
+    { id: "new-process", kind: "process" },
+    { id: "new-followup", kind: "message", role: "user", turnId: "new-2" },
+    { id: "new-reply", kind: "message", role: "assistant", turnId: "new-2" },
+    { id: "other-input", kind: "message", role: "user", turnId: "other" },
+    { id: "other-process", kind: "process" },
+  ] as never;
+  assert.deepEqual(selectRoleAttemptMessages(items, ["new-1", "new-2"]).map(item => item.id), [
+    "new-input", "new-process", "new-followup", "new-reply",
+  ]);
+  assert.deepEqual(selectRoleAttemptMessages(items, ["pending"]), []);
+  const tail = (items as Array<{ id: string }>).slice(5);
+  assert.deepEqual(selectRoleAttemptMessages(tail as never, ["new-2"]).map(item => item.id), ["new-reply"]);
 });

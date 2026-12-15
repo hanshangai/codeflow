@@ -3,10 +3,14 @@
  * 技能协作与并行子代理要求属于平台行为，用户不应在角色编辑器里看到或改写。
  */
 const BUILTIN_ROLE_SKILL_GUIDANCE: Readonly<Record<string, { skill: string; purpose: string }>> = {
+  产品经理: { skill: "brainstorming", purpose: "协助澄清需求、验收标准与界面线框" },
+  技术专家: { skill: "test-driven-development", purpose: "协助按已明确的需求实现和自测" },
+  代码评审专家: { skill: "requesting-code-review", purpose: "协助组织评审证据与返工要求" },
   需求分析师: { skill: "brainstorming", purpose: "协助需求澄清与方案发散" },
   "UI/UX 设计师": { skill: "dispatching-parallel-agents", purpose: "协助并行探索多个界面方案或设计变体" },
   架构设计师: { skill: "writing-plans", purpose: "协助组织技术方案与实施计划" },
   软件工程师: { skill: "test-driven-development", purpose: "协助实现与自测" },
+  交付专员: { skill: "finishing-a-development-branch", purpose: "协助核对交付证据和平台回执，执行操作以用户授权为准" },
   工程评审师: { skill: "requesting-code-review", purpose: "协助组织评审证据与返工要求" },
   测试工程师: { skill: "verification-before-completion", purpose: "协助验证闭环与证据核对" },
 };

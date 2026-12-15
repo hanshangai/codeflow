@@ -27,7 +27,7 @@ test("Codex app-server Windows 终止实现不再调用同步 taskkill", () => {
   assert.match(source, /spawnProcess\(taskkillPath/);
 });
 
-test("Windows taskkill 仅以零退出码确认完整进程树回收", async () => {
+test("Windows taskkill 零退出码确认完整进程树回收", async () => {
   const helper = createTaskkillHelper();
   let spawnArgs: readonly string[] = [];
   const handle = terminateCodexProcessTree(createWindowsProcess(45_001) as any, {
@@ -45,6 +45,93 @@ test("Windows taskkill 仅以零退出码确认完整进程树回收", async () 
   await handle.outcome;
   assert.deepEqual(spawnArgs, ["/PID", "45001", "/T", "/F"]);
   assert.deepEqual(await handle.completion, { status: "confirmed" });
+});
+
+test("Windows taskkill 128 且仅子进程已提前退出时确认整树回收", async () => {
+  const helper = createTaskkillHelper();
+  const handle = terminateCodexProcessTree(createWindowsProcess(46_001) as any, {
+    platform: "win32",
+    systemRoot: "C:/Windows",
+    spawnProcess: (() => helper) as any,
+    timeoutMs: 1_000,
+    isProcessAlive: () => false,
+  });
+
+  helper.stderr.write("ERROR: The process with PID 4988 (child process of PID 19896) could not be terminated.\r\n"
+    + "Reason: There is no running instance of the task.\r\n"
+    + "ERROR: The process with PID 20040 (child process of PID 19896) could not be terminated.\r\n"
+    + "Reason: There is no running instance of the task.");
+  helper.exitCode = 128;
+  helper.emit("close", 128, null);
+  await handle.outcome;
+  assert.deepEqual(await handle.completion, { status: "confirmed" });
+});
+
+test("Windows taskkill 128 根进程延迟退出时经存活性复核确认", async () => {
+  const helper = createTaskkillHelper();
+  let rootAliveChecks = 0;
+  const handle = terminateCodexProcessTree(createWindowsProcess(46_005) as any, {
+    platform: "win32",
+    systemRoot: "C:/Windows",
+    spawnProcess: (() => helper) as any,
+    timeoutMs: 1_000,
+    isProcessAlive: (pid: number) => pid === 46_005 && rootAliveChecks++ === 0,
+  });
+
+  helper.stderr.write("ERROR: The process with PID 4988 (child process of PID 19896) could not be terminated.\r\n"
+    + "Reason: There is no running instance of the task.");
+  helper.exitCode = 128;
+  helper.emit("close", 128, null);
+  await handle.outcome;
+  assert.deepEqual(await handle.completion, { status: "confirmed" });
+  assert.ok(rootAliveChecks >= 2, "应轮询根进程直至确认退出");
+});
+
+test("Windows taskkill 128 根进程持续存活时超时保持失败", async () => {
+  const helper = createTaskkillHelper();
+  const handle = terminateCodexProcessTree(createWindowsProcess(46_006) as any, {
+    platform: "win32",
+    systemRoot: "C:/Windows",
+    spawnProcess: (() => helper) as any,
+    timeoutMs: 2_000,
+    isProcessAlive: (pid: number) => pid === 46_006,
+  });
+
+  helper.stderr.write("ERROR: The process with PID 4988 (child process of PID 19896) could not be terminated.\r\n"
+    + "Reason: There is no running instance of the task.");
+  helper.exitCode = 128;
+  helper.emit("close", 128, null);
+  await assert.rejects(handle.outcome, /code=128/);
+  const completion = await handle.completion;
+  assert.equal(completion.status, "failed");
+});
+
+test("Windows taskkill 128 对根未确认退出、子进程存活或混合拒绝访问仍保持失败", async () => {
+  const cases = [
+    { name: "根进程未找到", rootPid: 46_002, alive: [] as number[],
+      detail: "ERROR: The process with PID 46002 could not be terminated.\r\nReason: There is no running instance of the task." },
+    { name: "子进程仍存活", rootPid: 46_003, alive: [4988],
+      detail: "ERROR: The process with PID 4988 (child process of PID 19896) could not be terminated.\r\nReason: There is no running instance of the task." },
+    { name: "混合拒绝访问", rootPid: 46_004, alive: [] as number[],
+      detail: "ERROR: The process with PID 4988 (child process of PID 19896) could not be terminated.\r\nReason: There is no running instance of the task.\r\n"
+        + "ERROR: The process with PID 4990 could not be terminated.\r\nReason: Access is denied." },
+  ];
+  for (const item of cases) {
+    const helper = createTaskkillHelper();
+    const handle = terminateCodexProcessTree(createWindowsProcess(item.rootPid) as any, {
+      platform: "win32",
+      systemRoot: "C:/Windows",
+      spawnProcess: (() => helper) as any,
+      timeoutMs: 1_000,
+      isProcessAlive: (pid: number) => item.alive.includes(pid),
+    });
+    helper.stderr.write(item.detail);
+    helper.exitCode = 128;
+    helper.emit("close", 128, null);
+    await assert.rejects(handle.outcome, /code=128/, item.name);
+    const completion = await handle.completion;
+    assert.equal(completion.status, "failed", item.name);
+  }
 });
 
 test("Windows taskkill 非零退出即使根进程随后退出也保持失败", async () => {

@@ -42,25 +42,30 @@ test("client build and source runtime read client-owned builtin assets", () => {
   assert.doesNotMatch(source, /server[\/\\]src[\/\\]orchestration/u);
 });
 
-test("内置 UI 角色可提交项目集成原型，也可单独交付设计文档", () => {
+test("产品经理交付需求文档，涉及界面时可单独交付线框图", () => {
   const [bundle] = readDesktopBuiltinAssetBundles(assetDir);
-  const role = bundle?.roles.find(({ sourceId }) => sourceId === "role.ui")?.role;
-  assert.ok(role);
-  const design = { key: "ui", path: "codeflow-docs/功能开发/UI.md" };
-  const prototype = { key: "integrated-prototype", path: "apps/web/src/prototypes/feature/index.vue" };
-  for (const files of [[design, prototype], [design]]) {
-    const result = validateNodeResultContract({
-      instanceId: "instance-ui" as OrchestrationInstance["id"],
-      nodeId: "ui",
-      resultName: "ui-spec",
+  const role = bundle!.roles.find(({ sourceId }) => sourceId === "role.product-manager")!.role;
+  const requirement = { key: "req", path: "codeflow-docs/功能开发/REQ.md" };
+  const wireframe = { key: "ui", path: "codeflow-docs/功能开发/WIREFRAME.md" };
+  /** 按真实文件交付契约验证产品经理的产物。 */
+  function validate(files: Array<typeof requirement>) {
+    return validateNodeResultContract({
+      instanceId: "instance-product" as OrchestrationInstance["id"],
+      nodeId: "req",
+      resultName: "requirement-analysis-doc",
       role,
       answer: { mode: "file-set", files },
       nextAction: "continue",
       reviewVerdict: "pass",
     });
+  }
+  for (const files of [[requirement], [requirement, wireframe]]) {
+    const result = validate(files);
     assert.equal(result.accepted, true, JSON.stringify(result.blockingIssues));
     assert.deepEqual(result.normalizedFiles.map(({ relPath }) => relPath), files.map(({ path }) => path));
   }
+  assert.equal(validate([wireframe]).accepted, false);
+  assert.equal(validate([requirement, { key: "integrated-prototype", path: "src/Prototype.vue" }]).accepted, false);
 });
 
 test("角色执行引导由聊天与编排提示词在代码侧注入", () => {
@@ -77,16 +82,16 @@ test("角色执行引导由聊天与编排提示词在代码侧注入", () => {
 test("内置资产只发布通用工程角色和一套完整研发工作流", () => {
   const [bundle] = readDesktopBuiltinAssetBundles(assetDir);
   assert.ok(bundle);
-  assert.equal(bundle.roles.length, 6);
+  assert.equal(bundle.roles.length, 5);
   assert.equal(bundle.workflows.length, 1);
-  assert.deepEqual(bundle.roles.map(({ sourceId }) => sourceId), [
-    "role.requirement-analysis",
-    "role.ui",
-    "role.arc",
-    "role.dev",
-    "role.dev-review",
-    "role.e2e",
-  ]);
+  assert.deepEqual(bundle.roles.map(({ role }) => role.name), ["产品经理", "技术专家", "代码评审专家", "测试工程师", "交付专员"]);
+  const technical = bundle.roles.find(({ sourceId }) => sourceId === "role.technical-expert")!.role;
+  assert.equal(technical.outputDefinition.deliveryMode, "direct");
+  assert.equal(technical.outputDefinition.resultKey, "implementation-report");
+  assert.match(buildRoleExecutionGuidance(technical) ?? "", /优先使用 test-driven-development 技能/u);
+  const product = bundle.roles[0]!.role;
+  assert.equal(product.outputDefinition.deliveryMode, "file-set");
+  assert.deepEqual(product.outputDefinition.files?.map(file => [file.key, file.required]), [["req", true], ["ui", false]]);
   for (const { role } of bundle.roles) {
     assert.doesNotMatch(`${role.name}\n${role.description}\n${role.responsibility}\n${role.systemPrompt}`, /Harness|Loop|TDD|仅服务/iu);
   }
@@ -110,35 +115,40 @@ test("内置资产只发布通用工程角色和一套完整研发工作流", ()
   assert.equal(new Set(avatars).size, avatars.length, `内置角色头像应互不相同：${JSON.stringify(avatars)}`);
 
   const workflow = bundle.workflows[0]!.workflow;
-  assert.equal(workflow.name, "通用软件研发工作流");
+  assert.equal(workflow.name, "通用AI协作研发流程");
   const nodeById = new Map(workflow.nodes.map(node => [node.id, node]));
   assert.deepEqual(workflow.nodes.filter(node => node.type === "role").map(node => node.roleId), [
-    "role.requirement-analysis",
-    "role.ui",
-    "role.arc",
-    "role.dev",
+    "role.product-manager",
+    "role.technical-expert",
     "role.dev-review",
     "role.e2e",
-    "role.dev",
+    "role.delivery-specialist",
   ]);
-  assert.equal(nodeById.get("choose-ui")?.type, "condition");
-  assert.equal(nodeById.get("delivery-authorization")?.type, "condition");
-  for (const edge of workflow.edges) {
-    assert.ok(nodeById.has(edge.sourceNodeId), edge.id);
-    assert.ok(nodeById.has(edge.targetNodeId), edge.id);
-  }
-  assert.ok(workflow.edges.some(edge => edge.sourceNodeId === "choose-ui" && edge.conditionBranch === "需要 UI/UX 设计"));
-  assert.ok(workflow.edges.some(edge => edge.sourceNodeId === "delivery-authorization" && edge.conditionBranch === "授权本地提交"));
-  assert.equal(nodeById.get("architecture")?.approvalMode, "manual");
-  assert.deepEqual(nodeById.get("engineering-review")?.reworkPolicy?.allowedTargetNodeIds, ["architecture", "dev"]);
+  assert.deepEqual([...nodeById.keys()], [
+    "start", "req", "dev", "engineering-review", "test", "delivery-authorization", "delivery", "end",
+  ]);
+  assert.deepEqual(workflow.edges.map(edge => [edge.sourceNodeId, edge.targetNodeId, edge.conditionBranch]), [
+    ["start", "req", null],
+    ["req", "dev", null],
+    ["dev", "engineering-review", null],
+    ["engineering-review", "test", null],
+    ["test", "delivery-authorization", null],
+    ["delivery-authorization", "delivery", "授权本地提交"],
+    ["delivery-authorization", "end", "仅完成验证"],
+    ["delivery", "end", null],
+  ]);
+  assert.equal(nodeById.get("req")?.approvalMode, "manual");
+  assert.equal(nodeById.get("dev")?.label, "研发实现");
+  assert.equal(nodeById.get("dev")?.approvalMode, "auto");
+  assert.equal(nodeById.get("test")?.approvalMode, "manual");
+  assert.equal(nodeById.get("dev")?.outputArtifactMode, "text");
+  assert.deepEqual(nodeById.get("engineering-review")?.reworkPolicy?.allowedTargetNodeIds, ["dev"]);
   assert.deepEqual(nodeById.get("test")?.reworkPolicy?.allowedTargetNodeIds, ["dev"]);
+  assert.equal(nodeById.get("delivery-authorization")?.type, "condition");
   assert.equal(nodeById.get("delivery-authorization")?.conditionDecisionMode, "manual");
   assert.equal(nodeById.get("delivery")?.startMode, "manual");
   assert.equal(nodeById.get("delivery")?.outputResultKey, "delivery-report");
   assert.ok(nodeById.get("delivery")?.manualStartPrompt);
-  assert.deepEqual(workflow.edges.filter(edge => edge.targetNodeId === "delivery").map(edge => [
-    edge.sourceNodeId, edge.conditionBranch,
-  ]), [["delivery-authorization", "授权本地提交"]]);
 
   const codexDefault = getDefaultEngineModel("codex", getRuntimeEngineModels("codex"));
   assert.ok(codexDefault);
@@ -153,14 +163,15 @@ test("内置资产只发布通用工程角色和一套完整研发工作流", ()
   }
 });
 
-test("内置工作流按分支和返工轮次交接产物", () => {
+test("研发实现接收需求和可选线框图，下游使用最新一轮研发报告", () => {
   const [bundle] = readDesktopBuiltinAssetBundles(assetDir);
   assert.ok(bundle);
   const { workflow } = bundle.workflows[0]!;
   const nodes = new Map(workflow.nodes.map(node => [node.id, node]));
   const instance = { id: "builtin-handoff", workflowSnapshot: workflow, nodeStates: {} } as OrchestrationInstance;
   const artifacts: Artifact[] = [];
-  const longReport = "完整报告\n" + "核对结果\n".repeat(3000) + "命令输出结束";
+  let hasWireframe = false;
+  const longReport = "技术方案与自测报告\n" + "核对结果\n".repeat(3000) + "命令输出结束";
   const engine = new OrchestrationEngine({
     db: {
       orchArtifacts: {
@@ -168,9 +179,10 @@ test("内置工作流按分支和返工轮次交接产物", () => {
         get: (id: string) => artifacts.find(artifact => artifact.id === id),
       },
       orchArtifactFields: { listByArtifact: () => [] },
-      orchArtifactFiles: { listByArtifact: (id: string) => id === "dev-2" ? [
-        { fileRole: "attachment", relPath: "evidence.log", publishedPath: "evidence.log" },
-      ] : [] },
+      orchArtifactFiles: { listByArtifact: (id: string) => {
+        if (id === "req-1" && hasWireframe) return [{ id: "wireframe", fileKey: "ui", relPath: "wireframe.md", validationStatus: "valid" }];
+        return id === "dev-2" ? [{ fileRole: "attachment", relPath: "evidence.log", publishedPath: "evidence.log" }] : [];
+      } },
     },
   } as unknown as ConstructorParameters<typeof OrchestrationEngine>[0]);
 
@@ -196,24 +208,23 @@ test("内置工作流按分支和返工轮次交接产物", () => {
     return engine["resolveNodeInputArtifacts"](instance, node, role);
   }
 
-  assert.equal(resolve("architecture").resolutionStatus, "missing_required");
+  assert.equal(resolve("dev").resolutionStatus, "missing_required");
   const req = complete("req");
-  assert.deepEqual(resolve("ui").ids, [req]);
-  assert.equal(resolve("architecture").resolutionStatus, "resolved");
-  assert.deepEqual(resolve("architecture").ids, [req]);
-  const ui = complete("ui");
-  assert.deepEqual(resolve("architecture").ids, [req, ui]);
-  const architecture = complete("architecture");
-  assert.deepEqual(resolve("dev").ids, [req, ui, architecture]);
+  assert.equal(resolve("dev").resolutionStatus, "resolved");
+  assert.deepEqual(resolve("dev").ids, [req]);
+  assert.equal(resolve("dev").fieldValues.ui, undefined);
+  hasWireframe = true;
+  assert.deepEqual(resolve("dev").ids, [req]);
+  assert.equal(resolve("dev").fieldValues.ui, "wireframe.md");
   assert.equal(resolve("engineering-review").resolutionStatus, "missing_required");
   complete("dev");
   const latestDev = complete("dev", 2);
   complete("dev", 3, "superseded");
   complete("dev", 4, "rejected");
-  assert.deepEqual(resolve("engineering-review").ids, [req, ui, architecture, latestDev]);
+  assert.deepEqual(resolve("engineering-review").ids, [req, latestDev]);
   assert.equal(resolve("test").resolutionStatus, "missing_required");
   const review = complete("engineering-review");
-  assert.deepEqual(resolve("test").ids, [req, ui, architecture, latestDev, review]);
+  assert.deepEqual(resolve("test").ids, [req, latestDev, review]);
   for (const nodeId of ["engineering-review", "test"]) {
     const input = resolve(nodeId);
     const snapshot = engine["buildArtifactInputSnapshot"](instance, input.ids, input.fieldValues);
@@ -224,11 +235,11 @@ test("内置工作流按分支和返工轮次交接产物", () => {
     assert.equal(report.workspaceAttachmentRefs?.[0]?.path, "evidence.log");
   }
 
-  artifacts.splice(artifacts.findIndex(artifact => artifact.id === ui), 1);
+  hasWireframe = false;
   for (const nodeId of ["dev", "engineering-review", "test"]) {
     const result = resolve(nodeId);
     assert.equal(result.resolutionStatus, "resolved", nodeId);
-    assert.ok(!result.ids?.includes(ui), nodeId);
+    assert.equal(result.fieldValues.ui, undefined, nodeId);
   }
 });
 

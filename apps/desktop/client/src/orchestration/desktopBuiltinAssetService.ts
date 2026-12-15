@@ -14,7 +14,7 @@ const LEGACY_DEFAULT_ROLE_IDS = [
   "role.loop.dev", "role.loop.dev-review", "role.loop.e2e", "role.loop.git",
   "role.requirement-analysis", "role.requirement-review", "role.ui", "role.arc",
   "role.solution-designer", "role.dgn", "role.plan", "role.dev", "role.runtime-verify",
-  "role.e2e", "role.git", "role.design-review", "role.dev-review",
+  "role.e2e", "role.git", "role.design-review", "role.dev-review", "role.independent-reviewer", "role.technical-expert",
   "8065b00e-26ac-46aa-bf45-ff6be2ed91d1", "e325d698-e112-42fe-9d6b-5e40e1946fe1",
 ];
 
@@ -45,17 +45,24 @@ export function installDesktopBuiltinAssets(input: {
   }
 }
 
-/** 为仍依赖旧版默认角色的本机实例和自定义流程保留原合同。 */
+/** 覆盖退役或合同变化的角色前，保留本机未结束实例及自定义流程的角色定义。 */
 function preserveLegacyDefaultRoleContracts(db: ClientDb, workspaceId: WorkspaceId, bundle: OrchAssetBundle,
   onFailure: Parameters<typeof installDesktopBuiltinAssets>[0]["onLegacyInstanceFailure"]): void {
-  const nextNames = new Map(bundle.roles.map(({ sourceId, role }) => [sourceId, role.name]));
+  const nextRoles = new Map(bundle.roles.map(({ sourceId, role }) => [sourceId, role]));
   const legacyIds = LEGACY_DEFAULT_ROLE_IDS.flatMap(sourceId => workspaceIdAliasChain(workspaceId).map(alias => [
     buildLegacyBuiltinAssetId({ bundleId: bundle.bundleId, workspaceId: alias, assetType: "role", sourceId }),
-    nextNames.get(sourceId),
+    { role: nextRoles.get(sourceId), preservePrompt: sourceId === "role.e2e" },
   ] as const));
-  const expectedNames = new Map(legacyIds);
+  const expectedRoles = new Map(legacyIds);
   const roleIds = new Set<string>(db.orchRoles.listByWorkspace(workspaceId)
-    .filter(role => role.kind === "builtin" && expectedNames.has(role.id) && role.name !== expectedNames.get(role.id))
+    .filter(role => {
+      if (role.kind !== "builtin" || !expectedRoles.has(role.id)) return false;
+      const { role: next, preservePrompt } = expectedRoles.get(role.id)!;
+      return !next || role.name !== next.name
+        || role.outputDefinition.deliveryMode !== next.outputDefinition.deliveryMode
+        || role.outputDefinition.resultKey !== next.outputDefinition.resultKey
+        || preservePrompt && role.systemPrompt !== next.systemPrompt;
+    })
     .map(role => role.id));
   if (!roleIds.size) return;
   freezeLegacyBuiltinInstances(db, workspaceId, roleIds, onFailure);
