@@ -3,7 +3,8 @@ import { computed, onUnmounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { ExportOutlined } from "@ant-design/icons-vue";
 import { describeUserFacingError, formatDesktopVersion, type DesktopUpdateDetails, type DesktopUpdateDiagnostics, type DesktopUpdateState } from "@codeflowai/shared";
-import { checkDesktopForUpdates, reportDesktopUpdateError, restartDesktopForUpdate, DesktopUpdateServiceError, getDesktopUpdateCapabilities, getDesktopUpdateDetails, getDesktopUpdateDiagnostics, getDesktopUpdateState } from "../../../services/desktop";
+import { message } from "ant-design-vue";
+import { checkDesktopForUpdates, exportDesktopDiagnosticBundle, reportDesktopUpdateError, restartDesktopForUpdate, DesktopUpdateServiceError, getDesktopUpdateCapabilities, getDesktopUpdateDetails, getDesktopUpdateDiagnostics, getDesktopUpdateState } from "../../../services/desktop";
 import { desktopBundlePhaseLabels, desktopShellPhaseLabels, desktopUpdateOperationLabels, desktopUpdateResultLabels, formatDesktopCurrentVersion, resolveDesktopUpdateOutcome } from "../desktopUpdateLabels";
 import { openUpgradeNotes } from "../../../utils/upgradeNotes";
 
@@ -28,6 +29,8 @@ const stateError = ref<string | null>(null);
 const detailsError = ref<string | null>(null);
 const actionError = ref<string | null>(null);
 const diagnosticsError = ref<string | null>(null);
+const bundleExporting = ref(false);
+const canExportDiagnosticBundle = typeof window !== "undefined" && typeof window.codeflowDesktop?.exportDiagnosticBundle === "function";
 let disposed = false;
 let activation = 0;
 let stateRead = 0;
@@ -103,6 +106,18 @@ function openDiagnostics(): void {
 function isCurrent(owner: number): boolean { return !disposed && props.active && owner === activation; }
 
 /** 宿主原拒绝已在 IPC 记录；Web 校验失败仅记固定安全原因并返回显式失败文案。 */
+/** 仅用户点击后导出；失败保留明确错误提示，不假装已生成文件。 */
+async function exportDiagnosticsBundle(): Promise<void> {
+  if (bundleExporting.value) return;
+  bundleExporting.value = true;
+  try {
+    const result = await exportDesktopDiagnosticBundle();
+    void message.success(`诊断包已导出：${result.directory}/${result.fileName}`);
+  } catch (error) {
+    void message.error(describeUserFacingError(error, "诊断包导出失败，请稍后重试。"));
+  } finally { bundleExporting.value = false; }
+}
+
 function failureMessage(error: unknown, action: "state" | "details" | "check" | "restart" | "diagnostics"): string {
   // 只读快照失败已有界面提示，不伪造更新失败；检查失败由宿主按真实阶段记录，页面不重复。
   if (action === "restart") {
@@ -331,6 +346,13 @@ onUnmounted(() => { disposed = true; activation++; });
           :loading="diagnosticsLoading"
           @click="openDiagnostics"
          data-analytics-event="desktop_update_panel_open_diagnostics">查看更新诊断</a-button>
+        <a-button
+          v-if="canExportDiagnosticBundle"
+          type="link"
+          size="small"
+          :loading="bundleExporting"
+          @click="exportDiagnosticsBundle"
+          data-analytics-event="desktop_update_panel_export_diagnostics">导出诊断包</a-button>
       </section>
 
       <div v-for="failure in currentFailures" :key="failure.label" class="desktop-update-panel__failure">

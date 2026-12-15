@@ -343,6 +343,32 @@ test("DEBUG links a timed-out send to the original IPC dispatch without logging 
   child.emit("exit", 0, null);
 });
 
+test("会话刷新编号关联壳请求和 Client 请求，业务输入保持原样", async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "codeflow-thread-refresh-debug-"));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  t.mock.property(process, "env", { ...process.env, CODEFLOWAI_LOG_LEVEL: "debug" });
+  const child = new FakeChild(false);
+  const runtime = createClientRuntime({ entry: "client/index.cjs", dataDir, spawn: () => child });
+  await runtime.start();
+  const parentRequestId = runtime.snapshot().requestId;
+  child.emit("message", { t: "desktop.ready", requestId: parentRequestId,
+    health: { protocolVersion: 1, clientVersion: "1.0.0", dbSchemaVersion: 88, database: "ready" } });
+  const refreshRequestId = "12345678-1234-4000-8000-123456789abc";
+  const body = { workspaceId: "workspace", search: "PRIVATE_SEARCH" };
+  const pending = runtime.request({ method: "threads.list", body, refreshRequestId });
+  const request = child.sentMessage as { id: string; request: unknown };
+  child.emit("message", { t: "desktop.api.res", requestId: parentRequestId, id: request.id, response: { status: 200, body: { ok: true } } });
+  await pending;
+  child.emit("exit", 0, null);
+  assert.deepEqual(request.request, { method: "threads.list", body });
+  const content = await fs.readFile(path.join(dataDir, "logs", "desktop-runtime-errors.jsonl"), "utf8");
+  const rows = content.trim().split("\n").map(line => JSON.parse(line));
+  assert.deepEqual(rows.map(row => [row.event, row.refreshRequestId, row.requestId]), [
+    ["desktop_api_dispatch", refreshRequestId, request.id], ["desktop_api_refresh_response", refreshRequestId, request.id],
+  ]);
+  assert.doesNotMatch(content, /PRIVATE_SEARCH/u);
+});
+
 for (const method of ["runtime.update.interrupt", "runtime.update.cancel"] as const) test(`${method} honors the update caller's explicit timeout and ignores a late response`, async t => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "codeflow-desktop-control-timeout-"));
   t.after(() => fs.rm(dataDir, { recursive: true, force: true }));

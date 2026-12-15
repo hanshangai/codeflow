@@ -30,6 +30,8 @@ exposeDesktopBridge(contextBridge, {
   onUpdateNotice: (listener) => subscribeFixedChannel(ipcRenderer, "desktop:update-notice", listener),
   onUpdateProgress: (listener) => subscribeFixedChannel(ipcRenderer, "desktop:update-progress", listener),
   reportUpdateError: (input) => ipcRenderer.invoke("desktop:reportUpdateError", input),
+  reportWebError: (input) => ipcRenderer.invoke("desktop:reportWebError", input),
+  exportDiagnosticBundle: () => ipcRenderer.invoke("desktop:exportDiagnosticBundle"),
   checkForUpdates: () => ipcRenderer.invoke("desktop:checkForUpdates"),
   restartForUpdate: () => ipcRenderer.invoke("desktop:restartForUpdate"),
   onUpdateCheckRequested: (listener) => subscribeFixedChannel(ipcRenderer, "desktop:update-check-requested", listener),

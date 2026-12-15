@@ -213,6 +213,15 @@ export async function reportDesktopUpdateError(input: DesktopUpdateClientErrorRe
   }
 }
 
+/** 导出本机脱敏诊断包；仅用户显式触发，返回宿主确定的位置。 */
+export async function exportDesktopDiagnosticBundle(): Promise<{ fileName: string; directory: string }> {
+  const bridge = getDesktopBridge();
+  if (typeof bridge?.exportDiagnosticBundle !== "function") {
+    throw new DesktopUpdateServiceError("DESKTOP_DIAGNOSTIC_BUNDLE_UNAVAILABLE");
+  }
+  return await bridge.exportDiagnosticBundle();
+}
+
 /** 等待原检查入口；void 只代表该调用结算，不代表发现或安装更新。 */
 export async function checkDesktopForUpdates(): Promise<void> {
   const bridge = getDesktopBridge();

@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { readPendingRelease, savePendingRelease, clearPendingRelease, markPendingDatabaseMigration, type PendingRelease } from "./pendingRelease.js";
 import { createReleaseDatabaseBackup } from "./releaseDatabaseBackup.js";
 import { assertDesktopStoragePath } from "./desktopStorageLocation.js";
-import { assertReleaseBundleManifest, assertShellReleaseManifest, compareNumericVersion, snapshotDesktopStartupMode, snapshotDesktopStartupReady, type DesktopApiRequest, type DesktopApiResponse, type DesktopStartupMode, type DesktopEvent, type DesktopUpdateDiagnostics, type DesktopUpdateState, type DesktopUpdateDetails, type DesktopBundleVersion, type DesktopUpdateNotice, type DesktopUpdateNoticeDismissAction, type DesktopUpdateProgress, type DesktopUpdateClientErrorReport } from "@codeflowai/shared";
+import { assertReleaseBundleManifest, assertShellReleaseManifest, compareNumericVersion, snapshotDesktopStartupMode, snapshotDesktopStartupReady, type DesktopApiRequest, type DesktopApiResponse, type DesktopStartupMode, type DesktopEvent, type DesktopUpdateDiagnostics, type DesktopUpdateState, type DesktopUpdateDetails, type DesktopBundleVersion, type DesktopUpdateNotice, type DesktopUpdateNoticeDismissAction, type DesktopUpdateProgress, type DesktopUpdateClientErrorReport, type DesktopWebErrorReport } from "@codeflowai/shared";
 import { toUpdateDiagnosticCause, toShellUpdateDiagnosticCause } from "@codeflowai/shared/desktop-update-failure";
 
 import { loadOrCreateDeviceIdentity, type DeviceIdentity } from "./deviceIdentity.js";
@@ -143,6 +143,10 @@ export function createDesktopApplication(input: {
   openCombinedInstaller?: (file: string) => Promise<void>;
   /** 壳崩溃证据日志；仅在下次启动补报，不在运行中主动上传。 */
   crashJournal?: CrashReportJournal;
+  /** Web 渲染层异常已由 IPC 边界校验，转给崩溃捕获记录。 */
+  reportWebError?: (input: DesktopWebErrorReport) => void;
+  /** 仅用户显式触发：导出本机脱敏诊断包。 */
+  exportDiagnosticBundle?: () => Promise<{ fileName: string; directory: string }>;
   /** 运行时版本和身份就绪后更新后续崩溃报告上下文。 */
   onRuntimeFacts?: (facts: { deviceId: string; versions: { webVersion: string; clientVersion: string; releaseId: string } }) => void;
   /** Client 子进程退出观察；主动停止由 expected 标记。 */
@@ -2204,6 +2208,8 @@ export function createDesktopApplication(input: {
           dismissUpdateNotice: application.dismissUpdateNotice,
           restartForUpdate: application.restartForUpdate,
           reportUpdateError: async input => { application.reportUpdateError(input); },
+          ...(input.reportWebError ? { reportWebError: async (report: DesktopWebErrorReport) => { input.reportWebError!(report); } } : {}),
+          ...(input.exportDiagnosticBundle ? { exportDiagnosticBundle: input.exportDiagnosticBundle } : {}),
           /** 页面只等待原检查，关联本次原失败，保根因与本机上下文，不返回ActiveRelease。 */
           checkForUpdates: async () => {
             try { await application.checkForUpdates(); }

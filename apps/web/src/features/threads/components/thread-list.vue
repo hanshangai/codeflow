@@ -9,11 +9,12 @@ import IconClaude from "@/shared/icons/IconClaude.vue";
 import IconCodex from "@/shared/icons/IconCodex.vue";
 
 import { useApiContext } from "../../../composables/useApiContext";
-import { isApiResultError, isCancelledRequestError } from "../../../api/request";
+import { isApiResultError, isCancelledRequestError, type ApiRequestContext } from "../../../api/request";
 import { useChatStore } from "../../../store/chat";
 import { useConfigStore } from "../../../store/config";
 import { useOrchestrationStore } from "../../../store/orchestration";
 import { holdRefreshFeedback } from "../../../utils/refreshFeedback";
+import { createBrowserUuid } from "../../../utils/browserUuid";
 import { useReminderStore } from "../../../store/reminders";
 import { useUiStore, type ThreadFilterTab } from "../../../store/ui";
 import { useWorkspacesStore } from "../../../store/workspaces";
@@ -507,10 +508,10 @@ async function toggleInstanceExpanded(instanceId: OrchestrationId): Promise<void
 }
 
 /** 刷新流程 tab 所需实例摘要，确保共享可见范围与会话列表一致；返回值表示本次是否刷新成功。 */
-async function refreshOrchestrationInstancesForCurrentScope(preferCache = false): Promise<boolean> {
+async function refreshOrchestrationInstancesForCurrentScope(preferCache = false, apiContext = ctx.value): Promise<boolean> {
   if (ui.threadFilterTab !== "orchestration" || !canOperate.value) return false;
   try {
-    await orch.refreshInstances(ctx.value, config.workspaceId as WorkspaceId, { onlyRelatedToMe: effectiveSharedOnlyRelatedToMe.value, preferCache });
+    await orch.refreshInstances(apiContext, config.workspaceId as WorkspaceId, { onlyRelatedToMe: effectiveSharedOnlyRelatedToMe.value, preferCache });
     return true;
   } catch (error) {
     message.error(error instanceof Error ? error.message : String(error));
@@ -570,14 +571,30 @@ function loadMore(): void {
   }
 }
 
-/** 读取当前工作区分组；非普通分类的新建弹框可显式读取，分类往返允许复用。 */
-async function refreshThreadGroupsForCurrentWorkspace(opts?: { allowHidden?: boolean; preferCache?: boolean }): Promise<boolean> {
+type ThreadRefreshRequestPhase = "threads" | "groups" | "threads-after-group-change" | "instances";
+type ThreadRefreshTrace = {
+  context: ApiRequestContext;
+  measure(phase: ThreadRefreshRequestPhase, operation: () => Promise<boolean>): Promise<boolean>;
+};
+
+/** 读取当前工作区分组，手动刷新时分别计量分组及其引起的列表重读。 */
+async function refreshThreadGroupsForCurrentWorkspace(opts?: { allowHidden?: boolean; preferCache?: boolean; trace?: ThreadRefreshTrace }): Promise<boolean> {
   const workspaceId = String(config.workspaceId ?? "").trim() as WorkspaceId;
   if ((!opts?.allowHidden && !showThreadGroupBar.value) || !workspaceId) return false;
   const previousGroupId = chat.activeThreadGroupId;
+  const trace = opts?.trace;
   try {
-    await chat.refreshThreadGroups(ctx.value, workspaceId, { preferCache: opts?.preferCache });
-    if (previousGroupId !== chat.activeThreadGroupId) return await refreshThreadsForCurrentSearch();
+    /** 两种刷新入口使用同一个分组请求。 */
+    const loadGroups = async (): Promise<boolean> => {
+      await chat.refreshThreadGroups(trace?.context ?? ctx.value, workspaceId, { preferCache: opts?.preferCache });
+      return true;
+    };
+    if (trace) await trace.measure("groups", loadGroups);
+    else await loadGroups();
+    if (previousGroupId !== chat.activeThreadGroupId) {
+      return trace ? await trace.measure("threads-after-group-change", () => refreshThreadsForCurrentSearch(false, trace.context))
+        : await refreshThreadsForCurrentSearch();
+    }
     return true;
   } catch (error) {
     const details = isApiResultError(error) ? error.details as Record<string, unknown> | undefined : undefined;
@@ -635,11 +652,11 @@ function clearSearchRefreshTimer(): void {
 }
 
 /** 按当前筛选读取列表；分类和分组切换可复用，手动刷新始终读取真值。 */
-async function refreshThreadsForCurrentSearch(preferCache = false): Promise<boolean> {
+async function refreshThreadsForCurrentSearch(preferCache = false, apiContext = ctx.value): Promise<boolean> {
   clearSearchRefreshTimer();
   if (!canRead.value) return false;
   try {
-    await chat.refreshThreads(ctx.value, config.workspaceId, { search: query.value, sort: activeThreadSort.value, groupId: chat.activeThreadGroupId, onlyRelatedToMe: effectiveSharedOnlyRelatedToMe.value, preferCache });
+    await chat.refreshThreads(apiContext, config.workspaceId, { search: query.value, sort: activeThreadSort.value, groupId: chat.activeThreadGroupId, onlyRelatedToMe: effectiveSharedOnlyRelatedToMe.value, preferCache });
     return true;
   } catch (error) {
     message.error(error instanceof Error ? error.message : String(error));
@@ -656,22 +673,52 @@ const refreshing = ref(false);
  */
 async function refreshActiveThreadList(): Promise<void> {
   if (refreshing.value) return;
+  const requestId = createBrowserUuid();
+  const tab = ui.threadFilterTab;
+  const context = { ...ctx.value, refreshRequestId: requestId };
   refreshing.value = true;
   const startedAt = Date.now();
+  const started = performance.now();
+  /** 日志只携带刷新编号、固定阶段与耗时，桌面壳按 DEBUG 级别收集。 */
+  const logPhase = (phase: ThreadRefreshRequestPhase | "requests" | "feedback" | "render" | "total", start: number,
+    outcome: "success" | "failure" | "finished"): void => {
+    console.debug(`[thread-list.refresh] ${requestId} ${tab} ${phase} ${Math.round(performance.now() - start)} ${outcome}`);
+  };
+  const trace: ThreadRefreshTrace = {
+    context,
+    /** 在原 Promise 边界记录耗时，保留成功值及异常。 */
+    async measure(phase, operation) {
+      const phaseStarted = performance.now();
+      let succeeded = false;
+      try {
+        succeeded = await operation();
+        return succeeded;
+      } finally { logPhase(phase, phaseStarted, succeeded ? "success" : "failure"); }
+    },
+  };
+  /** 查询当前列表第一页，沿用手动刷新编号。 */
+  const loadThreads = () => trace.measure("threads", () => refreshThreadsForCurrentSearch(false, context));
   let refreshed = false;
   try {
-    if (ui.threadFilterTab === "orchestration") {
-      refreshed = await refreshOrchestrationInstancesForCurrentScope();
-    } else if (ui.threadFilterTab === "current") {
-      refreshed = (await Promise.all([refreshThreadsForCurrentSearch(), refreshThreadGroupsForCurrentWorkspace()])).every(Boolean);
+    if (tab === "orchestration") {
+      refreshed = await trace.measure("instances", () => refreshOrchestrationInstancesForCurrentScope(false, context));
+    } else if (tab === "current") {
+      refreshed = (await Promise.all([loadThreads(), refreshThreadGroupsForCurrentWorkspace({ trace })])).every(Boolean);
     } else {
-      refreshed = await refreshThreadsForCurrentSearch();
+      refreshed = await loadThreads();
     }
   } finally {
+    const outcome = refreshed ? "success" : "failure";
+    logPhase("requests", started, outcome);
     // 请求常在几十毫秒内返回，补足最短时长让转圈看得见。
+    const feedbackStarted = performance.now();
     await holdRefreshFeedback(startedAt);
+    logPhase("feedback", feedbackStarted, "finished");
+    const renderStarted = performance.now();
     refreshing.value = false;
     await nextTick();
+    logPhase("render", renderStarted, "finished");
+    logPhase("total", started, outcome);
   }
   // 刷新通常瞬间完成，列表看不出变化，用提示告诉用户这次点击确实生效了。
   if (refreshed) message.success("列表已刷新");

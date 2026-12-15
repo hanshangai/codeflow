@@ -4,7 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { appendDesktopDiagnosticRecord, DESKTOP_DIAGNOSTIC_LOG_MAX_BYTES, prepareDesktopDiagnosticLine } from "../src/desktopDiagnosticLog.js";
+import * as diagnostics from "../src/desktopDiagnosticLog.js";
+const { appendDesktopDiagnosticRecord, DESKTOP_DIAGNOSTIC_LOG_MAX_BYTES, prepareDesktopDiagnosticLine } = diagnostics;
 
 /** 独立临时目录同时验证级别过滤、字段和大小滚动，不触碰真实桌面日志。 */
 function fixture(t: test.TestContext): { directory: string; file: string } {
@@ -46,4 +47,17 @@ test("desktop diagnostic log rolls old content instead of growing without bound"
   assert.equal(fs.existsSync(`${f.file}.1`), true);
   const rows = fs.readFileSync(f.file, "utf8").trim().split("\n").map(line => JSON.parse(line));
   assert.equal(rows.at(-1)?.errorCode, "AFTER_ROTATE");
+});
+
+test("会话刷新诊断只在 DEBUG 持久化固定字段", t => {
+  const f = fixture(t);
+  const requestId = "12345678-1234-4000-8000-123456789abc";
+  const line = `[thread-list.refresh] ${requestId} current groups 42 success`;
+  process.env.CODEFLOWAI_LOG_LEVEL = "info";
+  assert.equal(diagnostics.appendThreadListRefreshDiagnostic(f.file, line), false);
+  process.env.CODEFLOWAI_LOG_LEVEL = "debug";
+  assert.equal(diagnostics.appendThreadListRefreshDiagnostic(f.file, `${line} PRIVATE_BODY`), false);
+  assert.equal(diagnostics.appendThreadListRefreshDiagnostic(f.file, line), true);
+  const record = JSON.parse(fs.readFileSync(f.file, "utf8"));
+  assert.deepEqual({ ...record, at: undefined }, { at: undefined, event: "thread_list_refresh", requestId, tab: "current", phase: "groups", elapsedMs: 42, outcome: "success", level: "debug" });
 });

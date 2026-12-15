@@ -233,10 +233,11 @@ export class ClientDbWriterService {
     }, workspaceId);
   }
 
-  /** 只在所有 Worker 操作之间授予短同步 A/W 许可，thenable 一律拒绝。 */
+  /** 授予短同步 A/W 许可，DEBUG 分别记录会话等关键请求的排队与执行时间。 */
   withLegacyDatabase<T>(requestId: string, operation: () => T): Promise<T> {
     const context = { ...getSqliteDiagnosticContext(), requestId };
-    const debug = (context.operation === "threads.sendMessage" || context.operation === "runtime.info") && logger.isDebugEnabled();
+    const debug = logger.isDebugEnabled() && ["threads.sendMessage", "runtime.info", "threads.list", "threads.groups.list", "orch.instances.list"]
+      .includes(context.operation ?? "");
     const queuedAt = debug ? performance.now() : 0;
     const fields = { requestId, method: context.operation };
     if (debug) {

@@ -53,6 +53,16 @@ export type DesktopUpdateDetails = {
 /** 应用资源下载进度；null 表示当前不在下载阶段。 */
 export type DesktopUpdateProgress = { received: number; total: number } | null;
 
+/** 页面侧运行错误上报；仅固定分类、截断消息与调用栈，路径由宿主脱敏。 */
+export type DesktopWebErrorReport = {
+  kind: "error" | "rejection" | "vue";
+  message: string;
+  stack?: string;
+  source?: string | null;
+  line?: number | null;
+  column?: number | null;
+};
+
 /** 页面侧更新操作失败上报；只携带固定阶段与去敏错误码，不传路径或凭据。 */
 export type DesktopUpdateClientErrorReport = {
   phase: "discovery" | "download" | "prepare" | "read-active" | "verify" | "compatibility" | "prepare-directory"
@@ -391,6 +401,8 @@ export type DesktopApiMethod =
 export type DesktopApiRequest = {
   method: DesktopApiMethod;
   body?: Record<string, unknown>;
+  /** 手动刷新编号由壳记录，Client 继续使用独立 IPC 请求号。 */
+  refreshRequestId?: string;
 };
 
 /** 仅桌面父进程控制更新，渲染器业务桥不接收该请求。 */
@@ -536,6 +548,10 @@ export type DesktopBridgeApi = {
   onUpdateProgress?: (listener: (progress: DesktopUpdateProgress) => void) => () => void;
   /** 页面侧更新操作失败上报；旧壳缺能力时页面只保留控制台记录。 */
   reportUpdateError?: (input: DesktopUpdateClientErrorReport) => Promise<void>;
+  /** 页面侧运行错误上报；旧壳缺能力时页面只保留控制台记录。 */
+  reportWebError?: (input: DesktopWebErrorReport) => Promise<void>;
+  /** 导出本机脱敏诊断包（tar.gz）到本地诊断目录；仅用户显式触发。 */
+  exportDiagnosticBundle?: () => Promise<{ fileName: string; directory: string }>;
   /** 有运行中会话时的退出确认请求；固定无参，旧壳省略时主进程回退系统确认框。 */
   onQuitConfirmRequested?: (listener: () => void) => () => void;
   /** 回传退出确认结果；只接受布尔值。 */

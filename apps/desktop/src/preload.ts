@@ -1,4 +1,4 @@
-import type { DesktopApiRequest, DesktopApiResponse, DesktopEvent, DesktopWindowControls, DesktopUpdateDiagnostics, DesktopUpdateState, DesktopUpdateDetails, DesktopUpdateNotice, DesktopUpdateNoticeDismissAction, DesktopUpdateProgress, DesktopUpdateClientErrorReport, DesktopMigrationState, DesktopMigrationAccount, DesktopReminderNotificationInput, DesktopReminderNotificationShowResult, DesktopReminderNotificationClick } from "@codeflowai/shared";
+import type { DesktopApiRequest, DesktopApiResponse, DesktopEvent, DesktopWindowControls, DesktopUpdateDiagnostics, DesktopUpdateState, DesktopUpdateDetails, DesktopUpdateNotice, DesktopUpdateNoticeDismissAction, DesktopUpdateProgress, DesktopUpdateClientErrorReport, DesktopWebErrorReport, DesktopMigrationState, DesktopMigrationAccount, DesktopReminderNotificationInput, DesktopReminderNotificationShowResult, DesktopReminderNotificationClick } from "@codeflowai/shared";
 import type { DesktopBridgeApi, DesktopExitOptions, DesktopRuntimeState } from "./contracts.js";
 
 /** 旧 Web 的严格提醒合同只接收原字段。 */
@@ -34,6 +34,10 @@ export type DesktopBridgeDeps = {
   onUpdateProgress?: (listener: (progress: DesktopUpdateProgress) => void) => () => void;
   /** 页面侧更新错误上报；只接受固定阶段与去敏错误码。 */
   reportUpdateError?: (input: DesktopUpdateClientErrorReport) => Promise<void>;
+  /** 页面侧运行异常上报；宿主校验并写入本地崩溃证据。 */
+  reportWebError?: (input: DesktopWebErrorReport) => Promise<void>;
+  /** 仅用户显式触发：导出本机脱敏诊断包到本地诊断目录。 */
+  exportDiagnosticBundle?: () => Promise<{ fileName: string; directory: string }>;
   /** 退出确认请求与结果回传；页面未订阅时主进程回退系统框。 */
   onQuitConfirmRequested?: (listener: () => void) => () => void;
   respondQuitConfirm?: (confirmed: boolean) => Promise<void>;
@@ -140,6 +144,14 @@ export function createDesktopBridge(deps: DesktopBridgeDeps): DesktopBridgeApi {
     ...(deps.reportUpdateError ? {
       /** 页面错误在宿主再次校验，并写入原更新失败日志。 */
       reportUpdateError: async (input: DesktopUpdateClientErrorReport): Promise<void> => { await deps.reportUpdateError!(input); },
+    } : {}),
+    ...(deps.reportWebError ? {
+      /** Web 异常只传固定分类与调用栈，宿主再次校验后记录。 */
+      reportWebError: async (input: DesktopWebErrorReport): Promise<void> => { await deps.reportWebError!(input); },
+    } : {}),
+    ...(deps.exportDiagnosticBundle ? {
+      /** 固定无参导出，文件位置由宿主确定。 */
+      exportDiagnosticBundle: async (): Promise<{ fileName: string; directory: string }> => structuredClone(await deps.exportDiagnosticBundle!()),
     } : {}),
     ...(deps.onQuitConfirmRequested ? {
       /** 固定无参事件只表示宿主请求确认，不暴露 Electron 频道或参数。 */

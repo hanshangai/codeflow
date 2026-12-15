@@ -10,7 +10,7 @@ import {
 export type {
   DesktopCrashCleanMarker, DesktopCrashEvent, DesktopCrashProcessType, DesktopCrashReason, DesktopCrashRecentError,
   DesktopCrashReport, DesktopCrashReportAck, DesktopCrashSessionMarker, DesktopCrashVersions, DesktopCrashDiagnostics,
-  DesktopCrashHeartbeat, DesktopCrashTimelineEntry,
+  DesktopCrashHeartbeat, DesktopCrashTimelineEntry, DesktopCrashWebError,
 } from "./types/desktopCrashReport.js";
 export { DESKTOP_CRASH_STACK_MAX_FRAMES, DESKTOP_CRASH_STACK_MAX_LENGTH, DESKTOP_CRASH_TIMELINE_LIMIT };
 
@@ -65,7 +65,7 @@ export function assertDesktopCrashReport(value: unknown): asserts value is Deskt
   assertCodeList(record.causeCodes);
   assertRecentErrors(record.recentErrors);
   if (Object.hasOwn(record, "diagnostics")) assertDiagnostics(record);
-  else if (record.event === "client_recovery") throw new Error("missing client recovery evidence");
+  else if (record.event === "client_recovery" || record.event === "web_error") throw new Error("missing crash diagnostics evidence");
   if (Object.hasOwn(record, "lastActivity")) {
     const activity = record.lastActivity;
     if (!activity || typeof activity !== "object" || Array.isArray(activity)) throw new Error("invalid last activity");
@@ -131,6 +131,8 @@ function assertEventShape(event: DesktopCrashEvent, processType: DesktopCrashPro
         : event === "child_process_gone" ? (processType === "gpu" || processType === "utility") && reason !== "exception" && reason !== "rejection"
           : event === "client_process_exit" ? processType === "client" && reason !== "exception" && reason !== "rejection"
             : event === "client_recovery" ? processType === "client" && reason === "unknown"
+            : event === "renderer_unresponsive" ? processType === "renderer" && reason === "unresponsive"
+            : event === "web_error" ? processType === "renderer" && reason === "web-error"
             : event === "abnormal_exit" ? processType === "main" && reason === "abnormal-exit" : false;
   if (!allowed) throw new Error("invalid crash event shape");
 }
@@ -139,7 +141,7 @@ function assertEventShape(event: DesktopCrashEvent, processType: DesktopCrashPro
 function assertDiagnostics(record: DesktopCrashReport): void {
   const facts = record.diagnostics;
   if (!facts || typeof facts !== "object" || Array.isArray(facts)) throw new Error("invalid crash diagnostics");
-  const keys = ["lastAliveAt", "shellPeakRssBytes", "timeline", "clientExit", "clientRecovery"];
+  const keys = ["lastAliveAt", "shellPeakRssBytes", "timeline", "clientExit", "clientRecovery", "webError"];
   assertExactKeys(facts, keys.filter(key => Object.hasOwn(facts, key)));
   assertObservations(facts, record.sessionStartedAt, record.detectedAt);
   if (Object.hasOwn(facts, "clientExit")) {
@@ -149,6 +151,15 @@ function assertDiagnostics(record: DesktopCrashReport): void {
     if ((exit.signal !== null && (typeof exit.signal !== "string" || !/^SIG[A-Z0-9]{1,12}$/u.test(exit.signal)))
       || !["starting", "running", "ready", "draining", "stopped", "failed"].includes(exit.status)
       || typeof exit.wasReady !== "boolean" || (exit.uptimeMs !== null && !isNonnegativeInteger(exit.uptimeMs))) throw new Error("invalid client exit evidence");
+  }
+  if (Object.hasOwn(facts, "webError") || record.event === "web_error") {
+    const webError = facts.webError;
+    if (record.event !== "web_error" || !webError || typeof webError !== "object" || Array.isArray(webError)) throw new Error("invalid web error evidence");
+    assertExactKeys(webError, ["kind", "source", "line", "column"]);
+    if (!["error", "rejection", "vue"].includes(webError.kind)
+      || (webError.source !== null && (typeof webError.source !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/u.test(webError.source)))
+      || (webError.line !== null && (!isNonnegativeInteger(webError.line) || webError.line > 100_000_000))
+      || (webError.column !== null && (!isNonnegativeInteger(webError.column) || webError.column > 100_000_000))) throw new Error("invalid web error evidence");
   }
   if (Object.hasOwn(facts, "clientRecovery") || record.event === "client_recovery") {
     const recovery = facts.clientRecovery;

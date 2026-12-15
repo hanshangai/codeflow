@@ -7,7 +7,7 @@ import { snapshotDesktopStartupMode, snapshotDesktopStartupReady, type DesktopSt
 import type { DesktopRuntimeState, ReleaseBundleManifest } from "./contracts.js";
 import { augmentMacOSGuiPath } from "./macosPath.js";
 import { processSnapshot } from "./windowsProcessIdentity.js";
-import { appendDesktopDiagnosticRecord } from "./desktopDiagnosticLog.js";
+import { appendDesktopDiagnosticRecord, THREAD_LIST_REFRESH_REQUEST_ID } from "./desktopDiagnosticLog.js";
 
 export type ClientRuntimeSnapshot = DesktopRuntimeState & {
   pid: number | null;
@@ -547,13 +547,17 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
       const usesTimeout = timeoutMs !== undefined || (request.method !== "runtime.update.interrupt" && request.method !== "runtime.update.cancel"
         && request.method !== "scheduledTasks.local.runNow");
       const timeoutMsUsed = usesTimeout ? effectiveTimeoutMs : null;
+      const refreshHint = "refreshRequestId" in request ? request.refreshRequestId : undefined;
+      const refreshRequestId = typeof refreshHint === "string" && refreshHint.length === 36 && THREAD_LIST_REFRESH_REQUEST_ID.test(refreshHint)
+        && ["threads.list", "threads.groups.list", "orch.instances.list"].includes(request.method) ? refreshHint : undefined;
+      const clientRequest = "refreshRequestId" in request ? { method: request.method, body: request.body } : request;
       let ipcSendConfirmed = false;
       let ipcBackpressure: boolean | null = null;
       try {
         appendDesktopDiagnosticRecord(errorLogPath, "debug", { at: new Date().toISOString(),
           event: "desktop_api_dispatch", requestId: id, parentRequestId, pid: currentChild.pid ?? null,
-          releaseId: state.releaseId, method: request.method, timeoutMs: timeoutMsUsed });
-        return await new Promise<DesktopApiResponse>((resolve, reject) => {
+          releaseId: state.releaseId, method: request.method, timeoutMs: timeoutMsUsed, refreshRequestId });
+        const response = await new Promise<DesktopApiResponse>((resolve, reject) => {
           let settled = false;
           let timer: ReturnType<typeof setTimeout> | undefined;
           const finish = (error?: Error, response?: DesktopApiResponse): void => {
@@ -587,7 +591,7 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
           currentChild.once("error", onError);
           currentChild.once("disconnect", onDisconnect);
           try {
-            ipcBackpressure = !currentChild.send({ t: "desktop.api.req", requestId: parentRequestId, id, request }, error => {
+            ipcBackpressure = !currentChild.send({ t: "desktop.api.req", requestId: parentRequestId, id, request: clientRequest }, error => {
               if (error) finish(error);
               else ipcSendConfirmed = true;
             });
@@ -595,12 +599,16 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
             finish(error instanceof Error ? error : new Error(String(error)));
           }
         });
+        if (refreshRequestId) appendDesktopDiagnosticRecord(errorLogPath, "debug", { at: new Date().toISOString(),
+          event: "desktop_api_refresh_response", requestId: id, parentRequestId, refreshRequestId, method: request.method,
+          elapsedMs: Math.round(performance.now() - startedAt), status: response.status });
+        return response;
       } catch (error) {
         try {
           recordRuntimeError(errorLogPath, {
             errorCode: "DESKTOP_API_FAILED", requestId: id, releaseId: state.releaseId,
             pid: currentChild.pid ?? null, method: request?.method, rootCause: error instanceof Error ? error.message : String(error),
-            parentRequestId, elapsedMs: Math.round(performance.now() - startedAt), timeoutMs: timeoutMsUsed, ipcSendConfirmed, ipcBackpressure,
+            parentRequestId, refreshRequestId, elapsedMs: Math.round(performance.now() - startedAt), timeoutMs: timeoutMsUsed, ipcSendConfirmed, ipcBackpressure,
           });
         } catch (logError) {
           throw new AggregateError([error, logError], "DESKTOP_API_ERROR_LOG_FAILED");
@@ -788,6 +796,7 @@ function recordRuntimeError(filePath: string, record: {
   rootCause: string | Record<string, unknown>;
   method?: string;
   parentRequestId?: string;
+  refreshRequestId?: string;
   elapsedMs?: number;
   timeoutMs?: number | null;
   ipcSendConfirmed?: boolean;

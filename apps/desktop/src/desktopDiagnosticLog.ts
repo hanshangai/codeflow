@@ -8,6 +8,20 @@ export const DESKTOP_DIAGNOSTIC_LOG_MAX_BYTES = 5 * 1024 * 1024;
 /** 保留当前文件及 5 份滚动文件，避免诊断日志无限增长。 */
 export const DESKTOP_DIAGNOSTIC_LOG_MAX_FILES = 5;
 
+export const THREAD_LIST_REFRESH_REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+
+/** 只持久化可信页面发出的固定会话刷新字段，其他控制台内容走原入口。 */
+export function appendThreadListRefreshDiagnostic(filePath: string, message: string): boolean {
+  if (!isDesktopLogLevelEnabled("debug")) return false;
+  const fields = /^\[thread-list\.refresh\] ([0-9a-f-]{36}) (all|current|archived|orchestration|knowledge) (threads|groups|threads-after-group-change|instances|requests|feedback|render|total) (\d{1,10}) (success|failure|finished)$/u.exec(message);
+  if (!fields || fields[0] !== message) return false;
+  const [, requestId, tab, phase, elapsedMs, outcome] = fields;
+  if (!THREAD_LIST_REFRESH_REQUEST_ID.test(requestId!)) return false;
+  return appendDesktopDiagnosticRecord(filePath, "debug", {
+    at: new Date().toISOString(), event: "thread_list_refresh", requestId, tab, phase, elapsedMs: Number(elapsedMs), outcome,
+  });
+}
+
 /** 从原始 JSONL 行提取级别；坏行按 info 处理，调用方仍可显式覆盖。 */
 export function normalizeDesktopDiagnosticLine(line: string, fallback: DesktopLogLevel = "info", bypassLevel = false): string | null {
   let value: Record<string, unknown> | null = null;
@@ -33,7 +47,8 @@ export function appendDesktopDiagnosticRecord(filePath: string, level: DesktopLo
   options: { bypassLevel?: boolean } = {}): boolean {
   if (!options.bypassLevel && !isDesktopLogLevelEnabled(level)) return false;
   const line = `${JSON.stringify({ ...record, level })}\n`;
-  rotateIfNeeded(filePath, Buffer.byteLength(line, "utf8"));
+  const rotationFailure = rotateIfNeeded(filePath, Buffer.byteLength(line, "utf8"));
+  if (rotationFailure) recordRotationFailure(filePath, rotationFailure);
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   fs.appendFileSync(filePath, line, { encoding: "utf8", mode: 0o600 });
   return true;
@@ -44,27 +59,60 @@ export function prepareDesktopDiagnosticLine(filePath: string, line: string, fal
   options: { bypassLevel?: boolean } = {}): string | null {
   const normalized = normalizeDesktopDiagnosticLine(line, fallback, options.bypassLevel === true);
   if (!normalized) return null;
-  rotateIfNeeded(filePath, Buffer.byteLength(normalized, "utf8"));
+  const rotationFailure = rotateIfNeeded(filePath, Buffer.byteLength(normalized, "utf8"));
+  if (rotationFailure) recordRotationFailure(filePath, rotationFailure);
   return normalized;
 }
 
-/** 仅按单文件大小滚动；旧文件保留固定份数，最新内容永远是基础文件名。 */
-function rotateIfNeeded(filePath: string, incomingBytes: number): void {
+type RotationFailure = { errorCode: string; step: "unlink" | "rename" | "rotate" };
+
+/** 仅按单文件大小滚动；失败返回原因码，由调用方写入可检索的遥测错误记录。 */
+function rotateIfNeeded(filePath: string, incomingBytes: number): RotationFailure | null {
   let size: number;
   try { size = fs.statSync(filePath).size; }
   catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return;
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return null;
     throw error;
   }
-  if (size + incomingBytes <= DESKTOP_DIAGNOSTIC_LOG_MAX_BYTES) return;
-  // 诊断日志轮转失败不能阻断错误记录；持有文件句柄或权限不足时保留原文件继续追加。
+  if (size + incomingBytes <= DESKTOP_DIAGNOSTIC_LOG_MAX_BYTES) return null;
   try { fs.unlinkSync(`${filePath}.${DESKTOP_DIAGNOSTIC_LOG_MAX_FILES}`); }
-  catch (error) { if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") return; }
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code !== "ENOENT") return { errorCode: errorCodeOf(code), step: "unlink" };
+  }
   for (let index = DESKTOP_DIAGNOSTIC_LOG_MAX_FILES - 1; index >= 1; index -= 1) {
     const from = `${filePath}.${index}`, to = `${filePath}.${index + 1}`;
     try { fs.renameSync(from, to); }
-    catch (error) { if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") return; }
+    catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code !== "ENOENT") return { errorCode: errorCodeOf(code), step: "rename" };
+    }
   }
   try { fs.renameSync(filePath, `${filePath}.1`); }
-  catch (error) { if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") return; }
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code !== "ENOENT") return { errorCode: errorCodeOf(code), step: "rotate" };
+  }
+  return null;
+}
+
+/** 轮转失败不阻断原错误写入，但必须在另一份诊断日志与 stderr 留下结构化失败事实。 */
+function recordRotationFailure(filePath: string, failure: RotationFailure): void {
+  const record = {
+    at: new Date().toISOString(), level: "error", errorCode: "DESKTOP_DIAGNOSTIC_LOG_ROTATE_FAILED",
+    requestId: null, channel: "desktop-log", method: null, phase: failure.step, rootCause: failure.errorCode,
+    sourceFile: path.basename(filePath),
+  };
+  const fallback = path.basename(filePath) === "desktop-runtime-errors.jsonl" ? "desktop-errors.jsonl" : "desktop-runtime-errors.jsonl";
+  try {
+    fs.appendFileSync(path.join(path.dirname(filePath), fallback), `${JSON.stringify(record)}\n`, { encoding: "utf8", mode: 0o600 });
+  } catch (error) {
+    try { process.stderr.write(`${JSON.stringify({ ...record, code: "DESKTOP_DIAGNOSTIC_LOG_ROTATE_TELEMETRY_FAILED",
+      causeCode: errorCodeOf((error as NodeJS.ErrnoException | null)?.code) })}\n`); }
+    catch { /* stderr 不可用时不能阻断原日志追加 */ }
+  }
+}
+
+function errorCodeOf(code: string | undefined): string {
+  return code && /^[A-Z][A-Z0-9_]{0,63}$/u.test(code) ? code : "DESKTOP_DIAGNOSTIC_LOG_ROTATE_FAILED";
 }
