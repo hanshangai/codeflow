@@ -595,16 +595,35 @@ function resolveRealDir(absDir: string, relPath: string): string {
   }
 }
 
+export type FsPreviewReadOptions = {
+  /** 仅本机可信预览请求开启；工作区外绝对路径仍需存在且按文件类型读取。 */
+  allowExternalAbsolutePath?: boolean;
+};
+
+/** 解析预览读取目标：默认限定工作区；本机显式开启时允许工作区外绝对路径。 */
+function resolvePreviewReadTarget(
+  workspacePath: string,
+  filePath: string,
+  options?: FsPreviewReadOptions,
+): { abs: string; readPath: string } {
+  const raw = String(filePath ?? "").trim();
+  if (options?.allowExternalAbsolutePath && path.isAbsolute(raw)) {
+    const absolute = path.resolve(raw);
+    return { abs: absolute, readPath: absolute };
+  }
+  return { abs: resolveWorkspacePath(workspacePath, raw), readPath: resolveWorkspaceReadPath(workspacePath, raw) };
+}
+
 /**
  * 读取文件内容。
- * - 实际目标必须位于真实 workspace 内，格式仍按请求路径判断
+ * - 默认实际目标必须位于真实 workspace 内；本机显式开启预览时允许工作区外绝对路径
+ * - 格式仍按请求路径判断
  * - 文本文件返回解码后的 content
  * - 图片返回 base64
  * - 其他二进制文件不返回内容
  */
-export function readFile(workspacePath: string, relPath: string, maxBytes?: number | null): FsReadFileResponseBody {
-  const abs = resolveWorkspacePath(workspacePath, relPath);
-  const readPath = resolveWorkspaceReadPath(workspacePath, relPath);
+export function readFile(workspacePath: string, relPath: string, maxBytes?: number | null, options?: FsPreviewReadOptions): FsReadFileResponseBody {
+  const { abs, readPath } = resolvePreviewReadTarget(workspacePath, relPath, options);
   const limit = Math.min(Math.max(Number(maxBytes) || DEFAULT_MAX_BYTES, 1024), 5 * 1024 * 1024);
 
   const stat = readFileStat(readPath, relPath);
@@ -661,23 +680,21 @@ export function readFile(workspacePath: string, relPath: string, maxBytes?: numb
 }
 
 /** 小预览同轮完成避免线程池排队；超过64KB后异步有界读取，保持原编码与截断合同。 */
-export async function readFileAsync(workspacePath: string, relPath: string, maxBytes?: number | null): Promise<FsReadFileResponseBody> {
-  const abs = resolveWorkspacePath(workspacePath, relPath);
-  const readPath = resolveWorkspaceReadPath(workspacePath, relPath);
+export async function readFileAsync(workspacePath: string, relPath: string, maxBytes?: number | null, options?: FsPreviewReadOptions): Promise<FsReadFileResponseBody> {
+  const { abs, readPath } = resolvePreviewReadTarget(workspacePath, relPath, options);
   const limit = Math.min(Math.max(Number(maxBytes) || DEFAULT_MAX_BYTES, 1024), 5 * 1024 * 1024);
   const stat = readFileStat(readPath, relPath);
   if (!stat.isFile()) throw new Error(`不是文件：${relPath}`);
-  if (stat.size <= 64 * 1024) return readFile(workspacePath, relPath, maxBytes);
+  if (stat.size <= 64 * 1024) return readFile(workspacePath, relPath, maxBytes, options);
   const image = isImageFile(abs), binary = isBinaryFile(abs), mimeType = getMimeType(abs);
   if (binary && !image || image && stat.size > 5 * 1024 * 1024) {
     return { path: relPath, content: null, isBinary: true, size: stat.size, mimeType, mtimeMs: stat.mtimeMs };
   }
-  resolveWorkspaceReadPath(workspacePath, relPath);
   const file = await fsp.open(readPath, "r");
   let failure: { error: unknown } | undefined;
   try {
     const opened = await file.stat();
-    if (resolveWorkspaceReadPath(workspacePath, relPath) !== readPath || !opened.isFile() || opened.ino !== stat.ino
+    if (resolvePreviewReadTarget(workspacePath, relPath, options).readPath !== readPath || !opened.isFile() || opened.ino !== stat.ino
       || opened.dev !== stat.dev && opened.dev !== 0 && stat.dev !== 0) {
       throw Object.assign(new Error("文件预览目标在打开期间已变化"), { code: "FILE_TRANSFER_PATH_INVALID" });
     }
@@ -911,9 +928,9 @@ export function readSpreadsheetPreview(
   workspacePath: string,
   relPath: string,
   opts?: { sheetName?: string | null; maxRows?: number | null; maxColumns?: number | null },
+  options?: FsPreviewReadOptions,
 ): FsSpreadsheetPreviewResponseBody {
-  const abs = resolveWorkspacePath(workspacePath, relPath);
-  const readPath = resolveWorkspaceReadPath(workspacePath, relPath);
+  const { abs, readPath } = resolvePreviewReadTarget(workspacePath, relPath, options);
   const maxRows = clampPreviewLimit(opts?.maxRows, SPREADSHEET_DEFAULT_MAX_ROWS, 1, 1000);
   const maxColumns = clampPreviewLimit(opts?.maxColumns, SPREADSHEET_DEFAULT_MAX_COLUMNS, 1, 200);
 
@@ -973,9 +990,8 @@ export function readSpreadsheetPreview(
  * - DOCX 返回简化 HTML，不支持旧版 .doc 二进制格式
  * - PPTX 返回 base64，供浏览器端演示文稿渲染器展示
  */
-export function readDocumentPreview(workspacePath: string, relPath: string): FsDocumentPreviewResponseBody {
-  const abs = resolveWorkspacePath(workspacePath, relPath);
-  const readPath = resolveWorkspaceReadPath(workspacePath, relPath);
+export function readDocumentPreview(workspacePath: string, relPath: string, options?: FsPreviewReadOptions): FsDocumentPreviewResponseBody {
+  const { abs, readPath } = resolvePreviewReadTarget(workspacePath, relPath, options);
   if (!isDocumentPreviewFile(abs)) throw new Error(`不是支持的文档文件：${relPath}`);
 
   const stat = readFileStat(readPath, relPath);

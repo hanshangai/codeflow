@@ -75,6 +75,42 @@ test("只读文件与切换工作表支持工作区根链接及内部目录链�
   }
 });
 
+test("工作区外绝对路径仅在本机可信请求下进入文件预览", async () => {
+  const fixture = createDirectoryFixture();
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), "codeflowai-fs-preview-outside-"));
+  try {
+    const externalFile = path.join(outside, "external.ts");
+    fs.writeFileSync(externalFile, "export const value = 1;\n", "utf8");
+    fs.writeFileSync(path.join(outside, "table.csv"), "name,value\nexternal,42", "utf8");
+    fs.symlinkSync(outside, path.join(fixture.root, "external"), process.platform === "win32" ? "junction" : "dir");
+
+    assert.throws(() => readFile(fixture.root, externalFile), { code: "FILE_TRANSFER_PATH_INVALID" });
+    assert.throws(() => readFile(fixture.root, "external/external.ts", null, { allowExternalAbsolutePath: true }), { code: "FILE_TRANSFER_PATH_INVALID" });
+    assert.equal(readFile(fixture.root, externalFile, null, { allowExternalAbsolutePath: true }).content, "export const value = 1;\n");
+    assert.equal((await readFileAsync(fixture.root, externalFile, null, { allowExternalAbsolutePath: true })).content, "export const value = 1;\n");
+    const largeExternal = path.join(outside, "large.txt");
+    fs.writeFileSync(largeExternal, "x".repeat(70 * 1024), "utf8");
+    assert.equal((await readFileAsync(fixture.root, largeExternal, null, { allowExternalAbsolutePath: true })).size, 70 * 1024);
+    assert.deepEqual(readSpreadsheetPreview(fixture.root, path.join(outside, "table.csv"), undefined, { allowExternalAbsolutePath: true }).rows,
+      [["name", "value"], ["external", "42"]]);
+
+    const replies: any[] = [];
+    const baseCtx = { db: { workspaceId: null, writeWorkspaceLog: () => {} }, clientId: "client-test",
+      workspaces: new Map([["ws", fixture.root]]), send: (message: any) => replies.push(message) };
+    await handleFsReadFile({ ...baseCtx, localWorkspaceOnly: true } as any,
+      { id: "fs-read-external", method: "fs.readFile", body: { workspaceId: "ws", path: externalFile } } as any);
+    assert.equal(replies.at(-1).status, 200);
+    assert.equal(replies.at(-1).body.content, "export const value = 1;\n");
+    await handleFsReadFile(baseCtx as any,
+      { id: "fs-read-external-denied", method: "fs.readFile", body: { workspaceId: "ws", path: externalFile } } as any);
+    assert.equal(replies.at(-1).status, 400);
+    assert.equal(replies.at(-1).body.code, "FILE_TRANSFER_PATH_INVALID");
+  } finally {
+    fs.rmSync(outside, { recursive: true, force: true });
+    fixture.cleanup();
+  }
+});
+
 for (const kind of ["text", "spreadsheet"]) test(`只读入口保留非缺失文件信息错误的原因：${kind}`, () => {
   const fixture = createDirectoryFixture();
   const originalStatSync = fs.statSync;

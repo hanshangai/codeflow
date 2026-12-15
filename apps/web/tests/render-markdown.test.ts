@@ -142,7 +142,7 @@ test("兼容 Windows 大小写、编码行号、共享 Host 路径缺失和无�
   assert.equal(stripWorkspaceFileLineSuffix("D:/project/Makefile:52:7"), "D:/project/Makefile");
 });
 
-test("真实网址和应用路由保持浏览器行为，文件越界及非法编码显式失败", () => {
+test("真实网址和应用路由保持浏览器行为，相对越界及非法编码显式失败", () => {
   for (const domain of ["example.com", "example.org", "example.net", "example.io"]) {
     const html = renderMarkdown(domain);
     assert.match(html, new RegExp(`href="http://${domain.replaceAll(".", "\\.")}"`, "u"));
@@ -151,8 +151,15 @@ test("真实网址和应用路由保持浏览器行为，文件越界及非法�
   for (const href of ["https://example.com/a.prc", "http://example.com/a.pck", "//example.com/a.conf", "mailto:test@example.com", "#章节", "/chat", "/orchestration/workspace", "/auth/login"]) {
     assert.equal(resolveMarkdownWorkspaceLinkPath(href, null, "D:/project"), null);
   }
-  for (const href of ["../secret.prc", "%2e%2e/secret.pck", "D:/project/../secret.prc", "/D:/other/a.pck", "D:/project-other/a.prc", "E:/project/a.pck"]) {
+  for (const href of ["../secret.prc", "%2e%2e/secret.pck", "D:/project/../secret.prc"]) {
     assert.throws(() => resolveMarkdownWorkspaceLinkPath(href, null, "D:/project"), /工作区/u, href);
+  }
+  for (const [href, expected] of [
+    ["/D:/other/a.pck", "D:/other/a.pck"],
+    ["D:/project-other/a.prc", "D:/project-other/a.prc"],
+    ["E:/project/a.pck:52:7", "E:/project/a.pck"],
+  ] as const) {
+    assert.equal(resolveMarkdownWorkspaceLinkPath(href, null, "D:/project"), expected, href);
   }
   assert.throws(() => resolveMarkdownWorkspaceLinkPath("source/%E0%A4%A.prc"), /编码无效/u);
   assert.throws(() => resolveMarkdownWorkspaceLinkPath("source/%00a.prc"), /无效字符/u);

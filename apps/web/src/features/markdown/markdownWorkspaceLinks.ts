@@ -78,9 +78,8 @@ export function resolveMarkdownWorkspaceLinkPath(
 
   const normalizedPath = normalizeAbsolutePath(decodedPath);
   if (/^[a-z]:\//iu.test(normalizedPath)) {
-    if (isLocalAbsolutePath(normalizeAbsolutePath(workspaceRootPath ?? ""))) {
-      throw new Error(`文件链接不属于当前工作区：${decodedPath}`);
-    }
+    // 工作区外绝对路径保留给本机文件预览；相对越界仍拒绝，含 .. 的绝对路径不接受。
+    if (normalizedPath.split("/").includes("..")) throw new Error(`文件链接超出工作区或未指定文件：${decodedPath}`);
     return normalizedPath;
   }
   if (/^[a-z][a-z0-9+.-]*:/iu.test(decodedPath)) throw new Error("文件链接不能包含 URL 协议");

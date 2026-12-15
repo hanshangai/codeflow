@@ -30,7 +30,7 @@ const html = computed(() => renderMarkdown(props.text, {
 useMermaid(contentRef, html);
 useMarkdownResources(contentRef, html, resourceContext);
 
-/** 处理代码复制；仅在工作区内接管文件链接，公共页面保留浏览器跳转。 */
+/** 处理代码复制；工作区内相对路径和本机绝对路径交给文件预览，公共页面保留浏览器跳转。 */
 async function handleClick(e: MouseEvent): Promise<void> {
   const target = e.target;
   if (!(target instanceof Element)) return;

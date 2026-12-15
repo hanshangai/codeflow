@@ -129,7 +129,7 @@ export async function handleClientDirectoryTree(ctx: ApiHandlerContext, req: Api
   }
 }
 
-/** 读取工作区内文件内容，真实路径校验由原文件服务完成。 */
+/** 读取工作区内文件内容；本机可信请求可预览工作区外绝对路径，真实路径校验由文件服务完成。 */
 export async function handleFsReadFile(ctx: ApiHandlerContext, req: ApiRequestMessage): Promise<void> {
   const workspaceId = String((req.body as any)?.workspaceId ?? "").trim() as WorkspaceId;
   const filePath = String((req.body as any)?.path ?? "").trim();
@@ -146,7 +146,7 @@ export async function handleFsReadFile(ctx: ApiHandlerContext, req: ApiRequestMe
   const maxBytes = (req.body as any)?.maxBytes ?? null;
 
   try {
-    const result = await fsService.readFileAsync(workspacePath, filePath, maxBytes);
+    const result = await fsService.readFileAsync(workspacePath, filePath, maxBytes, { allowExternalAbsolutePath: ctx.localWorkspaceOnly === true });
     ctx.send({ t: "api.res", id: req.id, status: 200, body: { ok: true, ...result } });
   } catch (e) {
     sendFsError(ctx, req, e);
@@ -327,7 +327,7 @@ export function handleFsSpreadsheetPreview(ctx: ApiHandlerContext, req: ApiReque
       sheetName: body.sheetName,
       maxRows: body.maxRows,
       maxColumns: body.maxColumns,
-    });
+    }, { allowExternalAbsolutePath: ctx.localWorkspaceOnly === true });
     ctx.send({ t: "api.res", id: req.id, status: 200, body: { ok: true, ...result } });
   } catch (e) {
     sendFsError(ctx, req, e);
@@ -350,7 +350,7 @@ export function handleFsDocumentPreview(ctx: ApiHandlerContext, req: ApiRequestM
   }
 
   try {
-    const result = fsService.readDocumentPreview(workspacePath, filePath);
+    const result = fsService.readDocumentPreview(workspacePath, filePath, { allowExternalAbsolutePath: ctx.localWorkspaceOnly === true });
     ctx.send({ t: "api.res", id: req.id, status: 200, body: { ok: true, ...result } });
   } catch (e) {
     sendFsError(ctx, req, e);
