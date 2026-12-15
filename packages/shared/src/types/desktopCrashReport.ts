@@ -6,12 +6,15 @@ export const DESKTOP_CRASH_EVENTS = [
   "child_process_gone",
   "client_process_exit",
   "client_recovery",
+  "renderer_unresponsive",
+  "web_error",
   "abnormal_exit",
 ] as const;
 export type DesktopCrashEvent = typeof DESKTOP_CRASH_EVENTS[number];
 
 export const DESKTOP_CRASH_REASONS = [
-  "exception", "rejection", "crashed", "oom", "killed", "launch-failed", "integrity-failed", "abnormal-exit", "unknown",
+  "exception", "rejection", "crashed", "oom", "killed", "launch-failed", "integrity-failed", "abnormal-exit",
+  "unresponsive", "web-error", "unknown",
 ] as const;
 export type DesktopCrashReason = typeof DESKTOP_CRASH_REASONS[number];
 
@@ -61,10 +64,19 @@ export type DesktopCrashHeartbeat = {
   timeline: DesktopCrashTimelineEntry[];
 };
 
+/** Web 渲染层错误的固定分类与源码定位；只保留相对资源名，不上传完整 URL。 */
+export type DesktopCrashWebError = {
+  kind: "error" | "rejection" | "vue";
+  source: string | null;
+  line: number | null;
+  column: number | null;
+};
+
 export type DesktopCrashDiagnostics = Partial<DesktopCrashHeartbeat> & {
   clientExit?: { signal: string | null; status: "starting" | "running" | "ready" | "draining" | "stopped" | "failed";
     wasReady: boolean; uptimeMs: number | null };
   clientRecovery?: { exitReportId: string; outcome: "ready" | "failed" | "cancelled"; attempt: number };
+  webError?: DesktopCrashWebError;
 };
 
 /** 单条崩溃报告；payloadSha256 覆盖除自身外的全部脱敏字段。 */
