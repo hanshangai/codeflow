@@ -208,6 +208,7 @@ export class ChatWorkflowService {
         const active = activeByNode.get(n.id);
         const state = instance?.nodeStates[n.id];
         return { nodeId: n.id, nodeType: n.type, label: n.label, status: state?.status ?? "pending", error: humanizeTurnErrorMessage(state?.error),
+          attemptNo: state?.attemptNo,
           attempt: instance && state ? this.projectCurrentAttempt(instance.id, n.id, state.attemptId?.trim() || state.nodeExecutionId?.trim()) : undefined,
           deliveryReceipt: hasPlatformDelivery && n.id === "delivery" && n.type === "role" && state?.status === "completed" ? state.output ?? null : null,
           activeMs: active?.activeMs ?? 0, activeSinceAt: active?.activeSinceAt ?? null, parallelBranchIndex, isBranchStart };
@@ -569,10 +570,10 @@ export class ChatWorkflowService {
           }).read());
           // 会话启动的流程沿用当前会话的引擎/模型/思考强度，不回落角色自身配置。
           const sessionExecution = await this.chatSessionExecutionOverride(task, input.requestId);
-          const result = await invokeHandler(this.ctx, handleOrchInstancesStart, {
-            ...body, ...sessionExecution, proposalId: task.proposalId, initiatorUserId: actorUserId,
-          });
-          task = await this.withDatabase(input.requestId, () => this.repo.linkInstance(task.id, String(result.instanceId)));
+          await invokeHandler(this.ctx, (ctx, request) => handleOrchInstancesStart(ctx, request, instanceId => {
+            // 派发前可从实例反查主会话，任务仍由原启动对账收口。
+            task = this.repo.update({ ...task, instanceId: String(instanceId) }, task.version);
+          }), { ...body, ...sessionExecution, proposalId: task.proposalId, initiatorUserId: actorUserId });
           break;
         }
         case "accept": task = await this.withDatabase(input.requestId, () => this.repo.update({ ...task, acceptedResultVersion: view.resultVersion, acceptedBy: actorUserId, acceptedAt: Date.now() }, task.version)); break;
@@ -586,7 +587,10 @@ export class ChatWorkflowService {
           break;
         default: throw chatWorkflowError("CHAT_WORKFLOW_ACTION_INVALID", "未知工作流操作", 400);
       }
-      await this.withDatabase(input.requestId, () => this.ctx.db.db.prepare("UPDATE chat_workflow_actions SET state = 'completed', updated_at = ? WHERE request_id = ?").run(Date.now(), input.requestId));
+      await this.withDatabase(input.requestId, () => this.ctx.db.db.transaction(() => {
+        if (input.action === "start" && task.instanceId) task = this.repo.linkInstance(task.id, task.instanceId);
+        this.ctx.db.db.prepare("UPDATE chat_workflow_actions SET state = 'completed', updated_at = ? WHERE request_id = ?").run(Date.now(), input.requestId);
+      })());
       // 验收、拒绝推荐等操作不驱动实例状态迁移，这里统一兜底同步承载会话的活动时间。
       await this.withDatabase(input.requestId, () => notifyChatWorkflowThreadActivity({
         host: {
@@ -603,7 +607,7 @@ export class ChatWorkflowService {
       if (actionPersisted && input.action === "start") {
         await this.withDatabase(input.requestId, () => this.repo.recoverStarts(task.threadId, new Set([...busy].filter(id => id !== task.id))));
         const recovered = await this.withDatabase(input.requestId, () => this.repo.get(task.id));
-        if (recovered?.instanceId) {
+        if (recovered?.state === "linked" && recovered.instanceId) {
           await this.withDatabase(input.requestId, () => this.ctx.db.db.prepare("UPDATE chat_workflow_actions SET state = 'completed', updated_at = ? WHERE request_id = ?").run(Date.now(), input.requestId));
           logger.warn("chat-workflow", "workflow start response recovered from persisted instance", {
             code: "CHAT_WORKFLOW_START_RESPONSE_RECOVERED", requestId: input.requestId,
@@ -612,6 +616,8 @@ export class ChatWorkflowService {
           });
           return await this.withDatabase(input.requestId, () => this.view(recovered, actorUserId));
         }
+        // 可恢复的启动保留处理中回执，本次请求仍显式返回原失败。
+        if (recovered?.state === "starting" && recovered.instanceId) throw error;
       }
       await this.withDatabase(input.requestId, () => this.ctx.db.db.prepare("UPDATE chat_workflow_actions SET state = 'failed', updated_at = ? WHERE request_id = ? AND state = 'processing'").run(Date.now(), input.requestId));
       throw error;

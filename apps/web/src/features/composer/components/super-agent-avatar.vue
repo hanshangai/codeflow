@@ -54,7 +54,7 @@ const toneClass = computed(() => (props.stalled ? "stalled" : tone.value));
 const initial = computed(() => roleAvatarInitial(props.roleId, props.name));
 
 /** 优先显示指定标题，否则使用内置角色短名。 */
-const shortName = computed(() => props.caption ?? roleAvatarShortName(props.name));
+const shortName = computed(() => props.caption ?? roleAvatarShortName(props.name, props.roleId));
 
 /** 悬停提示优先使用显式 tooltip，否则拼出角色名称与状态。 */
 const tooltipText = computed(() => props.tooltip ?? `${props.name} · ${props.statusLabel}`);

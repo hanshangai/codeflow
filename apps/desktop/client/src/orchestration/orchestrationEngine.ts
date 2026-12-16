@@ -148,7 +148,7 @@ import {
   validateArtifactWorkspaceOutput,
 } from "./artifactPersistenceService.js";
 import { buildArtifactPathRuntimeTokens, isUnifiedDevelopmentWorkflow } from "./assetBundleService.js";
-import { buildDefaultArtifactBaseDir, buildTaskTitlePathSegment } from "./artifactPathPolicy.js";
+import { buildDefaultArtifactBaseDir, buildDocumentTitlePathSegment, buildTaskTitlePathSegment, sanitizePathSegment } from "./artifactPathPolicy.js";
 import {
   toNodeResultValidationReport,
   validateNodeResultContract,
@@ -311,9 +311,10 @@ function normalizeOrchestrationRecoveryMetadata(input: {
   return metadata;
 }
 
-/** 判断持久化实例是否仍有启动恢复工作，避免只依赖可能滞后的实例派生状态。 */
+/** 恢复已派发实例，或主会话已授权但尚未派发首节点的实例。 */
 export function shouldRecoverPersistedOrchestrationInstance(
   instance: Pick<OrchestrationInstance, "status" | "nodeStates">,
+  boundStart = false,
 ): boolean {
   if (instance.status === "completed"
     || instance.status === "failed"
@@ -321,7 +322,7 @@ export function shouldRecoverPersistedOrchestrationInstance(
     || instance.status === "paused") {
     return false;
   }
-  if (instance.status === "running") return true;
+  if (instance.status === "running" || (instance.status === "pending" && boundStart)) return true;
   return Object.values(instance.nodeStates).some((state) => (
     RECOVERABLE_PERSISTED_NODE_STATUSES.has(state.status)
   ));
@@ -897,9 +898,13 @@ export class OrchestrationEngine {
   private async recoverOnce(instanceId: OrchestrationId): Promise<void> {
     await this.ensureAssetRuntimeSnapshotForExecution(instanceId);
     this.assertAcceptingExecution();
-    const instance = (await this.withDatabase(() => this.ctx.db.orchInstances.get(instanceId)));
-    if (!instance) throw new Error(`编排实例不存在: ${instanceId}`);
-    if (!shouldRecoverPersistedOrchestrationInstance(instance)) return;
+    const recoverable = await this.withDatabase(() => {
+      const instance = this.ctx.db.orchInstances.get(instanceId);
+      if (!instance) throw new Error(`编排实例不存在: ${instanceId}`);
+      const boundStart = instance.status === "pending" && Boolean(this.ctx.resolveChatWorkflowBinding?.(instanceId, instance.workspaceId));
+      return shouldRecoverPersistedOrchestrationInstance(instance, boundStart);
+    });
+    if (!recoverable) return;
 
     const state = this.runningInstances.get(instanceId) ?? this.createRunState();
     if (!this.runningInstances.has(instanceId)) {
@@ -1566,25 +1571,50 @@ export class OrchestrationEngine {
     const attemptId = this.resolveNodeAttemptId(instance.nodeStates[node.id]);
     if (!attemptId) throw new Error("本地交付缺少本轮执行标识");
     const controlVersion = this.getInstanceControlVersion(instance.id);
-    const commit = await commitAuthorizedStagedFiles(workspacePath, paths, () => this.withDatabase(() => {
+    /** 每次推进提交或完成节点前确认仍是同一份授权。 */
+    const readAuthorizedDelivery = () => {
       this.assertAcceptingExecution();
       this.ctx.assertWorkspaceWriteAvailable?.(instance.workspaceId, instance.id);
       const latest = this.ctx.db.orchInstances.get(instance.id);
-      if (!latest || latest.nodeStates[node.id]?.status !== "waiting-start"
-        || this.resolveNodeAttemptId(latest.nodeStates[node.id]) !== attemptId
+      const state = latest?.nodeStates[node.id];
+      if (!latest || !state || state.status !== "waiting-start" || this.resolveNodeAttemptId(state) !== attemptId
         || this.getInstanceControlVersion(instance.id) !== controlVersion) throw new Error("交付状态已变化，请重新确认");
       this.assertUnifiedDeliveryPrerequisites(latest);
-    }), attemptId);
+      return { latest, state };
+    };
+    const reportRole = await this.withDatabase(() => {
+      const binding = this.ctx.resolveChatWorkflowBinding?.(instance.id, instance.workspaceId);
+      return binding && node.roleId ? this.resolveSnapshotRoleDefinitionForAttempt(instance, node.roleId) : null;
+    });
+    const commit = await commitAuthorizedStagedFiles(workspacePath, paths, async () => {
+      if (reportRole) await this.waitForNodeReportCapacity(instance, node, attemptId);
+      const reportThread = await this.withDatabase(() => {
+        const { latest } = readAuthorizedDelivery();
+        return reportRole ? this.publishNodeReport(latest, node, reportRole, attemptId) : undefined;
+      });
+      if (reportThread) {
+        await this.flushNodeReport(instance, node, attemptId, reportThread);
+        await this.withDatabase(readAuthorizedDelivery);
+      }
+    }, attemptId);
+    const resultText = `本地提交 ${commit.hash}`;
+    if (reportRole) {
+      // 先持久化回执消息。失败后仍可按同一个 Attempt 读取 Git 回执重试。
+      await this.waitForNodeReportCapacity(instance, node, attemptId);
+      const reportThread = await this.withDatabase(() => {
+        const { latest } = readAuthorizedDelivery();
+        return this.publishNodeReport(latest, node, reportRole, attemptId, { text: resultText });
+      });
+      await this.flushNodeReport(instance, node, attemptId, reportThread);
+    }
     await this.withDatabase(() => {
-      const latest = this.ctx.db.orchInstances.get(instance.id);
-      const state = latest?.nodeStates[node.id];
-      if (!latest || !state || state.status !== "waiting-start") throw new Error(`提交 ${commit.hash} 已生成，请核对交付状态`);
+      const { latest, state } = readAuthorizedDelivery();
       const record = this.ctx.db.orchFeedback.create({ instanceId: latest.id, nodeId: node.id, action: "manual_start_context",
         source: "human_input", feedback: commit.paths.join("\n"), artifactIds: [], createdAt: Date.now() });
       this.appendFeedbackHistoryRecord(state, record.id);
       state.manualStartApprovedBy = actor;
       state.manualStartApprovedAt = Date.now();
-      state.output = `本地提交 ${commit.hash}`;
+      state.output = resultText;
       this.persistNodeState(latest.id, latest, node.id);
       this.updateNodeStatus(latest.id, node, latest, "completed");
       this.updateInstanceStatus(latest.id, "running");
@@ -3002,7 +3032,15 @@ export class OrchestrationEngine {
     let maxRetries = 0;
 
     try {
+      await this.waitForNodeReportCapacity(instance, node, attempt.id);
+      const reportStart = await this.withDatabase(() => {
+        if (!this.canContinueNodeAttempt(instanceId, node, attempt.id, "report-start")) return;
+        return { threadId: this.publishNodeReport(instance, node, role, attempt.id) };
+      });
+      if (!reportStart) return;
+      await this.flushNodeReport(instance, node, attempt.id, reportStart.threadId);
       const prepared = await this.withDatabase(() => {
+      if (!this.canContinueNodeAttempt(instanceId, node, attempt.id, "prepare-after-report")) return;
       // 1. 渲染输入模板
       const workspacePath = this.ctx.workspaces.get(instance.workspaceId) ?? "";
       const effectiveContext = this.buildRenderContext(instance);
@@ -4809,6 +4847,7 @@ export class OrchestrationEngine {
     try {
       await this.finalizeRoleExecution(instanceId, node, instance, role, execution, attemptId);
     } catch (error) {
+      if (error instanceof ThreadEventFlushError) throw error;
       const message = error instanceof Error ? error.message : String(error);
       if ((await this.withDatabase(() => this.canContinueNodeAttempt(instanceId, node, attemptId, "recovery-finalize-error")))) {
         (await this.withDatabase(() => this.failSubmittedAttempt(instanceId, node, instance, attemptId, message)));
@@ -7039,45 +7078,78 @@ export class OrchestrationEngine {
     });
   }
 
-  /**
-   * 把节点汇报以带 actor 的真消息转发到绑定的源 chat 线程。
-   * 普通编排实例没有 chat 任务绑定，直接跳过；不在节点线程内混写。
-   */
-  private forwardNodeReportToSourceChatThread(
+  /** 将节点本轮汇报写入绑定的主会话，完成时在原消息位置附上已落盘的成果。 */
+  private publishNodeReport(
     instance: OrchestrationInstance,
     node: WorkflowNode,
     role: RoleDefinition,
     attemptId: string,
-    conclusion: NodeExecutionConclusion,
-    rawOutput: string,
-  ): void {
+    result?: { text: string; artifact?: Artifact },
+  ): ThreadId | undefined {
     const binding = this.ctx.resolveChatWorkflowBinding?.(instance.id, instance.workspaceId);
-    const threadId = String(binding?.threadId ?? "").trim();
+    if (!binding) return;
+    const thread = this.ctx.db.threads.get(binding.threadId);
+    if (!thread?.engine || thread.workspaceId !== instance.workspaceId) {
+      const reason = !thread
+        ? `绑定的主会话不存在：threadId=${binding.threadId}, taskId=${binding.taskId}`
+        : !thread.engine
+          ? `绑定的主会话缺少引擎：threadId=${binding.threadId}, taskId=${binding.taskId}`
+          : `绑定的主会话工作区不匹配：threadId=${binding.threadId}, taskId=${binding.taskId}, workspaceId=${thread.workspaceId}`;
+      throw this.nodeReportPersistenceError(instance, node, attemptId, binding.threadId as ThreadId, new Error(reason));
+    }
+    const attemptNo = instance.nodeStates[node.id]?.attemptNo ?? 1;
+    const artifact = result?.artifact;
+    const itemId = `item_orch_report_${attemptId}` as ItemId;
+    const payload = {
+      itemId, engineMessageId: itemId,
+      actor: { roleId: role.id, name: role.name, avatar: resolveRoleAvatar(role), workflowReport: {
+        instanceId: instance.id, nodeId: node.id, nodeLabel: node.label, attemptId,
+        attemptNo,
+        ...(artifact ? { artifact: { id: artifact.id, title: artifact.title, version: artifact.version,
+          summary: artifact.manifest?.summary ?? "" } } : {}),
+      } },
+    };
+    const scope = { ts: Date.now(), workspaceId: instance.workspaceId, threadId: thread.id, engine: thread.engine };
+    try {
+      if (result) {
+        // 旧汇报使用轮次作为修订号，恢复时允许完整正文覆盖旧摘要。
+        this.ctx.emitConversation({ ...scope, type: "item.agentMessage.completed", payload: {
+          ...payload, revision: attemptNo + 1, phase: "final_answer", text: result.text,
+        } });
+      } else {
+        this.ctx.emitConversation({ ...scope, type: "item.agentMessage.snapshot", payload: {
+          ...payload, revision: 0, text: "正在执行",
+        } });
+      }
+    } catch (error) {
+      throw this.nodeReportPersistenceError(instance, node, attemptId, thread.id, error);
+    }
+    return thread.id;
+  }
+
+  /** 有主会话接收者时沿现有事件管道等待容量，等待期间释放数据库许可。 */
+  private async waitForNodeReportCapacity(instance: OrchestrationInstance, node: WorkflowNode, attemptId: string): Promise<void> {
+    if (!this.ctx.waitForEventCapacity) return;
+    const binding = await this.withDatabase(() => this.ctx.resolveChatWorkflowBinding?.(instance.id, instance.workspaceId));
+    if (!binding) return;
+    try { await this.ctx.waitForEventCapacity(instance.workspaceId); }
+    catch (error) { throw this.nodeReportPersistenceError(instance, node, attemptId, binding.threadId as ThreadId, error); }
+  }
+
+  /** 释放数据库短许可后等待主会话事件落盘。 */
+  private async flushNodeReport(instance: OrchestrationInstance, node: WorkflowNode, attemptId: string, threadId?: ThreadId): Promise<void> {
     if (!threadId) return;
-    const thread = this.ctx.db.threads.get(threadId);
-    if (!thread || !thread.engine || thread.workspaceId !== instance.workspaceId) return;
-    // 汇报正文限长，避免 rawOutput 回退时把超长全文灌进会话。
-    const report = (String(conclusion.summary ?? "").trim() || String(rawOutput ?? "").trim()).slice(0, 4000);
-    if (!report) return;
-    const nodeState = instance.nodeStates[node.id] ?? null;
-    const attemptNo = typeof nodeState?.attemptNo === "number" && Number.isFinite(nodeState.attemptNo)
-      ? nodeState.attemptNo
-      : 1;
-    const itemId = `item_orch_report_${attemptId}`;
-    this.ctx.emitConversation({
-      ts: Date.now(),
-      workspaceId: instance.workspaceId,
-      threadId,
-      engine: thread.engine,
-      type: "item.agentMessage.completed",
-      payload: {
-        itemId,
-        engineMessageId: itemId,
-        text: attemptNo > 1 ? `第 ${attemptNo} 次尝试\n\n${report}` : report,
-        revision: attemptNo,
-        phase: "final_answer",
-        actor: { roleId: role.id, name: role.name, avatar: resolveRoleAvatar(role) },
-      },
+    if (!this.ctx.flushLocalEvents) {
+      throw this.nodeReportPersistenceError(instance, node, attemptId, threadId, new Error("主会话汇报缺少事件持久化屏障"));
+    }
+    try { await this.ctx.flushLocalEvents(instance.workspaceId, threadId); }
+    catch (error) { throw this.nodeReportPersistenceError(instance, node, attemptId, threadId, error); }
+  }
+
+  /** 沿事件写入的恢复入口保留节点与主会话标识。 */
+  private nodeReportPersistenceError(instance: OrchestrationInstance, node: WorkflowNode, attemptId: string, threadId: ThreadId, error: unknown): ThreadEventFlushError {
+    return Object.assign(new ThreadEventFlushError([error]), {
+      requestId: `node-attempt:${attemptId}`, workspaceId: instance.workspaceId, instanceId: instance.id, nodeId: node.id, attemptId, threadId,
     });
   }
 
@@ -9613,6 +9685,19 @@ export class OrchestrationEngine {
     if (!contractValidation.accepted) {
       throw new Error(this.buildNodeResultContractRecoveryMessage(contractValidation, this.buildNodeResultSubmissionToolContext(node, role)));
     }
+    if (node.id === "req" && !String(contractValidation.normalizedAnswer.summary ?? "").trim()) {
+      throw new Error("产品经理最终结果缺少简短项目名，请在 answer.summary 中提交概括后的名称，并用于需求文档标题。");
+    }
+    if (node.id === "req") {
+      const oldTitle = buildTaskTitlePathSegment(instance.intakeSnapshot);
+      const newTitle = buildDocumentTitlePathSegment(contractValidation.normalizedAnswer.summary, oldTitle);
+      contractValidation.normalizedAnswer = applyDocumentTitleToRequirementFiles(contractValidation.normalizedAnswer, oldTitle, newTitle);
+      contractValidation.normalizedFiles = contractValidation.normalizedFiles.map((file) => ({
+        ...file,
+        relPath: replaceDocumentTitlePathSegment(file.relPath, oldTitle, newTitle),
+        workspacePath: replaceDocumentTitlePathSegment(file.workspacePath, oldTitle, newTitle),
+      }));
+    }
     (await this.withDatabase(() => this.updateNodeStatus(instanceId, node, instance, "artifact-writing")));
     const artifact = (await this.withDatabase(() => this.persistOutputArtifact(instance, node, role, execution.finalAnswer, contractValidation, attemptId)));
     const conclusion = this.buildExecutionConclusion(execution.finalAnswer);
@@ -9627,18 +9712,27 @@ export class OrchestrationEngine {
       (await this.withDatabase(() => this.persistNodeState(instanceId, instance, node.id)));
     }
 
-    // 主会话绑定和线程均从工作区库读取，与汇报发送共用一次同步许可。
-    await this.withDatabase(() => this.forwardNodeReportToSourceChatThread(instance, node, role, attemptId, conclusion, execution.rawOutput));
+    const answer = contractValidation.normalizedAnswer;
+    const text = execution.rawOutput.trim() || (answer.mode === "text" ? answer.text.trim() : "")
+      || conclusion.summary?.trim() || artifact.manifest?.summary?.trim() || "成果已生成";
+    await this.waitForNodeReportCapacity(instance, node, attemptId);
+    const report = await this.withDatabase(() => {
+      if (!this.canContinueNodeAttempt(instanceId, node, attemptId, "report-result")) return;
+      return { threadId: this.publishNodeReport(instance, node, role, attemptId, { text, artifact }) };
+    });
+    if (!report) return;
+    await this.flushNodeReport(instance, node, attemptId, report.threadId);
 
-    (await this.withDatabase(() => this.emitOrchEvent(instance, "orchestration.artifactWritten", {
-      instanceId,
-      nodeId: node.id,
-      nodeLabel: node.label,
-      artifactId: artifact.id,
-      artifactKind: artifact.kind,
-      payloadMode: artifact.payloadMode ?? null,
-      persistenceMode: artifact.persistenceMode ?? null,
-    })));
+    const reported = await this.withDatabase(() => {
+      if (!this.canContinueNodeAttempt(instanceId, node, attemptId, "artifact-written-after-report")) return false;
+      this.emitOrchEvent(instance, "orchestration.artifactWritten", {
+        instanceId, nodeId: node.id, nodeLabel: node.label, artifactId: artifact.id, artifactKind: artifact.kind,
+        payloadMode: artifact.payloadMode ?? null,
+        persistenceMode: artifact.persistenceMode ?? null,
+      });
+      return true;
+    });
+    if (!reported) return;
 
     const gateInputText = this.extractArtifactText(artifact);
     const gateResults: GateResult[] = [];
@@ -9800,9 +9894,12 @@ export class OrchestrationEngine {
       return;
     }
 
-    (await this.withDatabase(() => this.approveNodeArtifacts(instance, node.id, instance.nodeStates[node.id] ?? null)));
-    (await this.withDatabase(() => this.updateNodeStatus(instanceId, node, instance, "completed")));
-    (await this.withDatabase(() => this.ctx.db.orchNodeAttempts.markTerminal(attemptId, "completed")));
+    await this.withDatabase(() => {
+      if (!this.canContinueNodeAttempt(instanceId, node, attemptId, "approve-artifact")) return;
+      this.approveNodeArtifacts(instance, node.id, instance.nodeStates[node.id] ?? null);
+      this.updateNodeStatus(instanceId, node, instance, "completed");
+      this.ctx.db.orchNodeAttempts.markTerminal(attemptId, "completed");
+    });
   }
 
   private buildExecutionConclusion(finalAnswer: NodeFinalAnswerPayload): NodeExecutionConclusion {
@@ -10063,10 +10160,12 @@ export class OrchestrationEngine {
     const producedCount = this.ctx.db.orchArtifacts
       .listSummariesByInstance(instance.id)
       .filter((artifact) => String(artifact.nodeId ?? "") === node.id).length;
+    const documentTitle = resolveWorkflowDocumentTitle(instance, taskTitle, this.ctx.db.orchArtifacts.listByNode(instance.id, "req"));
+    const documentTitlePathSegment = buildDocumentTitlePathSegment(documentTitle, taskTitlePathSegment);
     return buildArtifactPathRuntimeTokens({
       workspacePath,
-      topicTitle: taskTitle,
-      topicDirName: taskTitlePathSegment,
+      topicTitle: documentTitle,
+      topicDirName: documentTitlePathSegment,
       ordinal: producedCount + 1,
     });
   }
@@ -10737,6 +10836,66 @@ function buildNodeResultSubmissionExamplePayload(context: NormalizedNodeResultSu
   };
 }
 
+/** 读取最新需求产物中的摘要名称，作为后续节点统一文档路径的来源。 */
+function resolveWorkflowDocumentTitle(instance: OrchestrationInstance, fallback: string, artifacts: Artifact[]): string {
+  const latest = [...artifacts].sort((left, right) => (left.version - right.version) || (left.updatedAt - right.updatedAt)).at(-1);
+  return (String(latest?.manifest?.summary ?? "").trim().split(/\r?\n/, 1)[0] ?? "").replace(/^#+\s*/, "").trim() || fallback;
+}
+
+/** 将需求产物路径和一级标题替换为产品经理提炼的项目名称。 */
+function applyDocumentTitleToRequirementFiles(
+  answer: NodeExecutionEnvelope,
+  oldTitle: string,
+  newTitle: string,
+): NodeExecutionEnvelope {
+  const rewrite = (file: NonNullable<NodeExecutionEnvelope["attachments"]>[number], heading: string) => ({
+    ...file,
+    path: replaceDocumentTitlePathSegment(file.path, oldTitle, newTitle),
+    ...(file.content != null ? { content: rewriteDocumentLinks(file.content, oldTitle, newTitle, heading) } : {}),
+  });
+  if (answer.mode === "file-set") {
+    return {
+      ...answer,
+      files: answer.files.map((file) => ({
+        ...file,
+        path: replaceDocumentTitlePathSegment(file.path, oldTitle, newTitle),
+        ...(file.content != null ? {
+          content: rewriteDocumentLinks(file.content, oldTitle, newTitle,
+            file.key === "ui" ? `${newTitle} · UI 线框图` : newTitle),
+        } : {}),
+      })),
+      attachments: answer.attachments?.map((file) => rewrite(file, newTitle)) ?? answer.attachments,
+    };
+  }
+  if (answer.mode === "file") {
+    return {
+      ...answer,
+      file: {
+        ...answer.file,
+        path: replaceDocumentTitlePathSegment(answer.file.path, oldTitle, newTitle),
+        ...(answer.file.content != null ? { content: rewriteDocumentLinks(answer.file.content, oldTitle, newTitle, newTitle) } : {}),
+      },
+      attachments: answer.attachments?.map((file) => rewrite(file, newTitle)) ?? answer.attachments,
+    };
+  }
+  return answer;
+}
+
+/** 保持 Markdown 正文，仅重写文件路径标记和首个标题。 */
+function rewriteDocumentLinks(content: string, oldTitle: string, newTitle: string, heading: string): string {
+  const replacePath = (value: string) => replaceDocumentTitlePathSegment(value, oldTitle, newTitle);
+  return String(content ?? "")
+    .replace(/^(#\s+).+$/m, `$1${heading}`)
+    .replace(/(\[[^\]]+\]\()([^)]+)(\))/g, (_match, before: string, target: string, after: string) => `${before}${replacePath(target)}${after}`)
+    .replace(/`([^`]+)`/g, (_match, target: string) => `\`${replacePath(target)}\``);
+}
+
+/** 只替换路径段中的旧任务名，不改动需求正文中的原始表述。 */
+function replaceDocumentTitlePathSegment(value: string, oldTitle: string, newTitle: string): string {
+  return String(value ?? "").split(oldTitle).join(newTitle);
+}
+
+/** 按当前 outputMode 生成 answer 示例，避免静态 key 误导模型。 */
 /** 按当前 outputMode 生成 answer 示例，避免静态 key 误导模型。 */
 function buildNodeResultAnswerExample(context: NormalizedNodeResultSubmissionToolContext): NodeExecutionEnvelope {
   const fields = buildExampleSubmissionFields(context.outputDefinition.requiredFields);

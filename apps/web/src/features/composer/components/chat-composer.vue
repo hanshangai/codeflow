@@ -4235,15 +4235,15 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
       </div>
     </div>
 
-    <div v-if="showSuperAgentRoster || $slots['workflow-status']" class="composer__workflow-row">
-      <div v-if="$slots['workflow-status']" class="composer__workflow-status">
+    <div v-if="$slots['workflow-status']" class="composer__workflow-row">
+      <div class="composer__workflow-status">
         <slot name="workflow-status" />
-      </div>
-      <div v-if="showSuperAgentRoster" class="composer__super-agent-roster">
-        <SuperAgentRoster :items="superAgentRosterItems" @select="openSuperAgentRole" @open-run="openSuperAgentRun" />
       </div>
     </div>
     <div class="composer__input-row">
+      <div v-if="showSuperAgentRoster" class="composer__super-agent-float">
+        <SuperAgentRoster :items="superAgentRosterItems" @select="openSuperAgentRole" @open-run="openSuperAgentRun" />
+      </div>
       <div class="composer__toolbar">
         <input ref="localFileInputEl" type="file" :accept="fileAccept" multiple style="display: none" @change="onFileChange" />
         <div
@@ -4738,12 +4738,24 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
   min-width: 0;
 }
 
-.composer__super-agent-roster {
-  margin-inline-start: auto;
+/* 团队头像作为浮窗贴在输入框上方，开启/关闭 Super Agent 不占用文档流，避免输入区布局跳动。 */
+.composer__super-agent-float {
+  position: absolute;
+  right: 12px;
+  bottom: calc(100% + 8px);
+  z-index: 20;
   display: flex;
-  max-width: 100%;
-  padding: 3px 4px;
+  align-items: center;
+  gap: 12px;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  padding: 8px 14px;
+  border: 1px solid var(--app-border, #e8eaee);
+  border-radius: 12px;
+  background: var(--app-panel-bg, #ffffff);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
   overflow-x: auto;
+  pointer-events: auto;
 }
 
 /* Select 无内容自适应宽度属性；仅覆盖知识工具栏原有的宽度上下限。 */

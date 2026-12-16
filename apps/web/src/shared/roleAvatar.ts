@@ -18,17 +18,27 @@ export function roleAvatarInitial(roleId: string, name?: string | null): string 
 const ROLE_AVATAR_SHORT_NAMES: Readonly<Record<string, string>> = {
   产品经理: "PM",
   技术专家: "Tech",
+  评审专家: "Review",
   代码评审专家: "Review",
   需求分析师: "Req",
   "UI/UX 设计师": "UI",
   架构设计师: "Arch",
   软件工程师: "Dev",
   工程评审师: "Review",
+  测试专家: "E2E",
   测试工程师: "E2E",
   交付专员: "Delivery",
 };
 
-/** 按角色名返回头像下方英文短名；未匹配内置角色时返回空串。 */
-export function roleAvatarShortName(name?: string | null): string {
-  return ROLE_AVATAR_SHORT_NAMES[String(name ?? "").trim()] ?? "";
+/** 角色目录尚未加载时，按内置角色 ID 保留简称。 */
+const ROLE_AVATAR_SHORT_NAMES_BY_ID: Readonly<Record<string, string>> = {
+  "role.dev-review": "Review",
+  "role.e2e": "E2E",
+};
+
+/** 按角色名或稳定 ID 返回头像下方英文短名；未匹配内置角色时返回空串。 */
+export function roleAvatarShortName(name?: string | null, roleId?: string | null): string {
+  return ROLE_AVATAR_SHORT_NAMES[String(name ?? "").trim()]
+    ?? ROLE_AVATAR_SHORT_NAMES_BY_ID[String(roleId ?? "").trim()]
+    ?? "";
 }

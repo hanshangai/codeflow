@@ -46,11 +46,12 @@ function afterOpenChange(open: boolean) {
     @after-open-change="afterOpenChange"
   >
     <template #title>
-      <div v-if="focusedRoleName" class="role-drawer-title">
-        <a-avatar :src="focusedRoleAvatar ?? undefined" :size="36">{{ focusedRoleName.slice(0, 1) }}</a-avatar>
-        <span>{{ focusedRoleName }}</span>
+      <div class="role-drawer-title">
+        <a-avatar :src="focusedRoleName ? focusedRoleAvatar ?? undefined : '/images/role-avatars/super-agent.svg'" :size="36">
+          {{ focusedRoleName ? focusedRoleName.slice(0, 1) : "S" }}
+        </a-avatar>
+        <span>{{ focusedRoleName || "Super Agent 总调度" }}</span>
       </div>
-      <template v-else>Super Agent 总调度</template>
     </template>
     <ChatWorkflowPanel
       v-if="open"

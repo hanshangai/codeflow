@@ -6,6 +6,9 @@ test("角色头像只取角色专属卡通头像，用户头像与非内置值�
   const choices = ROLE_AVATAR_CHOICES as readonly string[];
   // 角色头像集必须全部来自角色专属目录，不能复用用户头像 /images/avatars/*。
   for (const choice of choices) assert.equal(choice.startsWith("/images/role-avatars/"), true);
+  for (const avatar of ["pm-owl.svg", "tech-beaver.svg", "review-lion.svg", "test-woodpecker.svg", "delivery-penguin.svg"]) {
+    assert.ok(choices.includes(`/images/role-avatars/${avatar}`), `缺少内置职业头像 ${avatar}`);
+  }
   const alpha = resolveRoleAvatar({ id: "role-alpha" });
   assert.ok(choices.includes(alpha));
   const chosen = choices[3]!;

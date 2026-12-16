@@ -213,8 +213,12 @@ function getAssistantRenderNodes(groupKey: string): AssistantRenderNode[] {
           <span v-else class="msg-avatar__glyph">{{ roleAvatarInitial(group.actor.roleId, group.actor.name) }}</span>
         </div>
         <div class="msg-row__content">
-          <div class="msg-role__name">{{ group.actor.name || group.actor.roleId }}</div>
+          <div class="msg-role__name">
+            {{ group.actor.name || group.actor.roleId }}<template v-if="group.actor.workflowReport"> · {{ group.actor.workflowReport.nodeLabel }}</template>
+          </div>
+          <slot name="role-progress" :item="group.item" />
           <MessageItem
+            v-if="!group.actor.workflowReport || group.item.streamState === 'completed' || !$slots['role-progress']"
             :item="group.item"
             :engine="engine"
             :workspace-id="props.workspaceId ?? null"
@@ -224,6 +228,7 @@ function getAssistantRenderNodes(groupKey: string): AssistantRenderNode[] {
             @delete-message="(id) => emit('deleteMessage', id)"
             bare
           />
+          <slot name="role-artifacts" :item="group.item" />
         </div>
       </div>
 

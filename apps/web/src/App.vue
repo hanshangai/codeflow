@@ -178,29 +178,15 @@ defineOptions({ name: "App" });
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 16px;
-  height: 16px;
+  min-width: 17px;
+  height: 17px;
   padding: 0 4px;
-  border-radius: 8px;
-  background: var(--app-muted);
+  border-radius: 9px;
+  background: #ff4d4f;
   color: #fff;
-  font-size: 10px;
-  font-weight: 600;
+  font-size: 11px;
+  font-weight: 700;
   line-height: 1;
-}
-.app-topbar__terminal-badge--attention {
-  animation: topbar-reminder-badge-breathe 1.8s ease-in-out infinite;
-}
-
-@keyframes topbar-reminder-badge-breathe {
-  0%, 100% {
-    transform: scale(1);
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--app-accent) 18%, transparent);
-  }
-  50% {
-    transform: scale(1.08);
-    box-shadow: 0 0 0 5px color-mix(in srgb, var(--app-accent) 8%, transparent);
-  }
 }
 
 .topbar-client-popover__hint {

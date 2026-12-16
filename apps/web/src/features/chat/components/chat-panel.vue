@@ -14,7 +14,7 @@ import { useExplorerStore } from "../../../store/explorer";
 import { useReminderStore } from "../../../store/reminders";
 import { useUiStore } from "../../../store/ui";
 import { getConversationItemsForMessageList, getPendingInteractionItems, getPendingInteractionState, isConversationActivelyProcessing, isConversationAwaitingInteraction, isConversationRunning } from "../chatTypes";
-import { resolveSuperAgentSessionStatus } from "../../composer/super-agent-float";
+import { resolveSuperAgentReport, resolveSuperAgentSessionStatus } from "../../composer/super-agent-float";
 import { formatToolDisplayName } from "../toolDisplayName";
 import { buildRollbackFeedback } from "../rollbackUiState";
 import { getThreadIdFromUrl, THREAD_URL_CHANGED_EVENT } from "../../threads/thread-url";
@@ -28,6 +28,7 @@ import { handleWorkspaceClientOffline, isWorkspaceClientOfflineError, reportShar
 import { handleWorkspacePersistenceFailure, isWorkspacePersistenceFailure } from "../../../utils/workspacePersistenceFailure";
 import ManagedServicesModal from "./managed-services-drawer.vue";
 import ChatWorkflowPanel from "./chat-workflow-panel.vue";
+import SuperAgentRoleReport from "./super-agent-role-report.vue";
 import ChatComposer from "../../composer/components/chat-composer.vue";
 import ChatContextMenu from "../../../shared/components/ChatContextMenu.vue";
 import KnowledgeThreadContext from "../../project-knowledge/components/knowledge-thread-context.vue";
@@ -214,11 +215,29 @@ const conversation = computed(() => {
 });
 const effectiveRunningState = computed(() => chat.threadDisplayRunningStateForThread(activeThreadId.value));
 const displayConversation = computed(() => chat.threadDisplayConversationForThread(activeThreadId.value));
-const superAgentSessionStatus = computed(() =>
-  resolveSuperAgentSessionStatus(chat.chatWorkflowSnapshotByThreadId[String(activeThreadId.value ?? "")]),
-);
+const workflowSnapshot = computed(() => chat.chatWorkflowSnapshotByThreadId[String(activeThreadId.value ?? "")]);
+const superAgentSessionStatus = computed(() => resolveSuperAgentSessionStatus(workflowSnapshot.value));
 const pendingInteractionOwner = "assistant-helper" as const;
 const messageListItems = computed(() => getConversationItemsForMessageList(displayConversation.value, { pendingInteractionOwner }));
+/** 保留主会话中每个任务、节点的最新汇报，并使用工作流快照补齐当前状态和成果。 */
+const workflowReports = computed(() => {
+  const latest = new Map<string, number>();
+  const stageKey = (report: { instanceId: string; nodeId: string }) => JSON.stringify([report.instanceId, report.nodeId]);
+  const reports = messageListItems.value.filter((item): item is ConversationMessage => item.kind === "message" && Boolean(item.actor));
+  for (const item of reports) {
+    const report = item.actor?.workflowReport;
+    if (!report) continue;
+    const key = stageKey(report);
+    latest.set(key, Math.max(latest.get(key) ?? 0, report.attemptNo));
+  }
+  return new Map(reports.flatMap(item => {
+    const details = resolveSuperAgentReport(item, workflowSnapshot.value);
+    const report = item.actor?.workflowReport;
+    if (!details) return [];
+    const superseded = details.superseded || Boolean(report && latest.get(stageKey(report)) !== report.attemptNo);
+    return [[String(item.id), { ...details, superseded }] as const];
+  }));
+});
 /** 当前会话已被用户关闭的提示条 id（持久层 ∪ 会话层）。 */
 const dismissedSystemMessageIdsForThread = computed(() => dismissedSystemMessageIds(String(activeThreadId.value ?? "")));
 /**
@@ -227,7 +246,8 @@ const dismissedSystemMessageIdsForThread = computed(() => dismissedSystemMessage
  */
 const displayItems = computed(() =>
   prepareConversationItemsForDisplay(messageListItems.value)
-    .filter((item) => item.kind !== "systemMessage" || !dismissedSystemMessageIdsForThread.value.has(String(item.id))),
+    .filter(item => item.kind !== "systemMessage" || !dismissedSystemMessageIdsForThread.value.has(String(item.id)))
+    .filter(item => item.kind !== "message" || !workflowReports.value.get(String(item.id))?.superseded),
 );
 const threadLoading = computed(() => chat.threadLoading);
 const RUNNING_STATE_RECONCILE_INTERVAL_MS = 5_000;
@@ -1788,7 +1808,23 @@ defineExpose({ locateMessage, prepareThreadSwitch });
               @delete-message="confirmMessageDelete"
               @rollback="confirmRollback"
               @close-system-message="closeSystemMessage"
-            />
+            >
+              <template #role-progress="{ item }">
+                <SuperAgentRoleReport v-if="workflowReports.get(String(item.id))" :workspace-id="props.workspaceId"
+                  :stage="workflowReports.get(String(item.id))?.stage" :report="item.actor?.workflowReport"
+                  :result-ready="item.streamState === 'completed'" />
+              </template>
+              <template #role-artifacts="{ item }">
+                <div v-if="workflowReports.get(String(item.id))?.artifacts.length" class="chat-panel__role-artifacts">
+                  <div v-for="artifact in workflowReports.get(String(item.id))?.artifacts" :key="artifact.id">
+                    <a-button type="link" size="small" :disabled="!chatWorkflowPanelRef"
+                      @click="chatWorkflowPanelRef?.openArtifact(artifact.id, artifact.title)">{{ artifact.title }}</a-button>
+                    <span class="chat-panel__role-artifact-version">版本 {{ artifact.version }}</span>
+                    <p v-if="artifact.summary">{{ artifact.summary }}</p>
+                  </div>
+                </div>
+              </template>
+            </MessagesList>
             <div v-if="showTypingIndicator" class="chat-panel__typing">
               <span class="typing__spinner" />
               <span class="typing__text">
@@ -2043,6 +2079,10 @@ defineExpose({ locateMessage, prepareThreadSwitch });
 </template>
 
 <style scoped>
+.chat-panel__role-artifacts { display: grid; gap: 8px; margin-top: 8px; padding: 8px 12px; border: 1px solid var(--app-border); border-radius: 8px; overflow-wrap: anywhere; }
+.chat-panel__role-artifacts .ant-btn { padding-inline: 0; height: auto; white-space: normal; text-align: start; }
+.chat-panel__role-artifact-version { color: var(--app-muted); font-size: 12px; margin-inline-start: 8px; }
+.chat-panel__role-artifacts p { margin: 4px 0 0; }
 .chat-panel__conversation-empty {
   position: absolute;
   inset: 0;

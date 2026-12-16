@@ -15,9 +15,10 @@ import ReviewItem from "./items/review-item.vue";
 import ExploreItem from "./items/explore-item.vue";
 import SubagentItem from "./items/subagent-item.vue";
 
-const props = defineProps<{ item: ConversationProcess; workspaceId?: WorkspaceId; threadId?: ThreadId; apiContext?: ApiRequestContext; toolsOnly?: boolean;
+const props = defineProps<{ item: ConversationProcess; workspaceId?: WorkspaceId; threadId?: ThreadId; apiContext?: ApiRequestContext; toolsOnly?: boolean; statusOnly?: boolean;
   expanded?: boolean; onExpandedChange?: (value: boolean) => void }>();
 const opened = ref(false);
+const toolStatuses = { started: "进行中", completed: "成功", failed: "失败", incomplete: "未完成", unknown: "未知" };
 /** 初次请求使用摘要 ID，过程归并后沿服务端确认的 ID 继续读取。 */
 const loader = createProcessDetailsLoader(async ({ processId, ...page }, signal) => {
   if (!props.workspaceId || !props.threadId || !props.apiContext) throw new Error("过程详情缺少会话读取上下文");
@@ -26,7 +27,7 @@ const loader = createProcessDetailsLoader(async ({ processId, ...page }, signal)
   return result;
 });
 /** 调试工具页保留原始工具，聊天区沿既有探索与 diff 合并规则展示。 */
-const entries = computed(() => props.toolsOnly
+const entries = computed(() => props.toolsOnly || props.statusOnly
   ? loader.state.items.filter(item => item.kind === "tool").map(item => ({ key: `tool:${item.id}`, item, diff: null }))
   : buildAssistantRenderNodes(prepareConversationItemsForDisplay(loader.state.items))
   .flatMap(node => node.kind === "process-batch" ? node.entries : [{ key: node.key, item: node.item, diff: node.diff }]));
@@ -78,7 +79,7 @@ onBeforeUnmount(loader.dispose);
     <summary class="msg__summary-row">
       <div class="msg__summary-left">
         <span class="msg__role">过程</span>
-        <span v-if="item.preview" class="msg__summary-preview">{{ formatManagedServiceToolName(item.preview) }}</span>
+        <span v-if="item.preview && !statusOnly" class="msg__summary-preview">{{ formatManagedServiceToolName(item.preview) }}</span>
       </div>
       <div class="msg__summary-right process-statuses">
         <span class="msg__hint-inline">{{ item.itemCount }} 条</span>
@@ -94,6 +95,9 @@ onBeforeUnmount(loader.dispose);
       </a-alert>
       <template v-for="entry in entries" :key="entry.key">
         <ReasoningItem v-if="entry.item.kind === 'reasoning'" :item="entry.item" />
+        <div v-else-if="statusOnly && entry.item.kind === 'tool'" class="process-tool-status">
+          <span>{{ formatManagedServiceToolName(entry.item.toolType) }}</span><span>{{ toolStatuses[entry.item.status] }}</span>
+        </div>
         <ToolItem v-else-if="entry.item.kind === 'tool'" :item="entry.item" :diff="entry.diff" />
         <DiffItem v-else-if="entry.item.kind === 'diff'" :item="entry.item" />
         <ReviewItem v-else-if="entry.item.kind === 'review'" :item="entry.item" />
@@ -108,4 +112,5 @@ onBeforeUnmount(loader.dispose);
 <style scoped>
 .process-statuses { flex-shrink: 1; flex-wrap: wrap; justify-content: flex-end; row-gap: 4px; }
 .process-statuses > span { white-space: nowrap; }
+.process-tool-status { display: flex; justify-content: space-between; gap: 12px; padding: 4px 8px; overflow-wrap: anywhere; }
 </style>

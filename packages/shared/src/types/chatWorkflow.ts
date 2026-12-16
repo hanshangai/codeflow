@@ -56,6 +56,8 @@ export type ChatWorkflowView = {
    */
   stages: Array<{ nodeId: string; nodeType: WorkflowNodeType; label: string; status: NodeExecutionStatus; error: string | null;
     activeMs?: number; activeSinceAt?: number | null;
+    /** 节点已记录的轮次序号，返工清除执行绑定时仍保留。 */
+    attemptNo?: number | null;
     /** 只投影当前执行轮次及已绑定的可见消息轮次。 */
     attempt?: { id: string; number: number; startedAt: number; threadId: ThreadId | null; turnIds: string[];
       /** 本轮运行快照中的引擎与模型。历史缺失时省略。 */

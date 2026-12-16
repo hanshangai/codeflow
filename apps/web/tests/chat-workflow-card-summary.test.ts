@@ -101,7 +101,7 @@ test("待审核角色的抽屉提供返回主会话的入口，主会话保留�
   assert.match(drawer, /@return-to-chat="returnToChat"/u);
   assert.match(drawer, /pendingTodo\.value = target;\s*emit\("update:open", false\)/u);
   assert.match(source, /<a-button v-if="hasDrawerTodo"[^>]*@click="emit\('return-to-chat'\)"[^>]*>\s*返回主会话处理/u);
-  assert.match(drawer, /<template v-else>Super Agent 总调度<\/template>/u);
+  assert.match(drawer, /<div class="role-drawer-title">[\s\S]*?\/images\/role-avatars\/super-agent\.svg[\s\S]*?\{\{\s*focusedRoleName \|\| "Super Agent 总调度"\s*\}\}/u);
   assert.match(source, /'chat-workflow--detail': !props\.focusedRoleId && props\.detailOnly/u);
   assert.match(source, /\.chat-workflow\.chat-workflow--detail \{ margin-left: 0; \}/u);
   assert.match(source, /:type="choice\.action === 'approve' \? 'primary' : 'default'"/u);

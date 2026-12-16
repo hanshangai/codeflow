@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { applyEngineEventToConversation, createConversationState } from "@codeflowai/shared";
-import { selectRoleAttemptMessages, buildSuperAgentLaunchContext, filterSuperAgentRoleDetails, hasPendingSuperAgentInteraction, resolveSuperAgentFailures, resolveSuperAgentSessionStatus, shouldCollapseSuperAgentFloat, SUPER_AGENT_START_CONFIRMATION } from "../src/features/composer/super-agent-float.ts";
+import { roleAvatarShortName } from "../src/shared/roleAvatar.ts";
+import { resolveSuperAgentReport, selectRoleAttemptMessages, buildSuperAgentLaunchContext, filterSuperAgentRoleDetails, hasPendingSuperAgentInteraction, resolveSuperAgentFailures, resolveSuperAgentSessionStatus, shouldCollapseSuperAgentFloat, SUPER_AGENT_START_CONFIRMATION } from "../src/features/composer/super-agent-float.ts";
 
 const pendingAsyncQuestion = { id: "question", kind: "userInputRequest", state: "pending", delivery: "async" } as never;
 const pendingApproval = { id: "approval", kind: "approvalRequest", state: "pending" } as never;
@@ -126,6 +127,35 @@ test("角色详情只保留该角色的阶段、成果、验证和节点记录",
 });
 
 
+test("主会话汇报只展示当前轮的过程和产物，旧快照不会挡住新的汇报", () => {
+  const artifact = { id: "file-new", title: "需求分析 v2", version: 2, summary: "最新需求" };
+  const attempt = { id: "new", number: 2, startedAt: 10, threadId: "child", turnIds: ["turn-new"] };
+  const stage = { nodeId: "req", status: "running", attempt };
+  const snapshot = { tasks: [{ task: { instanceId: "run" }, stages: [stage], artifacts: [
+    { ...artifact, id: "file-old", nodeId: "req", attemptId: "old" },
+    { ...artifact, nodeId: "req", attemptId: "new" },
+    { ...artifact, id: "updated", title: "需求分析 v3", version: 3, nodeId: "req", attemptId: "new" },
+    { ...artifact, id: "other-node", nodeId: "dev", attemptId: "new" },
+  ] }] } as never;
+  const message = { id: "item_orch_report_new", actor: { workflowReport: {
+    instanceId: "run", nodeId: "req", nodeLabel: "需求分析", attemptId: "new", attemptNo: 2, artifact,
+  } } } as never;
+  const result = resolveSuperAgentReport(message, snapshot);
+  assert.equal(result?.stage?.attempt, attempt);
+  assert.deepEqual(result?.artifacts.map(item => item.id), ["updated"]);
+  assert.equal(resolveSuperAgentReport({ id: "item_orch_report_old", actor: {} } as never, snapshot)?.superseded, true);
+  assert.equal(resolveSuperAgentReport({ id: "item_orch_report_future", actor: { workflowReport: {
+    instanceId: "run", nodeId: "req", nodeLabel: "需求分析", attemptId: "future", attemptNo: 3,
+  } } } as never, snapshot)?.superseded, false);
+  assert.deepEqual(resolveSuperAgentReport(message, undefined)?.artifacts, [artifact]);
+  const withoutAttempt = (status: string) => ({ tasks: [{ task: { instanceId: "run" },
+    stages: [{ nodeId: "req", status, attemptNo: 2 }], artifacts: [],
+  }] }) as never;
+  assert.equal(resolveSuperAgentReport(message, withoutAttempt("pending"))?.superseded, true);
+  assert.equal(resolveSuperAgentReport(message, withoutAttempt("cancelled"))?.stage?.status, "cancelled");
+  assert.equal(resolveSuperAgentReport(message, withoutAttempt("waiting-feedback"))?.stage?.status, "waiting-feedback");
+});
+
 test("返工复用线程时只显示最新一轮的对话与过程", () => {
   const items = [
     { id: "old-input", kind: "message", role: "user", turnId: "old" },
@@ -143,4 +173,12 @@ test("返工复用线程时只显示最新一轮的对话与过程", () => {
   assert.deepEqual(selectRoleAttemptMessages(items, ["pending"]), []);
   const tail = (items as Array<{ id: string }>).slice(5);
   assert.deepEqual(selectRoleAttemptMessages(tail as never, ["new-2"]).map(item => item.id), ["new-reply"]);
+});
+
+
+test("内置评审与测试专家保留头像英文简称", () => {
+  assert.equal(roleAvatarShortName("评审专家"), "Review");
+  assert.equal(roleAvatarShortName("测试专家"), "E2E");
+  assert.equal(roleAvatarShortName("role.dev-review", "role.dev-review"), "Review");
+  assert.equal(roleAvatarShortName("role.e2e", "role.e2e"), "E2E");
 });

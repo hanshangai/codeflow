@@ -7,6 +7,7 @@ import type { ConversationMessage, EngineType, TurnId, TextFileAttachment, Works
 import { copyToClipboard } from "@/composables/useClipboard";
 import { useApiContext } from "@/composables/useApiContext";
 import MarkdownContent from "../../../markdown/MarkdownContent.vue";
+import LongMarkdownContent from "../long-markdown-content.vue";
 import { formatAssistantMessageText } from "../../assistantMessageText";
 import HtmlPreview from "../../../explorer/components/html-preview.vue";
 import MarkdownPreview from "../../../explorer/components/markdown-preview.vue";
@@ -299,16 +300,20 @@ function formatMessageTime(ts: number | null | undefined, mode: "short" | "full"
         <span>{{ displayText }}</span><span class="msg__cursor">▍</span>
       </div>
       <template v-else-if="item.role === 'assistant'">
-        <div v-if="showRaw" class="msg__content msg__content--raw">{{ item.text }}</div>
-        <MarkdownContent
-          v-else
-          :text="displayText"
-          :workspace-id="props.workspaceId ?? null"
-          :workspace-root-path="workspaceRootPath"
-          @open-workspace-file="openWorkspaceFilePreview"
-        />
+        <LongMarkdownContent :content-id="`message-content-${String(item.id)}`" :text="item.text">
+          <div v-if="showRaw" class="msg__content msg__content--raw">{{ item.text }}</div>
+          <MarkdownContent
+            v-else
+            :text="displayText"
+            :workspace-id="props.workspaceId ?? null"
+            :workspace-root-path="workspaceRootPath"
+            @open-workspace-file="openWorkspaceFilePreview"
+          />
+        </LongMarkdownContent>
       </template>
-      <div v-else class="msg__content">{{ item.text }}</div>
+      <LongMarkdownContent v-else :content-id="`message-content-${String(item.id)}`" :text="item.text">
+        <div class="msg__content">{{ item.text }}</div>
+      </LongMarkdownContent>
 
       <MessageImageThumbs :images="item.images" :alt-prefix="item.role" />
 

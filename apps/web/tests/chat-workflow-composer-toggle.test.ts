@@ -134,10 +134,11 @@ test("普通消息先交主助手澄清，精确确认语才启动 Super Agent",
 test("Super Agent 总调度仅在 AI 团队内作为首个头像打开运行详情", () => {
   const roster = fs.readFileSync("apps/web/src/features/composer/components/super-agent-roster.vue", "utf8");
   const avatar = fs.readFileSync("apps/web/src/features/composer/components/super-agent-avatar.vue", "utf8");
-  assert.match(roster, /<SuperAgentAvatar\s+[^>]*name="Super Agent 总调度"[^>]*caption="SA"[^>]*tooltip="Super Agent 总调度"[^>]*@select="emit\('open-run'\)"[^>]*\/\s*>\s*<SuperAgentAvatar\s+v-for=/u);
+  assert.match(roster, /<SuperAgentAvatar\s+[^>]*name="Super Agent 总调度"[^>]*caption="SA"[^>]*avatar="\/images\/role-avatars\/super-agent\.svg"[^>]*tooltip="Super Agent 总调度"[^>]*@select="emit\('open-run'\)"[^>]*\/\s*>\s*<SuperAgentAvatar\s+v-for=/u);
   assert.match(avatar, /const tooltipText = computed\(\(\) => props\.tooltip/u);
   assert.match(composerSource, /<SuperAgentRoster :items="superAgentRosterItems" @select="openSuperAgentRole" @open-run="openSuperAgentRun"/u);
-  assert.match(composerSource, /<div v-if="showSuperAgentRoster" class="composer__super-agent-roster">\s*<SuperAgentRoster[^>]*\/>\s*<\/div>\s*<\/div>\s*<div class="composer__input-row">/u);
+  assert.match(composerSource, /<div class="composer__input-row">\s*<div v-if="showSuperAgentRoster" class="composer__super-agent-float">\s*<SuperAgentRoster[^>]*\/>\s*<\/div>\s*<div class="composer__toolbar">/u);
+  assert.match(composerSource, /\.composer__super-agent-float \{\s*position: absolute;\s*right: 12px;\s*bottom: calc\(100% \+ 8px\);/u, "团队头像需脱离文档流浮在输入框上方");
   assert.doesNotMatch(desktopToolbarSource(), /<SuperAgentRoster|openSuperAgentRun/u);
   assert.doesNotMatch(desktopToolbarSource(), /运行详情/u, "工具栏不再显示旧文字按钮");
   assert.match(composerSource, /function openSuperAgentRun\(\): void \{\s*focusedSuperAgentRole\.value = null;\s*superAgentDrawerOpen\.value = true;/u);

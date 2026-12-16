@@ -23,10 +23,6 @@ const balanceReminderSource = readFileSync(
   new URL("../src/features/composer/components/relay-balance-reminder.vue", import.meta.url),
   "utf8",
 );
-const contextUsageBarSource = readFileSync(
-  new URL("../src/features/composer/components/context-usage-bar.vue", import.meta.url),
-  "utf8",
-);
 const pricingComposableSource = readFileSync(
   new URL("../src/composables/useCodeFlowRelayPricing.ts", import.meta.url),
   "utf8",
@@ -127,9 +123,8 @@ test("模型价格与使用日志入口使用应用内后台路由", () => {
   const relayPriceTarget = /path: "\/admin", query: \{ panel: "relay-price-config" \}/u;
   assert.match(modalSource, relayPriceTarget);
   assert.match(balanceReminderSource, relayPriceTarget);
-  assert.match(contextUsageBarSource, relayPriceTarget);
   assert.match(balanceReminderSource, /path: "\/admin", query: \{ panel: "relay-self-usage" \}/u);
-  for (const source of [modalSource, balanceReminderSource, contextUsageBarSource]) {
+  for (const source of [modalSource, balanceReminderSource]) {
     assert.doesNotMatch(source, /window\.open\([^)]*relay-price-config/u);
   }
 });

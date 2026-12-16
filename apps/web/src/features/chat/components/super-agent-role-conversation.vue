@@ -5,6 +5,9 @@ import { getThreadPresentation } from "../../../api/threads";
 import { createApiResultError } from "../../../api/request";
 import { useApiContext } from "../../../composables/useApiContext";
 import MessagesList from "../../messages/components/messages-list.vue";
+import ProcessDetails from "../../messages/components/process-details.vue";
+import MarkdownContent from "../../markdown/MarkdownContent.vue";
+import LongMarkdownContent from "../../messages/components/long-markdown-content.vue";
 import { prepareConversationItemsForDisplay } from "../../messages/prepareConversationItems";
 import { selectRoleAttemptMessages } from "../../composer/super-agent-float";
 
@@ -13,6 +16,7 @@ const props = defineProps<{
   attempt?: ChatWorkflowView["stages"][number]["attempt"];
   running: boolean;
   emptyText: string;
+  progressOnly?: boolean;
 }>();
 const { ctx } = useApiContext();
 const scroller = ref<HTMLElement | null>(null);
@@ -23,10 +27,16 @@ const historicalPosition = ref<number | null>(null);
 const loading = ref(false);
 const failure = ref<{ before?: number; message: string } | null>(null);
 const follow = ref(true);
-const messages = computed(() => {
+const expanded = ref(false);
+const attemptItems = computed(() => {
   const items = new Map([...older.value, ...recent.value].map(item => [item.id, item] as const));
-  return prepareConversationItemsForDisplay(selectRoleAttemptMessages([...items.values()], props.attempt?.turnIds ?? []));
+  return selectRoleAttemptMessages([...items.values()], props.attempt?.turnIds ?? []);
 });
+const messages = computed(() => prepareConversationItemsForDisplay(attemptItems.value));
+const progress = computed(() => attemptItems.value.filter(item => item.kind === "process"
+  || (item.kind === "message" && item.role === "assistant" && item.phase === "commentary" && item.text.trim())));
+const latestNote = computed(() => progress.value.findLast(item => item.kind === "message"));
+const shouldRead = computed(() => !props.progressOnly || expanded.value);
 const canReadOlder = computed(() => {
   const firstTurnId = props.attempt?.turnIds[0];
   return Boolean(historicalPosition.value && firstTurnId && ![...older.value, ...recent.value]
@@ -48,12 +58,13 @@ watch(sourceKey, () => {
   firstPosition.value = null;
   historicalPosition.value = null;
   follow.value = true;
+  expanded.value = false;
   failure.value = null;
 }, { immediate: true, flush: "sync" });
 
-watch([sourceKey, () => props.attempt?.turnIds.join(" "), () => props.running], (_, __, cleanup) => {
+watch([sourceKey, () => props.attempt?.turnIds.join(" "), () => props.running, shouldRead], (_, __, cleanup) => {
   const threadId = props.attempt?.threadId;
-  if (!threadId || !props.attempt?.turnIds.length) {
+  if (!shouldRead.value || !threadId || !props.attempt?.turnIds.length) {
     loading.value = false;
     failure.value = null;
     return;
@@ -128,7 +139,24 @@ watch([sourceKey, () => props.attempt?.turnIds.join(" "), () => props.running], 
 </script>
 
 <template>
-  <div ref="scroller" class="role-conversation" @scroll.passive="updateFollow">
+  <details v-if="progressOnly" class="role-progress" @toggle="expanded = ($event.target as HTMLDetailsElement).open">
+    <summary><strong>执行过程</strong><span v-if="latestNote">{{ latestNote.text.trim() }}</span><span v-else-if="failure">读取失败</span></summary>
+    <div v-if="expanded" class="role-progress__details">
+      <a-alert v-if="failure" type="error" show-icon message="执行过程读取失败" :description="failure.message">
+        <template #action><a-button size="small" :loading="loading" @click="retryRead?.()">重试</a-button></template>
+      </a-alert>
+      <a-button v-if="canReadOlder" type="link" size="small" :loading="loading" @click="readOlder?.()">加载较早过程</a-button>
+      <template v-for="item in progress" :key="item.id">
+        <LongMarkdownContent v-if="item.kind === 'message'" :content-id="`role-progress-${String(item.id)}`" :text="item.text">
+          <MarkdownContent :text="item.text" :workspace-id="workspaceId" />
+        </LongMarkdownContent>
+        <ProcessDetails v-else-if="item.kind === 'process'" :item="item" :workspace-id="workspaceId"
+          :thread-id="attempt?.threadId ?? undefined" :api-context="ctx" status-only />
+      </template>
+      <span v-if="!progress.length && !failure">{{ loading ? "正在读取执行过程" : emptyText }}</span>
+    </div>
+  </details>
+  <div v-else ref="scroller" class="role-conversation" @scroll.passive="updateFollow">
     <a-alert v-if="failure" type="error" show-icon message="执行对话读取失败" :description="failure.message">
       <template #action><a-button size="small" :loading="loading" @click="retryRead?.()">重试</a-button></template>
     </a-alert>
@@ -145,6 +173,11 @@ watch([sourceKey, () => props.attempt?.turnIds.join(" "), () => props.running], 
 </template>
 
 <style scoped>
+.role-progress { color: var(--app-muted); font-size: 13px; }
+.role-progress summary { cursor: pointer; }
+.role-progress summary strong { color: var(--app-text); }
+.role-progress summary span { display: inline-block; margin-inline-start: 8px; max-width: 65%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+.role-progress__details { display: grid; gap: 8px; padding: 8px 0 4px 14px; }
 .role-conversation { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 16px 20px; }
 .role-conversation__more { display: flex; justify-content: center; }
 .role-conversation__empty { min-height: 180px; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: var(--app-muted); }

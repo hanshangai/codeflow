@@ -225,9 +225,9 @@ const reminderSummary = computed(() => {
     ? reminders.currentSummary
     : reminders.workspaceSummaryById(workspaceId);
 });
-const pendingReminderCount = computed(() => reminderSummary.value?.pendingActionCount ?? 0);
-const pendingReceiptCount = computed(() => reminderSummary.value?.pendingReceiptCount ?? 0);
-const reminderHasAttention = computed(() => pendingReminderCount.value > 0 || pendingReceiptCount.value > 0);
+/** 顶部待办铃铛只展示一个合并角标：待处理与待查收数量相加。 */
+const reminderBadgeCount = computed(() => (reminderSummary.value?.pendingActionCount ?? 0)
+  + (reminderSummary.value?.pendingReceiptCount ?? 0));
 const currentWorkspaceReminderItems = computed(() => {
   const workspaceId = String(currentWorkspaceId.value ?? "").trim();
   if (!workspaceId) return [];
@@ -1457,24 +1457,16 @@ function openInAppNotice(notice: ActiveInAppNoticeItem): void {
           class="app-topbar__view-tab app-topbar__reminder-btn"
           title="待办"
           aria-label="待办"
-          :class="{ 'app-topbar__view-tab--active': reminderPopoverOpen }"
+          :class="{ 'app-topbar__view-tab--active': reminderPopoverOpen, 'app-topbar__reminder-btn--attention': reminderBadgeCount > 0 }"
           data-analytics-event="app_topbar_open_reminder_popover"
         >
-          <BellOutlined style="font-size: 13px" />
+          <BellOutlined class="app-topbar__reminder-icon" />
           待办
           <span
-            v-if="pendingReminderCount > 0"
+            v-if="reminderBadgeCount > 0"
             class="app-topbar__terminal-badge"
-            :class="{ 'app-topbar__terminal-badge--attention': reminderHasAttention }"
           >
-            {{ pendingReminderCount }}
-          </span>
-          <span
-            v-if="pendingReceiptCount > 0"
-            class="app-topbar__reminder-receipt-badge"
-            :class="{ 'app-topbar__reminder-receipt-badge--attention': reminderHasAttention }"
-          >
-            {{ pendingReceiptCount }}
+            {{ reminderBadgeCount }}
           </span>
         </button>
       </a-popover>

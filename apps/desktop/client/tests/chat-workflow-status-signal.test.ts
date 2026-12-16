@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import type { OrchestrationId, ThreadId, WorkspaceId } from "@codeflowai/shared";
+import type { ConversationEventInput, OrchestrationId, ThreadId, WorkspaceId } from "@codeflowai/shared";
 
 import { openClientDb } from "../src/db/clientDb.ts";
 import { ChatWorkflowRepo } from "../src/db/repos/chatWorkflowRepo.ts";
@@ -25,6 +25,9 @@ function createHarness(t: test.TestContext) {
     db,
     workspaces: new Map([[workspaceId, directory]]),
     sessions: { interrupt: async () => {}, hasActiveTurn: () => false },
+    emitConversation: (event: ConversationEventInput) => db.conversationEvents.appendEnvelope({
+      ...event, seq: db.conversationEvents.getLatestSeq() + 1,
+    } as never),
     // 与 index.ts 的生产装配一致：按实例反查会话工作流绑定
     resolveChatWorkflowBinding: (instanceId) => new ChatWorkflowRepo(db.db).findBindingByInstanceId(String(instanceId)),
     emitOrchestration: (runtimeWorkspaceId: WorkspaceId, event: { type: string; payloadJson: string }) => {
@@ -71,11 +74,80 @@ function linkChatWorkflowTask(h: ReturnType<typeof createHarness>, instanceId: O
   ).run(String(h.workspaceId), String(h.threadId), String(instanceId));
 }
 
+test("节点汇报在主会话原位更新，投影恢复完整回复和成果", (t) => {
+  const h = createHarness(t);
+  const instanceId = createRunningInstance(h);
+  const instance = h.db.orchInstances.get(instanceId)!;
+  const node = { id: "review", label: "代码评审" } as never;
+  const role = { id: "role.review", name: "代码评审专家" } as never;
+  const emit = h.engine["publishNodeReport"].bind(h.engine);
+  emit(instance, node, role, "attempt-1");
+  assert.equal(h.db.conversationEvents.getLatestSeqByThread(h.threadId), 0);
+
+  linkChatWorkflowTask(h, instanceId);
+  emit(instance, node, role, "attempt-1");
+  const started = h.db.conversationEvents.readPresentation(h.threadId).items[0];
+  assert.ok(started?.kind === "message");
+  assert.equal(started.streamState, "streaming");
+  const text = `## 评审结果\n\n${"已通过。".repeat(2000)}`;
+  emit(instance, node, role, "attempt-1", {
+    text, artifact: { id: "result-v2", title: "代码评审报告", version: 2, manifest: { summary: "评审通过" } } as never,
+  });
+  emit(instance, node, role, "attempt-1");
+  const items = h.db.conversationEvents.readPresentation(h.threadId).items;
+  assert.equal(items.length, 1);
+  const completed = items[0];
+  assert.ok(completed?.kind === "message");
+  assert.equal(completed.id, started.id);
+  assert.equal(completed.streamState, "completed");
+  assert.equal(completed.format, "markdown");
+  assert.equal(completed.text, text);
+  assert.deepEqual(completed.actor?.workflowReport?.artifact, {
+    id: "result-v2", title: "代码评审报告", version: 2, summary: "评审通过",
+  });
+});
+
 function chatWorkflowStatusEvents(h: ReturnType<typeof createHarness>) {
   return h.emitted
     .filter((item) => item.type === "orchestration.chatWorkflowStatusChanged")
     .map((item) => ({ workspaceId: item.workspaceId, payload: JSON.parse(item.payloadJson) as Record<string, unknown> }));
 }
+
+test("绑定会话已失效时节点汇报显式失败并保留定位信息", (t) => {
+  const h = createHarness(t);
+  const instanceId = createRunningInstance(h);
+  linkChatWorkflowTask(h, instanceId);
+  h.db.db.prepare("DELETE FROM threads WHERE id = ?").run(String(h.threadId));
+  const instance = h.db.orchInstances.get(instanceId)!;
+  const emit = h.engine["publishNodeReport"].bind(h.engine);
+
+  assert.throws(() => emit(instance, { id: "review", label: "代码评审" } as never,
+    { id: "role.review", name: "代码评审专家" } as never, "attempt-missing-thread"), (error: any) => {
+    assert.equal(error.code, "TURN_EVENT_FLUSH_FAILED");
+    assert.equal(error.requestId, "node-attempt:attempt-missing-thread");
+    assert.equal(error.workspaceId, h.workspaceId);
+    assert.equal(error.instanceId, instanceId);
+    assert.equal(error.threadId, h.threadId);
+    assert.match(String(error.cause?.message), /绑定的主会话不存在/u);
+    return true;
+  });
+});
+
+test("绑定会话汇报缺少持久化屏障时显式失败", async (t) => {
+  const h = createHarness(t);
+  const instanceId = createRunningInstance(h);
+  linkChatWorkflowTask(h, instanceId);
+  const instance = h.db.orchInstances.get(instanceId)!;
+  const flush = h.engine["flushNodeReport"].bind(h.engine);
+
+  await assert.rejects(flush(instance, { id: "review", label: "代码评审" } as never, "attempt-no-flush", h.threadId), (error: any) => {
+    assert.equal(error.code, "TURN_EVENT_FLUSH_FAILED");
+    assert.equal(error.requestId, "node-attempt:attempt-no-flush");
+    assert.equal(error.threadId, h.threadId);
+    assert.match(String(error.cause?.message), /缺少事件持久化屏障/u);
+    return true;
+  });
+});
 
 test("绑定会话工作流的实例状态变化会发出源会话状态事件", async (t) => {
   const h = createHarness(t);
@@ -110,7 +182,7 @@ test("生产装配点必须注入会话工作流绑定解析器", () => {
     path.join(path.dirname(fileURLToPath(import.meta.url)), "../src/index.ts"),
     "utf8",
   );
-  assert.match(indexSource, /resolveChatWorkflowBinding: \(instanceId\) => new ChatWorkflowRepo\(db\.db\)\.findBindingByInstanceId\(/u);
+  assert.match(indexSource, /resolveChatWorkflowBinding: \(instanceId, workspaceId\) => \{[^}]*new ChatWorkflowRepo\(db\.forWorkspace\(workspaceId\)\.db\)\.findBindingByInstanceId\(String\(instanceId\)\)/u);
 });
 
 /** 把承载会话的 updated_at 压到固定旧值，便于断言编排活动后确实被推进。 */

@@ -293,23 +293,13 @@
   position: relative;
 }
 
-.app-topbar__reminder-receipt-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
-  border-radius: 8px;
-  background: #1677ff;
-  color: #fff;
-  font-size: 10px;
-  font-weight: 600;
-  line-height: 1;
+.app-topbar__reminder-icon {
+  font-size: 17px;
 }
 
-.app-topbar__reminder-receipt-badge--attention {
-  animation: topbar-reminder-badge-breathe 1.8s ease-in-out infinite;
+.app-topbar__reminder-btn--attention,
+.app-topbar__reminder-btn--attention:hover {
+  color: #d17934;
 }
 
 @keyframes topbar-client-upgrade-blink {
@@ -319,9 +309,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .app-topbar__client-btn--attention,
-  .app-topbar__client-btn--offline-guide .app-topbar__client-icon,
-  .app-topbar__terminal-badge--attention,
-  .app-topbar__reminder-receipt-badge--attention {
+  .app-topbar__client-btn--offline-guide .app-topbar__client-icon {
     animation: none;
   }
 }
@@ -2919,25 +2907,32 @@
   overflow: visible;
 }
 
-/* 桌面顶栏是橙/深色标题栏，角标改用白底深橙字，避免灰/蓝块与顶栏撞色。 */
-.app-topbar--desktop .app-topbar__reminder-btn .app-topbar__terminal-badge,
-.app-topbar--desktop .app-topbar__reminder-btn .app-topbar__reminder-receipt-badge {
-  background: rgba(255, 255, 255, 0.92);
-  color: #a84a28;
+.app-topbar--desktop .app-topbar__reminder-btn .anticon {
+  font-size: 20px !important;
 }
 
+/* 有待办或待查收时铃铛改为高饱和亮黄色，与白色常态明显区分。 */
+.app-topbar--desktop .app-topbar__row > .app-topbar__reminder-btn.app-topbar__reminder-btn--attention,
+.app-topbar--desktop .app-topbar__row > .app-topbar__reminder-btn.app-topbar__reminder-btn--attention:hover {
+  color: #ffe600;
+}
+
+.app-topbar--desktop .app-topbar__reminder-btn--attention .anticon {
+  filter: drop-shadow(0 0 4px rgba(255, 230, 0, 0.5));
+}
+
+/* 桌面顶栏是橙/深色标题栏，角标使用红底白字并加白色描边，避免与顶栏撞色。 */
 .app-topbar--desktop .app-topbar__reminder-btn .app-topbar__terminal-badge {
   position: absolute;
   top: 0;
-  right: -2px;
-  transform: scale(.8);
-  transform-origin: top right;
-}
-
-.app-topbar--desktop .app-topbar__reminder-btn .app-topbar__reminder-receipt-badge {
-  position: absolute;
-  bottom: 0;
-  right: -2px;
-  transform: scale(.8);
-  transform-origin: bottom right;
+  right: -1px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 9px;
+  background: #ff4d4f;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.92);
 }

@@ -49,6 +49,15 @@ export type ConversationActor = {
   name?: string;
   /** 角色头像（内置卡通头像路径）；缺省时前端回退首字。 */
   avatar?: string;
+  /** 主会话中汇报所对应的实例、节点和执行轮次。 */
+  workflowReport?: {
+    instanceId: string;
+    nodeId: string;
+    nodeLabel: string;
+    attemptId: string;
+    attemptNo: number;
+    artifact?: { id: string; title: string; version: number; summary: string };
+  };
 };
 
 export type ConversationMessage = {

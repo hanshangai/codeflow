@@ -1799,10 +1799,12 @@ async function main(options?: { apiKeyOverride?: unknown }) {
       if (recovered?.has(instanceId)) continue;
       try {
         const engine = await withDatabase("orchestration:recovery-owner", () => {
-          const instance = db.forWorkspace(workspaceId).orchInstances.get(instanceId, { strictScope: scope === "desktop" });
+          const scoped = db.forWorkspace(workspaceId);
+          const instance = scoped.orchInstances.get(instanceId, { strictScope: scope === "desktop" });
           if (!instance) throw new Error(`编排实例不存在：${instanceId}`);
-          if ((Boolean(desktopLifecycle) && isDesktopLocalAssetExecution(config.clientId, workspaces, instance)) !== (scope === "desktop")
-            || !shouldRecoverPersistedOrchestrationInstance(instance)) return undefined;
+          if ((Boolean(desktopLifecycle) && isDesktopLocalAssetExecution(config.clientId, workspaces, instance)) !== (scope === "desktop")) return undefined;
+          const boundStart = instance.status === "pending" && Boolean(new ChatWorkflowRepo(scoped.db).findBindingByInstanceId(instanceId));
+          if (!shouldRecoverPersistedOrchestrationInstance(instance, boundStart)) return undefined;
           return orchEngine.forWorkspace(workspaceId);
         });
         if (!engine) continue;
@@ -4140,12 +4142,13 @@ function persistConversationEventAck(
   }
 }
 
-/** 在 active turn 的 assistant/tool 完成边界尝试注入等待队列。 */
+/** 仅在普通回合的助手或工具完成边界尝试注入等待队列。 */
 function maybeKickThreadQueueAtActiveTurnBoundary(
   ctx: { queueDispatcher?: ThreadQueueDispatcher },
   event: ConversationEventEnvelope,
 ): void {
   if (event.type !== "item.agentMessage.completed" && event.type !== "item.tool.completed") return;
+  if (event.type === "item.agentMessage.completed" && event.payload.actor?.workflowReport) return;
   ctx.queueDispatcher?.kickAtActiveTurnBoundary(event.threadId);
 }
 

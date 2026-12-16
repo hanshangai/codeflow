@@ -10,6 +10,7 @@ import { readDesktopBuiltinAssetBundles } from "../src/orchestration/orchAssetBu
 import { validateNodeResultContract } from "../src/orchestration/nodeResultContractValidator.js";
 import { OrchestrationEngine } from "../src/orchestration/orchestrationEngine.js";
 import { buildRoleExecutionGuidance } from "../src/orchestration/roleExecutionGuidance.js";
+import { buildDocumentTitlePathSegment } from "../src/orchestration/artifactPathPolicy.js";
 
 const clientDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const assetDir = path.join(clientDir, "assets", "orchestration-builtin");
@@ -84,10 +85,22 @@ test("内置资产只发布通用工程角色和一套完整研发工作流", ()
   assert.ok(bundle);
   assert.equal(bundle.roles.length, 5);
   assert.equal(bundle.workflows.length, 1);
-  assert.deepEqual(bundle.roles.map(({ role }) => role.name), ["产品经理", "技术专家", "代码评审专家", "测试工程师", "交付专员"]);
+  assert.deepEqual(bundle.roles.map(({ role }) => role.name), ["产品经理", "技术专家", "评审专家", "测试专家", "交付专员"]);
   const technical = bundle.roles.find(({ sourceId }) => sourceId === "role.technical-expert")!.role;
-  assert.equal(technical.outputDefinition.deliveryMode, "direct");
+  assert.equal(technical.outputDefinition.deliveryMode, "file", "研发实现必须落正式报告文件");
   assert.equal(technical.outputDefinition.resultKey, "implementation-report");
+  assert.match(technical.outputDefinition.files?.[0]?.pathRule ?? "", /\/研发实现\/DEV-/u);
+  const review = bundle.roles.find(({ sourceId }) => sourceId === "role.dev-review")!.role;
+  assert.match(review.outputDefinition.files?.[0]?.pathRule ?? "", /\/代码评审\//u);
+  assert.equal(review.name, "评审专家");
+  assert.match(review.outputDefinition.files?.[0]?.pathRule ?? "", /CODE_REVIEW-/u);
+  const tester = bundle.roles.find(({ sourceId }) => sourceId === "role.e2e")!.role;
+  assert.equal(tester.name, "测试专家");
+  assert.match(tester.outputDefinition.files?.[0]?.pathRule ?? "", /TEST_REPORT-/u);
+  const productManager = bundle.roles.find(({ sourceId }) => sourceId === "role.product-manager")!.role;
+  assert.match(productManager.systemPrompt, /answer\.summary/u, "产品经理应提交用于文档命名的简短项目名");
+  assert.equal(buildDocumentTitlePathSegment("# Node.js 登录演示\n更多说明", "原始任务名"), "Node.js-登录演示");
+  assert.equal(buildDocumentTitlePathSegment("", "原始任务名"), "原始任务名");
   assert.match(buildRoleExecutionGuidance(technical) ?? "", /优先使用 test-driven-development 技能/u);
   const product = bundle.roles[0]!.role;
   assert.equal(product.outputDefinition.deliveryMode, "file-set");
@@ -113,6 +126,13 @@ test("内置资产只发布通用工程角色和一套完整研发工作流", ()
   const avatars = bundle.roles.map(({ role }) => role.avatar ?? "");
   assert.ok(avatars.every(avatar => avatar.startsWith("/images/role-avatars/")), `内置角色头像必须是角色专属资源：${JSON.stringify(avatars)}`);
   assert.equal(new Set(avatars).size, avatars.length, `内置角色头像应互不相同：${JSON.stringify(avatars)}`);
+  assert.deepEqual(Object.fromEntries(bundle.roles.map(({ sourceId, role }) => [sourceId, role.avatar])), {
+    "role.product-manager": "/images/role-avatars/pm-owl.svg",
+    "role.technical-expert": "/images/role-avatars/tech-beaver.svg",
+    "role.dev-review": "/images/role-avatars/review-lion.svg",
+    "role.e2e": "/images/role-avatars/test-woodpecker.svg",
+    "role.delivery-specialist": "/images/role-avatars/delivery-penguin.svg",
+  }, "内置角色应使用专属职业头像");
 
   const workflow = bundle.workflows[0]!.workflow;
   assert.equal(workflow.name, "通用AI协作研发流程");
@@ -141,7 +161,7 @@ test("内置资产只发布通用工程角色和一套完整研发工作流", ()
   assert.equal(nodeById.get("dev")?.label, "研发实现");
   assert.equal(nodeById.get("dev")?.approvalMode, "auto");
   assert.equal(nodeById.get("test")?.approvalMode, "manual");
-  assert.equal(nodeById.get("dev")?.outputArtifactMode, "text");
+  assert.equal(nodeById.get("dev")?.outputArtifactMode, "file");
   assert.deepEqual(nodeById.get("engineering-review")?.reworkPolicy?.allowedTargetNodeIds, ["dev"]);
   assert.deepEqual(nodeById.get("test")?.reworkPolicy?.allowedTargetNodeIds, ["dev"]);
   assert.equal(nodeById.get("delivery-authorization")?.type, "condition");

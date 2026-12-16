@@ -36,6 +36,12 @@ export function buildTaskTitlePathSegment(intake: TaskIntake): string {
   return sanitizePathSegment(getTaskIntakeTitle(intake), "未命名需求", 48);
 }
 
+/** 使用产品经理提交的简短主题名；缺失时保留任务名供早期节点生成路径。 */
+export function buildDocumentTitlePathSegment(summary: string | null | undefined, fallback: string): string {
+  const title = String(summary ?? "").trim().split(/\r?\n/, 1)[0]?.replace(/^#+\s*/, "").trim();
+  return sanitizePathSegment(title || fallback, "未命名需求", 48);
+}
+
 function buildIntakeSegment(intake: TaskIntake): string {
   const readableName = buildTaskTitlePathSegment(intake);
   const shortId = sanitizeIdFragment(String(intake.id ?? ""));

@@ -9,7 +9,9 @@ import { executeDesktopApiRequest } from "../src/app/executeDesktopApiRequest.ts
 import { handleChatWorkflowRequest } from "../src/app/handlers/chatWorkflowHandlers.ts";
 import { openClientDb } from "../src/db/clientDb.ts";
 import { ClientDbWriterService } from "../src/db/clientDbWriterService.ts";
+import { ChatWorkflowRepo } from "../src/db/repos/chatWorkflowRepo.ts";
 import { ChatWorkflowService, buildChatSessionExecutionOverride } from "../src/orchestration/chatWorkflowService.ts";
+import { shouldRecoverPersistedOrchestrationInstance } from "../src/orchestration/orchestrationEngine.ts";
 import { handleOrchInstancesPause, handleOrchInstancesResume, handleOrchInstancesCancel, handleOrchInstancesFeedback,
   handleOrchInstancesRerunFromNode, handleOrchNodesStart, handleOrchNodesCancel, handleOrchNodesSkip,
   handleOrchIntakesDelete, handleOrchKnowledgeBundlesDelete, handleOrchArtifactRevise } from "../src/app/handlers/orchestrationHandlers.ts";
@@ -183,9 +185,23 @@ test("工作流action在真实Writer下分段落库且引擎派发不持许可",
   const prepared = h.service.prepareStart(workspaceId, threadId, recommended.task.id, recommended.task.version, actorUserId);
   const writer = await h.enableWriter();
   let dispatched = 0;
-  (h.ctx.orchEngine as any).start = async () => {
+  h.ctx.orchEngine.startInBackground = async (instanceId) => {
     dispatched += 1;
     assert.throws(() => h.db.orchInstances.listByWorkspace(workspaceId), /CLIENT_DB_LEGACY_ACCESS_REQUIRED/u);
+    await writer.withLegacyDatabase("verify-binding-before-dispatch", () => {
+      const repo = new ChatWorkflowRepo(h.db.db);
+      const binding = repo.findBindingByInstanceId(instanceId);
+      assert.deepEqual(binding, { threadId, taskId: prepared.task.id });
+      assert.equal(repo.get(prepared.task.id)?.state, "starting");
+      const pending = h.db.orchInstances.get(instanceId)!;
+      assert.equal(pending.status, "pending");
+      assert.equal(shouldRecoverPersistedOrchestrationInstance(pending), false);
+      assert.equal(shouldRecoverPersistedOrchestrationInstance(pending, Boolean(binding)), true);
+      assert.deepEqual(repo.recoverStarts(threadId), []);
+      assert.equal(repo.get(prepared.task.id)?.state, "starting");
+      const receipt = h.db.db.prepare("SELECT state FROM chat_workflow_actions WHERE request_id = ?").get("writer-start") as { state: string };
+      assert.equal(receipt.state, "processing");
+    });
   };
   const result = await h.service.action({ workspaceId, threadId, taskId: prepared.task.id, expectedVersion: prepared.task.version,
     action: "start", requestId: "writer-start" }, actorUserId);
@@ -195,6 +211,27 @@ test("工作流action在真实Writer下分段落库且引擎派发不持许可",
   const repeated = await h.service.action({ workspaceId, threadId, taskId: prepared.task.id, expectedVersion: prepared.task.version,
     action: "start", requestId: "writer-start" }, actorUserId);
   assert.equal(repeated.task.instanceId, result.task.instanceId);
+});
+
+test("已绑定实例启动失败时保留待恢复回执，接管后原请求返回同一实例", async t => {
+  const h = fixture(t);
+  const recommended = h.recommend();
+  const prepared = h.service.prepareStart(workspaceId, threadId, recommended.task.id, recommended.task.version, actorUserId);
+  const input = { workspaceId, threadId, taskId: prepared.task.id, expectedVersion: prepared.task.version,
+    action: "start" as const, requestId: "interrupted-start" };
+  h.ctx.orchEngine.startInBackground = async () => { throw new Error("启动许可暂不可用"); };
+  await assert.rejects(h.service.action(input, actorUserId), /启动许可暂不可用/u);
+  const repo = new ChatWorkflowRepo(h.db.db);
+  const task = repo.get(prepared.task.id)!;
+  assert.equal(task.state, "starting");
+  assert.ok(task.instanceId);
+  const receipt = h.db.db.prepare("SELECT state FROM chat_workflow_actions WHERE request_id = ?");
+  assert.equal((receipt.get(input.requestId) as { state: string }).state, "processing");
+
+  h.db.orchInstances.updateStatus(task.instanceId as never, "running");
+  assert.equal(repo.recoverStarts(threadId)[0]?.instanceId, task.instanceId);
+  assert.equal((receipt.get(input.requestId) as { state: string }).state, "completed");
+  assert.equal((await h.service.action(input, actorUserId)).task.instanceId, task.instanceId);
 });
 
 test("会话续跑通知被拒绝时显式失败并停止派发，原请求重试不重复入队", async t => {

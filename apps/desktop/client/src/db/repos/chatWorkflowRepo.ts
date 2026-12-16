@@ -53,7 +53,7 @@ export class ChatWorkflowRepo {
     })();
   }
 
-  /** 恢复没有本进程活动操作的启动；同步事务内核对实例和请求记录。 */
+  /** 对账中断的启动，已绑定的待启动实例保留原回执以便引擎先接管。 */
   recoverStarts(threadId?: string, activeTaskIds: ReadonlySet<string> = new Set()): Array<{ taskId: string; instanceId: string | null; requestIds: string[] }> {
     return this.db.transaction(() => {
       const rows = this.db.prepare(`SELECT task_json FROM chat_workflow_tasks
@@ -63,8 +63,15 @@ export class ChatWorkflowRepo {
       for (const row of rows) {
         const task = JSON.parse(row.task_json) as ChatWorkflowTask;
         if (activeTaskIds.has(task.id)) continue;
-        const instance = task.proposalId ? this.db.prepare("SELECT id FROM orch_instances WHERE workspace_id = ? AND proposal_id = ? ORDER BY created_at LIMIT 1")
-          .get(task.workspaceId, task.proposalId) as { id: string } | undefined : undefined;
+        const instance = (task.instanceId
+          ? this.db.prepare("SELECT id, status FROM orch_instances WHERE workspace_id = ? AND id = ?").get(task.workspaceId, task.instanceId)
+          : task.proposalId
+            ? this.db.prepare("SELECT id, status FROM orch_instances WHERE workspace_id = ? AND proposal_id = ? ORDER BY created_at LIMIT 1").get(task.workspaceId, task.proposalId)
+            : undefined) as { id: string; status: string } | undefined;
+        if (instance?.status === "pending") {
+          if (!task.instanceId) this.update({ ...task, instanceId: instance.id, state: "starting" }, task.version);
+          continue;
+        }
         if (!instance && task.state !== "starting") continue;
         if (instance) this.linkInstance(task.id, instance.id);
         else this.update({ ...task, state: "recommended" }, task.version);

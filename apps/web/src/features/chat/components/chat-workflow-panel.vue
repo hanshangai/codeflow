@@ -55,7 +55,7 @@ async function focusTodo(target: { taskId: string; nodeId: string }) {
   todo?.focus({ preventScroll: true });
   todo?.scrollIntoView({ block: "nearest", behavior: "smooth" });
 }
-defineExpose({ focusTodo });
+defineExpose({ focusTodo, openArtifact });
 const error = ref("");
 const feedback = ref<Record<string, string>>({});
 const branches = ref<Record<string, string>>({});
@@ -739,7 +739,7 @@ async function prepareRework() {
     </template>
     <a-empty v-else-if="!error" class="role-run__empty" description="该角色尚无执行记录" />
   </div>
-  <section v-if="props.focusedRoleId || visibleTasks.length || visibleFailures.length || error" ref="panelRoot" :class="{ 'chat-workflow': !props.focusedRoleId, 'chat-workflow--detail': !props.focusedRoleId && props.detailOnly }" :aria-label="props.focusedRoleId ? undefined : '会话工作流'">
+  <section v-if="props.focusedRoleId || visibleTasks.length || visibleFailures.length || error" ref="panelRoot" :class="{ 'chat-workflow': !props.focusedRoleId, 'chat-workflow--detail': !props.focusedRoleId && props.detailOnly, 'chat-workflow--compact': !props.focusedRoleId && props.compact }" :aria-label="props.focusedRoleId ? undefined : '会话工作流'">
     <template v-if="!props.focusedRoleId">
     <a-alert v-if="error" type="warning" :message="error" show-icon />
     <a-button v-if="hasDrawerTodo" size="small" type="link" @click="emit('return-to-chat')">
@@ -840,12 +840,20 @@ async function prepareRework() {
         </div>
         <template v-if="!props.focusedRoleId && (!props.compact && ['completed', 'failed', 'cancelled'].includes(view.status ?? '')
           || props.compact && view.status === 'completed' && !view.accepted && view.canAccept)">
-          <ul v-if="view.acceptance.length"><li v-for="criterion in view.acceptance" :key="criterion.text">{{ criterion.status === 'passed' ? '通过' : criterion.status === 'failed' ? '未通过' : '未验证' }}：{{ criterion.text }}<span v-if="criterion.evidence"> · {{ criterion.evidence }}</span></li></ul>
-          <ul v-else-if="props.compact && view.checks.some(check => check.label)">
-            <li v-for="(check, index) in view.checks.filter(check => check.label)" :key="`${check.nodeId}:${index}`">
-              {{ checkStatusLabel(check.passed) }}：{{ check.label }}<span v-if="check.message"> · {{ check.message }}</span>
-            </li>
-          </ul>
+          <component v-if="view.acceptance.length || (props.compact && view.checks.some(check => check.label))"
+            :is="props.compact ? 'details' : 'div'" :class="{ 'chat-workflow__acceptance': props.compact }">
+            <summary v-if="props.compact">验收明细</summary>
+            <ul v-if="view.acceptance.length">
+              <li v-for="criterion in view.acceptance" :key="criterion.text">
+                {{ criterion.status === 'passed' ? '通过' : criterion.status === 'failed' ? '未通过' : '未验证' }}：{{ criterion.text }}<span v-if="criterion.evidence"> · {{ criterion.evidence }}</span>
+              </li>
+            </ul>
+            <ul v-else>
+              <li v-for="(check, index) in view.checks.filter(check => check.label)" :key="`${check.nodeId}:${index}`">
+                {{ checkStatusLabel(check.passed) }}：{{ check.label }}<span v-if="check.message"> · {{ check.message }}</span>
+              </li>
+            </ul>
+          </component>
           <div class="chat-workflow__actions"><a-button v-if="view.status === 'completed' && !view.accepted" type="primary" :disabled="readOnly || busy || replyRunning || !view.canAccept" @click="action(view, 'accept')" data-analytics-event="chat_workflow_panel_action_accept"><Check :size="14" />最终验收通过</a-button><a-button :disabled="readOnly || busy" @click="startRework(view)" data-analytics-event="chat_workflow_panel_start_rework"><RotateCcw :size="14" />提出修改</a-button></div>
         </template>
         <div v-if="!props.detailOnly && view.task.rework" class="chat-workflow__todo"><strong>待确认返工</strong><p>{{ view.task.rework.reason }}</p><p>影响阶段：{{ view.task.rework.affectedNodeIds.map(id => view.stages.find(s => s.nodeId === id)?.label ?? id).join(' / ') }}</p><a-button :disabled="readOnly || busy || view.resultVersion !== view.task.rework.resultVersion" @click="action(view, 'confirm_rework')" data-analytics-event="chat_workflow_panel_action_confirm_rework"><RotateCcw :size="14" />确认返工</a-button></div>
@@ -965,6 +973,7 @@ async function prepareRework() {
 .chat-workflow { min-width: 0; margin: 12px 0 12px 38px; font-size: 13px; }
 /* 抽屉内不跟随主会话的消息列缩进，与抽屉内容内边距保持左右一致。 */
 .chat-workflow.chat-workflow--detail { margin-left: 0; }
+.chat-workflow.chat-workflow--compact { margin-top: 4px; }
 .chat-workflow__failure { color: var(--app-text); overflow-wrap: anywhere; }
 .chat-workflow__failure > summary { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; padding: 5px 0; cursor: pointer; }
 .chat-workflow__failure > summary::-webkit-details-marker { display: none; }
@@ -1062,6 +1071,8 @@ async function prepareRework() {
 /* 关闭鼠标选中波纹，键盘焦点继续由 Radio 本身显示。 */
 .chat-workflow__delivery-option :deep(.ant-radio-checked::after) { content: none; }
 .chat-workflow__delivery-description { display: block; color: var(--app-muted); font-size: 12px; }
+.chat-workflow__acceptance > summary { width: fit-content; color: var(--app-muted); cursor: pointer; }
+.chat-workflow__acceptance > ul { max-height: min(240px, 30dvh); overflow: auto; overflow-wrap: anywhere; margin: 6px 0 0; }
 .chat-workflow__delivery-note { margin-top: 6px; }
 .chat-workflow__delivery-note > summary { width: fit-content; color: var(--app-muted); cursor: pointer; }
 .chat-workflow__delivery-note[open] > summary { margin-bottom: 6px; }

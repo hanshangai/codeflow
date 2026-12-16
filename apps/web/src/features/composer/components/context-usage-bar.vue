@@ -1,13 +1,10 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { useRouter } from "vue-router";
 import { Modal } from "ant-design-vue";
+import { BarChartOutlined, CompressOutlined, SyncOutlined } from "@ant-design/icons-vue";
 import type { EngineType, TokenUsageState } from "@codeflowai/shared";
 
-import { useApiContext } from "../../../composables/useApiContext";
-import { useCodeFlowRelayPricing } from "../../../composables/useCodeFlowRelayPricing";
 import { hasCurrentUsageData } from "../context-usage-snapshot";
-import RelayBalancePackPurchaseButton from "../../admin/components/relay-balance-pack-purchase-button.vue";
 
 defineOptions({ name: "ContextUsageBar" });
 
@@ -44,15 +41,7 @@ const props = withDefaults(defineProps<Props>(), {
 });
 
 const emit = defineEmits<{ (e: "compact"): void; (e: "reset"): void }>();
-const { ctx } = useApiContext();
-const router = useRouter();
 const popoverOpen = ref(false);
-const {
-  load: loadRelayPricing,
-  rows: relayPriceRows,
-  subtitle: relayPriceSubtitle,
-  title: relayPriceTitle,
-} = useCodeFlowRelayPricing();
 
 const visible = computed(() => {
   return hasCurrentUsageData(props.tokenUsage);
@@ -214,21 +203,9 @@ const hasCumulativeUsage = computed(() => cumulativeUsageRows.value.length > 0);
 
 const isMobile = typeof window !== "undefined" && window.innerWidth <= 767;
 
-/** 同步 hover 浮层开关，便于打开充值弹窗前主动收起。 */
+/** 点击「用量」按钮时切换明细浮层，鼠标悬停不再自动弹出。 */
 function handleUsagePopoverOpenChange(open: boolean): void {
   popoverOpen.value = open;
-  if (open) void loadRelayPricing(ctx.value);
-}
-
-/** 打开充值弹窗时收起上下文浮层，避免层级遮挡。 */
-function closeUsagePopover(): void {
-  popoverOpen.value = false;
-}
-
-/** 应用内跳转模型价格面板，避免打开外部浏览器标签页。 */
-function openRelayPriceConfig(): void {
-  closeUsagePopover();
-  void router.push({ path: "/admin", query: { panel: "relay-price-config" } });
 }
 
 function confirmCompact(): void {
@@ -245,30 +222,30 @@ function confirmReset(): void {
   <div v-if="visible" class="context-bar">
     <a-popconfirm v-if="!isMobile" title="压缩上下文？" ok-text="压缩" cancel-text="取消"
       placement="topLeft" :disabled="props.disabled" @confirm="!props.disabled && emit('compact')">
-      <a-button size="small" type="link"
+      <a-button size="small" type="link" title="压缩上下文" aria-label="压缩上下文"
         :disabled="props.disabled"
-        :class="isDanger ? 'context-bar__action--danger' : 'context-bar__action--subtle'" data-analytics-event="context_usage_bar_compact">压缩</a-button>
+        :class="isDanger ? 'context-bar__action--danger' : 'context-bar__action--subtle'" data-analytics-event="context_usage_bar_compact"><CompressOutlined /></a-button>
     </a-popconfirm>
-    <a-button v-else size="small" type="link"
+    <a-button v-else size="small" type="link" title="压缩上下文" aria-label="压缩上下文"
       :disabled="props.disabled"
       :class="isDanger ? 'context-bar__action--danger' : 'context-bar__action--subtle'"
-      @click="confirmCompact" data-analytics-event="context_usage_bar_confirm_compact">压缩</a-button>
+      @click="confirmCompact" data-analytics-event="context_usage_bar_confirm_compact"><CompressOutlined /></a-button>
 
     <a-popconfirm v-if="!isMobile" title="重置上下文？（不可恢复）" ok-text="重置" cancel-text="取消"
       :ok-button-props="{ danger: true }" placement="topLeft" :disabled="props.disabled" @confirm="!props.disabled && emit('reset')">
-      <a-button size="small" type="link"
+      <a-button size="small" type="link" title="重置上下文" aria-label="重置上下文"
         :disabled="props.disabled"
-        :class="isDanger ? 'context-bar__action--danger' : 'context-bar__action--subtle'" data-analytics-event="context_usage_bar_reset">重置</a-button>
+        :class="isDanger ? 'context-bar__action--danger' : 'context-bar__action--subtle'" data-analytics-event="context_usage_bar_reset"><SyncOutlined /></a-button>
     </a-popconfirm>
-    <a-button v-else size="small" type="link"
+    <a-button v-else size="small" type="link" title="重置上下文" aria-label="重置上下文"
       :disabled="props.disabled"
       :class="isDanger ? 'context-bar__action--danger' : 'context-bar__action--subtle'"
-      @click="confirmReset" data-analytics-event="context_usage_bar_confirm_reset">重置</a-button>
+      @click="confirmReset" data-analytics-event="context_usage_bar_confirm_reset"><SyncOutlined /></a-button>
 
     <a-popover
       :open="popoverOpen"
-      placement="topRight"
-      trigger="hover"
+      placement="topLeft"
+      trigger="click"
       overlay-class-name="context-usage-popover__overlay"
       :overlay-style="{ maxWidth: '360px' }"
       @open-change="handleUsagePopoverOpenChange"
@@ -325,41 +302,18 @@ function confirmReset(): void {
               </div>
             </div>
           </section>
-          <section class="context-usage-popover__section context-usage-popover__relay">
-            <div class="context-usage-popover__relay-heading">
-              <div class="context-usage-popover__relay-title">
-                <div class="context-usage-popover__section-title">{{ relayPriceTitle }}</div>
-                <span class="context-usage-popover__section-meta">{{ relayPriceSubtitle }}</span>
-              </div>
-              <div class="context-usage-popover__relay-actions">
-                <a-button size="small" type="link" @click="openRelayPriceConfig" data-analytics-event="context_usage_bar_open_relay_price_config">更多模型价格</a-button>
-                <RelayBalancePackPurchaseButton
-                  size="small"
-                  entry-source="DIRECT_LINK"
-                  label="Token充值"
-                  @opened="closeUsagePopover"
-                />
-              </div>
-            </div>
-            <dl class="context-usage-popover__price-rows">
-              <div
-                v-for="row in relayPriceRows"
-                :key="row.label"
-                class="context-usage-popover__price-row"
-              >
-                <dt>{{ row.label }}</dt>
-                <dd>{{ row.price }}</dd>
-              </div>
-            </dl>
-          </section>
         </div>
       </template>
-      <div class="context-bar__usage">
-        <div class="context-bar__track">
-          <div class="context-bar__fill" :style="{ width: fillWidth, background: fillColor }" />
-        </div>
-        <span class="context-bar__label" :style="{ color: labelColor }">{{ label }}</span>
-      </div>
+      <a-button size="small" type="link" title="查看上下文用量" aria-label="查看上下文用量"
+        :class="isDanger ? 'context-bar__action--danger' : 'context-bar__action--subtle'"
+        data-analytics-event="context_usage_bar_usage"><BarChartOutlined /></a-button>
     </a-popover>
+
+    <div class="context-bar__usage">
+      <div class="context-bar__track">
+        <div class="context-bar__fill" :style="{ width: fillWidth, background: fillColor }" />
+      </div>
+      <span class="context-bar__label" :style="{ color: labelColor }">{{ label }}</span>
+    </div>
   </div>
 </template>

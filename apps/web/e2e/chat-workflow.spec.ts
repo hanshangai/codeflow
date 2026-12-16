@@ -6,7 +6,8 @@ function createSnapshot(): ChatWorkflowSnapshot {
   return { recommendationEnabled: true, tasks: [{ task, status: null, resultVersion: null, stages: [{ nodeId: "dev", label: "实现与验证", status: "pending", error: null }], todos: [], artifacts: [], checks: [], canAccept: true, accepted: false, updates: [], acceptance: [] }] };
 }
 
-async function setup(page: Page, snapshot = createSnapshot()) {
+/** 流程执行期间工作流面板可以暂时隐藏，由调用方决定是否断言其可见。 */
+async function setup(page: Page, snapshot = createSnapshot(), expectPanelVisible = true) {
   const actions: Record<string, unknown>[] = [];
   const naturalRequests: Record<string, unknown>[] = [];
   const ordinarySends: Record<string, unknown>[] = [];
@@ -95,7 +96,7 @@ async function setup(page: Page, snapshot = createSnapshot()) {
   await page.getByRole("dialog").getByRole("button", { name: /确\s*定/ }).click();
   await expect(page.getByText("工作流会话").first()).toBeVisible();
   // 任务列表可在用例中被置空，仅在非空场景断言面板可见。
-  if (snapshot.tasks.length) await expect(page.locator(".chat-workflow")).toBeVisible({ timeout: 15000 });
+  if (snapshot.tasks.length && expectPanelVisible) await expect(page.locator(".chat-workflow")).toBeVisible({ timeout: 15000 });
   return { snapshot, actions, naturalRequests, ordinarySends, deletes };
 }
 
@@ -282,6 +283,53 @@ test("节点详情读取失败可重试，关闭后迟到结果不重新打开�
     await expect.poll(() => reads.counts().instanceRequests).toBe(2);
   } finally { reads.releaseAll(); }
 });
+
+for (const source of ["节点验收证据", "任务验收标准"] as const) {
+  test(`最终验收清单在主会话默认收起并可展开滚动（${source}）`, async ({ page }) => {
+    const snapshot = createSnapshot();
+    const view = snapshot.tasks[0]!;
+    view.task.state = "linked";
+    view.task.instanceId = "instance-e2e";
+    view.status = "completed";
+    view.resultVersion = "result-e2e";
+    const checks = Array.from({ length: 46 }, (_, index) => ({
+      label: `AC-${index + 1} 登录检查`, evidence: `验证证据 ${index + 1}`,
+    }));
+    if (source === "节点验收证据") {
+      view.checks = checks.map(check => ({
+        nodeId: "dev", criterion: null, label: check.label, passed: true, message: check.evidence,
+      }));
+    } else {
+      view.acceptance = checks.map(check => ({ text: check.label, status: "passed", evidence: check.evidence }));
+    }
+
+    const { actions } = await setup(page, snapshot);
+    const panel = page.locator(".chat-workflow");
+    await expect.poll(() => page.locator(".chat-panel__messages").evaluate(el => getComputedStyle(el).paddingBottom)).toBe("4px");
+    await expect.poll(() => panel.evaluate(el => getComputedStyle(el).marginTop)).toBe("4px");
+    const accept = panel.getByRole("button", { name: "最终验收通过" });
+    const lastCheck = panel.getByText("通过：AC-46 登录检查 · 验证证据 46", { exact: true });
+    await expect(lastCheck).toHaveCount(1);
+    await expect(lastCheck).toBeHidden();
+    await expect(accept).toBeVisible();
+    await expect(panel.getByRole("button", { name: "提出修改" })).toBeVisible();
+
+    const details = panel.getByText("验收明细", { exact: true });
+    await details.click();
+    await expect(lastCheck).toBeVisible();
+    expect(await panel.getByRole("list").evaluate(list =>
+      list.clientHeight <= 240 && list.scrollHeight > list.clientHeight)).toBe(true);
+    await lastCheck.scrollIntoViewIfNeeded();
+    await expect(lastCheck).toBeInViewport();
+    await expect(accept).toBeInViewport();
+    await details.click();
+    await expect(lastCheck).toBeHidden();
+
+    await accept.click();
+    await expect(accept).toHaveCount(0);
+    expect(actions.map(action => action.action)).toEqual(["accept"]);
+  });
+}
 
 test("workflow recommendation, node approval and final acceptance remain distinct", async ({ page }) => {
   const { actions } = await setup(page);
@@ -495,6 +543,138 @@ test("workflow artifact preview renders the parsed file instead of raw contentJs
   await expect(modal.getByRole("button", { name: "还原产物预览弹框" })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.locator(".chat-workflow__preview-modal")).toBeHidden();
+});
+
+test("窄会话中的短验收清单按实际展示高度折叠", async ({ page }) => {
+  const snapshot = createSnapshot();
+  snapshot.recommendationEnabled = false;
+  const markdown = Array.from({ length: 11 }, (_, index) =>
+    `- **AC-${String(index + 1).padStart(2, "0")}**：系统应校验用户提交的完整输入内容，并在不满足约束时返回清晰且可操作的错误说明。`,
+  ).join("\n");
+  expect(markdown.length).toBeLessThan(1200);
+  expect(markdown.split("\n").length).toBeLessThan(24);
+  await page.route("**/api/threads/load", route => {
+    const { threadId } = route.request().postDataJSON() as { threadId: string };
+    const ts = Date.now();
+    const scope = { schema: 1, ts, workspaceId: "workspace_chat_core_e2e", threadId, engine: "codex" };
+    return route.fulfill({ json: { ok: true, events: [
+      { ...scope, seq: 1, type: "item.agentMessage.completed", payload: { itemId: "short-tall-answer", engineMessageId: "short-tall-answer", turnId: "short-tall-turn", revision: 1, phase: "final_answer", text: markdown } },
+    ], thread: { ...scope, id: threadId, title: "验收清单", sessionId: null, threadType: "chat", createdAt: ts, updatedAt: ts } } });
+  });
+  await setup(page, snapshot, false);
+  await page.setViewportSize({ width: 390, height: 844 });
+  const content = page.locator("#message-content-short-tall-answer");
+  await expect(content).toHaveClass(/message-long-content--collapsed/u);
+  await expect(page.getByRole("button", { name: "展开完整内容" })).toBeVisible();
+});
+
+test("长 Markdown 消息折叠展开且代码、日志和表格不撑破会话宽度", async ({ page }) => {
+  const snapshot = createSnapshot();
+  snapshot.recommendationEnabled = false;
+  const markdown = [
+    "# 长验证报告",
+    ...Array.from({ length: 24 }, (_, index) => `第 ${index + 1} 行：验证步骤和结果说明。`),
+    "```text",
+    `LONG_LOG_${"x".repeat(260)}`,
+    "```",
+    "| 字段 | 值 |\n| --- | --- |\n| 长字段 | " + "表格内容".repeat(80) + " |",
+    "END_OF_LONG_MESSAGE",
+  ].join("\n\n");
+  const longUserText = `用户补充背景：${"请检查本轮验证内容。\n".repeat(30)}`;
+  await page.route("**/api/threads/load", route => {
+    const { threadId } = route.request().postDataJSON() as { threadId: string };
+    const ts = Date.now();
+    const scope = { schema: 1, ts, workspaceId: "workspace_chat_core_e2e", threadId, engine: "codex" };
+    return route.fulfill({ json: { ok: true, events: [
+      { ...scope, seq: 1, type: "item.userMessage.created", payload: { itemId: "long-user-prompt", turnId: "long-turn", text: longUserText } },
+      { ...scope, seq: 2, type: "item.agentMessage.completed", payload: { itemId: "long-markdown-answer", engineMessageId: "long-markdown-answer", turnId: "long-turn", revision: 1, phase: "final_answer", text: markdown } },
+    ], thread: { ...scope, id: threadId, title: "长报告会话", sessionId: null, threadType: "chat", createdAt: ts, updatedAt: ts } } });
+  });
+  await setup(page, snapshot, false);
+  const content = page.locator(".message-long-content");
+  const toggle = page.getByRole("button", { name: "展开完整内容" });
+  await expect(content).toHaveCount(2);
+  await expect(content.nth(0)).toHaveClass(/message-long-content--collapsed/u);
+  await expect(content.nth(1)).toHaveClass(/message-long-content--collapsed/u);
+  await expect(page.locator("#message-content-long-user-prompt")).toBeVisible();
+  await expect(toggle).toHaveCount(2);
+  const messages = page.locator(".chat-panel__messages");
+  const hasNoHorizontalOverflow = () => messages.evaluate(element => element.scrollWidth <= element.clientWidth + 1);
+  expect(await hasNoHorizontalOverflow()).toBe(true);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await hasNoHorizontalOverflow()).toBe(true);
+  await toggle.nth(0).click();
+  await expect(content.nth(0)).not.toHaveClass(/message-long-content--collapsed/u);
+  await expect(content.nth(1)).toHaveClass(/message-long-content--collapsed/u);
+  await expect(page.getByRole("button", { name: "收起内容" })).toHaveCount(1);
+  await expect(content.nth(0)).toContainText("请检查本轮验证内容。");
+  await toggle.nth(0).click();
+  await expect(content.nth(1)).not.toHaveClass(/message-long-content--collapsed/u);
+  await expect(content.nth(1)).toContainText("END_OF_LONG_MESSAGE");
+  expect(await hasNoHorizontalOverflow()).toBe(true);
+});
+
+test("主会话从角色消息查看返工结果、过程和成果", async ({ page }) => {
+  const snapshot = createSnapshot();
+  const view = snapshot.tasks[0]!;
+  const attempt = { id: "attempt-2", number: 2, startedAt: 2, threadId: "thread-child" as never, turnIds: ["turn-2"] };
+  const artifact = { id: "main-report-artifact", title: "本轮报告", version: 2, summary: "导出结果已验证" };
+  view.task.state = "linked";
+  view.task.instanceId = "instance-e2e" as never;
+  view.status = "running";
+  view.stages[0] = { ...view.stages[0]!, status: "gate-checking", attempt };
+  await page.route("**/api/threads/load", route => {
+    const { threadId } = route.request().postDataJSON() as { threadId: string };
+    const scope = { schema: 1, ts: Date.now(), workspaceId: "workspace_chat_core_e2e", threadId, engine: "codex" };
+    const events = [1, 2].map(round => {
+      const itemId = `item_orch_report_attempt-${round}`;
+      return { ...scope, seq: round, type: "item.agentMessage.completed", payload: {
+        itemId, engineMessageId: itemId, revision: round + 1, phase: "final_answer",
+        text: round === 2 ? "## 最新结果\n\n已完成权限验证。" : "旧轮结果",
+        actor: { roleId: "role.dev", name: "技术专家", workflowReport: {
+          instanceId: "instance-e2e", nodeId: "dev", nodeLabel: "研发实现", attemptId: `attempt-${round}`, attemptNo: round,
+          ...(round === 2 ? { artifact } : {}),
+        } },
+      } };
+    });
+    return route.fulfill({ json: { ok: true, events, thread: { ...scope, id: threadId, title: "工作流会话",
+      sessionId: null, threadType: "chat", createdAt: scope.ts, updatedAt: scope.ts } } });
+  });
+  let processReads = 0;
+  await page.route("**/api/threads/presentation", route => {
+    const body = route.request().postDataJSON() as { threadId: string };
+    if (body.threadId !== attempt.threadId) return route.fallback();
+    processReads++;
+    return route.fulfill({ json: { ok: true, presentation: { version: 2, items: [
+      { id: "node-prompt", kind: "message", role: "user", turnId: "turn-2", text: "节点输入提示" },
+      { id: "node-note", kind: "message", role: "assistant", turnId: "turn-2", phase: "commentary", text: ["## 长角色执行记录", ...Array.from({ length: 24 }, (_, index) => `正在检查角色权限，第 ${index + 1} 项结果。`), "END_OF_ROLE_PROGRESS"].join("\n\n") },
+    ] } } });
+  });
+  await page.route("**/api/orch/artifacts/get", route => route.fulfill({ json: { ok: true, artifact: {
+    ...artifact, instanceId: "instance-e2e", nodeId: "dev", kind: "report", status: "approved", payloadMode: "file",
+    contentJson: JSON.stringify({ mode: "file", file: { path: "report.md", content: "# 角色报告正文" } }),
+    createdAt: 2, updatedAt: 2,
+  } } }));
+  await page.route("**/api/orch/artifact-files/list", route => route.fulfill({ json: { ok: true, files: [] } }));
+  await setup(page, snapshot, false);
+  const report = page.locator(".msg-row").filter({ hasText: "技术专家 · 研发实现" });
+  await expect(report).toHaveCount(1);
+  await expect(page.getByText("旧轮结果")).toHaveCount(0);
+  await expect(report.getByText("第 2 轮")).toBeVisible();
+  await expect(report.getByRole("heading", { name: "最新结果" })).toBeVisible();
+  expect(processReads).toBe(0);
+  await report.getByText("执行过程", { exact: true }).click();
+  const progressDetails = report.locator(".role-progress__details");
+  await expect(progressDetails).toContainText("正在检查角色权限，第 1 项结果。");
+  const expandProgress = progressDetails.getByRole("button", { name: "展开完整内容" });
+  await expect(expandProgress).toBeVisible();
+  await expandProgress.click();
+  await expect(progressDetails).toContainText("END_OF_ROLE_PROGRESS");
+  await expect(report.getByText("节点输入提示")).toHaveCount(0);
+  await expect(report.getByText("本轮报告")).toBeVisible();
+  await expect(report.getByText("版本 2")).toBeVisible();
+  await expect(report.getByText("导出结果已验证")).toBeVisible();
 });
 
 test("同一节点的同一产物只显示最新版本，不同名称的产物各自保留", async ({ page }) => {

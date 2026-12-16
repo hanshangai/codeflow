@@ -14,6 +14,18 @@ const listSource = readFileSync(
   new URL("../src/features/messages/components/messages-list.vue", import.meta.url),
   "utf8",
 );
+const messageItemSource = readFileSync(
+  new URL("../src/features/messages/components/items/message-item.vue", import.meta.url),
+  "utf8",
+);
+const longMarkdownContentSource = readFileSync(
+  new URL("../src/features/messages/components/long-markdown-content.vue", import.meta.url),
+  "utf8",
+);
+const roleConversationSource = readFileSync(
+  new URL("../src/features/chat/components/super-agent-role-conversation.vue", import.meta.url),
+  "utf8",
+);
 
 /** 执行真实 SFC setup 派生链；props仅浅层响应式，成员沿用调用方的真实响应性。 */
 function createList(items: any[], builds: string[][]) {
@@ -201,4 +213,36 @@ test("过程块折叠时只渲染摘要，展开后才渲染条目", () => {
   assert.match(listSource, /<span v-if="node\.preview" class="msg__summary-preview">\{\{ formatManagedServiceToolName\(node\.preview\) \}\}<\/span>/u);
   assert.match(listSource, /<span class="msg__hint-inline">\{\{ node\.entries\.length \}\} 条<\/span>/u);
   assert.match(listSource, /renderedProcessBatches\.value = markProcessBatchRendered\(/u);
+});
+
+
+test("长 Markdown 消息按实际渲染高度进入折叠模式", () => {
+  assert.match(longMarkdownContentSource, /const COLLAPSED_HEIGHT = 360;/u);
+  assert.match(longMarkdownContentSource, /measureContent\.value\.scrollHeight > COLLAPSED_HEIGHT/u);
+  assert.match(longMarkdownContentSource, /new ResizeObserver\(updateLongState\)/u);
+  assert.match(longMarkdownContentSource, /resizeObserver\.observe\(measureContent\.value\)/u);
+  assert.match(longMarkdownContentSource, /max-height: 360px/u);
+  assert.match(longMarkdownContentSource, /mask-image: linear-gradient/u);
+  assert.match(messageItemSource, /item\.role === 'user'[\s\S]*?<LongMarkdownContent/u);
+  assert.doesNotMatch(roleConversationSource, /foldable.*item\.role === 'assistant'/u);
+});
+
+test("长 Markdown 内容限制横向溢出并保留表格内部横向滚动", () => {
+  assert.match(longMarkdownContentSource, /\.message-long-content\s*\{[^}]*min-width:\s*0;[^}]*max-width:\s*100%;/su);
+  assert.match(longMarkdownContentSource, /:deep\(\.markdown table\)\s*\{[^}]*display:\s*block;[^}]*overflow-x:\s*auto;/su);
+  assert.match(longMarkdownContentSource, /:deep\(\.markdown pre\)[\s\S]{0,100}max-width:\s*100%;/u);
+  assert.match(messageItemSource, /<LongMarkdownContent/u);
+  assert.match(roleConversationSource, /<LongMarkdownContent[\s\S]*:text="item\.text"/u);
+});
+
+test("长消息展开状态与原文切换状态相互独立且不会被正文更新重置", () => {
+  assert.match(longMarkdownContentSource, /const expanded = ref\(false\);/u);
+  assert.match(longMarkdownContentSource, /function toggleExpanded\(\): void \{\s*expanded\.value = !expanded\.value;/u);
+  assert.match(longMarkdownContentSource, /@click="toggleExpanded"/u);
+  assert.match(longMarkdownContentSource, /:aria-expanded="expanded"/u);
+
+  const rawToggle = messageItemSource.match(/<a-tooltip v-if="item\.role === 'assistant' && item\.format !== 'plain'"[\s\S]*?<\/a-tooltip>/u)?.[0];
+  assert.ok(rawToggle);
+  assert.doesNotMatch(rawToggle, /toggleExpanded|message-long-content/u);
+  assert.equal((longMarkdownContentSource.match(/expanded\.value\s*=/gu) ?? []).length, 1);
 });

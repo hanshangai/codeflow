@@ -32,7 +32,7 @@ test("内置 Agent 列表按统一研发流程排列", t => {
   handleOrchRolesList({ db: h.view, workspaces, send: (response: typeof responses[number]) => responses.push(response) } as unknown as ApiHandlerContext,
     { t: "api.req", id: "list", method: "orch.roles.list", path: "/orch/roles", body: { workspaceId: FIRST } });
   assert.deepEqual(responses[0]?.body.roles.map(role => role.name),
-    ["产品经理", "技术专家", "代码评审专家", "测试工程师", "交付专员"]);
+    ["产品经理", "技术专家", "评审专家", "测试专家", "交付专员"]);
 });
 
 /** 每例使用真实 SQLite 和独占包目录，避免读取日常数据。 */
@@ -401,7 +401,7 @@ for (const [bundleVersion, workflowVersion, retired] of [
     const previous: OrchAssetBundle = { ...current, bundleVersion };
     previous.roles = retired.map(sourceId => ({ sourceId, role: {
       ...(current.roles.find(entry => entry.sourceId === sourceId)?.role ?? current.roles[0]!.role),
-      name: sourceId === "role.e2e" ? "测试工程师" : sourceId === "role.independent-reviewer" ? "独立评审Agent"
+      name: sourceId === "role.e2e" ? "测试专家" : sourceId === "role.independent-reviewer" ? "独立评审Agent"
         : sourceId === "role.technical-expert" ? "技术专家" : sourceId,
       systemPrompt: `原角色工作要求 ${sourceId}`,
       ...(sourceId === "role.technical-expert" ? { outputDefinition: {
@@ -446,7 +446,7 @@ for (const [bundleVersion, workflowVersion, retired] of [
     }
     assert.equal(h.view.orchWorkflows.get(prior.id)?.version, current.workflows[0]!.workflow.version);
     assert.deepEqual(h.view.orchRoles.listByWorkspace(FIRST).filter(item => item.kind === "builtin").map(item => item.name).sort(),
-      ["产品经理", "技术专家", "代码评审专家", "测试工程师", "交付专员"].sort());
+      ["产品经理", "技术专家", "评审专家", "测试专家", "交付专员"].sort());
   });
 }
 

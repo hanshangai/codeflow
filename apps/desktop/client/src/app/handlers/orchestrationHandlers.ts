@@ -2585,8 +2585,12 @@ export async function startScheduledWorkflowInstance(
   return result;
 }
 
-/** 解析提案完整资产图并在单个事务中确认提案、创建实例和启动事件。 */
-export async function handleOrchInstancesStart(ctx: ApiHandlerContext, req: ApiRequestMessage): Promise<void> {
+/** 确认提案并在同一事务创建实例、启动事件和可选的会话绑定。 */
+export async function handleOrchInstancesStart(
+  ctx: ApiHandlerContext,
+  req: ApiRequestMessage,
+  bindSourceTask?: (instanceId: OrchestrationId) => void,
+): Promise<void> {
   const workspaceId = str(req, "workspaceId") as WorkspaceId;
   const proposalId = str(req, "proposalId") as ProposalId;
   const executionEngineStrategy = normalizeOrchestrationExecutionEngineStrategy((req.body as any)?.executionEngineStrategy, "follow-role");
@@ -2741,6 +2745,8 @@ export async function handleOrchInstancesStart(ctx: ApiHandlerContext, req: ApiR
         skippedNodeIds: runPlanResult.skippedNodeIds,
       }),
     });
+    // 会话入口的绑定与实例同一事务提交，后台节点派发时即可写回源会话。
+    bindSourceTask?.(instance.id);
     return { effectiveProposal, instance };
   })());
   if (!persisted) {

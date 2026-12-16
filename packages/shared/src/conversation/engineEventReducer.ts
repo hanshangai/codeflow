@@ -261,7 +261,6 @@ export function applyEngineEventToConversation(
         turnId: event.payload.turnId,
       });
       if (shouldIgnoreAssistantMessageEvent(event, msg)) return;
-      if (event.payload.actor) msg.actor = event.payload.actor;
       if (shouldResetAssistantMessageStream(event, msg)) {
         resetAssistantMessageStream(msg, {
           engineMessageId: event.payload.engineMessageId,
@@ -271,6 +270,7 @@ export function applyEngineEventToConversation(
       }
       applyMessageTimestamp(msg, event.ts);
       if (msg.streamState === "completed") return;
+      if (event.payload.actor) msg.actor = event.payload.actor;
       msg.engineMessageId = event.payload.engineMessageId;
       if (event.payload.turnId) msg.turnId = event.payload.turnId;
       msg.format = "plain";
@@ -289,7 +289,6 @@ export function applyEngineEventToConversation(
         turnId: event.payload.turnId,
       });
       if (shouldIgnoreAssistantMessageEvent(event, msg)) return;
-      if (event.payload.actor) msg.actor = event.payload.actor;
       if (shouldResetAssistantMessageStream(event, msg)) {
         resetAssistantMessageStream(msg, {
           engineMessageId: event.payload.engineMessageId,
@@ -336,6 +335,7 @@ export function applyEngineEventToConversation(
       }
       msg.engineMessageId = event.payload.engineMessageId;
       if (event.payload.turnId) msg.turnId = event.payload.turnId;
+      if (event.payload.actor) msg.actor = event.payload.actor;
       msg.format = "markdown";
       msg.streamState = "completed";
       msg.text = event.payload.text;

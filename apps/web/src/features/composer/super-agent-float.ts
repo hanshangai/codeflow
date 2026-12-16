@@ -1,4 +1,4 @@
-﻿import { CHAT_WORKFLOW_ACTIVE_STATUSES, getPendingInteractionItems, type ChatWorkflowSnapshot, type ChatWorkflowView, type ConversationItem, type ThreadConversationState } from "@codeflowai/shared";
+﻿import { CHAT_WORKFLOW_ACTIVE_STATUSES, getPendingInteractionItems, type ChatWorkflowSnapshot, type ChatWorkflowView, type ConversationItem, type ConversationMessage, type ThreadConversationState } from "@codeflowai/shared";
 
 /** 会话是否存在待补充输入或待确认交互。 */
 export function hasPendingSuperAgentInteraction(conversation: ThreadConversationState | null | undefined): boolean {
@@ -98,6 +98,35 @@ export function filterSuperAgentRoleDetails(view: ChatWorkflowView, roleId: stri
   };
 }
 
+
+/** 按实例、节点和轮次关联主会话汇报；老消息用已有的成果或轮次 ID 定位。 */
+export function resolveSuperAgentReport(message: Pick<ConversationMessage, "id" | "actor">, snapshot: ChatWorkflowSnapshot | undefined) {
+  const report = message.actor?.workflowReport;
+  const id = String(message.id);
+  const prefix = "item_orch_report_";
+  if (!report && !id.startsWith(prefix)) return null;
+  const attemptId = report?.attemptId ?? id.slice(prefix.length);
+  const view = snapshot?.tasks.find(view => report ? view.task.instanceId === report.instanceId
+    : view.stages.some(stage => stage.attempt?.id === attemptId) || view.artifacts.some(artifact => artifact.attemptId === attemptId));
+  const nodeId = report?.nodeId ?? view?.stages.find(stage => stage.attempt?.id === attemptId)?.nodeId
+    ?? view?.artifacts.find(artifact => artifact.attemptId === attemptId)?.nodeId;
+  const nodeStage = view?.stages.find(stage => stage.nodeId === nodeId);
+  const stageAttemptNo = nodeStage?.attempt?.number ?? nodeStage?.attemptNo ?? 0;
+  const sameAttempt = nodeStage?.attempt?.id === attemptId;
+  const reset = nodeStage?.status === "pending" || nodeStage?.status === "ready" || nodeStage?.status === "queued";
+  const invalidated = !nodeStage?.attempt && (nodeStage?.status === "failed" || nodeStage?.status === "cancelled"
+    || nodeStage?.status === "skipped" || nodeStage?.status === "waiting-feedback");
+  const stage = sameAttempt || (invalidated && report?.attemptNo === stageAttemptNo) ? nodeStage : undefined;
+  const superseded = !sameAttempt && Boolean((nodeStage?.attempt || reset && stageAttemptNo > 0)
+    && (!report || stageAttemptNo >= report.attemptNo));
+  const artifacts = new Map<string, Pick<ChatWorkflowView["artifacts"][number], "id" | "title" | "version" | "summary">>();
+  const persisted = report?.artifact ? [report.artifact] : [];
+  for (const artifact of [...persisted, ...(view?.artifacts.filter(item => item.nodeId === nodeId && item.attemptId === attemptId) ?? [])]) {
+    const key = artifact.title.replace(/\s+v\d+$/u, "");
+    if ((artifacts.get(key)?.version ?? 0) < artifact.version) artifacts.set(key, artifact);
+  }
+  return { stage, superseded, artifacts: [...artifacts.values()] };
+}
 
 /** 节点子会话可以复用，只保留当前执行绑定的用户消息及其后续回复和过程。 */
 export function selectRoleAttemptMessages(items: ConversationItem[], turnIds: readonly string[]): ConversationItem[] {

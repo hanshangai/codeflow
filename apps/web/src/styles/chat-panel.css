@@ -349,6 +349,10 @@
   position: relative;
 }
 
+.chat-panel__body:has(.chat-workflow) > .chat-panel__messages {
+  padding-bottom: 4px;
+}
+
 .chat-panel__messages-inner {
   max-width: 100%;
   margin: 0 auto;

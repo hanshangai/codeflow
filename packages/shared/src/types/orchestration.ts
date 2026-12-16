@@ -591,6 +591,11 @@ export const ROLE_AVATAR_CHOICES = [
   "/images/role-avatars/zebra.svg",
   "/images/role-avatars/hippo.svg",
   "/images/role-avatars/crocodile.svg",
+  "/images/role-avatars/pm-owl.svg",
+  "/images/role-avatars/tech-beaver.svg",
+  "/images/role-avatars/review-lion.svg",
+  "/images/role-avatars/test-woodpecker.svg",
+  "/images/role-avatars/delivery-penguin.svg",
 ] as const;
 
 const ROLE_AVATAR_CHOICE_SET: ReadonlySet<string> = new Set(ROLE_AVATAR_CHOICES);

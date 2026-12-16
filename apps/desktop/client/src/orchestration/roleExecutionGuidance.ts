@@ -5,6 +5,7 @@
 const BUILTIN_ROLE_SKILL_GUIDANCE: Readonly<Record<string, { skill: string; purpose: string }>> = {
   产品经理: { skill: "brainstorming", purpose: "协助澄清需求、验收标准与界面线框" },
   技术专家: { skill: "test-driven-development", purpose: "协助按已明确的需求实现和自测" },
+  评审专家: { skill: "requesting-code-review", purpose: "协助组织评审证据与返工要求" },
   代码评审专家: { skill: "requesting-code-review", purpose: "协助组织评审证据与返工要求" },
   需求分析师: { skill: "brainstorming", purpose: "协助需求澄清与方案发散" },
   "UI/UX 设计师": { skill: "dispatching-parallel-agents", purpose: "协助并行探索多个界面方案或设计变体" },
@@ -12,6 +13,7 @@ const BUILTIN_ROLE_SKILL_GUIDANCE: Readonly<Record<string, { skill: string; purp
   软件工程师: { skill: "test-driven-development", purpose: "协助实现与自测" },
   交付专员: { skill: "finishing-a-development-branch", purpose: "协助核对交付证据和平台回执，执行操作以用户授权为准" },
   工程评审师: { skill: "requesting-code-review", purpose: "协助组织评审证据与返工要求" },
+  测试专家: { skill: "verification-before-completion", purpose: "协助验证闭环与证据核对" },
   测试工程师: { skill: "verification-before-completion", purpose: "协助验证闭环与证据核对" },
 };
 
