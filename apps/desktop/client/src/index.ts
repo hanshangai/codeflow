@@ -54,7 +54,7 @@ import { hasActiveKnowledgeGeneration, stopKnowledgeGenerationForUpdate } from "
 import { hasActiveKnowledgeUpdate, waitForKnowledgeUpdateCheck } from "./knowledge/knowledgeUpdateService.js";
 import { hasInFlightAssetDraftWork, stopAssetDraftJobsForUpdate } from "./orchestration/assetDraftService.js";
 import { createLocalEventPersistence, createLocalEventPipeline, type LocalEventCommitReceipt } from "./runtime/localEventPersistence.js";
-import { resumeThreadDeletions } from "./app/handlers/threadHandlers.js";
+import { handleThreadsDelete, resumeThreadDeletions } from "./app/handlers/threadHandlers.js";
 import { hasLocalEventOwnerEffects } from "./runtime/localEventIndex.js";
 import { createLocalEventRelay } from "./runtime/localEventRelay.js";
 import { executeDesktopApiRequest } from "./app/executeDesktopApiRequest.js";
@@ -89,11 +89,12 @@ import { createEventFlowMonitor } from "./diagnostics/eventFlowMonitor.js";
 import { createRawEventAckBuffer } from "./diagnostics/rawEventAckBuffer.js";
 import { createRawEventMaintenanceProcess } from "./diagnostics/rawEventMaintenanceProcess.js";
 import { createRawEventRetentionSchedule } from "./diagnostics/rawEventRetentionSchedule.js";
+import { createKnowledgeThreadRetentionSchedule } from "./diagnostics/knowledgeThreadRetentionSchedule.js";
 import { createThreadTouchBuffer } from "./diagnostics/threadTouchBuffer.js";
 import { readClientConfig, readClientServerWsUrl, saveConfigFile } from "./config.js";
 import { readSelfVersion, compareSemver } from "./version.js";
 import { isClientSourceRun } from "./app/clientInstallEntry.js";
-import { describeWorkspaceApiFailure, handleApiRequest, isWorkspaceApiRequestFailure, type ApiHandlerContext } from "./app/handleApiRequest.js";
+import { describeWorkspaceApiFailure, handleApiRequest, isWorkspaceApiRequestFailure, type ApiHandlerContext, type ApiRequestMessage } from "./app/handleApiRequest.js";
 import { emitQueueChanged } from "./app/handleThreadQueueRequest.js";
 import { drainOrdinaryTurnExecutions } from "./app/ordinaryTurnExecution.js";
 import { executeHostRpcHttpTask } from "./app/executeHostRpcHttpTask.js";
@@ -131,6 +132,7 @@ import {
   setEngineModelCatalogCustomModels,
 } from "./engines/engineModelCatalogRuntime.js";
 import { ThreadStore } from "./threads/threadStore.js";
+import { KnowledgeAssetStore } from "./knowledge/knowledgeAssetStore.js";
 import { prepareCodexKeySwitch } from "./app/handlers/engineKeyHandlers.js";
 import { WsTransport } from "./transport/wsTransport.js";
 import { HostRpcHttpTransport } from "./transport/hostRpcHttpTransport.js";
@@ -2156,6 +2158,68 @@ async function main(options?: { apiKeyOverride?: unknown }) {
   desktopApiHandlerContext.queueDispatcher = queueDispatcher;
   apiHandlerContext.completionHookRunner = completionHookRunner;
   desktopApiHandlerContext.completionHookRunner = completionHookRunner;
+  const knowledgeThreadRetentionSchedule = createKnowledgeThreadRetentionSchedule({
+    /** 每个工作区复用原线程删除处理器清理一批过期知识会话。 */
+    async run({ cutoff, sources }) {
+      const requestId = `knowledge-thread-retention:${crypto.randomUUID()}`;
+      let queued = 0, skipped = 0;
+      for (const workspaceId of workspaces.keys()) {
+        if (shutdownRequested) break;
+        const workspacePath = workspaces.get(workspaceId);
+        if (!workspacePath) throw Object.assign(new Error("KNOWLEDGE_THREAD_WORKSPACE_PATH_MISSING"), { requestId, workspaceId });
+        const scopedDb = db.forWorkspace(workspaceId);
+        const candidates = await withDatabase(`${requestId}:list:${workspaceId}`, () =>
+          scopedDb.threads.listExpiredKnowledgeThreadIds(workspaceId, cutoff));
+        const store = new KnowledgeAssetStore(workspacePath);
+        const unfinishedThreadIds = store.unfinishedRunThreadIds();
+        for (const threadId of candidates) {
+          if (shutdownRequested) break;
+          if (unfinishedThreadIds.has(String(threadId))) {
+            skipped++;
+            continue;
+          }
+          const deleteRequest: ApiRequestMessage = { t: "api.req", id: `${requestId}:${threadId}`, method: "threads.delete",
+            path: "/threads/delete", body: { workspaceId, threadId } };
+          let response: { status: number; body?: { code?: string; message?: string } } | undefined;
+          const context: ApiHandlerContext = {
+            ...apiHandlerContext,
+            db: scopedDb,
+            orchEngine: orchEngine.forWorkspace(workspaceId),
+            send(message) {
+              if (message.t !== "api.res" || message.id !== deleteRequest.id) return;
+              const body = message.body && typeof message.body === "object" ? message.body as { code?: string; message?: string } : undefined;
+              response = { status: message.status, body };
+            },
+          };
+          await handleThreadsDelete(context, deleteRequest);
+          if (!response) throw Object.assign(new Error("KNOWLEDGE_THREAD_RETENTION_NO_DELETE_RESPONSE"), {
+            requestId: deleteRequest.id, workspaceId, threadId,
+          });
+          if (response.status === 409) {
+            skipped++;
+            continue;
+          }
+          if (response.status !== 200) throw Object.assign(new Error(response.body?.message ?? "知识会话自动清理失败"), {
+            code: response.body?.code ?? "KNOWLEDGE_THREAD_RETENTION_DELETE_FAILED",
+            requestId: deleteRequest.id, workspaceId, threadId, status: response.status,
+          });
+          queued++;
+        }
+      }
+      logger.info("knowledge-assets", "knowledge thread retention scan completed", {
+        code: "KNOWLEDGE_THREAD_RETENTION_COMPLETED", requestId, cutoff, sources, queued, skipped,
+      });
+    },
+    /** 记录失败阶段供诊断，调度器稍后重试本轮。 */
+    onFailure(error) {
+      const details = error as { requestId?: string; workspaceId?: string; threadId?: string; code?: string; status?: number } | null;
+      logger.error("knowledge-assets", "knowledge thread retention scan failed", {
+        code: "KNOWLEDGE_THREAD_RETENTION_FAILED", requestId: details?.requestId ?? "knowledge-thread-retention:schedule",
+        workspaceId: details?.workspaceId, threadId: details?.threadId, status: details?.status,
+        rootCause: describeWorkspaceApiFailure(error).rootCause,
+      });
+    },
+  });
   const scheduledTaskScheduler = new ScheduledTaskScheduler({
     completionHookRunner,
     withLegacyDatabase: withDatabase,
@@ -3260,6 +3324,7 @@ async function main(options?: { apiKeyOverride?: unknown }) {
   /** 停止接收新消息后释放本地资源，并在日志冲刷完成后退出进程。 */
   async function shutdownAndExit(reason = "signal", exitCode = 0): Promise<never> {
     shutdownRequested = true;
+    const ordinaryDesktopQuit = reason === "desktop_quit";
     rawEventRetention.stop();
     const shutdownStartedAt = Date.now();
     const cleanupErrors: Array<{ step: string; error: unknown }> = [];
@@ -3292,6 +3357,10 @@ async function main(options?: { apiKeyOverride?: unknown }) {
       requestedExitCode: exitCode,
     }));
     runDiagnostic(() => logger.info("client", "shutdown requested", { reason }));
+    if (ordinaryDesktopQuit) {
+      runCleanupStep("orchestration_stop", () => orchEngine.stop());
+      runCleanupStep("managed_process_stop_dispatch", () => orchEngine.requestDesktopQuitStops(`shutdown:${process.pid}`));
+    }
     if (desktopLifecycle) {
       try { await desktopLifecycle.drainRequests(2_000, { keepEventPublishing: true }); }
       catch (error) {
@@ -3303,7 +3372,7 @@ async function main(options?: { apiKeyOverride?: unknown }) {
     runCleanupStep("transport_stop", () => transport?.stop());
     runCleanupStep("local_event_relay_stop", () => localEventRelay?.dispose());
     runCleanupStep("scheduled_tasks_stop", () => scheduledTaskScheduler.stop());
-    runCleanupStep("orchestration_stop", () => orchEngine.stop());
+    if (!ordinaryDesktopQuit) runCleanupStep("orchestration_stop", () => orchEngine.stop());
     runCleanupStep("event_flow_monitor_stop", () => eventFlowMonitor.dispose());
     runCleanupStep("client_db_cleanup_stop", () => dbCleanup?.dispose());
 
@@ -3338,6 +3407,7 @@ async function main(options?: { apiKeyOverride?: unknown }) {
     };
 
     runCleanupStep("event_loop_monitor_stop", () => stopEventLoopLagMonitor());
+    await runAsyncCleanupStep("knowledge_thread_retention_stop", () => knowledgeThreadRetentionSchedule.close());
     await runAsyncCleanupStep("raw_event_retention_stop", async () => {
       await rawEventRetention.dispose();
     });
@@ -3362,12 +3432,12 @@ async function main(options?: { apiKeyOverride?: unknown }) {
         }));
       }),
       runAsyncCleanupStep("queue_dispatcher_drain", () => queueDispatcher.waitForIdle()),
-      runAsyncCleanupStep("managed_turn_tasks_stop", () => orchEngine.stopAllManagedTurnTasks()),
+      ...(!ordinaryDesktopQuit ? [runAsyncCleanupStep("managed_turn_tasks_stop", () => orchEngine.stopAllManagedTurnTasks())] : []),
       runAsyncCleanupStep("thread_sessions_drain", () => sessions.stopAndDrain()),
       runAsyncCleanupStep("orchestration_drain", () => orchEngine.stopAndDrain()),
     ]);
     await runAsyncCleanupStep("ordinary_turns_drain", () => drainOrdinaryTurnExecutions(sessions));
-    await runAsyncCleanupStep("managed_services_drain", () => orchEngine.disposeManagedServices("client-shutdown"));
+    if (!ordinaryDesktopQuit) await runAsyncCleanupStep("managed_services_drain", () => orchEngine.disposeManagedServices("client-shutdown"));
     await runAsyncCleanupStep("event_index_drain", () => runtime.waitForIdle());
     await runAsyncCleanupStep("desktop_credentials_drain", async () => {
       await Promise.all(retiredCredentialDrains);
@@ -3406,7 +3476,7 @@ async function main(options?: { apiKeyOverride?: unknown }) {
       failedSteps: cleanupErrors.map(failure => failure.step),
     }));
     // 已知收尾失败先上报；只有资源尚未确认释放才保留父链供宿主终止进程树。
-    if (reason === "desktop_exit" && desktopLifecycle && process.connected && hasCleanupErrors) {
+    if ((reason === "desktop_exit" || ordinaryDesktopQuit) && desktopLifecycle && process.connected && hasCleanupErrors) {
       const keepParentChain = !resourcesDrained;
       await runAsyncCleanupStep("report_failure", () => desktopLifecycle.reportShutdownFailure(cleanupErrors[0]!.step), 1_000);
       if (keepParentChain) await new Promise<void>(resolve => {
@@ -3642,11 +3712,17 @@ async function main(options?: { apiKeyOverride?: unknown }) {
     recoverWorkspaces: operation => desktopWorkspaceRecovery!.start({
       ...operation, signal: AbortSignal.any([operation.signal, desktopRecoveryShutdown.signal]),
     }),
-    onContinued: () => rawRetentionSchedule.start(),
+    onContinued: () => {
+      rawRetentionSchedule.start();
+      knowledgeThreadRetentionSchedule.start();
+    },
   }));
   else {
     await recoverLocalEvents();
-    if (!shutdownRequested) rawRetentionSchedule.start();
+    if (!shutdownRequested) {
+      rawRetentionSchedule.start();
+      knowledgeThreadRetentionSchedule.start();
+    }
     if (initialLinkRequired) initialLinkTimer = setTimeout(() => failInitialLink("transport_initial_timeout", 1), config.timeoutPolicy.startupTimeoutMs);
     markCurrentClientDaemonStartup("connecting");
     transport.start();

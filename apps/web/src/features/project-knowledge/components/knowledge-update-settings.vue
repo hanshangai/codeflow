@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
+import { message } from "ant-design-vue";
 import { KNOWLEDGE_MAX_REVIEW_ROUNDS, validateCronExpression, type KnowledgeAssetsSnapshot, type KnowledgeGenerationRunView, type KnowledgeUpdateSchedule, type KnowledgeUpdateView } from "@codeflowai/shared";
 import { requestKnowledgeAsset } from "../../../api/projectKnowledge";
 import { createApiResultError, isApiResultError, type ApiRequestContext } from "../../../api/request";
@@ -11,9 +12,8 @@ const emit = defineEmits<{ "update:open": [open: boolean]; "view-run": [run: Kno
 const engines = useEngineStore();
 const view = ref<KnowledgeUpdateView | null>(null);
 const loading = ref(false), saving = ref(false), checking = ref(false), errorText = ref("");
-const form = reactive({ enabled: false, frequency: "daily", time: "03:00", weekday: 1, cronExpr: "0 3 * * *", timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, selectedNodeIds: [] as string[], includeDescendants: true, engine: "codex" as "codex" | "claude", model: "", effort: "", concurrency: 5, prompt: "", reviewModel: "", reviewEffort: "", maxRounds: KNOWLEDGE_MAX_REVIEW_ROUNDS });
+const form = reactive({ enabled: false, frequency: "daily", time: "03:00", weekday: 1, cronExpr: "0 3 * * *", timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, selectedNodeIds: [] as string[], includeDescendants: true, engine: "codex" as "codex" | "claude", model: "", effort: "", concurrency: 5, prompt: "", reviewEffort: "", maxRounds: KNOWLEDGE_MAX_REVIEW_ROUNDS });
 const options = useEngineExecutionOptions({ engine: () => form.engine, model: () => form.model, effort: () => form.effort, workspaceId: () => props.workspaceId });
-const reviewOptions = useEngineExecutionOptions({ engine: () => form.engine, model: () => form.reviewModel, effort: () => form.reviewEffort, workspaceId: () => props.workspaceId });
 const treeData = computed(() => props.snapshot?.tree.nodes.filter(node => !node.archived).map(node => ({ id: node.id, pId: node.parentId, value: node.id, title: node.title })) ?? []);
 const cronExpr = computed(() => {
   if (form.frequency === "custom") return form.cronExpr.trim();
@@ -72,7 +72,7 @@ function fill(schedule: KnowledgeUpdateSchedule | null): void {
   Object.assign(form, { enabled: schedule?.enabled ?? false, frequency: "custom", cronExpr: schedule?.cronExpr ?? "0 3 * * *", timezone: schedule?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
     selectedNodeIds: schedule ? [...schedule.selectedNodeIds] : [...props.selectedNodeIds], includeDescendants: schedule?.includeDescendants ?? true,
     engine: schedule?.engine ?? props.initialEngine ?? "codex", model: schedule ? schedule.model ?? "" : props.initialModel ?? "", effort: schedule ? schedule.effort ?? "" : props.initialEffort ?? "", concurrency: schedule?.concurrency ?? 5, prompt: schedule?.prompt ?? "",
-    reviewModel: schedule ? schedule.reviewConfig.model ?? "" : props.initialModel ?? "", reviewEffort: schedule ? schedule.reviewConfig.effort ?? "" : props.initialEffort ?? "", maxRounds: schedule?.reviewConfig.maxRounds ?? KNOWLEDGE_MAX_REVIEW_ROUNDS });
+    reviewEffort: schedule ? schedule.reviewConfig.effort ?? "" : props.initialEffort ?? "", maxRounds: schedule?.reviewConfig.maxRounds ?? KNOWLEDGE_MAX_REVIEW_ROUNDS });
   const match = /^(\d+) (\d+) \* \* (\*|[0-6])$/.exec(form.cronExpr);
   if (match) { form.frequency = match[3] === "*" ? "daily" : "weekly"; form.time = `${match[2].padStart(2, "0")}:${match[1].padStart(2, "0")}`; form.weekday = match[3] === "*" ? 1 : Number(match[3]); }
 }
@@ -88,10 +88,12 @@ async function save(): Promise<void> {
   try {
     const result = await requestKnowledgeAsset(props.context, "update.save", { workspaceId, expectedHash: view.value?.hash ?? null,
       schedule: { enabled: form.enabled, cronExpr: cronExpr.value, timezone: form.timezone, selectedNodeIds: form.selectedNodeIds, includeDescendants: form.includeDescendants, engine: form.engine, model: form.model || null, effort: form.effort || null, concurrency: form.concurrency, prompt: form.prompt,
-        reviewConfig: { enabled: true, model: form.reviewModel || null, effort: form.reviewEffort || null, autoRepair: true, maxRounds: form.maxRounds } } }, { method: "POST", signal: controller?.signal });
+        reviewConfig: { enabled: true, model: form.model || null, effort: form.reviewEffort || null, autoRepair: true, maxRounds: form.maxRounds } } }, { method: "POST", signal: controller?.signal });
     if (!result.ok) throw createApiResultError(result);
     if (current !== generation || workspaceId !== props.workspaceId) return;
     view.value = result.data; fill(result.data.schedule);
+    message.success("定时更新计划已保存");
+    emit("update:open", false);
   } catch (error) { if (current === generation) fail(error, "KNOWLEDGE_UPDATE_SAVE_FAILED"); }
   finally { if (current === generation) { saving.value = false; queueRefresh(); } }
 }
@@ -112,7 +114,9 @@ async function checkNow(): Promise<void> {
 }
 
 /** 引擎切换后清空不适用的模型参数，沿用会话模型目录。 */
-function changeEngine(): void { form.model = ""; form.effort = ""; form.reviewModel = ""; form.reviewEffort = ""; }
+function changeEngine(): void { form.model = ""; form.effort = ""; form.reviewEffort = ""; }
+/** 生成与复检共用模型；换模型后两处思考强度都回到模型默认。 */
+function changeModel(): void { form.effort = ""; form.reviewEffort = ""; }
 
 /** 当前处理边界记录诊断，并把请求 ID 随失败展示。 */
 function fail(error: unknown, code: string): void {
@@ -162,11 +166,10 @@ onBeforeUnmount(release);
             <a-form-item class="setting-field" label="引擎"><a-select v-model:value="form.engine" aria-label="定时更新引擎" :options="[{ value: 'codex', label: 'Codex' }, { value: 'claude', label: 'Claude' }]" @change="changeEngine" /></a-form-item>
             <a-form-item class="setting-field" label="并发数"><a-input-number v-model:value="form.concurrency" aria-label="定时更新并发" :min="1" :max="16" :precision="0" /></a-form-item>
           </div>
-          <a-form-item label="生成模型"><a-select v-model:value="form.model" aria-label="定时生成模型" :options="[{ value: '', label: '引擎默认' }, ...options.modelOptions.value]" show-search option-filter-prop="label" @change="form.effort = ''" /></a-form-item>
+          <a-form-item label="生成与复检模型"><a-select v-model:value="form.model" aria-label="定时生成与复检模型" :options="[{ value: '', label: '引擎默认' }, ...options.modelOptions.value]" show-search option-filter-prop="label" @change="changeModel" /></a-form-item>
           <a-form-item label="生成思考强度"><a-select v-model:value="form.effort" aria-label="定时生成思考强度" :options="[{ value: '', label: '模型默认' }, ...options.effortOptions.value]" /></a-form-item>
-          <a-form-item label="复检模型"><a-select v-model:value="form.reviewModel" aria-label="定时复检模型" :options="[{ value: '', label: '引擎默认' }, ...reviewOptions.modelOptions.value]" show-search option-filter-prop="label" @change="form.reviewEffort = ''" /></a-form-item>
           <div class="setting-row">
-            <a-form-item class="setting-field" label="复检思考强度"><a-select v-model:value="form.reviewEffort" aria-label="定时复检思考强度" :options="[{ value: '', label: '模型默认' }, ...reviewOptions.effortOptions.value]" /></a-form-item>
+            <a-form-item class="setting-field" label="复检思考强度"><a-select v-model:value="form.reviewEffort" aria-label="定时复检思考强度" :options="[{ value: '', label: '模型默认' }, ...options.effortOptions.value]" /></a-form-item>
             <a-form-item class="setting-field" label="最多复检轮数"><a-input-number v-model:value="form.maxRounds" aria-label="定时复检轮数" :min="1" :max="KNOWLEDGE_MAX_REVIEW_ROUNDS" :precision="0" /></a-form-item>
           </div>
           <a-form-item label="补充要求"><a-textarea v-model:value="form.prompt" :rows="3" :maxlength="16000" placeholder="按目录要求自动判断生成或修改，可补充关注重点" aria-label="定时更新要求" /></a-form-item>

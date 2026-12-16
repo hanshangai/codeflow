@@ -116,7 +116,8 @@ async function fixture(run: (f: {
   const context: any = {
     db, workspaces: new Map([[workspaceId, root]]), isTaskAdmissionPaused: () => paused,
     sessions: {}, controlledExperiments: { hasInFlightWork: () => false, stopForUpdate: async () => {} },
-    orchEngine: { hasInFlightWork: () => false, waitForInFlightWork: async () => {}, existingWorkspace: () => null, listManagedServicesForThread: () => [] },
+    orchEngine: { hasInFlightWork: () => false, waitForInFlightWork: async () => {}, requestUpdateManagedStops: async () => {},
+      existingWorkspace: () => null, listManagedServicesForThread: () => [] },
   };
   const scheduler = new ScheduledTaskScheduler({
     config: { serverWsUrl: `ws://127.0.0.1:${(server.address() as import("node:net").AddressInfo).port}/ws`, clientId: "client-1", apiKey: "isolated-test" } as any,
@@ -125,7 +126,7 @@ async function fixture(run: (f: {
   });
   const control = createDesktopUpdateControl({
     context, requestId: "script-update", timeoutMs: 4_000, scheduledTaskScheduler: scheduler,
-    queueDispatcher: { hasInFlightWork: () => false, assertNoFailure() {}, resumeWorkspace: () => {} },
+    queueDispatcher: { hasInFlightWork: () => false, assertNoUpdateBlockingFailure() {}, resumeWorkspace: () => {} },
     hasBlockingTransaction: () => false, hasKnowledgeWork: () => false, stopKnowledgeWork: async () => {},
     hasAssetDraftWork: () => false, stopAssetDraftWork: async () => {}, interruptTurn: async () => {},
   });

@@ -56,13 +56,14 @@ export function isLocalOrdinaryTurnExecution(sessions: object, scope: OrdinaryTu
 export function cancelOrdinaryTurnBeforeDispatch(sessions: object, scope: OrdinaryTurnExecutionScope): boolean {
   const owner = executions.get(sessions)?.get(scopeKey(scope));
   if (!owner || owner.result || owner.providerDispatched) return false;
-  return cancelOrdinaryTurnOwner(owner);
+  cancelOrdinaryTurnOwner(owner);
+  return true;
 }
 
-/** 托管进程停止先封住同一回合的后续启动；调用方仍须确认引擎及进程已退出。 */
-export function cancelOrdinaryTurnManagedTasks(sessions: object, scope: OrdinaryTurnExecutionScope): boolean {
+/** 封住同一回合的后续派发，并返回原取消原因供回合正常收尾。 */
+export function cancelOrdinaryTurnManagedTasks(sessions: object, scope: OrdinaryTurnExecutionScope): Error | null {
   const owner = executions.get(sessions)?.get(scopeKey(scope));
-  return owner && !owner.result ? cancelOrdinaryTurnOwner(owner) : false;
+  return owner && !owner.result ? cancelOrdinaryTurnOwner(owner) : null;
 }
 
 /** 引擎已交付结果时，停止当前回合只需核实仍在运行的本地任务。 */
@@ -71,10 +72,9 @@ export function hasOrdinaryTurnProviderSettled(sessions: object, scope: Ordinary
 }
 
 /** 保留原取消对象供执行尾链辨识。 */
-function cancelOrdinaryTurnOwner(owner: ExecutionOwner): boolean {
-  owner.cancellation ??= Object.assign(new Error("普通回合已中断"), { code: MANUAL_TURN_INTERRUPT_CODE,
+function cancelOrdinaryTurnOwner(owner: ExecutionOwner): Error {
+  return owner.cancellation ??= Object.assign(new Error("普通回合已中断"), { code: MANUAL_TURN_INTERRUPT_CODE,
     terminationKind: "manual_interrupt", ...owner.scope });
-  return true;
 }
 
 /** 只返回仍在执行的原 owner；历史失败仅供精确等待，不持续触发更新确认。 */

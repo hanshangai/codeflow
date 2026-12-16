@@ -405,7 +405,8 @@ export function matchesThreadListScope(
   if (scope === "all") return true;
   if (scope === "archived") return Boolean(thread.archived);
   if (scope === "orchestration") return isOrchestrationScopedThread(thread);
-  if (scope === "knowledge") return !thread.archived && (thread.threadSubtype === "knowledge-conversation" || thread.threadSubtype === "knowledge-assets");
+  if (scope === "knowledge") return !thread.archived && (thread.threadSubtype === "knowledge-conversation"
+    || thread.threadSubtype === "knowledge-assets" || thread.threadSubtype === "knowledge-review");
   return !thread.archived && !isOrchestrationScopedThread(thread) && thread.threadSubtype !== "knowledge-conversation";
 }
 

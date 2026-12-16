@@ -416,9 +416,10 @@ test("真实长 runNow 不阻塞 prepare，cancel 保运行，interrupt 等原 S
   } });
   const lifecycle = createDesktopLifecycle(channel, "parent", { abortStartup: () => assert.fail("unexpected shutdown failure") });
   f.ctx.isTaskAdmissionPaused = () => lifecycle.isTaskAdmissionPaused();
-  f.ctx.orchEngine = { hasInFlightWork: () => false, existingWorkspace: () => null, listManagedServicesForThread: () => [], waitForInFlightWork: async () => {} } as unknown as ApiHandlerContext["orchEngine"];
+  f.ctx.orchEngine = { hasInFlightWork: () => false, existingWorkspace: () => null, listManagedServicesForThread: () => [],
+    waitForInFlightWork: async () => {}, requestUpdateManagedStops: async () => {} } as unknown as ApiHandlerContext["orchEngine"];
   const update = createDesktopUpdateControl({ context: f.ctx, requestId: "parent", timeoutMs: 2_000,
-    queueDispatcher: { hasInFlightWork: () => false, assertNoFailure() {}, resumeWorkspace() {} }, scheduledTaskScheduler: f.scheduler,
+    queueDispatcher: { hasInFlightWork: () => false, assertNoUpdateBlockingFailure() {}, resumeWorkspace() {} }, scheduledTaskScheduler: f.scheduler,
     hasBlockingTransaction: () => false, hasKnowledgeWork: () => false, stopKnowledgeWork: async () => {}, hasAssetDraftWork: () => false, stopAssetDraftWork: async () => {}, interruptTurn: async () => {} });
   await lifecycle.ready(async () => { closed++; await lifecycle.drainRequests(); }, () => readDesktopClientHealth(f.db.db, "1.0.0"),
     (request, requestId) => executeDesktopApiRequest(f.ctx, request, { requestId, startedAt: 1, clientVersion: "1.0.0" }), update);

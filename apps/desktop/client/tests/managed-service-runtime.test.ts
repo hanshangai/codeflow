@@ -38,6 +38,72 @@ function runtimeContext(runtime: ManagedServiceRuntime, threadId: ThreadId, inst
 /** 只返回本例已经持久化的实例身份。 */
 function runtimeInstance(runtime: ManagedServiceRuntime): OrchestrationId { return scopes.get(runtime)!.instanceId; }
 
+test("手动停止工具先返回派发结果，实际退出前保留进程状态", async t => {
+  const f = stopFixture(t);
+  let accepted: unknown;
+  const stopping = f.runtime.executeBuiltinTool(getBuiltinTool(f.runtime), {
+    action: "stop", serviceId: f.record.serviceId,
+  }, runtimeContext(f.runtime, f.threadId, f.instanceId)).then(result => { accepted = result; });
+  await new Promise(setImmediate);
+  try {
+    assert.equal((accepted as { stopDispatched?: boolean } | undefined)?.stopDispatched, true);
+    assert.equal(f.record.status, "ready");
+    assert.deepEqual(f.child.signals, ["SIGKILL"]);
+  } finally {
+    f.child.emit("exit");
+    await stopping;
+  }
+});
+
+test("升级已派发停止的托管进程无需等退出便可关闭原 Client", { timeout: 1500 }, async t => {
+  const f = stopFixture(t);
+  await f.runtime.requestUpdateStops("update-dispatch", new AbortController().signal, () => null);
+  assert.deepEqual(f.child.signals, ["SIGKILL"]);
+  assert.equal(f.runtime.listThreadServices(f.threadId)[0]?.stopDispatched, true);
+  await f.runtime.disposeInstanceServices(f.instanceId);
+  await f.runtime.disposeAllServices();
+  assert.equal(f.child.exitCode, null);
+  assert.deepEqual(f.child.signals, ["SIGKILL"]);
+});
+
+test("普通桌面退出发出强制停止后立即解除回合等待，不发布已停止", { timeout: 5000 }, async t => {
+  const changes: string[] = [];
+  const runtime = createRuntime(t, { onChanged: event => { changes.push(event.status); } });
+  const ctx = { ...runtimeContext(runtime, "desktop-quit" as ThreadId), turnId: "quit-turn" as TurnId };
+  await runtime.executeBuiltinTool(getBuiltinTool(runtime), {
+    serviceId: "task", command: process.execPath, args: ["-e", "setTimeout(() => {}, 3500)"],
+  }, ctx);
+  const waiting = assert.rejects(runtime.waitForTurnTasks(ctx.threadId, ctx.turnId), { terminationKind: "manual_interrupt" });
+  runtime.requestDesktopQuitStops("quit-test");
+  try {
+    await waiting;
+    assert.equal(runtime.hasLiveTurnTasks(ctx.threadId, ctx.turnId), false);
+  } finally {
+    // 测试保留工作目录到子进程实际退出，避免 Windows 在测试清理时报目录占用。
+    const deadline = Date.now() + 4000;
+    while (runtime.listThreadServices(ctx.threadId)[0]?.exitedAt == null && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+  }
+  const [service] = runtime.listThreadServices(ctx.threadId);
+  assert.ok(service?.exitedAt);
+  assert.notEqual(service.exitCode, 0, "测试进程应收到强制停止");
+  assert.equal(changes.includes("stopped"), false);
+});
+
+test("普通退出解除进程面板里已在等待的停止请求", { timeout: 1500 }, async t => {
+  const f = stopFixture(t);
+  const stopping = assert.rejects(f.runtime.stopThreadService(f.threadId, f.record.serviceId), { terminationKind: "manual_interrupt" });
+  await new Promise(setImmediate);
+  assert.deepEqual(f.child.signals, [undefined]);
+  f.runtime.requestDesktopQuitStops("quit-existing-stop");
+  await stopping;
+  assert.deepEqual(f.child.signals, [undefined, "SIGKILL"]);
+  assert.equal(f.record.status, "ready");
+  // 只清理测试留下的模拟监听器，无需让业务等待这个事件。
+  f.child.emit("exit");
+});
+
 test("普通回合自动等待无探针后台任务的退出，重复请求沿用同一次运行", { timeout: 5000 }, async t => {
   const runtime = createRuntime(t), tool = getBuiltinTool(runtime);
   const ctx = { ...runtimeContext(runtime, "monitored" as ThreadId), turnId: "turn-monitored" as TurnId };
@@ -1078,11 +1144,14 @@ test("启动失败和停止清理失败同时保留根因", async t => {
   });
 });
 
-test("managed service runtime emits lifecycle changes and keeps stopped snapshot", async t => {
+test("managed service runtime emits lifecycle changes and keeps stopped snapshot", { timeout: 5000 }, async t => {
   const changes: Array<{ reason: string; status: string }> = [];
+  let notifyExit!: () => void;
+  const exited = new Promise<void>(resolve => { notifyExit = resolve; });
   const runtime = createRuntime(t, {
     onChanged: (event) => {
       changes.push({ reason: event.reason, status: event.status });
+      if (event.status === "stopped") notifyExit();
     },
   });
   const tool = getBuiltinTool(runtime);
@@ -1111,6 +1180,7 @@ test("managed service runtime emits lifecycle changes and keeps stopped snapshot
     { action: "stop", serviceId: "svc-ready-stop" },
     runtimeContext(runtime, threadId, instanceId),
   );
+  await exited;
 
   const stoppedItems = runtime.listThreadServices(threadId);
   assert.equal(stoppedItems.length, 1);

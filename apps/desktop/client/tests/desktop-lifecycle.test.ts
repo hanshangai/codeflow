@@ -369,16 +369,18 @@ test("desktop lifecycle forwards key changes without credential fields", async (
   assert.throws(() => lifecycle.publishEvent({ t: "engineKeys.changed", rawKey: "forbidden" } as any), /DESKTOP_EVENT_INVALID/u);
 });
 
-test("desktop IPC shutdown reuses Client cleanup once and validates the parent request", async () => {
-  const channel = createChannel();
-  const reasons: string[] = [];
-  await createDesktopLifecycle(channel, "desktop-request", { abortStartup: () => assert.fail("unexpected timeout") }).ready((reason) => { reasons.push(reason); }, healthy);
-  channel.emit("message", { t: "desktop.shutdown", requestId: "another-request" });
-  assert.deepEqual(reasons, []);
-  channel.emit("message", { t: "desktop.shutdown", requestId: "desktop-request" });
-  channel.emit("message", { t: "desktop.shutdown", requestId: "desktop-request" });
-  assert.deepEqual(reasons, ["desktop_exit"]);
-});
+for (const ordinaryQuit of [undefined, true] as const) {
+  test(`desktop IPC shutdown validates the owner and handles ${ordinaryQuit ? "ordinary quit" : "ordered shutdown"} once`, async () => {
+    const channel = createChannel();
+    const reasons: string[] = [];
+    await createDesktopLifecycle(channel, "desktop-request", { abortStartup: () => assert.fail("unexpected timeout") }).ready((reason) => { reasons.push(reason); }, healthy);
+    channel.emit("message", { t: "desktop.shutdown", requestId: "another-request", ordinaryQuit });
+    assert.deepEqual(reasons, []);
+    channel.emit("message", { t: "desktop.shutdown", requestId: "desktop-request", ordinaryQuit });
+    channel.emit("message", { t: "desktop.shutdown", requestId: "desktop-request" });
+    assert.deepEqual(reasons, [ordinaryQuit ? "desktop_quit" : "desktop_exit"]);
+  });
+}
 
 test("losing the parent IPC connection requests the same Client cleanup", async () => {
   const channel = createChannel();

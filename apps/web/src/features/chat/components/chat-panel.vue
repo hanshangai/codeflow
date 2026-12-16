@@ -1051,13 +1051,14 @@ async function undoFileChanges(paths: string[] | null): Promise<void> {
   }
 }
 
+/** 发出停止请求并刷新进程面板。 */
 async function stopManagedService(serviceId: string): Promise<void> {
   const id = activeThreadId.value;
   if (!id || !serviceId) return;
   maintenanceBusy.value = true;
   try {
     await chat.stopThreadManagedService(ctx.value, { workspaceId: props.workspaceId, threadId: id, serviceId });
-    message.success(`已停止进程：${serviceId}`);
+    message.success(`已请求停止进程 ${serviceId}`);
   } catch (e) {
     showAsyncError(e);
   } finally {

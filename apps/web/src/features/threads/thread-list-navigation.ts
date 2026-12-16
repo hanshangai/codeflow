@@ -11,7 +11,7 @@ export function isKnowledgeExecution(thread: Pick<ThreadSummary, "threadSubtype"
 
 /** 知识分类同时包含讨论会话和资产执行会话。 */
 export function isKnowledgeThread(thread: Pick<ThreadSummary, "threadSubtype">): boolean {
-  return isKnowledgeConversation(thread) || isKnowledgeExecution(thread);
+  return isKnowledgeConversation(thread) || isKnowledgeExecution(thread) || thread.threadSubtype === "knowledge-review";
 }
 
 /** 规格讨论携带所属工作区直接打开原会话，沿用独立线程草稿。 */

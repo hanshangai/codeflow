@@ -86,11 +86,12 @@ export function createDesktopUpdateControl(input: UpdateControlInput): DesktopUp
     }
     return result;
   };
-  /** 合并平台和引擎的原服务快照，不按 child.killed 或空 PID 推断已经退出。 */
+  /** 保留尚未派发停止的活动服务，包括只能通过引擎终止的进程。 */
   const runningServices = () => [...ctx.workspaces.keys()].flatMap(workspaceId => {
     const engine = ctx.orchEngine.existingWorkspace(workspaceId);
     return engine ? threadIds(workspaceId).flatMap(threadId => engine.listManagedServicesForThread(threadId)
-      .filter(service => service.status === "starting" || service.status === "ready").map(service => ({ engine, threadId, service }))) : [];
+      .filter(service => !service.stopDispatched && (service.status === "starting" || service.status === "ready"))
+      .map(service => ({ engine, threadId, service }))) : [];
   });
   /** 任一真实活动均需要用户确认；准备阶段不等待整轮模型自然完成。 */
   const hasRunningSessions = async (operation: DesktopUpdateOperation): Promise<boolean> => await database(operation, () =>
@@ -129,6 +130,9 @@ export function createDesktopUpdateControl(input: UpdateControlInput): DesktopUp
         }
       }
       await waitKnowledgeChecks(operation);
+      assertPrepared(operation);
+      await ctx.orchEngine.requestUpdateManagedStops(operation.requestId, operation.signal);
+      assertPrepared(operation);
       await input.stopKnowledgeWork(operation);
       assertPrepared(operation);
       await input.stopAssetDraftWork(operation);
@@ -153,8 +157,8 @@ export function createDesktopUpdateControl(input: UpdateControlInput): DesktopUp
       assertPrepared(operation);
       for (const { engine, threadId, service } of await database(operation, runningServices)) {
         assertPrepared(operation);
-        if (service.stopSupported === false || !await engine.stopManagedServiceForThread(threadId, service.serviceId)) throw Object.assign(
-          new Error("托管服务未确认停止"), { code: "DESKTOP_UPDATE_SERVICE_STOP_FAILED", requestId: operation.requestId, threadId, serviceId: service.serviceId });
+        if (service.stopSupported === false || !await engine.stopManagedServiceForThread(threadId, service.serviceId, operation.requestId)) throw Object.assign(
+          new Error("托管服务未能发出停止请求"), { code: "DESKTOP_UPDATE_SERVICE_STOP_FAILED", requestId: operation.requestId, threadId, serviceId: service.serviceId });
       }
       for (const threadId of interruptedThreads) { assertPrepared(operation); await ctx.sessions.disposeThread(threadId); }
       assertPrepared(operation);

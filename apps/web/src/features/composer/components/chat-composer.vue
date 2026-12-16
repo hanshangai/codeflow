@@ -3322,7 +3322,7 @@ async function executeCodexHostAction(
         });
       }
       return {
-        successMessage: items.length ? `已停止 ${items.length} 个后台进程` : "当前没有可停止的后台进程",
+        successMessage: items.length ? `已请求停止 ${items.length} 个后台进程` : "当前没有可停止的后台进程",
         noticeType: "info",
       };
     }

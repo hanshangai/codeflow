@@ -1098,6 +1098,48 @@ export class KnowledgeAssetStore {
     this.invalidateSnapshotCache();
     return run;
   }
+  /** 删除知识会话后解除全部任务文件对其线程的引用，保留任务结果和复检报告。 */
+  detachThreadReferences(threadIds: ReadonlyArray<string>): number {
+    const targets = new Set(threadIds.map(id => String(id).trim()).filter(Boolean));
+    if (!targets.size) return 0;
+    let updated = 0;
+    for (const id of this.files.directories(`${this.root}/runs`)) {
+      const run = this.readRun(id);
+      if (!runReferencesThreads(run, targets)) continue;
+      this.updateRun(id, current => {
+        if (targets.has(String(current.threadId ?? ""))) current.threadId = null;
+        if (targets.has(String(current.ownerThreadId ?? ""))) delete current.ownerThreadId;
+        if (targets.has(String(current.planningThreadId ?? ""))) current.planningThreadId = null;
+        for (const item of current.items) {
+          if (targets.has(String(item.executionThreadId ?? ""))) item.executionThreadId = null;
+          if (!item.review) continue;
+          if (targets.has(String(item.review.executionThreadId ?? ""))) item.review.executionThreadId = null;
+          if (targets.has(String(item.review.parentThreadId ?? ""))) item.review.parentThreadId = null;
+        }
+      });
+      updated++;
+    }
+    return updated;
+  }
+  /** 每轮扫描任务目录一次，收集所有未完成任务和活动进程的线程归属。 */
+  unfinishedRunThreadIds(): Set<string> {
+    const threadIds = new Set<string>();
+    for (const id of this.files.directories(`${this.root}/runs`)) {
+      const run = this.readRun(id);
+      const references = collectRunThreadReferences(run);
+      if (!references.size || run.phase === "completed" && !this.isRunExecuting(run.id)) continue;
+      for (const threadId of references) threadIds.add(threadId);
+    }
+    return threadIds;
+  }
+  /** 手动删除门禁核对全部任务文件，正在执行的任务不可脱离原线程。 */
+  hasActiveRunReferencingThread(threadId: string): boolean {
+    const target = new Set([threadId]);
+    return this.files.directories(`${this.root}/runs`).some(id => {
+      const run = this.readRun(id);
+      return runReferencesThreads(run, target) && this.isRunExecuting(run.id);
+    });
+  }
   /** 采用清单先落盘，再逐文件发布；中断后同请求核对实际指针并继续，其他请求不得覆盖半成品。 */
   applyRun(id: string, input: KnowledgeGenerationApplyInput, prepare: (run: KnowledgeGenerationRun, receipt?: KnowledgeGenerationAdoption) => KnowledgeAssetTree): void {
     if (this.candidate) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_PERMISSION_DENIED", "候选上下文不能采用", 403);
@@ -1268,4 +1310,27 @@ export class KnowledgeAssetStore {
     actualSources.sort(([a], [b]) => a.localeCompare(b));
     return knowledgeHash(knowledgeJson({ scopes, files, actualSources, instructions: [this.effectiveInstructions(nodeId), prompt].filter(Boolean).join("\n\n"), baseHash: this.currentHash(nodeId) }));
   }
+}
+
+/** 匹配任务级线程引用，避免删除后留下可被恢复流程复用的旧 threadId。 */
+function runReferencesThreads(run: KnowledgeGenerationRun, threadIds: ReadonlySet<string>): boolean {
+  return [...collectRunThreadReferences(run)].some(threadId => threadIds.has(threadId));
+}
+
+/** 收集一条知识任务的讨论、规划、执行和复检线程归属。 */
+function collectRunThreadReferences(run: KnowledgeGenerationRun): Set<string> {
+  const references = new Set<string>();
+  const add = (value: string | null | undefined) => {
+    const threadId = String(value ?? "").trim();
+    if (threadId) references.add(threadId);
+  };
+  add(run.threadId);
+  add(run.ownerThreadId);
+  add(run.planningThreadId);
+  for (const item of run.items) {
+    add(item.executionThreadId);
+    add(item.review?.executionThreadId);
+    add(item.review?.parentThreadId);
+  }
+  return references;
 }

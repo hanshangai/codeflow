@@ -1,7 +1,7 @@
 import type { ManagedServiceSnapshot } from "@codeflowai/shared";
 
 type ManagedServicePresentationInput = Pick<ManagedServiceSnapshot,
-  "status" | "readySummary" | "exitCode" | "exitSignal" | "startupFailure" | "progress">;
+  "status" | "readySummary" | "exitCode" | "exitSignal" | "startupFailure" | "progress" | "stopDispatched">;
 
 /** 根据启动、监测或退出结果识别进程失败。 */
 export function isManagedServiceFailure(item: ManagedServicePresentationInput): boolean {
@@ -14,6 +14,7 @@ export function isManagedServiceFailure(item: ManagedServicePresentationInput): 
 /** 将非零退出和退出信号标为任务失败，正常退出及停止沿用原状态。 */
 export function managedServiceStatusLabel(item: ManagedServicePresentationInput): string {
   if (isManagedServiceFailure(item)) return item.startupFailure ? "启动失败" : "运行失败";
+  if (item.stopDispatched) return "已请求停止";
 
   switch (item.status) {
     case "starting":
@@ -32,6 +33,7 @@ export function managedServiceStatusLabel(item: ManagedServicePresentationInput)
 /** 显示失败退出码或信号，并保留启动失败和就绪状态说明。 */
 export function managedServiceStateDescription(item: ManagedServicePresentationInput | null): string {
   if (!item) return "-";
+  if (item.stopDispatched && !isManagedServiceFailure(item)) return "已发送强制停止请求";
 
   const readySummary = String(item.readySummary ?? "").trim();
   if (isManagedServiceFailure(item)) {

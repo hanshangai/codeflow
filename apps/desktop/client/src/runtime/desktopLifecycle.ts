@@ -135,7 +135,7 @@ export function createDesktopLifecycle(channel: DesktopChannel, requestId: strin
     stopReason = reason;
     if (processChangeTimer) clearTimeout(processChangeTimer);
     processChangeTimer = undefined;
-    if (reason !== "desktop_exit") processChanges.clear();
+    if (reason !== "desktop_exit" && reason !== "desktop_quit") processChanges.clear();
     taskAdmissionPaused = true;
     startupOwner.controller.abort(error ?? new Error("DESKTOP_RUNTIME_NOT_READY"));
     controllingUpdate?.controller.abort(Object.assign(new Error("本地运行时正在关闭"), { code: "DESKTOP_RUNTIME_NOT_READY" }));
@@ -412,9 +412,12 @@ export function createDesktopLifecycle(channel: DesktopChannel, requestId: strin
     }
     trace("response_sent", response.status);
   };
+  /** 只有壳显式标明普通退出时才跳过托管进程退出确认。 */
   channel.on("message", (message: unknown) => {
-    const value = message as { t?: unknown; requestId?: unknown; id?: unknown; request?: unknown } | null;
-    if (value?.t === "desktop.shutdown" && value.requestId === requestId) requestStop("desktop_exit");
+    const value = message as { t?: unknown; requestId?: unknown; id?: unknown; request?: unknown; ordinaryQuit?: unknown } | null;
+    if (value?.t === "desktop.shutdown" && value.requestId === requestId) {
+      requestStop(value.ordinaryQuit === true ? "desktop_quit" : "desktop_exit");
+    }
     if (value?.t !== "desktop.api.req") return;
     if (isStartupControl(value.request as DesktopRuntimeRequest)) startupOwner.responses++;
     const pending = handleRequest({ ...value, id: typeof value.id === "string" ? value.id : "" } as DesktopApiRequestMessage);
