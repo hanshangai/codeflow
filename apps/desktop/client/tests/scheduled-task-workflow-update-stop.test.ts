@@ -89,6 +89,7 @@ async function fixture(run: (f: {
     } },
     controlledExperiments: { hasInFlightWork: () => false, stopForUpdate: async () => {} },
     orchEngine: {
+      requestUpdateManagedStops: async () => {},
       start: async (id: OrchestrationId) => {
         starts.push(id); starting = true; db.orchInstances.updateStatus(id, "running");
         try { await hooks.start?.(); }
@@ -117,7 +118,7 @@ async function fixture(run: (f: {
   });
   const control = createDesktopUpdateControl({
     context, requestId: "workflow-update", timeoutMs: 200, scheduledTaskScheduler: scheduler,
-    queueDispatcher: { hasInFlightWork: () => false, assertNoFailure() {}, resumeWorkspace: () => {} },
+    queueDispatcher: { hasInFlightWork: () => false, assertNoUpdateBlockingFailure() {}, resumeWorkspace: () => {} },
     hasBlockingTransaction: () => false, hasKnowledgeWork: () => false, stopKnowledgeWork: async () => { calls.push("knowledge"); await hooks.knowledge?.(); },
     hasAssetDraftWork: () => false, stopAssetDraftWork: async () => {}, interruptTurn: async () => {},
   });

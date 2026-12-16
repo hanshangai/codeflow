@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { evaluateSharedWorkspaceHostToolPolicy, sharedWorkspaceToolDeniedResult, type SharedWorkspaceToolExecutionContext } from "../app/sharedWorkspaceToolPolicy.js";
+import { cancelOrdinaryTurnManagedTasks } from "../app/ordinaryTurnExecution.js";
 import type { CompletionHookEvent, CompletionHookRunner } from "../notifications/completionHookRunner.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -715,6 +716,19 @@ export class OrchestrationEngine {
     if (failures.length > 1) throw new AggregateError(failures, "ORCHESTRATION_SERVICES_DISPOSAL_FAILED", { cause: failures[0] });
   }
 
+  /** 普通桌面退出只向现有运行时派发停止请求。 */
+  requestDesktopQuitStops(requestId: string): void {
+    this.managedServiceRuntime.requestDesktopQuitStops(requestId, scope => cancelOrdinaryTurnManagedTasks(this.ctx.sessions, scope));
+    for (const engine of this.workspaceEngines.values()) engine.requestDesktopQuitStops(requestId);
+  }
+
+  /** 在会话收尾前向现有托管运行时派发停止，取消升级时不关闭运行时。 */
+  async requestUpdateManagedStops(requestId: string, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
+    await this.managedServiceRuntime.requestUpdateStops(requestId, signal, scope => cancelOrdinaryTurnManagedTasks(this.ctx.sessions, scope));
+    for (const engine of this.workspaceEngines.values()) await engine.requestUpdateManagedStops(requestId, signal);
+  }
+
   /** 只读查询原异步 owner；已结算失败仍可等待，但不再算作在途活动。 */
   hasInFlightWork(): boolean {
     return this.collectDrainPromises(true).length > 0 || [...this.workspaceEngines.values()].some(engine => engine.hasInFlightWork());
@@ -1037,10 +1051,9 @@ export class OrchestrationEngine {
       .sort((left, right) => right.startedAt - left.startedAt || left.serviceId.localeCompare(right.serviceId));
   }
 
-  /** 父实体删除后仍回收并交付原平台失败，未命中才核原 fallback scope。 */
-  async stopManagedServiceForThread(threadId: ThreadId, serviceId: string): Promise<boolean> {
-    const platformStopped = await this.managedServiceRuntime.stopThreadService(threadId, serviceId);
-    if (platformStopped) return true;
+  /** 向平台进程派发停止，未命中时沿原引擎入口确认停止能力。 */
+  async stopManagedServiceForThread(threadId: ThreadId, serviceId: string, requestId = `managed-service-stop:${crypto.randomUUID()}`): Promise<boolean> {
+    if (await this.managedServiceRuntime.stopThreadService(threadId, serviceId, requestId)) return true;
     const scope = (await this.withDatabase(() => this.getManagedServicesScopeForThread(threadId)));
     if (!scope.visible || !scope.threadId) return false;
     return await this.ctx.sessions.stopEngineManagedService(scope.threadId, serviceId);

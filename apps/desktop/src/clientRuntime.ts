@@ -76,7 +76,7 @@ type ClientRuntimeDeps = {
   onReady?: (requestId: string) => void;
 };
 
-type ClientDrainOptions = { force: boolean; allowClosedFailure?: (error: Error) => boolean };
+type ClientDrainOptions = { force: boolean; ordinaryQuit?: true; allowClosedFailure?: (error: Error) => boolean };
 
 export type ClientRuntime = {
   start(): Promise<void>;
@@ -420,7 +420,8 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
           if (forceStopFailure && !recheckFailedTree) throw forceStopFailure;
           if (currentChild) {
             if (!childExited && shutdownFailure) throw shutdownFailure;
-            await requestClientStop(currentChild, state.requestId!, timeoutMs ?? (options?.force ? EXIT_DRAIN_TIMEOUT_MS : DEFAULT_DRAIN_TIMEOUT_MS), closed,
+            await requestClientStop(currentChild, state.requestId!, options?.ordinaryQuit === true,
+              timeoutMs ?? (options?.force ? EXIT_DRAIN_TIMEOUT_MS : DEFAULT_DRAIN_TIMEOUT_MS), closed,
               () => child !== currentChild || childExited, reject => { rejectShutdownWait = reject; });
           }
           const failure = lastFailure ?? shutdownFailure ?? pendingFailure;
@@ -759,8 +760,8 @@ function assertClientHealth(input: unknown, expected?: ClientRuntimeExpectation)
   return { protocolVersion: 1, clientVersion: health.clientVersion, dbSchemaVersion: health.dbSchemaVersion as number, database: "ready" };
 }
 
-/** 已退出只等同owner的close；发送失败或有界等待失败仍保留资源归属。 */
-function requestClientStop(child: ClientChild, requestId: string, timeoutMs: number, closed: Promise<void>, hasExited: () => boolean,
+/** 发送关闭意图并等待 Client 退出，保留 IPC 发送和等待失败。 */
+function requestClientStop(child: ClientChild, requestId: string, ordinaryQuit: boolean, timeoutMs: number, closed: Promise<void>, hasExited: () => boolean,
   registerFailure: (reject: (error: Error) => void) => void): Promise<void> {
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -775,7 +776,8 @@ function requestClientStop(child: ClientChild, requestId: string, timeoutMs: num
     if (hasExited()) return;
     registerFailure(finish);
     try {
-      child.send({ t: "desktop.shutdown", requestId }, (error) => { if (error) finish(error); });
+      child.send({ t: "desktop.shutdown", requestId, ...(ordinaryQuit ? { ordinaryQuit: true } : {}) },
+        (error) => { if (error) finish(error); });
     } catch (error) {
       finish(error instanceof Error ? error : new Error(String(error), { cause: error }));
     }

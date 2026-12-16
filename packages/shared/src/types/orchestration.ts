@@ -1811,6 +1811,8 @@ export type ManagedServiceSnapshot = {
   displayName?: string | null;
   source?: "platform" | "engine";
   stopSupported?: boolean;
+  /** 已派发强制停止，进程终态尚未到达。 */
+  stopDispatched?: true;
   status: ManagedServiceStatus;
   pid: number | null;
   command: string;

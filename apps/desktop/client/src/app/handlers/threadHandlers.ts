@@ -1009,8 +1009,8 @@ export async function handleThreadsManagedServicesStop(ctx: ApiHandlerContext, r
     return;
   }
 
-  const stopped = await ctx.orchEngine.stopManagedServiceForThread(thread.id, serviceId);
-  if (!stopped) {
+  const accepted = await ctx.orchEngine.stopManagedServiceForThread(thread.id, serviceId, req.id);
+  if (!accepted) {
     ctx.send({ t: "api.res", id: req.id, status: 404, body: { ok: false, message: `进程不存在：${serviceId}` } });
     return;
   }

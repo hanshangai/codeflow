@@ -3080,23 +3080,30 @@ for (const fails of [false, true]) {
   });
 }
 
-test("安装器请求与普通退出并发时共用有序关闭且不强制结束 Client", async t => {
+test("已派发普通退出时拒绝安装接管并保留窗口", async t => {
   const f = await fixture(t);
   const app = createDesktopApplication({ dataDir: f.dataDir, initialReleaseDir: f.dataDir, host: f.host, createRuntime: () => f.runtime });
   await app.start();
   let settle!: () => void;
-  let entered!: (force: boolean | undefined) => void;
+  let entered!: (ordinaryQuit: true | undefined) => void;
   const held = new Promise<void>(resolve => { settle = resolve; });
-  const draining = new Promise<boolean | undefined>(resolve => { entered = resolve; });
-  f.runtime.drain = async (_timeout, options) => { f.actions.push("drain"); entered(options?.force); await held; };
-  const normalExit = app.exit();
-  assert.equal(await draining, false);
-  const installerExit = app.exit({ forUpdate: true });
+  const draining = new Promise<true | undefined>(resolve => { entered = resolve; });
+  f.runtime.drain = async (_timeout, options) => {
+    f.actions.push("drain");
+    assert.equal(options?.force, false);
+    entered(options?.ordinaryQuit);
+    await held;
+  };
+  const conflict = { code: "DESKTOP_UPGRADE_REQUESTED_DURING_EXIT" };
+  const normalExit = assert.rejects(app.exit(), conflict);
+  assert.equal(await draining, true);
+  const installerExit = assert.rejects(app.exit({ forUpdate: true }), conflict);
   await new Promise(setImmediate);
   assert.equal(f.actions.filter(action => action === "drain").length, 1);
   settle();
   await Promise.all([normalExit, installerExit]);
-  assert.equal(f.actions.filter(action => action === "quit").length, 1);
+  assert.equal(f.actions.includes("quit"), false);
+  assert.equal(f.actions.includes("window-destroy"), false);
 });
 
 test("a failed exit keeps the window and tray available for a retry", async (t) => {

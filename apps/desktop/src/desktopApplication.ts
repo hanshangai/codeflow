@@ -332,6 +332,7 @@ export function createDesktopApplication(input: {
   let startupExitFlight: Promise<void> | undefined;
   let exitFlight: Promise<void> | undefined;
   let upgradeRequestedDuringExit = false;
+  let ordinaryQuitRuntime: ClientRuntime | undefined;
   let currentReleaseId = "installation";
   let currentArchiveSha256: string | undefined;
   let currentVersion = "unknown";
@@ -2421,6 +2422,9 @@ export function createDesktopApplication(input: {
         if (options?.forUpdate) upgradeRequestedDuringExit = true;
         return await exitFlight;
       }
+      if (options?.forUpdate && ordinaryQuitRuntime === runtime) {
+        throw Object.assign(new Error("DESKTOP_UPGRADE_REQUESTED_DURING_EXIT"), { code: "DESKTOP_UPGRADE_REQUESTED_DURING_EXIT" });
+      }
       if (options?.forceAfterCleanupFailure && (options.forUpdate || restartRequested || shellOwner
         || operation !== "idle" || runtime.snapshot().status !== "failed"
         || !["CLIENT_SHUTDOWN_CLEANUP_FAILED", "CLIENT_DRAIN_TIMEOUT", "CLIENT_FORCE_STOP_FAILED"].includes(runtime.snapshot().errorCode ?? ""))) {
@@ -2496,14 +2500,17 @@ export function createDesktopApplication(input: {
           if (shellDrainedRuntime !== runtime) {
             tray?.setExitPhase?.(options?.forceAfterCleanupFailure ? "force" : "client");
             const standalone = !options?.forUpdate && !restartRequested && !shellOwner;
+            const ordinaryQuit = standalone && !options?.forceAfterCleanupFailure && !upgradeRequestedDuringExit;
+            if (ordinaryQuit) ordinaryQuitRuntime = runtime;
             await runtime.drain(undefined, { force: options?.forceAfterCleanupFailure === true,
+              ...(ordinaryQuit ? { ordinaryQuit: true } : {}),
               ...(options?.forceAfterCleanupFailure || standalone ? { allowClosedFailure: error => {
                 closedFailure = error;
                 return !upgradeRequestedDuringExit;
               } } : {}) });
             if (closedFailure && upgradeRequestedDuringExit) throw closedFailure;
           }
-          if (options?.forceAfterCleanupFailure && upgradeRequestedDuringExit) {
+          if (upgradeRequestedDuringExit && (options?.forceAfterCleanupFailure || ordinaryQuitRuntime === runtime)) {
             throw upgradeConflict;
           }
           destroyShell();
@@ -2514,7 +2521,7 @@ export function createDesktopApplication(input: {
         } catch (cause) {
           if (!shellOwner) {
             // 保留原收尾错误，让主进程识别本次安装交接必须保留窗口。
-            if (upgradeRequestedDuringExit && (options?.forceAfterCleanupFailure || closedFailure)) {
+            if (upgradeRequestedDuringExit && (options?.forceAfterCleanupFailure || closedFailure || ordinaryQuitRuntime === runtime)) {
               if (cause !== upgradeConflict) upgradeConflict.cause = cause;
               throw upgradeConflict;
             }

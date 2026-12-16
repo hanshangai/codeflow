@@ -49,11 +49,11 @@ function control(f: ReturnType<typeof fixture>) {
   const calls: string[] = [];
   const input: any = { requestId: "update-control", timeoutMs: 1_000, context: {
     db: f.db, workspaces: new Map([[f.workspaceId, f.a]]), isTaskAdmissionPaused: () => true,
-    orchEngine: { hasInFlightWork: () => false, waitForInFlightWork: async () => {}, existingWorkspace: () => null,
+    orchEngine: { hasInFlightWork: () => false, waitForInFlightWork: async () => {}, requestUpdateManagedStops: async () => {}, existingWorkspace: () => null,
       listManagedServicesForThread: () => [] },
     sessions: { disposeThread: async (id: string) => { calls.push(`dispose:${id}`); } },
     controlledExperiments: { hasInFlightWork: () => false, stopForUpdate: async () => { calls.push("experiments"); } },
-  }, queueDispatcher: { hasInFlightWork: () => false, assertNoFailure() {}, resumeWorkspace() {} },
+  }, queueDispatcher: { hasInFlightWork: () => false, assertNoUpdateBlockingFailure() {}, resumeWorkspace() {} },
     scheduledTaskScheduler: { hasInFlightWork: () => false, beginUpdateStop() {}, stopForUpdate: async () => { calls.push("scheduler"); }, resumeAfterUpdate() {} },
     hasBlockingTransaction: () => hasActiveKnowledgeUpdate(f.a), hasKnowledgeWork: () => false,
     stopKnowledgeWork: async () => { calls.push("knowledge"); }, hasAssetDraftWork: () => false,

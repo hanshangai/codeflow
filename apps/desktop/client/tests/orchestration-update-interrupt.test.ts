@@ -736,7 +736,7 @@ function publicCompletionUpdateFixture(t: TestContext) {
     isTaskAdmissionPaused: () => paused, controlledExperiments: { hasInFlightWork: () => false, stopForUpdate: async () => {} },
   } as unknown as Parameters<typeof createDesktopUpdateControl>[0]["context"];
   const control = createDesktopUpdateControl({ context, requestId: "natural-completion-update", timeoutMs: 2_000,
-    queueDispatcher: { hasInFlightWork: () => false, assertNoFailure() {}, resumeWorkspace: id => { resumes.push(`queue:${id}`); } },
+    queueDispatcher: { hasInFlightWork: () => false, assertNoUpdateBlockingFailure() {}, resumeWorkspace: id => { resumes.push(`queue:${id}`); } },
     scheduledTaskScheduler: { hasInFlightWork: () => false, beginUpdateStop() {}, async stopForUpdate() {}, resumeAfterUpdate() { resumes.push("scheduler"); } },
     hasBlockingTransaction: () => false, hasKnowledgeWork: () => false, async stopKnowledgeWork() {},
     hasAssetDraftWork: () => false, async stopAssetDraftWork() {},

@@ -39,6 +39,12 @@ test("非零退出明确显示任务失败和退出码", () => {
   assert.equal(isManagedServiceFailure(service), true);
 });
 
+test("托管进程收到停止请求后保留待退出提示", () => {
+  const service = serviceSnapshot({ status: "ready", stopDispatched: true, exitCode: null, exitedAt: null, readySummary: "ready" });
+  assert.equal(managedServiceStatusLabel(service), "已请求停止");
+  assert.equal(managedServiceStateDescription(service), "已发送强制停止请求");
+});
+
 test("退出码未知或有退出信号仍显示失败原因", () => {
   assert.equal(managedServiceStatusLabel(serviceSnapshot({ exitCode: null })), "运行失败");
   assert.equal(managedServiceStateDescription(serviceSnapshot({ exitCode: null })), "退出状态未知");

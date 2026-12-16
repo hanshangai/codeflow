@@ -27,6 +27,7 @@ function fixture() {
     orchEngine: {
       hasInFlightWork: () => false,
       waitForInFlightWork: async () => {},
+      requestUpdateManagedStops: async () => {},
       listManagedServicesForThread: () => services,
       stopManagedServiceForThread: async (_thread: string, id: string) => { calls.push(`service:${id}`); services.length = 0; return true; },
       cancelAndWait: async (id: string) => { calls.push(`orchestration:${id}`); instances.find(value => value.id === id).status = "cancelled"; },
@@ -283,6 +284,24 @@ test("确认后先补turn终态再取消流程，保留未启动草稿", async (
   assert.ok(f.calls.indexOf("turn:turn") < f.calls.indexOf("orchestration:flow"));
   assert.equal(f.instances[0].status, "cancelled");
   assert.equal(f.instances[1].status, "pending");
+});
+
+test("升级先派发托管进程停止，未收到进程退出也继续收尾", async () => {
+  const f = fixture();
+  const service = { serviceId: "build", status: "ready", source: "platform", stopDispatched: false };
+  f.services.push(service);
+  f.turns.push({ workspaceId: "ws", threadId: "thread", turnId: "turn" });
+  f.ctx.orchEngine.requestUpdateManagedStops = async () => { f.calls.push("dispatch"); service.stopDispatched = true; };
+  f.input.interruptTurn = async () => {
+    assert.equal(service.stopDispatched, true);
+    f.turns.length = 0;
+  };
+  const control = f.control();
+  assert.equal((await control.prepare()).hasRunningSessions, true);
+  assert.equal(service.stopDispatched, false);
+  await control.interrupt();
+  assert.deepEqual(f.calls.filter(call => call === "dispatch" || call.startsWith("service:")), ["dispatch"]);
+  assert.equal(service.status, "ready");
 });
 
 test("选择稍后解除准入、恢复队列并立即唤醒原调度", async () => {

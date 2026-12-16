@@ -3322,6 +3322,7 @@ async function main(options?: { apiKeyOverride?: unknown }) {
   /** 停止接收新消息后释放本地资源，并在日志冲刷完成后退出进程。 */
   async function shutdownAndExit(reason = "signal", exitCode = 0): Promise<never> {
     shutdownRequested = true;
+    const ordinaryDesktopQuit = reason === "desktop_quit";
     rawEventRetention.stop();
     const shutdownStartedAt = Date.now();
     const cleanupErrors: Array<{ step: string; error: unknown }> = [];
@@ -3354,6 +3355,10 @@ async function main(options?: { apiKeyOverride?: unknown }) {
       requestedExitCode: exitCode,
     }));
     runDiagnostic(() => logger.info("client", "shutdown requested", { reason }));
+    if (ordinaryDesktopQuit) {
+      runCleanupStep("orchestration_stop", () => orchEngine.stop());
+      runCleanupStep("managed_process_stop_dispatch", () => orchEngine.requestDesktopQuitStops(`shutdown:${process.pid}`));
+    }
     if (desktopLifecycle) {
       try { await desktopLifecycle.drainRequests(2_000, { keepEventPublishing: true }); }
       catch (error) {
@@ -3365,7 +3370,7 @@ async function main(options?: { apiKeyOverride?: unknown }) {
     runCleanupStep("transport_stop", () => transport?.stop());
     runCleanupStep("local_event_relay_stop", () => localEventRelay?.dispose());
     runCleanupStep("scheduled_tasks_stop", () => scheduledTaskScheduler.stop());
-    runCleanupStep("orchestration_stop", () => orchEngine.stop());
+    if (!ordinaryDesktopQuit) runCleanupStep("orchestration_stop", () => orchEngine.stop());
     runCleanupStep("event_flow_monitor_stop", () => eventFlowMonitor.dispose());
     runCleanupStep("client_db_cleanup_stop", () => dbCleanup?.dispose());
 
@@ -3425,12 +3430,12 @@ async function main(options?: { apiKeyOverride?: unknown }) {
         }));
       }),
       runAsyncCleanupStep("queue_dispatcher_drain", () => queueDispatcher.waitForIdle()),
-      runAsyncCleanupStep("managed_turn_tasks_stop", () => orchEngine.stopAllManagedTurnTasks()),
+      ...(!ordinaryDesktopQuit ? [runAsyncCleanupStep("managed_turn_tasks_stop", () => orchEngine.stopAllManagedTurnTasks())] : []),
       runAsyncCleanupStep("thread_sessions_drain", () => sessions.stopAndDrain()),
       runAsyncCleanupStep("orchestration_drain", () => orchEngine.stopAndDrain()),
     ]);
     await runAsyncCleanupStep("ordinary_turns_drain", () => drainOrdinaryTurnExecutions(sessions));
-    await runAsyncCleanupStep("managed_services_drain", () => orchEngine.disposeManagedServices("client-shutdown"));
+    if (!ordinaryDesktopQuit) await runAsyncCleanupStep("managed_services_drain", () => orchEngine.disposeManagedServices("client-shutdown"));
     await runAsyncCleanupStep("event_index_drain", () => runtime.waitForIdle());
     await runAsyncCleanupStep("desktop_credentials_drain", async () => {
       await Promise.all(retiredCredentialDrains);
@@ -3469,7 +3474,7 @@ async function main(options?: { apiKeyOverride?: unknown }) {
       failedSteps: cleanupErrors.map(failure => failure.step),
     }));
     // 已知收尾失败先上报；只有资源尚未确认释放才保留父链供宿主终止进程树。
-    if (reason === "desktop_exit" && desktopLifecycle && process.connected && hasCleanupErrors) {
+    if ((reason === "desktop_exit" || ordinaryDesktopQuit) && desktopLifecycle && process.connected && hasCleanupErrors) {
       const keepParentChain = !resourcesDrained;
       await runAsyncCleanupStep("report_failure", () => desktopLifecycle.reportShutdownFailure(cleanupErrors[0]!.step), 1_000);
       if (keepParentChain) await new Promise<void>(resolve => {

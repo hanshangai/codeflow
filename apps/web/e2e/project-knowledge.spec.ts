@@ -4287,7 +4287,7 @@ test.describe("项目知识库资产协作", () => {
     await settings.getByRole("spinbutton", { name: "定时复检轮数", exact: true }).fill("2");
     await settings.getByLabel("定时更新引擎", { exact: true }).click();
     await page.locator('.ant-select-item-option[title="Codex"]').click();
-    await settings.getByLabel("定时生成模型", { exact: true }).click();
+    await settings.getByLabel("定时生成与复检模型", { exact: true }).click();
     await page.locator('.ant-select-item-option[title="测试模型 B"]').click();
     await page.getByRole("button", { name: "保存计划", exact: true }).click();
     await expect.poll(() => schedule?.enabled).toBe(true);
@@ -4295,7 +4295,12 @@ test.describe("项目知识库资产协作", () => {
     expect(savedSchedule?.cronExpr).toBe("30 4 * * *");
     expect(savedSchedule?.concurrency).toBe(5);
     expect(savedSchedule?.model).toBe("gpt-second");
+    expect((savedSchedule?.reviewConfig as RequestBody).model).toBe("gpt-second");
     expect((savedSchedule?.reviewConfig as RequestBody).maxRounds).toBe(2);
+    await expect(page.getByText("定时更新计划已保存", { exact: true })).toBeVisible();
+    await expect(page.getByRole("dialog", { name: "定时更新规格库", exact: true })).toBeHidden();
+    await openKnowledgeMenu(page, "定时更新");
+    await expect(settings).toBeVisible();
     await page.getByRole("button", { name: "立即检查", exact: true }).click();
     await expect(settings).toContainText("没有需要更新的资产");
     expect(starts).toBe(1);
