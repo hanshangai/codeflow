@@ -787,6 +787,7 @@ test("interrupted start with a persisted instance restores the original receipt 
   const input = prepareAction(h);
   const started = await h.service.action(input, "owner");
   persistInterruptedStart(h, input);
+  h.db.orchInstances.updateStatus(started.task.instanceId as any, "running");
   const service = new ChatWorkflowService(h.ctx);
   const replay = await service.action(input, "owner");
   assert.equal(replay.task.instanceId, started.task.instanceId);
@@ -799,9 +800,16 @@ test("a failed start response after instance persistence is reconciled and remai
   const h = harness(t);
   const input = prepareAction(h);
   h.ctx.orchEngine.startInBackground = () => { throw new Error("start response interrupted after persistence"); };
-  const recovered = await h.service.action(input, "owner");
-  assert.ok(recovered.task.instanceId);
-  assert.equal((await h.service.action(input, "owner")).task.instanceId, recovered.task.instanceId);
+  await assert.rejects(h.service.action(input, "owner"), /start response interrupted after persistence/);
+  const starting = h.service.repo.get(input.taskId)!;
+  assert.equal(starting.state, "starting");
+  assert.ok(starting.instanceId);
+  assert.equal((h.db.db.prepare("SELECT state FROM chat_workflow_actions WHERE request_id = ?").get(input.requestId) as any).state, "processing");
+  h.db.orchInstances.updateStatus(starting.instanceId as any, "running");
+  const replay = await h.service.action(input, "owner");
+  assert.equal(replay.task.instanceId, starting.instanceId);
+  assert.equal(replay.task.state, "linked");
+  assert.equal((await h.service.action(input, "owner")).task.instanceId, starting.instanceId);
   assert.equal((h.db.db.prepare("SELECT state FROM chat_workflow_actions WHERE request_id = ?").get(input.requestId) as any).state, "completed");
   assert.equal(h.db.orchInstances.listByWorkspace(h.workspaceId).length, 1);
 });

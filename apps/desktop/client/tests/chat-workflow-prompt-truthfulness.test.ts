@@ -7,28 +7,29 @@ import { fileURLToPath } from "node:url";
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 const handleApiRequestSource = fs.readFileSync(path.join(repoRoot, "apps/desktop/client/src/app/handleApiRequest.ts"), "utf8");
 
-/** 截取会话团队协作协作提示词片段，把断言限制在这段提示内，避免误伤同文件其它文案。 */
-function workflowCollabPrompt(): string {
-  const marker = "当前会话支持团队协作协作。";
+/** 截取 Super Agent 澄清提示词单行片段，把断言限制在这段提示内，避免误伤同文件其它文案。 */
+function superAgentClarifyPrompt(): string {
+  const marker = "当前处于 Super Agent 澄清阶段：";
   const start = handleApiRequestSource.indexOf(marker);
-  assert.ok(start >= 0, "handleApiRequest.ts 应保留会话团队协作协作提示词");
+  assert.ok(start >= 0, "handleApiRequest.ts 应保留 Super Agent 澄清阶段提示词");
   const end = handleApiRequestSource.indexOf("\n", start);
-  assert.ok(end > start, "会话团队协作协作提示词应位于单行字符串内");
+  assert.ok(end > start, "Super Agent 澄清阶段提示词应位于单行字符串内");
   return handleApiRequestSource.slice(start, end);
 }
 
-/** 可用流程是运行时视图（自定义流程随时增删），模型必须现查，不得凭记忆或内置资产清单下结论。 */
-test("会话团队协作提示词要求以工具查询结果为准", () => {
-  const prompt = workflowCollabPrompt();
-  assert.ok(prompt.includes("以真实会话团队协作工具的查询结果为准"), "应明确可用流程以工具查询结果为准");
-  assert.ok(prompt.includes("不要凭记忆、历史上下文或内置资产清单断定某个流程不存在"), "应禁止凭旧信息断言某流程不存在");
-  assert.ok(prompt.includes("用户点名了流程时先查询再回应"), "用户点名流程时应先查询再回应");
+/** 澄清阶段只收集需求，不得执行团队协作、修改代码或切换引擎计划模式。 */
+test("Super Agent 澄清提示词只做需求澄清，不执行团队协作", () => {
+  const prompt = superAgentClarifyPrompt();
+  assert.ok(prompt.includes("只做需求澄清"), "应明确只做需求澄清");
+  assert.ok(prompt.includes("不执行团队协作"), "应禁止在澄清阶段执行团队协作");
+  assert.ok(prompt.includes("不修改代码"), "应禁止在澄清阶段修改代码");
+  assert.ok(prompt.includes("不切换引擎的原生计划模式"), "应禁止切换引擎原生计划模式");
 });
 
-/** 回归护栏：改写这句时不得丢掉该提示词原有的约束。 */
-test("会话团队协作提示词保留既有约束", () => {
-  const prompt = workflowCollabPrompt();
-  assert.ok(prompt.includes("在开始修改前判断是否适合团队协作"), "应保留推荐时机约束");
-  assert.ok(prompt.includes("简单问答正常回答"), "应保留简单问答不推荐的约束");
-  assert.ok(prompt.includes("不要伪造启动成功"), "应保留不得伪造启动成功的约束");
+/** 澄清完成后必须由用户确认启动，不得自行启动。 */
+test("Super Agent 澄清提示词保留确认启动约束", () => {
+  const prompt = superAgentClarifyPrompt();
+  assert.ok(prompt.includes("澄清完成后"), "应明确澄清完成后才总结并询问");
+  assert.ok(prompt.includes("确认启动 Super Agent"), "应要求用户确认启动 Super Agent");
+  assert.ok(prompt.includes("由系统启动该团队协作"), "应说明由系统在确认后启动团队协作");
 });

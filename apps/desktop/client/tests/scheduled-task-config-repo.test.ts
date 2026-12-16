@@ -31,6 +31,11 @@ function fixture(t: test.TestContext): { file: string; client: ReturnType<typeof
   return { file, client };
 }
 
+/** 模拟旧版本库前移除 v102 新增表，避免伪造旧版本时重复执行建表迁移。 */
+function dropV102Tables(client: ReturnType<typeof openClientDb>): void {
+  client.db.exec("DROP TABLE IF EXISTS local_model_context_preferences; DROP TABLE IF EXISTS local_quick_phrases; DROP TABLE IF EXISTS local_quick_phrase_collection;");
+}
+
 /** 工作区两组仓储用例在实际注册库保持原业务断言。 */
 function workspaceConfigRepo(client: ReturnType<typeof openClientDb>, file: string): Pick<ScheduledTaskConfigRepo,"create"|"get"|"update"> {
   const workspaceId = "workspace-1" as WorkspaceId;
@@ -368,6 +373,7 @@ test("corrupt JSON and stored fields fail reads and mutations without leaking pa
 
 test("V90 upgrades atomically to the local config schema without importing legacy state", (t) => {
   const { client } = fixture(t);
+  dropV102Tables(client);
   client.db.exec("DROP TABLE IF EXISTS scheduled_task_configs; PRAGMA user_version = 90");
   client.scheduledTaskRuntimeStates.markStarted({ taskId: "legacy-server-task", clientId: "client-1", deviceId: "device-1",
     scheduledAt: 90, runId: "run-old", startedAt: 90 });
@@ -382,6 +388,7 @@ test("V90 upgrades atomically to the local config schema without importing legac
 
 test("failed V91 schema creation rolls back the table and version then permits retry", (t) => {
   const { client } = fixture(t);
+  dropV102Tables(client);
   client.db.exec(`DROP TABLE IF EXISTS scheduled_task_configs; PRAGMA user_version = 90;
     CREATE TABLE idx_scheduled_task_configs_device (id TEXT);`);
   assert.throws(() => migrateClientDb(client.db), /idx_scheduled_task_configs_device/);

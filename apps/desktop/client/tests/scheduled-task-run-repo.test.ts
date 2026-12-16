@@ -50,6 +50,11 @@ function fixture(t: test.TestContext): { file: string; client: ReturnType<typeof
   return { file, client };
 }
 
+/** 模拟旧版本库前移除 v102 新增表，避免伪造旧版本时重复执行建表迁移。 */
+function dropV102Tables(client: ReturnType<typeof openClientDb>): void {
+  client.db.exec("DROP TABLE IF EXISTS local_model_context_preferences; DROP TABLE IF EXISTS local_quick_phrases; DROP TABLE IF EXISTS local_quick_phrase_collection;");
+}
+
 /** 断言稳定错误上下文，并禁止传播任务正文或 SQLite 异常正文。 */
 function runError(code: string, runId = "run-1"): (error: unknown) => boolean {
   return (error) => error instanceof Error
@@ -198,6 +203,7 @@ test("D08 account metadata conflict never decodes a different owner's damaged bo
 
 test("V92 local rows and original indexes survive the account schema upgrade, failed DDL restores all", t => {
   const { client } = fixture(t);
+  dropV102Tables(client);
   // 从真实 V92 列构造前版表，不调用本片新建表模拟旧库。
   client.db.exec(`DROP TABLE scheduled_task_runs;
     CREATE TABLE scheduled_task_runs (id TEXT PRIMARY KEY,task_id TEXT NOT NULL,client_id TEXT NOT NULL,device_id TEXT NOT NULL,
@@ -224,6 +230,7 @@ test("V92 local rows and original indexes survive the account schema upgrade, fa
 
 for (const missingIndex of ["idx_scheduled_task_runs_history", "idx_scheduled_task_runs_device"] as const) test(`V92 missing ${missingIndex} upgrades preserving local rows and both indexes`, t => {
   const { client } = fixture(t);
+  dropV102Tables(client);
   const source = fs.readFileSync(new URL("../src/db/migrateClientDb.ts", import.meta.url), "utf8");
   const tree = ts.createSourceFile("migration.ts", source, ts.ScriptTarget.Latest, true);
   const original = tree.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "applyV92");
@@ -250,6 +257,7 @@ for (const missingIndex of ["idx_scheduled_task_runs_history", "idx_scheduled_ta
 
 test("lower version replay preserves an already upgraded account row and its settlement", t => {
   const { client } = fixture(t), repo = client.scheduledTaskRuns;
+  dropV102Tables(client);
   repo.createAccount({ run: running(), owner: ACCOUNT_OWNER, taskName: "account" });
   repo.completeAccount(completed(), ACCOUNT_OWNER); repo.acknowledgeAccount("run-1", ACCOUNT_OWNER, 260);
   const before = client.db.prepare("SELECT * FROM scheduled_task_runs").all();
@@ -486,6 +494,7 @@ for (const operation of ["INSERT", "UPDATE"] as const) {
 test("V91 upgrades to run history without changing config or importing runtime markers", (t) => {
   const { client } = fixture(t);
   const saved = client.scheduledTaskConfigs.get("task-1");
+  dropV102Tables(client);
   client.db.exec("DROP TABLE scheduled_task_runs; PRAGMA user_version = 91");
   client.scheduledTaskRuntimeStates.markStarted({ taskId: "task-1", clientId: "client-1", deviceId: "device-1", scheduledAt: 150, runId: "old-marker", startedAt: 200 });
   migrateClientDb(client.db);
@@ -502,6 +511,7 @@ test("V91 upgrades to run history without changing config or importing runtime m
 test("failed V92 table and index creation rolls back to V91 and can retry", (t) => {
   const { client } = fixture(t);
   const saved = client.scheduledTaskConfigs.get("task-1");
+  dropV102Tables(client);
   client.db.exec(`DROP TABLE scheduled_task_runs; PRAGMA user_version = 91;
     CREATE TABLE idx_scheduled_task_runs_history (id TEXT);`);
   assert.throws(() => migrateClientDb(client.db), /idx_scheduled_task_runs_history/);

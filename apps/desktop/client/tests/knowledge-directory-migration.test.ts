@@ -88,7 +88,7 @@ test("旧库在默认文档根而配置已改名时仍要求迁移，迁移后�
   f.initialize();
   const before = f.store.snapshot();
   fs.renameSync(path.join(f.root, f.store.root), path.join(f.root, "codeflow-docs/知识库"));
-  fs.writeFileSync(path.join(f.root, "codeflowai/codeflowai.json"), JSON.stringify({ ...defaultCodeflowaiConfig(), paths: { workflowDocsRoot: "customer-docs" } }), "utf8");
+  fs.writeFileSync(path.join(f.root, ".codeflowai/codeflowai.json"), JSON.stringify({ ...defaultCodeflowaiConfig(), paths: { workflowDocsRoot: "customer-docs" } }), "utf8");
   assert.throws(() => new KnowledgeAssetStore(f.root), /保存目录设置以完成迁移/);
   assert.equal((await f.save("customer-docs")).status, 200);
   const legacy = new KnowledgeAssetStore(f.root);
@@ -188,7 +188,7 @@ test("迁移目录失败不保存新配置且释放门禁，恢复后可重试",
 test("配置原子替换失败恢复目录，原配置字节保持不变", async t => {
   const f = fixture(t);
   f.initialize();
-  const configPath = path.join(f.root, "codeflowai/codeflowai.json");
+  const configPath = path.join(f.root, ".codeflowai/codeflowai.json");
   const original = fs.readFileSync(configPath);
   const rename = fs.renameSync;
   t.mock.method(fs, "renameSync", (source: fs.PathLike, target: fs.PathLike) => {
@@ -201,7 +201,7 @@ test("配置原子替换失败恢复目录，原配置字节保持不变", async
   assert.deepEqual(fs.readFileSync(configPath), original);
   assert.equal(new KnowledgeAssetStore(f.root).snapshot().initialized, true);
   assert.equal(fs.existsSync(path.join(f.root, "customer-docs")), false);
-  assert.deepEqual(fs.readdirSync(path.dirname(configPath)), ["codeflowai.json"]);
+  assert.deepEqual(fs.readdirSync(path.dirname(configPath)).sort(), ["codeflowai.json", "knowledge-cache"]);
 });
 
 test("目标已存在、路径嵌套和控制目录均拒绝迁移，不覆盖原文件", async t => {
@@ -238,6 +238,7 @@ test("迁移先阻止新写，等短事务退出后再移动目录", async t => 
   f.initialize();
   const release = f.gate.beginWrite(workspaceId);
   const saving = f.save("customer-docs");
+  await new Promise(resolve => setImmediate(resolve));
   assert.ok(f.gate.getMigrationOperationId(workspaceId));
   assert.throws(() => f.gate.beginWrite(workspaceId), /正在迁移/);
   assert.equal(fs.existsSync(path.join(f.root, "customer-docs")), false);
@@ -291,7 +292,7 @@ test("定时检查尚未建立生成任务时仍阻止改名，检查结束后�
 test("配置已改名但旧知识仍在默认目录时显式要求迁移，保存后恢复读取", async t => {
   const f = fixture(t);
   f.initialize();
-  fs.writeFileSync(path.join(f.root, "codeflowai/codeflowai.json"), JSON.stringify({ ...defaultCodeflowaiConfig(), paths: { workflowDocsRoot: "customer-docs" } }), "utf8");
+  fs.writeFileSync(path.join(f.root, ".codeflowai/codeflowai.json"), JSON.stringify({ ...defaultCodeflowaiConfig(), paths: { workflowDocsRoot: "customer-docs" } }), "utf8");
   assert.throws(() => new KnowledgeAssetStore(f.root), /保存目录设置以完成迁移/);
   assert.equal(fs.existsSync(path.join(f.root, "customer-docs")), false);
   assert.equal((await f.save("customer-docs")).status, 200);
@@ -319,7 +320,7 @@ test("配置切换和目录恢复同时失败时保留迁移记录，阻止空�
   const from = path.join(f.root, "codeflow-docs"), to = path.join(f.root, "customer-docs");
   const rename = fs.renameSync;
   const mock = t.mock.method(fs, "renameSync", (source: fs.PathLike, target: fs.PathLike) => {
-    if (String(target) === path.join(f.root, "codeflowai/codeflowai.json")) throw new Error("injected config lock");
+    if (String(target) === path.join(f.root, ".codeflowai/codeflowai.json")) throw new Error("injected config lock");
     if (String(source) === to && String(target) === from) throw new Error("injected rollback lock");
     return rename(source, target);
   });
@@ -333,7 +334,7 @@ test("配置切换和目录恢复同时失败时保留迁移记录，阻止空�
   mock.mock.restore();
   assert.equal((await f.save("customer-docs")).status, 200);
   assert.equal(new KnowledgeAssetStore(f.root).snapshot().knowledgeId, id);
-  assert.equal(fs.existsSync(path.join(f.root, "codeflowai/docs-root-migration.json")), false);
+  assert.equal(fs.existsSync(path.join(f.root, ".codeflowai/docs-root-migration.json")), false);
 });
 
 for (const committed of [false, true]) {
@@ -342,14 +343,14 @@ for (const committed of [false, true]) {
     f.initialize();
     const id = f.store.snapshot().knowledgeId;
     const from = path.join(f.root, "codeflow-docs"), to = path.join(f.root, "customer-docs");
-    fs.writeFileSync(path.join(f.root, "codeflowai/docs-root-migration.json"), JSON.stringify({ from, to }), "utf8");
+    fs.writeFileSync(path.join(f.root, ".codeflowai/docs-root-migration.json"), JSON.stringify({ from, to }), "utf8");
     fs.renameSync(from, to);
-    if (committed) fs.writeFileSync(path.join(f.root, "codeflowai/codeflowai.json"), JSON.stringify({ ...defaultCodeflowaiConfig(), paths: { workflowDocsRoot: "customer-docs" } }), "utf8");
+    if (committed) fs.writeFileSync(path.join(f.root, ".codeflowai/codeflowai.json"), JSON.stringify({ ...defaultCodeflowaiConfig(), paths: { workflowDocsRoot: "customer-docs" } }), "utf8");
     assert.throws(() => new KnowledgeAssetStore(f.root), /迁移尚未完成/);
     assert.equal((await f.save("customer-docs")).status, 200);
     assert.equal(new KnowledgeAssetStore(f.root).snapshot().knowledgeId, id);
     assert.equal(fs.existsSync(from), false);
-    assert.equal(fs.existsSync(path.join(f.root, "codeflowai/docs-root-migration.json")), false);
+    assert.equal(fs.existsSync(path.join(f.root, ".codeflowai/docs-root-migration.json")), false);
   });
 }
 

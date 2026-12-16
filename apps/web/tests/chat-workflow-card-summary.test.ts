@@ -83,7 +83,7 @@ test("主会话不展示流程状态卡，只保留待办、待返工和待验�
 });
 
 test("模板改读可见列表，折叠行取代完整卡片", () => {
-  assert.match(source, /<section v-if="props\.focusedRoleId \|\| visibleTasks\.length \|\| visibleFailures\.length \|\| error"[^>]*:class="\{ 'chat-workflow': !props\.focusedRoleId, 'chat-workflow--detail': !props\.focusedRoleId && props\.detailOnly \}"/u);
+  assert.match(source, /<section v-if="props\.focusedRoleId \|\| visibleTasks\.length \|\| visibleFailures\.length \|\| error"[^>]*:class="\{ 'chat-workflow': !props\.focusedRoleId, 'chat-workflow--detail': !props\.focusedRoleId && props\.detailOnly, 'chat-workflow--compact': !props\.focusedRoleId && props\.compact \}"/u);
   const failureRow = source.match(/<details v-for="failure in visibleFailures"[\s\S]*?<\/details>/u)?.[0];
   assert.ok(failureRow);
   const summary = failureRow.match(/<summary[^>]*>[\s\S]*?<\/summary>/u)?.[0];

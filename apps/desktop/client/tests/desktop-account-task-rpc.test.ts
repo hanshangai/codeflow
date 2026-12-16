@@ -124,9 +124,10 @@ test("桌面云账号列出本机工作区并读取指定工作区Claude日志",
   fs.unlinkSync(linkPath);
 
   const filePath = path.join(workspaceLogs, fileName);
+  const realFilePath = fs.realpathSync.native(filePath);
   const open = fs.promises.open;
   t.mock.method(fs.promises, "open", (...args: Parameters<typeof open>) => {
-    if (args[0] === filePath) {
+    if (String(args[0]) === realFilePath) {
       fs.unlinkSync(filePath);
       fs.writeFileSync(filePath, "replacement\n");
     }

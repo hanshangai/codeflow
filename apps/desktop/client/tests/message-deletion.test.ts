@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { resolveSharedWorkspaceEffectiveOperationPolicy, type ConversationEventEnvelope, type ThreadId, type WorkspaceId } from "@codeflowai/shared";
 import { openClientDb } from "../src/db/clientDb.ts";
+import { CLIENT_DB_SCHEMA_VERSION } from "../src/db/clientDbSchemaVersion.ts";
 import { handleApiRequest, type ApiHandlerContext } from "../src/app/handleApiRequest.ts";
 import { handleSharedWorkspaceCommand } from "../src/app/handlers/sharedWorkspaceHandlers.ts";
 import { executeHostRpcHttpTask } from "../src/app/executeHostRpcHttpTask.ts";
@@ -18,13 +19,22 @@ const threadId = "thread-messages" as ThreadId;
 function fixture(t: test.TestContext) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "codeflow-message-delete-"));
   const dbPath = path.join(directory, "client.db");
-  let db = openClientDb({ dbPath });
-  db.workspaces.upsert({ id: workspaceId, title: "Messages", path: directory });
+  let app = openClientDb({ dbPath });
+  app.workspaces.upsert({ id: workspaceId, title: "Messages", path: directory });
+  let db = app.forWorkspace(workspaceId);
   db.threads.create({ id: threadId, workspaceId, title: "Messages", engine: "codex" });
   db.threads.setSessionId(threadId, "native-session" as any);
   db.turns.insertStarted({ threadId, workspaceId, engine: "codex", turnId: "turn-1" as any, startedAt: 1, startEventSeq: 1 });
-  t.after(() => { db.close(); fs.rmSync(directory, { recursive: true, force: true }); });
-  return { get db() { return db; }, directory, reopen() { db.close(); db = openClientDb({ dbPath }); } };
+  t.after(() => { app.close(); fs.rmSync(directory, { recursive: true, force: true }); });
+  return {
+    get db() { return db; },
+    directory,
+    reopen() {
+      app.close();
+      app = openClientDb({ dbPath });
+      db = app.forWorkspace(workspaceId);
+    },
+  };
 }
 
 /** 构造与真实流式通道相同的正文事件。 */
@@ -72,15 +82,25 @@ test("删除先于 ACK 落库时，迟到正文不恢复聊天记录，原始输
 });
 
 test("旧版 SQLite 升级补齐删除表，保留原有消息且会话删除时级联清理", (t) => {
-  const f = fixture(t);
-  f.db.conversationEvents.appendEnvelope(event(2, "item.userMessage.created", { itemId: "user-1", text: "keep" }));
-  f.db.db.exec("DROP TABLE conversation_message_deletions; PRAGMA user_version = 87;");
-  f.reopen();
-  assert.equal(f.db.db.pragma("user_version", { simple: true }), 88);
-  assert.equal(f.db.conversationEvents.listByThread(threadId).length, 1);
-  f.db.conversationEvents.deleteMessage(threadId, "user-1");
-  f.db.db.prepare("DELETE FROM threads WHERE id = ?").run(threadId);
-  assert.deepEqual(f.db.conversationEvents.listDeletedMessageIds(threadId), []);
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "codeflow-message-legacy-"));
+  const dbPath = path.join(directory, "client.db");
+  let app = openClientDb({ dbPath });
+  t.after(() => { app.close(); fs.rmSync(directory, { recursive: true, force: true }); });
+  app.workspaces.upsert({ id: workspaceId, title: "Messages", path: directory });
+  app.threads.create({ id: threadId, workspaceId, title: "Messages", engine: "codex" });
+  app.conversationEvents.appendEnvelope(event(2, "item.userMessage.created", { itemId: "user-1", text: "keep" }));
+  app.db.exec(`DROP TABLE conversation_message_deletions;
+    DROP TABLE IF EXISTS local_model_context_preferences;
+    DROP TABLE IF EXISTS local_quick_phrases;
+    DROP TABLE IF EXISTS local_quick_phrase_collection;
+    PRAGMA user_version = 87;`);
+  app.close();
+  app = openClientDb({ dbPath });
+  assert.equal(app.db.pragma("user_version", { simple: true }), CLIENT_DB_SCHEMA_VERSION);
+  assert.equal(app.conversationEvents.listByThread(threadId).length, 1);
+  app.conversationEvents.deleteMessage(threadId, "user-1");
+  app.db.prepare("DELETE FROM threads WHERE id = ?").run(threadId);
+  assert.deepEqual(app.conversationEvents.listDeletedMessageIds(threadId), []);
 });
 
 test("删除按会话隔离；正文清理失败会回滚删除标记，执行输入保持不变", (t) => {
@@ -92,16 +112,18 @@ test("删除按会话隔离；正文清理失败会回滚删除标记，执行�
     { ...event(3, "item.userMessage.created", { itemId: "same-id", text: "second" }), threadId: otherThreadId },
   ]);
   db.turns.setUserMessage("turn-1" as any, { userItemId: "same-id" as any, userText: "first" });
-  db.db.exec("CREATE TEMP TRIGGER reject_message_delete BEFORE DELETE ON conversation_events BEGIN SELECT RAISE(ABORT, 'event delete failed'); END;");
-  assert.throws(() => db.conversationEvents.deleteMessage(threadId, "same-id"), /event delete failed/);
-  assert.equal(db.conversationEvents.isMessageDeleted(threadId, "same-id"), false);
-  assert.equal(db.conversationEvents.listByThread(threadId).length, 1);
-  assert.equal(db.turns.get("turn-1" as any)?.userText, "first");
-  db.db.exec("DROP TRIGGER reject_message_delete;");
-  db.conversationEvents.deleteMessage(threadId, "same-id");
-  assert.equal(db.conversationEvents.listByThread(threadId).length, 0);
-  assert.equal(db.conversationEvents.listByThread(otherThreadId).length, 1);
-  assert.equal(db.conversationEvents.isMessageDeleted(otherThreadId, "same-id"), false);
+  db.withWorkspaceCoreRepos(workspaceId, (repos) => {
+    repos.db.exec("CREATE TEMP TRIGGER reject_message_delete BEFORE DELETE ON conversation_events BEGIN SELECT RAISE(ABORT, 'event delete failed'); END;");
+    assert.throws(() => repos.conversationEvents.deleteMessage(threadId, "same-id"), /event delete failed/);
+    assert.equal(repos.conversationEvents.isMessageDeleted(threadId, "same-id"), false);
+    assert.equal(repos.conversationEvents.listByThread(threadId).length, 1);
+    assert.equal(repos.turns.get("turn-1" as any)?.userText, "first");
+    repos.db.exec("DROP TRIGGER reject_message_delete;");
+    repos.conversationEvents.deleteMessage(threadId, "same-id");
+    assert.equal(repos.conversationEvents.listByThread(threadId).length, 0);
+    assert.equal(repos.conversationEvents.listByThread(otherThreadId).length, 1);
+    assert.equal(repos.conversationEvents.isMessageDeleted(otherThreadId, "same-id"), false);
+  });
 });
 
 test("运行中删除 API 不获取执行锁，并返回删除通知；工作区越权不产生写入", async (t) => {
@@ -136,11 +158,11 @@ test("持久化失败显式失败，不广播成功删除通知", async (t) => {
 test("删除通知被拒绝时返回明确失败，已持久化的删除事实仍有效", async (t) => {
   const { db, directory } = fixture(t);
   const sent: any[] = [];
-  await handleApiRequest({ db, workspaces: new Map([[workspaceId, directory]]), send(message: any) {
+  await assert.rejects(handleApiRequest({ db, workspaces: new Map([[workspaceId, directory]]), send(message: any) {
     sent.push(message);
     return { accepted: false, reason: "not_connected" };
   } } as any, { t: "api.req", id: "delete-notify-fail", method: "threads.messages.delete", path: "/threads/messages/delete",
-    body: { workspaceId, threadId, itemId: "message-1" } });
+    body: { workspaceId, threadId, itemId: "message-1" } }), { code: "WORKSPACE_API_RESPONSE_FAILED" });
   assert.equal(db.conversationEvents.isMessageDeleted(threadId, "message-1"), true);
   assert.equal(sent.at(-1)?.body.ok, false);
   assert.match(sent.at(-1)?.body.message, /not_connected/);

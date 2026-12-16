@@ -54,7 +54,7 @@ function renderEntry(component: Component, match: string, context: Record<string
     prop.type === 6 && (prop.name === "class" || prop.name === "aria-label") && prop.value?.content === match));
   assert.ok(node, `缺少模板入口 ${match}`);
   const compiled = compileTemplate({ source: node.loc.source, filename: files[component].pathname, id: "desktop-chat-capabilities",
-    compilerOptions: { mode: "function", prefixIdentifiers: true, isCustomElement: tag => !tag.startsWith("a-") } });
+    compilerOptions: { mode: "function", prefixIdentifiers: true, isCustomElement: tag => tag.includes("-") && !tag.startsWith("a-") } });
   assert.deepEqual(compiled.errors, []);
   const render = new Function("Vue", compiled.code)({ ...vue, resolveComponent: (name: string) => name,
     renderSlot: () => vue.createVNode(vue.Fragment, {}, []) }) as (context: Record<string, unknown>, cache: unknown[]) => vue.VNode;

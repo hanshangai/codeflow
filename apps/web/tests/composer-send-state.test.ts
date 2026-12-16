@@ -47,7 +47,10 @@ function fixture(opts: { clearFailures?: number; superAgent?: boolean; missingMo
     chat: { async sendMessage(_ctx: unknown, body: { superAgent?: { phase: string }; accessMode: string }) {
       calls.push(body.superAgent ? `${body.superAgent.phase}:${body.accessMode}` : "send"); await pending;
     },
-      conversations: { thread: { items: [{ kind: "message", role: "user", text: "分析项目" }, { kind: "message", role: "assistant", text: "先分析目录结构" }] } },
+      conversations: { thread: { items: [
+        { kind: "message", role: "user", text: "分析项目", superAgentWorkflowId: "workflow", turnId: "clarify-turn" },
+        { kind: "message", role: "assistant", text: "先分析目录结构", turnId: "clarify-turn" },
+      ] } },
       threadLoadMetaByThreadId: {},
       pendingThreadPrefsByThreadId: {},
       chatWorkflowSnapshotByThreadId: {},
