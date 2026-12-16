@@ -181,7 +181,7 @@ function createLocalAsset(assetType: OrchAssetType, assetId: string, definition:
   };
 }
 
-test("已有工作流快照在一个会话内解析并去重完整依赖图", () => {
+test("已有团队协作快照在一个会话内解析并去重完整依赖图", () => {
   const harness = createHarness();
   const snapshot = harness.service.createFromWorkflow(harness.workspaceId, harness.workflow);
 
@@ -207,7 +207,7 @@ test("已有工作流快照在一个会话内解析并去重完整依赖图", ()
   assert.equal(roleSource?.authorityMode === "legacy" ? roleSource.updatedAt : null, 1);
 });
 
-test("定时工作流入口从同一会话读取工作流及全部依赖", () => {
+test("定时团队协作入口从同一会话读取团队协作及全部依赖", () => {
   const harness = createHarness();
   const snapshot = harness.service.createFromWorkflowId(harness.workspaceId, harness.workflow.id);
 

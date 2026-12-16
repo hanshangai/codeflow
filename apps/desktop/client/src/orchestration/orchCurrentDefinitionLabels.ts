@@ -13,7 +13,7 @@ import type {
   OrchAssetAuthorityRuntimeReadSession,
 } from "./orchAssetAuthorityRuntimeReadService.js";
 
-/** 当前工作流定义里可用于展示的流程名与节点名；读不到定义时解析结果为 null。 */
+/** 当前团队协作定义里可用于展示的流程名与节点名；读不到定义时解析结果为 null。 */
 export type OrchCurrentWorkflowLabels = {
   workspaceId: string;
   workflowId: string;
@@ -52,7 +52,7 @@ function logMissingNode(labels: OrchCurrentWorkflowLabels, nodeId: string): void
 }
 
 /**
- * 按 nodeId 从当前工作流定义解析展示名。
+ * 按 nodeId 从当前团队协作定义解析展示名。
  * 一个请求内只打开一次 workspace 只读会话，并按 workflowId 记忆化；任何读取失败都降级为 null，由调用方保留快照旧名。
  */
 export class OrchCurrentWorkflowLabelResolver {
@@ -64,7 +64,7 @@ export class OrchCurrentWorkflowLabelResolver {
     private readonly requestId: string | null = null,
   ) {}
 
-  /** 解析某个工作流当前的流程名与节点名；缺 workspaceId/workflowId 或读不到定义时返回 null。 */
+  /** 解析某个团队协作当前的流程名与节点名；缺 workspaceId/workflowId 或读不到定义时返回 null。 */
   resolve(workspaceId: string | null | undefined, workflowId: string | null | undefined): OrchCurrentWorkflowLabels | null {
     const workspace = String(workspaceId ?? "").trim();
     const workflow = String(workflowId ?? "").trim();

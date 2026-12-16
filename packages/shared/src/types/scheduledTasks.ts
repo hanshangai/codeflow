@@ -45,7 +45,7 @@ export type ScheduledTaskWorkflowPayload = {
   intake?: Record<string, unknown> | null;
   runMode?: "normal" | null;
   approvalMode?: "default" | null;
-  /** 工作流实例级交互策略；缺省 guided 保留节点自身人工门禁。 */
+  /** 团队协作实例级交互策略；缺省 guided 保留节点自身人工门禁。 */
   interactionMode?: OrchestrationInteractionMode | null;
   skipWhenPreviousInstanceStatuses?: OrchestrationStatus[] | null;
 };
@@ -355,12 +355,12 @@ const CRON_FIELD_RULES: Record<CronFieldName, { min: number; max: number; label:
 
 const CRON_MAX_SCAN_MINUTES = 366 * 24 * 60;
 
-/** 判断是否为可配置的工作流实例状态。 */
+/** 判断是否为可配置的团队协作实例状态。 */
 export function isScheduledTaskWorkflowSkipStatus(value: unknown): value is OrchestrationStatus {
   return SCHEDULED_TASK_WORKFLOW_STATUSES.includes(value as OrchestrationStatus);
 }
 
-/** 规范化工作流定时任务的跳过状态；缺失时使用默认“未结束则跳过”。 */
+/** 规范化团队协作定时任务的跳过状态；缺失时使用默认“未结束则跳过”。 */
 export function normalizeScheduledTaskWorkflowSkipStatuses(value: unknown): OrchestrationStatus[] {
   if (value == null) return [...SCHEDULED_TASK_WORKFLOW_DEFAULT_SKIP_STATUSES];
   if (!Array.isArray(value)) return [...SCHEDULED_TASK_WORKFLOW_DEFAULT_SKIP_STATUSES];

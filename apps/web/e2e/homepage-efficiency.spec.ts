@@ -2,12 +2,12 @@ import { expect, test } from "@playwright/test";
 
 test("首页呈现研发效率、六项能力和桌面下载", async ({ page }) => {
   await page.goto("/");
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("把研发规范变成可执行的工作流");
-  for (const name of ["可视化规格管理", "内置工作流", "研发度量体系", "多模型一键切换", "可视化自定义", "研发操作一体"]) {
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("把研发规范变成可执行的团队协作");
+  for (const name of ["可视化规格管理", "内置团队协作", "研发度量体系", "多模型一键切换", "可视化自定义", "研发操作一体"]) {
     await expect(page.locator(".features").getByRole("heading", { name, exact: true })).toBeVisible();
   }
   await expect(page.locator(".landing")).not.toContainText("企业 AI 研发中台");
-  await expect(page).toHaveTitle("CodeFlow｜规格约束的软件开发工作流平台");
+  await expect(page).toHaveTitle("CodeFlow｜规格约束的软件开发团队协作平台");
   await page.getByRole("link", { name: /查看功能演示/u }).click();
   await expect(page.locator(".productivity")).toBeInViewport();
   await page.locator(".landing-nav").getByRole("link", { name: "下载桌面版", exact: true }).click();

@@ -309,7 +309,7 @@ export async function handleOrchIntakesList(ctx: ApiHandlerContext, req: ApiRequ
   }
 }
 
-/** 需求列表的流程名与最新实例摘要按当前工作流定义覆盖；列表读取器只提供冻结快照，没有实例的行保持原值。 */
+/** 需求列表的流程名与最新实例摘要按当前团队协作定义覆盖；列表读取器只提供冻结快照，没有实例的行保持原值。 */
 function relabelIntakeListWorkflowNames(
   ctx: ApiHandlerContext,
   workspaceId: WorkspaceId,
@@ -707,7 +707,7 @@ export function handleOrchRequirementAnalysisCreateIntakes(ctx: ApiHandlerContex
 
 // ── Roles ────────────────────────────────────────────────────────
 
-/** 统一研发角色按工作流首次出现的顺序展示，其余角色沿原列表顺序。 */
+/** 统一研发角色按团队协作首次出现的顺序展示，其余角色沿原列表顺序。 */
 export function handleOrchRolesList(ctx: ApiHandlerContext, req: ApiRequestMessage): void {
   const workspaceId = str(req, "workspaceId") as WorkspaceId;
   if (!workspaceId) return badParam(ctx, req, "workspaceId");
@@ -1119,7 +1119,7 @@ export function handleOrchWorkflowsUpsert(ctx: ApiHandlerContext, req: ApiReques
   if (!workflowInput || typeof workflowInput !== "object") return badParam(ctx, req, "workflow");
   const existing = workflowInput.id ? ctx.db.orchWorkflows.get(workflowInput.id as WorkflowId) : null;
   if (existing && existing.workspaceId !== workspaceId) {
-    ctx.send({ t: "api.res", id: req.id, status: 403, body: { ok: false, message: "无权修改其他工作区的工作流" } });
+    ctx.send({ t: "api.res", id: req.id, status: 403, body: { ok: false, message: "无权修改其他工作区的团队协作" } });
     return;
   }
   if (rejectBuiltinAssetUpsert(ctx, req, existing, workflowInput.kind, "内置流程模板")) return;
@@ -1136,7 +1136,7 @@ export function handleOrchWorkflowsDelete(ctx: ApiHandlerContext, req: ApiReques
 
   const existing = ctx.db.orchWorkflows.get(workflowId);
   if (existing && existing.workspaceId !== workspaceId) {
-    ctx.send({ t: "api.res", id: req.id, status: 403, body: { ok: false, message: "无权删除其他工作区的工作流" } });
+    ctx.send({ t: "api.res", id: req.id, status: 403, body: { ok: false, message: "无权删除其他工作区的团队协作" } });
     return;
   }
   if (rejectBuiltinAssetDelete(ctx, req, existing, "内置流程模板")) return;
@@ -1541,7 +1541,7 @@ export function handleOrchProposalsCreate(ctx: ApiHandlerContext, req: ApiReques
   if (workflowId) {
     selectedWorkflow = assetSession.getAsset("workflow", workflowId)?.definition ?? null;
     if (!selectedWorkflow) {
-      ctx.send({ t: "api.res", id: req.id, status: 404, body: { ok: false, message: `工作流不存在：${workflowId}` } });
+      ctx.send({ t: "api.res", id: req.id, status: 404, body: { ok: false, message: `团队协作不存在：${workflowId}` } });
       return;
     }
     const missingRoleId = selectedWorkflow.nodes
@@ -1549,7 +1549,7 @@ export function handleOrchProposalsCreate(ctx: ApiHandlerContext, req: ApiReques
       .map((node) => node.roleId as RoleId)
       .find((nodeRoleId) => !getRole(nodeRoleId));
     if (missingRoleId) {
-      ctx.send({ t: "api.res", id: req.id, status: 409, body: { ok: false, message: `工作流引用的角色不存在：${missingRoleId}` } });
+      ctx.send({ t: "api.res", id: req.id, status: 409, body: { ok: false, message: `团队协作引用的角色不存在：${missingRoleId}` } });
       return;
     }
   } else {
@@ -1679,7 +1679,7 @@ export function handleOrchInstancesList(ctx: ApiHandlerContext, req: ApiRequestM
     sourceKind: normalizeTaskIntakeSourceKind((req.body as any)?.sourceKind),
   });
   const result = ctx.localWorkspaceOnly === true ? ctx.db.db.transaction(readPage)() : readPage();
-  // 流程名与活跃节点名按当前工作流定义展示；执行仍使用实例冻结快照。
+  // 流程名与活跃节点名按当前团队协作定义展示；执行仍使用实例冻结快照。
   const resolver = new OrchCurrentWorkflowLabelResolver(ctx.orchAssetRuntimeRead, req.id);
   ok(ctx, req, {
     instances: result.instances.map((summary) => relabelInstanceSummary(summary, resolver.resolve(workspaceId, summary.workflowId))),
@@ -1700,7 +1700,7 @@ export function handleOrchInstancesGet(ctx: ApiHandlerContext, req: ApiRequestMe
     ctx.send({ t: "api.res", id: req.id, status: 404, body: { ok: false, message: `编排实例不存在：${instanceId}` } });
     return;
   }
-  // 监控图、节点详情与产物分组名按当前工作流定义展示；执行仍使用实例冻结快照。
+  // 监控图、节点详情与产物分组名按当前团队协作定义展示；执行仍使用实例冻结快照。
   const labels = new OrchCurrentWorkflowLabelResolver(ctx.orchAssetRuntimeRead, req.id).resolve(workspaceId, instance.workflowId);
   ok(ctx, req, { instance: labels ? { ...instance, workflowSnapshot: relabelWorkflowDefinition(instance.workflowSnapshot, labels) } : instance });
 }
@@ -2475,10 +2475,10 @@ export function createScheduledWorkflowInstance(
   const workspaceId = input.workspaceId;
   if (!workspaceId || !ctx.workspaces.has(workspaceId)) throw new Error(`定时任务工作区不存在：${workspaceId}`);
   if (isRetiredDevelopmentWorkflow(workspaceId, input.workflowId)) {
-    throw Object.assign(new Error("原工作流已退役，任务已暂停，请重新绑定工作流"), { code: "SCHEDULED_TASK_WORKFLOW_REBIND_REQUIRED", workspaceId });
+    throw Object.assign(new Error("原团队协作已退役，任务已暂停，请重新绑定团队协作"), { code: "SCHEDULED_TASK_WORKFLOW_REBIND_REQUIRED", workspaceId });
   }
   if (ctx.localWorkspaceOnly === true && (!isDesktopLocalAssetWorkspace(ctx.clientId, ctx.workspaces, workspaceId)
-    || ctx.db.workspaces.get(workspaceId)?.path !== ctx.workspaces.get(workspaceId))) throw Object.assign(new Error("本机定时工作流工作区无效"), { code: "SCHEDULED_TASK_LOCAL_SCOPE_INVALID", workspaceId });
+    || ctx.db.workspaces.get(workspaceId)?.path !== ctx.workspaces.get(workspaceId))) throw Object.assign(new Error("本机定时团队协作工作区无效"), { code: "SCHEDULED_TASK_LOCAL_SCOPE_INVALID", workspaceId });
   const localActor = ctx.localWorkspaceOnly === true ? `local:${ctx.clientId}` : null;
   const assetRuntimeSnapshot = requireOrchAssetLaunchSnapshotService(ctx).createFromWorkflowId(workspaceId, input.workflowId);
   const workflow = assetRuntimeSnapshot.workflow.definition;
@@ -2575,7 +2575,7 @@ export function createScheduledWorkflowInstance(
   };
 }
 
-/** 按定时任务上下文创建并启动工作流实例。 */
+/** 按定时任务上下文创建并启动团队协作实例。 */
 export async function startScheduledWorkflowInstance(
   ctx: ApiHandlerContext,
   input: ScheduledWorkflowLaunchInput,
@@ -3235,7 +3235,7 @@ function createSessionRoleReader(session: OrchAssetAuthorityRuntimeReadSession):
 function resolveOutdatedDevelopmentProposal(proposal: WorkflowProposal): string | null {
   const workflow = proposal.draftWorkflow;
   if (isRetiredDevelopmentWorkflow(proposal.workspaceId, workflow.id)) {
-    return "该提案使用已退役的内置工作流，请选择当前工作流重新生成并确认";
+    return "该提案使用已退役的内置团队协作，请选择当前团队协作重新生成并确认";
   }
   if (isUnifiedDevelopmentWorkflow(workflow) && workflow.version < 85) {
     return "内置研发流程已更新，请使用当前流程重新生成并确认提案";
@@ -3246,7 +3246,7 @@ function resolveOutdatedDevelopmentProposal(proposal: WorkflowProposal): string 
 function resolveProposalBlockingReason(proposal: WorkflowProposal): string | null {
   const standaloneRoleId = parseStandaloneRoleWorkflowId(proposal.draftWorkflow.id);
   const warning = (proposal.warnings ?? []).find((item) =>
-    String(item ?? "").includes("请手动选择工作流") || String(item ?? "").includes("未自动选定"),
+    String(item ?? "").includes("手动选择") || String(item ?? "").includes("未自动选定"),
   );
   if (warning) {
     return `${warning}。请先手动选择流程模板后重新生成方案。`;
@@ -3271,7 +3271,7 @@ function collectRuntimeSnapshotRoleDefinitions(
   return roles;
 }
 
-/** 解析流程启动前的角色执行覆盖，只接受当前工作流里的角色。 */
+/** 解析流程启动前的角色执行覆盖，只接受当前团队协作里的角色。 */
 function parseRoleExecutionOverridesForStart(
   ctx: ApiHandlerContext,
   raw: unknown,

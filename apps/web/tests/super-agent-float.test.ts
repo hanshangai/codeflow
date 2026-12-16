@@ -61,7 +61,7 @@ test("同一会话再次启动只交接新需求，旧来源已删除时仍能�
   assert.deepEqual(buildSuperAgentLaunchContext({ items: [oldClarification, next, reply] } as never, "dev", previousTask), expected);
 });
 
-test("主会话只显示工作流执行和人工等待状态", () => {
+test("主会话只显示团队协作执行和人工等待状态", () => {
   const view = { task: { state: "linked", title: "需求开发", updatedAt: 20 }, status: "running", todos: [], updates: [{ text: "开发角色：阶段完成" }] };
   assert.deepEqual(resolveSuperAgentSessionStatus({ tasks: [view] } as never), { kind: "running", summary: "开发角色：阶段完成" });
   assert.deepEqual(resolveSuperAgentSessionStatus({ tasks: [{ ...view, status: "waiting-approval", todos: [{ label: "请确认变更范围" }] }] } as never), { kind: "waiting", summary: "请确认变更范围" });

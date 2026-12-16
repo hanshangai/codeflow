@@ -257,7 +257,7 @@ test("子目录工作区的会话撤销恢复已提交版本，并保留提交�
   assert.equal(f.db.fileChanges.listByThreadAndPath(f.threadId, "new-repo/saved.txt").length, 1);
 });
 
-test("会话工作流本机开关可持久保存，renderer 无法注入账号或共享身份", async t => {
+test("会话团队协作本机开关可持久保存，renderer 无法注入账号或共享身份", async t => {
   const f = await fixture(t);
   const response = await f.call("orch.chat.settings", { ...f.body, enabled: true });
   assert.equal(response.status, 200, JSON.stringify(response.body));
@@ -273,7 +273,7 @@ test("会话工作流本机开关可持久保存，renderer 无法注入账号�
   assert.equal((await f.call("orch.chat.get", { ...f.body, threadId: shared })).status, 404);
 });
 
-test("本机会话工作流读取不受遗留资产同步状态阻塞", async t => {
+test("本机会话团队协作读取不受遗留资产同步状态阻塞", async t => {
   const f = await fixture(t);
   const response = await f.call("orch.chat.get", f.body);
   assert.equal(response.status, 200, JSON.stringify(response.body));

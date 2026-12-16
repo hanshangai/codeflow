@@ -24,7 +24,7 @@ async function recordDirectStartMessage(
       const { engine } = service.requireThread(workspaceId, threadId);
       const receipt = ctx.db.db.prepare(`SELECT json_extract(result_json, '$.sourceMessageRecorded') AS recorded
         FROM chat_workflow_actions WHERE request_id = ? AND task_id = ?`).get(requestId, task.id) as { recorded: number | null } | undefined;
-      if (!receipt) throw chatWorkflowError("CHAT_WORKFLOW_START_RECEIPT_MISSING", "未找到工作流启动回执");
+      if (!receipt) throw chatWorkflowError("CHAT_WORKFLOW_START_RECEIPT_MISSING", "未找到团队协作启动回执");
       if (receipt.recorded === 1 || ctx.db.conversationEvents.isMessageDeleted(threadId, itemId)) return false;
       const event = { ts: Date.now(), workspaceId, threadId, engine, type: "item.userMessage.created" as const,
         payload: { itemId, text: task.goal } };
@@ -39,7 +39,7 @@ async function recordDirectStartMessage(
   finally { pendingStartMessages.delete(task.id); }
 }
 
-/** 复用会话工作流服务；本机入口承担 Server 原有的自然意图解析与启动准备。 */
+/** 复用会话团队协作服务；本机入口承担 Server 原有的自然意图解析与启动准备。 */
 export async function handleChatWorkflowRequest(ctx: ApiHandlerContext, req: ApiRequestMessage): Promise<void> {
   const body = (req.body ?? {}) as Record<string, unknown>;
   const workspaceId = String(body.workspaceId ?? "");
@@ -92,7 +92,7 @@ export async function handleChatWorkflowRequest(ctx: ApiHandlerContext, req: Api
       const directStart = command.action === "start"
         && Boolean(String(command.workflowId ?? "").trim()) && !String(command.taskId ?? "").trim();
       if (directStart) {
-        // 按工作流先落推荐任务，随后沿用既有 start 分支生成提案并启动。
+        // 按团队协作先落推荐任务，随后沿用既有 start 分支生成提案并启动。
         if (!command.requestId) throw chatWorkflowError("CHAT_WORKFLOW_IDENTITY_REQUIRED", "操作缺少真实用户或请求标识", 400);
         await database(() => {
           const task = service.prepareDirectStart(workspaceId, threadId, {
@@ -105,7 +105,7 @@ export async function handleChatWorkflowRequest(ctx: ApiHandlerContext, req: Api
           if (task.initiatorUserId !== actorUserId || task.workflow.id !== String(command.workflowId).trim()
             || (String(command.goal ?? "").trim() && task.goal !== String(command.goal).trim())
             || (String(command.context ?? "").trim() && task.context !== String(command.context).trim())) {
-            throw chatWorkflowError("CHAT_WORKFLOW_REQUEST_CONFLICT", "重复请求的需求、工作流或发起人不一致");
+            throw chatWorkflowError("CHAT_WORKFLOW_REQUEST_CONFLICT", "重复请求的需求、团队协作或发起人不一致");
           }
           command.expectedVersion = task.version;
         });
@@ -138,7 +138,7 @@ export async function handleChatWorkflowRequest(ctx: ApiHandlerContext, req: Api
         await recordDirectStartMessage(ctx, service, view, command.requestId, database);
       }
       result = natural ? { view, handled: true, action: command.action, feedbackAction: command.feedbackAction } : { view };
-    } else throw chatWorkflowError("CHAT_WORKFLOW_METHOD_INVALID", "未知会话工作流方法", 400);
+    } else throw chatWorkflowError("CHAT_WORKFLOW_METHOD_INVALID", "未知会话团队协作方法", 400);
     ctx.send({ t: "api.res", id: req.id, status: 200, body: { ok: true, ...(result as object) } });
   } catch (error) {
     const code = String((error as { code?: string }).code ?? "CHAT_WORKFLOW_FAILED");

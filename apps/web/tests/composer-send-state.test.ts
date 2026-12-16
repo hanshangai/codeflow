@@ -138,7 +138,7 @@ test("Super Agent 近似确认语仍走主会话澄清", async () => {
   assert.deepEqual(f.startRequestIds, []);
 });
 
-test("Super Agent 澄清跳过旧的工作流启动指令识别", async () => {
+test("Super Agent 澄清跳过旧的团队协作启动指令识别", async () => {
   setActivePinia(createPinia());
   const chat = useChatStore();
   chat.getThreadSummary = () => ({ threadType: "chat", engine: "codex" }) as ReturnType<typeof chat.getThreadSummary>;
@@ -152,7 +152,7 @@ test("Super Agent 澄清跳过旧的工作流启动指令识别", async () => {
   };
   try {
     const ctx = { serverWsOrigin: "ws://127.0.0.1:39280", sessionToken: "test", webSessionId: "test-web" };
-    await chat.sendMessage(ctx, { workspaceId: "workspace", threadId: "thread", text: "确认启动工作流", accessMode: "read-only",
+    await chat.sendMessage(ctx, { workspaceId: "workspace", threadId: "thread", text: "确认启动团队协作", accessMode: "read-only",
       superAgent: { phase: "clarify", workflowId: "workflow", workflowName: "需求开发" } } as Parameters<typeof chat.sendMessage>[1]);
     assert.deepEqual(requests, ["/api/threads/send"]);
   } finally {
@@ -199,12 +199,12 @@ test("Super Agent 会话配置保存失败时保留草稿和启动状态", async
 test("Super Agent 启动失败保留草稿且不显示未发送的需求", async () => {
   const f = fixture({ superAgent: true }), sending = f.send();
   await new Promise(resolve => setImmediate(resolve));
-  f.reject(new Error("工作流资产暂不可用"));
+  f.reject(new Error("团队协作资产暂不可用"));
   await sending;
   assert.deepEqual(f.calls, ["start:workflow:分析项目"]);
   assert.equal(f.draft.value, SUPER_AGENT_START_CONFIRMATION);
   assert.deepEqual(f.cleared, []);
-  assert.match(String(f.messageErrors[0]), /工作流资产暂不可用/u);
+  assert.match(String(f.messageErrors[0]), /团队协作资产暂不可用/u);
 });
 
 test("Super Agent 回包失败后，发现进行中实例也用原请求重试", async () => {

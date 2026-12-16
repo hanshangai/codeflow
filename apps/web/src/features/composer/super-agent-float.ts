@@ -20,7 +20,7 @@ export const SUPER_AGENT_START_CONFIRMATION = "确认启动 Super Agent";
 
 type SuperAgentLaunchContext = { goal: string; context: string };
 
-/** 以所选工作流本次澄清的首条用户需求作为标题来源，交接内容从这条消息起算。 */
+/** 以所选团队协作本次澄清的首条用户需求作为标题来源，交接内容从这条消息起算。 */
 export function buildSuperAgentLaunchContext(
   conversation: ThreadConversationState | null | undefined,
   workflowId: string,

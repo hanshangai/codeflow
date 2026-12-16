@@ -70,7 +70,7 @@ export class OrchAssetLaunchSnapshotService {
         cache,
         "workflow",
         normalizedWorkflowId,
-        `工作流不存在：${normalizedWorkflowId}`,
+        `团队协作不存在：${normalizedWorkflowId}`,
       );
       return buildLaunchSnapshot(session, normalizedWorkspaceId, toDetachedEntry(workflowAsset), cache);
     }, { assetType: "workflow", assetId: normalizedWorkflowId });
@@ -87,7 +87,7 @@ function buildLaunchSnapshot(
   const roleIds = new Set<RoleId>();
   for (const node of workflow.definition.nodes) {
     if (node.type !== "role") continue;
-    if (!node.roleId) throw launchGraphInvalid(`工作流角色节点未绑定角色：${node.id}`);
+    if (!node.roleId) throw launchGraphInvalid(`团队协作角色节点未绑定角色：${node.id}`);
     roleIds.add(requiredText(node.roleId, `节点 ${node.id} roleId`) as RoleId);
   }
 

@@ -183,7 +183,7 @@ test("本机辅助面板加载调用原 store，保留共享工作区边界", as
   assert.equal(calls.length, 2);
 });
 
-test("本机工作流开关经本机就绪加载", async () => {
+test("本机团队协作开关经本机就绪加载", async () => {
   let reads = 0;
   const state = vue.ref(false);
   const values = evaluate("composer", ["refreshWorkflowPreference"], {
@@ -233,8 +233,8 @@ test("路径校验失败停止引用处理并保留 requestId，不发送残缺�
   assert.equal(logs[0]?.threadId, "thread");
 });
 
-test("工作流偏好读取失败明确提示并保持上次启用状态", async () => {
-  const failure = createApiResultError({ ok: false, code: "CLIENT_ERROR", message: "读取工作流失败", details: { requestId: "workflow-request" } });
+test("团队协作偏好读取失败明确提示并保持上次启用状态", async () => {
+  const failure = createApiResultError({ ok: false, code: "CLIENT_ERROR", message: "读取团队协作失败", details: { requestId: "workflow-request" } });
   const errors: string[] = [], logs: Record<string, unknown>[] = [];
   const enabled = vue.ref(true);
   const values = evaluate("composer", ["describeWorkflowFailure", "refreshWorkflowPreference"], {
@@ -375,4 +375,12 @@ test("真实发送分支允许本机空云会话执行维护命令，远程仍�
       assert.equal(warnings.length, localReady ? 0 : 1);
     }
   }
+});
+
+test("上下文压缩、重置与用量按钮保持常态灰色图标样式", () => {
+  const usageBar = readFileSync(new URL("../src/features/composer/components/context-usage-bar.vue", import.meta.url), "utf8");
+  const composerCss = readFileSync(new URL("../src/styles/composer.css", import.meta.url), "utf8");
+  assert.doesNotMatch(usageBar, /context-bar__action--danger|isDanger/u);
+  assert.equal((usageBar.match(/context-bar__action--subtle/gu) ?? []).length, 5);
+  assert.doesNotMatch(composerCss, /context-bar__action--danger/u);
 });

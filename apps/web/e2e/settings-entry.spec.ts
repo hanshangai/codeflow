@@ -448,14 +448,14 @@ test.describe("D08a4 本机定时任务真实面板", () => {
     expect(writes[1].body).toEqual({taskId:'local-task',expectedRevision:5});
   });
 
-  test("无工作区脚本编辑锁定空归属且不能切成工作流", async ({page}) => {
+  test("无工作区脚本编辑锁定空归属且不能切成团队协作", async ({page}) => {
     await installLocalTaskFixture(page);
     await page.evaluate(()=>{const f=(window as any).fixture;f.items=[{...f.items[0],name:'无工作区脚本',taskType:'script',workspaceScope:null,
       payload:{shell:'sh',command:'pwd',contextWorkspaceId:null,cwdRelative:'.',envRefs:['PATH']}}];});
     await page.getByRole('button',{name:/刷\s*新/u}).click();
     await page.getByRole('button',{name:'编辑',exact:true}).click();
     const dialog=page.getByRole('dialog',{name:'编辑定时任务'});
-    await expect(dialog.locator('.ant-segmented-item').filter({hasText:'工作流'})).toHaveClass(/disabled/u);
+    await expect(dialog.locator('.ant-segmented-item').filter({hasText:'团队协作'})).toHaveClass(/disabled/u);
     await expect(dialog.locator('.ant-select-disabled')).toHaveCount(1);
     await dialog.locator('input[name="codeflow-scheduled-task-name"]').fill('仍无归属');
     await dialog.getByRole('button',{name:'保 存'}).click();

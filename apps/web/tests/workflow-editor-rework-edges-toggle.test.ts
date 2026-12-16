@@ -21,7 +21,7 @@ test("editor and instance graphs both honor the rework edge preference", () => {
   assert.ok(graph.includes("...withWorkflowEdgeRouting("));
 });
 
-/** 实例使用快照中的工作流身份，不能按实例 ID 或当前选中的资产串用偏好。 */
+/** 实例使用快照中的团队协作身份，不能按实例 ID 或当前选中的资产串用偏好。 */
 test("editor and frozen instance workflow identities feed the shared preference", () => {
   assert.ok(editor.includes("useWorkflowReworkEdgeVisibility(() => props.workspaceId, () => props.workflowId)"));
   assert.ok(graph.includes("useWorkflowReworkEdgeVisibility(() => props.workflow?.workspaceId, () => props.workflow?.id)"));

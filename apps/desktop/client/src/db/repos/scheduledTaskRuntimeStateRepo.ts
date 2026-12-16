@@ -430,7 +430,7 @@ export class ScheduledTaskRuntimeStateRepo {
     `).run(input.taskId, input.clientId, input.deviceId, input.scheduledAt, input.at);
   }
 
-  /** 更新最近一次工作流实例 ID；实例创建后立即写入，供后续自动调度判断。 */
+  /** 更新最近一次团队协作实例 ID；实例创建后立即写入，供后续自动调度判断。 */
   updateLastWorkflowInstance(input: { taskId: string; clientId: string; deviceId: string; instanceId: string; at: number }): void {
     this.db.prepare(`
       INSERT INTO scheduled_task_runtime_states (

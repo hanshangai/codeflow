@@ -17,14 +17,14 @@ function edge(source: string, target: string): WorkflowEdge {
 const idsOf = (nodes: WorkflowNode[], edges: WorkflowEdge[]): string[] =>
   orderWorkflowNodesForDisplay(nodes, edges).map((entry) => entry.node.id);
 
-/** 自定义工作流的数组是「节点添加顺序」，先放 END 也会排在最前，卡片必须按依赖重排。 */
+/** 自定义团队协作的数组是「节点添加顺序」，先放 END 也会排在最前，卡片必须按依赖重排。 */
 test("线性流程按依赖顺序排列，与数组顺序无关", () => {
   const nodes = [node("end", "end"), node("b"), node("start", "start"), node("a")];
   const edges = [edge("start", "a"), edge("a", "b"), edge("b", "end")];
   assert.deepEqual(idsOf(nodes, edges), ["start", "a", "b", "end"]);
 });
 
-/** 数组顺序本来就等于流程顺序时不得被改动：内置工作流的数组是人工按流程写好的。 */
+/** 数组顺序本来就等于流程顺序时不得被改动：内置团队协作的数组是人工按流程写好的。 */
 test("数组顺序已经正确时输出逐项不变", () => {
   const nodes = [node("start", "start"), node("a"), node("b"), node("end", "end")];
   const edges = [edge("start", "a"), edge("a", "b"), edge("b", "end")];

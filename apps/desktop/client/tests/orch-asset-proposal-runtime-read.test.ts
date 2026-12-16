@@ -51,7 +51,7 @@ function createHarness(options?: { readError?: Error; withRuntimeRead?: boolean;
     workspaceId,
     family: "feature-dev",
     name: "Server 标准流程",
-    description: "来自 本地工作区会话的工作流",
+    description: "来自 本地工作区会话的团队协作",
     workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "start", type: "start", label: "开始", position: { x: 0, y: 0 } },
@@ -171,12 +171,12 @@ test("API 本地资产读取失败不创建需求或提案", async () => {
   } finally { harness.cleanup(); }
 });
 
-test("手工工作流提案只读一个 本地会话并生成无时间快照", () => {
+test("手工团队协作提案只读一个 本地会话并生成无时间快照", () => {
   const harness = createHarness();
   try {
     const response = harness.call({
       workflowId: harness.workflow.id,
-      intake: createIntakeInput("工作流提案"),
+      intake: createIntakeInput("团队协作提案"),
     });
 
     assert.equal(response.status, 200);
@@ -195,7 +195,7 @@ test("手工工作流提案只读一个 本地会话并生成无时间快照", (
   }
 });
 
-test("手工角色提案从 本地角色生成无时间单角色工作流", () => {
+test("手工角色提案从 本地角色生成无时间单角色团队协作", () => {
   const harness = createHarness();
   try {
     const response = harness.call({
@@ -243,7 +243,7 @@ test("手工提案缺少运行读取装配时显式失败且不写入", () => {
   }
 });
 
-test("实例 Repo 不透传结构兼容工作流的资产时间", () => {
+test("实例 Repo 不透传结构兼容团队协作的资产时间", () => {
   const harness = createHarness();
   try {
     const intake = harness.db.orchIntakes.create({

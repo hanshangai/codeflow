@@ -31,7 +31,7 @@ test("提醒覆盖其他一切来源", () => {
   );
 });
 
-test("会话内 turn 待办优先于活跃工作流标签", () => {
+test("会话内 turn 待办优先于活跃团队协作标签", () => {
   assert.deepEqual(
     resolveThreadRowStatusBadge({ ...NO_SIGNAL, pendingInteraction: "approval", workflow: ACTIVE_WORKFLOW }),
     { label: "待确认", tone: "info" },
@@ -49,7 +49,7 @@ test("运行中的会话有待补充输入时，列表优先提示待办", () =>
   );
 });
 
-test("活跃工作流标签优先于 turn 运行中，与删除门禁口径同源", () => {
+test("活跃团队协作标签优先于 turn 运行中，与删除门禁口径同源", () => {
   assert.deepEqual(
     resolveThreadRowStatusBadge({ ...NO_SIGNAL, workflow: ACTIVE_WORKFLOW, conversationProcessing: true, hasRunningTurn: true }),
     { label: "运行中", tone: "running" },
@@ -60,7 +60,7 @@ test("活跃工作流标签优先于 turn 运行中，与删除门禁口径同�
   );
 });
 
-test("turn 运行中在没有工作流时仍显示运行中", () => {
+test("turn 运行中在没有团队协作时仍显示运行中", () => {
   assert.deepEqual(
     resolveThreadRowStatusBadge({ ...NO_SIGNAL, conversationProcessing: true }),
     { label: "运行中", tone: "running" },

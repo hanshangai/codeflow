@@ -553,7 +553,7 @@ async function resetInitialWorkflowViewport(): Promise<void> {
 const selectedNode = computed(() => editorNodes.value.find((node) => node.id === selectedNodeId.value) ?? null);
 const savedWorkflow = computed(() => props.sourceDefinition ?? orch.workflows.find((item) => item.id === props.workflowId) ?? null);
 /**
- * 只读红旗：预览态一律只读；服务端权威模式下的内置工作流随服务端分发且只读；
+ * 只读红旗：预览态一律只读；服务端权威模式下的内置团队协作随服务端分发且只读；
  * 其余沿用既有内置资产口径。
  */
 const isBuiltinReadonly = computed(() => props.previewReadonly === true
@@ -2519,7 +2519,7 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
                         name="codeflow-workflow-output-base-dir"
                         autocomplete="off"
                         class="wf-editor__input"
-                        placeholder="默认：工作流文档根目录/功能/&lt;需求名&gt;--&lt;短ID&gt;/&lt;角色名&gt;"
+                        placeholder="默认：团队协作文档根目录/功能/&lt;需求名&gt;--&lt;短ID&gt;/&lt;角色名&gt;"
                         @input="onBaseDirInput"
                       />
                     </label>

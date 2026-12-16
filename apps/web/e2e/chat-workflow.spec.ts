@@ -2,11 +2,11 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { ChatWorkflowSnapshot, ChatWorkflowView } from "@codeflowai/shared";
 
 function createSnapshot(): ChatWorkflowSnapshot {
-  const task = { id: "task-e2e", workspaceId: "workspace_chat_core_e2e", threadId: "thread-e2e", sourceTurnId: "turn-e2e", initiatorUserId: "chat-core-e2e-user", version: 1, state: "recommended", title: "订单批量导出与管理员权限验证", goal: "为管理员增加订单批量导出", context: "需求上下文", acceptanceCriteria: ["管理员能导出订单，普通成员无法导出"], rationale: "该任务包含权限、接口、界面和验证阶段。", workflow: { id: "workflow-e2e", name: "标准开发工作流", nodes: [{ id: "dev", type: "role", label: "实现与验证" }], edges: [], version: 1 }, assetHash: "hash", proposalId: null, intakeId: "intake-e2e", instanceId: null, acceptedResultVersion: null, acceptedBy: null, acceptedAt: null, rework: null, createdAt: 1, updatedAt: 1 } as unknown as ChatWorkflowView["task"];
+  const task = { id: "task-e2e", workspaceId: "workspace_chat_core_e2e", threadId: "thread-e2e", sourceTurnId: "turn-e2e", initiatorUserId: "chat-core-e2e-user", version: 1, state: "recommended", title: "订单批量导出与管理员权限验证", goal: "为管理员增加订单批量导出", context: "需求上下文", acceptanceCriteria: ["管理员能导出订单，普通成员无法导出"], rationale: "该任务包含权限、接口、界面和验证阶段。", workflow: { id: "workflow-e2e", name: "标准开发团队协作", nodes: [{ id: "dev", type: "role", label: "实现与验证" }], edges: [], version: 1 }, assetHash: "hash", proposalId: null, intakeId: "intake-e2e", instanceId: null, acceptedResultVersion: null, acceptedBy: null, acceptedAt: null, rework: null, createdAt: 1, updatedAt: 1 } as unknown as ChatWorkflowView["task"];
   return { recommendationEnabled: true, tasks: [{ task, status: null, resultVersion: null, stages: [{ nodeId: "dev", label: "实现与验证", status: "pending", error: null }], todos: [], artifacts: [], checks: [], canAccept: true, accepted: false, updates: [], acceptance: [] }] };
 }
 
-/** 流程执行期间工作流面板可以暂时隐藏，由调用方决定是否断言其可见。 */
+/** 流程执行期间团队协作面板可以暂时隐藏，由调用方决定是否断言其可见。 */
 async function setup(page: Page, snapshot = createSnapshot(), expectPanelVisible = true) {
   const actions: Record<string, unknown>[] = [];
   const naturalRequests: Record<string, unknown>[] = [];
@@ -65,9 +65,9 @@ async function setup(page: Page, snapshot = createSnapshot(), expectPanelVisible
   });
   await page.route("**/api/threads/send", route => {
     ordinarySends.push(route.request().postDataJSON() as Record<string, unknown>);
-    return route.fulfill({ status: 500, json: { ok: false, code: "UNEXPECTED_CHAT_SEND", message: "工作流意见不应进入普通消息接口" } });
+    return route.fulfill({ status: 500, json: { ok: false, code: "UNEXPECTED_CHAT_SEND", message: "团队协作意见不应进入普通消息接口" } });
   });
-  // 保留 mock 真实列表，只补一个活跃工作流态，验证会话行标签由列表响应驱动
+  // 保留 mock 真实列表，只补一个活跃团队协作态，验证会话行标签由列表响应驱动
   await page.route("**/api/threads?**", async route => {
     const response = await route.fetch();
     const body = await response.json() as { threads?: Array<{ id: string }> };
@@ -92,9 +92,9 @@ async function setup(page: Page, snapshot = createSnapshot(), expectPanelVisible
   await page.goto("/chat");
   await page.getByRole("button", { name: "暂时继续使用 Web" }).click();
   await page.getByText("+ 新建").click();
-  await page.getByRole("dialog").getByPlaceholder("请输入会话名称").fill("工作流会话");
+  await page.getByRole("dialog").getByPlaceholder("请输入会话名称").fill("团队协作会话");
   await page.getByRole("dialog").getByRole("button", { name: /确\s*定/ }).click();
-  await expect(page.getByText("工作流会话").first()).toBeVisible();
+  await expect(page.getByText("团队协作会话").first()).toBeVisible();
   // 任务列表可在用例中被置空，仅在非空场景断言面板可见。
   if (snapshot.tasks.length && expectPanelVisible) await expect(page.locator(".chat-workflow")).toBeVisible({ timeout: 15000 });
   return { snapshot, actions, naturalRequests, ordinarySends, deletes };
@@ -373,7 +373,7 @@ test("a full review opinion in the conversation composer resumes the only waitin
   await page.locator(".composer__textarea").fill(opinion);
   await page.locator(".composer__send-btn").click();
 
-  await expect(page.getByText("审核意见已提交到工作流待办", { exact: true })).toBeVisible();
+  await expect(page.getByText("审核意见已提交到团队协作待办", { exact: true })).toBeVisible();
   await refreshWorkflowPanel(page);
   await expect(panel.getByText("执行完成，待验收")).toBeVisible();
   expect(naturalRequests).toHaveLength(1);
@@ -392,7 +392,7 @@ test("a prefixed approval in the conversation composer approves the only pending
   await page.locator(".composer__textarea").fill(opinion);
   await page.locator(".composer__send-btn").click();
 
-  await expect(page.getByText("审核意见已提交到工作流待办", { exact: true })).toBeVisible();
+  await expect(page.getByText("审核意见已提交到团队协作待办", { exact: true })).toBeVisible();
   await refreshWorkflowPanel(page);
   await expect(panel.getByText("执行完成，待验收")).toBeVisible();
   // mock 只断言请求原文：意见是否真的剥离并随审批下传由解析器/store 单测负责。
@@ -440,14 +440,14 @@ test("存在多个待补充待办时内联控件保留，不被会话框接管",
   await expect(panel.getByText("请在下方会话框")).toHaveCount(0);
 });
 
-test("会话列表行显示活跃工作流标签，且不复用工作流面板词表", async ({ page }) => {
+test("会话列表行显示活跃团队协作标签，且不复用团队协作面板词表", async ({ page }) => {
   await setup(page);
-  const row = page.locator(".thread-list__item").filter({ hasText: "工作流会话" }).first();
+  const row = page.locator(".thread-list__item").filter({ hasText: "团队协作会话" }).first();
   const badge = row.locator(".thread-list__status-badge");
   await expect(badge).toHaveText("待确认");
   await expect(badge).toHaveClass(/thread-list__status-badge--info/);
 
-  // 同一会话的工作流面板在该状态下用的是「待审核」，列表行必须是列表自己的词汇
+  // 同一会话的团队协作面板在该状态下用的是「待审核」，列表行必须是列表自己的词汇
   const panel = page.locator(".chat-workflow");
   await panel.getByRole("button", { name: "确认使用并启动" }).click();
   await expect(panel).toContainText("待审核");
@@ -638,7 +638,7 @@ test("主会话从角色消息查看返工结果、过程和成果", async ({ pa
         } },
       } };
     });
-    return route.fulfill({ json: { ok: true, events, thread: { ...scope, id: threadId, title: "工作流会话",
+    return route.fulfill({ json: { ok: true, events, thread: { ...scope, id: threadId, title: "团队协作会话",
       sessionId: null, threadType: "chat", createdAt: scope.ts, updatedAt: scope.ts } } });
   });
   let processReads = 0;
@@ -764,7 +764,7 @@ test("过程块折叠时不渲染条目，展开后才加载", async ({ page }) 
     await route.fulfill({
       json: {
         ok: true,
-        thread: { id: threadId, title: "工作流会话", workspaceId: "workspace_chat_core_e2e", engine: "codex", sessionId: null, threadType: "chat", createdAt: ts, updatedAt: ts },
+        thread: { id: threadId, title: "团队协作会话", workspaceId: "workspace_chat_core_e2e", engine: "codex", sessionId: null, threadType: "chat", createdAt: ts, updatedAt: ts },
         events: [
           event("item.userMessage.created", { itemId: "user-1", text: "跑两条命令" }),
           event("item.tool.started", { itemId: "tool-1", toolName: "commandExecution", input: "git status" }),

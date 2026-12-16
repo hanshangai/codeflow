@@ -851,7 +851,7 @@ test('Attempt和代码归因结构化引用重算原有摘要规则，投递保�
   assert.equal(outbox.status, 'failed'); assert.equal(outbox.available_at, Number.MAX_SAFE_INTEGER); assert.equal(outbox.association_expires_at, 0);
 });
 
-test('工作流本机执行范围随 workspace ID 改写，共享执行范围保持原值', async t => {
+test('团队协作本机执行范围随 workspace ID 改写，共享执行范围保持原值', async t => {
   const f = fixture(t), { discoverLegacyClientMigration, migrateLegacyClientMigration } = await service();
   orchestrationHistory(f.db);
   const localScope = { scopeType: 'local_workspace', scopeId: 'old-client:one' };
@@ -940,7 +940,7 @@ test('旧 Web 需求缺少 workspaceScope 时迁移补齐本机范围', async t 
   assert.equal(new OrchInstanceRepo(work, listStates, summaries).listByWorkspace(targetId, { strictScope: true }).some(row => row.id === 'instance'), true);
 });
 
-test('严格工作流归属验收在发布前拒绝无法映射的本机范围', async t => {
+test('严格团队协作归属验收在发布前拒绝无法映射的本机范围', async t => {
   const f = fixture(t), { discoverLegacyClientMigration, migrateLegacyClientMigration } = await service();
   orchestrationHistory(f.db);
   f.db.prepare("UPDATE orch_instances SET runtime_config_json=? WHERE id='instance'")
@@ -1018,7 +1018,7 @@ for (const layout of ['legacy', 'current', 'both', 'late-resume']) test(`已完�
   assert.deepEqual(JSON.parse(fs.readFileSync(backupFile, 'utf8')), backup, '卸载凭据清理需识别并保留无凭据修复备份');
 });
 
-test('当前目录分库保留工作流历史，发布中断后可按原日志续迁', async t => {
+test('当前目录分库保留团队协作历史，发布中断后可按原日志续迁', async t => {
   const f = fixture(t), { discoverLegacyClientMigration, migrateLegacyClientMigration } = await service();
   const workspaceDb = path.join(f.workspacePath, '.codeflowai', 'workspace.db');
   fs.mkdirSync(path.dirname(workspaceDb));
@@ -1504,11 +1504,11 @@ for (const storage of ['main', 'wal'] as const) {
 }
 
 for (const persisted of [false, true]) {
-  test(`评审修复：启动中的工作流卡片沿仓储恢复为可操作状态（实例${persisted ? '已保存' : '未保存'}）`, async t => {
+  test(`评审修复：启动中的团队协作卡片沿仓储恢复为可操作状态（实例${persisted ? '已保存' : '未保存'}）`, async t => {
     const f = fixture(t), { discoverLegacyClientMigration, migrateLegacyClientMigration } = await service(); history(f.db);
     const task: ChatWorkflowTask = { id: 'task', workspaceId: 'old-client:one', threadId: 'thread', sourceTurnId: 'turn', initiatorUserId: 'owner',
-      version: 1, state: 'starting', title: '中断工作流', goal: '保留卡片', context: '', acceptanceCriteria: ['人工恢复'], rationale: '',
-      workflow: { id: 'workflow', workspaceId: 'old-client:one', name: '工作流', description: '', family: 'feature-dev', version: 1, nodes: [], edges: [] },
+      version: 1, state: 'starting', title: '中断团队协作', goal: '保留卡片', context: '', acceptanceCriteria: ['人工恢复'], rationale: '',
+      workflow: { id: 'workflow', workspaceId: 'old-client:one', name: '团队协作', description: '', family: 'feature-dev', version: 1, nodes: [], edges: [] },
       assetHash: 'asset-hash', proposalId: 'proposal', intakeId: null, instanceId: null,
       acceptedResultVersion: null, acceptedBy: null, acceptedAt: null, rework: null, createdAt: 1, updatedAt: 2 };
     new ChatWorkflowRepo(f.db).create(task);
@@ -1540,7 +1540,7 @@ for (const mode of ['relative', 'absolute', 'staging', 'hash', 'traversal', 'lin
     const f = fixture(t), { discoverLegacyClientMigration, migrateLegacyClientMigration } = await service(); orchestrationHistory(f.db);
     const outside = path.join(f.root, 'outside'), documents = path.join(f.workspacePath, 'codeflow-docs');
     fs.mkdirSync(outside); fs.mkdirSync(documents);
-    const content = Buffer.from('工作流交付内容'), filename = path.join(documents, 'result.md');
+    const content = Buffer.from('团队协作交付内容'), filename = path.join(documents, 'result.md');
     fs.writeFileSync(filename, mode === 'hash' ? 'changed' : content);
     fs.writeFileSync(path.join(outside, 'result.md'), content);
     if (mode === 'link') fs.symlinkSync(outside, path.join(f.workspacePath, 'linked'), 'junction');
@@ -2094,7 +2094,7 @@ for (const collision of ['workspace-db', 'retained-raw'] as const) test(`缺目�
   assert.equal(fs.existsSync(path.join(f.dataDir, 'codeflowai.db')), false);
 });
 
-test('完成态启动跳过发现，旧scope工作流会阻断相关会话读取', { timeout: 40_000 }, async t => {
+test('完成态启动跳过发现，旧scope团队协作会阻断相关会话读取', { timeout: 40_000 }, async t => {
   const f = fixture(t, initializeLegacy83); history(f.db);
   fs.writeFileSync(path.join(f.sourceDir, 'codeflowai.db'), 'unowned default fixture');
   const legacyScope = { scopeType: 'local_workspace', scopeId: `${clientId}:one` };

@@ -7,15 +7,15 @@ type Context = Pick<ApiHandlerContext, "workspaces" | "db" | "sessions"> & {
 
 /**
  * 工作区执行策略：代码目录不是全局互斥锁。
- * 普通会话、多个工作流以及工作流节点会话可以并行运行；需要隔离文件
- * 变更时由工作流/会话显式选择 worktree。这里保留旧入口，确保工作区
+ * 普通会话、多个团队协作以及团队协作节点会话可以并行运行；需要隔离文件
+ * 变更时由团队协作/会话显式选择 worktree。这里保留旧入口，确保工作区
  * 不存在时尽早失败，并兼容旧的启动、续跑和等待调用。
  */
 function assertWorkspaceAvailable(ctx: Context, workspaceId: string): void {
   if (!ctx.workspaces.get(workspaceId as WorkspaceId)) throw new Error("工作区目录不可用");
 }
 
-/** 普通会话和工作流之间不再互相占用目录锁。 */
+/** 普通会话和团队协作之间不再互相占用目录锁。 */
 export function reserveChatWorkflowDirectory(ctx: Context, workspaceId: string, _threadId: string, _readOnly: boolean): () => void {
   assertWorkspaceAvailable(ctx, workspaceId);
   return () => {};
@@ -26,7 +26,7 @@ export function assertChatDirectoryAvailable(ctx: Context, workspaceId: string, 
   assertWorkspaceAvailable(ctx, workspaceId);
 }
 
-/** 工作流启动/恢复前允许与其他会话、工作流并行，仅校验工作区存在。 */
+/** 团队协作启动/恢复前允许与其他会话、团队协作并行，仅校验工作区存在。 */
 export function assertChatWorkflowDirectoryAvailable(
   ctx: Context,
   workspaceId: string,

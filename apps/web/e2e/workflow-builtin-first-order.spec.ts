@@ -243,7 +243,7 @@ async function mockWebSession(page: Page): Promise<void> {
   });
 }
 
-/** 进入资产库的工作流页签并等待左侧流程列表就绪。 */
+/** 进入资产库的团队协作页签并等待左侧流程列表就绪。 */
 async function openWorkflowAssets(page: Page): Promise<void> {
   await mockAssetsApi(page);
   await mockWebSession(page);
@@ -266,7 +266,7 @@ async function exportBundleWorkflowNames(page: Page): Promise<string[]> {
   );
 }
 
-test.describe("工作流列表内置流程排最前", () => {
+test.describe("团队协作列表内置流程排最前", () => {
   test.beforeEach(async ({ page }) => {
     await page.setViewportSize(VIEWPORT);
   });

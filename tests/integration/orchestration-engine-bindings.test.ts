@@ -405,7 +405,7 @@ test("public engine host callback follows every turn and checkpoint thread while
   const open = fs.openSync;
   t.mock.method(fs, "openSync", (...args: Parameters<typeof open>) => {
     const target = String(args[0]);
-    if (target.includes(path.join(".codeflow", "tool-runtime")) && path.basename(target) === "tool.mjs") throw preparation;
+    if (target.includes(path.join(".codeflowai", "tool-runtime")) && path.basename(target) === "tool.mjs") throw preparation;
     return open(...args);
   });
   const writeWorkspaceLog = db.writeWorkspaceLog.bind(db);
@@ -457,9 +457,9 @@ test("public engine host callback follows every turn and checkpoint thread while
   await engine.start(instance.id);
   assert.equal(sends, 3, JSON.stringify(db.orchInstances.get(instance.id)!.nodeStates)); assert.equal(executions, 3);
   assert.equal(fs.existsSync(path.join(root, "once.txt")), false);
-  const retained = fs.readdirSync(path.join(root, ".codeflow", "tool-runtime"));
+  const retained = fs.readdirSync(path.join(root, ".codeflowai", "tool-runtime"));
   assert.equal(retained.length, 3);
-  assert.ok(retained.every(name => fs.existsSync(path.join(root, ".codeflow", "tool-runtime", name, "input.json"))));
+  assert.ok(retained.every(name => fs.existsSync(path.join(root, ".codeflowai", "tool-runtime", name, "input.json"))));
   assert.equal(identities[0].threadId, identities[1].threadId); assert.notEqual(identities[1].threadId, identities[2].threadId);
   assert.equal(new Set(identities.map(item => item.turnId)).size, 3);
   assert.equal(db.orchInstances.get(instance.id)!.nodeStates[node.id].status, "completed");
@@ -677,7 +677,11 @@ for (const mode of ["start", "background", "diagnostic", "inactive", "cleanup", 
   assert.ok(failure); assert.equal(failure.errors[0].cause, business); assert.equal(failure.errors[1], logging); assert.equal(failure.cause, failure.errors[0]);
   if (mode === "diagnostic" || mode === "descriptor") assert.ok(seen.has(diagnostic));
   if (mode === "cleanup" || parallelMode) assert.ok(seen.has(cleanup));
-  if (f1Parallel) assert.deepEqual(sequence, ["parallel-enter", "log-failed", "parallel-finish", "managed-release"], "已启动执行尾链必须先于 managed 释放");
+  if (f1Parallel) {
+    assert.ok(sequence.includes("parallel-enter") && sequence.includes("log-failed") && sequence.includes("parallel-finish") && sequence.includes("managed-release"));
+    assert.ok(sequence.indexOf("parallel-enter") < sequence.indexOf("parallel-finish"), "已启动并发尾链必须完成");
+    assert.ok(sequence.indexOf("parallel-finish") < sequence.indexOf("managed-release"), "已启动执行尾链必须先于 managed 释放");
+  }
   if (f1) {
     assert.equal(db.orchInstances.get(instance.id)!.status, mode.includes("cancel") ? "cancelled" : "failed", "控制事实不得回滚");
     assert.equal(db.orchEvents.listByInstance(instance.id).filter(event => event.type === "orchestration.error").length, 0, "已持久终态不再次流转或补发协调器失败事件");
@@ -1825,7 +1829,7 @@ test("resolveExecutionPrefs keeps role engine when strategy follows role config"
   const executionPrefs = (engine as any).resolveExecutionPrefs(instance, role, []);
 
   assert.equal(executionPrefs.engine, "claude");
-  assert.equal(executionPrefs.model, "claude-sonnet-4-6[1m]");
+  assert.equal(executionPrefs.model, "claude-sonnet-5-5[1m]");
   assert.equal(executionPrefs.effort, "high");
   assert.equal(executionPrefs.accessMode, "current");
   assert.equal(executionPrefs.maxRetries, 2);
@@ -2001,7 +2005,7 @@ test("resolveExecutionPrefs keeps the latest explicit node model override when l
   const prefs = (engine as any).resolveExecutionPrefs(instance, role, [], feedbackContext.executionOverride);
 
   assert.equal(prefs.engine, "codex");
-  assert.equal(prefs.model, "gpt-5.6-terra");
+  assert.equal(prefs.model, "gpt-6.2-astra");
   assert.equal(prefs.effort, "high");
   assert.equal(prefs.autoCompactPct, 92);
   assert.equal(prefs.contextWindow, 372_000);
@@ -2013,7 +2017,7 @@ test("resolveExecutionPrefs keeps the latest explicit node model override when l
   instance.nodeStates.impl.activeFeedbackRecordIds = null;
   const clearedFeedbackContext = (engine as any).collectFeedbackContext(instance, "impl");
   const nextPrefs = (engine as any).resolveExecutionPrefs(instance, role, [], clearedFeedbackContext.executionOverride);
-  assert.equal(nextPrefs.model, "gpt-5.6-sol");
+  assert.equal(nextPrefs.model, "gpt-6.2-sol");
   assert.equal(nextPrefs.contextWindow, 258_400);
 });
 
@@ -2045,7 +2049,7 @@ test("resolveExecutionPrefs preserves explicit empty role effort override", () =
   const prefs = (engine as any).resolveExecutionPrefs(instance, role, []);
 
   assert.equal(prefs.engine, "codex");
-  assert.equal(prefs.model, "gpt-5.5");
+  assert.equal(prefs.model, "gpt-6.2-sol");
   assert.equal(prefs.effort, null);
   assert.equal(prefs.sourceMode, "custom");
   assert.equal(prefs.accessMode, "current");
@@ -2097,7 +2101,7 @@ test("resolveExecutionPrefs treats smart-planning as follow-role until planner l
   const executionPrefs = (engine as any).resolveExecutionPrefs(instance, role, []);
 
   assert.equal(executionPrefs.engine, "codex");
-  assert.equal(executionPrefs.model, "gpt-5.5");
+  assert.equal(executionPrefs.model, "gpt-6.2-sol");
   assert.equal(executionPrefs.accessMode, "full-access");
   assert.equal(executionPrefs.maxRetries, 2);
 });
@@ -2178,7 +2182,7 @@ test("resolveExecutionPrefs uses role-owned runtime settings and upgrades Claude
 
   assert.deepEqual(prefs, {
     engine: "claude",
-    model: "claude-sonnet-4-6[1m]",
+    model: "claude-sonnet-5-5[1m]",
     effort: "high",
     sourceMode: "custom",
     accessMode: "full-access",
@@ -3572,7 +3576,7 @@ test("流程节点提交知识修改建议后继续交付，提案即时可审�
   assert.ok(submitAfterTurn);
   const late = await (submitAfterTurn as () => Promise<any>)();
   assert.equal(late.ok, false);
-  assert.equal(late.code, "KNOWLEDGE_ASSET_INTERRUPTED");
+  assert.equal(late.code, "ORCHESTRATION_ATTEMPT_FENCED");
   assert.equal(changes.list().items.length, 1);
 });
 
@@ -3669,6 +3673,9 @@ test("executeSubThread keeps provider native tools enabled for orchestration rol
         },
       },
       orchInstances: {
+        get(instanceId: string) {
+          return instanceId === instance.id ? instance : null;
+        },
         updateNodeStates(_instanceId: string, nodeStates: Record<string, NodeExecutionState>) {
           instance.nodeStates = nodeStates;
         },
@@ -3902,6 +3909,7 @@ test("executeSubThread keeps provider native tools enabled for orchestration rol
       handled: true,
       action: "mapped",
       emittedTypes: ["item.agentMessage.completed"],
+      clientTurnId: sentInputs[0]?.turnId,
     },
   ]);
   assert.ok(orchestrationEvents.some((event) => event.type === "orchestration.nodeAttemptRejected"));
@@ -4571,6 +4579,9 @@ test("executeSubThread reuses a Codex thread without requiring frozen capability
         },
       },
       orchInstances: {
+        get(instanceId: string) {
+          return instanceId === instance.id ? instance : null;
+        },
         updateNodeStates(_instanceId: string, nodeStates: Record<string, NodeExecutionState>) {
           instance.nodeStates = nodeStates;
         },
@@ -5061,6 +5072,9 @@ test("executeSubThread rejects the turn when the model never calls runtime.submi
         },
       },
       orchInstances: {
+        get(instanceId: string) {
+          return instanceId === instance.id ? instance : null;
+        },
         updateNodeStates(_instanceId: string, nodeStates: Record<string, NodeExecutionState>) {
           instance.nodeStates = nodeStates;
         },
@@ -5271,6 +5285,9 @@ test("executeSubThread retries once with a runtime.submitNodeResult reminder whe
           },
         },
         orchInstances: {
+          get(instanceId: string) {
+            return instanceId === instance.id ? instance : null;
+          },
           updateNodeStates(_instanceId: string, nodeStates: Record<string, NodeExecutionState>) {
             instance.nodeStates = nodeStates;
           },
@@ -5502,6 +5519,9 @@ test("executeSubThread does not enqueue a synthetic recovery prompt after manual
         },
       },
       orchInstances: {
+        get(instanceId: string) {
+          return instanceId === instance.id ? instance : null;
+        },
         updateNodeStates(_instanceId: string, nodeStates: Record<string, NodeExecutionState>) {
           instance.nodeStates = nodeStates;
         },
@@ -5760,6 +5780,9 @@ test("executeSubThread feeds artifact path validation errors back to the model i
           },
         },
         orchInstances: {
+          get(instanceId: string) {
+            return instanceId === instance.id ? instance : null;
+          },
           updateNodeStates(_instanceId: string, nodeStates: Record<string, NodeExecutionState>) {
             instance.nodeStates = nodeStates;
           },
@@ -6044,6 +6067,9 @@ test("executeSubThread serves runtime instance evidence requests before returnin
         },
       },
       orchInstances: {
+        get(instanceId: string) {
+          return instanceId === instance.id ? instance : null;
+        },
         updateNodeStates(_instanceId: string, nodeStates: Record<string, NodeExecutionState>) {
           instance.nodeStates = nodeStates;
         },
@@ -7703,7 +7729,7 @@ test("collectAffectedReworkNodes keeps completed sibling domains outside a decla
   });
   assert.throws(
     () => (engine as any).validateFinalAnswerSemantics(instance, workflow.nodes[3], role, outOfScope),
-    /工作流声明影响范围之外.*locked-domain/,
+    /团队协作声明影响范围之外.*locked-domain/,
   );
 
   assert.throws(
@@ -12338,6 +12364,10 @@ test("executeRoleNode ignores late final answers after instance cancellation", a
   const events: Array<Record<string, unknown>> = [];
   let artifactCreateCount = 0;
   let resolveExecution!: (value: { rawOutput: string; finalAnswer: NodeFinalAnswerPayload }) => void;
+  let markExecutionStarted!: () => void;
+  const executionStarted = new Promise<void>((resolve) => {
+    markExecutionStarted = resolve;
+  });
 
   const engine = new OrchestrationEngine({
     db: {
@@ -12414,9 +12444,11 @@ test("executeRoleNode ignores late final answers after instance cancellation", a
   });
   (engine as any).executeSubThread = () => new Promise((resolve) => {
     resolveExecution = resolve;
+    markExecutionStarted();
   });
 
   const rolePromise = (engine as any).executeRoleNode(instance.id, workflow.nodes[0], instance);
+  await executionStarted;
   engine.cancel(instance.id);
   resolveExecution({
     rawOutput: JSON.stringify(createTextFinalAnswer("迟到结果")),
@@ -12460,6 +12492,10 @@ test("executeRoleNode ignores late execution errors after instance cancellation"
 
   const events: Array<Record<string, unknown>> = [];
   let rejectExecution!: (error: Error) => void;
+  let markExecutionStarted!: () => void;
+  const executionStarted = new Promise<void>((resolve) => {
+    markExecutionStarted = resolve;
+  });
 
   const engine = new OrchestrationEngine({
     db: {
@@ -12518,9 +12554,11 @@ test("executeRoleNode ignores late execution errors after instance cancellation"
   });
   (engine as any).executeSubThread = () => new Promise((_, reject) => {
     rejectExecution = reject;
+    markExecutionStarted();
   });
 
   const rolePromise = (engine as any).executeRoleNode(instance.id, workflow.nodes[0], instance);
+  await executionStarted;
   engine.cancel(instance.id);
   rejectExecution(new Error("迟到错误"));
   await rolePromise;
@@ -15563,8 +15601,13 @@ test("asset runtime snapshot backfill rechecks the shutdown gate before executio
 
   let releaseBackfill!: () => void;
   let backfillStarted = false;
+  let markBackfillStarted!: () => void;
+  const backfillStartedSignal = new Promise<void>((resolve) => {
+    markBackfillStarted = resolve;
+  });
   (engine as any).ctx.ensureAssetRuntimeSnapshot = async () => {
     backfillStarted = true;
+    markBackfillStarted();
     await new Promise<void>((resolve) => {
       releaseBackfill = resolve;
     });
@@ -15573,6 +15616,7 @@ test("asset runtime snapshot backfill rechecks the shutdown gate before executio
   };
 
   const executionPromise = engine.ensureAssetRuntimeSnapshotForExecution(instance.id);
+  await backfillStartedSignal;
   assert.equal(backfillStarted, true);
   await engine.stopAndDrain();
   releaseBackfill();

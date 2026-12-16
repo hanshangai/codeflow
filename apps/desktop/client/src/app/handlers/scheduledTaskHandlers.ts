@@ -55,7 +55,7 @@ export async function handleAccountScheduledTaskConfigRequest(ctx: ApiHandlerCon
     const failureMessage = action === "runs" ? "账号任务历史读取失败，请查看诊断" : action === "runNow" ? "账号任务运行失败，请查看诊断" : "账号任务配置操作失败，请重新同步";
     ctx.send({ t: "api.res", id: req.id, status: conflict ? 409 : 500,
       body: { ok: false, code: conflict ? "CONFLICT" : "CLIENT_ERROR",
-        message: rebind ? "原工作流已退役，任务已暂停，请重新绑定工作流" : conflict ? "任务已变化，请刷新后重试" : failureMessage } });
+        message: rebind ? "原团队协作已退役，任务已暂停，请重新绑定团队协作" : conflict ? "任务已变化，请刷新后重试" : failureMessage } });
     // 诊断和失败响应均完成后才标记；投递失败仍阻止退出排空成功。
     if (cause instanceof Error) Object.assign(cause, { scheduledTaskFailureLogged: true });
   }
@@ -120,7 +120,7 @@ export async function handleLocalScheduledTaskRequest(ctx: ApiHandlerContext, re
       }
       task = existing;
       if ((action === "runNow" || action === "setEnabled" && input.enabled === true) && requiresScheduledWorkflowRebind(existing)) {
-        throw new LocalTaskRequestError(409, "SCHEDULED_TASK_WORKFLOW_REBIND_REQUIRED", "payload.workflowId", "原工作流已退役，请重新绑定工作流");
+        throw new LocalTaskRequestError(409, "SCHEDULED_TASK_WORKFLOW_REBIND_REQUIRED", "payload.workflowId", "原团队协作已退役，请重新绑定团队协作");
       }
       if (action === "runNow") {
         if (!ctx.scheduledTaskScheduler) throw new LocalTaskRequestError(503, "SCHEDULED_TASK_SCHEDULER_UNAVAILABLE", "scheduler", "定时任务调度器未启动");
@@ -172,7 +172,7 @@ function prepareLocalConfig(ctx: ApiHandlerContext, input: Record<string, unknow
   const editable = Object.fromEntries(EDITABLE_FIELDS.map(field => [field, field === "payload" ? payload : input[field]]));
   const config = { ...editable, id, clientId: ctx.clientId, deviceId: ctx.deviceId!, source: "local", workspaceScope } as LocalScheduledTaskConfigInput;
   if (requiresScheduledWorkflowRebind(config)) {
-    throw new LocalTaskRequestError(409, "SCHEDULED_TASK_WORKFLOW_REBIND_REQUIRED", "payload.workflowId", "原工作流已退役，请重新绑定工作流");
+    throw new LocalTaskRequestError(409, "SCHEDULED_TASK_WORKFLOW_REBIND_REQUIRED", "payload.workflowId", "原团队协作已退役，请重新绑定团队协作");
   }
   return config;
 }

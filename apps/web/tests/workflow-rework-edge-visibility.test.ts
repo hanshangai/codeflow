@@ -87,7 +87,7 @@ test("缺省显示；任一画布切换后同流程画布立即同步，且存�
   assert.equal(environment.stored.get(key()), "1");
 });
 
-test("切换工作流和工作区立即读取对应偏好，不把原流程设置写到新流程", () => {
+test("切换团队协作和工作区立即读取对应偏好，不把原流程设置写到新流程", () => {
   environment.stored.set(key("ws-a", "tdd"), "0");
   environment.stored.set(key("ws-b", "loop"), "0");
   const workspaceId = ref("ws-a");
@@ -120,7 +120,7 @@ test("跨页签更新读取最新存储，迟到事件、其他流程、删除�
   assert.equal(graph.showReworkEdges.value, true);
 });
 
-test("异步到达工作流定义时读取隐藏设置，无定义时不写存储", () => {
+test("异步到达团队协作定义时读取隐藏设置，无定义时不写存储", () => {
   environment.stored.set(key(), "0");
   const workflowId = ref("");
   const graph = bindPreference(ref("ws-a"), workflowId);

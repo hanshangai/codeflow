@@ -1475,7 +1475,7 @@ function deleteThreadAuxiliaryRecords(
         ].join("\n"),
       ).run(workspaceId, idsJson);
     }
-    // 工作流表未声明 thread 外键；删除会话时显式清理，避免工作流事实脱离会话继续占用资源。
+    // 团队协作表未声明 thread 外键；删除会话时显式清理，避免团队协作事实脱离会话继续占用资源。
     ctx.db.db.prepare(
       "DELETE FROM chat_workflow_actions WHERE task_id IN (SELECT id FROM chat_workflow_tasks WHERE thread_id IN (SELECT CAST(value AS TEXT) FROM json_each(?)))",
     ).run(idsJson);
@@ -1525,7 +1525,7 @@ function threadDeletionBlockedError(threadId: ThreadId, blockedReason: ThreadDel
   const details = blockedReason === "running_turn"
     ? { code: "thread_cleanup_thread_running", message: `运行中的会话不能清理：${threadId}` }
     : blockedReason === "active_orchestration"
-      ? { code: "thread_cleanup_active_orchestration", message: "当前会话有运行中的工作流，请先终止会话工作流后再删除。" }
+      ? { code: "thread_cleanup_active_orchestration", message: "当前会话有运行中的团队协作，请先终止会话团队协作后再删除。" }
       : { code: "thread_cleanup_active_asset_job", message: `活跃资产任务使用中的会话不能清理：${threadId}` };
   return Object.assign(new Error(details.message), {
     code: details.code,

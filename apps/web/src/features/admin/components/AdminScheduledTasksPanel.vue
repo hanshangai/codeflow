@@ -279,7 +279,7 @@ onUnmounted(() => {
   deleteConfirmation?.destroy();
 });
 
-// 只有工作流表单读取流程；脚本编辑回填固定工作区不触发无关读取。
+// 只有团队协作表单读取流程；脚本编辑回填固定工作区不触发无关读取。
 watch([() => form.workflowWorkspaceId, () => form.taskType], () => {
   if (form.taskType !== "workflow") return;
   if (isOnDevice.value) {
@@ -365,7 +365,7 @@ async function loadTasks(sync = false, silent = false): Promise<void> {
   }
 }
 
-/** 读取目标设备本地工作区和工作流资产。 */
+/** 读取目标设备本地工作区和团队协作资产。 */
 async function loadAssets(): Promise<void> {
   if (!props.active) return;
   const owner = isLocal.value ? null : captureTaskSession();
@@ -515,13 +515,13 @@ function resetDeviceAssetFields(): void {
   assets.value = null;
 }
 
-/** 重置工作流状态策略为默认预设，避免从脚本切回工作流时沿用无效状态。 */
+/** 重置团队协作状态策略为默认预设，避免从脚本切回团队协作时沿用无效状态。 */
 function resetWorkflowSkipPresetToDefault(): void {
   form.workflowSkipPreset = "default";
   form.workflowSkipStatuses = [...SCHEDULED_TASK_WORKFLOW_DEFAULT_SKIP_STATUSES];
 }
 
-/** 资产已加载后校验工作流仍属于当前工作区。 */
+/** 资产已加载后校验团队协作仍属于当前工作区。 */
 function ensureWorkflowSelectionValid(): void {
   if (!assets.value || !form.workflowId) return;
   const matched = assets.value.workflows.some((workflow) =>
@@ -626,10 +626,10 @@ function buildSaveBody() {
   };
 }
 
-/** 构造工作流任务 payload。 */
+/** 构造团队协作任务 payload。 */
 function buildWorkflowPayload(): ScheduledTaskWorkflowPayload {
   if (!form.workflowWorkspaceId || !form.workflowId) {
-    throw new Error("请选择工作区和工作流");
+    throw new Error("请选择工作区和团队协作");
   }
   return {
     ...(editingTask.value?.taskType === "workflow" ? editingTask.value.payload as ScheduledTaskWorkflowPayload : {
@@ -911,7 +911,7 @@ function formatDurationMs(value: number | null | undefined): string {
 
 /** 格式化任务类型。 */
 function formatTaskType(value: ScheduledTaskType): string {
-  return value === "workflow" ? "工作流" : "脚本";
+  return value === "workflow" ? "团队协作" : "脚本";
 }
 
 /** 格式化运行状态。 */
@@ -927,7 +927,7 @@ function formatStatus(value: string | null | undefined): string {
   return value ? (map[value] ?? value) : "-";
 }
 
-/** 按预设更新工作流状态策略。 */
+/** 按预设更新团队协作状态策略。 */
 function applyWorkflowSkipPreset(preset: WorkflowSkipPreset): void {
   if (preset === "default") {
     form.workflowSkipStatuses = [...SCHEDULED_TASK_WORKFLOW_DEFAULT_SKIP_STATUSES];
@@ -960,7 +960,7 @@ function sameStatuses(left: OrchestrationStatus[], right: OrchestrationStatus[])
   return right.every((status) => values.has(status));
 }
 
-/** 列表中展示工作流策略摘要。 */
+/** 列表中展示团队协作策略摘要。 */
 function workflowPolicySummary(task: Task): string | null {
   if (task.taskType !== "workflow") return null;
   const payload = task.payload as ScheduledTaskWorkflowPayload;
@@ -1002,7 +1002,7 @@ function workflowStatusLabel(status: OrchestrationStatus): string {
             <div class="scheduled-tasks__guide-body" :style="{ maxHeight: '60vh', overflow: 'auto' }">
               <p><strong>任务类型</strong></p>
               <ul>
-                <li>工作流：按 Cron 在本机启动一个编排实例；</li>
+                <li>团队协作：按 Cron 在本机启动一个编排实例；</li>
                 <li>脚本：按 Cron 在本机执行 Shell 命令（PowerShell / CMD / Bash / sh）。</li>
               </ul>
               <p><strong>调度设置</strong></p>
@@ -1082,7 +1082,7 @@ function workflowStatusLabel(status: OrchestrationStatus): string {
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'name'">
           <div class="scheduled-tasks__name" :title="record.name">{{ record.name }}</div>
-          <div v-if="record.requiresWorkflowRebind" class="scheduled-tasks__sub">原工作流已退役，请编辑任务并重新绑定</div>
+          <div v-if="record.requiresWorkflowRebind" class="scheduled-tasks__sub">原团队协作已退役，请编辑任务并重新绑定</div>
           <div v-if="!isOnDevice" class="scheduled-tasks__sub" :title="record.clientNameSnapshot || record.clientId">{{ record.clientNameSnapshot || record.clientId }}</div>
           <div v-if="isDesktopAccount && record.pending" class="scheduled-tasks__sub">等待同步</div>
           <div v-if="isDesktopAccount && record.stopIntent" class="scheduled-tasks__sub">{{ record.stopIntent === 'deleted' ? '已停止，等待删除' : '已停止' }}</div>
@@ -1206,7 +1206,7 @@ function workflowStatusLabel(status: OrchestrationStatus): string {
             <a-row :gutter="12">
               <a-col :xs="24" :sm="16">
                 <a-form-item label="任务类型">
-                  <a-segmented v-model:value="form.taskType" :options="[{ label: '工作流', value: 'workflow', disabled: workspaceEditing && !boundWorkspace }, { label: '脚本', value: 'script' }]" />
+                  <a-segmented v-model:value="form.taskType" :options="[{ label: '团队协作', value: 'workflow', disabled: workspaceEditing && !boundWorkspace }, { label: '脚本', value: 'script' }]" />
                 </a-form-item>
               </a-col>
               <a-col :xs="24" :sm="8">
@@ -1257,12 +1257,12 @@ function workflowStatusLabel(status: OrchestrationStatus): string {
                   </a-form-item>
                 </a-col>
                 <a-col :xs="24" :sm="12">
-                  <a-form-item label="工作流">
+                  <a-form-item label="团队协作">
                     <a-select
                       v-model:value="form.workflowId"
                       :loading="assetsLoading"
                       :options="workflowOptions"
-                      placeholder="选择工作流"
+                      placeholder="选择团队协作"
                     />
                   </a-form-item>
                 </a-col>

@@ -42,7 +42,7 @@ function createFixture() {
     id: "wf-runtime-snapshot" as any,
     workspaceId: WORKSPACE_ID,
     family: "feature-dev",
-    name: "运行快照工作流",
+    name: "运行快照团队协作",
     description: "持久化完整资产图",
     workflowKnowledgeBundleIds: ["kb-runtime" as any],
     nodes: [{
@@ -294,7 +294,7 @@ test("残缺运行定义或依赖图在写入前显式失败", () => {
   }
 });
 
-test("旧实例保持 null 且工作流或来源不一致时零写入", () => {
+test("旧实例保持 null 且团队协作或来源不一致时零写入", () => {
   const harness = createHarness();
   try {
     const fixture = createFixture();
@@ -307,7 +307,7 @@ test("旧实例保持 null 且工作流或来源不一致时零写入", () => {
     assert.equal(harness.repo.get(legacyInstance.id)?.assetRuntimeSnapshot, null);
 
     const before = Number((harness.db.prepare("SELECT COUNT(*) AS count FROM orch_instances").get() as { count: number }).count);
-    fixture.snapshot.workflow.definition.name = "不一致工作流";
+    fixture.snapshot.workflow.definition.name = "不一致团队协作";
     assert.throws(() => createInstance(harness.repo, fixture), /workflowSnapshot 内容不一致/);
     assert.equal(Number((harness.db.prepare("SELECT COUNT(*) AS count FROM orch_instances").get() as { count: number }).count), before);
 

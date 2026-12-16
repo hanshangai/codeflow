@@ -105,7 +105,7 @@ export function createClientDbOrchAssetLegacyRuntimeReader(
 ): LegacyRuntimeReader {
   const strict = options?.requireCompleteDefinitions ? { requireCompleteDefinition: true } : undefined;
   const roles = snapshotLegacyRepo<RoleDefinition, RoleId>(db?.orchRoles, "角色", strict);
-  const workflows = snapshotLegacyRepo<WorkflowDefinition, WorkflowId>(db?.orchWorkflows, "工作流", strict);
+  const workflows = snapshotLegacyRepo<WorkflowDefinition, WorkflowId>(db?.orchWorkflows, "团队协作", strict);
   const knowledgeBundles = snapshotLegacyRepo<KnowledgeBundleDefinition, KnowledgeBundleId>(
     db?.orchKnowledgeBundles,
     "知识包",
@@ -120,7 +120,7 @@ export function createClientDbOrchAssetLegacyRuntimeReader(
     const view = db.forWorkspace(workspaceId);
     return {
       roles: snapshotLegacyRepo(view.orchRoles, "角色", strict),
-      workflows: snapshotLegacyRepo(view.orchWorkflows, "工作流", strict),
+      workflows: snapshotLegacyRepo(view.orchWorkflows, "团队协作", strict),
       knowledgeBundles: snapshotLegacyRepo(view.orchKnowledgeBundles, "知识包", strict),
       toolsets: snapshotLegacyRepo(view.orchToolsets, "工具集", strict),
       skills: snapshotLegacyRepo(view.orchSkills, "Skill", options?.requireCompleteDefinitions ? { requireCompletePackage: true } : undefined),

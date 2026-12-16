@@ -205,7 +205,7 @@ export const ORCHESTRATION_METRIC_DEFINITIONS = {
     metricId: "orchestration.conformance_rate", metricVersion: ORCHESTRATION_METRIC_DEFINITION_VERSION, grain: "node",
     numerator: "严格符合或合法跳过的节点事实数", denominator: "严格符合、合法跳过和流程偏离的已评价节点事实数",
     eligibilityRule: "节点符合性已完成评价，人工覆盖单独展示", timeBasis: "符合性观测时间", requiredFacts: ["conformance_fact"],
-    qualityRule: "事实截断或工作流快照不一致时不可判定", privacyRule: "受范围权限限制", owner: "orchestration",
+    qualityRule: "事实截断或团队协作快照不一致时不可判定", privacyRule: "受范围权限限制", owner: "orchestration",
   },
   modelCallCount: {
     metricId: "orchestration.model_call_count", metricVersion: ORCHESTRATION_METRIC_DEFINITION_VERSION, grain: "trace",

@@ -178,7 +178,7 @@ const sharedThread = computed(() => thread.value as SharedThreadSummary | null);
 const threadReadOnly = computed(() =>
   Boolean(sharedThread.value?.readOnly || sharedThread.value?.sharedContext?.readOnly),
 );
-/** 主动推荐开关与工作流面板同源可见性：仅普通 chat 会话且非助手模式。 */
+/** 主动推荐开关与团队协作面板同源可见性：仅普通 chat 会话且非助手模式。 */
 const chatWorkflowVisible = computed(() => {
   const current = thread.value;
   return Boolean(current && current.threadType === "chat" && !current.threadSubtype && !props.assistantMode);
@@ -219,7 +219,7 @@ const workflowSnapshot = computed(() => chat.chatWorkflowSnapshotByThreadId[Stri
 const superAgentSessionStatus = computed(() => resolveSuperAgentSessionStatus(workflowSnapshot.value));
 const pendingInteractionOwner = "assistant-helper" as const;
 const messageListItems = computed(() => getConversationItemsForMessageList(displayConversation.value, { pendingInteractionOwner }));
-/** 保留主会话中每个任务、节点的最新汇报，并使用工作流快照补齐当前状态和成果。 */
+/** 保留主会话中每个任务、节点的最新汇报，并使用团队协作快照补齐当前状态和成果。 */
 const workflowReports = computed(() => {
   const latest = new Map<string, number>();
   const stageKey = (report: { instanceId: string; nodeId: string }) => JSON.stringify([report.instanceId, report.nodeId]);
@@ -2090,7 +2090,7 @@ defineExpose({ locateMessage, prepareThreadSwitch });
   padding: 24px;
 }
 
-/* 卡片可见性仍由工作流面板管理，避免空提示遮挡卡片或错误反馈。 */
+/* 卡片可见性仍由团队协作面板管理，避免空提示遮挡卡片或错误反馈。 */
 .chat-panel__messages:has(.chat-workflow) > .chat-panel__conversation-empty {
   display: none;
 }

@@ -45,7 +45,7 @@ import {
 } from "./engineEventReducerHelpers.js";
 
 /**
- * thread 级 nodeId → 当前节点名映射，取自会话工作流面板快照（服务端已按当前定义改名）。
+ * thread 级 nodeId → 当前节点名映射，取自会话团队协作面板快照（服务端已按当前定义改名）。
  * 缺该映射时事件文案保留事件里冻结的旧名，不会回退成 nodeId。
  */
 export type OrchestrationNodeLabelMap = ReadonlyMap<string, string>;

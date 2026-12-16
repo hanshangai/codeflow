@@ -331,7 +331,7 @@ test("Codex 进程树回收失败时删除会话中止并保留全部数据", as
   }
 });
 
-test("删除确认后由后台清理会话工作流孤儿记录", async () => {
+test("删除确认后由后台清理会话团队协作孤儿记录", async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "codeflowai-chat-workflow-delete-"));
   const db = openClientDb({ dbPath: path.join(directory, "client.db") });
   const workspaceId = "ws-chat-workflow-delete" as WorkspaceId;
@@ -340,9 +340,9 @@ test("删除确认后由后台清理会话工作流孤儿记录", async () => {
   const sent: any[] = [];
   const tails: Promise<void>[] = [];
   try {
-    db.workspaces.upsert({ id: workspaceId, title: "工作流删除清理", path: directory });
-    db.threads.create({ id: threadId, workspaceId, engine: "codex", title: "工作流删除清理" });
-    runtimeThreads.create({ threadId, workspaceId, engine: "codex", title: "工作流删除清理" });
+    db.workspaces.upsert({ id: workspaceId, title: "团队协作删除清理", path: directory });
+    db.threads.create({ id: threadId, workspaceId, engine: "codex", title: "团队协作删除清理" });
+    runtimeThreads.create({ threadId, workspaceId, engine: "codex", title: "团队协作删除清理" });
     db.db.prepare("INSERT INTO chat_workflow_settings (thread_id, recommendation_enabled) VALUES (?, 1)").run(threadId);
     db.db.prepare("INSERT INTO chat_workflow_tasks (id, workspace_id, thread_id, source_turn_id, state, version, task_json, created_at, updated_at) VALUES (?, ?, ?, ?, 'recommended', 1, '{}', 1, 1)").run("task-delete", workspaceId, threadId, "turn-delete");
     db.db.prepare("INSERT INTO chat_workflow_actions (request_id, task_id, actor_user_id, input_hash, state, created_at, updated_at) VALUES (?, ?, ?, ?, 'completed', 1, 1)").run("action-delete", "task-delete", "owner", "hash");
@@ -379,7 +379,7 @@ test("删除确认后由后台清理会话工作流孤儿记录", async () => {
   }
 });
 
-test("运行中的会话工作流阻止删除并提示先终止工作流", async () => {
+test("运行中的会话团队协作阻止删除并提示先终止团队协作", async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "codeflowai-chat-workflow-delete-blocked-"));
   const db = openClientDb({ dbPath: path.join(directory, "client.db") });
   const workspaceId = "ws-chat-workflow-delete-blocked" as WorkspaceId;
@@ -387,9 +387,9 @@ test("运行中的会话工作流阻止删除并提示先终止工作流", async
   const runtimeThreads = new ThreadStore();
   const sent: any[] = [];
   try {
-    db.workspaces.upsert({ id: workspaceId, title: "运行中工作流删除门禁", path: directory });
-    db.threads.create({ id: threadId, workspaceId, engine: "codex", title: "运行中工作流删除门禁" });
-    runtimeThreads.create({ threadId, workspaceId, engine: "codex", title: "运行中工作流删除门禁" });
+    db.workspaces.upsert({ id: workspaceId, title: "运行中团队协作删除门禁", path: directory });
+    db.threads.create({ id: threadId, workspaceId, engine: "codex", title: "运行中团队协作删除门禁" });
+    runtimeThreads.create({ threadId, workspaceId, engine: "codex", title: "运行中团队协作删除门禁" });
     db.db.prepare(
       "INSERT INTO chat_workflow_tasks (id, workspace_id, thread_id, source_turn_id, state, version, task_json, created_at, updated_at) VALUES (?, ?, ?, ?, 'starting', 1, '{}', 1, 1)",
     ).run("task-delete-blocked", workspaceId, threadId, "turn-delete-blocked");
@@ -412,7 +412,7 @@ test("运行中的会话工作流阻止删除并提示先终止工作流", async
     const response = sent.find((message) => message.t === "api.res");
     assert.equal(response?.status, 409);
     assert.equal(response?.body?.code, "thread_cleanup_active_orchestration");
-    assert.equal(response?.body?.message, "当前会话有运行中的工作流，请先终止会话工作流后再删除。");
+    assert.equal(response?.body?.message, "当前会话有运行中的团队协作，请先终止会话团队协作后再删除。");
     assert.ok(db.threads.get(threadId));
     assert.ok(runtimeThreads.get(threadId));
   } finally {

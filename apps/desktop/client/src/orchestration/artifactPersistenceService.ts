@@ -844,7 +844,7 @@ function materializeAttachmentsForPersistence(
 }
 
 /** 读取工件文件正文；显式 content 原样保留，工作区文本兼容 UTF-8/GB18030。 */
-function resolveEnvelopeFileContentForPersistence(file: { path: string; content?: string | null }, workspacePath: string): string | null {
+export function resolveEnvelopeFileContentForPersistence(file: { path: string; content?: string | null }, workspacePath: string): string | null {
   if (Object.prototype.hasOwnProperty.call(file, "content") && typeof file.content === "string") {
     return file.content;
   }

@@ -85,7 +85,7 @@ function createSnapshot(): OrchestrationAssetRuntimeSnapshot {
     id: "wf-engine-runtime-snapshot" as any,
     workspaceId: WORKSPACE_ID,
     family: "feature-dev" as const,
-    name: "运行图工作流",
+    name: "运行图团队协作",
     description: "验证引擎只读实例快照",
     workflowKnowledgeBundleIds: ["kb-runtime" as any],
     nodes: [{
@@ -255,7 +255,7 @@ test("引擎四类运行依赖只从实例完整图解析", () => {
   assert.equal(knowledge.catalogs[0]?.bundleName, "冻结知识");
 });
 
-test("工作流加载正式项目规格，原文失效必须中止节点上下文构建", t => {
+test("团队协作加载正式项目规格，原文失效必须中止节点上下文构建", t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "orch-project-rules-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.writeFileSync(path.join(root, "rules.md"), "项目已采用约束：使用现有组件。", "utf8");

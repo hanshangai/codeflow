@@ -11,7 +11,7 @@ import { createApiResultError, isCancelledRequestError } from "../src/api/reques
 import { activateWorkspacePersistenceScope, checkWorkspacePersistenceRecovery, getWorkspacePersistenceFailure,
   handleWorkspacePersistenceFailure, rememberWorkspacePersistenceFailure } from "../src/utils/workspacePersistenceFailure.ts";
 
-test("工作流查询后台暂停，空闲降频，升级拒绝停止，普通失败退避", () => {
+test("团队协作查询后台暂停，空闲降频，升级拒绝停止，普通失败退避", () => {
   const input = { visible: true, snapshot: { recommendationEnabled: false, tasks: [] } as ChatWorkflowSnapshot, errorCode: null as string | null, failures: 0 };
   assert.equal(chatWorkflowPollDelay(input), 30_000);
   assert.equal(chatWorkflowPollDelay({ ...input, visible: false }), null);
@@ -22,7 +22,7 @@ test("工作流查询后台暂停，空闲降频，升级拒绝停止，普通�
   }
 });
 
-test("面板取消查询后，迟到的工作流成功响应按取消处理", async () => {
+test("面板取消查询后，迟到的团队协作成功响应按取消处理", async () => {
   const originalFetch = globalThis.fetch;
   const controller = new AbortController();
   let release!: (response: Response) => void;
@@ -123,7 +123,7 @@ function pollingHarness() {
   return { context, client, requests, actions, timers, lifecycle, snapshots, warnings, flushWatchers };
 }
 
-test("工作区持久化失败时停止工作流轮询，宿主健康检查完成后才继续", async t => {
+test("工作区持久化失败时停止团队协作轮询，宿主健康检查完成后才继续", async t => {
   activateWorkspacePersistenceScope("workflow-paused");
   t.after(() => activateWorkspacePersistenceScope("workflow-finished"));
   rememberWorkspacePersistenceFailure({ ok: false, code: "CLIENT_DB_LOCK_TIMEOUT", message: "等待工作区数据库锁超时",
@@ -271,7 +271,7 @@ test("本面板操作后成功刷新同一实例会恢复定时轮询", async ()
   h.lifecycle.unmounted!();
 });
 
-test("操作在页面隐藏时完成，回到前台再读取工作流快照", async () => {
+test("操作在页面隐藏时完成，回到前台再读取团队协作快照", async () => {
   const h = pollingHarness();
   const action = h.context.action({ task: { id: "task", version: 1 } }, "feedback");
   h.lifecycle.mounted!();

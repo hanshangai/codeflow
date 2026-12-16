@@ -87,7 +87,7 @@ function harness(t: test.TestContext) {
   const asset: OrchestrationAssetRuntimeSnapshot = {
     authorityMode: "legacy",
     workflow: { assetId: "workflow-test", assetType: "workflow", source: { authorityMode: "legacy", createdAt: 1, updatedAt: 1 }, definition: {
-      id: "workflow-test" as any, workspaceId, name: "测试工作流", description: "测试", family: "feature-dev", version: 1,
+      id: "workflow-test" as any, workspaceId, name: "测试团队协作", description: "测试", family: "feature-dev", version: 1,
       nodes: [{ id: "start", type: "start", label: "开始", position: { x: 0, y: 0 } }, { id: "dev", type: "role", roleId: "role-test" as any, label: "开发", position: { x: 0, y: 50 } }, { id: "end", type: "end", label: "结束", position: { x: 0, y: 100 } }],
       edges: [{ id: "edge", sourceNodeId: "start", targetNodeId: "dev", dataMappings: [] }, { id: "edge-end", sourceNodeId: "dev", targetNodeId: "end", dataMappings: [] }],
     } } as any,
@@ -132,7 +132,7 @@ test("choosing ordinary chat durably queues the task and wakes the source conver
   assert.equal(result.task.state, "dismissed");
   const items = h.db.threadMessageQueue.listActiveByThread(h.threadId);
   assert.equal(items.length, 1, "dismiss must create a real continuation, not just a notice");
-  assert.match(items[0]!.text, /本次不用工作流/);
+  assert.match(items[0]!.text, /本次不用团队协作/);
   assert.ok(items[0]!.text.includes(rec.task.goal));
   assert.ok(items[0]!.text.includes(rec.task.acceptanceCriteria[0]!));
   assert.equal(items[0]!.sendOptions.forceNewTurn, true);
@@ -419,7 +419,7 @@ test("dismissal reaches the normal provider send after an active turn ends", asy
   assert.equal(providerInputs.length, 1, JSON.stringify({ events: h.sent, queue: h.db.threadMessageQueue.getById(result.task.continuationQueueItemId!) }));
   assert.equal(providerInputs[0].accessMode, "full-access");
   assert.equal(providerInputs[0].planMode, false);
-  assert.match(providerInputs[0].userMessage, /本次不用工作流/);
+  assert.match(providerInputs[0].userMessage, /本次不用团队协作/);
   // Wait for the dispatcher's ACK/finalization and its one deferred empty-queue kick.
   await delay(100);
   const sentItem = h.db.threadMessageQueue.getById(result.task.continuationQueueItemId!);
@@ -488,7 +488,7 @@ test("natural decisions do not approve ambiguous or multiple pending items", t =
   const view = h.recommend();
   let snapshot: ChatWorkflowSnapshot = { recommendationEnabled: true, tasks: [view] };
   assert.equal(resolveChatWorkflowNaturalAction("可以", snapshot), null);
-  assert.equal(resolveChatWorkflowNaturalAction("确认启动工作流", snapshot)?.action, "start");
+  assert.equal(resolveChatWorkflowNaturalAction("确认启动团队协作", snapshot)?.action, "start");
   view.task.state = "linked"; view.status = "waiting-approval";
   view.todos = [{ nodeId: "review", label: "审核", version: "v1", status: "waiting-approval", summary: "结果", question: "是否通过", actions: [{ action: "approve", label: "通过", effect: "推进" }], branches: [] }];
   assert.equal(resolveChatWorkflowNaturalAction("审核通过", snapshot)?.nodeVersion, "v1");
@@ -552,7 +552,7 @@ test("successful feedback no longer leaves a notice in the conversation", async 
     expectedVersion: view.task.version, action: "feedback", nodeId: "solution", nodeVersion: "node-v1",
   };
 
-  // 输入框自然语言提交与工作流面板按钮提交都不应再产生会话事件。
+  // 输入框自然语言提交与团队协作面板按钮提交都不应再产生会话事件。
   await handleChatWorkflowRequest(h.ctx, {
     t: "api.req", id: "feedback-notice", method: "orch.chat.action", path: "/orch/chat/action",
     body: { ...base, requestId: "feedback-notice-action", feedbackAction: "resume_with_input", feedback: opinion },

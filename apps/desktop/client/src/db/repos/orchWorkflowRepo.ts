@@ -10,11 +10,11 @@ import {
 } from "@codeflowai/shared";
 import type { SqliteDb } from "../sqliteTypes.js";
 
-/** 编排工作流仓储：负责 orch_workflows 表的 CRUD。 */
+/** 编排团队协作仓储：负责 orch_workflows 表的 CRUD。 */
 export class OrchWorkflowRepo {
   constructor(private readonly db: SqliteDb) {}
 
-  /** 列出某 workspace 的所有工作流（按 updated_at DESC）。 */
+  /** 列出某 workspace 的所有团队协作（按 updated_at DESC）。 */
   listByWorkspace(workspaceId: WorkspaceId): WorkflowDefinition[] {
     const rows = this.db
       .prepare(
@@ -40,7 +40,7 @@ export class OrchWorkflowRepo {
     return rowToWorkflow(row);
   }
 
-  /** 创建或更新工作流（upsert）。 */
+  /** 创建或更新团队协作（upsert）。 */
   upsert(input: Omit<WorkflowDefinition, "createdAt" | "updatedAt">): WorkflowDefinition {
     return this.db.transaction(() => {
       const now = Date.now();
@@ -77,7 +77,7 @@ export class OrchWorkflowRepo {
     })();
   }
 
-  /** 删除工作流。 */
+  /** 删除团队协作。 */
   delete(id: WorkflowId): void {
     this.db.transaction(() => {
       this.db.prepare("DELETE FROM orch_workflows WHERE id = ?").run(String(id));

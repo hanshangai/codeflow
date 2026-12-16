@@ -57,7 +57,7 @@ onMounted(() => {
       <SecuritySection />
     </div>
 
-    <footer class="landing__footer"><strong>CodeFlow · 规格约束的软件开发工作流平台</strong><div><RouterLink to="/best-practices">最佳实践</RouterLink><RouterLink to="/upgrade">更新日志</RouterLink><RouterLink to="/data-security-commitment">数据安全</RouterLink><RouterLink to="/contact">联系我们</RouterLink><a :href="SOURCE_REPOSITORY_URL" target="_blank" rel="noopener noreferrer">查看源码</a></div></footer>
+    <footer class="landing__footer"><strong>CodeFlow · 规格约束的软件开发团队协作平台</strong><div><RouterLink to="/best-practices">最佳实践</RouterLink><RouterLink to="/upgrade">更新日志</RouterLink><RouterLink to="/data-security-commitment">数据安全</RouterLink><RouterLink to="/contact">联系我们</RouterLink><a :href="SOURCE_REPOSITORY_URL" target="_blank" rel="noopener noreferrer">查看源码</a></div></footer>
     <LandingRecords />
 
     <LandingFloatingQr />

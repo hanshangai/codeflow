@@ -50,7 +50,7 @@ export const SKILL_SUITES_REGISTRY: SkillSuiteInfo[] = [
   {
     suiteId: "sentry-dev",
     name: "Sentry Dev Workflow",
-    description: "Sentry 开发工作流：代码审查、PR 创建、Issue 管理、性能监控集成等",
+    description: "Sentry 开发团队协作：代码审查、PR 创建、Issue 管理、性能监控集成等",
     author: "Sentry",
     homepage: "https://github.com/getsentry/skills",
     kind: "external",
@@ -101,7 +101,7 @@ export const SKILL_SUITES_REGISTRY: SkillSuiteInfo[] = [
   {
     suiteId: "daymade-skills",
     name: "Pro Workflow Skills",
-    description: "专业工作流技能：会议纪要生成（多轮并行、Mermaid 图）、深度研究报告（引用追踪）、竞品分析等",
+    description: "专业团队协作技能：会议纪要生成（多轮并行、Mermaid 图）、深度研究报告（引用追踪）、竞品分析等",
     author: "daymade",
     homepage: "https://github.com/daymade/claude-code-skills",
     kind: "external",

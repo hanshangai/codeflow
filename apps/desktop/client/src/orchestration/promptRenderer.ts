@@ -697,7 +697,7 @@ function buildOutputProtocol(outputMode: ArtifactOutputMode, outputDefinition: R
     "acceptanceChecks 用来逐条说明您对验收标准的判断。对应任务验收条目时，优先回填任务上下文中登记的 criterionId。",
     "criterionId 只能填写 <acceptance_criteria> 中已有的 id。仅在上游文档新增的编号写入 label，省略 criterionId。",
     "acceptanceChecks[].verdict 只能填写 pass / fail / not_evaluated；不要把 review.verdict 里的 partial 复用到 acceptanceChecks 里。",
-    "当 control.nextAction=\"rework\" 时，必须同时填写 rework.targetNodeId、rework.reason 和非空 rework.rerunNodeIds；该数组必须同时包含 targetNodeId 和当前 nodeId，确保上游修正后当前节点会重新评审，且只能缩小工作流声明的最大影响范围。字段缺失时系统会拒绝提交，不会自动扩大返工范围。",
+    "当 control.nextAction=\"rework\" 时，必须同时填写 rework.targetNodeId、rework.reason 和非空 rework.rerunNodeIds；该数组必须同时包含 targetNodeId 和当前 nodeId，确保上游修正后当前节点会重新评审，且只能缩小团队协作声明的最大影响范围。字段缺失时系统会拒绝提交，不会自动扩大返工范围。",
     "当 control.nextAction=\"ask_human\" 时，必须同时填写 humanInput.summary；如能说明希望用户补充哪些字段，再补 humanInput.fields。",
     "工具入参示例：",
     "```json",
@@ -993,10 +993,10 @@ function formatRoleOutputFiles(outputDefinition: RoleDefinition["outputDefinitio
 
 function humanizeKnowledgeWarning(message: string, code: string): string {
   if (code === "SOURCE_NOT_FOUND" && /工作台目录不存在/.test(message)) {
-    return "工作流文档目录当前还不存在，可忽略这类缺失项，继续基于已有工作区内容执行。";
+    return "团队协作文档目录当前还不存在，可忽略这类缺失项，继续基于已有工作区内容执行。";
   }
   if (code === "SOURCE_NOT_FOUND" && /工作台文档不存在/.test(message)) {
-    return message.replace(/^工作台文档不存在：/, "工作流文档不存在：");
+    return message.replace(/^工作台文档不存在：/, "团队协作文档不存在：");
   }
   return message;
 }

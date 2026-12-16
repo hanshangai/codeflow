@@ -317,7 +317,7 @@ function stageItems(view: ChatWorkflowView) {
 /** 点流程条节点立即打开弹框，实例和详情在框内加载。 */
 async function openStageDetail(view: ChatWorkflowView, stage: ChatWorkflowStage) {
   const instanceId = view.task.instanceId;
-  if (!instanceId) { message.info("工作流尚未启动，暂无节点详情"); return; }
+  if (!instanceId) { message.info("团队协作尚未启动，暂无节点详情"); return; }
   stageDetail.value = {
     instanceId, nodeId: stage.nodeId, title: stage.label, nodeState: null,
     node: null, workflowNodes: [], loading: false, error: null,
@@ -427,7 +427,7 @@ async function refresh(scope: number): Promise<void> {
     if (requestController === controller) requestController = null;
   }
 }
-/** 串行核对工作流；操作成功允许重新验证升级状态，详情面板只按需刷新。 */
+/** 串行核对团队协作；操作成功允许重新验证升级状态，详情面板只按需刷新。 */
 async function poll(scope: number, afterAction = false): Promise<void> {
   if (scope !== generation || getWorkspacePersistenceFailure(props.workspaceId)) return;
   if (afterAction && failureCode === "CLIENT_UPGRADE_REQUIRED") failureCode = null;
@@ -584,7 +584,7 @@ async function waitForOrchestrationIntakesReady(timeoutMs = 10_000): Promise<voi
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
 }
-/** 打开执行详情：切到编排工作区的「需求编排」并选中该工作流所属需求与实例。 */
+/** 打开执行详情：切到编排工作区的「需求编排」并选中该团队协作所属需求与实例。 */
 async function openDetails(view: ChatWorkflowView) {
   const instanceId = view.task.instanceId;
   const intakeId = view.task.intakeId;
@@ -739,7 +739,7 @@ async function prepareRework() {
     </template>
     <a-empty v-else-if="!error" class="role-run__empty" description="该角色尚无执行记录" />
   </div>
-  <section v-if="props.focusedRoleId || visibleTasks.length || visibleFailures.length || error" ref="panelRoot" :class="{ 'chat-workflow': !props.focusedRoleId, 'chat-workflow--detail': !props.focusedRoleId && props.detailOnly, 'chat-workflow--compact': !props.focusedRoleId && props.compact }" :aria-label="props.focusedRoleId ? undefined : '会话工作流'">
+  <section v-if="props.focusedRoleId || visibleTasks.length || visibleFailures.length || error" ref="panelRoot" :class="{ 'chat-workflow': !props.focusedRoleId, 'chat-workflow--detail': !props.focusedRoleId && props.detailOnly, 'chat-workflow--compact': !props.focusedRoleId && props.compact }" :aria-label="props.focusedRoleId ? undefined : '会话团队协作'">
     <template v-if="!props.focusedRoleId">
     <a-alert v-if="error" type="warning" :message="error" show-icon />
     <a-button v-if="hasDrawerTodo" size="small" type="link" @click="emit('return-to-chat')">
@@ -761,7 +761,7 @@ async function prepareRework() {
         <strong class="chat-workflow__summary-title">{{ view.task.title }}</strong>
         <span class="chat-workflow__summary-meta">{{ view.task.workflow.name }}</span>
         <a-button size="small" aria-expanded="false" @click="toggleCardExpanded(view.task.id)" data-analytics-event="chat_workflow_panel_toggle_card_expanded"><ChevronDown :size="14" />展开</a-button>
-        <a-popconfirm v-if="!readOnly" title="仅在本机隐藏此工作流卡片？需求编排工作区中的记录不受影响。" @confirm="hideCard(view.task.id)"><a-button size="small" :disabled="busy" data-analytics-event="chat_workflow_panel_hide_card"><EyeOff :size="14" />隐藏</a-button></a-popconfirm>
+        <a-popconfirm v-if="!readOnly" title="仅在本机隐藏此团队协作卡片？需求编排工作区中的记录不受影响。" @confirm="hideCard(view.task.id)"><a-button size="small" :disabled="busy" data-analytics-event="chat_workflow_panel_hide_card"><EyeOff :size="14" />隐藏</a-button></a-popconfirm>
       </div>
       <template v-else>
         <div v-if="!props.compact" class="chat-workflow__title"><strong>{{ view.task.title }}</strong><a-button v-if="isFoldable(view)" size="small" aria-expanded="true" @click="toggleCardExpanded(view.task.id)" data-analytics-event="chat_workflow_panel_toggle_card_expanded"><ChevronUp :size="14" />收起</a-button></div>
@@ -772,7 +772,7 @@ async function prepareRework() {
           <a-button v-if="!props.focusedRoleId" size="small" @click="openDetails(view)" data-analytics-event="chat_workflow_panel_open_details"><ExternalLink :size="14" />执行详情</a-button>
           <a-button v-if="!props.focusedRoleId && view.status === 'paused'" size="small" :disabled="readOnly || busy || replyRunning" @click="action(view, 'resume')" data-analytics-event="chat_workflow_panel_action_resume"><Play :size="14" />恢复流程</a-button>
           <a-button v-else-if="!props.focusedRoleId && isActive(view)" size="small" :disabled="readOnly || busy || replyRunning" @click="action(view, 'pause')" data-analytics-event="chat_workflow_panel_action_pause"><Pause :size="14" />暂停流程</a-button>
-          <a-popconfirm v-if="!props.focusedRoleId && isActive(view)" title="终止此工作流？已产生的结果将保留。" @confirm="action(view, 'cancel')"><a-button size="small" danger :disabled="readOnly || busy || replyRunning" data-analytics-event="chat_workflow_panel_action_cancel"><Square :size="14" />终止流程</a-button></a-popconfirm>
+          <a-popconfirm v-if="!props.focusedRoleId && isActive(view)" title="终止此团队协作？已产生的结果将保留。" @confirm="action(view, 'cancel')"><a-button size="small" danger :disabled="readOnly || busy || replyRunning" data-analytics-event="chat_workflow_panel_action_cancel"><Square :size="14" />终止流程</a-button></a-popconfirm>
         </div>
         <div v-for="todo in props.detailOnly ? [] : view.todos" :key="`${todo.nodeId}:${todo.version}`" class="chat-workflow__todo"
           :class="{ 'chat-workflow__delivery': isDeliveryAuthorization(view, todo) }"
@@ -1017,7 +1017,7 @@ async function prepareRework() {
 .chat-workflow__stage--alert::after { content: ""; position: absolute; top: -3px; right: -3px; width: 6px; height: 6px; border-radius: 50%; background: var(--app-danger); }
 .chat-workflow__stages:not(.chat-workflow__stages--preview) .chat-workflow__stage:hover { box-shadow: var(--app-shadow-sm); }
 .chat-workflow__stage:focus-visible { outline: none; box-shadow: var(--app-ring); }
-/* 未启动的工作流只做预览，点击不导航，因此不给悬停反馈。 */
+/* 未启动的团队协作只做预览，点击不导航，因此不给悬停反馈。 */
 .chat-workflow__stages--preview .chat-workflow__stage { cursor: default; }
 .chat-workflow__arrow { flex: 0 0 auto; align-self: center; position: relative; width: 18px; height: 8px; }
 .chat-workflow__arrow::before { content: ""; position: absolute; top: 50%; right: 5px; left: 0; border-top: 1px solid var(--app-border); }

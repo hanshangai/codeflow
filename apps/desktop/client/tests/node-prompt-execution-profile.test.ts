@@ -161,7 +161,7 @@ async function sendSpecificationTurns(root: string, mutate: () => void) {
   return { inputs, snapshots, failure, stop };
 }
 
-test("同一工作流节点每轮发送和快照使用实时规格，原文失效阻止下一轮派发", async t => {
+test("同一团队协作节点每轮发送和快照使用实时规格，原文失效阻止下一轮派发", async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "orch-live-rules-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const source = path.join(root, "rules.md");

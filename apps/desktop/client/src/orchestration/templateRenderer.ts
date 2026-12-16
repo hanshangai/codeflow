@@ -15,7 +15,7 @@ export function renderTemplate(
     boundFields?: Record<string, string>;
     /** 累积的节点产出：key=nodeId, value=产出文本。 */
     context: Record<string, string>;
-    /** 工作流定义（用于按 label 查找节点）。 */
+    /** 团队协作定义（用于按 label 查找节点）。 */
     workflow: WorkflowRuntimeDefinition;
     /** 全局变量。 */
     globals: Record<string, string>;

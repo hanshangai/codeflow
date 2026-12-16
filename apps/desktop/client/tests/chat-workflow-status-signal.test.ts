@@ -28,7 +28,7 @@ function createHarness(t: test.TestContext) {
     emitConversation: (event: ConversationEventInput) => db.conversationEvents.appendEnvelope({
       ...event, seq: db.conversationEvents.getLatestSeq() + 1,
     } as never),
-    // 与 index.ts 的生产装配一致：按实例反查会话工作流绑定
+    // 与 index.ts 的生产装配一致：按实例反查会话团队协作绑定
     resolveChatWorkflowBinding: (instanceId) => new ChatWorkflowRepo(db.db).findBindingByInstanceId(String(instanceId)),
     emitOrchestration: (runtimeWorkspaceId: WorkspaceId, event: { type: string; payloadJson: string }) => {
       emitted.push({ workspaceId: String(runtimeWorkspaceId), type: event.type, payloadJson: event.payloadJson });
@@ -45,7 +45,7 @@ function createRunningInstance(h: ReturnType<typeof createHarness>): Orchestrati
     workflowSnapshot: {
       id: "workflow-signal",
       workspaceId: h.workspaceId,
-      name: "信号工作流",
+      name: "信号团队协作",
       description: "",
       family: "feature-dev",
       version: 1,
@@ -65,7 +65,7 @@ function createRunningInstance(h: ReturnType<typeof createHarness>): Orchestrati
   return instance.id;
 }
 
-/** 绑定会话工作流任务；instance_id 有唯一索引，普通编排实例不会出现在这里。 */
+/** 绑定会话团队协作任务；instance_id 有唯一索引，普通编排实例不会出现在这里。 */
 function linkChatWorkflowTask(h: ReturnType<typeof createHarness>, instanceId: OrchestrationId): void {
   h.db.db.prepare(
     `INSERT INTO chat_workflow_tasks
@@ -149,7 +149,7 @@ test("绑定会话汇报缺少持久化屏障时显式失败", async (t) => {
   });
 });
 
-test("绑定会话工作流的实例状态变化会发出源会话状态事件", async (t) => {
+test("绑定会话团队协作的实例状态变化会发出源会话状态事件", async (t) => {
   const h = createHarness(t);
   const instanceId = createRunningInstance(h);
   linkChatWorkflowTask(h, instanceId);
@@ -165,7 +165,7 @@ test("绑定会话工作流的实例状态变化会发出源会话状态事件",
   assert.equal(events[0]!.payload.status, "paused");
 });
 
-test("未绑定会话工作流的普通编排实例不发该事件", async (t) => {
+test("未绑定会话团队协作的普通编排实例不发该事件", async (t) => {
   const h = createHarness(t);
   const instanceId = createRunningInstance(h);
 
@@ -176,7 +176,7 @@ test("未绑定会话工作流的普通编排实例不发该事件", async (t) =
   assert.ok(h.emitted.some((item) => item.type === "orchestration.paused"));
 });
 
-test("生产装配点必须注入会话工作流绑定解析器", () => {
+test("生产装配点必须注入会话团队协作绑定解析器", () => {
   // 引擎侧的解析器是可选的：装配遗漏只会静默失去近实时，必须在源码层守住
   const indexSource = fs.readFileSync(
     path.join(path.dirname(fileURLToPath(import.meta.url)), "../src/index.ts"),
@@ -215,7 +215,7 @@ test("绑定实例的编排活动会同步承载会话的活动时间并发出�
   assert.ok(Number(payload.updatedAt) > 1000);
 });
 
-test("未绑定会话工作流的普通编排实例不同步会话活动时间", async (t) => {
+test("未绑定会话团队协作的普通编排实例不同步会话活动时间", async (t) => {
   const h = createHarness(t);
   const instanceId = createRunningInstance(h);
   pinHostThreadUpdatedAt(h);

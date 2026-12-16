@@ -349,7 +349,7 @@ function buildThreadReminderItem(
 /** 从窄摘要投影派生编排提醒，避免轮询读取实例详情 JSON。 */
 function deriveOrchestrationReminderItems(ctx: ApiHandlerContext, workspaceId: WorkspaceId, requestId: string | null,
   receipts: ReadonlyMap<string, ReminderReceiptRecord>): ReminderListItem[] {
-  // 提醒项里的节点名取当前工作流定义；读不到定义时 relabel 原样返回冻结快照摘要。
+  // 提醒项里的节点名取当前团队协作定义；读不到定义时 relabel 原样返回冻结快照摘要。
   const resolver = new OrchCurrentWorkflowLabelResolver(ctx.orchAssetRuntimeRead, requestId);
   const summaries = ctx.db.orchInstances.listReminderSummariesByWorkspace(workspaceId)
     .map((summary) => relabelInstanceSummary(summary, resolver.resolve(workspaceId, summary.workflowId)));

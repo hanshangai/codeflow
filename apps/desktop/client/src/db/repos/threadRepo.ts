@@ -666,7 +666,7 @@ export class ThreadRepo {
   }
 
   /**
-   * 列出指定会话上的活跃会话工作流原始行（不归并、不去重）。
+   * 列出指定会话上的活跃会话团队协作原始行（不归并、不去重）。
    * 只按入参 threadIds 过滤，不会暴露调用方未持有的会话；排序与档位归并交给调用方，避免 SQL 顺序不确定导致标签跳动。
    */
   listActiveChatWorkflows(
@@ -1765,7 +1765,7 @@ function normalizeTimestamp(raw: unknown): number | null {
   return Number.isFinite(value) && value > 0 ? Math.floor(value) : null;
 }
 
-/** 活跃会话工作流原始行：只带判定所需的原始列，档位归并交给调用方。 */
+/** 活跃会话团队协作原始行：只带判定所需的原始列，档位归并交给调用方。 */
 export type ActiveChatWorkflowRow = {
   threadId: string;
   taskId: string;
@@ -1776,7 +1776,7 @@ export type ActiveChatWorkflowRow = {
 };
 
 /**
- * 活跃会话工作流的唯一判定片段：状态字面量由共享枚举生成，使列表徽标与删除门禁的口径在结构上不可能漂移。
+ * 活跃会话团队协作的唯一判定片段：状态字面量由共享枚举生成，使列表徽标与删除门禁的口径在结构上不可能漂移。
  * 返回的 sql 仅是可拼接进 WHERE 的括号条件，params 与之顺序对应。
  */
 function buildActiveChatWorkflowFilter(): { sql: string; params: string[] } {

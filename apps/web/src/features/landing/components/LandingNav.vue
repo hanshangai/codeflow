@@ -46,7 +46,7 @@ function openFeatures(event: Event): void {
         <img src="/favicon.svg" alt="" class="landing-nav__logo" />
         <span class="landing-nav__brand-copy">
           <strong>CodeFlow</strong>
-          <small>规格约束的开发工作流</small>
+          <small>规格约束的开发团队协作</small>
         </span>
       </button>
 

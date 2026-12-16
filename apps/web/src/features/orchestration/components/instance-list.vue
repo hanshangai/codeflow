@@ -64,7 +64,7 @@ function formatTime(ts: number): string {
       <thead>
         <tr>
           <th>需求</th>
-          <th>工作流</th>
+          <th>团队协作</th>
           <th>状态</th>
           <th>创建时间</th>
           <th>操作</th>

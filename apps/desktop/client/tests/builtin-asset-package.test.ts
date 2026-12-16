@@ -80,7 +80,7 @@ test("角色执行引导由聊天与编排提示词在代码侧注入", () => {
   assert.match(promptBuilder, /kind: input\.role\.kind/u, "编排提示词必须保留角色来源以注入内置引导");
 });
 
-test("内置资产只发布通用工程角色和一套完整研发工作流", () => {
+test("内置资产只发布通用工程角色和一套完整研发团队协作", () => {
   const [bundle] = readDesktopBuiltinAssetBundles(assetDir);
   assert.ok(bundle);
   assert.equal(bundle.roles.length, 5);
@@ -135,7 +135,7 @@ test("内置资产只发布通用工程角色和一套完整研发工作流", ()
   }, "内置角色应使用专属职业头像");
 
   const workflow = bundle.workflows[0]!.workflow;
-  assert.equal(workflow.name, "通用AI协作研发流程");
+  assert.equal(workflow.name, "通用AI团队协作开发");
   const nodeById = new Map(workflow.nodes.map(node => [node.id, node]));
   assert.deepEqual(workflow.nodes.filter(node => node.type === "role").map(node => node.roleId), [
     "role.product-manager",
@@ -263,7 +263,7 @@ test("研发实现接收需求和可选线框图，下游使用最新一轮研�
   }
 });
 
-test("内置工作流默认节点不重叠且同层保留间距", () => {
+test("内置团队协作默认节点不重叠且同层保留间距", () => {
   const [bundle] = readDesktopBuiltinAssetBundles(assetDir);
   const nodes = bundle!.workflows[0]!.workflow.nodes;
   const boxes = nodes.map(node => {

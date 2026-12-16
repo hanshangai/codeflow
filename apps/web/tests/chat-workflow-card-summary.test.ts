@@ -122,7 +122,7 @@ test("待审核角色的抽屉提供返回主会话的入口，主会话保留�
   assert.equal(showReturn(false, null, "requirements", [waiting]), false);
 });
 
-test("折叠行只放状态标签、标题、工作流名与展开 / 隐藏", () => {
+test("折叠行只放状态标签、标题、团队协作名与展开 / 隐藏", () => {
   const block = summaryBlock();
   assert.match(block, /v-if="isFolded\(view\)"/u);
   // 状态标签必须保留：折叠后「验收通过」等终态文案仍要可见。
@@ -179,5 +179,5 @@ test("折叠行样式不引入滚动盒、断点与保留类名", () => {
     [...source.matchAll(/@media[^{]*/gu)].map((match) => match[0].trim()),
     ["@media (prefers-reduced-motion: reduce)", "@media (max-width: 767px)", "@media (max-width: 640px)"],
   );
-  assert.doesNotMatch(source, /chat-workflow__toggle|chat-workflow__toolbar|chat-workflow__icon|刷新工作流状态/u);
+  assert.doesNotMatch(source, /chat-workflow__toggle|chat-workflow__toolbar|chat-workflow__icon|刷新团队协作状态/u);
 });

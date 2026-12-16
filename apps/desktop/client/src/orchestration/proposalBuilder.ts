@@ -33,7 +33,7 @@ export function createProposalFromIntake(
   const warnings = workflow.nodes.some((node) => node.type === "role" && node.roleId)
     ? []
     : ["当前提案没有角色节点，启动前请先补充流程模板定义"];
-  const rationale = String(rationaleOverride ?? "").trim() || `使用用户选定工作流 ${selectedWorkflow.name} 固化本次执行方案`;
+  const rationale = String(rationaleOverride ?? "").trim() || `使用用户选定团队协作 ${selectedWorkflow.name} 固化本次执行方案`;
   return ctx.db.orchProposals.create({
     workspaceId: intake.workspaceId,
     intakeId: intake.id,
@@ -53,7 +53,7 @@ export function createProposalFromIntake(
       .filter((node) => node.type === "role")
       .map((node) => {
         const role = node.roleId ? ctx.getRole(node.roleId as RoleId) : null;
-        if (node.roleId && !role) throw new Error(`工作流节点引用的角色不存在：${node.roleId}`);
+        if (node.roleId && !role) throw new Error(`团队协作节点引用的角色不存在：${node.roleId}`);
         return {
           nodeId: node.id,
           bundleIds: node.knowledgeOverrideBundleIds ?? role?.defaultKnowledgeBundleIds ?? [],

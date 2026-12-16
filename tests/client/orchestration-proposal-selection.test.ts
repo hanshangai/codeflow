@@ -166,7 +166,7 @@ test("createProposalFromIntake materializes the selected workflow template", () 
 
   assert.equal(proposal.draftWorkflow.id, workflow.id);
   assert.equal(proposal.draftWorkflow.name, "Feature 模板");
-  assert.match(proposal.rationale, /使用用户选定工作流 Feature 模板 固化本次执行方案/);
+  assert.match(proposal.rationale, /使用用户选定团队协作 Feature 模板 固化本次执行方案/);
   assert.deepEqual(proposal.warnings, []);
   assert.equal(Object.hasOwn(proposal.draftWorkflow, "createdAt"), false);
   assert.equal(Object.hasOwn(proposal.draftWorkflow, "updatedAt"), false);
@@ -186,7 +186,7 @@ test("createProposalFromIntake keeps the chosen workflow even when同家族存�
 
   assert.equal(proposal.draftWorkflow.id, workflowB.id);
   assert.equal(proposal.draftWorkflow.name, workflowB.name);
-  assert.match(proposal.rationale, /使用用户选定工作流 分析模板 B 固化本次执行方案/);
+  assert.match(proposal.rationale, /使用用户选定团队协作 分析模板 B 固化本次执行方案/);
   assert.deepEqual(proposal.warnings ?? [], []);
 });
 

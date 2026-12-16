@@ -108,7 +108,7 @@ export function listScheduledTaskDevices(ctx: ApiRequestContext): Promise<ApiRes
   return requestJson(ctx, { method: "GET", path: "/api/account/scheduled-tasks/devices" });
 }
 
-/** 读取目标设备上的工作区和工作流配置。 */
+/** 读取目标设备上的工作区和团队协作配置。 */
 export function getScheduledTaskDeviceAssets(
   ctx: ApiRequestContext,
   input: { clientId: string; deviceId: string },

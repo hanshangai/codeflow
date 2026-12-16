@@ -74,7 +74,7 @@ export const KNOWLEDGE_SPECIFICATION_READ_RULE = [
   `收到 ${KNOWLEDGE_SPECIFICATION_LIMIT_EXCEEDED} 时可继续当前任务，未加载的规格不得作为已核对或已验收依据。其他读取失败应说明原因，暂停依赖规格的操作。`,
 ].join("\n");
 
-/** 会话和工作流共用规格加载规则；原文或正式版本读取失败必须中止调用方。 */
+/** 会话和团队协作共用规格加载规则；原文或正式版本读取失败必须中止调用方。 */
 export function renderKnowledgeSpecificationRules(store: KnowledgeAssetStore, specifications = store.rules()): string {
   const rules = specifications.rules.map(rule => `【${rule.title}｜适用：${rule.appliesTo.join("、") || "全项目"}｜来源：${rule.path}｜指纹：${rule.contentHash}】\n${rule.content}`).join("\n\n");
   return [

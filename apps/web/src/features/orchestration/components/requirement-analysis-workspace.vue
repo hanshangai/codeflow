@@ -1013,7 +1013,7 @@ watch(
   <div v-else class="analysis-workspace__empty">
     <div class="analysis-workspace__empty-title">AI 梳理需求</div>
     <div class="analysis-workspace__empty-copy">
-      新建一个会话后，先描述您的目标、范围和验收预期。我会持续整理候选需求，并给出合适的工作流建议。
+      新建一个会话后，先描述您的目标、范围和验收预期。我会持续整理候选需求，并给出合适的团队协作建议。
     </div>
     <button class="orch-action-btn orch-action-btn--primary" type="button" @click="createSessionAction" data-analytics-event="requirement_analysis_workspace_create_session_action">
       新建会话

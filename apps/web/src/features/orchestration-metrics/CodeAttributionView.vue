@@ -43,7 +43,7 @@ type TrendPoint = {
 const dimensionOptions = [
   { label: "需求", value: "requirement" },
   { label: "实例", value: "instance" },
-  { label: "工作流", value: "workflow" },
+  { label: "团队协作", value: "workflow" },
   { label: "工作区", value: "workspace" },
   { label: "仓库", value: "repository" },
   { label: "语言", value: "language" },
@@ -557,7 +557,7 @@ onBeforeUnmount(() => resizeObserver?.disconnect());
             </template>
             <a-table-column title="提交编号" :width="140" fixed="left"><template #default="{ record }"><code :title="record.commitSha">{{ shortId(record.commitSha) }}</code></template></a-table-column>
             <a-table-column title="仓库" data-index="repository" :width="200" :ellipsis="true" />
-            <a-table-column title="需求 / 工作流" :width="240"><template #default="{ record }"><span>{{ record.titleSummary || '未关联需求' }}</span><small>{{ record.workflowName }}</small></template></a-table-column>
+            <a-table-column title="需求 / 团队协作" :width="240"><template #default="{ record }"><span>{{ record.titleSummary || '未关联需求' }}</span><small>{{ record.workflowName }}</small></template></a-table-column>
             <a-table-column title="质量" :width="92">
               <template #default="{ record }">
                 <a-tooltip

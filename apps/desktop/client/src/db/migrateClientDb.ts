@@ -649,7 +649,7 @@ function repairKnownSchemaDrift(db: SqliteDb): void {
   applyV99(db);
   applyV100(db);
   applyV101(db);
-  // v84 在两个分支分别引入了知识会话和聊天工作流；合并后必须对两种历史 v84 数据库都幂等补齐。
+  // v84 在两个分支分别引入了知识会话和聊天团队协作；合并后必须对两种历史 v84 数据库都幂等补齐。
   applyV84(db);
   createChatWorkflowTables(db);
   createWorkflowExecutionDefaultTables(db);
@@ -1037,7 +1037,7 @@ function applyV56(db: SqliteDb): void {
   createOrchSkillFilesTable(db);
 }
 
-/** v57：定时工作流记录上一轮流程实例，用于自动调度防重叠策略。 */
+/** v57：定时团队协作记录上一轮流程实例，用于自动调度防重叠策略。 */
 function applyV57(db: SqliteDb): void {
   ensureScheduledTaskWorkflowInstanceColumn(db);
 }

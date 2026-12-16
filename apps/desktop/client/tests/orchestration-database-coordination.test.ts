@@ -53,6 +53,7 @@ function fixture(t: test.TestContext, roleNode = false, sourceThreadId?: string)
   };
   let sends = 0;
   const conversations: unknown[] = [];
+  const flushedReports: unknown[] = [];
   const sessions = { getActiveTurnId() { return null; }, releaseCodexRecoveryPending() { return false; },
     getOrCreate() { return { resolvePlatformToolTransport() { return "native-dynamic"; },
       async sendMessage() { assert.equal(permitted, false); sends++; await new Promise(resolve => setImmediate(resolve)); throw new Error("CONTROLLED_ENGINE_FAILURE"); },
@@ -61,10 +62,18 @@ function fixture(t: test.TestContext, roleNode = false, sourceThreadId?: string)
   const engine = new OrchestrationEngine({ db, withLegacyDatabase, threads: new ThreadStore(), sessions: sessions as any,
     workspaces: new Map([[workspaceId, root]]), timeoutPolicy: { mode: "activity", startupTimeoutMs: 1000, engineIdleTimeoutMs: 1000 },
     resolveChatWorkflowBinding: id => sourceThreadId && id === instance.id ? { threadId: sourceThreadId, taskId: "source-task" } : null,
-    emitConversation(event) { conversations.push(event); }, emitRaw() {} });
+    emitConversation(event) { conversations.push(event); }, emitRaw() {},
+    /** 记录屏障收到的主会话汇报，验证等待发生在短许可之外。 */
+    async flushLocalEvents(id, threadId) {
+      assert.equal(permitted, false);
+      assert.equal(id, workspaceId);
+      if (threadId !== sourceThreadId) return;
+      flushedReports.push(...conversations.filter(event => (event as { threadId?: string }).threadId === threadId
+        && (event as { type?: string }).type === "item.agentMessage.completed"));
+    } });
   app.configureLegacyAccessGuard(() => { if (!permitted) throw new Error("TEST_ORCHESTRATION_DB_PERMISSION_REQUIRED"); });
   t.after(async () => { app.configureLegacyAccessGuard(null); await engine.stopAndDrain(); app.close(); resetEngineModelCatalogRuntimeForTest(); fs.rmSync(root, { recursive: true, force: true }); });
-  return { app, db, engine, instance, root, withLegacyDatabase, sessions, conversations, sends: () => sends };
+  return { app, db, engine, instance, root, withLegacyDatabase, sessions, conversations, flushedReports, sends: () => sends };
 }
 
 test("研发流程的 E2E 必须逐项提交已登记的阻断验收证据才能继续", t => {
@@ -157,6 +166,7 @@ test("角色结果提交、产物结算和主会话汇报通过低层许可，�
   const reports = f.conversations.filter((event): event is { threadId: string; type: string; payload: { actor?: { roleId: string }; text: string } } =>
     (event as { threadId?: string }).threadId === sourceThreadId && (event as { type?: string }).type === "item.agentMessage.completed");
   assert.equal(reports.length, 1);
+  assert.deepEqual(f.flushedReports, reports);
   assert.equal(reports[0]?.payload.actor?.roleId, "role");
   assert.ok(reports[0]?.payload.text.trim());
   const count = f.conversations.length;

@@ -44,10 +44,10 @@ export class ChatWorkflowRepo {
   linkInstance(taskId: string, instanceId: string): ChatWorkflowTask {
     return this.db.transaction(() => {
       const current = this.get(taskId);
-      if (!current) throw new Error("会话工作流任务不存在");
+      if (!current) throw new Error("会话团队协作任务不存在");
       if (current.instanceId === instanceId && current.state === "linked") return current;
       if (current.instanceId && current.instanceId !== instanceId) {
-        throw Object.assign(new Error("任务已关联其他工作流实例"), { code: "CHAT_WORKFLOW_INSTANCE_CONFLICT", status: 409 });
+        throw Object.assign(new Error("任务已关联其他团队协作实例"), { code: "CHAT_WORKFLOW_INSTANCE_CONFLICT", status: 409 });
       }
       return this.update({ ...current, state: "linked", instanceId }, current.version);
     })();
@@ -96,7 +96,7 @@ export class ChatWorkflowRepo {
   }
 
   /**
-   * 按需求删除会话工作流卡片（含其操作回执）。
+   * 按需求删除会话团队协作卡片（含其操作回执）。
    * 命中键取 task_json.intakeId：state='starting' 时 instance_id 仍为 NULL，按实例删会漏掉这类卡。
    */
   deleteByIntakeIds(workspaceId: string, intakeIds: readonly string[]): ChatWorkflowCardRemoval {
@@ -165,7 +165,7 @@ export class ChatWorkflowRepo {
     const next = { ...task, version: expectedVersion + 1, updatedAt: Date.now() };
     const result = this.db.prepare("UPDATE chat_workflow_tasks SET instance_id = ?, state = ?, version = ?, task_json = ?, updated_at = ? WHERE id = ? AND version = ?")
       .run(next.instanceId, next.state, next.version, JSON.stringify(next), next.updatedAt, next.id, expectedVersion);
-    if (!result.changes) throw Object.assign(new Error("工作流卡片已更新，请刷新后操作"), { code: "CHAT_WORKFLOW_VERSION_CONFLICT", status: 409 });
+    if (!result.changes) throw Object.assign(new Error("团队协作卡片已更新，请刷新后操作"), { code: "CHAT_WORKFLOW_VERSION_CONFLICT", status: 409 });
     return next;
   }
 }

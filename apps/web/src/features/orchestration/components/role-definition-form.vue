@@ -1069,7 +1069,7 @@ watch(
           </label>
           <label v-if="usesFileDelivery" class="role-form__field role-form__field--full">
             <span>整体交付规则（可留空）</span>
-            <textarea v-model="form.outputDefinition.filePathRule" class="role-form__textarea" rows="3" placeholder="例如：统一写到 工作流文档根目录/功能/首页改版--a1b2c3d4/开发工程师/ 下；如果是单文件，可直接给出完整文件路径。" />
+            <textarea v-model="form.outputDefinition.filePathRule" class="role-form__textarea" rows="3" placeholder="例如：统一写到 团队协作文档根目录/功能/首页改版--a1b2c3d4/开发工程师/ 下；如果是单文件，可直接给出完整文件路径。" />
             <small class="role-form__field-help">这条规则描述整批交付的共同边界；如果每个文件各有路径要求，请在下面的文件配置里逐项补充。</small>
           </label>
         </div>

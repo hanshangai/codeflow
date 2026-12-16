@@ -153,7 +153,7 @@ export type ListThreadsRequestQuery = {
   limit?: number;
   cursor?: string | null;
 };
-/** 会话工作流活跃态：用于列表行在不进入编排视图时展示工作流标签。 */
+/** 会话团队协作活跃态：用于列表行在不进入编排视图时展示团队协作标签。 */
 export type ThreadWorkflowState = {
   status: ChatWorkflowActiveStatus;
   instanceId: string | null;
@@ -302,7 +302,7 @@ export type CompactThreadResponseBody = {
   rollbackProjectionSyncWarning?: string;
 };
 
-/** Super Agent 澄清阶段：普通会话助手先澄清需求，用户确认后由系统启动工作流。 */
+/** Super Agent 澄清阶段：普通会话助手先澄清需求，用户确认后由系统启动团队协作。 */
 export type SuperAgentClarifyRequest = {
   workflowId: string;
   workflowName?: string | null;
@@ -355,7 +355,7 @@ export type SendMessageRequestBody = {
    * 适用于网络重试 / 多端并发 / 用户连点（虽然 web 端 sending 锁已先一步拦截）。
    */
   clientItemId?: string;
-  /** 可选：Super Agent 澄清阶段上下文；只用于普通会话先澄清、确认后启动工作流。 */
+  /** 可选：Super Agent 澄清阶段上下文；只用于普通会话先澄清、确认后启动团队协作。 */
   superAgent?: SuperAgentClarifyRequest | null;
 };
 export type SendMessageResponseBody = {
@@ -885,7 +885,7 @@ export type CodeflowaiConfig = {
   /** 文件索引配置；maxEntries 为空时使用 Client 环境变量/内置默认值。 */
   fileIndex?: { maxEntries?: number | null };
   /**
-   * 工作流目录配置：
+   * 团队协作目录配置：
    * - dirName 推荐只填"阶段名"（不含数字前缀），实际落盘目录由工作台/skills 按 STATE 计算 `<x>-<阶段名>`
    */
   workflow?: {
@@ -2158,7 +2158,7 @@ export type OrchInstancesRerunFromNodeRequestBody = {
   rerunNodeIds?: string[] | null;
   /** 重跑前覆盖后续节点的角色执行偏好；仅允许在实例未运行时更新。 */
   roleExecutionOverrides?: Record<string, OrchestrationRoleExecutionOverride> | null;
-  /** 使用当前工作流中兼容的工作项策略覆盖本轮重跑节点，不改写历史流程快照。 */
+  /** 使用当前团队协作中兼容的工作项策略覆盖本轮重跑节点，不改写历史流程快照。 */
   applyLatestWorkItemPolicy?: boolean | null;
 };
 

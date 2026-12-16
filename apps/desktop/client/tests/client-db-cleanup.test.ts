@@ -478,7 +478,7 @@ test("client DB cleanup immediately releases a lease that resolves after dispose
   }
 });
 
-test("活跃会话工作流判定与删除门禁同源，且启动中任务归并为等待执行", () => {
+test("活跃会话团队协作判定与删除门禁同源，且启动中任务归并为等待执行", () => {
   const harness = createHarness();
   try {
     const cases: Array<{ threadId: string; taskState: string; instanceStatus: string | null }> = [
@@ -563,7 +563,7 @@ function seedOldThread(db: ClientDb, threadId: string, updatedAt: number): void 
   ).run(threadId, threadId, updatedAt, updatedAt);
 }
 
-/** 插入一条会话工作流任务行；instanceId 为空表示尚未关联实例。 */
+/** 插入一条会话团队协作任务行；instanceId 为空表示尚未关联实例。 */
 function seedChatWorkflowTask(db: ClientDb, threadId: string, state: string, instanceId: string | null): void {
   db.db.prepare(
     `INSERT INTO chat_workflow_tasks

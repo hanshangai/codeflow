@@ -294,7 +294,8 @@ const executionWorkflowRoles = computed(() => {
 });
 const skippableNodeRows = computed(() => {
   if (executionTargetType.value !== "workflow" || !previewWorkflow.value) return [] as Array<{ nodeId: string; label: string; typeLabel: string }>;
-  if (previewWorkflow.value.kind === "builtin" && previewWorkflow.value.name === "通用AI协作研发流程") return [];
+  // 按内置流程的稳定家族识别，避免显示名称调整后失效。
+  if (previewWorkflow.value.kind === "builtin" && previewWorkflow.value.family === "feature-dev") return [];
   return previewWorkflow.value.nodes
     .filter((node) => node.type !== "start" && node.type !== "end")
     .map((node) => ({

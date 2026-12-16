@@ -2720,7 +2720,7 @@ defineExpose({
             v-if="!rerunWorkItemPolicySyncAvailable"
             type="error"
             show-icon
-            message="当前工作流中的工作项节点与实例快照不兼容，不能自动同步。"
+            message="当前团队协作中的工作项节点与实例快照不兼容，不能自动同步。"
           />
         </section>
 

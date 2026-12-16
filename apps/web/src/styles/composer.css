@@ -1047,9 +1047,7 @@
 }
 
 .context-bar__action--subtle.ant-btn[disabled],
-.context-bar__action--subtle.ant-btn.ant-btn-disabled,
-.context-bar__action--danger.ant-btn[disabled],
-.context-bar__action--danger.ant-btn.ant-btn-disabled {
+.context-bar__action--subtle.ant-btn.ant-btn-disabled {
   color: var(--app-muted) !important;
   background: transparent !important;
   border-color: transparent !important;
@@ -1058,30 +1056,7 @@
   pointer-events: none;
 }
 
-.context-bar__action--danger.ant-btn {
-  color: var(--app-danger) !important;
-  width: 24px;
-  min-width: 24px;
-  height: 24px;
-  min-height: 24px;
-  padding: 0 !important;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid transparent !important;
-  border-radius: 6px !important;
-  background: transparent !important;
-  box-shadow: none !important;
-  transition: background-color 0.16s ease, color 0.16s ease;
-}
-
-.context-bar__action--danger.ant-btn:hover {
-  color: color-mix(in srgb, var(--app-danger) 84%, #7f1d1d) !important;
-  background: color-mix(in srgb, var(--app-danger) 8%, transparent) !important;
-}
-
-.context-bar__action--subtle.ant-btn:focus-visible,
-.context-bar__action--danger.ant-btn:focus-visible {
+.context-bar__action--subtle.ant-btn:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--app-accent) 44%, transparent);
   outline-offset: 1px;
 }
@@ -1170,8 +1145,7 @@
     gap: 6px;
   }
 
-  .context-bar__action--subtle.ant-btn,
-  .context-bar__action--danger.ant-btn {
+  .context-bar__action--subtle.ant-btn {
     width: 24px;
     min-width: 24px;
     min-height: 24px;

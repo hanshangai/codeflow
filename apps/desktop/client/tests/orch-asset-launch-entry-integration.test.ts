@@ -36,13 +36,13 @@ function createHarness(options: { launchError?: Error; local?: boolean } = {}) {
   const responses: any[] = [];
   const emittedEvents: unknown[] = [];
   const orchAssetLaunchSnapshot = {
-    /** proposal 路径必须使用冻结工作流，不按 ID 重读。 */
+    /** proposal 路径必须使用冻结团队协作，不按 ID 重读。 */
     createFromWorkflow(runtimeWorkspaceId: WorkspaceId, frozenWorkflow: WorkflowRuntimeDefinition) {
       launchCalls.push(`proposal:${runtimeWorkspaceId}:${frozenWorkflow.id}`);
       if (options.launchError) throw options.launchError;
       return createSnapshot(frozenWorkflow, false);
     },
-    /** 定时路径必须按 ID 从同一权威会话解析工作流。 */
+    /** 定时路径必须按 ID 从同一权威会话解析团队协作。 */
     createFromWorkflowId(runtimeWorkspaceId: WorkspaceId, workflowId: string) {
       launchCalls.push(`scheduled:${runtimeWorkspaceId}:${workflowId}`);
       if (options.launchError) throw options.launchError;
@@ -86,13 +86,13 @@ function createHarness(options: { launchError?: Error; local?: boolean } = {}) {
   };
 }
 
-/** 构造可由 Task 69 持久化合同验证的最小工作流。 */
+/** 构造可由 Task 69 持久化合同验证的最小团队协作。 */
 function createWorkflow(workspaceId: WorkspaceId): WorkflowRuntimeDefinition {
   return {
     id: "wf-launch-entry" as any,
     workspaceId,
     family: "feature-dev",
-    name: "启动资产图工作流",
+    name: "启动资产图团队协作",
     description: "验证 proposal 与定时启动",
     workflowKnowledgeBundleIds: [],
     nodes: [
@@ -108,7 +108,7 @@ function createWorkflow(workspaceId: WorkspaceId): WorkflowRuntimeDefinition {
   };
 }
 
-/** 构造完整本地资产图；proposal 工作流来源允许为空。 */
+/** 构造完整本地资产图；proposal 团队协作来源允许为空。 */
 function createSnapshot(workflow: WorkflowRuntimeDefinition, includeWorkflowSource: boolean): OrchestrationAssetRuntimeSnapshot {
   return {
     authorityMode: "legacy",
@@ -178,7 +178,7 @@ function createProposal(
     intakeSnapshot: intake,
     status: options.status ?? "confirmed",
     recommendedFamily: "feature-dev",
-    rationale: "使用冻结工作流",
+    rationale: "使用冻结团队协作",
     draftWorkflow: harness.workflow,
     draftRoleBindings: [{ nodeId: "role", roleId: "role-launch" as any }],
     draftKnowledgeBindings: [],
@@ -252,7 +252,7 @@ function countRows(harness: ReturnType<typeof createHarness>, table: "orch_intak
   return Number(row.count);
 }
 
-test("proposal 启动保存完整图且不重读 legacy 工作流或角色", async () => {
+test("proposal 启动保存完整图且不重读 legacy 团队协作或角色", async () => {
   const harness = createHarness();
   try {
     const { proposal } = createProposal(harness);
@@ -355,7 +355,7 @@ test("定时启动按 workflow ID 解析并原子保存完整图", () => {
       workspaceId: harness.workspaceId,
       workflowId: harness.workflow.id,
       taskName: "每日资产任务",
-      intake: { goal: "运行服务端工作流" },
+      intake: { goal: "运行服务端团队协作" },
     });
     const instance = harness.db.orchInstances.get(result.instanceId);
 

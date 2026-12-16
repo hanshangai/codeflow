@@ -169,7 +169,7 @@ export type UserMessageCreatedPayload = {
   itemId: ItemId;
   /** true 表示该用户消息追加到已有 active turn，不应覆盖同 turn 的首条用户消息。 */
   activeTurnAppend?: boolean;
-  /** 用户消息进入 Super Agent 澄清时选中的工作流。 */
+  /** 用户消息进入 Super Agent 澄清时选中的团队协作。 */
   superAgentWorkflowId?: string;
   text: string;
   inputKind?: ThreadInputKind;

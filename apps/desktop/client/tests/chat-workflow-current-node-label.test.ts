@@ -37,7 +37,7 @@ const CURRENT_WORKFLOW = {
 };
 
 /**
- * 打开真实 Client SQLite 并装配会话工作流服务。
+ * 打开真实 Client SQLite 并装配会话团队协作服务。
  * withCurrentDefinition=false 时不装配资产运行读取，用于验证降级分支仍显示冻结快照名。
  */
 function createHarness(t: test.TestContext, withCurrentDefinition = true) {
@@ -80,7 +80,7 @@ function createHarness(t: test.TestContext, withCurrentDefinition = true) {
   const service = new ChatWorkflowService(ctx);
   service.repo.setEnabled(threadId, true);
 
-  /** 推荐一条任务并关联一个已改名工作流的运行中实例。 */
+  /** 推荐一条任务并关联一个已改名团队协作的运行中实例。 */
   const linkRunningInstance = () => {
     const task = service.recommend({
       workspaceId, threadId, turnId: "turn-1", actorUserId: "owner", workflowId: WORKFLOW_ID,

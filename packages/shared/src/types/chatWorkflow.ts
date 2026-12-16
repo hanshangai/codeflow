@@ -86,7 +86,7 @@ export type ChatWorkflowActionInput = {
   requestId: string;
   action: ChatWorkflowAction;
   expectedVersion: number;
-  /** Super Agent 直达启动：按工作流创建任务；taskId 为空时生效。 */
+  /** Super Agent 直达启动：按团队协作创建任务；taskId 为空时生效。 */
   workflowId?: string;
   /** 直达启动的初始需求；缺省回退会话最新的用户消息。 */
   goal?: string;
@@ -100,7 +100,7 @@ export type ChatWorkflowActionInput = {
   targetNodeId?: string;
 };
 
-/** 活跃态的唯一定义处：SQL 白名单与前端徽标判据都由它派生，避免口径漂移。数组顺序即多活跃工作流合并时的优先级（越靠前越高）。 */
+/** 活跃态的唯一定义处：SQL 白名单与前端徽标判据都由它派生，避免口径漂移。数组顺序即多活跃团队协作合并时的优先级（越靠前越高）。 */
 export const CHAT_WORKFLOW_ACTIVE_STATUS_LIST = [
   "pending", "running", "paused", "waiting-start", "waiting-approval", "waiting-feedback",
 ] as const;
@@ -111,10 +111,10 @@ export const CHAT_WORKFLOW_ACTIVE_STATUSES = new Set<string>(CHAT_WORKFLOW_ACTIV
 const CHAT_WORKFLOW_APPROVAL_WORD_SOURCE = "同意方案|审核通过|通过审核|同意";
 /** 前缀式批准：冒号后为随本次审批下传的意见。 */
 export const CHAT_WORKFLOW_APPROVAL_PREFIX_PATTERN = new RegExp(`^(?:${CHAT_WORKFLOW_APPROVAL_WORD_SOURCE})[：:]`, "u");
-/** 显式前缀意图（补充：/选择分支：/前缀式批准）：写了前缀就是给工作流的指令，服务端未处理时必须显式失败。 */
+/** 显式前缀意图（补充：/选择分支：/前缀式批准）：写了前缀就是给团队协作的指令，服务端未处理时必须显式失败。 */
 export const CHAT_WORKFLOW_EXPLICIT_PREFIX_PATTERN = new RegExp(`^(?:补充[：:]|选择分支[：:]|(?:${CHAT_WORKFLOW_APPROVAL_WORD_SOURCE})[：:])`, "u");
 /** 裸关键词预筛：只给前端决定「要不要先问一次 /natural」，权威仍是下面的解析器。 */
-export const CHAT_WORKFLOW_BARE_INTENT_PATTERN = /^(?:确认使用并启动|确认启动工作流|使用这个工作流|启动工作流|本次不用工作流|本次直接在会话处理|暂停|暂停工作流|暂停这个流程|终止工作流|终止这个流程|取消工作流|恢复工作流|恢复这个流程|验收通过|确认验收通过|确认返工|按这个方案返工|同意|同意方案|审核通过|通过审核|可以|继续)$/u;
+export const CHAT_WORKFLOW_BARE_INTENT_PATTERN = /^(?:确认使用并启动|确认启动团队协作|使用这个团队协作|启动团队协作|本次不用团队协作|本次直接在会话处理|暂停|暂停团队协作|暂停这个流程|终止团队协作|终止这个流程|取消团队协作|恢复团队协作|恢复这个流程|验收通过|确认验收通过|确认返工|按这个方案返工|同意|同意方案|审核通过|通过审核|可以|继续)$/u;
 
 /** 仅在当前只有一个可补充待办时，把会话框文字提交给该待办；多待办仍要求明确指向。 */
 export function resolveChatWorkflowNaturalAction(
@@ -126,15 +126,15 @@ export function resolveChatWorkflowNaturalAction(
   const active = snapshot.tasks.filter(v => v.status && CHAT_WORKFLOW_ACTIVE_STATUSES.has(v.status));
   let view: ChatWorkflowView | undefined;
   let action: ChatWorkflowAction | undefined;
-  if (/^(确认使用并启动|确认启动工作流|使用这个工作流|启动工作流)$/u.test(normalized) && recommended.length === 1) {
+  if (/^(确认使用并启动|确认启动团队协作|使用这个团队协作|启动团队协作)$/u.test(normalized) && recommended.length === 1) {
     view = recommended[0]; action = "start";
-  } else if (/^(本次不用工作流|本次直接在会话处理)$/u.test(normalized) && recommended.length === 1) {
+  } else if (/^(本次不用团队协作|本次直接在会话处理)$/u.test(normalized) && recommended.length === 1) {
     view = recommended[0]; action = "dismiss";
-  } else if (/^(暂停|暂停工作流|暂停这个流程)$/u.test(normalized) && active.length === 1) {
+  } else if (/^(暂停|暂停团队协作|暂停这个流程)$/u.test(normalized) && active.length === 1) {
     view = active[0]; action = "pause";
-  } else if (/^(终止工作流|终止这个流程|取消工作流)$/u.test(normalized) && active.length === 1) {
+  } else if (/^(终止团队协作|终止这个流程|取消团队协作)$/u.test(normalized) && active.length === 1) {
     view = active[0]; action = "cancel";
-  } else if (/^(恢复工作流|恢复这个流程)$/u.test(normalized) && active.length === 1 && active[0]?.status === "paused") {
+  } else if (/^(恢复团队协作|恢复这个流程)$/u.test(normalized) && active.length === 1 && active[0]?.status === "paused") {
     view = active[0]; action = "resume";
   } else if (/^(验收通过|确认验收通过)$/u.test(normalized)) {
     const pending = snapshot.tasks.filter(v => v.status === "completed" && !v.accepted && v.canAccept);

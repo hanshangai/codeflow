@@ -93,7 +93,7 @@ const RETIRED_TABLES = ['notes', 'orch_asset_bundle_sync', 'orch_asset_cache_ent
 const REFERENCE_KEYS = new Set(['workspaceId', 'workspace_id', 'workspaceScopeId', 'workspace_scope_id',
   'sourceWorkspaceId', 'targetWorkspaceId', 'localWorkspaceId', 'hostWorkspaceId']);
 
-/** 发现当前配置账号；已完成迁移先校验并修复可确定的工作流本机范围。 */
+/** 发现当前配置账号；已完成迁移先校验并修复可确定的团队协作本机范围。 */
 export async function discoverLegacyClientMigration(input: Input, dependencies: LegacyClientMigrationDependencies = {}): Promise<LegacyClientMigrationResult> {
   validateInput(input);
   const journal = readJournal(input);
@@ -1679,7 +1679,7 @@ function publishFile(input: Input, journal: Journal, file: PublishedFile): void 
   file.published = true; writeJournal(input, journal);
 }
 
-/** 核验完成库的稳定事实；正常启动允许修复旧工作流引用，维护入口仍只读核验。 */
+/** 核验完成库的稳定事实；正常启动允许修复旧团队协作引用，维护入口仍只读核验。 */
 function validateCompleted(input: Input, journal: Journal, repairWorkflowScopes = false, holdsTargetLock = false): void {
   const config = readObject(path.join(input.dataDir, 'config.json'));
   if (config.clientId !== input.targetClientId) fail('TARGET_IDENTITY_CONFLICT');
@@ -1764,7 +1764,7 @@ function repairCompletedWorkflowScopes(input: Input, journal: Journal, holdsTarg
   }
 }
 
-/** 只预检旧迁移涉及的本机范围不一致，其他工作流归正常读取边界校验。 */
+/** 只预检旧迁移涉及的本机范围不一致，其他团队协作归正常读取边界校验。 */
 function collectWorkflowScopeRepairs(targets: Array<{ workspaceId: string; dbPath: string }>, mapping: Map<string, string>): WorkflowScopeRepairFix[] {
   const fixes: WorkflowScopeRepairFix[] = [];
   for (const target of targets) withDatabase(target.dbPath, true, db => {

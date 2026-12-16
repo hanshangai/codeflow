@@ -541,10 +541,10 @@ export type ChatState = {
   fileChangesByThreadId: Record<string, FileChangesResourceState>;
   managedServicesByThreadId: Record<string, ManagedServicesResourceState>;
   threadManagedServicesScopeByThreadId: Record<string, ThreadManagedServicesScope | null>;
-  /** 主会话与抽屉共用的工作流快照。 */
+  /** 主会话与抽屉共用的团队协作快照。 */
   chatWorkflowSnapshotByThreadId: Record<string, ChatWorkflowSnapshot>;
   chatWorkflowSnapshotOrderByThreadId: Record<string, number>;
-  /** 会话工作流活跃态：列表响应全量覆盖，编排事件按会话增量修补，供会话行标签判定。 */
+  /** 会话团队协作活跃态：列表响应全量覆盖，编排事件按会话增量修补，供会话行标签判定。 */
   threadWorkflowByThreadId: Record<string, ThreadWorkflowState>;
   /** 每个 thread 的会话级偏好缓存（唯一来源，用于 UI 展示、发送参数与持久化）。 */
   threadPrefsByThreadId: Record<string, ThreadPrefs>;
@@ -2622,14 +2622,14 @@ export const useChatStore = defineStore("chat", {
       }
     },
 
-    /** 发送消息并分流工作流指令；请求标识兼容非安全上下文，写权仍由 Server 校验。 */
+    /** 发送消息并分流团队协作指令；请求标识兼容非安全上下文，写权仍由 Server 校验。 */
     async sendMessage(
       ctx: ApiRequestContext,
       body: SendMessageRequestBody,
     ): Promise<string | null> {
       const threadKey = String(body.threadId);
       const workflowThread = this.getThreadSummary(body.threadId);
-      // 澄清回合的普通文字直接发给主助手，不进入旧工作流指令识别。
+      // 澄清回合的普通文字直接发给主助手，不进入旧团队协作指令识别。
       const canRouteWorkflowIntent = body.superAgent?.phase !== "clarify" && workflowThread?.threadType === "chat"
         && !workflowThread.threadSubtype && !body.images?.length && !body.files?.length && !body.pathReferences?.length;
       const workflowSnapshot = this.chatWorkflowSnapshotByThreadId[threadKey];
@@ -2653,12 +2653,12 @@ export const useChatStore = defineStore("chat", {
               tasks: currentSnapshot.tasks.map(view => view.task.id === workflowResult.view?.task.id ? workflowResult.view : view),
             });
           }
-          message.success(workflowResult.action === "feedback" ? "审核意见已提交到工作流待办" : "工作流操作已提交");
+          message.success(workflowResult.action === "feedback" ? "审核意见已提交到团队协作待办" : "团队协作操作已提交");
           return null;
         }
         if (hasSingleInputTodo || explicitWorkflowIntent) {
           // 抛错而非返回 null：composer 把 null 视为发送成功会清空输入框，正文既不发送也不保留。
-          throw new Error("这条消息未提交到工作流待办，请刷新后重试");
+          throw new Error("这条消息未提交到团队协作待办，请刷新后重试");
         }
       }
       if (canRouteWorkflowIntent && pendingApprovalTodos.length) {
@@ -4079,7 +4079,7 @@ function samePendingPathReferences(
 }
 
 /**
- * 会话工作流面板快照里的 nodeId → 当前节点名；面板未加载时返回 undefined，
+ * 会话团队协作面板快照里的 nodeId → 当前节点名；面板未加载时返回 undefined，
  * 事件文案会保留事件里冻结的旧名（不会显示 nodeId）。
  */
 function orchestrationNodeLabelsForThread(

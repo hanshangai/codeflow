@@ -865,9 +865,9 @@ function buildIntakeDeleteConfirmContent(
     const activeLabel = options.activeTitles?.length
       ? `其中仍在运行的需求：${options.activeTitles.join("、")}。`
       : "";
-    return `${prefix}${targets.length > 1 ? `选中的 ${targets.length} 条需求` : `需求「${targets[0]!.title}」`}${activeLabel}继续删除会先主动停止相关执行，再删除需求下的方案、执行记录、结果索引、关联会话以及这些需求在会话里的工作流卡片，但不会自动回滚已写入工作区的代码或文档。`;
+    return `${prefix}${targets.length > 1 ? `选中的 ${targets.length} 条需求` : `需求「${targets[0]!.title}」`}${activeLabel}继续删除会先主动停止相关执行，再删除需求下的方案、执行记录、结果索引、关联会话以及这些需求在会话里的团队协作卡片，但不会自动回滚已写入工作区的代码或文档。`;
   }
-  return `${prefix}${targets.length > 1 ? `确定删除选中的 ${targets.length} 条需求吗？` : `确定要删除需求「${targets[0]!.title}」吗？`}会同时删除这些需求下的方案、执行记录、结果索引、关联会话以及这些需求在会话里的工作流卡片，但不会自动回滚已写入工作区的代码或文档。`;
+  return `${prefix}${targets.length > 1 ? `确定删除选中的 ${targets.length} 条需求吗？` : `确定要删除需求「${targets[0]!.title}」吗？`}会同时删除这些需求下的方案、执行记录、结果索引、关联会话以及这些需求在会话里的团队协作卡片，但不会自动回滚已写入工作区的代码或文档。`;
 }
 
 function formatIntakeDeleteSuccessMessage(removedCount: number, cancelledCount: number): string {

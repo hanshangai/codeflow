@@ -159,7 +159,7 @@ export type GateCriterion = {
   type: "ai" | "regex" | "json-schema";
   /** 对应 type 的配置（prompt/pattern/schema）。 */
   config: string;
-  /** true=阻断工作流, false=仅警告。 */
+  /** true=阻断团队协作, false=仅警告。 */
   blocking: boolean;
 };
 
@@ -630,7 +630,7 @@ export type NodeWorkItemCompletionPolicy = {
 export type NodeWorkItemPolicy = {
   /** 同一节点会话内严格按工作项顺序执行。 */
   mode: "sequential";
-  /** 可选严格完成合同；缺省保持旧工作流兼容行为。 */
+  /** 可选严格完成合同；缺省保持旧团队协作兼容行为。 */
   completion?: NodeWorkItemCompletionPolicy | null;
   /** 节点返工时无条件随范围一起重开的稳定 clientKey。 */
   reworkAlwaysClientKeys?: string[] | null;
@@ -2944,7 +2944,7 @@ export type OrchestrationInstance = {
   proposalId?: ProposalId | null;
   /** 执行时冻结的任务入口快照。 */
   intakeSnapshot: TaskIntake;
-  /** 执行时冻结的工作流快照。 */
+  /** 执行时冻结的团队协作快照。 */
   workflowSnapshot: WorkflowRuntimeDefinition;
   /** 启动时冻结或升级兼容补录的完整权威资产图；尚未补录的旧实例允许为空。 */
   assetRuntimeSnapshot?: OrchestrationAssetRuntimeSnapshot | null;

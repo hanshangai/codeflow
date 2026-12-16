@@ -8,8 +8,8 @@ export type ThreadListStatusBadge = {
 };
 
 /**
- * 会话工作流活跃档位 → 列表行标签。
- * 文案用会话列表自身的词汇（待确认/待补充），与工作流面板词表（待审核等）不同，两者不共用。
+ * 会话团队协作活跃档位 → 列表行标签。
+ * 文案用会话列表自身的词汇（待确认/待补充），与团队协作面板词表（待审核等）不同，两者不共用。
  * 记录类型在编译期覆盖全部活跃档位：共享枚举新增状态时会直接报错，而不是运行时退化为无标签。
  */
 const CHAT_WORKFLOW_BADGES: Record<ChatWorkflowActiveStatus, ThreadListStatusBadge> = {
@@ -21,7 +21,7 @@ const CHAT_WORKFLOW_BADGES: Record<ChatWorkflowActiveStatus, ThreadListStatusBad
   pending: { label: "等待执行", tone: "neutral" },
 };
 
-/** 活跃工作流对应的列表行标签；无活跃工作流或档位未知时返回 null（不显示标签）。 */
+/** 活跃团队协作对应的列表行标签；无活跃团队协作或档位未知时返回 null（不显示标签）。 */
 export function resolveChatWorkflowBadge(workflow: ThreadWorkflowState | null | undefined): ThreadListStatusBadge | null {
   if (!workflow) return null;
   return CHAT_WORKFLOW_BADGES[workflow.status] ?? null;
@@ -37,14 +37,14 @@ export type ThreadRowStatusInput = {
   conversationProcessing: boolean;
   /** 是否有运行中的 turn（列表 hint 或权威运行态）。 */
   hasRunningTurn: boolean;
-  /** 会话工作流活跃态；null 表示无活跃工作流。 */
+  /** 会话团队协作活跃态；null 表示无活跃团队协作。 */
   workflow: ThreadWorkflowState | null;
 };
 
 /**
- * 会话行标签判定链：提醒 → turn 待办 → 活跃工作流 → turn 运行中。
- * turn 待办排在活跃工作流之前：它是「眼前必须处理」的会话内交互，被跨线程聚合的标签盖住会漏操作。
- * 活跃工作流排在 turn 运行中之前，与删除门禁同源，避免出现「行上没有标签却删不掉会话」。
+ * 会话行标签判定链：提醒 → turn 待办 → 活跃团队协作 → turn 运行中。
+ * turn 待办排在活跃团队协作之前：它是「眼前必须处理」的会话内交互，被跨线程聚合的标签盖住会漏操作。
+ * 活跃团队协作排在 turn 运行中之前，与删除门禁同源，避免出现「行上没有标签却删不掉会话」。
  */
 export function resolveThreadRowStatusBadge(input: ThreadRowStatusInput): ThreadListStatusBadge | null {
   if (input.reminder) return input.reminder;

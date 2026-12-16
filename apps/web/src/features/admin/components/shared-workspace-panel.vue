@@ -854,7 +854,7 @@ onBeforeUnmount(() => {
     <div class="shared-workspace-panel__hero">
       <div>
         <h3>共享工作区</h3>
-        <p>共享工作区可让企业内部用户实时访问同一份知识库和项目代码，在工作流中相互协同完成复杂需求开发，且可控制资产库权限和安全。</p>
+        <p>共享工作区可让企业内部用户实时访问同一份知识库和项目代码，在团队协作中相互协同完成复杂需求开发，且可控制资产库权限和安全。</p>
       </div>
       <div class="shared-workspace-panel__hero-stats">
         <div class="shared-workspace-panel__hero-stat">

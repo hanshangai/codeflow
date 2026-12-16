@@ -1000,7 +1000,7 @@ export function buildLegacyBuiltinAssetId(input: {
 
 const RETIRED_DEVELOPMENT_WORKFLOWS = ["workflow.feature-dev.full", "workflow.tech-dev.technical", "13c437d0-3841-4480-ad5f-d30aee566074"];
 
-/** 识别随包工作流 ID，兼容工作区历史别名。 */
+/** 识别随包团队协作 ID，兼容工作区历史别名。 */
 function matchesDefaultWorkflow(workspaceId: string, workflowId: string, sourceId: string): boolean {
   return workspaceIdAliasChain(workspaceId).some(alias => workflowId === buildLegacyBuiltinAssetId({
     bundleId: "codeflow-default-assets", workspaceId: alias, assetType: "workflow", sourceId,

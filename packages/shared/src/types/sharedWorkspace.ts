@@ -1460,7 +1460,7 @@ export function resolveSharedWorkspaceEffectiveOperationPolicy(
   const workflowPayload = asSharedWorkspaceRecord(payload);
   if (policy.operationKey === "orch.workflow.use" && workflowPayload.method === "orch.chat.action"
     && asSharedWorkspaceRecord(workflowPayload.body).action === "dismiss") {
-    // 拒绝工作流会把任务交回普通会话，执行策略与已鉴权的队列追加保持一致。
+    // 拒绝团队协作会把任务交回普通会话，执行策略与已鉴权的队列追加保持一致。
     const queuePolicy = SHARED_WORKSPACE_OPERATION_POLICIES["context.thread.queue.append"];
     return { ...policy, operationType: queuePolicy.operationType, toolPolicyKey: queuePolicy.toolPolicyKey, assetEffect: queuePolicy.assetEffect };
   }

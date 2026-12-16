@@ -79,7 +79,7 @@ function isAccountContextDeferred(error: unknown): boolean {
 type ExecutableTask = ScheduledTask | LocalScheduledTaskConfig;
 type AccountQueueClaim = { assertPending(): void; consume(): void; isClaimed(): boolean };
 
-/** 退役流程的定时绑定冻结，重新选择工作流即可恢复。 */
+/** 退役流程的定时绑定冻结，重新选择团队协作即可恢复。 */
 export function requiresScheduledWorkflowRebind(task: Pick<ScheduledTask, "taskType" | "payload">): boolean {
   if (task.taskType !== "workflow") return false;
   const payload = task.payload as ScheduledTaskWorkflowPayload;
@@ -735,7 +735,7 @@ export class ScheduledTaskScheduler {
     this.assertAccepting("修改账号任务");
     if (!this.input.localApiContext) throw new Error("SCHEDULED_TASK_DESKTOP_REQUIRED");
     if (input.operation === "update" && input.config && requiresScheduledWorkflowRebind(input.config)) {
-      throw Object.assign(new Error("原工作流已退役，请重新绑定工作流"), { code: "SCHEDULED_TASK_WORKFLOW_REBIND_REQUIRED", taskId: input.taskId });
+      throw Object.assign(new Error("原团队协作已退役，请重新绑定团队协作"), { code: "SCHEDULED_TASK_WORKFLOW_REBIND_REQUIRED", taskId: input.taskId });
     }
     const owner = this.captureAccount(), db = this.input.apiContext.db;
     const located = (await this.withDatabase(() => db.listAccountScheduledTaskConfigs(owner).find(item => item.snapshot.task.id === input.taskId)));
@@ -1333,7 +1333,7 @@ export class ScheduledTaskScheduler {
     accountQueue?: AccountQueueClaim,
   ): Promise<ScheduledTaskRun> {
     if (requiresScheduledWorkflowRebind(task)) {
-      throw Object.assign(new Error("原工作流已退役，任务已暂停，请重新绑定工作流"), {
+      throw Object.assign(new Error("原团队协作已退役，任务已暂停，请重新绑定团队协作"), {
         code: "SCHEDULED_TASK_WORKFLOW_REBIND_REQUIRED", taskId: task.id, workspaceId: resolveTaskWorkspaceId(task),
       });
     }
@@ -1680,7 +1680,7 @@ export class ScheduledTaskScheduler {
         triggerSource,
         attempt: 1,
         durationMs: finishedAt - startedAt,
-        summary: owner.updateRequestId ? `用户确认更新，工作流已中断：${result.workflowName}` : `工作流实例启动失败：${result.workflowName}`,
+        summary: owner.updateRequestId ? `用户确认更新，团队协作已中断：${result.workflowName}` : `团队协作实例启动失败：${result.workflowName}`,
         errorMessage: isLocalTask(task) ? localFailureCode(error) : error instanceof Error ? error.message : String(error),
         outputExcerpt: null,
         createdAt: startedAt,
@@ -1703,7 +1703,7 @@ export class ScheduledTaskScheduler {
       triggerSource,
       attempt: 1,
       durationMs: finishedAt - startedAt,
-      summary: isLocalTask(task) ? `工作流已触发：${result.workflowName}` : `工作流实例已启动：${result.workflowName}`,
+      summary: isLocalTask(task) ? `团队协作已触发：${result.workflowName}` : `团队协作实例已启动：${result.workflowName}`,
       errorMessage: null,
       outputExcerpt: null,
       createdAt: startedAt,
@@ -1876,7 +1876,7 @@ export class ScheduledTaskScheduler {
     return run;
   }
 
-  /** 判断工作流任务是否应因上一轮实例状态跳过本次自动调度。 */
+  /** 判断团队协作任务是否应因上一轮实例状态跳过本次自动调度。 */
   private resolvePreviousWorkflowInstanceSkip(task: ExecutableTask): { workflowInstanceId: OrchestrationId; summary: string } | null {
     const payload = task.payload as ScheduledTaskWorkflowPayload;
     const skipStatuses = normalizeScheduledTaskWorkflowSkipStatuses(payload.skipWhenPreviousInstanceStatuses);

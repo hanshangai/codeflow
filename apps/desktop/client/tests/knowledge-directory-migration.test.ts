@@ -107,7 +107,7 @@ test("迁移完整文档根后才切换配置，知识身份、版本基线、�
   const baseline = f.store.currentHash(node.id);
   const before = f.store.snapshot();
   assert.ok(f.store.search("功能").items.length);
-  f.store.files.write("codeflow-docs/工作流/说明.md", "工作流文档");
+  f.store.files.write("codeflow-docs/团队协作/说明.md", "团队协作文档");
   const changes = new KnowledgeChangeStore(f.store);
   const proposal = changes.submit({ nodeId: node.id, expectedHash: baseline, content: "# 新功能", summary: "补充", sources }, { threadId: "thread", turnId: "turn", origin: "chat" });
   const reviews = new KnowledgeReviewStore(f.store);
@@ -121,7 +121,7 @@ test("迁移完整文档根后才切换配置，知识身份、版本基线、�
   const response = await f.save("customer-docs");
   assert.equal(response.status, 200, JSON.stringify(response.body));
   assert.equal(fs.existsSync(path.join(f.root, "codeflow-docs")), false);
-  assert.equal(fs.readFileSync(path.join(f.root, "customer-docs/工作流/说明.md"), "utf8"), "工作流文档");
+  assert.equal(fs.readFileSync(path.join(f.root, "customer-docs/团队协作/说明.md"), "utf8"), "团队协作文档");
   const moved = new KnowledgeAssetStore(f.root);
   assert.equal(moved.root, "customer-docs/规格知识库");
   assert.equal(moved.snapshot().knowledgeId, before.knowledgeId);

@@ -3084,7 +3084,7 @@ async function waitForOrdinaryTurnDispatch(
   }
 }
 
-/** Super Agent 澄清阶段上下文；仅接受真实工作流与 clarify 阶段。 */
+/** Super Agent 澄清阶段上下文；仅接受真实团队协作与 clarify 阶段。 */
 type SuperAgentClarifyContext = {
   workflowId: string;
   workflowName?: string | null;
@@ -3102,10 +3102,10 @@ function readSuperAgentClarify(raw: unknown): SuperAgentClarifyContext | null {
   return { workflowId, workflowName, phase: "clarify" };
 }
 
-/** Super Agent 澄清阶段指令：先澄清、后询问启动，不自行执行工作流。 */
+/** Super Agent 澄清阶段指令：先澄清、后询问启动，不自行执行团队协作。 */
 function buildSuperAgentClarifyDeveloperMessage(request: SuperAgentClarifyContext): string {
   const workflow = request.workflowName ? `「${request.workflowName}」` : request.workflowId;
-  return `当前处于 Super Agent 澄清阶段：用户已选择工作流 ${workflow}。请先澄清本次需求与目标（范围、验收、约束、未决项），只做需求澄清，不执行工作流、不修改代码，也不切换引擎的原生计划模式。澄清完成后，用一两句话总结已确认的需求目标、验收标准和约束条件，并告知用户在主会话发送「确认启动 Super Agent」，由系统启动该工作流。`;
+  return `当前处于 Super Agent 澄清阶段：用户已选择团队协作 ${workflow}。请先澄清本次需求与目标（范围、验收、约束、未决项），只做需求澄清，不执行团队协作、不修改代码，也不切换引擎的原生计划模式。澄清完成后，用一两句话总结已确认的需求目标、验收标准和约束条件，并告知用户在主会话发送「确认启动 Super Agent」，由系统启动该团队协作。`;
 }
 
 /** 继续普通会话 turn；开启知识库时必须注册真实工具，再注入对应提示词。 */

@@ -35,7 +35,7 @@ function running(overrides: Partial<ScheduledTaskRun> = {}): ScheduledTaskRun {
   };
 }
 
-/** 复现原调度器脚本终态；覆盖项可生成工作流关联或失败。 */
+/** 复现原调度器脚本终态；覆盖项可生成团队协作关联或失败。 */
 function completed(overrides: Partial<ScheduledTaskRun> = {}): ScheduledTaskRun {
   return running({ status: "success", finishedAt: 250, durationMs: 50, summary: "完成", outputExcerpt: "ok", ...overrides });
 }
@@ -338,7 +338,7 @@ test("workspace-bound history requires the same config workspace and retains wor
   const initial = running({ taskId: "task-workspace", workspaceId: "ws-1" });
   client.withLocalScheduledTasks(workspaceId, repos => repos.runs.create({ run: initial, expectedConfigRevision: 1 }));
   const final = completed({ ...initial, status: "success", finishedAt: 250, durationMs: 50,
-    workflowInstanceId: "orch-1", workflowNameSnapshot: "工作流", workflowVersion: 3 });
+    workflowInstanceId: "orch-1", workflowNameSnapshot: "团队协作", workflowVersion: 3 });
   assert.deepEqual(client.withLocalScheduledTasks(workspaceId, repos => repos.runs.complete(final)), { ...final, source: "local", configRevision: 1, taskNameSnapshot: "本机任务" });
 });
 

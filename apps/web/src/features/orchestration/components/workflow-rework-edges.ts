@@ -36,7 +36,7 @@ export function hasWorkflowReworkEdges(nodes: WorkflowNode[]): boolean {
     && (node.reworkPolicy?.allowedTargetNodeIds ?? []).some((targetId) => targetId !== node.id && roleIds.has(targetId)));
 }
 
-/** 回退线只用于解释节点配置，不参与工作流 DAG 或持久化。 */
+/** 回退线只用于解释节点配置，不参与团队协作 DAG 或持久化。 */
 export function buildWorkflowReworkEdges(
   nodes: WorkflowNode[],
   options: ReworkEdgeOptions,

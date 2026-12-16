@@ -2753,7 +2753,7 @@ test("threads list running hint 不再直写 conversation.runningTurnId，但显
   assert.equal(store.threadDisplayRunningStateForThread("thread-list-running" as any)?.runningTurnId, "turn-list-running-1");
 });
 
-test("threads list 的 workflowByThreadId 写入会话工作流 overlay，缺失时清除旧标签", async () => {
+test("threads list 的 workflowByThreadId 写入会话团队协作 overlay，缺失时清除旧标签", async () => {
   setActivePinia(createPinia());
   const store = useChatStore();
   const ctx = createApiContext();
@@ -2767,7 +2767,7 @@ test("threads list 的 workflowByThreadId 写入会话工作流 overlay，缺失
         threads: [
           {
             id: "thread-workflow-list",
-            title: "工作流会话",
+            title: "团队协作会话",
             threadType: "chat",
             threadSubtype: null,
             archived: false,
@@ -3299,7 +3299,7 @@ test("已有相同权威消息且新 send ACK 先到时会保留当前本地消�
 
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = new URL(String(input));
-    // 「继续」属工作流自然语言入口的判定范围，发送前会先问一次该接口；未命中再走普通发送。
+    // 「继续」属团队协作自然语言入口的判定范围，发送前会先问一次该接口；未命中再走普通发送。
     if (url.pathname === "/api/orch/chat/natural") return jsonResponse({ ok: true, handled: false });
     if (url.pathname !== "/api/threads/send") throw new Error(`unexpected request: ${url.pathname}`);
     return jsonResponse({

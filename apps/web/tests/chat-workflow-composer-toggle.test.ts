@@ -62,7 +62,7 @@ test("主动推荐开关读走 getChatWorkflow、写走 setChatWorkflowEnabled�
   assert.ok(lateGuards.length >= 2, "读取与切换路径都要丢弃迟到结果");
 });
 
-test("会话面板按工作流面板同源条件下发开关可见性，H5 不下发", () => {
+test("会话面板按团队协作面板同源条件下发开关可见性，H5 不下发", () => {
   assert.match(chatPanelSource, /const chatWorkflowVisible = computed\(\(\) => \{[\s\S]*?threadType === "chat" && !current\.threadSubtype && !props\.assistantMode[\s\S]*?\}\);/u);
   assert.match(chatPanelSource, /const chatWorkflowToggleVisible = computed\(\(\) => chatWorkflowVisible\.value && props\.surface !== "h5"\);/u);
   assert.match(chatPanelSource, /<ChatWorkflowPanel[\s\S]*?compact/u);
@@ -70,10 +70,10 @@ test("会话面板按工作流面板同源条件下发开关可见性，H5 不�
   assert.match(chatPanelSource, /:workflow-toggle-visible="chatWorkflowToggleVisible"/u);
 });
 
-test("工作流面板不再持有主动推荐开关与手动刷新入口", () => {
+test("团队协作面板不再持有主动推荐开关与手动刷新入口", () => {
   assert.doesNotMatch(workflowPanelSource, /chat-workflow__toggle/u);
   assert.doesNotMatch(workflowPanelSource, /setChatWorkflowEnabled/u);
-  assert.doesNotMatch(workflowPanelSource, /chat-workflow__toolbar|chat-workflow__icon|刷新工作流状态/u);
+  assert.doesNotMatch(workflowPanelSource, /chat-workflow__toolbar|chat-workflow__icon|刷新团队协作状态/u);
 });
 
 test("主动推荐开关失败路径保留 code 与 requestId 供排障", async () => {
@@ -82,12 +82,12 @@ test("主动推荐开关失败路径保留 code 与 requestId 供排障", async 
   const ast = ts.createSourceFile("composer.ts", script, ts.ScriptTarget.Latest, true);
   const names = new Set(["describeWorkflowFailure", "refreshWorkflowPreference", "toggleWorkflowRecommendation"]);
   const functions = ast.statements.filter(node => ts.isFunctionDeclaration(node) && names.has(node.name?.text ?? ""));
-  assert.equal(functions.length, names.size, "执行真实工作流读写函数与错误描述函数");
+  assert.equal(functions.length, names.size, "执行真实团队协作读写函数与错误描述函数");
   const code = ts.transpileModule(functions.map(node => node.getText(ast)).join("\n"), {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
   for (const action of ["read", "toggle"] as const) {
-    const result = { ok: false as const, code: "INTERNAL_ERROR" as const, message: "工作流请求失败", details: { requestId: "request-workflow" } };
+    const result = { ok: false as const, code: "INTERNAL_ERROR" as const, message: "团队协作请求失败", details: { requestId: "request-workflow" } };
     const logs: Array<{ marker: string; details: Record<string, unknown> }> = [];
     const notices: string[] = [];
     const recommendationEnabled = { value: true };
@@ -145,8 +145,8 @@ test("Super Agent 总调度仅在 AI 团队内作为首个头像打开运行详�
   assert.match(composerSource, /!superAgentFloatCollapsed/u, "会话接管待补充或确认时收起团队头像");
 });
 
-test("普通需求可先在主会话澄清，确认启动时校验工作流选择", () => {
-  assert.match(composerSource, /请先选择一条 Super Agent 工作流/u);
+test("普通需求可先在主会话澄清，确认启动时校验团队协作选择", () => {
+  assert.match(composerSource, /请先选择一条 Super Agent 团队协作/u);
   assert.match(composerSource, /请先用 Super Agent 发送本次需求并完成澄清，再发送确认启动语/u);
   assert.doesNotMatch(composerSource, /sendAccessMode = superAgentClarify|writeSuperAgentPendingGoal|readSuperAgentPendingGoal/u);
 });

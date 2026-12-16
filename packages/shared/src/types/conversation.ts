@@ -64,7 +64,7 @@ export type ConversationMessage = {
   kind: "message";
   id: ItemId;
   role: "user" | "assistant";
-  /** 用户消息进入 Super Agent 澄清时选中的工作流。 */
+  /** 用户消息进入 Super Agent 澄清时选中的团队协作。 */
   superAgentWorkflowId?: string;
   /** 可选：角色输出来源（Super Agent 模式）；缺省表示主助手消息。 */
   actor?: ConversationActor;

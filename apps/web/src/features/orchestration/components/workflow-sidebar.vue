@@ -171,7 +171,7 @@ async function createWorkflow() {
     const workflow = await orch.saveWorkflow(ctx.value, props.workspaceId, {
       id: "" as WorkflowId,
       workspaceId: props.workspaceId,
-      name: "新工作流",
+      name: "新团队协作",
       description: "",
       nodes: [
         { id: "start", type: "start", label: "START", position: { x: 250, y: 0 } },
@@ -190,7 +190,7 @@ async function createWorkflow() {
   }
 }
 
-/** 打开工作流删除确认，列表按钮和更多菜单共用。 */
+/** 打开团队协作删除确认，列表按钮和更多菜单共用。 */
 function confirmDelete(id: WorkflowId, name: string, ev?: Event) {
   ev?.stopPropagation();
   if (props.maintenanceForbidden) {
@@ -208,7 +208,7 @@ function confirmDelete(id: WorkflowId, name: string, ev?: Event) {
   }
   Modal.confirm({
     title: "删除流程模板",
-    content: `确定要删除「${name}」吗？会同时移除会话中引用该流程的工作流卡片。`,
+    content: `确定要删除「${name}」吗？会同时移除会话中引用该流程的团队协作卡片。`,
     okText: "删除",
     okType: "danger",
     cancelText: "取消",

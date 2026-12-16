@@ -46,7 +46,7 @@ function pendingInputView(): ChatWorkflowView {
   return view;
 }
 
-/** 建一个已加载的普通 chat 线程；快照按需注入（null 表示无工作流）。 */
+/** 建一个已加载的普通 chat 线程；快照按需注入（null 表示无团队协作）。 */
 function setupStore(snapshot: ChatWorkflowSnapshot | null) {
   setActivePinia(createPinia());
   const store = useChatStore();
@@ -140,7 +140,7 @@ test("前缀式批准带原文到 natural，且不回落到普通发送", async 
   assert.equal(calls[0]?.body.text, "审核通过：权限验证符合要求。");
 });
 
-test("裸关键词未命中工作流时仍回落普通发送", async () => {
+test("裸关键词未命中团队协作时仍回落普通发送", async () => {
   // 无 approve 待办（此处是 running 且无待办）：兜底不生效，裸关键词解析失败后照常聊天。
   const view = approvalView();
   view.status = "running"; view.todos = [];
@@ -156,7 +156,7 @@ test("显式前缀被服务端判定未处理时抛错，不静默退回聊天",
   const calls = installFetch(() => ({ ok: true, handled: false }));
   message.error = (() => {}) as typeof message.error;
 
-  await assert.rejects(store.sendMessage(createApiContext(), sendBody("审核通过：权限验证符合要求")), /未提交到工作流待办/u);
+  await assert.rejects(store.sendMessage(createApiContext(), sendBody("审核通过：权限验证符合要求")), /未提交到团队协作待办/u);
   assert.deepEqual(pathsOf(calls), ["/api/orch/chat/natural"]);
 });
 
@@ -192,7 +192,7 @@ for (const scope of [workspaceId, "shared:ws-error-retry" as WorkspaceId]) {
   });
 }
 
-test("缺少 randomUUID 时可提交工作流补充，服务端拒绝后仍能重试", async (t) => {
+test("缺少 randomUUID 时可提交团队协作补充，服务端拒绝后仍能重试", async (t) => {
   withoutRandomUuid(t);
   const view = pendingInputView();
   const store = setupStore({ recommendationEnabled: true, tasks: [view] });

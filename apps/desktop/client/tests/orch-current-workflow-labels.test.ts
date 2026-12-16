@@ -80,14 +80,14 @@ test("同一 (workspaceId, workflowId) 只读取一次资产，两个 workflowId
   assert.equal(calls.openWorkspace, 1);
   assert.equal(calls.getAsset, 2);
   assert.deepEqual(calls.reads, [`${WORKSPACE_ID}:workflow-a`, `${WORKSPACE_ID}:workflow-b`]);
-  assert.equal(first, second, "同一工作流的解析结果必须记忆化复用");
+  assert.equal(first, second, "同一团队协作的解析结果必须记忆化复用");
   assert.equal(first?.name, "流程 A");
   assert.equal(other?.name, "流程 B");
   assert.equal(first?.nodeLabels.get("dev"), "开发");
   assert.equal(other?.nodeLabels.get("dev"), "开发 B");
 });
 
-test("读不到流程定义时返回 null，未知工作流与空 workflowId 都不读取资产", (t) => {
+test("读不到流程定义时返回 null，未知团队协作与空 workflowId 都不读取资产", (t) => {
   resetOrchCurrentDefinitionLabelLogDedupeForTest();
   const warnings = captureWarnings(t);
   const { read, calls } = createFakeRead({ "workflow-missing": null });

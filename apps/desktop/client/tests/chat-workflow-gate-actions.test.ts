@@ -29,7 +29,7 @@ const WORKFLOW_SNAPSHOT = {
   edges: [{ id: "edge-e2e-git", sourceNodeId: "e2e", targetNodeId: "git", dataMappings: [] }],
 };
 
-/** 装配真实 SQLite + 会话工作流服务，并暴露把节点置为「门禁未过」的入口。 */
+/** 装配真实 SQLite + 会话团队协作服务，并暴露把节点置为「门禁未过」的入口。 */
 function createHarness(t: test.TestContext) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "chat-workflow-gate-"));
   const db = openClientDb({ dbPath: path.join(directory, "test.db") });
@@ -37,7 +37,7 @@ function createHarness(t: test.TestContext) {
   db.workspaces.upsert({ id: WORKSPACE_ID, title: "gate", path: directory });
   db.threads.create({ id: THREAD_ID, workspaceId: WORKSPACE_ID, engine: "codex", title: "gate" });
 
-  // 推荐时必须能解析出启动快照，否则会话工作流服务会以资产不可用拒绝建卡。
+  // 推荐时必须能解析出启动快照，否则会话团队协作服务会以资产不可用拒绝建卡。
   const asset = {
     authorityMode: "legacy" as const,
     workflow: {

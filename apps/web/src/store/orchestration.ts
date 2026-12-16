@@ -2736,7 +2736,7 @@ export const useOrchestrationStore = defineStore("orchestration", {
       const name = "新 Skill";
       const slug = "new-skill";
       const description = "一句话说明这个 Skill 解决什么稳定场景。";
-      const trigger = "当角色需要执行该类稳定工作流时使用。";
+      const trigger = "当角色需要执行该类稳定团队协作时使用。";
       const instructions = [
         "先判断当前任务是否符合 trigger；如果不符合，不要强行套用本 Skill。",
         "符合时，按本 Skill 的步骤执行，并结合当前节点的角色、任务、知识库和工具边界。",

@@ -29,7 +29,7 @@ function createHarness() {
   };
 }
 
-/** 构造最小工作流，保持 runSummary 可正常派生。 */
+/** 构造最小团队协作，保持 runSummary 可正常派生。 */
 function buildWorkflow(workspaceId: WorkspaceId): WorkflowDefinition {
   return {
     id: "wf-runtime-patch" as any,

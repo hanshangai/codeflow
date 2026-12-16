@@ -22,7 +22,7 @@ const workspaceId = "desktop:project" as WorkspaceId;
 const threadId = "desktop-workflow" as ThreadId;
 const actorUserId = "local:desktop";
 
-/** 只替代引擎执行，保留真实工作流建卡、准备、实例持久化与请求处理。 */
+/** 只替代引擎执行，保留真实团队协作建卡、准备、实例持久化与请求处理。 */
 function fixture(t: test.TestContext) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "desktop-workflow-"));
   const rootDb = openClientDb({ dbPath: path.join(directory, "test.db") });
@@ -69,7 +69,7 @@ function fixture(t: test.TestContext) {
   /** 用服务内部建卡原语准备待启动任务，测试直接覆盖后续启动与动作链路。 */
   const recommend = () => service.recommend({
     workspaceId, threadId, turnId: "turn-1", actorUserId, workflowId: "local-workflow",
-    title: "恢复本机工作流", goal: "执行本机流程", context: "来源：用户消息", rationale: "用户要求使用", acceptanceCriteria: ["确认后启动"],
+    title: "恢复本机团队协作", goal: "执行本机流程", context: "来源：用户消息", rationale: "用户要求使用", acceptanceCriteria: ["确认后启动"],
   });
   /** 捕获 handler 的显式成功或失败响应，不调用 Server。 */
   const request = async (method: ApiRequestMessage["method"], body: Record<string, unknown>) => {
@@ -97,7 +97,7 @@ function fixture(t: test.TestContext) {
 test("会话摘要不会把返工前的子会话轮次交给角色面板", async t => {
   const h = fixture(t);
   h.recommend();
-  const started = await h.request("orch.chat.natural", { text: "确认启动工作流", requestId: "start-attempt-view" });
+  const started = await h.request("orch.chat.natural", { text: "确认启动团队协作", requestId: "start-attempt-view" });
   assert.equal(started.status, 200, JSON.stringify(started.body));
   const instanceId = (started.body.view as ChatWorkflowView).task.instanceId as never;
   const child = "reused-role-thread" as ThreadId;
@@ -128,7 +128,7 @@ test("会话摘要不会把返工前的子会话轮次交给角色面板", async
 test("角色验收结论和证据出现在节点详情与主会话验收摘要", async t => {
   const h = fixture(t);
   h.recommend();
-  const started = await h.request("orch.chat.natural", { text: "确认启动工作流", requestId: "start-acceptance-view" });
+  const started = await h.request("orch.chat.natural", { text: "确认启动团队协作", requestId: "start-acceptance-view" });
   assert.equal(started.status, 200, JSON.stringify(started.body));
   const instanceId = (started.body.view as ChatWorkflowView).task.instanceId as never;
   const states = h.db.orchInstances.get(instanceId)!.nodeStates;
@@ -167,7 +167,7 @@ test("平台提交回执只属于内置交付节点", t => {
   }
 });
 
-test("会话工作流卡片读取、设置和准备在真实Writer短许可内完成", async t => {
+test("会话团队协作卡片读取、设置和准备在真实Writer短许可内完成", async t => {
   const h = fixture(t), recommended = h.recommend();
   const writer = new ClientDbWriterService({ db: h.db, dbPath: path.join(h.ctx.workspaces.get(workspaceId)!, "test.db"), onFatalError(error) { assert.fail(error); } });
   try {
@@ -179,7 +179,7 @@ test("会话工作流卡片读取、设置和准备在真实Writer短许可内�
   } finally { await writer.close(); }
 });
 
-test("工作流action在真实Writer下分段落库且引擎派发不持许可", async t => {
+test("团队协作action在真实Writer下分段落库且引擎派发不持许可", async t => {
   const h = fixture(t);
   const recommended = h.recommend();
   const prepared = h.service.prepareStart(workspaceId, threadId, recommended.task.id, recommended.task.version, actorUserId);
@@ -351,7 +351,7 @@ test("本机自然确认先准备需求和提案，再启动且重复确认不�
   const h = fixture(t);
   const recommended = h.recommend();
   assert.equal(h.db.orchInstances.listByWorkspace(workspaceId).length, 0);
-  const result = await h.request("orch.chat.natural" as ApiRequestMessage["method"], { text: "确认启动工作流", requestId: "natural-start" });
+  const result = await h.request("orch.chat.natural" as ApiRequestMessage["method"], { text: "确认启动团队协作", requestId: "natural-start" });
   assert.equal(result.status, 200, JSON.stringify(result.body));
   assert.equal(result.body.handled, true);
   assert.equal(result.body.action, "start");
@@ -382,7 +382,7 @@ test("本机卡片直接启动自动准备，远程入口仍要求 Server 已完
   }
 });
 
-test("会话工作流使用主会话模型启动，即使角色旧模型已不可用", async t => {
+test("会话团队协作使用主会话模型启动，即使角色旧模型已不可用", async t => {
   const h = fixture(t);
   const developer = h.asset.roles.developer!.definition;
   developer.executionConfig.engineProfiles.codex = {
@@ -502,7 +502,7 @@ test("Super Agent 中断且没有实例时返回可重新提交的原因", async
   assert.ok(retry.body.view.task.instanceId);
 });
 
-test("桌面 Super Agent 请求筛选后仍能启动指定工作流并写入源会话", async t => {
+test("桌面 Super Agent 请求筛选后仍能启动指定团队协作并写入源会话", async t => {
   const h = fixture(t);
   const result = await executeDesktopApiRequest(h.ctx, {
     method: "orch.chat.action", body: { workspaceId, threadId, taskId: "", action: "start",
@@ -511,7 +511,7 @@ test("桌面 Super Agent 请求筛选后仍能启动指定工作流并写入源�
   assert.equal(result.status, 200, JSON.stringify(result.body));
   const { view } = result.body as { view: ChatWorkflowView };
   assert.equal(view.task.workflow.id, "local-workflow");
-  assert.equal(view.task.title, "本机原始需求", "直达启动的需求标题应取用户需求文本，而非工作流名称");
+  assert.equal(view.task.title, "本机原始需求", "直达启动的需求标题应取用户需求文本，而非团队协作名称");
   assert.equal(view.task.initiatorUserId, actorUserId);
   assert.ok(view.task.instanceId);
   assert.deepEqual(h.db.conversationEvents.listByThreadType(threadId, "item.userMessage.created").map(event => event.payload), [{
@@ -533,7 +533,7 @@ test("桌面桥转发澄清记录，启动后保留原会话消息", async t => 
   assert.deepEqual(h.db.conversationEvents.listByThreadType(threadId, "item.userMessage.created"), []);
 });
 
-test("会话启动的工作流继承当前会话的引擎/模型/思考强度", () => {
+test("会话启动的团队协作继承当前会话的引擎/模型/思考强度", () => {
   const nodes = [
     { id: "start", type: "start", label: "开始", position: { x: 0, y: 0 } },
     { id: "dev", type: "role", roleId: "developer", label: "开发", position: { x: 0, y: 50 } },
@@ -561,7 +561,7 @@ test("自然意图未命中返回未处理，准备失败则显式失败且没�
   assert.equal(unmatched.status, 200);
   assert.equal(unmatched.body.handled, false);
   h.recommend();
-  const failed = await h.request("orch.chat.natural" as ApiRequestMessage["method"], { text: "确认启动工作流", requestId: "wrong-actor", actorUserId: "local:other" });
+  const failed = await h.request("orch.chat.natural" as ApiRequestMessage["method"], { text: "确认启动团队协作", requestId: "wrong-actor", actorUserId: "local:other" });
   assert.equal(failed.status, 403);
   assert.equal(failed.body.code, "CHAT_WORKFLOW_INITIATOR_REQUIRED");
   assert.equal(h.db.orchInstances.listByWorkspace(workspaceId).length, 0);
@@ -572,7 +572,7 @@ test("更新暂停期间自然启动在准备前拒绝，需求、提案、实�
   const h = fixture(t);
   const recommended = h.recommend();
   h.ctx.isTaskAdmissionPaused = () => true;
-  const result = await h.request("orch.chat.natural", { text: "确认启动工作流", requestId: "paused-start" });
+  const result = await h.request("orch.chat.natural", { text: "确认启动团队协作", requestId: "paused-start" });
   assert.equal(result.status, 409);
   assert.equal(result.body.code, "DESKTOP_UPDATE_TASKS_PAUSED");
   assert.equal(h.db.orchIntakes.listByWorkspace(workspaceId).length, 0);
@@ -582,10 +582,10 @@ test("更新暂停期间自然启动在准备前拒绝，需求、提案、实�
   assert.equal(h.service.repo.get(recommended.task.id)?.version, recommended.task.version);
 });
 
-test("更新暂停期间自然补充拒绝且不消费待办，终止工作流仍可执行", async t => {
+test("更新暂停期间自然补充拒绝且不消费待办，终止团队协作仍可执行", async t => {
   const h = fixture(t);
   h.recommend();
-  const started = await h.request("orch.chat.natural", { text: "确认启动工作流", requestId: "start-before-pause" });
+  const started = await h.request("orch.chat.natural", { text: "确认启动团队协作", requestId: "start-before-pause" });
   assert.equal(started.status, 200, JSON.stringify(started.body));
   const view = started.body.view as ChatWorkflowView;
   const instanceId = view.task.instanceId as never;
@@ -601,7 +601,7 @@ test("更新暂停期间自然补充拒绝且不消费待办，终止工作流�
   assert.deepEqual(h.db.orchInstances.get(instanceId)?.nodeStates, before.nodeStates);
   assert.equal(h.db.orchInstances.get(instanceId)?.status, "waiting-feedback");
   assert.equal(h.db.db.prepare("SELECT 1 FROM chat_workflow_actions WHERE request_id = ?").get("paused-feedback"), undefined);
-  const cancelled = await h.request("orch.chat.natural", { text: "终止工作流", requestId: "cancel-during-pause" });
+  const cancelled = await h.request("orch.chat.natural", { text: "终止团队协作", requestId: "cancel-during-pause" });
   assert.equal(cancelled.status, 200, JSON.stringify(cancelled.body));
   assert.equal(cancelled.body.action, "cancel");
   assert.equal(h.db.orchInstances.get(instanceId)?.status, "cancelled");

@@ -154,7 +154,7 @@ test("KnowledgeRuntimeService skips disabled sources and resolves blank director
         { id: "disabled-inline", kind: "manual-text", title: "停用正文", inlineBody: "不应进入 prompt", enabled: false },
         { id: "empty-inline", kind: "inline-doc", title: "空正文", inlineBody: "   ", enabled: true },
         { id: "workspace-root", kind: "workspace-dir", title: "项目根目录", ref: "", enabled: true },
-        { id: "workbench-root", kind: "workbench-dir", title: "工作流文档根目录", ref: "", enabled: true },
+        { id: "workbench-root", kind: "workbench-dir", title: "团队协作文档根目录", ref: "", enabled: true },
       ],
       createdAt: 1,
       updatedAt: 1,
@@ -173,7 +173,7 @@ test("KnowledgeRuntimeService skips disabled sources and resolves blank director
       })),
       [
         { title: "项目根目录", kind: "workspace-dir", originRef: ".", path: "", targetType: "directory" },
-        { title: "工作流文档根目录", kind: "workbench-dir", originRef: ".", path: "codeflow-docs", targetType: "directory" },
+        { title: "团队协作文档根目录", kind: "workbench-dir", originRef: ".", path: "codeflow-docs", targetType: "directory" },
       ],
     );
     assert.ok((catalog.warnings ?? []).some((warning) => warning.code === "SOURCE_EMPTY" && warning.sourceId === "empty-inline"));

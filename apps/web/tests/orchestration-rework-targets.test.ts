@@ -26,7 +26,7 @@ function configNode(id: string, type: WorkflowNode["type"]): WorkflowNode {
   };
 }
 
-/** 构造测试用工作流连线。 */
+/** 构造测试用团队协作连线。 */
 function edge(id: string, sourceNodeId: string, targetNodeId: string): WorkflowEdge {
   return {
     id,

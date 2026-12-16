@@ -21,7 +21,7 @@ export type SeededChatWorkflowCard = ChatWorkflowCardSeed & {
 };
 
 /**
- * 直接落一行会话工作流卡片，绕过服务层以便构造正常/悬空/脏数据。
+ * 直接落一行会话团队协作卡片，绕过服务层以便构造正常/悬空/脏数据。
  * 字段取值只满足删除路径与展示层断言，不代表完整业务语义。
  */
 export function seedChatWorkflowCard(db: ClientDb, seed: ChatWorkflowCardSeed): SeededChatWorkflowCard {

@@ -169,9 +169,9 @@ test("共享 Host 只允许有会话写权限的成员删除，运行中仍可�
   assert.equal(f.db.turns.get("turn-1" as any)?.status, "started");
 });
 
-test("删除运行中的用户消息不改变工作流显式请求判断，重开后仍保留执行意图", (t) => {
+test("删除运行中的用户消息不改变团队协作显式请求判断，重开后仍保留执行意图", (t) => {
   const f = fixture(t);
-  const text = "使用工作流修复问题";
+  const text = "使用团队协作修复问题";
   f.db.turns.setUserMessage("turn-1" as any, { userItemId: "user-1" as any, userText: text });
   f.db.conversationEvents.appendEnvelope(event(2, "item.userMessage.created", { itemId: "user-1", turnId: "turn-1", text }));
   const context = { db: f.db, orchAssetLaunchSnapshot: { createFromWorkflowId: () => ({
@@ -188,7 +188,7 @@ test("删除运行中的用户消息不改变工作流显式请求判断，重�
   f.reopen();
   assert.equal(new ChatWorkflowService({ ...context, db: f.db }).recommend(input).task.id, before);
   assert.equal(f.db.turns.get("turn-1" as any)?.status, "started");
-  f.db.turns.setUserMessage("turn-1" as any, { userItemId: "user-1" as any, userText: "不要使用工作流" });
+  f.db.turns.setUserMessage("turn-1" as any, { userItemId: "user-1" as any, userText: "不要使用团队协作" });
   assert.throws(() => new ChatWorkflowService({ ...context, db: f.db }).recommend(input), { code: "CHAT_WORKFLOW_RECOMMENDATION_DISABLED" });
 });
 

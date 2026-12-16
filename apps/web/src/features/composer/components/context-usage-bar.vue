@@ -166,8 +166,6 @@ const label = computed(() => {
   return formatTokens(total);
 });
 
-const isDanger = computed(() => contextPct.value != null && contextPct.value >= props.dangerPct);
-
 /** Popover 顶部百分比，与底部进度条保持同一口径。 */
 const usagePercentText = computed(() => {
   return contextPct.value == null ? "--" : `${Math.round(contextPct.value)}%`;
@@ -224,22 +222,22 @@ function confirmReset(): void {
       placement="topLeft" :disabled="props.disabled" @confirm="!props.disabled && emit('compact')">
       <a-button size="small" type="link" title="压缩上下文" aria-label="压缩上下文"
         :disabled="props.disabled"
-        :class="isDanger ? 'context-bar__action--danger' : 'context-bar__action--subtle'" data-analytics-event="context_usage_bar_compact"><CompressOutlined /></a-button>
+        class="context-bar__action--subtle" data-analytics-event="context_usage_bar_compact"><CompressOutlined /></a-button>
     </a-popconfirm>
     <a-button v-else size="small" type="link" title="压缩上下文" aria-label="压缩上下文"
       :disabled="props.disabled"
-      :class="isDanger ? 'context-bar__action--danger' : 'context-bar__action--subtle'"
+      class="context-bar__action--subtle"
       @click="confirmCompact" data-analytics-event="context_usage_bar_confirm_compact"><CompressOutlined /></a-button>
 
     <a-popconfirm v-if="!isMobile" title="重置上下文？（不可恢复）" ok-text="重置" cancel-text="取消"
       :ok-button-props="{ danger: true }" placement="topLeft" :disabled="props.disabled" @confirm="!props.disabled && emit('reset')">
       <a-button size="small" type="link" title="重置上下文" aria-label="重置上下文"
         :disabled="props.disabled"
-        :class="isDanger ? 'context-bar__action--danger' : 'context-bar__action--subtle'" data-analytics-event="context_usage_bar_reset"><SyncOutlined /></a-button>
+        class="context-bar__action--subtle" data-analytics-event="context_usage_bar_reset"><SyncOutlined /></a-button>
     </a-popconfirm>
     <a-button v-else size="small" type="link" title="重置上下文" aria-label="重置上下文"
       :disabled="props.disabled"
-      :class="isDanger ? 'context-bar__action--danger' : 'context-bar__action--subtle'"
+      class="context-bar__action--subtle"
       @click="confirmReset" data-analytics-event="context_usage_bar_confirm_reset"><SyncOutlined /></a-button>
 
     <a-popover
@@ -305,7 +303,7 @@ function confirmReset(): void {
         </div>
       </template>
       <a-button size="small" type="link" title="查看上下文用量" aria-label="查看上下文用量"
-        :class="isDanger ? 'context-bar__action--danger' : 'context-bar__action--subtle'"
+        class="context-bar__action--subtle"
         data-analytics-event="context_usage_bar_usage"><BarChartOutlined /></a-button>
     </a-popover>
 

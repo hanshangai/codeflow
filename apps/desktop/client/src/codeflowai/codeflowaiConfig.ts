@@ -338,7 +338,7 @@ function readJsonFile<T>(buf: Buffer, filePath: string): T {
   }
 }
 
-/** 归一化工作流阶段目录名（仅保留“阶段名”，不包含数字前缀）。 */
+/** 归一化团队协作阶段目录名（仅保留“阶段名”，不包含数字前缀）。 */
 function normalizeWorkflowDirName(raw: unknown, fallback: unknown): string {
   const s = String(raw ?? "").trim() || String(fallback ?? "").trim();
   if (!s) throw new Error("参数错误：workflow.dirs.*.dirName 不能为空");

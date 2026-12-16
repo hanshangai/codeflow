@@ -153,7 +153,7 @@ function isPreferredActiveChatWorkflow(
 }
 
 /**
- * 批量解析可见 threads 的会话工作流活跃态；只返回活跃项。
+ * 批量解析可见 threads 的会话团队协作活跃态；只返回活跃项。
  * 必须只按入参 threads 过滤：按 workspace 全量扫描会泄露订阅者无权查看的会话存在性。
  */
 export function resolveThreadWorkflowStateMap(

@@ -202,7 +202,7 @@ const blocked = computed(() => Boolean(bootstrapState.value && bootstrapState.va
 const showBindAccountAction = computed(() => bootstrapState.value?.reasonCode === "OFFICE_H5_UNBOUND");
 const selectedThread = computed(() => threads.value.find((item) => item.id === selectedThreadId.value) ?? null);
 const selectedThreadRunning = computed(() => selectedThreadId.value ? runningByThreadId.value[selectedThreadId.value] ?? null : null);
-/** 会话工作流活跃档位 → 本文件 copy 表词条；运行中复用 running。 */
+/** 会话团队协作活跃档位 → 本文件 copy 表词条；运行中复用 running。 */
 const workflowPillCopy: Record<ChatWorkflowActiveStatus, keyof typeof copy> = {
   pending: "workflowWaitingExecution",
   running: "running",
@@ -211,7 +211,7 @@ const workflowPillCopy: Record<ChatWorkflowActiveStatus, keyof typeof copy> = {
   "waiting-approval": "workflowWaitingApproval",
   "waiting-feedback": "workflowWaitingFeedback",
 };
-/** 会话行右侧胶囊：turn 运行中优先，其次是活跃工作流标签，都没有时显示空闲。 */
+/** 会话行右侧胶囊：turn 运行中优先，其次是活跃团队协作标签，都没有时显示空闲。 */
 const threadPillByThreadId = computed<Record<string, { label: string; className: string }>>(() => Object.fromEntries(
   threads.value.map((thread) => {
     const workflow = workflowByThreadId.value[String(thread.id)];

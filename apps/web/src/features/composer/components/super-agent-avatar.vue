@@ -137,8 +137,15 @@ const ariaLabel = computed(() => props.tooltip ?? `${props.name}：${props.statu
   opacity: 0.85;
 }
 
-.sa-avatar--running {
-  animation: sa-pulse 1.4s ease-in-out infinite;
+.sa-avatar--running::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border: 2px solid rgba(201, 100, 66, 0.25);
+  border-top-color: #c96442;
+  border-radius: 50%;
+  pointer-events: none;
+  animation: sa-spin 1s linear infinite;
 }
 
 .sa-avatar--waiting {
@@ -183,9 +190,8 @@ const ariaLabel = computed(() => props.tooltip ?? `${props.name}：${props.statu
   background: #ff4d4f;
 }
 
-@keyframes sa-pulse {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(201, 100, 66, 0.5); }
-  50% { box-shadow: 0 0 0 4px rgba(201, 100, 66, 0); }
+@keyframes sa-spin {
+  to { transform: rotate(1turn); }
 }
 
 @keyframes sa-breathe {
@@ -200,6 +206,7 @@ const ariaLabel = computed(() => props.tooltip ?? `${props.name}：${props.statu
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .sa-avatar { animation: none !important; }
+  .sa-avatar,
+  .sa-avatar--running::after { animation: none !important; }
 }
 </style>

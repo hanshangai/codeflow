@@ -33,7 +33,7 @@ function createHarness(t: test.TestContext) {
   };
 }
 
-test("普通会话、多个工作流和工作流节点可以并行使用同一代码目录", async (t) => {
+test("普通会话、多个团队协作和团队协作节点可以并行使用同一代码目录", async (t) => {
   const harness = createHarness(t);
 
   assert.doesNotThrow(() => assertChatDirectoryAvailable(harness.ctx, harness.workspaceId));

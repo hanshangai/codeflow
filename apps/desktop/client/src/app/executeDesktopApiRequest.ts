@@ -956,7 +956,7 @@ function prepareScopedThreadRequestBody(ctx: ApiHandlerContext, method: DesktopA
   return { workspaceId, threadId };
 }
 
-/** 本机固定可信身份与范围；会话工作流先复用线程归属检查，其余交原业务处理器。 */
+/** 本机固定可信身份与范围；会话团队协作先复用线程归属检查，其余交原业务处理器。 */
 function prepareOrchestrationRequestBody(ctx: ApiHandlerContext, method: DesktopApiRequest["method"], body: Record<string, unknown>): Record<string, unknown> {
   const workspaceId = assetIdentity(body.workspaceId, "workspaceId") as WorkspaceId;
   if (!isLocalWorkspaceId(ctx, workspaceId)) throw new DesktopRequestError(400, "仅支持本机工作区的精确 ID");

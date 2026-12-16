@@ -5,7 +5,9 @@ import os from "node:os";
 import path from "node:path";
 import type { RoleDefinition, WorkflowDefinition, WorkflowNode } from "@codeflowai/shared";
 import { createDefaultRoleExecutionConfig, createDefaultRoleExecutionCustomConfig } from "@codeflowai/shared";
+import { defaultCodeflowaiConfig, writeCodeflowaiConfig } from "../src/codeflowai/codeflowaiConfig.js";
 import { openClientDb } from "../src/db/clientDb.js";
+import { buildLegacyBuiltinAssetId } from "../src/orchestration/assetBundleService.js";
 import { OrchestrationEngine } from "../src/orchestration/orchestrationEngine.js";
 import { ThreadStore } from "../src/threads/threadStore.js";
 import { resetEngineModelCatalogRuntimeForTest } from "../src/engines/engineModelCatalogRuntime.js";
@@ -27,7 +29,7 @@ function logs(root: string): any[] {
 }
 
 /** 真实 A/B、实例、线程和 Attempt；仅替外部 session 与确定故障出口。 */
-function fixture(t: TestContext, kind: "empty" | "role" | "parallel" | "successor" = "role") {
+function fixture(t: TestContext, kind: "empty" | "role" | "parallel" | "successor" | "requirements" = "role") {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "orch-lifecycle-")), a = path.join(root, "A"), b = path.join(root, "B");
   fs.mkdirSync(a); fs.mkdirSync(b);
   const db = openClientDb({ dbPath: path.join(root, "application.db") });
@@ -41,10 +43,18 @@ function fixture(t: TestContext, kind: "empty" | "role" | "parallel" | "successo
   const role: RoleDefinition = { id: "role-lifecycle", workspaceId, name: "角色", description: "执行", responsibility: "执行", systemPrompt: "执行",
     inputDefinition: { instructions: "任务", requiredFields: [] }, outputDefinition: { instructions: "", deliveryMode: "direct", format: "markdown", resultKey: "report", filePathRule: null, requiredFields: [] },
     gateCriteria: [], executionConfig: config, defaultKnowledgeBundleIds: [], toolRefs: [], kind: "custom", createdAt: 1, updatedAt: 1 } as RoleDefinition;
-  const node: WorkflowNode = { id: "role", type: "role", roleId: role.id, label: "执行中文😀", position: { x: 0, y: 0 } };
-  const workflow: WorkflowDefinition = { id: "workflow-lifecycle", workspaceId, family: "feature-dev", name: "生命周期", description: "生命周期", version: 1,
+  const requirements = kind === "requirements";
+  if (requirements) {
+    role.outputDefinition = { ...role.outputDefinition, deliveryMode: "file-set", resultKey: "requirement-analysis-doc", files: [
+      { key: "req", name: "需求文档", format: "markdown", required: true },
+      { key: "ui", name: "线框图", format: "markdown", required: false },
+    ] };
+  }
+  const node: WorkflowNode = { id: requirements ? "req" : "role", type: "role", roleId: role.id, label: "执行中文😀", position: { x: 0, y: 0 } };
+  const workflowId = requirements ? buildLegacyBuiltinAssetId({ bundleId: "codeflow-default-assets", workspaceId, assetType: "workflow", sourceId: "workflow.development.unified" }) : "workflow-lifecycle";
+  const workflow: WorkflowDefinition = { id: workflowId, ...(requirements ? { kind: "builtin" } : {}), workspaceId, family: "feature-dev", name: "生命周期", description: "生命周期", version: 1,
     nodes: kind === "empty" ? [] : [{ id: "start", type: "start", label: "开始", position: { x: 0, y: 0 } }, node, ...(kind === "parallel" || kind === "successor" ? [{ ...node, id: "other" }] : []), ...(kind === "successor" ? [{ ...node, id: "successor" }] : [])],
-    edges: kind === "empty" ? [] : [...["role", ...(kind === "parallel" || kind === "successor" ? ["other"] : [])].map(id => ({ id: `edge-${id}`, sourceNodeId: "start", targetNodeId: id, conditionBranch: null, dataMappings: [] })),
+    edges: kind === "empty" ? [] : [...[node.id, ...(kind === "parallel" || kind === "successor" ? ["other"] : [])].map(id => ({ id: `edge-${id}`, sourceNodeId: "start", targetNodeId: id, conditionBranch: null, dataMappings: [] })),
       ...(kind === "successor" ? [{ id: "edge-successor", sourceNodeId: "other", targetNodeId: "successor", conditionBranch: null, dataMappings: [] }] : [])], createdAt: 1, updatedAt: 1 } as WorkflowDefinition;
   const { createdAt: _r1, updatedAt: _r2, ...roleDefinition } = role;
   const { createdAt: _w1, updatedAt: _w2, ...workflowDefinition } = workflow;
@@ -60,7 +70,7 @@ function fixture(t: TestContext, kind: "empty" | "role" | "parallel" | "successo
   let send = async (_input: any, _thread: any): Promise<any> => { throw new Error("SESSION_BUSINESS token=LIFECYCLE_SECRET"); };
   let release = () => {}, emit = (_event: any) => {};
   const engine = new OrchestrationEngine({ db, threads: new ThreadStore(), sessions: sessions as any,
-    workspaces: new Map([[workspaceId, b], [otherId, b]]), timeoutPolicy: { mode: "activity", startupTimeoutMs: 1000, engineIdleTimeoutMs: 1000 },
+    workspaces: new Map([[workspaceId, requirements ? a : b], [otherId, b]]), timeoutPolicy: { mode: "activity", startupTimeoutMs: 1000, engineIdleTimeoutMs: 1000 },
     beginWorkspaceActivity() { return () => release(); }, emitOrchestration(_workspace, event) { emit(event); }, emitRaw() {},
     emitConversation(event) {
       if (event.type === "turn.started") { active = event.payload.turnId!; db.turns.insertStarted({ workspaceId: event.workspaceId, threadId: event.threadId, engine: event.engine, turnId: event.payload.turnId!, startedAt: event.ts, startEventSeq: null }); }
@@ -501,4 +511,116 @@ test("orchestration workspace lifecycle F3 settled diagnosis blocks successor cl
   assert.equal(f.db.orchInstances.get(f.instance.id)!.nodeStates.successor.status, "pending");
   assert.equal(f.db.orchNodeAttempts.getLatestByNode(f.instance.id, "successor"), null);
   assert.equal(f.db.orchArtifacts.listByInstance(f.instance.id).some(artifact => artifact.nodeId === "successor"), false);
+});
+
+for (const scenario of ["正式交付", "同轮补标题", "发布后恢复"]) test(`需求分析从正式文档提取项目名并落盘（${scenario}）`, async t => {
+  const missingHeading = scenario === "同轮补标题";
+  const f = fixture(t, "requirements");
+  const docsRoot = "项目资料/生命周期";
+  writeCodeflowaiConfig(f.a, { ...defaultCodeflowaiConfig(), paths: { workflowDocsRoot: docsRoot } });
+  const root = `${docsRoot}/功能开发/生命周期`;
+  const req = `${root}/需求分析/REQ-生命周期-20261216.md`;
+  const ui = `${root}/原型设计/WIREFRAME-生命周期-20261216.md`;
+  const attachment = `${root}/原型设计/交互说明.md`;
+  fs.mkdirSync(path.dirname(path.join(f.a, req)), { recursive: true });
+  fs.mkdirSync(path.dirname(path.join(f.a, ui)), { recursive: true });
+  const reqBody = "# Node.js 登录演示\n\n[线框图](../原型设计/WIREFRAME-生命周期-20261216.md)\n[交互说明](../原型设计/交互说明.md)\n\n## 验收标准\n";
+  fs.writeFileSync(path.join(f.a, req), missingHeading ? "## 验收标准\n" : reqBody);
+  fs.writeFileSync(path.join(f.a, ui), "# 界面线框图\n\n登录表单\n");
+  fs.writeFileSync(path.join(f.a, attachment), "# 交互说明\n");
+  f.setSend(async input => {
+    const submit = () => input.executeHostTool({ toolId: "runtime.submitNodeResult", accessMode: "current", toolInput: {
+      answer: { mode: "file-set", files: [{ key: "req", path: req }, { key: "ui", path: ui }], attachments: [{ path: attachment }] },
+      control: { nextAction: "continue", reason: "需求已确认" },
+      review: { verdict: "pass", summary: "满足要求", blockingIssues: [] },
+      acceptanceChecks: null, humanInput: null, rework: null,
+    } });
+    if (missingHeading) {
+      const rejected = await submit();
+      assert.equal(rejected.ok, false);
+      assert.match(rejected.message, /项目名/);
+      assert.equal(f.db.orchNodeAttempts.getLatestByNode(f.instance.id, "req")?.submission, null);
+      fs.writeFileSync(path.join(f.a, req), reqBody);
+    }
+    const result = await submit();
+    assert.equal(result.ok, true, JSON.stringify(result));
+    return { responseText: "需求分析完成" };
+  });
+  let previousArtifactId: string | null = null;
+  if (scenario === "发布后恢复") {
+    const { id: instanceId, workspaceId } = f.instance;
+    const threadId = "requirements-main";
+    f.db.threads.create({ id: threadId, workspaceId, engine: "claude", title: "主会话" });
+    const ctx = f.engine["ctx"];
+    ctx.resolveChatWorkflowBinding = () => ({ threadId, taskId: "requirements-task" });
+    const failure = new Error("TEST_REQUIREMENT_REPORT_FLUSH_FAILED");
+    let reportFlushes = 0;
+    let failReport = true;
+    /** 模拟最终汇报落盘失败，启动提示及角色会话的落盘不受影响。 */
+    ctx.flushLocalEvents = async (_workspaceId, targetThread) => {
+      if (targetThread !== threadId || !f.db.orchNodeAttempts.getLatestByNode(instanceId, "req")?.artifactId) return;
+      reportFlushes++;
+      if (failReport) throw failure;
+    };
+    await assert.rejects(f.engine.start(instanceId), error => contains(error, failure));
+    const attempt = f.db.orchNodeAttempts.getLatestByNode(instanceId, "req")!;
+    assert.equal(attempt.status, "finalizing");
+    assert.ok(attempt.artifactId && attempt.submission);
+    previousArtifactId = attempt.artifactId;
+    // 模拟用户清理模型最初写入的草稿，保留已经发布并登记的成果。
+    for (const draft of [req, ui]) fs.unlinkSync(path.join(f.a, draft));
+    assert.ok(attempt.turnId);
+    const turn = f.db.turns.get(attempt.turnId);
+    assert.equal(turn?.status, "completed");
+    // fixture 不运行事件 Writer，补齐恢复入口核对的回合终态水位。
+    f.db.turns.setEnded(attempt.turnId, { status: "completed", endedAt: turn.endedAt ?? Date.now(), endEventSeq: 1 });
+    failReport = false;
+    await f.engine.recover(instanceId);
+    assert.equal(reportFlushes, 2);
+  } else {
+    await f.engine.start(f.instance.id);
+  }
+  assert.equal(f.db.orchInstances.get(f.instance.id)?.nodeStates.req?.status, "completed", f.db.orchNodeAttempts.getLatestByNode(f.instance.id, "req")?.lastError ?? undefined);
+  assert.equal(f.sends(), 1);
+  const artifacts = f.db.orchArtifacts.listByNode(f.instance.id, "req");
+  assert.equal(artifacts.length, 1);
+  const [artifact] = artifacts;
+  if (previousArtifactId) assert.equal(artifact?.id, previousArtifactId);
+  assert.equal(artifact?.manifest?.summary, "Node.js 登录演示");
+  const tokens = f.engine["buildArtifactPathTokens"](f.instance, f.node, "生命周期", "生命周期");
+  assert.equal(tokens.topicDirName, "Node.js-登录演示");
+  assert.equal(tokens.topicName, tokens.topicDirName);
+  const paths = artifact?.manifest?.files.map(file => file.relPath);
+  const publishedRoot = `${docsRoot}/功能开发/Node.js-登录演示`;
+  assert.deepEqual(paths, [
+    `${publishedRoot}/需求分析/REQ-Node.js-登录演示-20261216.md`,
+    `${publishedRoot}/原型设计/WIREFRAME-Node.js-登录演示-20261216.md`,
+    attachment,
+  ]);
+  const publishedReq = reqBody
+    .replace("WIREFRAME-生命周期-20261216.md", "WIREFRAME-Node.js-登录演示-20261216.md")
+    .replace("../原型设计/交互说明.md", "../../生命周期/原型设计/交互说明.md");
+  assert.equal(fs.readFileSync(path.join(f.a, paths![0]!), "utf8"), publishedReq);
+  assert.match(fs.readFileSync(path.join(f.a, paths![1]!), "utf8"), /^# Node.js 登录演示 · UI 线框图/);
+});
+
+test("需求分析待补充时，待办摘要不作为后续文档的项目名", async t => {
+  const f = fixture(t, "requirements");
+  f.setSend(async input => {
+    const result = await input.executeHostTool({ toolId: "runtime.submitNodeResult", accessMode: "current", toolInput: {
+      answer: { mode: "text", text: "需要选择登录方式", summary: "等待登录方式" },
+      control: { nextAction: "ask_human", reason: "需要选择登录方式" },
+      review: { verdict: "partial", summary: "需补充登录方式", blockingIssues: [] },
+      acceptanceChecks: null, humanInput: { summary: "请确认使用邮箱还是手机号登录" }, rework: null,
+    } });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    return { responseText: "请确认使用邮箱还是手机号登录" };
+  });
+  await f.engine.start(f.instance.id);
+  const instance = f.db.orchInstances.get(f.instance.id)!;
+  assert.equal(instance.nodeStates.req?.status, "waiting-feedback");
+  assert.equal(f.db.orchArtifacts.listByNode(instance.id, "req")[0]?.manifest?.summary, "等待登录方式");
+  const tokens = f.engine["buildArtifactPathTokens"](instance, f.node, "生命周期", "生命周期");
+  assert.equal(tokens.topicDirName, "生命周期");
+  assert.equal(tokens.topicName, "生命周期");
 });

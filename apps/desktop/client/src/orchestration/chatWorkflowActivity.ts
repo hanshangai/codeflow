@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 
 import type { OrchestrationId, ThreadId, WorkspaceId } from "@codeflowai/shared";
 
-/** 会话工作流活动事件：只用于 Web 局部刷新承载会话行的活动时间，不写入编排事件日志。 */
+/** 会话团队协作活动事件：只用于 Web 局部刷新承载会话行的活动时间，不写入编排事件日志。 */
 export const CHAT_WORKFLOW_ACTIVITY_EVENT_TYPE = "orchestration.chatWorkflowActivity";
 
 type ChatWorkflowActivityEvent = {
@@ -14,7 +14,7 @@ type ChatWorkflowActivityEvent = {
   createdAt: number;
 };
 
-/** 同步承载会话活动时间所需的最小宿主能力，供编排引擎与会话工作流服务共用。 */
+/** 同步承载会话活动时间所需的最小宿主能力，供编排引擎与会话团队协作服务共用。 */
 export type ChatWorkflowActivityHost = {
   /** 与会话自身事件同一写入入口：更新 threads.updated_at。 */
   touchThread: (threadId: ThreadId, updatedAt: number) => void;
@@ -23,7 +23,7 @@ export type ChatWorkflowActivityHost = {
 };
 
 /**
- * 静默同步承载工作流的会话活动时间：更新承载会话的 updated_at，并向 Web 推送轻量活动事件。
+ * 静默同步承载团队协作的会话活动时间：更新承载会话的 updated_at，并向 Web 推送轻量活动事件。
  *
  * - 不写入任何会话流消息，避免把已去除的回执噪音重新引入；
  * - 实例尚未创建时（推荐阶段）只更新时间、不推送：Server 侧要求事件携带非空 instanceId；

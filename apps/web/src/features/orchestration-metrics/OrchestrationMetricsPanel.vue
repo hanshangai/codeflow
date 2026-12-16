@@ -369,14 +369,14 @@ const rangeOptions: Array<{ label: string; value: RangePreset }> = [
   { label: "全部时间", value: "all" },
 ];
 const analysisDimensionOptions = [
-  { label: "按工作流", value: "workflow" },
+  { label: "按团队协作", value: "workflow" },
   { label: "按节点", value: "node" },
   { label: "按角色阶段", value: "role_stage" },
   { label: "按状态", value: "status" },
   { label: "按质量事件", value: "quality_event" },
 ] satisfies Array<{ label: string; value: NonNullable<OrchestrationMetricFilters["dimension"]> }>;
 const costDimensionOptions = [
-  { label: "工作流", value: "workflow" },
+  { label: "团队协作", value: "workflow" },
   { label: "节点", value: "node" },
   { label: "角色", value: "role" },
   { label: "模型", value: "model" },
@@ -3509,7 +3509,7 @@ onBeforeUnmount(() => {
           mode="multiple"
           class="orchestration-metrics__field orchestration-metrics__field--wide"
           :options="workflowOptions"
-          placeholder="全部工作流"
+          placeholder="全部团队协作"
           :max-tag-count="1"
           allow-clear
         />
@@ -3987,7 +3987,7 @@ onBeforeUnmount(() => {
         <div class="orchestration-metrics__section-head"><h3>周期时间分解</h3><div class="orchestration-metrics__section-actions"><span>样本 {{ flow?.totals.sampleCount ?? 0 }}</span><a-popover trigger="click" placement="bottomRight"><template #content><div class="orchestration-metrics__metric-definition"><strong>流程效率口径</strong><dl><div><dt>墙钟时间</dt><dd>实例启动到完成或最近观测时点的总时长。</dd></div><div><dt>活跃时间</dt><dd>Agent、工具、Artifact 写入和门禁检查区间去重后的时长。</dd></div><div><dt>流动效率</dt><dd>活跃时间 ÷ 墙钟时间。</dd></div><div><dt>未分类</dt><dd>墙钟时间中没有可靠状态区间覆盖的剩余时间。</dd></div></dl></div></template><a-button type="text" size="small" aria-label="查看流程效率口径"><template #icon><InfoCircleOutlined /></template></a-button></a-popover></div></div>
         <a-skeleton v-if="flowLoading && !flow" active :paragraph="{ rows: 6 }" />
         <template v-else-if="flow">
-          <a-alert v-if="flowSegmentLimitReached" type="error" show-icon message="状态区间超过计算上限，当前不输出流程效率，需缩小时间或工作流范围。" />
+          <a-alert v-if="flowSegmentLimitReached" type="error" show-icon message="状态区间超过计算上限，当前不输出流程效率，需缩小时间或团队协作范围。" />
           <a-alert v-else-if="flow.metadata.dataQuality.consistency === 'conflicted'" type="error" show-icon message="状态区间存在冲突，当前分解已按优先级展示，需核查源事件。" />
           <a-alert v-else-if="flow.metadata.partial" type="warning" show-icon closable message="当前流程效率为部分数据，请结合数据质量状态判断。" />
           <div v-if="!flowSegmentLimitReached" class="orchestration-metrics__flow-summary">
@@ -4065,7 +4065,7 @@ onBeforeUnmount(() => {
             <div class="orchestration-metrics__section-head">
               <h3>实际执行路径与返工环</h3>
               <a-popover trigger="click" placement="bottomRight">
-                <template #content><div class="orchestration-metrics__metric-definition"><strong>路径口径</strong><dl><div><dt>实际路径</dt><dd>按节点 execution 的实际开始或完成时间排序，不使用工作流定义推测。</dd></div><div><dt>返工环</dt><dd>同一节点出现多个 execution，或最大执行轮次大于 1。</dd></div></dl></div></template>
+                <template #content><div class="orchestration-metrics__metric-definition"><strong>路径口径</strong><dl><div><dt>实际路径</dt><dd>按节点 execution 的实际开始或完成时间排序，不使用团队协作定义推测。</dd></div><div><dt>返工环</dt><dd>同一节点出现多个 execution，或最大执行轮次大于 1。</dd></div></dl></div></template>
                 <a-button type="text" size="small" aria-label="查看实际路径口径"><template #icon><InfoCircleOutlined /></template></a-button>
               </a-popover>
             </div>
@@ -4106,7 +4106,7 @@ onBeforeUnmount(() => {
       </section>
 
       <section v-else-if="activeTab === 'conformance' && summary" class="orchestration-metrics__deep-view">
-        <div class="orchestration-metrics__section-head"><h3>流程符合性</h3><div class="orchestration-metrics__section-actions"><span>逐节点对照冻结工作流</span><a-popover trigger="click" placement="bottomRight"><template #content><div class="orchestration-metrics__metric-definition"><strong>流程符合性口径</strong><dl><div><dt>符合率</dt><dd>严格符合节点数 ÷（严格符合节点数 + 流程偏离节点数）。</dd></div><div><dt>合法跳过</dt><dd>冻结工作流允许的条件分支未执行，不计为偏离。</dd></div><div><dt>人工覆盖</dt><dd>有明确人工授权的覆盖执行，单独展示且不计入严格符合率。</dd></div><div><dt>流程偏离</dt><dd>必需节点缺失、重复执行、非法分支或意外执行。</dd></div></dl></div></template><a-button type="text" size="small" aria-label="查看流程符合性口径"><template #icon><InfoCircleOutlined /></template></a-button></a-popover></div></div>
+        <div class="orchestration-metrics__section-head"><h3>流程符合性</h3><div class="orchestration-metrics__section-actions"><span>逐节点对照冻结团队协作</span><a-popover trigger="click" placement="bottomRight"><template #content><div class="orchestration-metrics__metric-definition"><strong>流程符合性口径</strong><dl><div><dt>符合率</dt><dd>严格符合节点数 ÷（严格符合节点数 + 流程偏离节点数）。</dd></div><div><dt>合法跳过</dt><dd>冻结团队协作允许的条件分支未执行，不计为偏离。</dd></div><div><dt>人工覆盖</dt><dd>有明确人工授权的覆盖执行，单独展示且不计入严格符合率。</dd></div><div><dt>流程偏离</dt><dd>必需节点缺失、重复执行、非法分支或意外执行。</dd></div></dl></div></template><a-button type="text" size="small" aria-label="查看流程符合性口径"><template #icon><InfoCircleOutlined /></template></a-button></a-popover></div></div>
         <a-skeleton v-if="conformanceLoading && !conformance" active :paragraph="{ rows: 6 }" />
         <a-alert v-else-if="conformanceCompatibilityUnavailable" type="info" show-icon closable message="当前服务尚未提供流程符合性数据，请完成服务端升级后刷新快照。" />
         <a-alert v-else-if="conformanceError" type="error" show-icon :message="conformanceError" />

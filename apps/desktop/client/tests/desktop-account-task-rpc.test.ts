@@ -227,7 +227,7 @@ test("desktop 账号任务RPC允许同账号远程只读方法", async t => {
   assert.notEqual(read.status, 403);
 });
 
-test("desktop 账号任务RPC允许同账号远程读写会话工作流", async t => {
+test("desktop 账号任务RPC允许同账号远程读写会话团队协作", async t => {
   const f = fixture(t), threadId = "thread-account-chat" as any;
   f.db.forWorkspace(f.workspaceId).threads.create({ id: threadId, workspaceId: f.workspaceId, engine: "codex", title: "account chat" });
   // Server 附带身份与执行范围，客户端校验身份一致后剔除，由本机重新解析。

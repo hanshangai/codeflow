@@ -74,7 +74,7 @@ export async function executeDesktopAccountTaskRequest(ctx: ApiHandlerContext, r
       if (String(forwardedBody.actorUserId ?? "").trim() !== input.owner.ownerUserId) return reject(400, "BAD_REQUEST", "任务请求参数无效");
       delete forwardedBody.actorUserId;
     }
-    // 会话工作流的 Server 身份与执行范围由本机重新解析；身份不一致视为伪造，其余字段剔除后交给原桌面校验。
+    // 会话团队协作的 Server 身份与执行范围由本机重新解析；身份不一致视为伪造，其余字段剔除后交给原桌面校验。
     if (req.method.startsWith("orch.chat.")) {
       if (forwardedBody.actorUserId !== undefined && String(forwardedBody.actorUserId ?? "").trim() !== input.owner.ownerUserId)
         return reject(400, "BAD_REQUEST", "任务请求参数无效");

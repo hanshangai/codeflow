@@ -34,8 +34,8 @@ function createInstance(): OrchestrationInstance {
     id: "wf-rerun-snapshot" as any,
     workspaceId,
     family: "feature-dev" as const,
-    name: "冻结工作流",
-    description: "冻结工作流",
+    name: "冻结团队协作",
+    description: "冻结团队协作",
     workflowKnowledgeBundleIds: [],
     nodes: [{
       id: "implementation",

@@ -255,7 +255,7 @@ test("workflow requires matching local workspace and preserves existing payload 
   }
 });
 
-test("工作流重新绑定后保留启用状态并消费旧延期", t => {
+test("团队协作重新绑定后保留启用状态并消费旧延期", t => {
   const { client, file } = fixture(t);
   const workspaceId = "workspace-1" as WorkspaceId;
   workspaceConfigRepo(client, file);

@@ -146,6 +146,7 @@ import { ToolRuntimeService, type ToolExecutionResult } from "./toolRuntimeServi
 import {
   ArtifactPersistenceService,
   type ArtifactOutputPathValidationIssue,
+  resolveEnvelopeFileContentForPersistence,
   validateArtifactWorkspaceOutput,
 } from "./artifactPersistenceService.js";
 import { buildArtifactPathRuntimeTokens, isUnifiedDevelopmentWorkflow } from "./assetBundleService.js";
@@ -205,7 +206,7 @@ export type OrchestrationEngineContext = {
   /** 提醒派生数据变化时通知外层刷新 Web 待办。 */
   notifyReminderChanged?: (workspaceId: WorkspaceId) => void;
   /**
-   * 解析实例绑定的会话工作流；普通编排实例未绑定任务时返回 null。
+   * 解析实例绑定的会话团队协作；普通编排实例未绑定任务时返回 null。
    * 由装配方注入查库实现（见 index.ts），未注入时不发会话行状态事件。
    */
   resolveChatWorkflowBinding?: (instanceId: OrchestrationId, workspaceId?: WorkspaceId) => { threadId: string; taskId: string } | null;
@@ -550,7 +551,7 @@ function normalizeNodeAssigneeUserIds(value: unknown): string[] | null {
  * 只在以下场景调用 LLM：
  * - 条件节点判断 (Condition Node)
  * - AI 类质量门禁检查
- * - 自动生成工作流 DAG
+ * - 自动生成团队协作 DAG
  */
 export class OrchestrationEngine {
   private readonly promptBuilder = new NodePromptBuilder();
@@ -2042,13 +2043,13 @@ export class OrchestrationEngine {
     await this.resumeInBackground(instanceId);
   }
 
-  /** 读取同一工作流的当前定义，并只提取重跑范围内结构兼容的工作项策略。 */
+  /** 读取同一团队协作的当前定义，并只提取重跑范围内结构兼容的工作项策略。 */
   private resolveLatestWorkItemPoliciesForRerun(
     instance: OrchestrationInstance,
     affectedNodeIds: Set<string>,
   ): { policies: Record<string, NodeWorkItemPolicy>; workflowVersion: number; workflowUpdatedAt: number } {
     const liveWorkflow = this.ctx.db.orchWorkflows.get(instance.workflowId);
-    if (!liveWorkflow) throw new Error(`当前工作区缺少实例对应的工作流，不能同步工作项策略：${instance.workflowId}`);
+    if (!liveWorkflow) throw new Error(`当前工作区缺少实例对应的团队协作，不能同步工作项策略：${instance.workflowId}`);
 
     const policies: Record<string, NodeWorkItemPolicy> = {};
     for (const snapshotNode of instance.workflowSnapshot.nodes) {
@@ -3600,6 +3601,12 @@ export class OrchestrationEngine {
                         code: "VALIDATION_FAILED",
                         output: { issues: artifactPathIssues },
                       } satisfies HostToolExecutionResult;
+                    }
+                    if (shouldNameRequirementDocuments(instance, node, normalizedFinalAnswer)) {
+                      normalizedFinalAnswer.answer = {
+                        ...normalizedFinalAnswer.answer,
+                        summary: resolveRequirementDocumentTitle(normalizedFinalAnswer.answer, this.ctx.workspaces.get(instance.workspaceId) ?? ""),
+                      };
                     }
                     const submission = (await this.withDatabase(() => this.ctx.db.orchNodeAttempts.submit(executionAttemptId, normalizedFinalAnswer)));
                     if (submission.attempt.status === "result-submitted") {
@@ -5166,8 +5173,8 @@ export class OrchestrationEngine {
   }
 
   /**
-   * 通知会话工作流的源会话行刷新活跃标签。
-   * 仅当实例被会话工作流任务绑定时才发事件；普通编排实例解析不到绑定，直接返回。
+   * 通知会话团队协作的源会话行刷新活跃标签。
+   * 仅当实例被会话团队协作任务绑定时才发事件；普通编排实例解析不到绑定，直接返回。
    */
   private notifyChatWorkflowStatusChanged(instance: OrchestrationInstance, status: OrchestrationInstance["status"]): void {
     const binding = this.ctx.resolveChatWorkflowBinding?.(instance.id);
@@ -6766,7 +6773,7 @@ export class OrchestrationEngine {
     }
     const outsideNodeIds = Array.from(selectedNodeIds).filter((nodeId) => !allowedNodeIds.has(nodeId));
     if (outsideNodeIds.length > 0) {
-      const boundary = maximumNodeIds ? "工作流声明影响范围" : "起点有效下游";
+      const boundary = maximumNodeIds ? "团队协作声明影响范围" : "起点有效下游";
       throw new Error(`精确重跑节点集合包含${boundary}之外的节点: ${outsideNodeIds.join(", ")}`);
     }
     if (isUnifiedDevelopmentWorkflow(instance.workflowSnapshot)) {
@@ -7054,7 +7061,7 @@ export class OrchestrationEngine {
   }
 
   /**
-   * 会话工作流绑定实例的每次编排活动都静默同步承载会话的活动时间：
+   * 会话团队协作绑定实例的每次编排活动都静默同步承载会话的活动时间：
    * 让左侧会话行的「活动」时间跟随节点执行刷新，且不产生会话流消息。
    */
   private syncChatWorkflowThreadActivity(instance: OrchestrationInstance): void {
@@ -9694,22 +9701,22 @@ export class OrchestrationEngine {
     const finalizing = (await this.withDatabase(() => this.ctx.db.orchNodeAttempts.markFinalizing(attemptId)));
     if (finalizing.alreadyFinalized) return;
     (await this.withDatabase(() => this.updateNodeStatus(instanceId, node, instance, "finalizing")));
-    const contractValidation = this.validateNodeResultContract(instance, node, role, execution.finalAnswer);
+    let contractValidation = this.validateNodeResultContract(instance, node, role, execution.finalAnswer);
     if (!contractValidation.accepted) {
       throw new Error(this.buildNodeResultContractRecoveryMessage(contractValidation, this.buildNodeResultSubmissionToolContext(node, role)));
     }
-    if (node.id === "req" && !String(contractValidation.normalizedAnswer.summary ?? "").trim()) {
-      throw new Error("产品经理最终结果缺少简短项目名，请在 answer.summary 中提交概括后的名称，并用于需求文档标题。");
-    }
-    if (node.id === "req") {
-      const oldTitle = buildTaskTitlePathSegment(instance.intakeSnapshot);
-      const newTitle = buildDocumentTitlePathSegment(contractValidation.normalizedAnswer.summary, oldTitle);
-      contractValidation.normalizedAnswer = applyDocumentTitleToRequirementFiles(contractValidation.normalizedAnswer, oldTitle, newTitle);
-      contractValidation.normalizedFiles = contractValidation.normalizedFiles.map((file) => ({
-        ...file,
-        relPath: replaceDocumentTitlePathSegment(file.relPath, oldTitle, newTitle),
-        workspacePath: replaceDocumentTitlePathSegment(file.workspacePath, oldTitle, newTitle),
-      }));
+    // 已登记成果的 Attempt 只重放收尾，不再读取模型写入的草稿。
+    if (!finalizing.attempt.artifactId && shouldNameRequirementDocuments(instance, node, execution.finalAnswer)) {
+      const workspacePath = this.ctx.workspaces.get(instance.workspaceId) ?? "";
+      const heading = resolveRequirementDocumentTitle(contractValidation.normalizedAnswer, workspacePath);
+      const answer = applyDocumentTitleToRequirementFiles(
+        contractValidation.normalizedAnswer, workspacePath, buildTaskTitlePathSegment(instance.intakeSnapshot), heading,
+      );
+      // 重新生成路径索引和验收报告，保持它们与最终写入的文件一致。
+      contractValidation = this.validateNodeResultContract(instance, node, role, { ...execution.finalAnswer, answer });
+      if (!contractValidation.accepted) {
+        throw new Error(this.buildNodeResultContractRecoveryMessage(contractValidation, this.buildNodeResultSubmissionToolContext(node, role)));
+      }
     }
     (await this.withDatabase(() => this.updateNodeStatus(instanceId, node, instance, "artifact-writing")));
     const artifact = (await this.withDatabase(() => this.persistOutputArtifact(instance, node, role, execution.finalAnswer, contractValidation, attemptId)));
@@ -10173,7 +10180,9 @@ export class OrchestrationEngine {
     const producedCount = this.ctx.db.orchArtifacts
       .listSummariesByInstance(instance.id)
       .filter((artifact) => String(artifact.nodeId ?? "") === node.id).length;
-    const documentTitle = resolveWorkflowDocumentTitle(instance, taskTitle, this.ctx.db.orchArtifacts.listByNode(instance.id, "req"));
+    const documentTitle = isUnifiedDevelopmentWorkflow(instance.workflowSnapshot)
+      ? resolveWorkflowDocumentTitle(taskTitle, this.ctx.db.orchArtifacts.listByNode(instance.id, "req"))
+      : taskTitle;
     const documentTitlePathSegment = buildDocumentTitlePathSegment(documentTitle, taskTitlePathSegment);
     return buildArtifactPathRuntimeTokens({
       workspacePath,
@@ -10310,7 +10319,7 @@ function buildNativeDynamicToolDeveloperMessage(toolRegistry: ExecutableToolRegi
   ].join("\n");
 }
 
-/** 复制工作项策略，避免运行覆盖与当前工作流定义共享可变引用。 */
+/** 复制工作项策略，避免运行覆盖与当前团队协作定义共享可变引用。 */
 function cloneNodeWorkItemPolicy(policy: NodeWorkItemPolicy): NodeWorkItemPolicy {
   return {
     mode: "sequential",
@@ -10788,7 +10797,7 @@ function buildNodeResultSubmissionInputSchema(context: NormalizedNodeResultSubmi
           rerunNodeIds: {
             type: "array",
             minItems: 1,
-            description: "必填精确返工节点集合；必须同时包含 targetNodeId 和当前 nodeId，确保返工后重新评审，且只能缩小工作流声明的最大影响范围。",
+            description: "必填精确返工节点集合；必须同时包含 targetNodeId 和当前 nodeId，确保返工后重新评审，且只能缩小团队协作声明的最大影响范围。",
             items: { type: "string" },
           },
           workItemScopes: {
@@ -10849,66 +10858,92 @@ function buildNodeResultSubmissionExamplePayload(context: NormalizedNodeResultSu
   };
 }
 
-/** 读取最新需求产物中的摘要名称，作为后续节点统一文档路径的来源。 */
-function resolveWorkflowDocumentTitle(instance: OrchestrationInstance, fallback: string, artifacts: Artifact[]): string {
-  const latest = [...artifacts].sort((left, right) => (left.version - right.version) || (left.updatedAt - right.updatedAt)).at(-1);
+/** 用最近的正式需求交付确定项目名，待补充、返工和终止说明不参与路径命名。 */
+function resolveWorkflowDocumentTitle(fallback: string, artifacts: Artifact[]): string {
+  const latest = artifacts.filter(artifact => {
+    const result = artifact.metadata?.nodeResult;
+    return (artifact.payloadMode === "file" || artifact.payloadMode === "file-set")
+      && artifact.status !== "rejected" && result?.consumable !== false
+      && (result?.nextAction == null || result.nextAction === "continue");
+  }).sort((left, right) => (left.version - right.version) || (left.updatedAt - right.updatedAt)).at(-1);
   return (String(latest?.manifest?.summary ?? "").trim().split(/\r?\n/, 1)[0] ?? "").replace(/^#+\s*/, "").trim() || fallback;
 }
 
-/** 将需求产物路径和一级标题替换为产品经理提炼的项目名称。 */
+/** 只对统一研发的需求文档在正常交付时提取项目名。 */
+function shouldNameRequirementDocuments(instance: OrchestrationInstance, node: WorkflowNode, result: NodeFinalAnswerPayload): boolean {
+  return node.id === "req" && result.control.nextAction === "continue" && isUnifiedDevelopmentWorkflow(instance.workflowSnapshot)
+    && (result.answer.mode === "file" || result.answer.mode === "file-set");
+}
+
+/** 优先使用产品经理提交的项目名，也接受正式需求文档首行的一级标题。 */
+function resolveRequirementDocumentTitle(answer: NodeExecutionEnvelope, workspacePath: string): string {
+  const summary = answer.summary?.trim().split(/\r?\n/, 1)[0]?.replace(/^#+\s*/, "").trim();
+  if (summary && summary !== "<简短项目名称>") return summary;
+  const requirement = answer.mode === "file" ? answer.file : answer.mode === "file-set" ? answer.files.find(file => file.key === "req") : undefined;
+  const content = requirement ? resolveEnvelopeFileContentForPersistence(requirement, workspacePath) : null;
+  const heading = content?.trimStart().match(/^#[ \t]+([^\r\n]+)/)?.[1]?.trim();
+  if (!heading || heading === "<简短项目名称>") {
+    throw new Error("缺少简短项目名。请在 answer.summary 提交产品经理提炼的名称，或将该名称写在正式需求文档的一级标题中，再重新提交。");
+  }
+  return heading;
+}
+
+/** 从原路径读取正式文档，仅改统一研发目录的项目段、标准文件名和文档标题。 */
 function applyDocumentTitleToRequirementFiles(
   answer: NodeExecutionEnvelope,
+  workspacePath: string,
   oldTitle: string,
-  newTitle: string,
+  heading: string,
 ): NodeExecutionEnvelope {
-  const rewrite = (file: NonNullable<NodeExecutionEnvelope["attachments"]>[number], heading: string) => ({
-    ...file,
-    path: replaceDocumentTitlePathSegment(file.path, oldTitle, newTitle),
-    ...(file.content != null ? { content: rewriteDocumentLinks(file.content, oldTitle, newTitle, heading) } : {}),
-  });
-  if (answer.mode === "file-set") {
-    return {
-      ...answer,
-      files: answer.files.map((file) => ({
-        ...file,
-        path: replaceDocumentTitlePathSegment(file.path, oldTitle, newTitle),
-        ...(file.content != null ? {
-          content: rewriteDocumentLinks(file.content, oldTitle, newTitle,
-            file.key === "ui" ? `${newTitle} · UI 线框图` : newTitle),
-        } : {}),
-      })),
-      attachments: answer.attachments?.map((file) => rewrite(file, newTitle)) ?? answer.attachments,
-    };
-  }
-  if (answer.mode === "file") {
-    return {
-      ...answer,
-      file: {
-        ...answer.file,
-        path: replaceDocumentTitlePathSegment(answer.file.path, oldTitle, newTitle),
-        ...(answer.file.content != null ? { content: rewriteDocumentLinks(answer.file.content, oldTitle, newTitle, newTitle) } : {}),
-      },
-      attachments: answer.attachments?.map((file) => rewrite(file, newTitle)) ?? answer.attachments,
-    };
-  }
-  return answer;
+  if (answer.mode !== "file-set" && answer.mode !== "file") return answer;
+  const pathTitle = buildDocumentTitlePathSegment(heading, oldTitle);
+  const files = answer.mode === "file-set" ? answer.files : [answer.file];
+  const docsRoot = readExistingCodeflowaiConfig(workspacePath)?.config.paths?.workflowDocsRoot ?? "codeflow-docs";
+  const developmentRoot = `${normalizeWorkspaceRelPath(docsRoot)}/功能开发/`;
+  const destinations = new Map(files.map(file => {
+    if (!file.path.startsWith(developmentRoot)) return [file.path, file.path];
+    const [sourceTopic, ...segments] = file.path.slice(developmentRoot.length).split("/");
+    const fileName = segments.at(-1);
+    if (!sourceTopic || segments.length < 2 || !fileName) return [file.path, file.path];
+    const prefix = "key" in file && file.key === "ui" ? "WIREFRAME-" : "REQ-";
+    const oldStem = prefix + sourceTopic;
+    const suffix = fileName.slice(oldStem.length);
+    if (fileName.startsWith(oldStem) && /^(?:-\d{8})?\.md$/i.test(suffix)) {
+      segments[segments.length - 1] = prefix + pathTitle + suffix;
+    }
+    return [file.path, developmentRoot + [pathTitle, ...segments].join("/")];
+  }));
+  // 附件保留原位置，正式文档挪目录时仍需重算指向附件的相对链接。
+  for (const attachment of answer.attachments ?? []) destinations.set(attachment.path, attachment.path);
+  const rewrite = <T extends (typeof files)[number]>(file: T, title: string) => {
+    const content = resolveEnvelopeFileContentForPersistence(file, workspacePath);
+    if (content == null) throw new Error("需求文档必须是可读取的 Markdown 文本：" + file.path);
+    const destination = destinations.get(file.path) ?? file.path;
+    return { ...file, path: destination, content: rewriteRequirementDocument(content, title, file.path, destination, destinations) };
+  };
+  return answer.mode === "file-set"
+    ? { ...answer, summary: heading, files: answer.files.map(file => rewrite(file, file.key === "ui" ? heading + " · UI 线框图" : heading)) }
+    : { ...answer, summary: heading, file: rewrite(answer.file, heading) };
 }
 
-/** 保持 Markdown 正文，仅重写文件路径标记和首个标题。 */
-function rewriteDocumentLinks(content: string, oldTitle: string, newTitle: string, heading: string): string {
-  const replacePath = (value: string) => replaceDocumentTitlePathSegment(value, oldTitle, newTitle);
-  return String(content ?? "")
-    .replace(/^(#\s+).+$/m, `$1${heading}`)
-    .replace(/(\[[^\]]+\]\()([^)]+)(\))/g, (_match, before: string, target: string, after: string) => `${before}${replacePath(target)}${after}`)
-    .replace(/`([^`]+)`/g, (_match, target: string) => `\`${replacePath(target)}\``);
+/** 改写首个一级标题及指向本次成果的引用，保留其他链接。 */
+function rewriteRequirementDocument(
+  content: string, title: string, sourcePath: string, destinationPath: string, paths: ReadonlyMap<string, string>,
+): string {
+  const newHeading = "# " + title;
+  const firstHeading = /^#[ \t]+[^\r\n]*/;
+  const body = firstHeading.test(content.trimStart())
+    ? content.trimStart().replace(firstHeading, () => newHeading)
+    : newHeading + "\n\n" + content;
+  const rewriteLink = (value: string) => {
+    if (paths.has(value)) return paths.get(value)!;
+    const relativeTarget = paths.get(path.posix.join(path.posix.dirname(sourcePath), value));
+    return relativeTarget ? path.posix.relative(path.posix.dirname(destinationPath), relativeTarget) : value;
+  };
+  return body.replace(/(\[[^\]]+\]\()([^)]+)(\))/g, (_match, before: string, target: string, after: string) => before + rewriteLink(target) + after)
+    .replace(/`([^`]+)`/g, (_match, target: string) => "`" + rewriteLink(target) + "`");
 }
 
-/** 只替换路径段中的旧任务名，不改动需求正文中的原始表述。 */
-function replaceDocumentTitlePathSegment(value: string, oldTitle: string, newTitle: string): string {
-  return String(value ?? "").split(oldTitle).join(newTitle);
-}
-
-/** 按当前 outputMode 生成 answer 示例，避免静态 key 误导模型。 */
 /** 按当前 outputMode 生成 answer 示例，避免静态 key 误导模型。 */
 function buildNodeResultAnswerExample(context: NormalizedNodeResultSubmissionToolContext): NodeExecutionEnvelope {
   const fields = buildExampleSubmissionFields(context.outputDefinition.requiredFields);

@@ -78,9 +78,9 @@ watch(
             连接企业知识、研发流程与 AI 执行，将 AI Coding 从个人单点提效升级为可协作、可治理、可度量的端到端交付能力。
           </p>
           <ul class="contact-page__product-points">
-            <li><strong>连接</strong><span>统一承接需求、知识、工作流、Agent、工具与交付产物</span></li>
+            <li><strong>连接</strong><span>统一承接需求、知识、团队协作、Agent、工具与交付产物</span></li>
             <li><strong>执行</strong><span>让多 Agent 按流程、职责、输入输出和质量门禁协作</span></li>
-            <li><strong>沉淀</strong><span>让运行证据、会话结论和工作流经验持续转化为企业资产</span></li>
+            <li><strong>沉淀</strong><span>让运行证据、会话结论和团队协作经验持续转化为企业资产</span></li>
           </ul>
         </div>
       </section>
@@ -89,14 +89,14 @@ watch(
         <header class="contact-page__section-head">
           <span class="contact-page__section-kicker">产品能力</span>
           <h2 id="contact-capabilities-title">把 AI Coding 组织成企业交付能力</h2>
-          <p>CodeFlow 以自研工作流编排为核心，把企业知识、多 Agent 协作、质量治理和本地执行连接成完整的软件交付体系。</p>
+          <p>CodeFlow 以自研团队协作编排为核心，把企业知识、多 Agent 协作、质量治理和本地执行连接成完整的软件交付体系。</p>
         </header>
 
         <div class="contact-page__capability-grid">
           <article class="contact-page__capability-item">
             <span class="contact-page__capability-icon"><BookOpenCheck :size="22" aria-hidden="true" /></span>
             <h3>企业知识持续可用</h3>
-            <p>从源码、需求文档、研发规范和历史交付物建立知识基线，并将会话与工作流经验形成候选，经审核后受控写回。</p>
+            <p>从源码、需求文档、研发规范和历史交付物建立知识基线，并将会话与团队协作经验形成候选，经审核后受控写回。</p>
           </article>
 
           <article class="contact-page__capability-item">
@@ -138,7 +138,7 @@ watch(
             <Handshake :size="21" aria-hidden="true" />
             <div>
               <h3>联合定制开发</h3>
-              <p>基于 CodeFlow 编排、知识与治理底座，联合建设专属工作流、连接器和行业能力。</p>
+              <p>基于 CodeFlow 编排、知识与治理底座，联合建设专属团队协作、连接器和行业能力。</p>
             </div>
           </article>
         </div>

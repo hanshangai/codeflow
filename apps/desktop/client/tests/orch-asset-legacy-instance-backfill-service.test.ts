@@ -47,7 +47,7 @@ function createFixture(server: boolean) {
     id: "wf-legacy-backfill" as any,
     workspaceId: WORKSPACE_ID,
     family: "feature-dev",
-    name: "兼容补录工作流",
+    name: "兼容补录团队协作",
     description: "升级后补录完整运行图",
     nodes: [{
       id: "implementation",
