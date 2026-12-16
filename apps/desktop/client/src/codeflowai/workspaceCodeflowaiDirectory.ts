@@ -126,15 +126,26 @@ export function inspectWorkspaceCodeflowaiFile(
   return inspectWorkspaceCodeflowaiFiles(directory, [fileName])[0]!;
 }
 
-/** 同步批量检查控制文件；批次前后核对目录，各文件仍验证普通独占类型和真实路径。 */
+/** 批次前后核对目录；WAL/SHM 回收竞态最多重查两次，持续异常仍拒绝。 */
 export function inspectWorkspaceCodeflowaiFiles(
   directory: WorkspaceCodeflowaiDirectoryIdentity,
   fileNames: readonly string[],
 ): Array<WorkspaceCodeflowaiFileIdentity | null> {
-  assertWorkspaceCodeflowaiDirectory(directory);
-  const files = fileNames.map(fileName => inspectControlledFile(directory, fileName));
-  assertWorkspaceCodeflowaiDirectory(directory);
-  return files;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      assertWorkspaceCodeflowaiDirectory(directory);
+      const files = fileNames.map(fileName => inspectControlledFile(directory, fileName));
+      assertWorkspaceCodeflowaiDirectory(directory);
+      return files;
+    } catch (error) {
+      const check = WorkspaceCodeflowaiDirectoryError.describeSqliteSidecarCheck(error);
+      const transient = check && /^workspace\.db-(?:wal|shm)$/u.test(check.fileName)
+        && (!check.isSymbolicLink && check.nlink === 0
+          || check.reason === "outside_directory"
+          || check.reason === "realpath_failed" && check.systemCode === "ENOENT");
+      if (attempt === 2 || !transient) throw error;
+    }
+  }
 }
 
 /** 仅供已包围目录身份检查的同步批次使用，不承担跨调用缓存。 */

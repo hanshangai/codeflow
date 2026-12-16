@@ -1201,16 +1201,18 @@ function synchronousTaskResult<T>(result: T): T {
 
 const workspaceSidecarFailures = new WeakSet<Error>();
 
-/** 只识别工作区事务开始前发现且相关资源已释放的 SHM 类型拒绝。 */
+/** 只识别工作区事务开始前发现且相关资源已释放的 WAL/SHM 文件拒绝。 */
 export function isWorkspaceSqliteSidecarFailure(error: unknown): error is Error & { workspaceId: WorkspaceId } {
   return workspaceSidecarFailures.has(error as Error);
 }
 
-/** 固定外层诊断携物理工作区；仅直接 SHM 拒绝且事务前资源已释放可重试。 */
+/** 固定外层诊断携物理工作区；WAL/SHM 拒绝只在事务前且资源已释放时隔离。 */
 function profileStorageFailure(workspaceId: WorkspaceId, cause: unknown, retryableBeforeOperation = false): Error {
   const failure = Object.assign(new Error("工作区执行 Profile 存储失败", { cause }), { code: "WORKSPACE_EXECUTION_PROFILE_STORAGE_FAILED", workspaceId });
   const check = retryableBeforeOperation ? WorkspaceCodeflowaiDirectoryError.describeSqliteSidecarCheck(cause) : undefined;
-  if (check?.fileName === "workspace.db-shm" && ["symbolic_link", "not_regular_file", "link_count", "outside_directory"].includes(check.reason)) {
+  if (check && /^workspace\.db-(?:wal|shm)$/u.test(check.fileName)
+    && (["symbolic_link", "not_regular_file", "link_count", "outside_directory"].includes(check.reason)
+      || check.reason === "realpath_failed" && check.systemCode === "ENOENT")) {
     workspaceSidecarFailures.add(failure);
   }
   return failure;

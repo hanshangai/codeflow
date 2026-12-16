@@ -359,7 +359,7 @@ function dueAccountScript(): ScheduledTask {
   };
 }
 
-for (const when of ["startup", "interval", "task_scan"] as const) test(`桌面 ${when} 发现异常 SHM 时拒绝本轮扫描并可恢复`, async t => {
+for (const suffix of ["shm", "wal"]) for (const when of ["startup", "interval", "task_scan"] as const) test(`桌面 ${when} 发现异常 ${suffix} 时拒绝本轮扫描并可恢复`, async t => {
   const f = await desktopFixture(t);
   await f.cloud.link({ serverOrigin: f.origin, sessionToken: "test-session" });
   await f.scheduler.waitForInFlightWork();
@@ -368,7 +368,7 @@ for (const when of ["startup", "interval", "task_scan"] as const) test(`桌面 $
   const workspaceId = "client-1:unsafe-shm" as WorkspaceId;
   const workspace = path.join(os.homedir(), "workspace");
   const task = dueAccountScript();
-  const sidecar = path.join(workspace, ".codeflowai", "workspace.db-shm");
+  const sidecar = path.join(workspace, ".codeflowai", `workspace.db-${suffix}`);
   const nlinkAtFault = 1;
   /** 用临时真实数据库构造异常旁文件，周期场景在首次扫描后注册工作区。 */
   const installFault = () => {
@@ -432,7 +432,7 @@ for (const when of ["startup", "interval", "task_scan"] as const) test(`桌面 $
   assert.ok(accountScan);
   if (when !== "startup") assert.match(String(accountScan.requestId), /^scheduled:interval:/u);
   const rootCause = accountScan.rootCause as { cause: { fileCheck: unknown } };
-  assert.deepEqual(rootCause.cause.fileCheck, { fileName: "workspace.db-shm", stage: "lstat", reason: "not_regular_file",
+  assert.deepEqual(rootCause.cause.fileCheck, { fileName: `workspace.db-${suffix}`, stage: "lstat", reason: "not_regular_file",
     isFile: false, isSymbolicLink: false, nlink: when === "task_scan" ? nlinkAtFault : fs.lstatSync(sidecar).nlink });
   channel.emit("message", { t: "desktop.api.req", requestId: "startup-request", id: "workspace-after-scan",
     request: { method: "workspaces.list", body: {} } });

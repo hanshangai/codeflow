@@ -955,6 +955,7 @@ async function main(options?: { apiKeyOverride?: unknown }) {
       const pending = new Map([...healthy, ...rawRetentionFailedWorkspaces].map(id => [id, { afterSeq: 0, retryAt: 0, commits: 0 }]));
       let healthyPending = healthy.length;
       let deletedRows = 0, batches = 0, maxBatchMs = 0, deferredBatches = 0, workspaceId: WorkspaceId | undefined;
+      const deferredReasons: Record<string, number> = {};
       const startedAt = Date.now();
       let lastProgressAt = startedAt;
       let lastAdvanceAt = performance.now();
@@ -970,8 +971,16 @@ async function main(options?: { apiKeyOverride?: unknown }) {
             if (healthyPending && rawRetentionFailedWorkspaces.has(id)) continue;
             if (performance.now() < position.retryAt) continue;
             workspaceId = id;
-            const shouldDefer = (): boolean => signal.aborted || shutdownRequested || getRuntimePressure().shouldDefer ||
-              Boolean(dbCleanup?.isRunning() || desktopLifecycle?.isTaskAdmissionPaused() || workspaceOperationGate.getMigrationOperationId(id));
+            let deferReasons = ["writer_busy"];
+            /** 记录既有准入条件的推迟原因，沿用共用压力指标和原清理策略。 */
+            const shouldDefer = (): boolean => {
+              deferReasons = [...getRuntimePressure().reasons];
+              if (signal.aborted || shutdownRequested) deferReasons.push("shutdown");
+              if (dbCleanup?.isRunning()) deferReasons.push("database_cleanup");
+              if (desktopLifecycle?.isTaskAdmissionPaused()) deferReasons.push("task_admission_paused");
+              if (workspaceOperationGate.getMigrationOperationId(id)) deferReasons.push("workspace_migration");
+              return deferReasons.length > 0;
+            };
             const result = await writer.runIdleWorkspaceMaintenance(id, async (prepare, keepConnectionOpen) => {
               if (shouldDefer()) return null;
               if (!workspaces.has(id)) return "absent" as const;
@@ -979,7 +988,8 @@ async function main(options?: { apiKeyOverride?: unknown }) {
               const lease = prepare(() => db.acquireWorkspaceReaderSource(id));
               if (!lease) return "absent" as const;
               try {
-                if (!await keepConnectionOpen() || shouldDefer()) return null;
+                if (!await keepConnectionOpen()) { deferReasons = ["writer_busy"]; return null; }
+                if (shouldDefer()) return null;
                 lease.verify();
                 const batchStartedAt = performance.now();
                 const batch = await rawEventMaintenance.deleteBatch({ ...lease.source, cutoff, afterSeq: position.afterSeq, limit: 100 });
@@ -1013,6 +1023,9 @@ async function main(options?: { apiKeyOverride?: unknown }) {
               }
             } else if (result !== "absent") {
               deferredBatches++;
+              for (const reason of result ? [`sqlite_${result.status}`] : deferReasons) {
+                deferredReasons[reason] = (deferredReasons[reason] ?? 0) + 1;
+              }
               position.retryAt = performance.now() + 1000;
               if (performance.now() - lastAdvanceAt >= 60_000) {
                 throw new Error("RAW_RETENTION_NO_PROGRESS");
@@ -1022,7 +1035,7 @@ async function main(options?: { apiKeyOverride?: unknown }) {
             if (now - lastProgressAt >= 60_000) {
               lastProgressAt = now;
               logger.info("raw-events", "retention cleanup progress", { event: "raw_event_retention_progress",
-                requestId, workspaceId, sources, cutoff, deletedRows, batches, maxBatchMs, deferredBatches, pendingWorkspaces: pending.size });
+                requestId, workspaceId, sources, cutoff, deletedRows, batches, maxBatchMs, deferredBatches, deferredReasons, pendingWorkspaces: pending.size });
             }
             if (result !== null && result !== "absent" && result.status === "deleted" && pending.size) {
               await delay(25, undefined, { signal });
@@ -1042,21 +1055,21 @@ async function main(options?: { apiKeyOverride?: unknown }) {
             rawRetentionFailedWorkspaces.add(workspaceId);
           }
           throw Object.assign(new Error("RAW_EVENT_RETENTION_FAILED", { cause: error }), {
-            code: "RAW_EVENT_RETENTION_FAILED", requestId, workspaceId, sources, cutoff, deletedRows, batches, maxBatchMs, deferredBatches,
+            code: "RAW_EVENT_RETENTION_FAILED", requestId, workspaceId, sources, cutoff, deletedRows, batches, maxBatchMs, deferredBatches, deferredReasons,
           });
         }
       }
       logger.info("raw-events", signal.aborted ? "retention cleanup interrupted" : "retention cleanup completed", {
         event: signal.aborted ? "raw_event_retention_interrupted" : "raw_event_retention_completed",
-        requestId, sources, cutoff, deletedRows, batches, maxBatchMs, deferredBatches, durationMs: Date.now() - startedAt,
+        requestId, sources, cutoff, deletedRows, batches, maxBatchMs, deferredBatches, deferredReasons, durationMs: Date.now() - startedAt,
       });
     },
     onFailure(error) {
-      const context = error as { requestId?: string; workspaceId?: string; sources?: string[]; cutoff?: number; deletedRows?: number; batches?: number; maxBatchMs?: number; deferredBatches?: number } | null;
+      const context = error as { requestId?: string; workspaceId?: string; sources?: string[]; cutoff?: number; deletedRows?: number; batches?: number; maxBatchMs?: number; deferredBatches?: number; deferredReasons?: Record<string, number> } | null;
       logger.error("raw-events", "retention cleanup failed", {
         code: "RAW_EVENT_RETENTION_FAILED", requestId: context?.requestId ?? "raw-retention:schedule",
         workspaceId: context?.workspaceId, sources: context?.sources, cutoff: context?.cutoff,
-        deletedRows: context?.deletedRows, batches: context?.batches, maxBatchMs: context?.maxBatchMs, deferredBatches: context?.deferredBatches,
+        deletedRows: context?.deletedRows, batches: context?.batches, maxBatchMs: context?.maxBatchMs, deferredBatches: context?.deferredBatches, deferredReasons: context?.deferredReasons,
         rootCause: describeWorkspaceApiFailure(error).rootCause,
       });
     },

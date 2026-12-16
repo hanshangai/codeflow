@@ -9,10 +9,63 @@ import {
   ensureWorkspaceCodeflowaiDirectory,
   inspectExistingWorkspaceCodeflowaiDirectory,
   assertWorkspaceCodeflowaiDirectory,
+  inspectWorkspaceCodeflowaiFile,
   isWorkspaceCodeflowaiFileDeviceMatch,
   readWorkspaceCodeflowaiFile,
   writeWorkspaceCodeflowaiFile,
 } from "../src/codeflowai/workspaceCodeflowaiDirectory.ts";
+
+for (const suffix of ["wal", "shm"]) for (const fault of ["unlink", "nlink", "realpath"]) {
+  test(`SQLite ${suffix} 瞬态 ${fault} 后重新校验文件和目录`, t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "sqlite-sidecar-race-"));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const directory = ensureWorkspaceCodeflowaiDirectory(root);
+    const name = `workspace.db-${suffix}`, sidecar = path.join(directory.directoryPath, name);
+    fs.writeFileSync(sidecar, "", "utf8");
+    let injected = false;
+    if (fault === "nlink") {
+      const lstat = fs.lstatSync;
+      t.mock.method(fs, "lstatSync", (file: fs.PathLike, options?: fs.StatOptions) => {
+        const stat = lstat(file, options);
+        if (file !== sidecar || injected) return stat;
+        injected = true;
+        return Object.assign(Object.create(stat), { nlink: 0 });
+      });
+    } else {
+      const realpath = fs.realpathSync.native;
+      t.mock.method(fs.realpathSync, "native", (file: fs.PathLike) => {
+        if (file === sidecar && !injected) {
+          injected = true;
+          if (fault === "unlink") fs.unlinkSync(sidecar);
+          else return path.join(directory.workspaceRoot, "stale-sidecar");
+        }
+        return realpath(file);
+      });
+    }
+    const file = inspectWorkspaceCodeflowaiFile(directory, name);
+    assert.equal(injected, true);
+    assert.equal(file?.path ?? null, fault === "unlink" ? null : sidecar);
+  });
+}
+
+for (const [name, nlink, attempts] of [["workspace.db-wal", 0, 3], ["workspace.db-wal", 2, 1], ["workspace.db", 0, 1]] as const) {
+  test(`${name} 持续 nlink=${nlink} 时有界拒绝，不放行不安全文件`, t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "sqlite-sidecar-unsafe-"));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const directory = ensureWorkspaceCodeflowaiDirectory(root), file = path.join(directory.directoryPath, name);
+    fs.writeFileSync(file, "", "utf8");
+    let checks = 0;
+    const lstat = fs.lstatSync;
+    t.mock.method(fs, "lstatSync", (target: fs.PathLike, options?: fs.StatOptions) => {
+      const stat = lstat(target, options);
+      if (target !== file) return stat;
+      checks++;
+      return Object.assign(Object.create(stat), { nlink });
+    });
+    assert.throws(() => inspectWorkspaceCodeflowaiFile(directory, name), { code: "WORKSPACE_CODEFLOWAI_DIRECTORY_UNSAFE" });
+    assert.equal(checks, attempts);
+  });
+}
 
 test("Windows accepts an unavailable device id without accepting conflicting known devices", () => {
   assert.equal(isWorkspaceCodeflowaiFileDeviceMatch(0, 1_311_999_737, "win32"), true);

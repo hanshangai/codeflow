@@ -3,11 +3,69 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import ts from "typescript";
 import { openClientDb } from "../src/db/clientDb.js";
 import { openSqliteDb } from "../src/db/sqliteDb.js";
 import { createRawEventMaintenanceProcess } from "../src/diagnostics/rawEventMaintenanceProcess.js";
 import { createRawEventRetentionSchedule } from "../src/diagnostics/rawEventRetentionSchedule.js";
 import type { ThreadId, WorkspaceId } from "@codeflowai/shared";
+
+/** 执行 index 中原清理入口；环境仅替换时钟、Writer 和维护子进程。 */
+function retentionOptions(env: object): Parameters<typeof createRawEventRetentionSchedule>[0] {
+  const source = fs.readFileSync(new URL("../src/index.ts", import.meta.url), "utf8");
+  const tree = ts.createSourceFile("index.ts", source, ts.ScriptTarget.Latest, true);
+  let options: ts.Expression | undefined;
+  const visit = (node: ts.Node): void => {
+    if (ts.isVariableDeclaration(node) && node.name.getText(tree) === "rawRetentionSchedule"
+      && node.initializer && ts.isCallExpression(node.initializer)) options = node.initializer.arguments[0];
+    ts.forEachChild(node, visit);
+  };
+  visit(tree);
+  assert.ok(options);
+  const script = ts.transpileModule(`(${options.getText(tree)})`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+  }).outputText;
+  return new Function("env", `with(env) { return ${script}; }`)(env);
+}
+
+for (const reason of ["writer_busy", "sqlite_busy", "sqlite_recovery", "event_loop_lag"]) {
+  test(`清理无进展时明确失败并记录 ${reason}，不消耗真实等待时间`, async () => {
+    const workspaceId = "client:workspace" as WorkspaceId, records: Array<Record<string, unknown>> = [];
+    let elapsed = 0;
+    const options = retentionOptions({
+      databaseWriter: {
+        /** 一次推迟后推进时钟，验证原 60 秒无进展边界。 */
+        async runIdleWorkspaceMaintenance(_id: WorkspaceId, operation: (
+          prepare: <T>(read: () => T) => T, keep: () => Promise<boolean>,
+        ) => Promise<unknown>) {
+          const result = reason === "writer_busy" ? null : await operation(read => read(), async () => true);
+          elapsed = 60_001;
+          return result;
+        },
+      },
+      rawRetentionFailedWorkspaces: new Set(), workspaces: new Map([[workspaceId, "fixture"]]),
+      crypto: { randomUUID: () => "diagnostic-test" }, performance: { now: () => elapsed },
+      rawEventMaintenance: { async prepare() {}, async deleteBatch() { return { status: reason === "sqlite_busy" ? "busy" : "recovery" }; } },
+      getRuntimePressure: () => ({ reasons: reason === "event_loop_lag" ? [reason] : [] }),
+      shutdownRequested: false, dbCleanup: undefined, desktopLifecycle: undefined,
+      workspaceOperationGate: { getMigrationOperationId: () => null }, assertWorkspacePersistenceAvailable() {},
+      db: { acquireWorkspaceReaderSource: () => ({ source: { workspaceId }, verify() {}, release() {} }) },
+      logger: { info() {}, error(_tag: string, _message: string, data: Record<string, unknown>) { records.push(data); } },
+      describeWorkspaceApiFailure: (error: Error) => ({ rootCause: error.cause }),
+    });
+    await assert.rejects(options.run({ sources: ["night"], cutoff: Date.now(), signal: new AbortController().signal }), error => {
+      const failure = error as Error & { requestId: string; workspaceId: WorkspaceId; deferredReasons: Record<string, number> };
+      assert.equal(failure.message, "RAW_EVENT_RETENTION_FAILED");
+      assert.equal((failure.cause as Error).message, "RAW_RETENTION_NO_PROGRESS");
+      assert.equal(failure.requestId, "raw-retention:diagnostic-test");
+      assert.equal(failure.workspaceId, workspaceId);
+      assert.deepEqual(failure.deferredReasons, { [reason]: 1 });
+      options.onFailure(failure);
+      return true;
+    });
+    assert.deepEqual(records[0]!.deferredReasons, { [reason]: 1 });
+  });
+}
 
 test("首次启动与凌晨检查独立，重复启动去重，休眠唤醒合并错过的夜间检查", async () => {
   let now = new Date(2026, 11, 5, 2);
