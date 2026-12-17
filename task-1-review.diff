@@ -1,0 +1,114 @@
+﻿diff --git a/apps/web/src/features/messages/components/items/message-item.vue b/apps/web/src/features/messages/components/items/message-item.vue
+index 4783703..f9e3571 100644
+--- a/apps/web/src/features/messages/components/items/message-item.vue
++++ b/apps/web/src/features/messages/components/items/message-item.vue
+@@ -46,6 +46,11 @@ const emit = defineEmits<{
+ const displayText = computed(() => props.item.role === "assistant"
+   ? formatAssistantMessageText(props.item.text, props.item.format === "plain")
+   : props.item.text);
++const isMarkdownAssistant = computed(() => props.item.role === "assistant" && props.item.format !== "plain");
++const isLongMarkdownMessage = computed(() => {
++  if (!isMarkdownAssistant.value) return false;
++  return props.item.text.length >= 1200 || props.item.text.split(/\r\n|\r|\n/).length >= 24;
++});
+ const showDelete = false;
+ const config = useConfigStore();
+ const workspaces = useWorkspacesStore();
+@@ -61,6 +66,8 @@ const { ctx } = useApiContext();
+   const engineCallDetailsOpen = ref(false);
+   /** 是否显示原文（未渲染的 markdown 源码）。 */
+   const showRaw = ref(false);
++  /** 是否展开当前助手 Markdown 消息的完整正文。 */
++  const messageExpanded = ref(false);
+ 
+ const ui = useUiStore();
+ 
+@@ -253,6 +260,11 @@ function requestRollback(): void {
+   emit("rollback", id as TurnId);
+ }
+ 
++/** 切换长 Markdown 消息的正文折叠状态，保留流式追加和原文切换时的选择。 */
++function toggleMessageExpanded(): void {
++  messageExpanded.value = !messageExpanded.value;
++}
++
+ function formatMessageTime(ts: number | null | undefined, mode: "short" | "full"): string {
+   const value = Number(ts ?? 0);
+   if (!Number.isFinite(value) || value <= 0) return "";
+@@ -299,14 +311,28 @@ function formatMessageTime(ts: number | null | undefined, mode: "short" | "full"
+         <span>{{ displayText }}</span><span class="msg__cursor">▍</span>
+       </div>
+       <template v-else-if="item.role === 'assistant'">
+-        <div v-if="showRaw" class="msg__content msg__content--raw">{{ item.text }}</div>
+-        <MarkdownContent
+-          v-else
+-          :text="displayText"
+-          :workspace-id="props.workspaceId ?? null"
+-          :workspace-root-path="workspaceRootPath"
+-          @open-workspace-file="openWorkspaceFilePreview"
+-        />
++        <div
++          class="message-long-content"
++          :class="{ 'message-long-content--collapsed': isLongMarkdownMessage && !messageExpanded }"
++        >
++          <div v-if="showRaw" class="msg__content msg__content--raw">{{ item.text }}</div>
++          <MarkdownContent
++            v-else
++            :text="displayText"
++            :workspace-id="props.workspaceId ?? null"
++            :workspace-root-path="workspaceRootPath"
++            @open-workspace-file="openWorkspaceFilePreview"
++          />
++        </div>
++        <button
++          v-if="isLongMarkdownMessage"
++          type="button"
++          class="message-long-toggle"
++          :aria-expanded="messageExpanded"
++          @click="toggleMessageExpanded"
++        >
++          {{ messageExpanded ? '收起内容' : '展开完整内容' }}
++        </button>
+       </template>
+       <div v-else class="msg__content">{{ item.text }}</div>
+ 
+@@ -606,4 +632,39 @@ function formatMessageTime(ts: number | null | undefined, mode: "short" | "full"
+   max-height: none;
+   min-height: 0;
+ }
++.message-long-content {
++  position: relative;
++}
++
++.message-long-content--collapsed {
++  max-height: 360px;
++  overflow: hidden;
++}
++
++.message-long-content--collapsed::after {
++  position: absolute;
++  right: 0;
++  bottom: 0;
++  left: 0;
++  height: 72px;
++  content: "";
++  pointer-events: none;
++  background: linear-gradient(to bottom, transparent, var(--app-bg, #fff));
++}
++
++.message-long-toggle {
++  display: block;
++  margin: 4px auto 0;
++  padding: 2px 0;
++  border: 0;
++  color: var(--app-accent);
++  background: transparent;
++  cursor: pointer;
++  font: inherit;
++  font-size: 12px;
++}
++
++.message-long-toggle:hover {
++  text-decoration: underline;
++}
+ </style>
