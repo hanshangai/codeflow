@@ -77,3 +77,9 @@ VITE_CODEFLOWAI_SERVER_WS_ORIGIN=wss://codeflowai.cn pnpm dev:desktop:source
 公开仓库包含 [Desktop](apps/desktop)、[Client](apps/desktop/client)、[Web](apps/web) 和 [shared](packages/shared)，采用 [Apache-2.0](LICENSE) 许可。Server 独立维护。社区构建的使用与分发遵循[许可证说明](LICENSES.md)，官方升级签名和服务发布权限由官方管理。
 
 [贡献指南](CONTRIBUTING.md) · [安全问题报告](SECURITY.md)
+
+## 官方交流群
+
+扫码加入 CodeFlow 官方交流群。
+
+<img src="apps/web/public/images/contact/wechat-group-qr.png" alt="CodeFlow 官方交流群二维码" width="220" />
