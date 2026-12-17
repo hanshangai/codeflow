@@ -51,12 +51,12 @@ function visibleAccountSections(surface: "default" | "h5", identityType: string 
 }
 
 test("account page exposes enterprise profile only for desktop enterprise admins", () => {
-  assert.deepEqual(visibleAccountSections("default", "ENTERPRISE_ADMIN"), ["个人资料", "修改密码", "企业信息", "注销账号"]);
+  assert.deepEqual(visibleAccountSections("default", "ENTERPRISE_ADMIN"), ["个人资料", "企业信息", "注销账号"]);
   for (const identity of [null, "PERSONAL_USER", "ENTERPRISE_MEMBER", "SUPER_ADMIN"]) {
-    assert.deepEqual(visibleAccountSections("default", identity), ["个人资料", "修改密码", "注销账号"]);
+    assert.deepEqual(visibleAccountSections("default", identity), ["个人资料", "注销账号"]);
   }
   for (const identity of [null, "PERSONAL_USER", "ENTERPRISE_MEMBER", "ENTERPRISE_ADMIN", "SUPER_ADMIN"]) {
-    assert.deepEqual(visibleAccountSections("h5", identity), ["个人资料", "修改密码"]);
+    assert.deepEqual(visibleAccountSections("h5", identity), ["个人资料"]);
   }
   assert.match(accountDrawerSource, /@click="saveEnterpriseProfile"/u);
   assert.match(modalsSource, /<AccountDrawer[\s\S]*@save-enterprise="handleSaveEnterprise"/u);

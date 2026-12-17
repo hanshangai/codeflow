@@ -135,8 +135,10 @@ async function handleRotateDefaultKey() {
 }
 
 /** 密码提交及刷新失败由同一提示边界明确报告。 */
-async function handleChangePassword(payload: { oldPassword: string; newPassword: string; confirmPassword: string }) {
-  await handleAccountSelfService(() => account.changePassword(payload), "密码修改成功");
+async function handleChangePassword(payload: { oldPassword: string; newPassword: string; confirmPassword: string; onSuccess?: () => void }) {
+  const { oldPassword, newPassword, confirmPassword, onSuccess } = payload;
+  await handleAccountSelfService(() => account.changePassword({ oldPassword, newPassword, confirmPassword }), "密码修改成功");
+  onSuccess?.();
 }
 
 /** 个人信息内的退出登录；失败提示由 useAppShell 统一负责，这里只阻止未处理拒绝。 */
@@ -168,13 +170,15 @@ async function handleCancelAccount(payload: CancelMyAccountRequestBody) {
 }
 
 /** 资料提示只归发起会话，失败继续向上抛出。 */
-async function handleSaveProfile(payload: { fullName: string; phone: string; avatarUrl: string | null }) {
+async function handleSaveProfile(payload: { fullName: string; phone: string; avatarUrl: string | null; onSuccess?: () => void }) {
+  const { onSuccess, ...input } = payload;
   const owner = captureAccountSession(shell.config);
   try {
-    const result = await account.updateMyProfile(payload);
+    const result = await account.updateMyProfile(input);
     if (!result.ok) throw createApiResultError(result);
     owner.assertCurrent();
     showResultToast(result, "个人信息已更新");
+    onSuccess?.();
   } catch (error) {
     if (isCancelledRequestError(error) && error.kind === "scope-change") throw error;
     owner.assertResponseCurrent();
