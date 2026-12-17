@@ -15,9 +15,9 @@ test("首页呈现 Super Agent 四层架构和桌面下载", async ({ page }) =>
   await expect(page.locator("#super-agent-architecture")).toHaveCount(0);
   const architecture = heroArchitecture;
   await expect(architecture.getByRole("heading", { name: "Super Agent", exact: true })).toBeInViewport();
-  await expect(architecture.getByRole("heading", { level: 3 })).toHaveText(["Super Agent", "五位内置产研专家", "工作流 · 规格 · 技能 · 工具"]);
+  await expect(architecture.getByRole("heading", { level: 3 })).toHaveText(["Super Agent", "五位内置产研专家", "团队协作 · 规格 · 技能 · 工具"]);
   await expect(architecture.getByRole("list", { name: "五位内置产研专家" }).getByRole("listitem")).toHaveText(["产品经理", "技术专家", "评审专家", "测试专家", "交付专员"]);
-  await expect(architecture.getByRole("list", { name: "协作资源：工作流、规格、技能 Skills、MCP、工具" }).getByRole("listitem")).toHaveText(["工作流", "规格", "技能 Skills", "MCP", "工具"]);
+  await expect(architecture.getByRole("list", { name: "协作资源" }).getByRole("listitem")).toHaveText(["团队协作", "规格", "技能 Skills", "MCP", "工具"]);
   const engines = architecture.locator(".engine-list");
   await expect(engines).toHaveAttribute("aria-label", "AI 执行引擎");
   await expect(engines.locator("span")).toHaveText(["Codex", "Claude"]);

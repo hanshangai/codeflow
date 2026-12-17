@@ -5,7 +5,7 @@ import ProductScreenshot from "../ProductScreenshot.vue";
 
 const steps = [
   { label: "明确规格", title: "先把需求、约束和验收标准写清楚", description: "例如为现有列表增加导出功能：把目标、项目规范、验收标准与代码上下文放进规格，明确范围后再开始。", image: "workbench", alt: "CodeFlow 规格与项目工作区" },
-  { label: "发起协作", title: "由 Super Agent 调度专家协作", description: "选择内置或自定义协作模式。专家按工作流完成需求澄清、实现、评审、测试和交付，关键决策由你确认。", image: "models", alt: "CodeFlow 团队协作与模型选择" },
+  { label: "发起协作", title: "由 Super Agent 调度专家协作", description: "选择内置或自定义的团队协作模式。专家协作完成需求澄清、实现、评审、测试和交付，关键决策由你确认。", image: "models", alt: "CodeFlow 团队协作与模型选择" },
   { label: "检查结果", title: "用度量、差异与记录确认结果", description: "检查文件变更、Git 状态与任务度量，确认结果符合规格，再提交或继续调整。", image: "changes", alt: "CodeFlow 文件差异与执行记录" },
 ];
 const selected = ref(0);

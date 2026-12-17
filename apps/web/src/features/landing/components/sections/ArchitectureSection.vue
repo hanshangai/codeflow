@@ -10,7 +10,7 @@ const experts = [
   { name: "测试专家", avatar: "test-woodpecker.svg" },
   { name: "交付专员", avatar: "delivery-penguin.svg" },
 ];
-const resources = ["工作流", "规格", "技能 Skills", "MCP", "工具"];
+const resources = ["团队协作", "规格", "技能 Skills", "MCP", "工具"];
 const engines = ["Codex", "Claude"];
 const models = ["GPT", "Claude", "Deepseek", "GLM", "Kimi", "Qwen", "自定义"];
 </script>
@@ -33,7 +33,7 @@ const models = ["GPT", "Claude", "Deepseek", "GLM", "Kimi", "Qwen", "自定义"]
           <Workflow :size="19" aria-hidden="true" />
           <h3>Super Agent</h3>
         </div>
-        <p>理解目标 · 按工作流调度专家</p>
+        <p>理解目标 · 按团队协作模式调度专家</p>
       </article>
 
       <div class="architecture__connector" aria-hidden="true"><span /></div>
@@ -54,8 +54,8 @@ const models = ["GPT", "Claude", "Deepseek", "GLM", "Kimi", "Qwen", "自定义"]
 
       <article class="tier tier--resources">
         <span class="tier__index">03 · 协作资源</span>
-        <h3>工作流 · 规格 · 技能 · 工具</h3>
-        <ul class="chips" aria-label="协作资源：工作流、规格、技能 Skills、MCP、工具" role="list">
+        <h3>团队协作 · 规格 · 技能 · 工具</h3>
+        <ul class="chips" aria-label="协作资源" role="list">
           <li v-for="resource in resources" :key="resource">{{ resource }}</li>
         </ul>
       </article>

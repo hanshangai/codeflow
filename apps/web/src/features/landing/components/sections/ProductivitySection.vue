@@ -4,7 +4,7 @@ import ProductScreenshot from "../ProductScreenshot.vue";
 
 const scenes = [
   { id: "specs", label: "可视化规格管理", title: "需求、约束和验收标准，写进可执行的规格", description: "把需求目标、项目规范、验收标准和现有代码上下文放在同一份规格里。变更保留来源，任务执行时按规格约束，完成后可回看依据。", image: "knowledge", alt: "CodeFlow 规格与项目知识管理界面", detail: "规格不是一次性文档，而是随研发推进持续维护的约束。" },
-  { id: "workflow", label: "自定义专家与协作", title: "把团队的研发方法配置成工作流", description: "在画布中配置专家、任务节点与人工确认点，也可为专家绑定规格、技能和工具。选好协作模式后，由 Super Agent 调度执行。", image: "workflow", alt: "CodeFlow 内置与自定义团队协作画布", detail: "可以直接使用内置团队，也可以复用自定义工作流。" },
+  { id: "workflow", label: "自定义专家与协作", title: "按自己的研发方式配置团队协作", description: "在画布中配置专家、任务节点与人工确认点，也可为专家绑定规格、技能和工具。选好协作模式后，由 Super Agent 调度执行。", image: "workflow", alt: "CodeFlow 内置与自定义团队协作画布", detail: "可以直接使用内置团队，也可以复用自定义的团队协作模式。" },
 ];
 const extras = [
   { icon: FolderOpen, title: "多工作区", description: "在不同项目之间切换，让任务留在各自的上下文。" },

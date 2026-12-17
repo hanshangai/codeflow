@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="640" height="422" viewBox="120 0 640 422" role="img" aria-labelledby="title description">
   <title id="title">AI团队调度架构</title>
-  <desc id="description">Super Agent 按工作流调度五位产研专家。专家使用规格、技能、MCP 和工具，通过 Codex 或 Claude 引擎执行。</desc>
+  <desc id="description">Super Agent 按团队协作模式调度五位产研专家。专家使用规格、技能、MCP 和工具，通过 Codex 或 Claude 引擎执行。</desc>
   <rect x="121" y="1" width="638" height="420" rx="24" fill="#FCF8F4" stroke="#E5D9CE"/>
   <g stroke-width="1">
     <path d="M319 25 H561 L596 110 H284 Z" fill="#8C392B" stroke="#8C392B"/>
@@ -17,9 +17,9 @@
       <text x="440" y="350">Codex · Claude</text>
     </g>
     <g font-size="18" fill="#62463C">
-      <text x="440" y="89" fill="#FFF0E9">按工作流调度专家</text>
+      <text x="440" y="89" fill="#FFF0E9">按团队协作模式调度专家</text>
       <text x="440" y="184">产品经理 · 技术 · 评审 · 测试 · 交付</text>
-      <text x="440" y="280">工作流 · 规格 · 技能 · MCP · 工具</text>
+      <text x="440" y="280">团队协作 · 规格 · 技能 · MCP · 工具</text>
       <text x="440" y="377">GPT · Claude · DeepSeek · GLM · Kimi · Qwen · 自定义</text>
     </g>
   </g>
