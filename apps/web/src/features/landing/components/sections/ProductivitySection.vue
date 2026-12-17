@@ -4,9 +4,7 @@ import ProductScreenshot from "../ProductScreenshot.vue";
 
 const scenes = [
   { id: "specs", label: "可视化规格管理", title: "需求、约束和验收标准，写进可执行的规格", description: "把需求目标、项目规范、验收标准和现有代码上下文放在同一份规格里。变更保留来源，任务执行时按规格约束，完成后可回看依据。", image: "knowledge", alt: "CodeFlow 规格与项目知识管理界面", detail: "规格不是一次性文档，而是随研发推进持续维护的约束。" },
-  { id: "workflow", label: "开箱即用团队协作", title: "Harness、Loop 与 TDD，按任务直接开始", description: "选用内置团队协作，或在画布中调整节点、角色、模型与确认点；简单改动直接会话，复杂任务按流程推进。", image: "workflow", alt: "CodeFlow 内置与自定义团队协作画布", detail: "需要几步，就推进几步；关键结果，由你确认。" },
-  { id: "changes", label: "文件 · Git", title: "改了什么、执行了什么，放在一起检查", description: "把文件差异、Git 状态与任务记录放回研发上下文。看清改动和验证结果，继续调整或提交都更有依据。", image: "changes", alt: "CodeFlow 文件改动与差异视图", detail: "AI 执行之后，你仍然掌握下一步。" },
-  { id: "models", label: "多模型与自定义能力", title: "一键切换模型，自由编排 Agent、Skill 与 MCP", description: "在 Claude Code、Codex 与已接入模型间切换；在可视化界面配置团队协作、角色、Skill 和 MCP 工具，把团队方法沉淀为资产。", image: "models", alt: "CodeFlow 模型切换与 Agent 配置界面", detail: "跨引擎沿新建会话规则使用，模型可用性取决于接入渠道。" },
+  { id: "workflow", label: "自定义专家与协作", title: "把团队的研发方法配置成工作流", description: "在画布中配置专家、任务节点与人工确认点，也可为专家绑定规格、技能和工具。选好协作模式后，由 Super Agent 调度执行。", image: "workflow", alt: "CodeFlow 内置与自定义团队协作画布", detail: "可以直接使用内置团队，也可以复用自定义工作流。" },
 ];
 const extras = [
   { icon: FolderOpen, title: "多工作区", description: "在不同项目之间切换，让任务留在各自的上下文。" },
@@ -48,4 +46,10 @@ const extras = [
 .extras h3 { margin: 14px 0 8px; font-size: 16px; }
 .extras p { margin: 0; color: var(--landing-muted); font-size: 13px; line-height: 1.8; }
 @media (max-width: 1000px) { .scene { gap: 28px; } .extras { gap: 18px; } }
+@media (max-width: 720px) {
+  .scene, .scene--reverse, .scene--remote { grid-template-columns: minmax(0, 1fr); }
+  .scene--reverse .scene__copy { order: 0; }
+  .scene--remote .scene__copy { grid-row: 1; }
+  .extras { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 </style>

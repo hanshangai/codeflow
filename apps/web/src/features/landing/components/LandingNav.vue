@@ -30,12 +30,13 @@ const isUpgrade = computed(() => route.path === "/upgrade");
 const isDownload = computed(() => route.path === "/download");
 
 /** 首页导航只做站内滚动，不写入 URL hash；其他公开页返回首页顶部。 */
-const navLinks = [{ label: "产品能力" }];
-/** 首页滚到产品能力区块；其他页面回到首页，不产生锚点地址。 */
-function openFeatures(event: Event): void {
-  event.preventDefault();
+const navLinks = [
+  { label: "产品能力", target: "product-capabilities" },
+];
+/** 首页滚到指定区块；其他公开页沿现有行为回到首页。 */
+function openSection(target: string): void {
   if (!isHome.value) { void router.push("/"); return; }
-  document.querySelector(".features")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  document.getElementById(target)?.scrollIntoView({ block: "start" });
 }
 </script>
 
@@ -46,7 +47,7 @@ function openFeatures(event: Event): void {
         <img src="/favicon.svg" alt="" class="landing-nav__logo" />
         <span class="landing-nav__brand-copy">
           <strong>CodeFlow</strong>
-          <small>规格约束的开发团队协作</small>
+          <small>AI Native 研发协作</small>
         </span>
       </button>
 
@@ -56,7 +57,7 @@ function openFeatures(event: Event): void {
           :key="link.label"
           class="landing-nav__link"
           href="/"
-          @click.prevent="openFeatures"
+          @click.prevent="openSection(link.target)"
         >
           {{ link.label }}
         </a>

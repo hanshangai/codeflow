@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ArrowDownToLine, ArrowRight } from "lucide-vue-next";
-import ProductScreenshot from "../ProductScreenshot.vue";
+import ArchitectureSection from "./ArchitectureSection.vue";
 
 defineOptions({ name: "HeroSection" });
 
@@ -17,15 +17,13 @@ function scrollToDemo(): void {
 <template>
   <section class="hero">
     <div class="hero__copy">
-      <p class="hero__eyebrow">企业级AI协作研发平台</p>
-      <h1 class="hero__title">把研发规范变成可执行的团队协作</h1>
-      <p class="hero__highlight">规格先行，团队协作执行。<br />内置 Harness、Loop 与 TDD。</p>
-      <p class="hero__desc">从需求与规格出发，选择合适的模型和内置/自定义团队协作推进开发；用度量、会话、文件与 Git 记录每一次执行，结果可核对、过程可回看。</p>
+      <p class="hero__eyebrow">AI Native 研发协作平台</p>
+      <h1 class="hero__title">让 Super Agent 调度专家团队，推进 AI 研发任务</h1>
+      <p class="hero__desc">描述你的需求，Super Agent 按 AI 团队协作流程调度五位内置产研专家，从需求澄清推进到交付。您也可以自定义专家和协作模式，由 Super Agent 调度完成任务。</p>
       <div class="hero__cta"><a-button type="primary" size="large" @click="emit('primary')" data-analytics-event="hero_section_primary"><ArrowDownToLine :size="18" />下载桌面版</a-button><a href="#" @click.prevent="scrollToDemo">查看功能演示 <ArrowRight :size="16" /></a></div>
-      <p class="hero__trust">系统开源，安全可控 · 内置模型 Token 流量享折扣</p>
     </div>
     <div class="hero__visual">
-      <ProductScreenshot eager src="/images/landing/desktop-workbench.png" alt="CodeFlow 当前研发工作台：会话、项目文件与任务操作" />
+      <ArchitectureSection compact />
     </div>
   </section>
 </template>
@@ -52,7 +50,7 @@ function scrollToDemo(): void {
 }
 .hero__title {
   margin: 0 0 16px;
-  font-size: clamp(30px, 3.2vw, 42px);
+  font-size: clamp(30px, 3.35vw, 48px);
   line-height: 1.24;
   letter-spacing: -0.02em;
   font-weight: 700;
@@ -96,6 +94,6 @@ function scrollToDemo(): void {
   .hero { gap: 28px; padding: 0 0 30px; }
 }
 @media (max-width: 720px) {
-  .hero { padding: 0 12px 12px; }
+  .hero { grid-template-columns: minmax(0, 1fr); padding: 0 0 12px; }
 }
 </style>

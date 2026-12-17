@@ -1,28 +1,54 @@
 import { expect, test } from "@playwright/test";
 
-test("首页呈现研发效率、六项能力和桌面下载", async ({ page }) => {
+test("首页呈现 Super Agent 四层架构和桌面下载", async ({ page }) => {
   await page.goto("/");
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("把研发规范变成可执行的团队协作");
-  for (const name of ["可视化规格管理", "内置团队协作", "研发度量体系", "多模型一键切换", "可视化自定义", "研发操作一体"]) {
+  const hero = page.locator(".hero");
+  await expect(hero.locator(".product-shot")).toHaveCount(0);
+  const heroArchitecture = hero.getByRole("region", { name: "首页协作架构预览" });
+  await expect(heroArchitecture.getByRole("heading", { name: "Super Agent", exact: true })).toBeVisible();
+  await expect(heroArchitecture.getByRole("list", { name: "适配模型" }).getByRole("listitem")).toHaveText(["GPT", "Claude", "Deepseek", "GLM", "Kimi", "Qwen", "自定义"]);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("让 Super Agent 调度专家团队，推进 AI 研发任务");
+  await expect(hero.locator(".hero__desc")).toHaveText("描述你的需求，Super Agent 按 AI 团队协作流程调度五位内置产研专家，从需求澄清推进到交付。您也可以自定义专家和协作模式，由 Super Agent 调度完成任务。");
+  await expect(hero.getByRole("link", { name: /查看功能演示/u })).toBeVisible();
+  await expect(page.locator(".architecture")).toHaveCount(1);
+  await expect(page.locator(".landing-nav").getByRole("link", { name: "协作架构", exact: true })).toHaveCount(0);
+  await expect(page.locator("#super-agent-architecture")).toHaveCount(0);
+  const architecture = heroArchitecture;
+  await expect(architecture.getByRole("heading", { name: "Super Agent", exact: true })).toBeInViewport();
+  await expect(architecture.getByRole("heading", { level: 3 })).toHaveText(["Super Agent", "五位内置产研专家", "工作流 · 规格 · 技能 · 工具"]);
+  await expect(architecture.getByRole("list", { name: "五位内置产研专家" }).getByRole("listitem")).toHaveText(["产品经理", "技术专家", "评审专家", "测试专家", "交付专员"]);
+  await expect(architecture.getByRole("list", { name: "协作资源：工作流、规格、技能 Skills、MCP、工具" }).getByRole("listitem")).toHaveText(["工作流", "规格", "技能 Skills", "MCP", "工具"]);
+  const engines = architecture.locator(".engine-list");
+  await expect(engines).toHaveAttribute("aria-label", "AI 执行引擎");
+  await expect(engines.locator("span")).toHaveText(["Codex", "Claude"]);
+  await expect(architecture.getByRole("list", { name: "适配模型" }).getByRole("listitem")).toHaveText(["GPT", "Claude", "Deepseek", "GLM", "Kimi", "Qwen", "自定义"]);
+  for (const name of ["可视化规格管理", "引擎与模型切换", "协作度量"]) {
     await expect(page.locator(".features").getByRole("heading", { name, exact: true })).toBeVisible();
   }
-  await expect(page.locator(".landing")).not.toContainText("企业 AI 研发中台");
-  await expect(page).toHaveTitle("CodeFlow｜规格约束的软件开发团队协作平台");
-  await page.getByRole("link", { name: /查看功能演示/u }).click();
-  await expect(page.locator(".productivity")).toBeInViewport();
+  await expect(page).toHaveTitle("CodeFlow｜AI Native 研发协作平台");
+  await page.locator(".landing-nav").getByRole("link", { name: "产品能力", exact: true }).click();
+  await expect(page.locator(".features")).toBeInViewport();
+  await expect(page).toHaveURL(/\/$/u);
   await page.locator(".landing-nav").getByRole("link", { name: "下载桌面版", exact: true }).click();
   await expect(page).toHaveURL(/\/download$/u);
 });
 
 test("功能演示、公开内容导航与统一源码入口可操作", async ({ page }) => {
   const modelRequests: string[] = [];
-  page.on("request", request => { if (/\/api\/.*(?:send|execute|completion)/u.test(request.url())) modelRequests.push(request.url()); });
+  page.on("request", request => {
+    const pathname = new URL(request.url()).pathname;
+    if (pathname.startsWith("/api/") && /(?:send|execute|completion)/u.test(pathname)) modelRequests.push(pathname);
+  });
   await page.goto("/");
   const nav = page.locator(".landing-nav");
   await expect(nav.getByRole("link", { name: "最佳实践", exact: true })).toBeVisible();
   await expect(nav.getByRole("link", { name: "更新日志", exact: true })).toBeVisible();
-  await page.locator(".hero").getByRole("link", { name: /查看功能演示/u }).click();
-  await expect(page.locator(".productivity")).toBeInViewport();
+  const demo = page.getByRole("region", { name: "从需求到交付，看看专家如何协作" });
+  await demo.getByRole("button", { name: "发起协作" }).click();
+  await expect(demo.getByRole("heading", { name: "由 Super Agent 调度专家协作" })).toBeVisible();
+  await expect(demo.getByRole("button", { name: "发起协作" })).toHaveAttribute("aria-pressed", "true");
+  await demo.getByRole("button", { name: "检查结果" }).click();
+  await expect(demo.getByRole("img", { name: "CodeFlow 文件差异与执行记录" })).toBeVisible();
   const sourceLinks = page.getByRole("link", { name: /查看源码/u });
   expect(await sourceLinks.count()).toBeGreaterThan(0);
   for (const link of await sourceLinks.all()) {
@@ -56,7 +82,7 @@ test("桌面首页鼠标滚轮滚动首页容器", async ({ page }) => {
   await page.mouse.wheel(0, 600);
 
   await expect.poll(() => landing.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
-  await expect(page.locator(".productivity")).toBeInViewport();
+  await expect(page.locator(".features")).toBeInViewport();
 });
 
 test("桌面最佳实践支持滚轮浏览，打开文章时回到顶部", async ({ page }) => {
@@ -86,7 +112,8 @@ test("桌面最佳实践支持滚轮浏览，打开文章时回到顶部", async
 test("图片加载失败明确显示错误，正文保持可读", async ({ page }) => {
   await page.route("**/images/landing/desktop-workbench.png", route => route.abort("failed"));
   await page.goto("/");
-  await expect(page.locator(".hero").getByRole("status")).toContainText("图片加载失败");
+  await page.locator(".productivity").scrollIntoViewIfNeeded();
+  await expect(page.locator(".productivity").getByRole("status").first()).toContainText("图片加载失败");
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
 });
 
@@ -113,13 +140,18 @@ test("更新日志页跟随暗色主题", async ({ page }, testInfo) => {
   await page.screenshot({ path: testInfo.outputPath("upgrade-dark.png"), fullPage: true });
 });
 
-for (const width of [1024, 1440]) {
+for (const width of [800, 1024, 1440]) {
   test(`首页在 ${width}px 和减少动态效果设置下无溢出`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: 900 });
     await page.emulateMedia({ reducedMotion: "reduce" });
     const errors: string[] = [];
     page.on("pageerror", error => errors.push(error.message));
     await page.goto("/");
+    const nav = page.locator(".landing-nav");
+    const architecture = page.getByRole("region", { name: "首页协作架构预览" });
+    await expect(architecture).toBeInViewport();
+    const [navBox, architectureBox] = await Promise.all([nav.boundingBox(), architecture.boundingBox()]);
+    expect(architectureBox!.y).toBeGreaterThanOrEqual(navBox!.y + navBox!.height);
     await page.locator(".security").scrollIntoViewIfNeeded();
     await page.evaluate(async () => {
       await Promise.all([...document.querySelectorAll<HTMLImageElement>(".landing img")].map(image => {
@@ -127,9 +159,9 @@ for (const width of [1024, 1440]) {
         return image.decode();
       }));
     });
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    expect(await page.locator(".landing").evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
     expect(errors).toEqual([]);
-    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.locator(".landing").evaluate(element => element.scrollTo(0, 0));
     await page.screenshot({ path: testInfo.outputPath(`homepage-${width}.png`), fullPage: true });
     if (width === 1440) {
       await page.evaluate(async () => {

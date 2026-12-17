@@ -1,8 +1,8 @@
 [
   {
     "path": "/",
-    "title": "CodeFlow｜规格约束的软件开发团队协作平台",
-    "description": "CodeFlow 是规格约束的软件开发团队协作平台：内置 Harness、Loop、TDD 团队协作、可视化规格管理与研发度量，支持多模型切换、Agent/Skill/MCP 可视化编排，以及会话、文件、终端与 Git 操作。",
+    "title": "CodeFlow｜AI Native 研发协作平台",
+    "description": "CodeFlow 用 Super Agent 调度五位内置产研专家，支持自定义专家和协作模式，并提供可视化规格管理、引擎与模型切换和协作度量。",
     "changefreq": "weekly",
     "priority": 1
   }

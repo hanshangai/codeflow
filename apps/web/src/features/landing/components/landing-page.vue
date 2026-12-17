@@ -7,6 +7,7 @@ import LandingNav from "./LandingNav.vue";
 import LandingRecords from "./LandingRecords.vue";
 import LandingFloatingQr from "./LandingFloatingQr.vue";
 import HeroSection from "./sections/HeroSection.vue";
+import TaskDemoSection from "./sections/TaskDemoSection.vue";
 import CoreFeaturesSection from "./sections/CoreFeaturesSection.vue";
 import ProductivitySection from "./sections/ProductivitySection.vue";
 import CostSection from "./sections/CostSection.vue";
@@ -41,8 +42,12 @@ onMounted(() => {
       <HeroSection @primary="handlePrimary" />
     </section>
 
-    <div class="landing__section landing__section--features">
+    <div class="landing__section">
       <CoreFeaturesSection />
+    </div>
+
+    <div class="landing__section">
+      <TaskDemoSection />
     </div>
 
     <div class="landing__section">
@@ -57,7 +62,7 @@ onMounted(() => {
       <SecuritySection />
     </div>
 
-    <footer class="landing__footer"><strong>CodeFlow · 规格约束的软件开发团队协作平台</strong><div><RouterLink to="/best-practices">最佳实践</RouterLink><RouterLink to="/upgrade">更新日志</RouterLink><RouterLink to="/data-security-commitment">数据安全</RouterLink><RouterLink to="/contact">联系我们</RouterLink><a :href="SOURCE_REPOSITORY_URL" target="_blank" rel="noopener noreferrer">查看源码</a></div></footer>
+    <footer class="landing__footer"><strong>CodeFlow · AI Native 研发协作平台</strong><div><RouterLink to="/best-practices">最佳实践</RouterLink><RouterLink to="/upgrade">更新日志</RouterLink><RouterLink to="/data-security-commitment">数据安全</RouterLink><RouterLink to="/contact">联系我们</RouterLink><a :href="SOURCE_REPOSITORY_URL" target="_blank" rel="noopener noreferrer">查看源码</a></div></footer>
     <LandingRecords />
 
     <LandingFloatingQr />
@@ -109,7 +114,6 @@ onMounted(() => {
   padding-top: 64px;
 }
 .landing__section--hero { padding-top: 16px; }
-.landing__section--features { padding-top: 20px; }
 
 /* 子组件复用的工具类（按规范保留在父级） */
 :deep(.panel) {
@@ -175,11 +179,16 @@ onMounted(() => {
 :deep(.btn--lg) { min-height: 54px; padding: 0 28px; font-size: 15px; }
 
 @media (max-width: 1100px) {
+  :deep(#product-capabilities) { scroll-margin-top: 200px; }
   :deep(.panel) { padding: 28px 24px; }
+}
+@media (max-width: 767px) {
+  :deep(#product-capabilities) { scroll-margin-top: 24px; }
 }
 @media (max-width: 720px) {
   .landing__section { width: min(100%, calc(100% - 28px)); }
   .landing__section--hero { padding-top: 16px; }
+  .landing__footer { align-items: flex-start; flex-direction: column; }
   :deep(.panel) { padding: 22px 18px; border-radius: 24px; }
 }
 </style>
