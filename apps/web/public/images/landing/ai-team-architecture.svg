@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="422" viewBox="120 0 640 422" role="img" aria-labelledby="title description">
+  <title id="title">AI团队调度架构</title>
+  <desc id="description">Super Agent 按工作流调度五位产研专家。专家使用规格、技能、MCP 和工具，通过 Codex 或 Claude 引擎执行。</desc>
+  <rect x="121" y="1" width="638" height="420" rx="24" fill="#FCF8F4" stroke="#E5D9CE"/>
+  <g stroke-width="1">
+    <path d="M319 25 H561 L596 110 H284 Z" fill="#8C392B" stroke="#8C392B"/>
+    <path d="M279 121 H601 L636 206 H244 Z" fill="#F5DBD0" stroke="#DFB5A5"/>
+    <path d="M239 217 H641 L676 302 H204 Z" fill="#FBEADC" stroke="#E6C7AF"/>
+    <path d="M199 313 H681 L715 398 H165 Z" fill="#EFE8DF" stroke="#D9CBBE"/>
+  </g>
+  <path d="M437 113 L440 117 L443 113 M437 209 L440 213 L443 209 M437 305 L440 309 L443 305" fill="none" stroke="#87574B" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <g font-family="system-ui, 'Microsoft YaHei', 'PingFang SC', 'Noto Sans CJK SC', sans-serif" text-anchor="middle" fill="#36251F">
+    <g font-size="25" font-weight="700">
+      <text x="440" y="63" fill="#FFFFFF">Super Agent</text>
+      <text x="440" y="158">五位产研专家</text>
+      <text x="440" y="254">协作资源</text>
+      <text x="440" y="350">Codex · Claude</text>
+    </g>
+    <g font-size="18" fill="#62463C">
+      <text x="440" y="89" fill="#FFF0E9">按工作流调度专家</text>
+      <text x="440" y="184">产品经理 · 技术 · 评审 · 测试 · 交付</text>
+      <text x="440" y="280">工作流 · 规格 · 技能 · MCP · 工具</text>
+      <text x="440" y="377">GPT · Claude · DeepSeek · GLM · Kimi · Qwen · 自定义</text>
+    </g>
+  </g>
+</svg>

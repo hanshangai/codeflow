@@ -2921,18 +2921,18 @@
   filter: drop-shadow(0 0 4px rgba(255, 230, 0, 0.5));
 }
 
-/* 桌面顶栏是橙/深色标题栏，角标使用红底白字并加白色描边，避免与顶栏撞色。 */
+/* 桌面顶栏待办数量只保留数字文本叠在铃铛右上角，不显示角标背景。 */
 .app-topbar--desktop .app-topbar__reminder-btn .app-topbar__terminal-badge {
   position: absolute;
-  top: 0;
-  right: -1px;
-  min-width: 17px;
-  height: 17px;
-  padding: 0 4px;
-  border-radius: 9px;
-  background: #ff4d4f;
-  color: #fff;
+  top: 3px;
+  right: 3px;
+  min-width: 0;
+  height: auto;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
   font-size: 11px;
   font-weight: 700;
-  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.92);
+  box-shadow: none;
 }
