@@ -108,8 +108,7 @@ const presentation = computed<DesktopUpdateOutcome>(() => {
   if (restarting.value && details.value?.combined) return { tone: "info", title: "正在退出并打开安装包",
     detail: "正在停止后台任务并启动安装程序，应用即将关闭，请稍候。" };
   if (restarting.value) return { tone: "info", title: "正在重启更新", detail: "应用将关闭并重新启动，请稍候。" };
-  const result = outcome.value;
-  return result.title === "当前已是最新版本" ? { ...result, detail: `当前版本 ${currentVersion.value}` } : result;
+  return outcome.value;
 });
 
 /** 每种结果只突出一个下一步；准备完成前不提供重启操作。 */
