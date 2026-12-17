@@ -18,12 +18,12 @@ const models = ["GPT", "Claude", "Deepseek", "GLM", "Kimi", "Qwen", "自定义"]
 <template>
   <section
     :class="['architecture', { 'architecture--compact': props.compact }]"
-    :aria-label="props.compact ? '首页协作架构预览' : 'Super Agent 协作架构'"
+    :aria-label="props.compact ? 'AI团队调度架构' : 'Super Agent 协作架构'"
   >
-    <header v-if="!props.compact" class="architecture__heading">
-      <span>从需求到交付</span>
-      <h2>Super Agent 协作架构</h2>
-      <p>由 Super Agent 调度专家与研发资源，连接到 Codex 和 Claude 引擎</p>
+    <header class="architecture__heading">
+      <span v-if="!props.compact">从需求到交付</span>
+      <h2>{{ props.compact ? 'AI团队调度架构' : 'Super Agent 协作架构' }}</h2>
+      <p v-if="!props.compact">由 Super Agent 调度专家与研发资源，连接到 Codex 和 Claude 引擎</p>
     </header>
 
     <div class="architecture__diagram">
@@ -143,6 +143,8 @@ const models = ["GPT", "Claude", "Deepseek", "GLM", "Kimi", "Qwen", "自定义"]
 .models li + li { padding-inline-start: 8px; border-inline-start: 1px solid var(--landing-border); }
 
 .architecture--compact { padding: clamp(15px, 2vw, 22px); border-radius: 24px; }
+.architecture--compact .architecture__heading { margin-bottom: 12px; }
+.architecture--compact .architecture__heading h2 { margin: 0; font-size: clamp(16px, 1.5vw, 20px); }
 .architecture--compact .tier { --bevel: clamp(13px, 1.7vw, 19px); padding: 11px calc(var(--bevel) + 7px); }
 .architecture--compact .tier__index { font-size: 8px; }
 .architecture--compact .tier h3 { font-size: clamp(13px, 1.15vw, 16px); }

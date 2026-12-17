@@ -4,7 +4,7 @@ test("首页呈现 Super Agent 四层架构和桌面下载", async ({ page }) =>
   await page.goto("/");
   const hero = page.locator(".hero");
   await expect(hero.locator(".product-shot")).toHaveCount(0);
-  const heroArchitecture = hero.getByRole("region", { name: "首页协作架构预览" });
+  const heroArchitecture = hero.getByRole("region", { name: "AI团队调度架构" });
   await expect(heroArchitecture.getByRole("heading", { name: "Super Agent", exact: true })).toBeVisible();
   await expect(heroArchitecture.getByRole("list", { name: "适配模型" }).getByRole("listitem")).toHaveText(["GPT", "Claude", "Deepseek", "GLM", "Kimi", "Qwen", "自定义"]);
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("让 Super Agent 调度专家团队，推进 AI 研发任务");
@@ -148,7 +148,7 @@ for (const width of [800, 1024, 1440]) {
     page.on("pageerror", error => errors.push(error.message));
     await page.goto("/");
     const nav = page.locator(".landing-nav");
-    const architecture = page.getByRole("region", { name: "首页协作架构预览" });
+    const architecture = page.getByRole("region", { name: "AI团队调度架构" });
     await expect(architecture).toBeInViewport();
     const [navBox, architectureBox] = await Promise.all([nav.boundingBox(), architecture.boundingBox()]);
     expect(architectureBox!.y).toBeGreaterThanOrEqual(navBox!.y + navBox!.height);
