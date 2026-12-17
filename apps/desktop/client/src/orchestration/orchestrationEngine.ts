@@ -261,6 +261,7 @@ const RECOVERABLE_PERSISTED_NODE_STATUSES = new Set<NodeExecutionStatus>([
 ]);
 const AUTO_RECOVERABLE_NODE_ERROR_CODE = "session_invalidated";
 const SUBMIT_NODE_RESULT_TEXT_EXAMPLE = '{"review":{"verdict":"pass","summary":"完成"},"control":{"nextAction":"continue"},"answer":{"mode":"text","text":"结果摘要"}}';
+const REQUIREMENT_PROJECT_PATH_TOKEN = "<项目路径名>";
 const SUBMIT_NODE_RESULT_ASK_HUMAN_EXAMPLE = '{"review":{"verdict":"partial","summary":"需要用户确认"},"control":{"nextAction":"ask_human"},"humanInput":{"summary":"请确认具体内容"},"answer":{"mode":"text","text":"等待用户补充"}}';
 const SUBMIT_NODE_RESULT_REWORK_EXAMPLE = '{"review":{"verdict":"fail","summary":"需要返工"},"control":{"nextAction":"rework"},"rework":{"targetNodeId":"req","reason":"返工原因","rerunNodeIds":["req","current-review"],"workItemScopes":[{"nodeId":"req","mode":"all"},{"nodeId":"current-review","mode":"all"}]},"answer":{"mode":"text","text":"返工原因"}}';
 const SUBMIT_NODE_RESULT_ACCEPTANCE_EXAMPLE = '{"review":{"verdict":"pass","summary":"完成"},"control":{"nextAction":"continue"},"answer":{"mode":"text","text":"结果摘要"},"acceptanceChecks":[{"label":"验收项","verdict":"pass","blocking":true,"evidence":"已验证"}]}';
@@ -3141,9 +3142,19 @@ export class OrchestrationEngine {
       const runtimePolicy = this.buildRuntimePolicy(instance, node, role, executionPrefs, toolRegistry);
       const executionProfiles = this.resolveNodeExecutionProfiles(instance, node);
       const billingContext = this.resolveNodeBillingContext(executionPrefs.engine, executionPrefs.model);
+      const requirementNode = isUnifiedRequirementNode(instance, node);
+      const artifactPathTokens = this.buildArtifactPathTokens(instance, node, taskTitle, taskTitlePathSegment);
       const builtPrompt = this.promptBuilder.build({
         instanceId: instance.id,
-        role,
+        role: requirementNode ? {
+          ...role,
+          outputDefinition: {
+            ...role.outputDefinition,
+            instructions: [role.outputDefinition.instructions,
+              "写文件前先提炼简短项目名，作为需求文档一级标题和 answer.summary。路径规则中的 <项目路径名> 由你填写，不需要用户确认：用同一项目名，空格和文件名不允许的字符换成短横线，最长 48 个字符。需求文档、线框图及本轮创建的文档附件直接写入同一个项目目录，不要先按原始需求标题写一份。若本轮写错位置，移动自己刚写的文件并更新引用后再提交。",
+            ].filter(Boolean).join("\n"),
+          },
+        } : role,
         node,
         taskTitle,
         taskTitlePathSegment,
@@ -3168,7 +3179,9 @@ export class OrchestrationEngine {
         feedbackArtifactInput,
         executionProfiles,
         billingContext,
-        artifactPathTokens: this.buildArtifactPathTokens(instance, node, taskTitle, taskTitlePathSegment),
+        artifactPathTokens: requirementNode
+          ? { ...artifactPathTokens, topicName: REQUIREMENT_PROJECT_PATH_TOKEN, topicDirName: REQUIREMENT_PROJECT_PATH_TOKEN }
+          : artifactPathTokens,
       });
 
       // 更新渲染后的输入
@@ -3603,10 +3616,11 @@ export class OrchestrationEngine {
                       } satisfies HostToolExecutionResult;
                     }
                     if (shouldNameRequirementDocuments(instance, node, normalizedFinalAnswer)) {
-                      normalizedFinalAnswer.answer = {
-                        ...normalizedFinalAnswer.answer,
-                        summary: resolveRequirementDocumentTitle(normalizedFinalAnswer.answer, this.ctx.workspaces.get(instance.workspaceId) ?? ""),
-                      };
+                      const answer = normalizedFinalAnswer.answer;
+                      const title = resolveRequirementDocumentTitle(answer, this.ctx.workspaces.get(instance.workspaceId) ?? "");
+                      validateRequirementDocumentPaths(answer, prompt.promptEnvelope.role.outputDefinition,
+                        buildDocumentTitlePathSegment(title, buildTaskTitlePathSegment(instance.intakeSnapshot)));
+                      normalizedFinalAnswer.answer = { ...answer, summary: title };
                     }
                     const submission = (await this.withDatabase(() => this.ctx.db.orchNodeAttempts.submit(executionAttemptId, normalizedFinalAnswer)));
                     if (submission.attempt.status === "result-submitted") {
@@ -10869,10 +10883,31 @@ function resolveWorkflowDocumentTitle(fallback: string, artifacts: Artifact[]): 
   return (String(latest?.manifest?.summary ?? "").trim().split(/\r?\n/, 1)[0] ?? "").replace(/^#+\s*/, "").trim() || fallback;
 }
 
+/** 仅统一研发流程的需求分析节点负责为全流程确定文档项目名。 */
+function isUnifiedRequirementNode(instance: OrchestrationInstance, node: WorkflowNode): boolean {
+  return node.id === "req" && isUnifiedDevelopmentWorkflow(instance.workflowSnapshot);
+}
+
 /** 只对统一研发的需求文档在正常交付时提取项目名。 */
 function shouldNameRequirementDocuments(instance: OrchestrationInstance, node: WorkflowNode, result: NodeFinalAnswerPayload): boolean {
-  return node.id === "req" && result.control.nextAction === "continue" && isUnifiedDevelopmentWorkflow(instance.workflowSnapshot)
+  return isUnifiedRequirementNode(instance, node) && result.control.nextAction === "continue"
     && (result.answer.mode === "file" || result.answer.mode === "file-set");
+}
+
+/** 核对本轮提示中的正式路径，避免先受理旧路径再发布第二份文件。 */
+function validateRequirementDocumentPaths(
+  answer: NodeExecutionEnvelope, output: RoleDefinition["outputDefinition"], topic: string,
+): void {
+  const files = answer.mode === "file-set" ? answer.files : answer.mode === "file" ? [answer.file] : [];
+  const corrections = files.flatMap(file => {
+    const rule = output.files?.find(item => item.key === file.key)?.pathRule;
+    if (!rule?.includes(REQUIREMENT_PROJECT_PATH_TOKEN)) return [];
+    const expected = normalizeWorkspaceRelPath(rule.replaceAll(REQUIREMENT_PROJECT_PATH_TOKEN, () => topic));
+    return normalizeWorkspaceRelPath(file.path) === expected ? [] : [`${file.path} → ${expected}`];
+  });
+  if (corrections.length) {
+    throw new Error(`正式需求文档须写入同一个简短项目名目录。请移动本轮写错位置的文件，更新正文中的链接，仅提交修正后的路径：\n${corrections.join("\n")}`);
+  }
 }
 
 /** 优先使用产品经理提交的项目名，也接受正式需求文档首行的一级标题。 */
