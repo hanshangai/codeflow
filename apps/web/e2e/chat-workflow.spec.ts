@@ -652,8 +652,11 @@ test("主会话从角色消息查看返工结果、过程和成果", async ({ pa
     ] } } });
   });
   await page.route("**/api/orch/artifacts/get", route => route.fulfill({ json: { ok: true, artifact: {
-    ...artifact, instanceId: "instance-e2e", nodeId: "dev", kind: "report", status: "approved", payloadMode: "file",
-    contentJson: JSON.stringify({ mode: "file", file: { path: "report.md", content: "# 角色报告正文" } }),
+    ...artifact, instanceId: "instance-e2e", nodeId: "dev", kind: "report", status: "approved", payloadMode: "file-set",
+    contentJson: JSON.stringify({ mode: "file-set", files: [
+      { path: "docs/REPORT.md", content: "# 角色报告正文" },
+      { path: "docs/WIREFRAME.md", content: "# 线框图正文" },
+    ] }),
     createdAt: 2, updatedAt: 2,
   } } }));
   await page.route("**/api/orch/artifact-files/list", route => route.fulfill({ json: { ok: true, files: [] } }));
@@ -675,6 +678,16 @@ test("主会话从角色消息查看返工结果、过程和成果", async ({ pa
   await expect(report.getByText("本轮报告")).toBeVisible();
   await expect(report.getByText("版本 2")).toBeVisible();
   await expect(report.getByText("导出结果已验证")).toBeVisible();
+
+  // 角色运行中没有待办卡片，成果仍须能从消息直接打开。
+  await expect(page.locator(".chat-workflow")).toHaveCount(0);
+  await report.getByRole("button", { name: "本轮报告" }).click();
+  const preview = page.getByRole("dialog").filter({ hasText: "本轮报告" });
+  await expect(preview.getByRole("heading", { name: "角色报告正文" })).toBeVisible();
+  await expect(preview.getByRole("combobox", { name: "选择预览文件" })).toBeVisible();
+  await preview.getByText("docs/REPORT.md", { exact: true }).click();
+  await page.getByText("docs/WIREFRAME.md", { exact: true }).click();
+  await expect(preview.getByRole("heading", { name: "线框图正文" })).toBeVisible();
 });
 
 test("同一节点的同一产物只显示最新版本，不同名称的产物各自保留", async ({ page }) => {

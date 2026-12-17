@@ -86,7 +86,8 @@ function compactTreeData(nodes: TreeDataItem[]): TreeDataItem[] {
   const files: TreeDataItem[] = [];
 
   for (const n of nodes) {
-    if (n.isLeaf) {
+    // 已展开的空目录也保留在原有目录顺序中。
+    if (!n.fsNode.isDir) {
       files.push(n);
     } else {
       dirs.push({

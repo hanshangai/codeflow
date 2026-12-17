@@ -9,6 +9,7 @@ import { performance } from "node:perf_hooks";
 import * as XLSX from "xlsx";
 
 import { listClientDirectoryTree, listClientDirectoryTreeAsync, normalizeSearchCursor, readFile, readFileAsync, listTree, listTreeAsync, readSpreadsheetPreview, searchPaths } from "../src/fs/fsService.ts";
+import { defaultCodeflowaiConfig, writeCodeflowaiConfig } from "../src/codeflowai/codeflowaiConfig.js";
 import { handleFsTree, handleFsReadFile, handleFsDownloadStat, handleClientDirectoryTree } from "../src/app/handlers/fsHandlers.ts";
 
 /** 创建临时目录夹具，用于验证 Client 本机目录树只暴露目录节点。 */
@@ -22,6 +23,57 @@ function createDirectoryFixture(): { root: string; cleanup: () => void } {
     cleanup: () => fs.rmSync(root, { recursive: true, force: true }),
   };
 }
+
+test("功能开发项目目录按角色执行流程排序", async t => {
+  const { root, cleanup } = createDirectoryFixture();
+  t.after(cleanup);
+  const docsRoot = "资料/工程文档";
+  const config = defaultCodeflowaiConfig();
+  config.paths = { workflowDocsRoot: docsRoot };
+  config.workflow!.dirs!.test = { dirName: "验证报告" };
+  writeCodeflowaiConfig(root, config);
+  const scoped = `${docsRoot}/功能开发/登录演示`;
+  const unrelated = "其他资料/功能开发/登录演示";
+  const dirs = ["交付", "验证报告", "代码评审", "研发实现", "原型设计", "需求分析", "补充说明"];
+  for (const parent of [scoped, unrelated]) {
+    for (const dir of dirs) fs.mkdirSync(path.join(root, parent, dir), { recursive: true });
+    fs.writeFileSync(path.join(root, parent, "README.md"), "# 说明");
+  }
+  const expected = ["需求分析", "原型设计", "研发实现", "代码评审", "验证报告", "交付", "补充说明", "README.md"];
+  assert.deepEqual(listTree(root, scoped, 1).map(node => node.name), expected);
+  assert.deepEqual((await listTreeAsync(root, scoped, 1)).map(node => node.name), expected);
+  const full = await listTreeAsync(root, docsRoot, 4);
+  assert.deepEqual(full[0]?.children?.[0]?.children?.map(node => node.name), expected);
+  assert.deepEqual(listTree(root, unrelated, 1).map(node => node.name), [...dirs].sort((a, b) => a.localeCompare(b)).concat("README.md"));
+});
+
+test("历史原型和评审目录保留对应的流程位置", async t => {
+  const { root, cleanup } = createDirectoryFixture();
+  t.after(cleanup);
+  const config = defaultCodeflowaiConfig();
+  config.workflow!.dirs!.ui = { dirName: "交互稿" };
+  writeCodeflowaiConfig(root, config);
+  const topic = "codeflow-docs/功能开发/历史项目";
+  const expected = ["需求分析", "交互稿", "研发实现", "评审", "集成测试", "交付"];
+  for (const dir of [...expected].reverse()) fs.mkdirSync(path.join(root, topic, dir), { recursive: true });
+
+  assert.deepEqual(listTree(root, topic, 1).map(node => node.name), expected);
+  assert.deepEqual((await listTreeAsync(root, "codeflow-docs", 4))[0]?.children?.[0]?.children?.map(node => node.name), expected);
+});
+
+test("当前测试目录配置优先于同名历史评审目录", t => {
+  const { root, cleanup } = createDirectoryFixture();
+  t.after(cleanup);
+  const config = defaultCodeflowaiConfig();
+  config.workflow!.dirs!.test = { dirName: "评审" };
+  writeCodeflowaiConfig(root, config);
+  const topic = "codeflow-docs/功能开发/定制项目";
+  const testDirs = ["集成测试", "评审"].sort((a, b) => a.localeCompare(b));
+  const expected = ["需求分析", "研发实现", "代码评审", ...testDirs, "交付"];
+  for (const dir of [...expected].reverse()) fs.mkdirSync(path.join(root, topic, dir), { recursive: true });
+
+  assert.deepEqual(listTree(root, topic, 1).map(node => node.name), expected);
+});
 
 /** 统一路径比较格式，避免 Windows 大小写差异影响测试。 */
 function normalizeForCompare(value: string): string {

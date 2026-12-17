@@ -1,7 +1,7 @@
 {
   "schemaVersion": "orch-asset-bundle/v1",
   "bundleId": "codeflow-default-assets",
-  "bundleVersion": 127,
+  "bundleVersion": 128,
   "title": "CodeFlow 通用软件工程角色与研发团队协作",
   "description": "通用软件工程角色及研发团队协作。需求澄清后完成方案、开发、代码评审与验证，需要用户决策时进入待补充。",
   "generatedAt": 1796957170728,
@@ -55,11 +55,11 @@
           ]
         },
         "outputDefinition": {
-          "instructions": "交付需求文档 req，涉及界面时另交付 ui 线框图。",
+          "instructions": "交付需求文档 req，涉及界面时另交付 ui 线框图，两份文件放在同一个需求分析目录，正文用同目录相对链接引用线框图。",
           "deliveryMode": "file-set",
           "format": "markdown",
           "resultKey": "requirement-analysis-doc",
-          "filePathRule": "需求文档 req 必交。涉及界面时另交付 ui，使用各自的文件路径规则。",
+          "filePathRule": "需求文档 req 必交。涉及界面时在同一个需求分析目录另交付 ui，使用各自的文件路径规则。",
           "files": [
             {
               "key": "req",
@@ -74,7 +74,7 @@
               "key": "ui",
               "name": "UI 线框图",
               "format": "markdown",
-              "pathRule": "{{workflowDocsRoot}}/功能开发/{{topicDirName}}/{{uiDirName}}/WIREFRAME-{{topicName}}-{{date}}.md",
+              "pathRule": "{{workflowDocsRoot}}/功能开发/{{topicDirName}}/需求分析/WIREFRAME-{{topicName}}-{{date}}.md",
               "description": "涉及界面变更时必须交付。用低保真线框画出页面结构和关键状态，说明操作、反馈与验收编号，不输出实现方式。",
               "required": false,
               "templateText": "# UI 线框图\n\n## 用户路径\n\n## 页面及关键状态线框图\n\n## 操作、反馈与对应验收标准\n"

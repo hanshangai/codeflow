@@ -49,7 +49,7 @@ function fixture(t: TestContext, kind: "empty" | "role" | "parallel" | "successo
       { key: "req", name: "需求文档", format: "markdown", required: true,
         ...(useRequirementPathRules ? { pathRule: "{{workflowDocsRoot}}/功能开发/{{topicDirName}}/需求分析/REQ-{{topicName}}.md" } : {}) },
       { key: "ui", name: "线框图", format: "markdown", required: false,
-        ...(useRequirementPathRules ? { pathRule: "{{workflowDocsRoot}}/功能开发/{{topicDirName}}/{{uiDirName}}/WIREFRAME-{{topicName}}.md" } : {}) },
+        ...(useRequirementPathRules ? { pathRule: "{{workflowDocsRoot}}/功能开发/{{topicDirName}}/需求分析/WIREFRAME-{{topicName}}.md" } : {}) },
     ] };
   }
   const node: WorkflowNode = { id: requirements ? "req" : "role", type: "role", roleId: role.id, label: "执行中文😀", position: { x: 0, y: 0 } };
@@ -606,7 +606,7 @@ for (const scenario of ["正式交付", "同轮补标题", "发布后恢复"]) t
   assert.match(fs.readFileSync(path.join(f.a, paths![1]!), "utf8"), /^# Node.js 登录演示 · UI 线框图/);
 });
 
-test("需求文档和线框图直接交付到同一个短项目名目录", async t => {
+test("需求文档和线框图直接交付到同一个需求分析目录", async t => {
   const f = fixture(t, "requirements", true);
   const docsRoot = "项目资料/生命周期";
   writeCodeflowaiConfig(f.a, { ...defaultCodeflowaiConfig(), paths: { workflowDocsRoot: docsRoot } });
@@ -615,8 +615,9 @@ test("需求文档和线框图直接交付到同一个短项目名目录", async
   const oldReq = `${developmentRoot}/生命周期/需求分析/REQ-生命周期.md`;
   const req = `${developmentRoot}/${topic}/需求分析/REQ-${topic}.md`;
   const oldUi = `${developmentRoot}/生命周期/原型设计/WIREFRAME-生命周期.md`;
-  const ui = `${developmentRoot}/${topic}/原型设计/WIREFRAME-${topic}.md`;
-  const requirement = `# ${topic}\n\n[线框图](../原型设计/WIREFRAME-${topic}.md)\n`;
+  const legacyUi = `${developmentRoot}/${topic}/原型设计/WIREFRAME-${topic}.md`;
+  const ui = `${developmentRoot}/${topic}/需求分析/WIREFRAME-${topic}.md`;
+  const requirement = `# ${topic}\n\n[线框图](WIREFRAME-${topic}.md)\n`;
   f.setSend(async input => {
     fs.mkdirSync(path.dirname(path.join(f.a, oldReq)), { recursive: true });
     fs.writeFileSync(path.join(f.a, oldReq), requirement);
@@ -637,9 +638,14 @@ test("需求文档和线框图直接交付到同一个短项目名目录", async
     assert.deepEqual(fs.readdirSync(path.join(f.a, developmentRoot)), ["生命周期"]);
     // 模拟 Agent 将本轮写入的目录移动到正确位置并补正文件名。
     fs.renameSync(path.join(f.a, developmentRoot, "生命周期"), path.join(f.a, developmentRoot, topic));
-    for (const [from, to] of [[oldReq, req], [oldUi, ui]] as const) {
+    for (const [from, to] of [[oldReq, req], [oldUi, legacyUi]] as const) {
       fs.renameSync(path.join(f.a, path.dirname(to), path.basename(from)), path.join(f.a, to));
     }
+    const rejectedLegacyUi = await submit(req, legacyUi);
+    assert.equal(rejectedLegacyUi.ok, false);
+    assert.ok(rejectedLegacyUi.message?.includes(ui));
+    fs.renameSync(path.join(f.a, legacyUi), path.join(f.a, ui));
+    fs.rmdirSync(path.dirname(path.join(f.a, legacyUi)));
     const result = await submit(req, ui);
     assert.equal(result.ok, true, JSON.stringify(result));
     return { responseText: "需求分析完成" };
@@ -649,6 +655,7 @@ test("需求文档和线框图直接交付到同一个短项目名目录", async
     f.db.orchNodeAttempts.getLatestByNode(f.instance.id, "req")?.lastError ?? undefined);
   assert.equal(f.sends(), 1);
   assert.deepEqual(fs.readdirSync(path.join(f.a, developmentRoot)), [topic]);
+  assert.deepEqual(fs.readdirSync(path.join(f.a, developmentRoot, topic)), ["需求分析"]);
   assert.deepEqual(f.db.orchArtifacts.listByNode(f.instance.id, "req")[0]?.manifest?.files?.map(file => file.relPath), [req, ui]);
   assert.equal(fs.readFileSync(path.join(f.a, req), "utf8"), requirement);
   assert.match(fs.readFileSync(path.join(f.a, ui), "utf8"), /^# 账号登录演示 · UI 线框图/u);

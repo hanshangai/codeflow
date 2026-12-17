@@ -115,6 +115,7 @@ import { handleKnowledgeAssetRequest } from "./handlers/knowledgeAssetHandlers.j
 import { createKnowledgeSuggestionTurn } from "../knowledge/knowledgeChangeTools.js";
 import { createKnowledgeSpecificationTurn } from "../knowledge/knowledgeSpecificationTurn.js";
 import { KnowledgeAssetStore } from "../knowledge/knowledgeAssetStore.js";
+import { buildKnowledgeSourceReadTools } from "../knowledge/knowledgeAssetTools.js";
 import { createKnowledgeConversationTurn, readKnowledgeConversationActor, resolveKnowledgeExecutionSupplement, settleKnowledgeConversationEvent, type KnowledgeConversationActor } from "../knowledge/knowledgeConversationService.js";
 import { KnowledgeAssetError, knowledgeFailure } from "../knowledge/knowledgeAssetFiles.js";
 import {
@@ -3105,10 +3106,10 @@ function readSuperAgentClarify(raw: unknown): SuperAgentClarifyContext | null {
 /** Super Agent 澄清阶段指令：先澄清、后询问启动，不自行执行团队协作。 */
 function buildSuperAgentClarifyDeveloperMessage(request: SuperAgentClarifyContext): string {
   const workflow = request.workflowName ? `「${request.workflowName}」` : request.workflowId;
-  return `当前处于 Super Agent 澄清阶段：用户已选择团队协作 ${workflow}。请先澄清本次需求与目标（范围、验收、约束、未决项），只做需求澄清，不执行团队协作、不修改代码，也不切换引擎的原生计划模式。澄清完成后，用一两句话总结已确认的需求目标、验收标准和约束条件，并告知用户在主会话发送「确认启动 Super Agent」，由系统启动该团队协作。`;
+  return `当前处于 Super Agent 澄清阶段：用户已选择团队协作 ${workflow}。请先澄清本次需求与目标（范围、验收、约束、未决项），只做需求澄清，不执行团队协作、不修改代码，也不切换引擎的原生计划模式。需要核对项目资料时，使用本轮的 knowledge.source.list 和 knowledge.source.read 浏览目录、读取文本。澄清完成后，用一两句话总结已确认的需求目标、验收标准和约束条件，然后另起一段，以这句原样结尾：请在主会话发送「确认启动 Super Agent」，由系统启动该团队协作。`;
 }
 
-/** 继续普通会话 turn；开启知识库时必须注册真实工具，再注入对应提示词。 */
+/** 派发普通会话；澄清时只挂载真实的项目资料读取工具。 */
 async function continueThreadTurnWithManagedServices(
   ctx: ApiHandlerContext,
   input: {
@@ -3159,7 +3160,7 @@ async function continueThreadTurnWithManagedServices(
   try {
     await waitForOrdinaryTurnDispatch(ctx, input);
     const thread = await withApiDatabase(ctx, input.requestId, () => ctx.db.threads.get(input.threadId));
-    const roleRuntime = await withApiDatabase(ctx, input.requestId, () => resolveChatRoleRuntime({
+    const roleRuntime = input.superAgent ? null : await withApiDatabase(ctx, input.requestId, () => resolveChatRoleRuntime({
       db: ctx.db, requestId: input.requestId, threadId: input.threadId, turnId: input.turnId,
       assetRuntimeRead: ctx.orchAssetRuntimeRead,
       workspaceId: thread?.workspaceId ?? input.workspaceId,
@@ -3181,7 +3182,7 @@ async function continueThreadTurnWithManagedServices(
       ));
     }
     monitorBackground = ctx.localWorkspaceOnly === true && thread?.threadType === "chat" && !thread.threadSubtype && !input.sharedWorkspaceToolContext;
-    const managedServiceTools = thread?.threadSubtype === "knowledge-conversation"
+    const managedServiceTools = input.superAgent || thread?.threadSubtype === "knowledge-conversation"
       ? null
       : await withApiDatabase(ctx, input.requestId, () => ctx.orchEngine.buildManagedServiceToolRegistry(input.accessMode, { includeWhenReadOnly: input.session.engine === "codex" }));
     const managedServiceToolRegistry = monitorBackground && managedServiceTools ? {
@@ -3215,15 +3216,19 @@ async function continueThreadTurnWithManagedServices(
         workspacePath: input.workspacePath,
         engine: input.engine,
         paths: input.specificationPaths,
+        readOnly: Boolean(input.superAgent),
         logContext: { requestId: input.requestId, turnId: input.turnId, workspaceId: input.workspaceId, threadId: input.threadId },
       });
+    const clarificationSourceTools = input.superAgent && !workspaceKnowledge.knowledgeAssetTools ? buildKnowledgeSourceReadTools() : null;
     const toolRegistry = mergeExecutableToolRegistries(
       roleRuntime?.toolRegistry,
       managedServiceToolRegistry,
       knowledgeTurn?.registry ?? workspaceKnowledge.knowledgeAssetTools ?? null,
+      clarificationSourceTools,
     );
-    const platformToolTransportRequirement = roleRuntime?.requiresRoleToolTransport || knowledgeTurn || workspaceKnowledge.knowledgeAssetTools ? "required" : "optional";
-    const specificationTurn = workspaceKnowledge.knowledgeAssetTools ? createKnowledgeSpecificationTurn({
+    const platformToolTransportRequirement = roleRuntime?.requiresRoleToolTransport || knowledgeTurn || workspaceKnowledge.knowledgeAssetTools || clarificationSourceTools
+      ? "required" : "optional";
+    const specificationTurn = !input.superAgent && workspaceKnowledge.knowledgeAssetTools ? createKnowledgeSpecificationTurn({
       store: new KnowledgeAssetStore(input.workspacePath),
       workspaceId: input.workspaceId, threadId: input.threadId, turnId: input.turnId, engine: input.engine,
       userRequirements: await withApiDatabase(ctx, input.requestId, () => [input.promptText, ...ctx.db.conversationEvents.listByThreadType(input.threadId, "item.userMessage.created", { limit: 100 }).map(event => (event.payload as { text?: string }).text ?? "")].join("\n\n")),
@@ -3246,6 +3251,9 @@ async function continueThreadTurnWithManagedServices(
     const toolTransport = await withApiDatabase(ctx, input.requestId, () =>
       input.session.resolvePlatformToolTransport(toolRegistry, platformToolTransportRequirement));
     if (knowledgeTurn && toolTransport !== "native-dynamic") throw new Error("当前会话不支持知识提交工具，请切换支持平台工具的引擎会话。");
+    if (input.superAgent && toolTransport !== "native-dynamic") {
+      throw new KnowledgeAssetError("KNOWLEDGE_TOOL_TRANSPORT_UNAVAILABLE", "当前引擎会话不支持 Super Agent 澄清所需的工作区读取工具，请切换支持平台工具的引擎后重试。");
+    }
     if (workspaceKnowledge.knowledgeAssetTools && toolTransport !== "native-dynamic") {
       throw new KnowledgeAssetError("KNOWLEDGE_TOOL_TRANSPORT_UNAVAILABLE", "当前引擎会话不支持知识库工具，请切换支持平台工具的引擎后重试。");
     }

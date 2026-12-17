@@ -10,7 +10,6 @@ import type { ChatWorkflowActionInput, ChatWorkflowSnapshot, ChatWorkflowTodo, C
 import { CHAT_WORKFLOW_ACTIVE_STATUSES } from "@codeflowai/shared";
 import { useApiContext } from "../../../composables/useApiContext";
 import { actOnChatWorkflow, getChatWorkflow, planChatWorkflowRework } from "../../../api/chatWorkflow";
-import { getOrchArtifact, listOrchArtifactFiles } from "../../../api/orchestration";
 import { useOrchestrationStore } from "../../../store/orchestration";
 import { useRequirementAnalysisStore } from "../../../store/requirementAnalysis";
 import { useChatStore } from "../../../store/chat";
@@ -18,11 +17,12 @@ import { usePresenceStore } from "../../../store/presence";
 import { useConfigStore } from "../../../store/config";
 import { createApiResultError, isCancelledRequestError } from "../../../api/request";
 import { chatWorkflowPollDelay } from "../chatWorkflowPolling";
+import ChatArtifactPreview from "./chat-artifact-preview.vue";
 import SuperAgentRoleConversation from "./super-agent-role-conversation.vue";
 import MarkdownContent from "../../markdown/MarkdownContent.vue";
 import ArtifactFilePreview from "../../orchestration/components/artifact-file-preview.vue";
 import NodeExecutionDetail from "../../orchestration/components/node-execution-detail.vue";
-import { buildArtifactPresentation, type ArtifactPresentationFile } from "../../orchestration/components/artifact-preview-utils";
+import { buildArtifactPresentation } from "../../orchestration/components/artifact-preview-utils";
 import { isRunningLikeStatus, nodeStatusLabel } from "../../orchestration/node-workbench";
 import { isWorkflowTerminalNodeType } from "../../orchestration/workflow-node-cards";
 import { isChatWorkflowCardFoldable, isChatWorkflowCardFolded, visibleChatWorkflowCards } from "../chatWorkflowCardFold";
@@ -55,16 +55,14 @@ async function focusTodo(target: { taskId: string; nodeId: string }) {
   todo?.focus({ preventScroll: true });
   todo?.scrollIntoView({ block: "nearest", behavior: "smooth" });
 }
-defineExpose({ focusTodo, openArtifact });
+defineExpose({ focusTodo });
 const error = ref("");
 const feedback = ref<Record<string, string>>({});
 const branches = ref<Record<string, string>>({});
 const reworkTask = ref<ChatWorkflowView | null>(null);
 const reworkNode = ref("");
 const reworkReason = ref("");
-const artifactPreview = ref<ArtifactPresentationFile | null>(null);
-const artifactTitle = ref("");
-const artifactPreviewFullscreen = ref(false);
+const artifactPreviewRef = ref<InstanceType<typeof ChatArtifactPreview> | null>(null);
 const stageDetail = ref<{
   instanceId: OrchestrationId;
   nodeId: string;
@@ -622,34 +620,6 @@ function latestArtifacts(artifacts: ChatWorkflowView["artifacts"]): ChatWorkflow
   // 保持后端按产出时间升序的原始顺序，只把非最新的历史版本剔掉。
   return artifacts.filter(artifact => latest.get(keyOf(artifact)) === artifact);
 }
-/** 打开产物预览：复用编排产物展示层的解析，按落盘格式渲染而不是把 contentJson 当纯文本。 */
-async function openArtifact(id: string, title: string) {
-  try {
-    const [artifactResult, filesResult] = await Promise.all([
-      getOrchArtifact(ctx.value, { workspaceId: props.workspaceId, artifactId: id as any }),
-      listOrchArtifactFiles(ctx.value, { workspaceId: props.workspaceId, artifactId: id }),
-    ]);
-    if (!artifactResult.ok) throw createApiResultError(artifactResult);
-    if (!filesResult.ok) throw createApiResultError(filesResult);
-    if (!artifactResult.artifact) throw new Error("产物不存在或已被清理，请刷新后重试");
-    artifactTitle.value = title;
-    artifactPreview.value = buildArtifactPresentation(artifactResult.artifact, filesResult.files);
-  } catch (cause) {
-    if (handleWorkspaceClientOffline(cause, { scope: "chat-workflow.artifact", workspaceId: props.workspaceId, threadId: props.threadId })) return;
-    if (handleWorkspacePersistenceFailure(cause, { workspaceId: props.workspaceId, operation: "chat-workflow.artifact" })) return;
-    message.error(cause instanceof Error ? cause.message : String(cause));
-  }
-}
-/** 切换产物预览弹框的全屏态。 */
-function toggleArtifactPreviewFullscreen() { artifactPreviewFullscreen.value = !artifactPreviewFullscreen.value; }
-const artifactDesktopFullscreen = computed(() => artifactPreviewFullscreen.value && config.isDesktop);
-const artifactPreviewWrapClass = computed(() => [
-  "chat-workflow__preview-modal",
-  artifactPreviewFullscreen.value ? "chat-workflow__preview-modal--fullscreen" : "",
-  artifactDesktopFullscreen.value ? "chat-workflow__preview-modal--desktop-fullscreen" : "",
-].filter(Boolean).join(" "));
-// 关闭弹框一律复位全屏态，Esc / 点遮罩 / 点 ✕ 都走 @cancel 关闭，因此全屏下 Esc 仍是直接关闭。
-watch(artifactPreview, (value) => { if (!value) artifactPreviewFullscreen.value = false; });
 function startRework(view: ChatWorkflowView) {
   reworkTask.value = view; reworkReason.value = "";
   reworkNode.value = view.task.workflow.nodes.find(n => n.type === "role")?.id ?? "";
@@ -720,7 +690,7 @@ async function prepareRework() {
         <template v-if="roleTab === 'results'">
           <a-alert v-if="roleStage.deliveryReceipt" type="success" show-icon message="本地交付回执" :description="roleStage.deliveryReceipt" />
           <div v-for="artifact in roleArtifacts" :key="artifact.id" class="role-run__result">
-            <button type="button" class="role-run__file" @click="openArtifact(artifact.id, artifact.title)"><FileText :size="17" /><strong>{{ artifact.title }}</strong><span>版本 {{ artifact.version }}</span><ExternalLink :size="14" /></button>
+            <button type="button" class="role-run__file" @click="artifactPreviewRef?.open(artifact.id, artifact.title)"><FileText :size="17" /><strong>{{ artifact.title }}</strong><span>版本 {{ artifact.version }}</span><ExternalLink :size="14" /></button>
             <p v-if="artifact.summary">{{ artifact.summary }}</p>
           </div>
           <div v-for="(check, index) in roleChecks" :key="`${check.criterion}:${index}`" class="role-run__result">
@@ -835,7 +805,7 @@ async function prepareRework() {
           </template>
         </div>
         <div v-for="artifact in props.compact ? [] : latestArtifacts(roleDetailsByTask.get(view.task.id)?.artifacts ?? [])" :key="artifact.id" class="chat-workflow__artifacts">
-          <a-button type="link" @click="openArtifact(artifact.id, artifact.title)" data-analytics-event="chat_workflow_panel_open_artifact"><FileText :size="14" />{{ artifact.title }}</a-button>
+          <a-button type="link" @click="artifactPreviewRef?.open(artifact.id, artifact.title)" data-analytics-event="chat_workflow_panel_open_artifact"><FileText :size="14" />{{ artifact.title }}</a-button>
           <p v-if="artifact.summary">{{ artifact.summary }}</p>
         </div>
         <template v-if="!props.focusedRoleId && (!props.compact && ['completed', 'failed', 'cancelled'].includes(view.status ?? '')
@@ -867,33 +837,6 @@ async function prepareRework() {
       <a-textarea v-model:value="reworkReason" :rows="4" placeholder="修改意见" class="chat-workflow__reason" />
     </a-modal>
     <a-modal
-      :open="artifactPreview !== null"
-      :width="artifactPreviewFullscreen ? '100vw' : '800px'"
-      :wrap-class-name="artifactPreviewWrapClass"
-      :footer="null"
-      :closable="false"
-      @cancel="artifactPreview = null"
-    >
-      <template #title>
-        <div class="chat-workflow__preview-titlebar">
-          <span class="chat-workflow__preview-titletext">{{ artifactTitle }}</span>
-          <div class="chat-workflow__preview-actions">
-            <a-tooltip :title="artifactPreviewFullscreen ? '还原' : '全屏查看'">
-              <a-button size="small" type="text" :aria-label="artifactPreviewFullscreen ? '还原产物预览弹框' : '全屏查看产物预览弹框'" @click.stop="toggleArtifactPreviewFullscreen" data-analytics-event="chat_workflow_panel_toggle_artifact_preview_fullscreen">
-                <component :is="artifactPreviewFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
-              </a-button>
-            </a-tooltip>
-            <a-tooltip title="关闭预览">
-              <a-button size="small" type="text" aria-label="关闭产物预览弹框" @click.stop="artifactPreview = null" data-analytics-event="chat_workflow_panel_close_artifact_preview">
-                <X :size="14" />
-              </a-button>
-            </a-tooltip>
-          </div>
-        </div>
-      </template>
-      <div v-if="artifactPreview" class="chat-workflow__preview" :class="{ 'chat-workflow__preview--fullscreen': artifactPreviewFullscreen }"><ArtifactFilePreview :workspace-id="workspaceId" :preview="artifactPreview" /></div>
-    </a-modal>
-    <a-modal
       :open="stageDetail !== null"
       :width="stageDetailFullscreen ? '100vw' : '90%'"
       :wrap-class-name="stageDetailWrapClass"
@@ -905,7 +848,7 @@ async function prepareRework() {
       <template #title>
         <div class="chat-workflow__node-detail-titlebar">
           <span class="chat-workflow__node-detail-titletext">{{ stageDetail?.title }}</span>
-          <div class="chat-workflow__preview-actions">
+          <div class="chat-workflow__node-detail-actions">
             <a-tooltip :title="stageDetailFullscreen ? '还原' : '全屏查看'">
               <a-button size="small" type="text" :aria-label="stageDetailFullscreen ? '还原节点详情弹框' : '全屏查看节点详情弹框'" @click.stop="toggleStageDetailFullscreen" data-analytics-event="chat_workflow_panel_toggle_stage_detail_fullscreen">
                 <component :is="stageDetailFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
@@ -938,6 +881,7 @@ async function prepareRework() {
       </div>
     </a-modal>
   </section>
+  <ChatArtifactPreview ref="artifactPreviewRef" :workspace-id="workspaceId" :thread-id="threadId" />
 </template>
 
 <style scoped>
@@ -1086,46 +1030,29 @@ async function prepareRework() {
 .chat-workflow__reason { margin-top: 12px; }
 .chat-workflow__history { margin-top: 12px; max-height: 180px; overflow: auto; }
 .chat-workflow__history time { color: var(--text-secondary, #777); }
-/* 预览器内部按 height:100% 布局，弹窗内需要一个确定高度的容器。 */
-.chat-workflow__preview { height: 70vh; overflow: hidden; }
-/* 全屏时高度由弹窗 flex 布局决定；必须写在上一行之后。 */
-.chat-workflow__preview--fullscreen { flex: 1 1 auto; height: auto; min-height: 0; }
 /* 标题栏与项目全屏详情弹窗一致：标题左对齐，右上方全屏/关闭按钮成组对齐。 */
-.chat-workflow__preview-titlebar, .chat-workflow__node-detail-titlebar { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; width: 100%; box-sizing: border-box; }
-.chat-workflow__preview-titletext, .chat-workflow__node-detail-titletext { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.chat-workflow__preview-actions { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+.chat-workflow__node-detail-titlebar { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; width: 100%; box-sizing: border-box; }
+.chat-workflow__node-detail-titletext { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-workflow__node-detail-actions { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; }
 /* 弹框内容被 antd teleport 到 body，scoped 选择器够不到内部元素，只能用整体包裹的 :global(A B)；
    width/top/margin 必须 !important，因为 antd 把宽度写进 .ant-modal 的内联 style。 */
-:global(.chat-workflow__preview-modal .ant-modal-header),
 :global(.chat-workflow__node-detail-modal .ant-modal-header) { display: flex; align-items: center; flex: 0 0 auto; min-height: 56px; padding: 0; margin: 0; border-bottom: 1px solid color-mix(in srgb, var(--app-border, #d9d9d9) 86%, transparent); }
-:global(.chat-workflow__preview-modal--fullscreen .ant-modal-header),
 :global(.chat-workflow__node-detail-modal--fullscreen .ant-modal-header) { padding: 0 24px; }
-:global(.chat-workflow__preview-modal .ant-modal-title),
 :global(.chat-workflow__node-detail-modal .ant-modal-title) { width: 100%; min-width: 0; }
 @media (max-width: 640px) {
-  :global(.chat-workflow__preview-modal .ant-modal-header),
   :global(.chat-workflow__node-detail-modal .ant-modal-header) { min-height: 52px; padding: 0; }
-  :global(.chat-workflow__preview-modal--fullscreen .ant-modal-header),
   :global(.chat-workflow__node-detail-modal--fullscreen .ant-modal-header) { padding: 0 16px; }
 }
 /* 全屏铺满视口；桌面全屏保留 44px 顶栏，用 top/bottom 锚定避免视口单位缝隙。 */
-:global(.chat-workflow__preview-modal--fullscreen.ant-modal-wrap),
 :global(.chat-workflow__node-detail-modal--fullscreen.ant-modal-wrap) { overflow: hidden !important; }
-:global(.chat-workflow__preview-modal--desktop-fullscreen.ant-modal-wrap),
 :global(.chat-workflow__node-detail-modal--desktop-fullscreen.ant-modal-wrap) { top: 44px !important; bottom: 0 !important; height: auto !important; }
-:global(.chat-workflow__preview-modal--fullscreen .ant-modal),
 :global(.chat-workflow__node-detail-modal--fullscreen .ant-modal) { width: 100vw !important; max-width: 100vw !important; height: 100dvh !important; min-height: 100dvh !important; max-height: 100dvh !important; margin: 0 !important; top: 0 !important; padding-bottom: 0 !important; }
-:global(.chat-workflow__preview-modal--desktop-fullscreen .ant-modal),
 :global(.chat-workflow__node-detail-modal--desktop-fullscreen .ant-modal) { height: 100% !important; min-height: 100% !important; max-height: 100% !important; }
 /* 补齐 Ant Design 焦点容器的高度，让百分比高度沿全屏弹框传递，预览内容才有确定高度可滚动。 */
-:global(.chat-workflow__preview-modal--desktop-fullscreen .ant-modal > div:first-child),
 :global(.chat-workflow__node-detail-modal--desktop-fullscreen .ant-modal > div:first-child) { height: 100%; }
-:global(.chat-workflow__preview-modal--fullscreen .ant-modal-content),
 :global(.chat-workflow__node-detail-modal--fullscreen .ant-modal-content) { display: flex; flex-direction: column; height: 100dvh !important; max-height: 100dvh !important; border-radius: 0; overflow: hidden; }
-:global(.chat-workflow__preview-modal--desktop-fullscreen .ant-modal-content),
 :global(.chat-workflow__node-detail-modal--desktop-fullscreen .ant-modal-content) { height: 100% !important; max-height: 100% !important; }
 /* 全屏 body 作为纵向 flex 容器，内容区自身滚动，避免裁剪无滚动条。 */
-:global(.chat-workflow__preview-modal--fullscreen .ant-modal-body),
 :global(.chat-workflow__node-detail-modal--fullscreen .ant-modal-body) { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: hidden !important; }
 /* 节点详情同样按 fill-height 布局，容器给确定高度。 */
 .chat-workflow__node-detail { height: 70vh; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }

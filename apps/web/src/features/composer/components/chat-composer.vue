@@ -134,7 +134,7 @@ import RelayBalanceReminder from "./relay-balance-reminder.vue";
 import QuickPhrasePicker from "./quick-phrase-picker.vue";
 import SuperAgentRoster from "./super-agent-roster.vue";
 import SuperAgentRunDrawer from "./super-agent-run-drawer.vue";
-import { buildSuperAgentLaunchContext, hasPendingSuperAgentInteraction, shouldCollapseSuperAgentFloat, SUPER_AGENT_START_CONFIRMATION } from "../super-agent-float";
+import { buildSuperAgentLaunchContext, hasPendingSuperAgentInteraction, resolveSuperAgentStartPrompt, shouldCollapseSuperAgentFloat, SUPER_AGENT_START_CONFIRMATION } from "../super-agent-float";
 import {
   shouldAllowComposerSend,
   shouldEnqueueInsteadOfSend,
@@ -282,7 +282,8 @@ function ensureClientItemId(): string {
 }
 const sending = ref(false);
 // 同一会话的原文重试复用启动请求，即使轮询已看到实例也继续核对原请求。
-const pendingSuperAgentStarts = new Map<string, { workflowId: string; goal: string; context: string; requestId: string }>();
+const pendingSuperAgentStarts = new Map<string, { workflowId: string; goal: string; context: string; requestId: string; replyId?: string }>();
+const startingSuperAgent = ref(false);
 /** 在途提交固定分流；运行事件只影响下一次发送，不能改变本次文案。 */
 const sendingViaQueue = ref(false);
 const interrupting = ref(false);
@@ -1538,7 +1539,7 @@ const composerPlaceholder = computed(() => {
   if (props.surface === "h5") return "输入消息";
   if (isKnowledgeSession.value) return "";
   if (props.workflowToggleVisible && recommendationEnabled.value && !superAgentActiveView.value) {
-    return `先在主会话澄清需求，完成后发送「${SUPER_AGENT_START_CONFIRMATION}」`;
+    return "先在主会话澄清需求，完成后可在回复下方确认启动";
   }
   const actionHint = engine.value === "claude" ? "/ 命令或技能" : "/ 命令, $ 技能";
   if (isMobile) return `${actionHint}, @ 文件`;
@@ -1866,6 +1867,22 @@ const superAgentActiveView = computed(() => superAgentSnapshot.value?.tasks.find
 ));
 /** 使用最近启动的任务定位下一轮需求，保留历史对话作为背景。 */
 const lastSuperAgentTask = computed(() => superAgentSnapshot.value?.tasks.find(view => view.task.instanceId)?.task);
+
+/** 给主会话回复提供唯一的启动入口，已启动状态由流程来源回合确认。 */
+const superAgentStartAction = computed(() => {
+  const workflowId = superAgentWorkflowId.value;
+  if (!props.workflowToggleVisible || !recommendationEnabled.value || !workflowId || isSharedWorkspaceSelectionId(props.workspaceId)) return null;
+  const conversation = chat.conversations[String(props.threadId)];
+  const prompt = resolveSuperAgentStartPrompt(conversation, workflowId);
+  if (!prompt) return null;
+  const started = Boolean(superAgentSnapshot.value?.tasks.some(({ task }) => task.instanceId
+    && task.workflow.id === workflowId && task.sourceTurnId === prompt.turnId));
+  const loading = startingSuperAgent.value;
+  const retry = pendingSuperAgentStarts.get(JSON.stringify([props.workspaceId, props.threadId]));
+  if (!started && (Boolean(props.runningTurnId) || hasPendingSuperAgentInteraction(conversation)
+    || superAgentActiveView.value && retry?.replyId !== prompt.itemId)) return null;
+  return { ...prompt, started, loading, disabled: composerWriteBlocked.value };
+});
 
 /** 取节点活跃时长（毫秒）：优先 activeMs，其次 activeSinceAt 到当前。 */
 function stageActiveMs(stage: { activeMs?: number; activeSinceAt?: number | null }): number {
@@ -3331,6 +3348,142 @@ async function executeCodexHostAction(
   }
 }
 
+/** 启动当前团队协作；有回复 ID 时只提交动作，不读取或清除输入框草稿。 */
+async function startSuperAgent(expectedReplyId?: string): Promise<void> {
+  if (sending.value || !props.workflowToggleVisible || !recommendationEnabled.value) return;
+  const action = expectedReplyId ? superAgentStartAction.value : null;
+  if (expectedReplyId && (action?.itemId !== expectedReplyId || action.started)) return;
+  const sendWorkspaceId = props.workspaceId;
+  const sendThreadId = props.threadId;
+  const sendDraftWorkspaceScopeToken = draftWorkspaceScopeToken;
+  const draftToClear = expectedReplyId ? null : {
+    workspaceId: sendWorkspaceId, threadId: sendThreadId, workspaceScopeToken: sendDraftWorkspaceScopeToken,
+    draftScopeEpoch, draftEditSeq, draft: snapshotDraft(), successLabel: "Super Agent 已启动",
+  };
+  const workflowId = superAgentWorkflowId.value;
+  if (isSharedWorkspaceSelectionId(props.workspaceId)) {
+    message.warning("请先切换到具体工作区，再启动 Super Agent");
+    return;
+  }
+  if (!workflowId) {
+    message.warning(superAgentWorkflowsLoading.value ? "Super Agent 团队协作加载中，请稍候" : "请先选择一条 Super Agent 团队协作");
+    return;
+  }
+  if (draftToClear && (imageAttachments.value.length || textFileAttachments.value.length || pathReferences.value.length || skillMentions.value.length)) {
+    message.warning("请先移除当前输入中的附件、路径引用或 Skill，再发送启动确认语");
+    return;
+  }
+  const startScope = JSON.stringify([sendWorkspaceId, sendThreadId]);
+  const previousStart = pendingSuperAgentStarts.get(startScope);
+  const matchingStart = previousStart?.workflowId === workflowId && (!expectedReplyId || previousStart.replyId === expectedReplyId) ? previousStart : null;
+  const conversation = chat.conversations[String(sendThreadId)];
+  if (hasPendingSuperAgentInteraction(conversation) && !matchingStart) {
+    message.warning("请先处理主会话中的补充输入或确认");
+    return;
+  }
+  if (chat.threadLoadMetaByThreadId[String(sendThreadId)]?.hasMore && !matchingStart) {
+    message.warning("请向上加载完整会话记录后，再确认启动 Super Agent");
+    return;
+  }
+  const prompt = resolveSuperAgentStartPrompt(conversation, workflowId);
+  const launchContext = matchingStart ?? buildSuperAgentLaunchContext(conversation, workflowId, lastSuperAgentTask.value);
+  if (superAgentActiveView.value && !matchingStart) {
+    message.warning("当前已有进行中的团队协作，请在主会话处理");
+    return;
+  }
+  if (!launchContext) {
+    message.warning("请先用 Super Agent 发送本次需求并完成澄清");
+    return;
+  }
+  if (launchContext.goal.length + launchContext.context.length > 32000) {
+    message.warning("本次需求和澄清内容超过 32,000 字符，请整理后重新发送");
+    return;
+  }
+  if (composerWriteBlocked.value) {
+    message.warning(composerWriteBlockedReason.value);
+    return;
+  }
+  if (props.runningTurnId) {
+    message.warning("请等待当前回复结束后再确认启动 Super Agent");
+    return;
+  }
+  if (engineCliMissing.value) {
+    message.warning("当前引擎 CLI 不可用，请先修复后再启动 Super Agent 团队协作");
+    return;
+  }
+  if (currentModelProviderIssue.value) {
+    message.warning(currentModelProviderIssue.value);
+    return;
+  }
+  if (flatModelOptions.value.length && !model.value) {
+    modelSelectRef.value?.focus();
+    message.warning("请先选择模型");
+    return;
+  }
+  if (draftToClear ? !canSend.value : turnDraining.value || turnSaveFailed.value || !shouldAllowComposerSend({
+    disabled: props.disabled, connected: config.connected, hasWebSession: Boolean(config.webSessionId), localReady: localChatReady.value,
+    sending: sending.value, hasModelRequirement: flatModelOptions.value.length > 0, hasSelectedModel: Boolean(model.value),
+    hasContent: true, runningTurnId: props.runningTurnId,
+  })) return;
+  const prefsScope = captureThreadPrefsSaveScope();
+  sendingViaQueue.value = false;
+  sending.value = true;
+  startingSuperAgent.value = true;
+  try {
+    if (await relayBalanceReminderRef.value?.ensureCanStartTurn() === false) return;
+    // Client 启动流程时读取主会话已保存的配置，必须等待当前补丁确认。
+    await flushPrefsSave(prefsScope, { propagateError: true });
+    if (sendWorkspaceId !== props.workspaceId || sendThreadId !== props.threadId || workflowId !== superAgentWorkflowId.value
+      || !recommendationEnabled.value || props.runningTurnId
+      || !chat.isThreadDraftWorkspaceScopeCurrent(sendDraftWorkspaceScopeToken)) return;
+    if (Object.keys(chat.pendingThreadPrefsByThreadId[String(sendThreadId)] ?? {}).length) {
+      throw new Error("会话配置仍有变更，请保存后重新确认启动 Super Agent");
+    }
+    const current = chat.conversations[String(sendThreadId)];
+    if (expectedReplyId && (resolveSuperAgentStartPrompt(current, workflowId)?.itemId !== expectedReplyId
+      || hasPendingSuperAgentInteraction(current) || !matchingStart && superAgentActiveView.value)) {
+      message.warning("会话内容已更新，请重新确认启动 Super Agent");
+      return;
+    }
+    if (!matchingStart) {
+      const latest = buildSuperAgentLaunchContext(current, workflowId, lastSuperAgentTask.value);
+      if (latest?.goal !== launchContext.goal || latest.context !== launchContext.context) {
+        message.warning("会话内容已更新，请重新确认启动 Super Agent");
+        return;
+      }
+    }
+    const requestId = matchingStart?.requestId ?? createBrowserUuid();
+    pendingSuperAgentStarts.set(startScope, { workflowId, goal: launchContext.goal, context: launchContext.context, requestId, replyId: prompt?.itemId });
+    const result = await actOnChatWorkflow(ctx.value, {
+      workspaceId: sendWorkspaceId, threadId: sendThreadId, taskId: "", action: "start",
+      requestId, expectedVersion: 0, workflowId, goal: launchContext.goal, context: launchContext.context,
+    });
+    if (!result.ok) {
+      if (["CHAT_WORKFLOW_START_INTERRUPTED", "CHAT_WORKFLOW_ASSET_CHANGED", "CHAT_WORKFLOW_SOURCE_EXPIRED",
+        "CHAT_WORKFLOW_PROPOSAL_EXPIRED"].includes(String(result.code))) pendingSuperAgentStarts.delete(startScope);
+      throw createApiResultError(result);
+    }
+    pendingSuperAgentStarts.delete(startScope);
+    if (chat.isThreadDraftWorkspaceScopeCurrent(sendDraftWorkspaceScopeToken)) {
+      const existing = chat.chatWorkflowSnapshotByThreadId[String(sendThreadId)];
+      const tasks = [result.view, ...(existing?.tasks ?? []).filter((view) => view.task.id !== result.view.task.id)];
+      chat.setChatWorkflowSnapshot(sendThreadId, { recommendationEnabled: existing?.recommendationEnabled ?? true, tasks });
+    }
+    if (draftToClear) clearSubmittedDraftAfterSuccess(draftToClear);
+  } catch (error) {
+    const scope = "composer.super-agent-start";
+    if (handleWorkspaceClientOffline(error, { scope, workspaceId: sendWorkspaceId, threadId: sendThreadId })) return;
+    console.error("[composer.super-agent.start.failed]", { ...describeWorkflowFailure(error), workspaceId: sendWorkspaceId,
+      threadId: sendThreadId, workflowId, rootCause: error instanceof Error ? error.message : String(error) });
+    if (!handleWorkspacePersistenceFailure(error, { workspaceId: sendWorkspaceId, operation: scope })) {
+      message.error(error instanceof Error ? "团队协作启动失败：" + error.message : "团队协作启动失败");
+    }
+  } finally {
+    startingSuperAgent.value = false;
+    sending.value = false;
+  }
+}
+
 /** 附件读取结束后冻结输入，再分流本机或已认证远程动作、普通发送及队列。 */
 const send = async () => {
   if (sending.value || (!canSubmitDuringTurn.value && props.runningTurnId)) return;
@@ -3438,118 +3591,7 @@ const send = async () => {
     && submittedText === SUPER_AGENT_START_CONFIRMATION
     && props.workflowToggleVisible && recommendationEnabled.value;
   if (isSuperAgentStartConfirmation) {
-    if (sending.value) return;
-    const workflowId = superAgentWorkflowId.value;
-    if (isSharedWorkspaceSelectionId(props.workspaceId)) {
-      message.warning("请先切换到具体工作区，再启动 Super Agent");
-      return;
-    }
-    if (!workflowId) {
-      message.warning(superAgentWorkflowsLoading.value ? "Super Agent 团队协作加载中，请稍候" : "请先选择一条 Super Agent 团队协作");
-      return;
-    }
-    if (imageAttachments.value.length || textFileAttachments.value.length || pathReferences.value.length || submission.skillMentions?.length) {
-      message.warning("请先移除当前输入中的附件、路径引用或 Skill，再发送启动确认语");
-      return;
-    }
-    const startScope = JSON.stringify([sendWorkspaceId, sendThreadId]);
-    const previousStart = pendingSuperAgentStarts.get(startScope);
-    const matchingStart = previousStart?.workflowId === workflowId ? previousStart : null;
-    const conversation = chat.conversations[String(sendThreadId)];
-    if (hasPendingSuperAgentInteraction(conversation) && !matchingStart) {
-      message.warning("请先处理主会话中的补充输入或确认");
-      return;
-    }
-    if (chat.threadLoadMetaByThreadId[String(sendThreadId)]?.hasMore && !matchingStart) {
-      message.warning("请向上加载完整会话记录后，再确认启动 Super Agent");
-      return;
-    }
-    const launchContext = matchingStart ?? buildSuperAgentLaunchContext(conversation, workflowId, lastSuperAgentTask.value);
-    if (superAgentActiveView.value && !matchingStart) {
-      message.warning("当前已有进行中的团队协作，请在主会话处理");
-      return;
-    }
-    if (!launchContext) {
-      message.warning("请先用 Super Agent 发送本次需求并完成澄清，再发送确认启动语");
-      return;
-    }
-    if (launchContext.goal.length + launchContext.context.length > 32000) {
-      message.warning("本次需求和澄清内容超过 32,000 字符，请整理后重新发送");
-      return;
-    }
-    if (composerWriteBlocked.value) {
-      message.warning(composerWriteBlockedReason.value);
-      return;
-    }
-    if (props.runningTurnId) {
-      message.warning("请等待当前回复结束后再确认启动 Super Agent");
-      return;
-    }
-    if (engineCliMissing.value) {
-      message.warning("当前引擎 CLI 不可用，请先修复后再启动 Super Agent 团队协作");
-      return;
-    }
-    if (currentModelProviderIssue.value) {
-      message.warning(currentModelProviderIssue.value);
-      return;
-    }
-    if (flatModelOptions.value.length && !model.value) {
-      modelSelectRef.value?.focus();
-      message.warning("请先选择模型");
-      return;
-    }
-    if (!canSend.value || sending.value) return;
-    const prefsScope = captureThreadPrefsSaveScope();
-    sendingViaQueue.value = false;
-    sending.value = true;
-    try {
-      if (await relayBalanceReminderRef.value?.ensureCanStartTurn() === false) return;
-      // Client 启动流程时读取主会话已保存的配置，必须等待当前补丁确认。
-      await flushPrefsSave(prefsScope, { propagateError: true });
-      if (sendWorkspaceId !== props.workspaceId || sendThreadId !== props.threadId || workflowId !== superAgentWorkflowId.value
-        || !recommendationEnabled.value || props.runningTurnId
-        || !chat.isThreadDraftWorkspaceScopeCurrent(sendDraftWorkspaceScopeToken)) return;
-      if (Object.keys(chat.pendingThreadPrefsByThreadId[String(sendThreadId)] ?? {}).length) {
-        throw new Error("会话配置仍有变更，请保存后重新确认启动 Super Agent");
-      }
-      if (!matchingStart) {
-        const latest = buildSuperAgentLaunchContext(chat.conversations[String(sendThreadId)], workflowId, lastSuperAgentTask.value);
-        if (latest?.goal !== launchContext.goal || latest.context !== launchContext.context) {
-          message.warning("会话内容已更新，请重新确认启动 Super Agent");
-          return;
-        }
-      }
-      const requestId = matchingStart?.requestId ?? createBrowserUuid();
-      pendingSuperAgentStarts.set(startScope, { workflowId, goal: launchContext.goal, context: launchContext.context, requestId });
-      const result = await actOnChatWorkflow(ctx.value, {
-        workspaceId: sendWorkspaceId, threadId: sendThreadId, taskId: "", action: "start",
-        requestId, expectedVersion: 0, workflowId, goal: launchContext.goal, context: launchContext.context,
-      });
-      if (!result.ok) {
-        if (["CHAT_WORKFLOW_START_INTERRUPTED", "CHAT_WORKFLOW_ASSET_CHANGED", "CHAT_WORKFLOW_SOURCE_EXPIRED",
-          "CHAT_WORKFLOW_PROPOSAL_EXPIRED"].includes(String(result.code))) pendingSuperAgentStarts.delete(startScope);
-        throw createApiResultError(result);
-      }
-      pendingSuperAgentStarts.delete(startScope);
-      if (chat.isThreadDraftWorkspaceScopeCurrent(sendDraftWorkspaceScopeToken)) {
-        const existing = chat.chatWorkflowSnapshotByThreadId[String(sendThreadId)];
-        const tasks = [result.view, ...(existing?.tasks ?? []).filter((view) => view.task.id !== result.view.task.id)];
-        chat.setChatWorkflowSnapshot(sendThreadId, { recommendationEnabled: existing?.recommendationEnabled ?? true, tasks });
-      }
-      clearSubmittedDraftAfterSuccess({ workspaceId: sendWorkspaceId, threadId: sendThreadId,
-        draftScopeEpoch: sendDraftScopeEpoch, workspaceScopeToken: sendDraftWorkspaceScopeToken,
-        draftEditSeq: sendDraftEditSeq, draft: sendDraftSnapshot, successLabel: "Super Agent 已启动" });
-    } catch (error) {
-      const scope = "composer.super-agent-start";
-      if (handleWorkspaceClientOffline(error, { scope, workspaceId: sendWorkspaceId, threadId: sendThreadId })) return;
-      console.error("[composer.super-agent.start.failed]", { ...describeWorkflowFailure(error), workspaceId: sendWorkspaceId,
-        threadId: sendThreadId, workflowId, rootCause: error instanceof Error ? error.message : String(error) });
-      if (!handleWorkspacePersistenceFailure(error, { workspaceId: sendWorkspaceId, operation: scope })) {
-        message.error(error instanceof Error ? "团队协作启动失败：" + error.message : "团队协作启动失败");
-      }
-    } finally {
-      sending.value = false;
-    }
+    await startSuperAgent();
     return;
   }
 
@@ -4200,7 +4242,7 @@ function canAcceptExternalActions(): boolean {
   return !composerWriteBlocked.value && draftScopeHydrated.value && !draftHydrating.value && draftRemoteMutationDepth.value === 0;
 }
 
-defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalText, canAcceptExternalActions, prepareThreadSwitch });
+defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalText, canAcceptExternalActions, prepareThreadSwitch, superAgentStartAction, startSuperAgent });
 </script>
 
 <template>

@@ -96,12 +96,18 @@ export function buildKnowledgeAssetReadTools(includeSources = false, includeVers
     knowledgeTool("knowledge.revision.read", "读取指定资产版本，包括待采用正文及来源；修订时按明确版本读取，长正文用 offset 继续。", object({ nodeId: string, revisionId: string, offset: { type: "integer", minimum: 0 } }, ["nodeId", "revisionId"])),
     knowledgeTool("knowledge.review.report.read", "分页读取指定复检报告的问题、来源和修改建议；使用 nextOffset 继续，不改变正文或报告。", object({ nodeId: string, reportId: string, offset: { type: "integer", minimum: 0 } }, ["nodeId", "reportId"])),
   );
-  if (includeSources) tools.push(
-    knowledgeTool("knowledge.source.list", "分页列出项目目录，返回目录与文件相对路径；directory 省略时从项目根开始。若资产来源是更深层目录，可从祖先目录逐级展开；若 sourceScope 是文件请直接调用 knowledge.source.read。路径不存在或不是目录时根据错误修正路径，不要重复相同调用。", object({ directory: string, offset: { type: "integer", minimum: 0 } })),
-    knowledgeTool("knowledge.source.read", "读取项目文本文件的指定行段及完整内容指纹；如果 path 是目录，返回目录清单并提示继续 knowledge.source.list。返回本次实际读取的 startLine/endLine。提交资产或复检时必须引用已读取的行段；contentHash 请完整复制 source.read 返回值。调用失败后先修正 path、startLine 或 count，不要重复相同调用。", object({ path: string, startLine: { type: "integer", minimum: 1 }, count: { type: "integer", minimum: 1, maximum: 500 } }, ["path"])),
-  );
+  if (includeSources) tools.push(...buildKnowledgeSourceReadTools().tools);
   return { tools };
 }
+
+/** 仅提供当前项目原始目录与文本读取，不要求项目已经采用规格。 */
+export function buildKnowledgeSourceReadTools(): ExecutableToolRegistry {
+  return { tools: [
+    knowledgeTool("knowledge.source.list", "分页列出项目目录，返回目录与文件相对路径；directory 省略时从项目根开始。若资产来源是更深层目录，可从祖先目录逐级展开；若 sourceScope 是文件请直接调用 knowledge.source.read。路径不存在或不是目录时根据错误修正路径，不要重复相同调用。", object({ directory: string, offset: { type: "integer", minimum: 0 } })),
+    knowledgeTool("knowledge.source.read", "读取项目文本文件的指定行段及完整内容指纹；如果 path 是目录，返回目录清单并提示继续 knowledge.source.list。返回本次实际读取的 startLine/endLine。提交资产或复检时必须引用已读取的行段；contentHash 请完整复制 source.read 返回值。调用失败后先修正 path、startLine 或 count，不要重复相同调用。", object({ path: string, startLine: { type: "integer", minimum: 1 }, count: { type: "integer", minimum: 1, maximum: 500 } }, ["path"])),
+  ] };
+}
+
 /** 连续构建只收资料与缺口判断依据；普通会话沿用原目录提交边界。 */
 export function buildKnowledgeAssetGenerationTools(phase: "plan" | "document", valuePlanning = false): ExecutableToolRegistry {
   const registry = buildKnowledgeAssetReadTools(true, true);

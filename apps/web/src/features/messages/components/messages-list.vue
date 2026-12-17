@@ -49,6 +49,8 @@ type Props = {
   busy?: boolean;
   canDelete?: boolean;
   deletingMessageId?: string | null;
+  /** 仅替换指定助手回复中的操作提示，保留持久化正文。 */
+  assistantAction?: { itemId: string; summary: string } | null;
 };
 
 const props = defineProps<Props>();
@@ -240,17 +242,19 @@ function getAssistantRenderNodes(groupKey: string): AssistantRenderNode[] {
         </div>
         <div class="msg-row__content">
           <template v-for="node in getAssistantRenderNodes(group.key)" :key="node.key">
-            <MessageItem
-              v-if="node.kind === 'item' && node.item.kind === 'message'"
-              :item="node.item"
-              :engine="engine"
-              :workspace-id="props.workspaceId ?? null"
-              :busy="props.busy"
-              :can-delete="props.canDelete"
-              :delete-busy="props.deletingMessageId === String(node.item.id)"
-              @delete-message="(id) => emit('deleteMessage', id)"
-              bare
-            />
+            <template v-if="node.kind === 'item' && node.item.kind === 'message'">
+              <MessageItem
+                :item="props.assistantAction?.itemId === node.item.id ? { ...node.item, text: props.assistantAction.summary } : node.item"
+                :engine="engine"
+                :workspace-id="props.workspaceId ?? null"
+                :busy="props.busy"
+                :can-delete="props.canDelete"
+                :delete-busy="props.deletingMessageId === String(node.item.id)"
+                @delete-message="(id) => emit('deleteMessage', id)"
+                bare
+              />
+              <slot v-if="props.assistantAction?.itemId === node.item.id" name="assistant-action" />
+            </template>
             <ReasoningItem v-else-if="node.kind === 'item' && node.item.kind === 'reasoning'" :item="node.item" />
             <ProcessDetails
               v-else-if="node.kind === 'item' && node.item.kind === 'process'"

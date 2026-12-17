@@ -20,15 +20,38 @@ export const SUPER_AGENT_START_CONFIRMATION = "确认启动 Super Agent";
 
 type SuperAgentLaunchContext = { goal: string; context: string };
 
+/** 主会话的澄清与启动上下文不包含角色汇报或启动回执。 */
+function mainChatMessages(conversation: ThreadConversationState | null | undefined): ConversationMessage[] {
+  return (conversation?.items ?? []).filter((item): item is ConversationMessage =>
+    item.kind === "message" && !item.actor && item.id?.startsWith("item_super_agent_") !== true,
+  );
+}
+
+/** 只解析最新澄清回合最终回复末尾的启动提示，返回仍应显示的正文。 */
+export function resolveSuperAgentStartPrompt(conversation: ThreadConversationState | null | undefined, workflowId: string) {
+  const messages = mainChatMessages(conversation);
+  let userIndex = messages.length - 1;
+  while (userIndex >= 0 && messages[userIndex]!.role !== "user") userIndex--;
+  const user = messages[userIndex];
+  if (!user?.turnId || user.superAgentWorkflowId !== workflowId) return null;
+  for (let i = messages.length - 1; i > userIndex; i--) {
+    const reply = messages[i]!;
+    if (reply.turnId !== user.turnId || reply.phase === "commentary" || !reply.text.trim()) continue;
+    if (reply.streamState === "streaming") return null;
+    const match = /(?:^|\r?\n)[ \t]*请在主会话发送[ \t]*[「“]确认启动 Super Agent[」”][ \t]*[，,][ \t]*由系统启动(?:该)?团队协作[。.]?$/u.exec(reply.text.trimEnd());
+    if (!match) return null;
+    return { itemId: String(reply.id), turnId: user.turnId, summary: reply.text.slice(0, match.index).trimEnd() || "需求澄清已完成。" };
+  }
+  return null;
+}
+
 /** 以所选团队协作本次澄清的首条用户需求作为标题来源，交接内容从这条消息起算。 */
 export function buildSuperAgentLaunchContext(
   conversation: ThreadConversationState | null | undefined,
   workflowId: string,
   previousTask?: Pick<ChatWorkflowView["task"], "sourceTurnId" | "createdAt">,
 ): SuperAgentLaunchContext | null {
-  const messages = (conversation?.items ?? []).filter((item): item is Extract<ThreadConversationState["items"][number], { kind: "message" }> =>
-    item.kind === "message" && !item.actor && item.id?.startsWith("item_super_agent_") !== true,
-  );
+  const messages = mainChatMessages(conversation);
   const lastUser = messages.findLastIndex(item => item.role === "user");
   if (messages[lastUser]?.superAgentWorkflowId !== workflowId) return null;
   const previousLaunch = previousTask?.sourceTurnId

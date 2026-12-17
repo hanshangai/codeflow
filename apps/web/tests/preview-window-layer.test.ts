@@ -15,6 +15,10 @@ const chatWorkflowSource = readFileSync(
   new URL("../src/features/chat/components/chat-workflow-panel.vue", import.meta.url),
   "utf8",
 );
+const chatArtifactPreviewSource = readFileSync(
+  new URL("../src/features/chat/components/chat-artifact-preview.vue", import.meta.url),
+  "utf8",
+);
 const artifactBrowserSource = readFileSync(
   new URL("../src/features/orchestration/components/artifact-browser.vue", import.meta.url),
   "utf8",
@@ -93,24 +97,26 @@ test("file changes chip hides its caret until expanded", () => {
 });
 
 test("workflow artifact and node detail fullscreen modals stay below the desktop topbar", () => {
-  assert.match(chatWorkflowSource, /chat-workflow__preview-modal--desktop-fullscreen/u);
+  assert.match(chatArtifactPreviewSource, /chat-workflow__preview-modal--desktop-fullscreen/u);
   assert.match(chatWorkflowSource, /chat-workflow__node-detail-modal--desktop-fullscreen/u);
   assert.match(chatWorkflowSource, /top: 44px !important/u);
   assert.match(chatWorkflowSource, /bottom: 0 !important/u);
   assert.doesNotMatch(chatWorkflowSource, /calc\(100dvh - 44px\)/u, "桌面全屏用 top/bottom 锚定，避免视口单位缝隙");
   // 补齐 Ant Design 焦点容器高度并让 body 成为纵向 flex，预览内容才有确定高度可滚动。
-  assert.match(chatWorkflowSource, /chat-workflow__preview-modal--desktop-fullscreen \.ant-modal > div:first-child/u);
-  assert.match(chatWorkflowSource, /chat-workflow__preview-modal--fullscreen \.ant-modal-body\),\s*:global\(\.chat-workflow__node-detail-modal--fullscreen \.ant-modal-body\) \{ display: flex; flex-direction: column;/u);
+  assert.match(chatArtifactPreviewSource, /chat-workflow__preview-modal--desktop-fullscreen \.ant-modal > div:first-child/u);
+  assert.match(chatArtifactPreviewSource, /chat-workflow__preview-modal--fullscreen \.ant-modal-body\) \{ display: flex; flex-direction: column;/u);
+  assert.match(chatWorkflowSource, /chat-workflow__node-detail-modal--fullscreen \.ant-modal-body\) \{ display: flex; flex-direction: column;/u);
 });
 
 test("workflow preview modals use a styled titlebar with grouped fullscreen and close actions", () => {
   assert.match(chatWorkflowSource, /:closable="false"/u, "关闭按钮统一放进自定义标题栏，避免与默认按钮错位");
-  assert.match(chatWorkflowSource, /chat-workflow__preview-actions/u);
-  assert.match(chatWorkflowSource, /aria-label="关闭产物预览弹框"/u);
+  assert.match(chatArtifactPreviewSource, /chat-workflow__preview-actions/u);
+  assert.match(chatWorkflowSource, /chat-workflow__node-detail-actions/u);
+  assert.match(chatArtifactPreviewSource, /aria-label="关闭产物预览弹框"/u);
   assert.match(chatWorkflowSource, /aria-label="关闭节点详情弹框"/u);
-  assert.match(chatWorkflowSource, /chat-workflow__preview-modal \.ant-modal-header/u);
+  assert.match(chatArtifactPreviewSource, /chat-workflow__preview-modal \.ant-modal-header/u);
   assert.match(chatWorkflowSource, /min-height: 56px; padding: 0;/u, "窗口态标题栏左内边距由弹窗内容内边距承担");
-  assert.match(chatWorkflowSource, /chat-workflow__preview-modal--fullscreen \.ant-modal-header[\s\S]*?padding: 0 24px;/u, "全屏态标题栏补齐左内边距");
+  assert.match(chatArtifactPreviewSource, /chat-workflow__preview-modal--fullscreen \.ant-modal-header[\s\S]*?padding: 0 24px;/u, "全屏态标题栏补齐左内边距");
 });
 
 test("keeps desktop preview windows above the global preview taskbar layer", () => {

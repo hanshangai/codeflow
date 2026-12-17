@@ -122,13 +122,13 @@ test("主动推荐开关失败路径保留 code 与 requestId 供排障", async 
   }
 });
 
-test("普通消息先交主助手澄清，精确确认语才启动 Super Agent", () => {
+test("普通消息先交主助手澄清，保留精确确认语作为启动入口", () => {
   assert.match(composerSource, /submittedText === SUPER_AGENT_START_CONFIRMATION/u);
   assert.match(composerSource, /buildSuperAgentLaunchContext\(conversation, workflowId, lastSuperAgentTask\.value\)/u);
   assert.match(composerSource, /workflowId, goal: launchContext.goal, context: launchContext.context/u);
   assert.doesNotMatch(composerSource, /superAgentDirectStart/u);
   assert.match(composerSource, /Super Agent 模式[\s\S]*确认启动 Super Agent/u);
-  assert.match(composerSource, /先在主会话澄清需求，完成后发送/u);
+  assert.match(composerSource, /先在主会话澄清需求，完成后可在回复下方确认启动/u);
 });
 
 test("Super Agent 总调度仅在 AI 团队内作为首个头像打开运行详情", () => {
@@ -147,6 +147,6 @@ test("Super Agent 总调度仅在 AI 团队内作为首个头像打开运行详�
 
 test("普通需求可先在主会话澄清，确认启动时校验团队协作选择", () => {
   assert.match(composerSource, /请先选择一条 Super Agent 团队协作/u);
-  assert.match(composerSource, /请先用 Super Agent 发送本次需求并完成澄清，再发送确认启动语/u);
+  assert.match(composerSource, /请先用 Super Agent 发送本次需求并完成澄清/u);
   assert.doesNotMatch(composerSource, /sendAccessMode = superAgentClarify|writeSuperAgentPendingGoal|readSuperAgentPendingGoal/u);
 });

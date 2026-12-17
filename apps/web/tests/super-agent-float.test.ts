@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { applyEngineEventToConversation, createConversationState } from "@codeflowai/shared";
 import { roleAvatarShortName } from "../src/shared/roleAvatar.ts";
-import { resolveSuperAgentReport, selectRoleAttemptMessages, buildSuperAgentLaunchContext, filterSuperAgentRoleDetails, hasPendingSuperAgentInteraction, resolveSuperAgentFailures, resolveSuperAgentSessionStatus, shouldCollapseSuperAgentFloat, SUPER_AGENT_START_CONFIRMATION } from "../src/features/composer/super-agent-float.ts";
+import { resolveSuperAgentReport, selectRoleAttemptMessages, buildSuperAgentLaunchContext, resolveSuperAgentStartPrompt, filterSuperAgentRoleDetails, hasPendingSuperAgentInteraction, resolveSuperAgentFailures, resolveSuperAgentSessionStatus, shouldCollapseSuperAgentFloat, SUPER_AGENT_START_CONFIRMATION } from "../src/features/composer/super-agent-float.ts";
 
 const pendingAsyncQuestion = { id: "question", kind: "userInputRequest", state: "pending", delivery: "async" } as never;
 const pendingApproval = { id: "approval", kind: "approvalRequest", state: "pending" } as never;
@@ -47,6 +47,21 @@ test("旧会话中首次启动使用本次澄清的首条需求和后续补充",
   assert.equal(buildSuperAgentLaunchContext({ ...conversation, items: conversation.items.slice(0, -1) }, "dev"), null);
   assert.equal(buildSuperAgentLaunchContext(conversation, "other-workflow"), null);
   assert.equal(buildSuperAgentLaunchContext({ ...conversation, items: conversation.items.slice(0, 2) }, "dev"), null);
+});
+
+test("只从当前澄清回合最后一条已完成回复提取启动入口", () => {
+  const user = { id: "user", kind: "message", role: "user", text: "分析项目", turnId: "turn", superAgentWorkflowId: "dev" };
+  const reply = { id: "reply", kind: "message", role: "assistant", turnId: "turn", streamState: "completed",
+    text: "已确认范围。\n\n请在主会话发送「确认启动 Super Agent」，由系统启动团队协作。" };
+  const resolve = (...items: unknown[]) => resolveSuperAgentStartPrompt({ items } as never, "dev");
+  assert.deepEqual(resolve(user, reply), { itemId: "reply", turnId: "turn", summary: "已确认范围。" });
+  assert.equal(resolve(user, { ...reply, streamState: "streaming" }), null);
+  assert.equal(resolve(user, { ...reply, phase: "commentary" }), null);
+  assert.equal(resolve(user, { ...reply, text: reply.text + "\n还有一个问题。" }), null);
+  assert.equal(resolve(user, reply, { ...reply, id: "follow-up", text: "还需要哪些约束？" }), null);
+  assert.equal(resolve(user, reply, { ...user, id: "later", turnId: "next" }), null);
+  assert.equal(resolve(user, { ...reply, turnId: "old" }), null);
+  assert.equal(resolve(user, { ...reply, actor: { roleId: "role" } }), null);
 });
 
 test("同一会话再次启动只交接新需求，旧来源已删除时仍能划出边界", () => {

@@ -15,11 +15,12 @@ import { ThreadStore } from "../src/threads/threadStore.js";
 import { createLocalEventPersistence, createLocalEventPipeline } from "../src/runtime/localEventPersistence.js";
 import { ClientDbWriterService } from "../src/db/clientDbWriterService.js";
 import { resetEngineModelCatalogRuntimeForTest } from "../src/engines/engineModelCatalogRuntime.js";
-import { engineDiagnosticField, isEngineWorkspaceLogFailure } from "../src/engines/threadSession.js";
+import { engineDiagnosticField, isEngineWorkspaceLogFailure, type SendMessageInput } from "../src/engines/threadSession.js";
 import { logger } from "../src/logger.js";
 import { OrchAssetAuthorityRuntimeReadService, createClientDbOrchAssetLegacyRuntimeReader } from "../src/orchestration/orchAssetAuthorityRuntimeReadService.js";
 import { createDefaultRoleExecutionConfig, createDefaultRoleInputDefinition, createDefaultRoleOutputDefinition } from "@codeflowai/shared";
 import { ToolRuntimeService } from "../src/orchestration/toolRuntimeService.js";
+import { KnowledgeAssetStore, knowledgeCategoryNodes } from "../src/knowledge/knowledgeAssetStore.js";
 
 /** 控制真实异步边界，不用延时猜测准备或发送的先后。 */
 function deferred<T>() {
@@ -1061,24 +1062,70 @@ test("普通Codex已受理但尚未派发时精确停止，不要求不存在的
   }
 });
 
-test("Super Agent 澄清从发送入口以只读、非计划模式派发", async t => {
-  const f = apiFixture(t);
-  f.db.db.prepare("UPDATE threads SET thread_type = 'chat', thread_subtype = NULL WHERE id = ?").run(f.scope.threadId);
-  const send = t.mock.method(f.session, "sendMessage");
-  await handleApiRequest(f.ctx, { t: "api.req", id: "super-agent-clarify", method: "threads.sendMessage", path: "/send",
-    body: { ...f.scope, text: "澄清需求", model: "claude-sonnet-5", planMode: true, accessMode: "full-access",
-      superAgent: { phase: "clarify", workflowId: "development", workflowName: "需求开发" } } });
-  assert.equal(f.responses.find(message => message.t === "api.res" && message.id === "super-agent-clarify")?.status, 200);
-  await f.entered.promise;
-  f.sending.resolve({ responseText: "完成" });
-  await owners.waitForOrdinaryTurnExecution(f.sessions, f.scope);
-  assert.equal(send.mock.callCount(), 1);
-  const [input] = send.mock.calls[0]!.arguments as unknown as [{ conversationProfile?: string; accessMode?: string; planMode?: boolean; developerMessage?: string }];
-  assert.equal(input.conversationProfile, "super-agent-clarify");
-  assert.equal(input.accessMode, "read-only");
-  assert.equal(input.planMode, false);
-  assert.match(input.developerMessage ?? "", /确认启动 Super Agent/);
-});
+for (const hasKnowledge of [false, true]) {
+  test(`Super Agent 澄清以只读、非计划模式派发（${hasKnowledge ? "有" : "无"}正式知识）`, async t => {
+    const f = apiFixture(t);
+    f.db.db.prepare("UPDATE threads SET thread_type = 'chat', thread_subtype = NULL WHERE id = ?").run(f.scope.threadId);
+    fs.writeFileSync(path.join(f.directory, "README.md"), "# 登录流程\n已有账号使用邮箱登录。\n", "utf8");
+    fs.writeFileSync(path.join(f.directory, ".env"), "SECRET=example", "utf8");
+    if (hasKnowledge) {
+      const knowledge = new KnowledgeAssetStore(f.directory);
+      knowledge.saveTree({ schemaVersion: 3, instructions: "", nodes: [...knowledgeCategoryNodes(), {
+        id: "spec-global", parentId: "knowledge-specifications", title: "全局规格", orderKey: "0", summary: "", tags: [], instructions: "", sourceScope: [], contentMode: "generated",
+      }] }, null);
+      knowledge.saveDocument({ nodeId: "spec-global", content: "使用邮箱登录。", sources: [], origin: "manual", expectedHash: null, adopt: true });
+    }
+    const managed = t.mock.method(f.ctx.orchEngine, "buildManagedServiceToolRegistry");
+    const transport = t.mock.method(f.session, "resolvePlatformToolTransport");
+    const send = t.mock.method(f.session, "sendMessage");
+    await handleApiRequest(f.ctx, { t: "api.req", id: "super-agent-clarify", method: "threads.sendMessage", path: "/send",
+      body: { ...f.scope, text: "澄清需求", model: "claude-sonnet-5", planMode: true, accessMode: "full-access",
+        superAgent: { phase: "clarify", workflowId: "development", workflowName: "需求开发" } } });
+    assert.equal(f.responses.find(message => message.t === "api.res" && message.id === "super-agent-clarify")?.status, 200);
+    await f.entered.promise;
+    try {
+      assert.equal(send.mock.callCount(), 1);
+      const [input] = send.mock.calls[0]!.arguments as unknown as [SendMessageInput];
+      assert.equal(input.conversationProfile, "super-agent-clarify");
+      assert.equal(input.accessMode, "read-only");
+      assert.equal(input.planMode, false);
+      assert.match(input.developerMessage ?? "", /确认启动 Super Agent/);
+      assert.equal(managed.mock.callCount(), 0);
+      assert.deepEqual(input.toolRegistry?.tools.map(tool => tool.toolId), [
+        ...(hasKnowledge ? ["knowledge.rules.read", "knowledge.tree.read", "knowledge.node.read", "knowledge.search"] : []),
+        "knowledge.source.list", "knowledge.source.read",
+      ]);
+      assert.doesNotMatch(input.systemMessage ?? "", /knowledge\.(change\.propose|acceptance\.record)/);
+      assert.equal(transport.mock.calls[0]?.arguments.at(1), "required");
+      assert.ok(input.executeHostTool);
+      const list = await input.executeHostTool({ toolId: "knowledge.source.list", toolInput: {}, accessMode: "read-only" });
+      assert.equal(list.ok, true);
+      const entries = (list.output as { entries: Array<{ path: string }> }).entries;
+      assert.ok(entries.some(file => file.path === "README.md"));
+      assert.ok(!entries.some(file => file.path === ".env"));
+      const read = await input.executeHostTool({ toolId: "knowledge.source.read", toolInput: { path: "README.md", startLine: 2, count: 1 }, accessMode: "read-only" });
+      assert.equal(read.ok, true);
+      assert.equal((read.output as { content: string }).content, "已有账号使用邮箱登录。");
+      for (const file of ["../README.md", ".env"]) {
+        const refused = await input.executeHostTool({ toolId: "knowledge.source.read", toolInput: { path: file }, accessMode: "read-only" });
+        assert.equal(refused.ok, false);
+      }
+      if (hasKnowledge) {
+        const rules = await input.executeHostTool({ toolId: "knowledge.rules.read", toolInput: {}, accessMode: "read-only" });
+        assert.equal(rules.ok, true);
+        assert.equal((rules.output as { rules: Array<{ content: string }> }).rules[0]?.content, "使用邮箱登录。");
+      }
+      for (const toolId of ["knowledge.change.propose", "knowledge.acceptance.record", "runtime.manageBackgroundService"]) {
+        const write = await input.executeHostTool({ toolId, toolInput: {}, accessMode: "read-only" });
+        assert.equal(write.ok, false);
+        assert.equal(write.code, "TOOL_NOT_FOUND");
+      }
+    } finally {
+      f.sending.resolve({ responseText: "完成" });
+      await owners.waitForOrdinaryTurnExecution(f.sessions, f.scope);
+    }
+  });
+}
 
 test("普通会话省略模型时按旧会话迁移后的型号派发", async t => {
   const f = apiFixture(t);

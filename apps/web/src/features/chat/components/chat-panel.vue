@@ -28,6 +28,7 @@ import { handleWorkspaceClientOffline, isWorkspaceClientOfflineError, reportShar
 import { handleWorkspacePersistenceFailure, isWorkspacePersistenceFailure } from "../../../utils/workspacePersistenceFailure";
 import ManagedServicesModal from "./managed-services-drawer.vue";
 import ChatWorkflowPanel from "./chat-workflow-panel.vue";
+import ChatArtifactPreview from "./chat-artifact-preview.vue";
 import SuperAgentRoleReport from "./super-agent-role-report.vue";
 import ChatComposer from "../../composer/components/chat-composer.vue";
 import ChatContextMenu from "../../../shared/components/ChatContextMenu.vue";
@@ -357,7 +358,9 @@ const stickToBottom = ref(true);
 const nearTop = ref(false);
 const userScrolledSinceSelect = ref(false);
 const composerRef = ref<InstanceType<typeof ChatComposer> | null>(null);
+const superAgentStartAction = computed(() => props.interactionActive === false ? null : composerRef.value?.superAgentStartAction ?? null);
 const chatWorkflowPanelRef = ref<InstanceType<typeof ChatWorkflowPanel> | null>(null);
+const artifactPreviewRef = ref<InstanceType<typeof ChatArtifactPreview> | null>(null);
 const composerViewportWidth = ref(0);
 const maintenanceBusy = ref(false);
 const deletingMessageId = ref<string | null>(null);
@@ -1801,6 +1804,7 @@ defineExpose({ locateMessage, prepareThreadSwitch });
               :api-context="ctx"
               :process-cache-epoch="processCacheEpoch"
               :items="displayItems"
+              :assistant-action="superAgentStartAction"
               :engine="thread?.engine"
               :completed-turn-ids="effectiveAssistantMode ? undefined : completedTurnIds"
               :busy="listBusy"
@@ -1810,6 +1814,16 @@ defineExpose({ locateMessage, prepareThreadSwitch });
               @rollback="confirmRollback"
               @close-system-message="closeSystemMessage"
             >
+              <template #assistant-action>
+                <a-space v-if="superAgentStartAction">
+                  <a-tag v-if="superAgentStartAction.started" color="success">Super Agent 已启动</a-tag>
+                  <a-button v-else type="primary" size="small" :loading="superAgentStartAction.loading"
+                    :disabled="superAgentStartAction.disabled"
+                    @click="composerRef?.startSuperAgent(superAgentStartAction.itemId)">
+                    {{ superAgentStartAction.loading ? "正在启动" : "确认启动 Super Agent" }}
+                  </a-button>
+                </a-space>
+              </template>
               <template #role-progress="{ item }">
                 <SuperAgentRoleReport v-if="workflowReports.get(String(item.id))" :workspace-id="props.workspaceId"
                   :stage="workflowReports.get(String(item.id))?.stage" :report="item.actor?.workflowReport"
@@ -1818,8 +1832,8 @@ defineExpose({ locateMessage, prepareThreadSwitch });
               <template #role-artifacts="{ item }">
                 <div v-if="workflowReports.get(String(item.id))?.artifacts.length" class="chat-panel__role-artifacts">
                   <div v-for="artifact in workflowReports.get(String(item.id))?.artifacts" :key="artifact.id">
-                    <a-button type="link" size="small" :disabled="!chatWorkflowPanelRef"
-                      @click="chatWorkflowPanelRef?.openArtifact(artifact.id, artifact.title)">{{ artifact.title }}</a-button>
+                    <a-button type="link" size="small"
+                      @click="artifactPreviewRef?.open(artifact.id, artifact.title)">{{ artifact.title }}</a-button>
                     <span class="chat-panel__role-artifact-version">版本 {{ artifact.version }}</span>
                     <p v-if="artifact.summary">{{ artifact.summary }}</p>
                   </div>
@@ -2046,6 +2060,8 @@ defineExpose({ locateMessage, prepareThreadSwitch });
           <div class="chat-panel__loading-overlay-text">{{ blockingThreadLoadingText }}</div>
         </div>
       </div>
+
+      <ChatArtifactPreview ref="artifactPreviewRef" :workspace-id="props.workspaceId" :thread-id="thread.id" />
 
       <ManagedServicesModal
         :open="managedServicesModalOpen"

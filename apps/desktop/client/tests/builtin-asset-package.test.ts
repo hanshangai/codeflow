@@ -46,8 +46,12 @@ test("client build and source runtime read client-owned builtin assets", () => {
 test("产品经理交付需求文档，涉及界面时可单独交付线框图", () => {
   const [bundle] = readDesktopBuiltinAssetBundles(assetDir);
   const role = bundle!.roles.find(({ sourceId }) => sourceId === "role.product-manager")!.role;
-  const requirement = { key: "req", path: "codeflow-docs/功能开发/REQ.md" };
-  const wireframe = { key: "ui", path: "codeflow-docs/功能开发/WIREFRAME.md" };
+  const files = role.outputDefinition.files!;
+  const requirementRule = files.find(file => file.key === "req")!.pathRule!;
+  const wireframeRule = files.find(file => file.key === "ui")!.pathRule!;
+  assert.equal(path.posix.dirname(wireframeRule), path.posix.dirname(requirementRule));
+  const requirement = { key: "req", path: "codeflow-docs/功能开发/演示/需求分析/REQ.md" };
+  const wireframe = { key: "ui", path: "codeflow-docs/功能开发/演示/需求分析/WIREFRAME.md" };
   /** 按真实文件交付契约验证产品经理的产物。 */
   function validate(files: Array<typeof requirement>) {
     return validateNodeResultContract({

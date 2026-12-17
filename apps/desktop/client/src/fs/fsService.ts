@@ -25,6 +25,7 @@ import type {
   FsReadFileResponseBody,
   FsWriteFileResponseBody,
 } from "@codeflowai/shared";
+import { defaultCodeflowaiConfig, readExistingCodeflowaiConfig, resolveWorkflowDocsRoot } from "../codeflowai/codeflowaiConfig.js";
 import { getMimeType, isBinaryFile, isDocumentPreviewFile, isImageFile, isSpreadsheetFile, resolveWorkspacePath, resolveWorkspaceReadPath } from "./fsHelpers.js";
 import { decodeTextBuffer } from "./textEncoding.js";
 import { isWorkspacePathIndexPathExcluded, readWorkspacePathIndexPathScope, workspacePathIndexFsPath } from "./workspacePathIndexConfig.js";
@@ -305,10 +306,33 @@ function* walkDirSteps(workspacePath: string, dirAbs: string, currentDepth: numb
     }
   }
 
-  // 目录在前，文件在后；各自按名称排序
-  dirs.sort((a, b) => a.name.localeCompare(b.name));
+  sortWorkspaceTreeDirectories(workspacePath, relativeDir, dirs);
   files.sort((a, b) => a.name.localeCompare(b.name));
   return [...dirs, ...files];
+}
+
+/** 只在配置的功能开发项目内按内置角色流程排列阶段目录。 */
+function sortWorkspaceTreeDirectories(workspacePath: string, relativeDir: string, dirs: FsTreeNode[]): void {
+  if (dirs.length < 2) return;
+  dirs.sort((a, b) => a.name.localeCompare(b.name));
+  const parent = path.posix.dirname(relativeDir.replace(/\\/g, "/"));
+  if (path.posix.basename(parent) !== "功能开发") return;
+  const config = readExistingCodeflowaiConfig(workspacePath)?.config ?? defaultCodeflowaiConfig();
+  const developmentRoot = path.join(resolveWorkflowDocsRoot(workspacePath, config), "功能开发");
+  if (path.relative(developmentRoot, path.resolve(workspacePath, parent))) return;
+
+  const stages = ["需求分析", "原型设计", "研发实现", "代码评审", "集成测试", "交付"];
+  const rank = new Map(stages.map((name, index) => [name, index]));
+  // 内置名称优先，其次是当前测试目录，最后匹配历史名称。
+  const aliases = [
+    [config.workflow?.dirs?.test?.dirName, "集成测试"],
+    ["评审", "代码评审"],
+    [config.workflow?.dirs?.ui?.dirName, "原型设计"],
+  ] as const;
+  for (const [name, stage] of aliases) {
+    if (name && !rank.has(name)) rank.set(name, stages.indexOf(stage));
+  }
+  dirs.sort((a, b) => (rank.get(a.name) ?? stages.length) - (rank.get(b.name) ?? stages.length));
 }
 
 /** 判断目录项是否展示；隐藏文件定义为名称以 "." 开头。 */
