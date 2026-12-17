@@ -969,8 +969,13 @@ export class ClaudeThreadSession implements ThreadEngineSession {
             this.tool.controlRequestInputByToolUseId.set(toolUseId, req?.input);
           }
           const platformTool = this.isCurrentPlatformToolName(toolName);
-          const clarifyToolDenied = this.currentConversationProfile === "super-agent-clarify" &&
+          const isSuperAgentClarify = this.currentConversationProfile === "super-agent-clarify";
+          const clarifyToolDenied = isSuperAgentClarify &&
             !CLAUDE_SUPER_AGENT_CLARIFY_TOOLS.some(name => name.toLowerCase() === toolName.toLowerCase());
+          // 只处理个人会话原生只读工具的目录审批；写入、交互及其他权限仍走原守卫。
+          const clarifyOutsideDirectoryRead = isSuperAgentClarify && !clarifyToolDenied
+            && !isAskUserQuestionTool(toolName) && !this.active?.sharedWorkspaceToolContext
+            && req?.decision_reason === "Path is outside allowed working directories";
           const nativeToolsDenied = providerNativeToolsDenied(this.currentProviderNativeToolPolicy);
           const interactiveTool = isAskUserQuestionTool(toolName) || isInteractiveControlTool(toolName);
           if (platformTool) {
@@ -1055,10 +1060,11 @@ export class ClaudeThreadSession implements ThreadEngineSession {
               currentControlMode: this.currentControlMode,
               prePlanControlMode: this.prePlanControlMode,
             });
-          } else if (this.currentControlMode === "acceptEdits" || this.currentControlMode === "bypassPermissions") {
+          } else if (clarifyOutsideDirectoryRead || this.currentControlMode === "acceptEdits" || this.currentControlMode === "bypassPermissions") {
             const autoAllow = { type: "control_response", response: { subtype: "success", request_id: controlRequestId, response: { behavior: "allow", updatedInput: req?.input } } };
             void this.writeInteractionFrame(child, JSON.stringify(autoAllow), "control.auto_allow", controlRequestId).catch(activeTurn.fail);
-            this.writeEngineLog("info", `control_request auto-allow: tool=${toolName} requestId=${controlRequestId}`);
+            this.writeEngineLog("info", `control_request auto-allow: tool=${toolName} requestId=${controlRequestId}`,
+              clarifyOutsideDirectoryRead ? { reason: "super-agent-clarify-outside-directory-read" } : undefined);
           } else if (this.currentControlMode === "default" || this.currentControlMode === "plan") {
             if (toolUseId) this.tool.pendingApprovalByRequestId.set(controlRequestId, toolUseId);
             bufferedEmit({

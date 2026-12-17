@@ -33,7 +33,7 @@ function captureFixtureLogs(t: test.TestContext) {
 }
 
 /** 用真实 session 和内存管道验证 stdin 生命周期，不启动 CLI 或网络请求。 */
-async function harness(t: test.TestContext, opts?: Pick<Parameters<ClaudeThreadSession["sendMessage"]>[0], "planMode" | "accessMode" | "conversationProfile">) {
+async function harness(t: test.TestContext, opts?: Pick<Parameters<ClaudeThreadSession["sendMessage"]>[0], "planMode" | "accessMode" | "conversationProfile" | "sharedWorkspaceToolContext">) {
   const logs = captureFixtureLogs(t);
   const child = Object.assign(new EventEmitter(), {
     stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
@@ -55,6 +55,7 @@ async function harness(t: test.TestContext, opts?: Pick<Parameters<ClaudeThreadS
     assistantItemId: "assistant-1", reasoningItemId: "reasoning-1",
     accessMode: opts?.accessMode ?? "full-access", planMode: opts?.planMode ?? false,
     conversationProfile: opts?.conversationProfile,
+    sharedWorkspaceToolContext: opts?.sharedWorkspaceToolContext,
     model: "claude-sonnet-5",
   }, { conversation: event => events.push(event), raw() {} });
   // Capture early setup failures and wait for stdout listeners, not merely spawn.
@@ -175,6 +176,53 @@ async function ask(h: Awaited<ReturnType<typeof harness>>, id = "ask") {
   }
   assert.fail("AskUserQuestion request was not emitted");
 }
+
+test("Super Agent 澄清允许跨目录检索，其他审批和写入限制仍生效", async t => {
+  const h = await harness(t, { conversationProfile: "super-agent-clarify", planMode: false, accessMode: "read-only" });
+  const outside = "Path is outside allowed working directories";
+  const file = path.resolve(process.cwd(), "..", "neighbor-project", "README.md");
+  const files = { Read: { file_path: file }, Grep: { path: path.dirname(file), pattern: "example" }, Glob: { path: path.dirname(file), pattern: "*.md" } };
+  for (const [id, tool, input, reason] of [
+    ...Object.entries(files).map(([tool, input]) => [tool, tool, input, outside] as const),
+    ["write", "Edit", { file_path: file }, outside],
+    ["terminal", "Bash", { command: "pwd" }, outside],
+    ["other-permission", "Read", files.Read, "Requires a different permission"],
+  ] as const) {
+    h.emit({ type: "control_request", request_id: id, request: {
+      subtype: "can_use_tool", tool_use_id: id, tool_name: tool, input, decision_reason: reason,
+    } });
+  }
+  await flushStdout();
+  const responses = h.writes.filter(frame => frame.type === "control_response").map(frame => [frame.response.request_id, frame.response.response]);
+  for (const [tool, input] of Object.entries(files)) {
+    assert.deepEqual(responses.find(([id]) => id === tool)?.[1], { behavior: "allow", updatedInput: input });
+  }
+  for (const tool of ["write", "terminal"]) {
+    assert.equal(responses.find(([id]) => id === tool)?.[1].behavior, "deny");
+  }
+  assert.deepEqual(h.events.filter(event => event.type === "approval.request").map(event => event.payload.requestId), ["other-permission"]);
+  h.emit(result(0));
+  await flushStdout();
+});
+
+test("共享工作区不使用个人会话的跨目录自动放行", async t => {
+  const h = await harness(t, {
+    conversationProfile: "super-agent-clarify", planMode: false, accessMode: "read-only",
+    sharedWorkspaceToolContext: { sharedWorkspaceId: "shared-test", operationId: "op-test",
+      operationKey: "ai.thread.send.personal", toolPolicyKey: null },
+  });
+  h.emit({ type: "control_request", request_id: "shared-read", request: {
+    subtype: "can_use_tool", tool_use_id: "shared-read", tool_name: "Read",
+    input: { file_path: path.resolve(process.cwd(), "..", "outside.md") },
+    decision_reason: "Path is outside allowed working directories",
+  } });
+  await flushStdout();
+  assert.equal(h.writes.some(frame => frame.type === "control_response" && frame.response.request_id === "shared-read"), false);
+  assert.equal(h.events.find(event => event.type === "approval.request")?.payload.requestId, "shared-read");
+  await h.session.respondApproval("shared-read", "decline");
+  h.emit(result(0));
+  await flushStdout();
+});
 
 test("Super Agent 澄清阻止 Claude 原生计划审批并保留提问", async t => {
   const h = await harness(t, { conversationProfile: "super-agent-clarify", planMode: true, accessMode: "read-only" });
