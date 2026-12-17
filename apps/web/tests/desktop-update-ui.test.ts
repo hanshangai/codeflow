@@ -72,6 +72,7 @@ function settingsFixture(t: test.TestContext, platform: "win32" | "darwin" = "wi
   const props = vue.reactive({ active: false });
   const panel = setupComponent(t, "../src/features/settings/components/desktop-update-panel.vue", {
     "../../../services/desktop": desktop, "../desktopUpdateLabels": labels,
+    "ant-design-vue": { message: { error: () => {}, success: () => {} } },
     "@ant-design/icons-vue": { ExportOutlined: {} },
     "../../../utils/upgradeNotes": { openUpgradeNotes() {} },
   }, props);
@@ -400,11 +401,18 @@ test("读取初始快照期间即显示检查中，重复点击不重复派发",
   try {
     assert.equal(f.panel.checking.value, true);
     assert.equal(f.panel.presentation.value.title, "正在检查更新");
+    assert.deepEqual(f.panel.currentRows.value, [{ label: "当前版本", value: "读取中…" }]);
     await f.panel.startCheck();
     assert.equal(f.checks(), 0);
   } finally { release(); await work; }
   assert.equal(f.checks(), 1);
   assert.equal(f.panel.checking.value, false);
+  assert.deepEqual(f.panel.currentRows.value, [{ label: "当前版本", value: "1.0.1108" }]);
+});
+
+test("检查中仅无目标时也渲染当前版本区", () => {
+  const source = readFileSync(new URL("../src/features/settings/components/desktop-update-check-modal.vue", import.meta.url), "utf8");
+  assert.match(source, /<section v-if="versionRows\.length > 0" class="update-check__versions"/u);
 });
 
 for (const failed of [false, true]) test(`后台继续后重开，旧检查${failed ? "失败" : "完成"}不覆盖新一轮结果`, async t => {

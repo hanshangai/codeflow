@@ -49,6 +49,7 @@ function fixture(t: test.TestContext, active = false) {
     if (id === "../../../services/desktop") return desktop;
     if (id === "@codeflowai/shared") return shared;
     if (id === "@ant-design/icons-vue") return { ExportOutlined: {} };
+    if (id === "ant-design-vue") return { message: { error: () => {}, success: () => {} } };
     if (id === "../desktopUpdateLabels") return desktopUpdateLabels;
     if (id === "../../../utils/upgradeNotes") return upgradeNotes;
     throw new Error(`unexpected panel import: ${id}`);

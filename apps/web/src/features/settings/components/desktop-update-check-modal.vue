@@ -47,7 +47,8 @@ let restartTimer: ReturnType<typeof setTimeout> | null = null;
 /** 记录本次检查的入口，托盘与顶栏共用同一弹框但来源不同。 */
 let checkSource: "tray" | "topbar" | "manual" = "manual";
 
-const currentVersion = computed(() => formatDesktopCurrentVersion(details.value?.current ?? null));
+/** 首次快照返回前展示读取占位，避免打开检查弹框时版本区整体缺失。 */
+const currentVersion = computed(() => details.value ? formatDesktopCurrentVersion(details.value.current) : "读取中…");
 const currentRows = computed(() => [{ label: "当前版本", value: currentVersion.value }]);
 /** 只有检测到有效目标后才展示新版本；检查中不显示占位提示，历史失败目标不参与。 */
 const targetRows = computed(() => {
@@ -399,7 +400,7 @@ onBeforeUnmount(() => {
           <p v-if="presentation.detail">{{ presentation.detail }}</p>
         </div>
       </section>
-      <section v-if="targetRows.length > 0" class="update-check__versions" aria-label="版本">
+      <section v-if="versionRows.length > 0" class="update-check__versions" aria-label="版本">
         <template v-for="(row, index) in versionRows" :key="row.label">
           <ArrowRightOutlined v-if="index > 0" class="update-check__version-arrow" aria-hidden="true" />
           <div class="update-check__version" :class="{ 'update-check__version--target': index > 0 }">
