@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
+import { inspect } from "node:util";
 import ts from "typescript";
 import { EventEmitter } from "node:events";
 import { runClientAsyncCleanupStep, runClientCleanupStep } from "../src/runtime/clientCleanup.js";
+import { installSuperpowersIfMissing } from "../src/skills/superpowersAutoInstaller.js";
 
 test("同步关闭忽略诊断故障，仍保留真实清理失败", () => {
   let released = false;
@@ -43,15 +47,20 @@ test("健康关闭保start/success顺序，单一清理错误保持身份", () =
 function shutdownFixture(failStep: string, configure?: (dependencies: Record<string, any>) => void) {
   const source = fs.readFileSync(new URL("../src/index.ts", import.meta.url), "utf8");
   const tree = ts.createSourceFile("index.ts", source, ts.ScriptTarget.Latest, true);
-  let declaration: ts.FunctionDeclaration | undefined;
+  const ownerNames = ["createEventIndexRuntime", "installSuperpowersForWorkspace", "scheduleSuperpowersInstall", "shutdownAndExit"];
+  const declarations = new Map<string, string>();
   const visit = (node: ts.Node): void => {
-    if (ts.isFunctionDeclaration(node) && node.name?.text === "shutdownAndExit") declaration = node;
+    if (ts.isFunctionDeclaration(node) && node.name && ownerNames.includes(node.name.text)) declarations.set(node.name.text, node.getText(tree));
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && ownerNames.includes(node.name.text)) {
+      declarations.set(node.name.text, `const ${node.getText(tree)};`);
+    }
     ts.forEachChild(node, visit);
   };
   visit(tree);
-  assert.ok(declaration);
-  const code = ts.transpileModule(declaration.getText(tree), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  assert.equal(declarations.size, ownerNames.length);
+  const code = ts.transpileModule(ownerNames.map(name => declarations.get(name)).join("\n"), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const released: string[] = [];
+  const diagnostics: Array<{ step: string; phase: string; data: Record<string, unknown> }> = [];
   const resource = (name: string) => ({ stop() {}, dispose() { released.push(name); },
     async stopAndDrain() { released.push(name); }, async close() { released.push(name); } });
   const buffer = () => ({ getPendingCount: () => 0, dispose() {} });
@@ -61,15 +70,23 @@ function shutdownFixture(failStep: string, configure?: (dependencies: Record<str
     runClientCleanupStep, runClientAsyncCleanupStep,
     describeWorkspaceApiFailure: (error: unknown) => ({ rootCause: { type: typeof error } }),
     describeClientErrorTree: (error: unknown) => ({ type: typeof error }),
-    logClientStep: (_level: string, step: string) => { if (step === failStep) throw 0; },
+    logClientStep: (_level: string, step: string, phase: string, _message: string, data: Record<string, unknown>) => {
+      if (step === failStep) throw 0;
+      diagnostics.push({ step, phase, data });
+    },
     workspaceMigrationService: resource("migration"), conversationEventAckBuffer: buffer(), rawEventAckBuffer: buffer(), threadTouchBuffer: buffer(),
     lastEventLoopLagSnapshot: null, desktopLifecycle: null, hostRpcHttpTransport: resource("http"), transport: resource("transport"),
     localEventRelay: resource("relay"), scheduledTaskScheduler: resource("scheduler"),
-    orchEngine: { ...resource("engine"), async stopAllManagedTurnTasks() {}, async disposeManagedServices() {} },
+    orchEngine: { ...resource("engine"), requestDesktopQuitStops() {}, async stopAllManagedTurnTasks() {}, async disposeManagedServices() {} },
     eventFlowMonitor: resource("monitor"), dbCleanup: null, stopEventLoopLagMonitor() {}, rawEventRetention: resource("retention"),
+    knowledgeThreadRetentionSchedule: resource("knowledgeRetention"),
+    async waitForKnowledgeUpdateCheck() {}, async stopKnowledgeGenerationForUpdate() {},
     pendingReminderDirtyWorkspaces: new Set(), desktopCloudAccount: null,
     queueDispatcher: { async waitForIdle() {} }, sessions: resource("sessions"),
-    runtime: { async waitForIdle() {} },
+    runtime: { async waitForIdle() {}, trackWork: undefined as unknown },
+    workspaceOperationGate: { beginActivity: () => () => released.push("skills") },
+    installSuperpowersIfMissing, markCurrentClientDaemonStartup() {}, toErrorLogValue: (error: unknown) => error,
+    superpowersDownloadController: new AbortController(),
     drainOrdinaryTurnExecutions: async (_sessions: object) => {},
     retiredCredentialDrains: [], retiredCredentialFailures: [], workspaceMigrationIndexCoordinator: resource("migrationIndex"),
     workspacePathIndex: resource("pathIndex"), codeAttributionSyncWorker: null, codeAttributionRetentionWorker: null,
@@ -79,10 +96,76 @@ function shutdownFixture(failStep: string, configure?: (dependencies: Record<str
     exitAfterLogFlush: async (exitCode: number) => exitCode,
   };
   configure?.(dependencies);
-  const run = new Function(...Object.keys(dependencies), `let shutdownRequested = false, reminderDirtyTimer = null;
-    ${code}\nreturn shutdownAndExit;`)(...Object.values(dependencies));
-  return { run: run as (reason: string, code: number) => Promise<number>, released, dependencies };
+  const owners = new Function(...Object.keys(dependencies), `let shutdownRequested = false, reminderDirtyTimer = null;
+    ${code}\nreturn { shutdownAndExit, scheduleSuperpowersInstall, createEventIndexRuntime };`)(...Object.values(dependencies));
+  return { run: owners.shutdownAndExit as (reason: string, code: number) => Promise<number>,
+    scheduleSuperpowersInstall: owners.scheduleSuperpowersInstall as (workspaceId: string) => void,
+    useEventIndex: () => Object.assign(dependencies.runtime, owners.createEventIndexRuntime()), diagnostics, released, dependencies };
 }
+
+for (const scenario of ["下载失败", "退出时仍在下载"]) {
+  test(`自动安装${scenario}，保留安装失败并正常关库`, async t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "client-superpowers-shutdown-"));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const workspaceId = "client:skills";
+    const f = shutdownFixture("none", deps => { deps.workspaces.set(workspaceId, root); });
+    f.useEventIndex();
+    const started = Promise.withResolvers<void>();
+    const released = Promise.withResolvers<void>();
+    f.dependencies.workspaceOperationGate.beginActivity = () => () => { f.released.push("skills"); released.resolve(); };
+    let downloadSignal: AbortSignal | undefined;
+    const completeDownload = Promise.withResolvers<Response>();
+    t.mock.method(globalThis, "fetch", async (_url: string, options: RequestInit) => {
+      downloadSignal = options.signal ?? undefined;
+      started.resolve();
+      if (scenario === "下载失败") throw new TypeError("controlled fetch failure");
+      options.signal?.addEventListener("abort", () => completeDownload.reject(options.signal?.reason), { once: true });
+      return completeDownload.promise;
+    });
+    f.scheduleSuperpowersInstall(workspaceId);
+    await started.promise;
+    if (scenario === "下载失败") await released.promise;
+    const stopping = f.run("desktop_quit", 0);
+    if (scenario === "退出时仍在下载") {
+      await new Promise(setImmediate);
+      const aborted = downloadSignal?.aborted;
+      if (!aborted) completeDownload.reject(new TypeError("controlled fetch failure"));
+      assert.equal(await stopping, 0, inspect(f.diagnostics.filter(row => row.phase === "fail"), { depth: 4 }));
+      assert.equal(aborted, true);
+    } else {
+      assert.equal(await stopping, 0, inspect(f.diagnostics.filter(row => row.phase === "fail"), { depth: 4 }));
+    }
+    assert.deepEqual(f.released.filter(name => ["skills", "database", "lock"].includes(name)), ["skills", "database", "lock"]);
+    assert.ok(f.diagnostics.some(row => row.step === "workspace.superpowers_install" && row.phase === "fail"
+      && row.data.requestId === `workspace-create:${workspaceId}`));
+    assert.deepEqual(fs.readdirSync(root), []);
+  });
+}
+
+test("技能下载失败且临时资源未清理时阻止正常退出", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "client-superpowers-shutdown-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const workspaceId = "client:skills";
+  const f = shutdownFixture("none", deps => { deps.workspaces.set(workspaceId, root); });
+  f.useEventIndex();
+  const cleanup = Promise.withResolvers<string>();
+  const rm = fs.promises.rm.bind(fs.promises);
+  t.mock.method(globalThis, "fetch", async () => { throw new TypeError("controlled fetch failure"); });
+  t.mock.method(fs.promises, "rm", async (target: string, options: Parameters<typeof rm>[1]) => {
+    if (path.basename(target).startsWith("codeflowai-community-obra-superpowers-")) {
+      cleanup.resolve(target);
+      throw new Error("TEMP_CLEANUP_FAILED");
+    }
+    return rm(target, options);
+  });
+  f.scheduleSuperpowersInstall(workspaceId);
+  const tempDirectory = await cleanup.promise;
+  t.after(() => rm(tempDirectory, { recursive: true, force: true }));
+  assert.equal(await f.run("desktop_quit", 0), 1);
+  assert.equal(f.released.includes("database"), false);
+  assert.equal(f.released.includes("lock"), false);
+  assert.ok(f.diagnostics.some(row => row.step === "shutdown.event_index_drain" && row.phase === "fail"));
+});
 
 test("关闭在原会话及编排尾链停止生产后再等待事件索引，避免迟到通知越过DB关闭", async () => {
   let finished = false, ordinaryFinished = false;
@@ -152,6 +235,15 @@ test("数据库关闭失败保留进程锁，避免未退出时允许第二个wr
   const f = shutdownFixture("none");
   f.dependencies.db.close = () => { throw 0; };
   assert.equal(await f.run("test", 0), 1);
+  assert.equal(f.released.includes("lock"), false);
+});
+
+test("写入器关闭失败阻止正常退出并保留进程锁", async () => {
+  const f = shutdownFixture("none", dependencies => {
+    dependencies.databaseWriter = { async close() { throw new Error("WRITER_CLOSE_FAILED"); } };
+  });
+  assert.equal(await f.run("desktop_exit", 0), 1);
+  assert.equal(f.released.includes("database"), false);
   assert.equal(f.released.includes("lock"), false);
 });
 

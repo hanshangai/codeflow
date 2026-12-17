@@ -552,6 +552,7 @@ async function main(options?: { apiKeyOverride?: unknown }) {
   }
   let firstConnect = true;
   let shutdownRequested = false;
+  const superpowersDownloadController = new AbortController();
   let shutdownPromise: Promise<void> | null = null;
   const desktopRecoveryShutdown = new AbortController();
   let isWorkspaceStartupRecoveryPending = (_workspaceId: WorkspaceId): boolean => false;
@@ -1458,33 +1459,40 @@ async function main(options?: { apiKeyOverride?: unknown }) {
       workspacePath,
     })),
   });
-  /** 按工作区补齐 Superpowers；安装活动阻止目录迁移并发复制。 */
-  const installSuperpowersForWorkspace = async (workspaceId: WorkspaceId, workspacePath: string, requestId: string): Promise<{ installed: number; skipped: number; failed: number }> => {
+  /** 下载失败已记录且临时目录已清理时完成排空，安装写入和活动释放错误仍上抛。 */
+  const installSuperpowersForWorkspace = async (workspaceId: WorkspaceId, workspacePath: string, requestId: string,
+    action: "startup.superpowers_install" | "workspace.superpowers_install"): Promise<void> => {
     const release = workspaceOperationGate.beginActivity(workspaceId, { type: "startup_skill_install", resourceId: requestId });
+    const target = { clientId: config.clientId, workspaceId };
     try {
-      const result = await installSuperpowersIfMissing({ workspaces: new Map([[workspaceId, workspacePath]]) });
-      if (result.failed) throw Object.assign(new Error("技能安装未全部成功"), { code: "SUPERPOWERS_INSTALL_FAILED", workspaceId });
-      return result;
-    } finally { release(); }
+      const result = await installSuperpowersIfMissing({ workspaces: new Map([[workspaceId, workspacePath]]), requestId,
+        downloadSignal: superpowersDownloadController.signal });
+      if (result.failed) {
+        // 已确认退出降级范围仅限写工作区前的下载失败，技能可从市场重试，详见 SUPERPOWERS_SILENT_INSTALL_FAILED。
+        logClientStep("error", action, "fail", "Superpowers download failed", {
+          requestId, target, code: "SUPERPOWERS_SILENT_INSTALL_FAILED", ...result,
+        });
+        if (!shutdownRequested) markCurrentClientDaemonStartup("degraded");
+      } else {
+        logClientStep("info", action, "success", "Superpowers installation completed", { requestId, target, ...result });
+      }
+    } catch (error) {
+      logClientStep("error", action, "fail", "Superpowers installation failed", {
+        requestId, target, code: "SUPERPOWERS_INSTALL_FAILED", error: toErrorLogValue(error),
+      });
+      throw error;
+    } finally {
+      release();
+    }
   };
   // 启动补齐只操作本次固定集合。
   const startupSkillWorkspaces = new Map(workspaces);
   const superpowersInstallTimer = setTimeout(() => {
     if (shutdownRequested) return;
     runtime.trackWork(async () => {
-      try {
-        for (const [workspaceId, workspacePath] of startupSkillWorkspaces) {
-          const requestId = `startup:${process.pid}`;
-          const result = await installSuperpowersForWorkspace(workspaceId, workspacePath, requestId);
-          logClientStep("info", "startup.superpowers_install", "success", "startup skills installation completed", {
-            requestId, target: { clientId: config.clientId, workspaceId }, ...result,
-          });
-        }
-      } catch (error) {
-        logClientStep("error", "startup.superpowers_install", "fail", "superpowers skills silent install failed", {
-          target: { clientId: config.clientId }, code: "SUPERPOWERS_SILENT_INSTALL_FAILED", error: toErrorLogValue(error),
-        });
-        throw error;
+      for (const [workspaceId, workspacePath] of startupSkillWorkspaces) {
+        if (shutdownRequested) break;
+        await installSuperpowersForWorkspace(workspaceId, workspacePath, `startup:${process.pid}`, "startup.superpowers_install");
       }
     }, () => markCurrentClientDaemonStartup("degraded"), "superpowers-install");
   }, 30_000);
@@ -1494,19 +1502,8 @@ async function main(options?: { apiKeyOverride?: unknown }) {
     const workspacePath = workspaces.get(workspaceId);
     if (!workspacePath || shutdownRequested) return;
     const requestId = `workspace-create:${workspaceId}`;
-    runtime.trackWork(async () => {
-      try {
-        const result = await installSuperpowersForWorkspace(workspaceId, workspacePath, requestId);
-        logClientStep("info", "workspace.superpowers_install", "success", "workspace skills installation completed", {
-          requestId, target: { clientId: config.clientId, workspaceId }, ...result,
-        });
-      } catch (error) {
-        logClientStep("error", "workspace.superpowers_install", "fail", "workspace superpowers install failed", {
-          requestId, target: { clientId: config.clientId, workspaceId }, code: "SUPERPOWERS_WORKSPACE_INSTALL_FAILED", error: toErrorLogValue(error),
-        });
-        throw error;
-      }
-    }, () => markCurrentClientDaemonStartup("degraded"), "workspace-superpowers-install");
+    runtime.trackWork(() => installSuperpowersForWorkspace(workspaceId, workspacePath, requestId, "workspace.superpowers_install"),
+      () => markCurrentClientDaemonStartup("degraded"), "workspace-superpowers-install");
   };
   const workspacePathIndex = new WorkspacePathIndexService({ ...config.workspacePathIndex, writeWorkspaceLog: (workspaceId, entry) => db.writeWorkspaceLog(workspaceId, entry) });
   let workspacePathIndexWarmupQueued = false;
@@ -3337,6 +3334,7 @@ async function main(options?: { apiKeyOverride?: unknown }) {
   /** 停止接收新消息后释放本地资源，并在日志冲刷完成后退出进程。 */
   async function shutdownAndExit(reason = "signal", exitCode = 0): Promise<never> {
     shutdownRequested = true;
+    superpowersDownloadController.abort();
     const ordinaryDesktopQuit = reason === "desktop_quit";
     rawEventRetention.stop();
     const shutdownStartedAt = Date.now();

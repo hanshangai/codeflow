@@ -17,6 +17,11 @@ type CommunityInstallState = {
   suite?: SkillSuiteInfo;
 };
 
+type CommunityInstallResult = { targetId: string; ok: boolean; message?: string; code?: "COMMUNITY_SKILLS_DOWNLOAD_FAILED" };
+
+/** 标识写入工作区之前的下载失败，供自动安装收尾使用。 */
+class CommunitySkillDownloadError extends Error {}
+
 // ── 常量 ────────────────────────────────────────────────────────────
 
 const COMMUNITY_STATE_DIR = "_community";
@@ -169,42 +174,45 @@ function findSkillDirs(searchRoot: string): string[] {
 }
 
 /** 从 GitHub 下载仓库 tarball 并解压到指定目录。 */
-async function downloadAndExtractRepo(repoUrl: string, destDir: string): Promise<string> {
+async function downloadAndExtractRepo(repoUrl: string, destDir: string, signal?: AbortSignal): Promise<string> {
   // 解析 owner/repo
   const match = repoUrl.match(/github\.com\/([^/]+)\/([^/]+)/);
   if (!match) throw new Error(`无法解析 GitHub 仓库 URL：${repoUrl}`);
   const owner = match[1];
   const repo = match[2]!.replace(/\.git$/, "");
 
-  const tarballUrl = `https://github.com/${owner}/${repo}/archive/refs/heads/main.tar.gz`;
-
-  // 下载
-  const resp = await fetch(tarballUrl, { signal: AbortSignal.timeout(5 * 60_000) }).catch((e) => {
-    throw new Error(`下载失败（${tarballUrl}）：${e instanceof Error ? e.message : String(e)}`);
-  });
-  if (!resp.ok) {
-    // 尝试 master 分支
-    const masterUrl = `https://github.com/${owner}/${repo}/archive/refs/heads/master.tar.gz`;
-    const resp2 = await fetch(masterUrl, { signal: AbortSignal.timeout(5 * 60_000) }).catch((e) => {
-      throw new Error(`下载失败（${masterUrl}）：${e instanceof Error ? e.message : String(e)}`);
-    });
-    if (!resp2.ok) {
-      throw new Error(`GitHub 仓库下载失败：${resp.status}（已尝试 main 和 master 分支）`);
+  const archiveRoot = `https://github.com/${owner}/${repo}/archive/refs/heads`;
+  let archiveUrl = `${archiveRoot}/main.tar.gz`;
+  let bytes: ArrayBuffer;
+  try {
+    const timeout = AbortSignal.timeout(5 * 60_000);
+    const downloadSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    let response = await fetch(archiveUrl, { signal: downloadSignal });
+    if (!response.ok) {
+      await response.body?.cancel();
+      archiveUrl = `${archiveRoot}/master.tar.gz`;
+      response = await fetch(archiveUrl, { signal: downloadSignal });
     }
-    return await extractTarball(resp2, destDir);
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error(`HTTP ${response.status}`);
+    }
+    if (!response.body) throw new Error("无响应体");
+    bytes = await response.arrayBuffer();
+    downloadSignal.throwIfAborted();
+  } catch (cause) {
+    throw new CommunitySkillDownloadError(`下载失败（${archiveUrl}）：${cause instanceof Error ? cause.message : String(cause)}`, { cause });
   }
-  return await extractTarball(resp, destDir);
+  return extractTarball(bytes, destDir);
 }
 
-async function extractTarball(resp: Response, destDir: string): Promise<string> {
-  if (!resp.body) throw new Error("下载失败：无响应体");
-
+/** 下载完成后写入并解压临时归档，文件操作错误由安装入口报告。 */
+async function extractTarball(bytes: ArrayBuffer, destDir: string): Promise<string> {
   const archivePath = path.join(destDir, "repo.tar.gz");
   fs.mkdirSync(destDir, { recursive: true });
 
   // 写入文件
-  const arrayBuf = await resp.arrayBuffer();
-  fs.writeFileSync(archivePath, Buffer.from(arrayBuf));
+  fs.writeFileSync(archivePath, Buffer.from(bytes));
 
   // 解压
   const extractDir = path.join(destDir, "extract");
@@ -328,7 +336,7 @@ async function extractArchive(archivePath: string, extractDir: string, kind: "zi
 }
 
 /** 按安装类型解析套件来源根目录（含 skillsPath 子路径）。 */
-async function resolveSourceRoot(suite: SkillSuiteInfo, tmpRoot: string): Promise<string> {
+async function resolveSourceRoot(suite: SkillSuiteInfo, tmpRoot: string, downloadSignal?: AbortSignal): Promise<string> {
   const type = suite.installType ?? "github";
   const skillsPath = suite.skillsPath?.trim() || undefined;
   let repoRoot: string;
@@ -344,7 +352,7 @@ async function resolveSourceRoot(suite: SkillSuiteInfo, tmpRoot: string): Promis
     repoRoot = await downloadAndExtractArchive(suite.archiveUrl, tmpRoot);
   } else {
     if (!suite.repoUrl) throw new Error("github 安装类型缺少 repoUrl");
-    repoRoot = await downloadAndExtractRepo(suite.repoUrl, tmpRoot);
+    repoRoot = await downloadAndExtractRepo(suite.repoUrl, tmpRoot, downloadSignal);
   }
   return skillsPath ? path.join(repoRoot, skillsPath) : repoRoot;
 }
@@ -398,10 +406,11 @@ export async function installCommunitySkills(args: {
   suite: SkillSuiteInfo;
   workspacePath: string;
   targets: string[];
-}): Promise<{ targetId: string; ok: boolean; message?: string }[]> {
+  downloadSignal?: AbortSignal;
+}): Promise<CommunityInstallResult[]> {
   const normalizedSuite = normalizeSkillSuiteInfo(args.suite);
   const { workspacePath, targets } = args;
-  const results: { targetId: string; ok: boolean; message?: string }[] = [];
+  const results: CommunityInstallResult[] = [];
 
   if (!normalizedSuite) {
     for (const targetId of targets) results.push({ targetId, ok: false, message: "套件定义不完整：缺少 suiteId/name 或对应安装来源" });
@@ -412,7 +421,7 @@ export async function installCommunitySkills(args: {
   const tmpRoot = await fs.promises.mkdtemp(path.join(os.tmpdir(), `codeflowai-community-${normalizedSuite.suiteId}-`));
 
   try {
-    const searchRoot = await resolveSourceRoot(normalizedSuite, tmpRoot);
+    const searchRoot = await resolveSourceRoot(normalizedSuite, tmpRoot, args.downloadSignal);
 
     if (!fs.existsSync(searchRoot)) {
       for (const t of targets) results.push({ targetId: t, ok: false, message: `安装源路径不存在：${normalizedSuite.skillsPath ?? "."}` });
@@ -477,12 +486,15 @@ export async function installCommunitySkills(args: {
   } catch (e) {
     // 下载/解压失败
     const msg = e instanceof Error ? e.message : String(e);
-    for (const t of targets) results.push({ targetId: t, ok: false, message: msg });
+    const code = e instanceof CommunitySkillDownloadError ? "COMMUNITY_SKILLS_DOWNLOAD_FAILED" : undefined;
+    for (const t of targets) results.push({ targetId: t, ok: false, message: msg, ...(code ? { code } : {}) });
   } finally {
     try {
       await fs.promises.rm(tmpRoot, { recursive: true, force: true });
-    } catch {
-      // ignore
+    } catch (cause) {
+      throw Object.assign(new Error("社区技能安装临时目录清理失败", { cause }), {
+        code: "COMMUNITY_SKILLS_TEMP_CLEANUP_FAILED", failedTargets: results.filter(result => !result.ok),
+      });
     }
   }
 
