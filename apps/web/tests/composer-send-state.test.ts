@@ -11,7 +11,7 @@ import { buildSuperAgentLaunchContext, resolveSuperAgentStartPrompt, hasPendingS
 import { shouldAllowComposerSend } from "../src/features/composer/send-guard.ts";
 
 /** 执行真实提交与按钮计算，仅控制传输完成时机和无关输入资源。 */
-function fixture(opts: { clearFailures?: number; superAgent?: boolean; missingModel?: boolean; savePrefs?: () => Promise<void> } = {}) {
+function fixture(opts: { clearFailures?: number; superAgent?: boolean; missingModel?: boolean; recoveryHandled?: boolean | Error; savePrefs?: () => Promise<void> } = {}) {
   let clearFailures = opts.clearFailures ?? 0;
   const source = readFileSync(new URL("../src/features/composer/components/chat-composer.vue", import.meta.url), "utf8");
   const script = source.slice(source.indexOf(">") + 1, source.indexOf("</script>"));
@@ -49,7 +49,12 @@ function fixture(opts: { clearFailures?: number; superAgent?: boolean; missingMo
     resolveCodexServiceTierForSend: () => null, relayBalanceReminderRef: ref(null),
     resolvePathReferencesForSubmit: async () => [], validateInlineThreadPayload: () => ({ ok: true }),
     ensureClientItemId: () => "submission", currentClientItemId: ref("submission"), ctx: ref({}),
-    chat: { async sendMessage(_ctx: unknown, body: { superAgent?: { phase: string }; accessMode: string }) {
+    chat: { async trySubmitChatWorkflowIntent() {
+      if (opts.recoveryHandled === undefined) return false;
+      calls.push("recovery");
+      if (opts.recoveryHandled instanceof Error) throw opts.recoveryHandled;
+      return opts.recoveryHandled;
+    }, async sendMessage(_ctx: unknown, body: { superAgent?: { phase: string }; accessMode: string }) {
       calls.push(body.superAgent ? `${body.superAgent.phase}:${body.accessMode}` : "send"); await pending;
     },
       conversations: { thread: { items: [
@@ -311,6 +316,37 @@ test("入队等待期间旧回合结束，文案保持入队中", async () => {
   assert.equal(f.label(), "入队中");
   f.resolve(); await sending;
   assert.equal(f.sending(), false);
+});
+
+test("排队条件下先提交继续指令，节点接续后不入队并清除草稿", async () => {
+  const f = fixture({ recoveryHandled: true });
+  f.props.runningTurnId = "running-turn";
+  f.draft.value = "继续";
+  f.resolve();
+  await f.send();
+  assert.deepEqual(f.calls, ["recovery"]);
+  assert.equal(f.draft.value, "");
+});
+
+test("排队条件下没有可接续节点时，仍将普通继续消息入队", async () => {
+  const f = fixture({ recoveryHandled: false });
+  f.props.runningTurnId = "running-turn";
+  f.draft.value = "继续";
+  f.resolve();
+  await f.send();
+  assert.deepEqual(f.calls, ["recovery", "enqueue"]);
+});
+
+test("多个节点中断拒绝文字接续时保留草稿，不回落到普通队列", async () => {
+  const f = fixture({ recoveryHandled: new Error("有多个节点已中断，请点击对应节点的「继续执行」") });
+  f.props.runningTurnId = "running-turn";
+  f.draft.value = "继续";
+  f.resolve();
+  await f.send();
+  assert.deepEqual(f.calls, ["recovery"]);
+  assert.equal(f.draft.value, "继续");
+  assert.equal(f.sending(), false);
+  assert.equal(f.errors.length, 2);
 });
 
 test("发送失败退出加载态并保留原草稿、错误日志与提示", async () => {

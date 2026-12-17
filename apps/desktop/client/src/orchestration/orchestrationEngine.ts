@@ -1859,10 +1859,13 @@ export class OrchestrationEngine {
     node: WorkflowNode,
     instance: OrchestrationInstance,
     reason: string,
+    recoveryMetadata?: OrchestrationRecoveryErrorMetadata | null,
   ): void {
     this.ctx.db.orchNodeAttempts.invalidateActiveByNode(instanceId, node.id, reason);
     this.updateNodeStatus(instanceId, node, instance, "waiting-feedback", {
       error: reason,
+      errorCode: MANUAL_TURN_INTERRUPT_CODE,
+      recoveryMetadata,
       humanActionSource: "execution",
     });
     this.emitOrchEvent(instance, "orchestration.feedbackRequested", {
@@ -4938,6 +4941,11 @@ export class OrchestrationEngine {
       userChoiceRequired: latestNodeState?.userChoiceRequired,
       recoveryStrategies: latestNodeState?.recoveryStrategies,
     });
+    // 重启只收口旧回合；未提交结果的节点由用户决定何时接续。
+    if (normalizedRecovery?.code === "client_restarted") {
+      this.markNodeAsExecutionInterrupted(instanceId, node, latest, error, normalizedRecovery);
+      return;
+    }
     if (latestNodeState && latestNodeState.retryCount < maxRetries) {
       const parentExecutionId = this.resolveNodeAttemptId(latestNodeState);
       this.finishNodeAttempt(latest, node.id, node.label, latestNodeState, "failed", error);

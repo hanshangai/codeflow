@@ -3616,10 +3616,7 @@ const send = async () => {
   const clarifyWorkflowId = superAgentWorkflowId.value;
   const shouldClarify = submission.mode === "message" && props.workflowToggleVisible && recommendationEnabled.value
     && !superAgentActiveView.value && !isSharedWorkspaceSelectionId(sendWorkspaceId);
-  if (shouldClarify && !clarifyWorkflowId) {
-    message.warning(superAgentWorkflowsLoading.value ? "Super Agent 团队协作加载中，请稍候" : "请先选择一条 Super Agent 团队协作");
-    return;
-  }
+  const requiresWorkflowChoice = shouldClarify && !clarifyWorkflowId;
   const superAgent = shouldClarify && clarifyWorkflowId
     ? { phase: "clarify" as const, workflowId: clarifyWorkflowId, workflowName: superAgentSelectedWorkflow.value?.name ?? clarifyWorkflowId }
     : undefined;
@@ -3650,12 +3647,21 @@ const send = async () => {
       return;
     }
 
+    // 队列只传普通消息；先让会话恢复指令获得团队协作回执。
+    const recoveryHandled = (sendShouldEnqueue || requiresWorkflowChoice) && submission.mode === "message"
+      && await chat.trySubmitChatWorkflowIntent(ctx.value, {
+        workspaceId: sendWorkspaceId, threadId: sendThreadId, text: sendText, images, files, pathReferences: submitPathReferences,
+      }, true);
+    if (!recoveryHandled && requiresWorkflowChoice) {
+      message.warning(superAgentWorkflowsLoading.value ? "Super Agent 团队协作加载中，请稍候" : "请先选择一条 Super Agent 团队协作");
+      return;
+    }
     const clientItemId = ensureClientItemId();
-    if (sendShouldEnqueue && superAgent) {
+    if (!recoveryHandled && sendShouldEnqueue && superAgent) {
       message.warning("请等待当前澄清回复结束，再发送补充内容");
       return;
     }
-    if (sendShouldEnqueue) {
+    if (!recoveryHandled && sendShouldEnqueue) {
       // 节点线程始终经编排队列持久化；dispatcher 会在 idle 时开新 turn、active 时走追加投递。
       await threadQueueStore.append(ctx.value, sendWorkspaceId as any, sendThreadId as any, {
         text: sendText,
@@ -3678,7 +3684,7 @@ const send = async () => {
         clientItemId,
       });
       notifyThreadQueueAppended(sendThreadId);
-    } else {
+    } else if (!recoveryHandled) {
       await chat.sendMessage(ctx.value, {
         workspaceId: sendWorkspaceId,
         threadId: sendThreadId,
@@ -3709,7 +3715,7 @@ const send = async () => {
       workspaceScopeToken: sendDraftWorkspaceScopeToken,
       draftEditSeq: sendDraftEditSeq,
       draft: sendDraftSnapshot,
-      successLabel: "消息已发送",
+      successLabel: recoveryHandled ? "已请求继续执行" : "消息已发送",
     });
   } catch (e) {
     if (handleWorkspaceClientOffline(e, { scope: "composer.send", workspaceId: sendWorkspaceId, threadId: sendThreadId })) return;

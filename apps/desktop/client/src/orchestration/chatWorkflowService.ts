@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import {
-  CHAT_WORKFLOW_ACTIVE_STATUSES,
+  CHAT_WORKFLOW_ACTIVE_STATUSES, MANUAL_TURN_INTERRUPT_CODE,
   type ChatWorkflowTask, type ChatWorkflowSnapshot, type ChatWorkflowView, type ChatWorkflowTodo,
   type ChatWorkflowActionInput, type OrchestrationInstance, type WorkspaceId, type ThreadId,
   type WorkflowId, type OrchestrationId, type Artifact,
@@ -213,10 +213,17 @@ export class ChatWorkflowService {
           deliveryReceipt: hasPlatformDelivery && n.id === "delivery" && n.type === "role" && state?.status === "completed" ? state.output ?? null : null,
           activeMs: active?.activeMs ?? 0, activeSinceAt: active?.activeSinceAt ?? null, parallelBranchIndex, isBranchStart };
       }),
-      todos: instance ? orderedStages.flatMap(({ node }) => {
+      todos: instance && CHAT_WORKFLOW_ACTIVE_STATUSES.has(instance.status) ? orderedStages.flatMap(({ node }) => {
         const state = instance.nodeStates[node.id];
         if (!state || !["waiting-start", "waiting-approval", "waiting-feedback"].includes(state.status)) return [];
-        const actions: ChatWorkflowTodo["actions"] = state.status === "waiting-start"
+        // 兼容旧版手动停止写入的两条固定原因；仅在没有结构化错误码时识别。
+        const legacyStop = !state.errorCode && (state.error === "用户已停止节点执行"
+          || state.error === "用户停止节点时未发现活跃会话，节点已转为待反馈");
+        const interrupted = node.type === "role" && state.status === "waiting-feedback" && state.humanActionSource === "execution"
+          && (state.errorCode === "client_restarted" || state.errorCode === MANUAL_TURN_INTERRUPT_CODE || legacyStop);
+        const actions: ChatWorkflowTodo["actions"] = interrupted
+          ? [{ action: "retry", label: "继续执行", effect: "接续当前节点，保留已完成的上游成果" }]
+          : state.status === "waiting-start"
           ? [{ action: "start_node", label: "启动节点", effect: "启动当前阶段，后续按团队协作规则推进" }]
           : node.type === "condition" || state.humanActionSource === "branch_decision"
             ? [{ action: "choose_branch", label: "确认分支", effect: "按所选分支继续执行" }]
@@ -233,7 +240,9 @@ export class ChatWorkflowService {
                 : [{ action: "resume_with_input", label: "补充并继续", effect: "将补充内容交给当前节点继续处理" }];
         return [{ nodeId: node.id, label: node.label, version: nodeVersion(instance, node.id, artifacts), status: state.status,
           summary: String(state.output ?? "").slice(0, 3000),
-          question: (state.status === "waiting-start" ? node.manualStartPrompt?.trim() : "") || humanizeTurnErrorMessage(state.error) || "请审阅当前结果并选择下一步操作。", actions,
+          question: interrupted
+            ? (state.errorCode === "client_restarted" ? "应用重启时此节点尚未完成，可以从这里继续。" : "此节点已停止，可以从这里继续。")
+            : (state.status === "waiting-start" ? node.manualStartPrompt?.trim() : "") || humanizeTurnErrorMessage(state.error) || "请审阅当前结果并选择下一步操作。", actions,
           branches: instance.workflowSnapshot.edges.filter(e => e.sourceNodeId === node.id).map(e => ({ nodeId: e.targetNodeId, label: e.conditionBranch?.trim() || displayWorkflow.nodes.find(n => n.id === e.targetNodeId)?.label || e.targetNodeId })),
         }];
       }) : [],
@@ -580,7 +589,14 @@ export class ChatWorkflowService {
         case "pause": await invokeHandler(this.ctx, handleOrchInstancesPause, body); break;
         case "resume": await invokeHandler(this.ctx, handleOrchInstancesResume, body); break;
         case "cancel": await invokeHandler(this.ctx, handleOrchInstancesCancel, body); break;
-        case "feedback": await invokeHandler(this.ctx, input.feedbackAction === "start_node" ? handleOrchNodesStart : handleOrchInstancesFeedback, { ...body, nodeId: input.nodeId, action: input.feedbackAction, feedback: input.feedback, targetNodeId: input.targetNodeId }); break;
+        case "feedback": {
+          // 主会话的中断恢复复用节点接续意图，不按返工重跑，也不伪造用户补充。
+          const nodeAction = input.feedbackAction === "retry" ? "resume_with_input" : input.feedbackAction;
+          await invokeHandler(this.ctx, nodeAction === "start_node" ? handleOrchNodesStart : handleOrchInstancesFeedback, {
+            ...body, nodeId: input.nodeId, action: nodeAction, feedback: input.feedback, targetNodeId: input.targetNodeId,
+          });
+          break;
+        }
         case "confirm_rework":
           await invokeHandler(this.ctx, handleOrchInstancesRerunFromNode, { ...body, targetNodeId: task.rework!.nodeId, note: task.rework!.reason, rerunNodeIds: task.rework!.affectedNodeIds });
           task = await this.withDatabase(input.requestId, () => this.repo.update({ ...task, rework: null, acceptedResultVersion: null, acceptedAt: null, acceptedBy: null }, task.version));

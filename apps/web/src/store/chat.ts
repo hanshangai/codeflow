@@ -4,6 +4,7 @@ import { message } from "ant-design-vue";
 import {
   CHAT_WORKFLOW_ACTIVE_STATUSES,
   CHAT_WORKFLOW_BARE_INTENT_PATTERN,
+  listChatWorkflowRecoveryTodos,
   CHAT_WORKFLOW_EXPLICIT_PREFIX_PATTERN,
   compressConversationEvents,
   estimateBinaryBytesFromDataUrl,
@@ -2622,18 +2623,22 @@ export const useChatStore = defineStore("chat", {
       }
     },
 
-    /** 发送消息并分流团队协作指令；请求标识兼容非安全上下文，写权仍由 Server 校验。 */
-    async sendMessage(
+    /** 查询并提交团队协作指令；入队前只识别节点接续，拒绝时向调用方抛错。 */
+    async trySubmitChatWorkflowIntent(
       ctx: ApiRequestContext,
-      body: SendMessageRequestBody,
-    ): Promise<string | null> {
+      body: Pick<SendMessageRequestBody, "workspaceId" | "threadId" | "text" | "superAgent" | "images" | "files" | "pathReferences">,
+      recoveryOnly = false,
+    ): Promise<boolean> {
       const threadKey = String(body.threadId);
       const workflowThread = this.getThreadSummary(body.threadId);
-      // 澄清回合的普通文字直接发给主助手，不进入旧团队协作指令识别。
-      const canRouteWorkflowIntent = body.superAgent?.phase !== "clarify" && workflowThread?.threadType === "chat"
-        && !workflowThread.threadSubtype && !body.images?.length && !body.files?.length && !body.pathReferences?.length;
-      const workflowSnapshot = this.chatWorkflowSnapshotByThreadId[threadKey];
       const composerIntentText = body.text.trim().replace(/[。！!]+$/u, "");
+      const continueIntent = composerIntentText === "继续";
+      if (recoveryOnly && !continueIntent) return false;
+      // 暂未加载流程快照时也先识别「继续」；澄清阶段的其他文字仍发给主助手。
+      const canRouteWorkflowIntent = (body.superAgent?.phase !== "clarify" || continueIntent) && workflowThread?.threadType === "chat"
+        && !workflowThread.threadSubtype && !body.images?.length && !body.files?.length && !body.pathReferences?.length;
+      if (!canRouteWorkflowIntent) return false;
+      const workflowSnapshot = this.chatWorkflowSnapshotByThreadId[threadKey];
       const explicitWorkflowIntent = CHAT_WORKFLOW_EXPLICIT_PREFIX_PATTERN.test(composerIntentText);
       const workflowIntent = explicitWorkflowIntent || CHAT_WORKFLOW_BARE_INTENT_PATTERN.test(composerIntentText);
       const hasSingleInputTodo = workflowSnapshot?.tasks
@@ -2642,7 +2647,7 @@ export const useChatStore = defineStore("chat", {
       const pendingApprovalTodos = workflowSnapshot?.tasks
         .filter(view => view.status && CHAT_WORKFLOW_ACTIVE_STATUSES.has(view.status))
         .flatMap(view => view.todos.filter(todo => todo.actions.some(a => a.action === "approve"))) ?? [];
-      if (canRouteWorkflowIntent && (hasSingleInputTodo || workflowIntent)) {
+      if (hasSingleInputTodo || workflowIntent) {
         const workflowResult = await respondToChatWorkflow(ctx, { workspaceId: body.workspaceId, threadId: body.threadId, text: body.text, requestId: createBrowserUuid() });
         if (!workflowResult.ok) throw createApiResultError(workflowResult);
         if (workflowResult.handled) {
@@ -2653,20 +2658,36 @@ export const useChatStore = defineStore("chat", {
               tasks: currentSnapshot.tasks.map(view => view.task.id === workflowResult.view?.task.id ? workflowResult.view : view),
             });
           }
-          message.success(workflowResult.action === "feedback" ? "审核意见已提交到团队协作待办" : "团队协作操作已提交");
-          return null;
+          message.success(workflowResult.feedbackAction === "retry" ? "已请求继续执行"
+            : workflowResult.action === "feedback" ? "审核意见已提交到团队协作待办" : "团队协作操作已提交");
+          return true;
+        }
+        if (continueIntent && workflowSnapshot) {
+          const recoverable = listChatWorkflowRecoveryTodos(workflowSnapshot);
+          if (recoverable.length > 1) throw new Error("有多个节点已中断，请点击对应节点的「继续执行」");
+          if (recoverable.length === 1) throw new Error("该节点的状态已变化，请查看最新待办后重试");
         }
         if (hasSingleInputTodo || explicitWorkflowIntent) {
           // 抛错而非返回 null：composer 把 null 视为发送成功会清空输入框，正文既不发送也不保留。
           throw new Error("这条消息未提交到团队协作待办，请刷新后重试");
         }
       }
-      if (canRouteWorkflowIntent && pendingApprovalTodos.length) {
+      if (pendingApprovalTodos.length) {
         // 有节点等审核时不让自由文本流入 AI 对话：与编排侧 waiting-approval 禁用输入框同口径。
         throw new Error(pendingApprovalTodos.length === 1
           ? "当前节点等待审核，这条消息未发送：请发送「审核通过：审核意见」，或点卡片「提出修改」打回重跑"
           : "当前有多个待审核待办，这条消息未发送：请在卡片上分别处理");
       }
+      return false;
+    },
+
+    /** 直发消息前先识别团队协作指令；写权仍由服务端校验。 */
+    async sendMessage(
+      ctx: ApiRequestContext,
+      body: SendMessageRequestBody,
+    ): Promise<string | null> {
+      if (await this.trySubmitChatWorkflowIntent(ctx, body)) return null;
+      const threadKey = String(body.threadId);
       const authoritativeUserMessageItemIdsBeforeSend = collectAuthoritativeUserMessageItemIds(this.conversations[threadKey]);
       let res: Awaited<ReturnType<typeof sendMessage>>;
       try {

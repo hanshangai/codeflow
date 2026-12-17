@@ -23,7 +23,7 @@ const threadId = "desktop-workflow" as ThreadId;
 const actorUserId = "local:desktop";
 
 /** 只替代引擎执行，保留真实团队协作建卡、准备、实例持久化与请求处理。 */
-function fixture(t: test.TestContext) {
+function fixture(t: test.TestContext, options?: { extraRole?: boolean }) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "desktop-workflow-"));
   const rootDb = openClientDb({ dbPath: path.join(directory, "test.db") });
   let writer: ClientDbWriterService | undefined;
@@ -44,6 +44,9 @@ function fixture(t: test.TestContext) {
       gateCriteria: [], executionConfig: createDefaultRoleExecutionConfig("codex"), defaultKnowledgeBundleIds: [], toolRefs: [], kind: "custom",
     } } }, knowledgeBundles: {}, toolsets: {}, skills: {},
   } as unknown as OrchestrationAssetRuntimeSnapshot;
+  if (options?.extraRole) {
+    asset.workflow.definition.nodes.push({ ...asset.workflow.definition.nodes[1]!, id: "review", label: "评审", position: { x: 100, y: 50 } });
+  }
   const orchEngine = {
     start: async () => {},
     /** 后台准入仍委托本夹具的原可观察引擎入口。 */
@@ -553,6 +556,99 @@ test("会话启动的团队协作继承当前会话的引擎/模型/思考强度
   assert.ok(defaults.roleExecutionOverrides?.developer?.model, "未显式选模型时应使用会话目录的默认模型");
   assert.deepEqual(defaults.roleExecutionOverrides?.developer, defaults.roleExecutionOverrides?.reviewer);
   assert.deepEqual(buildChatSessionExecutionOverride(null, nodes), {});
+});
+
+test("主会话按钮和继续文字都把中断的节点交给同一个重试动作", async t => {
+  const h = fixture(t);
+  h.recommend();
+  const started = await h.request("orch.chat.natural", { text: "确认启动团队协作", requestId: "start-interrupted-node" });
+  assert.equal(started.status, 200, JSON.stringify(started.body));
+  const startedView = started.body.view as ChatWorkflowView;
+  const instanceId = startedView.task.instanceId as never;
+  const states = h.db.orchInstances.get(instanceId)!.nodeStates;
+  states.start = { ...states.start!, status: "completed" };
+  states.dev = { ...states.dev!, status: "waiting-feedback", humanActionSource: "execution", errorCode: "client_restarted", error: "Client 已重启" };
+  h.db.orchInstances.updateNodeStates(instanceId, states);
+  h.db.orchInstances.updateStatus(instanceId, "waiting-feedback");
+  const calls: unknown[][] = [];
+  let reportDispatch!: () => void;
+  const dispatchEntered = new Promise<void>(resolve => { reportDispatch = resolve; });
+  let releaseDispatch!: () => void;
+  const dispatchBlocked = new Promise<void>(resolve => { releaseDispatch = resolve; });
+  Object.assign(h.ctx.orchEngine, { async submitFeedback(...args: unknown[]) {
+    calls.push(args.slice(0, 3));
+    if (calls.length === 1) {
+      reportDispatch();
+      await dispatchBlocked;
+    } else {
+      h.db.orchInstances.updateNodeStates(instanceId, { ...states, dev: { ...states.dev!, status: "ready" } });
+      h.db.orchInstances.updateStatus(instanceId, "running");
+    }
+  } });
+
+  const snapshot = await h.request("orch.chat.get", {});
+  assert.equal(snapshot.status, 200, JSON.stringify(snapshot.body));
+  const view = snapshot.body.tasks[0] as ChatWorkflowView;
+  const todo = view.todos[0]!;
+  assert.deepEqual(todo.actions.map(a => a.action), ["retry"]);
+  const command = { taskId: view.task.id, expectedVersion: view.task.version,
+    requestId: "resume-by-button", action: "feedback", nodeId: todo.nodeId, nodeVersion: todo.version, feedbackAction: "retry" };
+  const pending = h.request("orch.chat.natural", { text: "继续。", requestId: "resume-by-text" });
+  assert.equal(await Promise.race([dispatchEntered.then(() => "dispatched"), pending.then(() => "returned")]), "dispatched");
+  try {
+    const outdated = await h.request("orch.chat.action", command);
+    assert.equal(outdated.body.code, "CHAT_WORKFLOW_VERSION_CONFLICT");
+    const latest = await h.request("orch.chat.get", {});
+    const concurrent = await h.request("orch.chat.action", { ...command, expectedVersion: latest.body.tasks[0].task.version });
+    assert.equal(concurrent.body.code, "CHAT_WORKFLOW_ACTION_BUSY");
+    assert.equal(calls.length, 1);
+  } finally {
+    releaseDispatch();
+  }
+  const natural = await pending;
+  assert.equal(natural.status, 200, JSON.stringify(natural.body));
+  assert.equal(natural.body.handled, true);
+  const refreshed = natural.body.view as ChatWorkflowView;
+  const clickedCommand = { ...command, expectedVersion: refreshed.task.version };
+  const clicked = await h.request("orch.chat.action", clickedCommand);
+  assert.equal(clicked.status, 200, JSON.stringify(clicked.body));
+  const repeated = await h.request("orch.chat.action", clickedCommand);
+  assert.equal(repeated.status, 200, JSON.stringify(repeated.body));
+  const current = clicked.body.view as ChatWorkflowView;
+  const stale = await h.request("orch.chat.action", { ...clickedCommand, expectedVersion: current.task.version, requestId: "expired-recovery" });
+  assert.equal(stale.body.code, "CHAT_WORKFLOW_TODO_EXPIRED");
+  assert.deepEqual(calls, [[instanceId, "dev", "resume_with_input"], [instanceId, "dev", "resume_with_input"]]);
+  assert.equal(h.db.orchInstances.get(instanceId)?.nodeStates.start?.status, "completed");
+});
+
+test("多个中断节点由服务端明确拒绝文字恢复，流程终止后收起待办", async t => {
+  const h = fixture(t, { extraRole: true });
+  h.recommend();
+  const started = await h.request("orch.chat.natural", { text: "确认启动团队协作", requestId: "start-two-interruptions" });
+  assert.equal(started.status, 200, JSON.stringify(started.body));
+  const instanceId = (started.body.view as ChatWorkflowView).task.instanceId as never;
+  const states = h.db.orchInstances.get(instanceId)!.nodeStates;
+  states.dev = { ...states.dev!, status: "waiting-feedback", humanActionSource: "execution", errorCode: "client_restarted" };
+  states.review = { ...states.dev, nodeId: "review", errorCode: null, error: "用户已停止节点执行" };
+  h.db.orchInstances.updateNodeStates(instanceId, states);
+  h.db.orchInstances.updateStatus(instanceId, "waiting-feedback");
+  const snapshot = await h.request("orch.chat.get", {});
+  const view = snapshot.body.tasks[0] as ChatWorkflowView;
+  const conflict = await h.request("orch.chat.natural", { text: "继续", requestId: "ambiguous-continue" });
+  assert.equal(conflict.status, 409, JSON.stringify(conflict.body));
+  assert.equal(conflict.body.code, "CHAT_WORKFLOW_RECOVERY_AMBIGUOUS");
+  assert.deepEqual(view.todos.map(todo => todo.actions[0]?.action), ["retry", "retry"]);
+  assert.equal(h.db.orchInstances.get(instanceId)?.status, "waiting-feedback");
+
+  h.db.orchInstances.updateStatus(instanceId, "failed");
+  const ended = await h.request("orch.chat.get", {});
+  assert.deepEqual(ended.body.tasks[0].todos, []);
+  const stale = await h.request("orch.chat.action", {
+    taskId: view.task.id, expectedVersion: view.task.version, requestId: "stale-recovery", action: "feedback",
+    nodeId: view.todos[0]!.nodeId, nodeVersion: view.todos[0]!.version, feedbackAction: "retry",
+  });
+  assert.equal(stale.body.code, "CHAT_WORKFLOW_TODO_EXPIRED");
+  assert.equal(h.db.orchInstances.get(instanceId)?.status, "failed");
 });
 
 test("自然意图未命中返回未处理，准备失败则显式失败且没有实例副作用", async t => {

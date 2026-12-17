@@ -116,7 +116,13 @@ export const CHAT_WORKFLOW_EXPLICIT_PREFIX_PATTERN = new RegExp(`^(?:补充[：:
 /** 裸关键词预筛：只给前端决定「要不要先问一次 /natural」，权威仍是下面的解析器。 */
 export const CHAT_WORKFLOW_BARE_INTENT_PATTERN = /^(?:确认使用并启动|确认启动团队协作|使用这个团队协作|启动团队协作|本次不用团队协作|本次直接在会话处理|暂停|暂停团队协作|暂停这个流程|终止团队协作|终止这个流程|取消团队协作|恢复团队协作|恢复这个流程|验收通过|确认验收通过|确认返工|按这个方案返工|同意|同意方案|审核通过|通过审核|可以|继续)$/u;
 
-/** 仅在当前只有一个可补充待办时，把会话框文字提交给该待办；多待办仍要求明确指向。 */
+/** 查找仍处于活跃流程、可从主会话继续的中断节点。 */
+export function listChatWorkflowRecoveryTodos(snapshot: ChatWorkflowSnapshot) {
+  return snapshot.tasks.filter(v => v.status && CHAT_WORKFLOW_ACTIVE_STATUSES.has(v.status))
+    .flatMap(view => view.todos.filter(todo => todo.actions.some(a => a.action === "retry")).map(todo => ({ view, todo })));
+}
+
+/** 只发送有明确目标的团队协作指令；裸「继续」只允许接上唯一的中断节点。 */
 export function resolveChatWorkflowNaturalAction(
   text: string,
   snapshot: ChatWorkflowSnapshot,
@@ -126,6 +132,18 @@ export function resolveChatWorkflowNaturalAction(
   const active = snapshot.tasks.filter(v => v.status && CHAT_WORKFLOW_ACTIVE_STATUSES.has(v.status));
   let view: ChatWorkflowView | undefined;
   let action: ChatWorkflowAction | undefined;
+  if (normalized === "继续") {
+    const pending = listChatWorkflowRecoveryTodos(snapshot);
+    if (pending.length > 1) {
+      // 两个入口共用服务端快照，冲突时明确失败，防止下游把指令作为普通聊天发送。
+      throw Object.assign(new Error("有多个节点已中断，请点击对应节点的「继续执行」"), {
+        code: "CHAT_WORKFLOW_RECOVERY_AMBIGUOUS", status: 409,
+      });
+    }
+    if (!pending.length) return null;
+    const { view: selected, todo } = pending[0]!;
+    return { taskId: selected.task.id, expectedVersion: selected.task.version, action: "feedback", nodeId: todo.nodeId, nodeVersion: todo.version, feedbackAction: "retry" };
+  }
   if (/^(确认使用并启动|确认启动团队协作|使用这个团队协作|启动团队协作)$/u.test(normalized) && recommended.length === 1) {
     view = recommended[0]; action = "start";
   } else if (/^(本次不用团队协作|本次直接在会话处理)$/u.test(normalized) && recommended.length === 1) {
@@ -142,7 +160,7 @@ export function resolveChatWorkflowNaturalAction(
   } else if (/^(确认返工|按这个方案返工)$/u.test(normalized)) {
     const pending = snapshot.tasks.filter(v => v.task.rework);
     if (pending.length === 1) { view = pending[0]; action = "confirm_rework"; }
-  } else if (/^(同意|同意方案|审核通过|通过审核|可以|继续)$/u.test(normalized) && recommended.length === 0 && !snapshot.tasks.some(v => v.task.rework || (v.status === "completed" && !v.accepted))) {
+  } else if (/^(同意|同意方案|审核通过|通过审核|可以)$/u.test(normalized) && recommended.length === 0 && !snapshot.tasks.some(v => v.task.rework || (v.status === "completed" && !v.accepted))) {
     const pending = active.flatMap(v => v.todos.map(todo => ({ view: v, todo })));
     if (pending.length === 1 && pending[0]?.todo.actions.some(a => a.action === "approve")) {
       const { view: selected, todo } = pending[0];

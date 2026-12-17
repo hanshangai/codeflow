@@ -151,6 +151,36 @@ test("裸关键词未命中团队协作时仍回落普通发送", async () => {
   assert.deepEqual(pathsOf(calls), ["/api/orch/chat/natural", "/api/threads/send"]);
 });
 
+test("多个节点中断时保留输入并提示选择待办，不回落普通发送", async () => {
+  const view = pendingInputView();
+  const interrupted = { ...view.todos[0]!, actions: [{ action: "retry", label: "继续执行", effect: "接续节点" }] } as ChatWorkflowView["todos"][number];
+  view.todos = [interrupted, { ...interrupted, nodeId: "review" }];
+  const store = setupStore({ recommendationEnabled: true, tasks: [view] });
+  const calls = installFetch(() => ({ ok: true, handled: false }));
+  await assert.rejects(store.sendMessage(createApiContext(), sendBody("继续")), /多个节点已中断/u);
+  assert.deepEqual(pathsOf(calls), ["/api/orch/chat/natural"]);
+});
+
+test("快照尚未加载且输入框处于澄清模式时，继续仍交给服务端辨认", async () => {
+  const store = setupStore(null);
+  const calls = installFetch(() => ({ ok: false, code: "CHAT_WORKFLOW_RECOVERY_AMBIGUOUS", message: "有多个节点已中断，请点击对应节点的「继续执行」" }));
+  await assert.rejects(store.sendMessage(createApiContext(), {
+    ...sendBody("继续"), superAgent: { phase: "clarify", workflowId: "workflow", workflowName: "团队协作" },
+  }), /多个节点已中断/u);
+  assert.deepEqual(pathsOf(calls), ["/api/orch/chat/natural"]);
+});
+
+test("入队前只识别无附件的继续指令，其他文本仍交给普通消息队列", async () => {
+  const store = setupStore(null);
+  const calls = installFetch(() => ({ ok: true, handled: false }));
+  const ctx = createApiContext();
+  assert.equal(await store.trySubmitChatWorkflowIntent(ctx, sendBody("补充：需求约束"), true), false);
+  assert.equal(await store.trySubmitChatWorkflowIntent(ctx, { ...sendBody("继续"), images: ["data:image/png;base64,YQ=="] }, true), false);
+  assert.deepEqual(calls, []);
+  assert.equal(await store.trySubmitChatWorkflowIntent(ctx, sendBody("继续。"), true), false);
+  assert.deepEqual(pathsOf(calls), ["/api/orch/chat/natural"]);
+});
+
 test("显式前缀被服务端判定未处理时抛错，不静默退回聊天", async () => {
   const store = setupStore({ recommendationEnabled: true, tasks: [] });
   const calls = installFetch(() => ({ ok: true, handled: false }));

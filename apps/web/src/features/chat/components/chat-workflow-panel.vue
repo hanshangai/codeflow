@@ -290,14 +290,15 @@ function stageItems(view: ChatWorkflowView) {
   const stages = roleDetailsByTask.value.get(view.task.id)?.stages ?? view.stages;
   return stages.map((stage, index) => {
     const tone = stageToneOf(stage);
-    const statusText = nodeStatusLabel(stage.status);
+    const interrupted = view.todos.some(todo => todo.nodeId === stage.nodeId && isRecoveryTodo(todo));
+    const statusText = interrupted ? "已中断" : nodeStatusLabel(stage.status);
     const previous = stages[index - 1];
     const branchIndex = typeof stage.parallelBranchIndex === "number" ? stage.parallelBranchIndex : null;
     return {
       ...stage,
       tone,
       // 未到达的节点不转圈，避免整列一起转。
-      spinning: tone === "running" || tone === "attention",
+      spinning: !interrupted && (tone === "running" || tone === "attention"),
       statusText,
       // 耗时与状态同行内联，节点高度不变。
       statusLine: [statusText, activeDurationText(stage)].filter(Boolean).join(" · "),
@@ -554,6 +555,16 @@ async function action(view: ChatWorkflowView, actionName: ChatWorkflowActionInpu
   }
   finally { if (scope === generation) busy.value = false; }
 }
+/** 中断待办是主会话中唯一展示节点重试动作的位置。 */
+function isRecoveryTodo(todo: ChatWorkflowTodo): boolean {
+  return todo.actions.some(a => a.action === "retry");
+}
+
+/** 角色详情与主会话使用同一待办文案。 */
+function todoStatusLabel(todo: ChatWorkflowTodo): string {
+  return isRecoveryTodo(todo) ? "已中断" : statusLabels[todo.status];
+}
+
 /** 识别主会话中语义固定的内置提交授权，其他分支继续使用通用待办。 */
 function isDeliveryAuthorization(view: ChatWorkflowView, todo: ChatWorkflowTodo): boolean {
   return Boolean(props.compact) && view.task.workflow.kind === "builtin" && todo.nodeId === "delivery-authorization"
@@ -654,7 +665,7 @@ async function prepareRework() {
         <a-select v-if="roleStages.length > 1" :value="roleStage.nodeId" aria-label="执行节点"
           :options="roleStages.map(stage => ({ value: stage.nodeId, label: stage.label }))" @update:value="selectedRoleNodeId = String($event)" />
         <strong v-else>{{ roleStage.label }}</strong>
-        <a-tag :bordered="false" :color="({ running: 'processing', attention: 'warning', failed: 'error', done: 'success' } as Record<string, string>)[roleStage.tone]">{{ roleTodo ? statusLabels[roleTodo.status] : roleStage.statusText }}</a-tag>
+        <a-tag :bordered="false" :color="({ running: 'processing', attention: 'warning', failed: 'error', done: 'success' } as Record<string, string>)[roleStage.tone]">{{ roleTodo ? todoStatusLabel(roleTodo) : roleStage.statusText }}</a-tag>
       </div>
       <div v-if="roleStage.attempt || activeDurationText(roleStage)" class="role-run__meta">
         <span v-if="roleStage.attempt">第 {{ roleStage.attempt.number }} 轮</span>
@@ -752,7 +763,7 @@ async function prepareRework() {
             <span>是否授权本地 Git 提交？</span>
           </div>
           <template v-else>
-            <strong>{{ todo.label }} · {{ statusLabels[todo.status] }}</strong>
+            <strong>{{ todo.label }} · {{ todoStatusLabel(todo) }}</strong>
             <p>{{ todo.question }}</p>
           </template>
           <MarkdownContent v-if="todo.summary" class="chat-workflow__todo-summary" :text="todo.summary" />
@@ -760,6 +771,11 @@ async function prepareRework() {
             <p class="chat-workflow__todo-hint">请在下方会话框输入补充说明并发送</p>
             <div class="chat-workflow__actions"><a-button :disabled="readOnly || busy" @click="startRework(view)" data-analytics-event="chat_workflow_panel_start_rework"><RotateCcw :size="14" />提出修改</a-button></div>
           </template>
+          <div v-else-if="isRecoveryTodo(todo)" class="chat-workflow__actions">
+            <a-button type="primary" :disabled="readOnly || busy || replyRunning"
+              @click="action(view, 'feedback', { nodeId: todo.nodeId, nodeVersion: todo.version, feedbackAction: 'retry' })"
+              data-analytics-event="chat_workflow_panel_action_feedback">继续执行</a-button>
+          </div>
           <template v-else>
             <template v-if="isDeliveryAuthorization(view, todo)">
               <a-radio-group v-model:value="branches[todoKey(view, todo)]" class="chat-workflow__delivery-options"

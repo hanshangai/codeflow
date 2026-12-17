@@ -81,12 +81,12 @@ function fixture(t: TestContext, kind: "empty" | "role" | "parallel" | "successo
   return { root, a, b, db, engine, instance, node, sessions, sends: () => sends,
     setSend(value: typeof send) { send = value; }, setRelease(value: typeof release) { release = value; }, setEmit(value: typeof emit) { emit = value; },
     /** 持久记录确定的待启动或运行中 Attempt，不注入 engine owner。 */
-    stage(status: "running" | "waiting-start" | "waiting-approval" = "running", fence = false) {
+    stage(status: "running" | "waiting-start" | "waiting-approval" = "running", fence = false, engine: "claude" | "codex" = "codex") {
       const threadId = "thread-lifecycle", turnId = "turn-lifecycle";
-      db.threads.create({ id: threadId, workspaceId, engine: "codex", title: "恢复", threadType: "orchestration" });
+      db.threads.create({ id: threadId, workspaceId, engine, title: "恢复", threadType: "orchestration" });
       const attempt = db.orchNodeAttempts.begin({ instanceId: instance.id, nodeId: node.id });
       db.orchNodeAttempts.bindExecution(attempt.id, threadId, turnId);
-      db.turns.insertStarted({ workspaceId, threadId, engine: "codex", turnId, startedAt: 1, startEventSeq: null }); active = turnId;
+      db.turns.insertStarted({ workspaceId, threadId, engine, turnId, startedAt: 1, startEventSeq: null }); active = turnId;
       const latest = db.orchInstances.get(instance.id)!;
       latest.nodeStates.start!.status = "completed";
       latest.nodeStates[node.id] = { ...latest.nodeStates[node.id]!, status, threadId, attemptId: attempt.id, attemptNo: 1, ...(fence ? { preserveBinding: true, providerThreadId: "provider-lifecycle" } : {}) };
@@ -256,6 +256,42 @@ test("orchestration workspace lifecycle unknown reflection failure preserves ori
   f.sessions.interrupt = async () => { throw business; };
   await assert.rejects(f.engine.cancelAndWait(f.instance.id), error => contains(error, business) && contains(error, diagnostic));
   assert.equal(getters, 0);
+});
+
+test("重启中断的角色通过原会话接续，并保留已完成的上游", async t => {
+  const f = fixture(t);
+  const staged = f.stage("running", false, "claude");
+  // 模拟启动收口已提交的中断事件：旧引擎连接已消失。
+  await f.sessions.interrupt();
+  f.db.conversationEvents.appendEnvelope({ schema: 1, seq: 1, ts: 2, workspaceId: f.instance.workspaceId,
+    threadId: staged.threadId, engine: "claude", type: "turn.error", payload: {
+      turnId: staged.turnId, error: "应用已重启", code: "client_restarted", recoveryReason: "client_restart_discard", terminationKind: "transient_cleanup",
+    } });
+  f.db.turns.setEnded(staged.turnId, { status: "error", endedAt: 2, endEventSeq: 1 });
+  await f.engine.recover(f.instance.id);
+  const waiting = f.db.orchInstances.get(f.instance.id)!;
+  assert.equal(waiting.nodeStates.role?.status, "waiting-feedback");
+  assert.equal(waiting.nodeStates.role?.errorCode, "client_restarted");
+  assert.equal(f.sends(), 0);
+
+  const dispatched: Array<{ threadId: string; text: string }> = [];
+  f.setSend(async (input, thread) => {
+    dispatched.push({ threadId: thread.threadId, text: input.userMessage ?? input.text });
+    const delivered = await input.executeHostTool({ toolId: "runtime.submitNodeResult", accessMode: "current", toolInput: {
+      answer: { mode: "text", text: "评审完成" }, control: { nextAction: "continue", reason: "已完成" },
+      review: { verdict: "pass", summary: "满足要求", blockingIssues: [] }, acceptanceChecks: null, humanInput: null, rework: null,
+    } });
+    assert.equal(delivered.ok, true);
+    return { responseText: "评审完成" };
+  });
+  await f.engine.submitFeedback(f.instance.id, f.node.id, "resume_with_input");
+  await f.engine.waitForInFlightWork();
+  assert.equal(dispatched.length, 1);
+  assert.equal(dispatched[0]?.threadId, staged.threadId);
+  assert.match(dispatched[0]?.text ?? "", /上一轮因异常终止或人工停止中断/u);
+  const completed = f.db.orchInstances.get(f.instance.id)!;
+  assert.equal(completed.nodeStates.start?.status, "completed");
+  assert.equal(completed.nodeStates.role?.status, "completed");
 });
 
 test("orchestration workspace lifecycle recovered exact turn logs trusted W and writer failure prevents later recovery event", async t => {
