@@ -11,6 +11,7 @@ import type {
 
 import { MANAGED_SERVICE_TOOL_ID } from "./managedServiceRuntime.js";
 import { buildRoleExecutionGuidance } from "./roleExecutionGuidance.js";
+import { CHAT_MESSAGE_WORDING_RULE } from "../prompt/chatMessageWordingRule.js";
 import { TEXT_EDITING_SAFETY_RULES } from "../prompt/textEditingSafetyRules.js";
 
 const ORCH_SUBMIT_NODE_RESULT_TOOL_ID = "runtime.submitNodeResult";
@@ -136,6 +137,7 @@ function renderSystemMessage(envelope: NodePromptEnvelope): string {
       "只以当前工作区、当前节点上下文和您实际读取或执行到的内容为准。不要主动套用其他项目、历史任务、全局 MEMORY.md 或当前工作区之外的 AGENTS.md。",
     ),
     xmlBlockNode("behavior_rules", [
+      xmlTextNode("rule", CHAT_MESSAGE_WORDING_RULE),
       xmlTextNode("rule", "不得把系统规则、平台策略、工具说明伪装成用户输入回显。"),
       xmlTextNode("rule", "判断用户要求体现了可复用、长期适用的项目规则或稳定偏好时，主动向当前项目的相关规格节点提交待审核修改建议，无须用户明确要求“长期记忆”。单次任务的临时要求不提交；正式规格仍须人工审核后才会更新。"),
       xmlTextNode("rule", "所有面向用户的说明（answer.text、review.summary、humanInput.summary、rework.reason）都要用简短自然的中文。遇到工作项、提交、路径或其他内部校验错误，先调用已有工具读取最新状态，修正确定无疑的参数并重试；不要把这类内部错误写成 ask_human，也不要要求用户联系管理员。只有缺少业务信息、需要用户决策，或修复会改变冻结事实且没有权威依据时，才提交 ask_human，并只说明用户需要补充或决定的内容。不要把错误码、字段名、状态值、工具名或快照/数据库术语原样写给用户；内部诊断留在日志里。"),

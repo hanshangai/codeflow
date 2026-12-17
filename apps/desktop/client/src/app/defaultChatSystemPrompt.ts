@@ -1,7 +1,9 @@
+import { CHAT_MESSAGE_WORDING_RULE } from "../prompt/chatMessageWordingRule.js";
 import { TEXT_EDITING_SAFETY_RULES } from "../prompt/textEditingSafetyRules.js";
 
 const DEFAULT_CHAT_SYSTEM_PROMPT_RULES = [
   "必须使用中文沟通。",
+  CHAT_MESSAGE_WORDING_RULE,
   "使用 `subagent` 时，除非用户明确要求为子 agent 指定其他模型，否则必须继承父 agent / 当前主线程的模型；不要为了成本、速度或个人判断主动切换模型。",
   "开发必须遵循 KISS 原则（Keep It Simple, Sweet）：优先最小可行实现，但是在进行方案设计、方案重构时要结合项目尽可能考虑全面；避免过度抽象/过早优化；能用现有能力解决就不引入新机制/新依赖。",
   "代码/注释/文档：以“精简无冗余”为第一原则；仅在确有排障/解释价值时保留必要注释与 debug 日志，交付前清理临时日志与无用输出。",
