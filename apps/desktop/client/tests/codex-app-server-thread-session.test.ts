@@ -445,6 +445,29 @@ test("Codex 历史本地模型在断连后继续恢复且不覆盖 provider 模�
   assert.equal(requests[0]?.method, "thread/resume");
   assert.equal(Object.hasOwn(requests[0]?.params as object, "model"), false);
   const config = (requests[0]?.params as { config: Record<string, unknown> }).config;
+  // 历史窗口值不再决定档位：32000 低于扩展档阈值，按标准档 500000 下发。
+  assert.equal(config.model_context_window, 500000);
+  assert.equal(config.model_auto_compact_token_limit, 400000);
+  assert.equal(session.hasActiveTurn(), false);
+});
+
+test("Codex 压缩按显式扩展档上下文窗口下发模型参数", async (t) => {
+  setupCompactCatalog(t);
+  catalog.pauseEngineModelCatalogDispatchForReconnect("disconnect");
+  const reachedSetup = new Error("reached provider setup");
+  const requests: Array<{ method: string; params: unknown }> = [];
+  const session = createHistoricalCompactSession(async (method, params) => {
+    requests.push({ method, params });
+    throw reachedSetup;
+  });
+  await assert.rejects(session.compactThread({
+    turnId: "turn-history-local-extended" as TurnId,
+    catalogModel: "gpt-6.1-sol",
+    contextWindow: 1000000,
+    autoCompactPct: 80,
+  }, { conversation() {}, raw() {} }), (error) => error === reachedSetup);
+  assert.equal(requests.length, 1);
+  const config = (requests[0]?.params as { config: Record<string, unknown> }).config;
   assert.equal(config.model_context_window, 1000000);
   assert.equal(config.model_auto_compact_token_limit, 800000);
   assert.equal(session.hasActiveTurn(), false);

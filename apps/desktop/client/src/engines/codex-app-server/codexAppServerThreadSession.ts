@@ -2560,7 +2560,7 @@ export class CodexAppServerThreadSession implements ThreadEngineSession {
     }
   }
 
-  /** 以可信历史模型校验 compact 租约，并按当前目录最大窗口压缩。 */
+  /** 以可信历史模型校验 compact 租约，并按当前上下文窗口档位压缩。 */
   private async compactThreadAfterStartRegistration(
     input: CompactThreadInput,
     emitters: ThreadEventEmitters,
