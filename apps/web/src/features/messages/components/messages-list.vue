@@ -43,6 +43,8 @@ type Props = {
   threadId?: ThreadId;
   apiContext?: ApiRequestContext;
   processCacheEpoch?: number;
+  /** 主会话可提高助手正文的折叠门槛。 */
+  relaxedAssistantFolding?: boolean;
   /** 已完成的 turnId 集合：用于控制“回滚”按钮仅对 completed turn 生效。 */
   completedTurnIds?: Record<string, true>;
   /** 操作中：禁用回滚等写操作按钮。 */
@@ -222,6 +224,7 @@ function getAssistantRenderNodes(groupKey: string): AssistantRenderNode[] {
           <MessageItem
             v-if="!group.actor.workflowReport || group.item.streamState === 'completed' || !$slots['role-progress']"
             :item="group.item"
+            :relaxed-assistant-folding="props.relaxedAssistantFolding"
             :engine="engine"
             :workspace-id="props.workspaceId ?? null"
             :busy="props.busy"
@@ -245,6 +248,7 @@ function getAssistantRenderNodes(groupKey: string): AssistantRenderNode[] {
             <template v-if="node.kind === 'item' && node.item.kind === 'message'">
               <MessageItem
                 :item="props.assistantAction?.itemId === node.item.id ? { ...node.item, text: props.assistantAction.summary } : node.item"
+                :relaxed-assistant-folding="props.relaxedAssistantFolding"
                 :engine="engine"
                 :workspace-id="props.workspaceId ?? null"
                 :busy="props.busy"

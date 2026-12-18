@@ -217,11 +217,9 @@ test("过程块折叠时只渲染摘要，展开后才渲染条目", () => {
 
 
 test("长 Markdown 消息按实际渲染高度进入折叠模式", () => {
-  assert.match(longMarkdownContentSource, /const COLLAPSED_HEIGHT = 360;/u);
-  assert.match(longMarkdownContentSource, /measureContent\.value\.scrollHeight > COLLAPSED_HEIGHT/u);
+  assert.match(longMarkdownContentSource, /measureContent\.value\.scrollHeight > props\.collapsedHeight/u);
   assert.match(longMarkdownContentSource, /new ResizeObserver\(updateLongState\)/u);
   assert.match(longMarkdownContentSource, /resizeObserver\.observe\(measureContent\.value\)/u);
-  assert.match(longMarkdownContentSource, /max-height: 360px/u);
   assert.match(longMarkdownContentSource, /mask-image: linear-gradient/u);
   assert.match(messageItemSource, /item\.role === 'user'[\s\S]*?<LongMarkdownContent/u);
   assert.doesNotMatch(roleConversationSource, /foldable.*item\.role === 'assistant'/u);

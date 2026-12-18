@@ -175,7 +175,7 @@ async function setupNodeDetailReads(page: Page, failInstanceOnce = false) {
 
 test.beforeEach(async ({ request }) => { await request.post("http://127.0.0.1:39290/api/test/reset"); });
 
-test("切换 Super Agent 及加载团队时输入区位置保持稳定", async ({ page }) => {
+test("加载 Super Agent 团队不影响输入区布局，角色详情保留原折叠高度", async ({ page }) => {
   const snapshot = createSnapshot();
   snapshot.recommendationEnabled = false;
   const view = snapshot.tasks[0]!;
@@ -184,6 +184,15 @@ test("切换 Super Agent 及加载团队时输入区位置保持稳定", async (
   view.status = "completed";
   const workflow = { ...view.task.workflow, nodes: [{ ...view.task.workflow.nodes[0]!, roleId: "developer" }] };
   view.task.workflow = workflow;
+  const attempt = { id: "folding-attempt", number: 1, startedAt: 2, threadId: "folding-role-thread" as never, turnIds: ["folding-role-turn"] };
+  view.stages[0] = { ...view.stages[0]!, status: "completed", attempt };
+  await page.route("**/api/threads/presentation", route => {
+    if (route.request().postDataJSON().threadId !== attempt.threadId) return route.fallback();
+    return route.fulfill({ json: { ok: true, presentation: { version: 2, items: [{
+      id: "folding-role-reply", kind: "message", role: "assistant", turnId: "folding-role-turn", phase: "final_answer",
+      text: ["## 角色执行结果", ...Array.from({ length: 32 }, (_, index) => `第 ${index + 1} 项已验证。`)].join("\n\n"),
+    }] } } });
+  });
   const workflowRead = createReadGate();
   await page.route("**/api/orch/workflows?**", async route => {
     if (new URL(route.request().url()).searchParams.get("purpose") !== "execution") return route.fallback();
@@ -222,6 +231,13 @@ test("切换 Super Agent 及加载团队时输入区位置保持稳定", async (
   await expect(runDrawer).toBeVisible();
   await runDrawer.getByRole("button", { name: "Close", exact: true }).click();
   await expect(runDrawer).toBeHidden();
+  await float.getByRole("button").nth(1).click();
+  const roleConversation = page.locator(".role-run .role-conversation");
+  await expect(roleConversation.locator("#message-content-folding-role-reply")).toHaveCSS("max-height", "360px");
+  await roleConversation.getByRole("button", { name: "展开完整内容" }).click();
+  await expect(roleConversation.locator("#message-content-folding-role-reply")).toHaveCSS("max-height", "none");
+  await page.locator(".ant-drawer-content").filter({ has: roleConversation }).getByRole("button", { name: "Close", exact: true }).click();
+  await expect(roleConversation).toBeHidden();
   await toggle.click();
   await expect(toggle).toHaveAttribute("aria-pressed", "false");
   await expect(toolbarSuper).toHaveCount(0);
@@ -545,14 +561,18 @@ test("workflow artifact preview renders the parsed file instead of raw contentJs
   await expect(page.locator(".chat-workflow__preview-modal")).toBeHidden();
 });
 
-test("窄会话中的短验收清单按实际展示高度折叠", async ({ page }) => {
+test("带标题、短代码块和列表的 AI 回复默认完整显示", async ({ page }) => {
   const snapshot = createSnapshot();
   snapshot.recommendationEnabled = false;
-  const markdown = Array.from({ length: 11 }, (_, index) =>
-    `- **AC-${String(index + 1).padStart(2, "0")}**：系统应校验用户提交的完整输入内容，并在不满足约束时返回清晰且可操作的错误说明。`,
-  ).join("\n");
-  expect(markdown.length).toBeLessThan(1200);
-  expect(markdown.split("\n").length).toBeLessThan(24);
+  const markdown = [
+    "已在首页加入核心特性列表。",
+    "## 新增内容",
+    "```text\n核心特性：\n• 团队协作        • 知识管理\n• 效率度量        • 专家配置\n• 开源开放\n```",
+    "## 实现",
+    "- 更新首页介绍。\n  - 添加标题和列表。",
+    "## 验证",
+    "- 已检查桌面显示。\n- 已检查窄窗口换行。",
+  ].join("\n\n");
   await page.route("**/api/threads/load", route => {
     const { threadId } = route.request().postDataJSON() as { threadId: string };
     const ts = Date.now();
@@ -562,10 +582,12 @@ test("窄会话中的短验收清单按实际展示高度折叠", async ({ page 
     ], thread: { ...scope, id: threadId, title: "验收清单", sessionId: null, threadType: "chat", createdAt: ts, updatedAt: ts } } });
   });
   await setup(page, snapshot, false);
-  await page.setViewportSize({ width: 390, height: 844 });
   const content = page.locator("#message-content-short-tall-answer");
-  await expect(content).toHaveClass(/message-long-content--collapsed/u);
-  await expect(page.getByRole("button", { name: "展开完整内容" })).toBeVisible();
+  const height = await content.locator(".message-long-content__measure").evaluate(element => element.scrollHeight);
+  expect(height).toBeGreaterThan(360);
+  expect(height).toBeLessThanOrEqual(640);
+  await expect(content).toHaveCSS("max-height", "none");
+  await expect(page.getByRole("button", { name: "展开完整内容" })).toHaveCount(0);
 });
 
 test("长 Markdown 消息折叠展开且代码、日志和表格不撑破会话宽度", async ({ page }) => {
@@ -573,7 +595,7 @@ test("长 Markdown 消息折叠展开且代码、日志和表格不撑破会话�
   snapshot.recommendationEnabled = false;
   const markdown = [
     "# 长验证报告",
-    ...Array.from({ length: 24 }, (_, index) => `第 ${index + 1} 行：验证步骤和结果说明。`),
+    ...Array.from({ length: 32 }, (_, index) => `第 ${index + 1} 行：验证步骤和结果说明。`),
     "```text",
     `LONG_LOG_${"x".repeat(260)}`,
     "```",
@@ -594,8 +616,9 @@ test("长 Markdown 消息折叠展开且代码、日志和表格不撑破会话�
   const content = page.locator(".message-long-content");
   const toggle = page.getByRole("button", { name: "展开完整内容" });
   await expect(content).toHaveCount(2);
-  await expect(content.nth(0)).toHaveClass(/message-long-content--collapsed/u);
-  await expect(content.nth(1)).toHaveClass(/message-long-content--collapsed/u);
+  await expect(content.nth(0)).toHaveCSS("max-height", "360px");
+  await expect(content.nth(1)).toHaveCSS("max-height", "640px");
+  await expect(content.nth(1)).toHaveCSS("mask-image", /32px/u);
   await expect(page.locator("#message-content-long-user-prompt")).toBeVisible();
   await expect(toggle).toHaveCount(2);
   const messages = page.locator(".chat-panel__messages");
@@ -631,7 +654,9 @@ test("主会话从角色消息查看返工结果、过程和成果", async ({ pa
       const itemId = `item_orch_report_attempt-${round}`;
       return { ...scope, seq: round, type: "item.agentMessage.completed", payload: {
         itemId, engineMessageId: itemId, revision: round + 1, phase: "final_answer",
-        text: round === 2 ? "## 最新结果\n\n已完成权限验证。" : "旧轮结果",
+        text: round === 2
+          ? ["## 最新结果", ...Array.from({ length: 32 }, (_, index) => `第 ${index + 1} 项权限验证通过。`)].join("\n\n")
+          : "旧轮结果",
         actor: { roleId: "role.dev", name: "技术专家", workflowReport: {
           instanceId: "instance-e2e", nodeId: "dev", nodeLabel: "研发实现", attemptId: `attempt-${round}`, attemptNo: round,
           ...(round === 2 ? { artifact } : {}),
@@ -666,12 +691,14 @@ test("主会话从角色消息查看返工结果、过程和成果", async ({ pa
   await expect(page.getByText("旧轮结果")).toHaveCount(0);
   await expect(report.getByText("第 2 轮")).toBeVisible();
   await expect(report.getByRole("heading", { name: "最新结果" })).toBeVisible();
+  await expect(report.locator("#message-content-item_orch_report_attempt-2")).toHaveCSS("max-height", "640px");
   expect(processReads).toBe(0);
   await report.getByText("执行过程", { exact: true }).click();
   const progressDetails = report.locator(".role-progress__details");
   await expect(progressDetails).toContainText("正在检查角色权限，第 1 项结果。");
   const expandProgress = progressDetails.getByRole("button", { name: "展开完整内容" });
   await expect(expandProgress).toBeVisible();
+  await expect(progressDetails.locator("#role-progress-node-note")).toHaveCSS("max-height", "360px");
   await expandProgress.click();
   await expect(progressDetails).toContainText("END_OF_ROLE_PROGRESS");
   await expect(report.getByText("节点输入提示")).toHaveCount(0);

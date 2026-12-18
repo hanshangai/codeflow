@@ -1804,6 +1804,7 @@ defineExpose({ locateMessage, prepareThreadSwitch });
               :api-context="ctx"
               :process-cache-epoch="processCacheEpoch"
               :items="displayItems"
+              relaxed-assistant-folding
               :assistant-action="superAgentStartAction"
               :engine="thread?.engine"
               :completed-turn-ids="effectiveAssistantMode ? undefined : completedTurnIds"
