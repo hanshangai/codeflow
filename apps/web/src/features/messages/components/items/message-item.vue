@@ -28,6 +28,8 @@ type Props = {
   item: ConversationMessage;
   engine?: EngineType;
   workspaceId?: WorkspaceId | null;
+  /** 使用主会话的正文折叠高度和渐隐。 */
+  relaxedAssistantFolding?: boolean;
   /** bare 模式：不渲染外层 .msg-row 和头像（由父级 assistant-group 统一提供）。 */
   bare?: boolean;
   /** 是否允许回滚到该条用户消息（仅 completed turn 可回滚）。 */
@@ -300,7 +302,12 @@ function formatMessageTime(ts: number | null | undefined, mode: "short" | "full"
         <span>{{ displayText }}</span><span class="msg__cursor">▍</span>
       </div>
       <template v-else-if="item.role === 'assistant'">
-        <LongMarkdownContent :content-id="`message-content-${String(item.id)}`" :text="item.text">
+        <LongMarkdownContent
+          :content-id="`message-content-${String(item.id)}`"
+          :text="item.text"
+          :collapsed-height="relaxedAssistantFolding ? 640 : undefined"
+          :fade-height="relaxedAssistantFolding ? 32 : undefined"
+        >
           <div v-if="showRaw" class="msg__content msg__content--raw">{{ item.text }}</div>
           <MarkdownContent
             v-else

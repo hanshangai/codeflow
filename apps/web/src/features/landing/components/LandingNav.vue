@@ -3,7 +3,6 @@ import { computed } from "vue";
 import { ArrowUpRight } from "lucide-vue-next";
 import { useRoute, useRouter } from "vue-router";
 import { useConfigStore } from "../../../store/config";
-import { useUiStore } from "../../../store/ui";
 import { useDesktopDownloadEntry } from "../../desktop/desktopDownloadEntry";
 import { SOURCE_REPOSITORY_URL } from "../landingLinks";
 
@@ -17,27 +16,15 @@ const emit = defineEmits<{
 const router = useRouter();
 const route = useRoute();
 const config = useConfigStore();
-const ui = useUiStore();
 const { download } = useDesktopDownloadEntry("landing_nav");
 
 const hasAccountSession = computed(() => config.authMode === "account" && config.hasActiveSession);
 /** Web 是辅助入口，账号状态只影响文案，登录流程由应用壳处理。 */
 const primaryActionLabel = computed(() => hasAccountSession.value ? "Web 工作台" : "Web 登录");
-const isHome = computed(() => ui.mainView === "landing");
 /** 公开内容页沿既有路由高亮，文章详情也归属最佳实践入口。 */
 const isBestPractices = computed(() => route.path === "/best-practices" || route.path.startsWith("/best-practices/"));
 const isUpgrade = computed(() => route.path === "/upgrade");
 const isDownload = computed(() => route.path === "/download");
-
-/** 首页导航只做站内滚动，不写入 URL hash；其他公开页返回首页顶部。 */
-const navLinks = [
-  { label: "产品能力", target: "product-capabilities" },
-];
-/** 首页滚到指定区块；其他公开页沿现有行为回到首页。 */
-function openSection(target: string): void {
-  if (!isHome.value) { void router.push("/"); return; }
-  document.getElementById(target)?.scrollIntoView({ block: "start" });
-}
 </script>
 
 <template>
@@ -52,15 +39,6 @@ function openSection(target: string): void {
       </button>
 
       <div class="landing-nav__links">
-        <a
-          v-for="link in navLinks"
-          :key="link.label"
-          class="landing-nav__link"
-          href="/"
-          @click.prevent="openSection(link.target)"
-        >
-          {{ link.label }}
-        </a>
         <RouterLink to="/best-practices" class="landing-nav__link" :class="{ 'landing-nav__link--active': isBestPractices }">最佳实践</RouterLink>
         <RouterLink to="/upgrade" class="landing-nav__link" :class="{ 'landing-nav__link--active': isUpgrade }">更新日志</RouterLink>
         <RouterLink to="/download" class="landing-nav__link" :class="{ 'landing-nav__link--active': isDownload }">软件下载</RouterLink>

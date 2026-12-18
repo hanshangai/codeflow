@@ -16,9 +16,9 @@
 2. 确认启动后，Super Agent 按团队协作模式调度专家完成实现、评审和测试，并在需要时让你确认。
 3. 在同一工作区查看改动、测试结果和交付记录，按验收条件检查结果。
 
-## AI团队调度架构
+## AI团队协作架构
 
-![四层 AI 团队调度架构，从 Super Agent、五位产研专家、协作资源到 Codex 和 Claude 执行引擎](apps/web/public/images/landing/ai-team-architecture.svg)
+![四层 AI 团队协作架构，从 Super Agent、五位产研专家、协作资源到 Codex 和 Claude 执行引擎](apps/web/public/images/landing/ai-team-architecture.svg)
 
 Super Agent 按团队协作模式分派任务。专家使用项目规格、技能、MCP 和工具，通过 Codex 或 Claude 引擎执行。可选模型取决于所用引擎、渠道和配置。
 

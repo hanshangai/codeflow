@@ -96,9 +96,9 @@ const emit = defineEmits<{
   (e: "send-key"): void;
   (e: "rotate-key"): void;
   (e: "save-avatar", payload: SaveAvatarPayload): void;
-  (e: "save-profile", payload: { fullName: string; phone: string; avatarUrl: string | null }): void;
+  (e: "save-profile", payload: { fullName: string; phone: string; avatarUrl: string | null; onSuccess?: () => void }): void;
   (e: "save-enterprise", payload: { name?: string; contactName?: string; contactEmail?: string; contactPhone?: string }): void;
-  (e: "change-password", payload: { oldPassword: string; newPassword: string; confirmPassword: string }): void;
+  (e: "change-password", payload: { oldPassword: string; newPassword: string; confirmPassword: string; onSuccess?: () => void }): void;
   (e: "logout"): void;
   (e: "cancel-account", payload: CancelMyAccountRequestBody): void;
   (e: "respond-enterprise-invitation", payload: { invitationId: string; action: "accept" | "decline" }): void;
@@ -199,6 +199,8 @@ const passwordForm = reactive({
 });
 
 const avatarModalOpen = ref(false);
+const profileModalOpen = ref(false);
+const passwordModalOpen = ref(false);
 const myInvitationsOpen = ref(false);
 const avatarInput = ref<HTMLInputElement | null>(null);
 const avatarDraftUrl = ref<string | null>(null);
@@ -518,10 +520,10 @@ watch(
     enterpriseTokenBalanceError.value = "";
     syncProfileForm(props.summary ?? null);
     syncEnterpriseProfileForm(props.summary ?? null);
-    passwordForm.oldPassword = "";
-    passwordForm.newPassword = "";
-    passwordForm.confirmPassword = "";
+    resetPasswordForm();
     avatarModalOpen.value = false;
+    profileModalOpen.value = false;
+    passwordModalOpen.value = false;
     myInvitationsOpen.value = false;
     avatarDraftUrl.value = null;
     if (avatarInput.value) avatarInput.value.value = "";
@@ -630,11 +632,51 @@ async function handleAvatarChange(event: Event) {
   }
 }
 
+/** 清空密码草稿，关闭或提交成功后避免残留。 */
+function resetPasswordForm(): void {
+  passwordForm.oldPassword = "";
+  passwordForm.newPassword = "";
+  passwordForm.confirmPassword = "";
+}
+
+/** 打开资料编辑弹框前按当前账号资料重置草稿。 */
+function openProfileEditModal(): void {
+  if (profileBusy.value) return;
+  syncProfileForm(props.summary ?? null);
+  profileModalOpen.value = true;
+}
+
+/** 取消资料编辑时丢弃未保存草稿，避免影响昵称显示。 */
+function closeProfileEditModal(): void {
+  if (props.savingProfile) return;
+  profileModalOpen.value = false;
+  syncProfileForm(props.summary ?? null);
+}
+
+/** 打开密码修改弹框并清空上次输入。 */
+function openPasswordModal(): void {
+  if (props.changingPassword) return;
+  resetPasswordForm();
+  passwordModalOpen.value = true;
+}
+
+/** 关闭密码修改弹框，提交进行中禁止关闭。 */
+function closePasswordModal(): void {
+  if (props.changingPassword) return;
+  passwordModalOpen.value = false;
+  resetPasswordForm();
+}
+
 function submitPasswordChange() {
+  if (!passwordForm.oldPassword || !passwordForm.newPassword || !passwordForm.confirmPassword) return;
   emit("change-password", {
     oldPassword: passwordForm.oldPassword,
     newPassword: passwordForm.newPassword,
     confirmPassword: passwordForm.confirmPassword,
+    onSuccess: () => {
+      passwordModalOpen.value = false;
+      resetPasswordForm();
+    },
   });
 }
 
@@ -670,10 +712,14 @@ function submitAccountCancellation() {
 }
 
 function saveProfile() {
+  if (!profileForm.fullName.trim() || !profileForm.phone.trim() || !profileDirty.value) return;
   emit("save-profile", {
     fullName: profileForm.fullName.trim(),
     phone: profileForm.phone.trim(),
     avatarUrl: profileForm.avatarUrl ?? null,
+    onSuccess: () => {
+      profileModalOpen.value = false;
+    },
   });
 }
 
@@ -838,76 +884,33 @@ function saveEnterpriseProfile(): void {
 
           <div class="account-drawer__account-page">
             <div class="account-drawer__account-grid">
-              <section class="account-drawer__panel">
+              <section class="account-drawer__panel account-drawer__panel--wide">
                   <header class="account-drawer__panel-head">
                     <div>
                       <strong>个人资料</strong>
                     </div>
                   </header>
 
-                  <a-form layout="vertical" class="account-drawer__profile-form" autocomplete="off">
-                    <a-form-item label="登录邮箱">
-                      <a-input :value="summary.email" disabled />
-                    </a-form-item>
-                    <a-form-item label="姓名">
-                      <a-input
-                        v-model:value="profileForm.fullName"
-                        name="codeflow-account-profile-full-name"
-                        autocomplete="new-password"
-                        placeholder="请输入姓名"
-                      />
-                    </a-form-item>
-                    <a-form-item label="手机号">
-                      <a-input
-                        v-model:value="profileForm.phone"
-                        name="codeflow-account-profile-phone"
-                        autocomplete="off"
-                        placeholder="请输入手机号"
-                      />
-                    </a-form-item>
-                  </a-form>
-
-                  <div class="account-drawer__profile-actions">
-                    <a-button
-                      type="primary"
-                      block
-                      :loading="savingProfile"
-                      :disabled="!profileForm.fullName.trim() || !profileForm.phone.trim() || !profileDirty"
-                      @click="saveProfile"
-                     data-analytics-event="account_drawer_save_profile">
-                      保存
-                    </a-button>
-                  </div>
-                </section>
-
-                <section ref="passwordSectionRef" class="account-drawer__panel">
-                  <header class="account-drawer__panel-head">
-                    <div>
-                      <strong>修改密码</strong>
+                  <div class="account-drawer__profile-content">
+                    <div class="account-drawer__summary-list">
+                      <div class="account-drawer__summary-row">
+                        <span>登录邮箱</span>
+                        <strong>{{ summary.email }}</strong>
+                      </div>
+                      <div class="account-drawer__summary-row">
+                        <span>姓名</span>
+                        <strong>{{ summary.fullName || "-" }}</strong>
+                      </div>
+                      <div class="account-drawer__summary-row">
+                        <span>手机号</span>
+                        <strong>{{ summary.phone || "-" }}</strong>
+                      </div>
                     </div>
-                  </header>
-
-                  <a-form layout="vertical">
-                    <a-form-item label="旧密码">
-                      <a-input-password v-model:value="passwordForm.oldPassword" placeholder="请输入旧密码" />
-                    </a-form-item>
-                    <a-form-item label="新密码">
-                      <a-input-password v-model:value="passwordForm.newPassword" placeholder="至少 6 位" />
-                    </a-form-item>
-                    <a-form-item label="确认新密码">
-                      <a-input-password v-model:value="passwordForm.confirmPassword" placeholder="请再次输入新密码" />
-                    </a-form-item>
-                  </a-form>
-
-                  <a-button
-                    type="primary"
-                    block
-                    :loading="changingPassword"
-                    :disabled="!passwordForm.oldPassword || !passwordForm.newPassword || !passwordForm.confirmPassword"
-                    @click="submitPasswordChange"
-                   data-analytics-event="account_drawer_submit_password_change">
-                    确认修改密码
-                  </a-button>
+                    <div ref="passwordSectionRef" class="account-drawer__profile-buttons">
+                      <a-button size="small" :disabled="profileBusy" @click="openProfileEditModal" data-analytics-event="account_drawer_open_profile_modal">编辑资料</a-button>
+                      <a-button size="small" :loading="changingPassword" @click="openPasswordModal" data-analytics-event="account_drawer_open_password_modal">修改密码</a-button>
+                    </div>
+                  </div>
                 </section>
 
                 <section v-if="!config.isDesktop" class="account-drawer__panel account-drawer__key-panel">
@@ -1163,15 +1166,77 @@ function saveEnterpriseProfile(): void {
           />
         </div>
         <div class="account-drawer__avatar-copy">
-          <strong>{{ hasAvatarDraft ? "当前头像预览" : "未设置头像" }}</strong>
           <p>支持 JPG、PNG、WEBP、GIF，大小不超过 512KB。点击“完成”后会自动保存头像，无需再保存个人信息。</p>
           <div class="account-drawer__avatar-editor-actions">
             <a-button :disabled="profileBusy" @click="pickAvatar" data-analytics-event="account_drawer_pick_avatar">上传头像</a-button>
             <a-button v-if="hasAvatarDraft" danger :disabled="profileBusy" @click="clearAvatar" data-analytics-event="account_drawer_clear_avatar">清除头像</a-button>
           </div>
-          <span class="account-drawer__avatar-editor-hint">取消会放弃本次头像改动。</span>
         </div>
       </div>
+    </a-modal>
+
+    <a-modal
+      :open="profileModalOpen"
+      title="编辑个人资料"
+      ok-text="保存"
+      cancel-text="取消"
+      :confirm-loading="savingProfile"
+      :closable="!savingProfile"
+      :mask-closable="!savingProfile"
+      :keyboard="!savingProfile"
+      :cancel-button-props="{ disabled: savingProfile }"
+      :ok-button-props="{ disabled: savingProfile || !profileForm.fullName.trim() || !profileForm.phone.trim() || !profileDirty }"
+      @ok="saveProfile"
+      @cancel="closeProfileEditModal"
+    >
+      <a-form layout="vertical" autocomplete="off">
+        <a-form-item label="登录邮箱">
+          <a-input :value="summary?.email ?? ''" disabled />
+        </a-form-item>
+        <a-form-item label="姓名">
+          <a-input
+            v-model:value="profileForm.fullName"
+            name="codeflow-account-profile-full-name"
+            autocomplete="new-password"
+            placeholder="请输入姓名"
+          />
+        </a-form-item>
+        <a-form-item label="手机号">
+          <a-input
+            v-model:value="profileForm.phone"
+            name="codeflow-account-profile-phone"
+            autocomplete="off"
+            placeholder="请输入手机号"
+          />
+        </a-form-item>
+      </a-form>
+    </a-modal>
+
+    <a-modal
+      :open="passwordModalOpen"
+      title="修改密码"
+      ok-text="确认修改密码"
+      cancel-text="取消"
+      :confirm-loading="changingPassword"
+      :closable="!changingPassword"
+      :mask-closable="!changingPassword"
+      :keyboard="!changingPassword"
+      :cancel-button-props="{ disabled: changingPassword }"
+      :ok-button-props="{ disabled: changingPassword || !passwordForm.oldPassword || !passwordForm.newPassword || !passwordForm.confirmPassword }"
+      @ok="submitPasswordChange"
+      @cancel="closePasswordModal"
+    >
+      <a-form layout="vertical" autocomplete="off">
+        <a-form-item label="旧密码">
+          <a-input-password v-model:value="passwordForm.oldPassword" placeholder="请输入旧密码" autocomplete="current-password" />
+        </a-form-item>
+        <a-form-item label="新密码">
+          <a-input-password v-model:value="passwordForm.newPassword" placeholder="至少 6 位" autocomplete="new-password" />
+        </a-form-item>
+        <a-form-item label="确认新密码">
+          <a-input-password v-model:value="passwordForm.confirmPassword" placeholder="请再次输入新密码" autocomplete="new-password" />
+        </a-form-item>
+      </a-form>
     </a-modal>
   </a-drawer>
 </template>
@@ -1502,6 +1567,50 @@ function saveEnterpriseProfile(): void {
   font-size: 12px;
 }
 
+.account-drawer__panel--wide {
+  grid-column: 1 / -1;
+}
+
+.account-drawer__profile-content {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  min-width: 0;
+}
+
+.account-drawer__profile-buttons {
+  display: grid;
+  gap: 8px;
+  justify-items: end;
+  flex: 0 0 auto;
+}
+
+.account-drawer__summary-list {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px 18px;
+}
+
+.account-drawer__summary-row {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.account-drawer__summary-row span {
+  color: var(--app-muted);
+  font-size: 12px;
+}
+
+.account-drawer__summary-row strong {
+  color: var(--app-text);
+  font-size: 14px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
 /* 表单沿用 antd 默认 24px 行距会显著撑高抽屉，统一收紧到 14px。 */
 .account-drawer :deep(.ant-form-item) {
   margin-bottom: 14px;
@@ -1567,12 +1676,6 @@ function saveEnterpriseProfile(): void {
   min-width: 0;
 }
 
-.account-drawer__avatar-copy strong {
-  color: var(--app-text);
-  font-size: 15px;
-  overflow-wrap: anywhere;
-}
-
 .account-drawer__avatar-copy p {
   margin: 0;
   color: var(--app-muted);
@@ -1592,13 +1695,6 @@ function saveEnterpriseProfile(): void {
 .account-drawer__avatar-editor-actions :deep(.ant-btn) {
   flex: 0 1 auto;
   min-width: 0;
-}
-
-.account-drawer__avatar-editor-hint {
-  color: var(--app-muted);
-  font-size: 12px;
-  line-height: 1.6;
-  overflow-wrap: anywhere;
 }
 
 .account-drawer__profile-actions {
@@ -1946,6 +2042,15 @@ function saveEnterpriseProfile(): void {
 
 @media (max-width: 520px) {
   .account-drawer__account-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .account-drawer__profile-content {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .account-drawer__summary-list {
     grid-template-columns: 1fr;
   }
 }

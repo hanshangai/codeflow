@@ -2,13 +2,11 @@
 // 电脑官网：研发效率展示与桌面下载；手机沿既有路由进入 H5。
 import { onMounted } from "vue";
 import { SOURCE_REPOSITORY_URL } from "../landingLinks";
-import { useDesktopDownloadEntry } from "../../desktop/desktopDownloadEntry";
 import LandingNav from "./LandingNav.vue";
 import LandingRecords from "./LandingRecords.vue";
 import LandingFloatingQr from "./LandingFloatingQr.vue";
 import HeroSection from "./sections/HeroSection.vue";
 import TaskDemoSection from "./sections/TaskDemoSection.vue";
-import CoreFeaturesSection from "./sections/CoreFeaturesSection.vue";
 import ProductivitySection from "./sections/ProductivitySection.vue";
 import CostSection from "./sections/CostSection.vue";
 import SecuritySection from "./sections/SecuritySection.vue";
@@ -19,13 +17,6 @@ const emit = defineEmits<{
   (e: "open-settings"): void;
   (e: "enter-app"): void;
 }>();
-
-const { download } = useDesktopDownloadEntry("homepage");
-
-/** 官网主操作按用户系统直达对应安装包；未提供的平台进入下载页说明。 */
-function handlePrimary() {
-  void download();
-}
 
 /** 首页不保留锚点：清理旧地址中的 hash，刷新后保持顶部。 */
 onMounted(() => {
@@ -39,12 +30,8 @@ onMounted(() => {
     <LandingNav @open-settings="emit('open-settings')" @enter-app="emit('enter-app')" />
 
     <section class="landing__section landing__section--hero">
-      <HeroSection @primary="handlePrimary" />
+      <HeroSection />
     </section>
-
-    <div class="landing__section">
-      <CoreFeaturesSection />
-    </div>
 
     <div class="landing__section">
       <TaskDemoSection />
@@ -179,11 +166,7 @@ onMounted(() => {
 :deep(.btn--lg) { min-height: 54px; padding: 0 28px; font-size: 15px; }
 
 @media (max-width: 1100px) {
-  :deep(#product-capabilities) { scroll-margin-top: 200px; }
   :deep(.panel) { padding: 28px 24px; }
-}
-@media (max-width: 767px) {
-  :deep(#product-capabilities) { scroll-margin-top: 24px; }
 }
 @media (max-width: 720px) {
   .landing__section { width: min(100%, calc(100% - 28px)); }

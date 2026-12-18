@@ -72,11 +72,8 @@ test("桌面入口使用配置 Server，网页入口保持页面同源", async (
 
 test("landing entry points use the platform-aware download helper", () => {
   const nav = readFileSync(new URL("../src/features/landing/components/LandingNav.vue", import.meta.url), "utf8");
-  const page = readFileSync(new URL("../src/features/landing/components/landing-page.vue", import.meta.url), "utf8");
   assert.match(nav, /useDesktopDownloadEntry\("landing_nav"\)/u);
   assert.match(nav, /@click\.prevent="download"/u);
-  assert.match(page, /useDesktopDownloadEntry\("homepage"\)/u);
-  assert.match(page, /void download\(\)/u);
 });
 
 test("打包壳下载入口不使用 codeflow:// 地址，回落到站点下载页", () => {
