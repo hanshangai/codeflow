@@ -433,7 +433,8 @@ export type DesktopApiResponseMessage = {
 };
 
 /** 本机推送承载已提交 canonical、队列/提醒脏标记；raw 由 Inspector 分页读取。 */
-export type DesktopEvent = Extract<ServerToWebMessage, { t: "conversation.event" | "conversation.changed" | "thread.queue.changed" | "orchestration.event" | "engineKeys.changed" | "reminders.changed" }>;
+export type DesktopEvent = Extract<ServerToWebMessage, { t: "conversation.event" | "conversation.changed" | "thread.queue.changed" | "orchestration.event" | "engineKeys.changed" | "reminders.changed" }>
+  | { t: "relayPricing.changed" };
 
 export type DesktopEventMessage = {
   t: "desktop.event";

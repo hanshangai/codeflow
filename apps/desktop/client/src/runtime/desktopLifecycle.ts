@@ -431,10 +431,12 @@ export function createDesktopLifecycle(channel: DesktopChannel, requestId: strin
   return {
     /** 所有任务入口读取同一可逆更新围栏，不自行持有暂停状态。 */
     isTaskAdmissionPaused(): boolean { return taskAdmissionPaused; },
+    /** 宿主已就绪且仍连接时才允许发布业务事件。 */
+    isPublishingEvents(): boolean { return publishingEvents && channel.connected !== false; },
     /** 发布已提交事实；过程正文在桥发送前替换为合并版本通知。 */
     publishEvent(event: DesktopEvent): void {
       if (!publishingEvents || channel.connected === false) throw new Error("DESKTOP_EVENT_NOT_READY");
-      if (event?.t === "engineKeys.changed") {
+      if (event?.t === "engineKeys.changed" || event?.t === "relayPricing.changed") {
         if (Object.keys(event).some(key => key !== "t")) throw new Error("DESKTOP_EVENT_INVALID");
       } else if (event?.t === "reminders.changed") {
         if (typeof event.workspaceId !== "string" || !event.workspaceId.trim()

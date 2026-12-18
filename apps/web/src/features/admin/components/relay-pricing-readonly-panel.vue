@@ -1,27 +1,33 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { onBeforeUnmount, onMounted, ref } from "vue";
 import { ENGINE_MODEL_PROVIDERS, type EngineModelProviderId, type RelayModelPriceView } from "@codeflowai/shared";
 import { getPublicRelayPricingCurrent } from "../../../api/relay-pricing";
 import { createApiResultError, isApiResultError, isCancelledRequestError } from "../../../api/request";
 import { useApiContext } from "../../../composables/useApiContext";
+import { getDesktopBridge, subscribeDesktopEvents } from "../../../services/desktop";
 import { createBrowserUuid } from "../../../utils/browserUuid";
 
 const { ctx } = useApiContext();
 const rows = ref<RelayModelPriceView[]>([]);
 const loading = ref(false);
 const errorText = ref("");
+let loadRequest = 0;
+let unsubscribePricing: (() => void) | null = null;
 
-/** 刷新前清除旧价；失败持久展示并抛给 Vue 边界，下一次刷新可重试。 */
+/** 刷新前清除旧价；失败持久展示并抛给 Vue 边界，下一次刷新可重试；只接收最新一次请求结果。 */
 async function load(): Promise<void> {
   const requestId = createBrowserUuid();
+  const request = ++loadRequest;
   loading.value = true;
   rows.value = [];
   errorText.value = "";
   try {
     const result = await getPublicRelayPricingCurrent(ctx.value);
+    if (request !== loadRequest) return;
     if (!result.ok) throw createApiResultError(result);
     rows.value = result.rows;
   } catch (error) {
+    if (request !== loadRequest) return;
     // 请求取消不展示为业务错误。
     if (isCancelledRequestError(error)) return;
     errorText.value = error instanceof Error ? error.message : String(error);
@@ -35,7 +41,7 @@ async function load(): Promise<void> {
     });
     // 失败已由面板 alert 展示，不再向全局抛出未处理拒绝。
   } finally {
-    loading.value = false;
+    if (request === loadRequest) loading.value = false;
   }
 }
 
@@ -44,7 +50,22 @@ function providerLabel(value: unknown): string {
   return ENGINE_MODEL_PROVIDERS[String(value ?? "") as EngineModelProviderId]?.providerLabel ?? "待补齐";
 }
 
-onMounted(async () => { await load(); });
+/** 桌面端订阅 Client 转发价格目录变化事件；浏览器没有桌面桥时只保留首屏加载。 */
+onMounted(async () => {
+  const bridge = getDesktopBridge();
+  if (typeof bridge?.onEvent === "function") {
+    unsubscribePricing = subscribeDesktopEvents(event => {
+      if (event.t === "relayPricing.changed") void load();
+    });
+  }
+  await load();
+});
+
+onBeforeUnmount(() => {
+  loadRequest++;
+  unsubscribePricing?.();
+  unsubscribePricing = null;
+});
 </script>
 
 <template>

@@ -1623,10 +1623,14 @@ async function main(options?: { apiKeyOverride?: unknown }) {
     sessionIdleCleanup: config.sessionIdleCleanup,
   });
   let relayPricingCatalog: RelayPricingCatalogSnapshot | null = null;
-  /** 单调应用 Server 价格目录，拒绝旧消息回退或同版本内容冲突。 */
+  /** 单调应用 Server 价格目录，拒绝旧消息回退或同版本内容冲突；变化时通知桌面 Web 重读价目表。 */
   const applyRelayPricingCatalog = (value: unknown): void => {
     const next = requireRelayPricingCatalogSnapshot(value);
-    relayPricingCatalog = selectLatestRelayPricingCatalogSnapshot(relayPricingCatalog, next);
+    const previous = relayPricingCatalog;
+    relayPricingCatalog = selectLatestRelayPricingCatalogSnapshot(previous, next);
+    if (relayPricingCatalog !== previous && desktopLifecycle?.isPublishingEvents()) {
+      desktopLifecycle.publishEvent({ t: "relayPricing.changed" });
+    }
   };
   /** 投递已持久化的编排事件，独立 Client 的传输失败保留实例定位。 */
   const emitOrchestrationToServer: NonNullable<ApiHandlerContext["emitOrchestration"]> = (workspaceId, event) => {

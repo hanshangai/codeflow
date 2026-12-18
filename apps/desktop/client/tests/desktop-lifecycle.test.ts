@@ -369,6 +369,16 @@ test("desktop lifecycle forwards key changes without credential fields", async (
   assert.throws(() => lifecycle.publishEvent({ t: "engineKeys.changed", rawKey: "forbidden" } as any), /DESKTOP_EVENT_INVALID/u);
 });
 
+test("desktop lifecycle forwards relay pricing changes without payload fields", async () => {
+  const channel = createChannel(), sent: unknown[] = [];
+  channel.send = (message, callback) => { sent.push(message); callback(null); };
+  const lifecycle = createDesktopLifecycle(channel, "pricing-event", { abortStartup: () => assert.fail("unexpected abort") });
+  await lifecycle.ready(() => {}, healthy);
+  lifecycle.publishEvent({ t: "relayPricing.changed" });
+  assert.deepEqual(sent[1], { t: "desktop.event", requestId: "pricing-event", event: { t: "relayPricing.changed" } });
+  assert.throws(() => lifecycle.publishEvent({ t: "relayPricing.changed", catalog: {} } as any), /DESKTOP_EVENT_INVALID/u);
+});
+
 for (const ordinaryQuit of [undefined, true] as const) {
   test(`desktop IPC shutdown validates the owner and handles ${ordinaryQuit ? "ordinary quit" : "ordered shutdown"} once`, async () => {
     const channel = createChannel();

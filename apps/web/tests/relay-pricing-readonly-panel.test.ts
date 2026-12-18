@@ -33,8 +33,22 @@ async function until(predicate: () => boolean, diagnostics?: () => unknown): Pro
 }
 
 /** 测试只替换账号上下文和 Antd 展示外壳，SFC、公共 API、requestJson 和 HTTP 均使用真实实现。 */
-async function fixture(t: TestContext, initialStatus = 200) {
+async function fixture(t: TestContext, initialStatus = 200, withDesktopBridge = false) {
   let status = initialStatus, model = "model-before";
+  let desktopEvent: ((event: unknown) => void) | null = null;
+  let desktopUnsubscribed = 0;
+  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  if (withDesktopBridge) {
+    Object.defineProperty(globalThis, "window", { configurable: true, value: { codeflowDesktop: {
+      request: async () => { throw new Error("unexpected desktop request"); },
+      getState: async () => ({}),
+      onEvent: (listener: (event: unknown) => void) => { desktopEvent = listener; return () => { desktopUnsubscribed++; }; },
+    } } });
+    t.after(() => {
+      if (previousWindow) Object.defineProperty(globalThis, "window", previousWindow);
+      else Reflect.deleteProperty(globalThis, "window");
+    });
+  }
   const requests: Array<{ path: string; authorization: string | undefined }> = [];
   const server = createServer((req, res) => {
     requests.push({ path: req.url!, authorization: req.headers.authorization });
@@ -105,7 +119,8 @@ async function fixture(t: TestContext, initialStatus = 200) {
   app.mount(root); t.after(() => app.unmount());
   /** 组件没有重试按钮；重新创建 app 复用 onMounted 重试。 */
   const refresh = () => { app.unmount(); root.children.splice(0); app = createApp(); app.mount(root); };
-  return { root, errors, logs, requests, refresh, setStatus: (next: number) => { status = next; }, setModel: (next: string) => { model = next; } };
+  return { root, errors, logs, requests, refresh, setStatus: (next: number) => { status = next; }, setModel: (next: string) => { model = next; },
+    emitDesktopEvent: (event: unknown) => desktopEvent?.(event), desktopUnsubscribed: () => desktopUnsubscribed };
 }
 
 test("匿名价格页通过公共HTTP接口读取，无Bearer且完整展示只读字段", async (t) => {
@@ -139,4 +154,21 @@ test("首次加载503显示失败提示并允许恢复重试", async (t) => {
   f.setStatus(200); f.refresh();
   await until(() => visibleText(f.root).includes("model-before"));
   assert.equal(f.errors.length, 0); assert.equal(f.requests.length, 2);
+});
+
+test("桌面价格目录更新事件触发重读最新价目表", async (t) => {
+  const f = await fixture(t, 200, true);
+  await until(() => visibleText(f.root).includes("model-before"), () => ({ requests: f.requests, text: visibleText(f.root), logs: f.logs }));
+  assert.equal(f.requests.length, 1);
+  f.setModel("model-after");
+  f.emitDesktopEvent({ t: "relayPricing.changed" });
+  await until(() => visibleText(f.root).includes("model-after"), () => ({ requests: f.requests, text: visibleText(f.root), logs: f.logs }));
+  assert.equal(f.requests.length, 2);
+  assert.equal(f.errors.length, 0);
+  f.emitDesktopEvent({ t: "conversation.changed" });
+  await new Promise(done => setTimeout(done, 20));
+  assert.equal(f.requests.length, 2);
+  f.refresh();
+  await until(() => visibleText(f.root).includes("model-after"));
+  assert.ok(f.desktopUnsubscribed() >= 1, "卸载时应取消桌面事件订阅");
 });
