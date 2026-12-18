@@ -940,10 +940,6 @@ export function useAppShell() {
 
       const snapshot = presence.captureActiveWorkspaceSnapshot(workspaceId, Date.now());
       const degraded = snapshot.state !== "online";
-      let sharedDegraded = degraded;
-      if (degraded) chat.markWorkspacePresenceDegraded({ key: scopeKey });
-      else chat.markWorkspacePresenceReady({ key: scopeKey });
-      startAuxiliaryRefresh(workspaceId);
 
       const sharedWorkspaceId = resolveSharedWorkspaceTopicId(workspaceId);
       if (sharedWorkspaceId) {
@@ -954,36 +950,33 @@ export function useAppShell() {
       } else {
         chat.markWorkspaceSubscribed();
       }
+      if (degraded) chat.markWorkspacePresenceDegraded({ key: scopeKey });
+      else chat.markWorkspacePresenceReady({ key: scopeKey });
+      startAuxiliaryRefresh(workspaceId);
       let selectedThreadId: ThreadId | null = null;
       if (!degraded) {
-        try {
-          const onlyRelatedToMe = resolveSharedThreadOnlyRelatedToMe(workspaceId);
-          if (onlyRelatedToMe != null) chat.threadListOnlyRelatedToMe = onlyRelatedToMe;
-          await chat.refreshThreads(ctx.value, workspaceId as WorkspaceId, { onlyRelatedToMe });
-          if (signal.aborted) throw createCancelledRequestError("scope-change");
+        const onlyRelatedToMe = resolveSharedThreadOnlyRelatedToMe(workspaceId);
+        if (onlyRelatedToMe != null) chat.threadListOnlyRelatedToMe = onlyRelatedToMe;
+        await chat.refreshThreads(ctx.value, workspaceId as WorkspaceId, { onlyRelatedToMe });
+        if (signal.aborted) throw createCancelledRequestError("scope-change");
 
-          const routeThreadId = resolveRouteThreadId();
-          selectedThreadId = await settleRequestedThreadSelection(
-            scopeKey,
-            workspaceId as WorkspaceId,
-            routeThreadId,
-            requestedThreadId,
-            signal,
-          );
-          if (selectedThreadId) {
-            if (!chat.loadedThreads[String(selectedThreadId)]) {
-              await chat.ensureThreadHydrated(ctx.value, {
-                workspaceId: workspaceId as WorkspaceId,
-                threadId: selectedThreadId,
-              });
-            }
-            chat.markVisibleThreadActivated({ key: scopeKey, threadId: selectedThreadId });
+        const routeThreadId = resolveRouteThreadId();
+        selectedThreadId = await settleRequestedThreadSelection(
+          scopeKey,
+          workspaceId as WorkspaceId,
+          routeThreadId,
+          requestedThreadId,
+          signal,
+        );
+        if (selectedThreadId) {
+          if (!chat.loadedThreads[String(selectedThreadId)]) {
+            await chat.ensureThreadHydrated(ctx.value, {
+              workspaceId: workspaceId as WorkspaceId,
+              threadId: selectedThreadId,
+            });
           }
-        } catch (error) {
-          if (isCancelledRequestError(error)) throw error;
-          console.warn("[AppShell] shared workspace thread hydration failed:", error);
-          sharedDegraded = true;
-          chat.markWorkspacePresenceDegraded({ key: scopeKey });
+          if (signal.aborted) throw createCancelledRequestError("scope-change");
+          chat.markVisibleThreadActivated({ key: scopeKey, threadId: selectedThreadId });
         }
       }
       if (!signal.aborted) {
@@ -996,7 +989,7 @@ export function useAppShell() {
       chat.completeWorkspaceActivation({
         key: scopeKey,
         threadId: selectedThreadId,
-        degraded: sharedDegraded,
+        degraded,
       });
       return;
     }
@@ -1590,6 +1583,7 @@ export function useAppShell() {
         }
       }).catch((error) => {
         if (isCancelledRequestError(error)) return;
+        const clientOffline = isWorkspaceClientOfflineError(error);
         const failure = error as { code?: string; details?: { requestId?: string; serverRequestId?: string } } | null;
         console.error("[appShell.workspace_activation_failed]", {
           code: failure?.code ?? "WORKSPACE_ACTIVATION_FAILED",
@@ -1605,13 +1599,14 @@ export function useAppShell() {
             error_code_group: "activation_failed",
           });
         }
+        if (clientOffline) chat.markWorkspacePresenceDegraded({ key: scopeKey });
         chat.completeWorkspaceActivation({
           key: scopeKey,
           threadId: chat.workspaceActivation.threadId,
           degraded: true,
         });
         // Client 离线已由 presence 降级态展示；自动激活链路不重复弹 toast。
-        if (isWorkspaceClientOfflineError(error)) return;
+        if (clientOffline) return;
         if (handleWorkspacePersistenceFailure(error, { workspaceId: config.workspaceId, operation: "workspace-activation" })) return;
         message.error(error instanceof Error ? error.message : String(error));
       }).finally(() => {
@@ -1649,21 +1644,20 @@ export function useAppShell() {
     },
   );
 
-  watch(
-    () => [presence.activeWorkspaceSnapshotReady, presence.activeWorkspaceClientState] as const,
-    ([ready, clientState]) => {
-      if (!ready || clientState !== "online" || !config.connected || !config.workspaceId) return;
-      if (chat.workspaceActivation.phase !== "settled" || !chat.workspaceActivation.degraded) return;
-      if (chat.workspaceActivation.key) {
-        chat.markWorkspacePresenceReady({ key: chat.workspaceActivation.key });
-      }
-      // Client 恢复在线不等于 Web 订阅已恢复：重连窗口内激活会在发出订阅前就退出（刷新工作区列表失败、
-      // 选择不稳定等），服务端该会话的 activeWorkspaceId 会一直是空。这里重跑一次激活把订阅补上，
-      // 否则页面继续用旧内容渲染，表现成「只有刷新页面才恢复正常」。
-      chat.requestWorkspaceHydration();
-      startAuxiliaryRefresh(config.workspaceId);
-    },
-  );
+  let pendingPresenceRecoveryWorkspaceId: string | null = null;
+  // 在线通知可能早于激活结束，保留到同一工作区的激活结算后再消费一次。
+  watch([
+    () => config.connected && !isPaymentVerificationRoute.value && presence.activeWorkspaceSnapshotReady
+      && presence.activeWorkspaceClientState === "online" ? config.workspaceId : null,
+    () => chat.workspaceActivation,
+  ], ([workspaceId, activation], [previousWorkspaceId]) => {
+    if (workspaceId !== previousWorkspaceId) pendingPresenceRecoveryWorkspaceId = workspaceId;
+    if (!workspaceId || pendingPresenceRecoveryWorkspaceId !== workspaceId
+      || activation.workspaceId !== workspaceId || activation.phase !== "settled") return;
+    pendingPresenceRecoveryWorkspaceId = null;
+    // 仅恢复在线状态导致的降级，明确的读取失败由原错误边界处理。
+    if (activation.presencePhase === "degraded") chat.requestWorkspaceHydration();
+  });
 
   watch(
     () => [currentWorkspaceReady.value, config.workspaceId, presence.isCurrentWorkspaceClientOnline, isPaymentVerificationRoute.value] as const,
@@ -1671,7 +1665,10 @@ export function useAppShell() {
       if (isPaymentRoute || !connected || !wid || !clientOnline) return;
       const previousClientOnline = prev?.[2] ?? null;
       if (previousClientOnline !== false) return;
-      if (chat.workspaceActivation.workspaceId === wid && chat.workspaceActivation.phase === "critical") return;
+      const activation = chat.workspaceActivation;
+      // 云端已连接时由上面的监听负责已确认的降级状态；本机可独立恢复。
+      if (activation.workspaceId === wid && (activation.phase === "critical"
+        || (config.connected && activation.degraded && presence.activeWorkspaceSnapshotReady))) return;
       startClientOnlineRecoveryRefresh(wid);
     },
   );

@@ -1,7 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import vm from "node:vm";
 import { createPinia, setActivePinia } from "pinia";
+import ts from "typescript";
+import { effectScope, nextTick, reactive, ref, watch } from "vue";
+import type { WorkspaceId } from "@codeflowai/shared";
 import { createWebSocketClient } from "../src/services/ws.ts";
 import { useConfigStore } from "../src/store/config.ts";
 import { useChatStore } from "../src/store/chat.ts";
@@ -26,11 +30,125 @@ test("订阅覆盖判定按共享 topic 与本地别名链分别比对", () => {
   assert.equal(workspaceSubscriptionMatchesSelection("shared:topic-1", "workspace-a"), false);
 });
 
-test("Client 恢复在线时重跑激活以补上工作区订阅", () => {
-  assert.match(
-    shellSource,
-    /workspaceActivation\.phase !== "settled" \|\| !chat\.workspaceActivation\.degraded\) return;[\s\S]*?chat\.requestWorkspaceHydration\(\);[\s\S]*?startAuxiliaryRefresh\(config\.workspaceId\);/u,
-  );
+/** 执行工作台的真实恢复监听；用可控的在线状态和真实会话 Store 验证调度顺序。 */
+function recoveryFixture(t: test.TestContext) {
+  setActivePinia(createPinia());
+  const chat = useChatStore();
+  const config = reactive({ workspaceId: "remote:project", connected: true });
+  const presence = reactive({ activeWorkspaceSnapshotReady: false, activeWorkspaceClientState: "unknown",
+    /** 使用和生产 Store 一致的在线判定。 */
+    get isCurrentWorkspaceClientOnline() { return this.activeWorkspaceClientState === "online"; } });
+  const refreshes: string[] = [];
+  const ast = ts.createSourceFile("shell.ts", shellSource, ts.ScriptTarget.Latest, true);
+  const shell = ast.statements.find((statement): statement is ts.FunctionDeclaration =>
+    ts.isFunctionDeclaration(statement) && statement.name?.text === "useAppShell");
+  assert.ok(shell?.body);
+  const watches = shell.body.statements.filter(statement => ts.isExpressionStatement(statement)
+    && ts.isCallExpression(statement.expression) && statement.expression.expression.getText(ast) === "watch"
+    && /chat\.requestWorkspaceHydration\(\)|startClientOnlineRecoveryRefresh\(wid\)/u.test(statement.getText(ast))
+    && /presence\.activeWorkspaceSnapshotReady|presence\.isCurrentWorkspaceClientOnline/u.test(statement.getText(ast)));
+  assert.equal(watches.length, 2);
+  const pending = shell.body.statements.find(statement => ts.isVariableStatement(statement)
+    && statement.declarationList.declarations.some(declaration => declaration.name.getText(ast) === "pendingPresenceRecoveryWorkspaceId"));
+  const scope = effectScope();
+  t.after(() => scope.stop());
+  scope.run(() => vm.runInNewContext(ts.transpile(
+    [pending?.getText(ast), ...watches.map(statement => statement.getText(ast))].join("\n"), { target: ts.ScriptTarget.ES2022 },
+  ), { watch, chat, config, presence, currentWorkspaceReady: ref(true), isPaymentVerificationRoute: ref(false),
+    startClientOnlineRecoveryRefresh: (workspaceId: string) => refreshes.push(workspaceId) }));
+
+  /** 模拟当前工作区开始新一轮激活。 */
+  function begin(key: string) {
+    chat.beginWorkspaceActivation({ key, workspaceId: config.workspaceId as WorkspaceId, threadId: null });
+  }
+
+  /** 提交已确认的在线状态，让两个恢复监听都接收到此次变化。 */
+  function online() {
+    presence.activeWorkspaceSnapshotReady = true;
+    presence.activeWorkspaceClientState = "online";
+    return nextTick();
+  }
+
+  return { chat, config, presence, refreshes, begin, online };
+}
+
+for (const onlineBeforeSettlement of [true, false]) {
+  test(`远端启动跳过首次列表后补跑激活一次，在线先于结算=${onlineBeforeSettlement}`, async t => {
+    const h = recoveryFixture(t);
+    h.begin("initial");
+    h.chat.markWorkspacePresenceDegraded({ key: "initial" });
+    if (onlineBeforeSettlement) {
+      await h.online();
+      assert.equal(h.chat.workspaceHydrationRequestTick, 0, "在途激活仍由原任务收口");
+    }
+    h.chat.completeWorkspaceActivation({ key: "initial", threadId: null, degraded: true });
+    if (!onlineBeforeSettlement) await h.online();
+    await nextTick();
+    assert.equal(h.chat.workspaceHydrationRequestTick, 1);
+    assert.deepEqual(h.refreshes, [], "补激活负责会话列表，常规在线恢复不重复读取");
+    h.begin("retry");
+    h.chat.completeWorkspaceActivation({ key: "retry", threadId: null, degraded: true });
+    await h.online();
+    assert.equal(h.chat.workspaceHydrationRequestTick, 1, "持续在线时不重试同一次通知");
+  });
+}
+
+test("首次激活已成功时，即使返回空列表也不补跑", async t => {
+  const h = recoveryFixture(t);
+  h.begin("initial");
+  await h.online();
+  h.chat.completeWorkspaceActivation({ key: "initial", threadId: null, degraded: false });
+  await nextTick();
+  assert.equal(h.chat.threads.length, 0);
+  assert.equal(h.chat.workspaceHydrationRequestTick, 0);
+  assert.deepEqual(h.refreshes, []);
+});
+
+test("已完成首次激活的工作区重新在线时仍执行常规刷新", async t => {
+  const h = recoveryFixture(t);
+  h.begin("initial");
+  h.chat.completeWorkspaceActivation({ key: "initial", threadId: null, degraded: false });
+  await h.online();
+  assert.equal(h.chat.workspaceHydrationRequestTick, 0);
+  assert.deepEqual(h.refreshes, [h.config.workspaceId]);
+});
+
+for (const presenceConfirmed of [false, true]) {
+  test(`在线通知不重试明确的激活错误，在线确认=${presenceConfirmed}`, async t => {
+    const h = recoveryFixture(t);
+    h.begin("initial");
+    await h.online();
+    if (presenceConfirmed) h.chat.markWorkspacePresenceReady({ key: "initial" });
+    h.chat.completeWorkspaceActivation({ key: "initial", threadId: null, degraded: true });
+    await nextTick();
+    assert.equal(h.chat.workspaceHydrationRequestTick, 0);
+    assert.equal(h.chat.workspaceActivation.degraded, true);
+  });
+}
+
+test("云端断开时本机工作区恢复在线仍刷新会话", async t => {
+  const h = recoveryFixture(t);
+  h.config.connected = false;
+  h.config.workspaceId = "local:project";
+  h.begin("initial");
+  h.chat.markWorkspacePresenceDegraded({ key: "initial" });
+  h.chat.completeWorkspaceActivation({ key: "initial", threadId: null, degraded: true });
+  await h.online();
+  assert.equal(h.chat.workspaceHydrationRequestTick, 0);
+  assert.deepEqual(h.refreshes, [h.config.workspaceId]);
+});
+
+test("切换工作区后丢弃旧工作区尚未消费的在线通知", async t => {
+  const h = recoveryFixture(t);
+  h.begin("initial");
+  await h.online();
+  h.config.workspaceId = "remote:other";
+  h.presence.activeWorkspaceSnapshotReady = false;
+  h.presence.activeWorkspaceClientState = "unknown";
+  h.begin("other");
+  h.chat.completeWorkspaceActivation({ key: "other", threadId: null, degraded: true });
+  await nextTick();
+  assert.equal(h.chat.workspaceHydrationRequestTick, 0);
 });
 
 test("服务端报错与本地订阅失配同时成立时触发一次重新激活", () => {
