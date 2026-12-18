@@ -185,6 +185,24 @@ test("Claude 收口诊断关联后台任务快照、等待开关和关闭决定"
   assert.equal(decision?.fields.turnId, "stdout-turn");
 });
 
+for (const delivery of ["missing", "received", "late"] as const) test("Claude 只在托管工具结果实际送达后完成回合 " + delivery, async t => {
+  const { child, outcome } = await fixture(t, { monitorNativeBackgroundTasks: true });
+  const toolUse = { type: "tool_use", id: "managed-release", name: "mcp__codeflow__manageBackgroundService",
+    input: { action: "ensure", serviceId: "release" } };
+  const result = { type: "tool_result", tool_use_id: toolUse.id, content: JSON.stringify({ ok: true, output: { exitCode: 0 } }) };
+  const events: object[] = [{ type: "assistant", message: { id: "managed-message", content: [toolUse] } }];
+  const toolResultEvent = { type: "user", message: { content: [result] } };
+  if (delivery === "received") events.push(toolResultEvent);
+  const stdinClosed = new Promise<void>(resolve => child.stdin.once("finish", resolve));
+  const trailing = delivery === "late" ? JSON.stringify(toolResultEvent) + "\n" : "";
+  child.stdout.write(events.map(event => JSON.stringify(event)).join("\n") + "\n" + output(0) + trailing);
+  await stdinClosed;
+  child.close();
+  const completed = await outcome;
+  assert.equal(completed.ok, delivery === "received");
+  if (!completed.ok) assert.equal(completed.error.code, "MANAGED_TASK_RESULT_UNDELIVERED");
+});
+
 test("Claude 只在本回合所有原生后台命令终态后关闭输入", async t => {
   const diagnostics: Array<{ action: string; fields: Record<string, unknown> }> = [];
   t.mock.method(logger, "isDebugEnabled", () => true);

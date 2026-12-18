@@ -479,10 +479,13 @@ function setupSendInterruptRaceHarness(engine: "claude" | "codex" = "codex") {
 }
 
 const managedTaskScenarios = {
-  exit: "普通桌面会话在模型返回后等待任务，非零退出保留任务失败并完成回合",
-  "stop-one": "单个后台进程停止后保留进程状态并完成回合",
-  interrupt: "模型返回后停止本轮后台任务，确认退出并仅记录一次中断",
-  shutdown: "模型返回后退出 Client，停止本轮后台任务并保留中断",
+  success: "托管任务成功退出后在同一回合继续下一步",
+  parallel: "并发提交不得在上一条托管结果交付前启动下一步",
+  exit: "有限任务非零退出交付真实失败并使本轮失败",
+  flush: "有限任务终态持久化失败不给模型交付成功",
+  "stop-one": "单个后台进程停止后向原回合交付失败",
+  interrupt: "引擎等待工具结果时停止本轮后台任务并仅记录一次中断",
+  shutdown: "引擎等待工具结果时退出 Client，停止本轮后台任务并保留中断",
 } as const;
 
 for (const engineName of ["claude", "codex"] as const) for (const [action, description] of Object.entries(managedTaskScenarios)) test(
@@ -495,32 +498,65 @@ for (const engineName of ["claude", "codex"] as const) for (const [action, descr
   h.ctx.orchEngine = engine.forWorkspace(WORKSPACE_ID);
   h.ctx.localWorkspaceOnly = true;
   h.releasePrepare();
+  const flushFailure = Object.assign(new Error("process event flush failed"), { code: "TEST_PROCESS_EVENT_FLUSH_FAILED" });
+  let terminalFlushAttempted = false;
+  if (action === "flush") h.ctx.flushLocalEvents = async () => {
+    if (terminalFlushAttempted) return;
+    const terminal = h.db.conversationEvents.listByThread(THREAD_ID).some(event => event.type === "thread.process.changed"
+      && event.payload.serviceId === "local-job" && event.payload.status === "exited");
+    if (!terminal) return;
+    terminalFlushAttempted = true;
+    assert.deepEqual(taskActivity, [false, true], "终态持久化完成前不能恢复引擎超时");
+    throw flushFailure;
+  };
   let taskStarted!: () => void;
   const started = new Promise<void>(resolve => { taskStarted = resolve; });
   const taskActivity: boolean[] = [];
+  const send = h.ctx.send.bind(h.ctx);
+  h.ctx.send = message => {
+    const result = send(message);
+    if (message.t === "conversation.event" && message.event.type === "thread.process.changed"
+      && message.event.payload.serviceId === "local-job" && message.event.payload.status === "ready") taskStarted();
+    return result;
+  };
+  if (action === "interrupt") h.session.interrupt = async () => true;
   h.session.sendMessage = async input => {
     assert.ok(input.executeHostTool);
     assert.ok(input.subscribeManagedTaskActivity);
     input.subscribeManagedTaskActivity((running: boolean) => taskActivity.push(running));
     const descriptor = input.toolRegistry.tools.find((tool: { toolId: string }) => tool.toolId === "runtime.manageBackgroundService");
-    assert.match(descriptor?.usageGuidance ?? "", /自动监测直至退出/u);
+    assert.match(descriptor?.usageGuidance ?? "", /实际退出后返回结果/u);
+    assert.match(descriptor?.usageGuidance ?? "", /logFile/u);
     assert.match(input.developerMessage ?? "", /长耗时有限任务.*托管入口启动/u);
     assert.match(input.developerMessage ?? "", /标准输出和标准错误.*托管入口/u);
     assert.match(input.developerMessage ?? "", /未取得退出结果时.*验证尚未完成/u);
-    const result = await input.executeHostTool({ toolId: "runtime.manageBackgroundService", accessMode: "current", toolInput: {
+    const succeeded = action === "success" || action === "parallel";
+    const job = input.executeHostTool({ toolId: "runtime.manageBackgroundService", accessMode: "current", toolInput: {
       action: "ensure", serviceId: "local-job", command: process.execPath,
-      args: ["-e", "const fs=require('node:fs');setInterval(()=>{if(fs.existsSync('finish-job'))process.exit(4)},20);setTimeout(()=>process.exit(99),6000)"],
+      args: ["-e", "const fs=require('node:fs');setInterval(()=>{if(fs.existsSync('finish-job'))process.exit(Number(process.argv[1]))},20);setTimeout(()=>process.exit(99),6000)",
+        succeeded || action === "flush" ? "0" : "4"],
     } });
-    assert.equal(result.ok, true, JSON.stringify(result));
-    assert.deepEqual(taskActivity, [false, true]);
-    if (action === "stop-one") {
-      const stopped = await input.executeHostTool({ toolId: "runtime.manageBackgroundService", accessMode: "current", toolInput: {
-        action: "stop", serviceId: "local-job",
+    if (action === "parallel") {
+      const parallel = await input.executeHostTool({ toolId: "runtime.manageBackgroundService", accessMode: "current", toolInput: {
+        action: "ensure", serviceId: "too-early", command: process.execPath,
+        args: ["-e", "require('node:fs').writeFileSync('too-early', '')"],
       } });
-      assert.equal(stopped.ok, true, JSON.stringify(stopped));
+      assert.equal(parallel.ok, false);
+      assert.equal(parallel.code, "MANAGED_TASK_RESULT_PENDING");
     }
-    taskStarted();
-    return { responseText: "任务已启动" };
+    const result = await job;
+    assert.equal(result.ok, succeeded, JSON.stringify(result));
+    if (action === "exit") assert.equal(result.output.exitCode, 4);
+    if (action === "flush") assert.equal(result.code, "MANAGED_TURN_TASK_FAILED");
+    if (succeeded) {
+      assert.equal(result.output.exitCode, 0);
+      const next = await input.executeHostTool({ toolId: "runtime.manageBackgroundService", accessMode: "current", toolInput: {
+        action: "ensure", serviceId: "next-job", command: process.execPath,
+        args: ["-e", "require('node:fs').writeFileSync('next-job', '')"],
+      } });
+      assert.equal(next.ok, true, JSON.stringify(next));
+    }
+    return { responseText: "任务已退出" };
   };
   try {
     await handleApiRequest(h.ctx, { t: "api.req", id: "monitored-send", method: "threads.sendMessage",
@@ -528,10 +564,8 @@ for (const engineName of ["claude", "codex"] as const) for (const [action, descr
     assert.equal((h.sent.find(item => item.t === "api.res" && item.id === "monitored-send") as any)?.status, 200);
     await Promise.race([started, waitForOrdinaryTurnExecution(h.ctx.sessions, scope)]);
     await new Promise<void>(resolve => setImmediate(resolve));
-    if (action !== "stop-one") {
-      assert.equal(h.db.turns.get(TURN_ID)?.status, "started");
-      assert.equal(h.queueTerminals.length, 0);
-    }
+    assert.equal(h.db.turns.get(TURN_ID)?.status, "started");
+    assert.equal(h.queueTerminals.length, 0);
     if (action === "interrupt") {
       h.ctx.getActiveThreadTurn = () => h.db.turns.get(TURN_ID)?.status === "started"
         ? { turnId: TURN_ID, startedAt: Date.now(), source: "runtime" } : null;
@@ -540,26 +574,45 @@ for (const engineName of ["claude", "codex"] as const) for (const [action, descr
       assert.equal(engine.hasLiveManagedTurnTasks(THREAD_ID, TURN_ID, WORKSPACE_ID), false);
     } else if (action === "shutdown") {
       await engine.stopAllManagedTurnTasks();
-    } else if (action === "exit") {
+    } else if (action === "stop-one") {
+      assert.equal(await h.ctx.orchEngine.stopManagedServiceForThread(THREAD_ID, "local-job"), true);
+    } else if (action === "exit" || action === "success" || action === "parallel" || action === "flush") {
       fs.writeFileSync(path.join(workspacePath, "finish-job"), "", "utf8");
     }
-    await waitForOrdinaryTurnExecution(h.ctx.sessions, scope);
-    const service = h.ctx.orchEngine.listManagedServicesForThread(THREAD_ID, { threadId: THREAD_ID, visible: false })
-      .find(item => item.serviceId === "local-job");
-    assert.equal(service?.status, action === "exit" ? "exited" : "stopped");
-    if (action === "exit") assert.equal(service?.exitCode, 4);
     const interrupted = action === "interrupt" || action === "shutdown";
+    const failed = action === "exit" || action === "stop-one" || action === "flush";
+    const succeeded = action === "success" || action === "parallel";
+    const failureCode = action === "flush" ? flushFailure.code : "MANAGED_TURN_TASK_FAILED";
+    if (failed) await assert.rejects(waitForOrdinaryTurnExecution(h.ctx.sessions, scope), { code: failureCode });
+    else await waitForOrdinaryTurnExecution(h.ctx.sessions, scope);
+    if (action === "flush") {
+      assert.equal(terminalFlushAttempted, true);
+    } else {
+      const service = h.ctx.orchEngine.listManagedServicesForThread(THREAD_ID, { threadId: THREAD_ID, visible: false })
+        .find(item => item.serviceId === "local-job");
+      assert.equal(service?.status, action === "exit" || succeeded ? "exited" : "stopped");
+      if (action === "exit") assert.equal(service?.exitCode, 4);
+    }
+    if (succeeded) assert.equal(fs.existsSync(path.join(workspacePath, "next-job")), true);
+    if (action === "parallel") assert.equal(fs.existsSync(path.join(workspacePath, "too-early")), false);
     const events = h.db.conversationEvents.listByThread(THREAD_ID);
-    assert.deepEqual(taskActivity, [false, true, false]);
-    assert.equal(h.db.turns.get(TURN_ID)?.status, interrupted ? "error" : "completed");
-    assert.equal(events.filter(item => item.type === "turn.completed").length, interrupted ? 0 : 1);
+    assert.deepEqual(taskActivity, succeeded ? [false, true, false, true, false] : [false, true, false]);
+    assert.equal(h.db.turns.get(TURN_ID)?.status, succeeded ? "completed" : "error");
+    assert.equal(events.filter(item => item.type === "turn.completed").length, Number(succeeded));
     assert.deepEqual(events.filter(item => item.type === "turn.error").map(item => item.payload.code),
-      interrupted ? [MANUAL_TURN_INTERRUPT_CODE] : []);
+      interrupted ? [MANUAL_TURN_INTERRUPT_CODE] : failed ? [failureCode] : []);
     assert.equal(h.queueTerminals.length, 1);
-    assert.equal(h.queueTerminals[0]?.outcome, interrupted ? "error" : "completed");
+    assert.equal(h.queueTerminals[0]?.outcome, succeeded ? "completed" : "error");
   } finally {
-    await engine.disposeManagedServices();
-    h.cleanup();
+    try {
+      if (action === "flush" && terminalFlushAttempted) {
+        await assert.rejects(engine.disposeManagedServices(), error => error === flushFailure);
+      } else {
+        await engine.disposeManagedServices();
+      }
+    } finally {
+      h.cleanup();
+    }
   }
 });
 

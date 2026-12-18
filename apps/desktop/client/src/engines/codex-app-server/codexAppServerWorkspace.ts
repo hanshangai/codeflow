@@ -502,8 +502,15 @@ export class CodexAppServerWorkspace {
     this.notifyStarted(method, params);
   }
 
-  /** 发送 JSON-RPC response（用于 requestApproval/requestUserInput 等）。 */
-  async respond(id: unknown, result: unknown): Promise<void> {
+  /** 发送 JSON-RPC 回应，托管命令可等待当前 stdin 完成本帧写入。 */
+  async respond(id: unknown, result: unknown, options?: { expectedProcessGeneration: number }): Promise<void> {
+    if (options) {
+      if (!this.isCurrentProcessGeneration(options.expectedProcessGeneration)) {
+        throw createCodexAppServerError("codex_app_server_closed", "Codex tool response lost its process generation");
+      }
+      await new Promise<void>((resolve, reject) => this.respondStarted(id, result, error => error ? reject(error) : resolve()));
+      return;
+    }
     await this.ensureStarted();
     this.respondStarted(id, result);
   }
@@ -516,9 +523,9 @@ export class CodexAppServerWorkspace {
   }
 
   /** 在 ready 进程代直接回写 JSON-RPC response。 */
-  private respondStarted(id: unknown, result: unknown): void {
+  private respondStarted(id: unknown, result: unknown, onWritten?: (error?: Error | null) => void): void {
     this.opts.resumeStdout?.();
-    this.writeLine({ id, result });
+    this.writeLine({ id, result }, onWritten);
   }
 
   /** 注册某 codex threadId 的消息处理器；旧注销句柄不得删除后注册的处理器。 */
@@ -953,7 +960,7 @@ export class CodexAppServerWorkspace {
   }
 
   /** 记录 RPC 发送元数据，沿原写入口发出一帧。 */
-  private writeLine(value: unknown): void {
+  private writeLine(value: unknown, onWritten?: (error?: Error | null) => void): void {
     if (this.terminationFailure) throw this.terminationFailure;
     const child = this.child;
     if (!child || this.termination || this.releaseRequested || this.faultedChildren.has(child)) {
@@ -965,7 +972,7 @@ export class CodexAppServerWorkspace {
     const line = `${JSON.stringify(value)}\n`;
     logEngineInteraction("codex", this.opts.workspaceId, "stdin.write", () =>
       this.protocolFields(value as CodexAppServerMessage, Buffer.byteLength(line), child, this.processGeneration));
-    child.stdin.write(line);
+    child.stdin.write(line, onWritten);
   }
 
   /** 只提取 RPC 路由标识和信封类型，不读参数或结果正文。 */

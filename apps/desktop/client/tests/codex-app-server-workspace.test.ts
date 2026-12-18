@@ -269,7 +269,7 @@ test("Windows taskkill helper error 后无 exit/close 时有界失败", async ()
 });
 
 type FakeChild = {
-  stdin: { write: (line: string) => boolean };
+  stdin: { write: (line: string, onWritten?: (error?: Error | null) => void) => boolean };
   pid: number;
   exitCode: number | null;
   signalCode: NodeJS.Signals | null;
@@ -283,8 +283,9 @@ type FakeChild = {
 function createFakeChild(): FakeChild {
   const child: FakeChild = {
     stdin: {
-      write(line: string) {
+      write(line: string, onWritten?: (error?: Error | null) => void) {
         child.written.push(line);
+        onWritten?.();
         return true;
       },
     },
@@ -302,6 +303,33 @@ function createFakeChild(): FakeChild {
   };
   return child;
 }
+
+for (const writeFails of [false, true]) test("Codex 托管工具回执等待实际 stdin 写入 " + writeFails, async () => {
+  const { workspace, child } = createWorkspaceFixture();
+  const writing = Promise.withResolvers<(error?: Error | null) => void>();
+  child.stdin.write = (line, onWritten) => {
+    assert.equal((JSON.parse(line) as { id: number }).id, 7);
+    assert.ok(onWritten);
+    writing.resolve(onWritten);
+    return false;
+  };
+  let settled = false;
+  const response = workspace.respond(7, { success: true }, { expectedProcessGeneration: 1 }).finally(() => { settled = true; });
+  const writeError = new Error("managed tool response pipe closed");
+  const result = writeFails ? assert.rejects(response, error => error === writeError) : response;
+  const done = await writing.promise;
+  assert.equal(settled, false);
+  done(writeFails ? writeError : undefined);
+  await result;
+  assert.equal(settled, true);
+});
+
+test("Codex 拒绝把原进程的工具回执写入替代进程", async () => {
+  const { workspace, child } = createWorkspaceFixture();
+  (workspace as any).processGeneration = 2;
+  await assert.rejects(workspace.respond(7, {}, { expectedProcessGeneration: 1 }), { code: "codex_app_server_closed" });
+  assert.deepEqual(child.written, []);
+});
 
 /** 创建绕过真实 spawn 的 workspace 测试夹具。 */
 function createWorkspaceFixture(resolveCodexRuntimeConfig?: () => { baseUrl?: string | null } | null) {

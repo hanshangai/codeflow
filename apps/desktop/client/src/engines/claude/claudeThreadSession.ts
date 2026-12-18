@@ -49,6 +49,7 @@ import {
 import {
   createClaudePlatformToolBridge,
   isClaudePlatformToolName,
+  MANAGED_SERVICE_MCP_TOOL_NAME,
   type ClaudePlatformToolBridge,
 } from "./claudePlatformTools.js";
 import { maybeExtractSessionId, safeJson, type ClaudeCliEvent } from "./claudeJson.js";
@@ -544,6 +545,7 @@ export class ClaudeThreadSession implements ThreadEngineSession {
       toolRegistry: input.toolRegistry,
       executeHostTool: input.executeHostTool,
       accessMode,
+      monitorManagedTasks: input.monitorNativeBackgroundTasks,
       onFatalError: (error) => {
         platformToolFatalError = error;
         const active = this.active;
@@ -732,6 +734,8 @@ export class ClaudeThreadSession implements ThreadEngineSession {
     let stdoutRevision = 0;
     let childTerminated = false;
     let requiredSkillFailure: ClaudeRequiredSkillError | null = null;
+    const pendingManagedToolResults = new Set<string>();
+    let managedToolDeliveryFailure: Error | undefined;
     const providerSlashState: {
       finalResult: Exclude<ClaudeProviderSlashFinalResult, { kind: "pending" }> | null;
     } = { finalResult: null };
@@ -845,6 +849,18 @@ export class ClaudeThreadSession implements ThreadEngineSession {
       const buffered: ConversationEventInput[] = [];
       const emittedTypes = new Set<string>();
       const bufferedEmit: ConversationEmitFn = (event) => {
+        if (input.monitorNativeBackgroundTasks) {
+          if (event.type === "item.tool.started"
+            && isClaudePlatformToolName(event.payload.toolName ?? "", [MANAGED_SERVICE_MCP_TOOL_NAME])) {
+            pendingManagedToolResults.add(String(event.payload.itemId));
+          } else if (event.type === "item.tool.completed" && pendingManagedToolResults.has(String(event.payload.itemId))) {
+            const output = event.payload.output;
+            const result = typeof output === "string" ? safeJson(output) : output;
+            if (result && typeof result === "object" && "ok" in result && typeof result.ok === "boolean") {
+              pendingManagedToolResults.delete(String(event.payload.itemId));
+            }
+          }
+        }
         if (input.monitorNativeBackgroundTasks && (event.type === "item.tool.started" || event.type === "item.tool.inputUpdated")
           && event.payload.toolName?.toLowerCase() === "bash") {
           const toolInput = event.payload.input as Record<string, unknown> | null | undefined;
@@ -1239,6 +1255,10 @@ export class ClaudeThreadSession implements ThreadEngineSession {
         if (newRootResult) {
           rootResultAt = performance.now();
           successfulRootResult = (rawEvent as any)?.subtype === "success" && (rawEvent as any)?.is_error === false;
+          // 原生通知回合可能先返回结果，根结果才有权确认本轮已经结束。
+          if (successfulRootResult && pendingManagedToolResults.size && (rawEvent as any)?.origin?.kind !== "task-notification") {
+            managedToolDeliveryFailure ??= withErrorCode(new Error("Claude 提前结束，但管理进程的结果尚未交付。"), "MANAGED_TASK_RESULT_UNDELIVERED");
+          }
         }
         const lifecycle = activeTurn.stdinLifecycle;
         this.tool.claudeResultReceived = !lifecycle.hasPendingWork;
@@ -1559,6 +1579,7 @@ export class ClaudeThreadSession implements ThreadEngineSession {
     const canPublishResult = (): boolean => successfulRootResult && !facts.closed && !childTerminated && runToken === this.lifecycleToken
       && !activeTurn.killReason && !activeTurn.failed && !boundary.cancellation && activeTurn.sessionIdentityConfirmed
       && !state.errorFromEvent && !requiredSkillFailure && (!requiredSkillGate.requiredNames.length || requiredSkillGate.confirmed)
+      && pendingManagedToolResults.size === 0 && !managedToolDeliveryFailure
       && !stdinLifecycle.hasPendingWork && !stdinLifecycle.failedMonitoredShell && pendingInteractiveCount() === 0
       && (!providerSlash || providerSlashState.finalResult?.kind === "success");
     try {
@@ -1629,6 +1650,8 @@ export class ClaudeThreadSession implements ThreadEngineSession {
       postExitError = platformToolFatalError;
     } else if (activeTurn.manualInterruptRequested) {
       postExitError = activeTurn.manualInterruptError ?? createClaudeManualInterruptError();
+    } else if (managedToolDeliveryFailure) {
+      postExitError = managedToolDeliveryFailure;
     } else if (requiredSkillFailure) {
       postExitError = requiredSkillFailure;
     } else if (!exit) {
@@ -1656,6 +1679,8 @@ export class ClaudeThreadSession implements ThreadEngineSession {
       } else {
         postExitError = new Error(msg);
       }
+    } else if (pendingManagedToolResults.size) {
+      postExitError = withErrorCode(new Error("Claude 已退出，但引擎尚未收到管理进程的结果。"), "MANAGED_TASK_RESULT_UNDELIVERED");
     } else if (stdinLifecycle.pendingMonitoredShells) {
       postExitError = withErrorCode(new Error("Claude 已退出，但后台命令尚未报告终态。"), "CLAUDE_BACKGROUND_TASK_UNCONFIRMED");
     } else if (stdinLifecycle.failedMonitoredShell) {
@@ -1822,6 +1847,7 @@ export class ClaudeThreadSession implements ThreadEngineSession {
   /** 撤销准备期派发；显式重试重新核验原进程树，确认后才释放 owner。 */
   private async interruptStartingTurn(boundary: ClaudeSendBoundary, options?: ThreadInterruptOptions): Promise<boolean> {
     boundary.cancellation ??= createClaudeManualInterruptError();
+    boundary.platformToolBridge?.setExecutionEnabled(false);
     if (boundary.stopFailed && (!boundary.facts?.closed || process.platform === "win32")) {
       boundary.stopping = null;
       boundary.stopFailed = false;
@@ -1901,6 +1927,7 @@ export class ClaudeThreadSession implements ThreadEngineSession {
     active.manualInterruptRequested = true;
     active.manualInterruptError ??= createClaudeManualInterruptError();
     boundary.cancellation ??= active.manualInterruptError;
+    boundary.platformToolBridge?.setExecutionEnabled(false);
     active.killReason = active.killReason ?? reason;
     active.stopTimeouts();
     if (boundary.stopFailed && (!boundary.facts.closed || process.platform === "win32")) {

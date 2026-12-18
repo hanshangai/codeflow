@@ -168,9 +168,6 @@ onBeforeUnmount(() => {
       <p v-if="restartDelayed" class="update-notice__status update-notice__status--warning" role="status" aria-live="polite">
         退出尚未完成。可以关闭此提示，更新请求仍在处理中，请勿重复启动更新。
       </p>
-      <p v-else-if="restarting" class="update-notice__status" role="status" aria-live="polite">
-        {{ notice?.combinedInstaller ? "正在停止后台任务并启动安装程序，应用即将关闭，请稍候…" : "应用即将关闭并重新启动，请稍候…" }}
-      </p>
       <a-checkbox v-if="!restarting" v-model:checked="suppressSession">本次不再提醒</a-checkbox>
       <div class="update-notice__actions">
         <a-button :disabled="restarting && !restartDelayed" @click="close('later')" data-analytics-event="desktop_update_notice_modal_close_later">稍后提醒</a-button>

@@ -7,12 +7,13 @@ import path from "node:path";
 
 import type { AccessMode, ExecutableToolRegistry } from "@codeflowai/shared";
 
-import { MANAGED_SERVICE_TOOL_ID } from "../../orchestration/managedServiceRuntime.js";
+import { isFatalManagedTurnTaskFailure, MANAGED_SERVICE_TOOL_ID } from "../../orchestration/managedServiceRuntime.js";
 import { clearPlatformToolFailureCounts, isNonBlockingSpecificationToolFailure, platformToolFailureKey, type HostToolExecutionResult, type HostToolExecutor } from "../threadSession.js";
 
 export const CLAUDE_PLATFORM_MCP_SERVER_NAME = "aidt_runtime";
 const MANAGED_SERVICE_MCP_SERVER_NAME = "codeflow";
-const MANAGED_SERVICE_MCP_TOOL_NAME = "manageBackgroundService";
+export const MANAGED_SERVICE_MCP_TOOL_NAME = "manageBackgroundService";
+const MANAGED_SERVICE_MCP_TOOL_TIMEOUT_MS = 24 * 60 * 60_000;
 
 type ClaudePlatformToolSpec = {
   toolId: string;
@@ -106,6 +107,7 @@ export async function createClaudePlatformToolBridge(opts: {
   executeHostTool: HostToolExecutor | null | undefined;
   accessMode: AccessMode;
   onFatalError: (error: Error) => void;
+  monitorManagedTasks?: boolean;
 }): Promise<ClaudePlatformToolBridge | null> {
   const toolSpecs = buildClaudePlatformToolSpecs(opts.toolRegistry);
   if (!toolSpecs.length) return null;
@@ -131,6 +133,7 @@ export async function createClaudePlatformToolBridge(opts: {
     executeHostTool: opts.executeHostTool,
     accessMode: opts.accessMode,
     onFatalError: opts.onFatalError,
+    monitorManagedTasks: opts.monitorManagedTasks,
   });
   const mcpServers: Record<string, unknown> = {};
 
@@ -141,8 +144,10 @@ export async function createClaudePlatformToolBridge(opts: {
       mcpServers[name] = {
         command: process.execPath,
         args: [scriptPath],
+        ...(name === MANAGED_SERVICE_MCP_SERVER_NAME ? { timeout: MANAGED_SERVICE_MCP_TOOL_TIMEOUT_MS } : {}),
         env: {
           ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: "1" } : {}),
+          ...(opts.monitorManagedTasks && name === MANAGED_SERVICE_MCP_SERVER_NAME ? { CODEFLOWAI_MCP_MONITOR_MANAGED_TASKS: "1" } : {}),
           CODEFLOWAI_PLATFORM_TOOLS_REGISTRY_PATH: registryPath,
           CODEFLOWAI_PLATFORM_TOOLS_BRIDGE_URL: bridgeUrl,
           CODEFLOWAI_PLATFORM_TOOLS_BRIDGE_TOKEN: token,
@@ -220,6 +225,7 @@ class PlatformToolHttpBridge {
       executeHostTool: HostToolExecutor;
       accessMode: AccessMode;
       onFatalError: (error: Error) => void;
+      monitorManagedTasks?: boolean;
     },
   ) {
     this.pendingTokens = new Set(opts.specsByToken.keys());
@@ -266,18 +272,18 @@ class PlatformToolHttpBridge {
     });
   }
 
-  /**
-   * 关闭本地 bridge，释放本轮临时端口。
-   */
+  /** 结束本轮的专用连接，避免等待工具退出阻塞回合的进程清理。 */
   close(): Promise<void> {
     const server = this.server;
     this.server = null;
+    this.executionEnabled = false;
     if (!server) return Promise.resolve();
     return new Promise((resolve, reject) => {
       server.close((error) => {
         if (error) reject(error);
         else resolve();
       });
+      server.closeAllConnections();
     });
   }
 
@@ -327,14 +333,30 @@ class PlatformToolHttpBridge {
       return;
     }
 
+    if (this.opts.monitorManagedTasks && tools.some(tool => tool.toolId === MANAGED_SERVICE_TOOL_ID && tool.name === body.name)) {
+      const args = body.arguments as { action?: string; ready?: unknown } | null | undefined;
+      const ensure = String(args?.action ?? "ensure").trim().toLowerCase() === "ensure";
+      if (ensure && args?.ready == null) {
+        res.once("close", () => {
+          if (res.writableFinished || !this.executionEnabled || this.fatal) return;
+          this.fatal = true;
+          this.opts.onFatalError(Object.assign(new Error("管理进程调用已断开，无法交付退出结果"), {
+            code: "MANAGED_TASK_RESULT_UNDELIVERED",
+          }));
+        });
+      }
+    }
     const result = await this.callTool(body, tools);
-    writeJson(res, 200, result);
+    if (!res.destroyed) writeJson(res, 200, result);
   }
 
   /** 将当前服务器公开的工具名还原成平台工具 ID。 */
   private async callTool(body: BridgeRequestBody, tools: readonly ClaudePlatformToolSpec[]): Promise<HostToolExecutionResult> {
     if (!this.executionEnabled) {
       return { ok: false, code: "PLATFORM_TOOL_NOT_READY", message: "本轮平台工具尚未通过引擎就绪校验。" };
+    }
+    if (this.fatal) {
+      return { ok: false, code: "PLATFORM_TOOL_TURN_FAILED", message: "本轮已失败，停止执行后续工具。" };
     }
     const toolName = String(body.name ?? "").trim();
     const tool = tools.find(spec => spec.name === toolName);
@@ -369,13 +391,19 @@ class PlatformToolHttpBridge {
     }
   }
 
-  /** 记录平台工具失败；知识读取上限直接终止当前 turn，不进入通用重试。 */
+  /** 进程失败可终止活跃回合，停止接管后的迟到响应沿原调用返回。 */
   private recordFailure(
     tool: ClaudePlatformToolSpec,
     toolInput: unknown,
     result: Extract<HostToolExecutionResult, { ok: false }>,
   ): void {
-    if (isNonBlockingSpecificationToolFailure(tool.toolId, result.code)) return;
+    if (!this.executionEnabled || isNonBlockingSpecificationToolFailure(tool.toolId, result.code)) return;
+    if (tool.toolId === MANAGED_SERVICE_TOOL_ID && isFatalManagedTurnTaskFailure(result.code)) {
+      if (this.fatal) return;
+      this.fatal = true;
+      this.opts.onFatalError(Object.assign(new Error(result.message), { code: result.code }));
+      return;
+    }
     if (result.code === "KNOWLEDGE_ASSET_READ_LIMIT_REACHED") {
       if (this.fatal) return;
       this.fatal = true;

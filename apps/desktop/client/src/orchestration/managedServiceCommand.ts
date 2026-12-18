@@ -4,6 +4,26 @@ import path from "node:path";
 const BATCH_EXTENSION = /\.(?:cmd|bat)$/iu;
 const WINDOWS_EXTENSIONS = /^(?:\.exe|\.com|\.cmd|\.bat)$/iu;
 
+/** cmd 允许在同一参数拼接开关，也允许把命令紧接在 /c 或 /k 后。 */
+export function parseManagedCmdInvocation(args: string[]) {
+  for (let index = 0; index < args.length; index++) {
+    const match = /^((?:\/(?:d|s|q|a|u|e:(?:on|off)|f:(?:on|off)|v:(?:on|off)))*)\/([ck])([\s\S]*)$/iu.exec(args[index]!);
+    if (!match) continue;
+    const inline = match[3]!.trimStart();
+    const operands = args.slice(index + 1);
+    const rawCommand = inline ? operands.length === 0 : operands.length === 1;
+    // 多个独立参数继续按 Node 的默认 Windows 方式传入，扫描时保留空白形成的引号。
+    const script = rawCommand ? inline || operands[0]!
+      : [inline, ...operands.map(arg => /[ \t]/u.test(arg) && !arg.includes('"') ? '"' + arg + '"' : arg)].filter(Boolean).join(" ");
+    return {
+      mode: match[2]!.toLowerCase(), script,
+      rawCommand,
+      forceStrip: /\/s(?:\/|$)/iu.test(match[1]!) || args.slice(0, index).some(arg => /^\/s$/iu.test(arg)),
+      args: [...args.slice(0, index), match[1] + "/" + match[2], script],
+    };
+  }
+}
+
 /** 合并任务环境，Windows 的同名变量由任务覆盖，避免解析和启动取到不同 PATH。 */
 export function mergeManagedServiceEnv(base: NodeJS.ProcessEnv, overrides: Record<string, string>): NodeJS.ProcessEnv {
   if (process.platform !== "win32") return { ...base, ...overrides };
@@ -30,12 +50,16 @@ function resolveWindowsTarget(command: string, cwd: string, env: NodeJS.ProcessE
   return undefined;
 }
 
-/** 仅批处理进入 cmd，拒绝会被解释或展开的字符，并保留空格和尾部反斜杠。 */
+/** 保留显式 cmd 的单条命令串，批处理参数则由运行时安全包装。 */
 export function resolveManagedServiceCommand(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv) {
   if (process.platform !== "win32") return { command, args };
   const target = resolveWindowsTarget(command, cwd, env);
   if (!target) throw Object.assign(new Error("在任务的命令搜索范围内找不到 Windows 程序。"), { code: "ENOENT" });
-  if (!BATCH_EXTENSION.test(target)) return { command: target, args };
+  if (!BATCH_EXTENSION.test(target)) {
+    const invocation = path.basename(target).toLowerCase() === "cmd.exe" ? parseManagedCmdInvocation(args) : undefined;
+    if (invocation?.script && invocation.rawCommand) return { command: target, args: invocation.args, windowsVerbatimArguments: true };
+    return { command: target, args };
+  }
   // cmd.exe 会把网络共享和设备路径的工作目录切换到 Windows 目录。
   if (path.normalize(cwd).startsWith("\\\\")) {
     throw Object.assign(new Error("Windows 批处理需要普通的盘符工作目录。"), { code: "MANAGED_SERVICE_BATCH_CWD_UNSUPPORTED" });

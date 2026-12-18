@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { closeSync, openSync, realpathSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 
@@ -11,7 +12,7 @@ import type { ClientDb } from "../db/clientDb.js";
 import { logger } from "../logger.js";
 import { buildClientChildProcessEnv } from "../runtime/clientProcessEnv.js";
 import { redactClientStartupText } from "../startup/clientStartupStatus.js";
-import { mergeManagedServiceEnv, resolveManagedServiceCommand } from "./managedServiceCommand.js";
+import { mergeManagedServiceEnv, parseManagedCmdInvocation, resolveManagedServiceCommand } from "./managedServiceCommand.js";
 
 const MANAGED_SERVICE_TOOLSET_ID = "__runtime_managed_service__";
 export const MANAGED_SERVICE_TOOL_ID = "runtime.manageBackgroundService";
@@ -50,6 +51,8 @@ type ManagedServiceRecord = {
   readySummary: string | null;
   readinessStdoutTail: string;
   readinessStderrTail: string;
+  logFile?: string;
+  logFd?: number;
   startPromise: Promise<void> | null;
   stopPromise: Promise<void> | null;
   processFailure: Error | null;
@@ -68,21 +71,49 @@ type ManagedServiceRecord = {
     progress: NonNullable<ManagedServiceSnapshot["progress"]>;
     done: Promise<void>;
     finish: () => void;
+    waitForExit?: boolean;
     timer?: ReturnType<typeof setInterval>;
     closeTimer?: ReturnType<typeof setTimeout>;
     consumed?: boolean;
     onProgress?: (snapshot: ManagedServiceSnapshot) => void;
+    flushTerminalProgress?: () => Promise<void>;
   };
 };
 
 export type ManagedServiceTurnContext = {
   turnId: TurnId;
+  waitForExit?: boolean;
   assertCurrent?: () => void;
   onProgress?: (snapshot: ManagedServiceSnapshot) => void;
+  flushTerminalProgress?: () => Promise<void>;
 };
 
 /** 仅供 Client 回合收尾读取进程的停止原因。 */
 export type ManagedTurnTaskResult = ManagedServiceSnapshot & { stopReason?: string };
+export type FatalManagedTurnTaskFailureCode = "MANAGED_TURN_TASK_FAILED" | "MANAGED_TURN_TASK_EXIT_UNCONFIRMED"
+  | "MANAGED_TASK_LOG_WRITE_FAILED" | "MANAGED_TASK_LOG_CLOSE_FAILED";
+export type ManagedTaskPreflightFailureCode = "MANAGED_TASK_OUTPUT_REDIRECTED" | "MANAGED_TASK_LOG_OPEN_FAILED" | "MANAGED_TASK_BACKGROUND_OPERATOR";
+
+/** 这类失败发生在创建进程前，可以修正原任务后再执行。 */
+export function isManagedTaskPreflightFailure(code: unknown): code is ManagedTaskPreflightFailureCode {
+  return code === "MANAGED_TASK_OUTPUT_REDIRECTED" || code === "MANAGED_TASK_LOG_OPEN_FAILED" || code === "MANAGED_TASK_BACKGROUND_OPERATOR";
+}
+
+/** 有限任务只接受退出码 0，其他终态沿原回合显式失败。 */
+export function managedTurnTaskExitFailure(task: ManagedTurnTaskResult) {
+  if (task.status === "exited" && task.exitCode === 0) return undefined;
+  const reason = task.status === "stopped" ? "已停止"
+    : task.exitCode != null ? "退出码 " + task.exitCode : task.exitSignal ?? "未确认退出";
+  return Object.assign(new Error("后台任务「" + redactClientStartupText(task.serviceId) + "」" + reason), {
+    code: "MANAGED_TURN_TASK_FAILED", serviceId: task.serviceId, exitCode: task.exitCode,
+  });
+}
+
+/** 进程运行中发生的失败终止本轮，启动前的参数错误可直接修正。 */
+export function isFatalManagedTurnTaskFailure(code?: string | null): code is FatalManagedTurnTaskFailureCode {
+  return code === "MANAGED_TURN_TASK_FAILED" || code === "MANAGED_TURN_TASK_EXIT_UNCONFIRMED"
+    || code === "MANAGED_TASK_LOG_WRITE_FAILED" || code === "MANAGED_TASK_LOG_CLOSE_FAILED";
+}
 
 type ReadyConfig =
   | { kind: "url"; url: string }
@@ -99,6 +130,7 @@ type EnsureInput = {
   env: Record<string, string>;
   startupTimeoutMs: number;
   reuseExisting: boolean;
+  logFile?: string;
   ready: ReadyConfig;
 };
 
@@ -160,7 +192,12 @@ export class ManagedServiceRuntime {
       } catch (diagnostic) { failure = diagnostic; }
       throw failure;
     });
-    const pending = record.databaseWork ? record.databaseWork.then(run) : run();
+    this.appendDatabaseWork(record, run);
+  }
+
+  /** 让数据库通知和终态持久化共用同一条收尾链，异步排空本身不持数据库许可。 */
+  private appendDatabaseWork(record: ManagedServiceRecord, operation: () => Promise<void>): void {
+    const pending = record.databaseWork ? record.databaseWork.then(operation) : operation();
     record.databaseWork = pending;
     void pending.then(() => {
       if (record.databaseWork === pending) record.databaseWork = null;
@@ -209,6 +246,7 @@ export class ManagedServiceRuntime {
             items: { type: "string" },
           },
           workingDirectory: { type: "string" },
+          logFile: { type: "string", description: "有限任务可选，工作区内的新日志文件。标准输出和标准错误同时用于进度。" },
           startupTimeoutMs: { type: "number" },
           reuseExisting: { type: "boolean" },
           env: { type: "object" },
@@ -271,35 +309,61 @@ export class ManagedServiceRuntime {
       throw Object.assign(new Error("MANAGED_SERVICE_SCOPE_INVALID"), { code: "MANAGED_SERVICE_SCOPE_INVALID", threadId: ctx.threadId, instanceId: ctx.instanceId });
     }
     const turn = ctx.turnId ? { ...ctx, turnId: ctx.turnId } : undefined;
-    return this.ensureService(thread.workspaceId, ctx.threadId, ctx.instanceId, parsed, turn, asRecord(input).ready != null);
+    return this.ensureService(thread.workspaceId, ctx.threadId, ctx.instanceId, parsed, turn, asRecord(input).ready != null, ctx.workspacePath);
   }
 
   /** 等待进程收尾并交付终态和停止原因；回收或诊断失败继续向上传递。 */
   async waitForTurnTasks(threadId: ThreadId, turnId: TurnId, options?: { cleanup: boolean }): Promise<ManagedTurnTaskResult[]> {
     const records = [...(this.servicesByThread.get(threadId)?.values() ?? [])]
       .filter(record => record.task?.progress.turnId === turnId);
-    const results = await Promise.allSettled(records.map(async record => {
-      await record.task!.done;
-      // 进程退出会先唤醒等待方，停止通知和诊断仍由原停止请求交付。
-      if (record.stopPromise) await this.waitForStopOrQuit(record.stopPromise, record);
-      if (record.stopCancellation) {
-        if (options?.cleanup) return null;
-        throw record.stopCancellation;
-      }
-      const startup = record.startupFailure && record.startPromise
-        ? (await Promise.allSettled([record.startPromise]))[0] : undefined;
-      await this.drainDatabaseWork(record);
-      if (startup?.status === "rejected" && !this.isSettledStartupRejection(record, startup.reason)) throw startup.reason;
-      if (options?.cleanup && this.hasSettledStartupFailure(record)) return null;
-      if (record.processFailure) throw record.processFailure;
-      return { ...this.toManagedServiceSnapshot(record), stopReason: record.stopReason };
-    }));
+    const results = await Promise.allSettled(records.map(record => this.waitForTask(record, options?.cleanup)));
     for (const record of records) record.task!.consumed = true;
     this.pruneTerminalRecords(threadId);
     const failures = results.filter(result => result.status === "rejected").map(result => result.reason);
     if (failures.length === 1) throw failures[0];
     if (failures.length) throw new AggregateError(failures, "MANAGED_TURN_TASKS_FAILED");
     return results.flatMap(result => result.status === "fulfilled" && result.value ? [result.value] : []);
+  }
+
+  /** 等待同一进程的退出、停止与诊断收尾。 */
+  private async waitForTask(record: ManagedServiceRecord, cleanup = false): Promise<ManagedTurnTaskResult | null> {
+    await record.task!.done;
+    if (record.stopPromise) await this.waitForStopOrQuit(record.stopPromise, record);
+    if (record.stopCancellation) {
+      if (cleanup) return null;
+      throw record.stopCancellation;
+    }
+    const startup = record.startupFailure && record.startPromise
+      ? (await Promise.allSettled([record.startPromise]))[0] : undefined;
+    await this.drainDatabaseWork(record);
+    if (startup?.status === "rejected" && !this.isSettledStartupRejection(record, startup.reason)) throw startup.reason;
+    if (cleanup && this.hasSettledStartupFailure(record)) return null;
+    if (record.processFailure) throw record.processFailure;
+    return { ...this.toManagedServiceSnapshot(record), stopReason: record.stopReason };
+  }
+
+  /** 有限任务将实际退出交给本次工具调用，常驻服务只交付就绪。 */
+  private async finishEnsure(record: ManagedServiceRecord, reused: boolean, waitForExit?: boolean) {
+    if (!waitForExit || !record.task) return this.describeService(record.threadId, record.serviceId, "ensure", reused);
+    await this.waitForSuccessfulTask(record);
+    return this.buildServiceSnapshot(record, "ensure", reused);
+  }
+
+  /** 确认有限任务成功，供工具结果与下一条命令复用同一退出依据。 */
+  private async waitForSuccessfulTask(record: ManagedServiceRecord): Promise<void> {
+    const task = (await this.waitForTask(record).catch(error => { throw this.taskFinishingFailure(record, error); }))!;
+    const failure = managedTurnTaskExitFailure(task);
+    if (failure) throw failure;
+  }
+
+  /** 已启动的有限任务遇到收尾异常时中止引擎，保留原始错误供当前回合核对。 */
+  private taskFinishingFailure(record: ManagedServiceRecord, error: unknown): unknown {
+    const code = error instanceof Error ? Object.getOwnPropertyDescriptor(error, "code")?.value : undefined;
+    if (!record.task?.waitForExit || record.readyAt === null || error === record.stopCancellation || isFatalManagedTurnTaskFailure(code)) return error;
+    const detail = error instanceof Error ? redactClientStartupText(error.message).slice(0, 240) : "未取得完整任务结果";
+    return Object.assign(new Error("后台任务「" + redactClientStartupText(record.serviceId) + "」收尾失败：" + detail, { cause: error }), {
+      code: "MANAGED_TURN_TASK_FAILED", serviceId: record.serviceId,
+    });
   }
 
   /** 只停止本轮仍存活或在收尾的任务，旧回合的停止不会命中新运行。 */
@@ -416,16 +480,21 @@ export class ManagedServiceRuntime {
     if (record.startPromise && !record.pid) await record.startPromise;
     this.desktopQuit.signal.throwIfAborted();
     signal?.throwIfAborted();
+    if (reason === "manual-stop" && record.stopDispatch?.signal.aborted) return;
     const child = record.child;
     if (!child && !record.stopPromise) return;
-    if (child && this.isAlive(record)) {
+    if (child && !record.stopDispatch?.signal.aborted && (this.isAlive(record) || record.task?.waitForExit)) {
       const previousStopRequested = record.stopRequested, previousReason = record.stopReason;
       record.stopRequested = true;
       record.stopReason = reason;
       const dispatch = record.stopDispatchPromise ??= Promise.resolve().then(async () => {
         this.desktopQuit.signal.throwIfAborted();
         signal?.throwIfAborted();
-        if (!this.isAlive(record)) return;
+        if (record.child !== child) return;
+        if (!this.isAlive(record)) {
+          if (record.task?.waitForExit) throw new Error("根进程已退出，无法确认剩余进程归属或派发停止");
+          return;
+        }
         const helper = this.sendForcedStop(record, child);
         if (helper) await once(helper, "spawn");
       });
@@ -433,7 +502,7 @@ export class ManagedServiceRuntime {
         await dispatch;
       } catch (cause) {
         if (this.desktopQuit.signal.aborted && cause === this.desktopQuit.signal.reason) throw cause;
-        if (record.stopDispatchPromise === dispatch && this.isAlive(record)) {
+        if (record.stopDispatchPromise === dispatch && record.child === child) {
           record.stopRequested = previousStopRequested;
           record.stopReason = previousReason;
         }
@@ -445,17 +514,24 @@ export class ManagedServiceRuntime {
         if (record.stopDispatchPromise === dispatch) record.stopDispatchPromise = undefined;
       }
     }
+    if (!record.child && record.exitedAt != null) return;
     const turnId = record.task?.progress.turnId ?? record.startingTurnId;
     if (reason === "desktop-update" && turnId && !signal?.aborted) {
       record.stopCancellation ??= cancelTurn?.({ workspaceId: record.workspaceId, threadId: record.threadId, turnId })
         ?? Object.assign(new Error("桌面升级已取消托管任务"), { code: MANUAL_TURN_INTERRUPT_CODE, terminationKind: "manual_interrupt" });
     }
     (record.stopDispatch ??= new AbortController()).abort();
-    if (record.task) {
-      clearInterval(record.task.timer);
-      clearTimeout(record.task.closeTimer);
-      record.task.onProgress = undefined;
-      record.task.finish();
+    const task = record.task;
+    if (task) {
+      clearInterval(task.timer);
+      clearTimeout(task.closeTimer);
+      if (reason === "manual-stop" && task.waitForExit && record.child) {
+        task.closeTimer = setTimeout(() => this.failUnconfirmedTaskExit(record, "已请求停止，但无法确认任务实际退出。"), TASK_OUTPUT_CLOSE_TIMEOUT_MS);
+        task.closeTimer.unref();
+      } else {
+        task.onProgress = undefined;
+        task.finish();
+      }
     }
     signal?.throwIfAborted();
   }
@@ -570,6 +646,7 @@ export class ManagedServiceRuntime {
     return result.exists;
   }
 
+  /** 解析进程操作及可选的有限任务日志路径。 */
   private parseInput(input: unknown, workspacePath: string): ToolInput {
     const record = asRecord(input);
     const actionRaw = String(record.action ?? "ensure").trim().toLowerCase();
@@ -596,13 +673,15 @@ export class ManagedServiceRuntime {
       env,
       startupTimeoutMs,
       reuseExisting,
+      logFile: record.logFile == null ? undefined : readNonEmptyString(record.logFile, "logFile"),
       ready,
     };
   }
 
   /** 启动和复用依赖原服务的启动、停止结果，不复用正在退出的进程。 */
-  private async ensureService(workspaceId: WorkspaceId, threadId: ThreadId, instanceId: OrchestrationId | null, input: EnsureInput, turn: ManagedServiceTurnContext | undefined, hasReadyProbe: boolean): Promise<unknown> {
+  private async ensureService(workspaceId: WorkspaceId, threadId: ThreadId, instanceId: OrchestrationId | null, input: EnsureInput, turn: ManagedServiceTurnContext | undefined, hasReadyProbe: boolean, workspacePath: string): Promise<unknown> {
     const monitor = hasReadyProbe ? undefined : turn;
+    if (input.logFile && !monitor) throw new Error("logFile 只支持有限任务");
     const fingerprint = createHash("sha256").update(stableJson({
       command: input.command,
       args: input.args,
@@ -610,22 +689,50 @@ export class ManagedServiceRuntime {
       env: input.env,
       startupTimeoutMs: input.startupTimeoutMs,
       ready: input.ready,
+      logFile: input.logFile,
     })).digest("hex");
     let bucket: Map<string, ManagedServiceRecord>;
     while (true) {
       this.desktopQuit.signal.throwIfAborted();
       bucket = this.getOrCreateBucket(threadId, instanceId);
       const existing = bucket.get(input.serviceId);
-      if (existing?.startPromise) { await existing.startPromise; continue; }
+      if (existing?.startPromise) {
+        await existing.startPromise.catch(error => { throw this.taskFinishingFailure(existing, error); });
+        continue;
+      }
       if (existing?.stopPromise) { await this.waitForStopOrQuit(existing.stopPromise); continue; }
-      if (existing?.databaseWork) { await existing.databaseWork; continue; }
-      if (existing?.processFailure && (isDiagnosticFailure(existing.processFailure) || this.isAlive(existing))) throw existing.processFailure;
+      if (existing?.databaseWork) {
+        await existing.databaseWork.catch(error => { throw this.taskFinishingFailure(existing, error); });
+        continue;
+      }
+      if (existing?.processFailure && (isDiagnosticFailure(existing.processFailure) || this.isAlive(existing))) {
+        throw this.taskFinishingFailure(existing, existing.processFailure);
+      }
       if (turn && this.turnTaskAdmissionClosed) {
         throw Object.assign(new Error("Client 正在退出，后台任务未启动。"), { code: "MANAGED_TURN_TASK_ADMISSION_CLOSED" });
       }
       turn?.assertCurrent?.();
+      if (turn?.waitForExit) {
+        let pending: ManagedServiceRecord | undefined;
+        for (const previous of bucket.values()) {
+          if (previous.task?.progress.turnId !== turn.turnId) continue;
+          // 只允许修正当前失败的任务，其他命令必须等它真正成功。
+          if (monitor && previous === existing && this.hasSettledStartupFailure(previous)) continue;
+          if (previous.processFailure) throw this.taskFinishingFailure(previous, previous.processFailure);
+          if (previous.databaseWork || previous.stopPromise || previous.status === "starting" || previous.status === "ready") {
+            if (previous !== existing) pending ??= previous;
+            continue;
+          }
+          const failure = managedTurnTaskExitFailure(this.toManagedServiceSnapshot(previous));
+          if (failure) throw failure;
+        }
+        if (pending) {
+          await this.waitForSuccessfulTask(pending);
+          continue;
+        }
+      }
       if (monitor && existing?.task?.progress.turnId === monitor.turnId) {
-        if (existing.fingerprint === fingerprint) return this.describeService(threadId, input.serviceId, "ensure", true);
+        if (existing.fingerprint === fingerprint) return this.finishEnsure(existing, true, monitor.waitForExit);
         // 修正命令只允许替换没有启动子进程的实例，避免重复执行已启动的任务。
         if (!this.hasSettledStartupFailure(existing)) throw new Error("MANAGED_TURN_TASK_ID_CONFLICT");
         break;
@@ -669,6 +776,7 @@ export class ManagedServiceRuntime {
       readySummary: null,
       readinessStdoutTail: "",
       readinessStderrTail: "",
+      logFile: input.logFile,
       startPromise: null,
       stopPromise: null,
       processFailure: null,
@@ -683,7 +791,8 @@ export class ManagedServiceRuntime {
       let finish!: () => void;
       const done = new Promise<void>(resolve => { finish = resolve; });
       record.task = { progress: { turnId: monitor.turnId, phase: null, lastOutputAt: null, checkedAt: record.startedAt },
-        done, finish, onProgress: monitor.onProgress };
+        done, finish, waitForExit: monitor.waitForExit, onProgress: monitor.onProgress,
+        flushTerminalProgress: monitor.flushTerminalProgress };
     }
 
     bucket.set(input.serviceId, record);
@@ -691,7 +800,9 @@ export class ManagedServiceRuntime {
 
     let child: ReturnType<typeof spawn>;
     try {
+      if (monitor?.waitForExit) assertManagedTaskOutput(input.command, input.args);
       const launch = resolveManagedServiceCommand(input.command, input.args, input.workingDirectory, env);
+      if (input.logFile) record.logFd = openManagedTaskLog(workspacePath, input.logFile);
       // Windows 批处理由 cmd.exe 启动，独立服务也必须回收整个进程树。
       record.ownedProcessTree ||= launch.windowsVerbatimArguments === true;
       child = spawn(launch.command, launch.args, {
@@ -723,6 +834,20 @@ export class ManagedServiceRuntime {
     const spawned = monitor ? once(child, "spawn") : null;
 
     const appendOutput = (field: "readinessStdoutTail" | "readinessStderrTail", chunk: Buffer | string) => {
+      if (record.logFd !== undefined) {
+        try {
+          writeFileSync(record.logFd, chunk);
+        } catch (cause) {
+          const failure = Object.assign(new Error("无法写入后台任务日志", { cause }), { code: "MANAGED_TASK_LOG_WRITE_FAILED" });
+          this.recordEventFailure(record, failure, "output-log-write");
+          this.closeTaskLog(record);
+          void this.releaseProcess(record, "output-log-failed").catch(error => {
+            const combined = Object.assign(new AggregateError([failure, error], failure.message, { cause: failure }), { code: failure.code });
+            this.recordEventFailure(record, combined, "output-log-stop");
+            record.task?.finish();
+          });
+        }
+      }
       const text = Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);
       const previous = record[field];
       record[field] = appendReadinessTail(previous, text);
@@ -744,7 +869,9 @@ export class ManagedServiceRuntime {
       if (record.child == null || record.stopPromise || this.desktopQuit.signal.aborted) return;
       this.handleProcessError(record, error);
     });
-    if (record.task) child.once("exit", () => {
+    if (record.task) child.once("exit", (code, signal) => {
+      record.exitCode = typeof code === "number" ? code : null;
+      record.exitSignal = signal ?? null;
       if (this.desktopQuit.signal.aborted || record.stopDispatch?.signal.aborted) return;
       const task = record.task!;
       task.closeTimer = setTimeout(() => this.failUnconfirmedTaskExit(record), TASK_OUTPUT_CLOSE_TIMEOUT_MS);
@@ -752,6 +879,7 @@ export class ManagedServiceRuntime {
     });
     child.on(record.task ? "close" : "exit", (code, signal) => {
       clearTimeout(record.task?.closeTimer);
+      this.closeTaskLog(record);
       record.exitCode = typeof code === "number" ? code : null;
       record.exitSignal = signal ?? null;
       record.exitedAt = Date.now();
@@ -826,18 +954,32 @@ export class ManagedServiceRuntime {
       record.startPromise = null;
     });
 
-    await record.startPromise;
-    return this.describeService(threadId, input.serviceId, "ensure", false);
+    await record.startPromise.catch(error => { throw this.taskFinishingFailure(record, error); });
+    return this.finishEnsure(record, false, monitor?.waitForExit);
+  }
+
+  /** 只关闭本次任务打开的日志描述符，关闭失败进入任务诊断。 */
+  private closeTaskLog(record: ManagedServiceRecord): void {
+    if (record.logFd === undefined) return;
+    const fd = record.logFd;
+    record.logFd = undefined;
+    try { closeSync(fd); }
+    catch (cause) {
+      const failure = Object.assign(new Error("无法关闭后台任务日志", { cause }), { code: "MANAGED_TASK_LOG_CLOSE_FAILED" });
+      this.recordEventFailure(record, failure, "output-log-close");
+    }
   }
 
   /** 解析或创建进程失败沿相同事件上报，工具立即收到去敏提示和请求编号。 */
   private handleProcessError(record: ManagedServiceRecord, error: unknown): Error {
     const requestId = `managed-service-process:${record.threadId}:${record.serviceId}:${randomUUID()}`;
-    const failureCode = "MANAGED_SERVICE_PROCESS_FAILED";
     const startup = record.pid === null && record.readyAt === null;
     const rawCode = error instanceof Error ? Object.getOwnPropertyDescriptor(error, "code")?.value : undefined;
+    const preflightFailure = startup && isManagedTaskPreflightFailure(rawCode);
+    const failureCode = preflightFailure ? rawCode : "MANAGED_SERVICE_PROCESS_FAILED";
     const code = typeof rawCode === "string" && /^[A-Z][A-Z0-9_]{0,63}$/u.test(rawCode) ? rawCode : failureCode;
-    const message = startup ? `${this.describeStartupFailure(record, code)} [requestId=${requestId}]` : failureCode;
+    const detail = preflightFailure && error instanceof Error ? error.message : this.describeStartupFailure(record, code);
+    const message = startup ? `${detail} [requestId=${requestId}]` : failureCode;
     const failure = Object.assign(new Error(message, { cause: error }), { code: failureCode });
     if (startup) {
       record.startupFailure = { error: failure, publicDetails: { code, requestId } };
@@ -856,6 +998,9 @@ export class ManagedServiceRuntime {
     const name = redactClientStartupText(record.archivedFromServiceId ?? record.serviceId).slice(0, 120);
     const command = redactClientStartupText(path.basename(record.command)).slice(0, 120);
     const detail = code === "ENOENT" ? "找不到程序或工作目录，请检查启动命令"
+      : code === "MANAGED_TASK_OUTPUT_REDIRECTED" ? "请移除 shell 重定向并使用 logFile"
+      : code === "MANAGED_TASK_LOG_OPEN_FAILED" ? "请指定工作区内可新建的 logFile"
+      : code === "MANAGED_TASK_BACKGROUND_OPERATOR" ? "请移除 shell 后台操作符并以前台命令执行"
       : code === "MANAGED_SERVICE_BATCH_ARGUMENT_INVALID" ? "批处理路径或参数包含无法安全传递的字符"
       : code === "MANAGED_SERVICE_BATCH_CWD_UNSUPPORTED" ? "批处理需要普通的盘符工作目录"
       : code === "MANAGED_SERVICE_READY_TIMEOUT" ? `等待就绪超时（${record.startupTimeoutMs}ms）`
@@ -864,13 +1009,14 @@ export class ManagedServiceRuntime {
     return `${name} 启动失败：${command}（${code}）。${detail}。`;
   }
 
-  /** 根退出后仍有输出句柄时，交付明确失败并保留原进程身份。 */
-  private failUnconfirmedTaskExit(record: ManagedServiceRecord): void {
+  /** 输出管道或停止请求超时后，保留未确认退出的原进程身份。 */
+  private failUnconfirmedTaskExit(record: ManagedServiceRecord, message = "根进程已退出，输出管道仍未关闭，无法确认任务已完成。"): void {
     const task = record.task;
     if (!task || !record.child || record.exitedAt != null) return;
     const code = "MANAGED_TURN_TASK_EXIT_UNCONFIRMED";
-    const error = Object.assign(new Error("根进程已退出，输出管道仍未关闭，无法确认任务已完成。"), { code });
+    const error = Object.assign(new Error(message), { code, serviceId: record.serviceId, exitCode: record.exitCode });
     task.progress.outcome = "failed";
+    this.closeTaskLog(record);
     this.recordEventFailure(record, error, "output-close-timeout");
     try { this.notifyTask(record); }
     catch (failure) { this.recordEventFailure(record, failure, "output-close-notify"); }
@@ -1110,7 +1256,8 @@ export class ManagedServiceRuntime {
       if (this.desktopQuit.signal.aborted) return;
       await this.drainDatabaseWork(record);
       if (isDiagnosticFailure(record.processFailure)) throw record.processFailure;
-      record.processFailure = null;
+      const code = record.processFailure && Object.getOwnPropertyDescriptor(record.processFailure, "code")?.value;
+      if (code !== "MANAGED_TASK_LOG_WRITE_FAILED" && code !== "MANAGED_TASK_LOG_CLOSE_FAILED") record.processFailure = null;
     }).finally(() => { if (record.stopPromise === stopping) record.stopPromise = null; });
     record.stopPromise = stopping;
     await stopping;
@@ -1224,6 +1371,7 @@ export class ManagedServiceRuntime {
       exitedAt: snapshot.exitedAt,
       exitCode: snapshot.exitCode,
       exitSignal: snapshot.exitSignal,
+      ...(record.logFile ? { logFile: record.logFile } : {}),
       ...(snapshot.stopDispatched ? { stopDispatched: true } : {}),
       ...(snapshot.progress ? { progress: snapshot.progress } : {}),
     };
@@ -1289,6 +1437,7 @@ export class ManagedServiceRuntime {
     status: "exited" | "stopped",
     reason: ManagedServiceChangeReason | string,
   ): void {
+    this.closeTaskLog(record);
     record.status = status;
     record.stopRequested = status === "stopped";
     if (status === "exited") record.stopReason = undefined;
@@ -1306,6 +1455,9 @@ export class ManagedServiceRuntime {
         clearInterval(record.task.timer);
         clearTimeout(record.task.closeTimer);
         record.task.onProgress = undefined;
+        const flush = record.task.flushTerminalProgress;
+        record.task.flushTerminalProgress = undefined;
+        if (flush) this.appendDatabaseWork(record, () => Promise.resolve().then(flush));
         record.task.finish();
       }
     }
@@ -1464,6 +1616,175 @@ function parseReadyConfig(raw: unknown, workingDirectory: string): ReadyConfig {
   if (stdoutPattern) return { kind: "stdout", pattern: stdoutPattern };
   const delayMs = clampNumber(record.delayMs, 100, 60_000, 500);
   return { kind: "delay", delayMs };
+}
+
+/** 用真实父目录限定日志路径，且只允许创建新文件。 */
+function openManagedTaskLog(workspacePath: string, logFile: string): number {
+  try {
+    const root = realpathSync(workspacePath);
+    if (path.isAbsolute(logFile)) throw new Error("logFile 必须是工作区相对路径");
+    const target = path.resolve(root, logFile);
+    if (process.platform === "win32" && path.basename(target).includes(":")) {
+      throw new Error("logFile 必须使用普通文件名");
+    }
+    const parent = realpathSync(path.dirname(target));
+    const relative = path.relative(root, parent);
+    if (relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative)) {
+      throw new Error("logFile 超出工作区");
+    }
+    return openSync(path.join(parent, path.basename(target)), "wx", 0o600);
+  } catch (cause) {
+    const detail = cause instanceof Error ? redactClientStartupText(cause.message) : String(cause);
+    throw Object.assign(new Error("无法创建后台任务日志：" + detail, { cause }), { code: "MANAGED_TASK_LOG_OPEN_FAILED" });
+  }
+}
+
+/** 识别内联 shell 重定向，要求用进程日志复制保留两个标准流。 */
+function assertManagedTaskOutput(command: string, args: string[]): void {
+  const name = path.win32.basename(command).toLowerCase().replace(/\.exe$/u, "");
+  const cmd = name === "cmd";
+  const powershell = /^(?:pwsh|powershell)$/u.test(name);
+  const commandSwitch = powershell ? /^-(?:c(?:ommand)?|e(?:c|nc(?:odedcommand)?)?)$/iu : /^-[a-z]*c[a-z]*$/u;
+  if (!cmd && !powershell && !/^(?:bash|sh|dash|zsh|ksh|fish)$/u.test(name)) return;
+  const invocation = cmd ? parseManagedCmdInvocation(args) : undefined;
+  const index = cmd ? -1 : args.findIndex(arg => commandSwitch.test(arg));
+  if (!invocation && index < 0) return;
+  if (invocation?.mode === "k") {
+    throw Object.assign(new Error("有限任务必须使用 cmd /c，/k 不能提供所执行命令的退出码"), {
+      code: "MANAGED_TASK_BACKGROUND_OPERATOR",
+    });
+  }
+  let script = invocation?.script ?? (powershell ? args.slice(index + 1).join(" ") : args[index + 1] ?? "");
+  if (powershell && /^-e/iu.test(args[index]!)) {
+    script = Buffer.from(args[index + 1] ?? "", "base64").toString("utf16le");
+  } else if (invocation) {
+    // cmd /c 只有在外层引号仅包裹可执行路径等受限条件下才保留它们。
+    const wrapped = /^"([^"]*)"([\s\S]*)$/u.exec(script.trimStart());
+    if (wrapped && (invocation.forceStrip || /[&<>()@|^]/u.test(wrapped[1]!) || wrapped[2]!.includes('"'))) {
+      script = wrapped[1] + wrapped[2]!.replace(/"(?=[^"]*$)/u, "");
+    }
+  }
+  const interference = findShellOutputInterference(script, cmd, powershell, /^(?:bash|zsh|ksh)$/u.test(name));
+  if (interference === "background") {
+    throw Object.assign(new Error("托管任务必须以前台命令执行，请移除 shell 后台操作符"), {
+      code: "MANAGED_TASK_BACKGROUND_OPERATOR",
+    });
+  }
+  if (interference === "redirect") {
+    throw Object.assign(new Error("后台任务必须保留标准输出和标准错误，请移除 shell 重定向并使用 logFile 保存日志"), {
+      code: "MANAGED_TASK_OUTPUT_REDIRECTED",
+    });
+  }
+}
+
+type ShellHereDocument = { delimiter: string; stripTabs: boolean; expands: boolean };
+type ShellScanContext = { quote: string; parentheses: number; backtick: boolean; arithmetic: boolean; conditional?: boolean; hereDocuments: ShellHereDocument[] };
+type ShellOutputInterference = "background" | "redirect";
+
+/** 查找会截断托管输出或隐藏真实退出码的 shell 操作。 */
+function findShellOutputInterference(script: string, cmd: boolean, powershell: boolean, bashSyntax: boolean, hereDocumentBody = false): ShellOutputInterference | undefined {
+  const escape = cmd ? "^" : powershell ? "`" : "\\";
+  const posix = !cmd && !powershell;
+  const contexts: ShellScanContext[] = [{ quote: "", parentheses: 0, backtick: false, arithmetic: false, hereDocuments: [] }];
+  for (let index = 0; index < script.length; index++) {
+    const char = script[index];
+    const context = contexts.at(-1)!;
+    const quote = context.quote;
+    if (char === escape && quote !== "'" && (!cmd || !quote)) {
+      index++;
+    } else if (!cmd && quote !== "'" && char === "$" && script[index + 1] === "(") {
+      const arithmetic = posix && script[index + 2] === "(";
+      const parentheses = arithmetic ? 2 : 1;
+      contexts.push({ quote: "", parentheses, backtick: false, arithmetic, hereDocuments: [] });
+      index += parentheses;
+    } else if (posix && quote !== "'" && char === "`") {
+      if (!quote && context.backtick) contexts.pop();
+      else contexts.push({ quote: "", parentheses: 0, backtick: true, arithmetic: false, hereDocuments: [] });
+    } else if (hereDocumentBody && contexts.length === 1) {
+      continue;
+    } else if (quote) {
+      if (char === quote) context.quote = "";
+    } else if (powershell && char === "@" && /['"]/u.test(script[index + 1] ?? "")) {
+      const literal = consumePowerShellHereString(script, index);
+      if (literal?.interference) return literal.interference;
+      if (literal) index = literal.nextIndex - 1;
+    } else if (char === '"' || (!cmd && char === "'")) {
+      context.quote = char;
+    } else if (!cmd && char === "#" && (index === 0 || /[\s;|&()]/u.test(script[index - 1]!))) {
+      const newline = script.indexOf("\n", index);
+      index = newline < 0 ? script.length : newline - 1;
+    } else if (powershell && char === "<" && script[index + 1] === "#") {
+      const commentEnd = script.indexOf("#>", index + 2);
+      index = commentEnd < 0 ? script.length : commentEnd + 1;
+    } else if (bashSyntax && !context.arithmetic && char === "(" && script[index + 1] === "(") {
+      contexts.push({ quote: "", parentheses: 2, backtick: false, arithmetic: true, hereDocuments: [] });
+      index++;
+    } else if (bashSyntax && !context.arithmetic && script.startsWith(context.conditional ? "]]" : "[[", index)
+      && (index === 0 || /[\s;|&(]/u.test(script[index - 1]!))
+      && (index + 2 === script.length || /[\s;|&)]/u.test(script[index + 2]!))) {
+      context.conditional = !context.conditional;
+      index++;
+    } else if (context.parentheses && char === "(") {
+      context.parentheses++;
+    } else if (context.parentheses && char === ")") {
+      if (--context.parentheses === 0) contexts.pop();
+    } else if (posix && char === "<" && script.startsWith("<<<", index)) {
+      index += 2;
+    } else if (posix && char === "<" && script[index + 1] === "<") {
+      const match = /^<<(-)?[ \t]*(?:(['"])([^'"\r\n]+)\2|([^ \t\r\n;|&<>()]+))/u.exec(script.slice(index));
+      if (match) {
+        context.hereDocuments.push({ delimiter: match[3] ?? match[4]!, stripTabs: Boolean(match[1]), expands: !match[2] });
+        index += match[0].length - 1;
+      }
+    } else if (char === "\n" && context.hereDocuments.length) {
+      const docs = consumeShellHereDocuments(script, index + 1, context.hereDocuments.splice(0), bashSyntax);
+      if (docs.interference) return docs.interference;
+      index = docs.nextIndex - 1;
+    } else if (char === ">" && !context.arithmetic && !context.conditional) {
+      return "redirect";
+    } else if (posix && char === "&" && !context.arithmetic
+      && !/[&<>|]/u.test(script[index - 1] ?? "") && !/[&>]/u.test(script[index + 1] ?? "")) {
+      return "background";
+    }
+  }
+  return undefined;
+}
+
+/** PowerShell here-string 仅由行首结束标记闭合，双引号版本支持子表达式。 */
+function consumePowerShellHereString(script: string, index: number) {
+  const quote = script[index + 1]!;
+  const start = script.indexOf("\n", index + 2);
+  if (start < 0 || script.slice(index + 2, start).trim()) return undefined;
+  const end = script.indexOf("\n" + quote + "@", start);
+  const body = script.slice(start + 1, end < 0 ? script.length : end);
+  return {
+    nextIndex: end < 0 ? script.length : end + 3,
+    interference: quote === '"' ? findShellOutputInterference(body, false, true, false, true) : undefined,
+  };
+}
+
+/** here-doc 正文不是 shell 命令，只有未引用分隔符中的命令替换会执行。 */
+function consumeShellHereDocuments(script: string, start: number, documents: ShellHereDocument[], bashSyntax: boolean) {
+  let nextIndex = start;
+  for (const document of documents) {
+    const bodyStart = nextIndex;
+    let bodyEnd = script.length;
+    while (nextIndex < script.length) {
+      const lineStart = nextIndex;
+      const newline = script.indexOf("\n", lineStart);
+      const lineEnd = newline < 0 ? script.length : newline;
+      nextIndex = newline < 0 ? script.length : newline + 1;
+      const line = script.slice(lineStart, lineEnd).replace(/\r$/u, "");
+      if ((document.stripTabs ? line.replace(/^\t+/u, "") : line) === document.delimiter) {
+        bodyEnd = lineStart;
+        break;
+      }
+    }
+    if (!document.expands) continue;
+    const interference = findShellOutputInterference(script.slice(bodyStart, bodyEnd), false, false, bashSyntax, true);
+    if (interference) return { nextIndex, interference };
+  }
+  return { nextIndex, interference: undefined };
 }
 
 function resolveWorkspaceDirectory(workspacePath: string, workingDirectory: string): string {

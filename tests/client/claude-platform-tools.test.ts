@@ -120,6 +120,8 @@ test("Claude 进程管理使用独立 MCP 名称并转发原平台工具 ID", as
     assert.equal(bridge.isPlatformToolName("mcp__codeflow__aidt_runtime_submitNodeResult"), false);
     assert.equal(bridge.isPlatformToolName("mcp__aidt_runtime__aidt_runtime_submitNodeResult"), true);
     const config = JSON.parse(fs.readFileSync(bridge.mcpConfigPath, "utf8"));
+    assert.equal(config.mcpServers.codeflow.timeout, 24 * 60 * 60_000);
+    assert.equal(config.mcpServers.aidt_runtime.timeout, undefined);
     const processEnv = config.mcpServers.codeflow.env;
     const legacyEnv = config.mcpServers.aidt_runtime.env;
     const readNames = (filename: string) => JSON.parse(fs.readFileSync(filename, "utf8")).tools.map((tool: { name: string }) => tool.name);
@@ -151,6 +153,91 @@ test("Claude 进程管理使用独立 MCP 名称并转发原平台工具 ID", as
     assert.equal((await wrongServer.json()).code, "TOOL_NOT_FOUND");
     assert.deepEqual(calls, [{ toolId: "runtime.manageBackgroundService", toolInput: { action: "status" }, accessMode: "current" }]);
   } finally {
+    await bridge.dispose();
+  }
+});
+
+for (const ending of ["failure", "cancel", "stopping"] as const) test("Claude 有限任务交付结果后处理 " + ending, { timeout: 5000 }, async () => {
+  const registry = createToolRegistry();
+  registry.tools = [{ ...registry.tools[0]!, toolId: "runtime.manageBackgroundService" as any }];
+  const fatalErrors: Error[] = [];
+  const started = Promise.withResolvers<void>();
+  const finished = Promise.withResolvers<void>();
+  const cancelStarted = Promise.withResolvers<void>();
+  const cancelFinished = Promise.withResolvers<void>();
+  const fatal = Promise.withResolvers<Error>();
+  const bridge = await createClaudePlatformToolBridge({
+    toolRegistry: registry,
+    accessMode: "current",
+    monitorManagedTasks: true,
+    executeHostTool: async ({ toolInput }) => {
+      if ((toolInput as { serviceId: string }).serviceId === "failed") {
+        return { ok: false, code: "MANAGED_TURN_TASK_FAILED", message: "后台任务退出码 7" };
+      }
+      if ((toolInput as { serviceId: string }).serviceId === "cancelled") {
+        cancelStarted.resolve();
+        await cancelFinished.promise;
+        return { ok: false, code: "MANAGED_TURN_TASK_FAILED", message: "后台任务已停止" };
+      }
+      started.resolve();
+      await finished.promise;
+      return { ok: true, output: { status: "exited", exitCode: 0 } };
+    },
+    onFatalError(error) { fatalErrors.push(error); fatal.resolve(error); },
+  });
+  assert.ok(bridge);
+  const config = JSON.parse(fs.readFileSync(bridge.mcpConfigPath, "utf8")).mcpServers.codeflow;
+  const child = spawn(config.command, config.args, { env: { ...process.env, ...config.env }, stdio: ["pipe", "pipe", "pipe"] });
+  const rl = readline.createInterface({ input: child.stdout });
+  const responses: any[] = [];
+  rl.on("line", line => responses.push(JSON.parse(line)));
+  /** 同一客户端发出 MCP 请求，退出结果返回后即可继续发送下一项。 */
+  const send = (id: number, method: string, params: object) => {
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+  };
+  try {
+    send(1, "initialize", { protocolVersion: "2025-06-18" });
+    await waitForResponses(responses, 1);
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+    await bridge.waitUntilReady(3_000);
+    bridge.setExecutionEnabled(true);
+    send(2, "tools/call", { name: "manageBackgroundService", arguments: { serviceId: "build" } });
+    await started.promise;
+    assert.equal(responses.length, 1);
+    send(20, "tools/call", { name: "manageBackgroundService", arguments: { serviceId: "parallel" } });
+    await waitForResponses(responses, 2);
+    assert.equal(responses[1].id, 20);
+    assert.equal(JSON.parse(responses[1].result.content[0].text).code, "MANAGED_TASK_RESULT_PENDING");
+    responses.splice(1, 1);
+    finished.resolve();
+    await waitForResponses(responses, 2);
+    assert.deepEqual(JSON.parse(responses[1].result.content[0].text), { ok: true, output: { status: "exited", exitCode: 0 } });
+    if (ending === "failure") {
+      send(3, "tools/call", { name: "manageBackgroundService", arguments: { serviceId: "failed" } });
+      await waitForResponses(responses, 3);
+      assert.equal(responses[2].result.isError, true);
+      assert.equal((fatalErrors[0] as Error & { code: string }).code, "MANAGED_TURN_TASK_FAILED");
+    } else if (ending === "cancel") {
+      send(3, "tools/call", { name: "manageBackgroundService", arguments: { serviceId: "cancelled" } });
+      await cancelStarted.promise;
+      child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 3 } }) + "\n");
+      const error = await fatal.promise;
+      assert.equal((error as Error & { code: string }).code, "MANAGED_TASK_RESULT_UNDELIVERED");
+      assert.equal(responses.length, 2);
+    } else {
+      send(3, "tools/call", { name: "manageBackgroundService", arguments: { serviceId: "cancelled" } });
+      await cancelStarted.promise;
+      bridge.setExecutionEnabled(false);
+      cancelFinished.resolve();
+      await waitForResponses(responses, 3);
+      assert.equal(responses[2].result.isError, true);
+    }
+    assert.equal(fatalErrors.length, ending === "stopping" ? 0 : 1);
+  } finally {
+    finished.resolve();
+    cancelFinished.resolve();
+    rl.close();
+    child.kill();
     await bridge.dispose();
   }
 });

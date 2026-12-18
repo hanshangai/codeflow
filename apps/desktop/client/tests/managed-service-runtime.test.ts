@@ -9,6 +9,7 @@ import type { OrchestrationId, ThreadId, TurnId, WorkspaceId } from "@codeflowai
 
 import { ManagedServiceRuntime } from "../src/orchestration/managedServiceRuntime.ts";
 import { resolveManagedServiceCommand } from "../src/orchestration/managedServiceCommand.ts";
+import { ToolRuntimeService } from "../src/orchestration/toolRuntimeService.ts";
 import { openClientDb } from "../src/db/clientDb.js";
 import type { WorkspaceLogEntry } from "../src/logger.js";
 
@@ -52,6 +53,40 @@ test("手动停止工具先返回派发结果，实际退出前保留进程状�
   } finally {
     f.child.emit("exit");
     await stopping;
+  }
+});
+
+test("有限任务收到进程面板的停止派发后仍等待实际退出", async t => {
+  const f = stopFixture(t);
+  const turnId = "panel-stop-turn" as TurnId;
+  const done = Promise.withResolvers<void>();
+  Object.assign(f.record, { task: { progress: { turnId }, waitForExit: true, done: done.promise, finish: done.resolve } });
+  let settled = false;
+  const result = f.runtime.waitForTurnTasks(f.threadId, turnId).finally(() => { settled = true; });
+  try {
+    assert.equal(await f.runtime.stopThreadService(f.threadId, f.record.serviceId, "panel-stop-test"), true);
+    await new Promise(setImmediate);
+    assert.equal(settled, false);
+  } finally {
+    (f.runtime as any).finalizeTerminalRecord(f.record, "stopped", "manual-stop");
+  }
+  assert.equal((await result)[0]?.status, "stopped");
+});
+
+test("有限任务根进程已退出仍持有输出时，面板不能报告停止已派发", async t => {
+  const f = stopFixture(t);
+  const turnId = "panel-unconfirmed" as TurnId;
+  const done = Promise.withResolvers<void>();
+  Object.assign(f.record, { task: { progress: { turnId }, waitForExit: true, done: done.promise, finish: done.resolve } });
+  f.child.exitCode = 0;
+  try {
+    await assert.rejects(f.runtime.stopThreadService(f.threadId, f.record.serviceId, "panel-unconfirmed-test"),
+      { code: "MANAGED_SERVICE_STOP_DISPATCH_FAILED" });
+    assert.equal(f.runtime.hasLiveTurnTasks(f.threadId, turnId), true);
+    assert.equal(f.runtime.listThreadServices(f.threadId)[0]?.stopDispatched, undefined);
+    assert.deepEqual(f.child.signals, []);
+  } finally {
+    (f.runtime as any).finalizeTerminalRecord(f.record, "exited", "process-exit");
   }
 });
 
@@ -124,6 +159,195 @@ test("普通回合自动等待无探针后台任务的退出，重复请求沿�
   const retry = await runtime.executeBuiltinTool(tool, input, ctx) as { reused: boolean; exitCode: number };
   assert.equal(retry.reused, true);
   assert.equal(retry.exitCode, 7);
+});
+
+test("有限任务在退出后交付结果，保留阶段与双路输出供下一步使用", { timeout: 5000 }, async t => {
+  const runtime = createRuntime(t), tool = getBuiltinTool(runtime);
+  const ctx = { ...runtimeContext(runtime, "awaited" as ThreadId), turnId: "turn-awaited" as TurnId, waitForExit: true };
+  await using _cleanup = { [Symbol.asyncDispose]: () => runtime.disposeAllServices() };
+  let ready = false;
+  const result = await runtime.executeBuiltinTool(tool, {
+    serviceId: "build", logFile: "build.log", command: process.execPath,
+    args: ["-e", "console.log('[release] phase build'); console.error('stderr output');"],
+  }, { ...ctx, onProgress: snapshot => { ready ||= snapshot.status === "ready"; } });
+  assert.ok(ready);
+  assert.match(fs.readFileSync(path.join(ctx.workspacePath, "build.log"), "utf8"), /\[release\] phase build/u);
+  assert.match(fs.readFileSync(path.join(ctx.workspacePath, "build.log"), "utf8"), /stderr output/u);
+  const { status, exitCode, logFile, progress } = result as { status: string; exitCode: number; logFile: string; progress: { phase: string } };
+  assert.deepEqual({ status, exitCode, logFile, phase: progress.phase }, { status: "exited", exitCode: 0, logFile: "build.log", phase: "build" });
+  const next = await runtime.executeBuiltinTool(tool, { serviceId: "next", command: process.execPath, args: ["-e", ""] }, ctx) as { status: string; exitCode: number };
+  assert.equal(next.status, "exited");
+  assert.equal(next.exitCode, 0);
+});
+
+test("有限任务退出失败后返回真实退出码并阻止同一回合启动后续进程", { timeout: 5000 }, async t => {
+  const runtime = createRuntime(t), tool = getBuiltinTool(runtime);
+  const ctx = { ...runtimeContext(runtime, "failed" as ThreadId), turnId: "turn-failed" as TurnId, waitForExit: true };
+  await using _cleanup = { [Symbol.asyncDispose]: () => runtime.disposeAllServices() };
+  const started = Promise.withResolvers<void>();
+  const toolRuntime = new ToolRuntimeService(ctx.workspacePath, {
+    db: scopes.get(runtime)!.db, managedServices: runtime, threadId: ctx.threadId,
+    managedServiceTurn: { ...ctx, onProgress: snapshot => { if (snapshot.status === "ready") started.resolve(); } },
+  });
+  const resultPromise = toolRuntime.execute(tool, {
+    action: "ensure", serviceId: "build", command: process.execPath, args: ["-e", "setTimeout(() => process.exit(7), 300)"],
+  }, "full-access");
+  await started.promise;
+  const skipped = toolRuntime.execute(tool, {
+    action: "ensure", serviceId: "publish", command: process.execPath, args: ["-e", ""],
+  }, "full-access");
+  const [result, blocked] = await Promise.all([resultPromise, skipped]);
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.equal(result.code, "MANAGED_TURN_TASK_FAILED");
+  assert.equal(result.exitCode, 7);
+  assert.equal(blocked.ok, false);
+  if (!blocked.ok) assert.equal(blocked.code, "MANAGED_TURN_TASK_FAILED");
+  assert.equal(blocked.exitCode, 7);
+  await assert.rejects(runtime.executeBuiltinTool(tool, {
+    serviceId: "publish", command: process.execPath, args: ["-e", ""],
+  }, ctx), { code: "MANAGED_TURN_TASK_FAILED", exitCode: 7, serviceId: "build" });
+  assert.deepEqual(runtime.listThreadServices(ctx.threadId).map(service => service.serviceId), ["build"]);
+});
+
+test("有限任务拒绝隐藏输出的 shell 重定向及覆盖现有日志", { timeout: 5000 }, async t => {
+  const runtime = createRuntime(t), tool = getBuiltinTool(runtime);
+  const ctx = { ...runtimeContext(runtime, "redirected" as ThreadId), turnId: "turn-redirected" as TurnId, waitForExit: true };
+  await using _cleanup = { [Symbol.asyncDispose]: () => runtime.disposeAllServices() };
+  const logfile = path.join(ctx.workspacePath, "build.log");
+  fs.writeFileSync(logfile, "original");
+  for (const [command, args] of [
+    ["cmd.exe", ["/c", "node build.js > build.log 2>&1"]],
+    ["cmd.exe", ["/d", "/c", '"echo payload > nul"']],
+    ["cmd.exe", ["/d/c", "echo payload > nul"]],
+    ["cmd.exe", ["/d", "/cecho payload > nul"]],
+    ["cmd.exe", ["/d", "/s", "/c", '"echo BEFORE & echo HIDDEN > NUL & echo AFTER"']],
+    ["powershell.exe", ["-Command", "node build.js *> build.log"]],
+    ["powershell.exe", ["-NoProfile", "-ec", Buffer.from("Write-Output HIDDEN > $null", "utf16le").toString("base64")]],
+    ["powershell.exe", ["-NoProfile", "-ec", Buffer.from('Write-Output @"\n$(Write-Output HIDDEN > $null)\n"@', "utf16le").toString("base64")]],
+    ["/bin/bash", ["-lc", "node build.js >> build.log 2>&1"]],
+    ["/bin/bash", ["-c", 'printf "<%s>\\n" "$(printf HIDDEN > /dev/null)"']],
+  ] as const) {
+    await assert.rejects(runtime.executeBuiltinTool(tool, {
+      serviceId: "redirected", command, args,
+    }, ctx), { code: "MANAGED_TASK_OUTPUT_REDIRECTED" });
+  }
+  await assert.rejects(runtime.executeBuiltinTool(tool, {
+    serviceId: "redirected", command: "/bin/bash", args: ["-c", "(printf HIDDEN; exit 17) &"],
+  }, ctx), { code: "MANAGED_TASK_BACKGROUND_OPERATOR" });
+  await assert.rejects(runtime.executeBuiltinTool(tool, {
+    serviceId: "redirected", command: "cmd.exe", args: ["/d", "/k", "cmd /d /c exit 7"],
+  }, ctx), { code: "MANAGED_TASK_BACKGROUND_OPERATOR" });
+  await assert.rejects(runtime.executeBuiltinTool(tool, {
+    serviceId: "next", command: process.execPath, args: ["-e", ""],
+  }, ctx), { code: "MANAGED_TASK_BACKGROUND_OPERATOR" });
+  await assert.rejects(runtime.executeBuiltinTool(tool, {
+    serviceId: "redirected", logFile: "build.log", command: process.execPath, args: ["-e", ""],
+  }, ctx), { code: "MANAGED_TASK_LOG_OPEN_FAILED" });
+  assert.equal(fs.readFileSync(logfile, "utf8"), "original");
+});
+
+test("有限任务允许引号内的字面大于号和 Bash 位置参数", { timeout: 10_000 }, async t => {
+  const runtime = createRuntime(t), tool = getBuiltinTool(runtime);
+  const ctx = { ...runtimeContext(runtime, "literal-shell" as ThreadId), turnId: "turn-literal-shell" as TurnId, waitForExit: true };
+  await using _cleanup = { [Symbol.asyncDispose]: () => runtime.disposeAllServices() };
+  const windows = process.platform === "win32";
+  const shell = windows ? "powershell.exe" : "/bin/sh";
+  const args = windows ? ["-NoProfile", "-NonInteractive", "-Command", "Write-Output 'A > B' # > in a comment"]
+    : ["-c", "printf '%s\\n' 'A > B' # > in a comment"];
+  await runtime.executeBuiltinTool(tool, { serviceId: "literal", command: shell, args, logFile: "literal.log" }, ctx);
+  assert.match(fs.readFileSync(path.join(ctx.workspacePath, "literal.log"), "utf8"), /A > B/u);
+  if (windows) {
+    const code = Buffer.from("Write-Output 'A > B'", "utf16le").toString("base64");
+    await runtime.executeBuiltinTool(tool, { serviceId: "encoded-literal", command: shell,
+      args: ["-NoProfile", "-ec", code], logFile: "encoded.log" }, ctx);
+    assert.match(fs.readFileSync(path.join(ctx.workspacePath, "encoded.log"), "utf8"), /A > B/u);
+    await runtime.executeBuiltinTool(tool, { serviceId: "here-string", command: shell,
+      args: ["-NoProfile", "-NonInteractive", "-Command", "Write-Output @'\nIt's > still text\n'@"], logFile: "here-string.log" }, ctx);
+    assert.match(fs.readFileSync(path.join(ctx.workspacePath, "here-string.log"), "utf8"), /It's > still text/u);
+  }
+  const bash = windows ? path.join(process.env.ProgramFiles ?? "", "Git", "bin", "bash.exe") : "/bin/bash";
+  if (fs.existsSync(bash)) {
+    await runtime.executeBuiltinTool(tool, { serviceId: "positional", command: bash,
+      args: ["-c", "[[ z > a ]] && printf '%s\\n' \"$1\" && printf '%s\\n' $((3 & 1))", "_", "A > B"], logFile: "positional.log" }, ctx);
+    assert.match(fs.readFileSync(path.join(ctx.workspacePath, "positional.log"), "utf8"), /A > B/u);
+    await runtime.executeBuiltinTool(tool, { serviceId: "here-document", command: bash,
+      args: ["-c", "cat <<EOF # > in a comment\nA > B\nEOF"], logFile: "here-document.log" }, ctx);
+    assert.match(fs.readFileSync(path.join(ctx.workspacePath, "here-document.log"), "utf8"), /A > B/u);
+  }
+});
+
+test("有限任务通过显式 cmd 保留含空格程序路径的原生命令引号", { skip: process.platform !== "win32", timeout: 5000 }, async t => {
+  const runtime = createRuntime(t), tool = getBuiltinTool(runtime);
+  const ctx = { ...runtimeContext(runtime, "cmd-quoted" as ThreadId), turnId: "turn-cmd-quoted" as TurnId, waitForExit: true };
+  await using _cleanup = { [Symbol.asyncDispose]: () => runtime.disposeAllServices() };
+  const script = path.join(ctx.workspacePath, "build script.cmd");
+  fs.writeFileSync(script, "@echo off\r\necho quoted executable\r\n");
+  await runtime.executeBuiltinTool(tool, { serviceId: "cmd", command: "cmd.exe",
+    args: ["/d", "/s", "/c", '""' + script + '""'], logFile: "cmd.log" }, ctx);
+  assert.match(fs.readFileSync(path.join(ctx.workspacePath, "cmd.log"), "utf8"), /quoted executable/u);
+  await runtime.executeBuiltinTool(tool, { serviceId: "cmd-argv", command: "cmd.exe",
+    args: ["/d", "/c", "node", "-p", "JSON.stringify(process.argv.slice(1))", "hello world", "A > B"],
+    logFile: "cmd-argv.log", env: { PATH: path.dirname(process.execPath) + path.delimiter + (process.env.PATH ?? "") } }, ctx);
+  assert.equal(fs.readFileSync(path.join(ctx.workspacePath, "cmd-argv.log"), "utf8").trim(), '["hello world","A > B"]');
+});
+
+test("有限任务启动失败后须修正原任务，才允许启动下一步", { timeout: 5000 }, async t => {
+  const runtime = createRuntime(t), tool = getBuiltinTool(runtime);
+  const ctx = { ...runtimeContext(runtime, "startup-gate" as ThreadId), turnId: "turn-startup-gate" as TurnId, waitForExit: true };
+  await using _cleanup = { [Symbol.asyncDispose]: () => runtime.disposeAllServices() };
+  const normal = { command: process.execPath, args: ["-e", ""] };
+  const advance = { ...normal, serviceId: "next", args: ["-e", "require('node:fs').writeFileSync('side-effect', '')"] };
+  const sideEffect = path.join(ctx.workspacePath, "side-effect");
+  await assert.rejects(runtime.executeBuiltinTool(tool, {
+    ...normal, serviceId: "build", command: path.join(ctx.workspacePath, "missing-command"),
+  }, ctx), /ENOENT/u);
+  await assert.rejects(runtime.executeBuiltinTool(tool, advance, ctx), /ENOENT/u);
+  assert.equal(fs.existsSync(sideEffect), false);
+  fs.writeFileSync(path.join(ctx.workspacePath, "build.log"), "keep");
+  await assert.rejects(runtime.executeBuiltinTool(tool, {
+    ...normal, serviceId: "build", logFile: "build.log",
+  }, ctx), { code: "MANAGED_TASK_LOG_OPEN_FAILED" });
+  await assert.rejects(runtime.executeBuiltinTool(tool, advance, ctx), { code: "MANAGED_TASK_LOG_OPEN_FAILED" });
+  assert.equal(fs.existsSync(sideEffect), false);
+  await runtime.executeBuiltinTool(tool, { ...normal, serviceId: "build", logFile: "fresh.log" }, ctx);
+  await runtime.executeBuiltinTool(tool, advance, ctx);
+  assert.equal(fs.existsSync(sideEffect), true);
+});
+
+for (const boundary of ["database", "events"] as const) test("前项退出码为零也须等待终态收尾 " + boundary, { timeout: 5000 }, async t => {
+  const threadId = "terminal-gate" as ThreadId;
+  const reached = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const terminalFailure = new Error("terminal-notification-failed");
+  let buildNotifications = 0;
+  /** 延迟终态确认，暴露后续命令是否提前启动。 */
+  const failTerminal = async () => { reached.resolve(); await release.promise; throw terminalFailure; };
+  const runtime = createRuntime(t, { async withLegacyDatabase(requestId, operation) {
+    if (boundary === "database" && requestId === "managed-service:" + threadId + ":build" && ++buildNotifications === 3) {
+      await failTerminal();
+    }
+    return operation();
+  } });
+  const ctx = { ...runtimeContext(runtime, threadId), turnId: "turn-terminal-gate" as TurnId, waitForExit: true,
+    flushTerminalProgress: boundary === "events" ? failTerminal : undefined };
+  const tool = getBuiltinTool(runtime);
+  const build = runtime.executeBuiltinTool(tool, { serviceId: "build", command: process.execPath, args: ["-e", ""] }, ctx);
+  const buildFailed = assert.rejects(build, { code: "MANAGED_TURN_TASK_FAILED", cause: terminalFailure });
+  try {
+    assert.equal(await Promise.race([reached.promise.then(() => true), build.then(() => false, () => false)]), true);
+    const next = runtime.executeBuiltinTool(tool, {
+      serviceId: "next", command: process.execPath, args: ["-e", "require('node:fs').writeFileSync('side-effect', '')"],
+    }, ctx);
+    const nextFailed = assert.rejects(next, { code: "MANAGED_TURN_TASK_FAILED", cause: terminalFailure });
+    await new Promise(setImmediate);
+    release.resolve();
+    await Promise.all([buildFailed, nextFailed]);
+    assert.equal(fs.existsSync(path.join(ctx.workspacePath, "side-effect")), false);
+  } finally {
+    release.resolve();
+    await buildFailed;
+    await assert.rejects(runtime.disposeAllServices(), error => error === terminalFailure);
+  }
 });
 
 test("停止回合只停止其后台任务，带探针的常驻服务就绪后独立运行", async t => {
@@ -205,8 +429,13 @@ test("Windows 拒绝在命令解释器会换目录的路径下启动批处理，
   fs.writeFileSync(batch, "@echo off\r\n");
   assert.throws(() => resolveManagedServiceCommand(batch, [], "\\\\example.invalid\\repo", {}),
     { code: "MANAGED_SERVICE_BATCH_CWD_UNSUPPORTED" });
-  assert.throws(() => resolveManagedServiceCommand(path.basename(process.execPath, ".exe"), [], ctx.workspacePath,
-    { PATH: path.dirname(process.execPath), PATHEXT: ".CMD" }), { code: "ENOENT" });
+  // 用隔离目录验证 PATHEXT，避免宿主 Node 目录中的同名命令影响断言。
+  const nativePath = path.join(ctx.workspacePath, "resolve-only.EXE");
+  fs.writeFileSync(nativePath, "");
+  assert.equal(resolveManagedServiceCommand("resolve-only", [], ctx.workspacePath,
+    { PATH: ctx.workspacePath, PATHEXT: ".EXE" }).command, nativePath);
+  assert.throws(() => resolveManagedServiceCommand("resolve-only", [], ctx.workspacePath,
+    { PATH: ctx.workspacePath, PATHEXT: ".CMD" }), { code: "ENOENT" });
 });
 
 test("取消 Windows 批处理任务时回收命令解释器和其子进程", { skip: process.platform !== "win32", timeout: 12000 }, async t => {
@@ -482,9 +711,9 @@ test("根进程退出但子进程继续占用管道时，监测按时返回未�
   const child = (runtime as any).servicesByThread.get(ctx.threadId).get("build").child as import("node:child_process").ChildProcess;
   const closed = new Promise<void>(resolve => { child.once("close", () => resolve()); });
   // 模拟根退出先于继承管道关闭，不依赖平台对 stdio 句柄的传递方式。
-  child.emit("exit", 0, null);
+  child.emit("exit", 7, null);
   try {
-    await assert.rejects(runtime.waitForTurnTasks(ctx.threadId, ctx.turnId), { code: "MANAGED_TURN_TASK_EXIT_UNCONFIRMED" });
+    await assert.rejects(runtime.waitForTurnTasks(ctx.threadId, ctx.turnId), { code: "MANAGED_TURN_TASK_EXIT_UNCONFIRMED", exitCode: 7 });
     await assert.rejects(runtime.waitForTurnTasks(ctx.threadId, ctx.turnId, { cleanup: true }), { code: "MANAGED_TURN_TASK_EXIT_UNCONFIRMED" });
     assert.throws(() => runtime.listThreadServices(ctx.threadId), { code: "MANAGED_TURN_TASK_EXIT_UNCONFIRMED" });
   } finally { await closed; }

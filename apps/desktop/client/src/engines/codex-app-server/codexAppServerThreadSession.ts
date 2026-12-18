@@ -23,6 +23,7 @@ import {
 } from "@codeflowai/shared";
 
 import { clearPlatformToolFailureCounts, isNonBlockingSpecificationToolFailure, platformToolFailureKey } from "../threadSession.js";
+import { isFatalManagedTurnTaskFailure, MANAGED_SERVICE_TOOL_ID } from "../../orchestration/managedServiceRuntime.js";
 import type {
   AppendTurnInput,
   AcquireEngineCredential,
@@ -215,6 +216,9 @@ type ActiveTurn = {
   executeHostTool: HostToolExecutor | null;
   sharedWorkspaceToolContext: SharedWorkspaceToolExecutionContext | null;
   platformToolFailureCounts: Map<string, number>;
+  pendingManagedToolResults?: Set<unknown>;
+  pendingManagedEnsure?: { requestId: unknown };
+  monitorManagedTasks?: boolean;
   timeoutController: TurnTimeoutController;
   /** 单次 turn 的 todolist 原文聚合（避免与下一轮 turn 串台）。 */
   todolistTextState: { text: string };
@@ -1892,6 +1896,7 @@ export class CodexAppServerThreadSession implements ThreadEngineSession {
           accessMode,
           toolRegistry: input.toolRegistry ?? null,
           executeHostTool: input.executeHostTool ?? null,
+          monitorManagedTasks: input.monitorNativeBackgroundTasks,
           sharedWorkspaceToolContext: input.sharedWorkspaceToolContext ?? null,
           platformToolFailureCounts: new Map(),
           timeoutController,
@@ -1982,6 +1987,8 @@ export class CodexAppServerThreadSession implements ThreadEngineSession {
       this.activeTurnSettled = activeTurnSettlement;
       try {
         await settled;
+        const deliveryFailure = this.managedToolDeliveryFailure(activeTurn);
+        if (deliveryFailure) throw deliveryFailure;
       } finally {
         if (this.activeTurnSettled === activeTurnSettlement) this.activeTurnSettled = null;
       }
@@ -3975,7 +3982,7 @@ export class CodexAppServerThreadSession implements ThreadEngineSession {
     } }));
   }
 
-  /** 按 provider 权威状态结算 active，completed 不得被改写为 manual interrupt。 */
+  /** 按 provider 权威状态结算 active，并在成功前确认托管工具结果已写入。 */
   private settleActiveFromProviderTerminal(
     active: ActiveTurn,
     status: string,
@@ -3986,6 +3993,8 @@ export class CodexAppServerThreadSession implements ThreadEngineSession {
     if (this.active !== active) return;
     this.releaseActiveProviderInputImages(active, "provider_turn_terminal");
     if (status === "completed") {
+      const deliveryFailure = this.managedToolDeliveryFailure(active);
+      if (deliveryFailure) { active.reject(deliveryFailure); return; }
       active.resolve({ reason, turnStatus: status, threadRead });
       return;
     }
@@ -3994,6 +4003,14 @@ export class CodexAppServerThreadSession implements ThreadEngineSession {
         ? active.interruptTerminalError
         : buildCodexTurnTerminalError(active, status, reason),
     );
+  }
+
+  /** 以观察到引擎终态时的交付状态为准，迟到的写入不能把失败改为成功。 */
+  private managedToolDeliveryFailure(active: ActiveTurn): Error | undefined {
+    if (!active.pendingManagedToolResults?.size) return undefined;
+    return active.interruptTerminalError ?? Object.assign(new Error("Codex 提前结束，管理进程的结果尚未写入引擎"), {
+      code: "MANAGED_TASK_RESULT_UNDELIVERED",
+    });
   }
 
   /** 调用已返回且原运行 owner 已收口后才释放凭据，未知启动继续占有。 */
@@ -8699,7 +8716,10 @@ export class CodexAppServerThreadSession implements ThreadEngineSession {
       const status = normalizeCodexTurnStatus((params as any)?.turn?.status ?? (params as any)?.status) || "completed";
       if (isTerminalCodexTurnStatus(status)) {
         active.providerTerminalStatus = status;
-        if (status !== "completed" && active.interruptTerminalError && !active.manualInterruptRequested) {
+        const deliveryFailure = status === "completed" ? this.managedToolDeliveryFailure(active) : undefined;
+        if (deliveryFailure) {
+          active.reject(deliveryFailure);
+        } else if (status !== "completed" && active.interruptTerminalError && !active.manualInterruptRequested) {
           active.reject(active.interruptTerminalError);
         }
       }
@@ -9482,7 +9502,7 @@ export class CodexAppServerThreadSession implements ThreadEngineSession {
     this.startPendingActiveTurnInterrupt(active, ws, "provider-request-response-failed");
   }
 
-  /** 执行失败返回工具失败；响应发送失败交给统一传输边界，禁止重复响应。 */
+  /** 托管工具送达前保留挂起态，响应发送失败交给统一传输边界。 */
   private async respondDynamicToolCall(
     ws: ReturnType<CodexAppServerManager["getOrCreate"]>,
     requestId: unknown,
@@ -9519,6 +9539,19 @@ export class CodexAppServerThreadSession implements ThreadEngineSession {
       return;
     }
 
+    const taskArgs = toolInput as { action?: unknown; ready?: unknown } | undefined;
+    const managedEnsure = toolId === MANAGED_SERVICE_TOOL_ID && String(taskArgs?.action ?? "ensure").trim().toLowerCase() === "ensure";
+    const pendingManagedResults = active.monitorManagedTasks && toolId === MANAGED_SERVICE_TOOL_ID
+      ? active.pendingManagedToolResults ??= new Set() : undefined;
+    const responseTarget = pendingManagedResults ? { expectedProcessGeneration: ws.getProcessSnapshot().generation } : undefined;
+    if (managedEnsure && active.pendingManagedEnsure) {
+      await ws.respond(requestId, buildCodexDynamicToolResponse({
+        ok: false, code: "MANAGED_TASK_RESULT_PENDING", message: "请先等待上一项托管任务返回结果，再启动下一项。",
+      }), responseTarget);
+      return;
+    }
+    pendingManagedResults?.add(requestId);
+    if (pendingManagedResults && managedEnsure && taskArgs?.ready == null) active.pendingManagedEnsure = { requestId };
     let result: HostToolExecutionResult;
     try {
       result = await active.executeHostTool({
@@ -9542,15 +9575,19 @@ export class CodexAppServerThreadSession implements ThreadEngineSession {
         toolId, rootCause: failure.message,
       } }), { reason: error });
     }
-    await ws.respond(requestId, buildCodexDynamicToolResponse(result));
+    const fatalManagedTask = !result.ok && toolId === MANAGED_SERVICE_TOOL_ID && isFatalManagedTurnTaskFailure(result.code);
+    if (fatalManagedTask && !result.ok) await this.handlePlatformToolFailureThreshold(ws, active, toolId, toolInput, result);
+    await ws.respond(requestId, buildCodexDynamicToolResponse(result), responseTarget);
+    pendingManagedResults?.delete(requestId);
+    if (active.pendingManagedEnsure && active.pendingManagedEnsure.requestId === requestId) active.pendingManagedEnsure = undefined;
     if (result.ok) {
       if (active.platformToolFailureCounts) clearPlatformToolFailureCounts(active.platformToolFailureCounts, toolId);
       return;
     }
-    await this.handlePlatformToolFailureThreshold(ws, active, toolId, toolInput, result);
+    if (!fatalManagedTask) await this.handlePlatformToolFailureThreshold(ws, active, toolId, toolInput, result);
   }
 
-  /** 读取上限立即结束当前 turn；其他工具错误仍按连续失败阈值处理。 */
+  /** 已运行的托管任务失败与读取上限立即结束本轮，其他工具错误按连续失败阈值处理。 */
   private async handlePlatformToolFailureThreshold(
     ws: ReturnType<CodexAppServerManager["getOrCreate"]>,
     active: ActiveTurn,
@@ -9561,6 +9598,12 @@ export class CodexAppServerThreadSession implements ThreadEngineSession {
     const normalizedToolId = String(toolId ?? "").trim();
     if (!normalizedToolId) return;
     if (isNonBlockingSpecificationToolFailure(normalizedToolId, result.code)) return;
+    if (normalizedToolId === MANAGED_SERVICE_TOOL_ID && isFatalManagedTurnTaskFailure(result.code)) {
+      if (active.interruptTerminalError) return;
+      active.interruptTerminalError = Object.assign(new Error(result.message), { code: result.code });
+      this.startPendingActiveTurnInterrupt(active, ws, "managed-task-failed");
+      return;
+    }
     if (result.code === "KNOWLEDGE_ASSET_READ_LIMIT_REACHED") {
       if (active.interruptTerminalError) return;
       const displayName = this.resolveDynamicToolDisplayName(normalizedToolId) ?? normalizedToolId;

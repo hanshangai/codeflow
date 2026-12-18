@@ -89,7 +89,7 @@ import {
 import { buildTurnExecutionOptionsSnapshot } from "../queue/threadQueueExecutionPolicy.js";
 import { RequirementAnalysisService, RequirementAnalysisServiceError } from "../orchestration/requirementAnalysisService.js";
 import { AssetDraftService, AssetDraftServiceError } from "../orchestration/assetDraftService.js";
-import { MANAGED_SERVICE_TOOL_ID } from "../orchestration/managedServiceRuntime.js";
+import { MANAGED_SERVICE_TOOL_ID, managedTurnTaskExitFailure } from "../orchestration/managedServiceRuntime.js";
 import { ToolRuntimeService, type ToolExecutionResult } from "../orchestration/toolRuntimeService.js";
 import {
   handleWorkspaceExecutionProfileGet,
@@ -498,7 +498,7 @@ export type ApiHandlerContext = {
 };
 
 type ManagedServiceToolRegistry = NonNullable<ReturnType<OrchestrationEngine["buildManagedServiceToolRegistry"]>>;
-const ORDINARY_BACKGROUND_TOOL_GUIDANCE = "后台执行的发布、构建、测试等有限任务通过「管理进程」启动前台命令，省略 ready。Client 自动监测直至退出，无需用户指定监测或自行轮询。常驻服务提供可验证的 ready 探针，确认就绪后即可交付。禁止以引擎后台选项或 shell 后台操作符代替托管入口。";
+const ORDINARY_BACKGROUND_TOOL_GUIDANCE = "发布、构建、测试等有限任务通过「管理进程」直接传入 command 和 args，省略 ready。该调用会在进程实际退出后返回结果，收到成功结果后再调用下一项已授权任务，失败则停止本次流程。需要保存日志时用 logFile 指定工作区内的新文件，保留标准输出和标准错误供进度监测。禁止使用 shell 重定向、后台操作符或引擎后台选项。常驻服务提供可验证的 ready 探针，就绪后交付。";
 type ThreadExecutionProfileContext = {
   scope: WorkspaceExecutionProfileScope;
   userId: string;
@@ -3153,8 +3153,15 @@ async function continueThreadTurnWithManagedServices(
   let knowledgeTerminalEvent: ConversationEventInput | undefined;
   let monitorBackground = false;
   let acceptingManagedTasks = true;
-  const runningManagedTasks = new Set<string>();
+  let awaitingManagedToolCalls = 0;
+  let runningManagedTask = false;
   const managedTaskListeners = new Set<(running: boolean) => void>();
+  /** 超时暂停覆盖原工具调用，直到进程退出和终态持久化都完成。 */
+  const trackManagedTask = (running: boolean): void => {
+    if (runningManagedTask === running) return;
+    runningManagedTask = running;
+    for (const listener of managedTaskListeners) listener(running);
+  };
   const unconfirmedCodexProcesses = new Set<string>();
   let failedCodexProcess: { serviceId: string; exitCode: number | null } | undefined;
   try {
@@ -3308,27 +3315,29 @@ async function continueThreadTurnWithManagedServices(
                 const decision = evaluateSharedWorkspaceHostToolPolicy({ context: input.sharedWorkspaceToolContext, tool, toolInput });
                 if (!decision.allowed) return sharedWorkspaceToolDeniedResult(decision);
                 if (String(tool.toolId) === MANAGED_SERVICE_TOOL_ID) {
+                  const taskArgs = toolInput as { action?: unknown; serviceId?: unknown; ready?: unknown } | undefined;
+                  const ensure = monitorBackground && String(taskArgs?.action ?? "ensure").trim().toLowerCase() === "ensure";
+                  if (ensure && runningManagedTask) {
+                    return { ok: false, code: "MANAGED_TASK_RESULT_PENDING", message: "请先等待上一项托管任务返回结果，再启动下一项。" };
+                  }
+                  const finiteTask = ensure && taskArgs?.ready == null;
+                  awaitingManagedToolCalls++;
+                  if (finiteTask) trackManagedTask(true);
                   return toHostToolExecutionResult(await ctx.orchEngine.executeManagedServiceToolForThread({
                     threadId: input.threadId, workspacePath: input.workspacePath, toolId, toolInput, accessMode,
                     monitor: monitorBackground ? {
                       turnId: input.turnId,
+                      waitForExit: true,
+                      flushTerminalProgress: () => ctx.flushLocalEvents?.(input.workspaceId, input.threadId) ?? Promise.resolve(),
                       assertCurrent: () => {
                         input.execution.assertNotCancelled();
                         if (!acceptingManagedTasks || !input.isThreadLifecycleCurrent()) throw new Error("MANAGED_TURN_TASK_SCOPE_EXPIRED");
                       },
                       onProgress: snapshot => {
-                        if (snapshot.progress?.turnId === input.turnId) {
-                          const wasRunning = runningManagedTasks.size > 0;
-                          if (snapshot.progress.outcome !== "failed" && (snapshot.status === "starting" || snapshot.status === "ready")) {
-                            runningManagedTasks.add(snapshot.serviceId);
-                          }
-                          else runningManagedTasks.delete(snapshot.serviceId);
-                          const running = runningManagedTasks.size > 0;
-                          if (wasRunning !== running) for (const listener of managedTaskListeners) listener(running);
-                        }
-                        emitConversation(ctx, { ts: Date.now(), workspaceId: input.workspaceId, threadId: input.threadId, engine: input.engine,
+                        const emitted = emitConversation(ctx, { ts: Date.now(), workspaceId: input.workspaceId, threadId: input.threadId, engine: input.engine,
                           type: "thread.process.changed", payload: { serviceId: snapshot.serviceId, source: "platform", status: snapshot.status,
                             turnId: input.turnId, phase: snapshot.progress?.phase, exitCode: snapshot.exitCode } }, input.isThreadLifecycleCurrent);
+                        if (emitted?.accepted === false) throw emitted;
                         if (snapshot.status === "stopped") {
                           const phase = snapshot.progress?.phase;
                           emitConversation(ctx, { ts: Date.now(), workspaceId: input.workspaceId, threadId: input.threadId, engine: input.engine,
@@ -3337,6 +3346,9 @@ async function continueThreadTurnWithManagedServices(
                         }
                       },
                     } : undefined,
+                  }).finally(() => {
+                    awaitingManagedToolCalls--;
+                    if (finiteTask) trackManagedTask(false);
                   }));
                 }
                 if (String(tool.toolId).startsWith("knowledge.")) {
@@ -3356,7 +3368,7 @@ async function continueThreadTurnWithManagedServices(
             providerNativeToolPolicy: "allow",
             monitorNativeBackgroundTasks: monitorBackground,
             subscribeManagedTaskActivity: monitorBackground ? listener => {
-              listener(runningManagedTasks.size > 0);
+              listener(runningManagedTask);
               managedTaskListeners.add(listener);
               return () => { managedTaskListeners.delete(listener); };
             } : undefined,
@@ -3468,6 +3480,9 @@ async function continueThreadTurnWithManagedServices(
     acceptingManagedTasks = false;
     if (monitorBackground) {
       input.execution.markProviderSettled();
+      if (awaitingManagedToolCalls) {
+        throw Object.assign(new Error("引擎提前结束，未收到管理进程的最终结果"), { code: "MANAGED_TASK_RESULT_UNDELIVERED" });
+      }
       if (logger.isDebugEnabled()) logger.debug("turn-background", "waiting for managed turn tasks", {
         requestId: input.requestId, threadId: input.threadId, turnId: input.turnId,
       });
@@ -3483,6 +3498,10 @@ async function continueThreadTurnWithManagedServices(
       if (stopped) throw Object.assign(new Error(`后台任务「${stopped.serviceId}」已中断`), {
         code: MANUAL_TURN_INTERRUPT_CODE, terminationKind: "manual_interrupt",
       });
+      for (const task of tasks) {
+        const failure = managedTurnTaskExitFailure(task);
+        if (failure) throw failure;
+      }
       if (unconfirmedCodexProcesses.size) throw Object.assign(new Error("Codex 原生后台命令未报告退出。请在进程面板核查，后续后台任务使用「管理进程」启动。"), {
         code: "CODEX_BACKGROUND_TASK_UNCONFIRMED",
       });

@@ -251,6 +251,77 @@ test('accepted builtin turn retains its lease for continuous provider tool reque
   await pending; assert.equal(released, 1); assert.deepEqual(requests, ['thread/resume', 'turn/start']);
 });
 
+for (const scenario of ["failed", "pending", "late-write"] as const) test(scenario !== "failed"
+  ? "Codex 提前结束时尚未写出的托管结果不能判为成功 " + scenario
+  : "Codex 托管任务非零退出时先中止回合再交付工具失败", async t => {
+  setupCompactCatalog(t);
+  const interruptedDelivery = scenario !== "failed";
+  const calls: string[] = [];
+  const responseStarted = Promise.withResolvers<void>();
+  const allowResponse = Promise.withResolvers<void>();
+  let generation = 1;
+  const ws = {
+    async ensureStarted() {},
+    registerThread() { return () => {}; },
+    getProcessSnapshot: () => ({ generation, running: true }),
+    async request(method: string) {
+      calls.push(method);
+      if (method === "turn/start") return { turn: { id: "provider-turn" } };
+      if (method === "thread/resume" || method === "turn/interrupt") return {};
+      assert.fail(method);
+    },
+    async respond(_id: unknown, result: unknown, target: { expectedProcessGeneration: number }) {
+      calls.push("response");
+      responseStarted.resolve();
+      assert.equal(target.expectedProcessGeneration, 1);
+      assert.equal((result as { success: boolean }).success, interruptedDelivery);
+      if (interruptedDelivery) await allowResponse.promise;
+    },
+  };
+  const session = new CodexAppServerThreadSession({
+    writeWorkspaceLog: testEngineWorkspaceLog, manager: { getOrCreate: () => ws } as any,
+    workspacePath: "D:/isolated", workspaceId: "ws_managed", threadId: "th_managed",
+    initialSessionId: "provider-thread", initialSessionCapabilities: null, onEngineProcessSnapshot: () => false,
+    onSessionBinding() {}, onSessionBindingDropped() {}, onStartAttempt() {}, supportsNativeDynamicTools: () => true,
+    acquireCredential: () => ({ owner: null, config: { apiKey: "test", baseUrl: "https://relay.example/v1" }, assertCurrent() {}, release() {} }),
+  });
+  const toolId = "runtime.manageBackgroundService";
+  const toolRegistry = { tools: [{ toolsetId: "test-tools", toolsetName: "Test", toolId, name: "Managed",
+    description: "test", runtime: "builtin" as const, code: "", permissions: { requiresWrite: false } }] };
+  const turn = session.sendMessage({
+    turnId: "client-turn", userItemId: "user", text: "test", images: [], assistantItemId: "assistant", reasoningItemId: "reasoning",
+    monitorNativeBackgroundTasks: true,
+    toolRegistry, executeHostTool: async () => {
+      generation = 2;
+      return interruptedDelivery ? { ok: true, output: { status: "exited", exitCode: 0 } }
+        : { ok: false, code: "MANAGED_TURN_TASK_FAILED", message: "后台任务退出码 7" };
+    },
+  }, { conversation() {}, raw() {} });
+  const failure = assert.rejects(turn, { code: interruptedDelivery ? "MANAGED_TASK_RESULT_UNDELIVERED" : "MANAGED_TURN_TASK_FAILED" });
+  for (let attempt = 0; attempt < 30 && !(session as any).active?.codexTurnId; attempt += 1) {
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  const tool = buildCodexDynamicToolNameByToolId(toolRegistry).get(toolId);
+  assert.ok(tool);
+  assert.equal((session as any).active?.codexTurnId, "provider-turn");
+  const response = (session as any).respondDynamicToolCall(ws, 1, { tool, arguments: {} });
+  try {
+    await responseStarted.promise;
+    if (interruptedDelivery) {
+      if (scenario === "late-write") allowResponse.resolve();
+      (session as any).onAppServerMessage({ method: "turn/completed",
+        params: { threadId: "provider-thread", turn: { id: "provider-turn", status: "completed" } } });
+    } else {
+      assert.ok(calls.indexOf("turn/interrupt") >= 0);
+      assert.ok(calls.indexOf("turn/interrupt") < calls.indexOf("response"));
+    }
+    await failure;
+  } finally {
+    allowResponse.resolve();
+    await response;
+  }
+});
+
 test('credential lease stays owned by unresolved provider mutation after the public call has failed', () => {
   let releases = 0;
   const session = new CodexAppServerThreadSession({ writeWorkspaceLog: testEngineWorkspaceLog,  manager: {} as any, workspacePath: 'D:/isolated', workspaceId: 'ws_credentials', threadId: 'th_credentials', initialSessionId: 'provider-thread', initialSessionCapabilities: null, onEngineProcessSnapshot: () => false, onSessionBinding() {}, onSessionBindingDropped() {}, onStartAttempt() {} }) as any;

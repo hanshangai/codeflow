@@ -6,7 +6,7 @@ import path from "node:path";
 import type { AccessMode, ExecutableToolDescriptor, WorkspaceId } from "@codeflowai/shared";
 import type { ClientDb } from "../db/clientDb.js";
 
-import { ManagedServiceRuntime, MANAGED_SERVICE_TOOL_ID, type ManagedServiceTurnContext } from "./managedServiceRuntime.js";
+import { isFatalManagedTurnTaskFailure, isManagedTaskPreflightFailure, ManagedServiceRuntime, MANAGED_SERVICE_TOOL_ID, type FatalManagedTurnTaskFailureCode, type ManagedServiceTurnContext, type ManagedTaskPreflightFailureCode } from "./managedServiceRuntime.js";
 import { RuntimeEvidenceService } from "./runtimeEvidenceService.js";
 import { buildClientChildProcessEnv } from "../runtime/clientProcessEnv.js";
 import { redactClientStartupText } from "../startup/clientStartupStatus.js";
@@ -31,6 +31,8 @@ export type ToolExecutionResult =
         | "TOOL_NOT_FOUND"
         | "TOOL_INPUT_INVALID"
         | "TOOL_RUNTIME_UNSUPPORTED"
+        | FatalManagedTurnTaskFailureCode
+        | ManagedTaskPreflightFailureCode
         | "TOOL_PERMISSION_DENIED"
         | "TOOL_EXECUTION_FAILED"
         | "TOOL_OUTPUT_INVALID"
@@ -133,11 +135,16 @@ export class ToolRuntimeService {
           output,
         };
       } catch (error) {
+        const details = error instanceof Error ? error as Error & { code?: string; exitCode?: number } : undefined;
+        const managedCode = tool.toolId === MANAGED_SERVICE_TOOL_ID && details?.code;
+        const code = managedCode && (isFatalManagedTurnTaskFailure(managedCode) || isManagedTaskPreflightFailure(managedCode))
+          ? managedCode : "TOOL_EXECUTION_FAILED";
         return {
           ok: false,
           toolId: tool.toolId,
-          code: "TOOL_EXECUTION_FAILED",
+          code,
           message: error instanceof Error ? error.message : String(error),
+          ...(isFatalManagedTurnTaskFailure(code) && details?.exitCode != null ? { exitCode: details.exitCode } : {}),
           stage: "executing",
           retryable: false,
           durationMs: Date.now() - startedAt,
