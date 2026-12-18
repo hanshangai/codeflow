@@ -18,11 +18,11 @@ const models = ["GPT", "Claude", "Deepseek", "GLM", "Kimi", "Qwen", "自定义"]
 <template>
   <section
     :class="['architecture', { 'architecture--compact': props.compact }]"
-    :aria-label="props.compact ? 'AI团队调度架构' : 'Super Agent 协作架构'"
+    :aria-label="props.compact ? 'AI团队协作架构' : 'Super Agent 协作架构'"
   >
     <header class="architecture__heading">
       <span v-if="!props.compact">从需求到交付</span>
-      <h2>{{ props.compact ? 'AI团队调度架构' : 'Super Agent 协作架构' }}</h2>
+      <h2>{{ props.compact ? 'AI团队协作架构' : 'Super Agent 协作架构' }}</h2>
       <p v-if="!props.compact">由 Super Agent 调度专家与研发资源，连接到 Codex 和 Claude 引擎</p>
     </header>
 
