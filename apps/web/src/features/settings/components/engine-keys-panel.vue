@@ -35,6 +35,7 @@ import {
   MOONSHOT_RELAY_TARGET,
   QWEN_RELAY_TARGET,
   ZAI_RELAY_TARGET,
+  displayBuiltInRelayKeyLabel,
   type BuiltInRelayAvailability,
   type BuiltInRelayTarget,
   useBuiltInRelayKey,
@@ -302,6 +303,11 @@ function isKeyBuiltInRelay(k: EngineKeyEntry): boolean {
 function getKeyRelayTarget(k: EngineKeyEntry): BuiltInRelayTarget | null {
   const target = PROVIDER_DESCRIPTORS.find((p) => p.engine === k.engine && p.providerId === k.providerId)?.builtInTarget ?? null;
   return target && builtInRelay.isBuiltInRelayKey(k, target) ? target : null;
+}
+
+/** 为密钥卡片和悬浮标题使用同一个显示名称。 */
+function displayKeyLabel(key: EngineKeyEntry): string {
+  return displayBuiltInRelayKeyLabel(key, getKeyRelayTarget(key));
 }
 
 /** 判断已存在的本地内置中转 Key 是否仍允许 Token 充值。 */
@@ -997,7 +1003,7 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
           >
             <div class="ek-panel__item-main">
               <div class="ek-panel__item-row ek-panel__item-title-row">
-                <span class="ek-panel__item-label" :title="k.label">{{ k.source === "unknown" ? "历史 Key" : k.label }}</span>
+                <span class="ek-panel__item-label" :title="displayKeyLabel(k)">{{ displayKeyLabel(k) }}</span>
                 <a-tag v-if="k.source === 'unknown'" color="warning">来源未确认</a-tag>
                 <span v-else-if="isKeyBuiltInRelay(k)" class="ek-panel__item-tag">内置中转</span>
                 <span v-if="k.isActive" class="ek-panel__item-badge">

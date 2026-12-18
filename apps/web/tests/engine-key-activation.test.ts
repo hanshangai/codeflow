@@ -139,7 +139,7 @@ test("engine key panel confirms only the registered running-turn reason", () => 
 
 test("engine key panel distinguishes an unverified legacy row from the current account relay offer", () => {
   assert.match(panelSource, /v-if="currentRelayTarget && !currentRelayKey"/u);
-  assert.match(panelSource, /:title="k\.label"[^\n]+\? "历史 Key" : k\.label/u);
+  assert.match(panelSource, /:title="displayKeyLabel\(k\)"[^\n]+\{\{ displayKeyLabel\(k\) \}\}/u);
   assert.match(panelSource, /k\.source === 'unknown'" color="warning">来源未确认/u);
   assert.match(panelSource, /k\.source === 'unknown'">当前默认 · 不可用/u);
   assert.match(panelSource, /k\.source === "unknown" \|\| needsBuiltInRelayRevalidation\(k\) \? "取消启用"/u);

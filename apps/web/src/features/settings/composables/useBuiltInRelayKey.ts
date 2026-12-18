@@ -36,6 +36,14 @@ export const MOONSHOT_RELAY_TARGET: BuiltInRelayTarget = { engine: "claude", pro
 export const QWEN_RELAY_TARGET: BuiltInRelayTarget = { engine: "claude", providerId: "qwen", label: "Qwen" };
 export const ZAI_RELAY_TARGET: BuiltInRelayTarget = { engine: "claude", providerId: "zai", label: "Z.AI" };
 export const CODEX_RELAY_TARGET: BuiltInRelayTarget = { engine: "codex", providerId: "openai", label: "Codex" };
+
+/** 按已识别的中转目标显示供应商名称，兼容已有存储标签。 */
+export function displayBuiltInRelayKeyLabel(key: EngineKeyEntry, target: BuiltInRelayTarget | null): string {
+  if (key.source === "unknown") return "历史 Key";
+  if (key.source === "user_configured" || !target) return key.label;
+  return `CodeFlow 内置中转（${target.label}）`;
+}
+
 const BUILT_IN_RELAY_AVAILABILITY_CACHE_TTL_MS = 60_000;
 type BuiltInRelayAvailabilityEntry = {
   scopeKey: string;
