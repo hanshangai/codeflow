@@ -58,8 +58,9 @@ async function fixture(t: test.TestContext, installed?: 'same' | 'conflict' | 'd
     failuresRemaining: 0, failReceipt: undefined as string | undefined, rejectLoadWeb: false, holdErrorBody: false,
     holdDiscovery: undefined as (() => Promise<void>) | undefined,
     onDrain: undefined as ClientRuntime['drain'] | undefined,
+    beforeAuthorization: undefined as (() => Promise<void>) | undefined,
     stopSessionsFails: false,
-    onCandidateStart: undefined as (() => Promise<void>) | undefined, refuseCandidateContinuation: false };
+    onCandidateStart: undefined as (() => Promise<void>) | undefined, refuseCandidateContinuation: false, candidateUnavailable: false };
   const server = http.createServer((request, response) => {
     void (async () => {
       const chunks: Buffer[] = [];
@@ -88,6 +89,7 @@ async function fixture(t: test.TestContext, installed?: 'same' | 'conflict' | 'd
         }
         response.writeHead(200, { etag: `"${manifest.archiveSha256}"`, 'content-length': archive.length }); response.end(archive);
       } else if (request.url!.endsWith('/switch-authorization')) {
+        await control.beforeAuthorization?.();
         response.end(JSON.stringify({ ok: true, authorized: control.authorized, deviceId: identity.deviceId, requestId: meta.requestId,
           releaseId: manifest.releaseId, ...(control.authorized ? { archiveSha256: manifest.archiveSha256 } : {}) }));
       } else if (request.url!.endsWith('/update-failures')) {
@@ -127,7 +129,11 @@ async function fixture(t: test.TestContext, installed?: 'same' | 'conflict' | 'd
       }
       return { status: 200, body: request.method === 'runtime.startup.continue' ? { ok: true } : { ok: true, hasRunningSessions: control.busy } };
     },
-    snapshot() { return { status: 'ready', requestId: null, releaseId: expected?.releaseId ?? null, errorCode: null, pid: 123,
+    snapshot() {
+      if (expected?.releaseId === manifest.releaseId && control.candidateUnavailable) {
+        return { status: 'failed', requestId: null, releaseId: manifest.releaseId, errorCode: 'CLIENT_EXITED', pid: null, health: null };
+      }
+      return { status: 'ready', requestId: null, releaseId: expected?.releaseId ?? null, errorCode: null, pid: 123,
       health: { protocolVersion: 1, clientVersion: expected?.clientVersion ?? '1.0.0', dbSchemaVersion: expected?.dbSchemaVersion ?? 88, database: 'ready' },
       ...(startup?.mode === 'held' ? { startup: { continuationId: startup.continuationId, admission: 'paused' as const } } : {}) }; } });
   const runtimeFacts: Array<{ versions: { releaseId: string } }> = [];
@@ -477,6 +483,171 @@ test('restart finishes committed pending cleanup and replays the original receip
   assert.equal(await f.app.checkForUpdates(), null);
   assert.deepEqual(f.receipts.filter(receipt => receipt.stage === 'healthy'), [original, original, original]);
   assert.deepEqual(await createUpdateReceiptJournal(f.dataDir).pending(f.identity.deviceId), []);
+});
+
+test('resource activation finishes while Client sidecars change and exposes workspaces only after startup', async t => {
+  const f = await fixture(t);
+  const backup = createReleaseDatabaseBackup(f.dataDir);
+  await backup.prepare('previous');
+  await backup.recover('previous');
+  await f.app.checkForUpdates();
+  const sidecar = path.join(f.dataDir, 'codeflowai.db-shm');
+  f.control.onCandidateStart = () => fs.writeFile(sidecar, 'live sidecar');
+  const realpath = fs.realpath.bind(fs);
+  t.mock.method(fs, 'realpath', async (...args: Parameters<typeof fs.realpath>) => {
+    if (args[0] === sidecar) throw Object.assign(new Error('sidecar closed during path validation'), { code: 'ENOENT' });
+    return await realpath(...args);
+  });
+  let bridge: Parameters<DesktopHost['registerBridge']>[0] | undefined;
+  f.host.registerBridge = value => { bridge = value; return () => {}; };
+  f.host.loadWeb = async () => { assert.equal((await bridge?.getState())?.status, 'starting'); };
+
+  await f.restart();
+  assert.equal((await bridge?.getState())?.status, 'ready');
+  assert.equal((await bridge?.request({ method: 'workspaces.list' }))?.status, 200);
+  assert.equal(await readActivePointer(f.dataDir), f.manifest.releaseId);
+  assert.equal(f.app.updateCheckFailure, null);
+  assert.deepEqual(f.failures, []);
+  await assert.rejects(fs.access(path.join(f.dataDir, 'pending-release.json')), { code: 'ENOENT' });
+});
+
+for (const mode of ['temporary', 'persistent', 'unknown'] as const) test(`activated release handles ${mode} pending cleanup failure`, async t => {
+  const f = await fixture(t);
+  await f.app.checkForUpdates();
+  const pendingFile = path.join(f.dataDir, 'pending-release.json');
+  const original = JSON.parse(await fs.readFile(pendingFile, 'utf8'));
+  const failure = Object.assign(new Error('pending marker could not be removed'), { code: mode === 'unknown' ? 'EIO' : 'EBUSY' });
+  const report: Array<{ error: unknown; logOnly?: boolean; requestId: string }> = [];
+  f.host.onUpdateError = (error, { logOnly, requestId }) => { report.push({ error, logOnly, requestId }); };
+  const rm = fs.rm.bind(fs);
+  let cleanupAttempts = 0;
+  const mocked = t.mock.method(fs, 'rm', async (...args: Parameters<typeof fs.rm>) => {
+    if (args[0] === pendingFile && (++cleanupAttempts === 1 || mode !== 'temporary')) throw failure;
+    return await rm(...args);
+  });
+
+  await f.restart();
+  assert.equal(await readActivePointer(f.dataDir), f.manifest.releaseId);
+  assert.equal((await f.app.getUpdateDetails()).bundle.result, 'healthy');
+  assert.equal(cleanupAttempts, mode === 'unknown' ? 1 : 2);
+  await assert.rejects(f.app.restartForUpdate(), /DESKTOP_UPDATE_NOT_PREPARED/u);
+  if (mode === 'temporary') {
+    assert.equal(f.app.updateCheckFailure, null);
+    await assert.rejects(fs.access(pendingFile), { code: 'ENOENT' });
+  } else {
+    assert.equal(f.app.updateCheckFailure?.requestId, original.requestId);
+    assert.deepEqual(JSON.parse(await fs.readFile(pendingFile, 'utf8')), original);
+    const diagnostics = await f.app.getUpdateDiagnostics();
+    assert.ok(diagnostics.failures.some(item => item.record.requestId === original.requestId));
+  }
+  const matchingReport = report.filter(item => item.requestId === original.requestId);
+  assert.equal(matchingReport.length, 1);
+  assert.equal(matchingReport[0]?.logOnly, mode === 'unknown' ? undefined : true);
+  if (mode === 'persistent') {
+    const reported = matchingReport[0]?.error;
+    assert.ok(reported instanceof AggregateError);
+    assert.equal((reported as NodeJS.ErrnoException).code, 'DESKTOP_RELEASE_PENDING_CLEANUP_FAILED');
+    assert.deepEqual(reported.errors, [failure, failure]);
+  } else assert.equal(matchingReport[0]?.error, failure);
+
+  if (mode !== 'temporary') {
+    mocked.mock.restore();
+    await f.restart();
+    assert.equal(f.app.updateCheckFailure, null);
+    await assert.rejects(fs.access(pendingFile), { code: 'ENOENT' });
+    assert.equal(await readActivePointer(f.dataDir), f.manifest.releaseId);
+  }
+});
+
+test('activated release handles Client exit during pending cleanup without starting the previous release', async t => {
+  const f = await fixture(t);
+  await f.app.checkForUpdates();
+  const pendingFile = path.join(f.dataDir, 'pending-release.json');
+  const pending = await fs.readFile(pendingFile);
+  const rm = fs.rm.bind(fs);
+  let cleanupAttempts = 0;
+  const mocked = t.mock.method(fs, 'rm', async (...args: Parameters<typeof fs.rm>) => {
+    if (args[0] === pendingFile) {
+      if (++cleanupAttempts === 2) f.control.candidateUnavailable = true;
+      throw Object.assign(new Error('pending marker remains busy'), { code: 'EBUSY' });
+    }
+    return await rm(...args);
+  });
+  f.actions.length = 0;
+
+  await assert.rejects(f.restart(), (error: NodeJS.ErrnoException) => {
+    assert.equal(error.code, 'DESKTOP_CURRENT_RUNTIME_NOT_HEALTHY');
+    assert.equal((error.cause as NodeJS.ErrnoException).code, 'DESKTOP_RELEASE_PENDING_CLEANUP_FAILED');
+    return true;
+  });
+  assert.equal(await readActivePointer(f.dataDir), f.manifest.releaseId);
+  assert.deepEqual(await fs.readFile(pendingFile), pending);
+  assert.deepEqual(f.actions.filter(action => action.startsWith('start:')), [`start:${f.manifest.releaseId}`]);
+
+  mocked.mock.restore();
+  f.control.candidateUnavailable = false;
+  await f.restart();
+  assert.equal((await f.app.getUpdateDetails()).bundle.result, 'healthy');
+  await assert.rejects(fs.access(pendingFile), { code: 'ENOENT' });
+});
+
+for (const closeDuring of ['first', 'retry', 'verification'] as const) for (const resuming of [false, true]) test(`closing during pending cleanup stops startup: ${closeDuring}, resuming=${resuming}`, async t => {
+  const f = await fixture(t);
+  await f.app.checkForUpdates();
+  const pendingFile = path.join(f.dataDir, 'pending-release.json');
+  const pending = await fs.readFile(pendingFile);
+  if (resuming) {
+    await f.restart();
+    await fs.writeFile(pendingFile, pending);
+  }
+  const rm = fs.rm.bind(fs);
+  const closeAttempt = closeDuring === 'first' ? 1 : 2;
+  let cleanupAttempts = 0;
+  t.mock.method(fs, 'rm', async (...args: Parameters<typeof fs.rm>) => {
+    if (args[0] === pendingFile) {
+      if (++cleanupAttempts === closeAttempt && closeDuring !== 'verification') await f.app.exit();
+      throw Object.assign(new Error('pending marker is busy'), { code: 'EBUSY' });
+    }
+    return await rm(...args);
+  });
+  if (closeDuring === 'verification') {
+    const activeFile = path.join(f.dataDir, 'active-release.json');
+    const readFile = fs.readFile.bind(fs);
+    let closed = false;
+    t.mock.method(fs, 'readFile', async (...args: Parameters<typeof fs.readFile>) => {
+      if (args[0] === activeFile && cleanupAttempts === 2 && !closed) {
+        closed = true;
+        await f.app.exit();
+      }
+      return await readFile(...args);
+    });
+  }
+
+  await assert.rejects(f.restart(), { code: 'DESKTOP_STARTUP_STOPPED' });
+  assert.equal(cleanupAttempts, closeAttempt);
+  assert.equal(await readActivePointer(f.dataDir), f.manifest.releaseId);
+  assert.deepEqual(await fs.readFile(pendingFile), pending);
+  assert.deepEqual(f.failures, []);
+});
+
+for (const decision of [true, false]) for (const attempt of [1, 2]) test(`closing during resource authorization preserves startup cancellation: ${attempt}, authorized=${decision}`, async t => {
+  const f = await fixture(t);
+  await f.app.checkForUpdates();
+  const pendingFile = path.join(f.dataDir, 'pending-release.json');
+  const pending = await fs.readFile(pendingFile);
+  let authorizations = 0;
+  f.control.beforeAuthorization = async () => {
+    if (++authorizations !== attempt) return;
+    await f.app.exit();
+    f.control.authorized = decision;
+  };
+
+  await assert.rejects(f.restart(), { code: 'DESKTOP_STARTUP_STOPPED' });
+  assert.equal(authorizations, attempt);
+  assert.equal(await readActivePointer(f.dataDir), null);
+  assert.deepEqual(await fs.readFile(pendingFile), pending);
+  assert.deepEqual(f.failures, []);
+  assert.deepEqual(f.journal(), []);
 });
 
 for (const failedStage of ['switched', 'healthy']) {

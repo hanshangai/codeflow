@@ -30,7 +30,7 @@ async function digest(file: string): Promise<string> {
 export function createReleaseDatabaseBackup(root: string) {
   const rootDir = path.resolve(root), markerPath = path.join(rootDir, marker);
   const backupsRoot = path.join(rootDir, "update-database-backups");
-  /** 元数据只接受固定数据库文件，拒绝任意目录恢复或损坏快照。 */
+  /** 只读校验清单。提交迁移时 Client 已运行，不能探测可能正在关闭的 SQLite 旁文件。 */
   const read = async (): Promise<BackupRecord | null> => {
     const value = await readDesktopJsonFile(markerPath);
     if (value === null) return null;
@@ -41,6 +41,7 @@ export function createReleaseDatabaseBackup(root: string) {
     const seen = new Set<string>();
     for (const file of record.files) {
       if (!file || Object.keys(file).length !== 3 || typeof file.path !== "string" || !path.isAbsolute(file.path)
+        || path.resolve(file.path) !== file.path || /[\x00-\x1f]/u.test(file.path)
         || typeof file.name !== "string" || !/^\d+\.snapshot$/u.test(file.name)
         || !(file.sha256 === null || typeof file.sha256 === "string" && /^[a-f0-9]{64}$/u.test(file.sha256))
         || seen.has(file.path)) throw new Error("DESKTOP_DB_BACKUP_INVALID");
@@ -49,7 +50,6 @@ export function createReleaseDatabaseBackup(root: string) {
       const isWorkspace = path.basename(path.dirname(file.path)) === ".codeflowai"
         && workspaceNames.some(name => suffixes.some(suffix => path.basename(file.path) === `${name}${suffix}`));
       if (!isRoot && !isWorkspace) throw new Error("DESKTOP_DB_BACKUP_INVALID");
-      await assertDesktopStoragePath(file.path);
     }
     return record;
   };
@@ -97,10 +97,11 @@ export function createReleaseDatabaseBackup(root: string) {
     // 新恢复点已持久化后才淘汰上次已完成快照，始终保留当前唯一恢复材料。
     if (previous) await fs.rm(path.join(backupsRoot, previous.directory), { recursive: true });
   };
-  /** 先完整核验全部副本再恢复；失败保留标记供下次启动继续。 */
+  /** 先核验全部目标和副本再恢复；失败保留标记供下次启动继续。 */
   const restore = async (): Promise<void> => {
     const record = await read();
     if (!record || record.state !== "prepared") return;
+    for (const file of record.files) await assertDesktopStoragePath(file.path);
     const directory = path.join(backupsRoot, record.directory);
     await assertDesktopStoragePath(directory);
     for (const file of record.files) if (file.sha256 !== null) {

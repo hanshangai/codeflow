@@ -1,6 +1,7 @@
 import path from "node:path";
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { DatabaseSync } from "node:sqlite";
 import { readPendingRelease, savePendingRelease, clearPendingRelease, markPendingDatabaseMigration, type PendingRelease } from "./pendingRelease.js";
 import { createReleaseDatabaseBackup } from "./releaseDatabaseBackup.js";
@@ -1397,6 +1398,33 @@ export function createDesktopApplication(input: {
     let baselineCannotStart = pending.databaseSchemaVersion !== undefined;
     let databaseCompatibilityBlocked = false;
     let candidateAdmissionFailed = false;
+    let clearingCommittedPending = false, cleanupDeferred = false;
+    /** 新版和数据库均确认后，待更新文件短暂被占用时重试一次。 */
+    const finishCommittedPending = async (): Promise<void> => {
+      assertStartupRunning();
+      clearingCommittedPending = true;
+      try { await clearPendingRelease(input.dataDir); }
+      catch (error) {
+        const code = (error as NodeJS.ErrnoException | undefined)?.code;
+        if (code !== "EBUSY" && code !== "EPERM") throw error;
+        assertStartupRunning();
+        await delay(50);
+        assertStartupRunning();
+        try { await clearPendingRelease(input.dataDir); }
+        catch (retryError) {
+          const retryCode = (retryError as NodeJS.ErrnoException | undefined)?.code;
+          cleanupDeferred = retryCode === "EBUSY" || retryCode === "EPERM";
+          const code = "DESKTOP_RELEASE_PENDING_CLEANUP_FAILED";
+          throw Object.assign(new AggregateError([error, retryError], code, { cause: retryError }), { code });
+        }
+        clearingCommittedPending = false;
+        assertStartupRunning();
+        input.host.onUpdateError?.(error, { requestId: pending.requestId, deviceId: identity!.deviceId,
+          phase: "activate", releaseId: pending.releaseId, logOnly: true });
+      }
+      clearingCommittedPending = false;
+      assertStartupRunning();
+    };
     /** 结构读取失败时禁止落回可能不兼容的 Client。 */
     const readActualSchema = async (): Promise<number> => {
       try { return await readDatabaseSchemaVersion(input.dataDir); }
@@ -1462,13 +1490,15 @@ export function createDesktopApplication(input: {
           await reportReceiptInternal(receipts[0]!, receipts[1]!);
           await reportReceiptInternal(receipts[1]!);
         }
-        await clearPendingRelease(input.dataDir);
+        await finishCommittedPending();
         pendingUpdate = undefined;
         return;
       }
       preparedUpdate = candidate;
       // 未获切换资格时不得保留会被检查或重启复用的陈旧候选；待更新标记仍留给下次启动重试。
-      if (!await authorizeReleaseSwitch(candidate.manifest, pending.requestId, AbortSignal.timeout(30_000))) {
+      const authorized = await authorizeReleaseSwitch(candidate.manifest, pending.requestId, AbortSignal.timeout(30_000));
+      assertStartupRunning();
+      if (!authorized) {
         preparedUpdate = undefined;
         if (baselineCannotStart) throw new DesktopUpdatePostponed();
         return;
@@ -1488,7 +1518,8 @@ export function createDesktopApplication(input: {
         },
         /** 跨结构围栏先落盘；停旧 Client 后收口壳绑定，收口失败恢复旧 Client 并保留原错。 */
         async drain() {
-          if (!await authorizeReleaseSwitch(candidate!.manifest, pending.requestId, AbortSignal.timeout(30_000))) throw new DesktopUpdatePostponed();
+          const authorized = await authorizeReleaseSwitch(candidate!.manifest, pending.requestId, AbortSignal.timeout(30_000));
+          if (startupExitRequested || !authorized) throw new DesktopUpdatePostponed();
           if (databaseMigration) await markPendingDatabaseMigration(input.dataDir, pending, candidate!.manifest.dbSchemaVersion);
           if (runtime.snapshot().status === "ready") await runtime.drain();
           try {
@@ -1543,17 +1574,20 @@ export function createDesktopApplication(input: {
         restoreInitialOnFailure,
       });
       syncActiveRelease(active);
-      publishRuntimeFacts();
-      await databaseBackup.recover(active.releaseId);
-      await clearPendingRelease(input.dataDir);
       preparedUpdate = undefined;
       pendingUpdate = undefined;
+      publishRuntimeFacts();
+      await databaseBackup.recover(active.releaseId);
+      await finishCommittedPending();
     } catch (error) {
       if (error instanceof DesktopUpdatePostponed) {
+        assertStartupRunning();
         if (baselineCannotStart) throw Object.assign(new Error("DESKTOP_DB_SCHEMA_FORWARD_ONLY"),
           { code: "DESKTOP_DB_SCHEMA_FORWARD_ONLY", requestId: pending.requestId, releaseId: pending.releaseId });
         return;
       }
+      if (cleanupDeferred) assertStartupRunning();
+      if (startupExitRequested) throw error;
       const failure = error as NodeJS.ErrnoException | undefined;
       const invalidStaging = failure?.code === "DESKTOP_RELEASE_MANIFEST_INVALID"
         || (failure?.code === "ENOENT" && (failure.path === pending.stagingDir || failure.path === path.join(pending.stagingDir, "manifest.json")));
@@ -1575,7 +1609,11 @@ export function createDesktopApplication(input: {
         return "discard-pending";
       }
       const activeReleaseId = await readActivePointer(input.dataDir);
-      if (committedAtStartup) {
+      if (cleanupDeferred) assertStartupRunning();
+      const activationConfirmed = activeReleaseId === pending.releaseId && (committedAtStartup
+        || candidate?.manifest.releaseId === activeReleaseId && bundleDetails.result === "healthy");
+      const committedCleanupFailed = clearingCommittedPending && activationConfirmed;
+      if (committedAtStartup || committedCleanupFailed) {
         try {
           failureJournal!.record({ ...getFailureContext(), requestId: pending.requestId, releaseId: pending.releaseId,
             phase: "activate", recovery: "not_needed", error });
@@ -1612,10 +1650,18 @@ export function createDesktopApplication(input: {
       if (candidateAdmissionFailed && bundleDetails.result === "restored") preparedUpdate = undefined;
       updateCheckFailure = { requestId: pending.requestId, error };
       if (!["healthy", "restored", "unavailable"].includes(bundleDetails.result)) bundleDetails.result = "failure";
-      input.host.onUpdateError?.(error, { requestId: pending.requestId, deviceId: identity!.deviceId });
-      // 用户已确认：更新失败可恢复当前可用版；本次失败在状态、日志和宿主提示中保留。
+      const current = runtime.snapshot();
+      if (activationConfirmed && (current.status !== "ready" || current.health?.database !== "ready")) {
+        // 已提交的版本必须由启动恢复处理，避免旧 Client 读取新版数据库。
+        const code = "DESKTOP_CURRENT_RUNTIME_NOT_HEALTHY";
+        throw Object.assign(new Error(code, { cause: error }), { code, requestId: pending.requestId, releaseId: activeReleaseId });
+      }
+      // 只在已确认新版健康且待更新标记仍可续接时延后清理，保留原故障并在下次启动补偿。
+      input.host.onUpdateError?.(error, { requestId: pending.requestId, deviceId: identity!.deviceId,
+        ...(committedCleanupFailed ? { phase: "activate", releaseId: pending.releaseId } : {}),
+        ...(committedCleanupFailed && cleanupDeferred ? { logOnly: true } : {}) });
       if (bundleDetails.result === "unavailable") throw error;
-      if (runtime.snapshot().status !== "ready") {
+      if (current.status !== "ready") {
         if (baselineCannotStart || databaseMigration && candidateStarted) throw Object.assign(new Error("DESKTOP_DB_SCHEMA_FORWARD_ONLY", { cause: error }),
           { code: "DESKTOP_DB_SCHEMA_FORWARD_ONLY", requestId: pending.requestId, releaseId: pending.releaseId });
         const fallback = activeAtStartup ?? baselineAtStartup;
@@ -2369,8 +2415,10 @@ export function createDesktopApplication(input: {
         if (repairingDatabase) {
           await clearPendingRelease(input.dataDir);
         }
+        assertStartupRunning();
         window.show();
         await reportStartup("启动完成");
+        assertStartupRunning();
         if (runtime.snapshot().status !== "ready") throw new Error("CLIENT_NOT_READY");
         desktopReady = true;
         clientReadyAt = Date.now();
