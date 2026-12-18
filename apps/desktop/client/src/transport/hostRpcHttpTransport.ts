@@ -284,9 +284,9 @@ export class HostRpcHttpTransport {
     return this.running;
   }
 
-  /** 保持单 poll；临时失败遵循退避，连接失效按跨 WS 代际预算重新握手。 */
+  /** 保持单 poll，按在途任务上报工作流占用，覆盖服务端租约已超时的窗口。 */
   private async run(): Promise<void> {
-    const workers = new Set<Promise<void>>();
+    const workers = new Map<Promise<void>, HostRpcTaskDiagnosticContext>();
     let workerFailure: Error | null = null;
     let primaryFailure: Error | null = null;
     let signalWorkerFailure!: (error: Error) => void;
@@ -310,14 +310,15 @@ export class HostRpcHttpTransport {
           continue;
         }
         if (workers.size >= this.maxConcurrency) {
-          await Promise.race(workers);
+          await Promise.race(workers.keys());
           continue;
         }
 
         const pollSessionId = this.sessionId;
         let leased: LeasedHostRpcHttpTask | null;
         try {
-          leased = await this.fetchNextTask();
+          const chatWorkflowBusy = Array.from(workers.values()).some(task => task.method === "orch.chat.get");
+          leased = await this.fetchNextTask(chatWorkflowBusy);
           pollRetryAttempt = 0;
           legacySessionConflictAttempts = 0;
           if (!this.stopped && pollSessionId === this.sessionId && !this.pollReady) {
@@ -373,8 +374,9 @@ export class HostRpcHttpTransport {
         if (this.stopped) break;
         if (workerFailure) throw workerFailure;
 
+        const context = buildTaskDiagnosticContext(leased.task);
         let worker!: Promise<void>;
-        worker = this.executeLeasedTask(leased).catch((error) => {
+        worker = this.executeLeasedTask(leased, context).catch((error) => {
           if (!workerFailure) {
             workerFailure = toSafeFatalError(error);
             signalWorkerFailure(workerFailure);
@@ -383,7 +385,7 @@ export class HostRpcHttpTransport {
         }).finally(() => {
           workers.delete(worker);
         });
-        workers.add(worker);
+        workers.set(worker, context);
       }
     } catch (error) {
       primaryFailure = toSafeFatalError(error);
@@ -391,7 +393,7 @@ export class HostRpcHttpTransport {
     } finally {
       this.abortActiveRequests();
       this.releaseRetryWaiters();
-      const drain = Promise.allSettled(workers);
+      const drain = Promise.allSettled(workers.keys());
       if (!primaryFailure && !workerFailure) {
         const signaledFailure = await Promise.race([
           drain.then(() => null),
@@ -406,8 +408,7 @@ export class HostRpcHttpTransport {
   }
 
   /** 任务只执行一次，提交总预算到期显式失败并释放名额；旧 session 直接收口。 */
-  private async executeLeasedTask(leased: LeasedHostRpcHttpTask): Promise<void> {
-    const context = buildTaskDiagnosticContext(leased.task);
+  private async executeLeasedTask(leased: LeasedHostRpcHttpTask, context: HostRpcTaskDiagnosticContext): Promise<void> {
     const taskStartedAt = performance.now();
     const timing: HostRpcTaskTimingState = {
       taskStartedAt,
@@ -576,10 +577,11 @@ export class HostRpcHttpTransport {
     });
   }
 
-  /** long-poll 绑定原 WS session，429/408 留给原循环退避恢复。 */
-  private async fetchNextTask(): Promise<LeasedHostRpcHttpTask | null> {
+  /** 工作流忙时缩短本次等待，过期回包无法唤醒服务端时也能及时恢复领取。 */
+  private async fetchNextTask(chatWorkflowBusy: boolean): Promise<LeasedHostRpcHttpTask | null> {
     const sessionId = this.currentSessionId();
-    const query = new URLSearchParams({ clientId: this.opts.clientId, wait: String(this.pollWaitMs) });
+    const query = new URLSearchParams({ clientId: this.opts.clientId, wait: String(chatWorkflowBusy ? 1_000 : this.pollWaitMs) });
+    if (chatWorkflowBusy) query.set("chatWorkflowBusy", "1");
     return await this.request(
       `${this.httpBase}/api/client/rpc/next?${query.toString()}`,
       { method: "GET", headers: this.authHeaders(sessionId) },

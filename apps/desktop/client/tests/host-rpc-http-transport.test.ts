@@ -74,6 +74,49 @@ function createUploadRetryFixture(t: TestContext, post: (attempt: number, signal
   return { transport, diagnostics, bodies, state: () => ({ polls, executions, serializations, fatal }) };
 }
 
+test("工作流执行时继续领取其他请求，过期回包完成后恢复普通轮询", async t => {
+  const polls: URLSearchParams[] = [];
+  let finishHandler!: () => void;
+  let finishPoll!: (response: Response) => void;
+  const handler = new Promise<void>(resolve => { finishHandler = resolve; });
+  const pending = new Promise<Response>(resolve => { finishPoll = resolve; });
+  let gone = false;
+  const transport = new HostRpcHttpTransport({
+    serverWsUrl: "ws://127.0.0.1:39280/ws/client", apiKey: "test-key", clientId: "busy-host",
+    fetchImpl: (async (url, init) => {
+      if (!String(url).includes("/next")) return Response.json({ code: "HOST_RPC_OPERATION_GONE" }, { status: 410 });
+      polls.push(new URL(String(url)).searchParams);
+      if (polls.length === 1) return Response.json({ operationId: "workflow",
+        message: { t: "api.req", id: "chat", method: "orch.chat.get", path: "/orch/chat/get", body: {} } });
+      if (polls.length === 2) return pending;
+      return new Promise<Response>((_resolve, reject) => {
+        init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason), { once: true });
+      });
+    }) as typeof fetch,
+    /** 模拟服务端超时后仍在执行的桌面任务。 */
+    async execute() {
+      await handler;
+      return [{ t: "api.res", id: "chat", status: 200, body: { ok: true } }];
+    },
+    events: { onDiagnostic: (_level, _message, data) => { if (data?.outcome === "gone") gone = true; } },
+  });
+  t.after(async () => {
+    finishHandler();
+    finishPoll(new Response(null, { status: 204 }));
+    await transport.stopAndDrain();
+  });
+  transport.start("session");
+  await waitFor(() => polls.length === 2);
+  assert.equal(polls[0]!.has("chatWorkflowBusy"), false);
+  assert.equal(polls[1]!.get("chatWorkflowBusy"), "1");
+  assert.equal(polls[1]!.get("wait"), "1000");
+  finishHandler();
+  await waitFor(() => gone);
+  finishPoll(new Response(null, { status: 204 }));
+  await waitFor(() => polls.length === 3);
+  assert.equal(polls[2]!.has("chatWorkflowBusy"), false);
+});
+
 test("上传超时后429再成功，原结果只执行及序列化一次", async t => {
   const f = createUploadRetryFixture(t, async (attempt, signal) => {
     if (attempt === 1) return await new Promise<Response>((_resolve, reject) => {

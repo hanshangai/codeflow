@@ -487,7 +487,7 @@ function buildSharedQueueAppendContext(envelope: SharedWorkspaceCommandEnvelope)
   };
 }
 
-/** Executes a shared Host RPC by method, leaving shared auth decisions to the server envelope. */
+/** 会话协作按线程 ACL 验权，实例与产物按各自的资源范围验权。 */
 async function executeSharedHostRpc(
   ctx: ApiHandlerContext,
   workspaceId: string,
@@ -502,6 +502,7 @@ async function executeSharedHostRpc(
     throw new SharedWorkspaceHostError("SHARED_WORKSPACE_OPERATION_UNKNOWN", `不支持的共享 Host RPC 方法：${method}`, 400);
   }
   const body = resolveSharedWorkspaceHostRpcBody(payload);
+  let resourceAccess: SharedOrchestrationResourceAccess | null = null;
   if (method.startsWith("orch.chat.")) {
     try {
       const threadId = requiredString(body.threadId, "threadId");
@@ -521,8 +522,9 @@ async function executeSharedHostRpc(
       });
       throw error;
     }
+  } else {
+    resourceAccess = await withSharedDatabase(ctx, envelope.operationId, () => resolveSharedOrchestrationResourceAccess(ctx, workspaceId, envelope, method, body));
   }
-  const resourceAccess = await withSharedDatabase(ctx, envelope.operationId, () => resolveSharedOrchestrationResourceAccess(ctx, workspaceId, envelope, method, body));
   const normalizedBody = normalizeSharedOrchestrationRpcBody(method, body);
   const allowedResourceIds = parseAllowedResourceIds(body.allowedResourceIds ?? payload.allowedResourceIds);
   const restrictRequirementResources = isRequirementResourceRestrictionEnabled(method, normalizedBody);

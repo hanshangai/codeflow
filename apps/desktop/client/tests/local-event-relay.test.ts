@@ -164,6 +164,31 @@ test("读取屏障期间取消需求后迟到读取结果不登记SQL或复活�
   assert.deepEqual(registeredScopes(f.db, f.workspaceIds), []);
 });
 
+for (const inFlight of [false, true]) {
+  test(`取消${inFlight ? "等待 ACK" : "待扫描"}的订阅后，其余工作区无需新事件即可继续投递`, async t => {
+    const f = setup(t), sent: any[] = [];
+    const other = { ...scope, bindingId: "other", workspaceId: "relay-client:other" as WorkspaceId };
+    const view = f.addWorkspace(other.workspaceId);
+    const otherThread = "other-thread" as ThreadId;
+    view.threads.create({ id: otherThread, workspaceId: other.workspaceId, engine: "codex", title: "Other" });
+    view.db.prepare("UPDATE threads SET shared_workspace_id = ? WHERE id = ?").run(scope.sharedWorkspaceId, otherThread);
+    const relay = createLocalEventRelay({ ...relayPolicy, db: f.db, serverUrl: "wss://server.test",
+      send(message) { sent.push(message); return { accepted: true }; } });
+    t.after(() => relay.dispose());
+    await activateDemand(relay, [scope, other], 1);
+    f.view.conversationEvents.appendEnvelope(event(10));
+    if (inFlight) await relay.flush();
+    view.conversationEvents.appendEnvelope({ ...event(20, otherThread), workspaceId: other.workspaceId });
+    relay.scheduleFlush();
+    const cancelled = demandFixtures.get(relay)!.demands.get(JSON.stringify(scope));
+    await relay.setDemand(cancelled, false, 1);
+    for (let tick = 0; tick < 4; tick++) await nextRelayBatch();
+    assert.deepEqual(sent.map(message => message.events[0].seq), inFlight ? [10, 20] : [20]);
+    if (inFlight) assert.equal(await relay.acceptAck({ t: "conversation.eventRelayAck", delivery: sent[0].delivery, seqs: [10] }, 1), false);
+    assert.equal(await relay.acceptAck({ t: "conversation.eventRelayAck", delivery: sent.at(-1).delivery, seqs: [20] }, 1), true);
+  });
+}
+
 test("索引读屏障失败显式拒绝ready，不产生投递副作用", async t => {
   const f = setup(t);
   const relay = createLocalEventRelay({ ...relayPolicy, db: f.db, serverUrl: "wss://server.test",

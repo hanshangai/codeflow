@@ -129,6 +129,41 @@ function makeEnvelope(input: {
   };
 }
 
+test("共享工作流快照只为实际数据库操作排队并拒绝跨共享工作区访问", async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "shared-workflow-admission-"));
+  const workspaceId = "workspace_host" as WorkspaceId;
+  const threadId = "shared-chat" as ThreadId;
+  const root = openClientDb({ dbPath: path.join(directory, "client.db") });
+  t.after(() => { root.close(); fs.rmSync(directory, { recursive: true, force: true }); });
+  root.workspaces.upsert({ id: workspaceId, title: "host", path: directory });
+  const db = root.forWorkspace(workspaceId);
+  db.threads.create({ id: threadId, workspaceId, engine: "codex", title: "chat", sharedAcl: sharedThreadAcl() });
+  const messages: ClientToServerMessage[] = [];
+  let admissions = 0;
+  const ctx = {
+    db, workspaces: new Map([[workspaceId, directory]]), sessions: { beginThreadOperation: beginTestThreadOperation },
+    send(message: ClientToServerMessage) { messages.push(message); },
+    /** 统计实际进入串行队列的次数，禁止等待异步操作。 */
+    async withDatabase<T>(_id: string, operation: () => T) {
+      admissions++;
+      const result = operation();
+      assert.ok(!(result instanceof Promise));
+      return result;
+    },
+  } as any;
+  const payload = buildSharedWorkspaceHostRpcPayload({ method: "orch.chat.get", path: "/orch/chat/get",
+    action: "get", body: { threadId }, assetType: "workflow" });
+  await handleSharedWorkspaceCommand(ctx, makeEnvelope({ operationId: "read", operationKey: "orch.workflow.use", payload }));
+  const read = findRouteResult(messages, "read")!.message;
+  assert.equal(read.status, "succeeded");
+  assert.deepEqual((read.result as any).tasks, []);
+  assert.ok(admissions <= 5, `空快照排队 ${admissions} 次`);
+  const denied = makeEnvelope({ operationId: "denied", operationKey: "orch.workflow.use", actorAssetRole: "member", payload });
+  denied.sharedWorkspaceId = "sw_other";
+  await handleSharedWorkspaceCommand(ctx, denied);
+  assert.equal(findRouteResult(messages, "denied")?.message.error?.code, "SHARED_WORKSPACE_CONTEXT_DETAIL_FORBIDDEN");
+});
+
 function sharedThreadAcl(ownerUserId = "user_member") {
   return {
     sharedWorkspaceId: "sw_host",

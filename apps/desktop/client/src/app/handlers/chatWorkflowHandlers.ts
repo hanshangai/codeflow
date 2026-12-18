@@ -39,7 +39,7 @@ async function recordDirectStartMessage(
   finally { pendingStartMessages.delete(task.id); }
 }
 
-/** 复用会话团队协作服务；本机入口承担 Server 原有的自然意图解析与启动准备。 */
+/** 快照在同一次许可内校验线程并投影；动作仍分段准入，异步执行在许可外。 */
 export async function handleChatWorkflowRequest(ctx: ApiHandlerContext, req: ApiRequestMessage): Promise<void> {
   const body = (req.body ?? {}) as Record<string, unknown>;
   const workspaceId = String(body.workspaceId ?? "");
@@ -50,14 +50,18 @@ export async function handleChatWorkflowRequest(ctx: ApiHandlerContext, req: Api
   const database = <T>(operation: () => T): Promise<T> => ctx.withDatabase ? ctx.withDatabase(req.id, operation) : Promise.resolve(operation());
   try {
     if (!actorUserId) throw chatWorkflowError("CHAT_WORKFLOW_ACTOR_REQUIRED", "缺少操作人身份", 403);
+    if (req.method === "orch.chat.get") {
+      const snapshot = await database(() => new ChatWorkflowService(ctx).snapshot(workspaceId, threadId, actorUserId));
+      ctx.send({ t: "api.res", id: req.id, status: 200, body: { ok: true, ...snapshot } });
+      return;
+    }
     const service = await database(() => {
       const service = new ChatWorkflowService(ctx);
       service.requireThread(workspaceId, threadId);
       return service;
     });
     let result: unknown;
-    if (req.method === "orch.chat.get") result = await database(() => service.snapshot(workspaceId, threadId, actorUserId));
-    else if (req.method === "orch.chat.settings") {
+    if (req.method === "orch.chat.settings") {
       if (typeof body.enabled !== "boolean") throw chatWorkflowError("CHAT_WORKFLOW_INPUT_INVALID", "推荐开关必须是布尔值", 400);
       result = await database(() => {
         service.repo.setEnabled(threadId, body.enabled as boolean);

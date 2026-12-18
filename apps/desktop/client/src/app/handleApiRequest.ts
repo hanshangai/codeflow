@@ -523,15 +523,15 @@ function threadAvailabilityErrorCode(error: unknown): string | null {
     : null;
 }
 
-/** 写请求统一解析真实运行 threadId；需求分析请求从 session 绑定反查。 */
-function resolveThreadOperationId(ctx: ApiHandlerContext, req: ApiRequestMessage): ThreadId | null {
+/** 直接使用请求中的 threadId，仅从需求分析 session 反查时申请数据库许可。 */
+async function resolveThreadOperationId(ctx: ApiHandlerContext, req: ApiRequestMessage): Promise<ThreadId | null> {
   if (THREAD_OPERATION_UNTRACKED_METHODS.has(req.method)) return null;
   const threadId = String((req.body as any)?.threadId ?? "").trim();
   if (threadId) return threadId as ThreadId;
   if (!REQUIREMENT_ANALYSIS_THREAD_OPERATION_METHODS.has(req.method)) return null;
   const sessionId = String((req.body as any)?.sessionId ?? "").trim();
   if (!sessionId) return null;
-  const session = ctx.db.orchRequirementAnalysisSessions.get(sessionId as any);
+  const session = await withApiDatabase(ctx, req.id, () => ctx.db.orchRequirementAnalysisSessions.get(sessionId as any));
   const runtimeThreadId = String(session?.runtimeThreadId ?? session?.id ?? "").trim();
   return runtimeThreadId ? runtimeThreadId as ThreadId : null;
 }
@@ -639,18 +639,18 @@ const UPDATE_TASK_START_METHODS = new Set([
   "knowledge.assets.generate", "knowledge.assets.run.start", "knowledge.assets.update.run", "knowledge.assets.change.recheck",
   "orch.assetDrafts.generate", "orch.assetDraftJobs.resume", "scheduledTasks.runNow", "scheduledTasks.local.runNow",
   "clientDb.cleanup.start", "workspaceDirectoryMigration.prepare", "workspaceDirectoryMigration.prepareStart", "workspaceDirectoryMigration.executeStart",
-  "threads.rollback",
+  "threads.rollback", "orch.chat.action",
 ]);
 
-/** 副作用前及异步准备后复查；自然意图归一后的动作复用此入口，停止和读取继续。 */
+/** 只拦截启动任务的动作；自然意图归一后也复用相同的更新准入规则。 */
 export function rejectPausedTaskAdmission(ctx: ApiHandlerContext, req: ApiRequestMessage): boolean {
+  if (!UPDATE_TASK_START_METHODS.has(req.method)) return false;
   const body = req.body as { action?: unknown; feedbackAction?: unknown } | null;
   const feedback = req.method === "orch.instances.feedback" ? body?.action
     : req.method === "orch.chat.action" && body?.action === "feedback" ? body.feedbackAction : null;
   if (feedback === "cancel" || feedback === "abort") return false;
-  const startsTask = UPDATE_TASK_START_METHODS.has(req.method) || req.method === "orch.chat.action"
-    && ["start", "resume", "feedback", "confirm_rework", "dismiss"].includes(String((req.body as any)?.action ?? ""));
-  if (!startsTask || !ctx.isTaskAdmissionPaused?.()) return false;
+  if (req.method === "orch.chat.action" && !["start", "resume", "feedback", "confirm_rework", "dismiss"].includes(String(body?.action ?? ""))) return false;
+  if (!ctx.isTaskAdmissionPaused?.()) return false;
   const message = "桌面正在准备更新，暂时不能启动新任务";
   logger.warn("desktop-update", "new task rejected while desktop update owns admission", {
     code: "DESKTOP_UPDATE_TASKS_PAUSED", requestId: req.id, method: req.method,
@@ -870,11 +870,12 @@ export async function handleApiRequest(ctx: ApiHandlerContext, req: ApiRequestMe
   }
 }
 
-/** 分发白名单 API；可信本机精确停止先走控制入口，其他请求先验数据库归属，异常由原 finally 收口。 */
+/** 只有可能启动任务的方法才两次排队复查更新门禁，保留原准入失败诊断。 */
 async function handleApiRequestInternal(ctx: ApiHandlerContext, req: ApiRequestMessage, requestState: ApiRequestState = { failure: null }): Promise<void> {
   /** 只包纯同步数据库段，provider/网络等待必须在许可外。 */
   const database = <T>(operation: () => T): Promise<T> => withApiDatabase(ctx, req.id, operation);
-  if (req.method !== "turns.interrupt" && await database(() => rejectPausedTaskAdmission(ctx, req))) return;
+  const checkTaskAdmission = UPDATE_TASK_START_METHODS.has(req.method);
+  if (checkTaskAdmission && await database(() => rejectPausedTaskAdmission(ctx, req))) return;
   const requestedWorkspace = String((req.body as { workspaceId?: unknown } | null)?.workspaceId ?? "").trim() as WorkspaceId;
   let diagnosticWorkspace = ctx.workspaces.has(requestedWorkspace) ? requestedWorkspace : null;
   if (["fs.uploadChunk", "fs.uploadComplete", "fs.uploadCancel"].includes(req.method)) {
@@ -1198,9 +1199,9 @@ async function handleApiRequestInternal(ctx: ApiHandlerContext, req: ApiRequestM
     }
     const writeWorkspaceId = resolveWorkspaceMigrationWriteId(req);
     if (writeWorkspaceId) finishWorkspaceWrite = ctx.workspaceOperationGate?.beginWrite(writeWorkspaceId) ?? (() => {});
-    const operationThreadId = await database(() => resolveThreadOperationId(ctx, req));
+    const operationThreadId = await resolveThreadOperationId(ctx, req);
     if (operationThreadId) finishThreadOperation = ctx.sessions.beginThreadOperation(operationThreadId);
-    if (await database(() => rejectPausedTaskAdmission(ctx, req))) return;
+    if (checkTaskAdmission && await database(() => rejectPausedTaskAdmission(ctx, req))) return;
     await dispatch();
     const responseDispatch = ctx.takeApiResponseDispatch?.(req.id) ?? null;
     if (isOrchMethod(req.method)) {

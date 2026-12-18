@@ -165,7 +165,7 @@ export function createLocalEventRelay(input: {
       if (!keepFlight) { flight = null; clearAckTimer(); }
     },
 
-    /** 新需求在索引读屏障 H 安装增量游标；恢复旧授权不补传无人订阅期间历史。 */
+    /** 新需求从索引屏障 H 开始；撤销打断扫描或在途投递时，重新唤醒剩余订阅。 */
     async setDemand(demand: ConversationRelayDemand, enabled: boolean, connectionGeneration: number): Promise<ConversationRelayReady | null> {
       if (disposed || generation !== connectionGeneration) throw new Error("CONVERSATION_RELAY_DEMAND_CONNECTION_STALE");
       const key = conversationRelayScopeKey(input.serverUrl, demand.scope);
@@ -177,8 +177,10 @@ export function createLocalEventRelay(input: {
       if (!enabled) {
         if (pendingDemands.get(key)?.demandId === demand.demandId) pendingDemands.delete(key);
         if (existing?.demand.demandId === demand.demandId) {
+          const resume = scan !== null || flight?.scopeKey === key;
           clearScheduled(); scopes = scopes.filter(active => active !== existing);
-          if (flight?.delivery.demandId === demand.demandId) { flight = null; clearAckTimer(); }
+          if (flight?.scopeKey === key) { flight = null; clearAckTimer(); }
+          if (resume) this.scheduleFlush();
         }
         return null;
       }
