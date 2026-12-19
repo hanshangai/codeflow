@@ -10,6 +10,14 @@ export function formatDesktopCurrentVersion(current: DesktopUpdateDetails["curre
 
 export type DesktopUpdateOutcome = { tone: "success" | "error" | "warning" | "info"; title: string; detail: string };
 
+/** 显示已脱敏的具体更新原因，并保留 IPC 中传回的更新请求编号。 */
+export function describeDesktopUpdateFailure(error: unknown, fallback = "检查更新失败，请稍后重试。"): string {
+  const text = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  const match = /DESKTOP_UPDATE_FAILURE:([A-Z][A-Z0-9_]{0,63}):([A-Za-z0-9][A-Za-z0-9._:+-]{0,255})/u.exec(text);
+  if (!match) return describeUserFacingError(error, fallback);
+  return `${describeUserFacingError({ code: match[1] }, fallback)}（诊断编号 ${match[2]}）`;
+}
+
 /** macOS 桌面壳不能自动安装；任一通道要求人工处理时改走完整安装包下载。 */
 export function isDesktopManualUpdate(details: DesktopUpdateDetails | null, isMacDesktop: boolean): boolean {
   return isMacDesktop && !!details && !details.combined && (details.bundle.result === "manual_required" || details.shell.result === "manual_required");

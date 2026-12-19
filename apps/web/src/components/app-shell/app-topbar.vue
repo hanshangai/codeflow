@@ -1192,7 +1192,7 @@ function openInAppNotice(notice: ActiveInAppNoticeItem): void {
           @click="toggleWorkspaceEntry"
          data-analytics-event="app_topbar_toggle_workspace_entry">
           <NodeIndexOutlined style="font-size: 13px" />
-          编排
+          协作
         </button>
         
         <button

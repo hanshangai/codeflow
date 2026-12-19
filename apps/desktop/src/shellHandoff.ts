@@ -92,7 +92,7 @@ export async function retireShellUpdateAttempt(input: StartupInput & { installat
 
 /** 主进程日志只投影稳定上下文、短码和已核诊断；不执行访问器或记录进程正文。 */
 export function snapshotShellHandoffErrorContext(input: unknown): {
-  requestId?: string; shellId?: string; revision?: number; phase?: string; installerRequestId?: string; causeCodes: string[];
+  requestId?: string; shellId?: string; revision?: number; phase?: string; subphase?: string; durationMs?: number; installerRequestId?: string; causeCodes: string[];
   causeDetails: Array<{ name: string; code?: string; message?: string; errno?: number; syscall?: string }>;
   diagnostic?: Record<string, unknown>;
   processIdentityConflicts?: ReturnType<typeof identityConflictDiagnostic>[];
@@ -128,12 +128,14 @@ export function snapshotShellHandoffErrorContext(input: unknown): {
       if (!result.causeDetails.some(item => item.name === detail.name && item.code === detail.code && item.message === detail.message
         && item.errno === detail.errno && item.syscall === detail.syscall)) result.causeDetails.push(detail);
     }
-    for (const key of ["requestId", "shellId", "installerRequestId", "phase"] as const) {
+    for (const key of ["requestId", "shellId", "installerRequestId", "phase", "subphase"] as const) {
       const field = own(value, key);
       if (result[key] !== undefined || typeof field !== "string") continue;
       if (key === "requestId" ? requestId(field) : key === "installerRequestId" ? /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u.test(field)
-        : key === "phase" ? /^[a-z][a-z0-9:-]{0,63}$/u.test(field) : /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(field)) result[key] = field;
+        : key === "phase" || key === "subphase" ? /^[a-z][a-z0-9:-]{0,63}$/u.test(field) : /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(field)) result[key] = field;
     }
+    const durationMs = own(value, "durationMs");
+    if (result.durationMs === undefined && Number.isSafeInteger(durationMs) && (durationMs as number) >= 0 && (durationMs as number) <= 300_000) result.durationMs = durationMs as number;
     const revision = own(value, "revision"); if (result.revision === undefined && Number.isSafeInteger(revision) && (revision as number) >= 0) result.revision = revision as number;
     const diagnostic = own(own(value, "details"), "diagnostic"), diagnosticId = own(diagnostic, "requestId"), stage = own(diagnostic, "stage"), win32Error = own(diagnostic, "win32Error"), shellId = own(diagnostic, "shellId");
     if (!result.diagnostic && own(diagnostic, "errorCode") === "DESKTOP_SHELL_INSTALL_FAILED" && typeof diagnosticId === "string" && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u.test(diagnosticId)

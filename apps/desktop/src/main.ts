@@ -390,10 +390,15 @@ function registerIpcHandlers(bridge: DesktopBridgeApi, window: BrowserWindow, we
             error = new Error(`DESKTOP_EXIT_MESSAGE: ${code}: ${describeDesktopExitFailure(error)}（诊断编号 ${requestId}）`, { cause: error });
           }
           // Electron 仅传递 message，嵌套停止超时仍须让更新界面识别并提示用户处理会话。
-          if (trusted && channel === 'desktop:restartForUpdate') {
+          if (trusted && ['desktop:checkForUpdates', 'desktop:restartForUpdate'].includes(channel)) {
             const codes = snapshotShellHandoffErrorContext(error).causeCodes;
-            const code = ['DESKTOP_UPDATE_SESSION_STOP_FAILED', 'CLIENT_DRAIN_TIMEOUT'].find(code => codes.includes(code));
+            const code = channel === 'desktop:restartForUpdate'
+              ? ['DESKTOP_UPDATE_SESSION_STOP_FAILED', 'CLIENT_DRAIN_TIMEOUT'].find(code => codes.includes(code)) : undefined;
             if (code) error = Object.assign(new Error(code, { cause: error }), { code });
+            else {
+              const visibleCode = ['DESKTOP_SHELL_DISCOVERY_TIMEOUT', 'DESKTOP_COMBINED_INSTALLER_CHANGED'].find(code => codes.includes(code));
+              if (visibleCode) error = new Error(`DESKTOP_UPDATE_FAILURE:${visibleCode}:${updateRequestId ?? requestId}`, { cause: error });
+            }
           }
         } catch (diagnosticError) {
           throw new AggregateError([error, diagnosticError], 'DESKTOP_IPC_DIAGNOSTIC_FAILED', { cause: error });
@@ -1688,7 +1693,8 @@ function recordDesktopError(dataDir: string, error: unknown, context?: DesktopEr
     retry: context?.retry, delayMs: context?.delayMs,
     clientRecovery: context?.clientRecovery,
     shellAttemptRequestId: context?.shellAttemptRequestId, continuationId: context?.continuationId,
-    shellId: context?.shellId ?? safe.shellId, revision: context?.revision ?? safe.revision, phase: context?.phase ?? safe.phase, installerRequestId: safe.installerRequestId,
+    shellId: context?.shellId ?? safe.shellId, revision: context?.revision ?? safe.revision, phase: context?.phase ?? safe.phase,
+    subphase: safe.subphase, durationMs: safe.durationMs, installerRequestId: safe.installerRequestId,
     rootCause: safe.causeCodes[0], causeCodes: safe.causeCodes, causeDetails: context?.startupDiagnostic ? safe.causeDetails : undefined,
     diagnostic: safe.diagnostic, processIdentityConflicts: safe.processIdentityConflicts,
     inventoryFailures: safe.inventoryFailures,

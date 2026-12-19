@@ -31,6 +31,8 @@ const messages: Record<string, string> = {
   DESKTOP_CLOUD_LINK_CANCELLED: "账号关联已取消，请重新选择账号后重试。",
   DESKTOP_CREDENTIAL_RELEASE_FAILED: "旧账号凭据清理失败，请重启 CodeFlow 后重试。",
   DESKTOP_UPDATE_TRANSPORT_FAILED: "无法连接更新服务器，请检查网络和更新地址后重试。",
+  DESKTOP_SHELL_DISCOVERY_TIMEOUT: "检查桌面壳更新超时，请稍后重试；若再次失败，请提供诊断编号。",
+  DESKTOP_COMBINED_INSTALLER_CHANGED: "安装包信息已更新，旧安装包已作废。请重新检查并下载后再重启更新。",
   DESKTOP_UPDATE_HTTP_FAILED: "更新服务器返回异常响应，请稍后重试或联系管理员。",
   DESKTOP_UPDATE_RESPONSE_INVALID: "更新服务器返回的数据格式异常，请稍后重试或联系管理员。",
   DESKTOP_UPDATE_UNAVAILABLE: "更新源尚未配置，当前无法检查更新。",

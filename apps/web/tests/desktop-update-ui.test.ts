@@ -438,6 +438,13 @@ for (const failed of [false, true]) test(`后台继续后重开，旧检查${fai
   } finally { finish(); await oldRun; }
 });
 
+test("桌面更新错误显示具体原因和诊断编号", () => {
+  const error = new Error("DESKTOP_UPDATE_FAILURE:DESKTOP_SHELL_DISCOVERY_TIMEOUT:update-request-123");
+  assert.equal(labels.describeDesktopUpdateFailure(error), "检查桌面壳更新超时，请稍后重试；若再次失败，请提供诊断编号。（诊断编号 update-request-123）");
+  assert.match(labels.describeDesktopUpdateFailure(new Error("DESKTOP_UPDATE_FAILURE:DESKTOP_COMBINED_INSTALLER_CHANGED:update-request-456")), /重新检查并下载.*update-request-456/u);
+  assert.equal(labels.describeDesktopUpdateFailure(new Error("network offline")), "检查更新失败，请稍后重试。");
+});
+
 test("更新弹窗的桥异常及快照故障都展示原因而非错误码", async t => {
   const f = modalFixture(t);
   f.bridge.checkForUpdates = async () => { throw new Error("Error invoking remote method: Error: DESKTOP_UPDATE_TRANSPORT_FAILED"); };

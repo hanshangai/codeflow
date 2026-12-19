@@ -32,6 +32,11 @@ test("数据库升级失败解释保留数据与修复路径，并在诊断中�
   assert.equal(error.requestId, "repair-attempt");
 });
 
+test("更新包变更和壳发现超时有可执行的具体说明", () => {
+  assert.match(describeUserFacingError({ code: "DESKTOP_SHELL_DISCOVERY_TIMEOUT" }), /壳更新.*超时.*诊断编号/u);
+  assert.match(describeUserFacingError({ code: "DESKTOP_COMBINED_INSTALLER_CHANGED" }), /安装包信息已更新.*重新检查并下载/u);
+});
+
 test("证书、网络、磁盘及运行时错误以描述展示，保留原异常", () => {
   for (const [code, expected] of [["UNABLE_TO_VERIFY_LEAF_SIGNATURE", /证书/], ["ENOTFOUND", /域名/],
     ["ENOSPC", /磁盘空间/], ["CLIENT_READY_TIMEOUT", /本机运行环境/], ["DESKTOP_UPDATE_TRANSPORT_FAILED", /更新服务器/]] as const) {

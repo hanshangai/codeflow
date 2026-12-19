@@ -85,7 +85,7 @@ const rows = computed<Row[]>(() => {
     && (validatedChanges.value.get(change.id)?.status ?? change.status) === "pending").map(change => {
     const check = validatedChanges.value.get(change.id);
     return { id: `change:${change.id}`, nodeId: change.nodeId, title: change.title, body: true, structure: false, generating: false, runId: null, revisionId: null,
-      changeId: change.id, source: change.origin === "workflow" ? "流程会话" : "普通会话", orderTime: change.createdAt, createdAt: new Date(change.createdAt).toLocaleString(),
+      changeId: change.id, source: change.origin === "workflow" ? "协作会话" : "普通会话", orderTime: change.createdAt, createdAt: new Date(change.createdAt).toLocaleString(),
       reason: !check ? "查看内容后核对采用条件" : check.stale ? check.reason : null, canApply: Boolean(check && !check.stale) };
   });
   const latest = new Map<string, Row>(generated.map(row => [row.nodeId, row]));

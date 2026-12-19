@@ -3,14 +3,14 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { message } from "ant-design-vue";
 import { ArrowRightOutlined, CheckCircleFilled, CloseCircleFilled, DownloadOutlined, ExportOutlined, InfoCircleOutlined } from "@ant-design/icons-vue";
-import { describeUserFacingError, type DesktopUpdateDetails, type DesktopUpdateNotice, type DesktopUpdateProgress, type DesktopUpdateState } from "@codeflowai/shared";
+import { type DesktopUpdateDetails, type DesktopUpdateNotice, type DesktopUpdateProgress, type DesktopUpdateState } from "@codeflowai/shared";
 
 import {
   checkDesktopForUpdates, DesktopUpdateServiceError, getDesktopUpdateCapabilities, getDesktopUpdateDetails,
   getDesktopUpdateState, reportDesktopUpdateError, restartDesktopForUpdate, subscribeDesktopUpdateCheckRequested, subscribeDesktopUpdateProgress,
   takeDesktopUpdateCheckRequest,
 } from "../../../services/desktop";
-import { formatDesktopCurrentVersion, isDesktopManualUpdate, resolveDesktopUpdateOutcome, type DesktopUpdateOutcome } from "../desktopUpdateLabels";
+import { describeDesktopUpdateFailure, formatDesktopCurrentVersion, isDesktopManualUpdate, resolveDesktopUpdateOutcome, type DesktopUpdateOutcome } from "../desktopUpdateLabels";
 import { openDesktopDownloadPage } from "../../desktop/desktopDownloadEntry";
 import { desktopUpdateCheckRequestTick } from "../desktopUpdateCheckRequest";
 import { activeDesktopUpdateNotice, dismissDesktopUpdateNoticeLater, hideDesktopUpdateNotice } from "../desktopUpdateNoticeState";
@@ -156,7 +156,7 @@ async function downloadInstaller(): Promise<void> {
     message.success("安装包已下载并打开");
     close();
   } catch (cause) {
-    installerError.value = describeUserFacingError(cause, "下载安装包失败，请检查网络后重试。");
+    installerError.value = describeDesktopUpdateFailure(cause, "下载安装包失败，请检查网络后重试。");
     message.error(installerError.value);
     console.error("[desktop_update_installer_download_failed]", {
       code: (cause as { code?: unknown } | null)?.code ?? "DESKTOP_INSTALLER_DOWNLOAD_FAILED",
@@ -169,7 +169,7 @@ async function downloadInstaller(): Promise<void> {
 
 /** 将桥错误映射为可读结论；原始异常正文只进日志，不直接展示 IPC 包装文本。 */
 function failureText(cause: unknown): string {
-  return describeUserFacingError(cause, "检查更新失败，请稍后重试。");
+  return describeDesktopUpdateFailure(cause, "检查更新失败，请稍后重试。");
 }
 
 function stopPolling(): void {

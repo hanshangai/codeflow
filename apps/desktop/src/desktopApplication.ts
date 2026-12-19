@@ -773,9 +773,17 @@ export function createDesktopApplication(input: {
     const nativeUpdate = !config.boundary?.spawnHelper;
     let active: ActiveRelease | null;
     let facts = config.facts;
+    let discovered: CombinedUpdateDiscovery;
+    const discoveryStartedAt = performance.now();
     try {
-      const discovered = await discoverUpdatesInternal({ requestId, signal });
+      discovered = await discoverUpdatesInternal({ requestId, signal });
       if (discovered.shellError) throw discovered.shellError;
+    } catch (cause) {
+      throw Object.assign(new Error("DESKTOP_SHELL_OPERATION_FAILED", { cause }), { code: "DESKTOP_SHELL_OPERATION_FAILED",
+        requestId, updateRequestId: requestId, deviceId: identity!.deviceId, shellId: null, failurePhase: "prepare",
+        subphase: "discovery", durationMs: elapsedSince(discoveryStartedAt), recovery: "not_needed" });
+    }
+    try {
       // Windows 进程检查只服务于实际壳候选，资源发现和普通启动不需要它。
       if (!facts && "readFacts" in config) {
         if (!discovered.shell.available) {
@@ -1915,7 +1923,8 @@ export function createDesktopApplication(input: {
           if (!current || Object.keys(prepared.installer).some(key =>
             current[key as keyof CombinedDesktopInstaller] !== prepared.installer[key as keyof CombinedDesktopInstaller])) {
             combinedDetails.result = "waiting";
-            throw Object.assign(new Error("DESKTOP_COMBINED_INSTALLER_CHANGED"), { code: "DESKTOP_COMBINED_INSTALLER_CHANGED", requestId });
+            combinedPackage = undefined;
+            throw Object.assign(new Error("DESKTOP_COMBINED_INSTALLER_CHANGED"), { code: "DESKTOP_COMBINED_INSTALLER_CHANGED", requestId, updateRequestId: requestId });
           }
           verifyCombinedManifests(discovery, requestId);
           if (stoppingUpdates || !window) throw new Error("DESKTOP_RESTART_UNAVAILABLE");

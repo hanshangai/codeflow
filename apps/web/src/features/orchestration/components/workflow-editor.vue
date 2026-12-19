@@ -1978,16 +1978,14 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
 <template>
   <div class="wf-editor">
     <div class="wf-editor__toolbar">
-      <input
-        v-model="workflowName"
-        name="codeflow-workflow-name"
-        autocomplete="new-password"
-        class="wf-editor__name-input"
-        :disabled="isBuiltinReadonly"
-        placeholder="流程模板名称"
-      />
-      <!-- 描述改为只读预览：完整文本在「流程设置」里编辑，这里只用来看当前流程写了什么。 -->
-      <span class="wf-editor__desc-text" :title="workflowDescription">{{ workflowDescription || "未填写描述" }}</span>
+      <button class="wf-editor__ghost-btn" type="button" @click="workflowSettingsOpen = true" data-analytics-event="workflow_editor_workflow_settings_open">
+        设置
+      </button>
+      <!-- 流程名称只做加粗展示，完整流程说明在悬停名称时通过浮框显示。 -->
+      <a-tooltip :title="workflowDescription || '未填写描述'" placement="bottomLeft" :overlay-style="{ maxWidth: '420px', whiteSpace: 'pre-wrap' }">
+        <strong class="wf-editor__name-text">{{ workflowName || "未命名流程" }}</strong>
+      </a-tooltip>
+      <div class="wf-editor__toolbar-spacer" aria-hidden="true" />
       <button v-if="sharedWorkspaceId" class="wf-editor__ghost-btn" type="button" :disabled="isBuiltinReadonly" @click="openAssigneeTemplateManager" data-analytics-event="workflow_editor_open_assignee_template_manager">
         处理人模板
       </button>
@@ -1995,9 +1993,6 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
         <span v-for="err in dagErrors" :key="err" class="wf-editor__error-tag">{{ err }}</span>
       </div>
       <span v-if="isBuiltinReadonly" class="wf-editor__readonly-badge">内置只读</span>
-      <button class="wf-editor__ghost-btn" type="button" @click="workflowSettingsOpen = true" data-analytics-event="workflow_editor_workflow_settings_open">
-        流程设置
-      </button>
     </div>
 
     <div class="wf-editor__body">
@@ -2224,6 +2219,16 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
       </template>
 
       <fieldset class="wf-editor__readonly-fieldset wf-editor__modal" :disabled="isBuiltinReadonly">
+        <label class="wf-editor__field">
+          <span>流程名称</span>
+          <input
+            v-model="workflowName"
+            name="codeflow-workflow-name"
+            autocomplete="off"
+            class="wf-editor__input"
+            placeholder="流程模板名称"
+          />
+        </label>
         <label class="wf-editor__field">
           <span>流程描述</span>
           <textarea
@@ -2654,10 +2659,10 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
 .wf-editor__readonly-fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .wf-editor__readonly-badge { color: var(--app-muted, #6b7280); font-size: 12px; white-space: nowrap; }
 .wf-editor__toolbar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--app-border, #e8e8e8); flex-wrap: wrap; }
-.wf-editor__name-input, .wf-editor__input, .wf-editor__select, .wf-editor__textarea { padding: 6px 8px; border: 1px solid var(--app-border, #d9d9d9); border-radius: 4px; font-size: 13px; outline: none; background: var(--app-bg, #fff); color: var(--app-text, #333); }
-.wf-editor__name-input { width: 220px; font-weight: 600; }
-/* 描述预览吃掉工具栏剩余宽度，把右侧的状态与「流程设置」推到最右；放不下才省略。 */
-.wf-editor__desc-text { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: color-mix(in srgb, var(--app-text, #333) 72%, #8b8b8b); }
+.wf-editor__input, .wf-editor__select, .wf-editor__textarea { padding: 6px 8px; border: 1px solid var(--app-border, #d9d9d9); border-radius: 4px; font-size: 13px; outline: none; background: var(--app-bg, #fff); color: var(--app-text, #333); }
+/* 流程名称加粗展示；用占位元素把右侧状态推到最右。 */
+.wf-editor__name-text { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 700; line-height: 1.4; color: var(--app-text, #333); }
+.wf-editor__toolbar-spacer { flex: 1 1 0; min-width: 0; }
 .wf-editor__textarea { width: 100%; resize: vertical; }
 .wf-editor__errors { display: flex; gap: 4px; flex-wrap: wrap; }
 .wf-editor__error-tag { padding: 2px 8px; background: #fff2f0; color: #ff4d4f; border-radius: 4px; font-size: 11px; }
@@ -3167,7 +3172,6 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
   background: linear-gradient(180deg, color-mix(in srgb, var(--app-bg, #fff) 96%, #f7f9fc), var(--app-bg, #fff));
 }
 
-.wf-editor__name-input,
 .wf-editor__input,
 .wf-editor__select,
 .wf-editor__textarea {
@@ -3180,7 +3184,6 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
   transition: border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease;
 }
 
-.wf-editor__name-input:hover,
 .wf-editor__input:hover,
 .wf-editor__select:hover,
 .wf-editor__textarea:hover {
@@ -3188,7 +3191,6 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
   background: linear-gradient(180deg, #ffffff, #f2f8ff);
 }
 
-.wf-editor__name-input:focus,
 .wf-editor__input:focus,
 .wf-editor__select:focus,
 .wf-editor__textarea:focus {
@@ -3197,7 +3199,6 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
   background: #fff;
 }
 
-.wf-editor__name-input::placeholder,
 .wf-editor__input::placeholder,
 .wf-editor__textarea::placeholder {
   color: color-mix(in srgb, var(--app-muted, #666) 76%, #9aa6b2);
@@ -3216,7 +3217,6 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
   background: linear-gradient(180deg, rgba(255, 255, 255, 0.02), rgba(255, 255, 255, 0.01));
 }
 
-:root[data-theme="dark"] .wf-editor__name-input,
 :root[data-theme="dark"] .wf-editor__input,
 :root[data-theme="dark"] .wf-editor__select,
 :root[data-theme="dark"] .wf-editor__textarea {
@@ -3337,7 +3337,6 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
   accent-color: var(--app-accent, #c96442);
 }
 
-.wf-editor__name-input,
 .wf-editor__input,
 .wf-editor__select,
 .wf-editor__textarea {
@@ -3350,7 +3349,6 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
   transition: border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease;
 }
 
-.wf-editor__name-input:hover,
 .wf-editor__input:hover,
 .wf-editor__select:hover,
 .wf-editor__textarea:hover {
@@ -3359,7 +3357,6 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
   box-shadow: var(--wf-editor-control-shadow-hover);
 }
 
-.wf-editor__name-input:focus,
 .wf-editor__input:focus,
 .wf-editor__select:focus,
 .wf-editor__textarea:focus {
@@ -3368,7 +3365,6 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
   background: color-mix(in srgb, var(--wf-editor-control-bg-hover) 86%, #ffffff);
 }
 
-.wf-editor__name-input::placeholder,
 .wf-editor__input::placeholder,
 .wf-editor__textarea::placeholder {
   color: color-mix(in srgb, var(--app-muted, #666) 76%, #9aa6b2);
@@ -3462,7 +3458,6 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
   background: linear-gradient(180deg, rgba(255,255,255,0.02), rgba(255,255,255,0.01));
 }
 
-:root[data-theme="dark"] .wf-editor__name-input,
 :root[data-theme="dark"] .wf-editor__input,
 :root[data-theme="dark"] .wf-editor__select,
 :root[data-theme="dark"] .wf-editor__textarea {

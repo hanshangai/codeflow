@@ -147,7 +147,7 @@ test("preview left column replaces every list and assistant entrypoint", () => {
 
   // 需求栏：预览态不挂载 TaskEntrySidebar，改为静态标签栏 + 引导文案。
   const sidebarContext = { workspaceId: "workspace", desktopSidebarCollapsed: false,
-    previewWorkspaceTabs: ["原始需求", "需求编排", "定时任务"] };
+    previewWorkspaceTabs: ["我的需求", "协作实例", "定时任务"] };
   const preview = renderSidebar("orch-workspace-left-sidebar-content", { ...sidebarContext, previewReadonly: true });
   assert.equal(preview.some(node => node.type === "TaskEntrySidebar"), false);
   const tabs = preview.filter(node => node.props?.role === "tab");
@@ -155,7 +155,7 @@ test("preview left column replaces every list and assistant entrypoint", () => {
   assert.ok(tabs.every(node => node.props?.disabled !== undefined && node.props?.onClick === undefined));
   const workspace = renderSidebar("orch-workspace-left-sidebar-content", { ...sidebarContext, previewReadonly: false });
   assert.equal(workspace.find(node => node.type === "TaskEntrySidebar")?.props?.["workspace-id"], "workspace");
-  assert.match(source, /const previewWorkspaceTabs = \["原始需求", "需求编排", "定时任务"\] as const;/u);
+  assert.match(source, /const previewWorkspaceTabs = \["我的需求", "协作实例", "定时任务"\] as const;/u);
   assert.ok(source.includes("创建工作区后可查看需求列表"));
   // 助手入口与内置资产管理入口在预览态不渲染。
   assert.match(source, /<template v-if="!previewReadonly">\n\s*<a-tooltip :title="plannedAssetNavMeta\.assistant\.label">/u);

@@ -107,6 +107,31 @@ test('更新停止超时跨 IPC 保留可识别代码，提示手工关闭会话
   assert.equal(f.logs[0]!.error, failure);
 });
 
+test('更新壳发现超时跨 IPC 保留具体错误和更新请求编号', async () => {
+  const discovery = Object.assign(new Error('DESKTOP_SHELL_DISCOVERY_TIMEOUT'), { code: 'DESKTOP_SHELL_DISCOVERY_TIMEOUT' });
+  const failure = Object.assign(new Error('DESKTOP_SHELL_OPERATION_FAILED', { cause: discovery }), {
+    code: 'DESKTOP_SHELL_OPERATION_FAILED', requestId: 'failure-request', updateRequestId: 'update-request',
+  });
+  const f = await fixture(undefined, undefined, undefined, { checkForUpdates: async () => { throw failure; } });
+  await assert.rejects(f.handlers.get('desktop:checkForUpdates')!(f.event), error => {
+    assert.match((error as Error).message, /DESKTOP_UPDATE_FAILURE:DESKTOP_SHELL_DISCOVERY_TIMEOUT:update-request/u);
+    return true;
+  });
+  assert.equal(f.logs[0]!.error, failure);
+});
+
+test('安装包信息变化跨 IPC 提示重新检查并保留更新请求编号', async () => {
+  const failure = Object.assign(new Error('DESKTOP_COMBINED_INSTALLER_CHANGED'), {
+    code: 'DESKTOP_COMBINED_INSTALLER_CHANGED', requestId: 'failure-request', updateRequestId: 'update-request',
+  });
+  const f = await fixture(undefined, undefined, undefined, { restartForUpdate: async () => { throw failure; } });
+  await assert.rejects(f.handlers.get('desktop:restartForUpdate')!(f.event), error => {
+    assert.match((error as Error).message, /DESKTOP_UPDATE_FAILURE:DESKTOP_COMBINED_INSTALLER_CHANGED:update-request/u);
+    assert.match(describeUserFacingError(error), /重新检查并下载/u);
+    return true;
+  });
+});
+
 test('退出 IPC 传递会话收尾说明和诊断编号，保留日志原始错误', async () => {
   const failure = Object.assign(new Error('private failure'), {
     code: 'CLIENT_SHUTDOWN_CLEANUP_FAILED', phase: 'thread-sessions-drain',

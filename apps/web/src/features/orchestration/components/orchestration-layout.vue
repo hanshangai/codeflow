@@ -154,7 +154,7 @@ const normalizedWorkspaceId = computed(() => String(props.workspaceId ?? "").tri
 /** 预览态判定：仅由「无工作区」决定。 */
 const previewReadonly = computed(() => normalizedWorkspaceId.value === "");
 /** 预览态左侧静态分类标签（不可交互）。 */
-const previewWorkspaceTabs = ["原始需求", "需求编排", "定时任务"] as const;
+const previewWorkspaceTabs = ["我的需求", "协作实例", "定时任务"] as const;
 /** 预览态逐类型收窄后的只读定义，供五个表单以 source-definition 渲染。 */
 type PreviewDefinitionByType = {
   role: RoleDefinition;

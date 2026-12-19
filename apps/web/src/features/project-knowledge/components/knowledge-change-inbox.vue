@@ -187,7 +187,7 @@ defineExpose({ confirm });
         </a-alert>
         <div v-else-if="detail.stale && detail.status === 'pending'" class="stale-warning">依据已变化，无法直接批准：{{ detail.staleReasons.join('；') }}。<a-button size="small" :disabled="!canWrite || busy" @click="emit('recheck', detail)">对照最新正文重新整理</a-button></div>
         <div class="comparison-toolbar">
-          <div class="detail-heading" :title="`${detail.origin === 'workflow' ? '流程会话' : '普通会话'}提出 · ${detail.createdAt.replace('T', ' ').slice(0, 16)}`"><h2>{{ detail.title }}</h2><p :title="detail.summary">{{ detail.summary }}</p></div>
+          <div class="detail-heading" :title="`${detail.origin === 'workflow' ? '协作会话' : '普通会话'}提出 · ${detail.createdAt.replace('T', ' ').slice(0, 16)}`"><h2>{{ detail.title }}</h2><p :title="detail.summary">{{ detail.summary }}</p></div>
           <div class="comparison-actions">
             <a-button size="small" :type="comparisonMode === 'diff' ? 'primary' : 'default'" @click="comparisonMode = 'diff'">变更对比</a-button>
             <a-button size="small" :type="comparisonMode === 'document' ? 'primary' : 'default'" @click="comparisonMode = 'document'">完整文档</a-button>

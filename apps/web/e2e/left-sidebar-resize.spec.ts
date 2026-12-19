@@ -198,7 +198,7 @@ test.describe("桌面左侧边栏拖拽调宽", () => {
     const stored = await page.evaluate(() => JSON.parse(window.localStorage.getItem("ui") ?? "{}"));
     expect(stored.leftSidebarWidth).toBeGreaterThan(440);
 
-    await switchEntry(page, "编排");
+    await switchEntry(page, "协作");
     const orchestrationWidth = (await page.locator('[data-testid="left-sidebar"]:visible').boundingBox())?.width ?? 0;
     expect(orchestrationWidth).toBeGreaterThan(440);
     await page.getByRole("button", { name: "资产库" }).first().click();
@@ -273,7 +273,7 @@ test.describe("桌面左侧边栏拖拽调宽", () => {
     await main.click({ position: { x: Math.max(40, expandedMainWidth / 2), y: 80 } });
     await expect.poll(async () => Number(await main.getAttribute("data-collapse-test-clicks"))).toBe(1);
 
-    await switchEntry(page, "编排");
+    await switchEntry(page, "协作");
     await expect(page.locator('[data-testid="desktop-sidebar-toggle"]:visible')).toHaveAttribute("aria-label", "展开左侧边栏");
     await switchEntry(page, "资产库");
     await expect(page.locator('[data-testid="desktop-sidebar-toggle"]:visible')).toHaveAttribute("aria-label", "展开左侧边栏");

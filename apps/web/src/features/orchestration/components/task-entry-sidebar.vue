@@ -109,8 +109,8 @@ const activeSidebarTabModel = computed<SidebarTab>({
   },
 });
 const baseSidebarTabOptions = [
-  { label: "原始需求", value: "drafts" as const },
-  { label: "需求编排", value: "intakes" as const },
+  { label: "我的需求", value: "drafts" as const },
+  { label: "协作实例", value: "intakes" as const },
   { label: "定时任务", value: "scheduledIntakes" as const },
 ];
 const sidebarTabOptions = computed(() =>

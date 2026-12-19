@@ -46,6 +46,26 @@ test("long field hints move into tooltips while dynamic hints stay visible", () 
   );
 });
 
+/** 工具栏只显示加粗流程名称，流程说明悬停名称时通过浮框展示，名称在流程设置中编辑。 */
+test("workflow description moves into the name tooltip", () => {
+  assert.doesNotMatch(editor, /wf-editor__desc-text|wf-editor__name-input/u);
+  assert.match(
+    editor,
+    /<a-tooltip :title="workflowDescription \|\| '未填写描述'" placement="bottomLeft"[^>]*>\s*<strong class="wf-editor__name-text">\{\{ workflowName \|\| "未命名流程" \}\}<\/strong>\s*<\/a-tooltip>/u,
+  );
+  assert.match(editor, /<span>流程名称<\/span>\s*<input\s+v-model="workflowName"\s+name="codeflow-workflow-name"/u);
+  assert.match(editor, /\.wf-editor__toolbar-spacer \{ flex: 1 1 0; min-width: 0; \}/u);
+});
+
+/** 设置入口位于工具栏最左侧，按钮文案精简为「设置」。 */
+test("workflow settings entry stays on the far left and is labelled 设置", () => {
+  const settingsIndex = editor.indexOf('data-analytics-event="workflow_editor_workflow_settings_open"');
+  const nameTooltipIndex = editor.indexOf('<a-tooltip :title="workflowDescription');
+  assert.ok(settingsIndex >= 0 && nameTooltipIndex > settingsIndex, "设置按钮应位于流程名称之前");
+  assert.match(editor, /data-analytics-event="workflow_editor_workflow_settings_open">\s*设置\s*<\/button>/u);
+  assert.doesNotMatch(editor, /data-analytics-event="workflow_editor_workflow_settings_open">\s*流程设置\s*<\/button>/u);
+});
+
 /** 单行字段的名称与控件同行，省下一行高度；含 textarea 的字段必须保持纵向，否则控件被压窄。 */
 test("inline fields put the label beside the control", () => {
   const rule = editor.match(

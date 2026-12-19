@@ -164,7 +164,7 @@ const filteredMoveGroups = computed(() => {
 /** segmented tab 配置：所有用户共用一套，归档收入选项内部。 */
 const threadTabOptions = computed(() => [
   { title: "普通会话", payload: { name: "普通会话" }, value: "current" as ThreadFilterTab },
-  { title: "流程会话", payload: { name: "流程会话" }, value: "orchestration" as ThreadFilterTab },
+  { title: "协作会话", payload: { name: "协作会话" }, value: "orchestration" as ThreadFilterTab },
   { title: "归档会话", payload: { name: "归档会话" }, value: "archived" as ThreadFilterTab },
 ]);
 
