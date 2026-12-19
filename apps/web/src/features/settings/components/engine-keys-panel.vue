@@ -152,8 +152,9 @@ const formBaseUrl = ref("");
 const labelInputReadonly = ref(true);
 const apiKeyInputReadonly = ref(true);
 const testingKey = ref(false);
+const testingKeyId = ref<string | null>(null);
 const testResult = ref<{ ok: boolean; message: string } | null>(null);
-const operating = computed(() => submitting.value || testingKey.value || !!switchingId.value || !!deactivatingId.value || !!deletingId.value || !!relaySyncingProvider.value);
+const operating = computed(() => submitting.value || testingKey.value || !!testingKeyId.value || !!switchingId.value || !!deactivatingId.value || !!deletingId.value || !!relaySyncingProvider.value);
 const actionsDisabled = computed(() => operating.value || !canUseEngineKeyRoute.value);
 const canUseBuiltInRelay = computed(() => relayAvailability.value.available);
 const builtInRelayDisabled = computed(() => actionsDisabled.value || relayAvailabilityLoading.value || !config.isAccountSession
@@ -665,7 +666,7 @@ function currentTestSignature(): string {
 
 /** 测试弹框内未保存的 Key 配置；结果保留在弹框内，失败不改变表单。 */
 async function doTestKey() {
-  if (testingKey.value || submitting.value) return;
+  if (testingKey.value || testingKeyId.value || submitting.value) return;
   if (!canUseEngineKeyRoute.value) {
     message.info(disabledReason.value || "当前工作区暂不能维护大模型 Key");
     return;
@@ -710,6 +711,55 @@ async function doTestKey() {
       : { ok: false, message: failure instanceof Error ? failure.message : String(failure) };
   } finally {
     testingKey.value = false;
+  }
+}
+
+/** 测试已保存 Key；结果只提示，不修改表单与当前默认 Key。 */
+async function doTestSavedKey(k: EngineKeyEntry) {
+  if (testingKeyId.value || testingKey.value || submitting.value) return;
+  if (!canUseEngineKeyRoute.value) {
+    message.info(disabledReason.value || "当前工作区暂不能维护大模型 Key");
+    return;
+  }
+  const apiKey = k.apiKey.trim();
+  if (!apiKey) { message.warning("请先编辑并重新录入 API Key，再测试连接。"); return; }
+  const baseUrl = (k.baseUrl ?? "").trim() || null;
+  if (requiresClaudeCompatibleBaseUrl(k.engine, k.providerId) && !baseUrl) {
+    message.warning(`${getProviderDisplayLabel(k.providerId)} 供应商需要填写 Base URL`);
+    return;
+  }
+  const workspaceId = effectiveWorkspaceId.value;
+  if (!workspaceId) return;
+  const shouldApply = captureRelayScope();
+  const requestContext = captureKeyRequestContext(shouldApply);
+  const signature = JSON.stringify([k.id, k.engine, k.providerId, apiKey, baseUrl]);
+  const currentSignature = (): string | null => {
+    const current = keys.value.find(item => item.id === k.id);
+    return current ? JSON.stringify([current.id, current.engine, current.providerId, current.apiKey.trim(), (current.baseUrl ?? "").trim() || null]) : null;
+  };
+  testingKeyId.value = k.id;
+  try {
+    const res = await testEngineKey(requestContext, {
+      engine: k.engine,
+      providerId: k.providerId,
+      apiKey,
+      baseUrl,
+    }, workspaceId);
+    if (!shouldApply()) throw createCancelledRequestError("scope-change");
+    if (currentSignature() !== signature) { message.warning("测试期间配置已变更，请重新测试。"); return; }
+    if (res.ok) {
+      const detail = [res.model, res.latencyMs != null ? `${res.latencyMs}ms` : ""].filter(Boolean).join(" · ");
+      message.success(detail ? `连接成功 · ${detail}` : "连接成功");
+    } else {
+      message.error(res.message ?? "连接失败，请检查 Key 和 Base URL");
+    }
+  } catch (error) {
+    const failure = shouldApply() ? error : createCancelledRequestError("scope-change");
+    if (isCancelledRequestError(failure)) return;
+    if (currentSignature() !== signature) { message.warning("测试期间配置已变更，请重新测试。"); return; }
+    message.error(failure instanceof Error ? failure.message : String(failure));
+  } finally {
+    if (testingKeyId.value === k.id) testingKeyId.value = null;
   }
 }
 
@@ -1012,7 +1062,8 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
                   <template v-else><CheckCircleFilled />当前默认</template>
                 </span>
               </div>
-              <div class="ek-panel__item-row ek-panel__item-key-row">
+              <div v-if="k.apiKey.trim() || k.source !== 'builtin'" class="ek-panel__item-row ek-panel__item-key-row">
+                <span class="ek-panel__item-key-label">KEY</span>
                 <span class="ek-panel__item-key mono">{{ k.apiKey.trim() ? k.apiKey : (k.source !== 'builtin' ? '需重新录入' : '') }}</span>
               </div>
               <div v-if="k.baseUrl" class="ek-panel__item-row ek-panel__item-url-row">
@@ -1021,59 +1072,72 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
               </div>
             </div>
             <div class="ek-panel__item-actions">
-              <a-button
-                v-if="needsBuiltInRelayRevalidation(k) || isBuiltInRelayKeyOutdated(k)"
-                type="primary"
-                size="small"
-                :loading="currentRelaySyncing"
-                :disabled="(actionsDisabled || (config.isDesktop && !config.desktopCloudAccountLinked)) && !currentRelaySyncing"
-                @click="doActivate(k.id)"
-               data-analytics-event="engine_keys_panel_do_activate">
-                <template #icon><SyncOutlined /></template>
-                {{ needsBuiltInRelayRevalidation(k) ? "重新验证" : "启用" }}
-              </a-button>
-              <a-popconfirm
-                v-if="k.isActive"
-                title="取消后该供应商将没有已启用的 Key，是否继续？"
-                ok-text="取消启用"
-                cancel-text="保留"
-                @confirm="doDeactivate(k.id)"
-              >
-                <a-button size="small" type="primary" ghost :loading="deactivatingId === k.id" :disabled="actionsDisabled" data-analytics-event="engine_keys_panel_do_deactivate">
-                  <template v-if="k.source !== 'unknown' && !needsBuiltInRelayRevalidation(k)" #icon><CheckCircleFilled /></template>
-                  {{ k.source === "unknown" || needsBuiltInRelayRevalidation(k) ? "取消启用" : "已启用" }}
+              <div class="ek-panel__item-actions-row">
+                <a-button
+                  v-if="needsBuiltInRelayRevalidation(k) || isBuiltInRelayKeyOutdated(k)"
+                  type="primary"
+                  size="small"
+                  :loading="currentRelaySyncing"
+                  :disabled="(actionsDisabled || (config.isDesktop && !config.desktopCloudAccountLinked)) && !currentRelaySyncing"
+                  @click="doActivate(k.id)"
+                 data-analytics-event="engine_keys_panel_do_activate">
+                  <template #icon><SyncOutlined /></template>
+                  {{ needsBuiltInRelayRevalidation(k) ? "重新验证" : "启用" }}
                 </a-button>
-              </a-popconfirm>
-              <a-button
-                v-else-if="!isBuiltInRelayKeyOutdated(k)"
-                size="small"
-                :loading="switchingId === k.id"
-                :disabled="actionsDisabled || (k.source !== 'builtin' && !k.apiKey.trim())"
-                @click="doActivate(k.id)"
-               data-analytics-event="engine_keys_panel_do_activate">
-                启用
-              </a-button>
+                <a-popconfirm
+                  v-if="k.isActive"
+                  title="取消后该供应商将没有已启用的 Key，是否继续？"
+                  ok-text="取消启用"
+                  cancel-text="保留"
+                  @confirm="doDeactivate(k.id)"
+                >
+                  <a-button size="small" type="primary" ghost :loading="deactivatingId === k.id" :disabled="actionsDisabled" data-analytics-event="engine_keys_panel_do_deactivate">
+                    <template v-if="k.source !== 'unknown' && !needsBuiltInRelayRevalidation(k)" #icon><CheckCircleFilled /></template>
+                    {{ k.source === "unknown" || needsBuiltInRelayRevalidation(k) ? "取消启用" : "已启用" }}
+                  </a-button>
+                </a-popconfirm>
+                <a-button
+                  v-else-if="!isBuiltInRelayKeyOutdated(k)"
+                  size="small"
+                  :loading="switchingId === k.id"
+                  :disabled="actionsDisabled || (k.source !== 'builtin' && !k.apiKey.trim())"
+                  @click="doActivate(k.id)"
+                 data-analytics-event="engine_keys_panel_do_activate">
+                  启用
+                </a-button>
+                <a-button
+                  v-if="!isKeyBuiltInRelay(k)"
+                  size="small"
+                  :disabled="actionsDisabled"
+                  @click="startEdit(k)"
+                 data-analytics-event="engine_keys_panel_start_edit">
+                  <template #icon><EditOutlined /></template>
+                  {{ k.apiKey.trim() ? '编辑' : '重新录入' }}
+                </a-button>
+                <a-popconfirm
+                  v-if="!isKeyBuiltInRelay(k)"
+                  :title="k.source === 'unknown' ? '确认删除这条来源未确认的历史 Key？' : k.isActive ? '确认删除该供应商已启用的 Key？删除后会自动启用同供应商的其它 Key。' : '确认删除此 Key？'"
+                  ok-text="删除"
+                  cancel-text="取消"
+                  @confirm="doDelete(k.id)"
+                >
+                  <a-button size="small" danger :loading="deletingId === k.id" :disabled="actionsDisabled" data-analytics-event="engine_keys_panel_do_delete">
+                    <template #icon><DeleteOutlined /></template>
+                    删除
+                  </a-button>
+                </a-popconfirm>
+              </div>
               <a-button
                 v-if="!isKeyBuiltInRelay(k)"
+                class="ek-panel__test-key-btn"
                 size="small"
-                :disabled="actionsDisabled"
-                @click="startEdit(k)"
-               data-analytics-event="engine_keys_panel_start_edit">
-                <template #icon><EditOutlined /></template>
-                {{ k.apiKey.trim() ? '编辑' : '重新录入' }}
+                :loading="testingKeyId === k.id"
+                :disabled="actionsDisabled || !k.apiKey.trim()"
+                :title="!k.apiKey.trim() ? '请先编辑并重新录入 API Key' : '测试当前 Key 的连接'"
+                @click="doTestSavedKey(k)"
+               data-analytics-event="engine_keys_panel_do_test_saved_key">
+                测试连接
               </a-button>
-              <a-popconfirm
-                v-if="!isKeyBuiltInRelay(k)"
-                :title="k.source === 'unknown' ? '确认删除这条来源未确认的历史 Key？' : k.isActive ? '确认删除该供应商已启用的 Key？删除后会自动启用同供应商的其它 Key。' : '确认删除此 Key？'"
-                ok-text="删除"
-                cancel-text="取消"
-                @confirm="doDelete(k.id)"
-              >
-                <a-button size="small" danger :loading="deletingId === k.id" :disabled="actionsDisabled" data-analytics-event="engine_keys_panel_do_delete">
-                  <template #icon><DeleteOutlined /></template>
-                  删除
-                </a-button>
-              </a-popconfirm>
             </div>
           </div>
         </div>
@@ -1503,6 +1567,7 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
 
 .ek-panel__item-key-row {
   align-items: baseline;
+  gap: 6px;
 }
 
 .ek-panel__item-key {
@@ -1519,6 +1584,7 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
   gap: 6px;
 }
 
+.ek-panel__item-key-label,
 .ek-panel__item-url-label {
   font-size: 11px;
   color: var(--app-muted);
@@ -1535,10 +1601,18 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
 
 .ek-panel__item-actions {
   display: flex;
+  flex-direction: column;
+  align-items: flex-end;
   margin-left: auto;
   gap: 6px;
   flex-shrink: 0;
+}
+
+.ek-panel__item-actions-row {
+  display: flex;
+  gap: 6px;
   align-items: center;
+  justify-content: flex-end;
 }
 
 /* Modal 内表单的紧凑微调 */
@@ -1596,8 +1670,14 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
   }
 
   .ek-panel__item-actions {
+    flex-direction: row;
     flex-wrap: wrap;
+    align-items: center;
     justify-content: flex-start;
+  }
+
+  .ek-panel__item-actions-row {
+    display: contents;
   }
 
   .ek-panel__detail-header {
@@ -1743,6 +1823,10 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
   gap: 6px;
   padding-top: 8px;
   border-top: 1px solid color-mix(in srgb, var(--app-divider) 70%, transparent);
+}
+
+.ek-panel--h5 .ek-panel__item-actions-row {
+  display: contents;
 }
 
 .ek-panel--h5 .ek-panel__item-actions :deep(.ant-btn) {
