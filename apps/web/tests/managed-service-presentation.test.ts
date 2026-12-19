@@ -5,7 +5,10 @@ import { readFile } from "node:fs/promises";
 import type { ManagedServiceSnapshot, TurnId } from "@codeflowai/shared";
 import {
   findManagedServiceAttempt,
+  formatManagedServiceDuration,
   isManagedServiceFailure,
+  managedServiceDurationLabel,
+  managedServiceDurationMs,
   managedServiceStateDescription,
   managedServiceStatusLabel,
   summarizeManagedServices,
@@ -118,6 +121,55 @@ test("正常退出、停止和运行状态保留原有文案", () => {
   assert.equal(managedServiceStatusLabel(serviceSnapshot({ status: "stopped" })), "已停止");
   assert.equal(managedServiceStatusLabel(serviceSnapshot({ status: "ready" })), "运行中");
   assert.equal(managedServiceStateDescription(serviceSnapshot({ status: "ready", readySummary: "ready" })), "已可用");
+});
+
+test("进程执行时长按运行或退出时间计算并格式化", () => {
+  assert.equal(formatManagedServiceDuration(0), "不到 1 秒");
+  assert.equal(formatManagedServiceDuration(999), "不到 1 秒");
+  assert.equal(formatManagedServiceDuration(1000), "1 秒");
+  assert.equal(formatManagedServiceDuration(65_000), "1 分 5 秒");
+  assert.equal(formatManagedServiceDuration(120_000), "2 分");
+  assert.equal(formatManagedServiceDuration(3_600_000), "1 小时");
+  assert.equal(formatManagedServiceDuration(3_660_000), "1 小时 1 分");
+  assert.equal(formatManagedServiceDuration(90_000_000), "1 天 1 小时");
+  assert.equal(
+    managedServiceDurationMs(serviceSnapshot({ status: "ready", startedAt: 1000, exitedAt: null }), 66_000),
+    65_000,
+  );
+  assert.equal(
+    managedServiceDurationLabel(serviceSnapshot({ status: "ready", startedAt: 1000, exitedAt: null }), 66_000),
+    "已运行 1 分 5 秒",
+  );
+  assert.equal(
+    managedServiceDurationLabel(serviceSnapshot({ status: "exited", startedAt: 1000, exitedAt: 6000 }), 99_000),
+    "耗时 5 秒",
+  );
+  assert.equal(
+    managedServiceDurationLabel(serviceSnapshot({ status: "ready", startedAt: 1000, exitedAt: null }), 1500),
+    "已运行不到 1 秒",
+  );
+  assert.equal(
+    managedServiceDurationLabel(serviceSnapshot({ status: "exited", startedAt: 1000, exitedAt: 1500 }), 99_000),
+    "耗时不到 1 秒",
+  );
+  assert.equal(
+    managedServiceDurationLabel(serviceSnapshot({ status: "stopped", startedAt: 1000, exitedAt: null }), 99_000),
+    null,
+  );
+  assert.equal(managedServiceDurationLabel(serviceSnapshot({ startedAt: 0, exitedAt: 5000 }), 99_000), null);
+  assert.equal(
+    managedServiceDurationMs(serviceSnapshot({ status: "ready", startedAt: 5000, exitedAt: null }), 4000),
+    0,
+  );
+});
+
+test("进程面板与详情展示执行时长", async () => {
+  const panel = await readFile(new URL("../src/features/chat/components/managed-services-panel.vue", import.meta.url), "utf8");
+  const drawer = await readFile(new URL("../src/features/chat/components/managed-services-drawer.vue", import.meta.url), "utf8");
+  assert.match(panel, /managedServiceDurationLabel/u);
+  assert.match(panel, /svc-bar__duration/u);
+  assert.match(drawer, /managedServiceDurationLabel/u);
+  assert.match(drawer, /执行时长/u);
 });
 
 test("失败且尚未确认退出的任务只计入失败", () => {

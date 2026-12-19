@@ -1,8 +1,14 @@
 <script setup lang="ts">
-import { computed, shallowRef, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { ReloadOutlined, PoweroffOutlined } from "@ant-design/icons-vue";
 import type { ManagedServiceSnapshot } from "@codeflowai/shared";
-import { findManagedServiceAttempt, isManagedServiceFailure, managedServiceStateDescription, managedServiceStatusLabel } from "../managedServicePresentation";
+import {
+  findManagedServiceAttempt,
+  isManagedServiceFailure,
+  managedServiceDurationLabel,
+  managedServiceStateDescription,
+  managedServiceStatusLabel,
+} from "../managedServicePresentation";
 
 defineOptions({ name: "ManagedServicesModal" });
 
@@ -81,6 +87,29 @@ function sourceLabel(item: ManagedServiceSnapshot | null): string {
   if (!item) return "平台";
   return item.source === "engine" ? "引擎" : "平台";
 }
+
+const nowMs = ref(Date.now());
+let durationTimer: ReturnType<typeof setInterval> | null = null;
+const selectedDuration = computed(() => selectedService.value ? managedServiceDurationLabel(selectedService.value, nowMs.value) : null);
+
+/** 弹窗打开且选中进程仍在运行时按秒刷新执行时长。 */
+function syncDurationTimer(): void {
+  const item = selectedService.value;
+  const active = props.open && item != null && Number(item.startedAt) > 0 && item.status !== "exited" && item.status !== "stopped";
+  if (active) {
+    nowMs.value = Date.now();
+    if (!durationTimer) durationTimer = setInterval(() => { nowMs.value = Date.now(); }, 1000);
+  } else if (durationTimer) {
+    clearInterval(durationTimer);
+    durationTimer = null;
+  }
+}
+
+onMounted(syncDurationTimer);
+watch([() => props.open, selectedService], syncDurationTimer);
+onBeforeUnmount(() => {
+  if (durationTimer) { clearInterval(durationTimer); durationTimer = null; }
+});
 </script>
 
 <template>
@@ -143,6 +172,10 @@ function sourceLabel(item: ManagedServiceSnapshot | null): string {
         <div class="svc-modal__fact">
           <span class="svc-modal__label">退出时间</span>
           <span>{{ formatTime(selectedService.exitedAt) }}</span>
+        </div>
+        <div class="svc-modal__fact">
+          <span class="svc-modal__label">执行时长</span>
+          <span>{{ selectedDuration ?? "-" }}</span>
         </div>
         <div class="svc-modal__fact">
           <span class="svc-modal__label">退出码</span>

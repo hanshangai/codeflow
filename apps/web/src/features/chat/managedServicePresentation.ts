@@ -63,6 +63,41 @@ export function managedServiceStateDescription(item: ManagedServicePresentationI
   return "进程已停止";
 }
 
+type ManagedServiceDurationInput = Pick<ManagedServiceSnapshot, "status" | "startedAt" | "exitedAt">;
+
+/** 计算进程执行耗时；运行中按当前时间，终态缺少退出时间时返回 null。 */
+export function managedServiceDurationMs(item: ManagedServiceDurationInput, now = Date.now()): number | null {
+  const startedAt = Number(item.startedAt);
+  if (!Number.isFinite(startedAt) || startedAt <= 0) return null;
+  const terminal = item.status === "exited" || item.status === "stopped";
+  const endedAt = terminal ? Number(item.exitedAt) : now;
+  if (!Number.isFinite(endedAt) || endedAt <= 0) return null;
+  return Math.max(0, endedAt - startedAt);
+}
+
+/** 将毫秒耗时格式化为中文可读时长，最多保留两级单位。 */
+export function formatManagedServiceDuration(ms: number): string {
+  const totalSeconds = Math.floor(Math.max(0, ms) / 1000);
+  if (totalSeconds < 1) return "不到 1 秒";
+  const days = Math.floor(totalSeconds / 86400);
+  const hours = Math.floor((totalSeconds % 86400) / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  if (days > 0) return hours > 0 ? `${days} 天 ${hours} 小时` : `${days} 天`;
+  if (hours > 0) return minutes > 0 ? `${hours} 小时 ${minutes} 分` : `${hours} 小时`;
+  if (minutes > 0) return seconds > 0 ? `${minutes} 分 ${seconds} 秒` : `${minutes} 分`;
+  return `${seconds} 秒`;
+}
+
+/** 面板文案：运行中显示“已运行”，终态显示“耗时”；无法计算时返回 null。 */
+export function managedServiceDurationLabel(item: ManagedServiceDurationInput, now = Date.now()): string | null {
+  const ms = managedServiceDurationMs(item, now);
+  if (ms === null) return null;
+  const text = formatManagedServiceDuration(ms);
+  const prefix = item.status === "exited" || item.status === "stopped" ? "耗时" : "已运行";
+  return `${prefix}${text.startsWith("不到") ? "" : " "}${text}`;
+}
+
 /** 只格式化已知的异常退出信号或退出码。 */
 function describeFailedExit(item: ManagedServicePresentationInput): string | null {
   if (item.exitSignal) return `退出信号 ${item.exitSignal}`;
