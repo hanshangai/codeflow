@@ -182,6 +182,43 @@ test("terminationKind error is not overridden by legacy interrupt text", () => {
   });
 });
 
+test("managed background task failure is shown as a reminder while retaining its failure code", () => {
+  const state = createConversationState();
+
+  applyEngineEventToConversation(state, buildEvent("turn.error", 1, {
+    turnId: "turn-managed-task-1",
+    error: "后台任务「update-diagnostics-focused-tests」退出码 1",
+    code: "MANAGED_TURN_TASK_FAILED",
+    terminationKind: "error",
+  }));
+
+  assert.deepEqual(state.items[0], {
+    kind: "systemMessage",
+    id: "sys_1",
+    type: "warning",
+    turnId: "turn-managed-task-1",
+    code: "MANAGED_TURN_TASK_FAILED",
+    transient: undefined,
+    text: "提醒：后台任务「update-diagnostics-focused-tests」退出码 1",
+  });
+  assert.equal(state.completedTurnIds["turn-managed-task-1"], true);
+});
+
+test("managed task reminder keeps its prefix for context-length errors", () => {
+  const state = createConversationState();
+
+  applyEngineEventToConversation(state, buildEvent("turn.error", 1, {
+    turnId: "turn-managed-task-context-1",
+    error: "context length exceeded",
+    code: "MANAGED_TURN_TASK_FAILED",
+    terminationKind: "error",
+  }));
+
+  assert.equal(state.items[0]?.kind === "systemMessage" ? state.items[0].type : null, "warning");
+  assert.equal(state.items[0]?.kind === "systemMessage" ? state.items[0].text : null,
+    "提醒：上下文过长，Claude 无法继续处理。请先点击“压缩”，若仍失败再使用“重置”。");
+});
+
 test("unstructured interrupt text does not claim that the turn stopped", () => {
   const state = createConversationState();
 

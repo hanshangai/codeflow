@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, inject, onUnmounted, ref, watch } from "vue";
-import { BarChartOutlined, BellOutlined, BookOutlined, CloseOutlined, ClusterOutlined, DesktopOutlined, FolderOutlined, MessageOutlined, NodeIndexOutlined, SettingOutlined } from "@ant-design/icons-vue";
+import { BarChartOutlined, BellOutlined, BookOutlined, CloseOutlined, ClusterOutlined, DesktopOutlined, FolderOutlined, MessageOutlined, SettingOutlined, TeamOutlined } from "@ant-design/icons-vue";
 import { message, Modal } from "ant-design-vue";
 import type { AccountMeSummaryResponseBody, ActiveInAppNoticeItem, DesktopReminderNotificationClick, PackageSummary, ReminderItem, WorkspaceId } from "@codeflowai/shared";
 import {
@@ -1191,7 +1191,7 @@ function openInAppNotice(notice: ActiveInAppNoticeItem): void {
           :class="{ 'app-topbar__view-tab--active': workspaceEntryActive }"
           @click="toggleWorkspaceEntry"
          data-analytics-event="app_topbar_toggle_workspace_entry">
-          <NodeIndexOutlined style="font-size: 13px" />
+          <TeamOutlined style="font-size: 13px" />
           协作
         </button>
         

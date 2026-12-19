@@ -538,11 +538,11 @@ test("safe main diagnostic projection preserves operation IDs and undefined caus
   const h = await api(), entry = (h as unknown as Record<string, unknown>).snapshotShellHandoffErrorContext;
   assert.equal(typeof entry, "function", "safe main diagnostics projection is required");
   const installerRequestId = crypto.randomUUID(), secret = "do-not-log nonce=private environment=private";
-  const inner = Object.assign(new Error(secret, { cause: undefined }), { code: "DESKTOP_SHELL_INSTALLER_PROCESS_FAILED", requestId: "business.request+1", shellId: "new", revision: 8, phase: "process", installerRequestId,
+  const inner = Object.assign(new Error(secret, { cause: undefined }), { code: "DESKTOP_SHELL_INSTALLER_PROCESS_FAILED", requestId: "business.request+1", shellId: "new", revision: 8, failurePhase: "prepare", installerRequestId,
     subphase: "discovery", durationMs: 12000,
     details: { diagnostic: { errorCode: "DESKTOP_SHELL_INSTALL_FAILED", requestId: installerRequestId, shellId: "new", stage: "extract", win32Error: 32, cleanupWin32Error: 5, raw: secret } } });
   const result = (entry as (value: unknown) => any)(new AggregateError([inner, undefined], secret));
-  assert.equal(result.requestId, "business.request+1"); assert.equal(result.installerRequestId, installerRequestId); assert.equal(result.shellId, "new"); assert.equal(result.revision, 8); assert.equal(result.phase, "process");
+  assert.equal(result.requestId, "business.request+1"); assert.equal(result.installerRequestId, installerRequestId); assert.equal(result.shellId, "new"); assert.equal(result.revision, 8); assert.equal(result.phase, "prepare");
   assert.equal(result.subphase, "discovery"); assert.equal(result.durationMs, 12000);
   assert.equal(result.causeCodes.includes("UNDEFINED"), true); assert.equal(result.diagnostic.win32Error, 32); assert.equal(JSON.stringify(result).includes(secret), false);
 });

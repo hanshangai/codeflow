@@ -129,7 +129,7 @@ export function snapshotShellHandoffErrorContext(input: unknown): {
         && item.errno === detail.errno && item.syscall === detail.syscall)) result.causeDetails.push(detail);
     }
     for (const key of ["requestId", "shellId", "installerRequestId", "phase", "subphase"] as const) {
-      const field = own(value, key);
+      const field = own(value, key) ?? (key === "phase" ? own(value, "failurePhase") : undefined);
       if (result[key] !== undefined || typeof field !== "string") continue;
       if (key === "requestId" ? requestId(field) : key === "installerRequestId" ? /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u.test(field)
         : key === "phase" || key === "subphase" ? /^[a-z][a-z0-9:-]{0,63}$/u.test(field) : /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(field)) result[key] = field;

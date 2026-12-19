@@ -689,7 +689,7 @@ function shouldAffectRunningTurn(
   return currentRunningTurnId === targetTurnId;
 }
 
-/** 仅按结构化终止语义渲染错误。 */
+/** 按终止语义渲染回合终态；托管任务退出失败使用提醒样式。 */
 function buildTurnErrorSystemMessage(event: Extract<EngineEventEnvelope, { type: "turn.error" }>): ConversationSystemMessage {
   const rawErr = String(event.payload.error ?? "");
   const errorCode = String(event.payload.code ?? "").trim();
@@ -699,6 +699,7 @@ function buildTurnErrorSystemMessage(event: Extract<EngineEventEnvelope, { type:
     code: errorCode,
   });
   const interrupt = semantics === "manual_interrupt";
+  const managedTaskFailure = errorCode === "MANAGED_TURN_TASK_FAILED";
   const transient = isTransientTurnError({
     terminationKind: event.payload.terminationKind ?? null,
     error: rawErr,
@@ -707,7 +708,7 @@ function buildTurnErrorSystemMessage(event: Extract<EngineEventEnvelope, { type:
   return {
     kind: "systemMessage",
     id: `sys_${event.seq}`,
-    type: transient ? "warning" : "error",
+    type: transient || managedTaskFailure ? "warning" : "error",
     turnId: event.payload.turnId,
     code: errorCode || undefined,
     transient: transient || undefined,
@@ -715,7 +716,7 @@ function buildTurnErrorSystemMessage(event: Extract<EngineEventEnvelope, { type:
       ? "刚才那次请求已中止，可继续发送消息。"
       : semantics === "transient_cleanup"
         ? formatRestartRecoveryMessage(errorCode, rawErr)
-        : formatTurnErrorMessage(event.payload),
+        : formatTurnErrorMessage(event.payload, managedTaskFailure ? "提醒" : "错误"),
   };
 }
 
@@ -1051,15 +1052,17 @@ function isTodoListToolName(toolName: string): boolean {
   return toolName === "update_plan" || toolName === "todowrite";
 }
 
-function formatTurnErrorMessage(payload: Pick<TurnErrorPayload, "error" | "additionalDetails" | "providerErrorInfo">): string {
+/** 格式化回合终态文案，prefix 控制错误提示或提醒提示。 */
+function formatTurnErrorMessage(payload: Pick<TurnErrorPayload, "error" | "additionalDetails" | "providerErrorInfo">, prefix: "错误" | "提醒" = "错误"): string {
   const msg = pickPreferredTurnErrorMessage(payload);
-  if (!msg) return "错误：引擎未提供详细原因。";
+  if (!msg) return `${prefix}：引擎未提供详细原因。`;
 
   if (/prompt is too long/i.test(msg) || /input is too long/i.test(msg) || /context length/i.test(msg)) {
-    return "上下文过长，Claude 无法继续处理。请先点击“压缩”，若仍失败再使用“重置”。";
+    const contextLengthMessage = "上下文过长，Claude 无法继续处理。请先点击“压缩”，若仍失败再使用“重置”。";
+    return prefix === "提醒" ? `${prefix}：${contextLengthMessage}` : contextLengthMessage;
   }
 
-  return `错误：${msg}`;
+  return `${prefix}：${msg}`;
 }
 
 function pickPreferredTurnErrorMessage(payload: Pick<TurnErrorPayload, "error" | "additionalDetails" | "providerErrorInfo">): string {
