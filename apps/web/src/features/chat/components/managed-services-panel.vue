@@ -1,9 +1,8 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
-  CaretDownOutlined,
-  CaretUpOutlined,
   CloudServerOutlined,
+  CloseOutlined,
   EyeOutlined,
   PoweroffOutlined,
   ReloadOutlined,
@@ -11,6 +10,7 @@ import {
 import type { ManagedServiceSnapshot } from "@codeflowai/shared";
 import {
   isManagedServiceFailure,
+  managedServiceDurationLabel,
   managedServiceStateDescription,
   managedServiceStatusLabel,
   summarizeManagedServices,
@@ -123,14 +123,53 @@ function sourceLabel(item: ManagedServiceSnapshot): string {
   return item.source === "engine" ? "引擎" : "平台";
 }
 
+const nowMs = ref(Date.now());
+let durationTimer: ReturnType<typeof setInterval> | null = null;
+
+/** 展开且存在运行中的进程时按秒刷新执行时长。 */
+function syncDurationTimer(): void {
+  const active = props.expanded && props.items.some(item => item.startedAt > 0 && item.status !== "exited" && item.status !== "stopped");
+  if (active) {
+    nowMs.value = Date.now();
+    if (!durationTimer) durationTimer = setInterval(() => { nowMs.value = Date.now(); }, 1000);
+  } else if (durationTimer) {
+    clearInterval(durationTimer);
+    durationTimer = null;
+  }
+}
+
+/** 当前运行或已结束进程的执行时长文案。 */
+function durationLabel(item: ManagedServiceSnapshot): string | null {
+  return managedServiceDurationLabel(item, nowMs.value);
+}
+
+/** 悬停提示补充执行起止时间。 */
+function durationTitle(item: ManagedServiceSnapshot): string {
+  const label = durationLabel(item);
+  if (!label) return "";
+  const startedAt = Number(item.startedAt);
+  const exitedAt = Number(item.exitedAt);
+  const startText = startedAt > 0 ? new Date(startedAt).toLocaleString("zh-CN") : "";
+  if (item.status === "exited" || item.status === "stopped") {
+    return exitedAt > 0
+      ? `${label} · 开始 ${startText} · 结束 ${new Date(exitedAt).toLocaleString("zh-CN")}`
+      : `${label} · 开始 ${startText}`;
+  }
+  return `${label} · 开始 ${startText}`;
+}
+
 onMounted(() => {
   window.addEventListener("chat-floatbox:expand", handleOtherExpand as EventListener);
   window.addEventListener("pointerdown", handleWindowPointerDown);
+  syncDurationTimer();
 });
+
+watch([() => props.expanded, () => props.items], syncDurationTimer);
 
 onBeforeUnmount(() => {
   window.removeEventListener("chat-floatbox:expand", handleOtherExpand as EventListener);
   window.removeEventListener("pointerdown", handleWindowPointerDown);
+  if (durationTimer) { clearInterval(durationTimer); durationTimer = null; }
 });
 </script>
 
@@ -141,21 +180,18 @@ onBeforeUnmount(() => {
     class="fc-bar-wrap svc-bar-wrap"
     :class="{ 'fc-bar-wrap--expanded': props.expanded, 'fc-bar-wrap--toolbar': isToolbarMode }"
   >
-    <a-tooltip v-if="isToolbarMode" :title="toolbarTitle" placement="top">
-      <button
-        type="button"
-        class="fc-bar__chip"
-        :aria-expanded="props.expanded"
-        :aria-label="failedCount ? `切换进程，失败 ${failedCount} 个` : '切换进程'"
-        @click="toggleExpanded"
-       data-analytics-event="managed_services_panel_toggle_expanded">
-        <CloudServerOutlined class="fc-bar__chip-icon" :class="{ 'agent-icon-breathe': activeCount > 0 }" />
-        <span class="fc-bar__chip-count">{{ activeCount }}</span>
-        <span v-if="props.expanded" class="fc-bar__chip-toggle">
-          <CaretDownOutlined />
-        </span>
-      </button>
-    </a-tooltip>
+    <button
+      v-if="isToolbarMode"
+      type="button"
+      class="fc-bar__chip"
+      :title="toolbarTitle"
+      :aria-expanded="props.expanded"
+      :aria-label="failedCount ? `切换进程，失败 ${failedCount} 个` : '切换进程'"
+      @click="toggleExpanded"
+     data-analytics-event="managed_services_panel_toggle_expanded">
+      <CloudServerOutlined class="fc-bar__chip-icon" :class="{ 'agent-icon-breathe': activeCount > 0 }" />
+      <span class="fc-bar__chip-count">{{ activeCount }}</span>
+    </button>
     <button
       v-if="props.expanded && !isToolbarMode"
       type="button"
@@ -174,7 +210,15 @@ onBeforeUnmount(() => {
         <span class="fc-bar__summary">{{ headerSummary }}</span>
         <span class="fc-bar__count">{{ activeCount }}</span>
         <a-badge v-if="failedCount && !isToolbarMode && props.expanded" :count="failedCount" size="small" :title="`失败 ${failedCount} 个`" />
-        <span class="fc-bar__toggle"><CaretDownOutlined v-if="props.expanded" /><CaretUpOutlined v-else /></span>
+        <button
+          v-if="isToolbarMode"
+          type="button"
+          class="fc-bar__close"
+          aria-label="关闭进程"
+          @click.stop="emit('expandedChange', false)"
+          data-analytics-event="managed_services_panel_close_toolbar_popup">
+          <CloseOutlined />
+        </button>
       </div>
 
       <template v-if="props.expanded">
@@ -195,10 +239,17 @@ onBeforeUnmount(() => {
                 <span class="svc-bar__source">{{ sourceLabel(item) }}</span>
               </div>
               <span class="svc-bar__command mono" :title="formatCommand(item)">{{ summarizeCommand(item) }}</span>
-              <span
-                class="svc-bar__summary-text"
-                :title="managedServiceStateDescription(item)"
-              >{{ managedServiceStateDescription(item) }}</span>
+              <span class="svc-bar__state">
+                <span
+                  class="svc-bar__summary-text"
+                  :title="managedServiceStateDescription(item)"
+                >{{ managedServiceStateDescription(item) }}</span>
+                <span
+                  v-if="durationLabel(item)"
+                  class="svc-bar__duration"
+                  :title="durationTitle(item)"
+                >{{ durationLabel(item) }}</span>
+              </span>
               <span class="svc-bar__actions">
                 <a-tooltip title="查看命令">
                   <button type="button" class="fc-table__action svc-bar__icon-btn" @click.stop="emit('inspect', item.serviceId)" data-analytics-event="managed_services_panel_inspect">
@@ -302,6 +353,14 @@ onBeforeUnmount(() => {
   color: var(--app-accent, #1677ff);
 }
 
+.svc-bar__state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+
 .svc-bar__command,
 .svc-bar__summary-text {
   min-width: 0;
@@ -312,9 +371,16 @@ onBeforeUnmount(() => {
 
 .svc-bar__command,
 .svc-bar__summary-text,
+.svc-bar__duration,
 .svc-bar__meta {
   color: var(--app-muted, #666);
   font-size: 11px;
+}
+
+.svc-bar__duration {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .svc-bar__actions {
@@ -388,7 +454,7 @@ onBeforeUnmount(() => {
     grid-area: command;
   }
 
-  .svc-bar__summary-text {
+  .svc-bar__state {
     grid-area: summary;
   }
 

@@ -92,8 +92,9 @@ test("同类全屏预览弹窗统一使用自定义标题栏与完整高度链",
   assert.match(messageItemSource, /aria-label="关闭附件预览"/u);
 });
 
-test("file changes chip hides its caret until expanded", () => {
-  assert.match(fileChangesSource, /<span v-if="props\.expanded" class="fc-bar__chip-toggle">\s*<CaretDownOutlined \/>/u);
+test("file changes toolbar chip has no caret and popup provides a close button", () => {
+  assert.doesNotMatch(fileChangesSource, /fc-bar__chip-toggle/u);
+  assert.match(fileChangesSource, /class="fc-bar__close"/u);
 });
 
 test("workflow artifact and node detail fullscreen modals stay below the desktop topbar", () => {

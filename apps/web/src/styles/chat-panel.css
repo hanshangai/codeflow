@@ -32,50 +32,6 @@
   position: static;
 }
 
-.todolist-bar__chip {
-  min-height: 24px;
-  height: 24px;
-  padding: 0 6px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--app-text);
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  cursor: pointer;
-  transition: background 120ms ease, color 120ms ease;
-}
-
-.todolist-bar__chip:hover {
-  background: var(--app-hover-bg);
-}
-
-.todolist-bar__chip-icon {
-  font-size: 13px;
-  color: inherit;
-}
-
-.todolist-bar__chip-title {
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.todolist-bar__chip-progress {
-  padding: 0;
-  background: transparent;
-  color: inherit;
-  font-size: 12px;
-  font-weight: 500;
-  display: inline-flex;
-  align-items: center;
-}
-
-.todolist-bar__chip-toggle {
-  font-size: 9px;
-  color: var(--app-muted);
-}
-
 .todolist-bar-wrap--toolbar .todolist-bar {
   position: absolute;
   right: 0;
@@ -157,15 +113,6 @@
   border-radius: 999px;
   background: color-mix(in srgb, var(--app-accent) 9%, transparent);
   border: 1px solid color-mix(in srgb, var(--app-accent) 16%, transparent);
-}
-
-.todolist-bar__toggle {
-  font-size: 10px;
-  color: var(--app-muted);
-  flex: 0 0 auto;
-  line-height: 1;
-  width: 18px;
-  text-align: center;
 }
 
 .todolist-bar__body {
@@ -592,8 +539,7 @@
   background: var(--app-hover-bg);
 }
 
-.fc-bar__chip-icon,
-.fc-bar__chip-toggle {
+.fc-bar__chip-icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -631,10 +577,6 @@
   font-weight: 500;
   display: inline-flex;
   align-items: center;
-}
-
-.fc-bar__chip-toggle {
-  color: var(--app-muted);
 }
 
 .fc-bar-wrap--toolbar .fc-bar {
@@ -714,15 +656,27 @@
   display: none;
 }
 
-.fc-bar__toggle {
-  font-size: 12px;
-  color: var(--app-muted);
-  flex: 0 0 auto;
-  line-height: 1;
+.fc-bar__close {
   display: inline-flex;
   align-items: center;
-  width: 18px;
   justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--app-muted);
+  font-size: 12px;
+  line-height: 1;
+  flex: 0 0 auto;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.fc-bar__close:hover {
+  background: var(--app-hover-bg);
+  color: var(--app-text);
 }
 
 .fc-bar__body {
@@ -1058,8 +1012,6 @@
 
 .chat-panel__floatbox--compact .todolist-bar:not(.todolist-bar--expanded) .todolist-bar__title,
 .chat-panel__floatbox--compact .fc-bar:not(.fc-bar--expanded) .fc-bar__title,
-.chat-panel__floatbox--compact .todolist-bar:not(.todolist-bar--expanded) .todolist-bar__toggle,
-.chat-panel__floatbox--compact .fc-bar:not(.fc-bar--expanded) .fc-bar__toggle,
 .chat-panel__floatbox--compact .todolist-bar:not(.todolist-bar--expanded) .todolist-bar__current-step,
 .chat-panel__floatbox--compact .fc-bar:not(.fc-bar--expanded) .fc-bar__summary {
   display: none;
@@ -1305,8 +1257,6 @@
   }
   .todolist-bar:not(.todolist-bar--expanded) .todolist-bar__title,
   .fc-bar:not(.fc-bar--expanded) .fc-bar__title,
-  .todolist-bar:not(.todolist-bar--expanded) .todolist-bar__toggle,
-  .fc-bar:not(.fc-bar--expanded) .fc-bar__toggle,
   .todolist-bar:not(.todolist-bar--expanded) .todolist-bar__current-step,
   .fc-bar:not(.fc-bar--expanded) .fc-bar__summary {
     display: none;

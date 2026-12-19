@@ -5,8 +5,7 @@ import {
   SyncOutlined,
   ClockCircleOutlined,
   UnorderedListOutlined,
-  CaretDownOutlined,
-  CaretUpOutlined,
+  CloseOutlined,
 } from "@ant-design/icons-vue";
 import type { ThreadConversationState, TodolistRow } from "../chatTypes";
 
@@ -92,14 +91,14 @@ onBeforeUnmount(() => {
     <button
       v-if="isToolbarMode"
       type="button"
-      class="todolist-bar__chip"
+      class="fc-bar__chip"
+      :title="`任务 ${summary} · 点击${expanded ? '收起' : '展开'}`"
       :aria-expanded="expanded"
       aria-label="切换任务"
       @click="toggleExpanded"
      data-analytics-event="todolist_bar_toggle_expanded">
-      <UnorderedListOutlined class="todolist-bar__chip-icon" :class="{ 'agent-icon-breathe': hasInProgressTaskStep }" />
-      <span class="todolist-bar__chip-progress">{{ summary }}</span>
-      <span v-if="expanded" class="todolist-bar__chip-toggle"><CaretDownOutlined /></span>
+      <UnorderedListOutlined class="fc-bar__chip-icon" :class="{ 'agent-icon-breathe': hasInProgressTaskStep }" />
+      <span class="fc-bar__chip-count">{{ summary }}</span>
     </button>
     <button v-if="expanded && !isToolbarMode" type="button" class="todolist-bar__backdrop" aria-label="关闭任务" @click="expanded = false"  data-analytics-event="todolist_bar_expanded"/>
     <div
@@ -112,7 +111,15 @@ onBeforeUnmount(() => {
         <span class="todolist-bar__title">任务</span>
         <span class="todolist-bar__current-step">{{ currentStep }}</span>
         <span class="todolist-bar__progress">{{ summary }}</span>
-        <span class="todolist-bar__toggle"><CaretDownOutlined v-if="expanded" /><CaretUpOutlined v-else /></span>
+        <button
+          v-if="isToolbarMode"
+          type="button"
+          class="fc-bar__close"
+          aria-label="关闭任务"
+          @click.stop="expanded = false"
+          data-analytics-event="todolist_bar_close_toolbar_popup">
+          <CloseOutlined />
+        </button>
       </div>
 
       <div v-if="expanded" class="todolist-bar__body">

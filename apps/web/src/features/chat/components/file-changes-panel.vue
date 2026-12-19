@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, onMounted, onBeforeUnmount, watch } from "vue";
 import { Modal, message } from "ant-design-vue";
-import { CaretDownOutlined, CaretUpOutlined, CheckCircleOutlined, FileTextOutlined, FileExclamationOutlined, EyeOutlined, SwapOutlined, UndoOutlined, ReloadOutlined, CodeOutlined, MinusOutlined, PlusOutlined, CopyOutlined, LoadingOutlined, FullscreenExitOutlined, FullscreenOutlined, CloseOutlined } from "@ant-design/icons-vue";
+import { CheckCircleOutlined, FileTextOutlined, FileExclamationOutlined, EyeOutlined, SwapOutlined, UndoOutlined, ReloadOutlined, CodeOutlined, MinusOutlined, PlusOutlined, CopyOutlined, LoadingOutlined, FullscreenExitOutlined, FullscreenOutlined, CloseOutlined } from "@ant-design/icons-vue";
 import { copyToClipboard } from "@/composables/useClipboard";
 import { getPathDisplayInfo } from "@codeflowai/shared";
 import type { GetThreadFileChangeDiffResponseBody, ThreadFileChangeSummary, ThreadId, WorkspaceId } from "@codeflowai/shared";
@@ -481,9 +481,6 @@ function cancelPreviewRequest(reason: AbortKind): void {
      data-analytics-event="file_changes_panel_toggle_expanded">
       <FileTextOutlined class="fc-bar__chip-icon" />
       <span class="fc-bar__chip-count">{{ props.items.length }}</span>
-      <span v-if="props.expanded" class="fc-bar__chip-toggle">
-        <CaretDownOutlined />
-      </span>
     </button>
     <button v-if="props.expanded && !isToolbarMode" type="button" class="fc-bar__backdrop" aria-label="关闭文件" @click="emit('expandedChange', false)"  data-analytics-event="file_changes_panel_expanded_change"/>
     <div
@@ -496,7 +493,15 @@ function cancelPreviewRequest(reason: AbortKind): void {
         <span class="fc-bar__title">文件</span>
         <span class="fc-bar__summary">{{ headerSummary }}</span>
         <span class="fc-bar__count">{{ props.items.length }}</span>
-        <span class="fc-bar__toggle"><CaretDownOutlined v-if="props.expanded" /><CaretUpOutlined v-else /></span>
+        <button
+          v-if="isToolbarMode"
+          type="button"
+          class="fc-bar__close"
+          aria-label="关闭文件"
+          @click.stop="emit('expandedChange', false)"
+          data-analytics-event="file_changes_panel_close_toolbar_popup">
+          <CloseOutlined />
+        </button>
       </div>
 
       <template v-if="props.expanded">
