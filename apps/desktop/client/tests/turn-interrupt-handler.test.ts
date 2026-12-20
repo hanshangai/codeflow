@@ -481,7 +481,7 @@ function setupSendInterruptRaceHarness(engine: "claude" | "codex" = "codex") {
 const managedTaskScenarios = {
   success: "托管任务成功退出后在同一回合继续下一步",
   parallel: "并发提交不得在上一条托管结果交付前启动下一步",
-  exit: "有限任务非零退出交付真实失败并使本轮失败",
+  exit: "有限任务非零退出后同回合可诊断并继续",
   flush: "有限任务终态持久化失败不给模型交付成功",
   "stop-one": "单个后台进程停止后向原回合交付失败",
   interrupt: "引擎等待工具结果时停止本轮后台任务并仅记录一次中断",
@@ -546,10 +546,13 @@ for (const engineName of ["claude", "codex"] as const) for (const [action, descr
     }
     const result = await job;
     assert.equal(result.ok, succeeded, JSON.stringify(result));
-    if (action === "exit") assert.equal(result.output.exitCode, 4);
+    if (action === "exit") {
+      assert.equal(result.code, "MANAGED_TURN_TASK_NONZERO_EXIT");
+      assert.equal(result.output.exitCode, 4);
+    }
     if (action === "flush") assert.equal(result.code, "MANAGED_TURN_TASK_FAILED");
-    if (succeeded) {
-      assert.equal(result.output.exitCode, 0);
+    if (succeeded || action === "exit") {
+      if (succeeded) assert.equal(result.output.exitCode, 0);
       const next = await input.executeHostTool({ toolId: "runtime.manageBackgroundService", accessMode: "current", toolInput: {
         action: "ensure", serviceId: "next-job", command: process.execPath,
         args: ["-e", "require('node:fs').writeFileSync('next-job', '')"],
@@ -580,8 +583,8 @@ for (const engineName of ["claude", "codex"] as const) for (const [action, descr
       fs.writeFileSync(path.join(workspacePath, "finish-job"), "", "utf8");
     }
     const interrupted = action === "interrupt" || action === "shutdown";
-    const failed = action === "exit" || action === "stop-one" || action === "flush";
-    const succeeded = action === "success" || action === "parallel";
+    const failed = action === "stop-one" || action === "flush";
+    const succeeded = action === "success" || action === "parallel" || action === "exit";
     const failureCode = action === "flush" ? flushFailure.code : "MANAGED_TURN_TASK_FAILED";
     if (failed) await assert.rejects(waitForOrdinaryTurnExecution(h.ctx.sessions, scope), { code: failureCode });
     else await waitForOrdinaryTurnExecution(h.ctx.sessions, scope);

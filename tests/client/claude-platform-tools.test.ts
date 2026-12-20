@@ -157,7 +157,7 @@ test("Claude 进程管理使用独立 MCP 名称并转发原平台工具 ID", as
   }
 });
 
-for (const ending of ["failure", "cancel", "stopping"] as const) test("Claude 有限任务交付结果后处理 " + ending, { timeout: 5000 }, async () => {
+for (const ending of ["failure", "cancel", "stopping", "nonzero"] as const) test("Claude 有限任务交付结果后处理 " + ending, { timeout: 5000 }, async () => {
   const registry = createToolRegistry();
   registry.tools = [{ ...registry.tools[0]!, toolId: "runtime.manageBackgroundService" as any }];
   const fatalErrors: Error[] = [];
@@ -171,8 +171,11 @@ for (const ending of ["failure", "cancel", "stopping"] as const) test("Claude �
     accessMode: "current",
     monitorManagedTasks: true,
     executeHostTool: async ({ toolInput }) => {
+      if ((toolInput as { serviceId: string }).serviceId === "nonzero") {
+        return { ok: false, code: "MANAGED_TURN_TASK_NONZERO_EXIT", message: "后台任务退出码 7", output: { exitCode: 7 } };
+      }
       if ((toolInput as { serviceId: string }).serviceId === "failed") {
-        return { ok: false, code: "MANAGED_TURN_TASK_FAILED", message: "后台任务退出码 7" };
+        return { ok: false, code: "MANAGED_TURN_TASK_FAILED", message: "后台任务收尾失败" };
       }
       if ((toolInput as { serviceId: string }).serviceId === "cancelled") {
         cancelStarted.resolve();
@@ -217,6 +220,15 @@ for (const ending of ["failure", "cancel", "stopping"] as const) test("Claude �
       await waitForResponses(responses, 3);
       assert.equal(responses[2].result.isError, true);
       assert.equal((fatalErrors[0] as Error & { code: string }).code, "MANAGED_TURN_TASK_FAILED");
+    } else if (ending === "nonzero") {
+      for (let id = 3; id <= 7; id++) {
+        send(id, "tools/call", { name: "manageBackgroundService", arguments: { serviceId: "nonzero" } });
+        await waitForResponses(responses, id);
+        assert.equal(responses[id - 1].result.isError, true);
+        const result = JSON.parse(responses[id - 1].result.content[0].text);
+        assert.equal(result.code, "MANAGED_TURN_TASK_NONZERO_EXIT");
+        assert.equal(result.output.exitCode, 7);
+      }
     } else if (ending === "cancel") {
       send(3, "tools/call", { name: "manageBackgroundService", arguments: { serviceId: "cancelled" } });
       await cancelStarted.promise;
@@ -232,7 +244,7 @@ for (const ending of ["failure", "cancel", "stopping"] as const) test("Claude �
       await waitForResponses(responses, 3);
       assert.equal(responses[2].result.isError, true);
     }
-    assert.equal(fatalErrors.length, ending === "stopping" ? 0 : 1);
+    assert.equal(fatalErrors.length, ending === "failure" || ending === "cancel" ? 1 : 0);
   } finally {
     finished.resolve();
     cancelFinished.resolve();

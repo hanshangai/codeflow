@@ -190,7 +190,8 @@ test("有限任务退出失败后返回真实退出码并阻止同一回合启�
     managedServiceTurn: { ...ctx, onProgress: snapshot => { if (snapshot.status === "ready") started.resolve(); } },
   });
   const resultPromise = toolRuntime.execute(tool, {
-    action: "ensure", serviceId: "build", command: process.execPath, args: ["-e", "setTimeout(() => process.exit(7), 300)"],
+    action: "ensure", serviceId: "build", command: process.execPath, logFile: "build.log",
+    args: ["-e", "console.error('build diagnostic'); setTimeout(() => process.exit(7), 300)"],
   }, "full-access");
   await started.promise;
   const skipped = toolRuntime.execute(tool, {
@@ -198,15 +199,26 @@ test("有限任务退出失败后返回真实退出码并阻止同一回合启�
   }, "full-access");
   const [result, blocked] = await Promise.all([resultPromise, skipped]);
   assert.equal(result.ok, false);
-  if (!result.ok) assert.equal(result.code, "MANAGED_TURN_TASK_FAILED");
+  if (result.ok) assert.fail("应返回后台任务失败");
+  assert.equal(result.code, "MANAGED_TURN_TASK_NONZERO_EXIT");
   assert.equal(result.exitCode, 7);
+  assert.equal(result.logFile, "build.log");
+  assert.match(result.stderr ?? "", /build diagnostic/);
   assert.equal(blocked.ok, false);
-  if (!blocked.ok) assert.equal(blocked.code, "MANAGED_TURN_TASK_FAILED");
+  if (!blocked.ok) assert.equal(blocked.code, "MANAGED_TURN_TASK_NONZERO_EXIT");
   assert.equal(blocked.exitCode, 7);
-  await assert.rejects(runtime.executeBuiltinTool(tool, {
-    serviceId: "publish", command: process.execPath, args: ["-e", ""],
-  }, ctx), { code: "MANAGED_TURN_TASK_FAILED", exitCode: 7, serviceId: "build" });
   assert.deepEqual(runtime.listThreadServices(ctx.threadId).map(service => service.serviceId), ["build"]);
+  const diagnosis = await toolRuntime.execute(tool, {
+    serviceId: "diagnosis", command: process.execPath, args: ["-e", ""],
+  }, "full-access");
+  assert.equal(diagnosis.ok, true, JSON.stringify(diagnosis));
+  const retry = await toolRuntime.execute(tool, {
+    serviceId: "build", command: process.execPath, args: ["-e", ""], reuseExisting: false, logFile: "build-retry.log",
+  }, "full-access");
+  assert.equal(retry.ok, true, JSON.stringify(retry));
+  assert.equal(runtime.listThreadServices(ctx.threadId).find(service => service.serviceId === "build")?.exitCode, 0);
+  assert.ok(runtime.listThreadServices(ctx.threadId).some(service => service.displayName === "build" && service.exitCode === 7));
+  assert.match(fs.readFileSync(path.join(ctx.workspacePath, "build.log"), "utf8"), /build diagnostic/);
 });
 
 test("有限任务拒绝隐藏输出的 shell 重定向及覆盖现有日志", { timeout: 5000 }, async t => {

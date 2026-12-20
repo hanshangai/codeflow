@@ -251,11 +251,9 @@ test('accepted builtin turn retains its lease for continuous provider tool reque
   await pending; assert.equal(released, 1); assert.deepEqual(requests, ['thread/resume', 'turn/start']);
 });
 
-for (const scenario of ["failed", "pending", "late-write"] as const) test(scenario !== "failed"
-  ? "Codex 提前结束时尚未写出的托管结果不能判为成功 " + scenario
-  : "Codex 托管任务非零退出时先中止回合再交付工具失败", async t => {
+for (const scenario of ["failed", "pending", "late-write", "nonzero"] as const) test("Codex 托管结果交付 " + scenario, async t => {
   setupCompactCatalog(t);
-  const interruptedDelivery = scenario !== "failed";
+  const interruptedDelivery = scenario === "pending" || scenario === "late-write";
   const calls: string[] = [];
   const responseStarted = Promise.withResolvers<void>();
   const allowResponse = Promise.withResolvers<void>();
@@ -292,12 +290,18 @@ for (const scenario of ["failed", "pending", "late-write"] as const) test(scenar
     turnId: "client-turn", userItemId: "user", text: "test", images: [], assistantItemId: "assistant", reasoningItemId: "reasoning",
     monitorNativeBackgroundTasks: true,
     toolRegistry, executeHostTool: async () => {
-      generation = 2;
-      return interruptedDelivery ? { ok: true, output: { status: "exited", exitCode: 0 } }
-        : { ok: false, code: "MANAGED_TURN_TASK_FAILED", message: "后台任务退出码 7" };
+      if (interruptedDelivery) {
+        generation = 2;
+        return { ok: true, output: { status: "exited", exitCode: 0 } };
+      }
+      return scenario === "nonzero"
+        ? { ok: false, code: "MANAGED_TURN_TASK_NONZERO_EXIT", message: "后台任务退出码 7", output: { exitCode: 7 } }
+        : { ok: false, code: "MANAGED_TURN_TASK_FAILED", message: "后台任务收尾失败" };
     },
   }, { conversation() {}, raw() {} });
-  const failure = assert.rejects(turn, { code: interruptedDelivery ? "MANAGED_TASK_RESULT_UNDELIVERED" : "MANAGED_TURN_TASK_FAILED" });
+  const outcome = scenario === "nonzero" ? turn : assert.rejects(turn, {
+    code: interruptedDelivery ? "MANAGED_TASK_RESULT_UNDELIVERED" : "MANAGED_TURN_TASK_FAILED",
+  });
   for (let attempt = 0; attempt < 30 && !(session as any).active?.codexTurnId; attempt += 1) {
     await new Promise(resolve => setImmediate(resolve));
   }
@@ -311,11 +315,17 @@ for (const scenario of ["failed", "pending", "late-write"] as const) test(scenar
       if (scenario === "late-write") allowResponse.resolve();
       (session as any).onAppServerMessage({ method: "turn/completed",
         params: { threadId: "provider-thread", turn: { id: "provider-turn", status: "completed" } } });
+    } else if (scenario === "nonzero") {
+      await response;
+      for (let id = 2; id <= 5; id++) await (session as any).respondDynamicToolCall(ws, id, { tool, arguments: {} });
+      assert.deepEqual(calls.filter(call => call === "turn/interrupt" || call === "response"), Array(5).fill("response"));
+      (session as any).onAppServerMessage({ method: "turn/completed",
+        params: { threadId: "provider-thread", turn: { id: "provider-turn", status: "completed" } } });
     } else {
       assert.ok(calls.indexOf("turn/interrupt") >= 0);
       assert.ok(calls.indexOf("turn/interrupt") < calls.indexOf("response"));
     }
-    await failure;
+    await outcome;
   } finally {
     allowResponse.resolve();
     await response;
