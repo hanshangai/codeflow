@@ -166,13 +166,17 @@ for (const ending of ["failure", "cancel", "stopping", "nonzero"] as const) test
   const cancelStarted = Promise.withResolvers<void>();
   const cancelFinished = Promise.withResolvers<void>();
   const fatal = Promise.withResolvers<Error>();
+  let nonzeroCalls = 0;
   const bridge = await createClaudePlatformToolBridge({
     toolRegistry: registry,
     accessMode: "current",
     monitorManagedTasks: true,
     executeHostTool: async ({ toolInput }) => {
       if ((toolInput as { serviceId: string }).serviceId === "nonzero") {
-        return { ok: false, code: "MANAGED_TURN_TASK_NONZERO_EXIT", message: "后台任务退出码 7", output: { exitCode: 7 } };
+        nonzeroCalls++;
+        return nonzeroCalls <= 5
+          ? { ok: false, code: "MANAGED_TURN_TASK_NONZERO_EXIT", message: "后台任务退出码 7", output: { exitCode: 7, logFile: "build.log" } }
+          : { ok: true, output: { status: "exited", exitCode: 0 } };
       }
       if ((toolInput as { serviceId: string }).serviceId === "failed") {
         return { ok: false, code: "MANAGED_TURN_TASK_FAILED", message: "后台任务收尾失败" };
@@ -221,13 +225,17 @@ for (const ending of ["failure", "cancel", "stopping", "nonzero"] as const) test
       assert.equal(responses[2].result.isError, true);
       assert.equal((fatalErrors[0] as Error & { code: string }).code, "MANAGED_TURN_TASK_FAILED");
     } else if (ending === "nonzero") {
-      for (let id = 3; id <= 7; id++) {
+      for (let id = 3; id <= 8; id++) {
         send(id, "tools/call", { name: "manageBackgroundService", arguments: { serviceId: "nonzero" } });
         await waitForResponses(responses, id);
-        assert.equal(responses[id - 1].result.isError, true);
         const result = JSON.parse(responses[id - 1].result.content[0].text);
-        assert.equal(result.code, "MANAGED_TURN_TASK_NONZERO_EXIT");
-        assert.equal(result.output.exitCode, 7);
+        assert.equal(responses[id - 1].result.isError, id < 8);
+        if (id < 8) {
+          assert.equal(result.code, "MANAGED_TURN_TASK_NONZERO_EXIT");
+          assert.deepEqual(result.output, { exitCode: 7, logFile: "build.log" });
+        } else {
+          assert.equal(result.ok, true);
+        }
       }
     } else if (ending === "cancel") {
       send(3, "tools/call", { name: "manageBackgroundService", arguments: { serviceId: "cancelled" } });

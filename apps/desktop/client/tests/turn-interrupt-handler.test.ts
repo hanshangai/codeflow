@@ -533,8 +533,9 @@ for (const engineName of ["claude", "codex"] as const) for (const [action, descr
     const succeeded = action === "success" || action === "parallel";
     const job = input.executeHostTool({ toolId: "runtime.manageBackgroundService", accessMode: "current", toolInput: {
       action: "ensure", serviceId: "local-job", command: process.execPath,
+      ...(action === "exit" ? { logFile: "local-job.log" } : {}),
       args: ["-e", "const fs=require('node:fs');setInterval(()=>{if(fs.existsSync('finish-job'))process.exit(Number(process.argv[1]))},20);setTimeout(()=>process.exit(99),6000)",
-        succeeded || action === "flush" ? "0" : "4"],
+        succeeded ? "0" : "4"],
     } });
     if (action === "parallel") {
       const parallel = await input.executeHostTool({ toolId: "runtime.manageBackgroundService", accessMode: "current", toolInput: {
@@ -549,6 +550,7 @@ for (const engineName of ["claude", "codex"] as const) for (const [action, descr
     if (action === "exit") {
       assert.equal(result.code, "MANAGED_TURN_TASK_NONZERO_EXIT");
       assert.equal(result.output.exitCode, 4);
+      assert.equal(result.output.logFile, "local-job.log");
     }
     if (action === "flush") assert.equal(result.code, "MANAGED_TURN_TASK_FAILED");
     if (succeeded || action === "exit") {

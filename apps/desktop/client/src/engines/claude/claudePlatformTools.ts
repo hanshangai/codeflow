@@ -7,7 +7,7 @@ import path from "node:path";
 
 import type { AccessMode, ExecutableToolRegistry } from "@codeflowai/shared";
 
-import { isFatalManagedTurnTaskFailure, MANAGED_SERVICE_TOOL_ID } from "../../orchestration/managedServiceRuntime.js";
+import { isFatalManagedTurnTaskFailure, MANAGED_SERVICE_TOOL_ID, MANAGED_TURN_TASK_NONZERO_EXIT } from "../../orchestration/managedServiceRuntime.js";
 import { clearPlatformToolFailureCounts, isNonBlockingSpecificationToolFailure, platformToolFailureKey, type HostToolExecutionResult, type HostToolExecutor } from "../threadSession.js";
 
 export const CLAUDE_PLATFORM_MCP_SERVER_NAME = "aidt_runtime";
@@ -391,13 +391,14 @@ class PlatformToolHttpBridge {
     }
   }
 
-  /** 进程失败可终止活跃回合，停止接管后的迟到响应沿原调用返回。 */
+  /** 资源收尾失败可终止活跃回合，停止接管后的迟到响应沿原调用返回。 */
   private recordFailure(
     tool: ClaudePlatformToolSpec,
     toolInput: unknown,
     result: Extract<HostToolExecutionResult, { ok: false }>,
   ): void {
     if (!this.executionEnabled || isNonBlockingSpecificationToolFailure(tool.toolId, result.code)) return;
+    if (tool.toolId === MANAGED_SERVICE_TOOL_ID && result.code === MANAGED_TURN_TASK_NONZERO_EXIT) return;
     if (tool.toolId === MANAGED_SERVICE_TOOL_ID && isFatalManagedTurnTaskFailure(result.code)) {
       if (this.fatal) return;
       this.fatal = true;

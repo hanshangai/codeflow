@@ -23,7 +23,7 @@ import {
 } from "@codeflowai/shared";
 
 import { clearPlatformToolFailureCounts, isNonBlockingSpecificationToolFailure, platformToolFailureKey } from "../threadSession.js";
-import { isFatalManagedTurnTaskFailure, MANAGED_SERVICE_TOOL_ID } from "../../orchestration/managedServiceRuntime.js";
+import { isFatalManagedTurnTaskFailure, MANAGED_SERVICE_TOOL_ID, MANAGED_TURN_TASK_NONZERO_EXIT } from "../../orchestration/managedServiceRuntime.js";
 import type {
   AppendTurnInput,
   AcquireEngineCredential,
@@ -9587,7 +9587,7 @@ export class CodexAppServerThreadSession implements ThreadEngineSession {
     if (!fatalManagedTask) await this.handlePlatformToolFailureThreshold(ws, active, toolId, toolInput, result);
   }
 
-  /** 已运行的托管任务失败与读取上限立即结束本轮，其他工具错误按连续失败阈值处理。 */
+  /** 收尾故障与读取上限立即结束本轮，已确认退出交付给模型处理。 */
   private async handlePlatformToolFailureThreshold(
     ws: ReturnType<CodexAppServerManager["getOrCreate"]>,
     active: ActiveTurn,
@@ -9598,6 +9598,7 @@ export class CodexAppServerThreadSession implements ThreadEngineSession {
     const normalizedToolId = String(toolId ?? "").trim();
     if (!normalizedToolId) return;
     if (isNonBlockingSpecificationToolFailure(normalizedToolId, result.code)) return;
+    if (normalizedToolId === MANAGED_SERVICE_TOOL_ID && result.code === MANAGED_TURN_TASK_NONZERO_EXIT) return;
     if (normalizedToolId === MANAGED_SERVICE_TOOL_ID && isFatalManagedTurnTaskFailure(result.code)) {
       if (active.interruptTerminalError) return;
       active.interruptTerminalError = Object.assign(new Error(result.message), { code: result.code });

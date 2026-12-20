@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { closeSync, openSync, realpathSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 
 import { MANUAL_TURN_INTERRUPT_CODE, type ExecutableToolDescriptor, type ManagedServiceSnapshot, type OrchestrationId, type ThreadId, type TurnId, type WorkspaceId } from "@codeflowai/shared";
 import { terminateCliProcessTree } from "../app/handlers/engineHandlers.js";
@@ -51,6 +52,7 @@ type ManagedServiceRecord = {
   readySummary: string | null;
   readinessStdoutTail: string;
   readinessStderrTail: string;
+  failureOutput?: { stdout: string; stderr: string };
   logFile?: string;
   logFd?: number;
   startPromise: Promise<void> | null;
@@ -88,28 +90,45 @@ export type ManagedServiceTurnContext = {
   flushTerminalProgress?: () => Promise<void>;
 };
 
-/** 仅供 Client 回合收尾读取进程的停止原因。 */
-export type ManagedTurnTaskResult = ManagedServiceSnapshot & { stopReason?: string };
+/** 仅供 Client 回合收尾读取停止原因和进程诊断。 */
+export type ManagedTurnTaskResult = ManagedServiceSnapshot & {
+  stopReason?: string;
+  logFile?: string;
+  failureOutput?: ManagedServiceRecord["failureOutput"];
+};
 export type FatalManagedTurnTaskFailureCode = "MANAGED_TURN_TASK_FAILED" | "MANAGED_TURN_TASK_EXIT_UNCONFIRMED"
   | "MANAGED_TASK_LOG_WRITE_FAILED" | "MANAGED_TASK_LOG_CLOSE_FAILED";
 export type ManagedTaskPreflightFailureCode = "MANAGED_TASK_OUTPUT_REDIRECTED" | "MANAGED_TASK_LOG_OPEN_FAILED" | "MANAGED_TASK_BACKGROUND_OPERATOR";
+export const MANAGED_TURN_TASK_NONZERO_EXIT = "MANAGED_TURN_TASK_NONZERO_EXIT";
 
 /** 这类失败发生在创建进程前，可以修正原任务后再执行。 */
 export function isManagedTaskPreflightFailure(code: unknown): code is ManagedTaskPreflightFailureCode {
   return code === "MANAGED_TASK_OUTPUT_REDIRECTED" || code === "MANAGED_TASK_LOG_OPEN_FAILED" || code === "MANAGED_TASK_BACKGROUND_OPERATOR";
 }
 
-/** 有限任务只接受退出码 0，其他终态沿原回合显式失败。 */
+/** 仅识别已经取得退出码的普通非零退出。 */
+export function isManagedTurnTaskNonzeroExit(task: Pick<ManagedTurnTaskResult, "status" | "exitCode">): boolean {
+  return task.status === "exited" && task.exitCode !== null && task.exitCode !== 0;
+}
+
+/** 区分已确认的命令失败与须中止回合的终态。 */
 export function managedTurnTaskExitFailure(task: ManagedTurnTaskResult) {
   if (task.status === "exited" && task.exitCode === 0) return undefined;
   const reason = task.status === "stopped" ? "已停止"
     : task.exitCode != null ? "退出码 " + task.exitCode : task.exitSignal ?? "未确认退出";
   return Object.assign(new Error("后台任务「" + redactClientStartupText(task.serviceId) + "」" + reason), {
-    code: "MANAGED_TURN_TASK_FAILED", serviceId: task.serviceId, exitCode: task.exitCode,
+    code: isManagedTurnTaskNonzeroExit(task) ? MANAGED_TURN_TASK_NONZERO_EXIT : "MANAGED_TURN_TASK_FAILED",
+    serviceId: task.serviceId, exitCode: task.exitCode, logFile: task.logFile, ...task.failureOutput,
   });
 }
 
-/** 进程运行中发生的失败终止本轮，启动前的参数错误可直接修正。 */
+/** 等待输出和终态收尾后才允许诊断或重开同名任务。 */
+function hasSettledNonzeroTaskExit(record: ManagedServiceRecord): boolean {
+  return record.task?.waitForExit === true && isManagedTurnTaskNonzeroExit(record)
+    && !record.child && !record.processFailure && !record.databaseWork && !record.stopPromise && !record.stopCancellation;
+}
+
+/** 只有无法确认任务安全收尾的错误或停止终态会主动中断本轮。 */
 export function isFatalManagedTurnTaskFailure(code?: string | null): code is FatalManagedTurnTaskFailureCode {
   return code === "MANAGED_TURN_TASK_FAILED" || code === "MANAGED_TURN_TASK_EXIT_UNCONFIRMED"
     || code === "MANAGED_TASK_LOG_WRITE_FAILED" || code === "MANAGED_TASK_LOG_CLOSE_FAILED";
@@ -339,7 +358,7 @@ export class ManagedServiceRuntime {
     if (startup?.status === "rejected" && !this.isSettledStartupRejection(record, startup.reason)) throw startup.reason;
     if (cleanup && this.hasSettledStartupFailure(record)) return null;
     if (record.processFailure) throw record.processFailure;
-    return { ...this.toManagedServiceSnapshot(record), stopReason: record.stopReason };
+    return { ...this.toManagedServiceSnapshot(record), stopReason: record.stopReason, logFile: record.logFile, failureOutput: record.failureOutput };
   }
 
   /** 有限任务将实际退出交给本次工具调用，常驻服务只交付就绪。 */
@@ -349,7 +368,7 @@ export class ManagedServiceRuntime {
     return this.buildServiceSnapshot(record, "ensure", reused);
   }
 
-  /** 确认有限任务成功，供工具结果与下一条命令复用同一退出依据。 */
+  /** 等待真实退出和收尾，失败连同退出信息交回当前调用。 */
   private async waitForSuccessfulTask(record: ManagedServiceRecord): Promise<void> {
     const task = (await this.waitForTask(record).catch(error => { throw this.taskFinishingFailure(record, error); }))!;
     const failure = managedTurnTaskExitFailure(task);
@@ -716,8 +735,9 @@ export class ManagedServiceRuntime {
         let pending: ManagedServiceRecord | undefined;
         for (const previous of bucket.values()) {
           if (previous.task?.progress.turnId !== turn.turnId) continue;
-          // 只允许修正当前失败的任务，其他命令必须等它真正成功。
+          // 已完成收尾的非零退出允许后续诊断，尚在运行的命令必须等待原结果。
           if (monitor && previous === existing && this.hasSettledStartupFailure(previous)) continue;
+          if (hasSettledNonzeroTaskExit(previous)) continue;
           if (previous.processFailure) throw this.taskFinishingFailure(previous, previous.processFailure);
           if (previous.databaseWork || previous.stopPromise || previous.status === "starting" || previous.status === "ready") {
             if (previous !== existing) pending ??= previous;
@@ -732,8 +752,12 @@ export class ManagedServiceRuntime {
         }
       }
       if (monitor && existing?.task?.progress.turnId === monitor.turnId) {
+        if (hasSettledNonzeroTaskExit(existing)) {
+          if (input.reuseExisting) return this.finishEnsure(existing, true, monitor.waitForExit);
+          break;
+        }
         if (existing.fingerprint === fingerprint) return this.finishEnsure(existing, true, monitor.waitForExit);
-        // 修正命令只允许替换没有启动子进程的实例，避免重复执行已启动的任务。
+        // 已启动且未确认非零退出的任务不能以同一 ID 再次执行。
         if (!this.hasSettledStartupFailure(existing)) throw new Error("MANAGED_TURN_TASK_ID_CONFLICT");
         break;
       }
@@ -748,7 +772,7 @@ export class ManagedServiceRuntime {
     }
 
     const previous = bucket.get(input.serviceId);
-    if (previous && !previous.archivedFromServiceId && this.hasSettledStartupFailure(previous)) {
+    if (previous && !previous.archivedFromServiceId && (this.hasSettledStartupFailure(previous) || hasSettledNonzeroTaskExit(previous))) {
       // 历史记录可查看，回合仅等待当前尝试。
       const historyId = `${previous.serviceId}:failed:${randomUUID()}`;
       bucket.set(historyId, { ...previous, serviceId: historyId, archivedFromServiceId: previous.serviceId, task: undefined });
@@ -833,7 +857,10 @@ export class ManagedServiceRuntime {
     record.pid = typeof child.pid === "number" ? child.pid : null;
     const spawned = monitor ? once(child, "spawn") : null;
 
-    const appendOutput = (field: "readinessStdoutTail" | "readinessStderrTail", chunk: Buffer | string) => {
+    // 有限任务多留一个字符用于区分完整输出与截断输出。
+    const tailLimit = MAX_READINESS_BUFFER_CHARS + (record.task?.waitForExit ? 1 : 0);
+    /** 日志记录原始字节，诊断和探针使用逐流解码的文本。 */
+    const appendOutput = (field: "readinessStdoutTail" | "readinessStderrTail", decoder: StringDecoder, chunk: Buffer | string) => {
       if (record.logFd !== undefined) {
         try {
           writeFileSync(record.logFd, chunk);
@@ -848,9 +875,9 @@ export class ManagedServiceRuntime {
           });
         }
       }
-      const text = Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);
+      const text = Buffer.isBuffer(chunk) ? decoder.write(chunk) : decoder.end() + chunk;
       const previous = record[field];
-      record[field] = appendReadinessTail(previous, text);
+      record[field] = appendReadinessTail(previous, text, tailLimit);
       if (record.task && record.child && !record.stopCancellation && !record.stopDispatch?.signal.aborted) {
         record.task.progress.lastOutputAt = Date.now();
         const freshLines = previous.slice(previous.lastIndexOf("\n") + 1) + text;
@@ -862,8 +889,15 @@ export class ManagedServiceRuntime {
       }
     };
 
-    child.stdout?.on("data", (chunk) => appendOutput("readinessStdoutTail", chunk));
-    child.stderr?.on("data", (chunk) => appendOutput("readinessStderrTail", chunk));
+    /** 每路管道独立保留跨块字节，关闭前收齐其解码结果。 */
+    const captureOutput = (stream: typeof child.stdout, field: "readinessStdoutTail" | "readinessStderrTail") => {
+      if (!stream) return;
+      const decoder = new StringDecoder("utf8");
+      stream.on("data", (chunk) => appendOutput(field, decoder, chunk));
+      stream.once("end", () => { record[field] = appendReadinessTail(record[field], decoder.end(), tailLimit); });
+    };
+    captureOutput(child.stdout, "readinessStdoutTail");
+    captureOutput(child.stderr, "readinessStderrTail");
     child.on("error", (error) => {
       // 停止 owner 会显式交付 kill 错误，生命周期监听不能抢先伪装已经退出。
       if (record.child == null || record.stopPromise || this.desktopQuit.signal.aborted) return;
@@ -1463,7 +1497,11 @@ export class ManagedServiceRuntime {
     }
   }
 
+  /** 仅保留有限任务非零退出时的脱敏输出尾部，其余探针数据随进程释放。 */
   private compactTerminalRecord(record: ManagedServiceRecord): void {
+    if (record.task?.waitForExit && isManagedTurnTaskNonzeroExit(record) && !record.failureOutput) {
+      record.failureOutput = { stdout: sanitizeTaskOutputTail(record.readinessStdoutTail), stderr: sanitizeTaskOutputTail(record.readinessStderrTail) };
+    }
     if (!record.task) record.fingerprint = "";
     record.ready = { kind: "delay", delayMs: 0 };
     record.env = {};
@@ -1834,9 +1872,17 @@ function readStringMap(value: unknown, fieldName: string): Record<string, string
   return result;
 }
 
-function appendReadinessTail(current: string, nextChunk: string): string {
+/** 保留每路输出末尾，按当前任务类型限定字符数。 */
+function appendReadinessTail(current: string, nextChunk: string, limit: number): string {
   const next = `${current}${nextChunk}`;
-  return next.length > MAX_READINESS_BUFFER_CHARS ? next.slice(-MAX_READINESS_BUFFER_CHARS) : next;
+  return next.length > limit ? next.slice(-limit) : next;
+}
+
+/** 丢弃可能被截断的首行，再将末尾诊断去敏并限制长度。 */
+function sanitizeTaskOutputTail(tail: string): string {
+  const newline = tail.indexOf("\n");
+  const intact = tail.length <= MAX_READINESS_BUFFER_CHARS ? tail : newline >= 0 ? tail.slice(newline + 1) : "";
+  return trimForMessage(redactClientStartupText(intact));
 }
 
 function trimForMessage(text: string): string {

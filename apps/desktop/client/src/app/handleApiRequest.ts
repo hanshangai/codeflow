@@ -89,7 +89,7 @@ import {
 import { buildTurnExecutionOptionsSnapshot } from "../queue/threadQueueExecutionPolicy.js";
 import { RequirementAnalysisService, RequirementAnalysisServiceError } from "../orchestration/requirementAnalysisService.js";
 import { AssetDraftService, AssetDraftServiceError } from "../orchestration/assetDraftService.js";
-import { MANAGED_SERVICE_TOOL_ID, managedTurnTaskExitFailure } from "../orchestration/managedServiceRuntime.js";
+import { isManagedTurnTaskNonzeroExit, MANAGED_SERVICE_TOOL_ID, managedTurnTaskExitFailure } from "../orchestration/managedServiceRuntime.js";
 import { ToolRuntimeService, type ToolExecutionResult } from "../orchestration/toolRuntimeService.js";
 import {
   handleWorkspaceExecutionProfileGet,
@@ -498,7 +498,7 @@ export type ApiHandlerContext = {
 };
 
 type ManagedServiceToolRegistry = NonNullable<ReturnType<OrchestrationEngine["buildManagedServiceToolRegistry"]>>;
-const ORDINARY_BACKGROUND_TOOL_GUIDANCE = "发布、构建、测试等有限任务通过「管理进程」直接传入 command 和 args，省略 ready。该调用会在进程实际退出后返回结果，收到成功结果后再调用下一项已授权任务，失败则停止本次流程。需要保存日志时用 logFile 指定工作区内的新文件，保留标准输出和标准错误供进度监测。禁止使用 shell 重定向、后台操作符或引擎后台选项。常驻服务提供可验证的 ready 探针，就绪后交付。";
+const ORDINARY_BACKGROUND_TOOL_GUIDANCE = "发布、构建、测试等有限任务通过「管理进程」直接传入 command 和 args，省略 ready。该调用会在进程实际退出后返回结果。确认非零退出后返回工具失败、退出码和脱敏输出尾部。同一回合可诊断并重试，依赖前项成功的步骤须等待重试通过，仍失败时如实报告。重跑同一 serviceId 时传入 reuseExisting: false。退出未确认、停止或终态收尾失败会中止本回合。标准输出和标准错误用于进度监测，如需保存，用 logFile 指定工作区内的新文件，失败结果会返回该路径。禁止使用 shell 重定向、后台操作符或引擎后台选项。常驻服务提供可验证的 ready 探针，就绪后交付。";
 type ThreadExecutionProfileContext = {
   scope: WorkspaceExecutionProfileScope;
   userId: string;
@@ -3499,6 +3499,7 @@ async function continueThreadTurnWithManagedServices(
         code: MANUAL_TURN_INTERRUPT_CODE, terminationKind: "manual_interrupt",
       });
       for (const task of tasks) {
+        if (isManagedTurnTaskNonzeroExit(task)) continue;
         const failure = managedTurnTaskExitFailure(task);
         if (failure) throw failure;
       }
@@ -3601,6 +3602,7 @@ function buildManagedServiceDeveloperMessage(
   ].join("\n\n");
 }
 
+/** 向引擎交付托管工具结果及失败诊断。 */
 function toHostToolExecutionResult(result: Awaited<ReturnType<OrchestrationEngine["executeManagedServiceToolForThread"]>>): HostToolExecutionResult {
   if (result.ok) {
     return {
@@ -3619,6 +3621,7 @@ function toHostToolExecutionResult(result: Awaited<ReturnType<OrchestrationEngin
       stdout: result.stdout ?? null,
       stderr: result.stderr ?? null,
       exitCode: result.exitCode ?? null,
+      ...(result.logFile ? { logFile: result.logFile } : {}),
     },
     durationMs: result.durationMs ?? null,
   };

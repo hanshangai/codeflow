@@ -254,6 +254,7 @@ test('accepted builtin turn retains its lease for continuous provider tool reque
 for (const scenario of ["failed", "pending", "late-write", "nonzero"] as const) test("Codex 托管结果交付 " + scenario, async t => {
   setupCompactCatalog(t);
   const interruptedDelivery = scenario === "pending" || scenario === "late-write";
+  let nonzeroCalls = 0;
   const calls: string[] = [];
   const responseStarted = Promise.withResolvers<void>();
   const allowResponse = Promise.withResolvers<void>();
@@ -268,11 +269,16 @@ for (const scenario of ["failed", "pending", "late-write", "nonzero"] as const) 
       if (method === "thread/resume" || method === "turn/interrupt") return {};
       assert.fail(method);
     },
-    async respond(_id: unknown, result: unknown, target: { expectedProcessGeneration: number }) {
+    async respond(id: unknown, result: { success: boolean; contentItems: Array<{ text: string }> }, target: { expectedProcessGeneration: number }) {
       calls.push("response");
       responseStarted.resolve();
       assert.equal(target.expectedProcessGeneration, 1);
-      assert.equal((result as { success: boolean }).success, interruptedDelivery);
+      assert.equal(result.success, interruptedDelivery || (scenario === "nonzero" && id === 6));
+      if (scenario === "nonzero" && id !== 6) {
+        const payload = JSON.parse(result.contentItems[0]!.text);
+        assert.equal(payload.code, "MANAGED_TURN_TASK_NONZERO_EXIT");
+        assert.deepEqual(payload.output, { exitCode: 7, logFile: "build.log" });
+      }
       if (interruptedDelivery) await allowResponse.promise;
     },
   };
@@ -294,9 +300,13 @@ for (const scenario of ["failed", "pending", "late-write", "nonzero"] as const) 
         generation = 2;
         return { ok: true, output: { status: "exited", exitCode: 0 } };
       }
-      return scenario === "nonzero"
-        ? { ok: false, code: "MANAGED_TURN_TASK_NONZERO_EXIT", message: "后台任务退出码 7", output: { exitCode: 7 } }
-        : { ok: false, code: "MANAGED_TURN_TASK_FAILED", message: "后台任务收尾失败" };
+      if (scenario === "nonzero") {
+        nonzeroCalls++;
+        return nonzeroCalls <= 5
+          ? { ok: false, code: "MANAGED_TURN_TASK_NONZERO_EXIT", message: "后台任务退出码 7", output: { exitCode: 7, logFile: "build.log" } }
+          : { ok: true, output: { status: "exited", exitCode: 0 } };
+      }
+      return { ok: false, code: "MANAGED_TURN_TASK_FAILED", message: "后台任务收尾失败" };
     },
   }, { conversation() {}, raw() {} });
   const outcome = scenario === "nonzero" ? turn : assert.rejects(turn, {
@@ -317,8 +327,9 @@ for (const scenario of ["failed", "pending", "late-write", "nonzero"] as const) 
         params: { threadId: "provider-thread", turn: { id: "provider-turn", status: "completed" } } });
     } else if (scenario === "nonzero") {
       await response;
-      for (let id = 2; id <= 5; id++) await (session as any).respondDynamicToolCall(ws, id, { tool, arguments: {} });
-      assert.deepEqual(calls.filter(call => call === "turn/interrupt" || call === "response"), Array(5).fill("response"));
+      for (let id = 2; id <= 6; id++) await (session as any).respondDynamicToolCall(ws, id, { tool, arguments: {} });
+      assert.equal(calls.filter(call => call === "response").length, 6);
+      assert.equal(calls.includes("turn/interrupt"), false);
       (session as any).onAppServerMessage({ method: "turn/completed",
         params: { threadId: "provider-thread", turn: { id: "provider-turn", status: "completed" } } });
     } else {

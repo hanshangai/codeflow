@@ -180,7 +180,7 @@ test("有限任务在退出后交付结果，保留阶段与双路输出供下�
   assert.equal(next.exitCode, 0);
 });
 
-test("有限任务退出失败后返回真实退出码并阻止同一回合启动后续进程", { timeout: 5000 }, async t => {
+test("有限任务非零退出后返回诊断，串行诊断和重试保留原失败记录", { timeout: 5000 }, async t => {
   const runtime = createRuntime(t), tool = getBuiltinTool(runtime);
   const ctx = { ...runtimeContext(runtime, "failed" as ThreadId), turnId: "turn-failed" as TurnId, waitForExit: true };
   await using _cleanup = { [Symbol.asyncDispose]: () => runtime.disposeAllServices() };
@@ -189,10 +189,11 @@ test("有限任务退出失败后返回真实退出码并阻止同一回合启�
     db: scopes.get(runtime)!.db, managedServices: runtime, threadId: ctx.threadId,
     managedServiceTurn: { ...ctx, onProgress: snapshot => { if (snapshot.status === "ready") started.resolve(); } },
   });
-  const resultPromise = toolRuntime.execute(tool, {
+  const build = {
     action: "ensure", serviceId: "build", command: process.execPath, logFile: "build.log",
-    args: ["-e", "console.error('build diagnostic'); setTimeout(() => process.exit(7), 300)"],
-  }, "full-access");
+    args: ["-e", "console.error('build diagnostic token=example-token'); setTimeout(() => process.exit(7), 300)"],
+  };
+  const resultPromise = toolRuntime.execute(tool, build, "full-access");
   await started.promise;
   const skipped = toolRuntime.execute(tool, {
     action: "ensure", serviceId: "publish", command: process.execPath, args: ["-e", ""],
@@ -203,22 +204,61 @@ test("有限任务退出失败后返回真实退出码并阻止同一回合启�
   assert.equal(result.code, "MANAGED_TURN_TASK_NONZERO_EXIT");
   assert.equal(result.exitCode, 7);
   assert.equal(result.logFile, "build.log");
-  assert.match(result.stderr ?? "", /build diagnostic/);
+  assert.match(result.stderr ?? "", /build diagnostic token=\[REDACTED\]/);
   assert.equal(blocked.ok, false);
   if (!blocked.ok) assert.equal(blocked.code, "MANAGED_TURN_TASK_NONZERO_EXIT");
   assert.equal(blocked.exitCode, 7);
   assert.deepEqual(runtime.listThreadServices(ctx.threadId).map(service => service.serviceId), ["build"]);
+  const reused = await toolRuntime.execute(tool, { ...build, args: ["-e", ""] }, "full-access");
+  assert.equal(reused.ok, false);
+  if (!reused.ok) assert.equal(reused.code, "MANAGED_TURN_TASK_NONZERO_EXIT");
+  assert.deepEqual(runtime.listThreadServices(ctx.threadId).map(service => service.serviceId), ["build"]);
+  const repeated = await toolRuntime.execute(tool, build, "full-access");
+  assert.equal(repeated.ok, false);
+  assert.equal(repeated.code, "MANAGED_TURN_TASK_NONZERO_EXIT");
+  assert.equal(repeated.exitCode, 7);
+  const changedLog = await toolRuntime.execute(tool, { ...build, logFile: "build-copy.log" }, "full-access");
+  assert.equal(changedLog.ok, false);
+  assert.equal(changedLog.logFile, "build.log");
+  assert.equal(fs.existsSync(path.join(ctx.workspacePath, "build-copy.log")), false);
   const diagnosis = await toolRuntime.execute(tool, {
-    serviceId: "diagnosis", command: process.execPath, args: ["-e", ""],
+    action: "ensure", serviceId: "diagnosis", command: process.execPath, args: ["-e", ""],
   }, "full-access");
   assert.equal(diagnosis.ok, true, JSON.stringify(diagnosis));
   const retry = await toolRuntime.execute(tool, {
-    serviceId: "build", command: process.execPath, args: ["-e", ""], reuseExisting: false, logFile: "build-retry.log",
+    action: "ensure", serviceId: "build", command: process.execPath, args: ["-e", ""], reuseExisting: false, logFile: "build-retry.log",
   }, "full-access");
   assert.equal(retry.ok, true, JSON.stringify(retry));
   assert.equal(runtime.listThreadServices(ctx.threadId).find(service => service.serviceId === "build")?.exitCode, 0);
   assert.ok(runtime.listThreadServices(ctx.threadId).some(service => service.displayName === "build" && service.exitCode === 7));
   assert.match(fs.readFileSync(path.join(ctx.workspacePath, "build.log"), "utf8"), /build diagnostic/);
+});
+
+test("未指定日志文件时在非零退出结果中返回有界脱敏诊断", { timeout: 5000 }, async t => {
+  const runtime = createRuntime(t), tool = getBuiltinTool(runtime);
+  const ctx = { ...runtimeContext(runtime, "failed-output" as ThreadId), turnId: "turn-output" as TurnId, waitForExit: true };
+  await using _cleanup = { [Symbol.asyncDispose]: () => runtime.disposeAllServices() };
+  const toolRuntime = new ToolRuntimeService(ctx.workspacePath, {
+    db: scopes.get(runtime)!.db, managedServices: runtime, threadId: ctx.threadId, managedServiceTurn: ctx,
+  });
+  const failed = await toolRuntime.execute(tool, {
+    action: "ensure", serviceId: "test", command: process.execPath,
+    args: ["-e", "console.log('x'.repeat(5000)); console.log('check summary'); const b=Buffer.from('failure token=demo-sensitive\\n错误','utf8'); process.stderr.write(b.subarray(0,-4)); setTimeout(()=>process.stderr.write(b.subarray(-4)),100); process.exitCode=1"],
+  }, "full-access");
+  if (failed.ok) assert.fail("应保留非零退出失败");
+  assert.equal(failed.code, "MANAGED_TURN_TASK_NONZERO_EXIT");
+  assert.equal(failed.logFile, undefined);
+  assert.match(failed.stdout ?? "", /check summary/);
+  assert.ok(failed.stdout!.length <= 4000);
+  assert.equal(failed.stderr, "failure token=[REDACTED]\n错误");
+
+  const boundary = await toolRuntime.execute(tool, {
+    action: "ensure", serviceId: "exact-limit", command: process.execPath,
+    args: ["-e", "process.stderr.write('x'.repeat(3997)+'END'); process.exitCode=1"],
+  }, "full-access");
+  if (boundary.ok) assert.fail("应保留非零退出失败");
+  assert.equal(boundary.stderr?.length, 4000);
+  assert.ok(boundary.stderr?.endsWith("END"));
 });
 
 test("有限任务拒绝隐藏输出的 shell 重定向及覆盖现有日志", { timeout: 5000 }, async t => {
