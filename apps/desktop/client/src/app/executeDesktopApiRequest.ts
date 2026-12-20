@@ -67,7 +67,7 @@ const ALLOWED_FIELDS = {
   "workspaceDirectoryMigration.fenceStart": ["workspaceId", "operationId", "startAttemptId", "expectedStateVersion"],
   "workspaceDirectoryMigration.cancel": ["workspaceId", "operationId", "startAttemptId", "expectedStateVersion", "reason"],
   "workspaceDirectoryMigration.recover": ["workspaceId", "operationId", "startAttemptId", "expectedStateVersion"],
-  "runtime.cloudAccount.link": ["serverOrigin", "sessionToken"],
+  "runtime.cloudAccount.link": ["serverOrigin", "sessionToken", "expectedUserId", "takeover"],
   "runtime.cloudAccount.unlink": [],
   "runtime.cloudAccount.status": [],
   "engineKeys.builtInRelay.ensure": ["workspaceId", "engine", "providerId", "intent", "stopRunningTurns", "revalidateKeyId"],
@@ -358,7 +358,7 @@ export async function executeDesktopApiRequest(ctx: ApiHandlerContext, request: 
   if (request.method.startsWith("runtime.cloudAccount.")) {
     if (!ctx.desktopCloudAccount) throw new Error("DESKTOP_CLOUD_RUNTIME_UNAVAILABLE");
     const account = request.method === "runtime.cloudAccount.link"
-      ? await ctx.desktopCloudAccount.link({ serverOrigin: body.serverOrigin as string, sessionToken: body.sessionToken as string })
+      ? await ctx.desktopCloudAccount.link(body as Parameters<typeof ctx.desktopCloudAccount.link>[0])
       : request.method === "runtime.cloudAccount.unlink" ? await ctx.desktopCloudAccount.unlink() : ctx.desktopCloudAccount.snapshot();
     return { status: 200, body: { ok: true, account } };
   }
@@ -562,7 +562,12 @@ function prepareRequestBody(ctx: ApiHandlerContext, request: DesktopApiRequest):
   if (fields !== null) {
     for (const key of Object.keys(body)) if (!fields.includes(key)) throw new DesktopRequestError(400, `桌面请求不接受字段：${key}`);
   }
-  if (request.method === "runtime.cloudAccount.link") return { serverOrigin: requiredText(body.serverOrigin, "serverOrigin"), sessionToken: requiredText(body.sessionToken, "sessionToken") };
+  if (request.method === "runtime.cloudAccount.link") {
+    if (body.takeover !== undefined && typeof body.takeover !== "boolean") throw new DesktopRequestError(400, "takeover 必须是布尔值");
+    return { serverOrigin: requiredText(body.serverOrigin, "serverOrigin"), sessionToken: requiredText(body.sessionToken, "sessionToken"),
+      ...(body.expectedUserId !== undefined ? { expectedUserId: requiredText(body.expectedUserId, "expectedUserId") } : {}),
+      ...(body.takeover !== undefined ? { takeover: body.takeover } : {}) };
+  }
   if (request.method === "runtime.cloudAccount.unlink" || request.method === "runtime.cloudAccount.status") return {};
   if (request.method === "engineKeys.builtInRelay.ensure") {
     const workspaceId = requiredText(body.workspaceId, "workspaceId");

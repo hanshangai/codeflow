@@ -1,8 +1,8 @@
 [
   {
     "path": "/",
-    "title": "CodeFlow｜AI Native 研发协作平台",
-    "description": "CodeFlow 用 Super Agent 调度五位内置产研专家，支持自定义专家和协作模式，并提供可视化规格管理、引擎与模型切换和协作度量。",
+    "title": "CodeFlow｜AI Native 开发工作台",
+    "description": "CodeFlow 是一个 AI Native 开发工作台：用 Super Agent 调度五位内置产研专家，支持自定义专家和协作模式，并提供可视化规格管理、引擎与模型切换和协作度量。",
     "changefreq": "weekly",
     "priority": 1
   }

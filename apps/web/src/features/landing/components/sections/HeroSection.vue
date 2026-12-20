@@ -15,9 +15,9 @@ const coreFeatures = [
 <template>
   <section class="hero">
     <div class="hero__copy">
-      <p class="hero__eyebrow">AI Native 研发协作平台</p>
+      <p class="hero__eyebrow">AI Native 开发工作台</p>
       <h1 class="hero__title">让 Super Agent 调度专家团队，推进 AI 研发任务</h1>
-      <p class="hero__desc">描述你的需求，Super Agent 按 AI 团队协作流程调度五位内置产研专家，从需求澄清推进到交付。您也可以自定义专家和协作模式，由 Super Agent 调度完成任务。</p>
+      <p class="hero__desc">CodeFlow 是一个 AI Native 开发工作台。描述你的需求，Super Agent 按 AI 团队协作流程调度五位内置产研专家，从需求澄清推进到交付。您也可以自定义专家和协作模式，由 Super Agent 调度完成任务。</p>
       <div class="hero__features">
         <p class="hero__features-title">核心特性：</p>
         <ul class="hero__features-list">

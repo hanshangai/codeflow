@@ -449,6 +449,8 @@ export type DesktopRuntimeState = {
   requestId: string | null;
   releaseId: string | null;
   errorCode: string | null;
+  /** 壳支持在签名登记后转发账号及手动接管字段。 */
+  cloudAccountTakeover?: true;
 };
 
 export type DesktopWindowState = { maximized: boolean };

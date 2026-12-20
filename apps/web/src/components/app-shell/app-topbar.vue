@@ -60,6 +60,8 @@ const appModals = inject(APP_MODALS_KEY, null);
 const environmentBadge = resolveRuntimeEnvironmentBadge();
 
 const accountSummary = computed(() => props.shell.config.userSummary);
+const desktopConnectionReplaced = computed(() => props.shell.config.desktopCloudAccountError === "DESKTOP_CLOUD_CONNECTION_REPLACED");
+const desktopTakeoverNeedsUpdate = computed(() => desktopConnectionReplaced.value && !props.shell.config.desktopRuntime?.cloudAccountTakeover);
 
 const {
   controls: desktopWindowControls,
@@ -1332,11 +1334,12 @@ function openInAppNotice(notice: ActiveInAppNoticeItem): void {
               <p v-if="desktopRuntimeStatusHint" class="topbar-local-status__tip">
                 {{ desktopRuntimeStatusHint }}
               </p>
-              <a-alert v-if="props.shell.desktopAccountFailureDescription" type="error" show-icon
-                message="账号关联失败" :description="props.shell.desktopAccountFailureDescription" />
+              <a-alert v-if="props.shell.desktopAccountFailureDescription" :type="desktopConnectionReplaced ? 'warning' : 'error'" show-icon
+                :message="desktopConnectionReplaced ? '云端连接已被接管' : '账号关联失败'"
+                :description="desktopTakeoverNeedsUpdate ? '仍可使用本机工作区。请更新桌面应用以启用手动接管。' : props.shell.desktopAccountFailureDescription" />
               <div class="topbar-client-popover__actions">
                 <a-button size="small" type="primary" @click="openAppUpdate" data-analytics-event="app_topbar_open_app_update">应用更新</a-button>
-                <a-button v-if="props.shell.desktopAccountFailureDescription" size="small" @click="props.shell.syncDesktopAccount(true)" data-analytics-event="app_topbar_sync_desktop_account">重试关联</a-button>
+                <a-button v-if="props.shell.desktopAccountFailureDescription && !desktopTakeoverNeedsUpdate" size="small" @click="props.shell.syncDesktopAccount(true)" data-analytics-event="app_topbar_sync_desktop_account">{{ desktopConnectionReplaced ? '在此接管' : '重试关联' }}</a-button>
               </div>
             </div>
           </template>

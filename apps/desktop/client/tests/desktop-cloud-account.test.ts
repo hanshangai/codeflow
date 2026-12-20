@@ -33,6 +33,7 @@ test("auto Key diagnostic logs preserve safe root metadata without exception bod
 async function fixture(t: test.TestContext) {
   const hellos: any[] = [];
   const sockets = new Map<string, WebSocket>();
+  const connections = new Map<string, http.IncomingMessage["socket"]>();
   const httpRequests: any[] = [];
   let httpFailure: { status: number; body?: unknown; rawBody?: string } | undefined;
   let httpHandler: ((req: http.IncomingMessage, res: http.ServerResponse) => void) | undefined;
@@ -46,6 +47,7 @@ async function fixture(t: test.TestContext) {
   const ws = new WebSocketServer({ server });
   ws.on("connection", (socket, req) => {
     const token = req.headers.authorization!.slice(7); sockets.set(token, socket);
+    connections.set(token, req.socket);
     socket.on("message", raw => hellos.push({ token, message: JSON.parse(String(raw)) }));
   });
   const port = await listenLoopbackHttpServer(server);
@@ -98,7 +100,7 @@ async function fixture(t: test.TestContext) {
   /** 由真实 Server socket 发出握手，可启用隔离HTTP轮询核验失败诊断。 */
   const ack = (socket: WebSocket, id: string, hostRpc = false) => socket.send(JSON.stringify({ t: "client.helloAck", keyHash: `key-${id}`, serverNow: Date.now(), userSummary: user(id), accountSessionId: `session-${id}`, capabilities: { desktopLocalRuntimeV1: true,
     ...(hostRpc ? { hostRpcHttpLongPoll: true, hostRpcHttpSessionId: "host-session" } : {}) } }));
-  return { runtime, origin, hellos, delivered, failures, failureReports, httpRequests, invalidated, waitHello, ack, setHandler(value: typeof handler) { handler = value; },
+  return { runtime, origin, hellos, delivered, failures, failureReports, httpRequests, invalidated, waitHello, ack, connections, setHandler(value: typeof handler) { handler = value; },
     /** 精确控制当前scope授权及真实HTTP任务执行边界。 */
     setHostHandler(check: NonNullable<typeof hostAuthorized>, execute: NonNullable<typeof hostHandler>) { hostAuthorized = check; hostHandler = execute; },
     /** 仅在此隔离服务控制真实 HTTP 正文和完成顺序。 */
@@ -836,6 +838,79 @@ test("云连接关闭码保留在安全诊断字段，原关闭原因不进入�
   await rejected;
   assert.equal(f.runtime.snapshot().status, "failed");
   assert.equal(f.failureReports.length, 1);
+});
+
+test("被接管后拒绝同账号自动重连，用户可以主动取回连接", async t => {
+  const f = await fixture(t);
+  const request = { serverOrigin: f.origin, sessionToken: "token-A", expectedUserId: "A" };
+  const linked = f.runtime.link(request);
+  const original = await f.waitHello("token-A");
+  f.ack(original, "A");
+  await linked;
+  original.close(4001, "Replaced by another client");
+  const deadline = Date.now() + 2000;
+  while (f.runtime.snapshot().status !== "failed") {
+    assert.ok(Date.now() < deadline, "等待实际关闭通知");
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.equal(f.runtime.snapshot().errorCode, "DESKTOP_CLOUD_CONNECTION_REPLACED");
+  assert.equal(f.runtime.getOwner(), null);
+  await f.runtime.unlink();
+  const renewed = { ...request, sessionToken: "token-renewed" };
+  for (const auto of [request, renewed, { serverOrigin: f.origin, sessionToken: "legacy-renewed" }]) {
+    const blocked = await f.runtime.link(auto);
+    assert.equal(blocked.errorCode, "DESKTOP_CLOUD_CONNECTION_REPLACED");
+  }
+  assert.equal(f.hellos.length, 1);
+
+  const otherAccount = f.runtime.link({ ...request, expectedUserId: "B", sessionToken: "token-B" });
+  f.ack(await f.waitHello("token-B"), "B");
+  await otherAccount;
+  assert.equal((await f.runtime.link(renewed)).errorCode, "DESKTOP_CLOUD_CONNECTION_REPLACED");
+  assert.equal(f.runtime.getOwner()?.ownerUserId, "B");
+
+  const failedTakeover = f.runtime.link({ ...renewed, sessionToken: "token-failed", takeover: true });
+  const rejected = assert.rejects(failedTakeover, /DESKTOP_CLOUD_CONNECTION_CLOSED/u);
+  (await f.waitHello("token-failed")).close(1008, "test refusal");
+  await rejected;
+  assert.equal((await f.runtime.link(renewed)).errorCode, "DESKTOP_CLOUD_CONNECTION_REPLACED");
+
+  const takeover = f.runtime.link({ ...renewed, takeover: true });
+  assert.equal(f.runtime.link({ ...renewed, takeover: true }), takeover);
+  await assert.rejects(f.runtime.link({ ...renewed, expectedUserId: "B", takeover: true }), /DESKTOP_CLOUD_OWNER_MISMATCH/u);
+  f.ack(await f.waitHello("token-renewed"), "A");
+  assert.equal((await takeover).status, "linked");
+  assert.equal(f.runtime.getOwner()?.ownerUserId, "A");
+  assert.equal((await f.runtime.link(renewed)).errorCode, null);
+});
+
+test("HTTP 先失效时仍识别同一代际迟到的接管关闭帧", async t => {
+  const f = await fixture(t);
+  const poll = Promise.withResolvers<http.ServerResponse>();
+  f.setHttpHandler((_req, res) => { poll.resolve(res); });
+  const request = { serverOrigin: f.origin, sessionToken: "token-A", expectedUserId: "A" };
+  const linked = f.runtime.link(request);
+  const socket = await f.waitHello(request.sessionToken);
+  f.ack(socket, "A", true);
+  await linked;
+  const response = await poll.promise;
+  const connection = f.connections.get(request.sessionToken)!;
+  /** 等待真实传输回调改变状态，超时报告期望错误码。 */
+  const waitForError = async (code: string) => {
+    const deadline = Date.now() + 2000;
+    while (f.runtime.snapshot().errorCode !== code && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5));
+    assert.equal(f.runtime.snapshot().errorCode, code);
+  };
+  connection.cork();
+  try {
+    socket.close(4001, "Replaced by another client");
+    response.writeHead(409, { "content-type": "application/json" });
+    response.end(JSON.stringify({ ok: false, code: "HOST_RPC_CLIENT_UNAVAILABLE" }));
+    await waitForError("DESKTOP_CLOUD_SESSION_INVALIDATED");
+  } finally { connection.uncork(); }
+  await waitForError("DESKTOP_CLOUD_CONNECTION_REPLACED");
+  assert.equal((await f.runtime.link(request)).errorCode, "DESKTOP_CLOUD_CONNECTION_REPLACED");
+  assert.equal(f.hellos.length, 1);
 });
 
 test("云关联保留同一代际已经通过 HTTP 长轮询的事实", async t => {

@@ -27,6 +27,7 @@ const messages: Record<string, string> = {
   DESKTOP_DEVICE_NOT_REGISTERED: "本机尚未在账号服务器登记，请重新关联账号。",
   DESKTOP_DEVICE_IDENTITY_CONFLICT: "本机设备身份与服务器记录冲突，请联系管理员核查。",
   DESKTOP_CLOUD_ACCOUNT_FAILED: "桌面账号关联失败，请检查账号服务器地址和网络后重试。",
+  DESKTOP_CLOUD_CONNECTION_REPLACED: "云端连接已被另一个实例接管。仍可使用本机工作区，如需恢复云端功能，请选择「在此接管」。",
   DESKTOP_CLOUD_TRANSPORT_FAILED: "无法连接账号服务器，请检查服务器地址和网络后重试。",
   DESKTOP_CLOUD_LINK_CANCELLED: "账号关联已取消，请重新选择账号后重试。",
   DESKTOP_CREDENTIAL_RELEASE_FAILED: "旧账号凭据清理失败，请重启 CodeFlow 后重试。",

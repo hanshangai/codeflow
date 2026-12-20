@@ -34,7 +34,7 @@ const isDownload = computed(() => route.path === "/download");
         <img src="/favicon.svg" alt="" class="landing-nav__logo" />
         <span class="landing-nav__brand-copy">
           <strong>CodeFlow</strong>
-          <small>AI Native 研发协作</small>
+          <small>AI Native 开发工作台</small>
         </span>
       </button>
 

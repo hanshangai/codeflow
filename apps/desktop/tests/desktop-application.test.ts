@@ -171,7 +171,14 @@ async function cloudRegistrationFixture(t: test.TestContext) {
 
 test("云关联先撤销旧账号并在账号Server完成签名登记，本地请求不等待登记", async t => {
   const f = await cloudRegistrationFixture(t);
+  assert.equal((await f.bridge.getState()).cloudAccountTakeover, true);
   const identity = await loadOrCreateDeviceIdentity(f.dataDir);
+  const originalRequest = f.runtime.request;
+  const linkBody = { serverOrigin: "http://account-server.invalid:39280", sessionToken: "session-A", expectedUserId: "user-A", takeover: true };
+  f.runtime.request = async request => {
+    if (request.method === "runtime.cloudAccount.link") assert.deepEqual(request.body, linkBody);
+    return await originalRequest(request);
+  };
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
   t.mock.method(globalThis, "fetch", async (url: string | URL | Request, options: RequestInit) => {
@@ -184,7 +191,7 @@ test("云关联先撤销旧账号并在账号Server完成签名登记，本地�
     await gate;
     return Response.json({ ok: true, deviceId: identity.deviceId, publicKeySha256: desktopDevicePublicKeySha256(identity.publicKeyBase64) });
   });
-  const pending = f.bridge.request({ method: "runtime.cloudAccount.link", body: { serverOrigin: "http://account-server.invalid:39280", sessionToken: "session-A" } });
+  const pending = f.bridge.request({ method: "runtime.cloudAccount.link", body: linkBody });
   try {
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(f.calls, ["runtime.cloudAccount.unlink"]);

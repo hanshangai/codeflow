@@ -343,6 +343,29 @@ test("failed desktop unlink is visible and prevents the next account link", asyn
   assert.equal(config.desktopCloudAccount?.status, "failed");
 });
 
+for (const supportsTakeover of [false, true]) test(`轮询保留已接管状态，支持接管的壳才接收新字段 (${supportsTakeover})`, async t => {
+  const attempts: unknown[] = [];
+  let replaced = false;
+  const blocked = { ...state("failed", 2, null), errorCode: "DESKTOP_CLOUD_CONNECTION_REPLACED" };
+  const config = setup(t, async request => {
+    if (request.method.endsWith("unlink")) return response(state("unlinked", 1, null));
+    if (request.method.endsWith("status")) return response(replaced ? blocked : state("linked", 3));
+    attempts.push(request.body);
+    if (request.body.takeover) replaced = false;
+    return response(replaced ? blocked : state("linked", 3));
+  });
+  if (supportsTakeover) config.desktopRuntime = { ...config.desktopRuntime!, cloudAccountTakeover: true };
+  await config.syncDesktopCloudAccount();
+  replaced = true;
+  await config.syncDesktopCloudAccount();
+  await config.syncDesktopCloudAccount();
+  assert.equal(config.desktopCloudAccountError, "DESKTOP_CLOUD_CONNECTION_REPLACED");
+  const input = { serverOrigin: "https://cloud.example", sessionToken: "session-A", ...(supportsTakeover ? { expectedUserId: "A" } : {}) };
+  assert.deepEqual(attempts, [input]);
+  assert.equal((await config.syncDesktopCloudAccount(false, true))?.status, supportsTakeover ? "linked" : "failed");
+  assert.deepEqual(attempts, supportsTakeover ? [input, { ...input, takeover: true }] : [input]);
+});
+
 for (const failure of ["state", "http", "throw"] as const) {
   test(`desktop account ${failure} failures back off relinking while exposing the failed state`, async (t) => {
     let now = 1_000_000;

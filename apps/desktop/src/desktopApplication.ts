@@ -255,15 +255,17 @@ export function createDesktopApplication(input: {
     cloudLinkPreparation?.abort(Object.assign(new Error("DESKTOP_CLOUD_LINK_CANCELLED"), { code: "DESKTOP_CLOUD_LINK_CANCELLED" }));
     cloudLinkPreparation = undefined;
   };
-  /** 切换前撤销旧账号；同一登记目标断线后可保留目录，仍须先完成签名登记。 */
+  /** 切换前撤销旧账号；完成签名登记后把显式接管意图交给 Client。 */
   const linkCloudAccount = async (request: DesktopApiRequest) => {
     const body = request.body;
     if (typeof body?.serverOrigin !== "string" || !URL.canParse(body.serverOrigin)) throw new Error("DESKTOP_CLOUD_ORIGIN_INVALID");
-    if (Object.keys(body).some(key => key !== "serverOrigin" && key !== "sessionToken")) throw new Error("DESKTOP_API_REQUEST_INVALID");
+    if (Object.keys(body).some(key => !["serverOrigin", "sessionToken", "expectedUserId", "takeover"].includes(key))
+      || (body.takeover !== undefined && typeof body.takeover !== "boolean")
+      || (body.expectedUserId !== undefined && (typeof body.expectedUserId !== "string" || !body.expectedUserId.trim()))) throw new Error("DESKTOP_API_REQUEST_INVALID");
     const url = new URL(body.serverOrigin);
     if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash || url.pathname !== "/") throw new Error("DESKTOP_CLOUD_ORIGIN_INVALID");
     if (typeof body.sessionToken !== "string" || !body.sessionToken.trim() || /[\r\n]/u.test(body.sessionToken)) throw new Error("DESKTOP_CLOUD_SESSION_INVALID");
-    const link: DesktopApiRequest = { method: "runtime.cloudAccount.link", body: { serverOrigin: url.origin, sessionToken: body.sessionToken } };
+    const link: DesktopApiRequest = { method: "runtime.cloudAccount.link", body: { ...body, serverOrigin: url.origin } };
     cancelCloudLinkPreparation();
     const controller = new AbortController(), targetRuntime = runtime;
     cloudLinkPreparation = controller;
@@ -2234,9 +2236,9 @@ export function createDesktopApplication(input: {
         window = ensureWindow();
         await reportStartup("正在加载工作台…");
         const bridge = createDesktopBridge({
-          /** Client健康与业务放行分开；页面仅在原启动围栏解除后执行首次业务初始化。 */
+          /** 保留业务启动围栏，并告知 Web 当前壳支持云账号接管。 */
           getState: () => {
-            const state = runtime.snapshot();
+            const state = { ...runtime.snapshot(), cloudAccountTakeover: true as const };
             if (recoveryExhausted) return { ...state, status: "failed" as const, errorCode: "DESKTOP_CLIENT_RECOVERY_FAILED" };
             if (clientRecovery || operation === "recovering") return { ...state, status: "starting" as const };
             return state.status === "ready" && (operation === "starting" || startupHeldId || recoveryStopped

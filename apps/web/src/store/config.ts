@@ -186,12 +186,13 @@ export const useConfigStore = defineStore("config", {
     },
   },
   actions: {
-    /** 同步真实关联状态；手动重试可跳过退避，仍复用原请求锁和 owner 校验。 */
+    /** 同步真实关联状态。被接管后只查状态，显式重试才请求取回连接。 */
     async syncDesktopCloudAccount(forceUnlink = false, retryNow = false): Promise<DesktopCloudAccountState | null> {
       if (!getDesktopBridge()) return null;
       let sync = desktopAccountSync.get(this.$state);
       const ownerScope = desktopAccountScope(this, true);
       const runtimeId = this.desktopRuntime?.requestId ?? null;
+      const supportsTakeover = this.desktopRuntime?.cloudAccountTakeover === true;
       if (forceUnlink && sync) sync.suppressedScope = ownerScope;
       const scope = forceUnlink || (ownerScope && sync?.suppressedScope === ownerScope) ? null : desktopAccountScope(this);
       if (!forceUnlink && sync?.scope === scope && sync.runtimeId === runtimeId && sync.pending) {
@@ -255,23 +256,24 @@ export const useConfigStore = defineStore("config", {
             this.desktopCloudAccount = unlinked.account;
           }
           if (scope) {
+            const linkRequest = { method: "runtime.cloudAccount.link" as const, body: { serverOrigin, sessionToken: token,
+              ...(supportsTakeover ? { expectedUserId: userId, ...(retryNow ? { takeover: true } : {}) } : {}) } };
             let attemptedLink = changed;
             let result = await requestDesktopApi<{ account: DesktopCloudAccountState }>(changed
-              ? { method: "runtime.cloudAccount.link", body: { serverOrigin, sessionToken: token } }
+              ? linkRequest
               : { method: "runtime.cloudAccount.status" });
             if (!result.ok) throw createApiResultError(result);
             if (!isCurrent()) return null;
             // 运行时重启或瞬时网络失败会丢失关联；状态查询发现未关联/失败时恢复 link。
             const rpcSessionFailed = !changed && observeRpcSessionFailure(result.account);
             if (result.account?.status === "failed" && result.account.hostRpcFailure === "authentication_failed") sync.rpcAuthenticationFailed = true;
-            const canRetry = retryNow || (!sync.rpcAuthenticationFailed
-              && (!rpcSessionFailed || sync.rpcSessionFailures <= DESKTOP_HOST_RPC_RECONNECT_LIMIT) && Date.now() >= sync.nextRetryAt);
+            const canRetry = result.account?.errorCode === "DESKTOP_CLOUD_CONNECTION_REPLACED" ? retryNow && supportsTakeover
+              : retryNow || (!sync.rpcAuthenticationFailed && (!rpcSessionFailed || sync.rpcSessionFailures <= DESKTOP_HOST_RPC_RECONNECT_LIMIT)
+                && Date.now() >= sync.nextRetryAt);
             if (!changed && (result.account?.status === "unlinked" || result.account?.status === "failed")
               && canRetry) {
               attemptedLink = true;
-              result = await requestDesktopApi<{ account: DesktopCloudAccountState }>({
-                method: "runtime.cloudAccount.link", body: { serverOrigin, sessionToken: token },
-              });
+              result = await requestDesktopApi<{ account: DesktopCloudAccountState }>(linkRequest);
               if (!result.ok) throw createApiResultError(result);
               if (!isCurrent()) return null;
             }
@@ -280,7 +282,8 @@ export const useConfigStore = defineStore("config", {
             const rpcFailure = attemptedLink ? observeRpcSessionFailure(account) : rpcSessionFailed;
             if (account.status === "failed" && account.hostRpcFailure === "authentication_failed") sync.rpcAuthenticationFailed = true;
             // 未到重试时点仍暴露上次失败，不能把 Client 的 unlinked 当作恢复成功。
-            if (!attemptedLink && !rpcFailure && account.hostRpcFailure !== "authentication_failed" && Date.now() < sync.nextRetryAt
+            if (!attemptedLink && !rpcFailure && account.errorCode !== "DESKTOP_CLOUD_CONNECTION_REPLACED"
+              && account.hostRpcFailure !== "authentication_failed" && Date.now() < sync.nextRetryAt
               && (account.status === "failed" || account.status === "unlinked")) return this.desktopCloudAccount;
             this.desktopCloudAccount = account;
             if (account.status === "failed" && attemptedLink && !rpcFailure) postponeRetry();

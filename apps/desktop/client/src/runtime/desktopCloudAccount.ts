@@ -3,6 +3,7 @@ import type { ClientToServerMessage, DesktopCloudAccountState, ServerToClientMes
   ClientScheduledTaskConfigWritebackRequestBody, ClientScheduledTaskConfigWritebackResponseBody } from "@codeflowai/shared";
 import crypto from "node:crypto";
 import { WsTransport, type WsSendJsonResult } from "../transport/wsTransport.js";
+import { CLIENT_WS_CLOSE_CODE_REPLACED } from "../transport/wsCloseCodes.js";
 import { logger } from "../logger.js";
 import { HostRpcHttpTransport } from "../transport/hostRpcHttpTransport.js";
 import { ServerMessageHelloReadyFence } from "../transport/serverMessageHelloReadyFence.js";
@@ -10,7 +11,8 @@ import { createCodeAttributionHttpTransport, type CodeAttributionHttpTransport }
 
 export type DesktopCloudAccountOwner = { serverOrigin: string; ownerUserId: string; accountSessionId: string; generation: number };
 type Hello = Extract<ServerToClientMessage, { t: "client.helloAck" }>;
-type LinkInput = { serverOrigin: string; sessionToken: string };
+type LinkInput = { serverOrigin: string; sessionToken: string; expectedUserId?: string; takeover?: boolean };
+const CONNECTION_REPLACED = "DESKTOP_CLOUD_CONNECTION_REPLACED";
 type TaskAction = "sync" | "report" | "config";
 type TaskResponse<Action extends TaskAction> = Action extends "config" ? ClientScheduledTaskConfigWritebackResponseBody
   : Action extends "sync" ? ClientScheduledTaskSyncResponseBody : ClientScheduledTaskReportResponseBody;
@@ -54,7 +56,7 @@ function normalizeLink(input: LinkInput): LinkInput {
   const url = new URL(input.serverOrigin);
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash || url.pathname !== "/") throw new Error("DESKTOP_CLOUD_ORIGIN_INVALID");
   if (typeof input.sessionToken !== "string" || !input.sessionToken.trim() || /[\r\n]/u.test(input.sessionToken)) throw new Error("DESKTOP_CLOUD_SESSION_INVALID");
-  return { serverOrigin: url.origin, sessionToken: input.sessionToken };
+  return { ...input, serverOrigin: url.origin };
 }
 
 /** 固定错误码供现有日志白名单检索；cause只携带所属边界已脱敏的诊断。 */
@@ -84,9 +86,18 @@ export function createDesktopCloudAccount(input: {
   let generation = 0;
   let current: Attempt | null = null;
   let offlineBinding: { owner: DesktopCloudAccountOwner; tokenDigest: string } | null = null;
+  const replacedBindings = new Map<string, { serverOrigin: string; ownerUserId?: string; tokenDigest: string }>();
 
   /** 断网后仅为比较重连目标保留指纹，不保留令牌或授予 owner 资格。 */
   const tokenDigest = (token: string): string => crypto.createHash("sha256").update(token).digest("hex");
+  /** 同账号换令牌仍需接管。旧壳不传账号时按服务器阻断，避免误把新令牌当成其他账号。 */
+  const replacementKey = (target: LinkInput): string | undefined => {
+    const digest = tokenDigest(target.sessionToken);
+    for (const [key, binding] of replacedBindings) {
+      if (binding.serverOrigin === target.serverOrigin && (!target.expectedUserId
+        || binding.ownerUserId === target.expectedUserId || binding.tokenDigest === digest)) return key;
+    }
+  };
   /** 丢弃离线身份及其目录；在线 owner 的授权仍由 revoke 收口。 */
   const revokeBinding = (): void => { offlineBinding = null; };
   let state: DesktopCloudAccountState = { status: "unlinked", generation, serverOrigin: null, userSummary: null, errorCode: null };
@@ -186,7 +197,8 @@ export function createDesktopCloudAccount(input: {
     const hostRpcFailure = code === "DESKTOP_CLOUD_SESSION_INVALIDATED"
       ? "session_invalidated"
       : code === "DESKTOP_CLOUD_HOST_RPC_FAILED" && (status === 401 || status === 403) ? "authentication_failed" : undefined;
-    const errorCode = hostRpcFailure && code ? code : "DESKTOP_CLOUD_CONNECTION_FAILED";
+    const errorCode = code === CONNECTION_REPLACED || replacementKey(attempt.input) !== undefined ? CONNECTION_REPLACED
+      : hostRpcFailure && code ? code : "DESKTOP_CLOUD_CONNECTION_FAILED";
     state = { status: "failed", generation: attempt.generation, serverOrigin: attempt.input.serverOrigin, userSummary: null,
       errorCode, hostRpcReady: state.hostRpcReady, hostRpcFailure };
     settle(attempt, error);
@@ -206,7 +218,21 @@ export function createDesktopCloudAccount(input: {
         if (!sent.accepted) fail(attempt, cloudConnectionError("DESKTOP_CLOUD_HELLO_SEND_FAILED"));
       },
       onClose(info) {
-        fail(attempt, cloudConnectionError("DESKTOP_CLOUD_CONNECTION_CLOSED", cloudConnectionError(`WS_CLOSE_${info.code}`)),
+        const replaced = info.code === CLIENT_WS_CLOSE_CODE_REPLACED;
+        // HTTP 会话可能先失效。只接收同一失败代际迟到的接管通知。
+        if (current !== attempt && !(replaced && !current && state.status === "failed" && state.generation === attempt.generation)) return;
+        if (replaced) {
+          const { serverOrigin, sessionToken, expectedUserId } = attempt.input;
+          const ownerUserId = attempt.owner?.ownerUserId ?? expectedUserId;
+          const digest = tokenDigest(sessionToken);
+          replacedBindings.set(JSON.stringify([serverOrigin, ownerUserId ?? null, ownerUserId ? null : digest]),
+            { serverOrigin, ownerUserId, tokenDigest: digest });
+          if (!current) {
+            state = { ...state, errorCode: CONNECTION_REPLACED, hostRpcFailure: undefined };
+            return;
+          }
+        }
+        fail(attempt, cloudConnectionError(replaced ? CONNECTION_REPLACED : "DESKTOP_CLOUD_CONNECTION_CLOSED", cloudConnectionError(`WS_CLOSE_${info.code}`)),
           info.disposition === "reconnect" ? "network" : "revoked");
       },
       onError(_message, context) {
@@ -232,6 +258,7 @@ export function createDesktopCloudAccount(input: {
         if (message.t === "client.helloAck") {
           if (attempt.owner || !message.userSummary?.userId || !message.accountSessionId || message.capabilities?.desktopLocalRuntimeV1 !== true) throw cloudConnectionError("DESKTOP_CLOUD_HELLO_INVALID");
           const owner: DesktopCloudAccountOwner = { serverOrigin: attempt.input.serverOrigin, ownerUserId: message.userSummary.userId, accountSessionId: message.accountSessionId, generation: attempt.generation };
+          if (attempt.input.expectedUserId && owner.ownerUserId !== attempt.input.expectedUserId) throw cloudConnectionError("DESKTOP_CLOUD_OWNER_MISMATCH");
           if (offlineBinding && (offlineBinding.owner.ownerUserId !== owner.ownerUserId
             || offlineBinding.owner.accountSessionId !== owner.accountSessionId)) revokeBinding();
           offlineBinding = null;
@@ -279,6 +306,10 @@ export function createDesktopCloudAccount(input: {
           attempt.host?.start(message.capabilities.hostRpcHttpSessionId!);
           const linkedResult = await input.onLinked?.(owner);
           if (current !== attempt || attempt.owner !== owner) return;
+          if (attempt.input.takeover) {
+            const target = { ...attempt.input, expectedUserId: owner.ownerUserId };
+            for (let key = replacementKey(target); key !== undefined; key = replacementKey(target)) replacedBindings.delete(key);
+          }
           state.builtInRelayErrorCode = linkedResult?.builtInRelayErrorCode ?? null;
           settle(attempt); return;
         }
@@ -407,14 +438,24 @@ export function createDesktopCloudAccount(input: {
         renewAssociation: request => run(() => transport.renewAssociation!(request)),
       };
     },
-    /** 调用同步撤销旧身份，清理成功后才启动新连接；相同有效会话复用原结果。 */
+    /** 已被接管的账号只接受手动关联；相同有效会话复用原结果。 */
     link(raw: LinkInput): Promise<DesktopCloudAccountState> {
       const normalized = normalizeLink(raw);
+      if (current?.input.serverOrigin === normalized.serverOrigin && current.input.sessionToken === normalized.sessionToken) {
+        if (normalized.expectedUserId && normalized.expectedUserId !== (current.owner?.ownerUserId ?? current.input.expectedUserId)) {
+          return Promise.reject(cloudConnectionError("DESKTOP_CLOUD_OWNER_MISMATCH"));
+        }
+        return current.promise;
+      }
+      if (!normalized.takeover && replacementKey(normalized) !== undefined) {
+        const blocked = { status: "failed", generation, serverOrigin: normalized.serverOrigin, userSummary: null, errorCode: CONNECTION_REPLACED } as const;
+        if (!current) state = blocked;
+        return Promise.resolve(blocked);
+      }
       logger.info("desktop-cloud", "link requested", {
         clientId: input.clientId, serverOrigin: normalized.serverOrigin, generation: generation + 1,
         workspaceCount: input.getWorkspaceIds().length,
       });
-      if (current?.input.serverOrigin === normalized.serverOrigin && current.input.sessionToken === normalized.sessionToken) return current.promise;
       if (!current && state.status === "failed") transitionTail = transitionRelease ? transitionRelease() : Promise.resolve();
       const old = current; generation += 1;
       let resolve!: Attempt["resolve"]; let reject!: Attempt["reject"];
