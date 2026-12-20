@@ -30,6 +30,7 @@ import {
   type WorkspaceId,
 } from "@codeflowai/shared";
 import { useRoute, useRouter } from "vue-router";
+import { WandSparkles } from "lucide-vue-next";
 
 import { copyPersonalOrchAsset, deleteAssetAssistantJob, listAssetAssistantJobs } from "../../../api/orchestration";
 import { createApiResultError } from "../../../api/request";
@@ -1460,6 +1461,7 @@ function summaryToneClass(tone: string | null | undefined): string {
                       :aria-selected="activeAssetView === 'assistant'"
                       @click="openAssistantPanel"
                     >
+                      <WandSparkles :size="13" aria-hidden="true" />
                       AI
                     </button>
                   </a-tooltip>
@@ -2293,9 +2295,10 @@ function summaryToneClass(tone: string | null | undefined): string {
 }
 
 .orch-layout__asset-segmented-item--assistant {
-  flex: 0 0 34px;
-  width: 34px;
-  padding: 0;
+  flex: 0 0 auto;
+  width: auto;
+  gap: 4px;
+  padding: 0 8px;
   font-size: 12px;
   font-weight: 700;
   letter-spacing: 0;
