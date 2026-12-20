@@ -132,6 +132,53 @@ test("current package replaces builtins on upgrade and downgrade while personal 
   assert.equal(fs.existsSync(path.join(h.paths.get(FIRST)!, "codeflowai", "codeflowai.json")), false);
 });
 
+test("新建角色将生成的 ID 写入完整定义", t => {
+  const h = setup(t);
+  h.db.workspaces.upsert({ id: FIRST, title: "first", path: h.paths.get(FIRST)! });
+  service.installDesktopBuiltinAssets({ db: h.db, bundles: [bundle()], workspaces: new Map([[FIRST, h.paths.get(FIRST)!]]) });
+  const original = h.view.orchRoles.listByWorkspace(FIRST)[0]!;
+  const role = h.view.orchRoles.upsert({ ...original, id: "" as any, kind: "custom", name: "新建角色" });
+  assert.ok(role.id);
+  const row = h.view.db.prepare("SELECT definition_json FROM orch_roles WHERE id = ?").get(role.id) as { definition_json: string };
+  assert.equal(JSON.parse(row.definition_json).id, role.id);
+  assert.deepEqual(h.view.orchRoles.get(role.id, { requireCompleteDefinition: true }), role);
+});
+
+test("历史空 ID 角色允许启动安装及个人复制，读取保留原始记录", t => {
+  const h = setup(t);
+  h.db.workspaces.upsert({ id: FIRST, title: "first", path: h.paths.get(FIRST)! });
+  const workspaces = new Map([[FIRST, h.paths.get(FIRST)!]]);
+  service.installDesktopBuiltinAssets({ db: h.db, bundles: [bundle()], workspaces });
+  const original = h.view.orchRoles.listByWorkspace(FIRST)[0]!;
+  const role = h.view.orchRoles.upsert({ ...original, id: "legacy-personal-role" as any, kind: "custom", name: "历史角色" });
+  h.view.db.prepare("UPDATE orch_roles SET definition_json = json_set(definition_json, '$.id', '') WHERE id = ?").run(role.id);
+  const before = h.view.db.prepare("SELECT * FROM orch_roles WHERE id = ?").get(role.id);
+  service.installDesktopBuiltinAssets({ db: h.db, bundles: [bundle(2)], workspaces });
+  assert.equal(h.view.orchRoles.get(role.id, { requireCompleteDefinition: true })?.id, role.id);
+  const copy = copyPersonalOrchAsset({ db: h.view, workspaceId: FIRST, workspacePath: h.paths.get(FIRST)!, assetType: "role", assetId: role.id });
+  assert.notEqual(copy.rootAssetId, role.id);
+  assert.equal(copy.roles[0]?.systemPrompt, role.systemPrompt);
+  assert.deepEqual(h.view.db.prepare("SELECT * FROM orch_roles WHERE id = ?").get(role.id), before);
+});
+
+for (const [field, value] of [["id", "foreign-role"], ["id", 0], ["workspaceId", SECOND]] as const) {
+  test(`角色 ${field}=${value} 冲突仍拒绝安装并回滚`, t => {
+    const h = setup(t);
+    h.db.workspaces.upsert({ id: FIRST, title: "first", path: h.paths.get(FIRST)! });
+    const workspaces = new Map([[FIRST, h.paths.get(FIRST)!]]);
+    service.installDesktopBuiltinAssets({ db: h.db, bundles: [bundle()], workspaces });
+    const original = h.view.orchRoles.listByWorkspace(FIRST)[0]!;
+    const role = h.view.orchRoles.upsert({ ...original, id: "invalid-personal-role" as any, kind: "custom" });
+    h.view.db.prepare("UPDATE orch_roles SET definition_json = json_set(definition_json, ?, ?) WHERE id = ?")
+      .run(`$.${field}`, value, role.id);
+    const before = snapshot(h.db);
+    assert.throws(() => service.installDesktopBuiltinAssets({ db: h.db, bundles: [bundle(2)], workspaces }), {
+      code: "ORCH_ASSET_DEFINITION_INVALID", workspaceId: FIRST, assetId: role.id, message: /角色原始定义身份非法/,
+    });
+    assert.deepEqual(snapshot(h.db), before);
+  });
+}
+
 test("新工作区安装遇到既有 v1 展示索引时原位升级，不阻断资产安装或改写会话", t => {
   const h = setup(t);
   h.db.workspaces.upsert({ id: FIRST, title: "existing", path: h.paths.get(FIRST)! });

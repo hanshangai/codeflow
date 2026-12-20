@@ -373,6 +373,7 @@ export class ChatWorkflowService {
     const latestTurn = this.ctx.db.db.prepare("SELECT turn_id FROM thread_turns WHERE thread_id = ? ORDER BY started_at DESC, rowid DESC LIMIT 1").get(threadId) as { turn_id: string } | undefined;
     if (latestTurn && latestTurn.turn_id !== task.sourceTurnId) throw chatWorkflowError("CHAT_WORKFLOW_SOURCE_EXPIRED", "推荐后已有新的会话输入，请先更新执行方案再确认");
     this.assertThreadAvailable(threadId, task.id);
+    this.ctx.assertOrchestrationAssetsAvailable?.(workspaceId as WorkspaceId);
     const asset = this.ctx.orchAssetLaunchSnapshot?.createFromWorkflowId(workspaceId as WorkspaceId, task.workflow.id);
     if (!asset || chatWorkflowHash(asset) !== task.assetHash) throw chatWorkflowError("CHAT_WORKFLOW_ASSET_CHANGED", "团队协作配置已变更，请重新生成方案后确认");
     if (!task.proposalId) {
@@ -404,6 +405,7 @@ export class ChatWorkflowService {
     const requestId = String(input.requestId ?? "").trim();
     const prior = this.findDirectStartRetry(workspaceId, threadId, requestId, actorUserId);
     if (prior) return prior;
+    this.ctx.assertOrchestrationAssetsAvailable?.(workspaceId as WorkspaceId);
     const asset = this.ctx.orchAssetLaunchSnapshot?.createFromWorkflowId(workspaceId as WorkspaceId, workflowId as WorkflowId);
     if (!asset) throw chatWorkflowError("CHAT_WORKFLOW_ASSETS_UNAVAILABLE", "团队协作资产暂不可用");
     const latestTurn = this.ctx.db.db.prepare("SELECT turn_id, user_text FROM thread_turns WHERE thread_id = ? ORDER BY started_at DESC, rowid DESC LIMIT 1").get(threadId) as { turn_id: string; user_text: string } | undefined;
@@ -550,6 +552,10 @@ export class ChatWorkflowService {
         if (input.feedbackAction === "resume_with_input" && !input.feedback?.trim()) throw chatWorkflowError("CHAT_WORKFLOW_FEEDBACK_REQUIRED", "请填写需要补充的内容", 400);
       }
       if (input.action === "confirm_rework" && (!task.rework || task.rework.resultVersion !== view.resultVersion)) throw chatWorkflowError("CHAT_WORKFLOW_REWORK_EXPIRED", "执行结果已变化，请重新查看返工范围");
+      if (["resume", "confirm_rework", "start"].includes(input.action)
+        || input.action === "feedback" && input.feedbackAction !== "cancel" && input.feedbackAction !== "abort") {
+        this.ctx.assertOrchestrationAssetsAvailable?.(task.workspaceId as WorkspaceId);
+      }
       if (["resume", "confirm_rework", "start"].includes(input.action)) {
         await this.withDatabase(input.requestId, () => this.assertThreadAvailable(task.threadId, task.id));
         await this.withDatabase(input.requestId, () => assertChatWorkflowDirectoryAvailable(this.ctx, task.workspaceId, instanceId, task.threadId));

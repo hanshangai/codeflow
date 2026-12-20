@@ -8,6 +8,7 @@ import {
   type WorkflowNode,
   type WorkflowEdge,
 } from "@codeflowai/shared";
+import { OrchAssetDefinitionError, parseOrchAssetDefinition } from "./orchAssetDefinitionError.js";
 import type { SqliteDb } from "../sqliteTypes.js";
 
 /** 编排团队协作仓储：负责 orch_workflows 表的 CRUD。 */
@@ -87,14 +88,14 @@ export class OrchWorkflowRepo {
 
 /** 在节点归一化前检查完整图数组和原始引用，不能恢复成空流程继续复制。 */
 function assertCompleteWorkflowRow(row: { id: string; workspace_id: string; definition_json: string }): void {
-  const value = JSON.parse(row.definition_json) as WorkflowDefinition;
+  const value = parseOrchAssetDefinition<WorkflowDefinition>(row);
   if (!value || typeof value !== "object" || Array.isArray(value)
     || (value.id != null && value.id !== row.id) || (value.workspaceId != null && value.workspaceId !== row.workspace_id)
-    || !Array.isArray(value.nodes) || !Array.isArray(value.edges)) throw new Error(`流程原始定义非法：${row.id}`);
+    || !Array.isArray(value.nodes) || !Array.isArray(value.edges)) throw new OrchAssetDefinitionError(row.workspace_id, row.id, "流程原始定义非法");
   /** 已声明知识引用必须保留，不能被数组转换或过滤删除。 */
   const assertIds = (ids: unknown): void => {
     if (ids != null && (!Array.isArray(ids) || ids.some(id => typeof id !== "string" || !id.trim()))) {
-      throw new Error(`流程原始知识依赖非法：${row.id}`);
+      throw new OrchAssetDefinitionError(row.workspace_id, row.id, "流程原始知识依赖非法");
     }
   };
   assertIds(value.workflowKnowledgeBundleIds);
@@ -103,14 +104,14 @@ function assertCompleteWorkflowRow(row: { id: string; workspace_id: string; defi
     if (!node || typeof node.id !== "string" || !node.id.trim() || nodeIds.has(node.id)
       || !["role", "condition", "parallel-fork", "parallel-join", "start", "end"].includes(node.type)
       || (node.roleId != null && (typeof node.roleId !== "string" || !node.roleId.trim()))) {
-      throw new Error(`流程原始节点非法：${row.id}`);
+      throw new OrchAssetDefinitionError(row.workspace_id, row.id, "流程原始节点非法");
     }
     nodeIds.add(node.id);
     assertIds(node.knowledgeOverrideBundleIds);
   }
   for (const edge of value.edges) {
     if (!edge || typeof edge.id !== "string" || !edge.id.trim() || !nodeIds.has(edge.sourceNodeId) || !nodeIds.has(edge.targetNodeId)) {
-      throw new Error(`流程原始连线非法：${row.id}`);
+      throw new OrchAssetDefinitionError(row.workspace_id, row.id, "流程原始连线非法");
     }
   }
 }

@@ -3,11 +3,20 @@ import type { ClientDb } from "../db/clientDb.js";
 import { isLocalOrchestrationExecutionFacts, OrchInstanceScopeError } from "../db/repos/orchInstanceRepo.js";
 import { applyOrchAssetBundle, buildActiveServerDefaultAssetIds, buildLegacyBuiltinAssetId, preserveBuiltinWorkflowRoleReferences,
   pruneStaleServerDefaultAssets } from "./assetBundleService.js";
+import { OrchAssetDefinitionError } from "../db/repos/orchAssetDefinitionError.js";
 import { assertDesktopBuiltinBundles } from "./orchAssetBundleValidation.js";
 import { OrchAssetAuthorityRuntimeReadService, createClientDbOrchAssetLegacyRuntimeReader } from "./orchAssetAuthorityRuntimeReadService.js";
 import { OrchAssetLaunchSnapshotError, OrchAssetLaunchSnapshotService } from "./orchAssetLaunchSnapshotService.js";
 import { OrchAssetLegacyInstanceBackfillService } from "./orchAssetLegacyInstanceBackfillService.js";
 export { readDesktopBuiltinAssetBundles } from "./orchAssetBundleValidation.js";
+
+/** 本地资产安装确认的工作区数据错误；事务回滚后才会到达启动恢复边界。 */
+export class DesktopWorkspaceBuiltinAssetError extends Error {
+  /** 记录可信的安装目标和实际冲突资产，不包含定义原文。 */
+  constructor(readonly code: string, readonly workspaceId: WorkspaceId, readonly assetId: string, message: string, cause?: unknown) {
+    super(message, { cause });
+  }
+}
 
 const DEFAULT_ASSET_BUNDLE_ID = "codeflow-default-assets";
 const LEGACY_DEFAULT_ROLE_IDS = [
@@ -27,21 +36,28 @@ export function installDesktopBuiltinAssets(input: {
 }): void {
   assertDesktopBuiltinBundles(input.bundles);
   for (const [workspaceId, workspacePath] of input.workspaces) {
-    input.db.withWorkspaceAssetWrite(workspaceId, db => {
-      assertBuiltinTargets(db, workspaceId, input.bundles);
-      const defaultBundle = input.bundles.find(bundle => bundle.bundleId === DEFAULT_ASSET_BUNDLE_ID);
-      if (defaultBundle && defaultBundle.bundleVersion >= 102) {
-        preserveLegacyDefaultRoleContracts(db, workspaceId, defaultBundle, input.onLegacyInstanceFailure);
+    try {
+      input.db.withWorkspaceAssetWrite(workspaceId, db => {
+        assertBuiltinTargets(db, workspaceId, input.bundles);
+        const defaultBundle = input.bundles.find(bundle => bundle.bundleId === DEFAULT_ASSET_BUNDLE_ID);
+        if (defaultBundle && defaultBundle.bundleVersion >= 102) {
+          preserveLegacyDefaultRoleContracts(db, workspaceId, defaultBundle, input.onLegacyInstanceFailure);
+        }
+        for (const bundle of input.bundles) {
+          applyOrchAssetBundle({ db, workspaceId, workspacePath, bundle,
+            strictDependencies: true, overwriteExisting: true, workspaceConfigMode: "read" });
+        }
+        assertPersonalBuiltinDependencies(db, workspaceId, input.bundles, buildActiveServerDefaultAssetIds({
+          db, workspaceId, bundles: [...input.bundles],
+        }));
+        pruneStaleServerDefaultAssets({ db, workspaceId, bundles: [...input.bundles] });
+      });
+    } catch (error) {
+      if (error instanceof OrchAssetDefinitionError && error.workspaceId === workspaceId) {
+        throw new DesktopWorkspaceBuiltinAssetError(error.code, workspaceId, error.assetId, error.message, error);
       }
-      for (const bundle of input.bundles) {
-        applyOrchAssetBundle({ db, workspaceId, workspacePath, bundle,
-          strictDependencies: true, overwriteExisting: true, workspaceConfigMode: "read" });
-      }
-      assertPersonalBuiltinDependencies(db, workspaceId, input.bundles, buildActiveServerDefaultAssetIds({
-        db, workspaceId, bundles: [...input.bundles],
-      }));
-      pruneStaleServerDefaultAssets({ db, workspaceId, bundles: [...input.bundles] });
-    });
+      throw error;
+    }
   }
 }
 
@@ -102,7 +118,8 @@ function assertBuiltinTargets(db: ClientDb, workspaceId: WorkspaceId, bundles: r
     for (const assetId of assetIds) {
       const asset = repository.get(assetId as never);
       if (asset && (asset.kind !== "builtin" || asset.workspaceId !== workspaceId)) {
-        throw new Error(`DESKTOP_BUILTIN_TARGET_CONFLICT: workspaceId=${workspaceId}, assetId=${assetId}`);
+        throw new DesktopWorkspaceBuiltinAssetError("DESKTOP_BUILTIN_TARGET_CONFLICT", workspaceId, assetId,
+          `DESKTOP_BUILTIN_TARGET_CONFLICT: workspaceId=${workspaceId}, assetId=${assetId}`);
       }
     }
   }
@@ -127,7 +144,8 @@ function assertPersonalBuiltinDependencies(db: ClientDb, workspaceId: WorkspaceI
   }
   /** 失败上下文进入既有安装错误边界，保留个人主键、引用路径和目标标识。 */
   const requireRetained = (missing: boolean, ownerId: string, reference: string, targetId: string): void => {
-    if (missing) throw new Error(`DESKTOP_BUILTIN_CUSTOM_DEPENDENCY_REMOVED: workspaceId=${workspaceId}, assetId=${ownerId}, reference=${reference}, targetId=${targetId}`);
+    if (missing) throw new DesktopWorkspaceBuiltinAssetError("DESKTOP_BUILTIN_CUSTOM_DEPENDENCY_REMOVED", workspaceId, ownerId,
+      `DESKTOP_BUILTIN_CUSTOM_DEPENDENCY_REMOVED: workspaceId=${workspaceId}, assetId=${ownerId}, reference=${reference}, targetId=${targetId}`);
   };
   for (const item of db.orchRoles.listByWorkspace(workspaceId)) {
     if (item.kind !== "custom") continue;

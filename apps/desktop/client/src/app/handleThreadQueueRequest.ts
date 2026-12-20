@@ -937,7 +937,8 @@ export async function onThreadQueueResume(ctx: ApiHandlerContext, req: ApiReques
     ctx.send({ t: "api.res", id: req.id, status: 409, body: { ok: false, message: "workspace 不匹配" } });
     return;
   }
-  const queueState = ctx.db.threadQueueStates.getState(threadId);
+  if (persistedThread.threadSubtype === "node" || persistedThread.threadSubtype === "node-discussion"
+    || persistedThread.threadSubtype === "requirement-analysis") ctx.assertOrchestrationAssetsAvailable?.(workspaceId);
   ctx.db.threadQueueStates.resume(threadId, workspaceId);
   emitQueueChanged(ctx, workspaceId, threadId, "resumed", { requestId: req.id });
   ctx.queueDispatcher?.kickIfIdle(threadId);

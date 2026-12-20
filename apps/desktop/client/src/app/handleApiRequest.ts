@@ -81,6 +81,7 @@ import {
 import { emitTurnTerminalWithAssistantReconcile } from "../engines/turnTerminalEmitter.js";
 import type { OrchestrationEngine } from "../orchestration/orchestrationEngine.js";
 import type { OrchAssetAuthorityRuntimeReadService, OrchAssetRuntimeRoot } from "../orchestration/orchAssetAuthorityRuntimeReadService.js";
+import { WorkspaceBuiltinAssetsUnavailableError } from "../runtime/desktopStartupRecovery.js";
 import { isDesktopLocalThreadAssetExecution } from "../orchestration/orchAssetAuthorityRuntimeReadService.js";
 import type { OrchAssetLaunchSnapshotService } from "../orchestration/orchAssetLaunchSnapshotService.js";
 import {
@@ -398,6 +399,8 @@ const WORKSPACE_MIGRATION_GATED_API_METHODS = new Set([
 ]);
 
 export type ApiHandlerContext = {
+  /** 在创建或推进本机团队执行前读取该工作区的资产安装失败状态。 */
+  assertOrchestrationAssetsAvailable?: (workspaceId: WorkspaceId) => void;
   /** 新执行沿真实派发边界复验固定来源；在途回合收尾不调用此入口。 */
   assertAssetExecution?: (input: {
     workspaceId: WorkspaceId; threadId?: ThreadId; root?: OrchAssetRuntimeRoot;
@@ -1315,7 +1318,8 @@ async function handleApiRequestInternal(ctx: ApiHandlerContext, req: ApiRequestM
     }
     const availabilityCode = e instanceof WorkspaceOperationGateError ? e.code : threadAvailabilityErrorCode(e);
     const approvalContextCode = typeof (e as { code?: unknown } | null)?.code === "string" ? (e as { code: string }).code : null;
-    const responseCode = availabilityCode
+    const assetUnavailable = e instanceof WorkspaceBuiltinAssetsUnavailableError ? e : null;
+    const responseCode = availabilityCode ?? assetUnavailable?.code
       ?? (approvalContextCode === "APPROVAL_CLEAR_CONTEXT_INTERRUPT_FAILED" || approvalContextCode === "APPROVAL_CLEAR_CONTEXT_SETTLE_TIMEOUT"
         ? approvalContextCode : null)
       ?? (description.code === "WORKSPACE_EXECUTION_PROFILE_STORAGE_FAILED" ? "WORKSPACE_EXECUTION_PROFILE_STORAGE_FAILED" : null)
@@ -1352,7 +1356,7 @@ async function handleApiRequestInternal(ctx: ApiHandlerContext, req: ApiRequestM
     ctx.send({
       t: "api.res",
       id: req.id,
-      status: availabilityCode ? 409 : requirementAnalysisScopeConflict ? 403 : 500,
+      status: availabilityCode ? 409 : assetUnavailable?.status ?? (requirementAnalysisScopeConflict ? 403 : 500),
       body: { ok: false, ...(responseCode ? { code: responseCode } : {}), message: responseMessage },
     });
     const responseDispatch = ctx.takeApiResponseDispatch?.(req.id) ?? null;

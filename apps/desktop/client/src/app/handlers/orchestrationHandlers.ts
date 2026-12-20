@@ -206,6 +206,7 @@ import {
   createProposalFromRole as buildProposalFromRole,
 } from "../../orchestration/proposalBuilder.js";
 import { isDesktopLocalAssetExecution, isDesktopLocalThreadAssetExecution, listDesktopLocalRequirementThreadIds, type OrchAssetAuthorityRuntimeReadSession } from "../../orchestration/orchAssetAuthorityRuntimeReadService.js";
+import { WorkspaceBuiltinAssetsUnavailableError } from "../../runtime/desktopStartupRecovery.js";
 import { isDesktopLocalAssetWorkspace } from "../../orchestration/desktopBuiltinAssetService.js";
 import {
   OrchCurrentWorkflowLabelResolver,
@@ -639,6 +640,7 @@ export async function handleOrchRequirementAnalysisMessagesSend(ctx: ApiHandlerC
   if (!ctx.workspaces.has(workspaceId)) return notFoundWs(ctx, req, workspaceId);
   if (!await withAssetDraftDatabase(ctx, req.id, () => allowScopedRequirementSession(ctx, req, workspaceId, sessionId as ThreadId))) return;
 
+  ctx.assertOrchestrationAssetsAvailable?.(workspaceId);
   try {
     const data = await createRequirementAnalysisService(ctx).sendMessage({
       workspaceId,
@@ -2474,6 +2476,7 @@ export function createScheduledWorkflowInstance(
 ): ScheduledWorkflowLaunchResult {
   const workspaceId = input.workspaceId;
   if (!workspaceId || !ctx.workspaces.has(workspaceId)) throw new Error(`定时任务工作区不存在：${workspaceId}`);
+  ctx.assertOrchestrationAssetsAvailable?.(workspaceId);
   if (isRetiredDevelopmentWorkflow(workspaceId, input.workflowId)) {
     throw Object.assign(new Error("原团队协作已退役，任务已暂停，请重新绑定团队协作"), { code: "SCHEDULED_TASK_WORKFLOW_REBIND_REQUIRED", workspaceId });
   }
@@ -2597,6 +2600,7 @@ export async function handleOrchInstancesStart(
   if (!workspaceId) return badParam(ctx, req, "workspaceId");
   if (!ctx.workspaces.has(workspaceId)) return notFoundWs(ctx, req, workspaceId);
   if (!proposalId) return badParam(ctx, req, "workspaceId/proposalId");
+  ctx.assertOrchestrationAssetsAvailable?.(workspaceId);
 
   let workflow: WorkflowRuntimeDefinition | null = null;
   let intakeSnapshot: TaskIntake | null = null;
@@ -2806,6 +2810,7 @@ export async function handleOrchInstancesResume(ctx: ApiHandlerContext, req: Api
         artifactIds,
       });
     } catch (error) {
+      if (error instanceof WorkspaceBuiltinAssetsUnavailableError) throw error;
       if (isOrchestrationRuntimeConflictError(error)) {
         ctx.send({ t: "api.res", id: req.id, status: 409, body: toOrchestrationRuntimeConflictBody(error) });
         return;
@@ -2825,6 +2830,7 @@ export async function handleOrchInstancesResume(ctx: ApiHandlerContext, req: Api
     await ctx.orchEngine.resumeInBackground(instanceId);
     ok(ctx, req, {});
   } catch (error) {
+    if (error instanceof WorkspaceBuiltinAssetsUnavailableError) throw error;
     if (isOrchestrationRuntimeConflictError(error)) {
       ctx.send({ t: "api.res", id: req.id, status: 409, body: toOrchestrationRuntimeConflictBody(error) });
       return;
@@ -2904,6 +2910,7 @@ export async function handleOrchNodesStart(ctx: ApiHandlerContext, req: ApiReque
   try {
     await ctx.orchEngine.startWaitingNode(instanceId, nodeId, actorUserId, feedback);
   } catch (error) {
+    if (error instanceof WorkspaceBuiltinAssetsUnavailableError) throw error;
     const message = error instanceof Error ? error.message : String(error);
     ctx.send({ t: "api.res", id: req.id, status: 409, body: { ok: false, message } });
     return;
@@ -2933,6 +2940,7 @@ export async function handleOrchNodesSkip(ctx: ApiHandlerContext, req: ApiReques
   try {
     await ctx.orchEngine.skipWaitingNode(instanceId, nodeId, actorUserId);
   } catch (error) {
+    if (error instanceof WorkspaceBuiltinAssetsUnavailableError) throw error;
     const message = error instanceof Error ? error.message : String(error);
     ctx.send({ t: "api.res", id: req.id, status: 409, body: { ok: false, message } });
     return;
@@ -2984,6 +2992,7 @@ export async function handleOrchInstancesFeedback(ctx: ApiHandlerContext, req: A
       images,
     });
   } catch (error) {
+    if (error instanceof WorkspaceBuiltinAssetsUnavailableError) throw error;
     if (isOrchestrationRuntimeConflictError(error)) {
       ctx.send({ t: "api.res", id: req.id, status: 409, body: toOrchestrationRuntimeConflictBody(error) });
       return;
@@ -3045,6 +3054,7 @@ export async function handleOrchInstancesRerunFromNode(ctx: ApiHandlerContext, r
   try {
     instance = await ctx.orchEngine.ensureAssetRuntimeSnapshotForExecution(instanceId);
   } catch (error) {
+    if (error instanceof WorkspaceBuiltinAssetsUnavailableError) throw error;
     const message = error instanceof Error ? error.message : String(error);
     ctx.send({ t: "api.res", id: req.id, status: 400, body: { ok: false, message } });
     return;

@@ -158,7 +158,7 @@ import {
   OrchestrationEngine,
   shouldRecoverPersistedOrchestrationInstance,
 } from "./orchestration/orchestrationEngine.js";
-import { installDesktopBuiltinAssets, isDesktopLocalAssetWorkspace, readDesktopBuiltinAssetBundles } from "./orchestration/desktopBuiltinAssetService.js";
+import { DesktopWorkspaceBuiltinAssetError, installDesktopBuiltinAssets, isDesktopLocalAssetWorkspace, readDesktopBuiltinAssetBundles } from "./orchestration/desktopBuiltinAssetService.js";
 import { ensureBuiltinSkillPackagesInstalled } from "./orchestration/skillPackageService.js";
 import { createCodeAttributionHttpTransport } from "./orchestration/codeAttributionHttpTransport.js";
 import { CodeAttributionSyncWorker } from "./orchestration/codeAttributionSyncWorker.js";
@@ -556,6 +556,10 @@ async function main(options?: { apiKeyOverride?: unknown }) {
   let shutdownPromise: Promise<void> | null = null;
   const desktopRecoveryShutdown = new AbortController();
   let isWorkspaceStartupRecoveryPending = (_workspaceId: WorkspaceId): boolean => false;
+  let desktopWorkspaceRecovery: ReturnType<typeof createDesktopWorkspaceStartupRecovery> | undefined;
+  /** 仅旧需求节点和编排节点依赖团队执行资产；主会话依然可以澄清。 */
+  const isOrchestrationThread = (subtype: string | null | undefined): boolean =>
+    subtype === "node" || subtype === "node-discussion" || subtype === "requirement-analysis";
   let lastConsoleConnectionHintKey = "";
   let lastConsoleConnectionHintAt = 0;
   logClientStep("info", "startup.config_loaded", "success", "startup config loaded", {
@@ -1734,7 +1738,7 @@ async function main(options?: { apiKeyOverride?: unknown }) {
 
   const orchRecoveryStarted = new Set<"desktop" | "server">();
   /** 从随包文件安装内置资产，失败保留工作区与包身份并显式中止。 */
-  const installLocalBuiltinAssets = (onlyWorkspace?: WorkspaceId): void => {
+  const installLocalBuiltinAssets = (onlyWorkspace?: WorkspaceId, startupRecovery = false): void => {
     if (!desktopBuiltinBundles) throw new Error("LOCAL_BUILTIN_CONTEXT_REQUIRED");
     const localWorkspaces = new Map([...workspaces]
       .filter(([workspaceId]) => (!onlyWorkspace || workspaceId === onlyWorkspace)
@@ -1743,7 +1747,8 @@ async function main(options?: { apiKeyOverride?: unknown }) {
       installDesktopBuiltinAssets({ db, bundles: desktopBuiltinBundles, workspaces: localWorkspaces,
         onLegacyInstanceFailure: (workspaceId, instanceId, error) => isolatePersistedInstanceFailure(workspaceId, instanceId, "desktop", error, "prepare") });
     } catch (cause) {
-      if (onlyWorkspace && isWorkspaceSqliteSidecarFailure(cause)) throw cause;
+      if (startupRecovery && (isWorkspaceSqliteSidecarFailure(cause)
+        || cause instanceof DesktopWorkspaceBuiltinAssetError && cause.workspaceId === onlyWorkspace)) throw cause;
       const failure = Object.assign(new Error("本地内置资产安装失败", { cause }), {
         code: "LOCAL_BUILTIN_ASSET_INSTALL_FAILED", requestId: desktopRequestId ?? "startup:" + config.clientId,
       });
@@ -1778,9 +1783,11 @@ async function main(options?: { apiKeyOverride?: unknown }) {
     });
   };
   if (!desktopLifecycle) installLocalBuiltinAssets();
-  /** 本机与 Server 分别恢复各自实例，避免本机先恢复后抢占共享恢复入口。 */
   const recoveredDesktopInstances = new Map<WorkspaceId, Set<OrchestrationId>>();
-  const recoverRunningOrchestrations = async (scope: "desktop" | "server", onlyWorkspace?: WorkspaceId) => {
+  /** 本机与 Server 分别恢复；暂停时保留已经接管的本机实例记录。 */
+  const recoverRunningOrchestrations = async (scope: "desktop" | "server", onlyWorkspace?: WorkspaceId,
+    canStart?: () => boolean): Promise<void | "paused"> => {
+    if (canStart?.() === false) return "paused";
     if (!onlyWorkspace) {
       if (orchRecoveryStarted.has(scope)) return;
       orchRecoveryStarted.add(scope);
@@ -1794,6 +1801,7 @@ async function main(options?: { apiKeyOverride?: unknown }) {
     const recoverableInstanceIds = await withDatabase("orchestration:recovery-list", () => (onlyWorkspace ? [onlyWorkspace] : [...workspaces.keys()]).flatMap(workspaceId => db.forWorkspace(workspaceId).db.prepare(
       "SELECT id FROM orch_instances WHERE workspace_id = ? AND status NOT IN ('completed', 'failed', 'cancelled', 'paused')",
     ).all(String(workspaceId)).map(row => ({ ...(row as { id: OrchestrationId }), workspaceId }))));
+    if (canStart?.() === false) return "paused";
     if (!recoverableInstanceIds.length) {
       if (onlyWorkspace) recoveredDesktopInstances.delete(onlyWorkspace);
       logClientStep("info", "startup.orchestration_recovery", "skip", "no orchestration instances require recovery", {
@@ -1815,6 +1823,7 @@ async function main(options?: { apiKeyOverride?: unknown }) {
       if (recovered?.has(instanceId)) continue;
       try {
         const engine = await withDatabase("orchestration:recovery-owner", () => {
+          if (canStart?.() === false) return "paused" as const;
           const scoped = db.forWorkspace(workspaceId);
           const instance = scoped.orchInstances.get(instanceId, { strictScope: scope === "desktop" });
           if (!instance) throw new Error(`编排实例不存在：${instanceId}`);
@@ -1823,6 +1832,7 @@ async function main(options?: { apiKeyOverride?: unknown }) {
           if (!shouldRecoverPersistedOrchestrationInstance(instance, boundStart)) return undefined;
           return orchEngine.forWorkspace(workspaceId);
         });
+        if (engine === "paused" || canStart?.() === false) return "paused";
         if (!engine) continue;
         try { await engine.recover(instanceId); }
         catch (error) {
@@ -1838,8 +1848,12 @@ async function main(options?: { apiKeyOverride?: unknown }) {
         });
       } catch (error) {
         if (!(error instanceof OrchInstanceScopeError) && !(error instanceof OrchAssetLaunchSnapshotError)) throw error;
+        const isolated = await withDatabase("orchestration:recovery-isolate", () => {
+          if (canStart?.() === false) return "paused" as const;
+          isolatePersistedInstanceFailure(workspaceId, instanceId, scope, error, "recover");
+        });
+        if (isolated === "paused") return isolated;
         failedCount += 1;
-        await withDatabase("orchestration:recovery-isolate", () => isolatePersistedInstanceFailure(workspaceId, instanceId, scope, error, "recover"));
         recovered?.add(instanceId);
       }
     }
@@ -1969,7 +1983,9 @@ async function main(options?: { apiKeyOverride?: unknown }) {
         workspaceCount: workspaces.size,
         workspaceIds: Array.from(workspaces.keys()),
       });
-      if (reason !== "delete" && reason !== "migration") await withDatabase("workspace:builtin-install", installLocalBuiltinAssets);
+      if (reason !== "delete" && reason !== "migration" && (!workspaceId || !desktopWorkspaceRecovery?.hasAssetFailure(workspaceId))) {
+        await withDatabase("workspace:builtin-install", () => installLocalBuiltinAssets(desktopLifecycle ? workspaceId : undefined));
+      }
       if (reason === "create" && workspaceId) scheduleSuperpowersInstall(workspaceId);
       if (desktopLifecycle) {
         // 已关联账号时同步本机工作区清单，供同账号其他设备发现；未关联由下次 hello 携带。
@@ -2133,10 +2149,14 @@ async function main(options?: { apiKeyOverride?: unknown }) {
   apiHandlerContext.dbCleanup = dbCleanup;
   apiHandlerContext.sendIdempotencyCache = new SendIdempotencyCache();
   /** 新执行只读本地资产；历史缓存授权保留原记录但不再可执行。 */
-  const assertLocalAssetExecution: NonNullable<ApiHandlerContext["assertAssetExecution"]> = input => {
+  const assertLocalAssetExecution = (input: Parameters<NonNullable<ApiHandlerContext["assertAssetExecution"]>>[0],
+    desktopLocal = false): void => {
     const scoped = db.forWorkspace(input.workspaceId);
     const thread = input.threadId ? scoped.threads.get(input.threadId) : null;
     if (input.threadId && (!thread || thread.workspaceId !== input.workspaceId)) throw new Error("ASSET_EXECUTION_THREAD_MISMATCH");
+    if (desktopLocal && (input.root?.assetType === "workflow" || isOrchestrationThread(thread?.threadSubtype))) {
+      desktopWorkspaceRecovery?.assertAssetsAvailable(input.workspaceId);
+    }
     if (input.authorization || thread && scoped.turns.getAssetExecutionAuthorizations(thread.id, thread.sessionId).length) {
       throw Object.assign(new Error("云端缓存资产执行已移除，请选择本地资产重新开始"), { code: "ASSET_CACHE_EXECUTION_REMOVED" });
     }
@@ -2152,10 +2172,11 @@ async function main(options?: { apiKeyOverride?: unknown }) {
   const desktopApiHandlerContext: ApiHandlerContext = desktopLifecycle ? {
     ...apiHandlerContext,
     deviceId: deviceIdentity.deviceId,
+    assertOrchestrationAssetsAvailable: workspaceId => desktopWorkspaceRecovery?.assertAssetsAvailable(workspaceId),
     /** 本机执行不依赖账号；旧共享缓存授权不能转为本机权限。 */
     assertAssetExecution(input) {
       if (!isDesktopLocalAssetWorkspace(config.clientId, workspaces, input.workspaceId)) throw new Error("DESKTOP_ASSET_WORKSPACE_INVALID");
-      assertLocalAssetExecution(input);
+      assertLocalAssetExecution(input, true);
     },
   } : apiHandlerContext;
   if (desktopLifecycle) desktopOrchAssetLegacyInstanceBackfill = new OrchAssetLegacyInstanceBackfillService(db, orchAssetLaunchSnapshot);
@@ -3670,12 +3691,33 @@ async function main(options?: { apiKeyOverride?: unknown }) {
     if (!onlyWorkspace) runtime.trackWork(async () => { await recovery; }, () => markCurrentClientDaemonStartup("degraded"), "local-event-startup-recovery");
     return recovery;
   };
-  const desktopWorkspaceRecovery = desktopLifecycle && createDesktopWorkspaceStartupRecovery({
+  /** 在 Writer 许可内复查准入；暂停不推进恢复游标，也不标记为存储故障。 */
+  const withWorkspaceRecoveryWrite = (workspaceId: WorkspaceId, stage: string, canStart: () => boolean,
+    write: () => void): Promise<void | "paused"> =>
+    withDatabase(`workspace-recovery:${workspaceId}:${stage}`, () => canStart() ? write() : "paused" as const);
+  /** 资产异常时先恢复普通会话队列；修复后仅补派发此前保留的编排队列。 */
+  const recoverDesktopWorkspaceQueue = (workspaceId: WorkspaceId, canStart: () => boolean, onlyOrchestration = false) =>
+    withWorkspaceRecoveryWrite(workspaceId, "queue", canStart, () => {
+      const scoped = db.forWorkspace(workspaceId);
+      const hasFailure = desktopWorkspaceRecovery?.hasAssetFailure(workspaceId) === true;
+      queueDispatcher.forWorkspace(workspaceId).recoverOnStartup(threadId => {
+        if (hasFailure || onlyOrchestration) {
+          const isOrchestration = isOrchestrationThread(scoped.threads.get(threadId)?.threadSubtype);
+          if (isOrchestration !== onlyOrchestration) return false;
+        }
+        return isDesktopLocalThreadAssetExecution(config.clientId, workspaces, scoped, threadId);
+      });
+    });
+  if (desktopLifecycle) desktopWorkspaceRecovery = createDesktopWorkspaceStartupRecovery({
     workspaces,
     steps: {
-      cards: workspaceId => withDatabase(`workspace-recovery:${workspaceId}:cards`, () => recoverWorkspaceChatStarts(workspaceId)),
-      assets: workspaceId => withDatabase(`workspace-recovery:${workspaceId}:assets`, () => installLocalBuiltinAssets(workspaceId)),
-      prepare: workspaceId => withDatabase(`workspace-recovery:${workspaceId}:prepare`, () => {
+      cards: (workspaceId, _repaired, canStart) => withWorkspaceRecoveryWrite(workspaceId, "cards", canStart, () => recoverWorkspaceChatStarts(workspaceId)),
+      assets: (workspaceId, _repaired, canStart) => withWorkspaceRecoveryWrite(workspaceId, "assets", canStart, () => {
+        // 即使安装失败，更新仍需用原工作区引擎停止已持久化的实例。
+        orchEngine.forWorkspace(workspaceId);
+        installLocalBuiltinAssets(workspaceId, true);
+      }),
+      prepare: (workspaceId, _repaired, canStart) => withWorkspaceRecoveryWrite(workspaceId, "prepare", canStart, () => {
         const preparation = preparePersistedOrchestrationInstances("desktop", workspaceId);
         logClientStep(preparation.failedCount ? "error" : "info", "desktop.orchestration_snapshot_backfill",
           preparation.failedCount ? "fail" : "success", "local orchestration preparation finished", {
@@ -3683,9 +3725,19 @@ async function main(options?: { apiKeyOverride?: unknown }) {
           });
       }),
       events: workspaceId => recoverLocalEvents(workspaceId),
-      queue: workspaceId => withDatabase(`workspace-recovery:${workspaceId}:queue`, () => queueDispatcher.forWorkspace(workspaceId)
-        .recoverOnStartup(threadId => isDesktopLocalThreadAssetExecution(config.clientId, workspaces, db.forWorkspace(workspaceId), threadId))),
-      orchestration: workspaceId => recoverRunningOrchestrations("desktop", workspaceId),
+      queue: (workspaceId, _repaired, canStart) => recoverDesktopWorkspaceQueue(workspaceId, canStart),
+      /** 补录完成后再恢复原来保留的编排与节点消息。 */
+      async orchestration(workspaceId, assetsRepaired, canStart) {
+        if (assetsRepaired && await recoverDesktopWorkspaceQueue(workspaceId, canStart, true) === "paused") return "paused";
+        return recoverRunningOrchestrations("desktop", workspaceId, canStart);
+      },
+    },
+    /** 已回滚的资产故障显式记录，工作区的其他服务仍可用。 */
+    onAssetFailure(workspaceId, requestId, error) {
+      logClientStep("error", "startup.builtin_asset_install", "fail", "local orchestration assets unavailable", {
+        errorCode: "LOCAL_BUILTIN_ASSET_INSTALL_FAILED", requestId, workspaceId, assetId: error.assetId,
+        target: { clientId: config.clientId, workspaceId }, rootCause: toErrorLogValue(error),
+      });
     },
     /** 只记录既有诊断投影，持续失败的工作区保留原恢复步骤。 */
     onDeferred(workspaceId, stage, requestId, error) {

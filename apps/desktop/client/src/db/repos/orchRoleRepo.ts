@@ -12,6 +12,7 @@ import {
   normalizeRoleOutputDefinition,
   normalizeRoleExecutionConfig,
 } from "@codeflowai/shared";
+import { OrchAssetDefinitionError, parseOrchAssetDefinition } from "./orchAssetDefinitionError.js";
 import type { SqliteDb } from "../sqliteTypes.js";
 
 const EMPTY_INPUT = createDefaultRoleInputDefinition();
@@ -57,6 +58,7 @@ export class OrchRoleRepo {
       const normalizedExecutionConfig = normalizeRoleExecutionConfig(input.executionConfig, input.executionConfig?.preferredEngine ?? "codex");
       const normalizedInput = {
         ...input,
+        id,
         builtinGroup: input.builtinGroup === undefined ? existing?.builtinGroup ?? null : input.builtinGroup,
         kind: normalizeOrchAssetDefinitionKind(input.kind ?? existing?.kind),
         inputDefinition: normalizeRoleInputDefinition(input.inputDefinition),
@@ -102,27 +104,29 @@ export class OrchRoleRepo {
 
 /** 角色可选依赖保留原类型；复制不得遗漏任何被错误归一化的引用。 */
 function assertCompleteRoleRow(row: { id: string; workspace_id: string; definition_json: string }): void {
-  const value = JSON.parse(row.definition_json) as RoleDefinition;
+  const value = parseOrchAssetDefinition<RoleDefinition>(row);
   if (!value || typeof value !== "object" || Array.isArray(value)
     || typeof value.name !== "string" || !value.name.trim() || typeof value.systemPrompt !== "string"
-    || (value.id != null && value.id !== row.id) || (value.workspaceId != null && value.workspaceId !== row.workspace_id)) {
-    throw new Error(`角色原始定义身份非法：${row.id}`);
+    // 旧版创建时 JSON 留空，仅兼容这一种历史写入。
+    || (value.id != null && value.id !== "" && value.id !== row.id) || (value.workspaceId != null && value.workspaceId !== row.workspace_id)) {
+    throw new OrchAssetDefinitionError(row.workspace_id, row.id, "角色原始定义身份非法");
   }
   for (const ids of [value.defaultKnowledgeBundleIds, value.defaultSkillIds]) {
     if (ids != null && (!Array.isArray(ids) || ids.some(id => typeof id !== "string" || !id.trim()))) {
-      throw new Error(`角色原始依赖非法：${row.id}`);
+      throw new OrchAssetDefinitionError(row.workspace_id, row.id, "角色原始依赖非法");
     }
   }
   if (value.toolRefs != null && (!Array.isArray(value.toolRefs) || value.toolRefs.some(ref => !ref
     || typeof ref.toolsetId !== "string" || !ref.toolsetId.trim() || typeof ref.toolId !== "string" || !ref.toolId.trim()))) {
-    throw new Error(`角色原始工具依赖非法：${row.id}`);
+    throw new OrchAssetDefinitionError(row.workspace_id, row.id, "角色原始工具依赖非法");
   }
 }
 
+/** 返回数据库主键及工作区；非法 JSON 以资产行身份失败。 */
 function rowToRole(row: any): RoleDefinition {
-  const full = safeParseJson<RoleDefinition | null>(row.definition_json, null);
+  const full = parseOrchAssetDefinition<RoleDefinition | null>(row);
   if (!full || typeof full !== "object") {
-    throw new Error(`角色定义缺少 definition_json：${String(row.id ?? "")}`);
+    throw new OrchAssetDefinitionError(row.workspace_id, row.id, "角色定义缺少 definition_json");
   }
   return {
     ...full,
@@ -136,13 +140,3 @@ function rowToRole(row: any): RoleDefinition {
     updatedAt: Number(row.updated_at ?? full.updatedAt ?? 0),
   };
 }
-
-function safeParseJson<T>(raw: unknown, fallback: T): T {
-  if (typeof raw !== "string" || !raw) return fallback;
-  try {
-    return JSON.parse(raw) as T;
-  } catch {
-    return fallback;
-  }
-}
-

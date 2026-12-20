@@ -1,3 +1,4 @@
+import { WorkspaceBuiltinAssetsUnavailableError } from "../runtime/desktopStartupRecovery.js";
 import crypto from "node:crypto";
 
 import {
@@ -616,7 +617,15 @@ export class ThreadQueueDispatcher {
       });
       return "empty_node";
     }
-    this.requireReadyExecutionContext(threadId);
+    const executionContext = this.requireReadyExecutionContext(threadId);
+    if (persistedThread.threadSubtype === "node" || isRequirementAnalysisQueue || isNodeDiscussionQueue) {
+      try { executionContext.assertOrchestrationAssetsAvailable?.(workspaceId); }
+      catch (error) {
+        if (!(error instanceof WorkspaceBuiltinAssetsUnavailableError) || error.workspaceId !== workspaceId) throw error;
+        // 启动恢复已记录失败并持有重试，暂不领取或修改任何节点消息。
+        return;
+      }
+    }
     const queueState = this.ctx.db.threadQueueStates.getState(threadId);
     const nodeQueueBinding = persistedThread.threadSubtype === "node"
       ? resolveOrchestrationNodeQueueBinding(this.ctx, threadId)

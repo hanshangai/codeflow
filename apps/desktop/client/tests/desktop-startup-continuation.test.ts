@@ -15,6 +15,7 @@ import { resumeThreadDeletions } from "../src/app/handlers/threadHandlers.js";
 import type { ClientConfig } from "../src/config.js";
 import { ScheduledTaskScheduler } from "../src/scheduled-tasks/scheduledTaskScheduler.js";
 import { createDesktopStartupRecovery, createDesktopWorkspaceStartupRecovery } from "../src/runtime/desktopStartupRecovery.js";
+import { DesktopWorkspaceBuiltinAssetError } from "../src/orchestration/desktopBuiltinAssetService.js";
 import { createDesktopLifecycle } from "../src/runtime/desktopLifecycle.js";
 import { CLIENT_DB_SCHEMA_VERSION } from "../src/db/migrateClientDb.js";
 import { logger } from "../src/logger.js";
@@ -167,7 +168,7 @@ test("桌面启动按工作区续跑队列和编排，异常 SHM 恢复后不重
   }
   const calls: string[] = [], failures: unknown[] = [], deferred: string[] = [];
   const jobs: Promise<void>[] = [];
-  let eventsBusy = true, retryAllowed = false;
+  let eventsBusy = true, retryAllowed = true;
   const broken = new Map([["queue", "queue"], ["orchestration", "orchestration"]]);
   /** 故障发生在指定步骤首次读取真实工作区库时。 */
   const step = async (stage: string, workspaceId: string) => {
@@ -184,6 +185,7 @@ test("桌面启动按工作区续跑队列和编排，异常 SHM 恢复后不重
       queue: workspaceId => step("queue", workspaceId), orchestration: workspaceId => step("orchestration", workspaceId),
     },
     onDeferred: (workspaceId, stage) => { deferred.push(`${workspaceId}:${stage}`); },
+    onAssetFailure: () => assert.fail("unexpected asset failure"),
     track: work => { jobs.push(work); }, canRetry: () => retryAllowed, retryMs: 10,
   });
   await recovery.prepare("startup");
@@ -210,7 +212,128 @@ test("桌面启动按工作区续跑队列和编排，异常 SHM 恢复后不重
     [`${id}:prepare`, `${id}:events`, `${id}:queue`, `${id}:orchestration`]);
 });
 
-for (const withSidecarFailure of [false, true]) test(`real current Client holds startup and keeps healthy APIs available (SHM=${withSidecarFailure})`, { timeout: 60_000 }, async t => {
+test("坏资产仅暂停所属工作区的编排，普通队列继续，修复后只接续编排步骤", async t => {
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  const calls: string[] = [];
+  const reported: DesktopWorkspaceBuiltinAssetError[] = [];
+  const jobs: Promise<void>[] = [];
+  const conflict = new DesktopWorkspaceBuiltinAssetError("DESKTOP_BUILTIN_TARGET_CONFLICT", "broken", "role-id", "角色 ID 冲突");
+  let fixed = false;
+  const recovery = createDesktopWorkspaceStartupRecovery({
+    workspaces: new Map([["broken", "broken"], ["healthy", "healthy"]]),
+    steps: {
+      cards: id => { calls.push(`${id}:cards`); },
+      assets: id => { calls.push(`${id}:assets`); if (id === "broken" && !fixed) throw conflict; },
+      prepare: id => { calls.push(`${id}:prepare`); },
+      events: id => { calls.push(`${id}:events`); },
+      queue: id => { calls.push(`${id}:queue`); },
+      orchestration: (id, repaired) => { calls.push(`${id}:orchestration:${repaired}`); },
+    },
+    onDeferred: () => assert.fail("unexpected storage failure"),
+    onAssetFailure: (_id, _requestId, error) => { reported.push(error); },
+    track: job => { jobs.push(job); }, canRetry: () => true, retryMs: 10,
+  });
+  await recovery.prepare("startup-assets");
+  assert.deepEqual(reported, [conflict]);
+  assert.equal(recovery.isDeferred("broken"), false);
+  assert.throws(() => recovery.assertAssetsAvailable("broken"), { code: "WORKSPACE_BUILTIN_ASSETS_UNAVAILABLE", cause: conflict });
+  recovery.assertAssetsAvailable("healthy");
+  recovery.start({ requestId: "startup-assets", signal: controller.signal, fail(error) { assert.fail(String(error)); } });
+  await Promise.all(jobs);
+  assert.deepEqual(calls.filter(call => call.startsWith("broken:")), ["broken:cards", "broken:assets", "broken:events", "broken:queue", "broken:assets"]);
+  assert.ok(calls.includes("healthy:orchestration:false"));
+  fixed = true;
+  for (let attempt = 0; !calls.includes("broken:orchestration:true") && attempt < 100; attempt++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.deepEqual(calls.filter(call => call.startsWith("broken:")).slice(5), ["broken:assets", "broken:prepare", "broken:orchestration:true"]);
+  recovery.assertAssetsAvailable("broken");
+});
+
+test("更新开始后暂停资产恢复，取消更新后从下一步继续", async t => {
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  const calls: string[] = [], jobs: Promise<void>[] = [];
+  const conflict = new DesktopWorkspaceBuiltinAssetError("DESKTOP_BUILTIN_TARGET_CONFLICT", "current", "role-id", "角色 ID 冲突");
+  let paused = false;
+  const recovery = createDesktopWorkspaceStartupRecovery({
+    workspaces: new Map([["current", "current"]]), retryMs: 10,
+    steps: {
+      cards() {}, events() {}, queue() {},
+      assets() {
+        calls.push("assets");
+        if (calls.length === 1) throw conflict;
+        // 模拟取得 Writer 后完成安装时，桌面已开始准备更新。
+        paused = true;
+      },
+      prepare() { calls.push("prepare"); },
+      orchestration() { calls.push("orchestration"); },
+    },
+    onDeferred() { assert.fail("unexpected storage failure"); }, onAssetFailure() {},
+    track: work => { jobs.push(work); }, canRetry: () => !paused,
+  });
+  await recovery.prepare("startup");
+  recovery.start({ requestId: "startup", signal: controller.signal, fail(error) { assert.fail(String(error)); } });
+  await Promise.all(jobs);
+  assert.deepEqual(calls, ["assets", "assets"]);
+  assert.throws(() => recovery.assertAssetsAvailable("current"), { code: "WORKSPACE_BUILTIN_ASSETS_UNAVAILABLE" });
+  paused = false;
+  for (let attempt = 0; !calls.includes("orchestration") && attempt < 100; attempt++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.deepEqual(calls, ["assets", "assets", "prepare", "orchestration"]);
+  recovery.assertAssetsAvailable("current");
+});
+
+test("等待 Writer 时暂停接续，保留原步骤且不标记存储故障", async t => {
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  const jobs: Promise<void>[] = [], calls: string[] = [];
+  let paused = false;
+  let releaseWriter!: () => void;
+  const writer = new Promise<void>(resolve => { releaseWriter = resolve; });
+  const recovery = createDesktopWorkspaceStartupRecovery({
+    workspaces: new Map([["current", "current"]]), retryMs: 10,
+    steps: {
+      cards() {}, assets() {}, prepare() {}, events() {},
+      async queue(_id, _repaired, canStart) {
+        calls.push("waiting");
+        await writer;
+        if (!canStart()) return "paused";
+        calls.push("queue");
+      },
+      orchestration() { calls.push("orchestration"); },
+    },
+    onDeferred() { assert.fail("unexpected storage failure"); },
+    onAssetFailure() { assert.fail("unexpected asset failure"); },
+    track: work => { jobs.push(work); }, canRetry: () => !paused,
+  });
+  await recovery.prepare("startup");
+  recovery.start({ requestId: "startup", signal: controller.signal, fail(error) { assert.fail(String(error)); } });
+  assert.deepEqual(calls, ["waiting"]);
+  paused = true;
+  releaseWriter();
+  await Promise.all(jobs);
+  assert.deepEqual(calls, ["waiting"]);
+  assert.equal(recovery.isDeferred("current"), false);
+  paused = false;
+  for (let attempt = 0; !calls.includes("orchestration") && attempt < 100; attempt++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.deepEqual(calls, ["waiting", "waiting", "queue", "orchestration"]);
+});
+
+test("启动资产阶段保留未知错误和其他工作区错误的失败边界", async () => {
+  const unexpected = [new Error("SQLITE_TRANSACTION_ROLLBACK_FAILED"),
+    new DesktopWorkspaceBuiltinAssetError("DESKTOP_BUILTIN_TARGET_CONFLICT", "other", "role-id", "角色 ID 冲突")];
+  for (const error of unexpected) {
+    const recovery = createDesktopWorkspaceStartupRecovery({
+      workspaces: new Map([["current", "current"]]),
+      steps: { cards() {}, assets() { throw error; }, prepare() {}, events() {}, queue() {}, orchestration() {} },
+      onDeferred() { assert.fail("unexpected storage failure"); }, onAssetFailure() { assert.fail("unexpected isolation"); },
+      track() {}, canRetry: () => true,
+    });
+    await assert.rejects(() => recovery.prepare("startup-assets"), e => e === error);
+  }
+});
+
+for (const fault of ["none", "sidecar", "assets"] as const) test(`real current Client holds startup and keeps healthy APIs available (${fault})`, { timeout: 60_000 }, async t => {
+  const withSidecarFailure = fault === "sidecar";
   const evidence = process.env.CF_CONTINUATION_EVIDENCE_ROOT ?? path.join(os.tmpdir(), "cf-startup-continuation");
   await fs.mkdir(evidence, { recursive: true });
   const root = await fs.mkdtemp(path.join(evidence, "current-client-")), dataDir = path.join(root, "data"), builtin = path.join(root, "builtin");
@@ -221,15 +344,29 @@ for (const withSidecarFailure of [false, true]) test(`real current Client holds 
   const db = openClientDb({ dbPath, localCanonicalEvents: true });
   const workspaceId = `${clientId}:broken`, workspace = path.join(root, "broken");
   const healthyWorkspaceId = `${clientId}:healthy`, healthyWorkspace = path.join(root, "healthy");
+  let persistedInstanceId = "";
   try {
     db.db.prepare("INSERT OR REPLACE INTO meta(key,value) VALUES ('client_id',?), ('built_in_relay_auto_enable_v1','1')").run(clientId);
-    if (withSidecarFailure) {
+    if (fault !== "none") {
       await fs.mkdir(workspace);
       db.workspaces.upsert({ id: workspaceId, path: workspace, title: "broken workspace" });
       db.forWorkspace(workspaceId);
       await fs.mkdir(healthyWorkspace);
       db.workspaces.upsert({ id: healthyWorkspaceId, path: healthyWorkspace, title: "healthy workspace" });
       db.forWorkspace(healthyWorkspaceId);
+      if (fault === "assets") {
+        const scoped = db.forWorkspace(workspaceId);
+        const workflow = scoped.orchWorkflows.upsert({ id: "persisted-flow", workspaceId, name: "Persisted workflow", nodes: [], edges: [], version: 1 });
+        const instance = scoped.orchInstances.create({ workspaceId, workflowId: workflow.id, workflowSnapshot: workflow,
+          intakeSnapshot: { id: "persisted-intake", workspaceId, title: "Persisted task", goal: "Persisted task", taskType: "feature",
+            triggerMode: "manual", workspaceScope: { scopeType: "local_workspace", scopeId: workspaceId } } as never });
+        scoped.orchInstances.updateStatus(instance.id, "running");
+        persistedInstanceId = instance.id;
+        for (const [id, legacyId] of [[workspaceId, "invalid-other-id"], [healthyWorkspaceId, ""]] as const) {
+          db.forWorkspace(id).db.prepare(`INSERT INTO orch_roles (id, workspace_id, name, definition_json, created_at, updated_at)
+            VALUES ('legacy-role', ?, 'Legacy', ?, 1, 1)`).run(id, JSON.stringify({ id: legacyId, workspaceId: id, name: "Legacy", systemPrompt: "legacy" }));
+        }
+      }
     }
   }
   finally { db.close(); }
@@ -271,6 +408,43 @@ for (const withSidecarFailure of [false, true]) test(`real current Client holds 
     await runtime.drain(20_000);
     assert.equal(closed, true);
     assert.equal(exitCode, 0);
+    return;
+  }
+  if (fault === "assets") {
+    assert.deepEqual(await runtime.request({ method: "runtime.startup.continue", body: { continuationId } }), { status: 200, body: { ok: true } });
+    // 在任何会话或编排 API 初始化工作区引擎之前，走一次真实的更新停止。
+    const prepareUpdate = await runtime.request({ method: "runtime.update.prepare" });
+    assert.deepEqual(prepareUpdate, { status: 200, body: { ok: true, hasRunningSessions: true } });
+    const stopForUpdate = await runtime.request({ method: "runtime.update.interrupt" });
+    assert.equal(stopForUpdate.status, 200, JSON.stringify(stopForUpdate.body));
+    assert.equal((await runtime.request({ method: "runtime.update.cancel" })).status, 200);
+    const created = await runtime.request({ method: "threads.create", body: { workspaceId, engine: "codex", title: "ordinary chat" } });
+    assert.equal(created.status, 200, JSON.stringify(created.body));
+    const { threadId } = created.body as { threadId: string };
+    const start = await runtime.request({ method: "orch.chat.action", body: { workspaceId, threadId,
+      action: "start", requestId: "asset-start", workflowId: "team-workflow", goal: "team goal" } });
+    assert.equal(start.status, 503, JSON.stringify(start.body));
+    assert.equal((start.body as { code: string }).code, "WORKSPACE_BUILTIN_ASSETS_UNAVAILABLE");
+    const analysisThread = await runtime.request({ method: "threads.create", body: { workspaceId, engine: "codex", title: "analysis chat", threadSubtype: "requirement-analysis" } });
+    assert.equal(analysisThread.status, 200, JSON.stringify(analysisThread.body));
+    const analysisThreadId = (analysisThread.body as { threadId: string }).threadId;
+    const resume = await runtime.request({ method: "threads.queue.resume", body: { workspaceId, threadId: analysisThreadId } });
+    assert.equal(resume.status, 503, JSON.stringify(resume.body));
+    assert.equal((resume.body as { code: string }).code, "WORKSPACE_BUILTIN_ASSETS_UNAVAILABLE");
+    const healthy = await runtime.request({ method: "orch.workflows.list", body: { workspaceId: healthyWorkspaceId } });
+    assert.equal(healthy.status, 200, JSON.stringify(healthy.body));
+    assert.ok((healthy.body as { workflows: unknown[] }).workflows.length > 0);
+    await runtime.drain(20_000);
+    assert.equal(exitCode, 0);
+    const reopened = openClientDb({ dbPath, localCanonicalEvents: true });
+    try {
+      assert.equal(reopened.forWorkspace(workspaceId).orchInstances.get(persistedInstanceId)?.status, "cancelled");
+      for (const [id, expected] of [[workspaceId, "invalid-other-id"], [healthyWorkspaceId, ""]] as const) {
+        const scoped = reopened.forWorkspace(id);
+        assert.deepEqual(scoped.db.prepare("SELECT json_extract(definition_json, '$.id') AS id FROM orch_roles WHERE id = 'legacy-role'").get(), { id: expected });
+        assert.deepEqual(scoped.db.prepare("SELECT COUNT(*) AS count FROM chat_workflow_tasks").get(), { count: 0 });
+      }
+    } finally { reopened.close(); }
     return;
   }
   assert.deepEqual(runtime.snapshot().startup, { continuationId, admission: "paused" });
