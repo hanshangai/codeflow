@@ -110,11 +110,15 @@ const appModals = inject(APP_MODALS_KEY, null);
 const ws = inject(WS_CLIENT_KEY, null);
 const { ctx } = useApiContext();
 const { visualViewportHeight, visualViewportTop } = useViewport();
-const mobilePageStyle = computed(() => ({
-  top: `${visualViewportTop.value}px`,
-  height: `${visualViewportHeight.value}px`,
-  bottom: "auto",
-}));
+const mobilePageStyle = computed(() => {
+  // 仅键盘实际压缩可视高度时跟随 visualViewport 偏移，避免收起后残留的 offsetTop 把全屏页推离顶部。
+  const keyboardOpen = window.innerHeight - visualViewportHeight.value > 120;
+  return {
+    top: `${keyboardOpen ? visualViewportTop.value : 0}px`,
+    height: `${visualViewportHeight.value}px`,
+    bottom: "auto",
+  };
+});
 // Public pages keep their navigation; every mobile workbench uses the former H5 design.
 const isH5Surface = computed(() => !["landing", "best-practices", "guide", "contact", "upgrade"].includes(ui.mainView));
 
@@ -714,7 +718,7 @@ function confirmDelete(): void {
 </script>
 
 <template>
-  <div class="app-shell" :class="{ 'app-shell--h5': isH5Surface }">
+  <div class="app-shell" :class="{ 'app-shell--h5': isH5Surface, 'app-shell--mobile-page-open': Boolean(ui.currentMobilePage) }">
     <!-- 页面栈覆盖层 -->
     <Transition :name="pageTransition" :css="animatePages">
       <div

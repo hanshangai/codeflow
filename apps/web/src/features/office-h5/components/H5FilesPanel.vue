@@ -60,11 +60,11 @@ const unavailableDescription = computed(() => workspaceId.value
 }
 
 .h5-files__header {
-  min-height: 56px;
+  min-height: calc(56px + var(--safe-top));
   flex: 0 0 auto;
   display: flex;
   align-items: center;
-  padding: 12px 16px 10px;
+  padding: calc(12px + var(--safe-top)) 16px 10px;
   border-bottom: 1px solid color-mix(in srgb, var(--app-divider) 72%, transparent);
   background: color-mix(in srgb, var(--app-bg) 88%, transparent);
   backdrop-filter: blur(22px) saturate(145%);

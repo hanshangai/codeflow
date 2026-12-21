@@ -6,6 +6,7 @@ const panelSource = fs.readFileSync("apps/web/src/features/office-h5/components/
 const explorerPanelSource = fs.readFileSync("apps/web/src/features/explorer/components/explorer-panel.vue", "utf8");
 const explorerSidebarSource = fs.readFileSync("apps/web/src/features/explorer/components/explorer-sidebar.vue", "utf8");
 const layoutSource = fs.readFileSync("apps/web/src/layouts/mobile/mobile-layout.vue", "utf8");
+const mobileCss = fs.readFileSync("apps/web/src/styles/mobile.css", "utf8");
 
 test("H5 files wraps the canonical explorer instead of duplicating file state", () => {
   assert.match(panelSource, /import\("\.\.\/\.\.\/explorer\/components\/explorer-panel\.vue"\)/u);
@@ -23,6 +24,18 @@ test("H5 files header keeps only the title", () => {
   );
   assert.match(header, /<h1>文件<\/h1>/u);
   assert.doesNotMatch(header, /<button|workspaceTitle|CloudServerOutlined|RightOutlined/u);
+});
+
+test("H5 files header reserves the top safe area", () => {
+  assert.match(panelSource, /\.h5-files__header \{[\s\S]*?min-height: calc\(56px \+ var\(--safe-top\)\);[\s\S]*?padding: calc\(12px \+ var\(--safe-top\)\) 16px 10px;/u);
+});
+
+test("mobile bottom tabs never surface above an open full-screen page", () => {
+  assert.match(layoutSource, /'app-shell--mobile-page-open': Boolean\(ui\.currentMobilePage\)/u);
+  assert.match(mobileCss, /\.app-shell--mobile-page-open > \.mobile-tabs \{\s*display: none;\s*\}/u);
+  assert.match(mobileCss, /\.mobile-tabs \{[\s\S]*?margin-top: auto;/u);
+  assert.match(layoutSource, /const keyboardOpen = window\.innerHeight - visualViewportHeight\.value > 120;/u);
+  assert.match(layoutSource, /top: `\$\{keyboardOpen \? visualViewportTop\.value : 0\}px`/u);
 });
 
 test("H5 files keeps stable offline and empty recovery states", () => {
