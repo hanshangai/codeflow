@@ -11,7 +11,6 @@ function createWorkflow(): WorkflowDefinition {
     family: "feature-dev",
     name: "模板测试",
     description: "模板测试",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "analysis", type: "role", roleId: "role-1" as any, label: "需求分析", position: { x: 0, y: 0 } },
     ],

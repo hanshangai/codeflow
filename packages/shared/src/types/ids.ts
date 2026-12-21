@@ -22,7 +22,6 @@ export type AssetGenerationJobId = string;
 export type AssetDraftId = string;
 export type AssetJobEventId = string;
 export type AssetVersionId = string;
-export type KnowledgeBundleId = string;
 export type SkillId = string;
 export type ToolsetId = string;
 export type ToolId = string;

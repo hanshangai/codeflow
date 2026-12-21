@@ -46,7 +46,6 @@ function renderEntry(file: string, context: Record<string, unknown>, banner = fa
 for (const { file, type, variable } of [
   { file: "workflow-sidebar.vue", type: "workflow", variable: "wf" },
   { file: "role-list.vue", type: "role", variable: "role" },
-  { file: "knowledge-bundle-list.vue", type: "knowledge_bundle", variable: "bundle" },
   { file: "skill-list.vue", type: "skill", variable: "skill" },
   { file: "toolset-list.vue", type: "toolset", variable: "toolset" },
 ]) test(`${type} 只读Client原件不显示维护菜单，账号资产保留菜单`, () => {

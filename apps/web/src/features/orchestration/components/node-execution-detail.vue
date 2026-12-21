@@ -2576,10 +2576,6 @@ onBeforeUnmount(() => {
               <span>工作区基目录</span>
               <strong>{{ node?.outputWritePolicy?.baseDir || "默认目录" }}</strong>
             </div>
-            <div class="node-detail__config-card">
-              <span>额外知识库</span>
-              <strong>{{ joinOrDash(node?.knowledgeOverrideBundleIds) }}</strong>
-            </div>
           </div>
 
           <div v-if="node?.inputBindings?.length" class="node-detail__field">

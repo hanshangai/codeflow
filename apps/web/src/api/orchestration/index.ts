@@ -86,11 +86,6 @@ import type {
   OrchSkillsInstallResponseBody,
   OrchSkillsUninstallRequestBody,
   OrchSkillsUninstallResponseBody,
-  OrchKnowledgeBundlesListResponseBody,
-  OrchKnowledgeBundlesUpsertRequestBody,
-  OrchKnowledgeBundlesUpsertResponseBody,
-  OrchKnowledgeBundlesDeleteRequestBody,
-  OrchKnowledgeBundlesDeleteResponseBody,
   OrchProposalsListResponseBody,
   OrchProposalsGetRequestBody,
   OrchProposalsGetResponseBody,
@@ -632,32 +627,6 @@ export function uninstallOrchSkillPackage(ctx: ApiRequestContext, body: OrchSkil
   return requestJson<OrchSkillsUninstallResponseBody>(ctx, {
     method: "POST",
     path: "/api/orch/skills/uninstall",
-    body,
-  });
-}
-
-// ── Knowledge Bundles ───────────────────────────────────────────
-
-/** 执行用途读取 Host 知识包，管理用途保留 Server 修订。 */
-export function listOrchKnowledgeBundles(ctx: ApiRequestContext, workspaceId: WorkspaceId, purpose?: "execution") {
-  return requestJson<OrchKnowledgeBundlesListResponseBody>(ctx, {
-    method: "GET",
-    path: `/api/orch/knowledge-bundles?workspaceId=${encodeURIComponent(String(workspaceId))}${purpose ? "&purpose=execution" : ""}`,
-  });
-}
-
-export function upsertOrchKnowledgeBundle(ctx: ApiRequestContext, body: OrchKnowledgeBundlesUpsertRequestBody) {
-  return requestJson<OrchKnowledgeBundlesUpsertResponseBody>(ctx, {
-    method: "POST",
-    path: "/api/orch/knowledge-bundles/upsert",
-    body,
-  });
-}
-
-export function deleteOrchKnowledgeBundle(ctx: ApiRequestContext, body: OrchKnowledgeBundlesDeleteRequestBody) {
-  return requestJson<OrchKnowledgeBundlesDeleteResponseBody>(ctx, {
-    method: "POST",
-    path: "/api/orch/knowledge-bundles/delete",
     body,
   });
 }

@@ -8,7 +8,6 @@ import {
   createDefaultRoleExecutionConfig,
   createDefaultRoleInputDefinition,
   createDefaultRoleOutputDefinition,
-  type KnowledgeBundleDefinition,
   type RoleDefinition,
   type RoleId,
   type ToolsetDefinition,
@@ -21,7 +20,7 @@ import { OrchAssetAuthorityRuntimeReadService, createClientDbOrchAssetLegacyRunt
 /** 旧注入用例提供同一权威会话，保留跨工作区失败断言。 */
 function fixtureReader(repos: any): any {
   return { withWorkspace: (_workspaceId: WorkspaceId, read: any) => read({ getAsset: (kind: string, id: string) => {
-    const repo = kind === "role" ? repos.orchRoles : kind === "knowledge_bundle" ? repos.orchKnowledgeBundles : repos.orchToolsets;
+    const repo = kind === "role" ? repos.orchRoles : repos.orchToolsets;
     const definition = repo.get(id);
     return definition ? { assetType: kind, assetId: id, definition, source: { authorityMode: "legacy", createdAt: 1, updatedAt: 2 } } : null;
   } }) };
@@ -57,26 +56,7 @@ function createRole(workspaceId: WorkspaceId): RoleDefinition {
     },
     gateCriteria: [{ id: "gate.scope", label: "范围明确", type: "ai", config: "必须说明边界", blocking: true }],
     executionConfig,
-    defaultKnowledgeBundleIds: ["kb.analysis" as any],
     toolRefs: [{ toolsetId: "toolset.analysis" as any, toolId: "tool.lookup" as any, required: true, usageGuidance: "仅在需要查证时调用" }],
-    kind: "custom",
-    createdAt: 1,
-    updatedAt: 2,
-  };
-}
-
-/** 构造含正文和文件引用的角色默认知识库。 */
-function createKnowledgeBundle(workspaceId: WorkspaceId): KnowledgeBundleDefinition {
-  return {
-    id: "kb.analysis" as any,
-    workspaceId,
-    name: "分析知识",
-    scope: "role",
-    description: "角色默认知识",
-    sourceRefs: [
-      { id: "manual", kind: "manual-text", title: "团队约束", inlineBody: "团队约束正文", enabled: true },
-      { id: "file", kind: "workspace-file", title: "规格文档", ref: "docs/spec.md", enabled: true },
-    ],
     kind: "custom",
     createdAt: 1,
     updatedAt: 2,
@@ -107,7 +87,7 @@ function createToolset(workspaceId: WorkspaceId): ToolsetDefinition {
   };
 }
 
-test("resolveChatRoleRuntime injects role prompt, knowledge and real tool registry for ordinary chat", () => {
+test("resolveChatRoleRuntime injects role prompt and real tool registry for ordinary chat", () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "codeflowai-chat-role-"));
   const db = openClientDb({ dbPath: path.join(tempDir, "application.db") });
   try {
@@ -115,13 +95,11 @@ test("resolveChatRoleRuntime injects role prompt, knowledge and real tool regist
     fs.writeFileSync(path.join(tempDir, "docs", "spec.md"), "spec", "utf8");
     const workspaceId = "ws-chat-role" as WorkspaceId;
     const role = createRole(workspaceId);
-    const knowledgeBundle = createKnowledgeBundle(workspaceId);
     const toolset = createToolset(workspaceId);
     const runtime = resolveChatRoleRuntime({
       db, requestId: "chat-role-test",
       assetRuntimeRead: fixtureReader({
         orchRoles: { get: (id: RoleId) => id === role.id ? role : null },
-        orchKnowledgeBundles: { get: (id: string) => id === knowledgeBundle.id ? knowledgeBundle : null },
         orchToolsets: { get: (id: string) => id === toolset.id ? toolset : null },
       }),
       workspaceId,
@@ -142,8 +120,7 @@ test("resolveChatRoleRuntime injects role prompt, knowledge and real tool regist
     assert.match(runtime.developerMessage ?? "", /tool.lookup/);
     assert.doesNotMatch(runtime.developerMessage ?? "", /gpt-should-not-leak/);
     assert.match(runtime.userMessage, /请分析这个需求/);
-    assert.match(runtime.userMessage, /团队约束正文/);
-    assert.match(runtime.userMessage, /docs\/spec\.md/);
+    assert.doesNotMatch(runtime.userMessage, /团队约束正文/);
   } finally {
     db.close();
     fs.rmSync(tempDir, { recursive: true, force: true });
@@ -155,21 +132,20 @@ test("resolveChatRoleRuntime rejects role dependencies outside current workspace
   t.after(() => { db.close(); fs.rmSync(directory, { recursive: true, force: true }); });
   const workspaceId = "ws-chat-role" as WorkspaceId;
   const role = createRole(workspaceId);
-  const knowledgeBundle = createKnowledgeBundle("ws-other" as WorkspaceId);
+  const toolset = { ...createToolset("ws-other" as WorkspaceId), id: role.toolRefs![0]!.toolsetId };
   assert.throws(
     () => resolveChatRoleRuntime({
       db, requestId: "chat-role-mismatch",
       assetRuntimeRead: fixtureReader({
         orchRoles: { get: (id: RoleId) => id === role.id ? role : null },
-        orchKnowledgeBundles: { get: (id: string) => id === knowledgeBundle.id ? knowledgeBundle : null },
-        orchToolsets: { get: () => null },
+        orchToolsets: { get: (id: string) => id === toolset.id ? toolset : null },
       }),
       workspaceId,
       workspacePath: process.cwd(),
       roleId: role.id,
       userMessage: "hello",
     }),
-    /知识库不属于当前工作区/,
+    /工具集不属于当前工作区/,
   );
 });
 
@@ -184,9 +160,8 @@ test("ordinary chat uses one authority session including bound Skills and reject
     trigger: "analyze", instructions: "Use evidence", targetEngines: ["codex"], skillMd: "# Bound Skill\nUse evidence",
     scripts: [{ id: "run", name: "Evidence", description: "Evidence", scriptPath: "scripts/run.mjs", runtime: "node", exposeAsTool: true }],
     files: [{ relPath: "scripts/run.mjs", kind: "script", contentText: "console.log('evidence')", sizeBytes: 0, sha256: "" }] });
-  const knowledge = workspaceDb.orchKnowledgeBundles.upsert({ ...createKnowledgeBundle(workspaceId), sourceRefs: [{ id: "manual", kind: "manual-text", title: "Evidence", inlineBody: "Authoritative knowledge", enabled: true }] });
   const toolset = workspaceDb.orchToolsets.upsert(createToolset(workspaceId));
-  const role = workspaceDb.orchRoles.upsert({ ...createRole(workspaceId), defaultKnowledgeBundleIds: [knowledge.id],
+  const role = workspaceDb.orchRoles.upsert({ ...createRole(workspaceId),
     toolRefs: [{ toolsetId: toolset.id, toolId: toolset.tools[0]!.id }], defaultSkillIds: [skill.id] });
   const legacy = createClientDbOrchAssetLegacyRuntimeReader(workspaceDb, { requireCompleteDefinitions: true });
   let snapshots = 0;
@@ -199,7 +174,7 @@ test("ordinary chat uses one authority session including bound Skills and reject
   assert.ok(result);
   assert.deepEqual(result.skills.map(item => item.id), [skill.id]);
   assert.match(result.developerMessage ?? "", /bound-skill/);
-  assert.match(result.userMessage, /Authoritative knowledge/);
+  assert.doesNotMatch(result.userMessage, /Authoritative knowledge/);
   assert.equal(result.toolRegistry?.tools.length, 2);
   assert.doesNotMatch(result.developerMessage ?? "", /gpt-should-not-leak/);
   assert.equal(snapshots, 1);

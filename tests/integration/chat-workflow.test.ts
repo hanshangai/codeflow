@@ -91,13 +91,13 @@ function harness(t: test.TestContext) {
       nodes: [{ id: "start", type: "start", label: "开始", position: { x: 0, y: 0 } }, { id: "dev", type: "role", roleId: "role-test" as any, label: "开发", position: { x: 0, y: 50 } }, { id: "end", type: "end", label: "结束", position: { x: 0, y: 100 } }],
       edges: [{ id: "edge", sourceNodeId: "start", targetNodeId: "dev", dataMappings: [] }, { id: "edge-end", sourceNodeId: "dev", targetNodeId: "end", dataMappings: [] }],
     } } as any,
-    roles: {}, knowledgeBundles: {}, toolsets: {}, skills: {},
+    roles: {}, toolsets: {}, skills: {},
   };
   asset.roles["role-test"] = { assetId: "role-test", assetType: "role", source: { authorityMode: "legacy", createdAt: 1, updatedAt: 1 }, definition: {
     id: "role-test", workspaceId, name: "开发", description: "开发", responsibility: "实现需求", systemPrompt: "实现需求",
     inputDefinition: { instructions: "{{requirement}}", requiredFields: [] },
     outputDefinition: { instructions: "结果", deliveryMode: "direct", format: "markdown", requiredFields: [] },
-    gateCriteria: [], executionConfig: createDefaultRoleExecutionConfig("codex"), defaultKnowledgeBundleIds: [], toolRefs: [], kind: "custom",
+    gateCriteria: [], executionConfig: createDefaultRoleExecutionConfig("codex"), toolRefs: [], kind: "custom",
   } } as any;
   const sent: unknown[] = [];
   const kicks: string[] = [];

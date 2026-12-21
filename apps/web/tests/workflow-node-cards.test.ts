@@ -22,7 +22,6 @@ function roleNode(overrides: Record<string, unknown> = {}): WorkflowNode {
     roleId: "role-1",
     position: { x: 0, y: 0 },
     inputBindings: [],
-    knowledgeOverrideBundleIds: [],
     outputArtifactMode: null,
     approvalMode: null,
     workItemPolicy: null,

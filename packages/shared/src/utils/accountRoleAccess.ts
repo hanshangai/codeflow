@@ -135,8 +135,8 @@ export function canExportBuiltinSpecRole(input: AccountPermissionInput): boolean
   return resolveAccountAccessScope(input) === "SUPER_ADMIN";
 }
 
-/** 仅超管可导出系统内置知识库。 */
-export function canExportBuiltinSpecKnowledgeBundle(input: AccountPermissionInput): boolean {
+/** 仅超管可导出系统内置 Skill。 */
+export function canExportBuiltinSpecSkill(input: AccountPermissionInput): boolean {
   return resolveAccountAccessScope(input) === "SUPER_ADMIN";
 }
 

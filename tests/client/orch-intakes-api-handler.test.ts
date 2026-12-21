@@ -115,7 +115,6 @@ function createHarness() {
       family: "feature-dev",
       name: `流程 ${id}`,
       description: "删除测试流程",
-      workflowKnowledgeBundleIds: [],
       nodes: [
         { id: "start", type: "start", label: "开始", position: { x: 0, y: 0 } },
         { id: "role", type: "role", roleId: "role-test" as any, label: "执行", position: { x: 0, y: 120 } },
@@ -141,7 +140,6 @@ function createHarness() {
       rationale: "测试删除链路",
       draftWorkflow: workflow,
       draftRoleBindings: [],
-      draftKnowledgeBindings: [],
       warnings: [],
       requiresConfirmation: false,
       confirmedAt: Date.now(),

@@ -320,10 +320,10 @@ function profileNodeFixture(t: test.TestContext, options: { maxRetries?: number;
   const role = db.orchRoles.upsert({ id: "profile-role" as any, workspaceId, name: "Profile role", description: "profile", responsibility: "profile",
     systemPrompt: "Process the task", inputDefinition: { instructions: "{{requirement}}", requiredFields: [] },
     outputDefinition: { instructions: "Return result", deliveryMode: "direct", format: "markdown", resultKey: null, filePathRule: null, requiredFields: [] },
-    gateCriteria: [], executionConfig, defaultKnowledgeBundleIds: [], toolRefs: [], kind: "custom" });
+    gateCriteria: [], executionConfig, toolRefs: [], kind: "custom" });
   const node = { id: "node", label: "Profile", roleId: role.id, type: "role" as const, position: { x: 0, y: 0 }, failPolicy: options.failPolicy };
   const workflow = { id: "profile-workflow" as any, workspaceId, family: "feature-dev" as const, name: "Profile workflow", description: "profile",
-    workflowKnowledgeBundleIds: [], nodes: [node], edges: [], version: 1 };
+    nodes: [node], edges: [], version: 1 };
   const instance = db.orchInstances.create({ workspaceId, workflowId: workflow.id, workflowSnapshot: workflow,
     roleSnapshots: { [role.id]: role }, runtimeConfig: { executionProfileScope: scope, initiatorUserId: "user-a" } as any,
     intakeSnapshot: { id: "profile-intake" as any, workspaceId, triggerMode: "manual", taskType: "feature", title: "Profile", goal: "Profile task",
@@ -331,7 +331,7 @@ function profileNodeFixture(t: test.TestContext, options: { maxRetries?: number;
   db.orchInstances.backfillAssetRuntimeSnapshot(instance.id, { authorityMode: "legacy",
     workflow: { assetType: "workflow", assetId: workflow.id, definition: workflow, source: null },
     roles: { [role.id]: { assetType: "role", assetId: role.id, definition: role, source: { authorityMode: "legacy", createdAt: 1, updatedAt: 1 } } },
-    knowledgeBundles: {}, toolsets: {}, skills: {} });
+    toolsets: {}, skills: {} });
   db.orchInstances.updateStatus(instance.id, "running");
   const sent: SendMessageInput[] = [], events: ConversationEventInput[] = [], stop = new Error("PROFILE_PROVIDER_STOP");
   const engine = new OrchestrationEngine({ db, threads: new ThreadStore(), sessions: {

@@ -1,6 +1,4 @@
 import type {
-  KnowledgeBundleDefinition,
-  KnowledgeBundleId,
   OrchAssetType,
   OrchestrationRuntimeAssetDefinitionByType,
   RoleDefinition,
@@ -23,7 +21,6 @@ import { isDesktopLocalAssetWorkspace } from "./desktopBuiltinAssetService.js";
 type LegacyDefinitionByType = {
   role: RoleDefinition;
   workflow: WorkflowDefinition;
-  knowledge_bundle: KnowledgeBundleDefinition;
   toolset: ToolsetDefinition;
   skill: SkillDefinition;
 };
@@ -100,28 +97,22 @@ export class OrchAssetAuthorityRuntimeReadService {
 
 /** Creates the legacy half of the authority reader from the existing ClientDb ownership boundary. */
 export function createClientDbOrchAssetLegacyRuntimeReader(
-  db: Pick<ClientDb, "orchRoles" | "orchWorkflows" | "orchKnowledgeBundles" | "orchToolsets" | "orchSkills"> & Partial<Pick<ClientDb, "db" | "forWorkspace">>,
+  db: Pick<ClientDb, "orchRoles" | "orchWorkflows" | "orchToolsets" | "orchSkills"> & Partial<Pick<ClientDb, "db" | "forWorkspace">>,
   options?: { requireCompleteDefinitions?: boolean },
 ): LegacyRuntimeReader {
   const strict = options?.requireCompleteDefinitions ? { requireCompleteDefinition: true } : undefined;
   const roles = snapshotLegacyRepo<RoleDefinition, RoleId>(db?.orchRoles, "角色", strict);
   const workflows = snapshotLegacyRepo<WorkflowDefinition, WorkflowId>(db?.orchWorkflows, "团队协作", strict);
-  const knowledgeBundles = snapshotLegacyRepo<KnowledgeBundleDefinition, KnowledgeBundleId>(
-    db?.orchKnowledgeBundles,
-    "知识包",
-    strict,
-  );
   const toolsets = snapshotLegacyRepo<ToolsetDefinition, ToolsetId>(db?.orchToolsets, "工具集", strict);
   const skills = snapshotLegacyRepo<SkillDefinition, SkillId>(db?.orchSkills, "Skill",
     options?.requireCompleteDefinitions ? { requireCompletePackage: true } : undefined);
   /** 产品入口固定可信W；仅手工提供的原应用仓储适配器沿已有边界读取。 */
   const workspaceRepos = (workspaceId: WorkspaceId): SnapshotLegacyRepos => {
-    if (!db.forWorkspace) return { roles, workflows, knowledgeBundles, toolsets, skills };
+    if (!db.forWorkspace) return { roles, workflows, toolsets, skills };
     const view = db.forWorkspace(workspaceId);
     return {
       roles: snapshotLegacyRepo(view.orchRoles, "角色", strict),
       workflows: snapshotLegacyRepo(view.orchWorkflows, "团队协作", strict),
-      knowledgeBundles: snapshotLegacyRepo(view.orchKnowledgeBundles, "知识包", strict),
       toolsets: snapshotLegacyRepo(view.orchToolsets, "工具集", strict),
       skills: snapshotLegacyRepo(view.orchSkills, "Skill", options?.requireCompleteDefinitions ? { requireCompletePackage: true } : undefined),
     };
@@ -163,7 +154,6 @@ type SnapshotLegacyRepo<T, TId extends string> = {
 type SnapshotLegacyRepos = {
   roles: SnapshotLegacyRepo<RoleDefinition, RoleId>;
   workflows: SnapshotLegacyRepo<WorkflowDefinition, WorkflowId>;
-  knowledgeBundles: SnapshotLegacyRepo<KnowledgeBundleDefinition, KnowledgeBundleId>;
   toolsets: SnapshotLegacyRepo<ToolsetDefinition, ToolsetId>;
   skills: SnapshotLegacyRepo<SkillDefinition, SkillId>;
 };
@@ -267,7 +257,6 @@ function listLegacyDefinitions<T extends OrchAssetType>(
   switch (assetType) {
     case "role": return repos.roles.listByWorkspace(workspaceId) as Array<LegacyDefinitionByType[T]>;
     case "workflow": return repos.workflows.listByWorkspace(workspaceId) as Array<LegacyDefinitionByType[T]>;
-    case "knowledge_bundle": return repos.knowledgeBundles.listByWorkspace(workspaceId) as Array<LegacyDefinitionByType[T]>;
     case "toolset": return repos.toolsets.listByWorkspace(workspaceId) as Array<LegacyDefinitionByType[T]>;
     case "skill": return repos.skills.listByWorkspace(workspaceId) as Array<LegacyDefinitionByType[T]>;
     default: throw legacyDataInvalid("legacy 资产类型非法");
@@ -284,7 +273,6 @@ function getLegacyDefinition<T extends OrchAssetType>(
   switch (assetType) {
     case "role": return repos.roles.get(normalizedAssetId as RoleId) as LegacyDefinitionByType[T] | null;
     case "workflow": return repos.workflows.get(normalizedAssetId as WorkflowId) as LegacyDefinitionByType[T] | null;
-    case "knowledge_bundle": return repos.knowledgeBundles.get(normalizedAssetId as KnowledgeBundleId) as LegacyDefinitionByType[T] | null;
     case "toolset": return repos.toolsets.get(normalizedAssetId as ToolsetId) as LegacyDefinitionByType[T] | null;
     case "skill": return repos.skills.get(normalizedAssetId as SkillId) as LegacyDefinitionByType[T] | null;
     default: throw legacyDataInvalid("legacy 资产类型非法");

@@ -9,12 +9,11 @@ test("builtin asset copy entry lives in each asset list instead of a global noti
   assert.doesNotMatch(layoutSource, /内置资产只读，复制后即可修改/u);
   assert.match(layoutSource, /@copy-builtin="copyBuiltinAsset\('workflow', \$event\)"/u);
   assert.match(layoutSource, /@copy-builtin="copyBuiltinAsset\('role', \$event\)"/u);
-  assert.match(layoutSource, /@copy-builtin="copyBuiltinAsset\('knowledge_bundle', \$event\)"/u);
   assert.match(layoutSource, /@copy-builtin="copyBuiltinAsset\('toolset', \$event\)"/u);
   assert.match(layoutSource, /@copy-builtin="copyBuiltinAsset\('skill', \$event\)"/u);
 });
 
-for (const file of ["workflow-sidebar.vue", "role-list.vue", "knowledge-bundle-list.vue", "toolset-list.vue", "skill-list.vue"]) {
+for (const file of ["workflow-sidebar.vue", "role-list.vue", "toolset-list.vue", "skill-list.vue"]) {
   test(`${file} exposes a copy action for builtin assets`, () => {
     const source = read(file);
     assert.match(source, /canCopyBuiltin\?: boolean;/u, file);

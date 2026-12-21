@@ -22,13 +22,13 @@ function createHarness(t: test.TestContext, scope?: NodeExecutionProfileScope, s
   if (sharedWorkspaceId) db.threads.setSharedAcl(threadId, { sharedWorkspaceId: sharedWorkspaceId as any, ownerUserId: "owner", visibility: "participants", participantUserIds: [], updatedAt: 1 });
   const role = { id: "role-derived", workspaceId, name: "开发", description: "开发", responsibility: "实现", systemPrompt: "实现需求",
     inputDefinition: { instructions: "需求", requiredFields: [] }, outputDefinition: { instructions: "结果", deliveryMode: "direct", format: "markdown", requiredFields: [] },
-    gateCriteria: [], executionConfig: createDefaultRoleExecutionConfig("codex"), defaultKnowledgeBundleIds: [], toolRefs: [], kind: "custom" };
+    gateCriteria: [], executionConfig: createDefaultRoleExecutionConfig("codex"), toolRefs: [], kind: "custom" };
   const asset = { authorityMode: "legacy", workflow: { assetType: "workflow", assetId: "wf-derived", source: { authorityMode: "legacy", createdAt: 1, updatedAt: 1 },
     definition: { id: "wf-derived", workspaceId, name: "派生范围团队协作", description: "测试", family: "feature-dev", version: 1,
       nodes: [{ id: "start", type: "start", label: "开始", position: { x: 0, y: 0 } }, { id: "dev", type: "role", roleId: role.id, label: "开发", position: { x: 0, y: 50 } }],
       edges: [{ id: "edge", sourceNodeId: "start", targetNodeId: "dev", dataMappings: [] }] } },
     roles: { [role.id]: { assetType: "role", assetId: role.id, source: { authorityMode: "legacy", createdAt: 1, updatedAt: 1 }, definition: role } },
-    knowledgeBundles: {}, toolsets: {}, skills: {} } as unknown as OrchestrationAssetRuntimeSnapshot;
+    toolsets: {}, skills: {} } as unknown as OrchestrationAssetRuntimeSnapshot;
   const sent: any[] = [];
   const ctx = { db, workspaces: new Map([[workspaceId, directory]]), intakeWorkspaceScope: scope,
     orchAssetLaunchSnapshot: { createFromWorkflowId: () => asset },

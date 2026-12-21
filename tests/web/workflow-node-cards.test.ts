@@ -17,7 +17,6 @@ test("buildConfigNodeCardViewModel summarizes role nodes with stable metrics and
     ],
     outputArtifactMode: "file-set",
     outputResultKey: "implementation-report",
-    knowledgeOverrideBundleIds: ["kb_a" as any, "kb_b" as any],
     approvalMode: "manual",
     failPolicy: "wait-feedback",
     reworkPolicy: {
@@ -31,7 +30,6 @@ test("buildConfigNodeCardViewModel summarizes role nodes with stable metrics and
   assert.equal(card.statusLabel, "角色节点");
   assert.deepEqual(card.metrics.map((item) => `${item.label}:${item.value}`), [
     "输入:2",
-    "知识:2",
     "多文件输出:",
     "人工审核:",
   ]);
@@ -52,7 +50,6 @@ test("buildConfigNodeCardViewModel keeps condition summary compact", () => {
     inputBindings: [],
     outputArtifactMode: null,
     outputResultKey: null,
-    knowledgeOverrideBundleIds: [],
     approvalMode: null,
     failPolicy: null,
     reworkPolicy: null,
@@ -80,7 +77,6 @@ test("buildConfigNodeCardViewModel marks manual condition decisions", () => {
     inputBindings: [],
     outputArtifactMode: null,
     outputResultKey: null,
-    knowledgeOverrideBundleIds: [],
     approvalMode: null,
     failPolicy: null,
     reworkPolicy: null,
@@ -102,7 +98,6 @@ test("buildConfigNodeCardViewModel hides zero-value count metrics", () => {
     inputBindings: [],
     outputArtifactMode: "file",
     outputResultKey: "analysis-report",
-    knowledgeOverrideBundleIds: [],
     approvalMode: "auto",
     failPolicy: null,
     reworkPolicy: null,
@@ -126,7 +121,6 @@ test("buildConfigNodeCardViewModel marks same-session sequential work item nodes
     inputBindings: [],
     outputArtifactMode: "file-set",
     outputResultKey: null,
-    knowledgeOverrideBundleIds: [],
     approvalMode: "auto",
     failPolicy: "wait-feedback",
     workItemPolicy: { mode: "sequential" },

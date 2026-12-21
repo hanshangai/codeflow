@@ -75,7 +75,6 @@ test("backfillLegacyRequirementAnalysisThreads 将旧需求分析会话迁移到
         recommendedWorkflowName: null,
         recommendedWorkflowReason: "等待补充信息后再锁定流程。",
         recommendedRoleIds: [],
-        recommendedKnowledgeBundleIds: [],
         assetGaps: [],
         assumptions: [],
         openQuestions: ["首页模块清单未确认"],

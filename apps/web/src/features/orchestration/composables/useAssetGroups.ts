@@ -139,7 +139,7 @@ export function useAssetGroups(input: { workspaceId: Ref<WorkspaceId>; assetType
 
   /** 只移动本列表可维护资产；Host 原件不得误写 Server 分组，空分组表示未分组。 */
   async function assign(assetId: string, groupId: string | null): Promise<void> {
-    const assetType = input.assetType === "knowledge" ? "knowledge_bundle" : input.assetType;
+    const assetType = input.assetType;
     if (orch.workspaceScopeId === input.workspaceId.value && orch.assetListHostIds[assetType].includes(assetId)) {
       throw new Error("Host 资产只读，请在承载工作区维护原定义");
     }

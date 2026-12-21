@@ -1,6 +1,5 @@
 import type {
   EngineType,
-  KnowledgeBundleId,
   RoleDefinition,
   RoleId,
   TaskIntake,
@@ -49,21 +48,6 @@ export function createProposalFromIntake(
         roleId: node.roleId as RoleId,
         engine: null as EngineType | null,
       })),
-    draftKnowledgeBindings: workflow.nodes
-      .filter((node) => node.type === "role")
-      .map((node) => {
-        const role = node.roleId ? ctx.getRole(node.roleId as RoleId) : null;
-        if (node.roleId && !role) throw new Error(`团队协作节点引用的角色不存在：${node.roleId}`);
-        return {
-          nodeId: node.id,
-          bundleIds: node.knowledgeOverrideBundleIds ?? role?.defaultKnowledgeBundleIds ?? [],
-        };
-      })
-      .filter((item) => item.bundleIds.length > 0)
-      .map((item) => ({
-        nodeId: item.nodeId,
-        bundleIds: item.bundleIds as KnowledgeBundleId[],
-      })),
     warnings,
     requiresConfirmation: intake.constraints?.requireUserConfirmation !== false,
   });
@@ -99,9 +83,6 @@ export function createProposalFromRole(
         engine: null as EngineType | null,
       },
     ],
-    draftKnowledgeBindings: (role.defaultKnowledgeBundleIds?.length ?? 0) > 0
-      ? [{ nodeId: "role", bundleIds: role.defaultKnowledgeBundleIds as KnowledgeBundleId[] }]
-      : [],
     warnings: [],
     requiresConfirmation: intake.constraints?.requireUserConfirmation !== false,
   });

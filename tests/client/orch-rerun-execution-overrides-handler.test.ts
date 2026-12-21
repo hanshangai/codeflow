@@ -58,7 +58,7 @@ function createHarness() {
         const assetRuntimeSnapshot: OrchestrationAssetRuntimeSnapshot = {
           authorityMode: "legacy",
           workflow: { assetType: "workflow", assetId: instance.workflowId, definition: instance.workflowSnapshot, source: null },
-          roles, knowledgeBundles: {}, toolsets: {}, skills: {},
+          roles, toolsets: {}, skills: {},
         };
         return { ...instance, assetRuntimeSnapshot };
       },
@@ -126,7 +126,6 @@ function createInstance(
     },
     gateCriteria: [],
     executionConfig: createDefaultRoleExecutionConfig("codex"),
-    defaultKnowledgeBundleIds: [],
     defaultSkillIds: [],
     toolRefs: [],
     kind: "custom",
@@ -140,7 +139,6 @@ function createInstance(
     family: "feature-dev",
     name: "重跑覆盖测试",
     description: "验证 handler 运行覆盖写入",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "start", type: "start", label: "开始", position: { x: 0, y: 0 } },
       { id: "role", type: "role", roleId, label: "执行", position: { x: 0, y: 80 } },

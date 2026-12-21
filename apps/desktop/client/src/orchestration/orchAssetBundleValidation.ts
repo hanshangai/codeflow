@@ -15,7 +15,7 @@ export function validateBundle(bundle: OrchAssetBundle): void {
 /** 完整图必须保留所有引用，重复身份或残缺 Skill 均在首笔写入前拒绝。 */
 export function assertCompleteOrchAssetBundle(bundle: OrchAssetBundle): void {
   validateBundle(bundle);
-  const groups = [bundle.roles, bundle.knowledgeBundles, bundle.skills ?? [], bundle.toolsets, bundle.workflows];
+  const groups = [bundle.roles, bundle.skills ?? [], bundle.toolsets, bundle.workflows];
   for (const entries of groups) {
     if (!Array.isArray(entries)) throw new Error("资产包列表结构非法");
     const ids = new Set<string>();
@@ -33,11 +33,6 @@ export function assertCompleteOrchAssetBundle(bundle: OrchAssetBundle): void {
       ids.add(tool.id);
     }
   }
-  for (const { knowledgeBundle } of bundle.knowledgeBundles) {
-    if (!knowledgeBundle || !Array.isArray(knowledgeBundle.sourceRefs)
-      || !["workflow", "role", "shared"].includes(knowledgeBundle.scope)) throw new Error("资产包知识定义非法");
-  }
-  const knowledge = new Set(bundle.knowledgeBundles.map(entry => entry.sourceId));
   const skills = new Set((bundle.skills ?? []).map(entry => entry.sourceId));
   const roles = new Set(bundle.roles.map(entry => entry.sourceId));
   const toolsets = new Map(bundle.toolsets.map(entry => [entry.sourceId, entry.toolset]));
@@ -48,7 +43,6 @@ export function assertCompleteOrchAssetBundle(bundle: OrchAssetBundle): void {
     for (const id of ids) if (!known.has(id)) throw new Error(`资产包缺少${label}依赖：${id}`);
   };
   for (const { role } of bundle.roles) {
-    requireReferences(role.defaultKnowledgeBundleIds, knowledge, "知识包");
     requireReferences(role.defaultSkillIds, skills, "Skill");
     for (const ref of role.toolRefs ?? []) {
       const toolset = toolsets.get(ref.toolsetId);
@@ -57,10 +51,8 @@ export function assertCompleteOrchAssetBundle(bundle: OrchAssetBundle): void {
   }
   for (const { workflow } of bundle.workflows) {
     if (!workflow || !Array.isArray(workflow.nodes) || !Array.isArray(workflow.edges)) throw new Error("资产包流程图不完整");
-    requireReferences(workflow.workflowKnowledgeBundleIds, knowledge, "知识包");
     for (const node of workflow.nodes) {
       if (node.roleId && !roles.has(node.roleId)) throw new Error(`资产包缺少角色依赖：${node.roleId}`);
-      requireReferences(node.knowledgeOverrideBundleIds, knowledge, "知识包");
     }
   }
   for (const { skill } of bundle.skills ?? []) assertCompleteSkillPackage(skill);

@@ -27,7 +27,7 @@ function fixture(t: test.TestContext, roleNode = false, sourceThreadId?: string)
   const role = { id: "role", workspaceId, name: "许可角色", description: "", responsibility: "验证", systemPrompt: "验证",
     inputDefinition: { instructions: "验证", requiredFields: [] },
     outputDefinition: { instructions: "", deliveryMode: "direct", format: "markdown", resultKey: "report", filePathRule: null, requiredFields: [] },
-    gateCriteria: [], executionConfig: createDefaultRoleExecutionConfig(), defaultKnowledgeBundleIds: [], toolRefs: [], kind: "custom" };
+    gateCriteria: [], executionConfig: createDefaultRoleExecutionConfig(), toolRefs: [], kind: "custom" };
   const workflow = { id: "flow", workspaceId, family: "feature-dev", name: "短段验证", description: "", version: 1,
     nodes: [{ id: "start", type: "start", label: "开始", position: { x: 0, y: 0 } },
       { id: "next", type: roleNode ? "role" : "end", label: "结束", position: { x: 1, y: 0 }, ...(roleNode ? { roleId: "role" } : {}) }],
@@ -36,7 +36,7 @@ function fixture(t: test.TestContext, roleNode = false, sourceThreadId?: string)
     intakeSnapshot: { id: "intake", workspaceId, triggerMode: "manual", taskType: "feature", title: "许可验证", goal: "许可验证",
       background: null, acceptanceCriteria: null, workbenchItemRefs: null, seedArtifactRefs: null, constraints: null, requester: null, createdAt: 1, updatedAt: 1 },
     assetRuntimeSnapshot: { authorityMode: "legacy", workflow: { assetType: "workflow", assetId: workflow.id, definition: workflow, source: null },
-      roles: roleNode ? { role: { assetType: "role", assetId: "role", definition: role, source: { authorityMode: "legacy", createdAt: 1, updatedAt: 1 } } } : {}, knowledgeBundles: {}, toolsets: {}, skills: {} } as any });
+      roles: roleNode ? { role: { assetType: "role", assetId: "role", definition: role, source: { authorityMode: "legacy", createdAt: 1, updatedAt: 1 } } } : {}, toolsets: {}, skills: {} } as any });
   let permitted = false;
   let tail = Promise.resolve();
   const withLegacyDatabase = <T>(_requestId: string, operation: () => T): Promise<T> => {

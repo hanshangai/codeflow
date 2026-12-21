@@ -141,7 +141,6 @@ function formatImportSuccessMessage(importMode: OrchAssetBundleImportMode, impor
 function countImportedAssets(imported: ImportedAssets): OrchAssetBundleImportCounts {
   return {
     roles: imported.roles.length,
-    knowledgeBundles: imported.knowledgeBundles.length,
     skills: imported.skills.length,
     toolsets: imported.toolsets.length,
     workflows: imported.workflows.length,
@@ -152,7 +151,6 @@ function countImportedAssets(imported: ImportedAssets): OrchAssetBundleImportCou
 function createEmptyCounts(): OrchAssetBundleImportCounts {
   return {
     roles: 0,
-    knowledgeBundles: 0,
     skills: 0,
     toolsets: 0,
     workflows: 0,
@@ -161,10 +159,10 @@ function createEmptyCounts(): OrchAssetBundleImportCounts {
 
 /** 汇总五类资产计数。 */
 function sumImportCounts(counts: OrchAssetBundleImportCounts): number {
-  return counts.roles + counts.knowledgeBundles + counts.skills + counts.toolsets + counts.workflows;
+  return counts.roles + counts.skills + counts.toolsets + counts.workflows;
 }
 
 /** 按规格页展示顺序格式化资产计数。 */
 function formatImportCounts(counts: OrchAssetBundleImportCounts): string {
-  return `${counts.workflows} 个流程、${counts.roles} 个角色、${counts.knowledgeBundles} 个知识库、${counts.toolsets} 个工具、${counts.skills} 个 Skill`;
+  return `${counts.workflows} 个流程、${counts.roles} 个角色、${counts.toolsets} 个工具、${counts.skills} 个 Skill`;
 }

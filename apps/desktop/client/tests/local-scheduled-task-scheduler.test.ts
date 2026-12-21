@@ -532,7 +532,7 @@ function installWorkflow(f: ReturnType<typeof createFixture>): OrchestrationEngi
   const workflowId = "local-workflow" as WorkflowId;
   f.db.orchWorkflows.upsert({ id: workflowId, workspaceId: WORKSPACE, family: "feature-dev", name: "本机流程", description: "local workflow", version: 1,
     nodes: [{ id: "start", type: "start", label: "start", position: { x: 0, y: 0 } }, { id: "end", type: "end", label: "end", position: { x: 100, y: 0 } }],
-    edges: [{ id: "start-end", sourceNodeId: "start", targetNodeId: "end", dataMappings: [] }], workflowKnowledgeBundleIds: [], kind: "custom" });
+    edges: [{ id: "start-end", sourceNodeId: "start", targetNodeId: "end", dataMappings: [] }], kind: "custom" });
   const reader = new OrchAssetAuthorityRuntimeReadService(createClientDbOrchAssetLegacyRuntimeReader(f.db, { requireCompleteDefinitions: true }), {
     listAssets() { throw new Error("LOCAL_WORKFLOW_MUST_NOT_READ_SERVER"); },
     getAsset() { throw new Error("LOCAL_WORKFLOW_MUST_NOT_READ_SERVER"); },

@@ -1294,7 +1294,7 @@ test('冻结资产正文和来源摘要保留，旧执行授权不授予新桌�
   const contentHash = crypto.createHash('sha256').update(canonicalizeOrchAssetJson(definition)).digest('hex');
   const snapshot = { authorityMode: 'server', workflow: { assetType: 'workflow', assetId: 'workflow', definition,
     source: { authorityMode: 'server', metadata: { revision: 1, scopeType: 'user', syncChangeSeq: 7, contentHash, cacheStatus: 'ready' } } },
-    roles: {}, knowledgeBundles: {}, toolsets: {}, skills: {}, executionAuthorization: {
+    roles: {}, toolsets: {}, skills: {}, executionAuthorization: {
       serverOrigin: 'https://example.test', userId: 'old-user', deviceId: 'old-device', clientId, hostBindingId: 'old-host', hostScopeEpoch: 1,
       sharedWorkspaceId: 'shared', runtimeWorkspaceId: 'old-client:one', contextKey: 'context', authorityEpoch: 1, appliedChangeSeq: 7,
       revisionSetHash: 'a'.repeat(64), snapshotHash: 'b'.repeat(64) } };

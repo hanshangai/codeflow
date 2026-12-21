@@ -118,21 +118,19 @@ test("preview assets panel mounts read-only forms and nothing else", () => {
   for (const mounted of [
     "RoleDefinitionForm",
     "WorkflowEditor",
-    "KnowledgeBundleForm",
     "ToolsetForm",
     "SkillForm",
   ]) {
     assert.ok(previewPanel.includes(`<${mounted}`), `预览详情缺少 ${mounted}`);
   }
-  assert.equal(previewPanel.split(':workspace-id="\'\'"').length - 1, 5);
-  assert.equal(previewPanel.split(':preview-readonly="true"').length - 1, 5);
+  assert.equal(previewPanel.split(':workspace-id="\'\'"').length - 1, 4);
+  assert.equal(previewPanel.split(':preview-readonly="true"').length - 1, 4);
 
   // 所有写入口都定义在这些组件内部：不挂载即不存在。
   for (const forbidden of [
     "AssetAssistantPanel",
     "McpManagementPanel",
     "SkillMarketplacePanel",
-    "KnowledgeBundleList",
     "ToolsetList",
     "SkillList",
     "RoleList",
@@ -203,11 +201,6 @@ test("every orchestration asset form supports forced read-only preview", () => {
       file: "role-definition-form.vue",
       // 预览态跳过超管跨工作区工具集查询。
       extra: /props\.previewReadonly === true \|\| formTab\.value !== "tools"/u,
-    },
-    {
-      file: "knowledge-bundle-form.vue",
-      // 预览态不请求工作台文档根目录。
-      extra: /async function loadWorkflowDocsRoot\(\) \{\n\s*\/\/[^\n]*\n\s*if \(props\.previewReadonly === true\) \{/u,
     },
     {
       file: "skill-form.vue",

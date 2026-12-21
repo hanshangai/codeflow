@@ -14,7 +14,7 @@ import {
   type OrchAssetAuthorityRuntimeAsset,
 } from "../src/orchestration/orchAssetAuthorityRuntimeReadService.ts";
 
-test("legacy ClientDb adapter maps all five canonical definitions without presentation timestamps", () => {
+test("legacy ClientDb adapter maps all four canonical definitions without presentation timestamps", () => {
   const definitions = legacyDefinitions();
   const reader = createClientDbOrchAssetLegacyRuntimeReader(legacyDb(definitions) as never);
   const assetTypes = Object.keys(definitions) as OrchAssetType[];
@@ -100,17 +100,6 @@ function legacyDefinitions() {
       createdAt: 10,
       updatedAt: 20,
     },
-    knowledge_bundle: {
-      id: "knowledge_bundle-1",
-      workspaceId: "workspace-1",
-      name: "Docs",
-      scope: "shared",
-      description: "Product docs",
-      sourceRefs: [],
-      kind: "custom",
-      createdAt: 10,
-      updatedAt: 20,
-    },
     toolset: {
       id: "toolset-1",
       workspaceId: "workspace-1",
@@ -151,7 +140,7 @@ function skillFile(): SkillPackageFile {
   };
 }
 
-/** Adapts one definition per canonical type to the five existing ClientDb repository shapes. */
+/** Adapts one definition per canonical type to the four existing ClientDb repository shapes. */
 function legacyDb(definitions: Record<OrchAssetType, { id: string; workspaceId: string }>) {
   const repo = (definition: { id: string; workspaceId: string }) => ({
     listByWorkspace(workspaceId: WorkspaceId) {
@@ -164,7 +153,6 @@ function legacyDb(definitions: Record<OrchAssetType, { id: string; workspaceId: 
   return {
     orchRoles: repo(definitions.role),
     orchWorkflows: repo(definitions.workflow),
-    orchKnowledgeBundles: repo(definitions.knowledge_bundle),
     orchToolsets: repo(definitions.toolset),
     orchSkills: repo(definitions.skill),
   };

@@ -47,7 +47,6 @@ function createHarness(t: test.TestContext) {
       definition: { ...WORKFLOW_SNAPSHOT, workspaceId: WORKSPACE_ID },
     },
     roles: {},
-    knowledgeBundles: {},
     toolsets: {},
     skills: {},
   };

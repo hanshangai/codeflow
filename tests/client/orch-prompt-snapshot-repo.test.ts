@@ -86,7 +86,6 @@ test("OrchPromptSnapshotRepo backfills title fields for older structured prompt 
         family: "feature-dev",
         name: "旧流程",
         description: "",
-        workflowKnowledgeBundleIds: [],
         nodes: [],
         edges: [],
         version: 1,

@@ -26,7 +26,6 @@ function createInstance(): OrchestrationInstance {
     outputDefinition: createDefaultRoleOutputDefinition(),
     gateCriteria: [],
     executionConfig: createDefaultRoleExecutionConfig("codex"),
-    defaultKnowledgeBundleIds: [],
     toolRefs: [],
     kind: "custom" as const,
   };
@@ -36,7 +35,6 @@ function createInstance(): OrchestrationInstance {
     family: "feature-dev" as const,
     name: "冻结团队协作",
     description: "冻结团队协作",
-    workflowKnowledgeBundleIds: [],
     nodes: [{
       id: "implementation",
       type: "role" as const,
@@ -74,7 +72,6 @@ function createInstance(): OrchestrationInstance {
           source: { authorityMode: "legacy", createdAt: 1, updatedAt: 1 },
         },
       },
-      knowledgeBundles: {},
       toolsets: {},
       skills: {},
     },

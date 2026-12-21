@@ -1,5 +1,4 @@
 import type {
-  KnowledgeBundleDefinition,
   OrchAssetGroupType,
   RoleDefinition,
   SkillDefinition,
@@ -9,7 +8,7 @@ import type {
   WorkflowDefinition,
 } from "./orchestration.js";
 
-export const ORCH_ASSET_TYPES = ["role", "workflow", "knowledge_bundle", "toolset", "skill"] as const;
+export const ORCH_ASSET_TYPES = ["role", "workflow", "toolset", "skill"] as const;
 export type OrchAssetType = (typeof ORCH_ASSET_TYPES)[number];
 export type OrchAssetScopeType = "builtin" | "user" | "shared_workspace";
 export type OrchAssetAuthorityMode = "legacy" | "server";
@@ -24,7 +23,6 @@ type StripRuntimeFields<T> = Omit<T, "workspaceId" | "createdAt" | "updatedAt">;
 export type OrchAssetDefinitionByType = {
   role: StripRuntimeFields<RoleDefinition>;
   workflow: StripRuntimeFields<WorkflowDefinition>;
-  knowledge_bundle: StripRuntimeFields<KnowledgeBundleDefinition>;
   toolset: StripRuntimeFields<ToolsetDefinition>;
   skill: Omit<StripRuntimeFields<SkillDefinition>, "skillMd" | "files">;
 };
@@ -120,15 +118,15 @@ export function isOrchAssetType(value: unknown): value is OrchAssetType {
 
 /** Maps the legacy grouping vocabulary into the canonical Server vocabulary. */
 export function orchAssetTypeFromGroupType(value: OrchAssetGroupType): OrchAssetType {
-  return value === "knowledge" ? "knowledge_bundle" : value;
+  return value;
 }
 
 /** Maps a canonical Server type back to the existing grouping component boundary. */
 export function orchAssetGroupTypeFromType(value: OrchAssetType): OrchAssetGroupType {
-  return value === "knowledge_bundle" ? "knowledge" : value;
+  return value;
 }
 
 /** Maps the legacy shared audit type into the canonical Server vocabulary. */
-export function orchAssetTypeFromSharedAudit(value: "agent" | "workflow" | "knowledge_bundle" | "toolset" | "skill"): OrchAssetType {
+export function orchAssetTypeFromSharedAudit(value: "agent" | "workflow" | "toolset" | "skill"): OrchAssetType {
   return value === "agent" ? "role" : value;
 }

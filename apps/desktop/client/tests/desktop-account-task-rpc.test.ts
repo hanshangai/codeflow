@@ -215,7 +215,7 @@ test("desktop 账号任务RPC沿原桌面过滤只返回本机W和真实流程",
   const scoped = f.db.forWorkspace(f.workspaceId);
   scoped.orchWorkflows.upsert({ id: "workflow" as any, workspaceId: f.workspaceId, family: "feature-dev", name: "flow", description: "local", version: 1,
     nodes: [{ id: "start", type: "start", label: "start", position: { x: 0, y: 0 } }, { id: "end", type: "end", label: "end", position: { x: 1, y: 0 } }],
-    edges: [{ id: "link", sourceNodeId: "start", targetNodeId: "end", dataMappings: [] }], kind: "custom", workflowKnowledgeBundleIds: [] });
+    edges: [{ id: "link", sourceNodeId: "start", targetNodeId: "end", dataMappings: [] }], kind: "custom" });
   const workflows = await f.call("orch.workflows.list", { workspaceId: f.workspaceId });
   assert.equal(workflows.status, 200); assert.equal((workflows.body as any).workflows[0].id, "workflow");
   assert.equal((await f.call("orch.workflows.list", { workspaceId: f.other })).status, 400);

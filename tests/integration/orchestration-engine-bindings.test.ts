@@ -1302,7 +1302,6 @@ function createRole(overrides: Partial<RoleDefinition> = {}): RoleDefinition {
         },
       },
     }),
-    defaultKnowledgeBundleIds: [],
     toolRefs: [],
     kind: "custom",
     createdAt: 1,
@@ -1321,7 +1320,6 @@ function createWorkflow(
     family: "feature-dev",
     name: "demo",
     description: "demo",
-    workflowKnowledgeBundleIds: [],
     nodes,
     edges: edges ?? [
       {
@@ -1401,7 +1399,6 @@ function createAssetRuntimeSnapshot(
       source: null,
     },
     roles,
-    knowledgeBundles: {},
     toolsets,
     skills,
   };
@@ -3588,7 +3585,6 @@ test("executeSubThread keeps provider native tools enabled for orchestration rol
     family: "feature-dev",
     name: "执行测试",
     description: "执行测试",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "analysis", type: "role", roleId: role.id, label: "分析", position: { x: 0, y: 0 } },
     ],
@@ -4144,7 +4140,6 @@ test("executeSubThread keeps the turn completed when runtime.submitNodeResult is
     family: "feature-dev",
     name: "执行测试",
     description: "执行测试",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "analysis", type: "role", roleId: role.id, label: "分析", position: { x: 0, y: 0 } },
     ],
@@ -4470,7 +4465,6 @@ test("executeSubThread reuses a Codex thread without requiring frozen capability
     family: "feature-dev",
     name: "执行线程复用测试",
     description: "执行线程复用测试",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "analysis", type: "role", roleId: role.id, label: "分析", position: { x: 0, y: 0 } },
     ],
@@ -4997,7 +4991,6 @@ test("executeSubThread rejects the turn when the model never calls runtime.submi
     family: "feature-dev",
     name: "执行测试",
     description: "执行测试",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "analysis", type: "role", roleId: role.id, label: "分析", position: { x: 0, y: 0 } },
     ],
@@ -5207,7 +5200,6 @@ test("executeSubThread retries once with a runtime.submitNodeResult reminder whe
     family: "feature-dev",
     name: "执行纠偏测试",
     description: "执行纠偏测试",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "implementation", type: "role", roleId: role.id, label: "开发实现", position: { x: 0, y: 0 } },
     ],
@@ -5451,7 +5443,6 @@ test("executeSubThread does not enqueue a synthetic recovery prompt after manual
     family: "feature-dev",
     name: "手动中断不自动补交",
     description: "手动中断不自动补交",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "implementation", type: "role", roleId: role.id, label: "开发实现", position: { x: 0, y: 0 } },
     ],
@@ -5668,7 +5659,6 @@ test("executeSubThread feeds artifact path validation errors back to the model i
     family: "feature-dev",
     name: "路径纠偏测试",
     description: "路径纠偏测试",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "implementation", type: "role", roleId: role.id, label: "开发实现", position: { x: 0, y: 0 } },
     ],
@@ -5955,7 +5945,6 @@ test("executeSubThread serves runtime instance evidence requests before returnin
     family: "feature-dev",
     name: "运行证据测试",
     description: "运行证据测试",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "verification", type: "role", roleId: role.id, label: "测试验证", position: { x: 0, y: 0 } },
     ],
@@ -6260,7 +6249,6 @@ test("buildToolRegistry injects managed background service builtin for writable 
     family: "feature-dev",
     name: "工具边界测试",
     description: "工具边界测试",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "analysis", type: "role", roleId: role.id, label: "需求分析", position: { x: 0, y: 0 } },
     ],
@@ -7457,7 +7445,6 @@ test("validateFinalAnswerSemantics binds acceptance criterion metadata and rejec
     family: "feature-dev",
     name: "验收语义测试",
     description: "验收语义测试",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "analysis", type: "role", roleId: role.id, label: "需求分析", position: { x: 0, y: 0 } },
     ],
@@ -7515,7 +7502,6 @@ test("validateFinalAnswerSemantics rejects rework targets outside the allowed up
     family: "feature-dev",
     name: "返工语义测试",
     description: "返工语义测试",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "analysis", type: "role", roleId: role.id, label: "需求分析", position: { x: 0, y: 0 } },
       { id: "implementation", type: "role", roleId: role.id, label: "开发实现", position: { x: 180, y: 0 } },
@@ -7570,7 +7556,6 @@ test("validateFinalAnswerSemantics requires structured humanInput when nextActio
     family: "feature-dev",
     name: "人工补充语义测试",
     description: "人工补充语义测试",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "analysis", type: "role", roleId: role.id, label: "需求分析", position: { x: 0, y: 0 } },
     ],
@@ -7617,7 +7602,6 @@ test("validateFinalAnswerSemantics rejects UI standalone-only delivery when inte
     family: "feature-dev",
     name: "UI 集成原型模式",
     description: "UI 集成原型模式",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "ui", type: "role", roleId: role.id, label: "原型设计", position: { x: 0, y: 0 } },
     ],
@@ -7664,7 +7648,6 @@ test("collectAffectedReworkNodes keeps completed sibling domains outside a decla
     family: "analysis",
     name: "精确返工影响集",
     description: "精确返工影响集",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "source", type: "role", roleId: role.id, label: "资料扫描", position: { x: 0, y: 0 } },
       { id: "locked-domain", type: "role", roleId: role.id, label: "已锁定领域", position: { x: 180, y: 0 } },
@@ -7798,7 +7781,6 @@ test("collectAffectedReworkNodes keeps parallel siblings locked for undeclared m
     family: "analysis",
     name: "因果返工影响集",
     description: "因果返工影响集",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "source", type: "role", roleId: role.id, label: "资料扫描", position: { x: 0, y: 0 } },
       { id: "locked-domain", type: "role", roleId: role.id, label: "已锁定领域", position: { x: 180, y: 0 } },
@@ -7840,7 +7822,6 @@ test("collectAffectedReworkNodes traverses an active skipped bridge without reop
     family: "analysis",
     name: "跳过原型后的需求评审",
     description: "跳过原型后的需求评审",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "analysis", type: "role", roleId: role.id, label: "需求分析", position: { x: 0, y: 0 } },
       { id: "decision", type: "condition", label: "选择下一步流程节点", position: { x: 180, y: 0 } },
@@ -7899,7 +7880,6 @@ test("resolveAllowedReworkTargets honors an explicit empty policy", () => {
     family: "analysis",
     name: "Owner 无自动返工",
     description: "Owner 无自动返工",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "upstream", type: "role", roleId: role.id, label: "上游", position: { x: 0, y: 0 } },
       { id: "owner", type: "role", roleId: role.id, label: "Owner", reworkPolicy: { allowedTargetNodeIds: [] }, position: { x: 180, y: 0 } },
@@ -8086,7 +8066,6 @@ test("validateFinalAnswerSemantics does not use role text to force integrated UI
     family: "feature-dev",
     name: "非 UI 原型文案",
     description: "非 UI 原型文案",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "solution", type: "role", roleId: role.id, label: "方案说明", position: { x: 0, y: 0 } },
     ],
@@ -8141,7 +8120,6 @@ test("validateFinalAnswerSemantics allows UI delivery to continue when节点结�
     family: "feature-dev",
     name: "UI 集成原型通过",
     description: "UI 集成原型通过",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "ui", type: "role", roleId: role.id, label: "原型设计", position: { x: 0, y: 0 } },
     ],
@@ -8198,7 +8176,6 @@ test("validateFinalAnswerSemantics does not force integrated UI delivery when wo
     family: "feature-dev",
     name: "UI 无集成基线",
     description: "UI 无集成基线",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "ui", type: "role", roleId: role.id, label: "原型设计", position: { x: 0, y: 0 } },
     ],
@@ -8239,7 +8216,6 @@ test("submitFeedback rejects rework approval without improvement feedback", asyn
     family: "feature-dev",
     name: "返工意见必填",
     description: "返工意见必填",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       {
         id: "delivery",
@@ -8331,7 +8307,6 @@ test("submitFeedback rejects retry from manual approval without improvement feed
     family: "feature-dev",
     name: "重跑意见必填",
     description: "重跑意见必填",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "design", type: "role", label: "方案设计", roleId: role.id, position: { x: 0, y: 0 } },
     ],
@@ -8641,7 +8616,6 @@ test("submitFeedback approve applies model-requested rework and really resets th
     family: "feature-dev",
     name: "返工反馈测试",
     description: "返工反馈测试",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "analysis", type: "role", label: "需求分析", roleId: role.id, position: { x: 0, y: 0 } },
       {
@@ -8954,7 +8928,6 @@ test("submitFeedback rework_to_target directly resets the requested upstream bra
     family: "feature-dev",
     name: "人工驳回到指定节点",
     description: "人工驳回到指定节点",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "analysis", type: "role", label: "需求分析", roleId: role.id, position: { x: 0, y: 0 } },
       {
@@ -9236,7 +9209,6 @@ test("rerunFromNode resets selected node and downstream to pending with user-pro
     family: "feature-dev",
     name: "从指定节点重跑",
     description: "从指定节点重跑",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "analysis", type: "role", label: "需求分析", roleId: role.id, position: { x: 0, y: 0 } },
       {
@@ -9553,7 +9525,6 @@ test("rerunFromNode keeps remembered manual condition branch and inactive siblin
     family: "feature-dev",
     name: "重跑保留条件分支",
     description: "重跑保留条件分支",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "prepare", type: "role", label: "准备输入", roleId: role.id, position: { x: 0, y: 0 } },
       { id: "condition", type: "condition", label: "人工决策", conditionDecisionMode: "manual", position: { x: 180, y: 0 } },
@@ -9659,7 +9630,6 @@ test("rerunFromNode does not restore manually skipped downstream nodes", async (
     family: "feature-dev",
     name: "重跑保留手工跳过",
     description: "重跑保留手工跳过",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "prepare", type: "role", label: "准备输入", roleId: role.id, position: { x: 0, y: 60 } },
       { id: "task-a", type: "role", label: "分支A", roleId: role.id, position: { x: 200, y: 0 } },
@@ -9757,7 +9727,6 @@ test("rerunFromNode preserves a running parallel sibling outside the target subg
     family: "feature-dev",
     name: "并行重跑边界",
     description: "并行重跑边界",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "fork", type: "parallel-fork", label: "并行分叉", position: { x: 0, y: 60 } },
       { id: "plan", type: "role", label: "开发计划", roleId: role.id, position: { x: 200, y: 0 } },
@@ -9873,7 +9842,6 @@ test("rerunFromNode archives target and downstream thread ids only when new-thre
     family: "feature-dev",
     name: "重跑会话策略",
     description: "重跑会话策略",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "analysis", type: "role", label: "需求分析", roleId: role.id, position: { x: 0, y: 0 } },
       { id: "implementation", type: "role", label: "开发实现", roleId: role.id, position: { x: 180, y: 0 } },
@@ -9970,7 +9938,6 @@ test("rerunFromNode uses default reason when note is empty and rejects non-role 
     family: "feature-dev",
     name: "从指定节点重跑 - 边界",
     description: "从指定节点重跑 - 边界",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "start", type: "start", label: "START", position: { x: 0, y: 0 } },
       { id: "implementation", type: "role", label: "开发实现", roleId: role.id, position: { x: 180, y: 0 } },
@@ -10087,7 +10054,6 @@ test("collectFeedbackContext ignores audit-only resume feedback after node reset
     family: "feature-dev",
     name: "反馈上下文重置",
     description: "反馈上下文重置",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "analysis", type: "role", label: "测试分析", roleId: role.id, position: { x: 0, y: 0 } },
     ],
@@ -10150,7 +10116,6 @@ test("collectFeedbackContext keeps a pending legacy system_rework record injecta
     family: "feature-dev",
     name: "旧返工反馈兼容",
     description: "旧返工反馈兼容",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "implementation", type: "role", label: "开发实现", roleId: role.id, position: { x: 0, y: 0 } },
     ],
@@ -10213,7 +10178,6 @@ test("collectFeedbackContext exposes the previous review artifact on a model rew
     family: "feature-dev",
     name: "返工后复审上下文",
     description: "返工后复审上下文",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "review", type: "role", label: "综合评审", roleId: role.id, position: { x: 0, y: 0 } },
     ],
@@ -10288,7 +10252,6 @@ test("ensureDiscussionThread creates a read-only node-discussion thread and reus
     family: "feature-dev",
     name: "讨论线程测试",
     description: "讨论线程测试",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "delivery", type: "role", label: "交付整理", roleId: role.id, position: { x: 0, y: 0 } },
     ],
@@ -10435,7 +10398,6 @@ test("submitFeedback rework carries latest human revision note back to the targe
     family: "feature-dev",
     name: "返工带人工修订记录",
     description: "返工带人工修订记录",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "implementation", type: "role", label: "开发实现", roleId: role.id, position: { x: 0, y: 0 } },
       {
@@ -10609,7 +10571,6 @@ test("submitFeedback schedules active run continuation without blocking feedback
     family: "feature-dev",
     name: "反馈后继续执行",
     description: "反馈后继续执行",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "analysis", type: "role", label: "需求分析", roleId: role.id, position: { x: 0, y: 0 } },
       { id: "end", type: "end", label: "结束", position: { x: 180, y: 0 } },
@@ -10757,7 +10718,6 @@ test("submitFeedback resume_with_input starts a ready parallel branch while sibl
     family: "feature-dev",
     name: "并行补充继续",
     description: "并行补充继续",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "fork", type: "parallel-fork", label: "并行分叉", position: { x: 0, y: 60 } },
       { id: "plan", type: "role", label: "开发计划", roleId: role.id, position: { x: 200, y: 0 } },
@@ -10883,7 +10843,6 @@ test("submitFeedback resume_with_input starts a ready parallel branch while sibl
     family: "feature-dev",
     name: "并行等待分支继续",
     description: "并行等待分支继续",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "fork", type: "parallel-fork", label: "并行分叉", position: { x: 0, y: 60 } },
       { id: "plan", type: "role", label: "开发计划", roleId: role.id, position: { x: 200, y: 0 } },
@@ -11014,7 +10973,6 @@ test("submitFeedback parallel continuation completes after the original driver s
     family: "feature-dev",
     name: "并行补充晚完成",
     description: "并行补充晚完成",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "fork", type: "parallel-fork", label: "并行分叉", position: { x: 0, y: 60 } },
       { id: "plan", type: "role", label: "开发计划", roleId: role.id, position: { x: 200, y: 0 } },
@@ -11166,7 +11124,6 @@ test("submitFeedback approve carries human approval feedback into the next role 
     family: "feature-dev",
     name: "审核通过备注下传",
     description: "审核通过备注下传",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "analysis", type: "role", label: "需求分析", roleId: role.id, position: { x: 0, y: 0 } },
       { id: "implementation", type: "role", label: "开发实现", roleId: role.id, position: { x: 180, y: 0 } },
@@ -11302,7 +11259,6 @@ test("executeRoleNode applies maxRetries to ordinary and recovery-coded failures
     family: "feature-dev",
     name: "手动中断等待反馈",
     description: "手动中断等待反馈",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "analysis", type: "role", label: "开发实现", roleId: role.id, position: { x: 0, y: 0 } },
     ],
@@ -11534,7 +11490,6 @@ test("beginNodeAttempt adopts a legacy execution identity into the persistent at
     family: "feature-dev",
     name: "收编旧执行身份",
     description: "收编旧执行身份",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "analysis", type: "role", label: "开发实现", roleId: role.id, position: { x: 0, y: 0 } },
     ],
@@ -11575,7 +11530,6 @@ test("beginNodeAttempt does not link a legacy execution id owned by another node
     family: "feature-dev",
     name: "拒绝跨节点执行血缘",
     description: "拒绝跨节点执行血缘",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "analysis", type: "role", label: "开发实现", roleId: role.id, position: { x: 0, y: 0 } },
     ],
@@ -11779,7 +11733,6 @@ test("cancelNode immediately settles an interrupted active Attempt to waiting-fe
     family: "feature-dev",
     name: "停止节点收敛",
     description: "停止节点收敛",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "analysis", type: "role", label: "开发实现", roleId: role.id, position: { x: 0, y: 0 } },
     ],
@@ -11859,7 +11812,6 @@ test("pause interrupts running role node and requeues it for resume-current-node
     family: "feature-dev",
     name: "暂停中断当前节点",
     description: "暂停中断当前节点",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "analysis", type: "role", label: "开发实现", roleId: role.id, position: { x: 0, y: 0 } },
     ],
@@ -11998,7 +11950,6 @@ test("normalizePersistedInstanceStatuses requeues paused active nodes left by ol
     family: "feature-dev",
     name: "暂停启动收敛",
     description: "暂停启动收敛",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "ui", type: "role", label: "原型设计", roleId: role.id, position: { x: 0, y: 0 } },
     ],
@@ -12119,7 +12070,6 @@ test("submitFeedback resume_with_input recreates a missing active run state befo
     family: "feature-dev",
     name: "反馈后恢复执行态",
     description: "反馈后恢复执行态",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "start", type: "start", label: "开始", position: { x: 0, y: 0 } },
       { id: "analysis", type: "role", label: "开发实现", roleId: role.id, position: { x: 180, y: 0 } },
@@ -12343,7 +12293,6 @@ test("executeRoleNode ignores late final answers after instance cancellation", a
     family: "feature-dev",
     name: "取消后忽略迟到结果",
     description: "取消后忽略迟到结果",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "analysis", type: "role", label: "需求分析", roleId: role.id, position: { x: 0, y: 0 } },
     ],
@@ -12472,7 +12421,6 @@ test("executeRoleNode ignores late execution errors after instance cancellation"
     family: "feature-dev",
     name: "取消后忽略迟到错误",
     description: "取消后忽略迟到错误",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "implementation", type: "role", label: "开发实现", roleId: role.id, position: { x: 0, y: 0 } },
     ],
@@ -12578,7 +12526,6 @@ test("finalizeRoleExecution puts ask_human conclusions into waiting-feedback and
     family: "feature-dev",
     name: "人工补充执行测试",
     description: "人工补充执行测试",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "analysis", type: "role", label: "需求分析", roleId: role.id, position: { x: 0, y: 0 } },
     ],
@@ -12718,7 +12665,6 @@ test("submitFeedback resume_with_input keeps rejected ask artifact as feedback e
     family: "feature-dev",
     name: "Ask 工件回传测试",
     description: "Ask 工件回传测试",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "analysis", type: "role", label: "需求分析", roleId: role.id, position: { x: 0, y: 0 } },
     ],
@@ -12823,7 +12769,6 @@ test("persistOutputArtifact stores consumable output fields in artifact field in
     family: "feature-dev",
     name: "字段输出测试",
     description: "字段输出测试",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "analysis", type: "role", label: "需求分析", roleId: role.id, position: { x: 0, y: 0 } },
     ],
@@ -12927,7 +12872,6 @@ test("finalizeRoleExecution auto-approves file-set outputs when repo methods dep
       family: "feature-dev",
       name: "file-set 收尾测试",
       description: "file-set 收尾测试",
-      workflowKnowledgeBundleIds: [],
       nodes: [
         {
           id: "baseline",
@@ -13143,7 +13087,6 @@ test("auto-approved rework rolls back immediately and stops at the rework round 
     family: "feature-dev",
     name: "自动回退上限测试",
     description: "自动回退上限测试",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "start", type: "start", label: "开始", position: { x: 0, y: 0 } },
       { id: "dev", type: "role", label: "全栈开发", roleId: role.id, position: { x: 120, y: 0 } },
@@ -13344,7 +13287,6 @@ test("recover replays a completed role turn without requiring prompt revision ev
     family: "feature-dev",
     name: "恢复执行测试",
     description: "恢复执行测试",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "start", type: "start", label: "开始", position: { x: 0, y: 0 } },
       { id: "verification", type: "role", roleId: role.id, label: "测试验证", position: { x: 0, y: 120 } },
@@ -14247,7 +14189,6 @@ function createExecutionInterruptedRealtimeHarness(input: {
     family: "feature-dev",
     name: "execution-interrupted-realtime",
     description: "execution-interrupted-realtime",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "ui", type: "role", label: "原型设计", position: { x: 0, y: 0 }, roleId: role.id },
       { id: "end", type: "end", label: "结束", position: { x: 240, y: 0 } },
@@ -14817,7 +14758,6 @@ test("executeConditionNode skips only the unselected branch and preserves shared
     family: "feature-dev",
     name: "condition-join",
     description: "condition-join",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "condition", type: "condition", label: "复杂度判断", position: { x: 0, y: 0 }, conditionExpr: "如果需求复杂则走 Yes，否则走 No。复杂任务返回 Yes。" },
       { id: "yes-node", type: "role", label: "复杂分支", position: { x: 200, y: 0 }, roleId: "role_impl" as any },
@@ -14926,7 +14866,6 @@ test("executeConditionNode preserves unselected direct targets that remain reach
     family: "feature-dev",
     name: "condition-downstream-target",
     description: "condition-downstream-target",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "route", type: "condition", label: "走哪个分支", position: { x: 0, y: 0 } },
       { id: "branch-1", type: "role", label: "分支流程1", position: { x: 200, y: 0 }, roleId: "role_impl" as any },
@@ -15030,7 +14969,6 @@ test("manual condition node waits for branch choice and choose_branch selects a 
     family: "feature-dev",
     name: "manual-condition",
     description: "manual-condition",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "condition", type: "condition", label: "人工决策", position: { x: 0, y: 0 }, conditionDecisionMode: "manual" },
       { id: "yes-node", type: "role", label: "分支 A", position: { x: 200, y: 0 }, roleId: "role_impl" as any },
@@ -15153,7 +15091,6 @@ test("manual condition choose_branch distinguishes unlabeled target branches", a
     family: "feature-dev",
     name: "manual-condition-unlabeled",
     description: "manual-condition-unlabeled",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "condition", type: "condition", label: "人工决策", position: { x: 0, y: 0 }, conditionDecisionMode: "manual" },
       { id: "false-node", type: "role", label: "输出false", position: { x: 200, y: 0 }, roleId: "role_impl" as any },

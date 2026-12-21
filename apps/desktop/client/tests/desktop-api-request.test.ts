@@ -1229,7 +1229,7 @@ test("desktop bridge enforces one matching response and forwards non-control mes
   assert.equal(attempts, 1);
 });
 
-test("desktop assets use the existing five local repositories without cloud control responses", async (t) => {
+test("desktop assets use the existing four local repositories without cloud control responses", async (t) => {
   const f = fixture(t);
   initializeLocalEngineModelCatalog();
   t.after(resetEngineModelCatalogRuntimeForTest);
@@ -1238,7 +1238,6 @@ test("desktop assets use the existing five local repositories without cloud cont
   const cases = [
     ["roles", "role", "roleId", "roles", { name: "角色", systemPrompt: "Local only", executionConfig: createDefaultRoleExecutionConfig("codex") }],
     ["workflows", "workflow", "workflowId", "workflows", { name: "流程", nodes: [], edges: [] }],
-    ["knowledgeBundles", "bundle", "bundleId", "bundles", { name: "知识", scope: "role", sourceRefs: [], content: "Local knowledge" }],
     ["toolsets", "toolset", "toolsetId", "toolsets", { name: "工具", tools: [] }],
     ["skills", "skill", "skillId", "skills", { name: "技能", skillMd: "# Local skill", targetEngines: ["codex"] }],
   ] as const;

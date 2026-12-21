@@ -17,14 +17,12 @@ import * as service from "../src/orchestration/assetBundleService.ts";
 
 const WORKSPACE = "local-copy:workspace" as WorkspaceId;
 
-/** 真实仓储提供完整五类依赖图；测试只清理本次独占目录。 */
+/** 真实仓储提供完整四类依赖图；测试只清理本次独占目录。 */
 function setup(t: test.TestContext) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "codeflowai-personal-copy-"));
   const db = openClientDb({ dbPath: path.join(directory, "client.db") });
   t.after(() => { db.close(); fs.rmSync(directory, { recursive: true, force: true }); });
   db.workspaces.upsert({ id: WORKSPACE, title: "Copy", path: directory });
-  const knowledge = db.orchKnowledgeBundles.upsert({ id: "knowledge-1" as any, workspaceId: WORKSPACE,
-    name: "知识", description: "完整知识", scope: "role", sourceRefs: [], kind: "builtin" });
   const toolset = db.orchToolsets.upsert({ id: "toolset-1" as any, workspaceId: WORKSPACE,
     name: "工具", description: "完整工具", kind: "builtin", tools: [{ id: "tool-1" as any,
       name: "read", description: "read", runtime: "prompt", invocationHint: "read", code: "读取" }] });
@@ -40,18 +38,17 @@ function setup(t: test.TestContext) {
     name: "角色", description: "完整角色", systemPrompt: "执行角色任务", kind: "builtin", builtinGroup: "knowledge",
     inputDefinition: createDefaultRoleInputDefinition(), outputDefinition: createDefaultRoleOutputDefinition(),
     executionConfig: createDefaultRoleExecutionConfig("codex"), gateCriteria: [],
-    defaultKnowledgeBundleIds: [knowledge.id], defaultSkillIds: [skill.id],
+    defaultSkillIds: [skill.id],
     toolRefs: [{ toolsetId: toolset.id, toolId: "tool-1" as any }] });
   const workflow = db.orchWorkflows.upsert({ id: "workflow-1" as any, workspaceId: WORKSPACE,
-    name: "流程", description: "完整流程", kind: "builtin", version: 1, workflowKnowledgeBundleIds: [knowledge.id],
-    nodes: [{ id: "node-1", type: "role", label: "执行", roleId: role.id, position: { x: 0, y: 0 },
-      knowledgeOverrideBundleIds: [knowledge.id] }], edges: [] });
-  return { db, directory, knowledge, toolset, skill, role, workflow };
+    name: "流程", description: "完整流程", kind: "builtin", version: 1,
+    nodes: [{ id: "node-1", type: "role", label: "执行", roleId: role.id, position: { x: 0, y: 0 } }], edges: [] });
+  return { db, directory, toolset, skill, role, workflow };
 }
 
 /** 快照所有资产行和包正文，检测失败或复制时是否修改了原件。 */
 function snapshot(db: ClientDb) {
-  return ["orch_roles", "orch_workflows", "orch_knowledge_bundles", "orch_toolsets", "orch_skills", "orch_skill_files"]
+  return ["orch_roles", "orch_workflows", "orch_toolsets", "orch_skills", "orch_skill_files"]
     .map(table => db.db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all());
 }
 
@@ -65,7 +62,7 @@ function copy(input: { db: ClientDb; directory: string }, assetType: OrchAssetTy
 test("strict apply rejects missing dependencies before any asset write", (t) => {
   const h = setup(t);
   const bundle = service.exportWorkflowDependencyBundle({ db: h.db, workspaceId: WORKSPACE, workflowIds: [h.workflow.id] });
-  bundle.knowledgeBundles = [];
+  bundle.skills = [];
   const before = snapshot(h.db);
   assert.throws(() => service.applyOrchAssetBundle({ db: h.db, workspaceId: WORKSPACE, workspacePath: h.directory,
     bundle, importMode: "copy", strictDependencies: true }), /依赖/);
@@ -76,14 +73,13 @@ test("personal workflow copy creates one independent editable graph and leaves o
   const h = setup(t);
   const originals = snapshot(h.db);
   const result = copy(h, "workflow", h.workflow.id);
-  assert.deepEqual(result.copied, { roles: 1, workflows: 1, knowledgeBundles: 1, toolsets: 1, skills: 1 });
+  assert.deepEqual(result.copied, { roles: 1, workflows: 1, toolsets: 1, skills: 1 });
   assert.equal(result.rootAssetId, result.workflows[0]?.id);
   const [role] = result.roles;
   const [workflow] = result.workflows;
-  const [knowledge] = result.knowledgeBundles;
   const [skill] = result.skills;
   const [toolset] = result.toolsets;
-  for (const [original, duplicate] of [[h.role, role], [h.workflow, workflow], [h.knowledge, knowledge],
+  for (const [original, duplicate] of [[h.role, role], [h.workflow, workflow],
     [h.skill, skill], [h.toolset, toolset]] as const) {
     assert.ok(duplicate);
     assert.notEqual(duplicate.id, original.id);
@@ -91,12 +87,9 @@ test("personal workflow copy creates one independent editable graph and leaves o
     assert.equal(duplicate.name, `${original.name}_复制`);
   }
   assert.equal(role!.builtinGroup, null);
-  assert.deepEqual(role!.defaultKnowledgeBundleIds, [knowledge!.id]);
   assert.deepEqual(role!.defaultSkillIds, [skill!.id]);
   assert.deepEqual(role!.toolRefs, [{ toolsetId: toolset!.id, toolId: "tool-1" }]);
-  assert.deepEqual(workflow!.workflowKnowledgeBundleIds, [knowledge!.id]);
   assert.equal(workflow!.nodes[0]?.roleId, role!.id);
-  assert.deepEqual(workflow!.nodes[0]?.knowledgeOverrideBundleIds, [knowledge!.id]);
   assert.deepEqual(skill!.files, h.skill.files);
   assert.deepEqual(skill!.scripts, h.skill.scripts);
   assert.equal(fs.existsSync(path.join(h.directory, ".codeflowai")), false);
@@ -108,15 +101,14 @@ test("personal workflow copy creates one independent editable graph and leaves o
 });
 
 for (const [assetType, assetId, expectedCounts] of [
-  ["role", "role-1", [1, 0, 1, 1, 1]],
-  ["knowledge_bundle", "knowledge-1", [0, 0, 1, 0, 0]],
-  ["skill", "skill-1", [0, 0, 0, 0, 1]],
-  ["toolset", "toolset-1", [0, 0, 0, 1, 0]],
+  ["role", "role-1", [1, 0, 1, 1]],
+  ["skill", "skill-1", [0, 0, 0, 1]],
+  ["toolset", "toolset-1", [0, 0, 1, 0]],
 ] as const) {
   test(`personal copy accepts ${assetType} roots without unrelated assets`, (t) => {
     const h = setup(t);
     const result = copy(h, assetType, assetId);
-    assert.deepEqual([result.roles.length, result.workflows.length, result.knowledgeBundles.length,
+    assert.deepEqual([result.roles.length, result.workflows.length,
       result.toolsets.length, result.skills.length], expectedCounts);
     assert.notEqual(result.rootAssetId, assetId);
   });
@@ -134,7 +126,7 @@ test("personal copy appends _复制 until existing and same-batch names are free
   assert.deepEqual(next.roles.map(role => role.name), ["角色_复制_复制_复制_复制", "角色_复制_复制_复制_复制_复制"]);
 });
 
-for (const mutation of ["missing-root", "foreign-root", "missing-knowledge", "foreign-role", "missing-skill", "missing-tool"] as const) {
+for (const mutation of ["missing-root", "foreign-root", "foreign-role", "missing-skill", "missing-tool"] as const) {
   test(`personal copy fails atomically for ${mutation}`, (t) => {
     const h = setup(t);
     let rootId: string = h.workflow.id;
@@ -144,7 +136,6 @@ for (const mutation of ["missing-root", "foreign-root", "missing-knowledge", "fo
       rootId = h.db.orchWorkflows.upsert({ ...h.workflow, id: "foreign-workflow" as any,
         workspaceId: "other:workspace" as WorkspaceId }).id;
     }
-    if (mutation === "missing-knowledge") h.db.orchKnowledgeBundles.delete(h.knowledge.id);
     if (mutation === "foreign-role") {
       h.db.workspaces.upsert({ id: "other:workspace" as WorkspaceId, title: "Other", path: h.directory });
       h.db.db.prepare("UPDATE orch_roles SET workspace_id = ? WHERE id = ?").run("other:workspace", h.role.id);
@@ -212,16 +203,13 @@ test("strict copy rejects a duplicated Skill file manifest without hiding the un
 for (const [table, id, mutation] of [
   ["orch_roles", "role-1", "bad-json"],
   ["orch_workflows", "workflow-1", "bad-json"],
-  ["orch_knowledge_bundles", "knowledge-1", "bad-json"],
   ["orch_toolsets", "toolset-1", "bad-json"],
   ["orch_roles", "role-1", "foreign-id"],
   ["orch_workflows", "workflow-1", "foreign-workspace"],
-  ["orch_knowledge_bundles", "knowledge-1", "foreign-id"],
   ["orch_toolsets", "toolset-1", "foreign-workspace"],
   ["orch_skills", "skill-1", "foreign-id"],
   ["orch_roles", "role-1", "invalid-refs"],
   ["orch_workflows", "workflow-1", "missing-nodes"],
-  ["orch_knowledge_bundles", "knowledge-1", "missing-sources"],
   ["orch_toolsets", "toolset-1", "missing-tools"],
 ] as const) {
   test(`strict copy rejects raw ${table} ${mutation} before normalized fallback`, (t) => {
@@ -230,9 +218,8 @@ for (const [table, id, mutation] of [
     const definition = JSON.parse(row.definition_json);
     if (mutation === "foreign-id") definition.id = "foreign-id";
     if (mutation === "foreign-workspace") definition.workspaceId = "other:workspace";
-    if (mutation === "invalid-refs") definition.defaultKnowledgeBundleIds = {};
+    if (mutation === "invalid-refs") definition.defaultSkillIds = {};
     if (mutation === "missing-nodes") delete definition.nodes;
-    if (mutation === "missing-sources") delete definition.sourceRefs;
     if (mutation === "missing-tools") delete definition.tools;
     h.db.db.prepare(`UPDATE ${table} SET definition_json = ? WHERE id = ?`)
       .run(mutation === "bad-json" ? "{broken" : JSON.stringify(definition), id);

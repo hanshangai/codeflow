@@ -25,7 +25,7 @@ import { prepareCodexKeySwitch } from "./handlers/engineKeyHandlers.js";
 import { DesktopBuiltInRelayRequestError, type DesktopCloudAccountOwner } from "../runtime/desktopCloudAccount.js";
 import { isDesktopLocalThreadAssetExecution } from "../orchestration/orchAssetAuthorityRuntimeReadService.js";
 import { getUploadWorkspacePath } from "../fs/fsService.js";
-import { assertCompleteOrchAssetBundle, buildActiveServerDefaultAssetIds, exportKnowledgeBundleDependencyBundle, exportRoleDependencyBundle,
+import { assertCompleteOrchAssetBundle, buildActiveServerDefaultAssetIds, exportRoleDependencyBundle,
   exportSkillDependencyBundle, exportToolsetDependencyBundle, exportWorkflowDependencyBundle } from "../orchestration/assetBundleService.js";
 import { executeLocalQuickPhraseRequest } from "./handlers/localQuickPhraseHandlers.js";
 
@@ -158,9 +158,6 @@ const ALLOWED_FIELDS = {
   "orch.workflows.list": ["workspaceId"],
   "orch.workflows.upsert": ["workspaceId", "workflow"],
   "orch.workflows.delete": ["workspaceId", "workflowId"],
-  "orch.knowledgeBundles.list": ["workspaceId"],
-  "orch.knowledgeBundles.upsert": ["workspaceId", "bundle"],
-  "orch.knowledgeBundles.delete": ["workspaceId", "bundleId"],
   "orch.toolsets.list": ["workspaceId"],
   "orch.toolsets.upsert": ["workspaceId", "toolset"],
   "orch.toolsets.delete": ["workspaceId", "toolsetId"],
@@ -319,7 +316,6 @@ export async function executeDesktopApiRequest(ctx: ApiHandlerContext, request: 
       const args = { db: scopeApiHandlerContext(ctx, workspaceId).db, workspaceId, strictDependencies: true };
       const bundle = Array.isArray(body.workflowIds) && body.workflowIds.length ? exportWorkflowDependencyBundle({ ...args, workflowIds: body.workflowIds as string[] })
         : Array.isArray(body.roleIds) && body.roleIds.length ? exportRoleDependencyBundle({ ...args, roleIds: body.roleIds as string[] })
-        : Array.isArray(body.knowledgeBundleIds) && body.knowledgeBundleIds.length ? exportKnowledgeBundleDependencyBundle({ ...args, knowledgeBundleIds: body.knowledgeBundleIds as string[] })
         : Array.isArray(body.skillIds) && body.skillIds.length ? exportSkillDependencyBundle({ ...args, skillIds: body.skillIds as string[] })
         : exportToolsetDependencyBundle({ ...args, toolsetIds: body.toolsetIds as string[] });
       return { status: 200, body: { ok: true, bundle } };
@@ -346,7 +342,7 @@ export async function executeDesktopApiRequest(ctx: ApiHandlerContext, request: 
         : type === "workflow" ? bundle.workflows.map(entry => ({ sourceId: entry.sourceId, definition: entry.workflow }))
         : type === "skill" ? (bundle.skills ?? []).map(entry => ({ sourceId: entry.sourceId, definition: entry.skill }))
         : type === "toolset" ? bundle.toolsets.map(entry => ({ sourceId: entry.sourceId, definition: entry.toolset }))
-        : bundle.knowledgeBundles.map(entry => ({ sourceId: entry.sourceId, definition: entry.knowledgeBundle }));
+        : [];
       return entries.map(entry => ({
         assetType: type, assetId: `${bundle.bundleId}:${type}:${entry.sourceId}`, revision: bundle.bundleVersion, scopeType: "builtin",
         contentHash: crypto.createHash("sha256").update(JSON.stringify(entry.definition)).digest("hex"),
@@ -587,7 +583,7 @@ function prepareRequestBody(ctx: ApiHandlerContext, request: DesktopApiRequest):
   }
   if (request.method.startsWith("quickPhrases.")) return { ...body };
   if (request.method === "runtime.builtinAssets.list") {
-    if (!["role", "workflow", "knowledge_bundle", "skill", "toolset"].includes(String(body.assetType))) throw new DesktopRequestError(400, "assetType 无效");
+    if (!["role", "workflow", "skill", "toolset"].includes(String(body.assetType))) throw new DesktopRequestError(400, "assetType 无效");
     return { assetType: body.assetType };
   }
   if (request.method === "clientFs.directoryTree") {
@@ -625,7 +621,7 @@ function prepareRequestBody(ctx: ApiHandlerContext, request: DesktopApiRequest):
   if (request.method.startsWith("threads.") || request.method === "turns.interrupt"
     || request.method === "approvals.respond" || request.method === "userInput.respond") return prepareThreadRequestBody(ctx, request.method, body);
   if (request.method.startsWith("orch.")) {
-    const assetMethod = /^orch\.(?:roles|workflows|knowledgeBundles|toolsets|skills|assets|assetGroups)\./u.test(request.method)
+    const assetMethod = /^orch\.(?:roles|workflows|toolsets|skills|assets|assetGroups)\./u.test(request.method)
       && !/^orch\.skills\.(?:install|installStatus|uninstall)$/u.test(request.method);
     if (assetMethod) return prepareAssetRequestBody(ctx, request.method, body);
     return prepareOrchestrationRequestBody(ctx, request.method, body);
@@ -692,9 +688,9 @@ function prepareRequestBody(ctx: ApiHandlerContext, request: DesktopApiRequest):
   return profile;
 }
 
-type LocalAssetCollection = "roles" | "workflows" | "knowledgeBundles" | "toolsets" | "skills";
+type LocalAssetCollection = "roles" | "workflows" | "toolsets" | "skills";
 const ASSET_FIELDS = {
-  roles: ["role", "roleId"], workflows: ["workflow", "workflowId"], knowledgeBundles: ["bundle", "bundleId"],
+  roles: ["role", "roleId"], workflows: ["workflow", "workflowId"],
   toolsets: ["toolset", "toolsetId"], skills: ["skill", "skillId"],
 } as const;
 
@@ -706,7 +702,7 @@ function prepareAssetRequestBody(ctx: ApiHandlerContext, method: DesktopApiReque
   ctx = scopeApiHandlerContext(ctx, workspaceId);
   if (method.startsWith("orch.assetGroups.")) {
     const assetType = assetIdentity(body.assetType, "assetType");
-    if (!["role", "workflow", "knowledge", "skill", "toolset"].includes(assetType)) throw new DesktopRequestError(400, "assetType 无效");
+    if (!["role", "workflow", "skill", "toolset"].includes(assetType)) throw new DesktopRequestError(400, "assetType 无效");
     const result: Record<string, unknown> = { workspaceId, assetType };
     for (const field of ["name", "groupId", "assetId"]) {
       if (body[field] != null) result[field] = field === "groupId" && body[field] === "" ? "" : assetIdentity(body[field], field);
@@ -715,7 +711,7 @@ function prepareAssetRequestBody(ctx: ApiHandlerContext, method: DesktopApiReque
   }
   if (method === "orch.assets.copy") {
     const type = assetIdentity(body.assetType, "assetType");
-    const collection = { role: "roles", workflow: "workflows", knowledge_bundle: "knowledgeBundles", toolset: "toolsets", skill: "skills" }[type] as LocalAssetCollection | undefined;
+    const collection = { role: "roles", workflow: "workflows", toolset: "toolsets", skill: "skills" }[type] as LocalAssetCollection | undefined;
     if (!collection) throw new DesktopRequestError(400, "assetType 无效");
     const assetId = assetIdentity(body.assetId, "assetId");
     const asset = getLocalAsset(ctx, collection, assetId);
@@ -758,7 +754,6 @@ function getLocalAsset(ctx: ApiHandlerContext, collection: LocalAssetCollection,
   switch (collection) {
     case "roles": return ctx.db.orchRoles.get(id as any);
     case "workflows": return ctx.db.orchWorkflows.get(id as any);
-    case "knowledgeBundles": return ctx.db.orchKnowledgeBundles.get(id as any);
     case "toolsets": return ctx.db.orchToolsets.get(id as any);
     case "skills": return ctx.db.orchSkills.get(id as any);
   }
@@ -781,7 +776,6 @@ function assertAssetReferences(ctx: ApiHandlerContext, workspaceId: WorkspaceId,
     ids.forEach(id => requireReference(type, id));
   };
   if (collection === "roles") {
-    requireReferences("knowledgeBundles", definition.defaultKnowledgeBundleIds);
     requireReferences("skills", definition.defaultSkillIds);
     if (definition.toolRefs != null && !Array.isArray(definition.toolRefs)) throw new DesktopRequestError(400, "toolRefs 必须为数组");
     for (const raw of definition.toolRefs as unknown[] ?? []) {
@@ -793,12 +787,10 @@ function assertAssetReferences(ctx: ApiHandlerContext, workspaceId: WorkspaceId,
     }
   }
   if (collection === "workflows") {
-    requireReferences("knowledgeBundles", definition.workflowKnowledgeBundleIds);
     if (!Array.isArray(definition.nodes)) throw new DesktopRequestError(400, "流程 nodes 必须为数组");
     for (const raw of definition.nodes) {
       if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new DesktopRequestError(400, "流程节点必须为对象");
       if (raw.roleId != null) requireReference("roles", raw.roleId);
-      requireReferences("knowledgeBundles", raw.knowledgeOverrideBundleIds);
     }
   }
 }
@@ -808,8 +800,6 @@ function assertAssetNotReferenced(ctx: ApiHandlerContext, workspaceId: Workspace
   const roles = ctx.db.orchRoles.listByWorkspace(workspaceId);
   const workflows = ctx.db.orchWorkflows.listByWorkspace(workspaceId);
   const referenced = collection === "roles" ? workflows.some(workflow => workflow.nodes.some(node => node.roleId === id))
-    : collection === "knowledgeBundles" ? roles.some(role => role.defaultKnowledgeBundleIds?.includes(id as any))
-      || workflows.some(workflow => workflow.workflowKnowledgeBundleIds?.includes(id as any) || workflow.nodes.some(node => node.knowledgeOverrideBundleIds?.includes(id as any)))
     : collection === "skills" ? roles.some(role => role.defaultSkillIds?.includes(id as any))
     : collection === "toolsets" ? roles.some(role => role.toolRefs?.some(ref => ref.toolsetId === id
       && (!replacement || !Array.isArray(replacement.tools) || !replacement.tools.some(tool => tool?.id === ref.toolId))))
@@ -980,7 +970,7 @@ function prepareOrchestrationRequestBody(ctx: ApiHandlerContext, method: Desktop
   const actorUserId = `local:${ctx.clientId}`;
   const result: Record<string, unknown> = { ...body, workspaceId };
   if (method === "orch.assetBundles.export") {
-    const selections = { roles: "roleIds", workflows: "workflowIds", knowledgeBundles: "knowledgeBundleIds", toolsets: "toolsetIds", skills: "skillIds" } as const;
+    const selections = { roles: "roleIds", workflows: "workflowIds", toolsets: "toolsetIds", skills: "skillIds" } as const;
     const visited = new Set<string>();
     /** 导出前校验完整引用闭包，拒绝缺失或跨工作区依赖。 */
     const validateExportAsset = (collection: LocalAssetCollection, id: string): void => {
@@ -1010,7 +1000,6 @@ function prepareOrchestrationRequestBody(ctx: ApiHandlerContext, method: Desktop
     const definitions = [
       ...(Array.isArray(bundle.roles) ? bundle.roles.map(entry => entry.role) : []),
       ...(Array.isArray(bundle.workflows) ? bundle.workflows.map(entry => entry.workflow) : []),
-      ...(Array.isArray(bundle.knowledgeBundles) ? bundle.knowledgeBundles.map(entry => entry.knowledgeBundle) : []),
       ...(Array.isArray(bundle.toolsets) ? bundle.toolsets.map(entry => entry.toolset) : []),
       ...(Array.isArray(bundle.skills) ? bundle.skills.map(entry => entry.skill) : []),
     ];

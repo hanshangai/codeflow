@@ -1953,7 +1953,7 @@ const WORKSPACE_USER_DATA_TABLES = new Set([
   'orch_node_work_item_boards', 'orch_node_work_items', 'orch_node_work_item_events', 'orch_asset_drafts',
   'orch_asset_generation_jobs', 'orch_asset_job_events',
 ]);
-const WORKSPACE_ASSET_DEFINITION_TABLES = ['orch_roles', 'orch_workflows', 'orch_knowledge_bundles', 'orch_skills', 'orch_toolsets'];
+const WORKSPACE_ASSET_DEFINITION_TABLES = ['orch_roles', 'orch_workflows', 'orch_skills', 'orch_toolsets'];
 
 /** 默认工作区有用户业务或已提交事件时保护目标；系统内置资产和空分库仍允许迁移。 */
 function hasDefaultWorkspaceData(input: Input): boolean {

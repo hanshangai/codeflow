@@ -133,7 +133,7 @@ test("logging out of the cloud account keeps the local desktop workspace selecti
 
 test("desktop asset requests keep local ownership and omit only Server revision metadata", () => {
   for (const [path, collection, field] of [["roles", "roles", "role"], ["workflows", "workflows", "workflow"],
-    ["knowledge-bundles", "knowledgeBundles", "bundle"], ["toolsets", "toolsets", "toolset"], ["skills", "skills", "skill"]]) {
+    ["toolsets", "toolsets", "toolset"], ["skills", "skills", "skill"]]) {
     assert.deepEqual(resolveDesktopApiRequest({ method: "GET", path: `/api/orch/${path}?workspaceId=local-data%3Aws` }, "local-data"),
       { method: `orch.${collection}.list`, body: { workspaceId: "local-data:ws" } });
     assert.deepEqual(resolveDesktopApiRequest({ method: "POST", path: `/api/orch/${path}/upsert`, body: { workspaceId: "local-data:ws", [field!]: { id: "asset" }, clientRequestId: "web-request", expectedRevision: 2 } }, "local-data"),

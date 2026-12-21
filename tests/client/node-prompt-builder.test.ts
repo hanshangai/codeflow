@@ -45,7 +45,6 @@ function createRole(): RoleDefinition {
     },
     gateCriteria: [],
     executionConfig: createDefaultRoleExecutionConfig("claude"),
-    defaultKnowledgeBundleIds: [],
     toolRefs: [],
     kind: "custom",
     createdAt: 1,

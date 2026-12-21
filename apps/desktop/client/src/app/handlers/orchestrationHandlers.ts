@@ -16,8 +16,6 @@ import type {
   FeedbackAction,
   InstanceAssignmentSnapshot,
   IntakeId,
-  KnowledgeBundleDefinition,
-  KnowledgeBundleId,
   ListStatusCount,
   NodeExecutionEnvelope,
   NodePromptSnapshot,
@@ -171,9 +169,8 @@ function resolveAssetGroupInput(ctx: ApiHandlerContext, req: ApiRequestMessage):
 function findGroupedAsset(ctx: ApiHandlerContext, workspaceId: WorkspaceId, assetType: OrchAssetGroupType, assetId: string): { workspaceId: WorkspaceId; kind?: string | null } | null {
   const asset = assetType === "workflow" ? ctx.db.orchWorkflows.get(assetId as WorkflowId)
     : assetType === "role" ? ctx.db.orchRoles.get(assetId as RoleId)
-      : assetType === "knowledge" ? ctx.db.orchKnowledgeBundles.get(assetId as KnowledgeBundleId)
-        : assetType === "skill" ? ctx.db.orchSkills.get(assetId as SkillId)
-          : ctx.db.orchToolsets.get(assetId as ToolsetId);
+      : assetType === "skill" ? ctx.db.orchSkills.get(assetId as SkillId)
+        : ctx.db.orchToolsets.get(assetId as ToolsetId);
   return asset && asset.workspaceId === workspaceId ? asset : null;
 }
 
@@ -193,7 +190,6 @@ import {
   applyOrchAssetBundle,
   copyPersonalOrchAsset,
   buildActiveServerDefaultAssetIds,
-  exportKnowledgeBundleDependencyBundle,
   exportRoleDependencyBundle,
   exportSkillDependencyBundle,
   exportToolsetDependencyBundle,
@@ -818,7 +814,7 @@ export function handleOrchAssetsCopy(ctx: ApiHandlerContext, req: ApiRequestMess
   const workspacePath = ctx.workspaces.get(workspaceId);
   const assetId = str(req, "assetId");
   const assetType = str(req, "assetType");
-  if (!assetId || !["role", "workflow", "knowledge_bundle", "toolset", "skill"].includes(assetType)) return badParam(ctx, req, "assetType/assetId");
+  if (!assetId || !["role", "workflow", "toolset", "skill"].includes(assetType)) return badParam(ctx, req, "assetType/assetId");
   if (!workspacePath) return notFoundWs(ctx, req, workspaceId);
   const imported = copyPersonalOrchAsset({ db: ctx.db, workspaceId, workspacePath, assetId, assetType: assetType as import("@codeflowai/shared").OrchAssetType });
   ok(ctx, req, { imported });
@@ -830,12 +826,11 @@ export function handleOrchAssetBundlesExport(ctx: ApiHandlerContext, req: ApiReq
   if (!ctx.workspaces.has(workspaceId)) return notFoundWs(ctx, req, workspaceId);
   const workflowIds = normalizeStringArray((req.body as any)?.workflowIds) ?? [];
   const roleIds = normalizeStringArray((req.body as any)?.roleIds) ?? [];
-  const knowledgeBundleIds = normalizeStringArray((req.body as any)?.knowledgeBundleIds) ?? [];
   const skillIds = normalizeStringArray((req.body as any)?.skillIds) ?? [];
   const toolsetIds = normalizeStringArray((req.body as any)?.toolsetIds) ?? [];
-  const selectedKindCount = [workflowIds, roleIds, knowledgeBundleIds, skillIds, toolsetIds].filter((ids) => ids.length > 0).length;
+  const selectedKindCount = [workflowIds, roleIds, skillIds, toolsetIds].filter((ids) => ids.length > 0).length;
   if (selectedKindCount !== 1) {
-    return badParam(ctx, req, "workflowIds/roleIds/knowledgeBundleIds/skillIds/toolsetIds");
+    return badParam(ctx, req, "workflowIds/roleIds/skillIds/toolsetIds");
   }
   try {
     const bundle = workflowIds.length
@@ -850,13 +845,7 @@ export function handleOrchAssetBundlesExport(ctx: ApiHandlerContext, req: ApiReq
           workspaceId,
           roleIds,
         })
-        : knowledgeBundleIds.length
-          ? exportKnowledgeBundleDependencyBundle({
-            db: ctx.db,
-            workspaceId,
-            knowledgeBundleIds,
-          })
-          : skillIds.length
+        : skillIds.length
             ? exportSkillDependencyBundle({
               db: ctx.db,
               workspaceId,
@@ -1261,7 +1250,7 @@ export function handleOrchWorkflowExecutionDefaultsDelete(ctx: ApiHandlerContext
   ok(ctx, req, {});
 }
 
-// ── Proposals ────────────────────────────────────────────────────
+// ── Toolsets / Skills ────────────────────────────────────────────
 
 export function handleOrchToolsetsList(ctx: ApiHandlerContext, req: ApiRequestMessage): void {
   const workspaceId = str(req, "workspaceId") as WorkspaceId;
@@ -1406,72 +1395,6 @@ export async function handleOrchSkillsUninstall(ctx: ApiHandlerContext, req: Api
     results,
     status: getSkillPackageInstallStatus(resolved.workspacePath, resolved.skill),
   });
-}
-
-export function handleOrchKnowledgeBundlesList(ctx: ApiHandlerContext, req: ApiRequestMessage): void {
-  const workspaceId = str(req, "workspaceId") as WorkspaceId;
-  if (!workspaceId) return badParam(ctx, req, "workspaceId");
-  if (!ctx.workspaces.has(workspaceId)) return notFoundWs(ctx, req, workspaceId);
-  const bundles = ctx.db.orchKnowledgeBundles.listByWorkspace(workspaceId);
-  ok(ctx, req, { bundles });
-}
-
-/** 新增或更新知识库，并阻止未授权覆盖内置知识库。 */
-export function handleOrchKnowledgeBundlesUpsert(ctx: ApiHandlerContext, req: ApiRequestMessage): void {
-  const workspaceId = str(req, "workspaceId") as WorkspaceId;
-  if (!workspaceId) return badParam(ctx, req, "workspaceId");
-  if (!ctx.workspaces.has(workspaceId)) return notFoundWs(ctx, req, workspaceId);
-
-  const bundleInput = (req.body as any)?.bundle;
-  if (!bundleInput || typeof bundleInput !== "object") return badParam(ctx, req, "bundle");
-  const existing = bundleInput.id ? ctx.db.orchKnowledgeBundles.get(bundleInput.id as KnowledgeBundleId) : null;
-  if (existing && existing.workspaceId !== workspaceId) {
-    ctx.send({ t: "api.res", id: req.id, status: 403, body: { ok: false, message: "无权修改其他工作区的知识库" } });
-    return;
-  }
-  if (rejectBuiltinAssetUpsert(ctx, req, existing, bundleInput.kind, "内置知识库")) return;
-
-  const bundle = ctx.db.orchKnowledgeBundles.upsert({
-    ...bundleInput,
-    workspaceId,
-  } as Omit<KnowledgeBundleDefinition, "createdAt" | "updatedAt">);
-  ok(ctx, req, { bundle });
-}
-
-export async function handleOrchKnowledgeBundlesDelete(ctx: ApiHandlerContext, req: ApiRequestMessage): Promise<void> {
-  const workspaceId = str(req, "workspaceId") as WorkspaceId;
-  const bundleId = str(req, "bundleId") as KnowledgeBundleId;
-  if (!workspaceId || !bundleId) return badParam(ctx, req, "workspaceId/bundleId");
-  if (!ctx.workspaces.has(workspaceId)) return notFoundWs(ctx, req, workspaceId);
-
-  const existing = await withAssetDraftDatabase(ctx, req.id, () => ctx.db.orchKnowledgeBundles.get(bundleId));
-  if (existing && existing.workspaceId !== workspaceId) {
-    ctx.send({ t: "api.res", id: req.id, status: 403, body: { ok: false, message: "无权删除其他工作区的知识库" } });
-    return;
-  }
-  // 内置资产通常不可删；Server 内置包中已不存在的孤儿内置知识库允许删除，用于清理历史残留。
-  if (existing?.kind === "builtin" && !(await isOrphanBuiltinKnowledgeBundle(ctx, workspaceId, bundleId))) {
-    rejectBuiltinAssetDelete(ctx, req, existing, "内置知识库");
-    return;
-  }
-
-  await withAssetDraftDatabase(ctx, req.id, () => ctx.db.db.transaction(() => {
-    ctx.db.orchKnowledgeBundles.delete(bundleId);
-    ctx.db.orchAssetGroups.deleteAssignment(workspaceId, "knowledge", bundleId);
-  })());
-  ok(ctx, req, {});
-}
-
-/** 判断内置知识库是否已不在 Server 内置资产包中（孤儿），孤儿允许删除。 */
-async function isOrphanBuiltinKnowledgeBundle(
-  ctx: Pick<ApiHandlerContext, "loadServerDefaultBundles" | "db" | "withDatabase">,
-  workspaceId: WorkspaceId,
-  bundleId: string,
-): Promise<boolean> {
-  if (!ctx.loadServerDefaultBundles) throw new Error("本地内置资产包读取服务未装配");
-  const bundles = [...(await ctx.loadServerDefaultBundles())];
-  const activeIds = await withAssetDraftDatabase(ctx, `builtin-knowledge:${bundleId}`, () => buildActiveServerDefaultAssetIds({ db: ctx.db, workspaceId, bundles }));
-  return !activeIds.knowledgeBundles.has(String(bundleId));
 }
 
 // ── Proposals ────────────────────────────────────────────────────
@@ -5464,7 +5387,7 @@ function normalizeSkillPackageTargets(raw: unknown, skill: SkillDefinition): Ski
 function rejectBuiltinAssetDelete(
   ctx: ApiHandlerContext,
   req: ApiRequestMessage,
-  asset: Pick<RoleDefinition | WorkflowDefinition | ToolsetDefinition | KnowledgeBundleDefinition | SkillDefinition, "kind"> | null | undefined,
+  asset: { kind?: string | null } | null | undefined,
   label: string,
 ): boolean {
   if (asset?.kind !== "builtin") return false;
@@ -5476,7 +5399,7 @@ function rejectBuiltinAssetDelete(
 function rejectBuiltinAssetUpsert(
   ctx: ApiHandlerContext,
   req: ApiRequestMessage,
-  asset: Pick<RoleDefinition | WorkflowDefinition | ToolsetDefinition | KnowledgeBundleDefinition | SkillDefinition, "kind"> | null | undefined,
+  asset: { kind?: string | null } | null | undefined,
   incomingKind: unknown,
   label: string,
 ): boolean {

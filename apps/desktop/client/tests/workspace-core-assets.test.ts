@@ -27,14 +27,13 @@ function fixture(t: test.TestContext) {
   return { db, dbPath, workspaces, resources, ids: [...workspaces.keys()] };
 }
 
-/** 保留角色和知识依赖的真实内置包，覆盖清理与版本更新。 */
+/** 保留角色依赖的真实内置包，覆盖清理与版本更新。 */
 function bundle(version = 1): OrchAssetBundle {
   return { schemaVersion: "orch-asset-bundle/v1", bundleId: "workspace-core", bundleVersion: version,
     title: "工作区内置", generatedAt: 1, source: { kind: "server-default" }, skills: [], toolsets: [], workflows: [],
-    knowledgeBundles: [{ sourceId: "knowledge", knowledgeBundle: { name: `知识${version}`, scope: "role", description: "知识", sourceRefs: [] } }],
     roles: [{ sourceId: "role", role: { name: `角色${version}`, description: "角色", systemPrompt: "执行", kind: "builtin",
       inputDefinition: createDefaultRoleInputDefinition(), outputDefinition: createDefaultRoleOutputDefinition(),
-      executionConfig: createDefaultRoleExecutionConfig("codex"), gateCriteria: [], defaultKnowledgeBundleIds: ["knowledge" as never] } }],
+      executionConfig: createDefaultRoleExecutionConfig("codex"), gateCriteria: [] } }],
   };
 }
 
@@ -42,13 +41,13 @@ function bundle(version = 1): OrchAssetBundle {
 function role(workspaceId: WorkspaceId, name = "工作区角色"): Omit<RoleDefinition, "createdAt" | "updatedAt"> {
   return { id: "same-role" as RoleDefinition["id"], workspaceId, name, description: "", systemPrompt: "执行",
     inputDefinition: createDefaultRoleInputDefinition(), outputDefinition: createDefaultRoleOutputDefinition(),
-    executionConfig: createDefaultRoleExecutionConfig("codex"), gateCriteria: [], defaultKnowledgeBundleIds: [],
+    executionConfig: createDefaultRoleExecutionConfig("codex"), gateCriteria: [],
     defaultSkillIds: [], toolRefs: [], kind: "custom", builtinGroup: null };
 }
 
 /** 核物理工作区当前定义，失败时整组必须恢复。 */
 function snapshot(db: ClientDb) {
-  return ["orch_roles", "orch_knowledge_bundles"].map(table => db.db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all());
+  return ["orch_roles"].map(table => db.db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all());
 }
 
 /** 存储边界保留cause；断言真实业务失败而非外层展示文案。 */
@@ -83,7 +82,8 @@ test("所有包先校验，后续包无效时首工作区也不发生变更", t 
   const f = fixture(t);
   installDesktopBuiltinAssets({ db: f.db, bundles: [bundle()], workspaces: f.workspaces });
   const before = f.ids.map(id => snapshot(f.db.forWorkspace(id)));
-  const invalid = { ...bundle(2), bundleId: "invalid", knowledgeBundles: [] };
+  const invalid = { ...bundle(2), bundleId: "invalid" };
+  invalid.roles[0]!.role.defaultSkillIds = ["missing-skill" as never];
   assert.throws(() => installDesktopBuiltinAssets({ db: f.db, bundles: [bundle(2), invalid], workspaces: f.workspaces }), /依赖/);
   assert.deepEqual(f.ids.map(id => snapshot(f.db.forWorkspace(id))), before);
 });

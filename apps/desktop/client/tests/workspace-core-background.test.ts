@@ -358,7 +358,7 @@ test("历史实例补录要求可信W，同instanceId的图和事件在同一W�
   const f = fixture(t), [a, b] = f.views;
   const service = new OrchAssetLegacyInstanceBackfillService(f.db, { createFromWorkflow(_workspaceId, workflow) {
     return { authorityMode: "legacy", workflow: { assetType: "workflow", assetId: workflow.id, definition: workflow, source: null },
-      roles: {}, knowledgeBundles: {}, toolsets: {}, skills: {} } as OrchestrationAssetRuntimeSnapshot;
+      roles: {}, toolsets: {}, skills: {} } as OrchestrationAssetRuntimeSnapshot;
   } });
   assert.throws(() => service.ensureForExecution(instanceId), /WORKSPACE.*REQUIRED/);
   assert.equal(service.ensureForExecution(instanceId, a!.workspaceId!)?.workflow.definition.name, "a");

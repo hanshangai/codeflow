@@ -2,7 +2,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  validateKnowledgeBundleDescription,
   validateRoleDefinitionSemantics,
   validateRoleSystemPrompt,
   validateToolInvocationHint,
@@ -69,20 +68,5 @@ test("validateRoleDefinitionSemantics accepts testing engineer with real-user E2
     inputDefinition: { instructions: "结合实现结果执行端到端验证。", requiredFields: [] },
     outputDefinition: { instructions: "输出 E2E 路径、结果和风险。", deliveryMode: "direct", format: "markdown", resultKey: "verification-report", filePathRule: null, requiredFields: [] },
   });
-  assert.equal(issues.length, 0);
-});
-
-test("validateKnowledgeBundleDescription allows empty description", () => {
-  const issues = validateKnowledgeBundleDescription("");
-  assert.equal(issues.length, 0);
-});
-
-test("validateKnowledgeBundleDescription accepts scoped bundle description", () => {
-  const issues = validateKnowledgeBundleDescription(
-    [
-      "这组知识主要服务于软件工程编排里的开发和测试节点。",
-      "覆盖团队规范、关键文档和项目目录说明，帮助 AI 先看 README、src、tests，再按需深入具体文件。",
-    ].join("\n"),
-  );
   assert.equal(issues.length, 0);
 });

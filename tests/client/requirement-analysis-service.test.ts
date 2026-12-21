@@ -81,17 +81,8 @@ function createHarness(
     },
     gateCriteria: [],
     executionConfig: createDefaultRoleExecutionConfig("codex"),
-    defaultKnowledgeBundleIds: ["kb-ui" as any],
     toolRefs: [],
     kind: "custom",
-  });
-  const bundle = workspaceDb.orchKnowledgeBundles.upsert({
-    id: "kb-ui" as any,
-    workspaceId,
-    name: "前端知识库",
-    scope: "shared",
-    description: "页面规范与组件约束",
-    sourceRefs: [],
   });
   const workflow = workspaceDb.orchWorkflows.upsert({
     id: "wf-standard" as any,
@@ -99,7 +90,6 @@ function createHarness(
     family: "feature-dev",
     name: "CodeFlow 标准功能开发",
     description: "适合标准页面功能",
-    workflowKnowledgeBundleIds: [bundle.id],
     nodes: [
       {
         id: "node-ui",
@@ -296,7 +286,6 @@ function createHarness(
     service,
     workflow,
     role,
-    bundle,
     workspaceId,
     sentInputs,
     assetReadCalls,
@@ -379,7 +368,6 @@ function buildRequirementCandidatePayload(overrides: Record<string, unknown> = {
     recommendedWorkflowReason: "需要独立 UI 环节收口页面范围。",
     recommendedApproach: "建议先按一个响应式页面收口，确认字段和交互后再进入正式创建。",
     recommendedRoleIds: ["role-ui"],
-    recommendedKnowledgeBundleIds: ["kb-ui"],
     phasingAssessment: buildPhasingAssessment("订单页候选本身就是一个可独立验收的单阶段页面闭环。"),
     sizeAssessment: buildSizeAssessment("订单页属于中型需求，需要兼顾双端展示与交互。"),
     assetGaps: [],
@@ -448,7 +436,6 @@ test("RequirementAnalysisService 以 requirement-analysis thread 为主线持久
         recommendedWorkflowReason: "这是典型的标准页面功能开发。",
         recommendedApproach: "建议先按首页单页收口，确认核心模块和响应式表现，再进入正式创建。",
         recommendedRoleIds: ["role-ui"],
-        recommendedKnowledgeBundleIds: ["kb-ui"],
         phasingAssessment: buildPhasingAssessment("首页候选本身就是一个可独立验收的单阶段页面闭环。"),
         sizeAssessment: buildSizeAssessment("首页属于中型页面需求，需要兼顾多端展示和主视觉模块。"),
         assetGaps: [],
@@ -472,7 +459,6 @@ test("RequirementAnalysisService 以 requirement-analysis thread 为主线持久
         recommendedWorkflowReason: "同样属于标准页面功能开发。",
         recommendedApproach: "建议把详情页单独作为一条页面需求推进，先锁定展示信息和购买入口。",
         recommendedRoleIds: ["前端实现"],
-        recommendedKnowledgeBundleIds: ["前端知识库"],
         phasingAssessment: buildPhasingAssessment("详情页候选本身就是一个可独立验收的单阶段页面闭环。"),
         sizeAssessment: buildSizeAssessment("详情页属于中型页面需求，信息展示和购买引导较集中。"),
         assetGaps: [],
@@ -1752,7 +1738,6 @@ test("RequirementAnalysisService 会保留一期与后续候选的分期判断",
         recommendedWorkflowReason: "先把核心闭环独立收口。",
         recommendedApproach: "建议先按支付核心闭环推进，把套餐商品化和权益发放后移。",
         recommendedRoleIds: ["role-ui"],
-        recommendedKnowledgeBundleIds: ["kb-ui"],
         phasingAssessment: buildPhasingAssessment("这条候选适合作为一期 MMF：先完成一个可独立验收的最小闭环。", {
           deliverySlice: "phase-1",
           externalSystemCount: 1,
@@ -1789,7 +1774,6 @@ test("RequirementAnalysisService 会保留一期与后续候选的分期判断",
         recommendedWorkflowReason: "后续业务商品化仍可单独按标准流程推进。",
         recommendedApproach: "建议等支付核心闭环稳定后，再单独推进套餐商品化和权益发放。",
         recommendedRoleIds: ["role-ui"],
-        recommendedKnowledgeBundleIds: ["kb-ui"],
         phasingAssessment: buildPhasingAssessment("这条候选属于后续阶段：应建立在前序核心闭环已经打通的前提上推进。", {
           deliverySlice: "follow-up",
           externalSystemCount: 1,
@@ -2074,7 +2058,6 @@ test("RequirementAnalysisService 可以批量创建 intake 与 proposal", async 
         recommendedWorkflowReason: "标准页面开发流程即可覆盖。",
         recommendedApproach: "建议先按静态首页交付，确认区块和视觉方向后直接推进。",
         recommendedRoleIds: ["role-ui"],
-        recommendedKnowledgeBundleIds: ["kb-ui"],
         phasingAssessment: buildPhasingAssessment("首页候选本身就是一个可独立验收的单阶段页面闭环。"),
         sizeAssessment: buildSizeAssessment("首页交付是中型需求，涉及多个内容区块和双端适配。"),
         assetGaps: [],
@@ -2282,7 +2265,6 @@ test("RequirementAnalysisService 为 UI 原型流程创建 intake 时会保留�
         recommendedWorkflowReason: "这类需求需要先经过 UI 原型节点收口页面结构与复用边界。",
         recommendedApproach: "建议先建立项目级原型基线，但继续复用现有前端项目的壳层、布局、主题和路由能力。",
         recommendedRoleIds: ["role-ui"],
-        recommendedKnowledgeBundleIds: ["kb-ui"],
         phasingAssessment: buildPhasingAssessment("这条候选适合作为一期 MMF：先建立统一的原型设计基线。", {
           deliverySlice: "phase-1",
           outOfScope: ["真实前端代码改造", "接口联调", "主题落地实现"],
@@ -2309,7 +2291,6 @@ test("RequirementAnalysisService 为 UI 原型流程创建 intake 时会保留�
         recommendedWorkflowReason: "基线完成后，具体页面仍通过同一套 UI 流程推进。",
         recommendedApproach: "等基线稳定后，再逐页进入项目集成原型打样。",
         recommendedRoleIds: ["role-ui"],
-        recommendedKnowledgeBundleIds: ["kb-ui"],
         phasingAssessment: buildPhasingAssessment("这条候选属于后续阶段：应建立在统一原型基线已经完成的前提上推进。", {
           deliverySlice: "follow-up",
         }),
@@ -2455,7 +2436,6 @@ test("RequirementAnalysisService 支持按候选需求的人工所选流程创�
         recommendedWorkflowReason: "标准页面开发流程即可覆盖。",
         recommendedApproach: "建议先按静态首页交付，确认区块和视觉方向后直接推进。",
         recommendedRoleIds: ["role-ui"],
-        recommendedKnowledgeBundleIds: ["kb-ui"],
         phasingAssessment: buildPhasingAssessment("首页候选本身就是一个可独立验收的单阶段页面闭环。"),
         sizeAssessment: buildSizeAssessment("首页交付是中型需求，涉及多个内容区块和双端适配。"),
         assetGaps: [],
@@ -2478,7 +2458,6 @@ test("RequirementAnalysisService 支持按候选需求的人工所选流程创�
     family: "feature-dev",
     name: "CodeFlow 轻量页面开发",
     description: "适合先做页面骨架与静态演示",
-    workflowKnowledgeBundleIds: [harness.bundle.id],
     nodes: [
       {
         id: "node-ui-lite",
@@ -2542,7 +2521,6 @@ test("RequirementAnalysisService 会在同一 provider turn 内返回澄清项�
           recommendedWorkflowReason: "需要独立 UI 环节收口页面范围。",
           recommendedApproach: "建议先按一个响应式页面收口。",
           recommendedRoleIds: ["role-ui"],
-          recommendedKnowledgeBundleIds: ["kb-ui"],
           phasingAssessment: buildPhasingAssessment("订单页候选本身就是一个可独立验收的单阶段页面闭环。"),
           sizeAssessment: buildSizeAssessment("订单页属于中型需求。"),
           assetGaps: [],
@@ -2591,7 +2569,6 @@ test("RequirementAnalysisService 会在同一 provider turn 内返回澄清项�
           recommendedWorkflowReason: "需要独立 UI 环节收口页面范围。",
           recommendedApproach: "建议先按订单列表页收口，确认字段和交互后再决定是否拆详情页。",
           recommendedRoleIds: ["role-ui"],
-          recommendedKnowledgeBundleIds: ["kb-ui"],
           phasingAssessment: buildPhasingAssessment("订单页候选本身就是一个可独立验收的单阶段页面闭环。"),
           sizeAssessment: buildSizeAssessment("订单页属于中型需求，需要兼顾双端展示与交互。"),
           assetGaps: [],
@@ -2893,7 +2870,7 @@ test("RequirementAnalysisService 失败分支不会调用 assistant terminal rec
   }
 });
 
-test("RequirementAnalysisService 允许原生工具调研陌生业务域，并提示先查权威资料再判断是否需要知识沉淀", async () => {
+test("RequirementAnalysisService 允许原生工具调研陌生业务域，并提示先查权威资料", async () => {
   const harness = createHarness({
     schemaVersion: "requirement-analysis-assistant/v1",
     phase: "clarify",
@@ -2917,7 +2894,6 @@ test("RequirementAnalysisService 允许原生工具调研陌生业务域，并�
         recommendedWorkflowReason: "接入类需求仍可沿用标准开发流程。",
         recommendedApproach: "建议先基于官方资料收口支付域规则，再决定是否需要单独沉淀团队知识资产。",
         recommendedRoleIds: ["role-ui"],
-        recommendedKnowledgeBundleIds: [],
         phasingAssessment: buildPhasingAssessment("当前支付接入候选先按单一核心闭环收口。"),
         sizeAssessment: buildSizeAssessment("支付接入属于中型需求，重点在规则边界和联调。"),
         assetGaps: [],
@@ -2960,66 +2936,11 @@ test("RequirementAnalysisService 允许原生工具调研陌生业务域，并�
     assert.equal(sent?.platformToolTransportRequirement, "required");
     assert.match(String(sent?.systemMessage ?? ""), /优先使用可用原生工具查阅官方文档、标准或其他权威资料/);
     assert.match(String(sent?.systemMessage ?? ""), /先做 MMF 分期判断，再做规模估算/);
-    assert.match(String(sent?.developerMessage ?? ""), /不要因为当前工作区没有支付域或其他外部领域知识库，就直接输出 knowledge-bundle blocking gap/);
     assert.match(String(sent?.developerMessage ?? ""), /openQuestions 只允许记录不阻塞当前创建的后续问题/);
     assert.match(String(sent?.developerMessage ?? ""), /如果用户只说了一个大需求，但其中包含多个独立价值假设/);
     assert.match(String(sent?.developerMessage ?? ""), /第1期-标题 \/ 第2期-标题 \/ 第3期-标题/);
     assert.match(String(sent?.developerMessage ?? ""), /如果某条 candidate 推荐了 UI\/UX 原型设计角色/);
     assert.match(String(sent?.developerMessage ?? ""), /不要把“项目集成原型模式”排除在 UI candidate 的建议方案和 outOfScope 之外/);
-  } finally {
-    harness.cleanup();
-  }
-});
-
-test("RequirementAnalysis candidate draft fallback 文案把知识资产缺口表述为业务资料或可复用资产，而不是直接要求先补知识库", () => {
-  const harness = createHarness({ ok: true });
-
-  try {
-    const threadId = harness.createAnalysisThread("支付需求梳理");
-    const created = harness.service.createSession({ workspaceId: harness.workspaceId, threadId });
-    harness.db.orchRequirementCandidateDrafts.replaceForSession(created.session.id, [{
-      id: "wx-pay" as RequirementCandidateId,
-      sessionId: created.session.id,
-      creationState: "draft",
-      createdIntakeId: null,
-      createdProposalId: null,
-      title: "微信支付接入",
-      goal: "接入微信支付下单和回调",
-      background: "外部规则已确认，但团队内部还没有统一沉淀。",
-      acceptanceCriteria: [{ id: "ac-1", text: "明确支付接入边界和稳定约束", blocking: true }],
-      splitSource: "single",
-      complexity: "standard",
-      uiScope: "light",
-      architectureRisk: "medium",
-      recommendedWorkflowId: harness.workflow.id,
-      recommendedWorkflowName: harness.workflow.name,
-      recommendedWorkflowReason: "接入类需求仍可沿用标准开发流程。",
-      recommendedApproach: "建议先按支付主链路推进，并视复用需求决定是否沉淀知识资产。",
-      recommendedRoleIds: [harness.role.id],
-      recommendedKnowledgeBundleIds: [],
-      phasingAssessment: buildPhasingAssessment("当前支付接入候选先按单一核心闭环收口。"),
-      sizeAssessment: { ...buildSizeAssessment("支付接入属于中型需求，重点在边界和联调。"), size: "standard", score: 11 },
-      assetGaps: [
-        {
-          kind: "knowledge-bundle",
-          severity: "blocking",
-          code: "payment-knowledge-reuse-missing",
-          message: "支付域稳定约束还没有沉淀为当前工作区可复用知识资产。",
-          suggestion: "若后续会反复做支付需求，建议把已经确认的官方约束沉淀成团队知识资产。",
-        },
-      ],
-      clarificationItems: [],
-      assumptions: [],
-      openQuestions: [],
-      readyToCreate: false,
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-    }]);
-
-    const clarification = harness.db.orchRequirementCandidateDrafts.listBySession(created.session.id)[0]?.clarificationItems[0];
-    assert.match(String(clarification?.reason ?? ""), /关键业务资料或可复用执行资产/);
-    assert.match(String(clarification?.answerPlaceholder ?? ""), /业务资料、规则约束/);
-    assert.doesNotMatch(String(clarification?.reason ?? ""), /^当前仍缺少知识库/);
   } finally {
     harness.cleanup();
   }
@@ -3049,7 +2970,6 @@ test("RequirementAnalysisService 创建后会关闭候选可创建状态，避�
         recommendedWorkflowReason: "标准页面开发流程即可覆盖。",
         recommendedApproach: "建议按单页首页先交付，避免一次拉太大范围。",
         recommendedRoleIds: ["role-ui"],
-        recommendedKnowledgeBundleIds: ["kb-ui"],
         phasingAssessment: buildPhasingAssessment("首页候选本身就是一个可独立验收的单阶段页面闭环。"),
         sizeAssessment: buildSizeAssessment("首页需求属于中型规模。"),
         assetGaps: [],
@@ -3121,7 +3041,6 @@ test("RequirementAnalysisService 不会把不同 thread 里同名同目标的需
         recommendedWorkflowReason: "标准页面开发流程即可覆盖。",
         recommendedApproach: "建议把两个版本分别作为独立需求推进，避免候选串线。",
         recommendedRoleIds: ["role-ui"],
-        recommendedKnowledgeBundleIds: ["kb-ui"],
         phasingAssessment: buildPhasingAssessment("每个首页版本候选都可以作为单独的单阶段需求推进。"),
         sizeAssessment: buildSizeAssessment("首页版本拆分后每条仍属于中型页面需求。"),
         assetGaps: [],

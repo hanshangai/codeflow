@@ -44,7 +44,6 @@ function createFixture() {
     family: "feature-dev",
     name: "运行快照团队协作",
     description: "持久化完整资产图",
-    workflowKnowledgeBundleIds: ["kb-runtime" as any],
     nodes: [{
       id: "role-node",
       type: "role",
@@ -70,7 +69,6 @@ function createFixture() {
       outputDefinition: createDefaultRoleOutputDefinition(),
       gateCriteria: [],
       executionConfig: createDefaultRoleExecutionConfig("codex"),
-      defaultKnowledgeBundleIds: ["kb-runtime"],
       defaultSkillIds: ["skill-runtime"],
       toolRefs: [{ toolsetId: "tools-runtime", toolId: "tool-run" }],
       kind: "custom",
@@ -88,24 +86,6 @@ function createFixture() {
       source: null,
     },
     roles,
-    knowledgeBundles: {
-      "kb-runtime": {
-        assetType: "knowledge_bundle",
-        assetId: "kb-runtime",
-        definition: {
-          id: "kb-runtime",
-          workspaceId: WORKSPACE_ID,
-          name: "运行知识",
-          scope: "shared",
-          description: "运行知识包",
-          sourceRefs: [],
-          kind: "custom",
-          createdAt: 10,
-          updatedAt: 20,
-        } as any,
-        source: serverSource(6),
-      },
-    },
     toolsets: {
       "tools-runtime": {
         assetType: "toolset",
@@ -226,7 +206,6 @@ test("完整启动资产图可在 SQLite 往返并脱离调用方输入", () => 
     assert.equal(skillSource?.authorityMode === "server" ? skillSource.metadata.syncChangeSeq : null, 8);
     assert.equal(Object.hasOwn(persisted.assetRuntimeSnapshot.roles[SPECIAL_ROLE_ID]!.definition, "createdAt"), false);
     assert.equal(Object.hasOwn(persisted.assetRuntimeSnapshot.workflow.definition, "updatedAt"), false);
-    assert.equal(Object.hasOwn(persisted.assetRuntimeSnapshot.knowledgeBundles["kb-runtime"]!.definition, "createdAt"), false);
     assert.equal(Object.hasOwn(persisted.assetRuntimeSnapshot.toolsets["tools-runtime"]!.definition, "updatedAt"), false);
     assert.equal(Object.hasOwn(persisted.assetRuntimeSnapshot.skills["skill-runtime"]!.definition, "createdAt"), false);
 
@@ -270,7 +249,6 @@ test("残缺运行定义或依赖图在写入前显式失败", () => {
   try {
     const cases: Array<{ pattern: RegExp; mutate: (fixture: ReturnType<typeof createFixture>) => void }> = [
       { pattern: /缺少依赖.*role/, mutate: (fixture) => { delete fixture.snapshot.roles[SPECIAL_ROLE_ID]; } },
-      { pattern: /缺少依赖.*knowledge_bundle/, mutate: (fixture) => { delete fixture.snapshot.knowledgeBundles["kb-runtime"]; } },
       { pattern: /缺少依赖.*skill/, mutate: (fixture) => { delete fixture.snapshot.skills["skill-runtime"]; } },
       { pattern: /缺少依赖.*toolset/, mutate: (fixture) => { delete fixture.snapshot.toolsets["tools-runtime"]; } },
       { pattern: /缺少角色工具/, mutate: (fixture) => { fixture.snapshot.toolsets["tools-runtime"]!.definition.tools = []; } },
@@ -279,7 +257,6 @@ test("残缺运行定义或依赖图在写入前显式失败", () => {
       { pattern: /skillMd 与 SKILL.md 文件不一致/, mutate: (fixture) => { fixture.snapshot.skills["skill-runtime"]!.definition.skillMd = "已损坏"; } },
       { pattern: /sizeBytes 与正文不一致/, mutate: (fixture) => { fixture.snapshot.skills["skill-runtime"]!.definition.files[0]!.sizeBytes += 1; } },
       { pattern: /sha256 与正文不一致/, mutate: (fixture) => { fixture.snapshot.skills["skill-runtime"]!.definition.files[0]!.sha256 = "d".repeat(64); } },
-      { pattern: /sourceRefs 必须是数组/, mutate: (fixture) => { delete (fixture.snapshot.knowledgeBundles["kb-runtime"]!.definition as any).sourceRefs; } },
       { pattern: /executionConfig 必须是普通对象/, mutate: (fixture) => { delete (fixture.snapshot.roles[SPECIAL_ROLE_ID]!.definition as any).executionConfig; } },
       { pattern: /tools 必须是数组/, mutate: (fixture) => { delete (fixture.snapshot.toolsets["tools-runtime"]!.definition as any).tools; } },
     ];

@@ -37,7 +37,6 @@ function createRole(id: string, name: string): RoleDefinition {
     },
     gateCriteria: [],
     executionConfig: createDefaultRoleExecutionConfig("codex"),
-    defaultKnowledgeBundleIds: [],
     toolRefs: [],
     kind: "custom",
     createdAt: 1,
@@ -52,7 +51,6 @@ function createWorkflow(id: string, family: WorkflowDefinition["family"], name: 
     family,
     name,
     description: `${name} 描述`,
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "start", type: "start", label: "开始", position: { x: 0, y: 0 } },
       { id: "analysis", type: "role", roleId: roleId as any, label: "分析", position: { x: 0, y: 120 } },
@@ -207,7 +205,6 @@ test("createProposalFromRole wraps the chosen role into a standalone workflow sn
     ["start", "role", "end"],
   );
   assert.equal(proposal.draftWorkflow.nodes[1]?.roleId, role.id);
-  assert.deepEqual(proposal.draftKnowledgeBindings, []);
   assert.match(proposal.rationale, /使用用户选定角色 原型设计师 固化本次执行方案/);
   assert.deepEqual(proposal.warnings ?? [], []);
   assert.equal(Object.hasOwn(proposal.draftWorkflow, "createdAt"), false);

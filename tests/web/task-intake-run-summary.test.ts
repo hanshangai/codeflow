@@ -35,7 +35,6 @@ function createWorkflow(): WorkflowDefinition {
     family: "feature-dev",
     name: "进度展示测试",
     description: "测试左侧需求卡片进度",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "start", type: "start", label: "开始", position: { x: 0, y: 0 } },
       { id: "role", type: "role", roleId: "role-init" as any, label: "基线工程师（INIT）", position: { x: 0, y: 120 } },

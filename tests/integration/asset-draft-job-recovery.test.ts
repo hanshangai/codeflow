@@ -397,7 +397,7 @@ test("热更新等待资产后台收口和会话释放，期间拒绝迟到写�
     jobId = id; entered(); await gate;
     (service as any).updateJobStatus(id, "generating", { stage: "generating", headline: "迟到生成" }, ["queued"]);
   };
-  (service as any).loadRoleReferenceContext = () => ({ roles: [], knowledgeBundles: [], toolsets: [], skills: [], knowledgeBundleById: new Map(), toolsetById: new Map() });
+  (service as any).loadRoleReferenceContext = () => ({ roles: [], toolsets: [], skills: [], toolsetById: new Map() });
   (service as any).requireWorkspacePath = () => h.db.workspaces.get(h.workspaceId)!.path;
   try {
     const result = await service.generateRoleDraft(updateDraftRequest(h.workspaceId)); await ready;

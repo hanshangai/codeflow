@@ -3,7 +3,7 @@ import { computed, ref, toRef, watch } from "vue";
 import { message, Modal } from "ant-design-vue";
 import { CopyOutlined, DeleteOutlined, ExportOutlined, ImportOutlined, Loading3QuartersOutlined, PlusOutlined, ReloadOutlined, SearchOutlined, SwapOutlined, ThunderboltOutlined } from "@ant-design/icons-vue";
 import {
-  canExportBuiltinSpecKnowledgeBundle,
+  canExportBuiltinSpecSkill,
   canExportSpecWorkflowRoleAssets,
   canImportRuleAssets,
   type OrchAssetBundle,
@@ -78,7 +78,7 @@ const showCreateButton = computed(() => !props.maintenanceForbidden);
 const showImportButton = computed(() => !props.maintenanceForbidden && (canImportBundles.value || props.locked));
 const canExportBundles = computed(() => canExportSpecWorkflowRoleAssets(permissionInput.value));
 const showExportButton = computed(() => !props.maintenanceForbidden && (canExportBundles.value || props.locked));
-const canExportBuiltinSkill = computed(() => canExportBuiltinSpecKnowledgeBundle(permissionInput.value));
+const canExportBuiltinSkill = computed(() => canExportBuiltinSpecSkill(permissionInput.value));
 const exportableSkillIdSet = computed(() =>
   new Set(
     orch.skills

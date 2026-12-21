@@ -945,7 +945,7 @@ function normalizeAssetRuntimeSnapshot(
   context: AssetRuntimeSnapshotContext,
 ): OrchestrationAssetRuntimeSnapshot {
   const snapshot = requiredPlainRecord(value, "assetRuntimeSnapshot");
-  assertExactKeys(snapshot, ["authorityMode", "workflow", "roles", "knowledgeBundles", "toolsets", "skills",
+  assertExactKeys(snapshot, ["authorityMode", "workflow", "roles", "toolsets", "skills",
     ...(Object.hasOwn(snapshot, "executionAuthorization") ? ["executionAuthorization"] : [])], "assetRuntimeSnapshot");
   const authorityMode = requiredAuthorityMode(snapshot.authorityMode, "assetRuntimeSnapshot.authorityMode");
   const workspaceId = requiredIdentity(context.workspaceId, "workspaceId") as WorkspaceId;
@@ -977,13 +977,6 @@ function normalizeAssetRuntimeSnapshot(
     ...(executionAuthorization ? { executionAuthorization } : {}),
     workflow,
     roles: normalizeRuntimeAssetMap(snapshot.roles, "role", workspaceId, authorityMode, "assetRuntimeSnapshot.roles"),
-    knowledgeBundles: normalizeRuntimeAssetMap(
-      snapshot.knowledgeBundles,
-      "knowledge_bundle",
-      workspaceId,
-      authorityMode,
-      "assetRuntimeSnapshot.knowledgeBundles",
-    ),
     toolsets: normalizeRuntimeAssetMap(snapshot.toolsets, "toolset", workspaceId, authorityMode, "assetRuntimeSnapshot.toolsets"),
     skills: normalizeRuntimeAssetMap(snapshot.skills, "skill", workspaceId, authorityMode, "assetRuntimeSnapshot.skills"),
   };
@@ -1064,16 +1057,6 @@ function validateRuntimeAssetDefinition<T extends OrchestrationRuntimeAssetType>
     requiredSafeInteger(value.version, `${label}.definition.version`, 1);
     validateRuntimeWorkflow(value, `${label}.definition`);
     collectOrchAssetDependencyReferences("workflow", value);
-    return;
-  }
-  if (assetType === "knowledge_bundle") {
-    if (value.scope !== "workflow" && value.scope !== "role" && value.scope !== "shared") {
-      throw new Error(`${label}.definition.scope 非法`);
-    }
-    requiredString(value.description, `${label}.definition.description`);
-    for (const [index, source] of requiredArray(value.sourceRefs, `${label}.definition.sourceRefs`).entries()) {
-      requiredPlainRecord(source, `${label}.definition.sourceRefs[${index}]`);
-    }
     return;
   }
   if (assetType === "toolset") {
@@ -1197,9 +1180,7 @@ function validateRuntimeAssetGraphClosure(snapshot: OrchestrationAssetRuntimeSna
   const requireDependency = (assetType: OrchestrationRuntimeAssetType, assetId: string, referencePath: string): void => {
     const exists = assetType === "role"
       ? Object.hasOwn(snapshot.roles, assetId)
-      : assetType === "knowledge_bundle"
-        ? Object.hasOwn(snapshot.knowledgeBundles, assetId)
-        : assetType === "toolset"
+      : assetType === "toolset"
           ? Object.hasOwn(snapshot.toolsets, assetId)
           : assetType === "skill"
             ? Object.hasOwn(snapshot.skills, assetId)

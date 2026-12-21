@@ -16,7 +16,6 @@ import {
   type EngineType,
   type WorkflowExecutionDefault,
   type OutputWritePolicy,
-  type KnowledgeBundleDefinition,
   normalizeNodeWorkItemPolicy,
   type RoleDefinition,
   type WorkflowDefinition,
@@ -117,9 +116,6 @@ const { ctx } = useApiContext();
 const workflowName = ref("");
 const workflowDescription = ref("");
 const workflowFamily = ref<WorkflowDefinition["family"]>(null);
-const workflowKnowledgeBundleIds = ref<string[]>([]);
-/** 流程默认知识库条目较多，默认收起，避免挤占流程设置弹窗；需要时再展开。 */
-const knowledgeSectionExpanded = ref(false);
 const editorNodes = ref<Node<FlowNodeData>[]>([]);
 const editorEdges = ref<Edge[]>([]);
 let suppressDisplayEdgeModelUpdate = false;
@@ -247,14 +243,12 @@ function applyWorkflowSnapshot(source: {
   name: string;
   description: string;
   family?: string | null;
-  workflowKnowledgeBundleIds?: string[] | null;
   nodes: WorkflowNode[];
   edges: WorkflowEdge[];
 }): void {
   workflowName.value = source.name;
   workflowDescription.value = source.description;
   workflowFamily.value = normalizeWorkflowFamily(source.family) ?? DEFAULT_WORKFLOW_FAMILY;
-  workflowKnowledgeBundleIds.value = [...(source.workflowKnowledgeBundleIds ?? [])];
   // 索引必须来自本次快照：此刻 editorNodes 还是上一份数据，卡片徽标不能用它解析退回目标名。
   const nodeLabels = buildWorkflowNodeLabelIndex(source.nodes);
   editorNodes.value = source.nodes.map((node) => toFlowNode(node, nodeLabels));
@@ -281,7 +275,6 @@ function persistWorkflowDraft(): void {
       name: workflowName.value,
       description: workflowDescription.value,
       family: workflowFamily.value,
-      workflowKnowledgeBundleIds: [...workflowKnowledgeBundleIds.value],
       definition: buildWorkflowPayload(),
     }));
   } catch (error) {
@@ -325,7 +318,6 @@ function isRestorableDraftDefinition(value: unknown): value is Omit<WorkflowDefi
     version?: unknown;
     nodes?: unknown;
     edges?: unknown;
-    workflowKnowledgeBundleIds?: unknown;
   };
   if (typeof definition.id !== "string"
     || typeof definition.workspaceId !== "string"
@@ -334,9 +326,7 @@ function isRestorableDraftDefinition(value: unknown): value is Omit<WorkflowDefi
     || !Number.isFinite(definition.version)
     || !Array.isArray(definition.nodes)
     || !Array.isArray(definition.edges)
-    || (definition.workflowKnowledgeBundleIds !== undefined
-      && (!Array.isArray(definition.workflowKnowledgeBundleIds)
-        || !definition.workflowKnowledgeBundleIds.every((id) => typeof id === "string")))) return false;
+    ) return false;
   const validNodes = definition.nodes.every((node) => {
     if (!node || typeof node !== "object") return false;
     const candidate = node as { id?: unknown; type?: unknown; label?: unknown; position?: { x?: unknown; y?: unknown } };
@@ -375,7 +365,6 @@ function restoreWorkflowDraft(): {
   name: string;
   description: string;
   family: string | null;
-  workflowKnowledgeBundleIds: string[];
   definition: Omit<WorkflowDefinition, "createdAt" | "updatedAt">;
 } {
   // 只读资产上恢复草稿会让 hasUnsavedChanges 变真，进而禁用校验/发布，而该资产又无处保存。
@@ -395,7 +384,6 @@ function restoreWorkflowDraft(): {
     name?: string;
     description?: string;
     family?: string;
-    workflowKnowledgeBundleIds?: string[];
     definition?: unknown;
   };
   try {
@@ -415,7 +403,6 @@ function restoreWorkflowDraft(): {
     name: draft.name ?? workflowName.value,
     description: draft.description ?? workflowDescription.value,
     family: draft.family ?? workflowFamily.value ?? null,
-    workflowKnowledgeBundleIds: [...(draft.workflowKnowledgeBundleIds ?? [])],
     definition: draft.definition,
   };
 }
@@ -437,7 +424,6 @@ function applyRestoredWorkflowDraft(): void {
     name: draft.name,
     description: draft.description,
     family: draft.family,
-    workflowKnowledgeBundleIds: draft.workflowKnowledgeBundleIds,
     nodes: draft.definition.nodes,
     edges: draft.definition.edges,
   });
@@ -457,8 +443,6 @@ watch(draftSnapshot, scheduleWorkflowDraftPersist);
 const visibleRoles = computed(() => (props.roleDefinitions ?? orch.roles).filter(role => props.previewReadonly === true
   || !orch.assetListHostIds.role.includes(role.id) || orch.roles.find(item => item.id === role.id)?.kind === "builtin"));
 const visibleRoleNames = computed(() => new Map(visibleRoles.value.map(role => [String(role.id), role.name])));
-const visibleKnowledgeBundles = computed(() => orch.knowledgeBundles.filter(bundle => props.previewReadonly === true
-  || !orch.assetListHostIds.knowledge_bundle.includes(bundle.id) || bundle.kind === "builtin"));
 const permissionInput = computed(() => ({
   accountRole: config.accountRole,
   enterpriseId: config.userSummary?.enterpriseId ?? null,
@@ -495,7 +479,6 @@ watch([() => props.workflowId, () => props.sourceDefinition], ([id, sourceDefini
     name: workflow.name,
     description: workflow.description,
     family: workflow.family,
-    workflowKnowledgeBundleIds: workflow.workflowKnowledgeBundleIds,
     nodes: workflow.nodes,
     edges: workflow.edges,
   });
@@ -562,7 +545,6 @@ const isBuiltinReadonly = computed(() => props.previewReadonly === true
 const selectedWorkflowNode = computed(() => selectedNode.value?.data?.workflowNode ?? null);
 const selectedEdge = computed(() => editorEdges.value.find((edge) => edge.id === selectedEdgeId.value) ?? null);
 const selectedWorkflowEdge = computed(() => (selectedEdge.value?.data as { workflowEdge: WorkflowEdge } | undefined)?.workflowEdge ?? null);
-const selectedKnowledgeIds = computed(() => new Set(selectedWorkflowNode.value?.knowledgeOverrideBundleIds ?? []));
 const selectedOutputWritePolicy = computed(() => normalizeOutputWritePolicy(selectedWorkflowNode.value));
 const selectedReworkTargetIds = computed(() => new Set(selectedWorkflowNode.value?.reworkPolicy?.allowedTargetNodeIds ?? []));
 /** 输出模式的中文标签，与下方 option 文案保持一致，供折叠区摘要复用。 */
@@ -584,9 +566,7 @@ const bindingOutputSummary = computed(() => {
 const bindingKnowledgeSummary = computed(() => {
   const node = selectedWorkflowNode.value;
   if (!node) return "";
-  const parts = [`知识库 ${selectedKnowledgeIds.value.size} 项`];
-  if (node.type === "role") parts.push(`输入绑定 ${(node.inputBindings ?? []).length} 条`);
-  return parts.join(" · ");
+  return node.type === "role" ? `输入绑定 ${(node.inputBindings ?? []).length} 条` : "节点输入";
 });
 const upstreamRoleNodeOptions = computed(() => {
   const currentNode = selectedWorkflowNode.value;
@@ -702,7 +682,6 @@ function normalizeWorkflowNodeForEditor(node: WorkflowNode): WorkflowNode {
     outputWritePolicy: node.outputWritePolicy ?? null,
     outputArtifactMode: node.outputArtifactMode ?? null,
     outputResultKey: node.outputResultKey ?? null,
-    knowledgeOverrideBundleIds: node.knowledgeOverrideBundleIds ?? null,
     startMode: node.startMode ?? null,
     manualStartPrompt: node.startMode === "manual" ? node.manualStartPrompt ?? null : null,
     approvalMode: node.approvalMode ?? null,
@@ -1033,7 +1012,6 @@ function createNode(type: WorkflowNodeType): WorkflowNode {
     outputWritePolicy: null,
     outputArtifactMode: null,
     outputResultKey: null,
-    knowledgeOverrideBundleIds: [],
     startMode: null,
     manualStartPrompt: null,
     approvalMode: null,
@@ -1321,15 +1299,6 @@ function eventChecked(event: Event): boolean {
   return Boolean((event.target as HTMLInputElement | null)?.checked);
 }
 
-function toggleKnowledge(bundleId: string, checked: boolean) {
-  updateSelectedNode((node) => {
-    const next = new Set(node.knowledgeOverrideBundleIds ?? []);
-    if (checked) next.add(bundleId);
-    else next.delete(bundleId);
-    node.knowledgeOverrideBundleIds = Array.from(next);
-  });
-}
-
 function addInputBinding() {
   updateSelectedNode((node) => {
     node.inputBindings = [...(node.inputBindings ?? []), { sourceNodeId: null, sourceArtifactKind: null, targetField: null, required: false }];
@@ -1543,7 +1512,6 @@ function buildWorkflowPayload(): Omit<WorkflowDefinition, "createdAt" | "updated
     family: normalizeWorkflowFamily(workflowFamily.value) ?? DEFAULT_WORKFLOW_FAMILY,
     name: workflowName.value,
     description: workflowDescription.value,
-    workflowKnowledgeBundleIds: [...workflowKnowledgeBundleIds.value],
     nodes,
     edges,
     kind: props.sourceDefinition?.kind ?? orch.selectedWorkflow?.kind ?? "custom",
@@ -1590,7 +1558,6 @@ function discardUnsavedChanges(): void {
     name: workflow.name,
     description: workflow.description,
     family: workflow.family,
-    workflowKnowledgeBundleIds: workflow.workflowKnowledgeBundleIds,
     nodes: workflow.nodes,
     edges: workflow.edges,
   });
@@ -2251,32 +2218,6 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
           <small class="wf-editor__field-hint">分类标记：在需求分析里用这个流程生成需求时，需求会沿用该类型——bugfix / analysis 记为对应类型，其余（feature-dev、generic-kb）记为「新功能开发」；generic-kb 用于知识库/资料类流程。它不改变执行，跑哪些节点、走哪条连线由下面的模板决定。</small>
         </label>
 
-        <div class="wf-editor__field wf-editor__config-card">
-          <component
-            :is="isBuiltinReadonly ? 'div' : 'button'"
-            class="wf-editor__section-toggle"
-            role="button"
-            :tabindex="isBuiltinReadonly ? 0 : undefined"
-            :aria-expanded="knowledgeSectionExpanded"
-            @click="knowledgeSectionExpanded = !knowledgeSectionExpanded"
-            @keydown.enter.prevent="knowledgeSectionExpanded = !knowledgeSectionExpanded"
-            @keydown.space.prevent="knowledgeSectionExpanded = !knowledgeSectionExpanded"
-          >
-            <span>流程默认知识库</span>
-            <small>已选 {{ workflowKnowledgeBundleIds.length }} 个</small>
-            <DownOutlined class="wf-editor__section-caret" :class="{ 'is-expanded': knowledgeSectionExpanded }" />
-          </component>
-          <small class="wf-editor__field-hint">这些知识库会作为流程级默认上下文，节点还可以继续单独叠加自己的额外知识范围。</small>
-          <div v-show="knowledgeSectionExpanded" class="wf-editor__check-grid">
-            <label v-for="bundle in visibleKnowledgeBundles" :key="bundle.id" class="wf-editor__check-card">
-              <input v-model="workflowKnowledgeBundleIds" type="checkbox" :value="bundle.id" />
-              <div>
-                <strong>{{ bundle.name }}</strong>
-                <p>{{ bundle.scope }}</p>
-              </div>
-            </label>
-          </div>
-        </div>
       </fieldset>
 
       <section v-if="props.previewReadonly !== true" class="wf-editor__model-config">
@@ -2543,20 +2484,11 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
               @keydown.enter.prevent="bindingKnowledgeSectionOpen = !bindingKnowledgeSectionOpen"
               @keydown.space.prevent="bindingKnowledgeSectionOpen = !bindingKnowledgeSectionOpen"
              data-analytics-event="workflow_editor_binding_knowledge_section_open">
-              <h5 class="wf-editor__group-title">知识与输入</h5>
+              <h5 class="wf-editor__group-title">输入</h5>
               <span class="wf-editor__group-summary">{{ bindingKnowledgeSummary }}</span>
               <DownOutlined class="wf-editor__section-caret" :class="{ 'is-expanded': bindingKnowledgeSectionOpen }" />
             </div>
             <div v-show="bindingKnowledgeSectionOpen" class="wf-editor__group-grid">
-              <div class="wf-editor__field wf-editor__field--full">
-                <span>额外知识库<a-tooltip title="节点会在流程默认知识库之上叠加这些来源，作为该节点这次执行可访问的知识范围。"><InfoCircleOutlined class="wf-editor__hint-icon" /></a-tooltip></span>
-                <div class="wf-editor__check-grid">
-                  <label v-for="bundle in visibleKnowledgeBundles" :key="bundle.id" class="wf-editor__check-card">
-                    <input :checked="selectedKnowledgeIds.has(bundle.id)" type="checkbox" @change="toggleKnowledge(bundle.id, eventChecked($event))" />
-                    <div><strong>{{ bundle.name }}</strong><p>{{ bundle.scope }}</p></div>
-                  </label>
-                </div>
-              </div>
               <div v-if="selectedWorkflowNode.type === 'role'" class="wf-editor__field wf-editor__field--full">
                 <div class="wf-editor__section-header"><span>输入绑定</span><button class="wf-editor__ghost-btn" @click="addInputBinding" data-analytics-event="workflow_editor_add_input_binding"><PlusOutlined /> 添加绑定</button></div>
                 <small class="wf-editor__field-hint">来源节点 ID 填上游节点的 ID，可在该节点的绑定弹窗中查看。</small>
@@ -3100,7 +3032,7 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
 .wf-editor__modal--binding .wf-editor__group-head:hover .wf-editor__group-title,
 .wf-editor__modal--binding .wf-editor__group-head:focus-visible .wf-editor__group-title { color: var(--app-link, #1677ff); }
 .wf-editor__modal--binding .wf-editor__group-summary { min-width: 0; margin-left: auto; overflow: hidden; color: var(--app-muted, #6b7280); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
-/* 可折叠分组做成与「流程默认知识库」一致的聚合成卡片：标题左、摘要右、箭头最右。 */
+/* 可折叠分组做成一致的聚合成卡片：标题左、摘要右、箭头最右。 */
 .wf-editor__modal--binding .wf-editor__group--card { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border: 1px solid var(--app-border, #e8e8e8); border-radius: 10px; background: color-mix(in srgb, var(--app-bg, #fff) 96%, #f8fafc); }
 .wf-editor__modal--binding .wf-editor__group--card .wf-editor__group-head { gap: 10px; }
 .wf-editor__modal--binding .wf-editor__group--card .wf-editor__section-caret { margin-left: 0; flex: 0 0 auto; }

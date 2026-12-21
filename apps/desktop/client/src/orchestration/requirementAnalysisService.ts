@@ -82,8 +82,8 @@ const HASH_MISMATCH_FAILURE_CODE = "CONFLICT";
 const DEFAULT_CLARIFICATION_REASON = "需要先补齐这项信息，才能继续确认流程和验收边界。";
 const DEFAULT_CLARIFICATION_SUGGESTION = "请直接补充这项信息，并尽量说明范围、输入输出和验收方式。";
 const DEFAULT_CLARIFICATION_PLACEHOLDER = "直接补充您的选择、范围、字段或交互要求。";
-const DEFAULT_ASSET_GAP_SUGGESTION = "请先补齐这部分业务资料或执行资产，必要时再新增对应流程、角色、知识库或工具集后继续。";
-const DEFAULT_ASSET_GAP_PLACEHOLDER = "也可以直接补充业务资料、规则约束，或说明需要新增的流程、角色、知识库或工具信息。";
+const DEFAULT_ASSET_GAP_SUGGESTION = "请先补齐这部分业务资料或执行资产，必要时再新增对应流程、角色或工具集后继续。";
+const DEFAULT_ASSET_GAP_PLACEHOLDER = "也可以直接补充业务资料、规则约束，或说明需要新增的流程、角色或工具信息。";
 
 type NormalizedAssistantResult = {
   payload: RequirementAnalysisAssistantPayload;
@@ -193,7 +193,6 @@ export class RequirementAnalysisService {
     const welcomeText = buildWelcomeMessage({
       workflows: this.deps.db.orchWorkflows.listByWorkspace(input.workspaceId),
       roles: this.deps.db.orchRoles.listByWorkspace(input.workspaceId),
-      knowledgeBundles: this.deps.db.orchKnowledgeBundles.listByWorkspace(input.workspaceId),
     });
     const welcomeMessage = this.ensureWelcomeMessage(session, welcomeText);
     const nextSession = this.ensureSessionRecord(this.deps.db.threads.get(thread.id) ?? thread);
@@ -455,7 +454,6 @@ export class RequirementAnalysisService {
     return {
       workflows: this.deps.db.orchWorkflows.listByWorkspace(workspaceId),
       roles: this.deps.db.orchRoles.listByWorkspace(workspaceId),
-      knowledgeBundles: this.deps.db.orchKnowledgeBundles.listByWorkspace(workspaceId),
       toolsets: this.deps.db.orchToolsets.listByWorkspace(workspaceId),
     };
   }
@@ -548,7 +546,6 @@ export class RequirementAnalysisService {
         session,
         workflows: catalogs.workflows,
         roles: catalogs.roles,
-        knowledgeBundles: catalogs.knowledgeBundles,
         toolsets: catalogs.toolsets,
         expectedCandidateSetHash,
       });
@@ -596,7 +593,6 @@ export class RequirementAnalysisService {
                     existingCandidates,
                     workflows: catalogs.workflows,
                     roles: catalogs.roles,
-                    knowledgeBundles: catalogs.knowledgeBundles,
                     toolsets: catalogs.toolsets,
                   });
                   if (normalized.meta.validationErrors.length > 0) {
@@ -1011,12 +1007,11 @@ export class RequirementAnalysisService {
 function buildWelcomeMessage(input: {
   workflows: WorkflowDefinition[];
   roles: Array<{ name: string }>;
-  knowledgeBundles: Array<{ name: string }>;
 }): string {
   return [
     "请直接描述您的目标、范围、页面或业务背景。我会先判断是否需要拆一期/后续，再收敛成可创建的需求候选，并判断是否需要 UI/架构/技术设计，以及当前工作区里哪条流程最合适。",
-    `当前工作区可用资产：${input.workflows.length} 条流程、${input.roles.length} 个角色、${input.knowledgeBundles.length} 个知识库。`,
-    "如果遇到微信支付、第三方平台规则、法律合规或其他陌生业务域，我会先查权威资料，再回到需求拆解；只有需要长期复用时，才建议沉淀为知识库。",
+    `当前工作区可用资产：${input.workflows.length} 条流程、${input.roles.length} 个角色。`,
+    "如果遇到微信支付、第三方平台规则、法律合规或其他陌生业务域，我会先查权威资料，再回到需求拆解。",
     "如果您一次说了多个目标，或者一个大需求里其实包含多个独立闭环/后续阶段，我会主动拆成多条候选需求供您分别创建。",
   ].join("\n");
 }
@@ -1024,9 +1019,8 @@ function buildWelcomeMessage(input: {
 function buildSystemPrompt(): string {
   return [
     "您是 CodeFlow 的需求分析助手。",
-    "您的目标是把用户的自然语言诉求整理成可创建的结构化需求候选，并基于当前工作区已有流程、角色、知识库、工具集给出解释性推荐。",
+    "您的目标是把用户的自然语言诉求整理成可创建的结构化需求候选，并基于当前工作区已有流程、角色、工具集给出解释性推荐。",
     "如果涉及微信支付、第三方平台规则、签名验签、法律合规等陌生业务域或权威性要求高的事实，优先使用可用原生工具查阅官方文档、标准或其他权威资料，再回到需求分析。",
-    "不要把“当前工作区没有某个知识库”直接等同于“无法理解该业务域”；知识库缺口只表示缺少可复用的工作区资产，不等于外部资料不可获得。",
     "您必须先判断需求边界是否已经足够清晰，再决定是继续澄清还是直接推荐流程；不要臆造不存在的资产 ID；允许一次会话拆分多个候选需求。",
     "先做 MMF 分期判断，再做规模估算。不要把“一期/二期”和“开发大小”混成一个总分。",
   ].join("\n");
@@ -1104,13 +1098,6 @@ function buildDeveloperPrompt(input: {
     name: string;
     description: string;
     responsibility?: string | null;
-    defaultKnowledgeBundleIds?: string[] | null;
-  }>;
-  knowledgeBundles: Array<{
-    id: string;
-    name: string;
-    scope: string;
-    description: string;
   }>;
   toolsets: Array<{
     id: string;
@@ -1125,7 +1112,6 @@ function buildDeveloperPrompt(input: {
     name: workflow.name,
     family: workflow.family ?? "feature-dev",
     description: workflow.description,
-    workflowKnowledgeBundleIds: workflow.workflowKnowledgeBundleIds ?? [],
     nodeLabels: workflow.nodes.map((node) => node.label),
     roleNodeCount: workflow.nodes.filter((node) => node.type === "role" && node.roleId).length,
   }));
@@ -1134,13 +1120,6 @@ function buildDeveloperPrompt(input: {
     name: role.name,
     description: role.description,
     responsibility: role.responsibility ?? "",
-    defaultKnowledgeBundleIds: role.defaultKnowledgeBundleIds ?? [],
-  }));
-  const bundleCatalog = input.knowledgeBundles.map((bundle) => ({
-    id: bundle.id,
-    name: bundle.name,
-    scope: bundle.scope,
-    description: bundle.description,
   }));
   const toolsetCatalog = input.toolsets.map((toolset) => ({
     id: toolset.id,
@@ -1164,9 +1143,7 @@ function buildDeveloperPrompt(input: {
     "如果用户只说了一个大需求，但其中包含多个独立价值假设、多个独立验收闭环，或明显的核心能力与后续商品化/运营化阶段，也必须通过 create mutation 拆分，不能只给一期、不交代后续。",
     "每条新增或更新后的候选都必须先做 phasingAssessment，再做 sizeAssessment。phasingAssessment 负责判断这条候选是不是一个可独立验收的 MMF 切片；sizeAssessment 只负责估算实现规模，不负责决定一期二期。",
     "当前目录的作用是做资产匹配，不是限制您只能依赖这些目录理解业务。遇到陌生业务域、第三方平台规则或事实性问题时，先使用可用原生工具查阅官方文档、标准、平台规则或其他权威资料，再继续分析。",
-    "recommendedWorkflowId、recommendedRoleIds、recommendedKnowledgeBundleIds 只能从下面目录里选择已有 ID；没有合适项时可以返回 null/空数组。",
-    "只有当后续正式执行确实依赖缺失的可复用工作区资产时，才在 assetGaps 中声明 blocking 缺口。不要因为当前工作区没有支付域或其他外部领域知识库，就直接输出 knowledge-bundle blocking gap。",
-    "对于外部调研得到的稳定规则，请优先写入 background、acceptanceCriteria、assumptions 或非阻塞 openQuestions，而不是默认转成 knowledge-bundle 缺口。",
+    "recommendedWorkflowId、recommendedRoleIds 只能从下面目录里选择已有 ID；没有合适项时可以返回 null/空数组。",
     "需求助手创建正式需求时必须同步生成方案，所以只有在已经选定推荐流程时，候选需求才允许进入 readyToCreate=true。",
     "已经创建过正式需求的候选会作为历史记录保留；不要 update/delete 已创建候选，除非用户明确要求重做或拆出新的需求，此时应 create 新候选。",
     "每条 create candidate 或 update patch 后的候选都必须具备 recommendedApproach，用一句到两句中文告诉用户当前最建议如何收敛这个需求，而不是只重复风险提示。",
@@ -1195,7 +1172,6 @@ function buildDeveloperPrompt(input: {
     })}`,
     `流程目录：${JSON.stringify(workflowCatalog)}`,
     `角色目录：${JSON.stringify(roleCatalog)}`,
-    `知识库目录：${JSON.stringify(bundleCatalog)}`,
     `工具集目录：${JSON.stringify(toolsetCatalog)}`,
     [
       `工具 ${REQUIREMENT_ANALYSIS_SUBMIT_TOOL_ID} 的入参骨架：`,
@@ -1224,10 +1200,9 @@ function buildDeveloperPrompt(input: {
       '      "recommendedWorkflowReason": "string",',
       '      "recommendedApproach": "string",',
       '      "recommendedRoleIds": ["roleId"],',
-      '      "recommendedKnowledgeBundleIds": ["bundleId"],',
       '      "phasingAssessment": { "scopeDecision": "fit|needs-split", "deliverySlice": "single-phase|phase-1|follow-up", "summary": "string", "reasoning": "string", "signals": { "benefitHypothesisCount": 1, "acceptanceLoopCount": 1, "actorSurfaceCount": 1, "externalSystemCount": 0, "newCoreModelCount": 0 }, "outOfScope": ["string"] },',
       '      "sizeAssessment": { "model": "functional-size-v2", "summary": "string", "reasoning": "string", "signals": { "functionalProcessCount": 0, "domainEntityCount": 0, "stateTransitionCount": 0, "interactionSurfaceCount": 0, "externalIntegrationCount": 0, "asyncConsistencyRiskCount": 0, "clientSurfaceCount": 1 } },',
-      '      "assetGaps": [{ "kind": "workflow|role|knowledge-bundle|toolset", "severity": "blocking|warning", "code": "string", "message": "string", "suggestion": "string|null" }],',
+      '      "assetGaps": [{ "kind": "workflow|role|toolset", "severity": "blocking|warning", "code": "string", "message": "string", "suggestion": "string|null" }],',
       '      "clarificationItems": [{ "question": "string", "reason": "string", "suggestion": "string", "impact": "scope|acceptance|workflow|ui-scope|architecture|assets|delivery", "options": [{ "id": "string", "label": "string", "value": "string", "recommended": true }], "allowCustom": true, "answerPlaceholder": "string|null" }],',
       '      "assumptions": ["string"],',
       '      "openQuestions": ["string"],',
@@ -1287,12 +1262,10 @@ function normalizeAssistantPayload(input: {
   existingCandidates: RequirementCandidateDraft[];
   workflows: WorkflowDefinition[];
   roles: Array<{ id: string; name: string }>;
-  knowledgeBundles: Array<{ id: string; name: string }>;
   toolsets: Array<{ id: string; name: string }>;
 }): NormalizedAssistantResult {
   const workflowIndex = createEntityIndex(input.workflows.map((item) => ({ id: String(item.id), name: item.name })));
   const roleIndex = createEntityIndex(input.roles);
-  const knowledgeIndex = createEntityIndex(input.knowledgeBundles);
   const rawPayload = isAssistantPayloadObject(input.raw) ? input.raw : {};
   const schemaVersion = normalizeAssistantSchemaVersion(rawPayload.schemaVersion);
   const baseCandidateSetHash = computeRequirementCandidateSetHash(input.existingCandidates);
@@ -1346,7 +1319,6 @@ function normalizeAssistantPayload(input: {
       ? input.workflows.find((item) => item.id === recommendedWorkflowId)?.name ?? normalizeSingleLine(rawCandidate?.recommendedWorkflowName)
       : normalizeSingleLine(rawCandidate?.recommendedWorkflowName);
     const recommendedRoleIds = resolveEntityIds(rawCandidate?.recommendedRoleIds, roleIndex);
-    const recommendedKnowledgeBundleIds = resolveEntityIds(rawCandidate?.recommendedKnowledgeBundleIds, knowledgeIndex);
     const assetGaps = normalizeAssetGaps(rawCandidate?.assetGaps);
     if (!recommendedWorkflowId && !assetGaps.some((gap) => gap.kind === "workflow" && gap.code === "workflow-required")) {
       assetGaps.unshift({
@@ -1393,7 +1365,6 @@ function normalizeAssistantPayload(input: {
       recommendedApproach: normalizeMultiline(rawCandidate?.recommendedApproach)
         || buildRecommendedApproachFallback(title, recommendedWorkflowName, clarification.items.length > 0),
       recommendedRoleIds,
-      recommendedKnowledgeBundleIds,
       phasingAssessment,
       sizeAssessment,
       assetGaps,
@@ -1487,7 +1458,6 @@ function normalizeAssistantPayload(input: {
         recommendedWorkflowReason: candidate.recommendedWorkflowReason,
         recommendedApproach: candidate.recommendedApproach,
         recommendedRoleIds: candidate.recommendedRoleIds,
-        recommendedKnowledgeBundleIds: candidate.recommendedKnowledgeBundleIds,
         phasingAssessment: candidate.phasingAssessment,
         sizeAssessment: candidate.sizeAssessment,
         assetGaps: candidate.assetGaps,
@@ -1596,7 +1566,6 @@ const CANDIDATE_PATCH_FIELDS = new Set([
   "recommendedWorkflowReason",
   "recommendedApproach",
   "recommendedRoleIds",
-  "recommendedKnowledgeBundleIds",
   "phasingAssessment",
   "sizeAssessment",
   "assetGaps",
@@ -2202,7 +2171,7 @@ function normalizeNextAction(
     return {
       type: "needs-assets",
       targetCandidateIds: reviewCandidateIds,
-      note: normalizeMultiline(raw?.note) || "当前工作区资产不足，建议补齐流程、角色或知识库后再创建。",
+      note: normalizeMultiline(raw?.note) || "当前工作区资产不足，建议补齐流程或角色后再创建。",
     };
   }
   if ((requestedType === "review-candidates" || candidates.length > 1) && reviewCandidateIds.length > 0) {
@@ -2462,7 +2431,7 @@ function normalizeArchitectureRisk(raw: unknown): RequirementCandidateDraft["arc
 
 function normalizeAssetGapKind(raw: unknown): RequirementAnalysisAssetGap["kind"] | null {
   const value = normalizeSingleLine(raw);
-  return value === "workflow" || value === "role" || value === "knowledge-bundle" || value === "toolset"
+  return value === "workflow" || value === "role" || value === "toolset"
     ? value
     : null;
 }
@@ -2473,8 +2442,6 @@ function assetGapKindLabel(kind: RequirementAnalysisAssetGap["kind"]): string {
       return "流程";
     case "role":
       return "角色";
-    case "knowledge-bundle":
-      return "可复用知识资产";
     case "toolset":
       return "工具集";
     default:
@@ -2487,7 +2454,6 @@ function assetGapToQuestionImpact(kind: RequirementAnalysisAssetGap["kind"]): Re
     case "workflow":
       return "workflow";
     case "role":
-    case "knowledge-bundle":
     case "toolset":
       return "assets";
     default:
@@ -2558,7 +2524,6 @@ function candidateDraftToRawCandidate(candidate: RequirementCandidateDraft): Rec
     recommendedWorkflowReason: candidate.recommendedWorkflowReason,
     recommendedApproach: candidate.recommendedApproach,
     recommendedRoleIds: candidate.recommendedRoleIds,
-    recommendedKnowledgeBundleIds: candidate.recommendedKnowledgeBundleIds,
     phasingAssessment: candidate.phasingAssessment,
     sizeAssessment: candidate.sizeAssessment,
     assetGaps: candidate.assetGaps,

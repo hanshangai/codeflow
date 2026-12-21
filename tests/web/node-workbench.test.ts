@@ -139,7 +139,7 @@ test("known orchestration diagnostics use short recovery guidance", () => {
     "当前节点暂时读不到已保存资料。请不要重跑或新建流程，当前进度会保留。",
   );
   assert.equal(
-    resolveOrchestrationUserFacingMessage("assetRuntimeSnapshot.knowledgeBundles.bundle.definition.scope 非法", "默认提示"),
+    resolveOrchestrationUserFacingMessage("nodeExecution.definition.scope 非法", "默认提示"),
     "当前节点暂时读不到知识库设置。请不要重跑或新建流程，当前进度会保留。",
   );
   assert.equal(

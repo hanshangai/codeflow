@@ -122,7 +122,6 @@ export function buildConfigNodeCardViewModel(
 
   if (node.type === "role") {
     pushCountMetric(metrics, "input", "输入", node.inputBindings?.length ?? 0, "input");
-    pushCountMetric(metrics, "knowledge", "知识", node.knowledgeOverrideBundleIds?.length ?? 0, "thread");
     metrics.push(
       { key: "result", label: outputModeLabel(node.outputArtifactMode), value: "", tone: "output" },
       { key: "approval", label: approvalModeLabel(node.approvalMode), value: "", tone: "human" },

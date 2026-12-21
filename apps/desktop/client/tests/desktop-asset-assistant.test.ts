@@ -23,14 +23,14 @@ function submission(kind: "role" | "skill") {
       name, description: "本机验证角色", responsibility: "检查代码与验证结果",
       systemPrompt: "你负责围绕真实用户路径执行测试与代码检查，先理解需求边界，再制定验证步骤。每次输出须包含实际证据、验证结论和风险；禁止伪造结果，遇到环境限制必须明确报告，禁止继续执行无法确认的副作用。",
       inputDefinition: createDefaultRoleInputDefinition(), outputDefinition: createDefaultRoleOutputDefinition(),
-      gateCriteria: [], executionConfig: createDefaultRoleExecutionConfig("codex"), defaultKnowledgeBundleIds: [], toolRefs: [], kind: "custom",
+      gateCriteria: [], executionConfig: createDefaultRoleExecutionConfig("codex"), toolRefs: [], kind: "custom",
     } : {
       name, slug: "local-skill", description: "本机验证技能", trigger: "需要执行本机代码检查时使用",
       instructions: "读取必要上下文，执行检查并报告结果与风险。", targetEngines: ["codex"], tags: ["test"],
       skillMd, files: [{ relPath: "SKILL.md", kind: "skill-md", contentText: skillMd }], scripts: [], installTargets: ["codex"],
     },
     rationale: { summary: "生成本机资产", keyDecisions: ["复用本机服务"], assumptions: [], risks: [] },
-    referenceSummary: kind === "role" ? { roleIds: [], knowledgeBundleIds: [], toolsetIds: [], selectedPaths: [] } : { skillIds: [], selectedPaths: [] },
+    referenceSummary: kind === "role" ? { roleIds: [], toolsetIds: [], selectedPaths: [] } : { skillIds: [], selectedPaths: [] },
   };
 }
 

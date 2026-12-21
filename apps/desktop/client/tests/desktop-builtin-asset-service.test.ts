@@ -47,22 +47,27 @@ function setup(t: test.TestContext) {
   return { db, get view() { return db.forWorkspace(FIRST); }, directory, bundlesDir, paths };
 }
 
-/** 小型静态包保留真实角色到知识依赖，覆盖换版和图校验。 */
+/** 小型静态包保留真实角色定义，覆盖换版和图校验。 */
 function bundle(version = 1): OrchAssetBundle {
   return {
     schemaVersion: "orch-asset-bundle/v1", bundleId: "desktop-test", bundleVersion: version,
     title: "桌面内置", generatedAt: 1, source: { kind: "server-default" }, skills: [], toolsets: [], workflows: [],
-    knowledgeBundles: [{ sourceId: "kb", knowledgeBundle: { name: `知识${version}`, scope: "role", description: "知识", sourceRefs: [] } }],
     roles: [{ sourceId: "role", role: { name: `角色${version}`, description: "角色", systemPrompt: "执行",
       kind: "builtin", inputDefinition: createDefaultRoleInputDefinition(), outputDefinition: createDefaultRoleOutputDefinition(),
-      executionConfig: createDefaultRoleExecutionConfig("codex"), gateCriteria: [], defaultKnowledgeBundleIds: ["kb" as any] } }],
+      executionConfig: createDefaultRoleExecutionConfig("codex"), gateCriteria: [] } }],
   };
+}
+
+/** 为包内角色制造悬空的 Skill 依赖，触发行内完整图校验失败。 */
+function withMissingDependency(value: OrchAssetBundle): OrchAssetBundle {
+  value.roles[0]!.role.defaultSkillIds = ["missing-skill" as any];
+  return value;
 }
 
 /** 可按工作区核完整定义和文件，避免前项提交掩盖失败项变化。 */
 function snapshot(db: ClientDb, workspaceId?: WorkspaceId) {
   db = db.forWorkspace(workspaceId ?? FIRST);
-  return ["orch_roles", "orch_workflows", "orch_knowledge_bundles", "orch_skills", "orch_skill_files", "orch_toolsets"]
+  return ["orch_roles", "orch_workflows", "orch_skills", "orch_skill_files", "orch_toolsets"]
     .map(table => workspaceId === undefined
       ? db.db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all()
       : table === "orch_skill_files"
@@ -86,17 +91,16 @@ test("package loader reads actual builtin bytes and refuses missing, empty and i
 test("package loader rejects incomplete graphs, duplicate identities and untrusted sources", (t) => {
   const h = setup(t);
   const file = path.join(h.bundlesDir, "builtin.json");
-  const invalid = bundle();
-  invalid.knowledgeBundles = [];
+  const invalid = withMissingDependency(bundle());
   fs.writeFileSync(file, JSON.stringify(invalid), "utf8");
   assert.throws(() => service.readDesktopBuiltinAssetBundles(h.bundlesDir), /依赖/);
   fs.writeFileSync(file, JSON.stringify(bundle()), "utf8");
   fs.writeFileSync(path.join(h.bundlesDir, "duplicate.json"), JSON.stringify(bundle()), "utf8");
   assert.throws(() => service.readDesktopBuiltinAssetBundles(h.bundlesDir), /重复/);
   fs.unlinkSync(path.join(h.bundlesDir, "duplicate.json"));
-  invalid.knowledgeBundles = bundle().knowledgeBundles;
-  invalid.roles.push(invalid.roles[0]!);
-  fs.writeFileSync(file, JSON.stringify(invalid), "utf8");
+  const duplicateRoles = bundle();
+  duplicateRoles.roles.push(duplicateRoles.roles[0]!);
+  fs.writeFileSync(file, JSON.stringify(duplicateRoles), "utf8");
   assert.throws(() => service.readDesktopBuiltinAssetBundles(h.bundlesDir), /重复/);
   fs.writeFileSync(file, JSON.stringify({ ...bundle(), source: { kind: "workspace-export" } }), "utf8");
   assert.throws(() => service.readDesktopBuiltinAssetBundles(h.bundlesDir), /来源/);
@@ -116,13 +120,10 @@ test("current package replaces builtins on upgrade and downgrade while personal 
       { relPath: "assets/data.bin", kind: "asset", contentBase64: "AAECAw==", sizeBytes: 0, sha256: "" },
     ] });
   const newer = bundle(2);
-  newer.knowledgeBundles.push({ sourceId: "new-kb", knowledgeBundle: { name: "新增", description: "新增", scope: "role", sourceRefs: [] } });
   service.installDesktopBuiltinAssets({ db: h.db, bundles: [newer], workspaces });
   assert.equal(h.view.orchRoles.get(original.id)?.name, "角色2");
-  assert.equal(h.view.orchKnowledgeBundles.listByWorkspace(FIRST).length, 2);
   service.installDesktopBuiltinAssets({ db: h.db, bundles: [bundle()], workspaces });
   assert.equal(h.view.orchRoles.get(original.id)?.name, "角色1");
-  assert.equal(h.view.orchKnowledgeBundles.listByWorkspace(FIRST).length, 1);
   assert.deepEqual(h.view.orchRoles.get("personal-role" as any), personal);
   assert.deepEqual(h.view.orchSkills.get(personalSkill.id), personalSkill);
   h.view.orchRoles.upsert({ ...h.view.orchRoles.get(original.id)!, name: "被外部改写" });
@@ -205,7 +206,6 @@ test("a later workspace write failure retains earlier commits, rolls back its wo
   for (const id of [FIRST, SECOND, THIRD]) h.db.workspaces.upsert({ id, title: id, path: h.paths.get(id)! });
   const workspaces = new Map([[FIRST, h.paths.get(FIRST)!], [SECOND, h.paths.get(SECOND)!], [THIRD, h.paths.get(THIRD)!]]);
   const previous = bundle();
-  previous.knowledgeBundles.push({ sourceId: "retired-kb", knowledgeBundle: { name: "将被移除", description: "旧包", scope: "role", sourceRefs: [] } });
   service.installDesktopBuiltinAssets({ db: h.db, bundles: [previous], workspaces });
   const personal = h.view.orchSkills.upsert({ id: "retained-personal" as any, workspaceId: FIRST, name: "个人技能", kind: "custom",
     description: "独立文件", trigger: "manual", instructions: "执行", targetEngines: ["codex"], files: [
@@ -217,7 +217,7 @@ test("a later workspace write failure retains earlier commits, rolls back its wo
   const failure = new Error("INJECTED_ROLE_WRITE_FAILED");
   const touched: WorkspaceId[] = [];
   for (const id of workspaces.keys()) {
-    /** 精确注入各W仓储，第二W在先前知识写入后失败。 */
+    /** 精确注入各W仓储，第二W的后续写入失败。 */
     h.db.forWorkspace(id).orchRoles.upsert = input => {
       touched.push(input.workspaceId);
       if (input.workspaceId === SECOND) throw failure;
@@ -227,7 +227,6 @@ test("a later workspace write failure retains earlier commits, rolls back its wo
   assert.throws(() => service.installDesktopBuiltinAssets({ db: h.db, bundles: [bundle(2)], workspaces }), error => error === failure);
   assert.deepEqual(touched, [FIRST, SECOND]);
   assert.equal(h.view.orchRoles.listByWorkspace(FIRST)[0]!.name, "角色2");
-  assert.equal(h.view.orchKnowledgeBundles.listByWorkspace(FIRST).length, 1);
   assert.deepEqual(snapshot(h.db, SECOND), beforeSecond);
   assert.deepEqual(snapshot(h.db, THIRD), beforeThird);
   assert.deepEqual(h.view.orchSkills.get(personal.id), personal);
@@ -235,12 +234,10 @@ test("a later workspace write failure retains earlier commits, rolls back its wo
   service.installDesktopBuiltinAssets({ db: h.db, bundles: [bundle(2)], workspaces });
   for (const id of workspaces.keys()) {
     assert.equal(h.db.forWorkspace(id).orchRoles.listByWorkspace(id)[0]!.name, "角色2");
-    assert.equal(h.db.forWorkspace(id).orchKnowledgeBundles.listByWorkspace(id).length, 1);
   }
   service.installDesktopBuiltinAssets({ db: h.db, bundles: [previous], workspaces });
   for (const id of workspaces.keys()) {
     assert.equal(h.db.forWorkspace(id).orchRoles.listByWorkspace(id)[0]!.name, "角色1");
-    assert.equal(h.db.forWorkspace(id).orchKnowledgeBundles.listByWorkspace(id).length, 2);
   }
   assert.deepEqual(h.view.orchSkills.get(personal.id), personal);
 });
@@ -251,8 +248,7 @@ test("all input bundles are validated before the first workspace is changed", (t
   const workspaces = new Map([[FIRST, h.paths.get(FIRST)!]]);
   service.installDesktopBuiltinAssets({ db: h.db, bundles: [bundle()], workspaces });
   const before = snapshot(h.db);
-  const invalid = { ...bundle(2), bundleId: "invalid-second" };
-  invalid.knowledgeBundles = [];
+  const invalid = withMissingDependency({ ...bundle(2), bundleId: "invalid-second" });
   assert.throws(() => service.installDesktopBuiltinAssets({ db: h.db, bundles: [bundle(2), invalid], workspaces }), /依赖/);
   assert.deepEqual(snapshot(h.db), before);
 });
@@ -264,12 +260,14 @@ for (const phase of ["second-bundle", "prune"] as const) {
     const workspaces = new Map([[FIRST, h.paths.get(FIRST)!], [SECOND, h.paths.get(SECOND)!], [THIRD, h.paths.get(THIRD)!]]);
     const second = { ...bundle(), bundleId: "second-bundle" };
     const previous = bundle();
-    previous.knowledgeBundles.push({ sourceId: "retired-kb", knowledgeBundle: { name: "旧知识", description: "待清理", scope: "role", sourceRefs: [] } });
+    previous.workflows = [{ sourceId: "retired-workflow", workflow: {
+      name: "旧流程", description: "待清理", version: 1, kind: "builtin", nodes: [], edges: [],
+    } }];
     service.installDesktopBuiltinAssets({ db: h.db, bundles: [previous, second], workspaces });
     const beforeSecond = snapshot(h.db, SECOND), beforeThird = snapshot(h.db, THIRD);
     const secondDb = h.db.forWorkspace(SECOND);
     const originalUpsert = secondDb.orchRoles.upsert.bind(secondDb.orchRoles);
-    const originalDelete = secondDb.orchKnowledgeBundles.delete.bind(secondDb.orchKnowledgeBundles);
+    const originalDelete = secondDb.orchWorkflows.delete.bind(secondDb.orchWorkflows);
     const failure = new Error(`INJECTED_${phase}`);
     let roleWrites = 0;
     /** 第二包写入后失败，验证整组定义回滚。 */
@@ -278,14 +276,14 @@ for (const phase of ["second-bundle", "prune"] as const) {
       if (phase === "second-bundle" && ++roleWrites === 2) throw failure;
       return value;
     };
-    /** Deleting the old knowledge really occurs before the injected failure. */
-    secondDb.orchKnowledgeBundles.delete = (id) => {
-      const item = secondDb.orchKnowledgeBundles.get(id);
+    /** 旧内置流程删除后注入失败，验证清理阶段同样整组回滚。 */
+    secondDb.orchWorkflows.delete = (id) => {
+      const item = secondDb.orchWorkflows.get(id);
       originalDelete(id);
-      if (phase === "prune" && item?.workspaceId === SECOND) throw failure;
+      if (phase === "prune" && item?.workspaceId === SECOND && item.kind === "builtin") throw failure;
     };
     assert.throws(() => service.installDesktopBuiltinAssets({ db: h.db, bundles: [bundle(2), { ...second, bundleVersion: 2 }], workspaces }), error => error === failure);
-    assert.equal(h.view.orchKnowledgeBundles.listByWorkspace(FIRST).length, 2);
+    assert.equal(h.view.orchWorkflows.listByWorkspace(FIRST).filter(workflow => workflow.kind === "builtin").length, 0);
     assert.deepEqual(snapshot(h.db, SECOND), beforeSecond);
     assert.deepEqual(snapshot(h.db, THIRD), beforeThird);
   });
@@ -293,8 +291,7 @@ for (const phase of ["second-bundle", "prune"] as const) {
 
 test("zero-workspace installation still rejects an incomplete or empty package", (t) => {
   const h = setup(t);
-  const invalid = bundle();
-  invalid.knowledgeBundles = [];
+  const invalid = withMissingDependency(bundle());
   assert.throws(() => service.installDesktopBuiltinAssets({ db: h.db, bundles: [invalid], workspaces: new Map() }), /依赖/);
   assert.throws(() => service.installDesktopBuiltinAssets({ db: h.db, bundles: [], workspaces: new Map() }), /DESKTOP_BUILTIN_BUNDLE_EMPTY/);
 });
@@ -319,7 +316,7 @@ test("a custom asset occupying a deterministic builtin ID stops replacement with
   assert.deepEqual(snapshot(h.db), before);
 });
 
-/** 补齐可执行五类图，Skill 使用仓储现有算法生成合法包摘要。 */
+/** 补齐可执行四类图，Skill 使用仓储现有算法生成合法包摘要。 */
 function referenceBundle(db: ClientDb, version: number): OrchAssetBundle {
   db = db.forWorkspace(FIRST);
   const value = bundle(version);
@@ -334,8 +331,8 @@ function referenceBundle(db: ClientDb, version: number): OrchAssetBundle {
   value.roles[0]!.role.defaultSkillIds = ["skill" as any];
   value.roles[0]!.role.toolRefs = [{ toolsetId: "tools" as any, toolId: "read" as any }];
   value.workflows = [{ sourceId: "workflow", workflow: { name: "内置流程", description: "完整图", version: 1, kind: "builtin",
-    workflowKnowledgeBundleIds: ["kb" as any], nodes: [{ id: "run", type: "role", label: "执行", roleId: "role" as any,
-      position: { x: 0, y: 0 }, knowledgeOverrideBundleIds: ["kb" as any] }], edges: [] } }];
+    nodes: [{ id: "run", type: "role", label: "执行", roleId: "role" as any,
+      position: { x: 0, y: 0 } }], edges: [] } }];
   return value;
 }
 
@@ -498,7 +495,7 @@ for (const [bundleVersion, workflowVersion, retired] of [
 }
 
 for (const direction of ["upgrade", "downgrade"] as const) {
-  for (const dependency of ["role", "role-knowledge", "workflow-knowledge", "node-knowledge", "skill", "toolset", "tool"] as const) {
+  for (const dependency of ["role", "skill", "toolset", "tool"] as const) {
     test(`${direction} rejects removal of builtin ${dependency} referenced by a custom asset`, (t) => {
       const h = setup(t);
       h.db.workspaces.upsert({ id: FIRST, title: "first", path: h.paths.get(FIRST)! });
@@ -508,22 +505,15 @@ for (const direction of ["upgrade", "downgrade"] as const) {
       service.installDesktopBuiltinAssets({ db: h.db, bundles: [previous], workspaces });
       const role = h.view.orchRoles.listByWorkspace(FIRST)[0]!;
       const workflow = h.view.orchWorkflows.listByWorkspace(FIRST)[0]!;
-      if (dependency === "role" || dependency === "workflow-knowledge" || dependency === "node-knowledge") {
+      if (dependency === "role") {
         h.view.orchWorkflows.upsert({ ...workflow, id: "custom-workflow" as any, kind: "custom",
-          workflowKnowledgeBundleIds: dependency === "workflow-knowledge" ? workflow.workflowKnowledgeBundleIds : [],
-          nodes: workflow.nodes.map(node => ({ ...node, roleId: dependency === "role" ? node.roleId : null,
-            knowledgeOverrideBundleIds: dependency === "node-knowledge" ? node.knowledgeOverrideBundleIds : [] })) });
+          nodes: workflow.nodes.map(node => ({ ...node, roleId: node.roleId })) });
       } else {
-        h.view.orchRoles.upsert({ ...role, id: "custom-role" as any, kind: "custom", defaultKnowledgeBundleIds: dependency === "role-knowledge" ? role.defaultKnowledgeBundleIds : [],
+        h.view.orchRoles.upsert({ ...role, id: "custom-role" as any, kind: "custom",
           defaultSkillIds: dependency === "skill" ? role.defaultSkillIds : [], toolRefs: dependency === "tool" || dependency === "toolset" ? role.toolRefs : [] });
       }
       const next = referenceBundle(h.db, direction === "upgrade" ? 2 : 1);
       if (dependency === "role") { next.roles = []; next.workflows[0]!.workflow.nodes[0]!.roleId = null; }
-      if (dependency.endsWith("knowledge")) {
-        next.knowledgeBundles = []; next.roles[0]!.role.defaultKnowledgeBundleIds = [];
-        next.workflows[0]!.workflow.workflowKnowledgeBundleIds = [];
-        next.workflows[0]!.workflow.nodes[0]!.knowledgeOverrideBundleIds = [];
-      }
       if (dependency === "skill") { next.skills = []; next.roles[0]!.role.defaultSkillIds = []; }
       if (dependency === "toolset") { next.toolsets = []; next.roles[0]!.role.toolRefs = []; }
       if (dependency === "tool") { next.toolsets[0]!.toolset.tools = []; next.roles[0]!.role.toolRefs = []; }
@@ -531,7 +521,6 @@ for (const direction of ["upgrade", "downgrade"] as const) {
       assert.throws(() => service.installDesktopBuiltinAssets({ db: h.db, bundles: [next], workspaces }), /DESKTOP_BUILTIN_CUSTOM_DEPENDENCY_REMOVED/);
       assert.deepEqual(snapshot(h.db, FIRST), beforeFirst);
       assert.equal(h.db.forWorkspace(SECOND).orchRoles.listByWorkspace(SECOND).length, next.roles.length);
-      assert.equal(h.db.forWorkspace(SECOND).orchKnowledgeBundles.listByWorkspace(SECOND).length, next.knowledgeBundles.length);
       assert.equal(h.db.forWorkspace(SECOND).orchSkills.listByWorkspace(SECOND).length, next.skills!.length);
       assert.equal(h.db.forWorkspace(SECOND).orchToolsets.listByWorkspace(SECOND).length, next.toolsets.length);
     });
@@ -547,17 +536,15 @@ test("independent personal copies remain usable when the package removes their o
   const copied = h.db.withWorkspaceAssetWrite(FIRST, db => copyPersonalOrchAsset({ db, workspaceId: FIRST,
     workspacePath: h.paths.get(FIRST)!, assetType: "workflow", assetId: workflow.id }));
   const next = bundle();
-  next.roles = []; next.knowledgeBundles = [];
+  next.roles = [];
   service.installDesktopBuiltinAssets({ db: h.db, bundles: [next], workspaces });
   for (const asset of copied.roles) assert.deepEqual(h.view.orchRoles.get(asset.id), asset);
   for (const asset of copied.workflows) assert.deepEqual(h.view.orchWorkflows.get(asset.id), asset);
-  for (const asset of copied.knowledgeBundles) assert.deepEqual(h.view.orchKnowledgeBundles.get(asset.id), asset);
   for (const asset of copied.skills) assert.deepEqual(h.view.orchSkills.get(asset.id), asset);
   for (const asset of copied.toolsets) assert.deepEqual(h.view.orchToolsets.get(asset.id), asset);
   const retained = h.view.orchWorkflows.get(copied.rootAssetId as any)!;
   const role = h.view.orchRoles.get(retained.nodes[0]!.roleId!)!;
   assert.equal(role.kind, "custom");
-  assert.equal(h.view.orchKnowledgeBundles.get(role.defaultKnowledgeBundleIds![0]!)?.kind, "custom");
   assert.equal(h.view.orchSkills.get(role.defaultSkillIds![0]!)?.packageHash, copied.skills[0]!.packageHash);
   assert.equal(h.view.orchToolsets.get(role.toolRefs![0]!.toolsetId)?.tools[0]!.id, "read");
 });
@@ -604,8 +591,7 @@ test("Client build copies the original builtin bytes into its payload", (t) => {
 
 test("Client build fails on a dangling builtin dependency before producing a runtime entry", (t) => {
   const h = buildFixture(t);
-  const invalid = bundle();
-  invalid.knowledgeBundles = [];
+  const invalid = withMissingDependency(bundle());
   fs.writeFileSync(path.join(h.source, "builtin.json"), JSON.stringify(invalid), "utf8");
   const result = spawnSync(process.execPath, [h.script], { cwd: h.client, env: h.env, encoding: "utf8" });
   assert.ifError(result.error);

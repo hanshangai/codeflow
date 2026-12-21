@@ -47,7 +47,7 @@ function fixture(t: test.TestContext, scope?: NodeExecutionProfileScope) {
     return db.orchRequirementCandidateDrafts.replaceForSession("ra-thread" as any, ["candidate-a", "candidate-b"].map((id, index) => ({
       id, sessionId: "ra-thread", creationState: "draft", title: id, goal: "验证范围传播", acceptanceCriteria: [{ text: "保留归属" }],
       splitSource: "single", complexity: "simple", uiScope: "none", architectureRisk: "low", recommendedWorkflowId: workflow.id,
-      recommendedWorkflowReason: "验证", recommendedApproach: "验证", recommendedRoleIds: [], recommendedKnowledgeBundleIds: [],
+      recommendedWorkflowReason: "验证", recommendedApproach: "验证", recommendedRoleIds: [],
       phasingAssessment: {}, sizeAssessment: {}, assetGaps: [], clarificationItems: [], assumptions: [], openQuestions: [], readyToCreate: true,
       displayOrder: index, createdAt: 1, updatedAt: 1,
     })) as any);

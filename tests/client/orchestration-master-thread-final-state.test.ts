@@ -24,7 +24,6 @@ function createWorkflow(workspaceId: WorkspaceId): WorkflowDefinition {
     family: "feature-dev",
     name: "CodeFlow 标准功能开发",
     description: "标准流程",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "start", type: "start", label: "开始", position: { x: 0, y: 0 } },
       { id: "prd", type: "role", roleId: "role-prd" as any, label: "需求分析", position: { x: 160, y: 0 }, inputBindings: [] },
@@ -70,7 +69,6 @@ function createProposal(workspaceId: WorkspaceId, workflow: WorkflowDefinition, 
     rationale: "使用用户选定团队协作固化本次执行方案",
     draftWorkflow: workflow,
     draftRoleBindings: [{ nodeId: "prd", roleId: "role-prd" as any }],
-    draftKnowledgeBindings: [],
     warnings: [],
     requiresConfirmation: true,
     confirmedAt: 1,
@@ -173,7 +171,6 @@ test("handleOrchInstancesStart no longer creates orchestration master thread", a
               source: { authorityMode: "legacy", createdAt: 1, updatedAt: 1 },
             },
           },
-          knowledgeBundles: {},
           toolsets: {},
           skills: {},
         };

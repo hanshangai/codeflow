@@ -173,7 +173,6 @@ export type SharedWorkspaceFileTransfersResponseBody = {
 export const SHARED_WORKSPACE_ASSET_TYPES = [
   "workflow",
   "agent",
-  "knowledge_bundle",
   "skill",
   "toolset",
   "team_view",
@@ -211,9 +210,6 @@ export const SHARED_WORKSPACE_HOST_RPC_METHODS = [
   "orch.workflowExecutionDefaults.get",
   "orch.workflowExecutionDefaults.upsert",
   "orch.workflowExecutionDefaults.delete",
-  "orch.knowledgeBundles.list",
-  "orch.knowledgeBundles.upsert",
-  "orch.knowledgeBundles.delete",
   "orch.toolsets.list",
   "orch.toolsets.upsert",
   "orch.toolsets.delete",
@@ -1536,14 +1532,6 @@ export function normalizeSharedWorkspaceAssetType(value: unknown): SharedWorkspa
   const normalized = raw.replace(/[-\s]/g, "_").toLowerCase();
   if (normalized === "workflow" || normalized === "workflows") return "workflow";
   if (normalized === "role" || normalized === "roles" || normalized === "agent" || normalized === "agents") return "agent";
-  if (
-    normalized === "knowledgebundle"
-    || normalized === "knowledgebundles"
-    || normalized === "knowledge_bundle"
-    || normalized === "knowledge_bundles"
-    || normalized === "knowledge"
-    || normalized === "knowledge_base"
-  ) return "knowledge_bundle";
   if (normalized === "skill" || normalized === "skills" || normalized === "suite" || normalized === "suites") return "skill";
   if (normalized === "toolset" || normalized === "toolsets" || normalized === "tool_set") return "toolset";
   if (normalized === "document" || normalized === "thread" || normalized === "artifact" || normalized === "team_view") return "team_view";
@@ -1598,8 +1586,6 @@ function readAssetId(record: Record<string, unknown>): string {
     "roleId",
     "agentId",
     "bundleId",
-    "knowledgeBundleId",
-    "knowledgeId",
     "skillId",
     "suiteId",
     "packageName",

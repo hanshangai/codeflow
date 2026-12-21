@@ -265,7 +265,6 @@ import {
   handleOrchToolsetsList, handleOrchToolsetsUpsert, handleOrchToolsetsDelete,
   handleOrchSkillsList, handleOrchSkillsUpsert, handleOrchSkillsDelete,
   handleOrchSkillsInstallStatus, handleOrchSkillsInstall, handleOrchSkillsUninstall,
-  handleOrchKnowledgeBundlesList, handleOrchKnowledgeBundlesUpsert, handleOrchKnowledgeBundlesDelete,
   handleOrchProposalsList, handleOrchProposalsGet, handleOrchProposalsCreate, handleOrchProposalsConfirm,
   handleOrchInstancesList, handleOrchInstancesGet, handleOrchInstancesRuntimePatch, handleOrchInstancesReassignNode, handleOrchArtifactsList, handleOrchArtifactGet, handleOrchArtifactFilesList, handleOrchArtifactRevise,
   handleOrchEventsList, handleOrchRuntimeEvidenceGet, handleOrchPromptSnapshotsList, handleOrchPromptSnapshotGet, handleOrchInstancesStart,
@@ -370,8 +369,6 @@ const WORKSPACE_MIGRATION_GATED_API_METHODS = new Set([
   "orch.skills.delete",
   "orch.skills.install",
   "orch.skills.uninstall",
-  "orch.knowledgeBundles.upsert",
-  "orch.knowledgeBundles.delete",
   "orch.proposals.create",
   "orch.proposals.confirm",
   "orch.instances.start",
@@ -1081,9 +1078,6 @@ async function handleApiRequestInternal(ctx: ApiHandlerContext, req: ApiRequestM
     if (req.method === "orch.skills.installStatus") return await database(() => handleOrchSkillsInstallStatus(ctx, req));
     if (req.method === "orch.skills.install") return await handleOrchSkillsInstall(ctx, req);
     if (req.method === "orch.skills.uninstall") return await handleOrchSkillsUninstall(ctx, req);
-    if (req.method === "orch.knowledgeBundles.list") return await database(() => handleOrchKnowledgeBundlesList(ctx, req));
-    if (req.method === "orch.knowledgeBundles.upsert") return await database(() => handleOrchKnowledgeBundlesUpsert(ctx, req));
-    if (req.method === "orch.knowledgeBundles.delete") return await handleOrchKnowledgeBundlesDelete(ctx, req);
     if (req.method === "orch.proposals.list") return await database(() => handleOrchProposalsList(ctx, req));
     if (req.method === "orch.proposals.get") return await database(() => handleOrchProposalsGet(ctx, req));
     if (req.method === "orch.proposals.create") return await database(() => handleOrchProposalsCreate(ctx, req));

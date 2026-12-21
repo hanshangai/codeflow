@@ -188,16 +188,16 @@ function resolvedClarificationItems(candidate: {
     return [{
       question: candidate.assetGaps[0].message,
       reason: "当前工作区仍缺少关键业务资料或可复用执行资产，暂时不能直接创建需求。",
-      suggestion: candidate.assetGaps[0].suggestion || "请先补齐这部分业务资料或执行资产，必要时再新增相关流程、角色、知识库或工具后继续。",
+      suggestion: candidate.assetGaps[0].suggestion || "请先补齐这部分业务资料或执行资产，必要时再新增相关流程、角色或工具后继续。",
       impact: "assets",
       options: [{
         id: "follow-suggestion",
         label: "按 AI 建议补充",
-        value: candidate.assetGaps[0].suggestion || "请先补齐这部分业务资料或执行资产，必要时再新增相关流程、角色、知识库或工具后继续。",
+        value: candidate.assetGaps[0].suggestion || "请先补齐这部分业务资料或执行资产，必要时再新增相关流程、角色或工具后继续。",
         recommended: true,
       }],
       allowCustom: true,
-      answerPlaceholder: "也可以直接补充业务资料、规则约束，或说明需要新增的流程、角色、知识库或工具信息。",
+      answerPlaceholder: "也可以直接补充业务资料、规则约束，或说明需要新增的流程、角色或工具信息。",
     }];
   }
   return [];

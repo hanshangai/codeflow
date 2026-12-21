@@ -34,7 +34,7 @@ async function fixture(t: test.TestContext) {
 function createRole(f: Awaited<ReturnType<typeof fixture>>, id: string, extra: Record<string, unknown> = {}) {
   return f.scoped.orchRoles.upsert({ id, workspaceId: f.workspaceId, name: id, description: "", responsibility: "开发", systemPrompt: "实现需求",
     inputDefinition: { instructions: "{{requirement}}", requiredFields: [] }, outputDefinition: { instructions: "结果", deliveryMode: "direct", format: "markdown", requiredFields: [] },
-    gateCriteria: [], executionConfig: createDefaultRoleExecutionConfig("codex"), defaultKnowledgeBundleIds: [], toolRefs: [], kind: "custom", ...extra } as never);
+    gateCriteria: [], executionConfig: createDefaultRoleExecutionConfig("codex"), toolRefs: [], kind: "custom", ...extra } as never);
 }
 
 test("desktop custom model CRUD writes the real local catalog without a cloud owner", async t => {
@@ -58,7 +58,7 @@ test("desktop asset exchange preserves personal assets and forbids forging built
   const f = await fixture(t);
   const role = f.scoped.orchRoles.upsert({ id: "local-role", workspaceId: f.workspaceId, name: "开发", description: "", responsibility: "开发", systemPrompt: "实现需求",
     inputDefinition: { instructions: "{{requirement}}", requiredFields: [] }, outputDefinition: { instructions: "结果", deliveryMode: "direct", format: "markdown", requiredFields: [] },
-    gateCriteria: [], executionConfig: createDefaultRoleExecutionConfig("codex"), defaultKnowledgeBundleIds: [], toolRefs: [], kind: "custom" } as never);
+    gateCriteria: [], executionConfig: createDefaultRoleExecutionConfig("codex"), toolRefs: [], kind: "custom" } as never);
   const exported = await f.call({ method: "orch.assetBundles.export", body: { workspaceId: f.workspaceId, roleIds: [role.id] } });
   assert.equal(exported.status, 200, JSON.stringify(exported));
   const bundle = (exported.body as any).bundle;
@@ -76,9 +76,9 @@ test("desktop packaged preview needs no workspace or account and pending reads s
   assert.deepEqual((pending.body as any).items, []);
   f.ctx.loadServerDefaultBundles = async () => [{ schemaVersion: 1, bundleVersion: 3, bundleId: "packaged", source: { kind: "server-default" },
     roles: [{ sourceId: "developer", role: { name: "role" } }], workflows: [{ sourceId: "flow", workflow: { name: "workflow" } }],
-    skills: [{ sourceId: "skill", skill: { name: "skill" } }], knowledgeBundles: [{ sourceId: "knowledge", knowledgeBundle: { name: "knowledge_bundle" } }],
+    skills: [{ sourceId: "skill", skill: { name: "skill" } }],
     toolsets: [{ sourceId: "tools", toolset: { name: "toolset" } }] } as never];
-  for (const assetType of ["role", "workflow", "skill", "knowledge_bundle", "toolset"]) {
+  for (const assetType of ["role", "workflow", "skill", "toolset"]) {
     const preview = await f.call({ method: "runtime.builtinAssets.list", body: { assetType } });
     assert.equal(preview.status, 200, JSON.stringify(preview));
     const item = (preview.body as any).items[0];
@@ -106,14 +106,13 @@ test("personal imports reject builtin kind and group metadata in every asset col
   const definitions = [
     ["roles", "role", original.roles[0].role],
     ["workflows", "workflow", { name: "流程", nodes: [], edges: [] }],
-    ["knowledgeBundles", "knowledgeBundle", { name: "知识", scope: "role", sourceRefs: [] }],
     ["toolsets", "toolset", { name: "工具", tools: [] }],
     ["skills", "skill", { name: "技能", skillMd: "# Skill", targetEngines: ["codex"] }],
   ] as const;
   for (const [collection, field, definition] of definitions) {
     for (const metadata of [{ kind: "builtin" }, { builtinGroup: "forged" }]) {
       const bundle = { ...structuredClone(original), bundleId: `forged-${collection}-${Object.keys(metadata)[0]}`,
-        roles: [], workflows: [], knowledgeBundles: [], toolsets: [], skills: [] };
+        roles: [], workflows: [], toolsets: [], skills: [] };
       bundle[collection] = [{ sourceId: "forged", [field]: { ...definition, ...metadata } }];
       const result = await f.call({ method: "orch.assetBundles.import", body: { workspaceId: f.workspaceId, bundle, importMode: "copy" } });
       assert.equal(result.status, 403, `${collection}: ${JSON.stringify(metadata)} ${JSON.stringify(result)}`);
@@ -139,32 +138,30 @@ test("copy import uses fresh IDs even when the stable overwrite target is builti
 });
 
 test("desktop export rejects a missing transitive dependency without trimming the original role", async t => {
-  const f = await fixture(t), role = createRole(f, "broken-role", { defaultKnowledgeBundleIds: ["missing-knowledge"] });
+  const f = await fixture(t), role = createRole(f, "broken-role", { defaultSkillIds: ["missing-skill"] });
   const result = await f.call({ method: "orch.assetBundles.export", body: { workspaceId: f.workspaceId, roleIds: [role.id] } });
   assert.equal(result.status, 400, JSON.stringify(result));
   assert.equal((result.body as any).ok, false);
-  assert.deepEqual(f.scoped.orchRoles.get(role.id)?.defaultKnowledgeBundleIds, ["missing-knowledge"]);
+  assert.deepEqual(f.scoped.orchRoles.get(role.id)?.defaultSkillIds, ["missing-skill"]);
 });
 
 test("desktop strict export preserves a complete role dependency closure and Skill file bytes", async t => {
   const f = await fixture(t);
   const tools = f.scoped.orchToolsets.upsert({ id: "local-tools", workspaceId: f.workspaceId, name: "工具", tools: [{ id: "read", name: "Read" }], kind: "custom" } as never);
-  const knowledge = f.scoped.orchKnowledgeBundles.upsert({ id: "local-knowledge", workspaceId: f.workspaceId, name: "知识", scope: "role", sourceRefs: [], content: "本机知识", kind: "custom" } as never);
   const skill = f.scoped.orchSkills.upsert({ id: "local-skill", workspaceId: f.workspaceId, name: "Skill", skillMd: "# Skill\n本机技能", targetEngines: ["codex"], kind: "custom" } as never);
-  const role = createRole(f, "complete-role", { defaultKnowledgeBundleIds: [knowledge.id], defaultSkillIds: [skill.id], toolRefs: [{ toolsetId: tools.id, toolId: "read" }] });
+  const role = createRole(f, "complete-role", { defaultSkillIds: [skill.id], toolRefs: [{ toolsetId: tools.id, toolId: "read" }] });
   const result = await f.call({ method: "orch.assetBundles.export", body: { workspaceId: f.workspaceId, roleIds: [role.id] } });
   assert.equal(result.status, 200, JSON.stringify(result));
   const bundle = (result.body as any).bundle;
-  assert.deepEqual(bundle.roles[0].role.defaultKnowledgeBundleIds, [knowledge.id]);
   assert.deepEqual(bundle.roles[0].role.defaultSkillIds, [skill.id]);
-  assert.equal(bundle.knowledgeBundles[0].sourceId, knowledge.id);
+  assert.equal(Object.hasOwn(bundle, "knowledgeBundles"), false);
   assert.equal(bundle.toolsets[0].sourceId, tools.id);
   assert.equal(bundle.skills[0].skill.files[0].contentText, "# Skill\n本机技能");
   const imported = await f.call({ method: "orch.assetBundles.import", body: { workspaceId: f.workspaceId, bundle, importMode: "copy" } });
   assert.equal(imported.status, 200, JSON.stringify(imported));
   const copied = (imported.body as any).imported;
   assert.deepEqual(copied.roles[0].defaultSkillIds, [copied.skills[0].id]);
-  assert.deepEqual(copied.roles[0].defaultKnowledgeBundleIds, [copied.knowledgeBundles[0].id]);
+  assert.equal(Object.hasOwn(copied, "knowledgeBundles"), false);
   assert.deepEqual(copied.roles[0].toolRefs, [{ toolsetId: copied.toolsets[0].id, toolId: "read" }]);
 });
 

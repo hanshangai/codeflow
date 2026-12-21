@@ -38,7 +38,6 @@ function buildToolSubmission(name: string, options?: { executionConfig?: ReturnT
       outputDefinition: createDefaultRoleOutputDefinition(),
       gateCriteria: [],
       executionConfig: createDefaultRoleExecutionConfig("codex"),
-      defaultKnowledgeBundleIds: [] as string[],
       toolRefs: [],
       kind: "custom",
     },
@@ -50,7 +49,6 @@ function buildToolSubmission(name: string, options?: { executionConfig?: ReturnT
     },
     referenceSummary: {
       roleIds: [],
-      knowledgeBundleIds: [],
       toolsetIds: [],
       selectedPaths: [],
     },
@@ -520,8 +518,7 @@ test("AssetDraftService 创建 Agent 草案时不把全量已有 Agent 注入提
       assert.ok(!userMessage.includes("## 现有角色摘要"));
       assert.ok(!userMessage.includes("已有参考角色 A"));
       assert.ok(!userMessage.includes("已有参考角色 B"));
-      assert.ok(userMessage.includes("## 现有知识库摘要"));
-      assert.ok(userMessage.includes("真实知识库"));
+      assert.ok(!userMessage.includes("## 现有知识库摘要"));
       assert.ok(userMessage.includes("## 现有工具集摘要"));
       assert.ok(userMessage.includes("真实工具集"));
       assert.ok(userMessage.includes("## 现有 Skills 摘要"));
@@ -561,15 +558,6 @@ test("AssetDraftService 创建 Agent 草案时不把全量已有 Agent 注入提
         workspaceId: harness.workspaceId,
       } as any);
     }
-    harness.db.orchKnowledgeBundles.upsert({
-      id: "knowledge-real" as any,
-      workspaceId: harness.workspaceId,
-      name: "真实知识库",
-      scope: "shared",
-      description: "用于验证 Agent 助手仍提供知识库候选。",
-      sourceRefs: [],
-      kind: "custom",
-    } as any);
     harness.db.orchToolsets.upsert({
       id: "toolset-real" as any,
       workspaceId: harness.workspaceId,
@@ -705,124 +693,6 @@ test("AssetDraftService 新建角色草稿使用最新模型且允许自定义�
       defaultCodexModel.id,
     );
     assert.equal(payload.draft.executionConfig.engineProfiles.codex.customConfig.effort, "");
-  } finally {
-    harness.cleanup();
-  }
-});
-
-test("AssetDraftService 拒绝 submitRoleDraft 绑定不存在的知识库", async () => {
-  let lastToolResult: any = null;
-  const harness = createHarness({
-    onSendMessage: async (input, emitters, meta) => {
-      const toolId = input.toolRegistry.tools[0].toolId;
-      const submission = buildToolSubmission("错误知识库角色");
-      submission.draft.defaultKnowledgeBundleIds = ["bundle-knowledge-missing" as any];
-      lastToolResult = await input.executeHostTool({
-        toolId,
-        toolInput: submission,
-        accessMode: input.accessMode,
-      });
-      assert.equal(lastToolResult.ok, false);
-      assert.equal(lastToolResult.code, "SCHEMA_VALIDATION_FAILED");
-      assert.match(String(lastToolResult.message ?? ""), /引用的知识库不存在/);
-      const responseText = "我会修正知识库引用。";
-      emitters?.conversation?.({
-        ts: Date.now(),
-        workspaceId: meta.workspaceId,
-        threadId: meta.threadId,
-        engine: "codex",
-        type: "item.agentMessage.completed",
-        payload: {
-          itemId: input.assistantItemId as any,
-          engineMessageId: `engine-assistant-message-invalid-${meta.callIndex}`,
-          text: responseText,
-          revision: 0,
-        },
-      });
-      return { responseText };
-    },
-  });
-  try {
-    const start = await harness.service.generateRoleDraft({
-      workspaceId: harness.workspaceId,
-      assetKind: "role",
-      mode: "create",
-      prompt: "生成一个错误绑定知识库的角色",
-      roleSnapshot: null,
-      contextOptions: {
-        includeExistingAssets: true,
-        includeNotes: false,
-        includeWorkbenchDocs: false,
-        includeWorkspaceFiles: false,
-        maxContextChars: 8_000,
-        selectedPaths: [],
-      },
-      enginePreference: {
-        engine: "codex",
-        model: null,
-        effort: null,
-      },
-    });
-
-    await waitFor(() => harness.db.orchAssetGenerationJobs.get(start.job.id)?.status === "failed");
-    const failedJob = harness.db.orchAssetGenerationJobs.get(start.job.id);
-    assert.equal(failedJob?.draftId ?? null, null);
-    assert.equal(harness.db.orchAssetDrafts.listByWorkspace(harness.workspaceId).length, 0);
-    assert.equal(lastToolResult?.code, "SCHEMA_VALIDATION_FAILED");
-  } finally {
-    harness.cleanup();
-  }
-});
-
-test("AssetDraftService 读取历史草案时重新标记缺失知识库", () => {
-  const harness = createHarness();
-  try {
-    const submission = buildToolSubmission("历史缺失知识库角色");
-    submission.draft.defaultKnowledgeBundleIds = ["bundle-knowledge-missing" as any];
-    const payload = {
-      assetKind: "role",
-      schemaVersion: "role-draft/v2",
-      mode: "create",
-      targetAssetId: null,
-      baseVersionId: null,
-      ...submission,
-    };
-    const job = harness.db.orchAssetGenerationJobs.create({
-      workspaceId: harness.workspaceId,
-      assetKind: "role",
-      mode: "create",
-      status: "awaiting_review",
-      targetAssetId: null,
-      clientRequestId: null,
-      baseVersionId: null,
-      draftId: null,
-      threadId: null,
-      prompt: "历史草案",
-      requestJson: null,
-      interactionRequest: null,
-      progress: null,
-      failure: null,
-    });
-    const draft = harness.db.orchAssetDrafts.create({
-      workspaceId: harness.workspaceId,
-      assetKind: "role",
-      mode: "create",
-      status: "awaiting_review",
-      targetAssetId: null,
-      baseVersionId: null,
-      sourceJobId: job.id,
-      prompt: "历史草案",
-      payloadJson: JSON.stringify(payload),
-      validationIssues: [],
-      rationale: submission.rationale.summary,
-      engineInfo: { engine: "codex", model: null, effort: null },
-    });
-    harness.db.orchAssetGenerationJobs.attachDraft(job.id, draft.id as any);
-
-    const result = harness.service.getRoleDraft({ workspaceId: harness.workspaceId, draftId: draft.id as any });
-    assert.ok(result.draft.validationIssues?.some((issue) => issue.code === "UNKNOWN_KNOWLEDGE_BUNDLE" && issue.blocking));
-    const stored = harness.db.orchAssetDrafts.get(draft.id);
-    assert.ok(stored?.validationIssues?.some((issue) => issue.code === "UNKNOWN_KNOWLEDGE_BUNDLE" && issue.blocking));
   } finally {
     harness.cleanup();
   }

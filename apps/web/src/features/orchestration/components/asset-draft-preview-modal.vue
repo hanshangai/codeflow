@@ -79,14 +79,6 @@ const stateLabel = computed(() => {
   return "";
 });
 
-/** 草案绑定的默认知识库；解析不到名称时保留 ID 并标记缺失。 */
-const knowledgeBindings = computed(() =>
-  (roleDraft.value?.defaultKnowledgeBundleIds ?? []).map((id) => ({
-    id,
-    bundle: orch.knowledgeBundles.find((item) => item.id === id) ?? null,
-  })),
-);
-
 /** 草案引用的工具；逐项解析所属工具与工具定义。 */
 const toolBindings = computed(() =>
   (roleDraft.value?.toolRefs ?? []).map((toolRef) => {
@@ -140,15 +132,11 @@ const changeCount = computed(() => {
 
 const bindingCount = computed(() => props.payload?.assetKind === "skill"
   ? (skillDraft.value?.files?.length ?? 0) + (skillDraft.value?.scripts?.length ?? 0)
-  : knowledgeBindings.value.length + toolBindings.value.length);
+  : toolBindings.value.length);
 
 const referenceRoleNames = computed(() => {
   if (props.payload?.assetKind !== "role") return [];
   return props.payload.referenceSummary.roleIds.map((id) => orch.roles.find((role) => role.id === id)?.name ?? id);
-});
-const referenceBundleNames = computed(() => {
-  if (props.payload?.assetKind !== "role") return [];
-  return props.payload.referenceSummary.knowledgeBundleIds.map((id) => orch.knowledgeBundles.find((item) => item.id === id)?.name ?? id);
 });
 const referenceToolsetNames = computed(() => {
   if (props.payload?.assetKind !== "role") return [];
@@ -165,7 +153,7 @@ const bindingIssues = computed(() => props.validationIssues.filter((issue) => is
 
 const tabs = computed<Array<{ key: DraftPreviewTabKey; label: string; count: number | null }>>(() => [
   { key: "definition", label: props.payload?.assetKind === "skill" ? "Skill 定义" : "Agent 定义", count: null },
-  { key: "bindings", label: props.payload?.assetKind === "skill" ? "文件与脚本" : "知识库与工具", count: bindingCount.value },
+  { key: "bindings", label: props.payload?.assetKind === "skill" ? "文件与脚本" : "工具", count: bindingCount.value },
   { key: "diff", label: "变更对比", count: changeCount.value },
   { key: "rationale", label: "生成说明", count: null },
 ]);
@@ -454,22 +442,6 @@ function diffValueTitle(item: RoleDraftDiffItem, side: "before" | "after"): stri
           </section>
 
           <section class="draft-preview__section">
-            <h4>默认知识库 <small>{{ knowledgeBindings.length }}</small></h4>
-            <ul v-if="knowledgeBindings.length" class="draft-preview__field-list">
-              <li v-for="item in knowledgeBindings" :key="item.id">
-                <div class="draft-preview__field-head">
-                  <strong>{{ item.bundle?.name ?? item.id }}</strong>
-                  <span v-if="item.bundle" class="draft-preview__badge">{{ SCOPE_LABELS[item.bundle.scope] ?? item.bundle.scope }}</span>
-                  <span v-else class="draft-preview__badge draft-preview__badge--missing">未找到</span>
-                </div>
-                <p v-if="item.bundle?.description">{{ item.bundle.description }}</p>
-                <p v-if="item.bundle" class="draft-preview__meta-line">{{ item.bundle.sourceRefs.length }} 个知识来源</p>
-              </li>
-            </ul>
-            <p v-else class="draft-preview__empty-line">草案未绑定默认知识库。</p>
-          </section>
-
-          <section class="draft-preview__section">
             <h4>工具引用 <small>{{ toolBindings.length }}</small></h4>
             <ul v-if="toolBindings.length" class="draft-preview__field-list">
               <li v-for="item in toolBindings" :key="`${item.ref.toolsetId}-${item.ref.toolId}`">
@@ -567,13 +539,6 @@ function diffValueTitle(item: RoleDraftDiffItem, side: "before" | "after"): stri
               <div class="draft-preview__chip-row">
                 <span v-for="name in referenceSkillNames" :key="name" class="draft-preview__badge">{{ name }}</span>
                 <span v-if="!referenceSkillNames.length" class="draft-preview__empty-line">无</span>
-              </div>
-            </div>
-            <div class="draft-preview__reference-group">
-              <span class="draft-preview__reference-label">参考知识库</span>
-              <div class="draft-preview__chip-row">
-                <span v-for="name in referenceBundleNames" :key="name" class="draft-preview__badge">{{ name }}</span>
-                <span v-if="!referenceBundleNames.length" class="draft-preview__empty-line">无</span>
               </div>
             </div>
             <div class="draft-preview__reference-group">

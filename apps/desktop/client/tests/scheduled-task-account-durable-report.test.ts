@@ -355,7 +355,7 @@ function installWorkflow(f: Parameters<Parameters<typeof fixture>[1]>[0]) {
       edges: [{ id: "edge", sourceNodeId: "start", targetNodeId: "end", dataMappings: [] }] };
     return { authorityMode: "server", workflow: { assetType: "workflow", assetId: workflowId, definition: workflow,
       source: { authorityMode: "server", metadata: { revision: 1, scopeType: "user", syncChangeSeq: 1, contentHash: "a".repeat(64), cacheStatus: "ready" } } },
-      roles: {}, knowledgeBundles: {}, toolsets: {}, skills: {} } as unknown as OrchestrationAssetRuntimeSnapshot;
+      roles: {}, toolsets: {}, skills: {} } as unknown as OrchestrationAssetRuntimeSnapshot;
   } } as unknown as ApiHandlerContext["orchAssetLaunchSnapshot"];
   const engine = new OrchestrationEngine({ db: f.db, threads: new ThreadStore(), sessions: {} as any, workspaces: f.apiContext.workspaces,
     timeoutPolicy: { mode: "activity", startupTimeoutMs: 1000, engineIdleTimeoutMs: 1000 }, emitConversation() {}, emitRaw() {} });

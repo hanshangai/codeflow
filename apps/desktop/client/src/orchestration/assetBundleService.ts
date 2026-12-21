@@ -3,7 +3,6 @@ import crypto from "node:crypto";
 import { sanitizePathSegment } from "./artifactPathPolicy.js";
 import {
   ORCH_ASSET_BUNDLE_SCHEMA_VERSION,
-  type EditableBundleKnowledgeBundle,
   type EditableBundleRole,
   type EditableBundleSkill,
   type EditableBundleToolset,
@@ -17,7 +16,6 @@ import {
   normalizeOrchAssetBundleImportMode,
   type RoleDefinition,
   type RoleId,
-  type KnowledgeBundleDefinition,
   type SkillDefinition,
   type ToolsetDefinition,
   type WorkflowDefinition,
@@ -39,7 +37,6 @@ import {
 
 export type ImportedAssets = {
   roles: RoleDefinition[];
-  knowledgeBundles: KnowledgeBundleDefinition[];
   skills: SkillDefinition[];
   toolsets: ToolsetDefinition[];
   workflows: WorkflowDefinition[];
@@ -50,20 +47,19 @@ export type ImportedAssets = {
   pruned: OrchAssetBundleImportCounts;
 };
 
-type BundleAssetKind = "role" | "knowledge" | "skill" | "toolset" | "workflow";
+type BundleAssetKind = "role" | "skill" | "toolset" | "workflow";
 
-type AssetLookupDb = Pick<ClientDb, "orchRoles" | "orchKnowledgeBundles" | "orchSkills" | "orchToolsets" | "orchWorkflows">;
+type AssetLookupDb = Pick<ClientDb, "orchRoles" | "orchSkills" | "orchToolsets" | "orchWorkflows">;
 
 type LegacyAsset =
   | RoleDefinition
   | WorkflowDefinition
-  | KnowledgeBundleDefinition
   | ToolsetDefinition
   | SkillDefinition;
 
 /** 导出流程依赖图；桌面复制要求完整，旧导出保持缺失引用告警行为。 */
 export function exportWorkflowDependencyBundle(args: {
-  db: Pick<ClientDb, "orchWorkflows" | "orchRoles" | "orchKnowledgeBundles" | "orchSkills" | "orchToolsets">;
+  db: Pick<ClientDb, "orchWorkflows" | "orchRoles" | "orchSkills" | "orchToolsets">;
   workspaceId: WorkspaceId;
   workflowIds: string[];
   strictDependencies?: boolean;
@@ -75,28 +71,22 @@ export function exportWorkflowDependencyBundle(args: {
   }
 
   const roleIds = new Set<string>();
-  const knowledgeBundleIds = new Set<string>();
   const skillIds = new Set<string>();
   const toolsetIds = new Set<string>();
 
   for (const workflow of workflows) {
-    for (const bundleId of workflow.workflowKnowledgeBundleIds ?? []) knowledgeBundleIds.add(String(bundleId));
     for (const node of workflow.nodes) {
       if (node.roleId) roleIds.add(String(node.roleId));
-      for (const bundleId of node.knowledgeOverrideBundleIds ?? []) knowledgeBundleIds.add(String(bundleId));
     }
   }
 
   const roles = selectExportAssets([...roleIds], id => args.db.orchRoles.get(id as any,
     { requireCompleteDefinition: args.strictDependencies }), args, "角色");
   for (const role of roles) {
-    for (const bundleId of role.defaultKnowledgeBundleIds ?? []) knowledgeBundleIds.add(String(bundleId));
     for (const skillId of role.defaultSkillIds ?? []) skillIds.add(String(skillId));
     for (const ref of role.toolRefs ?? []) toolsetIds.add(String(ref.toolsetId));
   }
 
-  const knowledgeBundles = selectExportAssets([...knowledgeBundleIds], id => args.db.orchKnowledgeBundles.get(id as any,
-    { requireCompleteDefinition: args.strictDependencies }), args, "知识包");
   const skills = selectExportAssets([...skillIds], id => args.db.orchSkills.get(id as any,
     { requireCompletePackage: args.strictDependencies }), args, "Skill");
   const toolsets = selectExportAssets([...toolsetIds], id => args.db.orchToolsets.get(id as any,
@@ -113,7 +103,7 @@ export function exportWorkflowDependencyBundle(args: {
     bundleId: `workspace-export-${bundleHash}`,
     bundleVersion: Date.now(),
     title,
-    description: "由配置中心导出的流程模板及其角色、知识库、Skills、工具集依赖。",
+    description: "由配置中心导出的流程模板及其角色、Skills、工具集依赖。",
     generatedAt: Date.now(),
     source: {
       kind: "workspace-export",
@@ -123,10 +113,6 @@ export function exportWorkflowDependencyBundle(args: {
     roles: roles.map((role) => ({
       sourceId: role.id,
       role: stripAssetMeta(role),
-    })),
-    knowledgeBundles: knowledgeBundles.map((bundle) => ({
-      sourceId: bundle.id,
-      knowledgeBundle: stripAssetMeta(bundle),
     })),
     skills: skills.map((skill) => ({
       sourceId: skill.id,
@@ -143,9 +129,9 @@ export function exportWorkflowDependencyBundle(args: {
   }, args.strictDependencies);
 }
 
-/** 按角色导出角色定义及其知识库、Skills、工具集依赖，不额外附带流程模板。 */
+/** 按角色导出角色定义及其 Skills、工具集依赖，不额外附带流程模板。 */
 export function exportRoleDependencyBundle(args: {
-  db: Pick<ClientDb, "orchRoles" | "orchKnowledgeBundles" | "orchSkills" | "orchToolsets">;
+  db: Pick<ClientDb, "orchRoles" | "orchSkills" | "orchToolsets">;
   workspaceId: WorkspaceId;
   roleIds: string[];
   strictDependencies?: boolean;
@@ -156,17 +142,13 @@ export function exportRoleDependencyBundle(args: {
     throw new Error("至少选择一个角色");
   }
 
-  const knowledgeBundleIds = new Set<string>();
   const skillIds = new Set<string>();
   const toolsetIds = new Set<string>();
   for (const role of roles) {
-    for (const bundleId of role.defaultKnowledgeBundleIds ?? []) knowledgeBundleIds.add(String(bundleId));
     for (const skillId of role.defaultSkillIds ?? []) skillIds.add(String(skillId));
     for (const ref of role.toolRefs ?? []) toolsetIds.add(String(ref.toolsetId));
   }
 
-  const knowledgeBundles = selectExportAssets([...knowledgeBundleIds], id => args.db.orchKnowledgeBundles.get(id as any,
-    { requireCompleteDefinition: args.strictDependencies }), args, "知识包");
   const skills = selectExportAssets([...skillIds], id => args.db.orchSkills.get(id as any,
     { requireCompletePackage: args.strictDependencies }), args, "Skill");
   const toolsets = selectExportAssets([...toolsetIds], id => args.db.orchToolsets.get(id as any,
@@ -183,7 +165,7 @@ export function exportRoleDependencyBundle(args: {
     bundleId: `workspace-role-export-${bundleHash}`,
     bundleVersion: Date.now(),
     title,
-    description: "由配置中心导出的角色定义及其知识库、Skills、工具集依赖。",
+    description: "由配置中心导出的角色定义及其 Skills、工具集依赖。",
     generatedAt: Date.now(),
     source: {
       kind: "workspace-export",
@@ -193,10 +175,6 @@ export function exportRoleDependencyBundle(args: {
     roles: roles.map((role) => ({
       sourceId: role.id,
       role: stripAssetMeta(role),
-    })),
-    knowledgeBundles: knowledgeBundles.map((bundle) => ({
-      sourceId: bundle.id,
-      knowledgeBundle: stripAssetMeta(bundle),
     })),
     skills: skills.map((skill) => ({
       sourceId: skill.id,
@@ -210,49 +188,7 @@ export function exportRoleDependencyBundle(args: {
   }, args.strictDependencies);
 }
 
-/** 按知识库导出资产包，不额外附带流程、角色、Skills 或工具集。 */
-export function exportKnowledgeBundleDependencyBundle(args: {
-  db: Pick<ClientDb, "orchKnowledgeBundles">;
-  workspaceId: WorkspaceId;
-  knowledgeBundleIds: string[];
-  strictDependencies?: boolean;
-}): OrchAssetBundle {
-  const knowledgeBundles = selectExportAssets(args.knowledgeBundleIds, id => args.db.orchKnowledgeBundles.get(id as any,
-    { requireCompleteDefinition: args.strictDependencies }), args, "知识包");
-  if (!knowledgeBundles.length) {
-    throw new Error("至少选择一个知识库");
-  }
-
-  const sortedIds = knowledgeBundles.map((item) => item.id).sort();
-  const bundleHash = crypto.createHash("sha1").update(args.workspaceId + ":" + sortedIds.join(",")).digest("hex").slice(0, 12);
-  const title = knowledgeBundles.length === 1
-    ? knowledgeBundles[0].name + " 知识库资产包"
-    : "批量知识库资产包（" + knowledgeBundles.length + "个知识库）";
-
-  return prepareExportBundle({
-    schemaVersion: ORCH_ASSET_BUNDLE_SCHEMA_VERSION,
-    bundleId: "workspace-knowledge-export-" + bundleHash,
-    bundleVersion: Date.now(),
-    title,
-    description: "由配置中心导出的知识库资产包。",
-    generatedAt: Date.now(),
-    source: {
-      kind: "workspace-export",
-      label: title,
-      workspaceId: args.workspaceId,
-    },
-    roles: [],
-    knowledgeBundles: knowledgeBundles.map((bundle) => ({
-      sourceId: bundle.id,
-      knowledgeBundle: stripAssetMeta(bundle),
-    })),
-    skills: [],
-    toolsets: [],
-    workflows: [],
-  }, args.strictDependencies, false);
-}
-
-/** 按 Skill 导出资产包，不额外附带流程、角色、知识库或工具集。 */
+/** 按 Skill 导出资产包，不额外附带流程、角色或工具集。 */
 export function exportSkillDependencyBundle(args: {
   db: Pick<ClientDb, "orchSkills">;
   workspaceId: WorkspaceId;
@@ -284,7 +220,6 @@ export function exportSkillDependencyBundle(args: {
       workspaceId: args.workspaceId,
     },
     roles: [],
-    knowledgeBundles: [],
     skills: skills.map((skill) => ({
       sourceId: skill.id,
       skill: stripAssetMeta(skill),
@@ -294,7 +229,7 @@ export function exportSkillDependencyBundle(args: {
   }, args.strictDependencies, false);
 }
 
-/** 按工具集导出资产包，不额外附带流程、角色、知识库或 Skills。 */
+/** 按工具集导出资产包，不额外附带流程、角色或 Skills。 */
 export function exportToolsetDependencyBundle(args: {
   db: Pick<ClientDb, "orchToolsets">;
   workspaceId: WorkspaceId;
@@ -326,7 +261,6 @@ export function exportToolsetDependencyBundle(args: {
       workspaceId: args.workspaceId,
     },
     roles: [],
-    knowledgeBundles: [],
     skills: [],
     toolsets: toolsets.map((toolset) => ({
       sourceId: toolset.id,
@@ -367,14 +301,13 @@ export function copyPersonalOrchAsset(args: {
     switch (args.assetType) {
       case "workflow": bundle = exportWorkflowDependencyBundle({ ...input, workflowIds: [args.assetId] }); break;
       case "role": bundle = exportRoleDependencyBundle({ ...input, roleIds: [args.assetId] }); break;
-      case "knowledge_bundle": bundle = exportKnowledgeBundleDependencyBundle({ ...input, knowledgeBundleIds: [args.assetId] }); break;
       case "skill": bundle = exportSkillDependencyBundle({ ...input, skillIds: [args.assetId] }); break;
       case "toolset": bundle = exportToolsetDependencyBundle({ ...input, toolsetIds: [args.assetId] }); break;
       default: throw new Error("不支持的资产类型");
     }
     const imported = applyOrchAssetBundle({ ...args, bundle, copyAsPersonal: true, workspaceConfigMode: "read" });
     const root = args.assetType === "workflow" ? imported.workflows[0] : args.assetType === "role" ? imported.roles[0]
-      : args.assetType === "knowledge_bundle" ? imported.knowledgeBundles[0] : args.assetType === "skill" ? imported.skills[0] : imported.toolsets[0];
+      : args.assetType === "skill" ? imported.skills[0] : imported.toolsets[0];
     if (!root) throw new Error("个人资产复制缺少根资产");
     return { ...imported, rootAssetId: root.id };
   })();
@@ -382,7 +315,7 @@ export function copyPersonalOrchAsset(args: {
 
 /** Apply an asset bundle with explicit conflict behavior while preserving dependency remapping. */
 export function applyOrchAssetBundle(args: {
-  db: Pick<ClientDb, "orchRoles" | "orchKnowledgeBundles" | "orchSkills" | "orchToolsets" | "orchWorkflows">;
+  db: Pick<ClientDb, "orchRoles" | "orchSkills" | "orchToolsets" | "orchWorkflows">;
   workspaceId: WorkspaceId;
   workspacePath: string;
   bundle: OrchAssetBundle;
@@ -405,14 +338,6 @@ export function applyOrchAssetBundle(args: {
     workspaceId: args.workspaceId,
     kind: "role",
     sourceIds: bundle.roles.map((item) => item.sourceId),
-    importMode,
-  });
-  const knowledgeIdMap = buildImportTargetIdMap({
-    db: args.db,
-    bundleId: bundle.bundleId,
-    workspaceId: args.workspaceId,
-    kind: "knowledge",
-    sourceIds: bundle.knowledgeBundles.map((item) => item.sourceId),
     importMode,
   });
   const bundleSkills = bundle.skills ?? [];
@@ -443,7 +368,6 @@ export function applyOrchAssetBundle(args: {
 
   const imported: ImportedAssets = {
     roles: [],
-    knowledgeBundles: [],
     skills: [],
     toolsets: [],
     workflows: [],
@@ -453,25 +377,6 @@ export function applyOrchAssetBundle(args: {
     copied: createImportCounts(),
     pruned: createImportCounts(),
   };
-
-  for (const entry of bundle.knowledgeBundles) {
-    const targetId = knowledgeIdMap.get(entry.sourceId)!;
-    const existing = args.db.orchKnowledgeBundles.get(targetId as any);
-    if (existing && importMode === "skip_existing") {
-      imported.skipped.knowledgeBundles += 1;
-      continue;
-    }
-    const materialized = args.copyAsPersonal ? { ...entry.knowledgeBundle }
-      : normalizeImportedKnowledgeBundle(replacePlaceholders(entry.knowledgeBundle, tokens), tokens);
-    if (importMode === "copy") materialized.name = names ? takePersonalCopyName(materialized.name, names.knowledge) : buildCopyAssetName(materialized.name);
-    imported.knowledgeBundles.push(args.db.orchKnowledgeBundles.upsert({
-      ...materialized,
-      kind: args.copyAsPersonal ? "custom" : resolveImportedAssetKind(bundle, materialized.kind),
-      id: targetId as any,
-      workspaceId: args.workspaceId,
-    }));
-    markImportedAsset(imported, "knowledge", importMode, !!existing);
-  }
 
   for (const entry of bundle.toolsets) {
     const targetId = toolsetIdMap.get(entry.sourceId)!;
@@ -524,7 +429,6 @@ export function applyOrchAssetBundle(args: {
       builtinGroup: args.copyAsPersonal ? null : materialized.builtinGroup ?? null,
       id: targetId as any,
       workspaceId: args.workspaceId,
-      defaultKnowledgeBundleIds: (materialized.defaultKnowledgeBundleIds ?? []).map((id) => requireMappedId(knowledgeIdMap, id, "knowledge")),
       defaultSkillIds: (materialized.defaultSkillIds ?? []).map((id) => requireMappedId(skillIdMap, id, "skill")),
       toolRefs: (materialized.toolRefs ?? []).map((ref) => ({
         ...ref,
@@ -548,11 +452,9 @@ export function applyOrchAssetBundle(args: {
       kind: args.copyAsPersonal ? "custom" : resolveImportedAssetKind(bundle, materialized.kind),
       id: targetId as any,
       workspaceId: args.workspaceId,
-      workflowKnowledgeBundleIds: (materialized.workflowKnowledgeBundleIds ?? []).map((id) => requireMappedId(knowledgeIdMap, id, "knowledge")),
       nodes: (materialized.nodes ?? []).map((node) => ({
         ...node,
         roleId: node.roleId ? requireMappedId(roleIdMap, node.roleId, "role") : node.roleId ?? null,
-        knowledgeOverrideBundleIds: (node.knowledgeOverrideBundleIds ?? []).map((id) => requireMappedId(knowledgeIdMap, id, "knowledge")),
       })),
     }));
     markImportedAsset(imported, "workflow", importMode, !!existing);
@@ -563,7 +465,7 @@ export function applyOrchAssetBundle(args: {
 
 /** 清理当前随包内置资产集合中已不存在的旧 builtin 资产。 */
 export function pruneStaleServerDefaultAssets(args: {
-  db: Pick<ClientDb, "db" | "orchRoles" | "orchKnowledgeBundles" | "orchSkills" | "orchToolsets" | "orchWorkflows">;
+  db: Pick<ClientDb, "db" | "orchRoles" | "orchSkills" | "orchToolsets" | "orchWorkflows">;
   workspaceId: WorkspaceId;
   bundles: OrchAssetBundle[];
 }): OrchAssetBundleImportCounts {
@@ -588,12 +490,6 @@ export function pruneStaleServerDefaultAssets(args: {
     if (shouldPruneBuiltinAsset("role", role, activeIds.roles)) {
       args.db.orchRoles.delete(role.id);
       pruned.roles += 1;
-    }
-  }
-  for (const bundle of args.db.orchKnowledgeBundles.listByWorkspace(args.workspaceId)) {
-    if (shouldPruneBuiltinAsset("knowledge", bundle, activeIds.knowledgeBundles)) {
-      args.db.orchKnowledgeBundles.delete(bundle.id);
-      pruned.knowledgeBundles += 1;
     }
   }
   for (const skill of args.db.orchSkills.listByWorkspace(args.workspaceId)) {
@@ -625,7 +521,6 @@ function personalCopyNames(db: AssetLookupDb, workspaceId: WorkspaceId): Record<
   return {
     role: new Set(db.orchRoles.listByWorkspace(workspaceId).map(asset => asset.name)),
     workflow: new Set(db.orchWorkflows.listByWorkspace(workspaceId).map(asset => asset.name)),
-    knowledge: new Set(db.orchKnowledgeBundles.listByWorkspace(workspaceId).map(asset => asset.name)),
     skill: new Set(db.orchSkills.listByWorkspace(workspaceId).map(asset => asset.name)),
     toolset: new Set(db.orchToolsets.listByWorkspace(workspaceId).map(asset => asset.name)),
   };
@@ -641,7 +536,6 @@ function takePersonalCopyName(rawName: string, occupied: Set<string>): string {
 
 /** 清理资产包内无法重映射的依赖引用，并保留可展示的 warning。 */
 function sanitizeBundleDependencies(bundle: OrchAssetBundle): OrchAssetBundle {
-  const knowledgeIds = new Set(bundle.knowledgeBundles.map((item) => String(item.sourceId)));
   const roleIds = new Set(bundle.roles.map((item) => String(item.sourceId)));
   const skillIds = new Set((bundle.skills ?? []).map((item) => String(item.sourceId)));
   const toolsetIds = new Set(bundle.toolsets.map((item) => String(item.sourceId)));
@@ -653,14 +547,6 @@ function sanitizeBundleDependencies(bundle: OrchAssetBundle): OrchAssetBundle {
       ...entry,
       role: {
         ...role,
-        defaultKnowledgeBundleIds: sanitizeOptionalIdList(role.defaultKnowledgeBundleIds, {
-          knownIds: knowledgeIds,
-          warnings,
-          ownerKind: "role",
-          ownerSourceId: entry.sourceId,
-          ownerName: role.name,
-          dependencyKind: "knowledge",
-        }) ?? undefined,
         defaultSkillIds: sanitizeOptionalIdList(role.defaultSkillIds, {
           knownIds: skillIds,
           warnings,
@@ -689,14 +575,6 @@ function sanitizeBundleDependencies(bundle: OrchAssetBundle): OrchAssetBundle {
       ...entry,
       workflow: {
         ...workflow,
-        workflowKnowledgeBundleIds: sanitizeOptionalIdList(workflow.workflowKnowledgeBundleIds, {
-          knownIds: knowledgeIds,
-          warnings,
-          ownerKind: "workflow",
-          ownerSourceId: entry.sourceId,
-          ownerName: workflow.name,
-          dependencyKind: "knowledge",
-        }),
         nodes: workflow.nodes.map((node) => {
           const roleId = node.roleId == null || keepDependencyRef(node.roleId, {
             knownIds: roleIds,
@@ -707,19 +585,7 @@ function sanitizeBundleDependencies(bundle: OrchAssetBundle): OrchAssetBundle {
             ownerNodeId: node.id,
             dependencyKind: "role",
           }) ? node.roleId : null;
-          return {
-            ...node,
-            roleId,
-            knowledgeOverrideBundleIds: sanitizeOptionalIdList(node.knowledgeOverrideBundleIds, {
-              knownIds: knowledgeIds,
-              warnings,
-              ownerKind: "workflow",
-              ownerSourceId: entry.sourceId,
-              ownerName: workflow.name,
-              ownerNodeId: node.id,
-              dependencyKind: "knowledge",
-            }),
-          };
+          return { ...node, roleId };
         }),
       },
     };
@@ -791,13 +657,11 @@ function buildMissingDependencyMessage(args: {
   dependencyId: string;
 }): string {
   const ownerLabel = args.ownerKind === "role" ? "角色" : "流程";
-  const dependencyLabel = args.dependencyKind === "knowledge"
-    ? "知识库"
-    : args.dependencyKind === "skill"
-      ? "Skill"
-      : args.dependencyKind === "toolset"
-        ? "工具集"
-        : "角色";
+  const dependencyLabel = args.dependencyKind === "skill"
+    ? "Skill"
+    : args.dependencyKind === "toolset"
+      ? "工具集"
+      : "角色";
   const ownerName = args.ownerName ? `“${args.ownerName}”` : `(${args.ownerSourceId})`;
   const nodeSuffix = args.ownerNodeId ? `节点 ${args.ownerNodeId} ` : "";
   return `${ownerLabel}${ownerName}${nodeSuffix}引用的${dependencyLabel}不存在，已跳过：${args.dependencyId}`;
@@ -813,7 +677,6 @@ function resolveApplyImportMode(args: { importMode?: OrchAssetBundleImportMode |
 function createImportCounts(): OrchAssetBundleImportCounts {
   return {
     roles: 0,
-    knowledgeBundles: 0,
     skills: 0,
     toolsets: 0,
     workflows: 0,
@@ -837,7 +700,6 @@ function markImportedAsset(
 /** 递增指定资产类型计数。 */
 function incrementImportCount(counts: OrchAssetBundleImportCounts, kind: BundleAssetKind): void {
   if (kind === "role") counts.roles += 1;
-  else if (kind === "knowledge") counts.knowledgeBundles += 1;
   else if (kind === "skill") counts.skills += 1;
   else if (kind === "toolset") counts.toolsets += 1;
   else counts.workflows += 1;
@@ -866,25 +728,6 @@ function buildPlaceholderTokens(
     designDirName: String(config.workflow?.dirs?.design?.dirName ?? "设计卡").trim() || "设计卡",
     devDirName: String(config.workflow?.dirs?.dev?.dirName ?? "任务与开发").trim() || "任务与开发",
     testDirName: String(config.workflow?.dirs?.test?.dirName ?? "集成测试").trim() || "集成测试",
-  };
-}
-
-/** 仅归一化合法知识源路径；结构缺失原样交给仓储边界拒绝。 */
-function normalizeImportedKnowledgeBundle(
-  bundle: EditableBundleKnowledgeBundle,
-  tokens: Record<string, string>,
-): EditableBundleKnowledgeBundle {
-  const workflowDocsRoot = normalizePosixLike(tokens.workflowDocsRoot);
-  if (!workflowDocsRoot || !Array.isArray(bundle.sourceRefs)) return bundle;
-  return {
-    ...bundle,
-    sourceRefs: bundle.sourceRefs.map((source) => {
-      if (source.kind !== "workbench-dir" && source.kind !== "workbench-doc") return source;
-      return {
-        ...source,
-        ref: stripWorkbenchRootPrefix(source.ref, workflowDocsRoot),
-      };
-    }),
   };
 }
 
@@ -994,7 +837,7 @@ export function buildLegacyBuiltinAssetId(input: {
   assetType: OrchAssetType;
   sourceId: string;
 }): string {
-  const kind: BundleAssetKind = input.assetType === "knowledge_bundle" ? "knowledge" : input.assetType;
+  const kind: BundleAssetKind = input.assetType;
   return buildTargetAssetId(input.bundleId, input.workspaceId, kind, input.sourceId);
 }
 
@@ -1025,13 +868,11 @@ export function buildActiveServerDefaultAssetIds(args: {
   bundles: OrchAssetBundle[];
 }): {
   roles: Set<string>;
-  knowledgeBundles: Set<string>;
   skills: Set<string>;
   toolsets: Set<string>;
   workflows: Set<string>;
 } {
   const roles = new Set<string>();
-  const knowledgeBundles = new Set<string>();
   const skills = new Set<string>();
   const toolsets = new Set<string>();
   const workflows = new Set<string>();
@@ -1042,13 +883,6 @@ export function buildActiveServerDefaultAssetIds(args: {
       workspaceId: args.workspaceId,
       kind: "role",
       sourceIds: bundle.roles.map((item) => item.sourceId),
-    }));
-    addMappedIds(knowledgeBundles, buildTargetIdMap({
-      db: args.db,
-      bundleId: bundle.bundleId,
-      workspaceId: args.workspaceId,
-      kind: "knowledge",
-      sourceIds: bundle.knowledgeBundles.map((item) => item.sourceId),
     }));
     addMappedIds(skills, buildTargetIdMap({
       db: args.db,
@@ -1072,7 +906,7 @@ export function buildActiveServerDefaultAssetIds(args: {
       sourceIds: bundle.workflows.map((item) => item.sourceId),
     }));
   }
-  return { roles, knowledgeBundles, skills, toolsets, workflows };
+  return { roles, skills, toolsets, workflows };
 }
 
 /** 为自定义图保留换版前的角色合同，继续支持原有工件引用和结果键。 */
@@ -1129,9 +963,7 @@ function assetExistsInWorkspace(
 ): boolean {
   const existing = kind === "role"
     ? db.orchRoles.get(targetId as any)
-    : kind === "knowledge"
-      ? db.orchKnowledgeBundles.get(targetId as any)
-      : kind === "skill"
+    : kind === "skill"
         ? db.orchSkills.get(targetId as any)
         : kind === "toolset"
           ? db.orchToolsets.get(targetId as any)

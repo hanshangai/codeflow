@@ -82,7 +82,6 @@ function createFixture(server: boolean) {
           outputDefinition: createDefaultRoleOutputDefinition(),
           gateCriteria: [],
           executionConfig: createDefaultRoleExecutionConfig("codex"),
-          defaultKnowledgeBundleIds: [],
           defaultSkillIds: [],
           toolRefs: [],
           kind: "custom",
@@ -90,7 +89,6 @@ function createFixture(server: boolean) {
         source: server ? serverSource(11) : { authorityMode: "legacy", createdAt: 1, updatedAt: 1 },
       },
     },
-    knowledgeBundles: {},
     toolsets: {},
     skills: {},
   };

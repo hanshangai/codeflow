@@ -197,7 +197,6 @@ const candidateReferenceTags = computed(() => {
   }
   return [
     `${payload.referenceSummary.roleIds.length} 个 Agent`,
-    `${payload.referenceSummary.knowledgeBundleIds.length} 个知识库`,
     `${payload.referenceSummary.toolsetIds.length} 个工具`,
     `${payload.referenceSummary.selectedPaths.length} 个文件`,
   ];
@@ -208,14 +207,6 @@ const candidateBindingIssues = computed<AssetValidationIssue[]>(() => {
   const draft = payload.draft;
   if (!draft) return [];
   const issues: AssetValidationIssue[] = [];
-  if (!orch.knowledgeBundlesLoading) {
-    const bundleIds = new Set(orch.knowledgeBundles.map((item) => String(item.id)));
-    for (const bundleId of draft.defaultKnowledgeBundleIds ?? []) {
-      if (!bundleIds.has(String(bundleId))) {
-        issues.push(makeReferenceIssue("UNKNOWN_KNOWLEDGE_BUNDLE", "draft.defaultKnowledgeBundleIds", `引用的知识库不存在：${bundleId}`, "请选择当前工作区内已有的知识库"));
-      }
-    }
-  }
   if (!orch.toolsetsLoading) {
     const toolsetById = new Map(orch.toolsets.map((item) => [String(item.id), item]));
     for (const ref of draft.toolRefs ?? []) {
@@ -735,7 +726,6 @@ function buildRoleSnapshot(): EditableRole | null {
       outputDefinition: role.outputDefinition,
       gateCriteria: [...(role.gateCriteria ?? [])],
       executionConfig: role.executionConfig,
-      defaultKnowledgeBundleIds: [...(role.defaultKnowledgeBundleIds ?? [])],
       toolRefs: (role.toolRefs ?? []).map((item) => ({ ...item })),
       kind: role.kind,
     };
@@ -755,7 +745,6 @@ function buildRoleSnapshot(): EditableRole | null {
     outputDefinition: createDefaultRoleOutputDefinition(),
     gateCriteria: [],
     executionConfig: createDefaultRoleExecutionConfig(preferredEngine.value),
-    defaultKnowledgeBundleIds: [],
     toolRefs: [],
     kind: "custom",
   };
@@ -845,9 +834,9 @@ function buildDefaultPrompt(snapshot: EditableRole | EditableSkill): string {
   }
   const roleSnapshot = snapshot;
   if (mode.value === "create") {
-    return `请创建一个名为「${roleSnapshot.name}」的 Agent，补全职责、系统提示词、输入定义、输出定义、默认知识库、工具和执行配置。`;
+    return `请创建一个名为「${roleSnapshot.name}」的 Agent，补全职责、系统提示词、输入定义、输出定义、工具和执行配置。`;
   }
-  return `请优化「${roleSnapshot.name}」这个 Agent，保留核心职责，同时让提示词、输入输出契约、工具和知识库绑定更清晰。`;
+  return `请优化「${roleSnapshot.name}」这个 Agent，保留核心职责，同时让提示词、输入输出契约和工具配置更清晰。`;
 }
 
 /** 停止状态轮询，避免组件卸载后继续更新页面状态。 */

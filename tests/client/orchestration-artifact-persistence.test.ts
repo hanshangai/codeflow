@@ -559,7 +559,6 @@ test("buildDefaultArtifactBaseDir nests outputs under workflow docs root, featur
         name: "功能流程",
         version: 1,
         description: "",
-        workflowKnowledgeBundleIds: [],
         nodes: [
           { id: "design", type: "role", roleId: "role-design" as any, label: "方案设计", position: { x: 0, y: 0 } },
         ],
@@ -577,7 +576,6 @@ test("buildDefaultArtifactBaseDir nests outputs under workflow docs root, featur
         outputDefinition: { instructions: "", deliveryMode: "direct", format: "markdown", resultKey: null, filePathRule: null, requiredFields: [] },
         gateCriteria: [],
         executionConfig: createDefaultRoleExecutionConfig("claude"),
-        defaultKnowledgeBundleIds: [],
         toolRefs: [],
         kind: "custom",
         createdAt: 1,
@@ -654,7 +652,6 @@ test("buildDefaultArtifactBaseDir falls back to codeflow-docs when codeflowai.js
         name: "功能流程",
         version: 1,
         description: "",
-        workflowKnowledgeBundleIds: [],
         nodes: [{ id: "design", type: "role", roleId: "role-design" as any, label: "设计", position: { x: 0, y: 0 } }],
         edges: [],
       },
@@ -664,7 +661,7 @@ test("buildDefaultArtifactBaseDir falls back to codeflow-docs when codeflowai.js
         inputDefinition: { instructions: "", requiredFields: [] },
         outputDefinition: { instructions: "", deliveryMode: "direct", format: "markdown", requiredFields: [] },
         gateCriteria: [], executionConfig: createDefaultRoleExecutionConfig("codex"),
-        defaultKnowledgeBundleIds: [], toolRefs: [], kind: "custom", createdAt: 1, updatedAt: 1,
+        toolRefs: [], kind: "custom", createdAt: 1, updatedAt: 1,
       },
     });
 

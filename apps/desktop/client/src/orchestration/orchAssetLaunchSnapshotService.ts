@@ -1,7 +1,6 @@
 import {
   compareOrchAssetCodePoints,
   parseStandaloneRoleWorkflowId,
-  type KnowledgeBundleId,
   type OrchAssetType,
   type OrchestrationAssetRuntimeSnapshot,
   type OrchestrationRuntimeAssetDefinitionByType,
@@ -92,26 +91,13 @@ function buildLaunchSnapshot(
   }
 
   const roles = readAssetMap(session, workspaceId, existingCache, "role", roleIds, "角色不存在");
-  const knowledgeBundleIds = new Set<KnowledgeBundleId>(workflow.definition.workflowKnowledgeBundleIds ?? []);
   const toolsetIds = new Set<ToolsetId>();
   const skillIds = new Set<SkillId>();
-  for (const node of workflow.definition.nodes) {
-    for (const bundleId of node.knowledgeOverrideBundleIds ?? []) knowledgeBundleIds.add(bundleId);
-  }
   for (const roleEntry of Object.values(roles)) {
-    for (const bundleId of roleEntry.definition.defaultKnowledgeBundleIds ?? []) knowledgeBundleIds.add(bundleId);
     for (const ref of roleEntry.definition.toolRefs ?? []) toolsetIds.add(ref.toolsetId);
     for (const skillId of roleEntry.definition.defaultSkillIds ?? []) skillIds.add(skillId);
   }
 
-  const knowledgeBundles = readAssetMap(
-    session,
-    workspaceId,
-    existingCache,
-    "knowledge_bundle",
-    knowledgeBundleIds,
-    "知识包不存在",
-  );
   const toolsets = readAssetMap(session, workspaceId, existingCache, "toolset", toolsetIds, "工具集不存在");
   const skills = readAssetMap(session, workspaceId, existingCache, "skill", skillIds, "Skill 不存在");
   validateRoleToolReferences(roles, toolsets);
@@ -120,7 +106,6 @@ function buildLaunchSnapshot(
     authorityMode: session.authorityMode,
     workflow,
     roles,
-    knowledgeBundles,
     toolsets,
     skills,
   };

@@ -983,7 +983,6 @@ test("migrateClientDb rejects list state inconsistent with narrow instance summa
       family: "feature-dev",
       name: "状态一致性流程",
       description: "",
-      workflowKnowledgeBundleIds: [],
       nodes: [],
       edges: [],
       version: 1,

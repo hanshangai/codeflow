@@ -12,9 +12,6 @@ import type {
   OrchArtifactFilesListResponseBody,
   FeedbackAction,
   IntakeId,
-  KnowledgeBundleDefinition,
-  KnowledgeBundleId,
-  KnowledgeSourceKind,
   ListStatusCount,
   NodeExecutionState,
   NodeExecutionEnvelope,
@@ -73,7 +70,6 @@ import {
   deleteOrchIntake,
   deleteOrchAssigneeTemplate,
   deleteOrchWorkflowExecutionDefault,
-  deleteOrchKnowledgeBundle,
   deleteOrchRole,
   deleteOrchSkill,
   deleteOrchToolset,
@@ -91,7 +87,6 @@ import {
   listOrchPromptSnapshots,
   listOrchInstances,
   listOrchIntakes,
-  listOrchKnowledgeBundles,
   listPendingMineItems,
   listOrchProposals,
   listOrchRoles,
@@ -115,7 +110,6 @@ import {
   resumeOrchInstance,
   upsertOrchIntake,
   upsertOrchAssigneeTemplate,
-  upsertOrchKnowledgeBundle,
   upsertOrchRole,
   upsertOrchSkill,
   upsertOrchToolset,
@@ -180,7 +174,6 @@ type ImportedAssetBundleMetadata = Record<OrchAssetType, OrchAssetListMetadata[]
 export type OrchestrationAssetListMetadataState = {
   role: OrchAssetListMetadata<"role">[] | null;
   workflow: OrchAssetListMetadata<"workflow">[] | null;
-  knowledge_bundle: OrchAssetListMetadata<"knowledge_bundle">[] | null;
   toolset: OrchAssetListMetadata<"toolset">[] | null;
   skill: OrchAssetListMetadata<"skill">[] | null;
 };
@@ -192,7 +185,6 @@ type OrchestrationAssetListLoadPromiseState = Record<OrchAssetType, Promise<void
 export type OrchTab =
   | "tasks"
   | "proposals"
-  | "knowledge"
   | "skills"
   | "tools"
   | "mcp"
@@ -205,7 +197,6 @@ export type OrchTab =
 export const ASSET_TAB_BY_ASSET_TYPE: Record<OrchAssetType, OrchTab> = {
   workflow: "workflows",
   role: "roles",
-  knowledge_bundle: "knowledge",
   skill: "skills",
   toolset: "tools",
 };
@@ -324,10 +315,6 @@ export type OrchestrationState = {
   proposalsLoading: boolean;
   selectedProposalId: ProposalId | null;
 
-  knowledgeBundles: KnowledgeBundleDefinition[];
-  knowledgeBundlesLoading: boolean;
-  selectedKnowledgeBundleId: KnowledgeBundleId | null;
-
   skills: SkillDefinition[];
   skillsLoading: boolean;
   selectedSkillId: SkillId | null;
@@ -371,7 +358,7 @@ export const useOrchestrationStore = defineStore("orchestration", {
     assetListWorkspaceEpoch: 0,
     assetListRefreshVersions: createEmptyAssetListRefreshVersionState(),
     assetListLoaded: createEmptyAssetListLoadedState(),
-    assetListHostIds: { role: [], workflow: [], knowledge_bundle: [], skill: [], toolset: [] },
+    assetListHostIds: { role: [], workflow: [], skill: [], toolset: [] },
     assetListLoadPromises: createEmptyAssetListLoadPromiseState(),
     assetListPurposes: { role: "catalog", workflow: "catalog" },
     intakes: [],
@@ -412,9 +399,6 @@ export const useOrchestrationStore = defineStore("orchestration", {
     proposals: [],
     proposalsLoading: false,
     selectedProposalId: null,
-    knowledgeBundles: [],
-    knowledgeBundlesLoading: false,
-    selectedKnowledgeBundleId: null,
     skills: [],
     skillsLoading: false,
     selectedSkillId: null,
@@ -449,7 +433,6 @@ export const useOrchestrationStore = defineStore("orchestration", {
       "selectedRoleId",
       "selectedWorkflowId",
       "selectedProposalId",
-      "selectedKnowledgeBundleId",
       "selectedSkillId",
       "selectedToolsetId",
     ],
@@ -472,10 +455,6 @@ export const useOrchestrationStore = defineStore("orchestration", {
     selectedProposal(s): WorkflowProposalSummary | null {
       if (!s.selectedProposalId) return null;
       return s.proposals.find((item) => item.id === s.selectedProposalId) ?? null;
-    },
-    selectedKnowledgeBundle(s): KnowledgeBundleDefinition | null {
-      if (!s.selectedKnowledgeBundleId) return null;
-      return s.knowledgeBundles.find((item) => item.id === s.selectedKnowledgeBundleId) ?? null;
     },
     selectedSkill(s): SkillDefinition | null {
       if (!s.selectedSkillId) return null;
@@ -967,9 +946,6 @@ export const useOrchestrationStore = defineStore("orchestration", {
         case "workflow":
           pending = this.refreshWorkflows(ctx, workspaceId, purpose);
           break;
-        case "knowledge_bundle":
-          pending = this.refreshKnowledgeBundles(ctx, workspaceId);
-          break;
         case "toolset":
           pending = this.refreshToolsets(ctx, workspaceId);
           break;
@@ -1078,99 +1054,6 @@ export const useOrchestrationStore = defineStore("orchestration", {
       applyAssetDeleteMetadata(this, "role", roleId, res);
       if (this.selectedRoleId === roleId) this.selectedRoleId = null;
       trackProductEvent("asset_delete", { asset_type: "role", status: "success", source: "orchestration" });
-    },
-
-    /** 刷新知识包定义及其可选 Server 修订元数据。 */
-    async refreshKnowledgeBundles(ctx: ApiRequestContext, workspaceId: WorkspaceId) {
-
-      const workspaceEpoch = this.assetListWorkspaceEpoch;
-      const refreshVersion = ++this.assetListRefreshVersions.knowledge_bundle;
-      this.knowledgeBundlesLoading = true;
-      try {
-        const res = await listOrchKnowledgeBundles(ctx, workspaceId);
-        if (!isCurrentAssetListRefresh(this, "knowledge_bundle", workspaceEpoch, refreshVersion)) return;
-        if (!res.ok) throw createApiResultError(res);
-        const snapshot = await prepareServerAssetListSnapshot(ctx, workspaceId, "knowledge_bundle", res.bundles, res.assetMetadata);
-        if (!isCurrentAssetListRefresh(this, "knowledge_bundle", workspaceEpoch, refreshVersion)) return;
-        this.knowledgeBundles = snapshot.definitions;
-        this.assetListMetadata.knowledge_bundle = snapshot.metadata;
-        this.assetListHostIds.knowledge_bundle = snapshot.hostAssetIds ?? [];
-        this.assetListLoaded.knowledge_bundle = !snapshot.hostFailure;
-        if (snapshot.hostFailure) throw snapshot.hostFailure.cause;
-      } finally {
-        if (isCurrentAssetListRefresh(this, "knowledge_bundle", workspaceEpoch, refreshVersion)) this.knowledgeBundlesLoading = false;
-
-      }
-    },
-
-    /** 保存知识包并按响应更新 Server 修订元数据。 */
-    async saveKnowledgeBundle(
-      ctx: ApiRequestContext,
-      workspaceId: WorkspaceId,
-      bundle: Omit<KnowledgeBundleDefinition, "createdAt" | "updatedAt">,
-    ) {
-      const workspaceEpoch = this.assetListWorkspaceEpoch;
-      const refreshVersion = this.assetListRefreshVersions.knowledge_bundle;
-      const requestBundle = { ...bundle, id: ensureAssetMutationId(bundle.id) };
-      const requestMetadata = prepareAssetMutationRequestMetadata(this, "knowledge_bundle", requestBundle.id, "upsert");
-      const res = await runTrackedAssetRequest("asset_save", "knowledge_bundle", () => (
-        upsertOrchKnowledgeBundle(ctx, { workspaceId, bundle: requestBundle, ...requestMetadata })
-      ));
-      assertCurrentAssetListWorkspace(this.assetListWorkspaceEpoch, workspaceEpoch);
-      if (!res.ok) {
-        trackProductEvent("asset_save", { asset_type: "knowledge_bundle", status: "failed", source: "orchestration", error_code_group: "request_rejected" });
-        throw createApiResultError(res);
-      }
-      const saved = res.bundle;
-      const serverMetadata = validateAssetUpsertMutationResponse("knowledge_bundle", requestBundle.id, saved.id, res);
-      const current = serverMetadata
-        ? await reconcileDelayedAssetUpsert({
-          state: this,
-          assetType: "knowledge_bundle",
-          assetId: saved.id,
-          requestRefreshVersion: refreshVersion,
-          mutationMetadata: serverMetadata,
-          requestWorkspaceEpoch: workspaceEpoch,
-          refresh: () => this.refreshKnowledgeBundles(ctx, workspaceId),
-          readCurrent: () => this.knowledgeBundles.find((item) => item.id === saved.id),
-        })
-        : null;
-      if (current) {
-        this.selectedKnowledgeBundleId = current.id;
-        trackProductEvent("asset_save", { asset_type: "knowledge_bundle", status: "success", source: "orchestration" });
-        return current;
-      }
-      upsertLocal(this.knowledgeBundles, saved);
-      applyAssetUpsertMetadata(this, "knowledge_bundle", saved.id, res);
-      this.selectedKnowledgeBundleId = saved.id;
-      trackProductEvent("asset_save", { asset_type: "knowledge_bundle", status: "success", source: "orchestration" });
-      return saved;
-    },
-
-    /** 删除知识包后同步本地列表及其 Server 修订元数据。 */
-    async removeKnowledgeBundle(ctx: ApiRequestContext, workspaceId: WorkspaceId, bundleId: KnowledgeBundleId) {
-      const workspaceEpoch = this.assetListWorkspaceEpoch;
-      const refreshVersion = this.assetListRefreshVersions.knowledge_bundle;
-      const requestMetadata = prepareAssetMutationRequestMetadata(this, "knowledge_bundle", bundleId, "delete");
-      const res = await runTrackedAssetRequest("asset_delete", "knowledge_bundle", () => (
-        deleteOrchKnowledgeBundle(ctx, { workspaceId, bundleId, ...requestMetadata })
-      ));
-      assertCurrentAssetListWorkspace(this.assetListWorkspaceEpoch, workspaceEpoch);
-      if (!res.ok) {
-        trackProductEvent("asset_delete", { asset_type: "knowledge_bundle", status: "failed", source: "orchestration", error_code_group: "request_rejected" });
-        throw createApiResultError(res);
-      }
-      const serverMetadata = readServerAssetMutationMetadata("knowledge_bundle", res, false);
-      if (serverMetadata && requestMetadata.expectedRevision !== undefined
-        && hasNewerAssetMutationRevision(this, "knowledge_bundle", bundleId, refreshVersion, requestMetadata.expectedRevision)) {
-        advanceAssetListMutationVersion(this, "knowledge_bundle");
-        trackProductEvent("asset_delete", { asset_type: "knowledge_bundle", status: "success", source: "orchestration" });
-        return;
-      }
-      this.knowledgeBundles = this.knowledgeBundles.filter((item) => item.id !== bundleId);
-      applyAssetDeleteMetadata(this, "knowledge_bundle", bundleId, res);
-      if (this.selectedKnowledgeBundleId === bundleId) this.selectedKnowledgeBundleId = null;
-      trackProductEvent("asset_delete", { asset_type: "knowledge_bundle", status: "success", source: "orchestration" });
     },
 
     /** 刷新 Skill 定义及其可选 Server 修订元数据。 */
@@ -1630,7 +1513,7 @@ export const useOrchestrationStore = defineStore("orchestration", {
       return (res as any).bundle as OrchAssetBundle;
     },
 
-    /** 导出角色资产包，自动附带依赖的知识库与工具。 */
+    /** 导出角色资产包，自动附带依赖的工具。 */
     async exportRoleBundle(ctx: ApiRequestContext, workspaceId: WorkspaceId, roleIds: RoleId[]) {
       const res = await exportOrchAssetBundle(ctx, { workspaceId, roleIds });
       if (!res.ok) throw new Error((res as any).message ?? "导出角色资产包失败");
@@ -1638,19 +1521,6 @@ export const useOrchestrationStore = defineStore("orchestration", {
         action: "export",
         asset_type: "role",
         asset_count: roleIds.length,
-        workspace_type: isSharedWorkspaceSelectionId(workspaceId) ? "shared" : "local",
-      });
-      return (res as any).bundle as OrchAssetBundle;
-    },
-
-    /** 导出知识库资产包。 */
-    async exportKnowledgeAssetBundle(ctx: ApiRequestContext, workspaceId: WorkspaceId, knowledgeBundleIds: KnowledgeBundleId[]) {
-      const res = await exportOrchAssetBundle(ctx, { workspaceId, knowledgeBundleIds });
-      if (!res.ok) throw new Error((res as any).message ?? "导出知识库资产包失败");
-      trackProductEvent("orchestration_asset_transfer", {
-        action: "export",
-        asset_type: "knowledge",
-        asset_count: knowledgeBundleIds.length,
         workspace_type: isSharedWorkspaceSelectionId(workspaceId) ? "shared" : "local",
       });
       return (res as any).bundle as OrchAssetBundle;
@@ -1702,7 +1572,6 @@ export const useOrchestrationStore = defineStore("orchestration", {
           refresh: {
             role: () => this.refreshRoles(ctx, workspaceId),
             workflow: () => this.refreshWorkflows(ctx, workspaceId),
-            knowledge_bundle: () => this.refreshKnowledgeBundles(ctx, workspaceId),
             toolset: () => this.refreshToolsets(ctx, workspaceId),
             skill: () => this.refreshSkills(ctx, workspaceId),
           },
@@ -1713,7 +1582,7 @@ export const useOrchestrationStore = defineStore("orchestration", {
       trackProductEvent("orchestration_asset_transfer", {
         action: "import",
         asset_type: "bundle",
-        asset_count: imported.roles.length + imported.knowledgeBundles.length + imported.skills.length + imported.toolsets.length + imported.workflows.length,
+        asset_count: imported.roles.length + imported.skills.length + imported.toolsets.length + imported.workflows.length,
         import_mode: importMode,
         workspace_type: isSharedWorkspaceSelectionId(workspaceId) ? "shared" : "local",
       });
@@ -2710,28 +2579,6 @@ export const useOrchestrationStore = defineStore("orchestration", {
       await this.loadInstance(ctx, workspaceId, this.selectedInstanceId);
     },
 
-    createDefaultKnowledgeBundle(workspaceId: WorkspaceId, scope: KnowledgeBundleDefinition["scope"] = "shared") {
-      return {
-        id: "" as KnowledgeBundleId,
-        workspaceId,
-        name: "新知识库",
-        scope,
-        description: [
-          `适用场景：这组知识主要服务于${scope === "workflow" ? "流程默认" : scope === "role" ? "角色默认" : "全局共享"}的编排节点，补充稳定背景和约束。`,
-          "覆盖范围：包含团队约定、关键文档和可浏览的项目目录，帮助 AI 在执行时快速建立上下文。",
-          "优先关注：先看 README、src、tests 等关键来源，再按需深入具体文件。",
-        ].join("\n"),
-        sourceRefs: [
-          createKnowledgeSourceRef({
-            kind: "workspace-dir",
-            title: "项目目录",
-            ref: ".",
-            description: "整个工作区都可访问。执行时优先查看 README、src、tests 等目录，再按需读取具体文件。",
-          }),
-        ],
-      } satisfies Omit<KnowledgeBundleDefinition, "createdAt" | "updatedAt">;
-    },
-
     createDefaultSkill(workspaceId: WorkspaceId) {
       const name = "新 Skill";
       const slug = "new-skill";
@@ -2739,7 +2586,7 @@ export const useOrchestrationStore = defineStore("orchestration", {
       const trigger = "当角色需要执行该类稳定团队协作时使用。";
       const instructions = [
         "先判断当前任务是否符合 trigger；如果不符合，不要强行套用本 Skill。",
-        "符合时，按本 Skill 的步骤执行，并结合当前节点的角色、任务、知识库和工具边界。",
+        "符合时，按本 Skill 的步骤执行，并结合当前节点的角色、任务和工具边界。",
         "若本 Skill 与当前节点的明确要求冲突，以当前节点要求为准，并说明冲突点。",
       ].join("\n");
       const skillMd = buildDefaultSkillMd({ name, slug, description, trigger, instructions });
@@ -3015,8 +2862,6 @@ export const useOrchestrationStore = defineStore("orchestration", {
       this.assigneeTemplatesLoading = false;
       this.proposals = [];
       this.proposalsLoading = false;
-      this.knowledgeBundles = [];
-      this.knowledgeBundlesLoading = false;
       this.skills = [];
       this.skillsLoading = false;
       this.toolsets = [];
@@ -3024,12 +2869,11 @@ export const useOrchestrationStore = defineStore("orchestration", {
       this.assetListMetadata = createEmptyAssetListMetadataState();
       this.assetListRefreshVersions = incrementAssetListRefreshVersions(this.assetListRefreshVersions);
       this.assetListLoaded = createEmptyAssetListLoadedState();
-      this.assetListHostIds = { role: [], workflow: [], knowledge_bundle: [], skill: [], toolset: [] };
+      this.assetListHostIds = { role: [], workflow: [], skill: [], toolset: [] };
       this.assetListLoadPromises = createEmptyAssetListLoadPromiseState();
       this.assetListPurposes = { role: "catalog", workflow: "catalog" };
       this.rolesLoading = false;
       this.workflowsLoading = false;
-      this.knowledgeBundlesLoading = false;
       this.skillsLoading = false;
 
       this.toolsetsLoading = false;
@@ -3047,7 +2891,6 @@ export const useOrchestrationStore = defineStore("orchestration", {
       this.selectedRoleId = null;
       this.selectedWorkflowId = null;
       this.selectedProposalId = null;
-      this.selectedKnowledgeBundleId = null;
       this.selectedSkillId = null;
       this.selectedToolsetId = null;
       this.selectedInstanceId = null;
@@ -3177,7 +3020,6 @@ function createEmptyAssetListMetadataState(): OrchestrationAssetListMetadataStat
   return {
     role: null,
     workflow: null,
-    knowledge_bundle: null,
     toolset: null,
     skill: null,
   };
@@ -3188,7 +3030,6 @@ function createEmptyAssetListRefreshVersionState(): OrchestrationAssetListRefres
   return {
     role: 0,
     workflow: 0,
-    knowledge_bundle: 0,
     toolset: 0,
     skill: 0,
   };
@@ -3199,7 +3040,6 @@ function createEmptyAssetListLoadedState(): OrchestrationAssetListLoadedState {
   return {
     role: false,
     workflow: false,
-    knowledge_bundle: false,
     toolset: false,
     skill: false,
   };
@@ -3210,7 +3050,6 @@ function createEmptyAssetListLoadPromiseState(): OrchestrationAssetListLoadPromi
   return {
     role: null,
     workflow: null,
-    knowledge_bundle: null,
     toolset: null,
     skill: null,
   };
@@ -3223,7 +3062,6 @@ function incrementAssetListRefreshVersions(
   return {
     role: current.role + 1,
     workflow: current.workflow + 1,
-    knowledge_bundle: current.knowledge_bundle + 1,
     toolset: current.toolset + 1,
     skill: current.skill + 1,
   };
@@ -3315,9 +3153,6 @@ function advanceAssetListMutationVersion(state: OrchestrationState, assetType: O
       break;
     case "workflow":
       state.workflowsLoading = false;
-      break;
-    case "knowledge_bundle":
-      state.knowledgeBundlesLoading = false;
       break;
     case "toolset":
       state.toolsetsLoading = false;
@@ -3494,7 +3329,7 @@ function readServerAssetMutationMetadata<T extends OrchAssetType>(
 /** Server 修订排序排除仅供展示的 Host 原件，不把两种写入来源混用。 */
 function getAssetDefinitionIds(state: OrchestrationState, assetType: OrchAssetType): string[] {
   const definitions = assetType === "role" ? state.roles : assetType === "workflow" ? state.workflows
-    : assetType === "knowledge_bundle" ? state.knowledgeBundles : assetType === "skill" ? state.skills : state.toolsets;
+    : assetType === "skill" ? state.skills : state.toolsets;
   const hostIds = new Set(state.assetListHostIds[assetType]);
   return definitions.filter(item => !hostIds.has(item.id)).map(item => item.id);
 }
@@ -3508,12 +3343,12 @@ async function prepareServerAssetListSnapshot<T extends OrchAssetType, D extends
   // 带 Client 命名空间的工作区（本地/远程/共享）都由承载 Client 提供内置资产；纯 Server 工作区不补读。
   if (workspaceId.indexOf(":") <= 0 || purpose || snapshot.metadata === null) return snapshot;
   const list = assetType === "role" ? listOrchRoles : assetType === "workflow" ? listOrchWorkflows
-    : assetType === "knowledge_bundle" ? listOrchKnowledgeBundles : assetType === "skill" ? listOrchSkills : listOrchToolsets;
+    : assetType === "skill" ? listOrchSkills : listOrchToolsets;
   try {
     const response = await list(ctx, workspaceId, "execution");
     if (!response.ok) throw createApiResultError(response);
     const field = assetType === "role" ? "roles" : assetType === "workflow" ? "workflows"
-      : assetType === "knowledge_bundle" ? "bundles" : assetType === "skill" ? "skills" : "toolsets";
+      : assetType === "skill" ? "skills" : "toolsets";
     const hostAssets = (response as unknown as Record<string, unknown>)[field];
     if (!Array.isArray(hostAssets)) throw invalidAssetListResponse(assetType, "Host 定义列表不是数组");
     const ids = new Set(snapshot.definitions.map(item => item.id)), seenHostIds = new Set<string>();
@@ -3730,7 +3565,6 @@ function yamlDoubleQuoted(value: string): string {
 function normalizeImportedAssetBundleResult(raw: Partial<ImportedAssetBundleResult> | null | undefined): ImportedAssetBundleResult {
   return {
     roles: raw?.roles ?? [],
-    knowledgeBundles: raw?.knowledgeBundles ?? [],
     skills: raw?.skills ?? [],
     toolsets: raw?.toolsets ?? [],
     workflows: raw?.workflows ?? [],
@@ -3753,7 +3587,6 @@ function prepareImportedAssetBundleMetadata(
   const definitionsByType = {
     role: imported.roles,
     workflow: imported.workflows,
-    knowledge_bundle: imported.knowledgeBundles,
     toolset: imported.toolsets,
     skill: imported.skills,
   } as const;
@@ -3767,7 +3600,6 @@ function prepareImportedAssetBundleMetadata(
   const metadataByType: ImportedAssetBundleMetadata = {
     role: [],
     workflow: [],
-    knowledge_bundle: [],
     toolset: [],
     skill: [],
   };
@@ -3786,9 +3618,6 @@ function prepareImportedAssetBundleMetadata(
   metadataByType.role = prepareAssetListSnapshot("role", definitionsByType.role, metadataByType.role).metadata ?? [];
   metadataByType.workflow = prepareAssetListSnapshot(
     "workflow", definitionsByType.workflow, metadataByType.workflow,
-  ).metadata ?? [];
-  metadataByType.knowledge_bundle = prepareAssetListSnapshot(
-    "knowledge_bundle", definitionsByType.knowledge_bundle, metadataByType.knowledge_bundle,
   ).metadata ?? [];
   metadataByType.toolset = prepareAssetListSnapshot(
     "toolset", definitionsByType.toolset, metadataByType.toolset,
@@ -3809,7 +3638,6 @@ async function reconcileAndApplyImportedAssetBundle(input: {
   const changedCounts: Record<OrchAssetType, number> = {
     role: input.imported.roles.length,
     workflow: input.imported.workflows.length,
-    knowledge_bundle: input.imported.knowledgeBundles.length,
     toolset: input.imported.toolsets.length,
     skill: input.imported.skills.length,
   };
@@ -3852,10 +3680,6 @@ async function reconcileAndApplyImportedAssetBundle(input: {
   const workflows = selectImportedAssetUpdates(
     input.state, "workflow", input.imported.workflows, input.serverMetadata.workflow, reconciled.has("workflow"),
   );
-  const knowledgeBundles = selectImportedAssetUpdates(
-    input.state, "knowledge_bundle", input.imported.knowledgeBundles,
-    input.serverMetadata.knowledge_bundle, reconciled.has("knowledge_bundle"),
-  );
   const toolsets = selectImportedAssetUpdates(
     input.state, "toolset", input.imported.toolsets, input.serverMetadata.toolset, reconciled.has("toolset"),
   );
@@ -3867,14 +3691,12 @@ async function reconcileAndApplyImportedAssetBundle(input: {
       ...input.imported,
       roles: roles.definitions,
       workflows: workflows.definitions,
-      knowledgeBundles: knowledgeBundles.definitions,
       toolsets: toolsets.definitions,
       skills: skills.definitions,
     },
     serverMetadata: {
       role: roles.metadata,
       workflow: workflows.metadata,
-      knowledge_bundle: knowledgeBundles.metadata,
       toolset: toolsets.metadata,
       skill: skills.metadata,
     },
@@ -3924,7 +3746,6 @@ function applyImportedAssetBundle(
   serverMetadata: ImportedAssetBundleMetadata | null,
 ): void {
   if (isCatalogAssetList(state, "role")) for (const role of imported.roles) upsertLocal(state.roles, role);
-  for (const item of imported.knowledgeBundles) upsertLocal(state.knowledgeBundles, item);
   for (const item of imported.skills) upsertLocal(state.skills, item);
   for (const item of imported.toolsets) upsertLocal(state.toolsets, item);
   if (isCatalogAssetList(state, "workflow")) for (const item of imported.workflows) upsertLocal(state.workflows, item);
@@ -3940,7 +3761,6 @@ function applyImportedAssetBundleMetadata(
   const changedByType: Record<OrchAssetType, number> = {
     role: imported.roles.length,
     workflow: imported.workflows.length,
-    knowledge_bundle: imported.knowledgeBundles.length,
     toolset: imported.toolsets.length,
     skill: imported.skills.length,
   };
@@ -3980,7 +3800,6 @@ function mergeImportedAssetMetadata<T extends OrchAssetType>(
 function createEmptyImportCounts(): OrchAssetBundleImportCounts {
   return {
     roles: 0,
-    knowledgeBundles: 0,
     skills: 0,
     toolsets: 0,
     workflows: 0,
@@ -5417,22 +5236,3 @@ function isScheduledTaskInstanceStartedEvent(event: OrchestrationEventRecord, pa
   return event.type === "orchestration.instanceStarted"
     && String(payload?.triggerSource ?? "").trim() === "scheduled_task";
 }
-
-function createKnowledgeSourceRef(input: {
-  kind: KnowledgeSourceKind;
-  title: string;
-  ref?: string;
-  description?: string | null;
-  inlineBody?: string | null;
-}) {
-  return {
-    id: `source-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    kind: input.kind,
-    title: input.title,
-    description: input.description ?? null,
-    ref: input.ref ?? null,
-    inlineBody: input.inlineBody ?? null,
-    enabled: true,
-  };
-}
-

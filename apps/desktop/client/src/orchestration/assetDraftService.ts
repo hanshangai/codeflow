@@ -26,8 +26,6 @@ import type {
   AssetValidationIssue,
   ExecutableToolRegistry,
   GateCriterion,
-  KnowledgeBundleDefinition,
-  KnowledgeBundleId,
   OrchAssetDraftApplyRequestBody,
   OrchAssetDraftApplyResponseBody,
   OrchAssetDraftContextOptions,
@@ -115,10 +113,8 @@ type AssetDraftServiceDeps = {
 
 type RoleReferenceContext = {
   roles: RoleDefinition[];
-  knowledgeBundles: KnowledgeBundleDefinition[];
   toolsets: ToolsetDefinition[];
   skills: SkillDefinition[];
-  knowledgeBundleById: Map<KnowledgeBundleId, KnowledgeBundleDefinition>;
   toolsetById: Map<ToolsetId, ToolsetDefinition>;
 };
 
@@ -1472,15 +1468,12 @@ export class AssetDraftService {
   /** 加载 Agent 草案可绑定资产；已有 Agent 只用于服务端校验，不进入默认提示词。 */
   private loadRoleReferenceContext(workspaceId: WorkspaceId): RoleReferenceContext {
     const roles = this.deps.db.orchRoles.listByWorkspace(workspaceId);
-    const knowledgeBundles = this.deps.db.orchKnowledgeBundles.listByWorkspace(workspaceId);
     const toolsets = this.deps.db.orchToolsets.listByWorkspace(workspaceId);
     const skills = this.deps.db.orchSkills.listByWorkspace(workspaceId);
     return {
       roles,
-      knowledgeBundles,
       toolsets,
       skills,
-      knowledgeBundleById: new Map(knowledgeBundles.map((item) => [item.id, item])),
       toolsetById: new Map(toolsets.map((item) => [item.id, item])),
     };
   }
@@ -1540,7 +1533,6 @@ export class AssetDraftService {
     }
 
     if (options.includeExistingAssets) {
-      appendBlock("现有知识库摘要", summarizeKnowledgeBundles(refs.knowledgeBundles));
       appendBlock("现有工具集摘要", summarizeToolsets(refs.toolsets));
       appendBlock("现有 Skills 摘要", summarizeSkills(refs.skills, null));
     }
@@ -2662,12 +2654,12 @@ function buildRoleDraftDeveloperMessage(
     "硬约束：",
     `1. 当您准备好最终角色草案时，必须调用工具 ${ROLE_DRAFT_SUBMIT_TOOL_ID} 提交结果；不要把角色草案放在 assistant 文本里。`,
     "2. 如果信息不足，可以先请求用户补充；拿到补充信息后继续完成当前任务。",
-    "3. draft 只能包含：name,description,responsibility,avatar,systemPrompt,inputDefinition,outputDefinition,gateCriteria,executionConfig,defaultKnowledgeBundleIds,toolRefs,kind。",
+    "3. draft 只能包含：name,description,responsibility,avatar,systemPrompt,inputDefinition,outputDefinition,gateCriteria,executionConfig,toolRefs,kind。",
     "4. draft 中不能包含 id/workspaceId/createdAt/updatedAt；draft.kind 必须是 custom。",
     "5. inputDefinition / outputDefinition 必须使用统一新模型，不能输出 inputSchema/outputSchema/inputContracts/outputContracts。",
-    "6. defaultKnowledgeBundleIds / toolRefs 只能引用上下文里真实存在的 ID；没有真实 ID 时必须留空，禁止沿用历史 ID 或编造 ID。",
+    "6. toolRefs 只能引用上下文里真实存在的 ID；没有真实 ID 时必须留空，禁止沿用历史 ID 或编造 ID。",
     "7. 现有 Agent 不会作为默认参考；除正在优化的目标 Agent 外，不要在 referenceSummary.roleIds 填入 Agent ID。",
-    "8. 如果认为需要新增知识库、工具集、Skill 或流程依赖，只能写入 rationale.keyDecisions/assumptions/risks 说明待创建内容，不要伪造 ID 或把建议内容写入正式依赖字段。",
+    "8. 如果认为需要新增工具集、Skill 或流程依赖，只能写入 rationale.keyDecisions/assumptions/risks 说明待创建内容，不要伪造 ID 或把建议内容写入正式依赖字段。",
     "9. inputDefinition.instructions 用自然语言写清规则；outputDefinition.instructions 只在 direct 交付时使用。requiredFields 只保留真正需要稳定字段名的项。",
     "10. 如果 outputDefinition.deliveryMode 是 file 或 file-set，必须把每个文件的内容要求或交付骨架写到 outputDefinition.files[*].description；filePathRule 只保留整体落地规则或旧角色兼容信息。",
     "11. executionConfig 必须一起给出 engine/model/accessMode；effort 仅在模型支持时填写，未知或不需要发送时可留空；Claude/Codex 角色都可选 autoCompactPct，上下文窗口由模型最大容量自动确定，不要配置 contextWindow。",
@@ -2722,7 +2714,6 @@ function buildRoleDraftDeveloperMessage(
         },
         gateCriteria: [],
         executionConfig: createDefaultRoleExecutionConfig(targetRole?.executionConfig.preferredEngine ?? "codex"),
-        defaultKnowledgeBundleIds: [],
         toolRefs: [],
         kind: "custom",
       },
@@ -2734,7 +2725,6 @@ function buildRoleDraftDeveloperMessage(
       },
       referenceSummary: {
         roleIds: resolveRoleDraftReferenceRoleIds(input.mode, targetRole),
-        knowledgeBundleIds: refs.knowledgeBundles.map((item) => item.id),
         toolsetIds: refs.toolsets.map((item) => item.id),
         selectedPaths: input.contextOptions?.selectedPaths ?? [],
       },
@@ -2932,7 +2922,7 @@ function buildRoleDraftSubmissionToolRegistry(): ExecutableToolRegistry {
         "{",
         '  "draft": { "name": "测试工程师", "description": "..." },',
         '  "rationale": { "summary": "为什么这样设计", "keyDecisions": [], "assumptions": [], "risks": [] },',
-        '  "referenceSummary": { "roleIds": [], "knowledgeBundleIds": [], "toolsetIds": [], "selectedPaths": [] }',
+        '  "referenceSummary": { "roleIds": [], "toolsetIds": [], "selectedPaths": [] }',
         "}",
       ].join("\n"),
       code: "",
@@ -3502,7 +3492,6 @@ function normalizeRoleDraftDefinition(raw: any, options?: { defaultLatestModel?:
     "outputDefinition",
     "gateCriteria",
     "executionConfig",
-    "defaultKnowledgeBundleIds",
     "toolRefs",
     "kind",
   ]), "STRUCTURED_PARSE_FAILED", "draft 中含未知字段");
@@ -3519,7 +3508,6 @@ function normalizeRoleDraftDefinition(raw: any, options?: { defaultLatestModel?:
     executionConfig: options?.defaultLatestModel
       ? applyLatestModelToNewRoleExecutionConfig(executionConfig)
       : executionConfig,
-    defaultKnowledgeBundleIds: dedupeStrings(raw.defaultKnowledgeBundleIds) as KnowledgeBundleId[],
     toolRefs: normalizeToolRefs(raw.toolRefs),
     kind: "custom" as const,
   };
@@ -3590,10 +3578,9 @@ function normalizeRationale(raw: any): RoleDraftPayload["rationale"] {
 }
 
 function normalizeReferenceSummary(raw: any): RoleDraftPayload["referenceSummary"] {
-  if (!raw || typeof raw !== "object") return { roleIds: [], knowledgeBundleIds: [], toolsetIds: [], selectedPaths: [] };
+  if (!raw || typeof raw !== "object") return { roleIds: [], toolsetIds: [], selectedPaths: [] };
   return {
     roleIds: dedupeStrings(raw.roleIds) as RoleId[],
-    knowledgeBundleIds: dedupeStrings(raw.knowledgeBundleIds) as KnowledgeBundleId[],
     toolsetIds: dedupeStrings(raw.toolsetIds) as ToolsetId[],
     selectedPaths: dedupeStrings(raw.selectedPaths),
   };
@@ -3671,11 +3658,6 @@ function validateRoleDraft(payload: RoleDraftPayload, refs: RoleReferenceContext
   }
   for (const gate of draft.gateCriteria) {
     if (!isValidGateType(gate.type)) issues.push(blockingIssue("INVALID_GATE_CRITERION_TYPE", `draft.gateCriteria.${gate.id}.type`, "门禁类型不合法"));
-  }
-  for (const bundleId of draft.defaultKnowledgeBundleIds) {
-    if (!refs.knowledgeBundleById.has(bundleId)) {
-      issues.push(blockingIssue("UNKNOWN_KNOWLEDGE_BUNDLE", "draft.defaultKnowledgeBundleIds", `引用的知识库不存在：${bundleId}`, "请选择当前工作区内已有的知识库"));
-    }
   }
   for (const ref of draft.toolRefs) {
     const toolset = refs.toolsetById.get(ref.toolsetId);
@@ -3778,9 +3760,6 @@ function buildRoleDraftComparison(
     ]),
     makeDiffSection("gates", "门禁", [
       diffJson("draft.gateCriteria", "门禁规则", baseRole?.gateCriteria ?? [], after.gateCriteria ?? []),
-    ]),
-    makeDiffSection("knowledge", "知识库", [
-      diffRefList("draft.defaultKnowledgeBundleIds", "默认知识库", baseRole?.defaultKnowledgeBundleIds ?? [], after.defaultKnowledgeBundleIds ?? [], refs.knowledgeBundleById),
     ]),
     makeDiffSection("tools", "工具", [
       diffToolRefs("draft.toolRefs", "可用工具", baseRole?.toolRefs ?? [], after.toolRefs ?? [], refs.toolsetById),
@@ -4336,13 +4315,6 @@ function resolveToolRefLabel(ref: ToolRef, toolsetById: Map<ToolsetId, ToolsetDe
   return tool ? `${toolset.name}/${tool.name}` : `${toolset.name}/${ref.toolId}`;
 }
 
-function summarizeKnowledgeBundles(bundles: KnowledgeBundleDefinition[]): string {
-  if (!bundles.length) return "当前工作区没有知识库。";
-  return bundles
-    .map((bundle) => `- id: ${bundle.id}\n  name: ${bundle.name}\n  scope: ${bundle.scope}\n  description: ${bundle.description || "无"}\n  sourceCount: ${bundle.sourceRefs.length}`)
-    .join("\n");
-}
-
 function summarizeToolsets(toolsets: ToolsetDefinition[]): string {
   if (!toolsets.length) return "当前工作区没有工具集。";
   return toolsets
@@ -4385,7 +4357,6 @@ function normalizePromptRoleSnapshot(
     inputDefinition: normalizeRoleInputDefinition(raw.inputDefinition),
     outputDefinition: normalizeRoleOutputDefinition(raw.outputDefinition),
     executionConfig: normalizeRoleExecutionConfig(raw.executionConfig, raw.executionConfig?.preferredEngine === "claude" ? "claude" : "codex"),
-    defaultKnowledgeBundleIds: dedupeStrings(raw.defaultKnowledgeBundleIds) as KnowledgeBundleId[],
     toolRefs: normalizeToolRefs(raw.toolRefs),
     kind: "custom",
     createdAt: 0,
@@ -4407,7 +4378,6 @@ function stripRuntimeRoleFields(role: RoleDefinition): Omit<RoleDefinition, "cre
     outputDefinition: normalizeRoleOutputDefinition(role.outputDefinition),
     gateCriteria: normalizeGateCriteria(role.gateCriteria),
     executionConfig: normalizeRoleExecutionConfig(role.executionConfig, role.executionConfig?.preferredEngine === "claude" ? "claude" : "codex"),
-    defaultKnowledgeBundleIds: dedupeStrings(role.defaultKnowledgeBundleIds) as KnowledgeBundleId[],
     defaultSkillIds: dedupeStrings(role.defaultSkillIds) as SkillId[],
     toolRefs: normalizeToolRefs(role.toolRefs),
     kind: "custom",
@@ -4542,7 +4512,6 @@ function sanitizeRoleDefinition(role: RoleDefinition): Record<string, unknown> {
     outputDefinition: sanitizeDraftOutputDefinition(role.outputDefinition),
     gateCriteria: role.gateCriteria,
     executionConfig: sanitizeDraftExecutionConfig(sanitizeExecutionConfig(role.executionConfig)),
-    defaultKnowledgeBundleIds: role.defaultKnowledgeBundleIds ?? [],
     toolRefs: role.toolRefs ?? [],
     kind: role.kind,
   };

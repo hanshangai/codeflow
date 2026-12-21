@@ -25,7 +25,6 @@ import type {
   EngineCredentialSource,
   EngineModelProviderId,
   KnowledgeCatalogSnapshot,
-  KnowledgeBundleDefinition,
   NodeArtifactInput,
   NodeExecutionConclusion,
   NodeExecutionEnvelope,
@@ -138,7 +137,6 @@ import { renderTemplate } from "./templateRenderer.js";
 import { evaluateGates, hasBlockingFailure } from "./gateEvaluator.js";
 import { AiGateEvaluationService } from "./aiGateEvaluationService.js";
 import { notifyChatWorkflowThreadActivity } from "./chatWorkflowActivity.js";
-import { KnowledgeRuntimeService } from "./knowledgeRuntimeService.js";
 import { ManagedServiceRuntime, type ManagedServiceTurnContext, type ManagedTurnTaskResult } from "./managedServiceRuntime.js";
 import { NodePromptBuilder, type BuiltNodePrompt } from "./nodePromptBuilder.js";
 import { XmlNodePromptRenderer } from "./promptRenderer.js";
@@ -3086,7 +3084,6 @@ export class OrchestrationEngine {
       const taskGoal = this.resolveTaskGoal(instance);
       const taskTitle = this.resolveTaskTitle(instance);
       const taskTitlePathSegment = buildTaskTitlePathSegment(instance.intakeSnapshot);
-      const knowledgeRuntime = new KnowledgeRuntimeService(workspacePath);
       const runtimeEvidence = new RuntimeEvidenceService({
         db: this.ctx.db,
         instance,
@@ -3131,7 +3128,7 @@ export class OrchestrationEngine {
       maxRetries = executionPrefs.maxRetries ?? 0;
       const artifactInput = this.buildArtifactInputSnapshot(instance, inputArtifactIds, inputResolution.fieldValues, inputContext);
       const feedbackArtifactInput = this.buildArtifactInputSnapshot(instance, feedbackContext.artifactIds, {});
-      const knowledgeContext = this.resolveKnowledgeContext(instance, node, role, knowledgeRuntime);
+      const knowledgeContext = this.resolveKnowledgeContext(instance);
       const toolRegistry = this.buildToolRegistry(
         availableTools,
         runtimeEvidence,
@@ -3323,7 +3320,6 @@ export class OrchestrationEngine {
     // 获取会话
     let session = await this.withDatabase(() => this.ctx.sessions.getOrCreate(thread));
     const workspacePath = this.ctx.workspaces.get(instance.workspaceId) ?? "";
-    const knowledgeRuntime = new KnowledgeRuntimeService(workspacePath);
     const projectStore = workspacePath ? new KnowledgeAssetStore(workspacePath) : null;
     const promptRenderer = new XmlNodePromptRenderer();
     let toolRuntime = new ToolRuntimeService(workspacePath, {
@@ -8104,67 +8100,36 @@ export class OrchestrationEngine {
   /** 规格确定加载，其他项目知识只注入导航；读取失败交由节点执行边界记录并失败。 */
   private resolveKnowledgeContext(
     instance: OrchestrationInstance,
-    node: WorkflowNode,
-    role: RoleDefinition,
-    knowledgeRuntime: KnowledgeRuntimeService,
   ): { catalogs: KnowledgeCatalogSnapshot[]; warnings: NodePromptSnapshot["knowledgeWarnings"]; projectSpecifications: string | null } {
-    const snapshot = this.requireAssetRuntimeSnapshot(instance);
     const workspacePath = this.ctx.workspaces.get(instance.workspaceId) ?? "";
-    const bundleIds = new Set<string>(instance.workflowSnapshot.workflowKnowledgeBundleIds ?? []);
-    for (const bundleId of role.defaultKnowledgeBundleIds ?? []) bundleIds.add(bundleId);
-    for (const bundleId of node.knowledgeOverrideBundleIds ?? []) bundleIds.add(bundleId);
     const catalogs: KnowledgeCatalogSnapshot[] = [];
     let projectSpecifications: string | null = null;
-    const warnings: NonNullable<NodePromptSnapshot["knowledgeWarnings"]> = [];
-    for (const bundleId of bundleIds) {
-      const entry = snapshot.knowledgeBundles[bundleId];
-      if (!entry) throw new Error(`实例运行快照缺少知识包：${bundleId}`);
-      const bundle = materializeSnapshotDefinition(entry.definition, entry.source) as KnowledgeBundleDefinition;
-      const catalog = knowledgeRuntime.buildCatalog(bundle);
-      catalogs.push(catalog);
-      warnings.push(...(catalog.warnings ?? []));
-    }
-    {
-      const projectStore = workspacePath ? new KnowledgeAssetStore(workspacePath) : null;
-      const projectKnowledge = projectStore?.snapshot(false, false);
-      if (projectKnowledge?.initialized) {
-        projectSpecifications = this.readNodeProjectSpecifications(projectStore!, true).prompt;
-        catalogs.push({
-          bundleId: "project-file-knowledge" as any,
+    const projectStore = workspacePath ? new KnowledgeAssetStore(workspacePath) : null;
+    const projectKnowledge = projectStore?.snapshot(false, false);
+    if (projectKnowledge?.initialized) {
+      projectSpecifications = this.readNodeProjectSpecifications(projectStore!, true).prompt;
+      catalogs.push({
+        bundleId: "project-file-knowledge",
+        bundleName: "项目文件知识",
+        scope: "shared",
+        createdAt: Date.now(),
+        inlineItems: [],
+        runtimeSources: [{
+          bundleId: "project-file-knowledge",
           bundleName: "项目文件知识",
-          scope: "shared",
-          createdAt: Date.now(),
-          inlineItems: [],
-          runtimeSources: [{
-            bundleId: "project-file-knowledge" as any,
-            bundleName: "项目文件知识",
-            sourceId: "asset-tree",
-            sourceKey: "project-file-knowledge/asset-tree",
-            sourceKind: "workspace-dir",
-            title: "项目资产树与按需知识文档",
-            description: `项目知识保存在 ${projectKnowledge.root}；先用 knowledge.tree.read 返回的 nodeStates.hasCurrent/hasDraft 判断资产状态，只有需要正文、来源或 currentHash 时才调用 knowledge.node.read；通过 knowledge.search 按需定位资料。\n${KNOWLEDGE_CHANGE_RULE}`,
-            originRef: projectKnowledge.root,
-            workspaceRelPath: projectKnowledge.root,
-            targetType: "directory",
-          }],
-          warnings: [],
-        });
-      }
+          sourceId: "asset-tree",
+          sourceKey: "project-file-knowledge/asset-tree",
+          sourceKind: "workspace-dir",
+          title: "项目资产树与按需知识文档",
+          description: `项目知识保存在 ${projectKnowledge.root}；先用 knowledge.tree.read 返回的 nodeStates.hasCurrent/hasDraft 判断资产状态，只有需要正文、来源或 currentHash 时才调用 knowledge.node.read；通过 knowledge.search 按需定位资料。\n${KNOWLEDGE_CHANGE_RULE}`,
+          originRef: projectKnowledge.root,
+          workspaceRelPath: projectKnowledge.root,
+          targetType: "directory",
+        }],
+        warnings: [],
+      });
     }
-    const selectedInlineItems = knowledgeRuntime.trimInlineItemsForPrompt(
-      catalogs.flatMap((catalog) => catalog.inlineItems ?? []),
-    );
-    const inlineBySourceKey = new Map(selectedInlineItems.map((item) => [item.sourceKey, item]));
-    return {
-      catalogs: catalogs.map((catalog) => ({
-        ...catalog,
-        inlineItems: (catalog.inlineItems ?? [])
-          .map((item) => inlineBySourceKey.get(item.sourceKey))
-          .filter((item): item is KnowledgeCatalogSnapshot["inlineItems"][number] => Boolean(item)),
-      })),
-      warnings,
-      projectSpecifications,
-    };
+    return { catalogs, warnings: [], projectSpecifications };
   }
 
   /** 节点保留已采用正文；仅超限时使用按需读取提示，并在实际执行回合报告警告。 */

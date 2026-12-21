@@ -111,7 +111,7 @@ function freezeLegacyBuiltinInstances(db: ClientDb, workspaceId: WorkspaceId, bu
 function assertBuiltinTargets(db: ClientDb, workspaceId: WorkspaceId, bundles: readonly OrchAssetBundle[]): void {
   const ids = buildActiveServerDefaultAssetIds({ db, workspaceId, bundles: [...bundles] });
   const targets = [
-    [ids.roles, db.orchRoles], [ids.workflows, db.orchWorkflows], [ids.knowledgeBundles, db.orchKnowledgeBundles],
+    [ids.roles, db.orchRoles], [ids.workflows, db.orchWorkflows],
     [ids.skills, db.orchSkills], [ids.toolsets, db.orchToolsets],
   ] as const;
   for (const [assetIds, repository] of targets) {
@@ -132,7 +132,6 @@ function assertPersonalBuiltinDependencies(db: ClientDb, workspaceId: WorkspaceI
   const removed = (assets: Array<{ id: string; kind?: string | null }>, kind: string, active: Set<string>): Set<string> =>
     new Set(assets.filter(asset => asset.kind === "builtin" && asset.id.startsWith(`bundle-${kind}-`) && !active.has(asset.id)).map(asset => asset.id));
   const removedRoles = removed(db.orchRoles.listByWorkspace(workspaceId), "role", nextIds.roles);
-  const removedKnowledge = removed(db.orchKnowledgeBundles.listByWorkspace(workspaceId), "knowledge", nextIds.knowledgeBundles);
   const removedSkills = removed(db.orchSkills.listByWorkspace(workspaceId), "skill", nextIds.skills);
   const removedToolsets = removed(db.orchToolsets.listByWorkspace(workspaceId), "toolset", nextIds.toolsets);
   const nextTools = new Map<string, Set<string>>();
@@ -150,7 +149,6 @@ function assertPersonalBuiltinDependencies(db: ClientDb, workspaceId: WorkspaceI
   for (const item of db.orchRoles.listByWorkspace(workspaceId)) {
     if (item.kind !== "custom") continue;
     const role = db.orchRoles.get(item.id, { requireCompleteDefinition: true })!;
-    for (const id of role.defaultKnowledgeBundleIds ?? []) requireRetained(removedKnowledge.has(id), role.id, "defaultKnowledgeBundleIds", id);
     for (const id of role.defaultSkillIds ?? []) requireRetained(removedSkills.has(id), role.id, "defaultSkillIds", id);
     for (const ref of role.toolRefs ?? []) {
       requireRetained(removedToolsets.has(ref.toolsetId), role.id, "toolRefs.toolsetId", ref.toolsetId);
@@ -161,10 +159,8 @@ function assertPersonalBuiltinDependencies(db: ClientDb, workspaceId: WorkspaceI
   for (const item of db.orchWorkflows.listByWorkspace(workspaceId)) {
     if (item.kind !== "custom") continue;
     const workflow = db.orchWorkflows.get(item.id, { requireCompleteDefinition: true })!;
-    for (const id of workflow.workflowKnowledgeBundleIds ?? []) requireRetained(removedKnowledge.has(id), workflow.id, "workflowKnowledgeBundleIds", id);
     for (const node of workflow.nodes) {
       if (node.roleId) requireRetained(removedRoles.has(node.roleId), workflow.id, `nodes[${node.id}].roleId`, node.roleId);
-      for (const id of node.knowledgeOverrideBundleIds ?? []) requireRetained(removedKnowledge.has(id), workflow.id, `nodes[${node.id}].knowledgeOverrideBundleIds`, id);
     }
   }
 }

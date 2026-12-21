@@ -59,7 +59,7 @@ async function fixture(run: (f: {
   } as const;
   const snapshot = { authorityMode: "server", workflow: { assetType: "workflow", assetId: workflow.id, definition: workflow,
     source: { authorityMode: "server", metadata: { revision: 1, scopeType: "user", syncChangeSeq: 1, contentHash: "a".repeat(64), cacheStatus: "ready" } } },
-    roles: {}, knowledgeBundles: {}, toolsets: {}, skills: {} } as unknown as OrchestrationAssetRuntimeSnapshot;
+    roles: {}, toolsets: {}, skills: {} } as unknown as OrchestrationAssetRuntimeSnapshot;
   const task = {
     id: "workflow-task", ownerUserId: "user-1", clientId: "client-1", deviceId: "device-1", clientNameSnapshot: "client", deviceLabelSnapshot: null,
     name: "workflow update", description: null, taskType: "workflow", cronExpr: "* * * * *", timezone: "UTC", enabled: true,

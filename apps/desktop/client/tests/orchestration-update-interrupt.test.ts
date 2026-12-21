@@ -403,7 +403,7 @@ function admissionFixture(t: TestContext) {
   const instance = f.db.orchInstances.create({
     workspaceId: f.workspaceId, workflowId: workflow.id, workflowSnapshot: workflow,
     assetRuntimeSnapshot: { authorityMode: "legacy", workflow: { assetType: "workflow", assetId: workflow.id, definition: workflow, source: null },
-      roles: {}, knowledgeBundles: {}, toolsets: {}, skills: {} },
+      roles: {}, toolsets: {}, skills: {} },
     intakeSnapshot: f.instance.intakeSnapshot,
   });
   f.db.orchInstances.updateStatus(instance.id, "running");
@@ -695,7 +695,7 @@ function publicCompletionUpdateFixture(t: TestContext) {
   const role = { id: "role-update-interrupt", workspaceId: f.workspaceId, name: "更新完成", description: "更新完成", responsibility: "交付结果",
     systemPrompt: "完成当前任务", inputDefinition: { instructions: "任务={{requirement}}", requiredFields: [] },
     outputDefinition: { instructions: "返回结果", deliveryMode: "direct" as const, format: "markdown" as const, resultKey: null, filePathRule: null, requiredFields: [] },
-    gateCriteria: [], executionConfig, defaultKnowledgeBundleIds: [], toolRefs: [], kind: "custom" as const };
+    gateCriteria: [], executionConfig, toolRefs: [], kind: "custom" as const };
   f.db.orchInstances.delete(f.instance.id);
   const workflow = { ...f.instance.workflowSnapshot,
     nodes: [{ id: "start", type: "start" as const, label: "开始", position: { x: 0, y: 0 } }, ...f.instance.workflowSnapshot.nodes],
@@ -704,7 +704,7 @@ function publicCompletionUpdateFixture(t: TestContext) {
     intakeSnapshot: f.instance.intakeSnapshot, assetRuntimeSnapshot: { authorityMode: "legacy",
       workflow: { assetType: "workflow", assetId: workflow.id, definition: workflow, source: null },
       roles: { [role.id]: { assetType: "role", assetId: role.id, definition: role, source: { authorityMode: "legacy", createdAt: 1, updatedAt: 1 } } },
-      knowledgeBundles: {}, toolsets: {}, skills: {} } });
+      toolsets: {}, skills: {} } });
   let paused = false, sends = 0;
   const order: string[] = [], resumes: string[] = [];
   Object.assign(f.sessions, {
@@ -1071,11 +1071,11 @@ test("更新等待中的真实角色执行随停止排空，不派发且保留�
   const role = { id: f.node.roleId!, workspaceId: f.workspaceId, name: "更新角色", description: "更新等待", responsibility: "执行任务",
     systemPrompt: "执行当前任务", inputDefinition: { instructions: "任务={{requirement}}", requiredFields: [] },
     outputDefinition: { instructions: "返回结果", deliveryMode: "direct" as const, format: "markdown" as const,
-      resultKey: null, filePathRule: null, requiredFields: [] }, gateCriteria: [], executionConfig, defaultKnowledgeBundleIds: [], toolRefs: [], kind: "custom" as const };
+      resultKey: null, filePathRule: null, requiredFields: [] }, gateCriteria: [], executionConfig, toolRefs: [], kind: "custom" as const };
   f.db.orchInstances.backfillAssetRuntimeSnapshot(f.instance.id, { authorityMode: "legacy",
     workflow: { assetType: "workflow", assetId: f.instance.workflowId, definition: f.instance.workflowSnapshot, source: null },
     roles: { [role.id]: { assetType: "role", assetId: role.id, definition: role, source: { authorityMode: "legacy", createdAt: 1, updatedAt: 1 } } },
-    knowledgeBundles: {}, toolsets: {}, skills: {} });
+    toolsets: {}, skills: {} });
   const state = (f.engine as any).createRunState();
   (f.engine as any).runningInstances.set(f.instance.id, state);
   f.setPaused(true);

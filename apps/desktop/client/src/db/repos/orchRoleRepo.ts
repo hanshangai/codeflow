@@ -111,7 +111,7 @@ function assertCompleteRoleRow(row: { id: string; workspace_id: string; definiti
     || (value.id != null && value.id !== "" && value.id !== row.id) || (value.workspaceId != null && value.workspaceId !== row.workspace_id)) {
     throw new OrchAssetDefinitionError(row.workspace_id, row.id, "角色原始定义身份非法");
   }
-  for (const ids of [value.defaultKnowledgeBundleIds, value.defaultSkillIds]) {
+  for (const ids of [value.defaultSkillIds]) {
     if (ids != null && (!Array.isArray(ids) || ids.some(id => typeof id !== "string" || !id.trim()))) {
       throw new OrchAssetDefinitionError(row.workspace_id, row.id, "角色原始依赖非法");
     }

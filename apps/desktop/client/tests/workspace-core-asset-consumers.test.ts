@@ -36,7 +36,7 @@ test("普通 Client 内置包准备保持同一工作区整组原子性", t => {
   const scoped = root.forWorkspace("bundle-group");
   const bundles = ["first", "second"].map(bundleId => ({ schemaVersion: "orch-asset-bundle/v1" as const,
     bundleId, bundleVersion: 1, title: bundleId, generatedAt: 1, source: { kind: "server-default" as const },
-    roles: [], workflows: [], knowledgeBundles: [], toolsets: [], skills: [] }));
+    roles: [], workflows: [], toolsets: [], skills: [] }));
   scoped.orchRoles.upsert = () => { throw new Error("injected-second-bundle-failure"); };
   bundles[1]!.roles = [{ sourceId: "role", role: { name: "角色", description: "", systemPrompt: "执行", kind: "builtin", inputDefinition: { instructions: "", requiredFields: [] }, outputDefinition: { deliveryMode: "direct", format: "markdown", instructions: "", requiredFields: [] }, executionConfig: { preferredEngine: "codex" }, gateCriteria: [] } } as never];
   assert.throws(() => installDesktopBuiltinAssets({ db: root, workspaces: new Map([["bundle-group", directory]]), bundles }), /injected-second-bundle-failure/);

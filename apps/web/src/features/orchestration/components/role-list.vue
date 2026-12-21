@@ -84,8 +84,7 @@ function roleCapabilityTags(role: RoleDefinition): string[] {
   const tags = [roleDeliveryTag(role)];
   const inputCount = role.inputDefinition.requiredFields.length;
   const outputCount = roleOutputItemCount(role);
-  const capabilityCount = (role.defaultKnowledgeBundleIds ?? []).length
-    + (role.defaultSkillIds ?? []).length
+  const capabilityCount = (role.defaultSkillIds ?? []).length
     + (role.toolRefs ?? []).length;
   if (inputCount > 0) tags.push(`输入 ${inputCount}`);
   if (outputCount > 0) tags.push(`输出 ${outputCount}`);
@@ -298,7 +297,6 @@ async function createRole() {
       outputDefinition: createDefaultRoleOutputDefinition(),
       gateCriteria: [],
       executionConfig: createDefaultRoleExecutionConfig("codex"),
-      defaultKnowledgeBundleIds: [],
       toolRefs: [],
       kind: "custom",
     });
@@ -502,7 +500,7 @@ function isRoleAvailable(role: unknown): boolean {
       <div class="role-list__bundle-modal">
         <div class="role-list__bundle-intro">
           <strong>批量导出角色及其依赖</strong>
-          <p>导出的 JSON 会自动带上所选角色依赖的知识库和工具，后续可在其他工作区一键导入。</p>
+          <p>导出的 JSON 会自动带上所选角色依赖的工具，后续可在其他工作区一键导入。</p>
           <p v-if="!canExportBuiltinRole" class="role-list__bundle-note">当前账号仅可导出自定义角色，内置角色仅超管可导出。</p>
         </div>
 

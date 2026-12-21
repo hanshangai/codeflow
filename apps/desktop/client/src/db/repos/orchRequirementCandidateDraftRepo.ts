@@ -47,7 +47,6 @@ export class OrchRequirementCandidateDraftRepo {
       createdProposalId: candidate.createdProposalId ?? null,
       recommendedApproach: String(candidate.recommendedApproach ?? "").trim(),
       recommendedRoleIds: Array.isArray(candidate.recommendedRoleIds) ? candidate.recommendedRoleIds : [],
-      recommendedKnowledgeBundleIds: Array.isArray(candidate.recommendedKnowledgeBundleIds) ? candidate.recommendedKnowledgeBundleIds : [],
       phasingAssessment: normalizePhasingAssessment(candidate.phasingAssessment),
       sizeAssessment: normalizeSizeAssessment(candidate.sizeAssessment),
       assetGaps: Array.isArray(candidate.assetGaps) ? candidate.assetGaps : [],
@@ -97,7 +96,6 @@ function rowToCandidate(row: any, sessionId: RequirementAnalysisSessionId): Requ
       createdProposalId: parsed.createdProposalId ?? null,
       recommendedApproach: String(parsed.recommendedApproach ?? "").trim(),
       recommendedRoleIds: Array.isArray(parsed.recommendedRoleIds) ? parsed.recommendedRoleIds : [],
-      recommendedKnowledgeBundleIds: Array.isArray(parsed.recommendedKnowledgeBundleIds) ? parsed.recommendedKnowledgeBundleIds : [],
       phasingAssessment: normalizePhasingAssessment(parsed.phasingAssessment),
       sizeAssessment: normalizeSizeAssessment(parsed.sizeAssessment),
       assetGaps: Array.isArray(parsed.assetGaps) ? parsed.assetGaps : [],
@@ -174,16 +172,16 @@ function normalizeClarificationItems(candidate: Partial<RequirementCandidateDraf
   return [{
     question: String(blockingGap.message ?? "").trim(),
     reason: "当前工作区仍缺少关键业务资料或可复用执行资产，暂时不能直接创建需求。",
-    suggestion: String(blockingGap.suggestion ?? "").trim() || "请先补齐这部分业务资料或执行资产，必要时再新增相关流程、角色、知识库或工具集后继续。",
+    suggestion: String(blockingGap.suggestion ?? "").trim() || "请先补齐这部分业务资料或执行资产，必要时再新增相关流程、角色或工具集后继续。",
     impact: blockingGap.kind === "workflow" ? "workflow" : "assets",
     options: [{
       id: "follow-suggestion",
       label: "按 AI 建议补充",
-      value: String(blockingGap.suggestion ?? "").trim() || "请先补齐这部分业务资料或执行资产，必要时再新增相关流程、角色、知识库或工具集后继续。",
+      value: String(blockingGap.suggestion ?? "").trim() || "请先补齐这部分业务资料或执行资产，必要时再新增相关流程、角色或工具集后继续。",
       recommended: true,
     }],
     allowCustom: true,
-    answerPlaceholder: "也可以直接补充业务资料、规则约束，或说明需要新增的流程、角色、知识库或工具信息。",
+    answerPlaceholder: "也可以直接补充业务资料、规则约束，或说明需要新增的流程、角色或工具信息。",
   }];
 }
 

@@ -98,12 +98,6 @@ const { importInputRef, importing, triggerImport: triggerBundleImport, onImportF
       orch.setActiveTab("roles");
       return;
     }
-    if (imported.knowledgeBundles[0]) {
-      if (!(await props.beforeAssetChange())) return;
-      orch.selectedKnowledgeBundleId = imported.knowledgeBundles[0].id;
-      orch.setActiveTab("knowledge");
-      return;
-    }
     if (imported.toolsets[0]) {
       if (!(await props.beforeAssetChange())) return;
       orch.selectedToolsetId = imported.toolsets[0].id;
@@ -479,7 +473,7 @@ function isWorkflowAvailable(workflow: unknown): boolean {
       <div class="wf-sidebar__bundle-modal">
         <div class="wf-sidebar__bundle-intro">
           <strong>批量导出流程模板及其依赖</strong>
-          <p>导出的 JSON 会自动带上所选流程模板依赖的角色、知识库和工具，后续可在其他工作区一键导入。</p>
+          <p>导出的 JSON 会自动带上所选流程模板依赖的角色和工具，后续可在其他工作区一键导入。</p>
           <p v-if="!canExportBuiltinWorkflow" class="wf-sidebar__bundle-note">当前账号仅可导出自定义流程，内置流程仅超管可导出。</p>
         </div>
 

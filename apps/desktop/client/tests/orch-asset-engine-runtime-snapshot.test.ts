@@ -37,7 +37,6 @@ function createHarness(options: { withSnapshot?: boolean; backfillError?: Error 
       updateNodeStates() {},
     },
     orchRoles: { get() { throw new Error("legacy role repo called"); } },
-    orchKnowledgeBundles: { get() { throw new Error("legacy knowledge repo called"); } },
     orchToolsets: { get() { throw new Error("legacy toolset repo called"); } },
     orchSkills: { get() { throw new Error("legacy skill repo called"); } },
     orchEvents: {
@@ -79,7 +78,7 @@ function createHarness(options: { withSnapshot?: boolean; backfillError?: Error 
   return { engine, instance, snapshot, statusUpdates, attemptCreates, getBackfillCalls: () => backfillCalls };
 }
 
-/** 构造覆盖角色、知识包、工具集和 Skill 的完整运行图。 */
+/** 构造覆盖角色、工具集和 Skill 的完整运行图。 */
 function createSnapshot(): OrchestrationAssetRuntimeSnapshot {
   const workflow = {
     id: "wf-engine-runtime-snapshot" as any,
@@ -87,7 +86,6 @@ function createSnapshot(): OrchestrationAssetRuntimeSnapshot {
     family: "feature-dev" as const,
     name: "运行图团队协作",
     description: "验证引擎只读实例快照",
-    workflowKnowledgeBundleIds: ["kb-runtime" as any],
     nodes: [{
       id: "implementation",
       type: "role" as const,
@@ -126,25 +124,8 @@ function createSnapshot(): OrchestrationAssetRuntimeSnapshot {
           outputDefinition: createDefaultRoleOutputDefinition(),
           gateCriteria: [],
           executionConfig: createDefaultRoleExecutionConfig("codex"),
-          defaultKnowledgeBundleIds: ["kb-runtime" as any],
           defaultSkillIds: ["skill-runtime" as any],
           toolRefs: [{ toolsetId: "tools-runtime" as any, toolId: "tool-runtime" as any }],
-          kind: "custom",
-        },
-        source,
-      },
-    },
-    knowledgeBundles: {
-      "kb-runtime": {
-        assetType: "knowledge_bundle",
-        assetId: "kb-runtime",
-        definition: {
-          id: "kb-runtime" as any,
-          workspaceId: WORKSPACE_ID,
-          name: "冻结知识",
-          scope: "shared",
-          description: "冻结知识描述",
-          sourceRefs: [],
           kind: "custom",
         },
         source,
@@ -229,30 +210,18 @@ function createInstance(snapshot: OrchestrationAssetRuntimeSnapshot | null): Orc
   };
 }
 
-test("引擎四类运行依赖只从实例完整图解析", () => {
+test("引擎运行依赖只从实例完整图解析，知识上下文仅来自项目规格", () => {
   const { engine, instance } = createHarness();
   const role = (engine as any).resolveRoleDefinition(instance, "role-runtime");
   const tools = (engine as any).resolveRoleTools(instance, role);
   const skills = (engine as any).resolveRoleSkills(instance, role, "codex");
-  const bundles: string[] = [];
-  const knowledge = (engine as any).resolveKnowledgeContext(
-    instance,
-    instance.workflowSnapshot.nodes[0],
-    role,
-    {
-      buildCatalog(bundle: { name: string; id: string }) {
-        bundles.push(bundle.name);
-        return { bundleId: bundle.id, bundleName: bundle.name, scope: "shared", createdAt: 1, inlineItems: [], runtimeSources: [], warnings: [] };
-      },
-      trimInlineItemsForPrompt(items: unknown[]) { return items; },
-    },
-  );
+  const knowledge = (engine as any).resolveKnowledgeContext(instance);
 
   assert.equal(role.name, "冻结角色");
   assert.equal(tools[0]?.tool.name, "冻结工具");
   assert.equal(skills[0]?.name, "冻结 Skill");
-  assert.deepEqual(bundles, ["冻结知识"]);
-  assert.equal(knowledge.catalogs[0]?.bundleName, "冻结知识");
+  assert.deepEqual(knowledge.catalogs, []);
+  assert.equal(knowledge.projectSpecifications, null);
 });
 
 test("团队协作加载正式项目规格，原文失效必须中止节点上下文构建", t => {
@@ -262,11 +231,10 @@ test("团队协作加载正式项目规格，原文失效必须中止节点上�
   const store = new KnowledgeAssetStore(root);
   const rule = store.importFile({ path: "rules.md", category: "specifications", appliesTo: [], contentHash: store.readSource("rules.md").contentHash, parentId: null, treeHash: null });
   const { engine, instance } = createHarness({ workspacePath: root });
-  const role = (engine as any).resolveRoleDefinition(instance, "role-runtime");
-  const runtime = { buildCatalog: (bundle: { id: string; name: string }) => ({ bundleId: bundle.id, bundleName: bundle.name, scope: "shared", createdAt: 1, inlineItems: [], runtimeSources: [], warnings: [] }), trimInlineItemsForPrompt: (items: unknown[]) => items };
-  const resolve = () => (engine as any).resolveKnowledgeContext(instance, instance.workflowSnapshot.nodes[0], role, runtime);
+  const resolve = () => (engine as any).resolveKnowledgeContext(instance);
   assert.match(resolve().projectSpecifications, /项目已采用约束：使用现有组件/);
   assert.match(resolve().projectSpecifications, /knowledge.rules.read/);
+  assert.equal(resolve().catalogs[0]?.bundleId, "project-file-knowledge");
   assert.equal(store.category(rule.id), "specifications");
   fs.unlinkSync(path.join(root, "rules.md"));
   assert.throws(resolve, /ENOENT|不存在/);

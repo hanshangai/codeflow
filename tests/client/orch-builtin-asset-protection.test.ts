@@ -9,8 +9,6 @@ import { createDefaultRoleExecutionConfig } from "../../packages/shared/src/inde
 import { openClientDb } from "../../apps/desktop/client/src/db/clientDb.ts";
 import { listChatWorkflowCardIds, seedChatWorkflowCard } from "../support/chat-workflow-card-fixture.ts";
 import {
-  handleOrchKnowledgeBundlesDelete,
-  handleOrchKnowledgeBundlesUpsert,
   handleOrchRolesDelete,
   handleOrchRolesUpsert,
   handleOrchSkillsUpsert,
@@ -46,7 +44,7 @@ function createHarness() {
   };
 }
 
-test("builtin orchestration assets cannot be deleted except orphaned knowledge bundles", async () => {
+test("builtin orchestration assets cannot be deleted", async () => {
   const harness = createHarness();
   try {
     const role = harness.db.orchRoles.upsert({
@@ -67,7 +65,6 @@ test("builtin orchestration assets cannot be deleted except orphaned knowledge b
       },
       gateCriteria: [],
       executionConfig: createDefaultRoleExecutionConfig("codex"),
-      defaultKnowledgeBundleIds: [],
       toolRefs: [],
       kind: "builtin",
     });
@@ -92,16 +89,6 @@ test("builtin orchestration assets cannot be deleted except orphaned knowledge b
       tools: [],
       kind: "builtin",
     });
-    const bundle = harness.db.orchKnowledgeBundles.upsert({
-      id: "knowledge-builtin" as any,
-      workspaceId: harness.workspaceId,
-      name: "内置知识库",
-      scope: "shared",
-      description: "测试",
-      sourceRefs: [],
-      kind: "builtin",
-    });
-
     handleOrchRolesDelete(harness.ctx, {
       t: "api.req",
       id: "req-role-delete",
@@ -135,15 +122,6 @@ test("builtin orchestration assets cannot be deleted except orphaned knowledge b
     assert.match(String(harness.getResponse()?.body?.message ?? ""), /内置工具集不可删除/);
     assert.ok(harness.db.orchToolsets.get(toolset.id));
 
-    await handleOrchKnowledgeBundlesDelete(harness.ctx, {
-      t: "api.req",
-      id: "req-knowledge-delete",
-      method: "orch.knowledgeBundles.delete",
-      path: "/orch/knowledge-bundles/delete",
-      body: { workspaceId: harness.workspaceId, bundleId: bundle.id },
-    } as any);
-    assert.equal(harness.getResponse()?.status, 200);
-    assert.equal(harness.db.orchKnowledgeBundles.get(bundle.id), null);
   } finally {
     harness.cleanup();
   }
@@ -236,33 +214,10 @@ test("deleting a custom workflow asset removes only the chat cards referencing i
   }
 });
 
-test("builtin knowledge bundles and skills cannot be updated without server authorization", () => {
+test("builtin skills cannot be updated without server authorization", () => {
   const harness = createHarness();
   try {
-    const bundle = harness.db.orchKnowledgeBundles.upsert({
-      id: "knowledge-builtin-update" as any,
-      workspaceId: harness.workspaceId,
-      name: "内置知识库",
-      scope: "shared",
-      description: "测试",
-      sourceRefs: [],
-      kind: "builtin",
-    });
     const skill = harness.db.orchSkills.upsert(createBuiltinSkill(harness.workspaceId, "skill-builtin-update"));
-
-    handleOrchKnowledgeBundlesUpsert(harness.ctx, {
-      t: "api.req",
-      id: "req-knowledge-upsert",
-      method: "orch.knowledgeBundles.upsert",
-      path: "/orch/knowledge-bundles/upsert",
-      body: {
-        workspaceId: harness.workspaceId,
-        bundle: { ...bundle, name: "被普通用户改名" },
-      },
-    } as any);
-    assert.equal(harness.getResponse()?.status, 403);
-    assert.match(String(harness.getResponse()?.body?.message ?? ""), /内置知识库 仅超管可修改/);
-    assert.equal(harness.db.orchKnowledgeBundles.get(bundle.id)?.name, "内置知识库");
 
     handleOrchSkillsUpsert(harness.ctx, {
       t: "api.req",
@@ -282,33 +237,10 @@ test("builtin knowledge bundles and skills cannot be updated without server auth
   }
 });
 
-test("server-authorized builtin knowledge bundle and skill updates are accepted by client host", () => {
+test("server-authorized builtin skill updates are accepted by client host", () => {
   const harness = createHarness();
   try {
-    const bundle = harness.db.orchKnowledgeBundles.upsert({
-      id: "knowledge-builtin-authorized" as any,
-      workspaceId: harness.workspaceId,
-      name: "内置知识库",
-      scope: "shared",
-      description: "测试",
-      sourceRefs: [],
-      kind: "builtin",
-    });
     const skill = harness.db.orchSkills.upsert(createBuiltinSkill(harness.workspaceId, "skill-builtin-authorized"));
-
-    handleOrchKnowledgeBundlesUpsert(harness.ctx, {
-      t: "api.req",
-      id: "req-knowledge-authorized",
-      method: "orch.knowledgeBundles.upsert",
-      path: "/orch/knowledge-bundles/upsert",
-      body: {
-        workspaceId: harness.workspaceId,
-        allowBuiltinAssetUpdate: true,
-        bundle: { ...bundle, name: "超管改名" },
-      },
-    } as any);
-    assert.equal(harness.getResponse()?.status, 200);
-    assert.equal(harness.db.orchKnowledgeBundles.get(bundle.id)?.name, "超管改名");
 
     handleOrchSkillsUpsert(harness.ctx, {
       t: "api.req",
@@ -349,7 +281,6 @@ test("server-authorized builtin role updates preserve its system group when omit
       },
       gateCriteria: [],
       executionConfig: createDefaultRoleExecutionConfig("codex"),
-      defaultKnowledgeBundleIds: [],
       toolRefs: [],
       kind: "builtin",
       builtinGroup: "lightweight-loop",

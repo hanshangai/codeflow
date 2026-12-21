@@ -37,7 +37,6 @@ function buildWorkflow(workspaceId: WorkspaceId): WorkflowDefinition {
     family: "feature-dev",
     name: "运行态补丁测试",
     description: "验证轻量运行态响应",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "role", type: "role", roleId: "role-test" as any, label: "执行", position: { x: 0, y: 0 } },
     ],

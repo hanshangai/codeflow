@@ -34,7 +34,6 @@ import { OrchProposalRepo } from "./repos/orchProposalRepo.js";
 import { OrchArtifactRepo } from "./repos/orchArtifactRepo.js";
 import { OrchEventRepo } from "./repos/orchEventRepo.js";
 import { OrchFeedbackRepo } from "./repos/orchFeedbackRepo.js";
-import { OrchKnowledgeBundleRepo } from "./repos/orchKnowledgeBundleRepo.js";
 import { OrchPromptSnapshotRepo } from "./repos/orchPromptSnapshotRepo.js";
 import { OrchGateEvaluationRunRepo } from "./repos/orchGateEvaluationRunRepo.js";
 import { OrchArtifactFileRepo } from "./repos/orchArtifactFileRepo.js";
@@ -91,7 +90,7 @@ export type WorkspaceCoreRepos = Pick<ClientDb, "db" |
   "reminderReceipts" | "reminderIgnores" | "dingTalkReminderNotifications" | "weComReminderNotifications" | "blobs" |
   "fileChanges" | "rollbacks" | "threadStateBindings" | "threadDrafts" | "threadMessageQueue" |
   "threadQueueStates" | "orchRoles" | "orchWorkflows" | "orchToolsets" | "orchSkills" |
-  "orchKnowledgeBundles" | "orchIntakes" | "orchIntakeListStates" | "orchProposals" | "orchInstances" |
+  "orchIntakes" | "orchIntakeListStates" | "orchProposals" | "orchInstances" |
   "orchArtifacts" | "orchEvents" | "orchFeedback" | "orchPromptSnapshots" | "orchGateEvaluationRuns" |
   "orchArtifactFiles" | "orchArtifactFields" | "orchNodeContextResolutions" | "orchNodeAttempts" | "orchNodeWorkItems" |
   "orchAssetGenerationJobs" | "orchAssetDrafts" | "orchAssetJobEvents" | "orchAssetVersions" |
@@ -172,7 +171,6 @@ export type ClientDb = {
   orchWorkflowExecutionDefaults: OrchWorkflowExecutionDefaultRepo;
   orchToolsets: OrchToolsetRepo;
   orchSkills: OrchSkillRepo;
-  orchKnowledgeBundles: OrchKnowledgeBundleRepo;
   orchIntakes: OrchIntakeRepo;
   orchIntakeListStates: OrchIntakeListStateRepo;
   orchProposals: OrchProposalRepo;
@@ -868,7 +866,6 @@ export function openClientDb(opts?: {
       orchWorkflows: new OrchWorkflowRepo(database),
       orchToolsets: new OrchToolsetRepo(database),
       orchSkills: new OrchSkillRepo(database),
-      orchKnowledgeBundles: new OrchKnowledgeBundleRepo(database),
       orchIntakes: new OrchIntakeRepo(database, listStates),
       orchIntakeListStates: listStates,
       orchProposals: new OrchProposalRepo(database),
@@ -979,7 +976,6 @@ export function openClientDb(opts?: {
   const orchWorkflowExecutionDefaults = new OrchWorkflowExecutionDefaultRepo(db);
   const orchToolsets = new OrchToolsetRepo(db);
   const orchSkills = new OrchSkillRepo(db);
-  const orchKnowledgeBundles = new OrchKnowledgeBundleRepo(db);
   const orchInstanceSummaries = new OrchInstanceSummaryProjectionReader(db);
   const orchIntakeListStates = new OrchIntakeListStateRepo(db, orchInstanceSummaries);
   const orchIntakes = new OrchIntakeRepo(db, orchIntakeListStates);
@@ -1072,7 +1068,6 @@ export function openClientDb(opts?: {
     orchWorkflowExecutionDefaults,
     orchToolsets,
     orchSkills,
-    orchKnowledgeBundles,
     orchIntakes,
     orchIntakeListStates,
     orchProposals,

@@ -20,7 +20,6 @@ function buildWorkflow(): WorkflowDefinition {
     family: "feature-dev",
     name: "重跑配置测试",
     description: "验证重跑范围角色覆盖",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "start", type: "start", label: "开始", position: { x: 0, y: 0 } },
       { id: "product", type: "role", roleId: "role-product" as any, label: "产品", position: { x: 0, y: 80 } },

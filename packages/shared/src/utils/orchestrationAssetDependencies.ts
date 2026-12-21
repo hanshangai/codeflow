@@ -16,7 +16,6 @@ export function collectOrchAssetDependencyReferences(
   if (!isPlainOrchAssetRecord(definition)) throw new Error("definition 必须是普通对象");
   const dependencies: OrchAssetDependencyReference[] = [];
   if (assetType === "role") {
-    addIdDependencies(dependencies, definition.defaultKnowledgeBundleIds, "knowledge_bundle", "defaultKnowledgeBundleIds");
     addIdDependencies(dependencies, definition.defaultSkillIds, "skill", "defaultSkillIds");
     for (const [index, value] of optionalArray(definition.toolRefs, "toolRefs").entries()) {
       if (!isPlainOrchAssetRecord(value)) throw new Error(`toolRefs[${index}] 必须是普通对象`);
@@ -28,7 +27,6 @@ export function collectOrchAssetDependencyReferences(
     }
   }
   if (assetType === "workflow") {
-    addIdDependencies(dependencies, definition.workflowKnowledgeBundleIds, "knowledge_bundle", "workflowKnowledgeBundleIds");
     for (const [index, value] of requiredArray(definition.nodes, "nodes").entries()) {
       if (!isPlainOrchAssetRecord(value)) throw new Error(`nodes[${index}] 必须是普通对象`);
       if (value.roleId != null) {
@@ -38,12 +36,6 @@ export function collectOrchAssetDependencyReferences(
           referencePath: `nodes[${index}].roleId`,
         });
       }
-      addIdDependencies(
-        dependencies,
-        value.knowledgeOverrideBundleIds,
-        "knowledge_bundle",
-        `nodes[${index}].knowledgeOverrideBundleIds`,
-      );
     }
   }
   return dependencies;

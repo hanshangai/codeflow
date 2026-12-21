@@ -1,7 +1,7 @@
 {
   "schemaVersion": "orch-asset-bundle/v1",
   "bundleId": "codeflow-default-assets",
-  "bundleVersion": 128,
+  "bundleVersion": 129,
   "title": "CodeFlow 通用软件工程角色与研发团队协作",
   "description": "通用软件工程角色及研发团队协作。需求澄清后完成方案、开发、代码评审与验证，需要用户决策时进入待补充。",
   "generatedAt": 1796957170728,
@@ -98,12 +98,6 @@
             }
           }
         },
-        "defaultKnowledgeBundleIds": [
-          "knowledge.project-context",
-          "knowledge.workflow-docs",
-          "knowledge.spec-governance",
-          "knowledge.flow-directory-map"
-        ],
         "toolRefs": [],
         "kind": "builtin",
         "builtinGroup": null,
@@ -165,15 +159,6 @@
             }
           }
         },
-        "defaultKnowledgeBundleIds": [
-          "knowledge.project-context",
-          "knowledge.workflow-docs",
-          "knowledge.runtime-governance",
-          "knowledge.frontend-governance",
-          "knowledge.development-governance",
-          "knowledge.flow-directory-map",
-          "knowledge.spec-governance"
-        ],
         "toolRefs": [],
         "kind": "builtin",
         "builtinGroup": null,
@@ -251,15 +236,6 @@
             }
           }
         },
-        "defaultKnowledgeBundleIds": [
-          "knowledge.project-context",
-          "knowledge.workflow-docs",
-          "knowledge.spec-governance",
-          "knowledge.runtime-governance",
-          "knowledge.frontend-governance",
-          "knowledge.development-governance",
-          "knowledge.flow-directory-map"
-        ],
         "toolRefs": [
           {
             "toolsetId": "toolset.runtime-evidence",
@@ -345,14 +321,6 @@
             }
           }
         },
-        "defaultKnowledgeBundleIds": [
-          "knowledge.project-context",
-          "knowledge.workflow-docs",
-          "knowledge.spec-governance",
-          "knowledge.runtime-governance",
-          "knowledge.frontend-governance",
-          "knowledge.flow-directory-map"
-        ],
         "toolRefs": [
           {
             "toolsetId": "toolset.runtime-evidence",
@@ -403,183 +371,10 @@
             }
           }
         },
-        "defaultKnowledgeBundleIds": [],
         "toolRefs": [],
         "kind": "builtin",
         "builtinGroup": null,
         "avatar": "/images/role-avatars/delivery-penguin.svg"
-      }
-    }
-  ],
-  "knowledgeBundles": [
-    {
-      "sourceId": "knowledge.project-context",
-      "knowledgeBundle": {
-        "name": "项目源码与实现上下文",
-        "scope": "shared",
-        "description": "提供当前工作区源码、配置和编排工作区配置入口，供默认角色读取项目真实实现。",
-        "sourceRefs": [
-          {
-            "id": "workspace-root",
-            "kind": "workspace-dir",
-            "title": "当前工作区源码",
-            "description": "当前项目的源码、配置、脚本、测试和说明文档目录。",
-            "ref": ".",
-            "inlineBody": null,
-            "enabled": true
-          },
-          {
-            "id": "codeflowai-config",
-            "kind": "workspace-file",
-            "title": "编排工作区配置",
-            "description": "当前工作区的 .codeflowai/codeflowai.json，用于解析文档根目录和阶段目录名。",
-            "ref": ".codeflowai/codeflowai.json",
-            "inlineBody": null,
-            "enabled": true
-          }
-        ]
-      }
-    },
-    {
-      "sourceId": "knowledge.workflow-docs",
-      "knowledgeBundle": {
-        "name": "流程文档与交付目录",
-        "scope": "shared",
-        "description": "提供文档根目录下的历史文档、已有交付件和阶段产物，供默认流程复用。",
-        "sourceRefs": [
-          {
-            "id": "workflow-docs-root",
-            "kind": "workbench-dir",
-            "title": "流程文档根目录",
-            "description": "需求分析、原型、架构、设计卡、开发计划、测试报告等阶段文档所在目录。",
-            "ref": "{{workflowDocsRoot}}",
-            "inlineBody": null,
-            "enabled": true
-          }
-        ]
-      }
-    },
-    {
-      "sourceId": "knowledge.prototype-assets",
-      "knowledgeBundle": {
-        "name": "原型规范与前端资产",
-        "scope": "shared",
-        "description": "提供迁移到代码知识库/全局规范下的原型设计风格配置，以及前端组件资产入口，供 UI、DGN、DEV 和评审角色统一读取。",
-        "sourceRefs": [
-          {
-            "id": "knowledge-tree-root",
-            "kind": "workbench-dir",
-            "title": "规格知识库",
-            "description": "规格知识库资产树、正文版本、来源和待审批变更。",
-            "ref": "{{workflowDocsRoot}}/规格知识库",
-            "inlineBody": null,
-            "enabled": true
-          }
-        ]
-      }
-    },
-    {
-      "sourceId": "knowledge.spec-governance",
-      "knowledgeBundle": {
-        "name": "知识治理与候选写回目标",
-        "scope": "shared",
-        "description": "提供需求规范、角色输出规范、候选信号和知识写回目标路径；候选归并、审核和受控写回由通用知识库维护流程承接。",
-        "sourceRefs": [
-          {
-            "id": "knowledge-tree-root",
-            "kind": "workbench-dir",
-            "title": "规格知识库",
-            "description": "规格知识库资产树、正文版本、来源和待审批变更。",
-            "ref": "{{workflowDocsRoot}}/规格知识库",
-            "inlineBody": null,
-            "enabled": true
-          }
-        ]
-      }
-    },
-    {
-      "sourceId": "knowledge.runtime-governance",
-      "knowledgeBundle": {
-        "name": "运行时验证与重启治理",
-        "scope": "shared",
-        "description": "提供服务重启检查、Verify Gate、健康检查、阻断与用户重启提示规范，供 DEV/E2E/评审/GIT 使用。",
-        "sourceRefs": [
-          {
-            "id": "knowledge-tree-root",
-            "kind": "workbench-dir",
-            "title": "规格知识库",
-            "description": "规格知识库资产树、正文版本、来源和待审批变更。",
-            "ref": "{{workflowDocsRoot}}/规格知识库",
-            "inlineBody": null,
-            "enabled": true
-          }
-        ]
-      }
-    },
-    {
-      "sourceId": "knowledge.frontend-governance",
-      "knowledgeBundle": {
-        "name": "前端编码与组件治理",
-        "scope": "shared",
-        "description": "提供前端编码规范、前端组件库和组件资产目录，供 UI 项目集成原型、前端实现、评审和交付收口读取。",
-        "sourceRefs": [
-          {
-            "id": "knowledge-tree-root",
-            "kind": "workbench-dir",
-            "title": "规格知识库",
-            "description": "规格知识库资产树、正文版本、来源和待审批变更。",
-            "ref": "{{workflowDocsRoot}}/规格知识库",
-            "inlineBody": null,
-            "enabled": true
-          }
-        ]
-      }
-    },
-    {
-      "sourceId": "knowledge.development-governance",
-      "knowledgeBundle": {
-        "name": "开发规范治理",
-        "scope": "shared",
-        "description": "提供 DEV 编码前必须读取的项目级规范入口：前端/后端/数据库/日志审计/运行时验证规范与组件库索引。供 DEV、PLAN、DGN、评审和交付收口按实际改动范围选择性读取。",
-        "sourceRefs": [
-          {
-            "id": "knowledge-tree-root",
-            "kind": "workbench-dir",
-            "title": "规格知识库",
-            "description": "规格知识库资产树、正文版本、来源和待审批变更。",
-            "ref": "{{workflowDocsRoot}}/规格知识库",
-            "inlineBody": null,
-            "enabled": true
-          }
-        ]
-      }
-    },
-    {
-      "sourceId": "knowledge.flow-directory-map",
-      "knowledgeBundle": {
-        "name": "规格知识库与文档知识库目录规则",
-        "scope": "shared",
-        "description": "统一规格知识库与文档知识库两类目录：规范与知识资产进入规格知识库；用户资料进入文档知识库；团队协作和会话方案写入功能开发目录。",
-        "sourceRefs": [
-          {
-            "id": "knowledge-tree-root",
-            "kind": "workbench-dir",
-            "title": "规格知识库",
-            "description": "规格知识库资产树、正文版本、来源和待审批变更。",
-            "ref": "{{workflowDocsRoot}}/规格知识库",
-            "inlineBody": null,
-            "enabled": true
-          },
-          {
-            "id": "document-knowledge-root",
-            "kind": "workbench-dir",
-            "title": "保留项目资料",
-            "description": "用户准备的资料与未迁移的文档资料目录。",
-            "ref": "{{workflowDocsRoot}}/文档知识库",
-            "inlineBody": null,
-            "enabled": true
-          }
-        ]
       }
     }
   ],
@@ -683,7 +478,6 @@
             "id": "start",
             "inputBindings": null,
             "inputReferences": null,
-            "knowledgeOverrideBundleIds": null,
             "label": "开始",
             "manualStartPrompt": null,
             "outputArtifactMode": null,
@@ -707,7 +501,6 @@
             "id": "req",
             "inputBindings": [],
             "inputReferences": null,
-            "knowledgeOverrideBundleIds": null,
             "label": "需求分析",
             "manualStartPrompt": null,
             "outputArtifactMode": null,
@@ -757,7 +550,6 @@
                 "description": "产品经理交付的 UI 线框图（无界面变更时缺省）"
               }
             ],
-            "knowledgeOverrideBundleIds": null,
             "label": "研发实现",
             "manualStartPrompt": null,
             "outputArtifactMode": "file",
@@ -819,7 +611,6 @@
                 "description": "研发报告（技术方案、实际改动和自测结果）"
               }
             ],
-            "knowledgeOverrideBundleIds": null,
             "label": "代码评审",
             "manualStartPrompt": null,
             "outputArtifactMode": null,
@@ -897,7 +688,6 @@
                 "description": "代码评审报告"
               }
             ],
-            "knowledgeOverrideBundleIds": null,
             "label": "集成测试",
             "manualStartPrompt": null,
             "outputArtifactMode": null,
@@ -925,7 +715,6 @@
             "id": "delivery-authorization",
             "inputBindings": null,
             "inputReferences": null,
-            "knowledgeOverrideBundleIds": null,
             "label": "是否授权本地 Git 提交？",
             "manualStartPrompt": null,
             "outputArtifactMode": null,
@@ -949,7 +738,6 @@
             "id": "delivery",
             "inputBindings": [],
             "inputReferences": null,
-            "knowledgeOverrideBundleIds": null,
             "label": "本地交付收口",
             "manualStartPrompt": "请先暂存本次交付文件，再逐行填写仓库相对路径。平台将核对暂存内容与授权清单，并执行本地提交。",
             "outputArtifactMode": "text",
@@ -973,7 +761,6 @@
             "id": "end",
             "inputBindings": null,
             "inputReferences": null,
-            "knowledgeOverrideBundleIds": null,
             "label": "结束",
             "manualStartPrompt": null,
             "outputArtifactMode": null,
@@ -990,14 +777,7 @@
             "workItemPolicy": null
           }
         ],
-        "version": 89,
-        "workflowKnowledgeBundleIds": [
-          "knowledge.project-context",
-          "knowledge.workflow-docs",
-          "knowledge.spec-governance",
-          "knowledge.runtime-governance",
-          "knowledge.flow-directory-map"
-        ]
+        "version": 89
       }
     }
   ]

@@ -62,7 +62,7 @@ test("instance snapshot persistence rejects an authorization accessor without in
   const { createdAt: _createdAt, updatedAt: _updatedAt, ...definition } = workflow;
   let reads = 0;
   const snapshot = { authorityMode: "server", workflow: { assetType: "workflow", assetId: "flow", definition, source: null },
-    roles: {}, knowledgeBundles: {}, toolsets: {}, skills: {},
+    roles: {}, toolsets: {}, skills: {},
     get executionAuthorization() { reads++; return {}; },
   };
   const intake = db.orchIntakes.create({ workspaceId: workspaceId, title: "Local", goal: "Goal", triggerMode: "manual", taskType: "feature",

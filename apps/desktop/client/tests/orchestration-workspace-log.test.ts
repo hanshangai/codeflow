@@ -42,7 +42,7 @@ function fixture(t: TestContext, kind: "empty" | "role" | "parallel" | "successo
   config.engineProfiles.claude = { enabled: true, mode: "custom", customConfig: { ...createDefaultRoleExecutionCustomConfig("claude"), model: "claude-sonnet-4-6", maxRetries: 0 } };
   const role: RoleDefinition = { id: "role-lifecycle", workspaceId, name: "角色", description: "执行", responsibility: "执行", systemPrompt: "执行",
     inputDefinition: { instructions: "任务", requiredFields: [] }, outputDefinition: { instructions: "", deliveryMode: "direct", format: "markdown", resultKey: "report", filePathRule: null, requiredFields: [] },
-    gateCriteria: [], executionConfig: config, defaultKnowledgeBundleIds: [], toolRefs: [], kind: "custom", createdAt: 1, updatedAt: 1 } as RoleDefinition;
+    gateCriteria: [], executionConfig: config, toolRefs: [], kind: "custom", createdAt: 1, updatedAt: 1 } as RoleDefinition;
   const requirements = kind === "requirements";
   if (requirements) {
     role.outputDefinition = { ...role.outputDefinition, deliveryMode: "file-set", resultKey: "requirement-analysis-doc", files: [
@@ -63,7 +63,7 @@ function fixture(t: TestContext, kind: "empty" | "role" | "parallel" | "successo
   const instance = db.orchInstances.create({ workspaceId, workflowId: workflow.id, workflowSnapshot: workflow,
     intakeSnapshot: { id: "intake-lifecycle", workspaceId, triggerMode: "manual", taskType: "feature", title: "生命周期", goal: "生命周期", background: null, acceptanceCriteria: null, workbenchItemRefs: null, seedArtifactRefs: null, constraints: null, requester: null, createdAt: 1, updatedAt: 1 },
     assetRuntimeSnapshot: { authorityMode: "legacy", workflow: { assetType: "workflow", assetId: workflow.id, definition: workflowDefinition, source: null },
-      roles: { [role.id]: { assetType: "role", assetId: role.id, definition: roleDefinition, source: { authorityMode: "legacy", createdAt: 1, updatedAt: 1 } } }, knowledgeBundles: {}, toolsets: {}, skills: {} },
+      roles: { [role.id]: { assetType: "role", assetId: role.id, definition: roleDefinition, source: { authorityMode: "legacy", createdAt: 1, updatedAt: 1 } } }, toolsets: {}, skills: {} },
     runtimeConfig: { executionProfileScope: { scopeType: "shared_workspace", scopeId: otherId } } as any });
   let active: string | null = null, sends = 0;
   const sessions = { getActiveTurnId() { return active; }, async interrupt() { active = null; return true; }, releaseCodexRecoveryPending() { return false; },

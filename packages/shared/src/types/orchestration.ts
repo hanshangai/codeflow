@@ -10,7 +10,6 @@ import type {
   ArtifactId,
   FeedbackRecordId,
   IntakeId,
-  KnowledgeBundleId,
   OrchestrationEventId,
   OrchestrationId,
   ProposalId,
@@ -57,14 +56,6 @@ export type TaskIntakeRequesterSource = "ui" | "chat" | "api" | "scheduled_task"
 export type TaskIntakeSourceKind = "requirement" | "scheduled_task";
 export type ProposalStatus = "draft" | "confirmed" | "rejected" | "superseded";
 
-export type KnowledgeSourceKind =
-  | "manual-text"
-  | "inline-doc"
-  | "workspace-file"
-  | "workspace-dir"
-  | "workbench-doc"
-  | "workbench-dir";
-
 export type OrchestrationApprovalMode = "auto" | "manual";
 export type NodeStartMode = "auto" | "manual";
 export type ConditionDecisionMode = "auto" | "manual";
@@ -72,7 +63,7 @@ export type ArtifactOutputMode = "text" | "structured" | "file" | "file-set";
 export type ArtifactPersistenceMode = "db-only" | "workspace-only" | "dual-write";
 export type ArtifactWorkspaceStatus = "none" | "staging" | "published" | "discarded";
 
-export const ORCH_ASSET_GROUP_TYPES = ["workflow", "role", "knowledge", "skill", "toolset"] as const;
+export const ORCH_ASSET_GROUP_TYPES = ["workflow", "role", "skill", "toolset"] as const;
 export type OrchAssetGroupType = (typeof ORCH_ASSET_GROUP_TYPES)[number];
 export type OrchAssetGroup = {
   id: string;
@@ -298,52 +289,25 @@ export type NodeInputReference = {
   description?: string | null;
 };
 
-export type KnowledgeSourceRef = {
-  id: string;
-  kind: KnowledgeSourceKind;
-  title: string;
-  description?: string | null;
-  /** 文件/目录型知识只记录引用位置；真实读取交给引擎原生能力。 */
-  ref?: string | null;
-  /** 正文型知识会直接内联到 prompt。 */
-  inlineBody?: string | null;
-  enabled: boolean;
-};
-
 export type OrchAssetDefinitionKind = "builtin" | "custom";
 
 export function normalizeOrchAssetDefinitionKind(raw: unknown): OrchAssetDefinitionKind {
   return raw === "builtin" ? "builtin" : "custom";
 }
 
-export type KnowledgeBundleDefinition = {
-  id: KnowledgeBundleId;
-  workspaceId: WorkspaceId;
-  name: string;
-  scope: "workflow" | "role" | "shared";
-  description: string;
-  sourceRefs: KnowledgeSourceRef[];
-  kind?: OrchAssetDefinitionKind | null;
-  createdAt: number;
-  updatedAt: number;
-};
-
-/** Knowledge bundle content frozen for runtime use without asset presentation timestamps. */
-export type KnowledgeBundleRuntimeDefinition = Omit<KnowledgeBundleDefinition, "createdAt" | "updatedAt">;
-
 export type KnowledgeResolverWarning = {
-  bundleId: KnowledgeBundleId;
+  bundleId: string;
   sourceId: string;
   code: string;
   message: string;
 };
 
 export type InlineKnowledgeItem = {
-  bundleId: KnowledgeBundleId;
+  bundleId: string;
   bundleName?: string | null;
   sourceId: string;
   sourceKey: string;
-  sourceKind: Extract<KnowledgeSourceKind, "manual-text" | "inline-doc">;
+  sourceKind: "manual-text" | "inline-doc";
   title: string;
   description?: string | null;
   bodyText: string;
@@ -353,11 +317,11 @@ export type InlineKnowledgeItem = {
 };
 
 export type RuntimeKnowledgeSource = {
-  bundleId: KnowledgeBundleId;
+  bundleId: string;
   bundleName?: string | null;
   sourceId: string;
   sourceKey: string;
-  sourceKind: Exclude<KnowledgeSourceKind, "manual-text" | "inline-doc">;
+  sourceKind: "workspace-file" | "workspace-dir" | "workbench-doc" | "workbench-dir";
   title: string;
   description?: string | null;
   originRef: string;
@@ -366,9 +330,9 @@ export type RuntimeKnowledgeSource = {
 };
 
 export type KnowledgeCatalogSnapshot = {
-  bundleId: KnowledgeBundleId;
+  bundleId: string;
   bundleName?: string | null;
-  scope: KnowledgeBundleDefinition["scope"];
+  scope: "workflow" | "role" | "shared";
   createdAt: number;
   inlineItems: InlineKnowledgeItem[];
   runtimeSources: RuntimeKnowledgeSource[];
@@ -513,11 +477,6 @@ export type RoleDefinitionSemanticsValidationIssue = {
   message: string;
 };
 
-export type KnowledgeBundleDescriptionValidationIssue = {
-  code: "EMPTY" | "TOO_SHORT" | "TOO_VAGUE";
-  message: string;
-};
-
 /** 保留工具说明校验入口，但不再用语义质量判断阻断配置保存或 AI 草案提交。 */
 export function validateToolInvocationHint(raw: string | null | undefined): ToolUsagePolicyValidationIssue[] {
   void raw;
@@ -534,12 +493,6 @@ export function validateRoleSystemPrompt(raw: string | null | undefined): RoleSy
 export function validateRoleDefinitionSemantics(
   raw: Pick<RoleDefinition, "name" | "description" | "responsibility" | "systemPrompt" | "inputDefinition" | "outputDefinition"> | null | undefined,
 ): RoleDefinitionSemanticsValidationIssue[] {
-  void raw;
-  return [];
-}
-
-/** 保留知识库描述校验入口，但描述质量不再阻断资产保存。 */
-export function validateKnowledgeBundleDescription(raw: string | null | undefined): KnowledgeBundleDescriptionValidationIssue[] {
   void raw;
   return [];
 }
@@ -564,7 +517,6 @@ export type RoleDefinition = {
   gateCriteria: GateCriterion[];
   /** 执行时引擎、模型与权限相关配置。 */
   executionConfig: RoleExecutionConfig;
-  defaultKnowledgeBundleIds?: KnowledgeBundleId[];
   defaultSkillIds?: SkillId[];
   toolRefs?: ToolRef[];
   kind: OrchAssetDefinitionKind;
@@ -925,7 +877,6 @@ export type WorkflowNode = {
   outputWritePolicy?: OutputWritePolicy | null;
   outputArtifactMode?: ArtifactOutputMode | null;
   outputResultKey?: string | null;
-  knowledgeOverrideBundleIds?: KnowledgeBundleId[] | null;
   /** 节点满足前置条件后的启动方式；manual 表示需要人工点击后才进入执行。 */
   startMode?: NodeStartMode | null;
   /** 人工启动节点在运行态展示的启动前置提示说明；仅 startMode=manual 时生效。 */
@@ -983,7 +934,6 @@ export type WorkflowRuntimeDefinition = {
   family?: WorkflowFamily | null;
   name: string;
   description: string;
-  workflowKnowledgeBundleIds?: KnowledgeBundleId[] | null;
   nodes: WorkflowNode[];
   edges: WorkflowEdge[];
   kind?: OrchAssetDefinitionKind | null;
@@ -996,12 +946,11 @@ export type WorkflowDefinition = WorkflowRuntimeDefinition & {
   updatedAt: number;
 };
 
-export type OrchestrationRuntimeAssetType = "role" | "workflow" | "knowledge_bundle" | "toolset" | "skill";
+export type OrchestrationRuntimeAssetType = "role" | "workflow" | "toolset" | "skill";
 
 export type OrchestrationRuntimeAssetDefinitionByType = {
   role: RoleRuntimeDefinition;
   workflow: WorkflowRuntimeDefinition;
-  knowledge_bundle: KnowledgeBundleRuntimeDefinition;
   toolset: ToolsetRuntimeDefinition;
   skill: SkillRuntimeDefinition;
 };
@@ -1083,7 +1032,6 @@ export type OrchestrationAssetRuntimeSnapshot = {
   executionAuthorization?: OrchAssetExecutionAuthorization;
   workflow: OrchestrationRuntimeAssetSnapshotEntry<"workflow">;
   roles: Record<string, OrchestrationRuntimeAssetSnapshotEntry<"role">>;
-  knowledgeBundles: Record<string, OrchestrationRuntimeAssetSnapshotEntry<"knowledge_bundle">>;
   toolsets: Record<string, OrchestrationRuntimeAssetSnapshotEntry<"toolset">>;
   skills: Record<string, OrchestrationRuntimeAssetSnapshotEntry<"skill">>;
 };
@@ -1104,7 +1052,7 @@ export function parseStandaloneRoleWorkflowId(workflowId: WorkflowId | string | 
 
 export function createStandaloneRoleWorkflow(args: {
   workspaceId: WorkspaceId;
-  role: Pick<RoleDefinition, "id" | "name" | "defaultKnowledgeBundleIds" | "kind">;
+  role: Pick<RoleDefinition, "id" | "name" | "kind">;
   family?: WorkflowFamily | null;
   name?: string | null;
   description?: string | null;
@@ -1116,7 +1064,6 @@ export function createStandaloneRoleWorkflow(args: {
     family: args.family ?? "feature-dev",
     name: String(args.name ?? "").trim() || `单角色执行：${roleName}`,
     description: String(args.description ?? "").trim() || `直接运行角色 ${roleName}，不经过多节点流程编排。`,
-    workflowKnowledgeBundleIds: [...(args.role.defaultKnowledgeBundleIds ?? [])],
     // 单角色流程继承角色类型，Server 才能在不持有内置资产包时识别内置角色。
     kind: args.role.kind === "builtin" ? "builtin" : "custom",
     nodes: [
@@ -1326,7 +1273,6 @@ export type RoleExecutionRevision = {
   roleId: RoleId;
   roleUpdatedAt: number;
   rolePromptHash: string;
-  roleKnowledgeHash: string;
   skillBindingHash: string;
   roleRuntimeHash: string;
   roleValidationHash: string;
@@ -1409,9 +1355,6 @@ export function buildRoleExecutionRevision(
       systemPrompt: role.systemPrompt,
       inputDefinition: role.inputDefinition,
       outputDefinition: role.outputDefinition,
-    }),
-    roleKnowledgeHash: hashStableValue({
-      defaultKnowledgeBundleIds: role.defaultKnowledgeBundleIds ?? [],
     }),
     skillBindingHash: hashStableValue({
       defaultSkillIds: role.defaultSkillIds ?? [],
@@ -1545,7 +1488,7 @@ export type RequirementAnalysisPhase = "discover" | "clarify" | "split" | "recom
 export type RequirementAnalysisComplexity = "small" | "standard" | "large" | "unknown";
 export type RequirementAnalysisUiScope = "none" | "light" | "heavy" | "unknown";
 export type RequirementAnalysisArchitectureRisk = "low" | "medium" | "high" | "unknown";
-export type RequirementAnalysisAssetGapKind = "workflow" | "role" | "knowledge-bundle" | "toolset";
+export type RequirementAnalysisAssetGapKind = "workflow" | "role" | "toolset";
 export type RequirementCandidateCreationState = "draft" | "created";
 export type RequirementAnalysisQuestionImpact =
   | "scope"
@@ -1691,7 +1634,6 @@ export type RequirementCandidateDraft = {
   recommendedWorkflowReason: string;
   recommendedApproach: string;
   recommendedRoleIds: RoleId[];
-  recommendedKnowledgeBundleIds: KnowledgeBundleId[];
   phasingAssessment: RequirementCandidatePhasingAssessment;
   sizeAssessment: RequirementCandidateSizeAssessment;
   assetGaps: RequirementAnalysisAssetGap[];
@@ -1719,7 +1661,6 @@ export type RequirementAnalysisAssistantCandidatePayload = {
   recommendedWorkflowReason: string;
   recommendedApproach: string;
   recommendedRoleIds: RoleId[];
-  recommendedKnowledgeBundleIds: KnowledgeBundleId[];
   phasingAssessment: RequirementCandidatePhasingAssessment;
   sizeAssessment: RequirementCandidateSizeAssessment;
   assetGaps: RequirementAnalysisAssetGap[];
@@ -1779,10 +1720,6 @@ export type WorkflowProposal = {
     nodeId: string;
     roleId: RoleId;
     engine?: EngineType | null;
-  }>;
-  draftKnowledgeBindings: Array<{
-    nodeId: string;
-    bundleIds: KnowledgeBundleId[];
   }>;
   warnings?: string[] | null;
   requiresConfirmation: boolean;
@@ -3623,7 +3560,7 @@ export type OrchestrationEventRecord = {
 
 // ── Asset Draft / AI-assisted Asset Authoring ───────────────────
 
-export type AssetKind = "role" | "knowledge-bundle" | "toolset" | "skill";
+export type AssetKind = "role" | "toolset" | "skill";
 export type AssetDraftMode = "create" | "revise";
 export type AssetDraftStatus = "awaiting_review" | "applied" | "rejected";
 export type AssetGenerationJobStatus =
@@ -3667,7 +3604,6 @@ export type AssetValidationIssue = {
 };
 
 export type RoleDraftDefinition = Omit<RoleDefinition, "id" | "workspaceId" | "createdAt" | "updatedAt" | "kind"> & {
-  defaultKnowledgeBundleIds: KnowledgeBundleId[];
   toolRefs: ToolRef[];
   kind: "custom";
 };
@@ -3687,7 +3623,6 @@ export type RoleDraftPayload = {
   };
   referenceSummary: {
     roleIds: RoleId[];
-    knowledgeBundleIds: KnowledgeBundleId[];
     toolsetIds: ToolsetId[];
     selectedPaths: string[];
   };
@@ -3879,7 +3814,7 @@ export type AssetJobEventView = {
   createdAt: number;
 };
 
-export type RoleDraftDiffSectionKey = "basic" | "io" | "gates" | "knowledge" | "tools" | "config";
+export type RoleDraftDiffSectionKey = "basic" | "io" | "gates" | "tools" | "config";
 
 export type RoleDraftDiffItem = {
   path: string;

@@ -1353,7 +1353,6 @@ test("compact 只结算自身且不自动恢复 waiting-feedback 节点", async 
         family: "feature-dev",
         name: "等待反馈节点压缩测试流程",
         description: "验证 compact 不驱动编排恢复",
-        workflowKnowledgeBundleIds: [],
         nodes: [{
           id: nodeId,
           type: "role",

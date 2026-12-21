@@ -92,13 +92,6 @@ function assertCompleteWorkflowRow(row: { id: string; workspace_id: string; defi
   if (!value || typeof value !== "object" || Array.isArray(value)
     || (value.id != null && value.id !== row.id) || (value.workspaceId != null && value.workspaceId !== row.workspace_id)
     || !Array.isArray(value.nodes) || !Array.isArray(value.edges)) throw new OrchAssetDefinitionError(row.workspace_id, row.id, "流程原始定义非法");
-  /** 已声明知识引用必须保留，不能被数组转换或过滤删除。 */
-  const assertIds = (ids: unknown): void => {
-    if (ids != null && (!Array.isArray(ids) || ids.some(id => typeof id !== "string" || !id.trim()))) {
-      throw new OrchAssetDefinitionError(row.workspace_id, row.id, "流程原始知识依赖非法");
-    }
-  };
-  assertIds(value.workflowKnowledgeBundleIds);
   const nodeIds = new Set<string>();
   for (const node of value.nodes) {
     if (!node || typeof node.id !== "string" || !node.id.trim() || nodeIds.has(node.id)
@@ -107,7 +100,6 @@ function assertCompleteWorkflowRow(row: { id: string; workspace_id: string; defi
       throw new OrchAssetDefinitionError(row.workspace_id, row.id, "流程原始节点非法");
     }
     nodeIds.add(node.id);
-    assertIds(node.knowledgeOverrideBundleIds);
   }
   for (const edge of value.edges) {
     if (!edge || typeof edge.id !== "string" || !edge.id.trim() || !nodeIds.has(edge.sourceNodeId) || !nodeIds.has(edge.targetNodeId)) {
@@ -152,7 +144,6 @@ function normalizeWorkflowForStorage(
     family: input.family ?? opts.existing?.family ?? null,
     name: String(input.name ?? opts.existing?.name ?? ""),
     description: String(input.description ?? opts.existing?.description ?? ""),
-    workflowKnowledgeBundleIds: input.workflowKnowledgeBundleIds ?? opts.existing?.workflowKnowledgeBundleIds ?? null,
     nodes: normalizeWorkflowNodes(input.nodes, opts.existing?.nodes ?? []),
     edges: normalizeWorkflowEdges(input.edges, opts.existing?.edges ?? []),
     kind: normalizeOrchAssetDefinitionKind(input.kind ?? opts.existing?.kind),
@@ -171,7 +162,6 @@ function normalizeWorkflowForRead(
     family: input.family ?? null,
     name: String(input.name ?? ""),
     description: String(input.description ?? ""),
-    workflowKnowledgeBundleIds: input.workflowKnowledgeBundleIds ?? null,
     nodes: normalizeWorkflowNodes(input.nodes, []),
     edges: normalizeWorkflowEdges(input.edges, []),
     kind: normalizeOrchAssetDefinitionKind(input.kind),
@@ -209,7 +199,6 @@ function pickWorkflowNode(value: unknown): Partial<WorkflowNode> {
     "outputWritePolicy",
     "outputArtifactMode",
     "outputResultKey",
-    "knowledgeOverrideBundleIds",
     "startMode",
     "manualStartPrompt",
     "approvalMode",

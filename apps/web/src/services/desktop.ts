@@ -418,9 +418,9 @@ export function resolveDesktopApiRequest(input: { method: string; path: string; 
     }
     if (input.method === "POST" && groupsPath[1]) return { method: `orch.assetGroups.${groupsPath[1]}` as DesktopApiRequest["method"], body: localBody };
   }
-  const assetPath = /^\/api\/orch\/(roles|workflows|knowledge-bundles|toolsets|skills)(?:\/(upsert|delete))?$/u.exec(pathname);
+  const assetPath = /^\/api\/orch\/(roles|workflows|toolsets|skills)(?:\/(upsert|delete))?$/u.exec(pathname);
   if (assetPath) {
-    const collection = assetPath[1] === "knowledge-bundles" ? "knowledgeBundles" : assetPath[1];
+    const collection = assetPath[1];
     if (input.method === "GET" && !assetPath[2]) {
       const query = Object.fromEntries(new URLSearchParams(input.path.split("?")[1] ?? ""));
       if (!query.workspaceId || isRemoteWorkspace(query.workspaceId, localClientId)) return null;

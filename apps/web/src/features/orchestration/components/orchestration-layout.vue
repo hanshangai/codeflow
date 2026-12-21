@@ -14,7 +14,6 @@ import {
   shouldKeepPaidMenusVisibleWhenExpired,
   type AssetGenerationJobId,
   type AssetGenerationJobStatus,
-  type KnowledgeBundleDefinition,
   type OrchAssetDraftJobListItem,
   type OrchAssetType,
   type OrchBuiltinAssetCatalogItem,
@@ -48,8 +47,6 @@ import { useClientStartupBanner } from "../../../components/app-shell/useClientS
 import DesktopPanelResizeHandle from "../../../components/layout/desktop-panel-resize-handle.vue";
 import { resolveLeftSidebarTrackWidth } from "../../../layouts/desktop/desktop-panel-sizing";
 import { deriveIntakeRunSummary } from "../task-intake-run-summary";
-import KnowledgeBundleForm from "./knowledge-bundle-form.vue";
-import KnowledgeBundleList from "./knowledge-bundle-list.vue";
 import IntakeInstancesPanel from "./intake-instances-panel.vue";
 import McpManagementPanel from "./mcp-management-panel.vue";
 import RequirementAnalysisWorkspace from "./requirement-analysis-workspace.vue";
@@ -82,7 +79,7 @@ const emit = defineEmits<{
 }>();
 
 type WorkspaceTab = "tasks" | "artifacts";
-type AssetTab = "workflows" | "roles" | "knowledge" | "skills" | "tools" | "mcp";
+type AssetTab = "workflows" | "roles" | "skills" | "tools" | "mcp";
 type AssetWorkspaceView = "assistant" | "assets";
 type SkillView = "owned" | "market";
 type AssetLoadFailure = {
@@ -160,7 +157,6 @@ const previewWorkspaceTabs = ["我的需求", "协作实例", "定时任务"] as
 type PreviewDefinitionByType = {
   role: RoleDefinition;
   workflow: WorkflowDefinition;
-  knowledge_bundle: KnowledgeBundleDefinition;
   toolset: ToolsetDefinition;
   skill: SkillDefinition;
 };
@@ -168,7 +164,6 @@ type PreviewDefinitionByType = {
 const previewAssetType = computed<OrchAssetType | null>(() => {
   if (activeAssetTab.value === "workflows") return "workflow";
   if (activeAssetTab.value === "roles") return "role";
-  if (activeAssetTab.value === "knowledge") return "knowledge_bundle";
   if (activeAssetTab.value === "skills") return "skill";
   if (activeAssetTab.value === "tools") return "toolset";
   return null;
@@ -205,7 +200,6 @@ const previewDefinitionByType = computed<Partial<PreviewDefinitionByType>>(() =>
 });
 const previewRole = computed(() => previewDefinitionByType.value.role ?? null);
 const previewWorkflow = computed(() => previewDefinitionByType.value.workflow ?? null);
-const previewKnowledgeBundle = computed(() => previewDefinitionByType.value.knowledge_bundle ?? null);
 const previewToolset = computed(() => previewDefinitionByType.value.toolset ?? null);
 const previewSkill = computed(() => previewDefinitionByType.value.skill ?? null);
 
@@ -234,10 +228,6 @@ const tabMeta: Record<OrchTab, { label: string; hint: string }> = {
     label: "Agent",
     hint: "定义各个角色负责什么、如何提示模型、输入输出契约是什么。",
   },
-  knowledge: {
-    label: "知识库",
-    hint: "维护流程级和角色级可读取的上下文资料。",
-  },
   skills: {
     label: "Skills",
     hint: "维护平台自定义的可复用执行技能，按角色绑定后注入 Codex 或 Claude。",
@@ -265,10 +255,6 @@ const assetNavMeta: Record<AssetTab, { label: string; hint: string }> = {
     label: "技能",
     hint: "维护平台自定义技能，并绑定到需要使用它的角色。",
   },
-  knowledge: {
-    label: "规格",
-    hint: "维护流程级与角色级可读取的上下文资料。",
-  },
   tools: {
     label: "工具",
     hint: "维护可复用的平台工具，角色从这里挑选可用工具。",
@@ -280,9 +266,8 @@ const assetNavMeta: Record<AssetTab, { label: string; hint: string }> = {
 };
 
 const assetTypesByTab: Record<AssetTab, readonly OrchAssetType[]> = {
-  workflows: ["workflow", "role", "knowledge_bundle"],
-  roles: ["role", "knowledge_bundle", "skill", "toolset"],
-  knowledge: ["knowledge_bundle"],
+  workflows: ["workflow", "role"],
+  roles: ["role", "skill", "toolset"],
   skills: ["skill"],
   tools: ["toolset"],
   mcp: [],
@@ -307,12 +292,12 @@ const canManageKnowledgeAndToolsets = computed(() => desktopLocalWorkspace.value
 const knowledgeToolsetLocked = computed(() => keepAllAssetTabsVisible.value && !canManageKnowledgeAndToolsets.value);
 const assetTabs = computed<AssetTab[]>(() => (
   canManageKnowledgeAndToolsets.value || keepAllAssetTabsVisible.value
-    ? ["workflows", "roles", "skills", "mcp", "knowledge", "tools"]
+    ? ["workflows", "roles", "skills", "mcp", "tools"]
     : ["workflows", "roles", "mcp"]
 ));
 const disabledAssetTabs = computed<AssetTab[]>(() => (
   keepAllAssetTabsVisible.value && !canManageKnowledgeAndToolsets.value
-    ? ["knowledge", "tools", "skills"]
+    ? ["tools", "skills"]
     : []
 ));
 const routeSection = computed<"workspace" | "assets">(() =>
@@ -363,13 +348,12 @@ const activeAssetDataLoaded = computed(() => activeAssetTypes.value.every((asset
 const activeAssetDataAvailable = computed(() => {
   const type = previewAssetType.value;
   return (type === "role" ? orch.roles : type === "workflow" ? orch.workflows
-    : type === "knowledge_bundle" ? orch.knowledgeBundles : type === "skill" ? orch.skills : type === "toolset" ? orch.toolsets : []).length > 0;
+    : type === "skill" ? orch.skills : type === "toolset" ? orch.toolsets : []).length > 0;
 });
 /** 当前 Tab 是否确实有资产请求在进行，避免失效标记导致永久“加载中”。 */
 const activeAssetListLoading = computed(() => activeAssetTypes.value.some((assetType) => (
   assetType === "workflow" ? orch.workflowsLoading
     : assetType === "role" ? orch.rolesLoading
-      : assetType === "knowledge_bundle" ? orch.knowledgeBundlesLoading
         : assetType === "toolset" ? orch.toolsetsLoading : orch.skillsLoading
 )));
 const assetLoadScopeKey = computed(() => `${String(props.workspaceId)}|${activeAssetTab.value}`);
@@ -393,7 +377,6 @@ const assetPageLoading = computed(() => (
 const selectedAssetKind = computed(() => {
   if (activeAssetTab.value === "workflows") return orch.selectedWorkflow?.kind ?? null;
   if (activeAssetTab.value === "roles") return orch.selectedRole?.kind ?? null;
-  if (activeAssetTab.value === "knowledge") return orch.selectedKnowledgeBundle?.kind ?? null;
   if (activeAssetTab.value === "skills") return isSkillMarketView.value ? null : (orch.selectedSkill?.kind ?? null);
   if (activeAssetTab.value === "mcp") return null;
   return orch.selectedToolset?.kind ?? null;
@@ -403,7 +386,7 @@ const selectedBuiltinAsset = computed(() => selectedAssetKind.value === "builtin
 const selectedHostAsset = computed(() => {
   const type = previewAssetType.value;
   const id = type === "role" ? orch.selectedRoleId : type === "workflow" ? orch.selectedWorkflowId
-    : type === "knowledge_bundle" ? orch.selectedKnowledgeBundleId : type === "skill" ? orch.selectedSkillId : orch.selectedToolsetId;
+    : type === "skill" ? orch.selectedSkillId : orch.selectedToolsetId;
   return type != null && id != null && orch.assetListHostIds[type].includes(id);
 });
 const selectedAssetReadonly = computed(() => selectedBuiltinAsset.value || selectedHostAsset.value);
@@ -411,7 +394,6 @@ const copyingBuiltinAssetId = ref<string | null>(null);
 const desktopCopyAssetType = computed<OrchAssetType | null>(() => {
   if (activeAssetTab.value === "workflows") return "workflow";
   if (activeAssetTab.value === "roles") return "role";
-  if (activeAssetTab.value === "knowledge") return "knowledge_bundle";
   if (activeAssetTab.value === "skills" && !isSkillMarketView.value) return "skill";
   if (activeAssetTab.value === "tools") return "toolset";
   return null;
@@ -430,14 +412,13 @@ async function copyBuiltinAsset(assetType: OrchAssetType, assetId: string): Prom
     if (props.workspaceId !== workspaceId || config.desktopRuntime?.requestId !== runtimeId) return;
     await Promise.all([
       orch.refreshRoles(ctx.value, workspaceId), orch.refreshWorkflows(ctx.value, workspaceId),
-      orch.refreshKnowledgeBundles(ctx.value, workspaceId), orch.refreshToolsets(ctx.value, workspaceId),
+      orch.refreshToolsets(ctx.value, workspaceId),
       orch.refreshSkills(ctx.value, workspaceId),
     ]);
     if (props.workspaceId !== workspaceId || config.desktopRuntime?.requestId !== runtimeId) return;
     const rootId = response.imported.rootAssetId;
     if (assetType === "role") orch.selectedRoleId = rootId as RoleId;
     else if (assetType === "workflow") orch.selectedWorkflowId = rootId as WorkflowDefinition["id"];
-    else if (assetType === "knowledge_bundle") orch.selectedKnowledgeBundleId = rootId as KnowledgeBundleDefinition["id"];
     else if (assetType === "toolset") orch.selectedToolsetId = rootId as ToolsetDefinition["id"];
     else orch.selectedSkillId = rootId as SkillId;
   } catch (error) {
@@ -577,7 +558,6 @@ const loadingByTab = computed<Record<OrchTab, boolean>>(() => ({
   artifacts: orch.instancesLoading,
   workflows: orch.workflowsLoading,
   roles: orch.rolesLoading,
-  knowledge: orch.knowledgeBundlesLoading,
   skills: orch.skillsLoading,
   tools: orch.toolsetsLoading,
   mcp: false,
@@ -898,12 +878,6 @@ watch([activeTab, () => orch.roles.length, () => orch.selectedRoleId], () => {
   orch.selectedRoleId = orch.roles[0]?.id ?? null;
 }, { immediate: true });
 
-watch([activeTab, () => orch.knowledgeBundles.length, () => orch.selectedKnowledgeBundleId], () => {
-  if (activeTab.value !== "knowledge") return;
-  if (orch.selectedKnowledgeBundleId) return;
-  if (orch.knowledgeBundles[0]) orch.selectedKnowledgeBundleId = orch.knowledgeBundles[0].id;
-}, { immediate: true });
-
 watch([activeTab, () => orch.skills.length, () => orch.selectedSkillId], () => {
   if (activeTab.value !== "skills" || skillView.value !== "owned") return;
   if (orch.selectedSkillId) return;
@@ -923,7 +897,6 @@ const countByTab = computed<Record<OrchTab, number>>(() => ({
   artifacts: scopedArtifactCount.value,
   workflows: orch.workflows.length,
   roles: orch.roles.length,
-  knowledge: orch.knowledgeBundles.length,
   skills: orch.skills.length,
   tools: orch.toolsets.length,
   mcp: 0,
@@ -1244,7 +1217,7 @@ async function handleEmbeddedSelectionChange(rawValue: string) {
 }
 
 function isAssetTab(tab: OrchTab): tab is AssetTab {
-  return tab === "workflows" || tab === "roles" || tab === "knowledge" || tab === "skills" || tab === "tools" || tab === "mcp";
+  return tab === "workflows" || tab === "roles" || tab === "skills" || tab === "tools" || tab === "mcp";
 }
 
 function isWorkspaceTab(tab: OrchTab): tab is WorkspaceTab {
@@ -1499,17 +1472,6 @@ function summaryToneClass(tone: string | null | undefined): string {
 
             <section v-else-if="activeAssetView === 'assets' && activeAssetTab !== 'mcp' && !isSkillMarketView" class="orch-layout__asset-sidebar-card">
             <div class="orch-layout__asset-column-body orch-layout__asset-toolbar-scope">
-              <KnowledgeBundleList
-                v-if="activeAssetTab === 'knowledge'"
-                :workspace-id="workspaceId"
-                :locked="knowledgeToolsetLocked"
-                :maintenance-forbidden="assetDefinitionLocked"
-                :before-asset-change="confirmBeforeAssetChange"
-                :toolbar-teleport-target="assetToolbarTeleportTarget"
-                :can-copy-builtin="desktopLocalWorkspace"
-                :copying-builtin-asset-id="copyingBuiltinAssetId"
-                @copy-builtin="copyBuiltinAsset('knowledge_bundle', $event)"
-              />
               <ToolsetList
                 v-else-if="activeAssetTab === 'tools'"
                 :workspace-id="workspaceId"
@@ -1652,7 +1614,7 @@ function summaryToneClass(tone: string | null | undefined): string {
 
             <div v-else-if="!previewSelectedItem" class="orch-layout__asset-state">
               <strong>{{ previewListEmptyText }}</strong>
-              <p>创建工作区后即可维护自己的流程、Agent、知识库、工具、Skills 与 MCP 服务。</p>
+              <p>创建工作区后即可维护自己的流程、Agent、工具、Skills 与 MCP 服务。</p>
             </div>
 
             <template v-else>
@@ -1668,13 +1630,6 @@ function summaryToneClass(tone: string | null | undefined): string {
                 :workspace-id="''"
                 :workflow-id="previewWorkflow.id"
                 :source-definition="previewWorkflow"
-                :preview-readonly="true"
-              />
-              <KnowledgeBundleForm
-                v-else-if="previewKnowledgeBundle"
-                :workspace-id="''"
-                :bundle-id="previewKnowledgeBundle.id"
-                :source-definition="previewKnowledgeBundle"
                 :preview-readonly="true"
               />
               <ToolsetForm
@@ -1729,7 +1684,7 @@ function summaryToneClass(tone: string | null | undefined): string {
               <span class="orch-layout__asset-readonly-badge">共享工作区成员</span>
               <strong>共享资产维护未授权</strong>
               <p>{{ assetMaintenanceLockReason }}</p>
-              <p>你仍可在需求页选择共享流程、角色、知识库、工具和 Skills 参与执行；本页不提供新建、导入、导出、删除或保存定义的入口，也不支持克隆到个人私域自改。</p>
+              <p>你仍可在需求页选择共享流程、角色、工具和 Skills 参与执行；本页不提供新建、导入、导出、删除或保存定义的入口，也不支持克隆到个人私域自改。</p>
             </div>
 
             <AssetAssistantPanel
@@ -1747,18 +1702,6 @@ function summaryToneClass(tone: string | null | undefined): string {
 
             <template v-else-if="activeAssetTab === 'mcp'">
               <McpManagementPanel :open="activeAssetView === 'assets'" />
-            </template>
-
-            <template v-else-if="activeAssetTab === 'knowledge'">
-              <KnowledgeBundleForm
-                v-if="orch.selectedKnowledgeBundleId"
-                ref="assetEditorRef"
-                :workspace-id="workspaceId"
-                :bundle-id="orch.selectedKnowledgeBundleId"
-                :preview-readonly="selectedAssetReadonly"
-                :save-label="desktopLocalWorkspace ? '保存' : '保存草稿'"
-              />
-              <div v-else class="orch-layout__empty">从左侧列表选择一个知识库，或先新建一个知识库。</div>
             </template>
 
             <template v-else-if="activeAssetTab === 'tools'">
@@ -1811,7 +1754,7 @@ function summaryToneClass(tone: string | null | undefined): string {
               <div v-else class="orch-layout__empty">从左侧列表选择一个流程，或先新建一个流程。</div>
             </template>
 
-            <div v-if="activeAssetView === 'assets' && knowledgeToolsetLocked && (activeAssetTab === 'knowledge' || activeAssetTab === 'skills' || activeAssetTab === 'tools')" class="orch-layout__locked-mask">
+            <div v-if="activeAssetView === 'assets' && knowledgeToolsetLocked && (activeAssetTab === 'skills' || activeAssetTab === 'tools')" class="orch-layout__locked-mask">
               <div class="orch-layout__locked-card">
                 <strong>套餐已到期</strong>
                 <p>该功能暂无法使用。如需使用请尽快续费。</p>

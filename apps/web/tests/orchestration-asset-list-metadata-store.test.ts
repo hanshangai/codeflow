@@ -109,7 +109,6 @@ function emptyAssetBundle(): OrchAssetBundle {
     generatedAt: 1,
     source: { kind: "workspace-export", workspaceId: String(WORKSPACE_ID) },
     roles: [],
-    knowledgeBundles: [],
     skills: [],
     toolsets: [],
     workflows: [],
@@ -121,7 +120,7 @@ test.afterEach(() => {
   Object.defineProperty(globalThis, "crypto", { configurable: true, value: originalCrypto });
 });
 
-test("five asset refreshes retain typed metadata and align it to definition order", async () => {
+test("four asset refreshes retain typed metadata and align it to definition order", async () => {
   setActivePinia(createPinia());
   const store = useOrchestrationStore();
   const ctx = createApiContext();
@@ -149,11 +148,6 @@ test("five asset refreshes retain typed metadata and align it to definition orde
         skills: [{ id: "skill-a" }],
         assetMetadata: [metadata("skill", "skill-a")],
       },
-      "/api/orch/knowledge-bundles": {
-        ok: true,
-        bundles: [{ id: "knowledge-a" }],
-        assetMetadata: [metadata("knowledge_bundle", "knowledge-a")],
-      },
     };
     const response = responses[pathname];
     if (!response) throw new Error(`unexpected request: ${pathname}`);
@@ -165,18 +159,15 @@ test("five asset refreshes retain typed metadata and align it to definition orde
     store.refreshWorkflows(ctx, WORKSPACE_ID),
     store.refreshToolsets(ctx, WORKSPACE_ID),
     store.refreshSkills(ctx, WORKSPACE_ID),
-    store.refreshKnowledgeBundles(ctx, WORKSPACE_ID),
   ]);
 
   assert.deepEqual(store.assetListMetadata.role?.map((item) => item.assetId), ["role-a", "role-b"]);
   assert.equal(store.assetListMetadata.workflow?.[0]?.assetType, "workflow");
   assert.equal(store.assetListMetadata.toolset?.[0]?.assetType, "toolset");
   assert.equal(store.assetListMetadata.skill?.[0]?.assetType, "skill");
-  assert.equal(store.assetListMetadata.knowledge_bundle?.[0]?.assetType, "knowledge_bundle");
   assert.deepEqual(store.assetListLoaded, {
     role: true,
     workflow: true,
-    knowledge_bundle: true,
     toolset: true,
     skill: true,
   });
@@ -237,7 +228,6 @@ test("asset list cache merges concurrent first reads and releases a failed reque
 for (const { assetType, path, listKey } of [
   { assetType: "role", path: "/api/orch/roles", listKey: "roles" },
   { assetType: "workflow", path: "/api/orch/workflows", listKey: "workflows" },
-  { assetType: "knowledge_bundle", path: "/api/orch/knowledge-bundles", listKey: "bundles" },
   { assetType: "skill", path: "/api/orch/skills", listKey: "skills" },
   { assetType: "toolset", path: "/api/orch/toolsets", listKey: "toolsets" },
 ] as const) {
@@ -255,7 +245,7 @@ for (const { assetType, path, listKey } of [
         : { ok: true, [listKey]: [{ id: "server-asset", kind: "custom" }], assetMetadata: [metadata(assetType, "server-asset", 3)] });
     }) as typeof fetch;
     await store.ensureAssetListLoaded(createApiContext(), workspaceId, assetType);
-    const collection = assetType === "knowledge_bundle" ? store.knowledgeBundles : store[listKey];
+    const collection = store[listKey];
     assert.deepEqual(collection.map(item => item.id), ["server-asset", "builtin-host", "shared-host"]);
     assert.deepEqual(store.assetListHostIds[assetType], ["builtin-host", "shared-host"]);
     assert.deepEqual(store.assetListMetadata[assetType]?.map(item => [item.assetId, item.revision]), [["server-asset", 3]]);
@@ -266,7 +256,6 @@ for (const { assetType, path, listKey } of [
 for (const { assetType, path, listKey } of [
   { assetType: "role", path: "roles", listKey: "roles" },
   { assetType: "workflow", path: "workflows", listKey: "workflows" },
-  { assetType: "knowledge_bundle", path: "knowledge-bundles", listKey: "bundles" },
   { assetType: "skill", path: "skills", listKey: "skills" },
   { assetType: "toolset", path: "toolsets", listKey: "toolsets" },
 ] as const) test(`浏览器本地工作区补读 Client 内置 ${assetType}，兼容服务端权威空目录`, async () => {
@@ -283,7 +272,7 @@ for (const { assetType, path, listKey } of [
       : { ok: true, [listKey]: [], assetMetadata: [] });
   }) as typeof fetch;
   await store.ensureAssetListLoaded(createApiContext(), workspaceId, assetType);
-  const list = assetType === "knowledge_bundle" ? store.knowledgeBundles : store[listKey];
+  const list = store[listKey];
   assert.deepEqual(list.map(item => item.id), ["builtin-host"]);
   assert.deepEqual(store.assetListHostIds[assetType], ["builtin-host"]);
   assert.deepEqual(store.assetListMetadata[assetType], []);
@@ -294,7 +283,6 @@ for (const { assetType, path, listKey } of [
 for (const { assetType, path, listKey } of [
   { assetType: "role", path: "roles", listKey: "roles" },
   { assetType: "workflow", path: "workflows", listKey: "workflows" },
-  { assetType: "knowledge_bundle", path: "knowledge-bundles", listKey: "bundles" },
   { assetType: "skill", path: "skills", listKey: "skills" },
   { assetType: "toolset", path: "toolsets", listKey: "toolsets" },
 ] as const) test(`桌面远程普通工作区补读目标 Client ${assetType}，不把空账号目录当作完整列表`, async () => {
@@ -312,7 +300,7 @@ for (const { assetType, path, listKey } of [
       : { ok: true, [listKey]: [], assetMetadata: [] });
   }) as typeof fetch;
   await store.ensureAssetListLoaded(ctx, workspaceId, assetType);
-  const list = assetType === "knowledge_bundle" ? store.knowledgeBundles : store[listKey];
+  const list = store[listKey];
   assert.deepEqual(list.map(item => [item.id, item.workspaceId]), [["remote-builtin", workspaceId], ["remote-custom", workspaceId]]);
   assert.deepEqual(store.assetListHostIds[assetType], ["remote-builtin", "remote-custom"]);
   assert.deepEqual(store.assetListMetadata[assetType], []);
@@ -509,15 +497,15 @@ test("共享成员可打开 Host 只读详情，部分加载失败不遮挡已�
 
 test("Server 编辑器不提供无法保存的 Host 自定义依赖，Host 只读详情仍可解析其引用", () => {
   const entries = [{ id: "server", kind: "custom" }, { id: "host-custom", kind: "custom" }, { id: "host-builtin", kind: "builtin" }];
-  const orch = { roles: entries, knowledgeBundles: entries, skills: entries, toolsets: entries,
-    assetListHostIds: { role: ["host-custom", "host-builtin"], knowledge_bundle: ["host-custom", "host-builtin"],
+  const orch = { roles: entries, skills: entries, toolsets: entries,
+    assetListHostIds: { role: ["host-custom", "host-builtin"],
       skill: ["host-custom", "host-builtin"], toolset: ["host-custom", "host-builtin"] } };
   for (const previewReadonly of [false, true]) {
-    const workflow = componentComputed("workflow-editor.vue", ["visibleRoles", "visibleKnowledgeBundles"], { orch,
+    const workflow = componentComputed("workflow-editor.vue", ["visibleRoles"], { orch,
       props: { previewReadonly }, isBuiltinReadonly: { value: previewReadonly } });
-    const role = componentComputed("role-definition-form.vue", ["visibleToolsets", "visibleKnowledgeBundles", "visibleSkills"], { orch,
+    const role = componentComputed("role-definition-form.vue", ["visibleToolsets", "visibleSkills"], { orch,
       props: { previewReadonly }, isBuiltinReadonly: { value: previewReadonly }, superAdminExtraCustomToolsets: { value: [] } });
-    for (const view of [workflow.visibleRoles, workflow.visibleKnowledgeBundles, role.visibleToolsets, role.visibleKnowledgeBundles, role.visibleSkills]) {
+    for (const view of [workflow.visibleRoles, role.visibleToolsets, role.visibleSkills]) {
       assert.deepEqual(Array.from(view.value, (item: { id: string }) => item.id), previewReadonly
         ? ["server", "host-custom", "host-builtin"] : ["server", "host-builtin"]);
     }
@@ -527,7 +515,6 @@ test("Server 编辑器不提供无法保存的 Host 自定义依赖，Host 只�
 for (const { file, collection, type, variable, permission } of [
   { file: "role-list.vue", collection: "roles", type: "role", variable: "exportableRoleIdSet", permission: "canExportBuiltinRole" },
   { file: "workflow-sidebar.vue", collection: "workflows", type: "workflow", variable: "exportableWorkflowIdSet", permission: "canExportBuiltinWorkflow" },
-  { file: "knowledge-bundle-list.vue", collection: "knowledgeBundles", type: "knowledge_bundle", variable: "exportableKnowledgeBundleIdSet", permission: "canExportBuiltinKnowledgeBundle" },
   { file: "skill-list.vue", collection: "skills", type: "skill", variable: "exportableSkillIdSet", permission: "canExportBuiltinSkill" },
   { file: "toolset-list.vue", collection: "toolsets", type: "toolset", variable: "exportableToolsetIdSet", permission: "canExportBuiltinToolset" },
 ]) test(`Server 导出 ${type} 不混入 Host 只读原件`, () => {
@@ -1085,20 +1072,17 @@ test("successful local mutation invalidates metadata and workspace reset clears 
   assert.deepEqual(store.assetListMetadata, {
     role: null,
     workflow: null,
-    knowledge_bundle: null,
     toolset: null,
     skill: null,
   });
   assert.deepEqual(store.assetListLoaded, {
     role: false,
     workflow: false,
-    knowledge_bundle: false,
     toolset: false,
     skill: false,
   });
   assert.equal(store.rolesLoading, false);
   assert.equal(store.workflowsLoading, false);
-  assert.equal(store.knowledgeBundlesLoading, false);
   assert.equal(store.skillsLoading, false);
   assert.equal(store.toolsetsLoading, false);
 });
@@ -1595,7 +1579,6 @@ test("bundle import invalidates metadata only for asset types returned as change
 
   store.assetListMetadata.role = [metadata("role", "role-before")];
   store.assetListMetadata.workflow = [metadata("workflow", "workflow-before")];
-  store.assetListMetadata.knowledge_bundle = [metadata("knowledge_bundle", "knowledge-before")];
   store.assetListMetadata.toolset = [metadata("toolset", "toolset-before")];
   store.assetListMetadata.skill = [metadata("skill", "skill-before")];
   let importRequest!: Record<string, unknown>;
@@ -1605,14 +1588,13 @@ test("bundle import invalidates metadata only for asset types returned as change
       ok: true,
       imported: {
         roles: [{ id: "role-imported" }],
-        knowledgeBundles: [],
         skills: [{ id: "skill-imported" }],
         toolsets: [],
         workflows: [],
         warnings: [],
-        overwritten: { roles: 0, knowledgeBundles: 0, skills: 0, toolsets: 0, workflows: 0 },
-        skipped: { roles: 0, knowledgeBundles: 0, skills: 0, toolsets: 0, workflows: 0 },
-        copied: { roles: 0, knowledgeBundles: 0, skills: 0, toolsets: 0, workflows: 0 },
+        overwritten: { roles: 0, skills: 0, toolsets: 0, workflows: 0 },
+        skipped: { roles: 0, skills: 0, toolsets: 0, workflows: 0 },
+        copied: { roles: 0, skills: 0, toolsets: 0, workflows: 0 },
       },
     });
   }) as typeof fetch;
@@ -1621,7 +1603,6 @@ test("bundle import invalidates metadata only for asset types returned as change
   assert.equal(store.assetListMetadata.role, null);
   assert.equal(store.assetListMetadata.skill, null);
   assert.equal(store.assetListMetadata.workflow?.[0]?.assetId, "workflow-before");
-  assert.equal(store.assetListMetadata.knowledge_bundle?.[0]?.assetId, "knowledge-before");
   assert.equal(store.assetListMetadata.toolset?.[0]?.assetId, "toolset-before");
   assert.match(String(importRequest?.clientRequestId ?? ""), /^web_[0-9a-f-]{36}$/);
 });
@@ -1636,14 +1617,13 @@ test("bundle import merges complete Server metadata into the current list snapsh
     ok: true,
     imported: {
       roles: [{ id: "role-imported", name: "Imported" }],
-      knowledgeBundles: [],
       skills: [],
       toolsets: [],
       workflows: [],
       warnings: [],
-      overwritten: { roles: 0, knowledgeBundles: 0, skills: 0, toolsets: 0, workflows: 0 },
-      skipped: { roles: 0, knowledgeBundles: 0, skills: 0, toolsets: 0, workflows: 0 },
-      copied: { roles: 0, knowledgeBundles: 0, skills: 0, toolsets: 0, workflows: 0 },
+      overwritten: { roles: 0, skills: 0, toolsets: 0, workflows: 0 },
+      skipped: { roles: 0, skills: 0, toolsets: 0, workflows: 0 },
+      copied: { roles: 0, skills: 0, toolsets: 0, workflows: 0 },
     },
     changeSeq: 8,
     cacheStatus: "pending",
@@ -1668,14 +1648,13 @@ test("bundle import rejects damaged Server metadata before changing local defini
     ok: true,
     imported: {
       roles: [{ id: "role-imported", name: "Imported" }],
-      knowledgeBundles: [],
       skills: [],
       toolsets: [],
       workflows: [],
       warnings: [],
-      overwritten: { roles: 0, knowledgeBundles: 0, skills: 0, toolsets: 0, workflows: 0 },
-      skipped: { roles: 0, knowledgeBundles: 0, skills: 0, toolsets: 0, workflows: 0 },
-      copied: { roles: 0, knowledgeBundles: 0, skills: 0, toolsets: 0, workflows: 0 },
+      overwritten: { roles: 0, skills: 0, toolsets: 0, workflows: 0 },
+      skipped: { roles: 0, skills: 0, toolsets: 0, workflows: 0 },
+      copied: { roles: 0, skills: 0, toolsets: 0, workflows: 0 },
     },
     changeSeq: 8,
     cacheStatus: "pending",
@@ -1875,14 +1854,13 @@ function serverRoleImportResponse(name: string, revision: number, contentHash: s
     ok: true,
     imported: {
       roles: [{ id: "role-1", name }],
-      knowledgeBundles: [],
       skills: [],
       toolsets: [],
       workflows: [],
       warnings: [],
-      overwritten: { roles: 1, knowledgeBundles: 0, skills: 0, toolsets: 0, workflows: 0 },
-      skipped: { roles: 0, knowledgeBundles: 0, skills: 0, toolsets: 0, workflows: 0 },
-      copied: { roles: 0, knowledgeBundles: 0, skills: 0, toolsets: 0, workflows: 0 },
+      overwritten: { roles: 1, skills: 0, toolsets: 0, workflows: 0 },
+      skipped: { roles: 0, skills: 0, toolsets: 0, workflows: 0 },
+      copied: { roles: 0, skills: 0, toolsets: 0, workflows: 0 },
     },
     changeSeq: revision,
     cacheStatus: "pending",
@@ -1896,14 +1874,13 @@ function serverRoleAndSkillImportResponse(): Response {
     ok: true,
     imported: {
       roles: [{ id: "role-1", name: "Imported role" }],
-      knowledgeBundles: [],
       skills: [{ id: "skill-1", name: "Imported skill" }],
       toolsets: [],
       workflows: [],
       warnings: [],
-      overwritten: { roles: 1, knowledgeBundles: 0, skills: 1, toolsets: 0, workflows: 0 },
-      skipped: { roles: 0, knowledgeBundles: 0, skills: 0, toolsets: 0, workflows: 0 },
-      copied: { roles: 0, knowledgeBundles: 0, skills: 0, toolsets: 0, workflows: 0 },
+      overwritten: { roles: 1, skills: 1, toolsets: 0, workflows: 0 },
+      skipped: { roles: 0, skills: 0, toolsets: 0, workflows: 0 },
+      copied: { roles: 0, skills: 0, toolsets: 0, workflows: 0 },
     },
     changeSeq: 2,
     cacheStatus: "pending",

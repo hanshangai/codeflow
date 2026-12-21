@@ -101,7 +101,6 @@ function buildReadyRequirementAnalysisPayload(assistantReply = "首页需求已�
         recommendedWorkflowReason: "标准页面功能开发。",
         recommendedApproach: "建议先按静态首页单页收口，确认核心模块后再进入正式创建。",
         recommendedRoleIds: ["role-ui"],
-        recommendedKnowledgeBundleIds: ["kb-ui"],
         phasingAssessment: buildPhasingAssessment("首页候选本身就是一个可独立验收的单阶段页面闭环。"),
         sizeAssessment: buildSizeAssessment("首页属于中型页面需求，需要兼顾双端适配和多个内容区块。"),
         assetGaps: [],
@@ -158,17 +157,8 @@ function createApiHarness(
     outputDefinition: createDefaultRoleOutputDefinition(),
     gateCriteria: [],
     executionConfig: createDefaultRoleExecutionConfig("codex"),
-    defaultKnowledgeBundleIds: ["kb-ui" as any],
     toolRefs: [],
     kind: "custom",
-  });
-  workspaceDb.orchKnowledgeBundles.upsert({
-    id: "kb-ui" as any,
-    workspaceId,
-    name: "前端知识库",
-    scope: "shared",
-    description: "页面规范与组件约束",
-    sourceRefs: [],
   });
   workspaceDb.orchWorkflows.upsert({
     id: "wf-standard" as any,
@@ -176,7 +166,6 @@ function createApiHarness(
     family: "feature-dev",
     name: "CodeFlow 标准功能开发",
     description: "适合标准页面功能",
-    workflowKnowledgeBundleIds: ["kb-ui" as any],
     nodes: [
       {
         id: "node-ui",
@@ -447,7 +436,6 @@ test("handleApiRequest 让 requirement-analysis thread 复用 threads.sendMessag
         recommendedWorkflowReason: "标准页面功能开发。",
         recommendedApproach: "建议先按静态首页单页收口，确认核心模块后再进入正式创建。",
         recommendedRoleIds: ["role-ui"],
-        recommendedKnowledgeBundleIds: ["kb-ui"],
         phasingAssessment: buildPhasingAssessment("首页候选本身就是一个可独立验收的单阶段页面闭环。"),
         sizeAssessment: buildSizeAssessment("首页属于中型页面需求，需要兼顾双端适配和多个内容区块。"),
         assetGaps: [],
@@ -806,7 +794,6 @@ test("handleApiRequest 将异常中断节点 thread 的继续输入改道到编�
         family: "feature-dev",
         name: "CodeFlow 标准功能开发",
         description: "适合标准页面功能",
-        workflowKnowledgeBundleIds: [],
         nodes: [
           {
             id: "node-ui",
@@ -1037,7 +1024,6 @@ test("handleApiRequest 手动压缩异常中断节点时不重放编排反馈", 
         family: "feature-dev",
         name: "CodeFlow 标准功能开发",
         description: "适合标准页面功能",
-        workflowKnowledgeBundleIds: [],
         nodes: [
           {
             id: "node-ui",
@@ -1141,7 +1127,6 @@ test("handleApiRequest 先持久化异常中断节点输入并在后台显式记
         family: "feature-dev",
         name: "CodeFlow 标准功能开发",
         description: "适合标准页面功能",
-        workflowKnowledgeBundleIds: [],
         nodes: [
           {
             id: "node-ui",
@@ -1240,7 +1225,6 @@ test("handleApiRequest 允许编排 node、requirement-analysis 与 node-discuss
         family: "feature-dev",
         name: "CodeFlow 标准功能开发",
         description: "适合标准页面功能",
-        workflowKnowledgeBundleIds: [],
         nodes: [
           {
             id: "node-ui",
@@ -2165,7 +2149,6 @@ test("handleApiRequest 将 review waiting-feedback 输入排队后按 resume_wit
         family: "feature-dev",
         name: "CodeFlow 标准功能开发",
         description: "适合标准页面功能",
-        workflowKnowledgeBundleIds: [],
         nodes: [
           {
             id: "node-ui",
@@ -2259,7 +2242,6 @@ test("handleApiRequest 将 ready 节点输入持久化入队且不创建普通�
         family: "feature-dev",
         name: "CodeFlow 标准功能开发",
         description: "适合标准页面功能",
-        workflowKnowledgeBundleIds: [],
         nodes: [
           {
             id: "node-ui",

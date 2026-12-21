@@ -203,7 +203,6 @@ test("deleteSession 在原始 thread 已不存在时仍能清掉本地草稿状�
     recommendedWorkflowReason: "",
     recommendedApproach: "",
     recommendedRoleIds: [],
-    recommendedKnowledgeBundleIds: [],
     phasingAssessment: {
       model: "mmf-phase-gate-v2",
       scopeDecision: "fit",
@@ -330,7 +329,6 @@ test("createIntakes 创建正式需求后同步草稿列表状态缓存", async 
     recommendedWorkflowReason: "匹配标准功能开发流程",
     recommendedApproach: "直接创建正式需求并生成方案",
     recommendedRoleIds: [],
-    recommendedKnowledgeBundleIds: [],
     phasingAssessment: {
       model: "mmf-phase-gate-v2" as const,
       scopeDecision: "fit" as const,

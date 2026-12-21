@@ -15,7 +15,6 @@ import {
   ROLE_AVATAR_CHOICES,
   isRoleAvatarChoice,
   type EngineType,
-  type KnowledgeBundleDefinition,
   type RoleDefinition,
   type RoleExecutionConfig,
   type RoleExecutionEngineProfile,
@@ -60,9 +59,9 @@ const config = useConfigStore();
 const engines = useEngineStore();
 const { ctx } = useApiContext();
 
-type FormTab = "basic" | "input" | "output" | "gates" | "knowledge" | "skills" | "tools" | "config";
+type FormTab = "basic" | "input" | "output" | "gates" | "skills" | "tools" | "config";
 type OutputDeliveryChannel = "direct" | "file";
-const formTabs: FormTab[] = ["basic", "input", "output", "gates", "knowledge", "skills", "tools", "config"];
+const formTabs: FormTab[] = ["basic", "input", "output", "gates", "skills", "tools", "config"];
 const formTab = ref<FormTab>("basic");
 const selectedInputFieldIndex = ref(0);
 const outputFileModalOpen = ref(false);
@@ -84,7 +83,6 @@ const form = ref<Omit<RoleDefinition, "createdAt" | "updatedAt">>({
   outputDefinition: createDefaultRoleOutputDefinition(),
   gateCriteria: [],
   executionConfig: createDefaultRoleExecutionConfig("codex"),
-  defaultKnowledgeBundleIds: [],
   defaultSkillIds: [],
   toolRefs: [],
   kind: "custom",
@@ -158,8 +156,6 @@ const visibleToolsets = computed<ToolsetDefinition[]>(() => {
   }
   return merged;
 });
-const visibleKnowledgeBundles = computed(() => orch.knowledgeBundles.filter(bundle => props.previewReadonly === true
-  || !orch.assetListHostIds.knowledge_bundle.includes(bundle.id) || bundle.kind === "builtin"));
 const visibleSkills = computed(() => orch.skills.filter(skill => props.previewReadonly === true
   || !orch.assetListHostIds.skill.includes(skill.id) || skill.kind === "builtin"));
 const groupedTools = computed(() => visibleToolsets.value.map((toolset) => ({
@@ -204,7 +200,7 @@ const isBuiltinReadonly = computed(() => props.previewReadonly === true
   || (form.value.kind === "builtin" && !canMaintainBuiltinSpecAssets(permissionInput.value)));
 /** 只读时使用非表单元素承载纯浏览导航，避免被禁用 fieldset 一并拦截。 */
 const readonlyNavigationTag = computed(() => (isBuiltinReadonly.value ? "div" : "button"));
-const visibleFormTabs = computed(() => formTabs.filter((tab) => canUseKnowledgeAndToolsTabs.value || (tab !== "knowledge" && tab !== "skills" && tab !== "tools")));
+const visibleFormTabs = computed(() => formTabs.filter((tab) => canUseKnowledgeAndToolsTabs.value || (tab !== "skills" && tab !== "tools")));
 
 watch([() => props.roleId, () => props.sourceDefinition], ([roleId, sourceDefinition]) => {
   const role = sourceDefinition ?? orch.roles.find((item) => item.id === roleId);
@@ -226,7 +222,6 @@ watch([() => props.roleId, () => props.sourceDefinition], ([roleId, sourceDefini
     },
     gateCriteria: role.gateCriteria.map((item) => ({ ...item })),
     executionConfig: normalizeRoleExecutionConfig(role.executionConfig, role.executionConfig.preferredEngine),
-    defaultKnowledgeBundleIds: [...(role.defaultKnowledgeBundleIds ?? [])],
     defaultSkillIds: [...(role.defaultSkillIds ?? [])],
     toolRefs: (role.toolRefs ?? []).map((item) => ({ ...item })),
     kind: role.kind,
@@ -314,7 +309,6 @@ function discardUnsavedChanges(): void {
     },
     gateCriteria: role.gateCriteria.map((item) => ({ ...item })),
     executionConfig: normalizeRoleExecutionConfig(role.executionConfig, role.executionConfig.preferredEngine),
-    defaultKnowledgeBundleIds: [...(role.defaultKnowledgeBundleIds ?? [])],
     defaultSkillIds: [...(role.defaultSkillIds ?? [])],
     toolRefs: (role.toolRefs ?? []).map((item) => ({ ...item })),
     kind: role.kind,
@@ -372,7 +366,6 @@ function buildRolePayload(): Omit<RoleDefinition, "createdAt" | "updatedAt"> {
       config: String(gate.config ?? "").trim(),
     })),
     executionConfig: normalizeRoleExecutionConfig(form.value.executionConfig, form.value.executionConfig.preferredEngine),
-    defaultKnowledgeBundleIds: Array.from(new Set(form.value.defaultKnowledgeBundleIds ?? [])),
     defaultSkillIds: sanitizeSkillIds(form.value.defaultSkillIds ?? []),
     toolRefs: dedupeToolRefs((form.value.toolRefs ?? []).map((toolRef) => ({ ...toolRef, alias: String(toolRef.alias ?? "").trim() || null, usageGuidance: String(toolRef.usageGuidance ?? "").trim() || null, required: Boolean(toolRef.required) }))),
     kind: form.value.kind,
@@ -500,7 +493,7 @@ function removeGate(index: number) {
 }
 
 function tabLabel(tab: FormTab): string {
-  return tab === "basic" ? "基本" : tab === "input" ? "输入" : tab === "output" ? "输出" : tab === "gates" ? "门禁" : tab === "knowledge" ? "知识库" : tab === "skills" ? "Skills" : tab === "tools" ? "工具" : "配置";
+  return tab === "basic" ? "基本" : tab === "input" ? "输入" : tab === "output" ? "输出" : tab === "gates" ? "门禁" : tab === "skills" ? "Skills" : tab === "tools" ? "工具" : "配置";
 }
 
 function selectRoleField(target: "input" | "output", index: number) {
@@ -587,10 +580,6 @@ function selectedToolSummaryLines() {
   });
 }
 
-/** 读取知识库的定义源数量。 */
-function knowledgeSourceCount(bundle: KnowledgeBundleDefinition): number {
-  return bundle.sourceRefs.length;
-}
 
 /** 清理角色绑定的 Skill ID，保持顺序并去重。 */
 function sanitizeSkillIds(skillIds: SkillId[]): SkillId[] {
@@ -1253,17 +1242,6 @@ watch(
         <textarea v-model="gate.config" class="role-form__textarea" rows="4" maxlength="4000" :placeholder="gateConfigPlaceholder(gate.type)" />
       </div>
       <button class="role-form__add-field" @click="addGate" data-analytics-event="role_definition_form_add_gate"><PlusOutlined /> 添加门禁</button>
-    </div>
-
-    <div v-if="canUseKnowledgeAndToolsTabs && formTab === 'knowledge'" class="role-form__section">
-      <div class="role-form__hint">这里选择的是角色默认知识库。运行时会与流程默认知识库、节点额外知识库合并，整理成该节点这次执行可访问的知识范围。</div>
-      <div v-if="visibleKnowledgeBundles.length" class="role-form__check-grid">
-        <label v-for="bundle in visibleKnowledgeBundles" :key="bundle.id" class="role-form__check-card">
-          <input v-model="form.defaultKnowledgeBundleIds" type="checkbox" :value="bundle.id" />
-          <div><strong>{{ bundle.name }}</strong><p>{{ bundle.scope }} · {{ knowledgeSourceCount(bundle) }} 个来源</p></div>
-        </label>
-      </div>
-      <div v-else class="role-form__hint">当前工作区还没有知识库，请先到“知识库”页创建。</div>
     </div>
 
     <div v-if="canUseKnowledgeAndToolsTabs && formTab === 'skills'" class="role-form__section">

@@ -43,7 +43,7 @@ function fixture(t: test.TestContext) {
   /** 冻结归属来自原提案/实例，不能从 live intake 推断。 */
   function execution(item: TaskIntake, scope: "local" | "shared" | "unknown", status: "running" | "completed" = "completed") {
     const snapshot = { ...item, workspaceScope: scope === "unknown" ? null : scope === "local" ? { scopeType: "local_workspace", scopeId: workspaceId } : { scopeType: "shared_workspace", scopeId: "shared" } } as TaskIntake;
-    const proposal = db.orchProposals.create({ workspaceId, intakeId: item.id, intakeSnapshot: snapshot, status: "confirmed", recommendedFamily: "feature-dev", rationale: "Scope", draftWorkflow: workflow, draftRoleBindings: [], draftKnowledgeBindings: [], warnings: [], requiresConfirmation: false });
+    const proposal = db.orchProposals.create({ workspaceId, intakeId: item.id, intakeSnapshot: snapshot, status: "confirmed", recommendedFamily: "feature-dev", rationale: "Scope", draftWorkflow: workflow, draftRoleBindings: [], warnings: [], requiresConfirmation: false });
     const instance = db.orchInstances.create({ workspaceId, workflowId: workflow.id, workflowSnapshot: workflow, proposalId: proposal.id, intakeSnapshot: snapshot });
     db.orchInstances.updateStatus(instance.id, status);
     return { proposal, instance: db.orchInstances.get(instance.id)! };

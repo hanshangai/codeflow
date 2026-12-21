@@ -53,7 +53,7 @@ function createHarness(t: test.TestContext, withCurrentDefinition = true) {
   const asset = {
     authorityMode: "legacy",
     workflow: { assetId: WORKFLOW_ID, assetType: "workflow", source: { authorityMode: "legacy", createdAt: 1, updatedAt: 1 }, definition: frozen },
-    roles: {}, knowledgeBundles: {}, toolsets: {}, skills: {},
+    roles: {}, toolsets: {}, skills: {},
   };
   const currentRead = {
     openWorkspace: () => ({

@@ -123,7 +123,7 @@ test("index 桌面账号流程沿真实工作区落本机scope，账号任务不
   const scoped = db.forWorkspace(workspaceId);
   scoped.orchWorkflows.upsert({ id: workflowId, workspaceId, family: "feature-dev", name: "flow", description: "scope", version: 1, kind: "custom",
     nodes: [{ id: "start", type: "start", label: "start", position: { x: 0, y: 0 } }, { id: "end", type: "end", label: "end", position: { x: 100, y: 0 } }],
-    edges: [{ id: "start-end", sourceNodeId: "start", targetNodeId: "end", dataMappings: [] }], workflowKnowledgeBundleIds: [] });
+    edges: [{ id: "start-end", sourceNodeId: "start", targetNodeId: "end", dataMappings: [] }] });
   const reader = new OrchAssetAuthorityRuntimeReadService(createClientDbOrchAssetLegacyRuntimeReader(scoped, { requireCompleteDefinitions: true }), {
     listAssets() { throw new Error("PERSONAL_FLOW_MUST_NOT_READ_SERVER"); }, getAsset() { throw new Error("PERSONAL_FLOW_MUST_NOT_READ_SERVER"); },
   }, { getRuntimeReadinessRequirement: () => null });

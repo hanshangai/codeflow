@@ -14,7 +14,7 @@ import { ChatWorkflowService, buildChatSessionExecutionOverride } from "../src/o
 import { shouldRecoverPersistedOrchestrationInstance } from "../src/orchestration/orchestrationEngine.ts";
 import { handleOrchInstancesPause, handleOrchInstancesResume, handleOrchInstancesCancel, handleOrchInstancesFeedback,
   handleOrchInstancesRerunFromNode, handleOrchNodesStart, handleOrchNodesCancel, handleOrchNodesSkip,
-  handleOrchIntakesDelete, handleOrchKnowledgeBundlesDelete, handleOrchArtifactRevise } from "../src/app/handlers/orchestrationHandlers.ts";
+  handleOrchIntakesDelete, handleOrchArtifactRevise } from "../src/app/handlers/orchestrationHandlers.ts";
 import { createLocalEventPersistence } from "../src/runtime/localEventPersistence.ts";
 import { buildLegacyBuiltinAssetId } from "../src/orchestration/assetBundleService.ts";
 
@@ -41,8 +41,8 @@ function fixture(t: test.TestContext, options?: { extraRole?: boolean }) {
       id: "developer", workspaceId, name: "开发", description: "实现", responsibility: "开发", systemPrompt: "实现需求",
       inputDefinition: { instructions: "{{requirement}}", requiredFields: [] },
       outputDefinition: { instructions: "交付", deliveryMode: "direct", format: "markdown", requiredFields: [] },
-      gateCriteria: [], executionConfig: createDefaultRoleExecutionConfig("codex"), defaultKnowledgeBundleIds: [], toolRefs: [], kind: "custom",
-    } } }, knowledgeBundles: {}, toolsets: {}, skills: {},
+      gateCriteria: [], executionConfig: createDefaultRoleExecutionConfig("codex"), toolRefs: [], kind: "custom",
+    } } }, toolsets: {}, skills: {},
   } as unknown as OrchestrationAssetRuntimeSnapshot;
   if (options?.extraRole) {
     asset.workflow.definition.nodes.push({ ...asset.workflow.definition.nodes[1]!, id: "review", label: "评审", position: { x: 100, y: 50 } });
@@ -306,23 +306,6 @@ test("需求级联删除在真实Writer下等待取消后删除原需求提案�
   assert.equal(cancelled, 1);
   assert.equal(await writer.withLegacyDatabase("verify-intake-deleted", () => h.db.orchIntakes.get(started.task.intakeId as never)), null);
   assert.equal(await writer.withLegacyDatabase("verify-instance-deleted", () => h.db.orchInstances.get(started.task.instanceId as never)), null);
-});
-
-test("孤儿知识包删除在真实Writer下释放联网等待并重新准入写库", async t => {
-  const h = fixture(t);
-  const bundle = h.db.orchKnowledgeBundles.upsert({ workspaceId, id: "orphan-knowledge" as never, name: "孤儿", description: "",
-    kind: "builtin", scope: "shared", sourceRefs: [] } as never);
-  const writer = await h.enableWriter();
-  h.ctx.loadServerDefaultBundles = async () => {
-    assert.throws(() => h.db.orchKnowledgeBundles.get(bundle.id), /CLIENT_DB_LEGACY_ACCESS_REQUIRED/u);
-    return [];
-  };
-  const responses: any[] = [];
-  await handleOrchKnowledgeBundlesDelete({ ...h.ctx, send: message => { responses.push(message); } }, {
-    t: "api.req", id: "delete-knowledge", method: "orch.knowledgeBundles.delete", path: "/delete", body: { workspaceId, bundleId: bundle.id },
-  });
-  assert.equal(responses.find(message => message.t === "api.res")?.status, 200);
-  assert.equal(await writer.withLegacyDatabase("verify-knowledge-deleted", () => h.db.orchKnowledgeBundles.get(bundle.id)), null);
 });
 
 test("工件修订在真实Writer下等待资产恢复后读取写入并回读", async t => {

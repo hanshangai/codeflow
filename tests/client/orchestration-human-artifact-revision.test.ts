@@ -39,7 +39,6 @@ function createRole(): RoleDefinition {
     },
     gateCriteria: [],
     executionConfig: createDefaultRoleExecutionConfig("codex"),
-    defaultKnowledgeBundleIds: [],
     toolRefs: [],
     kind: "custom",
     createdAt: 1,
@@ -105,7 +104,6 @@ function createInstance(role: RoleDefinition, workflow: WorkflowDefinition): Orc
           source: { authorityMode: "legacy", createdAt: role.createdAt, updatedAt: role.updatedAt },
         },
       },
-      knowledgeBundles: {},
       toolsets: {},
       skills: {},
     },
@@ -163,7 +161,6 @@ test("rework feedback keeps the latest human-edited artifact and its revision no
     family: "feature-dev",
     name: "返工带人工修订记录",
     description: "返工带人工修订记录",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "implementation", type: "role", label: "开发实现", roleId: role.id, position: { x: 0, y: 0 } },
       {
@@ -308,7 +305,6 @@ test("artifact revise handler preserves fields, attachments, and file keys", asy
       family: "feature-dev",
       name: "人工修订 handler",
       description: "人工修订 handler",
-      workflowKnowledgeBundleIds: [],
       nodes: [
         { id: "delivery", type: "role", label: "交付整理", roleId: role.id, position: { x: 0, y: 0 } },
       ],
@@ -453,7 +449,6 @@ test("artifact revise handler writes no workspace file when runtime snapshot bac
       family: "feature-dev",
       name: "人工修订门禁",
       description: "人工修订门禁",
-      workflowKnowledgeBundleIds: [],
       nodes: [{ id: "delivery", type: "role", label: "交付整理", roleId: role.id, position: { x: 0, y: 0 } }],
       edges: [],
       version: 1,
@@ -531,7 +526,6 @@ test("reviseArtifact reads path-only workspace file and mirrors a lightweight re
       family: "feature-dev",
       name: "人工修订同步",
       description: "人工修订同步",
-      workflowKnowledgeBundleIds: [],
       nodes: [
         { id: "delivery", type: "role", label: "交付整理", roleId: role.id, position: { x: 0, y: 0 } },
       ],

@@ -42,7 +42,6 @@ function createHarness(options?: { readError?: Error; withRuntimeRead?: boolean;
     outputDefinition: createDefaultRoleOutputDefinition(),
     gateCriteria: [],
     executionConfig: createDefaultRoleExecutionConfig("codex"),
-    defaultKnowledgeBundleIds: [],
     toolRefs: [],
     kind: "custom",
   };
@@ -52,7 +51,6 @@ function createHarness(options?: { readError?: Error; withRuntimeRead?: boolean;
     family: "feature-dev",
     name: "Server 标准流程",
     description: "来自 本地工作区会话的团队协作",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "start", type: "start", label: "开始", position: { x: 0, y: 0 } },
       { id: "role-a", type: "role", roleId: role.id, label: "实现 A", position: { x: 0, y: 120 } },

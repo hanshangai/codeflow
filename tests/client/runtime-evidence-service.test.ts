@@ -38,7 +38,6 @@ function createInstance(): OrchestrationInstance {
       family: "feature-dev",
       name: "运行证据验证流",
       description: "运行证据验证流",
-      workflowKnowledgeBundleIds: [],
       nodes: [
         { id: "design", type: "role", roleId: "role-design" as any, label: "方案设计", position: { x: 0, y: 0 } },
         { id: "verification", type: "role", roleId: "role-verification" as any, label: "测试验证", position: { x: 0, y: 120 } },

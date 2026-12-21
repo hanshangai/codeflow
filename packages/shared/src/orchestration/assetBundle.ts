@@ -1,4 +1,4 @@
-import type { KnowledgeBundleDefinition, RoleDefinition, SkillDefinition, ToolsetDefinition, WorkflowDefinition } from "../types/orchestration.js";
+import type { RoleDefinition, SkillDefinition, ToolsetDefinition, WorkflowDefinition } from "../types/orchestration.js";
 
 export const ORCH_ASSET_BUNDLE_SCHEMA_VERSION = "orch-asset-bundle/v1" as const;
 export const ORCH_ASSET_BUNDLE_IMPORT_MODES = ["overwrite", "skip_existing", "copy"] as const;
@@ -7,7 +7,6 @@ export type OrchAssetBundleImportMode = typeof ORCH_ASSET_BUNDLE_IMPORT_MODES[nu
 
 export type OrchAssetBundleImportCounts = {
   roles: number;
-  knowledgeBundles: number;
   skills: number;
   toolsets: number;
   workflows: number;
@@ -19,7 +18,7 @@ export type OrchAssetBundleWarning = {
   ownerSourceId: string;
   ownerName?: string | null;
   ownerNodeId?: string | null;
-  dependencyKind: "role" | "knowledge" | "skill" | "toolset";
+  dependencyKind: "role" | "skill" | "toolset";
   dependencyId: string;
   message: string;
 };
@@ -32,7 +31,6 @@ export function normalizeOrchAssetBundleImportMode(value: unknown): OrchAssetBun
 }
 
 export type EditableBundleRole = Omit<RoleDefinition, "id" | "workspaceId" | "createdAt" | "updatedAt">;
-export type EditableBundleKnowledgeBundle = Omit<KnowledgeBundleDefinition, "id" | "workspaceId" | "createdAt" | "updatedAt">;
 export type EditableBundleSkill = Omit<SkillDefinition, "id" | "workspaceId" | "createdAt" | "updatedAt">;
 export type EditableBundleToolset = Omit<ToolsetDefinition, "id" | "workspaceId" | "createdAt" | "updatedAt">;
 export type EditableBundleWorkflow = Omit<WorkflowDefinition, "id" | "workspaceId" | "createdAt" | "updatedAt">;
@@ -40,11 +38,6 @@ export type EditableBundleWorkflow = Omit<WorkflowDefinition, "id" | "workspaceI
 export type OrchAssetBundleRoleEntry = {
   sourceId: string;
   role: EditableBundleRole;
-};
-
-export type OrchAssetBundleKnowledgeEntry = {
-  sourceId: string;
-  knowledgeBundle: EditableBundleKnowledgeBundle;
 };
 
 export type OrchAssetBundleSkillEntry = {
@@ -75,7 +68,6 @@ export type OrchAssetBundle = {
     workspaceId?: string | null;
   };
   roles: OrchAssetBundleRoleEntry[];
-  knowledgeBundles: OrchAssetBundleKnowledgeEntry[];
   skills?: OrchAssetBundleSkillEntry[];
   toolsets: OrchAssetBundleToolsetEntry[];
   workflows: OrchAssetBundleWorkflowEntry[];

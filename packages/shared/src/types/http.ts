@@ -13,7 +13,7 @@ import type {
 import type { AccountRole } from "./account";
 import type { ChatWorkflowActiveStatus } from "./chatWorkflow";
 import type { SharedWorkspaceAssetPermissions, SharedWorkspaceEntryStatus, SharedWorkspaceErrorCode, SharedWorkspaceDirectEntry, SharedWorkspaceAssetMaintenancePolicy, SharedWorkspaceFileTransferPolicy } from "./sharedWorkspace";
-import type { AssetDraftId, AssetGenerationJobId, AssetVersionId, ClientId, IntakeId, KnowledgeBundleId, ArtifactId, OrchestrationId, ProposalId, RequirementAnalysisSessionId, RequirementCandidateId, RoleId, SessionId, SkillId, ThreadId, ToolsetId, TurnId, WorkflowId, WorkspaceId } from "./ids";
+import type { AssetDraftId, AssetGenerationJobId, AssetVersionId, ClientId, IntakeId, ArtifactId, OrchestrationId, ProposalId, RequirementAnalysisSessionId, RequirementCandidateId, RoleId, SessionId, SkillId, ThreadId, ToolsetId, TurnId, WorkflowId, WorkspaceId } from "./ids";
 import type { ThreadEntryVisibility, ThreadGroupId, ThreadGroupSummary, ThreadListScope, ThreadListSort, ThreadSubtype, ThreadSummary, ThreadType } from "./conversation";
 import type { ConversationEventEnvelope } from "./events";
 import type { RawEngineEventEnvelope } from "./rawEvents";
@@ -41,7 +41,6 @@ import type {
   AssigneeTemplate,
   WorkflowExecutionDefault,
   FeedbackAction,
-  KnowledgeBundleDefinition,
   NodeWorkItem,
   NodeWorkItemBoard,
   NodeWorkItemEvent,
@@ -1625,7 +1624,6 @@ export type OrchRolesListResponseBody = {
 export type OrchBuiltinAssetCatalogDefinitionByType = {
   role: RoleDefinition;
   workflow: WorkflowDefinition;
-  knowledge_bundle: KnowledgeBundleDefinition;
   toolset: ToolsetDefinition;
   skill: SkillDefinition;
 };
@@ -1691,7 +1689,6 @@ export type OrchAssetBundlesExportRequestBody = {
   workspaceId: WorkspaceId;
   workflowIds?: WorkflowId[] | null;
   roleIds?: RoleId[] | null;
-  knowledgeBundleIds?: KnowledgeBundleId[] | null;
   skillIds?: SkillId[] | null;
   toolsetIds?: ToolsetId[] | null;
 };
@@ -1705,7 +1702,6 @@ export type OrchAssetBundlesImportRequestBody = {
 export type OrchAssetBundlesImportResponseBody = {
   imported: {
     roles: RoleDefinition[];
-    knowledgeBundles: KnowledgeBundleDefinition[];
     skills: SkillDefinition[];
     toolsets: ToolsetDefinition[];
     workflows: WorkflowDefinition[];
@@ -2207,23 +2203,6 @@ export type OrchToolsetsDeleteRequestBody = {
   toolsetId: ToolsetId;
 } & OrchAssetSingleDeleteRequestMetadata;
 export type OrchToolsetsDeleteResponseBody = OrchAssetSingleMutationResponseMetadata<"toolset">;
-
-export type OrchKnowledgeBundlesListResponseBody = {
-  bundles: KnowledgeBundleDefinition[];
-  assetMetadata?: OrchAssetListMetadata<"knowledge_bundle">[];
-};
-export type OrchKnowledgeBundlesUpsertRequestBody = {
-  workspaceId: WorkspaceId;
-  bundle: Omit<KnowledgeBundleDefinition, "createdAt" | "updatedAt">;
-} & OrchAssetSingleUpsertRequestMetadata;
-export type OrchKnowledgeBundlesUpsertResponseBody = {
-  bundle: KnowledgeBundleDefinition;
-} & OrchAssetSingleMutationResponseMetadata<"knowledge_bundle">;
-export type OrchKnowledgeBundlesDeleteRequestBody = {
-  workspaceId: WorkspaceId;
-  bundleId: KnowledgeBundleId;
-} & OrchAssetSingleDeleteRequestMetadata;
-export type OrchKnowledgeBundlesDeleteResponseBody = OrchAssetSingleMutationResponseMetadata<"knowledge_bundle">;
 
 export type OrchSkillsListResponseBody = {
   skills: SkillDefinition[];

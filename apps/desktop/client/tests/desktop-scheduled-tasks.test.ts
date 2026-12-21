@@ -459,7 +459,7 @@ test("本机流程桥复用真实本机启动图，intake 不能覆盖 actor/sco
   const workflowId = "bridge-workflow" as WorkflowId;
   workspaceDb.orchWorkflows.upsert({ id: workflowId, workspaceId: WORKSPACE, family: "feature-dev", name: "本机流程", description: "bridge", version: 1,
     nodes: [{ id: "start", type: "start", label: "start", position: { x: 0, y: 0 } }, { id: "end", type: "end", label: "end", position: { x: 100, y: 0 } }],
-    edges: [{ id: "start-end", sourceNodeId: "start", targetNodeId: "end", dataMappings: [] }], workflowKnowledgeBundleIds: [], kind: "custom" });
+    edges: [{ id: "start-end", sourceNodeId: "start", targetNodeId: "end", dataMappings: [] }], kind: "custom" });
   const reader = new OrchAssetAuthorityRuntimeReadService(createClientDbOrchAssetLegacyRuntimeReader(f.appDb, { requireCompleteDefinitions: true }), {
     listAssets() { throw new Error("NO_SERVER"); }, getAsset() { throw new Error("NO_SERVER"); }, getCacheVersion() { throw new Error("NO_SERVER"); },
   }, { getRuntimeReadinessRequirement: () => null });

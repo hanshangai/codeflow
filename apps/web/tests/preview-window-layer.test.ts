@@ -27,10 +27,6 @@ const nodeDetailSource = readFileSync(
   new URL("../src/features/orchestration/components/node-execution-detail.vue", import.meta.url),
   "utf8",
 );
-const knowledgePickerSource = readFileSync(
-  new URL("../src/features/orchestration/components/knowledge-source-picker-modal.vue", import.meta.url),
-  "utf8",
-);
 const composerSource = readFileSync(
   new URL("../src/features/composer/components/chat-composer.vue", import.meta.url),
   "utf8",
@@ -68,7 +64,6 @@ test("同类全屏预览弹窗统一使用自定义标题栏与完整高度链",
     ["file-changes-panel", fileChangesSource],
     ["artifact-browser", artifactBrowserSource],
     ["node-execution-detail", nodeDetailSource],
-    ["knowledge-source-picker", knowledgePickerSource],
     ["chat-composer", composerSource],
     ["message-item", messageItemSource],
   ];
@@ -87,7 +82,6 @@ test("同类全屏预览弹窗统一使用自定义标题栏与完整高度链",
   assert.match(artifactBrowserSource, /aria-label="关闭结果版本对比弹框"/u);
   assert.match(nodeDetailSource, /aria-label="关闭节点产出版本对比弹框"/u);
   assert.match(nodeDetailSource, /aria-label="关闭交付物 Git 差异弹框"/u);
-  assert.match(knowledgePickerSource, /aria-label="关闭知识源选择弹框"/u);
   assert.match(composerSource, /aria-label="关闭附件预览"/u);
   assert.match(messageItemSource, /aria-label="关闭附件预览"/u);
 });

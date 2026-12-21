@@ -20,11 +20,6 @@ import type {
   OrchAssetGroupsDeleteResponseBody,
   OrchAssetGroupsRenameResponseBody,
   OrchAssetSkillMutationFile,
-  OrchKnowledgeBundlesListResponseBody,
-  OrchKnowledgeBundlesDeleteRequestBody,
-  OrchKnowledgeBundlesDeleteResponseBody,
-  OrchKnowledgeBundlesUpsertRequestBody,
-  OrchKnowledgeBundlesUpsertResponseBody,
   OrchRolesDeleteRequestBody,
   OrchRolesDeleteResponseBody,
   OrchRolesListResponseBody,
@@ -91,7 +86,6 @@ const roleListMetadata: OrchAssetListMetadata<"role"> = {
 const typedAssetListResponses = {
   role: { roles: [], assetMetadata: [roleListMetadata] } satisfies OrchRolesListResponseBody,
   workflow: { workflows: [], assetMetadata: [listMetadata("workflow")] } satisfies OrchWorkflowsListResponseBody,
-  knowledge_bundle: { bundles: [], assetMetadata: [listMetadata("knowledge_bundle")] } satisfies OrchKnowledgeBundlesListResponseBody,
   toolset: { toolsets: [], assetMetadata: [listMetadata("toolset")] } satisfies OrchToolsetsListResponseBody,
   skill: { skills: [], assetMetadata: [listMetadata("skill")] } satisfies OrchSkillsListResponseBody,
 };
@@ -149,27 +143,6 @@ const typedSingleMutationContracts = {
       expectedRevision: 1,
     } satisfies OrchWorkflowsDeleteRequestBody,
     deleteResponse: { changeSeq: 2, cacheStatus: "pending" } satisfies OrchWorkflowsDeleteResponseBody,
-  },
-  knowledge_bundle: {
-    upsertRequest: {
-      workspaceId: "workspace-1" as OrchKnowledgeBundlesUpsertRequestBody["workspaceId"],
-      bundle: {} as OrchKnowledgeBundlesUpsertRequestBody["bundle"],
-      clientRequestId: "client-knowledge-upsert",
-      expectedRevision: null,
-    } satisfies OrchKnowledgeBundlesUpsertRequestBody,
-    upsertResponse: {
-      bundle: {} as OrchKnowledgeBundlesUpsertResponseBody["bundle"],
-      changeSeq: 1,
-      cacheStatus: "pending",
-      assetMetadata: listMetadata("knowledge_bundle"),
-    } satisfies OrchKnowledgeBundlesUpsertResponseBody,
-    deleteRequest: {
-      workspaceId: "workspace-1" as OrchKnowledgeBundlesDeleteRequestBody["workspaceId"],
-      bundleId: "knowledge_bundle-1" as OrchKnowledgeBundlesDeleteRequestBody["bundleId"],
-      clientRequestId: "client-knowledge-delete",
-      expectedRevision: 1,
-    } satisfies OrchKnowledgeBundlesDeleteRequestBody,
-    deleteResponse: { changeSeq: 2, cacheStatus: "pending" } satisfies OrchKnowledgeBundlesDeleteResponseBody,
   },
   toolset: {
     upsertRequest: {
@@ -278,14 +251,13 @@ const serverBundleImportRequest = {
 const serverBundleImportResponse = {
   imported: {
     roles: [{} as OrchAssetBundlesImportResponseBody["imported"]["roles"][number]],
-    knowledgeBundles: [],
     skills: [],
     toolsets: [],
     workflows: [],
     warnings: [],
-    overwritten: { roles: 0, knowledgeBundles: 0, skills: 0, toolsets: 0, workflows: 0 },
-    skipped: { roles: 0, knowledgeBundles: 0, skills: 0, toolsets: 0, workflows: 0 },
-    copied: { roles: 1, knowledgeBundles: 0, skills: 0, toolsets: 0, workflows: 0 },
+    overwritten: { roles: 0, skills: 0, toolsets: 0, workflows: 0 },
+    skipped: { roles: 0, skills: 0, toolsets: 0, workflows: 0 },
+    copied: { roles: 1, skills: 0, toolsets: 0, workflows: 0 },
   },
   changeSeq: 7,
   cacheStatus: "pending",
@@ -300,7 +272,7 @@ const legacyBundleImportResponse = {
 } satisfies OrchAssetBundlesImportResponseBody;
 
 test("orchestration asset contract exposes only canonical Server types", () => {
-  assert.deepEqual(ORCH_ASSET_TYPES, ["role", "workflow", "knowledge_bundle", "toolset", "skill"]);
+  assert.deepEqual(ORCH_ASSET_TYPES, ["role", "workflow", "toolset", "skill"]);
   for (const assetType of ORCH_ASSET_TYPES) assert.equal(isOrchAssetType(assetType), true);
   for (const alias of ["agent", "knowledge", "knowledgeBundle", "knowledge-bundle", "custom"]) {
     assert.equal(isOrchAssetType(alias), false);
@@ -341,8 +313,6 @@ test("bundle import exposes rolling request, result metadata, and stable public 
 });
 
 test("legacy asset vocabularies map only through explicit adapters", () => {
-  assert.equal(orchAssetTypeFromGroupType("knowledge"), "knowledge_bundle");
-  assert.equal(orchAssetGroupTypeFromType("knowledge_bundle"), "knowledge");
   assert.equal(orchAssetTypeFromSharedAudit("agent"), "role");
   assert.equal(orchAssetTypeFromGroupType("workflow"), "workflow");
   assert.equal(orchAssetGroupTypeFromType("skill"), "skill");
@@ -359,9 +329,9 @@ test("Skill mutation file contract carries exactly one complete body", () => {
   assert.equal(duplicateBodyMutationFile.relPath, "assets/both");
 });
 
-test("five list responses expose typed metadata without requiring it from legacy paths", () => {
+test("four list responses expose typed metadata without requiring it from legacy paths", () => {
   assert.deepEqual(Object.keys(typedAssetListResponses), [
-    "role", "workflow", "knowledge_bundle", "toolset", "skill",
+    "role", "workflow", "toolset", "skill",
   ]);
   assert.equal(typedAssetListResponses.role.assetMetadata[0]?.revision, 3);
   assert.equal(typedAssetListResponses.skill.assetMetadata[0]?.assetType, "skill");
@@ -369,9 +339,9 @@ test("five list responses expose typed metadata without requiring it from legacy
   assert.equal(mismatchedRoleListResponse.assetMetadata?.[0]?.assetType, "workflow");
 });
 
-test("five legacy single-asset write contracts carry rolling Server mutation metadata", () => {
+test("four legacy single-asset write contracts carry rolling Server mutation metadata", () => {
   assert.deepEqual(Object.keys(typedSingleMutationContracts), [
-    "role", "workflow", "knowledge_bundle", "toolset", "skill",
+    "role", "workflow", "toolset", "skill",
   ]);
   for (const contract of Object.values(typedSingleMutationContracts)) {
     assert.equal(contract.upsertRequest.expectedRevision, null);

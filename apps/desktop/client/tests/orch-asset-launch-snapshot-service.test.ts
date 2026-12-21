@@ -39,7 +39,6 @@ function createHarness() {
     outputDefinition: createDefaultRoleOutputDefinition(),
     gateCriteria: [],
     executionConfig: createDefaultRoleExecutionConfig("codex"),
-    defaultKnowledgeBundleIds: ["kb-role" as any],
     defaultSkillIds: ["skill-dev" as any],
     toolRefs: [
       { toolsetId: "tools-dev" as any, toolId: "tool-run" as any },
@@ -53,7 +52,6 @@ function createHarness() {
     family: "feature-dev",
     name: "功能开发",
     description: "完整启动图",
-    workflowKnowledgeBundleIds: ["kb-workflow" as any],
     nodes: [
       { id: "start", type: "start", label: "开始", position: { x: 0, y: 0 } },
       {
@@ -62,7 +60,6 @@ function createHarness() {
         roleId: role.id,
         label: "实现 A",
         position: { x: 0, y: 120 },
-        knowledgeOverrideBundleIds: ["kb-node" as any],
       },
       { id: "dev-b", type: "role", roleId: role.id, label: "实现 B", position: { x: 0, y: 240 } },
       { id: "end", type: "end", label: "结束", position: { x: 0, y: 360 } },
@@ -109,9 +106,6 @@ function createHarness() {
   const definitions = new Map<string, object>([
     [`workflow:${workflow.id}`, workflow],
     [`role:${role.id}`, role],
-    [`knowledge_bundle:kb-workflow`, createKnowledgeBundle(workspaceId, "kb-workflow")],
-    [`knowledge_bundle:kb-node`, createKnowledgeBundle(workspaceId, "kb-node")],
-    [`knowledge_bundle:kb-role`, createKnowledgeBundle(workspaceId, "kb-role")],
     [`toolset:${toolset.id}`, toolset],
     [`skill:${skill.id}`, skill],
   ]);
@@ -158,19 +152,6 @@ function createHarness() {
   };
 }
 
-/** Creates one minimal runtime knowledge bundle fixture. */
-function createKnowledgeBundle(workspaceId: WorkspaceId, id: string) {
-  return {
-    id,
-    workspaceId,
-    name: id,
-    scope: "shared",
-    description: `${id} 描述`,
-    sourceRefs: [],
-    kind: "custom",
-  };
-}
-
 /** Wraps one fixture definition in detached-looking local source metadata. */
 function createLocalAsset(assetType: OrchAssetType, assetId: string, definition: object) {
   return {
@@ -190,7 +171,7 @@ test("已有团队协作快照在一个会话内解析并去重完整依赖图",
   assert.equal(harness.readCalls.filter((key) => key === `role:${harness.role.id}`).length, 1);
   assert.equal(harness.readCalls.filter((key) => key === `toolset:${harness.toolset.id}`).length, 1);
   assert.equal(harness.readCalls.filter((key) => key === `skill:${harness.skill.id}`).length, 1);
-  assert.deepEqual(Object.keys(snapshot.knowledgeBundles), ["kb-node", "kb-role", "kb-workflow"]);
+  assert.equal(Object.hasOwn(snapshot, "knowledgeBundles"), false);
   assert.equal(snapshot.workflow.source, null);
   assert.equal(snapshot.roles[harness.role.id]?.source?.authorityMode, "legacy");
   assert.equal(snapshot.skills[harness.skill.id]?.source?.authorityMode, "legacy");
@@ -219,13 +200,13 @@ test("定时团队协作入口从同一会话读取团队协作及全部依赖",
 
 test("缺失依赖会显式失败且不会返回部分启动图", () => {
   const harness = createHarness();
-  harness.definitions.delete(`knowledge_bundle:kb-node`);
+  harness.definitions.delete(`toolset:${harness.toolset.id}`);
 
   assert.throws(
     () => harness.service.createFromWorkflow(harness.workspaceId, harness.workflow),
     (error) => error instanceof OrchAssetLaunchSnapshotError
       && error.code === "ASSET_LAUNCH_DEPENDENCY_MISSING"
-      && /kb-node/.test(error.message),
+      && /tools-dev/.test(error.message),
   );
 });
 
@@ -328,7 +309,6 @@ test("结构兼容展示时间不会进入 proposal 或定时启动快照", () =
     const entries = [
       snapshot.workflow,
       ...Object.values(snapshot.roles),
-      ...Object.values(snapshot.knowledgeBundles),
       ...Object.values(snapshot.toolsets),
       ...Object.values(snapshot.skills),
     ];

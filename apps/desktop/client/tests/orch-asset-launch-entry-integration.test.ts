@@ -94,7 +94,6 @@ function createWorkflow(workspaceId: WorkspaceId): WorkflowRuntimeDefinition {
     family: "feature-dev",
     name: "启动资产图团队协作",
     description: "验证 proposal 与定时启动",
-    workflowKnowledgeBundleIds: [],
     nodes: [
       { id: "start", type: "start", label: "开始", position: { x: 0, y: 0 } },
       { id: "role", type: "role", roleId: "role-launch" as any, label: "执行", position: { x: 120, y: 0 } },
@@ -133,7 +132,6 @@ function createSnapshot(workflow: WorkflowRuntimeDefinition, includeWorkflowSour
           outputDefinition: createDefaultRoleOutputDefinition(),
           gateCriteria: [],
           executionConfig: createDefaultRoleExecutionConfig("codex"),
-          defaultKnowledgeBundleIds: [],
           defaultSkillIds: [],
           toolRefs: [],
           kind: "custom",
@@ -143,7 +141,6 @@ function createSnapshot(workflow: WorkflowRuntimeDefinition, includeWorkflowSour
         source: localSource(21),
       },
     },
-    knowledgeBundles: {},
     toolsets: {},
     skills: {},
   };
@@ -181,7 +178,6 @@ function createProposal(
     rationale: "使用冻结团队协作",
     draftWorkflow: harness.workflow,
     draftRoleBindings: [{ nodeId: "role", roleId: "role-launch" as any }],
-    draftKnowledgeBindings: [],
     warnings: [],
     requiresConfirmation: options.requiresConfirmation ?? true,
     confirmedAt: options.status === "confirmed" || options.status === undefined ? Date.now() : null,

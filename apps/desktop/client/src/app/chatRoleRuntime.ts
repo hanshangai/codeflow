@@ -4,19 +4,15 @@ import type {
   ExecutableToolDescriptor,
   ExecutableToolRegistry,
   EngineType,
-  KnowledgeBundleId,
-  KnowledgeCatalogSnapshot,
   RoleDefinition,
   RoleId,
   SkillDefinition,
   OrchAssetType,
-  RuntimeKnowledgeSource,
   ToolDefinition,
   ToolRef,
   ToolsetDefinition,
   WorkspaceId,
 } from "@codeflowai/shared";
-import { KnowledgeRuntimeService } from "../orchestration/knowledgeRuntimeService.js";
 import { buildRoleExecutionGuidance } from "../orchestration/roleExecutionGuidance.js";
 import type { OrchAssetAuthorityRuntimeReadService, OrchAssetAuthorityRuntimeReadSession } from "../orchestration/orchAssetAuthorityRuntimeReadService.js";
 import type { OrchestrationRuntimeAssetDefinitionByType } from "@codeflowai/shared";
@@ -45,12 +41,10 @@ export function resolveChatRoleRuntime(input: SkillRuntimeMaterializationContext
 }): ChatRoleRuntime | null {
   if (!input.roleId) return null;
   if (!input.assetRuntimeRead) throw new Error("普通聊天资产权威读取服务未装配");
-  const { role, knowledge, toolRegistry, skills } = input.assetRuntimeRead.withWorkspace(input.workspaceId, session => {
+  const { role, toolRegistry, skills } = input.assetRuntimeRead.withWorkspace(input.workspaceId, session => {
     const role = readDefinition(session, "role", input.roleId!);
     if (!role) throw new Error(`普通聊天角色不存在：${input.roleId}`);
     assertWorkspaceMatch("角色", role.workspaceId, input.workspaceId, role.id);
-    const knowledge = resolveRoleKnowledge({ session, role, workspaceId: input.workspaceId,
-      knowledgeRuntime: new KnowledgeRuntimeService(input.workspacePath) });
     const toolRegistry = buildRoleToolRegistry({ session, role, workspaceId: input.workspaceId });
     const skills: SkillDefinition[] = [];
     const slugs = new Set<string>();
@@ -66,16 +60,16 @@ export function resolveChatRoleRuntime(input: SkillRuntimeMaterializationContext
       slugs.add(slug);
       skills.push(skill);
     }
-    return { role, knowledge, toolRegistry, skills };
+    return { role, toolRegistry, skills };
   }, { assetType: "role", assetId: input.roleId });
   const scriptTools = buildSkillScriptToolEntries({ ...input, skills });
   const registry = mergeExecutableToolRegistries(toolRegistry, { tools: scriptTools.map(entry => toExecutableTool(entry.toolset, entry.tool, entry.ref)) });
   return {
     role,
     systemRule: buildRoleSystemRule(role),
-    developerMessage: [buildRoleDeveloperMessage(role, knowledge, registry), skills.length
+    developerMessage: [buildRoleDeveloperMessage(role, registry), skills.length
       ? xmlBlockNode("bound_skills", skills.map(skill => xmlTextNode("skill", skill.trigger, { name: skill.name, slug: skill.slug }))) : null].filter(Boolean).join("\n") || null,
-    userMessage: buildRoleUserMessage(input.userMessage, knowledge.catalogs),
+    userMessage: buildRoleUserMessage(input.userMessage),
     toolRegistry: registry,
     requiresRoleToolTransport: Boolean(registry?.tools.length),
     skills,
@@ -132,37 +126,6 @@ export function buildNativeDynamicToolDeveloperMessageForChat(toolRegistry: Exec
     "需要时直接调用工具名，不要输出任何 assistant 文本 JSON 协议。",
     "这是普通聊天回合，没有编排节点结果提交协议，也没有 runtime.submitNodeResult 工具。",
   ].join("\n");
-}
-
-/** 解析角色默认知识库，并把正文知识裁剪到 prompt 可承载范围。 */
-function resolveRoleKnowledge(input: {
-  session: OrchAssetAuthorityRuntimeReadSession;
-  role: RoleDefinition;
-  workspaceId: WorkspaceId;
-  knowledgeRuntime: KnowledgeRuntimeService;
-}): { catalogs: KnowledgeCatalogSnapshot[] } {
-  const bundleIds = Array.from(new Set((input.role.defaultKnowledgeBundleIds ?? []).map((id) => String(id).trim()).filter(Boolean)));
-  const catalogs: KnowledgeCatalogSnapshot[] = [];
-  for (const rawBundleId of bundleIds) {
-    const bundleId = rawBundleId as KnowledgeBundleId;
-    const bundle = readDefinition(input.session, "knowledge_bundle", bundleId);
-    if (!bundle) throw new Error(`角色「${input.role.name}」绑定的知识库不存在：${bundleId}`);
-    assertWorkspaceMatch("知识库", bundle.workspaceId, input.workspaceId, bundle.id);
-    catalogs.push(input.knowledgeRuntime.buildCatalog(bundle));
-  }
-
-  const selectedInlineItems = input.knowledgeRuntime.trimInlineItemsForPrompt(
-    catalogs.flatMap((catalog) => catalog.inlineItems ?? []),
-  );
-  const inlineBySourceKey = new Map(selectedInlineItems.map((item) => [item.sourceKey, item]));
-  return {
-    catalogs: catalogs.map((catalog) => ({
-      ...catalog,
-      inlineItems: (catalog.inlineItems ?? [])
-        .map((item) => inlineBySourceKey.get(item.sourceKey))
-        .filter((item): item is KnowledgeCatalogSnapshot["inlineItems"][number] => Boolean(item)),
-    })),
-  };
 }
 
 /** 解析角色绑定工具，缺失或跨工作区时显式失败。 */
@@ -226,18 +189,16 @@ function buildRoleSystemRule(role: RoleDefinition): string {
     executionGuidance ? xmlTextNode("role_execution_guidance", executionGuidance) : "",
     xmlTextNode(
       "ordinary_chat_boundary",
-      "当前是普通聊天，不是编排节点执行。角色只影响本轮提示、知识引用和角色工具；不得引入节点结果提交协议。",
+      "当前是普通聊天，不是编排节点执行。角色只影响本轮提示和角色工具；不得引入节点结果提交协议。",
     ),
   ]);
 }
 
-/** 构造 developer 层的角色契约、知识协议和工具协议。 */
+/** 构造 developer 层的角色契约和工具协议。 */
 function buildRoleDeveloperMessage(
   role: RoleDefinition,
-  knowledge: { catalogs: KnowledgeCatalogSnapshot[] },
   toolRegistry: ExecutableToolRegistry | null,
 ): string | null {
-  const warnings = knowledge.catalogs.flatMap((catalog) => catalog.warnings ?? []);
   const blocks = [
     xmlBlockNode("chat_role_contract", [
       xmlTextNode("input_definition", formatJson(role.inputDefinition)),
@@ -246,11 +207,6 @@ function buildRoleDeveloperMessage(
       xmlTextNode("rule", "角色 executionConfig 不接管普通聊天的 engine、model、effort 或 accessMode；这些仍以当前会话和 Composer 选择为准。"),
       xmlTextNode("rule", "普通聊天没有 runtime.submitNodeResult、control.nextAction 或节点结果提交协议；不要输出或伪造这些协议。"),
     ]),
-    xmlBlockNode("knowledge_contract", [
-      xmlTextNode("rule", "角色知识库是参考材料。正文型知识放在 user 层；文件和目录型知识只给路径引用。"),
-      xmlTextNode("rule", "需要查看路径引用内容时，直接使用引擎原生 Read/Glob/Bash 等能力读取当前工作区。"),
-      xmlTextNode("rule", "引用知识时必须基于实际可见正文或已读取内容，不要假设未读取文件。"),
-    ]),
     toolRegistry?.tools.length
       ? xmlBlockNode("platform_capabilities", [
         xmlTextNode("rule", "角色绑定工具已注册为真实平台工具；需要时直接调用工具，不要输出 assistant 文本 JSON 协议。"),
@@ -258,52 +214,13 @@ function buildRoleDeveloperMessage(
         xmlBlockNode("tool_registry", toolRegistry.tools.map(formatTool)),
       ])
       : "",
-    warnings.length
-      ? xmlBlockNode("knowledge_warnings", warnings.map((warning) => xmlTextNode("warning", `${warning.code}: ${warning.message}`, {
-        bundleId: warning.bundleId,
-        sourceId: warning.sourceId,
-      })))
-      : "",
   ].filter(Boolean);
   return blocks.length ? xmlBlockNode("chat_role_developer", blocks) : null;
 }
 
-/** 构造 user 层消息，保留用户原文并附加角色知识。 */
-function buildRoleUserMessage(userMessage: string, catalogs: KnowledgeCatalogSnapshot[]): string {
-  const inlineKnowledge = catalogs.flatMap((catalog) => catalog.inlineItems ?? []);
-  const runtimeSources = catalogs.flatMap((catalog) => catalog.runtimeSources ?? []);
-  const blocks = [
-    xmlTextNode("chat_message", userMessage),
-    inlineKnowledge.length
-      ? xmlBlockNode("inline_knowledge", inlineKnowledge.map((item) => xmlBlockNode("knowledge_item", [
-        xmlTextNode("body", item.bodyText),
-      ], {
-        title: item.title,
-        kind: item.sourceKind,
-        description: item.description ?? undefined,
-      })))
-      : "",
-    runtimeSources.length
-      ? xmlBlockNode("reference_paths", runtimeSources.map(formatRuntimeSource))
-      : "",
-  ].filter(Boolean);
-  return xmlBlockNode("chat_role_user", blocks);
-}
-
-/** 渲染文件/目录型知识引用，避免把项目文件正文直接塞入 prompt。 */
-function formatRuntimeSource(source: RuntimeKnowledgeSource): string {
-  return xmlTextNode(
-    "source_ref",
-    source.description
-      ? `${source.description}。查看方式：直接使用引擎原生 Read/Glob/Bash 等能力。`
-      : "查看方式：直接使用引擎原生 Read/Glob/Bash 等能力。",
-    {
-      kind: source.sourceKind,
-      path: source.workspaceRelPath || source.originRef,
-      usage: source.title,
-      targetType: source.targetType,
-    },
-  );
+/** 构造 user 层消息，保留用户原文。 */
+function buildRoleUserMessage(userMessage: string): string {
+  return xmlBlockNode("chat_role_user", [xmlTextNode("chat_message", userMessage)]);
 }
 
 /** 渲染单个角色工具的模型可见说明。 */

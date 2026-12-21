@@ -280,7 +280,6 @@ test("shared workspace host RPC contract uses explicit local methods and nested 
     "orch.assetDrafts.get",
     "orch.assetDrafts.apply",
     "orch.assetDrafts.reject",
-    "orch.knowledgeBundles.upsert",
     "orch.toolsets.upsert",
     "orch.chat.delete",
     "orch.instances.start",

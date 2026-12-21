@@ -273,7 +273,6 @@ function buildInstance(instanceId: string) {
       family: "feature-dev",
       name: "CodeFlow 标准功能开发",
       description: "demo",
-      workflowKnowledgeBundleIds: [],
       nodes: [
         { id: "analysis", type: "role", roleId: "role-analysis", label: "需求分析", position: { x: 0, y: 0 } },
       ],
@@ -403,7 +402,6 @@ function buildReworkInstance(instanceId: string) {
       family: "feature-dev",
       name: "CodeFlow 小需求快交付",
       description: "demo",
-      workflowKnowledgeBundleIds: [],
       nodes: [
         { id: "analysis", type: "role", roleId: "role-analysis", label: "需求分析", position: { x: 0, y: 0 } },
         { id: "dev", type: "role", roleId: "role-dev", label: "开发实现", position: { x: 320, y: 0 } },

@@ -351,7 +351,7 @@ test("desktop corrupt proposal keeps the original API translation and one comple
   const workflow = f.db.orchWorkflows.upsert({ workspaceId: f.workspaceId, name: "Flow", description: "Flow", nodes: [], edges: [], version: 1 });
   const intake = f.db.orchIntakes.create({ workspaceId: f.workspaceId, title: "本机需求", goal: "目标", triggerMode: "manual", taskType: "feature", workspaceScope: { scopeType: "local_workspace", scopeId: f.workspaceId } });
   const proposal = f.db.orchProposals.create({ workspaceId: f.workspaceId, intakeId: intake.id, intakeSnapshot: intake, draftWorkflow: workflow, status: "draft",
-    recommendedFamily: "custom", rationale: "本机测试", draftRoleBindings: [], draftKnowledgeBindings: [], requiresConfirmation: true } as any);
+    recommendedFamily: "custom", rationale: "本机测试", draftRoleBindings: [], requiresConfirmation: true } as any);
   f.db.db.prepare("UPDATE orch_proposals SET proposal_json = json_set(proposal_json, '$.intakeSnapshot.workspaceId', ?) WHERE id = ?").run("foreign:workspace", proposal.id);
   const direct: ClientToServerMessage[] = [];
   await handleApiRequest({ ...f.ctx, localWorkspaceOnly: true, intakeWorkspaceScope: intake.workspaceScope!, send: message => { direct.push(message); } },
