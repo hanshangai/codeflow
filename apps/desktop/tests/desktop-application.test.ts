@@ -870,12 +870,12 @@ for (const phase of ["spawn", "ready"] as const) for (const shutdown of ["normal
     const error = await result; assert.ok(error);
     if (shutdown === 'normal') {
       assert.equal(error.code, 'MIGRATION_STOPPED');
-      assert.equal(fsSync.existsSync(path.join(f.dataDir, 'logs', 'desktop-runtime-errors.jsonl')), false);
+      assert.equal(fsSync.existsSync(path.join(f.dataDir, 'logs', 'desktop-errors.jsonl')), false);
       assert.equal(f.actions.filter(action => action === 'quit').length, 1);
     } else {
       assert.notEqual(error.code, 'MIGRATION_STOPPED');
       assert.equal(f.actions.includes('quit'), false);
-      assert.match(await fs.readFile(path.join(f.dataDir, 'logs', 'desktop-runtime-errors.jsonl'), 'utf8'), /review-shutdown-failed/u);
+      assert.match(await fs.readFile(path.join(f.dataDir, 'logs', 'desktop-errors.jsonl'), 'utf8'), /review-shutdown-failed/u);
     }
     assert.equal(f.actions.filter(action => action === 'shutdown').length, 1);
     assert.equal(runtime.snapshot().pid, null);

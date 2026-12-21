@@ -49,6 +49,19 @@ test("desktop diagnostic log rolls old content instead of growing without bound"
   assert.equal(rows.at(-1)?.errorCode, "AFTER_ROTATE");
 });
 
+test("rotation failure is recorded in the same diagnostic log without recreating legacy runtime log", t => {
+  const f = fixture(t);
+  process.env.CODEFLOWAI_LOG_LEVEL = "info";
+  fs.mkdirSync(path.dirname(f.file), { recursive: true });
+  fs.writeFileSync(f.file, `${"x".repeat(DESKTOP_DIAGNOSTIC_LOG_MAX_BYTES - 1)}\n`);
+  // 让最旧轮转文件的 unlink 失败，触发轮转失败分支。
+  fs.mkdirSync(`${f.file}.5`);
+  assert.equal(appendDesktopDiagnosticRecord(f.file, "error", { errorCode: "AFTER_FAILED_ROTATE" }), true);
+  const rows = fs.readFileSync(f.file, "utf8").trim().split("\n").slice(-2).map(line => JSON.parse(line));
+  assert.deepEqual(rows.map(row => row.errorCode), ["DESKTOP_DIAGNOSTIC_LOG_ROTATE_FAILED", "AFTER_FAILED_ROTATE"]);
+  assert.equal(fs.existsSync(path.join(path.dirname(f.file), "desktop-runtime-errors.jsonl")), false);
+});
+
 test("会话刷新诊断只在 DEBUG 持久化固定字段", t => {
   const f = fixture(t);
   const requestId = "12345678-1234-4000-8000-123456789abc";

@@ -971,6 +971,7 @@ if (process.versions.electron) {
       const capture = createDesktopCrashCapture({
         dataDir, app, shellVersion,
         recordError: (error, context) => recordDesktopError(dataDir, error, { errorCode: context.errorCode, requestId: context.requestId }),
+        readClientRuntime: () => application?.getRuntimeState() ?? null,
       });
       capture.initialize();
       crashCapture = capture;

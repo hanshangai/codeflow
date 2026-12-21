@@ -98,8 +98,8 @@ function failure(error) {
 
 /** 错误日志是原事实源，缺失或损坏均显式失败。 */
 async function runtimeErrors() {
-  const text = await fs.readFile(path.join(root, "runtime/logs/desktop-runtime-errors.jsonl"), "utf8");
-  return text.trim().split(/\r?\n/u).map(line => JSON.parse(line));
+  const text = await fs.readFile(path.join(root, "runtime/logs/desktop-errors.jsonl"), "utf8");
+  return text.trim().split(/\r?\n/u).map(line => JSON.parse(line)).filter(row => row.source === "client-runtime");
 }
 
 /** 失败只终止本次已观测的进程，查询未知、终止失败和残留全部保留。 */

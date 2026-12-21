@@ -1,8 +1,10 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { DESKTOP_CRASH_STACK_MAX_FRAMES, DESKTOP_CRASH_STACK_MAX_LENGTH, DESKTOP_CRASH_TIMELINE_LIMIT,
-  type DesktopCrashEvent, type DesktopCrashProcessType, type DesktopCrashReason, type DesktopCrashRecentError, type DesktopCrashReport,
+  type DesktopCrashClientRuntime, type DesktopCrashEnvironment, type DesktopCrashEvent, type DesktopCrashProcessType,
+  type DesktopCrashReason, type DesktopCrashRecentError, type DesktopCrashReport,
   type DesktopCrashSessionMarker, type DesktopCrashVersions, type DesktopCrashDiagnostics, type DesktopCrashTimelineEntry } from "@codeflowai/shared/desktop-crash-report";
 import type { ClientExitFacts } from "./clientRuntime.js";
 import { mergeCrashTimeline, readClientCrashTimeline } from "./crashReportTimeline.js";
@@ -21,7 +23,14 @@ const VERSION = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,255}$/;
 const RECENT_ERROR_WINDOW_BYTES = 64 * 1024;
 const HEARTBEAT_INTERVAL_MS = 30_000;
 const TIMELINE_WARNING = "DESKTOP_CRASH_TIMELINE_UNAVAILABLE";
+const RUNTIME_STATUSES = new Set(["starting", "running", "ready", "draining", "stopped", "failed"]);
 type CrashActivity = NonNullable<DesktopCrashReport["lastActivity"]>;
+export type DesktopCrashClientRuntimeFacts = {
+  status?: unknown;
+  pid?: unknown;
+  requestId?: unknown;
+  health?: { clientVersion?: unknown; dbSchemaVersion?: unknown } | null;
+};
 const STARTUP_STAGES: Readonly<Record<string, string>> = {
   "启动初始化": "startup-initialized", "正在读取本地版本信息…": "version-read", "正在校验当前版本…": "version-check",
   "正在校验安装资源…": "resources-check", "正在确认更新兼容性…": "update-compatibility", "正在准备更新…": "update-prepare",
@@ -51,6 +60,8 @@ export function createDesktopCrashCapture(input: {
   arch?: string;
   now?: () => number;
   recordError?: (error: unknown, context: { errorCode: string; requestId: string }) => void;
+  /** 读取当前 Client 运行时快照；只保存白名单字段，异常只影响该诊断项。 */
+  readClientRuntime?: () => DesktopCrashClientRuntimeFacts | null | undefined;
 }) {
   const dataDir = path.resolve(input.dataDir);
   const now = input.now ?? Date.now;
@@ -77,6 +88,25 @@ export function createDesktopCrashCapture(input: {
     catch { try { process.stderr.write(`[desktop-crash] ${errorCode}\n`); } catch { /* 退出阶段已无法继续输出 */ } }
   };
   if (identity.invalid) reportInternal("DESKTOP_CRASH_IDENTITY_UNAVAILABLE", identity.invalid, crypto.randomUUID());
+
+  /** 采集当前 Client 运行时快照；读取失败单独记录，不阻断崩溃证据落盘。 */
+  const readClientRuntime = (): DesktopCrashClientRuntime | undefined => {
+    if (!input.readClientRuntime) return undefined;
+    try { return safeClientRuntime(input.readClientRuntime()) ?? undefined; }
+    catch (error) {
+      reportInternal("DESKTOP_CRASH_CLIENT_RUNTIME_SNAPSHOT_FAILED", error, session?.sessionId ?? crypto.randomUUID());
+      return undefined;
+    }
+  };
+
+  /** 采集运行环境摘要；系统信息读取失败不阻断崩溃证据落盘。 */
+  const readEnvironmentSnapshot = (): DesktopCrashEnvironment | undefined => {
+    try { return readEnvironment(); }
+    catch (error) {
+      reportInternal("DESKTOP_CRASH_ENVIRONMENT_SNAPSHOT_FAILED", error, session?.sessionId ?? crypto.randomUUID());
+      return undefined;
+    }
+  };
 
   /** 合并近期过程信号和 Client 日志。可缺失的诊断失败用报告原因码呈现。 */
   const collectTimeline = (entries: DesktopCrashTimelineEntry[], from: string, until: string, pid?: number | null, clientUptimeMs?: number | null) => {
@@ -114,6 +144,7 @@ export function createDesktopCrashCapture(input: {
       const recent = "kind" in marker ? null : readRecentErrors(dataDir, marker.startedAt, detectedAt);
       const observations = "kind" in marker ? null : collectTimeline(marker.heartbeat?.timeline ?? [], marker.startedAt, detectedAt);
       const heartbeat = "kind" in marker ? undefined : marker.heartbeat;
+      const environment = "kind" in marker ? undefined : readEnvironmentSnapshot();
       const prepared = "kind" in marker ? marker : prepareDesktopCrashReport({
         reportId: crypto.randomUUID(), deviceId: marker.deviceId ?? deviceId, sessionId: marker.sessionId, sessionStartedAt: marker.startedAt,
         event: "abnormal_exit", processType: "main", reason: "abnormal-exit", exitCode: null,
@@ -125,6 +156,7 @@ export function createDesktopCrashCapture(input: {
           ...(heartbeat && heartbeat.lastAliveAt <= detectedAt ? { lastAliveAt: heartbeat.lastAliveAt, shellPeakRssBytes: heartbeat.shellPeakRssBytes } : {}),
           ...(observations?.timeline.length ? { timeline: observations.timeline } : {}),
         } } : {}),
+        ...(environment ? { environment } : {}),
         versions: marker.versions, platform: marker.platform, arch: marker.arch,
       });
       if (!("kind" in marker)) writeCrashRetryMarker(dataDir, prepared);
@@ -157,6 +189,8 @@ export function createDesktopCrashCapture(input: {
     const from = session?.startedAt ?? detectedAt;
     const recent = isRecovery ? { errors: [] as DesktopCrashRecentError[], failed: false, activity: undefined } : readRecentErrors(dataDir, from, detectedAt);
     const observations = isRecovery ? { timeline: [], failed: false } : collectTimeline(timeline, from, detectedAt, facts.clientPid, facts.clientUptimeMs);
+    const clientRuntime = isRecovery ? undefined : readClientRuntime();
+    const environment = readEnvironmentSnapshot();
     const mergedErrors = [...recent.errors, ...(facts.extraRecentErrors ?? [])]
       .sort((left, right) => Date.parse(left.at) - Date.parse(right.at)).slice(-20);
     const causeCodes = [...new Set([...facts.causeCodes, ...(recent.failed ? ["DESKTOP_CRASH_RECENT_ERRORS_UNAVAILABLE"] : []),
@@ -167,10 +201,12 @@ export function createDesktopCrashCapture(input: {
         event: facts.event, processType: facts.processType, reason: facts.reason, exitCode: facts.exitCode,
         occurredAt: facts.occurredAt && facts.occurredAt <= detectedAt ? facts.occurredAt : detectedAt, detectedAt,
         phase: facts.phase, errorCode: facts.errorCode, requestId: facts.requestId, causeCodes, recentErrors: mergedErrors,
+        ...(environment ? { environment } : {}),
         versions: { ...versions }, platform, arch,
         ...(recent.activity ? { lastActivity: recent.activity } : {}),
         ...(facts.stack ? { stack: facts.stack } : {}),
         diagnostics: { ...facts.diagnostics, ...(!isRecovery ? { shellPeakRssBytes: process.resourceUsage().maxRSS * 1024 } : {}),
+          ...(clientRuntime ? { clientRuntime } : {}),
           ...(observations.timeline.length ? { timeline: observations.timeline } : {}) },
       });
     } catch (error) {
@@ -382,6 +418,42 @@ function safeVersion(value: unknown): string | null {
   return typeof value === "string" && VERSION.test(value) ? value : null;
 }
 
+function safeCount(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+/** 采集运行环境摘要；不读取路径、主机名或用户名。 */
+function readEnvironment(): DesktopCrashEnvironment {
+  return {
+    osRelease: safeVersion(os.release()),
+    electronVersion: safeVersion(process.versions.electron),
+    chromiumVersion: safeVersion(process.versions.chrome),
+    nodeVersion: safeVersion(process.versions.node),
+    totalMemoryBytes: safeCount(os.totalmem()),
+    freeMemoryBytes: safeCount(os.freemem()),
+    cpuCount: safeCount(typeof os.availableParallelism === "function" ? os.availableParallelism() : os.cpus().length),
+  };
+}
+
+/** 只保留固定运行时字段；缺少可识别状态时不生成快照。 */
+function safeClientRuntime(value: unknown): DesktopCrashClientRuntime | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const facts = value as DesktopCrashClientRuntimeFacts;
+  if (typeof facts.status !== "string" || !RUNTIME_STATUSES.has(facts.status)) return null;
+  const health = facts.health && typeof facts.health === "object" && !Array.isArray(facts.health) ? facts.health : null;
+  const clientVersion = health && typeof health.clientVersion === "string" && VERSION.test(health.clientVersion) ? health.clientVersion : null;
+  const dbSchemaVersion = health && typeof health.dbSchemaVersion === "number" && Number.isSafeInteger(health.dbSchemaVersion)
+    && health.dbSchemaVersion >= 0 ? health.dbSchemaVersion : null;
+  return {
+    status: facts.status as DesktopCrashClientRuntime["status"],
+    pid: typeof facts.pid === "number" && Number.isSafeInteger(facts.pid) && facts.pid > 0 ? facts.pid : null,
+    requestId: typeof facts.requestId === "string" && REQUEST_ID.test(facts.requestId) ? facts.requestId : null,
+    ready: health !== null && clientVersion !== null && dbSchemaVersion !== null,
+    clientVersion,
+    dbSchemaVersion,
+  };
+}
+
 /** 同步读取已有身份文件；缺失是首装常态，损坏显式交给宿主记录。 */
 function readDeviceId(dataDir: string): { deviceId: string | null; invalid: Error | null } {
   try {
@@ -448,7 +520,7 @@ function errorCodeOf(value: unknown): string | null {
 
 /** 读取最近的结构化错误摘要；桌面壳错误和 Client 运行时错误合并排序。 */
 function readRecentErrors(dataDir: string, from: string, until: string): { errors: DesktopCrashRecentError[]; failed: boolean; activity?: CrashActivity } {
-  const results = ["desktop-errors.jsonl", "desktop-runtime-errors.jsonl"]
+  const results = ["desktop-errors.jsonl", "desktop-errors.jsonl.1", "desktop-runtime-errors.jsonl", "desktop-runtime-errors.jsonl.1"]
     .map(name => readRecentErrorFile(path.join(dataDir, "logs", name), from, until));
   const errors = results.flatMap(result => result.errors)
     .sort((left, right) => Date.parse(left.at) - Date.parse(right.at));
@@ -458,18 +530,40 @@ function readRecentErrors(dataDir: string, from: string, until: string): { error
 
 /** 只读单个错误日志尾部窗口；失败不阻断崩溃证据，但以固定原因码显式标记。 */
 function readRecentErrorFile(filePath: string, from: string, until: string): { errors: DesktopCrashRecentError[]; failed: boolean; activity?: CrashActivity } {
+  let fd: number;
+  try { fd = fs.openSync(filePath, "r"); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") return { errors: [], failed: false };
+    return { errors: [], failed: true };
+  }
+  let start = 0, buffer = Buffer.alloc(0), previousByte: number | null = null, closeFailed = false;
   try {
-    const stat = fs.statSync(filePath);
+    // 打开后按句柄大小读取，避免轮转发生在 stat 与 open 之间时读到零填充窗口。
+    const stat = fs.fstatSync(fd);
     if (!stat.isFile()) return { errors: [], failed: true };
-    const start = Math.max(0, stat.size - RECENT_ERROR_WINDOW_BYTES);
-    const fd = fs.openSync(filePath, "r"), buffer = Buffer.alloc(stat.size - start), previous = Buffer.alloc(1);
-    try {
-      fs.readSync(fd, buffer, 0, buffer.length, start);
-      // 窗口从行中间开始时按字节丢弃半行，避免 fatal 解码在多字节字符中间失败。
-      if (start > 0) fs.readSync(fd, previous, 0, 1, start - 1);
-    } finally { fs.closeSync(fd); }
+    start = Math.max(0, stat.size - RECENT_ERROR_WINDOW_BYTES);
+    buffer = Buffer.alloc(stat.size - start);
+    for (let read = 0; read < buffer.length;) {
+      const bytes = fs.readSync(fd, buffer, read, buffer.length - read, start + read);
+      if (bytes <= 0) return { errors: [], failed: true };
+      read += bytes;
+    }
+    // 窗口从行中间开始时按字节丢弃半行，避免 fatal 解码在多字节字符中间失败。
+    if (start > 0) {
+      const previous = Buffer.alloc(1);
+      if (fs.readSync(fd, previous, 0, 1, start - 1) !== 1) return { errors: [], failed: true };
+      previousByte = previous[0]!;
+    }
+  } catch {
+    return { errors: [], failed: true };
+  } finally {
+    try { fs.closeSync(fd); }
+    catch { closeFailed = true; }
+  }
+  if (closeFailed) return { errors: [], failed: true };
+  try {
     let offset = 0;
-    if (start > 0 && previous[0] !== 0x0a) {
+    if (start > 0 && previousByte !== 0x0a) {
       const newline = buffer.indexOf(0x0a);
       if (newline < 0) return { errors: [], failed: false };
       offset = newline + 1;
@@ -502,8 +596,7 @@ function readRecentErrorFile(filePath: string, from: string, until: string): { e
       } catch { corrupt = true; }
     }
     return { errors, failed: corrupt, activity };
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") return { errors: [], failed: false };
+  } catch {
     return { errors: [], failed: true };
   }
 }

@@ -68,7 +68,7 @@ test("a crashed Client cannot hand off while its worker is still alive after clo
   process.kill(workerPid);
   workerPid = undefined;
   await runtime.drain(1_000, { force: true });
-  const lines = (await fs.readFile(path.join(dataDir, "logs", "desktop-runtime-errors.jsonl"), "utf8")).trim().split("\n");
+  const lines = (await fs.readFile(path.join(dataDir, "logs", "desktop-errors.jsonl"), "utf8")).trim().split("\n");
   const checks = lines.map(line => JSON.parse(line)).filter(record => record.event === "desktop_client_exit_tree");
   assert.deepEqual(checks.map(record => record.phase), ["checking", "failed", "checking", "confirmed"]);
   assert.ok(checks.every(record => record.level === "debug" && record.requestId === runtime.snapshot().requestId));

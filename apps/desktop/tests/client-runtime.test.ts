@@ -191,7 +191,7 @@ test("runtime rejects signed Node or ABI incompatibility before spawning and log
     await assert.rejects(runtime.start(), /CLIENT_RUNTIME_INCOMPATIBLE/u);
     assert.equal(runtime.snapshot().status, "failed");
   }
-  const records = (await fs.readFile(path.join(dataDir, "logs", "desktop-runtime-errors.jsonl"), "utf8")).trim().split("\n").map(line => JSON.parse(line));
+  const records = (await fs.readFile(path.join(dataDir, "logs", "desktop-errors.jsonl"), "utf8")).trim().split("\n").map(line => JSON.parse(line));
   assert.equal(records.length, 4);
   assert.ok(records.every(record => record.requestId && record.rootCause.includes("CLIENT_RUNTIME_INCOMPATIBLE")));
   await fs.writeFile(path.join(root, "client", "desktop-runtime.json"), JSON.stringify(marker), "utf8");
@@ -314,7 +314,7 @@ test("local request timeout, shutdown and child exit fail explicitly without mar
   child.emit("exit", 0, null);
   await rejected;
   await draining;
-  const records = (await fs.readFile(path.join(dataDir, "logs", "desktop-runtime-errors.jsonl"), "utf8")).trim().split("\n").map((line) => JSON.parse(line));
+  const records = (await fs.readFile(path.join(dataDir, "logs", "desktop-errors.jsonl"), "utf8")).trim().split("\n").map((line) => JSON.parse(line));
   assert.equal(records.length, 2);
   assert.ok(records.every((record) => record.requestId && record.method === "workspaces.list"));
 });
@@ -331,7 +331,7 @@ test("DEBUG links a timed-out send to the original IPC dispatch without logging 
     health: { protocolVersion: 1, clientVersion: "1.0.0", dbSchemaVersion: 88, database: "ready" } });
   await assert.rejects(runtime.request({ method: "threads.sendMessage",
     body: { workspaceId: "workspace", threadId: "thread", text: "PRIVATE_BODY" } }, 5), /DESKTOP_API_TIMEOUT/u);
-  const content = await fs.readFile(path.join(dataDir, "logs", "desktop-runtime-errors.jsonl"), "utf8");
+  const content = await fs.readFile(path.join(dataDir, "logs", "desktop-errors.jsonl"), "utf8");
   const [dispatched, failure] = content.trim().split("\n").map(line => JSON.parse(line));
   assert.equal(dispatched.level, "debug");
   assert.equal(dispatched.parentRequestId, parentRequestId);
@@ -361,7 +361,7 @@ test("会话刷新编号关联壳请求和 Client 请求，业务输入保持原
   await pending;
   child.emit("exit", 0, null);
   assert.deepEqual(request.request, { method: "threads.list", body });
-  const content = await fs.readFile(path.join(dataDir, "logs", "desktop-runtime-errors.jsonl"), "utf8");
+  const content = await fs.readFile(path.join(dataDir, "logs", "desktop-errors.jsonl"), "utf8");
   const rows = content.trim().split("\n").map(line => JSON.parse(line));
   assert.deepEqual(rows.map(row => [row.event, row.refreshRequestId, row.requestId]), [
     ["desktop_api_dispatch", refreshRequestId, request.id], ["desktop_api_refresh_response", refreshRequestId, request.id],
@@ -817,7 +817,7 @@ test("rejects missing or incompatible health without allowing a later receipt to
     await assert.rejects(() => waiting, { code });
     child.emit("message", { t: "desktop.ready", requestId, health });
     assert.equal(runtime.snapshot().status, "failed");
-    const log = JSON.parse((await fs.readFile(path.join(dataDir, "logs", "desktop-runtime-errors.jsonl"), "utf8")).trim());
+    const log = JSON.parse((await fs.readFile(path.join(dataDir, "logs", "desktop-errors.jsonl"), "utf8")).trim());
     assert.equal(log.requestId, requestId);
     assert.equal(log.releaseId, "new-release");
     assert.match(log.errorCode, /CLIENT_HEALTH_/);
@@ -832,7 +832,7 @@ test("records a structured log when Client emits an error", async () => {
     const runtime = createClientRuntime({ entry: "client/index.js", dataDir, spawn: () => child });
     await runtime.start();
     child.emit("error", new Error("spawn failed"));
-    const log = await fs.readFile(path.join(dataDir, "logs", "desktop-runtime-errors.jsonl"), "utf8");
+    const log = await fs.readFile(path.join(dataDir, "logs", "desktop-errors.jsonl"), "utf8");
     assert.match(log, /CLIENT_PROCESS_ERROR/);
     assert.match(log, /spawn failed/);
     assert.match(log, /requestId/);
@@ -925,7 +925,7 @@ test("invalid committed event or listener failure is logged and leaves runtime e
     child.emit("message", { t: "desktop.ready", requestId, health: { protocolVersion: 1, clientVersion: "1.0.0", dbSchemaVersion: 88, database: "ready" } });
     child.emit("message", { t: "desktop.event", requestId, event: input });
     assert.equal(runtime.snapshot().status, "failed");
-    const records = (await fs.readFile(path.join(dataDir, "logs", "desktop-runtime-errors.jsonl"), "utf8")).trim().split("\n").map((line) => JSON.parse(line));
+    const records = (await fs.readFile(path.join(dataDir, "logs", "desktop-errors.jsonl"), "utf8")).trim().split("\n").map((line) => JSON.parse(line));
     assert.equal(records.at(-1).requestId, requestId);
     assert.equal(records.at(-1).errorCode, "DESKTOP_EVENT_FAILED");
     child.emit("exit", 0, null);
@@ -939,7 +939,7 @@ test("invalid committed event or listener failure is logged and leaves runtime e
   child.emit("message", { t: "desktop.ready", requestId: runtime.snapshot().requestId, health: { protocolVersion: 1, clientVersion: "1.0.0", dbSchemaVersion: 88, database: "ready" } });
   child.emit("message", { t: "desktop.event", requestId: runtime.snapshot().requestId, event: committedEvent() });
   assert.equal(runtime.snapshot().status, "failed");
-  assert.match(await fs.readFile(path.join(dataDir, "logs", "desktop-runtime-errors.jsonl"), "utf8"), /consumer failed/);
+  assert.match(await fs.readFile(path.join(dataDir, "logs", "desktop-errors.jsonl"), "utf8"), /consumer failed/);
   child.emit("exit", 0, null);
 });
 

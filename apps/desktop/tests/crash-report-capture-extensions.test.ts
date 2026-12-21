@@ -48,6 +48,50 @@ test("capture records renderer unresponsive and web errors with redacted frames"
   for (const item of pending) assertDesktopCrashReport(item);
 });
 
+test("capture adds environment and client runtime snapshot to live reports", async t => {
+  const directory = await tempDir(t);
+  fs.writeFileSync(path.join(directory, "device-identity.json"), JSON.stringify({ deviceId }));
+  const now = Date.parse("2026-01-01T00:00:00.000Z");
+  const capture = createDesktopCrashCapture({ dataDir: directory, app: new EventEmitter() as never, shellVersion: "1.0.0", now: () => now,
+    readClientRuntime: () => ({ status: "ready", pid: 4242, requestId: "client-request-1",
+      health: { protocolVersion: 1, clientVersion: "1.2.3", dbSchemaVersion: 92, database: "ready" } }) });
+  t.after(() => capture.dispose());
+  capture.initialize();
+  const report = capture.reportRendererUnresponsive("request-1");
+  assert.ok(report);
+  assertDesktopCrashReport(report);
+  assert.ok(report.environment);
+  assert.equal(report.environment.osRelease, os.release());
+  assert.equal(report.environment.nodeVersion, process.versions.node);
+  assert.ok((report.environment.totalMemoryBytes ?? 0) > 0);
+  assert.ok((report.environment.cpuCount ?? 0) > 0);
+  assert.deepEqual(report.diagnostics?.clientRuntime, {
+    status: "ready", pid: 4242, requestId: "client-request-1", ready: true, clientVersion: "1.2.3", dbSchemaVersion: 92,
+  });
+  assert.doesNotMatch(JSON.stringify(report), /PRIVATE_HOST|C:\\\\Users/u);
+});
+
+test("capture reads recent errors from rotated desktop logs", async t => {
+  const directory = await tempDir(t);
+  fs.mkdirSync(path.join(directory, "logs"), { recursive: true });
+  fs.writeFileSync(path.join(directory, "device-identity.json"), JSON.stringify({ deviceId }));
+  fs.writeFileSync(path.join(directory, "logs", "desktop-errors.jsonl.1"), `${JSON.stringify({
+    at: "2026-01-01T00:00:01.000Z", errorCode: "DESKTOP_ROTATED_FAILURE", requestId: "request-rotated",
+    channel: "runtime", method: "workspaces.list",
+  })}\n`);
+  let now = Date.parse("2026-01-01T00:00:00.000Z");
+  const app = new EventEmitter(), capture = createDesktopCrashCapture({ dataDir: directory, app: app as never, shellVersion: "1.0.0", now: () => now });
+  t.after(() => capture.dispose());
+  capture.initialize();
+  now += 2_000;
+  app.emit("render-process-gone", {}, {}, { reason: "crashed", exitCode: 5 });
+  const [report] = capture.journal.pending(deviceId);
+  assert.deepEqual(report?.recentErrors, [{
+    at: "2026-01-01T00:00:01.000Z", errorCode: "DESKTOP_ROTATED_FAILURE",
+    requestId: "request-rotated", channel: "runtime", method: "workspaces.list",
+  }]);
+});
+
 test("client exit attaches the matching fatal summary and redacts local paths", async t => {
   const directory = await tempDir(t);
   fs.mkdirSync(path.join(directory, "logs"), { recursive: true });

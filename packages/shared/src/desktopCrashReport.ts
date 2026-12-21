@@ -4,13 +4,14 @@ import {
   DESKTOP_CRASH_STACK_MAX_LENGTH, DESKTOP_CRASH_TIMELINE_LIMIT, DESKTOP_CRASH_TIMELINE_STAGES,
   type DesktopCrashCleanMarker, type DesktopCrashEvent, type DesktopCrashProcessType, type DesktopCrashReason,
   type DesktopCrashRecentError, type DesktopCrashReport, type DesktopCrashReportAck, type DesktopCrashSessionMarker,
-  type DesktopCrashVersions, type DesktopCrashDiagnostics, type DesktopCrashHeartbeat,
+  type DesktopCrashVersions, type DesktopCrashDiagnostics, type DesktopCrashHeartbeat, type DesktopCrashEnvironment,
+  type DesktopCrashClientRuntime,
 } from "./types/desktopCrashReport.js";
 
 export type {
   DesktopCrashCleanMarker, DesktopCrashEvent, DesktopCrashProcessType, DesktopCrashReason, DesktopCrashRecentError,
   DesktopCrashReport, DesktopCrashReportAck, DesktopCrashSessionMarker, DesktopCrashVersions, DesktopCrashDiagnostics,
-  DesktopCrashHeartbeat, DesktopCrashTimelineEntry, DesktopCrashWebError,
+  DesktopCrashHeartbeat, DesktopCrashTimelineEntry, DesktopCrashWebError, DesktopCrashEnvironment, DesktopCrashClientRuntime,
 } from "./types/desktopCrashReport.js";
 export { DESKTOP_CRASH_STACK_MAX_FRAMES, DESKTOP_CRASH_STACK_MAX_LENGTH, DESKTOP_CRASH_TIMELINE_LIMIT };
 
@@ -25,7 +26,11 @@ const VERSION = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,255}$/;
 const REPORT_KEYS = ["schemaVersion", "kind", "reportId", "deviceId", "sessionId", "sessionStartedAt", "event", "processType",
   "reason", "exitCode", "occurredAt", "detectedAt", "phase", "errorCode", "requestId", "causeCodes", "recentErrors", "versions",
   "platform", "arch", "payloadSha256"];
-const OPTIONAL_REPORT_KEYS = ["stack", "lastActivity", "diagnostics"] as const;
+const OPTIONAL_REPORT_KEYS = ["stack", "lastActivity", "environment", "diagnostics"] as const;
+const ENVIRONMENT_KEYS = ["osRelease", "electronVersion", "chromiumVersion", "nodeVersion",
+  "totalMemoryBytes", "freeMemoryBytes", "cpuCount"] as const;
+const CLIENT_RUNTIME_KEYS = ["status", "pid", "requestId", "ready", "clientVersion", "dbSchemaVersion"] as const;
+const RUNTIME_STATUSES = new Set(["starting", "running", "ready", "draining", "stopped", "failed"]);
 const VERSION_KEYS = ["shellVersion", "webVersion", "clientVersion", "releaseId", "shellId"];
 const RECENT_ERROR_KEYS = ["at", "errorCode", "requestId", "channel", "method"];
 const OPTIONAL_RECENT_ERROR_KEYS = ["causeCode", "phase"] as const;
@@ -62,6 +67,7 @@ export function assertDesktopCrashReport(value: unknown): asserts value is Deskt
   if (record.errorCode !== null && (typeof record.errorCode !== "string" || !ERROR_CODE.test(record.errorCode))) throw new Error("invalid error code");
   if (record.requestId !== null && (typeof record.requestId !== "string" || !REQUEST_ID.test(record.requestId))) throw new Error("invalid request id");
   if (record.stack !== undefined) assertStack(record.stack);
+  if (Object.hasOwn(record, "environment")) assertEnvironment(record.environment);
   assertCodeList(record.causeCodes);
   assertRecentErrors(record.recentErrors);
   if (Object.hasOwn(record, "diagnostics")) assertDiagnostics(record);
@@ -141,9 +147,10 @@ function assertEventShape(event: DesktopCrashEvent, processType: DesktopCrashPro
 function assertDiagnostics(record: DesktopCrashReport): void {
   const facts = record.diagnostics;
   if (!facts || typeof facts !== "object" || Array.isArray(facts)) throw new Error("invalid crash diagnostics");
-  const keys = ["lastAliveAt", "shellPeakRssBytes", "timeline", "clientExit", "clientRecovery", "webError"];
+  const keys = ["lastAliveAt", "shellPeakRssBytes", "timeline", "clientExit", "clientRecovery", "webError", "clientRuntime"];
   assertExactKeys(facts, keys.filter(key => Object.hasOwn(facts, key)));
   assertObservations(facts, record.sessionStartedAt, record.detectedAt);
+  if (Object.hasOwn(facts, "clientRuntime")) assertClientRuntime(facts.clientRuntime);
   if (Object.hasOwn(facts, "clientExit")) {
     const exit = facts.clientExit;
     if (record.event !== "client_process_exit" || !exit || typeof exit !== "object" || Array.isArray(exit)) throw new Error("invalid client exit evidence");
@@ -168,6 +175,34 @@ function assertDiagnostics(record: DesktopCrashReport): void {
     assertUuid(recovery.exitReportId, "exitReportId");
     if (!["ready", "failed", "cancelled"].includes(recovery.outcome) || !isNonnegativeInteger(recovery.attempt)
       || record.requestId === null || recovery.exitReportId === record.reportId) throw new Error("invalid client recovery evidence");
+  }
+}
+
+/** 运行环境只接受 nullable 版本号、非负整数容量与计数。 */
+function assertEnvironment(value: unknown): void {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("invalid crash environment");
+  assertExactKeys(value, ENVIRONMENT_KEYS);
+  const env = value as Record<string, unknown>;
+  for (const key of ["osRelease", "electronVersion", "chromiumVersion", "nodeVersion"] as const) {
+    assertOptional(env[key] as string | null, VERSION, `invalid environment ${key}`);
+  }
+  for (const key of ["totalMemoryBytes", "freeMemoryBytes", "cpuCount"] as const) {
+    if (env[key] !== null && !isNonnegativeInteger(env[key])) throw new Error(`invalid environment ${key}`);
+  }
+}
+
+/** Client 运行时快照只接受固定状态、进程号与就绪健康字段。 */
+function assertClientRuntime(value: unknown): void {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("invalid client runtime evidence");
+  assertExactKeys(value, CLIENT_RUNTIME_KEYS);
+  const runtime = value as Record<string, unknown>;
+  if (typeof runtime.status !== "string" || !RUNTIME_STATUSES.has(runtime.status)
+    || (runtime.pid !== null && (!isNonnegativeInteger(runtime.pid) || runtime.pid === 0))
+    || (runtime.requestId !== null && (typeof runtime.requestId !== "string" || !REQUEST_ID.test(runtime.requestId)))
+    || typeof runtime.ready !== "boolean"
+    || (runtime.clientVersion !== null && (typeof runtime.clientVersion !== "string" || !VERSION.test(runtime.clientVersion)))
+    || (runtime.dbSchemaVersion !== null && !isNonnegativeInteger(runtime.dbSchemaVersion))) {
+    throw new Error("invalid client runtime evidence");
   }
 }
 

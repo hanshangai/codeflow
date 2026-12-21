@@ -556,8 +556,9 @@ async function scenario(paths, requestId, mode) {
       const entry = report.clientErrors[0]; assert.equal(entry.code, "SCHEDULED_TASK_INTERRUPTED_FOR_UPDATE");
       assert.equal(entry.runId, report.runs[0].id); assert.equal(entry.requestId, report.runs[0].id); assert.equal(entry.taskId, report.task.id);
     } else assert.deepEqual(report.clientErrors, [], prefix + "_UNEXPECTED_CLIENT_ERRORS");
-    report.desktopErrors = await jsonLines(path.join(root, "runtime/logs/desktop-errors.jsonl"));
-    report.runtimeErrors = await jsonLines(path.join(root, "runtime/logs/desktop-runtime-errors.jsonl"));
+    const desktopRows = await jsonLines(path.join(root, "runtime/logs/desktop-errors.jsonl"));
+    report.desktopErrors = desktopRows.filter(row => row.source !== "client-runtime");
+    report.runtimeErrors = desktopRows.filter(row => row.source === "client-runtime");
     if (mode === "rollback") {
       assert.equal(report.desktopErrors.length, 1); assert.match(report.desktopErrors[0].rootCause, /CLIENT_HEALTH_VERSION_MISMATCH/u);
       assert.equal(report.desktopErrors[0].requestId, report.localFailures[0].requestId); assert.ok(report.desktopErrors[0].deviceId);

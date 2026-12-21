@@ -442,14 +442,15 @@ export async function run(args) {
       const original = logsBefore[name] ?? Buffer.alloc(0); assert.deepEqual(bytes.subarray(0, original.length), original, `${prefix}LOG_REWRITTEN: ${name}`);
       const appended = bytes.subarray(original.length); if (appended.length) { added[name] = appended.toString("utf8"); await fs.writeFile(path.join(evidenceDir, name), appended); }
     }
-    const shellErrors = added["desktop-errors.jsonl"].trim().split(/\r?\n/u).map(line => JSON.parse(line));
+    const desktopRows = added["desktop-errors.jsonl"].trim().split(/\r?\n/u).map(line => JSON.parse(line));
+    const shellErrors = desktopRows.filter(row => row.source !== "client-runtime");
     assert.equal(shellErrors.length, 1); assert.ok(shellErrors[0].requestId); assert.ok(shellErrors[0].errorCode); assert.equal(shellErrors[0].rootCause, dialog.message.split("\n")[0]);
     if (observation.children.length) {
       const clientText = Object.entries(added).filter(([name]) => name.endsWith(".log")).map(([, content]) => content).join("\n");
       const clientRows = clientText.trim().split(/\r?\n/u).filter(Boolean).map(line => JSON.parse(line));
       const fatal = clientRows.find(row => row.errorCode === "CLIENT_STARTUP_FATAL"); assert.ok(fatal, prefix + "CLIENT_FATAL_LOG_MISSING");
       assert.ok(fatal.requestId); assert.ok(JSON.stringify(fatal).includes(fault.cause), `${prefix}CAUSE_MISSING: ${fault.cause}`);
-      const runtimeErrors = added["desktop-runtime-errors.jsonl"].trim().split(/\r?\n/u).map(line => JSON.parse(line));
+      const runtimeErrors = desktopRows.filter(row => row.source === "client-runtime");
       assert.ok(runtimeErrors.some(row => row.requestId === fatal.requestId && row.pid === observation.children[0].pid && row.errorCode === "CLIENT_EXIT_1"));
       item.clientFailure = fatal;
     }

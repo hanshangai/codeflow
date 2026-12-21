@@ -96,7 +96,8 @@ const FORCE_STOP_TIMEOUT_MS = 5_000;
 export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
   const startup = snapshotDesktopStartupMode(deps.startup);
   const dataDir = path.resolve(deps.dataDir);
-  const errorLogPath = path.join(dataDir, "logs", "desktop-runtime-errors.jsonl");
+  // 与壳诊断共用一份桌面日志，避免运行时错误分散在第二个轮转文件。
+  const errorLogPath = path.join(dataDir, "logs", "desktop-errors.jsonl");
   const stderrLogPath = path.join(dataDir, "logs", "client-stderr.log");
   const spawnClient = deps.spawn ?? defaultSpawn;
   let child: ClientChild | null = null;
@@ -488,7 +489,7 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
         /** 进程树诊断失败独立报告，退出确认由实际查询结果裁定。 */
         const trace = (phase: "checking" | "confirmed" | "failed", failureCode?: string, retryable?: boolean): void => {
           try {
-            appendDesktopDiagnosticRecord(errorLogPath, "debug", { at: new Date().toISOString(),
+            appendDesktopDiagnosticRecord(errorLogPath, "debug", { at: new Date().toISOString(), source: "client-runtime",
               event: "desktop_client_exit_tree", phase, requestId: state.requestId, releaseId: state.releaseId,
               pid, shellPid: process.pid, platform: process.platform, timeoutMs: FORCE_STOP_TIMEOUT_MS,
               elapsedMs: Math.round(performance.now() - startedAt), failureCode, retryable });
@@ -555,7 +556,7 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
       let ipcSendConfirmed = false;
       let ipcBackpressure: boolean | null = null;
       try {
-        appendDesktopDiagnosticRecord(errorLogPath, "debug", { at: new Date().toISOString(),
+        appendDesktopDiagnosticRecord(errorLogPath, "debug", { at: new Date().toISOString(), source: "client-runtime",
           event: "desktop_api_dispatch", requestId: id, parentRequestId, pid: currentChild.pid ?? null,
           releaseId: state.releaseId, method: request.method, timeoutMs: timeoutMsUsed, refreshRequestId });
         const response = await new Promise<DesktopApiResponse>((resolve, reject) => {
@@ -600,7 +601,7 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
             finish(error instanceof Error ? error : new Error(String(error)));
           }
         });
-        if (refreshRequestId) appendDesktopDiagnosticRecord(errorLogPath, "debug", { at: new Date().toISOString(),
+        if (refreshRequestId) appendDesktopDiagnosticRecord(errorLogPath, "debug", { at: new Date().toISOString(), source: "client-runtime",
           event: "desktop_api_refresh_response", requestId: id, parentRequestId, refreshRequestId, method: request.method,
           elapsedMs: Math.round(performance.now() - startedAt), status: response.status });
         return response;
@@ -809,7 +810,7 @@ function recordRuntimeError(filePath: string, record: {
   terminalId?: string | null;
 }): void {
   try {
-    appendDesktopDiagnosticRecord(filePath, "error", { at: new Date().toISOString(), ...record }, { bypassLevel: true });
+    appendDesktopDiagnosticRecord(filePath, "error", { at: new Date().toISOString(), source: "client-runtime", ...record }, { bypassLevel: true });
   } catch (error) {
     throw new AggregateError([error], "CLIENT_RUNTIME_ERROR_LOG_FAILED");
   }

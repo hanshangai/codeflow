@@ -30,6 +30,27 @@ export type DesktopCrashVersions = {
   shellId: string | null;
 };
 
+/** 运行环境摘要；只保存版本号、容量与计数，不包含路径或用户名。 */
+export type DesktopCrashEnvironment = {
+  osRelease: string | null;
+  electronVersion: string | null;
+  chromiumVersion: string | null;
+  nodeVersion: string | null;
+  totalMemoryBytes: number | null;
+  freeMemoryBytes: number | null;
+  cpuCount: number | null;
+};
+
+/** 报告生成时的 Client 运行时快照，用于定位故障所处的启动、就绪或退出阶段。 */
+export type DesktopCrashClientRuntime = {
+  status: "starting" | "running" | "ready" | "draining" | "stopped" | "failed";
+  pid: number | null;
+  requestId: string | null;
+  ready: boolean;
+  clientVersion: string | null;
+  dbSchemaVersion: number | null;
+};
+
 /** 崩溃前最近的结构化错误摘要；不包含 message、stack 或任意扩展字段。 */
 export type DesktopCrashRecentError = {
   at: string;
@@ -77,6 +98,7 @@ export type DesktopCrashDiagnostics = Partial<DesktopCrashHeartbeat> & {
     wasReady: boolean; uptimeMs: number | null };
   clientRecovery?: { exitReportId: string; outcome: "ready" | "failed" | "cancelled"; attempt: number };
   webError?: DesktopCrashWebError;
+  clientRuntime?: DesktopCrashClientRuntime;
 };
 
 /** 单条崩溃报告；payloadSha256 覆盖除自身外的全部脱敏字段。 */
@@ -100,6 +122,8 @@ export type DesktopCrashReport = {
   recentErrors: DesktopCrashRecentError[];
   /** 最近一次已记录的生命周期阶段及时间。 */
   lastActivity?: { at: string; stage: string };
+  /** 报告采集时的运行环境；旧报告可省略。 */
+  environment?: DesktopCrashEnvironment;
   diagnostics?: DesktopCrashDiagnostics;
   versions: DesktopCrashVersions;
   platform: "win32" | "darwin" | null;

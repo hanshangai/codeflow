@@ -96,16 +96,15 @@ function rotateIfNeeded(filePath: string, incomingBytes: number): RotationFailur
   return null;
 }
 
-/** 轮转失败不阻断原错误写入，但必须在另一份诊断日志与 stderr 留下结构化失败事实。 */
+/** 轮转失败不阻断原错误写入，在当前诊断日志（不可写时退回 stderr）留下结构化失败事实。 */
 function recordRotationFailure(filePath: string, failure: RotationFailure): void {
   const record = {
     at: new Date().toISOString(), level: "error", errorCode: "DESKTOP_DIAGNOSTIC_LOG_ROTATE_FAILED",
     requestId: null, channel: "desktop-log", method: null, phase: failure.step, rootCause: failure.errorCode,
     sourceFile: path.basename(filePath),
   };
-  const fallback = path.basename(filePath) === "desktop-runtime-errors.jsonl" ? "desktop-errors.jsonl" : "desktop-runtime-errors.jsonl";
   try {
-    fs.appendFileSync(path.join(path.dirname(filePath), fallback), `${JSON.stringify(record)}\n`, { encoding: "utf8", mode: 0o600 });
+    fs.appendFileSync(filePath, `${JSON.stringify(record)}\n`, { encoding: "utf8", mode: 0o600 });
   } catch (error) {
     try { process.stderr.write(`${JSON.stringify({ ...record, code: "DESKTOP_DIAGNOSTIC_LOG_ROTATE_TELEMETRY_FAILED",
       causeCode: errorCodeOf((error as NodeJS.ErrnoException | null)?.code) })}\n`); }
