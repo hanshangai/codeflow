@@ -7,6 +7,8 @@ import { roleAvatarColor, roleAvatarInitial, roleAvatarShortName } from "@/share
 type Props = {
   roleId: string;
   name: string;
+  /** 角色显式简称或已解析简称；为空时回退内置角色映射。 */
+  shortName?: string | null;
   /** 角色卡通头像（本地 SVG 路径）；为空时回退角色名首字。 */
   avatar?: string;
   status?: NodeExecutionStatus;
@@ -53,8 +55,10 @@ const toneClass = computed(() => (props.stalled ? "stalled" : tone.value));
 
 const initial = computed(() => roleAvatarInitial(props.roleId, props.name));
 
-/** 优先显示指定标题，否则使用内置角色短名。 */
-const shortName = computed(() => props.caption ?? roleAvatarShortName(props.name, props.roleId));
+/** 优先显示指定标题，其次显式简称，否则回退内置角色短名。 */
+const captionText = computed(() => String(props.caption ?? "").trim()
+  || String(props.shortName ?? "").trim()
+  || roleAvatarShortName(props.name, props.roleId));
 
 /** 悬停提示优先使用显式 tooltip，否则拼出角色名称与状态。 */
 const tooltipText = computed(() => props.tooltip ?? `${props.name} · ${props.statusLabel}`);
@@ -80,7 +84,7 @@ const ariaLabel = computed(() => props.tooltip ?? `${props.name}：${props.statu
       <span v-if="tone === 'done'" class="sa-avatar__badge sa-avatar__badge--done" aria-hidden="true">✓</span>
       <span v-else-if="tone === 'failed'" class="sa-avatar__badge sa-avatar__badge--failed" aria-hidden="true">!</span>
     </button>
-    <span v-if="shortName" class="sa-avatar__name">{{ shortName }}</span>
+    <span v-if="captionText" class="sa-avatar__name">{{ captionText }}</span>
   </div>
 </template>
 

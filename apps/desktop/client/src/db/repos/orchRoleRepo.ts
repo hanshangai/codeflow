@@ -14,6 +14,7 @@ import {
 } from "@codeflowai/shared";
 import { OrchAssetDefinitionError, parseOrchAssetDefinition } from "./orchAssetDefinitionError.js";
 import type { SqliteDb } from "../sqliteTypes.js";
+import { stripLegacyRoleKnowledgeBindings } from "../../legacy-migration/legacyKnowledgeBindingFields.js";
 
 const EMPTY_INPUT = createDefaultRoleInputDefinition();
 const EMPTY_OUTPUT = createDefaultRoleOutputDefinition();
@@ -54,16 +55,26 @@ export class OrchRoleRepo {
       const existing = input.id ? this.get(input.id) : null;
       const id = input.id || (crypto.randomUUID() as RoleId);
       const createdAt = existing?.createdAt ?? now;
+      const sanitizedInput = stripLegacyRoleKnowledgeBindings(input);
 
-      const normalizedExecutionConfig = normalizeRoleExecutionConfig(input.executionConfig, input.executionConfig?.preferredEngine ?? "codex");
+      const normalizedExecutionConfig = normalizeRoleExecutionConfig(sanitizedInput.executionConfig, sanitizedInput.executionConfig?.preferredEngine ?? "codex");
       const normalizedInput = {
-        ...input,
         id,
-        builtinGroup: input.builtinGroup === undefined ? existing?.builtinGroup ?? null : input.builtinGroup,
-        kind: normalizeOrchAssetDefinitionKind(input.kind ?? existing?.kind),
-        inputDefinition: normalizeRoleInputDefinition(input.inputDefinition),
-        outputDefinition: normalizeRoleOutputDefinition(input.outputDefinition),
+        workspaceId: sanitizedInput.workspaceId,
+        name: sanitizedInput.name,
+        description: sanitizedInput.description,
+        systemPrompt: sanitizedInput.systemPrompt,
+        gateCriteria: sanitizedInput.gateCriteria,
+        builtinGroup: sanitizedInput.builtinGroup === undefined ? existing?.builtinGroup ?? null : sanitizedInput.builtinGroup,
+        kind: normalizeOrchAssetDefinitionKind(sanitizedInput.kind ?? existing?.kind),
+        inputDefinition: normalizeRoleInputDefinition(sanitizedInput.inputDefinition),
+        outputDefinition: normalizeRoleOutputDefinition(sanitizedInput.outputDefinition),
         executionConfig: normalizedExecutionConfig,
+        ...(sanitizedInput.responsibility !== undefined ? { responsibility: sanitizedInput.responsibility } : {}),
+        ...(sanitizedInput.shortName !== undefined ? { shortName: sanitizedInput.shortName } : {}),
+        ...(sanitizedInput.avatar !== undefined ? { avatar: sanitizedInput.avatar } : {}),
+        ...(sanitizedInput.defaultSkillIds !== undefined ? { defaultSkillIds: sanitizedInput.defaultSkillIds } : {}),
+        ...(sanitizedInput.toolRefs !== undefined ? { toolRefs: sanitizedInput.toolRefs } : {}),
       } satisfies Omit<RoleDefinition, "createdAt" | "updatedAt">;
 
       this.db
@@ -124,18 +135,28 @@ function assertCompleteRoleRow(row: { id: string; workspace_id: string; definiti
 
 /** 返回数据库主键及工作区；非法 JSON 以资产行身份失败。 */
 function rowToRole(row: any): RoleDefinition {
-  const full = parseOrchAssetDefinition<RoleDefinition | null>(row);
-  if (!full || typeof full !== "object") {
+  const parsed = parseOrchAssetDefinition<RoleDefinition | null>(row);
+  if (!parsed || typeof parsed !== "object") {
     throw new OrchAssetDefinitionError(row.workspace_id, row.id, "角色定义缺少 definition_json");
   }
+  const full = stripLegacyRoleKnowledgeBindings(parsed);
   return {
-    ...full,
     id: row.id as RoleId,
     workspaceId: row.workspace_id as WorkspaceId,
+    name: full.name,
+    description: full.description,
+    systemPrompt: full.systemPrompt,
+    gateCriteria: full.gateCriteria,
+    ...(full.builtinGroup !== undefined ? { builtinGroup: full.builtinGroup } : {}),
     kind: normalizeOrchAssetDefinitionKind(full.kind ?? row.kind),
     inputDefinition: normalizeRoleInputDefinition(full.inputDefinition ?? EMPTY_INPUT),
     outputDefinition: normalizeRoleOutputDefinition(full.outputDefinition ?? EMPTY_OUTPUT),
     executionConfig: normalizeRoleExecutionConfig(full.executionConfig ?? EMPTY_EXEC, full.executionConfig?.preferredEngine ?? "codex"),
+    ...(full.responsibility !== undefined ? { responsibility: full.responsibility } : {}),
+    ...(full.shortName !== undefined ? { shortName: full.shortName } : {}),
+    ...(full.avatar !== undefined ? { avatar: full.avatar } : {}),
+    ...(full.defaultSkillIds !== undefined ? { defaultSkillIds: full.defaultSkillIds } : {}),
+    ...(full.toolRefs !== undefined ? { toolRefs: full.toolRefs } : {}),
     createdAt: Number(row.created_at ?? full.createdAt ?? 0),
     updatedAt: Number(row.updated_at ?? full.updatedAt ?? 0),
   };

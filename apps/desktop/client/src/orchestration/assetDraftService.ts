@@ -68,8 +68,9 @@ import type {
   TurnId,
   WorkspaceId,
 } from "@codeflowai/shared";
-import { extractTurnErrorMetadata } from "@codeflowai/shared";
+import { extractTurnErrorMetadata, ROLE_SHORT_NAME_MAX_LENGTH } from "@codeflowai/shared";
 import { createTurnErrorEventInput } from "../errors/turnErrors.js";
+import { stripLegacyRoleKnowledgeBindings } from "../legacy-migration/legacyKnowledgeBindingFields.js";
 import {
   createDefaultRoleExecutionConfig,
   ROLE_AVATAR_CHOICES,
@@ -962,6 +963,8 @@ export class AssetDraftService {
       const targetAvatar = isRoleAvatarChoice(targetRole?.avatar) ? String(targetRole?.avatar).trim() : "";
       const savedRole = this.deps.db.orchRoles.upsert({
         ...payload.draft,
+        // 修订时草案未提供简称则沿用原值，避免 AI 优化意外清空用户简称。
+        shortName: payload.draft.shortName ?? targetRole?.shortName ?? null,
         // 修订优先沿用目标角色头像；新建才采用草案头像或分配未使用头像。
         avatar: targetAvatar || requestedAvatar || ROLE_AVATAR_CHOICES.find(choice => !usedAvatars.has(choice)) || null,
         id: payload.targetAssetId ?? ("" as RoleId),
@@ -2654,7 +2657,7 @@ function buildRoleDraftDeveloperMessage(
     "硬约束：",
     `1. 当您准备好最终角色草案时，必须调用工具 ${ROLE_DRAFT_SUBMIT_TOOL_ID} 提交结果；不要把角色草案放在 assistant 文本里。`,
     "2. 如果信息不足，可以先请求用户补充；拿到补充信息后继续完成当前任务。",
-    "3. draft 只能包含：name,description,responsibility,avatar,systemPrompt,inputDefinition,outputDefinition,gateCriteria,executionConfig,toolRefs,kind。",
+    "3. draft 只能包含：name,shortName,description,responsibility,avatar,systemPrompt,inputDefinition,outputDefinition,gateCriteria,executionConfig,toolRefs,kind。",
     "4. draft 中不能包含 id/workspaceId/createdAt/updatedAt；draft.kind 必须是 custom。",
     "5. inputDefinition / outputDefinition 必须使用统一新模型，不能输出 inputSchema/outputSchema/inputContracts/outputContracts。",
     "6. toolRefs 只能引用上下文里真实存在的 ID；没有真实 ID 时必须留空，禁止沿用历史 ID 或编造 ID。",
@@ -3482,8 +3485,10 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 
 function normalizeRoleDraftDefinition(raw: any, options?: { defaultLatestModel?: boolean }) {
   if (!raw || typeof raw !== "object") throw serviceError(502, "STRUCTURED_PARSE_FAILED", "角色草案缺少 draft 对象");
+  raw = stripLegacyRoleKnowledgeBindings(raw);
   assertNoExtraKeys(raw, new Set([
     "name",
+    "shortName",
     "description",
     "responsibility",
     "avatar",
@@ -3500,6 +3505,7 @@ function normalizeRoleDraftDefinition(raw: any, options?: { defaultLatestModel?:
     name: String(raw.name ?? "").trim(),
     description: String(raw.description ?? "").trim(),
     responsibility: nullableString(raw.responsibility),
+    shortName: normalizeRoleShortName(raw.shortName),
     avatar: isRoleAvatarChoice(raw.avatar) ? String(raw.avatar).trim() : null,
     systemPrompt: String(raw.systemPrompt ?? "").trim(),
     inputDefinition: sanitizeDraftInputDefinition(normalizeRoleInputDefinition(raw.inputDefinition)),
@@ -3511,6 +3517,11 @@ function normalizeRoleDraftDefinition(raw: any, options?: { defaultLatestModel?:
     toolRefs: normalizeToolRefs(raw.toolRefs),
     kind: "custom" as const,
   };
+}
+
+/** 角色简称只保留去空白后的有界短文本，空值写回 null。 */
+function normalizeRoleShortName(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value.trim().slice(0, ROLE_SHORT_NAME_MAX_LENGTH) : null;
 }
 
 function normalizeGateCriteria(raw: any): GateCriterion[] {
@@ -3750,6 +3761,7 @@ function buildRoleDraftComparison(
   const sections: RoleDraftDiffSection[] = [
     makeDiffSection("basic", "基本", [
       diffPrimitive("draft.name", "角色名称", baseRole?.name ?? null, after.name, "text"),
+      diffPrimitive("draft.shortName", "简称", baseRole?.shortName ?? null, after.shortName ?? null, "text"),
       diffPrimitive("draft.description", "描述", baseRole?.description ?? null, after.description, "text"),
       diffPrimitive("draft.responsibility", "职责", baseRole?.responsibility ?? null, after.responsibility ?? null, "long-text"),
       diffPrimitive("draft.systemPrompt", "系统提示词", baseRole?.systemPrompt ?? null, after.systemPrompt, "long-text"),
@@ -4372,6 +4384,7 @@ function stripRuntimeRoleFields(role: RoleDefinition): Omit<RoleDefinition, "cre
     name: role.name,
     description: role.description,
     responsibility: role.responsibility ?? null,
+    shortName: role.shortName ?? null,
     avatar: role.avatar ?? null,
     systemPrompt: role.systemPrompt,
     inputDefinition: normalizeRoleInputDefinition(role.inputDefinition),
@@ -4506,6 +4519,7 @@ function sanitizeRoleDefinition(role: RoleDefinition): Record<string, unknown> {
     name: role.name,
     description: role.description,
     responsibility: role.responsibility ?? null,
+    shortName: role.shortName ?? null,
     avatar: role.avatar ?? null,
     systemPrompt: role.systemPrompt,
     inputDefinition: sanitizeDraftInputDefinition(role.inputDefinition),

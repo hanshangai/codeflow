@@ -1901,7 +1901,7 @@ function roleStatusPriority(status: NodeExecutionStatus): number {
 }
 
 /** 选中团队协作里绑定的角色，按节点顺序去重，并聚合当前任务视图里的真实状态。 */
-const superAgentRosterItems = computed<Array<{ roleId: string; name: string; avatar: string; status: NodeExecutionStatus; statusLabel: string; stalled: boolean }>>(() => {
+const superAgentRosterItems = computed<Array<{ roleId: string; name: string; shortName: string; avatar: string; status: NodeExecutionStatus; statusLabel: string; stalled: boolean }>>(() => {
   const workflow = superAgentSelectedWorkflow.value;
   if (!workflow) return [];
   // 最新已启动实例（含已结束）用于展示真实终态；未启动时回退团队协作定义。
@@ -1926,10 +1926,11 @@ const superAgentRosterItems = computed<Array<{ roleId: string; name: string; ava
     if (stage) list.push(stage);
     roleNodes.set(roleId, list);
   }
-  const items: Array<{ roleId: string; name: string; avatar: string; status: NodeExecutionStatus; statusLabel: string; stalled: boolean }> = [];
+  const items: Array<{ roleId: string; name: string; shortName: string; avatar: string; status: NodeExecutionStatus; statusLabel: string; stalled: boolean }> = [];
   for (const [roleId, stages] of roleNodes) {
     const option = roleOptions.value.find((entry) => entry.value === roleId);
     const name = option?.label ?? roleId;
+    const shortName = option?.shortName ?? "";
     const avatar = option?.avatar ?? resolveRoleAvatar({ id: roleId });
     const chosen = stages.reduce<{ status: NodeExecutionStatus; activeMs: number } | null>(
       (best, current) => (!best || roleStatusPriority(current.status) > roleStatusPriority(best.status) ? current : best),
@@ -1941,6 +1942,7 @@ const superAgentRosterItems = computed<Array<{ roleId: string; name: string; ava
     items.push({
       roleId,
       name,
+      shortName,
       avatar,
       status,
       statusLabel: stalled ? "疑似停滞" : chosen ? summaryNodeStatusLabel(status) : "待启动",
@@ -4293,7 +4295,18 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
         <SuperAgentRoster :items="superAgentRosterItems" @select="openSuperAgentRole" @open-run="openSuperAgentRun" />
       </div>
       <div class="composer__toolbar">
-        <input ref="localFileInputEl" type="file" :accept="fileAccept" multiple style="display: none" @change="onFileChange" />
+        <input
+          ref="localFileInputEl"
+          type="file"
+          :accept="fileAccept"
+          multiple
+          class="composer__file-input"
+          :disabled="composerWriteBlocked"
+          :role="props.surface === 'h5' ? 'button' : undefined"
+          :aria-label="props.surface === 'h5' ? '添加附件' : undefined"
+          :data-analytics-event="props.surface === 'h5' ? 'chat_composer_handle_open_file_picker' : undefined"
+          @change="onFileChange"
+        />
         <div
           ref="toolbarScrollEl"
           class="composer__toolbar-primary"
@@ -4311,9 +4324,11 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
             :shape="props.surface === 'h5' ? 'circle' : 'default'"
             :disabled="composerWriteBlocked"
             aria-label="添加附件"
+            :aria-hidden="props.surface === 'h5' ? 'true' : undefined"
+            :tabindex="props.surface === 'h5' ? -1 : undefined"
             :title="`添加图片、文本、Word、Excel、PPT 或 PDF（${attachmentSourceLimitHint}）`"
             @click="handleOpenFilePicker"
-           data-analytics-event="chat_composer_handle_open_file_picker">
+            :data-analytics-event="props.surface === 'h5' ? undefined : 'chat_composer_handle_open_file_picker'">
             <PaperClipOutlined v-if="props.surface === 'h5'" />
             <template v-else>+ 附件</template>
           </a-button>
@@ -4997,6 +5012,27 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
   justify-content: center;
   padding: 0;
   border: 0;
+  position: relative;
+}
+
+.composer__file-input {
+  display: none;
+}
+
+/* H5 将原生文件输入覆盖在附件按钮上直接接收点击，避免 iOS 编程触发 display:none 输入时文件来源菜单定位异常。 */
+.composer--h5 .composer__file-input {
+  display: block;
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  cursor: pointer;
+  font-size: 0;
 }
 
 .composer--h5 .composer__toolbar-primary {

@@ -61,7 +61,24 @@ test("会话角色目录只保留可用角色并保留检索字段", async () =>
 
   const options = await loadComposerRoleOptions(ctx, "workspace-a", loader);
 
-  assert.deepEqual(options, [{ label: "可用 Agent", value: "role-visible", title: "用于测试", avatar: resolveRoleAvatar({ id: "role-visible" }) }]);
+  assert.deepEqual(options, [{ label: "可用 Agent", value: "role-visible", title: "用于测试", shortName: "", avatar: resolveRoleAvatar({ id: "role-visible" }) }]);
+});
+
+test("会话角色目录优先返回自定义简称并保留内置角色默认简称", async () => {
+  const loader: ComposerRoleListLoader = async () => ({
+    ok: true,
+    roles: [
+      roleFixture({ id: "role-custom", name: "CodeFlow 内容策划", shortName: " 内容策划 " }),
+      roleFixture({ id: "role-review", name: "评审专家" }),
+    ],
+  });
+
+  const options = await loadComposerRoleOptions(ctx, "workspace-a", loader);
+
+  assert.deepEqual(options.map(option => [option.value, option.shortName]), [
+    ["role-custom", "内容策划"],
+    ["role-review", "Review"],
+  ]);
 });
 
 test("会话角色目录读取失败必须向调用方返回 API 错误", async () => {
@@ -101,7 +118,7 @@ test("Web 会话角色目录通过执行用途 HTTP 列表选择 Client 角色",
   }, "workspace-a");
 
   assert.deepEqual(requests, ["/api/orch/roles?workspaceId=workspace-a&purpose=execution"]);
-  assert.deepEqual(options, [{ label: "本机 Agent", value: "client-role", title: "本机 Agent", avatar: resolveRoleAvatar({ id: "client-role" }) }]);
+  assert.deepEqual(options, [{ label: "本机 Agent", value: "client-role", title: "本机 Agent", shortName: "", avatar: resolveRoleAvatar({ id: "client-role" }) }]);
 });
 
 /** 执行真实 watcher，以可替换的在线快照和可控响应验证刷新边界。 */

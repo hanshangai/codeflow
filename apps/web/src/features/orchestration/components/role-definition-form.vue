@@ -13,6 +13,7 @@ import {
   normalizeRoleInputDefinition,
   normalizeRoleOutputDefinition,
   ROLE_AVATAR_CHOICES,
+  ROLE_SHORT_NAME_MAX_LENGTH,
   isRoleAvatarChoice,
   type EngineType,
   type RoleDefinition,
@@ -40,7 +41,7 @@ import { useConfigStore } from "../../../store/config";
 import { isDesktopWorkspace } from "../../../services/desktop";
 import { useEngineStore } from "../../../store/engine";
 import { useOrchestrationStore } from "../../../store/orchestration";
-import { roleAvatarShortName } from "../../../shared/roleAvatar";
+import { resolveRoleShortName } from "../../../shared/roleAvatar";
 import { useOrchAssetDirtyState } from "../composables/useOrchAssetDirtyState";
 
 defineOptions({ name: "RoleDefinitionForm" });
@@ -77,6 +78,7 @@ const form = ref<Omit<RoleDefinition, "createdAt" | "updatedAt">>({
   name: "",
   description: "",
   responsibility: "",
+  shortName: "",
   avatar: null,
   systemPrompt: "",
   inputDefinition: createDefaultRoleInputDefinition(),
@@ -90,8 +92,8 @@ const form = ref<Omit<RoleDefinition, "createdAt" | "updatedAt">>({
 });
 const { hasUnsavedChanges, isDirty, markCleanFromCurrentDraft } = useOrchAssetDirtyState(() => form.value);
 
-/** 资产页只读展示的角色简称，不写入角色定义；内置角色改名后随之消失。 */
-const roleShortName = computed(() => roleAvatarShortName(form.value.name));
+/** 角色名称旁展示当前简称：优先显式填写，其次沿用内置角色自动简称。 */
+const roleShortName = computed(() => resolveRoleShortName(form.value.shortName, form.value.name));
 
 const selectedExecutionEngine = ref<EngineType>("codex");
 const executionEngines: EngineType[] = ["codex", "claude"];
@@ -212,6 +214,7 @@ watch([() => props.roleId, () => props.sourceDefinition], ([roleId, sourceDefini
     name: role.name,
     description: role.description,
     responsibility: role.responsibility ?? "",
+    shortName: role.shortName ?? "",
     avatar: isRoleAvatarChoice(role.avatar) ? String(role.avatar).trim() : null,
     systemPrompt: role.systemPrompt,
     inputDefinition: { ...normalizeRoleInputDefinition(role.inputDefinition), requiredFields: cloneRoleFields(role.inputDefinition.requiredFields) },
@@ -299,6 +302,7 @@ function discardUnsavedChanges(): void {
     name: role.name,
     description: role.description,
     responsibility: role.responsibility ?? "",
+    shortName: role.shortName ?? "",
     avatar: isRoleAvatarChoice(role.avatar) ? String(role.avatar).trim() : null,
     systemPrompt: role.systemPrompt,
     inputDefinition: { ...normalizeRoleInputDefinition(role.inputDefinition), requiredFields: cloneRoleFields(role.inputDefinition.requiredFields) },
@@ -344,6 +348,7 @@ function buildRolePayload(): Omit<RoleDefinition, "createdAt" | "updatedAt"> {
     name: form.value.name.trim(),
     description: form.value.description.trim(),
     responsibility: form.value.responsibility?.trim() || "",
+    shortName: String(form.value.shortName ?? "").trim().slice(0, ROLE_SHORT_NAME_MAX_LENGTH) || null,
     avatar: isRoleAvatarChoice(form.value.avatar) ? String(form.value.avatar) : null,
     systemPrompt: form.value.systemPrompt.replace(/\r\n/g, "\n").trim(),
     inputDefinition: {
@@ -935,8 +940,13 @@ watch(
         <small class="role-form__field-help">默认按角色生成卡通头像，可在此改选；保存后用于工具栏与对话气泡。</small>
       </div>
       <label class="role-form__field">
-        <span>角色名称<small v-if="roleShortName" class="role-form__short-name">{{ roleShortName }}</small></span>
+        <span>角色名称</span>
         <input v-model="form.name" class="role-form__input" placeholder="例如：开发工程师 / 测试工程师 / 需求分析师" />
+      </label>
+      <label class="role-form__field">
+        <span>简称<small v-if="roleShortName" class="role-form__short-name">{{ roleShortName }}</small></span>
+        <input v-model="form.shortName" class="role-form__input" :maxlength="ROLE_SHORT_NAME_MAX_LENGTH" placeholder="显示在角色头像下方，例如：PM / Review / 内容策划" />
+        <small class="role-form__field-help">留空时内置角色仍显示默认简称，自定义角色仅显示头像。</small>
       </label>
       <div class="role-form__field">
         <label class="role-form__field-label" for="orch-role-description">描述</label>

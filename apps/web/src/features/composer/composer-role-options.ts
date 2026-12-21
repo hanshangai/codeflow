@@ -2,6 +2,7 @@ import { resolveRoleAvatar, type RoleDefinition, type WorkspaceId } from "@codef
 
 import { createApiResultError, type ApiRequestContext } from "../../api/request";
 import { listOrchRoles } from "../../api/orchestration";
+import { resolveRoleShortName } from "../../shared/roleAvatar";
 
 type RoleWithAvailability = RoleDefinition & {
   availability?: { available?: boolean; message?: string | null };
@@ -11,6 +12,8 @@ export type ComposerRoleOption = {
   label: string;
   value: string;
   title: string;
+  /** 角色头像下方简称：优先角色自定义简称，否则沿用内置角色映射。 */
+  shortName: string;
   /** 角色卡通头像（显式配置或按 roleId 生成的默认值）。 */
   avatar: string;
 };
@@ -32,6 +35,7 @@ export async function loadComposerRoleOptions(
       label: role.name || role.id,
       value: role.id,
       title: role.description || role.name || role.id,
+      shortName: resolveRoleShortName(role.shortName, role.name, role.id),
       avatar: resolveRoleAvatar(role),
     }));
 }

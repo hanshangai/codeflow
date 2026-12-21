@@ -59,6 +59,10 @@ test("H5 composer balances circular actions while keeping the input slightly tow
   assert.match(composerSource, /:type="props\.surface === 'h5' \? 'default' : 'text'"\s*:shape="props\.surface === 'h5' \? 'circle' : 'default'"/u);
   assert.match(composerSource, /\.composer--h5 \.composer__toolbar-primary \{[^}]*padding: 0;[^}]*-webkit-mask-image: none;[^}]*mask-image: none;/su);
   assert.match(composerSource, /\.composer--h5 \.composer__toolbar-primary :deep\(\.ant-btn\) \{[^}]*border-radius: 50%;/su);
+  // H5 用原生 input 覆盖附件按钮接收点击，避免 iOS 对 display:none 输入编程触发时菜单定位错位。
+  assert.match(composerSource, /class="composer__file-input"[\s\S]*?:role="props\.surface === 'h5' \? 'button' : undefined"/u);
+  assert.match(composerSource, /\.composer--h5 \.composer__file-input \{[^}]*position: absolute;[^}]*opacity: 0;[^}]*\}/su);
+  assert.match(composerSource, /:aria-hidden="props\.surface === 'h5' \? 'true' : undefined"/u);
   assert.match(composerSource, /\.composer--h5 \.composer__textarea \{[^}]*width: auto;[^}]*margin: 0 6px 0 4px;/su);
   assert.match(composerSource, /\.composer--h5 \.composer__footer \{[^}]*align-self: center;[^}]*justify-content: center;/su);
 });

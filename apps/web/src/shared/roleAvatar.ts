@@ -1,3 +1,5 @@
+import { ROLE_SHORT_NAME_MAX_LENGTH } from "@codeflowai/shared";
+
 export { isRoleAvatarChoice, resolveRoleAvatar, ROLE_AVATAR_CHOICES } from "@codeflowai/shared";
 
 /** 由 roleId 稳定生成角色头像底色（色相 0-359），用于无上传头像期的占位。 */
@@ -41,4 +43,10 @@ export function roleAvatarShortName(name?: string | null, roleId?: string | null
   return ROLE_AVATAR_SHORT_NAMES[String(name ?? "").trim()]
     ?? ROLE_AVATAR_SHORT_NAMES_BY_ID[String(roleId ?? "").trim()]
     ?? "";
+}
+
+/** 优先使用角色显式简称，否则回退内置角色名称/ID 简称；超出长度上限时截断。 */
+export function resolveRoleShortName(shortName?: string | null, name?: string | null, roleId?: string | null): string {
+  const explicit = String(shortName ?? "").trim().slice(0, ROLE_SHORT_NAME_MAX_LENGTH);
+  return explicit || roleAvatarShortName(name, roleId);
 }

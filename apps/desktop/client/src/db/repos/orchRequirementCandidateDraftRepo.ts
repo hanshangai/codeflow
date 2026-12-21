@@ -40,7 +40,7 @@ export class OrchRequirementCandidateDraftRepo {
     const existingById = new Map(this.listBySession(sessionId).map((candidate) => [candidate.id, candidate] as const));
     const now = Date.now();
     const normalized: RequirementCandidateDraft[] = candidates.map((candidate) => ({
-      ...candidate,
+      ...stripLegacyCandidateFields(candidate),
       sessionId,
       creationState: (candidate.creationState === "created" ? "created" : "draft") as RequirementCandidateDraft["creationState"],
       createdIntakeId: candidate.createdIntakeId ?? null,
@@ -88,7 +88,7 @@ function rowToCandidate(row: any, sessionId: RequirementAnalysisSessionId): Requ
   const parsed = safeParseJson<RequirementCandidateDraft | null>(row.candidate_json, null);
   if (parsed && typeof parsed === "object") {
     return {
-      ...parsed,
+      ...stripLegacyCandidateFields(parsed),
       id: String(row.id) as RequirementCandidateId,
       sessionId,
       creationState: parsed.creationState === "created" ? "created" : "draft",
@@ -108,6 +108,12 @@ function rowToCandidate(row: any, sessionId: RequirementAnalysisSessionId): Requ
     };
   }
   throw new Error(`无效的候选需求记录：${String(row?.id ?? "")}`);
+}
+
+/** 剥离旧候选草案中已下线的知识库推荐字段。 */
+function stripLegacyCandidateFields<T extends RequirementCandidateDraft>(candidate: T): T {
+  const { recommendedKnowledgeBundleIds: _legacy, ...rest } = candidate as T & { recommendedKnowledgeBundleIds?: unknown };
+  return rest as T;
 }
 
 /** 按模型输出的显式展示序号读取候选，缺失序号的旧数据继续走原有时间兜底。 */

@@ -721,6 +721,7 @@ function buildRoleSnapshot(): EditableRole | null {
       name: role.name,
       description: role.description,
       responsibility: role.responsibility ?? "",
+      shortName: role.shortName ?? null,
       systemPrompt: role.systemPrompt,
       inputDefinition: role.inputDefinition,
       outputDefinition: role.outputDefinition,

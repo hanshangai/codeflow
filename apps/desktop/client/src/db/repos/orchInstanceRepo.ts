@@ -44,6 +44,7 @@ import {
   upsertOrchInstanceSummaryProjection,
 } from "../orchInstanceSummaryProjection.js";
 import type { SqliteDb } from "../sqliteTypes.js";
+import { stripLegacyRoleKnowledgeBindings, stripLegacyWorkflowKnowledgeBindings } from "../../legacy-migration/legacyKnowledgeBindingFields.js";
 import type { OrchIntakeListStateRepo } from "./orchIntakeListStateRepo.js";
 import { readIntakeWorkspaceScope } from "./orchIntakeRepo.js";
 
@@ -634,11 +635,11 @@ export class OrchInstanceRepo {
       workflowSnapshotJson,
       { nodes: [] } as Pick<WorkflowDefinition, "nodes">,
     );
-    const workflowSnapshot = {
+    const workflowSnapshot = stripLegacyWorkflowKnowledgeBindings({
       nodes: Array.isArray(parsed.nodes)
         ? parsed.nodes.filter((node): node is WorkflowNode => node.type !== "start" && node.type !== "end")
         : [],
-    } as Pick<WorkflowDefinition, "nodes">;
+    }) as Pick<WorkflowDefinition, "nodes">;
     rememberBoundedCache(
       this.runtimePatchWorkflowCache,
       id,
@@ -828,7 +829,7 @@ function rowToInstance(row: any, strictScope = false): OrchestrationInstance {
       workflowId: row.workflow_id as WorkflowId,
       workflowSnapshot,
     }),
-    roleSnapshots: safeParseJson<Record<string, RoleRuntimeDefinition>>(row.role_snapshots_json, {}),
+    roleSnapshots: stripLegacyRoleSnapshotMap(safeParseJson<Record<string, RoleRuntimeDefinition>>(row.role_snapshots_json, {})),
     toolsetSnapshots: safeParseJson<Record<string, ToolsetRuntimeDefinition>>(row.toolset_snapshots_json, {}),
     runtimeConfig: scope ? scope.runtimeConfig : safeParseJson<OrchestrationRuntimeConfig | null>(row.runtime_config_json, null),
     artifactIndex: safeParseJson<Record<string, ArtifactId[]>>(row.artifact_index_json, {}),
@@ -914,6 +915,7 @@ function normalizeLegacyRuntimeDefinitionMap<T extends RoleRuntimeDefinition | T
     const detached = structuredClone(definition) as T & { createdAt?: unknown; updatedAt?: unknown };
     delete detached.createdAt;
     delete detached.updatedAt;
+    delete (detached as unknown as Record<string, unknown>).defaultKnowledgeBundleIds;
     normalized[id] = detached;
   }
   return normalized;
@@ -946,7 +948,11 @@ function normalizeAssetRuntimeSnapshot(
 ): OrchestrationAssetRuntimeSnapshot {
   const snapshot = requiredPlainRecord(value, "assetRuntimeSnapshot");
   assertExactKeys(snapshot, ["authorityMode", "workflow", "roles", "toolsets", "skills",
+    ...(Object.hasOwn(snapshot, "knowledgeBundles") ? ["knowledgeBundles"] : []),
     ...(Object.hasOwn(snapshot, "executionAuthorization") ? ["executionAuthorization"] : [])], "assetRuntimeSnapshot");
+  if (Object.hasOwn(snapshot, "knowledgeBundles")) {
+    requiredPlainRecord(snapshot.knowledgeBundles, "assetRuntimeSnapshot.knowledgeBundles");
+  }
   const authorityMode = requiredAuthorityMode(snapshot.authorityMode, "assetRuntimeSnapshot.authorityMode");
   const workspaceId = requiredIdentity(context.workspaceId, "workspaceId") as WorkspaceId;
   const authorizationField = Object.getOwnPropertyDescriptor(snapshot, "executionAuthorization");
@@ -1018,7 +1024,12 @@ function normalizeRuntimeAssetEntry<T extends OrchestrationRuntimeAssetType>(
   const assetId = requiredIdentity(entry.assetId, `${label}.assetId`);
   const definitionRecord = requiredPlainRecord(entry.definition, `${label}.definition`);
   const { createdAt: _createdAt, updatedAt: _updatedAt, ...runtimeFields } = definitionRecord;
-  const definition = JSON.parse(canonicalizeOrchAssetJson(runtimeFields)) as OrchestrationRuntimeAssetDefinitionByType[T];
+  const currentFields = assetType === "role"
+    ? stripLegacyRoleKnowledgeBindings(runtimeFields)
+    : assetType === "workflow"
+      ? stripLegacyWorkflowKnowledgeBindings(runtimeFields)
+      : runtimeFields;
+  const definition = JSON.parse(canonicalizeOrchAssetJson(currentFields)) as OrchestrationRuntimeAssetDefinitionByType[T];
   if (definition.id !== assetId) throw new Error(`${label}.definition.id 不一致`);
   if (definition.workspaceId !== workspaceId) throw new Error(`${label}.definition.workspaceId 不一致`);
   validateRuntimeAssetDefinition(assetType, definition, label);
@@ -1327,7 +1338,16 @@ function stripWorkflowAssetTimes(
   workflow: WorkflowRuntimeDefinition & { createdAt?: number; updatedAt?: number },
 ): WorkflowRuntimeDefinition {
   const { createdAt: _createdAt, updatedAt: _updatedAt, ...runtimeWorkflow } = workflow;
-  return runtimeWorkflow;
+  return stripLegacyWorkflowKnowledgeBindings(runtimeWorkflow) as WorkflowRuntimeDefinition;
+}
+
+/** 读取旧角色运行快照时剥离已下线的知识库绑定字段。 */
+function stripLegacyRoleSnapshotMap<T extends RoleRuntimeDefinition>(definitions: Record<string, T>): Record<string, T> {
+  const normalized = Object.create(null) as Record<string, T>;
+  for (const [id, definition] of Object.entries(definitions)) {
+    normalized[id] = stripLegacyRoleKnowledgeBindings(definition);
+  }
+  return normalized;
 }
 
 function createEmptyIntake(row: any): TaskIntake {

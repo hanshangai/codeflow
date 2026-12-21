@@ -499,12 +499,17 @@ export function validateRoleDefinitionSemantics(
 
 // ── Role / Workflow Definitions ──────────────────────────────────
 
+/** 角色头像下方展示的简称字符上限；留空时内置角色沿用名称映射，自定义角色仅显示头像。 */
+export const ROLE_SHORT_NAME_MAX_LENGTH = 12;
+
 export type RoleDefinition = {
   id: RoleId;
   workspaceId: WorkspaceId;
   name: string;
   description: string;
   responsibility?: string | null;
+  /** 角色头像下方展示的简称；为空时内置角色沿用名称映射，自定义角色仅显示头像。 */
+  shortName?: string | null;
   /** 角色头像（内置卡通头像路径）；为空时按 roleId 稳定选取默认头像。 */
   avatar?: string | null;
   /** 注入 AI 的系统提示词。 */

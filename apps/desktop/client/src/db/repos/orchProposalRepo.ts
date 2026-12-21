@@ -4,6 +4,7 @@ import { normalizeTaskIntakeTitle, type ProposalId, type WorkflowProposal, type 
 
 import type { SqliteDb } from "../sqliteTypes.js";
 import { readIntakeWorkspaceScope } from "./orchIntakeRepo.js";
+import { stripLegacyWorkflowKnowledgeBindings } from "../../legacy-migration/legacyKnowledgeBindingFields.js";
 
 export class OrchProposalScopeError extends Error {
   /** 固定诊断只保留原列身份，冻结正文不得进入错误链。 */
@@ -148,7 +149,7 @@ function rowToProposal(row: any, strictScope = false): WorkflowProposal {
   const parsed = strictScope ? readStrictProposal(row) : safeParseJson<WorkflowProposal | null>(row.proposal_json, null);
   if (parsed && typeof parsed === "object") {
     return {
-      ...parsed,
+      ...stripLegacyProposalFields(parsed),
       intakeSnapshot: {
         ...parsed.intakeSnapshot,
         title: normalizeTaskIntakeTitle(parsed.intakeSnapshot?.title, parsed.intakeSnapshot?.goal),
@@ -179,7 +180,16 @@ function readStrictProposal(row: any): WorkflowProposal {
     || typeof sharedContext.sharedWorkspaceId !== "string" || !sharedContext.sharedWorkspaceId || sharedContext.sharedWorkspaceId.trim() !== sharedContext.sharedWorkspaceId)) {
     throw failure("proposal_json.intakeSnapshot.sharedContext", "expected_shared_workspace_identity");
   }
-  return { ...value, intakeSnapshot: { ...value.intakeSnapshot, workspaceScope: scope } };
+  return stripLegacyProposalFields({ ...value, intakeSnapshot: { ...value.intakeSnapshot, workspaceScope: scope } });
+}
+
+/** 剥离旧提案顶层与流程草案中已下线的知识库绑定字段。 */
+function stripLegacyProposalFields<T extends WorkflowProposal>(proposal: T): T {
+  const { draftKnowledgeBindings: _legacy, ...rest } = proposal as T & { draftKnowledgeBindings?: unknown };
+  return {
+    ...rest,
+    draftWorkflow: stripLegacyWorkflowKnowledgeBindings(rest.draftWorkflow),
+  } as T;
 }
 
 function safeParseJson<T>(raw: unknown, fallback: T): T {
