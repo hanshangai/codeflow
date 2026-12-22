@@ -1296,34 +1296,36 @@ const loadingMoreHistory = computed(() => {
   return Boolean(meta?.loadingMore);
 });
 
-/** 自动加载更多历史（游标分页 + 滚动保位）。 */
+/** 加载更早的消息：插入前记录当前可见消息组，避免覆盖请求期间的滚动。 */
 async function autoLoadMoreHistory(): Promise<void> {
   const id = activeThreadId.value;
-  if (!id || !canLoadMoreHistory.value) return;
-
+  const workspaceId = props.workspaceId;
   const el = messagesEl.value;
-  if (!el) return;
+  if (!id || !el || !canLoadMoreHistory.value) return;
 
-  const prevScrollHeight = el.scrollHeight;
-  const prevScrollTop = el.scrollTop;
-
-  suppressScrollEvents = true;
-  try {
-    await chat.loadThreadPage(ctx.value, { workspaceId: props.workspaceId, threadId: id });
+  /** 迟到的分页结果不能调整其他会话的滚动位置。 */
+  const isCurrent = () => activeThreadId.value === id && props.workspaceId === workspaceId && messagesEl.value === el;
+  const stopPreserving = watch(() => displayItems.value[0]?.id, async () => {
+    if (!isCurrent() || stickToBottom.value) return;
+    const viewportTop = el.getBoundingClientRect().top;
+    const anchor = Array.from(el.querySelectorAll(".messages > .virtual-group"))
+      .find(group => group.getBoundingClientRect().bottom > viewportTop);
+    if (!anchor) return;
+    const top = anchor.getBoundingClientRect().top;
     await nextTick();
-
-    // 保持用户视角不跳：补偿新增高度
-    const delta = el.scrollHeight - prevScrollHeight;
-    if (delta > 0) {
-      el.scrollTop = prevScrollTop + delta;
-    }
+    if (!isCurrent() || stickToBottom.value || !el.contains(anchor)) return;
+    // 只补偿浏览器保位后仍存在的偏移，不把末尾内容增高算进来。
+    el.scrollTop += anchor.getBoundingClientRect().top - top;
     nearTop.value = isNearTop(el);
+  });
+
+  try {
+    await chat.loadThreadPage(ctx.value, { workspaceId, threadId: id });
+    if (isCurrent()) scheduleAutoScrollToBottom();
   } catch (e) {
     showAsyncError(e);
   } finally {
-    requestAnimationFrame(() => {
-      suppressScrollEvents = false;
-    });
+    stopPreserving();
   }
 }
 
@@ -1335,7 +1337,7 @@ watch(activeThreadId, () => {
   userMessageBackfillPages.value = 0;
 });
 
-// 补载复用 autoLoadMoreHistory：它是游标分页且会补偿新增高度，不会让当前阅读位置跳动。
+// 补载复用 autoLoadMoreHistory：保留当前阅读位置或跟随底部。
 // 依赖里必须带上 thread：刷新页面时用户消息会先于消息区挂载出现，此时 autoLoadMoreHistory
 // 拿不到滚动容器会静默返回，而之后不再有变化可以重试，浮窗就再也不显示了。
 watch([userMessages, canLoadMoreHistory, loadingMoreHistory, thread], async () => {
@@ -1770,7 +1772,14 @@ defineExpose({ locateMessage, prepareThreadSwitch });
           @toggle-collapse="toggleUserMessageFloat"
         />
 
-        <div ref="messagesEl" class="chat-panel__messages" @scroll="onMessagesScroll" @wheel.passive="onMessagesWheel" @contextmenu="onMessagesContextMenu">
+        <div
+          ref="messagesEl"
+          class="chat-panel__messages"
+          :class="{ 'chat-panel__messages--following': stickToBottom }"
+          @scroll="onMessagesScroll"
+          @wheel.passive="onMessagesWheel"
+          @contextmenu="onMessagesContextMenu"
+        >
           <div v-if="showEmptyConversation" class="chat-panel__empty chat-panel__conversation-empty" role="status">
             <a-empty :description="canWrite && !composerBlocked ? '暂无消息，发送第一条消息开始对话' : '暂无消息'" />
           </div>
@@ -2105,6 +2114,11 @@ defineExpose({ locateMessage, prepareThreadSwitch });
   position: absolute;
   inset: 0;
   padding: 24px;
+}
+
+/* 跟随底部时由会话控制滚动，避免浏览器保位产生的滚动被误判为上翻。 */
+.chat-panel__messages--following {
+  overflow-anchor: none;
 }
 
 /* 卡片可见性仍由团队协作面板管理，避免空提示遮挡卡片或错误反馈。 */

@@ -464,6 +464,87 @@ test("Windows 托管命令从任务 PATH 解析批处理，并保留空参数与
     "MANAGED_SERVICE_BATCH_ARGUMENT_INVALID");
 });
 
+test("Windows 托管 pnpm 使用原生入口保留正则参数", { skip: process.platform !== "win32", timeout: 12000 }, async t => {
+  const runtime = createRuntime(t), tool = getBuiltinTool(runtime);
+  const threadContext = runtimeContext(runtime, "windows-pnpm-argv" as ThreadId);
+  const ctx = { ...threadContext, turnId: "windows-pnpm-argv-turn" as TurnId, waitForExit: true };
+  await using _cleanup = { [Symbol.asyncDispose]: () => runtime.disposeAllServices() };
+  const bin = path.join(ctx.workspacePath, "npm bin");
+  const cli = path.join(bin, "node_modules", "pnpm", "bin", "pnpm.cjs");
+  fs.mkdirSync(path.dirname(cli), { recursive: true });
+  fs.writeFileSync(cli, "console.log(JSON.stringify(process.argv.slice(2)));");
+  const shim = path.join(bin, "pnpm.cmd");
+  fs.writeFileSync(shim, [
+    '@ECHO off', 'GOTO start', ':find_dp0', 'SET dp0=%~dp0', 'EXIT /b', ':start', 'SETLOCAL', 'CALL :find_dp0', '',
+    'IF EXIST "%dp0%\\node.exe" (', '  SET "_prog=%dp0%\\node.exe"', ') ELSE (', '  SET "_prog=node"',
+    '  SET PATHEXT=%PATHEXT:;.JS;=;%', ')', '',
+    'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\pnpm\\bin\\pnpm.cjs" %*', '',
+  ].join("\r\n"));
+  const env = { PATH: [bin, path.dirname(process.execPath)].join(path.delimiter), PATHEXT: ".EXE;.CMD" };
+  const args = ["exec", "playwright", "test", "--grep", "慢速历史分页|会话贴底", '含 "引号"', "", "C:\\Program Files\\test\\"];
+  const task = await runtime.executeBuiltinTool(tool, { serviceId: "pnpm-regex", command: "pnpm", args, env, logFile: "pnpm-regex.log" }, ctx) as { exitCode: number };
+  assert.equal(task?.exitCode, 0);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(ctx.workspacePath, "pnpm-regex.log"), "utf8")), args);
+  assert.equal(runtime.listThreadServices(ctx.threadId).some(item => item.startupFailure), false);
+
+  const customBin = path.join(ctx.workspacePath, "custom bin");
+  fs.mkdirSync(path.join(customBin, "node_modules", "pnpm", "bin"), { recursive: true });
+  fs.copyFileSync(cli, path.join(customBin, "node_modules", "pnpm", "bin", "pnpm.cjs"));
+  fs.writeFileSync(path.join(customBin, "pnpm.cmd"), "echo custom setup\r\n" + fs.readFileSync(shim, "utf8"));
+  const customEnv = { ...env, PATH: [customBin, env.PATH].join(path.delimiter) };
+  assert.throws(() => resolveManagedServiceCommand("pnpm", args, ctx.workspacePath, customEnv),
+    { code: "MANAGED_SERVICE_BATCH_ARGUMENT_INVALID" });
+  assert.throws(() => resolveManagedServiceCommand("pnpm", ["bad\0arg"], ctx.workspacePath, env),
+    { code: "MANAGED_SERVICE_BATCH_ARGUMENT_INVALID" });
+
+  const standardShim = fs.readFileSync(shim, "utf8");
+  const assertRejected = (taskEnv: NodeJS.ProcessEnv) => assert.throws(
+    () => resolveManagedServiceCommand("pnpm", args, ctx.workspacePath, taskEnv),
+    { code: "MANAGED_SERVICE_BATCH_ARGUMENT_INVALID" });
+  await t.test("模板中的非标准空白不能被忽略", () => {
+    fs.writeFileSync(shim, "\u00a0" + standardShim);
+    assertRejected(env);
+  });
+  fs.writeFileSync(shim, standardShim);
+  await t.test("不能越过 PATH 中更早的 node 命令", () => {
+    fs.writeFileSync(path.join(bin, "node.cmd"), "@echo fixture\r\n");
+    assertRejected(env);
+    fs.rmSync(path.join(bin, "node.cmd"));
+  });
+  await t.test("不能越过批处理会优先搜索的工作目录", () => {
+    fs.writeFileSync(path.join(ctx.workspacePath, "node.cmd"), "@echo fixture\r\n");
+    assertRejected(env);
+    assert.equal(resolveManagedServiceCommand("pnpm", args, ctx.workspacePath,
+      { ...env, NODEFAULTCURRENTDIRECTORYINEXEPATH: "1" }).command.toLowerCase(), process.execPath.toLowerCase());
+    fs.rmSync(path.join(ctx.workspacePath, "node.cmd"));
+  });
+  await t.test("遵循任务 PATHEXT", () => {
+    assertRejected({ ...env, PATHEXT: ".CMD" });
+  });
+  await t.test("任务非零退出时保留退出码且只运行一次", async () => {
+    fs.writeFileSync(cli, "console.log('ran'); process.exitCode = 7;");
+    await assert.rejects(runtime.executeBuiltinTool(tool, {
+      serviceId: "pnpm-exit", command: "pnpm", args, env, logFile: "pnpm-exit.log",
+    }, ctx), { code: "MANAGED_TURN_TASK_NONZERO_EXIT", serviceId: "pnpm-exit", exitCode: 7 });
+    assert.equal(fs.readFileSync(path.join(ctx.workspacePath, "pnpm-exit.log"), "utf8").trim(), "ran");
+  });
+  await t.test("停止独立服务时回收备用入口与其子进程", async () => {
+    const pidFile = path.join(ctx.workspacePath, "pnpm-child.pid");
+    fs.writeFileSync(cli, `const child = require('node:child_process').spawn(process.execPath,
+      ['-e', 'setTimeout(() => {}, 5000)'], { stdio: 'ignore' });
+      require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));
+      console.log('pnpm-ready'); setTimeout(() => {}, 5000);`);
+    const running = await runtime.executeBuiltinTool(tool, {
+      serviceId: "pnpm-service", command: "pnpm", args, env, ready: { stdoutPattern: "pnpm-ready" },
+    }, threadContext) as { pid: number };
+    const childPid = Number(fs.readFileSync(pidFile, "utf8"));
+    assert.ok(running.pid > 0 && childPid > 0);
+    assert.equal(await runtime.stopThreadService(ctx.threadId, "pnpm-service"), true);
+    assert.throws(() => process.kill(running.pid, 0), { code: "ESRCH" });
+    assert.throws(() => process.kill(childPid, 0), { code: "ESRCH" });
+  });
+});
+
 test("Windows 批处理的位置参数保留等号、逗号和分号", { skip: process.platform !== "win32", timeout: 8000 }, async t => {
   const runtime = createRuntime(t), tool = getBuiltinTool(runtime);
   const ctx = runtimeContext(runtime, "windows-batch-delimiters" as ThreadId);

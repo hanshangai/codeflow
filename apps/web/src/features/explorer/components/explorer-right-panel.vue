@@ -2,7 +2,7 @@
 import { computed, watch } from "vue";
 import { message } from "ant-design-vue";
 import type { WorkspaceId } from "@codeflowai/shared";
-import { createApiResultError, type ApiRequestContext } from "../../../api/request";
+import { createApiResultError, isCancelledRequestError, type ApiRequestContext } from "../../../api/request";
 import { useApiContext } from "../../../composables/useApiContext";
 import { useConfigStore } from "../../../store/config";
 import { useExplorerStore } from "../../../store/explorer";
@@ -111,12 +111,13 @@ async function refreshWorkspaceExplorer(wid: WorkspaceId): Promise<void> {
   await explorer.loadTree(ctx.value, wid);
 }
 
-/** 初始加载和 Client 在线恢复后刷新 */
+/** 初次加载、工作区切换或 Client 恢复在线时刷新；旧作用域取消不提示。 */
 watch(
   () => [props.workspaceId, workspaceClientOnline.value] as const,
   ([wid, clientOnline]) => {
     if (!wid || !clientOnline) return;
     void refreshWorkspaceExplorer(wid).catch((error) => {
+      if (isCancelledRequestError(error) && error.kind === "scope-change") return;
       message.error(error instanceof Error ? error.message : String(error));
     });
   },

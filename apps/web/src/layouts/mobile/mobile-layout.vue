@@ -109,12 +109,11 @@ const admin = useAdminStore();
 const appModals = inject(APP_MODALS_KEY, null);
 const ws = inject(WS_CLIENT_KEY, null);
 const { ctx } = useApiContext();
-const { visualViewportHeight, visualViewportTop } = useViewport();
+const { visualViewportHeight, visualViewportTop, keyboardOpen } = useViewport();
 const mobilePageStyle = computed(() => {
-  // 仅键盘实际压缩可视高度时跟随 visualViewport 偏移，避免收起后残留的 offsetTop 把全屏页推离顶部。
-  const keyboardOpen = window.innerHeight - visualViewportHeight.value > 120;
+  // 键盘打开时按 visualViewport 偏移对齐全屏页，收起后复位到顶部避免露出底部导航。
   return {
-    top: `${keyboardOpen ? visualViewportTop.value : 0}px`,
+    top: `${keyboardOpen.value ? visualViewportTop.value : 0}px`,
     height: `${visualViewportHeight.value}px`,
     bottom: "auto",
   };

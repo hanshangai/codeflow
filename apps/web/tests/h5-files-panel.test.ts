@@ -6,6 +6,7 @@ const panelSource = fs.readFileSync("apps/web/src/features/office-h5/components/
 const explorerPanelSource = fs.readFileSync("apps/web/src/features/explorer/components/explorer-panel.vue", "utf8");
 const explorerSidebarSource = fs.readFileSync("apps/web/src/features/explorer/components/explorer-sidebar.vue", "utf8");
 const layoutSource = fs.readFileSync("apps/web/src/layouts/mobile/mobile-layout.vue", "utf8");
+const viewportSource = fs.readFileSync("apps/web/src/composables/useViewport.ts", "utf8");
 const mobileCss = fs.readFileSync("apps/web/src/styles/mobile.css", "utf8");
 
 test("H5 files wraps the canonical explorer instead of duplicating file state", () => {
@@ -34,8 +35,10 @@ test("mobile bottom tabs never surface above an open full-screen page", () => {
   assert.match(layoutSource, /'app-shell--mobile-page-open': Boolean\(ui\.currentMobilePage\)/u);
   assert.match(mobileCss, /\.app-shell--mobile-page-open > \.mobile-tabs \{\s*display: none;\s*\}/u);
   assert.match(mobileCss, /\.mobile-tabs \{[\s\S]*?margin-top: auto;/u);
-  assert.match(layoutSource, /const keyboardOpen = window\.innerHeight - visualViewportHeight\.value > 120;/u);
-  assert.match(layoutSource, /top: `\$\{keyboardOpen \? visualViewportTop\.value : 0\}px`/u);
+  assert.match(viewportSource, /const compressed = baseViewportHeight - height > 120 \|\| window\.innerHeight - height > 120;/u);
+  assert.match(viewportSource, /const pannedEditable = editableFocused\.value && visualViewportTop\.value > 0 && baseViewportHeight - height > 40;/u);
+  assert.match(viewportSource, /keyboardOpen\.value = compressed \|\| pannedEditable;/u);
+  assert.match(layoutSource, /top: `\$\{keyboardOpen\.value \? visualViewportTop\.value : 0\}px`/u);
 });
 
 test("H5 files keeps stable offline and empty recovery states", () => {
