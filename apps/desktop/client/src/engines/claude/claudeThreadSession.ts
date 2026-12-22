@@ -32,7 +32,7 @@ import {
   AssistantLifecycleTracker,
   buildAssistantCompletedEvent,
 } from "../assistantLifecycle.js";
-import { buildClaudeArgs, buildSingleModelProviderRuntimeEnv, CLAUDE_FIXED_PROMPT_CACHING_ENV, CLAUDE_SUPER_AGENT_CLARIFY_TOOLS, resolveClaudeCli, resolveClaudeLaunchModelId, resolveClaudeModelRuntimeEnv, resolveClaudeModelSettingsEnv, shouldClaudeForceSandboxEnv } from "./claudeCli.js";
+import { buildClaudeArgs, buildSingleModelProviderRuntimeEnv, CLAUDE_FIXED_PROMPT_CACHING_ENV, CLAUDE_SUPER_AGENT_CLARIFY_LOCAL_READ_TOOLS, CLAUDE_SUPER_AGENT_CLARIFY_TOOLS, resolveClaudeCli, resolveClaudeLaunchModelId, resolveClaudeModelRuntimeEnv, resolveClaudeModelSettingsEnv, shouldClaudeForceSandboxEnv } from "./claudeCli.js";
 import {
   assertRuntimeEngineModelAvailable,
   resolveRuntimeEngineModelProviderId,
@@ -986,11 +986,12 @@ export class ClaudeThreadSession implements ThreadEngineSession {
           }
           const platformTool = this.isCurrentPlatformToolName(toolName);
           const isSuperAgentClarify = this.currentConversationProfile === "super-agent-clarify";
+          const normalizedToolName = toolName.toLowerCase();
           const clarifyToolDenied = isSuperAgentClarify &&
-            !CLAUDE_SUPER_AGENT_CLARIFY_TOOLS.some(name => name.toLowerCase() === toolName.toLowerCase());
-          // 只处理个人会话原生只读工具的目录审批；写入、交互及其他权限仍走原守卫。
-          const clarifyOutsideDirectoryRead = isSuperAgentClarify && !clarifyToolDenied
-            && !isAskUserQuestionTool(toolName) && !this.active?.sharedWorkspaceToolContext
+            !CLAUDE_SUPER_AGENT_CLARIFY_TOOLS.some(name => name.toLowerCase() === normalizedToolName);
+          // 目录审批例外只适用于个人会话的本地文件读取，网页抓取走原审批。
+          const clarifyOutsideDirectoryRead = isSuperAgentClarify && !this.active?.sharedWorkspaceToolContext
+            && CLAUDE_SUPER_AGENT_CLARIFY_LOCAL_READ_TOOLS.some(name => name.toLowerCase() === normalizedToolName)
             && req?.decision_reason === "Path is outside allowed working directories";
           const nativeToolsDenied = providerNativeToolsDenied(this.currentProviderNativeToolPolicy);
           const interactiveTool = isAskUserQuestionTool(toolName) || isInteractiveControlTool(toolName);

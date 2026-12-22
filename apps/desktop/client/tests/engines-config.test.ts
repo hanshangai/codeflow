@@ -86,6 +86,25 @@ test("Claude 恢复旧 session 时仅对支持快照开关的 CLI 禁用旧系�
   assert.ok(!unsupported.includes("--system-prompt-snapshot"));
 });
 
+test("Claude 新建和续接 Super Agent 澄清回合可读网页，仍禁用命令和文件写入", () => {
+  const existingSession = "existing-session" as NonNullable<Parameters<typeof buildClaudeArgs>[0]["sessionId"]>;
+  for (const sessionId of [null, existingSession]) {
+    const args = buildClaudeArgs({
+      text: "读取公开网页以澄清需求",
+      sessionId,
+      planMode: false,
+      accessMode: "full-access",
+      conversationProfile: "super-agent-clarify",
+      inputFormat: "stream-json",
+    });
+    assert.equal(args[args.indexOf("--tools") + 1], "Read,Glob,Grep,WebFetch,AskUserQuestion");
+    assert.equal(args[args.indexOf("--permission-mode") + 1], "default");
+    assert.ok(!args.includes("--dangerously-skip-permissions"));
+    if (sessionId) assert.equal(args[args.indexOf("--resume") + 1], sessionId);
+    else assert.ok(!args.includes("--resume"));
+  }
+});
+
 test("Codex 配置写入锁按提交顺序执行", async () => {
   const events: string[] = [];
   const first = withCodexConfigWriteLock(async () => {

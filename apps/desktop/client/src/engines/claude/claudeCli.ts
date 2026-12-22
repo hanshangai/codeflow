@@ -86,8 +86,11 @@ export function shouldClaudeUseInterceptablePermissions(
   return conversationProfile === "orchestration";
 }
 
-/** 只向 Claude 暴露澄清所需的原生检索和提问工具。 */
-export const CLAUDE_SUPER_AGENT_CLARIFY_TOOLS = ["Read", "Glob", "Grep", "AskUserQuestion"] as const;
+/** 澄清期间可读取本地路径的工具，不含网页抓取。 */
+export const CLAUDE_SUPER_AGENT_CLARIFY_LOCAL_READ_TOOLS = ["Read", "Glob", "Grep"] as const;
+
+/** 澄清仅开放文件检索、网页读取和提问。 */
+export const CLAUDE_SUPER_AGENT_CLARIFY_TOOLS = [...CLAUDE_SUPER_AGENT_CLARIFY_LOCAL_READ_TOOLS, "WebFetch", "AskUserQuestion"] as const;
 
 /** 将会话配置映射到 Claude 启动权限；澄清不继承原生计划模式。 */
 export function resolveClaudePermissionLaunchMode(opts: {
