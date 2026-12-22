@@ -561,6 +561,111 @@ test("workflow artifact preview renders the parsed file instead of raw contentJs
   await expect(page.locator(".chat-workflow__preview-modal")).toBeHidden();
 });
 
+test("会话贴底时跟随回复增高，上翻后保留阅读位置", async ({ page }) => {
+  const snapshot = createSnapshot();
+  snapshot.recommendationEnabled = false;
+  await page.route("**/api/threads/load", route => {
+    const { threadId } = route.request().postDataJSON() as { threadId: string };
+    const ts = Date.now();
+    const scope = { schema: 1, ts, workspaceId: "workspace_chat_core_e2e", threadId, engine: "codex" };
+    const events = Array.from({ length: 20 }, (_, index) => ({
+      ...scope, seq: index + 1, type: "item.agentMessage.completed",
+      payload: { itemId: `scroll-answer-${index}`, turnId: `scroll-turn-${index}`, revision: 1, phase: "final_answer", text: `回复 ${index + 1}` },
+    }));
+    return route.fulfill({ json: { ok: true, events, thread: { ...scope, id: threadId, title: "滚动测试", sessionId: null, threadType: "chat", createdAt: ts, updatedAt: ts } } });
+  });
+  await setup(page, snapshot, false);
+  const viewport = page.locator(".chat-panel__messages");
+  const tail = page.locator("#message-content-scroll-answer-19");
+  const jump = page.getByRole("button", { name: /回到底部/u });
+  const bottomGap = () => viewport.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop);
+  await expect(tail).toBeVisible();
+  await expect.poll(bottomGap).toBeLessThan(2);
+  await viewport.evaluate(el => {
+    const content = el.querySelector(".chat-panel__messages-inner")!;
+    const earlier = document.createElement("div");
+    earlier.style.height = "160px";
+    content.prepend(earlier);
+    content.querySelector<HTMLElement>("#message-content-scroll-answer-19")!.style.minHeight = "300px";
+  });
+  await expect.poll(bottomGap).toBeLessThan(2);
+  await expect(jump).toBeHidden();
+
+  await viewport.hover({ position: { x: 40, y: 300 } });
+  await page.mouse.wheel(0, -400);
+  await expect(jump).toBeVisible();
+  const readingTop = await viewport.evaluate(el => el.scrollTop);
+  await tail.evaluate(el => { el.style.minHeight = "580px"; });
+  await expect(jump).toBeVisible();
+  await expect.poll(bottomGap).toBeGreaterThanOrEqual(650);
+  expect(await viewport.evaluate(el => el.scrollTop)).toBe(readingTop);
+
+  await jump.click();
+  await expect.poll(bottomGap).toBeLessThan(2);
+  await tail.evaluate(el => { el.style.minHeight = "720px"; });
+  await expect.poll(bottomGap).toBeLessThan(2);
+  await expect(jump).toBeHidden();
+});
+
+for (const action of ["停在顶部", "继续阅读", "回到底部"] as const) {
+  test(`慢速历史分页返回时保留用户选择：${action}`, async ({ page }) => {
+    const snapshot = createSnapshot();
+    snapshot.recommendationEnabled = false;
+    const history = createReadGate();
+    await page.route("**/api/threads/load", async route => {
+      const { threadId, beforeSeq } = route.request().postDataJSON() as { threadId: string; beforeSeq?: number };
+      const ts = Date.now();
+      const scope = { schema: 1, ts, workspaceId: "workspace_chat_core_e2e", threadId, engine: "codex" };
+      const readingOlder = beforeSeq != null;
+      if (readingOlder) await history.promise;
+      const oldestSeq = readingOlder ? 1 : 11;
+      const events = Array.from({ length: readingOlder ? 10 : 30 }, (_, index) => {
+        const seq = oldestSeq + index;
+        return { ...scope, seq, type: "item.userMessage.created", payload: { itemId: `history-${seq}`, turnId: `turn-${seq}`, text: `历史消息 ${seq}` } };
+      });
+      return route.fulfill({ json: {
+        ok: true, events, oldestSeq, latestSeq: events.at(-1)!.seq, hasMore: !readingOlder,
+        thread: { ...scope, id: threadId, title: "历史分页滚动测试", sessionId: null, threadType: "chat", createdAt: ts, updatedAt: ts },
+      } });
+    });
+    await setup(page, snapshot, false);
+    const viewport = page.locator(".chat-panel__messages");
+    const jump = page.getByRole("button", { name: /回到底部/u });
+    const bottomGap = () => viewport.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop);
+    await expect(viewport.locator("#message-content-history-40")).toBeVisible();
+    await expect.poll(bottomGap).toBeLessThan(2);
+    await viewport.evaluate(el => { el.scrollTop = 0; });
+    await expect(page.getByText("正在加载历史...")).toBeVisible();
+
+    if (action === "回到底部") {
+      await jump.click();
+      await expect.poll(bottomGap).toBeLessThan(2);
+      history.release();
+      await expect(page.getByText("正在加载历史...")).toBeHidden();
+      await expect.poll(bottomGap).toBeLessThan(2);
+      await expect(jump).toBeHidden();
+    } else {
+      const marker = viewport.locator(action === "停在顶部" ? "#message-content-history-11" : "#message-content-history-23");
+      const readOffset = () => marker.evaluate(el => el.getBoundingClientRect().top - el.closest(".chat-panel__messages")!.getBoundingClientRect().top);
+      if (action === "继续阅读") {
+        await viewport.evaluate(el => {
+          // 消息正文按可视区挂载，通过第 13 个消息组定位到第 23 条历史。
+          const group = el.querySelector(".messages")!.children[12]!;
+          el.scrollTop += group.getBoundingClientRect().top - el.getBoundingClientRect().top - 120;
+        });
+      }
+      await expect(marker).toBeInViewport();
+      const offset = await readOffset();
+      history.release();
+      await expect(page.getByText("正在加载历史...")).toBeHidden();
+      // 顶端插入的消息组会从估算高度切换到实际高度，允许少量布局偏移。
+      await expect.poll(async () => Math.abs(await readOffset() - offset)).toBeLessThan(action === "停在顶部" ? 8 : 2);
+      await expect(marker).toBeInViewport();
+      await expect(jump).toBeVisible();
+    }
+  });
+}
+
 test("带标题、短代码块和列表的 AI 回复默认完整显示", async ({ page }) => {
   const snapshot = createSnapshot();
   snapshot.recommendationEnabled = false;
