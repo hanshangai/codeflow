@@ -260,6 +260,36 @@ test("desktop 云连接允许已认证账号查询已知本机工作区引擎状
   assert.deepEqual(f.sent, []);
 });
 
+test("desktop 云账号请求的已投递失败响应不会中断云连接", async t => {
+  const f = fixture(t);
+  f.ctx.isTaskAdmissionPaused = () => true;
+  t.mock.method(logger, "isDebugEnabled", () => true);
+  t.mock.method(logger, "debug", tag => { if (tag === "client-api") throw new Error("injected completion log failure"); });
+  const result = await f.call("scheduledTasks.runNow", { taskId: f.task.id });
+  assert.equal(result.id, "rpc-request");
+  assert.equal(result.status, 409);
+  assert.equal((result.body as { code?: string }).code, "DESKTOP_UPDATE_TASKS_PAUSED");
+  assert.equal(f.identity.active, true);
+});
+
+test("desktop 云账号请求不会吞掉已投递响应后的清理失败", async t => {
+  const f = fixture(t), cleanupFailure = new Error("injected account task cleanup failure");
+  const threadId = "thread-account-cleanup" as any;
+  f.db.forWorkspace(f.workspaceId).threads.create({ id: threadId, workspaceId: f.workspaceId, engine: "codex", title: "cleanup" });
+  let cleanupCalled = false;
+  f.ctx.sessions.beginThreadOperation = () => () => { cleanupCalled = true; throw cleanupFailure; };
+  t.mock.method(logger, "isDebugEnabled", () => true);
+  t.mock.method(logger, "debug", tag => { if (tag === "client-api") throw new Error("injected completion log failure"); });
+  const request = f.call("threads.fileChanges.accept", { workspaceId: f.workspaceId, threadId, paths: ["missing.txt"] });
+  let failure: unknown;
+  try { await request; } catch (error) { failure = error; }
+  assert.equal(cleanupCalled, true);
+  assert.ok(failure instanceof AggregateError);
+  const containsCleanupFailure = (value: unknown): boolean => value === cleanupFailure
+    || value instanceof AggregateError && value.errors.some(containsCleanupFailure);
+  assert.equal(containsCleanupFailure(failure), true);
+});
+
 test("desktop 账号任务RPC接受 Server 附带的一致账号身份并拒绝不一致身份", async t => {
   const f = fixture(t);
   // 只读线程列表要求工作区 Profile 已初始化；先按真实桌面路径打开一次。

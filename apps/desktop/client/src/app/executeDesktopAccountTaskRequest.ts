@@ -1,5 +1,5 @@
 import type { ApiErrorCode, ClientToServerMessage, DesktopApiRequest } from "@codeflowai/shared";
-import { handleApiRequest, type ApiHandlerContext, type ApiRequestMessage } from "./handleApiRequest.js";
+import { getWorkspaceApiRequestFailureDetails, handleApiRequest, type ApiHandlerContext, type ApiRequestMessage } from "./handleApiRequest.js";
 import { executeDesktopApiRequest } from "./executeDesktopApiRequest.js";
 import type { DesktopCloudAccountOwner } from "../runtime/desktopCloudAccount.js";
 import { logger } from "../logger.js";
@@ -19,12 +19,23 @@ async function runLocalAccountTask(ctx: ApiHandlerContext, req: ApiRequestMessag
   const cloud = ctx.desktopCloudAccount;
   if (!cloud) throw new Error("DESKTOP_CLOUD_ACCOUNT_REQUIRED");
   const responses: Response[] = [];
-  await handleApiRequest({ ...ctx, localWorkspaceOnly: true,
-    send(message) {
-      if (message.t === "api.res") { responses.push(message); return; }
-      cloud.assertOwner(owner); return ctx.send(message);
-    },
-  }, req);
+  try {
+    await handleApiRequest({ ...ctx, localWorkspaceOnly: true,
+      send(message) {
+        if (message.t === "api.res") { responses.push(message); return; }
+        cloud.assertOwner(owner); return ctx.send(message);
+      },
+    }, req);
+  } catch (error) {
+    const failure = getWorkspaceApiRequestFailureDetails(error);
+    const failureErrors = error instanceof AggregateError ? error.errors : null;
+    const response = responses.length === 1 ? responses[0] : undefined;
+    const responseBody = response?.body as { ok?: unknown } | undefined;
+    if (failure?.code !== "WORKSPACE_API_REQUEST_LOG_FAILED" || failure.requestId !== req.id || failure.method !== req.method
+      || !failure.responseAttempted || !failure.responseDelivered
+      || !failureErrors || failureErrors.length !== 1
+      || response?.id !== req.id || (response.status < 400 && responseBody?.ok !== false)) throw error;
+  }
   cloud.assertOwner(owner);
   if (responses.length !== 1 || responses[0]!.id !== req.id) throw new Error("DESKTOP_ACCOUNT_TASK_RPC_RESPONSE_INVALID");
   return responses[0]!;
