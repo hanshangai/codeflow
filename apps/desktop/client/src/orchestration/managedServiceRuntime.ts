@@ -827,8 +827,8 @@ export class ManagedServiceRuntime {
       if (monitor?.waitForExit) assertManagedTaskOutput(input.command, input.args);
       const launch = resolveManagedServiceCommand(input.command, input.args, input.workingDirectory, env);
       if (input.logFile) record.logFd = openManagedTaskLog(workspacePath, input.logFile);
-      // Windows 批处理由 cmd.exe 启动，独立服务也必须回收整个进程树。
-      record.ownedProcessTree ||= launch.windowsVerbatimArguments === true;
+      // Windows 批处理及其原生启动替代入口都沿用进程树回收。
+      record.ownedProcessTree ||= launch.windowsVerbatimArguments === true || launch.ownsProcessTree === true;
       child = spawn(launch.command, launch.args, {
         cwd: input.workingDirectory,
         env,

@@ -1,4 +1,4 @@
-import { statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import path from "node:path";
 
 const BATCH_EXTENSION = /\.(?:cmd|bat)$/iu;
@@ -30,6 +30,16 @@ export function mergeManagedServiceEnv(base: NodeJS.ProcessEnv, overrides: Recor
   return Object.fromEntries([...Object.entries(base), ...Object.entries(overrides)].map(([key, value]) => [key.toUpperCase(), value]));
 }
 
+/** 查询候选类型；无效路径视作未找到，其他 I/O 错误向上返回。 */
+function statCommandPath(target: string) {
+  try {
+    return statSync(target, { throwIfNoEntry: false });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOTDIR") throw error;
+    return undefined;
+  }
+}
+
 /** 按任务 PATH 与 PATHEXT 定位 Windows 原生程序和批处理，不搜索隐式当前目录。 */
 function resolveWindowsTarget(command: string, cwd: string, env: NodeJS.ProcessEnv): string | undefined {
   const ext = path.extname(command);
@@ -39,19 +49,68 @@ function resolveWindowsTarget(command: string, cwd: string, env: NodeJS.ProcessE
   for (const root of roots) {
     for (const extension of extensions) {
       const target = path.resolve(cwd, root, command + extension);
-      try {
-        if (statSync(target, { throwIfNoEntry: false })?.isFile()) return target;
-      } catch (error) {
-        // 路径分量是普通文件时，此候选不存在，其他 I/O 错误须向上交付。
-        if ((error as NodeJS.ErrnoException).code !== "ENOTDIR") throw error;
-      }
+      if (statCommandPath(target)?.isFile()) return target;
     }
   }
   return undefined;
 }
 
-/** 保留显式 cmd 的单条命令串，批处理参数则由运行时安全包装。 */
-export function resolveManagedServiceCommand(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv) {
+const npmPnpmShim = String.raw`@ECHO off
+GOTO start
+:find_dp0
+SET dp0=%~dp0
+EXIT /b
+:start
+SETLOCAL
+CALL :find_dp0
+
+IF EXIST "%dp0%\node.exe" (
+  SET "_prog=%dp0%\node.exe"
+) ELSE (
+  SET "_prog=node"
+  SET PATHEXT=%PATHEXT:;.JS;=;%
+)
+
+endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_modules\pnpm\bin\pnpm.cjs" %*`;
+
+/** 按批处理的查找顺序核对首个 Node 候选，拒绝其他入口及隐式工作目录程序。 */
+function resolvePnpmPathNode(cwd: string, env: NodeJS.ProcessEnv) {
+  const extensions = env.PATHEXT?.split(";");
+  const roots = (env.PATH ?? "").split(";").filter(Boolean).map(root => root.replace(/^"([^"]+)"$/u, "$1"));
+  if (!extensions?.every(extension => /^\.[a-z0-9]+$/iu.test(extension))
+    || roots.some(root => !/^(?:[a-z]:[\\/]|\\\\)/iu.test(root) || root.includes('"'))) return undefined;
+  const searchesCwd = env.NODEFAULTCURRENTDIRECTORYINEXEPATH === undefined;
+  for (const [index, root] of (searchesCwd ? [cwd, ...roots] : roots).entries()) {
+    for (const extension of extensions) {
+      const candidate = path.join(root, "node" + extension);
+      if (!statCommandPath(candidate)?.isFile()) continue;
+      return (!searchesCwd || index !== 0) && extension.toLowerCase() === ".exe" ? candidate : undefined;
+    }
+  }
+}
+
+/** 只为已识别的 npm 安装版 pnpm 选择同一安装目录的 JS 入口，不执行或解析任意批处理。 */
+function resolvePnpmNodeEntry(target: string, args: string[], cwd: string, env: NodeJS.ProcessEnv) {
+  if (path.basename(target).toLowerCase() !== "pnpm.cmd" || args.some(arg => /[\x00-\x1f]/u.test(arg))) return undefined;
+  const root = path.dirname(target);
+  const entry = path.join(root, "node_modules", "pnpm", "bin", "pnpm.cjs");
+  if (!statCommandPath(entry)?.isFile()) return undefined;
+  // 只接受已知的 npm 转发模板，避免跳过同名脚本中的自定义操作。
+  const shim = readFileSync(target, "utf8").replace(/\r\n/gu, "\n").replace(/\n$/u, "");
+  if (shim !== npmPnpmShim) return undefined;
+  const localNode = path.join(root, "node.exe");
+  const localNodeStat = statCommandPath(localNode);
+  const node = localNodeStat ? (localNodeStat.isFile() ? localNode : undefined) : resolvePnpmPathNode(cwd, env);
+  if (node) return { command: node, args: [entry, ...args], ownsProcessTree: true };
+}
+
+/** Windows 批处理优先采用安全参数包装，已识别的 pnpm 可在启动前改用 Node。 */
+export function resolveManagedServiceCommand(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv): {
+  command: string;
+  args: string[];
+  windowsVerbatimArguments?: boolean;
+  ownsProcessTree?: boolean;
+} {
   if (process.platform !== "win32") return { command, args };
   const target = resolveWindowsTarget(command, cwd, env);
   if (!target) throw Object.assign(new Error("在任务的命令搜索范围内找不到 Windows 程序。"), { code: "ENOENT" });
@@ -65,6 +124,8 @@ export function resolveManagedServiceCommand(command: string, args: string[], cw
     throw Object.assign(new Error("Windows 批处理需要普通的盘符工作目录。"), { code: "MANAGED_SERVICE_BATCH_CWD_UNSUPPORTED" });
   }
   if ([target, ...args].some(value => /["%!^&|<>\x00-\x1f]/u.test(value))) {
+    const nativeEntry = resolvePnpmNodeEntry(target, args, cwd, env);
+    if (nativeEntry) return nativeEntry;
     throw Object.assign(new Error("Windows 批处理路径或参数包含无法安全传递的字符。"), { code: "MANAGED_SERVICE_BATCH_ARGUMENT_INVALID" });
   }
   const systemRoot = process.env.SystemRoot;
