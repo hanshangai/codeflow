@@ -6,6 +6,7 @@ import ts from "typescript";
 import * as vue from "vue";
 import { createPinia, setActivePinia } from "pinia";
 import { getPathDisplayInfo, type DesktopApiRequest, type GitStatusResult, type WorkspaceId } from "@codeflowai/shared";
+import * as requestApi from "../src/api/request.ts";
 import * as fileMetaPresentation from "../src/utils/fileMetaPresentation.ts";
 import { useExplorerStore } from "../src/store/explorer.ts";
 import { createWebSocketClient } from "../src/services/ws.ts";
@@ -687,8 +688,8 @@ test("已缓存 HEAD 切到新 HEAD 后返回，不能将清空的列表误判�
 
 type HostNode = { type: string; props: Record<string, any>; children: HostNode[]; text: string; parent?: HostNode };
 
-/** 编译并挂载真实模板，保留 watcher、事件和 Store，只隔离浏览器 DOM 与 UI 子组件。 */
-function mountSfc(t: test.TestContext, file: string, props: Record<string, unknown>) {
+/** 编译并挂载真实模板，允许替换组件依赖以观察提示和加载行为。 */
+function mountSfc(t: test.TestContext, file: string, props: Record<string, unknown>, imports: Record<string, unknown> = {}) {
   const { parse, compileScript } = createRequire(import.meta.url)("vue/compiler-sfc") as typeof import("vue/compiler-sfc");
   /** 递归编译现有展示子组件，模板拆分不改变真实 watcher 与事件断言。 */
   function compileSfc(url: URL): vue.Component {
@@ -697,6 +698,7 @@ function mountSfc(t: test.TestContext, file: string, props: Record<string, unkno
       { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
     const module = { exports: {} as { default: vue.Component } };
     new Function("require", "module", "exports", compiled)((id: string) => {
+      if (Object.hasOwn(imports, id)) return imports[id];
       if (id === "vue") return vue;
       if (id === "../../../store/explorer") return { useExplorerStore };
       if (id === "@codeflowai/shared") return { getPathDisplayInfo };
@@ -736,6 +738,36 @@ function mountSfc(t: test.TestContext, file: string, props: Record<string, unkno
   ];
   return { find, instance, unmount: () => app.unmount() };
 }
+
+test("切换工作区不提示旧文件树读取取消，当前文件树失败仍提示", async t => {
+  const responses = new Map<unknown, (value: unknown) => void>();
+  const store = fixture(t, async request => new Promise(resolve => { responses.set(request.body?.workspaceId, resolve); }));
+  const errors: string[] = [];
+  const imports = {
+    "ant-design-vue": { message: { error: (text: string) => { errors.push(text); } } },
+    "../../../api/request": requestApi,
+    "../../../composables/useApiContext": { useApiContext: () => ({ ctx: vue.shallowRef(ctx) }) },
+    "../../../store/config": { useConfigStore: () => ({ connected: true }) },
+    "../../../store/presence": { usePresenceStore: () => ({ isCurrentWorkspaceClientOnline: true }) },
+    "../../../services/desktop": {},
+    "../../../store/ui": { useUiStore: () => ({}) },
+    "../../../api/git": {},
+    "../workspaceFilePreview": {},
+    "./explorer-sidebar.vue": { default: vue.defineComponent(() => () => null) },
+  };
+  const file = "../src/features/explorer/components/explorer-right-panel.vue";
+  mountSfc(t, file, { workspaceId }, imports);
+  store.resetForWorkspace();
+  const current = "desktop:current" as WorkspaceId;
+  mountSfc(t, file, { workspaceId: current }, imports);
+  responses.get(workspaceId)!({ status: 200, body: { ok: true, nodes: [{ name: "old", path: "old", isDir: false }] } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(errors, []);
+
+  responses.get(current)!({ status: 500, body: { ok: false, code: "INTERNAL_ERROR", message: "file tree refresh failed" } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(errors, ["file tree refresh failed"]);
+});
 
 for (const layout of ["flat", "tree"]) test(`真实 Git ${layout} 视图在后台复查期间保持无变更展示`, async t => {
   let resolveStatus!: (value: unknown) => void;
