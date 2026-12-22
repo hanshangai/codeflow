@@ -75,6 +75,20 @@ test("shared workspace personal AI policy blocks managed service side effects be
   assert.equal(sharedDecision.allowed, true);
 });
 
+test("shared workspace personal Claude sessions can fetch public pages without a write lock", () => {
+  const options = { context: personalContext, provider: "claude" as const };
+  assert.deepEqual(evaluateSharedWorkspaceProviderNativeToolPolicy({
+    ...options,
+    toolName: "WebFetch",
+    toolInput: { url: "https://example.com/", prompt: "Read the page title" },
+  }), { allowed: true, reason: "read-only-tool" });
+
+  for (const toolName of ["Bash", "Edit"]) {
+    const decision = evaluateSharedWorkspaceProviderNativeToolPolicy({ ...options, toolName });
+    assert.equal(decision.allowed ? null : decision.code, "SHARED_WORKSPACE_TOOL_LOCK_REQUIRED");
+  }
+});
+
 test("shared workspace personal AI policy blocks provider-native write tools and allows read tools", () => {
   const readDecision = evaluateSharedWorkspaceProviderNativeToolPolicy({
     context: personalContext,

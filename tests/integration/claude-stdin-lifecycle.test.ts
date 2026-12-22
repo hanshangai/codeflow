@@ -235,7 +235,7 @@ test("Super Agent 澄清阻止 Claude 原生计划审批并保留提问", async 
   ]);
   assert.equal(h.events.some(event => event.type === "approval.request"), false);
   assert.equal(h.args[h.args.indexOf("--permission-mode") + 1], "default");
-  assert.equal(h.args[h.args.indexOf("--tools") + 1], "Read,Glob,Grep,AskUserQuestion");
+  assert.equal(h.args[h.args.indexOf("--tools") + 1], "Read,Glob,Grep,WebFetch,AskUserQuestion");
 
   const request = await ask(h);
   assert.equal(request.params.questions[0].question, "使用该方案？");

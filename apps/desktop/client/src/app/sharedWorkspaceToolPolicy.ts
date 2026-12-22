@@ -57,6 +57,7 @@ export function evaluateSharedWorkspaceHostToolPolicy(input: {
   return denyWriteTool(operationKey);
 }
 
+/** 判定原生工具是否需要共享写锁；工具审批仍由会话处理。 */
 export function evaluateSharedWorkspaceProviderNativeToolPolicy(input: {
   context: SharedWorkspaceToolExecutionContext | null | undefined;
   provider: "codex" | "claude";
@@ -67,6 +68,9 @@ export function evaluateSharedWorkspaceProviderNativeToolPolicy(input: {
   if (!context) return { allowed: true, reason: "no-context" };
   if (context.toolPolicyKey === "ai.shared.write" || context.operationKey === "ai.thread.send.shared") {
     return { allowed: true, reason: "shared-write" };
+  }
+  if (input.provider === "claude" && input.toolName.trim().toLowerCase() === "webfetch") {
+    return { allowed: true, reason: "read-only-tool" };
   }
   const nativeKind = classifyProviderNativeTool(input.toolName, input.toolInput);
   if (nativeKind === "interactive") return { allowed: true, reason: "interactive-tool" };
