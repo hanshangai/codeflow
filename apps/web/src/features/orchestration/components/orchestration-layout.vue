@@ -1473,7 +1473,7 @@ function summaryToneClass(tone: string | null | undefined): string {
             <section v-else-if="activeAssetView === 'assets' && activeAssetTab !== 'mcp' && !isSkillMarketView" class="orch-layout__asset-sidebar-card">
             <div class="orch-layout__asset-column-body orch-layout__asset-toolbar-scope">
               <ToolsetList
-                v-else-if="activeAssetTab === 'tools'"
+                v-if="activeAssetTab === 'tools'"
                 :workspace-id="workspaceId"
                 :locked="knowledgeToolsetLocked"
                 :maintenance-forbidden="assetDefinitionLocked"
