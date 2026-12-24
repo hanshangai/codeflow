@@ -16,6 +16,7 @@ import {
   type KnowledgeAssetAction,
   type OnlineClientInfo,
   type ThreadId,
+  type WorkspaceExecutionProfileScope,
   type WorkspaceId,
 } from "@codeflowai/shared";
 import { handleApiRequest, scopeApiHandlerContext, isWorkspaceCoreApiRequest, isThreadHistoryReadApiRequest, isWorkspacePersistenceRecoveryApiRequest, describeWorkspaceApiFailure, WorkspaceApiRequestFailure, type ApiHandlerContext, type ApiRequestMessage } from "./handleApiRequest.js";
@@ -303,13 +304,14 @@ export async function executeDesktopApiRequest(ctx: ApiHandlerContext, request: 
   requestId: string;
   clientVersion: string | null;
   startedAt: number;
+  trustedProfile?: TrustedProfileContext;
 }): Promise<DesktopApiResponse> {
   let body: Record<string, unknown>;
   const runtimeInterrupt = request.method === "turns.interrupt" && canInterruptRuntimeTurnWithoutDatabase(ctx, request.body ?? {});
   try {
-    body = runtimeInterrupt ? prepareRequestBody(ctx, request) : await withDesktopDatabase(ctx, input.requestId, () => request.method.startsWith("knowledge.assets.")
+    body = runtimeInterrupt ? prepareRequestBody(ctx, request, input.trustedProfile) : await withDesktopDatabase(ctx, input.requestId, () => request.method.startsWith("knowledge.assets.")
       ? prepareKnowledgeAssetRequestBody(ctx, request, input.requestId)
-      : prepareRequestBody(ctx, request));
+      : prepareRequestBody(ctx, request, input.trustedProfile));
     if (request.method === "orch.assetBundles.export") {
       return await withDesktopDatabase(ctx, input.requestId, () => {
       const workspaceId = body.workspaceId as WorkspaceId;
@@ -545,8 +547,15 @@ function prepareKnowledgeAssetRequestBody(ctx: ApiHandlerContext, request: Deskt
   } };
 }
 
+/** 账号任务通道下发的 Profile 归属与范围；仅由 Server 认证结果构造，不来自 renderer。 */
+export type TrustedProfileContext = {
+  userId: string;
+  scope: WorkspaceExecutionProfileScope;
+  userIds?: string[];
+};
+
 /** 本机入口严格投影字段并核对工作区；业务操作复用原 Client 处理器。 */
-function prepareRequestBody(ctx: ApiHandlerContext, request: DesktopApiRequest): Record<string, unknown> {
+function prepareRequestBody(ctx: ApiHandlerContext, request: DesktopApiRequest, trustedProfile?: TrustedProfileContext): Record<string, unknown> {
   if (!request || typeof request !== "object" || request.method.startsWith("knowledge.assets.")
     || !Object.prototype.hasOwnProperty.call(ALLOWED_FIELDS, request.method)) {
     throw new DesktopRequestError(404, "未知桌面请求方法");
@@ -680,10 +689,15 @@ function prepareRequestBody(ctx: ApiHandlerContext, request: DesktopApiRequest):
   const workspaceId = localWorkspaceId(ctx, requiredText(body.workspaceId, "workspaceId"));
   requireHostedWorkspace(ctx, workspaceId);
   if (request.method === "workspaces.delete") return { workspaceId };
-  const profile = { workspaceId, userId: `local:${ctx.clientId}`, profileScopeType: "local_workspace", profileScopeId: workspaceId };
+  const profile = trustedProfile
+    ? { workspaceId, userId: trustedProfile.userId, profileScopeType: trustedProfile.scope.scopeType, profileScopeId: trustedProfile.scope.scopeId }
+    : { workspaceId, userId: resolveLocalActorUserId(ctx), profileScopeType: "local_workspace", profileScopeId: workspaceId };
   if (request.method === "workspaceExecutionProfile.update") {
     if (typeof body.profileText !== "string") throw new DesktopRequestError(400, "profileText 必须是字符串");
     return { ...profile, profileText: body.profileText };
+  }
+  if (request.method === "workspaceExecutionProfile.status" && trustedProfile?.userIds) {
+    return { ...profile, userIds: trustedProfile.userIds };
   }
   return profile;
 }

@@ -47,6 +47,45 @@ function fixture(t: test.TestContext) {
   return { root, local, db, ctx, owner, identity, sent, logs, calls, scheduler, task, workspaceId, other, call };
 }
 
+test("桌面云账号沿 Server 认证身份读写本地与共享 Profile", async t => {
+  const f = fixture(t);
+  const local = await f.call("workspaceExecutionProfile.update",
+    { workspaceId: f.workspaceId, userId: "A", profileScopeType: "local_workspace", profileScopeId: null, profileText: "账号 Profile" });
+  assert.equal(local.status, 200);
+  assert.equal((local.body as any).profile.userId, "A");
+  assert.deepEqual((local.body as any).profile.scope, { scopeType: "local_workspace", scopeId: f.workspaceId });
+  const readBack = await f.call("workspaceExecutionProfile.get",
+    { workspaceId: f.workspaceId, userId: "A", profileScopeType: "local_workspace", profileScopeId: null });
+  assert.equal((readBack.body as any).profile.profileText, "账号 Profile");
+
+  const shared = await f.call("workspaceExecutionProfile.update",
+    { workspaceId: f.workspaceId, userId: "A", profileScopeType: "shared_workspace", profileScopeId: "shared-1", profileText: "共享 Profile" });
+  assert.equal(shared.status, 200);
+  assert.deepEqual((shared.body as any).profile.scope, { scopeType: "shared_workspace", scopeId: "shared-1" });
+  const status = await f.call("workspaceExecutionProfile.status",
+    { workspaceId: f.workspaceId, userId: "A", profileScopeType: "shared_workspace", profileScopeId: "shared-1", userIds: ["A", "other-user"] });
+  assert.equal(status.status, 200);
+  assert.deepEqual((status.body as any).statuses.map((item: any) => [item.userId, item.hasProfile]), [["A", true], ["other-user", false]]);
+});
+
+test("桌面云账号拒绝伪造或越界的 Profile 请求", async t => {
+  const f = fixture(t);
+  for (const body of [
+    { workspaceId: f.workspaceId, userId: "other", profileScopeType: "local_workspace", profileScopeId: null, profileText: "x" },
+    { workspaceId: f.workspaceId, userId: "A", profileScopeType: "local_workspace", profileScopeId: "other", profileText: "x" },
+    { workspaceId: f.workspaceId, userId: "A", profileScopeType: "shared_workspace", profileScopeId: "", profileText: "x" },
+    { workspaceId: f.workspaceId, userId: "A", profileScopeType: "local_workspace", profileScopeId: null, profileText: "x", extra: true },
+    { workspaceId: f.workspaceId, userId: "A", profileScopeType: "local_workspace", profileScopeId: null, userIds: ["A"] },
+  ]) {
+    assert.equal((await f.call("workspaceExecutionProfile.update", body)).status, 400);
+  }
+  assert.equal((await f.call("workspaceExecutionProfile.status",
+    { workspaceId: f.workspaceId, userId: "A", profileScopeType: "local_workspace", profileScopeId: null, userIds: [] })).status, 400);
+  const readBack = await f.call("workspaceExecutionProfile.get",
+    { workspaceId: f.workspaceId, userId: "A", profileScopeType: "local_workspace", profileScopeId: null });
+  assert.equal((readBack.body as any).profile.source, "missing");
+});
+
 test("桌面云账号列出、读取和下载本设备诊断日志", async t => {
   const f = fixture(t);
   const logDir = path.join(f.root, "logs");

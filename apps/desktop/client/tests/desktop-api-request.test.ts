@@ -1161,6 +1161,11 @@ test("desktop bridge fixes profile scope and actor and rejects renderer identiti
   }
   assert.equal(f.db.withWorkspaceExecutionProfiles(workspaceId, repo => repo.get({ scopeType: "local_workspace", scopeId: workspaceId }, "local:local-client"))?.profileText, "Use local tools");
   assert.equal((f.db.db.prepare("SELECT COUNT(*) AS count FROM workspace_execution_profiles").get() as { count: number }).count, 0);
+  (f.ctx as any).desktopCloudAccount = { snapshot: () => ({ generation: 1 }), getOwner: () => ({ ownerUserId: "cloud-owner" }) };
+  const accountUpdated = await f.call({ method: "workspaceExecutionProfile.update", body: { workspaceId, profileText: "账号 Profile" } });
+  assert.equal(accountUpdated.status, 200);
+  assert.equal((accountUpdated.body as any).profile.userId, "cloud-owner");
+  assert.equal(f.db.withWorkspaceExecutionProfiles(workspaceId, repo => repo.get({ scopeType: "local_workspace", scopeId: workspaceId }, "cloud-owner"))?.profileText, "账号 Profile");
 });
 
 test("desktop bridge refuses shared, foreign and unhosted workspaces while allowing removal of a missing root", async (t) => {

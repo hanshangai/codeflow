@@ -1,6 +1,6 @@
-import type { ApiErrorCode, ClientToServerMessage, DesktopApiRequest } from "@codeflowai/shared";
+import type { ApiErrorCode, ClientToServerMessage, DesktopApiRequest, ExecutionProfileScopeType } from "@codeflowai/shared";
 import { getWorkspaceApiRequestFailureDetails, handleApiRequest, type ApiHandlerContext, type ApiRequestMessage } from "./handleApiRequest.js";
-import { executeDesktopApiRequest } from "./executeDesktopApiRequest.js";
+import { executeDesktopApiRequest, type TrustedProfileContext } from "./executeDesktopApiRequest.js";
 import type { DesktopCloudAccountOwner } from "../runtime/desktopCloudAccount.js";
 import { logger } from "../logger.js";
 
@@ -93,8 +93,40 @@ export async function executeDesktopAccountTaskRequest(ctx: ApiHandlerContext, r
       delete forwardedBody.executionProfileScope;
       delete forwardedBody.sharedRequirementContext;
     }
+    let trustedProfile: TrustedProfileContext | undefined;
+    // Profile 的账号归属与作用域由 Server 认证后下发；与本机账号不符或字段越界一律拒绝。
+    if (req.method === "workspaceExecutionProfile.get" || req.method === "workspaceExecutionProfile.update"
+      || req.method === "workspaceExecutionProfile.status") {
+      const allowed = req.method === "workspaceExecutionProfile.update" ? ["workspaceId", "profileText", "userId", "profileScopeType", "profileScopeId"]
+        : req.method === "workspaceExecutionProfile.status" ? ["workspaceId", "userIds", "userId", "profileScopeType", "profileScopeId"]
+        : ["workspaceId", "userId", "profileScopeType", "profileScopeId"];
+      const workspaceId = typeof forwardedBody.workspaceId === "string" ? forwardedBody.workspaceId.trim() : "";
+      const userId = typeof forwardedBody.userId === "string" ? forwardedBody.userId.trim() : "";
+      const scopeType = forwardedBody.profileScopeType as ExecutionProfileScopeType | undefined;
+      const explicitScopeId = typeof forwardedBody.profileScopeId === "string" ? forwardedBody.profileScopeId.trim() : "";
+      const localScopeIdValid = forwardedBody.profileScopeId === null || forwardedBody.profileScopeId === undefined
+        || forwardedBody.profileScopeId === workspaceId;
+      const userIds = forwardedBody.userIds;
+      if (Object.keys(forwardedBody).some(key => !allowed.includes(key)) || !workspaceId || !userId
+        || userId !== input.owner.ownerUserId || (scopeType !== "local_workspace" && scopeType !== "shared_workspace")
+        || (scopeType === "local_workspace" ? !localScopeIdValid : !explicitScopeId)
+        || (req.method === "workspaceExecutionProfile.update" && typeof forwardedBody.profileText !== "string")
+        || (req.method === "workspaceExecutionProfile.status" && (!Array.isArray(userIds) || userIds.length === 0
+          || userIds.some(id => typeof id !== "string" || !id.trim())))) {
+        return reject(400, "BAD_REQUEST", "任务请求参数无效");
+      }
+      trustedProfile = {
+        userId,
+        scope: { scopeType, scopeId: scopeType === "shared_workspace" ? explicitScopeId : workspaceId },
+        ...(Array.isArray(userIds) ? { userIds: userIds.map(id => String(id).trim()) } : {}),
+      };
+      delete forwardedBody.userId;
+      delete forwardedBody.profileScopeType;
+      delete forwardedBody.profileScopeId;
+      delete forwardedBody.userIds;
+    }
     const result = await executeDesktopApiRequest(ctx, { method: req.method as DesktopApiRequest["method"], body: forwardedBody },
-      { requestId: req.id, clientVersion: input.clientVersion, startedAt: input.startedAt });
+      { requestId: req.id, clientVersion: input.clientVersion, startedAt: input.startedAt, ...(trustedProfile ? { trustedProfile } : {}) });
     cloud.assertOwner(input.owner);
     return { t: "api.res", id: req.id, ...result };
   }
