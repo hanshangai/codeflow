@@ -124,7 +124,12 @@ function withLogDatabase<T>(ctx: ApiHandlerContext, requestId: string, operation
 /** 列出当前设备允许读取的日志文件。 */
 export async function handleClientLogsFiles(ctx: ApiHandlerContext, req: ApiRequestMessage): Promise<void> {
   const body = (req.body ?? {}) as Partial<ClientLogFileListRequestBody>;
-  await respondWithClientLogs(ctx, req, body.clientId, async () => readClientLogFileList(ctx.clientId, Boolean(ctx.desktopCloudAccount), await resolveLogWorkspace(ctx, req, body.workspaceId)));
+  await respondWithClientLogs(ctx, req, body.clientId, async () => readClientLogFileList(
+    ctx.clientId,
+    Boolean(ctx.desktopCloudAccount),
+    await resolveLogWorkspace(ctx, req, body.workspaceId),
+    body.workspaceId,
+  ));
 }
 
 /** 读取当前设备指定日志的尾部。 */
@@ -132,6 +137,7 @@ export async function handleClientLogsTail(ctx: ApiHandlerContext, req: ApiReque
   const body = (req.body ?? {}) as Partial<ClientLogTailRequestBody>;
   await respondWithClientLogs(ctx, req, body.clientId, async () => readCurrentClientLogTail({
     clientId: ctx.clientId, desktop: Boolean(ctx.desktopCloudAccount), fileName: body.fileName,
+    workspaceId: body.workspaceId,
     directory: await resolveLogWorkspace(ctx, req, body.workspaceId),
     lines: normalizeTailLines(body.lines), maxBytes: normalizeTailBytes(body.maxBytes),
   }));
@@ -142,6 +148,7 @@ export async function handleClientLogsDownload(ctx: ApiHandlerContext, req: ApiR
   const body = (req.body ?? {}) as Partial<ClientLogDownloadRequestBody>;
   await respondWithClientLogs(ctx, req, body.clientId, async () => readClientLogDownload({
     clientId: ctx.clientId, desktop: Boolean(ctx.desktopCloudAccount), fileName: String(body.fileName ?? ""),
+    workspaceId: body.workspaceId,
     directory: await resolveLogWorkspace(ctx, req, body.workspaceId),
   }));
 }
@@ -150,17 +157,20 @@ export async function handleClientLogsDownload(ctx: ApiHandlerContext, req: ApiR
 async function readCurrentClientLogTail(input: {
   clientId: string;
   desktop: boolean;
+  workspaceId?: WorkspaceId;
   directory?: WorkspaceCodeflowaiDirectoryIdentity;
   fileName?: string | null;
   lines: number;
   maxBytes: number;
 }): Promise<ClientLogTailResponseBody> {
+  const workspaceScope = input.workspaceId !== undefined ? { workspaceId: input.workspaceId } : {};
   const latest = input.fileName
     ? await resolveClientLogFile(input.fileName, input.desktop, input.directory)
     : await findLatestClientLogFile(input.desktop, input.directory);
   if (!latest) {
     return {
       clientId: input.clientId,
+      ...workspaceScope,
       logFileName: null,
       lines: [],
       lineCount: 0,
@@ -172,6 +182,7 @@ async function readCurrentClientLogTail(input: {
   const tail = await readTailLines(latest, input.lines, input.maxBytes);
   return {
     clientId: input.clientId,
+    ...workspaceScope,
     logFileName: latest.fileName,
     lines: tail.lines.map(raw => parseLogTailEntry(raw, DESKTOP_LOG_FILE_NAME.test(latest.fileName))),
     lineCount: tail.lines.length,
@@ -181,9 +192,15 @@ async function readCurrentClientLogTail(input: {
 }
 
 /** 列出 Client 日志，桌面云账号另可查看壳的诊断文件。 */
-async function readClientLogFileList(clientId: string, desktop: boolean, directory?: WorkspaceCodeflowaiDirectoryIdentity): Promise<ClientLogFileListResponseBody> {
+async function readClientLogFileList(
+  clientId: string,
+  desktop: boolean,
+  directory?: WorkspaceCodeflowaiDirectoryIdentity,
+  workspaceId?: WorkspaceId,
+): Promise<ClientLogFileListResponseBody> {
   return {
     clientId,
+    ...(workspaceId !== undefined ? { workspaceId } : {}),
     files: (await listClientLogFiles(desktop, directory)).map(toClientLogFileItem),
     readAt: Date.now(),
   };
@@ -193,6 +210,7 @@ async function readClientLogFileList(clientId: string, desktop: boolean, directo
 async function readClientLogDownload(input: {
   clientId: string;
   desktop: boolean;
+  workspaceId?: WorkspaceId;
   directory?: WorkspaceCodeflowaiDirectoryIdentity;
   fileName: string;
 }): Promise<ClientLogDownloadResponseBody> {
@@ -201,6 +219,7 @@ async function readClientLogDownload(input: {
   const { buffer } = await readLogBytes(file, CLIENT_LOG_DOWNLOAD_LIMIT_BYTES, false);
   return {
     clientId: input.clientId,
+    ...(input.workspaceId !== undefined ? { workspaceId: input.workspaceId } : {}),
     fileName: file.fileName,
     contentBase64: buffer.toString("base64"),
     sizeBytes: buffer.length,

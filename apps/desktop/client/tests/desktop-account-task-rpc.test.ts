@@ -144,10 +144,13 @@ test("桌面云账号列出本机工作区并读取指定工作区Claude日志",
     f.ctx.workspaces.set(f.workspaceId, f.local);
   }
   const files = await f.call("client.logs.files", target);
+  assert.equal((files.body as any).workspaceId, f.workspaceId);
   assert.deepEqual((files.body as any).files.map((file: any) => file.fileName), [fileName]);
   const tail = await f.call("client.logs.tail", { ...target, fileName });
+  assert.equal((tail.body as any).workspaceId, f.workspaceId);
   assert.deepEqual((tail.body as any).lines.map((line: any) => line.raw), ["Claude diagnostic"]);
   const download = await f.call("client.logs.download", { ...target, fileName });
+  assert.equal((download.body as any).workspaceId, f.workspaceId);
   assert.equal(Buffer.from((download.body as any).contentBase64, "base64").toString("utf8"), "Claude diagnostic\n");
   assert.equal((await f.call("client.logs.files", { ...target, workspaceId: f.other })).status, 404);
   assert.equal((await f.call("client.logs.files", { ...target, logDir: f.local })).status, 400);
