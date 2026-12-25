@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import type { ConversationItem, ManagedServiceSnapshot } from "@codeflowai/shared";
 import { buildExecutionProcess } from "../src/features/chat/executionProcessPresentation";
@@ -123,4 +124,20 @@ test("新回合不继承旧回合已退出进程的失败状态", () => {
   assert.equal(process.status, "running");
   assert.equal(process.summary, "AI 正在处理");
   assert.deepEqual(process.steps, []);
+});
+
+test("执行摘要条按内容收缩，并为右侧 Super Agent 头像预留安全宽度", () => {
+  const source = readFileSync(new URL("../src/features/chat/components/execution-process-panel.vue", import.meta.url), "utf8");
+  assert.match(source, /\.execution-process \{[^}]*width: fit-content;[^}]*max-width: min\(100%, max\(240px, calc\(100% - 300px\)\)\);/su);
+  assert.doesNotMatch(source, /\.execution-process__summary \{[^}]*width:\s*100%;/su);
+  assert.match(source, /\.execution-process__summary-text \{[^}]*flex: 0 1 auto;[^}]*min-width: 0;[^}]*overflow: hidden;[^}]*text-overflow: ellipsis;/su);
+});
+
+test("执行摘要条中部展示当前步骤，并收紧与会话输入框的垂直间距", () => {
+  const source = readFileSync(new URL("../src/features/chat/components/execution-process-panel.vue", import.meta.url), "utf8");
+  const css = readFileSync(new URL("../src/styles/chat-panel.css", import.meta.url), "utf8");
+  assert.match(source, /const currentStep = computed\(\(\) =>[\s\S]*?props\.process\.steps\.at\(-1\)[\s\S]*?const currentStepText = computed/u);
+  assert.match(source, /<span v-if="currentStepText" class="execution-process__current-step" :title="currentStepText">\{\{ currentStepText \}\}<\/span>/u);
+  assert.match(source, /\.execution-process__current-step \{[^}]*flex: 1 1 auto;[^}]*min-width: 0;[^}]*text-overflow: ellipsis;/su);
+  assert.match(css, /\.chat-panel__body:has\(\.execution-process\) > \.chat-panel__messages \{[^}]*padding-bottom: 4px;/su);
 });

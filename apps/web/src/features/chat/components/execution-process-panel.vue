@@ -20,6 +20,16 @@ const statusLabel = computed(() => {
   return "已完成";
 });
 
+/** 优先展示正在执行或等待处理的步骤，否则取最近一步，供摘要条中部显示。 */
+const currentStep = computed(() =>
+  [...props.process.steps].reverse().find(step => step.status === "running" || step.status === "waiting")
+  ?? props.process.steps.at(-1)
+  ?? null,
+);
+const currentStepText = computed(() =>
+  currentStep.value ? `${currentStep.value.label} · ${currentStep.value.detail}` : "",
+);
+
 /** 按实际执行事件重置空闲计时，计时文案刷新不算执行进展。 */
 watch(() => [props.process.status, props.running, props.activityKey] as const, ([status, running]) => {
   if (idleTimer) clearTimeout(idleTimer);
@@ -46,6 +56,7 @@ onBeforeUnmount(() => {
     >
       <span class="execution-process__indicator" aria-hidden="true" />
       <span class="execution-process__summary-text">{{ process.summary }}</span>
+      <span v-if="currentStepText" class="execution-process__current-step" :title="currentStepText">{{ currentStepText }}</span>
       <span v-if="running" class="execution-process__duration">{{ duration }}</span>
       <span class="execution-process__status">{{ statusLabel }}</span>
       <span class="execution-process__toggle">{{ expanded ? "收起" : "查看过程" }}</span>
@@ -61,7 +72,10 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+/* 摘要条按内容收缩，并为右侧 Super Agent 团队头像浮层预留安全宽度。 */
 .execution-process {
+  width: fit-content;
+  max-width: min(100%, max(240px, calc(100% - 300px)));
   border: 1px solid var(--app-border, #e8eaee);
   border-radius: 10px;
   background: var(--app-panel-bg, #fff);
@@ -80,7 +94,6 @@ onBeforeUnmount(() => {
   min-height: 38px;
   padding: 7px 12px;
   text-align: left;
-  width: 100%;
 }
 
 .execution-process__indicator {
@@ -93,7 +106,8 @@ onBeforeUnmount(() => {
 .execution-process--running .execution-process__indicator { animation: execution-pulse 1.4s ease-in-out infinite; }
 .execution-process--failed .execution-process__indicator { background: #c64b4b; }
 .execution-process--waiting .execution-process__indicator { background: #c58a28; }
-.execution-process__summary-text { flex: 1; font-size: 12px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.execution-process__summary-text { flex: 0 1 auto; font-size: 12px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.execution-process__current-step { color: var(--app-muted, #737780); flex: 1 1 auto; font-size: 11px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .execution-process__duration, .execution-process__status, .execution-process__toggle { color: var(--app-muted, #737780); flex: 0 0 auto; font-size: 11px; }
 .execution-process--failed .execution-process__status { color: #b33c3c; }
 .execution-process--waiting .execution-process__status { color: #9a6b1e; }

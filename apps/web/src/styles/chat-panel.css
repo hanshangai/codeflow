@@ -296,7 +296,8 @@
   position: relative;
 }
 
-.chat-panel__body:has(.chat-workflow) > .chat-panel__messages {
+.chat-panel__body:has(.chat-workflow) > .chat-panel__messages,
+.chat-panel__body:has(.execution-process) > .chat-panel__messages {
   padding-bottom: 4px;
 }
 
