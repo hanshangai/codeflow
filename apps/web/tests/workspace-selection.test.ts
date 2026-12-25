@@ -70,32 +70,21 @@ test("initial workspace selection keeps response order for equal createdAt", () 
   ] as any), "client-a:first");
 });
 
-test("authoritative empty workspace refresh clears stale selection", () => {
-  assert.equal(resolveWorkspaceSelectionAfterRefresh("client-a:ws-demo", [], { authoritativeEmpty: true }), null);
-});
-
-test("non-authoritative empty workspace refresh keeps current selection", () => {
+test("refresh compatibility entry preserves temporary missing selection", () => {
   assert.equal(resolveWorkspaceSelectionAfterRefresh("client-a:ws-demo", [], { authoritativeEmpty: false }), "client-a:ws-demo");
+  assert.equal(resolveWorkspaceSelectionAfterRefresh("client-a:ws-demo", [], { authoritativeEmpty: true }), null);
+  assert.equal(resolveWorkspaceSelectionAfterRefresh("ws-demo", ["client-a:ws-demo", "client-a:ws-other"]), "client-a:ws-demo");
 });
 
-test("authoritative workspace refresh clears stale local selection when candidates exist", () => {
-  assert.equal(resolveWorkspaceSelectionAfterRefresh("client-a:ws-demo", ["shared:one"], { authoritativeCandidates: true }), null);
-});
-
-test("non-authoritative workspace refresh keeps stale local selection while clients recover", () => {
-  assert.equal(resolveWorkspaceSelectionAfterRefresh("client-a:ws-demo", ["shared:one"], { authoritativeCandidates: false }), "client-a:ws-demo");
-});
-
-test("authoritative workspace refresh keeps shared selection for shared-only lists", () => {
-  assert.equal(resolveWorkspaceSelectionAfterRefresh("shared:one", ["shared:two"], { authoritativeCandidates: true }), "shared:one");
-});
-
-test("stale workspace selection falls back to an online candidate when current selection is missing", () => {
-  assert.equal(resolveStickyWorkspaceSelection({
-    currentWorkspaceId: "client-a:stale",
-    candidates: ["client-b:online", "client-c:offline"],
+test("重连时只有其他 Client 上线，保留当前工作区；确认移除后才允许改选", () => {
+  const input = {
+    currentWorkspaceId: "client-a:current",
+    candidates: ["client-c:offline", "client-b:online"],
     onlineWorkspaceIds: ["client-b:online"],
-  }), "client-b:online");
+  };
+  assert.equal(resolveStickyWorkspaceSelection(input), "client-a:current");
+  assert.equal(resolveStickyWorkspaceSelection({ ...input, allowFallbackForMissingCurrent: true }), "client-b:online");
+  assert.equal(resolveStickyWorkspaceSelection({ ...input, candidates: [], allowFallbackForMissingCurrent: true }), null);
 });
 
 test("current workspace stays put when it is still in the candidate list", () => {

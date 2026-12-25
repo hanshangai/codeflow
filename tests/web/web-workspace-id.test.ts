@@ -129,14 +129,14 @@ test("preferred workspace falls back to an online workspace when current selecti
   );
 });
 
-test("sticky workspace selection falls back to another client owning the same local id", () => {
+test("sticky workspace selection keeps a missing current workspace until deletion is confirmed", () => {
   assert.equal(
     resolveStickyWorkspaceSelection({
       currentWorkspaceId: "SUNNY:ws-demo",
       candidates: ["OTHER:ws-demo"],
       onlineWorkspaceIds: ["OTHER:ws-demo"],
     }),
-    "OTHER:ws-demo",
+    "SUNNY:ws-demo",
   );
 });
 

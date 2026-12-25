@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { WorkspaceSummary } from "@codeflowai/shared";
+import type { ThreadId, WorkspaceSummary } from "@codeflowai/shared";
 import { listWorkspaces } from "../src/api/workspaces/index.ts";
 import { isCancelledRequestError } from "../src/api/request.ts";
 import { createPinia, setActivePinia } from "pinia";
 import { useConfigStore } from "../src/store/config.ts";
+import { useChatStore } from "../src/store/chat.ts";
 import { useWorkspacesStore } from "../src/store/workspaces.ts";
 
 const local = { id: "desktop:local", title: "Local", path: "C:/project", createdAt: 1, updatedAt: 1, kind: "local" } as WorkspaceSummary;
@@ -16,7 +17,9 @@ function fixture(t: test.TestContext, desktop = true) {
   const descriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
   const calls: string[] = [];
   const bridge = { getState: async () => ({}), request: async () => { calls.push("local"); return { status: 200, body: { ok: true, workspaces: [local] } }; } };
-  Object.defineProperty(globalThis, "window", { value: desktop ? { codeflowDesktop: bridge } : {}, configurable: true });
+  const fakeWindow = Object.assign(new EventTarget(), { location: new URL("https://cloud.test/chat"), history: { replaceState() {} } },
+    desktop ? { codeflowDesktop: bridge } : {});
+  Object.defineProperty(globalThis, "window", { value: fakeWindow, configurable: true });
   t.after(() => { if (descriptor) Object.defineProperty(globalThis, "window", descriptor); else Reflect.deleteProperty(globalThis, "window"); });
   t.mock.method(globalThis, "fetch", async (url: RequestInfo | URL, init?: RequestInit) => {
     calls.push(String(url));
@@ -120,6 +123,122 @@ test("本机目录刷新不重新拼回另一台机器的本地工作区", async
   config.sessionToken = "another-session";
   await store.refresh({ ...online, sessionToken: config.sessionToken, webSessionId: null });
   assert.equal(store.byId.has(remote.id), false);
+});
+
+test("桌面掉线重连时，云端只返回其他工作区或空目录均不覆盖当前选择", async t => {
+  fixture(t);
+  setActivePinia(createPinia());
+  const config = useConfigStore(), store = useWorkspacesStore();
+  const remote = { ...local, id: "other:workspace" as WorkspaceSummary["id"] };
+  config.serverWsOrigin = online.serverWsOrigin;
+  config.sessionToken = online.sessionToken;
+  config.webSessionId = online.webSessionId;
+  config.workspaceId = remote.id;
+  const counts = { workspaceListAuthoritative: true, activeClientCount: 1, workspaceListSuccessCount: 1, workspaceListFailureCount: 0 };
+  let listed = [remote];
+  t.mock.method(globalThis, "fetch", async () => new Response(JSON.stringify({ ok: true, workspaces: listed, ...counts })));
+  await store.refresh(online);
+  const chat = useChatStore();
+  chat.selectedThreadId = "thread_current" as ThreadId;
+  config.setConnectionStatus("reconnecting");
+  await store.refresh({ ...online, webSessionId: null });
+  assert.equal(config.workspaceId, remote.id);
+  config.setConnectionStatus("connected");
+  config.webSessionId = online.webSessionId;
+  for (const entries of [[local], [], [remote, local]]) {
+    listed = entries;
+    await store.refresh(online);
+    assert.equal(config.workspaceId, remote.id);
+    assert.equal(chat.selectedThreadId, "thread_current");
+  }
+  assert.equal(store.byId.has(remote.id), true);
+});
+
+test("仅使用针对请求中旧选择的移除确认，不能覆盖刷新期间的主动切换", async t => {
+  fixture(t);
+  setActivePinia(createPinia());
+  const config = useConfigStore(), store = useWorkspacesStore();
+  config.serverWsOrigin = online.serverWsOrigin;
+  config.sessionToken = online.sessionToken;
+  config.webSessionId = online.webSessionId;
+  const remoteId = "other:workspace" as WorkspaceSummary["id"];
+  const laterId = "other:next" as WorkspaceSummary["id"];
+  config.workspaceId = remoteId;
+  let start!: () => void, release!: (response: Response) => void;
+  const started = new Promise<void>(resolve => { start = resolve; });
+  const removed = { ok: true, workspaces: [local], currentWorkspaceRemoved: true, workspaceListAuthoritative: true,
+    activeClientCount: 1, workspaceListSuccessCount: 1, workspaceListFailureCount: 0 };
+  t.mock.method(globalThis, "fetch", async () => {
+    start();
+    return new Promise<Response>(resolve => { release = resolve; });
+  });
+  const refreshing = store.refresh(online);
+  await started;
+  config.switchWorkspace(laterId);
+  release(new Response(JSON.stringify(removed)));
+  await refreshing;
+  assert.equal(config.workspaceId, laterId);
+
+  config.switchWorkspace(remoteId);
+  t.mock.method(globalThis, "fetch", async () => new Response(JSON.stringify(removed)));
+  await store.refresh(online);
+  assert.equal(config.workspaceId, local.id);
+
+  config.switchWorkspace(remoteId);
+  t.mock.method(globalThis, "fetch", async () => new Response(JSON.stringify({ ...removed, workspaces: [] })));
+  await store.refresh(online);
+  assert.equal(config.workspaceId, "");
+});
+
+test("收到当前共享工作区明确无权限时可以改选", async t => {
+  fixture(t);
+  setActivePinia(createPinia());
+  const config = useConfigStore(), store = useWorkspacesStore();
+  config.serverWsOrigin = online.serverWsOrigin;
+  config.sessionToken = online.sessionToken;
+  config.webSessionId = online.webSessionId;
+  config.workspaceId = shared.id;
+  const forbidden = { ...shared, entryStatus: "forbidden" as const };
+  let listed: WorkspaceSummary[] = [forbidden];
+  t.mock.method(globalThis, "fetch", async () => new Response(JSON.stringify({ ok: true, workspaces: listed, workspaceListAuthoritative: true })));
+  await store.refresh(online);
+  assert.equal(config.workspaceId, "");
+  assert.deepEqual(store.selectableWorkspaces, []);
+
+  config.switchWorkspace(shared.id);
+  listed = [forbidden, local];
+  await store.refresh(online);
+  assert.equal(config.workspaceId, local.id);
+});
+
+test("失权工作区不能通过激活稳定性检查继续作为可用选择", () => {
+  setActivePinia(createPinia());
+  const config = useConfigStore();
+  config.workspaceId = shared.id;
+  const store = useWorkspacesStore();
+  store.workspaces = [{ ...shared, entryStatus: "forbidden" as const }];
+  assert.equal(store.selectableWorkspaces.length, 0);
+});
+
+test("共享订阅确认失权时改选，并排除目录里的旧条目", t => {
+  fixture(t);
+  setActivePinia(createPinia());
+  const config = useConfigStore(), store = useWorkspacesStore();
+  config.workspaceId = shared.id;
+  store.workspaces = [shared, local];
+
+  assert.equal(store.applySharedWorkspaceActivationFailure(shared.id, "SHARED_WORKSPACE_HOST_UNAVAILABLE", "Offline"), false);
+  assert.equal(config.workspaceId, shared.id);
+  assert.equal(store.applySharedWorkspaceActivationFailure(shared.id, "SHARED_WORKSPACE_MEMBER_REQUIRED", "Revoked"), true);
+  assert.equal(config.workspaceId, local.id);
+  assert.deepEqual(store.selectableWorkspaces, [local]);
+  assert.equal(store.applySharedWorkspaceActivationFailure(shared.id, "SHARED_WORKSPACE_FORBIDDEN", "Late denial"), false);
+  assert.equal(config.workspaceId, local.id);
+
+  config.workspaceId = shared.id;
+  store.workspaces = [];
+  assert.equal(store.applySharedWorkspaceActivationFailure(shared.id, "SHARED_WORKSPACE_NOT_FOUND", "Removed"), true);
+  assert.equal(config.workspaceId, "");
 });
 
 test("本机目录刷新完成前切换工作区，不沿旧选择拼接缓存", async t => {

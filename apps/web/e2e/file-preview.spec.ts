@@ -19,6 +19,13 @@ async function installSession(page: Page): Promise<void> {
   });
 }
 
+// 测试账号进入 Web 工作台前须经过迁移引导，保留原会话地址。
+async function openWorkbench(page: Page, url = "/chat"): Promise<void> {
+  await page.goto(url);
+  await page.getByRole("button", { name: "暂时继续使用 Web" }).click();
+  await expect(page.locator(".thread-list")).toBeVisible();
+}
+
 test.describe("资源预览", () => {
   test.beforeEach(async ({ request }) => {
     await request.post("http://127.0.0.1:39290/api/test/reset");
@@ -69,8 +76,7 @@ test.describe("资源预览", () => {
 
   test("FP-01 打开文件面板，文件树显示", async ({ page }) => {
     await installSession(page);
-    await page.goto("/chat");
-    await expect(page.locator(".thread-list")).toBeVisible();
+    await openWorkbench(page);
     const rightPanel = page.getByTestId("desktop-right-panel");
     if (!(await rightPanel.isVisible())) {
       await page.getByRole("button", { name: "文件" }).click();
@@ -82,10 +88,83 @@ test.describe("资源预览", () => {
     await expect(page.getByText("index.ts").first()).toBeVisible({ timeout: 10_000 });
   });
 
+  test("大目录只渲染可见文件，收起后可继续操作", async ({ page }) => {
+    await installSession(page);
+    const files = Array.from({ length: 9337 }, (_, i) => {
+      const name = `chunk-${String(i).padStart(5, "0")}.js`;
+      return { name, path: `static/${name}`, isDir: false, size: 128, mtime: "2026-01-01T00:00:00Z" };
+    });
+    let childRequests = 0;
+    await page.route("**/api/fs/tree", route => {
+      const dirPath = route.request().postDataJSON().dirPath;
+      if (dirPath === "static") childRequests++;
+      return route.fulfill({ json: { ok: true, nodes: dirPath === "static" ? files : [
+        { name: "static", path: "static", isDir: true },
+        { name: "README.md", path: "README.md", isDir: false, size: 64 },
+      ] } });
+    });
+    await openWorkbench(page);
+    const panel = page.getByTestId("desktop-right-panel");
+    if (!(await panel.isVisible())) await page.getByRole("button", { name: "文件" }).click();
+    const tree = panel.locator(".file-tree");
+    const viewport = tree.locator(".ant-tree-list-holder");
+    const directory = viewport.getByText("static", { exact: true });
+    const readme = viewport.getByText("README.md", { exact: true });
+    await directory.click();
+    await expect(tree.getByText("chunk-00000.js", { exact: true })).toBeVisible();
+    expect(await tree.locator(".ant-tree-treenode").count()).toBeLessThan(120);
+
+    const originalHeight = await viewport.evaluate(el => el.clientHeight);
+    await page.setViewportSize({ width: 1366, height: 680 });
+    await expect.poll(() => viewport.evaluate(el => el.clientHeight)).toBeLessThan(originalHeight);
+    await viewport.hover();
+    await page.mouse.wheel(0, 1100);
+    await expect.poll(() => viewport.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+    await expect(tree.getByText("chunk-00000.js", { exact: true })).toHaveCount(0);
+    const file = tree.locator(".file-tree__node-shell").filter({ hasText: /chunk-\d+/u }).nth(5);
+    await file.click({ button: "right" });
+    await expect(page.getByRole("menuitem", { name: "下载文件" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await viewport.hover();
+    await page.mouse.wheel(0, 500_000);
+    await expect(readme).toBeInViewport({ ratio: 1 });
+    await page.mouse.wheel(0, -500_000);
+    await expect(directory).toBeInViewport();
+
+    const keyboardInput = tree.getByRole("textbox", { name: "for screen reader" });
+    await keyboardInput.press("ArrowUp");
+    await expect(tree.locator('[aria-live="assertive"]')).toContainText("README.md");
+    await expect(readme).toBeInViewport();
+    await keyboardInput.press("ArrowDown");
+    await keyboardInput.press("ArrowDown");
+    await expect(tree.locator('[aria-live="assertive"]')).toContainText("chunk-00000.js");
+    await expect(directory).toBeInViewport();
+
+    // 用 DOM 变更采样收起动画，避免只在动画结束后统计。
+    await tree.evaluate(el => {
+      const count = () => el.querySelectorAll(".ant-tree-treenode").length;
+      let peak = count();
+      const observer = new MutationObserver(() => {
+        const current = count();
+        peak = Math.max(peak, current);
+        el.setAttribute("data-collapse-peak", String(peak));
+        if (current < 10) observer.disconnect();
+      });
+      observer.observe(el, { childList: true, subtree: true });
+    });
+    await directory.click();
+    await expect.poll(() => tree.locator(".ant-tree-treenode").count()).toBeLessThan(10);
+    await expect(tree).toHaveAttribute("data-collapse-peak", /^[1-9]\d*$/u);
+    expect(Number(await tree.getAttribute("data-collapse-peak"))).toBeLessThan(120);
+    expect(childRequests).toBe(1);
+    await keyboardInput.press("ArrowUp");
+    await keyboardInput.press("Enter");
+    await expect(page.locator(".explorer-preview-modal").getByText("示例文档", { exact: true })).toBeVisible();
+  });
+
   test("FP-02 点击文件，代码预览显示", async ({ page }) => {
     await installSession(page);
-    await page.goto("/chat");
-    await expect(page.locator(".thread-list")).toBeVisible();
+    await openWorkbench(page);
     const rightPanel = page.getByTestId("desktop-right-panel");
     if (!(await rightPanel.isVisible())) {
       await page.getByRole("button", { name: "文件" }).click();
@@ -144,13 +223,13 @@ test.describe("资源预览", () => {
     });
     const created = await response.json();
     expect(created.ok).toBe(true);
-    await page.goto(`/chat?workspaceId=workspace_chat_core_e2e&threadId=${created.threadId}`);
+    await openWorkbench(page, `/chat?workspaceId=workspace_chat_core_e2e&threadId=${created.threadId}`);
     for (const reference of references) {
       await page.getByRole("link", { name: reference.label, exact: true }).click();
       await expect(page.locator(".preview-window__title-text")).toHaveAttribute("title", reference.path);
       expect(readPaths.at(-1)).toBe(reference.path);
       await expect(page).toHaveURL(/\/chat(?:\?|$)/u);
-      await page.getByRole("dialog").locator(".ant-modal-close").click();
+      await page.getByRole("dialog").getByRole("button", { name: "关闭预览", exact: true }).click();
       await expect(page.locator(".preview-window__title-text")).toBeHidden();
     }
   });

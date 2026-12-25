@@ -221,6 +221,8 @@ const options = computed(() =>
 const selectedPath = computed(() => workspaces.byId.get(config.workspaceId as WorkspaceId)?.path ?? null);
 const selectedWorkspace = computed(() => workspaces.byId.get(config.workspaceId as WorkspaceId) ?? null);
 const selectedWorkspaceValue = computed(() => selectedWorkspace.value?.id);
+/** 目录短暂缺项时提示已选工作区暂不可用。 */
+const workspacePlaceholder = computed(() => config.workspaceId ? "当前工作区暂不可用" : "选择工作区");
 /** 共享工作区用团队图标与本地文件夹区分。 */
 const selectedWorkspaceIsShared = computed(() => isSharedWorkspace(selectedWorkspace.value));
 const otherWorkspaceReminderSummary = computed(() =>
@@ -502,7 +504,7 @@ const handleCompactSelect = (workspaceId: string) => {
       <TeamOutlined v-if="selectedWorkspaceIsShared" class="ws-compact-trigger__icon" aria-hidden="true" />
       <FolderOutlined v-else class="ws-compact-trigger__icon" aria-hidden="true" />
       <span class="ws-compact-trigger__main">
-        <span class="ws-compact-trigger__title">{{ selectedWorkspace ? getWorkspaceDisplayTitle(selectedWorkspace) : "选择工作区" }}</span>
+        <span class="ws-compact-trigger__title">{{ selectedWorkspace ? getWorkspaceDisplayTitle(selectedWorkspace) : workspacePlaceholder }}</span>
       </span>
       <span v-if="otherWorkspaceReminderSummary.pendingActionCount > 0" class="ws-compact-trigger__reminder ws-compact-trigger__reminder--action">
         {{ otherWorkspaceReminderSummary.pendingActionCount }}
@@ -534,7 +536,7 @@ const handleCompactSelect = (workspaceId: string) => {
       :style="props.dense ? { width: '100%' } : { minWidth: '320px' }"
       :options="options"
       :disabled="!config.canManageWorkspaces || !workspaces.workspaces.length"
-      placeholder="选择工作区"
+      :placeholder="workspacePlaceholder"
       @change="switchWorkspaceFromUserAction"
     >
       <template #option="{ label, displayLabel, path, displayPath, clients, online, shared, kindLabel, kindClass, hostOwnerLabel, statusLabel, disabledReason, pendingActionCount, pendingReceiptCount, hostMaintenance }">

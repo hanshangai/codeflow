@@ -6,6 +6,7 @@ import type { FsSearchIndexStatus, FsSearchResult, FsTreeNode, GitFileStatus, Th
 import { createCancelledRequestError, isCancelledRequestError, type ApiRequestContext } from "../../../api/request";
 import { downloadWorkspaceFile, fetchFsReadFile, fetchFsSearch, fetchFsStat } from "../../../api/fs";
 import { trackProductEvent } from "../../../analytics/analytics";
+import { useObservedElementHeight } from "../../../composables/useObservedElementHeight";
 import { useChatStore } from "../../../store/chat";
 import { useComposerStore } from "../../../store/composer";
 import { useConfigStore } from "../../../store/config";
@@ -19,12 +20,16 @@ import ExplorerPanelState from "./explorer-panel-state.vue";
 
 defineOptions({ name: "FileTree" });
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   workspaceId: WorkspaceId;
   ctx: ApiRequestContext;
   searchKeyword?: string;
   searchRevision?: number;
-}>();
+  itemHeight?: number;
+}>(), {
+  // 虚拟行高须包含树组件的行间距，否则首次滚到末尾时会裁掉文件。
+  itemHeight: 30,
+});
 
 const emit = defineEmits<{
   (e: "selectFile", path: string): void;
@@ -36,6 +41,9 @@ const chat = useChatStore();
 const composer = useComposerStore();
 const config = useConfigStore();
 const presence = usePresenceStore();
+const treeViewport = ref<HTMLElement | null>(null);
+// 测到视口高度后再挂载，避免首次显示已展开的大目录时全量渲染。
+const { observedHeight: treeHeight } = useObservedElementHeight(treeViewport);
 const searchNodes = ref<FsTreeNode[]>([]);
 const searchLoading = ref(false);
 const searchCompleted = ref(false);
@@ -523,13 +531,18 @@ onBeforeUnmount(() => {
     <div v-if="searchIndexNotice" class="file-tree__search-notice">
       {{ searchIndexNotice }}
     </div>
-    <div class="file-tree__host">
+    <div ref="treeViewport" class="file-tree__host">
       <ExplorerPanelState v-if="treeSpinning && !treeReady" loading text="加载中" />
       <ExplorerPanelState v-else-if="!treeReady" text="无文件" />
       <a-spin v-else :spinning="treeSpinning" size="small" class="file-tree__spin">
+        <!-- 树组件需要显式传入空活动项，才能记录方向键定位的节点。 -->
         <a-directory-tree
+          v-if="treeHeight > 0"
           :key="treeRenderKey"
           :class="{ 'file-tree__directory--loading': explorer.previewLoading }"
+          :height="treeHeight"
+          :item-height="props.itemHeight"
+          :active-key="null"
           :tree-data="treeData"
           :expanded-keys="expandedKeys"
           :selected-keys="selectedKeys"
@@ -590,15 +603,12 @@ onBeforeUnmount(() => {
   overflow: hidden;
 }
 
-/* 文件树已关闭 antd 虚拟滚动，由本层用原生滚动接管：flex 撑满 + min-height:0 即可
-   滚动，不用 height:100%（该父级只有 flex、无指定高度，百分比高度会解析成 auto）。
-   滚动条样式并入 layout.css 的共用清单，与会话列表同一口径。 */
 .file-tree__host {
   flex: 1;
   width: 100%;
   min-height: 0;
   min-width: 0;
-  overflow-y: auto;
+  overflow: hidden;
 }
 
 .file-tree__spin {

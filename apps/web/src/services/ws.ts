@@ -654,12 +654,9 @@ export function createWebSocketClient(deps: {
     if (!store) return;
 
     const currentWorkspaceId = String(deps.config.workspaceId ?? "").trim();
-    const candidateWorkspaceIds = store.workspaces.map((workspace) => String(workspace.id));
-    if (!candidateWorkspaceIds.length) {
-      // 工作区列表为空时可能只是首屏加载中或 client 在线态瞬时抖动。
-      // 不要在这里把用户上次选择直接清空，否则会形成刷新后 selector 假死。
-      return;
-    }
+    const candidateWorkspaceIds = store.selectableWorkspaces
+      .filter(workspace => !opts?.allowFallbackForMissingCurrent || !workspaceIdMatchesCurrentSelection(currentWorkspaceId, workspace.id))
+      .map(workspace => workspace.id);
 
     const preferredWorkspaceId = resolveStickyWorkspaceSelection({
       currentWorkspaceId,
@@ -668,12 +665,12 @@ export function createWebSocketClient(deps: {
       allowFallbackForMissingCurrent: opts?.allowFallbackForMissingCurrent,
     });
     if (!preferredWorkspaceId) {
-      if (currentWorkspaceId) deps.config.switchWorkspace("");
+      if (currentWorkspaceId && opts?.allowFallbackForMissingCurrent) deps.config.switchWorkspace("");
       return;
     }
 
     if (preferredWorkspaceId !== currentWorkspaceId) {
-      deps.config.switchWorkspace(preferredWorkspaceId, { preservePrimaryThreadUrl: true });
+      deps.config.switchWorkspace(preferredWorkspaceId, { preservePrimaryThreadUrl: !opts?.allowFallbackForMissingCurrent });
     }
   };
 
@@ -1016,7 +1013,7 @@ export function createWebSocketClient(deps: {
           if (!sharedPresenceActive) {
             const resolvedWorkspaceId = resolveStickyWorkspaceSelection({
               currentWorkspaceId: deps.config.workspaceId,
-              candidates: deps.workspaces?.workspaces.map((workspace) => String(workspace.id)) ?? [],
+              candidates: deps.workspaces?.selectableWorkspaces.map(workspace => workspace.id) ?? [],
             });
             if (resolvedWorkspaceId && resolvedWorkspaceId !== deps.config.workspaceId) {
               deps.config.switchWorkspace(resolvedWorkspaceId, { preservePrimaryThreadUrl: true });

@@ -33,7 +33,7 @@ import {
 } from "../api/workspaces";
 import { useConfigStore } from "./config";
 import { captureAccountSession } from "./account";
-import { isSharedWorkspaceSummary, parseSharedWorkspaceSelectionId, resolveWorkspaceSelectionAfterRefresh, workspaceIdMatchesCurrentSelection, workspaceIdsReferToSameWorkspace } from "../utils/workspaceId";
+import { isSharedWorkspaceSummary, parseSharedWorkspaceSelectionId, resolveStickyWorkspaceSelection, workspaceIdMatchesCurrentSelection, workspaceIdsReferToSameWorkspace } from "../utils/workspaceId";
 
 export type WorkspacesState = {
   workspaces: WorkspaceSummary[];
@@ -92,6 +92,8 @@ export const useWorkspacesStore = defineStore("workspaces", {
     migrationOperationsByWorkspaceId: {},
   }),
   getters: {
+    /** 失权的条目可以展示，但不能参与自动选择。 */
+    selectableWorkspaces: (s) => s.workspaces.filter(workspace => workspace.entryStatus !== "forbidden"),
     byId: (s) => {
       const map = new Map<WorkspaceId, WorkspaceSummary>();
       for (const w of s.workspaces) map.set(w.id, w);
@@ -108,6 +110,24 @@ export const useWorkspacesStore = defineStore("workspaces", {
     },
   },
   actions: {
+    /** 仅在当前共享入口已明确失权或删除时，排除旧条目并改选。 */
+    applySharedWorkspaceActivationFailure(workspaceId: string, code: string | undefined, reason: string): boolean {
+      const config = useConfigStore();
+      if (config.workspaceId !== workspaceId || !parseSharedWorkspaceSelectionId(workspaceId)) return false;
+      if (code === "SHARED_WORKSPACE_NOT_FOUND") {
+        this.workspaces = this.workspaces.filter(workspace => workspace.id !== workspaceId);
+      } else if (code === "SHARED_WORKSPACE_MEMBER_REQUIRED" || code === "SHARED_WORKSPACE_FORBIDDEN") {
+        this.workspaces = this.workspaces.map(workspace => workspace.id === workspaceId
+          ? { ...workspace, entryStatus: "forbidden", disabledReason: reason } : workspace);
+      } else {
+        return false;
+      }
+      // 失权前发出的目录快照不能重新加入旧入口。
+      workspacesRefreshTask?.controller.abort(createCancelledRequestError("scope-change"));
+      config.switchWorkspace(pickInitialWorkspaceIdByCreatedAt(this.selectableWorkspaces) ?? "");
+      return true;
+    },
+
     /** 将共享 Host 实时状态同步到工作区直达入口，避免等待下一次列表刷新。 */
     applySharedWorkspaceHostStatus(
       sharedWorkspaceId: string,
@@ -185,7 +205,7 @@ export const useWorkspacesStore = defineStore("workspaces", {
       });
     },
 
-    /** 按实际读取范围刷新目录；本机目录不能移除同账号当前的远端入口。 */
+    /** 刷新当前作用域的目录，区分暂时缺项与已确认移除或失权。 */
     async refresh(
       ctx: ApiRequestContext,
       opts?: { signal?: AbortSignal; scopeKey?: string; silent?: boolean; localOnly?: boolean },
@@ -246,40 +266,20 @@ export const useWorkspacesStore = defineStore("workspaces", {
             : res.workspaces;
           if (desktop && includesAccountDirectory) accountDirectoryOwners.set(this, owner);
           this.lastLoadedAt = Date.now();
-          const authoritativeCandidates = Boolean(
-            res.workspaceListAuthoritative
-            && Number(res.activeClientCount ?? 0) === Number(res.workspaceListSuccessCount ?? 0)
-            && Number(res.workspaceListFailureCount ?? 0) === 0,
-          );
-          const authoritativeEmpty = Boolean(authoritativeCandidates && this.workspaces.length === 0);
-          if (!latestWorkspaceId) {
-            const initialWorkspaceId = pickInitialWorkspaceIdByCreatedAt(this.workspaces);
-            if (initialWorkspaceId) {
-              config.switchWorkspace(initialWorkspaceId, { preservePrimaryThreadUrl: true });
-            }
-            return;
-          }
-          const resolvedCurrentWorkspaceId = String(res.resolvedCurrentWorkspaceId ?? "").trim();
-          if (resolvedCurrentWorkspaceId && resolvedCurrentWorkspaceId !== latestWorkspaceId) {
-            config.switchWorkspace(resolvedCurrentWorkspaceId, { preservePrimaryThreadUrl: true });
-            return;
-          }
-          const resolvedWorkspaceId = resolveWorkspaceSelectionAfterRefresh(
-            latestWorkspaceId,
-            this.workspaces.map((workspace) => String(workspace.id)),
-            { authoritativeEmpty, authoritativeCandidates },
-          );
-          if (!resolvedWorkspaceId && authoritativeEmpty) {
-            config.switchWorkspace("", { preservePrimaryThreadUrl: true });
-            return;
-          }
-          if (!resolvedWorkspaceId && authoritativeCandidates) {
-            config.switchWorkspace(pickInitialWorkspaceIdByCreatedAt(this.workspaces) ?? "", { preservePrimaryThreadUrl: true });
-            return;
-          }
-          if (resolvedWorkspaceId && resolvedWorkspaceId !== latestWorkspaceId) {
+          const resolvedWorkspaceId = latestWorkspaceId ? resolveStickyWorkspaceSelection({
+            currentWorkspaceId: latestWorkspaceId,
+            candidates: this.workspaces.map(workspace => workspace.id),
+          }) : null;
+          // 移除确认只对应本次查询携带的 ID；目录缺项本身不能撤销选择。
+          const removed = latestWorkspaceId === currentWorkspaceId && res.currentWorkspaceRemoved === true;
+          const forbidden = resolvedWorkspaceId && this.byId.get(resolvedWorkspaceId as WorkspaceId)?.entryStatus === "forbidden";
+          if (!latestWorkspaceId || removed || forbidden) {
+            const eligible = removed ? this.selectableWorkspaces.filter(workspace =>
+              !workspaceIdMatchesCurrentSelection(latestWorkspaceId, workspace.id)) : this.selectableWorkspaces;
+            const next = pickInitialWorkspaceIdByCreatedAt(eligible) ?? "";
+            if (next !== latestWorkspaceId) config.switchWorkspace(next, { preservePrimaryThreadUrl: !latestWorkspaceId });
+          } else if (resolvedWorkspaceId && resolvedWorkspaceId !== latestWorkspaceId) {
             config.switchWorkspace(resolvedWorkspaceId, { preservePrimaryThreadUrl: true });
-            return;
           }
         } catch (error) {
           // 网络失败也可能在切换账号后才结算，先归一为作用域取消。

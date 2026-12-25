@@ -24,28 +24,22 @@ export function isSharedWorkspaceSummary(workspace: WorkspaceSummary | null): bo
   return Boolean(workspace && (workspace.kind === "shared" || workspace.shared || isSharedWorkspaceSelectionId(workspace.id)));
 }
 
+/** 保留兼容入口：刷新缺项时保留当前选择，权威移除才返回空值。 */
 export function resolveWorkspaceSelectionAfterRefresh(
   currentWorkspaceId: string | null | undefined,
   candidates: Iterable<string>,
   options?: { authoritativeEmpty?: boolean; authoritativeCandidates?: boolean },
 ): string | null {
-  const normalizedCurrentWorkspaceId = String(currentWorkspaceId ?? "").trim();
-  if (!normalizedCurrentWorkspaceId) return null;
-
-  const normalizedCandidates = Array.from(candidates, (candidate) => String(candidate ?? "").trim()).filter(Boolean);
-  if (!normalizedCandidates.length) {
-    if (options?.authoritativeEmpty) return null;
-    // refresh 期间出现瞬时空列表时，保留用户当前选择，等待后续恢复链路纠正。
-    return normalizedCurrentWorkspaceId;
-  }
-
-  const resolved = resolveCurrentWorkspaceCanonicalAlias(normalizedCurrentWorkspaceId, normalizedCandidates);
-  if (resolved) return resolved;
-  if (options?.authoritativeCandidates && !isSharedWorkspaceSelectionId(normalizedCurrentWorkspaceId)) return null;
-  return normalizedCurrentWorkspaceId;
+  const current = String(currentWorkspaceId ?? "").trim();
+  if (!current) return null;
+  const candidateIds = Array.from(candidates, candidate => String(candidate ?? "").trim()).filter(Boolean);
+  if (!candidateIds.length) return options?.authoritativeEmpty ? null : current;
+  const canonical = resolveCurrentWorkspaceCanonicalAlias(current, candidateIds);
+  if (canonical) return canonical;
+  return options?.authoritativeCandidates && !isSharedWorkspaceSelectionId(current) ? null : current;
 }
 
-/** 解析自动恢复场景下的工作区选择；默认保留已有选择，只有首选缺失且允许回退时才自动改选。 */
+/** 临时缺项不改选；在线列表只用于初选，或已确认移除后的回退。 */
 export function resolveStickyWorkspaceSelection(input: {
   currentWorkspaceId: string | null | undefined;
   candidates: Iterable<string>;
@@ -58,10 +52,6 @@ export function resolveStickyWorkspaceSelection(input: {
   if (currentWorkspaceId) {
     const resolvedCurrent = resolveCurrentWorkspaceCanonicalAlias(currentWorkspaceId, candidateIds);
     if (resolvedCurrent) return resolvedCurrent;
-    if (onlineWorkspaceIds.length) {
-      const preferredOnlineWorkspaceId = pickPreferredWorkspaceId(candidateIds, onlineWorkspaceIds, currentWorkspaceId);
-      if (preferredOnlineWorkspaceId) return preferredOnlineWorkspaceId;
-    }
     if (!input.allowFallbackForMissingCurrent) return currentWorkspaceId;
   }
 
