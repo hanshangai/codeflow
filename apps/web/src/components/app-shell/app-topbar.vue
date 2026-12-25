@@ -531,11 +531,11 @@ function stopInAppNoticeSwitch() {
 /** 启动顶部栏账号概况后台刷新；短时间内复用缓存，避免聊天首屏持续打重接口。 */
 function startMeSummaryRefresh() {
   if (typeof window === "undefined" || typeof document === "undefined") return;
-  void account.loadMeSummary(true, { silent: true, maxAgeMs: TOPBAR_ME_SUMMARY_BACKGROUND_MAX_AGE_MS });
+  void account.loadMeSummary(true, { silent: true, maxAgeMs: TOPBAR_ME_SUMMARY_BACKGROUND_MAX_AGE_MS, background: true });
   if (meSummaryRefreshTimer != null) return;
   meSummaryRefreshTimer = window.setInterval(() => {
     if (document.hidden) return;
-    void account.loadMeSummary(true, { silent: true, maxAgeMs: TOPBAR_ME_SUMMARY_BACKGROUND_MAX_AGE_MS });
+    void account.loadMeSummary(true, { silent: true, maxAgeMs: TOPBAR_ME_SUMMARY_BACKGROUND_MAX_AGE_MS, background: true });
   }, 30_000);
 }
 
@@ -608,24 +608,32 @@ async function refreshInAppNotices(): Promise<void> {
     resetInAppNotices();
     return;
   }
-  const api = await loadActiveInAppNotices();
-  const result = await api.listActiveInAppNotices(props.shell.ctx);
-  if (!result.ok) {
-    handleInAppNoticeLoadFailure(result);
-    return;
+  try {
+    const api = await loadActiveInAppNotices();
+    const result = await api.listActiveInAppNotices(props.shell.ctx);
+    if (!result.ok) {
+      handleInAppNoticeLoadFailure(result);
+      return;
+    }
+    lastInAppNoticeError = "";
+    activeInAppNotices.value = result.items;
+  } catch (error) {
+    if (isCancelledRequestError(error)) return;
+    handleInAppNoticeLoadFailure({ code: "IN_APP_NOTICE_REQUEST_FAILED" }, error instanceof Error ? error.message : String(error));
   }
-  lastInAppNoticeError = "";
-  activeInAppNotices.value = result.items;
 }
 
 /** 降级范围：站内通知是非关键顶部 UI，失败时清空通知并等待轮询重试；Server 日志标识 in_app_notice.active_list.degraded。 */
-function handleInAppNoticeLoadFailure(result: { code?: string; details?: unknown }): void {
+function handleInAppNoticeLoadFailure(result: { code?: string; details?: unknown }, rootCause?: string): void {
   activeInAppNotices.value = [];
   const nextError = String(result.code ?? "UNKNOWN");
   if (nextError === lastInAppNoticeError) return;
   lastInAppNoticeError = nextError;
   message.warning(IN_APP_NOTICE_LOAD_FAILED_MESSAGE);
-  console.warn("[in-app-notice.active-list] load failed", resolveInAppNoticeFailureTrace(result.details));
+  console.warn("[in-app-notice.active-list] load failed", {
+    ...resolveInAppNoticeFailureTrace(result.details),
+    ...(rootCause ? { rootCause } : {}),
+  });
 }
 
 /** 只向浏览器控制台输出后端提供的可检索标识，避免泄露底层数据库错误。 */
@@ -1102,7 +1110,7 @@ function openRedemptionModal(): void {
 
 /** Refresh account summary so package or token balances are visible after redemption. */
 function handleRedemptionSuccess(): void {
-  void account.loadMeSummary(true, { silent: true });
+  void account.loadMeSummary(true, { silent: true, background: true });
 }
 
 /** 打开 Client 管理；离线启动提示打开时先收起提示层。 */

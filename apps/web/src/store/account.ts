@@ -25,7 +25,7 @@ type VerificationCooldownState = Record<VerificationPurpose, number>;
 export type AccountDrawerTab = "overview" | "password" | "account-cancel";
 export type AccountDrawerSurface = "default" | "h5";
 type OpenAccountDrawerOptions = { tab?: AccountDrawerTab; surface?: AccountDrawerSurface };
-type LoadMeSummaryOptions = { silent?: boolean; maxAgeMs?: number; owner?: ReturnType<typeof captureAccountSession> };
+type LoadMeSummaryOptions = { silent?: boolean; maxAgeMs?: number; owner?: ReturnType<typeof captureAccountSession>; background?: boolean };
 type EnterpriseMemberSortByState = EnterpriseMemberSortBy | "";
 type EnterpriseMemberSortDirectionState = EnterpriseMemberSortDirection | "";
 type LoadEnterpriseMembersOptions = {
@@ -560,7 +560,7 @@ export const useAccountStore = defineStore("account", {
       config.logout();
     },
 
-    /** 加载当前账号概况；认证清理绑定发起owner，静默刷新可复用新鲜缓存。 */
+    /** 加载当前账号概况；认证清理绑定发起owner，静默刷新可复用新鲜缓存；后台刷新失败只记录错误态不向调用方抛出。 */
     async loadMeSummary(force = false, options?: LoadMeSummaryOptions) {
       if (this.meSummary && !force) return this.meSummary;
       const config = useConfigStore();
@@ -572,7 +572,12 @@ export const useAccountStore = defineStore("account", {
       const scope = meSummaryScope(config);
       const owner = options?.owner ?? captureAccountSession(config);
       if (meSummaryPendingRequest?.scope === scope) {
-        return await meSummaryPendingRequest.promise;
+        try {
+          return await meSummaryPendingRequest.promise;
+        } catch (error) {
+          if (options?.background) return null;
+          throw error;
+        }
       }
 
       const revision = ++meSummaryRequestRevision;
@@ -601,6 +606,7 @@ export const useAccountStore = defineStore("account", {
           return null;
         } catch (error) {
           if (!isCurrent()) return null;
+          if (options?.background && isCancelledRequestError(error)) return null;
           this.meLoadError = { code: "NETWORK_ERROR", message: "读取账号信息失败，请检查与 Server 的网络连接后重试。", requestId };
           console.error("[ACCOUNT_ME_SUMMARY_FAILED]", { code: "ACCOUNT_ME_SUMMARY_FAILED", requestId, userId, path: "/api/account/me/summary", cause: error instanceof TypeError ? "网络请求或响应解析失败" : "账号概况请求异常" });
           throw error;
@@ -610,6 +616,9 @@ export const useAccountStore = defineStore("account", {
 
       try {
         return await promise;
+      } catch (error) {
+        if (options?.background) return null;
+        throw error;
       } finally {
         if (revision === meSummaryRequestRevision) {
           meSummaryPendingRequest = null;
@@ -627,7 +636,7 @@ export const useAccountStore = defineStore("account", {
         source: "user_menu",
       });
       this.ensureMeSummaryAutoRefresh();
-      await this.loadMeSummary(true, { silent: Boolean(this.meSummary) });
+      await this.loadMeSummary(true, { silent: Boolean(this.meSummary), background: true });
     },
 
     closeAccountDrawer() {
@@ -641,7 +650,7 @@ export const useAccountStore = defineStore("account", {
       }
       const refresh = () => {
         if (!this.accountDrawerOpen || document.hidden) return;
-        void this.loadMeSummary(true, { silent: true });
+        void this.loadMeSummary(true, { silent: true, background: true });
       };
 
       this.clearMeSummaryAutoRefresh();

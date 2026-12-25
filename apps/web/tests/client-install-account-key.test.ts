@@ -80,6 +80,39 @@ test("网络异常结束 Key 加载，错误消息不泄露响应内容", async 
   assert.ok(!JSON.stringify(logs).includes(key) && !JSON.stringify(logs).includes(token));
 });
 
+test("后台账号摘要刷新失败只记录错误态，不向调用方抛出拒绝", async () => {
+  const { account } = setup();
+  const logs: unknown[][] = [];
+  console.error = (...args) => { logs.push(args); };
+  globalThis.fetch = (async () => { throw new TypeError(key + token); }) as typeof fetch;
+  assert.equal(await account.loadMeSummary(true, { silent: true, background: true }), null);
+  assert.equal(account.meLoading, false);
+  assert.equal(account.meLoadError?.code, "NETWORK_ERROR");
+  assert.equal(logs.length, 1);
+  assert.ok(!JSON.stringify(logs).includes(key) && !JSON.stringify(logs).includes(token));
+});
+
+test("后台刷新合并到显式摘要请求时仍不抛出拒绝", async () => {
+  const { account } = setup();
+  const logs: unknown[][] = [];
+  console.error = (...args) => { logs.push(args); };
+  let rejectFetch!: (error: unknown) => void;
+  let fetchStarted!: () => void;
+  const started = new Promise<void>((resolve) => { fetchStarted = resolve; });
+  globalThis.fetch = (() => new Promise((_resolve, reject) => {
+    rejectFetch = reject;
+    fetchStarted();
+  })) as typeof fetch;
+  const explicit = account.loadMeSummary(true);
+  const background = account.loadMeSummary(true, { silent: true, background: true });
+  await started;
+  rejectFetch(new TypeError(key + token));
+  await assert.rejects(explicit);
+  assert.equal(await background, null);
+  assert.equal(account.meLoadError?.code, "NETWORK_ERROR");
+  assert.equal(logs.length, 1);
+});
+
 for (const staleFails of [false, true]) {
   test(`切换账号或 Server 后不复用旧请求、不显示旧 Key（旧请求${staleFails ? "失败" : "成功"}）`, async () => {
     const { config, account } = setup();
