@@ -178,6 +178,31 @@ test("桌面云账号列出本机工作区并读取指定工作区Claude日志",
   assert.equal((await f.call("client.logs.tail", { ...target, fileName })).status, 409);
 });
 
+test("桌面云账号允许服务端读取引擎配置并拒绝伪造退出请求", async t => {
+  const f = fixture(t);
+  const config = await f.call("engines.config.get", {});
+  assert.equal(config.status, 200, JSON.stringify(config.body));
+  assert.equal((config.body as any).ok, true);
+  const forgedExit = await f.call("client.exit", { clientId: "other-client" });
+  assert.equal(forgedExit.status, 403);
+});
+
+test("桌面云账号文件传输 RPC 允许服务端下载 Stat/Chunk/File", async t => {
+  const f = fixture(t);
+  const fileName = "download-demo.txt";
+  const content = "download-demo-content";
+  fs.writeFileSync(path.join(f.local, fileName), content, "utf8");
+  const stat = await f.call("fs.downloadStat", { workspaceId: f.workspaceId, path: fileName });
+  assert.equal(stat.status, 200, JSON.stringify(stat.body));
+  assert.equal((stat.body as any).size, Buffer.byteLength(content));
+  const file = await f.call("fs.downloadFile", { workspaceId: f.workspaceId, path: fileName });
+  assert.equal(file.status, 200, JSON.stringify(file.body));
+  assert.equal(Buffer.from((file.body as any).base64, "base64").toString("utf8"), content);
+  const chunk = await f.call("fs.downloadChunk", { workspaceId: f.workspaceId, path: fileName, offset: 0, length: 8 });
+  assert.equal(chunk.status, 200, JSON.stringify(chunk.body));
+  assert.equal(Buffer.from((chunk.body as any).base64, "base64").toString("utf8"), content.slice(0, 8));
+});
+
 test("桌面壳日志尾读保留窗口内的完整行且无需 Client 主日志", async t => {
   const f = fixture(t);
   const logDir = path.join(f.root, "logs");
@@ -374,7 +399,7 @@ test("desktop 账号任务RPC将参数错误交给统一桌面API校验", async 
 });
 
 test("desktop 账号任务RPC的未知方法由统一桌面API返回Not Found", async t => {
-  const f = fixture(t), result = await f.call("client.exit");
+  const f = fixture(t), result = await f.call("client.unknown");
   assert.equal(result.status, 404, JSON.stringify(result.body));
   assert.notEqual((result.body as any).code, "FORBIDDEN");
   assert.deepEqual(f.sent, []); assert.deepEqual(f.calls, []);

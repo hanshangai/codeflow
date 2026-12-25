@@ -246,11 +246,17 @@ const ALLOWED_FIELDS = {
   "orch.skills.install": ["workspaceId", "skillId", "targets"],
   "orch.skills.installStatus": ["workspaceId", "skillId"],
   "orch.skills.uninstall": ["workspaceId", "skillId", "targets"],
+  "engines.config.get": [],
+  "engines.config.set": ["engine", "config"],
+  "client.exit": ["clientId"],
+  "client.upgrade": ["downloadPath", "installUrl", "targetVersion", "upgradeId", "resultToken"],
   "fs.tree": ["workspaceId", "dirPath", "depth", "showHidden"],
   "fs.search": ["workspaceId", "query", "limit", "cursor", "includeHidden", "kind"],
   "fs.reindex": ["workspaceId"],
   "fs.stat": ["workspaceId", "path"],
+  "fs.downloadStat": ["workspaceId", "path"],
   "fs.downloadFile": ["workspaceId", "path"],
+  "fs.downloadChunk": ["workspaceId", "path", "offset", "length"],
   "fs.readFile": ["workspaceId", "path", "maxBytes"],
   "fs.writeFile": ["workspaceId", "path", "content", "expectedMtimeMs", "expectedSize"],
   "fs.spreadsheetPreview": ["workspaceId", "path", "sheetName", "maxRows", "maxColumns"],
@@ -259,7 +265,7 @@ const ALLOWED_FIELDS = {
   "fs.uploadBegin": ["workspaceId", "targetDir", "fileName", "sizeBytes", "mimeType", "overwrite"],
   "fs.uploadChunk": ["workspaceId", "uploadId", "offset", "base64"],
   "fs.uploadComplete": ["workspaceId", "uploadId"],
-  "fs.uploadCancel": ["workspaceId", "uploadId"],
+  "fs.uploadCancel": ["workspaceId", "uploadId", "reason"],
   "git.status": ["workspaceId", "repositoryPath"],
   "git.diff": ["workspaceId", "repositoryPath", "path", "staged"],
   "git.diffFiles": ["workspaceId", "repositoryPath", "path", "staged"],
@@ -583,6 +589,25 @@ function prepareRequestBody(ctx: ApiHandlerContext, request: DesktopApiRequest, 
     const revalidateKeyId = body.revalidateKeyId === undefined ? undefined : requiredText(body.revalidateKeyId, "revalidateKeyId");
     if (revalidateKeyId && (body.intent !== "manual" || body.stopRunningTurns === true)) throw new DesktopRequestError(400, "重新验证仅刷新当前默认 Key");
     return { workspaceId, engine: body.engine, providerId: requiredText(body.providerId, "providerId"), intent: body.intent, stopRunningTurns: body.stopRunningTurns === true, revalidateKeyId };
+  }
+  if (request.method === "engines.config.get") return {};
+  if (request.method === "engines.config.set") {
+    if (body.engine !== "claude" && body.engine !== "codex") throw new DesktopRequestError(400, "engine 无效");
+    if (!body.config || typeof body.config !== "object" || Array.isArray(body.config)) throw new DesktopRequestError(400, "config 必须是对象");
+    return { engine: body.engine, config: body.config };
+  }
+  if (request.method === "client.exit") {
+    const clientId = requiredText(body.clientId, "clientId");
+    if (clientId !== ctx.clientId) throw new DesktopRequestError(403, "退出请求必须指向当前 Client");
+    return { clientId };
+  }
+  if (request.method === "client.upgrade") {
+    for (const key of ["downloadPath", "installUrl", "targetVersion", "upgradeId", "resultToken"] as const) {
+      if (body[key] !== undefined && body[key] !== null && typeof body[key] !== "string") {
+        throw new DesktopRequestError(400, `${key} 必须是字符串`);
+      }
+    }
+    return { ...body };
   }
   if (request.method === "runtime.info" || request.method === "runtime.activity" || request.method === "workspaces.list") return {};
   if (request.method === "runtime.persistence.status") {
