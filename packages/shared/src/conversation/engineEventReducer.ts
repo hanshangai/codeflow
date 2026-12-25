@@ -503,15 +503,17 @@ export function applyEngineEventToConversation(
       }
       return;
     case "system.notice":
+      // 非 Codex 失效同时会写入 turn.error 并展示只读横幅，这里只保留失效语义，不再重复推送同一错误。
+      if (event.payload.action === "session.invalidated" && event.engine !== "codex") {
+        state.invalidated = true;
+        return;
+      }
       indexedPush(state, {
         kind: "systemMessage",
         id: `sys_${event.seq}`,
         type: event.payload.level,
         text: event.payload.text,
       } satisfies ConversationSystemMessage);
-      if (event.payload.action === "session.invalidated" && event.engine !== "codex") {
-        state.invalidated = true;
-      }
       return;
     case "orchestration.started":
     case "orchestration.recovered":

@@ -3,7 +3,7 @@ import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted,
 import { useRouter } from "vue-router";
 import { ExternalLink, Play, Pause, Square, Check, RotateCcw, FileText, LoaderCircle, Circle, CircleX, CircleAlert, ArrowRight, X, Ban, ChevronDown, ChevronUp, EyeOff } from "lucide-vue-next";
 import { message } from "ant-design-vue";
-import { handleWorkspaceClientOffline } from "../../../utils/clientOfflineNotice";
+import { handleWorkspaceClientOffline, isNetworkFetchFailure, NETWORK_FETCH_FAILURE_MESSAGE } from "../../../utils/clientOfflineNotice";
 import { getWorkspacePersistenceFailure, handleWorkspacePersistenceFailure } from "../../../utils/workspacePersistenceFailure";
 import { FullscreenExitOutlined, FullscreenOutlined } from "@ant-design/icons-vue";
 import type { ChatWorkflowActionInput, ChatWorkflowSnapshot, ChatWorkflowTodo, ChatWorkflowView, NodeExecutionState, OrchestrationId, WorkflowNode, WorkspaceId, ThreadId } from "@codeflowai/shared";
@@ -31,13 +31,14 @@ import { isDesktopWorkspace } from "../../../services/desktop";
 import { createBrowserUuid } from "../../../utils/browserUuid";
 import { filterSuperAgentRoleDetails, resolveSuperAgentFailures } from "../../composer/super-agent-float";
 
-const props = defineProps<{ workspaceId: WorkspaceId; threadId: ThreadId; readOnly?: boolean; replyRunning?: boolean; focusedTaskId?: string | null; focusedRoleId?: string | null; detailOnly?: boolean; compact?: boolean }>();
+const props = defineProps<{ workspaceId: WorkspaceId; threadId: ThreadId; readOnly?: boolean; replyRunning?: boolean; focusedTaskId?: string | null; focusedRoleId?: string | null; detailOnly?: boolean; compact?: boolean; suppressNetworkError?: boolean }>();
 const emit = defineEmits<{ "return-to-chat": [target?: { taskId: string; nodeId: string }] }>();
 const { ctx } = useApiContext();
 const orch = useOrchestrationStore();
 const analysis = useRequirementAnalysisStore();
 const chat = useChatStore();
 const presence = usePresenceStore();
+const error = ref("");
 const config = useConfigStore();
 const router = useRouter();
 const emptySnapshot: ChatWorkflowSnapshot = { recommendationEnabled: false, tasks: [] };
@@ -45,6 +46,13 @@ const snapshot = computed(() => chat.chatWorkflowSnapshotByThreadId[String(props
 const busy = ref(false);
 const panelRoot = ref<HTMLElement | null>(null);
 const spotlight = ref<{ taskId: string; nodeId: string } | null>(null);
+
+/** 显示团队协作轮询错误；父级已展示统一网络提示时隐藏重复的网络中断告警。 */
+const visibleError = computed(() => {
+  if (!error.value) return "";
+  if (props.suppressNetworkError && isNetworkFetchFailure(error.value)) return "";
+  return isNetworkFetchFailure(error.value) ? NETWORK_FETCH_FAILURE_MESSAGE : error.value;
+});
 
 /** 聚焦来自角色抽屉的精确待办，避免在并行节点中定位到其他任务。 */
 async function focusTodo(target: { taskId: string; nodeId: string }) {
@@ -55,8 +63,7 @@ async function focusTodo(target: { taskId: string; nodeId: string }) {
   todo?.focus({ preventScroll: true });
   todo?.scrollIntoView({ block: "nearest", behavior: "smooth" });
 }
-defineExpose({ focusTodo });
-const error = ref("");
+defineExpose({ focusTodo, retryNetworkFailure });
 const feedback = ref<Record<string, string>>({});
 const branches = ref<Record<string, string>>({});
 const reworkTask = ref<ChatWorkflowView | null>(null);
@@ -454,6 +461,16 @@ async function poll(scope: number, afterAction = false): Promise<void> {
   })();
   return pollInFlight;
 }
+/** 网络中断提示合并到聊天区后，由统一重试按钮立即重查当前团队协作快照。 */
+async function retryNetworkFailure(): Promise<void> {
+  if (!isNetworkFetchFailure(error.value)) return;
+  clearTimeout(timer);
+  failures = 0;
+  failureCode = null;
+  error.value = "";
+  invalidateCurrentRefresh();
+  await poll(generation);
+}
 // 故障期间停掉后台轮询；只有统一健康检查解除后才重新读取真实状态。
 watch(() => Boolean(getWorkspacePersistenceFailure(props.workspaceId)), blocked => {
   clearTimeout(timer);
@@ -686,7 +703,7 @@ async function prepareRework() {
         </a-button>
       </div>
     </header>
-    <a-alert v-if="error" class="role-run__error" type="error" show-icon :message="error">
+    <a-alert v-if="visibleError" class="role-run__error" type="error" show-icon :message="visibleError">
       <template #action><a-button size="small" @click="poll(generation)">重试</a-button></template>
     </a-alert>
     <template v-if="roleStage">
@@ -718,11 +735,11 @@ async function prepareRework() {
         <a-empty v-else description="本轮暂无运行记录" />
       </div>
     </template>
-    <a-empty v-else-if="!error" class="role-run__empty" description="该角色尚无执行记录" />
+    <a-empty v-else-if="!visibleError" class="role-run__empty" description="该角色尚无执行记录" />
   </div>
-  <section v-if="props.focusedRoleId || visibleTasks.length || visibleFailures.length || error" ref="panelRoot" :class="{ 'chat-workflow': !props.focusedRoleId, 'chat-workflow--detail': !props.focusedRoleId && props.detailOnly, 'chat-workflow--compact': !props.focusedRoleId && props.compact }" :aria-label="props.focusedRoleId ? undefined : '会话团队协作'">
+  <section v-if="props.focusedRoleId || visibleTasks.length || visibleFailures.length || visibleError" ref="panelRoot" :class="{ 'chat-workflow': !props.focusedRoleId, 'chat-workflow--detail': !props.focusedRoleId && props.detailOnly, 'chat-workflow--compact': !props.focusedRoleId && props.compact }" :aria-label="props.focusedRoleId ? undefined : '会话团队协作'">
     <template v-if="!props.focusedRoleId">
-    <a-alert v-if="error" type="warning" :message="error" show-icon />
+    <a-alert v-if="visibleError" type="warning" :message="visibleError" show-icon />
     <a-button v-if="hasDrawerTodo" size="small" type="link" @click="emit('return-to-chat')">
       返回主会话处理
     </a-button>

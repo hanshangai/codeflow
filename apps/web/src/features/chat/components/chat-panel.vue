@@ -23,7 +23,7 @@ import ThreadQueueBar from "./thread-queue-bar.vue";
 import UserMessageFloat from "./user-message-float.vue";
 import { useThreadQueueStore } from "../../../store/threadQueue";
 import { usePresenceStore } from "../../../store/presence";
-import { handleWorkspaceClientOffline, isWorkspaceClientOfflineError, reportSharedHostReadRetirement } from "../../../utils/clientOfflineNotice";
+import { handleWorkspaceClientOffline, isNetworkFetchFailure, isWorkspaceClientOfflineError, NETWORK_FETCH_FAILURE_MESSAGE, reportSharedHostReadRetirement } from "../../../utils/clientOfflineNotice";
 import { handleWorkspacePersistenceFailure, isWorkspacePersistenceFailure } from "../../../utils/workspacePersistenceFailure";
 import ManagedServicesModal from "./managed-services-drawer.vue";
 import ChatWorkflowPanel from "./chat-workflow-panel.vue";
@@ -749,22 +749,42 @@ const hasLiveMonitoredTasks = computed(() => {
 const managedServicesPanelVisible = computed(() => managedServicesVisible.value && managedServiceCount.value > 0);
 const managedServicesRefreshTick = computed(() => managedServicesState.value.refreshTick);
 const managedServicesStale = computed(() => managedServicesState.value.stale);
-/** 离线错误由全局状态承担，页面内不再重复展示资源错误条。 */
+/** 会话摘要读取因网络中断失败时，交由统一网络提示展示与重试。 */
+const presentationNetworkError = computed(() => {
+  const id = activeThreadId.value;
+  if (!id) return false;
+  const error = chat.threadPresentationErrorByThreadId[String(id)];
+  return Boolean(error) && (isNetworkFetchFailure(error) || isNetworkFetchFailure(chat.threadPresentationErrorCauseByThreadId[String(id)]));
+});
+/** 离线错误由全局状态承担，页面内不再重复展示资源错误条；网络中断由统一网络提示合并。 */
 const visibleFileChangesError = computed(() => {
   if (workspaceClientOffline.value) return null;
   const error = fileChangesState.value.error;
-  return error && !isWorkspaceClientOfflineError(error) && !isWorkspacePersistenceFailure(fileChangesState.value.errorCause, props.workspaceId) ? error : null;
+  return error && !isNetworkFetchFailure(error) && !isNetworkFetchFailure(fileChangesState.value.errorCause)
+    && !isWorkspaceClientOfflineError(error) && !isWorkspacePersistenceFailure(fileChangesState.value.errorCause, props.workspaceId) ? error : null;
 });
 const visibleManagedServicesError = computed(() => {
   if (workspaceClientOffline.value) return null;
   const error = managedServicesState.value.error;
-  return error && !isWorkspaceClientOfflineError(error) && !isWorkspacePersistenceFailure(managedServicesState.value.errorCause, props.workspaceId) ? error : null;
+  return error && !isNetworkFetchFailure(error) && !isNetworkFetchFailure(managedServicesState.value.errorCause)
+    && !isWorkspaceClientOfflineError(error) && !isWorkspacePersistenceFailure(managedServicesState.value.errorCause, props.workspaceId) ? error : null;
+});
+/** 文件变更、进程或会话摘要轮询因同一网络中断失败时，只保留一条可重试提示。 */
+const visibleAuxiliaryNetworkError = computed(() => {
+  if (workspaceClientOffline.value) return false;
+  const fileNetworkFailed = !effectiveAssistantMode.value && Boolean(fileChangesState.value.error)
+    && (isNetworkFetchFailure(fileChangesState.value.error) || isNetworkFetchFailure(fileChangesState.value.errorCause));
+  const serviceNetworkFailed = managedServicesVisible.value && Boolean(managedServicesState.value.error)
+    && (isNetworkFetchFailure(managedServicesState.value.error) || isNetworkFetchFailure(managedServicesState.value.errorCause));
+  return fileNetworkFailed || serviceNetworkFailed || presentationNetworkError.value;
 });
 const visiblePresentationError = computed(() => {
   if (workspaceClientOffline.value) return null;
   const id = activeThreadId.value;
   const error = id ? chat.threadPresentationErrorByThreadId[String(id)] : null;
-  return error && !isWorkspaceClientOfflineError(error) && !isWorkspacePersistenceFailure(id ? chat.threadPresentationErrorCauseByThreadId[String(id)] : null, props.workspaceId) ? error : null;
+  const cause = id ? chat.threadPresentationErrorCauseByThreadId[String(id)] : null;
+  return error && !isNetworkFetchFailure(error) && !isNetworkFetchFailure(cause)
+    && !isWorkspaceClientOfflineError(error) && !isWorkspacePersistenceFailure(cause, props.workspaceId) ? error : null;
 });
 const activeThreadReminderItems = computed(() =>
   reminders.currentItems.filter((item) =>
@@ -938,6 +958,20 @@ async function refreshManagedServices(): Promise<void> {
   } catch (error) {
     showAsyncError(error);
   }
+}
+
+/** 统一重试因网络中断失败的辅助资源读取，避免三条提示各自重试。 */
+async function retryAuxiliaryResourceErrors(): Promise<void> {
+  const fileFailed = !effectiveAssistantMode.value && Boolean(fileChangesState.value.error)
+    && (isNetworkFetchFailure(fileChangesState.value.error) || isNetworkFetchFailure(fileChangesState.value.errorCause));
+  const serviceFailed = managedServicesVisible.value && Boolean(managedServicesState.value.error)
+    && (isNetworkFetchFailure(managedServicesState.value.error) || isNetworkFetchFailure(managedServicesState.value.errorCause));
+  if (presentationNetworkError.value) retryThreadPresentation();
+  void chatWorkflowPanelRef.value?.retryNetworkFailure();
+  await Promise.allSettled([
+    ...(fileFailed ? [refreshFileChanges()] : []),
+    ...(serviceFailed ? [refreshManagedServices()] : []),
+  ]);
 }
 
 /** 弹窗内手动刷新：只在本次请求期间显示加载态，避免后台轮询让按钮反复闪烁。 */
@@ -1902,6 +1936,16 @@ defineExpose({ locateMessage, prepareThreadSwitch });
 
         <div ref="composerHostEl" class="chat-panel__composer">
           <a-alert
+            v-if="visibleAuxiliaryNetworkError"
+            class="chat-panel__invalidated-banner"
+            type="error"
+            show-icon
+            aria-label="网络连接异常"
+            :message="NETWORK_FETCH_FAILURE_MESSAGE"
+          >
+            <template #action><a-button size="small" @click="retryAuxiliaryResourceErrors" data-analytics-event="chat_panel_retry_network_failure">重试</a-button></template>
+          </a-alert>
+          <a-alert
             v-if="!effectiveAssistantMode && fileChangeCount === 0 && visibleFileChangesError"
             class="chat-panel__invalidated-banner"
             type="error"
@@ -2006,6 +2050,7 @@ defineExpose({ locateMessage, prepareThreadSwitch });
               :thread-id="thread.id"
               :read-only="!canWrite || maintenanceBusy || composerBlocked"
               :reply-running="Boolean(effectiveRunningState?.runningTurnId)"
+              :suppress-network-error="visibleAuxiliaryNetworkError"
               compact
             />
             <ChatComposer

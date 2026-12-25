@@ -34,6 +34,7 @@ test("历史 Codex session.invalidated 提示不会把可恢复会话锁成只�
   }));
 
   assert.equal(state.invalidated, false);
+  assert.equal(state.items.length, 1);
 });
 
 test("非 Codex session.invalidated 仍保持永久失效语义", () => {
@@ -50,6 +51,7 @@ test("非 Codex session.invalidated 仍保持永久失效语义", () => {
   applyEngineEventToConversation(state, event);
 
   assert.equal(state.invalidated, true);
+  assert.equal(state.items.length, 0);
 });
 
 test("turn.engineBound 会投影非空 engineSessionId 且不会被空值覆盖", () => {
