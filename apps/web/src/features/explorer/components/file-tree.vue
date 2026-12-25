@@ -234,7 +234,8 @@ function collectDirKeys(nodes: TreeDataItem[]): string[] {
 
 const rawTreeData = computed(() => compactTreeData(toTreeData(explorer.treeNodes)));
 const searchTreeData = computed(() => compactTreeData(toTreeData(searchNodes.value)));
-const treeRenderKey = computed(() => `${props.workspaceId}:${explorer.treeVersion}`);
+const treeLoadRevision = ref(0);
+const treeRenderKey = computed(() => `${props.workspaceId}:${explorer.treeVersion}:${treeLoadRevision.value}`);
 
 const treeData = computed(() => {
   const kw = props.searchKeyword?.trim();
@@ -275,13 +276,31 @@ const gitStatusMap = computed(() => {
   return map;
 });
 
-/** 懒加载：展开目录时加载子节点 */
+/** 懒加载：展开目录时加载子节点；取消静默收敛，失败提示并回滚展开状态以便重试。 */
 async function onLoadData(treeNode: any): Promise<void> {
   const fsNode = (treeNode.dataRef?.fsNode ?? treeNode.fsNode) as FsTreeNode | undefined;
   if (fsNode?.children) return;
   // 合并目录时 key 是最外层路径，fsNode.path 是最内层路径（实际需要加载的目录）
   const dirPath = fsNode?.path ?? (treeNode.key as string);
-  await explorer.expandDir(props.ctx, props.workspaceId, dirPath);
+  try {
+    await explorer.expandDir(props.ctx, props.workspaceId, dirPath);
+  } catch (error) {
+    if (isCancelledRequestError(error)) return;
+    const failure = error as { code?: unknown; details?: { requestId?: unknown; serverRequestId?: unknown } };
+    console.error("[EXPLORER_DIRECTORY_LOAD_FAILED]", {
+      code: failure?.code ?? "EXPLORER_DIRECTORY_LOAD_FAILED",
+      requestId: failure?.details?.requestId ?? failure?.details?.serverRequestId ?? null,
+      workspaceId: props.workspaceId,
+      path: dirPath,
+      cause: error instanceof Error ? error.message : String(error),
+    });
+    message.error(error instanceof Error && error.message ? error.message : "加载目录失败");
+    if (explorer.expandedKeys.includes(dirPath)) {
+      explorer.expandedKeys = explorer.expandedKeys.filter(key => key !== dirPath);
+    }
+    // 重建树取消 AntD 内部已加载标记，保证用户再次展开时重新请求。
+    treeLoadRevision.value += 1;
+  }
 }
 
 /** 选中节点 */
