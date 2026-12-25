@@ -39,6 +39,7 @@ exposeDesktopBridge(contextBridge, {
   onFeedbackRequested: (listener) => subscribeFixedChannel(ipcRenderer, "desktop:feedback-requested", listener),
   takeFeedbackRequest: () => ipcRenderer.invoke("desktop:takeFeedbackRequest"),
   selectDirectory: (initialPath) => ipcRenderer.invoke("desktop:selectDirectory", initialPath),
+  openLocalDirectory: (input) => ipcRenderer.invoke("desktop:openLocalDirectory", input),
   request: (request) => ipcRenderer.invoke("desktop:request", request),
   onEvent: (listener) => subscribeDesktopEvents(ipcRenderer, listener),
   openWindow: () => ipcRenderer.invoke("desktop:openWindow"),

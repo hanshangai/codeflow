@@ -516,6 +516,13 @@ export type DesktopReminderNotificationClick = {
 /** 强制结束只适用于用户确认的普通退出，不用于更新交接。 */
 export type DesktopExitOptions = { forceAfterCleanupFailure?: true };
 
+/** 打开本地工作区目录或在文件管理器中定位文件。 */
+export type DesktopOpenLocalDirectoryInput = {
+  workspaceId: string;
+  /** 工作区相对路径，空字符串表示工作区根目录 */
+  path: string;
+};
+
 /** 窗口只能调用声明的桌面操作，不能访问任意 IPC、文件或进程。 */
 export type DesktopBridgeApi = {
   /** 壳声明此能力后页面才会提供进程树强制退出。 */
@@ -570,6 +577,8 @@ export type DesktopBridgeApi = {
   takeFeedbackRequest?: () => Promise<boolean>;
   /** 本机系统目录选择；仅允许选择文件夹，取消返回 null，失败拒绝。 */
   selectDirectory?: (initialPath?: string) => Promise<string | null>;
+  /** 仅本地工作区：打开目录或在系统文件管理器中定位文件；共享和远端工作区不提供。 */
+  openLocalDirectory?: (input: DesktopOpenLocalDirectoryInput) => Promise<void>;
   request(request: DesktopApiRequest): Promise<DesktopApiResponse>;
   /** 旧壳缺少该能力时由 Web 显式拒绝，不能假装已有实时事件流。 */
   onEvent?: (listener: (event: DesktopEvent) => void) => () => void;

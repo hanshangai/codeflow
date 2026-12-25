@@ -74,6 +74,28 @@ test("directory capability preserves selection, cancellation and rejection witho
   assert.equal("ipcRenderer" in bridge, false);
 });
 
+test("local directory capability forwards workspace input and preserves rejection", async () => {
+  const received: unknown[] = [];
+  let failure: Error | undefined;
+  const base = { getState: () => ({ status: "ready" as const, requestId: null, releaseId: "local", errorCode: null }),
+    openWindow() {}, exit() {}, request: async () => ({ status: 200, body: {} }), onEvent: () => () => {} };
+  assert.equal("openLocalDirectory" in createDesktopBridge(base), false);
+  const bridge = createDesktopBridge({
+    ...base,
+    openLocalDirectory: async (input) => {
+      received.push(input);
+      if (failure) throw failure;
+    },
+  });
+  const open = bridge.openLocalDirectory;
+  assert.equal(typeof open, "function");
+  await open!({ workspaceId: "local-data:ws", path: "docs/file.txt" });
+  assert.deepEqual(received, [{ workspaceId: "local-data:ws", path: "docs/file.txt" }]);
+  failure = new Error("DESKTOP_LOCAL_DIRECTORY_UNAVAILABLE");
+  await assert.rejects(open!({ workspaceId: "local-data:ws", path: "missing" }), error => error === failure);
+  assert.equal("ipcRenderer" in bridge, false);
+});
+
 for (const cause of [false, null, undefined, 0, "", new Error("original")]) test(`update capabilities retain rejection ${String(cause)}`, async () => {
   const bridge = createDesktopBridge({ getState: () => ({ status: "ready", requestId: null, releaseId: "local", errorCode: null }),
     openWindow() {}, exit() {}, request: async () => ({ status: 200, body: {} }), onEvent: () => () => {},

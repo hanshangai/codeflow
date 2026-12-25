@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { message } from "ant-design-vue";
-import { DownloadOutlined, FileTextOutlined, PlusOutlined, UploadOutlined } from "@ant-design/icons-vue";
-import type { FsSearchIndexStatus, FsSearchResult, FsTreeNode, GitFileStatus, ThreadId, WorkspaceId } from "@codeflowai/shared";
+import { DownloadOutlined, FileTextOutlined, FolderOpenOutlined, PlusOutlined, UploadOutlined } from "@ant-design/icons-vue";
+import { describeUserFacingError, type FsSearchIndexStatus, type FsSearchResult, type FsTreeNode, type GitFileStatus, type ThreadId, type WorkspaceId } from "@codeflowai/shared";
 import { createCancelledRequestError, isCancelledRequestError, type ApiRequestContext } from "../../../api/request";
 import { downloadWorkspaceFile, fetchFsReadFile, fetchFsSearch, fetchFsStat } from "../../../api/fs";
 import { trackProductEvent } from "../../../analytics/analytics";
@@ -11,7 +11,7 @@ import { useComposerStore } from "../../../store/composer";
 import { useConfigStore } from "../../../store/config";
 import { useExplorerStore } from "../../../store/explorer";
 import { usePresenceStore } from "../../../store/presence";
-import { isDesktopWorkspace } from "../../../services/desktop";
+import { getDesktopBridge, isDesktopWorkspace } from "../../../services/desktop";
 import { notifyWorkspaceClientOffline, resolveWorkspaceRuntimeUnavailableMessage } from "../../../utils/clientOfflineNotice";
 import { isSharedWorkspaceSelectionId } from "../../../utils/workspaceId";
 import FileTreeNode from "./file-tree-node.vue";
@@ -248,6 +248,10 @@ const expandedKeys = computed({
 });
 const selectedKeys = computed(() => explorer.selectedPath ? [explorer.selectedPath] : []);
 const downloadingPath = ref<string | null>(null);
+const openingLocalPath = ref<string | null>(null);
+const localDirectoryBridge = getDesktopBridge();
+const canOpenLocalDirectory = computed(() => typeof localDirectoryBridge?.openLocalDirectory === "function"
+  && isDesktopWorkspace(config, props.workspaceId));
 
 /** Git 状态映射（path -> status） */
 const gitStatusMap = computed(() => {
@@ -490,6 +494,24 @@ async function downloadNodeFile(node: FsTreeNode): Promise<void> {
   }
 }
 
+/** 在系统文件管理器中打开本地工作区目录，文件节点定位到所在目录并选中；共享工作区不显示入口。 */
+async function openLocalDirectory(node: FsTreeNode): Promise<void> {
+  if (openingLocalPath.value) return;
+  const bridge = getDesktopBridge();
+  if (!bridge?.openLocalDirectory) {
+    message.warning("当前桌面版本不支持打开本地目录");
+    return;
+  }
+  openingLocalPath.value = node.path;
+  try {
+    await bridge.openLocalDirectory({ workspaceId: props.workspaceId, path: node.path });
+  } catch (error) {
+    message.error(describeUserFacingError(error, "打开本地目录失败，请检查本地目录是否存在后重试。"));
+  } finally {
+    openingLocalPath.value = null;
+  }
+}
+
 /** 触发浏览器保存下载的 Blob，并释放对象 URL。 */
 function saveBlob(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
@@ -567,6 +589,10 @@ onBeforeUnmount(() => {
                   <a-menu-item v-else @click="emit('uploadToDirectory', record.fsNode.path)">
                     <UploadOutlined />
                     上传文件到此目录
+                  </a-menu-item>
+                  <a-menu-item v-if="canOpenLocalDirectory" :disabled="openingLocalPath === record.fsNode.path" @click="openLocalDirectory(record.fsNode)">
+                    <FolderOpenOutlined />
+                    打开本地目录
                   </a-menu-item>
                 </a-menu>
               </template>

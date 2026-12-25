@@ -237,6 +237,61 @@ function isWebPosition(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= 100_000_000;
 }
 
+/** 校验本地目录打开请求，只接收工作区标识与工作区相对路径。 */
+function parseOpenLocalDirectoryRequest(payload: unknown): { workspaceId: string; path: string } {
+  const invalid = () => Object.assign(new Error("DESKTOP_LOCAL_DIRECTORY_REQUEST_INVALID"), { code: "DESKTOP_LOCAL_DIRECTORY_REQUEST_INVALID" });
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) throw invalid();
+  const input = payload as Record<string, unknown>;
+  if (Object.keys(input).some(key => !["workspaceId", "path"].includes(key))) throw invalid();
+  const workspaceId = input.workspaceId;
+  const targetPath = input.path;
+  if (typeof workspaceId !== "string" || !workspaceId.trim() || workspaceId.length > 256 || workspaceId.includes("\0")
+    || typeof targetPath !== "string" || targetPath.length > 4096 || targetPath.includes("\0")) throw invalid();
+  return { workspaceId: workspaceId.trim(), path: targetPath.trim() };
+}
+
+/** 系统文件管理器打开失败统一返回固定错误码，仅保留安全系统码作为根因。 */
+function localDirectoryOpenFailure(cause?: unknown): never {
+  const systemCode = (cause as NodeJS.ErrnoException | null)?.code;
+  const causeCode = typeof systemCode === "string" && /^[A-Z][A-Z0-9_]{1,99}$/u.test(systemCode)
+    ? systemCode : "DESKTOP_SHELL_OPEN_PATH_FAILED";
+  throw Object.assign(new Error("DESKTOP_LOCAL_DIRECTORY_OPEN_FAILED", {
+    cause: Object.assign(new Error(causeCode), { code: causeCode }),
+  }), { code: "DESKTOP_LOCAL_DIRECTORY_OPEN_FAILED" });
+}
+
+/** 将相对路径解析到已登记本地工作区内，拒绝越界/悬空目标且不在错误文本中暴露本机路径。 */
+function resolveLocalWorkspaceTarget(workspaces: unknown, workspaceId: string, relativePath: string): { absolutePath: string; isDirectory: boolean } {
+  const unavailable = () => Object.assign(new Error("DESKTOP_LOCAL_WORKSPACE_UNAVAILABLE"), { code: "DESKTOP_LOCAL_WORKSPACE_UNAVAILABLE" });
+  const workspace = (Array.isArray(workspaces) ? workspaces : []).find((item): item is { id?: unknown; path?: unknown } =>
+    Boolean(item) && typeof item === "object" && (item as { id?: unknown }).id === workspaceId);
+  if (!workspace || typeof workspace.path !== "string" || !workspace.path.trim() || !path.isAbsolute(workspace.path)) throw unavailable();
+  const root = path.resolve(workspace.path);
+  const candidate = path.resolve(root, relativePath.split(/[\\/]+/).join(path.sep));
+  const lexical = path.relative(root, candidate);
+  if (lexical === ".." || lexical.startsWith(`..${path.sep}`) || path.isAbsolute(lexical)) {
+    throw Object.assign(new Error("DESKTOP_LOCAL_DIRECTORY_PATH_INVALID"), { code: "DESKTOP_LOCAL_DIRECTORY_PATH_INVALID" });
+  }
+  /** 保留系统错误码作为根因，但不把异常文本中的本机路径写入日志或界面。 */
+  const fail = (code: string, cause: unknown): never => {
+    const systemCode = (cause as NodeJS.ErrnoException | null)?.code;
+    const rootCause = systemCode ? Object.assign(new Error(systemCode), { code: systemCode }) : new Error(code);
+    throw Object.assign(new Error(code, { cause: rootCause }), { code });
+  };
+  try {
+    const realRoot = fs.realpathSync(root);
+    const realTarget = fs.realpathSync(candidate);
+    const relative = path.relative(realRoot, realTarget);
+    if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+      throw Object.assign(new Error("DESKTOP_LOCAL_DIRECTORY_PATH_INVALID"), { code: "DESKTOP_LOCAL_DIRECTORY_PATH_INVALID" });
+    }
+    return { absolutePath: realTarget, isDirectory: fs.statSync(realTarget).isDirectory() };
+  } catch (cause) {
+    if ((cause as { code?: unknown } | null)?.code === "DESKTOP_LOCAL_DIRECTORY_PATH_INVALID") throw cause;
+    return fail("DESKTOP_LOCAL_DIRECTORY_UNAVAILABLE", cause);
+  }
+}
+
 /** 在唯一 IPC 边界校验窗口与主 frame，并把失败交给调用方。 */
 function registerIpcHandlers(bridge: DesktopBridgeApi, window: BrowserWindow, webEntry: string,
   logError: (error: unknown, context?: DesktopErrorContext) => void,
@@ -340,6 +395,36 @@ function registerIpcHandlers(bridge: DesktopBridgeApi, window: BrowserWindow, we
         throw Object.assign(new Error("DESKTOP_DIRECTORY_SELECTION_INVALID"), { code: "DESKTOP_DIRECTORY_SELECTION_INVALID" });
       }
       return result.filePaths[0];
+    },
+    /** 仅打开 Client 已登记的本地工作区目录或定位其中文件；共享与远端工作区不在本地列表。 */
+    "desktop:openLocalDirectory": async (payload: unknown) => {
+      const input = parseOpenLocalDirectoryRequest(payload);
+      const listed = await bridge.request({ method: "workspaces.list", body: {} });
+      const listedBody = listed.body && typeof listed.body === "object" && !Array.isArray(listed.body)
+        ? listed.body as { ok?: unknown; code?: unknown; workspaces?: unknown } : null;
+      if (listed.status !== 200 || listedBody?.ok !== true) {
+        const causeCode = typeof listedBody?.code === "string" && /^[A-Z][A-Z0-9_]{1,99}$/u.test(listedBody.code)
+          ? listedBody.code : "DESKTOP_API_RESPONSE_INVALID";
+        throw Object.assign(new Error("DESKTOP_LOCAL_WORKSPACE_UNAVAILABLE", {
+          cause: Object.assign(new Error(causeCode), { code: causeCode }),
+        }), { code: "DESKTOP_LOCAL_WORKSPACE_UNAVAILABLE" });
+      }
+      const target = resolveLocalWorkspaceTarget(listedBody.workspaces, input.workspaceId, input.path);
+      if (target.isDirectory) {
+        let failure = "";
+        try {
+          failure = await shell.openPath(target.absolutePath);
+        } catch (cause) {
+          return localDirectoryOpenFailure(cause);
+        }
+        if (failure) return localDirectoryOpenFailure();
+        return;
+      }
+      try {
+        shell.showItemInFolder(target.absolutePath);
+      } catch (cause) {
+        return localDirectoryOpenFailure(cause);
+      }
     },
     // 无边框窗口控制：关闭沿用原“隐藏到托盘”边界，不直接退出进程。
     "desktop:windowControl.minimize": () => { window.minimize(); },

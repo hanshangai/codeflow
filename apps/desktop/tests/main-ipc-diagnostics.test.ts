@@ -16,7 +16,9 @@ import { appendDesktopDiagnosticRecord } from '../src/desktopDiagnosticLog.js';
 async function fixture(logFailure?: Error, getDiagnostics?: (...args: unknown[]) => Promise<unknown>, dataDir?: string,
   update?: { getUpdateState?: (...args: unknown[]) => Promise<unknown>; getUpdateDetails?: (...args: unknown[]) => Promise<unknown>;
     checkForUpdates?: (...args: unknown[]) => Promise<unknown>; restartForUpdate?: (...args: unknown[]) => Promise<unknown>;
-    exit?: (options?: { forceAfterCleanupFailure?: true }) => Promise<void> }, showOpenDialog?: (...args: any[]) => Promise<unknown>) {
+    exit?: (options?: { forceAfterCleanupFailure?: true }) => Promise<void>;
+    request?: (request: unknown) => Promise<unknown> }, showOpenDialog?: (...args: any[]) => Promise<unknown>,
+  shellMock?: { openPath: (target: string) => Promise<string>; showItemInFolder: (target: string) => void }) {
   const source = await fs.readFile(new URL('../src/main.ts', import.meta.url), 'utf8');
   const ast = ts.createSourceFile('main.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   const declarations = ast.statements.filter(ts.isFunctionDeclaration).map(node => node.getFullText(ast)).join('\n');
@@ -30,6 +32,7 @@ async function fixture(logFailure?: Error, getDiagnostics?: (...args: unknown[])
       removeHandler: (channel: string) => handlers.delete(channel) },
     assertTrustedDesktopSender, bindMainFrameEvents: () => () => {},
     dialog: { showOpenDialog },
+    shell: shellMock ?? { openPath: async () => "", showItemInFolder: () => {} },
   });
   vm.runInContext(compiled, context);
   const register = vm.runInContext('registerIpcHandlers', context) as Function;
@@ -73,6 +76,73 @@ test("安装停机遇到并发退出冲突时保留 Electron", async () => {
   failure = Object.assign(new Error("CLIENT_DRAIN_TIMEOUT"), { code: "CLIENT_DRAIN_TIMEOUT" });
   await run(true);
   assert.deepEqual(forced, [1]);
+});
+
+test('local directory open resolves registered workspace paths and rejects escapes or invalid input', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'codeflow-local-directory-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await fs.mkdir(path.join(root, 'docs'));
+  await fs.writeFile(path.join(root, 'notes.txt'), 'notes');
+  const opened: string[] = [];
+  const revealed: string[] = [];
+  const f = await fixture(undefined, undefined, undefined, {
+    request: async () => ({ status: 200, body: { ok: true, workspaces: [{ id: 'workspace-1', path: root }] } }),
+  }, undefined, {
+    openPath: async (target) => { opened.push(target); return ''; },
+    showItemInFolder: (target) => { revealed.push(target); },
+  });
+  const open = f.handlers.get('desktop:openLocalDirectory');
+  assert.equal(typeof open, 'function');
+  await open!(f.event, { workspaceId: 'workspace-1', path: 'docs' });
+  await open!(f.event, { workspaceId: 'workspace-1', path: 'notes.txt' });
+  assert.deepEqual(opened, [fsSync.realpathSync(path.join(root, 'docs'))]);
+  assert.deepEqual(revealed, [fsSync.realpathSync(path.join(root, 'notes.txt'))]);
+  await assert.rejects(open!(f.event, { workspaceId: 'workspace-1', path: '../outside' }), /DESKTOP_LOCAL_DIRECTORY_PATH_INVALID/);
+  await assert.rejects(open!(f.event, { workspaceId: 'workspace-1', path: 'missing' }), /DESKTOP_LOCAL_DIRECTORY_UNAVAILABLE/);
+  await assert.rejects(open!(f.event, { workspaceId: 'other', path: 'docs' }), /DESKTOP_LOCAL_WORKSPACE_UNAVAILABLE/);
+  await assert.rejects(open!(f.event, { workspaceId: 'workspace-1', path: 'docs', extra: true }), /DESKTOP_LOCAL_DIRECTORY_REQUEST_INVALID/);
+  await assert.rejects(open!({ ...f.event, senderFrame: { url: 'https://example.invalid/' } }, { workspaceId: 'workspace-1', path: 'docs' }), /DESKTOP_IPC_FORBIDDEN/);
+  f.unregister();
+  assert.equal(f.handlers.has('desktop:openLocalDirectory'), false);
+});
+
+test('local directory open keeps the workspace lookup root cause when Client rejects listing', async () => {
+  const f = await fixture(undefined, undefined, undefined, {
+    request: async () => ({ status: 503, body: { ok: false, code: 'DESKTOP_CLIENT_RECOVERING', message: 'busy' } }),
+  });
+  await assert.rejects(f.handlers.get('desktop:openLocalDirectory')!(f.event, { workspaceId: 'workspace-1', path: 'docs' }), error => {
+    assert.match(String(error), /DESKTOP_LOCAL_WORKSPACE_UNAVAILABLE/);
+    assert.equal((error as { cause?: { code?: string } }).cause?.code, 'DESKTOP_CLIENT_RECOVERING');
+    return true;
+  });
+});
+
+test('local directory open reports native failure without returning success', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'codeflow-local-directory-fail-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const f = await fixture(undefined, undefined, undefined, {
+    request: async () => ({ status: 200, body: { ok: true, workspaces: [{ id: 'workspace-1', path: root }] } }),
+  }, undefined, {
+    openPath: async () => 'native open failed',
+    showItemInFolder: () => {},
+  });
+  await assert.rejects(f.handlers.get('desktop:openLocalDirectory')!(f.event, { workspaceId: 'workspace-1', path: '' }), /DESKTOP_LOCAL_DIRECTORY_OPEN_FAILED/);
+  assert.equal(f.logs.length, 1);
+  const throwing = await fixture(undefined, undefined, undefined, {
+    request: async () => ({ status: 200, body: { ok: true, workspaces: [{ id: 'workspace-1', path: root }] } }),
+  }, undefined, {
+    openPath: async () => { throw Object.assign(new Error(`private ${root}`), { code: 'EACCES' }); },
+    showItemInFolder: () => {},
+  });
+  await assert.rejects(throwing.handlers.get('desktop:openLocalDirectory')!(throwing.event, { workspaceId: 'workspace-1', path: '' }), error => {
+    assert.match(String(error), /DESKTOP_LOCAL_DIRECTORY_OPEN_FAILED/);
+    assert.equal((error as { cause?: { code?: string } }).cause?.code, 'EACCES');
+    return true;
+  });
+  for (const item of throwing.logs) {
+    const serialized = `${(item.error as Error).stack ?? item.error}\n${JSON.stringify(item.context ?? {})}`;
+    assert.ok(!serialized.includes(root), '日志不得记录本机路径');
+  }
 });
 
 test('directory picker uses the owning window, restricts selection to a single folder and preserves cancellation', async () => {

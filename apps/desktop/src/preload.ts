@@ -1,4 +1,4 @@
-import type { DesktopApiRequest, DesktopApiResponse, DesktopEvent, DesktopWindowControls, DesktopUpdateDiagnostics, DesktopUpdateState, DesktopUpdateDetails, DesktopUpdateNotice, DesktopUpdateNoticeDismissAction, DesktopUpdateProgress, DesktopUpdateClientErrorReport, DesktopWebErrorReport, DesktopMigrationState, DesktopMigrationAccount, DesktopReminderNotificationInput, DesktopReminderNotificationShowResult, DesktopReminderNotificationClick } from "@codeflowai/shared";
+import type { DesktopApiRequest, DesktopApiResponse, DesktopEvent, DesktopOpenLocalDirectoryInput, DesktopWindowControls, DesktopUpdateDiagnostics, DesktopUpdateState, DesktopUpdateDetails, DesktopUpdateNotice, DesktopUpdateNoticeDismissAction, DesktopUpdateProgress, DesktopUpdateClientErrorReport, DesktopWebErrorReport, DesktopMigrationState, DesktopMigrationAccount, DesktopReminderNotificationInput, DesktopReminderNotificationShowResult, DesktopReminderNotificationClick } from "@codeflowai/shared";
 import type { DesktopBridgeApi, DesktopExitOptions, DesktopRuntimeState } from "./contracts.js";
 
 /** 旧 Web 的严格提醒合同只接收原字段。 */
@@ -51,6 +51,8 @@ export type DesktopBridgeDeps = {
   takeFeedbackRequest?: () => Promise<boolean>;
   /** 固定的本机目录选择能力，不接受窗口或对话框配置。 */
   selectDirectory?: (initialPath?: string) => Promise<string | null>;
+  /** 仅本地工作区目录定位；路径归属校验由主进程与 Client 完成。 */
+  openLocalDirectory?: (input: DesktopOpenLocalDirectoryInput) => Promise<void>;
   openWindow: () => void | Promise<void>;
   exit: (options?: DesktopExitOptions) => void | Promise<void>;
   platform?: "win32" | "darwin" | "linux";
@@ -186,6 +188,10 @@ export function createDesktopBridge(deps: DesktopBridgeDeps): DesktopBridgeApi {
     ...(deps.selectDirectory ? {
       /** 只传初始目录；取消和失败保留宿主语义。 */
       selectDirectory: async (initialPath?: string): Promise<string | null> => await deps.selectDirectory!(initialPath),
+    } : {}),
+    ...(deps.openLocalDirectory ? {
+      /** 只透传工作区标识与相对路径；目录解析和系统打开由宿主执行。 */
+      openLocalDirectory: async (input: DesktopOpenLocalDirectoryInput): Promise<void> => { await deps.openLocalDirectory!(input); },
     } : {}),
     /** 只透传统一请求契约，不提供底层 IPC 或 Server 身份字段入口。 */
     async request(request: DesktopApiRequest): Promise<DesktopApiResponse> {

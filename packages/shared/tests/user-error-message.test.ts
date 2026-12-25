@@ -57,6 +57,20 @@ test("桌面云关联和设备认证使用固定中文描述，不展示内部�
   }
 });
 
+test("本地目录打开失败按固定描述展示且不暴露内部错误码", () => {
+  for (const [code, expected] of [
+    ["DESKTOP_LOCAL_DIRECTORY_REQUEST_INVALID", /请求无效/],
+    ["DESKTOP_LOCAL_WORKSPACE_UNAVAILABLE", /本地工作区不可用/],
+    ["DESKTOP_LOCAL_DIRECTORY_PATH_INVALID", /工作区之外/],
+    ["DESKTOP_LOCAL_DIRECTORY_UNAVAILABLE", /不存在.*无法访问|无法访问/],
+    ["DESKTOP_LOCAL_DIRECTORY_OPEN_FAILED", /文件管理器/],
+  ] as const) {
+    const message = describeUserFacingError(new Error(`Error invoking remote method 'desktop:openLocalDirectory': Error: ${code}`));
+    assert.match(message, expected);
+    assert.doesNotMatch(message, /DESKTOP_|Error invoking/);
+  }
+});
+
 test("未知代码和聚合错误不直接回显，已有业务描述仍保留", () => {
   assert.equal(describeUserFacingError(new Error("UNKNOWN_FIXTURE_ERROR"), "本次操作失败"), "本次操作失败");
   assert.equal(describeUserFacingError({ code: "BAD_REQUEST", message: "请填写工作区名称" }, undefined, true), "请填写工作区名称");
