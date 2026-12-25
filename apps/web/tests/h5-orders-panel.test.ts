@@ -22,6 +22,7 @@ test("H5 orders reuse the real order and invoice application owner", () => {
   assert.match(panelSource, /getInvoiceProfile/u);
   assert.match(panelSource, /发票状态/u);
   assert.match(panelSource, /申请发票/u);
+  assert.doesNotMatch(panelSource, /companyAddress|companyPhone|bankName|bankAccount|公司地址|开户行|银行账号/u);
 });
 
 test("H5 orders render cards while desktop keeps the table", () => {

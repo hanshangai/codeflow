@@ -80,18 +80,10 @@ type InvoiceProfileForm = {
   invoiceTitle: string;
   taxpayerId: string;
   recipientEmail: string;
-  companyAddress: string;
-  companyPhone: string;
-  bankName: string;
-  bankAccount: string;
 };
 
 const invoiceForm = reactive<InvoiceProfileForm>(createEmptyInvoiceProfileForm());
-const isSpecialInvoice = () => invoiceForm.invoiceType === "SPECIAL";
 const TAXPAYER_ID_PATTERN = /^[0-9A-Z]{15,20}$/;
-const MOBILE_PHONE_PATTERN = /^(?:\+?86)?1[3-9]\d{9}$/;
-const LANDLINE_PHONE_PATTERN = /^(?:0\d{2,3}-?)?\d{7,8}(?:-\d{1,6})?$/;
-const BANK_ACCOUNT_PATTERN = /^\d{8,30}$/;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /** 创建空发票表单，未维护资料的账号按空值展示。 */
@@ -101,10 +93,6 @@ function createEmptyInvoiceProfileForm(): InvoiceProfileForm {
     invoiceTitle: "",
     taxpayerId: "",
     recipientEmail: "",
-    companyAddress: "",
-    companyPhone: "",
-    bankName: "",
-    bankAccount: "",
   };
 }
 
@@ -115,27 +103,12 @@ function applyInvoiceProfile(profile: InvoiceProfileView | null): void {
     invoiceTitle: profile.invoiceTitle,
     taxpayerId: profile.taxpayerId,
     recipientEmail: profile.recipientEmail,
-    companyAddress: profile.companyAddress,
-    companyPhone: profile.companyPhone,
-    bankName: profile.bankName,
-    bankAccount: profile.bankAccount,
   } : {});
 }
 
 /** 归一化纳税人识别号，保持与服务端校验口径一致。 */
 function normalizeTaxpayerId(value: string): string {
   return value.trim().replace(/\s/g, "").toUpperCase();
-}
-
-/** 归一化银行账号，允许用户输入空格或短横线。 */
-function normalizeBankAccount(value: string): string {
-  return value.trim().replace(/[\s-]/g, "");
-}
-
-/** 校验专票联系电话，支持手机号和区号固定电话。 */
-function isValidInvoicePhone(value: string): boolean {
-  const text = value.trim().replace(/\s/g, "");
-  return MOBILE_PHONE_PATTERN.test(text.replace(/-/g, "")) || LANDLINE_PHONE_PATTERN.test(text);
 }
 
 function formatScope(scope: AccountOrderInfoPaymentOrderItem["scope"]): string {
@@ -228,19 +201,12 @@ function openInvoiceApplication(record: AccountOrderInfoPaymentOrderItem): void 
   void loadInvoiceProfile();
 }
 
-/** 校验发票申请资料，专票时公司地址、电话、开户行、银行账号也为必填。 */
+/** 数电票只需企业名称、纳税人识别号和接收邮箱，专票与普票使用同一口径。 */
 function validateInvoiceProfile(): boolean {
   const missingFields: string[] = [];
   const taxpayerId = normalizeTaxpayerId(invoiceForm.taxpayerId);
   if (!invoiceForm.invoiceTitle.trim()) missingFields.push("公司全称");
   if (!taxpayerId) missingFields.push("纳税人识别号");
-  const bankAccount = normalizeBankAccount(invoiceForm.bankAccount);
-  if (invoiceForm.invoiceType === "SPECIAL") {
-    if (!invoiceForm.companyAddress.trim()) missingFields.push("公司地址");
-    if (!invoiceForm.companyPhone.trim()) missingFields.push("公司电话");
-    if (!invoiceForm.bankName.trim()) missingFields.push("开户行");
-    if (!bankAccount) missingFields.push("银行账号");
-  }
   if (missingFields.length > 0) {
     message.warning(`请填写${missingFields.join("、")}`);
     return false;
@@ -252,15 +218,6 @@ function validateInvoiceProfile(): boolean {
   const recipientEmail = invoiceForm.recipientEmail.trim();
   if (recipientEmail && !EMAIL_PATTERN.test(recipientEmail)) {
     message.warning("发票接收邮箱格式不合法");
-    return false;
-  }
-  if (invoiceForm.invoiceType !== "SPECIAL") return true;
-  if (!isValidInvoicePhone(invoiceForm.companyPhone)) {
-    message.warning("公司电话格式不合法，请输入手机号或区号固定电话");
-    return false;
-  }
-  if (!BANK_ACCOUNT_PATTERN.test(bankAccount)) {
-    message.warning("银行账号格式不合法，请输入8-30位数字");
     return false;
   }
   return true;
@@ -278,10 +235,6 @@ async function submitInvoiceApplication(): Promise<void> {
         invoiceTitle: invoiceForm.invoiceTitle.trim(),
         taxpayerId: normalizeTaxpayerId(invoiceForm.taxpayerId),
         recipientEmail: invoiceForm.recipientEmail.trim() || undefined,
-        companyAddress: invoiceForm.companyAddress.trim(),
-        companyPhone: invoiceForm.companyPhone.trim(),
-        bankName: invoiceForm.bankName.trim(),
-        bankAccount: normalizeBankAccount(invoiceForm.bankAccount),
       },
     });
     if (!result.ok) {
@@ -686,23 +639,6 @@ onMounted(() => {
               <span>发票接收邮箱</span>
               <a-input v-model:value="invoiceForm.recipientEmail" :placeholder="recipientEmailHint" :maxlength="160" />
               <small>{{ recipientEmailHint }}</small>
-            </label>
-
-            <label class="account-order-info-payment-orders__invoice-field">
-              <span>公司地址</span>
-              <a-input v-model:value="invoiceForm.companyAddress" :placeholder="isSpecialInvoice() ? '专票必填' : '选填'" :maxlength="200" />
-            </label>
-            <label class="account-order-info-payment-orders__invoice-field">
-              <span>公司电话</span>
-              <a-input v-model:value="invoiceForm.companyPhone" :placeholder="isSpecialInvoice() ? '专票必填' : '选填'" :maxlength="60" />
-            </label>
-            <label class="account-order-info-payment-orders__invoice-field">
-              <span>开户行</span>
-              <a-input v-model:value="invoiceForm.bankName" :placeholder="isSpecialInvoice() ? '专票必填' : '选填'" :maxlength="120" />
-            </label>
-            <label class="account-order-info-payment-orders__invoice-field">
-              <span>银行账号</span>
-              <a-input v-model:value="invoiceForm.bankAccount" :placeholder="isSpecialInvoice() ? '专票必填' : '选填'" :maxlength="36" />
             </label>
           </div>
         </a-spin>
