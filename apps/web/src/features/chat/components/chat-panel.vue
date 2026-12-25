@@ -687,7 +687,8 @@ const executionActivityKey = computed(() => JSON.stringify({
     item.serviceId, item.startedAt, item.status, item.progress?.phase ?? null, item.progress?.lastOutputAt ?? null,
   ]) : [],
 }));
-const showExecutionProcess = computed(() => showTypingIndicator.value || executionProcess.value.steps.length > 0);
+/** 执行过程条只跟随当前轮次是否仍在运行；结束后的失败或异常步骤不再残留展示。 */
+const showExecutionProcess = computed(() => !workspaceClientOffline.value && isConversationRunning(displayConversation.value));
 /** 历史已加载且无消息或待处理内容时，显示首条消息引导。 */
 const showEmptyConversation = computed(() => Boolean(
   activeThreadId.value && chat.loadedThreads[String(activeThreadId.value)]

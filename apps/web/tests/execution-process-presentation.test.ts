@@ -141,3 +141,9 @@ test("执行摘要条中部展示当前步骤，并收紧与会话输入框的�
   assert.match(source, /\.execution-process__current-step \{[^}]*flex: 1 1 auto;[^}]*min-width: 0;[^}]*text-overflow: ellipsis;/su);
   assert.match(css, /\.chat-panel__body:has\(\.execution-process\) > \.chat-panel__messages \{[^}]*padding-bottom: 4px;/su);
 });
+
+test("执行过程条仅在本轮运行期间显示，结束后即使存在失败步骤也收起", () => {
+  const source = readFileSync(new URL("../src/features/chat/components/chat-panel.vue", import.meta.url), "utf8");
+  assert.match(source, /const showExecutionProcess = computed\(\(\) => !workspaceClientOffline\.value && isConversationRunning\(displayConversation\.value\)\);/u);
+  assert.doesNotMatch(source, /const showExecutionProcess = computed\(\(\) => showTypingIndicator\.value \|\| executionProcess\.value\.steps\.length > 0\)/u);
+});
