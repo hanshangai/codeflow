@@ -90,7 +90,12 @@ async function updateNow(): Promise<void> {
     trackProductEvent("update_notice_action", { action, status: "success" });
   }
   catch (error) {
-    if (combined && !disposed && (!notice.value || notice.value.releaseId === current.releaseId)) showDesktopUpdateNotice(current);
+    if (combined && !disposed && (!notice.value || notice.value === current)) {
+      // Electron 通过错误消息传递机器码；已失效的包回到检查更新入口。
+      const reason = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+      if (/\b(?:DESKTOP_INSTALLER_VERIFY_FAILED|DESKTOP_COMBINED_INSTALLER_CHANGED|DESKTOP_UPDATE_NOT_PREPARED)\b/u.test(reason)) hideDesktopUpdateNotice();
+      else showDesktopUpdateNotice(current);
+    }
     report("restart_failed", error, current.releaseId, current.shellOnly === true);
     message.error(describeUserFacingError(error, combined ? "打开安装包失败，请重新检查更新。" : "重启更新失败，请稍后重试。"));
     trackProductEvent("update_notice_action", { action, status: "failed", error_code_group: "update_failed" });

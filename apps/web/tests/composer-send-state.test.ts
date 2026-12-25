@@ -5,18 +5,19 @@ import vm from "node:vm";
 import ts from "typescript";
 import { computed, nextTick, reactive, ref } from "vue";
 import { createPinia, setActivePinia } from "pinia";
-import { useChatStore } from "../src/store/chat.ts";
+import { createApiResultError, isApiResultError, isCancelledRequestError } from "../src/api/request.ts";
+import { sameThreadDraftPayloadContent, useChatStore } from "../src/store/chat.ts";
 import { buildSuperAgentLaunchContext, resolveSuperAgentStartPrompt, hasPendingSuperAgentInteraction, SUPER_AGENT_START_CONFIRMATION } from "../src/features/composer/super-agent-float.ts";
 
 import { shouldAllowComposerSend } from "../src/features/composer/send-guard.ts";
 
 /** 执行真实提交与按钮计算，仅控制传输完成时机和无关输入资源。 */
-function fixture(opts: { clearFailures?: number; superAgent?: boolean; missingModel?: boolean; recoveryHandled?: boolean | Error; savePrefs?: () => Promise<void> } = {}) {
+function fixture(opts: { clearFailures?: number; clearOutcome?: "changed" | "legacy"; scheduleClearRetry?: (retry: () => void) => void; superAgent?: boolean; missingModel?: boolean; recoveryHandled?: boolean | Error; savePrefs?: () => Promise<void> } = {}) {
   let clearFailures = opts.clearFailures ?? 0;
   const source = readFileSync(new URL("../src/features/composer/components/chat-composer.vue", import.meta.url), "utf8");
   const script = source.slice(source.indexOf(">") + 1, source.indexOf("</script>"));
   const ast = ts.createSourceFile("composer.ts", script, ts.ScriptTarget.Latest, true);
-  const names = new Set(["sending", "sendingViaQueue", "pendingSuperAgentStarts", "startingSuperAgent", "superAgentStartAction", "startSuperAgent", "sendButtonLabel", "send", "clearSubmittedDraftAfterSuccess", "clearRemoteDraftAfterSubmit"]);
+  const names = new Set(["sending", "sendingViaQueue", "pendingSuperAgentStarts", "startingSuperAgent", "superAgentStartAction", "startSuperAgent", "sendButtonLabel", "send", "applyDraft", "clearSubmittedDraftAfterSuccess", "clearRemoteDraftAfterSubmit"]);
   const selected = ast.statements.filter(node => ts.isFunctionDeclaration(node) && names.has(node.name?.text ?? "")
     || ts.isVariableStatement(node) && node.declarationList.declarations.some(declaration => names.has(declaration.name.getText(ast))));
   let resolve!: () => void, reject!: (error: unknown) => void;
@@ -31,16 +32,20 @@ function fixture(opts: { clearFailures?: number; superAgent?: boolean; missingMo
   const enqueueMode = computed(() => Boolean(props.runningTurnId));
   const draft = ref(opts.superAgent ? SUPER_AGENT_START_CONFIRMATION : "分析项目"), errors: unknown[] = [], messageErrors: unknown[] = [], calls: string[] = [], cleared: string[] = [],
     notices: string[] = [], localDrafts: Array<[string, unknown]> = [];
-  const pendingDrafts: Record<string, { text: string }> = {};
+  const imageAttachments = ref<Array<{ id: string; name: string; dataUrl: string; size: number }>>([]);
+  const pendingDrafts: Record<string, Parameters<typeof sameThreadDraftPayloadContent>[0]> = {};
   const pendingDraftEpochs: Record<string, number> = {};
-  const cachedDrafts: Record<string, { text: string } | null> = {};
+  const cachedDrafts: Record<string, (typeof pendingDrafts)[string] | null> = {};
+  const clearRevisions: Array<string | null> = [];
+  /** 捕获完整草稿内容，供发送回包与回填后输入比对。 */
+  const snapshotDraft = () => ({ text: draft.value, images: imageAttachments.value.map(item => ({ ...item })), files: [] });
   const context = vm.createContext({ ref, computed, nextTick, props, enqueueMode, text: draft, Error,
-    pendingReads: ref(false), draftScopeEpoch: 1, draftWorkspaceScopeToken: 1, draftEditSeq: 1,
+    pendingReads: ref(false), draftWorkspaceScopeToken: 1, draftEditSeq: 1,
     captureThreadPrefsSaveScope: () => ({}), flushPrefsSave: opts.savePrefs ?? (() => null),
-    snapshotDraft: () => ({ text: draft.value }),
-    sameThreadDraftPayloadContent: (left: { text: string }, right: { text: string }) => left.text === right.text,
+    snapshotDraft, sameThreadDraftPayloadContent,
     currentComposerInputSubmission: computed(() => ({ mode: "message", text: draft.value })),
-    imageAttachments: ref([]), textFileAttachments: ref([]), pathReferences: ref([]), skillMentions: ref([]),
+    imageAttachments, textFileAttachments: ref([]), pathReferences: ref([]), skillMentions: ref([]),
+    draftHydrating: ref(false), invalidateAttachmentReads() {},
     threadQueueStore: { itemCountFor: () => 0, async append() { calls.push("enqueue"); await pending; } },
     validateComposerActionSubmission: () => null,
     flatModelOptions: ref(opts.missingModel ? ["model"] : []), model: ref(opts.missingModel ? "" : "model"), modelSelectRef: ref(null), currentModelProviderIssue: ref(null), canSend: computed(() => !context.isSending()),
@@ -61,7 +66,7 @@ function fixture(opts: { clearFailures?: number; superAgent?: boolean; missingMo
         { kind: "message", role: "user", text: "分析项目", superAgentWorkflowId: "workflow", turnId: "clarify-turn" },
         clarifyReply,
       ] } },
-      threadLoadMetaByThreadId: {},
+      threadLoadMetaByThreadId: {}, threadSummaryById: () => null,
       pendingThreadPrefsByThreadId: {},
       chatWorkflowSnapshotByThreadId: {},
       setChatWorkflowSnapshot(_threadId: string, value: typeof superAgentSnapshot.value) { calls.push("snapshot"); superAgentSnapshot.value = value; },
@@ -75,18 +80,24 @@ function fixture(opts: { clearFailures?: number; superAgent?: boolean; missingMo
         delete pendingDraftEpochs[threadId];
         return true;
       },
-      setThreadDraft(threadId: string, value: unknown) { localDrafts.push([threadId, value]); },
-      async clearThreadDraft(_ctx: unknown, _workspace: string, thread: string) {
+      clearThreadDraftProjection(threadId: string) { localDrafts.push([threadId, null]); },
+      captureSubmittedDraftRevision: (_workspace: string, _thread: string, _draft: unknown, revision: string | null) => revision,
+      async clearThreadDraft(_ctx: unknown, _workspace: string, thread: string, clearOptions: { submittedRevision: string | null }) {
+        clearRevisions.push(clearOptions.submittedRevision);
         if (clearFailures > 0) { clearFailures -= 1; throw new Error("缺少 webSessionId（请先 WS 连接成功）"); }
+        if (opts.clearOutcome === "changed") return "changed";
+        if (opts.clearOutcome === "legacy") throw createApiResultError({ ok: false, code: "CLIENT_UPGRADE_REQUIRED", message: "请升级 Client" });
         cleared.push(thread);
+        return "cleared";
       } },
-    cancelDraftSave() {}, skipNextDraftWatch: false, draftDirty: true, currentDraftVersion: ref(1),
+    cancelDraftSave() {}, skipNextDraftWatch: false, draftDirty: true, currentDraftVersion: ref({ version: 1, revision: "a".repeat(64) }),
+    draftLoadToken: 1, draftScopeHydrated: ref(true),
     preserveInputContractTextMutation: false, inputKind: ref(undefined),
-    closeInputActionPicker() {}, closeImagePreview() {}, closeTextFilePreview() {}, clearAttachments() {},
-    isApiResultError: () => false, isCancelledRequestError: () => false, handleWorkspaceClientOffline: () => false, describeWorkflowFailure: () => ({}), settingsOpen: ref(false),
+    closeInputActionPicker() {}, closeImagePreview() {}, closeTextFilePreview() {}, clearAttachments() { imageAttachments.value = []; },
+    isApiResultError, isCancelledRequestError, handleWorkspaceClientOffline: () => false, describeWorkflowFailure: () => ({}), settingsOpen: ref(false),
     console: { error: (...args: unknown[]) => { errors.push(args); }, warn: () => {} },
     message: { error: (error: unknown) => { errors.push(error); messageErrors.push(error); }, warning: (notice: string) => { notices.push(notice); } },
-    setTimeout: (fn: () => void) => setImmediate(fn),
+    setTimeout: opts.scheduleClearRetry ?? ((fn: () => void) => setImmediate(fn)),
     config: { workspaceId: "workspace", webSessionId: null }, localChatReady: ref(true), composerConnected: ref(true),
     shouldAllowComposerSend, turnDraining: ref(false), turnSaveFailed: ref(false),
     isNodeExecutionThread: ref(false), engineCliMissing: ref(false),
@@ -113,26 +124,28 @@ function fixture(opts: { clearFailures?: number; superAgent?: boolean; missingMo
   const code = ts.transpileModule(selected.map(node => node.getText(ast)).join("\n"), {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
   }).outputText;
-  vm.runInContext(`${code}\nglobalThis.runSend = send; globalThis.runStart = (id) => startSuperAgent(id); globalThis.startState = () => superAgentStartAction.value; globalThis.buttonLabel = () => sendButtonLabel.value; globalThis.isSending = () => sending.value;`, context);
-  return { props, draft, errors, messageErrors, calls, cleared, notices, localDrafts, pendingDrafts, pendingDraftEpochs, resolve, reject, superAgentActiveView, startRequestIds,
+  vm.runInContext(`${code}\nglobalThis.runSend = send; globalThis.runStart = (id) => startSuperAgent(id); globalThis.startState = () => superAgentStartAction.value; globalThis.buttonLabel = () => sendButtonLabel.value; globalThis.isSending = () => sending.value; globalThis.reloadDraft = () => applyDraft(snapshotDraft());`, context);
+  return { props, draft, imageAttachments, errors, messageErrors, calls, cleared, clearRevisions, notices, localDrafts, pendingDrafts, pendingDraftEpochs, cachedDrafts, resolve, reject, superAgentActiveView, startRequestIds,
     send: () => context.runSend() as Promise<void>,
     click: (id = "ready") => context.runStart(id) as Promise<void>,
     startState: () => context.startState(),
     clarifyReply,
-    /** 模拟既有切换 watcher 更新草稿代际，不触发任何真实传输。 */
+    /** 模拟会话切换时缓存原会话草稿并替换当前输入。 */
     switchDraft(scope: "workspace" | "thread") {
       if (scope === "workspace") { props.workspaceId = "next-workspace"; context.draftWorkspaceScopeToken++; }
       else {
         pendingDraftEpochs["thread"] = 1;
-        pendingDrafts["thread"] = { text: draft.value };
+        pendingDrafts["thread"] = snapshotDraft();
       }
-      props.threadId = "next-thread"; context.draftScopeEpoch++;
+      props.threadId = "next-thread";
       draft.value = "新会话草稿"; context.currentClientItemId.value = "next-submission";
     },
     reopenOriginalThread() {
-      props.threadId = "thread"; context.draftScopeEpoch++;
+      props.threadId = "thread";
       draft.value = "分析项目";
     },
+    /** 通过组件原有回填方法重新加载同一份草稿。 */
+    reloadDraft: () => context.reloadDraft(),
     submissionId: () => context.currentClientItemId.value as string | null,
     label: () => context.buttonLabel() as string, sending: () => context.isSending() as boolean };
 }
@@ -382,6 +395,44 @@ test("云端草稿清理持续失败只告警，不误报发送失败", async ()
   assert.match(f.notices[0]!, /草稿已在本机清除/u);
 });
 
+for (const [clearOutcome, warning] of [["changed", /远端草稿已更新/u], ["legacy", /已保留远端草稿，请升级/u]] as const) {
+  test(`发送已受理且远端清理结果为 ${clearOutcome} 时，清空本地并保留远端草稿`, async () => {
+    const f = fixture({ clearOutcome });
+    const sending = f.send();
+    await new Promise(resolve => setImmediate(resolve));
+    f.resolve();
+    await sending;
+    await new Promise(resolve => setImmediate(resolve));
+
+    assert.equal(f.draft.value, "");
+    assert.deepEqual(f.cleared, []);
+    assert.deepEqual(f.clearRevisions, ["a".repeat(64)]);
+    assert.deepEqual(f.messageErrors, []);
+    assert.equal(f.notices.length, 1);
+    assert.match(f.notices[0]!, warning);
+  });
+}
+
+test("发送草稿清理重试前已保存新草稿时，保留新草稿", async () => {
+  const retries: Array<() => void> = [];
+  const f = fixture({ clearFailures: 1, scheduleClearRetry: retry => { retries.push(retry); } });
+  const sending = f.send();
+  await new Promise(resolve => setImmediate(resolve));
+  f.resolve();
+  await sending;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(retries.length, 1);
+
+  f.draft.value = "下一条消息";
+  f.pendingDraftEpochs.thread = 2;
+  f.cachedDrafts.thread = { text: f.draft.value, images: [], files: [] };
+  retries[0]!();
+  await new Promise(resolve => setImmediate(resolve));
+
+  assert.deepEqual(f.cleared, []);
+  assert.deepEqual(f.notices, []);
+});
+
 test("未收到受理回包时重复提交不会再次发送", async () => {
   const f = fixture(), sending = f.send();
   await new Promise(resolve => setImmediate(resolve));
@@ -419,7 +470,7 @@ test("切走后旧会话草稿被修改时，成功回包不清除新草稿", as
   const f = fixture(), sending = f.send();
   await new Promise(resolve => setImmediate(resolve));
   f.switchDraft("thread");
-  f.pendingDrafts.thread = { text: "旧会话后来输入的新草稿" };
+  f.pendingDrafts.thread = { text: "旧会话后来输入的新草稿", images: [], files: [] };
   f.pendingDraftEpochs.thread = 2;
   f.resolve(); await sending;
   assert.equal(f.draft.value, "新会话草稿");
@@ -438,6 +489,35 @@ test("发送等待期间切走又切回，只有仍是已发送内容时才清�
   assert.equal(f.draft.value, "");
   assert.deepEqual(f.localDrafts, [["thread", null]]);
   assert.deepEqual(f.cleared, ["thread"]);
+});
+
+test("发送成功后清除同一会话重新加载的原正文和附件", async () => {
+  const f = fixture();
+  f.imageAttachments.value = [{ id: "image", name: "image.png", dataUrl: "data:image/png;base64,AA==", size: 1 }];
+  const sending = f.send();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(f.calls, ["send"]);
+  f.reloadDraft();
+  f.resolve();
+  await sending;
+  assert.equal(f.draft.value, "");
+  assert.deepEqual(f.imageAttachments.value, []);
+  assert.deepEqual(f.cleared, ["thread"]);
+  assert.deepEqual(f.notices, []);
+});
+
+test("发送成功后保留同一会话正文相同但附件已变化的草稿", async () => {
+  const f = fixture();
+  const sending = f.send();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(f.calls, ["send"]);
+  f.imageAttachments.value = [{ id: "new-image", name: "new.png", dataUrl: "data:image/png;base64,AA==", size: 1 }];
+  f.resolve();
+  await sending;
+  assert.equal(f.draft.value, "分析项目");
+  assert.equal(f.imageAttachments.value[0]?.id, "new-image");
+  assert.deepEqual(f.cleared, []);
+  assert.deepEqual(f.notices, []);
 });
 
 test("输出保存失败仍可点击终止，已有保存中或断线状态保持禁用", async () => {
@@ -465,6 +545,95 @@ test("输出保存失败仍可点击终止，已有保存中或断线状态保�
   assert.equal(calls, 1);
   context.turnDraining.value = false; context.composerConnected.value = false;
   assert.equal(context.disabled(), true);
+});
+
+for (const path of ["/api/threads/draft/get", "/api/threads/load"] as const) {
+  test(`${path} 的迟到回包不能恢复已清理的草稿`, async () => {
+    setActivePinia(createPinia());
+    const chat = useChatStore();
+    const originalFetch = globalThis.fetch;
+    const workspaceId = "client-a:late-draft-read" as any;
+    const threadId = `late-draft-${path.endsWith("/get") ? "get" : "history"}` as any;
+    const draft = { text: "已发送", images: [], files: [], version: 1, updatedAt: 1, updatedByWebSessionId: null };
+    const ctx = { serverWsOrigin: "ws://127.0.0.1:39280", sessionToken: "test", webSessionId: "test-web" };
+    let releaseRead!: () => void;
+    const readGate = new Promise<void>(resolve => { releaseRead = resolve; });
+    let readStarted = false;
+
+    globalThis.fetch = async input => {
+      const pathname = new URL(String(input)).pathname;
+      if (pathname === "/api/threads/draft/clear") return Response.json({ ok: true });
+      if (pathname !== path) throw new Error(`Unexpected request: ${pathname}`);
+      readStarted = true;
+      await readGate;
+      return Response.json(path.endsWith("/get") ? { ok: true, draft } : {
+        ok: true, draft, events: [], hasMore: false,
+        thread: { id: threadId, workspaceId, title: "会话", engine: "claude", createdAt: 1, updatedAt: 1 },
+      });
+    };
+
+    try {
+      chat.setThreadDraft(threadId, draft);
+      const reading = path.endsWith("/get")
+        ? chat.getThreadDraft(ctx, workspaceId, threadId, { force: true })
+        : chat.loadThread(ctx, { workspaceId, threadId });
+      const result = reading.then(value => value, error => error);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(readStarted, true);
+      await chat.clearThreadDraft(ctx, workspaceId, threadId);
+      releaseRead();
+      const settled = await result;
+
+      assert.equal(chat.threadDraftByThreadId[threadId], null);
+      if (path.endsWith("/get")) assert.ok(isCancelledRequestError(settled));
+      else assert.equal(chat.loadedThreads[threadId], true);
+    } finally {
+      releaseRead();
+      globalThis.fetch = originalFetch;
+    }
+  });
+}
+
+test("清理中的强制刷新等待远端清理，避免读取旧草稿", async () => {
+  setActivePinia(createPinia());
+  const chat = useChatStore();
+  const originalFetch = globalThis.fetch;
+  const workspaceId = "client-a:draft-refresh-during-clear" as any;
+  const threadId = "draft-refresh-during-clear" as any;
+  const ctx = { serverWsOrigin: "ws://127.0.0.1:39280", sessionToken: "test", webSessionId: "test-web" };
+  const draft = { text: "已发送", images: [], files: [], version: 1, updatedAt: 1, updatedByWebSessionId: null };
+  let remoteDraft: typeof draft | null = draft;
+  let releaseClear!: () => void;
+  const clearGate = new Promise<void>(resolve => { releaseClear = resolve; });
+  const requests: string[] = [];
+
+  globalThis.fetch = async input => {
+    const path = new URL(String(input)).pathname;
+    requests.push(path);
+    if (path === "/api/threads/draft/clear") {
+      await clearGate;
+      remoteDraft = null;
+      return Response.json({ ok: true });
+    }
+    if (path === "/api/threads/draft/get") return Response.json({ ok: true, draft: remoteDraft });
+    throw new Error(`Unexpected request: ${path}`);
+  };
+
+  try {
+    chat.setThreadDraft(threadId, draft);
+    const clearing = chat.clearThreadDraft(ctx, workspaceId, threadId);
+    const reading = chat.getThreadDraft(ctx, workspaceId, threadId, { force: true });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(requests, ["/api/threads/draft/clear"]);
+    releaseClear();
+    await clearing;
+
+    assert.equal(await reading, null);
+    assert.deepEqual(requests, ["/api/threads/draft/clear", "/api/threads/draft/get"]);
+  } finally {
+    releaseClear();
+    globalThis.fetch = originalFetch;
+  }
 });
 
 test("草稿清理排在旧保存后时，切换会话不取消远端清理", async () => {

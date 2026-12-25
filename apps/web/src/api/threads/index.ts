@@ -8,6 +8,8 @@ import type {
   CompactThreadResponseBody,
   ClearThreadDraftRequestBody,
   ClearThreadDraftResponseBody,
+  ClearSubmittedThreadDraftRequestBody,
+  ClearSubmittedThreadDraftResponseBody,
   CreateThreadRequestBody,
   CreateThreadGroupRequestBody,
   CreateThreadGroupResponseBody,
@@ -364,6 +366,23 @@ export function clearThreadDraft(
   body: ClearThreadDraftRequestBody,
 ): Promise<ApiResult<ClearThreadDraftResponseBody>> {
   return requestJson<ClearThreadDraftResponseBody>(ctx, { method: "POST", path: "/api/threads/draft/clear", body, requireWebSession: true });
+}
+
+/** 使用独立的条件清理入口，旧版不支持时显式要求升级。 */
+export async function clearSubmittedThreadDraft(
+  ctx: ApiRequestContext,
+  body: ClearSubmittedThreadDraftRequestBody,
+): Promise<ApiResult<ClearSubmittedThreadDraftResponseBody>> {
+  const result = await requestJson<ClearSubmittedThreadDraftResponseBody>(ctx, {
+    method: "POST", path: "/api/threads/draft/clear-submitted", body, requireWebSession: true,
+  });
+  if (result.ok) return result;
+  const legacy = result as { code?: string; message?: string; statusCode?: number; error?: string };
+  if (legacy.code === "UNKNOWN_METHOD" || legacy.code === "SHARED_WORKSPACE_OPERATION_UNKNOWN"
+    || legacy.message === "未知桌面请求方法" || (legacy.statusCode === 404 && legacy.error === "Not Found")) {
+    return { ok: false, code: "CLIENT_UPGRADE_REQUIRED", message: "当前版本不支持按版本清理草稿，请升级后重试。", details: result };
+  }
+  return result;
 }
 
 /** 读取 thread 的会话级偏好（打开会话时用于刷新 UI 配置）。 */

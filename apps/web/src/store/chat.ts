@@ -12,6 +12,7 @@ import {
   filterEngineModelsByProviderIds,
   getConversationMessageItemId,
   isManagedServiceToolName,
+  isThreadDraftRevision,
   mergeThreadPrefs,
   normalizeThreadListSort,
   normalizeThreadListScope,
@@ -20,6 +21,7 @@ import {
 } from "@codeflowai/shared";
 import type {
   ChatWorkflowActiveStatus,
+  ClearSubmittedThreadDraftResponseBody,
   CompactThreadRequestBody,
   ChatWorkflowSnapshot,
   ConversationItem,
@@ -30,6 +32,7 @@ import type {
   ManagedServiceSnapshot,
   OrchestrationEventRecord,
   RollbackThreadResponseBody,
+  SaveThreadDraftResponseBody,
   SendMessageRequestBody,
   ThreadGroupId,
   ThreadGroupSummary,
@@ -55,6 +58,7 @@ import {
   createApiResultError,
   createLinkedAbortController,
   isCancelledRequestError,
+  throwIfRequestCancelled,
   type AbortKind,
   type ApiRequestContext,
 } from "../api/request";
@@ -66,6 +70,7 @@ import {
   assignThreadGroup as apiAssignThreadGroup,
   archiveThread as apiArchiveThread,
   clearThreadDraft as apiClearThreadDraft,
+  clearSubmittedThreadDraft as apiClearSubmittedThreadDraft,
   clearThread as apiClearThread,
   compactThread as apiCompactThread,
   createThreadGroup as apiCreateThreadGroup,
@@ -137,7 +142,11 @@ const inFlightReadByKey = new Map<string, {
   promise: Promise<unknown>;
   cleanup: () => void;
 }>();
-const threadDraftMutationTailByKey = new Map<string, Promise<void>>();
+const threadDraftMutationTailByKey = new Map<string, {
+  tail: Promise<void>;
+  save?: { draft: ThreadDraftPayload; receipt: Promise<SaveThreadDraftResponseBody> };
+}>();
+const locallySavedDraftSnapshots = new WeakSet<ThreadDraft>();
 const threadDraftMutationEpochByKey = new Map<string, number>();
 const threadPrefsSaveTailByKey = new Map<string, Promise<void>>();
 const threadPrefsMutationEpochByThreadId = new Map<string, number>();
@@ -2281,6 +2290,13 @@ export const useChatStore = defineStore("chat", {
       this.threadDraftVersionByThreadId[key] = draft?.version ?? null;
     },
 
+    /** 清空当前草稿投影，使此前发出的草稿读请求失效。 */
+    clearThreadDraftProjection(threadId: ThreadId): void {
+      abortRead("thread-draft", String(threadId), "clear");
+      this.setThreadDraftVersion(threadId, null);
+      this.setThreadDraft(threadId, null);
+    },
+
     /** 捕获当前 workspace 草稿代际；reset 后旧组件不得继续读写草稿缓存。 */
     captureThreadDraftWorkspaceScopeToken(): number {
       return chatReadGeneration;
@@ -2427,6 +2443,7 @@ export const useChatStore = defineStore("chat", {
       }
     },
 
+    /** 草稿直读与清理串行，切换范围后丢弃迟到回包。 */
     async getThreadDraft(
       ctx: ApiRequestContext,
       workspaceId: WorkspaceId,
@@ -2444,12 +2461,19 @@ export const useChatStore = defineStore("chat", {
         return this.threadDraftByThreadId[key] ?? null;
       }
       const scope = captureThreadReadScope(workspaceId, threadId);
+      // 强制刷新也要等已排队的清理落地，避免在清理完成前读回原草稿。
+      const pendingWrite = threadDraftMutationTailByKey.get(`${String(workspaceId)}::${key}`)?.tail;
+      if (pendingWrite) {
+        await pendingWrite;
+        assertThreadReadScope(scope);
+      }
       return await runScopedRead<GetThreadDraftResponseBody["draft"]>(
         "thread-draft",
         key,
         `${serializeThreadReadScope(scope)}::${opts?.force ? "force" : "normal"}`,
         async (signal) => {
           const res = await apiGetThreadDraft(ctx, { workspaceId, threadId }, { signal });
+          throwIfRequestCancelled(signal);
           if (!res.ok) throw new Error(res.message);
           assertThreadReadScope(scope);
           this.setThreadDraft(threadId, res.draft ?? null);
@@ -2469,7 +2493,7 @@ export const useChatStore = defineStore("chat", {
         workspaceScopeToken?: number;
         allowStaleWorkspaceRemoteMutation?: boolean;
       },
-    ): Promise<{ version: number; updatedAt: number; updatedByWebSessionId: string | null }> {
+    ): Promise<SaveThreadDraftResponseBody> {
       const workspaceScopeCurrent = isThreadDraftWorkspaceScopeCurrent(opts?.workspaceScopeToken);
       if (!workspaceScopeCurrent && !opts?.allowStaleWorkspaceRemoteMutation) {
         assertThreadDraftWorkspaceScope(opts?.workspaceScopeToken);
@@ -2482,14 +2506,16 @@ export const useChatStore = defineStore("chat", {
       )) : null;
       const requestCtx = freezeThreadDraftMutationApiContext(ctx);
       try {
-        return await runThreadDraftMutation(workspaceId, threadId, async (scope, applyLocalProjection) => {
+        const receipt = runThreadDraftMutation(workspaceId, threadId, async (scope, applyLocalProjection) => {
           const signalEpoch = applyLocalProjection
             ? threadDraftVersionSignalByThreadId.get(key)?.epoch ?? 0
             : 0;
           const res = await apiSaveThreadDraft(requestCtx, { workspaceId, threadId, draft });
           if (!res.ok) throw new Error(res.message);
+          if (res.revision !== undefined && !isThreadDraftRevision(res.revision)) throw new Error("草稿清理标识无效");
           const result = {
             version: res.version,
+            ...(res.revision !== undefined ? { revision: res.revision } : {}),
             updatedAt: res.updatedAt,
             updatedByWebSessionId: res.updatedByWebSessionId ?? null,
           };
@@ -2505,12 +2531,13 @@ export const useChatStore = defineStore("chat", {
               version: res.version,
               updatedByWebSessionId: res.updatedByWebSessionId ?? requestCtx.webSessionId,
             })) {
-              this.setThreadDraft(threadId, {
+              const savedDraft = {
                 ...draft,
-                version: res.version,
-                updatedAt: res.updatedAt,
-                updatedByWebSessionId: res.updatedByWebSessionId ?? null,
-              });
+                ...result,
+              };
+              this.setThreadDraft(threadId, savedDraft);
+              const cachedDraft = this.threadDraftByThreadId[key];
+              if (cachedDraft) locallySavedDraftSnapshots.add(cachedDraft);
             }
             this.clearPendingLocalThreadDraft(threadId, expectedPendingEpoch ?? undefined);
           }
@@ -2518,6 +2545,9 @@ export const useChatStore = defineStore("chat", {
         }, opts?.workspaceScopeToken, {
           allowStaleWorkspaceRemoteMutation: opts?.allowStaleWorkspaceRemoteMutation,
         });
+        const write = threadDraftMutationTailByKey.get(`${String(workspaceId)}::${key}`);
+        if (write) write.save = { draft, receipt };
+        return await receipt;
       } catch (error) {
         if (!isCancelledRequestError(error)) {
           trackProductEvent("thread_draft_save_failed", {
@@ -2529,7 +2559,20 @@ export const useChatStore = defineStore("chat", {
       }
     },
 
-    /** 串行清除草稿；迟到响应不得清空更新 epoch 的本地草稿。 */
+    /** 用对应的本页保存回执补齐版本，远端回填的草稿不能替换提交时版本。 */
+    captureSubmittedDraftRevision(
+      workspaceId: WorkspaceId, threadId: ThreadId, draft: ThreadDraftPayload, observedRevision: string | null,
+    ): string | null | Promise<string | null> {
+      const save = threadDraftMutationTailByKey.get(`${String(workspaceId)}::${String(threadId)}`)?.save;
+      if (save && sameThreadDraftPayloadContent(save.draft, draft)) {
+        return save.receipt.then(receipt => receipt.revision ?? observedRevision);
+      }
+      const cached = this.threadDraftByThreadId[String(threadId)];
+      return cached?.revision && locallySavedDraftSnapshots.has(cached) && sameThreadDraftPayloadContent(cached, draft)
+        ? cached.revision : observedRevision;
+    },
+
+    /** 串行清除草稿；自动清除使用提交时确认的版本，迟到响应不覆盖新草稿。 */
     async clearThreadDraft(
       ctx: ApiRequestContext,
       workspaceId: WorkspaceId,
@@ -2538,8 +2581,9 @@ export const useChatStore = defineStore("chat", {
         pendingEpoch?: number;
         workspaceScopeToken?: number;
         allowStaleWorkspaceRemoteMutation?: boolean;
+        submittedRevision?: string | null;
       },
-    ): Promise<void> {
+    ): Promise<ClearSubmittedThreadDraftResponseBody["outcome"]> {
       const workspaceScopeCurrent = isThreadDraftWorkspaceScopeCurrent(opts?.workspaceScopeToken);
       if (!workspaceScopeCurrent && !opts?.allowStaleWorkspaceRemoteMutation) {
         assertThreadDraftWorkspaceScope(opts?.workspaceScopeToken);
@@ -2551,27 +2595,42 @@ export const useChatStore = defineStore("chat", {
           : null
       )) : null;
       const requestCtx = freezeThreadDraftMutationApiContext(ctx);
-      await runThreadDraftMutation(workspaceId, threadId, async (scope, applyLocalProjection) => {
+      return await runThreadDraftMutation(workspaceId, threadId, async (scope, applyLocalProjection) => {
         const signalEpoch = applyLocalProjection
           ? threadDraftVersionSignalByThreadId.get(key)?.epoch ?? 0
           : 0;
-        const res = await apiClearThreadDraft(requestCtx, { workspaceId, threadId });
-        if (!res.ok) throw new Error(res.message);
-        if (!applyLocalProjection) return;
+        const submittedRevision = opts?.submittedRevision;
+        let outcome: ClearSubmittedThreadDraftResponseBody["outcome"] = "cleared";
+        if (submittedRevision !== undefined) {
+          const res = await apiClearSubmittedThreadDraft(requestCtx, { workspaceId, threadId, expectedRevision: submittedRevision });
+          if (!res.ok) throw createApiResultError(res);
+          if (res.outcome !== "cleared" && res.outcome !== "absent" && res.outcome !== "changed") throw new Error("草稿清理结果无效");
+          outcome = res.outcome;
+        } else {
+          const res = await apiClearThreadDraft(requestCtx, { workspaceId, threadId });
+          if (!res.ok) throw createApiResultError(res);
+        }
+        if (!applyLocalProjection) return outcome;
         assertThreadReadScope(scope);
         const responseIsCurrent = expectedPendingEpoch == null
           ? !Object.prototype.hasOwnProperty.call(this.pendingLocalThreadDraftByThreadId, key)
           : this.pendingLocalThreadDraftEpochByThreadId[key] === expectedPendingEpoch;
-        if (!responseIsCurrent) return;
+        if (!responseIsCurrent) return outcome;
+        if (outcome === "changed") {
+          // 让下次打开会话时读取新版本，保留当前已加载或待保存的任何新内容。
+          if (this.threadDraftByThreadId[key] === null) delete this.threadDraftByThreadId[key];
+          return outcome;
+        }
         if (canApplyThreadDraftMutationResponse({
           threadId,
           signalEpoch,
           version: null,
           updatedByWebSessionId: requestCtx.webSessionId,
         })) {
-          this.setThreadDraft(threadId, null);
+          this.clearThreadDraftProjection(threadId);
         }
         this.clearPendingLocalThreadDraft(threadId, expectedPendingEpoch ?? undefined);
+        return outcome;
       }, opts?.workspaceScopeToken, {
         allowStaleWorkspaceRemoteMutation: opts?.allowStaleWorkspaceRemoteMutation,
       });
@@ -3463,6 +3522,8 @@ export const useChatStore = defineStore("chat", {
 
           let appliedReplayMaxSeq = 0;
           try {
+            const draftCacheAtRead = this.threadDraftByThreadId[key];
+            const draftSignalAtRead = threadDraftVersionSignalByThreadId.get(key);
             const res = await loadThread(ctx, { workspaceId: body.workspaceId, threadId: body.threadId, limit: nextLimit,
               presentationLimit: PRESENTATION_INITIAL_MESSAGES, presentation: "lazy" }, { signal });
             if (!res.ok) throw new Error(res.message);
@@ -3489,7 +3550,10 @@ export const useChatStore = defineStore("chat", {
               readOnly: Boolean(loadedThread.readOnly ?? existingThread?.readOnly ?? false),
             });
             this.setThreadManagedServicesScope(res.thread.id, res.managedServices ?? null);
-            if (Object.prototype.hasOwnProperty.call(res, "draft")) {
+            if (Object.prototype.hasOwnProperty.call(res, "draft")
+              && this.threadDraftByThreadId[key] === draftCacheAtRead
+              && threadDraftVersionSignalByThreadId.get(key) === draftSignalAtRead
+              && !threadDraftMutationTailByKey.has(`${String(body.workspaceId)}::${key}`)) {
               this.setThreadDraft(res.thread.id, res.draft ?? null);
             }
 
@@ -5127,7 +5191,7 @@ function runThreadDraftMutation<T>(
   const key = `${String(workspaceId)}::${String(threadId)}`;
   const scope = captureThreadReadScope(workspaceId, threadId);
   const mutationEpoch = threadDraftMutationEpochByKey.get(key) ?? 0;
-  const previous = threadDraftMutationTailByKey.get(key) ?? Promise.resolve();
+  const previous = threadDraftMutationTailByKey.get(key)?.tail ?? Promise.resolve();
   const result = previous.then(() => {
     const applyLocalProjection = isThreadDraftWorkspaceScopeCurrent(workspaceScopeToken);
     if (!applyLocalProjection && !opts?.allowStaleWorkspaceRemoteMutation) {
@@ -5145,9 +5209,10 @@ function runThreadDraftMutation<T>(
     () => undefined,
     () => undefined,
   );
-  threadDraftMutationTailByKey.set(key, tail);
+  const queued = { tail };
+  threadDraftMutationTailByKey.set(key, queued);
   void tail.finally(() => {
-    if (threadDraftMutationTailByKey.get(key) === tail) {
+    if (threadDraftMutationTailByKey.get(key) === queued) {
       threadDraftMutationTailByKey.delete(key);
       threadDraftMutationEpochByKey.delete(key);
     }

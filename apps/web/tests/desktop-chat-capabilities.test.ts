@@ -363,6 +363,7 @@ test("真实发送分支允许本机空云会话执行维护命令，远程仍�
         props: { workspaceId: localReady ? "local:ws" : "remote:ws", threadId: "thread", allowQueue: true, runningTurnId: null },
         config: { webSessionId: null, connected: false }, localChatReady: vue.ref(localReady), nextTick: vue.nextTick,
         pendingReads: vue.ref(0), draftScopeEpoch: 1, draftWorkspaceScopeToken: "workspace", draftEditSeq: 1,
+        currentDraftVersion: vue.ref(null),
         snapshotDraft: () => ({ text: `/${action}` }), currentComposerInputSubmission: vue.ref({ mode: "host-action", action, rawText: `/${action}` }),
         imageAttachments: vue.ref([]), textFileAttachments: vue.ref([]), pathReferences: vue.ref([]), skillMentions: vue.ref([]),
         threadQueueStore: { itemCountFor: () => 0 }, resolveRoleIdForSend: () => null, validateComposerActionSubmission: () => null,

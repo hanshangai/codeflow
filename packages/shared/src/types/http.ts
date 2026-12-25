@@ -401,6 +401,8 @@ export type ThreadDraftPayload = {
 
 export type ThreadDraft = ThreadDraftPayload & {
   version: number;
+  /** 持久草稿的条件清理标识，旧 Client 不返回。 */
+  revision?: string;
   updatedAt: number;
   updatedByWebSessionId: string | null;
 };
@@ -415,12 +417,21 @@ export type SaveThreadDraftRequestBody = {
 };
 export type SaveThreadDraftResponseBody = {
   version: number;
+  revision?: string;
   updatedAt: number;
   updatedByWebSessionId: string | null;
 };
 
 export type ClearThreadDraftRequestBody = { workspaceId: WorkspaceId; threadId: ThreadId };
 export type ClearThreadDraftResponseBody = {};
+
+export type ClearSubmittedThreadDraftRequestBody = ClearThreadDraftRequestBody & { expectedRevision: string | null };
+export type ClearSubmittedThreadDraftResponseBody = { outcome: "cleared" | "absent" | "changed" };
+
+/** 条件清理仅接受 Host 产生的草稿标识；null 只匹配无草稿。 */
+export function isThreadDraftRevision(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9a-f]{64}$/u.test(value);
+}
 
 export type ReadThreadPresentationRequestBody = { workspaceId: WorkspaceId; threadId: ThreadId;
   /** 可见消息窗口大小；省略时读取全部消息。 */

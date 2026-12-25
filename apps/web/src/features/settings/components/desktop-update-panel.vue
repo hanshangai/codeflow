@@ -58,6 +58,8 @@ const technicalRows = computed(() => [
 const preparedTargetText = computed(() => {
   const value = details.value;
   if (!value) return "";
+  if (value.combined) return ["prepared", "opened"].includes(value.combined.result)
+    ? `版本 ${formatDesktopVersion(value.combined.shellVersion, value.combined.resource.version)}` : "";
   const bundle = value.bundle.result === "prepared" ? value.bundle.target : null;
   const shell = value.shell.result === "prepared" ? value.shell.target : null;
   return bundle || shell ? `版本 ${formatDesktopVersion(shell?.version ?? value.current.shellVersion, bundle?.version ?? value.current.bundle?.version ?? null)}` : "";
@@ -195,14 +197,19 @@ async function retry(): Promise<void> {
   }
 }
 
-/** 用户确认后请求宿主重启；失败保留待更新事实，并允许处理原因后重试。 */
+/** 用户确认后请求宿主重启；联合更新失败时重新读取可安装状态。 */
 async function restart(): Promise<void> {
   if (disposed || restartDisabled.value) return;
   const owner = activation;
   restarting.value = true;
   actionError.value = null;
   try { await restartDesktopForUpdate(); }
-  catch (error) { if (isCurrent(owner)) actionError.value = failureMessage(error, "restart"); }
+  catch (error) {
+    if (isCurrent(owner)) {
+      actionError.value = failureMessage(error, "restart");
+      if (details.value?.combined) await loadDetails(true);
+    }
+  }
   finally { restarting.value = false; }
 }
 

@@ -984,7 +984,9 @@ async function handleApiRequestInternal(ctx: ApiHandlerContext, req: ApiRequestM
     if (req.method === "threads.prefs") return await database(() => handleThreadsPrefs(ctx, req));
     if (req.method === "threads.draft.get") return await database(() => handleThreadsDraftGet(ctx, req));
     if (req.method === "threads.draft.save") return await database(() => handleThreadsDraftSave(ctx, req));
-    if (req.method === "threads.draft.clear") return await database(() => handleThreadsDraftClear(ctx, req));
+    if (req.method === "threads.draft.clear" || req.method === "threads.draft.clearSubmitted") {
+      return await database(() => handleThreadsDraftClear(ctx, req));
+    }
     if (req.method === "threads.inputActions.list") return await onThreadsInputActionsList(ctx, req);
     if (req.method === "threads.queue.append") return await onThreadQueueAppend(ctx, req);
     if (req.method === "threads.queue.list") return await onThreadQueueList(ctx, req);

@@ -511,6 +511,7 @@ export function resolveDesktopApiRequest(input: { method: string; path: string; 
     "/api/fs/extractAttachment": "fs.extractAttachment",
     "/api/git/status": "git.status", "/api/git/diff": "git.diff", "/api/git/diffFiles": "git.diffFiles",
     "/api/threads/draft/get": "threads.draft.get", "/api/threads/draft/save": "threads.draft.save", "/api/threads/draft/clear": "threads.draft.clear",
+    "/api/threads/draft/clear-submitted": "threads.draft.clearSubmitted",
     "/api/threads/queue/append": "threads.queue.append", "/api/threads/queue/list": "threads.queue.list",
     "/api/threads/queue/move": "threads.queue.move", "/api/threads/queue/remove": "threads.queue.remove",
     "/api/threads/queue/clear": "threads.queue.clear", "/api/threads/queue/resume": "threads.queue.resume", "/api/threads/queue/pause": "threads.queue.pause",

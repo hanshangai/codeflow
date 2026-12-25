@@ -222,6 +222,7 @@ export type DesktopApiMethod =
   | "threads.draft.get"
   | "threads.draft.save"
   | "threads.draft.clear"
+  | "threads.draft.clearSubmitted"
   | "threads.queue.append"
   | "threads.queue.list"
   | "threads.queue.move"

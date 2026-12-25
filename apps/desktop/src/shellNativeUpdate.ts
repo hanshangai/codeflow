@@ -80,8 +80,8 @@ export async function runNativeShellUpdate(input: ShellUpdateOperationInput, bou
     if (discovery.ok !== true || typeof discovery.available !== 'boolean' || discovery.deviceId !== input.identity.deviceId || discovery.requestId !== requestId) fail('RESPONSE_INVALID');
     if (!discovery.available) { observe('prepare', 'none'); return { status: 'no-update', requestId }; }
     manifest = verifyShellReleaseSignature(discovery.manifest, input.trustedKeys);
-    assertCurrentManifest(manifest);
-    if (compareNumericVersion(numericVersion(manifest.version), version) <= 0) { observe('prepare', 'same'); return { status: 'no-update', requestId }; }
+    assertCurrentNativeShellManifest(manifest);
+    if (compareShellUpdateVersions(manifest.version, version) <= 0) { observe('prepare', 'same'); return { status: 'no-update', requestId }; }
     if (manifest.shellId === launch.state.activeShellId) fail('VERSION_ID_CONFLICT');
     let directory = input.dataDir;
     for (const segment of ['.staging', 'shell-update-artifacts']) {
@@ -103,7 +103,7 @@ export async function runNativeShellUpdate(input: ShellUpdateOperationInput, bou
     await checked((boundary.test ?? testShellProcess)({ executablePath: path.join(candidateDirectory, 'CodeFlowAI.exe'),
       temporaryParentDir: facts.temporaryParentDir, signal: input.signal, timeoutMs: input.timeoutMs }));
     observe('handoff', 'prepared');
-    assertCurrentManifest(manifest);
+    assertCurrentNativeShellManifest(manifest);
     const accepted = await input.hooks.prepare();
     if (accepted === true) resumeNeeded = true;
     input.signal.throwIfAborted();
@@ -121,7 +121,7 @@ export async function runNativeShellUpdate(input: ShellUpdateOperationInput, bou
     if (authorization.ok !== true || authorization.authorized !== true || authorization.deviceId !== input.identity.deviceId || authorization.requestId !== requestId
       || authorization.shellId !== manifest.shellId || authorization.installerSha256 !== manifest.installerSha256
       || authorization.manifestSha256 !== crypto.createHash('sha256').update(JSON.stringify(manifest)).digest('hex')) fail('AUTHORIZATION_REJECTED');
-    assertCurrentManifest(manifest);
+    assertCurrentNativeShellManifest(manifest);
     const confirmed = await checked(readShellLaunchState(facts.installationDir));
     if (serializeShellLaunchState(confirmed.state) !== serializeShellLaunchState(launch.state)) fail('LAUNCH_STATE_CHANGED');
     drainStarted = true;
@@ -131,7 +131,7 @@ export async function runNativeShellUpdate(input: ShellUpdateOperationInput, bou
     if (client && remaining.some(item => item.pid === client.pid)) fail('CLIENT_STILL_RUNNING');
     const current = await checked(readShellLaunchState(facts.installationDir));
     if (serializeShellLaunchState(current.state) !== serializeShellLaunchState(launch.state)) fail('LAUNCH_STATE_CHANGED');
-    assertCurrentManifest(manifest);
+    assertCurrentNativeShellManifest(manifest);
     executor = await (boundary.switch ?? startAfterExitShellSwitch)({ executablePath: facts.main.executable, installationDir: facts.installationDir,
       previous: launch.state.activeShellId, target: manifest.shellId, pid: facts.main.pid, requestId,
       userDataDir: facts.userDataDir, sessionDataDir: facts.sessionDataDir });
@@ -165,8 +165,13 @@ function numericVersion(value: unknown): string {
   return value.split('.').length === 2 ? `${value}.0` : value;
 }
 
-/** 可信清单仍须符合当前时间和本机 Windows 平台，过期不能授予切换资格。 */
-function assertCurrentManifest(manifest: ShellReleaseManifest): void {
+/** 联合更新和独立壳更新共用数字版本比较，两段版本补零。 */
+export function compareShellUpdateVersions(candidate: string, current: string): number {
+  return compareNumericVersion(numericVersion(candidate), numericVersion(current));
+}
+
+/** 已验签清单须符合当前时间和本机 Windows 平台，过期不能授予切换资格。 */
+export function assertCurrentNativeShellManifest(manifest: ShellReleaseManifest): void {
   const now = Date.now();
   if (manifest.platform !== process.platform || manifest.arch !== process.arch || Date.parse(manifest.createdAt) > now || now >= Date.parse(manifest.expiresAt)) fail('MANIFEST_INVALID');
 }

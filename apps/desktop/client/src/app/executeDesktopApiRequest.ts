@@ -102,6 +102,7 @@ const ALLOWED_FIELDS = {
   "threads.draft.get": ["workspaceId", "threadId"],
   "threads.draft.save": ["workspaceId", "threadId", "draft", "updatedByWebSessionId"],
   "threads.draft.clear": ["workspaceId", "threadId"],
+  "threads.draft.clearSubmitted": ["workspaceId", "threadId", "expectedRevision"],
   "threads.queue.append": ["workspaceId", "threadId", "text", "inputKind", "skillMentions", "images", "files", "pathReferences", "sendOptions", "clientItemId", "originWebSessionId"],
   "threads.queue.list": ["workspaceId", "threadId"],
   "threads.queue.move": ["workspaceId", "threadId", "queueItemId", "direction"],

@@ -126,7 +126,7 @@ test("interrupted queue yields to new user input while other pauses keep enqueue
 
 test("composer passes thread subtype into the enqueue decision", () => {
   assert.match(composerSource, /threadSubtype: thread\.value\?\.threadSubtype \?\? null,/u);
-  assert.match(composerSource, /if \(sendShouldEnqueue\) \{\s*\/\/[^\n]*\s*await threadQueueStore\.append\(/u);
+  assert.match(composerSource, /if \(!recoveryHandled && sendShouldEnqueue\) \{\s*(?:\/\/[^\n]*\s*)?await threadQueueStore\.append\(/u);
 });
 
 test("node thread keeps queue transport internal and labels the action as send", () => {

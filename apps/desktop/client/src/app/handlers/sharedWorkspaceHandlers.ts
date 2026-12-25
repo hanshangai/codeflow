@@ -354,6 +354,8 @@ async function executeSharedWorkspaceOperation(
       return await invokeApi(ctx, "threads.draft.save", { ...payload, workspaceId });
     case "context.thread.draft.clear":
       return await invokeApi(ctx, "threads.draft.clear", { ...payload, workspaceId });
+    case "context.thread.draft.clear_submitted":
+      return await invokeApi(ctx, "threads.draft.clearSubmitted", { ...payload, workspaceId });
     case "context.thread.rollback.preview":
       return await invokeApi(ctx, "threads.rollback.preview", { ...payload, workspaceId });
     case "context.thread.rollback":
@@ -1376,6 +1378,7 @@ const WRITE_THREAD_OPERATION_KEYS = new Set<SharedWorkspaceOperationKey>([
   "context.thread.update_prefs",
   "context.thread.draft.save",
   "context.thread.draft.clear",
+  "context.thread.draft.clear_submitted",
   "context.thread.rollback",
   "context.thread.delete",
   "context.thread.clear",

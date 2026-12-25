@@ -28,6 +28,7 @@ import { deliverDesktopCrashReports } from "./crashReportDelivery.js";
 import { downloadReleaseBundle, verifyDownloadManifest, type DownloadOptions } from "./releaseBundleDownload.js";
 import { createUpdateNetworkRetry, type UpdateNetworkRetry } from "./updateNetworkRetry.js";
 import { runShellUpdateOperation, type ShellUpdateHostFacts, type ShellUpdateOperationBoundary, type ShellUpdateHelperOwner } from "./shellUpdateOperation.js";
+import { assertCurrentNativeShellManifest, compareShellUpdateVersions } from "./shellNativeUpdate.js";
 import type { ShellDiscovery } from "./shellUpdateNetwork.js";
 import { retireShellUpdateAttempt } from "./shellHandoff.js";
 import { createShellUpdateAttemptStore, isShellUpdateHandoffAttempt } from "./shellUpdateAttempt.js";
@@ -780,6 +781,16 @@ export function createDesktopApplication(input: {
     try {
       discovered = await discoverUpdatesInternal({ requestId, signal });
       if (discovered.shellError) throw discovered.shellError;
+      // 正式 Windows 壳只为确有更新的已验签目标查询本机目录和进程身份。
+      if (nativeUpdate && "readFacts" in config && discovered.shell.available && input.shellVersion) {
+        signal.throwIfAborted();
+        const manifest = verifyShellReleaseSignature(discovered.shell.manifest, input.trustedReleaseKeys ?? {});
+        assertCurrentNativeShellManifest(manifest);
+        if (compareShellUpdateVersions(manifest.version, input.shellVersion) <= 0) {
+          shellDetails = { requestId, target: { shellId: manifest.shellId, version: manifest.version }, phase: "prepare", result: "same", failure: null };
+          return;
+        }
+      }
     } catch (cause) {
       throw Object.assign(new Error("DESKTOP_SHELL_OPERATION_FAILED", { cause }), { code: "DESKTOP_SHELL_OPERATION_FAILED",
         requestId, updateRequestId: requestId, deviceId: identity!.deviceId, shellId: null, failurePhase: "prepare",
@@ -1154,7 +1165,7 @@ export function createDesktopApplication(input: {
     const joint = discovery.combined;
     const resource = discovery.resource;
     if (!joint || !resource || !input.shellVersion || !currentBundleVersion
-      || compareNumericVersion(joint.shellVersion, input.shellVersion) <= 0
+      || compareShellUpdateVersions(joint.shellVersion, input.shellVersion) <= 0
       || compareResourceVersions(resource.manifest.version, currentBundleVersion.version, requestId) <= 0) {
       combinedDetails = undefined;
       return false;
@@ -1177,6 +1188,11 @@ export function createDesktopApplication(input: {
       const file = await prepareCombinedInstaller({ installer, dataDir: input.dataDir, signal,
         request: () => transport!.request({ method: "GET", path: "/api/software/desktop/update-installer",
           requestId, signal, ifMatch: `"${installer.sha256}"`, streamResponse: true }),
+        /** 已确认坏包仅重下本次可信目标，先关联原校验错误和设备。 */
+        onInvalidCache(error) {
+          if (!input.host.onUpdateRetry) throw new Error("DESKTOP_UPDATE_RETRY_REPORTER_UNAVAILABLE");
+          input.host.onUpdateRetry({ requestId, deviceId: identity!.deviceId, retry: 1, delayMs: 0, error });
+        },
         onProgress: (received, total) => input.host.onUpdateProgress?.({ received, total }) });
       combinedPackage = { installer, file };
       combinedDetails.result = "prepared";
@@ -1884,8 +1900,12 @@ export function createDesktopApplication(input: {
     getUpdateDiagnostics,
     getUpdateState,
     getUpdateDetails,
-    /** 页面启动补查待展示提醒；无提醒返回 null。 */
-    getUpdateNotice(): Promise<DesktopUpdateNotice | null> { return updateNotice.peek(); },
+    /** 页面补查联合更新提醒时，以宿主仍可打开的安装包为准。 */
+    async getUpdateNotice(): Promise<DesktopUpdateNotice | null> {
+      const notice = await updateNotice.peek();
+      if (notice?.combinedInstaller && (combinedDetails?.result !== "prepared" || combinedDetails.resource.releaseId !== notice.releaseId)) return null;
+      return notice;
+    },
     /** 关闭提醒；动作由桥接层固定白名单校验。 */
     dismissUpdateNotice(action: DesktopUpdateNoticeDismissAction): Promise<void> { return updateNotice.dismiss(action); },
     /** 本地启动成功后立即开启一次后台轮次；离线配置不启动调度。 */
@@ -1916,11 +1936,23 @@ export function createDesktopApplication(input: {
         let installerOpened = false;
         operation = "updating";
         try {
-          /** 发布资格复核与本地包校验互不依赖，失败都不会进入会话停机。 */
-          const [discovery] = await Promise.all([
+          // 发布资格与本地文件并行复核，收齐两侧结果后才允许停机。
+          const [discoveryCheck, fileCheck] = await Promise.allSettled([
             discoverUpdatesInternal({ requestId }),
             verifyCombinedInstallerFile(prepared.file, prepared.installer),
           ]);
+          if (fileCheck.status === "rejected") {
+            combinedDetails.result = "waiting";
+            combinedPackage = undefined;
+            const fileCode = safeUpgradeErrorCode(fileCheck.reason);
+            const code = fileCode === "ENOENT" ? "DESKTOP_INSTALLER_VERIFY_FAILED" : fileCode;
+            const cause = discoveryCheck.status === "rejected"
+              ? new AggregateError([fileCheck.reason, discoveryCheck.reason], "DESKTOP_COMBINED_INSTALLER_RECHECK_FAILED", { cause: fileCheck.reason })
+              : fileCheck.reason;
+            throw Object.assign(new Error(code, { cause }), { code });
+          }
+          if (discoveryCheck.status === "rejected") throw discoveryCheck.reason;
+          const discovery = discoveryCheck.value;
           const current = discovery.combined?.installer;
           if (!current || Object.keys(prepared.installer).some(key =>
             current[key as keyof CombinedDesktopInstaller] !== prepared.installer[key as keyof CombinedDesktopInstaller])) {

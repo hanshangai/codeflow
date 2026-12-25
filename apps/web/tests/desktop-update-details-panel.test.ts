@@ -36,14 +36,15 @@ function fixture(t: test.TestContext, supported = true) {
   const script = compileScript(parse(readFileSync(panelPath, "utf8")).descriptor, { id: "update-details-test" }).content;
   const compiled = ts.transpileModule(script, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
-  const states: Pending[] = [], reads: Pending[] = [], checks: Pending[] = [], unmount: Array<() => void> = [];
+  const states: Pending[] = [], reads: Pending[] = [], checks: Pending[] = [], restarts: Pending[] = [], unmount: Array<() => void> = [];
   /** 延迟结算真实固定桥请求，观察重复动作与迟到响应。 */
   const pending = (items: Pending[]) => (...args: unknown[]) => {
     assert.deepEqual(args, []);
     return new Promise((resolve, reject) => items.push({ resolve, reject }));
   };
   const bridge = { getState: async () => ({}), request: async () => { throw new Error("unexpected request"); },
-    getUpdateState: pending(states), checkForUpdates: pending(checks), ...(supported ? { getUpdateDetails: pending(reads) } : {}) };
+    getUpdateState: pending(states), checkForUpdates: pending(checks), restartForUpdate: pending(restarts), reportUpdateError: async () => {},
+    ...(supported ? { getUpdateDetails: pending(reads) } : {}) };
   Object.defineProperty(globalThis, "window", { configurable: true, value: { codeflowDesktop: bridge } });
   t.mock.method(globalThis, "fetch", async () => { throw new Error("unexpected fetch"); });
   const module = { exports: {} as { default: { setup: (props: object, context: object) => Record<string, any> } } };
@@ -63,16 +64,35 @@ function fixture(t: test.TestContext, supported = true) {
   t.after(async () => {
     unmount.forEach(callback => callback()); scope.stop();
     states.forEach(item => item.resolve(state())); reads.forEach(item => item.resolve(details())); checks.forEach(item => item.resolve(undefined));
+    restarts.forEach(item => item.resolve(undefined));
     await settle();
     if (previous) Object.defineProperty(globalThis, "window", previous); else Reflect.deleteProperty(globalThis, "window");
   });
-  return { panel, props, states, reads, checks, unmount };
+  return { panel, props, states, reads, checks, restarts, unmount };
 }
 
 /** 激活后分别交付两种真实service快照。 */
 async function ready(f: ReturnType<typeof fixture>) {
   f.props.active = true; await settle(); f.states[0].resolve(state()); f.reads[0]?.resolve(details()); await settle();
 }
+
+test("联合安装包准备后可在设置中安装，复核失败时刷新并禁用旧操作", async t => {
+  const f = fixture(t);
+  await ready(f);
+  const resource = { releaseId: "release-2", version: "2.0.0", webVersion: "2.0.0", clientVersion: "2.0.0" };
+  const prepared: DesktopUpdateDetails = { ...details(), combined: { result: "prepared", resource, shellVersion: "1.1" } };
+  f.panel.details.value = prepared;
+  assert.equal(f.panel.restartDisabled.value, false);
+
+  const restart = f.panel.restart();
+  f.restarts[0]!.reject(new Error("DESKTOP_INSTALLER_VERIFY_FAILED"));
+  await settle();
+  assert.equal(f.reads.length, 2);
+  f.reads[1]!.resolve({ ...prepared, combined: { ...prepared.combined, result: "waiting" } });
+  await restart;
+  assert.equal(f.panel.restartDisabled.value, true);
+  assert.match(f.panel.actionError.value, /安装包校验失败/u);
+});
 
 test("详情只在激活读取，未知Web版本和两个通道结果不被空闲快照替代", async t => {
   const f = fixture(t); await settle(); assert.equal(f.reads.length, 0);

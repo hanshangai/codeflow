@@ -125,7 +125,7 @@ test("native shell executor failure restarts only its original Client", async ()
   };
   const context = {
     input: { shellUpdate: { facts: {}, boundary: {} }, dataDir: "data", initialReleaseDir: "installation/schema88", host: {} },
-    runtime, identity: { deviceId: "device" }, initialExpectation: { dbSchemaVersion: 88 }, startupHeldId: undefined,
+    runtime, performance, identity: { deviceId: "device" }, initialExpectation: { dbSchemaVersion: 88 }, startupHeldId: undefined,
     shellDrainedRuntime: undefined, shellDetails: {}, shellOwner: undefined, switchCommitted: false,
     cancelClientRecovery() {},
     async stopSessionsForUpdate() {},
@@ -1633,7 +1633,7 @@ async function shellApplicationFixture(t: test.TestContext, hotUpdate = false, r
     ...(heldId ? { startup: { continuationId: heldId, admission: "paused" as const } } : {}) });
   const store = createShellUpdateAttemptStore(f.dataDir), identity = await loadOrCreateDeviceIdentity(f.dataDir), errors: unknown[] = [], serverErrors: unknown[] = [];
   const control = { available: true, hotAvailable: hotUpdate, resourceAuthorized: true, busy: false, fail: "", spawned: false, closed: false, drained: false, failHot: false, quitFail: false,
-    shellChannelFailed: false, resourceChannelFailed: false, shellManifestInvalid: false, resourceSignatureInvalid: false,
+    shellChannelFailed: false, resourceChannelFailed: false, shellManifestInvalid: false, shellSignatureInvalid: false, resourceSignatureInvalid: false,
     installerAvailable: false, jointTarget: true, installerOpenFails: false,
     holdHealth: undefined as (() => Promise<void>) | undefined, holdDrain: undefined as (() => Promise<void>) | undefined };
   let hotManifest = manifest, archive: Buffer = Buffer.alloc(0);
@@ -1672,7 +1672,8 @@ async function shellApplicationFixture(t: test.TestContext, hotUpdate = false, r
         resource: control.resourceChannelFailed ? { available: false, error: { code: 'DESKTOP_UPDATE_UNAVAILABLE', requestId: meta.requestId } }
           : control.hotAvailable ? { available: true, manifest: control.resourceSignatureInvalid ? { ...hotManifest, signature: Buffer.alloc(64).toString("base64") } : hotManifest } : { available: false },
         shell: control.shellChannelFailed ? { available: false, error: { code: 'DESKTOP_SHELL_ARTIFACT_EXPIRED', requestId: meta.requestId } }
-          : control.available ? { available: true, manifest: control.shellManifestInvalid ? { ...shellManifest, schemaVersion: 99 } : shellManifest } : { available: false } }
+          : control.available ? { available: true, manifest: control.shellManifestInvalid ? { ...shellManifest, schemaVersion: 99 }
+            : control.shellSignatureInvalid ? { ...shellManifest, signature: Buffer.alloc(64).toString("base64") } : shellManifest } : { available: false } }
       : { ok: true, available: control.hotAvailable, ...(control.hotAvailable ? { manifest: hotManifest } : {}), deviceId: identity.deviceId, requestId: meta.requestId }));
   })().catch(error => { serverErrors.push(error); response.writeHead(500); response.end("{}"); }); });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -1748,14 +1749,62 @@ async function shellApplicationFixture(t: test.TestContext, hotUpdate = false, r
   return { ...f, get app() { return app; }, control, errors, store, manifest, boundary, requestPaths,
     /** 替换启动后的Client实例，模拟资源切换后的真实PID生命周期。 */
     setClient(value: typeof client) { client = value; },
-    /** 使用同一磁盘尝试重建 owner，模拟下一次正常启动。 */
-    async restart(native = false) {
+    /** 重启时可指定运行版本，模拟正式 Windows 壳延迟查询进程身份。 */
+    async restart(native = false, runningShellVersion?: string) {
       await app.exit();
       control.drained = false;
-      app = createDesktopApplication(native ? { ...options, shellUpdate: { facts: { installationDir, userDataDir, sessionDataDir, main } } } : options);
+      const facts = { installationDir, userDataDir, sessionDataDir, main };
+      const shellUpdate = runningShellVersion === undefined ? (native ? { facts } : options.shellUpdate)
+        : process.platform === "win32" ? {
+          async readFacts() { f.actions.push("shell-read-facts"); throw new Error("PROCESS_SNAPSHOT_FAILED"); },
+        } : undefined;
+      app = createDesktopApplication({ ...options, shellVersion: runningShellVersion ?? options.shellVersion, shellUpdate });
       await app.start();
     } };
 }
+
+test("shell upgrade regression: a verified current shell leaves a resource update prepared without querying Windows processes", { skip: process.platform !== "win32" }, async t => {
+  const f = await shellApplicationFixture(t, true);
+  await f.restart(true, "1.1.0");
+  await f.app.checkForUpdates();
+  const details = await f.app.getUpdateDetails();
+  assert.equal(details.shell.result, "same");
+  assert.equal(details.bundle.result, "prepared");
+  assert.equal(f.actions.includes("shell-read-facts"), false);
+  assert.equal(f.errors.length, 0);
+  await f.app.exit();
+});
+
+test("shell upgrade regression: a numerically equivalent shell version leaves a newer resource on the resource-only path", async t => {
+  const f = await shellApplicationFixture(t, true, "2.0.0", undefined, true);
+  await f.restart(true, "1.01");
+  f.control.available = process.platform === "win32";
+  f.control.installerAvailable = true;
+  await f.app.checkForUpdates();
+  assert.equal((await f.app.getUpdateDetails()).bundle.result, "prepared");
+  assert.equal(f.requestPaths.some(route => route.endsWith("/update-installer")), false);
+  assert.equal(f.actions.includes("shell-read-facts"), false);
+  await f.app.exit();
+});
+
+test("shell upgrade regression: a newer shell still requires Windows process identity before preparation", { skip: process.platform !== "win32" }, async t => {
+  const f = await shellApplicationFixture(t);
+  await f.restart(true, "1.0");
+  await assert.rejects(f.app.checkForUpdates(), error => error instanceof Error && error.cause instanceof Error
+    && error.cause.message === "PROCESS_SNAPSHOT_FAILED");
+  assert.equal(f.actions.includes("shell-read-facts"), true);
+  await f.app.exit();
+});
+
+test("shell upgrade regression: a current shell version with an invalid signature still fails discovery", { skip: process.platform !== "win32" }, async t => {
+  const f = await shellApplicationFixture(t);
+  await f.restart(true, "1.1");
+  f.control.shellSignatureInvalid = true;
+  await assert.rejects(f.app.checkForUpdates(), error => error instanceof Error && error.cause instanceof Error
+    && "code" in error.cause && error.cause.code === "DESKTOP_SHELL_RELEASE_SIGNATURE_INVALID");
+  assert.equal(f.actions.includes("shell-read-facts"), false);
+  await f.app.exit();
+});
 
 test('revoking prepared resources does not skip an independently available shell', async t => {
   const f = await shellApplicationFixture(t, true); f.control.available = false;
@@ -1846,6 +1895,74 @@ test("joint update waits for the exact installer and downloads one package befor
   assert.equal(f.actions.includes("relaunch"), false);
   await assert.rejects(f.app.restartForUpdate(), /DESKTOP_RESTART_UNAVAILABLE/u);
   assert.equal(f.requestPaths.filter(value => value.endsWith("/update-installer")).length, 1);
+});
+
+/** 联合下载用例只有一个候选，通过实际缓存目录取得已下载文件。 */
+async function preparedInstallerFile(dataDir: string): Promise<{ file: string; digest: string }> {
+  const cache = path.join(dataDir, "update-installers");
+  const [digest] = await fs.readdir(cache);
+  assert.ok(digest);
+  return { file: path.join(cache, digest, process.platform === "darwin" ? "CodeFlowAI-Update.dmg" : "CodeFlowAI-Update.exe"), digest };
+}
+
+test("联合安装包缓存损坏时一次检查即可重新下载", async t => {
+  const f = await shellApplicationFixture(t, true, "2.0.0", undefined, true);
+  f.control.installerAvailable = true;
+  const retries: Parameters<NonNullable<DesktopHost["onUpdateRetry"]>>[0][] = [];
+  f.host.onUpdateRetry = retry => { retries.push(retry); };
+  await f.app.checkForUpdates();
+  const { file, digest } = await preparedInstallerFile(f.dataDir);
+  await fs.truncate(file, 0);
+
+  await f.app.checkForUpdates();
+  assert.equal((await f.app.getUpdateDetails()).combined?.result, "prepared");
+  assert.equal(f.requestPaths.filter(route => route.endsWith("/update-installer")).length, 2);
+  assert.equal(crypto.createHash("sha256").update(await fs.readFile(file)).digest("hex"), digest);
+  assert.equal(retries.length, 1);
+  assert.equal((retries[0]?.error as { code?: string }).code, "DESKTOP_INSTALLER_VERIFY_FAILED");
+  assert.ok(retries[0]?.requestId && retries[0]?.deviceId);
+  assert.equal(f.actions.includes("drain"), false);
+  await f.app.exit();
+});
+
+for (const missing of [false, true]) test(`联合安装包复核失败会撤销待安装状态（文件缺失=${missing}）`, async t => {
+  const f = await shellApplicationFixture(t, true, "2.0.0", undefined, true);
+  f.control.installerAvailable = true;
+  const notified = new Promise<void>(resolve => { f.host.onUpdateNotice = () => resolve(); });
+  f.app.startAutomaticUpdates();
+  await notified;
+  assert.equal((await f.app.getUpdateNotice())?.combinedInstaller, true);
+  const { file } = await preparedInstallerFile(f.dataDir);
+  if (missing) await fs.unlink(file);
+  else await fs.truncate(file, 0);
+
+  await assert.rejects(f.app.restartForUpdate(), { code: "DESKTOP_INSTALLER_VERIFY_FAILED" });
+  assert.equal((await f.app.getUpdateDetails()).combined?.result, "waiting");
+  assert.equal(await f.app.getUpdateNotice(), null);
+  assert.equal(f.actions.includes("runtime.update.prepare"), false);
+  assert.equal(f.actions.includes("open-combined"), false);
+  await assert.rejects(f.app.restartForUpdate(), /DESKTOP_UPDATE_NOT_PREPARED/u);
+
+  await f.app.checkForUpdates();
+  assert.equal((await f.app.getUpdateDetails()).combined?.result, "prepared");
+  assert.equal(f.requestPaths.filter(route => route.endsWith("/update-installer")).length, 2);
+  await f.app.exit();
+});
+
+test("联合安装包复核失败时同时保留发布查询错误", async t => {
+  const f = await shellApplicationFixture(t, true, "2.0.0", undefined, true);
+  f.control.installerAvailable = true;
+  await f.app.checkForUpdates();
+  await fs.truncate((await preparedInstallerFile(f.dataDir)).file, 0);
+  f.control.failHot = true;
+
+  await assert.rejects(f.app.restartForUpdate(), error => {
+    assert.ok(error instanceof Error && error.cause instanceof Error && error.cause.cause instanceof AggregateError);
+    assert.deepEqual(error.cause.cause.errors.map(cause => cause.code), ["DESKTOP_INSTALLER_VERIFY_FAILED", "DESKTOP_UPDATE_HTTP_FAILED"]);
+    return true;
+  });
+  assert.equal(f.actions.includes("open-combined"), false);
+  await f.app.exit();
 });
 
 test("联合升级排空失败时不打开安装器、不退出、不重新启动 Client", async t => {

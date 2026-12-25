@@ -10,12 +10,13 @@ import { useChatStore } from "../src/store/chat.ts";
 import { useConfigStore } from "../src/store/config.ts";
 import { useThreadQueueStore } from "../src/store/threadQueue.ts";
 import { isDesktopWorkspace } from "../src/services/desktop.ts";
-import type { ApiRequestContext } from "../src/api/request.ts";
+import { isApiResultError, type ApiRequestContext } from "../src/api/request.ts";
 import { shouldAllowComposerSend } from "../src/features/composer/send-guard.ts";
 
 const workspaceId = "desktop:project" as WorkspaceId;
 const threadId = "desktop-chat" as ThreadId;
 const ctx: ApiRequestContext = { serverWsOrigin: "ws://unused", sessionToken: null, webSessionId: null, desktopClientId: "desktop" };
+const draftRevision = "a".repeat(64);
 const status: EngineStatus = {
   engineType: "codex", installed: true, version: "test", binPath: "codex", error: null,
   features: { streaming: true, reasoning: true, toolUse: true, imageInput: true, sessionContinuation: true },
@@ -25,7 +26,7 @@ const status: EngineStatus = {
 };
 
 /** 只替换 preload/网络边界，保留真实 Pinia、API 路由与冻结上下文。 */
-function fixture(t: test.TestContext, options: { status?: EngineStatus; reject?: DesktopApiRequest["method"] } = {}) {
+function fixture(t: test.TestContext, options: { status?: EngineStatus; reject?: DesktopApiRequest["method"]; legacyDraftCleanup?: boolean } = {}) {
   const original = Object.getOwnPropertyDescriptor(globalThis, "window");
   const requests: DesktopApiRequest[] = [];
   let draft: ThreadDraftPayload | null = null;
@@ -43,9 +44,15 @@ function fixture(t: test.TestContext, options: { status?: EngineStatus; reject?:
         case "threads.create": body = { ok: true, threadId }; break;
         case "threads.list": body = { ok: true, threads: [{ id: threadId, title: "本机会话", engine: "codex", threadType: "chat", threadSubtype: null, createdAt: 1, updatedAt: 1 }], nextCursor: null }; break;
         case "threads.updatePrefs": body = { ok: true }; break;
-        case "threads.draft.save": draft = request.body?.draft as ThreadDraftPayload; body = { ok: true, version: 1, updatedAt: 1, updatedByWebSessionId: null }; break;
-        case "threads.draft.get": body = { ok: true, draft: draft && { ...draft, version: 1, updatedAt: 1, updatedByWebSessionId: null } }; break;
+        case "threads.draft.save": draft = request.body?.draft as ThreadDraftPayload; body = { ok: true, revision: draftRevision, version: 1, updatedAt: 1, updatedByWebSessionId: null }; break;
+        case "threads.draft.get": body = { ok: true, draft: draft && { ...draft, revision: draftRevision, version: 1, updatedAt: 1, updatedByWebSessionId: null } }; break;
         case "threads.draft.clear": draft = null; body = { ok: true }; break;
+        case "threads.draft.clearSubmitted":
+          if (options.legacyDraftCleanup) return { status: 404, body: { ok: false, message: "未知桌面请求方法" } };
+          if (request.body?.expectedRevision !== draftRevision) { body = { ok: true, outcome: "changed" }; break; }
+          draft = null;
+          body = { ok: true, outcome: "cleared" };
+          break;
         default: throw new Error(`unexpected desktop method ${request.method}`);
       }
       return { status: 200, body };
@@ -142,6 +149,32 @@ test("本机草稿和模型偏好串行保存保留 Client 身份，成功后可
   assert.ok(h.requests.some(request => request.method === "threads.updatePrefs"));
   assert.ok(h.requests.some(request => request.method === "threads.draft.clear"));
   assert.equal(h.config.connected, false);
+});
+
+test("本机发送后的条件清理使用待保存草稿的版本回执", async t => {
+  const h = fixture(t);
+  const draft: ThreadDraftPayload = { text: "刚发送的本机草稿", images: [], files: [] };
+  const saving = h.chat.saveThreadDraft(ctx, workspaceId, threadId, draft);
+  const submittedRevision = await h.chat.captureSubmittedDraftRevision(workspaceId, threadId, draft, null);
+  assert.equal(submittedRevision, draftRevision);
+  await saving;
+  assert.equal(await h.chat.captureSubmittedDraftRevision(workspaceId, threadId, draft, null), draftRevision);
+  await h.chat.getThreadDraft(ctx, workspaceId, threadId, { force: true });
+  assert.equal(await h.chat.captureSubmittedDraftRevision(workspaceId, threadId, draft, null), null);
+  assert.equal(await h.chat.clearThreadDraft(ctx, workspaceId, threadId, { submittedRevision }), "cleared");
+  assert.equal(h.requests.at(-1)?.method, "threads.draft.clearSubmitted");
+  assert.equal(h.requests.at(-1)?.body?.expectedRevision, draftRevision);
+  assert.equal(await h.chat.getThreadDraft(ctx, workspaceId, threadId, { force: true }), null);
+});
+
+test("旧版本机桥接拒绝条件清理时不回退到无条件删除", async t => {
+  const h = fixture(t, { legacyDraftCleanup: true });
+  const draft: ThreadDraftPayload = { text: "保留的草稿", images: [], files: [] };
+  await h.chat.saveThreadDraft(ctx, workspaceId, threadId, draft);
+  await assert.rejects(h.chat.clearThreadDraft(ctx, workspaceId, threadId, { submittedRevision: null }),
+    error => isApiResultError(error) && error.code === "CLIENT_UPGRADE_REQUIRED");
+  assert.equal((await h.chat.getThreadDraft(ctx, workspaceId, threadId, { force: true }))?.text, draft.text);
+  assert.equal(h.requests.some(request => request.method === "threads.draft.clear"), false);
 });
 
 /** 执行源码计算值，验证真实本机范围、目录状态和输入边界。 */

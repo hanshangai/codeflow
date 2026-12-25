@@ -116,6 +116,16 @@ test("安装器等待期间到达的新版本提醒不会被旧请求失败覆�
   assert.equal(f.active.value?.releaseId, "release-2");
 });
 
+for (const code of ["DESKTOP_INSTALLER_VERIFY_FAILED", "DESKTOP_COMBINED_INSTALLER_CHANGED"]) test(`联合安装包失效后收起旧提醒：${code}`, async t => {
+  const error = new Error(`Error invoking remote method 'desktop:restartForUpdate': Error: ${code}`);
+  const f = fixture(t, error);
+  t.mock.method(console, "error", () => {});
+  f.bindings.applyNotice({ ...notice, combinedInstaller: true });
+  await f.bindings.updateNow();
+  assert.equal(f.bindings.open.value, false);
+  assert.deepEqual(f.toastErrors, [shared.describeUserFacingError({ code })]);
+});
+
 test("提醒展示后稍后关闭按 24 小时节流提交", async t => {
   const f = fixture(t);
   f.bindings.applyNotice(notice);

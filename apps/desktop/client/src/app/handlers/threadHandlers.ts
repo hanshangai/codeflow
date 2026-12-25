@@ -1,5 +1,6 @@
 import {
   getThreadEntryVisibility,
+  isThreadDraftRevision,
   matchesThreadListScope,
   createWorkspacePathReference,
   normalizeThreadListSort,
@@ -828,6 +829,7 @@ export function handleThreadsDraftGet(ctx: ApiHandlerContext, req: ApiRequestMes
   });
 }
 
+/** 保存草稿并返回与持久化内容绑定的清理标识。 */
 export function handleThreadsDraftSave(ctx: ApiHandlerContext, req: ApiRequestMessage): void {
   const thread = requireWorkspaceThread(ctx, req);
   if (!thread) return;
@@ -892,16 +894,28 @@ export function handleThreadsDraftSave(ctx: ApiHandlerContext, req: ApiRequestMe
     body: {
       ok: true,
       version: saved.version,
+      revision: saved.revision,
       updatedAt: saved.updatedAt,
       updatedByWebSessionId: saved.updatedByWebSessionId,
     },
   });
 }
 
+/** 区分手动清理和发送后的条件清理，条件缺失时显式失败。 */
 export function handleThreadsDraftClear(ctx: ApiHandlerContext, req: ApiRequestMessage): void {
   const thread = requireWorkspaceThread(ctx, req);
   if (!thread) return;
 
+  if (req.method === "threads.draft.clearSubmitted") {
+    const expectedRevision: unknown = (req.body as { expectedRevision?: unknown } | undefined)?.expectedRevision;
+    if (expectedRevision !== null && !isThreadDraftRevision(expectedRevision)) {
+      ctx.send({ t: "api.res", id: req.id, status: 400, body: { ok: false, code: "BAD_REQUEST", message: "草稿清理标识无效" } });
+      return;
+    }
+    const outcome = ctx.db.threadDrafts.clearSubmitted(thread.id, expectedRevision);
+    ctx.send({ t: "api.res", id: req.id, status: 200, body: { ok: true, outcome } });
+    return;
+  }
   ctx.db.threadDrafts.clear(thread.id);
   ctx.send({ t: "api.res", id: req.id, status: 200, body: { ok: true } });
 }

@@ -49,6 +49,7 @@ test("shared workspace operation policy covers the DGN operation keys", () => {
     "context.thread.draft.get",
     "context.thread.draft.save",
     "context.thread.draft.clear",
+    "context.thread.draft.clear_submitted",
     "context.thread.rollback.preview",
     "context.thread.rollback",
     "context.thread.delete",

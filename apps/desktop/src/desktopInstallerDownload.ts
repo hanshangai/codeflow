@@ -96,9 +96,10 @@ export async function verifyCombinedInstallerFile(file: string, installer: Combi
   rememberVerifiedInstaller(file, installer, current);
 }
 
-/** 先写独占临时文件，完成大小与摘要校验后才提供本地安装入口。 */
+/** 有效缓存直接复用；损坏缓存记录后替换，大小与摘要通过才返回安装路径。 */
 export async function prepareCombinedInstaller(input: {
   installer: CombinedDesktopInstaller; dataDir: string; request: () => Promise<Response>;
+  onInvalidCache: (error: unknown) => void;
   signal?: AbortSignal; onProgress?: (received: number, total: number) => void;
 }): Promise<string> {
   const { installer, signal } = input;
@@ -114,15 +115,17 @@ export async function prepareCombinedInstaller(input: {
   try { await fsp.lstat(file); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; exists = false; }
   if (exists) {
-    try { await verifyCombinedInstallerFile(file, installer); }
+    try { await verifyCombinedInstallerFile(file, installer); return file; }
     catch (error) {
       if ((error as { code?: string }).code !== "DESKTOP_INSTALLER_VERIFY_FAILED") throw error;
-      try { await fsp.unlink(file); }
-      catch (cause) { throw new AggregateError([error, cause], "DESKTOP_INSTALLER_CLEANUP_FAILED", { cause: error }); }
-      throw error;
+      signal?.throwIfAborted();
+      try {
+        input.onInvalidCache(error);
+        await fsp.unlink(file);
+      } catch (cause) { throw new AggregateError([error, cause], "DESKTOP_INSTALLER_CACHE_RECOVERY_FAILED", { cause: error }); }
     }
-    return file;
   }
+  signal?.throwIfAborted();
   const temporary = `${file}.${crypto.randomUUID()}.part`;
   try {
     const response = await input.request();

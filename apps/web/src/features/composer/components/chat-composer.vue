@@ -290,7 +290,7 @@ const interrupting = ref(false);
 const settingsOpen = ref(false);
 const imagePreviewSrc = ref("");
 const imagePreviewVisible = ref(false);
-const currentDraftVersion = ref<number | null>(null);
+const currentDraftVersion = ref<{ version: number; revision?: string } | null>(null);
 const draftHydrating = ref(false);
 const draftRemoteMutationDepth = ref(0);
 const workspaceSwitchFlushInProgress = ref(false);
@@ -1182,7 +1182,7 @@ async function persistDraft(
     const isCurrentThread = props.workspaceId === workspaceId && props.threadId === threadId;
     const isCurrentDraftScope = opts?.draftScopeEpoch == null || opts.draftScopeEpoch === draftScopeEpoch;
     if (!isCurrentThread || !isCurrentDraftScope) return;
-    currentDraftVersion.value = saved.version;
+    currentDraftVersion.value = { version: saved.version, revision: saved.revision };
     draftScopeHydrated.value = true;
     if (opts?.draftSeq == null || opts.draftSeq === draftEditSeq) draftDirty = false;
     else {
@@ -1326,7 +1326,7 @@ async function loadThreadDraft(
   try {
     const draft = await chat.getThreadDraft(ctx.value, workspaceId, threadId, { force: opts?.force });
     if (token !== draftLoadToken) return;
-    currentDraftVersion.value = draft?.version ?? null;
+    currentDraftVersion.value = draft ? { version: draft.version, revision: draft.revision } : null;
     draftScopeHydrated.value = true;
     applyDraft(draft);
   } catch (e) {
@@ -1360,7 +1360,7 @@ watch(() => presence.isCurrentWorkspaceClientOnline, (online, wasOnline) => {
 
 /** 将 mutation 期间延迟的草稿版本信号重新加载为当前输入框内容。 */
 function reconcileDraftVersionSignal(nextVersion: number | null): boolean {
-  if (draftScopeHydrated.value && nextVersion === currentDraftVersion.value) return true;
+  if (draftScopeHydrated.value && nextVersion === (currentDraftVersion.value?.version ?? null)) return true;
   if (props.activationManaged) {
     const activation = chat.threadActivationForThread(props.threadId);
     if (activation.threadId !== props.threadId) return false;
@@ -1413,7 +1413,9 @@ watch(
     if (pendingDraft) {
       applyPendingLocalDraft(pendingDraft);
     } else if (Object.prototype.hasOwnProperty.call(chat.threadDraftByThreadId, nextKey)) {
-      applyDraft(chat.threadDraftByThreadId[nextKey] ?? null);
+      const cachedDraft = chat.threadDraftByThreadId[nextKey];
+      currentDraftVersion.value = cachedDraft ? { version: cachedDraft.version, revision: cachedDraft.revision } : null;
+      applyDraft(cachedDraft ?? null);
     } else {
       applyDraft(null);
     }
@@ -2647,51 +2649,38 @@ function onModelDropdownVisibleChange(open: boolean): void {
   if (!open) modelSearchQuery.value = "";
 }
 
-/** 切走后的成功回包只清除仍与已发送内容一致的旧 thread 草稿。 */
+/** 提交成功后，仅清除对应会话中仍与已提交内容一致的草稿。 */
 function clearSubmittedDraftAfterSuccess(input: {
   workspaceId: WorkspaceId;
   threadId: ThreadId;
-  draftScopeEpoch: number;
   workspaceScopeToken: number;
-  draftEditSeq: number;
   draft: ThreadDraftPayload;
+  observedRevision: string | null;
   successLabel: string;
 }): void {
   const workspaceScopeStillCurrent = props.workspaceId === input.workspaceId
     && chat.isThreadDraftWorkspaceScopeCurrent(input.workspaceScopeToken);
-  const sentDraftStillCurrent = workspaceScopeStillCurrent
-    && props.threadId === input.threadId
-    && draftScopeEpoch === input.draftScopeEpoch
-    && draftEditSeq === input.draftEditSeq;
-  const returnedToSubmittedThread = workspaceScopeStillCurrent
-    && props.threadId === input.threadId
-    && draftScopeEpoch !== input.draftScopeEpoch
-    && sameThreadDraftPayloadContent(snapshotDraft(), input.draft);
-  if (!sentDraftStillCurrent && !returnedToSubmittedThread) {
-    const threadKey = String(input.threadId);
-    const pendingDraft = chat.pendingLocalThreadDraftByThreadId[threadKey];
-    const cachedDraft = chat.threadDraftByThreadId[threadKey] ?? null;
-    const retainedDraft = pendingDraft ?? cachedDraft;
-    if (workspaceScopeStillCurrent && props.threadId !== input.threadId && retainedDraft
-      && sameThreadDraftPayloadContent(retainedDraft, input.draft)) {
-      const pendingEpoch = pendingDraft ? chat.pendingLocalThreadDraftEpochByThreadId[threadKey] : undefined;
-      chat.clearPendingLocalThreadDraft(input.threadId, pendingEpoch, {
-        workspaceScopeToken: input.workspaceScopeToken,
-      });
-      chat.setThreadDraft(input.threadId, null);
-      void clearRemoteDraftAfterSubmit(ctx.value, input);
-      return;
-    }
-    message.warning(`${input.successLabel}；执行期间会话已切换，原会话草稿已保留，请返回后确认。`);
+  const isSubmittedThread = workspaceScopeStillCurrent && props.threadId === input.threadId;
+  const threadKey = String(input.threadId);
+  const pendingDraft = chat.pendingLocalThreadDraftByThreadId[threadKey];
+  const retainedDraft = isSubmittedThread ? snapshotDraft() : pendingDraft ?? chat.threadDraftByThreadId[threadKey];
+  if (!workspaceScopeStillCurrent || !retainedDraft || !sameThreadDraftPayloadContent(retainedDraft, input.draft)) {
+    if (!isSubmittedThread) message.warning(`${input.successLabel}；执行期间会话已切换，原会话草稿已保留，请返回后确认。`);
     return;
   }
 
-  cancelDraftSave();
-  chat.clearPendingLocalThreadDraft(input.threadId, undefined, {
+  const expectedRevision = chat.captureSubmittedDraftRevision(input.workspaceId, input.threadId, input.draft, input.observedRevision);
+  const pendingEpoch = pendingDraft ? chat.pendingLocalThreadDraftEpochByThreadId[threadKey] : undefined;
+  if (isSubmittedThread) cancelDraftSave();
+  chat.clearPendingLocalThreadDraft(input.threadId, pendingEpoch, {
     workspaceScopeToken: input.workspaceScopeToken,
   });
-  // 立即清本地远端草稿缓存，避免云端清理未完成时重挂载回填发送前内容。
-  chat.setThreadDraft(input.threadId, null);
+  // 清空投影并作废已开始的回填，避免迟到的草稿恢复已发送内容。
+  chat.clearThreadDraftProjection(input.threadId);
+  void clearRemoteDraftAfterSubmit(ctx.value, input, expectedRevision);
+  if (!isSubmittedThread) return;
+  draftLoadToken += 1;
+  draftScopeHydrated.value = true;
   skipNextDraftWatch = true;
   draftDirty = false;
   draftEditSeq = 0;
@@ -2706,20 +2695,27 @@ function clearSubmittedDraftAfterSuccess(input: {
   closeImagePreview();
   closeTextFilePreview();
   clearAttachments();
-  void clearRemoteDraftAfterSubmit(ctx.value, input);
   settingsOpen.value = false;
 }
 
-/** 发送成功后清理远端草稿；瞬时失败重试一次，仍失败只告警，不误报发送失败。 */
+/** 发送后清理远端草稿，瞬时失败时仅在同一草稿代际重试。 */
 async function clearRemoteDraftAfterSubmit(
   apiContext: ApiRequestContext,
   input: { workspaceId: WorkspaceId; threadId: ThreadId; workspaceScopeToken: number; successLabel: string },
+  expectedRevision: string | null | Promise<string | null>,
 ): Promise<void> {
+  const threadKey = String(input.threadId);
+  const pendingEpoch = chat.pendingLocalThreadDraftEpochByThreadId[threadKey];
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
-      await chat.clearThreadDraft(apiContext, input.workspaceId, input.threadId, {
+      const submittedRevision = await expectedRevision;
+      // 草稿即使已经保存并移出 pending，仍保留更新后的代际。
+      if (chat.pendingLocalThreadDraftEpochByThreadId[threadKey] !== pendingEpoch) return;
+      const outcome = await chat.clearThreadDraft(apiContext, input.workspaceId, input.threadId, {
         workspaceScopeToken: input.workspaceScopeToken,
+        submittedRevision,
       });
+      if (outcome === "changed") message.warning(`${input.successLabel}；远端草稿已更新，已保留。`);
       return;
     } catch (error) {
       if (isCancelledRequestError(error)) {
@@ -2731,6 +2727,10 @@ async function clearRemoteDraftAfterSubmit(
           threadId: String(input.threadId),
           cancelKind: error.kind,
         });
+        return;
+      }
+      if (isApiResultError(error) && error.code === "CLIENT_UPGRADE_REQUIRED") {
+        message.warning(`${input.successLabel}；当前版本无法按版本清理草稿，已保留远端草稿，请升级后使用。`);
         return;
       }
       if (handleWorkspaceClientOffline(error, { scope: "composer.draft-clear", workspaceId: String(input.workspaceId), threadId: String(input.threadId) }, { notify: false })) return;
@@ -3360,7 +3360,7 @@ async function startSuperAgent(expectedReplyId?: string): Promise<void> {
   const sendDraftWorkspaceScopeToken = draftWorkspaceScopeToken;
   const draftToClear = expectedReplyId ? null : {
     workspaceId: sendWorkspaceId, threadId: sendThreadId, workspaceScopeToken: sendDraftWorkspaceScopeToken,
-    draftScopeEpoch, draftEditSeq, draft: snapshotDraft(), successLabel: "Super Agent 已启动",
+    draft: snapshotDraft(), observedRevision: currentDraftVersion.value?.revision ?? null, successLabel: "Super Agent 已启动",
   };
   const workflowId = superAgentWorkflowId.value;
   if (isSharedWorkspaceSelectionId(props.workspaceId)) {
@@ -3497,10 +3497,9 @@ const send = async () => {
   }
   const sendWorkspaceId = props.workspaceId;
   const sendThreadId = props.threadId;
-  const sendDraftScopeEpoch = draftScopeEpoch;
   const sendDraftWorkspaceScopeToken = draftWorkspaceScopeToken;
-  const sendDraftEditSeq = draftEditSeq;
   const sendDraftSnapshot = snapshotDraft();
+  const sendDraftRevision = currentDraftVersion.value?.revision ?? null;
   const submission = currentComposerInputSubmission.value;
   const sendImageAttachments = imageAttachments.value.map((item) => ({ ...item }));
   const images = sendImageAttachments.map((item) => item.dataUrl);
@@ -3547,10 +3546,9 @@ const send = async () => {
         clearSubmittedDraftAfterSuccess({
           workspaceId: sendWorkspaceId,
           threadId: sendThreadId,
-          draftScopeEpoch: sendDraftScopeEpoch,
           workspaceScopeToken: sendDraftWorkspaceScopeToken,
-          draftEditSeq: sendDraftEditSeq,
           draft: sendDraftSnapshot,
+          observedRevision: sendDraftRevision,
           successLabel: successMessage,
         });
       }
@@ -3713,10 +3711,9 @@ const send = async () => {
     clearSubmittedDraftAfterSuccess({
       workspaceId: sendWorkspaceId,
       threadId: sendThreadId,
-      draftScopeEpoch: sendDraftScopeEpoch,
       workspaceScopeToken: sendDraftWorkspaceScopeToken,
-      draftEditSeq: sendDraftEditSeq,
       draft: sendDraftSnapshot,
+      observedRevision: sendDraftRevision,
       successLabel: recoveryHandled ? "已请求继续执行" : "消息已发送",
     });
   } catch (e) {

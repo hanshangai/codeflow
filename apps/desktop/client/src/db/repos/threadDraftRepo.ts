@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import type {
+  ClearSubmittedThreadDraftResponseBody,
   CodexSkillMentionBinding,
   TextFileAttachment,
   ThreadDraft,
@@ -55,6 +57,7 @@ export class ThreadDraftRepo {
   private readonly deleteAttachmentsStmt;
   private readonly insertAttachmentStmt;
   private readonly saveTx;
+  private readonly clearSubmittedTx;
 
   constructor(
     private readonly db: SqliteDb,
@@ -94,6 +97,15 @@ export class ThreadDraftRepo {
          thread_id, attachment_id, kind, order_index, name, display_name, mime, size, blob_id
        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
+    this.clearSubmittedTx = this.db.transaction((threadId: ThreadId, expectedRevision: string | null): ClearSubmittedThreadDraftResponseBody["outcome"] => {
+      const row = this.getDraftStmt.get(String(threadId)) as DraftRow | undefined;
+      if (!row) return "absent";
+      if (expectedRevision === null) return "changed";
+      const attachments = this.listAttachmentsStmt.all(String(threadId)) as AttachmentRow[];
+      if (draftRevision(row, attachments) !== expectedRevision) return "changed";
+      this.clear(threadId);
+      return "cleared";
+    });
     this.saveTx = this.db.transaction((input: {
       workspaceId: WorkspaceId;
       threadId: ThreadId;
@@ -170,6 +182,9 @@ export class ThreadDraftRepo {
         );
       });
 
+      const saved = this.getDraftStmt.get(String(input.threadId)) as DraftRow | undefined;
+      if (!saved) throw new Error("草稿保存后未读到持久化记录");
+      const attachments = this.listAttachmentsStmt.all(String(input.threadId)) as AttachmentRow[];
       return {
         workspaceId: input.workspaceId,
         threadId: input.threadId,
@@ -179,6 +194,7 @@ export class ThreadDraftRepo {
         files: input.files.map(cloneTextFileAttachment),
         pathReferences,
         version,
+        revision: draftRevision(saved, attachments),
         updatedAt,
         updatedByWebSessionId,
       } satisfies PersistedThreadDraft;
@@ -231,6 +247,7 @@ export class ThreadDraftRepo {
       files,
       pathReferences: parsePathReferencesJson(row.path_references_json),
       version: Number(row.version ?? 0),
+      revision: draftRevision(row, attachmentRows),
       updatedAt: Number(row.updated_at ?? 0),
       updatedByWebSessionId: nullableString(row.updated_by_web_session_id),
     };
@@ -259,6 +276,16 @@ export class ThreadDraftRepo {
     this.deleteDraftStmt.run(String(threadId));
     if (blobIds.length > 0) this.blobs.tryDeleteIfUnreferencedMany(blobIds);
   }
+
+  /** 在同一事务核对已观察版本并清理其草稿与附件。 */
+  clearSubmitted(threadId: ThreadId, expectedRevision: string | null): ClearSubmittedThreadDraftResponseBody["outcome"] {
+    return this.clearSubmittedTx(threadId, expectedRevision);
+  }
+}
+
+/** 版本号清空后会复用，附带行内容和附件 blob 引用区分新草稿。 */
+function draftRevision(row: DraftRow, attachments: AttachmentRow[]): string {
+  return createHash("sha256").update(JSON.stringify([row, attachments])).digest("hex");
 }
 
 function cloneImageAttachment(attachment: ThreadDraftImageAttachment): ThreadDraftImageAttachment {

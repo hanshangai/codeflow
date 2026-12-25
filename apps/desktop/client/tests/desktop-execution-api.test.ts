@@ -687,6 +687,47 @@ test("desktop creates a plain local chat and persists draft and model prefs thro
   assert.equal(((await f.call("threads.draft.get", body)).body as any).draft, null);
 });
 
+test("submitted draft cleanup preserves a newer draft and clears only the observed revision", async (t) => {
+  const f = fixture(t);
+  const created = await f.call("threads.create", { workspaceId: f.workspaceId, engine: "codex", title: "草稿版本" });
+  assert.equal(created.status, 200);
+  const body = { workspaceId: f.workspaceId, threadId: (created.body as { threadId: ThreadId }).threadId };
+  const first = await f.call("threads.draft.save", { ...body, draft: { text: "已发送", images: [], files: [] } });
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  const firstRevision = (first.body as { revision: string }).revision;
+  assert.match(firstRevision, /^[0-9a-f]{64}$/u);
+  const image = { id: "new-image", name: "draft.png", dataUrl: "data:image/png;base64,AA==", size: 1 };
+  const next = await f.call("threads.draft.save", { ...body, draft: { text: "另一端的草稿", images: [image], files: [] } });
+  assert.equal(next.status, 200, JSON.stringify(next.body));
+  const nextRevision = (next.body as { revision: string }).revision;
+
+  const unknown = await f.call("threads.draft.clearSubmitted", { ...body, expectedRevision: null });
+  assert.deepEqual(unknown.body, { ok: true, outcome: "changed" });
+  assert.equal((await f.call("threads.draft.clearSubmitted", body)).status, 400);
+  const stale = await f.call("threads.draft.clearSubmitted", { ...body, expectedRevision: firstRevision });
+  assert.equal(stale.status, 200);
+  assert.deepEqual(stale.body, { ok: true, outcome: "changed" });
+  const retained = await f.call("threads.draft.get", body);
+  assert.equal(retained.status, 200, JSON.stringify(retained.body));
+  assert.equal((retained.body as any).draft.text, "另一端的草稿");
+  assert.deepEqual((retained.body as any).draft.images, [image]);
+  assert.equal((retained.body as any).draft.revision, nextRevision);
+
+  const cleared = await f.call("threads.draft.clearSubmitted", { ...body, expectedRevision: nextRevision });
+  assert.deepEqual(cleared.body, { ok: true, outcome: "cleared" });
+  const repeated = await f.call("threads.draft.clearSubmitted", { ...body, expectedRevision: nextRevision });
+  assert.deepEqual(repeated.body, { ok: true, outcome: "absent" });
+  assert.deepEqual((await f.call("threads.draft.get", body)).body, { ok: true, draft: null });
+
+  const recreated = await f.call("threads.draft.save", { ...body, draft: { text: "已发送", images: [image], files: [] } });
+  assert.equal((recreated.body as { version: number }).version, (first.body as { version: number }).version);
+  const sameTimestamp = f.db.db.prepare("UPDATE thread_drafts SET updated_at = ? WHERE thread_id = ?")
+    .run((first.body as { updatedAt: number }).updatedAt, body.threadId);
+  assert.equal(sameTimestamp.changes, 1);
+  const reusedVersion = await f.call("threads.draft.clearSubmitted", { ...body, expectedRevision: firstRevision });
+  assert.deepEqual(reusedVersion.body, { ok: true, outcome: "changed" });
+});
+
 test("desktop execution rejects renderer authority, special thread creation and shared or foreign targets", async (t) => {
   const f = fixture(t);
   const base = { workspaceId: f.workspaceId, engine: "codex", title: "Local" };
