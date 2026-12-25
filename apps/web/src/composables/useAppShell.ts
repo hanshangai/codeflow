@@ -9,7 +9,7 @@ import { useApiContext } from "./useApiContext";
 import { WS_CLIENT_KEY, createWebSocketClient } from "../services/ws";
 import { isDesktopShuttingDown, isDesktopWorkspace, subscribeDesktopEvents } from "../services/desktop";
 import { APP_MODALS_KEY } from "../services/appModals";
-import { createCancelledRequestError, isCancelledRequestError, requestJson, type AbortKind } from "../api/request";
+import { createCancelledRequestError, isCancelledRequestError, requestJson, throwIfRequestCancelled, type AbortKind } from "../api/request";
 import { pushLoginRoute as navigateToLoginRoute } from "../features/account/loginRedirect";
 import { isDesktopLoginPromptDismissed } from "../features/account/desktopLoginPrompt";
 import { desktopAuthModalOpen } from "../features/account/desktopAuthPromptState";
@@ -488,6 +488,7 @@ export function useAppShell() {
     workspaceActivationTask = null;
   }
 
+  /** 取消的激活不能上报成功，也不能处理迟到的失败。 */
   function runWorkspaceActivationTask(
     scopeKey: string,
     start: (signal: AbortSignal) => Promise<void>,
@@ -504,8 +505,9 @@ export function useAppShell() {
     promise = (async () => {
       try {
         await start(controller.signal);
+        throwIfRequestCancelled(controller.signal);
       } catch (error) {
-        if (isCancelledRequestError(error)) return;
+        throwIfRequestCancelled(controller.signal);
         throw error;
       } finally {
         if (activeWorkspaceActivationScopeKey === scopeKey) {
@@ -572,7 +574,9 @@ export function useAppShell() {
   /** 保持用户已有工作区选择稳定；仅在没有当前选择时才自动挑默认工作区。 */
   function ensureWorkspaceSelectionStable(): boolean {
     const currentWorkspaceId = String(config.workspaceId ?? "").trim();
-    const candidateWorkspaceIds = workspaces.workspaces.map((workspace) => String(workspace.id));
+    const currentWorkspace = workspaces.byId.get(currentWorkspaceId as WorkspaceId) ?? null;
+    if (currentWorkspace?.entryStatus === "forbidden") return false;
+    const candidateWorkspaceIds = workspaces.selectableWorkspaces.map((workspace) => String(workspace.id));
     const preferredWorkspaceId = resolveStickyWorkspaceSelection({
       currentWorkspaceId,
       candidates: candidateWorkspaceIds,
@@ -1582,14 +1586,16 @@ export function useAppShell() {
           });
         }
       }).catch((error) => {
-        if (isCancelledRequestError(error)) return;
+        if (isCancelledRequestError(error) || config.workspaceId !== workspaceId
+          || buildWorkspaceActivationScope(workspaceId, requestedThreadId) !== scopeKey) return;
         const clientOffline = isWorkspaceClientOfflineError(error);
-        const failure = error as { code?: string; details?: { requestId?: string; serverRequestId?: string } } | null;
+        const failure = error as { code?: string; requestId?: string; details?: { requestId?: string; serverRequestId?: string } } | null;
+        const reason = error instanceof Error ? error.message : String(error);
         console.error("[appShell.workspace_activation_failed]", {
           code: failure?.code ?? "WORKSPACE_ACTIVATION_FAILED",
-          requestId: failure?.details?.requestId ?? failure?.details?.serverRequestId ?? `workspace-activation:${workspaceId}:${hydrationTick}`,
+          requestId: failure?.requestId ?? failure?.details?.requestId ?? failure?.details?.serverRequestId ?? `workspace-activation:${workspaceId}:${hydrationTick}`,
           workspaceId, threadId: requestedThreadId,
-          rootCause: error instanceof Error ? error.message : String(error),
+          rootCause: reason,
         });
         if (shouldShowWorkspaceSwitching) {
           trackProductEvent("workspace_switch", {
@@ -1607,8 +1613,12 @@ export function useAppShell() {
         });
         // Client 离线已由 presence 降级态展示；自动激活链路不重复弹 toast。
         if (clientOffline) return;
+        if (workspaces.applySharedWorkspaceActivationFailure(workspaceId, failure?.code, reason)) {
+          message.warning(reason);
+          return;
+        }
         if (handleWorkspacePersistenceFailure(error, { workspaceId: config.workspaceId, operation: "workspace-activation" })) return;
-        message.error(error instanceof Error ? error.message : String(error));
+        message.error(reason);
       }).finally(() => {
         if (activeWorkspaceActivationScopeKey && activeWorkspaceActivationScopeKey !== scopeKey) return;
         if (shouldShowWorkspaceSwitching) {

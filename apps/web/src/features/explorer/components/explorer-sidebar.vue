@@ -717,13 +717,14 @@ onBeforeUnmount(() => {
       </template>
     </GitStatusBar>
 
-    <!-- 文件树（全部文件模式） -->
+    <!-- H5 文件行高为 44px，加上树组件的 4px 底部间距。 -->
     <div v-if="viewMode === 'files'" class="explorer-sidebar__tree">
       <FileTree
         :workspace-id="workspaceId"
         :ctx="ctx"
         :search-keyword="searchKeyword"
         :search-revision="searchRevision"
+        :item-height="props.surface === 'h5' ? 48 : undefined"
         @select-file="onSelectFile"
         @upload-to-directory="onUploadToDirectory"
       />
@@ -1149,18 +1150,12 @@ onBeforeUnmount(() => {
   box-shadow: 0 8px 22px color-mix(in srgb, #000 4%, transparent);
 }
 
-.explorer-sidebar--h5 .explorer-sidebar__tree :deep(.ant-tree) {
+.explorer-sidebar--h5 .explorer-sidebar__tree {
   padding: 6px 4px 14px;
 }
 
-/* 文件树滚动由 .file-tree__host 承担，移动端同样保留原生滚动但隐藏滚动条。 */
-.explorer-sidebar--h5 .explorer-sidebar__tree :deep(.file-tree__host) {
-  scrollbar-width: none;
-  -ms-overflow-style: none;
-}
-
-.explorer-sidebar--h5 .explorer-sidebar__tree :deep(.file-tree__host::-webkit-scrollbar) {
-  display: none;
+.explorer-sidebar--h5 .explorer-sidebar__tree :deep(.ant-tree-list-scrollbar) {
+  visibility: hidden;
 }
 
 .explorer-sidebar--h5 .explorer-sidebar__tree :deep(.ant-tree-treenode) {

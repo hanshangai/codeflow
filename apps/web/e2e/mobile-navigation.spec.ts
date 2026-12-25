@@ -108,10 +108,27 @@ test("聊天页返回列表后前进恢复同一会话", async ({ page, request 
 
 test("文件预览返回后可前进恢复，预览正文不会写入浏览器历史", async ({ page, request }) => {
   await request.post("http://127.0.0.1:39290/api/test/reset");
+  await page.route("**/api/fs/tree", route => {
+    if (route.request().postDataJSON().dirPath !== "src") {
+      return route.fulfill({ json: { ok: true, nodes: [{ name: "src", path: "src", isDir: true }] } });
+    }
+    const nodes = Array.from({ length: 96 }, (_, i) => {
+      const name = `chunk-${String(i).padStart(3, "0")}.js`;
+      return { name, path: `src/${name}`, isDir: false, size: 128 };
+    });
+    nodes.push({ name: "index.ts", path: "src/index.ts", isDir: false, size: 32 });
+    return route.fulfill({ json: { ok: true, nodes } });
+  });
   await openWorkbench(page);
   await page.locator(".mobile-tabs").getByRole("button", { name: "文件", exact: true }).click();
   await page.getByText("src", { exact: true }).first().click();
-  await page.getByText("index.ts", { exact: true }).first().click();
+  const tree = page.locator(".file-tree");
+  await expect(tree.getByText("chunk-000.js", { exact: true })).toBeVisible();
+  const viewport = tree.locator(".ant-tree-list-holder");
+  await viewport.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  const file = tree.getByText("index.ts", { exact: true });
+  await expect(file).toBeInViewport({ ratio: 1 });
+  await file.click();
   await settlePage(page);
   await expect(page.locator(".mobile-page__header")).toContainText("index.ts");
   expect(await page.evaluate(() => JSON.stringify(history.state))).not.toMatch(/diffOriginal|base64|你好/u);

@@ -672,6 +672,8 @@ export type WorkspaceSummary = {
 export type ListWorkspacesResponseBody = {
   workspaces: WorkspaceSummary[];
   resolvedCurrentWorkspaceId?: WorkspaceId | null;
+  /** 仅用于确认本次请求中指定的工作区已从当前账号移除。 */
+  currentWorkspaceRemoved?: boolean;
   workspaceListAuthoritative?: boolean;
   activeClientCount?: number;
   workspaceListSuccessCount?: number;
