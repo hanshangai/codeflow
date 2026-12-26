@@ -25,6 +25,11 @@ test("H5 orders reuse the real order and invoice application owner", () => {
   assert.doesNotMatch(panelSource, /companyAddress|companyPhone|bankName|bankAccount|公司地址|开户行|银行账号/u);
 });
 
+test("Invoice application modal keeps only required form hints and confirms with 确认", () => {
+  assert.match(panelSource, /ok-text="确认"/u);
+  assert.doesNotMatch(panelSource, /确认并提交申请|确认开票信息|已自动带入上次保存的结果|invoice-intro|<small>\{\{ recipientEmailHint \}\}<\/small>/u);
+});
+
 test("H5 orders render cards while desktop keeps the table", () => {
   assert.match(panelSource, /v-if="!props\.h5"/u);
   assert.match(panelSource, /account-order-info-payment-orders__h5-card/u);
