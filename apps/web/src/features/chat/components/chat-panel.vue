@@ -15,6 +15,7 @@ import { useReminderStore } from "../../../store/reminders";
 import { useUiStore } from "../../../store/ui";
 import { getConversationItemsForMessageList, getPendingInteractionItems, getPendingInteractionState, isConversationActivelyProcessing, isConversationAwaitingInteraction, isConversationRunning } from "../chatTypes";
 import { resolveSuperAgentReport, resolveSuperAgentSessionStatus } from "../../composer/super-agent-float";
+import { formatToolDisplayName } from "../toolDisplayName";
 import { buildRollbackFeedback } from "../rollbackUiState";
 import { getThreadIdFromUrl, THREAD_URL_CHANGED_EVENT } from "../../threads/thread-url";
 import TodolistBar from "./todolist-bar.vue";
@@ -45,8 +46,6 @@ import { isSharedWorkspaceSelectionId } from "../../../utils/workspaceId";
 import { isDesktopWorkspace } from "../../../services/desktop";
 import { APP_MODALS_KEY } from "../../../services/appModals";
 import { localModelSetupGuideActive, localModelSetupGuideWorkspaceId } from "../../settings/localModelSetupGuideState";
-import ExecutionProcessPanel from "./execution-process-panel.vue";
-import { buildExecutionProcess } from "../executionProcessPresentation";
 
 defineOptions({ name: "ChatPanel" });
 
@@ -666,29 +665,6 @@ const showPendingIndicator = computed(() =>
   !workspaceClientOffline.value
   && isConversationAwaitingInteraction(displayConversation.value) && !hasPendingInteractionHelper.value && !hasAssistantHelperContent.value,
 );
-const executionProcess = computed(() => buildExecutionProcess(
-  displayConversation.value?.items ?? [],
-  managedServicesVisible.value ? managedServicesState.value.items : [],
-  showTypingIndicator.value,
-  now.value,
-));
-const executionActivityKey = computed(() => JSON.stringify({
-  items: (displayConversation.value?.items ?? []).map(item => [
-    item.id,
-    item.kind,
-    item.kind === "tool" ? `${item.status}:${item.output?.length ?? 0}:${item.detail.length}`
-      : item.kind === "subagent" ? `${item.status}:${item.summary?.length ?? 0}:${item.children?.map(child => child.kind === "tool"
-        ? `${child.id}:${child.status}:${child.output?.length ?? 0}:${child.detail.length}` : `${child.id}:${child.kind}`).join("|") ?? ""}`
-        : item.kind === "review" ? item.state
-          : item.kind === "explore" ? `${item.status}:${item.entries.length}`
-            : item.kind === "message" ? item.text.length : "",
-  ]),
-  services: managedServicesVisible.value ? managedServicesState.value.items.map(item => [
-    item.serviceId, item.startedAt, item.status, item.progress?.phase ?? null, item.progress?.lastOutputAt ?? null,
-  ]) : [],
-}));
-/** 执行过程条只跟随当前轮次是否仍在运行；结束后的失败或异常步骤不再残留展示。 */
-const showExecutionProcess = computed(() => !workspaceClientOffline.value && isConversationRunning(displayConversation.value));
 /** 历史已加载且无消息或待处理内容时，显示首条消息引导。 */
 const showEmptyConversation = computed(() => Boolean(
   activeThreadId.value && chat.loadedThreads[String(activeThreadId.value)]
@@ -1456,6 +1432,19 @@ async function ensureInitialHistoryVisibility(): Promise<void> {
   }
 }
 
+const runningHint = computed(() => {
+  const c = displayConversation.value;
+  if (!isConversationActivelyProcessing(c)) return "";
+  const items = c!.items ?? [];
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    const it = items[i] as any;
+    if (it?.kind === "tool" && it.status === "started") return formatToolDisplayName(it.title || it.toolType);
+    if (it?.kind === "explore" && it.status === "exploring") return "探索中";
+    if (it?.kind === "review" && it.state === "started") return "复检中";
+  }
+  return "";
+});
+
 const runningMs = computed(() => {
   const c = displayConversation.value;
   if (!isConversationActivelyProcessing(c)) return 0;
@@ -1895,13 +1884,12 @@ defineExpose({ locateMessage, prepareThreadSwitch });
                 </div>
               </template>
             </MessagesList>
-            <ExecutionProcessPanel
-              v-if="showExecutionProcess"
-              :process="executionProcess"
-              :running="showTypingIndicator"
-              :duration="formatDuration(runningMs)"
-              :activity-key="executionActivityKey"
-            />
+            <div v-if="showTypingIndicator" class="chat-panel__typing">
+              <span class="typing__spinner" />
+              <span class="typing__text">
+                AI 正在处理 · {{ formatDuration(runningMs) }}<template v-if="runningHint"> · {{ runningHint }}</template>
+              </span>
+            </div>
             <div v-else-if="superAgentSessionStatus?.kind === 'running' && !showPendingIndicator && !workspaceClientOffline" class="chat-panel__typing">
               <span class="typing__spinner" />
               <span class="typing__text">
