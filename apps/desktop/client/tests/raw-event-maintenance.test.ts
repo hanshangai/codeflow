@@ -224,3 +224,42 @@ test("真实子进程只限量删除超期 raw，锁忙和未恢复回执均暂�
     assert.equal(scoped.conversationEvents.getLatestSeq(), 11);
   } finally { lease.release(); }
 });
+
+
+test("旧库按需补建组合索引，只返回本轮之前的同会话用户原话", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "codeflow-acceptance-history-"));
+  const workspaceId = "client:workspace" as WorkspaceId, threadId = "thread" as ThreadId;
+  const db = openClientDb({ dbPath: path.join(root, "app.db") });
+  const worker = createRawEventMaintenanceProcess();
+  t.after(async () => { try { await worker.close(); } finally { db.close(); fs.rmSync(root, { recursive: true, force: true }); } });
+  db.workspaces.upsert({ id: workspaceId, title: "fixture", path: root });
+  const scoped = db.forWorkspace(workspaceId);
+  scoped.threads.create({ id: threadId, workspaceId, title: "fixture", engine: "codex" });
+  const index = "idx_conversation_events_thread_type_seq";
+  const indexRow = () => scoped.db.prepare("SELECT name FROM sqlite_schema WHERE type='index' AND name=?").get(index);
+  assert.ok(indexRow());
+  scoped.db.exec(`DROP INDEX ${index}`);
+  scoped.db.exec(`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<350000)
+    INSERT INTO conversation_events(seq,thread_id,workspace_id,engine,type,event_json,ts)
+    SELECT n,'thread','client:workspace','codex', CASE WHEN n IN (3, 350000) THEN 'item.userMessage.created' ELSE 'item.agentMessage.completed' END,
+      json_object('payload',json_object('text',CASE WHEN n=3 THEN '旧要求' WHEN n=350000 THEN '当前及后续消息' ELSE '过程事件' END)),n FROM seq`);
+  scoped.turns.insertStarted({ workspaceId, threadId, engine: "codex", turnId: "current", startedAt: 350000, startEventSeq: 350000 });
+  db.closeWorkspaceConnections(workspaceId);
+  assert.equal(indexRow(), undefined, "打开旧库不补建索引");
+  const lease = db.acquireWorkspaceReaderSource(workspaceId)!;
+  try {
+    await assert.rejects(worker.readAcceptanceHistory(lease.source, { threadId: "another-thread", turnId: "current" }), /HISTORY_BOUNDARY_UNAVAILABLE/);
+    assert.equal(indexRow(), undefined);
+    const started = performance.now();
+    assert.deepEqual(await worker.readAcceptanceHistory(lease.source, { threadId, turnId: "current" }), ["旧要求"]);
+    const coldMs = performance.now() - started;
+    const repeat = performance.now();
+    assert.deepEqual(await worker.readAcceptanceHistory(lease.source, { threadId, turnId: "current" }), ["旧要求"]);
+    t.diagnostic(`35 万事件：首次补建和读取 ${Math.round(coldMs)}ms；重复读取 ${Math.round(performance.now() - repeat)}ms`);
+    assert.ok(indexRow());
+    const plan = scoped.db.prepare(`EXPLAIN QUERY PLAN SELECT json_extract(event_json, '$.payload.text') FROM conversation_events
+      WHERE thread_id=? AND type='item.userMessage.created' AND seq<? AND workspace_id=? ORDER BY seq DESC LIMIT 100`)
+      .all(threadId, 350000, workspaceId) as { detail: string }[];
+    assert.ok(plan.some(row => row.detail.includes(index)), JSON.stringify(plan));
+  } finally { lease.release(); }
+});

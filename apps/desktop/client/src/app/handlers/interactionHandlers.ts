@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import { MANUAL_TURN_INTERRUPT_CODE, type AccessMode, type ConversationEventInput, type EngineType, type ItemId, type ThreadId, type TurnId, type WorkspaceId } from "@codeflowai/shared";
 import { createTurnErrorEventInput, createTurnErrorEventInputFromError } from "../../errors/turnErrors.js";
 
-import { describeWorkspaceApiFailure, isRuntimeTurnCurrent, isWorkspaceApiRequestFailure, WorkspaceApiRequestFailure, type ApiHandlerContext, type ApiRequestMessage } from "../handleApiRequest.js";
+import { describeWorkspaceApiFailure, isRuntimeTurnCurrent, readAcceptanceUserHistory, isWorkspaceApiRequestFailure, WorkspaceApiRequestFailure, type ApiHandlerContext, type ApiRequestMessage } from "../handleApiRequest.js";
 import { emitTurnTerminalWithAssistantReconcile } from "../../engines/turnTerminalEmitter.js";
 import { logger } from "../../logger.js";
 import { engineDiagnosticCause, engineDiagnosticField, isEngineWorkspaceLogFailure } from "../../engines/threadSession.js";
@@ -66,7 +66,7 @@ function replyInteractionFailure(ctx: ApiHandlerContext, req: ApiRequestMessage,
 }
 
 /** 知识工具沿原失败结果返回安全消息；描述异常与业务原值一并保留。 */
-function describeFollowUpKnowledgeFailure(ctx: ApiHandlerContext, turnId: TurnId, error: unknown): { code: string; message: string } {
+function describeFollowUpKnowledgeFailure(ctx: ApiHandlerContext, requestId: string, error: unknown): { code: string; message: string } {
   try {
     const description = describeWorkspaceApiFailure(error);
     const code = engineDiagnosticField(error, "code");
@@ -74,7 +74,7 @@ function describeFollowUpKnowledgeFailure(ctx: ApiHandlerContext, turnId: TurnId
       ? { code, message: description.message }
       : { code: "KNOWLEDGE_ASSET_IO_FAILED", message: `项目知识操作失败：${description.message}` };
   } catch (cause) { throw new WorkspaceApiRequestFailure([error, cause], { code: "WORKSPACE_API_REQUEST_LOG_FAILED",
-    workspaceId: ctx.db.workspaceId, requestId: turnId, method: "approvals.respond", responseAttempted: true, responseDelivered: true }); }
+    workspaceId: ctx.db.workspaceId, requestId, method: "approvals.respond", responseAttempted: true, responseDelivered: true }); }
 }
 
 /** 处理 `approvals.respond`：将 Web 决策回写到引擎（Codex app-server）。 */
@@ -437,7 +437,7 @@ async function startThreadFollowUpTurn(ctx: ApiHandlerContext, input: {
    const specificationTurn = workspaceKnowledge.knowledgeAssetTools ? createKnowledgeSpecificationTurn({
      store: new KnowledgeAssetStore(workspacePath),
      workspaceId: input.workspaceId, threadId: input.threadId, turnId, engine: thread.engine,
-     userRequirements: await withInteractionDatabase(ctx, turnId, () => [input.text, ...ctx.db.conversationEvents.listByThreadType(input.threadId, "item.userMessage.created", { limit: 100 }).map(event => (event.payload as { text?: string }).text ?? "")].join("\n\n")),
+     userRequirements: input.text,
      isActive: () => isThreadLifecycleCurrent() && isRuntimeTurnCurrent(ctx, { ...input, turnId }),
      emit: event => emitConversation(ctx, event),
    }) : null;
@@ -471,21 +471,25 @@ async function startThreadFollowUpTurn(ctx: ApiHandlerContext, input: {
         executeHostTool: enableKnowledgeTools
           ? async ({ toolId, toolInput }) => {
             try {
-              return await withInteractionDatabase(ctx, turnId, () => knowledgeTurn ? knowledgeTurn.execute(String(toolId), toolInput) : suggestions.execute(String(toolId), toolInput));
+              const activeKnowledgeTurn = knowledgeTurn;
+              if (activeKnowledgeTurn) return await withInteractionDatabase(ctx, input.requestId, () => activeKnowledgeTurn.execute(String(toolId), toolInput));
+              return await suggestions.executeWithHistory(String(toolId), toolInput,
+                operation => withInteractionDatabase(ctx, input.requestId, operation), () => readAcceptanceUserHistory(ctx, { ...input, turnId }));
             } catch (error) {
-              await logInteraction(ctx, { id: turnId, method: "approvals.respond" }, "error", "knowledge-assets", "follow-up project knowledge tool failed", () => ({
-                code: describeFollowUpKnowledgeFailure(ctx, turnId, error).code,
-                requestId: turnId,
+              await logInteraction(ctx, { id: input.requestId, method: "approvals.respond" }, "error", "knowledge-assets", "follow-up project knowledge tool failed", () => ({
+                code: describeFollowUpKnowledgeFailure(ctx, input.requestId, error).code,
+                turnId,
                 workspaceId: input.workspaceId,
                 threadId: input.threadId,
                 toolId: String(toolId),
                 rootCause: engineDiagnosticCause(error),
-              }), { reason: error });
+              }), { reason: error }, true);
               return {
                 ok: false,
-                ...describeFollowUpKnowledgeFailure(ctx, turnId, error),
+                ...describeFollowUpKnowledgeFailure(ctx, input.requestId, error),
                 output: {
-                  requestId: turnId,
+                  requestId: input.requestId,
+                  turnId,
                   operation: String(toolId),
                   threadId: input.threadId,
                   rootCause: engineDiagnosticCause(error),
@@ -645,10 +649,10 @@ async function startThreadFollowUpTurn(ctx: ApiHandlerContext, input: {
     catch (cleanup) { throw new WorkspaceApiRequestFailure([error, cleanup], { code: "WORKSPACE_API_REQUEST_CLEANUP_FAILED",
       workspaceId: input.workspaceId, requestId: turnId, method: "approvals.respond", responseAttempted: true, responseDelivered: true }); }
     if (isWorkspaceApiRequestFailure(error) || isEngineWorkspaceLogFailure(error)) throw error;
-    await logInteraction(ctx, { id: turnId, method: "approvals.respond" }, "error", "knowledge-assets", "follow-up turn initialization failed", () => ({
-      code: describeFollowUpKnowledgeFailure(ctx, turnId, error).code, requestId: turnId, workspaceId: input.workspaceId,
+    await logInteraction(ctx, { id: input.requestId, method: "approvals.respond" }, "error", "knowledge-assets", "follow-up turn initialization failed", () => ({
+      code: describeFollowUpKnowledgeFailure(ctx, input.requestId, error).code, turnId, workspaceId: input.workspaceId,
       threadId: input.threadId, rootCause: engineDiagnosticCause(error),
-    }), { reason: error });
+    }), { reason: error }, true);
     emitConversation(ctx, createTurnErrorEventInputFromError({ workspaceId: input.workspaceId, threadId: input.threadId, engine: thread.engine, turnId, error }));
     throw error;
   }

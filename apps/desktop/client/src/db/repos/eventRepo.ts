@@ -10,6 +10,34 @@ import type { ThreadPresentation, ThreadProcessDetails } from "@codeflowai/share
 import { THREAD_DELETION_META_PREFIX } from "./threadRepo.js";
 
 const REPLAY_READ_BATCH_SIZE = 256;
+
+/** 新库初始化或独立维护进程按需补建；普通连接打开不得扫描旧库。 */
+export function ensureConversationEventTypeIndex(db: SqliteDb): void {
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_conversation_events_thread_type_seq
+    ON conversation_events(thread_id, type, seq)`);
+}
+
+/** 只检查 schema 元数据，不读取历史正文。 */
+export function hasConversationEventTypeIndex(db: SqliteDb): boolean {
+  return Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'idx_conversation_events_thread_type_seq' AND type = 'index'").get());
+}
+
+/** 只读取本轮开始前同一工作区、同一会话的最近百条用户原话。 */
+export function readAcceptanceUserHistory(db: SqliteDb, input: { workspaceId: WorkspaceId; threadId: ThreadId; turnId: TurnId; allowIndexBuild?: boolean }): string[] {
+  const turn = db.prepare(`SELECT start_event_seq AS seq FROM thread_turns
+    WHERE turn_id = ? AND workspace_id = ? AND thread_id = ? AND status = 'started'`)
+    .get(input.turnId, input.workspaceId, input.threadId) as { seq: number | null } | undefined;
+  if (turn?.seq == null || !Number.isSafeInteger(turn.seq) || turn.seq <= 0) throw new Error("KNOWLEDGE_ACCEPTANCE_HISTORY_BOUNDARY_UNAVAILABLE");
+  if (input.allowIndexBuild) ensureConversationEventTypeIndex(db);
+  const rows = db.prepare(`SELECT json_extract(event_json, '$.payload.text') AS text
+    FROM conversation_events INDEXED BY idx_conversation_events_thread_type_seq
+    WHERE thread_id = ? AND type = 'item.userMessage.created' AND seq < ? AND workspace_id = ?
+    ORDER BY seq DESC LIMIT 100`).all(input.threadId, turn.seq, input.workspaceId) as { text: unknown }[];
+  return rows.map(row => {
+    if (typeof row.text !== "string") throw new Error("KNOWLEDGE_ACCEPTANCE_HISTORY_TEXT_INVALID");
+    return row.text;
+  });
+}
 const RELAY_SCOPE_PREFIX = "conversation_relay:scope:";
 const RELAY_INVALIDATION_PREFIX = "conversation_relay:invalidation:";
 

@@ -4,8 +4,9 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
-import type { WorkspaceId } from "@codeflowai/shared";
-import type { ClientDb } from "./clientDb.js";
+import type { ThreadId, TurnId, WorkspaceId } from "@codeflowai/shared";
+import type { ClientDb, WorkspaceReaderSourceLease } from "./clientDb.js";
+import { hasConversationEventTypeIndex } from "./repos/eventRepo.js";
 import type { ClientDbReaderService } from "./clientDbReaderService.js";
 import type { WorkspaceOperationGate, WorkspaceWriteLease } from "../workspace-migration/workspaceOperationGate.js";
 import { logger } from "../logger.js";
@@ -66,6 +67,7 @@ export class ClientDbWriterService {
   private readonly workspacePending = new Map<WorkspaceId, string>();
   private readonly workspaceFailures = new Map<WorkspaceId, unknown>();
   private readonly idleWaiters = new Set<() => void>();
+  private acceptanceHistoryTail = Promise.resolve();
   private active: Job | null = null;
   private scheduled: ReturnType<typeof setImmediate> | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -392,6 +394,61 @@ export class ClientDbWriterService {
         return this.synchronous(operation);
       },
     };
+  }
+
+  /** 历史查询先在写入队列外串行等待，再申请物理库租约。 */
+  async readAcceptanceHistory(
+    input: { requestId: string; workspaceId: WorkspaceId; threadId: ThreadId; turnId: TurnId },
+    read: (source: WorkspaceReaderSourceLease["source"], request: { threadId: ThreadId; turnId: TurnId; allowIndexBuild: boolean }) => Promise<string[]>,
+    assertAvailable: () => void,
+  ): Promise<string[]> {
+    this.assertOpen();
+    const previous = this.acceptanceHistoryTail;
+    const next = deferred<void>();
+    this.acceptanceHistoryTail = next.promise;
+    try {
+      await previous;
+      this.assertOpen();
+      assertAvailable();
+      return await this.readAcceptanceHistoryWithLease(input, read, assertAvailable);
+    } finally { next.resolve(); }
+  }
+
+  /** 已有索引时只在队列内获取租约；旧库在独占期间关闭旧连接后补建。 */
+  private async readAcceptanceHistoryWithLease(
+    input: { requestId: string; workspaceId: WorkspaceId; threadId: ThreadId; turnId: TurnId },
+    read: (source: WorkspaceReaderSourceLease["source"], request: { threadId: ThreadId; turnId: TurnId; allowIndexBuild: boolean }) => Promise<string[]>,
+    assertAvailable: () => void,
+  ): Promise<string[]> {
+    const { requestId, workspaceId, threadId, turnId } = input;
+    const coordinator = this.createReaderCoordinator();
+    /** 只在回执或子进程退出后释放物理库租约。 */
+    const run = async (lease: WorkspaceReaderSourceLease, allowIndexBuild: boolean): Promise<string[]> => {
+      assertAvailable();
+      lease.verify();
+      const texts = await read(lease.source, { threadId, turnId, allowIndexBuild });
+      lease.verify();
+      return texts;
+    };
+    const prepared = await coordinator.run(requestId, workspaceId, async () => {
+      assertAvailable();
+      const lease = coordinator.synchronous(() => this.options.db.acquireWorkspaceReaderSource(workspaceId));
+      if (!lease) throw new Error("KNOWLEDGE_ACCEPTANCE_HISTORY_DATABASE_MISSING");
+      let handedOff = false;
+      try {
+        lease.verify();
+        const indexed = coordinator.synchronous(() => hasConversationEventTypeIndex(this.options.db.forWorkspace(workspaceId, { readonly: true }).db));
+        if (indexed) {
+          handedOff = true;
+          return { lease };
+        }
+        await this.request({ type: "drainWorkspace", commandId: crypto.randomUUID(), workspaceId });
+        return { texts: await run(lease, true) };
+      } finally { if (!handedOff) lease.release(); }
+    });
+    if (!prepared.lease) return prepared.texts;
+    try { return await run(prepared.lease, false); }
+    finally { prepared.lease.release(); }
   }
 
   /** 等已接收索引完成后关闭真实 W 连接，迁移 owner 继续持外层准入门禁。 */

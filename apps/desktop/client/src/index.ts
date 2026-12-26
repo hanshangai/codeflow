@@ -940,6 +940,8 @@ async function main(options?: { apiKeyOverride?: unknown }) {
     };
   };
   const rawEventMaintenance = createRawEventMaintenanceProcess();
+  // 历史验收与定时清理各有进程，避免定时 WAL 检查点占用同一个 IPC 通道。
+  const acceptanceHistoryMaintenance = createRawEventMaintenanceProcess();
   const rawRetentionFailedWorkspaces = new Set<WorkspaceId>();
   const rawRetentionSchedule = createRawEventRetentionSchedule({
     read: () => withDatabase("raw-retention:schedule-read", () => {
@@ -2070,6 +2072,16 @@ async function main(options?: { apiKeyOverride?: unknown }) {
     },
     getTurnFinalizationFailure: getPendingTurnTerminalFailure,
     withDatabase,
+    /** 复用数据库协调器与物理库租约，将旧表索引构建限制在独立维护进程。 */
+    async readAcceptanceUserHistory(input) {
+      const writer = databaseWriter;
+      if (!writer || shutdownRequested || desktopLifecycle?.isTaskAdmissionPaused()) throw new Error("KNOWLEDGE_ACCEPTANCE_HISTORY_UNAVAILABLE");
+      await acceptanceHistoryMaintenance.prepare();
+      return writer.readAcceptanceHistory(input, acceptanceHistoryMaintenance.readAcceptanceHistory, () => {
+        if (shutdownRequested || desktopLifecycle?.isTaskAdmissionPaused()) throw new Error("KNOWLEDGE_ACCEPTANCE_HISTORY_UNAVAILABLE");
+        assertWorkspacePersistenceAvailable(input.workspaceId);
+      });
+    },
     trackApiTail: (work, context) => runtime.trackWork(() => work, () => markCurrentClientDaemonStartup("degraded"), `api-tail:${context.requestId}`),
     flushLocalEvents: (workspaceId, threadId, throughSeq) => eventPipeline?.flush(workspaceId, threadId, throughSeq) ?? Promise.resolve(),
     clearActiveThreadTurn: ({ threadId, turnId }) => {
@@ -3447,6 +3459,7 @@ async function main(options?: { apiKeyOverride?: unknown }) {
     await runAsyncCleanupStep("raw_event_retention_stop", async () => {
       await rawEventRetention.dispose();
     });
+    await runAsyncCleanupStep("acceptance_history_stop", () => acceptanceHistoryMaintenance.close());
     runCleanupStep("reminder_timer_stop", () => {
       if (reminderDirtyTimer) clearTimeout(reminderDirtyTimer);
       reminderDirtyTimer = null;
