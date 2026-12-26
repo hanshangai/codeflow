@@ -39,10 +39,11 @@ const loadError = ref("");
 const saveError = ref("");
 
 const threadPrefs = computed(() => chat.threadPrefsByThreadId[String(props.threadId)] ?? {});
+const threadPrefsHydrated = computed(() => chat.threadPrefsByThreadId[String(props.threadId)] !== undefined);
 const engineStatus = computed(() => engines.byTypeForWorkspace(props.workspaceId).get(props.engine) ?? null);
 const models = computed(() => engineStatus.value?.models ?? []);
 const catalogReady = computed(() => engineStatus.value != null && models.value.length > 0);
-const effectivePrefs = computed(() => catalogReady.value
+const effectivePrefs = computed(() => catalogReady.value && threadPrefsHydrated.value
   ? resolveThreadPrefsWithCatalogDefaults(props.engine, threadPrefs.value, models.value)
   : null);
 const selectedModel = computed(() => String(effectivePrefs.value?.model ?? threadPrefs.value.model ?? ""));
@@ -61,6 +62,7 @@ async function loadOptions(): Promise<void> {
   try {
     await engines.refresh(ctx.value, props.workspaceId);
     if (engines.lastError) throw new Error(engines.lastError);
+    if (!threadPrefsHydrated.value) await chat.refreshThreadPrefs(ctx.value, props.workspaceId, props.threadId);
   } catch (error) {
     loadError.value = error instanceof Error ? error.message : String(error);
     message.error(`会话设置加载失败：${loadError.value}`);
@@ -72,8 +74,8 @@ async function loadOptions(): Promise<void> {
 /** 合并会话偏好并立即持久化，避免离开子页时丢失最后一次调整。 */
 async function savePreference(field: "model" | "effort" | "plan", patch: ThreadPrefs): Promise<void> {
   if (savingField.value) return;
-  if ((field === "model" || field === "effort") && !catalogReady.value) {
-    saveError.value = "模型目录尚未加载完成，请刷新后重试";
+  if (!threadPrefsHydrated.value || ((field === "model" || field === "effort") && !catalogReady.value)) {
+    saveError.value = !threadPrefsHydrated.value ? "会话配置尚未加载完成，请刷新后重试" : "模型目录尚未加载完成，请刷新后重试";
     message.error(saveError.value);
     return;
   }
@@ -125,7 +127,7 @@ onMounted(() => {
   <section class="h5-thread-prefs" aria-label="会话设置">
     <div class="h5-thread-prefs__summary">
       <span class="h5-thread-prefs__summary-icon"><DeploymentUnitOutlined /></span>
-      <span><small>{{ engine === 'claude' ? 'Claude' : 'Codex' }} 会话</small><strong>{{ selectedModelInfo?.displayName || (selectedModelRemoved ? `${selectedModel}（已移除）` : selectedModel) || (catalogReady ? '请选择模型' : '模型目录加载中') }}</strong></span>
+      <span><small>{{ engine === 'claude' ? 'Claude' : 'Codex' }} 会话</small><strong>{{ selectedModelInfo?.displayName || (selectedModelRemoved ? `${selectedModel}（已移除）` : selectedModel) || (threadPrefsHydrated && catalogReady ? '请选择模型' : '模型目录加载中') }}</strong></span>
       <span v-if="savingField" class="h5-thread-prefs__state">保存中</span>
       <span v-else-if="saveError" class="h5-thread-prefs__state error">同步失败</span>
       <span v-else-if="selectedModelRemoved" class="h5-thread-prefs__state error">需重新选择</span>
@@ -151,7 +153,7 @@ onMounted(() => {
         <a-select
           :value="selectedModel || undefined"
           :loading="loading"
-          :disabled="Boolean(savingField) || !catalogReady || models.length === 0"
+          :disabled="Boolean(savingField) || !threadPrefsHydrated || !catalogReady || models.length === 0"
           show-search
           option-filter-prop="label"
           placeholder="选择模型"
@@ -169,7 +171,7 @@ onMounted(() => {
         <span class="h5-thread-prefs__copy"><strong>推理强度</strong><small>当前模型档位</small></span>
         <a-select
           :value="selectedEffort || undefined"
-          :disabled="Boolean(savingField) || !catalogReady || effortOptions.length === 0"
+          :disabled="Boolean(savingField) || !threadPrefsHydrated || !catalogReady || effortOptions.length === 0"
           placeholder="模型默认"
           popup-class-name="h5-thread-prefs__dropdown"
           @update:value="changeEffort"
@@ -183,7 +185,7 @@ onMounted(() => {
       <div class="h5-thread-prefs__row">
         <span class="h5-thread-prefs__row-icon plan"><CheckOutlined /></span>
         <span class="h5-thread-prefs__copy"><strong>计划模式</strong><small>{{ planMode ? '已开启' : '已关闭' }}</small></span>
-        <a-switch :checked="planMode" :loading="savingField === 'plan'" :disabled="Boolean(savingField)" aria-label="计划模式" @change="changePlanMode" />
+        <a-switch :checked="planMode" :loading="savingField === 'plan'" :disabled="Boolean(savingField) || !threadPrefsHydrated" aria-label="计划模式" @change="changePlanMode" />
       </div>
     </div>
   </section>

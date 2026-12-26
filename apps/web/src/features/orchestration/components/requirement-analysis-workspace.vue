@@ -566,9 +566,21 @@ async function sendClarificationReply(text: string, opts?: { successMessage?: st
     message.error("模型目录尚未加载，请稍后重试");
     return false;
   }
+  const workspaceId = props.workspaceId;
+  const prefsKey = String(threadId);
+  let threadPrefs = chat.threadPrefsByThreadId[prefsKey];
+  if (!threadPrefs) {
+    await chat.refreshThreadPrefs(ctx.value, workspaceId, threadId);
+    if (props.workspaceId !== workspaceId || selectedThreadId.value !== threadId) return false;
+    threadPrefs = chat.threadPrefsByThreadId[prefsKey];
+  }
+  if (!threadPrefs) {
+    message.error("会话配置尚未加载，请稍后重试");
+    return false;
+  }
   const resolvedPrefs = resolveThreadPrefsWithCatalogDefaults(
     session.engine,
-    chat.threadPrefsByThreadId[String(threadId)] ?? {},
+    threadPrefs,
     engineStatus?.models,
   );
   const resolvedModel = String(resolvedPrefs.model ?? "").trim();
@@ -579,11 +591,11 @@ async function sendClarificationReply(text: string, opts?: { successMessage?: st
     return false;
   }
   await chat.sendMessage(ctx.value, {
-    workspaceId: props.workspaceId,
+    workspaceId,
     threadId,
     text,
     workMode: "general",
-    planMode: Boolean((chat.threadPrefsByThreadId[String(threadId)] ?? {}).planMode ?? false),
+    planMode: Boolean(threadPrefs.planMode ?? false),
     accessMode: resolvedPrefs.accessMode,
     model: resolvedModel,
     effort: resolvedPrefs.effort ?? null,

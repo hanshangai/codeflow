@@ -37,6 +37,8 @@ test("conversation preferences reuse model and thread preference owners without 
   assert.match(preferencesSource, /engines\.refresh/u);
   assert.match(preferencesSource, /chat\.patchThreadPrefs/u);
   assert.match(preferencesSource, /chat\.saveThreadPrefs/u);
+  assert.match(preferencesSource, /threadPrefsHydrated/u);
+  assert.match(preferencesSource, /chat\.refreshThreadPrefs/u);
   assert.match(preferencesSource, /finally\s*\{/u);
 });
 

@@ -45,6 +45,12 @@ function buildCandidate(
   };
 }
 
+test("requirement clarification waits for hydrated thread preferences before resolving model", () => {
+  assert.match(workspaceSource, /await chat\.refreshThreadPrefs\(ctx\.value, workspaceId, threadId\)/u);
+  assert.match(workspaceSource, /if \(!threadPrefs\) \{[\s\S]*会话配置尚未加载/u);
+  assert.doesNotMatch(workspaceSource, /chat\.threadPrefsByThreadId\[String\(threadId\)\] \?\? \{\}/u);
+});
+
 test("clarification batch state counts staged and remaining candidates/items", () => {
   const candidates = [
     buildCandidate("detail", "详情页首期", ["信息深度", "后续导向"]),

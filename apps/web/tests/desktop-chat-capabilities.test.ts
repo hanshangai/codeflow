@@ -7,6 +7,7 @@ import ts from "typescript";
 import * as vue from "vue";
 import { isComposerInputActionsEnabled } from "../src/features/composer/input-actions.ts";
 import { resolveSubmitPathReferences } from "../src/features/composer/path-reference-submit.ts";
+import { CLAUDE_MODELS, resolveThreadPrefsWithCatalogDefaults } from "@codeflowai/shared";
 import { createApiResultError, isApiResultError } from "../src/api/request.ts";
 import { isNetworkFetchFailure, NETWORK_FETCH_FAILURE_MESSAGE } from "../src/utils/clientOfflineNotice.ts";
 
@@ -91,6 +92,24 @@ test("本机离线普通会话开放附件、Slash/技能和文件提示，受�
   props.surface = "h5";
   assert.equal(values.inputActionsEnabled.value, false);
   assert.equal(values.composerPlaceholder.value, "输入消息");
+});
+
+test("会话偏好未水合时不显示目录默认模型也不自动回退模型", () => {
+  const chat = vue.reactive({ threadPrefsByThreadId: {} as Record<string, { model?: string; effort?: string }> });
+  const values = evaluate("composer", ["threadPrefs", "threadPrefsHydrated", "modelCatalogReady", "effectiveThreadPrefs", "resolvedModelId"], {
+    props: { threadId: "thread-1" }, chat, engine: vue.ref("claude"),
+    engineStatus: vue.ref({ models: CLAUDE_MODELS }), modelCatalogLoaded: vue.ref(true),
+    resolveThreadPrefsWithCatalogDefaults,
+  });
+  assert.equal(values.threadPrefsHydrated.value, false);
+  assert.equal(values.modelCatalogReady.value, true);
+  assert.equal(values.effectiveThreadPrefs.value, null);
+  assert.equal(values.resolvedModelId.value, "");
+  chat.threadPrefsByThreadId["thread-1"] = { model: "deepseek-flash", effort: "high" };
+  assert.equal(values.threadPrefsHydrated.value, true);
+  assert.equal(values.resolvedModelId.value, "deepseek-flash");
+  const source = readFileSync(files.composer, "utf8");
+  assert.match(source, /!threadPrefsHydrated\.value \|\| hasConversationHistory\.value/u);
 });
 
 test("知识会话设置复用主会话交互控件并应用权限与计划模式", () => {

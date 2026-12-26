@@ -71,6 +71,8 @@ const local: OnlineClientInfo = { clientId: "local:device", version: "2026.10.19
 test("设备界面只展示名称、状态和工作区，不暴露内部版本与迁移宣传", t => {
   const f = fixture(t, [local]), tree = f.tree(), rendered = nodes(tree);
   assert.equal(tree.props!.title, "设备与运行状态");
+  assert.equal(tree.props!.width, "min(640px, calc(100vw - 24px))");
+  assert.deepEqual(tree.props!.bodyStyle, { height: "min(420px, calc(100dvh - 180px))", overflow: "hidden" });
   assert.match(rendered.map(text).join(" "), /本机.*关联工作区.*研发工作区/u);
   assert.ok(rendered.some(node => node.props?.text === "在线"));
   assert.doesNotMatch(rendered.map(text).join(" "), /Client|2026\.10\.19|local:device|连接时长|下载桌面版|迁移说明|更新日志/u);
@@ -108,7 +110,9 @@ test("共享工作区沿用真实运行态并移除 Host 内部版本", t => {
   f.config.workspaceId = "shared:main";
   f.workspaces.byId.set("shared:main", { title: "项目协作", kind: "shared", shared: { hostLabel: "研发目录", hostOwnerName: "负责人甲" } });
   f.presence.activeWorkspaceRuntimeState = { kind: "shared", status: "online" };
-  const rendered = nodes(f.tree()).map(text).join(" ");
+  const tree = f.tree();
+  assert.deepEqual(tree.props!.bodyStyle, { height: "min(560px, calc(100dvh - 180px))", overflow: "hidden" });
+  const rendered = nodes(tree).map(text).join(" ");
   assert.match(rendered, /项目协作.*研发目录.*负责人甲/u);
   assert.doesNotMatch(rendered, /Host|Client|版本/u);
   assert.match(rendered, /不影响当前共享工作区/u);
