@@ -111,17 +111,29 @@ onBeforeUnmount(() => request?.abort());
     <LandingNav @open-settings="emit('open-settings')" @enter-app="emit('enter-app')" />
     <main class="desktop-download__content">
     <p class="desktop-download__intro">CodeFlow 是开源系统，安装包未做商业代码签名，首次运行需要按系统提示手动放行，按提示完成安装。</p>
-    <div class="desktop-download__tabs" role="tablist" aria-label="选择操作系统" @keydown="movePlatformTab">
-      <button id="desktop-download-tab-windows" type="button" role="tab" aria-controls="desktop-download-panel-windows"
-        :aria-selected="activePlatform === 'windows'" :tabindex="activePlatform === 'windows' ? 0 : -1"
-        :class="{ active: activePlatform === 'windows' }" @click="selectPlatform('windows')">
-        Windows <span v-if="currentPlatform === 'windows'" class="desktop-download__current">当前设备</span>
-      </button>
-      <button id="desktop-download-tab-macos" type="button" role="tab" aria-controls="desktop-download-panel-macos"
-        :aria-selected="activePlatform === 'macos'" :tabindex="activePlatform === 'macos' ? 0 : -1"
-        :class="{ active: activePlatform === 'macos' }" @click="selectPlatform('macos')">
-        macOS <span v-if="currentPlatform === 'macos'" class="desktop-download__current">当前设备</span>
-      </button>
+    <div class="desktop-download__platform-bar">
+      <div class="desktop-download__tabs" role="tablist" aria-label="选择操作系统" @keydown="movePlatformTab">
+        <button id="desktop-download-tab-windows" type="button" role="tab" aria-controls="desktop-download-panel-windows"
+          :aria-selected="activePlatform === 'windows'" :tabindex="activePlatform === 'windows' ? 0 : -1"
+          :class="{ active: activePlatform === 'windows' }" @click="selectPlatform('windows')">
+          Windows <span v-if="currentPlatform === 'windows'" class="desktop-download__current">当前设备</span>
+        </button>
+        <button id="desktop-download-tab-macos" type="button" role="tab" aria-controls="desktop-download-panel-macos"
+          :aria-selected="activePlatform === 'macos'" :tabindex="activePlatform === 'macos' ? 0 : -1"
+          :class="{ active: activePlatform === 'macos' }" @click="selectPlatform('macos')">
+          macOS <span v-if="currentPlatform === 'macos'" class="desktop-download__current">当前设备</span>
+        </button>
+      </div>
+      <a
+        class="desktop-download__releases-link"
+        href="https://github.com/hanshangai/codeflow/releases"
+        target="_blank"
+        rel="noopener noreferrer"
+        data-analytics-event="desktop_download_page_open_releases"
+      >
+        <span>历史版本下载</span>
+        <span class="desktop-download__releases-hint">GitHub Releases ↗</span>
+      </a>
     </div>
 
     <section id="desktop-download-panel-windows" role="tabpanel" aria-labelledby="desktop-download-tab-windows"
@@ -238,7 +250,13 @@ onBeforeUnmount(() => request?.abort());
 .desktop-download__content { padding: 16px max(24px, calc((100vw - 1180px) / 2)) 72px; }
 .desktop-download__intro { max-width: 780px; margin: 0 0 20px; font-size: 14px; }
 .desktop-download p, .desktop-download li { color: var(--app-muted); line-height: 1.8; }
-.desktop-download__tabs { display: inline-flex; gap: 4px; margin: 0 0 18px; padding: 4px; border: 1px solid var(--app-border); border-radius: 12px; background: color-mix(in srgb, var(--app-panel-bg) 70%, var(--app-bg)); }
+.desktop-download__platform-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 18px; }
+.desktop-download__tabs { display: inline-flex; gap: 4px; margin: 0; padding: 4px; border: 1px solid var(--app-border); border-radius: 12px; background: color-mix(in srgb, var(--app-panel-bg) 70%, var(--app-bg)); }
+.desktop-download__releases-link { display: inline-flex; align-items: center; gap: 8px; min-height: 38px; padding: 0 14px; border: 1px solid var(--app-border); border-radius: 10px; background: var(--app-panel-bg); color: var(--app-text); font-size: 13px; font-weight: 600; text-decoration: none; white-space: nowrap; }
+.desktop-download__releases-link:hover { border-color: var(--app-accent); color: var(--app-accent); }
+.desktop-download__releases-link:focus-visible { outline: 2px solid var(--app-accent); outline-offset: 2px; }
+.desktop-download__releases-hint { color: var(--app-muted); font-size: 12px; font-weight: 400; }
+.desktop-download__releases-link:hover .desktop-download__releases-hint { color: inherit; }
 .desktop-download__tabs button { display: inline-flex; align-items: center; gap: 8px; min-height: 38px; padding: 0 18px; border: 0; border-radius: 9px; background: transparent; color: var(--app-muted); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
 .desktop-download__tabs button.active { background: var(--app-panel-bg); color: var(--app-text); box-shadow: 0 2px 8px rgba(92, 64, 38, 0.1); }
 .desktop-download__tabs button:focus-visible { outline: 2px solid var(--app-accent); outline-offset: 2px; }
@@ -302,8 +320,10 @@ onBeforeUnmount(() => request?.abort());
 }
 @media (max-width: 720px) {
   .desktop-download__content { padding-top: 16px; }
+  .desktop-download__platform-bar { margin-bottom: 14px; }
   .desktop-download__tabs { display: flex; width: 100%; }
   .desktop-download__tabs button { flex: 1; justify-content: center; padding: 0 12px; }
+  .desktop-download__releases-link { margin-left: auto; }
   .desktop-download__package, .desktop-download__guide, .desktop-download__steps { padding: 20px; border-radius: 16px; }
   .desktop-download__arch-row { flex-direction: column; align-items: stretch; }
   .desktop-download__arch-row .ant-btn { width: 100%; }

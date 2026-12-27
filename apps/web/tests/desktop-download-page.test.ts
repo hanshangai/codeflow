@@ -65,6 +65,11 @@ for (const [version, displayVersion, expected] of [
     assert.ok(html.includes("http://downloads.test/api/public/desktop-download/windows-x64"));
     assert.ok(html.includes("CodeFlow 是开源系统"));
     assert.ok(html.includes('role="tab"'));
+    assert.ok(html.includes('href="https://github.com/hanshangai/codeflow/releases"'));
+    assert.ok(html.includes('target="_blank"'));
+    assert.ok(html.includes('rel="noopener noreferrer"'));
+    assert.ok(html.includes("历史版本下载"));
+    assert.ok(html.includes("GitHub Releases"));
     assert.ok(html.includes("/images/download/windows-smartscreen.svg"));
     assert.ok(html.includes("/images/download/macos-privacy-settings.svg"));
     assert.ok(html.includes("Apple Silicon"));
