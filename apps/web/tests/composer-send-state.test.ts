@@ -31,7 +31,7 @@ function fixture(opts: { clearFailures?: number; clearOutcome?: "changed" | "leg
   const props = reactive({ allowQueue: true, runningTurnId: null as string | null, workspaceId: "workspace", threadId: "thread", disabled: false, workflowToggleVisible: opts.superAgent === true });
   const enqueueMode = computed(() => Boolean(props.runningTurnId));
   const draft = ref(opts.superAgent ? SUPER_AGENT_START_CONFIRMATION : "分析项目"), errors: unknown[] = [], messageErrors: unknown[] = [], calls: string[] = [], cleared: string[] = [],
-    notices: string[] = [], localDrafts: Array<[string, unknown]> = [];
+    notices: string[] = [], localDrafts: Array<[string, unknown]> = [], analytics: Array<{ name: string; data?: Record<string, unknown> }> = [];
   const imageAttachments = ref<Array<{ id: string; name: string; dataUrl: string; size: number }>>([]);
   const pendingDrafts: Record<string, Parameters<typeof sameThreadDraftPayloadContent>[0]> = {};
   const pendingDraftEpochs: Record<string, number> = {};
@@ -95,6 +95,7 @@ function fixture(opts: { clearFailures?: number; clearOutcome?: "changed" | "leg
     preserveInputContractTextMutation: false, inputKind: ref(undefined),
     closeInputActionPicker() {}, closeImagePreview() {}, closeTextFilePreview() {}, clearAttachments() { imageAttachments.value = []; },
     isApiResultError, isCancelledRequestError, handleWorkspaceClientOffline: () => false, describeWorkflowFailure: () => ({}), settingsOpen: ref(false),
+    trackProductEvent: (name: string, data?: Record<string, unknown>) => { analytics.push({ name, data: data ? { ...data } : undefined }); },
     console: { error: (...args: unknown[]) => { errors.push(args); }, warn: () => {} },
     message: { error: (error: unknown) => { errors.push(error); messageErrors.push(error); }, warning: (notice: string) => { notices.push(notice); } },
     setTimeout: opts.scheduleClearRetry ?? ((fn: () => void) => setImmediate(fn)),
@@ -125,7 +126,7 @@ function fixture(opts: { clearFailures?: number; clearOutcome?: "changed" | "leg
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
   }).outputText;
   vm.runInContext(`${code}\nglobalThis.runSend = send; globalThis.runStart = (id) => startSuperAgent(id); globalThis.startState = () => superAgentStartAction.value; globalThis.buttonLabel = () => sendButtonLabel.value; globalThis.isSending = () => sending.value; globalThis.reloadDraft = () => applyDraft(snapshotDraft());`, context);
-  return { props, draft, imageAttachments, errors, messageErrors, calls, cleared, clearRevisions, notices, localDrafts, pendingDrafts, pendingDraftEpochs, cachedDrafts, resolve, reject, superAgentActiveView, startRequestIds,
+  return { props, draft, imageAttachments, errors, messageErrors, calls, cleared, clearRevisions, notices, localDrafts, analytics, pendingDrafts, pendingDraftEpochs, cachedDrafts, resolve, reject, superAgentActiveView, startRequestIds,
     send: () => context.runSend() as Promise<void>,
     click: (id = "ready") => context.runStart(id) as Promise<void>,
     startState: () => context.startState(),
@@ -218,6 +219,40 @@ test("点击澄清回复确认直接启动，重复点击只提交一次并保�
   assert.deepEqual(f.calls, ["start:workflow:分析项目", "snapshot"]);
   assert.equal(f.draft.value, "还没发出的草稿");
   assert.deepEqual(f.cleared, []);
+});
+
+test("Super Agent 启动确认与成功结果按触发来源各上报一次", async () => {
+  const clickFixture = fixture({ superAgent: true });
+  const starting = clickFixture.click();
+  await new Promise(resolve => setImmediate(resolve));
+  clickFixture.resolve();
+  await starting;
+  assert.deepEqual(clickFixture.analytics, [
+    { name: "super_agent_start_confirm", data: { source: "button" } },
+    { name: "super_agent_start_result", data: { source: "button", status: "success" } },
+  ]);
+
+  const messageFixture = fixture({ superAgent: true });
+  messageFixture.resolve();
+  await messageFixture.send();
+  assert.deepEqual(messageFixture.analytics, [
+    { name: "super_agent_start_confirm", data: { source: "message" } },
+    { name: "super_agent_start_result", data: { source: "message", status: "success" } },
+  ]);
+});
+
+test("Super Agent 启动失败上报失败结果并保留错误提示", async () => {
+  const f = fixture({ superAgent: true });
+  f.draft.value = "";
+  const starting = f.click();
+  await new Promise(resolve => setImmediate(resolve));
+  f.reject(new Error("暂时无法连接"));
+  await starting;
+  assert.deepEqual(f.analytics, [
+    { name: "super_agent_start_confirm", data: { source: "button" } },
+    { name: "super_agent_start_result", data: { source: "button", status: "failed", error_code_group: "request_error" } },
+  ]);
+  assert.deepEqual(f.messageErrors, ["团队协作启动失败：暂时无法连接"]);
 });
 
 test("空草稿可启动，失败后使用同一请求重试", async () => {

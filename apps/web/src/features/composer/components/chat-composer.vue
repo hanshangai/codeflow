@@ -105,6 +105,7 @@ import { isSharedWorkspaceSelectionId } from "../../../utils/workspaceId";
 import { createBrowserUuid } from "../../../utils/browserUuid";
 import { handleWorkspaceClientOffline } from "../../../utils/clientOfflineNotice";
 import { handleWorkspacePersistenceFailure } from "../../../utils/workspacePersistenceFailure";
+import { trackProductEvent } from "../../../analytics/analytics";
 import ImagePreview from "../../../shared/components/ImagePreview.vue";
 import { hasDirtyPreviewWindows } from "../../explorer/previewWindowEditor";
 import HtmlPreview from "../../explorer/components/html-preview.vue";
@@ -3358,6 +3359,8 @@ async function startSuperAgent(expectedReplyId?: string): Promise<void> {
   if (sending.value || !props.workflowToggleVisible || !recommendationEnabled.value) return;
   const action = expectedReplyId ? superAgentStartAction.value : null;
   if (expectedReplyId && (action?.itemId !== expectedReplyId || action.started)) return;
+  const startSource = expectedReplyId ? "button" : "message";
+  trackProductEvent("super_agent_start_confirm", { source: startSource });
   const sendWorkspaceId = props.workspaceId;
   const sendThreadId = props.threadId;
   const sendDraftWorkspaceScopeToken = draftWorkspaceScopeToken;
@@ -3475,11 +3478,20 @@ async function startSuperAgent(expectedReplyId?: string): Promise<void> {
       chat.setChatWorkflowSnapshot(sendThreadId, { recommendationEnabled: existing?.recommendationEnabled ?? true, tasks });
     }
     if (draftToClear) clearSubmittedDraftAfterSuccess(draftToClear);
+    trackProductEvent("super_agent_start_result", { source: startSource, status: "success" });
   } catch (error) {
     const scope = "composer.super-agent-start";
-    if (handleWorkspaceClientOffline(error, { scope, workspaceId: sendWorkspaceId, threadId: sendThreadId })) return;
+    if (handleWorkspaceClientOffline(error, { scope, workspaceId: sendWorkspaceId, threadId: sendThreadId })) {
+      trackProductEvent("super_agent_start_result", { source: startSource, status: "failed", error_code_group: "client_offline" });
+      return;
+    }
     console.error("[composer.super-agent.start.failed]", { ...describeWorkflowFailure(error), workspaceId: sendWorkspaceId,
       threadId: sendThreadId, workflowId, rootCause: error instanceof Error ? error.message : String(error) });
+    trackProductEvent("super_agent_start_result", {
+      source: startSource,
+      status: "failed",
+      error_code_group: isApiResultError(error) ? "request_rejected" : "request_error",
+    });
     if (!handleWorkspacePersistenceFailure(error, { workspaceId: sendWorkspaceId, operation: scope })) {
       message.error(error instanceof Error ? "团队协作启动失败：" + error.message : "团队协作启动失败");
     }
