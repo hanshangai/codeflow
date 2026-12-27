@@ -209,3 +209,38 @@ test("新初始化且尚无提交的 Git 项目仍可记录真实验证依据", 
   assert.equal(report.output.checks[0].status, "execution_succeeded");
   assert.match(report.output.codeHash, /^[a-f0-9]{64}$/);
 });
+
+
+test("验收仅在引用较早的原话时读取历史", async t => {
+  const { store, turn } = project(t);
+  const tools = createKnowledgeSuggestionTurn({ store, workspaceId: "ws", threadId: "thread", turnId: "turn",
+    engine: "codex", origin: "chat", canPropose: false, isActive: () => true, specificationTurn: turn, emit: () => {} });
+  let reads = 0;
+  let admitted = false;
+  const execute = (nodeId: string | null, requirement: string) => tools.executeWithHistory("knowledge.acceptance.record", {
+    checks: [{ nodeId, requirement, method: "验证", evidenceItemIds: [] }],
+  }, async operation => {
+    admitted = true;
+    try { return operation(); } finally { admitted = false; }
+  }, async () => {
+    assert.equal(admitted, false);
+    reads++;
+    return ["旧要求保留零值。", "第一条", "第二条"];
+  });
+  assert.equal((await execute("spec", "失败时不得继续写入。")).ok, true);
+  assert.equal((await execute(null, "修改失败路径")).ok, true);
+  assert.equal(reads, 0);
+  const older = { nodeId: null, requirement: 'older requirement', method: 'test', evidenceItemIds: [] };
+  for (const invalid of [
+    { ...older, method: '' },
+    { ...older, evidenceItemIds: ['invented'] },
+    { ...older, nodeId: 'unread-spec' },
+  ]) {
+    await assert.rejects(tools.executeWithHistory('knowledge.acceptance.record', { checks: [older, invalid] },
+      async operation => operation(), async () => { reads++; return []; }), { code: 'KNOWLEDGE_ASSET_INPUT_INVALID' });
+  }
+  assert.equal(reads, 0, 'invalid checks must fail before querying history');
+  assert.equal((await execute(null, "旧要求保留零值。")).ok, true);
+  assert.equal(reads, 1);
+  await assert.rejects(execute(null, "第一条\n\n第二条"), /原文/);
+});

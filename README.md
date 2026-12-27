@@ -1,10 +1,17 @@
 # CodeFlow
 
+[English](README.en.md) | 简体中文
+
+[![GitHub stars](https://img.shields.io/github/stars/hanshangai/codeflow?style=social)](https://github.com/hanshangai/codeflow/stargazers)
+[![License](https://img.shields.io/github/license/hanshangai/codeflow)](LICENSE)
+[![Latest release](https://img.shields.io/github/v/release/hanshangai/codeflow)](https://github.com/hanshangai/codeflow/releases)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-2f6feb)](https://codeflowai.cn/download/)
+
 **面向 AI Native 研发的团队协作工作台**
 
 描述你的需求，Super Agent 按协作流程调度产品经理、技术专家、评审专家、测试专家和交付专员，从需求澄清推进到交付。你也可以自定义专家和协作模式，让 Super Agent 按团队的研发方法组织任务。
 
-[下载桌面版](https://codeflowai.cn/download/) · [源码启动](#源码开发) · [参与贡献](CONTRIBUTING.md)
+[下载桌面版](https://codeflowai.cn/download/) · [源码启动](#源码开发) · [参与贡献](CONTRIBUTING.md) · [English](README.en.md)
 
 ![CodeFlow 桌面工作台，展示 Super Agent 任务的测试结果和五位专家的执行状态](apps/web/public/images/landing/desktop-workbench.png)
 
@@ -77,6 +84,16 @@ VITE_CODEFLOWAI_SERVER_WS_ORIGIN=wss://codeflowai.cn pnpm dev:desktop:source
 公开仓库包含 [Desktop](apps/desktop)、[Client](apps/desktop/client)、[Web](apps/web) 和 [shared](packages/shared)，采用 [Apache-2.0](LICENSE) 许可。Server 独立维护。社区构建的使用与分发遵循[许可证说明](LICENSES.md)，官方升级签名和服务发布权限由官方管理。
 
 [贡献指南](CONTRIBUTING.md) · [安全问题报告](SECURITY.md)
+
+## 关注与支持
+
+如果 CodeFlow 对你有帮助，欢迎在 GitHub 上点一个 Star，让更多开发者看到这个项目。
+
+[![Star on GitHub](https://img.shields.io/github/stars/hanshangai/codeflow?style=social)](https://github.com/hanshangai/codeflow/stargazers)
+
+- 问题与建议：[提交 Issue](https://github.com/hanshangai/codeflow/issues)
+- 参与开发：[贡献指南](CONTRIBUTING.md)
+- 版本更新：[Releases](https://github.com/hanshangai/codeflow/releases) · [更新日志](https://codeflowai.cn/upgrade)
 
 ## 官方交流群
 

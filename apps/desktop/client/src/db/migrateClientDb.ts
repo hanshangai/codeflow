@@ -1,5 +1,6 @@
 import type { SqliteDb } from "./sqliteTypes.js";
 import { createChatWorkflowTables } from "./chatWorkflowSchema.js";
+import { ensureConversationEventTypeIndex } from "./repos/eventRepo.js";
 import {
   ENGINE_MODEL_PROVIDERS,
   createDefaultRoleExecutionCustomConfig,
@@ -2011,7 +2012,9 @@ function ensureWorkspaceSoftDeleteColumn(db: SqliteDb): void {
   ensureColumn(db, "workspaces", "is_deleted", "INTEGER NOT NULL DEFAULT 0");
 }
 
+/** 创建事件表；组合索引仅随新表初始化，旧表由历史读取按需维护。 */
 function applyV10(db: SqliteDb): void {
+  const isNew = !tableExists(db, "conversation_events");
   db.exec(`
     CREATE TABLE IF NOT EXISTS raw_engine_events (
       seq INTEGER PRIMARY KEY,
@@ -2041,6 +2044,7 @@ function applyV10(db: SqliteDb): void {
     CREATE INDEX IF NOT EXISTS idx_conversation_events_thread_seq
       ON conversation_events(thread_id, seq);
   `);
+  if (isNew) ensureConversationEventTypeIndex(db);
 }
 
 /** v11：幂等补齐工作区上下文偏好。 */

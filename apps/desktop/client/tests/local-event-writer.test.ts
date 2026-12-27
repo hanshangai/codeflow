@@ -1094,3 +1094,47 @@ test("Worker后置数据库索引按批原子更新turn与进度，正文失败�
   await writer.indexDatabase(f.workspaceId, receipt.batchId);
   await writer.completeIndexes(f.workspaceId, receipt.batchId, receipt.messages.length);
 });
+
+test("acceptance index creation keeps subsequent Writer commits available", async t => {
+  const f = fixture(t), Writer = await writerClass();
+  const scoped = f.db.forWorkspace(f.workspaceId);
+  scoped.db.exec("DROP INDEX idx_conversation_events_thread_type_seq");
+  scoped.turns.insertStarted({ workspaceId: f.workspaceId, threadId: "thread", engine: "claude", turnId: "turn", startedAt: 1, startEventSeq: 1 });
+  const { createRawEventMaintenanceProcess } = await import("../src/diagnostics/rawEventMaintenanceProcess.js");
+  const worker = createRawEventMaintenanceProcess();
+  t.after(() => worker.close());
+  const writer = new Writer({ dbPath: f.dbPath, db: f.db, onFatalError(error) { throw error; } });
+  f.own(writer);
+  await writer.ready();
+  const input = { requestId: "acceptance-history", workspaceId: f.workspaceId, threadId: "thread", turnId: "turn" };
+  assert.deepEqual(await writer.readAcceptanceHistory(input, worker.readAcceptanceHistory, () => {}), []);
+  const eventBatch = batch(f.workspaceId, "after-index-build");
+  const receipt = await writer.submit(eventBatch);
+  assert.equal(receipt.messages.length, 1);
+  await writer.completeIndexes(f.workspaceId, eventBatch.batchId, 1);
+  let entered!: () => void, release!: () => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  const first = writer.readAcceptanceHistory(input, async (source, options) => {
+    assert.equal(options.allowIndexBuild, false);
+    entered();
+    await hold;
+    return worker.readAcceptanceHistory(source, options);
+  }, () => {});
+  await started;
+  let secondStarted = false;
+  const second = writer.readAcceptanceHistory({ ...input, requestId: "another-acceptance" }, (source, options) => {
+    secondStarted = true;
+    return worker.readAcceptanceHistory(source, options);
+  }, () => {});
+  try {
+    const concurrent = batch(f.workspaceId, "during-indexed-history");
+    await writer.submit(concurrent);
+    await writer.completeIndexes(f.workspaceId, concurrent.batchId, 1);
+    assert.equal(secondStarted, false, "concurrent history must wait outside the Writer queue");
+  } finally {
+    release();
+    await Promise.all([first, second]);
+  }
+  assert.equal(secondStarted, true);
+});

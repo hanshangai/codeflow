@@ -64,14 +64,15 @@ export function createKnowledgeSuggestionTurn(input: {
   const changes = new Map<string, string>();
   let revision = 0;
   const reportSpecificationLimit = createKnowledgeSpecificationLimitReporter(input);
-  return {
+  const tools = {
     reportSpecificationLimit,
-    execute(toolId: string, raw: unknown): HostToolExecutionResult {
+    /** 历史从宿主按需传入，保留同步工具和编排的原调用边界。 */
+    execute(toolId: string, raw: unknown, history?: readonly string[]): HostToolExecutionResult {
       if (toolId !== "knowledge.change.propose") {
         try {
           if (toolId === "knowledge.acceptance.record") {
             if (!input.specificationTurn) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_REQUIRED", "当前回合尚未提供可追踪规格，不能记录验收依据", 400);
-            return input.specificationTurn.record(raw);
+            return input.specificationTurn.record(raw, history);
           }
           const result = executeKnowledgeAssetReadTool(input.store, toolId, raw);
           if (toolId === "knowledge.rules.read" && result.ok && input.specificationTurn) {
@@ -98,5 +99,15 @@ export function createKnowledgeSuggestionTurn(input: {
       });
       return { ok: true, output: { proposalId: change.id, status: "pending", approvalUrl: href, formalKnowledgeChanged: false, continueCurrentTask: true } };
     },
+    /** 历史查询在同步数据库许可外执行，记录时重新验证回合状态。 */
+    async executeWithHistory(toolId: string, raw: unknown, run: <T>(operation: () => T) => Promise<T>,
+      readHistory: () => Promise<readonly string[]>): Promise<HostToolExecutionResult> {
+      const result = await run(() => toolId === "knowledge.acceptance.record" && input.specificationTurn?.needsUserHistory(raw)
+        ? null : tools.execute(toolId, raw));
+      if (result !== null) return result;
+      const history = await readHistory();
+      return run(() => tools.execute(toolId, raw, history));
+    },
   };
+  return tools;
 }

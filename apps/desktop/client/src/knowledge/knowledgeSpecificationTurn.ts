@@ -138,6 +138,26 @@ export function createKnowledgeSpecificationTurn(input: {
     recordRules(input.specifications, input.specifications.paths ?? []);
     initialProvided = true;
   };
+  /** 先核对参数、已读规格和执行依据，避免无效请求读历史。 */
+  const validateChecks = (raw: unknown) => {
+    assertActive();
+    const value = knowledgeRecord(raw);
+    if (!Array.isArray(value.checks) || value.checks.length > 50) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "验收检查必须为不超过50项的数组", 400);
+    return value.checks.map(rawCheck => {
+      const check = knowledgeRecord(rawCheck);
+      const nodeId = check.nodeId === null ? null : knowledgeText(check.nodeId, 200, true);
+      const requirement = knowledgeText(check.requirement, 8000, true);
+      const method = knowledgeText(check.method, 2000, true);
+      if (nodeId !== null && !delivered.get(nodeId)?.content.includes(requirement)) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "验收要求必须逐字引用实际提供的规格或本次用户原文", 400);
+      if (!Array.isArray(check.evidenceItemIds) || check.evidenceItemIds.length > 30) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "执行引用格式无效", 400);
+      const evidence = check.evidenceItemIds.map(value => {
+        const itemId = knowledgeText(value, 300, true), execution = executions.get(itemId);
+        if (!execution) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", `未观察到本轮真实执行：${itemId}`, 400);
+        return { ...execution };
+      });
+      return { nodeId, requirement, method, evidence };
+    });
+  };
   return {
     provided,
     recordRules,
@@ -165,28 +185,22 @@ export function createKnowledgeSpecificationTurn(input: {
         previous.status = event.payload.status === "failed" || previous.exitCode !== null && previous.exitCode !== 0 ? "failed" : "completed";
       }
     },
-    /** 保留要求与真实执行引用；源码或规格变化后仅标记需复核，历史事件不删除。 */
-    record(raw: unknown) {
-      assertActive();
-      const value = knowledgeRecord(raw);
-      if (!Array.isArray(value.checks) || value.checks.length > 50) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "验收检查必须为不超过50项的数组", 400);
-      // 未请求规格时，仅允许记录用户要求，避免验收时隐式加载规格正文。
+    /** 只在有效的用户要求无法匹配本轮原话时读历史。 */
+    needsUserHistory(raw: unknown): boolean {
+      return validateChecks(raw).some(({ nodeId, requirement }) => nodeId === null && !input.userRequirements.includes(requirement));
+    },
+    /** 历史引用必须在单条消息内匹配，等待后重新校验回合。 */
+    record(raw: unknown, history: readonly string[] = []) {
+      const validated = validateChecks(raw);
+      for (const { nodeId, requirement } of validated) {
+        if (nodeId === null && !input.userRequirements.includes(requirement) && !history.some(text => text.includes(requirement))) {
+          throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "验收要求必须逐字引用实际提供的规格或本次用户原文", 400);
+        }
+      }
       const nowSpecifications = currentSpecificationHash();
       const baselineStatus = nowSpecifications === specificationHash(deliveredRules()) ? "unchanged" : "changed";
       const codeHash = codeFingerprint(input.store);
-      const checks = value.checks.map(rawCheck => {
-        const check = knowledgeRecord(rawCheck);
-        const nodeId = check.nodeId === null ? null : knowledgeText(check.nodeId, 200, true);
-        const requirement = knowledgeText(check.requirement, 8000, true);
-        const method = knowledgeText(check.method, 2000, true);
-        const body = nodeId === null ? input.userRequirements : delivered.get(nodeId)?.content;
-        if (!body || !body.includes(requirement)) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "验收要求必须逐字引用实际提供的规格或本次用户原文", 400);
-        if (!Array.isArray(check.evidenceItemIds) || check.evidenceItemIds.length > 30) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "执行引用格式无效", 400);
-        const evidence = check.evidenceItemIds.map(value => {
-          const itemId = knowledgeText(value, 300, true), execution = executions.get(itemId);
-          if (!execution) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", `未观察到本轮真实执行：${itemId}`, 400);
-          return { ...execution };
-        });
+      const checks = validated.map(({ nodeId, requirement, method, evidence }) => {
         let status: CheckStatus = "unverified";
         if (evidence.some(item => item.status === "failed")) status = "failed";
         else if (baselineStatus === "changed" || evidence.some(item => item.specificationHash !== nowSpecifications || item.mutation !== mutation)) status = "needs_recheck";

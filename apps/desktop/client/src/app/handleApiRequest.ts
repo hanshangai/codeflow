@@ -461,6 +461,8 @@ export type ApiHandlerContext = {
   getTurnFinalizationFailure?: (input: { workspaceId: WorkspaceId; threadId: ThreadId }) => { turnId: TurnId; errorCode: string } | null;
   /** 旧仓储只在短同步许可内访问，回调不得跨越异步副作用。 */
   withDatabase?: <T>(requestId: string, operation: () => T) => Promise<T>;
+  /** 按回合边界读取较早的用户消息；生产入口交数据库 Worker 执行。 */
+  readAcceptanceUserHistory?: (input: { requestId: string; workspaceId: WorkspaceId; threadId: ThreadId; turnId: TurnId }) => Promise<string[]>;
   /** 控制响应提前返回后，原运行时owner继续持有并消费完整API尾链。 */
   trackApiTail?: (work: Promise<void>, context: { requestId: string; method: string; workspaceId: WorkspaceId | null; threadId: ThreadId | null }) => void;
   /** 发送编排事件到 Server；定时任务等 API 内部启动流程时复用。 */
@@ -3238,7 +3240,7 @@ async function continueThreadTurnWithManagedServices(
     const specificationTurn = !input.superAgent && workspaceKnowledge.knowledgeAssetTools ? createKnowledgeSpecificationTurn({
       store: new KnowledgeAssetStore(input.workspacePath),
       workspaceId: input.workspaceId, threadId: input.threadId, turnId: input.turnId, engine: input.engine,
-      userRequirements: await withApiDatabase(ctx, input.requestId, () => [input.promptText, ...ctx.db.conversationEvents.listByThreadType(input.threadId, "item.userMessage.created", { limit: 100 }).map(event => (event.payload as { text?: string }).text ?? "")].join("\n\n")),
+      userRequirements: input.displayText,
       isActive: () => input.isThreadLifecycleCurrent() && isRuntimeTurnCurrent(ctx, input),
       emit: event => emitConversation(ctx, event),
     }) : null;
@@ -3352,10 +3354,15 @@ async function continueThreadTurnWithManagedServices(
                   }));
                 }
                 if (String(tool.toolId).startsWith("knowledge.")) {
-                  try { return await withApiDatabase(ctx, input.requestId, () => knowledgeTurn ? knowledgeTurn.execute(String(tool.toolId), toolInput) : suggestions.execute(String(tool.toolId), toolInput)); }
-                  catch (error) {
+                  try {
+                    const toolId = String(tool.toolId);
+                    const activeKnowledgeTurn = knowledgeTurn;
+                    if (activeKnowledgeTurn) return await withApiDatabase(ctx, input.requestId, () => activeKnowledgeTurn.execute(toolId, toolInput));
+                    return await suggestions.executeWithHistory(toolId, toolInput,
+                      operation => withApiDatabase(ctx, input.requestId, operation), () => readAcceptanceUserHistory(ctx, input));
+                  } catch (error) {
                     await writeWorkspaceTurnLog(ctx, "error", "knowledge-assets", "ordinary chat project knowledge tool failed", { code: knowledgeFailure(error).code, requestId: input.requestId, workspaceId: input.workspaceId, threadId: input.threadId, turnId: input.turnId, toolId: String(tool.toolId), responseAttempted: true, responseDelivered: true }, { errors: [error] });
-                    return { ok: false, ...knowledgeFailure(error), output: { requestId: input.turnId } };
+                    return { ok: false, ...knowledgeFailure(error), output: { requestId: input.requestId, turnId: input.turnId } };
                   }
                 }
                 if (!roleToolRuntime) return { ok: false, code: "TOOL_RUNTIME_UNAVAILABLE", message: `当前会话未启用角色工具运行时：${toolId}`, output: { code: "TOOL_RUNTIME_UNAVAILABLE", toolId }, durationMs: 0 };
@@ -3766,6 +3773,14 @@ export function isRuntimeTurnCurrent(ctx: Pick<ApiHandlerContext, "db" | "withDa
   if (!ctx.withDatabase) return isTurnStillStarted(ctx, input.turnId);
   if (!ctx.getActiveThreadTurn) throw new Error("ORDINARY_TURN_RUNTIME_OWNER_REQUIRED");
   return ctx.getActiveThreadTurn({ workspaceId: input.workspaceId, threadId: input.threadId, includeDb: false })?.turnId === input.turnId;
+}
+
+/** 旧要求必须经已装配的异步历史入口验证，缺少入口时显式失败。 */
+export function readAcceptanceUserHistory(ctx: ApiHandlerContext,
+  input: { requestId: string; workspaceId: WorkspaceId; threadId: ThreadId; turnId: TurnId }): Promise<string[]> {
+  if (!ctx.readAcceptanceUserHistory) throw new KnowledgeAssetError("KNOWLEDGE_ACCEPTANCE_HISTORY_UNAVAILABLE", "当前无法读取较早的用户原话，可引用本轮消息后重试", 503);
+  const { requestId, workspaceId, threadId, turnId } = input;
+  return ctx.readAcceptanceUserHistory({ requestId, workspaceId, threadId, turnId });
 }
 
 /** 新 turn 启动前重试上个回合固定的终态阶段，失败时明确终止当前 API。 */
