@@ -25,6 +25,7 @@ import type {
 import { ActiveTurnInputClosedError, ThreadEventFlushError, withThreadEventFlush } from "../threadSession.js";
 import { createEngineWorkspaceLogFailure, engineDiagnosticCause, engineProtocolIdentifier, isEngineWorkspaceLogFailure, logEngineInteraction, writeEngineWorkspaceLog, type EngineWorkspaceLogWriter } from "../threadSession.js";
 import { readEngineConfig, type EngineCredentialConfig } from "../../enginesConfig.js";
+import { logger } from "../../logger.js";
 import type { EngineCredentialLease } from "../../security/builtInRelayCredentialService.js";
 import { buildClientChildProcessEnv } from "../../runtime/clientProcessEnv.js";
 import { SessionInvalidatedError } from "../sessionInvalidatedError.js";
@@ -447,6 +448,7 @@ export class ClaudeThreadSession implements ThreadEngineSession {
     boundary: ClaudeSendBoundary, publishResult: (value: { responseText: string }) => void): Promise<{ responseText: string }> {
     if (this.active) throw new Error("当前 thread 有未完成的 turn");
     if (this.promptOwner) throw Object.assign(new Error("Claude 提示文件尚未释放，请显式关闭后重试"), { code: "CLAUDE_PROMPT_RELEASE_PENDING", retryable: false });
+    const dispatchStartedAt = logger.isDebugEnabled() ? performance.now() : undefined;
     const requiredSkillGate = createClaudeRequiredSkillGate(input.requiredWorkspaceSkills);
     this.emitters = emitters;
     const emitConversation = emitters.conversation;
@@ -478,6 +480,16 @@ export class ClaudeThreadSession implements ThreadEngineSession {
     this.promptOwner = appendSystemPromptFile;
     const preparationToken = this.lifecycleToken;
     const requestId = appendSystemPromptFile?.requestId ?? `claude-turn:${randomUUID()}`;
+    const timedPhases = new Set<string>();
+    /** 每个阶段只记录一次相对派发耗时，不记录协议正文或凭据。 */
+    const logTiming = (phase: string, at?: number) => {
+      if (dispatchStartedAt === undefined || timedPhases.has(phase)) return;
+      timedPhases.add(phase);
+      logEngineInteraction("claude", this.opts.workspaceId, "turn.timing", () => ({
+        requestId, threadId: this.opts.threadId, turnId: input.turnId, pid: boundary.child?.pid,
+        phase, elapsedMs: (at ?? performance.now()) - dispatchStartedAt,
+      }));
+    };
     let stage = "prepare";
     let platformToolBridge: ClaudePlatformToolBridge | null = null;
     let primaryFailure: { error: unknown } | undefined;
@@ -518,6 +530,7 @@ export class ClaudeThreadSession implements ThreadEngineSession {
     };
     try {
     assertDispatchCurrent();
+    logTiming("dispatch.start", dispatchStartedAt);
 
     const accessMode = input.accessMode ?? "current";
     const autoCompactPct = normalizeAutoCompactPct(input.autoCompactPct);
@@ -666,6 +679,7 @@ export class ClaudeThreadSession implements ThreadEngineSession {
       this.credentialLease?.assertCurrent();
       assertDispatchCurrent();
       boundary.ownedProcessGroup = input.monitorNativeBackgroundTasks === true && process.platform !== "win32";
+      const spawnStartedAt = dispatchStartedAt === undefined ? undefined : performance.now();
       child = spawn(cli.command, fullArgs, {
         cwd: this.opts.workspacePath,
         env: childEnv,
@@ -673,6 +687,7 @@ export class ClaudeThreadSession implements ThreadEngineSession {
         windowsHide: true,
         detached: boundary.ownedProcessGroup,
       });
+      const spawnReturnedAt = dispatchStartedAt === undefined ? undefined : performance.now();
       childFacts = observeClaudeChild(child);
       boundary.child = child;
       boundary.facts = childFacts;
@@ -935,9 +950,20 @@ export class ClaudeThreadSession implements ThreadEngineSession {
           });
           throw sessionIdentityFailure;
         }
+        logTiming("stdout.system_init_processed");
         activeTurn.sessionIdentityConfirmed = true;
         if (initSessionId) this.setSessionId(initSessionId as SessionId, bufferedEmit);
         this.observeInputActionCatalog(rawEvent, runToken);
+      }
+      // 这些阶段在 stdout 队列消费时记录，耗时包含 Client 排队和调度。
+      if (dispatchStartedAt !== undefined && rawType === "stream_event" && rawEvent
+        && !String(rawEvent.parent_tool_use_id ?? rawEvent.message?.parent_tool_use_id ?? "").trim()) {
+        const event = rawEvent.event;
+        if (event?.type === "message_start" && event.message?.role === "assistant" && String(event.message.id ?? "").trim()) {
+          logTiming("stdout.model_message_start_processed");
+        }
+        if (event?.type === "content_block_delta" && event.delta?.type === "text_delta"
+          && typeof event.delta.text === "string" && event.delta.text.length > 0) logTiming("stdout.model_text_delta_processed");
       }
       const skillGateError = inspectClaudeRequiredSkillEvent(requiredSkillGate, rawEvent);
       if (skillGateError && !requiredSkillFailure) {
@@ -1380,6 +1406,7 @@ export class ClaudeThreadSession implements ThreadEngineSession {
           gotFirstOutput = true;
           clearTimeout(startupTimer);
           if (timeoutPolicy.mode === "activity") timeoutController.start();
+          logTiming("stdout.line_received");
         }
         stdoutLines.push(line);
         stdoutRevision++;
@@ -1502,6 +1529,8 @@ export class ClaudeThreadSession implements ThreadEngineSession {
     this.activeTurnSettled = activeTurnSettled;
     // 先建立原始事件接收与关闭屏障，再等待初始写入，保证该窗口终止也能排空输出。
     try {
+      logTiming("spawn.start", spawnStartedAt);
+      logTiming("spawn.returned", spawnReturnedAt);
       if (expectedSessionId || platformToolBridge) {
         /** 同时观察写入和预检响应，任一失败均释放本次等待。 */
         const requestControl = async (subtype: "initialize" | "mcp_status", timeoutMs: number): Promise<Record<string, unknown>> => {
@@ -1529,6 +1558,7 @@ export class ClaudeThreadSession implements ThreadEngineSession {
           childFacts.error.then(fact => { throw fact.error; }),
           childFacts.close.then(() => { throw new Error("Claude 在初始化预检期间退出。"); }),
         ]);
+        logTiming("initialize.ack_processed");
         if (platformToolBridge) {
           const deadline = Date.now() + STARTUP_TIMEOUT_MS;
           let unavailable: { name: string; status: string; missing: string[] } | undefined;
@@ -1565,6 +1595,7 @@ export class ClaudeThreadSession implements ThreadEngineSession {
         childFacts.close.then(() => { throw boundary.cancellation ?? Object.assign(new Error("Claude 初始输入未确认前已退出"), { requestOutcomeUnknown: true }); }),
       ]);
       if (boundary.cancellation) throw boundary.cancellation;
+      logTiming("stdin.initial_written");
     } catch (error) {
       stdinLifecycle.cancelLocalInputQueued();
       if (error !== boundary.cancellation) {
@@ -1596,7 +1627,10 @@ export class ClaudeThreadSession implements ThreadEngineSession {
         clearTimeout(startupTimer);
         platformToolBridge?.setExecutionEnabled(false);
         response = { responseText: this.assistantLifecycle.latestText(input.turnId) ?? state.latestAssistantText };
-        this.logInteraction("turn.result_committed", child, () => ({ sinceRootResultMs: performance.now() - rootResultAt! }));
+        this.logInteraction("turn.result_committed", child, () => ({
+          requestId, elapsedMs: dispatchStartedAt === undefined ? undefined : performance.now() - dispatchStartedAt,
+          sinceRootResultMs: performance.now() - rootResultAt!,
+        }));
         boundary.completed = true;
         stage = "post_result_cleanup";
         publishResult(response);
