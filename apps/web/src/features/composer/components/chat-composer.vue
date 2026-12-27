@@ -1608,6 +1608,8 @@ watch(
   { flush: "sync" },
 );
 const threadPrefs = computed(() => chat.threadPrefsByThreadId[String(props.threadId)] ?? {});
+/** 区分已读取的会话偏好与首次加载占位，避免把目录默认模型当成当前会话模型。 */
+const threadPrefsHydrated = computed(() => chat.threadPrefsByThreadId[String(props.threadId)] !== undefined);
 const emit = defineEmits<{ modelPrefsChange: [prefs: { model: string | null; effort: string | null }]; focusWorkflowTodo: [target: { taskId: string; nodeId: string }] }>();
 
 /** 仅把用户主动选择的模型配置通知宿主，恢复历史会话不覆盖项目偏好。 */
@@ -1621,7 +1623,7 @@ const modelCatalogReady = computed(() => (
   && engineStatus.value != null
   && engineStatus.value.models.length > 0
 ));
-const effectiveThreadPrefs = computed(() => modelCatalogReady.value
+const effectiveThreadPrefs = computed(() => modelCatalogReady.value && threadPrefsHydrated.value
   ? resolveThreadPrefsWithCatalogDefaults(engine.value, threadPrefs.value, engineStatus.value?.models ?? [])
   : null);
 const resolvedModelId = computed(() => String(effectiveThreadPrefs.value?.model ?? threadPrefs.value.model ?? "").trim());
@@ -2497,6 +2499,7 @@ const firstAllowedProviderModel = computed(() => {
 watch(
   () => [
     props.threadId,
+    threadPrefsHydrated.value,
     hasConversationHistory.value,
     restrictModelsByKeyProvider.value,
     availableModelProviderIds.value?.join("|") ?? "legacy",
@@ -2504,8 +2507,8 @@ watch(
     engineStatus.value?.models.length ?? 0,
   ] as const,
   () => {
-    // 知识会话必须保留明确选择的供应商；凭据不可用时展示错误并阻止发送。
-    if (isKnowledgeSession.value || hasConversationHistory.value || !restrictModelsByKeyProvider.value) return;
+    // 知识会话必须保留明确选择的供应商；会话偏好未读取或已有历史时不得自动改写模型。
+    if (isKnowledgeSession.value || !threadPrefsHydrated.value || hasConversationHistory.value || !restrictModelsByKeyProvider.value) return;
     if (userSelectedModelManually.value) return;
     const provider = selectedModelProvider.value;
     if (provider && availableModelProviderIds.value?.some((providerId) => providerId === provider.id)) return;

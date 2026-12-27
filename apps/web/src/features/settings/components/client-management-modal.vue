@@ -137,8 +137,8 @@ watch(
 <template>
   <component
     :is="embedded ? 'div' : Modal"
-    v-bind="!embedded ? { open, title: '设备与运行状态', footer: null, width: 'min(560px, calc(100vw - 24px))', centered: true,
-      bodyStyle: { height: isCurrentSharedWorkspace ? 'min(360px, calc(100dvh - 180px))' : 'min(240px, calc(100dvh - 180px))', overflow: 'hidden' } } : {}"
+    v-bind="!embedded ? { open, title: '设备与运行状态', footer: null, width: 'min(640px, calc(100vw - 24px))', centered: true,
+      bodyStyle: { height: isCurrentSharedWorkspace ? 'min(560px, calc(100dvh - 180px))' : 'min(420px, calc(100dvh - 180px))', overflow: 'hidden' } } : {}"
     v-on="!embedded ? { cancel: handleClose } : {}"
   >
     <div class="client-mgmt" :class="{ 'client-mgmt--embedded': embedded }">

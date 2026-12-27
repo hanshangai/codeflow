@@ -7,12 +7,15 @@ import ts from "typescript";
 import * as vue from "vue";
 import { isComposerInputActionsEnabled } from "../src/features/composer/input-actions.ts";
 import { resolveSubmitPathReferences } from "../src/features/composer/path-reference-submit.ts";
+import { CLAUDE_MODELS, resolveThreadPrefsWithCatalogDefaults } from "@codeflowai/shared";
 import { createApiResultError, isApiResultError } from "../src/api/request.ts";
+import { isNetworkFetchFailure, NETWORK_FETCH_FAILURE_MESSAGE } from "../src/utils/clientOfflineNotice.ts";
 
 const { parse, compileTemplate } = createRequire(import.meta.url)("vue/compiler-sfc") as typeof import("vue/compiler-sfc");
 const files = {
   composer: new URL("../src/features/composer/components/chat-composer.vue", import.meta.url),
   panel: new URL("../src/features/chat/components/chat-panel.vue", import.meta.url),
+  workflow: new URL("../src/features/chat/components/chat-workflow-panel.vue", import.meta.url),
 };
 type Component = keyof typeof files;
 type TemplateNode = NonNullable<NonNullable<ReturnType<typeof parse>["descriptor"]["template"]>["ast"]>["children"][number];
@@ -28,7 +31,7 @@ function evaluate(component: Component, names: string[], context: Record<string,
     assert.ok(node, `缺少实际声明 ${name}`);
     return node.getText(ast);
   });
-  const sandbox = { computed: vue.computed, ref: vue.ref, isComposerInputActionsEnabled,
+  const sandbox = { computed: vue.computed, ref: vue.ref, isComposerInputActionsEnabled, isNetworkFetchFailure, NETWORK_FETCH_FAILURE_MESSAGE,
     handleWorkspaceClientOffline: () => false, handleWorkspacePersistenceFailure: () => false, isWorkspacePersistenceFailure: () => false,
     ...context, result: {} };
   vm.runInNewContext(ts.transpileModule(`${statements.join("\n")}\nglobalThis.result = { ${names.join(",")} };`, {
@@ -89,6 +92,24 @@ test("本机离线普通会话开放附件、Slash/技能和文件提示，受�
   props.surface = "h5";
   assert.equal(values.inputActionsEnabled.value, false);
   assert.equal(values.composerPlaceholder.value, "输入消息");
+});
+
+test("会话偏好未水合时不显示目录默认模型也不自动回退模型", () => {
+  const chat = vue.reactive({ threadPrefsByThreadId: {} as Record<string, { model?: string; effort?: string }> });
+  const values = evaluate("composer", ["threadPrefs", "threadPrefsHydrated", "modelCatalogReady", "effectiveThreadPrefs", "resolvedModelId"], {
+    props: { threadId: "thread-1" }, chat, engine: vue.ref("claude"),
+    engineStatus: vue.ref({ models: CLAUDE_MODELS }), modelCatalogLoaded: vue.ref(true),
+    resolveThreadPrefsWithCatalogDefaults,
+  });
+  assert.equal(values.threadPrefsHydrated.value, false);
+  assert.equal(values.modelCatalogReady.value, true);
+  assert.equal(values.effectiveThreadPrefs.value, null);
+  assert.equal(values.resolvedModelId.value, "");
+  chat.threadPrefsByThreadId["thread-1"] = { model: "deepseek-flash", effort: "high" };
+  assert.equal(values.threadPrefsHydrated.value, true);
+  assert.equal(values.resolvedModelId.value, "deepseek-flash");
+  const source = readFileSync(files.composer, "utf8");
+  assert.match(source, /!threadPrefsHydrated\.value \|\| hasConversationHistory\.value/u);
 });
 
 test("知识会话设置复用主会话交互控件并应用权限与计划模式", () => {
@@ -271,6 +292,57 @@ test("辅助资源失败向上拒绝，零条数据时仍展示失败和重试�
     const button = actions.action()[0]!;
     assert.equal(typeof button.props?.onClick, "function");
   }
+});
+
+test("网络中断时辅助资源合并为单条重试提示，团队协作隐藏重复网络告警", () => {
+  const network = new TypeError("Failed to fetch");
+  assert.equal(isNetworkFetchFailure(network), true);
+  assert.equal(isNetworkFetchFailure(Object.assign(new Error("wrapper"), { cause: network })), true);
+  assert.equal(isNetworkFetchFailure("Load failed"), true);
+  assert.equal(isNetworkFetchFailure("读取失败"), false);
+  const files = vue.ref({ items: [], error: network.message, errorCause: network });
+  const services = vue.ref({ items: [], error: network.message, errorCause: network });
+  const activeThreadId = vue.ref<string | null>("thread-1");
+  const chat = vue.reactive({ threadPresentationErrorByThreadId: {} as Record<string, string>, threadPresentationErrorCauseByThreadId: {} as Record<string, unknown> });
+  const values = evaluate("panel", ["presentationNetworkError", "visibleFileChangesError", "visibleManagedServicesError", "visibleAuxiliaryNetworkError", "visiblePresentationError"], {
+    props: { workspaceId: "local:ws" }, workspaceClientOffline: vue.ref(false), activeThreadId, chat,
+    effectiveAssistantMode: vue.ref(false), fileChangeCount: vue.ref(0), managedServicesVisible: vue.ref(true),
+    managedServiceCount: vue.ref(0), hasLiveMonitoredTasks: vue.ref(false),
+    fileChangesState: files, managedServicesState: services,
+    isWorkspaceClientOfflineError: () => false, isWorkspacePersistenceFailure: () => false,
+  });
+  assert.equal(values.visibleFileChangesError.value, null);
+  assert.equal(values.visibleManagedServicesError.value, null);
+  assert.equal(values.visibleAuxiliaryNetworkError.value, true);
+  chat.threadPresentationErrorByThreadId["thread-1"] = "Failed to fetch";
+  chat.threadPresentationErrorCauseByThreadId["thread-1"] = network;
+  assert.equal(values.presentationNetworkError.value, true);
+  assert.equal(values.visiblePresentationError.value, null);
+  chat.threadPresentationErrorByThreadId["thread-1"] = "摘要读取失败";
+  chat.threadPresentationErrorCauseByThreadId["thread-1"] = new Error("摘要读取失败");
+  assert.equal(values.presentationNetworkError.value, false);
+  assert.equal(values.visiblePresentationError.value, "摘要读取失败");
+  const node = renderEntry("panel", "网络连接异常", {
+    visibleAuxiliaryNetworkError: true, NETWORK_FETCH_FAILURE_MESSAGE,
+    retryAuxiliaryResourceErrors() {},
+  })[0]!;
+  assert.equal(node.props?.message, NETWORK_FETCH_FAILURE_MESSAGE);
+  assert.equal(typeof (node.children as { action: () => vue.VNode[] }).action()[0]?.props?.onClick, "function");
+
+  const suppressed = evaluate("workflow", ["visibleError"], {
+    props: { suppressNetworkError: true }, error: vue.ref("Failed to fetch"),
+  });
+  assert.equal(suppressed.visibleError.value, "");
+  const standalone = evaluate("workflow", ["visibleError"], {
+    props: { suppressNetworkError: false }, error: vue.ref("Failed to fetch"),
+  });
+  assert.equal(standalone.visibleError.value, NETWORK_FETCH_FAILURE_MESSAGE);
+
+  files.value = { items: [], error: "读取失败" };
+  services.value = { items: [], error: "读取失败" };
+  assert.equal(values.visibleFileChangesError.value, "读取失败");
+  assert.equal(values.visibleManagedServicesError.value, "读取失败");
+  assert.equal(values.visibleAuxiliaryNetworkError.value, false);
 });
 
 test("离线时资源错误条不展示，非离线错误仍保留", () => {

@@ -24,6 +24,25 @@ export function reportSharedHostReadRetirement(
 
 const WORKSPACE_OFFLINE_CODE = /^(?:CLIENT_OFFLINE|SHARED_WORKSPACE_HOST_UNAVAILABLE)$/u;
 const WORKSPACE_OFFLINE_TEXT = /CLIENT_OFFLINE|SHARED_WORKSPACE_HOST_UNAVAILABLE|client 未连接|client 未在线|请先连接 client|client\s*已?离线|客户端已离线|host client 未在线|host client 在请求下发前已切换/iu;
+const NETWORK_FETCH_FAILURE_TEXT = /^(?:failed to fetch|fetch failed|load failed|networkerror when attempting to fetch resource\.?|network request failed)$/iu;
+/** 浏览器网络中断期间的统一提示，多个只读轮询共用一条，避免逐资源重复展示原始英文错误。 */
+export const NETWORK_FETCH_FAILURE_MESSAGE = "网络连接异常，请检查网络后重试。";
+
+/** 判断是否为浏览器 fetch 层网络中断（兼容 Chrome/Firefox/Safari 及 IPC 包装的 cause）。 */
+export function isNetworkFetchFailure(error: unknown): boolean {
+  const seen = new Set<object>();
+  const visit = (value: unknown, depth: number): boolean => {
+    if (depth > 3 || value == null) return false;
+    if (typeof value === "string") return NETWORK_FETCH_FAILURE_TEXT.test(value.trim());
+    if (typeof value !== "object" || seen.has(value)) return false;
+    seen.add(value);
+    const fields = Object.getOwnPropertyDescriptors(value);
+    const message = fields.message?.value;
+    if (typeof message === "string" && NETWORK_FETCH_FAILURE_TEXT.test(message.trim())) return true;
+    return visit(fields.cause?.value, depth + 1);
+  };
+  return visit(error, 0);
+}
 
 /** 判断错误是否来自当前工作区执行端不可用，供自动刷新链路降噪使用。 */
 export function isWorkspaceClientOfflineError(error: unknown): boolean {

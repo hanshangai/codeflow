@@ -591,7 +591,7 @@ onMounted(() => {
       :wrap-class-name="props.h5 ? 'h5-invoice-modal' : undefined"
       :confirm-loading="applyingInvoice"
       :ok-button-props="{ disabled: invoiceProfileLoading || Boolean(invoiceProfileError) }"
-      ok-text="确认并提交申请"
+      ok-text="确认"
       cancel-text="取消"
       @ok="submitInvoiceApplication"
     >
@@ -614,11 +614,6 @@ onMounted(() => {
 
         <a-spin :spinning="invoiceProfileLoading">
           <div class="account-order-info-payment-orders__invoice-form">
-            <div class="account-order-info-payment-orders__invoice-intro">
-              <strong>确认开票信息</strong>
-              <span>已自动带入上次保存的结果；修改后会作为新的默认资料保存。</span>
-            </div>
-
             <label class="account-order-info-payment-orders__invoice-field account-order-info-payment-orders__invoice-field--wide">
               <span>发票类型</span>
               <a-radio-group v-model:value="invoiceForm.invoiceType">
@@ -638,7 +633,6 @@ onMounted(() => {
             <label class="account-order-info-payment-orders__invoice-field account-order-info-payment-orders__invoice-field--wide">
               <span>发票接收邮箱</span>
               <a-input v-model:value="invoiceForm.recipientEmail" :placeholder="recipientEmailHint" :maxlength="160" />
-              <small>{{ recipientEmailHint }}</small>
             </label>
           </div>
         </a-spin>
@@ -1239,8 +1233,7 @@ onMounted(() => {
 }
 
 .account-order-info-payment-orders__invoice-order > div,
-.account-order-info-payment-orders__invoice-field,
-.account-order-info-payment-orders__invoice-intro {
+.account-order-info-payment-orders__invoice-field {
   display: grid;
   gap: 6px;
   min-width: 0;
@@ -1264,22 +1257,8 @@ onMounted(() => {
   min-height: 220px;
 }
 
-.account-order-info-payment-orders__invoice-intro,
 .account-order-info-payment-orders__invoice-field--wide {
   grid-column: 1 / -1;
-}
-
-.account-order-info-payment-orders__invoice-intro {
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: baseline;
-  padding-bottom: 2px;
-}
-
-.account-order-info-payment-orders__invoice-intro span,
-.account-order-info-payment-orders__invoice-field small {
-  color: var(--app-muted);
-  font-size: 12px;
-  line-height: 1.5;
 }
 
 .account-order-info-payment-orders__invoice-field {
@@ -1320,8 +1299,7 @@ onMounted(() => {
   }
 
   .account-order-info-payment-orders__invoice-order,
-  .account-order-info-payment-orders__invoice-form,
-  .account-order-info-payment-orders__invoice-intro {
+  .account-order-info-payment-orders__invoice-form {
     grid-template-columns: minmax(0, 1fr);
   }
 }
