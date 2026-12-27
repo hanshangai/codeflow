@@ -279,9 +279,9 @@ const gitStatusMap = computed(() => {
 /** 懒加载：展开目录时加载子节点；取消静默收敛，失败提示并回滚展开状态以便重试。 */
 async function onLoadData(treeNode: any): Promise<void> {
   const fsNode = (treeNode.dataRef?.fsNode ?? treeNode.fsNode) as FsTreeNode | undefined;
-  if (fsNode?.children) return;
-  // 合并目录时 key 是最外层路径，fsNode.path 是最内层路径（实际需要加载的目录）
-  const dirPath = fsNode?.path ?? (treeNode.key as string);
+  if (!fsNode?.isDir || fsNode.children) return;
+  // 合并目录时 fsNode.path 是最内层目录路径，key 仍是最外层路径。
+  const dirPath = fsNode.path;
   try {
     await explorer.expandDir(props.ctx, props.workspaceId, dirPath);
   } catch (error) {

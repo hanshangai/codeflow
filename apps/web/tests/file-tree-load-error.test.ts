@@ -5,7 +5,7 @@ import test from "node:test";
 const fileTreeSource = fs.readFileSync("apps/web/src/features/explorer/components/file-tree.vue", "utf8");
 
 test("目录展开失败被收敛并允许重新展开", () => {
-  assert.match(fileTreeSource, /async function onLoadData\(treeNode: any\): Promise<void> \{[\s\S]*?try \{\s*await explorer\.expandDir\(props\.ctx, props\.workspaceId, dirPath\);/u);
+  assert.match(fileTreeSource, /async function onLoadData\(treeNode: any\): Promise<void> \{[\s\S]*?if \(!fsNode\?\.isDir \|\| fsNode\.children\) return;[\s\S]*?const dirPath = fsNode\.path;[\s\S]*?try \{\s*await explorer\.expandDir\(props\.ctx, props\.workspaceId, dirPath\);/u);
   assert.match(fileTreeSource, /if \(isCancelledRequestError\(error\)\) return;/u);
   assert.match(fileTreeSource, /console\.error\("\[EXPLORER_DIRECTORY_LOAD_FAILED\]", \{/u);
   assert.match(fileTreeSource, /code: failure\?\.code \?\? "EXPLORER_DIRECTORY_LOAD_FAILED"/u);
