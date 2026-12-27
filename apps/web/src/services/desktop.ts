@@ -305,6 +305,16 @@ export function markDesktopShuttingDown(now = Date.now()): void {
   desktopShuttingDownAt = now;
 }
 
+/** 识别退出期间的固定取消文案，迟到时也不伪装成用户可见错误。 */
+export function shouldSuppressDesktopErrorNotice(content: unknown): boolean {
+  const text = typeof content === "string"
+    ? content
+    : typeof content === "object" && content !== null && "content" in content
+      ? (content as { content?: unknown }).content
+      : undefined;
+  return text === "CodeFlow 正在退出";
+}
+
 /** JSON 快照隔离 reactive 草稿；不可序列化数据在派发前失败，缺桥不回落云端。 */
 export async function requestDesktopApi<T extends object>(request: DesktopApiRequest): Promise<ApiResult<T>> {
   const bridge = getDesktopBridge();

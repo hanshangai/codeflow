@@ -2518,7 +2518,7 @@ export function createDesktopApplication(input: {
       }
       if (options?.forceAfterCleanupFailure && (options.forUpdate || restartRequested || shellOwner
         || operation !== "idle" || runtime.snapshot().status !== "failed"
-        || !["CLIENT_SHUTDOWN_CLEANUP_FAILED", "CLIENT_DRAIN_TIMEOUT", "CLIENT_FORCE_STOP_FAILED"].includes(runtime.snapshot().errorCode ?? ""))) {
+        || !["CLIENT_SHUTDOWN_CLEANUP_FAILED", "CLIENT_DRAIN_TIMEOUT", "CLIENT_FORCE_STOP_FAILED", "CLIENT_EXIT_TREE_UNCONFIRMED"].includes(runtime.snapshot().errorCode ?? ""))) {
         throw new Error("DESKTOP_FORCE_EXIT_UNAVAILABLE");
       }
       if (options?.forUpdate && operation !== "starting") {

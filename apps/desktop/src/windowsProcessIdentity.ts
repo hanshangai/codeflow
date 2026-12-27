@@ -86,16 +86,33 @@ function queryIncomplete(pids: readonly number[], identities: readonly ProcessId
 }
 
 /** 停止前重核CIM与已持有句柄的创建时间；实例已消失可结束，PID复用必须失败。 */
-export async function stopIdentity(identity: ProcessIdentity): Promise<void> {
+export async function stopIdentity(identity: ProcessIdentity, timeout?: number): Promise<void> {
+  await stopVerifiedProcess(identity, false, timeout);
+}
+
+/** 从已核验的进程句柄读取实际退出时间；快照后已消失的实例没有可证明的退出时间。 */
+export async function stopIdentityAndReadExit(identity: ProcessIdentity, timeout?: number): Promise<number | undefined> {
+  const output = (await stopVerifiedProcess(identity, true, timeout)).trim();
+  if (!output) return undefined;
+  const exitedAt = Number(output);
+  if (!/^\d+$/u.test(output) || !Number.isSafeInteger(exitedAt) || exitedAt < identity.created) {
+    throw new Error("DESKTOP_SHELL_HEALTH_PROCESS_EXIT_TIME_INVALID");
+  }
+  return exitedAt;
+}
+
+/** 仅持有并操作与快照完全匹配的进程句柄；退出时间按调用方需要查询。 */
+async function stopVerifiedProcess(identity: ProcessIdentity, readExitTime: boolean, timeout?: number): Promise<string> {
   if (process.platform !== "win32") throw Object.assign(new Error("DESKTOP_SHELL_HEALTH_PLATFORM_UNSUPPORTED"), { code: "DESKTOP_SHELL_HEALTH_PLATFORM_UNSUPPORTED" });
   if (!identity || !validNumbers(identity, true) || typeof identity.executable !== "string" || !identity.executable
     || typeof identity.commandLine !== "string") invalid("IDENTITY_INVALID");
   const encoded = Buffer.from(JSON.stringify({ pid: identity.pid, parentPid: identity.parentPid, created: identity.created,
     executable: identity.executable, commandLine: identity.commandLine }), "utf8").toString("base64");
-  await powershell("$ErrorActionPreference='Stop'\n$r=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + encoded + "'))|ConvertFrom-Json\n"
+  return await powershell("$ErrorActionPreference='Stop'\n$r=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + encoded + "'))|ConvertFrom-Json\n"
     + "$p=Get-CimInstance Win32_Process -Filter ('ProcessId = '+$r.pid)\nif($null -eq $p){exit 0}\n"
     + "if([int]$p.ParentProcessId -ne $r.parentPid -or ([DateTimeOffset]$p.CreationDate.ToUniversalTime()).ToUnixTimeMilliseconds() -ne $r.created -or $p.ExecutablePath -cne $r.executable -or $p.CommandLine -cne $r.commandLine){throw 'DESKTOP_SHELL_HEALTH_PROCESS_IDENTITY_CHANGED'}\n"
-    + "$owned=Get-Process -Id $r.pid\n$handle=$owned.Handle\nif(([DateTimeOffset]$owned.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds() -ne $r.created){throw 'DESKTOP_SHELL_HEALTH_PROCESS_IDENTITY_CHANGED'}\n$owned.Kill()\nif(-not $owned.WaitForExit(5000)){throw 'DESKTOP_SHELL_HEALTH_PROCESS_CLEANUP_TIMEOUT'}");
+    + "$owned=Get-Process -Id $r.pid\n$handle=$owned.Handle\nif(([DateTimeOffset]$owned.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds() -ne $r.created){throw 'DESKTOP_SHELL_HEALTH_PROCESS_IDENTITY_CHANGED'}\n$owned.Kill()\nif(-not $owned.WaitForExit(5000)){throw 'DESKTOP_SHELL_HEALTH_PROCESS_CLEANUP_TIMEOUT'}"
+    + (readExitTime ? "\n([DateTimeOffset]$owned.ExitTime.ToUniversalTime()).ToUnixTimeMilliseconds()" : ""), timeout);
 }
 
 /** 完整实例身份比较不放宽路径、父链、创建时间或命令行。 */
@@ -116,7 +133,15 @@ async function powershell(script: string, timeout = 10_000): Promise<string> {
   const executable = path.join(process.env.SystemRoot ?? process.env.SYSTEMROOT ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   return await new Promise<string>((resolve, reject) => execFile(executable,
     ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
-    { windowsHide: true, timeout, maxBuffer: 4 * 1_048_576, encoding: "utf8" }, (error, stdout) => error ? reject(error) : resolve(stdout)));
+    { windowsHide: true, timeout, maxBuffer: 4 * 1_048_576, encoding: "utf8" }, (error, stdout, stderr) => {
+      if (!error) { resolve(stdout); return; }
+      const reason = /DESKTOP_SHELL_HEALTH_PROCESS_(?:IDENTITY_CHANGED|CLEANUP_TIMEOUT)/u.exec(stderr)?.[0]
+        ?? (error.killed ? "DESKTOP_SHELL_HEALTH_PROCESS_COMMAND_TERMINATED" : "DESKTOP_SHELL_HEALTH_PROCESS_COMMAND_FAILED");
+      // 不传播包含进程命令行的 PowerShell 参数。
+      reject(Object.assign(new Error(`${reason}: ${error.code ?? error.signal ?? "unknown"}`), {
+        code: error.code, killed: error.killed, signal: error.signal,
+      }));
+    }));
 }
 
 /** 沿用候选健康已有错误码；共享边界仅补原因，不新增日志或清理策略。 */

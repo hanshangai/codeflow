@@ -4,7 +4,7 @@ import { message } from "ant-design-vue";
 import "ant-design-vue/dist/reset.css";
 
 import App from "./App.vue";
-import { isDesktopShuttingDown } from "./services/desktop";
+import { shouldSuppressDesktopErrorNotice } from "./services/desktop";
 import router from "./router";
 import { migrateConfigDefaults } from "./store/config";
 import { migrateUiRightPanelState } from "./store/ui";
@@ -23,7 +23,7 @@ installBaiduTracking();
 function installDesktopShutdownNoticeGuard(): void {
   const originalError = message.error;
   message.error = ((...args: unknown[]) => {
-    if (isDesktopShuttingDown()) return;
+    if (shouldSuppressDesktopErrorNotice(args[0])) return;
     return (originalError as (...values: unknown[]) => unknown)(...args);
   }) as typeof message.error;
 }

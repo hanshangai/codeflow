@@ -471,7 +471,9 @@ function registerIpcHandlers(bridge: DesktopBridgeApi, window: BrowserWindow, we
             code: readDesktopErrorCode(error, 'DESKTOP_CLOUD_ACCOUNT_FAILED'), requestId,
             message: describeUserFacingError({ code: readDesktopErrorCode(error, 'DESKTOP_CLOUD_ACCOUNT_FAILED') }, '桌面账号关联失败，请检查账号服务器地址和网络后重试。') } };
           if (trusted && channel === 'desktop:exit') {
-            const code = readDesktopErrorCode(error, "DESKTOP_EXIT_FAILED");
+            const { causeCodes } = snapshotShellHandoffErrorContext(error);
+            const code = ["DESKTOP_UPGRADE_REQUESTED_DURING_EXIT", "CLIENT_EXIT_TREE_UNCONFIRMED", "CLIENT_FORCE_STOP_FAILED", "CLIENT_SHUTDOWN_CLEANUP_FAILED", "CLIENT_DRAIN_TIMEOUT"]
+              .find(item => causeCodes.includes(item)) ?? readDesktopErrorCode(error, "DESKTOP_EXIT_FAILED");
             error = new Error(`DESKTOP_EXIT_MESSAGE: ${code}: ${describeDesktopExitFailure(error)}（诊断编号 ${requestId}）`, { cause: error });
           }
           // Electron 仅传递 message，嵌套停止超时仍须让更新界面识别并提示用户处理会话。
@@ -724,15 +726,16 @@ if (process.versions.electron) {
     } catch (error) {
       if (forUpdate) {
         const { causeCodes } = snapshotShellHandoffErrorContext(error);
-        const conflict = causeCodes.includes("DESKTOP_UPGRADE_REQUESTED_DURING_EXIT");
-        const errorCode = conflict ? "DESKTOP_UPGRADE_REQUESTED_DURING_EXIT" : "DESKTOP_UPDATE_EXIT_FORCED";
-        // 安装器/更新已请求停机；排空失败时记录并强制退出，避免安装器等待超时。
+        const blocked = ["DESKTOP_UPGRADE_REQUESTED_DURING_EXIT", "CLIENT_EXIT_TREE_UNCONFIRMED", "CLIENT_FORCE_STOP_FAILED"]
+          .find(code => causeCodes.includes(code));
+        const errorCode = blocked ?? "DESKTOP_UPDATE_EXIT_FORCED";
+        // 安装器独立判断何时重试；未核实资源释放或遇到交接冲突时保留壳。
         try {
           recordDesktopError(dataDir, error, { errorCode, requestId: `quit:${process.pid}` });
         } catch (logError) {
           console.error("[DESKTOP_UPDATE_EXIT_LOG_FAILED]", logError);
         }
-        if (!conflict) exitApplication(1);
+        if (!blocked) exitApplication(1);
         return;
       }
       showQuitError(error, () => requestQuit(false, true), () => requestQuit());
@@ -747,7 +750,7 @@ if (process.versions.electron) {
     catch (logError) { console.error("[DESKTOP_QUIT_ERROR_LOG_FAILED]", logError); }
     const message = describeDesktopExitFailure(error);
     if (quitErrorDialogOpen) return;
-    const mayForce = !!forceExit && ["CLIENT_SHUTDOWN_CLEANUP_FAILED", "CLIENT_DRAIN_TIMEOUT", "CLIENT_FORCE_STOP_FAILED"]
+    const mayForce = !!forceExit && ["CLIENT_SHUTDOWN_CLEANUP_FAILED", "CLIENT_DRAIN_TIMEOUT", "CLIENT_FORCE_STOP_FAILED", "CLIENT_EXIT_TREE_UNCONFIRMED"]
       .some(item => causeCodes.includes(item));
     const buttons = ["关闭提示", ...(retry ? ["重试退出"] : []), ...(mayForce ? ["强制退出"] : [])];
     quitErrorDialogOpen = true;

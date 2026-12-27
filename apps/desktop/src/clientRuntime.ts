@@ -6,7 +6,7 @@ import path from "node:path";
 import { snapshotDesktopStartupMode, snapshotDesktopStartupReady, type DesktopStartupMode, type DesktopClientReadyMessage, type DesktopRuntimeRequest, type DesktopApiResponse, type DesktopApiResponseMessage, type DesktopClientHealth, type DesktopEvent } from "@codeflowai/shared";
 import type { DesktopRuntimeState, ReleaseBundleManifest } from "./contracts.js";
 import { augmentMacOSGuiPath } from "./macosPath.js";
-import { processSnapshot } from "./windowsProcessIdentity.js";
+import { processSnapshot, sameIdentity, stopIdentityAndReadExit, type ProcessIdentity } from "./windowsProcessIdentity.js";
 import { appendDesktopDiagnosticRecord, THREAD_LIST_REFRESH_REQUEST_ID } from "./desktopDiagnosticLog.js";
 
 export type ClientRuntimeSnapshot = DesktopRuntimeState & {
@@ -58,6 +58,13 @@ export function resolveClientCliRuntime(input: { releaseDir: string; dataDir: st
   throw Object.assign(new Error("DESKTOP_CLI_RUNTIME_MISSING"), { code: "DESKTOP_CLI_RUNTIME_MISSING" });
 }
 
+type ExitedWindowsProcesses = {
+  snapshot(timeoutMs: number): Promise<ProcessIdentity[]>;
+  stop(identity: ProcessIdentity, timeoutMs: number): Promise<number | undefined>;
+};
+
+type TrackedWindowsMember = { identity: ProcessIdentity; exitedAt?: number };
+
 type ClientRuntimeDeps = {
   entry: string;
   dataDir: string;
@@ -70,6 +77,8 @@ type ClientRuntimeDeps = {
   forceKill?: (child: ClientChild) => Promise<void>;
   /** 核验已关闭 Client 仍可识别的后代，失败时保留进程所有权。 */
   confirmExitedTree?: (pid: number) => Promise<void>;
+  /** 可替换 Windows 已退出进程树的快照与停止入口。 */
+  exitedWindowsProcesses?: ExitedWindowsProcesses;
   /** 子进程退出观察；主动停止以 expected 标记，不进入崩溃证据。 */
   onExit?: (facts: ClientExitFacts) => void;
   /** 已校验同一进程的就绪握手后通知诊断采集。 */
@@ -100,9 +109,16 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
   const errorLogPath = path.join(dataDir, "logs", "desktop-errors.jsonl");
   const stderrLogPath = path.join(dataDir, "logs", "client-stderr.log");
   const spawnClient = deps.spawn ?? defaultSpawn;
+  const trackExitedTree = !deps.spawn || !!deps.confirmExitedTree || !!deps.exitedWindowsProcesses;
+  const windowsProcesses = deps.exitedWindowsProcesses ?? {
+    snapshot: (timeoutMs: number) => processSnapshot({ known: [], timeoutMs }), stop: stopIdentityAndReadExit,
+  };
   let child: ClientChild | null = null;
   let childExited = false;
   let exitedTreePid: number | undefined;
+  let launchedAt = 0;
+  let exitedAt = 0;
+  const trackedWindowsMembers = new Map<number, TrackedWindowsMember>();
   let exitedTreeFailure: Error | null = null;
   let stopping = false;
   let spawnedAt: number | null = null;
@@ -201,7 +217,8 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
     const { status, requestId, health } = state;
     const uptimeMs = spawnedAt === null ? null : Math.round(performance.now() - spawnedAt);
     childExited = true;
-    if ((!stopping || code !== 0 || status === "failed" || forceStopFailure) && (!deps.spawn || deps.confirmExitedTree)) {
+    exitedAt = Date.now();
+    if ((!stopping || code !== 0 || status === "failed" || forceStopFailure) && trackExitedTree) {
       exitedTreePid = currentChild.pid;
     }
     detachMessages?.();
@@ -262,6 +279,8 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
         env.CODEFLOWAI_DESKTOP_STARTUP_MODE = startup.mode;
         if (startup.mode === "held") env.CODEFLOWAI_DESKTOP_STARTUP_CONTINUATION_ID = startup.continuationId;
         if (deps.expectedRelease) env.CODEFLOWAI_DESKTOP_DB_SCHEMA_VERSION = String(deps.expectedRelease.dbSchemaVersion);
+        launchedAt = Date.now();
+        exitedAt = 0;
         child = spawnClient(process.execPath, ["--trace-uncaught", deps.entry, "--foreground"], {
           cwd: dataDir,
           env: {
@@ -409,8 +428,9 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
         ? forceStopFailure ?? exitedTreeFailure ?? lastFailure ?? shutdownFailure : null;
       const flight = (async (): Promise<void> => {
         if (forceTermination) await forceTermination;
-        const recheckFailedTree = forceStopFailure && (!child || childExited)
-          && exitedTreePid !== undefined && (checkClosedFailure || options?.force);
+        const closedTreePid = !child || childExited ? exitedTreePid : undefined;
+        const stopClosedTree = options?.force === true && !!checkClosedFailure;
+        const recheckFailedTree = closedTreePid !== undefined && (stopClosedTree || !!(forceStopFailure && checkClosedFailure));
         if (forceStopFailure && (!child || childExited) && !recheckFailedTree) throw forceStopFailure;
         stopping = true;
         const currentChild = child;
@@ -419,6 +439,9 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
         if (currentChild && state.status !== "failed") state = { ...state, status: "draining" };
         try {
           if (forceStopFailure && !recheckFailedTree) throw forceStopFailure;
+          if (stopClosedTree && closedTreePid !== undefined) {
+            await forceTerminateExitedClient(closedTreePid, launchedAt, exitedAt, trackedWindowsMembers, windowsProcesses);
+          }
           if (currentChild) {
             if (!childExited && shutdownFailure) throw shutdownFailure;
             await requestClientStop(currentChild, state.requestId!, options?.ordinaryQuit === true,
@@ -426,21 +449,32 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
               () => child !== currentChild || childExited, reject => { rejectShutdownWait = reject; });
           }
           const failure = lastFailure ?? shutdownFailure ?? pendingFailure;
-          if (failure && !closedFailure && !recheckFailedTree) raise(failure);
+          if (failure && !closedFailure && !recheckFailedTree && closedTreePid === undefined) raise(failure);
         } catch (error) {
-          if (recheckFailedTree) throw error;
+          if (recheckFailedTree) {
+            if (stopClosedTree) {
+              const code = "CLIENT_FORCE_STOP_FAILED";
+              forceStopFailure = fail(code, Object.assign(new AggregateError([error], code), { code }), closedTreePid);
+              throw forceStopFailure;
+            }
+            throw error;
+          }
           if (options?.force) {
             const termination = (async () => {
-              if (!currentChild || child !== currentChild || childExited) return;
-              try { await (deps.forceKill ?? forceTerminateClient)(currentChild); }
-              catch (forceError) {
+              try {
+                if (currentChild && child === currentChild && !childExited) await (deps.forceKill ?? forceTerminateClient)(currentChild);
+                else if (stopClosedTree && exitedTreePid !== undefined) {
+                  await forceTerminateExitedClient(exitedTreePid, launchedAt, exitedAt, trackedWindowsMembers, windowsProcesses);
+                }
+              } catch (forceError) {
                 // 只接受已确认退出的根进程不存在；后代核验、权限或查询失败不能被根退出掩盖。
-                if ((forceError as NodeJS.ErrnoException | null)?.code !== "ESRCH" || child === currentChild && !childExited) throw forceError;
+                if ((forceError as NodeJS.ErrnoException | null)?.code !== "ESRCH" || currentChild && child === currentChild && !childExited) throw forceError;
+                if (trackExitedTree) exitedTreePid ??= currentChild?.pid;
               }
             })().catch(forceError => {
-              if ((childExited || !child) && (!deps.spawn || deps.confirmExitedTree)) exitedTreePid = currentChild?.pid;
+              if ((childExited || !child) && trackExitedTree) exitedTreePid ??= currentChild?.pid;
               forceStopFailure = fail("CLIENT_FORCE_STOP_FAILED", Object.assign(new AggregateError([error, forceError], "CLIENT_FORCE_STOP_FAILED"),
-                { code: "CLIENT_FORCE_STOP_FAILED" }), currentChild?.pid ?? null);
+                { code: "CLIENT_FORCE_STOP_FAILED" }), currentChild?.pid ?? exitedTreePid ?? null);
               throw forceStopFailure;
             });
             forceTermination = termination;
@@ -500,7 +534,8 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
         };
         trace("checking");
         try {
-          await (deps.confirmExitedTree ?? confirmExitedClientTree)(pid);
+          if (deps.confirmExitedTree) await deps.confirmExitedTree(pid);
+          else await confirmExitedClientTree(pid, trackedWindowsMembers, windowsProcesses);
         } catch (cause) {
           const code = "CLIENT_EXIT_TREE_UNCONFIRMED";
           const nativeError = cause as NodeJS.ErrnoException | null;
@@ -514,8 +549,10 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
         trace("confirmed");
       }).then(() => {
         if (closedFailure && !checkClosedFailure?.(closedFailure)) throw closedFailure;
+        if (!options?.force && !checkClosedFailure && exitedTreeFailure) raise(exitedTreeFailure);
         exitedTreePid = undefined;
         exitedTreeFailure = null;
+        trackedWindowsMembers.clear();
         if (forceStopFailure) {
           forceStopFailure = null;
           lastFailure = null;
@@ -622,22 +659,31 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
 }
 
 /** 根已退出时核对仍可识别的进程，明确区分查询失败和实际残留。 */
-async function confirmExitedClientTree(pid: number): Promise<void> {
+async function confirmExitedClientTree(pid: number, members: ReadonlyMap<number, TrackedWindowsMember>, windowsProcesses: ExitedWindowsProcesses): Promise<void> {
   const remaining = process.platform === "win32"
-    ? (await processSnapshot({ known: [], timeoutMs: FORCE_STOP_TIMEOUT_MS })).filter(row => row.parentPid === pid)
+    ? (await windowsProcesses.snapshot(FORCE_STOP_TIMEOUT_MS)).filter(row => {
+      if (row.parentPid === pid) return true;
+      const parent = members.get(row.parentPid);
+      // 缺少任一创建或退出时间时不能排除残留；仅剔除明确超出父实例生命周期的进程。
+      return !!parent && (!row.created || row.created >= parent.identity.created
+        && (parent.exitedAt === undefined || row.created <= parent.exitedAt));
+    })
     : (await unixProcessSnapshot(FORCE_STOP_TIMEOUT_MS)).filter(row => row.group === pid && !row.state.startsWith("Z"));
   if (remaining.length) throw Object.assign(new Error("CLIENT_EXIT_TREE_REMAINS: " + remaining.map(row => row.pid).join(",")),
     { code: "CLIENT_EXIT_TREE_REMAINS" });
 }
 
-/** 查询 Unix 进程归属，只读 PID、父 PID、组号与进程状态。 */
-function unixProcessSnapshot(timeoutMs: number): Promise<Array<{ pid: number; parent: number; group: number; state: string }>> {
+/** 查询 Unix 进程归属；只在核验已退出的根进程时读取创建时间。 */
+function unixProcessSnapshot(timeoutMs: number, withStart = false): Promise<Array<{ pid: number; parent: number; group: number; state: string; created: number }>> {
   return new Promise((resolve, reject) => {
-    execFile("/bin/ps", ["-axo", "pid=,ppid=,pgid=,stat="], { timeout: timeoutMs, maxBuffer: 2 * 1024 * 1024 }, (error, stdout) => {
+    execFile("/bin/ps", ["-axo", `pid=,ppid=,pgid=,stat=${withStart ? ",lstart=" : ""}`], {
+      timeout: timeoutMs, maxBuffer: 2 * 1024 * 1024, ...(withStart ? { env: { ...process.env, LC_ALL: "C", TZ: "UTC" } } : {}),
+    }, (error, stdout) => {
       if (error) { reject(error); return; }
       const rows = stdout.trim().split(/\r?\n/u).filter(Boolean).map(line => {
-        const [id, parent, group, state] = line.trim().split(/\s+/u);
-        return { pid: Number(id), parent: Number(parent), group: Number(group), state: state ?? "" };
+        const [id, parent, group, state, ...start] = line.trim().split(/\s+/u);
+        return { pid: Number(id), parent: Number(parent), group: Number(group), state: state ?? "",
+          created: withStart ? Date.parse(start.join(" ") + " UTC") : 0 };
       });
       if (rows.some(row => !Number.isSafeInteger(row.pid) || row.pid < 0 || !Number.isSafeInteger(row.parent) || row.parent < 0
         || !Number.isSafeInteger(row.group) || row.group < 0 || !row.state)) { reject(new Error("CLIENT_PROCESS_TREE_INVALID")); return; }
@@ -646,7 +692,70 @@ function unixProcessSnapshot(timeoutMs: number): Promise<Array<{ pid: number; pa
   });
 }
 
-/** 正常停止超时仅终止所持 Client 树；独立任务进程组按父链枚举，不能扩大到宿主的其它进程。 */
+/** 仅停止可凭父链及创建时间识别的残留；已退出的根 PID 不再作为终止目标。 */
+async function forceTerminateExitedClient(pid: number, launchedAt: number, exitedAt: number,
+  members: Map<number, TrackedWindowsMember>, windowsProcesses: ExitedWindowsProcesses): Promise<void> {
+  if (pid <= 0 || pid === process.pid || !launchedAt || exitedAt < launchedAt) throw new Error("CLIENT_FORCE_STOP_IDENTITY_UNKNOWN");
+  const deadline = Date.now() + (process.platform === "win32" ? 10_000 : FORCE_STOP_TIMEOUT_MS);
+  /** 快照及逐进程终止共享一次强制收尾预算。 */
+  const remaining = (): number => {
+    const ms = deadline - Date.now();
+    if (ms <= 0) throw new Error("CLIENT_PROCESS_TREE_STOP_TIMEOUT");
+    return ms;
+  };
+  if (process.platform === "win32") {
+    const rows = await windowsProcesses.snapshot(remaining());
+    if (rows.some(row => row.pid === pid)) throw new Error("CLIENT_FORCE_STOP_PID_REUSED");
+    const descendants = new Map<number, ProcessIdentity>();
+    /** 以前已登记的 PID 若换成另一实例，不把新实例并入同一棵树。 */
+    const add = (row: ProcessIdentity): void => {
+      const known = members.get(row.pid);
+      if (known && !sameIdentity(known.identity, row)) throw new Error("CLIENT_FORCE_STOP_PID_REUSED");
+      descendants.set(row.pid, row);
+    };
+    for (const row of rows) {
+      const known = members.get(row.pid);
+      if (known && sameIdentity(known.identity, row)) add(row);
+      if (row.parentPid === pid) {
+        if (row.created < launchedAt || row.created > exitedAt) throw new Error("CLIENT_FORCE_STOP_IDENTITY_UNKNOWN");
+        add(row);
+      }
+      const parent = members.get(row.parentPid);
+      if (parent?.exitedAt !== undefined && row.created >= parent.identity.created && row.created < parent.exitedAt) add(row);
+    }
+    for (const parent of descendants.values()) {
+      for (const row of rows) {
+        if (row.parentPid !== parent.pid || descendants.has(row.pid)) continue;
+        if (row.created < parent.created) throw new Error("CLIENT_FORCE_STOP_IDENTITY_UNKNOWN");
+        add(row);
+      }
+    }
+    // 终止前记录身份；只有从原句柄取得的退出时间可供下一次收尾确认归属。
+    for (const identity of descendants.values()) {
+      if (!members.has(identity.pid)) members.set(identity.pid, { identity });
+    }
+    for (const identity of [...descendants.values()].reverse()) {
+      const ended = await windowsProcesses.stop(identity, remaining());
+      if (ended !== undefined) members.set(identity.pid, { identity, exitedAt: ended });
+    }
+    return;
+  }
+  const rows = await unixProcessSnapshot(remaining(), true);
+  if (rows.some(row => row.pid === pid && !row.state.startsWith("Z"))) throw new Error("CLIENT_FORCE_STOP_PID_REUSED");
+  const group = rows.filter(row => row.group === pid && !row.state.startsWith("Z"));
+  if (!group.length) return;
+  // 组内应仍有原 Client 在世时创建的成员；不能沿旧 PID 的父链追杀独立进程。
+  if (!group.some(row => row.created >= Math.floor(launchedAt / 1_000) * 1_000 && row.created + 1_000 <= exitedAt)) {
+    throw new Error("CLIENT_FORCE_STOP_IDENTITY_UNKNOWN");
+  }
+  try { process.kill(-pid, "SIGKILL"); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+  while ((await unixProcessSnapshot(remaining())).some(row => row.group === pid && !row.state.startsWith("Z"))) {
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+}
+
+/** 正常停止超时只终止当前仍由本实例持有的 Client 进程树。 */
 async function forceTerminateClient(child: ClientChild): Promise<void> {
   const pid = child.pid;
   if (!Number.isSafeInteger(pid) || pid! <= 0 || pid === process.pid) throw new Error("CLIENT_FORCE_STOP_PID_INVALID");
@@ -654,10 +763,9 @@ async function forceTerminateClient(child: ClientChild): Promise<void> {
     const command = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe");
     await new Promise<void>((resolve, reject) => {
       execFile(command, ["/PID", String(pid), "/T", "/F"], { windowsHide: true, timeout: FORCE_STOP_TIMEOUT_MS }, (error) => {
-        // taskkill 的 128 明确表示目标进程不存在；不依赖本地化 stderr，避免中文系统误判失败。
-        if (error && error.code === 128) {
-          reject(Object.assign(new Error("CLIENT_FORCE_PROCESS_GONE", { cause: error }), { code: "ESRCH" }));
-        } else if (error) reject(error);
+        // 交给调用方核对退出事件与残留，不能单凭 128 判定关闭成功。
+        if (error?.code === 128) reject(Object.assign(new Error("CLIENT_FORCE_PROCESS_GONE", { cause: error }), { code: "ESRCH" }));
+        else if (error) reject(error);
         else resolve();
       });
     });

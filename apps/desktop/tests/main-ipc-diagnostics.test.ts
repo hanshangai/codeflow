@@ -46,7 +46,35 @@ async function fixture(logFailure?: Error, getDiagnostics?: (...args: unknown[])
   return { handlers, event: { sender: contents, senderFrame: frame }, failure, logs, unregister };
 }
 
-test("安装停机遇到并发退出冲突时保留 Electron", async () => {
+test("Client 进程树未确认退出时提供用户确认的强制退出", async () => {
+  const source = await fs.readFile(new URL("../src/main.ts", import.meta.url), "utf8");
+  const tree = ts.createSourceFile("main.ts", source, ts.ScriptTarget.Latest, true);
+  let declaration: ts.FunctionDeclaration | undefined;
+  const visit = (node: ts.Node): void => {
+    if (ts.isFunctionDeclaration(node) && node.name?.text === "showQuitError") declaration = node;
+    ts.forEachChild(node, visit);
+  };
+  visit(tree);
+  assert.ok(declaration);
+  let buttons: string[] = [];
+  const code = ts.transpileModule(declaration.getText(tree) + "\nshowQuitError(error, () => { forced = true; }, () => {});", {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+  }).outputText;
+  const context = vm.createContext({
+    error: Object.assign(new Error("tree remains"), { code: "CLIENT_EXIT_TREE_UNCONFIRMED" }),
+    readDesktopErrorCode: (error: Error & { code?: string }) => error.code,
+    snapshotShellHandoffErrorContext: (error: Error & { code?: string }) => ({ causeCodes: [error.code], requestId: "quit:test" }),
+    recordDesktopError() {}, describeDesktopExitFailure: () => "无法确认本地进程退出",
+    dataDir: "fixture", quitErrorDialogOpen: false, forced: false, path, crypto: { randomUUID: () => "quit:test" }, logError() {},
+    dialog: { showMessageBox: async (options: { buttons: string[] }) => { buttons = options.buttons; return { response: buttons.indexOf("强制退出") }; } },
+  });
+  vm.runInContext(code, context);
+  await new Promise(setImmediate);
+  assert.ok(buttons.includes("强制退出"));
+  assert.equal((context as { forced: boolean }).forced, true);
+});
+
+test("安装停机遇到并发退出冲突或进程树未确认时保留 Electron", async () => {
   const source = await fs.readFile(new URL("../src/main.ts", import.meta.url), "utf8");
   const tree = ts.createSourceFile("main.ts", source, ts.ScriptTarget.Latest, true);
   let declaration: ts.FunctionDeclaration | undefined;
@@ -73,6 +101,10 @@ test("安装停机遇到并发退出冲突时保留 Electron", async () => {
   await run(true);
   assert.deepEqual(forced, []);
   assert.equal((records.at(-1) as { errorCode: string }).errorCode, conflict.code);
+  failure = Object.assign(new Error("CLIENT_EXIT_TREE_UNCONFIRMED"), { code: "CLIENT_EXIT_TREE_UNCONFIRMED" });
+  await run(true);
+  assert.deepEqual(forced, []);
+  assert.equal((records.at(-1) as { errorCode: string }).errorCode, failure.code);
   failure = Object.assign(new Error("CLIENT_DRAIN_TIMEOUT"), { code: "CLIENT_DRAIN_TIMEOUT" });
   await run(true);
   assert.deepEqual(forced, [1]);
@@ -203,9 +235,10 @@ test('安装包信息变化跨 IPC 提示重新检查并保留更新请求编号
 });
 
 test('退出 IPC 传递会话收尾说明和诊断编号，保留日志原始错误', async () => {
-  const failure = Object.assign(new Error('private failure'), {
+  const cause = Object.assign(new Error('private failure'), {
     code: 'CLIENT_SHUTDOWN_CLEANUP_FAILED', phase: 'thread-sessions-drain',
   });
+  const failure = new AggregateError([cause], 'CLIENT_DRAIN_FAILED');
   const f = await fixture(undefined, undefined, undefined, { exit: async () => { throw failure; } });
   await assert.rejects(f.handlers.get('desktop:exit')!(f.event), error => {
     assert.ok(error instanceof Error);

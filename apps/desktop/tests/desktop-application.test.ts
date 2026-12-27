@@ -3260,6 +3260,23 @@ test("仅已知 Client 收尾失败允许强制退出，且必须使用进程树
   assert.equal(f.actions.includes("quit"), true);
 });
 
+test("Client 进程树未确认时强制退出会重试进程树关闭", async t => {
+  const f = await fixture(t);
+  const app = createDesktopApplication({ dataDir: f.dataDir, initialReleaseDir: f.dataDir, host: f.host, createRuntime: () => f.runtime });
+  await app.start();
+  const calls: boolean[] = [];
+  const snapshot = f.runtime.snapshot();
+  f.runtime.snapshot = () => ({ ...snapshot, status: "failed", pid: 123, errorCode: "CLIENT_EXIT_TREE_UNCONFIRMED" });
+  f.runtime.drain = async (_timeout, options) => {
+    calls.push(options?.force === true);
+    if (!options?.force) throw Object.assign(new Error("CLIENT_EXIT_TREE_UNCONFIRMED"), { code: "CLIENT_EXIT_TREE_UNCONFIRMED" });
+  };
+  await assert.rejects(app.exit(), /CLIENT_EXIT_TREE_UNCONFIRMED/u);
+  await app.exit({ forceAfterCleanupFailure: true });
+  assert.deepEqual(calls, [false, true]);
+  assert.equal(f.actions.includes("quit"), true);
+});
+
 test("没有已知 Client 收尾故障时强制退出不可用", async t => {
   const f = await fixture(t);
   const app = createDesktopApplication({ dataDir: f.dataDir, initialReleaseDir: f.dataDir, host: f.host, createRuntime: () => f.runtime });

@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { createClientRuntime } from "../src/clientRuntime.js";
+import type { ProcessIdentity } from "../src/windowsProcessIdentity.js";
 
 /** 分别驱动exit和close，暴露直接child尚未收口的真实事件窗口。 */
 class ControlledChild extends EventEmitter {
@@ -53,7 +54,7 @@ test("a crashed Client cannot hand off while its worker is still alive after clo
     "const { spawn } = require('node:child_process');",
     "const fs = require('node:fs');",
     "const worker = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore', windowsHide: true, detached: process.platform === 'win32' });",
-    "worker.once('spawn', () => { fs.writeFileSync('worker.pid', String(worker.pid)); process.exit(7); });",
+    "worker.once('spawn', () => { fs.writeFileSync('worker.pid', String(worker.pid)); setTimeout(() => process.exit(7), process.platform === 'win32' ? 0 : 1100); });",
   ].join('\n'));
   let exited!: () => void;
   const exit = new Promise<void>(resolve => { exited = resolve; });
@@ -63,16 +64,75 @@ test("a crashed Client cannot hand off while its worker is still alive after clo
   workerPid = Number(await fs.readFile(path.join(dataDir, "worker.pid"), "utf8"));
   assert.ok(Number.isSafeInteger(workerPid) && workerPid > 0);
   assert.equal(process.kill(workerPid, 0), true);
-  await assert.rejects(runtime.drain(1_000, { force: true }), { code: "CLIENT_EXIT_TREE_UNCONFIRMED", retryable: false });
+  await assert.rejects(runtime.drain(1_000), { code: "CLIENT_EXIT_TREE_UNCONFIRMED", retryable: false });
   await assert.rejects(runtime.start(), /CLIENT_EXIT_TREE_UNCONFIRMED/u);
-  process.kill(workerPid);
+  await runtime.drain(1_000, { force: true, allowClosedFailure: () => true });
   workerPid = undefined;
-  await runtime.drain(1_000, { force: true });
   const lines = (await fs.readFile(path.join(dataDir, "logs", "desktop-errors.jsonl"), "utf8")).trim().split("\n");
   const checks = lines.map(line => JSON.parse(line)).filter(record => record.event === "desktop_client_exit_tree");
   assert.deepEqual(checks.map(record => record.phase), ["checking", "failed", "checking", "confirmed"]);
   assert.ok(checks.every(record => record.level === "debug" && record.requestId === runtime.snapshot().requestId));
   assert.equal(checks[1]?.failureCode, "CLIENT_EXIT_TREE_REMAINS");
+});
+
+test("Windows 重新强退能清理首轮快照后的后代，避开复用 PID 的进程", { skip: process.platform !== "win32" }, async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "cf-client-late-descendant-"));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  let clock = 10_000;
+  t.mock.method(Date, "now", () => clock);
+  const identity = (pid: number, parentPid: number, created: number): ProcessIdentity =>
+    ({ pid, parentPid, created, executable: "C:/fixture.exe", commandLine: "fixture" });
+  const child = Object.assign(new ControlledChild(), { pid: 4500 });
+  const worker = identity(4501, child.pid, 10_010);
+  const late = identity(4502, worker.pid, 10_035);
+  const reused = identity(worker.pid, 4509, 10_045);
+  const unrelated = identity(4503, reused.pid, 10_050);
+  const stops: ProcessIdentity[] = [];
+  let rows = [worker];
+  const runtime = createClientRuntime({ entry: "fixture.cjs", dataDir, spawn: () => child, exitedWindowsProcesses: {
+    snapshot: async () => rows,
+    stop: async target => {
+      stops.push(target);
+      if (target === worker) {
+        rows = [late, reused, unrelated];
+        clock = 10_060;
+        return 10_040;
+      }
+      assert.equal(target, late);
+      rows = [reused, unrelated];
+      return 10_060;
+    },
+  } });
+  await runtime.start();
+  clock = 10_020;
+  child.emit("exit", 7, null);
+  child.emit("close", 7, null);
+  const options = { force: true, allowClosedFailure: () => true };
+  await assert.rejects(runtime.drain(1, options), { code: "CLIENT_EXIT_TREE_UNCONFIRMED", retryable: false });
+  await assert.rejects(runtime.start(), /CLIENT_EXIT_TREE_UNCONFIRMED/u);
+  await runtime.drain(1, options);
+  assert.deepEqual(stops, [worker, late]);
+  assert.deepEqual(rows, [reused, unrelated]);
+});
+
+test("Client 在强退请求发出后自行退出仍须复查后代", async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "cf-client-raced-stop-"));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const child = Object.assign(new ControlledChild(), { pid: 4500 });
+  const runtime = createClientRuntime({ entry: "fixture.cjs", dataDir, spawn: () => child,
+    forceKill: async () => {
+      child.emit("exit", 0, null);
+      child.emit("close", 0, null);
+      throw Object.assign(new Error("CLIENT_FORCE_PROCESS_GONE"), { code: "ESRCH" });
+    },
+    confirmExitedTree: async pid => {
+      assert.equal(pid, child.pid);
+      throw Object.assign(new Error("CLIENT_EXIT_TREE_REMAINS"), { code: "CLIENT_EXIT_TREE_REMAINS" });
+    },
+  });
+  await runtime.start();
+  await assert.rejects(runtime.drain(1, { force: true }), { code: "CLIENT_EXIT_TREE_UNCONFIRMED", retryable: false });
+  await assert.rejects(runtime.start(), /CLIENT_EXIT_TREE_UNCONFIRMED/u);
 });
 
 test("drain called after exit only waits for the original close without sending shutdown", async t => {
