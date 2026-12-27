@@ -1,0 +1,62 @@
+name: Bug 反馈
+description: 报告可复现的问题或异常行为
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请先搜索是否已有相同 Issue；安全问题请按 [SECURITY.md](https://github.com/hanshangai/codeflow/blob/main/SECURITY.md) 的私密渠道报告，不要在公开 Issue 中发布密钥、Token 或用户数据。
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 问题描述
+      description: 实际发生了什么？你期望的行为是什么？
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 打开 ...
+        2. 点击 ...
+        3. 看到 ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: CodeFlow 版本
+      description: 可在安装包文件名或 Releases 页面查看
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: 操作系统
+      options:
+        - Windows x64
+        - macOS Apple Silicon
+        - macOS Intel
+        - 其他
+    validations:
+      required: true
+  - type: dropdown
+    id: engine
+    attributes:
+      label: 执行引擎
+      options:
+        - Codex
+        - Claude
+        - 不涉及
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志或截图
+      description: 请先移除密钥、Token、用户数据等敏感信息
+      render: shell
+    validations:
+      required: false

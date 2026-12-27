@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安全问题报告
+    url: https://github.com/hanshangai/codeflow/security/advisories/new
+    about: 请通过私密漏洞报告提交安全问题，不要在公开 Issue 中发布敏感信息。
+  - name: 参与讨论
+    url: https://github.com/hanshangai/codeflow/discussions
+    about: 使用问题、想法和作品展示可以在这里讨论。
