@@ -128,7 +128,7 @@ test("删除通知先于正式正文时，迟到正文会同时清理同轮临�
   setActivePinia(createPinia());
   const store = useChatStore();
   const pending = event(1, "item.userMessage.created", { itemId: "local_user_turn-1", turnId: "turn-1", text: "pending" });
-  store.pendingLocalUserMessageByThreadId[threadId] = pending;
+  store.pendingLocalUserMessageByThreadId[threadId] = [pending];
   store.applyEngineEvent(pending);
   store.applyEngineEvent(event(3, "item.message.deleted", { itemId: "user-1" }));
   store.applyEngineEvent(event(2, "item.userMessage.created", { itemId: "user-1", turnId: "turn-1", text: "pending" }));

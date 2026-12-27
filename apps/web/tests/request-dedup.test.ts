@@ -2858,11 +2858,11 @@ test("thread changed cleared/deleted 会清理 display running 辅助状态与 p
     runningTurnStartedAt: 111,
   });
   store.setThreadPendingDispatch(threadId as any, "turn-pending-before-clear");
-  store.pendingLocalUserMessageByThreadId[threadId] = buildThreadEvent(threadId, "item.userMessage.created", 1, {
+  store.pendingLocalUserMessageByThreadId[threadId] = [buildThreadEvent(threadId, "item.userMessage.created", 1, {
     turnId: "turn-pending-before-clear",
     itemId: "item-local-before-clear",
     text: "继续",
-  });
+  })];
 
   store.handleThreadChangedFromServer({
     threadId: threadId as any,
@@ -2878,11 +2878,11 @@ test("thread changed cleared/deleted 会清理 display running 辅助状态与 p
     runningTurnStartedAt: 222,
   });
   store.setThreadPendingDispatch(threadId as any, "turn-pending-before-delete");
-  store.pendingLocalUserMessageByThreadId[threadId] = buildThreadEvent(threadId, "item.userMessage.created", 2, {
+  store.pendingLocalUserMessageByThreadId[threadId] = [buildThreadEvent(threadId, "item.userMessage.created", 2, {
     turnId: "turn-pending-before-delete",
     itemId: "item-local-before-delete",
     text: "继续",
-  });
+  })];
 
   store.handleThreadChangedFromServer({
     threadId: threadId as any,
@@ -3212,6 +3212,164 @@ test("已加载的节点线程 chat_turn 发送后会立即把用户消息写到
   assert.equal(userMessages.length, 1);
   assert.equal(userMessages[0]?.id, "item_user_authoritative_2");
   assert.equal(userMessages[0]?.turnId, "turn_orch_authoritative_2");
+});
+
+test("普通消息在 send ACK 返回前显示本地发送中消息", async () => {
+  setActivePinia(createPinia());
+  const store = useChatStore();
+  const ctx = createApiContext();
+  const workspaceId = "client-a:ws-demo" as WorkspaceId;
+  const threadId = "thread-pending-before-ack" as ThreadId;
+  store.upsertThreadSummary({
+    id: threadId,
+    title: "普通会话",
+    engine: "codex",
+    threadType: "chat",
+    threadSubtype: null,
+    archived: false,
+    createdAt: 1,
+    updatedAt: 1,
+  });
+  store.loadedThreads[threadId] = true;
+
+  let releaseSend!: (response: Response) => void;
+  let markSendStarted!: () => void;
+  const sendGate = new Promise<Response>(resolve => { releaseSend = resolve; });
+  const sendStarted = new Promise<void>(resolve => { markSendStarted = resolve; });
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/api/orch/chat/natural") return jsonResponse({ ok: true, handled: false });
+    if (url.pathname !== "/api/threads/send") throw new Error(`unexpected request: ${url.pathname}`);
+    markSendStarted();
+    return await sendGate;
+  }) as typeof fetch;
+
+  try {
+    const sending = store.sendMessage(ctx, {
+      workspaceId,
+      threadId,
+      text: "发送中应立即显示",
+      workMode: "general",
+      planMode: false,
+      accessMode: "current",
+      model: null,
+      effort: null,
+      contextWindow: null,
+      autoCompactPct: null,
+      images: [],
+      files: [],
+    });
+    await sendStarted;
+    const beforeAck = store.conversations[threadId]?.items.filter(
+      (item): item is Extract<ConversationItem, { kind: "message" }> => item.kind === "message" && item.role === "user",
+    ) ?? [];
+    assert.equal(beforeAck.length, 1);
+    assert.equal(beforeAck[0]?.text, "发送中应立即显示");
+    assert.match(String(beforeAck[0]?.id), /^local_user_/u);
+
+    releaseSend(jsonResponse({ ok: true, turnId: "turn-pending-before-ack", dispatchMode: "chat_turn" }));
+    assert.equal(await sending, "turn-pending-before-ack");
+    const afterAck = store.conversations[threadId]?.items.filter(
+      (item): item is Extract<ConversationItem, { kind: "message" }> => item.kind === "message" && item.role === "user",
+    ) ?? [];
+    assert.equal(afterAck.length, 1);
+    assert.equal(afterAck[0]?.id, "local_user_turn-pending-before-ack");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("明确拒绝的普通消息会撤掉本地发送中消息", async () => {
+  setActivePinia(createPinia());
+  const store = useChatStore();
+  const ctx = createApiContext();
+  const workspaceId = "client-a:ws-demo" as WorkspaceId;
+  const threadId = "thread-rejected-pending-send" as ThreadId;
+  store.upsertThreadSummary({
+    id: threadId,
+    title: "普通会话",
+    engine: "codex",
+    threadType: "chat",
+    threadSubtype: null,
+    archived: false,
+    createdAt: 1,
+    updatedAt: 1,
+  });
+  store.loadedThreads[threadId] = true;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/api/orch/chat/natural") return jsonResponse({ ok: true, handled: false });
+    if (url.pathname !== "/api/threads/send") throw new Error(`unexpected request: ${url.pathname}`);
+    return jsonResponse({ ok: false, code: "CLIENT_ERROR", message: "发送被拒绝" }, 409);
+  }) as typeof fetch;
+
+  try {
+    await assert.rejects(store.sendMessage(ctx, {
+      workspaceId,
+      threadId,
+      text: "这条消息会被拒绝",
+      workMode: "general",
+      planMode: false,
+      accessMode: "current",
+      model: null,
+      effort: null,
+      contextWindow: null,
+      autoCompactPct: null,
+      images: [],
+      files: [],
+    }), /发送被拒绝/u);
+    const userMessages = store.conversations[threadId]?.items.filter(
+      (item): item is Extract<ConversationItem, { kind: "message" }> => item.kind === "message" && item.role === "user",
+    ) ?? [];
+    assert.equal(userMessages.length, 0);
+    assert.equal(store.pendingLocalUserMessageByThreadId[threadId], undefined);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("同一线程连续发送时后一条消息等待前一条 ACK 后发出", async () => {
+  setActivePinia(createPinia());
+  const store = useChatStore();
+  const ctx = createApiContext();
+  const workspaceId = "client-a:ws-demo" as WorkspaceId;
+  const threadId = "thread-queued-sends" as ThreadId;
+  store.upsertThreadSummary({ id: threadId, title: "排队发送", engine: "codex", threadType: "chat",
+    threadSubtype: null, archived: false, createdAt: 1, updatedAt: 1 });
+  store.loadedThreads[threadId] = true;
+  const releases: Array<(response: Response) => void> = [];
+  const started: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/api/orch/chat/natural") return jsonResponse({ ok: true, handled: false });
+    if (url.pathname !== "/api/threads/send") throw new Error(`unexpected request: ${url.pathname}`);
+    const body = JSON.parse(String(init?.body ?? "{}")) as { text?: string };
+    started.push(String(body.text));
+    return await new Promise<Response>(resolve => releases.push(resolve));
+  }) as typeof fetch;
+  try {
+    const first = store.sendMessage(ctx, { workspaceId, threadId, text: "第一条", workMode: "general", planMode: false,
+      accessMode: "current", model: null, effort: null, contextWindow: null, autoCompactPct: null, images: [], files: [] });
+    while (started.length < 1) await new Promise(resolve => setImmediate(resolve));
+    const second = store.sendMessage(ctx, { workspaceId, threadId, text: "第二条", workMode: "general", planMode: false,
+      accessMode: "current", model: null, effort: null, contextWindow: null, autoCompactPct: null, images: [], files: [] });
+    while ((store.conversations[threadId]?.items.filter(item => item.kind === "message" && item.role === "user").length ?? 0) < 2) {
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    let messages = store.conversations[threadId]?.items.filter((item): item is Extract<ConversationItem, { kind: "message" }> => item.kind === "message" && item.role === "user") ?? [];
+    assert.deepEqual(messages.map(item => item.text), ["第一条", "第二条"]);
+    assert.deepEqual(started, ["第一条"]);
+    releases[0]!(jsonResponse({ ok: true, turnId: "turn-queued-1", dispatchMode: "chat_turn" }));
+    assert.equal(await first, "turn-queued-1");
+    while (started.length < 2) await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(started, ["第一条", "第二条"]);
+    releases[1]!(jsonResponse({ ok: true, turnId: "turn-queued-2", dispatchMode: "chat_turn" }));
+    assert.equal(await second, "turn-queued-2");
+    messages = store.conversations[threadId]?.items.filter((item): item is Extract<ConversationItem, { kind: "message" }> => item.kind === "message" && item.role === "user") ?? [];
+    assert.deepEqual(messages.map(item => item.text), ["第一条", "第二条"]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
 test("权威 userMessage.created 先于 send ACK 到达时不会追加重复本地消息", async () => {

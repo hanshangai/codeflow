@@ -168,6 +168,9 @@ const threadDraftVersionSignalByThreadId = new Map<string, {
 }>();
 const threadReadScopeEpochByThreadId = new Map<string, number>();
 const threadHistoryScopeEpochByThreadId = new Map<string, number>();
+const threadSendRequestTails = new Map<string, Promise<void>>();
+const pendingSendStartedAtByItemId = new Map<string, number>();
+const pendingSendTimingByTurnId = new Map<string, number>();
 const acceptedTurnContentReconcileTasks = new Map<string, {
   turnId: string;
   generation: number;
@@ -587,7 +590,7 @@ export type ChatState = {
   /** 每个 thread 已发送但尚未 authoritative started 的 pending dispatch。 */
   threadPendingDispatchByThreadId: Record<string, PendingDispatchState | null>;
   /** 每个 thread 尚未被 authoritative userMessage 覆盖的本地 pending user message。 */
-  pendingLocalUserMessageByThreadId: Record<string, EngineEventEnvelope | null>;
+  pendingLocalUserMessageByThreadId: Record<string, EngineEventEnvelope[]>;
   /** 列表服务端分页：是否有更多。 */
   threadsHasMore: boolean;
   /** 列表服务端分页：下一页游标。 */
@@ -2747,11 +2750,58 @@ export const useChatStore = defineStore("chat", {
     ): Promise<string | null> {
       if (await this.trySubmitChatWorkflowIntent(ctx, body)) return null;
       const threadKey = String(body.threadId);
+      const sendStartedAt = performance.now();
+      const traceSend = (phase: string, turnId?: string): void => {
+        console.debug("[chat.send]", { threadId: threadKey, ...(turnId ? { turnId } : {}), phase,
+          elapsedMs: Math.round(performance.now() - sendStartedAt) });
+      };
+      traceSend("request_started");
       const authoritativeUserMessageItemIdsBeforeSend = collectAuthoritativeUserMessageItemIds(this.conversations[threadKey]);
+      const summaryBeforeSend = this.getThreadSummary(body.threadId);
+      const skipPendingUserMessage = summaryBeforeSend?.threadType === "orchestration" && summaryBeforeSend?.threadSubtype === "node";
+      let pendingSendEvent: EngineEventEnvelope | null = null;
+      if (!skipPendingUserMessage
+        && !this.threadDisplayRunningStateForThread(body.threadId)
+        && (this.loadedThreads[threadKey] || this.conversations[threadKey])) {
+        const provisionalTurnId = `pending_${String(body.clientItemId ?? "").trim() || createBrowserUuid()}`;
+        pendingSendEvent = buildLocalPendingUserMessageEvent({
+          workspaceId: body.workspaceId,
+          threadId: body.threadId,
+          engine: summaryBeforeSend?.engine ?? "codex",
+          turnId: provisionalTurnId,
+          text: body.text,
+          inputKind: body.inputKind,
+          skillMentions: body.skillMentions,
+          images: body.images ?? [],
+          files: body.files,
+          pathReferences: body.pathReferences,
+        });
+        pendingSendStartedAtByItemId.set(String(getConversationMessageItemId(pendingSendEvent) ?? ""), sendStartedAt);
+        (this.pendingLocalUserMessageByThreadId[threadKey] ??= []).push(pendingSendEvent);
+        reapplyPendingLocalUserMessage(
+          this.ensureConversation(body.threadId),
+          this.pendingLocalUserMessageByThreadId[threadKey] ?? [],
+          threadKey,
+          this.pendingLocalUserMessageByThreadId,
+          authoritativeUserMessageItemIdsBeforeSend,
+        );
+      }
+      const discardPendingSendEvent = (): void => {
+        if (!pendingSendEvent) return;
+        removeLocalPendingUserMessage(this.conversations[threadKey], pendingSendEvent);
+        removePendingLocalUserMessageEvent(this.pendingLocalUserMessageByThreadId, threadKey, pendingSendEvent);
+      };
       let res: Awaited<ReturnType<typeof sendMessage>>;
       try {
-        res = await sendMessage(ctx, body);
+        const sendQueueKey = `${String(body.workspaceId)}:${threadKey}`;
+        const sendRequest = () => sendMessage(ctx, body);
+        res = skipPendingUserMessage || this.threadDisplayRunningStateForThread(body.threadId)
+          ? await sendRequest()
+          : await enqueueThreadSendRequest(sendQueueKey, sendRequest);
+        traceSend("ack_received", res.ok && res.turnId ? String(res.turnId) : undefined);
       } catch (error) {
+        discardPendingSendEvent();
+        traceSend("request_failed");
         if (!isCancelledRequestError(error)) {
           trackProductEvent("chat_send_failed", {
             source: "chat_composer",
@@ -2766,6 +2816,8 @@ export const useChatStore = defineStore("chat", {
         readMutationRollbackMetadata(res),
       );
       if (!res.ok) {
+        discardPendingSendEvent();
+        traceSend("request_rejected");
         trackProductEvent("chat_send_failed", {
           source: "chat_composer",
           error_code_group: "request_rejected",
@@ -2833,27 +2885,39 @@ export const useChatStore = defineStore("chat", {
       }
       if (!activeTurnAppend && res.dispatchMode === "chat_turn" && res.turnId && (this.loadedThreads[threadKey] || this.conversations[threadKey])) {
         const state = this.ensureConversation(body.threadId);
-        const pendingEvent = buildLocalPendingUserMessageEvent({
-          workspaceId: body.workspaceId,
-          threadId: body.threadId,
-          engine: summary?.engine ?? "codex",
-          turnId: String(res.turnId),
-          text: body.text,
-          inputKind: body.inputKind,
-          skillMentions: body.skillMentions,
-          images: body.images ?? [],
-          files: body.files,
-          pathReferences: body.pathReferences,
-        });
-        this.pendingLocalUserMessageByThreadId[threadKey] = pendingEvent;
-        // ACK 前可能已收到权威 userMessage；统一检查当前状态后再决定是否写入本地消息。
-        reapplyPendingLocalUserMessage(
-          state,
-          pendingEvent,
-          threadKey,
-          this.pendingLocalUserMessageByThreadId,
-          authoritativeUserMessageItemIdsBeforeSend,
-        );
+        let pendingEvent = pendingSendEvent && this.pendingLocalUserMessageByThreadId[threadKey]?.includes(pendingSendEvent)
+          ? pendingSendEvent
+          : null;
+        if (!pendingEvent) {
+          pendingEvent = buildLocalPendingUserMessageEvent({
+            workspaceId: body.workspaceId,
+            threadId: body.threadId,
+            engine: summary?.engine ?? "codex",
+            turnId: String(res.turnId),
+            text: body.text,
+            inputKind: body.inputKind,
+            skillMentions: body.skillMentions,
+            images: body.images ?? [],
+            files: body.files,
+            pathReferences: body.pathReferences,
+          });
+          (this.pendingLocalUserMessageByThreadId[threadKey] ??= []).push(pendingEvent);
+        }
+        if (pendingEvent) {
+          (pendingEvent.payload as { turnId: TurnId }).turnId = String(res.turnId) as TurnId;
+          pendingSendStartedAtByItemId.delete(String(getConversationMessageItemId(pendingEvent) ?? ""));
+          pendingSendTimingByTurnId.set(`${threadKey}:${String(res.turnId)}`, sendStartedAt);
+          rekeyPendingLocalUserMessage(state, pendingEvent, `local_user_${String(res.turnId)}`);
+          reapplyPendingLocalUserMessage(
+            state,
+            this.pendingLocalUserMessageByThreadId[threadKey] ?? [],
+            threadKey,
+            this.pendingLocalUserMessageByThreadId,
+            authoritativeUserMessageItemIdsBeforeSend,
+          );
+        }
+      } else {
+        discardPendingSendEvent();
       }
       if (!activeTurnAppend && res.dispatchMode === "chat_turn"
         && res.turnId
@@ -3097,9 +3161,11 @@ export const useChatStore = defineStore("chat", {
       if (itemIds.length) this.threadContentEpochByThreadId[key] = (this.threadContentEpochByThreadId[key] ?? 0) + 1;
       const state = this.ensureConversation(threadId);
       deleteConversationMessages(state, itemIds);
-      const pending = this.pendingLocalUserMessageByThreadId[key];
-      if (pending && state.deletedMessageIds?.has(getConversationMessageItemId(pending) ?? "")) {
-        delete this.pendingLocalUserMessageByThreadId[key];
+      const pending = this.pendingLocalUserMessageByThreadId[key] ?? [];
+      for (const event of [...pending]) {
+        if (state.deletedMessageIds?.has(getConversationMessageItemId(event) ?? "")) {
+          removePendingLocalUserMessageEvent(this.pendingLocalUserMessageByThreadId, key, event);
+        }
       }
       const keep = (event: EngineEventEnvelope): boolean => event.type === "item.message.deleted"
         || !state.deletedMessageIds?.has(getConversationMessageItemId(event) ?? "");
@@ -3243,14 +3309,25 @@ export const useChatStore = defineStore("chat", {
         } else appendReplayEvent(this.threadReplayEventsByThreadId, event);
       }
       const state = this.ensureConversation(event.threadId);
-      const matchedPendingLocalUserMessage = reconcilePendingLocalUserMessage(state, this.pendingLocalUserMessageByThreadId[key] ?? null, event);
+      const pendingMessages = this.pendingLocalUserMessageByThreadId[key] ?? [];
+      const matchedPendingLocalUserMessage = reconcilePendingLocalUserMessage(state, pendingMessages, event);
+      if (pendingMessages.length === 0) delete this.pendingLocalUserMessageByThreadId[key];
+      void matchedPendingLocalUserMessage;
       const wasInvalidated = state.invalidated;
       const displayRunningTurnIdBeforeEvent = isTerminalTurnEvent(event)
         ? String(this.threadDisplayRunningStateForThread(event.threadId)?.runningTurnId ?? "").trim()
         : "";
       applyEngineEventToConversation(state, event, orchestrationNodeLabelsForThread(this, event.threadId));
-      if (matchedPendingLocalUserMessage) {
-        delete this.pendingLocalUserMessageByThreadId[key];
+      if (event.type === "item.agentMessage.delta") {
+        const timingKey = `${key}:${String(event.payload.turnId ?? "")}`;
+        const startedAt = pendingSendTimingByTurnId.get(timingKey);
+        if (startedAt != null) {
+          console.debug("[chat.send]", { threadId: key, turnId: String(event.payload.turnId ?? ""), phase: "first_assistant_text", elapsedMs: Math.round(performance.now() - startedAt) });
+          pendingSendTimingByTurnId.delete(timingKey);
+        }
+      }
+      if (event.type === "turn.completed" || event.type === "turn.error") {
+        pendingSendTimingByTurnId.delete(`${key}:${String(event.payload.turnId ?? "")}`);
       }
       if (event.type === "turn.started") {
         this.threadHasRealTurnActivityByThreadId[String(event.threadId)] = true;
@@ -3477,7 +3554,7 @@ export const useChatStore = defineStore("chat", {
               || hintedTurnId && (hintedTurnId === running?.runningTurnId || next.completedTurnIds[hintedTurnId]))) {
               this.setThreadRunningHint(body.threadId, running);
             }
-            reapplyPendingLocalUserMessage(current, this.pendingLocalUserMessageByThreadId[key] ?? null, key, this.pendingLocalUserMessageByThreadId);
+            reapplyPendingLocalUserMessage(current, this.pendingLocalUserMessageByThreadId[key] ?? [], key, this.pendingLocalUserMessageByThreadId);
             // 冷建期间先展示的canonical事件仍是beforeSeq分页基线，不能被投影refresh删掉。
             this.threadReplayEventsByThreadId[key] = this.threadLoadMetaByThreadId[key]?.presentationPending
               ? this.threadReplayEventsByThreadId[key] ?? [] : tail;
@@ -3676,7 +3753,7 @@ export const useChatStore = defineStore("chat", {
               delete this.threadPresentationErrorCauseByThreadId[key];
             }
             applyLoadedEngineSessionId(state, res.thread.sessionId);
-            reapplyPendingLocalUserMessage(state, this.pendingLocalUserMessageByThreadId[key] ?? null, key, this.pendingLocalUserMessageByThreadId);
+            reapplyPendingLocalUserMessage(state, this.pendingLocalUserMessageByThreadId[key] ?? [], key, this.pendingLocalUserMessageByThreadId);
             const resolvedRunningState = resolveThreadRunningStateFromReplay(replayed.state, res.running ?? null);
             this.clearThreadPendingDispatch(body.threadId);
             this.applyThreadRunningState(
@@ -3804,7 +3881,7 @@ export const useChatStore = defineStore("chat", {
             this.threadReplayEventsByThreadId[key] = mergedEvents.filter((event) => event.type === "item.message.deleted"
               || !currentState.deletedMessageIds?.has(getConversationMessageItemId(event) ?? ""));
             applyLoadedEngineSessionId(currentState, res.thread.sessionId);
-            reapplyPendingLocalUserMessage(currentState, this.pendingLocalUserMessageByThreadId[key] ?? null, key, this.pendingLocalUserMessageByThreadId);
+            reapplyPendingLocalUserMessage(currentState, this.pendingLocalUserMessageByThreadId[key] ?? [], key, this.pendingLocalUserMessageByThreadId);
             const resolvedRunningState = resolveThreadRunningStateFromReplay(replayed.state, res.running ?? null);
             this.clearThreadPendingDispatch(body.threadId);
             this.applyThreadRunningState(body.threadId, resolvedRunningState);
@@ -4018,37 +4095,82 @@ function buildLocalPendingUserMessageEvent(
   } satisfies EngineEventEnvelope;
 }
 
+/** 移除发送失败时仍留在会话中的本地 pending 用户消息。 */
+function removeLocalPendingUserMessage(state: ThreadConversationState | undefined, pendingEvent: EngineEventEnvelope): void {
+  const itemId = getConversationMessageItemId(pendingEvent);
+  if (!state || !itemId || !isLocalUserMessageItemId(itemId)) return;
+  const index = state.items.findIndex(item => String(item.id) === itemId && item.kind === "message" && item.role === "user");
+  if (index < 0) return;
+  state.items.splice(index, 1);
+  state._indexById.delete(itemId);
+}
+
+/** 从单会话 pending 列表移除指定事件并清理空列表。 */
+function removePendingLocalUserMessageEvent(
+  pendingByThreadId: Record<string, EngineEventEnvelope[]>, threadKey: string, pendingEvent: EngineEventEnvelope,
+): void {
+  const pendingEvents = pendingByThreadId[threadKey];
+  if (!pendingEvents) return;
+  removePendingLocalUserMessageEventByReference(pendingEvents, pendingEvent);
+  if (pendingEvents.length === 0) delete pendingByThreadId[threadKey];
+}
+
+function removePendingLocalUserMessageEventByReference(pendingEvents: EngineEventEnvelope[], pendingEvent: EngineEventEnvelope): void {
+  const index = pendingEvents.indexOf(pendingEvent);
+  if (index >= 0) pendingEvents.splice(index, 1);
+}
+
+/** 同一会话按 ACK 顺序发送普通聊天请求；失败仍返回调用方且不阻塞后续消息。 */
+function enqueueThreadSendRequest<T>(key: string, send: () => Promise<T>): Promise<T> {
+  const previous = threadSendRequestTails.get(key) ?? Promise.resolve();
+  const current = previous.then(send);
+  const tail = current.then(() => undefined, () => undefined);
+  threadSendRequestTails.set(key, tail);
+  return current.finally(() => { if (threadSendRequestTails.get(key) === tail) threadSendRequestTails.delete(key); });
+}
+
 function reconcilePendingLocalUserMessage(
   state: ThreadConversationState,
-  pendingEvent: EngineEventEnvelope | null,
+  pendingEvents: EngineEventEnvelope[],
   incomingEvent: EngineEventEnvelope,
 ): boolean {
-  if (!pendingEvent) return false;
   if (incomingEvent.type === "item.userMessage.engineCall.created") {
-    rekeyPendingLocalUserMessage(state, pendingEvent, String(incomingEvent.payload.itemId ?? ""));
+    const incomingTurnId = String((incomingEvent.payload as { turnId?: unknown }).turnId ?? "");
+    const pendingEvent = incomingTurnId
+      ? pendingEvents.find(item => String((item.payload as { turnId?: unknown }).turnId ?? "") === incomingTurnId)
+      : pendingEvents[0];
+    if (pendingEvent) rekeyPendingLocalUserMessage(state, pendingEvent, String(getConversationMessageItemId(incomingEvent) ?? ""));
     return false;
   }
   if (incomingEvent.type !== "item.userMessage.created") return false;
-  if (!pendingLocalUserMessageMatches(pendingEvent, incomingEvent)) return false;
-  rekeyPendingLocalUserMessage(state, pendingEvent, String(incomingEvent.payload.itemId ?? ""));
+  const pendingEvent = pendingEvents.find(item => pendingLocalUserMessageMatches(item, incomingEvent));
+  if (!pendingEvent) return false;
+  const startedAt = pendingSendStartedAtByItemId.get(String(getConversationMessageItemId(pendingEvent) ?? ""));
+  if (startedAt != null) {
+    console.debug("[chat.send]", { threadId: String(incomingEvent.threadId), turnId: String(incomingEvent.payload.turnId ?? ""), phase: "first_user_event", elapsedMs: Math.round(performance.now() - startedAt) });
+    pendingSendStartedAtByItemId.delete(String(getConversationMessageItemId(pendingEvent) ?? ""));
+  }
+  rekeyPendingLocalUserMessage(state, pendingEvent, String(getConversationMessageItemId(incomingEvent) ?? ""));
+  removePendingLocalUserMessageEventByReference(pendingEvents, pendingEvent);
   return true;
 }
 
 /** 重放 pending，排除已删除消息和发送前已有的同文权威消息。 */
 function reapplyPendingLocalUserMessage(
   state: ThreadConversationState,
-  pendingEvent: EngineEventEnvelope | null,
+  pendingEvents: EngineEventEnvelope[],
   threadKey: string,
-  pendingByThreadId: Record<string, EngineEventEnvelope | null>,
+  pendingByThreadId: Record<string, EngineEventEnvelope[]>,
   authoritativeItemIdsBeforePending?: ReadonlySet<string>,
 ): void {
-  if (!pendingEvent) return;
-  if (state.deletedMessageIds?.has(getConversationMessageItemId(pendingEvent) ?? "")
-    || hasAuthoritativeUserMessageMatch(state, pendingEvent, authoritativeItemIdsBeforePending)) {
-    delete pendingByThreadId[threadKey];
-    return;
+  for (const pendingEvent of [...pendingEvents]) {
+    if (state.deletedMessageIds?.has(getConversationMessageItemId(pendingEvent) ?? "")
+      || hasAuthoritativeUserMessageMatch(state, pendingEvent, authoritativeItemIdsBeforePending)) {
+      removePendingLocalUserMessageEvent(pendingByThreadId, threadKey, pendingEvent);
+      continue;
+    }
+    applyEngineEventToConversation(state, pendingEvent);
   }
-  applyEngineEventToConversation(state, pendingEvent);
 }
 
 /** 收集发送前已展示的权威用户消息 ID，限定 ACK 后内容兜底的匹配范围。 */
