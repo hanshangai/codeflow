@@ -7,9 +7,9 @@
 [![Latest release](https://img.shields.io/github/v/release/hanshangai/codeflow)](https://github.com/hanshangai/codeflow/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-2f6feb)](https://codeflowai.cn/download/)
 
-**面向 AI Native 研发的团队协作工作台**
+**开源的 AI Native 开发工作台**
 
-描述你的需求，Super Agent 按协作流程调度产品经理、技术专家、评审专家、测试专家和交付专员，从需求澄清推进到交付。你也可以自定义专家和协作模式，让 Super Agent 按团队的研发方法组织任务。
+它的 Super Agent 是“总调度”，协调产品经理、技术专家、评审专家、测试专家、交付专员等专家 Agent，从需求澄清一路自主推进到可验收交付。你也可以自定义专家和协作模式，让 Super Agent 按团队的研发方法组织任务。
 
 [下载桌面版](https://codeflowai.cn/download/) · [源码启动](#源码开发) · [参与贡献](CONTRIBUTING.md) · [English](README.en.md)
 

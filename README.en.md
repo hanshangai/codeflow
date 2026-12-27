@@ -7,9 +7,9 @@ English | [简体中文](README.md)
 [![Latest release](https://img.shields.io/github/v/release/hanshangai/codeflow)](https://github.com/hanshangai/codeflow/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-2f6feb)](https://codeflowai.cn/download/)
 
-**A team collaboration workbench for AI-native software development**
+**An open-source AI-native development workbench**
 
-Describe what you need, and the Super Agent coordinates a Product Manager, Tech Expert, Review Expert, Test Expert and Delivery Specialist through clarification, implementation, review, testing and delivery. You can also define your own experts and collaboration workflows, and let the Super Agent organize tasks around your team's engineering process.
+Its Super Agent acts as the orchestrator, coordinating expert agents including the Product Manager, Tech Expert, Review Expert, Test Expert and Delivery Specialist — from requirement clarification all the way to verified delivery. You can also define your own experts and collaboration workflows, and let the Super Agent organize tasks around your team's engineering process.
 
 [Download desktop app](https://codeflowai.cn/download/) · [Run from source](#run-from-source) · [Contributing](CONTRIBUTING.md) · [简体中文](README.md)
 

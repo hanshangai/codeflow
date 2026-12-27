@@ -7,8 +7,8 @@ test("首页呈现 Super Agent 四层架构和桌面下载", async ({ page }) =>
   const heroArchitecture = hero.getByRole("region", { name: "AI团队协作架构" });
   await expect(heroArchitecture.getByRole("heading", { name: "Super Agent", exact: true })).toBeVisible();
   await expect(heroArchitecture.getByRole("list", { name: "适配模型" }).getByRole("listitem")).toHaveText(["GPT", "Claude", "Deepseek", "GLM", "Kimi", "Qwen", "自定义"]);
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("让 Super Agent 调度专家团队，推进 AI 研发任务");
-  await expect(hero.locator(".hero__desc")).toHaveText("描述你的需求，Super Agent 按 AI 团队协作流程调度五位内置产研专家，从需求澄清推进到交付。您也可以自定义专家和协作模式，由 Super Agent 调度完成任务。");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Super Agent 总调度，从需求澄清到可验收交付");
+  await expect(hero.locator(".hero__desc")).toHaveText("CodeFlow 是一个开源的 AI Native 开发工作台。它的 Super Agent 是“总调度”，协调产品经理、技术专家、评审专家、测试专家、交付专员等专家 Agent，从需求澄清一路自主推进到可验收交付。");
   await expect(page.locator(".architecture")).toHaveCount(1);
   await expect(page.locator(".landing-nav").getByRole("link", { name: "协作架构", exact: true })).toHaveCount(0);
   await expect(page.locator("#super-agent-architecture")).toHaveCount(0);
@@ -22,7 +22,7 @@ test("首页呈现 Super Agent 四层架构和桌面下载", async ({ page }) =>
   await expect(engines.locator("span")).toHaveText(["Codex", "Claude"]);
   await expect(architecture.getByRole("list", { name: "适配模型" }).getByRole("listitem")).toHaveText(["GPT", "Claude", "Deepseek", "GLM", "Kimi", "Qwen", "自定义"]);
   await expect(page.locator(".features")).toHaveCount(0);
-  await expect(page).toHaveTitle("CodeFlow｜AI Native 研发协作平台");
+  await expect(page).toHaveTitle("CodeFlow｜开源的 AI Native 开发工作台");
   await expect(page.locator(".landing-nav").getByRole("link", { name: "产品能力", exact: true })).toHaveCount(0);
   await expect(page).toHaveURL(/\/$/u);
   await page.locator(".landing-nav").getByRole("link", { name: "下载桌面版", exact: true }).click();
