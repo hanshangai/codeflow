@@ -97,6 +97,7 @@ If CodeFlow helps you, please give the repository a star on GitHub so more devel
 
 ## Community
 
-Scan the QR code to join the official CodeFlow WeChat group.
-
-<img src="apps/web/public/images/contact/wechat-group-qr.png" alt="CodeFlow official WeChat group QR code" width="220" />
+| WeChat group | WeChat Official Account |
+| --- | --- |
+| <img src="apps/web/public/images/contact/wechat-group-qr.png" alt="CodeFlow official WeChat group QR code" width="220" /> | <img src="apps/web/public/images/contact/official-account-qr.jpg" alt="CodeFlow WeChat Official Account QR code" width="220" /> |
+| Scan to join the official CodeFlow WeChat group | Scan to follow the CodeFlow WeChat Official Account |

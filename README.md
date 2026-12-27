@@ -95,8 +95,9 @@ VITE_CODEFLOWAI_SERVER_WS_ORIGIN=wss://codeflowai.cn pnpm dev:desktop:source
 - 参与开发：[贡献指南](CONTRIBUTING.md)
 - 版本更新：[Releases](https://github.com/hanshangai/codeflow/releases) · [更新日志](https://codeflowai.cn/upgrade)
 
-## 官方交流群
+## 官方交流群与微信公众号
 
-扫码加入 CodeFlow 官方交流群。
-
-<img src="apps/web/public/images/contact/wechat-group-qr.png" alt="CodeFlow 官方交流群二维码" width="220" />
+| 官方交流群 | 微信公众号 |
+| --- | --- |
+| <img src="apps/web/public/images/contact/wechat-group-qr.png" alt="CodeFlow 官方交流群二维码" width="220" /> | <img src="apps/web/public/images/contact/official-account-qr.jpg" alt="CodeFlow 微信公众号二维码" width="220" /> |
+| 扫码加入 CodeFlow 官方交流群 | 扫码关注 CodeFlow 微信公众号 |
