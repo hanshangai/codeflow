@@ -242,3 +242,10 @@ test("同工作区刷新保留缓存 Key，不回到首次加载空态", async (
   await run;
   assert.deepEqual(state.keys.map((key) => key.id), ["fresh"]);
 });
+
+test("Key 列表刷新保留本机 ChatGPT 订阅选择状态", async () => {
+  const state = createState();
+  const loader = (async () => ({ ok: true, keys: [makeKey("fresh")], localSubscriptionSelected: true })) as EngineKeysListLoader;
+  await refreshEngineKeysScope(state, ctx, "local:ws", loader);
+  assert.equal(state.scopeByWorkspaceId["local:ws"]?.localSubscriptionSelected, true);
+});

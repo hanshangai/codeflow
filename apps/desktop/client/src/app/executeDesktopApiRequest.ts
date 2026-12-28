@@ -79,6 +79,11 @@ const ALLOWED_FIELDS = {
   "engineKeys.delete": ["workspaceId", "id", "stopRunningTurns"],
   "engineKeys.activate": ["workspaceId", "id", "stopRunningTurns"],
   "engineKeys.deactivate": ["workspaceId", "id", "stopRunningTurns"],
+  "codexSubscription.status": ["workspaceId"],
+  "codexSubscription.login.start": ["workspaceId"],
+  "codexSubscription.login.cancel": ["workspaceId"],
+  "codexSubscription.logout": ["workspaceId", "stopRunningTurns"],
+  "codexSubscription.select": ["workspaceId", "stopRunningTurns"],
   "workspaces.list": [],
   "workspaces.upsert": ["workspaceId", "title", "path"],
   "workspaces.delete": ["workspaceId"],
@@ -684,6 +689,15 @@ function prepareRequestBody(ctx: ApiHandlerContext, request: DesktopApiRequest, 
     const workspaceId = assetIdentity(body.workspaceId, "workspaceId") as WorkspaceId;
     if (!isLocalWorkspaceId(ctx, workspaceId)) throw new DesktopRequestError(400, "仅支持本机工作区的精确 ID");
     requireHostedWorkspace(ctx, workspaceId);
+    return { ...body, workspaceId };
+  }
+  if (request.method.startsWith("codexSubscription.")) {
+    const workspaceId = assetIdentity(body.workspaceId, "workspaceId") as WorkspaceId;
+    if (!isLocalWorkspaceId(ctx, workspaceId)) throw new DesktopRequestError(400, "仅支持本机个人工作区的精确 ID");
+    requireHostedWorkspace(ctx, workspaceId);
+    if (body.stopRunningTurns != null && typeof body.stopRunningTurns !== "boolean") {
+      throw new DesktopRequestError(400, "stopRunningTurns 必须是布尔值");
+    }
     return { ...body, workspaceId };
   }
   if (request.method === "software.update.status" || request.method === "software.npm.install") return { ...body };

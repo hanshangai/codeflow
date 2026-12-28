@@ -39,7 +39,7 @@ function createFakeMeta(options: { writeFails?: boolean } = {}) {
 }
 
 /** 引擎 Key 仓储替身：记录 insert/activate 调用，便于断言只写一次。 */
-function createFakeEngineKeys(options: { rows?: PersistedEngineKey[]; insertReturnsInactive?: boolean; nativeFallbackBlocked?: boolean } = {}) {
+function createFakeEngineKeys(options: { rows?: PersistedEngineKey[]; insertReturnsInactive?: boolean; nativeFallbackBlocked?: boolean; localSubscriptionSelected?: boolean } = {}) {
   const rows = options.rows ?? [];
   const activatedIds: string[] = [];
   const insertedKeys: string[] = [];
@@ -47,6 +47,7 @@ function createFakeEngineKeys(options: { rows?: PersistedEngineKey[]; insertRetu
     list: () => rows,
     hasActiveKeysForEngine: (engine: string) => rows.some((row) => row.engine === engine && row.isActive),
     isNativeFallbackBlocked: () => options.nativeFallbackBlocked === true,
+    isCodexLocalSubscriptionSelected: () => options.localSubscriptionSelected === true,
     insert: (input: { label: string; engine: string; providerId?: string | null; apiKey: string; baseUrl?: string | null }) => {
       const row: PersistedEngineKey = {
         id: `key-${rows.length + 1}`,
@@ -376,6 +377,15 @@ test("门禁判定只依赖四项输入，且跳过原因与判定同源", () =>
   assert.equal(resolveBuiltInRelayAutoEnableSkipReason({ ...allowed, builtInRelayKeyExists: true }), "built-in-key-exists");
   assert.equal(resolveBuiltInRelayAutoEnableSkipReason({ ...allowed, builtInRelaySecretMissing: true, alreadyAttempted: true, codexActiveKeyExists: true }), null);
   assert.equal(resolveBuiltInRelayAutoEnableSkipReason({ ...allowed, builtInRelaySecretMissing: true, userActiveKeyExists: true }), "active-key-exists");
+});
+
+test("选择本机 ChatGPT 订阅时不自动启用内置中转且不消耗一次性机会", async () => {
+  const meta = createFakeMeta();
+  const keys = createFakeEngineKeys({ localSubscriptionSelected: true });
+  const result = await startAutoEnable({ target: { db: meta.db, engineKeys: keys.repo }, requestKey: async () => VALID_KEY });
+  assert.deepEqual(result, { outcome: "skipped", reason: "local-subscription-selected" });
+  assert.equal(keys.insertedKeys.length, 0);
+  assert.equal(meta.values.has(BUILT_IN_RELAY_AUTO_ENABLE_MARKER_KEY), false);
 });
 
 /** 构造最小 fetch 替身，用于断言请求形状与响应解析。 */

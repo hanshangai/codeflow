@@ -34,6 +34,8 @@ export type BuiltInRelayAutoEnablePrecheckInput = {
   clientStatus: "online" | "offline" | "unknown";
   keysPhase: EngineKeysScopePhase;
   hasActiveKey: boolean;
+  /** 本机工作区已明确选用 Codex CLI 的 ChatGPT 订阅，不再自动签发内置中转 Key。 */
+  localSubscriptionSelected?: boolean;
   /** 目标内置中转 Key 行是否已存在（无论启用与否）：存在即说明用户已做过决定，不再自动介入。 */
   hasTargetRelayKey: boolean;
 };
@@ -50,6 +52,7 @@ export type BuiltInRelayAutoEnableWaitReason =
   | "client-offline"
   | "keys-not-loaded"
   | "built-in-key-exists"
+  | "local-subscription-selected"
   | "active-key-exists";
 
 export type BuiltInRelayAutoEnablePrecheckResult =
@@ -155,6 +158,7 @@ export function resolveBuiltInRelayAutoEnablePrecheck(
   if (input.keysPhase !== "success") return { status: "wait", reason: "keys-not-loaded" };
   // 内置中转 Key 已存在（含被用户停用）时不再自动改写，避免把用户手动停用又自动打开。
   if (input.hasTargetRelayKey) return { status: "wait", reason: "built-in-key-exists" };
+  if (input.localSubscriptionSelected) return { status: "wait", reason: "local-subscription-selected" };
   if (input.hasActiveKey) return { status: "wait", reason: "active-key-exists" };
   return { status: "ready" };
 }

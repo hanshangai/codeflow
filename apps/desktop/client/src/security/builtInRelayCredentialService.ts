@@ -12,7 +12,7 @@ import { createCredentialStore, type CredentialStore } from './credentialStore.j
 export type BuiltInRelayEnsureResponse = { providerId: string; keyId: string; ownerUserId: string; rawKey: string; baseUrl: string };
 export type EngineCredentialLease = { config: EngineCredentialConfig | null; owner: DesktopCloudAccountOwner | null; assertCurrent: () => void; release: () => void };
 export type BuiltInRelayEnsureInput = { engine: EngineType; providerId: string; requestId: string; reset?: boolean; intent?: 'manual' | 'auto' | 'reset'; revalidateKeyId?: string; prepareKeySwitch?: () => Promise<void> };
-type Permission = { owner: DesktopCloudAccountOwner; config: EngineCredentialConfig; valid: boolean; leases: Set<() => void>; drained: Set<() => void> };
+type Permission = { owner: DesktopCloudAccountOwner; engine: EngineType; config: EngineCredentialConfig; valid: boolean; leases: Set<() => void>; drained: Set<() => void> };
 export type BuiltInRelayCredentialService = ReturnType<typeof createBuiltInRelayCredentialService>;
 
 /** 内置材料和当次账号许可分离；自配仍沿原数据库读取路径。 */
@@ -24,6 +24,8 @@ export function createBuiltInRelayCredentialService(input: {
   releaseOwnerSessions?: (owner: DesktopCloudAccountOwner, keyId?: string) => Promise<void>;
   credentialStore?: CredentialStore;
   withLegacyDatabase?: <T>(requestId: string, operation: () => T) => Promise<T>;
+  /** 返回本机 ChatGPT 订阅不可用原因；null 表示原生 OAuth 可用于 Codex。 */
+  getCodexLocalSubscriptionUnavailableReason?: () => string | null;
 }) {
   const permissions = new Map<string, Permission>();
   const allPermissions = new Set<Permission>();
@@ -109,7 +111,9 @@ export function createBuiltInRelayCredentialService(input: {
     return await runEngineKeyMutationExclusive(request.engine, async () => {
       input.assertOwner(snapshot);
       if (request.intent === 'auto' && await database(request.requestId, () => {
-        input.assertOwner(snapshot); return input.repo.isNativeFallbackBlocked(request.engine, request.providerId);
+        input.assertOwner(snapshot);
+        return input.repo.isNativeFallbackBlocked(request.engine, request.providerId)
+          || (request.engine === 'codex' && input.repo.isCodexLocalSubscriptionSelected());
       })) throw denied('BUILT_IN_RELAY_REVALIDATION_REQUIRED');
       input.assertOwner(snapshot);
       if (!revalidate && request.prepareKeySwitch) { await request.prepareKeySwitch(); input.assertOwner(snapshot); }
@@ -152,9 +156,10 @@ export function createBuiltInRelayCredentialService(input: {
           const next = revalidate ? key : input.repo.activate(key.id);
           input.assertOwner(snapshot);
           if (!revalidate) input.repo.clearNativeFallbackBlock(request.engine, request.providerId);
+          if (next.engine === 'codex') input.repo.setCodexLocalSubscriptionSelected(false);
           const prior = permissions.get(key.id);
           if (prior) prior.valid = false;
-          const permit: Permission = { owner: snapshot, config: { apiKey: response.rawKey, baseUrl: response.baseUrl, credentialIdentity: { keyId: key.id, serverOrigin: snapshot.serverOrigin, ownerUserId: snapshot.ownerUserId, accountSessionId: snapshot.accountSessionId, generation: snapshot.generation } }, valid: true, leases: new Set(), drained: new Set() };
+          const permit: Permission = { owner: snapshot, engine: request.engine, config: { apiKey: response.rawKey, baseUrl: response.baseUrl, credentialIdentity: { keyId: key.id, serverOrigin: snapshot.serverOrigin, ownerUserId: snapshot.ownerUserId, accountSessionId: snapshot.accountSessionId, generation: snapshot.generation } }, valid: true, leases: new Set(), drained: new Set() };
           permissions.set(key.id, permit); allPermissions.add(permit);
           blockedScopes.delete(`${request.engine}:${request.providerId}`);
           return next;
@@ -238,6 +243,11 @@ export function createBuiltInRelayCredentialService(input: {
   function acquire(request: { engine: EngineType; providerId?: EngineModelProviderId; keyId?: string; threadId?: string; turnId?: string; requestId?: string }): EngineCredentialLease {
     const key = request.keyId ? input.repo.get(request.keyId) : request.providerId ? input.repo.getActive(request.engine, request.providerId) : input.repo.getFirstActiveForEngine(request.engine);
     if (!key) {
+      if (request.engine === 'codex' && (!request.providerId || request.providerId === 'openai') && input.repo.isCodexLocalSubscriptionSelected()) {
+        const unavailableReason = input.getCodexLocalSubscriptionUnavailableReason?.() ?? null;
+        if (unavailableReason) throw Object.assign(new Error(unavailableReason), { code: 'CODEX_SUBSCRIPTION_LOGIN_REQUIRED' });
+        return { config: { nativeSubscription: true }, owner: null, assertCurrent() {}, release() {} };
+      }
       if (input.repo.isNativeFallbackBlocked(request.engine, request.providerId) || input.repo.list().some(row => row.source !== 'user_configured' && row.engine === request.engine && (!request.providerId || row.providerId === request.providerId)) || [...blockedScopes].some(scope => request.providerId ? scope === `${request.engine}:${request.providerId}` : scope.startsWith(`${request.engine}:`))) throw denied('BUILT_IN_RELAY_REVALIDATION_REQUIRED');
       return { config: null, owner: null, assertCurrent() {}, release() {} };
     }
@@ -342,5 +352,16 @@ export function createBuiltInRelayCredentialService(input: {
     blockedScopes.delete(`${current.engine}:${current.providerId}`);
   }
 
-  return { ensure, revalidateActive, hasPendingRevalidation, activate, deactivate, delete: deleteKey, resolveCredentials, acquire, invalidateOwner, isAvailable, isScopeBlocked, confirmUserConfigured };
+  /** 订阅切换停用内置 Key 后按已知 active ID 撤销残余内存许可，避免旧凭据继续被消费。 */
+  function revokeInactive(engine: EngineType, activeKeyIds: ReadonlySet<string>): void {
+    for (const permit of [...allPermissions]) {
+      if (permit.engine !== engine) continue;
+      const keyId = permit.config.credentialIdentity?.keyId;
+      if (keyId && activeKeyIds.has(keyId)) continue;
+      permit.valid = false;
+      if (permit.leases.size === 0) allPermissions.delete(permit);
+    }
+  }
+
+  return { ensure, revalidateActive, hasPendingRevalidation, activate, deactivate, delete: deleteKey, resolveCredentials, acquire, invalidateOwner, isAvailable, isScopeBlocked, confirmUserConfigured, revokeInactive };
 }

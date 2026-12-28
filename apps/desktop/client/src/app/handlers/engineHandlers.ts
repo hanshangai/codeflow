@@ -106,10 +106,20 @@ export async function handleEnginesStatus(ctx: ApiHandlerContext, req: ApiReques
     buildCodexStatus(customCodexModels),
   ]);
   await database(() => { for (const [status, engine] of [[claude, 'claude'], [codex, 'codex']] as const) {
-    const native = mergeNativeAuthWithProcessEnv(engine, engine === 'claude' ? readClaudeNativeAuthState() : readCodexNativeAuthState());
     const keys = ctx.db.engineKeys.list().filter(key => key.engine === engine);
+    const rawNative = engine === 'claude' ? readClaudeNativeAuthState() : readCodexNativeAuthState();
+    // 显式选择本机 ChatGPT 订阅时只认 OAuth 登录态，并覆盖内置中转回落阻断。
+    const subscriptionRoute = engine === 'codex'
+      && ctx.db.engineKeys.isCodexLocalSubscriptionSelected()
+      && !keys.some(key => key.isActive);
+    const native = subscriptionRoute
+      ? (rawNative.available && rawNative.source === 'local_oauth'
+        ? rawNative
+        : { available: false, source: 'none' as const, issue: rawNative.issue ?? (rawNative.available ? '当前本机登录方式不是 ChatGPT 订阅，请使用 ChatGPT 账号登录' : '本机 ChatGPT 订阅未登录，请重新登录') })
+      : mergeNativeAuthWithProcessEnv(engine, rawNative);
     const blocked = Object.values(ENGINE_MODEL_PROVIDERS).filter(provider => {
       if (!provider.engines.includes(engine)) return false;
+      if (subscriptionRoute && provider.providerId === 'openai') return false;
       if (ctx.builtInRelayCredentials) return ctx.builtInRelayCredentials.isScopeBlocked(engine, provider.providerId);
       const active = keys.find(key => key.providerId === provider.providerId && key.isActive);
       return active ? active.source !== 'user_configured' : ctx.db.engineKeys.isNativeFallbackBlocked(engine, provider.providerId) || keys.some(key => key.providerId === provider.providerId && key.source !== 'user_configured');

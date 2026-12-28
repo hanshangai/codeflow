@@ -61,6 +61,8 @@ import { executeDesktopApiRequest } from "./app/executeDesktopApiRequest.js";
 import { executeDesktopAccountTaskRequest } from "./app/executeDesktopAccountTaskRequest.js";
 import { createDesktopCloudAccount, type DesktopCloudAccount, type DesktopCloudAccountOwner } from "./runtime/desktopCloudAccount.js";
 import { createBuiltInRelayCredentialService } from "./security/builtInRelayCredentialService.js";
+import { createCodexSubscriptionLoginManager } from "./engines/codexSubscriptionLogin.js";
+import { readCodexNativeAuthState } from "./enginesConfig.js";
 import { closeCredentialStore, configureCredentialStoreDbPath, createCredentialStore } from "./security/credentialStore.js";
 import { runPosixClientUpgrade, ClientUpgradeLifecycleError } from "./update/clientUpgradeLifecycle.js";
 import {
@@ -1524,12 +1526,21 @@ async function main(options?: { apiKeyOverride?: unknown }) {
     });
     immediate.unref?.();
   };
+  const codexSubscription = createCodexSubscriptionLoginManager();
   const builtInRelayCredentials = createBuiltInRelayCredentialService({
     withLegacyDatabase: withDatabase,
     repo: db.engineKeys, getOwner: () => desktopCloudAccount?.getOwner() ?? null,
     assertOwner: owner => { if (!desktopCloudAccount) throw new Error("DESKTOP_CLOUD_ACCOUNT_REQUIRED"); desktopCloudAccount.assertOwner(owner); },
     requestEnsure: (owner, request) => { if (!desktopCloudAccount) throw new Error("DESKTOP_CLOUD_ACCOUNT_REQUIRED"); return desktopCloudAccount.requestEnsure(owner, request); },
     releaseOwnerSessions: (owner, keyId) => sessions.releaseInvalidatedBuiltInSessions(owner, keyId),
+    /** 显式选择本机订阅后只允许 ChatGPT OAuth 登录态，缺失时阻断回落并给出原因。 */
+    getCodexLocalSubscriptionUnavailableReason: () => {
+      const native = readCodexNativeAuthState();
+      if (native.available && native.source === "local_oauth") return null;
+      return native.issue ?? (native.available
+        ? "当前本机 Codex CLI 使用 API Key 登录，请使用 ChatGPT 账号登录后再使用订阅"
+        : "本机 ChatGPT 订阅未登录，请重新登录");
+    },
   });
   /** Session 回调沿原内存执行 owner 取可信工作区，禁止裸 ID 扫库。 */
   const requireRuntimeWorkspace = (threadId: ThreadId): WorkspaceId => {
@@ -1577,6 +1588,18 @@ async function main(options?: { apiKeyOverride?: unknown }) {
         if (desktopLifecycle) return builtInRelayCredentials.resolveCredentials(active);
         if (active.source === "builtin") throw Object.assign(new Error("内置中转凭据需要当前账号重验"), { code: "CONFLICT", details: { reason: "BUILT_IN_RELAY_REVALIDATION_REQUIRED", keyId: active.id } });
         return { apiKey: active.apiKey, baseUrl: active.baseUrl };
+      }
+      if (db.engineKeys.isCodexLocalSubscriptionSelected()) {
+        const native = readCodexNativeAuthState();
+        if (!native.available || native.source !== "local_oauth") {
+          throw Object.assign(
+            new Error(native.issue ?? (native.available
+              ? "当前本机 Codex CLI 使用 API Key 登录，请使用 ChatGPT 账号登录后再使用订阅"
+              : "本机 ChatGPT 订阅未登录，请重新登录")),
+            { code: "CODEX_SUBSCRIPTION_LOGIN_REQUIRED", details: { reason: "codex_subscription_login_required" } },
+          );
+        }
+        return { nativeSubscription: true };
       }
       if (db.engineKeys.isNativeFallbackBlocked("codex") || db.engineKeys.list().some(key => key.engine === "codex" && key.source !== "user_configured")) throw Object.assign(new Error("已有凭据需重新核验，请明确配置凭据"), { code: "CONFLICT", details: { reason: "BUILT_IN_RELAY_REVALIDATION_REQUIRED" } });
       return null;
@@ -1910,6 +1933,7 @@ async function main(options?: { apiKeyOverride?: unknown }) {
   // 持久 ApiHandlerContext：所有 api.req 共享同一份；ThreadQueueDispatcher 单例挂在上面
   const apiHandlerContext: ApiHandlerContext = {
     ...(desktopLifecycle ? { builtInRelayCredentials } : {}),
+    codexSubscription,
     isTaskAdmissionPaused: () => desktopLifecycle?.isTaskAdmissionPaused() ?? false,
     db,
     /** 单次认证请求拥有归因扫描；不启动timer，取消需求后停止后续claim。 */
@@ -3466,6 +3490,7 @@ async function main(options?: { apiKeyOverride?: unknown }) {
       pendingReminderDirtyWorkspaces.clear();
     });
     await Promise.all([
+      runAsyncCleanupStep("codex_subscription_stop", () => codexSubscription.dispose()),
       runAsyncCleanupStep("desktop_cloud_drain", async () => { await desktopCloudAccount?.stopAndDrain(); }),
       runAsyncCleanupStep("host_rpc_http_drain", () => hostRpcHttpTransport.stopAndDrain()),
       runAsyncCleanupStep("transport_drain", async () => {
