@@ -501,19 +501,11 @@ function confirmRunningCodexTurnStop(conflict: { message: string; runningCount: 
   });
 }
 
-/* Codex 本机 ChatGPT 官方订阅（Codex CLI OAuth）：仅个人本机工作区显示。 */
-const isPersonalSubscriptionAccount = computed(() => {
-  const access = config.accessContext;
-  if (access) return access.identityType === "PERSONAL_USER" && !access.enterpriseId;
-  const summary = config.userSummary;
-  if (summary) return summary.accountRole === "personal_normal" && !summary.enterpriseId;
-  return true;
-});
+/* Codex 本机 ChatGPT 官方订阅（Codex CLI OAuth）：仅本机工作区显示，共享工作区不开放。 */
 const showCodexSubscriptionCard = computed(() =>
   selectedProvider.value?.engine === "codex"
   && selectedProvider.value.providerId === "openai"
   && !isSharedWorkspace.value
-  && isPersonalSubscriptionAccount.value
   && isDesktopWorkspace(config, effectiveWorkspaceId.value),
 );
 const codexSubscriptionLoggedIn = computed(() =>

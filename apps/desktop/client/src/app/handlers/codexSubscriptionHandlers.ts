@@ -137,17 +137,15 @@ export async function handleCodexSubscriptionSelect(ctx: ApiHandlerContext, req:
   }
 }
 
-/** 共享/企业与非本机工作区一律拒绝订阅操作，防止绕过桌面字段校验入口。 */
+/** 共享工作区与远端工作区一律拒绝订阅操作；任意账号类型的本机工作区均允许使用。 */
 function requireLocalSubscriptionWorkspace(ctx: ApiHandlerContext, req: ApiRequestMessage): string | null {
   const workspaceId = String((req.body as { workspaceId?: unknown } | null)?.workspaceId ?? "").trim();
-  const summary = ctx.desktopCloudAccount?.snapshot().userSummary ?? null;
-  const personalAccount = !summary || (summary.accountRole === "personal_normal" && !summary.enterpriseId);
-  if (!personalAccount || !workspaceId || !workspaceId.startsWith(`${ctx.clientId}:`) || !ctx.workspaces.has(workspaceId as WorkspaceId)) {
+  if (!workspaceId || !workspaceId.startsWith(`${ctx.clientId}:`) || !ctx.workspaces.has(workspaceId as WorkspaceId)) {
     ctx.send({
       t: "api.res",
       id: req.id,
       status: 403,
-      body: { ok: false, code: "FORBIDDEN", message: personalAccount ? "ChatGPT 订阅仅支持个人本机工作区" : "ChatGPT 订阅仅支持个人账号使用，企业账号暂不开放" },
+      body: { ok: false, code: "FORBIDDEN", message: "ChatGPT 订阅仅支持本机工作区，共享工作区暂不开放" },
     });
     return null;
   }

@@ -166,9 +166,20 @@ test("订阅状态接口只接受已知本机工作区", async () => {
   };
   await handleCodexSubscriptionStatus({ ...enterpriseCtx, clientId: "local-client", workspaces: new Map([["local-client:workspace", "/tmp/workspace"]]) } as never,
     { t: "api.req", id: "enterprise", method: "codexSubscription.status", path: "", body: { workspaceId: "local-client:workspace" } } as never);
-  assert.equal(replies[2]?.status, 403);
-  assert.equal(replies[2]?.body.code, "FORBIDDEN");
-  assert.equal(statusCalls, 1);
+  assert.equal(replies[2]?.status, 200);
+  assert.equal(replies[2]?.body.ok, true);
+  assert.equal(statusCalls, 2);
+
+  const superAdminCtx = {
+    ...(ctx as object),
+    desktopCloudAccount: { snapshot: () => ({ userSummary: { accountRole: "super_admin", enterpriseId: null } }) },
+    send: (message: { status: number; body: { ok: boolean; code?: string } }) => replies.push(message),
+  };
+  await handleCodexSubscriptionStatus({ ...superAdminCtx, clientId: "local-client", workspaces: new Map([["local-client:workspace", "/tmp/workspace"]]) } as never,
+    { t: "api.req", id: "super-admin", method: "codexSubscription.status", path: "", body: { workspaceId: "local-client:workspace" } } as never);
+  assert.equal(replies[3]?.status, 200);
+  assert.equal(replies[3]?.body.ok, true);
+  assert.equal(statusCalls, 3);
 });
 
 test("本机工作区订阅选择持久化在 meta 中并可显式清除", (t) => {
