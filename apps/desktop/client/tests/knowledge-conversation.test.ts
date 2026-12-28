@@ -8,7 +8,7 @@ import { KnowledgeAssetStore, knowledgeCategoryNodes } from "../src/knowledge/kn
 import { KnowledgeGenerationService } from "../src/knowledge/knowledgeGenerationService.js";
 import { KnowledgeReviewStore } from "../src/knowledge/knowledgeReviewStore.js";
 import { KNOWLEDGE_SPECIFICATION_POLICY } from "../src/knowledge/knowledgeAssetTools.js";
-import { createKnowledgeConversation, connectKnowledgeConversation, endKnowledgeConversation, requireKnowledgeConversationOwner, createKnowledgeConversationTurn, settleKnowledgeConversationEvent } from "../src/knowledge/knowledgeConversationService.js";
+import { createKnowledgeConversation, connectKnowledgeConversation, endKnowledgeConversation, detachKnowledgeConversationsFromNode, listKnowledgeConversations, requireKnowledgeConversationOwner, createKnowledgeConversationTurn, settleKnowledgeConversationEvent } from "../src/knowledge/knowledgeConversationService.js";
 
 import { openClientDb } from "../src/db/clientDb.js";
 import { resolveClaudePermissionLaunchMode } from "../src/engines/claude/claudeCli.js";
@@ -38,6 +38,17 @@ function fixture(nodeId: string | null = null, shared = false) {
   const turn = (turnId: string) => createKnowledgeConversationTurn({ ...identity, turnId, engine: "codex", model: null, effort: null, prompt: "用户要求", isActive: () => active, trustedActor: identity.actor, sharedContext: shared ? { sharedWorkspaceId: "shared", operationId: "op", operationKey: "ai.thread.send.shared", toolPolicyKey: "ai.shared.write" } : null })!;
   return { store, identity, turn, stop: () => { active = false; }, service: new KnowledgeGenerationService(store, "ws", async () => { throw new Error("不得启动新会话"); }, "req", threadId => requireKnowledgeConversationOwner({ ...identity, threadId }), db) };
 }
+
+test("知识节点彻底删除后解除会话绑定，历史会话仍可重新连接", () => {
+  const { store, identity } = fixture("b");
+  assert.equal(listKnowledgeConversations(identity)[0]?.nodeId, "b");
+  store.deleteDocument("b", store.readTree().hash!);
+  assert.equal(detachKnowledgeConversationsFromNode({ db: identity.db, workspaceId: identity.workspaceId, nodeId: "b" }), 1);
+  const list = listKnowledgeConversations(identity);
+  assert.equal(list[0]?.nodeId, null);
+  assert.equal(list[0]?.active, false);
+  assert.equal(connectKnowledgeConversation(identity).nodeId, null);
+});
 
 test("会话提取的规格只保存待采用版本，明确采用后才成为项目规则", () => {
   const { store, turn } = fixture();

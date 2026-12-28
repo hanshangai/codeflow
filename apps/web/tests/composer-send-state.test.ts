@@ -541,6 +541,23 @@ test("发送成功后清除同一会话重新加载的原正文和附件", async
   assert.deepEqual(f.notices, []);
 });
 
+test("发送进行中先隐藏图片附件，提交失败后恢复附件", async () => {
+  const source = readFileSync(new URL("../src/features/composer/components/chat-composer.vue", import.meta.url), "utf8");
+  assert.match(source, /<div v-if="!sending && \(imageAttachments\.length \|\| textFileAttachments\.length\)" class="composer__attachments">/u);
+
+  const f = fixture();
+  f.imageAttachments.value = [{ id: "image", name: "image.png", dataUrl: "data:image/png;base64,AA==", size: 1 }];
+  const sending = f.send();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.sending(), true);
+  assert.equal(f.imageAttachments.value.length, 1);
+
+  f.reject(new Error("发送未受理"));
+  await sending;
+  assert.equal(f.sending(), false);
+  assert.equal(f.imageAttachments.value[0]?.id, "image");
+});
+
 test("发送成功后保留同一会话正文相同但附件已变化的草稿", async () => {
   const f = fixture();
   const sending = f.send();

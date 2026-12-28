@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import type { FsSearchIndexStatus } from "@codeflowai/shared";
+import { workspaceIdsReferToSameWorkspace, type FsSearchIndexStatus } from "@codeflowai/shared";
 import { openSqliteDb, type SqliteDb } from "../db/sqliteDb.js";
 import {
   assertWorkspaceCodeflowaiDirectory,
@@ -910,7 +910,8 @@ function initializeOrValidateSchema(
     workspace_id?: string;
     workspace_root_key?: string;
   } | undefined;
-  if (!row || row.workspace_id !== input.workspaceId || row.workspace_root_key !== input.workspaceRootKey) {
+  // 同一工作区目录可被不同本地客户端实例（如安装版与开发版）共用，客户端命名空间前缀不同但底层 ws_* 相同时视为同一工作区，避免并发占用时恢复重命名失败。
+  if (!row || !workspaceIdsReferToSameWorkspace(row.workspace_id, input.workspaceId) || row.workspace_root_key !== input.workspaceRootKey) {
     throw new WorkspacePathIndexDbError(
       "WORKSPACE_FILE_INDEX_METADATA_MISMATCH",
       "workspace 文件索引元数据与当前工作区不匹配",

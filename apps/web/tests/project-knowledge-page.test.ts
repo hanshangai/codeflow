@@ -24,6 +24,10 @@ const buildPreviewSource = readFileSync(
   new URL("../src/features/project-knowledge/components/knowledge-build-preview.vue", import.meta.url),
   "utf8",
 );
+const overviewSource = readFileSync(
+  new URL("../src/features/project-knowledge/components/knowledge-overview.vue", import.meta.url),
+  "utf8",
+);
 const composerSource = readFileSync(
   new URL("../src/features/composer/components/chat-composer.vue", import.meta.url),
   "utf8",
@@ -72,10 +76,10 @@ test("阅读文档时不展示批次续跑提示，继续复检由当前文档�
   assert.doesNotMatch(pageSource, /summaryUnfinished && !readingAdoptedDocument/u);
 });
 
-test("生成入口集中顶部，规格变更导航位于左侧并复用已有多选范围", () => {
-  assert.match(pageSource, /@click="openQuickGenerate">一键生成规格/u);
+test("生成入口集中顶部，待确认更新导航位于左侧并复用已有多选范围", () => {
+  assert.match(pageSource, /@click="openQuickGenerate">更新项目规格/u);
   assert.match(pageSource, /quickScopeLabel/u);
-  assert.match(pageSource, /@click="openUpdates\(null\)">规格变更/u);
+  assert.match(pageSource, /@click="openUpdates\(null\)">待确认更新/u);
   assert.match(pageSource, /id="knowledge-document-tab-node"/u);
   assert.match(pageSource, /id="knowledge-document-tab-sources"/u);
   assert.doesNotMatch(pageSource, /document-view-tabs/u);
@@ -173,4 +177,13 @@ test("知识修改审批默认展示真实差异，并保留完整文档视图",
   assert.match(changeInboxSource, /goToDiff\('previous'\)/u);
   assert.match(changeInboxSource, /goToDiff\('next'\)/u);
   assert.match(changeInboxSource, /detail\.baseContent.*detail\.content/u);
+});
+
+test("概览提供待确认更新的一键入口，更新完成显示结果提示条", () => {
+  assert.match(overviewSource, /overview-pending/u);
+  assert.match(overviewSource, /查看并应用/u);
+  assert.match(pageSource, /completedResultRun/u);
+  assert.match(pageSource, /本次规则更新已完成，等待你确认应用/u);
+  assert.match(pageSource, /async function openCompletedResult/u);
+  assert.match(pageSource, /openCompletedResult/u);
 });

@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { KNOWLEDGE_CATEGORIES, knowledgeChangeRecheckHeading, resolveEngineModelProvider, resolveThreadPrefsWithCatalogDefaults, type KnowledgeCategory } from "@codeflowai/shared";
+import { KNOWLEDGE_CATEGORIES, KNOWLEDGE_DEFAULT_DOCUMENTS, knowledgeChangeRecheckHeading, normalizeExtractedPdfText, resolveEngineModelProvider, resolveThreadPrefsWithCatalogDefaults, type KnowledgeCategory } from "@codeflowai/shared";
 import type {
   ApiResult, EngineType, KnowledgeAssetDetail, KnowledgeAssetNode, KnowledgeAssetsSnapshot, KnowledgeAssetSearchHit, KnowledgeChangeDetail,
-  KnowledgeGenerationItem, KnowledgeGenerationRunView, KnowledgeConversationSummary, KnowledgeAssetDocument, KnowledgeReviewIssue, KnowledgeReviewReportView, KnowledgePendingChangeNode, ThreadId, ThreadSummary, WorkspaceId,
+  KnowledgeGenerationItem, KnowledgeGenerationRunView, KnowledgeConversationSummary, KnowledgeAssetDocument, KnowledgeAssetSource, KnowledgeReviewIssue, KnowledgeReviewReportView, KnowledgePendingChangeNode, ThreadId, ThreadSummary, WorkspaceId,
 } from "@codeflowai/shared";
 import { message, Modal } from "ant-design-vue";
 import { FileTextOutlined, FolderOutlined, RightOutlined, UploadOutlined, QuestionCircleOutlined, EllipsisOutlined } from "@ant-design/icons-vue";
@@ -32,7 +32,8 @@ import KnowledgeManagementPolicy from "./knowledge-management-policy.vue";
 import KnowledgeUpdates from "./knowledge-updates.vue";
 import KnowledgeOverview from "./knowledge-overview.vue";
 import KnowledgeChangeInbox from "./knowledge-change-inbox.vue";
-import { knowledgeNodeHasBody, knowledgeSelectedNodes } from "../knowledgeTreeModel";
+import { knowledgeCategoryDisplayTitle, knowledgeDisplayTitle, knowledgeNodeHasBody, knowledgeSelectedNodes } from "../knowledgeTreeModel";
+import { knowledgeOverview } from "../knowledgeOverviewModel";
 import { knowledgeDocumentSession, knowledgeLibraryTree, type KnowledgeDocumentContext } from "../knowledgeWorkTreeModel";
 import { knowledgeDocumentReviewActivity, knowledgeItemNeedsReview, knowledgeItemNeedsRunWork, knowledgeReviewLabel } from "../knowledgeReviewModel";
 import { clearKnowledgePageCache, readKnowledgeNode, readKnowledgeSnapshot, rememberKnowledgeNode, rememberKnowledgeSnapshot } from "../knowledgePageCache";
@@ -105,11 +106,15 @@ const QUICK_MODEL_SEPARATOR = "\u0001";
 const quickGenerateOpen = ref(false);
 const quickModelKey = ref("");
 const quickScopeIds = ref<string[]>([]);
+const quickDefaultRules = ref(false);
 const quickModelLoading = ref(false);
 const quickSubmitting = ref(false);
 const quickGenerateError = ref<string | null>(null);
 type PendingGeneration = { input: KnowledgeAssetInput<"generate">; runId: string | null };
 const pendingBuild = shallowRef<PendingGeneration | null>(null), pendingBatch = shallowRef<PendingGeneration | null>(null);
+/** 当前页面发起的规则更新结束后显示结果入口，避免用户自行寻找待确认页面。 */
+const userBuildRunId = ref<string | null>(null);
+const completedResultRun = shallowRef<KnowledgeGenerationRunView | null>(null);
 const batchRevisionRunId = ref<string | null>(null);
 const batchLocked = computed(() => busy.value || batchReviewLoading.value || !buildSettingsMode.value && Boolean(pendingBatch.value));
 const buildSettingsMode = ref(false);
@@ -204,6 +209,19 @@ const narrowScreen = ref(narrowQuery?.matches ?? false);
 const layoutElement = ref<HTMLElement | null>(null);
 const treeElement = ref<HTMLElement | null>(null);
 const assistantContainer = ref<HTMLElement | null>(null);
+const treeWidthStorageKey = "codeflow:knowledge-tree-width";
+const treeMinWidth = 180;
+const treeMaxWidthLimit = 520;
+const mainMinWidth = 360;
+const treeWidth = ref<number | null>(readTreeWidthPreference());
+const treePreviewWidth = ref<number | null>(null);
+const treeRenderedWidth = ref(240);
+const treeMaxWidth = ref(treeMaxWidthLimit);
+const treeEffectiveWidth = computed(() => Math.min(treeMaxWidth.value, Math.max(treeMinWidth, treePreviewWidth.value ?? treeWidth.value ?? treeRenderedWidth.value)));
+const treeLayoutStyle = computed(() => {
+  const width = treePreviewWidth.value ?? treeWidth.value;
+  return width === null || narrowScreen.value ? {} : { "--tree-width": `${treeEffectiveWidth.value}px` };
+});
 const assistantWidth = ref<number | null>(null);
 const assistantPreviewWidth = ref<number | null>(null);
 const assistantRenderedWidth = ref(360);
@@ -216,16 +234,63 @@ const assistantLayoutStyle = computed(() => {
   return width === null || !assistantOpen.value || narrowScreen.value ? {} : { "--assistant-width": `${assistantEffectiveWidth.value}px` };
 });
 
-/** 按实际容器限制会话宽度，至少为正文保留 360px。 */
-function measureAssistantLayout(): void {
+/** 读取上次目录宽度偏好；损坏或越界数据按默认宽度处理。 */
+function readTreeWidthPreference(): number | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(treeWidthStorageKey);
+    if (raw === null) return null;
+    const value = Number(raw);
+    return Number.isFinite(value) && value >= treeMinWidth && value <= treeMaxWidthLimit ? Math.round(value) : null;
+  } catch (error) {
+    console.error("[knowledge-page]", { code: "KNOWLEDGE_TREE_WIDTH_RESTORE_FAILED", requestId: null, rootCause: String(error) });
+    return null;
+  }
+}
+
+/** 保存目录宽度偏好；存储失败只记录结构化错误，不阻断拖动结果。 */
+function persistTreeWidth(width: number): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(treeWidthStorageKey, String(Math.round(width)));
+  } catch (error) {
+    console.error("[knowledge-page]", { code: "KNOWLEDGE_TREE_WIDTH_SAVE_FAILED", requestId: null, rootCause: String(error), width });
+  }
+}
+
+/** 按实际容器限制目录和会话宽度，保证正文至少保留 360px。 */
+function measurePanelLayout(): void {
   if (!layoutElement.value || narrowScreen.value) return;
-  assistantMaxWidth.value = Math.max(assistantMinWidth, Math.min(700, layoutElement.value.clientWidth - (treeElement.value?.offsetWidth ?? 0) - 360));
+  const layoutWidth = layoutElement.value.clientWidth;
+  const assistantContainerWidth = assistantContainer.value?.getBoundingClientRect().width ?? 0;
+  const assistantOccupied = libraryNoAssistant.value ? 0 : assistantOpen.value ? assistantContainerWidth || assistantEffectiveWidth.value : 40;
+  const treeRendered = treeElement.value?.getBoundingClientRect().width ?? treeRenderedWidth.value;
+  treeRenderedWidth.value = treeRendered;
+  assistantMaxWidth.value = Math.max(assistantMinWidth, Math.min(700, layoutWidth - treeRendered - mainMinWidth));
+  treeMaxWidth.value = Math.max(treeMinWidth, Math.min(treeMaxWidthLimit, layoutWidth - assistantOccupied - mainMinWidth));
   if (assistantOpen.value && assistantContainer.value) assistantRenderedWidth.value = assistantContainer.value.getBoundingClientRect().width;
 }
 
-/** 拖动期间只预览宽度，取消时恢复已确认的宽度。 */
+/** 拖动期间只预览目录宽度，取消时恢复已确认的宽度。 */
+function startTreeResize(): void {
+  measurePanelLayout();
+  treePreviewWidth.value = treeElement.value?.getBoundingClientRect().width ?? treeEffectiveWidth.value;
+}
+
+/** 保存目录宽度偏好并结束拖动。 */
+function commitTreeResize(width: number): void {
+  treeWidth.value = width;
+  treePreviewWidth.value = null;
+  persistTreeWidth(width);
+}
+
+function cancelTreeResize(): void {
+  treePreviewWidth.value = null;
+}
+
+/** 拖动期间只预览会话宽度，取消时恢复已确认的宽度。 */
 function startAssistantResize(): void {
-  measureAssistantLayout();
+  measurePanelLayout();
   assistantPreviewWidth.value = assistantRenderedWidth.value;
 }
 
@@ -236,8 +301,8 @@ function commitAssistantResize(width: number): void {
 }
 
 onMounted(() => {
-  measureAssistantLayout();
-  panelResizeObserver = new ResizeObserver(measureAssistantLayout);
+  measurePanelLayout();
+  panelResizeObserver = new ResizeObserver(measurePanelLayout);
   if (layoutElement.value) panelResizeObserver.observe(layoutElement.value);
   if (assistantContainer.value) panelResizeObserver.observe(assistantContainer.value);
 });
@@ -251,7 +316,8 @@ function syncViewport(event: MediaQueryListEvent): void {
 }
 narrowQuery?.addEventListener("change", syncViewport);
 
-type ImportItem = { path: string; title: string; contentHash: string };
+type ImportItem = { path: string; title: string; contentHash: string | null; kind: "text" | "document"; sizeBytes?: number; folderPath?: string };
+type ImportDirectorySelection = { path: string; folderPath: string };
 const importOpen = ref(false);
 const importItems = ref<ImportItem[]>([]);
 const importDirectories = ref<string[]>([]);
@@ -259,22 +325,33 @@ const importDirectory = ref("");
 const importDirectoryInput = ref("");
 const importError = ref<string | null>(null);
 const importSubmitError = ref<string | null>(null);
+const importCategoryLocked = ref(false);
+/** 同名覆盖确认框打开期间锁定导入弹窗关闭与重复上传，避免重试落错作用域或目录。 */
+const uploadConfirmPending = ref(false);
+/** 从目录行进入导入时记录目标目录，避免读取其余文档后丢失导入位置。 */
+const importTargetNodeId = ref<string | null>(null);
 const selectedImportPaths = ref<string[]>([]);
+const selectedImportFiles = ref<Record<string, ImportItem>>({});
+/** 勾选目录后不预扫描文件数；按勾选时所在来源目录记录相对知识目录层级。 */
+const selectedImportDirectories = ref<ImportDirectorySelection[]>([]);
+const selectedImportDirectoryPaths = computed(() => selectedImportDirectories.value.map(item => item.path));
+const importProgress = ref("");
 const importLoading = ref(false);
 const importNextOffset = ref<number | null>(null);
 /** 导入位置与实际提交共用同一口径，来源目录不决定知识分类。 */
+const importCategories = computed(() => KNOWLEDGE_CATEGORIES.filter(item => item.category !== "architecture"));
 const importDestination = computed(() => {
   const category = KNOWLEDGE_CATEGORIES.find(item => item.category === importCategory.value)!;
-  const node = snapshot.value?.tree.nodes.find(item => item.id === selectedId.value);
+  const node = snapshot.value?.tree.nodes.find(item => item.id === (importTargetNodeId.value ?? selectedId.value));
   const parent = node?.contentMode === "directory" && ancestors(node)[0]?.category === importCategory.value ? node : null;
-  return { parentId: parent?.id ?? null, title: parent ? pathTitle(parent) : category.title };
+  return { parentId: parent?.id ?? null, title: parent ? pathTitle(parent) : knowledgeCategoryDisplayTitle(category.category, category.title) };
 });
 /** 分类说明强调原文用途；规格引用会直接参与对应范围的规则读取。 */
-const importCategoryHint = computed(() => ({
+const importCategoryHint = computed((): string => ({
   specifications: "已确认、长期有效的开发要求。导入后作为所选范围的规格规则生效。",
   architecture: "与当前实现一致的架构设计、核心流程和关键机制说明。",
-  product: "产品需求、业务说明、使用手册等原始资料，供检索与引用。",
-})[importCategory.value]);
+  product: "需求资料、架构说明、使用手册等原始资料，供检索与引用。",
+} as Record<string, string>)[importCategory.value] ?? "");
 const canWrite = computed(() => snapshot.value?.canWrite === true);
 const snapshotStatesReady = computed(() => {
   const current = snapshot.value;
@@ -282,6 +359,12 @@ const snapshotStatesReady = computed(() => {
 });
 const visibleWorkTree = computed(() => knowledgeLibraryTree(snapshot.value?.tree.nodes ?? [], snapshot.value?.states ?? [], taskList.value, pendingChangeNodes.value, snapshot.value?.latestRevisionIds, { pendingReady: snapshotStatesReady.value }));
 const visibleTreeNodes = computed(() => visibleWorkTree.value.nodes);
+/** 空概览由中央引导承担主操作，顶部不再重复展示更新规格按钮。 */
+const overviewSummary = computed(() => knowledgeOverview(snapshot.value, taskList.value, pendingChangeNodes.value));
+const overviewOnboarding = computed(() => overviewOpen.value && !loading.value && snapshotStatesReady.value
+  && !(overviewSummary.value.adoptedCount || overviewSummary.value.pendingCount || overviewSummary.value.generatingCount || overviewSummary.value.issues.length));
+/** 本次完成更新的待确认数量，供结果提示条展示。 */
+const completedResultCount = computed(() => completedResultRun.value ? visibleWorkTree.value.updates.filter(update => update.runId === completedResultRun.value!.id).length : 0);
 const nodeMap = computed(() => new Map(visibleTreeNodes.value.map(item => [item.id, item])));
 /** 生成范围只接受正式树节点，待采用候选保留阅读和原任务修订入口。 */
 const formalNodeIds = computed(() => new Set(snapshot.value?.tree.nodes.filter(item => !item.archived).map(item => item.id) ?? []));
@@ -292,6 +375,66 @@ const specificationPaths = computed(() => node.value && ancestors(node.value)[0]
   ? [...ancestors(node.value)].reverse().find(parent => parent.appliesTo !== undefined)?.appliesTo ?? [] : null);
 const nodeCount = computed(() => snapshot.value?.tree.nodes.filter(item => !item.archived).length ?? 0);
 const statesById = computed(() => new Map(snapshot.value?.states.map(state => [state.nodeId, state]) ?? []));
+const DEFAULT_DOCUMENT_IDS = new Set<string>(KNOWLEDGE_DEFAULT_DOCUMENTS.map(item => item.id));
+/** 仅旧架构默认文档按需隐藏；默认规格文档即使空白也常驻，便于用户按需初始化。 */
+const LEGACY_DEFAULT_DOCUMENT_IDS = new Set<string>(KNOWLEDGE_DEFAULT_DOCUMENTS.filter(item => item.parentId === "knowledge-architecture").map(item => item.id));
+/** 文件行菜单只对正式文档开放编辑；引用原文由原文文件直接维护。 */
+const editableDocumentIds = computed(() => visibleTreeNodes.value.filter(item => formalNodeIds.value.has(item.id)
+  && item.contentMode !== "directory" && item.contentMode !== "reference").map(item => item.id));
+/** 文件与子目录支持彻底删除；分类根、默认文档和待新增候选不提供删除。 */
+const deletableNodeIds = computed(() => visibleTreeNodes.value.filter(item => formalNodeIds.value.has(item.id)
+  && !DEFAULT_DOCUMENT_IDS.has(item.id) && (item.contentMode !== "directory" || item.parentId !== null)).map(item => item.id));
+const RULES_ROOT_ID = "knowledge-specifications", ARCHITECTURE_ROOT_ID = "knowledge-architecture", PRODUCT_ROOT_ID = "knowledge-product";
+/** 旧架构分类内容已并入项目知识库：隐藏原根目录，把其节点挂到项目知识库下展示。 */
+const displayTreeNodes = computed(() => {
+  const nodes = visibleTreeNodes.value;
+  const mergeArchitecture = nodes.some(node => node.id === ARCHITECTURE_ROOT_ID) && nodes.some(node => node.id === PRODUCT_ROOT_ID);
+  return nodes.flatMap(node => {
+    if (mergeArchitecture && node.id === ARCHITECTURE_ROOT_ID) return [];
+    const visibleNode = mergeArchitecture && node.parentId === ARCHITECTURE_ROOT_ID ? { ...node, parentId: PRODUCT_ROOT_ID } : node;
+    if (!LEGACY_DEFAULT_DOCUMENT_IDS.has(visibleNode.id) || visibleNode.id === selectedId.value) return [visibleNode];
+    if (visibleNode.contentMode === "reference" || visibleNode.reference) return [visibleNode];
+    const state = statesById.value.get(visibleNode.id);
+    return state?.revisionId || state?.draftCount || state?.error
+      || visibleWorkTree.value.counts[visibleNode.id] || visibleWorkTree.value.structureCounts[visibleNode.id] || visibleWorkTree.value.generatingCounts[visibleNode.id]
+      ? [visibleNode] : [];
+  });
+});
+/** 旧架构文档仅保留阅读、检索和手工编辑，不再参与自动生成或复检。 */
+const legacyArchitectureIds = computed(() => new Set(visibleTreeNodes.value.filter(node => isLegacyArchitecture(node)).map(node => node.id)));
+/** 判断节点是否来自已并入项目知识库的旧架构分类（同时兼容缺少 category 的旧数据）。 */
+function isLegacyArchitecture(item: KnowledgeAssetNode | null): boolean {
+  const root = item ? ancestors(item)[0] : undefined;
+  return Boolean(root && (root.category === "architecture" || root.id === ARCHITECTURE_ROOT_ID));
+}
+/** 项目知识库节点只维护原文与资料，不提供 AI 自动生成或复检。 */
+function isProductNode(item: KnowledgeAssetNode | null): boolean {
+  const root = item ? ancestors(item)[0] : undefined;
+  return Boolean(root && (root.category === "product" || root.id === PRODUCT_ROOT_ID));
+}
+/** 项目知识库（含并入的旧架构资料）只做阅读与编辑，不显示右侧会话面板。 */
+const libraryNoAssistant = computed(() => Boolean(node.value && (isProductNode(node.value) || isLegacyArchitecture(node.value))));
+watch([libraryNoAssistant, assistantOpen, narrowScreen], async () => {
+  await nextTick();
+  measurePanelLayout();
+});
+const productNodeIds = computed(() => visibleTreeNodes.value.filter(node => isProductNode(node)).map(node => node.id));
+/** 不提供 AI 生成/复检菜单的目录节点。 */
+const noAiDirectoryIds = computed(() => [...new Set([...productNodeIds.value, ...legacyArchitectureIds.value])]);
+/** 从项目知识库目录进入导入时锁定对应分类并指向该目录，减少重复选择。 */
+async function openImportForNode(item: KnowledgeAssetNode): Promise<void> {
+  const category = ancestors(item)[0]?.category;
+  if (category === "product" || category === "specifications") importCategory.value = category;
+  await openImport(importDirectoryInput.value, true, item.id);
+}
+/** 目录行操作菜单只允许导入到项目规格/项目知识库目录，旧架构目录继续只读。 */
+const importableDirectoryIds = computed(() => visibleTreeNodes.value.filter(item => item.contentMode === "directory" && !item.archived
+  && !isLegacyArchitecture(item) && ["product", "specifications"].includes(ancestors(item)[0]?.category ?? "")).map(item => item.id));
+async function openImportForDirectory(nodeId: string): Promise<void> {
+  if (!importableDirectoryIds.value.includes(nodeId)) return;
+  const item = visibleTreeNodes.value.find(entry => entry.id === nodeId);
+  if (item) await openImportForNode(item);
+}
 /**
  * 左树只依赖结构投影，不能因为权限、节点状态或任务列表仍在同步而重新进入骨架。
  * 结果页在权威 snapshot 尚未返回时，也可以直接用本轮已收到的任务投影绘制待处理路径。
@@ -300,17 +443,17 @@ const treeProjectionReady = computed(() => Boolean(snapshot.value) || taskList.v
 const treeLoading = computed(() => !treeProjectionReady.value && loading.value);
 const treeEmptyText = computed(() => snapshot.value || loading.value ? undefined : "规格库目录读取失败");
 const treeTitle = "规格知识库";
-const visibleTreeCount = computed(() => visibleTreeNodes.value.length);
+const visibleTreeCount = computed(() => displayTreeNodes.value.length);
 const currentUpdatesCount = computed(() => readingNodeId.value ? visibleWorkTree.value.updates.filter(update => update.nodeId === readingNodeId.value).length + (pendingChangeNodes.value.find(item => item.nodeId === readingNodeId.value)?.count ?? 0) : 0);
 const autoPreview = computed(() => Boolean(!editing.value && !documentReadError.value && node.value && node.value.contentMode !== "directory" && !detail.value?.reference && !nodeLoading.value && !detail.value?.current && currentUpdatesCount.value && suppressAutoPreview.value !== readingNodeId.value));
 const showUpdates = computed(() => Boolean(updatesTarget.value) || autoPreview.value);
 /** 自动预览与显式候选共用实际范围，保存首次选择不会被误判为切换范围。 */
 const updatesScopeNodeId = computed(() => updatesTarget.value ? updatesTarget.value.scopeNodeId : readingNodeId.value);
-const fileConversationMode = computed(() => !showProjectConversation.value && Boolean(requestedExecutionThreadId.value || executionSession.value || showUpdates.value || node.value && node.value.contentMode !== "directory"));
-/** 正文和变更视图共用当前文件节点，目录不绑定工作会话。 */
+const fileConversationMode = computed(() => !libraryNoAssistant.value && !showProjectConversation.value && Boolean(requestedExecutionThreadId.value || executionSession.value || showUpdates.value || node.value && node.value.contentMode !== "directory"));
+/** 正文和变更视图共用当前文件节点，目录与项目知识库不绑定工作会话。 */
 const sessionNodeId = computed(() => {
   const nodeId = showUpdates.value ? updatePreview.value?.nodeId ?? updatesScopeNodeId.value : readingNodeId.value;
-  return nodeId && nodeMap.value.get(nodeId)?.contentMode !== "directory" ? nodeId : null;
+  return !libraryNoAssistant.value && nodeId && nodeMap.value.get(nodeId)?.contentMode !== "directory" ? nodeId : null;
 });
 const fileHistoryRuns = shallowRef<KnowledgeGenerationRunView[]>([]);
 const fileHistoryLoading = ref(false);
@@ -382,18 +525,26 @@ const readyCount = computed(() => snapshot.value?.tree.nodes.filter(item => !ite
 const draftCount = computed(() => visibleWorkTree.value.pendingCount);
 const emptyCount = computed(() => {
   const generatingIds = new Set(visibleWorkTree.value.generatingIds);
-  return snapshot.value?.tree.nodes.filter(item => !item.archived && knowledgeNodeHasBody(item)
+  return snapshot.value?.tree.nodes.filter(item => !item.archived && knowledgeNodeHasBody(item) && !legacyArchitectureIds.value.has(item.id)
     && !statesById.value.get(item.id)?.revisionId && !statesById.value.get(item.id)?.draftCount
     && !generatingIds.has(item.id)).length ?? 0;
 });
-const documentText = computed(() => detail.value?.reference?.content ?? previewDocument.value?.content ?? "");
+/** 已导入 PDF 快照展示和编辑统一使用整理后的文本，避免旧提取字符在保存时写回。 */
+function documentDisplayContent(document: KnowledgeAssetDocument | null): string {
+  if (!document) return "";
+  const importedPdf = document.revision.origin === "import"
+    && document.sources.some(source => source.kind === "document" && Boolean(source.path) && /\.pdf$/iu.test(source.path ?? ""));
+  return importedPdf ? normalizeExtractedPdfText(document.content) : document.content;
+}
+const rawDocumentText = computed(() => detail.value?.reference?.content ?? previewDocument.value?.content ?? "");
+const documentText = computed(() => detail.value?.reference?.content ?? documentDisplayContent(previewDocument.value));
 /** 按指纹和行号定位原文；超长单行用原文中的命中摘要截取有限上下文。 */
 const searchLocation = computed(() => {
   const hit = searchFocus.value;
   if (!hit || hit.nodeId !== selectedId.value || !detail.value || !hit.startLine || !hit.endLine) return null;
   const changed = !hit.contentHash || hit.contentHash !== (detail.value.reference?.contentHash ?? previewDocument.value?.revision.contentHash);
   if (changed) return { hit, warning: "原文或版本已变化，请重新搜索定位", content: "" };
-  let content = documentText.value.replace(/\r\n/g, "\n").split("\n").slice(hit.startLine - 1, hit.endLine).join("\n");
+  let content = rawDocumentText.value.replace(/\r\n/g, "\n").split("\n").slice(hit.startLine - 1, hit.endLine).join("\n");
   if (content.length > 4000) {
     const position = hit.excerpt ? content.indexOf(hit.excerpt) : -1;
     if (position < 0) return { hit, warning: "命中片段无法定位，请重新搜索", content: "" };
@@ -467,7 +618,9 @@ const batchTargets = computed(() => {
   const nodes = revisionRun?.proposedTree?.nodes ?? snapshot.value?.tree.nodes ?? [];
   return knowledgeSelectedNodes(nodes, batchSelectedIds.value, batchIncludeDescendants.value).filter(n => {
     if (!knowledgeNodeHasBody(n)) return false;
-    if (batchMode.value !== "review" && ancestors(n)[0]?.category === "product") return false;
+    const category = ancestors(n)[0]?.category;
+    // 项目知识库只维护导入资料；旧架构说明也不再参与自动生成或复检。
+    if (category === "product" || category === "architecture") return false;
     const state = statesById.value.get(n.id);
     return batchMode.value === "review" ? Boolean(state?.revisionId || state?.draftCount || revisionRun?.items.some(item => item.nodeId === n.id && item.revisionId))
       : batchStrategy.value === "all" || !state?.revisionId && !state?.draftCount;
@@ -477,7 +630,7 @@ const batchHasGeneration = computed(() => batchMode.value === "batch");
 const batchModel = computed(() => ({ engine: batchEngine.value, model: batchModelId.value || null, effort: batchEffort.value || null }));
 const batchEngineStatus = computed(() => engines.byTypeForWorkspace(workspaceId.value).get(batchEngine.value));
 const batchModelGroups = computed(() => buildModelSelectOptionGroups(batchEngineStatus.value?.models ?? [], batchModelId.value));
-/** 一键生成模型列表按引擎分组，界面只展示模型名称。 */
+/** 更新项目规格的模型列表按引擎分组，界面只展示模型名称。 */
 const quickModelGroups = computed(() => batchEngineOptions.value.map(engine => {
   const models = engines.byTypeForWorkspace(workspaceId.value).get(engine.value)?.models ?? [];
   return {
@@ -486,7 +639,7 @@ const quickModelGroups = computed(() => batchEngineOptions.value.map(engine => {
     models: models.map(model => ({ value: `${engine.value}${QUICK_MODEL_SEPARATOR}${model.id}`, label: model.displayName, isDefault: model.isDefault === true })),
   };
 }).filter(group => group.models.length));
-const quickScopeLabel = computed(() => quickScopeIds.value.length ? `已选 ${quickScopeIds.value.length} 项及其后代` : "全项目");
+const quickScopeLabel = computed(() => quickDefaultRules.value ? "项目规格" : quickScopeIds.value.length ? `已选 ${quickScopeIds.value.length} 项及其后代` : "全项目");
 /** 一键生成入口在顶部、欢迎区和会话菜单共用同一可用条件。 */
 const quickGenerateDisabled = computed(() => !canWrite.value || busy.value || updatesBusy.value || !snapshotStatesReady.value || buildStarting.value || binding.value || conversationLoading.value || taskList.value.some(run => run.active));
 const batchModelInfo = computed(() => {
@@ -681,7 +834,7 @@ function ancestors(item: KnowledgeAssetNode): KnowledgeAssetNode[] {
   }
   return result;
 }
-function pathTitle(item: KnowledgeAssetNode | null): string { return item ? ancestors(item).map(parent => parent.title).join(" / ") : "整个项目"; }
+function pathTitle(item: KnowledgeAssetNode | null): string { return item ? ancestors(item).map(parent => knowledgeDisplayTitle(parent)).join(" / ") : "整个项目"; }
 function conversationDescription(item: KnowledgeConversationSummary): string {
   const scope = item.nodeId ? pathTitle(snapshot.value?.tree.nodes.find(n => n.id === item.nodeId) ?? null) : "整个项目";
   return `${scope} · ${item.engine === "codex" ? "Codex" : "Claude"} · ${new Date(item.updatedAt).toLocaleString("zh-CN", { hour12: false })}`;
@@ -791,14 +944,17 @@ async function drainRequestedConversation(): Promise<void> {
 }
 /** 目录与首次进入共用阅读优先级：正式正文、引用、候选；空文档保留在左树。 */
 function preferredDocument(scopeId: string | null): KnowledgeAssetNode | null {
-  const documents = (scopeId ? knowledgeSelectedNodes(visibleTreeNodes.value, [scopeId], true) : visibleTreeNodes.value).filter(item => !item.archived && item.contentMode !== "directory");
+  const base = scopeId ? knowledgeSelectedNodes(visibleTreeNodes.value, [scopeId], true) : visibleTreeNodes.value;
+  const merged = scopeId === PRODUCT_ROOT_ID ? knowledgeSelectedNodes(visibleTreeNodes.value, [ARCHITECTURE_ROOT_ID], true) : [];
+  const documents = [...new Map([...base, ...merged].map(item => [item.id, item])).values()].filter(item => !item.archived && item.contentMode !== "directory");
   return documents.find(item => statesById.value.get(item.id)?.revisionId || item.contentMode === "reference" && snapshot.value?.tree.nodes.some(node => node.id === item.id))
     ?? documents.find(item => statesById.value.get(item.id)?.draftCount || visibleWorkTree.value.counts[item.id]) ?? null;
 }
 /** 缓存与首屏共用同一选择恢复顺序；当前用户意图优先于刷新前的旧选择。 */
 function restoreSelectedNode(targetSnapshot: KnowledgeAssetsSnapshot, restored: KnowledgePageState | null, scope: WorkspaceId): void {
   const routeNodeId = typeof route.query.nodeId === "string" ? route.query.nodeId : null;
-  const candidateNodeId = route.query.view === "overview" ? null : routeNodeId ?? selectedNodeIntent.value ?? restored?.selectedId ?? null;
+  const rawCandidateId = route.query.view === "overview" ? null : routeNodeId ?? selectedNodeIntent.value ?? restored?.selectedId ?? null;
+  const candidateNodeId = rawCandidateId === ARCHITECTURE_ROOT_ID ? PRODUCT_ROOT_ID : rawCandidateId;
   const restoredNode = candidateNodeId && targetSnapshot.tree.nodes.some(item => item.id === candidateNodeId && !item.archived) ? candidateNodeId : null;
   selectedNodeIntent.value = candidateNodeId;
   selectedNodeIntentWorkspace = restoredNode ? scope : null;
@@ -809,7 +965,9 @@ function restoreSelectedNode(targetSnapshot: KnowledgeAssetsSnapshot, restored: 
     selectedId.value = legacyFile ? legacyFile.id : preferredDocument(restoredNode)?.id ?? restoredNode;
     selectedNodeIntent.value = selectedId.value;
   }
-  viewTab.value = restored?.viewTab ?? "node";
+  const restoredTarget = selectedId.value ? targetSnapshot.tree.nodes.find(item => item.id === selectedId.value) : null;
+  const restoredCategory = restoredTarget ? ancestors(restoredTarget)[0]?.category : undefined;
+  viewTab.value = restoredCategory === "product" || restoredCategory === "architecture" ? "node" : restored?.viewTab ?? "node";
 }
 /** 本机会话按可信 actor 隔离，Server 地址变化不丢失单机选择。 */
 function conversationStorageKey(): string {
@@ -924,13 +1082,13 @@ async function viewRevision(id: string | null, protectEdits = true): Promise<voi
   documentReadError.value = null;
   previewRevisionId.value = id; editing.value = false;
   if (!id || !nodeId) return;
-  if (detail.value?.current?.revision.id === id) { previewDocument.value = detail.value.current; editContent.value = detail.value.current.content; return; }
+  if (detail.value?.current?.revision.id === id) { previewDocument.value = detail.value.current; editContent.value = documentDisplayContent(detail.value.current); return; }
   previewDocument.value = null;
   revisionLoading.value = true;
   try {
     const document = unwrap(await requestKnowledgeAsset(ctx(), "revision", { workspaceId: scope, nodeId, revisionId: id }));
     if (!isCurrent(epoch, scope) || requestEpoch !== revisionEpoch || nodeId !== readingNodeId.value) return;
-    previewDocument.value = document; editContent.value = document.content;
+    previewDocument.value = document; editContent.value = documentDisplayContent(document);
   } catch (error) {
     if (isCurrent(epoch, scope) && requestEpoch === revisionEpoch && nodeId === readingNodeId.value) {
       const failure = reportError(error, "KNOWLEDGE_REVISION_READ_FAILED", { nodeId, revisionId: id });
@@ -971,7 +1129,8 @@ watch([readingReviewActivity, readingNodeId, previewRevisionId], ([activity, nod
 /** 左树统一切换正文；内部恢复保留会话深链，目录优先打开可读后代。 */
 async function selectNode(id: string, preserveLink = false): Promise<boolean> {
   if (!await guardEdits()) return false;
-  const targetId = nodeMap.value.get(id)?.contentMode === "directory" ? preferredDocument(id)?.id ?? id : id;
+  const normalizedId = id === ARCHITECTURE_ROOT_ID ? PRODUCT_ROOT_ID : id;
+  const targetId = nodeMap.value.get(normalizedId)?.contentMode === "directory" ? preferredDocument(normalizedId)?.id ?? normalizedId : normalizedId;
   if (!preserveLink && !await clearApprovalRoute(targetId)) return false;
   if (!preserveLink) closeExecutionSession();
   const scope = workspaceId.value, epoch = scopeEpoch;
@@ -1066,6 +1225,88 @@ async function retryUpdatesIndex(): Promise<void> {
     && ["updates.read", "KNOWLEDGE_RUN_INITIAL_LOAD_FAILED", "KNOWLEDGE_RUN_REFRESH_FAILED"].includes(previous.source)) dismissError();
 }
 
+/** 进入编辑时同步当前展示文本，保证缓存恢复后也可直接编辑且未被修改时不触发保存确认。 */
+function startEditing(): void {
+  if (!canWrite.value) return;
+  editContent.value = documentText.value;
+  editing.value = true;
+}
+/** 目录或文件的全部后代节点 ID，供删除范围、选中回退和会话清理共用。 */
+function subtreeNodeIds(nodes: KnowledgeAssetNode[], rootId: string): string[] {
+  const ids = new Set<string>([rootId]), queue = [rootId];
+  while (queue.length) {
+    const parentId = queue.shift()!;
+    for (const item of nodes) if (item.parentId === parentId && !ids.has(item.id)) { ids.add(item.id); queue.push(item.id); }
+  }
+  return [...ids];
+}
+/** 从文件行菜单进入编辑：先切换并读取目标文档，再进入编辑态。 */
+async function editDocumentFromTree(nodeId: string): Promise<void> {
+  if (!canWrite.value || busy.value || updatesBusy.value || editing.value || !editableDocumentIds.value.includes(nodeId)) return;
+  if (readingNodeId.value === nodeId) {
+    if (!await guardEdits()) return;
+    viewTab.value = "node";
+  } else if (!await selectNode(nodeId) || readingNodeId.value !== nodeId) return;
+  if (!node.value || node.value.contentMode === "directory" || node.value.contentMode === "reference") return;
+  if (previewIsDraft.value || !documentText.value) { message.info("当前文档有待确认版本，请先处理后再编辑正文"); return; }
+  startEditing();
+}
+/** 删除知识文件或目录时彻底清理节点及后代数据并退回父目录；原始项目文件保留。 */
+function deleteNodeById(nodeId: string): void {
+  if (!deletableNodeIds.value.includes(nodeId) || !canWrite.value || busy.value || updatesBusy.value || buildStarting.value
+    || threadRunning.value || executionThreadRunning.value || activeRun.value?.active) return;
+  if (editing.value) { message.warning("请先保存或取消当前编辑，再删除知识"); return; }
+  const nodes = snapshot.value?.tree.nodes ?? [];
+  const target = nodes.find(item => item.id === nodeId && !item.archived);
+  if (!target) { message.info("该知识已不存在，请刷新后查看"); return; }
+  const isDirectory = target.contentMode === "directory";
+  const deletedIds = subtreeNodeIds(nodes, nodeId);
+  const documentCount = nodes.filter(item => deletedIds.includes(item.id) && !item.archived && item.contentMode !== "directory").length;
+  const title = target.title, parentId = target.parentId;
+  const fromProductLibrary = isProductNode(target) || isLegacyArchitecture(target);
+  const fallbackParent = fromProductLibrary ? PRODUCT_ROOT_ID : RULES_ROOT_ID;
+  Modal.confirm({
+    title: isDirectory ? `删除目录「${title}」？` : `删除知识文件「${title}」？`,
+    content: isDirectory
+      ? `目录${documentCount ? `及其中 ${documentCount} 个知识文件` : ""}将从知识库移除，原始项目文件不会被删除。`
+      : fromProductLibrary
+        ? "文件将从项目知识库移除，原始项目文件不会被删除。"
+        : "文件将从规格知识库移除，不再作为研发会话的规格依据；原始项目文件不会被删除。",
+    okText: "删除",
+    okType: "danger",
+    cancelText: "取消",
+    onOk: async () => {
+      const currentSnapshot = snapshot.value;
+      if (!currentSnapshot || busy.value || updatesBusy.value) return;
+      const targetNode = currentSnapshot.tree.nodes.find(item => item.id === nodeId && !item.archived);
+      if (!targetNode) { message.info("该知识已不存在，请刷新后查看"); return; }
+      const removedIds = subtreeNodeIds(currentSnapshot.tree.nodes, nodeId);
+      const removed = new Set(removedIds);
+      const scope = workspaceId.value, epoch = scopeEpoch;
+      busy.value = true;
+      try {
+        const saved = unwrap(await requestKnowledgeAsset(ctx(), "document.delete", { workspaceId: scope, nodeId, expectedHash: currentSnapshot.treeHash }, { method: "POST" }));
+        if (!isCurrent(epoch, scope)) return;
+        snapshot.value = saved;
+        checkedIds.value = checkedIds.value.filter(id => !removed.has(id));
+        if (assistantThreadId.value && conversations.value.some(conversation => conversation.threadId === assistantThreadId.value && conversation.nodeId && removed.has(conversation.nodeId))) {
+          assistantThreadId.value = null; boundNodeId.value = null; bindingReady.value = false; bindingError.value = null; sessionMenuOpen.value = false;
+          conversations.value = conversations.value.map(conversation => conversation.nodeId && removed.has(conversation.nodeId) ? { ...conversation, nodeId: null, active: false } : conversation);
+          rememberConversation(null);
+        }
+        void refreshPendingChanges(scope, epoch);
+        void refreshRuns();
+        if (selectedId.value && removed.has(selectedId.value)) {
+          busy.value = false;
+          await selectNode(parentId ?? fallbackParent);
+        }
+        message.success(isDirectory ? `已删除知识目录：${title}` : `已删除知识文件：${title}`);
+      } catch (error) {
+        if (isCurrent(epoch, scope)) errorText.value = reportError(error, "KNOWLEDGE_DOCUMENT_DELETE_FAILED", { workspaceId: scope, nodeId });
+      } finally { if (isCurrent(epoch, scope)) busy.value = false; }
+    },
+  });
+}
 /** 未保存编辑离开时提供保存、放弃和继续编辑，写入失败不会继续导航。 */
 async function guardEdits(): Promise<boolean> {
   if (updatesBusy.value || busy.value) return false;
@@ -1104,6 +1345,7 @@ async function openUpdates(scopeNodeId: string | null = selectedId.value): Promi
   } catch (error) { errorText.value = reportError(error, "KNOWLEDGE_UPDATES_ROUTE_FAILED"); return false; }
   if (!isCurrent(epoch, scope)) return false;
   closeExecutionSession();
+  completedResultRun.value = null;
   showProjectConversation.value = keepDiscussion;
   overviewOpen.value = false;
   updatesTarget.value = { scopeNodeId }; selectedChangeId.value = null;
@@ -1123,6 +1365,7 @@ async function closeUpdates(): Promise<void> {
 
 /** 主栏直接切换文档、候选对比和对应的复检报告。 */
 async function setWorkspaceView(view: "document" | "diff" | "report"): Promise<void> {
+  if (view === "report" && (isProductNode(node.value) || isLegacyArchitecture(node.value))) return;
   if (view === "report" && !showUpdates.value && !currentUpdatesCount.value) {
     await setContentView("review");
     return;
@@ -1173,7 +1416,7 @@ async function afterApply(context: KnowledgeDocumentContext, count: number): Pro
   if (!isCurrent(epoch, scope)) return true;
   const refreshed = await refreshPendingChanges(scope, epoch);
   if (!isCurrent(epoch, scope)) return true;
-  if (!refreshed) throw new Error("内容已采用，但规格变更读取失败，请重试。");
+  if (!refreshed) throw new Error("内容已采用，但待确认更新读取失败，请重试。");
   const ids = scopeNodeId ? new Set(knowledgeSelectedNodes(visibleTreeNodes.value, [scopeNodeId], true).map(node => node.id)) : null;
   const remaining = visibleWorkTree.value.updates.some(update => !ids || ids.has(update.nodeId)) || pendingChangeNodes.value.some(change => !ids || ids.has(change.nodeId));
   if ((!scopeNodeId || nodeMap.value.get(scopeNodeId)?.contentMode === "directory") && remaining) {
@@ -1214,6 +1457,7 @@ async function afterApply(context: KnowledgeDocumentContext, count: number): Pro
 /** 自动候选进入写入阶段后固定确认上下文，避免正式版本出现时卸载采用组件。 */
 async function handleUpdatesBusy(value: boolean): Promise<void> {
   const previous = updatesBusy.value;
+  if (value) completedResultRun.value = null;
   if (value && autoPreview.value && !updatesTarget.value) updatesTarget.value = { scopeNodeId: readingNodeId.value };
   updatesBusy.value = value;
   if (previous && !value) {
@@ -1278,6 +1522,15 @@ async function openUpdateResult(run: KnowledgeGenerationRunView): Promise<void> 
   receiveRun(run);
   const candidate = visibleWorkTree.value.updates.find(update => update.runId === run.id);
   if (!await openUpdates(candidate?.nodeId ?? null) || !isCurrent(epoch, scope)) return;
+  if (candidate && updatesTarget.value) updatesTarget.value = { ...updatesTarget.value, focusId: `${candidate.id}:${candidate.revisionId ?? 'structure'}` };
+}
+/** 打开本次更新完成的全部待确认项并定位首篇，用户可直接勾选应用。 */
+async function openCompletedResult(): Promise<void> {
+  const run = completedResultRun.value;
+  if (!run || busy.value || updatesBusy.value) return;
+  const scope = workspaceId.value, epoch = scopeEpoch;
+  const candidate = visibleWorkTree.value.updates.find(update => update.runId === run.id);
+  if (!await openUpdates(null) || !isCurrent(epoch, scope)) return;
   if (candidate && updatesTarget.value) updatesTarget.value = { ...updatesTarget.value, focusId: `${candidate.id}:${candidate.revisionId ?? 'structure'}` };
 }
 /** 主页面沿原回执恢复采用或维护保存，不重新建立任务。 */
@@ -1425,6 +1678,10 @@ async function refreshRuns(): Promise<void> {
     receiveReviews(runs);
     await refreshPendingChanges(scope, epoch);
     resultsLoadError.value = null;
+    if (userBuildRunId.value) {
+      const finished = runs.find(run => run.id === userBuildRunId.value && !run.active);
+      completedResultRun.value = finished && visibleWorkTree.value.updates.some(update => update.runId === finished.id) ? finished : null;
+    }
     const runChanged = next && (previous?.id !== next.id || previous.phase !== next.phase || JSON.stringify(previous.items.map(item => [item.status, item.review])) !== JSON.stringify(next.items.map(item => [item.status, item.review])));
     // 运行中只更新任务投影；每 5 秒再读整棵资产树会把 Client 的同步文件扫描叠加到引擎 RPC。
     // 任务结束后再读取一次权威状态，保证树上的文档计数最终一致。
@@ -1562,7 +1819,7 @@ async function load(): Promise<void> {
   assistantThreadId.value = null; bindingReady.value = false; boundNodeId.value = null; bindingError.value = null;
   conversationLoading.value = false;
   fileHistoryRuns.value = []; fileHistoryLoading.value = false; fileHistoryError.value = null;
-  buildStarting.value = false; pendingBuild.value = null; pendingBatch.value = null;
+  buildStarting.value = false; pendingBuild.value = null; pendingBatch.value = null; userBuildRunId.value = null; completedResultRun.value = null;
   editing.value = false; editContent.value = ""; errorText.value = null; errorDiagnostics.value = null;
   const explicitContentView = route.query.view === "overview" || route.query.view === "assets";
   const restoreUpdates = !explicitContentView && (route.query.view === "results" || route.query.view === "approvals" || typeof route.query.changeId === "string" || Boolean(restoredPage?.updatesTarget));
@@ -1572,11 +1829,11 @@ async function load(): Promise<void> {
   selectedChangeId.value = explicitContentView ? null : typeof route.query.changeId === "string" ? route.query.changeId : restoredPage?.selectedChangeId ?? null;
   pendingChangeNodes.value = [];
   checkedIds.value = []; conversations.value = []; taskList.value = []; resultsLoadError.value = null; batchOpen.value = false; sessionMenuOpen.value = false;
-  quickGenerateOpen.value = false; quickModelKey.value = ""; quickScopeIds.value = []; quickModelLoading.value = false; quickSubmitting.value = false; quickGenerateError.value = null;
+  quickGenerateOpen.value = false; quickModelKey.value = ""; quickScopeIds.value = []; quickDefaultRules.value = false; quickModelLoading.value = false; quickSubmitting.value = false; quickGenerateError.value = null;
   busy.value = false; binding.value = false; nodeLoading.value = false; loading.value = false;
   importOpen.value = false; importLoading.value = false; importItems.value = []; importDirectories.value = [];
-  importCategory.value = "product"; importAppliesTo.value = "";
-  importNextOffset.value = null; selectedImportPaths.value = []; importDirectory.value = ""; importDirectoryInput.value = ""; importError.value = null; importSubmitError.value = null;
+  importCategory.value = "product"; importAppliesTo.value = ""; importTargetNodeId.value = null;
+  importNextOffset.value = null; selectedImportPaths.value = []; selectedImportFiles.value = {}; selectedImportDirectories.value = []; importProgress.value = ""; importDirectory.value = ""; importDirectoryInput.value = ""; importError.value = null; importSubmitError.value = null;
   if (!narrowScreen.value) assistantOpen.value = restoredPage?.assistantOpen ?? true;
   if (!scope) { hydratingPageState = false; return; }
   // 有缓存时先交付目录和上次正文，首屏快照与状态补齐继续在后台进行。
@@ -1775,11 +2032,37 @@ function buildEngineIssue(engine: EngineType, model: string | null): string | nu
 }
 /** 打开一键生成确认框：只读取模型目录，不改动当前会话。 */
 async function openQuickGenerate(): Promise<void> {
-  if (!canWrite.value || busy.value || updatesBusy.value || !snapshotStatesReady.value || buildStarting.value || binding.value || conversationLoading.value || taskList.value.some(run => run.active)) return;
-  quickScopeIds.value = checkedIds.value.length ? [...checkedIds.value] : [];
-  quickGenerateError.value = buildPrefsError.value;
+  if (!canWrite.value || busy.value || updatesBusy.value || !snapshotStatesReady.value || buildStarting.value || quickSubmitting.value || binding.value || conversationLoading.value || taskList.value.some(run => run.active)) return;
+  const explicitSelection = checkedIds.value.length > 0;
+  quickDefaultRules.value = !explicitSelection && formalNodeIds.value.has(RULES_ROOT_ID);
+  quickScopeIds.value = explicitSelection ? [...checkedIds.value] : quickDefaultRules.value ? [RULES_ROOT_ID] : [];
   const preferred = knowledgeModelPrefs.value;
   const hadPreferredModel = Boolean(preferred.model);
+  const scope = workspaceId.value, epoch = scopeEpoch;
+  let directError: string | null = null;
+  // 已保存默认模型可用时直接开始，只有模型缺失、失效或配置异常才弹选择框。
+  if (preferred.model && !buildPrefsError.value) {
+    quickSubmitting.value = true;
+    try {
+      await engines.refresh(ctx(), scope, { shouldApply: () => isCurrent(epoch, scope) });
+      if (!isCurrent(epoch, scope)) return;
+      const availableModels = engines.byTypeForWorkspace(scope).get(preferred.engine)?.models ?? [];
+      if (availableModels.some(model => model.id === preferred.model)) {
+        const prefs = resolveThreadPrefsWithCatalogDefaults(preferred.engine, { model: preferred.model, effort: preferred.effort }, availableModels);
+        const issue = engines.byWorkspaceId[scope]?.lastError || buildEngineIssue(preferred.engine, prefs.model);
+        if (!issue) {
+          await startBuild(quickScopeIds.value, { engine: preferred.engine, model: prefs.model, effort: prefs.effort });
+          return;
+        }
+        directError = issue;
+      }
+    } catch (error) {
+      directError = error instanceof Error ? error.message : String(error);
+    } finally {
+      if (isCurrent(epoch, scope)) quickSubmitting.value = false;
+    }
+  }
+  quickGenerateError.value = buildPrefsError.value ?? directError;
   quickModelKey.value = preferred.model ? `${preferred.engine}${QUICK_MODEL_SEPARATOR}${preferred.model}` : "";
   quickGenerateOpen.value = true;
   quickModelLoading.value = true;
@@ -1939,6 +2222,7 @@ async function startBuild(ids: string[] = [], executionOverride?: KnowledgeBuild
       const started = await startPreparedGeneration(pendingBuild.value, epoch, scope);
       if (!started) return;
       pendingBuild.value = null; receiveRun(started); poll();
+      userBuildRunId.value = started.id; completedResultRun.value = null;
       message.success("已恢复原构建任务");
       return;
     }
@@ -1963,7 +2247,8 @@ async function startBuild(ids: string[] = [], executionOverride?: KnowledgeBuild
     if (!started) return;
     pendingBuild.value = null;
     receiveRun(started); poll();
-    message.success("已开始构建，完成后统一预览并采用");
+    userBuildRunId.value = started.id; completedResultRun.value = null;
+    message.success("已开始更新项目规格，完成后会提示你确认应用");
   } catch (error) { if (isCurrent(epoch, scope)) errorText.value = reportError(error, "KNOWLEDGE_BUILD_START_FAILED"); }
   finally { if (isCurrent(epoch, scope)) buildStarting.value = false; }
 }
@@ -2299,7 +2584,7 @@ async function adopt(id: string, confirmed = false): Promise<void> {
       const run = taskList.value.find(item => item.id === revision.runId) ?? unwrap(await requestKnowledgeAsset(ctx(), "run", { workspaceId: scope, runId: revision.runId }));
       if (!isCurrent(epoch, scope) || readingNodeId.value !== nodeId) return;
       if (usesUnifiedPreview(run)) {
-        if (!run.items.some(item => item.nodeId === nodeId && item.revisionId === id)) throw new Error("此版本已被后续修订替代，请重新打开对应文档的规格变更");
+        if (!run.items.some(item => item.nodeId === nodeId && item.revisionId === id)) throw new Error("此版本已被后续修订替代，请重新打开对应文档的待确认更新");
         receiveRun(run);
         if (!await openUpdates(nodeId) || !isCurrent(epoch, scope)) return;
         if (updatesTarget.value) updatesTarget.value = { ...updatesTarget.value, focusId: `${run.id}:${nodeId}:${id}` };
@@ -2351,22 +2636,58 @@ function parentImportDirectory(): string {
   const parts = importDirectory.value.split("/").filter(Boolean);
   return parts.length > 1 ? parts.slice(0, -1).join("/") : "";
 }
-/** 选择当前来源中的文档，保留同目录分页选择。 */
-function toggleImport(path: string, event: unknown): void {
+/** 更新选择集合与路径索引，确保跨目录和目录递归选中的文件都能被提交。 */
+function setImportSelection(entries: ImportItem[], checked: boolean): void {
+  const nextFiles = { ...selectedImportFiles.value };
+  const selected = new Set(selectedImportPaths.value);
+  for (const entry of entries) {
+    if (checked) { nextFiles[entry.path] = entry; selected.add(entry.path); }
+    else { delete nextFiles[entry.path]; selected.delete(entry.path); }
+  }
+  selectedImportFiles.value = nextFiles;
+  selectedImportPaths.value = [...selected];
+}
+/** 选择当前来源中的文档，保留同目录分页和跨目录选择。 */
+function toggleImport(item: ImportItem, event: unknown): void {
+  setImportSelection([item], (event as { target?: { checked?: boolean } })?.target?.checked === true);
+}
+/** 兼容旧接口/夹具未带 kind 的文本项，二进制文档明确标记为 document。 */
+function toImportItem(file: { path: string; title: string; contentHash?: string | null; kind?: string; sizeBytes?: number }, folderPath?: string): ImportItem {
+  return { path: file.path, title: file.title, contentHash: file.contentHash ?? null, kind: file.kind === "document" ? "document" : "text", ...(file.sizeBytes === undefined ? {} : { sizeBytes: file.sizeBytes }), ...(folderPath ? { folderPath } : {}) };
+}
+/** 按勾选时所在来源目录计算导入后的相对目录，根目录下勾选则保留完整相对路径。 */
+function importFolderPathForDirectory(directory: string): string {
+  const base = importDirectory.value.replace(/\/+$/u, "");
+  return base && directory.startsWith(`${base}/`) ? directory.slice(base.length + 1) : directory;
+}
+/** 目录复选框只记录选择与相对目录，不预扫描文件数，导入时再逐个读取处理。 */
+function toggleImportDirectory(directory: string, event: unknown): void {
   const checked = (event as { target?: { checked?: boolean } })?.target?.checked === true;
-  selectedImportPaths.value = checked ? [...new Set([...selectedImportPaths.value, path])] : selectedImportPaths.value.filter(item => item !== path);
+  if (!checked) {
+    selectedImportDirectories.value = selectedImportDirectories.value.filter(item => item.path !== directory);
+    return;
+  }
+  if (selectedImportDirectories.value.some(item => item.path === directory)) return;
+  selectedImportDirectories.value = [...selectedImportDirectories.value, { path: directory, folderPath: importFolderPathForDirectory(directory) }];
 }
 /** 从项目根或指定目录读取候选文档；失败保留在弹窗内，不能显示成空目录。 */
-async function openImport(directory = importDirectoryInput.value): Promise<void> {
+async function openImport(directory = importDirectoryInput.value, lockCategory = false, targetNodeId: string | null = null): Promise<void> {
   if (!canWrite.value || busy.value || updatesBusy.value) return;
   const scope = workspaceId.value, epoch = scopeEpoch, requestEpoch = ++importEpoch;
   directory = directory.trim().replace(/\\/g, "/");
-  importDirectory.value = directory; importDirectoryInput.value = directory; selectedImportPaths.value = []; importOpen.value = true; importLoading.value = true;
+  const opening = !importOpen.value;
+  if (opening) {
+    selectedImportPaths.value = []; selectedImportFiles.value = {}; selectedImportDirectories.value = []; importProgress.value = "";
+    importCategoryLocked.value = lockCategory;
+    importTargetNodeId.value = targetNodeId;
+    if (narrowScreen.value) treeOpen.value = false;
+  }
+  importDirectory.value = directory; importDirectoryInput.value = directory; importOpen.value = true; importLoading.value = true;
   importItems.value = []; importDirectories.value = []; importNextOffset.value = null; importError.value = null; importSubmitError.value = null;
   try {
-    const result = unwrap(await requestKnowledgeAsset(ctx(), "imports", { workspaceId: scope, directory, offset: 0 }));
+    const result: { files: Array<{ path: string; title: string; contentHash?: string | null; kind?: string; sizeBytes?: number }>; directories: string[]; nextOffset: number | null } = unwrap(await requestKnowledgeAsset(ctx(), "imports", { workspaceId: scope, directory, offset: 0 }));
     if (!isCurrent(epoch, scope) || requestEpoch !== importEpoch) return;
-    importItems.value = result.files; importDirectories.value = result.directories; importNextOffset.value = result.nextOffset;
+    importItems.value = result.files.map(file => toImportItem(file)); importDirectories.value = result.directories; importNextOffset.value = result.nextOffset;
   } catch (error) {
     if (isCurrent(epoch, scope) && requestEpoch === importEpoch) {
       importError.value = reportError(error, "KNOWLEDGE_IMPORT_LIST_FAILED", { workspaceId: scope, directory });
@@ -2381,9 +2702,9 @@ async function loadMoreImports(): Promise<void> {
   const directory = importDirectory.value, offset = importNextOffset.value;
   importLoading.value = true; importError.value = null;
   try {
-    const result = unwrap(await requestKnowledgeAsset(ctx(), "imports", { workspaceId: scope, directory, offset }));
+    const result: { files: Array<{ path: string; title: string; contentHash?: string | null; kind?: string; sizeBytes?: number }>; directories: string[]; nextOffset: number | null } = unwrap(await requestKnowledgeAsset(ctx(), "imports", { workspaceId: scope, directory, offset }));
     if (!isCurrent(epoch, scope) || requestEpoch !== importEpoch || directory !== importDirectory.value) return;
-    importItems.value = [...new Map([...importItems.value, ...result.files].map(item => [item.path, item])).values()];
+    importItems.value = [...new Map([...importItems.value, ...result.files.map(file => toImportItem(file))].map(item => [item.path, item])).values()];
     importDirectories.value = [...new Set([...importDirectories.value, ...result.directories])];
     importNextOffset.value = result.nextOffset;
   } catch (error) {
@@ -2393,62 +2714,194 @@ async function loadMoreImports(): Promise<void> {
   }
   finally { if (isCurrent(epoch, scope) && requestEpoch === importEpoch) importLoading.value = false; }
 }
-/** 顺序提交；首次失败即停止，成功项移出选择，失败及未提交项留在弹窗内重试。 */
+/** 懒遍历目录：逐页列出当前目录并产出带相对目录的文件，子目录入队，不预先统计文件总数。 */
+async function* iterateImportDirectory(selection: ImportDirectorySelection, scope: WorkspaceId, epoch: number, requestEpoch: number, requestContext: ApiRequestContext): AsyncGenerator<ImportItem> {
+  const queue = [{ directory: selection.path, folderPath: selection.folderPath }];
+  while (queue.length) {
+    const current = queue.shift()!;
+    let offset: number | null = 0;
+    while (offset !== null) {
+      const result: { files: Array<{ path: string; title: string; contentHash?: string | null; kind?: string; sizeBytes?: number }>; directories: string[]; nextOffset: number | null } = unwrap(await requestKnowledgeAsset(requestContext, "imports", { workspaceId: scope, directory: current.directory, offset }));
+      if (!isCurrent(epoch, scope) || requestEpoch !== importEpoch) return;
+      for (const child of result.directories) {
+        const name = child.split("/").at(-1) ?? child;
+        queue.push({ directory: child, folderPath: current.folderPath ? `${current.folderPath}/${name}` : name });
+      }
+      for (const file of result.files) yield toImportItem(file, current.folderPath);
+      offset = result.nextOffset;
+    }
+  }
+}
+/** 顺序提交；首次失败即停止，目录按需逐文件读取，失败及未提交项留在弹窗内重试。 */
 async function importSelected(): Promise<void> {
-  const items = importItems.value.filter(item => selectedImportPaths.value.includes(item.path));
-  if (!canWrite.value || !items.length || busy.value || updatesBusy.value || importLoading.value || importError.value) return;
+  const items = selectedImportPaths.value.map(path => selectedImportFiles.value[path]).filter((item): item is ImportItem => Boolean(item));
+  // 外层目录优先遍历，嵌套重复选择时统一采用外层目录结构。
+  const directories = [...selectedImportDirectories.value].sort((a, b) => a.path.split("/").length - b.path.split("/").length);
+  if (!canWrite.value || (!items.length && !directories.length) || busy.value || updatesBusy.value || importLoading.value || importError.value) return;
   const scope = workspaceId.value, epoch = scopeEpoch, requestContext = ctx(), requestEpoch = importEpoch;
   const { parentId } = importDestination.value;
   let treeHash = snapshot.value?.treeHash ?? null;
   busy.value = true;
   importSubmitError.value = null;
-  let importedCount = 0;
-  try {
-    for (const item of items) {
-      if (!isCurrent(epoch, scope) || requestEpoch !== importEpoch) return;
-      try {
-        const imported = unwrap(await requestKnowledgeAsset(requestContext, "import", { workspaceId: scope, path: item.path, contentHash: item.contentHash,
-          parentId, treeHash, category: importCategory.value,
-          ...(importCategory.value === "specifications" ? { appliesTo: importAppliesTo.value.split("\n").map(path => path.trim()).filter(Boolean) } : {}) }, { method: "POST" }));
-        if (!isCurrent(epoch, scope) || requestEpoch !== importEpoch) return;
-        snapshot.value = imported; treeHash = imported.treeHash;
-        importedCount += 1;
-        selectedImportPaths.value = selectedImportPaths.value.filter(path => path !== item.path);
-      } catch (error) {
-        const text = reportError(error, "KNOWLEDGE_IMPORT_FAILED", { workspaceId: scope, path: item.path, nodeId: parentId });
-        if (isCurrent(epoch, scope) && requestEpoch === importEpoch) {
-          importSubmitError.value = `已导入 ${importedCount} 个文档；${item.path} 导入失败，后续文档尚未提交。${text}`;
-          await refreshSnapshot();
-        }
-        return;
+  let importedCount = 0, processedCount = 0;
+  const processed = new Set<string>();
+  /** 导入单个文件；成功移出显式选择，失败记录停点并返回 false。 */
+  const submitImport = async (item: ImportItem): Promise<boolean> => {
+    if (!isCurrent(epoch, scope) || requestEpoch !== importEpoch) return false;
+    processedCount += 1;
+    importProgress.value = `正在处理第 ${processedCount} 个文件：${item.path}`;
+    try {
+      const appliesTo = importCategory.value === "specifications" ? importAppliesTo.value.split("\n").map(path => path.trim()).filter(Boolean) : undefined;
+      const common = { workspaceId: scope, path: item.path, parentId, treeHash, category: importCategory.value, ...(appliesTo === undefined ? {} : { appliesTo }), ...(item.folderPath ? { folderPath: item.folderPath } : {}) };
+      let imported: KnowledgeAssetsSnapshot;
+      if (item.kind === "document") {
+        imported = unwrap(await requestKnowledgeAsset(requestContext, "import.document", common, { method: "POST" }));
+      } else {
+        if (!item.contentHash) throw new Error("导入文件缺少内容指纹，请重新读取目录");
+        imported = unwrap(await requestKnowledgeAsset(requestContext, "import", { ...common, contentHash: item.contentHash }, { method: "POST" }));
       }
+      if (!isCurrent(epoch, scope) || requestEpoch !== importEpoch) return false;
+      snapshot.value = imported; treeHash = imported.treeHash;
+      importedCount += 1;
+      const nextFiles = { ...selectedImportFiles.value };
+      delete nextFiles[item.path];
+      selectedImportFiles.value = nextFiles;
+      selectedImportPaths.value = selectedImportPaths.value.filter(path => path !== item.path);
+      return true;
+    } catch (error) {
+      const text = reportError(error, "KNOWLEDGE_IMPORT_FAILED", { workspaceId: scope, path: item.path, nodeId: parentId });
+      if (isCurrent(epoch, scope) && requestEpoch === importEpoch) {
+        importSubmitError.value = `已导入 ${importedCount} 个文档；${item.path} 导入失败，后续文档尚未提交。${text}`;
+        try { await refreshSnapshot(); }
+        catch (refreshError) {
+          const refreshText = reportError(refreshError, "KNOWLEDGE_IMPORT_REFRESH_FAILED", { workspaceId: scope, nodeId: parentId });
+          if (isCurrent(epoch, scope) && requestEpoch === importEpoch) importSubmitError.value += ` 刷新知识状态失败：${refreshText}`;
+        }
+      }
+      return false;
+    }
+  };
+  try {
+    // 目录优先，确保同时勾选目录内文件时沿用目录层级而不是被单文件平铺导入。
+    for (const directory of directories) {
+      if (!isCurrent(epoch, scope) || requestEpoch !== importEpoch) return;
+      let listing = false;
+      try {
+        for await (const item of iterateImportDirectory(directory, scope, epoch, requestEpoch, requestContext)) {
+          if (processed.has(item.path)) continue;
+          processed.add(item.path);
+          if (!await submitImport(item)) return;
+        }
+      } catch (error) {
+        const text = reportError(error, "KNOWLEDGE_IMPORT_LIST_FAILED", { workspaceId: scope, directory: directory.path });
+        if (isCurrent(epoch, scope) && requestEpoch === importEpoch) {
+          importSubmitError.value = `已导入 ${importedCount} 个文档；读取目录 ${directory.path} 失败，后续文档尚未提交。${text}`;
+          listing = true;
+        }
+      }
+      if (listing) { await refreshSnapshot(); return; }
+    }
+    for (const item of items) {
+      if (processed.has(item.path)) continue;
+      processed.add(item.path);
+      if (!await submitImport(item)) return;
     }
     if (!isCurrent(epoch, scope)) return;
-    message.success(`已导入 ${items.length} 个文档到规格知识库`);
-    selectedImportPaths.value = []; importOpen.value = false;
+    if (importedCount) message.success(`已导入 ${importedCount} 个文档到规格知识库`);
+    else message.info("所选目录没有可导入的文档");
+    selectedImportPaths.value = []; selectedImportFiles.value = {}; selectedImportDirectories.value = []; importProgress.value = ""; importOpen.value = false;
   } catch (error) {
     const text = reportError(error, "KNOWLEDGE_IMPORT_REFRESH_FAILED", { workspaceId: scope, nodeId: parentId });
     if (isCurrent(epoch, scope) && requestEpoch === importEpoch) importSubmitError.value = `${importSubmitError.value ?? ""} 刷新知识状态失败：${text}`;
+  } finally { if (isCurrent(epoch, scope)) busy.value = false; importProgress.value = ""; }
+}
+/** Office/PDF 原文变化后重新提取，无变化时后端幂等返回当前版本。 */
+const BINARY_DOCUMENT_SOURCE = /\.(?:doc|docx|xls|xlsx|ppt|pptx|pdf)$/i;
+function isBinaryDocumentSource(source: { path?: string }): boolean {
+  return Boolean(source.path && BINARY_DOCUMENT_SOURCE.test(source.path));
+}
+/** 来源类型标签与附加元信息只展示已有事实，不额外读取项目文件。 */
+function sourceTypeLabel(source: KnowledgeAssetSource): string {
+  if (source.kind === "requirement") return "用户要求";
+  if (source.kind === "code") return "代码";
+  return isBinaryDocumentSource(source) ? "原始文档" : "文档";
+}
+function sourceShortHash(hash?: string): string {
+  return hash ? `${hash.slice(0, 12)}…` : "";
+}
+function sourceFreshnessLabel(path?: string): string | null {
+  if (!path) return null;
+  const state = detail.value?.freshness.find(item => item.path === path)?.state;
+  if (!state) return null;
+  return state === "unchanged" ? "未变化" : state === "changed" ? "已变化，重新提取可更新" : "原文缺失";
+}
+const previewTextStats = computed(() => {
+  const content = previewDocument.value?.content ?? "";
+  return { chars: content.length, lines: content ? content.split("\n").length : 0 };
+});
+const previewRevisionTime = computed(() => previewDocument.value ? dayjs(previewDocument.value.revision.createdAt).format("YYYY-MM-DD HH:mm:ss") : "");
+async function reextractImportedDocument(source: { path?: string }): Promise<void> {
+  const current = node.value, path = source.path;
+  if (!current || !path || !canWrite.value || busy.value || updatesBusy.value) return;
+  const category = current.category ?? ancestors(current)[0]?.category;
+  if (!category) return;
+  const scope = workspaceId.value, epoch = scopeEpoch;
+  busy.value = true;
+  try {
+    const imported = unwrap(await requestKnowledgeAsset(ctx(), "import.document", {
+      workspaceId: scope, path, parentId: current.parentId, treeHash: snapshot.value?.treeHash ?? null, category,
+      ...(current.appliesTo === undefined ? {} : { appliesTo: current.appliesTo }),
+    }, { method: "POST" }));
+    if (!isCurrent(epoch, scope)) return;
+    snapshot.value = imported;
+    message.success("已重新提取原文");
+    await readNode(current.id);
+  } catch (error) {
+    if (isCurrent(epoch, scope)) errorText.value = reportError(error, "KNOWLEDGE_DOCUMENT_REEXTRACT_FAILED", { workspaceId: scope, path, nodeId: current.id });
   } finally { if (isCurrent(epoch, scope)) busy.value = false; }
 }
 /** 上传复用现有文件权限和审计入口，上传后由用户选择分类并确认引用。 */
-async function uploadKnowledgeDocument(file: File): Promise<boolean> {
+async function uploadKnowledgeDocument(file: File, overwrite = false): Promise<boolean> {
   if (!canWrite.value || busy.value || importLoading.value || importError.value) return false;
-  if (!/\.(md|mdx|txt|rst|adoc)$/i.test(file.name)) { message.error("请上传 Markdown、TXT、RST 或 AsciiDoc 文本；其他文档请先转换。"); return false; }
-  const scope = workspaceId.value, epoch = scopeEpoch;
+  if (!/\.(md|mdx|txt|rst|adoc|doc|docx|xls|xlsx|ppt|pptx|pdf)$/i.test(file.name)) { message.error("请上传 Markdown、TXT、RST、AsciiDoc、Word、Excel、PPT 或 PDF 文档。"); return false; }
+  const scope = workspaceId.value, epoch = scopeEpoch, targetDir = importDirectory.value || null;
   busy.value = true; importSubmitError.value = null;
   try {
-    const result = await uploadWorkspaceFile(ctx(), { workspaceId: scope, targetDir: importDirectory.value || null, file, overwrite: false });
+    const result = await uploadWorkspaceFile(ctx(), { workspaceId: scope, targetDir, file, overwrite });
     if (!result.ok) throw createApiResultError(result);
     if (!isCurrent(epoch, scope)) return false;
     busy.value = false;
-    await openImport(importDirectory.value);
-    if (isCurrent(epoch, scope) && !importError.value) message.success("原文件已上传，请选择分类并确认导入");
-    else if (isCurrent(epoch, scope)) importSubmitError.value = "原文件已上传，但来源目录读取失败，请重试读取目录后再确认导入。";
+    const uploadedPath = result.path.replace(/\\/g, "/").replace(/^\/+/u, "");
+    await openImport(targetDir ?? "");
+    if (isCurrent(epoch, scope) && !importError.value) {
+      const uploaded = importItems.value.find(item => item.path === uploadedPath);
+      if (uploaded) { setImportSelection([uploaded], true); message.success("原文件已上传并已选中，请确认导入"); }
+      else message.success("原文件已上传，请确认分类并导入");
+    } else if (isCurrent(epoch, scope)) importSubmitError.value = "原文件已上传，但来源目录读取失败，请重试读取目录后再确认导入。";
   } catch (error) {
+    if (isCurrent(epoch, scope) && !overwrite && isApiResultError(error) && error.code === "FILE_ALREADY_EXISTS") {
+      busy.value = false; uploadConfirmPending.value = true;
+      Modal.confirm({
+        title: "文件已存在",
+        content: `目标目录已存在同名文件「${file.name}」，是否覆盖原文件并继续导入？`,
+        okText: "覆盖并继续",
+        cancelText: "取消",
+        onCancel: () => { uploadConfirmPending.value = false; },
+        onOk: async () => {
+          uploadConfirmPending.value = false;
+          if (!isCurrent(epoch, scope)) return;
+          await uploadKnowledgeDocument(file, true);
+        },
+      });
+      return false;
+    }
     if (isCurrent(epoch, scope)) importSubmitError.value = reportError(error, "KNOWLEDGE_DOCUMENT_UPLOAD_FAILED", { workspaceId: scope, path: file.name });
   } finally { if (isCurrent(epoch, scope)) busy.value = false; }
   return false;
+}
+/** 上传回调固定单参数，忽略 Upload 传入的 fileList，避免被误当作覆盖开关。 */
+function beforeUploadKnowledgeDocument(file: File): Promise<boolean> {
+  return uploadKnowledgeDocument(file);
 }
 function openMobilePanel(panel: "tree" | "assistant"): void {
   if (panel === "tree") { treeOpen.value = !treeOpen.value; assistantOpen.value = false; }
@@ -2550,15 +3003,15 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
         <a-tooltip title="规格库的价值、原则与使用方法"><a-button type="text" shape="circle" aria-label="规格库说明" @click="policyOpen = true"><template #icon><QuestionCircleOutlined /></template></a-button></a-tooltip>
       </div>
       <div class="knowledge-search" role="search" data-testid="knowledge-search">
-        <a-input-search v-model:value="searchQuery" size="middle" placeholder="搜索规格与文档" :loading="searchLoading" @search="runKnowledgeSearch" />
+        <a-input-search v-model:value="searchQuery" size="middle" placeholder="搜索规格与知识" :loading="searchLoading" @search="runKnowledgeSearch" />
       </div>
       <div class="header-actions">
         <a-tag v-if="snapshot && !canWrite">只读</a-tag>
-        <a-button :title="`${checkedIds.length ? `所选 ${checkedIds.length} 项及其后代` : '整个项目'}：按默认配置生成规格草稿，确认采用后生效。`" type="primary" :size="narrowScreen ? 'small' : 'middle'" :loading="buildStarting" :disabled="quickGenerateDisabled" @click="openQuickGenerate">一键生成规格</a-button>
-        <a-dropdown :trigger="['click']"><a-button :size="narrowScreen ? 'small' : 'middle'" type="text" shape="circle" aria-label="规格库更多操作"><template #icon><EllipsisOutlined /></template></a-button><template #overlay><a-menu><a-menu-item :disabled="!canWrite || busy || updatesBusy" @click="openImport(importDirectory)">导入文档</a-menu-item><a-menu-item @click="changeHistoryOpen = true">修改记录</a-menu-item><a-menu-item :disabled="!canWrite || !nodeCount" @click="updateSettingsOpen = true">定时更新</a-menu-item><a-menu-divider /><a-menu-item :disabled="!canWrite || busy || updatesBusy || !nodeCount" @click="openReview()">{{ checkedIds.length ? `复检所选 · ${checkedIds.length}项` : '复检全项目' }}</a-menu-item></a-menu></template></a-dropdown>
+        <a-button v-if="!overviewOnboarding" :title="`${checkedIds.length ? `所选 ${checkedIds.length} 项及其后代` : '整个项目'}：整理精简规格并自动检查，完成后由你确认应用。`" type="primary" :size="narrowScreen ? 'small' : 'middle'" :loading="buildStarting" :disabled="quickGenerateDisabled" @click="openQuickGenerate">更新项目规格</a-button>
+        <a-dropdown :trigger="['click']"><a-button :size="narrowScreen ? 'small' : 'middle'" type="text" shape="circle" aria-label="规格库更多操作"><template #icon><EllipsisOutlined /></template></a-button><template #overlay><a-menu><a-menu-item @click="changeHistoryOpen = true">修改记录</a-menu-item><a-menu-item :disabled="!canWrite || !nodeCount" @click="updateSettingsOpen = true">定时更新</a-menu-item><a-menu-divider /><a-menu-item :disabled="!canWrite || busy || updatesBusy || !nodeCount" @click="openReview()">{{ checkedIds.length ? `复检所选 · ${checkedIds.length}项` : '复检全项目' }}</a-menu-item></a-menu></template></a-dropdown>
       </div>
     </header>
-    <nav class="mobile-panels" aria-label="规格库面板"><button type="button" aria-label="规格库目录" :aria-expanded="treeOpen" @click="openMobilePanel('tree')">{{ treeTitle }} <span>{{ visibleTreeCount }}</span></button><button type="button" aria-label="会话面板" :aria-expanded="assistantOpen" @click="openMobilePanel('assistant')">✦ 会话面板 <span v-if="threadRunning || activeRun?.active" class="working-indicator" /></button></nav>
+    <nav class="mobile-panels" aria-label="规格库面板"><button type="button" aria-label="规格库目录" :aria-expanded="treeOpen" @click="openMobilePanel('tree')">{{ treeTitle }} <span>{{ visibleTreeCount }}</span></button><button v-if="!libraryNoAssistant" type="button" aria-label="会话面板" :aria-expanded="assistantOpen" @click="openMobilePanel('assistant')">✦ 会话面板 <span v-if="threadRunning || activeRun?.active" class="working-indicator" /></button></nav>
     <div v-if="errorText && errorDiagnostics?.code !== 'CLIENT_OFFLINE'" class="page-error" role="alert">
       <div class="page-error-content">
         <span>{{ errorText }}</span>
@@ -2585,36 +3038,53 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
         </button>
       </template>
     </section>
-    <div ref="layoutElement" class="layout" :class="{ 'assistant-collapsed': !assistantOpen, 'layout--resizing': assistantPreviewWidth !== null }" :style="assistantLayoutStyle">
-      <button v-if="narrowScreen && (treeOpen || assistantOpen)" type="button" class="panel-backdrop" aria-label="关闭侧面板" @click="treeOpen = false; assistantOpen = false" />
+    <div ref="layoutElement" class="layout" :class="{ 'assistant-collapsed': !assistantOpen, 'layout--resizing': assistantPreviewWidth !== null || treePreviewWidth !== null, 'layout--no-assistant': libraryNoAssistant }" :style="[treeLayoutStyle, assistantLayoutStyle]">
+      <button v-if="narrowScreen && (treeOpen || !libraryNoAssistant && assistantOpen)" type="button" class="panel-backdrop" aria-label="关闭侧面板" @click="treeOpen = false; assistantOpen = false" />
       <aside ref="treeElement" class="tree" :class="{ open: treeOpen }" aria-label="规格库目录" data-testid="knowledge-tree">
         <div class="tree-head">
           <div class="panel-heading">
             <h2 :title="`${treeTitle} · ${visibleTreeCount} 个节点`">{{ treeTitle }} <small class="node-count">{{ visibleTreeCount }} 个节点</small></h2>
+            <a-button v-if="!importableDirectoryIds.length" size="small" type="text" :disabled="!canWrite || busy || updatesBusy" @click="openImport(importDirectory, false, null)">导入文档</a-button>
           </div>
         </div>
-        <a-button class="overview-link" type="text" :aria-pressed="overviewOpen" :disabled="busy || updatesBusy" @click="openOverview">规格概览</a-button>
-        <a-button class="overview-link" type="text" :aria-pressed="showUpdates && !updatesScopeNodeId" :disabled="busy || updatesBusy" @click="openUpdates(null)">规格变更<span v-if="visibleWorkTree.targetCount" class="overview-link__count" :title="`${visibleWorkTree.targetCount} 项待确认更新`">{{ visibleWorkTree.targetCount }}</span></a-button>
+        <a-button class="overview-link" type="text" :aria-pressed="overviewOpen" :disabled="busy || updatesBusy" @click="openOverview">概览</a-button>
+        <a-button class="overview-link" type="text" :aria-pressed="showUpdates && !updatesScopeNodeId" :disabled="busy || updatesBusy" @click="openUpdates(null)">待确认更新<span v-if="visibleWorkTree.targetCount" class="overview-link__count" :title="`${visibleWorkTree.targetCount} 项待确认更新`">{{ visibleWorkTree.targetCount }}</span></a-button>
         <a-skeleton v-if="treeLoading" active :paragraph="{ rows: 7 }" />
-        <KnowledgeAssetTree v-else :nodes="visibleTreeNodes" :states="snapshot?.states ?? []" :selected-id="selectedId" :workspace-key="treeStorageKey()" :legacy-workspace-key="conversationStorageKey()" :can-write="canWrite && !busy && !updatesBusy" :busy="busy || updatesBusy" :counts="visibleWorkTree.documentCounts" :structure-counts="visibleWorkTree.structureCounts" :generating-counts="visibleWorkTree.generatingCounts" :new-node-ids="visibleWorkTree.newIds" :empty-text="treeEmptyText" :selection-reset-key="selectionResetKey" @select="selectTreeNode" @checked-change="checkedIds = $event" @generate="startBuild([$event])" @review="openReview([$event], true)" @updates="openUpdates($event)" />
-        <footer aria-label="规格库统计"><a-button v-if="snapshotStatesError" type="text" size="small" :disabled="resultsLoading || Boolean(activeRun?.active)" :title="snapshotStatesError" @click="refreshSnapshotStates(workspaceId, scopeEpoch, snapshot?.treeHash ?? null)">状态读取失败，重试</a-button><a-spin v-else-if="snapshot && !snapshotStatesReady" size="small" /><template v-else><span><i class="legend-dot ready" />已有 {{ readyCount }}</span><span><i class="legend-dot" />待生成 {{ emptyCount }}</span><span v-if="visibleWorkTree.generatingCount"><i class="legend-dot generating" />生成中 {{ visibleWorkTree.generatingCount }}</span><span><i class="legend-dot draft" />待确认 {{ draftCount }}</span></template></footer>
+        <KnowledgeAssetTree v-else :nodes="displayTreeNodes" :states="snapshot?.states ?? []" :selected-id="selectedId" :workspace-key="treeStorageKey()" :legacy-workspace-key="conversationStorageKey()" :can-write="canWrite && !busy && !updatesBusy" :busy="busy || updatesBusy" :counts="visibleWorkTree.documentCounts" :structure-counts="visibleWorkTree.structureCounts" :generating-counts="visibleWorkTree.generatingCounts" :importable-ids="importableDirectoryIds" :editable-ids="editableDocumentIds" :deletable-ids="deletableNodeIds" :new-node-ids="visibleWorkTree.newIds" :read-only-ids="[...legacyArchitectureIds]" :no-generate-ids="noAiDirectoryIds" :no-select-ids="productNodeIds" :empty-text="treeEmptyText" :selection-reset-key="selectionResetKey" @select="selectTreeNode" @checked-change="checkedIds = $event" @import="openImportForDirectory" @edit="editDocumentFromTree" @delete="deleteNodeById" @generate="startBuild([$event])" @review="openReview([$event], true)" @updates="openUpdates($event)" />
+        <footer aria-label="规格库统计"><a-button v-if="snapshotStatesError" type="text" size="small" :disabled="resultsLoading || Boolean(activeRun?.active)" :title="snapshotStatesError" @click="refreshSnapshotStates(workspaceId, scopeEpoch, snapshot?.treeHash ?? null)">状态读取失败，重试</a-button><a-spin v-else-if="snapshot && !snapshotStatesReady" size="small" /><template v-else><span><i class="legend-dot ready" />已有 {{ readyCount }}</span><span><i class="legend-dot" />待补充规格 {{ emptyCount }}</span><span v-if="visibleWorkTree.generatingCount"><i class="legend-dot generating" />生成中 {{ visibleWorkTree.generatingCount }}</span><span><i class="legend-dot draft" />待确认 {{ draftCount }}</span></template></footer>
+        <DesktopPanelResizeHandle
+          v-if="!narrowScreen"
+          :value="treeEffectiveWidth"
+          :min="treeMinWidth"
+          :max="treeMaxWidth"
+          aria-label="调整规格库目录宽度"
+          data-testid="knowledge-tree-resize-handle"
+          @resize-start="startTreeResize"
+          @resize-preview="treePreviewWidth = $event"
+          @resize-commit="commitTreeResize"
+          @resize-cancel="cancelTreeResize"
+        />
       </aside>
 
       <main class="main">
+        <div v-if="completedResultRun && (!showUpdates || updatesScopeNodeId)" class="updates-summary result-ready" role="status">
+          <span>本次规则更新已完成，等待你确认应用（{{ completedResultCount }} 项）</span>
+          <a-button size="small" type="primary" :disabled="busy || updatesBusy" @click="openCompletedResult">查看并应用</a-button>
+        </div>
         <div v-if="!overviewOpen" class="workspace-tabs-bar">
           <div class="workspace-tabs" role="tablist" aria-label="知识库工作区" @keydown="moveTabFocus">
             <button v-if="node && (!showUpdates || updatesScopeNodeId)" id="knowledge-document-tab-node" type="button" role="tab" aria-controls="knowledge-document-view-panel" :aria-selected="!showUpdates && viewTab === 'node'" :tabindex="!showUpdates && viewTab === 'node' ? 0 : -1" :class="{ active: !showUpdates && viewTab === 'node' }" @click="setContentView('node')">正文</button>
             <button id="knowledge-updates-tab" type="button" role="tab" aria-controls="knowledge-workspace-panel" :aria-selected="showUpdates && candidateView !== 'report'" :tabindex="showUpdates && candidateView !== 'report' ? 0 : -1" :class="{ active: showUpdates && candidateView !== 'report' }" @click="setWorkspaceView('diff')">变更</button>
-            <button v-if="showUpdates || (node && knowledgeNodeHasBody(node))" id="knowledge-review-tab" type="button" role="tab" aria-controls="knowledge-workspace-panel" :aria-selected="showUpdates ? candidateView === 'report' : viewTab === 'review'" :tabindex="(showUpdates ? candidateView === 'report' : viewTab === 'review') ? 0 : -1" :class="{ active: showUpdates ? candidateView === 'report' : viewTab === 'review' }" @click="setWorkspaceView('report')">复检报告</button>
+            <button v-if="(showUpdates || (node && knowledgeNodeHasBody(node))) && !isLegacyArchitecture(node) && !isProductNode(node)" id="knowledge-review-tab" type="button" role="tab" aria-controls="knowledge-workspace-panel" :aria-selected="showUpdates ? candidateView === 'report' : viewTab === 'review'" :tabindex="(showUpdates ? candidateView === 'report' : viewTab === 'review') ? 0 : -1" :class="{ active: showUpdates ? candidateView === 'report' : viewTab === 'review' }" @click="setWorkspaceView('report')">复检报告</button>
             <button v-if="node && (!showUpdates || updatesScopeNodeId)" id="knowledge-document-tab-sources" type="button" role="tab" aria-controls="knowledge-document-view-panel" :aria-selected="!showUpdates && viewTab === 'sources'" :tabindex="!showUpdates && viewTab === 'sources' ? 0 : -1" :class="{ active: !showUpdates && viewTab === 'sources' }" @click="setContentView('sources')">来源依据</button>
           </div>
           <div v-if="node && (!showUpdates || updatesScopeNodeId)" class="workspace-tabs__actions">
             <a-tag :color="statusColor">{{ statusLabel }}</a-tag>
-            <template v-if="!showUpdates && viewTab === 'node' && documentText && node.contentMode !== 'reference'">
-              <a-button v-if="!editing && !previewIsDraft" size="small" :disabled="!canWrite" @click="editing = true">编辑文档</a-button>
-              <template v-else-if="editing"><a-button size="small" @click="editing = false; editContent = documentText">取消</a-button><a-button size="small" type="primary" :loading="busy" :disabled="!canWrite" @click="saveManual">保存到项目</a-button></template>
+            <template v-if="!showUpdates && viewTab === 'node' && documentText && node.contentMode !== 'reference' && editing">
+              <a-button size="small" @click="editing = false; editContent = documentText">取消</a-button>
+              <a-button size="small" type="primary" :loading="busy" :disabled="!canWrite" @click="saveManual">保存到项目</a-button>
             </template>
-            <a-dropdown :trigger="['click']"><a-button size="small" :aria-label="`${node.title}更多操作`">更多</a-button><template #overlay><a-menu><a-menu-item :disabled="!canWrite || busy || !formalNodeIds.has(node.id)" @click="startBuild([node!.id])">重新生成</a-menu-item><a-menu-item :disabled="!canWrite || busy || !formalNodeIds.has(node.id)" @click="openReview([node!.id], false)">重新复检</a-menu-item></a-menu></template></a-dropdown>
+            <a-dropdown v-if="!isLegacyArchitecture(node) && !isProductNode(node)" :trigger="['click']"><a-button size="small" :aria-label="`${node.title}更多操作`">更多</a-button><template #overlay><a-menu><a-menu-item :disabled="!canWrite || busy || !formalNodeIds.has(node.id)" @click="startBuild([node!.id])">重新生成</a-menu-item><a-menu-item :disabled="!canWrite || busy || !formalNodeIds.has(node.id)" @click="openReview([node!.id], false)">重新复检</a-menu-item></a-menu></template></a-dropdown>
           </div>
         </div>
         <div id="knowledge-workspace-panel" class="workspace-panel" role="tabpanel" :aria-labelledby="(showUpdates ? candidateView === 'report' : viewTab === 'review') ? 'knowledge-review-tab' : showUpdates ? 'knowledge-updates-tab' : undefined">
@@ -2639,7 +3109,7 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
         <!-- 采用至结果定位完成前持续加载，保留组件执行请求和失败恢复。 -->
         <div v-if="showUpdates && updatesBusy" class="node-loading" role="status" aria-live="polite" aria-busy="true"><a-spin aria-hidden="true" /><span>加载中</span></div>
         <KnowledgeUpdates v-if="showUpdates" v-show="!updatesBusy" :workspace-id="workspaceId" :context="ctx()" :nodes="visibleTreeNodes" :formal-nodes="snapshot?.tree.nodes ?? []" :runs="taskList" :updates="visibleWorkTree.updates" :index-loading="resultsLoading" :index-error="resultsLoadError" :scope-node-id="updatesScopeNodeId" :change-id="updatesTarget?.changeId" :focus-id="updatesTarget?.focusId" :focus-run-id="updatesTarget?.focusRunId" v-model:view="candidateView" :recovery-run-id="updatesTarget?.recoveryRunId" :recheck-sources="recheckChangeSources" :retry-index="retryUpdatesIndex" :after-apply="afterApply" @stop-run="stopGeneration($event)" @focus="rememberUpdateFocus" @preview="updatePreview = $event" :can-write="canWrite" :actions-busy="busy || threadRunning || executionThreadRunning || Boolean(pendingBatch)" @recheck="recheckKnowledgeChange" @review="openReview([$event], false)" @resume-review="resumeCandidateReview" @repair="repairReport" @repair-issue="repairIssue" @return-to-generation="returnToGeneration" @close="closeUpdates" @changed="updatesChanged" @open-file="openWorkspaceFile" @busy="handleUpdatesBusy" @error="(cause, context) => errorText = reportError(cause, 'KNOWLEDGE_UPDATES_FAILED', context)" />
-        <KnowledgeOverview v-else-if="overviewOpen" :snapshot="snapshot" :runs="taskList" :changes="pendingChangeNodes" :loading="loading || Boolean(snapshot && !snapshotStatesReady && !snapshotStatesError)" :state-error="snapshotStatesError" :run-error="resultsLoadError" :can-write="canWrite" :busy="busy || updatesBusy || buildStarting || binding || conversationLoading || taskList.some(run => run.active)" @improve="openQuickGenerate" @discuss="openSpecificationConversation" @updates="openUpdates(null)" @select="selectTreeNode" @retry="retryOverview" @policy="policyOpen = true" />
+        <KnowledgeOverview v-else-if="overviewOpen" :snapshot="snapshot" :runs="taskList" :changes="pendingChangeNodes" :loading="loading || Boolean(snapshot && !snapshotStatesReady && !snapshotStatesError)" :state-error="snapshotStatesError" :run-error="resultsLoadError" :can-write="canWrite" :busy="busy || updatesBusy || buildStarting || binding || conversationLoading || taskList.some(run => run.active)" @improve="openQuickGenerate" @discuss="openSpecificationConversation" @updates="openUpdates(null)" @import="openImport()" @select="selectTreeNode" @retry="retryOverview" @policy="policyOpen = true" />
         <!-- 尚未确定正式正文或候选预览时保持加载，避免先渲染普通正文页。 -->
         <div v-else-if="documentReadError" class="empty" role="alert"><h3>文档读取失败</h3><p>{{ documentReadError.message }}</p><a-button :disabled="busy || updatesBusy" @click="retryReadDocument">重新读取文档</a-button></div>
         <div v-else-if="readingPending" class="node-loading" role="status" aria-live="polite" aria-busy="true"><a-spin aria-hidden="true" /><span>加载中</span></div>
@@ -2653,7 +3123,7 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
               <span class="revision-review-status">{{ previewReviewStatus }}</span>
               <a-button v-if="previewIsDraft" size="small" :disabled="!canWrite || busy || revisionLoading || reportsLoading" @click="adopt(previewRevisionId!)">采用此版本</a-button>
             </div>
-            <div v-if="viewTab === 'node' && node.contentMode === 'directory'" class="empty node-empty"><h3>此目录暂无内容</h3><p>从项目代码和文档中整理此目录的规格与知识。</p><a-button :disabled="!canWrite || busy || !snapshotStatesReady" @click="startBuild([node.id])">生成此目录知识</a-button></div>
+            <div v-if="viewTab === 'node' && node.contentMode === 'directory'" class="empty node-empty"><h3>{{ isProductNode(node) ? '还没有项目知识库资料' : '此目录暂无内容' }}</h3><p>{{ isLegacyArchitecture(node) ? '架构说明已并入项目知识库，仅支持阅读、检索和手工编辑。' : isProductNode(node) ? '导入本地文档或选择项目内已有文件，保留原文并支持检索引用。' : node.id === RULES_ROOT_ID ? '使用右上角「更新项目规格」整理本目录的规格。' : '从项目代码和文档中整理此目录的规格与知识。' }}</p><a-button v-if="isProductNode(node)" type="primary" :disabled="!canWrite || busy || !snapshotStatesReady" @click="openImportForNode(node)">导入文档</a-button><a-button v-else-if="!isLegacyArchitecture(node) && node.id !== RULES_ROOT_ID" :disabled="!canWrite || busy || !snapshotStatesReady" @click="startBuild([node.id])">生成此目录知识</a-button></div>
             <div v-else-if="viewTab === 'node' && (documentText || detail?.reference)" class="document" :class="{ 'document-editing': editing }">
               <div v-if="node.contentMode === 'reference'" class="reference-status"><strong>实时引用 · {{ detail?.reference?.state === 'changed' ? '原文已变化' : '原文未变化' }}</strong><a-button type="link" size="small" @click="openWorkspaceFile(node.reference!.path)">打开原文</a-button><code>{{ node.reference?.path }}</code><span>读取时间：{{ referenceReadAt }}</span><a-button size="small" :loading="nodeLoading" @click="readNode(node.id)">重新读取原文</a-button></div>
               <div v-if="searchLocation && !editing" ref="searchLocationElement">
@@ -2666,22 +3136,40 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
             </div>
             <div v-else-if="viewTab === 'node' && !nodeLoading && !revisionLoading" class="empty node-empty">
               <span class="empty-symbol" aria-hidden="true">▤</span>
-              <h3>{{ currentUpdatesCount ? '已有待确认变更' : node.contentMode === 'reference' ? '实时原文不可用' : '这份知识还没有内容' }}</h3>
-              <p v-if="!currentUpdatesCount">{{ node.contentMode === 'reference' ? '原文读取失败，请检查错误信息后重试。' : '生成前会先判断内容价值，已有资料足够时直接引用。' }}</p>
-              <div class="quick-actions"><a-button v-if="currentUpdatesCount" @click="setWorkspaceView('diff')">查看变更</a-button><a-button v-else-if="node.contentMode === 'reference'" @click="readNode(node.id)">重新读取</a-button><a-button v-else :disabled="!canWrite || !snapshotStatesReady" @click="startBuild([node.id])">生成这份知识</a-button></div>
+              <h3>{{ currentUpdatesCount ? '已有待确认变更' : node.contentMode === 'reference' ? '实时原文不可用' : isProductNode(node) ? '这份资料还没有内容' : '这份知识还没有内容' }}</h3>
+              <p v-if="!currentUpdatesCount">{{ node.contentMode === 'reference' ? '原文读取失败，请检查错误信息后重试。' : isProductNode(node) ? '请导入或上传资料后查看内容。' : '生成前会先判断内容价值，已有资料足够时直接引用。' }}</p>
+              <div class="quick-actions"><a-button v-if="currentUpdatesCount" @click="setWorkspaceView('diff')">查看变更</a-button><a-button v-else-if="node.contentMode === 'reference'" @click="readNode(node.id)">重新读取</a-button><a-button v-else-if="!isLegacyArchitecture(node) && !isProductNode(node)" :disabled="!canWrite || !snapshotStatesReady" @click="startBuild([node.id])">生成这份知识</a-button></div>
             </div>
             <template v-else-if="viewTab === 'review' && reportsReadError">
               <a-alert type="error" show-icon :message="reportsReadError" />
               <a-button size="small" @click="readReports(node.id)">重新读取报告</a-button>
             </template>
-            <KnowledgeReviewReport v-else-if="viewTab === 'review'" :reports="previewReports" :loading="reportsLoading" :busy="busy || threadRunning || executionThreadRunning || Boolean(activeRun?.active || readingReviewActivity)" :restart-busy="busy || threadRunning || executionThreadRunning || Boolean(readingReviewActivity) || reportsLoading" :can-write="canWrite && Boolean(previewDocument)" :can-repair="ancestors(node)[0]?.category !== 'product'" :pending="Boolean(previewReviewItem && knowledgeItemNeedsReview(previewReviewItem) && previewReviewItem.review?.status === 'pending')" :failure="previewReviewItem?.reviewConfig?.enabled === false ? null : previewReviewItem?.review?.error?.message" :generation-thread-id="previewReviewItem?.executionThreadId ?? null" :generation-title="node.title"
+            <KnowledgeReviewReport v-else-if="viewTab === 'review'" :reports="previewReports" :loading="reportsLoading" :busy="busy || threadRunning || executionThreadRunning || Boolean(activeRun?.active || readingReviewActivity)" :restart-busy="busy || threadRunning || executionThreadRunning || Boolean(readingReviewActivity) || reportsLoading" :can-write="canWrite && Boolean(previewDocument) && !isLegacyArchitecture(node)" :can-repair="ancestors(node)[0]?.category !== 'product' && !isLegacyArchitecture(node)" :pending="Boolean(previewReviewItem && knowledgeItemNeedsReview(previewReviewItem) && previewReviewItem.review?.status === 'pending')" :failure="previewReviewItem?.reviewConfig?.enabled === false ? null : previewReviewItem?.review?.error?.message" :generation-thread-id="previewReviewItem?.executionThreadId ?? null" :generation-title="node.title"
               :resume-label="resumableReadingReview ? resumableReadingReview.item.review?.status === 'failed' ? '重试复检' : '继续复检' : undefined"
               @resume="resumableReadingReview && resumeCandidateReview({ nodeId: node.id, runId: resumableReadingReview.run.id, revisionId: previewRevisionId })"
               @review="openReview([node.id], false)" @repair="repairReport" @repair-issue="repairIssue" @return-to-generation="returnToGeneration" />
             <div v-else class="sources">
               <div v-for="(source, index) in previewDocument?.sources" :key="index" class="source">
-                <code>{{ source.path ?? '项目要求' }}</code><p>{{ source.relation }}</p>
-                <small v-if="source.startLine">第 {{ source.startLine }}{{ source.endLine ? `–${source.endLine}` : '' }} 行</small>
+                <div class="source-heading">
+                  <span class="source-type">{{ sourceTypeLabel(source) }}</span>
+                  <code v-if="source.path" :title="source.path">{{ source.path }}</code>
+                  <strong v-else>{{ source.requirement || '项目要求' }}</strong>
+                </div>
+                <p v-if="!(source.kind === 'document' && isBinaryDocumentSource(source))">{{ source.relation }}</p>
+                <dl class="source-meta">
+                  <div v-if="source.kind === 'requirement' && source.requirement"><dt>要求内容</dt><dd>{{ source.requirement }}</dd></div>
+                  <div v-if="source.symbol"><dt>符号</dt><dd>{{ source.symbol }}</dd></div>
+                  <div v-if="source.startLine"><dt>引用位置</dt><dd>第 {{ source.startLine }}{{ source.endLine ? `–${source.endLine}` : '' }} 行</dd></div>
+                  <div v-if="source.kind === 'document' && isBinaryDocumentSource(source) && previewDocument">
+                    <dt>{{ previewDocument.revision.origin === 'import' ? '转换时间' : '保存时间' }}</dt><dd>{{ previewRevisionTime }}</dd>
+                  </div>
+                  <div v-if="source.kind === 'document' && isBinaryDocumentSource(source) && previewDocument">
+                    <dt>提取文本</dt><dd>{{ previewTextStats.chars }} 字 · {{ previewTextStats.lines }} 行</dd>
+                  </div>
+                  <div v-if="sourceFreshnessLabel(source.path)"><dt>原文状态</dt><dd>{{ sourceFreshnessLabel(source.path) }}</dd></div>
+                  <div v-if="source.contentHash"><dt>内容指纹</dt><dd :title="source.contentHash"><code>{{ sourceShortHash(source.contentHash) }}</code></dd></div>
+                </dl>
+                <a-button v-if="isBinaryDocumentSource(source)" size="small" :loading="busy" :disabled="!canWrite" @click="reextractImportedDocument(source)">重新提取原文</a-button>
               </div>
               <div v-if="!previewDocument?.sources.length" class="empty">文档生成后会在这里列出代码和文档来源。</div>
             </div>
@@ -2691,15 +3179,15 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
         <div v-else class="empty page-empty">
           <span class="empty-symbol" aria-hidden="true">✦</span>
           <h2>{{ selectedNode ? '此目录暂无内容' : '建立规格知识库' }}</h2>
-          <p>点击“一键生成规格”整理规格及支撑文档。确认采用后，研发会话可按任务范围读取正式规格。</p>
+          <p>点击“更新项目规格”整理规格及支撑文档。确认采用后，研发会话可按任务范围读取正式规格。</p>
         </div>
           </section>
         </div>
         </div>
       </main>
 
-      <button v-if="!assistantOpen" class="collapsed-rail assistant-rail" type="button" aria-label="展开会话面板" @click="assistantOpen = true">‹ 会话面板</button>
-      <div ref="assistantContainer" class="assistant-container" :class="{ open: assistantOpen }">
+      <button v-if="!libraryNoAssistant && !assistantOpen" class="collapsed-rail assistant-rail" type="button" aria-label="展开会话面板" @click="assistantOpen = true">‹ 会话面板</button>
+      <div v-if="!libraryNoAssistant" ref="assistantContainer" class="assistant-container" :class="{ open: assistantOpen }">
         <DesktopPanelResizeHandle
           v-if="assistantOpen && !narrowScreen"
           side="left"
@@ -2723,7 +3211,7 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
                   <div class="session-popover-title"><strong>规格会话</strong><span>{{ boundScopeTitle }}</span></div>
                   <a-select v-if="conversations.length" :value="assistantThreadId ?? undefined" :options="conversationOptions" placeholder="选择规格会话" aria-label="选择规格会话" class="conversation-picker" :disabled="binding || threadRunning || Boolean(activeRun?.active)" @change="selectConversation(String($event))"><template #option="option"><div class="conversation-option"><strong>{{ option.label }}</strong><small>{{ option.description }}</small></div></template></a-select>
                   <p v-if="buildPrefs?.model">新建会话模型：{{ buildPrefs.model }}</p>
-                  <div class="session-popover-actions"><a-button size="small" :disabled="modelSettingsBlocked" @click="createConversation(null)">新建规格会话</a-button><a-button size="small" :disabled="quickGenerateDisabled" @click="sessionMenuOpen = false; openQuickGenerate()">一键生成规格</a-button></div>
+                  <div class="session-popover-actions"><a-button size="small" :disabled="modelSettingsBlocked" @click="createConversation(null)">新建规格会话</a-button><a-button size="small" :disabled="quickGenerateDisabled" @click="sessionMenuOpen = false; openQuickGenerate()">更新项目规格</a-button></div>
                   <p>会话用于讨论规格与维护文档，正式内容需确认采用并保存在规格知识库。</p>
                 </div>
               </template>
@@ -2760,12 +3248,10 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
           </div>
           <div v-else class="conversation-start">
             <div class="conversation-welcome">
-              <div class="conversation-intro"><span aria-hidden="true">✦</span><h3>和 AI 一起明确规格</h3><p>确认约束，整理架构与产品文档。<br>采用后研发会话会自动使用。</p></div>
+              <div class="conversation-intro"><span aria-hidden="true">✦</span><h3>和 AI 一起明确规格</h3><p>确认约束，整理项目规格与项目知识库。<br>采用后研发会话会按需读取规格。</p></div>
               <div v-if="canWrite" class="conversation-start-form">
-                <p class="scope-description">围绕项目规格与支撑文档交流，目录与多选只限定本次任务。</p>
                 <p v-if="buildPrefs?.model">新建会话模型：{{ buildPrefs.model }}</p>
-                <div class="conversation-connect"><a-button type="primary" :disabled="quickGenerateDisabled" @click="openQuickGenerate">一键生成规格</a-button></div>
-                <p class="scope-description">纯讨论请从规格概览的「通过对话补充」进入。</p>
+                <div class="conversation-connect"><a-button type="primary" :disabled="quickGenerateDisabled" @click="openSpecificationConversation">开始规格对话</a-button></div>
                 <p v-if="buildPrefsError" role="alert">{{ buildPrefsError }}</p>
                 <div v-if="recentConversation" class="recent-conversation"><span :title="conversationDescription(recentConversation)">{{ recentConversation.title }}</span><a-button type="text" size="small" :disabled="binding || loading" @click="createConversation(startNodeId)">新建独立会话</a-button></div>
                 <div v-if="conversations.length" class="conversation-history"><div class="history-heading"><span class="start-label">历史会话</span></div><a-select :options="conversationOptions" placeholder="选择规格会话" aria-label="选择历史规格会话" class="conversation-picker" :disabled="binding" @change="connectConversation(String($event))"><template #option="option"><div class="conversation-option"><strong>{{ option.label }}</strong><small>{{ option.description }}</small></div></template></a-select></div>
@@ -2779,11 +3265,11 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
     </div>
 
     <KnowledgeUpdateSettings v-model:open="updateSettingsOpen" :workspace-id="workspaceId" :context="ctx()" :snapshot="snapshot" :selected-node-ids="checkedIds" :initial-engine="knowledgeModelPrefs.engine" :initial-model="knowledgeModelPrefs.model" :initial-effort="knowledgeModelPrefs.effort" @view-run="openUpdateResult" />
-    <a-modal v-model:open="quickGenerateOpen" title="一键生成规格" :width="480" :footer="null" :closable="!quickSubmitting" :mask-closable="!quickSubmitting" :keyboard="!quickSubmitting">
+    <a-modal v-model:open="quickGenerateOpen" title="更新项目规格" :width="480" :footer="null" :closable="!quickSubmitting" :mask-closable="!quickSubmitting" :keyboard="!quickSubmitting">
       <div class="quick-generate">
-        <p class="batch-explanation">本次范围：{{ quickScopeLabel }}。生成后自动复检；发现阻断问题时修订一次并再检，通过后由你确认采用。</p>
+        <p class="batch-explanation">本次范围：{{ quickScopeLabel }}。自动整理精简规格并检查；完成后由你确认应用，有异常的会单独列出。</p>
         <div class="batch-model-fields">
-          <label><span>模型</span><select v-model="quickModelKey" aria-label="一键生成模型" :disabled="quickModelLoading || quickSubmitting">
+          <label><span>模型</span><select v-model="quickModelKey" aria-label="更新项目规格模型" :disabled="quickModelLoading || quickSubmitting">
             <option value="">请选择模型</option>
             <optgroup v-for="group in quickModelGroups" :key="group.engine" :label="group.label">
               <option v-for="model in group.models" :key="model.value" :value="model.value">{{ model.label }}</option>
@@ -2853,13 +3339,17 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
     </a-modal>
     <KnowledgeManagementPolicy v-model:open="policyOpen" />
     <a-modal :open="Boolean(pendingEditDecision)" title="这份文档还有未保存修改" :footer="null" @cancel="pendingEditDecision?.('stay')"><p>保存后继续、放弃修改，或留在当前文档继续编辑。</p><div class="quick-actions"><a-button @click="pendingEditDecision?.('stay')">继续编辑</a-button><a-button danger @click="pendingEditDecision?.('discard')">放弃修改</a-button><a-button type="primary" @click="pendingEditDecision?.('save')">保存并继续</a-button></div></a-modal>
-    <a-modal v-model:open="importOpen" title="选择项目文档导入" wrap-class-name="knowledge-import-modal" :closable="!busy" :mask-closable="!busy" :keyboard="!busy" width="min(880px, calc(100vw - 32px))" :style="{ top: '56px' }" :body-style="{ paddingTop: '12px' }">
+    <a-modal v-model:open="importOpen" title="选择项目文档导入" wrap-class-name="knowledge-import-modal" :closable="!busy && !uploadConfirmPending" :mask-closable="!busy && !uploadConfirmPending" :keyboard="!busy && !uploadConfirmPending" width="min(880px, calc(100vw - 32px))" :style="{ top: '56px' }" :body-style="{ paddingTop: '12px' }">
       <p class="batch-explanation">选择来源与分类后导入，保留原文并按章节检索；不会自动改写原始资料。</p>
       <div class="import-layout">
         <aside class="import-settings" aria-label="导入归类设置">
-          <div>
+          <div v-if="!importCategoryLocked">
             <h3>归入分类</h3>
-            <a-radio-group v-model:value="importCategory" class="import-categories" :disabled="busy" aria-label="导入知识分类"><a-radio v-for="category in KNOWLEDGE_CATEGORIES" :key="category.category" :value="category.category">{{ category.title }}</a-radio></a-radio-group>
+            <a-radio-group v-model:value="importCategory" class="import-categories" :disabled="busy" aria-label="导入知识分类"><a-radio v-for="category in importCategories" :key="category.category" :value="category.category">{{ knowledgeCategoryDisplayTitle(category.category, category.title) }}</a-radio></a-radio-group>
+            <p class="import-hint">{{ importCategoryHint }}</p>
+          </div>
+          <div v-else>
+            <h3>归入分类</h3>
             <p class="import-hint">{{ importCategoryHint }}</p>
           </div>
           <a-collapse v-if="importCategory === 'specifications'" class="import-scope" ghost expand-icon-position="end"><a-collapse-panel key="scope" :header="`适用范围：${importAppliesTo.trim() ? '指定路径' : '整个项目'}`">
@@ -2868,25 +3358,29 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
             <p class="import-hint">包含多个专题的综合规则文件，建议通过完善规格提取到对应规格文档。</p>
           </a-collapse-panel></a-collapse>
           <div class="import-destination"><span>导入位置</span><strong>{{ importDestination.title }}</strong></div>
-          <p class="import-description">导入后直接引用原文，按章节检索；原文更新时读取最新内容。</p>
+          <p class="import-description">勾选目录时按当前来源目录保留层级并自动复用同名目录；直接勾选的文件放在导入位置。文本文档引用原文，Word、Excel、PPT、PDF 导入时提取文字快照。</p>
         </aside>
         <section class="import-browser" aria-label="选择来源文档">
-          <div class="import-browser-heading"><h3>选择文档</h3><a-upload :show-upload-list="false" :before-upload="uploadKnowledgeDocument" accept=".md,.mdx,.txt,.rst,.adoc" :disabled="busy || importLoading || Boolean(importError)"><a-button :loading="busy" :disabled="importLoading || Boolean(importError)" :title="`上传到：${importDirectory || '项目根目录'}`"><template #icon><UploadOutlined aria-hidden="true" /></template>上传本地文档</a-button></a-upload></div>
-          <p class="import-hint">引用原文，支持 Markdown、TXT、RST、AsciiDoc。</p>
+          <div class="import-browser-heading"><h3>选择文档</h3><a-upload :show-upload-list="false" :before-upload="beforeUploadKnowledgeDocument" accept=".md,.mdx,.txt,.rst,.adoc,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.pdf" :disabled="busy || uploadConfirmPending || importLoading || Boolean(importError)"><a-button :loading="busy" :disabled="uploadConfirmPending || importLoading || Boolean(importError)" :title="`上传到：${importDirectory || '项目根目录'}`"><template #icon><UploadOutlined aria-hidden="true" /></template>上传本地文档</a-button></a-upload></div>
+          <p class="import-hint">引用原文支持 Markdown、TXT、RST、AsciiDoc；Word、Excel、PPT、PDF 导入时提取文字快照。</p>
           <div class="import-path"><a-input v-model:value="importDirectoryInput" :disabled="busy || importLoading" aria-label="导入来源目录" placeholder="项目相对目录，留空浏览项目根目录" @press-enter="openImport()" /><a-button :loading="importLoading" :disabled="busy" @click="openImport()">读取目录</a-button></div>
           <div class="import-nav"><a-button size="small" :disabled="busy || importLoading || !importDirectory" @click="openImport(parentImportDirectory())">上级目录</a-button><a-button v-if="importDirectory" size="small" :disabled="busy || importLoading" @click="openImport('')">返回项目根目录</a-button><code :title="importDirectory || '项目根目录'">{{ importDirectory ? `${importDirectory}/` : '项目根目录' }}</code></div>
           <div class="import-scroll" :aria-busy="importLoading">
             <a-alert v-if="importError" type="error" show-icon :message="importError" />
             <a-alert v-if="importSubmitError" type="error" show-icon :message="importSubmitError" />
-            <button v-for="directory in importDirectories" :key="directory" type="button" class="import-folder" :disabled="busy || importLoading" @click="openImport(directory)"><FolderOutlined aria-hidden="true" /><span>{{ directory.split('/').at(-1) }}/</span><RightOutlined aria-hidden="true" /></button>
-            <div v-for="item in importItems" :key="item.path" class="import-row" :class="{ 'is-selected': selectedImportPaths.includes(item.path) }"><a-checkbox :checked="selectedImportPaths.includes(item.path)" :disabled="busy || importLoading" @change="toggleImport(item.path, $event)"><span class="import-file"><FileTextOutlined aria-hidden="true" /><span><strong>{{ item.title }}</strong><small>{{ item.path }}</small></span></span></a-checkbox></div>
+            <div v-if="importProgress" class="import-loading" role="status"><a-spin /><span>{{ importProgress }}</span></div>
+            <div v-for="directory in importDirectories" :key="directory" class="import-folder-row">
+              <a-checkbox class="import-folder-check" :checked="selectedImportDirectoryPaths.includes(directory)" :disabled="busy || importLoading" :aria-label="`选择目录 ${directory}`" @change="toggleImportDirectory(directory, $event)" />
+              <button type="button" class="import-folder" :disabled="busy || importLoading" @click="openImport(directory)"><FolderOutlined aria-hidden="true" /><span>{{ directory.split('/').at(-1) }}/</span><RightOutlined aria-hidden="true" /></button>
+            </div>
+            <div v-for="item in importItems" :key="item.path" class="import-row" :class="{ 'is-selected': selectedImportPaths.includes(item.path) }"><a-checkbox :checked="selectedImportPaths.includes(item.path)" :disabled="busy || importLoading" @change="toggleImport(item, $event)"><span class="import-file"><FileTextOutlined aria-hidden="true" /><span><strong>{{ item.title }}</strong><small>{{ item.path }}<template v-if="item.kind === 'document'"> · 导入时提取文字</template></small></span></span></a-checkbox></div>
             <div v-if="importLoading" class="import-loading" role="status"><a-spin /><span>正在读取目录…</span></div>
             <a-button v-if="importNextOffset !== null" class="import-more" block :loading="importLoading" :disabled="busy" @click="loadMoreImports">加载更多文档和目录</a-button>
             <a-empty v-if="!importLoading && !importError && !importItems.length && !importDirectories.length && importNextOffset === null" description="当前目录没有可导入的文档" />
           </div>
         </section>
       </div>
-      <template #footer><div class="import-footer"><span>已选 <strong>{{ selectedImportPaths.length }}</strong> 个文档</span><div><a-button :disabled="busy" @click="importOpen = false">取消</a-button><a-button type="primary" :disabled="!selectedImportPaths.length || importLoading || Boolean(importError)" :loading="busy" @click="importSelected">导入选中的 {{ selectedImportPaths.length }} 个文档</a-button></div></div></template>
+      <template #footer><div class="import-footer"><span v-if="selectedImportDirectories.length">已选 <strong>{{ selectedImportPaths.length }}</strong> 个文档、<strong>{{ selectedImportDirectories.length }}</strong> 个目录（导入时逐个处理）</span><span v-else>已选 <strong>{{ selectedImportPaths.length }}</strong> 个文档</span><div><a-button :disabled="busy || uploadConfirmPending" @click="importOpen = false">取消</a-button><a-button type="primary" :disabled="(!selectedImportPaths.length && !selectedImportDirectories.length) || importLoading || Boolean(importError)" :loading="busy" @click="importSelected">{{ selectedImportDirectories.length ? `导入选中的 ${selectedImportPaths.length + selectedImportDirectories.length} 项` : `导入选中的 ${selectedImportPaths.length} 个文档` }}</a-button></div></div></template>
     </a-modal>
   </div>
 </template>
@@ -2917,10 +3411,11 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
 .page-error-diagnostics { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--app-muted); font-size: 11px; }
 .layout { --tree-width: clamp(220px, 17vw, 260px); --assistant-width: clamp(288px, 24.8vw, 384px); flex: 1; min-height: 0; min-width: 0; display: grid; grid-template-columns: var(--tree-width) minmax(0, 1fr) var(--assistant-width); overflow: hidden; }
 .layout.assistant-collapsed { --assistant-width: 40px; }
+.layout.layout--no-assistant { grid-template-columns: var(--tree-width) minmax(0, 1fr); }
 .layout--resizing { cursor: col-resize; user-select: none; }
 .assistant-container { position: relative; display: flex; min-width: 0; min-height: 0; }
 .tree, .assistant, .main { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
-.tree { background: var(--app-bg); border-right: 1px solid var(--app-divider); }
+.tree { position: relative; overflow: visible; background: var(--app-bg); border-right: 1px solid var(--app-divider); }
 .assistant { flex: 1; border-left: 1px solid var(--app-divider); background: var(--app-bg); }
 .assistant-collapsed > .assistant-container { display: none; }
 .tree-head { flex: 0 0 auto; padding: 12px 12px 10px; }
@@ -2956,6 +3451,7 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
 .task-summary, .updates-summary { display: flex; flex: 0 0 auto; align-items: center; flex-wrap: wrap; gap: 6px 10px; padding: 6px 12px; border-bottom: 1px solid var(--app-divider); font-size: 12px; }
 .task-summary > div { display: flex; flex: 1; flex-wrap: wrap; gap: 8px; }.task-summary span { color: var(--app-muted); }
 .updates-summary > span { flex: 1; }.updates-summary { background: color-mix(in srgb, var(--app-warning) 5%, var(--app-bg)); }
+.updates-summary.result-ready { background: color-mix(in srgb, var(--app-accent) 8%, var(--app-bg)); color: var(--app-text); }
 .reading-layout { flex: 1 1 0; display: grid; grid-template-columns: minmax(0, 1fr); min-height: 0; min-width: 0; overflow: hidden; }
 .reading-document { display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; }
 .node-loading { display: flex; flex: 1 1 0; min-height: 0; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: var(--app-muted); font-size: 12px; }
@@ -2988,8 +3484,15 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
 .empty-steps { display: flex; flex-wrap: wrap; justify-content: center; gap: 16px; margin-top: 24px; font-size: 11px; }
 .quick-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
 .source { border-bottom: 1px solid var(--app-divider); padding: 14px 0; overflow-wrap: anywhere; }
+.source-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.source-type { flex: 0 0 auto; padding: 1px 6px; border: 1px solid var(--app-border); border-radius: 4px; color: var(--app-muted); font-size: 11px; line-height: 1.5; }
 .source code { font-size: 12px; }
 .source p, .source small { color: var(--app-muted); font-size: 12px; margin: 5px 0 0; }
+.source-meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 6px 16px; margin: 8px 0 0; }
+.source-meta > div { display: flex; align-items: baseline; gap: 6px; min-width: 0; font-size: 12px; }
+.source-meta dt { flex: 0 0 auto; color: var(--app-muted); font-size: 11px; }
+.source-meta dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.source > .ant-btn { margin-top: 10px; }
 .assistant-head { flex: 0 0 auto; padding: 6px 12px; border-bottom: 1px solid var(--app-divider); min-width: 0; }
 .assistant-title { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
 .assistant-title h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -3081,6 +3584,9 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
 .import-nav code { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .import-scroll { flex: 1 1 0; min-height: 0; overflow: auto; border: 1px solid var(--app-divider); border-radius: 8px; }
 .import-scroll > .ant-alert { margin: 10px; }.import-scroll > .ant-empty { margin: 40px 12px; }
+.import-folder-row { display: flex; align-items: center; border-bottom: 1px solid var(--app-divider); }
+.import-folder-check { flex: 0 0 auto; padding-left: 12px; }
+.import-folder-row .import-folder { flex: 1; min-width: 0; border-bottom: 0; }
 .import-folder { display: flex; align-items: center; gap: 10px; width: 100%; padding: 12px; border: 0; border-bottom: 1px solid var(--app-divider); background: none; color: var(--app-text); text-align: left; cursor: pointer; }
 .import-folder > span:not(.anticon) { flex: 1; min-width: 0; overflow-wrap: anywhere; }.import-folder > .anticon:first-child { color: var(--app-muted); }.import-folder > .anticon:last-child { color: var(--app-muted); font-size: 10px; }
 .import-folder:hover, .import-row:hover { background: var(--app-sidebar-hover-bg); }.import-folder:disabled { cursor: default; opacity: .5; }
@@ -3108,7 +3614,7 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
   .main-nav, .content { padding-inline: 16px; }
 }
 @media (max-width: 1100px) {
-  .layout { grid-template-columns: minmax(0, 1fr); position: relative; }
+  .layout, .layout.layout--no-assistant { grid-template-columns: minmax(0, 1fr); position: relative; }
   .tree, .assistant-container { display: none; position: absolute; top: 0; bottom: 0; z-index: 5; width: min(440px, 100%); box-shadow: var(--app-shadow); }
   .tree { left: 0; }
   .assistant-container { right: 0; }

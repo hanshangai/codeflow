@@ -7,7 +7,7 @@ import type { HostToolExecutionResult } from "../engines/threadSession.js";
 import { KnowledgeAssetError, knowledgeFailure, knowledgeHash, knowledgeId, knowledgeRecord, knowledgeText } from "./knowledgeAssetFiles.js";
 import { KnowledgeAssetStore, KnowledgeSpecificationLimitError, knowledgeCategoryNodes, parseKnowledgeAssetTree } from "./knowledgeAssetStore.js";
 import { createKnowledgeSpecificationLimitReporter } from "./knowledgeChangeTools.js";
-import { buildKnowledgeAssetGenerationTools, buildKnowledgeAssetReadTools, executeKnowledgeAssetReadTool, knowledgeAssetReadCacheKey, knowledgeTool, KNOWLEDGE_SPECIFICATION_POLICY } from "./knowledgeAssetTools.js";
+import { assertKnowledgeGeneratedDocumentBudget, buildKnowledgeAssetGenerationTools, buildKnowledgeAssetReadTools, executeKnowledgeAssetReadTool, knowledgeAssetReadCacheKey, knowledgeTool, KNOWLEDGE_SPECIFICATION_POLICY } from "./knowledgeAssetTools.js";
 
 export type KnowledgeConversationActor = Pick<KnowledgeAssetActorContext, "userId" | "permissionScope">;
 export function readKnowledgeConversationActor(value: unknown): KnowledgeConversationActor | null {
@@ -110,6 +110,13 @@ export function endKnowledgeConversation(input: ConversationInput & { threadId: 
   // 即刻撤销工具权限；运行中的引擎由调用边界停止，历史与固定范围一直保留。
   input.db.db.prepare("UPDATE knowledge_conversations SET active = 0, activation_version = activation_version + 1 WHERE thread_id = ?").run(input.threadId);
   return summary(thread, record(input.db, input.threadId)!);
+}
+/** 知识节点彻底删除后解除当前工作区会话的旧节点绑定，保留历史但避免连接时引用已删除节点。 */
+export function detachKnowledgeConversationsFromNode(input: Pick<ConversationInput, "db" | "workspaceId"> & { nodeId: string }): number {
+  const result = input.db.db.prepare(`UPDATE knowledge_conversations
+    SET node_id = NULL, active = 0, activation_version = activation_version + 1
+    WHERE node_id = ? AND thread_id IN (SELECT id FROM threads WHERE workspace_id = ?)`).run(input.nodeId, input.workspaceId);
+  return Number(result.changes ?? 0);
 }
 export function requireKnowledgeConversationOwner(input: ConversationInput & { threadId: string }): KnowledgeConversationSummary & { activationVersion: number } {
   const { thread, conversation } = requireConversation(input);
@@ -295,7 +302,7 @@ export function createKnowledgeConversationTurn(input: TurnInput) {
     instructions: [
       isExecution ? (execution?.kind === "review" ? "这是当前资产的独立复检会话。可以继续询问复检依据和问题；需要修改正文时请回到对应的资产工作会话。" : "这是当前资产的独立资产工作会话。可以继续补充要求，AI 读取证据后通过知识工具提交修订版本。") : "当前会话正在协作维护项目知识。正常回答、澄清和连续调整都在本会话进行；用户只在讨论时不要强行提交。",
       `当前知识范围：${binding.nodeId ?? "项目根"}。先用 knowledge.tree.read 返回的 nodeStates.hasCurrent/hasDraft 判断资产状态；只有需要正文、来源或 currentHash 时才调用 node.read，再用 source.list/source.read 按需核对项目事实，不将整库塞入上下文。`,
-      "一级目录固定为规格约束、系统架构、产品文档，二级专题按需要创建。系统架构仅沉淀跨文件理解且容易误改的机制和有依据的决策，产品文档引用有效原文并检索，不重复改写。目录调整先用knowledge.plan.read读取最近计划，再用knowledge.plan.submit提交，已有节点保持ID。旧库未归类时先提出三类目录计划并等待采用。",
+      "界面一级目录为项目规则和项目资料：规格约束属于项目规则；原系统架构内容已并入项目资料并取消自动生成、复检和自动更新，仅保留阅读、检索和手工编辑；产品资料引用有效原文并检索，不重复改写。目录调整先用knowledge.plan.read读取最近计划，再用knowledge.plan.submit提交，已有节点保持ID。旧库未归类时先提出分类目录计划并等待采用。",
       KNOWLEDGE_SPECIFICATION_POLICY,
       boundNodeShape,
       "围绕专题问题归纳有直接证据的事实；完成后删除重复和无依据内容，不引入新事实，不按固定章节补齐全文。",
@@ -357,7 +364,9 @@ export function createKnowledgeConversationTurn(input: TurnInput) {
         const expectedHash = data.expectedHash === undefined && execution?.kind === "generation" && nodeId === binding.nodeId ? boundDocumentHash
           : data.expectedHash === null ? null : knowledgeText(data.expectedHash, 64, true);
         const instructions = [store.effectiveInstructions(nodeId), run.prompt].filter(Boolean).join("\n\n");
-        const revision = store.saveDocument({ nodeId, content: knowledgeText(data.content, 2_000_000, true), sources: data.sources, expectedHash, origin: "ai", instructions, userInstructions: instructions, summary: knowledgeText(data.summary, 4000), runId: deliveryRunId, ...(isExecution || store.category(nodeId) === "specifications" ? { adopt: false } : {}) });
+        const content = knowledgeText(data.content, 2_000_000, true);
+        assertKnowledgeGeneratedDocumentBudget(store.category(nodeId), content);
+        const revision = store.saveDocument({ nodeId, content, sources: data.sources, expectedHash, origin: "ai", instructions, userInstructions: instructions, summary: knowledgeText(data.summary, 4000), runId: deliveryRunId, ...(isExecution || store.category(nodeId) === "specifications" ? { adopt: false } : {}) });
         run.items.push({ id: `item_${crypto.randomUUID()}`, nodeId, title: store.node(nodeId).title, expectedHash, inheritedInstructions: store.effectiveInstructions(nodeId), instructions, status: "completed", revisionId: revision.id, error: null,
           ...(deliveryReview ? { reviewConfig: deliveryReview, ...(deliveryReview.enabled ? { review: { status: "pending", reportId: null, error: null } } : {}) } : {}),
         });

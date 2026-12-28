@@ -4284,7 +4284,7 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
       {{ currentModelProviderIssue }}
     </div>
 
-    <div v-if="imageAttachments.length || textFileAttachments.length" class="composer__attachments">
+    <div v-if="!sending && (imageAttachments.length || textFileAttachments.length)" class="composer__attachments">
       <div v-for="a in imageAttachments" :key="a.id" class="composer__attachment">
         <button type="button" class="composer__attachment-preview" :title="`预览 ${a.name}`" @click="openImagePreview(a.dataUrl)" data-analytics-event="chat_composer_open_image_preview">
           <img :src="a.dataUrl" class="composer__attachment-thumb" :alt="a.name" />

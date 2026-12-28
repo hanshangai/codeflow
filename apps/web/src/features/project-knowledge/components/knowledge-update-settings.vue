@@ -14,7 +14,13 @@ const view = ref<KnowledgeUpdateView | null>(null);
 const loading = ref(false), saving = ref(false), checking = ref(false), errorText = ref("");
 const form = reactive({ enabled: false, frequency: "daily", time: "03:00", weekday: 1, cronExpr: "0 3 * * *", timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, selectedNodeIds: [] as string[], includeDescendants: true, engine: "codex" as "codex" | "claude", model: "", effort: "", concurrency: 5, prompt: "", reviewEffort: "", maxRounds: KNOWLEDGE_MAX_REVIEW_ROUNDS });
 const options = useEngineExecutionOptions({ engine: () => form.engine, model: () => form.model, effort: () => form.effort, workspaceId: () => props.workspaceId });
-const treeData = computed(() => props.snapshot?.tree.nodes.filter(node => !node.archived).map(node => ({ id: node.id, pId: node.parentId, value: node.id, title: node.title })) ?? []);
+/** 旧架构说明不再参与自动维护，不出现在定时更新范围树中。 */
+const treeData = computed(() => {
+  const nodes = props.snapshot?.tree.nodes.filter(node => !node.archived) ?? [];
+  const byId = new Map(nodes.map(node => [node.id, node]));
+  const category = (node: (typeof nodes)[number]) => { let current = node; const seen = new Set<string>(); while (current.parentId && !seen.has(current.id)) { seen.add(current.id); const parent = byId.get(current.parentId); if (!parent) break; current = parent; } return current.category; };
+  return nodes.filter(node => category(node) !== "architecture").map(node => ({ id: node.id, pId: node.parentId && byId.get(node.parentId) && category(byId.get(node.parentId)!) !== "architecture" ? node.parentId : null, value: node.id, title: node.title }));
+});
 const cronExpr = computed(() => {
   if (form.frequency === "custom") return form.cronExpr.trim();
   const [hour, minute] = form.time.split(":").map(Number);

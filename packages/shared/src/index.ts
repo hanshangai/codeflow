@@ -68,3 +68,4 @@ export * from "./utils/builtInRelay.js";
 export * from "./utils/orchestrationAssetCanonical.js";
 export * from "./utils/orchestrationAssetDependencies.js";
 export * from "./utils/orchestrationCodeAttribution.js";
+export * from "./utils/extractedDocumentText.js";

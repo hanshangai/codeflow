@@ -294,3 +294,18 @@ test("审批树索引覆盖分页后的全部待审批资产，目录筛选包�
   assert.deepEqual(changes.list(0, { nodeId: "other", status: "rejected" }).items.map(item => item.id), ["rejected"]);
   assert.throws(() => changes.list(0, { status: "invalid" }), /审批状态无效/);
 });
+
+test("AI修改建议同样遵守规格正文精简预算", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "knowledge-change-budget-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(root, "source.ts"), "export const retries = 3;\n");
+  const store = new KnowledgeAssetStore(root);
+  store.saveTree({ schemaVersion: 3, instructions: "", nodes: [...knowledgeCategoryNodes(), {
+    id: "rule", parentId: "knowledge-specifications", title: "项目约定", orderKey: "0", summary: "", instructions: "", tags: [], sourceScope: [], contentMode: "generated",
+  }] }, null);
+  store.saveDocument({ nodeId: "rule", expectedHash: null, content: "# 规则\n旧规则。", origin: "manual", sources: [{ kind: "requirement", requirement: "人工维护", relation: "人工" }], adopt: true });
+  const changes = new KnowledgeChangeStore(store);
+  const proposal = { nodeId: "rule", expectedHash: store.currentHash("rule"), summary: "补充规则", content: "规".repeat(8001),
+    sources: [{ kind: "code", path: "source.ts", contentHash: store.readSource("source.ts").contentHash, relation: "规则依据" }] };
+  assert.throws(() => changes.submit(proposal, { threadId: "chat", turnId: "budget", origin: "chat" }), /8000 字符以内/u);
+});

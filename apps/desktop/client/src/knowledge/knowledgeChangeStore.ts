@@ -1,6 +1,7 @@
 import { knowledgeChangeRecheckHeading, type KnowledgeAssetSource, type KnowledgeChange, type KnowledgeChangeDetail, type KnowledgeChangeSourceRecheck, type KnowledgeChangeSummary, type KnowledgePendingChangeNode } from "@codeflowai/shared";
 import { KnowledgeAssetStore } from "./knowledgeAssetStore.js";
 import { KnowledgeAssetError, knowledgeFailure, knowledgeHash, knowledgeId, knowledgeJson, knowledgeRecord, knowledgeText } from "./knowledgeAssetFiles.js";
+import { assertKnowledgeGeneratedDocumentBudget } from "./knowledgeAssetTools.js";
 import { redactClientStartupText } from "../startup/clientStartupStatus.js";
 
 type SourceRecheckResult = { content: string; summary: string; sources: unknown };
@@ -186,7 +187,9 @@ export class KnowledgeChangeStore {
         if (current.sourceRecheck?.fingerprint !== fingerprint || current.sourceRecheck.status !== "running") throw new KnowledgeAssetError("KNOWLEDGE_ASSET_SOURCE_CHANGED", "核对期间提案、来源或任务状态已变化，请重新查看变更");
         const sources = this.store.parseSources(result.sources, true);
         if (!sources.length) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "核对结果缺少来源", 400);
-        this.write({ ...this.read(detail.id), content: knowledgeText(result.content, 1_000_000, true), summary: knowledgeText(result.summary, 4000, true), sources, updatedAt: new Date().toISOString() });
+        const content = knowledgeText(result.content, 1_000_000, true);
+        assertKnowledgeGeneratedDocumentBudget(this.store.category(detail.nodeId), content);
+        this.write({ ...this.read(detail.id), content, summary: knowledgeText(result.summary, 4000, true), sources, updatedAt: new Date().toISOString() });
       });
     } catch (error) {
       const failure = knowledgeFailure(error);
@@ -223,11 +226,13 @@ export class KnowledgeChangeStore {
       if (previous && previous.status !== "pending") throw new KnowledgeAssetError("KNOWLEDGE_ASSET_CONFLICT", "本轮提案已审核，请在新的回合中提交");
       const sources = this.store.parseSources(input.sources, true);
       if (!sources.length) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "修改建议必须包含直接来源", 400);
+      const content = knowledgeText(input.content, 1_000_000, true);
+      assertKnowledgeGeneratedDocumentBudget(this.store.category(nodeId), content);
       const now = new Date().toISOString();
       const change: KnowledgeChange = {
         schemaVersion: 1, id, nodeId, title: current.node.title, summary: knowledgeText(input.summary, 4000, true),
         createdAt: previous?.createdAt ?? now, updatedAt: now, status: "pending", origin: context.origin,
-        baseHash: expectedHash, baseContent: current.current?.content ?? "", content: knowledgeText(input.content, 1_000_000, true),
+        baseHash: expectedHash, baseContent: current.current?.content ?? "", content,
         sources, instructions: current.effectiveInstructions, reviewedAt: null, reviewedBy: null, reviewNote: "", revisionId: null,
       };
       this.write(change);

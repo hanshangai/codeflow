@@ -1,6 +1,20 @@
-import type { KnowledgeAssetNode } from "@codeflowai/shared";
+import type { KnowledgeAssetNode, KnowledgeCategory } from "@codeflowai/shared";
 
 export type KnowledgeTreeRow = { node: KnowledgeAssetNode; depth: number; hasChildren: boolean; expanded: boolean };
+
+const CATEGORY_DISPLAY_TITLES: Record<KnowledgeCategory, string> = { specifications: "项目规格", architecture: "项目知识库", product: "项目知识库" };
+const CATEGORY_ROOT_DISPLAY_TITLES: Record<string, string> = {
+  "knowledge-specifications": "项目规格", "knowledge-architecture": "项目知识库", "knowledge-product": "项目知识库",
+};
+
+/** 界面用「项目规格/项目知识库」称呼两类用途，底层分类 ID 与协议保持不变。 */
+export function knowledgeCategoryDisplayTitle(category: KnowledgeCategory | undefined, fallback: string): string {
+  return category ? CATEGORY_DISPLAY_TITLES[category] ?? fallback : fallback;
+}
+/** 固定分类根节点统一显示新名称，其他节点保留原题名。 */
+export function knowledgeDisplayTitle(node: Pick<KnowledgeAssetNode, "id" | "title">): string {
+  return CATEGORY_ROOT_DISPLAY_TITLES[node.id] ?? node.title;
+}
 
 /** 旧节点沿用正文语义；目录与实时引用不进入正文补齐或复检。 */
 export function knowledgeNodeHasBody(node: KnowledgeAssetNode): boolean {

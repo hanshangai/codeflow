@@ -7,7 +7,7 @@ import { redactClientStartupText } from "../startup/clientStartupStatus.js";
 import { KnowledgeAssetError, knowledgeHash, knowledgeId, knowledgeJson, knowledgeLf, knowledgeRecord, knowledgeText } from "./knowledgeAssetFiles.js";
 import { isKnowledgeDefaultDocumentSlot, KnowledgeAssetStore, knowledgeCategoryNodes, knowledgeRepairInstructions, knowledgeScopesEqual, parseKnowledgeAssetTree, withKnowledgeDocumentDefaults } from "./knowledgeAssetStore.js";
 export { knowledgeRepairInstructions } from "./knowledgeAssetStore.js";
-import { buildKnowledgeAssetGenerationTools, executeKnowledgeAssetReadTool, knowledgeAssetReadCacheKey, KNOWLEDGE_ARCHITECTURE_POLICY, KNOWLEDGE_SOURCE_DISCOVERY_RULE, KNOWLEDGE_SPECIFICATION_POLICY } from "./knowledgeAssetTools.js";
+import { assertKnowledgeGeneratedDocumentBudget, buildKnowledgeAssetGenerationTools, executeKnowledgeAssetReadTool, knowledgeAssetReadCacheKey, KNOWLEDGE_ARCHITECTURE_POLICY, KNOWLEDGE_SOURCE_DISCOVERY_RULE, KNOWLEDGE_SPECIFICATION_POLICY } from "./knowledgeAssetTools.js";
 import type { KnowledgeGenerationExecutor } from "./knowledgeGenerationEngine.js";
 import { combineKnowledgeGenerationFailure, describeKnowledgeGenerationFailure, isKnowledgeGenerationLogFailure, isKnowledgeGenerationRateLimitError, knowledgeGenerationDiagnosticFailure, knowledgeGenerationOwn, writeKnowledgeGenerationLog } from "./knowledgeGenerationEngine.js";
 import { KnowledgeReviewStore } from "./knowledgeReviewStore.js";
@@ -259,7 +259,7 @@ export class KnowledgeGenerationService {
       if (this.store.ancestry(id, tree).some(n => n.archived)) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_CONFLICT", "归档节点不能生成");
       for (const node of input.includeDescendants ? this.store.scope(id, tree) : [this.store.node(id, tree)]) ids.add(node.id);
     }
-    const nodes = tree.nodes.filter(n => ids.has(n.id) && n.contentMode !== "directory" && n.contentMode !== "reference" && (input.mode === "review" || this.store.category(n.id, tree) !== "product") && (input.mode === "review" ? this.reviewTarget(n.id) !== null : input.strategy === "all" || this.reviewTarget(n.id) === null));
+    const nodes = tree.nodes.filter(n => ids.has(n.id) && n.contentMode !== "directory" && n.contentMode !== "reference" && this.store.category(n.id, tree) !== "product" && (input.mode === "review" ? this.reviewTarget(n.id) !== null : input.strategy === "all" || this.reviewTarget(n.id) === null));
     if (!nodes.length && input.mode !== "build") throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", input.mode === "review" ? "所选范围没有可复检的文档" : "所选范围没有待生成知识", 400);
     const run: KnowledgeGenerationRun = {
       schemaVersion: 1, id, createdAt: new Date().toISOString(), mode: input.mode, nodeId: null,
@@ -1397,6 +1397,15 @@ export class KnowledgeGenerationService {
     this.store.saveRun(run);
   }
 
+  /** 提交即确认无变化时登记维护回执，避免下一轮检查重复调用模型。 */
+  private recordUnchangedMaintenanceReceipt(run: KnowledgeGenerationRun, item: KnowledgeGenerationItem): void {
+    if (!run.maintenance || !item.maintenanceFingerprint) return;
+    if (run.dismissals?.some(receipt => receipt.nodeId === item.nodeId && receipt.revisionId === null && receipt.fingerprint === item.maintenanceFingerprint)) return;
+    run.dismissals = [...(run.dismissals ?? []), {
+      nodeId: item.nodeId, revisionId: null, baseHash: item.expectedHash ?? null,
+      fingerprint: item.maintenanceFingerprint, userId: "定时更新", createdAt: Date.now(),
+    }];
+  }
   /** 定时维护交付与已采用正文一致时不算变更：登记不采用回执，避免待确认提示和次日重复生成。 */
   private dismissUnchangedMaintenanceItem(run: KnowledgeGenerationRun, item: KnowledgeGenerationItem): void {
     if (!run.maintenance || item.status !== "completed" || !item.revisionId || item.error) return;
@@ -1439,7 +1448,8 @@ export class KnowledgeGenerationService {
             // 未提交通常表示模型在旧执行上下文中形成了“只读不能交付”的错误结论。
             // 下次重试必须建立全新资产线程，不能把这段错误历史继续喂给模型。
             if (item.error.code === "KNOWLEDGE_ASSET_NO_SUBMISSION") item.executionThreadId = null;
-            if (item.review) item.review = { ...item.review, status: "failed", error: item.error };
+            // 修订失败时保留原问题报告及 repairing 状态，避免把有效报告误判为失效而跳过重试生成。
+            if (item.review && item.review.status !== "repairing") item.review = { ...item.review, status: "failed", error: item.error };
             this.log(error, run.id, item.id, "generate_item");
             break;
           }
@@ -1767,9 +1777,23 @@ export class KnowledgeGenerationService {
               if (!item.revisionId && revisionId && knowledgeJson(before) === knowledgeJson(store.node(item.nodeId))
                 && knowledgeLf(content).trim() === knowledgeLf(this.store.readRevision(item.nodeId, revisionId).content).trim()) {
                 unchanged = submitted = true;
+                this.recordUnchangedMaintenanceReceipt(run, item);
                 return { ok: true, output: { accepted: true, nodeId: item.nodeId, revisionId: null, adopted: false, reviewPending: false, unchanged: true } };
               }
             }
+            // 普通更新与维护一致：与现行正文和来源完全相同的结果不制造候选版本。
+            const currentRevisionId = !item.repairRevisionId && !item.repairReportId ? this.store.currentRevisionId(item.nodeId) : null;
+            if (currentRevisionId) {
+              const current = store.readRevision(item.nodeId, currentRevisionId);
+              const currentSourcesValid = this.store.parseSources(sources, true);
+              if (knowledgeLf(content).trim() === knowledgeLf(current.content).trim()
+                && knowledgeHash(knowledgeJson(currentSourcesValid)) === current.revision.sourcesHash) {
+                unchanged = submitted = true;
+                this.recordUnchangedMaintenanceReceipt(run, item);
+                return { ok: true, output: { accepted: true, nodeId: item.nodeId, revisionId: null, adopted: false, reviewPending: false, unchanged: true } };
+              }
+            }
+            assertKnowledgeGeneratedDocumentBudget(store.category(item.nodeId), content);
             const revision = store.saveDocument({ nodeId: item.nodeId, content, sources,
               expectedHash: item.expectedHash, origin: "ai", instructions: item.instructions, userInstructions: store.generationUserInstructions(run, item.nodeId, item.instructions), summary: knowledgeText(input.summary, 4000, true), runId: run.id, adopt: false });
             item.revisionId = revision.id; item.status = "completed"; item.error = null;

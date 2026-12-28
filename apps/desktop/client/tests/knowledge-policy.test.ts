@@ -47,7 +47,7 @@ test("空库直接提供三个目录、八份规格和三份架构文档，读�
   assert.equal(snapshot.knowledgeId, null);
   const result = executeKnowledgeAssetReadTool(store, "knowledge.tree.read", { parentId: null });
   assert.equal(result.ok, true);
-  assert.deepEqual((result.output as { nodes: unknown[] }).nodes, knowledgeCategoryNodes());
+  assert.deepEqual((result.output as { nodes: unknown[] }).nodes, knowledgeCategoryNodes().filter(node => node.category !== "architecture"));
   for (const node of snapshot.tree.nodes) {
     assert.equal(store.detail(node.id).node.id, node.id);
     assert.deepEqual(store.revisions(node.id), []);
@@ -423,32 +423,14 @@ test("产品拒绝 AI 写入和历史草稿采用，批量冲突不得部分切�
   assert.equal(store.detail("moving").current?.content, "人工更新原文");
 });
 
-test("产品复检通过不能采用历史 AI 草稿，统一写入边界同样拒绝", async t => {
+test("项目知识库资料不进入独立复检任务", async t => {
   const { store, db } = fixture(t);
   store.saveTree({ schemaVersion: 3, instructions: "", nodes: [...knowledgeCategoryNodes(), asset("old")] }, null);
   store.saveDocument({ nodeId: "old", content: "人工产品原文", origin: "manual", sources: [], expectedHash: null });
   const hash = store.currentHash("old");
-  const draft = store.saveDocument({ nodeId: "old", content: "历史 AI 草稿", origin: "ai", sources: [], expectedHash: hash, adopt: false });
   store.saveTree({ ...store.readTree().tree, nodes: store.readTree().tree.nodes.map(node => node.id === "old" ? { ...node, parentId: "knowledge-product" } : node) }, store.readTree().hash);
-  const service = new KnowledgeGenerationService(store, "ws", async input => {
-    assert.equal(input.purpose, "review");
-    assert.equal((await input.execute({ toolId: "knowledge.review.read", toolInput: { startLine: 1, count: 500 }, accessMode: "read-only" })).ok, true);
-    const source = await input.execute({ toolId: "knowledge.source.read", toolInput: { path: "src/a.ts" }, accessMode: "read-only" });
-    assert.equal(source.ok, true);
-    const submitted = await input.execute({ toolId: "knowledge.review.submit", toolInput: { outcome: "passed", summary: "已核验", issues: [], sources: [{ kind: "code", path: "src/a.ts", contentHash: (source.output as { contentHash: string }).contentHash, startLine: 1, endLine: 1, relation: "核验依据" }] }, accessMode: "read-only" });
-    assert.equal(submitted.ok, true, JSON.stringify(submitted));
-  }, "review-old-product", () => ({ nodeId: null, activationVersion: 1 }), db);
-  const run = service.begin({ requestId: "review-old-product", mode: "review", ownerThreadId: "owner", selectedNodeIds: ["old"], includeDescendants: false, strategy: "all", prompt: "", treeHash: store.readTree().hash, engine: "codex" });
-  service.start(run.id);
-  const result = await settle(service, run.id);
-  assert.equal(result.items[0]?.revisionId, draft.id);
-  assert.equal(result.items[0]?.review?.status, "passed", JSON.stringify(result));
-  const preview = service.preview(run.id);
-  assert.equal(preview.items[0]?.canApply, false);
-  assert.match(preview.items[0]?.reason ?? "", /产品文档/);
-  const input = { requestId: "blocked-adoption", treeHash: preview.treeHash, planHash: preview.planHash, selections: [{ nodeId: "old", revisionId: draft.id }] };
-  assert.throws(() => service.apply(run.id, input), /产品文档/);
-  assert.throws(() => store.applyRun(run.id, input, () => store.readTree().tree), /产品文档/);
+  const service = new KnowledgeGenerationService(store, "ws", async () => { throw new Error("项目知识库资料不应启动复检模型"); }, "review-old-product", () => ({ nodeId: null, activationVersion: 1 }), db);
+  assert.throws(() => service.begin({ requestId: "review-old-product", mode: "review", ownerThreadId: "owner", selectedNodeIds: ["old"], includeDescendants: false, strategy: "all", prompt: "", treeHash: store.readTree().hash, engine: "codex" }), /没有可复检的文档/);
   assert.equal(store.currentHash("old"), hash);
 });
 
@@ -542,27 +524,13 @@ test("旧任务归类为产品文档后继续生成须失败，不能启动模�
   assert.equal(store.revisions(old.id).length, 1);
 });
 
-test("产品历史正文复检只报告问题，即使请求自动修订也不生成正文", async t => {
+test("项目知识库正文不提供复检或自动修订", async t => {
   const { store, db } = fixture(t);
   store.saveTree({ schemaVersion: 3, instructions: "", nodes: [...knowledgeCategoryNodes(), asset("product", "knowledge-product")] }, null);
   store.saveDocument({ nodeId: "product", content: "# 产品原始内容", sources: [], origin: "manual", expectedHash: null });
   const calls: string[] = [];
-  const service = new KnowledgeGenerationService(store, "ws", async input => {
-    calls.push(input.purpose ?? "generation");
-    assert.equal(input.purpose, "review");
-    const read = await input.execute({ toolId: "knowledge.review.read", toolInput: { startLine: 1, count: 500 }, accessMode: "read-only" });
-    assert.equal(read.ok, true, JSON.stringify(read));
-    const source = await input.execute({ toolId: "knowledge.source.read", toolInput: { path: "src/a.ts" }, accessMode: "read-only" });
-    assert.equal(source.ok, true);
-    const evidence = { kind: "code", path: "src/a.ts", contentHash: (source.output as { contentHash: string }).contentHash, startLine: 1, endLine: 1, relation: "核对实现" };
-    const submit = await input.execute({ toolId: "knowledge.review.submit", toolInput: { outcome: "issues", summary: "原始资料需要更新", sources: [evidence], issues: [{ id: "outdated", severity: "error", category: "factual", title: "资料待更新", detail: "请核对原始资料", documentStartLine: 1, documentEndLine: 1, sources: [evidence], suggestion: "修改原始文档" }] }, accessMode: "read-only" });
-    assert.equal(submit.ok, true, JSON.stringify(submit));
-  }, "review-product", () => ({ nodeId: null, activationVersion: 1 }), db);
-  const run = service.begin({ requestId: "review-product", mode: "review", ownerThreadId: "owner", selectedNodeIds: ["product"], includeDescendants: false, strategy: "all", prompt: "", treeHash: store.readTree().hash, engine: "codex", reviewConfig: { enabled: true, autoRepair: true, model: null, effort: null } });
-  service.start(run.id);
-  const result = await settle(service, run.id);
-  assert.equal(result.items[0]?.review?.status, "issues", JSON.stringify(result));
-  assert.equal(result.items[0]?.reviewConfig?.autoRepair, false);
-  assert.deepEqual(calls, ["review"]);
+  const service = new KnowledgeGenerationService(store, "ws", async input => { calls.push(input.purpose ?? "generation"); }, "review-product", () => ({ nodeId: null, activationVersion: 1 }), db);
+  assert.throws(() => service.begin({ requestId: "review-product", mode: "review", ownerThreadId: "owner", selectedNodeIds: ["product"], includeDescendants: false, strategy: "all", prompt: "", treeHash: store.readTree().hash, engine: "codex", reviewConfig: { enabled: true, autoRepair: true, model: null, effort: null } }), /没有可复检的文档/);
+  assert.deepEqual(calls, []);
   assert.equal(store.revisions("product").length, 1);
 });

@@ -67,9 +67,7 @@ export function resolveEngineCliStatusIssue(
     if (status.installed && status.detectionStage === "process_exit") {
       return `提示：${label} CLI 已返回版本信息，但进程未及时退出，实际运行以执行结果为准。`;
     }
-    if (status.installed) {
-      return `提示：${label} CLI 状态刷新超时，已沿用上次可用状态，实际运行以执行结果为准。`;
-    }
+    if (status.installed) return null;
     return `提示：${label} CLI 状态检测超时，当前状态未知，仍可尝试发送，实际运行以执行结果为准。`;
   }
   if (status.installed) return null;

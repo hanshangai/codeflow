@@ -424,6 +424,19 @@ test("workspace path index db rejects another workspace id without reading its e
   }
 });
 
+test("workspace path index db accepts same underlying workspace from another local client namespace", () => {
+  const root = createWorkspace();
+  const db = openWorkspacePathIndexDb({ workspaceId: "local_client-a:ws_abcdef0123", workspacePath: root, settings });
+  db.close();
+  try {
+    const reopened = openWorkspacePathIndexDb({ workspaceId: "local_client-b:ws_abcdef0123", workspacePath: root, settings });
+    assert.equal(reopened.getMeta().workspaceId, "local_client-a:ws_abcdef0123");
+    reopened.close();
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("workspace path index db distinguishes an exact capacity build from a truncated update", () => {
   const root = createWorkspace();
   const db = openWorkspacePathIndexDb({ workspaceId: "local:capacity", workspacePath: root, settings });

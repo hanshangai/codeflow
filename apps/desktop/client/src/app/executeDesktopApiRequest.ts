@@ -678,10 +678,11 @@ function prepareRequestBody(ctx: ApiHandlerContext, request: DesktopApiRequest, 
     const workspaceId = assetIdentity(body.workspaceId, "workspaceId") as WorkspaceId;
     if (!isLocalWorkspaceId(ctx, workspaceId)) throw new DesktopRequestError(400, "仅支持本机工作区的精确 ID");
     requireHostedWorkspace(ctx, workspaceId);
-    // 上传 ID 不能借当前工作区身份写入另一个已创建的传输。
+    // 上传 ID 不能借当前工作区身份写入另一个已创建的传输；已完成/未知上传的取消保持幂等，允许清理流程安全收口。
     if (["fs.uploadChunk", "fs.uploadComplete", "fs.uploadCancel"].includes(request.method)) {
       const uploadId = assetIdentity(body.uploadId, "uploadId"), uploadPath = getUploadWorkspacePath(uploadId);
-      if (!uploadPath || path.resolve(uploadPath) !== path.resolve(ctx.workspaces.get(workspaceId)!)) throw new DesktopRequestError(403, "上传不属于当前本机工作区");
+      const mismatch = uploadPath && path.resolve(uploadPath) !== path.resolve(ctx.workspaces.get(workspaceId)!);
+      if (mismatch || (!uploadPath && request.method !== "fs.uploadCancel")) throw new DesktopRequestError(403, "上传不属于当前本机工作区");
     }
     return { ...body, workspaceId };
   }

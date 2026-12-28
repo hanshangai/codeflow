@@ -6,7 +6,7 @@ import CFB from "cfb";
 import { writePptContent } from "ppt-codec";
 import {
   DOCUMENT_ATTACHMENT_LARGE_FILE_THRESHOLD_BYTES, DOCUMENT_ATTACHMENT_LIMITS, INLINE_ATTACHMENT_LIMITS,
-  resolveDocumentAttachmentTimeoutMs, resolveSharedWorkspaceEffectiveOperationPolicy,
+  normalizeExtractedPdfText, resolveDocumentAttachmentTimeoutMs, resolveSharedWorkspaceEffectiveOperationPolicy,
   type ClientToServerMessage, type SharedWorkspaceCommandEnvelope,
 } from "@codeflowai/shared";
 import { decodeDocumentAttachment, extractDocumentAttachment } from "../src/fs/documentAttachmentExtractor.ts";
@@ -110,6 +110,41 @@ test("PDF 提取文字、页码，空白或扫描件不会凭页码伪造成功"
   await assert.rejects(extractDocumentAttachment("扫描件.pdf", pdf("")), /未提取到可读取的文字/);
 });
 
+test("PDF 文本合并句内版面换行，保留题目、选项与页码结构", () => {
+  const text = normalizeExtractedPdfText([
+    "第 1 页",
+    "2.贵公司维护当前监管数据报送系统（含人力、监管报送系统",
+    "软硬件等投入），每年的投入大概是多少？ ______",
+    "A、10 万元以内 B、10 万元-50 万元",
+    "C、50 万元-80 万元 D、100 万元-200 万元",
+    "4.如贵公司自主建设可信区，预计每年维护成本（含可信区系",
+    "统研发、运维人力、可信区监管系统、硬件的综合成本）是多",
+    "少？ ______",
+    "5.如开展监管报表—表通建设，贵公司预估相关系统建设改造",
+    "费用是多少？",
+  ].join("\n"));
+  assert.equal(text, [
+    "第 1 页",
+    "2.贵公司维护当前监管数据报送系统（含人力、监管报送系统软硬件等投入），每年的投入大概是多少？ ______",
+    "A、10 万元以内 B、10 万元-50 万元",
+    "C、50 万元-80 万元 D、100 万元-200 万元",
+    "4.如贵公司自主建设可信区，预计每年维护成本（含可信区系统研发、运维人力、可信区监管系统、硬件的综合成本）是多少？ ______",
+    "5.如开展监管报表—表通建设，贵公司预估相关系统建设改造费用是多少？",
+  ].join("\n"));
+  assert.equal(
+    normalizeExtractedPdfText("This is a long English sentence that wraps\nacross two lines.\nNext paragraph."),
+    "This is a long English sentence that wraps across two lines.\nNext paragraph.",
+  );
+  assert.equal(
+    normalizeExtractedPdfText("银 ⾏ ⼀ 表通监管数据采集接 ⼝ 标准（2.0版） \u0001\n国家 ⾦ 融监督管理总局 \u0001 制 \u0001 2024年5 ⽉\n⺠ ⻛ ⻓"),
+    "银行一表通监管数据采集接口标准（2.0版）\n国家金融监督管理总局制 2024年5月\n民风长",
+  );
+  assert.equal(
+    normalizeExtractedPdfText("发布日期：2024年5月8日（相关配套文件）\n试报启动：2024年5月16日"),
+    "发布日期：2024年5月8日（相关配套文件）\n试报启动：2024年5月16日",
+  );
+});
+
 test("文档预算、格式与损坏校验均显式失败，不截断", async () => {
   assert.throws(() => decodeDocumentAttachment("a.pdf", "not base64"), /base64/);
   assert.throws(() => decodeDocumentAttachment("a.zip", "YQ=="), /不支持/);
@@ -123,7 +158,7 @@ test("文档预算、格式与损坏校验均显式失败，不截断", async ()
   for (const extension of ["doc", "docx", "xls", "xlsx", "ppt", "pptx", "pdf"]) {
     await assert.rejects(extractDocumentAttachment(`bad.${extension}`, Buffer.from("bad document")));
   }
-  await assert.rejects(extractDocumentAttachment("太长.docx", docx("中".repeat(INLINE_ATTACHMENT_LIMITS.maxTextFileBytes / 3 + 1))), /超过 200KB/);
+  await assert.rejects(extractDocumentAttachment("太长.docx", docx("中".repeat(INLINE_ATTACHMENT_LIMITS.maxTextFileBytes / 3 + 1))), /超过 2MB/);
 });
 
 test("Worker 错误可隔离，后续解析与 RPC 仍可用", async () => {

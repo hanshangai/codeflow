@@ -325,7 +325,7 @@ test("维护摘要拒绝损坏协议与越界路径，敏感来源在后台检�
   assert.equal(f.calls.length, 0);
 });
 
-test("新增的默认架构空节点不触发定时生成，采用后继续按来源变化维护", async t => {
+test("架构说明不再参与定时自动生成或维护", async t => {
   const f = fixture(t);
   const current = f.store.readTree();
   f.store.saveTree({ schemaVersion: 3, instructions: "", nodes: [...knowledgeCategoryNodes(),
@@ -336,7 +336,7 @@ test("新增的默认架构空节点不触发定时生成，采用后继续按�
   f.document("knowledge-architecture-overview");
   assert.deepEqual((await f.updates.selectTargets(f.updates.schedule()!)).nodeIds, []);
   fs.writeFileSync(path.join(f.root, "src/feature.ts"), "export const enabled = false;\n", "utf8");
-  assert.deepEqual((await f.updates.selectTargets(f.updates.schedule()!)).nodeIds, ["knowledge-architecture-overview"]);
+  assert.deepEqual((await f.updates.selectTargets(f.updates.schedule()!)).nodeIds, []);
 });
 
 test("增量检查覆盖来源变化、删除和要求变化，并暂缓草稿和归档范围", async t => {
@@ -498,7 +498,11 @@ test("来源范围内未引用文件的变化生成修订，草稿期间的新�
   f.generation.apply(draft.runId!, { requestId: "adopt-changed-draft", treeHash: preview.treeHash, planHash: preview.planHash, selections: [{ nodeId: "changed", revisionId: draft.id }] });
   f.start();
   assert.equal((await settled(f)).run?.phase, "completed");
-  assert.equal(f.calls.length, 4);
+  assert.equal(f.calls.length, 3, "未引用文件变化仍触发维护生成；正文和来源均无变化时不重复创建候选版本");
+  assert.equal(f.store.detail("changed").drafts.length, 0);
+  f.start();
+  assert.equal((await settled(f)).lastCheck?.outcome, "unchanged");
+  assert.equal(f.calls.length, 3, "无变化回执生效后不重复调用模型");
 });
 
 test("同一来源变化由各受影响节点分别消费，不会因先完成一个节点而漏掉暂缓节点", async t => {
