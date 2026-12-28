@@ -100,6 +100,8 @@ import {
   resolveEngineUnavailableIssue,
 } from "../../../utils/engineAvailability";
 import { getSoftwareUpdateStatus, npmInstall } from "../../../api/software";
+import { setCliAutoUpdateEnabled } from "../../settings/cliAutoUpdate";
+import { invalidateSoftwareUpdateSnapshot } from "../../settings/components/softwareUpdateCache";
 import { canLoadSoftwareUpdateStatus, resolveSoftwareUpdateWorkspaceId } from "../../settings/softwareUpdateScope";
 import { isSharedWorkspaceSelectionId } from "../../../utils/workspaceId";
 import { createBrowserUuid } from "../../../utils/browserUuid";
@@ -4221,9 +4223,11 @@ async function repairEngineCli(): Promise<void> {
     if (!result.ok) throw new Error(result.message);
     if (!result.success) {
       throw new Error(result.requiresPrivilege
-        ? `${label} CLI 需要管理员权限，请在设置中按引导安装`
+        ? `${label} CLI 需要管理员权限，请在终端执行 sudo npm install -g ${item.npmPackage} 后重试`
         : result.error || `${label} CLI 安装/修复失败`);
     }
+    setCliAutoUpdateEnabled(true);
+    invalidateSoftwareUpdateSnapshot(targetWorkspaceId);
     message.success(`${label} CLI 安装/修复完成`);
     // 引擎状态按当前会话工作区缓存；优先刷新这里，保证输入区提示立即更新。
     const refreshWorkspaceId = String(props.workspaceId ?? "").trim() || targetWorkspaceId;

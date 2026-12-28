@@ -76,7 +76,16 @@ onBeforeUnmount(() => {
     <a-alert v-if="errorText" type="error" show-icon :message="errorText">
       <template #action><a-button size="small" @click="load">重试</a-button></template>
     </a-alert>
-    <a-table v-else :loading="loading" :data-source="rows" row-key="id" :pagination="false" :scroll="{ x: 1294 }" size="small">
+    <a-table
+      v-else
+      class="relay-pricing-readonly-panel__table"
+      :loading="loading"
+      :data-source="rows"
+      row-key="id"
+      :pagination="false"
+      :scroll="{ x: 1294, y: '100%' }"
+      size="small"
+    >
       <a-table-column title="模型供应商" :width="140">
         <template #default="{ record }">{{ providerLabel(record.providerId) }}</template>
       </a-table-column>
@@ -100,13 +109,71 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.relay-pricing-readonly-panel { min-height: 0; padding: 16px; overflow: auto; }
-.relay-pricing-readonly-panel__heading { display: flex; align-items: center; margin-bottom: 12px; }
+.relay-pricing-readonly-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+  padding: 16px;
+}
+
+.relay-pricing-readonly-panel__heading {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  margin-bottom: 12px;
+}
+
 .relay-pricing-readonly-panel__heading h2 { margin: 0; font-size: 18px; }
+
 .relay-pricing-readonly-panel__unit {
   margin-left: 6px;
   color: var(--app-muted);
   font-size: 12px;
   font-weight: 400;
+}
+
+.relay-pricing-readonly-panel > :deep(.ant-alert) {
+  flex: 0 0 auto;
+  margin-bottom: 12px;
+}
+
+.relay-pricing-readonly-panel__table {
+  flex: 1 1 0;
+  width: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.relay-pricing-readonly-panel__table :deep(.ant-spin-nested-loading),
+.relay-pricing-readonly-panel__table :deep(.ant-spin-container),
+.relay-pricing-readonly-panel__table :deep(.ant-table),
+.relay-pricing-readonly-panel__table :deep(.ant-table-container) {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  max-width: 100%;
+}
+
+.relay-pricing-readonly-panel__table :deep(.ant-table-content) {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  max-width: 100%;
+  overflow: auto;
+}
+
+.relay-pricing-readonly-panel__table :deep(.ant-table-header) {
+  flex: 0 0 auto;
+}
+
+.relay-pricing-readonly-panel__table :deep(.ant-table-body) {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto !important;
 }
 </style>

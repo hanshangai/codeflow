@@ -188,7 +188,7 @@ watch([() => shell.config.isDesktop, () => shell.ui.mainView], ([desktop, view])
   shell.openDesktopAuthModal();
   void shell.router.replace("/chat");
 }, { immediate: true });
-/** 桌面启动后按设置后台更新已安装 CLI；默认开启，可在基础设置关闭。 */
+/** 桌面启动后后台更新已安装 CLI；默认开启，持续运行期间定时检查。 */
 useAutoUpdateCli();
 /** 首次装完 Client 并上线后自动启用一次内置中转 Key（仅 Codex），公开视图不参与。 */
 useBuiltInRelayAutoEnable({ publicMainViews: PUBLIC_SITE_MAIN_VIEWS });

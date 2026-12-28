@@ -251,14 +251,14 @@ function formatDuration(value: number): string {
 /** 导出页面总览与当前维度构成，保持导出内容和当前展示口径一致。 */
 function exportSummary(): void {
   if (!data.value || dimensionRows.value.length === 0) return;
-  const headers = ["维度", "费用(人民币)", "费用占比", "请求数", "输入（未命中缓存）", "输入（命中缓存）", "输出", "Token总量", "平均耗时(ms)"];
+  const headers = ["维度", "费用(人民币)", "费用占比", "请求数", "输入（命中缓存）", "输入（未命中缓存）", "输出", "Token总量", "平均耗时(ms)"];
   const rows = dimensionRows.value.map((item) => [
     item.label,
     (item.actualCost * DEFAULT_RELAY_USD_TO_CNY_RATE).toFixed(6),
     `${(item.costRatio * 100).toFixed(2)}%`,
     item.requests,
-    item.uncachedInputTokens,
     item.cachedInputTokens,
+    item.uncachedInputTokens,
     item.outputTokens,
     item.totalTokens,
     item.averageDurationMs.toFixed(2),
@@ -374,13 +374,13 @@ onBeforeUnmount(() => chartResizeObserver?.disconnect());
 
         <section class="relay-summary__breakdown">
           <div class="relay-summary__section-heading"><div><h3>构成明细</h3><span>{{ dimension === 'model' ? '按模型聚合' : '按 API Key 聚合' }}</span></div></div>
-          <a-table :data-source="dimensionRows" row-key="key" size="small" :pagination="false" :scroll="{ x: 1050 }">
+          <a-table :data-source="dimensionRows" row-key="key" size="small" :pagination="false" :scroll="{ x: 1050, y: 360 }">
             <a-table-column :title="dimension === 'model' ? '模型' : 'API Key'" data-index="label" :width="170" fixed="left" />
             <a-table-column title="费用" :width="110"><template #default="{ record }">{{ formatMoney(record.actualCost, 4) }}</template></a-table-column>
             <a-table-column title="占比" :width="90"><template #default="{ record }">{{ (record.costRatio * 100).toFixed(2) }}%</template></a-table-column>
             <a-table-column title="请求数" :width="100"><template #default="{ record }">{{ formatNumber(record.requests) }}</template></a-table-column>
-            <a-table-column title="输入（未命中缓存）" :width="150"><template #default="{ record }">{{ formatNumber(record.uncachedInputTokens) }}</template></a-table-column>
             <a-table-column title="输入（命中缓存）" :width="140"><template #default="{ record }">{{ formatNumber(record.cachedInputTokens) }}</template></a-table-column>
+            <a-table-column title="输入（未命中缓存）" :width="150"><template #default="{ record }">{{ formatNumber(record.uncachedInputTokens) }}</template></a-table-column>
             <a-table-column title="输出" :width="120"><template #default="{ record }">{{ formatNumber(record.outputTokens) }}</template></a-table-column>
             <a-table-column title="Token 总量" :width="130"><template #default="{ record }">{{ formatNumber(record.totalTokens) }}</template></a-table-column>
             <a-table-column title="平均耗时" :width="110"><template #default="{ record }">{{ formatDuration(record.averageDurationMs) }}</template></a-table-column>
@@ -389,7 +389,7 @@ onBeforeUnmount(() => chartResizeObserver?.disconnect());
             <article v-for="item in dimensionRows" :key="item.key">
               <div><strong>{{ item.label }}</strong><b>{{ (item.costRatio * 100).toFixed(2) }}%</b></div>
               <p>{{ formatMoney(item.actualCost, 4) }} · {{ formatNumber(item.requests) }} 次</p>
-              <small>未命中 {{ formatNumber(item.uncachedInputTokens) }} · 命中 {{ formatNumber(item.cachedInputTokens) }} · 输出 {{ formatNumber(item.outputTokens) }}</small>
+              <small>命中 {{ formatNumber(item.cachedInputTokens) }} · 未命中 {{ formatNumber(item.uncachedInputTokens) }} · 输出 {{ formatNumber(item.outputTokens) }}</small>
               <p>总 Token {{ formatNumber(item.totalTokens) }} · 平均耗时 {{ formatDuration(item.averageDurationMs) }}</p>
             </article>
           </div>

@@ -322,3 +322,18 @@ test("relay token recharge modal owns async tasks and serializes order actions",
   assert.match(source, /order\.value = result\.order;\s*if \(isPaidSucceeded\(result\.order\)\) \{[\s\S]*await handleSucceeded\(result\.order, scope\);[\s\S]*if \(result\.order\.orderStatus === "CANCELLED"\) \{[\s\S]*message\.success\("订单已取消"\)/u);
   assert.doesNotMatch(source, /order\.value = result\.order;\s*clearPolling\(\);\s*message\.success\("订单已取消"\)/u);
 });
+
+test("企业流量与企业成员宽表格在内容视口内滚动", () => {
+  const quotaSource = readFileSync(new URL("../src/features/account/components/enterprise-token-quota-tab.vue", import.meta.url), "utf8");
+  const historySource = readFileSync(new URL("../src/features/account/components/enterprise-token-adjustment-history.vue", import.meta.url), "utf8");
+  const drawerSource = readFileSync(new URL("../src/features/account/components/enterprise-drawer.vue", import.meta.url), "utf8");
+  const layoutSource = readFileSync(new URL("../src/features/admin/components/admin-layout.vue", import.meta.url), "utf8");
+
+  assert.match(quotaSource, /:scroll="\{ x: 900, y: '100%' \}"/u);
+  assert.match(quotaSource, /\.enterprise-token-quota__table :deep\(\.ant-table-body\) \{\s*flex: 1 1 auto;\s*min-height: 0;\s*overflow: auto !important;/u);
+  assert.match(historySource, /:scroll="\{ x: 1000, y: '100%' \}"/u);
+  assert.match(historySource, /\.enterprise-token-history__table :deep\(\.ant-table-body\) \{\s*flex: 1 1 auto;\s*min-height: 0;\s*overflow: auto !important;/u);
+  assert.match(drawerSource, /class="enterprise-drawer__table enterprise-drawer__table--embedded"[\s\S]*?:scroll="\{ x: 1270, y: '100%' \}"/u);
+  assert.match(drawerSource, /\.enterprise-drawer__table--embedded :deep\(\.ant-table-body\) \{\s*flex: 1 1 auto;\s*min-height: 0;\s*overflow: auto !important;/u);
+  assert.match(layoutSource, /const internalScrollPanels = new Set<AdminPanel>\(\[[\s\S]*?"enterprise-token"[\s\S]*?"enterprise-member-management"/u);
+});

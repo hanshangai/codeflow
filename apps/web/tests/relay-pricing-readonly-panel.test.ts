@@ -172,3 +172,12 @@ test("桌面价格目录更新事件触发重读最新价目表", async (t) => {
   await until(() => visibleText(f.root).includes("model-after"));
   assert.ok(f.desktopUnsubscribed() >= 1, "卸载时应取消桌面事件订阅");
 });
+
+test("模型价格页宽表格在内容视口内滚动以保留横向滚动条", () => {
+  const source = readFileSync(new URL("../src/features/admin/components/relay-pricing-readonly-panel.vue", import.meta.url), "utf8");
+  const layout = readFileSync(new URL("../src/features/admin/components/admin-layout.vue", import.meta.url), "utf8");
+  assert.match(source, /class="relay-pricing-readonly-panel__table"/u);
+  assert.match(source, /:scroll="\{ x: 1294, y: '100%' \}"/u);
+  assert.match(source, /\.relay-pricing-readonly-panel__table :deep\(\.ant-table-body\) \{\s*flex: 1 1 auto;\s*min-height: 0;\s*overflow: auto !important;/u);
+  assert.match(layout, /const internalScrollPanels = new Set<AdminPanel>\(\[[\s\S]*?"relay-price-config"/u);
+});

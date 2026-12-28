@@ -76,3 +76,30 @@ test("未加入企业按提示样式展示", () => {
   assert.match(source, /enterpriseBalancePlaceholder/u);
   assert.match(source, /relay-self-usage__balance-placeholder/u);
 });
+
+test("Token 统计明细分项左对齐并统一命中缓存排在未命中之前", () => {
+  const panel = readFileSync(new URL("../src/features/admin/components/account-relay-usage-panel.vue", import.meta.url), "utf8");
+  const summary = readFileSync(new URL("../src/features/admin/components/account-relay-usage-summary-tab.vue", import.meta.url), "utf8");
+  const usageBar = readFileSync(new URL("../src/features/composer/components/context-usage-bar.vue", import.meta.url), "utf8");
+  const functionBlock = (name: string) => panel.slice(panel.indexOf(`function ${name}(`), panel.indexOf("\n}", panel.indexOf(`function ${name}(`)));
+  for (const name of ["tokenUsageDisplayLines", "costDetailDisplayLines", "realtimePriceDisplayLines"]) {
+    const block = functionBlock(name);
+    assert.ok(block.indexOf("输入（命中缓存）") >= 0, `${name} 应包含命中缓存行`);
+    assert.ok(block.indexOf("输入（未命中缓存）") >= 0, `${name} 应包含未命中缓存行`);
+    assert.ok(block.indexOf("输入（命中缓存）") < block.indexOf("输入（未命中缓存）"), `${name} 命中缓存应在未命中之前`);
+  }
+  assert.ok(summary.indexOf('title="输入（命中缓存）"') < summary.indexOf('title="输入（未命中缓存）"'));
+  assert.match(summary, /"输入（命中缓存）", "输入（未命中缓存）"/u);
+  assert.match(summary, /:scroll="\{ x: 1050, y: 360 \}"/u);
+  assert.ok(usageBar.indexOf("输入（命中缓存）") < usageBar.indexOf("输入（未命中缓存）"));
+  assert.ok((panel.match(/relay-self-usage__cell relay-self-usage__cell--left/gu) ?? []).length >= 3);
+  assert.match(panel, /\.relay-self-usage__cell--left \{\s*text-align: left;/u);
+});
+
+test("Token 统计时间列分两行展示并收窄列宽", () => {
+  const panel = readFileSync(new URL("../src/features/admin/components/account-relay-usage-panel.vue", import.meta.url), "utf8");
+  assert.match(panel, /<a-table-column title="时间" :width="110" fixed="left">/u);
+  assert.match(panel, /<strong>\{\{ formatRelayDate\(record\.created_at\) \}\}<\/strong>\s*<small>\{\{ formatRelayTime\(record\.created_at\) \}\}<\/small>/u);
+  assert.match(panel, /function formatRelayDate\(/u);
+  assert.match(panel, /function formatRelayTime\(/u);
+});

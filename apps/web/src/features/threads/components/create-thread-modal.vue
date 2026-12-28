@@ -3,6 +3,18 @@ import { computed, ref, watch } from "vue";
 import { message } from "ant-design-vue";
 import { ENGINE_MODEL_PROVIDERS, type EngineType, type ThreadGroupId } from "@codeflowai/shared";
 
+import { getSoftwareUpdateStatus, npmInstall } from "../../../api/software";
+import { isApiResultError, isCancelledRequestError } from "../../../api/request";
+import { useApiContext } from "../../../composables/useApiContext";
+import { isDesktopWorkspace } from "../../../services/desktop";
+import { useConfigStore } from "../../../store/config";
+import { useEngineStore } from "../../../store/engine";
+import { ENGINE_LABELS, isEngineCliConfirmedMissing } from "../../../utils/engineAvailability";
+import { isSharedWorkspaceSelectionId } from "../../../utils/workspaceId";
+import { setCliAutoUpdateEnabled } from "../../settings/cliAutoUpdate";
+import { invalidateSoftwareUpdateSnapshot } from "../../settings/components/softwareUpdateCache";
+import { canLoadSoftwareUpdateStatus, resolveSoftwareUpdateWorkspaceId } from "../../settings/softwareUpdateScope";
+
 defineOptions({ name: "CreateThreadModal" });
 
 const UNGROUPED_GROUP_VALUE = "__ungrouped";
@@ -36,11 +48,34 @@ const emit = defineEmits<{
 
 const ENGINE_CREATE_ORDER: EngineType[] = ["codex", "claude"];
 
+const { ctx } = useApiContext();
+const config = useConfigStore();
+const engines = useEngineStore();
 const engine = ref<EngineType>("codex");
 const title = ref("");
 const selectedGroupValue = ref<string>(UNGROUPED_GROUP_VALUE);
 const groupTouched = ref(false);
+const installingEngineCli = ref(false);
+const engineCliInstallError = ref<string | null>(null);
 const selectedEngineDisabledReason = computed(() => getEngineDisabledReason(engine.value));
+const workspaceId = computed(() => String(config.workspaceId ?? "").trim());
+const isSharedWorkspace = computed(() => isSharedWorkspaceSelectionId(workspaceId.value));
+const selectedEngineLabel = computed(() => ENGINE_LABELS[engine.value]);
+const selectedEngineStatus = computed(() => engines.byTypeForWorkspace(workspaceId.value).get(engine.value) ?? null);
+const selectedEngineCliMissing = computed(() => isEngineCliConfirmedMissing(selectedEngineStatus.value));
+const softwareUpdateScope = computed(() => {
+  const id = workspaceId.value;
+  return {
+    connected: config.connected,
+    isDesktop: config.isDesktop,
+    localRuntimeReady: config.localRuntimeReady,
+    workspaceId: id,
+    workspaceIsLocal: isDesktopWorkspace(config, id),
+  };
+});
+const canInstallEngineCli = computed(() => !isSharedWorkspace.value && canLoadSoftwareUpdateStatus(softwareUpdateScope.value));
+const engineCliInstallUnavailableText = computed(() =>
+  isSharedWorkspace.value ? "请联系 Host 管理员安装" : "本机 Client 未就绪，暂无法安装");
 /** 供应商展示名保持简短；新增供应商回退到目录中的正式名称。 */
 const PROVIDER_DISPLAY_NAMES: Record<string, string> = {
   anthropic: "Anthropic",
@@ -77,8 +112,13 @@ watch(
     selectedGroupValue.value = resolveInitialGroupValue(props.defaultGroupId ?? null);
     groupTouched.value = false;
     title.value = "";
+    engineCliInstallError.value = null;
   },
 );
+
+watch(engine, () => {
+  engineCliInstallError.value = null;
+});
 
 watch(
   () => [props.defaultEngine, props.disabledEngines] as const,
@@ -100,7 +140,7 @@ watch(
 
 /** 校验标题后提交创建参数，保持不同入口可复用同一个弹框。 */
 const onOk = () => {
-  if (props.creating) return;
+  if (props.creating || installingEngineCli.value) return;
   const disabledReason = selectedEngineDisabledReason.value;
   if (disabledReason) {
     message.warning(disabledReason);
@@ -143,6 +183,76 @@ function resolveInitialGroupValue(defaultGroupId: ThreadGroupId | null): string 
 function markGroupTouched(): void {
   groupTouched.value = true;
 }
+
+/** 在新建会话前安装所选引擎 CLI；成功后刷新引擎状态并确保后台自动更新保持开启。 */
+async function installSelectedEngineCli(): Promise<void> {
+  const engineId = engine.value;
+  if (installingEngineCli.value) return;
+  if (isSharedWorkspace.value) {
+    message.warning("共享工作区不支持本机 CLI 安装，请联系 Host 管理员处理");
+    return;
+  }
+  const scope = softwareUpdateScope.value;
+  if (!canLoadSoftwareUpdateStatus(scope)) {
+    message.warning("本机 Client 未就绪，暂时无法安装 CLI");
+    return;
+  }
+  const requestWorkspaceId = workspaceId.value;
+  const targetWorkspaceId = resolveSoftwareUpdateWorkspaceId(scope);
+  const label = ENGINE_LABELS[engineId];
+  const requestCtx = { ...ctx.value };
+  const network = { mode: "auto" as const, proxyUrl: null };
+  installingEngineCli.value = true;
+  engineCliInstallError.value = null;
+  try {
+    const status = await getSoftwareUpdateStatus(requestCtx, { network, forceRefresh: true }, targetWorkspaceId);
+    if (!status.ok) throw new Error(status.message || `无法读取 ${label} CLI 状态`);
+    const item = status.items.find(entry => entry.engineType === engineId);
+    if (!item) throw new Error(`未找到 ${label} CLI 安装信息`);
+    const result = await npmInstall(requestCtx, { npmPackage: item.npmPackage, network }, targetWorkspaceId);
+    if (!result.ok) throw new Error(result.message || `${label} CLI 安装失败`);
+    if (!result.success) {
+      if (result.requiresPrivilege) {
+        engineCliInstallError.value = `${label} CLI 需要管理员权限，请在终端执行 sudo npm install -g ${item.npmPackage} --include=optional --no-audit --no-fund 后重试`;
+        return;
+      }
+      throw new Error(`${label} CLI 安装失败：${result.error || "未知错误"}`);
+    }
+    setCliAutoUpdateEnabled(true);
+    invalidateSoftwareUpdateSnapshot(targetWorkspaceId);
+    message.success(result.noUpgradeNeeded
+      ? (result.message ?? `${label} CLI 已安装，无需重复安装`)
+      : `${label} CLI 安装完成，后续将自动更新`);
+    if (workspaceId.value !== requestWorkspaceId) return;
+    try {
+      await engines.refresh(requestCtx, requestWorkspaceId || targetWorkspaceId);
+    } catch (refreshError) {
+      if (isCancelledRequestError(refreshError)) return;
+      const details = isApiResultError(refreshError) ? refreshError.details as { requestId?: unknown } | undefined : undefined;
+      console.error("[create-thread-modal.cli-install.refresh.failed]", {
+        code: "ENGINE_STATUS_REFRESH_FAILED",
+        requestId: typeof details?.requestId === "string" ? details.requestId : null,
+        workspaceId: requestWorkspaceId,
+        engineType: engineId,
+        rootCause: refreshError instanceof Error ? refreshError.message : String(refreshError),
+      });
+      message.warning(`${label} CLI 已安装，但引擎状态刷新失败，请稍后重试`);
+    }
+  } catch (error) {
+    if (isCancelledRequestError(error)) return;
+    const details = isApiResultError(error) ? error.details as { requestId?: unknown } | undefined : undefined;
+    console.error("[create-thread-modal.cli-install.failed]", {
+      code: "ENGINE_CLI_INSTALL_FAILED",
+      requestId: typeof details?.requestId === "string" ? details.requestId : null,
+      workspaceId: requestWorkspaceId,
+      engineType: engineId,
+      rootCause: error instanceof Error ? error.message : String(error),
+    });
+    message.error(error instanceof Error ? error.message : "CLI 安装失败，请重试");
+  } finally {
+    installingEngineCli.value = false;
+  }
+}
 </script>
 
 <template>
@@ -157,7 +267,7 @@ function markGroupTouched(): void {
     :keyboard="!creating"
     :mask-closable="false"
     :cancel-button-props="{ disabled: creating }"
-    :ok-button-props="{ disabled: creating || Boolean(selectedEngineDisabledReason) }"
+    :ok-button-props="{ disabled: creating || Boolean(selectedEngineDisabledReason) || installingEngineCli }"
     ok-text="确定"
     cancel-text="取消"
     @ok="onOk"
@@ -168,20 +278,43 @@ function markGroupTouched(): void {
       <div class="create-thread-modal__engine-field">
         <div class="create-thread-modal__engine-row">
           <span class="create-thread-modal__engine-label">模型引擎</span>
-          <a-radio-group v-model:value="engine" aria-label="模型引擎">
+          <a-radio-group v-model:value="engine" aria-label="模型引擎" :disabled="installingEngineCli">
             <a-radio value="codex" :disabled="Boolean(getEngineDisabledReason('codex'))">Codex</a-radio>
             <a-radio value="claude" :disabled="Boolean(getEngineDisabledReason('claude'))">Claude</a-radio>
           </a-radio-group>
         </div>
         <div class="create-thread-modal__engine-help">
-          <div class="create-thread-modal__engine-providers">支持供应商：{{ engineProviderLabels.join("、") }}</div>
-          <div class="create-thread-modal__engine-hint">{{ engineProviderHint }}</div>
+          <div class="create-thread-modal__engine-help-copy">
+            <div class="create-thread-modal__engine-providers">支持供应商：{{ engineProviderLabels.join("、") }}</div>
+            <div class="create-thread-modal__engine-hint">{{ engineProviderHint }}</div>
+          </div>
+          <div v-if="selectedEngineCliMissing" class="create-thread-modal__engine-install">
+            <span class="create-thread-modal__engine-install-status">{{ selectedEngineLabel }} CLI 未安装</span>
+            <a-button
+              v-if="canInstallEngineCli"
+              size="small"
+              type="primary"
+              :loading="installingEngineCli"
+              :disabled="creating"
+              data-analytics-event="create_thread_modal_install_engine_cli"
+              @click="installSelectedEngineCli"
+            >
+              {{ installingEngineCli ? "安装中" : "安装" }}
+            </a-button>
+            <span v-else class="create-thread-modal__engine-install-note">{{ engineCliInstallUnavailableText }}</span>
+          </div>
         </div>
         <a-alert
           v-if="selectedEngineDisabledReason"
           type="warning"
           show-icon
           :message="selectedEngineDisabledReason"
+        />
+        <a-alert
+          v-if="engineCliInstallError"
+          type="warning"
+          show-icon
+          :message="engineCliInstallError"
         />
       </div>
       <a-form-item :label="titleLabel || '会话名称'">
@@ -204,7 +337,7 @@ function markGroupTouched(): void {
     </a-form>
     <div v-if="props.surface === 'h5'" class="create-thread-modal__actions">
       <button type="button" :disabled="creating" @click="onCancel" data-analytics-event="create_thread_modal_on_cancel">取消</button>
-      <button type="button" class="primary" :disabled="creating || Boolean(selectedEngineDisabledReason)" @click="onOk" data-analytics-event="create_thread_modal_on_ok">
+      <button type="button" class="primary" :disabled="creating || Boolean(selectedEngineDisabledReason) || installingEngineCli" @click="onOk" data-analytics-event="create_thread_modal_on_ok">
         {{ creating ? "创建中" : "创建会话" }}
       </button>
     </div>
@@ -233,8 +366,10 @@ function markGroupTouched(): void {
 }
 
 .create-thread-modal__engine-help {
-  display: grid;
-  gap: 2px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   padding: 8px 10px;
   border-radius: 8px;
   background: var(--app-bg);
@@ -243,8 +378,38 @@ function markGroupTouched(): void {
   line-height: 1.6;
 }
 
+.create-thread-modal__engine-help-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
 .create-thread-modal__engine-providers {
   color: var(--app-text);
+}
+
+.create-thread-modal__engine-install {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.create-thread-modal__engine-install-status {
+  color: color-mix(in srgb, var(--app-warning) 55%, var(--app-text));
+  font-weight: 600;
+}
+
+.create-thread-modal__engine-install-note {
+  color: var(--app-muted);
+  font-size: 11px;
+}
+
+@media (max-width: 640px) {
+  .create-thread-modal__engine-help {
+    flex-wrap: wrap;
+  }
 }
 
 .create-thread-modal__form--h5 .create-thread-modal__engine-field {

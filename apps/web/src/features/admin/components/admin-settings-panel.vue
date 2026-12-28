@@ -3,7 +3,6 @@ import { computed } from "vue";
 
 import WorkspaceManager from "../../workspaces/components/workspace-manager.vue";
 import CodeflowaiConfigPanel from "../../settings/components/codeflowai-config-panel.vue";
-import SoftwareUpdatePanel from "../../settings/components/software-update-panel.vue";
 import { useConfigStore } from "../../../store/config";
 import { useUiStore, type ThemeMode } from "../../../store/ui";
 
@@ -47,10 +46,6 @@ const themeMode = computed<ThemeMode>({
               </div>
             </a-form-item>
           </a-form>
-        </div>
-        <div v-if="props.view === 'settings'" class="admin-settings-panel__group admin-settings-panel__engines">
-          <div class="admin-settings-panel__group-title">模型引擎</div>
-          <SoftwareUpdatePanel compact />
         </div>
         <WorkspaceManager
           v-if="props.view === 'workspaces' && config.canManageWorkspaces"
@@ -136,17 +131,6 @@ const themeMode = computed<ThemeMode>({
   border: 1px solid var(--app-border);
   border-radius: 8px;
   background: color-mix(in srgb, var(--app-panel-bg) 95%, var(--app-text) 5%);
-}
-
-.admin-settings-panel__engines {
-  padding: 10px 14px 12px;
-}
-
-.admin-settings-panel__group-title {
-  margin-bottom: 10px;
-  color: var(--app-text);
-  font-size: 14px;
-  font-weight: 600;
 }
 
 .admin-settings-panel__hint {
