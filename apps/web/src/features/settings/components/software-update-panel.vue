@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { message } from "ant-design-vue";
 import type {
   EngineType,
@@ -19,7 +19,7 @@ import { useEngineStore } from "../../../store/engine";
 import { useWorkspacesStore } from "../../../store/workspaces";
 import { getSoftwareUpdateStatus, npmInstall } from "../../../api/software";
 import { isSharedWorkspaceSelectionId } from "../../../utils/workspaceId";
-import { softwareUpdateSnapshots } from "./softwareUpdateCache";
+import { softwareUpdateSnapshots, subscribeSoftwareUpdateInvalidated } from "./softwareUpdateCache";
 import { isCliAutoUpdateEnabled, setCliAutoUpdateEnabled } from "../cliAutoUpdate";
 import { canLoadSoftwareUpdateStatus, resolveSoftwareUpdateWorkspaceId, type SoftwareUpdateScope } from "../softwareUpdateScope";
 import { isDesktopWorkspace } from "../../../services/desktop";
@@ -109,6 +109,20 @@ const installSourceMode = ref<NpmInstallSourceMode>("auto");
 const installProxyUrl = ref("");
 const autoUpdateCli = ref(isCliAutoUpdateEnabled());
 watch(autoUpdateCli, value => setCliAutoUpdateEnabled(value));
+let unsubscribeSoftwareUpdateRefresh: (() => void) | null = null;
+
+/** 后台自动更新完成后刷新当前已打开的面板，避免继续展示旧版本状态。 */
+onMounted(() => {
+  unsubscribeSoftwareUpdateRefresh = subscribeSoftwareUpdateInvalidated((workspaceId) => {
+    if (!props.active || isCurrentSharedWorkspace.value || installInProgress.value) return;
+    if (workspaceId !== softwareWorkspaceId.value) return;
+    void load({ forceRefresh: true });
+  });
+});
+onBeforeUnmount(() => {
+  unsubscribeSoftwareUpdateRefresh?.();
+  unsubscribeSoftwareUpdateRefresh = null;
+});
 const installInProgress = computed(() => Boolean(installingPackage.value));
 const relaySyncInProgress = computed(() => Boolean(relaySyncingEngine.value));
 const canUseBuiltInRelay = computed(() => relayAvailability.value.available && !relayAvailabilityLoading.value);
