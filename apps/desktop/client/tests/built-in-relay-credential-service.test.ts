@@ -417,6 +417,22 @@ test('an unconfirmed key switch conflict does not revoke the current builtin per
   assert.equal(h.service.resolveCredentials(key).apiKey, 'builtin-secret-a'); assert.equal(h.writes.length, 1);
 });
 
+test('selected local ChatGPT subscription allows native Codex route and clears when builtin activates', async t => {
+  const h = setup(t);
+  h.db.engineKeys.setCodexLocalSubscriptionSelected(true);
+  const lease = h.service.acquire({ engine: 'codex' });
+  assert.equal(lease.config?.nativeSubscription, true);
+  lease.release();
+  const unavailable = createBuiltInRelayCredentialService({
+    repo: h.db.engineKeys, getOwner: () => null, assertOwner() {},
+    requestEnsure: async () => { throw new Error('must not contact Server'); },
+    getCodexLocalSubscriptionUnavailableReason: () => '本机 ChatGPT 订阅未登录',
+  });
+  assert.throws(() => unavailable.acquire({ engine: 'codex' }), { code: 'CODEX_SUBSCRIPTION_LOGIN_REQUIRED' });
+  await h.service.ensure({ engine: 'codex', providerId: 'openai', requestId: 'ensure-clears' });
+  assert.equal(h.db.engineKeys.isCodexLocalSubscriptionSelected(), false);
+});
+
 test('queued deactivation revokes the replacement permission created by an in-flight refresh', async t => {
   const h = setup(t), key = await h.service.ensure({ engine: 'codex', providerId: 'openai', requestId: 'initial' });
   let finish!: (value: any) => void; h.setResponse(() => new Promise(resolve => { finish = resolve; }));

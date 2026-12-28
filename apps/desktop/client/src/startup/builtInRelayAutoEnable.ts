@@ -33,7 +33,7 @@ export type BuiltInRelayAutoEnableGate = {
   alreadyAttempted: boolean;
 };
 
-export type BuiltInRelayAutoEnableSkipReason = "already-attempted" | "active-key-exists" | "built-in-key-exists" | "explicitly-disabled";
+export type BuiltInRelayAutoEnableSkipReason = "already-attempted" | "active-key-exists" | "built-in-key-exists" | "explicitly-disabled" | "local-subscription-selected";
 
 export type BuiltInRelayAutoEnableOutcome =
   | { outcome: "skipped"; reason: BuiltInRelayAutoEnableSkipReason }
@@ -44,7 +44,9 @@ export type BuiltInRelayAutoEnableOutcome =
 /** 启动自动启用所需的最小本地 DB 能力；便于单测注入，不依赖完整 ClientDb。 */
 export type BuiltInRelayAutoEnableDb = {
   db: ClientDb["db"];
-  engineKeys: Pick<EngineKeyRepo, "hasActiveKeysForEngine" | "list" | "insert" | "activate" | "isNativeFallbackBlocked">;
+  engineKeys: Pick<EngineKeyRepo, "hasActiveKeysForEngine" | "list" | "insert" | "activate" | "isNativeFallbackBlocked"> & {
+    isCodexLocalSubscriptionSelected?: () => boolean;
+  };
 };
 
 /** 判断本地 Key 行是否为内置中转 Codex 项；口径与 Web 侧 isBuiltInRelayKey 一致。 */
@@ -151,6 +153,7 @@ export async function enableBuiltInRelayOnStartup(input: {
   try {
     const skipReason = await database(() => {
       if (target.engineKeys.isNativeFallbackBlocked(BUILT_IN_RELAY_ENGINE, BUILT_IN_RELAY_PROVIDER_ID)) return "explicitly-disabled" as const;
+      if (target.engineKeys.isCodexLocalSubscriptionSelected?.()) return "local-subscription-selected" as const;
       const rows = target.engineKeys.list();
       const builtInRow = rows.find(isBuiltInRelayCodexKeyRow);
       // 先判用户手工 Key，避免无意义地打开凭据库；存在时不自动重建。

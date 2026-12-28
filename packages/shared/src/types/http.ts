@@ -1364,7 +1364,47 @@ export type EngineKeyEntry = {
   updatedAt: number;
 };
 
-export type ListEngineKeysResponseBody = { keys: EngineKeyEntry[] };
+export type ListEngineKeysResponseBody = {
+  keys: EngineKeyEntry[];
+  /** 当前个人本机工作区是否明确选用 Codex CLI 的 ChatGPT 订阅凭据。 */
+  localSubscriptionSelected?: boolean;
+};
+
+/** 本机 Codex CLI 的 ChatGPT 订阅登录流程状态。 */
+export type CodexSubscriptionLoginFlowStatus = "starting" | "pending" | "success" | "failed" | "cancelled" | "expired";
+
+export type CodexSubscriptionLoginFlow = {
+  status: CodexSubscriptionLoginFlowStatus;
+  verificationUrl: string | null;
+  userCode: string | null;
+  expiresAt: number | null;
+  startedAt: number;
+  message: string | null;
+};
+
+export type CodexSubscriptionStatus = {
+  /** 本机是否检测到可执行的 Codex CLI。 */
+  installed: boolean;
+  authAvailable: boolean;
+  authSource: "local_oauth" | "local_api_key" | "none";
+  authIssue: string | null;
+  /** 用户是否已选择本机 ChatGPT 订阅作为 Codex 当前凭据来源。 */
+  selected: boolean;
+  login: CodexSubscriptionLoginFlow | null;
+};
+
+export type GetCodexSubscriptionStatusResponseBody = {
+  subscription: CodexSubscriptionStatus;
+};
+
+export type SelectCodexSubscriptionRequestBody = {
+  /** 用户确认后，先安全停止当前 Client 的普通 Codex 回合再切换凭据。 */
+  stopRunningTurns?: boolean;
+};
+
+export type LogoutCodexSubscriptionRequestBody = {
+  stopRunningTurns?: boolean;
+};
 export type UpsertEngineKeyRequestBody = {
   id?: string;
   label: string;

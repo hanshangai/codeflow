@@ -4,7 +4,7 @@ import * as XLSX from "xlsx";
 import CFB from "cfb";
 import { SaxesParser } from "saxes";
 import {
-  DOCUMENT_ATTACHMENT_LIMITS, INLINE_ATTACHMENT_LIMITS, formatByteSize, isDocumentAttachmentName,
+  DOCUMENT_ATTACHMENT_LIMITS, INLINE_ATTACHMENT_LIMITS, formatByteSize, isDocumentAttachmentName, normalizeExtractedPdfText,
 } from "@codeflowai/shared";
 
 /** 校验完整文档输入；maxSourceBytes 由工作区策略传入。 */
@@ -154,7 +154,7 @@ async function extractLegacyPpt(buffer: Buffer): Promise<string> {
   return formatSlides(slides);
 }
 
-/** PDF 逐页提取文字并保留换行，不加载图片、不运行 OCR 或文档脚本。 */
+/** PDF 逐页提取文字并保留结构换行，不加载图片、不运行 OCR 或文档脚本。 */
 async function extractPdf(buffer: Buffer): Promise<string> {
   const { getDocumentProxy } = await import("unpdf");
   const pdf = await getDocumentProxy(new Uint8Array(buffer), { stopAtErrors: true, maxImageSize: 0 });
@@ -164,7 +164,30 @@ async function extractPdf(buffer: Buffer): Promise<string> {
     for (let index = 1; index <= pdf.numPages; index++) {
       const page = await pdf.getPage(index);
       const content = await page.getTextContent();
-      const text = content.items.map((item) => "str" in item ? item.str + (item.hasEOL ? "\n" : " ") : "").join("").trim();
+      let raw = "";
+      let previousEnd: number | null = null;
+      let previousY: number | null = null;
+      for (const item of content.items) {
+        if (!("str" in item)) continue;
+        if (item.str) {
+          const [a, b, , , x, y] = item.transform;
+          const fontSize = Math.hypot(a ?? 0, b ?? 0) || item.height || 12;
+          const lineTolerance = Math.max(1.5, fontSize * 0.35);
+          const sameLine = previousY !== null && Math.abs(y - previousY) <= lineTolerance;
+          if (raw && previousY !== null && !sameLine && !raw.endsWith("\n")) raw += "\n";
+          const gap = sameLine && previousEnd !== null ? x - previousEnd : 0;
+          if (raw && !raw.endsWith("\n") && gap > Math.max(1, fontSize * 0.18) && !/\s$/u.test(raw) && !/^\s/u.test(item.str)) raw += " ";
+          raw += item.str;
+          previousEnd = x + (item.width ?? 0);
+          previousY = y;
+        }
+        if (item.hasEOL) {
+          raw = `${raw.replace(/[ \t]+$/u, "")}\n`;
+          previousEnd = null;
+          previousY = null;
+        }
+      }
+      const text = normalizeExtractedPdfText(raw.trim());
       if (text) pages.push(`第 ${index} 页\n${text}`);
       assertTextBudget(pages.join("\n\n"));
       page.cleanup();

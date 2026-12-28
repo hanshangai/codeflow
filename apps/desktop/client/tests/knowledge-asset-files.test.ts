@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import CFB from "cfb";
 
 import { KnowledgeAssetStore, knowledgeCategoryNodes, withKnowledgeDocumentDefaults } from "../src/knowledge/knowledgeAssetStore.js";
 import { isKnowledgeRateLimitError, KnowledgeAssetError, knowledgeFailure, knowledgeHash, knowledgeJson, requireKnowledgeAssetActorContext } from "../src/knowledge/knowledgeAssetFiles.js";
@@ -28,6 +29,14 @@ function createProject(): { root: string; store: KnowledgeAssetStore } {
   fs.mkdirSync(path.join(root, "src"), { recursive: true });
   fs.writeFileSync(path.join(root, "src", "members.ts"), "export function inviteMember() { return true; }\n", "utf8");
   return { root, store: new KnowledgeAssetStore(root) };
+}
+
+/** 最小真实 DOCX，用于跨 Worker 的二进制文档提取测试。 */
+function docxBuffer(text: string): Buffer {
+  const archive = CFB.utils.cfb_new();
+  CFB.utils.cfb_add(archive, "[Content_Types].xml", Buffer.from('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>', "utf8"));
+  CFB.utils.cfb_add(archive, "word/document.xml", Buffer.from(`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:body></w:document>`, "utf8"));
+  return Buffer.from(CFB.write(archive, { type: "buffer", fileType: "zip" }));
 }
 
 test("人工保存相同正文和来源保留正式版本及候选基线，行尾差异不制造版本", t => {
@@ -325,6 +334,8 @@ test("导入预览默认浏览项目根，无知识目录也能发现根文档�
   fs.writeFileSync(path.join(root, "README.md"), "# 项目说明\n", "utf8");
   fs.mkdirSync(path.join(root, "docs"));
   fs.writeFileSync(path.join(root, "docs", "guide.md"), "# 使用指南\n", "utf8");
+  fs.mkdirSync(path.join(root, ".codeflow-transfer-tmp"));
+  fs.writeFileSync(path.join(root, ".codeflow-transfer-tmp", "upload.part"), "partial", "utf8");
   const entries = fs.readdirSync(root);
 
   const listing = store.importFiles();
@@ -353,6 +364,311 @@ test("导入预览区分空目录与无效路径，并继续拒绝知识库自�
   fs.mkdirSync(path.join(root, store.root), { recursive: true });
   assert.deepEqual(store.importFiles("codeflow-docs").directories, []);
   assert.throws(() => store.importFiles(store.root), /不能从项目知识目录再次导入/u);
+});
+
+test("导入预览只列出当前目录一层并按页返回文件与子目录", (t) => {
+  const { root, store } = createProject();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, "docs", "nested", "deep"), { recursive: true });
+  fs.writeFileSync(path.join(root, "docs", "a.md"), "# A\n", "utf8");
+  fs.writeFileSync(path.join(root, "docs", "nested", "b.txt"), "B\n", "utf8");
+  fs.writeFileSync(path.join(root, "docs", "nested", "deep", "c.rst"), "C\n", "utf8");
+  fs.writeFileSync(path.join(root, "docs", "nested", "ignore.png"), "binary", "utf8");
+  const docs = store.importFiles("docs");
+  assert.deepEqual(docs.files.map(file => file.path), ["docs/a.md"]);
+  assert.deepEqual(docs.directories, ["docs/nested"]);
+  assert.equal(docs.nextOffset, null);
+  const nested = store.importFiles("docs/nested");
+  assert.deepEqual(nested.files.map(file => file.path), ["docs/nested/b.txt"]);
+  assert.deepEqual(nested.directories, ["docs/nested/deep"]);
+
+  fs.mkdirSync(path.join(root, "many"), { recursive: true });
+  for (let index = 0; index < 151; index++) fs.writeFileSync(path.join(root, "many", `doc-${String(index).padStart(3, "0")}.md`), `# ${index}\n`, "utf8");
+  const first = store.importFiles("many", 0);
+  assert.equal(first.files.length, 150);
+  assert.equal(first.nextOffset, 150);
+  const second = store.importFiles("many", first.nextOffset!);
+  assert.equal(second.files.length, 1);
+  assert.equal(second.nextOffset, null);
+});
+
+test("Office 文档导入为提取文本快照并按原文哈希生成新版本", async (t) => {
+  const { root, store } = createProject();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, "docs"), { recursive: true });
+  const source = path.join(root, "docs", "合同.docx");
+  fs.writeFileSync(source, docxBuffer("合同正文"));
+  const listing = store.importFiles("docs");
+  assert.equal(listing.files[0]!.kind, "document");
+  assert.equal(listing.files[0]!.contentHash, null);
+  assert.equal(listing.files[0]!.title, "合同");
+  assert.equal(listing.files[0]!.sizeBytes, fs.statSync(source).size);
+
+  const first = await store.importDocument({ path: "docs/合同.docx", parentId: null, treeHash: null, category: "product" });
+  assert.equal(first.contentMode, "generated");
+  const detail = store.detail(first.id);
+  assert.match(detail.current!.content, /合同正文/);
+  assert.equal(detail.current!.revision.origin, "import");
+  assert.equal(detail.current!.sources[0]!.kind, "document");
+  assert.equal(detail.current!.sources[0]!.contentHash, knowledgeHash(fs.readFileSync(source)));
+  assert.throws(() => store.readSource("docs/合同.docx"), /二进制原始文档/u);
+
+  const same = await store.importDocument({ path: "docs/合同.docx", parentId: null, treeHash: null, category: "product" });
+  assert.equal(same.id, first.id);
+  assert.equal(store.revisions(first.id).length, 1);
+
+  fs.writeFileSync(source, docxBuffer("合同更新"));
+  const updated = await store.importDocument({ path: "docs/合同.docx", parentId: null, treeHash: null, category: "product" });
+  assert.equal(updated.id, first.id);
+  assert.equal(store.revisions(first.id).length, 2);
+  assert.match(store.detail(first.id).current!.content, /合同更新/);
+
+  // 导入后经过人工修订，原文再次变化仍可重新提取并保留全部历史版本。
+  store.saveDocument({ nodeId: first.id, content: "人工修订", sources: store.detail(first.id).current!.sources, expectedHash: store.currentHash(first.id), origin: "manual", adopt: true });
+  fs.writeFileSync(source, docxBuffer("合同再次更新"));
+  await store.importDocument({ path: "docs/合同.docx", parentId: null, treeHash: null, category: "product" });
+  const latest = store.detail(first.id);
+  assert.equal(store.revisions(first.id).length, 4);
+  assert.equal(latest.current!.revision.origin, "import");
+  assert.match(latest.current!.content, /合同再次更新/);
+
+  fs.writeFileSync(path.join(root, "docs", "规范.docx"), docxBuffer("规范正文"));
+  const treeHash = store.snapshot().treeHash;
+  const spec = await store.importDocument({ path: "docs/规范.docx", parentId: null, treeHash, category: "specifications", appliesTo: ["apps/web"] });
+  assert.deepEqual(spec.appliesTo, ["apps/web"]);
+  await store.importDocument({ path: "docs/规范.docx", parentId: null, treeHash, category: "specifications", appliesTo: ["apps/web"] });
+  await assert.rejects(
+    () => store.importDocument({ path: "docs/规范.docx", parentId: null, treeHash, category: "specifications", appliesTo: ["apps/server"] }),
+    /适用范围不一致/u,
+  );
+});
+
+test("目录导入按相对路径创建并复用知识目录，拒绝非法路径与同名文档冲突", async t => {
+  const { root, store } = createProject();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, "docs", "requirements", "api"), { recursive: true });
+  fs.writeFileSync(path.join(root, "docs", "requirements", "api", "spec.md"), "# API 规范\n", "utf8");
+  fs.writeFileSync(path.join(root, "docs", "资料.md"), "# 资料\n", "utf8");
+  fs.mkdirSync(path.join(root, "docs", "signed", "2026"), { recursive: true });
+  fs.writeFileSync(path.join(root, "docs", "signed", "2026", "合同.docx"), docxBuffer("合同正文"));
+  store.saveTree({ schemaVersion: 3, instructions: "", nodes: knowledgeCategoryNodes() }, null);
+
+  const textPath = "docs/requirements/api/spec.md";
+  const imported = store.importFile({ path: textPath, contentHash: store.readSource(textPath).contentHash, parentId: null, treeHash: store.readTree().hash, folderPath: "requirements/api" });
+  let tree = store.readTree().tree;
+  const requirements = tree.nodes.find(node => node.parentId === "knowledge-product" && node.title === "requirements");
+  const api = tree.nodes.find(node => node.parentId === requirements?.id && node.title === "api");
+  assert.equal(requirements?.contentMode, "directory");
+  assert.equal(api?.contentMode, "directory");
+  assert.equal(store.node(imported.id).parentId, api?.id);
+  const reimported = store.importFile({ path: textPath, contentHash: store.readSource(textPath).contentHash, parentId: null, treeHash: store.readTree().hash, folderPath: "requirements/api" });
+  assert.equal(reimported.id, imported.id);
+  tree = store.readTree().tree;
+  assert.equal(tree.nodes.filter(node => node.title === "requirements").length, 1);
+  assert.equal(tree.nodes.filter(node => node.title === "api").length, 1);
+
+  store.importFile({ path: "docs/资料.md", contentHash: store.readSource("docs/资料.md").contentHash, parentId: null, treeHash: store.readTree().hash });
+  fs.mkdirSync(path.join(root, "docs", "dir"), { recursive: true });
+  fs.writeFileSync(path.join(root, "docs", "dir", "other.md"), "# 其他\n", "utf8");
+  const other = { path: "docs/dir/other.md", contentHash: store.readSource("docs/dir/other.md").contentHash, parentId: null, treeHash: store.readTree().hash };
+  assert.throws(() => store.importFile({ ...other, folderPath: "资料" }), /已存在同名文档，不能创建目录/u);
+  assert.throws(() => store.importFile({ ...other, folderPath: "../outside" }), /导入目录路径无效/u);
+  assert.throws(() => store.importFile({ ...other, folderPath: "dir/" }), /导入目录路径无效/u);
+
+  const documentPath = "docs/signed/2026/合同.docx";
+  const documentNode = await store.importDocument({ path: documentPath, parentId: null, treeHash: store.readTree().hash, category: "product", folderPath: "合同/2026" });
+  tree = store.readTree().tree;
+  const contractDir = tree.nodes.find(node => node.parentId === "knowledge-product" && node.title === "合同");
+  const yearDir = tree.nodes.find(node => node.parentId === contractDir?.id && node.title === "2026");
+  assert.equal(contractDir?.contentMode, "directory");
+  assert.equal(yearDir?.contentMode, "directory");
+  assert.equal(store.node(documentNode.id).parentId, yearDir?.id);
+  await store.importDocument({ path: documentPath, parentId: null, treeHash: store.readTree().hash, category: "product", folderPath: "合同/2026" });
+  assert.equal(store.readTree().tree.nodes.filter(node => node.title === "合同" && node.contentMode === "directory").length, 1);
+
+  await assert.rejects(
+    () => store.importDocument({ path: "docs/signed/2026/不存在.docx", parentId: null, treeHash: store.readTree().hash, category: "product", folderPath: "新目录/子目录" }),
+    /原始文档不存在/u,
+  );
+  assert.equal(store.readTree().tree.nodes.some(node => node.title === "新目录"), false, "失败导入不得残留空目录");
+});
+
+test("旧版归档知识文件重新导入时彻底清理并按新文档导入", async t => {
+  const { root, store } = createProject();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, "docs"), { recursive: true });
+  fs.writeFileSync(path.join(root, "docs", "a.md"), "# A\n", "utf8");
+  fs.writeFileSync(path.join(root, "docs", "合同.docx"), docxBuffer("第一版正文"));
+  store.saveTree({ schemaVersion: 3, instructions: "", nodes: knowledgeCategoryNodes() }, null);
+  const archive = (nodeId: string) => {
+    const tree = store.readTree();
+    store.saveTree({ ...tree.tree, nodes: tree.tree.nodes.map(node => node.id === nodeId ? { ...node, archived: true } : node) }, tree.hash);
+  };
+
+  const text = store.importFile({ path: "docs/a.md", contentHash: store.readSource("docs/a.md").contentHash, parentId: null, treeHash: store.readTree().hash, folderPath: "docs" });
+  archive(text.id);
+  assert.equal(store.scope(null).some(node => node.id === text.id), false);
+  const restoredText = store.importFile({ path: "docs/a.md", contentHash: store.readSource("docs/a.md").contentHash, parentId: null, treeHash: store.readTree().hash, folderPath: "docs" });
+  assert.equal(restoredText.id, text.id);
+  assert.equal(Boolean(store.node(text.id).archived), false);
+
+  const documentPath = "docs/合同.docx";
+  const documentNode = await store.importDocument({ path: documentPath, parentId: null, treeHash: store.readTree().hash, category: "product", folderPath: "docs" });
+  const oldRevisionId = store.detail(documentNode.id).current!.revision.id;
+  archive(documentNode.id);
+  assert.equal(store.scope(null).some(node => node.id === documentNode.id), false);
+  const restoredDocument = await store.importDocument({ path: documentPath, parentId: null, treeHash: store.readTree().hash, category: "product", folderPath: "docs" });
+  assert.equal(restoredDocument.id, documentNode.id);
+  assert.notEqual(store.detail(documentNode.id).current!.revision.id, oldRevisionId, "旧版归档记录重新导入应生成新版本，不恢复旧历史");
+  assert.equal(store.revisions(documentNode.id).length, 1);
+  assert.equal(store.node(documentNode.id).contentMode, "generated");
+
+  archive(documentNode.id);
+  fs.writeFileSync(path.join(root, documentPath), docxBuffer("更新后的正文"));
+  await assert.rejects(
+    () => store.importDocument({ path: documentPath, parentId: null, treeHash: "0".repeat(64), category: "product", folderPath: "docs" }),
+    /知识树已变化/u,
+  );
+  assert.equal(Boolean(store.node(documentNode.id).archived), true);
+  assert.equal(store.revisions(documentNode.id).length, 1);
+  const updated = await store.importDocument({ path: documentPath, parentId: null, treeHash: store.readTree().hash, category: "product", folderPath: "docs" });
+  assert.equal(updated.id, documentNode.id);
+  assert.equal(Boolean(store.node(documentNode.id).archived), false);
+  assert.match(store.detail(documentNode.id).current!.content, /更新后的正文/u);
+});
+
+test("彻底删除知识文件清理版本、复检、修改建议、任务引用并保留原始文件", async t => {
+  const { root, store } = createProject();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, "docs"), { recursive: true });
+  fs.writeFileSync(path.join(root, "docs", "合同.docx"), docxBuffer("合同正文"));
+  store.saveTree({ schemaVersion: 3, instructions: "", nodes: defaultTreeNodes() }, null);
+  const document = await store.importDocument({ path: "docs/合同.docx", parentId: null, treeHash: store.readTree().hash, category: "product" });
+  const revisionId = store.detail(document.id).current!.revision.id;
+  const assetDir = path.join(root, store.root, "assets", document.id);
+  const changeDir = path.join(root, store.root, "changes", "change-delete-test");
+  const runPath = path.join(root, store.root, "runs", "run-delete-test", "plan.json");
+  fs.mkdirSync(path.join(assetDir, "reviews"), { recursive: true });
+  fs.writeFileSync(path.join(assetDir, "reviews", "review_old.json"), "{}", "utf8");
+  fs.mkdirSync(changeDir, { recursive: true });
+  fs.writeFileSync(path.join(changeDir, "summary.json"), JSON.stringify({ nodeId: document.id }), "utf8");
+  fs.writeFileSync(path.join(changeDir, "change.json"), JSON.stringify({ nodeId: document.id }), "utf8");
+  fs.mkdirSync(path.dirname(runPath), { recursive: true });
+  const runNodes = store.readTree().tree.nodes;
+  fs.writeFileSync(runPath, JSON.stringify({
+    schemaVersion: 1, id: "run-delete-test", createdAt: "2026-01-01T00:00:00.000Z", mode: "batch", nodeId: null, prompt: "", engine: "codex",
+    model: null, effort: null, selectedNodeIds: [document.id], repairReports: [{ nodeId: document.id, reportId: "review_old" }], gaps: [],
+    items: [{ id: "item-delete", nodeId: document.id, title: "合同", expectedHash: null, instructions: "", status: "completed", revisionId, error: null }],
+    dismissals: [{ nodeId: document.id, revisionId, baseHash: null, fingerprint: "a".repeat(64), userId: "tester", createdAt: 1 }],
+    proposedTree: { schemaVersion: 3, instructions: "", nodes: runNodes },
+  }), "utf8");
+
+  const treeHash = store.readTree().hash!;
+  assert.throws(() => store.deleteDocument("knowledge-spec-coding", treeHash), /默认知识文档不能删除/u);
+  assert.throws(() => store.deleteDocument(document.id, "0".repeat(64)), /知识树已变化/u);
+  assert.equal(fs.existsSync(assetDir), true);
+  store.deleteDocument(document.id, treeHash);
+
+  assert.equal(store.readTree().tree.nodes.some(node => node.id === document.id), false);
+  assert.equal(fs.existsSync(assetDir), false);
+  assert.equal(fs.existsSync(changeDir), false);
+  const run = store.readRun("run-delete-test");
+  assert.deepEqual(run.items, []);
+  assert.deepEqual(run.selectedNodeIds, []);
+  assert.deepEqual(run.proposedTree?.nodes.some(node => node.id === document.id), false);
+  assert.equal(fs.existsSync(path.join(root, "docs", "合同.docx")), true, "原始项目文件不能被删除");
+
+  const importedAgain = await store.importDocument({ path: "docs/合同.docx", parentId: null, treeHash: store.readTree().hash, category: "product" });
+  assert.equal(importedAgain.id, document.id);
+  assert.equal(store.revisions(document.id).length, 1);
+  assert.equal(store.detail(document.id).current!.revision.id === revisionId, false);
+});
+
+test("彻底删除知识目录递归移除子目录和文件并保留原始文件", async t => {
+  const { root, store } = createProject();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, "docs", "sub"), { recursive: true });
+  fs.writeFileSync(path.join(root, "docs", "sub", "a.md"), "# A\n", "utf8");
+  fs.writeFileSync(path.join(root, "docs", "sub", "合同.docx"), docxBuffer("合同正文"));
+  store.saveTree({ schemaVersion: 3, instructions: "", nodes: knowledgeCategoryNodes() }, null);
+  const text = store.importFile({ path: "docs/sub/a.md", contentHash: store.readSource("docs/sub/a.md").contentHash, parentId: null, treeHash: store.readTree().hash, folderPath: "需求/子目录" });
+  const document = await store.importDocument({ path: "docs/sub/合同.docx", parentId: null, treeHash: store.readTree().hash, category: "product", folderPath: "需求/子目录" });
+  const tree = store.readTree().tree;
+  const folder = tree.nodes.find(node => node.parentId === "knowledge-product" && node.title === "需求")!;
+  const assetDir = path.join(root, store.root, "assets", document.id);
+  const deletedIds = store.deleteDocument(folder.id, store.readTree().hash!);
+  assert.deepEqual(new Set(deletedIds), new Set([folder.id, text.parentId!, document.parentId!, text.id, document.id]));
+  const after = store.readTree().tree.nodes;
+  assert.equal(after.some(node => [folder.id, text.parentId!, document.parentId!, text.id, document.id].includes(node.id)), false);
+  assert.equal(fs.existsSync(assetDir), false);
+  assert.equal(fs.existsSync(path.join(root, "docs", "sub", "合同.docx")), true);
+  assert.equal(fs.existsSync(path.join(root, "docs", "sub", "a.md")), true);
+});
+
+test("存在未完成采用引用时拒绝彻底删除且保持节点数据", async t => {
+  const { root, store } = createProject();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, "docs"), { recursive: true });
+  fs.writeFileSync(path.join(root, "docs", "合同.docx"), docxBuffer("合同正文"));
+  store.saveTree({ schemaVersion: 3, instructions: "", nodes: knowledgeCategoryNodes() }, null);
+  const document = await store.importDocument({ path: "docs/合同.docx", parentId: null, treeHash: store.readTree().hash, category: "product" });
+  const runPath = path.join(root, store.root, "runs", "run-adoption-test", "plan.json");
+  fs.mkdirSync(path.dirname(runPath), { recursive: true });
+  fs.writeFileSync(runPath, JSON.stringify({
+    schemaVersion: 1, id: "run-adoption-test", createdAt: "2026-01-01T00:00:00.000Z", mode: "batch", nodeId: null, prompt: "", engine: "codex",
+    model: null, effort: null, selectedNodeIds: [], repairReports: [], gaps: [], items: [],
+    adoptions: [{
+      requestId: "adoption-pending", treeHash: store.readTree().hash, planHash: "a".repeat(64), completed: false,
+      selections: [{ nodeId: "knowledge-spec-coding", revisionId: null }], appliedNodeIds: [], writtenNodeIds: [],
+      targetTree: store.readTree().tree, targetTreeHash: "b".repeat(64),
+    }],
+  }), "utf8");
+  const assetDir = path.join(root, store.root, "assets", document.id);
+  assert.throws(() => store.deleteDocument(document.id, store.readTree().hash!), /未完成的采用/u);
+  assert.equal(store.readTree().tree.nodes.some(node => node.id === document.id), true);
+  assert.equal(fs.existsSync(assetDir), true);
+});
+
+test("目录导入将同分类已平铺的导入节点迁移到对应目录", async t => {
+  const { root, store } = createProject();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, "docs", "requirements"), { recursive: true });
+  fs.writeFileSync(path.join(root, "docs", "requirements", "a.md"), "# A\n", "utf8");
+  fs.writeFileSync(path.join(root, "docs", "合同.docx"), docxBuffer("第一版合同"));
+  fs.writeFileSync(path.join(root, "docs", "规范.docx"), docxBuffer("第一版规范"));
+  fs.writeFileSync(path.join(root, "docs", "other.md"), "# Other\n", "utf8");
+  store.saveTree({ schemaVersion: 3, instructions: "", nodes: knowledgeCategoryNodes() }, null);
+
+  const textPath = "docs/requirements/a.md";
+  const text = store.importFile({ path: textPath, contentHash: store.readSource(textPath).contentHash, parentId: null, treeHash: store.readTree().hash, category: "product" });
+  const movedText = store.importFile({ path: textPath, contentHash: store.readSource(textPath).contentHash, parentId: null, treeHash: store.readTree().hash, category: "product", folderPath: "requirements" });
+  assert.equal(movedText.id, text.id);
+  let tree = store.readTree().tree;
+  const requirementDir = tree.nodes.find(node => node.parentId === "knowledge-product" && node.title === "requirements");
+  assert.equal(store.node(text.id).parentId, requirementDir?.id);
+  assert.equal(store.detail(text.id).reference?.content, "# A\n");
+
+  const contractPath = "docs/合同.docx";
+  const contract = await store.importDocument({ path: contractPath, parentId: null, treeHash: store.readTree().hash, category: "product" });
+  const movedContract = await store.importDocument({ path: contractPath, parentId: null, treeHash: store.readTree().hash, category: "product", folderPath: "contracts" });
+  assert.equal(movedContract.id, contract.id);
+  tree = store.readTree().tree;
+  const contractDir = tree.nodes.find(node => node.parentId === "knowledge-product" && node.title === "contracts");
+  assert.equal(store.node(contract.id).parentId, contractDir?.id);
+  assert.equal(store.revisions(contract.id).length, 1);
+
+  const specPath = "docs/规范.docx";
+  const spec = await store.importDocument({ path: specPath, parentId: null, treeHash: store.readTree().hash, category: "product" });
+  fs.writeFileSync(path.join(root, specPath), docxBuffer("第二版规范"));
+  const movedSpec = await store.importDocument({ path: specPath, parentId: null, treeHash: store.readTree().hash, category: "product", folderPath: "specs" });
+  assert.equal(movedSpec.id, spec.id);
+  assert.equal(store.node(spec.id).parentId, store.readTree().tree.nodes.find(node => node.parentId === "knowledge-product" && node.title === "specs")?.id);
+  assert.match(store.detail(spec.id).current!.content, /第二版规范/u);
+  assert.equal(store.revisions(spec.id).length, 2);
+
+  const otherPath = "docs/other.md";
+  store.importFile({ path: otherPath, contentHash: store.readSource(otherPath).contentHash, parentId: null, treeHash: store.readTree().hash, category: "product" });
+  assert.throws(() => store.importFile({ path: otherPath, contentHash: store.readSource(otherPath).contentHash, parentId: null, treeHash: store.readTree().hash, category: "specifications", folderPath: "其他" }), /已导入到/u);
 });
 
 test("批量导入 Markdown 仅保存引用关系并沿用最新树版本", () => {

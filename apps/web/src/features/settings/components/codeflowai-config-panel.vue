@@ -199,50 +199,49 @@ watch(
               工作区文档和规格库共用此目录。修改后先迁移已有文档，成功后才保存配置；工作区有运行或排队任务时暂不允许改名，目标目录须不存在。
             </div>
           </a-form-item>
-        </div>
-
-        <div class="codeflowai-cfg__group">
-          <div class="codeflowai-cfg__group-title">工作区文件索引</div>
-          <div class="codeflowai-cfg__file-index-layout">
-            <a-form-item label="最大索引路径数">
-              <a-input-number
-                v-model:value="form.fileIndexMaxEntries"
-                :min="1000"
-                :max="500000"
-                :step="10000"
-                :precision="0"
-                style="width: 240px"
-              />
-              <div class="codeflowai-cfg__hint">
-                默认值为 300000；保存后会在下次搜索或索引重建时生效。
-              </div>
-            </a-form-item>
-            <div class="codeflowai-cfg__default-exclusions">
-              <div class="codeflowai-cfg__default-exclusions-heading">
-                <div>
-                  <strong>默认排除规则</strong>
-                  <span>系统内置 · {{ defaultExclusionRuleCount }} 项</span>
+          <div class="codeflowai-cfg__subsection">
+            <div class="codeflowai-cfg__group-title">工作区文件索引</div>
+            <div class="codeflowai-cfg__file-index-layout">
+              <a-form-item label="最大索引路径数">
+                <a-input-number
+                  v-model:value="form.fileIndexMaxEntries"
+                  :min="1000"
+                  :max="500000"
+                  :step="10000"
+                  :precision="0"
+                  style="width: 240px"
+                />
+                <div class="codeflowai-cfg__hint">
+                  默认值为 300000；保存后会在下次搜索或索引重建时生效。
                 </div>
-                <a-button type="link" size="small" @click="defaultExclusionsExpanded = !defaultExclusionsExpanded" data-analytics-event="codeflowai_config_panel_default_exclusions_expanded">
-                  {{ defaultExclusionsExpanded ? "收起" : "查看全部" }}
-                  <template #icon><UpOutlined v-if="defaultExclusionsExpanded" /><DownOutlined v-else /></template>
-                </a-button>
-              </div>
-              <div class="codeflowai-cfg__rule-tokens">
-                <code v-for="rule in defaultExclusionPreview" :key="rule">{{ rule }}</code>
-                <span v-if="defaultExclusionRuleCount > defaultExclusionPreview.length">等 {{ defaultExclusionRuleCount }} 项</span>
-              </div>
-              <div class="codeflowai-cfg__custom-exclusion-path">
-                <span>工作区自定义排除</span>
-                <code>./codeflowai/file-index-ignore.txt</code>
+              </a-form-item>
+              <div class="codeflowai-cfg__default-exclusions">
+                <div class="codeflowai-cfg__default-exclusions-heading">
+                  <div>
+                    <strong>默认排除规则</strong>
+                    <span>系统内置 · {{ defaultExclusionRuleCount }} 项</span>
+                  </div>
+                  <a-button type="link" size="small" @click="defaultExclusionsExpanded = !defaultExclusionsExpanded" data-analytics-event="codeflowai_config_panel_default_exclusions_expanded">
+                    {{ defaultExclusionsExpanded ? "收起" : "查看全部" }}
+                    <template #icon><UpOutlined v-if="defaultExclusionsExpanded" /><DownOutlined v-else /></template>
+                  </a-button>
+                </div>
+                <div class="codeflowai-cfg__rule-tokens">
+                  <code v-for="rule in defaultExclusionPreview" :key="rule">{{ rule }}</code>
+                  <span v-if="defaultExclusionRuleCount > defaultExclusionPreview.length">等 {{ defaultExclusionRuleCount }} 项</span>
+                </div>
+                <div class="codeflowai-cfg__custom-exclusion-path">
+                  <span>工作区自定义排除</span>
+                  <code>./codeflowai/file-index-ignore.txt</code>
+                </div>
               </div>
             </div>
-          </div>
-          <div v-if="defaultExclusionsExpanded" class="codeflowai-cfg__exclusion-groups">
-            <div v-for="group in WORKSPACE_PATH_INDEX_DEFAULT_EXCLUSION_GROUPS" :key="group.key" class="codeflowai-cfg__exclusion-group">
-              <strong>{{ group.label }}</strong>
-              <div class="codeflowai-cfg__rule-tokens">
-                <code v-for="rule in exclusionEntries(group)" :key="rule">{{ rule }}</code>
+            <div v-if="defaultExclusionsExpanded" class="codeflowai-cfg__exclusion-groups">
+              <div v-for="group in WORKSPACE_PATH_INDEX_DEFAULT_EXCLUSION_GROUPS" :key="group.key" class="codeflowai-cfg__exclusion-group">
+                <strong>{{ group.label }}</strong>
+                <div class="codeflowai-cfg__rule-tokens">
+                  <code v-for="rule in exclusionEntries(group)" :key="rule">{{ rule }}</code>
+                </div>
               </div>
             </div>
           </div>
@@ -328,6 +327,11 @@ watch(
   letter-spacing: 0.3px;
   margin-bottom: 4px;
   text-transform: uppercase;
+}
+
+.codeflowai-cfg__subsection {
+  padding-top: 10px;
+  border-top: 1px solid var(--app-border);
 }
 
 .codeflowai-cfg__hint {

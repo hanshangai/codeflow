@@ -4095,6 +4095,10 @@ export class OrchestrationEngine {
   private resolveNodeCredentialSource(engine: EngineType, providerId: EngineModelProviderId): EngineCredentialSource {
     if (this.ctx.db.engineKeys.getActive(engine, providerId)) return "codeflow_key";
     if (providerId !== getDefaultEngineProviderId(engine)) return "none";
+    if (engine === "codex" && this.ctx.db.engineKeys.isCodexLocalSubscriptionSelected()) {
+      const native = readCodexNativeAuthState();
+      return native.available && native.source === "local_oauth" ? "local_oauth" : "none";
+    }
     const native = engine === "claude" ? readClaudeNativeAuthState() : readCodexNativeAuthState();
     return native.available ? native.source : "none";
   }

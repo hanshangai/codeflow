@@ -9,7 +9,7 @@ import { KnowledgeChangeStore } from "../../knowledge/knowledgeChangeStore.js";
 import { executeKnowledgeChangeRecheck } from "../../knowledge/knowledgeReviewExecution.js";
 import { executeKnowledgeAssetReadTool } from "../../knowledge/knowledgeAssetTools.js";
 import { createKnowledgeGenerationExecutor, describeKnowledgeGenerationFailure, isKnowledgeGenerationLogFailure } from "../../knowledge/knowledgeGenerationEngine.js";
-import { listKnowledgeConversations, createKnowledgeConversation, connectKnowledgeConversation, endKnowledgeConversation, requireKnowledgeConversationOwner } from "../../knowledge/knowledgeConversationService.js";
+import { listKnowledgeConversations, createKnowledgeConversation, connectKnowledgeConversation, endKnowledgeConversation, detachKnowledgeConversationsFromNode, requireKnowledgeConversationOwner } from "../../knowledge/knowledgeConversationService.js";
 import { logger } from "../../logger.js";
 import { KnowledgeUpdateService } from "../../knowledge/knowledgeUpdateService.js";
 import { resolveKnowledgeAssetsRoot } from "../../codeflowai/codeflowaiConfig.js";
@@ -130,6 +130,13 @@ export async function handleKnowledgeAssetRequest(ctx: ApiHandlerContext, req: A
       case "search": data = store.search(text("query", 500), input.nodeId == null ? null : text("nodeId"), input.includeDrafts === true); break;
       case "tree.save": store.saveTree(input.tree, nullable("expectedHash")); data = store.snapshot(canWrite); break;
       case "document.save": data = store.saveDocument({ nodeId: text("nodeId"), content: text("content", 2_000_000), sources: input.sources, expectedHash: nullable("expectedHash"), origin: "manual", summary: input.summary == null ? "人工编辑" : text("summary", 4000), adopt: true }); break;
+      case "document.delete": {
+        const nodeId = text("nodeId");
+        const deletedIds = store.deleteDocument(nodeId, text("expectedHash"));
+        await database(() => { for (const deletedId of deletedIds) detachKnowledgeConversationsFromNode({ db: ctx.db, workspaceId, nodeId: deletedId }); });
+        data = store.snapshot(canWrite);
+        break;
+      }
       case "revision.adopt": store.adopt(text("nodeId"), text("revisionId"), nullable("expectedHash")); data = store.detail(text("nodeId")); break;
       case "revision.adopt.batch": {
         if (!Array.isArray(input.nodeIds) || input.nodeIds.length < 1 || input.nodeIds.length > 500 || input.nodeIds.some(id => typeof id !== "string")) {
@@ -140,7 +147,8 @@ export async function handleKnowledgeAssetRequest(ctx: ApiHandlerContext, req: A
         break;
       }
       case "imports": data = store.importFiles(knowledgeText(input.directory ?? "", 1000), Number(input.offset ?? 0)); break;
-      case "import": store.importFile({ path: text("path", 1000), contentHash: text("contentHash"), parentId: nullable("parentId"), treeHash: nullable("treeHash"), category: input.category as Parameters<typeof store.importFile>[0]["category"], appliesTo: input.appliesTo as string[] | undefined }); data = store.snapshot(canWrite); break;
+      case "import": store.importFile({ path: text("path", 1000), contentHash: text("contentHash"), parentId: nullable("parentId"), treeHash: nullable("treeHash"), category: input.category as Parameters<typeof store.importFile>[0]["category"], appliesTo: input.appliesTo as string[] | undefined, ...(input.folderPath === undefined ? {} : { folderPath: text("folderPath", 1000) }) }); data = store.snapshot(canWrite); break;
+      case "import.document": await store.importDocument({ path: text("path", 1000), parentId: nullable("parentId"), treeHash: nullable("treeHash"), category: input.category as Parameters<typeof store.importDocument>[0]["category"], appliesTo: input.appliesTo as string[] | undefined, ...(input.folderPath === undefined ? {} : { folderPath: text("folderPath", 1000) }) }); data = store.snapshot(canWrite); break;
       case "source": {
         const requestedCount = Number(input.count ?? 200);
         const count = Number.isFinite(requestedCount) ? Math.min(500, Math.max(1, Math.trunc(requestedCount))) : 200;

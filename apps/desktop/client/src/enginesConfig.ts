@@ -10,6 +10,8 @@ export type EngineCredentialConfig = {
   apiKey?: string | null;
   baseUrl?: string | null;
   credentialIdentity?: { keyId: string; serverOrigin: string; ownerUserId: string; accountSessionId: string; generation: number };
+  /** 显式使用本机 Codex ChatGPT 订阅：启动 app-server 时禁止继承公共 API Key 环境变量。 */
+  nativeSubscription?: boolean;
 };
 
 export type NativeEngineAuthState = {
@@ -471,28 +473,94 @@ export function switchCodexAuthFile(authPath: string, apiKey: string | null): vo
   const normalizedApiKey = typeof apiKey === "string" ? apiKey.trim() : "";
   if (normalizedApiKey) {
     fs.mkdirSync(path.dirname(authPath), { recursive: true });
+    const currentState = fs.existsSync(authPath)
+      ? readCodexNativeAuthStateFromText(fs.readFileSync(authPath, "utf-8"))
+      : null;
     if (!fs.existsSync(backupPath)) {
       if (fs.existsSync(authPath)) {
         fs.copyFileSync(authPath, backupPath, fs.constants.COPYFILE_EXCL);
       } else {
         fs.writeFileSync(backupPath, "{}\n", { encoding: "utf-8", flag: "wx" });
       }
+    } else if (currentState?.available && currentState.source === "local_oauth") {
+      // 当前 auth.json 是用户新登录的 ChatGPT 态；刷新备份，避免写 Key 后清除 Key 时丢失新登录态。
+      fs.copyFileSync(authPath, backupPath);
     }
     atomicWriteJson(authPath, { [CODEX_NATIVE_AUTH_API_KEY_FIELD]: normalizedApiKey });
     return;
   }
 
   if (fs.existsSync(backupPath)) {
-    const tmpPath = createAtomicTempPath(authPath);
-    fs.copyFileSync(backupPath, tmpPath);
-    fs.renameSync(tmpPath, authPath);
-    fs.unlinkSync(backupPath);
-    return;
+    const currentContent = fs.existsSync(authPath) ? fs.readFileSync(authPath, "utf-8") : "";
+    const currentState = readCodexNativeAuthStateFromText(currentContent);
+    if (currentState.available && currentState.source === "local_oauth") {
+      // 用户已在 Codex CLI 重新登录 ChatGPT；保留新登录态并丢弃旧 Key 备份，避免清除 Key 时覆盖。
+      fs.unlinkSync(backupPath);
+    } else {
+      const tmpPath = createAtomicTempPath(authPath);
+      fs.copyFileSync(backupPath, tmpPath);
+      fs.renameSync(tmpPath, authPath);
+      fs.unlinkSync(backupPath);
+      return;
+    }
   }
 
   if (!fs.existsSync(authPath)) return;
   const data = clearLegacyCodexAuthJsonData(JSON.parse(fs.readFileSync(authPath, "utf-8")));
   atomicWriteJson(authPath, data);
+}
+
+const CODEX_LOGIN_AUTH_BACKUP_SUFFIX = ".codeflow-login-backup";
+
+/** 设备登录开始前备份当前 auth.json；成功/失败均只由本次登录流程收尾。 */
+export async function backupCodexAuthForLogin(): Promise<void> {
+  await withCodexConfigWriteLock(() => {
+    fs.mkdirSync(path.dirname(CODEX_AUTH_PATH), { recursive: true });
+    const backupPath = `${CODEX_AUTH_PATH}${CODEX_LOGIN_AUTH_BACKUP_SUFFIX}`;
+    if (fs.existsSync(CODEX_AUTH_PATH)) {
+      fs.copyFileSync(CODEX_AUTH_PATH, backupPath);
+    } else {
+      fs.writeFileSync(backupPath, "", { encoding: "utf-8" });
+    }
+  });
+}
+
+/** 登录失败/取消时原样恢复登录前 auth.json，避免破坏当前 CodeFlow Key 或旧登录态。 */
+export async function restoreCodexAuthAfterFailedLogin(): Promise<void> {
+  await withCodexConfigWriteLock(() => {
+    const backupPath = `${CODEX_AUTH_PATH}${CODEX_LOGIN_AUTH_BACKUP_SUFFIX}`;
+    if (!fs.existsSync(backupPath)) return;
+    const content = fs.readFileSync(backupPath, "utf-8");
+    if (content) {
+      const tmpPath = createAtomicTempPath(CODEX_AUTH_PATH);
+      fs.writeFileSync(tmpPath, content, { encoding: "utf-8" });
+      fs.renameSync(tmpPath, CODEX_AUTH_PATH);
+    } else if (fs.existsSync(CODEX_AUTH_PATH)) {
+      fs.unlinkSync(CODEX_AUTH_PATH);
+    }
+    fs.unlinkSync(backupPath);
+  });
+}
+
+/** 登录成功后删除临时备份，保留 CLI 新写入的 ChatGPT 登录态。 */
+export async function finalizeCodexAuthAfterLogin(): Promise<void> {
+  await withCodexConfigWriteLock(() => {
+    const backupPath = `${CODEX_AUTH_PATH}${CODEX_LOGIN_AUTH_BACKUP_SUFFIX}`;
+    if (fs.existsSync(backupPath)) fs.unlinkSync(backupPath);
+  });
+}
+
+/** 显式退出登录后只清理 OAuth 登录恢复点；保留原生 API Key 备份供清除 CodeFlow Key 时恢复。 */
+export async function clearCodexAuthBackupsAfterLogout(): Promise<void> {
+  await withCodexConfigWriteLock(() => {
+    const backupPath = `${CODEX_AUTH_PATH}.codeflow-backup`;
+    if (fs.existsSync(backupPath)) {
+      const content = fs.readFileSync(backupPath, "utf-8");
+      if (readCodexNativeAuthStateFromText(content).source === "local_oauth") fs.unlinkSync(backupPath);
+    }
+    const loginBackupPath = `${CODEX_AUTH_PATH}${CODEX_LOGIN_AUTH_BACKUP_SUFFIX}`;
+    if (fs.existsSync(loginBackupPath)) fs.unlinkSync(loginBackupPath);
+  });
 }
 
 /** 清理升级前无备份 auth.json 中的旧 Key 字段，保留其余认证内容。 */

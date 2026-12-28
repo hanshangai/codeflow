@@ -54,6 +54,7 @@ const FS_SEARCH_EXCLUDED_DIRS = new Set([
   "coverage",
   ".turbo",
   ".cache",
+  ".codeflow-transfer-tmp",
 ]);
 const CLIENT_DIRECTORY_EXCLUDED_NAMES = new Set([
   "$recycle.bin",

@@ -7,6 +7,7 @@ import type { SqliteDb } from "../sqliteTypes.js";
 export type EngineKeySource = 'unknown' | 'user_configured' | 'builtin';
 export type BuiltInEngineKeyMetadata = { serverOrigin: string; ownerUserId: string; keyId: string; secretRef: string };
 const NATIVE_FALLBACK_BLOCK_PREFIX = 'engine_native_fallback_block:';
+const CODEX_LOCAL_SUBSCRIPTION_SELECTED_KEY = 'engine_codex_local_subscription_selected';
 
 export type PersistedEngineKey = {
   id: string;
@@ -128,6 +129,23 @@ export class EngineKeyRepo {
     return Boolean(this.db.prepare("SELECT 1 FROM meta WHERE key LIKE ? AND value = '1' LIMIT 1").get(`${NATIVE_FALLBACK_BLOCK_PREFIX}${engine}:%`));
   }
 
+  /** 是否已明确选择本机 Codex CLI 的 ChatGPT 订阅作为 Codex 凭据来源。 */
+  isCodexLocalSubscriptionSelected(): boolean {
+    const row = this.db.prepare("SELECT value FROM meta WHERE key = ?").get(CODEX_LOCAL_SUBSCRIPTION_SELECTED_KEY) as { value?: string | null } | undefined;
+    return String(row?.value ?? "").trim() === "1";
+  }
+
+  /** 持久化/清除 ChatGPT 订阅选择；写入失败原样抛出，由调用边界中止后续切换。 */
+  setCodexLocalSubscriptionSelected(selected: boolean): void {
+    if (selected) {
+      this.db
+        .prepare("INSERT INTO meta(key, value) VALUES (?, '1') ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+        .run(CODEX_LOCAL_SUBSCRIPTION_SELECTED_KEY);
+      return;
+    }
+    this.db.prepare("DELETE FROM meta WHERE key = ?").run(CODEX_LOCAL_SUBSCRIPTION_SELECTED_KEY);
+  }
+
   /** 卸载先持久禁回落并停用全部 Key；独立同步事务不跨凭据存储调用。 */
   beginDesktopUninstallCredentialCleanup(): void {
     this.db.transaction(() => {
@@ -139,6 +157,7 @@ export class EngineKeyRepo {
         scopes.add(scope);
       }
       this.db.prepare('UPDATE engine_keys SET is_active = 0').run();
+      this.setCodexLocalSubscriptionSelected(false);
     })();
   }
 
@@ -275,6 +294,12 @@ export class EngineKeyRepo {
     const now = Date.now();
     this.db.prepare("UPDATE engine_keys SET is_active = 0, updated_at = ? WHERE id = ?").run(now, id);
     return { ...entry, isActive: false, updatedAt: now };
+  }
+
+  /** 原子停用指定引擎全部默认 Key，供显式切换本机订阅凭据。 */
+  deactivateAllActiveForEngine(engine: EngineType): void {
+    const now = Date.now();
+    this.db.prepare("UPDATE engine_keys SET is_active = 0, updated_at = ? WHERE engine = ? AND is_active = 1").run(now, engine);
   }
 
   /** 在单个事务内恢复某引擎的完整 Key 快照，供 native 配置同步失败时补偿。 */

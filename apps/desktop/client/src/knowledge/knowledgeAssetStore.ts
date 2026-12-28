@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import {
+  DOCUMENT_ATTACHMENT_LIMITS,
   KNOWLEDGE_CATEGORIES,
   KNOWLEDGE_DEFAULT_DOCUMENTS,
   KNOWLEDGE_SPECIFICATION_CHAR_LIMIT,
@@ -20,11 +21,14 @@ import {
 import { KnowledgeSearchIndex, type KnowledgeSearchDocument, type KnowledgeSearchResult } from "./knowledgeSearchIndex.js";
 import { resolveKnowledgeAssetsRoot } from "../codeflowai/codeflowaiConfig.js";
 import { isClientProcessRunning } from "../startup/clientStartupGuards.js";
+import { extractDocumentAttachmentInWorker } from "../fs/documentAttachmentWorkerClient.js";
 
 const SHA = /^[a-f0-9]{64}$/;
-const EXCLUDED = /^(?:\.git|\.codeflowai|\.codeflow|node_modules|\.env(?:\..*)?|\.ssh|\.aws|\.azure|\.venv|\.tmp|\.playwright-mcp|test-results|playwright-report|dist|build|coverage|knowledge-cache|knowledge-input-snapshots)$/i;
+const EXCLUDED = /^(?:\.git|\.codeflowai|\.codeflow|\.codeflow-transfer-tmp|node_modules|\.env(?:\..*)?|\.ssh|\.aws|\.azure|\.venv|\.tmp|\.playwright-mcp|test-results|playwright-report|dist|build|coverage|knowledge-cache|knowledge-input-snapshots)$/i;
 const SECRET_FILE = /(?:^|\/)(?:credentials(?:\.[^/]*)?|id_rsa|id_ed25519|[^/]*\.(?:pem|key|p12|pfx))$/i;
 const IMPORTABLE_DOCUMENT = /\.(?:md|mdx|txt|rst|adoc)$/i;
+const IMPORTABLE_BINARY_DOCUMENT = /\.(?:doc|docx|xls|xlsx|ppt|pptx|pdf)$/i;
+const MAX_IMPORT_SOURCE_BYTES = DOCUMENT_ATTACHMENT_LIMITS.maxSourceBytes;
 type SnapshotCacheEntry = { stamp: string; expiresAt: number; value: KnowledgeAssetsSnapshot };
 
 /** 保留安全的超限诊断，调用方可针对正文长度选择显式降级。 */
@@ -359,7 +363,7 @@ export class KnowledgeAssetStore {
         if (knowledgeJson(previous.nodes.find(old => old.id === node.id)?.reference) !== knowledgeJson(node.reference) && source.contentHash !== node.reference!.adoptedContentHash) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_SOURCE_CHANGED", `引用已变化，请重新预览：${node.reference!.path}`);
       }
       const ids = new Set(tree.nodes.map(n => n.id));
-      if (previous.nodes.some(n => !ids.has(n.id))) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_TREE_INVALID", "已有节点请使用归档，不能从树中直接删除");
+      if (previous.nodes.some(n => !ids.has(n.id))) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_TREE_INVALID", "已有节点请使用删除操作，不能从树中直接删除");
       this.writeManifest(tree.schemaVersion);
       const body = knowledgeJson(tree);
       this.files.write(this.treePath, body);
@@ -367,6 +371,107 @@ export class KnowledgeAssetStore {
     });
     this.invalidateSnapshotCache();
     return result;
+  }
+
+  /** 判断任务文件是否仍引用指定知识节点，用于彻底删除前清理待确认与历史引用。 */
+  private runReferencesNodes(run: KnowledgeGenerationRun, nodeIds: ReadonlySet<string>): boolean {
+    const has = (id: string | null | undefined) => Boolean(id && nodeIds.has(id));
+    return has(run.nodeId) || run.items.some(item => nodeIds.has(item.nodeId))
+      || Boolean(run.selectedNodeIds?.some(has)) || Boolean(run.planningDecisions?.some(item => nodeIds.has(item.nodeId)))
+      || Boolean(run.repairReports?.some(item => nodeIds.has(item.nodeId))) || Boolean(run.maintenanceRequirementNodeIds?.some(has))
+      || Boolean(run.dismissals?.some(item => nodeIds.has(item.nodeId)))
+      || Boolean(run.adoptions?.some(receipt => receipt.selections.some(selection => nodeIds.has(selection.nodeId))))
+      || Boolean(run.proposedTree?.nodes.some(node => nodeIds.has(node.id))) || Boolean(run.baseTree?.nodes.some(node => nodeIds.has(node.id)));
+  }
+  /** 从任务文件中移除已删除节点，防止旧候选或未采用版本继续投影到待确认列表。 */
+  private stripNodesFromRun(run: KnowledgeGenerationRun, nodeIds: ReadonlySet<string>): void {
+    if (run.nodeId && nodeIds.has(run.nodeId)) run.nodeId = null;
+    run.items = run.items.filter(item => !nodeIds.has(item.nodeId));
+    if (run.selectedNodeIds) run.selectedNodeIds = run.selectedNodeIds.filter(id => !nodeIds.has(id));
+    if (run.planningDecisions) run.planningDecisions = run.planningDecisions.filter(item => !nodeIds.has(item.nodeId));
+    if (run.repairReports) run.repairReports = run.repairReports.filter(item => !nodeIds.has(item.nodeId));
+    if (run.maintenanceRequirementNodeIds) run.maintenanceRequirementNodeIds = run.maintenanceRequirementNodeIds.filter(id => !nodeIds.has(id));
+    if (run.dismissals) run.dismissals = run.dismissals.filter(item => !nodeIds.has(item.nodeId));
+    if (run.adoptions) for (const receipt of run.adoptions) {
+      receipt.selections = receipt.selections.filter(selection => !nodeIds.has(selection.nodeId));
+      if (receipt.appliedNodeIds) receipt.appliedNodeIds = receipt.appliedNodeIds.filter(id => !nodeIds.has(id));
+      if (receipt.writtenNodeIds) receipt.writtenNodeIds = receipt.writtenNodeIds.filter(id => !nodeIds.has(id));
+    }
+    if (run.proposedTree) run.proposedTree = { ...run.proposedTree, nodes: run.proposedTree.nodes.filter(node => !nodeIds.has(node.id)) };
+    if (run.baseTree) run.baseTree = { ...run.baseTree, nodes: run.baseTree.nodes.filter(node => !nodeIds.has(node.id)) };
+  }
+  /** 在删除前校验活动任务和未完成采用，返回需要一并写回的任务文件。 */
+  private planNodeCleanupFromRuns(nodeIds: ReadonlySet<string>): Array<{ path: string; run: KnowledgeGenerationRun }> {
+    const updates: Array<{ path: string; run: KnowledgeGenerationRun }> = [];
+    for (const runId of this.files.directories(`${this.root}/runs`)) {
+      const runPath = `${this.root}/runs/${knowledgeId(runId)}/plan.json`;
+      if (!this.files.exists(runPath)) continue;
+      const run = this.readRun(runId);
+      if (run.adoptions?.some(receipt => !receipt.completed && !receipt.cancelled
+        && (receipt.selections.some(selection => nodeIds.has(selection.nodeId)) || Boolean(receipt.targetTree?.nodes?.some(node => nodeIds.has(node.id)))))) {
+        throw new KnowledgeAssetError("KNOWLEDGE_ASSET_CONFLICT", "该知识文件存在未完成的采用，请先处理后再删除", 409);
+      }
+      if (!this.runReferencesNodes(run, nodeIds)) continue;
+      if (this.isRunExecuting(runId)) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_CONFLICT", "该知识文件正在被任务处理，请先停止任务再删除", 409);
+      this.stripNodesFromRun(run, nodeIds);
+      updates.push({ path: runPath, run });
+    }
+    return updates;
+  }
+  /** 找出属于删除范围的修改建议目录，交给同一删除写锁清理。 */
+  private nodeChangeRoots(nodeIds: ReadonlySet<string>): string[] {
+    const roots: string[] = [];
+    for (const changeId of this.files.directories(`${this.root}/changes`)) {
+      const root = `${this.root}/changes/${knowledgeId(changeId)}`;
+      const summaryPath = `${root}/summary.json`, changePath = `${root}/change.json`;
+      const owner = this.files.exists(summaryPath)
+        ? this.files.json<{ nodeId?: unknown }>(summaryPath).nodeId
+        : this.files.exists(changePath) ? this.files.json<{ nodeId?: unknown }>(changePath).nodeId : undefined;
+      if (typeof owner === "string" && nodeIds.has(owner)) roots.push(root);
+    }
+    return roots;
+  }
+  /** 彻底删除知识文件或目录：移除节点及后代并清理版本、复检、修改建议和任务引用，原始项目文件不动。 */
+  deleteDocument(nodeId: string, expectedTreeHash: string): string[] {
+    const id = knowledgeId(nodeId);
+    let deleted: string[] = [];
+    try {
+      this.files.mutate(() => {
+        this.assertTreeHash(expectedTreeHash);
+        const tree = this.readTree(false).tree;
+        const node = tree.nodes.find(item => item.id === id);
+        if (!node) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_NOT_FOUND", "知识节点不存在或已删除", 404);
+        if (isKnowledgeDefaultDocumentSlot(id)) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_CONFLICT", "默认知识文档不能删除", 400);
+        if (node.parentId === null || node.contentMode === "directory" && tree.nodes.some(item => item.id === id && item.category !== undefined)) {
+          throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "分类目录不能删除", 400);
+        }
+        if (node.contentMode !== "directory" && tree.nodes.some(item => item.parentId === id)) {
+          throw new KnowledgeAssetError("KNOWLEDGE_ASSET_CONFLICT", "该知识下仍有子节点，请先删除子节点", 409);
+        }
+        const targetIds = new Set<string>([id]);
+        if (node.contentMode === "directory") {
+          const queue = [id];
+          while (queue.length) {
+            const parentId = queue.shift()!;
+            for (const child of tree.nodes) if (child.parentId === parentId && !targetIds.has(child.id)) { targetIds.add(child.id); queue.push(child.id); }
+          }
+        }
+        if ([...targetIds].some(targetId => isKnowledgeDefaultDocumentSlot(targetId))) {
+          throw new KnowledgeAssetError("KNOWLEDGE_ASSET_CONFLICT", "删除范围包含默认知识文档，不能删除", 400);
+        }
+        const nextTree = parseKnowledgeAssetTree({ ...tree, nodes: tree.nodes.filter(item => !targetIds.has(item.id)) });
+        const runUpdates = this.planNodeCleanupFromRuns(targetIds);
+        const changeRoots = this.nodeChangeRoots(targetIds);
+        const assetRoots = [...targetIds].map(targetId => `${this.root}/assets/${targetId}`).filter(root => this.files.exists(root));
+        this.writeManifest(nextTree.schemaVersion);
+        this.files.write(this.treePath, knowledgeJson(nextTree));
+        for (const update of runUpdates) this.files.write(update.path, knowledgeJson(update.run));
+        for (const root of assetRoots) fs.rmSync(this.files.resolve(root, true), { recursive: true, force: true });
+        for (const root of changeRoots) fs.rmSync(this.files.resolve(root, true), { recursive: true, force: true });
+        deleted = [...targetIds];
+      });
+    } finally { this.invalidateSnapshotCache(); }
+    return deleted;
   }
 
   /** 先建立格式门禁，避免旧 Client 保存树时丢失新版节点字段；调用方必须持有项目写锁。 */
@@ -697,9 +802,11 @@ export class KnowledgeAssetStore {
     }
     const currentHash = this.currentHash(nodeId);
     const freshness = (current?.sources ?? []).filter(s => !!s.path).map(s => {
-      try { return { path: s.path!, state: (knowledgeHash(this.files.read(s.path!)) === s.contentHash ? "unchanged" : "changed") as "unchanged" | "changed" }; }
+      try { return { path: s.path!, state: (knowledgeHash(this.files.read(s.path!, IMPORTABLE_BINARY_DOCUMENT.test(s.path!) ? MAX_IMPORT_SOURCE_BYTES : undefined)) === s.contentHash ? "unchanged" : "changed") as "unchanged" | "changed" }; }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code === "ENOENT") return { path: s.path!, state: "missing" as const };
+        // 来源被替换为目录、特殊文件或超过读取上限时，不可能仍是原归档内容。
+        if (error instanceof KnowledgeAssetError && error.code === "KNOWLEDGE_ASSET_FILE_INVALID") return { path: s.path!, state: "changed" as const };
         throw error;
       }
     });
@@ -715,7 +822,9 @@ export class KnowledgeAssetStore {
     nodeId: string; content: string; sources: unknown; expectedHash: string | null;
     origin: KnowledgeAssetRevision["origin"]; instructions?: string; userInstructions?: string; summary?: string; runId?: string | null;
     adopt?: boolean;
-    newNode?: { node: KnowledgeAssetNode; treeHash: string | null };
+    newNode?: { node: KnowledgeAssetNode; treeHash: string | null; relatedNodes?: KnowledgeAssetNode[] };
+    /** 目录导入允许把同来源已导入文档迁移到新目录，并在同一写锁内发布树。 */
+    relocate?: { parentId: string; orderKey: string; relatedNodes?: KnowledgeAssetNode[]; treeHash: string | null };
     /** 同一文件写锁中写入关联审批记录，防止审批与版本并发修改。 */
     beforeSave?: () => void;
     afterSave?: (revision: KnowledgeAssetRevision) => void;
@@ -732,8 +841,31 @@ export class KnowledgeAssetStore {
       const assetRoot = `${this.root}/assets/${knowledgeId(node.id)}`;
       if (input.newNode) {
         this.assertTreeHash(input.newNode.treeHash);
-        if (node.id !== input.nodeId || tree.nodes.some(n => n.id === node.id) || this.files.exists(assetRoot)) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_CONFLICT", "导入节点或文件已存在，请重新检查项目知识");
-        nextTree = parseKnowledgeAssetTree({ ...tree, nodes: [...tree.nodes, node] });
+        const relatedNodes = input.newNode.relatedNodes ?? [];
+        const newIds = new Set<string>();
+        for (const candidate of [...relatedNodes, node]) {
+          if (newIds.has(candidate.id) || tree.nodes.some(existing => existing.id === candidate.id)) {
+            throw new KnowledgeAssetError("KNOWLEDGE_ASSET_CONFLICT", "导入节点或文件已存在，请重新检查项目知识");
+          }
+          newIds.add(candidate.id);
+        }
+        if (node.id !== input.nodeId || this.files.exists(assetRoot)) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_CONFLICT", "导入节点或文件已存在，请重新检查项目知识");
+        nextTree = parseKnowledgeAssetTree({ ...tree, nodes: [...tree.nodes, ...relatedNodes, node] });
+        this.validateSourceScope(nextTree);
+      } else if (input.relocate) {
+        this.assertTreeHash(input.relocate.treeHash);
+        const relatedNodes = input.relocate.relatedNodes ?? [];
+        const newIds = new Set<string>();
+        for (const candidate of relatedNodes) {
+          if (newIds.has(candidate.id) || tree.nodes.some(existing => existing.id === candidate.id)) {
+            throw new KnowledgeAssetError("KNOWLEDGE_ASSET_CONFLICT", "导入节点或文件已存在，请重新检查项目知识");
+          }
+          newIds.add(candidate.id);
+        }
+        const relocatedNodes = tree.nodes.map(existing => existing.id === node.id
+          ? { ...existing, parentId: input.relocate!.parentId, orderKey: input.relocate!.orderKey }
+          : existing);
+        nextTree = parseKnowledgeAssetTree({ ...tree, nodes: [...relocatedNodes, ...relatedNodes] });
         this.validateSourceScope(nextTree);
       }
       this.assertDocumentOrigin(node.id, input.origin, nextTree ?? tree);
@@ -777,7 +909,7 @@ export class KnowledgeAssetStore {
         }
         return revision;
       } catch (error) {
-        if (nextTree) {
+        if (input.newNode) {
           try { fs.rmSync(this.files.resolve(assetRoot, true), { recursive: true, force: true }); }
           catch (cleanupError) { throw new AggregateError([error, cleanupError], `导入失败且残留文件清理失败：${assetRoot}；${knowledgeFailure(error).message}；${knowledgeFailure(cleanupError).message}`); }
         }
@@ -869,7 +1001,7 @@ export class KnowledgeAssetStore {
         const received = typeof s.contentHash === "string" ? s.contentHash.trim() : "";
         throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", `来源 ${relative} 必须携带完整的 64 位 SHA256 内容指纹（当前${received ? `为 ${received.length} 位` : "缺失"}）；请重新调用 knowledge.source.read`, 400);
       }
-      if (checkHash && knowledgeHash(this.files.read(relative)) !== s.contentHash) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_SOURCE_CHANGED", `来源已变化，请重新读取：${relative}`);
+      if (checkHash && knowledgeHash(this.files.read(relative, IMPORTABLE_BINARY_DOCUMENT.test(relative) ? MAX_IMPORT_SOURCE_BYTES : undefined)) !== s.contentHash) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_SOURCE_CHANGED", `来源已变化，请重新读取：${relative}`);
       const source: KnowledgeAssetSource = { kind: s.kind, path: relative, contentHash: s.contentHash, relation };
       if (s.symbol !== undefined) source.symbol = knowledgeText(s.symbol, 500, true);
       if (s.startLine !== undefined || s.endLine !== undefined) {
@@ -919,6 +1051,7 @@ export class KnowledgeAssetStore {
 
   readSource(relative: string, startLine = 1, count = 200): { path: string; contentHash: string; startLine: number; endLine: number; totalLines: number; content: string } {
     relative = this.sourcePath(relative);
+    if (IMPORTABLE_BINARY_DOCUMENT.test(relative)) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", `来源是二进制原始文档，请读取导入生成的知识文档：${relative}`, 400);
     if (!Number.isSafeInteger(startLine) || startLine < 1 || !Number.isSafeInteger(count) || count < 1 || count > 500) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "每次读取 1 至 500 行", 400);
     let bytes: Buffer;
     try {
@@ -970,9 +1103,13 @@ export class KnowledgeAssetStore {
     return result;
   }
 
-  /** 从项目根或指定目录分页预览可导入文档；不创建目录，并排除知识库自身。 */
+  /**
+   * 从项目根或指定目录分页预览可导入文档；不创建目录，并排除知识库自身。
+   * 仅列出当前目录一层，调用方按目录逐页读取并自行遍历子目录，不预扫描总数。
+   */
   importFiles(directory = "", offset = 0): { files: KnowledgeAssetImportFile[]; directories: string[]; nextOffset: number | null } {
     const normalizedDirectory = directory.replace(/\\/g, "/");
+    if (!Number.isSafeInteger(offset) || offset < 0) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "目录游标无效", 400);
     if (this.isKnowledgePath(normalizedDirectory)) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "不能从项目知识目录再次导入文档", 400);
     let listing: ReturnType<KnowledgeAssetStore["listFiles"]>;
     try {
@@ -983,8 +1120,20 @@ export class KnowledgeAssetStore {
       }
       throw error;
     }
-    const files = listing.entries.filter(e => !e.directory && IMPORTABLE_DOCUMENT.test(e.path)).map(e => ({ path: e.path, title: path.posix.basename(e.path).replace(/\.(?:md|mdx|txt|rst|adoc)$/i, ""), contentHash: knowledgeHash(this.files.read(e.path)) }));
+    const files = listing.entries.filter(e => !e.directory && this.isImportablePath(e.path)).map(e => this.importableFile(e.path));
     return { files, directories: listing.entries.filter(e => e.directory && !this.isKnowledgePath(e.path)).map(e => e.path), nextOffset: listing.nextOffset };
+  }
+  /** 文本与 Office/PDF 均可导入；二进制文档在逐个导入时才提取正文。 */
+  private isImportablePath(relative: string): boolean {
+    return IMPORTABLE_DOCUMENT.test(relative) || IMPORTABLE_BINARY_DOCUMENT.test(relative);
+  }
+  /** 单文件导入预览项；二进制文档不在列表阶段读取或提取正文。 */
+  private importableFile(relative: string): KnowledgeAssetImportFile {
+    const title = path.posix.basename(relative).replace(/\.(?:md|mdx|txt|rst|adoc|doc|docx|xls|xlsx|ppt|pptx|pdf)$/i, "");
+    if (IMPORTABLE_BINARY_DOCUMENT.test(relative)) {
+      return { path: relative, title, contentHash: null, kind: "document", sizeBytes: fs.statSync(this.files.resolve(relative)).size };
+    }
+    return { path: relative, title, contentHash: knowledgeHash(this.files.read(relative)), kind: "text" };
   }
   /** 按真实路径排除知识库，兼容大小写不敏感文件系统和项目内符号链接别名。 */
   private isKnowledgePath(relative: string): boolean {
@@ -993,8 +1142,51 @@ export class KnowledgeAssetStore {
     const distance = path.relative(root, candidate);
     return distance === "" || (distance !== ".." && !distance.startsWith(`..${path.sep}`) && !path.isAbsolute(distance));
   }
+  /** 校验相对导入目录路径，只接受安全的 "/" 分段，防止越界或创建非法标题。 */
+  private importFolderSegments(folderPath: string | undefined): string[] {
+    if (folderPath === undefined) return [];
+    if (typeof folderPath !== "string" || !folderPath || folderPath.length > 1000) {
+      throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "导入目录路径无效", 400);
+    }
+    const segments = folderPath.split("/");
+    if (segments.length > 50 || segments.some(segment => !segment || segment === "." || segment === ".." || segment.length > 200
+      || segment !== segment.trim() || /[\\:\x00-\x1f]/.test(segment) || /[. ]$/.test(segment))) {
+      throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "导入目录路径无效", 400);
+    }
+    return segments;
+  }
+  /** 按相对目录链查找或暂存目录节点；已有同名目录复用，冲突时明确失败，由调用方随文件一次写入。 */
+  private resolveImportFolder(nodes: KnowledgeAssetNode[], baseParentId: string, folderPath: string | undefined): { parentId: string; directories: KnowledgeAssetNode[] } {
+    const segments = this.importFolderSegments(folderPath);
+    let parentId = baseParentId;
+    const directories: KnowledgeAssetNode[] = [];
+    const working = [...nodes];
+    for (const [index, title] of segments.entries()) {
+      const siblings = working.filter(node => node.parentId === parentId && node.title === title);
+      const existing = siblings.find(node => node.contentMode === "directory" && !node.archived);
+      if (existing) { parentId = existing.id; continue; }
+      if (siblings.some(node => node.contentMode === "directory" && node.archived)) {
+        throw new KnowledgeAssetError("KNOWLEDGE_ASSET_CONFLICT", `导入目录已归档，请先恢复：${title}`, 409);
+      }
+      if (siblings.some(node => node.contentMode !== "directory" && !node.archived)) {
+        throw new KnowledgeAssetError("KNOWLEDGE_ASSET_CONFLICT", `目标位置已存在同名文档，不能创建目录：${title}`, 409);
+      }
+      const id = `import_dir_${knowledgeHash(`${parentId}\0${title}`).slice(0, 24)}`;
+      if (working.some(node => node.id === id)) {
+        throw new KnowledgeAssetError("KNOWLEDGE_ASSET_CONFLICT", `导入目录标识冲突，请调整目录名称：${title}`, 409);
+      }
+      const directory: KnowledgeAssetNode = {
+        id, parentId, title, orderKey: String(working.length).padStart(8, "0"),
+        summary: `导入目录：${segments.slice(0, index + 1).join("/")}`, tags: [], instructions: "", sourceScope: [], contentMode: "directory",
+      };
+      directories.push(directory);
+      working.push(directory);
+      parentId = id;
+    }
+    return { parentId, directories };
+  }
   /** 导入只建立实时原文引用；分类及来源确认后一次发布，不复制正文或创建生成版本。 */
-  importFile(input: { path: string; contentHash: string; parentId: string | null; treeHash: string | null; category?: KnowledgeAssetNode["category"]; appliesTo?: string[] }): KnowledgeAssetNode {
+  importFile(input: { path: string; contentHash: string; parentId: string | null; treeHash: string | null; category?: KnowledgeAssetNode["category"]; appliesTo?: string[]; folderPath?: string }): KnowledgeAssetNode {
     const relative = this.sourcePath(input.path);
     if (!IMPORTABLE_DOCUMENT.test(relative) || this.isKnowledgePath(relative)) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "请选择现有知识库之外的 Markdown 或纯文本文档", 400);
     const bytes = this.files.read(relative);
@@ -1010,21 +1202,148 @@ export class KnowledgeAssetStore {
     if (input.appliesTo !== undefined && category !== "specifications") throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "只有规格约束可以设置适用范围", 400);
     if (input.appliesTo !== undefined && (!Array.isArray(input.appliesTo) || input.appliesTo.length > 100)) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "规格适用范围须为最多 100 项的路径数组", 400);
     const appliesTo = input.appliesTo?.map(knowledgeRelativePath);
-    const parentId = input.parentId ?? categoryRoot.id;
-    if (this.category(parentId, { ...tree, nodes }) !== category) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "导入分类与目标目录不一致", 400);
+    const baseParentId = input.parentId ?? categoryRoot.id;
+    if (this.category(baseParentId, { ...tree, nodes }) !== category) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "导入分类与目标目录不一致", 400);
+    const folder = this.resolveImportFolder(nodes, baseParentId, input.folderPath);
+    const parentId = folder.parentId;
     // 路径决定导入节点身份，重复请求不会制造第二份文档。
     const id = `import_${knowledgeHash(relative).slice(0, 24)}`;
     const existingNode = nodes.find(n => n.id === id);
-    if (existingNode && existingNode.parentId !== parentId) {
+    if (existingNode && this.ancestry(id, tree).slice(0, -1).some(n => n.archived)) {
+      throw new KnowledgeAssetError("KNOWLEDGE_ASSET_CONFLICT", "该文档所在目录已归档，请先恢复目录");
+    }
+    if (existingNode?.archived) {
+      // 兼容旧版软删除记录：重新导入按新文档处理，先彻底清理归档节点及其历史数据。
+      this.deleteDocument(id, input.treeHash ?? this.readTree().hash ?? "");
+      return this.importFile({ ...input, treeHash: this.readTree().hash });
+    }
+    // 目录导入允许把同分类中已平铺的同一来源引用迁移到对应目录，普通跨目录导入仍保留冲突保护。
+    const relocating = Boolean(existingNode && existingNode.parentId !== parentId && input.folderPath !== undefined
+      && existingNode.contentMode === "reference" && existingNode.reference?.path === relative
+      && existingNode.parentId !== null && this.category(existingNode.parentId, tree) === category);
+    if (existingNode && existingNode.parentId !== parentId && !relocating) {
       const location = existingNode.parentId ? this.ancestry(existingNode.parentId, tree).map(n => n.title).join(" / ") : "知识树根目录";
       throw new KnowledgeAssetError("KNOWLEDGE_ASSET_CONFLICT", `该文档已导入到「${location}」，请在原位置编辑，移动请显式调整知识树`);
     }
-    if (existingNode && this.ancestry(id, tree).some(n => n.archived)) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_CONFLICT", "该文档已导入并归档，请先恢复原节点");
     if (existingNode && (existingNode.contentMode !== "reference" || existingNode.reference?.path !== relative)) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_CONFLICT", "该来源已有其他形式的知识，请先核对后调整引用");
-    const node: KnowledgeAssetNode = { ...(existingNode ?? { id, parentId, title: path.posix.basename(relative).replace(/\.(?:md|mdx|txt|rst|adoc)$/i, ""), orderKey: String(nodes.length).padStart(8, "0"), summary: `原文引用：${relative}`, tags: [], instructions: "", sourceScope: [relative] }), ...(appliesTo === undefined ? {} : { appliesTo }), contentMode: "reference", reference: { path: relative, adoptedContentHash: input.contentHash } };
+    const node: KnowledgeAssetNode = {
+      ...(existingNode ?? { id, parentId, title: path.posix.basename(relative).replace(/\.(?:md|mdx|txt|rst|adoc)$/i, ""), orderKey: String(nodes.length + folder.directories.length).padStart(8, "0"), summary: `原文引用：${relative}`, tags: [], instructions: "", sourceScope: [relative] }),
+      ...(relocating ? { parentId, orderKey: String(nodes.length + folder.directories.length).padStart(8, "0") } : {}),
+      ...(appliesTo === undefined ? {} : { appliesTo }), contentMode: "reference", reference: { path: relative, adoptedContentHash: input.contentHash },
+    };
     if (existingNode && knowledgeJson(existingNode) === knowledgeJson(node)) return existingNode;
-    this.saveTree({ ...tree, schemaVersion: 3, nodes: [...nodes.filter(item => item.id !== id), node] }, input.treeHash);
+    const expectedTreeHash = input.treeHash ?? (relocating ? this.readTree().hash : null);
+    this.saveTree({ ...tree, schemaVersion: 3, nodes: [...nodes.filter(item => item.id !== id), ...folder.directories, node] }, expectedTreeHash);
     return node;
+  }
+  /**
+   * 导入 Word/Excel/PPT/PDF 为提取文本快照文档；原文路径与二进制哈希保留为来源。
+   * 同路径原文未变时幂等返回；原文变化时生成新修订，已有非导入节点显式冲突。
+   */
+  async importDocument(input: { path: string; parentId: string | null; treeHash: string | null; category?: KnowledgeAssetNode["category"]; appliesTo?: string[]; folderPath?: string }): Promise<KnowledgeAssetNode> {
+    const relative = this.sourcePath(input.path);
+    if (!IMPORTABLE_BINARY_DOCUMENT.test(relative) || this.isKnowledgePath(relative)) {
+      throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "请选择现有知识库之外的 Word、Excel、PPT 或 PDF 文档", 400);
+    }
+    const treeSnapshot = this.readTree();
+    const tree = treeSnapshot.tree;
+    const currentTreeHash = treeSnapshot.hash;
+    if (tree.nodes.length && tree.schemaVersion !== 3) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_CONFLICT", "旧知识库请先一键生成并采用三类目录，再按用途导入文档");
+    const nodes = tree.nodes.length ? tree.nodes : knowledgeCategoryNodes();
+    const category = input.category ?? (input.parentId ? this.category(input.parentId, { ...tree, nodes }) : "product");
+    const categoryRoot = KNOWLEDGE_CATEGORIES.find(value => value.category === category);
+    if (!categoryRoot) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "请选择文档所属知识分类", 400);
+    if (input.appliesTo !== undefined && category !== "specifications") throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "只有规格约束可以设置适用范围", 400);
+    if (input.appliesTo !== undefined && (!Array.isArray(input.appliesTo) || input.appliesTo.length > 100)) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "规格适用范围须为最多 100 项的路径数组", 400);
+    const appliesTo = input.appliesTo?.map(knowledgeRelativePath);
+    const baseParentId = input.parentId ?? categoryRoot.id;
+    if (this.category(baseParentId, { ...tree, nodes }) !== category) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "导入分类与目标目录不一致", 400);
+    const folder = this.resolveImportFolder(nodes, baseParentId, input.folderPath);
+    const parentId = folder.parentId;
+    const id = `import_${knowledgeHash(relative).slice(0, 24)}`;
+    const existingNode = nodes.find(n => n.id === id);
+    if (existingNode && this.ancestry(id, tree).slice(0, -1).some(n => n.archived)) {
+      throw new KnowledgeAssetError("KNOWLEDGE_ASSET_CONFLICT", "该文档所在目录已归档，请先恢复目录");
+    }
+    if (existingNode?.archived) {
+      // 兼容旧版软删除记录：重新导入按新文档处理，先彻底清理归档节点及其历史数据。
+      this.deleteDocument(id, input.treeHash ?? currentTreeHash ?? this.readTree().hash ?? "");
+      return this.importDocument({ ...input, treeHash: this.readTree().hash });
+    }
+    const importedNode = existingNode ? this.revisions(id).some(revision => revision.origin === "import") : false;
+    // 目录导入允许把同分类中已平铺的同一来源导入文档迁移到对应目录，普通跨目录导入仍保留冲突保护。
+    const relocating = Boolean(existingNode && existingNode.parentId !== parentId && input.folderPath !== undefined
+      && importedNode && existingNode.contentMode === "generated"
+      && existingNode.parentId !== null && this.category(existingNode.parentId, tree) === category);
+    if (existingNode && existingNode.parentId !== parentId && !relocating) {
+      const location = existingNode.parentId ? this.ancestry(existingNode.parentId, tree).map(n => n.title).join(" / ") : "知识树根目录";
+      throw new KnowledgeAssetError("KNOWLEDGE_ASSET_CONFLICT", `该文档已导入到「${location}」，请在原位置更新，移动请显式调整知识树`);
+    }
+    if (relocating && input.treeHash !== null && input.treeHash !== currentTreeHash) {
+      throw new KnowledgeAssetError("KNOWLEDGE_ASSET_CONFLICT", "知识树已变化，请刷新后重新检查本次修改");
+    }
+    const pointer = existingNode ? this.pointer(id) : null;
+    const currentDocument = pointer ? this.readRevision(id, pointer.revisionId) : null;
+    if (existingNode && (existingNode.contentMode === "reference" || existingNode.reference || !importedNode)) {
+      throw new KnowledgeAssetError("KNOWLEDGE_ASSET_CONFLICT", "该来源已有其他形式的知识，请先核对后调整引用");
+    }
+    const normalizeAppliesTo = (value: string[] | undefined) => [...(value ?? [])].sort();
+    if (existingNode && appliesTo !== undefined && knowledgeJson(normalizeAppliesTo(existingNode.appliesTo)) !== knowledgeJson(normalizeAppliesTo(appliesTo))) {
+      throw new KnowledgeAssetError("KNOWLEDGE_ASSET_CONFLICT", "该文档已导入，适用范围不一致，请在知识树中调整", 409);
+    }
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(this.files.resolve(relative));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new KnowledgeAssetError("KNOWLEDGE_ASSET_NOT_FOUND", `原始文档不存在：${relative}`, 404);
+      throw error;
+    }
+    if (!stat.isFile()) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_FILE_INVALID", `原始文档不是普通文件：${relative}`, 400);
+    if (stat.size > MAX_IMPORT_SOURCE_BYTES) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_FILE_INVALID", `原始文档超过 ${Math.round(MAX_IMPORT_SOURCE_BYTES / 1024 / 1024)} MB：${relative}`, 400);
+    let bytes: Buffer;
+    try {
+      bytes = this.files.read(relative, MAX_IMPORT_SOURCE_BYTES);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new KnowledgeAssetError("KNOWLEDGE_ASSET_NOT_FOUND", `原始文档不存在：${relative}`, 404);
+      throw error;
+    }
+    const sourceHash = knowledgeHash(bytes);
+    const existingSource = currentDocument?.sources.find(source => source.kind === "document" && source.path === relative);
+    if (existingNode && existingSource?.contentHash === sourceHash) {
+      if (relocating) {
+        const movedNode = { ...existingNode, parentId, orderKey: String(nodes.length + folder.directories.length).padStart(8, "0") };
+        this.saveTree({ ...tree, nodes: [...nodes.map(node => node.id === id ? movedNode : node), ...folder.directories] }, input.treeHash ?? currentTreeHash);
+      }
+      return this.node(id);
+    }
+    const fileName = path.posix.basename(relative);
+    let text: string;
+    try {
+      text = await extractDocumentAttachmentInWorker(fileName, bytes.toString("base64"), MAX_IMPORT_SOURCE_BYTES);
+    } catch (error) {
+      throw new KnowledgeAssetError("KNOWLEDGE_ASSET_FILE_INVALID", `文档提取失败：${fileName}；${error instanceof Error ? error.message : String(error)}`, 400);
+    }
+    if (!text.trim()) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_FILE_INVALID", `文档没有可提取的文字：${relative}`, 400);
+    const title = fileName.replace(/\.(?:doc|docx|xls|xlsx|ppt|pptx|pdf)$/i, "");
+    const summary = `由原始文档提取：${fileName}`;
+    const source: KnowledgeAssetSource = { kind: "document", path: relative, contentHash: sourceHash, relation: "原始文档（Word/Excel/PPT/PDF 提取文本快照）" };
+    const orderKey = String(nodes.length + folder.directories.length).padStart(8, "0");
+    const node: KnowledgeAssetNode = existingNode ?? {
+      id, parentId, title, orderKey, summary, tags: [], instructions: "", sourceScope: [relative],
+      ...(appliesTo === undefined ? {} : { appliesTo }), contentMode: "generated",
+    };
+    const latestTreeHash = relocating ? this.readTree().hash : null;
+    if (relocating && input.treeHash !== null && input.treeHash !== latestTreeHash) {
+      throw new KnowledgeAssetError("KNOWLEDGE_ASSET_CONFLICT", "知识树已变化，请刷新后重新检查本次修改");
+    }
+    this.saveDocument({
+      nodeId: id, content: text, sources: [source], expectedHash: existingNode ? this.currentHash(id) : null,
+      origin: "import", summary, adopt: true,
+      ...(existingNode
+        ? (relocating ? { relocate: { parentId, orderKey, treeHash: input.treeHash ?? latestTreeHash, ...(folder.directories.length ? { relatedNodes: folder.directories } : {}) } } : {})
+        : { newNode: { node, treeHash: input.treeHash, ...(folder.directories.length ? { relatedNodes: folder.directories } : {}) } }),
+    });
+    return this.readTree().tree.nodes.find(current => current.id === id) ?? node;
   }
 
   /** 执行占用只保存在本机缓存，不随项目知识或 Git 同步。 */

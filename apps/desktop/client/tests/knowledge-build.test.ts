@@ -8,7 +8,7 @@ import { KNOWLEDGE_ARCHITECTURE_DOCUMENTS, KNOWLEDGE_SPECIFICATION_DOCUMENTS, ty
 import { KnowledgeAssetStore, knowledgeCategoryNodes, withKnowledgeDocumentDefaults } from "../src/knowledge/knowledgeAssetStore.js";
 import { KnowledgeGenerationService } from "../src/knowledge/knowledgeGenerationService.js";
 import type { KnowledgeGenerationEngineInput, KnowledgeGenerationExecutor } from "../src/knowledge/knowledgeGenerationEngine.js";
-import { KNOWLEDGE_ARCHITECTURE_POLICY, KNOWLEDGE_SOURCE_DISCOVERY_RULE, KNOWLEDGE_SPECIFICATION_POLICY } from "../src/knowledge/knowledgeAssetTools.js";
+import { assertKnowledgeGeneratedDocumentBudget, KNOWLEDGE_ARCHITECTURE_POLICY, KNOWLEDGE_SOURCE_DISCOVERY_RULE, KNOWLEDGE_SPECIFICATION_POLICY } from "../src/knowledge/knowledgeAssetTools.js";
 import { KnowledgeReviewStore } from "../src/knowledge/knowledgeReviewStore.js";
 import { openClientDb } from "../src/db/clientDb.js";
 import { connectKnowledgeConversation, createKnowledgeConversation, createKnowledgeConversationTurn, endKnowledgeConversation } from "../src/knowledge/knowledgeConversationService.js";
@@ -1652,4 +1652,33 @@ test("候选新节点的资产执行会话可继续修订，采用后再次修�
   connectKnowledgeConversation({ ...identity, threadId: "project-owner" });
   assert.throws(() => oldTurn.execute("knowledge.asset.submit", { nodeId: "a", expectedHash: store.currentHash("a"), content: "不应写入", summary: "", sources: [evidence] }), /旧执行回合失效/);
   oldTurn.finish();
+});
+
+test("规格与架构正文遵守精简预算，生成策略强调规则清单", () => {
+  assert.match(KNOWLEDGE_SPECIFICATION_POLICY, /4000 字以内/u);
+  assert.match(KNOWLEDGE_SPECIFICATION_POLICY, /8000 字符/u);
+  assert.match(KNOWLEDGE_ARCHITECTURE_POLICY, /6000 字以内/u);
+  assert.match(KNOWLEDGE_ARCHITECTURE_POLICY, /12000 字符/u);
+  assert.doesNotThrow(() => assertKnowledgeGeneratedDocumentBudget("specifications", "规".repeat(8000)));
+  assert.throws(() => assertKnowledgeGeneratedDocumentBudget("specifications", "规".repeat(8001)), /8000 字符以内/u);
+  assert.doesNotThrow(() => assertKnowledgeGeneratedDocumentBudget("architecture", "架".repeat(12000)));
+  assert.throws(() => assertKnowledgeGeneratedDocumentBudget("architecture", "架".repeat(12001)), /12000 字符以内/u);
+  assert.doesNotThrow(() => assertKnowledgeGeneratedDocumentBudget("product", "文".repeat(20000)));
+});
+
+test("重新生成与现行正文及来源完全相同时不产生候选版本", async t => {
+  const { store, service, begin } = fixture(t, engine([]));
+  store.saveTree({ schemaVersion: 2, instructions: "", nodes: [node("a")] }, null);
+  const read = store.readSource("src/a.ts", 1, 1);
+  const evidence = { kind: "code", path: "src/a.ts", contentHash: read.contentHash, startLine: 1, endLine: 1, relation: "权限实现" };
+  store.saveDocument({ nodeId: "a", expectedHash: null, content: "# 权限\n允许写入。", sources: [evidence], origin: "manual", adopt: true });
+  const beforeHash = store.currentHash("a");
+  const run = begin({ selectedNodeIds: ["a"] });
+  service.start(run.id);
+  const result = await settle(service, run.id);
+  assert.equal(result.phase, "completed", JSON.stringify(result.error));
+  assert.deepEqual(result.items, []);
+  assert.equal(store.revisions("a").length, 1);
+  assert.equal(store.currentHash("a"), beforeHash);
+  assert.deepEqual(service.preview(run.id).items, []);
 });

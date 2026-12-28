@@ -264,7 +264,7 @@ watch(() => props.enterpriseId, () => {
       :pagination="false"
       row-key="operationId"
       size="small"
-      :scroll="{ x: 1000 }"
+      :scroll="{ x: 1000, y: '100%' }"
     >
       <a-table-column title="操作时间" :width="160">
         <template #default="{ record }">{{ formatDateTime(record.startedAt) }}</template>
@@ -494,6 +494,57 @@ watch(() => props.enterpriseId, () => {
 
 .enterprise-token-history__mobile-list {
   display: none;
+}
+
+@media (min-width: 768px) {
+  .enterprise-token-history {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .enterprise-token-history > * {
+    flex: 0 0 auto;
+  }
+
+  .enterprise-token-history__table {
+    flex: 1 1 0;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .enterprise-token-history__table :deep(.ant-spin-nested-loading),
+  .enterprise-token-history__table :deep(.ant-spin-container),
+  .enterprise-token-history__table :deep(.ant-table),
+  .enterprise-token-history__table :deep(.ant-table-container) {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 0;
+    height: 100%;
+    max-width: 100%;
+  }
+
+  .enterprise-token-history__table :deep(.ant-table-content) {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    max-width: 100%;
+    overflow: auto;
+  }
+
+  .enterprise-token-history__table :deep(.ant-table-header) {
+    flex: 0 0 auto;
+  }
+
+  .enterprise-token-history__table :deep(.ant-table-body) {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto !important;
+  }
 }
 
 @media (max-width: 767px) {

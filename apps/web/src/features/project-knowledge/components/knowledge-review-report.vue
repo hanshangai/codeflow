@@ -29,9 +29,9 @@ const category = { factual: "事实不符", coverage: "覆盖缺失", unsupporte
     <a-spin v-if="loading" />
     <p v-else-if="!report" class="review-note">{{ failure || (pending ? '文档已保存，等待复检；继续任务会从复检阶段接着处理。' : '复检会对照项目证据检查事实、覆盖范围与内容一致性。') }}</p>
     <a-alert v-if="report && failure" type="error" show-icon :message="failure" />
-    <p v-if="canStartTask && !canReviewVersion" class="review-note">已有更新的待采用版本。请在规格变更中查看最新版本；当前报告对应正在查看的版本。</p>
+    <p v-if="canStartTask && !canReviewVersion" class="review-note">已有更新的待采用版本。请在待确认更新中查看最新版本；当前报告对应正在查看的版本。</p>
     <template v-if="report">
-      <p v-if="report.stale" class="review-stale" role="status">{{ '复检结论已失效，已停用一键修复，避免按旧报告重复修改。' + (canReviewVersion ? '请重新复检后再修复。' : '请在规格变更中选择最新版本，完成复检后再修复。') }}{{ report.staleReasons.join('；') }}</p>
+      <p v-if="report.stale" class="review-stale" role="status">{{ '复检结论已失效，已停用一键修复，避免按旧报告重复修改。' + (canReviewVersion ? '请重新复检后再修复。' : '请在待确认更新中选择最新版本，完成复检后再修复。') }}{{ report.staleReasons.join('；') }}</p>
       <template v-if="issues.length">
         <p class="review-counts">共 {{ issues.length }} 项问题：<strong>{{ blockingIssues.length }} 项需修复</strong><span> · {{ issues.length - blockingIssues.length }} 项提醒</span></p>
         <ol :key="report.id" class="review-issues" aria-label="复检问题条目">

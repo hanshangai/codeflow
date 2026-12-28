@@ -403,8 +403,8 @@ export class KnowledgeUpdateService {
     if (run.active) return;
     const completedIds = new Set(run.items.filter(item => item.status === "completed" && !item.error && !item.review?.error).map(item => item.nodeId));
     const completedDiscovery = submitted.discovery && run.phase === "completed";
-    // 完成的定向规划也要消费已核对但无需生成的规格，避免次日反复检查。
-    if (!submitted.discovery && run.mode === "build" && run.maintenance && ["completed", "partial"].includes(run.phase)) {
+    // 完成的维护任务也要消费已核对但无需生成或无变化的节点，避免次日反复检查。
+    if (!submitted.discovery && run.maintenance && ["completed", "partial"].includes(run.phase)) {
       const generatedIds = new Set(run.items.map(item => item.nodeId));
       for (const nodeId of run.selectedNodeIds ?? []) if (!generatedIds.has(nodeId)) completedIds.add(nodeId);
     }
@@ -466,6 +466,8 @@ export class KnowledgeUpdateService {
     for (let i = 0; i < queue.length; i += 1) {
       const node = queue[i];
       if (ids.has(node.id)) continue;
+      // 架构说明已并入项目资料，仅支持阅读、检索和手工编辑，不再自动维护。
+      if (this.store.category(node.id, snapshot.tree) === "architecture") continue;
       let cursor: KnowledgeAssetNode | undefined = node;
       while (cursor && !cursor.archived) cursor = cursor.parentId ? byId.get(cursor.parentId) : undefined;
       if (cursor?.archived) continue;

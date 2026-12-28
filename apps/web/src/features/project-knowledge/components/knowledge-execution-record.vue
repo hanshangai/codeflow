@@ -12,13 +12,13 @@ const record = computed(() => parseKnowledgeExecutionRecord(props.item.toolType,
   <section class="knowledge-execution-record" data-testid="knowledge-execution-record">
     <a-alert v-if="record?.kind === 'error'" type="error" :message="record.message" show-icon />
     <template v-else-if="record?.kind === 'provided'">
-      <p class="boundary">本轮已向引擎提供以下正式规格；局部要求按各自范围适用，是否满足仍需验证。</p>
+      <p class="boundary">本轮已向引擎提供以下项目规格；局部要求按各自范围适用，是否满足仍需验证。</p>
       <p v-if="record.paths.length" class="scope">本次核对范围：{{ record.paths.join('、') }}</p>
       <div v-for="rule in record.rules" :key="rule.nodeId" class="record-row">
         <strong>{{ rule.title }}</strong><span>适用 {{ rule.scope }}</span>
         <details><summary>版本与来源</summary><p>{{ rule.path }}</p><p>版本：{{ rule.revisionId || '实时引用原文' }}</p><p>正文指纹：{{ rule.contentHash }}</p></details>
       </div>
-      <p v-if="!record.rules.length" class="boundary">本轮尚未提供规格正文。局部要求需要按设计或修改范围读取。</p>
+      <p v-if="!record.rules.length" class="boundary">本轮尚未提供项目规格正文。局部要求需要按设计或修改范围读取。</p>
       <details v-if="record.pendingScoped.length"><summary>尚需按范围读取的局部规格 · {{ record.pendingScoped.length }} 份</summary><p v-for="scope in record.pendingScoped" :key="scope.title">{{ scope.title }} · {{ scope.scope }}</p></details>
     </template>
     <template v-else-if="record?.kind === 'evidence'">

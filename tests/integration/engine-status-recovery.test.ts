@@ -181,7 +181,7 @@ test("一次探测超时沿用上次已确认状态并保留失败详情", () =>
   assert.deepEqual(merged.features, previous.features);
   assert.equal(merged.detectionStatus, "timeout");
   assert.equal(merged.error, "timeout");
-  assert.match(resolveEngineCliStatusIssue("codex", merged) ?? "", /已沿用上次可用状态/);
+  assert.equal(resolveEngineCliStatusIssue("codex", merged), null);
 });
 
 test("超时前已读取版本号时以本次安装信息为准并提示清理状态", () => {

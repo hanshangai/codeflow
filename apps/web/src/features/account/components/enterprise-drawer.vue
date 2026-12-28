@@ -501,12 +501,12 @@ function cancelRemoveConfirm() {
                   </a-space>
                 </div>
                 <a-table
-                  class="enterprise-drawer__table"
+                  class="enterprise-drawer__table enterprise-drawer__table--embedded"
                   size="small"
                   :data-source="members"
                   row-key="membershipId"
                   :pagination="false"
-                  :scroll="{ x: 1270 }"
+                  :scroll="{ x: 1270, y: '100%' }"
                 >
                   <a-table-column title="姓名" data-index="fullName" :width="120" />
                   <a-table-column title="邮箱" data-index="email" :width="220">
@@ -949,6 +949,100 @@ function cancelRemoveConfirm() {
   flex: 1 1 0;
   min-width: 0;
   min-height: 44px;
+}
+
+@media (min-width: 761px) {
+  .enterprise-drawer__embedded-shell {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .enterprise-drawer__embedded-shell :deep(.ant-spin-nested-loading),
+  .enterprise-drawer__embedded-shell :deep(.ant-spin-container) {
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .enterprise-drawer__embedded-shell .enterprise-drawer {
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .enterprise-drawer__embedded-shell .enterprise-drawer :deep(.ant-tabs) {
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .enterprise-drawer__embedded-shell .enterprise-drawer :deep(.ant-tabs-content-holder),
+  .enterprise-drawer__embedded-shell .enterprise-drawer :deep(.ant-tabs-content),
+  .enterprise-drawer__embedded-shell .enterprise-drawer :deep(.ant-tabs-tabpane) {
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .enterprise-drawer__embedded-shell .enterprise-drawer :deep(.ant-tabs-tabpane) {
+    overflow: hidden;
+  }
+
+  .enterprise-drawer__embedded-shell .enterprise-drawer__panel {
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .enterprise-drawer__embedded-shell .enterprise-drawer__member-toolbar,
+  .enterprise-drawer__embedded-shell .enterprise-drawer__pagination {
+    flex: 0 0 auto;
+  }
+
+  .enterprise-drawer__table--embedded {
+    flex: 1 1 0;
+    width: 100%;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .enterprise-drawer__table--embedded :deep(.ant-spin-nested-loading),
+  .enterprise-drawer__table--embedded :deep(.ant-spin-container),
+  .enterprise-drawer__table--embedded :deep(.ant-table),
+  .enterprise-drawer__table--embedded :deep(.ant-table-container) {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 0;
+    height: 100%;
+    max-width: 100%;
+  }
+
+  .enterprise-drawer__table--embedded :deep(.ant-table-content) {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    max-width: 100%;
+    overflow: auto;
+  }
+
+  .enterprise-drawer__table--embedded :deep(.ant-table-header) {
+    flex: 0 0 auto;
+  }
+
+  .enterprise-drawer__table--embedded :deep(.ant-table-body) {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto !important;
+  }
 }
 
 @media (max-width: 760px) {

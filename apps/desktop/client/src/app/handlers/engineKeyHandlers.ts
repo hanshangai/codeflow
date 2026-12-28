@@ -33,7 +33,8 @@ async function database<T>(ctx: ApiHandlerContext, operation: () => T): Promise<
 export function handleEngineKeysList(ctx: ApiHandlerContext, req: ApiRequestMessage): void {
   try {
     const keys = ctx.db.engineKeys.list().map(key => projectEngineKey(ctx, key));
-    ctx.send({ t: "api.res", id: req.id, status: 200, body: { ok: true, keys } });
+    const localSubscriptionSelected = ctx.db.engineKeys.isCodexLocalSubscriptionSelected();
+    ctx.send({ t: "api.res", id: req.id, status: 200, body: { ok: true, keys, localSubscriptionSelected } });
   } catch (e) {
     sendEngineKeyMutationError(ctx, req, e);
   }
@@ -378,6 +379,47 @@ function requiresClaudeCompatibleBaseUrl(engine: EngineKeyEngine | string, provi
   return engine === "claude" && providerId !== "anthropic";
 }
 
+/** 切换 Codex 到本机 ChatGPT 订阅：停用现有 Key、同步 native 配置并持久化选择；失败恢复选择。 */
+export async function switchCodexToLocalSubscription(
+  ctx: ApiHandlerContext,
+  stopRunningTurns: boolean,
+): Promise<void> {
+  await runEngineKeyMutationExclusive("codex", async () => {
+    await prepareCodexKeySwitch(ctx, stopRunningTurns);
+    const previousSelected = await database(ctx, () => ctx.db.engineKeys.isCodexLocalSubscriptionSelected());
+    const hasActive = await database(ctx, () => ctx.db.engineKeys.hasActiveKeysForEngine("codex"));
+    await database(ctx, () => ctx.db.engineKeys.setCodexLocalSubscriptionSelected(true));
+    try {
+      if (hasActive) {
+        await mutateEngineKeysWithNativeSync(
+          ctx,
+          "codex",
+          () => {
+            ctx.db.engineKeys.deactivateAllActiveForEngine("codex");
+            return ctx.db.engineKeys.list().filter((key) => key.engine === "codex");
+          },
+          () => true,
+        );
+      } else {
+        const snapshot = await database(ctx, () => ctx.db.engineKeys.list().filter((key) => key.engine === "codex"));
+        await syncEngineNativeConfigAfterActiveChange(ctx, "codex", snapshot);
+      }
+    } catch (cause) {
+      try {
+        await database(ctx, () => ctx.db.engineKeys.setCodexLocalSubscriptionSelected(previousSelected));
+      } catch (restoreCause) {
+        throw new AggregateError(
+          [toEngineKeyError(cause, "切换本机订阅失败"), toEngineKeyError(restoreCause, "恢复凭据来源选择失败")],
+          "切换本机订阅失败，且凭据来源选择恢复失败",
+          { cause },
+        );
+      }
+      throw cause;
+    }
+    ctx.builtInRelayCredentials?.revokeInactive("codex", new Set());
+  });
+}
+
 /** 处理 `engineKeys.deactivate`：停用 provider 默认 Key，允许该 provider 暂无默认 Key。 */
 export async function handleEngineKeysDeactivate(ctx: ApiHandlerContext, req: ApiRequestMessage): Promise<void> {
   const id = String((req.body as any)?.id ?? "").trim();
@@ -435,6 +477,7 @@ async function syncEngineNativeConfigAfterActiveChange(ctx: ApiHandlerContext, e
   const active = await database(ctx, () => ctx.db.engineKeys.getFirstActiveForEngine(engine));
   if (active) assertEngineKeySourceVerified(active);
   if (active?.source === 'builtin') return false;
+  await cancelPendingCodexSubscriptionLogin(ctx);
   let nativeConfigWriteAttempted = false;
   try {
     await ctx.sessions.restartCodexProcesses({
@@ -457,6 +500,12 @@ async function syncEngineNativeConfigAfterActiveChange(ctx: ApiHandlerContext, e
       ...(details ? { details } : {}),
     });
   }
+}
+
+/** 写 Codex native 配置前取消未结束设备登录，避免登录收尾覆盖新凭据的 auth.json。 */
+async function cancelPendingCodexSubscriptionLogin(ctx: ApiHandlerContext): Promise<void> {
+  if (!ctx.codexSubscription?.status()) return;
+  await ctx.codexSubscription.cancel();
 }
 
 /** 同一引擎的 Key 变更严格串行，不同引擎保留并行能力。 */
@@ -493,6 +542,9 @@ async function mutateEngineKeysWithNativeSync<T>(
         if (ctx.builtInRelayCredentials) ctx.builtInRelayCredentials.confirmUserConfigured(selected);
         else ctx.db.engineKeys.clearNativeFallbackBlock(engine, selected.providerId);
       });
+    }
+    if (engine === "codex" && await database(ctx, () => ctx.db.engineKeys.hasActiveKeysForEngine("codex"))) {
+      await database(ctx, () => ctx.db.engineKeys.setCodexLocalSubscriptionSelected(false));
     }
     return value;
   } catch (cause) {

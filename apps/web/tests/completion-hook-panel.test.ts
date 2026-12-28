@@ -64,3 +64,14 @@ test("移动端设置提供会话钩子入口并跳转系统设置面板", () =>
   assert.match(tabSource, /panel: 'completion-hook'/);
   assert.match(tabSource, /会话钩子/);
 });
+
+test("会话钩子宽表格在内容视口内滚动以保留横向滚动条", () => {
+  const source = read("src/features/settings/components/completion-hook-panel.vue");
+  const layout = read("src/features/admin/components/admin-layout.vue");
+  assert.match(source, /wrapper-class-name="completion-hook__body"/u);
+  assert.match(source, /class="completion-hook__table"/u);
+  assert.match(source, /:scroll="\{ x: 1000, y: '100%' \}"/u);
+  assert.match(source, /:scroll="\{ x: 900, y: '100%' \}"/u);
+  assert.match(source, /\.completion-hook__table :deep\(\.ant-table-body\) \{\s*flex: 1 1 auto;\s*min-height: 0;\s*overflow: auto !important;/u);
+  assert.match(layout, /const internalScrollPanels = new Set<AdminPanel>\(\[[\s\S]*?"completion-hook"/u);
+});

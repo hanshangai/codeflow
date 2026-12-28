@@ -81,8 +81,11 @@ const managedEnterpriseId = computed(() => isEnterpriseAdmin.value ? config.user
 }
 
 .enterprise-token-panel__content {
+  display: flex;
+  flex-direction: column;
   flex: 1;
   min-width: 0;
+  min-height: 0;
 }
 
 @media (max-width: 900px) {

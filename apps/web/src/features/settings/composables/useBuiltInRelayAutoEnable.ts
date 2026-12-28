@@ -57,6 +57,7 @@ export function useBuiltInRelayAutoEnable(options: BuiltInRelayAutoEnableOptions
   const runtimeState = computed(() => presence.runtimeStateForWorkspace(workspaceId.value));
   const scopeSnapshot = computed(() => engineKeys.scopeSnapshotForWorkspace(workspaceId.value));
   const hasActiveKey = computed(() => scopeSnapshot.value.keys.some((key) => key.isActive));
+  const localSubscriptionSelected = computed(() => scopeSnapshot.value.localSubscriptionSelected === true);
   const hasTargetRelayKey = computed(() => Boolean(builtInRelay.findBuiltInRelayKey(CODEX_RELAY_TARGET, workspaceId.value)));
   const isPublicView = computed(() => options.publicMainViews.has(ui.mainView));
   const workspaceKind = computed<"local" | "shared" | "unknown">(() => {
@@ -84,6 +85,7 @@ export function useBuiltInRelayAutoEnable(options: BuiltInRelayAutoEnableOptions
       clientStatus: runtimeState.value.kind === "local" ? runtimeState.value.status : "offline",
       keysPhase: scopeSnapshot.value.phase,
       hasActiveKey: hasActiveKey.value,
+      localSubscriptionSelected: localSubscriptionSelected.value,
       hasTargetRelayKey: hasTargetRelayKey.value,
     };
   }
@@ -247,6 +249,7 @@ export function useBuiltInRelayAutoEnable(options: BuiltInRelayAutoEnableOptions
       runtimeState.value.status,
       scopeSnapshot.value.phase,
       hasActiveKey.value,
+      localSubscriptionSelected.value,
       engineKeys.lastUpdatedAt,
     ] as const,
     () => { void evaluate(); },

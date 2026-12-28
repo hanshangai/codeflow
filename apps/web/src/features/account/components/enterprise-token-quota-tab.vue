@@ -451,7 +451,7 @@ watch(() => props.enterpriseId, () => {
       :pagination="false"
       row-key="membershipId"
       size="small"
-      :scroll="{ x: 900 }"
+      :scroll="{ x: 900, y: '100%' }"
     >
       <a-table-column title="成员" :width="210" fixed="left">
         <template #default="{ record }">
@@ -774,6 +774,95 @@ watch(() => props.enterpriseId, () => {
 .enterprise-token-quota__mobile-item dd {
   margin: 0;
   overflow-wrap: anywhere;
+}
+
+@media (min-width: 761px) {
+  .enterprise-token-quota {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .enterprise-token-quota__head,
+  .enterprise-token-quota__metrics,
+  .enterprise-token-quota > :deep(.ant-alert) {
+    flex: 0 0 auto;
+  }
+
+  .enterprise-token-quota__tabs {
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .enterprise-token-quota__tabs :deep(.ant-tabs-nav) {
+    flex: 0 0 auto;
+  }
+
+  .enterprise-token-quota__tabs :deep(.ant-tabs-content-holder),
+  .enterprise-token-quota__tabs :deep(.ant-tabs-content),
+  .enterprise-token-quota__tabs :deep(.ant-tabs-tabpane) {
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .enterprise-token-quota__tabs :deep(.ant-tabs-tabpane) {
+    overflow: hidden;
+  }
+
+  .enterprise-token-quota__tabs :deep(.ant-tabs-tabpane > .ant-alert),
+  .enterprise-token-quota__toolbar,
+  .enterprise-token-quota__pagination {
+    flex: 0 0 auto;
+  }
+
+  .enterprise-token-quota__tabs :deep(.enterprise-token-history) {
+    flex: 1 1 0;
+    min-height: 0;
+    min-width: 0;
+  }
+
+  .enterprise-token-quota__table {
+    flex: 1 1 0;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .enterprise-token-quota__table :deep(.ant-spin-nested-loading),
+  .enterprise-token-quota__table :deep(.ant-spin-container),
+  .enterprise-token-quota__table :deep(.ant-table),
+  .enterprise-token-quota__table :deep(.ant-table-container) {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 0;
+    height: 100%;
+    max-width: 100%;
+  }
+
+  .enterprise-token-quota__table :deep(.ant-table-content) {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    max-width: 100%;
+    overflow: auto;
+  }
+
+  .enterprise-token-quota__table :deep(.ant-table-header) {
+    flex: 0 0 auto;
+  }
+
+  .enterprise-token-quota__table :deep(.ant-table-body) {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto !important;
+  }
 }
 
 @media (max-width: 760px) {

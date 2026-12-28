@@ -105,6 +105,13 @@ import { handleEnginesStatus } from "./handlers/engineHandlers.js";
 import { handleCodeflowaiConfigGet, handleCodeflowaiConfigSet } from "./handlers/codeflowaiHandlers.js";
 import { handleEnginesConfigGet, handleEnginesConfigSet } from "./handlers/enginesConfigHandlers.js";
 import { handleEngineKeysList, handleEngineKeysUpsert, handleEngineKeysDelete, handleEngineKeysActivate, handleEngineKeysDeactivate, handleEngineKeysTest } from "./handlers/engineKeyHandlers.js";
+import {
+  handleCodexSubscriptionLoginCancel,
+  handleCodexSubscriptionLoginStart,
+  handleCodexSubscriptionLogout,
+  handleCodexSubscriptionSelect,
+  handleCodexSubscriptionStatus,
+} from "./handlers/codexSubscriptionHandlers.js";
 import { handleEngineCustomModelsDelete, handleEngineCustomModelsList, handleEngineCustomModelsUpsert } from "./handlers/engineCustomModelHandlers.js";
 import { handleMcpConfigure, handleMcpEnable, handleMcpImport, handleMcpInstall, handleMcpTest, handleMcpUnconfigure, handleMcpUninstall, handleMcpUpdate, handleSkillsInstall, handleSkillsSuites, handleSkillsUninstall } from "./handlers/skillsHandlers.js";
 import { handleClientExit, handleClientUpgrade, handleNpmInstall, handleSoftwareUpdateStatus } from "./handlers/softwareUpdateHandlers.js";
@@ -406,6 +413,8 @@ export type ApiHandlerContext = {
   /** 桌面关联与内置凭据由 Client 可信运行时装配，不接受请求方声明 owner。 */
   desktopCloudAccount?: import("../runtime/desktopCloudAccount.js").DesktopCloudAccount;
   builtInRelayCredentials?: import("../security/builtInRelayCredentialService.js").BuiltInRelayCredentialService;
+  /** Codex 本机 ChatGPT 订阅设备登录流程管理器。 */
+  codexSubscription?: import("../engines/codexSubscriptionLogin.js").CodexSubscriptionLoginManager;
   /** 只读取桌面生命周期的单一暂停事实，不改变业务暂停原因。 */
   isTaskAdmissionPaused?: () => boolean;
   /** 请求所属边界已记录失败；桌面适配器仅补记无 owner 的失败响应。 */
@@ -946,6 +955,11 @@ async function handleApiRequestInternal(ctx: ApiHandlerContext, req: ApiRequestM
     if (req.method === "engineKeys.activate") return await handleEngineKeysActivate(ctx, req);
     if (req.method === "engineKeys.deactivate") return await handleEngineKeysDeactivate(ctx, req);
     if (req.method === "engineKeys.test") return await handleEngineKeysTest(ctx, req);
+    if (req.method === "codexSubscription.status") return await handleCodexSubscriptionStatus(ctx, req);
+    if (req.method === "codexSubscription.login.start") return await handleCodexSubscriptionLoginStart(ctx, req);
+    if (req.method === "codexSubscription.login.cancel") return await handleCodexSubscriptionLoginCancel(ctx, req);
+    if (req.method === "codexSubscription.logout") return await handleCodexSubscriptionLogout(ctx, req);
+    if (req.method === "codexSubscription.select") return await handleCodexSubscriptionSelect(ctx, req);
     if (req.method === "engineCustomModels.list") return await database(() => handleEngineCustomModelsList(ctx, req));
     if (req.method === "engineCustomModels.upsert") return await database(() => handleEngineCustomModelsUpsert(ctx, req));
     if (req.method === "engineCustomModels.delete") return await database(() => handleEngineCustomModelsDelete(ctx, req));

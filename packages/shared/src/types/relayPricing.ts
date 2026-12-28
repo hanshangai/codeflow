@@ -15,6 +15,19 @@ export type RelayPriceConfiguredBy = {
   email: string | null;
 };
 
+export type RelayOfficialPricePeriod = {
+  label: string;
+  inputCachedPriceMilliYuanPerMillionTokens: number;
+  inputUncachedPriceMilliYuanPerMillionTokens: number;
+  outputPriceMilliYuanPerMillionTokens: number;
+};
+
+export type RelayOfficialPriceReference = {
+  discountLabel: string;
+  billingNote: string;
+  periods: RelayOfficialPricePeriod[];
+};
+
 export type RelayModelPriceView = {
   id: string;
   providerId: EngineModelProviderId | null;
@@ -27,6 +40,8 @@ export type RelayModelPriceView = {
   inputUncachedPriceMilliYuanPerMillionTokens: number;
   outputPriceMilliYuanPerMillionTokens: number;
   remark: string;
+  /** 用户端展示的官方参考价与补贴说明；未配置时缺省或为 null。 */
+  officialPriceReference?: RelayOfficialPriceReference | null;
   sortOrder: number;
   updatedAt: number;
   configuredBy: RelayPriceConfiguredBy;

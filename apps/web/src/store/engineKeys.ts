@@ -10,6 +10,8 @@ export type EngineKeysScopeSnapshot = {
   workspaceId: string;
   phase: EngineKeysScopePhase;
   keys: EngineKeyEntry[];
+  /** 本机工作区是否明确选用 Codex CLI 的 ChatGPT 订阅（缺省按未选用）。 */
+  localSubscriptionSelected?: boolean;
   lastError: string | null;
   lastUpdatedAt: number | null;
   requestId: number;
@@ -67,6 +69,7 @@ export async function refreshEngineKeysScope(
     workspaceId: targetWorkspaceId,
     phase: "loading",
     keys: cachedScope?.phase === "success" ? cachedScope.keys : [],
+    localSubscriptionSelected: cachedScope?.phase === "success" ? cachedScope.localSubscriptionSelected === true : false,
     lastError: null,
     lastUpdatedAt: cachedScope?.phase === "success" ? cachedScope.lastUpdatedAt : null,
     requestId,
@@ -86,6 +89,7 @@ export async function refreshEngineKeysScope(
       workspaceId: targetWorkspaceId,
       phase: "success",
       keys: res.keys,
+      localSubscriptionSelected: res.localSubscriptionSelected === true,
       lastError: null,
       lastUpdatedAt: Date.now(),
       requestId,
@@ -108,6 +112,7 @@ export async function refreshEngineKeysScope(
       workspaceId: targetWorkspaceId,
       phase: "error",
       keys: [],
+      localSubscriptionSelected: false,
       lastError,
       lastUpdatedAt: null,
       requestId,

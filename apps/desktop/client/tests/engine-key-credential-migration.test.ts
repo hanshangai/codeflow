@@ -48,7 +48,7 @@ function loadCredentialConsumers(repo: EngineKeyRepo, desktopLifecycle: object |
   const start = source.indexOf('    resolveCodexRuntimeConfig: () => {'), end = source.indexOf('    assertCodexMutationAllowed:', start);
   assert.ok(start > 0 && end > start);
   const compiled = ts.transpileModule(`return ({${source.slice(start, end)}});`, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText;
-  return new Function('db', 'desktopLifecycle', 'builtInRelayCredentials', 'assertEngineKeySourceVerified', 'resolveRuntimeEngineModelProviderId', compiled)({ engineKeys: repo }, desktopLifecycle, builtInRelayCredentials, assertEngineKeySourceVerified, () => 'anthropic') as { resolveCodexRuntimeConfig(): { apiKey: string } | null; resolveClaudeCredentials(providerId: string): { apiKey: string } | null; hasClaudeCredentials(providerId: string): boolean };
+  return new Function('db', 'desktopLifecycle', 'builtInRelayCredentials', 'assertEngineKeySourceVerified', 'resolveRuntimeEngineModelProviderId', 'readCodexNativeAuthState', compiled)({ engineKeys: repo }, desktopLifecycle, builtInRelayCredentials, assertEngineKeySourceVerified, () => 'anthropic', () => ({ available: false, source: 'none', issue: null })) as { resolveCodexRuntimeConfig(): { apiKey: string } | null; resolveClaudeCredentials(providerId: string): { apiKey: string } | null; hasClaudeCredentials(providerId: string): boolean };
 }
 
 for (const engine of ['codex', 'claude'] as const) {

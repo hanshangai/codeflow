@@ -507,17 +507,18 @@ macOS:  bash /Users/me/hooks/notify.sh</pre>
       </div>
     </div>
 
-    <a-spin :spinning="loading">
+    <a-spin :spinning="loading" wrapper-class-name="completion-hook__body">
       <a-tabs v-model:activeKey="activeView" class="completion-hook__tabs" @change="handleViewChange">
 
         <a-tab-pane key="hooks" tab="会话钩子">
           <a-table
+            class="completion-hook__table"
             :columns="columns"
             :data-source="hooks"
             :pagination="false"
             row-key="id"
             size="small"
-            :scroll="{ x: 1000 }"
+            :scroll="{ x: 1000, y: '100%' }"
             :locale="{ emptyText: '暂无会话钩子，点击「新建钩子」创建' }"
           >
             <template #bodyCell="{ column, record }">
@@ -552,13 +553,14 @@ macOS:  bash /Users/me/hooks/notify.sh</pre>
 
         <a-tab-pane key="runs" tab="运行记录">
           <a-table
+            class="completion-hook__table"
             :columns="runColumns"
             :data-source="runs"
             :pagination="pagination"
             row-key="id"
             size="small"
             :loading="runsLoading"
-            :scroll="{ x: 900 }"
+            :scroll="{ x: 900, y: '100%' }"
             :locale="{ emptyText: '暂无运行记录' }"
             @change="handleRunsPageChange"
           >
@@ -668,17 +670,104 @@ macOS:  bash /Users/me/hooks/notify.sh</pre>
 
 <style scoped>
 .completion-hook {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: 14px;
-  align-content: start;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.completion-hook > :deep(.ant-alert) {
+  flex: 0 0 auto;
 }
 
 .completion-hook__toolbar {
+  flex: 0 0 auto;
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
   gap: 16px;
   width: 100%;
+}
+
+.completion-hook__body {
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.completion-hook__body :deep(.ant-spin-container) {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+.completion-hook__tabs {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.completion-hook__tabs :deep(.ant-tabs-nav) {
+  flex: 0 0 auto;
+  margin-bottom: 12px;
+}
+
+.completion-hook__tabs :deep(.ant-tabs-content-holder),
+.completion-hook__tabs :deep(.ant-tabs-content),
+.completion-hook__tabs :deep(.ant-tabs-tabpane) {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.completion-hook__table {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  width: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.completion-hook__table :deep(.ant-spin-nested-loading),
+.completion-hook__table :deep(.ant-spin-container),
+.completion-hook__table :deep(.ant-table),
+.completion-hook__table :deep(.ant-table-container) {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  max-width: 100%;
+}
+
+.completion-hook__table :deep(.ant-table-content) {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  max-width: 100%;
+  overflow: auto;
+}
+
+.completion-hook__table :deep(.ant-table-header) {
+  flex: 0 0 auto;
+}
+
+.completion-hook__table :deep(.ant-table-body) {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto !important;
+}
+
+.completion-hook__table :deep(.ant-table-pagination) {
+  flex: 0 0 auto;
 }
 
 .completion-hook__title {
@@ -735,10 +824,6 @@ macOS:  bash /Users/me/hooks/notify.sh</pre>
   line-height: 1.6;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-
-.completion-hook__tabs :deep(.ant-tabs-nav) {
-  margin-bottom: 12px;
 }
 
 .completion-hook__name {

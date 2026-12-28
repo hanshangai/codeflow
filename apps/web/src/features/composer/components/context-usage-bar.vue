@@ -129,7 +129,7 @@ function resolveUncachedInput(input: UsageBreakdownInput): number | null {
   return Math.max(0, input.inputTokens ?? 0) + Math.max(0, input.cacheCreationInputTokens ?? 0);
 }
 
-/** 生成简洁版四行：未命中输入、命中输入、输出、总计。 */
+/** 生成简洁版四行：命中输入、未命中输入、输出、总计。 */
 function buildCompactUsageRows(input: UsageBreakdownInput): UsageRow[] {
   const rows: UsageRow[] = [];
   const uncachedInput = resolveUncachedInput(input);
@@ -139,8 +139,8 @@ function buildCompactUsageRows(input: UsageBreakdownInput): UsageRow[] {
     ? null
     : Math.max(0, uncachedInput ?? 0) + Math.max(0, cachedInput ?? 0) + Math.max(0, output ?? 0);
 
-  pushUsageRow(rows, "输入（未命中缓存）", uncachedInput);
   pushUsageRow(rows, "输入（命中缓存）", cachedInput);
+  pushUsageRow(rows, "输入（未命中缓存）", uncachedInput);
   pushUsageRow(rows, "输出", output);
   pushUsageRow(rows, "总计", total);
   return rows;

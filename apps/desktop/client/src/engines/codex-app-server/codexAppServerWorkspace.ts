@@ -620,7 +620,11 @@ export class CodexAppServerWorkspace {
     const env = buildClientChildProcessEnv(process.env, cli.command);
     // 清掉可能来自父进程的旧运行时 Key，避免跨 app-server 串 Key。
     delete env[CODEFLOWAI_CODEX_API_KEY_ENV];
-    if (providerConfigArgs.length > 0) {
+    const nativeSubscription = hasRuntimeResolver && runtimeConfig?.nativeSubscription === true;
+    if (nativeSubscription) {
+      // 显式订阅模式只读 Codex 本机 ChatGPT OAuth，禁止公共 API Key / 自定义 Base URL 环境变量覆盖。
+      for (const envName of ["OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "OPENAI_BASE_URL"]) delete env[envName];
+    } else if (providerConfigArgs.length > 0) {
       // 托管 provider 明确只接受专用运行时变量，不回退到公共环境变量。
       delete env.OPENAI_API_KEY;
       if (codexCreds.apiKey) env[CODEFLOWAI_CODEX_API_KEY_ENV] = codexCreds.apiKey;

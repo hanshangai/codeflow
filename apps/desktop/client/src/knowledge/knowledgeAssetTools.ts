@@ -1,4 +1,4 @@
-import { KNOWLEDGE_ARCHITECTURE_DOCUMENTS, KNOWLEDGE_SPECIFICATION_DOCUMENTS, KNOWLEDGE_SPECIFICATION_LIMIT_EXCEEDED, type ExecutableToolRegistry, type ToolsetId } from "@codeflowai/shared";
+import { KNOWLEDGE_ARCHITECTURE_DOCUMENTS, KNOWLEDGE_SPECIFICATION_DOCUMENTS, KNOWLEDGE_SPECIFICATION_LIMIT_EXCEEDED, type ExecutableToolRegistry, type KnowledgeCategory, type ToolsetId } from "@codeflowai/shared";
 import type { HostToolExecutionResult } from "../engines/threadSession.js";
 import { KnowledgeAssetStore } from "./knowledgeAssetStore.js";
 import { KnowledgeAssetError, knowledgeRecord, knowledgeText } from "./knowledgeAssetFiles.js";
@@ -16,6 +16,8 @@ export const KNOWLEDGE_SOURCE_DISCOVERY_RULE = [
 /** 规划、生成与知识会话共用规格提取口径，结合项目代码和文档核对直接依据。 */
 export const KNOWLEDGE_SPECIFICATION_POLICY = [
   `规格约束内置八份默认文档，名称与职责为：${KNOWLEDGE_SPECIFICATION_DOCUMENTS.map(document => `${document.title}（${document.summary}）`).join("；")}。这是文档清单与内容边界，不是适用于所有项目的通用规范正文。`,
+  "架构说明已并入项目资料并取消自动生成：不新增默认架构文档，不自动生成、复检或更新既有架构说明；既有架构内容仅作为资料供阅读、检索和手工编辑。",
+  "规格正文是供 AI 直接遵守的精简规则清单，不是项目说明或源码索引。每份目标控制在 4000 字以内，硬上限 8000 字符：按主题分节，每条规则独占一个短条目，必要时用括号注明适用条件，用短句写清动作、条件、边界和后果；只引用必要的源码行段作为来源，不复述类型、字段、路由、配置、变量表或目录清单，不抄录原文全文，不写与项目无关的通用最佳实践或教程。同一约束只放在最相关的文档，其他文档不重复，同义规则合并；实现现状仅在容易被误改且有统一约束价值时保留，并标明“实现基线”，不升级为强制要求；规范、文档与实现冲突或属于推断时写入缺口，不写成规则。提交前自检并删除无依据、重复、空泛和无法验证的内容，超过预算必须压缩后再提交。",
   "遵循本轮目录协议和授权选区，旧库自动或局部维护不新增分类根。三类协议的规格约束下固定提供这八份文档，复用树中的已有ID，不能由模型省略或合并为项目约定。全项目或规格分类构建逐项填写各自已确认规则；每项即使只有一条规则也应保留，不要求先形成完整规范体系。空节点没有依据时保持待补充并记录缺口，文档节点始终保留。只选具体专题时只更新选区，其他分类构建不生成规格正文。已归类规格不自动改名、移动或删除；旧库迁移或纠正误分类保留原ID和正文。其他专题仍可由用户按需创建。",
   "所有资产均结合相关代码和文档寻找直接依据，不能限定只读AGENTS.md，也不能发现一份规范文件就认定其他维度没有规格。规划先列项目根和相关模块入口，按专题发现现行规范、设计说明、统一实现、配置及测试；只访问已确认存在的项目路径，不逐个试读不存在的文件或全仓递归扫描。sourceScope是候选来源与维护线索，不是读取白名单；即使旧节点只列AGENTS.md，也应按需导航项目内相关代码和文档。规划识别入口和具体缺口即可，正文与复检再核验直接证据，不重新规划全项目。",
   KNOWLEDGE_SOURCE_DISCOVERY_RULE,
@@ -32,8 +34,20 @@ export const KNOWLEDGE_ARCHITECTURE_POLICY = [
   `系统架构默认仅补齐以下三份文档，直接放在knowledge-architecture下：${KNOWLEDGE_ARCHITECTURE_DOCUMENTS.map(document => `${document.title}（${document.summary}）`).join("；")}。`,
   "逐项判断三份文档是否已有有效覆盖：已有同名文档和系统提供的默认空节点复用原ID，空节点和导航目录不算已有正文；有完整有效原文时用reference，已有引用也须保持原文可读且非空，读取失败须修复后提交，不能改写为无需生成。没有可支撑内容时保留默认空节点，在gaps逐项写明文档名称和具体证据缺口，不编造占位正文。已有非默认专题保留，不自动新增其他架构专题或把各流程、机制拆成更多文件；其他专题由用户在知识协作对话中明确要求后创建。",
   "正文生成必须深入研究相关代码和现行文档，沿实际入口追踪跨模块调用、状态与数据变化，并核对关键分支、失败处理和持久化边界；不能只根据目录名、规范文件或设计说明概括实现。架构总览核对模块职责与实际依赖，核心流程从真实链路发现重要流程，关键机制追踪实现入口、生效条件和边界。文档与实现不一致时明确说明差异和证据，不把历史方案当作现状。结论附实际读取的源码与文档行段，区分已核验事实和证据缺口，不臆造流程、机制或设计理由。复检独立回读关键实现及上下游，不能只重复生成者引用的片段。",
-  "全项目构建只更新这三份默认架构文档；已有自定义专题通过显式选择更新或定时维护处理，不改名、不归档、不覆盖人工正式正文。固定名称只约束文档用途，不要求固定章节、字数或凑齐不存在的业务流和机制；细节在生成和复检阶段核验。编码要求归规格约束，使用说明归产品文档，设计理由只记录有明确依据的事实。",
+  "全项目构建只更新这三份默认架构文档；已有自定义专题通过显式选择更新或定时维护处理，不改名、不归档、不覆盖人工正式正文。固定名称只约束文档用途，不要求固定章节或凑齐不存在的业务流和机制；细节在生成和复检阶段核验。编码要求归规格约束，使用说明归产品文档，设计理由只记录有明确依据的事实。",
+  "架构正文同样保持精简可核对：每份目标控制在 6000 字以内，硬上限 12000 字符，只写跨模块事实、关键调用链、状态变化、持久化、生效条件与风险点；不逐文件罗列目录结构，不复制接口字段、配置清单或源码片段，不推测设计理由；结论附必要源码行段作为依据。",
 ].join("\n");
+
+/** 生成或对话交付的文档精简预算（字符）；产品资料保留原文，不受此预算限制。 */
+export const KNOWLEDGE_GENERATED_DOCUMENT_LIMITS = { specifications: 8000, architecture: 12000 } as const;
+
+/** 校验 AI 生成的规格/架构正文精简预算，超限显式拒绝并提示压缩后重提。 */
+export function assertKnowledgeGeneratedDocumentBudget(category: KnowledgeCategory | undefined, content: string): void {
+  if (category !== "specifications" && category !== "architecture") return;
+  const limit = KNOWLEDGE_GENERATED_DOCUMENT_LIMITS[category];
+  if (content.length <= limit) return;
+  throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", `${category === "specifications" ? "规格规则" : "架构说明"}需精简到 ${limit} 字符以内（当前 ${content.length} 字符），请删除重复、源码清单和通用说明后重新提交`, 400);
+}
 
 const object = (properties: Record<string, unknown>, required: string[] = []) => ({ type: "object", properties, required, additionalProperties: false });
 const string = { type: "string" };
@@ -153,11 +167,24 @@ export function executeKnowledgeAssetReadTool(store: KnowledgeAssetStore, toolId
       const snapshot = store.snapshot(false, true);
       const offset = input.offset ?? 0;
       if (!Number.isSafeInteger(offset) || Number(offset) < 0) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "分页位置无效", 400);
-      const parentId = input.parentId == null ? null : knowledgeText(input.parentId, 100, true);
+      const requestedParentId = input.parentId == null ? null : knowledgeText(input.parentId, 100, true);
+      const mergeArchitecture = ["knowledge-architecture", "knowledge-product"].includes(requestedParentId ?? "knowledge-product") || requestedParentId === null
+        ? snapshot.tree.nodes.some(node => node.id === "knowledge-architecture") && snapshot.tree.nodes.some(node => node.id === "knowledge-product")
+        : false;
+      const parentId = requestedParentId === "knowledge-architecture" ? "knowledge-product" : requestedParentId;
       if (parentId) store.node(parentId, snapshot.tree);
-      const nodes = snapshot.tree.nodes.filter(n => n.parentId === parentId && !n.archived).sort((a,b) => a.orderKey.localeCompare(b.orderKey));
-      const page = nodes.slice(Number(offset), Number(offset) + 100);
       const states = new Map(snapshot.states.map(state => [state.nodeId, state]));
+      const legacyDefaultIds = new Set<string>(KNOWLEDGE_ARCHITECTURE_DOCUMENTS.map(document => document.id));
+      const nodes = snapshot.tree.nodes.filter(node => !node.archived
+        && (parentId === null
+          ? node.parentId === null && !(mergeArchitecture && node.id === "knowledge-architecture")
+          : node.parentId === parentId || (mergeArchitecture && parentId === "knowledge-product" && node.parentId === "knowledge-architecture"))
+        && !(mergeArchitecture && node.parentId === "knowledge-architecture" && legacyDefaultIds.has(node.id)
+          && node.contentMode !== "reference" && !node.reference
+          && !states.get(node.id)?.revisionId && !states.get(node.id)?.draftCount && !states.get(node.id)?.error)
+      ).map(node => mergeArchitecture && node.parentId === "knowledge-architecture" ? { ...node, parentId: "knowledge-product" } : node)
+        .sort((a,b) => a.orderKey.localeCompare(b.orderKey));
+      const page = nodes.slice(Number(offset), Number(offset) + 100);
       output = {
         root: snapshot.root,
         nodes: page,
@@ -225,6 +252,7 @@ export const KNOWLEDGE_ASSET_READING_RULE = [
   "节点sourceScope是候选来源和维护线索，不是读取白名单。所有资产均应按专题结合项目内相关代码和文档核对，不能只读AGENTS.md；线索不足时用knowledge.source.list从项目根或相关目录补充导航。目录先展开，只读取已确认存在的真实路径，不猜测文件名或大小写。source.read遇到目录会返回清单和下一步动作，不视为读取失败；路径失效时修正路径，不重复失败调用。",
   KNOWLEDGE_SOURCE_DISCOVERY_RULE,
   "涉及当前实现时，继续核对文档中的代码来源与当前项目事实；不要把整库正文放进上下文。",
+  "原架构说明已并入项目知识库并取消自动生成：仅作为资料阅读、检索和手工编辑，不再自动生成、复检或更新。",
   "普通会话按需读取正式知识。发现当前实现、用户认知与知识正文不一致时，核对证据；有修改建议工具时提交待审批提案，不能静默覆盖正式知识。",
   "索引与历史生成会话不属于阅读前置条件。工具不可用时可以直接读取项目知识文件，并如实说明实际使用的读取方式。",
 ].join("\n");

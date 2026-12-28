@@ -353,7 +353,15 @@ export type KnowledgeAssetSearchHit = {
   startLine?: number;
   endLine?: number;
 };
-export type KnowledgeAssetImportFile = { path: string; title: string; contentHash: string };
+export type KnowledgeAssetImportFile = {
+  path: string;
+  title: string;
+  /** 文本文件为内容哈希；二进制文档导入时才计算。 */
+  contentHash: string | null;
+  /** 文本文件按原文引用导入；Word/Excel/PPT/PDF 提取文本快照导入。 */
+  kind: "text" | "document";
+  sizeBytes?: number;
+};
 export type KnowledgeChange = {
   schemaVersion: 1; id: string; nodeId: string; title: string; summary: string;
   createdAt: string; updatedAt: string; status: "pending" | "approved" | "rejected" | "superseded";
@@ -394,7 +402,7 @@ export type KnowledgeUpdateView = {
   defaultTimezone: string;
 };
 export const KNOWLEDGE_ASSET_READ_ACTIONS = ["snapshot", "node", "revision", "reviews", "search", "runs", "run", "run.preview", "imports", "source", "conversation.list", "changes", "change", "update.schedule"] as const;
-export const KNOWLEDGE_ASSET_WRITE_ACTIONS = ["tree.save", "document.save", "revision.adopt", "revision.adopt.batch", "revision.dismiss", "import", "generate", "run.apply", "run.cancelAdoption", "run.start", "run.stop", "conversation.create", "conversation.connect", "conversation.end", "change.review", "change.recheck", "update.save", "update.run"] as const;
+export const KNOWLEDGE_ASSET_WRITE_ACTIONS = ["tree.save", "document.save", "document.delete", "revision.adopt", "revision.adopt.batch", "revision.dismiss", "import", "import.document", "generate", "run.apply", "run.cancelAdoption", "run.start", "run.stop", "conversation.create", "conversation.connect", "conversation.end", "change.review", "change.recheck", "update.save", "update.run"] as const;
 export type KnowledgeAssetAction = (typeof KNOWLEDGE_ASSET_READ_ACTIONS)[number] | (typeof KNOWLEDGE_ASSET_WRITE_ACTIONS)[number];
 export type KnowledgeAssetResponses = {
   snapshot: KnowledgeAssetsSnapshot;
@@ -409,10 +417,12 @@ export type KnowledgeAssetResponses = {
   source: KnowledgeAssetSourceRead | KnowledgeAssetDirectoryListing;
   "tree.save": KnowledgeAssetsSnapshot;
   "document.save": KnowledgeAssetRevision;
+  "document.delete": KnowledgeAssetsSnapshot;
   "revision.adopt": KnowledgeAssetDetail;
   "revision.adopt.batch": KnowledgeAssetsSnapshot;
   "revision.dismiss": KnowledgeGenerationRunView;
   import: KnowledgeAssetsSnapshot;
+  "import.document": KnowledgeAssetsSnapshot;
   generate: KnowledgeGenerationRunView;
   "run.apply": KnowledgeGenerationRunView;
   "run.cancelAdoption": KnowledgeGenerationRunView;

@@ -1,4 +1,9 @@
-import type { GetEnginesStatusResponseBody } from "@codeflowai/shared";
+import type {
+  GetCodexSubscriptionStatusResponseBody,
+  GetEnginesStatusResponseBody,
+  LogoutCodexSubscriptionRequestBody,
+  SelectCodexSubscriptionRequestBody,
+} from "@codeflowai/shared";
 
 import { requestJson, type ApiRequestContext } from "../request";
 
@@ -6,6 +11,48 @@ import { requestJson, type ApiRequestContext } from "../request";
 export function getEnginesStatus(ctx: ApiRequestContext, workspaceId?: string, opts?: { signal?: AbortSignal }) {
   const qs = workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : "";
   return requestJson<GetEnginesStatusResponseBody>(ctx, { method: "GET", path: `/api/engines/status${qs}`, signal: opts?.signal });
+}
+
+/** 获取本机 Codex CLI 的 ChatGPT 订阅登录态与设备登录流程。 */
+export function getCodexSubscriptionStatus(ctx: ApiRequestContext, workspaceId: string) {
+  return requestJson<GetCodexSubscriptionStatusResponseBody>(ctx, {
+    method: "GET",
+    path: `/api/engines/codex-subscription/status?workspaceId=${encodeURIComponent(workspaceId)}`,
+  });
+}
+
+/** 启动本机 Codex CLI 设备码登录。 */
+export function startCodexSubscriptionLogin(ctx: ApiRequestContext, workspaceId: string) {
+  return requestJson<GetCodexSubscriptionStatusResponseBody>(ctx, {
+    method: "POST",
+    path: `/api/engines/codex-subscription/login/start?workspaceId=${encodeURIComponent(workspaceId)}`,
+  });
+}
+
+/** 取消正在进行的设备码登录。 */
+export function cancelCodexSubscriptionLogin(ctx: ApiRequestContext, workspaceId: string) {
+  return requestJson<GetCodexSubscriptionStatusResponseBody>(ctx, {
+    method: "POST",
+    path: `/api/engines/codex-subscription/login/cancel?workspaceId=${encodeURIComponent(workspaceId)}`,
+  });
+}
+
+/** 退出本机 Codex CLI 的 ChatGPT 登录；运行中回合按确认参数停止。 */
+export function logoutCodexSubscription(ctx: ApiRequestContext, workspaceId: string, body: LogoutCodexSubscriptionRequestBody = {}) {
+  return requestJson<GetCodexSubscriptionStatusResponseBody>(ctx, {
+    method: "POST",
+    path: `/api/engines/codex-subscription/logout?workspaceId=${encodeURIComponent(workspaceId)}`,
+    body,
+  });
+}
+
+/** 将 Codex 凭据来源切换为本机 ChatGPT 订阅。 */
+export function selectCodexSubscription(ctx: ApiRequestContext, workspaceId: string, body: SelectCodexSubscriptionRequestBody = {}) {
+  return requestJson<GetCodexSubscriptionStatusResponseBody>(ctx, {
+    method: "POST",
+    path: `/api/engines/codex-subscription/select?workspaceId=${encodeURIComponent(workspaceId)}`,
+    body,
+  });
 }
 
 

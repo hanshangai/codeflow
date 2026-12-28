@@ -176,6 +176,7 @@ test("precheck waits on every unmet precondition and stays ready otherwise", () 
     [{ keysPhase: "loading" }, "keys-not-loaded"],
     [{ keysPhase: "error" }, "keys-not-loaded"],
     [{ hasTargetRelayKey: true }, "built-in-key-exists"],
+    [{ localSubscriptionSelected: true }, "local-subscription-selected"],
     [{ hasActiveKey: true }, "active-key-exists"],
   ];
   for (const [patch, reason] of cases) {

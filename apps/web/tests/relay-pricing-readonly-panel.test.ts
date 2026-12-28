@@ -33,7 +33,7 @@ async function until(predicate: () => boolean, diagnostics?: () => unknown): Pro
 }
 
 /** 测试只替换账号上下文和 Antd 展示外壳，SFC、公共 API、requestJson 和 HTTP 均使用真实实现。 */
-async function fixture(t: TestContext, initialStatus = 200, withDesktopBridge = false) {
+async function fixture(t: TestContext, initialStatus = 200, withDesktopBridge = false, rowsOverride?: Array<Record<string, unknown>>) {
   let status = initialStatus, model = "model-before";
   let desktopEvent: ((event: unknown) => void) | null = null;
   let desktopUnsubscribed = 0;
@@ -53,7 +53,7 @@ async function fixture(t: TestContext, initialStatus = 200, withDesktopBridge = 
   const server = createServer((req, res) => {
     requests.push({ path: req.url!, authorization: req.headers.authorization });
     res.writeHead(status, { "content-type": "application/json" });
-    res.end(JSON.stringify(status === 200 ? { ok: true, rows: [{ id: "row1", providerId: "openai", supplier: "relay-channel",
+    res.end(JSON.stringify(status === 200 ? { ok: true, rows: rowsOverride ?? [{ id: "row1", providerId: "openai", supplier: "relay-channel",
       modelVendor: "OpenAI", modelVersion: model, currency: "CNY", multimodal: true,
       inputCachedPriceMilliYuanPerMillionTokens: 1250, inputUncachedPriceMilliYuanPerMillionTokens: 7500,
       outputPriceMilliYuanPerMillionTokens: 12000, remark: "price-note", sortOrder: 1 }], serverNow: 1 }
@@ -123,12 +123,54 @@ async function fixture(t: TestContext, initialStatus = 200, withDesktopBridge = 
     emitDesktopEvent: (event: unknown) => desktopEvent?.(event), desktopUnsubscribed: () => desktopUnsubscribed };
 }
 
-test("匿名价格页通过公共HTTP接口读取，无Bearer且完整展示只读字段", async (t) => {
+test("匿名价格页通过公共HTTP接口读取，无Bearer并展示精简价格表", async (t) => {
   const f = await fixture(t);
   await until(() => visibleText(f.root).includes("model-before") || f.errors.length > 0, () => ({ requests: f.requests, text: visibleText(f.root), logs: f.logs }));
   assert.deepEqual(f.requests, [{ path: "/api/public/relay/pricing/current", authorization: undefined }]);
   const text = visibleText(f.root);
-  for (const field of ["OpenAI", "relay-channel", "model-before", "多模态", "是", "命中缓存", "未命中缓存", "1.250", "7.500", "12.000", "备注", "price-note"]) assert.ok(text.includes(field), field);
+  for (const field of ["模型 Token 价格", "OpenAI 模型", "model-before", "¥1.25", "¥7.50", "¥12.00"]) assert.ok(text.includes(field), field);
+  assert.equal(f.errors.length, 0);
+});
+
+test("官方参考价、折扣标签与展示说明按模型分组展示", async (t) => {
+  const f = await fixture(t, 200, false, [{
+    id: "deepseek-row", providerId: "deepseek", supplier: "codeflow", modelVendor: "DeepSeek",
+    modelVersion: "deepseek-v4.1-flash", currency: "CNY", multimodal: true,
+    inputCachedPriceMilliYuanPerMillionTokens: 16, inputUncachedPriceMilliYuanPerMillionTokens: 800,
+    outputPriceMilliYuanPerMillionTokens: 3200, remark: "", sortOrder: 1, updatedAt: Date.UTC(2026, 11, 28),
+    officialPriceReference: {
+      discountLabel: "官方 4 折",
+      billingNote: "不区分高峰和空闲时段",
+      periods: [
+        { label: "高峰时段", inputCachedPriceMilliYuanPerMillionTokens: 40, inputUncachedPriceMilliYuanPerMillionTokens: 2000, outputPriceMilliYuanPerMillionTokens: 8000 },
+        { label: "空闲时段", inputCachedPriceMilliYuanPerMillionTokens: 20, inputUncachedPriceMilliYuanPerMillionTokens: 1000, outputPriceMilliYuanPerMillionTokens: 4000 },
+      ],
+    },
+  }]);
+  await until(() => visibleText(f.root).includes("官方 4 折") || f.errors.length > 0, () => ({ requests: f.requests, text: visibleText(f.root), errors: f.errors.map(String), logs: f.logs }));
+  const text = visibleText(f.root);
+  for (const field of [
+    "DeepSeek 补贴价", "官方 4 折", "deepseek-v4.1-flash", "官方价与 CodeFlow 补贴价对比",
+    "官方原价", "高峰时段", "空闲时段", "¥0.04", "¥2.00", "¥8.00", "¥0.02", "¥1.00", "¥4.00",
+    "CodeFlow 补贴价", "（不区分高峰和空闲时段）", "¥0.016", "¥0.80", "¥3.20",
+  ]) assert.ok(text.includes(field), field);
+  assert.equal(f.errors.length, 0);
+});
+
+test("同厂商同价模型合并展示，不同价格保持独立行", async (t) => {
+  const base = { providerId: "openai", supplier: "codeflow", modelVendor: "OpenAI", currency: "CNY", multimodal: true, remark: "", sortOrder: 1 };
+  const f = await fixture(t, 200, false, [
+    { ...base, id: "a", modelVersion: "gpt-6.3-astra", inputCachedPriceMilliYuanPerMillionTokens: 120, inputUncachedPriceMilliYuanPerMillionTokens: 2400, outputPriceMilliYuanPerMillionTokens: 12000 },
+    { ...base, id: "b", modelVersion: "gpt-6.2-astra", inputCachedPriceMilliYuanPerMillionTokens: 120, inputUncachedPriceMilliYuanPerMillionTokens: 2400, outputPriceMilliYuanPerMillionTokens: 12000 },
+    { ...base, id: "c", modelVersion: "gpt-6.2-sol", inputCachedPriceMilliYuanPerMillionTokens: 30, inputUncachedPriceMilliYuanPerMillionTokens: 600, outputPriceMilliYuanPerMillionTokens: 3000 },
+  ]);
+  await until(() => visibleText(f.root).includes("GPT-6.3 Astra") || f.errors.length > 0, () => ({ requests: f.requests, text: visibleText(f.root), errors: f.errors.map(String), logs: f.logs }));
+  const text = visibleText(f.root);
+  assert.ok(text.includes("GPT 模型"));
+  assert.ok(text.includes("GPT-6.3 Astra / GPT-6.2 Astra"));
+  assert.equal((text.match(/¥0\.12/g) ?? []).length, 1);
+  assert.equal((text.match(/¥12\.00/g) ?? []).length, 1);
+  assert.equal((text.match(/¥0\.03/g) ?? []).length, 1);
   assert.equal(f.errors.length, 0);
 });
 
@@ -171,4 +213,12 @@ test("桌面价格目录更新事件触发重读最新价目表", async (t) => {
   f.refresh();
   await until(() => visibleText(f.root).includes("model-after"));
   assert.ok(f.desktopUnsubscribed() >= 1, "卸载时应取消桌面事件订阅");
+});
+
+test("模型价格页在内容视口内滚动并保留横向滚动", () => {
+  const source = readFileSync(new URL("../src/features/admin/components/relay-pricing-readonly-panel.vue", import.meta.url), "utf8");
+  const layout = readFileSync(new URL("../src/features/admin/components/admin-layout.vue", import.meta.url), "utf8");
+  assert.match(source, /class="relay-pricing-readonly-panel__scroll"/u);
+  assert.match(source, /\.relay-pricing-readonly-panel__scroll \{\s*flex: 1 1 auto;\s*min-height: 0;\s*overflow: auto;/u);
+  assert.match(layout, /const internalScrollPanels = new Set<AdminPanel>\(\[[\s\S]*?"relay-price-config"/u);
 });

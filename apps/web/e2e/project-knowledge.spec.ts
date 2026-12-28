@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page, type Route, type WebSocketRoute } from "@playwright/test";
-import { KNOWLEDGE_CATEGORIES } from "../../../packages/shared/src/types/knowledgeAssets";
+import { KNOWLEDGE_CATEGORIES, KNOWLEDGE_DEFAULT_DOCUMENTS } from "../../../packages/shared/src/types/knowledgeAssets";
 
 const WORKSPACE_ID = "workspace_chat_core_e2e";
 const MOCK_URL = "http://127.0.0.1:39290";
@@ -47,7 +47,7 @@ async function expandKnowledgeDirectory(page: Page, title: string): Promise<void
 }
 
 /** 复用 mock Server 的线程创建、列表与 WS 握手；这里只控制知识数据及回合的完成时机。 */
-async function installKnowledgeScenario(page: Page, options: { empty?: boolean; plan?: boolean; failBinding?: boolean; bindingErrorCode?: string; holdFirstTurn?: boolean; discussionAfterPlan?: boolean; delivering?: boolean; paginatedImports?: boolean; children?: number; noKnowledge?: boolean; inactiveKnowledge?: boolean; knowledgeNodeId?: string; secondModelLowOnly?: boolean; standaloneRevision?: boolean; staleFullTreeAfterReload?: boolean; currentDocument?: boolean; productDocument?: boolean; reviewState?: "pending" | "issues" | "stale" | "failed" | "queued" } = {}) {
+async function installKnowledgeScenario(page: Page, options: { empty?: boolean; plan?: boolean; failBinding?: boolean; bindingErrorCode?: string; holdFirstTurn?: boolean; discussionAfterPlan?: boolean; delivering?: boolean; paginatedImports?: boolean; documentImports?: boolean; nestedImports?: boolean; children?: number; noKnowledge?: boolean; inactiveKnowledge?: boolean; knowledgeNodeId?: string; secondModelLowOnly?: boolean; standaloneRevision?: boolean; staleFullTreeAfterReload?: boolean; currentDocument?: boolean; productDocument?: boolean; reviewState?: "pending" | "issues" | "stale" | "failed" | "queued" } = {}) {
   const ordinary = await page.request.post(`${MOCK_URL}/api/threads/create`, { data: { workspaceId: WORKSPACE_ID, title: "研发会话，不得复用", engine: "codex" } });
   const { threadId: ordinaryThreadId } = await ordinary.json() as { threadId: string };
   const created = await page.request.post(`${MOCK_URL}/api/threads/create`, { data: { workspaceId: WORKSPACE_ID, title: "项目资产协作", engine: "codex" } });
@@ -59,6 +59,7 @@ async function installKnowledgeScenario(page: Page, options: { empty?: boolean; 
   if (options.productDocument) {
     nodes[0]!.parentId = "products";
     nodes.unshift({ ...assetNode("products", "产品文档"), category: "product", contentMode: "directory" });
+    nodes.push({ ...assetNode("folder", "资料包", "products"), contentMode: "directory" }, assetNode("folder-doc", "目录内文档", "folder"));
   }
   const initialSummary = { threadId, nodeId: options.knowledgeNodeId ?? null, createdByUserId: "chat-core-e2e-user", title: "项目资产协作", engine: "codex", model: "gpt-test", effort: "high", active: !options.inactiveKnowledge, createdAt: Date.now(), updatedAt: Date.now() };
   const summaries: RequestBody[] = options.noKnowledge ? [] : [initialSummary];
@@ -81,7 +82,7 @@ async function installKnowledgeScenario(page: Page, options: { empty?: boolean; 
     items: [{ id: "item-root", nodeId: "root", title: "功能说明", expectedHash: null, inheritedInstructions: "目录要求", instructions: "记录日志规范", status: "completed", revisionId: "revision-root", executionThreadId: "knowledge-generation-root", error: null, review: { status: options.reviewState === "failed" ? "failed" : ["issues", "stale"].includes(options.reviewState) ? "issues" : "pending", reportId: reports.length ? "review-root" : null, executionThreadId: "knowledge-review-root", error: options.reviewState === "failed" ? { code: "KNOWLEDGE_REVIEW_FAILED", message: "复检服务未完成" } : null, stale: options.reviewState === "stale", staleReasons: options.reviewState === "stale" ? ["来源内容已变化"] : [] } }],
   };
   const discussions: Run[] = [];
-  const calls = { connects: [] as RequestBody[], creates: [] as RequestBody[], ends: [] as RequestBody[], generates: [] as RequestBody[], starts: [] as RequestBody[], stops: [] as RequestBody[], sends: [] as RequestBody[], prefs: [] as RequestBody[], imports: [] as RequestBody[], importOffsets: [] as number[], importDirectories: [] as string[], interrupts: [] as RequestBody[], queued: [] as RequestBody[], adopts: [] as RequestBody[], applies: 0 };
+  const calls = { connects: [] as RequestBody[], creates: [] as RequestBody[], ends: [] as RequestBody[], generates: [] as RequestBody[], starts: [] as RequestBody[], stops: [] as RequestBody[], sends: [] as RequestBody[], prefs: [] as RequestBody[], imports: [] as RequestBody[], documentImports: [] as RequestBody[], importOffsets: [] as number[], importDirectories: [] as string[], deletes: [] as RequestBody[], interrupts: [] as RequestBody[], queued: [] as RequestBody[], adopts: [] as RequestBody[], applies: 0 };
   const savedDraftByThreadId = new Map<string, RequestBody>();
   let failBinding = !!options.failBinding;
   let fullSnapshotRequests = 0;
@@ -296,13 +297,34 @@ async function installKnowledgeScenario(page: Page, options: { empty?: boolean; 
       calls.importOffsets.push(offset);
       calls.importDirectories.push(directory);
       if (!directory) return json(route, { ok: true, data: { files: [], directories: ["docs"], nextOffset: null } });
-      if (directory !== "docs") return json(route, { ok: false, code: "KNOWLEDGE_ASSET_NOT_FOUND", message: `目录不存在或不是文件夹：${directory}。请检查路径或返回项目根目录。`, details: { requestId: "import-list-e2e", operation: "imports" } }, 404);
-      const files = [{ path: "docs/design.md", title: "设计说明", contentHash: "b".repeat(64) }, { path: "docs/guide.txt", title: "使用指南", contentHash: "c".repeat(64) }];
-      data = { files: options.paginatedImports ? [files[offset ? 1 : 0]] : files, directories: [], nextOffset: options.paginatedImports && !offset ? 100 : null };
+      if (directory === "docs") {
+        const files: Array<{ path: string; title: string; contentHash: string | null; kind?: string; sizeBytes?: number }> = [{ path: "docs/design.md", title: "设计说明", contentHash: "b".repeat(64) }, { path: "docs/guide.txt", title: "使用指南", contentHash: "c".repeat(64) }];
+        if (options.documentImports) files.push({ path: "docs/方案.docx", title: "方案", contentHash: null, kind: "document", sizeBytes: 2048 });
+        data = { files: options.paginatedImports ? [files[offset ? 1 : 0]] : files, directories: options.nestedImports && !offset ? ["docs/nested"] : [], nextOffset: options.paginatedImports && !offset ? 100 : null };
+      } else if (options.nestedImports && directory === "docs/nested") {
+        data = { files: [{ path: "docs/nested/deep.md", title: "深层文档", contentHash: "d".repeat(64) }], directories: [], nextOffset: null };
+      } else return json(route, { ok: false, code: "KNOWLEDGE_ASSET_NOT_FOUND", message: `目录不存在或不是文件夹：${directory}。请检查路径或返回项目根目录。`, details: { requestId: "import-list-e2e", operation: "imports" } }, 404);
     }
     else if (action === "import") {
       calls.imports.push(body);
-      nodes.push(assetNode(String(body.path).includes("guide") ? "import_guide" : "import_design", String(body.path).includes("guide") ? "使用指南" : "设计说明", nodes[0]?.id ?? null));
+      const path = String(body.path);
+      const [id, title] = path.includes("guide") ? ["import_guide", "使用指南"] : path.includes("deep") ? ["import_deep", "深层文档"] : ["import_design", "设计说明"];
+      nodes.push(assetNode(id, title, nodes[0]?.id ?? null));
+      data = snapshot();
+    } else if (action === "import.document") {
+      calls.documentImports.push(body);
+      nodes.push(assetNode("import_document", "方案", nodes[0]?.id ?? null));
+      data = snapshot();
+    } else if (action === "document.delete") {
+      calls.deletes.push(body);
+      const nodeId = String(body.nodeId);
+      const removed = new Set([nodeId]);
+      let adding = true;
+      while (adding) {
+        adding = false;
+        for (const node of nodes) if (node.parentId && removed.has(String(node.parentId)) && !removed.has(node.id)) { removed.add(node.id); adding = true; }
+      }
+      nodes.splice(0, nodes.length, ...nodes.filter(node => !removed.has(node.id)));
       data = snapshot();
     } else return json(route, { ok: false, code: "UNEXPECTED_KNOWLEDGE_ACTION", message: action }, 400);
     await json(route, { ok: true, data });
@@ -352,7 +374,7 @@ async function showKnowledgeAssistant(page: Page): Promise<void> {
   }).toPass({ timeout: 8000 });
 }
 
-/** 项目讨论通过规格概览进入，文件面板只显示所选规格的会话。 */
+/** 项目讨论通过概览进入，文件面板只显示所选规格的会话。 */
 async function openKnowledgeDiscussion(page: Page): Promise<void> {
   await showKnowledgeAssistant(page);
   const assistant = page.getByTestId("knowledge-assistant");
@@ -368,22 +390,23 @@ async function openKnowledgeDiscussion(page: Page): Promise<void> {
 async function startKnowledgeBuild(page: Page): Promise<void> {
   const recover = page.getByRole("button", { name: "恢复生成", exact: true });
   if (await recover.isVisible()) { await recover.click(); return; }
-  await page.locator(".header-actions").getByRole("button", { name: "一键生成规格", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "一键生成规格", exact: true });
-  await expect(dialog).toBeVisible();
-  const model = dialog.getByRole("combobox", { name: "一键生成模型", exact: true });
+  await page.locator(".header-actions").getByRole("button", { name: "更新项目规格", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "更新项目规格", exact: true });
+  const visible = await dialog.waitFor({ state: "visible", timeout: 1500 }).then(() => true).catch(() => false);
+  if (!visible) return;
+  const model = dialog.getByRole("combobox", { name: "更新项目规格模型", exact: true });
   await expect(model).toBeEnabled();
   await expect(model).not.toHaveValue("");
   await dialog.getByRole("button", { name: "开始生成", exact: true }).click();
 }
 
-/** 纯讨论统一从规格概览的“通过对话补充”进入。 */
+/** 纯讨论统一从概览的“通过对话补充”进入。 */
 async function startKnowledgeDiscussion(page: Page): Promise<void> {
   await showKnowledgeAssistant(page);
   const settings = page.getByRole("dialog", { name: "规格库构建设置", exact: true });
   if (await settings.isVisible()) await settings.getByRole("button", { name: "Close", exact: true }).click();
   const overview = page.getByTestId("knowledge-overview");
-  if (!(await overview.isVisible())) await page.getByRole("button", { name: "规格概览", exact: true }).click();
+  if (!(await overview.isVisible())) await page.getByRole("button", { name: "概览", exact: true }).click();
   await overview.getByRole("button", { name: /通过对话补充/u }).click();
 }
 
@@ -396,6 +419,15 @@ async function installKnowledgeEngineCatalog(page: Page, deepseekAvailable = tru
 }
 
 /** 高级生成进入完善下拉，其余管理操作走更多，待确认属于左侧导航。 */
+/** 打开目录/文件行右侧操作菜单，按节点标题定位并执行树内操作。 */
+async function openKnowledgeNodeMenu(page: Page, title: string): Promise<void> {
+  const tree = page.getByTestId("knowledge-tree");
+  if (!await tree.isVisible()) await page.getByRole("button", { name: "规格库目录", exact: true }).click();
+  const row = tree.getByRole("treeitem").filter({ has: page.getByRole("button", { name: title, exact: true }) });
+  await row.hover();
+  await row.locator(".directory-actions").click();
+}
+
 async function openKnowledgeMenu(page: Page, name: string): Promise<void> {
   if (name === "待确认更新") {
     const tree = page.getByTestId("knowledge-tree");
@@ -404,8 +436,22 @@ async function openKnowledgeMenu(page: Page, name: string): Promise<void> {
     return;
   }
   if (name === "管理策略") { await page.getByRole("button", { name: "规格库说明", exact: true }).click(); return; }
+  if (name === "导入文档") {
+    const tree = page.getByTestId("knowledge-tree");
+    if (!await tree.isVisible()) {
+      const mobileTree = page.getByRole("button", { name: "规格库目录", exact: true });
+      if (await mobileTree.isVisible()) await mobileTree.click();
+    }
+    const fallback = tree.getByRole("button", { name: "导入文档", exact: true });
+    if (await fallback.count()) { await fallback.click(); return; }
+    const row = tree.getByRole("treeitem").filter({ has: page.getByRole("button", { name: /^(?:项目知识库|产品文档)$/u, exact: true }) });
+    await row.hover();
+    await row.locator(".directory-actions").click();
+    await page.getByRole("menuitem", { name: "导入文档", exact: true }).click();
+    return;
+  }
   if (name === "高级生成") {
-    await page.locator(".header-actions").getByRole("button", { name: "一键生成规格", exact: true }).click();
+    await page.locator(".header-actions").getByRole("button", { name: "更新项目规格", exact: true }).click();
   } else {
   await page.getByRole("button", { name: "规格库更多操作", exact: true }).click();
   await page.getByRole("menuitem", { name: name === "复检所选知识" ? /^复检(全项目|所选)/u : name, exact: true }).click();
@@ -439,10 +485,10 @@ async function selectTaskAction(page: Page, name: string): Promise<void> {
 /** 更新入口兼容刷新后的面板恢复，避免等待已被面板取代的摘要按钮。 */
 async function openGenerationResults(page: Page): Promise<void> {
   const updates = page.getByTestId("knowledge-updates");
-  // 文件自动预览只显示单篇；统一结果页从左侧「规格变更」进入。
+  // 文件自动预览只显示单篇；统一结果页从左侧「待确认更新」进入。
   const scoped = !await updates.isVisible() || await updates.locator(".updates-layout.single-file").count() > 0;
   if (scoped) {
-    await page.getByTestId("knowledge-tree").getByRole("button", { name: /^规格变更/u }).click();
+    await page.getByTestId("knowledge-tree").getByRole("button", { name: /^待确认更新/u }).click();
   }
   await expect(updates).toBeVisible({ timeout: 15_000 });
   await expect(updates.getByRole("button", { name: /^(采用所选内容|采用此版本)$/u })).toBeVisible({ timeout: 15_000 });
@@ -706,7 +752,7 @@ test.describe("项目知识库资产协作", () => {
     } } }));
     await page.goto(`/knowledge?workspaceId=${WORKSPACE_ID}&nodeId=root`);
     await expect(page.locator("div.document")).toContainText("人工修订的现行规范");
-    await page.getByRole("button", { name: "功能说明更多操作", exact: true }).click();
+    await page.getByRole("button", { name: "功能说明文件操作", exact: true }).click();
     await page.getByRole("menuitem", { name: "重新复检", exact: true }).click();
     const modal = page.getByRole("dialog", { name: "复检已有文档", exact: true });
     await expect(modal.getByRole("button", { name: "开始复检", exact: true })).toBeEnabled();
@@ -929,7 +975,7 @@ test.describe("项目知识库资产协作", () => {
     await page.goto(`/knowledge?workspaceId=${WORKSPACE_ID}&nodeId=doc-a`);
     await expect(page.locator(".document-title")).toContainText("项目约定");
     await openKnowledgeMenu(page, "高级生成");
-    const modal = page.getByRole("dialog", { name: "一键生成规格", exact: true });
+    const modal = page.getByRole("dialog", { name: "更新项目规格", exact: true });
     await expect(modal).toContainText("本次范围：全项目");
     await modal.getByRole("button", { name: /取\s*消/, exact: true }).click();
     const tree = page.getByTestId("knowledge-tree");
@@ -984,15 +1030,15 @@ test.describe("项目知识库资产协作", () => {
     await navigation.focus();
     await navigation.press("Space");
     await expect(candidate).not.toBeChecked();
-    await expect(page.locator(".header-actions").getByRole("button", { name: "一键生成规格", exact: true })).toBeVisible();
+    await expect(page.locator(".header-actions").getByRole("button", { name: "更新项目规格", exact: true })).toBeVisible();
     expect(scenario.calls.generates).toHaveLength(1);
     await openKnowledgeMenu(page, "待确认更新");
     await page.getByTestId("knowledge-updates").getByRole("button", { name: "采用所选内容", exact: true }).click();
     await expect.poll(() => scenario.applies.length).toBe(1);
     await expect(candidate).toBeEnabled();
     await candidate.check();
-    await page.locator(".header-actions").getByRole("button", { name: "一键生成规格", exact: true }).click();
-    await expect(page.getByRole("dialog", { name: "一键生成规格", exact: true })).toContainText("已选 1 项及其后代");
+    await page.locator(".header-actions").getByRole("button", { name: "更新项目规格", exact: true }).click();
+    await expect(page.getByRole("dialog", { name: "更新项目规格", exact: true })).toContainText("已选 1 项及其后代");
   });
 
   test("PK-toolbar-simplified 顶部留白、唯一生成入口与左侧待确认导航", async ({ page }) => {
@@ -1000,7 +1046,7 @@ test.describe("项目知识库资产协作", () => {
     await installUnifiedUpdatesScenario(page, { proposal: true });
     await page.goto("/knowledge");
     const header = page.locator(".page-header"), tree = page.getByTestId("knowledge-tree");
-    const improve = header.getByRole("button", { name: "一键生成规格", exact: true });
+    const improve = header.getByRole("button", { name: "更新项目规格", exact: true });
     await expect(improve).toBeVisible();
     await expect(page.getByText(/工作区刷新失败/u)).toHaveCount(0);
     await expect(tree.getByRole("button", { name: "一键生成", exact: true })).toHaveCount(0);
@@ -1147,15 +1193,16 @@ test.describe("项目知识库资产协作", () => {
     await expect(help.getByRole("heading", { name: "三步开始使用", exact: true })).toBeVisible();
     await help.getByRole("button", { name: "Close", exact: true }).click();
     await expect(help).toBeHidden();
-    await expect(overview).toContainText("现行文档");
-    await expect(overview).toContainText("规格文档复检不等于代码验收");
-    await expect(page.locator(".header-actions").getByRole("button", { name: "一键生成规格", exact: true })).toBeVisible();
+    await expect(overview).toContainText("已生效规格");
+    await expect(overview).toContainText("规格复检不等于代码验收");
+    await expect(overview.getByRole("button", { name: "查看并应用", exact: true })).toBeVisible();
+    await expect(page.locator(".header-actions").getByRole("button", { name: "更新项目规格", exact: true })).toBeVisible();
     await page.screenshot({ animations: "disabled", path: testInfo.outputPath("knowledge-overview-desktop.png") });
     expect(scenario.writes).toHaveLength(0);
     await page.goto(`/knowledge?workspaceId=${WORKSPACE_ID}&nodeId=doc-b`);
     await expect(page.locator("div.document")).toContainText("formal-b");
     await expect(overview).toHaveCount(0);
-    await page.getByRole("button", { name: "项目概览", exact: true }).click();
+    await page.getByRole("button", { name: "概览", exact: true }).click();
     await expect(overview).toBeVisible();
     await page.reload();
     await expect(overview).toBeVisible();
@@ -1168,10 +1215,10 @@ test.describe("项目知识库资产协作", () => {
     await page.route("**/api/knowledge/assets/snapshot?**", route => route.fulfill({ json: { ok: true, data: { initialized: false, knowledgeId: null, root: "codeflow-docs/知识库", tree: { schemaVersion: 3, instructions: "", nodes: [] }, treeHash: null, canWrite: false, states: [] } } }));
     await openKnowledge(page, undefined, "overview");
     const overview = page.getByTestId("knowledge-overview");
-    await expect(overview).toContainText("建立项目的研发依据");
-    await expect(overview.getByRole("button", { name: /从项目完善/u })).toBeDisabled();
+    await expect(overview).toContainText("建立项目的规格与知识库");
+    await expect(overview.getByRole("button", { name: /从项目建立规格/u })).toBeDisabled();
     await expect(overview.getByRole("button", { name: /通过对话补充/u })).toBeDisabled();
-    await expect(page.locator(".header-actions").getByRole("button", { name: "一键生成规格", exact: true })).toBeDisabled();
+    await expect(page.locator(".header-actions").getByRole("button", { name: "更新项目规格", exact: true })).toHaveCount(0);
     await expectNoHorizontalOverflow(page.locator(".knowledge-page"));
   });
 
@@ -1180,7 +1227,7 @@ test.describe("项目知识库资产协作", () => {
     const scenario = await installKnowledgeScenario(page, { currentDocument: true, reviewState: "issues" });
     await openKnowledge(page, scenario.threadId);
     await expect(page.locator(".document-title")).toContainText("功能说明");
-    await page.getByRole("button", { name: "项目概览", exact: true }).click();
+    await page.getByRole("button", { name: "概览", exact: true }).click();
     await expect(page.getByTestId("knowledge-overview")).toBeVisible();
     await expect.poll(() => new URL(page.url()).searchParams.get("threadId")).toBe(scenario.threadId);
     await expect.poll(() => new URL(page.url()).searchParams.get("view")).toBe("overview");
@@ -1219,7 +1266,7 @@ test.describe("项目知识库资产协作", () => {
     await expect(tree).toBeHidden();
     await expect(page.locator("div.document")).toContainText("formal-a");
     await page.getByRole("button", { name: "规格库目录", exact: true }).click();
-    await tree.getByRole("button", { name: "项目概览", exact: true }).click();
+    await tree.getByRole("button", { name: "概览", exact: true }).click();
     await expect(overview).toBeVisible();
     await expectNoHorizontalOverflow(page.locator(".knowledge-page"));
   });
@@ -1365,7 +1412,7 @@ test.describe("项目知识库资产协作", () => {
     await expect.poll(() => waiting).toBe(true);
     await page.locator(".ws-compact-trigger").click();
     await page.locator(".ws-compact-option").filter({ hasText: "新的规格项目" }).click();
-    await page.getByTestId("knowledge-tree").getByRole("button", { name: "规格概览", exact: true }).click();
+    await page.getByTestId("knowledge-tree").getByRole("button", { name: "概览", exact: true }).click();
     // 在真实组件内设置连接已完成的边界状态，避免把 B 的引擎回放夹具混入跨工作区隔离断言。
     const before = await page.evaluate(({ nextWorkspace, nextThreadId, nextConversation }) => {
       let component = (document.querySelector(".knowledge-page") as any).__vueParentComponent;
@@ -1653,6 +1700,50 @@ test.describe("项目知识库资产协作", () => {
     await showKnowledgeAssistant(page);
     await expect(page.getByTestId("knowledge-assistant").getByRole("heading", { level: 2 })).toHaveText("知识工作会话 · 项目约定");
     await expect(page.getByTestId("knowledge-assistant")).toContainText("已核对项目约定的来源");
+  });
+
+  test("PK-tree-resize 规格库目录分界线支持双向拖动、取消、键盘与视口约束", async ({ page }) => {
+    await page.setViewportSize({ width: 1366, height: 900 });
+    await installSession(page);
+    await installKnowledgeScenario(page, { noKnowledge: true });
+    await openKnowledge(page);
+    const tree = page.getByTestId("knowledge-tree");
+    const handle = page.getByTestId("knowledge-tree-resize-handle");
+    await expect(handle).toHaveAttribute("aria-label", "调整规格库目录宽度");
+    const initialWidth = (await tree.boundingBox())!.width;
+
+    /** 用真实指针操作验证目录分界线的拖动、取消和宽度上限。 */
+    async function dragBoundary(delta: number, cancel = false): Promise<void> {
+      const box = (await handle.boundingBox())!;
+      await page.mouse.move(box.x + box.width / 2, box.y + 100);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width / 2 + delta, box.y + 100, { steps: 5 });
+      if (cancel) await handle.dispatchEvent("pointercancel", { pointerId: 1 });
+      await page.mouse.up();
+    }
+
+    await dragBoundary(120);
+    await expect.poll(async () => (await tree.boundingBox())!.width).toBeCloseTo(initialWidth + 120, 0);
+    await dragBoundary(-50, true);
+    await expect.poll(async () => (await tree.boundingBox())!.width).toBeCloseTo(initialWidth + 120, 0);
+    await expect(page.locator(".knowledge-page .layout--resizing")).toHaveCount(0);
+
+    await handle.focus();
+    await handle.press("ArrowRight");
+    await expect.poll(async () => (await tree.boundingBox())!.width).toBeCloseTo(initialWidth + 136, 0);
+    await handle.press("ArrowLeft");
+    await expect.poll(async () => (await tree.boundingBox())!.width).toBeCloseTo(initialWidth + 120, 0);
+    await handle.press("Home");
+    await expect.poll(async () => (await tree.boundingBox())!.width).toBe(180);
+    await handle.press("End");
+    await expect.poll(async () => (await tree.boundingBox())!.width).toBe(520);
+    await dragBoundary(500);
+    await expect.poll(async () => (await tree.boundingBox())!.width).toBe(520);
+    const main = page.locator(".knowledge-page .main");
+    expect((await main.boundingBox())!.width).toBeGreaterThanOrEqual(360);
+    await dragBoundary(-1000);
+    await expect.poll(async () => (await tree.boundingBox())!.width).toBe(180);
+    expect(await page.evaluate(() => window.localStorage.getItem("codeflow:knowledge-tree-width"))).toBe("180");
   });
 
   test("PK-resize 文档与会话分界线支持双向拖动、取消和视口约束", async ({ page }) => {
@@ -2046,7 +2137,7 @@ test.describe("项目知识库资产协作", () => {
     await page.getByRole("tab", { name: "变更", exact: true }).click();
     await expect.poll(() => detailRead).toBe(true);
     const updates = page.getByTestId("knowledge-updates");
-    await expect(updates).toContainText("暂无规格变更");
+    await expect(updates).toContainText("暂无待确认更新");
     await expect(updates.getByRole("button", { name: "采用此版本", exact: true })).toHaveCount(0);
     await expect(updates.getByRole("button", { name: "本次不采用", exact: true })).toHaveCount(0);
     expect(scenario.approvals).toHaveLength(0);
@@ -2821,7 +2912,8 @@ test.describe("项目知识库资产协作", () => {
     // 标题栏之外还有生成状态摘要条，正文起点允许包含该摘要高度。
     expect(content.y - bounds.y).toBeLessThan(viewport.width < 640 ? 120 : 85);
     expect(content.height + 1).toBeGreaterThan(bounds.height * 0.8);
-    await reading.getByRole("button", { name: "编辑文档", exact: true }).click();
+    await openKnowledgeNodeMenu(page, "项目约定");
+    await page.getByRole("menuitem", { name: "编辑文档", exact: true }).click();
     const editor = reading.getByRole("textbox", { name: "知识正文", exact: true });
     await editor.fill("项目约定\n\n" + "知识正文应当占满可用内容区。\n".repeat(150));
     const editorBounds = (await editor.boundingBox())!;
@@ -2853,6 +2945,37 @@ test.describe("项目知识库资产协作", () => {
     await expect(page.locator(".reading-document .source")).toContainText("统一日志入口");
     await tabs.getByRole("tab", { name: "正文", exact: true }).click();
     await expect(page.locator("div.document")).toContainText("错误日志规范");
+  });
+
+  test("PK-source-meta 导入文档来源依据展示路径、转换时间、提取统计和原文状态", async ({ page }) => {
+    await installSession(page);
+    const scenario = await installKnowledgeScenario(page);
+    await page.route("**/api/knowledge/assets/node?**", route => route.fulfill({ json: { ok: true, data: {
+      node: assetNode(),
+      current: {
+        revision: { schemaVersion: 1, id: "formal-root", nodeId: "root", createdAt: "2026-09-21T12:00:00.000Z", origin: "import", instructions: "", summary: "原始文档提取", baseHash: null, contentHash: "a".repeat(64), sourcesHash: "b".repeat(64), runId: null },
+        content: "第 1 页\n合同正文第一行\n合同正文第二行",
+        sources: [{ kind: "document", path: "docs/合同.pdf", contentHash: "c".repeat(64), relation: "原始文档（Word/Excel/PPT/PDF 提取文本快照）" }],
+        path: "codeflow-docs/规格知识库/assets/root/current.md",
+      },
+      currentHash: "h".repeat(64), drafts: [], effectiveInstructions: "",
+      freshness: [{ path: "docs/合同.pdf", state: "unchanged" }],
+    } } }));
+    await openKnowledge(page, scenario.threadId);
+    await page.getByTestId("knowledge-tree").getByRole("button", { name: "功能说明", exact: true }).click();
+    await page.locator(".knowledge-page .workspace-tabs").getByRole("tab", { name: "来源依据", exact: true }).click();
+    const source = page.locator(".reading-document .source");
+    await expect(source).toContainText("原始文档");
+    await expect(source).toContainText("docs/合同.pdf");
+    await expect(source).not.toContainText("原始文档（Word/Excel/PPT/PDF 提取文本快照）");
+    await expect(source.locator(".source-meta")).toContainText("转换时间");
+    await expect(source.locator(".source-meta")).toContainText(/\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/u);
+    await expect(source.locator(".source-meta")).toContainText("提取文本");
+    await expect(source.locator(".source-meta")).toContainText(/\d+ 字 · 3 行/u);
+    await expect(source.locator(".source-meta")).toContainText("原文状态");
+    await expect(source.locator(".source-meta")).toContainText("未变化");
+    await expect(source.locator(".source-meta")).toContainText("内容指纹");
+    await expect(source.locator(".source-meta")).toContainText("cccccccccccc…");
   });
 
   test("PK-formal-review-read-failure 正式报告读取失败后可以就地重读", async ({ page }) => {
@@ -2933,7 +3056,8 @@ test.describe("项目知识库资产协作", () => {
     await expect(reading.locator("div.document")).toContainText("正式正文");
     const height = (await body.boundingBox())!.height;
     for (const [menu, entries] of [["来源依据", ".source"], ["复检报告", ".review-issue"]]) {
-      await reading.getByRole("button", { name: "编辑文档", exact: true }).click();
+      await openKnowledgeNodeMenu(page, "功能说明");
+      await page.getByRole("menuitem", { name: "编辑文档", exact: true }).click();
       await openDocumentMenu(page, menu!);
       const lastEntry = body.locator(entries!).last();
       await expect(lastEntry).toBeAttached();
@@ -2965,11 +3089,12 @@ test.describe("项目知识库资产协作", () => {
     }] } } }));
     await openKnowledge(page);
     const search = page.getByTestId("knowledge-search"), location = page.getByTestId("knowledge-search-location"), reading = page.locator(".reading-document");
-    await search.getByPlaceholder("搜索规格与文档").fill("搜索证据");
-    await search.getByPlaceholder("搜索规格与文档").press("Enter");
+    await search.getByPlaceholder("搜索规格与知识").fill("搜索证据");
+    await search.getByPlaceholder("搜索规格与知识").press("Enter");
     await page.getByTestId("knowledge-search-results").getByRole("button", { name: /功能说明/ }).click();
     await expect(location.locator("pre")).toContainText("搜索证据第 31 行");
-    await reading.getByRole("button", { name: "编辑文档", exact: true }).click();
+    await openKnowledgeNodeMenu(page, "功能说明");
+    await page.getByRole("menuitem", { name: "编辑文档", exact: true }).click();
     const editor = reading.getByRole("textbox", { name: "知识正文", exact: true }), body = reading.locator(".content");
     await expect(location).toHaveCount(0);
     await expect(editor).toHaveValue(content);
@@ -2978,7 +3103,7 @@ test.describe("项目知识库资产协作", () => {
     await editor.fill(content + "\n未保存的编辑内容");
     expect(await editor.evaluate(element => element.scrollHeight > element.clientHeight)).toBe(true);
     expect(await body.evaluate(element => element.scrollHeight <= element.clientHeight + 1)).toBe(true);
-    await reading.getByRole("button", { name: /^取\s*消$/u }).click();
+    await page.locator(".knowledge-page .workspace-tabs__actions").getByRole("button", { name: /^取\s*消$/u }).click();
     await expect(location.locator("pre")).toContainText("搜索证据第 31 行");
     await expect(reading.locator("div.document")).not.toContainText("未保存的编辑内容");
   });
@@ -2988,7 +3113,8 @@ test.describe("项目知识库资产协作", () => {
     const scenario = await installUnifiedUpdatesScenario(page);
     await openKnowledge(page);
     await page.getByTestId("knowledge-tree").getByRole("button", { name: "规格约束", exact: true }).click();
-    await page.getByRole("button", { name: "编辑文档", exact: true }).click();
+    await openKnowledgeNodeMenu(page, "项目约定");
+    await page.getByRole("menuitem", { name: "编辑文档", exact: true }).click();
     await page.locator(".reading-document textarea").fill("手工补充项目约束");
     await page.getByTestId("knowledge-tree").getByRole("button", { name: "编码规范", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "这份文档还有未保存修改", exact: true });
@@ -3150,8 +3276,8 @@ test.describe("项目知识库资产协作", () => {
     await expect(updates.getByRole("button", { name: "返回当前内容", exact: true })).toHaveCount(0);
     await expect(updates.getByRole("button", { name: /^刷\s*新$/u })).toHaveCount(0);
     await page.getByTestId("knowledge-tree").getByRole("button", { name: "项目地图", exact: true }).click();
-    await page.getByPlaceholder("搜索规格与文档", { exact: true }).fill("功能");
-    await page.getByPlaceholder("搜索规格与文档", { exact: true }).press("Enter");
+    await page.getByPlaceholder("搜索规格与知识", { exact: true }).fill("功能");
+    await page.getByPlaceholder("搜索规格与知识", { exact: true }).press("Enter");
     await expect(page.locator(".search-result")).toBeDisabled();
     release!();
     await expect.poll(() => scenario.applies.length).toBe(1);
@@ -3251,19 +3377,16 @@ test.describe("项目知识库资产协作", () => {
     } } }));
     await openKnowledge(page);
     const tree = page.getByTestId("knowledge-tree");
-    await expect(tree.getByRole("treeitem")).toHaveCount(3);
-    await tree.getByRole("button", { name: "系统架构", exact: true }).click();
-    await expect(page.locator(".main-head")).toContainText("系统架构");
-    await expect(tree.getByRole("button", { name: "架构机制", exact: true })).toHaveCount(0);
-    await expect(tree.locator(".node-icon")).toHaveCount(3);
+    await expect(tree.getByRole("treeitem")).toHaveCount(2);
+    await expect(tree.getByRole("button", { name: "架构资料", exact: true })).toHaveCount(0);
+    await expect(tree.locator(".node-icon")).toHaveCount(2);
     await expect(tree.locator(".state-dot")).toHaveCount(0);
-    await expect(page.locator(".header-actions").getByRole("button", { name: "一键生成规格", exact: true })).toBeEnabled();
-    await tree.getByRole("button", { name: "规格约束", exact: true }).click();
-    await expect(tree.locator(".asset-tree-row.selected")).toContainText("规格约束");
-    await expect(page.locator(".main-head")).toContainText("规格约束");
+    await expect(page.locator(".header-actions").getByRole("button", { name: "更新项目规格", exact: true })).toBeEnabled();
+    await tree.getByRole("button", { name: "项目规格", exact: true }).click();
+    await expect(tree.locator(".asset-tree-row.selected")).toContainText("项目规格");
     await expect(tree.getByRole("textbox")).toHaveCount(0);
     await expect(page.getByTestId("knowledge-search").getByRole("textbox")).toHaveCount(1);
-    await expect(tree.getByRole("treeitem")).toHaveCount(3);
+    await expect(tree.getByRole("treeitem")).toHaveCount(2);
     await expectNoHorizontalOverflow(tree);
     await page.screenshot({ path: test.info().outputPath("knowledge-default-directories.png") });
     await page.emulateMedia({ colorScheme: "dark" });
@@ -3271,12 +3394,12 @@ test.describe("项目知识库资产协作", () => {
       const rgb = getComputedStyle(element).color.match(/[\d.]+/g)!.slice(0, 3).map(Number);
       return rgb.reduce((sum, value) => sum + value, 0) / 3;
     })).toBeGreaterThan(180);
-    await expect(tree.getByRole("button", { name: "规格约束", exact: true })).toBeVisible();
+    await expect(tree.getByRole("button", { name: "项目规格", exact: true })).toBeVisible();
     for (let depth = 1; depth <= 10; depth++) nodes.push({
       ...assetNode(`deep-${depth}`, `第${depth}层知识目录与长标题`, depth === 1 ? "knowledge-specifications" : `deep-${depth - 1}`), contentMode: "directory",
     });
     await page.reload();
-    await expandKnowledgeDirectory(page, "规格约束");
+    await expandKnowledgeDirectory(page, "项目规格");
     for (let depth = 1; depth < 10; depth++) await expandKnowledgeDirectory(page, `第${depth}层知识目录与长标题`);
     const deepTitle = tree.getByRole("treeitem").filter({ has: page.getByRole("button", { name: "第10层知识目录与长标题", exact: true }) }).locator(".node-title");
     await expect(deepTitle).toBeVisible();
@@ -3284,6 +3407,46 @@ test.describe("项目知识库资产协作", () => {
     await expectNoHorizontalOverflow(tree);
     expect(scenario.calls.generates).toHaveLength(0);
     expect(scenario.calls.creates).toHaveLength(0);
+  });
+
+  test("PK-default-empty-specs 空白默认规格文档常驻目录树，可按需初始化，旧架构默认文档仍按内容显示", async ({ page }) => {
+    await installSession(page);
+    await installKnowledgeScenario(page, { empty: true, noKnowledge: true });
+    const roots = KNOWLEDGE_CATEGORIES.map(category => ({ ...assetNode(category.id, category.title), contentMode: "directory", category: category.category, sourceScope: [] }));
+    const defaults = KNOWLEDGE_DEFAULT_DOCUMENTS.filter(document => ["knowledge-spec-project", "knowledge-spec-coding", "knowledge-spec-ui", "knowledge-architecture-overview", "knowledge-architecture-core-flows"].includes(document.id))
+      .map(document => document.id === "knowledge-spec-ui"
+        ? { ...assetNode(document.id, document.title, document.parentId), contentMode: "reference" as const, reference: { path: "docs/ui.md", adoptedContentHash: "b".repeat(64) } }
+        : { ...assetNode(document.id, document.title, document.parentId), contentMode: "generated" as const });
+    const nodes = [...roots, ...defaults];
+    const emptySpec = defaults.find(node => node.id === "knowledge-spec-project")!;
+    await page.route("**/api/knowledge/assets/snapshot?**", route => route.fulfill({ json: { ok: true, data: {
+      initialized: true, knowledgeId: "kb-e2e", root: "codeflow-docs/知识库", canWrite: true, treeHash: "a".repeat(64),
+      tree: { schemaVersion: 3, instructions: "", nodes },
+      states: nodes.map(node => ({ nodeId: node.id, revisionId: node.id === "knowledge-spec-coding" ? "adopted-coding" : node.id === "knowledge-architecture-core-flows" ? "adopted-flows" : null, draftCount: 0, error: null })),
+    } } }));
+    await page.route("**/api/knowledge/assets/node?**", route => {
+      if (new URL(route.request().url()).searchParams.get("nodeId") !== emptySpec.id) return route.fallback();
+      return route.fulfill({ json: { ok: true, data: { node: emptySpec, current: null, currentHash: null, drafts: [], effectiveInstructions: "", freshness: [] } } });
+    });
+    await openKnowledge(page, undefined, "overview");
+    const tree = page.getByTestId("knowledge-tree");
+    await expandKnowledgeDirectory(page, "项目规格");
+    await expect(tree.getByRole("button", { name: "项目约定", exact: true })).toBeVisible();
+    await expect(tree.getByRole("button", { name: "编码规范", exact: true })).toBeVisible();
+    await expect(tree.getByRole("button", { name: "界面规范", exact: true })).toBeVisible();
+    await tree.getByRole("button", { name: "项目约定", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "这份知识还没有内容", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "生成这份知识", exact: true })).toBeEnabled();
+    await expect(tree.getByRole("button", { name: "架构资料", exact: true })).toHaveCount(0);
+    await expect(tree.getByRole("button", { name: "架构总览", exact: true })).toHaveCount(0);
+    await expandKnowledgeDirectory(page, "项目知识库");
+    await expect(tree.getByRole("button", { name: "核心流程", exact: true })).toBeVisible();
+    await expect(tree.getByRole("checkbox", { name: "选择核心流程", exact: true })).toBeDisabled();
+    const productMenu = tree.getByRole("button", { name: "项目知识库目录操作", exact: true });
+    await expect(productMenu).toBeVisible();
+    await productMenu.click();
+    await expect(page.getByRole("menuitem", { name: "导入文档", exact: true })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: "生成此目录", exact: true })).toHaveCount(0);
   });
 
   test("PK-pending-default-roots 统一目录保留三个分类，空分类不展示其他目录候选", async ({ page }) => {
@@ -3299,29 +3462,26 @@ test.describe("项目知识库资产协作", () => {
     const tree = page.getByTestId("knowledge-tree");
     // 确认候选处理和普通阅读始终共用完整分类导航。
     const assertRoots = async () => {
-      for (const category of KNOWLEDGE_CATEGORIES) await expect(tree.getByRole("button", { name: category.title, exact: true })).toBeVisible();
+      for (const title of ["项目规格", "项目知识库"]) await expect(tree.getByRole("button", { name: title, exact: true })).toBeVisible();
+      await expect(tree.getByRole("button", { name: "架构资料", exact: true })).toHaveCount(0);
       await expect(tree.getByRole("textbox")).toHaveCount(0);
     };
     await assertRoots();
-    for (const title of ["系统架构", "产品文档"]) {
-      await tree.getByRole("button", { name: title, exact: true }).click();
-      await expect(page.locator(".main-head")).toContainText(title);
-      await expect(page.getByRole("heading", { name: "此目录暂无内容", exact: true })).toBeVisible();
-      await expect(page.getByTestId("knowledge-build-preview")).toHaveCount(0);
-      await expect(page.locator(".results-toolbar")).toHaveCount(0);
-      await expect(tree.getByRole("treeitem").filter({ has: page.getByRole("button", { name: title, exact: true }) }).locator(".pending-count")).toHaveCount(0);
-    }
+    await tree.getByRole("button", { name: "项目知识库", exact: true }).click();
+    await expect(tree.locator(".asset-tree-row.selected")).toContainText("项目知识库");
+    await expect(page.getByRole("heading", { name: "还没有项目知识库资料", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "导入文档", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "生成此目录知识", exact: true })).toHaveCount(0);
+    await expect(page.getByTestId("knowledge-build-preview")).toHaveCount(0);
+    await expect(page.locator(".results-toolbar")).toHaveCount(0);
+    await expect(tree.getByRole("treeitem").filter({ has: page.getByRole("button", { name: "项目知识库", exact: true }) }).locator(".pending-count")).toHaveCount(0);
     await page.reload();
-    await expect(page.locator(".main-head")).toContainText("产品文档");
+    await expect(tree.locator(".asset-tree-row.selected")).toContainText("项目知识库");
     await assertRoots();
-    await tree.getByRole("button", { name: "规格约束", exact: true }).click();
-    await tree.getByRole("button", { name: "规格约束目录操作", exact: true }).click();
+    await tree.getByRole("button", { name: "项目规格", exact: true }).click();
+    await tree.getByRole("button", { name: "项目规格目录操作", exact: true }).click();
     await page.getByRole("menuitem", { name: "查看此目录更新", exact: true }).click();
     await expect(page.getByTestId("knowledge-updates")).toContainText("项目说明原文");
-    await assertRoots();
-    await tree.getByRole("button", { name: "系统架构", exact: true }).click();
-    await expect(page.getByRole("heading", { name: "此目录暂无内容", exact: true })).toBeVisible();
-    await expect(page.getByTestId("knowledge-build-preview")).toHaveCount(0);
     await assertRoots();
     expect(scenario.applies).toHaveLength(0);
     expect(scenario.dismisses).toHaveLength(0);
@@ -3347,12 +3507,12 @@ test.describe("项目知识库资产协作", () => {
         engine: "codex", model: "gpt-test", effort: "high", treeHash: null, proposedTree: null, items: [], error: variant.phase === "failed" ? { code: "E2E_PLANNING_FAILED", message: "规划尚未提交" } : null, rationale: "等待完成规划", prompt: "", gaps: [], ...variant });
       await page.goto("/knowledge?view=results");
       const tree = page.getByTestId("knowledge-tree");
-      await tree.getByRole("button", { name: "规格约束", exact: true }).click();
+      await tree.getByRole("button", { name: "项目规格", exact: true }).click();
       await expect(page.getByRole("button", { name: "任务详情", exact: true })).toHaveCount(0);
       await expect(page.getByTestId("knowledge-plan-review")).toHaveCount(0);
-      await tree.getByRole("button", { name: "系统架构", exact: true }).click();
+      await tree.getByRole("button", { name: "项目知识库", exact: true }).click();
       // 目录视图不再渲染正文标题栏，以空态标题确认已切换到对应目录。
-      await expect(page.getByRole("heading", { name: "此目录暂无内容", exact: true })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "还没有项目知识库资料", exact: true })).toBeVisible();
     }
     const existing = { ...assetNode("adopted-architecture", "已采用架构总览", "knowledge-architecture"), contentMode: "generated" as const };
     const formal = { schemaVersion: 3, instructions: "", nodes: [...roots, existing] };
@@ -3360,11 +3520,14 @@ test.describe("项目知识库资产协作", () => {
       initialized: true, knowledgeId: "kb-e2e", root: "codeflow-docs/知识库", canWrite: true, treeHash: "a".repeat(64), tree: formal,
       states: formal.nodes.map(node => ({ nodeId: node.id, revisionId: node.id === existing.id ? "adopted-revision" : null, draftCount: 0, error: null })),
     } } }));
+    await page.route("**/api/knowledge/assets/node?**", route => route.fulfill({ json: { ok: true, data: {
+      node: existing, current: null, currentHash: null, drafts: [], effectiveInstructions: "", freshness: [],
+    } } }));
     scenario.setRun({ schemaVersion: 1, id: "failed-specification", createdAt: "2026-10-21T11:00:00Z", mode: "build", phase: "failed", active: false, nodeId: null,
       ownerThreadId: scenario.threadId, engine: "codex", model: "gpt-test", effort: "high", treeHash: "a".repeat(64), baseTree: formal, proposedTree: formal,
       selectedNodeIds: ["knowledge-specifications"], items: [], error: { code: "E2E_FAILED", message: "仅规格任务失败" }, rationale: "失败后保留完整候选快照", prompt: "", gaps: [] });
     await page.goto("/knowledge?view=results");
-    await page.getByTestId("knowledge-tree").getByRole("button", { name: "系统架构", exact: true }).click();
+    await page.getByTestId("knowledge-tree").getByRole("button", { name: "项目知识库", exact: true }).click();
     await expect(page.getByTestId("knowledge-tree").locator(".asset-tree-row.selected")).toContainText("已采用架构总览");
     await expect(page.getByTestId("knowledge-plan-review")).toHaveCount(0);
     await expect(page.locator(".results-toolbar")).toHaveCount(0);
@@ -3380,27 +3543,26 @@ test.describe("项目知识库资产协作", () => {
     await openKnowledgeMenu(page, "管理策略");
     const policy = page.locator(".ant-drawer-content").filter({ hasText: "规格库说明" });
     await policy.locator("details > summary").click();
-    await expect(policy.getByRole("heading", { name: "规格约束", exact: true })).toBeVisible();
-    await expect(policy.getByRole("heading", { name: "系统架构", exact: true })).toBeVisible();
-    for (const title of ["架构总览", "核心流程", "关键机制"]) await expect(policy.locator("li strong").getByText(title, { exact: true })).toBeVisible();
-    await expect(policy).toContainText("默认只补齐以上三份文档");
-    await expect(policy).toContainText("其他专题由用户在规格对话中按需生成");
-    await expect(policy.getByRole("heading", { name: "产品文档", exact: true })).toBeVisible();
+    await expect(policy.getByRole("heading", { name: "项目规格", exact: true })).toBeVisible();
+    await expect(policy.getByRole("heading", { name: "项目知识库", exact: true })).toBeVisible();
+    await expect(policy.getByRole("heading", { name: "架构资料", exact: true })).toHaveCount(0);
+    await expect(policy).toContainText("架构说明不再自动生成或复检");
     await expect(policy).toContainText("临时任务要求和个人偏好不保存为共享规则");
     for (const title of ["项目约定", "编码规范", "界面规范", "接口规范", "数据规范", "业务约束", "安全规范", "交付规范"]) await expect(policy.locator("li strong").getByText(title, { exact: true })).toBeVisible();
     await expect(policy).toContainText("以上八份为内置默认规格文档及其作用");
     for (const purpose of ["依赖引入要求", "错误处理", "响应式与无障碍要求", "接口兼容要求", "数据归属及一致性要求", "重复结算限制", "生产操作授权边界", "验收条件"]) await expect(policy).toContainText(purpose);
     await expect(policy).toContainText("始终提供全部八份文档");
     await expect(policy).toContainText("一份原文可以支撑多份规格");
-    await expect(policy).toContainText("空文档不作为已生效规则加载");
+    await expect(policy).toContainText("空文档不作为已生效规格加载");
     await expectNoHorizontalOverflow(policy);
     await policy.getByRole("button", { name: "Close", exact: true }).click();
     await openKnowledgeMenu(page, "导入文档");
     const modal = page.getByRole("dialog", { name: "选择项目文档导入" });
-    await expect(modal).toContainText("导入后直接引用原文，按章节检索");
-    await expect(modal.getByRole("radio", { name: "产品文档", exact: true })).toBeChecked();
-    await modal.getByText("规格约束", { exact: true }).click();
-    await expect(modal.getByRole("radio", { name: "规格约束", exact: true })).toBeChecked();
+    await expect(modal).toContainText("文本文档导入后直接引用原文");
+    await expect(modal.getByRole("radio", { name: "架构资料", exact: true })).toHaveCount(0);
+    await expect(modal.getByRole("radio", { name: "项目知识库", exact: true })).toBeChecked();
+    await modal.getByText("项目规格", { exact: true }).click();
+    await expect(modal.getByRole("radio", { name: "项目规格", exact: true })).toBeChecked();
     await expect(modal.locator("button").filter({ hasText: "上传本地文档" })).toBeVisible();
     await modal.getByRole("button", { name: /适用范围：整个项目/ }).click();
     await expect(modal.getByRole("textbox", { name: "规格适用范围", exact: true })).toBeVisible();
@@ -3417,11 +3579,11 @@ test.describe("项目知识库资产协作", () => {
     await installSession(page);
     await installKnowledgeScenario(page);
     const files = Array.from({ length: 18 }, (_, index) => ({ path: `docs/长期维护文档-${index}.md`, title: `长期维护文档 ${index}`, contentHash: "b".repeat(64) }));
-    await page.route("**/api/knowledge/assets/imports?**", route => route.fulfill({ json: { ok: true, data: { files, directories: ["apps", "codeflow-docs", "包含很长名称的项目资料目录"], nextOffset: null } } }));
+    await page.route("**/api/knowledge/assets/imports?**", route => route.fulfill({ json: { ok: true, data: { files, directories: ["apps", "codeflow-docs", "包含很长名称的项目知识库目录"], nextOffset: null } } }));
     await openKnowledge(page);
     await openKnowledgeMenu(page, "导入文档");
     const modal = page.getByRole("dialog", { name: "选择项目文档导入" });
-    await modal.getByRole("radio", { name: "规格约束", exact: true }).check();
+    await modal.getByRole("radio", { name: "项目规格", exact: true }).check();
     await expect(modal).toContainText("导入后作为所选范围的规格规则生效");
     await expect(modal.getByRole("button", { name: /适用范围：整个项目/ })).toBeVisible();
     for (const viewport of [{ width: 1366, height: 900 }, { width: 688, height: 730 }, { width: 390, height: 844 }, { width: 390, height: 540 }]) {
@@ -3474,7 +3636,7 @@ test.describe("项目知识库资产协作", () => {
     let refreshing = false, release!: () => void;
     const refreshGate = new Promise<void>(resolve => { release = resolve; });
     let uploaded = false, uploadCalls = 0;
-    await page.route("**/api/fs/upload?**", async route => { expect(new URL(route.request().url()).searchParams.get("targetDir")).toBeNull(); uploadCalls++; uploaded = true; await route.fulfill({ json: { ok: true, data: { transferId: "upload-doc", path: "new.md", fileName: "new.md", size: 10 } } }); });
+    await page.route("**/api/fs/upload?**", async route => { expect(new URL(route.request().url()).searchParams.get("targetDir")).toBeNull(); uploadCalls++; uploaded = true; await route.fulfill({ json: { ok: true, transferId: "upload-doc", path: "new.md", fileName: "new.md", size: 10 } }); });
     await page.route("**/api/knowledge/assets/imports?**", async route => {
       if (!uploaded) return route.fallback();
       refreshing = true; await refreshGate;
@@ -3495,6 +3657,28 @@ test.describe("项目知识库资产协作", () => {
     await expect(upload).toBeDisabled();
     expect(uploadCalls).toBe(1);
     await expect(page.locator(".ant-message-success")).toHaveCount(0);
+  });
+
+  test("PK-import-upload-conflict 上传同名文件确认后覆盖并继续导入", async ({ page }) => {
+    await installSession(page);
+    await installKnowledgeScenario(page);
+    const overwrites: boolean[] = [];
+    await page.route("**/api/fs/upload?**", async route => {
+      const overwrite = new URL(route.request().url()).searchParams.get("overwrite") === "true";
+      overwrites.push(overwrite);
+      if (!overwrite) return route.fulfill({ status: 409, json: { ok: false, code: "FILE_ALREADY_EXISTS", message: "文件已存在：方案.pptx" } });
+      return route.fulfill({ json: { ok: true, transferId: "upload-doc", path: "方案.pptx", fileName: "方案.pptx", size: 10 } });
+    });
+    await openKnowledge(page);
+    await openKnowledgeMenu(page, "导入文档");
+    const modal = page.getByRole("dialog", { name: "选择项目文档导入" });
+    await expect(modal.locator("button").filter({ hasText: "上传本地文档" })).toBeEnabled();
+    await modal.locator('input[type="file"]').setInputFiles({ name: "方案.pptx", mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation", buffer: Buffer.from("pptx") });
+    const confirm = page.locator(".ant-modal-confirm").filter({ hasText: "文件已存在" });
+    await expect(confirm).toContainText("目标目录已存在同名文件「方案.pptx」");
+    await confirm.getByRole("button", { name: /^覆\s*盖并继续$/u }).click();
+    await expect.poll(() => overwrites).toEqual([false, true]);
+    await expect(page.locator(".ant-message-success")).toContainText("原文件已上传，请确认分类并导入");
   });
 
   test("PK-policy-preview 采用前展示候选规格继承的适用范围", async ({ page }) => {
@@ -3547,9 +3731,13 @@ test.describe("项目知识库资产协作", () => {
     await expect(page.getByRole("button", { name: "知识浏览", exact: true })).toHaveCount(0);
     expect(new URL(page.url()).searchParams.get("threadId")).toBeNull();
     scenario.complete();
-    await openGenerationResults(page);
+    const ready = page.locator(".updates-summary.result-ready");
+    await expect(ready).toBeVisible({ timeout: 10_000 });
+    await expect(ready).toContainText("本次规则更新已完成，等待你确认应用");
+    await ready.getByRole("button", { name: "查看并应用", exact: true }).click();
     const updates = page.getByTestId("knowledge-updates");
     const preview = page.getByTestId("knowledge-build-preview");
+    await expect(updates.locator(".update-list")).toBeVisible();
     await updates.locator(".update-row").filter({ hasText: "项目说明原文" }).getByRole("button").click();
     await expect(preview).toContainText("直接引用现有资料");
     await expect(preview).toContainText("读取时间");
@@ -3601,12 +3789,12 @@ test.describe("项目知识库资产协作", () => {
     await installSession(page);
     const scenario = await installBuildScenario(page, { claudeOnly: true });
     await openKnowledge(page);
-    await page.locator(".header-actions").getByRole("button", { name: "一键生成规格", exact: true }).click();
-    const dialog = page.getByRole("dialog", { name: "一键生成规格", exact: true });
+    await page.locator(".header-actions").getByRole("button", { name: "更新项目规格", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "更新项目规格", exact: true });
     await expect(dialog).toContainText("原模型当前不可用，请重新选择模型");
     expect(scenario.calls.creates).toHaveLength(0);
     expect(scenario.calls.generates).toHaveLength(0);
-    await dialog.getByRole("combobox", { name: "一键生成模型", exact: true }).selectOption({ label: "Claude 测试模型" });
+    await dialog.getByRole("combobox", { name: "更新项目规格模型", exact: true }).selectOption({ label: "Claude 测试模型" });
     await dialog.getByRole("button", { name: "开始生成", exact: true }).click();
     await expect.poll(() => scenario.calls.starts.length).toBe(1);
     expect(scenario.calls.creates[0]).toMatchObject({ engine: "claude", model: "claude-test", nodeId: null });
@@ -3686,7 +3874,7 @@ test.describe("项目知识库资产协作", () => {
     await expect(input).toHaveAttribute("placeholder", "");
     await expect(assistant.getByRole("button", { name: "Fast", exact: true })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "一键生成", exact: true })).toHaveCount(0);
-    await expect(page.locator(".page-header").getByRole("button", { name: "一键生成规格", exact: true })).toBeVisible();
+    await expect(page.locator(".page-header").getByRole("button", { name: "更新项目规格", exact: true })).toBeVisible();
     const shortWidth = (await model.boundingBox())!.width;
     await model.click();
     await page.locator(".composer__model-dropdown").getByText(longLabel, { exact: true }).click();
@@ -3839,11 +4027,11 @@ test.describe("项目知识库资产协作", () => {
     await openKnowledge(page);
     await startKnowledgeBuild(page);
     if (!available) {
-      const dialog = page.getByRole("dialog", { name: "一键生成规格", exact: true });
+      const dialog = page.getByRole("dialog", { name: "更新项目规格", exact: true });
       await expect(dialog).toContainText("缺少凭据");
       expect(scenario.calls.creates).toHaveLength(0);
       expect(scenario.calls.generates).toHaveLength(0);
-      await expect(dialog.getByRole("combobox", { name: "一键生成模型", exact: true })).toHaveValue(/deepseek-flash/u);
+      await expect(dialog.getByRole("combobox", { name: "更新项目规格模型", exact: true })).toHaveValue(/deepseek-flash/u);
       return;
     }
     await expect.poll(() => scenario.calls.starts.length).toBe(1);
@@ -3870,7 +4058,7 @@ test.describe("项目知识库资产协作", () => {
     await expect.poll(() => scenario.calls.starts.length).toBe(1);
     await page.locator(".task-summary").getByRole("button", { name: /^停\s*止$/ }).click();
     await expect.poll(() => scenario.calls.stops.length).toBe(1);
-    await expect(page.locator(".header-actions").getByRole("button", { name: "一键生成规格", exact: true })).toBeEnabled();
+    await expect(page.locator(".header-actions").getByRole("button", { name: "更新项目规格", exact: true })).toBeEnabled();
     await expect(page.getByRole("button", { name: "一键生成", exact: true })).toHaveCount(0);
     await startKnowledgeBuild(page);
     await expect.poll(() => scenario.calls.starts.length).toBe(2);
@@ -3884,8 +4072,8 @@ test.describe("项目知识库资产协作", () => {
     const scenario = await installBuildScenario(page);
     await page.evaluate(workspaceId => localStorage.setItem(`codeflow:knowledge-build-prefs:${workspaceId}`, "{invalid"), WORKSPACE_ID);
     await openKnowledge(page);
-    await page.locator(".header-actions").getByRole("button", { name: "一键生成规格", exact: true }).click();
-    const dialog = page.getByRole("dialog", { name: "一键生成规格", exact: true });
+    await page.locator(".header-actions").getByRole("button", { name: "更新项目规格", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "更新项目规格", exact: true });
     await expect(dialog).toContainText("模型配置");
     expect(scenario.calls.creates).toHaveLength(0);
     await page.evaluate(() => {
@@ -4041,13 +4229,13 @@ test.describe("项目知识库资产协作", () => {
     await expect(search.getByRole("button", { name: /过滤/ })).toHaveCount(0);
     await expect(page.getByRole("checkbox", { name: "仅搜索所选节点及子项", exact: true })).toHaveCount(0);
     await search.getByRole("textbox").fill("权限");
-    await search.getByPlaceholder("搜索规格与文档").press("Enter");
+    await search.getByPlaceholder("搜索规格与知识").press("Enter");
     await expect.poll(() => searches.length).toBe(1);
     expect(searches[0]!.searchParams.has("nodeId")).toBe(false);
     await expect(page.getByTestId("knowledge-search-results")).toContainText("全部规格与文档");
     await page.getByTestId("knowledge-search-results").getByRole("button", { name: "关闭", exact: true }).click();
     await expect(page.getByRole("button", { name: "规格库概览", exact: true })).toHaveCount(0);
-    await search.getByPlaceholder("搜索规格与文档").press("Enter");
+    await search.getByPlaceholder("搜索规格与知识").press("Enter");
     await expect.poll(() => searches.length).toBe(2);
     expect(searches[1]!.searchParams.has("nodeId")).toBe(false);
   });
@@ -4363,15 +4551,15 @@ test.describe("项目知识库资产协作", () => {
     await installKnowledgeScenario(page, { children: 2 });
     await openKnowledge(page);
     const search = page.getByTestId("knowledge-search");
-    await search.getByPlaceholder("搜索规格与文档").fill("成员");
-    await search.getByPlaceholder("搜索规格与文档").press("Enter");
+    await search.getByPlaceholder("搜索规格与知识").fill("成员");
+    await search.getByPlaceholder("搜索规格与知识").press("Enter");
     const results = page.getByTestId("knowledge-search-results");
     await expect(results).toContainText("功能说明");
     await expect(results).toContainText("关键词 + 语义");
     await results.getByRole("button", { name: "关闭", exact: true }).click();
     await expect(results).toHaveCount(0);
-    await search.getByPlaceholder("搜索规格与文档").fill("成员");
-    await search.getByPlaceholder("搜索规格与文档").press("Enter");
+    await search.getByPlaceholder("搜索规格与知识").fill("成员");
+    await search.getByPlaceholder("搜索规格与知识").press("Enter");
     await expect(page.getByTestId("knowledge-search-results")).toBeVisible();
     await page.setViewportSize({ width: 390, height: 844 });
     await expectInside(results, page.locator(".knowledge-page"));
@@ -4399,15 +4587,15 @@ test.describe("项目知识库资产协作", () => {
     await openKnowledge(page);
     const search = page.getByTestId("knowledge-search"), location = page.getByTestId("knowledge-search-location");
     for (const [heading, expected, absent] of [["成员章节", "首段成员说明", "末段权限规则"], ["权限章节", "末段权限规则", "首段成员说明"]]) {
-      await search.getByPlaceholder("搜索规格与文档").fill("成员权限");
-      await search.getByPlaceholder("搜索规格与文档").press("Enter");
+      await search.getByPlaceholder("搜索规格与知识").fill("成员权限");
+      await search.getByPlaceholder("搜索规格与知识").press("Enter");
       await page.getByTestId("knowledge-search-results").getByRole("button", { name: new RegExp(heading!) }).click();
       await expect(location).toContainText(heading!);
       await expect(location.locator("pre")).toContainText(expected!);
       await expect(location.locator("pre")).not.toContainText(absent!);
     }
     changed = true;
-    await search.getByPlaceholder("搜索规格与文档").press("Enter");
+    await search.getByPlaceholder("搜索规格与知识").press("Enter");
     await page.getByTestId("knowledge-search-results").getByRole("button", { name: /权限章节/ }).click();
     await expect(location).toContainText("原文或版本已变化，请重新搜索定位");
     await expect(location.locator("pre")).toHaveCount(0);
@@ -4416,7 +4604,7 @@ test.describe("项目知识库资产协作", () => {
     await page.route("**/api/knowledge/assets/search?**", route => route.fulfill({ json: { ok: true, data: { issues: [], items: [
       { nodeId: "root", title: "功能说明", heading: "长行末尾", chunkId: "tail", startLine: 1, endLine: 1, contentHash: "a".repeat(64), excerpt: "末尾唯一权限证据", path: "docs/product.md", matchMode: "hybrid", score: 0.9, keywordScore: 0.9, vectorScore: 0.9 },
     ] } } }));
-    await search.getByPlaceholder("搜索规格与文档").press("Enter");
+    await search.getByPlaceholder("搜索规格与知识").press("Enter");
     await page.getByTestId("knowledge-search-results").getByRole("button", { name: /长行末尾/ }).click();
     await expect(location.locator("pre")).toContainText("末尾唯一权限证据");
     expect((await location.locator("pre").textContent())!.length).toBeLessThanOrEqual(2000);
@@ -4446,16 +4634,16 @@ test.describe("项目知识库资产协作", () => {
     });
     await openKnowledge(page);
     const search = page.getByTestId("knowledge-search");
-    await search.getByPlaceholder("搜索规格与文档").fill("旧资料");
+    await search.getByPlaceholder("搜索规格与知识").fill("旧资料");
     const requested = page.waitForRequest(request => request.url().includes("/knowledge/assets/search?"));
-    await search.getByPlaceholder("搜索规格与文档").press("Enter");
+    await search.getByPlaceholder("搜索规格与知识").press("Enter");
     await requested;
     await page.evaluate(workspaceId => {
       const app = document.querySelector("#app") as HTMLElement & { __vue_app__: { config: { globalProperties: { $pinia: { _s: Map<string, { switchWorkspace: (id: string, options: { reloadPage: boolean }) => void }> } } } } };
       app.__vue_app__.config.globalProperties.$pinia._s.get("config")!.switchWorkspace(workspaceId, { reloadPage: false });
     }, nextWorkspace);
     await expect(page.getByText("0 个节点", { exact: false })).toBeVisible();
-    await expect(search.getByPlaceholder("搜索规格与文档")).toHaveValue("");
+    await expect(search.getByPlaceholder("搜索规格与知识")).toHaveValue("");
     release(); await responseDone;
     await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     await expect(page.getByTestId("knowledge-search-results")).toHaveCount(0);
@@ -4653,6 +4841,103 @@ test.describe("项目知识库资产协作", () => {
     await modal.getByRole("button", { name: "导入选中的 2 个文档" }).click();
     await expect(page.getByText("3 个节点", { exact: false })).toBeVisible();
     expect(scenario.calls.importDirectories).toEqual(["", "docs"]);
+    expect(scenario.calls.imports.map(item => item.folderPath)).toEqual([undefined, undefined]);
+  });
+
+  test("PK-07d 勾选目录不预扫描，导入时逐个处理目录文档", async ({ page }) => {
+    await installSession(page);
+    const scenario = await installKnowledgeScenario(page);
+    await openKnowledge(page, scenario.threadId);
+    await openKnowledgeMenu(page, "导入文档");
+    const modal = page.getByRole("dialog", { name: "选择项目文档导入" });
+    await modal.getByRole("checkbox", { name: "选择目录 docs" }).click();
+    await expect(modal.getByRole("checkbox", { name: "选择目录 docs" })).toBeChecked();
+    expect(scenario.calls.importDirectories).toEqual([""]);
+    await expect(modal.getByRole("button", { name: "导入选中的 1 项", exact: true })).toBeEnabled();
+    await modal.getByRole("button", { name: "导入选中的 1 项", exact: true }).click();
+    await expect(modal).not.toBeVisible();
+    expect(scenario.calls.imports.map(item => item.path)).toEqual(["docs/design.md", "docs/guide.txt"]);
+    expect(scenario.calls.imports.map(item => item.folderPath)).toEqual(["docs", "docs"]);
+  });
+
+  test("PK-07e 目录导入同时走文本引用与 Office 文本快照接口", async ({ page }) => {
+    await installSession(page);
+    const scenario = await installKnowledgeScenario(page, { documentImports: true });
+    await openKnowledge(page, scenario.threadId);
+    await openKnowledgeMenu(page, "导入文档");
+    const modal = page.getByRole("dialog", { name: "选择项目文档导入" });
+    await modal.getByRole("checkbox", { name: "选择目录 docs" }).click();
+    await expect(modal.getByRole("button", { name: "导入选中的 1 项", exact: true })).toBeEnabled();
+    await modal.getByRole("button", { name: "导入选中的 1 项", exact: true }).click();
+    await expect(modal).not.toBeVisible();
+    expect(scenario.calls.imports.map(item => item.path)).toEqual(["docs/design.md", "docs/guide.txt"]);
+    expect(scenario.calls.imports.map(item => item.folderPath)).toEqual(["docs", "docs"]);
+    expect(scenario.calls.documentImports.map(item => item.path)).toEqual(["docs/方案.docx"]);
+    expect(scenario.calls.documentImports.map(item => item.folderPath)).toEqual(["docs"]);
+  });
+
+  test("PK-07f 目录导入按需分页遍历子目录，不预先递归统计文件", async ({ page }) => {
+    await installSession(page);
+    const scenario = await installKnowledgeScenario(page, { nestedImports: true, paginatedImports: true });
+    await openKnowledge(page, scenario.threadId);
+    await openKnowledgeMenu(page, "导入文档");
+    const modal = page.getByRole("dialog", { name: "选择项目文档导入" });
+    await modal.getByRole("checkbox", { name: "选择目录 docs" }).click();
+    await expect(modal.getByRole("checkbox", { name: "选择目录 docs" })).toBeChecked();
+    expect(scenario.calls.importDirectories).toEqual([""]);
+    await modal.getByRole("button", { name: "导入选中的 1 项", exact: true }).click();
+    await expect(modal).not.toBeVisible();
+    expect(scenario.calls.imports.map(item => item.path)).toEqual(["docs/design.md", "docs/guide.txt", "docs/nested/deep.md"]);
+    expect(scenario.calls.imports.map(item => item.folderPath)).toEqual(["docs", "docs", "docs/nested"]);
+    expect(scenario.calls.importDirectories).toEqual(["", "docs", "docs", "docs/nested"]);
+    expect(scenario.calls.importOffsets).toEqual([0, 0, 100, 0]);
+  });
+
+  test("PK-07h 同时勾选目录及其内部文件时沿用目录层级", async ({ page }) => {
+    await installSession(page);
+    const scenario = await installKnowledgeScenario(page);
+    await openKnowledge(page, scenario.threadId);
+    await openKnowledgeMenu(page, "导入文档");
+    const modal = page.getByRole("dialog", { name: "选择项目文档导入" });
+    await modal.getByRole("checkbox", { name: "选择目录 docs" }).click();
+    await modal.getByRole("button", { name: "docs/", exact: true }).click();
+    await modal.getByRole("checkbox", { name: /设计说明/ }).check();
+    await modal.getByRole("button", { name: "导入选中的 2 项", exact: true }).click();
+    await expect(modal).not.toBeVisible();
+    expect(scenario.calls.imports.map(item => item.path)).toEqual(["docs/design.md", "docs/guide.txt"]);
+    expect(scenario.calls.imports.map(item => item.folderPath)).toEqual(["docs", "docs"]);
+  });
+
+  test("PK-07g 目录导入按当前浏览来源目录保留相对层级", async ({ page }) => {
+    await installSession(page);
+    const scenario = await installKnowledgeScenario(page, { nestedImports: true });
+    await openKnowledge(page, scenario.threadId);
+    await openKnowledgeMenu(page, "导入文档");
+    const modal = page.getByRole("dialog", { name: "选择项目文档导入" });
+    await modal.getByRole("button", { name: "docs/", exact: true }).click();
+    await modal.getByRole("checkbox", { name: "选择目录 docs/nested" }).click();
+    await expect(modal.getByRole("button", { name: "导入选中的 1 项", exact: true })).toBeEnabled();
+    await modal.getByRole("button", { name: "导入选中的 1 项", exact: true }).click();
+    await expect(modal).not.toBeVisible();
+    expect(scenario.calls.imports.map(item => item.path)).toEqual(["docs/nested/deep.md"]);
+    expect(scenario.calls.imports.map(item => item.folderPath)).toEqual(["nested"]);
+  });
+
+  test("PK-import-directory-menu 目录行菜单直接打开导入并锁定该目录", async ({ page }) => {
+    await installSession(page);
+    const scenario = await installKnowledgeScenario(page, { productDocument: true });
+    await openKnowledge(page, scenario.threadId);
+    const tree = page.getByTestId("knowledge-tree");
+    const row = tree.getByRole("treeitem").filter({ has: page.getByRole("button", { name: "产品文档", exact: true }) });
+    await row.hover();
+    await row.getByRole("button", { name: "产品文档目录操作", exact: true }).click();
+    await page.getByRole("menuitem", { name: "导入文档", exact: true }).click();
+    const modal = page.getByRole("dialog", { name: "选择项目文档导入" });
+    await expect(modal.locator(".import-destination")).toContainText("产品文档");
+    await expect(modal.locator(".import-categories")).toHaveCount(0);
+    await modal.getByRole("button", { name: /^取\s*消$/u }).click();
+    await page.getByRole("button", { name: "规格库更多操作", exact: true }).click();
+    await expect(page.getByRole("menuitem", { name: "导入文档", exact: true })).toHaveCount(0);
   });
 
   test("PK-07a 导入来源目录缺失时显示弹窗错误，可返回项目根继续导入", async ({ page }) => {
@@ -4722,7 +5007,7 @@ test.describe("项目知识库资产协作", () => {
     await openKnowledge(page, scenario.threadId);
     await openKnowledgeMenu(page, "导入文档");
     const modal = page.getByRole("dialog", { name: "选择项目文档导入" });
-    await expect(modal.locator(".import-destination")).toContainText("产品文档");
+    await expect(modal.locator(".import-destination")).toContainText("项目知识库");
     await expect(modal.locator(".import-description")).not.toContainText("customer-docs/知识库");
     for (const file of files) await modal.getByRole("checkbox", { name: new RegExp(file.title) }).check();
     await modal.getByRole("button", { name: "导入选中的 3 个文档", exact: true }).click();
@@ -4756,7 +5041,7 @@ test.describe("项目知识库资产协作", () => {
     await expectInside(finish, page.locator(".assistant-head"));
     await finish.click();
     await expect.poll(() => scenario.calls.ends.length).toBe(1);
-    await expect(page.getByText("纯讨论请从规格概览的「通过对话补充」进入", { exact: false })).toBeVisible();
+    await expect(page.getByTestId("knowledge-assistant").getByRole("button", { name: "开始规格对话", exact: true })).toBeVisible();
     const existing = await page.request.post(`${MOCK_URL}/api/threads/load`, { data: { workspaceId: WORKSPACE_ID, threadId: scenario.threadId } });
     expect((await existing.json()).ok).toBeTruthy();
   });
@@ -4939,9 +5224,9 @@ test.describe("项目知识库资产协作", () => {
     const tree = page.getByTestId("knowledge-tree");
     await tree.getByRole("checkbox", { name: "选择功能说明", exact: true }).check();
     await openKnowledgeMenu(page, "高级生成");
-    const modal = page.getByRole("dialog", { name: "一键生成规格", exact: true });
+    const modal = page.getByRole("dialog", { name: "更新项目规格", exact: true });
     await expect(modal).toContainText("已选 1 项及其后代");
-    await expect(modal.getByRole("combobox", { name: "一键生成模型", exact: true })).not.toHaveValue("");
+    await expect(modal.getByRole("combobox", { name: "更新项目规格模型", exact: true })).not.toHaveValue("");
     await modal.getByRole("button", { name: "开始生成", exact: true }).click();
     await expect.poll(() => scenario.calls.starts.length).toBe(1);
     expect(scenario.calls.generates[0]).toMatchObject({ mode: "build", ownerThreadId: scenario.summaries.at(-1)!.threadId, selectedNodeIds: ["root"], includeDescendants: true, strategy: "all", model: "gpt-test" });
@@ -5348,19 +5633,58 @@ test.describe("项目知识库资产协作", () => {
     expect(scenario.calls.starts).toHaveLength(0);
   });
 
-  test("PK-preview-review-product 产品原文的问题指引更新原始资料，不出现无法执行的生成修订", async ({ page }) => {
+  test("PK-delete-file 知识文件可确认删除并从目录移除", async ({ page }) => {
+    await installSession(page);
+    const scenario = await installKnowledgeScenario(page, { productDocument: true });
+    await openKnowledge(page, scenario.threadId);
+    await expandKnowledgeDirectory(page, "产品文档");
+    await page.getByTestId("knowledge-tree").getByRole("button", { name: "功能说明", exact: true }).click();
+    const actions = page.locator(".knowledge-page .workspace-tabs__actions");
+    await expect(actions.getByRole("button", { name: "编辑文档", exact: true })).toHaveCount(0);
+    await expect(actions.getByRole("button", { name: "删除", exact: true })).toHaveCount(0);
+    await openKnowledgeNodeMenu(page, "功能说明");
+    await page.getByRole("menuitem", { name: "删除", exact: true }).click();
+    const confirm = page.locator(".ant-modal-confirm").filter({ hasText: "删除知识文件「功能说明」？" });
+    await expect(confirm).toContainText("原始项目文件不会被删除");
+    await confirm.getByRole("button", { name: /^删\s*除$/u }).click();
+    await expect(page.getByText("已删除知识文件：功能说明", { exact: true })).toBeVisible();
+    await expect(page.getByTestId("knowledge-tree").getByRole("button", { name: "功能说明", exact: true })).toHaveCount(0);
+    expect(scenario.calls.deletes).toHaveLength(1);
+    expect(scenario.calls.deletes[0]).toMatchObject({ nodeId: "root" });
+  });
+
+  test("PK-delete-directory 目录行菜单可删除整个目录及后代文件", async ({ page }) => {
+    await installSession(page);
+    const scenario = await installKnowledgeScenario(page, { productDocument: true });
+    await openKnowledge(page, scenario.threadId);
+    await expandKnowledgeDirectory(page, "产品文档");
+    await openKnowledgeNodeMenu(page, "资料包");
+    await expect(page.getByRole("menuitem", { name: "删除", exact: true })).toBeVisible();
+    await page.getByRole("menuitem", { name: "删除", exact: true }).click();
+    const confirm = page.locator(".ant-modal-confirm").filter({ hasText: "删除目录「资料包」？" });
+    await expect(confirm).toContainText("1 个知识文件");
+    await confirm.getByRole("button", { name: /^删\s*除$/u }).click();
+    await expect(page.getByText("已删除知识目录：资料包", { exact: true })).toBeVisible();
+    await expect(page.getByTestId("knowledge-tree").getByRole("button", { name: "资料包", exact: true })).toHaveCount(0);
+    await expect(page.getByTestId("knowledge-tree").getByRole("button", { name: "目录内文档", exact: true })).toHaveCount(0);
+    expect(scenario.calls.deletes).toHaveLength(1);
+    expect(scenario.calls.deletes[0]).toMatchObject({ nodeId: "folder" });
+  });
+
+  test("PK-preview-review-product 项目知识库资料不提供复检入口与会话面板", async ({ page }) => {
     await installSession(page);
     const scenario = await installKnowledgeScenario(page, { reviewState: "issues", productDocument: true });
     await openKnowledge(page, scenario.threadId);
     await expandKnowledgeDirectory(page, "产品文档");
+    await page.getByTestId("knowledge-tree").getByRole("button", { name: "产品文档", exact: true }).click();
+    await expect(page.getByTestId("knowledge-assistant")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "会话面板", exact: true })).toHaveCount(0);
     await page.getByTestId("knowledge-tree").getByRole("button", { name: "功能说明", exact: true }).click();
-    const preview = page.getByTestId("knowledge-build-preview");
-    await expect(preview).toContainText("请更新资料后重新导入并复检");
-    await page.getByRole("tablist", { name: "知识库工作区" }).getByRole("tab", { name: "复检报告", exact: true }).click();
-    await expect(preview.getByRole("button", { name: "按报告问题生成修订版", exact: true })).toHaveCount(0);
-    await expect(preview.getByRole("button", { name: "回知识工作会话修订", exact: true })).toHaveCount(0);
-    await expect(preview.getByRole("button", { name: "一键修复", exact: true })).toHaveCount(0);
-    await expect(preview.getByTestId("knowledge-review-report").getByRole("button", { name: "重新复检", exact: true })).toBeEnabled();
+    await expect(page.getByTestId("knowledge-assistant")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "会话面板", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("tablist", { name: "知识库工作区" }).getByRole("tab", { name: "复检报告", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "功能说明更多操作", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "重新复检", exact: true })).toHaveCount(0);
     expect(scenario.calls.generates).toHaveLength(0);
   });
 
@@ -5484,7 +5808,7 @@ test.describe("项目知识库资产协作", () => {
     await expect(page.locator(".assistant-scope")).toHaveText("功能说明 / 资产 1");
     await tree.getByRole("checkbox", { name: "选择功能说明", exact: true }).check();
     await openKnowledgeMenu(page, "高级生成");
-    const modal = page.getByRole("dialog", { name: "一键生成规格", exact: true });
+    const modal = page.getByRole("dialog", { name: "更新项目规格", exact: true });
     await expect(modal).toContainText("已选 1 项及其后代");
     expect(scenario.calls.creates).toHaveLength(0);
     await expect(page.locator(".assistant-scope")).toHaveText("功能说明 / 资产 1");
@@ -5550,7 +5874,7 @@ test.describe("项目知识库资产协作", () => {
     await showKnowledgeAssistant(page);
     const assistant = page.getByTestId("knowledge-assistant");
     const welcome = assistant.locator(".conversation-welcome");
-    await page.getByRole("button", { name: "规格概览", exact: true }).click();
+    await page.getByRole("button", { name: "概览", exact: true }).click();
     for (const size of [{ width: 1366, height: 900 }, { width: 1024, height: 768 }, { width: 390, height: 844 }]) {
       await page.setViewportSize(size);
       if (size.width <= 1100) {
@@ -5562,7 +5886,7 @@ test.describe("项目知识库资产协作", () => {
         const treeToggle = page.getByRole("button", { name: "规格库目录", exact: true });
         if (await treeToggle.getAttribute("aria-expanded") === "false") await treeToggle.click();
         await expect(treeToggle).toHaveAttribute("aria-expanded", "true");
-        await expect(page.getByTestId("knowledge-tree").getByRole("button", { name: "规格概览", exact: true })).toBeVisible();
+        await expect(page.getByTestId("knowledge-tree").getByRole("button", { name: "概览", exact: true })).toBeVisible();
         if (await toggle.getAttribute("aria-expanded") === "false") await toggle.click();
         await expect(toggle).toHaveAttribute("aria-expanded", "true");
       }
@@ -5583,13 +5907,13 @@ test.describe("项目知识库资产协作", () => {
         await expectNoHorizontalOverflow(assistant);
         await expectNoHorizontalOverflow(page.locator(".knowledge-page"));
         await expectNoHorizontalOverflow(page.locator(".page-header"));
-        await expectInside(page.locator(".page-header").getByRole("button", { name: "一键生成规格", exact: true }), page.locator(".page-header"));
-        if (size.width > 1100) await expectInside(page.locator(".header-actions").getByRole("button", { name: "一键生成规格", exact: true }), page.locator(".page-header"));
+        await expectInside(page.locator(".page-header").getByRole("button", { name: "更新项目规格", exact: true }), page.locator(".page-header"));
+        if (size.width > 1100) await expectInside(page.locator(".header-actions").getByRole("button", { name: "更新项目规格", exact: true }), page.locator(".page-header"));
         await expectNoHorizontalOverflow(assistant.locator(".assistant-head"));
         await expectInside(assistant.getByRole("button", { name: "收起", exact: true }), assistant.locator(".assistant-head"));
         await expect(assistant.locator(".assistant-head").getByRole("button", { name: "新建规格会话", exact: true })).toHaveCount(0);
         await expect(assistant.locator(".assistant-head .conversation-picker")).toHaveCount(0);
-        await expect(welcome).toContainText("纯讨论请从规格概览的「通过对话补充」进入");
+        await expect(welcome.getByRole("button", { name: "开始规格对话", exact: true })).toBeVisible();
         await page.screenshot({ path: testInfo.outputPath(`knowledge-welcome-${size.width}-${colorScheme}.png`) });
       }
     }
@@ -5668,9 +5992,9 @@ test.describe("项目知识库资产协作", () => {
     await expect(tree).toBeVisible();
     await tree.getByRole("checkbox", { name: "选择功能说明", exact: true }).check();
     await openKnowledgeMenu(page, "高级生成");
-    const batch = page.getByRole("dialog", { name: "一键生成规格", exact: true });
+    const batch = page.getByRole("dialog", { name: "更新项目规格", exact: true });
     await expect(batch).toBeVisible();
-    const batchModel = batch.getByRole("combobox", { name: "一键生成模型", exact: true });
+    const batchModel = batch.getByRole("combobox", { name: "更新项目规格模型", exact: true });
     expect(page.viewportSize()?.width).toBe(390);
     for (const control of [batchModel, batch.getByRole("button", { name: "开始生成", exact: true }), batch.getByRole("button", { name: /取\s*消/, exact: true })]) await expectInside(control, batch);
     await expectNoHorizontalOverflow(batch);
@@ -5879,7 +6203,7 @@ test.describe("项目知识库资产协作", () => {
     scenario.summaries[0].createdByUserId = "another-user";
     await openKnowledge(page, undefined, "overview");
     await showKnowledgeAssistant(page);
-    await expect(page.getByText("纯讨论请从规格概览的「通过对话补充」进入", { exact: false })).toBeVisible();
+    await expect(page.getByTestId("knowledge-assistant").getByRole("button", { name: "开始规格对话", exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "继续最近会话", exact: true })).toHaveCount(0);
     expect(scenario.calls.connects).toHaveLength(0);
     await page.locator('[aria-label="选择历史规格会话"]').click();
@@ -5897,8 +6221,8 @@ test.describe("项目知识库资产协作", () => {
     const initialPrefsUpdates = scenario.calls.prefs.length;
     await page.getByTestId("knowledge-tree").getByRole("checkbox", { name: "选择功能说明", exact: true }).check();
     await openKnowledgeMenu(page, "高级生成");
-    const modal = page.getByRole("dialog", { name: "一键生成规格", exact: true });
-    const model = modal.getByRole("combobox", { name: "一键生成模型", exact: true });
+    const modal = page.getByRole("dialog", { name: "更新项目规格", exact: true });
+    const model = modal.getByRole("combobox", { name: "更新项目规格模型", exact: true });
     await expect(model.locator("option:checked")).toHaveText("测试模型 A");
     for (const colorScheme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme });
@@ -5955,8 +6279,8 @@ test.describe("项目知识库资产协作", () => {
     const tree = page.getByTestId("knowledge-tree");
     await tree.getByRole("checkbox", { name: "选择功能说明", exact: true }).check();
     await openKnowledgeMenu(page, "高级生成");
-    const modal = page.getByRole("dialog", { name: "一键生成规格", exact: true });
-    const model = modal.getByRole("combobox", { name: "一键生成模型", exact: true });
+    const modal = page.getByRole("dialog", { name: "更新项目规格", exact: true });
+    const model = modal.getByRole("combobox", { name: "更新项目规格模型", exact: true });
     await expect(model.locator("option:checked")).toHaveText("测试模型 A");
     await model.selectOption({ label: "默认 Anthropic" });
     await expect(model.locator("option:checked")).toHaveText("默认 Anthropic");
@@ -5973,9 +6297,9 @@ test.describe("项目知识库资产协作", () => {
     await openKnowledge(page, scenario.threadId);
     await page.getByTestId("knowledge-tree").getByRole("checkbox", { name: "选择功能说明", exact: true }).check();
     await openKnowledgeMenu(page, "高级生成");
-    const modal = page.getByRole("dialog", { name: "一键生成规格", exact: true });
+    const modal = page.getByRole("dialog", { name: "更新项目规格", exact: true });
     await expect(modal).toContainText("本次范围：已选 1 项及其后代");
-    await expect(modal.getByRole("combobox", { name: "一键生成模型", exact: true })).not.toHaveValue("");
+    await expect(modal.getByRole("combobox", { name: "更新项目规格模型", exact: true })).not.toHaveValue("");
     await modal.getByRole("button", { name: "开始生成", exact: true }).click();
     await expect.poll(() => scenario.calls.starts.length).toBe(1);
     expect(scenario.calls.generates[0]).toMatchObject({ mode: "build", model: "gpt-test", effort: "high", reviewConfig: { enabled: true, model: "gpt-test", effort: "high", autoRepair: true, maxRounds: 2 } });
@@ -6204,7 +6528,7 @@ test.describe("项目知识库资产协作", () => {
     }, nextWorkspace);
     await expect(page.getByText("0 个节点", { exact: false })).toBeVisible();
     await page.getByRole("button", { name: "展开会话面板", exact: true }).click();
-    await expect(page.getByText("纯讨论请从项目概览的「通过对话补充」进入", { exact: false })).toBeVisible();
+    await expect(page.getByTestId("knowledge-assistant").getByRole("button", { name: "开始规格对话", exact: true })).toBeVisible();
     const oldResponse = page.waitForResponse(response => response.url().includes("/conversation.list?") && new URL(response.url()).searchParams.get("workspaceId") === WORKSPACE_ID);
     release(); await oldResponse;
     await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { message, Modal } from "ant-design-vue";
 import { CheckCircleFilled, DeleteOutlined, EditOutlined, KeyOutlined, PlusOutlined, SyncOutlined } from "@ant-design/icons-vue";
 import {
@@ -7,6 +7,7 @@ import {
   ENGINE_MODEL_PROVIDERS,
   ENGINE_PROVIDER_BASE_URLS,
   getDefaultEngineProviderId,
+  type CodexSubscriptionStatus,
   type EngineKeyEntry,
   type EngineModelProviderId,
   type EngineType,
@@ -15,6 +16,7 @@ import {
 
 import { useApiContext } from "../../../composables/useApiContext";
 import { createCancelledRequestError, isCancelledRequestError, type ApiRequestContext } from "../../../api/request";
+import { cancelCodexSubscriptionLogin, getCodexSubscriptionStatus, logoutCodexSubscription, selectCodexSubscription, startCodexSubscriptionLogin } from "../../../api/engines";
 import { isDesktopWorkspace } from "../../../services/desktop";
 import { useConfigStore } from "../../../store/config";
 import { isUsableActiveEngineKey, useEngineKeysStore } from "../../../store/engineKeys";
@@ -83,6 +85,12 @@ const switchingId = ref<string | null>(null);
 const deactivatingId = ref<string | null>(null);
 const deletingId = ref<string | null>(null);
 const relaySyncingProvider = ref<EngineModelProviderId | null>(null);
+const codexSubscription = ref<CodexSubscriptionStatus | null>(null);
+const codexSubscriptionLoading = ref(false);
+const codexSubscriptionError = ref<string | null>(null);
+const codexSubscriptionBusy = ref<"login" | "cancel" | "select" | "logout" | null>(null);
+let codexSubscriptionPollTimer: ReturnType<typeof setTimeout> | null = null;
+let codexSubscriptionRequestSeq = 0;
 const cachedRelayAvailability = builtInRelay.getCachedBuiltInRelayAvailability();
 const relayAvailabilityLoading = ref<boolean>(false);
 const relayAvailabilityLoaded = ref<boolean>(Boolean(cachedRelayAvailability));
@@ -154,7 +162,10 @@ const apiKeyInputReadonly = ref(true);
 const testingKey = ref(false);
 const testingKeyId = ref<string | null>(null);
 const testResult = ref<{ ok: boolean; message: string } | null>(null);
-const operating = computed(() => submitting.value || testingKey.value || !!testingKeyId.value || !!switchingId.value || !!deactivatingId.value || !!deletingId.value || !!relaySyncingProvider.value);
+const operating = computed(() => submitting.value || testingKey.value || !!testingKeyId.value || !!switchingId.value || !!deactivatingId.value || !!deletingId.value || !!relaySyncingProvider.value
+  || codexSubscriptionBusy.value !== null
+  || codexSubscription.value?.login?.status === "starting"
+  || codexSubscription.value?.login?.status === "pending");
 const actionsDisabled = computed(() => operating.value || !canUseEngineKeyRoute.value);
 const canUseBuiltInRelay = computed(() => relayAvailability.value.available);
 const builtInRelayDisabled = computed(() => actionsDisabled.value || relayAvailabilityLoading.value || !config.isAccountSession
@@ -250,8 +261,9 @@ function providerKeyCount(p: ProviderDescriptor): number {
   return scopedKeys.value.filter((k) => k.engine === p.engine && k.providerId === p.providerId).length;
 }
 
-/** sidebar 项是否存在可用的默认 Key。 */
+/** sidebar 项是否存在可用的默认 Key 或选中的本机 ChatGPT 订阅。 */
 function providerHasActive(p: ProviderDescriptor): boolean {
+  if (p.engine === "codex" && p.providerId === "openai" && codexSubscriptionSelected.value) return true;
   return scopedKeys.value.some((k) => k.engine === p.engine && k.providerId === p.providerId && isUsableActiveEngineKey(k));
 }
 
@@ -478,7 +490,7 @@ function readRunningCodexTurnConflict(failure: unknown): { message: string; runn
 function confirmRunningCodexTurnStop(conflict: { message: string; runningCount: number }): Promise<boolean> {
   return new Promise((resolve) => {
     Modal.confirm({
-      title: "停止运行中的 Codex 回合并切换 Key？",
+      title: "停止运行中的 Codex 回合并切换凭据？",
       content: `${conflict.message}\n停止后普通回合会以手动中断结束，编排节点会进入待反馈。`,
       okText: conflict.runningCount > 0 ? `停止 ${conflict.runningCount} 个回合并切换` : "停止并切换",
       cancelText: "取消",
@@ -488,6 +500,307 @@ function confirmRunningCodexTurnStop(conflict: { message: string; runningCount: 
     });
   });
 }
+
+/* Codex 本机 ChatGPT 官方订阅（Codex CLI OAuth）：仅本机工作区显示，共享工作区不开放。 */
+const showCodexSubscriptionCard = computed(() =>
+  selectedProvider.value?.engine === "codex"
+  && selectedProvider.value.providerId === "openai"
+  && !isSharedWorkspace.value
+  && isDesktopWorkspace(config, effectiveWorkspaceId.value),
+);
+const codexSubscriptionLoggedIn = computed(() =>
+  codexSubscription.value?.authAvailable === true && codexSubscription.value.authSource === "local_oauth",
+);
+const codexSubscriptionSelected = computed(() => codexSubscriptionLoggedIn.value && codexSubscription.value?.selected === true);
+const codexSubscriptionLoginFlow = computed(() => codexSubscription.value?.login ?? null);
+const codexSubscriptionLoginPending = computed(() => {
+  const status = codexSubscriptionLoginFlow.value?.status;
+  return status === "starting" || status === "pending";
+});
+const codexSubscriptionActionDisabled = computed(() => !canUseEngineKeyRoute.value || codexSubscriptionBusy.value !== null);
+const codexSubscriptionStatusText = computed(() => {
+  if (codexSubscriptionError.value) return codexSubscriptionError.value;
+  const status = codexSubscription.value;
+  if (!status) return codexSubscriptionLoading.value ? "正在读取本机 Codex CLI 状态..." : "";
+  const flow = status.login;
+  if (flow && (flow.status === "starting" || flow.status === "pending")) {
+    return flow.status === "starting" ? "正在请求一次性登录代码..." : "等待在浏览器中完成 ChatGPT 登录，登录完成后自动更新状态。";
+  }
+  if (codexSubscriptionLoggedIn.value) {
+    return status.selected
+      ? "正在使用本机 ChatGPT 订阅作为 Codex 凭据；不经过 CodeFlow 中转计费。"
+      : "本机 Codex CLI 已登录 ChatGPT，可设为当前凭据后使用订阅额度。";
+  }
+  if (flow?.status === "failed" || flow?.status === "expired") return flow.message || "登录失败，请重试";
+  if (flow?.status === "cancelled") return flow.message || "已取消登录";
+  if (status.selected) {
+    return status.authIssue
+      ? `已选择本机 ChatGPT 订阅，但登录态不可用：${status.authIssue}`
+      : "已选择本机 ChatGPT 订阅，但登录态不可用，请重新登录";
+  }
+  if (!status.installed) return "未检测到本机 Codex CLI，请先安装 Codex CLI 后再登录。";
+  if (status.authSource === "local_api_key") {
+    return keys.value.some((key) => key.engine === "codex" && key.isActive)
+      ? "当前 Codex 正在使用 Key 登录；如需改用 ChatGPT 官方订阅，请登录 ChatGPT 后设为当前凭据。"
+      : "检测到本机 Codex CLI 使用 API Key 登录（非 ChatGPT 订阅），如需使用订阅请重新登录 ChatGPT。";
+  }
+  if (status.authIssue) return `本机 Codex CLI 登录态不可用：${status.authIssue}`;
+  return "登录 ChatGPT 官方订阅后，可直接使用本机 Codex CLI 的订阅额度。";
+});
+const codexSubscriptionSelectedKeysCount = computed(() => keys.value.filter((key) => key.engine === "codex" && key.isActive).length);
+
+/** 格式化设备登录一次性代码的本地过期时间。 */
+function formatCodexSubscriptionExpiry(expiresAt: number): string {
+  const date = new Date(expiresAt);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+}
+
+/** 清空轮询定时器；隐藏卡片或组件卸载时调用。 */
+function clearCodexSubscriptionPoll(): void {
+  if (codexSubscriptionPollTimer) {
+    clearTimeout(codexSubscriptionPollTimer);
+    codexSubscriptionPollTimer = null;
+  }
+}
+
+/** 登录流程未结束时定时刷新状态；每次刷新后由状态决定是否继续轮询。 */
+function scheduleCodexSubscriptionPoll(): void {
+  clearCodexSubscriptionPoll();
+  const flow = codexSubscriptionLoginFlow.value;
+  if (!flow || (flow.status !== "starting" && flow.status !== "pending")) return;
+  const workspaceId = effectiveWorkspaceId.value;
+  codexSubscriptionPollTimer = setTimeout(() => {
+    codexSubscriptionPollTimer = null;
+    if (!props.active || !showCodexSubscriptionCard.value || effectiveWorkspaceId.value !== workspaceId) return;
+    void refreshCodexSubscription({ silent: true });
+  }, 1500);
+}
+
+/** 读取本机订阅状态；仅当前作用域与账号代次有效结果可提交。 */
+async function refreshCodexSubscription(options: { silent?: boolean } = {}): Promise<void> {
+  if (!showCodexSubscriptionCard.value) {
+    clearCodexSubscriptionPoll();
+    codexSubscriptionError.value = null;
+    return;
+  }
+  const workspaceId = effectiveWorkspaceId.value;
+  if (!workspaceId) return;
+  const requestSeq = ++codexSubscriptionRequestSeq;
+  const shouldApply = captureRelayScope();
+  const requestContext = captureKeyRequestContext(shouldApply);
+  if (!options.silent || !codexSubscription.value) codexSubscriptionLoading.value = Boolean(props.active);
+  try {
+    const res = await getCodexSubscriptionStatus(requestContext, workspaceId);
+    if (requestSeq !== codexSubscriptionRequestSeq || !shouldApply()) return;
+    if (!res.ok) throw new Error((res as { message?: string }).message ?? "读取 ChatGPT 订阅状态失败");
+    codexSubscription.value = res.subscription;
+    codexSubscriptionError.value = null;
+    scheduleCodexSubscriptionPoll();
+  } catch (error) {
+    if (requestSeq !== codexSubscriptionRequestSeq || !shouldApply() || isCancelledRequestError(error)) return;
+    const text = error instanceof Error ? error.message : String(error);
+    codexSubscriptionError.value = text;
+    if (!options.silent) message.error(text);
+    // 瞬时失败后按最后已知的进行中状态继续轮询，恢复后自动清除错误。
+    scheduleCodexSubscriptionPoll();
+  } finally {
+    if (requestSeq === codexSubscriptionRequestSeq) codexSubscriptionLoading.value = false;
+  }
+}
+
+/** 切换/退出订阅前确认将停用现有 Codex Key 的影响。 */
+function confirmCodexSubscriptionKeyDeactivate(): Promise<boolean> {
+  if (codexSubscriptionSelectedKeysCount.value === 0) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    Modal.confirm({
+      title: "切换到 ChatGPT 官方订阅？",
+      content: "切换后将停用当前已启用的 Codex Key，后续 Codex 会话改用本机 ChatGPT 订阅凭据。",
+      okText: "切换",
+      cancelText: "取消",
+      onOk: () => resolve(true),
+      onCancel: () => resolve(false),
+    });
+  });
+}
+
+/** 开始设备码登录，展示链接/一次性代码并轮询直到成功、失败或过期。 */
+async function doCodexSubscriptionLoginStart(): Promise<void> {
+  if (!canUseEngineKeyRoute.value || codexSubscriptionBusy.value) return;
+  const workspaceId = effectiveWorkspaceId.value;
+  if (!workspaceId) return;
+  const shouldApply = captureRelayScope();
+  const requestContext = captureKeyRequestContext(shouldApply);
+  clearCodexSubscriptionPoll();
+  invalidateCodexSubscriptionRequests();
+  codexSubscriptionBusy.value = "login";
+  codexSubscriptionError.value = null;
+  try {
+    const res = await startCodexSubscriptionLogin(requestContext, workspaceId);
+    if (!shouldApply()) throw createCancelledRequestError("scope-change");
+    if (!res.ok) throw new Error((res as { message?: string }).message ?? "启动 ChatGPT 登录失败");
+    codexSubscription.value = res.subscription;
+    scheduleCodexSubscriptionPoll();
+    const flow = res.subscription.login;
+    if (flow?.status === "failed" || flow?.status === "expired") {
+      message.error(flow.message ?? "启动 ChatGPT 登录失败");
+      trackProductEvent("settings_save_failed", { settings_panel: "engine_keys", settings_action: "codex_subscription_login", source: "settings", error_code_group: "request_rejected" });
+    } else {
+      message.info("请打开登录链接并输入一次性代码完成 ChatGPT 登录");
+      trackProductEvent("settings_save_success", { settings_panel: "engine_keys", settings_action: "codex_subscription_login", source: "settings" });
+    }
+  } catch (error) {
+    const failure = shouldApply() ? error : createCancelledRequestError("scope-change");
+    if (isCancelledRequestError(failure)) return;
+    const text = failure instanceof Error ? failure.message : String(failure);
+    codexSubscriptionError.value = text;
+    message.error(text);
+    scheduleCodexSubscriptionPoll();
+    trackProductEvent("settings_save_failed", { settings_panel: "engine_keys", settings_action: "codex_subscription_login", source: "settings", error_code_group: "request_error" });
+  } finally {
+    codexSubscriptionBusy.value = null;
+  }
+}
+
+/** 取消进行中的设备码登录。 */
+async function doCodexSubscriptionLoginCancel(): Promise<void> {
+  if (codexSubscriptionBusy.value) return;
+  const workspaceId = effectiveWorkspaceId.value;
+  if (!workspaceId) return;
+  const shouldApply = captureRelayScope();
+  const requestContext = captureKeyRequestContext(shouldApply);
+  clearCodexSubscriptionPoll();
+  invalidateCodexSubscriptionRequests();
+  codexSubscriptionBusy.value = "cancel";
+  try {
+    const res = await cancelCodexSubscriptionLogin(requestContext, workspaceId);
+    if (!shouldApply()) throw createCancelledRequestError("scope-change");
+    if (!res.ok) throw new Error((res as { message?: string }).message ?? "取消 ChatGPT 登录失败");
+    codexSubscription.value = res.subscription;
+    clearCodexSubscriptionPoll();
+    message.info("已取消 ChatGPT 登录");
+  } catch (error) {
+    const failure = shouldApply() ? error : createCancelledRequestError("scope-change");
+    if (isCancelledRequestError(failure)) return;
+    const text = failure instanceof Error ? failure.message : String(failure);
+    codexSubscriptionError.value = text;
+    message.error(text);
+    scheduleCodexSubscriptionPoll();
+  } finally {
+    codexSubscriptionBusy.value = null;
+  }
+}
+
+/** 将订阅设为 Codex 当前凭据；运行中回合按既有确认链安全停止后重试。 */
+async function doCodexSubscriptionSelect(): Promise<void> {
+  if (!canUseEngineKeyRoute.value || codexSubscriptionBusy.value) return;
+  const workspaceId = effectiveWorkspaceId.value;
+  if (!workspaceId) return;
+  const shouldApply = captureRelayScope();
+  if (!await confirmCodexSubscriptionKeyDeactivate()) return;
+  if (!shouldApply() || effectiveWorkspaceId.value !== workspaceId) return;
+  const requestContext = captureKeyRequestContext(shouldApply);
+  clearCodexSubscriptionPoll();
+  invalidateCodexSubscriptionRequests();
+  codexSubscriptionBusy.value = "select";
+  try {
+    let res = await selectCodexSubscription(requestContext, workspaceId);
+    if (!shouldApply()) throw createCancelledRequestError("scope-change");
+    const conflict = !res.ok ? readRunningCodexTurnConflict(res) : null;
+    if (conflict) {
+      const confirmed = await confirmRunningCodexTurnStop(conflict);
+      if (!confirmed) return;
+      if (!shouldApply()) throw createCancelledRequestError("scope-change");
+      res = await selectCodexSubscription(requestContext, workspaceId, { stopRunningTurns: true });
+    }
+    if (!shouldApply()) throw createCancelledRequestError("scope-change");
+    if (!res.ok) throw new Error((res as { message?: string }).message ?? "切换到 ChatGPT 订阅失败");
+    codexSubscription.value = res.subscription;
+    codexSubscriptionError.value = null;
+    message.success("已切换到 ChatGPT 官方订阅");
+    trackProductEvent("settings_save_success", { settings_panel: "engine_keys", settings_action: "activate_codex_subscription", source: "settings" });
+    await refresh(workspaceId);
+  } catch (error) {
+    const failure = shouldApply() ? error : createCancelledRequestError("scope-change");
+    if (isCancelledRequestError(failure)) return;
+    const text = failure instanceof Error ? failure.message : String(failure);
+    codexSubscriptionError.value = text;
+    message.error(text);
+    scheduleCodexSubscriptionPoll();
+    trackProductEvent("settings_save_failed", { settings_panel: "engine_keys", settings_action: "activate_codex_subscription", source: "settings", error_code_group: "request_error" });
+  } finally {
+    codexSubscriptionBusy.value = null;
+  }
+}
+
+/** 退出本机 ChatGPT 登录；如正在使用订阅则先按冲突确认停止运行中的 Codex 回合。 */
+async function doCodexSubscriptionLogout(): Promise<void> {
+  if (!canUseEngineKeyRoute.value || codexSubscriptionBusy.value) return;
+  const workspaceId = effectiveWorkspaceId.value;
+  if (!workspaceId) return;
+  const shouldApply = captureRelayScope();
+  const requestContext = captureKeyRequestContext(shouldApply);
+  clearCodexSubscriptionPoll();
+  invalidateCodexSubscriptionRequests();
+  codexSubscriptionBusy.value = "logout";
+  try {
+    let res = await logoutCodexSubscription(requestContext, workspaceId);
+    if (!shouldApply()) throw createCancelledRequestError("scope-change");
+    const conflict = !res.ok ? readRunningCodexTurnConflict(res) : null;
+    if (conflict) {
+      const confirmed = await confirmRunningCodexTurnStop(conflict);
+      if (!confirmed) return;
+      if (!shouldApply()) throw createCancelledRequestError("scope-change");
+      res = await logoutCodexSubscription(requestContext, workspaceId, { stopRunningTurns: true });
+    }
+    if (!shouldApply()) throw createCancelledRequestError("scope-change");
+    if (!res.ok) throw new Error((res as { message?: string }).message ?? "退出 ChatGPT 登录失败");
+    codexSubscription.value = res.subscription;
+    codexSubscriptionError.value = null;
+    clearCodexSubscriptionPoll();
+    message.success("已退出 ChatGPT 登录");
+    trackProductEvent("settings_save_success", { settings_panel: "engine_keys", settings_action: "logout_codex_subscription", source: "settings" });
+    await refresh(workspaceId);
+  } catch (error) {
+    const failure = shouldApply() ? error : createCancelledRequestError("scope-change");
+    if (isCancelledRequestError(failure)) return;
+    const text = failure instanceof Error ? failure.message : String(failure);
+    codexSubscriptionError.value = text;
+    message.error(text);
+    scheduleCodexSubscriptionPoll();
+    trackProductEvent("settings_save_failed", { settings_panel: "engine_keys", settings_action: "logout_codex_subscription", source: "settings", error_code_group: "request_error" });
+  } finally {
+    codexSubscriptionBusy.value = null;
+  }
+}
+
+watch(showCodexSubscriptionCard, (show) => {
+  if (!show) {
+    clearCodexSubscriptionPoll();
+    if (props.active) invalidateCodexSubscriptionRequests();
+    codexSubscription.value = null;
+    codexSubscriptionLoading.value = false;
+    codexSubscriptionError.value = null;
+    return;
+  }
+  if (props.active) void refreshCodexSubscription();
+});
+
+/** 工作区/视图失效时递增请求序号，丢弃迟到订阅状态响应并结束旧加载态。 */
+function invalidateCodexSubscriptionRequests(): void {
+  codexSubscriptionRequestSeq += 1;
+  codexSubscriptionLoading.value = false;
+}
+
+watch(() => scopeSnapshot.value.lastUpdatedAt, (updatedAt, previous) => {
+  if (updatedAt == null || updatedAt === previous) return;
+  if (props.active && showCodexSubscriptionCard.value) void refreshCodexSubscription({ silent: true });
+});
+
+onBeforeUnmount(() => {
+  clearCodexSubscriptionPoll();
+  codexSubscriptionRequestSeq += 1;
+});
 
 /** 启用当前供应商的内置 Key，或重验当前记录并保留默认选择。 */
 async function syncBuiltInRelay(target: BuiltInRelayTarget, revalidateKeyId?: string): Promise<void> {
@@ -876,14 +1189,27 @@ async function doDelete(id: string) {
 
 onMounted(() => {
   void refresh();
-  if (props.active) void loadBuiltInRelayAvailability({ refresh: true });
+  if (props.active) {
+    void refreshCodexSubscription();
+    void loadBuiltInRelayAvailability({ refresh: true });
+  }
 });
 
 watch(() => [props.active, effectiveWorkspaceId.value] as const, ([active, workspaceId], previous) => {
   const [prevActive, prevWorkspaceId] = previous ?? [undefined, undefined];
-  if (!active) return;
+  if (!active) {
+    clearCodexSubscriptionPoll();
+    invalidateCodexSubscriptionRequests();
+    return;
+  }
   if (prevActive === active && prevWorkspaceId === workspaceId) return;
+  if (prevWorkspaceId !== workspaceId) {
+    invalidateCodexSubscriptionRequests();
+    codexSubscription.value = null;
+    codexSubscriptionError.value = null;
+  }
   void refresh(workspaceId);
+  if (showCodexSubscriptionCard.value) void refreshCodexSubscription({ silent: true });
   void loadBuiltInRelayAvailability({ refresh: !prevActive });
 });
 
@@ -994,7 +1320,7 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
             <div class="ek-panel__detail-title">连接密钥 <span v-if="displayedKeys.length" class="ek-panel__key-count">{{ displayedKeys.length }}</span></div>
             <div class="ek-panel__detail-subtitle">{{ selectedProvider.label }} · 管理访问凭证与服务地址</div>
           </div>
-          <div v-if="displayedKeys.length || currentRelayTarget" class="ek-panel__detail-actions">
+          <div v-if="displayedKeys.length || currentRelayTarget || showCodexSubscriptionCard" class="ek-panel__detail-actions">
             <a-button
               type="primary"
               :disabled="!canUseEngineKeyRoute"
@@ -1006,7 +1332,7 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
           </div>
         </header>
 
-        <div v-if="!currentRelayTarget && !displayedKeys.length" class="ek-panel__empty">
+        <div v-if="!currentRelayTarget && !displayedKeys.length && !showCodexSubscriptionCard" class="ek-panel__empty">
           <div class="ek-panel__empty-icon"><KeyOutlined /></div>
           <h3>连接你的模型服务</h3>
           <p>添加 {{ selectedProvider.label }} API Key，即可在会话中选择模型。</p>
@@ -1018,6 +1344,85 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
         </div>
 
         <div v-else class="ek-panel__item-list">
+          <!-- 本机 ChatGPT 官方订阅：仅个人本机工作区展示，使用 Codex CLI 本地 OAuth 登录态 -->
+          <div
+            v-if="showCodexSubscriptionCard"
+            class="ek-panel__item"
+            :class="{ 'ek-panel__item--active': codexSubscriptionSelected }"
+          >
+            <div class="ek-panel__item-main">
+              <div class="ek-panel__item-row ek-panel__item-title-row">
+                <span class="ek-panel__item-label">ChatGPT 官方订阅</span>
+                <span class="ek-panel__item-tag">本机 Codex CLI</span>
+                <span v-if="codexSubscriptionSelected" class="ek-panel__item-badge">
+                  <CheckCircleFilled />当前默认
+                </span>
+              </div>
+              <div class="ek-panel__item-row">
+                <span class="ek-panel__item-hint">使用本机 Codex CLI 登录的 ChatGPT 官方订阅；仅个人本机工作区可用，不经过 CodeFlow 中转计费。</span>
+              </div>
+              <div v-if="codexSubscriptionStatusText" class="ek-panel__item-row">
+                <span class="ek-panel__item-hint">{{ codexSubscriptionStatusText }}</span>
+              </div>
+              <template v-if="codexSubscriptionLoginPending && codexSubscriptionLoginFlow">
+                <div v-if="codexSubscriptionLoginFlow.verificationUrl" class="ek-panel__item-row">
+                  <span class="ek-panel__item-key-label">链接</span>
+                  <a
+                    :href="codexSubscriptionLoginFlow.verificationUrl"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="ek-panel__item-url"
+                  >{{ codexSubscriptionLoginFlow.verificationUrl }}</a>
+                </div>
+                <div v-if="codexSubscriptionLoginFlow.userCode" class="ek-panel__item-row ek-panel__item-key-row">
+                  <span class="ek-panel__item-key-label">代码</span>
+                  <span class="ek-panel__item-key mono">{{ codexSubscriptionLoginFlow.userCode }}</span>
+                </div>
+                <div v-if="codexSubscriptionLoginFlow.expiresAt" class="ek-panel__item-row">
+                  <span class="ek-panel__item-hint">一次性代码有效期至 {{ formatCodexSubscriptionExpiry(codexSubscriptionLoginFlow.expiresAt) }}</span>
+                </div>
+              </template>
+            </div>
+            <div class="ek-panel__item-actions">
+              <div class="ek-panel__item-actions-row">
+                <a-button
+                  v-if="!codexSubscriptionLoginPending && codexSubscriptionLoggedIn && !codexSubscriptionSelected"
+                  type="primary"
+                  size="small"
+                  :loading="codexSubscriptionBusy === 'select'"
+                  :disabled="codexSubscriptionActionDisabled"
+                  @click="doCodexSubscriptionSelect"
+                  data-analytics-event="engine_keys_panel_codex_subscription_select"
+                >设为当前凭据</a-button>
+                <a-button
+                  v-if="!codexSubscriptionLoginPending && !codexSubscriptionLoggedIn"
+                  type="primary"
+                  size="small"
+                  :loading="codexSubscriptionBusy === 'login'"
+                  :disabled="codexSubscriptionActionDisabled || codexSubscription?.installed === false"
+                  @click="doCodexSubscriptionLoginStart"
+                  data-analytics-event="engine_keys_panel_codex_subscription_login"
+                >{{ codexSubscriptionLoginFlow?.status === 'failed' || codexSubscriptionLoginFlow?.status === 'expired' ? '重新登录' : '登录 ChatGPT' }}</a-button>
+                <a-button
+                  v-if="codexSubscriptionLoginPending"
+                  size="small"
+                  :loading="codexSubscriptionBusy === 'cancel'"
+                  :disabled="codexSubscriptionBusy !== null && codexSubscriptionBusy !== 'cancel'"
+                  @click="doCodexSubscriptionLoginCancel"
+                  data-analytics-event="engine_keys_panel_codex_subscription_cancel"
+                >取消登录</a-button>
+                <a-button
+                  v-if="!codexSubscriptionLoginPending && codexSubscriptionLoggedIn"
+                  size="small"
+                  :loading="codexSubscriptionBusy === 'logout'"
+                  :disabled="codexSubscriptionActionDisabled"
+                  @click="doCodexSubscriptionLogout"
+                  data-analytics-event="engine_keys_panel_codex_subscription_logout"
+                >退出登录</a-button>
+              </div>
+            </div>
+          </div>
+
           <!-- 内置中转引导卡：仅当本地还未同步过该 provider 的内置中转 Key 时显示 -->
           <div
             v-if="currentRelayTarget && !currentRelayKey"

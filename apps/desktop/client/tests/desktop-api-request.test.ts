@@ -235,6 +235,25 @@ for (const method of ["git.status", "git.diff", "git.diffFiles"] as const) for (
   });
 }
 
+test("桌面取消上传对未知会话幂等，仍拒绝取消其他工作区的进行中上传", async t => {
+  const f = fixture(t);
+  const created = await f.call({ method: "workspaces.upsert", body: { title: "上传", path: f.root } });
+  const workspaceId = (created.body as any).workspace.id as WorkspaceId;
+  const missing = await f.call({ method: "fs.uploadCancel", body: { workspaceId, uploadId: "missing-upload" } });
+  assert.equal(missing.status, 200);
+  assert.equal((missing.body as any).cancelled, true);
+  const otherRoot = path.join(f.directory, "other"); fs.mkdirSync(otherRoot);
+  const other = await f.call({ method: "workspaces.upsert", body: { title: "其他", path: otherRoot } });
+  const otherId = (other.body as any).workspace.id as WorkspaceId;
+  const begin = await f.call({ method: "fs.uploadBegin", body: { workspaceId, targetDir: null, fileName: "upload.txt", sizeBytes: 0, mimeType: "text/plain", overwrite: false } });
+  const uploadId = (begin.body as any).uploadId as string;
+  const forbidden = await f.call({ method: "fs.uploadCancel", body: { workspaceId: otherId, uploadId } });
+  assert.equal(forbidden.status, 403);
+  const cancelled = await f.call({ method: "fs.uploadCancel", body: { workspaceId, uploadId } });
+  assert.equal(cancelled.status, 200);
+  assert.equal((cancelled.body as any).cancelled, true);
+});
+
 /** 真实本地 SQLite 与目录隔离，测试不得依赖 Server 或现有用户数据。 */
 function fixture(t: test.TestContext) {
   const directory = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "codeflow-desktop-api-")));

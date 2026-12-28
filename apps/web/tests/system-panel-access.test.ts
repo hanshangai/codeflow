@@ -26,7 +26,7 @@ const adminLayoutSource = readFileSync(
 
 const SCOPES: SystemScope[] = ["super_admin", "enterprise_admin", "enterprise_member", "personal_user"];
 
-test("system menu removes statistics group and places relay usage after engine keys", () => {
+test("system menu removes statistics group and places relay price before relay usage after engine keys", () => {
   setActivePinia(createPinia());
 
   for (const scope of SCOPES) {
@@ -37,26 +37,29 @@ test("system menu removes statistics group and places relay usage after engine k
       relayManagementEnabled: scope === "super_admin",
     });
     const engineIndex = panels.findIndex((panel) => panel.key === "engine-keys");
+    const relayPriceIndex = panels.findIndex((panel) => panel.key === "relay-price-config");
     const relayUsageIndex = panels.findIndex((panel) => panel.key === "relay-self-usage");
 
     assert.ok(engineIndex >= 0, `${scope} 应展示模型配置`);
-    assert.equal(relayUsageIndex, engineIndex + 1, `${scope} 的 Token统计应紧跟模型配置`);
+    assert.equal(relayPriceIndex, engineIndex + 1, `${scope} 的模型价格应紧跟模型配置`);
+    assert.equal(relayUsageIndex, relayPriceIndex + 1, `${scope} 的 Token统计应位于模型价格之后`);
     assert.equal(panels[relayUsageIndex]?.group, "settings");
   }
 });
 
-test("workspace management is a settings menu immediately after basic settings", () => {
+test("workspace management is the first settings menu and other settings is last", () => {
   setActivePinia(createPinia());
 
   for (const scope of SCOPES) {
     const panels = resolveAvailableSystemPanels(scope);
-    const settingsIndex = panels.findIndex((panel) => panel.key === "settings");
+    const settingsPanels = panels.filter((panel) => panel.group === "settings");
     const workspacesIndex = panels.findIndex((panel) => panel.key === "workspaces");
 
-    assert.ok(settingsIndex >= 0, `${scope} 应展示基础设置`);
-    assert.equal(workspacesIndex, settingsIndex + 1, `${scope} 的工作区管理应紧跟基础设置`);
+    assert.equal(settingsPanels[0]?.key, "workspaces", `${scope} 的工作区管理应位于基础设置分组首位`);
     assert.equal(panels[workspacesIndex]?.label, "工作区");
     assert.equal(panels[workspacesIndex]?.group, "settings");
+    assert.equal(settingsPanels.at(-1)?.key, "settings", `${scope} 的其他设置应位于基础设置分组最后`);
+    assert.equal(settingsPanels.at(-1)?.label, "其他设置");
   }
 });
 
@@ -153,8 +156,8 @@ test("relay usage stays visible in every scope", () => {
 test("personal scope exposes ten allowed panels while the sidebar keeps metrics in the topbar entry", () => {
   setActivePinia(createPinia());
 
-  const expected = ["settings", "workspaces", "engine-keys", "relay-self-usage", "relay-price-config",
-    "message-notifications", "scheduled-tasks", "completion-hook", "orchestration-metrics", "payment-orders"];
+  const expected = ["workspaces", "engine-keys", "relay-price-config", "relay-self-usage",
+    "message-notifications", "scheduled-tasks", "completion-hook", "orchestration-metrics", "settings", "payment-orders"];
   assert.deepEqual(resolveAllowedSystemPanels("personal_user"), expected);
 
   const menu = resolveAvailableSystemPanels("personal_user").map((panel) => panel.key);

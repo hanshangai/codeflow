@@ -242,6 +242,16 @@ function formatRelayDateTime(value: string | number | null | undefined): string 
   return new Date(timestamp).toLocaleString("zh-CN");
 }
 
+/** 拆分日期与时间，供窄列分两行展示。 */
+function formatRelayDate(value: string | number | null | undefined): string {
+  return formatRelayDateTime(value).split(" ")[0] ?? "-";
+}
+
+/** 提取时间部分，保持与完整日期时间相同的本地格式。 */
+function formatRelayTime(value: string | number | null | undefined): string {
+  return formatRelayDateTime(value).split(" ").slice(1).join(" ");
+}
+
 /** 计算单条请求未命中缓存的输入，缓存写入计入未命中输入。 */
 function uncachedInputTokensOf(record: RelayUsageLogItem): number {
   return Number(record.input_tokens ?? 0) + Number(record.cache_creation_tokens ?? 0);
@@ -322,12 +332,12 @@ function modelDisplayText(record: RelayUsageLogItem): string {
 function tokenUsageDisplayLines(record: RelayUsageLogItem): RelayUsageDisplayLine[] {
   const lines: RelayUsageDisplayLine[] = [
     { emphasis: true, text: `总Token ${formatTokens(totalTokensOf(record))}` },
-    { text: `输入（未命中缓存）${formatTokens(uncachedInputTokensOf(record))}` },
   ];
   const cachedTokens = cachedInputTokensOf(record);
   if (cachedTokens > 0) {
     lines.push({ text: `输入（命中缓存）${formatTokens(cachedTokens)}` });
   }
+  lines.push({ text: `输入（未命中缓存）${formatTokens(uncachedInputTokensOf(record))}` });
   lines.push({ text: `输出 ${formatTokens(record.output_tokens)}` });
   return lines;
 }
@@ -336,8 +346,8 @@ function tokenUsageDisplayLines(record: RelayUsageLogItem): RelayUsageDisplayLin
 function costDetailDisplayLines(record: RelayUsageLogItem): RelayUsageDisplayLine[] {
   return [
     { emphasis: true, text: `总费用 ${formatRelayCostDetailFromUsd(record.actual_cost)}` },
-    { text: `输入（未命中缓存）${formatRelayCostDetailFromUsd(uncachedInputCostOf(record))}` },
     { text: `输入（命中缓存）${formatRelayCostDetailFromUsd(cachedInputCostOf(record))}` },
+    { text: `输入（未命中缓存）${formatRelayCostDetailFromUsd(uncachedInputCostOf(record))}` },
     { text: `输出 ${formatRelayCostDetailFromUsd(outputCostOf(record))}` },
   ];
 }
@@ -345,8 +355,8 @@ function costDetailDisplayLines(record: RelayUsageLogItem): RelayUsageDisplayLin
 /** 生成实时价格列展示行，和表格中的三类价格一致。 */
 function realtimePriceDisplayLines(record: RelayUsageLogItem): RelayUsageDisplayLine[] {
   return [
-    { text: `输入（未命中缓存）${uncachedInputRealtimePriceOf(record)}` },
     { text: `输入（命中缓存）${cachedInputRealtimePriceOf(record)}` },
+    { text: `输入（未命中缓存）${uncachedInputRealtimePriceOf(record)}` },
     { text: `输出 ${outputRealtimePriceOf(record)}` },
   ];
 }
@@ -775,17 +785,19 @@ onBeforeUnmount(() => {
       </div>
       <a-table
         v-else
+        class="relay-self-usage__table"
         :data-source="logRows"
         :loading="logsLoading"
         :pagination="false"
         row-key="id"
         size="small"
-        :scroll="{ x: 'max-content' }"
+        :scroll="{ x: 'max-content', y: '100%' }"
       >
-        <a-table-column title="时间" :width="150" fixed="left">
+        <a-table-column title="时间" :width="110" fixed="left">
           <template #default="{ record }">
             <div class="relay-self-usage__cell">
-              <strong>{{ formatRelayDateTime(record.created_at) }}</strong>
+              <strong>{{ formatRelayDate(record.created_at) }}</strong>
+              <small>{{ formatRelayTime(record.created_at) }}</small>
             </div>
           </template>
         </a-table-column>
@@ -819,7 +831,7 @@ onBeforeUnmount(() => {
         </a-table-column>
         <a-table-column title="Token 用量" :width="220">
           <template #default="{ record }">
-            <div class="relay-self-usage__cell">
+            <div class="relay-self-usage__cell relay-self-usage__cell--left">
               <template v-for="line in tokenUsageDisplayLines(record)" :key="line.text">
                 <strong v-if="line.emphasis">{{ line.text }}</strong>
                 <small v-else>{{ line.text }}</small>
@@ -829,7 +841,7 @@ onBeforeUnmount(() => {
         </a-table-column>
         <a-table-column title="费用明细（人民币）" :width="220">
           <template #default="{ record }">
-            <div class="relay-self-usage__cell">
+            <div class="relay-self-usage__cell relay-self-usage__cell--left">
               <template v-for="line in costDetailDisplayLines(record)" :key="line.text">
                 <strong v-if="line.emphasis">{{ line.text }}</strong>
                 <small v-else>{{ line.text }}</small>
@@ -839,14 +851,14 @@ onBeforeUnmount(() => {
         </a-table-column>
         <a-table-column title="实时价格（元/百万Token）" :width="220">
           <template #default="{ record }">
-            <div class="relay-self-usage__cell">
+            <div class="relay-self-usage__cell relay-self-usage__cell--left">
               <small v-for="line in realtimePriceDisplayLines(record)" :key="line.text">{{ line.text }}</small>
             </div>
           </template>
         </a-table-column>
         <a-table-column title="耗时" :width="160">
           <template #default="{ record }">
-            <div class="relay-self-usage__cell">
+            <div class="relay-self-usage__cell relay-self-usage__cell--left">
               <small v-for="line in durationDisplayLines(record)" :key="line.text">{{ line.text }}</small>
             </div>
           </template>
@@ -875,7 +887,9 @@ onBeforeUnmount(() => {
         </div>
       </a-tab-pane>
       <a-tab-pane key="summary" tab="汇总统计">
-        <AccountRelayUsageSummaryTab v-if="summaryTabVisited && overviewScope" ref="summaryTabRef" :key="overviewScope" :mobile="props.mobile" />
+        <div class="relay-self-usage__summary-pane">
+          <AccountRelayUsageSummaryTab v-if="summaryTabVisited && overviewScope" ref="summaryTabRef" :key="overviewScope" :mobile="props.mobile" />
+        </div>
       </a-tab-pane>
     </a-tabs>
   </div>
@@ -889,7 +903,14 @@ onBeforeUnmount(() => {
   min-width: 0;
 }
 
+.relay-self-usage:not(.relay-self-usage--mobile) {
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
 .relay-self-usage__toolbar {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -930,6 +951,7 @@ onBeforeUnmount(() => {
 }
 
 .relay-self-usage__summary {
+  flex: 0 0 auto;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 28px;
@@ -992,8 +1014,47 @@ onBeforeUnmount(() => {
   min-width: 0;
 }
 
+.relay-self-usage:not(.relay-self-usage--mobile) .relay-self-usage__tabs {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-height: 0;
+}
+
 .relay-self-usage__tabs :deep(.ant-tabs-nav) {
   margin: 0 0 12px;
+}
+
+.relay-self-usage:not(.relay-self-usage--mobile) .relay-self-usage__tabs :deep(.ant-tabs-nav) {
+  flex: 0 0 auto;
+}
+
+.relay-self-usage:not(.relay-self-usage--mobile) .relay-self-usage__tabs :deep(.ant-tabs-content-holder) {
+  display: flex;
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+.relay-self-usage:not(.relay-self-usage--mobile) .relay-self-usage__tabs :deep(.ant-tabs-content) {
+  display: flex;
+  flex: 1 1 0;
+  width: 100%;
+  min-height: 0;
+}
+
+.relay-self-usage:not(.relay-self-usage--mobile) .relay-self-usage__tabs :deep(.ant-tabs-tabpane) {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.relay-self-usage:not(.relay-self-usage--mobile) .relay-self-usage__summary-pane {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
 }
 
 .relay-self-usage__tabs :deep(.ant-tabs-tab) {
@@ -1017,7 +1078,14 @@ onBeforeUnmount(() => {
   min-width: 0;
 }
 
+.relay-self-usage:not(.relay-self-usage--mobile) .relay-self-usage__logs {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
 .relay-self-usage__filters {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -1098,6 +1166,10 @@ onBeforeUnmount(() => {
   min-width: 0;
 }
 
+.relay-self-usage__cell--left {
+  text-align: left;
+}
+
 .relay-self-usage__cell strong,
 .relay-self-usage__cell small,
 .relay-self-usage__endpoint,
@@ -1121,7 +1193,46 @@ onBeforeUnmount(() => {
   font-family: var(--app-mono-font, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
 }
 
+.relay-self-usage__table {
+  flex: 1 1 0;
+  width: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.relay-self-usage__table :deep(.ant-spin-nested-loading),
+.relay-self-usage__table :deep(.ant-spin-container),
+.relay-self-usage__table :deep(.ant-table),
+.relay-self-usage__table :deep(.ant-table-container) {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  max-width: 100%;
+}
+
+.relay-self-usage__table :deep(.ant-table-content) {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  max-width: 100%;
+  overflow: auto;
+}
+
+.relay-self-usage__table :deep(.ant-table-header) {
+  flex: 0 0 auto;
+}
+
+.relay-self-usage__table :deep(.ant-table-body) {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto !important;
+}
+
 .relay-self-usage__pagination {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   justify-content: space-between;

@@ -46,9 +46,9 @@ const responses: Record<KnowledgeAssetAction, Shape> = {
   snapshot, node: detail, revision: document, reviews: array(reviewReport),
   search: object({ backend: "string", vectorBackend: "string", items: array(object({ nodeId: "string", title: "string", excerpt: "string", path: nullable("string"), keywordScore: "number", vectorScore: "number", score: "number", matchMode: "string", contentHash: "string", readAt: "number", chunkId: "string", heading: "string", startLine: "number", endLine: "number" }, ["contentHash", "readAt", "chunkId", "heading", "startLine", "endLine"])), issues: array(object({ nodeId: "string", code: "string", message: "string" })) }),
   runs: array(run), run, "run.preview": preview,
-  imports: object({ files: array(object({ path: "string", title: "string", contentHash: "string" })), directories: array("string"), nextOffset: nullable("number") }),
+  imports: object({ files: array(object({ path: "string", title: "string", contentHash: nullable("string"), kind: "string", sizeBytes: "number" }, ["kind", "sizeBytes"])), directories: array("string"), nextOffset: nullable("number") }),
   source: oneOf(sourceFile, sourceDirectory),
-  "tree.save": snapshot, "document.save": revision, "revision.adopt": detail, "revision.adopt.batch": snapshot, "revision.dismiss": run, import: snapshot,
+  "tree.save": snapshot, "document.save": revision, "document.delete": snapshot, "revision.adopt": detail, "revision.adopt.batch": snapshot, "revision.dismiss": run, import: snapshot, "import.document": snapshot,
   generate: run, "run.apply": run, "run.cancelAdoption": run, "run.start": run, "run.stop": run,
   "conversation.list": array(conversation), "conversation.create": conversation, "conversation.connect": conversation, "conversation.end": conversation,
 };
@@ -91,8 +91,8 @@ const fields: Record<KnowledgeAssetAction, string[]> = {
   "change.recheck": ["changeId", "fingerprint", "ownerThreadId"],
   snapshot: ["includeStates"], node: ["nodeId", "runId"], revision: ["nodeId", "revisionId", "runId"], reviews: ["nodeId", "runId"], search: ["query", "nodeId", "includeDrafts"], runs: ["nodeId"], run: ["runId"], "run.preview": ["runId"],
   imports: ["directory", "offset"], source: ["path", "startLine", "count"],
-  "tree.save": ["tree", "expectedHash"], "document.save": ["nodeId", "content", "sources", "expectedHash", "summary"],
-  "revision.adopt": ["nodeId", "revisionId", "expectedHash"], "revision.adopt.batch": ["nodeIds"], "revision.dismiss": ["runId", "nodeId", "revisionId", "planHash"], import: ["path", "contentHash", "parentId", "treeHash", "category", "appliesTo"],
+  "tree.save": ["tree", "expectedHash"], "document.save": ["nodeId", "content", "sources", "expectedHash", "summary"], "document.delete": ["nodeId", "expectedHash"],
+  "revision.adopt": ["nodeId", "revisionId", "expectedHash"], "revision.adopt.batch": ["nodeIds"], "revision.dismiss": ["runId", "nodeId", "revisionId", "planHash"], import: ["path", "contentHash", "parentId", "treeHash", "category", "appliesTo", "folderPath"], "import.document": ["path", "parentId", "treeHash", "category", "appliesTo", "folderPath"],
   generate: ["requestId", "mode", "ownerThreadId", "selectedNodeIds", "includeDescendants", "strategy", "prompt", "treeHash", "engine", "model", "effort", "concurrency", "reviewConfig", "repairReports"],
   "run.apply": ["runId", "requestId", "treeHash", "planHash", "selections"], "run.cancelAdoption": ["runId", "requestId"], "run.start": ["runId", "retryFailed", "nodeIds", "prompt", "model", "effort", "concurrency", "reviewConfig"], "run.stop": ["runId"],
   "conversation.list": [], "conversation.create": ["nodeId", "engine", "title", "model", "effort"], "conversation.connect": ["threadId"], "conversation.end": ["threadId"],
@@ -120,9 +120,13 @@ export function parseKnowledgeAssetRequest(action: KnowledgeAssetAction, value: 
   if (action === "revision.adopt.batch") {
     if (!Array.isArray(body.nodeIds) || body.nodeIds.length < 1 || body.nodeIds.length > 500 || body.nodeIds.some(id => typeof id !== "string" || !id.trim() || id.length > 200)) return null;
   }
-  if (action === "import") {
+  if (action === "document.delete" && (typeof body.nodeId !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,99}$/.test(body.nodeId)
+    || typeof body.expectedHash !== "string" || !/^[a-f0-9]{64}$/.test(body.expectedHash))) return null;
+  if (action === "import" || action === "import.document") {
     if (body.category !== undefined && !["specifications", "architecture", "product"].includes(body.category as string)) return null;
     if (body.appliesTo !== undefined && (!Array.isArray(body.appliesTo) || body.appliesTo.length > 100 || body.appliesTo.some(path => typeof path !== "string" || !path || path.length > 1000))) return null;
+    if (body.folderPath !== undefined && (typeof body.folderPath !== "string" || !body.folderPath || body.folderPath.length > 1000
+      || body.folderPath.includes("\\") || body.folderPath.split("/").some(part => !part || part === "." || part === ".." || /[\x00-\x1f]/.test(part) || /[. ]$/.test(part)))) return null;
   }
   if (action === "run.cancelAdoption" && (typeof body.runId !== "string" || !body.runId.trim() || typeof body.requestId !== "string" || !body.requestId.trim() || body.requestId.length > 200)) return null;
   if (action === "revision.dismiss") {

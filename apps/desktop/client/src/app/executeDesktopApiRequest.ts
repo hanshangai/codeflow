@@ -79,6 +79,11 @@ const ALLOWED_FIELDS = {
   "engineKeys.delete": ["workspaceId", "id", "stopRunningTurns"],
   "engineKeys.activate": ["workspaceId", "id", "stopRunningTurns"],
   "engineKeys.deactivate": ["workspaceId", "id", "stopRunningTurns"],
+  "codexSubscription.status": ["workspaceId"],
+  "codexSubscription.login.start": ["workspaceId"],
+  "codexSubscription.login.cancel": ["workspaceId"],
+  "codexSubscription.logout": ["workspaceId", "stopRunningTurns"],
+  "codexSubscription.select": ["workspaceId", "stopRunningTurns"],
   "workspaces.list": [],
   "workspaces.upsert": ["workspaceId", "title", "path"],
   "workspaces.delete": ["workspaceId"],
@@ -673,10 +678,11 @@ function prepareRequestBody(ctx: ApiHandlerContext, request: DesktopApiRequest, 
     const workspaceId = assetIdentity(body.workspaceId, "workspaceId") as WorkspaceId;
     if (!isLocalWorkspaceId(ctx, workspaceId)) throw new DesktopRequestError(400, "仅支持本机工作区的精确 ID");
     requireHostedWorkspace(ctx, workspaceId);
-    // 上传 ID 不能借当前工作区身份写入另一个已创建的传输。
+    // 上传 ID 不能借当前工作区身份写入另一个已创建的传输；已完成/未知上传的取消保持幂等，允许清理流程安全收口。
     if (["fs.uploadChunk", "fs.uploadComplete", "fs.uploadCancel"].includes(request.method)) {
       const uploadId = assetIdentity(body.uploadId, "uploadId"), uploadPath = getUploadWorkspacePath(uploadId);
-      if (!uploadPath || path.resolve(uploadPath) !== path.resolve(ctx.workspaces.get(workspaceId)!)) throw new DesktopRequestError(403, "上传不属于当前本机工作区");
+      const mismatch = uploadPath && path.resolve(uploadPath) !== path.resolve(ctx.workspaces.get(workspaceId)!);
+      if (mismatch || (!uploadPath && request.method !== "fs.uploadCancel")) throw new DesktopRequestError(403, "上传不属于当前本机工作区");
     }
     return { ...body, workspaceId };
   }
@@ -684,6 +690,15 @@ function prepareRequestBody(ctx: ApiHandlerContext, request: DesktopApiRequest, 
     const workspaceId = assetIdentity(body.workspaceId, "workspaceId") as WorkspaceId;
     if (!isLocalWorkspaceId(ctx, workspaceId)) throw new DesktopRequestError(400, "仅支持本机工作区的精确 ID");
     requireHostedWorkspace(ctx, workspaceId);
+    return { ...body, workspaceId };
+  }
+  if (request.method.startsWith("codexSubscription.")) {
+    const workspaceId = assetIdentity(body.workspaceId, "workspaceId") as WorkspaceId;
+    if (!isLocalWorkspaceId(ctx, workspaceId)) throw new DesktopRequestError(400, "仅支持本机个人工作区的精确 ID");
+    requireHostedWorkspace(ctx, workspaceId);
+    if (body.stopRunningTurns != null && typeof body.stopRunningTurns !== "boolean") {
+      throw new DesktopRequestError(400, "stopRunningTurns 必须是布尔值");
+    }
     return { ...body, workspaceId };
   }
   if (request.method === "software.update.status" || request.method === "software.npm.install") return { ...body };

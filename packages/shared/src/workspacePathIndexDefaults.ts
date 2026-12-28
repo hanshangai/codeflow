@@ -46,7 +46,7 @@ export const WORKSPACE_PATH_INDEX_DEFAULT_EXCLUSION_GROUPS: readonly WorkspacePa
     label: "环境与临时目录",
     directoryNames: [
       ".venv", "venv", "__pycache__", ".vs", ".idea", ".history", ".vscode-test", "logs", "log", "tmp", "temp",
-      ".tmp", ".temp",
+      ".tmp", ".temp", ".codeflow-transfer-tmp",
     ],
   },
 ] as const;
