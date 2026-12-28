@@ -174,3 +174,17 @@ test("知识修改审批默认展示真实差异，并保留完整文档视图",
   assert.match(changeInboxSource, /goToDiff\('next'\)/u);
   assert.match(changeInboxSource, /detail\.baseContent.*detail\.content/u);
 });
+
+test("文档重新生成与重新复检移入左侧文件树菜单", () => {
+  const treeSource = readFileSync(
+    new URL("../src/features/project-knowledge/components/knowledge-asset-tree.vue", import.meta.url),
+    "utf8",
+  );
+  assert.match(treeSource, /:aria-label="`\$\{row\.node\.title\}更多操作`"/u);
+  assert.match(treeSource, /emit\('generate', row\.node\.id\)">重新生成/u);
+  assert.match(treeSource, /emit\('review', row\.node\.id, false\)">重新复检/u);
+  assert.match(treeSource, /emit\('review', row\.node\.id, true\)">复检此目录/u);
+  assert.doesNotMatch(pageSource, /:aria-label="`\$\{node\.title\}更多操作`"/u);
+  assert.match(pageSource, /@review="reviewTreeNode"/u);
+  assert.match(pageSource, /function reviewTreeNode\(id: string, includeDescendants: boolean\)/u);
+});

@@ -2131,6 +2131,8 @@ function changeBatchEngineEvent(event: Event): void {
 }
 /** 复用现有确认面板，复检范围与所选知识一致。 */
 async function openReview(ids?: string[], includeDescendants = true): Promise<void> { await openBatch(ids, includeDescendants, "review"); }
+/** 左侧文件树发起复检：目录按后代范围展开，文件仅复检自身。 */
+function reviewTreeNode(id: string, includeDescendants: boolean): void { void openReview([id], includeDescendants); }
 /** 修订绑定报告版本，活动任务或恢复中的原请求不能被新修订覆盖。 */
 async function repairReport(report: KnowledgeReviewReportView): Promise<void> {
   if (report.stale || !report.issues.length || !canWrite.value || busy.value || updatesBusy.value || threadRunning.value || executionThreadRunning.value || activeRun.value?.active || pendingBatch.value) return;
@@ -2596,7 +2598,7 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
         <a-button class="overview-link" type="text" :aria-pressed="overviewOpen" :disabled="busy || updatesBusy" @click="openOverview">规格概览</a-button>
         <a-button class="overview-link" type="text" :aria-pressed="showUpdates && !updatesScopeNodeId" :disabled="busy || updatesBusy" @click="openUpdates(null)">规格变更<span v-if="visibleWorkTree.targetCount" class="overview-link__count" :title="`${visibleWorkTree.targetCount} 项待确认更新`">{{ visibleWorkTree.targetCount }}</span></a-button>
         <a-skeleton v-if="treeLoading" active :paragraph="{ rows: 7 }" />
-        <KnowledgeAssetTree v-else :nodes="visibleTreeNodes" :states="snapshot?.states ?? []" :selected-id="selectedId" :workspace-key="treeStorageKey()" :legacy-workspace-key="conversationStorageKey()" :can-write="canWrite && !busy && !updatesBusy" :busy="busy || updatesBusy" :counts="visibleWorkTree.documentCounts" :structure-counts="visibleWorkTree.structureCounts" :generating-counts="visibleWorkTree.generatingCounts" :new-node-ids="visibleWorkTree.newIds" :empty-text="treeEmptyText" :selection-reset-key="selectionResetKey" @select="selectTreeNode" @checked-change="checkedIds = $event" @generate="startBuild([$event])" @review="openReview([$event], true)" @updates="openUpdates($event)" />
+        <KnowledgeAssetTree v-else :nodes="visibleTreeNodes" :states="snapshot?.states ?? []" :selected-id="selectedId" :workspace-key="treeStorageKey()" :legacy-workspace-key="conversationStorageKey()" :can-write="canWrite && !busy && !updatesBusy" :busy="busy || updatesBusy" :counts="visibleWorkTree.documentCounts" :structure-counts="visibleWorkTree.structureCounts" :generating-counts="visibleWorkTree.generatingCounts" :new-node-ids="visibleWorkTree.newIds" :empty-text="treeEmptyText" :selection-reset-key="selectionResetKey" @select="selectTreeNode" @checked-change="checkedIds = $event" @generate="startBuild([$event])" @review="reviewTreeNode" @updates="openUpdates($event)" />
         <footer aria-label="规格库统计"><a-button v-if="snapshotStatesError" type="text" size="small" :disabled="resultsLoading || Boolean(activeRun?.active)" :title="snapshotStatesError" @click="refreshSnapshotStates(workspaceId, scopeEpoch, snapshot?.treeHash ?? null)">状态读取失败，重试</a-button><a-spin v-else-if="snapshot && !snapshotStatesReady" size="small" /><template v-else><span><i class="legend-dot ready" />已有 {{ readyCount }}</span><span><i class="legend-dot" />待生成 {{ emptyCount }}</span><span v-if="visibleWorkTree.generatingCount"><i class="legend-dot generating" />生成中 {{ visibleWorkTree.generatingCount }}</span><span><i class="legend-dot draft" />待确认 {{ draftCount }}</span></template></footer>
       </aside>
 
@@ -2614,7 +2616,6 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
               <a-button v-if="!editing && !previewIsDraft" size="small" :disabled="!canWrite" @click="editing = true">编辑文档</a-button>
               <template v-else-if="editing"><a-button size="small" @click="editing = false; editContent = documentText">取消</a-button><a-button size="small" type="primary" :loading="busy" :disabled="!canWrite" @click="saveManual">保存到项目</a-button></template>
             </template>
-            <a-dropdown :trigger="['click']"><a-button size="small" :aria-label="`${node.title}更多操作`">更多</a-button><template #overlay><a-menu><a-menu-item :disabled="!canWrite || busy || !formalNodeIds.has(node.id)" @click="startBuild([node!.id])">重新生成</a-menu-item><a-menu-item :disabled="!canWrite || busy || !formalNodeIds.has(node.id)" @click="openReview([node!.id], false)">重新复检</a-menu-item></a-menu></template></a-dropdown>
           </div>
         </div>
         <div id="knowledge-workspace-panel" class="workspace-panel" role="tabpanel" :aria-labelledby="(showUpdates ? candidateView === 'report' : viewTab === 'review') ? 'knowledge-review-tab' : showUpdates ? 'knowledge-updates-tab' : undefined">

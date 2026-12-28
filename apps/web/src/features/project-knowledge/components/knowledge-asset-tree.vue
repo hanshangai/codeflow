@@ -4,7 +4,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { CaretRightOutlined, EllipsisOutlined, FileMarkdownOutlined, FolderOpenOutlined, FolderOutlined, LoadingOutlined } from "@ant-design/icons-vue";
 import { knowledgeTreeRows } from "../knowledgeTreeModel";
 const props = defineProps<{ nodes: KnowledgeAssetNode[]; states: KnowledgeAssetNodeState[]; selectedId: string | null; workspaceKey: string; legacyWorkspaceKey?: string; canWrite: boolean; busy?: boolean; counts?: Record<string, number>; structureCounts?: Record<string, number>; generatingCounts?: Record<string, number>; newNodeIds?: string[]; emptyText?: string; selectionResetKey?: number }>();
-const emit = defineEmits<{ select: [id: string]; checkedChange: [ids: string[]]; generate: [id: string]; review: [id: string]; updates: [id: string] }>();
+const emit = defineEmits<{ select: [id: string]; checkedChange: [ids: string[]]; generate: [id: string]; review: [id: string, includeDescendants: boolean]; updates: [id: string] }>();
 const expanded = ref(new Set<string>()), checked = ref<string[]>([]);
 const viewport = ref<HTMLElement | null>(null), top = ref(0), height = ref(400);
 const rowHeight = 30;
@@ -177,7 +177,8 @@ onBeforeUnmount(() => observer?.disconnect());
           <span v-else-if="counts?.[row.node.id] === 1 && !structureCounts?.[row.node.id]" class="pending-count" title="1 篇文档待确认更新">变更</span>
           <span v-if="structureCounts?.[row.node.id]" class="pending-count" :title="`${structureCounts[row.node.id]} 项变更待确认`">变更</span>
           <span v-if="row.node.contentMode !== 'directory' && !generatingCounts?.[row.node.id]" class="state-dot" :class="{ reference: row.node.contentMode === 'reference', ready: states.get(row.node.id)?.revisionId, draft: counts?.[row.node.id] || states.get(row.node.id)?.draftCount, error: states.get(row.node.id)?.error }" :title="states.get(row.node.id)?.error?.message ?? (row.node.contentMode === 'reference' ? '实时引用原文' : counts?.[row.node.id] ? '有待确认更新' : states.get(row.node.id)?.revisionId ? '已入库启用' : '待生成')" />
-          <a-dropdown v-if="row.node.contentMode === 'directory'" :trigger="['click']"><a-button class="directory-actions" type="text" size="small" :aria-label="`${row.node.title}目录操作`" :disabled="busy" @keydown.stop><template #icon><EllipsisOutlined /></template></a-button><template #overlay><a-menu><a-menu-item v-if="counts?.[row.node.id] || structureCounts?.[row.node.id] || generatingCounts?.[row.node.id]" @click="emit('updates', row.node.id)">查看此目录更新</a-menu-item><a-menu-item :disabled="!canWrite || newNodeIds?.includes(row.node.id)" @click="emit('generate', row.node.id)">生成此目录</a-menu-item><a-menu-item :disabled="!canWrite || newNodeIds?.includes(row.node.id)" @click="emit('review', row.node.id)">复检此目录</a-menu-item></a-menu></template></a-dropdown>
+          <a-dropdown v-if="row.node.contentMode === 'directory'" :trigger="['click']"><a-button class="node-actions" type="text" size="small" :aria-label="`${row.node.title}目录操作`" :disabled="busy" @keydown.stop><template #icon><EllipsisOutlined /></template></a-button><template #overlay><a-menu><a-menu-item v-if="counts?.[row.node.id] || structureCounts?.[row.node.id] || generatingCounts?.[row.node.id]" @click="emit('updates', row.node.id)">查看此目录更新</a-menu-item><a-menu-item :disabled="!canWrite || newNodeIds?.includes(row.node.id)" @click="emit('generate', row.node.id)">生成此目录</a-menu-item><a-menu-item :disabled="!canWrite || newNodeIds?.includes(row.node.id)" @click="emit('review', row.node.id, true)">复检此目录</a-menu-item></a-menu></template></a-dropdown>
+          <a-dropdown v-else :trigger="['click']"><a-button class="node-actions" type="text" size="small" :aria-label="`${row.node.title}更多操作`" :disabled="busy" @keydown.stop><template #icon><EllipsisOutlined /></template></a-button><template #overlay><a-menu><a-menu-item :disabled="!canWrite || newNodeIds?.includes(row.node.id)" @click="emit('generate', row.node.id)">重新生成</a-menu-item><a-menu-item :disabled="!canWrite || newNodeIds?.includes(row.node.id)" @click="emit('review', row.node.id, false)">重新复检</a-menu-item></a-menu></template></a-dropdown>
         </div>
       </div>
     </div>
@@ -190,9 +191,9 @@ onBeforeUnmount(() => observer?.disconnect());
 .asset-tree-row { position: absolute; inset-inline: 8px; height: 30px; display: flex; align-items: center; gap: 4px; padding-inline-end: 8px; border-radius: 2px; }
 .asset-tree-row:hover { background: var(--app-sidebar-hover-bg); }
 .asset-tree-row.selected { background: var(--app-sidebar-active-bg); }
-.directory-actions { flex-shrink: 0; opacity: 0; }
-.asset-tree-row:hover .directory-actions, .asset-tree-row:focus-within .directory-actions { opacity: 1; }
-@media (hover: none) { .directory-actions { opacity: 1; } }
+.node-actions { flex-shrink: 0; opacity: 0; }
+.asset-tree-row:hover .node-actions, .asset-tree-row:focus-within .node-actions { opacity: 1; }
+@media (hover: none) { .node-actions { opacity: 1; } }
 .disclosure { width: 20px; height: 30px; display: inline-grid; place-items: center; flex: 0 0 auto; padding: 0; border: 0; background: transparent; color: var(--app-text); font-size: 10px; }
 button.disclosure { cursor: pointer; }
 .node-label { flex: 1; min-width: 0; height: 30px; display: flex; align-items: center; gap: 4px; text-align: left; padding: 0; border: 0; background: none; color: var(--app-text); font: inherit; font-size: 13px; cursor: pointer; }
