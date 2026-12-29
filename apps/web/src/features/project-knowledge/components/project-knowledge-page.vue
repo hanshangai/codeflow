@@ -33,7 +33,6 @@ import KnowledgeUpdates from "./knowledge-updates.vue";
 import KnowledgeOverview from "./knowledge-overview.vue";
 import KnowledgeChangeInbox from "./knowledge-change-inbox.vue";
 import { knowledgeCategoryDisplayTitle, knowledgeDisplayTitle, knowledgeNodeHasBody, knowledgeSelectedNodes } from "../knowledgeTreeModel";
-import { knowledgeOverview } from "../knowledgeOverviewModel";
 import { knowledgeDocumentSession, knowledgeLibraryTree, type KnowledgeDocumentContext } from "../knowledgeWorkTreeModel";
 import { knowledgeDocumentReviewActivity, knowledgeItemNeedsReview, knowledgeItemNeedsRunWork, knowledgeReviewLabel } from "../knowledgeReviewModel";
 import { clearKnowledgePageCache, readKnowledgeNode, readKnowledgeSnapshot, rememberKnowledgeNode, rememberKnowledgeSnapshot } from "../knowledgePageCache";
@@ -359,10 +358,6 @@ const snapshotStatesReady = computed(() => {
 });
 const visibleWorkTree = computed(() => knowledgeLibraryTree(snapshot.value?.tree.nodes ?? [], snapshot.value?.states ?? [], taskList.value, pendingChangeNodes.value, snapshot.value?.latestRevisionIds, { pendingReady: snapshotStatesReady.value }));
 const visibleTreeNodes = computed(() => visibleWorkTree.value.nodes);
-/** 尚无已生效规格且无待处理事项时由概览引导承担主操作，顶部不重复展示更新按钮。 */
-const overviewSummary = computed(() => knowledgeOverview(snapshot.value, taskList.value, pendingChangeNodes.value));
-const overviewOnboarding = computed(() => overviewOpen.value && !loading.value && snapshotStatesReady.value && !checkedIds.value.length
-  && !overviewSummary.value.specificationCount && !overviewSummary.value.pendingCount && !overviewSummary.value.generatingCount && !overviewSummary.value.issues.length);
 /** 本次完成更新的待确认数量，供结果提示条展示。 */
 const completedResultCount = computed(() => completedResultRun.value ? visibleWorkTree.value.updates.filter(update => update.runId === completedResultRun.value!.id).length : 0);
 const nodeMap = computed(() => new Map(visibleTreeNodes.value.map(item => [item.id, item])));
@@ -598,7 +593,7 @@ const previewReviewStatus = computed(() => {
 const statusLabel = computed(() => {
   const current = node.value;
   if (!current) return "";
-  if (current.contentMode === "directory") return "目录";
+  if (current.contentMode === "directory") return "";
   if (current.contentMode === "reference") return "实时引用";
   const state = statesById.value.get(current.id);
   if (detail.value?.drafts.length || !detail.value && state?.draftCount) return "有待采用版本";
@@ -3031,7 +3026,7 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
       <div class="header-actions">
         <a-tag v-if="snapshot && !canWrite">只读</a-tag>
         <a-tag v-if="checkedIds.length" closable class="selection-tag" @close="clearCheckedIds">已选 {{ checkedIds.length }} 项</a-tag>
-        <a-button v-if="!overviewOnboarding" :title="`${checkedIds.length ? `所选 ${checkedIds.length} 项及其后代` : '整个项目'}：整理精简规格并自动检查，完成后由你确认应用。`" type="primary" :size="narrowScreen ? 'small' : 'middle'" :loading="buildStarting" :disabled="quickGenerateDisabled" @click="openQuickGenerate">{{ checkedIds.length ? `更新所选（${checkedIds.length}）` : '更新项目规格' }}</a-button>
+        <a-button v-if="checkedIds.length" :title="`所选 ${checkedIds.length} 项及其后代：整理精简规格并自动检查，完成后由你确认应用。`" type="primary" :size="narrowScreen ? 'small' : 'middle'" :loading="buildStarting" :disabled="quickGenerateDisabled" @click="openQuickGenerate">{{ checkedIds.length ? `更新所选（${checkedIds.length}）` : '更新项目规格' }}</a-button>
         <a-dropdown :trigger="['click']"><a-button :size="narrowScreen ? 'small' : 'middle'" type="text" shape="circle" aria-label="规格库更多操作"><template #icon><EllipsisOutlined /></template></a-button><template #overlay><a-menu><a-menu-item @click="changeHistoryOpen = true">修改记录</a-menu-item><a-sub-menu key="advanced" title="高级维护"><a-menu-item :disabled="!canWrite || !nodeCount" @click="updateSettingsOpen = true">定时更新</a-menu-item><a-menu-item :disabled="!canWrite || busy || updatesBusy || !nodeCount" @click="openReview()">{{ checkedIds.length ? `复检所选 · ${checkedIds.length}项` : '复检全项目' }}</a-menu-item></a-sub-menu></a-menu></template></a-dropdown>
       </div>
     </header>
@@ -3103,7 +3098,7 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
             <button v-if="node && (!showUpdates || updatesScopeNodeId)" id="knowledge-document-tab-sources" type="button" role="tab" aria-controls="knowledge-document-view-panel" :aria-selected="!showUpdates && viewTab === 'sources'" :tabindex="!showUpdates && viewTab === 'sources' ? 0 : -1" :class="{ active: !showUpdates && viewTab === 'sources' }" @click="setContentView('sources')">来源依据</button>
           </div>
           <div v-if="node && (!showUpdates || updatesScopeNodeId)" class="workspace-tabs__actions">
-            <a-tag :color="statusColor">{{ statusLabel }}</a-tag>
+            <a-tag v-if="statusLabel" :color="statusColor">{{ statusLabel }}</a-tag>
             <template v-if="!showUpdates && viewTab === 'node' && (documentText || editing) && node.contentMode !== 'reference' && editing">
               <a-button size="small" @click="editing = false; editContent = documentText">取消</a-button>
               <a-button size="small" type="primary" :loading="busy" :disabled="!canWrite" @click="saveManual">保存到项目</a-button>
@@ -3147,7 +3142,7 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
               <span class="revision-review-status">{{ previewReviewStatus }}</span>
               <a-button v-if="previewIsDraft" size="small" :disabled="!canWrite || busy || revisionLoading || reportsLoading" @click="adopt(previewRevisionId!)">采用此版本</a-button>
             </div>
-            <div v-if="viewTab === 'node' && node.contentMode === 'directory'" class="empty node-empty"><h3>{{ isProductNode(node) ? '还没有项目知识库资料' : isSpecificationNode(node) ? '此目录暂无规格' : '此目录暂无内容' }}</h3><p>{{ isLegacyArchitecture(node) ? '架构说明已并入项目知识库，仅支持阅读、检索和手工编辑。' : isProductNode(node) ? '导入本地文档或选择项目内已有文件，保留原文并支持检索引用。' : node.id === RULES_ROOT_ID ? '使用右上角「更新项目规格」整理本目录的规格。' : isSpecificationNode(node) ? '从项目代码和资料中整理此目录的规格。' : '从项目代码和文档中整理此目录的规格与知识。' }}</p><a-button v-if="isProductNode(node)" type="primary" :disabled="!canWrite || busy || !snapshotStatesReady" @click="openImportForNode(node)">导入文档</a-button><a-button v-else-if="!isLegacyArchitecture(node) && node.id !== RULES_ROOT_ID" :type="isSpecificationNode(node) ? 'primary' : undefined" :disabled="!canWrite || busy || !snapshotStatesReady" @click="startBuild([node.id])">{{ isSpecificationNode(node) ? '生成此目录规格' : '生成此目录知识' }}</a-button></div>
+            <div v-if="viewTab === 'node' && node.contentMode === 'directory'" class="empty node-empty"><h3>{{ isProductNode(node) ? '还没有项目知识库资料' : isSpecificationNode(node) ? '此目录暂无规格' : '此目录暂无内容' }}</h3><p>{{ isLegacyArchitecture(node) ? '架构说明已并入项目知识库，仅支持阅读、检索和手工编辑。' : isProductNode(node) ? '导入本地文档或选择项目内已有文件，保留原文并支持检索引用。' : node.id === RULES_ROOT_ID ? '从项目代码和资料中整理本目录的规格。' : isSpecificationNode(node) ? '从项目代码和资料中整理此目录的规格。' : '从项目代码和文档中整理此目录的规格与知识。' }}</p><a-button v-if="isProductNode(node)" type="primary" :disabled="!canWrite || busy || !snapshotStatesReady" @click="openImportForNode(node)">导入文档</a-button><a-button v-else-if="node.id === RULES_ROOT_ID" type="primary" :loading="buildStarting" :disabled="quickGenerateDisabled" @click="openQuickGenerate">{{ checkedIds.length ? `更新所选（${checkedIds.length}）` : '更新项目规格' }}</a-button><a-button v-else-if="!isLegacyArchitecture(node)" :type="isSpecificationNode(node) ? 'primary' : undefined" :disabled="!canWrite || busy || !snapshotStatesReady" @click="startBuild([node.id])">{{ isSpecificationNode(node) ? '生成此目录规格' : '生成此目录知识' }}</a-button></div>
             <div v-else-if="viewTab === 'node' && (documentText || detail?.reference || editing)" class="document" :class="{ 'document-editing': editing }">
               <div v-if="node.contentMode === 'reference'" class="reference-status"><strong>实时引用 · {{ detail?.reference?.state === 'changed' ? '原文已变化' : '原文未变化' }}</strong><a-button type="link" size="small" @click="openWorkspaceFile(node.reference!.path)">打开原文</a-button><code>{{ node.reference?.path }}</code><span>读取时间：{{ referenceReadAt }}</span><a-button size="small" :loading="nodeLoading" @click="readNode(node.id)">重新读取原文</a-button></div>
               <div v-if="searchLocation && !editing" ref="searchLocationElement">
@@ -3508,6 +3503,7 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
 .empty h2, .empty h3 { margin: 0; color: var(--app-text); font-size: 20px; font-weight: 600; }
 .empty h3 { font-size: 17px; }
 .empty p { margin: 0 0 8px; max-width: 390px; font-size: 13px; line-height: 1.8; }
+.empty.node-empty p { max-width: none; white-space: nowrap; }
 .empty-steps { display: flex; flex-wrap: wrap; justify-content: center; gap: 16px; margin-top: 24px; font-size: 11px; }
 .quick-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
 .source { border-bottom: 1px solid var(--app-divider); padding: 14px 0; overflow-wrap: anywhere; }

@@ -76,7 +76,8 @@ test("阅读文档时不展示批次续跑提示，继续复检由当前文档�
   assert.doesNotMatch(pageSource, /summaryUnfinished && !readingAdoptedDocument/u);
 });
 
-test("生成入口集中顶部，待确认更新导航位于左侧并复用已有多选范围", () => {
+test("空状态与已选范围提供更新入口，待确认更新导航位于左侧并复用已有多选范围", () => {
+  assert.match(pageSource, /<a-button v-if="checkedIds\.length"[^>]*@click="openQuickGenerate">/u);
   assert.match(pageSource, /@click="openQuickGenerate">\{\{ checkedIds\.length \? `更新所选（\$\{checkedIds\.length\}）` : '更新项目规格' \}\}/u);
   assert.match(pageSource, /quickScopeLabel/u);
   assert.match(pageSource, /@click="openUpdates\(null\)">待确认更新/u);
@@ -185,9 +186,11 @@ test("文档重新生成与重新复检移入左侧文件树菜单", () => {
     "utf8",
   );
   assert.match(treeSource, /:aria-label="`\$\{displayTitle\(row\.node\)\}文件操作`"/u);
-  assert.match(treeSource, /emit\('generate', row\.node\.id\)">重新生成/u);
-  assert.match(treeSource, /emit\('review', row\.node\.id, false\)">重新复检/u);
-  assert.match(treeSource, /emit\('review', row\.node\.id, true\)">复检此目录/u);
+  assert.match(treeSource, /emit\('edit', row\.node\.id\)"><template #icon><EditOutlined \/><\/template>编辑<\/a-menu-item>/u);
+  assert.match(treeSource, /emit\('generate', row\.node\.id\)"><template #icon><ThunderboltOutlined \/><\/template>重新生成/u);
+  assert.match(treeSource, /emit\('review', row\.node\.id, false\)"><template #icon><SafetyCertificateOutlined \/><\/template>重新复检/u);
+  assert.match(treeSource, /emit\('review', row\.node\.id, true\)"><template #icon><SafetyCertificateOutlined \/><\/template>复检此目录/u);
+  assert.doesNotMatch(treeSource, /编辑文档<\/a-menu-item>/u);
   assert.doesNotMatch(pageSource, /:aria-label="`\$\{node\.title\}更多操作`"/u);
   assert.match(pageSource, /@review="reviewTreeNode"/u);
   assert.match(pageSource, /function reviewTreeNode\(id: string, includeDescendants: boolean\)/u);
