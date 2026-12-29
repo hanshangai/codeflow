@@ -1546,7 +1546,7 @@ const composerPlaceholder = computed(() => {
   if (props.workflowToggleVisible && recommendationEnabled.value && !superAgentActiveView.value) {
     return "先在主会话澄清需求，完成后可在回复下方确认启动";
   }
-  const actionHint = engine.value === "claude" ? "/ 命令或技能" : "/ 命令, $ 技能";
+  const actionHint = engine.value === "claude" ? "/ 命令或技能" : engine.value === "antigravity" ? "/ 命令" : "/ 命令, $ 技能";
   if (isMobile) return `${actionHint}, @ 文件`;
   return `${actionHint}, @ 文件, Enter发送, Shift / Ctrl / Alt + Enter换行`;
 });
@@ -2427,14 +2427,17 @@ const localModelSetupActive = computed(() => needsLocalModelSetup({
   keyStoreError: workspaceKeyScope.value.lastError,
   engineStatusLoading: Boolean(engines.byWorkspaceId[String(props.workspaceId)]?.loading),
   hasKeysByEngine: {
+    antigravity: workspaceKeyScope.value.keys.some((key) => key.engine === "antigravity"),
     claude: workspaceKeyScope.value.keys.some((key) => key.engine === "claude"),
     codex: workspaceKeyScope.value.keys.some((key) => key.engine === "codex"),
   },
   activeProviderIdsByEngine: {
+    antigravity: activeProviderIdsForSetup("antigravity"),
     claude: activeProviderIdsForSetup("claude"),
     codex: activeProviderIdsForSetup("codex"),
   },
   statuses: {
+    antigravity: engines.byTypeForWorkspace(props.workspaceId).get("antigravity"),
     claude: engines.byTypeForWorkspace(props.workspaceId).get("claude"),
     codex: engines.byTypeForWorkspace(props.workspaceId).get("codex"),
   },
@@ -3837,7 +3840,7 @@ async function handleCompactContext(): Promise<void> {
       workspaceId: props.workspaceId,
       threadId: props.threadId,
       text: "/compact",
-      ...(inputActionsEnabled.value ? { inputKind: "provider-slash" as const } : {}),
+      ...(inputActionsEnabled.value && engine.value === "claude" ? { inputKind: "provider-slash" as const } : {}),
       workMode: workMode.value,
       planMode: planMode.value,
       accessMode: accessMode.value,
@@ -3849,7 +3852,7 @@ async function handleCompactContext(): Promise<void> {
       autoCompactPct: resolveAutoCompactPctForSend(),
       serviceTier: resolveCodexServiceTierForSend(),
     });
-    message.success("已发送 /compact，请等待 Claude 完成压缩");
+    message.success(`已发送 /compact，请等待 ${engine.value === "antigravity" ? "Antigravity" : "Claude"} 完成压缩`);
   } catch (e) {
     if (handleWorkspaceClientOffline(e, { scope: "composer.compact", workspaceId: props.workspaceId, threadId: props.threadId })) return;
     message.error(e instanceof Error ? e.message : String(e));

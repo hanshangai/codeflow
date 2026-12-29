@@ -1355,7 +1355,7 @@ export type EngineKeyEntry = {
   keyId?: string | null;
   runtimeAvailable?: boolean;
   label: string;
-  engine: "claude" | "codex";
+  engine: EngineType;
   providerId: EngineModelProviderId;
   apiKey: string;
   baseUrl: string | null;
@@ -1405,10 +1405,33 @@ export type SelectCodexSubscriptionRequestBody = {
 export type LogoutCodexSubscriptionRequestBody = {
   stopRunningTurns?: boolean;
 };
+
+/** Antigravity CLI 的 Google 账号登录流程状态（仅本机工作区）。 */
+export type AntigravityLoginFlowStatus = "starting" | "pending" | "success" | "failed" | "cancelled";
+export type AntigravityLoginFlow = {
+  status: AntigravityLoginFlowStatus;
+  verificationUrl: string | null;
+  message: string | null;
+  startedAt: number;
+  finishedAt?: number | null;
+};
+export type AntigravityAuthStatus = {
+  installed: boolean;
+  signedIn: boolean;
+  authSource: "local_oauth" | "local_api_key" | "none";
+  authIssue: string | null;
+  login: AntigravityLoginFlow | null;
+};
+export type GetAntigravityAuthStatusResponseBody = {
+  auth: AntigravityAuthStatus;
+};
+export type LogoutAntigravityAuthRequestBody = {
+  stopRunningTurns?: boolean;
+};
 export type UpsertEngineKeyRequestBody = {
   id?: string;
   label: string;
-  engine: "claude" | "codex";
+  engine: EngineType;
   providerId?: EngineModelProviderId | null;
   apiKey: string;
   baseUrl?: string | null;
@@ -1418,7 +1441,7 @@ export type UpsertEngineKeyRequestBody = {
 export type DeleteEngineKeyRequestBody = { id: string };
 /** 使用尚未保存的 Key 配置做一次最小模型请求，验证凭据与 Base URL。 */
 export type TestEngineKeyRequestBody = {
-  engine: "claude" | "codex";
+  engine: EngineType;
   providerId?: EngineModelProviderId | null;
   apiKey: string;
   baseUrl?: string | null;

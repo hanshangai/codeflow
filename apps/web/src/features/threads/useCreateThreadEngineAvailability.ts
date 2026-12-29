@@ -23,7 +23,7 @@ export function useCreateThreadEngineAvailability(workspaceId: MaybeRef<string>)
   const isSharedWorkspace = computed(() => isSharedWorkspaceSelectionId(normalizedWorkspaceId.value));
   const disabledEngines = computed<Partial<Record<EngineType, string>>>(() => {
     const result: Partial<Record<EngineType, string>> = {};
-    for (const engine of ["claude", "codex"] as EngineType[]) {
+    for (const engine of ["claude", "codex", "antigravity"] as EngineType[]) {
       const status = engines.byTypeForWorkspace(normalizedWorkspaceId.value).get(engine) ?? null;
       const issue = engineStatusError.value
         ?? resolveEngineUnavailableIssue(engine, status, {

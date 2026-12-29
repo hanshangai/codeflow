@@ -2846,6 +2846,7 @@ function migrateRoleExecutionConfigV29(raw: unknown) {
   return normalizeRoleExecutionConfig({
     preferredEngine,
     engineProfiles: {
+      antigravity: { enabled: false, mode: "auto", customConfig: null },
       claude: {
         enabled: true,
         mode: preferredEngine === "claude" ? "custom" : "auto",

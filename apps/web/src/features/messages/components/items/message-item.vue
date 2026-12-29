@@ -56,7 +56,7 @@ const { ctx } = useApiContext();
 
   const engineLabel = computed(() => {
     const eng = props.engine ?? "codex";
-    return eng === "claude" ? "CC" : "CX";
+    return eng === "claude" ? "CC" : eng === "antigravity" ? "AG" : "CX";
   });
 
   const copying = ref(false);
@@ -291,7 +291,8 @@ function formatMessageTime(ts: number | null | undefined, mode: "short" | "full"
   >
     <div v-if="!bare && item.role !== 'user'" class="msg-avatar msg-avatar--assistant" :class="`msg-avatar--${engine ?? 'codex'}`">
       <IconClaude v-if="(engine ?? 'codex') === 'claude'" :size="18" />
-      <IconCodex v-else :size="16" />
+      <IconCodex v-else-if="(engine ?? 'codex') === 'codex'" :size="16" />
+      <span v-else>AG</span>
     </div>
     <div v-if="!bare && item.role === 'user'" class="msg-avatar msg-avatar--user">
       <AccountAvatar :display-name="userDisplayName" :avatar-url="userAvatarUrl" :size="userAvatarSize" />

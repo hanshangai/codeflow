@@ -96,7 +96,9 @@ const toolBindings = computed(() =>
 const engineProfiles = computed(() => {
   const config = roleDraft.value?.executionConfig ?? null;
   if (!config) return [];
-  return (Object.entries(config.engineProfiles) as [EngineType, RoleExecutionEngineProfile][]).map(([engine, profile]) => {
+  return (Object.entries(config.engineProfiles) as [EngineType, RoleExecutionEngineProfile][])
+    .filter(([engine]) => engine === "claude" || engine === "codex")
+    .map(([engine, profile]) => {
     const resolved: ResolvedRoleExecutionConfig | null = profile.enabled
       ? resolveCatalogRoleExecutionConfigForEngine(
           config,

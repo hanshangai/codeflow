@@ -430,7 +430,7 @@ export class ThreadRepo {
     );
     const sharedAcl = normalizeThreadSharedAcl(input.sharedAcl, now);
     const groupId = normalizeThreadGroupId(input.groupId);
-    if (!id || !workspaceId || !title || (engine !== "claude" && engine !== "codex")) {
+    if (!id || !workspaceId || !title || (engine !== "claude" && engine !== "codex" && engine !== "antigravity")) {
       throw new Error("Invalid thread: id/workspaceId/engine/title required");
     }
     if (this.getDeletion(id as ThreadId)) throw new Error(`thread_deleted: ${id}`);

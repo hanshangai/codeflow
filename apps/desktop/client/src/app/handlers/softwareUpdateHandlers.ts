@@ -43,14 +43,15 @@ import {
 import type { ApiHandlerContext, ApiRequestMessage } from "../handleApiRequest.js";
 import { logger } from "../../logger.js";
 
-/** npm 包名映射 */
-const NPM_PACKAGES: Record<EngineType, string> = {
+/** npm 包名映射；仅私有运行时打包的 Claude/Codex 走 npm 安装与升级。 */
+type NpmCliEngine = "claude" | "codex";
+const NPM_PACKAGES: Record<NpmCliEngine, string> = {
   claude: "@anthropic-ai/claude-code",
   codex: "@openai/codex",
 };
 const PACKAGE_TO_ENGINE = Object.fromEntries(
-  Object.entries(NPM_PACKAGES).map(([engineType, npmPackage]) => [npmPackage, engineType as EngineType]),
-) as Record<string, EngineType>;
+  Object.entries(NPM_PACKAGES).map(([engineType, npmPackage]) => [npmPackage, engineType as NpmCliEngine]),
+) as Record<string, NpmCliEngine>;
 const INSTALL_VERIFY_TIMEOUT_MS = 10_000;
 const NPM_VIEW_TIMEOUT_MS = 30_000;
 const CLAUDE_INSTALL_TIMEOUT_MS = 20 * 60_000;
@@ -763,7 +764,7 @@ export function resolveClientUpgradeInstallUrl(input: {
   return null;
 }
 
-async function probeCli(engineType: EngineType): Promise<CliProbeResult> {
+async function probeCli(engineType: NpmCliEngine): Promise<CliProbeResult> {
   const resolved = engineType === "claude" ? resolveClaudeCli() : resolveCodexCli();
   const binPath = resolveCliDisplayPath(resolved);
   const result = await runCli({
@@ -1062,8 +1063,7 @@ export async function handleSoftwareUpdateStatus(ctx: ApiHandlerContext, req: Ap
   const network = networkResult.network;
 
   const items: SoftwareUpdateStatus[] = await Promise.all(
-    [claude, codex].map(async (engine) => {
-      const engineType = engine.engineType;
+    ([[claude, "claude"], [codex, "codex"]] as const).map(async ([engine, engineType]) => {
       const npmPackage = NPM_PACKAGES[engineType];
       const latest = await resolveLatestNpmPackageVersion(npmPackage, network);
 

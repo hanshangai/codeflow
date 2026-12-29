@@ -64,6 +64,9 @@ function allowed(input: ConversationInput, thread: PersistedThread, conversation
   return Boolean(input.sharedWorkspaceId && thread.sharedWorkspaceId === input.sharedWorkspaceId && (thread.ownerUserId === input.actor.userId || thread.sharedParticipantUserIds.includes(input.actor.userId)));
 }
 function summary(thread: PersistedThread, conversation: ConversationRecord): KnowledgeConversationSummary {
+  if (thread.engine === "antigravity") {
+    throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "项目知识会话暂不支持 Antigravity 引擎", 400);
+  }
   return { threadId: thread.id, createdByUserId: conversation.created_by_user_id, title: thread.title, nodeId: conversation.node_id, engine: thread.engine, model: thread.model, effort: thread.effort, active: conversation.active === 1, createdAt: thread.createdAt, updatedAt: thread.updatedAt };
 }
 function requireConversation(input: ConversationInput & { threadId: string }) {
@@ -202,6 +205,9 @@ export function createKnowledgeConversationTurn(input: TurnInput) {
   const execution = thread?.threadSubtype === "knowledge-assets" ? knowledgeExecutionBindings(input.store, input.threadId).next().value : null;
   const isExecution = Boolean(execution);
   if (thread?.threadSubtype !== "knowledge-conversation" && !isExecution) return null;
+  if (input.engine === "antigravity") {
+    throw new KnowledgeAssetError("KNOWLEDGE_ASSET_INPUT_INVALID", "项目知识会话暂不支持 Antigravity 引擎", 400);
+  }
   if (!input.trustedActor) throw new KnowledgeAssetError("KNOWLEDGE_ASSET_PERMISSION_DENIED", "知识会话缺少当前回合可信身份", 403);
   const ownerInput = { ...input, actor: input.trustedActor, sharedWorkspaceId: input.sharedContext?.sharedWorkspaceId };
   const owner = isExecution ? null : requireKnowledgeConversationOwner(ownerInput);

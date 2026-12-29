@@ -2,6 +2,7 @@ import type {
   AssistantCompletionSource,
   AssistantMessagePhase,
   ConversationEventInput,
+  EngineType,
   TurnId,
   WorkspaceId,
 } from "@codeflowai/shared";
@@ -250,7 +251,7 @@ function completionSourcePriority(source: AssistantCompletionSource | undefined)
 export function buildAssistantCompletedEvent(input: {
   workspaceId: WorkspaceId;
   threadId: string;
-  engine: "claude" | "codex";
+  engine: EngineType;
   itemId: string;
   engineMessageId: string;
   turnId?: TurnId;

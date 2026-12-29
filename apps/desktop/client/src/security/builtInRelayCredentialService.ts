@@ -151,7 +151,7 @@ export function createBuiltInRelayCredentialService(input: {
           if (revalidate && !activeRevalidationKey(revalidate, snapshot)) return null;
           credentialStore().set(ref, response.rawKey);
           stored = true;
-          const key = input.repo.saveBuiltIn({ ...(existing ? { id: existing.id } : {}), label: `CodeFlow 内置中转（${request.engine === 'codex' ? 'Codex' : 'Claude'}）`, engine: request.engine, providerId: request.providerId, baseUrl: response.baseUrl, serverOrigin: snapshot.serverOrigin, ownerUserId: snapshot.ownerUserId, keyId: response.keyId, secretRef: ref, preserveUpdatedAt: !!revalidate });
+          const key = input.repo.saveBuiltIn({ ...(existing ? { id: existing.id } : {}), label: `CodeFlow 内置中转（${request.engine === 'codex' ? 'Codex' : request.engine === 'antigravity' ? 'Antigravity' : 'Claude'}）`, engine: request.engine, providerId: request.providerId, baseUrl: response.baseUrl, serverOrigin: snapshot.serverOrigin, ownerUserId: snapshot.ownerUserId, keyId: response.keyId, secretRef: ref, preserveUpdatedAt: !!revalidate });
           input.assertOwner(snapshot);
           const next = revalidate ? key : input.repo.activate(key.id);
           input.assertOwner(snapshot);

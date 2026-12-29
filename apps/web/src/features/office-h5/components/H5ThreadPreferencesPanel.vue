@@ -127,7 +127,7 @@ onMounted(() => {
   <section class="h5-thread-prefs" aria-label="会话设置">
     <div class="h5-thread-prefs__summary">
       <span class="h5-thread-prefs__summary-icon"><DeploymentUnitOutlined /></span>
-      <span><small>{{ engine === 'claude' ? 'Claude' : 'Codex' }} 会话</small><strong>{{ selectedModelInfo?.displayName || (selectedModelRemoved ? `${selectedModel}（已移除）` : selectedModel) || (threadPrefsHydrated && catalogReady ? '请选择模型' : '模型目录加载中') }}</strong></span>
+      <span><small>{{ engine === 'claude' ? 'Claude' : engine === 'antigravity' ? 'Antigravity' : 'Codex' }} 会话</small><strong>{{ selectedModelInfo?.displayName || (selectedModelRemoved ? `${selectedModel}（已移除）` : selectedModel) || (threadPrefsHydrated && catalogReady ? '请选择模型' : '模型目录加载中') }}</strong></span>
       <span v-if="savingField" class="h5-thread-prefs__state">保存中</span>
       <span v-else-if="saveError" class="h5-thread-prefs__state error">同步失败</span>
       <span v-else-if="selectedModelRemoved" class="h5-thread-prefs__state error">需重新选择</span>

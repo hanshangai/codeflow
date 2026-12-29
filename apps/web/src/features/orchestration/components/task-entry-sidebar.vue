@@ -89,7 +89,8 @@ const sharedMemberNameByUserId = computed(() => {
       .filter(([userId, label]) => Boolean(userId && label)),
   );
 });
-const { disabledEngines: draftDisabledEngines, refreshEngineAvailability } = useCreateThreadEngineAvailability(computed(() => props.workspaceId));
+const { disabledEngines: baseDraftDisabledEngines, refreshEngineAvailability } = useCreateThreadEngineAvailability(computed(() => props.workspaceId));
+const draftDisabledEngines = computed(() => ({ ...baseDraftDisabledEngines.value, antigravity: "编排任务入口暂不支持 Antigravity 引擎" }));
 
 // 不再做本地分页:列表全部 filtered 数据一次性渲染,「加载更多」仅在后端确实还有未拉取数据时显示
 const activeSidebarTab = computed<SidebarTab>(() =>

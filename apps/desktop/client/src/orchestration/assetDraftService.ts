@@ -1663,6 +1663,7 @@ export class AssetDraftService {
       throw serviceError(409, "CONFLICT", "草案执行会话不属于当前工作区");
     }
     const engine = existingThread?.engine ?? resolveDraftEngine(targetRole, input);
+    if (engine === "antigravity") throw serviceError(400, "BAD_REQUEST", "编排资产草案暂不支持 Antigravity 引擎");
     const executionBase = targetRole && isRoleExecutionEngineEnabled(targetRole.executionConfig, engine, targetRole.executionConfig.preferredEngine)
       ? targetRole.executionConfig
       : createDefaultRoleExecutionConfig(engine);
@@ -2049,6 +2050,7 @@ export class AssetDraftService {
       throw serviceError(409, "CONFLICT", "草案执行会话不属于当前工作区");
     }
     const engine = existingThread?.engine ?? resolveSkillDraftEngine(targetSkill, input);
+    if (engine === "antigravity") throw serviceError(400, "BAD_REQUEST", "编排资产草案暂不支持 Antigravity 引擎");
     const defaultExecutionConfig = createDefaultRoleExecutionConfig(engine);
     const effectiveExecutionConfig = resolveRuntimeRoleExecutionConfigForEngine(
       defaultExecutionConfig,
@@ -4561,6 +4563,7 @@ function sanitizeDraftExecutionConfig(config: RoleExecutionConfig): RoleExecutio
   return {
     ...normalized,
     engineProfiles: {
+      antigravity: { enabled: false, mode: "auto", customConfig: null },
       claude: sanitizeDraftExecutionProfile(normalized.engineProfiles.claude, "claude"),
       codex: sanitizeDraftExecutionProfile(normalized.engineProfiles.codex, "codex"),
     },

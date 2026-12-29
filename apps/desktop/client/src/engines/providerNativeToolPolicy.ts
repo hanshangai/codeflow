@@ -1,3 +1,5 @@
+import type { EngineType } from "@codeflowai/shared";
+
 import type { ProviderNativeToolPolicy } from "./threadSession.js";
 
 export function providerNativeToolsDenied(policy: ProviderNativeToolPolicy | null | undefined): boolean {
@@ -8,9 +10,9 @@ export function providerNativeInteractionToolsAllowed(policy: ProviderNativeTool
   return policy === "allow" || policy === "interactive-only";
 }
 
-export function buildProviderNativeToolDenyMessage(engine: "claude" | "codex", toolName: string): string {
+export function buildProviderNativeToolDenyMessage(engine: EngineType, toolName: string): string {
   const normalizedToolName = String(toolName ?? "").trim() || "该工具";
-  const engineLabel = engine === "claude" ? "Claude" : "Codex";
+  const engineLabel = engine === "claude" ? "Claude" : engine === "codex" ? "Codex" : "Antigravity";
   return [
     `当前会话禁止直接使用 ${engineLabel} 原生工具 ${normalizedToolName}。`,
     "如果平台提供了可用真实工具，请直接调用真实工具；",

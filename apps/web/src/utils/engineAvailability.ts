@@ -15,11 +15,13 @@ export type EngineKeyActivationState = {
 };
 
 export const ENGINE_LABELS: Record<EngineType, string> = {
+  antigravity: "Antigravity",
   claude: "Claude",
   codex: "Codex",
 };
 
 const NATIVE_PROVIDER_BY_ENGINE: Record<EngineType, EngineModelProviderId> = {
+  antigravity: "gemini",
   claude: "anthropic",
   codex: "openai",
 };
@@ -125,6 +127,9 @@ export function resolveEngineCredentialIssue(engine: EngineType, status: EngineS
       ?? providerStatus.find((item) => item.message)?.message
       ?? buildMaintainKeyMessage(engine);
   }
+  if (!status && engine === "antigravity") {
+    return "当前 Client 未返回 Antigravity 引擎状态，请更新或启动对应 Client 后重试";
+  }
   const credential = status?.credentialStatus;
   if (!credential || credential.available) return null;
   return credential.message || buildMaintainKeyMessage(engine);
@@ -161,6 +166,9 @@ export function buildMaintainKeyMessage(engine: EngineType): string {
   const providerLabel = getEngineProviderLabel(getDefaultEngineProviderId(engine));
   if (engine === "codex") {
     return `${label} 未启用，请到“模型配置”新增或启用 ${providerLabel} Key；如果已在本机 Codex OAuth 登录，请刷新引擎状态或检查 Host Client 是否读取到该登录。`;
+  }
+  if (engine === "antigravity") {
+    return `${label} 未启用，请到“模型配置”新增或启用 ${providerLabel} Key；如果已在本机 Antigravity 登录 Google 账号，请刷新引擎状态或检查 Host Client 是否读取到该登录。`;
   }
   return `${label} 未启用，请到“模型配置”新增或启用 ${providerLabel} Key；如果已在本机 Claude OAuth 登录，请刷新引擎状态或检查 Host Client 是否读取到该登录。`;
 }

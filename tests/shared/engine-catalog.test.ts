@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  ANTIGRAVITY_MODELS,
   assertReasoningEffortSupportedForModel,
   CODEX_MODELS,
   CLAUDE_MODELS,
@@ -18,6 +19,7 @@ import {
   resolveThreadPrefsWithCatalogDefaults,
   toEngineModelInfoFromCustomModel,
 } from "../../packages/shared/src/engineCatalog.ts";
+import { calculateRelayCostMicros } from "../../packages/shared/src/types/relayPricing.ts";
 
 test("Claude Fable 5.2 is the default 1M model", () => {
   const defaultModel = getDefaultEngineModel("claude");
@@ -562,4 +564,69 @@ test("custom model with configured default effort uses that effort", () => {
 
   assert.equal(resolveThreadPrefsWithCatalogDefaults("codex", { model: "vendor/reasoning-codex" }, merged).effort, "high");
   assert.equal(resolveThreadPrefsWithCatalogDefaults("codex", { model: "vendor/reasoning-codex", serviceTier: "fast" }, merged).serviceTier, "fast");
+});
+
+test("Antigravity catalog exposes Gemini models and provider mapping", () => {
+  const defaultModel = getDefaultEngineModel("antigravity");
+  assert.equal(defaultModel?.id, "gemini-4-neon");
+  assert.equal(defaultModel?.providerId, "gemini");
+  assert.equal(defaultModel?.providerLabel, "Google Gemini");
+  assert.equal(defaultModel?.contextWindow, 1_048_576);
+  assert.equal(defaultModel?.defaultReasoningEffort, "high");
+  assert.deepEqual(defaultModel?.inputModalities, ["text", "image"]);
+  assert.deepEqual(
+    ANTIGRAVITY_MODELS.map((model) => model.id),
+    [
+      "gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-argon",
+      "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.1-pro",
+    ],
+  );
+  assert.deepEqual(
+    getEngineModelInfo("antigravity", "gemini-4-neon")?.supportedReasoningEfforts?.map((item) => item.reasoningEffort),
+    ["low", "medium", "high", "xhigh"],
+  );
+  assert.deepEqual(
+    getEngineModelInfo("antigravity", "gemini-4-carbon")?.supportedReasoningEfforts?.map((item) => item.reasoningEffort),
+    ["low", "medium", "high"],
+  );
+  assert.deepEqual(
+    getEngineModelInfo("antigravity", "gemini-3.1-pro")?.supportedReasoningEfforts?.map((item) => item.reasoningEffort),
+    ["low", "high"],
+  );
+  assert.equal(getDefaultEngineProviderId("antigravity"), "gemini");
+  assert.equal(getEngineModelProviderId("antigravity", "gemini-4-carbon"), "gemini");
+  assert.equal(normalizeEngineKeyProviderId("antigravity", null), "gemini");
+  assert.equal(normalizeEngineKeyProviderId("antigravity", "gemini"), "gemini");
+  assert.equal(normalizeEngineKeyProviderId("antigravity", "openai"), null);
+  assert.equal(isEngineProviderAllowed("antigravity", "gemini"), true);
+  assert.equal(isEngineProviderAllowed("antigravity", "openai"), false);
+  assert.equal(resolveCatalogDefaultThreadPrefs("antigravity").model, "gemini-4-neon");
+  assert.equal(resolveCatalogDefaultThreadPrefs("antigravity").contextWindow, 1_048_576);
+  assert.equal(resolveThreadPrefsWithCatalogDefaults("antigravity", { model: "gemini-4-neon", effort: "xhigh" }).effort, "xhigh");
+  assert.throws(() => assertReasoningEffortSupportedForModel("antigravity", "gemini-4-carbon", "xhigh"), /不支持/);
+});
+
+test("Antigravity relay cost treats cached input as part of prompt tokens", () => {
+  const snapshot = {
+    schemaVersion: "relay-invocation-price/v1" as const,
+    configVersion: 1,
+    capturedAt: 1,
+    costUnit: "micro_yuan" as const,
+    priceConfigId: "price-1",
+    providerId: "gemini" as const,
+    modelVersion: "gemini-4-neon",
+    currency: "CNY" as const,
+    inputCachedPriceMilliYuanPerMillionTokens: 100,
+    inputUncachedPriceMilliYuanPerMillionTokens: 1_000,
+    outputPriceMilliYuanPerMillionTokens: 2_000,
+  };
+  const usage = { inputTokens: 1_000, outputTokens: 500, cachedInputTokens: 400, cacheCreationInputTokens: 0 };
+  assert.equal(
+    calculateRelayCostMicros("antigravity", usage, snapshot),
+    calculateRelayCostMicros("codex", usage, snapshot),
+  );
+  assert.throws(
+    () => calculateRelayCostMicros("antigravity", { ...usage, cachedInputTokens: 1_001 }, snapshot),
+    /cachedInputTokens 不能大于 inputTokens/,
+  );
 });

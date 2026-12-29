@@ -2464,6 +2464,7 @@ export type NodePromptSnapshot = {
 };
 
 export const DEFAULT_ROLE_EXECUTION_CUSTOM_CONFIG: Record<EngineType, RoleExecutionCustomConfig> = {
+  antigravity: buildDefaultRoleExecutionCustomConfig("antigravity"),
   claude: buildDefaultRoleExecutionCustomConfig("claude"),
   codex: buildDefaultRoleExecutionCustomConfig("codex"),
 };
@@ -2490,6 +2491,7 @@ export function createDefaultRoleExecutionConfig(preferredEngine: EngineType = "
   return {
     preferredEngine: preferred,
     engineProfiles: {
+      antigravity: createDefaultRoleExecutionProfile("antigravity", { enabled: false }),
       claude: createDefaultRoleExecutionProfile("claude", { enabled: true }),
       codex: createDefaultRoleExecutionProfile("codex", { enabled: true }),
     },
@@ -2735,7 +2737,9 @@ export function normalizeRoleExecutionConfig(
     ? raw.preferredEngine
     : fallbackEngine;
   const rawProfiles = raw?.engineProfiles ?? null;
+  const antigravityProfile = normalizeRoleExecutionProfile(rawProfiles?.antigravity, "antigravity", false);
   const engineProfiles: Record<EngineType, RoleExecutionEngineProfile> = {
+    antigravity: { ...antigravityProfile, enabled: false },
     claude: normalizeRoleExecutionProfile(rawProfiles?.claude, "claude", true),
     codex: normalizeRoleExecutionProfile(rawProfiles?.codex, "codex", true),
   };
@@ -2790,8 +2794,11 @@ export function resolveRoleExecutionConfigForEngine(
   engine: EngineType,
   fallbackPreferredEngine: EngineType = "codex",
 ): ResolvedRoleExecutionConfig {
+  if (engine === "antigravity") {
+    throw new Error("编排执行首期不支持 Antigravity 引擎");
+  }
   const normalized = normalizeRoleExecutionConfig(raw, fallbackPreferredEngine);
-  const targetEngine = engine === "claude" ? "claude" : "codex";
+  const targetEngine = engine;
   const profile = normalized.engineProfiles[targetEngine];
   if (!profile.enabled) {
     throw new Error(`目标引擎未启用：${targetEngine}`);

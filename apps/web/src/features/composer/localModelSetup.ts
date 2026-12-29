@@ -25,7 +25,7 @@ export type LocalModelSetupGuideInput = LocalModelSetupInput & {
   stateReady: boolean;
 };
 
-const ENGINES: EngineType[] = ["claude", "codex"];
+const BASE_ENGINES: EngineType[] = ["claude", "codex"];
 
 /**
  * 仅在桌面本机、未登录，且所有已安装引擎都完全没有 Key/原生登录配置时提示配置模型。
@@ -36,17 +36,18 @@ export function needsLocalModelSetup(input: LocalModelSetupInput): boolean {
   if (input.hasActiveSession || input.desktopCloudAccountLinked) return false;
   if (input.keyStoreLoading || input.keyStoreError || input.engineStatusLoading) return false;
 
-  // 任一引擎状态未知时保持静默，避免把未加载完的状态当作“未配置”。
-  if (ENGINES.some((engine) => !input.statuses[engine])) return false;
+  // Claude/Codex 状态未知时保持静默，避免把未加载完的状态当作“未配置”；旧 Client 不返回新引擎时忽略它。
+  if (BASE_ENGINES.some((engine) => !input.statuses[engine])) return false;
+  const engines: EngineType[] = [...BASE_ENGINES, ...(input.statuses.antigravity ? ["antigravity" as const] : [])];
   // 未安装引擎的残留 Key/旧凭据不代表可用配置；至少一个引擎可执行才提示。
-  const installedEngines = ENGINES.filter((engine) => input.statuses[engine]?.installed);
+  const installedEngines = engines.filter((engine) => input.statuses[engine]?.installed);
   if (installedEngines.length === 0) return false;
 
   return installedEngines.every((engine) => {
     const status = input.statuses[engine]!;
     // 旧 Client 没有凭据事实时不能判定为“无配置”。
     if (status.providerCredentialStatus === undefined && status.credentialStatus === undefined) return false;
-    if (input.activeProviderIdsByEngine[engine].length > 0) return false;
+    if ((input.activeProviderIdsByEngine[engine] ?? []).length > 0) return false;
     if (input.hasKeysByEngine[engine]) return false;
     if (status.credentialStatus?.available) return false;
     // 曾存在本地登录/凭据但当前不可用：保留引擎级错误，不误报为未配置。

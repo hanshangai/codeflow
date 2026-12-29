@@ -112,6 +112,12 @@ import {
   handleCodexSubscriptionSelect,
   handleCodexSubscriptionStatus,
 } from "./handlers/codexSubscriptionHandlers.js";
+import {
+  handleAntigravityAuthStatus,
+  handleAntigravityLoginCancel,
+  handleAntigravityLoginStart,
+  handleAntigravityLogout,
+} from "./handlers/antigravityAuthHandlers.js";
 import { handleEngineCustomModelsDelete, handleEngineCustomModelsList, handleEngineCustomModelsUpsert } from "./handlers/engineCustomModelHandlers.js";
 import { handleMcpConfigure, handleMcpEnable, handleMcpImport, handleMcpInstall, handleMcpTest, handleMcpUnconfigure, handleMcpUninstall, handleMcpUpdate, handleSkillsInstall, handleSkillsSuites, handleSkillsUninstall } from "./handlers/skillsHandlers.js";
 import { handleClientExit, handleClientUpgrade, handleNpmInstall, handleSoftwareUpdateStatus } from "./handlers/softwareUpdateHandlers.js";
@@ -415,6 +421,8 @@ export type ApiHandlerContext = {
   builtInRelayCredentials?: import("../security/builtInRelayCredentialService.js").BuiltInRelayCredentialService;
   /** Codex 本机 ChatGPT 订阅设备登录流程管理器。 */
   codexSubscription?: import("../engines/codexSubscriptionLogin.js").CodexSubscriptionLoginManager;
+  /** Antigravity 本机 Google 浏览器登录流程管理器。 */
+  antigravityAuth?: import("../engines/antigravity/antigravityLogin.js").AntigravityLoginManager;
   /** 只读取桌面生命周期的单一暂停事实，不改变业务暂停原因。 */
   isTaskAdmissionPaused?: () => boolean;
   /** 请求所属边界已记录失败；桌面适配器仅补记无 owner 的失败响应。 */
@@ -960,6 +968,10 @@ async function handleApiRequestInternal(ctx: ApiHandlerContext, req: ApiRequestM
     if (req.method === "codexSubscription.login.cancel") return await handleCodexSubscriptionLoginCancel(ctx, req);
     if (req.method === "codexSubscription.logout") return await handleCodexSubscriptionLogout(ctx, req);
     if (req.method === "codexSubscription.select") return await handleCodexSubscriptionSelect(ctx, req);
+    if (req.method === "antigravityAuth.status") return await handleAntigravityAuthStatus(ctx, req);
+    if (req.method === "antigravityAuth.login.start") return await handleAntigravityLoginStart(ctx, req);
+    if (req.method === "antigravityAuth.login.cancel") return await handleAntigravityLoginCancel(ctx, req);
+    if (req.method === "antigravityAuth.logout") return await handleAntigravityLogout(ctx, req);
     if (req.method === "engineCustomModels.list") return await database(() => handleEngineCustomModelsList(ctx, req));
     if (req.method === "engineCustomModels.upsert") return await database(() => handleEngineCustomModelsUpsert(ctx, req));
     if (req.method === "engineCustomModels.delete") return await database(() => handleEngineCustomModelsDelete(ctx, req));
@@ -1546,7 +1558,7 @@ async function onThreadsInputActionsList(ctx: ApiHandlerContext, req: ApiRequest
           providerCatalog: {
             state: "unavailable",
             observedAt: null,
-            message: thread.engine === "claude" ? "尚无会话目录" : "当前 Client 不支持输入动作目录",
+            message: thread.engine === "claude" ? "尚无会话目录" : thread.engine === "antigravity" ? "Antigravity 暂不支持输入动作目录" : "当前 Client 不支持输入动作目录",
           },
         },
       });
@@ -2164,6 +2176,11 @@ async function onThreadsSendMessage(ctx: ApiHandlerContext, req: ApiRequestMessa
       });
       return;
     }
+    const draftEngine = persistedThread.engine;
+    if (draftEngine === "antigravity") {
+      ctx.send({ t: "api.res", id: req.id, status: 400, body: { ok: false, message: "助手草案会话暂不支持 Antigravity 引擎" } });
+      return;
+    }
     const draftJob = await withApiDatabase(ctx, req.id, () => ctx.db.orchAssetGenerationJobs.findLatestByThreadId(workspaceId, threadId));
     if (!draftJob) {
       ctx.send({ t: "api.res", id: req.id, status: 404, body: { ok: false, message: "未找到当前助手草案任务" } });
@@ -2188,7 +2205,7 @@ async function onThreadsSendMessage(ctx: ApiHandlerContext, req: ApiRequestMessa
         selectedPaths: pathReferences.map((ref) => ref.path),
         targetThreadId: threadId,
         enginePreference: {
-          engine: persistedThread.engine,
+          engine: draftEngine,
           model,
           effort,
           contextWindow,
@@ -2776,7 +2793,7 @@ async function onThreadsCompact(ctx: ApiHandlerContext, req: ApiRequestMessage):
       t: "api.res",
       id: req.id,
       status: 409,
-      body: { ok: false, message: "当前专用会话压缩接口仅支持 Codex；Claude 请继续使用 /compact。" },
+      body: { ok: false, message: "当前专用会话压缩接口仅支持 Codex；Claude 与 Antigravity 请继续使用 /compact。" },
     });
     return;
   }

@@ -74,6 +74,11 @@
   color: #ffffff;
 }
 
+.msg-avatar--antigravity {
+  background: linear-gradient(135deg, #4f8cff, #7c5cff);
+  color: #ffffff;
+}
+
 .msg-avatar--role {
   color: #ffffff;
   font-size: 12px;

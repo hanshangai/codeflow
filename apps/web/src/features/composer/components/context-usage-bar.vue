@@ -55,7 +55,7 @@ const visible = computed(() => {
 const totalContextTokens = computed<number | null>(() => {
   const cur = props.tokenUsage?.current;
   if (!cur) return null;
-  if (props.engine === "codex") {
+  if (props.engine === "codex" || props.engine === "antigravity") {
     return cur.totalTokens ?? null;
   }
   return (cur.inputTokens ?? 0) + (cur.cachedInputTokens ?? 0) + (cur.cacheCreationInputTokens ?? 0);
@@ -120,9 +120,9 @@ function resolveCodexUncachedInput(inputTokens: number | null | undefined, cache
   return Math.max(0, inputTokens - Math.max(0, cachedInputTokens ?? 0));
 }
 
-/** 合并展示用输入：缓存写入也算未命中缓存输入。 */
+/** 合并展示用输入：Codex/Antigravity 的 input 已含缓存读取，缓存写入算未命中。 */
 function resolveUncachedInput(input: UsageBreakdownInput): number | null {
-  if (props.engine === "codex") {
+  if (props.engine === "codex" || props.engine === "antigravity") {
     return resolveCodexUncachedInput(input.inputTokens, input.cachedInputTokens);
   }
   if (input.inputTokens == null && input.cacheCreationInputTokens == null) return null;

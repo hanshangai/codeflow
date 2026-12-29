@@ -90,14 +90,17 @@ export function useLocalModelSetupGuide(options: LocalModelSetupGuideOptions): L
     keyStoreError: keyScope.value.lastError,
     engineStatusLoading: engineStatusLoading.value,
     hasKeysByEngine: {
+      antigravity: keyScope.value.keys.some((key) => key.engine === "antigravity"),
       claude: keyScope.value.keys.some((key) => key.engine === "claude"),
       codex: keyScope.value.keys.some((key) => key.engine === "codex"),
     },
     activeProviderIdsByEngine: {
+      antigravity: activeProviderIdsFor("antigravity"),
       claude: activeProviderIdsFor("claude"),
       codex: activeProviderIdsFor("codex"),
     },
     statuses: {
+      antigravity: statuses.value.get("antigravity"),
       claude: statuses.value.get("claude"),
       codex: statuses.value.get("codex"),
     },

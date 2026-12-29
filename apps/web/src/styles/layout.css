@@ -1184,6 +1184,11 @@
   color: #ffffff;
 }
 
+.thread-list__engine-icon--antigravity {
+  background: linear-gradient(135deg, #4f8cff, #7c5cff);
+  color: #ffffff;
+}
+
 .thread-list__item-title {
   flex: 1 1 auto;
   font-size: 14px;
@@ -1490,6 +1495,10 @@
 
 .thread-list--v2 .thread-list__engine-icon--claude {
   background: var(--app-accent);
+}
+
+.thread-list--v2 .thread-list__engine-icon--antigravity {
+  background: linear-gradient(135deg, #4f8cff, #7c5cff);
 }
 
 @media (hover: hover) {

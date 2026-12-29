@@ -456,7 +456,8 @@ onBeforeUnmount(() => {
          data-analytics-event="h5_workbench_home_open_thread">
           <span class="h5-thread-row__icon" :class="`h5-thread-row__icon--${thread.engine ?? 'codex'}`">
             <IconClaude v-if="(thread.engine ?? 'codex') === 'claude'" :size="26" />
-            <IconCodex v-else :size="24" />
+            <IconCodex v-else-if="(thread.engine ?? 'codex') === 'codex'" :size="24" />
+            <span v-else>AG</span>
           </span>
           <span class="h5-thread-row__body">
             <span class="h5-thread-row__topline">
@@ -826,6 +827,12 @@ onBeforeUnmount(() => {
 .h5-thread-row__icon--claude {
   background: var(--app-accent);
   box-shadow: 0 8px 16px color-mix(in srgb, var(--app-accent) 24%, transparent);
+}
+
+.h5-thread-row__icon--antigravity {
+  background: linear-gradient(135deg, #4f8cff, #7c5cff);
+  font-size: 16px;
+  font-weight: 700;
 }
 
 .h5-thread-row__body {

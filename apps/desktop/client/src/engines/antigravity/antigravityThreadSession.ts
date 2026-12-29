@@ -1,0 +1,1101 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+
+import {
+  MANUAL_TURN_INTERRUPT_CODE,
+  type AccessMode,
+  type ApprovalOption,
+  type ConversationEventInput,
+  type EngineType,
+  type ExecutableToolRegistry,
+  type ItemId,
+  type ManagedServiceSnapshot,
+  type SessionId,
+  type ThreadId,
+  type TokenUsageSnapshot,
+  type TurnId,
+  type WorkspaceId,
+} from "@codeflowai/shared";
+
+import { logger } from "../../logger.js";
+import { buildSharedWorkspaceProviderNativeDenyMessage, evaluateSharedWorkspaceProviderNativeToolPolicy } from "../../app/sharedWorkspaceToolPolicy.js";
+import { buildClientChildProcessEnv } from "../../runtime/clientProcessEnv.js";
+import { AssistantLifecycleTracker, buildAssistantCompletedEvent } from "../assistantLifecycle.js";
+import { providerNativeInteractionToolsAllowed, providerNativeToolsDenied } from "../providerNativeToolPolicy.js";
+import {
+  createActiveTurnConflictError,
+  withThreadEventFlush,
+  type EngineWorkspaceLogWriter,
+  type SendMessageInput,
+  type ThreadDisposeOptions,
+  type ThreadEngineSession,
+  type ThreadEventEmitters,
+  type ThreadInterruptOptions,
+} from "../threadSession.js";
+import { AntigravityAcpClient, AcpRpcError, type AcpRecord, type AcpSessionUpdateNotification } from "./antigravityAcpClient.js";
+import { ANTIGRAVITY_PLATFORM_MCP_SERVER_NAME, createAntigravityPlatformToolBridge, type AntigravityPlatformToolBridge } from "./antigravityPlatformTools.js";
+import { resolveAntigravityCli, type ResolvedAntigravityCli } from "./antigravityCli.js";
+import type { EngineCredentialConfig } from "../../enginesConfig.js";
+import type { EngineCredentialLease } from "../../security/builtInRelayCredentialService.js";
+
+export type AntigravityThreadSessionOptions = {
+  workspacePath: string;
+  workspaceId: WorkspaceId;
+  threadId: ThreadId;
+  initialSessionId?: SessionId | null;
+  withLegacyDatabase?: <T>(requestId: string, operation: () => T) => Promise<T>;
+  waitForEventCapacity?: () => Promise<void> | undefined;
+  writeWorkspaceLog?: EngineWorkspaceLogWriter;
+  onSessionId: (sessionId: SessionId) => void;
+  onEngineProcessSnapshot?: (snapshot: ManagedServiceSnapshot) => boolean;
+  acquireCredential?: (input: { model?: string | null; turnId?: string }) => EngineCredentialLease;
+  resolveCli?: () => ResolvedAntigravityCli;
+};
+
+type AcpPermissionOption = {
+  optionId: string;
+  name: string;
+  kind: string;
+};
+
+type PendingApproval = {
+  requestId: string;
+  options: AcpPermissionOption[];
+  resolve: (response: AcpRecord) => void;
+};
+
+type ToolCallState = {
+  itemId: ItemId;
+  toolName: string;
+  started: boolean;
+  completed: boolean;
+  input: unknown;
+  lastOutput: string;
+};
+
+type ActiveTurn = {
+  turnId: TurnId;
+  input: SendMessageInput;
+  emitters: ThreadEventEmitters;
+  client: AntigravityAcpClient | null;
+  bridge: AntigravityPlatformToolBridge | null;
+  sessionId: SessionId | null;
+  accessMode: AccessMode;
+  planMode: boolean;
+  nativeToolPolicy: SendMessageInput["providerNativeToolPolicy"];
+  assistantItems: Map<string, ItemId>;
+  currentAssistantMessageId: string | null;
+  toolCalls: Map<string, ToolCallState>;
+  pendingApprovals: Map<string, PendingApproval>;
+  reasoningStarted: boolean;
+  latestAssistantText: string;
+  manualInterrupt: Error | null;
+  fatalError: Error | null;
+  cancelKillTimer: ReturnType<typeof setTimeout> | null;
+  approvalSequence: number;
+  platformTools: boolean;
+  acceptingUpdates: boolean;
+  contextWindowSize: number | null;
+  contextUsed: number | null;
+  settled: Promise<void>;
+  resolveSettled: () => void;
+};
+
+const ACP_CLOSE_SESSION_TIMEOUT_MS = 10_000;
+const CANCEL_KILL_DELAY_MS = 2_000;
+const READ_ONLY_TOOL_KINDS = new Set(["read", "search", "think", "fetch"]);
+
+/** Antigravity ACP 会话适配器：按轮启动 ACP 进程，通过 session/load 续接，映射为统一对话事件。 */
+export class AntigravityThreadSession implements ThreadEngineSession {
+  readonly engine: EngineType = "antigravity";
+  readonly workspaceId: WorkspaceId;
+  readonly threadId: ThreadId;
+  private readonly opts: AntigravityThreadSessionOptions;
+  private readonly assistantLifecycle = new AssistantLifecycleTracker();
+  private sessionId: SessionId | null;
+  private active: ActiveTurn | null = null;
+  private credentialLease: EngineCredentialLease | undefined;
+  private disposed = false;
+
+  constructor(opts: AntigravityThreadSessionOptions) {
+    this.opts = opts;
+    this.workspaceId = opts.workspaceId;
+    this.threadId = opts.threadId;
+    this.sessionId = opts.initialSessionId ?? null;
+  }
+
+  getSessionId(): SessionId | null {
+    return this.sessionId;
+  }
+
+  hasActiveTurn(): boolean {
+    return this.active !== null;
+  }
+
+  getActiveTurnId(): TurnId | null {
+    return this.active?.turnId ?? null;
+  }
+
+  /** ACP 首期不提供运行中回合追加输入（steer），队列需等待本轮结束后再消费。 */
+  canAppendInput(): boolean {
+    return false;
+  }
+
+  /** 暴露中断收口中的回合阶段，供运行态 UI 与停止校验复用。 */
+  getTurnPhase(turnId: TurnId): "running" | "stopping" | "draining" | "failed" | null {
+    const active = this.active;
+    if (!active || active.turnId !== turnId) return null;
+    return active.manualInterrupt ? "stopping" : "running";
+  }
+
+  canIdleDispose(): boolean {
+    return !this.active;
+  }
+
+  /** Antigravity 平台工具通过本机 HTTP MCP bridge 注入，按平台工具链路由。 */
+  resolvePlatformToolTransport(
+    _toolRegistry: ExecutableToolRegistry | null,
+    _requirement?: "optional" | "required",
+  ): "protocol" | "native-dynamic" {
+    return "native-dynamic";
+  }
+
+  async prepareAssistantTerminalEvents(input: {
+    turnId: TurnId;
+    outcome: "completed" | "error";
+  }): Promise<{ events: ConversationEventInput[]; latestAssistantText: string | null }> {
+    const pending = this.assistantLifecycle.listPendingTerminalization(input.turnId);
+    const events = pending.map((record) => {
+      const nextRevision = record.revision + 1;
+      this.assistantLifecycle.markCompleted({
+        itemId: record.itemId,
+        text: record.text,
+        revision: nextRevision,
+        phase: record.phase,
+        completionSource: "runtime_close_reconcile",
+      });
+      return buildAssistantCompletedEvent({
+        workspaceId: this.workspaceId,
+        threadId: this.threadId,
+        engine: "antigravity",
+        itemId: record.itemId,
+        engineMessageId: record.engineMessageId,
+        turnId: input.turnId,
+        text: record.text,
+        revision: nextRevision,
+        phase: record.phase,
+        completionSource: "runtime_close_reconcile",
+      });
+    });
+    return {
+      events,
+      latestAssistantText: this.assistantLifecycle.latestText(input.turnId),
+    };
+  }
+
+  async sendMessage(input: SendMessageInput, emitters: ThreadEventEmitters): Promise<{ responseText: string }> {
+    if (this.disposed) throw new Error("Antigravity 会话已释放");
+    if (this.active) throw createActiveTurnConflictError();
+    if (input.requiredWorkspaceSkills?.length) {
+      throw new Error("Antigravity 首期不支持工作区 Skill 注入");
+    }
+    this.assistantLifecycle.startTurn(input.turnId);
+    let resolveSettled!: () => void;
+    const settled = new Promise<void>((resolve) => { resolveSettled = resolve; });
+    const active: ActiveTurn = {
+      turnId: input.turnId,
+      input,
+      emitters,
+      client: null,
+      bridge: null,
+      sessionId: null,
+      accessMode: input.accessMode ?? "current",
+      planMode: Boolean(input.planMode),
+      nativeToolPolicy: input.providerNativeToolPolicy ?? "allow",
+      assistantItems: new Map(),
+      currentAssistantMessageId: null,
+      toolCalls: new Map(),
+      pendingApprovals: new Map(),
+      reasoningStarted: false,
+      latestAssistantText: "",
+      manualInterrupt: null,
+      fatalError: null,
+      cancelKillTimer: null,
+      approvalSequence: 0,
+      platformTools: Boolean(input.toolRegistry?.tools.length),
+      acceptingUpdates: false,
+      contextWindowSize: null,
+      contextUsed: null,
+      settled,
+      resolveSettled,
+    };
+    this.active = active;
+
+    let credentialLease: EngineCredentialLease | undefined;
+    try {
+      credentialLease = await this.withDatabase(() => this.opts.acquireCredential?.({ model: input.model, turnId: input.turnId }));
+      this.credentialLease = credentialLease;
+      credentialLease?.assertCurrent();
+      return await withThreadEventFlush(emitters, () => this.runTurn(active, credentialLease?.config ?? null));
+    } catch (error) {
+      if (active.fatalError) throw active.fatalError;
+      if (active.manualInterrupt) throw active.manualInterrupt;
+      throw error;
+    } finally {
+      if (active.cancelKillTimer) clearTimeout(active.cancelKillTimer);
+      this.expirePendingApprovals(active, "Antigravity 回合已结束，审批请求已失效。");
+      if (this.credentialLease === credentialLease) this.credentialLease = undefined;
+      if (this.active === active) this.active = null;
+      credentialLease?.release();
+      active.resolveSettled();
+    }
+  }
+
+  async interrupt(turnId: TurnId, options?: ThreadInterruptOptions): Promise<boolean> {
+    const active = this.active;
+    if (!active || active.turnId !== turnId) return false;
+    active.manualInterrupt ??= createManualInterruptError();
+    this.expirePendingApprovals(active, "Antigravity 回合已中断，审批请求已失效。");
+    options?.onStopConfirmed?.();
+    if (active.client && active.sessionId) {
+      try {
+        active.client.cancel(active.sessionId);
+      } catch (error) {
+        logger.warn("antigravity-session", "cancel notification failed; disposing process", {
+          workspaceId: this.workspaceId, threadId: this.threadId, turnId, rootCause: error instanceof Error ? error.message : String(error),
+        });
+        void active.client.dispose();
+      }
+      if (!active.cancelKillTimer) {
+        active.cancelKillTimer = setTimeout(() => { void active.client?.dispose(); }, CANCEL_KILL_DELAY_MS);
+        active.cancelKillTimer.unref?.();
+      }
+    } else if (active.client) {
+      // 会话尚未建立时直接终止进程，避免边启动边继续执行已被中断的回合。
+      void active.client.dispose();
+    }
+    // 与 Claude/Codex 一致：中断返回前等待本轮 ACP 进程与事件清理收口，避免切换凭据时仍有在途回合。
+    await active.settled;
+    return true;
+  }
+
+  async applyPermissionPrefs(patch: { planMode?: boolean | null; accessMode?: AccessMode | null }): Promise<void> {
+    const active = this.active;
+    if (patch.accessMode) {
+      if (active) {
+        active.accessMode = patch.accessMode;
+        if (active.bridge && active.input.executeHostTool) {
+          active.bridge.updateExecutionContext({
+            executeHostTool: active.input.executeHostTool,
+            accessMode: active.accessMode,
+            onFatalError: (error) => this.failActiveTurn(active, error),
+          });
+        }
+      }
+    }
+    if (patch.planMode !== undefined) {
+      if (active) active.planMode = Boolean(patch.planMode);
+      if (active?.client && active.sessionId) {
+        await active.client.setMode(active.sessionId, patch.planMode ? "plan" : "default");
+      }
+    }
+  }
+
+  async respondApproval(
+    requestId: number | string,
+    decision: "accept" | "decline",
+    extra?: { choice?: string | null; note?: string | null },
+  ): Promise<{ followUp?: { kind: "clearContextAndSend"; promptText: string; accessMode: "current" | "full-access" } }> {
+    const active = this.active;
+    const key = String(requestId);
+    const pending = active?.pendingApprovals.get(key);
+    if (!active || !pending) throw new Error(`审批请求不存在或已失效：${key}`);
+    active.pendingApprovals.delete(key);
+    const chosen = selectApprovalOption(pending.options, decision, extra?.choice);
+    const response = chosen
+      ? { outcome: { outcome: "selected", optionId: chosen.optionId } }
+      : { outcome: { outcome: "cancelled" } };
+    pending.resolve(response);
+    this.emit(active, {
+      type: "approval.resolved",
+      payload: {
+        requestId,
+        approved: decision === "accept",
+        choice: chosen?.optionId ?? extra?.choice ?? undefined,
+        note: extra?.note ?? undefined,
+        message: decision === "accept" ? "已允许工具执行" : "已拒绝工具执行",
+      },
+    });
+    return {};
+  }
+
+  invalidateAfterProcessTermination(): void {
+    const active = this.active;
+    if (!active) return;
+    this.expirePendingApprovals(active, "Antigravity 会话进程已终止，审批请求已失效。");
+    active.manualInterrupt ??= createManualInterruptError();
+  }
+
+  async dispose(_options?: ThreadDisposeOptions): Promise<void> {
+    this.disposed = true;
+    const active = this.active;
+    if (!active) {
+      this.assistantLifecycle.clear();
+      return;
+    }
+    active.manualInterrupt ??= createManualInterruptError();
+    this.expirePendingApprovals(active, "Antigravity 会话已释放，审批请求已失效。");
+    if (active.cancelKillTimer) clearTimeout(active.cancelKillTimer);
+    try {
+      await active.client?.dispose();
+    } finally {
+      await active.bridge?.dispose().catch((error: unknown) => {
+        logger.warn("antigravity-session", "platform tool bridge dispose failed", {
+          workspaceId: this.workspaceId, threadId: this.threadId, rootCause: error instanceof Error ? error.message : String(error),
+        });
+      });
+    }
+    // 与 Claude/Codex 对齐：释放返回前等待本轮发送尾链结算，避免运行态与缓存换代交错。
+    await active.settled;
+    this.assistantLifecycle.clear();
+  }
+
+  private async runTurn(active: ActiveTurn, credentialConfig: EngineCredentialConfig | null): Promise<{ responseText: string }> {
+    const cli = (this.opts.resolveCli ?? resolveAntigravityCli)();
+    const env = buildAntigravityEnv(cli, credentialConfig);
+    const input = active.input;
+    const promptBody = String(input.userMessage ?? input.text ?? "");
+    const cleanupErrors: unknown[] = [];
+    let primaryError: unknown;
+    try {
+      this.throwIfTurnAborted(active);
+      if (active.platformTools) {
+        if (!input.executeHostTool) throw new Error("Antigravity 平台工具回合缺少 executeHostTool");
+        const bridge = await createAntigravityPlatformToolBridge({
+          toolRegistry: input.toolRegistry,
+          executeHostTool: input.executeHostTool,
+          accessMode: active.accessMode,
+          onFatalError: (error) => this.failActiveTurn(active, error),
+        });
+        if (!bridge) throw new Error("Antigravity 平台工具 bridge 未能创建");
+        active.bridge = bridge;
+      }
+      this.throwIfTurnAborted(active);
+
+      const client = new AntigravityAcpClient({
+        cli,
+        cwd: this.opts.workspacePath,
+        env,
+        defaultTimeoutMs: 30_000,
+        onSessionUpdate: (notification) => this.handleSessionUpdate(active, notification),
+        onRequest: (method, params) => this.handleAgentRequest(active, method, params),
+      });
+      active.client = client;
+
+      const init = await client.initialize();
+      this.throwIfTurnAborted(active);
+      const agentCapabilities = asRecord(init.agentCapabilities);
+      const appendSupported = asRecord(asRecord(asRecord(agentCapabilities._meta).antigravity).systemPrompt).append === true;
+      const authMethods = Array.isArray(init.authMethods) ? init.authMethods.map((method) => asRecord(method)) : [];
+      if (credentialConfig?.apiKey) {
+        if (!authMethods.some((method) => method.id === "gemini-api-key")) {
+          throw new Error("当前 Antigravity CLI 不支持 gemini-api-key 登录方式");
+        }
+        await client.authenticate("gemini-api-key");
+        this.throwIfTurnAborted(active);
+      }
+
+      const contextAppend = [input.systemMessage, input.developerMessage]
+        .map((value) => String(value ?? "").trim())
+        .filter(Boolean)
+        .join("\n\n");
+      if (contextAppend && !appendSupported) {
+        // 旧版 CLI 没有 systemPrompt.append 时按受控前置上下文块注入，避免静默丢弃平台上下文。
+        logger.warn("antigravity-session", "systemPrompt.append unsupported; using prompt context block", {
+          workspaceId: this.workspaceId, threadId: this.threadId, turnId: active.turnId,
+        });
+      }
+      const meta = contextAppend && appendSupported
+        ? { antigravity: { systemPrompt: { append: contextAppend } } }
+        : undefined;
+      const mcpServers = active.bridge?.mcpServers ?? [];
+
+      const existingSessionId = this.sessionId;
+      let sessionInfo: AcpRecord;
+      let sessionId: SessionId;
+      if (existingSessionId) {
+        try {
+          sessionInfo = await client.loadSession({
+            sessionId: existingSessionId,
+            cwd: this.opts.workspacePath,
+            mcpServers,
+            ...(meta ? { meta } : {}),
+          });
+          sessionId = requireSessionId(sessionInfo);
+          if (sessionId !== existingSessionId) this.setSessionId(sessionId, active);
+        } catch (error) {
+          this.throwIfTurnAborted(active);
+          if (isAuthenticationRequired(error)) throw createLoginRequiredError(error);
+          logger.warn("antigravity-session", "session load failed; creating new session", {
+            workspaceId: this.workspaceId, threadId: this.threadId, turnId: active.turnId,
+            sessionId: existingSessionId, rootCause: error instanceof Error ? error.message : String(error),
+          });
+          sessionInfo = await this.openNewSession(client, mcpServers, meta);
+          sessionId = requireSessionId(sessionInfo);
+          this.setSessionId(sessionId, active);
+        }
+      } else {
+        sessionInfo = await this.openNewSession(client, mcpServers, meta);
+        sessionId = requireSessionId(sessionInfo);
+        this.setSessionId(sessionId, active);
+      }
+      active.sessionId = sessionId;
+      this.throwIfTurnAborted(active);
+
+      await this.applyRuntimeConfiguration(active, client, sessionId, sessionInfo);
+      this.throwIfTurnAborted(active);
+
+      active.bridge?.setExecutionEnabled(true);
+      if (active.bridge && input.executeHostTool) {
+        active.bridge.updateExecutionContext({
+          executeHostTool: input.executeHostTool,
+          accessMode: active.accessMode,
+          onFatalError: (error) => this.failActiveTurn(active, error),
+        });
+      }
+
+      const promptText = contextAppend && !appendSupported
+        ? `<codeflow_context>\n${contextAppend}\n</codeflow_context>\n\n${promptBody}`
+        : promptBody;
+      const blocks = buildPromptBlocks(promptText, input.images);
+      let result: AcpRecord;
+      this.throwIfTurnAborted(active);
+      // session/load 可能按 ACP 协议回放历史会话更新，只接收本轮 prompt 开始后的流式事件。
+      active.acceptingUpdates = true;
+      try {
+        result = await client.prompt(sessionId, blocks, 0);
+      } catch (error) {
+        if (active.fatalError) throw active.fatalError;
+        if (active.manualInterrupt) throw active.manualInterrupt;
+        if (isAuthenticationRequired(error)) throw createLoginRequiredError(error);
+        throw error;
+      } finally {
+        active.acceptingUpdates = false;
+      }
+      this.handlePromptResultUsage(active, result);
+      if (active.fatalError) throw active.fatalError;
+      if (active.manualInterrupt) throw active.manualInterrupt;
+      if (result.stopReason === "cancelled") throw active.manualInterrupt ?? createManualInterruptError();
+      this.completeAllAssistants(active, "provider");
+      return { responseText: active.latestAssistantText };
+    } catch (error) {
+      primaryError = error;
+      throw error;
+    } finally {
+      this.expirePendingApprovals(active, "Antigravity 回合已结束，审批请求已失效。");
+      if (active.bridge) {
+        active.bridge.setExecutionEnabled(false);
+      }
+      if (active.client) {
+        if (active.sessionId && !active.client.isClosed) {
+          try {
+            await active.client.closeSession(active.sessionId, ACP_CLOSE_SESSION_TIMEOUT_MS);
+          } catch (error) {
+            cleanupErrors.push(error);
+          }
+        }
+        try {
+          await active.client.dispose();
+        } catch (error) {
+          cleanupErrors.push(error);
+        }
+      }
+      if (active.bridge) {
+        try {
+          await active.bridge.dispose();
+        } catch (error) {
+          cleanupErrors.push(error);
+        }
+      }
+      if (cleanupErrors.length) {
+        if (!primaryError) {
+          throw new AggregateError(cleanupErrors, "Antigravity 会话资源释放失败");
+        }
+        logger.warn("antigravity-session", "session cleanup failed after turn error", {
+          workspaceId: this.workspaceId, threadId: this.threadId, turnId: active.turnId,
+          rootCause: cleanupErrors.map((error) => error instanceof Error ? error.message : String(error)).join("; ").slice(0, 500),
+        });
+      }
+    }
+  }
+
+  /** 创建 ACP 会话；把未登录/认证失效错误统一转换为可操作提示码。 */
+  private async openNewSession(client: AntigravityAcpClient, mcpServers: unknown[], meta: AcpRecord | undefined): Promise<AcpRecord> {
+    try {
+      return await client.newSession({
+        cwd: this.opts.workspacePath,
+        mcpServers,
+        ...(meta ? { meta } : {}),
+      });
+    } catch (error) {
+      if (isAuthenticationRequired(error)) throw createLoginRequiredError(error);
+      throw error;
+    }
+  }
+
+  private async applyRuntimeConfiguration(
+    active: ActiveTurn,
+    client: AntigravityAcpClient,
+    sessionId: SessionId,
+    sessionInfo: AcpRecord,
+  ): Promise<void> {
+    const configOptions = Array.isArray(sessionInfo.configOptions) ? sessionInfo.configOptions.map((item) => asRecord(item)) : [];
+    const model = String(active.input.model ?? "").trim();
+    let modelChanged = false;
+    if (model) {
+      const modelOption = configOptions.find((option) => option.id === "model");
+      if (!modelOption) throw new Error("当前 Antigravity CLI 不支持指定模型");
+      if (modelOption.currentValue !== model) {
+        if (!isSelectableOptionValue(modelOption, model)) {
+          throw new Error(`Antigravity 当前不可用模型：${model}`);
+        }
+        await client.setConfigOption(sessionId, "model", model);
+        modelChanged = true;
+      }
+    }
+    const effort = String(active.input.effort ?? "").trim();
+    if (effort) {
+      const effortOption = configOptions.find((option) => option.id === "thought_level");
+      if (!effortOption) throw new Error("当前 Antigravity CLI 不支持指定思考强度");
+      if (!isSelectableOptionValue(effortOption, effort)) {
+        throw new Error(`Antigravity 当前模型不支持思考强度：${effort}`);
+      }
+      // 切换模型可能同时重置思考档位，因此模型变更后显式重放目标强度。
+      if (effortOption.currentValue !== effort || modelChanged) {
+        await client.setConfigOption(sessionId, "thought_level", effort);
+      }
+    }
+    const desiredMode = active.planMode ? "plan" : "default";
+    const currentMode = String(asRecord(sessionInfo.modes).currentModeId ?? "");
+    if (currentMode !== desiredMode) {
+      await client.setMode(sessionId, desiredMode);
+    }
+  }
+
+  private setSessionId(sessionId: SessionId, active: ActiveTurn): void {
+    if (this.sessionId === sessionId) return;
+    this.sessionId = sessionId;
+    this.opts.onSessionId(sessionId);
+    this.emit(active, { type: "thread.started", payload: { sessionId } });
+  }
+
+  private async handleAgentRequest(active: ActiveTurn, method: string, params: AcpRecord): Promise<unknown> {
+    if (method !== "session/request_permission") {
+      throw new AcpRpcError(-32601, `Antigravity 不支持客户端方法：${method}`);
+    }
+    const sessionId = String(params.sessionId ?? "").trim();
+    if (sessionId && active.sessionId && sessionId !== active.sessionId) {
+      throw new AcpRpcError(-32602, "Antigravity 权限请求 sessionId 不匹配");
+    }
+    const toolCall = asRecord(params.toolCall);
+    const rawInput = asRecord(toolCall.rawInput ?? toolCall.raw_input);
+    const toolName = String(toolCall.title ?? toolCall.kind ?? "tool").trim() || "tool";
+    const toolKind = String(toolCall.kind ?? "").trim().toLowerCase();
+    const options = parsePermissionOptions(params.options);
+    const isPlatformTool = isAntigravityPlatformToolCall(active.bridge, rawInput);
+    if (isPlatformTool) {
+      // 平台工具由 bridge 交给 Host 执行器按统一 accessMode 门禁处理，不重复走原生工具审批。
+      return buildPermissionSelection(options, "accept") ?? { outcome: { outcome: "cancelled" } };
+    }
+    const sharedWorkspaceDecision = evaluateSharedWorkspaceProviderNativeToolPolicy({
+      context: active.input.sharedWorkspaceToolContext ?? null,
+      provider: "antigravity",
+      toolName,
+      toolInput: rawInput,
+      toolKind,
+    });
+    if (!sharedWorkspaceDecision.allowed) {
+      logger.warn("antigravity-session", "native tool denied by shared workspace policy", {
+        workspaceId: this.workspaceId, threadId: this.threadId, turnId: active.turnId,
+        toolName, rootCause: buildSharedWorkspaceProviderNativeDenyMessage(sharedWorkspaceDecision),
+      });
+      return buildPermissionSelection(options, "decline") ?? { outcome: { outcome: "cancelled" } };
+    }
+    const interactiveTool = /ask[_ -]?question|ask[_ -]?user|clarify/iu.test(`${String(toolCall.name ?? "")} ${String(toolCall.title ?? "")}`);
+    if (providerNativeToolsDenied(active.nativeToolPolicy)
+      && !(interactiveTool && providerNativeInteractionToolsAllowed(active.nativeToolPolicy))) {
+      return buildPermissionSelection(options, "decline") ?? { outcome: { outcome: "cancelled" } };
+    }
+    if (active.accessMode === "read-only") {
+      return READ_ONLY_TOOL_KINDS.has(toolKind) || interactiveTool
+        ? buildPermissionSelection(options, "accept") ?? { outcome: { outcome: "cancelled" } }
+        : buildPermissionSelection(options, "decline") ?? { outcome: { outcome: "cancelled" } };
+    }
+    if (active.accessMode === "full-access") {
+      return buildPermissionSelection(options, "accept") ?? { outcome: { outcome: "cancelled" } };
+    }
+    if (!options.length) {
+      return { outcome: { outcome: "cancelled" } };
+    }
+    const requestId = `antigravity_approval_${active.approvalSequence++}`;
+    const uiOptions: ApprovalOption[] = options.map((option) => ({
+      value: option.optionId,
+      label: option.name || option.optionId,
+      description: option.kind,
+      intent: option.kind.startsWith("allow") ? "accept" : "decline",
+    }));
+    return await new Promise<AcpRecord>((resolve) => {
+      active.pendingApprovals.set(requestId, { requestId, options, resolve });
+      this.emit(active, {
+        type: "approval.request",
+        payload: {
+          requestId,
+          toolName,
+          input: rawInput,
+          message: `Antigravity 请求执行工具 ${toolName}`,
+          approvalKind: "generic",
+          options: uiOptions,
+        },
+      });
+    });
+  }
+
+  private handleSessionUpdate(active: ActiveTurn, notification: AcpSessionUpdateNotification): void {
+    if (!active.acceptingUpdates) return;
+    if (active.sessionId && notification.sessionId !== active.sessionId) return;
+    const update = notification.update;
+    const kind = String(update.sessionUpdate ?? "").trim();
+    if (kind === "agent_message_chunk") {
+      const text = extractContentText(update.content);
+      if (!text) return;
+      const engineMessageId = String(update.messageId ?? "step-1").trim() || "step-1";
+      if (active.currentAssistantMessageId && active.currentAssistantMessageId !== engineMessageId) {
+        this.completeAssistant(active, active.currentAssistantMessageId, "provider");
+      }
+      active.currentAssistantMessageId = engineMessageId;
+      let itemId = active.assistantItems.get(engineMessageId);
+      if (!itemId) {
+        itemId = active.assistantItems.size === 0
+          ? active.input.assistantItemId as ItemId
+          : `item_assistant_${crypto.randomUUID()}` as ItemId;
+        active.assistantItems.set(engineMessageId, itemId);
+        this.assistantLifecycle.ensureStarted({ itemId, engineMessageId, turnId: active.turnId });
+        this.emit(active, {
+          type: "item.agentMessage.started",
+          payload: { itemId, engineMessageId, turnId: active.turnId },
+        });
+      }
+      const record = this.assistantLifecycle.appendDelta(itemId, text);
+      if (!record) return;
+      active.latestAssistantText = record.text;
+      this.emit(active, {
+        type: "item.agentMessage.delta",
+        payload: { itemId, engineMessageId, turnId: active.turnId, delta: text },
+      });
+      return;
+    }
+    if (kind === "agent_thought_chunk") {
+      const text = extractContentText(update.content);
+      if (!text) return;
+      const itemId = active.input.reasoningItemId as ItemId;
+      if (!active.reasoningStarted) {
+        active.reasoningStarted = true;
+        this.emit(active, { type: "item.reasoning.started", payload: { itemId } });
+      }
+      this.emit(active, { type: "item.reasoning.delta", payload: { itemId, delta: text } });
+      return;
+    }
+    if (kind === "tool_call" || kind === "tool_call_update") {
+      this.handleToolUpdate(active, update);
+      return;
+    }
+    if (kind === "usage_update") {
+      this.handleUsageUpdate(active, update);
+      return;
+    }
+    if (kind === "plan") {
+      const entries = Array.isArray(update.entries) ? update.entries.map((entry) => asRecord(entry)) : [];
+      const todolistItems = entries.map((entry) => ({
+        step: String(entry.content ?? entry.title ?? "").trim(),
+        status: String(entry.status ?? "").trim(),
+      })).filter((item) => Boolean(item.step));
+      if (!todolistItems.length) return;
+      const inProgress = todolistItems.find((item) => /in[_-]?progress|doing|running/iu.test(item.status))?.step ?? "";
+      this.emit(active, {
+        type: "item.tool.completed",
+        payload: {
+          itemId: `plan_turn_${active.turnId}` as ItemId,
+          toolName: "update_plan",
+          output: { plan: entries, turnId: active.turnId },
+          status: "completed",
+          ...(inProgress ? { summary: inProgress } : {}),
+          todolistItems,
+        },
+      });
+    }
+  }
+
+  private handleToolUpdate(active: ActiveTurn, update: AcpRecord): void {
+    const toolCallId = String(update.toolCallId ?? update.tool_call_id ?? "").trim();
+    if (!toolCallId) return;
+    const existing = active.toolCalls.get(toolCallId);
+    const title = String(update.title ?? "").trim();
+    const kind = String(update.kind ?? "").trim();
+    const toolName = title || existing?.toolName || kind || "tool";
+    const nextInput = update.rawInput ?? update.raw_input ?? existing?.input;
+    const state: ToolCallState = existing ?? {
+      itemId: toolCallId as ItemId,
+      toolName,
+      started: false,
+      completed: false,
+      input: nextInput,
+      lastOutput: "",
+    };
+    state.toolName = toolName;
+    state.input = nextInput;
+    active.toolCalls.set(toolCallId, state);
+    if (!state.started) {
+      state.started = true;
+      this.emit(active, {
+        type: "item.tool.started",
+        payload: { itemId: state.itemId, toolName, input: state.input, summary: toolName },
+      });
+    } else if (existing && nextInput !== undefined && nextInput !== existing.input) {
+      this.emit(active, {
+        type: "item.tool.inputUpdated",
+        payload: { itemId: state.itemId, toolName, input: state.input, summary: toolName },
+      });
+    }
+    const status = String(update.status ?? "").trim().toLowerCase();
+    const contentText = extractToolContentText(update.content);
+    if (status === "completed" || status === "failed" || status === "error") {
+      if (state.completed) return;
+      state.completed = true;
+      const output = update.rawOutput ?? update.raw_output ?? (contentText || undefined);
+      this.emit(active, {
+        type: "item.tool.completed",
+        payload: {
+          itemId: state.itemId,
+          toolName,
+          output,
+          ...(status === "completed" ? {} : { error: contentText || "工具执行失败" }),
+          status: status === "completed" ? "completed" : "failed",
+          summary: toolName,
+        },
+      });
+      return;
+    }
+    if (contentText && contentText !== state.lastOutput) {
+      const isAppend = state.lastOutput.length > 0 && contentText.startsWith(state.lastOutput);
+      const delta = isAppend ? contentText.slice(state.lastOutput.length) : contentText;
+      state.lastOutput = contentText;
+      this.emit(active, {
+        type: "item.tool.outputDelta",
+        payload: { itemId: state.itemId, toolName, delta, mode: isAppend ? "append" : "replace", summary: toolName },
+      });
+    }
+  }
+
+  private handleUsageUpdate(active: ActiveTurn, update: AcpRecord): void {
+    const used = asNullableNumber(update.used);
+    const size = asNullableNumber(update.size);
+    if (used === null && size === null) return;
+    if (used !== null) active.contextUsed = used;
+    if (size !== null) active.contextWindowSize = size;
+    const tokenUsage: TokenUsageSnapshot = {
+      inputTokens: null,
+      outputTokens: null,
+      cachedInputTokens: null,
+      cacheCreationInputTokens: null,
+      totalTokens: used,
+      modelContextWindow: size ?? active.contextWindowSize,
+    };
+    this.emit(active, {
+      type: "tokenUsage.updated",
+      payload: { tokenUsage, source: "current" },
+    });
+  }
+
+  /** 将 ACP prompt 返回的本轮 usage 汇总成明细快照，并累加到会话总计。 */
+  private handlePromptResultUsage(active: ActiveTurn, result: AcpRecord): void {
+    const usage = asRecord(result.usage);
+    const inputTokens = asNullableNumber(usage.inputTokens ?? usage.input_tokens);
+    const outputTokens = asNullableNumber(usage.outputTokens ?? usage.output_tokens);
+    const cachedInputTokens = asNullableNumber(usage.cachedReadTokens ?? usage.cached_read_tokens);
+    const cacheCreationInputTokens = asNullableNumber(usage.cachedWriteTokens ?? usage.cached_write_tokens);
+    const reasoningOutputTokens = asNullableNumber(usage.thoughtTokens ?? usage.thought_tokens);
+    const totalTokens = asNullableNumber(usage.totalTokens ?? usage.total_tokens);
+    if ([inputTokens, outputTokens, cachedInputTokens, cacheCreationInputTokens, reasoningOutputTokens, totalTokens].every((value) => value === null)) return;
+    const currentUsage: TokenUsageSnapshot = {
+      inputTokens,
+      outputTokens,
+      cachedInputTokens,
+      cacheCreationInputTokens,
+      // prompt 返回的 totalTokens 是轮内多次模型调用累计；当前上下文占用以 usage_update.used 为准。
+      totalTokens: active.contextUsed ?? totalTokens,
+      reasoningOutputTokens,
+      modelContextWindow: active.contextWindowSize,
+    };
+    this.emit(active, {
+      type: "tokenUsage.updated",
+      payload: { tokenUsage: currentUsage, source: "current" },
+    });
+    this.emit(active, {
+      type: "tokenUsage.updated",
+      payload: { tokenUsage: { ...currentUsage, totalTokens }, source: "cumulative", cumulativeMode: "delta" },
+    });
+  }
+
+  private completeAssistant(active: ActiveTurn, engineMessageId: string, source: "provider" | "runtime_close_reconcile"): void {
+    const itemId = active.assistantItems.get(engineMessageId);
+    if (!itemId) return;
+    const record = this.assistantLifecycle.get(itemId);
+    if (!record || record.completed) return;
+    const nextRevision = record.revision + 1;
+    const completed = this.assistantLifecycle.markCompleted({
+      itemId,
+      text: record.text,
+      revision: nextRevision,
+      phase: record.phase,
+      completionSource: source,
+    });
+    if (!completed) return;
+    this.emit(active, buildAssistantCompletedEvent({
+      workspaceId: this.workspaceId,
+      threadId: this.threadId,
+      engine: "antigravity",
+      itemId,
+      engineMessageId,
+      turnId: active.turnId,
+      text: completed.text,
+      revision: nextRevision,
+      phase: completed.phase,
+      completionSource: source,
+    }));
+  }
+
+  private completeAllAssistants(active: ActiveTurn, source: "provider" | "runtime_close_reconcile"): void {
+    for (const engineMessageId of active.assistantItems.keys()) {
+      this.completeAssistant(active, engineMessageId, source);
+    }
+  }
+
+  /** 在每个异步启动阶段后检查中断/致命失败，防止已停止的回合继续进入下一环节或 prompt。 */
+  private throwIfTurnAborted(active: ActiveTurn): void {
+    if (active.fatalError) throw active.fatalError;
+    if (active.manualInterrupt) throw active.manualInterrupt;
+  }
+
+  /** 平台工具报告致命失败后收口本轮审批并取消/终止 ACP 会话。 */
+  private failActiveTurn(active: ActiveTurn, error: Error): void {
+    if (active.fatalError) return;
+    active.fatalError = error;
+    this.expirePendingApprovals(active, "平台工具回合失败，审批请求已失效。");
+    if (active.cancelKillTimer) clearTimeout(active.cancelKillTimer);
+    active.cancelKillTimer = setTimeout(() => { void active.client?.dispose(); }, CANCEL_KILL_DELAY_MS);
+    active.cancelKillTimer.unref?.();
+    try { if (active.client && active.sessionId) active.client.cancel(active.sessionId); } catch { /* 进程退出由 dispose 结算 */ }
+  }
+
+  private expirePendingApprovals(active: ActiveTurn, message: string): void {
+    if (!active.pendingApprovals.size) return;
+    const pending = [...active.pendingApprovals.values()];
+    active.pendingApprovals.clear();
+    for (const approval of pending) {
+      this.emit(active, { type: "approval.expired", payload: { requestId: approval.requestId, message } });
+      approval.resolve({ outcome: { outcome: "cancelled" } });
+    }
+  }
+
+  private emit(
+    active: ActiveTurn,
+    event: { type: ConversationEventInput["type"] } & Record<string, unknown>,
+  ): void {
+    const full = {
+      ts: Date.now(),
+      workspaceId: this.workspaceId,
+      threadId: this.threadId,
+      engine: "antigravity",
+      ...event,
+    } as unknown as ConversationEventInput;
+    active.emitters.conversation(full);
+  }
+
+  private async withDatabase<T>(operation: () => T): Promise<T> {
+    return this.opts.withLegacyDatabase
+      ? await this.opts.withLegacyDatabase(`antigravity:${this.threadId}`, operation)
+      : operation();
+  }
+}
+
+/** 构造 agy 子进程环境：有托管凭据时清理冲突变量并注入本回合凭据，否则保留本机原生认证环境。 */
+export function buildAntigravityEnv(cli: ResolvedAntigravityCli, credentialConfig: EngineCredentialConfig | null): NodeJS.ProcessEnv {
+  const env = buildClientChildProcessEnv(process.env, cli.command);
+  if (credentialConfig?.apiKey) {
+    for (const key of [
+      "GEMINI_API_KEY",
+      "GOOGLE_GEMINI_BASE_URL",
+      "GOOGLE_API_KEY",
+      "AGY_LLM_GATEWAY_URL",
+      "AGY_LLM_GATEWAY_API_KEY",
+    ]) {
+      delete env[key];
+    }
+    env.GEMINI_API_KEY = credentialConfig.apiKey;
+    if (credentialConfig.baseUrl) env.GOOGLE_GEMINI_BASE_URL = credentialConfig.baseUrl;
+  }
+  return env;
+}
+
+function requireSessionId(sessionInfo: AcpRecord): SessionId {
+  const id = String(sessionInfo.sessionId ?? "").trim();
+  if (!id) throw new Error("Antigravity ACP session/new 未返回 sessionId");
+  return id as SessionId;
+}
+
+function isAuthenticationRequired(error: unknown): boolean {
+  if (!(error instanceof AcpRpcError)) return false;
+  return /authentication required|not signed in|login/iu.test(error.message);
+}
+
+function createLoginRequiredError(cause: unknown): Error {
+  return Object.assign(new Error("Antigravity CLI 未登录：请先在设置中登录 Google 账号或配置 Google Gemini Key", { cause }), {
+    code: "ANTIGRAVITY_LOGIN_REQUIRED",
+  });
+}
+
+function createManualInterruptError(): Error {
+  return Object.assign(new Error("Antigravity 回合已手动中断"), {
+    code: MANUAL_TURN_INTERRUPT_CODE,
+    terminationKind: "manual_interrupt" as const,
+  });
+}
+
+function isSelectableOptionValue(option: AcpRecord, value: string): boolean {
+  const options = Array.isArray(option.options) ? option.options.map((item) => asRecord(item)) : [];
+  return options.some((item) => String(item.value ?? "") === value);
+}
+
+function parsePermissionOptions(raw: unknown): AcpPermissionOption[] {
+  if (!Array.isArray(raw)) return [];
+  const result: AcpPermissionOption[] = [];
+  for (const item of raw) {
+    const record = asRecord(item);
+    const optionId = String(record.optionId ?? record.option_id ?? "").trim();
+    if (!optionId) continue;
+    result.push({
+      optionId,
+      name: String(record.name ?? "").trim(),
+      kind: String(record.kind ?? "").trim().toLowerCase(),
+    });
+  }
+  return result;
+}
+
+function buildPermissionSelection(options: readonly AcpPermissionOption[], intent: "accept" | "decline"): AcpRecord | null {
+  const chosen = selectApprovalOption(options, intent, null);
+  return chosen ? { outcome: { outcome: "selected", optionId: chosen.optionId } } : null;
+}
+
+function selectApprovalOption(
+  options: readonly AcpPermissionOption[],
+  decision: "accept" | "decline",
+  explicitChoice: string | null | undefined,
+): AcpPermissionOption | null {
+  const choice = String(explicitChoice ?? "").trim();
+  if (choice) {
+    const direct = options.find((option) => option.optionId === choice || option.name === choice);
+    if (direct) return direct;
+  }
+  const preferredKinds = decision === "accept"
+    ? ["allow_once", "allow_always"]
+    : ["reject_once", "reject_always"];
+  for (const kind of preferredKinds) {
+    const match = options.find((option) => option.kind === kind);
+    if (match) return match;
+  }
+  const prefix = decision === "accept" ? "allow" : "reject";
+  return options.find((option) => option.kind.startsWith(prefix)) ?? null;
+}
+
+function extractContentText(content: unknown): string {
+  if (!content) return "";
+  if (Array.isArray(content)) {
+    return content.map((item) => extractContentText(item)).join("");
+  }
+  if (typeof content === "string") return content;
+  const record = asRecord(content);
+  return typeof record.text === "string" ? record.text : "";
+}
+
+function extractToolContentText(content: unknown): string {
+  if (!content) return "";
+  if (Array.isArray(content)) return content.map((item) => extractToolContentText(item)).join("\n");
+  if (typeof content === "string") return content;
+  const record = asRecord(content);
+  if (typeof record.text === "string") return record.text;
+  if (typeof record.content === "string") return record.content;
+  if (record.content) return extractContentText(record.content);
+  return "";
+}
+
+function buildPromptBlocks(text: string, images: string[]): unknown[] {
+  const blocks: unknown[] = [];
+  const trimmedText = String(text ?? "").trim();
+  if (trimmedText) blocks.push({ type: "text", text: trimmedText });
+  for (const image of images ?? []) {
+    const block = buildImageBlock(image);
+    if (block) blocks.push(block);
+  }
+  if (!blocks.length) throw new Error("Antigravity 消息内容为空：需要文本或图片");
+  return blocks;
+}
+
+function buildImageBlock(raw: string): AcpRecord | null {
+  const value = String(raw ?? "").trim();
+  if (!value) return null;
+  const dataUrl = value.match(/^data:([^;,]+);base64,(.+)$/su);
+  if (dataUrl) {
+    return { type: "image", data: dataUrl[2], mimeType: dataUrl[1] || "image/png" };
+  }
+  if (value.startsWith("http://") || value.startsWith("https://")) {
+    throw new Error("Antigravity 会话暂不支持通过 URL 传入图片，请改为上传本地图片");
+  }
+  try {
+    const data = fs.readFileSync(value).toString("base64");
+    return { type: "image", data, mimeType: guessImageMimeType(value) };
+  } catch (error) {
+    throw new Error(`无法读取图片文件：${value}`, { cause: error });
+  }
+}
+
+function guessImageMimeType(filePath: string): string {
+  switch (path.extname(filePath).toLowerCase()) {
+    case ".jpg":
+    case ".jpeg":
+      return "image/jpeg";
+    case ".webp":
+      return "image/webp";
+    case ".gif":
+      return "image/gif";
+    default:
+      return "image/png";
+  }
+}
+
+/** 识别 agy 通过 call_mcp_tool 转发的 CodeFlow 平台工具调用。 */
+function isAntigravityPlatformToolCall(bridge: AntigravityPlatformToolBridge | null, rawInput: AcpRecord): boolean {
+  if (!bridge) return false;
+  const serverName = String(rawInput.ServerName ?? rawInput.serverName ?? rawInput.server_name ?? "").trim();
+  const toolName = String(rawInput.ToolName ?? rawInput.toolName ?? rawInput.tool_name ?? "").trim();
+  return serverName === ANTIGRAVITY_PLATFORM_MCP_SERVER_NAME && bridge.isPlatformToolName(toolName);
+}
+
+function asRecord(value: unknown): AcpRecord {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as AcpRecord : {};
+}
+
+function asNullableNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}

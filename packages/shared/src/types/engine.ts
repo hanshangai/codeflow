@@ -1,11 +1,11 @@
-export type EngineType = "claude" | "codex";
+export type EngineType = "claude" | "codex" | "antigravity";
 
 export type AccessMode = "read-only" | "current" | "full-access";
 
 /** Codex app-server 支持的服务档位；当前产品只开放 Fast，不暴露 Flex。 */
 export type CodexServiceTier = "fast";
 
-export type EngineModelProviderId = "anthropic" | "deepseek" | "moonshot" | "openai" | "qwen" | "zai";
+export type EngineModelProviderId = "anthropic" | "deepseek" | "gemini" | "moonshot" | "openai" | "qwen" | "zai";
 
 export type EngineModelProviderInfo = {
   providerId: EngineModelProviderId;

@@ -1,9 +1,9 @@
 import {
-  CLAUDE_MODELS,
-  CODEX_MODELS,
   ENGINE_PROVIDER_BASE_URLS,
+  getEngineModels,
   getEngineProviderLabel,
   type EngineModelProviderId,
+  type EngineType,
 } from "@codeflowai/shared";
 
 const MAX_ERROR_DETAIL_LENGTH = 500;
@@ -11,7 +11,7 @@ export const PROVIDER_KEY_TEST_TIMEOUT_MS = 15_000;
 export const PROVIDER_KEY_TEST_MAX_RESPONSE_BYTES = 64 * 1024;
 
 export type ProviderKeyTestConfig = {
-  engine: "claude" | "codex";
+  engine: EngineType;
   providerId: EngineModelProviderId;
   apiKey: string;
   baseUrl: string | null;
@@ -26,8 +26,8 @@ export type ProviderKeyTestHttpRequest = {
 };
 
 /** 选择该供应商的目录默认模型；测试不依赖用户当前会话模型。 */
-export function resolveProviderTestModel(engine: "claude" | "codex", providerId: EngineModelProviderId): string | null {
-  const models = engine === "claude" ? CLAUDE_MODELS : CODEX_MODELS;
+export function resolveProviderTestModel(engine: EngineType, providerId: EngineModelProviderId): string | null {
+  const models = getEngineModels(engine);
   return (models.find((model) => model.providerId === providerId && model.isDefault)
     ?? models.find((model) => model.providerId === providerId))?.id ?? null;
 }
@@ -50,6 +50,23 @@ export function buildProviderKeyTestRequest(config: ProviderKeyTestConfig): Prov
         authorization: `Bearer ${config.apiKey}`,
       },
       body: JSON.stringify({ model, max_tokens: 1, messages: [{ role: "user", content: "ping" }] }),
+    };
+  }
+  if (config.engine === "antigravity") {
+    // agy 通过 x-goog-api-key 调用 Gemini v1beta generateContent；Base URL 与服务启动口径一致不含 /v1beta。
+    const geminiBase = baseUrl.endsWith("/v1beta") ? baseUrl : `${baseUrl}/v1beta`;
+    return {
+      url: `${geminiBase}/models/${encodeURIComponent(model)}:generateContent`,
+      model,
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-goog-api-key": config.apiKey,
+      },
+      body: JSON.stringify({
+        contents: [{ role: "user", parts: [{ text: "ping" }] }],
+        generationConfig: { maxOutputTokens: 1 },
+      }),
     };
   }
   // Codex 运行时使用 Responses API；用最小请求验证真实端点，不猜测模型列表能力。

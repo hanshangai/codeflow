@@ -233,11 +233,11 @@ export function buildPrivateSoftwareUpdateItems(input: {
   claude: EngineStatus;
   codex: EngineStatus;
 }): SoftwareUpdateStatus[] {
-  return [input.claude, input.codex].map((status) => {
-    const entry = input.manifest.engines[status.engineType];
+  return ([[input.claude, "claude"], [input.codex, "codex"]] as const).map(([status, engineType]) => {
+    const entry = input.manifest.engines[engineType];
     const currentVersion = extractEngineVersion(status.version);
     return {
-      engineType: status.engineType,
+      engineType,
       installed: status.installed,
       currentVersion,
       latestVersion: entry.version,

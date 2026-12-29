@@ -26,7 +26,7 @@ export type EngineWorkspaceLogWriter = (workspaceId: WorkspaceId, entry: Workspa
 const engineWorkspaceLogFailure = Symbol("engine-workspace-log-failure");
 
 /** 高频引擎帧写滚动 Client 日志，字段由调用方白名单提供。 */
-export function logEngineInteraction(engine: "claude" | "codex", workspaceId: WorkspaceId,
+export function logEngineInteraction(engine: EngineType, workspaceId: WorkspaceId,
   action: string, fields: () => Record<string, unknown>): void {
   if (!logger.isDebugEnabled()) return;
   const data = fields();

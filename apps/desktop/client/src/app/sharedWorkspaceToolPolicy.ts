@@ -60,9 +60,10 @@ export function evaluateSharedWorkspaceHostToolPolicy(input: {
 /** 判定原生工具是否需要共享写锁；工具审批仍由会话处理。 */
 export function evaluateSharedWorkspaceProviderNativeToolPolicy(input: {
   context: SharedWorkspaceToolExecutionContext | null | undefined;
-  provider: "codex" | "claude";
+  provider: "codex" | "claude" | "antigravity";
   toolName: string;
   toolInput?: unknown;
+  toolKind?: string | null;
 }): SharedWorkspaceToolPolicyDecision {
   const context = input.context ?? null;
   if (!context) return { allowed: true, reason: "no-context" };
@@ -72,7 +73,11 @@ export function evaluateSharedWorkspaceProviderNativeToolPolicy(input: {
   if (input.provider === "claude" && input.toolName.trim().toLowerCase() === "webfetch") {
     return { allowed: true, reason: "read-only-tool" };
   }
-  const nativeKind = classifyProviderNativeTool(input.toolName, input.toolInput);
+  const toolKind = String(input.toolKind ?? "").trim().toLowerCase();
+  if (input.provider === "antigravity" && ["read", "search", "think", "fetch"].includes(toolKind)) {
+    return { allowed: true, reason: "read-only-tool" };
+  }
+  const nativeKind = classifyProviderNativeTool(`${input.toolName} ${toolKind}`, input.toolInput);
   if (nativeKind === "interactive") return { allowed: true, reason: "interactive-tool" };
   if (nativeKind === "read") return { allowed: true, reason: "read-only-tool" };
   return denyWriteTool(nativeKind === "terminal" ? "terminal.action" : "workspace.fs.write");

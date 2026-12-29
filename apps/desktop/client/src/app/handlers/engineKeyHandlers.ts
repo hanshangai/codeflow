@@ -3,6 +3,7 @@ import {
   getEngineProviderLabel,
   normalizeEngineKeyProviderId,
   type EngineModelProviderId,
+  type EngineType,
 } from "@codeflowai/shared";
 
 import { writeEngineConfig } from "../../enginesConfig.js";
@@ -19,7 +20,7 @@ import { logger } from "../../logger.js";
 import type { ApiHandlerContext, ApiRequestMessage } from "../handleApiRequest.js";
 import { interruptTurnBestEffort } from "../turnInterrupt.js";
 
-type EngineKeyEngine = "claude" | "codex";
+type EngineKeyEngine = EngineType;
 const engineKeyMutationTailByEngine = new Map<EngineKeyEngine, Promise<void>>();
 const CODEX_KEY_SWITCH_CONFLICT_CODE = "CONFLICT";
 const CODEX_KEY_SWITCH_PREVIEW_LIMIT = 10;
@@ -44,8 +45,8 @@ export function handleEngineKeysList(ctx: ApiHandlerContext, req: ApiRequestMess
 export async function handleEngineKeysTest(ctx: ApiHandlerContext, req: ApiRequestMessage): Promise<void> {
   const body = req.body as any;
   const engineInput = String(body?.engine ?? "").trim();
-  if (engineInput !== "claude" && engineInput !== "codex") {
-    ctx.send({ t: "api.res", id: req.id, status: 400, body: { ok: false, message: "参数错误：engine 必须为 claude 或 codex" } });
+  if (engineInput !== "claude" && engineInput !== "codex" && engineInput !== "antigravity") {
+    ctx.send({ t: "api.res", id: req.id, status: 400, body: { ok: false, message: "参数错误：engine 必须为 claude、codex 或 antigravity" } });
     return;
   }
   const providerId = normalizeEngineKeyProviderId(engineInput, typeof body?.providerId === "string" ? body.providerId : null);
@@ -118,8 +119,8 @@ export async function handleEngineKeysUpsert(ctx: ApiHandlerContext, req: ApiReq
     ctx.send({ t: "api.res", id: req.id, status: 400, body: { ok: false, message: "参数错误：label" } });
     return;
   }
-  if (engine !== "claude" && engine !== "codex") {
-    ctx.send({ t: "api.res", id: req.id, status: 400, body: { ok: false, message: "参数错误：engine 必须为 claude 或 codex" } });
+  if (engine !== "claude" && engine !== "codex" && engine !== "antigravity") {
+    ctx.send({ t: "api.res", id: req.id, status: 400, body: { ok: false, message: "参数错误：engine 必须为 claude、codex 或 antigravity" } });
     return;
   }
   const providerId = normalizeEngineKeyProviderId(engine, providerIdInput);
@@ -148,6 +149,8 @@ export async function handleEngineKeysUpsert(ctx: ApiHandlerContext, req: ApiReq
           && await database(ctx, () => shouldSyncCodexNativeConfigAfterUpsert(ctx, current, providerId))
         ) {
           await prepareCodexKeySwitch(ctx, stopRunningTurns);
+        } else if (targetEngine === "antigravity" && current.isActive) {
+          await prepareAntigravityKeySwitch(ctx, stopRunningTurns);
         }
         return await mutateEngineKeysWithNativeSync(
           ctx,
@@ -164,6 +167,8 @@ export async function handleEngineKeysUpsert(ctx: ApiHandlerContext, req: ApiReq
       const created = await runEngineKeyMutationExclusive(engine, async () => {
         if (engine === "codex" && !await database(ctx, () => ctx.db.engineKeys.getActive(engine, providerId))) {
           await prepareCodexKeySwitch(ctx, stopRunningTurns);
+        } else if (engine === "antigravity" && !await database(ctx, () => ctx.db.engineKeys.getActive(engine, providerId))) {
+          await prepareAntigravityKeySwitch(ctx, stopRunningTurns);
         }
         return await mutateEngineKeysWithNativeSync(
           ctx,
@@ -193,6 +198,7 @@ function shouldSyncCodexNativeConfigAfterUpsert(
 /** 处理 `engineKeys.delete`：删除 Key。 */
 export async function handleEngineKeysDelete(ctx: ApiHandlerContext, req: ApiRequestMessage): Promise<void> {
   const id = String((req.body as any)?.id ?? "").trim();
+  const stopRunningTurns = (req.body as any)?.stopRunningTurns === true;
   if (!id) {
     ctx.send({ t: "api.res", id: req.id, status: 400, body: { ok: false, message: "参数错误：id" } });
     return;
@@ -203,11 +209,13 @@ export async function handleEngineKeysDelete(ctx: ApiHandlerContext, req: ApiReq
     if (existing) {
       if (existing.source === 'builtin') {
         if (!ctx.builtInRelayCredentials) throw new Error('内置凭据服务尚未就绪');
+        if (existing.engine === "antigravity" && existing.isActive) await prepareAntigravityKeySwitch(ctx, stopRunningTurns);
         await ctx.builtInRelayCredentials.delete(id, req.id);
         ctx.send({ t: 'api.res', id: req.id, status: 200, body: { ok: true } });
         return;
       }
       const targetEngine = existing.engine as EngineKeyEngine;
+      if (targetEngine === "antigravity" && existing.isActive) await prepareAntigravityKeySwitch(ctx, stopRunningTurns);
       await runEngineKeyMutationExclusive(targetEngine, async () => {
         const current = await database(ctx, () => ctx.db.engineKeys.get(id));
         if (!current) return;
@@ -245,13 +253,19 @@ export async function handleEngineKeysActivate(ctx: ApiHandlerContext, req: ApiR
     const engine = target.engine as EngineKeyEngine;
     if (target.source === 'builtin') {
       if (!ctx.builtInRelayCredentials) throw new Error('内置凭据服务尚未就绪');
-      const activated = await ctx.builtInRelayCredentials.activate(id, req.id, engine === 'codex' ? async () => { await prepareCodexKeySwitch(ctx, stopRunningTurns); await ctx.sessions.restartCodexProcesses(); } : undefined);
+      const prepareKeySwitch = engine === "codex"
+        ? async () => { await prepareCodexKeySwitch(ctx, stopRunningTurns); await ctx.sessions.restartCodexProcesses(); }
+        : engine === "antigravity"
+          ? async () => { await prepareAntigravityKeySwitch(ctx, stopRunningTurns); }
+          : undefined;
+      const activated = await ctx.builtInRelayCredentials.activate(id, req.id, prepareKeySwitch);
       ctx.send({ t: 'api.res', id: req.id, status: 200, body: { ok: true, key: projectEngineKey(ctx, activated) } });
       return;
     }
     const activated = await runEngineKeyMutationExclusive(engine, async () => {
       await database(ctx, () => requireEngineKeyInScope(ctx, id, engine));
       if (engine === "codex") await prepareCodexKeySwitch(ctx, stopRunningTurns);
+      else if (engine === "antigravity") await prepareAntigravityKeySwitch(ctx, stopRunningTurns);
       return await mutateEngineKeysWithNativeSync(
         ctx,
         engine,
@@ -264,6 +278,51 @@ export async function handleEngineKeysActivate(ctx: ApiHandlerContext, req: ApiR
   } catch (e) {
     sendEngineKeyMutationError(ctx, req, e);
   }
+}
+
+/** 检查并收口运行中的 Antigravity 普通回合；通过后才能切换其 Credential。 */
+export async function prepareAntigravityKeySwitch(ctx: ApiHandlerContext, stopRunningTurns: boolean): Promise<void> {
+  const runningTurns = await database(ctx, () => listRunningEngineTurns(ctx, "antigravity"));
+  if (runningTurns.length > 0 && !stopRunningTurns) {
+    throw createCodexKeySwitchConflict(
+      `当前 Client 有 ${runningTurns.length} 个 Antigravity 回合运行中，确认停止后才能切换 Key。`,
+      {
+        reason: CODEX_KEY_SWITCH_CONFLICT_REASONS.runningTurnsConfirmRequired,
+        runningCount: runningTurns.length,
+        runningTurns: previewRunningTurns(runningTurns),
+      },
+    );
+  }
+  if (runningTurns.length === 0) {
+    await ctx.sessions.releaseIdleSessionsForEngine("antigravity");
+    return;
+  }
+  const results = await Promise.allSettled(
+    runningTurns.map(async (turn) => await interruptTurnBestEffort(ctx, turn, { ensureTerminalEvent: true })),
+  );
+  const failures = results.flatMap((result, index) => result.status === "rejected" ? [{ turn: runningTurns[index]!, cause: result.reason }] : []);
+  const pending = await database(ctx, () => listRunningEngineTurns(ctx, "antigravity"));
+  if (failures.length === 0 && pending.length === 0) {
+    await ctx.sessions.releaseIdleSessionsForEngine("antigravity");
+    return;
+  }
+  const causes = failures.map(({ cause }) => toEngineKeyError(cause, "Antigravity 回合停止失败"));
+  throw createCodexKeySwitchConflict(
+    `Antigravity 回合未全部安全停止（失败 ${failures.length}，仍运行 ${pending.length}）；Key 未切换。`,
+    {
+      reason: CODEX_KEY_SWITCH_CONFLICT_REASONS.runningTurnsStopFailed,
+      requestedCount: runningTurns.length,
+      failedCount: failures.length,
+      pendingCount: pending.length,
+      failedTurns: failures.slice(0, CODEX_KEY_SWITCH_PREVIEW_LIMIT).map(({ turn, cause }) => ({
+        ...previewRunningTurn(turn),
+        code: String((cause as { code?: unknown })?.code ?? "").trim() || null,
+        message: cause instanceof Error ? cause.message : String(cause),
+      })),
+      pendingTurns: previewRunningTurns(pending),
+    },
+    causes.length > 0 ? new AggregateError(causes, "Antigravity 回合停止失败", { cause: causes[0] }) : undefined,
+  );
 }
 
 /** 检查实验与普通回合；确认后复用正式 interrupt 链，全部收口才允许变更 Codex 配置。 */
@@ -291,9 +350,13 @@ function projectEngineKey(ctx: ApiHandlerContext, key: PersistedEngineKey) {
   return { ...entry, ...(key.source !== 'user_configured' ? { apiKey: '', runtimeAvailable: key.source === 'builtin' && ctx.builtInRelayCredentials?.isAvailable(key) === true } : {}) };
 }
 
-/** 配置变更时读取普通 Codex 运行态，不轮询也不维护第二套状态。 */
+/** 配置变更时读取指定引擎普通运行态，不轮询也不维护第二套状态。 */
+function listRunningEngineTurns(ctx: ApiHandlerContext, engine: EngineType): ThreadTurnRecord[] {
+  return ctx.db.turns.listRunning().filter((turn) => turn.engine === engine);
+}
+
 function listRunningCodexTurns(ctx: ApiHandlerContext): ThreadTurnRecord[] {
-  return ctx.db.turns.listRunning().filter((turn) => turn.engine === "codex");
+  return listRunningEngineTurns(ctx, "codex");
 }
 
 /** 受控实验只能由其 owner 取消；发现 Codex 实验时直接阻止切换。 */
@@ -423,6 +486,7 @@ export async function switchCodexToLocalSubscription(
 /** 处理 `engineKeys.deactivate`：停用 provider 默认 Key，允许该 provider 暂无默认 Key。 */
 export async function handleEngineKeysDeactivate(ctx: ApiHandlerContext, req: ApiRequestMessage): Promise<void> {
   const id = String((req.body as any)?.id ?? "").trim();
+  const stopRunningTurns = (req.body as any)?.stopRunningTurns === true;
   if (!id) {
     ctx.send({ t: "api.res", id: req.id, status: 400, body: { ok: false, message: "参数错误：id" } });
     return;
@@ -435,6 +499,7 @@ export async function handleEngineKeysDeactivate(ctx: ApiHandlerContext, req: Ap
       return;
     }
     const engine = target.engine as EngineKeyEngine;
+    if (engine === "antigravity" && target.isActive) await prepareAntigravityKeySwitch(ctx, stopRunningTurns);
     if (target.source === 'builtin') {
       if (!ctx.builtInRelayCredentials) throw new Error('内置凭据服务尚未就绪');
       const deactivated = await ctx.builtInRelayCredentials.deactivate(id, req.id);
@@ -473,6 +538,8 @@ async function syncEngineNativeConfigAfterActiveChange(ctx: ApiHandlerContext, e
     }
     return false;
   }
+  // Antigravity 每次回合通过进程环境注入 Key，不写入原生配置文件；运行中回合已在切换前收口。
+  if (engine === "antigravity") return false;
 
   const active = await database(ctx, () => ctx.db.engineKeys.getFirstActiveForEngine(engine));
   if (active) assertEngineKeySourceVerified(active);
@@ -564,7 +631,7 @@ async function mutateEngineKeysWithNativeSync<T>(
         failures.push(toEngineKeyError(restoreCause, "恢复 Codex 原生配置失败"));
       }
     }
-    const detail = failures.map((failure) => failure.message).join("；"), label = engine === 'codex' ? 'Codex' : 'Claude';
+    const detail = failures.map((failure) => failure.message).join("；"), label = engine === "codex" ? "Codex" : engine === "antigravity" ? "Antigravity" : "Claude";
     const aggregate = new AggregateError(
       failures,
       `${failures.length === 1

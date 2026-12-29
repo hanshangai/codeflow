@@ -147,6 +147,23 @@ test("empty chat panel keeps a model key entry while the guide is active", () =>
   assert.match(panel, /openSettings\("engine-keys"\)/u);
 });
 
+test("Antigravity status participates only when the client reports it", () => {
+  const antigravityStatus = status({ engineType: "antigravity", providerCredentialStatus: [], credentialStatus: { available: false, source: "none", message: null } });
+  const withEngines = (antigravityCredentialAvailable: boolean) => input({
+    hasKeysByEngine: { claude: false, codex: false, antigravity: false },
+    activeProviderIdsByEngine: { claude: [], codex: [], antigravity: [] },
+    statuses: {
+      claude: status(),
+      codex: status({ engineType: "codex" }),
+      antigravity: antigravityCredentialAvailable
+        ? status({ engineType: "antigravity", providerCredentialStatus: [{ providerId: "gemini", available: true, sources: ["codeflow_key"], message: null }], credentialStatus: { available: true, source: "codeflow_key", message: null } })
+        : antigravityStatus,
+    },
+  });
+  assert.equal(needsLocalModelSetup(withEngines(false)), true);
+  assert.equal(needsLocalModelSetup(withEngines(true)), false);
+});
+
 test("composer keeps inline guidance but no longer owns a one-shot modal", () => {
   const source = fs.readFileSync(new URL("../src/features/composer/components/chat-composer.vue", import.meta.url), "utf8");
   assert.match(source, /needsLocalModelSetup/u);

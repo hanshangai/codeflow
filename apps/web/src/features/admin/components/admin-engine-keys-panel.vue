@@ -10,7 +10,7 @@ import { isSharedWorkspaceSelectionId } from "../../../utils/workspaceId";
 
 defineOptions({ name: "AdminEngineKeysPanel" });
 
-type EngineKeyTab = "claude" | "codex" | "deepseek" | "moonshot" | "qwen" | "zai";
+type EngineKeyTab = "claude" | "codex" | "gemini" | "deepseek" | "moonshot" | "qwen" | "zai";
 
 const config = useConfigStore();
 const presence = usePresenceStore();
@@ -69,6 +69,12 @@ function isTabActive(tab: EngineKeyTab): boolean {
       <a-tab-pane key="claude" tab="Anthropic" :disabled="!modelTabsAvailable">
         <div class="admin-engine-keys-panel__pane">
           <EngineKeysPanel fill-height engine-scope="claude" provider-scope="anthropic" :active="isTabActive('claude')" :hide-disabled-reason-alert="Boolean(statusMessage)" />
+        </div>
+      </a-tab-pane>
+
+      <a-tab-pane key="gemini" tab="Google Gemini" :disabled="!modelTabsAvailable">
+        <div class="admin-engine-keys-panel__pane">
+          <EngineKeysPanel fill-height engine-scope="antigravity" provider-scope="gemini" :active="isTabActive('gemini')" :hide-disabled-reason-alert="Boolean(statusMessage)" />
         </div>
       </a-tab-pane>
 

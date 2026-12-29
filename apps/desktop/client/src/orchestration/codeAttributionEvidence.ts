@@ -345,6 +345,16 @@ function resolveExecutionAssociation(
     }) };
   }
 
+  if (snapshot.engine === "antigravity") {
+    return { issue: createIssue({
+      code: "execution_association_mismatch",
+      qualityReason: "ambiguous_attribution",
+      message: `Prompt Snapshot 暂不支持 Antigravity 引擎归属：promptSnapshotId=${snapshot.id}, threadId=${threadId}, turnId=${turnId}`,
+      promptSnapshotId: snapshot.id,
+      threadId,
+      turnId,
+    }) };
+  }
   return { value: {
     workspaceId,
     instanceId,

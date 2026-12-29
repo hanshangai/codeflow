@@ -4,6 +4,7 @@ import type { CodexRuntimeConfig, EngineCredentialConfig } from "../enginesConfi
 import type { ThreadRuntime, ThreadStore } from "../threads/threadStore.js";
 import { EngineProcessRuntime } from "./engineProcessRuntime.js";
 import { buildAssistantCompletedEvent } from "./assistantLifecycle.js";
+import { AntigravityThreadSession } from "./antigravity/antigravityThreadSession.js";
 import { ClaudeThreadSession } from "./claude/claudeThreadSession.js";
 import { CodexAppServerManager, type CodexAppServerThreadManager } from "./codex-app-server/codexAppServerManager.js";
 import { CODEX_APP_SERVER_RECOVERY_REQUEST_TIMEOUT_MS } from "./codex-app-server/codexAppServerWorkspace.js";
@@ -322,6 +323,25 @@ export class ThreadSessionManager {
       return created;
     }
 
+    if (thread.engine === "antigravity") {
+      const created = new AntigravityThreadSession({
+        withLegacyDatabase: this.opts.withLegacyDatabase,
+        waitForEventCapacity: () => this.opts.waitForEventCapacity?.(thread.workspaceId),
+        writeWorkspaceLog: this.opts.writeWorkspaceLog,
+        workspacePath,
+        workspaceId: thread.workspaceId,
+        threadId: thread.threadId,
+        initialSessionId: thread.sessionId,
+        onEngineProcessSnapshot: (snapshot) => this.engineProcesses.upsertThreadService(thread.threadId, snapshot),
+        onSessionId: (sid) => {
+          this.opts.threads.setSessionId(thread.threadId, sid);
+        },
+        acquireCredential: input => this.acquireCredentialForThread(thread.threadId, "antigravity", input),
+      });
+      this.sessions.set(thread.threadId, { session: created, lastUsedAt: this.idleCleanup.now() });
+      return created;
+    }
+
     throw new Error(`engine 未支持：${thread.engine}`);
   }
 
@@ -451,6 +471,28 @@ export class ThreadSessionManager {
     if (!workspacePath) throw new Error(`未知 workspaceId：${input.workspaceId}`);
     const isolatedThreadId = input.sessionKey as ThreadId;
     if (this.sessions.has(isolatedThreadId) || this.disposingByThreadId.has(isolatedThreadId)) throw new Error(`隔离会话已存在或正在释放：threadId=${isolatedThreadId}`);
+    if (input.engine === "antigravity") {
+      const session = new AntigravityThreadSession({
+        withLegacyDatabase: this.opts.withLegacyDatabase,
+        writeWorkspaceLog: this.opts.writeWorkspaceLog,
+        workspacePath,
+        workspaceId: input.workspaceId,
+        threadId: isolatedThreadId,
+        initialSessionId: input.initialSessionId ?? null,
+        onEngineProcessSnapshot: () => false,
+        onSessionId: (sessionId) => input.onSessionId(sessionId),
+        acquireCredential: leaseInput => this.acquireCredentialForThread(isolatedThreadId, "antigravity", leaseInput),
+      });
+      const record = { session, lastUsedAt: this.idleCleanup.now() };
+      this.sessions.set(isolatedThreadId, record);
+      return {
+        session,
+        dispose: async () => {
+          if (this.sessions.get(isolatedThreadId) !== record) return;
+          await this.disposeSessionRecord(isolatedThreadId, record, { flushActiveTurn: true, reason: "thread-disposed" });
+        },
+      };
+    }
     const session = input.engine === "claude"
       ? new ClaudeThreadSession({
           withLegacyDatabase: this.opts.withLegacyDatabase,
@@ -509,7 +551,9 @@ export class ThreadSessionManager {
     if (this.disposingByThreadId.has(threadId as ThreadId)) throw Object.assign(new Error(`thread session 正在释放：threadId=${threadId}`), { code: 'CONFLICT', details: { reason: 'thread_disposal_in_progress', threadId } });
     const service = this.opts.builtInRelayCredentials;
     if (!service) return { config: null, owner: null, assertCurrent() {}, release() {} };
-    const providerId = engine === 'claude' ? this.opts.resolveClaudeModelProvider?.(input.model) ?? undefined : undefined;
+    const providerId = engine === "claude"
+      ? this.opts.resolveClaudeModelProvider?.(input.model) ?? undefined
+      : engine === "antigravity" ? "gemini" : undefined;
     const lease = service.acquire({ engine, providerId, threadId, turnId: input.turnId });
     const prior = this.credentialOwnersByThread.get(threadId);
     if (prior && (!lease.owner || prior.generation !== lease.owner.generation || prior.accountSessionId !== lease.owner.accountSessionId || prior.ownerUserId !== lease.owner.ownerUserId || prior.serverOrigin !== lease.owner.serverOrigin)) {
@@ -532,6 +576,24 @@ export class ThreadSessionManager {
       else await this.codexAppServer.releaseThread(threadId as ThreadId);
       this.credentialOwnersByThread.delete(threadId);
     }
+  }
+
+  /** 释放指定引擎的空闲会话缓存并清除其凭据归属；存在在途回合或释放失败时显式报错。 */
+  async releaseIdleSessionsForEngine(engine: EngineType): Promise<void> {
+    const targets = [...this.sessions].filter(([, record]) => record.session.engine === engine);
+    for (const [threadId, record] of targets) {
+      if (this.credentialLeasesByThread.has(threadId) || record.session.hasActiveTurn()) {
+        throw Object.assign(new Error(`${engine} 回合尚未结束：threadId=${threadId}`), {
+          code: "CONFLICT",
+          details: { reason: "builtin_session_turn_in_progress", threadId, engine },
+        });
+      }
+    }
+    const results = await Promise.allSettled(targets.map(([threadId, record]) =>
+      this.disposeSessionRecord(threadId, record, { flushActiveTurn: false, reason: "thread-disposed" })));
+    const failures = results.flatMap((result, index) => result.status === "rejected"
+      ? [new Error(`${engine} 会话释放失败：threadId=${targets[index]![0]}`, { cause: result.reason })] : []);
+    if (failures.length) throw new AggregateError(failures, `${engine} 会话未完整释放`, { cause: failures[0] });
   }
 
   /** 显式自配切换仅释放指定 Key 的 Claude 会话；目标在途或释放失败均阻止切换。 */

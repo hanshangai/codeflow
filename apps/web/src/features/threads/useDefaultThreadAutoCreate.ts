@@ -82,17 +82,18 @@ export function useDefaultThreadAutoCreate(options: DefaultThreadAutoCreateOptio
    * 与新建会话弹窗口径一致；prepareAvailability 刷新后即与目标工作区对齐。
    */
   const activeProviderIdsByEngine = computed<Record<EngineType, string[]>>(() => ({
+    antigravity: engineKeys.providerIdsForEngine("antigravity"),
     codex: engineKeys.providerIdsForEngine("codex"),
     claude: engineKeys.providerIdsForEngine("claude"),
   }));
   /** 启用中 Key 集合签名：内置中转自动启用会写 Key，此处用它唤醒本次评估。 */
   const activeProviderSignature = computed(() => (
-    `${activeProviderIdsByEngine.value.codex.join(",")}|${activeProviderIdsByEngine.value.claude.join(",")}`
+    `${activeProviderIdsByEngine.value.antigravity.join(",")}|${activeProviderIdsByEngine.value.codex.join(",")}|${activeProviderIdsByEngine.value.claude.join(",")}`
   ));
   /** 引擎禁用原因签名：避免直接 watch computed 对象导致逐次引用变化。 */
   const disabledEngineSignature = computed(() => {
     const disabled = engineAvailability.disabledEngines.value;
-    return `${disabled.codex ?? ""}|${disabled.claude ?? ""}`;
+    return `${disabled.antigravity ?? ""}|${disabled.codex ?? ""}|${disabled.claude ?? ""}`;
   });
 
   let activeRun: DefaultThreadAutoCreateRun | null = null;

@@ -1384,7 +1384,8 @@ function getThreadSubtypeLabel(subtype: ThreadSubtype | null): string {
                 >
                   <span class="thread-list__engine-icon" :class="`thread-list__engine-icon--${item.engine ?? 'codex'}`">
                     <IconClaude v-if="(item.engine ?? 'codex') === 'claude'" :size="16" />
-                    <IconCodex v-else :size="14" />
+                    <IconCodex v-else-if="(item.engine ?? 'codex') === 'codex'" :size="14" />
+                    <span v-else>AG</span>
                   </span>
                   <div class="thread-list__item-body">
                     <div class="thread-list__item-top">
@@ -1494,7 +1495,8 @@ function getThreadSubtypeLabel(subtype: ThreadSubtype | null): string {
             >
               <span class="thread-list__engine-icon" :class="`thread-list__engine-icon--${item.engine ?? 'codex'}`">
                 <IconClaude v-if="(item.engine ?? 'codex') === 'claude'" :size="16" />
-                <IconCodex v-else :size="14" />
+                <IconCodex v-else-if="(item.engine ?? 'codex') === 'codex'" :size="14" />
+                <span v-else>AG</span>
               </span>
               <div class="thread-list__item-body">
                 <div class="thread-list__item-top">
@@ -1536,7 +1538,8 @@ function getThreadSubtypeLabel(subtype: ThreadSubtype | null): string {
         >
           <span class="thread-list__engine-icon" :class="`thread-list__engine-icon--${item.engine ?? 'codex'}`">
             <IconClaude v-if="(item.engine ?? 'codex') === 'claude'" :size="16" />
-            <IconCodex v-else :size="14" />
+            <IconCodex v-else-if="(item.engine ?? 'codex') === 'codex'" :size="14" />
+            <span v-else>AG</span>
           </span>
           <div class="thread-list__item-body">
             <div class="thread-list__item-top">

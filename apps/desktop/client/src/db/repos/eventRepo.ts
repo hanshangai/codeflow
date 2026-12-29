@@ -548,7 +548,7 @@ export class ConversationEventRepo {
           if (!event || typeof event !== "object" || Array.isArray(event) || event.schema !== 1
             || !Number.isSafeInteger(event.seq) || event.seq <= 0 || event.seq !== row.seq || event.threadId !== threadId
             || typeof event.workspaceId !== "string" || !event.workspaceId.trim() || event.workspaceId !== row.workspace_id
-            || (event.engine !== "codex" && event.engine !== "claude") || event.engine !== row.engine) {
+            || (event.engine !== "codex" && event.engine !== "claude" && event.engine !== "antigravity") || event.engine !== row.engine) {
             throw new Error("会话事件信封身份与记录不符");
           }
           if (!thread || row.workspace_id !== thread.workspace_id || row.engine !== thread.engine) {
@@ -799,7 +799,7 @@ export class ConversationEventRepo {
           || !Number.isSafeInteger(event.seq) || event.seq <= 0 || event.seq !== row.seq || event.threadId !== row.thread_id
           || event.workspaceId !== row.workspace_id || row.workspace_id !== progress.scope.workspaceId
           || event.engine !== row.engine || row.engine !== row.parent_engine
-          || (event.engine !== "codex" && event.engine !== "claude") || !Number.isSafeInteger(event.ts) || event.ts < 0
+          || (event.engine !== "codex" && event.engine !== "claude" && event.engine !== "antigravity") || !Number.isSafeInteger(event.ts) || event.ts < 0
           || typeof event.type !== "string" || !event.type || !event.payload || typeof event.payload !== "object" || Array.isArray(event.payload)) {
           throw new Error("canonical envelope identity or structure mismatch");
         }
@@ -1280,7 +1280,7 @@ export class RawEngineEventRepo {
         if (!event || typeof event !== "object" || Array.isArray(event) || event.schema !== 1
           || !Number.isSafeInteger(event.seq) || event.seq <= 0 || event.seq !== r.seq || event.threadId !== threadId
           || typeof event.workspaceId !== "string" || !event.workspaceId.trim() || event.workspaceId !== r.workspace_id
-          || (event.engine !== "codex" && event.engine !== "claude") || event.engine !== r.engine) {
+          || (event.engine !== "codex" && event.engine !== "claude" && event.engine !== "antigravity") || event.engine !== r.engine) {
           throw new Error("原始事件信封身份与记录不符");
         }
         if (!thread || r.workspace_id !== thread.workspace_id || r.engine !== thread.engine) {

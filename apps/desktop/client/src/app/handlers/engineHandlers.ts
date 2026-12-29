@@ -5,6 +5,7 @@ import { TextDecoder } from "node:util";
 import {
   ENGINE_MODEL_PROVIDERS,
   toEngineModelInfoFromCustomModel,
+  getDefaultEngineProviderId,
   getEngineProviderLabel,
   type EngineCredentialSource,
   type EngineCredentialStatus,
@@ -18,6 +19,8 @@ import {
 } from "@codeflowai/shared";
 
 import { readClaudeNativeAuthState, readCodexNativeAuthState, type NativeEngineAuthState } from "../../enginesConfig.js";
+import { readAntigravityNativeAuthState } from "../../engines/antigravity/antigravityAuth.js";
+import { resolveAntigravityCli } from "../../engines/antigravity/antigravityCli.js";
 import { resolveClaudeCli } from "../../engines/claude/claudeCli.js";
 import { resolveCliDisplayPath } from "../../engines/cliDisplayPath.js";
 import { resolveCodexCli } from "../../engines/codex-app-server/codexAppServerCli.js";
@@ -45,8 +48,15 @@ export type CliDetectionResult = {
 };
 
 export type EngineCliDetections = {
+  antigravity: CliDetectionResult;
   claude: CliDetectionResult;
   codex: CliDetectionResult;
+};
+
+const ENGINE_DISPLAY_NAMES: Record<EngineType, string> = {
+  antigravity: "Antigravity",
+  claude: "Claude",
+  codex: "Codex",
 };
 
 /** 控制 CLI 探测缓存复用策略。 */
@@ -97,17 +107,23 @@ export function createEngineCliDetectionLoader<T>(
 export async function handleEnginesStatus(ctx: ApiHandlerContext, req: ApiRequestMessage): Promise<void> {
   /** 探测进程期间释放数据库许可，只为目录与凭据快照持短段。 */
   const database = async <T>(run: () => T): Promise<T> => ctx.withDatabase ? ctx.withDatabase(req.id, run) : run();
-  const [customClaudeModels, customCodexModels] = await database(() => [ctx.localWorkspaceOnly ? getRuntimeEngineModels("claude")
+  const [customClaudeModels, customCodexModels, customAntigravityModels] = await database(() => [ctx.localWorkspaceOnly ? getRuntimeEngineModels("claude")
     : ctx.db.engineCustomModels.listEnabledByEngine("claude").map(toEngineModelInfoFromCustomModel),
     ctx.localWorkspaceOnly ? getRuntimeEngineModels("codex")
-    : ctx.db.engineCustomModels.listEnabledByEngine("codex").map(toEngineModelInfoFromCustomModel)]);
-  const [claude, codex] = await Promise.all([
+    : ctx.db.engineCustomModels.listEnabledByEngine("codex").map(toEngineModelInfoFromCustomModel),
+    ctx.localWorkspaceOnly ? getRuntimeEngineModels("antigravity")
+    : ctx.db.engineCustomModels.listEnabledByEngine("antigravity").map(toEngineModelInfoFromCustomModel)]);
+  const [claude, codex, antigravity] = await Promise.all([
     buildClaudeStatus(customClaudeModels),
     buildCodexStatus(customCodexModels),
+    buildAntigravityStatus(customAntigravityModels),
   ]);
-  await database(() => { for (const [status, engine] of [[claude, 'claude'], [codex, 'codex']] as const) {
+  const antigravityNative: NativeEngineAuthState = antigravity.installed
+    ? await readAntigravityNativeAuthState()
+    : { available: false, source: "none", issue: null };
+  await database(() => { for (const [status, engine] of [[claude, 'claude'], [codex, 'codex'], [antigravity, 'antigravity']] as const) {
     const keys = ctx.db.engineKeys.list().filter(key => key.engine === engine);
-    const rawNative = engine === 'claude' ? readClaudeNativeAuthState() : readCodexNativeAuthState();
+    const rawNative = engine === 'claude' ? readClaudeNativeAuthState() : engine === 'codex' ? readCodexNativeAuthState() : antigravityNative;
     // 显式选择本机 ChatGPT 订阅时只认 OAuth 登录态，并覆盖内置中转回落阻断。
     const subscriptionRoute = engine === 'codex'
       && ctx.db.engineKeys.isCodexLocalSubscriptionSelected()
@@ -124,12 +140,13 @@ export async function handleEnginesStatus(ctx: ApiHandlerContext, req: ApiReques
       const active = keys.find(key => key.providerId === provider.providerId && key.isActive);
       return active ? active.source !== 'user_configured' : ctx.db.engineKeys.isNativeFallbackBlocked(engine, provider.providerId) || keys.some(key => key.providerId === provider.providerId && key.source !== 'user_configured');
     }).map(provider => provider.providerId);
-    status.providerCredentialStatus = resolveProviderCredentialStatuses(engine, listActiveProviderIds(ctx, engine), engine === 'codex' ? 'openai' : 'anthropic', native, blocked);
+    status.providerCredentialStatus = resolveProviderCredentialStatuses(engine, listActiveProviderIds(ctx, engine), getDefaultEngineProviderId(engine), native, blocked);
     status.credentialStatus = resolveEngineCredentialStatus(engine, status.providerCredentialStatus);
   } });
   logEngineDetectionFailure(req.id, claude);
   logEngineDetectionFailure(req.id, codex);
-  ctx.send({ t: "api.res", id: req.id, status: 200, body: { ok: true, engines: [claude, codex] } });
+  logEngineDetectionFailure(req.id, antigravity);
+  ctx.send({ t: "api.res", id: req.id, status: 200, body: { ok: true, engines: [claude, codex, antigravity] } });
 }
 
 export async function buildClaudeStatus(
@@ -192,6 +209,36 @@ export async function buildCodexStatus(
   };
 }
 
+export async function buildAntigravityStatus(
+  models: EngineModelInfo[] = [],
+  providerCredentialStatus?: EngineProviderCredentialStatus[],
+  options?: EngineCliDetectionLoadOptions,
+): Promise<EngineStatus> {
+  const detected = (await loadEngineCliDetections(options)).antigravity;
+  const supported = detected.installed;
+
+  return {
+    engineType: "antigravity",
+    installed: detected.installed,
+    version: detected.version,
+    binPath: detected.binPath,
+    features: {
+      streaming: supported,
+      reasoning: supported,
+      toolUse: supported,
+      imageInput: supported,
+      sessionContinuation: supported,
+    },
+    // 目录由调用边界选择：可信本机使用有效目录，远程仍由 Server 补充。
+    models,
+    detectionStatus: detected.detectionStatus,
+    detectionDurationMs: detected.durationMs,
+    credentialStatus: providerCredentialStatus ? resolveEngineCredentialStatus("antigravity", providerCredentialStatus) : undefined,
+    providerCredentialStatus,
+    error: detected.error,
+  };
+}
+
 /** 读取指定引擎已启用 Key 覆盖的 provider，供模型过滤使用。 */
 function listActiveProviderIds(ctx: ApiHandlerContext, engine: EngineType): EngineModelProviderId[] {
   const ids = new Set<EngineModelProviderId>();
@@ -211,7 +258,11 @@ export function mergeNativeAuthWithProcessEnv(
   env: NodeJS.ProcessEnv = process.env,
 ): NativeEngineAuthState {
   if (native.available) return native;
-  const keyNames = engine === "claude" ? ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"] : ["OPENAI_API_KEY"];
+  const keyNames = engine === "claude"
+    ? ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"]
+    : engine === "codex"
+      ? ["OPENAI_API_KEY"]
+      : ["GEMINI_API_KEY"];
   const available = keyNames.some((name) => Boolean(String(env[name] ?? "").trim()));
   return available ? { available: true, source: "local_api_key", issue: null } : native;
 }
@@ -246,12 +297,12 @@ function resolveEngineCredentialStatus(engine: EngineType, statuses: EngineProvi
   if (available) {
     return { available: true, source: available.sources[0] ?? "codeflow_key", message: null };
   }
-  const nativeProviderId = engine === "codex" ? "openai" : "anthropic";
+  const nativeProviderId = getDefaultEngineProviderId(engine);
   const nativeIssue = statuses.find((status) => status.providerId === nativeProviderId)?.message ?? null;
   return {
     available: false,
     source: "none",
-    message: nativeIssue ?? `${engine === "codex" ? "Codex" : "Claude"} 未启用：未检测到已启用的 provider Key 或本机原生登录`,
+    message: nativeIssue ?? `${ENGINE_DISPLAY_NAMES[engine]} 未启用：未检测到已启用的 provider Key 或本机原生登录`,
   };
 }
 
@@ -264,8 +315,8 @@ function resolveProviderCredentialIssue(
 ): string {
   const providerLabel = getEngineProviderLabel(providerId);
   if (providerId !== nativeProviderId) return `未检测到已启用的 ${providerLabel} Key`;
-  if (nativeAuth.issue) return `本机 ${engine === "codex" ? "Codex" : "Claude"} 原生登录不可用：${nativeAuth.issue}`;
-  return `未检测到已启用的 ${providerLabel} Key 或本机 ${engine === "codex" ? "Codex" : "Claude"} 原生登录`;
+  if (nativeAuth.issue) return `本机 ${ENGINE_DISPLAY_NAMES[engine]} 原生登录不可用：${nativeAuth.issue}`;
+  return `未检测到已启用的 ${providerLabel} Key 或本机 ${ENGINE_DISPLAY_NAMES[engine]} 原生登录`;
 }
 
 /** 探测 CLI 是否可运行；慢启动时给足超时，避免把已安装误判为缺失。 */
@@ -323,10 +374,12 @@ export function resolveCliDetectionResult(
 /** 只有当前引擎的标准版本格式能证明 CLI 已启动并返回版本信息。 */
 function readCliVersionOutput(engineType: EngineType, stdout: string): string | null {
   const output = stdout.trim();
-  const versionPattern = engineType === "codex"
-    ? /\bcodex-cli\s+v?\d+\.\d+\.\d+(?:[-+][\w.-]+)?\b/iu
-    : /\b\d+\.\d+\.\d+(?:[-+][\w.-]+)?\s+\(Claude Code\)/iu;
-  return versionPattern.test(output) ? output : null;
+  const versionPatterns: Record<EngineType, RegExp> = {
+    antigravity: /(?:^|\s)\d+\.\d+\.\d+(?:[-+][\w.-]+)?(?:\s|$)/u,
+    claude: /\b\d+\.\d+\.\d+(?:[-+][\w.-]+)?\s+\(Claude Code\)/iu,
+    codex: /\bcodex-cli\s+v?\d+\.\d+\.\d+(?:[-+][\w.-]+)?\b/iu,
+  };
+  return versionPatterns[engineType].test(output) ? output : null;
 }
 
 /** 把解析/探测异常收敛为含稳定错误码的文本，未知异常保留原文。 */
@@ -345,7 +398,7 @@ function describeDetectionError(error: unknown): string {
 async function detectSingleEngineCli(engine: EngineType): Promise<CliDetectionResult> {
   const startedAt = Date.now();
   try {
-    const resolved = engine === "claude" ? resolveClaudeCli() : resolveCodexCli();
+    const resolved = engine === "claude" ? resolveClaudeCli() : engine === "codex" ? resolveCodexCli() : resolveAntigravityCli();
     return await detectCli({
       engineType: engine,
       command: resolved.command,
@@ -364,13 +417,14 @@ async function detectSingleEngineCli(engine: EngineType): Promise<CliDetectionRe
   }
 }
 
-/** 并行探测 Claude/Codex；每个引擎独立结算，失败只影响自身。 */
+/** 并行探测 Claude/Codex/Antigravity；每个引擎独立结算，失败只影响自身。 */
 export async function detectEngineClis(): Promise<EngineCliDetections> {
-  const [claude, codex] = await Promise.all([
+  const [claude, codex, antigravity] = await Promise.all([
     detectSingleEngineCli("claude"),
     detectSingleEngineCli("codex"),
+    detectSingleEngineCli("antigravity"),
   ]);
-  return { claude, codex };
+  return { antigravity, claude, codex };
 }
 
 export type CliRunFailureKind = "timeout" | "spawn_error" | "nonzero_exit";

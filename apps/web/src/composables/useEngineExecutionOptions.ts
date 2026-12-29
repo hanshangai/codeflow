@@ -26,7 +26,7 @@ export function useEngineExecutionOptions(args: UseEngineExecutionOptionsArgs) {
 
   const engineType = computed<EngineType | null>(() => {
     const raw = String(args.engine() ?? "").trim();
-    if (raw === "claude" || raw === "codex") return raw;
+    if (raw === "claude" || raw === "codex" || raw === "antigravity") return raw;
     return null;
   });
 

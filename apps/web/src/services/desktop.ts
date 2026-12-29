@@ -400,6 +400,15 @@ export function resolveDesktopApiRequest(input: { method: string; path: string; 
     return { method: `engineKeys.${input.method === "GET" ? "list" : engineKeys[1] ?? "upsert"}` as DesktopApiRequest["method"],
       body: { ...localBody, ...query } };
   }
+  const antigravityAuth = /^\/api\/engines\/antigravity-auth\/(status|login\/start|login\/cancel|logout)$/u.exec(pathname);
+  if (antigravityAuth && ((input.method === "GET" && antigravityAuth[1] === "status") || (input.method === "POST" && antigravityAuth[1] !== "status"))) {
+    const query = Object.fromEntries(new URLSearchParams(input.path.split("?")[1] ?? ""));
+    const target = String(query.workspaceId ?? "").trim();
+    if (!localClientId || !target.startsWith(`${localClientId}:`) || isRemoteWorkspace(target, localClientId)) return null;
+    const method = `antigravityAuth.${antigravityAuth[1] === "status" ? "status" : antigravityAuth[1]!.replace("/", ".")}` as DesktopApiRequest["method"];
+    const stopRunningTurns = localBody.stopRunningTurns;
+    return { method, body: { workspaceId: target, ...(typeof stopRunningTurns === "boolean" ? { stopRunningTurns } : {}) } };
+  }
   const codexSubscription = /^\/api\/engines\/codex-subscription\/(status|login\/start|login\/cancel|logout|select)$/u.exec(pathname);
   if (codexSubscription && ((input.method === "GET" && codexSubscription[1] === "status") || (input.method === "POST" && codexSubscription[1] !== "status"))) {
     const query = Object.fromEntries(new URLSearchParams(input.path.split("?")[1] ?? ""));

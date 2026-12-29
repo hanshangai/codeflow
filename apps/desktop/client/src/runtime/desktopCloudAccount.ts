@@ -494,7 +494,7 @@ export function createDesktopCloudAccount(input: {
       const signal = AbortSignal.any([attempt.controller.signal, AbortSignal.timeout(input.timeoutMs)]);
       let response: Response;
       try {
-        response = await fetch(url, { method: "POST", headers: { Authorization: `Bearer ${attempt.input.sessionToken}`, "content-type": "application/json", "x-request-id": request.requestId }, body: JSON.stringify({ providerId: request.providerId, engine: request.providerId === "openai" ? "codex" : "claude", reset: request.reset === true }), signal, redirect: "error" });
+        response = await fetch(url, { method: "POST", headers: { Authorization: `Bearer ${attempt.input.sessionToken}`, "content-type": "application/json", "x-request-id": request.requestId }, body: JSON.stringify({ providerId: request.providerId, engine: request.providerId === "openai" ? "codex" : request.providerId === "gemini" ? "antigravity" : "claude", reset: request.reset === true }), signal, redirect: "error" });
       } catch (error) {
         if (attempt.controller.signal.aborted) throw attempt.controller.signal.reason;
         throw error;

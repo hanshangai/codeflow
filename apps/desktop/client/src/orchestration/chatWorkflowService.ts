@@ -101,6 +101,9 @@ export function buildChatSessionExecutionOverride(
   roleExecutionOverrides?: Record<string, OrchestrationRoleExecutionOverride>;
 } {
   if (!thread?.engine) return {};
+  if (thread.engine === "antigravity") {
+    throw chatWorkflowError("CHAT_WORKFLOW_ENGINE_UNSUPPORTED", "Antigravity 会话暂不支持团队协作", 400);
+  }
   const roleIds = new Set(nodes
     .filter((node) => node.type === "role" && node.roleId)
     .map((node) => String(node.roleId)));

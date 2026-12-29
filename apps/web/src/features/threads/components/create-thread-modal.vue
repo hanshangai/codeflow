@@ -46,7 +46,7 @@ const emit = defineEmits<{
   (e: "confirm", payload: { engine: EngineType; title: string; groupId?: ThreadGroupId | null }): void;
 }>();
 
-const ENGINE_CREATE_ORDER: EngineType[] = ["codex", "claude"];
+const ENGINE_CREATE_ORDER: EngineType[] = ["codex", "claude", "antigravity"];
 
 const { ctx } = useApiContext();
 const config = useConfigStore();
@@ -73,9 +73,12 @@ const softwareUpdateScope = computed(() => {
     workspaceIsLocal: isDesktopWorkspace(config, id),
   };
 });
-const canInstallEngineCli = computed(() => !isSharedWorkspace.value && canLoadSoftwareUpdateStatus(softwareUpdateScope.value));
+const canInstallEngineCli = computed(() =>
+  engine.value !== "antigravity" && !isSharedWorkspace.value && canLoadSoftwareUpdateStatus(softwareUpdateScope.value));
 const engineCliInstallUnavailableText = computed(() =>
-  isSharedWorkspace.value ? "请联系 Host 管理员安装" : "本机 Client 未就绪，暂无法安装");
+  engine.value === "antigravity"
+    ? "请先在终端安装 Antigravity CLI（agy），完成后刷新引擎状态"
+    : isSharedWorkspace.value ? "请联系 Host 管理员安装" : "本机 Client 未就绪，暂无法安装");
 /** 供应商展示名保持简短；新增供应商回退到目录中的正式名称。 */
 const PROVIDER_DISPLAY_NAMES: Record<string, string> = {
   anthropic: "Anthropic",
@@ -84,8 +87,9 @@ const PROVIDER_DISPLAY_NAMES: Record<string, string> = {
   qwen: "Qwen",
   zai: "GLM",
   openai: "OpenAI GPT",
+  gemini: "Google Gemini",
 };
-const ENGINE_PROVIDER_ORDER = ["anthropic", "deepseek", "moonshot", "zai", "qwen", "openai"];
+const ENGINE_PROVIDER_ORDER = ["anthropic", "deepseek", "moonshot", "zai", "qwen", "openai", "gemini"];
 const engineProviderLabels = computed<string[]>(() =>
   Object.values(ENGINE_MODEL_PROVIDERS)
     .filter(provider => provider.engines.includes(engine.value))
@@ -99,7 +103,9 @@ const engineProviderLabels = computed<string[]>(() =>
 );
 const engineProviderHint = computed(() => engine.value === "codex"
   ? "如需 DeepSeek、Kimi、GLM、Qwen，请选择 Claude 引擎。"
-  : "创建后可在输入框下方切换具体模型。");
+  : engine.value === "antigravity"
+    ? "使用 Google 账号或 Gemini API Key；创建后可在输入框下方切换具体模型。"
+    : "创建后可在输入框下方切换具体模型。");
 const groupSelectOptions = computed<ThreadGroupOption[]>(() => {
   return props.groupOptions?.length ? props.groupOptions : [{ label: "未分组", value: UNGROUPED_GROUP_VALUE }];
 });
@@ -281,6 +287,7 @@ async function installSelectedEngineCli(): Promise<void> {
           <a-radio-group v-model:value="engine" aria-label="模型引擎" :disabled="installingEngineCli">
             <a-radio value="codex" :disabled="Boolean(getEngineDisabledReason('codex'))">Codex</a-radio>
             <a-radio value="claude" :disabled="Boolean(getEngineDisabledReason('claude'))">Claude</a-radio>
+            <a-radio value="antigravity" :disabled="Boolean(getEngineDisabledReason('antigravity'))">Antigravity</a-radio>
           </a-radio-group>
         </div>
         <div class="create-thread-modal__engine-help">

@@ -27,7 +27,7 @@ import {
  */
 const COMPAT_CATALOG_VERSION = 1;
 
-let customModelsByEngine: Record<EngineType, EngineModelInfo[]> = { claude: [], codex: [] };
+let customModelsByEngine: Record<EngineType, EngineModelInfo[]> = { antigravity: [], claude: [], codex: [] };
 
 /** 桌面启动占位；模型恒为本地内置，无需初始化同步状态。 */
 export function initializeLocalEngineModelCatalog(): void {}
@@ -53,6 +53,7 @@ export function applyEngineModelCatalogSnapshot(
 /** 更新本地自定义模型；内置模型始终优先且不依赖连接状态。 */
 export function setEngineModelCatalogCustomModels(entries: EngineCustomModelEntry[]): void {
   customModelsByEngine = {
+    antigravity: entries.filter((entry) => entry.enabled && entry.engine === "antigravity").map(toEngineModelInfoFromCustomModel),
     claude: entries.filter((entry) => entry.enabled && entry.engine === "claude").map(toEngineModelInfoFromCustomModel),
     codex: entries.filter((entry) => entry.enabled && entry.engine === "codex").map(toEngineModelInfoFromCustomModel),
   };
@@ -223,7 +224,7 @@ export function getEngineModelCatalogDispatchPauseOperationId(): string | null {
 
 /** 仅供单元测试隔离全局自定义模型。 */
 export function resetEngineModelCatalogRuntimeForTest(): void {
-  customModelsByEngine = { claude: [], codex: [] };
+  customModelsByEngine = { antigravity: [], claude: [], codex: [] };
 }
 
 /** 沿既有内置优先规则合并本机自定义模型，不另建运行档案。 */

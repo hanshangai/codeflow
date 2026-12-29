@@ -81,7 +81,7 @@ function onProcessBatchToggle(key: string, event: Event): void {
 
 const engineLabel = computed(() => {
   const eng = props.engine ?? "codex";
-  return eng === "claude" ? "CC" : "CX";
+  return eng === "claude" ? "CC" : eng === "antigravity" ? "AG" : "CX";
 });
 
 /**
@@ -190,7 +190,7 @@ function getAssistantRenderNodes(groupKey: string): AssistantRenderNode[] {
         :item="group.item"
         :engine="engine"
         :workspace-id="props.workspaceId ?? null"
-        :can-rollback="Boolean(group.item.turnId && props.completedTurnIds?.[String(group.item.turnId)])"
+        :can-rollback="Boolean(engine !== 'antigravity' && group.item.turnId && props.completedTurnIds?.[String(group.item.turnId)])"
         :busy="props.busy"
         :can-delete="props.canDelete"
         :delete-busy="props.deletingMessageId === String(group.item.id)"
@@ -241,7 +241,8 @@ function getAssistantRenderNodes(groupKey: string): AssistantRenderNode[] {
       <div v-else class="msg-row msg-row--assistant">
         <div class="msg-avatar msg-avatar--assistant" :class="`msg-avatar--${engine ?? 'codex'}`">
           <IconClaude v-if="engine === 'claude'" :size="18" />
-          <IconCodex v-else :size="16" />
+          <IconCodex v-else-if="engine === 'codex'" :size="16" />
+          <span v-else>AG</span>
         </div>
         <div class="msg-row__content">
           <template v-for="node in getAssistantRenderNodes(group.key)" :key="node.key">

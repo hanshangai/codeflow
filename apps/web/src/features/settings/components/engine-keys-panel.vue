@@ -7,6 +7,7 @@ import {
   ENGINE_MODEL_PROVIDERS,
   ENGINE_PROVIDER_BASE_URLS,
   getDefaultEngineProviderId,
+  type AntigravityAuthStatus,
   type CodexSubscriptionStatus,
   type EngineKeyEntry,
   type EngineModelProviderId,
@@ -16,7 +17,17 @@ import {
 
 import { useApiContext } from "../../../composables/useApiContext";
 import { createCancelledRequestError, isCancelledRequestError, type ApiRequestContext } from "../../../api/request";
-import { cancelCodexSubscriptionLogin, getCodexSubscriptionStatus, logoutCodexSubscription, selectCodexSubscription, startCodexSubscriptionLogin } from "../../../api/engines";
+import {
+  cancelAntigravityLogin,
+  cancelCodexSubscriptionLogin,
+  getAntigravityAuthStatus,
+  getCodexSubscriptionStatus,
+  logoutAntigravityAuth,
+  logoutCodexSubscription,
+  selectCodexSubscription,
+  startAntigravityLogin,
+  startCodexSubscriptionLogin,
+} from "../../../api/engines";
 import { isDesktopWorkspace } from "../../../services/desktop";
 import { useConfigStore } from "../../../store/config";
 import { isUsableActiveEngineKey, useEngineKeysStore } from "../../../store/engineKeys";
@@ -34,6 +45,7 @@ import {
   ANTHROPIC_RELAY_TARGET,
   CODEX_RELAY_TARGET,
   DEEPSEEK_RELAY_TARGET,
+  GEMINI_RELAY_TARGET,
   MOONSHOT_RELAY_TARGET,
   QWEN_RELAY_TARGET,
   ZAI_RELAY_TARGET,
@@ -91,6 +103,12 @@ const codexSubscriptionError = ref<string | null>(null);
 const codexSubscriptionBusy = ref<"login" | "cancel" | "select" | "logout" | null>(null);
 let codexSubscriptionPollTimer: ReturnType<typeof setTimeout> | null = null;
 let codexSubscriptionRequestSeq = 0;
+const antigravityAuth = ref<AntigravityAuthStatus | null>(null);
+const antigravityAuthLoading = ref(false);
+const antigravityAuthError = ref<string | null>(null);
+const antigravityAuthBusy = ref<"login" | "cancel" | "logout" | null>(null);
+let antigravityAuthPollTimer: ReturnType<typeof setTimeout> | null = null;
+let antigravityAuthRequestSeq = 0;
 const cachedRelayAvailability = builtInRelay.getCachedBuiltInRelayAvailability();
 const relayAvailabilityLoading = ref<boolean>(false);
 const relayAvailabilityLoaded = ref<boolean>(Boolean(cachedRelayAvailability));
@@ -165,7 +183,10 @@ const testResult = ref<{ ok: boolean; message: string } | null>(null);
 const operating = computed(() => submitting.value || testingKey.value || !!testingKeyId.value || !!switchingId.value || !!deactivatingId.value || !!deletingId.value || !!relaySyncingProvider.value
   || codexSubscriptionBusy.value !== null
   || codexSubscription.value?.login?.status === "starting"
-  || codexSubscription.value?.login?.status === "pending");
+  || codexSubscription.value?.login?.status === "pending"
+  || antigravityAuthBusy.value !== null
+  || antigravityAuth.value?.login?.status === "starting"
+  || antigravityAuth.value?.login?.status === "pending");
 const actionsDisabled = computed(() => operating.value || !canUseEngineKeyRoute.value);
 const canUseBuiltInRelay = computed(() => relayAvailability.value.available);
 const builtInRelayDisabled = computed(() => actionsDisabled.value || relayAvailabilityLoading.value || !config.isAccountSession
@@ -230,6 +251,7 @@ const PROVIDER_DESCRIPTORS: ProviderDescriptor[] = [
   { engine: "claude", providerId: "moonshot", label: "Moonshot / Kimi", engineLabel: "Moonshot 兼容引擎", builtInTarget: MOONSHOT_RELAY_TARGET },
   { engine: "claude", providerId: "zai", label: "Z.AI / 智谱", engineLabel: "Z.AI 兼容引擎", builtInTarget: ZAI_RELAY_TARGET },
   { engine: "claude", providerId: "qwen", label: "Qwen Cloud", engineLabel: "Qwen 兼容引擎", builtInTarget: QWEN_RELAY_TARGET },
+  { engine: "antigravity", providerId: "gemini", label: "Google Gemini", engineLabel: "Antigravity 引擎", builtInTarget: GEMINI_RELAY_TARGET },
 ];
 
 /** 按 props 上的 scope 过滤左侧 sidebar 中可见的 provider 集合。 */
@@ -393,6 +415,7 @@ function getProviderDisplayLabel(providerId: EngineModelProviderId): string {
 
 /** API Key 占位提示按 provider 类型收窄，避免误导 Anthropic key 格式。 */
 function getApiKeyPlaceholder(): string {
+  if (formEngine.value === "antigravity") return "AIza...";
   return formEngine.value === "claude" && formProviderId.value === "anthropic" ? "sk-ant-xxx" : "sk-xxx";
 }
 
@@ -490,7 +513,7 @@ function readRunningCodexTurnConflict(failure: unknown): { message: string; runn
 function confirmRunningCodexTurnStop(conflict: { message: string; runningCount: number }): Promise<boolean> {
   return new Promise((resolve) => {
     Modal.confirm({
-      title: "停止运行中的 Codex 回合并切换凭据？",
+      title: "停止运行中的回合并切换凭据？",
       content: `${conflict.message}\n停止后普通回合会以手动中断结束，编排节点会进入待反馈。`,
       okText: conflict.runningCount > 0 ? `停止 ${conflict.runningCount} 个回合并切换` : "停止并切换",
       cancelText: "取消",
@@ -792,6 +815,200 @@ function invalidateCodexSubscriptionRequests(): void {
   codexSubscriptionLoading.value = false;
 }
 
+/* Antigravity 本机 Google 登录：仅个人本机工作区显示，共享工作区不开放。 */
+const showAntigravityAuthCard = computed(() =>
+  selectedProvider.value?.engine === "antigravity"
+  && selectedProvider.value.providerId === "gemini"
+  && !isSharedWorkspace.value
+  && isDesktopWorkspace(config, effectiveWorkspaceId.value),
+);
+const antigravitySignedIn = computed(() => antigravityAuth.value?.signedIn === true);
+const antigravityLoginFlow = computed(() => antigravityAuth.value?.login ?? null);
+const antigravityLoginPending = computed(() => {
+  const status = antigravityLoginFlow.value?.status;
+  return status === "starting" || status === "pending";
+});
+const antigravityActionDisabled = computed(() => !canUseEngineKeyRoute.value || antigravityAuthBusy.value !== null);
+const antigravityStatusText = computed(() => {
+  if (antigravityAuthError.value) return antigravityAuthError.value;
+  const status = antigravityAuth.value;
+  if (!status) return antigravityAuthLoading.value ? "正在读取本机 Antigravity CLI 状态..." : "";
+  const flow = status.login;
+  if (flow && (flow.status === "starting" || flow.status === "pending")) {
+    return flow.message || "等待在浏览器中完成 Google 登录，登录完成后自动更新状态。";
+  }
+  if (antigravitySignedIn.value) return "已登录本机 Google 账号，可作为 Antigravity 凭据使用。";
+  if (flow?.status === "failed") return flow.message || "登录失败，请重试";
+  if (flow?.status === "cancelled") return flow.message || "已取消登录";
+  if (!status.installed) return "未检测到本机 Antigravity CLI（agy），请先安装后再登录。";
+  if (status.authSource === "local_api_key") return "检测到 GEMINI_API_KEY 环境变量；登录 Google 账号后可改用 OAuth。";
+  if (status.authIssue) return `本机 Antigravity CLI 登录态不可用：${status.authIssue}`;
+  return "登录本机 Google 账号后，可直接使用 Antigravity CLI 的 Google 账号额度。";
+});
+
+function clearAntigravityAuthPoll(): void {
+  if (antigravityAuthPollTimer) {
+    clearTimeout(antigravityAuthPollTimer);
+    antigravityAuthPollTimer = null;
+  }
+}
+
+function scheduleAntigravityAuthPoll(): void {
+  clearAntigravityAuthPoll();
+  const flow = antigravityLoginFlow.value;
+  if (!flow || (flow.status !== "starting" && flow.status !== "pending")) return;
+  const workspaceId = effectiveWorkspaceId.value;
+  antigravityAuthPollTimer = setTimeout(() => {
+    antigravityAuthPollTimer = null;
+    if (!props.active || !showAntigravityAuthCard.value || effectiveWorkspaceId.value !== workspaceId) return;
+    void refreshAntigravityAuth({ silent: true });
+  }, 1500);
+}
+
+async function refreshAntigravityAuth(options: { silent?: boolean } = {}): Promise<void> {
+  if (!showAntigravityAuthCard.value) {
+    clearAntigravityAuthPoll();
+    antigravityAuthError.value = null;
+    return;
+  }
+  const workspaceId = effectiveWorkspaceId.value;
+  if (!workspaceId) return;
+  const requestSeq = ++antigravityAuthRequestSeq;
+  const shouldApply = captureRelayScope();
+  const requestContext = captureKeyRequestContext(shouldApply);
+  if (!options.silent || !antigravityAuth.value) antigravityAuthLoading.value = Boolean(props.active);
+  try {
+    const res = await getAntigravityAuthStatus(requestContext, workspaceId);
+    if (requestSeq !== antigravityAuthRequestSeq || !shouldApply()) return;
+    if (!res.ok) throw new Error((res as { message?: string }).message ?? "读取 Antigravity 登录状态失败");
+    antigravityAuth.value = res.auth;
+    antigravityAuthError.value = null;
+    scheduleAntigravityAuthPoll();
+  } catch (error) {
+    if (requestSeq !== antigravityAuthRequestSeq || !shouldApply() || isCancelledRequestError(error)) return;
+    const text = error instanceof Error ? error.message : String(error);
+    antigravityAuthError.value = text;
+    if (!options.silent) message.error(text);
+    scheduleAntigravityAuthPoll();
+  } finally {
+    if (requestSeq === antigravityAuthRequestSeq) antigravityAuthLoading.value = false;
+  }
+}
+
+async function doAntigravityLoginStart(): Promise<void> {
+  if (!canUseEngineKeyRoute.value || antigravityAuthBusy.value) return;
+  const workspaceId = effectiveWorkspaceId.value;
+  if (!workspaceId) return;
+  const shouldApply = captureRelayScope();
+  const requestContext = captureKeyRequestContext(shouldApply);
+  clearAntigravityAuthPoll();
+  antigravityAuthRequestSeq += 1;
+  antigravityAuthBusy.value = "login";
+  antigravityAuthError.value = null;
+  try {
+    const res = await startAntigravityLogin(requestContext, workspaceId);
+    if (!shouldApply()) throw createCancelledRequestError("scope-change");
+    if (!res.ok) throw new Error((res as { message?: string }).message ?? "启动 Antigravity 登录失败");
+    antigravityAuth.value = res.auth;
+    scheduleAntigravityAuthPoll();
+    message.info("请在弹出的浏览器中完成 Google 登录");
+  } catch (error) {
+    const failure = shouldApply() ? error : createCancelledRequestError("scope-change");
+    if (isCancelledRequestError(failure)) return;
+    const text = failure instanceof Error ? failure.message : String(failure);
+    antigravityAuthError.value = text;
+    message.error(text);
+  } finally {
+    antigravityAuthBusy.value = null;
+  }
+}
+
+async function doAntigravityLoginCancel(): Promise<void> {
+  if (antigravityAuthBusy.value) return;
+  const workspaceId = effectiveWorkspaceId.value;
+  if (!workspaceId) return;
+  const shouldApply = captureRelayScope();
+  const requestContext = captureKeyRequestContext(shouldApply);
+  clearAntigravityAuthPoll();
+  antigravityAuthRequestSeq += 1;
+  antigravityAuthBusy.value = "cancel";
+  try {
+    const res = await cancelAntigravityLogin(requestContext, workspaceId);
+    if (!shouldApply()) throw createCancelledRequestError("scope-change");
+    if (!res.ok) throw new Error((res as { message?: string }).message ?? "取消 Antigravity 登录失败");
+    antigravityAuth.value = res.auth;
+    message.info("已取消 Antigravity 登录");
+  } catch (error) {
+    const failure = shouldApply() ? error : createCancelledRequestError("scope-change");
+    if (isCancelledRequestError(failure)) return;
+    const text = failure instanceof Error ? failure.message : String(failure);
+    antigravityAuthError.value = text;
+    message.error(text);
+    scheduleAntigravityAuthPoll();
+  } finally {
+    antigravityAuthBusy.value = null;
+  }
+}
+
+async function doAntigravityLogout(): Promise<void> {
+  if (!canUseEngineKeyRoute.value || antigravityAuthBusy.value) return;
+  const workspaceId = effectiveWorkspaceId.value;
+  if (!workspaceId) return;
+  const shouldApply = captureRelayScope();
+  const requestContext = captureKeyRequestContext(shouldApply);
+  clearAntigravityAuthPoll();
+  antigravityAuthRequestSeq += 1;
+  antigravityAuthBusy.value = "logout";
+  try {
+    let res = await logoutAntigravityAuth(requestContext, workspaceId);
+    if (!shouldApply()) throw createCancelledRequestError("scope-change");
+    const conflict = !res.ok ? readRunningCodexTurnConflict(res) : null;
+    if (conflict) {
+      const confirmed = await new Promise<boolean>((resolve) => {
+        Modal.confirm({
+          title: "停止运行中的 Antigravity 回合并退出登录？",
+          content: `${conflict.message}\n停止后普通回合会以手动中断结束。`,
+          okText: "停止并退出登录",
+          cancelText: "取消",
+          okType: "danger",
+          onOk: () => resolve(true),
+          onCancel: () => resolve(false),
+        });
+      });
+      if (!confirmed) return;
+      if (!shouldApply()) throw createCancelledRequestError("scope-change");
+      res = await logoutAntigravityAuth(requestContext, workspaceId, { stopRunningTurns: true });
+    }
+    if (!shouldApply()) throw createCancelledRequestError("scope-change");
+    if (!res.ok) throw new Error((res as { message?: string }).message ?? "退出 Antigravity 登录失败");
+    antigravityAuth.value = res.auth;
+    antigravityAuthError.value = null;
+    message.success("已退出 Google 登录");
+    await refresh(workspaceId);
+  } catch (error) {
+    const failure = shouldApply() ? error : createCancelledRequestError("scope-change");
+    if (isCancelledRequestError(failure)) return;
+    const text = failure instanceof Error ? failure.message : String(failure);
+    antigravityAuthError.value = text;
+    message.error(text);
+    scheduleAntigravityAuthPoll();
+  } finally {
+    antigravityAuthBusy.value = null;
+  }
+}
+
+watch(showAntigravityAuthCard, (show) => {
+  if (!show) {
+    clearAntigravityAuthPoll();
+    antigravityAuthRequestSeq += 1;
+    antigravityAuth.value = null;
+    antigravityAuthLoading.value = false;
+    antigravityAuthError.value = null;
+    return;
+  }
+  if (props.active) void refreshAntigravityAuth();
+});
+
 watch(() => scopeSnapshot.value.lastUpdatedAt, (updatedAt, previous) => {
   if (updatedAt == null || updatedAt === previous) return;
   if (props.active && showCodexSubscriptionCard.value) void refreshCodexSubscription({ silent: true });
@@ -800,6 +1017,8 @@ watch(() => scopeSnapshot.value.lastUpdatedAt, (updatedAt, previous) => {
 onBeforeUnmount(() => {
   clearCodexSubscriptionPoll();
   codexSubscriptionRequestSeq += 1;
+  clearAntigravityAuthPoll();
+  antigravityAuthRequestSeq += 1;
 });
 
 /** 启用当前供应商的内置 Key，或重验当前记录并保留默认选择。 */
@@ -1191,6 +1410,7 @@ onMounted(() => {
   void refresh();
   if (props.active) {
     void refreshCodexSubscription();
+    void refreshAntigravityAuth();
     void loadBuiltInRelayAvailability({ refresh: true });
   }
 });
@@ -1200,6 +1420,8 @@ watch(() => [props.active, effectiveWorkspaceId.value] as const, ([active, works
   if (!active) {
     clearCodexSubscriptionPoll();
     invalidateCodexSubscriptionRequests();
+    clearAntigravityAuthPoll();
+    antigravityAuthRequestSeq += 1;
     return;
   }
   if (prevActive === active && prevWorkspaceId === workspaceId) return;
@@ -1207,9 +1429,13 @@ watch(() => [props.active, effectiveWorkspaceId.value] as const, ([active, works
     invalidateCodexSubscriptionRequests();
     codexSubscription.value = null;
     codexSubscriptionError.value = null;
+    antigravityAuthRequestSeq += 1;
+    antigravityAuth.value = null;
+    antigravityAuthError.value = null;
   }
   void refresh(workspaceId);
   if (showCodexSubscriptionCard.value) void refreshCodexSubscription({ silent: true });
+  if (showAntigravityAuthCard.value) void refreshAntigravityAuth({ silent: true });
   void loadBuiltInRelayAvailability({ refresh: !prevActive });
 });
 
@@ -1320,7 +1546,7 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
             <div class="ek-panel__detail-title">连接密钥 <span v-if="displayedKeys.length" class="ek-panel__key-count">{{ displayedKeys.length }}</span></div>
             <div class="ek-panel__detail-subtitle">{{ selectedProvider.label }} · 管理访问凭证与服务地址</div>
           </div>
-          <div v-if="displayedKeys.length || currentRelayTarget || showCodexSubscriptionCard" class="ek-panel__detail-actions">
+          <div v-if="displayedKeys.length || currentRelayTarget || showCodexSubscriptionCard || showAntigravityAuthCard" class="ek-panel__detail-actions">
             <a-button
               type="primary"
               :disabled="!canUseEngineKeyRoute"
@@ -1332,7 +1558,7 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
           </div>
         </header>
 
-        <div v-if="!currentRelayTarget && !displayedKeys.length && !showCodexSubscriptionCard" class="ek-panel__empty">
+        <div v-if="!currentRelayTarget && !displayedKeys.length && !showCodexSubscriptionCard && !showAntigravityAuthCard" class="ek-panel__empty">
           <div class="ek-panel__empty-icon"><KeyOutlined /></div>
           <h3>连接你的模型服务</h3>
           <p>添加 {{ selectedProvider.label }} API Key，即可在会话中选择模型。</p>
@@ -1344,6 +1570,64 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
         </div>
 
         <div v-else class="ek-panel__item-list">
+          <!-- Antigravity 本机 Google 登录：仅个人本机工作区展示，使用 Antigravity CLI 本地登录态 -->
+          <div
+            v-if="showAntigravityAuthCard"
+            class="ek-panel__item"
+            :class="{ 'ek-panel__item--active': antigravitySignedIn }"
+          >
+            <div class="ek-panel__item-main">
+              <div class="ek-panel__item-row ek-panel__item-title-row">
+                <span class="ek-panel__item-label">Google 账号（Antigravity）</span>
+                <span class="ek-panel__item-tag">本机 Antigravity CLI</span>
+                <span v-if="antigravitySignedIn" class="ek-panel__item-badge">
+                  <CheckCircleFilled />已登录
+                </span>
+              </div>
+              <div class="ek-panel__item-row">
+                <span class="ek-panel__item-hint">使用本机 Antigravity CLI 登录的 Google 账号；仅个人本机工作区可用，不经过 CodeFlow 中转计费。</span>
+              </div>
+              <div v-if="antigravityStatusText" class="ek-panel__item-row">
+                <span class="ek-panel__item-hint">{{ antigravityStatusText }}</span>
+              </div>
+              <div v-if="antigravityLoginPending && antigravityLoginFlow?.verificationUrl" class="ek-panel__item-row">
+                <span class="ek-panel__item-key-label">链接</span>
+                <a
+                  :href="antigravityLoginFlow.verificationUrl"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="ek-panel__item-url"
+                >{{ antigravityLoginFlow.verificationUrl }}</a>
+              </div>
+            </div>
+            <div class="ek-panel__item-actions">
+              <div class="ek-panel__item-actions-row">
+                <a-button
+                  v-if="!antigravityLoginPending && !antigravitySignedIn"
+                  type="primary"
+                  size="small"
+                  :loading="antigravityAuthBusy === 'login'"
+                  :disabled="antigravityActionDisabled || antigravityAuth?.installed === false"
+                  @click="doAntigravityLoginStart"
+                >登录 Google</a-button>
+                <a-button
+                  v-if="antigravityLoginPending"
+                  size="small"
+                  :loading="antigravityAuthBusy === 'cancel'"
+                  :disabled="antigravityAuthBusy !== null && antigravityAuthBusy !== 'cancel'"
+                  @click="doAntigravityLoginCancel"
+                >取消登录</a-button>
+                <a-button
+                  v-if="!antigravityLoginPending && antigravitySignedIn"
+                  size="small"
+                  :loading="antigravityAuthBusy === 'logout'"
+                  :disabled="antigravityActionDisabled"
+                  @click="doAntigravityLogout"
+                >退出登录</a-button>
+              </div>
+            </div>
+          </div>
+
           <!-- 本机 ChatGPT 官方订阅：仅个人本机工作区展示，使用 Codex CLI 本地 OAuth 登录态 -->
           <div
             v-if="showCodexSubscriptionCard"
@@ -1551,7 +1835,7 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
 
       <EngineCustomModelsPanel
         class="ek-panel__custom-models"
-        v-show="props.surface !== 'h5' || mobileSection === 'models'"
+        v-show="selectedProvider?.engine !== 'antigravity' && (props.surface !== 'h5' || mobileSection === 'models')"
         :active="props.active && (props.surface !== 'h5' || mobileSection === 'models')"
         :surface="props.surface"
         :engine-scope="selectedProvider?.engine ?? props.engineScope"
@@ -1580,6 +1864,7 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
           <a-select v-model:value="formEngine" :disabled="!!editingId || !!props.engineScope" style="width: 160px">
             <a-select-option value="claude">Claude</a-select-option>
             <a-select-option value="codex">Codex</a-select-option>
+            <a-select-option value="antigravity">Antigravity</a-select-option>
           </a-select>
         </a-form-item>
         <a-form-item label="供应商">

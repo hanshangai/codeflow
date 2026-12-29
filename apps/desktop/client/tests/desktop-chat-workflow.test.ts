@@ -539,6 +539,10 @@ test("会话启动的团队协作继承当前会话的引擎/模型/思考强度
   assert.ok(defaults.roleExecutionOverrides?.developer?.model, "未显式选模型时应使用会话目录的默认模型");
   assert.deepEqual(defaults.roleExecutionOverrides?.developer, defaults.roleExecutionOverrides?.reviewer);
   assert.deepEqual(buildChatSessionExecutionOverride(null, nodes), {});
+  assert.throws(
+    () => buildChatSessionExecutionOverride({ engine: "antigravity", model: null, effort: null }, nodes),
+    (error: any) => error?.code === "CHAT_WORKFLOW_ENGINE_UNSUPPORTED",
+  );
 });
 
 test("主会话按钮和继续文字都把中断的节点交给同一个重试动作", async t => {

@@ -364,7 +364,7 @@ function normalizeProviderIdOrThrow(engine: EngineType, providerId: string | nul
 }
 
 function normalizeRowProviderId(engine: string, providerId: string | null | undefined): EngineModelProviderId {
-  const typedEngine = engine === "codex" ? "codex" : "claude";
+  const typedEngine = engine === "codex" ? "codex" : engine === "antigravity" ? "antigravity" : "claude";
   const normalized = String(providerId ?? "").trim();
   if (isEngineProviderAllowed(typedEngine, normalized)) return normalized;
   return getDefaultEngineProviderId(typedEngine);

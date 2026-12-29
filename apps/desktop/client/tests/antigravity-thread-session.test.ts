@@ -1,0 +1,410 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import type { ConversationEventInput, ItemId, ThreadId, TurnId, WorkspaceId } from "@codeflowai/shared";
+
+import { AntigravityThreadSession, buildAntigravityEnv } from "../src/engines/antigravity/antigravityThreadSession.js";
+import type { SendMessageInput, ThreadEventEmitters } from "../src/engines/threadSession.js";
+
+const FAKE_ACP_SERVER = `
+const fs = require("node:fs");
+const readline = require("node:readline");
+const logPath = process.env.CODEFLOW_TEST_ACP_LOG;
+const log = (entry) => fs.appendFileSync(logPath, JSON.stringify(entry) + "\\n");
+const rl = readline.createInterface({ input: process.stdin });
+const send = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
+let sessionId = "session-antigravity";
+let pendingPrompt = null;
+let nextAgentId = 500;
+const configOptions = [
+  { id: "model", name: "Model", category: "model", type: "select", currentValue: "gemini-4-neon",
+    options: [{ value: "gemini-4-neon", name: "Gemini 4 Neon" }, { value: "gemini-4-carbon", name: "Gemini 4 Carbon" }] },
+  { id: "thought_level", name: "Thinking Level", category: "thought_level", type: "select", currentValue: "high",
+    options: [{ value: "low", name: "Low" }, { value: "medium", name: "Medium" }, { value: "high", name: "High" }] },
+];
+const sessionResult = () => ({
+  sessionId,
+  models: { availableModels: [], currentModelId: "gemini-4-neon-high" },
+  modes: { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }, { id: "plan", name: "Plan" }] },
+  configOptions,
+});
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method && msg.method !== "session/update") log({ side: "recv", method: msg.method, params: msg.params });
+  if (msg.method === "initialize") {
+    const result = {
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        protocolVersion: 1,
+        agentCapabilities: { _meta: { antigravity: { systemPrompt: { append: true }, turnUsage: true } } },
+        authMethods: [{ id: "oauth-personal" }, { id: "gemini-api-key" }],
+      },
+    };
+    if (process.env.CODEFLOW_TEST_ACP_SLOW_START === "1") return void setTimeout(() => send(result), 400);
+    return send(result);
+  }
+  if (msg.method === "authenticate") return send({ jsonrpc: "2.0", id: msg.id, result: {} });
+  if (msg.method === "session/load") {
+    if (msg.params.sessionId !== sessionId) {
+      send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "agent_message_chunk", messageId: "replay-1", content: { type: "text", text: "replayed-history" } } } });
+    }
+    return send({ jsonrpc: "2.0", id: msg.id, result: sessionResult() });
+  }
+  if (msg.method === "session/new") return send({ jsonrpc: "2.0", id: msg.id, result: sessionResult() });
+  if (msg.method === "session/set_mode") return send({ jsonrpc: "2.0", id: msg.id, result: {} });
+  if (msg.method === "session/set_config_option") {
+    const option = configOptions.find((item) => item.id === msg.params.configId);
+    if (option) option.currentValue = msg.params.value;
+    return send({ jsonrpc: "2.0", id: msg.id, result: { configOptions } });
+  }
+  if (msg.method === "session/close") return send({ jsonrpc: "2.0", id: msg.id, result: {} });
+  if (msg.method === "session/cancel") {
+    if (pendingPrompt) {
+      send({ jsonrpc: "2.0", id: pendingPrompt, result: { stopReason: "cancelled" } });
+      pendingPrompt = null;
+    }
+    return;
+  }
+  if (msg.method === "session/prompt") {
+    const text = (msg.params.prompt || []).filter((block) => block.type === "text").map((block) => block.text).join("\\n");
+    if (text.includes("wait-for-cancel")) {
+      pendingPrompt = msg.id;
+      return;
+    }
+    if (text.includes("platform-permission")) {
+      const permissionId = nextAgentId++;
+      send({ jsonrpc: "2.0", id: permissionId, method: "session/request_permission", params: {
+        sessionId,
+        toolCall: {
+          toolCallId: "tool-platform",
+          name: "call_mcp_tool",
+          title: "MCP Tool read spec",
+          kind: "execute",
+          rawInput: { ServerName: "codeflow", ToolName: "aidt_knowledge_spec_read", Arguments: { path: "a.md" } },
+        },
+        options: [
+          { optionId: "allow-once", name: "Allow once", kind: "allow_once" },
+          { optionId: "reject-once", name: "Reject once", kind: "reject_once" },
+        ],
+      } });
+      pendingPrompt = { id: msg.id, mode: "permission" };
+      return;
+    }
+    if (text.includes("permission")) {
+      const permissionId = nextAgentId++;
+      send({ jsonrpc: "2.0", id: permissionId, method: "session/request_permission", params: {
+        sessionId,
+        toolCall: { toolCallId: "tool-1", title: "run_command", kind: "execute", rawInput: { command: "ls" } },
+        options: [
+          { optionId: "allow-once", name: "Allow once", kind: "allow_once" },
+          { optionId: "reject-once", name: "Reject once", kind: "reject_once" },
+        ],
+      } });
+      pendingPrompt = { id: msg.id, mode: "permission" };
+      return;
+    }
+    if (text.includes("stream-tool")) {
+      send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "thinking" } } } });
+      send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "tool_call", toolCallId: "tool-9", title: "read_file", kind: "read", status: "pending", rawInput: { path: "a.ts" } } } });
+      send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "tool_call_update", toolCallId: "tool-9", status: "in_progress", content: [{ type: "text", text: "part-1" }] } } });
+      send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "tool_call_update", toolCallId: "tool-9", status: "completed", rawOutput: { ok: true }, content: [{ type: "text", text: "part-1 done" }] } } });
+      send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", messageId: "step-1", content: { type: "text", text: "hello " } } } });
+      send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", messageId: "step-1", content: { type: "text", text: "world" } } } });
+      send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "plan", entries: [
+        { content: "分析问题", status: "completed" },
+        { content: "实现修复", status: "in_progress" },
+      ] } } });
+      send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "usage_update", used: 321, size: 1048576 } } });
+      return send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn", usage: { inputTokens: 900, outputTokens: 40, cachedReadTokens: 100, cachedWriteTokens: 0, thoughtTokens: 5, totalTokens: 940 } } });
+    }
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", messageId: "step-1", content: { type: "text", text: "plain-ok" } } } });
+    return send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn", usage: { inputTokens: 120, outputTokens: 8, cachedReadTokens: 30, cachedWriteTokens: 4, thoughtTokens: 2, totalTokens: 128 } } });
+  }
+  if (msg.id !== undefined && pendingPrompt && !msg.method) {
+    const outcome = msg.result?.outcome || {};
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", messageId: "step-1", content: { type: "text", text: "result:" + String(outcome.optionId || outcome.outcome || "") } } } });
+    send({ jsonrpc: "2.0", id: pendingPrompt.id, result: { stopReason: "end_turn" } });
+    pendingPrompt = null;
+  }
+});
+`;
+
+function setup(t: { after: (fn: () => Promise<void> | void) => void }) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "antigravity-session-test-"));
+  const script = path.join(root, "fake-acp.cjs");
+  const logPath = path.join(root, "acp.jsonl");
+  fs.writeFileSync(script, FAKE_ACP_SERVER, "utf8");
+  const previousLog = process.env.CODEFLOW_TEST_ACP_LOG;
+  process.env.CODEFLOW_TEST_ACP_LOG = logPath;
+  const workspace = path.join(root, "workspace");
+  fs.mkdirSync(workspace, { recursive: true });
+  t.after(() => {
+    if (previousLog === undefined) delete process.env.CODEFLOW_TEST_ACP_LOG;
+    else process.env.CODEFLOW_TEST_ACP_LOG = previousLog;
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const readLog = () => fs.existsSync(logPath)
+    ? fs.readFileSync(logPath, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line))
+    : [];
+  return {
+    workspace,
+    readLog,
+    createSession(initialSessionId: string | null = null) {
+      const savedSessions: string[] = [];
+      const session = new AntigravityThreadSession({
+        workspacePath: workspace,
+        workspaceId: "local:test" as WorkspaceId,
+        threadId: "thread-test" as ThreadId,
+        initialSessionId: initialSessionId as any,
+        onSessionId: (id) => savedSessions.push(id),
+        resolveCli: () => ({ command: process.execPath, argsPrefix: [script], label: "fake" }),
+      });
+      return { session, savedSessions };
+    },
+  };
+}
+
+function input(overrides: Partial<SendMessageInput> = {}): SendMessageInput {
+  return {
+    turnId: "turn-1" as TurnId,
+    userItemId: "user-1" as ItemId,
+    text: "hello",
+    assistantItemId: "assistant-1",
+    reasoningItemId: "reasoning-1",
+    images: [],
+    ...overrides,
+  };
+}
+
+function collectors() {
+  const events: ConversationEventInput[] = [];
+  const emitters: ThreadEventEmitters = {
+    conversation: (event) => { events.push(event); },
+    raw: () => {},
+  };
+  return { events, emitters };
+}
+
+test("Antigravity session maps ACP updates, context and tools into canonical events", async (t) => {
+  const f = setup(t);
+  const { session, savedSessions } = f.createSession();
+  t.after(async () => { await session.dispose(); });
+  const { events, emitters } = collectors();
+  const result = await session.sendMessage(input({
+    text: "stream-tool",
+    userMessage: "stream-tool\n\n<attached-file name=\"note.txt\">hello</attached-file>",
+    systemMessage: "SYS",
+    developerMessage: "DEV",
+    model: "gemini-4-carbon",
+    effort: "low",
+    planMode: true,
+    accessMode: "full-access",
+    images: ["data:image/png;base64,AAAA"],
+  }), emitters);
+  assert.equal(result.responseText, "hello world");
+  assert.deepEqual(savedSessions, ["session-antigravity"]);
+  const types = events.map((event) => event.type);
+  assert.ok(types.includes("thread.started"));
+  assert.ok(types.includes("item.reasoning.started"));
+  assert.ok(types.includes("item.tool.started"));
+  assert.ok(types.includes("item.tool.completed"));
+  const planCompleted = events.find((event: any) => event.type === "item.tool.completed" && event.payload?.toolName === "update_plan") as any;
+  assert.deepEqual(planCompleted?.payload?.todolistItems, [
+    { step: "分析问题", status: "completed" },
+    { step: "实现修复", status: "in_progress" },
+  ]);
+  assert.equal(planCompleted?.payload?.summary, "实现修复");
+  const completed = events.find((event) => event.type === "item.agentMessage.completed") as any;
+  assert.equal(completed?.payload.text, "hello world");
+  const usage = events.find((event) => event.type === "tokenUsage.updated") as any;
+  assert.equal(usage?.payload.tokenUsage.totalTokens, 321);
+  assert.equal(usage?.payload.tokenUsage.modelContextWindow, 1048576);
+  const finalCurrentUsage = [...events].reverse().find((event: any) => event.type === "tokenUsage.updated" && event.payload?.source === "current" && event.payload?.tokenUsage?.inputTokens === 900) as any;
+  assert.equal(finalCurrentUsage?.payload?.tokenUsage?.totalTokens, 321);
+  const finalCumulativeUsage = events.find((event: any) => event.type === "tokenUsage.updated" && event.payload?.source === "cumulative") as any;
+  assert.equal(finalCumulativeUsage?.payload?.tokenUsage?.totalTokens, 940);
+  const log = f.readLog();
+  const newSession = log.find((entry: any) => entry.method === "session/new");
+  assert.equal(newSession.params._meta.antigravity.systemPrompt.append, "SYS\n\nDEV");
+  assert.equal(newSession.params.cwd, f.workspace);
+  const prompt = log.find((entry: any) => entry.method === "session/prompt");
+  assert.equal(prompt.params.prompt[0].text, "stream-tool\n\n<attached-file name=\"note.txt\">hello</attached-file>");
+  assert.deepEqual(prompt.params.prompt[1], { type: "image", data: "AAAA", mimeType: "image/png" });
+  assert.ok(log.some((entry: any) => entry.method === "session/set_config_option" && entry.params.configId === "model" && entry.params.value === "gemini-4-carbon"));
+  assert.ok(log.some((entry: any) => entry.method === "session/set_config_option" && entry.params.configId === "thought_level" && entry.params.value === "low"));
+  assert.ok(log.some((entry: any) => entry.method === "session/set_mode" && entry.params.modeId === "plan"));
+});
+
+test("Antigravity session auto-approves in full-access and prompts in current mode", async (t) => {
+  const f = setup(t);
+  const auto = f.createSession();
+  t.after(async () => { await auto.session.dispose(); });
+  const autoCollector = collectors();
+  const autoResult = await auto.session.sendMessage(input({ text: "permission", accessMode: "full-access" }), autoCollector.emitters);
+  assert.match(autoResult.responseText, /allow-once/);
+
+  const ask = f.createSession();
+  t.after(async () => { await ask.session.dispose(); });
+  const askCollector = collectors();
+  const pending = ask.session.sendMessage(input({ text: "permission", accessMode: "current" }), askCollector.emitters);
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  const request = askCollector.events.find((event) => event.type === "approval.request") as any;
+  assert.ok(request, "expected approval.request event");
+  const response = await ask.session.respondApproval(request.payload.requestId, "decline");
+  assert.deepEqual(response, {});
+  const askResult = await pending;
+  assert.match(askResult.responseText, /reject-once/);
+  assert.ok(askCollector.events.some((event) => event.type === "approval.resolved"));
+});
+
+test("Antigravity session denies write/execute tools in read-only mode", async (t) => {
+  const f = setup(t);
+  const { session } = f.createSession();
+  t.after(async () => { await session.dispose(); });
+  const { emitters } = collectors();
+  const result = await session.sendMessage(input({ text: "permission", accessMode: "read-only" }), emitters);
+  assert.match(result.responseText, /reject-once/);
+});
+
+test("Antigravity child env preserves native credentials and overrides conflicting env for managed keys", () => {
+  const previous = {
+    GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+    GOOGLE_GEMINI_BASE_URL: process.env.GOOGLE_GEMINI_BASE_URL,
+    GOOGLE_API_KEY: process.env.GOOGLE_API_KEY,
+  };
+  process.env.GEMINI_API_KEY = "native-env-key";
+  process.env.GOOGLE_GEMINI_BASE_URL = "http://native-base";
+  process.env.GOOGLE_API_KEY = "google-env-key";
+  try {
+    const cli = { command: "agy", argsPrefix: [], label: "antigravity" };
+    const nativeEnv = buildAntigravityEnv(cli, null);
+    assert.equal(nativeEnv.GEMINI_API_KEY, "native-env-key");
+    assert.equal(nativeEnv.GOOGLE_GEMINI_BASE_URL, "http://native-base");
+    const managedEnv = buildAntigravityEnv(cli, { apiKey: "managed-key", baseUrl: "http://relay-root" });
+    assert.equal(managedEnv.GEMINI_API_KEY, "managed-key");
+    assert.equal(managedEnv.GOOGLE_GEMINI_BASE_URL, "http://relay-root");
+    assert.equal(managedEnv.GOOGLE_API_KEY, undefined);
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
+test("Antigravity session enforces shared workspace native tool lock policy", async (t) => {
+  const f = setup(t);
+  const { session } = f.createSession();
+  t.after(async () => { await session.dispose(); });
+  const { emitters } = collectors();
+  const sharedContext = {
+    sharedWorkspaceId: "shared-1",
+    operationId: "operation-1",
+    routeEventId: "route-1",
+    operationKey: "ai.thread.send.personal",
+    toolPolicyKey: null,
+    lockToken: "",
+    lockVersion: null,
+    allowSharedUpgrade: null,
+  } as any;
+  const result = await session.sendMessage(input({
+    turnId: "turn-shared" as TurnId,
+    text: "permission",
+    accessMode: "current",
+    sharedWorkspaceToolContext: sharedContext,
+  }), emitters);
+  assert.match(result.responseText, /result:reject-once/u);
+});
+
+test("Antigravity platform tool calls bypass native tool restrictions and host policy gates execution", async (t) => {
+  const f = setup(t);
+  const { session } = f.createSession();
+  t.after(async () => { await session.dispose(); });
+  const { events, emitters } = collectors();
+  const result = await session.sendMessage(input({
+    turnId: "turn-platform" as TurnId,
+    text: "platform-permission",
+    accessMode: "read-only",
+    providerNativeToolPolicy: "deny",
+    toolRegistry: {
+      tools: [{
+        toolsetId: "ts" as any,
+        toolsetName: "knowledge",
+        toolId: "knowledge.spec.read" as any,
+        name: "read spec",
+        description: "read spec",
+        runtime: "host" as any,
+        code: "",
+        inputSchema: JSON.stringify({ type: "object", properties: { path: { type: "string" } }, required: ["path"] }),
+        permissions: { requiresWrite: false },
+      }],
+    },
+    executeHostTool: async () => assert.fail("fake ACP server should not invoke the bridge directly"),
+  }), emitters);
+  assert.match(result.responseText, /result:allow-once/u);
+  assert.equal(events.some((event: any) => event.type === "approval.request"), false);
+});
+
+test("Antigravity session resumes through session/load and supports interruption", async (t) => {
+  const f = setup(t);
+  const resumed = f.createSession("existing-session-id");
+  t.after(async () => { await resumed.session.dispose(); });
+  const collector = collectors();
+  const result = await resumed.session.sendMessage(input({ text: "hello" }), collector.emitters);
+  assert.equal(result.responseText, "plain-ok");
+  assert.equal(collector.events.some((event: any) => JSON.stringify(event).includes("replayed-history")), false);
+  const usageEvents = collector.events.filter((event: any) => event.type === "tokenUsage.updated");
+  const finalCurrent = [...usageEvents].reverse().find((event: any) => event.payload?.source === "current" && event.payload?.tokenUsage?.inputTokens === 120) as any;
+  assert.deepEqual(finalCurrent?.payload?.tokenUsage, {
+    inputTokens: 120,
+    outputTokens: 8,
+    cachedInputTokens: 30,
+    cacheCreationInputTokens: 4,
+    totalTokens: 128,
+    reasoningOutputTokens: 2,
+    modelContextWindow: null,
+  });
+  const cumulative = usageEvents.find((event: any) => event.payload?.source === "cumulative") as any;
+  assert.equal(cumulative?.payload?.cumulativeMode, "delta");
+  assert.equal(cumulative?.payload?.tokenUsage?.inputTokens, 120);
+  const log = f.readLog();
+  const load = log.find((entry: any) => entry.method === "session/load");
+  assert.equal(load.params.sessionId, "existing-session-id");
+
+  const waiting = f.createSession();
+  t.after(async () => { await waiting.session.dispose(); });
+  const waitCollector = collectors();
+  const pending = waiting.session.sendMessage(input({ turnId: "turn-cancel" as TurnId, text: "wait-for-cancel" }), waitCollector.emitters);
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  assert.equal(waiting.session.getActiveTurnId(), "turn-cancel");
+  assert.equal(waiting.session.canAppendInput(), false);
+  assert.equal(waiting.session.getTurnPhase("turn-cancel" as TurnId), "running");
+  assert.equal(await waiting.session.interrupt("turn-cancel" as TurnId), true);
+  assert.equal(waiting.session.hasActiveTurn(), false);
+  await assert.rejects(pending, (error: any) => error?.code === "turn_interrupted");
+});
+
+test("Antigravity session interruption during ACP startup prevents prompt dispatch", async (t) => {
+  const previous = process.env.CODEFLOW_TEST_ACP_SLOW_START;
+  process.env.CODEFLOW_TEST_ACP_SLOW_START = "1";
+  t.after(() => {
+    if (previous === undefined) delete process.env.CODEFLOW_TEST_ACP_SLOW_START;
+    else process.env.CODEFLOW_TEST_ACP_SLOW_START = previous;
+  });
+  const f = setup(t);
+  const { session } = f.createSession();
+  t.after(async () => { await session.dispose(); });
+  const { emitters } = collectors();
+  const pending = session.sendMessage(input({ turnId: "turn-startup-cancel" as TurnId, text: "hello" }), emitters);
+  const expectation = assert.rejects(pending, (error: any) => error?.code === "turn_interrupted");
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(await session.interrupt("turn-startup-cancel" as TurnId), true);
+  assert.equal(session.hasActiveTurn(), false);
+  await expectation;
+  assert.equal(f.readLog().some((entry: any) => entry.method === "session/prompt"), false);
+});

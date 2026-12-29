@@ -13,6 +13,7 @@ import {
   prefixLocalWorkspaceId,
   type DesktopApiRequest,
   type DesktopApiResponse,
+  type EngineType,
   type KnowledgeAssetAction,
   type OnlineClientInfo,
   type ThreadId,
@@ -22,7 +23,7 @@ import {
 import { handleApiRequest, scopeApiHandlerContext, isWorkspaceCoreApiRequest, isThreadHistoryReadApiRequest, isWorkspacePersistenceRecoveryApiRequest, describeWorkspaceApiFailure, WorkspaceApiRequestFailure, type ApiHandlerContext, type ApiRequestMessage } from "./handleApiRequest.js";
 import { canInterruptRuntimeTurnWithoutDatabase } from "./turnInterrupt.js";
 import { logger } from "../logger.js";
-import { prepareCodexKeySwitch } from "./handlers/engineKeyHandlers.js";
+import { prepareAntigravityKeySwitch, prepareCodexKeySwitch } from "./handlers/engineKeyHandlers.js";
 import { DesktopBuiltInRelayRequestError, type DesktopCloudAccountOwner } from "../runtime/desktopCloudAccount.js";
 import { isDesktopLocalThreadAssetExecution } from "../orchestration/orchAssetAuthorityRuntimeReadService.js";
 import { getUploadWorkspacePath } from "../fs/fsService.js";
@@ -84,6 +85,10 @@ const ALLOWED_FIELDS = {
   "codexSubscription.login.cancel": ["workspaceId"],
   "codexSubscription.logout": ["workspaceId", "stopRunningTurns"],
   "codexSubscription.select": ["workspaceId", "stopRunningTurns"],
+  "antigravityAuth.status": ["workspaceId"],
+  "antigravityAuth.login.start": ["workspaceId"],
+  "antigravityAuth.login.cancel": ["workspaceId"],
+  "antigravityAuth.logout": ["workspaceId", "stopRunningTurns"],
   "workspaces.list": [],
   "workspaces.upsert": ["workspaceId", "title", "path"],
   "workspaces.delete": ["workspaceId"],
@@ -378,9 +383,10 @@ export async function executeDesktopApiRequest(ctx: ApiHandlerContext, request: 
     if (!owner) throw new Error("DESKTOP_CLOUD_OWNER_STALE_OR_UNAVAILABLE");
     let key: Awaited<ReturnType<typeof ctx.builtInRelayCredentials.ensure>>;
     try {
-      key = await ctx.builtInRelayCredentials.ensure({ engine: body.engine as "codex" | "claude", providerId: body.providerId as string, intent: body.intent as "manual" | "auto" | "reset", requestId: input.requestId,
+      key = await ctx.builtInRelayCredentials.ensure({ engine: body.engine as EngineType, providerId: body.providerId as string, intent: body.intent as "manual" | "auto" | "reset", requestId: input.requestId,
         ...(typeof body.revalidateKeyId === "string" ? { revalidateKeyId: body.revalidateKeyId }
-          : body.engine === "codex" ? { prepareKeySwitch: async () => { await prepareCodexKeySwitch(ctx, body.stopRunningTurns === true); await ctx.sessions.restartCodexProcesses(); } } : {}) });
+          : body.engine === "codex" ? { prepareKeySwitch: async () => { await prepareCodexKeySwitch(ctx, body.stopRunningTurns === true); await ctx.sessions.restartCodexProcesses(); } }
+            : body.engine === "antigravity" ? { prepareKeySwitch: async () => { await prepareAntigravityKeySwitch(ctx, body.stopRunningTurns === true); } } : {}) });
     } catch (error) {
       if (error instanceof DesktopBuiltInRelayRequestError) {
         logger[error.status >= 500 ? "error" : "warn"]("desktop-api", "builtin credential request rejected", { errorCode: error.code, requestId: input.requestId, clientId: ctx.clientId, workspaceId: body.workspaceId, providerId: body.providerId, status: error.status, rootCause: error.message });
@@ -589,7 +595,7 @@ function prepareRequestBody(ctx: ApiHandlerContext, request: DesktopApiRequest, 
   if (request.method === "engineKeys.builtInRelay.ensure") {
     const workspaceId = requiredText(body.workspaceId, "workspaceId");
     if (!isLocalWorkspaceId(ctx, workspaceId) || !ctx.workspaces.has(workspaceId as WorkspaceId)) throw new DesktopRequestError(403, "内置中转仅接收已知本机工作区");
-    if (body.engine !== "codex" && body.engine !== "claude") throw new DesktopRequestError(400, "engine 无效");
+    if (body.engine !== "codex" && body.engine !== "claude" && body.engine !== "antigravity") throw new DesktopRequestError(400, "engine 无效");
     if (!["manual", "auto", "reset"].includes(String(body.intent))) throw new DesktopRequestError(400, "intent 无效");
     if (body.stopRunningTurns != null && typeof body.stopRunningTurns !== "boolean") throw new DesktopRequestError(400, "stopRunningTurns 必须是布尔值");
     const revalidateKeyId = body.revalidateKeyId === undefined ? undefined : requiredText(body.revalidateKeyId, "revalidateKeyId");
@@ -693,6 +699,15 @@ function prepareRequestBody(ctx: ApiHandlerContext, request: DesktopApiRequest, 
     return { ...body, workspaceId };
   }
   if (request.method.startsWith("codexSubscription.")) {
+    const workspaceId = assetIdentity(body.workspaceId, "workspaceId") as WorkspaceId;
+    if (!isLocalWorkspaceId(ctx, workspaceId)) throw new DesktopRequestError(400, "仅支持本机个人工作区的精确 ID");
+    requireHostedWorkspace(ctx, workspaceId);
+    if (body.stopRunningTurns != null && typeof body.stopRunningTurns !== "boolean") {
+      throw new DesktopRequestError(400, "stopRunningTurns 必须是布尔值");
+    }
+    return { ...body, workspaceId };
+  }
+  if (request.method.startsWith("antigravityAuth.")) {
     const workspaceId = assetIdentity(body.workspaceId, "workspaceId") as WorkspaceId;
     if (!isLocalWorkspaceId(ctx, workspaceId)) throw new DesktopRequestError(400, "仅支持本机个人工作区的精确 ID");
     requireHostedWorkspace(ctx, workspaceId);
@@ -893,7 +908,8 @@ function prepareScopedThreadRequestBody(ctx: ApiHandlerContext, method: DesktopA
   if (method === "threads.create") {
     if ((body.threadType != null && body.threadType !== "chat") || body.threadSubtype != null && body.threadSubtype !== "requirement-analysis") throw new DesktopRequestError(400, "仅能直接创建普通或需求分析本机会话");
     const engine = requiredText(body.engine, "engine");
-    if (engine !== "claude" && engine !== "codex") throw new DesktopRequestError(400, "engine 无效");
+    if (engine !== "claude" && engine !== "codex" && engine !== "antigravity") throw new DesktopRequestError(400, "engine 无效");
+    if (engine === "antigravity" && body.threadSubtype != null) throw new DesktopRequestError(400, "Antigravity 首期仅支持普通会话");
     validateLocalRole(ctx, workspaceId, (body.initialPrefs as Record<string, unknown> | undefined)?.roleId);
     // Server 已创建会话 binding；远程创建必须沿用其 threadId，避免远端与本地 ID 分叉。
     const providedThreadId = body.threadId === undefined || body.threadId === null || body.threadId === ""
@@ -936,7 +952,7 @@ function prepareScopedThreadRequestBody(ctx: ApiHandlerContext, method: DesktopA
   }
   if (method === "threads.latestPrefs") {
     const engine = requiredText(body.engine, "engine");
-    if (engine !== "codex" && engine !== "claude") throw new DesktopRequestError(400, "engine 无效");
+    if (engine !== "codex" && engine !== "claude" && engine !== "antigravity") throw new DesktopRequestError(400, "engine 无效");
     // 可选 threadId 交中央准入；原偏好查询仍只使用工作区与引擎。
     return { workspaceId, engine, ...(threadId ? { threadId } : {}) };
   }

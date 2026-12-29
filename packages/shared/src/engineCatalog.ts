@@ -61,6 +61,17 @@ const CODEX_EFFORTS_LOW_TO_ULTRA: NonNullable<EngineModelInfo["supportedReasonin
   { reasoningEffort: "ultra", description: "极限思考，适合最复杂代理任务" },
 ];
 
+const GEMINI_EFFORTS_LOW_TO_HIGH: NonNullable<EngineModelInfo["supportedReasoningEfforts"]> = [
+  { reasoningEffort: "low", description: "低强度思考" },
+  { reasoningEffort: "medium", description: "均衡思考与速度" },
+  { reasoningEffort: "high", description: "深度思考" },
+];
+
+const GEMINI_EFFORTS_LOW_TO_XHIGH: NonNullable<EngineModelInfo["supportedReasoningEfforts"]> = [
+  ...GEMINI_EFFORTS_LOW_TO_HIGH,
+  { reasoningEffort: "xhigh", description: "最强思考，适合复杂任务" },
+];
+
 const REASONING_EFFORT_DESCRIPTIONS: Record<ReasoningEffort, string> = {
   none: "禁用思考，极速响应",
   minimal: "极简思考",
@@ -77,6 +88,7 @@ const REASONING_EFFORT_ORDER: ReasoningEffort[] = ["none", "minimal", "low", "me
 export const ENGINE_MODEL_PROVIDERS: Record<EngineModelProviderId, { providerId: EngineModelProviderId; providerLabel: string; engines: EngineType[] }> = {
   anthropic: { providerId: "anthropic", providerLabel: "Anthropic Claude", engines: ["claude"] },
   deepseek: { providerId: "deepseek", providerLabel: "DeepSeek", engines: ["claude"] },
+  gemini: { providerId: "gemini", providerLabel: "Google Gemini", engines: ["antigravity"] },
   moonshot: { providerId: "moonshot", providerLabel: "Moonshot / Kimi", engines: ["claude"] },
   openai: { providerId: "openai", providerLabel: "OpenAI", engines: ["codex"] },
   qwen: { providerId: "qwen", providerLabel: "Qwen Cloud", engines: ["claude"] },
@@ -87,6 +99,7 @@ export const ENGINE_MODEL_PROVIDERS: Record<EngineModelProviderId, { providerId:
 export const ENGINE_PROVIDER_BASE_URLS: Record<EngineModelProviderId, string> = {
   anthropic: "https://api.anthropic.com",
   deepseek: "https://api.deepseek.com/anthropic",
+  gemini: "https://generativelanguage.googleapis.com",
   moonshot: "https://api.moonshot.ai/anthropic",
   openai: "https://api.openai.com/v1",
   qwen: "https://token-plan.maas.qwencloudapi.com/apps/anthropic",
@@ -95,6 +108,7 @@ export const ENGINE_PROVIDER_BASE_URLS: Record<EngineModelProviderId, string> = 
 
 const MODEL_PROVIDER_ANTHROPIC = pickEngineModelProvider("anthropic");
 const MODEL_PROVIDER_DEEPSEEK = pickEngineModelProvider("deepseek");
+const MODEL_PROVIDER_GEMINI = pickEngineModelProvider("gemini");
 const MODEL_PROVIDER_MOONSHOT = pickEngineModelProvider("moonshot");
 const MODEL_PROVIDER_OPENAI = pickEngineModelProvider("openai");
 const MODEL_PROVIDER_QWEN = pickEngineModelProvider("qwen");
@@ -349,6 +363,7 @@ const RETIRED_THREAD_MODELS: Record<EngineType, Readonly<Record<string, string>>
     "gpt-6-astra": "gpt-6.3-astra",
     "gpt-6-luna": "gpt-6.2-sol",
   },
+  antigravity: {},
   claude: {
     "claude-fable-5": "claude-fable-5-2",
     "claude-fable-5[1m]": "claude-fable-5-2",
@@ -443,6 +458,101 @@ export const PRODUCT_DEFAULT_THREAD_PREFS: Readonly<{
   planMode: false,
 };
 
+/** Antigravity 模型目录与 `agy` 1.6.4 的 session/new 模型/思考档位对应。 */
+export const ANTIGRAVITY_MODELS: EngineModelInfo[] = [
+  {
+    ...MODEL_PROVIDER_GEMINI,
+    id: "gemini-4-neon",
+    displayName: "Gemini 4 Neon",
+    description: "Antigravity 默认模型，适合复杂编码与长程代理任务",
+    isDefault: true,
+    supportedReasoningEfforts: GEMINI_EFFORTS_LOW_TO_XHIGH,
+    defaultReasoningEffort: "high",
+    inputModalities: ["text", "image"],
+    contextWindow: 1_048_576,
+  },
+  {
+    ...MODEL_PROVIDER_GEMINI,
+    id: "gemini-4-carbon",
+    displayName: "Gemini 4 Carbon",
+    description: "Antigravity 高性能模型，适合日常编码与代理任务",
+    isDefault: false,
+    supportedReasoningEfforts: GEMINI_EFFORTS_LOW_TO_HIGH,
+    defaultReasoningEffort: "high",
+    inputModalities: ["text", "image"],
+    contextWindow: 1_048_576,
+  },
+  {
+    ...MODEL_PROVIDER_GEMINI,
+    id: "gemini-4-hydrogen",
+    displayName: "Gemini 4 Hydrogen",
+    description: "Antigravity 快速模型，适合低延迟编码与代理任务",
+    isDefault: false,
+    supportedReasoningEfforts: GEMINI_EFFORTS_LOW_TO_XHIGH,
+    defaultReasoningEffort: "high",
+    inputModalities: ["text", "image"],
+    contextWindow: 1_048_576,
+  },
+  {
+    ...MODEL_PROVIDER_GEMINI,
+    id: "gemini-4-argon",
+    displayName: "Gemini 4 Argon",
+    description: "Antigravity 轻量模型，适合简单任务与快速响应",
+    isDefault: false,
+    supportedReasoningEfforts: GEMINI_EFFORTS_LOW_TO_HIGH,
+    defaultReasoningEffort: "high",
+    inputModalities: ["text", "image"],
+    contextWindow: 1_048_576,
+  },
+  {
+    ...MODEL_PROVIDER_GEMINI,
+    id: "gemini-3.8-flash",
+    displayName: "Gemini 3.8 Flash",
+    description: "适合高吞吐、低延迟编码与视觉任务",
+    isDefault: false,
+    supportedReasoningEfforts: GEMINI_EFFORTS_LOW_TO_HIGH,
+    defaultReasoningEffort: "high",
+    inputModalities: ["text", "image"],
+    contextWindow: 1_048_576,
+  },
+  {
+    ...MODEL_PROVIDER_GEMINI,
+    id: "gemini-3.7-flash",
+    displayName: "Gemini 3.7 Flash",
+    description: "适合日常编码与多模态代理任务",
+    isDefault: false,
+    supportedReasoningEfforts: GEMINI_EFFORTS_LOW_TO_HIGH,
+    defaultReasoningEffort: "high",
+    inputModalities: ["text", "image"],
+    contextWindow: 1_048_576,
+  },
+  {
+    ...MODEL_PROVIDER_GEMINI,
+    id: "gemini-3.6-flash",
+    displayName: "Gemini 3.6 Flash",
+    description: "适合轻量编码与快速响应任务",
+    isDefault: false,
+    supportedReasoningEfforts: GEMINI_EFFORTS_LOW_TO_HIGH,
+    defaultReasoningEffort: "high",
+    inputModalities: ["text", "image"],
+    contextWindow: 1_048_576,
+  },
+  {
+    ...MODEL_PROVIDER_GEMINI,
+    id: "gemini-3.1-pro",
+    displayName: "Gemini 3.1 Pro",
+    description: "适合复杂推理与长文档任务",
+    isDefault: false,
+    supportedReasoningEfforts: [
+      { reasoningEffort: "low", description: "低强度思考" },
+      { reasoningEffort: "high", description: "深度思考" },
+    ],
+    defaultReasoningEffort: "high",
+    inputModalities: ["text", "image"],
+    contextWindow: 1_048_576,
+  },
+];
+
 export const PRODUCT_DEFAULT_AUTO_COMPACT_PCT = 95;
 
 export type ResolvedThreadPrefs = {
@@ -474,6 +584,7 @@ export function resolveEngineModelProvider(model: EngineModelInfo | null | undef
   if (modelId.startsWith("glm-")) return pickEngineModelProvider("zai");
   if (modelId.startsWith("qwen")) return pickEngineModelProvider("qwen");
   if (modelId.startsWith("claude-")) return pickEngineModelProvider("anthropic");
+  if (modelId.startsWith("gemini-")) return pickEngineModelProvider("gemini");
   if (modelId.startsWith("gpt-") || modelId.startsWith("codex-")) return pickEngineModelProvider("openai");
   return { providerId: "other", providerLabel: "其他模型" };
 }
@@ -494,9 +605,15 @@ export function getEngineModelProviderId(
   return resolveEngineModelProvider(model).providerId || null;
 }
 
-/** 返回引擎默认供应商：Claude 默认 Anthropic，Codex 默认 OpenAI。 */
+const DEFAULT_ENGINE_PROVIDER_IDS: Record<EngineType, EngineModelProviderId> = {
+  antigravity: "gemini",
+  claude: "anthropic",
+  codex: "openai",
+};
+
+/** 返回引擎默认供应商：Claude→Anthropic，Codex→OpenAI，Antigravity→Gemini。 */
 export function getDefaultEngineProviderId(engine: EngineType): EngineModelProviderId {
-  return engine === "codex" ? "openai" : "anthropic";
+  return DEFAULT_ENGINE_PROVIDER_IDS[engine];
 }
 
 /** 校验供应商是否可用于指定执行引擎。 */
@@ -662,8 +779,14 @@ export function mergeEngineModelsWithCustomModels(
   return merged;
 }
 
+const ENGINE_BUILTIN_MODELS: Record<EngineType, EngineModelInfo[]> = {
+  antigravity: ANTIGRAVITY_MODELS,
+  claude: CLAUDE_MODELS,
+  codex: CODEX_MODELS,
+};
+
 export function getEngineModels(engine: EngineType): EngineModelInfo[] {
-  return engine === "claude" ? CLAUDE_MODELS : CODEX_MODELS;
+  return ENGINE_BUILTIN_MODELS[engine];
 }
 
 export function resolveEngineModels(

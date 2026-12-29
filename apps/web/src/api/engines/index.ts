@@ -1,6 +1,8 @@
 import type {
+  GetAntigravityAuthStatusResponseBody,
   GetCodexSubscriptionStatusResponseBody,
   GetEnginesStatusResponseBody,
+  LogoutAntigravityAuthRequestBody,
   LogoutCodexSubscriptionRequestBody,
   SelectCodexSubscriptionRequestBody,
 } from "@codeflowai/shared";
@@ -11,6 +13,39 @@ import { requestJson, type ApiRequestContext } from "../request";
 export function getEnginesStatus(ctx: ApiRequestContext, workspaceId?: string, opts?: { signal?: AbortSignal }) {
   const qs = workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : "";
   return requestJson<GetEnginesStatusResponseBody>(ctx, { method: "GET", path: `/api/engines/status${qs}`, signal: opts?.signal });
+}
+
+/** 获取本机 Antigravity CLI 的 Google 登录态与登录进度。 */
+export function getAntigravityAuthStatus(ctx: ApiRequestContext, workspaceId: string) {
+  return requestJson<GetAntigravityAuthStatusResponseBody>(ctx, {
+    method: "GET",
+    path: `/api/engines/antigravity-auth/status?workspaceId=${encodeURIComponent(workspaceId)}`,
+  });
+}
+
+/** 启动本机 Antigravity 浏览器 Google 登录。 */
+export function startAntigravityLogin(ctx: ApiRequestContext, workspaceId: string) {
+  return requestJson<GetAntigravityAuthStatusResponseBody>(ctx, {
+    method: "POST",
+    path: `/api/engines/antigravity-auth/login/start?workspaceId=${encodeURIComponent(workspaceId)}`,
+  });
+}
+
+/** 取消正在进行的 Antigravity 登录。 */
+export function cancelAntigravityLogin(ctx: ApiRequestContext, workspaceId: string) {
+  return requestJson<GetAntigravityAuthStatusResponseBody>(ctx, {
+    method: "POST",
+    path: `/api/engines/antigravity-auth/login/cancel?workspaceId=${encodeURIComponent(workspaceId)}`,
+  });
+}
+
+/** 退出本机 Antigravity CLI 的 Google 登录；运行中回合按确认参数停止。 */
+export function logoutAntigravityAuth(ctx: ApiRequestContext, workspaceId: string, body: LogoutAntigravityAuthRequestBody = {}) {
+  return requestJson<GetAntigravityAuthStatusResponseBody>(ctx, {
+    method: "POST",
+    path: `/api/engines/antigravity-auth/logout?workspaceId=${encodeURIComponent(workspaceId)}`,
+    body,
+  });
 }
 
 /** 获取本机 Codex CLI 的 ChatGPT 订阅登录态与设备登录流程。 */
