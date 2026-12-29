@@ -576,8 +576,8 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
     },
     /** 显式预算优先；未指定时更新停止与本机任务等待原业务结果，通道失联立即失败。 */
     async request(request: DesktopRuntimeRequest, timeoutMs?: number): Promise<DesktopApiResponse> {
-      // npm 全局安装引擎可能持续数分钟，不能沿用普通业务的 30 秒超时。
-      const effectiveTimeoutMs = timeoutMs ?? (request.method === "software.npm.install" ? 15 * 60_000 : 30_000);
+      // npm/官方脚本安装引擎可能持续数分钟，不能沿用普通业务的 30 秒超时。
+      const effectiveTimeoutMs = timeoutMs ?? (request.method === "software.npm.install" || request.method === "software.antigravity.install" ? 15 * 60_000 : 30_000);
       if (!child || state.status !== "ready") throw new Error("CLIENT_NOT_READY");
       const currentChild = child;
       const parentRequestId = state.requestId!;

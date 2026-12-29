@@ -62,6 +62,7 @@ const ALLOWED_FIELDS = {
   "codeflowai.config.set": ["workspaceId", "config"],
   "software.update.status": ["network", "forceRefresh"],
   "software.npm.install": ["npmPackage", "version", "network"],
+  "software.antigravity.install": ["network"],
   "workspaceDirectoryMigration.prepare": ["workspaceId", "idempotencyKey", "targetParentPath", "targetDirectoryName"],
   "workspaceDirectoryMigration.get": ["workspaceId", "operationId"],
   "workspaceDirectoryMigration.prepareStart": ["workspaceId", "operationId", "startAttemptId", "externalWritesPausedConfirmed", "targetNotSyncManagedConfirmed"],
@@ -724,7 +725,7 @@ function prepareRequestBody(ctx: ApiHandlerContext, request: DesktopApiRequest, 
     }
     return { ...body, workspaceId };
   }
-  if (request.method === "software.update.status" || request.method === "software.npm.install") return { ...body };
+  if (request.method === "software.update.status" || request.method === "software.npm.install" || request.method === "software.antigravity.install") return { ...body };
   if (request.method.startsWith("workspaceDirectoryMigration.")) {
     const workspaceId = assetIdentity(body.workspaceId, "workspaceId") as WorkspaceId;
     if (!isLocalWorkspaceId(ctx, workspaceId)) throw new DesktopRequestError(400, "仅支持本机工作区的精确 ID");

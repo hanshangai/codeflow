@@ -127,7 +127,7 @@ import {
 } from "./handlers/claudeAuthHandlers.js";
 import { handleEngineCustomModelsDelete, handleEngineCustomModelsList, handleEngineCustomModelsUpsert } from "./handlers/engineCustomModelHandlers.js";
 import { handleMcpConfigure, handleMcpEnable, handleMcpImport, handleMcpInstall, handleMcpTest, handleMcpUnconfigure, handleMcpUninstall, handleMcpUpdate, handleSkillsInstall, handleSkillsSuites, handleSkillsUninstall } from "./handlers/skillsHandlers.js";
-import { handleClientExit, handleClientUpgrade, handleNpmInstall, handleSoftwareUpdateStatus } from "./handlers/softwareUpdateHandlers.js";
+import { handleAntigravityCliInstall, handleClientExit, handleClientUpgrade, handleNpmInstall, handleSoftwareUpdateStatus } from "./handlers/softwareUpdateHandlers.js";
 import { handleClientLogsDownload, handleClientLogsFiles, handleClientLogsTail, handleClientLogsWorkspaces } from "./handlers/clientLogHandlers.js";
 import { buildPromptText, normalizeTextFiles } from "./utils/promptWithAttachments.js";
 import { buildDefaultChatSystemPrompt } from "./defaultChatSystemPrompt.js";
@@ -1002,6 +1002,7 @@ async function handleApiRequestInternal(ctx: ApiHandlerContext, req: ApiRequestM
     if (req.method === "mcp.unconfigure") return await handleMcpUnconfigure(ctx, req);
     if (req.method === "software.update.status") return await handleSoftwareUpdateStatus(ctx, req);
     if (req.method === "software.npm.install") return await handleNpmInstall(ctx, req);
+    if (req.method === "software.antigravity.install") return await handleAntigravityCliInstall(ctx, req);
     if (req.method === "client.exit") return await handleClientExit(ctx, req);
     if (req.method === "client.upgrade") return await handleClientUpgrade(ctx, req);
     // 文件读取使用异步 I/O，不持有 SQLite 协调许可。

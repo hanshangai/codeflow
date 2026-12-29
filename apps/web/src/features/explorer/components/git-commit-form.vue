@@ -20,21 +20,19 @@ const emit = defineEmits<{
 }>();
 
 const explorer = useExplorerStore();
-const subject = ref("");
-const body = ref("");
+const commitMessage = ref("");
 const amend = ref(false);
 
 const fileCount = computed(() => props.filePaths.length);
 
 const canCommit = computed(() => {
-  return subject.value.trim().length > 0 && (fileCount.value > 0 || amend.value);
+  return commitMessage.value.trim().length > 0 && (fileCount.value > 0 || amend.value);
 });
 
 /** 弹窗关闭时重置表单 */
 watch(() => props.open, (val) => {
   if (!val) {
-    subject.value = "";
-    body.value = "";
+    commitMessage.value = "";
     amend.value = false;
   }
 });
@@ -51,11 +49,7 @@ async function doCommit() {
     await explorer.gitStage(props.ctx, props.workspaceId, needStage);
   }
 
-  const msg = body.value.trim()
-    ? `${subject.value.trim()}\n\n${body.value.trim()}`
-    : subject.value.trim();
-
-  const result = await explorer.gitCommit(props.ctx, props.workspaceId, msg, amend.value);
+  const result = await explorer.gitCommit(props.ctx, props.workspaceId, commitMessage.value.trim(), amend.value);
   if (result.ok) {
     message.success(`提交成功：${result.hash.slice(0, 7)}`);
     emit("update:open", false);
@@ -83,17 +77,11 @@ function onCancel() {
     @cancel="onCancel"
   >
     <div class="git-commit-form">
-      <a-input
-        v-model:value="subject"
-        name="codeflow-git-commit-subject"
-        autocomplete="new-password"
-        placeholder="提交信息 (subject)"
-        :maxlength="100"
-        @pressEnter="doCommit"
-      />
       <a-textarea
-        v-model:value="body"
-        placeholder="详细描述 (可选)"
+        v-model:value="commitMessage"
+        name="codeflow-git-commit-message"
+        autocomplete="new-password"
+        placeholder="提交信息（首行作为标题，其余行作为详细描述）"
         :auto-size="{ minRows: 4, maxRows: 8 }"
       />
       <a-checkbox v-model:checked="amend" title="不产生新提交，而是把当前改动补充到上一次提交里">修订上次提交</a-checkbox>

@@ -4,6 +4,8 @@ import type {
   ClientLatestResponse,
   GetSoftwareUpdateStatusRequestBody,
   GetSoftwareUpdateStatusResponseBody,
+  InstallAntigravityCliRequestBody,
+  InstallAntigravityCliResponseBody,
   NpmInstallRequestBody,
   NpmInstallResponseBody,
 } from "@codeflowai/shared";
@@ -43,6 +45,12 @@ export function getSoftwareUpdateStatus(ctx: ApiRequestContext, body: GetSoftwar
 export function npmInstall(ctx: ApiRequestContext, body: NpmInstallRequestBody, workspaceId?: string) {
   const qs = workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : "";
   return requestJson<NpmInstallResponseBody>(ctx, { method: "POST", path: `/api/software/npm-install${qs}`, body });
+}
+
+/** 使用官方安装脚本安装 Antigravity CLI。 */
+export function installAntigravityCli(ctx: ApiRequestContext, body: InstallAntigravityCliRequestBody = {}, workspaceId?: string) {
+  const qs = workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : "";
+  return requestJson<InstallAntigravityCliResponseBody>(ctx, { method: "POST", path: `/api/software/antigravity-install${qs}`, body });
 }
 
 /** 查询最新 client 安装包版本（无需鉴权）。 */

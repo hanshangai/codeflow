@@ -1009,6 +1009,19 @@ export type NpmInstallResponseBody = {
   nextAction?: "configureProxy" | "retryOfficial" | "sudo" | "checkPermission" | null;
 };
 
+export type InstallAntigravityCliRequestBody = {
+  network?: NpmInstallNetworkOptions;
+};
+
+export type InstallAntigravityCliResponseBody = {
+  success: boolean;
+  installedVersion: string | null;
+  output: string;
+  error: string | null;
+  message?: string | null;
+  noUpgradeNeeded?: boolean;
+};
+
 export type ClientExitRequestBody = {
   clientId: string;
 };

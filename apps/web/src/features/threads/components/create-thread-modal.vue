@@ -3,7 +3,7 @@ import { computed, inject, ref, watch } from "vue";
 import { message } from "ant-design-vue";
 import { ENGINE_MODEL_PROVIDERS, type EngineType, type ThreadGroupId, type WorkspaceId } from "@codeflowai/shared";
 
-import { getSoftwareUpdateStatus, npmInstall } from "../../../api/software";
+import { getSoftwareUpdateStatus, installAntigravityCli, npmInstall } from "../../../api/software";
 import { isApiResultError, isCancelledRequestError } from "../../../api/request";
 import { useApiContext } from "../../../composables/useApiContext";
 import { isDesktopWorkspace } from "../../../services/desktop";
@@ -109,11 +109,9 @@ const softwareUpdateScope = computed(() => {
   };
 });
 const canInstallEngineCli = computed(() =>
-  engine.value !== "antigravity" && !isSharedWorkspace.value && canLoadSoftwareUpdateStatus(softwareUpdateScope.value));
+  !isSharedWorkspace.value && canLoadSoftwareUpdateStatus(softwareUpdateScope.value));
 const engineCliInstallUnavailableText = computed(() =>
-  engine.value === "antigravity"
-    ? "请先在终端安装 Antigravity CLI（agy），完成后刷新引擎状态"
-    : isSharedWorkspace.value ? "请联系 Host 管理员安装" : "本机 Client 未就绪，暂无法安装");
+  isSharedWorkspace.value ? "请联系 Host 管理员安装" : "本机 Client 未就绪，暂无法安装");
 /** 供应商展示名保持简短；新增供应商回退到目录中的正式名称。 */
 const PROVIDER_DISPLAY_NAMES: Record<string, string> = {
   anthropic: "Anthropic",
@@ -259,24 +257,36 @@ async function installSelectedEngineCli(): Promise<void> {
   installingEngineCli.value = true;
   engineCliInstallError.value = null;
   try {
-    const status = await getSoftwareUpdateStatus(requestCtx, { network, forceRefresh: true }, targetWorkspaceId);
-    if (!status.ok) throw new Error(status.message || `无法读取 ${label} CLI 状态`);
-    const item = status.items.find(entry => entry.engineType === engineId);
-    if (!item) throw new Error(`未找到 ${label} CLI 安装信息`);
-    const result = await npmInstall(requestCtx, { npmPackage: item.npmPackage, network }, targetWorkspaceId);
-    if (!result.ok) throw new Error(result.message || `${label} CLI 安装失败`);
-    if (!result.success) {
-      if (result.requiresPrivilege) {
-        engineCliInstallError.value = `${label} CLI 需要管理员权限，请在终端执行 sudo npm install -g ${item.npmPackage} --include=optional --no-audit --no-fund 后重试`;
-        return;
+    let installMessage: string;
+    if (engineId === "antigravity") {
+      const result = await installAntigravityCli(requestCtx, { network }, targetWorkspaceId);
+      if (!result.ok) throw new Error(result.message || "Antigravity CLI 安装失败");
+      if (!result.success) throw new Error(result.error || "Antigravity CLI 安装失败");
+      invalidateSoftwareUpdateSnapshot(targetWorkspaceId);
+      installMessage = result.noUpgradeNeeded
+        ? (result.message ?? "Antigravity CLI 已安装，无需重复安装")
+        : (result.message ?? "Antigravity CLI 安装完成");
+    } else {
+      const status = await getSoftwareUpdateStatus(requestCtx, { network, forceRefresh: true }, targetWorkspaceId);
+      if (!status.ok) throw new Error(status.message || `无法读取 ${label} CLI 状态`);
+      const item = status.items.find(entry => entry.engineType === engineId);
+      if (!item) throw new Error(`未找到 ${label} CLI 安装信息`);
+      const result = await npmInstall(requestCtx, { npmPackage: item.npmPackage, network }, targetWorkspaceId);
+      if (!result.ok) throw new Error(result.message || `${label} CLI 安装失败`);
+      if (!result.success) {
+        if (result.requiresPrivilege) {
+          engineCliInstallError.value = `${label} CLI 需要管理员权限，请在终端执行 sudo npm install -g ${item.npmPackage} --include=optional --no-audit --no-fund 后重试`;
+          return;
+        }
+        throw new Error(`${label} CLI 安装失败：${result.error || "未知错误"}`);
       }
-      throw new Error(`${label} CLI 安装失败：${result.error || "未知错误"}`);
+      setCliAutoUpdateEnabled(true);
+      invalidateSoftwareUpdateSnapshot(targetWorkspaceId);
+      installMessage = result.noUpgradeNeeded
+        ? (result.message ?? `${label} CLI 已安装，无需重复安装`)
+        : `${label} CLI 安装完成，后续将自动更新`;
     }
-    setCliAutoUpdateEnabled(true);
-    invalidateSoftwareUpdateSnapshot(targetWorkspaceId);
-    message.success(result.noUpgradeNeeded
-      ? (result.message ?? `${label} CLI 已安装，无需重复安装`)
-      : `${label} CLI 安装完成，后续将自动更新`);
+    message.success(installMessage);
     if (workspaceId.value !== requestWorkspaceId) return;
     try {
       await engines.refresh(requestCtx, requestWorkspaceId || targetWorkspaceId);

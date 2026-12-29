@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { constants as fsConstants, existsSync, realpathSync } from "node:fs";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 
 import type {
@@ -14,7 +15,7 @@ import type {
   SoftwareUpdateStatus,
 } from "@codeflowai/shared";
 
-import { buildClaudeStatus, buildCodexStatus, runCli } from "./engineHandlers.js";
+import { buildAntigravityStatus, buildClaudeStatus, buildCodexStatus, runCli } from "./engineHandlers.js";
 import { acquireGlobalNpmInstall } from "./globalNpmInstallLock.js";
 import {
   assertPrivateInstallVersion,
@@ -1281,6 +1282,233 @@ export async function handleNpmInstall(ctx: ApiHandlerContext, req: ApiRequestMe
     });
   } finally {
     lock.release();
+  }
+}
+
+const ANTIGRAVITY_INSTALL_TIMEOUT_MS = 10 * 60_000;
+const ANTIGRAVITY_INSTALL_DOWNLOAD_TIMEOUT_MS = 2 * 60_000;
+const ANTIGRAVITY_INSTALL_OUTPUT_LIMIT = 16_384;
+
+/** 代理安装脚本与安装进程使用同一组代理环境变量；未配置代理时沿用系统环境。 */
+function buildAntigravityInstallEnv(proxyUrl: string | null): NodeJS.ProcessEnv | undefined {
+  if (!proxyUrl) return undefined;
+  return {
+    ...process.env,
+    HTTP_PROXY: proxyUrl,
+    HTTPS_PROXY: proxyUrl,
+    ALL_PROXY: proxyUrl,
+    http_proxy: proxyUrl,
+    https_proxy: proxyUrl,
+    all_proxy: proxyUrl,
+    CODEFLOWAI_INSTALL_PROXY: proxyUrl,
+  };
+}
+
+/** 读取进程环境代理地址；Windows PowerShell 5.1 的 Invoke-WebRequest 不读取 HTTP_PROXY，需要显式包装脚本。 */
+function resolveAntigravityProcessProxy(env: NodeJS.ProcessEnv = process.env): string | null {
+  for (const key of ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"]) {
+    const value = String(env[key] ?? "").trim();
+    if (value) return value;
+  }
+  return null;
+}
+
+/** 限制返回与日志中的安装输出长度，避免失败原因绕过输出上限。 */
+function boundAntigravityInstallOutput(value: string): string {
+  const text = String(value ?? "");
+  return text.length > ANTIGRAVITY_INSTALL_OUTPUT_LIMIT ? text.slice(-ANTIGRAVITY_INSTALL_OUTPUT_LIMIT) : text;
+}
+
+/** 处理 `software.antigravity.install`：通过官方脚本安装 Antigravity CLI。 */
+export async function handleAntigravityCliInstall(ctx: ApiHandlerContext, req: ApiRequestMessage): Promise<void> {
+  const networkResult = normalizeNpmInstallNetwork((req.body as any)?.network);
+  if (!networkResult.ok) {
+    ctx.send({ t: "api.res", id: req.id, status: 400, body: { ok: false, message: networkResult.message } });
+    return;
+  }
+  const lock = acquireGlobalNpmInstall("Antigravity CLI 安装");
+  if (!lock.ok) {
+    ctx.send({
+      t: "api.res",
+      id: req.id,
+      status: 409,
+      body: { ok: false, code: "CONFLICT", message: `当前已有安装任务正在进行中：${lock.activeTask.label}` },
+    });
+    return;
+  }
+  let directory: string | null = null;
+  try {
+    const before = await buildAntigravityStatus([], undefined, { forceRefresh: true });
+    if (before.installed) {
+      ctx.send({
+        t: "api.res",
+        id: req.id,
+        status: 200,
+        body: {
+          ok: true,
+          success: true,
+          installedVersion: extractCliVersion(before.version) ?? before.version,
+          output: "",
+          error: null,
+          message: "Antigravity CLI 已安装，无需重复安装",
+          noUpgradeNeeded: true,
+        },
+      });
+      return;
+    }
+    directory = await fs.mkdtemp(path.join(os.tmpdir(), "codeflow-agy-install-"));
+    const isWindows = process.platform === "win32";
+    const scriptPath = path.join(directory, isWindows ? "install.ps1" : "install.sh");
+    const scriptUrl = isWindows
+      ? "https://antigravity.google/cli/install.ps1"
+      : "https://antigravity.google/cli/install.sh";
+    // 只有代理官方源和自动推荐会使用显式代理；官方源/国内镜像/继承模式不得被遗留 proxyUrl 强制走代理。
+    const proxyUrl = networkResult.network.mode === "proxyOfficial" || networkResult.network.mode === "auto"
+      ? networkResult.network.proxyUrl
+      : null;
+    const windowsProxyUrl = isWindows ? proxyUrl ?? resolveAntigravityProcessProxy() : null;
+    // 通过环境变量传代理，避免代理凭据出现在 curl 进程命令行参数中。
+    const installEnv = buildAntigravityInstallEnv(proxyUrl ?? windowsProxyUrl);
+    const download = await runCli({
+      command: "curl",
+      args: [
+        "-fsSL",
+        "--connect-timeout",
+        "20",
+        "--max-time",
+        "120",
+        "-o",
+        scriptPath,
+        scriptUrl,
+      ],
+      timeoutMs: ANTIGRAVITY_INSTALL_DOWNLOAD_TIMEOUT_MS,
+      shell: false,
+      ...(installEnv ? { env: installEnv } : {}),
+    });
+    if (!download.ok) {
+      const rootCause = boundAntigravityInstallOutput(download.error ?? "未知错误");
+      logger.warn("software-update", "antigravity cli install script download failed", {
+        code: "ANTIGRAVITY_INSTALL_SCRIPT_DOWNLOAD_FAILED",
+        requestId: req.id,
+        engine: "antigravity",
+        rootCause,
+      });
+      ctx.send({
+        t: "api.res",
+        id: req.id,
+        status: 200,
+        body: {
+          ok: true,
+          success: false,
+          installedVersion: null,
+          output: boundAntigravityInstallOutput(download.stdout.trim()),
+          error: `下载 Antigravity CLI 安装脚本失败：${rootCause}`,
+        },
+      });
+      return;
+    }
+    // 官方 install.sh 只接受 -d/--dir 与 -h/--help，未知参数会直接退出，不能传入额外的跳过参数。
+    // Windows PowerShell 5.1 的 Invoke-WebRequest 不读取 HTTP_PROXY，存在显式或继承代理时通过包装脚本设置 DefaultWebProxy。
+    let windowsScriptPath = scriptPath;
+    if (isWindows && windowsProxyUrl) {
+      windowsScriptPath = path.join(directory, "install-with-proxy.ps1");
+      await fs.writeFile(
+        windowsScriptPath,
+        [
+          '$ErrorActionPreference = "Stop"',
+          'if (-not $env:CODEFLOWAI_INSTALL_PROXY) { throw "Missing CODEFLOWAI_INSTALL_PROXY" }',
+          '[System.Net.WebRequest]::DefaultWebProxy = New-Object System.Net.WebProxy -ArgumentList $env:CODEFLOWAI_INSTALL_PROXY',
+          '& (Join-Path $PSScriptRoot "install.ps1")',
+          "",
+        ].join("\r\n"),
+        "utf8",
+      );
+    }
+    const install = await runCli({
+      command: isWindows ? "powershell.exe" : "bash",
+      args: isWindows
+        ? ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", windowsScriptPath]
+        : [scriptPath],
+      timeoutMs: ANTIGRAVITY_INSTALL_TIMEOUT_MS,
+      shell: false,
+      ...(installEnv ? { env: installEnv } : {}),
+    });
+    const output = boundAntigravityInstallOutput([download.stdout.trim(), install.stdout.trim()].filter(Boolean).join("\n\n"));
+    if (!install.ok) {
+      const rootCause = boundAntigravityInstallOutput(install.error ?? "未知错误");
+      logger.warn("software-update", "antigravity cli install failed", {
+        code: "ANTIGRAVITY_CLI_INSTALL_FAILED",
+        requestId: req.id,
+        engine: "antigravity",
+        rootCause,
+      });
+      ctx.send({
+        t: "api.res",
+        id: req.id,
+        status: 200,
+        body: {
+          ok: true,
+          success: false,
+          installedVersion: null,
+          output,
+          error: `Antigravity CLI 安装失败：${rootCause}`,
+        },
+      });
+      return;
+    }
+    const after = await buildAntigravityStatus([], undefined, { forceRefresh: true });
+    const detectError = after.installed ? null : boundAntigravityInstallOutput(after.error ?? "安装后未检测到 Antigravity CLI");
+    if (!after.installed) {
+      logger.warn("software-update", "antigravity cli install finished but not detected", {
+        code: "ANTIGRAVITY_CLI_POST_INSTALL_DETECT_FAILED",
+        requestId: req.id,
+        engine: "antigravity",
+        rootCause: detectError ?? "安装后未检测到 Antigravity CLI",
+      });
+    }
+    ctx.send({
+      t: "api.res",
+      id: req.id,
+      status: 200,
+      body: {
+        ok: true,
+        success: after.installed,
+        installedVersion: extractCliVersion(after.version) ?? after.version,
+        output,
+        error: detectError,
+        message: after.installed ? "Antigravity CLI 安装完成" : null,
+      },
+    });
+  } catch (error) {
+    const rootCause = boundAntigravityInstallOutput(error instanceof Error ? error.message : String(error));
+    logger.error("software-update", "antigravity cli install failed", {
+      code: "ANTIGRAVITY_CLI_INSTALL_FAILED",
+      requestId: req.id,
+      engine: "antigravity",
+      rootCause,
+    });
+    ctx.onApiFailureLogged?.();
+    ctx.send({
+      t: "api.res",
+      id: req.id,
+      status: 500,
+      body: { ok: false, code: "INTERNAL_ERROR", message: rootCause },
+    });
+  } finally {
+    // 先释放安装互斥，避免响应已发出后清理临时目录期间的重试被误判为并发安装。
+    lock.release();
+    if (directory) {
+      try {
+        await fs.rm(directory, { recursive: true, force: true });
+      } catch (error) {
+        logger.warn("software-update", "antigravity install temp cleanup failed", {
+          code: "ANTIGRAVITY_INSTALL_TEMP_CLEANUP_FAILED",
+          requestId: req.id,
+          engine: "antigravity",
+          rootCause: boundAntigravityInstallOutput(error instanceof Error ? error.message : String(error)),
+        });
+      }
+    }
   }
 }
 

@@ -184,6 +184,7 @@ export type DesktopApiMethod =
   | "codeflowai.config.set"
   | "software.update.status"
   | "software.npm.install"
+  | "software.antigravity.install"
   | "workspaceDirectoryMigration.prepare"
   | "workspaceDirectoryMigration.get"
   | "workspaceDirectoryMigration.prepareStart"
