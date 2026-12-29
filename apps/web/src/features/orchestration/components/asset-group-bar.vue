@@ -133,8 +133,8 @@ defineExpose({ openMoveGroup });
 <template>
   <div class="asset-group-bar">
     <a-select :value="modelValue" size="small" :options="options" :loading="loading" @change="emit('update:modelValue', $event)" />
-    <a-tooltip v-if="canManage" title="新建分组"><a-button size="small" @click="openManager" data-analytics-event="asset_group_bar_open_manager"><template #icon><PlusOutlined /></template></a-button></a-tooltip>
-    <a-tooltip v-if="canManage" title="管理分组"><a-button size="small" @click="openManager" data-analytics-event="asset_group_bar_open_manager"><template #icon><SettingOutlined /></template></a-button></a-tooltip>
+    <a-button v-if="canManage" size="small" title="新建分组" @click="openManager" data-analytics-event="asset_group_bar_open_manager"><template #icon><PlusOutlined /></template></a-button>
+    <a-button v-if="canManage" size="small" title="管理分组" @click="openManager" data-analytics-event="asset_group_bar_open_manager"><template #icon><SettingOutlined /></template></a-button>
   </div>
   <a-modal v-model:open="managerOpen" title="资产分组管理" :footer="null" width="520px">
     <div class="asset-group-manager__create"><a-input v-model:value="draftName" maxlength="60" allow-clear placeholder="新分组名称" @press-enter="submitCreate" /><a-button type="primary" :loading="creating" @click="submitCreate" data-analytics-event="asset_group_bar_submit_create">创建</a-button></div>

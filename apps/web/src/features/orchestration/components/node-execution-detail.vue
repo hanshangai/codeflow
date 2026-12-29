@@ -2336,16 +2336,12 @@ onBeforeUnmount(() => {
           <div class="node-detail__modal-titlebar">
             <span>节点产出版本对比</span>
             <div class="node-detail__modal-title-actions">
-              <a-tooltip :title="compareModalFullscreenTitle">
-                <a-button size="small" type="text" :aria-label="compareModalFullscreenTitle" @click.stop="toggleCompareModalFullscreen" data-analytics-event="node_execution_detail_toggle_compare_modal_fullscreen">
-                  <component :is="compareModalFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
-                </a-button>
-              </a-tooltip>
-              <a-tooltip title="关闭">
-                <a-button size="small" type="text" aria-label="关闭节点产出版本对比弹框" @click.stop="closeCompareModal" data-analytics-event="node_execution_detail_close_compare_modal">
-                  <CloseOutlined />
-                </a-button>
-              </a-tooltip>
+              <a-button size="small" type="text" :title="compareModalFullscreenTitle" :aria-label="compareModalFullscreenTitle" @click.stop="toggleCompareModalFullscreen" data-analytics-event="node_execution_detail_toggle_compare_modal_fullscreen">
+                <component :is="compareModalFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
+              </a-button>
+              <a-button size="small" type="text" title="关闭" aria-label="关闭节点产出版本对比弹框" @click.stop="closeCompareModal" data-analytics-event="node_execution_detail_close_compare_modal">
+                <CloseOutlined />
+              </a-button>
             </div>
           </div>
         </template>
@@ -2456,16 +2452,12 @@ onBeforeUnmount(() => {
           <div class="node-detail__modal-titlebar">
             <span>交付物 Git 差异</span>
             <div class="node-detail__modal-title-actions">
-              <a-tooltip :title="outputGitDiffModalFullscreenTitle">
-                <a-button size="small" type="text" :aria-label="outputGitDiffModalFullscreenTitle" @click.stop="toggleOutputGitDiffModalFullscreen" data-analytics-event="node_execution_detail_toggle_output_git_diff_modal_fullscreen">
-                  <component :is="outputGitDiffModalFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
-                </a-button>
-              </a-tooltip>
-              <a-tooltip title="关闭">
-                <a-button size="small" type="text" aria-label="关闭交付物 Git 差异弹框" @click.stop="closeOutputGitDiffModal" data-analytics-event="node_execution_detail_close_output_git_diff_modal">
-                  <CloseOutlined />
-                </a-button>
-              </a-tooltip>
+              <a-button size="small" type="text" :title="outputGitDiffModalFullscreenTitle" :aria-label="outputGitDiffModalFullscreenTitle" @click.stop="toggleOutputGitDiffModalFullscreen" data-analytics-event="node_execution_detail_toggle_output_git_diff_modal_fullscreen">
+                <component :is="outputGitDiffModalFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
+              </a-button>
+              <a-button size="small" type="text" title="关闭" aria-label="关闭交付物 Git 差异弹框" @click.stop="closeOutputGitDiffModal" data-analytics-event="node_execution_detail_close_output_git_diff_modal">
+                <CloseOutlined />
+              </a-button>
             </div>
           </div>
         </template>

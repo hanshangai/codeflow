@@ -499,16 +499,15 @@ watch([filteredSuites, listFilter], ([list]) => {
         <a-input v-model:value="searchQuery" class="thread-list__search-input" placeholder="搜索技能..." allow-clear>
           <template #prefix><SearchOutlined /></template>
         </a-input>
-        <a-tooltip title="自定义接入">
-          <a-button
-            size="small"
-            aria-label="自定义接入"
-            :disabled="catalogOnly || !clientAvailable || !workspaceId || !canManageCustomMarketplace || sharedWorkspaceMaintenanceLocked"
-            @click="openCustomModal"
-           data-analytics-event="skill_marketplace_panel_open_custom_modal">
-            <template #icon><PlusOutlined /></template>
-          </a-button>
-        </a-tooltip>
+        <a-button
+          size="small"
+          title="自定义接入"
+          aria-label="自定义接入"
+          :disabled="catalogOnly || !clientAvailable || !workspaceId || !canManageCustomMarketplace || sharedWorkspaceMaintenanceLocked"
+          @click="openCustomModal"
+         data-analytics-event="skill_marketplace_panel_open_custom_modal">
+          <template #icon><PlusOutlined /></template>
+        </a-button>
         <a-button
           size="small"
           aria-label="刷新技能状态"

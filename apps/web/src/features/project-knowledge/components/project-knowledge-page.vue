@@ -3002,7 +3002,7 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
     <header class="page-header">
       <div class="page-nav">
         <strong>规格库</strong>
-        <a-tooltip title="规格库的价值、原则与使用方法"><a-button type="text" shape="circle" aria-label="规格库说明" @click="policyOpen = true"><template #icon><QuestionCircleOutlined /></template></a-button></a-tooltip>
+        <a-button title="规格库的价值、原则与使用方法" type="text" shape="circle" aria-label="规格库说明" @click="policyOpen = true"><template #icon><QuestionCircleOutlined /></template></a-button>
       </div>
       <div class="knowledge-search" role="search" data-testid="knowledge-search">
         <a-input-search v-model:value="searchQuery" size="middle" placeholder="搜索规格与知识" :loading="searchLoading" @search="runKnowledgeSearch" />

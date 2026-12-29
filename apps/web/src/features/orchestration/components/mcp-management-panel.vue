@@ -813,27 +813,25 @@ watch([filteredServers, listFilter], ([servers]) => {
         <a-input v-model:value="searchQuery" class="thread-list__search-input" placeholder="搜索 MCP 工具..." allow-clear>
           <template #prefix><SearchOutlined /></template>
         </a-input>
-        <a-tooltip title="导入 MCP 配置">
-          <a-button
-            size="small"
-            aria-label="导入 MCP 配置"
-            :disabled="catalogOnly || !clientAvailable || !workspaceId || isBusy || !canManageCustomMarketplace || sharedWorkspaceMaintenanceLocked"
-            :loading="importing"
-            @click="importConfigurations"
-           data-analytics-event="mcp_management_panel_import_configurations">
-            <template #icon><ImportOutlined /></template>
-          </a-button>
-        </a-tooltip>
-        <a-tooltip title="添加 MCP">
-          <a-button
-            size="small"
-            aria-label="添加 MCP"
-            :disabled="catalogOnly || !clientAvailable || !workspaceId || isBusy || !canManageCustomMarketplace || sharedWorkspaceMaintenanceLocked"
-            @click="openCustomModal"
-           data-analytics-event="mcp_management_panel_open_custom_modal">
-            <template #icon><PlusOutlined /></template>
-          </a-button>
-        </a-tooltip>
+        <a-button
+          size="small"
+          title="导入 MCP 配置"
+          aria-label="导入 MCP 配置"
+          :disabled="catalogOnly || !clientAvailable || !workspaceId || isBusy || !canManageCustomMarketplace || sharedWorkspaceMaintenanceLocked"
+          :loading="importing"
+          @click="importConfigurations"
+         data-analytics-event="mcp_management_panel_import_configurations">
+          <template #icon><ImportOutlined /></template>
+        </a-button>
+        <a-button
+          size="small"
+          title="添加 MCP"
+          aria-label="添加 MCP"
+          :disabled="catalogOnly || !clientAvailable || !workspaceId || isBusy || !canManageCustomMarketplace || sharedWorkspaceMaintenanceLocked"
+          @click="openCustomModal"
+         data-analytics-event="mcp_management_panel_open_custom_modal">
+          <template #icon><PlusOutlined /></template>
+        </a-button>
         <a-button
           size="small"
           aria-label="刷新 MCP 状态"

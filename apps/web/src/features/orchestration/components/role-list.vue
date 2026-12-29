@@ -385,39 +385,33 @@ function isRoleAvailable(role: unknown): boolean {
         <SearchOutlined class="role-list__search-icon" />
         <input v-model="searchText" placeholder="搜索角色..." class="role-list__search-input" />
         <div class="role-list__search-actions" aria-label="Agent 操作">
-          <a-tooltip v-if="showCreateButton" title="新建自定义 Agent">
-            <span class="role-list__tooltip-wrap">
-              <button class="role-list__icon-action role-list__icon-action--primary" type="button" aria-label="新建自定义 Agent" :disabled="props.locked || orch.rolesLoading" @click="createRole" data-analytics-event="role_list_create_role">
-                <PlusOutlined />
-              </button>
-            </span>
-          </a-tooltip>
-          <a-tooltip v-if="showImportButton" :title="importing ? '导入中' : '导入 Agent 资产'">
-            <span class="role-list__tooltip-wrap">
-              <button
-                class="role-list__icon-action"
-                type="button"
-                :aria-label="importing ? '导入中' : '导入 Agent 资产'"
-                :disabled="props.locked || importing"
-                @click="triggerImport"
-               data-analytics-event="role_list_trigger_import">
-                <ImportOutlined />
-              </button>
-            </span>
-          </a-tooltip>
-          <a-tooltip v-if="showExportButton" title="导出 Agent 资产">
-            <span class="role-list__tooltip-wrap">
-              <button
-                class="role-list__icon-action"
-                type="button"
-                aria-label="导出 Agent 资产"
-                :disabled="props.locked"
-                @click="openExportModal"
-               data-analytics-event="role_list_open_export_modal">
-                <ExportOutlined />
-              </button>
-            </span>
-          </a-tooltip>
+          <span v-if="showCreateButton" class="role-list__tooltip-wrap" title="新建自定义 Agent">
+            <button class="role-list__icon-action role-list__icon-action--primary" type="button" aria-label="新建自定义 Agent" :disabled="props.locked || orch.rolesLoading" @click="createRole" data-analytics-event="role_list_create_role">
+              <PlusOutlined />
+            </button>
+          </span>
+          <span v-if="showImportButton" class="role-list__tooltip-wrap" :title="importing ? '导入中' : '导入 Agent 资产'">
+            <button
+              class="role-list__icon-action"
+              type="button"
+              :aria-label="importing ? '导入中' : '导入 Agent 资产'"
+              :disabled="props.locked || importing"
+              @click="triggerImport"
+             data-analytics-event="role_list_trigger_import">
+              <ImportOutlined />
+            </button>
+          </span>
+          <span v-if="showExportButton" class="role-list__tooltip-wrap" title="导出 Agent 资产">
+            <button
+              class="role-list__icon-action"
+              type="button"
+              aria-label="导出 Agent 资产"
+              :disabled="props.locked"
+              @click="openExportModal"
+             data-analytics-event="role_list_open_export_modal">
+              <ExportOutlined />
+            </button>
+          </span>
           <span class="role-list__tooltip-wrap">
             <button class="role-list__icon-action" type="button" aria-label="刷新 Agent 列表" @click="refreshRoleList" data-analytics-event="role_list_refresh_role_list">
               <!-- 刷新中换成 3/4 圆弧 loading：4 段均匀弧与圆环箭头自转在小尺寸下都看不出转动。 -->
@@ -461,18 +455,18 @@ function isRoleAvailable(role: unknown): boolean {
             <span v-for="tag in roleCapabilityTags(role)" :key="tag">{{ tag }}</span>
           </div>
         </div>
-        <a-tooltip v-if="props.canCopyBuiltin && role.kind === 'builtin'" title="复制为个人资产" placement="bottom">
-          <button
-            type="button"
-            class="role-list__item-menu role-list__item-copy"
-            :disabled="props.copyingBuiltinAssetId === role.id"
-            :aria-label="`复制 ${role.name} 为个人资产`"
-            @click.stop="emit('copy-builtin', role.id)"
-           data-analytics-event="role_list_copy_builtin">
-            <Loading3QuartersOutlined v-if="props.copyingBuiltinAssetId === role.id" spin />
-            <CopyOutlined v-else />
-          </button>
-        </a-tooltip>
+        <button
+          v-if="props.canCopyBuiltin && role.kind === 'builtin'"
+          type="button"
+          class="role-list__item-menu role-list__item-copy"
+          title="复制为个人资产"
+          :disabled="props.copyingBuiltinAssetId === role.id"
+          :aria-label="`复制 ${role.name} 为个人资产`"
+          @click.stop="emit('copy-builtin', role.id)"
+         data-analytics-event="role_list_copy_builtin">
+          <Loading3QuartersOutlined v-if="props.copyingBuiltinAssetId === role.id" spin />
+          <CopyOutlined v-else />
+        </button>
         <a-dropdown v-if="!props.maintenanceForbidden && !orch.assetListHostIds.role.includes(role.id) && role.kind !== 'builtin'" :trigger="['click']">
           <button type="button" class="role-list__item-menu" aria-label="更多" @click.stop data-analytics-event="role_list_open_more_menu">⋯</button>
           <template #overlay>

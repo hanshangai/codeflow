@@ -307,39 +307,33 @@ function confirmDelete(toolsetId: ToolsetId, name: string, event?: Event) {
         <SearchOutlined class="tool-sidebar__search-icon" />
         <input v-model="searchText" class="tool-sidebar__search-input" placeholder="搜索工具..." />
         <div class="tool-sidebar__search-actions" aria-label="工具操作">
-          <a-tooltip v-if="showCreateButton" title="新建自定义工具">
-            <span class="tool-sidebar__tooltip-wrap">
-              <button class="tool-sidebar__icon-action tool-sidebar__icon-action--primary" type="button" aria-label="新建自定义工具" :disabled="props.locked" @click="createToolset" data-analytics-event="toolset_list_create_toolset">
-                <PlusOutlined />
-              </button>
-            </span>
-          </a-tooltip>
-          <a-tooltip v-if="showImportButton" :title="importing ? '导入中' : '导入工具资产'">
-            <span class="tool-sidebar__tooltip-wrap">
-              <button
-                class="tool-sidebar__icon-action"
-                type="button"
-                :aria-label="importing ? '导入中' : '导入工具资产'"
-                :disabled="props.locked || importing"
-                @click="triggerImport"
-               data-analytics-event="toolset_list_trigger_import">
-                <ImportOutlined />
-              </button>
-            </span>
-          </a-tooltip>
-          <a-tooltip v-if="showExportButton" title="导出工具资产">
-            <span class="tool-sidebar__tooltip-wrap">
-              <button
-                class="tool-sidebar__icon-action"
-                type="button"
-                aria-label="导出工具资产"
-                :disabled="props.locked"
-                @click="openExportModal"
-               data-analytics-event="toolset_list_open_export_modal">
-                <ExportOutlined />
-              </button>
-            </span>
-          </a-tooltip>
+          <span v-if="showCreateButton" class="tool-sidebar__tooltip-wrap" title="新建自定义工具">
+            <button class="tool-sidebar__icon-action tool-sidebar__icon-action--primary" type="button" aria-label="新建自定义工具" :disabled="props.locked" @click="createToolset" data-analytics-event="toolset_list_create_toolset">
+              <PlusOutlined />
+            </button>
+          </span>
+          <span v-if="showImportButton" class="tool-sidebar__tooltip-wrap" :title="importing ? '导入中' : '导入工具资产'">
+            <button
+              class="tool-sidebar__icon-action"
+              type="button"
+              :aria-label="importing ? '导入中' : '导入工具资产'"
+              :disabled="props.locked || importing"
+              @click="triggerImport"
+             data-analytics-event="toolset_list_trigger_import">
+              <ImportOutlined />
+            </button>
+          </span>
+          <span v-if="showExportButton" class="tool-sidebar__tooltip-wrap" title="导出工具资产">
+            <button
+              class="tool-sidebar__icon-action"
+              type="button"
+              aria-label="导出工具资产"
+              :disabled="props.locked"
+              @click="openExportModal"
+             data-analytics-event="toolset_list_open_export_modal">
+              <ExportOutlined />
+            </button>
+          </span>
           <span class="tool-sidebar__tooltip-wrap">
             <button class="tool-sidebar__icon-action" type="button" aria-label="刷新工具列表" @click="refreshToolsetList" data-analytics-event="toolset_list_refresh_toolset_list">
               <!-- 刷新中换成 3/4 圆弧 loading：4 段均匀弧与圆环箭头自转在小尺寸下都看不出转动。 -->
@@ -376,18 +370,18 @@ function confirmDelete(toolsetId: ToolsetId, name: string, event?: Event) {
           </div>
           <div class="tool-sidebar__item-meta">{{ toolset.tools.length }} 个工具 · {{ toolset.description || "无描述" }}</div>
         </div>
-        <a-tooltip v-if="props.canCopyBuiltin && toolset.kind === 'builtin'" title="复制为个人资产" placement="bottom">
-          <button
-            type="button"
-            class="tool-sidebar__menu tool-sidebar__copy"
-            :disabled="props.copyingBuiltinAssetId === toolset.id"
-            :aria-label="`复制 ${toolset.name} 为个人资产`"
-            @click.stop="emit('copy-builtin', toolset.id)"
-           data-analytics-event="toolset_list_copy_builtin">
-            <Loading3QuartersOutlined v-if="props.copyingBuiltinAssetId === toolset.id" spin />
-            <CopyOutlined v-else />
-          </button>
-        </a-tooltip>
+        <button
+          v-if="props.canCopyBuiltin && toolset.kind === 'builtin'"
+          type="button"
+          class="tool-sidebar__menu tool-sidebar__copy"
+          title="复制为个人资产"
+          :disabled="props.copyingBuiltinAssetId === toolset.id"
+          :aria-label="`复制 ${toolset.name} 为个人资产`"
+          @click.stop="emit('copy-builtin', toolset.id)"
+         data-analytics-event="toolset_list_copy_builtin">
+          <Loading3QuartersOutlined v-if="props.copyingBuiltinAssetId === toolset.id" spin />
+          <CopyOutlined v-else />
+        </button>
         <a-dropdown v-if="!props.maintenanceForbidden && !orch.assetListHostIds.toolset.includes(toolset.id) && toolset.kind !== 'builtin'" :trigger="['click']">
           <button type="button" class="tool-sidebar__menu" aria-label="更多" @click.stop data-analytics-event="toolset_list_open_more_menu">⋯</button>
           <template #overlay>

@@ -1949,9 +1949,7 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
         设置
       </button>
       <!-- 流程名称只做加粗展示，完整流程说明在悬停名称时通过浮框显示。 -->
-      <a-tooltip :title="workflowDescription || '未填写描述'" placement="bottomLeft" :overlay-style="{ maxWidth: '420px', whiteSpace: 'pre-wrap' }">
-        <strong class="wf-editor__name-text">{{ workflowName || "未命名流程" }}</strong>
-      </a-tooltip>
+      <strong class="wf-editor__name-text" :title="workflowDescription || '未填写描述'">{{ workflowName || "未命名流程" }}</strong>
       <div class="wf-editor__toolbar-spacer" aria-hidden="true" />
       <button v-if="sharedWorkspaceId" class="wf-editor__ghost-btn" type="button" :disabled="isBuiltinReadonly" @click="openAssigneeTemplateManager" data-analytics-event="workflow_editor_open_assignee_template_manager">
         处理人模板
@@ -2334,7 +2332,7 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
                 </select>
               </label>
               <label v-if="selectedWorkflowNode.type === 'condition'" class="wf-editor__field wf-editor__field--full">
-                <span>条件说明（当前仅启发式）<a-tooltip title="当前不是通用条件表达式引擎。运行态只支持极少量启发式判断，复杂分支逻辑还未真正实现。"><InfoCircleOutlined class="wf-editor__hint-icon" /></a-tooltip></span>
+                <span>条件说明（当前仅启发式）<InfoCircleOutlined class="wf-editor__hint-icon" title="当前不是通用条件表达式引擎。运行态只支持极少量启发式判断，复杂分支逻辑还未真正实现。" /></span>
                 <textarea :value="selectedWorkflowNode.conditionExpr ?? ''" class="wf-editor__textarea" rows="4" @input="onConditionExprInput" />
               </label>
               <label v-if="selectedWorkflowNode.type === 'condition'" class="wf-editor__field wf-editor__field--full">
@@ -2371,14 +2369,14 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
                 </select>
               </label>
               <label class="wf-editor__field">
-                <span>工作项模式<a-tooltip title="适用于需要批量处理的节点。Agent 自行创建和维护清单，但任意时刻只能处理首个未完成项；所有工作项完成后才能提交节点结果。"><InfoCircleOutlined class="wf-editor__hint-icon" /></a-tooltip></span>
+                <span>工作项模式<InfoCircleOutlined class="wf-editor__hint-icon" title="适用于需要批量处理的节点。Agent 自行创建和维护清单，但任意时刻只能处理首个未完成项；所有工作项完成后才能提交节点结果。" /></span>
                 <select :value="selectedWorkflowNode.workItemPolicy?.mode ?? ''" class="wf-editor__select" @change="onWorkItemModeChange">
                   <option value="">不启用</option>
                   <option value="sequential">同一会话严格顺序执行</option>
                 </select>
               </label>
               <label v-if="selectedWorkflowNode.startMode === 'manual'" class="wf-editor__field wf-editor__field--full">
-                <span>启动前置提示说明<a-tooltip title="仅在节点进入待启动状态时展示，用户填写的补充说明会作为本次节点上下文传入执行。"><InfoCircleOutlined class="wf-editor__hint-icon" /></a-tooltip></span>
+                <span>启动前置提示说明<InfoCircleOutlined class="wf-editor__hint-icon" title="仅在节点进入待启动状态时展示，用户填写的补充说明会作为本次节点上下文传入执行。" /></span>
                 <textarea
                   :value="selectedWorkflowNode.manualStartPrompt ?? ''"
                   class="wf-editor__textarea"
@@ -2388,7 +2386,7 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
                 />
               </label>
               <div class="wf-editor__field wf-editor__field--full">
-                <span>允许退回到的上游节点<a-tooltip title="只有当当前节点通过结构化结论把 nextAction 设为 rework 时才会生效。不选则默认允许退回到所有上游角色节点。"><InfoCircleOutlined class="wf-editor__hint-icon" /></a-tooltip></span>
+                <span>允许退回到的上游节点<InfoCircleOutlined class="wf-editor__hint-icon" title="只有当当前节点通过结构化结论把 nextAction 设为 rework 时才会生效。不选则默认允许退回到所有上游角色节点。" /></span>
                 <div v-if="upstreamRoleNodeOptions.length" class="wf-editor__check-grid">
                   <label v-for="option in upstreamRoleNodeOptions" :key="option.id" class="wf-editor__check-card">
                     <input :checked="selectedReworkTargetIds.has(option.id)" type="checkbox" @change="toggleReworkTarget(option.id, eventChecked($event))" />
@@ -2415,7 +2413,7 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
             </div>
             <div v-show="bindingOutputSectionOpen" class="wf-editor__group-grid">
               <label class="wf-editor__field">
-                <span>输出模式<a-tooltip title="文件类结果默认会直接写入正式工作区路径；审核只改变 DB 中的状态，不再搬运文件。若要自定义目录、保存位置或冲突处理方式，请在下面设置。"><InfoCircleOutlined class="wf-editor__hint-icon" /></a-tooltip></span>
+                <span>输出模式<InfoCircleOutlined class="wf-editor__hint-icon" title="文件类结果默认会直接写入正式工作区路径；审核只改变 DB 中的状态，不再搬运文件。若要自定义目录、保存位置或冲突处理方式，请在下面设置。" /></span>
                 <select :value="selectedWorkflowNode.outputArtifactMode ?? ''" class="wf-editor__select" @change="onOutputModeChange">
                   <option value="">跟随角色默认输出</option>
                   <option value="text">文本</option>
@@ -2425,7 +2423,7 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
                 </select>
               </label>
               <label class="wf-editor__field">
-                <span>结果名称（供流程引用）<a-tooltip title="例如 analysis-report、solution-plan、implementation-report、verification-report。这是流程里引用这类结果的稳定名称，不是文件名。"><InfoCircleOutlined class="wf-editor__hint-icon" /></a-tooltip></span>
+                <span>结果名称（供流程引用）<InfoCircleOutlined class="wf-editor__hint-icon" title="例如 analysis-report、solution-plan、implementation-report、verification-report。这是流程里引用这类结果的稳定名称，不是文件名。" /></span>
                 <input
                   :value="selectedWorkflowNode.outputResultKey ?? ''"
                   name="codeflow-workflow-output-result-key"
@@ -2436,7 +2434,7 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
               </label>
               <div class="wf-editor__field wf-editor__field--full">
                 <div class="wf-editor__section-header">
-                  <span>结果保存方式<a-tooltip title="默认规则是：文本/结构化结果保存到数据库；文件类结果同时保存到数据库和工作区。这里可以覆盖保存位置、发布目录与冲突处理方式。"><InfoCircleOutlined class="wf-editor__hint-icon" /></a-tooltip></span>
+                  <span>结果保存方式<InfoCircleOutlined class="wf-editor__hint-icon" title="默认规则是：文本/结构化结果保存到数据库；文件类结果同时保存到数据库和工作区。这里可以覆盖保存位置、发布目录与冲突处理方式。" /></span>
                   <button class="wf-editor__ghost-btn" type="button" @click="resetOutputWritePolicy" data-analytics-event="workflow_editor_reset_output_write_policy">恢复默认</button>
                 </div>
                 <div class="wf-editor__list-card">

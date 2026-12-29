@@ -536,39 +536,33 @@ function yamlDoubleQuoted(value: string): string {
         <SearchOutlined class="skill-sidebar__search-icon" />
         <input v-model="searchText" placeholder="搜索 Skill..." class="skill-sidebar__search-input" />
         <div class="skill-sidebar__search-actions" aria-label="Skill 操作">
-          <a-tooltip v-if="showCreateButton" title="新建自定义 Skill">
-            <span class="skill-sidebar__tooltip-wrap">
-              <button class="skill-sidebar__icon-action skill-sidebar__icon-action--primary" type="button" aria-label="新建自定义 Skill" :disabled="props.locked" @click="openCreateModal" data-analytics-event="skill_list_open_create_modal">
-                <PlusOutlined />
-              </button>
-            </span>
-          </a-tooltip>
-          <a-tooltip v-if="showImportButton" :title="importing ? '导入中' : '导入 Skill 资产'">
-            <span class="skill-sidebar__tooltip-wrap">
-              <button
-                class="skill-sidebar__icon-action"
-                type="button"
-                :aria-label="importing ? '导入中' : '导入 Skill 资产'"
-                :disabled="props.locked || importing"
-                @click="triggerImport"
-               data-analytics-event="skill_list_trigger_import">
-                <ImportOutlined />
-              </button>
-            </span>
-          </a-tooltip>
-          <a-tooltip v-if="showExportButton" title="导出 Skill 资产">
-            <span class="skill-sidebar__tooltip-wrap">
-              <button
-                class="skill-sidebar__icon-action"
-                type="button"
-                aria-label="导出 Skill 资产"
-                :disabled="props.locked"
-                @click="openExportModal"
-               data-analytics-event="skill_list_open_export_modal">
-                <ExportOutlined />
-              </button>
-            </span>
-          </a-tooltip>
+          <span v-if="showCreateButton" class="skill-sidebar__tooltip-wrap" title="新建自定义 Skill">
+            <button class="skill-sidebar__icon-action skill-sidebar__icon-action--primary" type="button" aria-label="新建自定义 Skill" :disabled="props.locked" @click="openCreateModal" data-analytics-event="skill_list_open_create_modal">
+              <PlusOutlined />
+            </button>
+          </span>
+          <span v-if="showImportButton" class="skill-sidebar__tooltip-wrap" :title="importing ? '导入中' : '导入 Skill 资产'">
+            <button
+              class="skill-sidebar__icon-action"
+              type="button"
+              :aria-label="importing ? '导入中' : '导入 Skill 资产'"
+              :disabled="props.locked || importing"
+              @click="triggerImport"
+             data-analytics-event="skill_list_trigger_import">
+              <ImportOutlined />
+            </button>
+          </span>
+          <span v-if="showExportButton" class="skill-sidebar__tooltip-wrap" title="导出 Skill 资产">
+            <button
+              class="skill-sidebar__icon-action"
+              type="button"
+              aria-label="导出 Skill 资产"
+              :disabled="props.locked"
+              @click="openExportModal"
+             data-analytics-event="skill_list_open_export_modal">
+              <ExportOutlined />
+            </button>
+          </span>
           <span class="skill-sidebar__tooltip-wrap">
             <button class="skill-sidebar__icon-action" type="button" aria-label="刷新 Skill 列表" @click="refreshSkillList" data-analytics-event="skill_list_refresh_skill_list">
               <!-- 刷新中换成 3/4 圆弧 loading：4 段均匀弧与圆环箭头自转在小尺寸下都看不出转动。 -->
@@ -602,18 +596,18 @@ function yamlDoubleQuoted(value: string): string {
           </div>
           <div class="skill-sidebar__item-meta">{{ targetEnginesLabel(skill.targetEngines) }} · {{ skill.trigger || "未填写触发条件" }}</div>
         </div>
-        <a-tooltip v-if="props.canCopyBuiltin && skill.kind === 'builtin'" title="复制为个人资产" placement="bottom">
-          <button
-            type="button"
-            class="skill-sidebar__item-menu skill-sidebar__item-copy"
-            :disabled="props.copyingBuiltinAssetId === skill.id"
-            :aria-label="`复制 ${skill.name} 为个人资产`"
-            @click.stop="emit('copy-builtin', skill.id)"
-           data-analytics-event="skill_list_copy_builtin">
-            <Loading3QuartersOutlined v-if="props.copyingBuiltinAssetId === skill.id" spin />
-            <CopyOutlined v-else />
-          </button>
-        </a-tooltip>
+        <button
+          v-if="props.canCopyBuiltin && skill.kind === 'builtin'"
+          type="button"
+          class="skill-sidebar__item-menu skill-sidebar__item-copy"
+          title="复制为个人资产"
+          :disabled="props.copyingBuiltinAssetId === skill.id"
+          :aria-label="`复制 ${skill.name} 为个人资产`"
+          @click.stop="emit('copy-builtin', skill.id)"
+         data-analytics-event="skill_list_copy_builtin">
+          <Loading3QuartersOutlined v-if="props.copyingBuiltinAssetId === skill.id" spin />
+          <CopyOutlined v-else />
+        </button>
         <a-dropdown v-if="!props.maintenanceForbidden && !orch.assetListHostIds.skill.includes(skill.id) && skill.kind !== 'builtin'" :trigger="['click']">
           <button type="button" class="skill-sidebar__item-menu" aria-label="更多" @click.stop data-analytics-event="skill_list_open_more_menu">⋯</button>
           <template #overlay>

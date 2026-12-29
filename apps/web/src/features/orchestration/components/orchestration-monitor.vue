@@ -2289,38 +2289,33 @@ defineExpose({
         <div class="orch-monitor__detail-titlebar">
           <span class="orch-monitor__detail-title-text">{{ detailModalTitle }}</span>
           <div class="orch-monitor__detail-title-actions">
-            <a-tooltip
+            <a-button
               v-if="!showBranchDecisionDialog"
+              class="orch-monitor__detail-icon-action orch-monitor__detail-icon-action--fullscreen"
+              type="text"
+              shape="circle"
               :title="detailModalFullscreen ? '还原' : '全屏查看'"
-              placement="bottom"
-            >
-              <a-button
-                class="orch-monitor__detail-icon-action orch-monitor__detail-icon-action--fullscreen"
-                type="text"
-                shape="circle"
-                :aria-label="detailModalFullscreen ? '还原节点详情弹框' : '全屏查看节点详情弹框'"
-                @mousedown.stop
-                @click.stop="toggleDetailModalFullscreen"
-               data-analytics-event="orchestration_monitor_toggle_detail_modal_fullscreen">
-                <template #icon>
-                  <component :is="detailModalFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
-                </template>
-              </a-button>
-            </a-tooltip>
-            <a-tooltip title="关闭" placement="bottom">
-              <a-button
-                class="orch-monitor__detail-icon-action orch-monitor__detail-icon-action--close"
-                type="text"
-                shape="circle"
-                aria-label="关闭节点详情弹框"
-                @mousedown.stop
-                @click.stop="closeNodeDetail"
-               data-analytics-event="orchestration_monitor_close_node_detail">
-                <template #icon>
-                  <CloseOutlined />
-                </template>
-              </a-button>
-            </a-tooltip>
+              :aria-label="detailModalFullscreen ? '还原节点详情弹框' : '全屏查看节点详情弹框'"
+              @mousedown.stop
+              @click.stop="toggleDetailModalFullscreen"
+             data-analytics-event="orchestration_monitor_toggle_detail_modal_fullscreen">
+              <template #icon>
+                <component :is="detailModalFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
+              </template>
+            </a-button>
+            <a-button
+              class="orch-monitor__detail-icon-action orch-monitor__detail-icon-action--close"
+              type="text"
+              shape="circle"
+              title="关闭"
+              aria-label="关闭节点详情弹框"
+              @mousedown.stop
+              @click.stop="closeNodeDetail"
+             data-analytics-event="orchestration_monitor_close_node_detail">
+              <template #icon>
+                <CloseOutlined />
+              </template>
+            </a-button>
           </div>
         </div>
       </template>

@@ -1177,27 +1177,25 @@ onBeforeUnmount(() => {
           <template #prefix><SearchOutlined /></template>
         </a-input>
         <div class="task-sidebar__top-actions">
-          <a-tooltip title="AI 创建需求" placement="bottom">
-            <button
-              type="button"
-              class="task-sidebar__icon-btn task-sidebar__icon-btn--ai"
-              aria-label="AI 创建需求"
-              @click="createRequirementDraft"
-             data-analytics-event="task_entry_sidebar_create_requirement_draft">
-              <RobotOutlined />
-              <span class="task-sidebar__icon-btn-text">AI</span>
-            </button>
-          </a-tooltip>
-          <a-tooltip title="手工创建需求" placement="bottom">
-            <button
-              type="button"
-              class="task-sidebar__icon-btn"
-              aria-label="手工创建需求"
-              @click="newRequirement"
-             data-analytics-event="task_entry_sidebar_new_requirement">
-              <PlusOutlined />
-            </button>
-          </a-tooltip>
+          <button
+            type="button"
+            class="task-sidebar__icon-btn task-sidebar__icon-btn--ai"
+            title="AI 创建需求"
+            aria-label="AI 创建需求"
+            @click="createRequirementDraft"
+           data-analytics-event="task_entry_sidebar_create_requirement_draft">
+            <RobotOutlined />
+            <span class="task-sidebar__icon-btn-text">AI</span>
+          </button>
+          <button
+            type="button"
+            class="task-sidebar__icon-btn"
+            title="手工创建需求"
+            aria-label="手工创建需求"
+            @click="newRequirement"
+           data-analytics-event="task_entry_sidebar_new_requirement">
+            <PlusOutlined />
+          </button>
           <button
             type="button"
             class="task-sidebar__icon-btn"
@@ -1218,21 +1216,20 @@ onBeforeUnmount(() => {
           class="thread-list__segmented"
           block
         />
-        <a-tooltip :title="scopeChipDisplayOn ? '关闭只看我' : '只看我'" placement="bottom">
-          <button
-            v-if="showSharedRelationFilter"
-            type="button"
-            class="thread-list__scope-chip thread-list__scope-chip-icon"
-            :class="{ 'thread-list__scope-chip--on': scopeChipDisplayOn }"
-            :aria-pressed="scopeChipDisplayOn"
-            :aria-label="isScopeChipForcedOn ? '只看我，待我处理已锁定开启' : (scopeChipDisplayOn ? '关闭只看我' : '只看我')"
-            :disabled="isScopeChipForcedOn"
-            @click="toggleSharedRelationFilter"
-           data-analytics-event="task_entry_sidebar_toggle_shared_relation_filter">
-            <EyeOutlined v-if="!scopeChipDisplayOn" aria-hidden="true" />
-            <EyeInvisibleOutlined v-else aria-hidden="true" />
-          </button>
-        </a-tooltip>
+        <button
+          v-if="showSharedRelationFilter"
+          type="button"
+          class="thread-list__scope-chip thread-list__scope-chip-icon"
+          :class="{ 'thread-list__scope-chip--on': scopeChipDisplayOn }"
+          :title="scopeChipDisplayOn ? '关闭只看我' : '只看我'"
+          :aria-pressed="scopeChipDisplayOn"
+          :aria-label="isScopeChipForcedOn ? '只看我，待我处理已锁定开启' : (scopeChipDisplayOn ? '关闭只看我' : '只看我')"
+          :disabled="isScopeChipForcedOn"
+          @click="toggleSharedRelationFilter"
+         data-analytics-event="task_entry_sidebar_toggle_shared_relation_filter">
+          <EyeOutlined v-if="!scopeChipDisplayOn" aria-hidden="true" />
+          <EyeInvisibleOutlined v-else aria-hidden="true" />
+        </button>
         <slot name="sidebar-toggle" />
       </div>
 

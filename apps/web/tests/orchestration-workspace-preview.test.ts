@@ -155,8 +155,12 @@ test("preview left column replaces every list and assistant entrypoint", () => {
   assert.equal(workspace.find(node => node.type === "TaskEntrySidebar")?.props?.["workspace-id"], "workspace");
   assert.match(source, /const previewWorkspaceTabs = \["我的需求", "协作实例", "定时任务"\] as const;/u);
   assert.ok(source.includes("创建工作区后可查看需求列表"));
-  // 助手入口与内置资产管理入口在预览态不渲染。
-  assert.match(source, /<template v-if="!previewReadonly">\n\s*<a-tooltip :title="plannedAssetNavMeta\.assistant\.label">/u);
+  // 助手入口与内置资产管理入口在预览态不渲染；提示与工具栏按钮一样使用原生 title。
+  assert.match(
+    source,
+    /<template v-if="!previewReadonly">\n\s*<button\n\s*class="orch-layout__asset-segmented-item orch-layout__asset-segmented-item--assistant"[\s\S]*?:title="plannedAssetNavMeta\.assistant\.label"/u,
+  );
+  assert.doesNotMatch(source, /<a-tooltip :title="plannedAssetNavMeta\.assistant\.label">/u);
   assert.doesNotMatch(source, /title="内置资产管理"/u);
   // 资产列表改为预览专用只读列表。
   assert.match(source, /<section v-if="previewReadonly" class="orch-layout__asset-sidebar-card">/u);

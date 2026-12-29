@@ -14,7 +14,7 @@ test("binding dialog lays fields out in two-column groups", () => {
     editor,
     /\.wf-editor__modal--binding \.wf-editor__group-grid \{ display: grid; grid-template-columns: repeat\(2, minmax\(0, 1fr\)\); gap: 14px 20px; \}/u,
   );
-  for (const title of ["基础信息", "执行策略", "输出与结果", "知识与输入"]) {
+  for (const title of ["基础信息", "执行策略", "输出与结果", "输入"]) {
     assert.match(editor, new RegExp(`wf-editor__group-title">${title}`, "u"), `缺少分组：${title}`);
   }
 });
@@ -37,8 +37,8 @@ test("collapsed groups summarise their current values", () => {
 
 /** 长解释文案改走 tooltip；随数据变化的动态提示必须留在页面可见。 */
 test("long field hints move into tooltips while dynamic hints stay visible", () => {
-  for (const label of ["条件说明", "工作项模式", "启动前置提示说明", "允许退回到的上游节点", "输出模式", "结果名称", "结果保存方式", "额外知识库"]) {
-    assert.match(editor, new RegExp(`<span>${label}[^<]*<a-tooltip`, "u"), `${label} 的长说明应移入 tooltip`);
+  for (const label of ["条件说明", "工作项模式", "启动前置提示说明", "允许退回到的上游节点", "输出模式", "结果名称", "结果保存方式"]) {
+    assert.match(editor, new RegExp(`<span>${label}[^<]*<InfoCircleOutlined[^>]*title=`, "u"), `${label} 的长说明应移入 title 提示`);
   }
   assert.match(
     editor,
@@ -51,7 +51,7 @@ test("workflow description moves into the name tooltip", () => {
   assert.doesNotMatch(editor, /wf-editor__desc-text|wf-editor__name-input/u);
   assert.match(
     editor,
-    /<a-tooltip :title="workflowDescription \|\| '未填写描述'" placement="bottomLeft"[^>]*>\s*<strong class="wf-editor__name-text">\{\{ workflowName \|\| "未命名流程" \}\}<\/strong>\s*<\/a-tooltip>/u,
+    /<strong class="wf-editor__name-text" :title="workflowDescription \|\| '未填写描述'">\{\{ workflowName \|\| "未命名流程" \}\}<\/strong>/u,
   );
   assert.match(editor, /<span>流程名称<\/span>\s*<input\s+v-model="workflowName"\s+name="codeflow-workflow-name"/u);
   assert.match(editor, /\.wf-editor__toolbar-spacer \{ flex: 1 1 0; min-width: 0; \}/u);
@@ -60,7 +60,7 @@ test("workflow description moves into the name tooltip", () => {
 /** 设置入口位于工具栏最左侧，按钮文案精简为「设置」。 */
 test("workflow settings entry stays on the far left and is labelled 设置", () => {
   const settingsIndex = editor.indexOf('data-analytics-event="workflow_editor_workflow_settings_open"');
-  const nameTooltipIndex = editor.indexOf('<a-tooltip :title="workflowDescription');
+  const nameTooltipIndex = editor.indexOf('<strong class="wf-editor__name-text" :title="workflowDescription');
   assert.ok(settingsIndex >= 0 && nameTooltipIndex > settingsIndex, "设置按钮应位于流程名称之前");
   assert.match(editor, /data-analytics-event="workflow_editor_workflow_settings_open">\s*设置\s*<\/button>/u);
   assert.doesNotMatch(editor, /data-analytics-event="workflow_editor_workflow_settings_open">\s*流程设置\s*<\/button>/u);

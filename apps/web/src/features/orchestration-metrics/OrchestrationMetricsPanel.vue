@@ -3542,11 +3542,9 @@ onBeforeUnmount(() => {
         </a-button>
       </div>
       <div class="orchestration-metrics__toolbar-actions">
-        <a-tooltip title="来源健康">
-          <a-button type="text" aria-label="打开来源健康" :disabled="!canQuery" @click="openSourceHealth">
-            <template #icon><DatabaseOutlined /></template>
-          </a-button>
-        </a-tooltip>
+        <a-button type="text" title="来源健康" aria-label="打开来源健康" :disabled="!canQuery" @click="openSourceHealth">
+          <template #icon><DatabaseOutlined /></template>
+        </a-button>
         <a-popover title="查询说明" placement="bottomRight" trigger="click">
           <template #content>
             <div class="orchestration-metrics__action-help">
@@ -3707,20 +3705,18 @@ onBeforeUnmount(() => {
             <a-table-column title="证据" :width="110"><template #default="{ record }"><a-tag :color="record.evidenceStatus === 'complete' ? 'green' : 'orange'">{{ record.evidenceStatus === 'complete' ? '完整' : '待补齐' }}</a-tag></template></a-table-column>
             <a-table-column title="操作" :width="116" fixed="right">
               <template #default="{ record }">
-                <a-tooltip :title="costTraceEvidenceTooltip(record)">
-                  <span>
-                    <a-button
-                      type="link"
-                      size="small"
-                      :disabled="isSyntheticMetricInstanceId(record.sourceInstanceId)"
-                      :loading="openingEvidenceInstanceId === record.sourceInstanceId"
-                      @click="openCostTraceEvidence(record)"
-                    >
-                      <template #icon><EyeOutlined /></template>
-                      查看调用
-                    </a-button>
-                  </span>
-                </a-tooltip>
+                <span :title="costTraceEvidenceTooltip(record)">
+                  <a-button
+                    type="link"
+                    size="small"
+                    :disabled="isSyntheticMetricInstanceId(record.sourceInstanceId)"
+                    :loading="openingEvidenceInstanceId === record.sourceInstanceId"
+                    @click="openCostTraceEvidence(record)"
+                  >
+                    <template #icon><EyeOutlined /></template>
+                    查看调用
+                  </a-button>
+                </span>
               </template>
             </a-table-column>
           </a-table>
@@ -4046,18 +4042,17 @@ onBeforeUnmount(() => {
             <a-table-column title="效率" :width="100"><template #default="{ record }"><strong>{{ formatRate(record.flowEfficiency) }}</strong></template></a-table-column>
             <a-table-column title="操作" :width="90" fixed="right">
               <template #default="{ record }">
-                <a-tooltip :title="flowEvidenceTooltip(record)">
-                  <a-button
-                    type="link"
-                    size="small"
-                    :disabled="isSyntheticFlowItem(record)"
-                    :loading="openingEvidenceInstanceId === record.instanceId"
-                    @click="openFlowEvidence(record)"
-                  >
-                    <template #icon><EyeOutlined /></template>
-                    查看
-                  </a-button>
-                </a-tooltip>
+                <a-button
+                  type="link"
+                  size="small"
+                  :title="flowEvidenceTooltip(record)"
+                  :disabled="isSyntheticFlowItem(record)"
+                  :loading="openingEvidenceInstanceId === record.instanceId"
+                  @click="openFlowEvidence(record)"
+                >
+                  <template #icon><EyeOutlined /></template>
+                  查看
+                </a-button>
               </template>
             </a-table-column>
           </a-table>
@@ -4671,11 +4666,9 @@ onBeforeUnmount(() => {
       @close="closeSourceHealth"
     >
       <template #extra>
-        <a-tooltip title="重新加载来源健康">
-          <a-button type="text" aria-label="重新加载来源健康" :loading="sourceHealthLoading" @click="loadSourceHealth">
-            <template #icon><SyncOutlined /></template>
-          </a-button>
-        </a-tooltip>
+        <a-button type="text" title="重新加载来源健康" aria-label="重新加载来源健康" :loading="sourceHealthLoading" @click="loadSourceHealth">
+          <template #icon><SyncOutlined /></template>
+        </a-button>
       </template>
       <a-alert v-if="sourceHealthError" type="error" show-icon :message="sourceHealthError" class="orchestration-metrics__evidence-alert">
         <template #action><a-button size="small" @click="loadSourceHealth">重试加载</a-button></template>
@@ -4726,17 +4719,16 @@ onBeforeUnmount(() => {
             </a-table-column>
             <a-table-column title="操作" :width="72" fixed="right" align="center">
               <template #default="{ record }">
-                <a-tooltip :title="record.canRetry ? '定向重采该来源' : record.online ? '最近状态不需要重采' : '来源离线，暂时不能重采'">
-                  <a-button
-                    type="text"
-                    aria-label="定向重采来源"
-                    :disabled="!record.canRetry || Boolean(retryingSourceKey)"
-                    :loading="retryingSourceKey === record.sourceKey"
-                    @click="retryMetricSource(record)"
-                  >
-                    <template #icon><SyncOutlined /></template>
-                  </a-button>
-                </a-tooltip>
+                <a-button
+                  type="text"
+                  :title="record.canRetry ? '定向重采该来源' : record.online ? '最近状态不需要重采' : '来源离线，暂时不能重采'"
+                  aria-label="定向重采来源"
+                  :disabled="!record.canRetry || Boolean(retryingSourceKey)"
+                  :loading="retryingSourceKey === record.sourceKey"
+                  @click="retryMetricSource(record)"
+                >
+                  <template #icon><SyncOutlined /></template>
+                </a-button>
               </template>
             </a-table-column>
           </a-table>
@@ -4819,17 +4811,16 @@ onBeforeUnmount(() => {
         </a-table-column>
         <a-table-column title="证据" :width="72" fixed="right" align="center">
           <template #default="{ record }">
-            <a-tooltip title="打开节点运行证据">
-              <a-button
-                type="text"
-                size="small"
-                :aria-label="`打开${record.nodeLabel}第${record.attemptNo}轮运行证据`"
-                :loading="openingEvidenceInstanceId === record.instance.instanceId"
-                @click="openNodeExecutionEvidence(record)"
-              >
-                <template #icon><EyeOutlined /></template>
-              </a-button>
-            </a-tooltip>
+            <a-button
+              type="text"
+              size="small"
+              title="打开节点运行证据"
+              :aria-label="`打开${record.nodeLabel}第${record.attemptNo}轮运行证据`"
+              :loading="openingEvidenceInstanceId === record.instance.instanceId"
+              @click="openNodeExecutionEvidence(record)"
+            >
+              <template #icon><EyeOutlined /></template>
+            </a-button>
           </template>
         </a-table-column>
       </a-table>
@@ -4932,34 +4923,32 @@ onBeforeUnmount(() => {
         </a-table-column>
         <a-table-column title="证据详情" :width="78" fixed="right" align="center">
           <template #default="{ record }">
-            <a-tooltip :title="canOpenArtifactDetails(record) ? '查看 Artifact 正文、文件和结构化字段' : '当前契约没有可定位的 Artifact 证据'">
-              <a-button
-                type="text"
-                size="small"
-                aria-label="打开 Artifact 证据详情"
-                :disabled="!canOpenArtifactDetails(record)"
-                :loading="openingArtifactId === resolveOrchestrationMetricArtifactId(record)"
-                @click="openArtifactDetails(record)"
-              >
-                <template #icon><FileSearchOutlined /></template>
-              </a-button>
-            </a-tooltip>
+            <a-button
+              type="text"
+              size="small"
+              :title="canOpenArtifactDetails(record) ? '查看 Artifact 正文、文件和结构化字段' : '当前契约没有可定位的 Artifact 证据'"
+              aria-label="打开 Artifact 证据详情"
+              :disabled="!canOpenArtifactDetails(record)"
+              :loading="openingArtifactId === resolveOrchestrationMetricArtifactId(record)"
+              @click="openArtifactDetails(record)"
+            >
+              <template #icon><FileSearchOutlined /></template>
+            </a-button>
           </template>
         </a-table-column>
         <a-table-column title="运行证据" :width="78" fixed="right" align="center">
           <template #default="{ record }">
-            <a-tooltip title="打开实例或节点运行证据">
-              <a-button
-                type="text"
-                size="small"
-                aria-label="打开契约运行证据"
-                :disabled="record.instance.instanceId.startsWith('metric-fixture-')"
-                :loading="openingEvidenceInstanceId === record.instance.instanceId"
-                @click="openContractEvidence(record)"
-              >
-                <template #icon><EyeOutlined /></template>
-              </a-button>
-            </a-tooltip>
+            <a-button
+              type="text"
+              size="small"
+              title="打开实例或节点运行证据"
+              aria-label="打开契约运行证据"
+              :disabled="record.instance.instanceId.startsWith('metric-fixture-')"
+              :loading="openingEvidenceInstanceId === record.instance.instanceId"
+              @click="openContractEvidence(record)"
+            >
+              <template #icon><EyeOutlined /></template>
+            </a-button>
           </template>
         </a-table-column>
       </a-table>

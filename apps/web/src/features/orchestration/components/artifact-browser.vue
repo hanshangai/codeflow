@@ -589,16 +589,12 @@ function resolveVisiblePreviewItems(
         <div class="artifact-browser__modal-titlebar">
           <span>结果版本对比</span>
           <div class="artifact-browser__modal-title-actions">
-            <a-tooltip :title="compareFullscreenTitle">
-              <a-button size="small" type="text" :aria-label="compareFullscreenTitle" @click.stop="toggleCompareFullscreen" data-analytics-event="artifact_browser_toggle_compare_fullscreen">
-                <component :is="compareFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
-              </a-button>
-            </a-tooltip>
-            <a-tooltip title="关闭">
-              <a-button size="small" type="text" aria-label="关闭结果版本对比弹框" @click.stop="closeCompareModal" data-analytics-event="artifact_browser_close_compare_modal">
-                <CloseOutlined />
-              </a-button>
-            </a-tooltip>
+            <a-button size="small" type="text" :title="compareFullscreenTitle" :aria-label="compareFullscreenTitle" @click.stop="toggleCompareFullscreen" data-analytics-event="artifact_browser_toggle_compare_fullscreen">
+              <component :is="compareFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
+            </a-button>
+            <a-button size="small" type="text" title="关闭" aria-label="关闭结果版本对比弹框" @click.stop="closeCompareModal" data-analytics-event="artifact_browser_close_compare_modal">
+              <CloseOutlined />
+            </a-button>
           </div>
         </div>
       </template>

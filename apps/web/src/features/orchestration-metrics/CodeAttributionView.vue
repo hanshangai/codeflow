@@ -560,16 +560,12 @@ onBeforeUnmount(() => resizeObserver?.disconnect());
             <a-table-column title="需求 / 团队协作" :width="240"><template #default="{ record }"><span>{{ record.titleSummary || '未关联需求' }}</span><small>{{ record.workflowName }}</small></template></a-table-column>
             <a-table-column title="质量" :width="92">
               <template #default="{ record }">
-                <a-tooltip
+                <a-tag
+                  :color="qualityStatusColor(record.qualityStatus)"
                   :title="record.qualityReasons.length ? record.qualityReasons.map(qualityReasonLabel).join('；') : qualityStatusLabel(record.qualityStatus)"
-                  :trigger="['hover', 'focus']"
-                >
-                  <a-tag
-                    :color="qualityStatusColor(record.qualityStatus)"
-                    tabindex="0"
-                    :aria-label="`质量${qualityStatusLabel(record.qualityStatus)}${record.qualityReasons.length ? `：${record.qualityReasons.map(qualityReasonLabel).join('；')}` : ''}`"
-                  >{{ qualityStatusLabel(record.qualityStatus) }}</a-tag>
-                </a-tooltip>
+                  tabindex="0"
+                  :aria-label="`质量${qualityStatusLabel(record.qualityStatus)}${record.qualityReasons.length ? `：${record.qualityReasons.map(qualityReasonLabel).join('；')}` : ''}`"
+                >{{ qualityStatusLabel(record.qualityStatus) }}</a-tag>
               </template>
             </a-table-column>
             <a-table-column title="对账" :width="110"><template #default="{ record }">{{ reconciliationLabel(record.reconciliationStatus) }}</template></a-table-column>

@@ -3110,35 +3110,33 @@ function confirmTerminateInstance(
           {{ selectedIntake ? `${getTaskIntakeTitle(selectedIntake)} · 原始需求` : "原始需求" }}
         </span>
         <div class="task-detail__modal-title-actions task-detail__modal-title-actions--icon">
-          <a-tooltip :title="requirementDetailModalFullscreen ? '还原' : '全屏查看'" placement="bottom">
-            <a-button
-              class="task-detail__modal-icon-action task-detail__modal-icon-action--fullscreen"
-              type="text"
-              shape="circle"
-              :aria-label="requirementDetailModalFullscreen ? '还原原始需求弹框' : '全屏查看原始需求弹框'"
-              @mousedown.stop
-              @click.stop="toggleRequirementDetailModalFullscreen"
-             data-analytics-event="task_intake_panel_toggle_requirement_detail_modal_fullscreen">
-              <template #icon>
-                <component :is="requirementDetailModalFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
-              </template>
-            </a-button>
-          </a-tooltip>
-          <a-tooltip title="关闭" placement="bottom">
-            <a-button
-              class="task-detail__modal-icon-action task-detail__modal-icon-action--close"
-              type="text"
-              shape="circle"
-              aria-label="关闭原始需求弹框"
-              :disabled="metricReviewSaving"
-              @mousedown.stop
-              @click.stop="closeRequirementDetailModal"
-             data-analytics-event="task_intake_panel_close_requirement_detail_modal">
-              <template #icon>
-                <CloseOutlined />
-              </template>
-            </a-button>
-          </a-tooltip>
+          <a-button
+            class="task-detail__modal-icon-action task-detail__modal-icon-action--fullscreen"
+            type="text"
+            shape="circle"
+            :title="requirementDetailModalFullscreen ? '还原' : '全屏查看'"
+            :aria-label="requirementDetailModalFullscreen ? '还原原始需求弹框' : '全屏查看原始需求弹框'"
+            @mousedown.stop
+            @click.stop="toggleRequirementDetailModalFullscreen"
+           data-analytics-event="task_intake_panel_toggle_requirement_detail_modal_fullscreen">
+            <template #icon>
+              <component :is="requirementDetailModalFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
+            </template>
+          </a-button>
+          <a-button
+            class="task-detail__modal-icon-action task-detail__modal-icon-action--close"
+            type="text"
+            shape="circle"
+            title="关闭"
+            aria-label="关闭原始需求弹框"
+            :disabled="metricReviewSaving"
+            @mousedown.stop
+            @click.stop="closeRequirementDetailModal"
+           data-analytics-event="task_intake_panel_close_requirement_detail_modal">
+            <template #icon>
+              <CloseOutlined />
+            </template>
+          </a-button>
         </div>
       </div>
     </template>
@@ -3256,34 +3254,32 @@ function confirmTerminateInstance(
           {{ selectedIntake ? `${getTaskIntakeTitle(selectedIntake)} · 产出物` : "产出物" }}
         </span>
         <div class="task-detail__modal-title-actions task-detail__modal-title-actions--icon">
-          <a-tooltip :title="artifactModalFullscreen ? '还原' : '全屏查看'" placement="bottom">
-            <a-button
-              class="task-detail__modal-icon-action task-detail__modal-icon-action--fullscreen"
-              type="text"
-              shape="circle"
-              :aria-label="artifactModalFullscreen ? '还原产出物弹框' : '全屏查看产出物弹框'"
-              @mousedown.stop
-              @click.stop="toggleArtifactModalFullscreen"
-             data-analytics-event="task_intake_panel_toggle_artifact_modal_fullscreen">
-              <template #icon>
-                <component :is="artifactModalFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
-              </template>
-            </a-button>
-          </a-tooltip>
-          <a-tooltip title="关闭" placement="bottom">
-            <a-button
-              class="task-detail__modal-icon-action task-detail__modal-icon-action--close"
-              type="text"
-              shape="circle"
-              aria-label="关闭产出物弹框"
-              @mousedown.stop
-              @click.stop="closeArtifactModal"
-             data-analytics-event="task_intake_panel_close_artifact_modal">
-              <template #icon>
-                <CloseOutlined />
-              </template>
-            </a-button>
-          </a-tooltip>
+          <a-button
+            class="task-detail__modal-icon-action task-detail__modal-icon-action--fullscreen"
+            type="text"
+            shape="circle"
+            :title="artifactModalFullscreen ? '还原' : '全屏查看'"
+            :aria-label="artifactModalFullscreen ? '还原产出物弹框' : '全屏查看产出物弹框'"
+            @mousedown.stop
+            @click.stop="toggleArtifactModalFullscreen"
+           data-analytics-event="task_intake_panel_toggle_artifact_modal_fullscreen">
+            <template #icon>
+              <component :is="artifactModalFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
+            </template>
+          </a-button>
+          <a-button
+            class="task-detail__modal-icon-action task-detail__modal-icon-action--close"
+            type="text"
+            shape="circle"
+            title="关闭"
+            aria-label="关闭产出物弹框"
+            @mousedown.stop
+            @click.stop="closeArtifactModal"
+           data-analytics-event="task_intake_panel_close_artifact_modal">
+            <template #icon>
+              <CloseOutlined />
+            </template>
+          </a-button>
         </div>
       </div>
     </template>

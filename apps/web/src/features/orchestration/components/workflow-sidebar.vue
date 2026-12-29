@@ -353,39 +353,33 @@ function isWorkflowAvailable(workflow: unknown): boolean {
         <SearchOutlined class="wf-sidebar__search-icon" />
         <input v-model="searchText" placeholder="搜索模板..." class="wf-sidebar__search-input" />
         <div class="wf-sidebar__search-actions" aria-label="流程操作">
-          <a-tooltip v-if="showCreateButton" :title="creatingWorkflow ? '创建中' : '新建自定义流程'">
-            <span class="wf-sidebar__tooltip-wrap">
-              <button class="wf-sidebar__icon-action wf-sidebar__icon-action--primary" type="button" :aria-label="creatingWorkflow ? '创建中' : '新建自定义流程'" :disabled="props.locked || creatingWorkflow" @click="createWorkflow" data-analytics-event="workflow_sidebar_create_workflow">
-                <PlusOutlined />
-              </button>
-            </span>
-          </a-tooltip>
-          <a-tooltip v-if="showImportButton" :title="importing ? '导入中' : '导入流程资产'">
-            <span class="wf-sidebar__tooltip-wrap">
-              <button
-                class="wf-sidebar__icon-action"
-                type="button"
-                :aria-label="importing ? '导入中' : '导入流程资产'"
-                :disabled="props.locked || importing"
-                @click="triggerImport"
-               data-analytics-event="workflow_sidebar_trigger_import">
-                <ImportOutlined />
-              </button>
-            </span>
-          </a-tooltip>
-          <a-tooltip v-if="showExportButton" title="导出流程资产">
-            <span class="wf-sidebar__tooltip-wrap">
-              <button
-                class="wf-sidebar__icon-action"
-                type="button"
-                aria-label="导出流程资产"
-                :disabled="props.locked"
-                @click="openExportModal"
-               data-analytics-event="workflow_sidebar_open_export_modal">
-                <ExportOutlined />
-              </button>
-            </span>
-          </a-tooltip>
+          <span v-if="showCreateButton" class="wf-sidebar__tooltip-wrap" :title="creatingWorkflow ? '创建中' : '新建自定义流程'">
+            <button class="wf-sidebar__icon-action wf-sidebar__icon-action--primary" type="button" :aria-label="creatingWorkflow ? '创建中' : '新建自定义流程'" :disabled="props.locked || creatingWorkflow" @click="createWorkflow" data-analytics-event="workflow_sidebar_create_workflow">
+              <PlusOutlined />
+            </button>
+          </span>
+          <span v-if="showImportButton" class="wf-sidebar__tooltip-wrap" :title="importing ? '导入中' : '导入流程资产'">
+            <button
+              class="wf-sidebar__icon-action"
+              type="button"
+              :aria-label="importing ? '导入中' : '导入流程资产'"
+              :disabled="props.locked || importing"
+              @click="triggerImport"
+             data-analytics-event="workflow_sidebar_trigger_import">
+              <ImportOutlined />
+            </button>
+          </span>
+          <span v-if="showExportButton" class="wf-sidebar__tooltip-wrap" title="导出流程资产">
+            <button
+              class="wf-sidebar__icon-action"
+              type="button"
+              aria-label="导出流程资产"
+              :disabled="props.locked"
+              @click="openExportModal"
+             data-analytics-event="workflow_sidebar_open_export_modal">
+              <ExportOutlined />
+            </button>
+          </span>
           <span class="wf-sidebar__tooltip-wrap">
             <button class="wf-sidebar__icon-action" type="button" aria-label="刷新流程列表" @click="refreshWorkflowList" data-analytics-event="workflow_sidebar_refresh_workflow_list">
               <!-- 刷新中换成 3/4 圆弧 loading：4 段均匀弧与圆环箭头自转在小尺寸下都看不出转动。 -->
@@ -433,18 +427,18 @@ function isWorkflowAvailable(workflow: unknown): boolean {
           </div>
           <div class="wf-sidebar__item-meta">v{{ wf.version }} · {{ wf.nodes.filter(n => n.type === 'role').length }} 个执行节点</div>
         </div>
-        <a-tooltip v-if="props.canCopyBuiltin && wf.kind === 'builtin'" title="复制为个人资产" placement="bottom">
-          <button
-            type="button"
-            class="wf-sidebar__item-menu wf-sidebar__item-copy"
-            :disabled="props.copyingBuiltinAssetId === wf.id"
-            :aria-label="`复制 ${wf.name} 为个人资产`"
-            @click.stop="emit('copy-builtin', wf.id)"
-           data-analytics-event="workflow_sidebar_copy_builtin">
-            <Loading3QuartersOutlined v-if="props.copyingBuiltinAssetId === wf.id" spin />
-            <CopyOutlined v-else />
-          </button>
-        </a-tooltip>
+        <button
+          v-if="props.canCopyBuiltin && wf.kind === 'builtin'"
+          type="button"
+          class="wf-sidebar__item-menu wf-sidebar__item-copy"
+          title="复制为个人资产"
+          :disabled="props.copyingBuiltinAssetId === wf.id"
+          :aria-label="`复制 ${wf.name} 为个人资产`"
+          @click.stop="emit('copy-builtin', wf.id)"
+         data-analytics-event="workflow_sidebar_copy_builtin">
+          <Loading3QuartersOutlined v-if="props.copyingBuiltinAssetId === wf.id" spin />
+          <CopyOutlined v-else />
+        </button>
         <a-dropdown v-if="!props.maintenanceForbidden && !orch.assetListHostIds.workflow.includes(wf.id) && wf.kind !== 'builtin'" :trigger="['click']">
           <button type="button" class="wf-sidebar__item-menu" aria-label="更多" @click.stop data-analytics-event="workflow_sidebar_open_more_menu">⋯</button>
           <template #overlay>

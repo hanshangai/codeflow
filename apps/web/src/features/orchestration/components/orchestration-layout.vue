@@ -1388,18 +1388,16 @@ function summaryToneClass(tone: string | null | undefined): string {
             <SearchOutlined class="orch-layout__assistant-search-icon" />
             <input v-model="assistantSessionSearchText" class="orch-layout__assistant-search-input" placeholder="搜索会话..." />
             <div class="orch-layout__assistant-search-actions" aria-label="助手会话操作">
-              <a-tooltip title="AI创建 Agent / Skill">
-                <span class="orch-layout__assistant-tooltip-wrap">
-                  <button
-                    class="orch-layout__assistant-icon-action orch-layout__assistant-icon-action--primary"
-                    type="button"
-                    aria-label="新建助手会话"
-                    @click="requestAssistantConversationCreate"
-                  >
-                    <PlusOutlined />
-                  </button>
-                </span>
-              </a-tooltip>
+              <span class="orch-layout__assistant-tooltip-wrap" title="AI创建 Agent / Skill">
+                <button
+                  class="orch-layout__assistant-icon-action orch-layout__assistant-icon-action--primary"
+                  type="button"
+                  aria-label="新建助手会话"
+                  @click="requestAssistantConversationCreate"
+                >
+                  <PlusOutlined />
+                </button>
+              </span>
             </div>
             </div>
 
@@ -1424,12 +1422,12 @@ function summaryToneClass(tone: string | null | undefined): string {
                     {{ option.label }}
                   </button>
                   <template v-if="!previewReadonly">
-                  <a-tooltip :title="plannedAssetNavMeta.assistant.label">
                     <button
                       class="orch-layout__asset-segmented-item orch-layout__asset-segmented-item--assistant"
                       :class="{ 'orch-layout__asset-segmented-item--active': activeAssetView === 'assistant' }"
                       type="button"
                       role="tab"
+                      :title="plannedAssetNavMeta.assistant.label"
                       :aria-label="plannedAssetNavMeta.assistant.label"
                       :aria-selected="activeAssetView === 'assistant'"
                       @click="openAssistantPanel"
@@ -1437,7 +1435,6 @@ function summaryToneClass(tone: string | null | undefined): string {
                       <WandSparkles :size="13" aria-hidden="true" />
                       AI
                     </button>
-                  </a-tooltip>
                   </template>
                 </div>
               </div>
@@ -1553,17 +1550,16 @@ function summaryToneClass(tone: string | null | undefined): string {
                   <span class="orch-layout__assistant-session-title">{{ assistantSessionTitle(session) }}</span>
                 </div>
                 <small class="orch-layout__assistant-session-meta">{{ assistantSessionMeta(session) }}</small>
-                <a-tooltip title="删除会话">
-                  <button
-                    class="orch-layout__assistant-session-delete"
-                    type="button"
-                    :disabled="isAssistantSessionDeleting(session.job.id)"
-                    aria-label="删除助手会话"
-                    @click.stop="confirmDeleteAssistantSession(session)"
-                  >
-                    <DeleteOutlined />
-                  </button>
-                </a-tooltip>
+                <button
+                  class="orch-layout__assistant-session-delete"
+                  type="button"
+                  title="删除会话"
+                  :disabled="isAssistantSessionDeleting(session.job.id)"
+                  aria-label="删除助手会话"
+                  @click.stop="confirmDeleteAssistantSession(session)"
+                >
+                  <DeleteOutlined />
+                </button>
               </div>
               <div v-if="!assistantSessionsLoading && !assistantSessionsError && filteredAssistantSessions.length === 0" class="orch-layout__assistant-hint">
                 {{ assistantSessions.length === 0 ? "暂无助手会话" : "没有匹配的会话" }}
