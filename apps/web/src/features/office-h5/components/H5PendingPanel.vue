@@ -274,8 +274,9 @@ async function focusDeepLinkedPendingItem(): Promise<void> {
   targetNotice.value = "通知对应的待办可能已处理，或不在当前账号的待办列表中。";
 }
 
-/** 读取当前工作区待办；切换工作区或卸载时取消旧请求。 */
-async function refreshPending(options: { focusDeepLink?: boolean } = {}): Promise<void> {
+/** 读取当前工作区待办；后台静默刷新不切换整页 loading，失败仍显式提示。 */
+async function refreshPending(options: { focusDeepLink?: boolean; silent?: boolean } = {}): Promise<void> {
+  if (options.silent && listController) return;
   listController?.abort();
   targetNotice.value = "";
   const currentWorkspaceId = workspaceId.value;
@@ -289,8 +290,10 @@ async function refreshPending(options: { focusDeepLink?: boolean } = {}): Promis
   const controller = new AbortController();
   const runId = ++listRunId;
   listController = controller;
-  loading.value = true;
-  errorMessage.value = "";
+  if (!options.silent) {
+    loading.value = true;
+    errorMessage.value = "";
+  }
 
   try {
     const [workflowResult, reminderResult] = await Promise.all([
@@ -307,6 +310,7 @@ async function refreshPending(options: { focusDeepLink?: boolean } = {}): Promis
     if (!reminderResult.ok) throw new Error(String(reminderResult.code) + ": " + String(reminderResult.message));
     pendingItems.value = workflowResult.items ?? [];
     chatReminderItems.value = selectOfficeH5ChatReminderItems(reminderResult.items ?? []);
+    errorMessage.value = "";
     if (selectedPendingItem.value) {
       const refreshedSelection = pendingItems.value.find((item) => item.reminder.id === selectedPendingItem.value?.reminder.id) ?? null;
       if (refreshedSelection) selectedPendingItem.value = refreshedSelection;
@@ -322,7 +326,7 @@ async function refreshPending(options: { focusDeepLink?: boolean } = {}): Promis
   } finally {
     if (listController === controller) {
       listController = null;
-      loading.value = false;
+      if (!options.silent) loading.value = false;
     }
   }
 }
@@ -385,10 +389,13 @@ function closePendingDetail(): void {
   detailErrorMessage.value = "";
 }
 
-/** 刷新当前可见层；详情打开时同步刷新列表和节点详情。 */
+/** 刷新当前可见层；详情打开时并行刷新列表和节点详情，缩短等待时间。 */
 async function refreshVisiblePending(): Promise<void> {
-  await refreshPending({ focusDeepLink: false });
-  if (selectedPendingItem.value) await openPendingDetail(selectedPendingItem.value);
+  const detailItem = selectedPendingItem.value;
+  await Promise.all([
+    refreshPending({ focusDeepLink: false }),
+    detailItem ? openPendingDetail(detailItem) : Promise.resolve(),
+  ]);
 }
 
 /** Open a chat completion reminder, mark it read, then open the H5 thread. */
@@ -532,16 +539,24 @@ watch(() => [workspaceId.value, deepLink.value.targetId] as const, () => {
   void refreshPending();
 }, { immediate: true });
 
-/** 列表可见时低频刷新待办；进入详情后暂停轮询，避免打断意见填写。 */
+/** 页面回到前台时静默补刷待办，避免后台期间数据过期。 */
+function handlePendingVisibilityChange(): void {
+  if (document.hidden || selectedPendingItem.value) return;
+  void refreshPending({ focusDeepLink: false, silent: true });
+}
+
+/** 列表可见时低频静默刷新待办；进入详情后暂停轮询，避免打断意见填写。 */
 onMounted(() => {
   if (typeof window === "undefined") return;
+  document.addEventListener("visibilitychange", handlePendingVisibilityChange);
   refreshTimer = window.setInterval(() => {
     if (document.hidden || selectedPendingItem.value) return;
-    void refreshPending({ focusDeepLink: false });
+    void refreshPending({ focusDeepLink: false, silent: true });
   }, 60_000);
 });
 
 onBeforeUnmount(() => {
+  if (typeof document !== "undefined") document.removeEventListener("visibilitychange", handlePendingVisibilityChange);
   listController?.abort();
   actionController?.abort();
   detailController?.abort();

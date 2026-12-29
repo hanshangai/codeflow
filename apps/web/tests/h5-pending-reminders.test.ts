@@ -57,7 +57,7 @@ test("H5 pending detail loads the canonical instance and artifact context", () =
   assert.match(pendingPanelSource, /else \{\s*closePendingDetail\(\);\s*successMessage\.value = "该待办已处理，已返回列表。";/u);
   assert.match(
     pendingPanelSource,
-    /async function refreshVisiblePending\(\): Promise<void> \{\s*await refreshPending\(\{ focusDeepLink: false \}\);\s*if \(selectedPendingItem\.value\) await openPendingDetail\(selectedPendingItem\.value\);/u,
+    /async function refreshVisiblePending\(\): Promise<void> \{\s*const detailItem = selectedPendingItem\.value;\s*await Promise\.all\(\[\s*refreshPending\(\{ focusDeepLink: false \}\),\s*detailItem \? openPendingDetail\(detailItem\) : Promise\.resolve\(\),\s*\]\);\s*\}/u,
   );
 });
 
@@ -91,8 +91,11 @@ test("H5 pending detail gives each mobile action a distinct semantic color", () 
 });
 
 test("H5 pending polling pauses in detail and keeps the mobile controls stable", () => {
+  assert.match(pendingPanelSource, /if \(options\.silent && listController\) return;/u);
   assert.match(pendingPanelSource, /if \(document\.hidden \|\| selectedPendingItem\.value\) return;/u);
-  assert.match(pendingPanelSource, /void refreshPending\(\{ focusDeepLink: false \}\);\s*\}, 60_000\);/u);
+  assert.match(pendingPanelSource, /void refreshPending\(\{ focusDeepLink: false, silent: true \}\);\s*\}, 60_000\);/u);
+  assert.match(pendingPanelSource, /document\.addEventListener\("visibilitychange", handlePendingVisibilityChange\);/u);
+  assert.match(pendingPanelSource, /document\.removeEventListener\("visibilitychange", handlePendingVisibilityChange\);/u);
   assert.match(
     pendingPanelSource,
     /<header class="h5-pending-panel__toolbar">[\s\S]*class="h5-pending-panel__summary"[\s\S]*class="h5-pending-panel__refresh"[\s\S]*<\/header>/u,

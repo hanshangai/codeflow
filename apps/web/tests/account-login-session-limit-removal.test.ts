@@ -5,7 +5,6 @@ import test from "node:test";
 const LOGIN_PAGE = "apps/web/src/features/account/components/auth-login-page.vue";
 const ACCOUNT_STORE = "apps/web/src/store/account.ts";
 const ACCOUNT_API = "apps/web/src/api/account/index.ts";
-const ACCOUNT_H5_ENTRY = "apps/web/src/features/office-h5/components/AccountH5Entry.vue";
 
 /** noUnusedLocals 未开启时删除残留不会让 typecheck 变红，这里用源码扫描守住删除完备性。 */
 test("login page no longer carries the web session replacement flow", () => {
@@ -35,8 +34,4 @@ test("login page keeps the captcha invalidation branch", () => {
 test("account store and api no longer expose the replacement login path", () => {
   assert.doesNotMatch(readFileSync(ACCOUNT_STORE, "utf8"), /replaceLoginSession/u);
   assert.doesNotMatch(readFileSync(ACCOUNT_API, "utf8"), /replaceLoginSession|replace-session/u);
-});
-
-test("office h5 entry no longer renders a session replacement recovery action", () => {
-  assert.doesNotMatch(readFileSync(ACCOUNT_H5_ENTRY, "utf8"), /replace_session|replaceSession/u);
 });

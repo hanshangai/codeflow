@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { message } from "ant-design-vue";
 import { Layers2 } from "lucide-vue-next";
@@ -23,6 +23,7 @@ import {
   type WorkspaceId,
 } from "@codeflowai/shared";
 
+import IconAntigravity from "@/shared/icons/IconAntigravity.vue";
 import IconClaude from "@/shared/icons/IconClaude.vue";
 import IconCodex from "@/shared/icons/IconCodex.vue";
 
@@ -36,16 +37,19 @@ import { useUiStore, type MobilePageEntry } from "../../../store/ui";
 import { useWorkspacesStore } from "../../../store/workspaces";
 import { useReminderStore } from "../../../store/reminders";
 import { getWorkspaceDisplayTitle, getWorkspaceKindLabel } from "../../../utils/workspaceDisplay";
-import CreateThreadModal from "../../threads/components/create-thread-modal.vue";
 import { isKnowledgeConversation, resolveKnowledgeConversationLocation } from "../../threads/thread-list-navigation";
 import { resolveAccountH5DeepLink } from "../accountH5DeepLink";
-import H5PendingPanel from "./H5PendingPanel.vue";
-import H5SettingsPanel from "./H5SettingsPanel.vue";
-import MobileThreadGroups from "../../threads/components/mobile-thread-groups.vue";
-import { isCancelledRequestError } from "../../../api/request";
+import { isApiResultError, isCancelledRequestError } from "../../../api/request";
 import { isDesktopWorkspace } from "../../../services/desktop";
+import { useCreateThreadEngineAvailability } from "../../threads/useCreateThreadEngineAvailability";
 
 defineOptions({ name: "H5WorkbenchHome" });
+
+/** 非首屏面板按需加载，降低 H5 首页首屏依赖。 */
+const H5PendingPanel = defineAsyncComponent(() => import("./H5PendingPanel.vue"));
+const H5SettingsPanel = defineAsyncComponent(() => import("./H5SettingsPanel.vue"));
+const CreateThreadModal = defineAsyncComponent(() => import("../../threads/components/create-thread-modal.vue"));
+const MobileThreadGroups = defineAsyncComponent(() => import("../../threads/components/mobile-thread-groups.vue"));
 
 const emit = defineEmits<{
   (event: "navigate", entry: MobilePageEntry): void;
@@ -93,6 +97,39 @@ const accountSubPageOpen = ref(false);
 const workspaceOpen = ref(false);
 const groupsOpen = ref(false);
 const groupsError = ref("");
+/** 弹层首次打开后再挂载异步组件，关闭后保留节点以维持收起动画。 */
+const createModalLoaded = ref(false);
+const profileLoaded = ref(false);
+const groupsLoaded = ref(false);
+const {
+  disabledEngines: createDisabledEngines,
+  engineHints: createEngineHints,
+  refreshEngineAvailability: refreshCreateEngineAvailability,
+} = useCreateThreadEngineAvailability(computed(() => String(config.workspaceId ?? "").trim()));
+let createEngineAvailabilityGeneration = 0;
+watch(createOpen, (open) => {
+  if (!open) return;
+  createModalLoaded.value = true;
+  const workspaceId = config.workspaceId;
+  const generation = ++createEngineAvailabilityGeneration;
+  void refreshCreateEngineAvailability().catch((error) => {
+    if (isCancelledRequestError(error) || !createOpen.value || config.workspaceId !== workspaceId
+      || generation !== createEngineAvailabilityGeneration) return;
+    const details = isApiResultError(error) ? error.details as Record<string, unknown> | undefined : undefined;
+    const rootCause = error instanceof Error ? error.message : String(error);
+    const requestId = details?.requestId
+      ?? (error && typeof error === "object" && "requestId" in error ? (error as { requestId?: unknown }).requestId : null);
+    console.error("[h5.workbench.create-engine-availability.failed]", {
+      code: "H5_CREATE_ENGINE_AVAILABILITY_FAILED",
+      requestId,
+      workspaceId,
+      rootCause,
+    });
+    message.error(`无法读取引擎状态：${rootCause}`);
+  });
+});
+watch(profileOpen, (open) => { if (open) profileLoaded.value = true; });
+watch(groupsOpen, (open) => { if (open) groupsLoaded.value = true; });
 const selectedGroupLabel = computed(() => chat.activeThreadGroupId === "ungrouped" ? "未分组"
   : chat.threadGroups.find((group) => group.id === chat.activeThreadGroupId)?.name ?? "全部分组");
 const groupOptions = computed(() => [
@@ -369,6 +406,7 @@ watch(
 onBeforeUnmount(() => {
   if (searchTimer) clearTimeout(searchTimer);
   requestSequence += 1;
+  createEngineAvailabilityGeneration += 1;
 });
 </script>
 
@@ -457,7 +495,7 @@ onBeforeUnmount(() => {
           <span class="h5-thread-row__icon" :class="`h5-thread-row__icon--${thread.engine ?? 'codex'}`">
             <IconClaude v-if="(thread.engine ?? 'codex') === 'claude'" :size="26" />
             <IconCodex v-else-if="(thread.engine ?? 'codex') === 'codex'" :size="24" />
-            <span v-else>AG</span>
+            <IconAntigravity v-else :size="30" />
           </span>
           <span class="h5-thread-row__body">
             <span class="h5-thread-row__topline">
@@ -491,7 +529,7 @@ onBeforeUnmount(() => {
             <small>{{ workspaceReady ? "服务已连接" : "服务未连接" }}</small>
           </div>
         </div>
-        <H5SettingsPanel embedded @navigate="navigateSettings" @account="openAccountSection" @logout="profileOpen = false; emit('logout')" />
+        <H5SettingsPanel embedded v-if="profileLoaded" @navigate="navigateSettings" @account="openAccountSection" @logout="profileOpen = false; emit('logout')" />
       </div>
     </a-drawer>
 
@@ -529,6 +567,7 @@ onBeforeUnmount(() => {
     </a-drawer>
 
     <CreateThreadModal
+      v-if="createModalLoaded"
       v-model:open="createOpen"
       :creating="creating"
       modal-title="新建会话"
@@ -537,9 +576,11 @@ onBeforeUnmount(() => {
       :default-group-id="defaultGroupId"
       show-group-select
       title-placeholder="例如：移动工作台交互评审"
+      :disabled-engines="createDisabledEngines"
+      :engine-hints="createEngineHints"
       @confirm="createThread"
     />
-    <MobileThreadGroups v-model:open="groupsOpen" :load-error="groupsError" @retry="refreshGroups" @select="selectGroup" @changed="refreshThreads" />
+    <MobileThreadGroups v-if="groupsLoaded" v-model:open="groupsOpen" :load-error="groupsError" @retry="refreshGroups" @select="selectGroup" @changed="refreshThreads" />
   </section>
 </template>
 
@@ -830,9 +871,9 @@ onBeforeUnmount(() => {
 }
 
 .h5-thread-row__icon--antigravity {
-  background: linear-gradient(135deg, #4f8cff, #7c5cff);
-  font-size: 16px;
-  font-weight: 700;
+  padding: 5px;
+  background: #ffffff;
+  box-shadow: 0 8px 16px rgba(49, 134, 255, 0.16);
 }
 
 .h5-thread-row__body {

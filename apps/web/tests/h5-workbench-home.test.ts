@@ -32,7 +32,8 @@ test("H5 workbench reuses the shared thread scope and the desktop engine icon", 
   assert.doesNotMatch(homeSource, /resolveThreadScope|matchesHomeFilter/u);
   assert.match(homeSource, /h5-thread-row__icon--\$\{thread\.engine \?\? 'codex'\}/u);
   assert.match(homeSource, /<IconClaude v-if="\(thread\.engine \?\? 'codex'\) === 'claude'" :size="26" \/>/u);
-  assert.match(homeSource, /<IconCodex v-else :size="24" \/>/u);
+  assert.match(homeSource, /<IconCodex v-else-if="\(thread\.engine \?\? 'codex'\) === 'codex'" :size="24" \/>/u);
+  assert.match(homeSource, /<IconAntigravity v-else :size="30" \/>/u);
   assert.doesNotMatch(homeSource, /MessageOutlined|ApartmentOutlined/u);
   assert.match(homeSource, /\.h5-thread-row__icon--claude \{[\s\S]*background: var\(--app-accent\)/u);
 });
@@ -62,6 +63,13 @@ function accountNavigationFixture(t: test.TestContext) {
     if (id === "../../../store/workspaces") return { useWorkspacesStore };
     if (id === "../../../store/reminders") return { useReminderStore };
     if (id === "../../../composables/useApiContext") return { useApiContext: () => ({ ctx: vue.ref({}) }) };
+    if (id === "../../threads/useCreateThreadEngineAvailability") return {
+      useCreateThreadEngineAvailability: () => ({
+        disabledEngines: vue.computed(() => ({})),
+        engineHints: vue.computed(() => ({})),
+        refreshEngineAvailability: async () => {},
+      }),
+    };
     if (id.endsWith(".vue")) return {};
     return sourceRequire(id);
   }, module, module.exports);
@@ -122,4 +130,18 @@ test("H5 workbench opens the pending filter for notification deep links", () => 
 test("standard mobile keeps the existing thread list", () => {
   assert.match(layoutSource, /<H5WorkbenchHome v-if="isH5Surface"/u);
   assert.match(layoutSource, /v-else[\s\S]+<ThreadList/u);
+});
+
+test("H5 first screen loads secondary panels on demand", () => {
+  for (const name of ["H5PendingPanel", "H5SettingsPanel", "CreateThreadModal", "MobileThreadGroups"]) {
+    assert.match(homeSource, new RegExp(`const ${name} = defineAsyncComponent\\(\\(\\) => import\\(`, "u"));
+  }
+  for (const name of ["ChatPanel", "ThreadList", "H5WorkbenchHome", "H5FilesPanel", "H5ThreadHistoryPanel", "H5ThreadPreferencesPanel", "RenameThreadModal"]) {
+    assert.match(layoutSource, new RegExp(`const ${name} = defineAsyncComponent\\(\\(\\) => import\\(`, "u"));
+  }
+  assert.match(homeSource, /<H5SettingsPanel embedded v-if="profileLoaded"/u);
+  assert.match(homeSource, /<CreateThreadModal\s+v-if="createModalLoaded"/u);
+  assert.match(homeSource, /<MobileThreadGroups v-if="groupsLoaded"/u);
+  assert.match(homeSource, /watch\(profileOpen, \(open\) => \{ if \(open\) profileLoaded\.value = true; \}\);/u);
+  assert.match(layoutSource, /<RenameThreadModal\s+v-if="selectedThread && renameModalLoaded"/u);
 });

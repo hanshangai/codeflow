@@ -20,13 +20,6 @@ import {
   SettingOutlined,
 } from "@ant-design/icons-vue";
 
-import ChatPanel from "../../features/chat/components/chat-panel.vue";
-import ThreadList from "../../features/threads/components/thread-list.vue";
-import H5WorkbenchHome from "../../features/office-h5/components/H5WorkbenchHome.vue";
-import H5FilesPanel from "../../features/office-h5/components/H5FilesPanel.vue";
-import H5ThreadHistoryPanel from "../../features/office-h5/components/H5ThreadHistoryPanel.vue";
-import H5ThreadPreferencesPanel from "../../features/office-h5/components/H5ThreadPreferencesPanel.vue";
-import RenameThreadModal from "../../features/threads/components/rename-thread-modal.vue";
 import {
   isMigratedAdminPanel,
   resolveAdminConsoleUrl,
@@ -68,6 +61,13 @@ const emit = defineEmits<{
 }>();
 
 /** 非首屏移动页面按需加载，避免 H5 深链预取文件预览、设置和管理依赖。 */
+const ChatPanel = defineAsyncComponent(() => import("../../features/chat/components/chat-panel.vue"));
+const ThreadList = defineAsyncComponent(() => import("../../features/threads/components/thread-list.vue"));
+const H5WorkbenchHome = defineAsyncComponent(() => import("../../features/office-h5/components/H5WorkbenchHome.vue"));
+const H5FilesPanel = defineAsyncComponent(() => import("../../features/office-h5/components/H5FilesPanel.vue"));
+const H5ThreadHistoryPanel = defineAsyncComponent(() => import("../../features/office-h5/components/H5ThreadHistoryPanel.vue"));
+const H5ThreadPreferencesPanel = defineAsyncComponent(() => import("../../features/office-h5/components/H5ThreadPreferencesPanel.vue"));
+const RenameThreadModal = defineAsyncComponent(() => import("../../features/threads/components/rename-thread-modal.vue"));
 const ExplorerPanel = defineAsyncComponent(() => import("../../features/explorer/components/explorer-panel.vue"));
 const InspectorPanel = defineAsyncComponent(() => import("../../features/inspector/components/inspector-panel.vue"));
 const LandingPage = defineAsyncComponent(() => import("../../features/landing/components/landing-page.vue"));
@@ -207,6 +207,8 @@ function resolveFallbackAdminPanel(allowedPanels: AdminPanel[]): AdminPanel {
 
 const settingsConnectError = ref<string | null>(null);
 const renameOpen = ref(false);
+const renameModalLoaded = ref(false);
+watch(renameOpen, (open) => { if (open) renameModalLoaded.value = true; });
 const renaming = ref(false);
 const threadMenuOpen = ref(false);
 const pinning = ref(false);
@@ -1143,7 +1145,7 @@ function confirmDelete(): void {
 
     <!-- 重命名弹窗 -->
     <RenameThreadModal
-      v-if="selectedThread"
+      v-if="selectedThread && renameModalLoaded"
       v-model:open="renameOpen"
       :saving="renaming"
       :initial-title="selectedThread.title"
