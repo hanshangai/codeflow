@@ -280,12 +280,18 @@ export async function handleEngineKeysActivate(ctx: ApiHandlerContext, req: ApiR
   }
 }
 
-/** 检查并收口运行中的 Antigravity 普通回合；通过后才能切换其 Credential。 */
-export async function prepareAntigravityKeySwitch(ctx: ApiHandlerContext, stopRunningTurns: boolean): Promise<void> {
-  const runningTurns = await database(ctx, () => listRunningEngineTurns(ctx, "antigravity"));
+/** 检查并收口指定引擎运行中的普通回合；全部安全停止后才允许切换凭据。 */
+async function prepareEngineCredentialSwitch(
+  ctx: ApiHandlerContext,
+  engine: EngineType,
+  label: string,
+  action: string,
+  stopRunningTurns: boolean,
+): Promise<void> {
+  const runningTurns = await database(ctx, () => listRunningEngineTurns(ctx, engine));
   if (runningTurns.length > 0 && !stopRunningTurns) {
     throw createCodexKeySwitchConflict(
-      `当前 Client 有 ${runningTurns.length} 个 Antigravity 回合运行中，确认停止后才能切换 Key。`,
+      `当前 Client 有 ${runningTurns.length} 个 ${label} 回合运行中，确认停止后才能${action}。`,
       {
         reason: CODEX_KEY_SWITCH_CONFLICT_REASONS.runningTurnsConfirmRequired,
         runningCount: runningTurns.length,
@@ -294,21 +300,22 @@ export async function prepareAntigravityKeySwitch(ctx: ApiHandlerContext, stopRu
     );
   }
   if (runningTurns.length === 0) {
-    await ctx.sessions.releaseIdleSessionsForEngine("antigravity");
+    await releaseIdleSessionsForCredentialSwitch(ctx, engine, label, action);
     return;
   }
   const results = await Promise.allSettled(
     runningTurns.map(async (turn) => await interruptTurnBestEffort(ctx, turn, { ensureTerminalEvent: true })),
   );
   const failures = results.flatMap((result, index) => result.status === "rejected" ? [{ turn: runningTurns[index]!, cause: result.reason }] : []);
-  const pending = await database(ctx, () => listRunningEngineTurns(ctx, "antigravity"));
+  const pending = await database(ctx, () => listRunningEngineTurns(ctx, engine));
   if (failures.length === 0 && pending.length === 0) {
-    await ctx.sessions.releaseIdleSessionsForEngine("antigravity");
+    await releaseIdleSessionsForCredentialSwitch(ctx, engine, label, action);
     return;
   }
-  const causes = failures.map(({ cause }) => toEngineKeyError(cause, "Antigravity 回合停止失败"));
+  const causes = failures.map(({ cause }) => toEngineKeyError(cause, `${label} 回合停止失败`));
+  const unfinished = action === "切换 Key" ? "Key 未切换" : `${action}未完成`;
   throw createCodexKeySwitchConflict(
-    `Antigravity 回合未全部安全停止（失败 ${failures.length}，仍运行 ${pending.length}）；Key 未切换。`,
+    `${label} 回合未全部安全停止（失败 ${failures.length}，仍运行 ${pending.length}）；${unfinished}。`,
     {
       reason: CODEX_KEY_SWITCH_CONFLICT_REASONS.runningTurnsStopFailed,
       requestedCount: runningTurns.length,
@@ -321,8 +328,49 @@ export async function prepareAntigravityKeySwitch(ctx: ApiHandlerContext, stopRu
       })),
       pendingTurns: previewRunningTurns(pending),
     },
-    causes.length > 0 ? new AggregateError(causes, "Antigravity 回合停止失败", { cause: causes[0] }) : undefined,
+    causes.length > 0 ? new AggregateError(causes, `${label} 回合停止失败`, { cause: causes[0] }) : undefined,
   );
+}
+
+/** 会话释放冲突统一转为可展示业务冲突，保留底层串行/回合状态作为原因。 */
+async function releaseIdleSessionsForCredentialSwitch(
+  ctx: ApiHandlerContext,
+  engine: EngineType,
+  label: string,
+  action: string,
+): Promise<void> {
+  try {
+    await ctx.sessions.releaseIdleSessionsForEngine(engine);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    const causeDetails = (error as { details?: unknown } | null)?.details;
+    const originalDetails = causeDetails && typeof causeDetails === "object" && !Array.isArray(causeDetails)
+      ? causeDetails as Record<string, unknown>
+      : {};
+    throw createCodexKeySwitchConflict(
+      `${label} 会话未能在${action}前释放：${detail}`,
+      {
+        ...originalDetails,
+        reason: CODEX_KEY_SWITCH_CONFLICT_REASONS.runningTurnsStopFailed,
+        requestedCount: originalDetails.requestedCount ?? 0,
+        failedCount: originalDetails.failedCount ?? 1,
+        pendingCount: originalDetails.pendingCount ?? 1,
+        failedTurns: originalDetails.failedTurns ?? [],
+        pendingTurns: originalDetails.pendingTurns ?? [],
+      },
+      error,
+    );
+  }
+}
+
+/** 检查并收口运行中的 Antigravity 普通回合；通过后才能切换其 Credential。 */
+export async function prepareAntigravityKeySwitch(ctx: ApiHandlerContext, stopRunningTurns: boolean): Promise<void> {
+  await prepareEngineCredentialSwitch(ctx, "antigravity", "Antigravity", "切换 Key", stopRunningTurns);
+}
+
+/** 退出 Claude 账号登录前检查运行中的普通回合，确认后复用正式中断链。 */
+export async function prepareClaudeLogout(ctx: ApiHandlerContext, stopRunningTurns: boolean): Promise<void> {
+  await prepareEngineCredentialSwitch(ctx, "claude", "Claude", "退出登录", stopRunningTurns);
 }
 
 /** 检查实验与普通回合；确认后复用正式 interrupt 链，全部收口才允许变更 Codex 配置。 */

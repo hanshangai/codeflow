@@ -118,6 +118,13 @@ import {
   handleAntigravityLoginStart,
   handleAntigravityLogout,
 } from "./handlers/antigravityAuthHandlers.js";
+import {
+  handleClaudeAuthStatus,
+  handleClaudeLoginCancel,
+  handleClaudeLoginStart,
+  handleClaudeLoginSubmitCode,
+  handleClaudeLogout,
+} from "./handlers/claudeAuthHandlers.js";
 import { handleEngineCustomModelsDelete, handleEngineCustomModelsList, handleEngineCustomModelsUpsert } from "./handlers/engineCustomModelHandlers.js";
 import { handleMcpConfigure, handleMcpEnable, handleMcpImport, handleMcpInstall, handleMcpTest, handleMcpUnconfigure, handleMcpUninstall, handleMcpUpdate, handleSkillsInstall, handleSkillsSuites, handleSkillsUninstall } from "./handlers/skillsHandlers.js";
 import { handleClientExit, handleClientUpgrade, handleNpmInstall, handleSoftwareUpdateStatus } from "./handlers/softwareUpdateHandlers.js";
@@ -423,6 +430,8 @@ export type ApiHandlerContext = {
   codexSubscription?: import("../engines/codexSubscriptionLogin.js").CodexSubscriptionLoginManager;
   /** Antigravity 本机 Google 浏览器登录流程管理器。 */
   antigravityAuth?: import("../engines/antigravity/antigravityLogin.js").AntigravityLoginManager;
+  /** Claude 本机账号授权码登录流程管理器。 */
+  claudeAuth?: import("../engines/claude/claudeLogin.js").ClaudeLoginManager;
   /** 只读取桌面生命周期的单一暂停事实，不改变业务暂停原因。 */
   isTaskAdmissionPaused?: () => boolean;
   /** 请求所属边界已记录失败；桌面适配器仅补记无 owner 的失败响应。 */
@@ -972,6 +981,11 @@ async function handleApiRequestInternal(ctx: ApiHandlerContext, req: ApiRequestM
     if (req.method === "antigravityAuth.login.start") return await handleAntigravityLoginStart(ctx, req);
     if (req.method === "antigravityAuth.login.cancel") return await handleAntigravityLoginCancel(ctx, req);
     if (req.method === "antigravityAuth.logout") return await handleAntigravityLogout(ctx, req);
+    if (req.method === "claudeAuth.status") return await handleClaudeAuthStatus(ctx, req);
+    if (req.method === "claudeAuth.login.start") return await handleClaudeLoginStart(ctx, req);
+    if (req.method === "claudeAuth.login.submit") return await handleClaudeLoginSubmitCode(ctx, req);
+    if (req.method === "claudeAuth.login.cancel") return await handleClaudeLoginCancel(ctx, req);
+    if (req.method === "claudeAuth.logout") return await handleClaudeLogout(ctx, req);
     if (req.method === "engineCustomModels.list") return await database(() => handleEngineCustomModelsList(ctx, req));
     if (req.method === "engineCustomModels.upsert") return await database(() => handleEngineCustomModelsUpsert(ctx, req));
     if (req.method === "engineCustomModels.delete") return await database(() => handleEngineCustomModelsDelete(ctx, req));

@@ -1428,6 +1428,32 @@ export type GetAntigravityAuthStatusResponseBody = {
 export type LogoutAntigravityAuthRequestBody = {
   stopRunningTurns?: boolean;
 };
+
+/** Claude CLI 的账号登录流程状态（仅本机工作区）。 */
+export type ClaudeLoginFlowStatus = "starting" | "pending" | "verifying" | "success" | "failed" | "cancelled";
+export type ClaudeLoginFlow = {
+  status: ClaudeLoginFlowStatus;
+  verificationUrl: string | null;
+  message: string | null;
+  startedAt: number;
+  finishedAt?: number | null;
+};
+export type ClaudeAuthStatus = {
+  installed: boolean;
+  signedIn: boolean;
+  authSource: "local_oauth" | "local_api_key" | "none";
+  authIssue: string | null;
+  login: ClaudeLoginFlow | null;
+};
+export type GetClaudeAuthStatusResponseBody = {
+  auth: ClaudeAuthStatus;
+};
+export type SubmitClaudeLoginCodeRequestBody = {
+  code: string;
+};
+export type LogoutClaudeAuthRequestBody = {
+  stopRunningTurns?: boolean;
+};
 export type UpsertEngineKeyRequestBody = {
   id?: string;
   label: string;
@@ -1438,7 +1464,11 @@ export type UpsertEngineKeyRequestBody = {
   /** 用户确认后，先安全停止当前 Client 的普通 Codex 回合再保存激活配置。 */
   stopRunningTurns?: boolean;
 };
-export type DeleteEngineKeyRequestBody = { id: string };
+export type DeleteEngineKeyRequestBody = {
+  id: string;
+  /** 用户确认后，先安全停止当前 Client 的普通回合再删除激活 Key。 */
+  stopRunningTurns?: boolean;
+};
 /** 使用尚未保存的 Key 配置做一次最小模型请求，验证凭据与 Base URL。 */
 export type TestEngineKeyRequestBody = {
   engine: EngineType;
@@ -1458,7 +1488,11 @@ export type ActivateEngineKeyRequestBody = {
   /** 用户确认后，先安全停止当前 Client 的普通 Codex 回合再切换 Key。 */
   stopRunningTurns?: boolean;
 };
-export type DeactivateEngineKeyRequestBody = { id: string };
+export type DeactivateEngineKeyRequestBody = {
+  id: string;
+  /** 用户确认后，先安全停止当前 Client 的普通回合再停用默认 Key。 */
+  stopRunningTurns?: boolean;
+};
 
 /** Codex Key 切换冲突的稳定细分原因，供 Client、Server 与 Web 共用。 */
 export const CODEX_KEY_SWITCH_CONFLICT_REASONS = {

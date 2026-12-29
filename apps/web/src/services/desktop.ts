@@ -409,6 +409,23 @@ export function resolveDesktopApiRequest(input: { method: string; path: string; 
     const stopRunningTurns = localBody.stopRunningTurns;
     return { method, body: { workspaceId: target, ...(typeof stopRunningTurns === "boolean" ? { stopRunningTurns } : {}) } };
   }
+  const claudeAuth = /^\/api\/engines\/claude-auth\/(status|login\/start|login\/submit|login\/cancel|logout)$/u.exec(pathname);
+  if (claudeAuth && ((input.method === "GET" && claudeAuth[1] === "status") || (input.method === "POST" && claudeAuth[1] !== "status"))) {
+    const query = Object.fromEntries(new URLSearchParams(input.path.split("?")[1] ?? ""));
+    const target = String(query.workspaceId ?? "").trim();
+    if (!localClientId || !target.startsWith(`${localClientId}:`) || isRemoteWorkspace(target, localClientId)) return null;
+    const method = `claudeAuth.${claudeAuth[1] === "status" ? "status" : claudeAuth[1]!.replace("/", ".")}` as DesktopApiRequest["method"];
+    const stopRunningTurns = localBody.stopRunningTurns;
+    const code = localBody.code;
+    return {
+      method,
+      body: {
+        workspaceId: target,
+        ...(typeof stopRunningTurns === "boolean" ? { stopRunningTurns } : {}),
+        ...(typeof code === "string" ? { code } : {}),
+      },
+    };
+  }
   const codexSubscription = /^\/api\/engines\/codex-subscription\/(status|login\/start|login\/cancel|logout|select)$/u.exec(pathname);
   if (codexSubscription && ((input.method === "GET" && codexSubscription[1] === "status") || (input.method === "POST" && codexSubscription[1] !== "status"))) {
     const query = Object.fromEntries(new URLSearchParams(input.path.split("?")[1] ?? ""));

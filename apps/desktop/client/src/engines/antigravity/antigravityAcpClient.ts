@@ -234,18 +234,23 @@ export class AntigravityAcpClient {
 
   private handleStdout(chunk: string): void {
     this.buffer += chunk;
-    if (this.buffer.length > MAX_BUFFERED_CHARS) {
-      const error = new AcpClientClosedError("ACP_LINE_TOO_LARGE", "Antigravity ACP 单行消息超过上限");
-      this.failAll(error);
-      try { this.child.kill(); } catch { /* 关闭失败由进程退出事件保留。 */ }
-      return;
-    }
     let newlineIndex = this.buffer.indexOf("\n");
     while (newlineIndex >= 0) {
       const rawLine = this.buffer.slice(0, newlineIndex).replace(/\r$/u, "");
       this.buffer = this.buffer.slice(newlineIndex + 1);
+      if (rawLine.length > MAX_BUFFERED_CHARS) {
+        this.failProtocol(new AcpClientClosedError("ACP_LINE_TOO_LARGE", "Antigravity ACP 单行消息超过上限"));
+        return;
+      }
       if (rawLine.trim()) this.handleLine(rawLine);
+      if (this.closedError) return;
       newlineIndex = this.buffer.indexOf("\n");
+    }
+    // 多行突发先逐行消费，只对仍未闭合的当前超长行做缓冲上限保护。
+    if (this.buffer.length > MAX_BUFFERED_CHARS) {
+      const error = new AcpClientClosedError("ACP_LINE_TOO_LARGE", "Antigravity ACP 单行消息超过上限");
+      this.failAll(error);
+      try { this.child.kill(); } catch { /* 关闭失败由进程退出事件保留。 */ }
     }
   }
 
@@ -271,6 +276,16 @@ export class AntigravityAcpClient {
       return;
     }
     if (record.id !== undefined && typeof record.id !== "object" && record.id !== null) {
+      const hasResult = "result" in record;
+      const hasError = "error" in record;
+      if (!hasResult && !hasError) {
+        this.failProtocol(new AcpClientClosedError("ACP_PROTOCOL_INVALID", "Antigravity ACP 响应缺少 result/error"));
+        return;
+      }
+      if (hasResult && !hasError && (!record.result || typeof record.result !== "object" || Array.isArray(record.result))) {
+        this.failProtocol(new AcpClientClosedError("ACP_PROTOCOL_INVALID", "Antigravity ACP 响应 result 必须为对象"));
+        return;
+      }
       this.handleResponse(record.id as AcpJsonRpcId, record);
     }
   }

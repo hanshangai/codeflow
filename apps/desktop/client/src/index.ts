@@ -63,6 +63,7 @@ import { createDesktopCloudAccount, type DesktopCloudAccount, type DesktopCloudA
 import { createBuiltInRelayCredentialService } from "./security/builtInRelayCredentialService.js";
 import { createCodexSubscriptionLoginManager } from "./engines/codexSubscriptionLogin.js";
 import { createAntigravityLoginManager } from "./engines/antigravity/antigravityLogin.js";
+import { createClaudeLoginManager } from "./engines/claude/claudeLogin.js";
 import { readCodexNativeAuthState } from "./enginesConfig.js";
 import { closeCredentialStore, configureCredentialStoreDbPath, createCredentialStore } from "./security/credentialStore.js";
 import { runPosixClientUpgrade, ClientUpgradeLifecycleError } from "./update/clientUpgradeLifecycle.js";
@@ -1529,6 +1530,7 @@ async function main(options?: { apiKeyOverride?: unknown }) {
   };
   const codexSubscription = createCodexSubscriptionLoginManager();
   const antigravityAuth = createAntigravityLoginManager();
+  const claudeAuth = createClaudeLoginManager();
   const builtInRelayCredentials = createBuiltInRelayCredentialService({
     withLegacyDatabase: withDatabase,
     repo: db.engineKeys, getOwner: () => desktopCloudAccount?.getOwner() ?? null,
@@ -1937,6 +1939,7 @@ async function main(options?: { apiKeyOverride?: unknown }) {
     ...(desktopLifecycle ? { builtInRelayCredentials } : {}),
     codexSubscription,
     antigravityAuth,
+    claudeAuth,
     isTaskAdmissionPaused: () => desktopLifecycle?.isTaskAdmissionPaused() ?? false,
     db,
     /** 单次认证请求拥有归因扫描；不启动timer，取消需求后停止后续claim。 */
@@ -3495,6 +3498,7 @@ async function main(options?: { apiKeyOverride?: unknown }) {
     await Promise.all([
       runAsyncCleanupStep("codex_subscription_stop", () => codexSubscription.dispose()),
       runAsyncCleanupStep("antigravity_auth_stop", () => antigravityAuth.dispose()),
+      runAsyncCleanupStep("claude_auth_stop", () => claudeAuth.dispose()),
       runAsyncCleanupStep("desktop_cloud_drain", async () => { await desktopCloudAccount?.stopAndDrain(); }),
       runAsyncCleanupStep("host_rpc_http_drain", () => hostRpcHttpTransport.stopAndDrain()),
       runAsyncCleanupStep("transport_drain", async () => {

@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { randomUUID } from "node:crypto";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 
 import type { EngineCredentialSource } from "@codeflowai/shared";
 
@@ -23,8 +23,6 @@ export type NativeEngineAuthState = {
 export type CodexNativeAuthState = NativeEngineAuthState;
 export type ClaudeNativeAuthState = NativeEngineAuthState;
 
-const CLAUDE_CONFIG_PATH = path.join(os.homedir(), ".claude", "settings.json");
-const CLAUDE_CREDENTIALS_PATH = path.join(os.homedir(), ".claude", ".credentials.json");
 const CODEX_AUTH_PATH = path.join(os.homedir(), ".codex", "auth.json");
 const CODEX_CONFIG_TOML_PATH = path.join(os.homedir(), ".codex", "config.toml");
 const CODEX_NATIVE_CONFIG_BACKUP_ROOT = path.join(os.homedir(), ".codex", "codeflow-backups");
@@ -36,6 +34,21 @@ const CODEX_NATIVE_CONFIG_BACKUP_DIR_PATTERN = /^snapshot-\d{8}T\d{6}\.\d{3}Z-[0
 const CODEX_NATIVE_AUTH_API_KEY_FIELD = "OPENAI_API_KEY";
 
 const NATIVE_AUTH_NONE: NativeEngineAuthState = { available: false, source: "none", issue: null };
+const CLAUDE_MAC_KEYCHAIN_SERVICE = "Claude Code-credentials";
+
+/** 与 Claude CLI 一致解析配置目录，支持 CLAUDE_CONFIG_DIR 覆盖。 */
+function resolveClaudeConfigDir(): string {
+  const configured = String(process.env.CLAUDE_CONFIG_DIR ?? "").trim();
+  return configured || path.join(os.homedir(), ".claude");
+}
+
+function claudeConfigPath(): string {
+  return path.join(resolveClaudeConfigDir(), "settings.json");
+}
+
+function claudeCredentialsPath(): string {
+  return path.join(resolveClaudeConfigDir(), ".credentials.json");
+}
 
 // ---------------------------------------------------------------------------
 // 共享工具函数
@@ -244,17 +257,54 @@ function readCodexOauthRefreshToken(input: Record<string, unknown>): string | nu
 }
 
 /** 读取本机 Claude 原生认证状态；API Key 和 OAuth 只返回来源，不暴露值。 */
-export function readClaudeNativeAuthState(): ClaudeNativeAuthState {
+export function readClaudeNativeAuthState(oauthState?: ClaudeNativeAuthState): ClaudeNativeAuthState {
   const apiKey = readClaudeConfig().apiKey;
   if (apiKey) return { available: true, source: "local_api_key", issue: null };
-  if (!fs.existsSync(CLAUDE_CREDENTIALS_PATH)) return NATIVE_AUTH_NONE;
+  return oauthState ?? readClaudeOAuthState();
+}
+
+/** 读取 Claude OAuth 凭据，不受旧版 settings.json API Key 遮蔽；macOS 默认从系统 Keychain 读取。 */
+export function readClaudeOAuthState(): ClaudeNativeAuthState {
+  const credentialsPath = claudeCredentialsPath();
+  const useMacKeychain = !String(process.env.CLAUDE_CONFIG_DIR ?? "").trim() && process.platform === "darwin";
+  let fileState: ClaudeNativeAuthState | null = null;
+  if (fs.existsSync(credentialsPath)) {
+    try {
+      fileState = readClaudeNativeAuthStateFromText(fs.readFileSync(credentialsPath, "utf-8"));
+    } catch (error) {
+      fileState = {
+        available: false,
+        source: "none",
+        issue: error instanceof Error ? `读取 .credentials.json 失败：${error.message}` : "读取 .credentials.json 失败",
+      };
+    }
+    if (fileState.available || !useMacKeychain) return fileState;
+  }
+  if (!useMacKeychain) return fileState ?? NATIVE_AUTH_NONE;
+  // 空文件、旧占位文件或损坏文件不能遮蔽 macOS Keychain 中的有效登录态。
+  const keychainState = readClaudeMacKeychainOAuthState();
+  if (keychainState.available) return keychainState;
+  return fileState?.issue ? fileState : keychainState;
+}
+
+/** 读取 macOS Keychain 中的 Claude OAuth 凭据；未写入或命令不可用时按明确原因返回。 */
+function readClaudeMacKeychainOAuthState(): ClaudeNativeAuthState {
   try {
-    return readClaudeNativeAuthStateFromText(fs.readFileSync(CLAUDE_CREDENTIALS_PATH, "utf-8"));
+    const raw = execFileSync("security", ["find-generic-password", "-s", CLAUDE_MAC_KEYCHAIN_SERVICE, "-w"], {
+      encoding: "utf-8",
+      timeout: 3_000,
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+    if (!raw) return NATIVE_AUTH_NONE;
+    return readClaudeNativeAuthStateFromText(raw);
   } catch (error) {
+    const failure = error as { code?: unknown; status?: unknown; stderr?: unknown } | null;
+    const stderr = String(failure?.stderr ?? "");
+    if (failure?.code === "ENOENT" || failure?.status === 44 || /could not be found/iu.test(stderr)) return NATIVE_AUTH_NONE;
     return {
       available: false,
       source: "none",
-      issue: error instanceof Error ? `读取 .credentials.json 失败：${error.message}` : "读取 .credentials.json 失败",
+      issue: `读取 macOS Keychain 中的 Claude 凭据失败：${error instanceof Error ? error.message : String(error)}`,
     };
   }
 }
@@ -314,7 +364,7 @@ function readNestedStringValue(obj: Record<string, unknown>, pathParts: string[]
 // ---------------------------------------------------------------------------
 
 function readClaudeConfig(): EngineCredentialConfig {
-  const data = readJsonFile(CLAUDE_CONFIG_PATH);
+  const data = readJsonFile(claudeConfigPath());
   const env = (typeof data.env === "object" && data.env !== null && !Array.isArray(data.env)
     ? data.env
     : {}) as Record<string, unknown>;
@@ -327,7 +377,7 @@ function readClaudeConfig(): EngineCredentialConfig {
 }
 
 async function writeClaudeConfig(config: EngineCredentialConfig): Promise<void> {
-  const data = readJsonFile(CLAUDE_CONFIG_PATH);
+  const data = readJsonFile(claudeConfigPath());
 
   // 确保 env 是普通对象（数组的 typeof 也是 "object"，需排除）
   if (typeof data.env !== "object" || data.env === null || Array.isArray(data.env)) {
@@ -358,7 +408,7 @@ async function writeClaudeConfig(config: EngineCredentialConfig): Promise<void> 
   delete data.baseUrl;
   delete env.ANTHROPIC_API_KEY;
 
-  atomicWriteJson(CLAUDE_CONFIG_PATH, data);
+  atomicWriteJson(claudeConfigPath(), data);
 
   // Windows: 异步写入用户级系统环境变量（并行执行，不阻塞事件循环）
   if (process.platform === "win32") {

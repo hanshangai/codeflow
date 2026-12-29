@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, inject, ref, watch } from "vue";
 import { message } from "ant-design-vue";
-import { ENGINE_MODEL_PROVIDERS, type EngineType, type ThreadGroupId } from "@codeflowai/shared";
+import { ENGINE_MODEL_PROVIDERS, type EngineType, type ThreadGroupId, type WorkspaceId } from "@codeflowai/shared";
 
 import { getSoftwareUpdateStatus, npmInstall } from "../../../api/software";
 import { isApiResultError, isCancelledRequestError } from "../../../api/request";
@@ -9,8 +9,10 @@ import { useApiContext } from "../../../composables/useApiContext";
 import { isDesktopWorkspace } from "../../../services/desktop";
 import { useConfigStore } from "../../../store/config";
 import { useEngineStore } from "../../../store/engine";
+import { useWorkspacesStore } from "../../../store/workspaces";
 import { ENGINE_LABELS, isEngineCliConfirmedMissing } from "../../../utils/engineAvailability";
 import { isSharedWorkspaceSelectionId } from "../../../utils/workspaceId";
+import { APP_MODALS_KEY } from "../../../services/appModals";
 import { setCliAutoUpdateEnabled } from "../../settings/cliAutoUpdate";
 import { invalidateSoftwareUpdateSnapshot } from "../../settings/components/softwareUpdateCache";
 import { canLoadSoftwareUpdateStatus, resolveSoftwareUpdateWorkspaceId } from "../../settings/softwareUpdateScope";
@@ -35,6 +37,8 @@ type Props = {
   titleLabel?: string;
   titlePlaceholder?: string;
   disabledEngines?: Partial<Record<EngineType, string>>;
+  /** 非阻断提示（如缺少可用 Key/未登录），保留选择并引导去模型配置，完成配置前仍禁用创建。 */
+  engineHints?: Partial<Record<EngineType, string>>;
   surface?: "default" | "h5";
 };
 
@@ -49,20 +53,51 @@ const emit = defineEmits<{
 const ENGINE_CREATE_ORDER: EngineType[] = ["codex", "claude", "antigravity"];
 
 const { ctx } = useApiContext();
+const appModals = inject(APP_MODALS_KEY, null);
 const config = useConfigStore();
 const engines = useEngineStore();
+const workspaces = useWorkspacesStore();
 const engine = ref<EngineType>("codex");
 const title = ref("");
 const selectedGroupValue = ref<string>(UNGROUPED_GROUP_VALUE);
+const engineTouched = ref(false);
 const groupTouched = ref(false);
 const installingEngineCli = ref(false);
 const engineCliInstallError = ref<string | null>(null);
 const selectedEngineDisabledReason = computed(() => getEngineDisabledReason(engine.value));
+const selectedEngineHint = computed(() => props.engineHints?.[engine.value] ?? null);
 const workspaceId = computed(() => String(config.workspaceId ?? "").trim());
 const isSharedWorkspace = computed(() => isSharedWorkspaceSelectionId(workspaceId.value));
 const selectedEngineLabel = computed(() => ENGINE_LABELS[engine.value]);
 const selectedEngineStatus = computed(() => engines.byTypeForWorkspace(workspaceId.value).get(engine.value) ?? null);
 const selectedEngineCliMissing = computed(() => isEngineCliConfirmedMissing(selectedEngineStatus.value));
+/** 仅在提示确为 Key/原生登录未配置时展示模型配置入口，避免误导到中转凭据或状态读取错误。 */
+const KEY_CONFIG_HINT_PATTERN = /未检测到已启用的|原生登录不可用|已维护 Key 但未启用|未启用.*(?:模型配置|模型设置)|(?:模型配置|模型设置).*Key/u;
+/** 原生登录读取/解析失败属于诊断异常，保留原始原因而不是简化为“未登录”。 */
+const KEY_CONFIG_HINT_DIAGNOSTIC_PATTERN = /读取.*失败|不是有效\s*JSON|顶层不是对象|Keychain.*失败|ETIMEDOUT|spawnSync/u;
+const canOpenModelSettings = computed(() => {
+  if (!isSharedWorkspace.value) return true;
+  const workspace = workspaces.byId.get(workspaceId.value as WorkspaceId) ?? null;
+  return workspace?.shared?.isHostOwner === true && workspace?.capabilities?.canMaintainAssets === true;
+});
+const selectedEngineKeyMissing = computed(() => {
+  if (selectedEngineDisabledReason.value) return false;
+  const reason = selectedEngineHint.value ?? "";
+  return Boolean(selectedEngineStatus.value?.installed && !selectedEngineCliMissing.value && reason
+    && KEY_CONFIG_HINT_PATTERN.test(reason) && !KEY_CONFIG_HINT_DIAGNOSTIC_PATTERN.test(reason));
+});
+const selectedEngineWarning = computed(() => selectedEngineDisabledReason.value ?? selectedEngineHint.value ?? null);
+/** 凭据缺失时用简短文案提示，避免在弹窗内重复展示后端诊断原文。 */
+const selectedEngineWarningMessage = computed(() => {
+  if (selectedEngineDisabledReason.value) return selectedEngineDisabledReason.value;
+  const hint = selectedEngineHint.value;
+  if (!hint) return null;
+  if (!selectedEngineKeyMissing.value) return hint;
+  if (/已维护 Key 但未启用/u.test(hint)) return `${selectedEngineLabel.value} Key 已添加但尚未启用`;
+  if (engine.value === "antigravity") return "尚未登录 Google 账号，也未启用 Gemini Key";
+  if (engine.value === "codex") return "尚未登录 ChatGPT 账号，也未启用 OpenAI Key";
+  return "尚未登录 Claude 账号，也未启用 Anthropic Key";
+});
 const softwareUpdateScope = computed(() => {
   const id = workspaceId.value;
   return {
@@ -115,11 +150,13 @@ watch(
   (v) => {
     if (!v) return;
     engine.value = resolveInitialEngine(props.defaultEngine ?? "codex");
+    engineTouched.value = false;
     selectedGroupValue.value = resolveInitialGroupValue(props.defaultGroupId ?? null);
     groupTouched.value = false;
     title.value = "";
     engineCliInstallError.value = null;
   },
+  { immediate: true },
 );
 
 watch(engine, () => {
@@ -127,9 +164,9 @@ watch(engine, () => {
 });
 
 watch(
-  () => [props.defaultEngine, props.disabledEngines] as const,
+  () => [props.defaultEngine, props.disabledEngines, props.engineHints] as const,
   () => {
-    if (!props.open || !selectedEngineDisabledReason.value) return;
+    if (!props.open || engineTouched.value || !selectedEngineWarning.value) return;
     engine.value = resolveInitialEngine(engine.value);
   },
   { deep: true },
@@ -147,9 +184,8 @@ watch(
 /** 校验标题后提交创建参数，保持不同入口可复用同一个弹框。 */
 const onOk = () => {
   if (props.creating || installingEngineCli.value) return;
-  const disabledReason = selectedEngineDisabledReason.value;
-  if (disabledReason) {
-    message.warning(disabledReason);
+  if (selectedEngineWarning.value) {
+    message.warning(selectedEngineWarningMessage.value ?? selectedEngineWarning.value);
     return;
   }
   const trimmed = title.value.trim();
@@ -167,15 +203,32 @@ const onCancel = () => {
   emit("update:open", false);
 };
 
+/** 关闭新建弹窗并打开模型配置，方便用户补充或启用引擎 Key。 */
+function openModelSettings(): void {
+  if (props.creating || !appModals || !canOpenModelSettings.value) return;
+  emit("update:open", false);
+  appModals.openSettings("engine-keys");
+}
+
+/** 用户手动选择引擎后不再被异步凭据刷新自动切走。 */
+function markEngineTouched(): void {
+  engineTouched.value = true;
+}
+
 /** 读取指定引擎禁用原因；空值表示可选。 */
 function getEngineDisabledReason(value: EngineType): string | null {
   return props.disabledEngines?.[value] ?? null;
 }
 
-/** 弹框打开时优先选择可用引擎，避免默认值落在 disabled 项上。 */
+/** 读取指定引擎对初始选择的阻断原因：硬禁用或凭据/登录提示都优先避开。 */
+function getEngineUnavailableReason(value: EngineType): string | null {
+  return getEngineDisabledReason(value) ?? props.engineHints?.[value] ?? null;
+}
+
+/** 弹框打开时优先选择可用引擎，避免默认值落在禁用或缺少凭据的引擎上。 */
 function resolveInitialEngine(preferred: EngineType): EngineType {
-  if (!getEngineDisabledReason(preferred)) return preferred;
-  return ENGINE_CREATE_ORDER.find((item) => !getEngineDisabledReason(item)) ?? preferred;
+  if (!getEngineUnavailableReason(preferred)) return preferred;
+  return ENGINE_CREATE_ORDER.find((item) => !getEngineUnavailableReason(item)) ?? preferred;
 }
 
 /** 弹框打开时按调用方默认分组落位；选项异步加载时仍保留默认值。 */
@@ -273,7 +326,7 @@ async function installSelectedEngineCli(): Promise<void> {
     :keyboard="!creating"
     :mask-closable="false"
     :cancel-button-props="{ disabled: creating }"
-    :ok-button-props="{ disabled: creating || Boolean(selectedEngineDisabledReason) || installingEngineCli }"
+    :ok-button-props="{ disabled: creating || Boolean(selectedEngineWarning) || installingEngineCli }"
     ok-text="确定"
     cancel-text="取消"
     @ok="onOk"
@@ -284,7 +337,7 @@ async function installSelectedEngineCli(): Promise<void> {
       <div class="create-thread-modal__engine-field">
         <div class="create-thread-modal__engine-row">
           <span class="create-thread-modal__engine-label">模型引擎</span>
-          <a-radio-group v-model:value="engine" aria-label="模型引擎" :disabled="installingEngineCli">
+          <a-radio-group v-model:value="engine" aria-label="模型引擎" :disabled="installingEngineCli" @change="markEngineTouched">
             <a-radio value="codex" :disabled="Boolean(getEngineDisabledReason('codex'))">Codex</a-radio>
             <a-radio value="claude" :disabled="Boolean(getEngineDisabledReason('claude'))">Claude</a-radio>
             <a-radio value="antigravity" :disabled="Boolean(getEngineDisabledReason('antigravity'))">Antigravity</a-radio>
@@ -295,8 +348,17 @@ async function installSelectedEngineCli(): Promise<void> {
             <div class="create-thread-modal__engine-providers">支持供应商：{{ engineProviderLabels.join("、") }}</div>
             <div class="create-thread-modal__engine-hint">{{ engineProviderHint }}</div>
           </div>
-          <div v-if="selectedEngineCliMissing" class="create-thread-modal__engine-install">
+        </div>
+        <a-alert
+          v-if="selectedEngineCliMissing"
+          class="create-thread-modal__engine-install-alert"
+          type="warning"
+          show-icon
+        >
+          <template #message>
             <span class="create-thread-modal__engine-install-status">{{ selectedEngineLabel }} CLI 未安装</span>
+          </template>
+          <template #action>
             <a-button
               v-if="canInstallEngineCli"
               size="small"
@@ -309,14 +371,25 @@ async function installSelectedEngineCli(): Promise<void> {
               {{ installingEngineCli ? "安装中" : "安装" }}
             </a-button>
             <span v-else class="create-thread-modal__engine-install-note">{{ engineCliInstallUnavailableText }}</span>
-          </div>
-        </div>
+          </template>
+        </a-alert>
         <a-alert
-          v-if="selectedEngineDisabledReason"
+          v-if="selectedEngineWarningMessage"
+          class="create-thread-modal__engine-warning"
           type="warning"
           show-icon
-          :message="selectedEngineDisabledReason"
-        />
+          :message="selectedEngineWarningMessage"
+        >
+          <template v-if="selectedEngineKeyMissing && canOpenModelSettings && appModals" #action>
+            <a-button
+              size="small"
+              data-analytics-event="create_thread_modal_open_model_settings"
+              @click="openModelSettings"
+            >
+              去模型配置
+            </a-button>
+          </template>
+        </a-alert>
         <a-alert
           v-if="engineCliInstallError"
           type="warning"
@@ -344,7 +417,7 @@ async function installSelectedEngineCli(): Promise<void> {
     </a-form>
     <div v-if="props.surface === 'h5'" class="create-thread-modal__actions">
       <button type="button" :disabled="creating" @click="onCancel" data-analytics-event="create_thread_modal_on_cancel">取消</button>
-      <button type="button" class="primary" :disabled="creating || Boolean(selectedEngineDisabledReason) || installingEngineCli" @click="onOk" data-analytics-event="create_thread_modal_on_ok">
+      <button type="button" class="primary" :disabled="creating || Boolean(selectedEngineWarning) || installingEngineCli" @click="onOk" data-analytics-event="create_thread_modal_on_ok">
         {{ creating ? "创建中" : "创建会话" }}
       </button>
     </div>
@@ -395,14 +468,6 @@ async function installSelectedEngineCli(): Promise<void> {
   color: var(--app-text);
 }
 
-.create-thread-modal__engine-install {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: 0 0 auto;
-  white-space: nowrap;
-}
-
 .create-thread-modal__engine-install-status {
   color: color-mix(in srgb, var(--app-warning) 55%, var(--app-text));
   font-weight: 600;
@@ -411,6 +476,10 @@ async function installSelectedEngineCli(): Promise<void> {
 .create-thread-modal__engine-install-note {
   color: var(--app-muted);
   font-size: 11px;
+}
+
+.create-thread-modal__engine-warning .ant-alert-message {
+  overflow-wrap: anywhere;
 }
 
 @media (max-width: 640px) {

@@ -89,6 +89,11 @@ const ALLOWED_FIELDS = {
   "antigravityAuth.login.start": ["workspaceId"],
   "antigravityAuth.login.cancel": ["workspaceId"],
   "antigravityAuth.logout": ["workspaceId", "stopRunningTurns"],
+  "claudeAuth.status": ["workspaceId"],
+  "claudeAuth.login.start": ["workspaceId"],
+  "claudeAuth.login.submit": ["workspaceId", "code"],
+  "claudeAuth.login.cancel": ["workspaceId"],
+  "claudeAuth.logout": ["workspaceId", "stopRunningTurns"],
   "workspaces.list": [],
   "workspaces.upsert": ["workspaceId", "title", "path"],
   "workspaces.delete": ["workspaceId"],
@@ -483,7 +488,7 @@ export async function executeDesktopApiRequest(ctx: ApiHandlerContext, request: 
   // 原命令处理器返回目录正文；桌面补齐 HTTP 层原本添加的统一成功信封。
   if (request.method === "threads.inputActions.list" && response.status === 200) {
     const catalog = response.body as { engine?: unknown; actions?: unknown; providerCatalog?: unknown; ok?: unknown };
-    if (!catalog || catalog.ok === false || !["codex", "claude"].includes(String(catalog.engine)) || !Array.isArray(catalog.actions)
+    if (!catalog || catalog.ok === false || !["codex", "claude", "antigravity"].includes(String(catalog.engine)) || !Array.isArray(catalog.actions)
       || !catalog.providerCatalog || typeof catalog.providerCatalog !== "object") throw new Error("DESKTOP_INPUT_ACTION_CATALOG_INVALID");
     return { ...response, body: { ...catalog, ok: true } };
   }
@@ -707,12 +712,15 @@ function prepareRequestBody(ctx: ApiHandlerContext, request: DesktopApiRequest, 
     }
     return { ...body, workspaceId };
   }
-  if (request.method.startsWith("antigravityAuth.")) {
+  if (request.method.startsWith("antigravityAuth.") || request.method.startsWith("claudeAuth.")) {
     const workspaceId = assetIdentity(body.workspaceId, "workspaceId") as WorkspaceId;
     if (!isLocalWorkspaceId(ctx, workspaceId)) throw new DesktopRequestError(400, "仅支持本机个人工作区的精确 ID");
     requireHostedWorkspace(ctx, workspaceId);
     if (body.stopRunningTurns != null && typeof body.stopRunningTurns !== "boolean") {
       throw new DesktopRequestError(400, "stopRunningTurns 必须是布尔值");
+    }
+    if (request.method === "claudeAuth.login.submit" && (typeof body.code !== "string" || !body.code.trim())) {
+      throw new DesktopRequestError(400, "code 不能为空");
     }
     return { ...body, workspaceId };
   }

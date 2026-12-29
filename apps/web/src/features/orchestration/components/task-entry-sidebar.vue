@@ -89,7 +89,7 @@ const sharedMemberNameByUserId = computed(() => {
       .filter(([userId, label]) => Boolean(userId && label)),
   );
 });
-const { disabledEngines: baseDraftDisabledEngines, refreshEngineAvailability } = useCreateThreadEngineAvailability(computed(() => props.workspaceId));
+const { disabledEngines: baseDraftDisabledEngines, engineHints: draftEngineHints, refreshEngineAvailability } = useCreateThreadEngineAvailability(computed(() => props.workspaceId));
 const draftDisabledEngines = computed(() => ({ ...baseDraftDisabledEngines.value, antigravity: "编排任务入口暂不支持 Antigravity 引擎" }));
 
 // 不再做本地分页:列表全部 filtered 数据一次性渲染,「加载更多」仅在后端确实还有未拉取数据时显示
@@ -1498,6 +1498,7 @@ onBeforeUnmount(() => {
     :creating="draftCreating"
     default-engine="codex"
     :disabled-engines="draftDisabledEngines"
+    :engine-hints="draftEngineHints"
     modal-title="新建 AI 需求草稿"
     title-label="草稿标题"
     title-placeholder="例如：首页改版一期 / 支付回调排查"

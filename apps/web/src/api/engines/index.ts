@@ -1,10 +1,13 @@
 import type {
   GetAntigravityAuthStatusResponseBody,
+  GetClaudeAuthStatusResponseBody,
   GetCodexSubscriptionStatusResponseBody,
   GetEnginesStatusResponseBody,
   LogoutAntigravityAuthRequestBody,
+  LogoutClaudeAuthRequestBody,
   LogoutCodexSubscriptionRequestBody,
   SelectCodexSubscriptionRequestBody,
+  SubmitClaudeLoginCodeRequestBody,
 } from "@codeflowai/shared";
 
 import { requestJson, type ApiRequestContext } from "../request";
@@ -44,6 +47,48 @@ export function logoutAntigravityAuth(ctx: ApiRequestContext, workspaceId: strin
   return requestJson<GetAntigravityAuthStatusResponseBody>(ctx, {
     method: "POST",
     path: `/api/engines/antigravity-auth/logout?workspaceId=${encodeURIComponent(workspaceId)}`,
+    body,
+  });
+}
+
+/** 获取本机 Claude CLI 的账号登录态与授权码登录流程。 */
+export function getClaudeAuthStatus(ctx: ApiRequestContext, workspaceId: string) {
+  return requestJson<GetClaudeAuthStatusResponseBody>(ctx, {
+    method: "GET",
+    path: `/api/engines/claude-auth/status?workspaceId=${encodeURIComponent(workspaceId)}`,
+  });
+}
+
+/** 启动本机 Claude CLI 账号登录。 */
+export function startClaudeLogin(ctx: ApiRequestContext, workspaceId: string) {
+  return requestJson<GetClaudeAuthStatusResponseBody>(ctx, {
+    method: "POST",
+    path: `/api/engines/claude-auth/login/start?workspaceId=${encodeURIComponent(workspaceId)}`,
+  });
+}
+
+/** 提交浏览器登录后显示的 Claude 授权码。 */
+export function submitClaudeLoginCode(ctx: ApiRequestContext, workspaceId: string, body: SubmitClaudeLoginCodeRequestBody) {
+  return requestJson<GetClaudeAuthStatusResponseBody>(ctx, {
+    method: "POST",
+    path: `/api/engines/claude-auth/login/submit?workspaceId=${encodeURIComponent(workspaceId)}`,
+    body,
+  });
+}
+
+/** 取消正在进行的 Claude 账号登录。 */
+export function cancelClaudeLogin(ctx: ApiRequestContext, workspaceId: string) {
+  return requestJson<GetClaudeAuthStatusResponseBody>(ctx, {
+    method: "POST",
+    path: `/api/engines/claude-auth/login/cancel?workspaceId=${encodeURIComponent(workspaceId)}`,
+  });
+}
+
+/** 退出本机 Claude CLI 的账号登录；运行中回合按确认参数停止。 */
+export function logoutClaudeAuth(ctx: ApiRequestContext, workspaceId: string, body: LogoutClaudeAuthRequestBody = {}) {
+  return requestJson<GetClaudeAuthStatusResponseBody>(ctx, {
+    method: "POST",
+    path: `/api/engines/claude-auth/logout?workspaceId=${encodeURIComponent(workspaceId)}`,
     body,
   });
 }

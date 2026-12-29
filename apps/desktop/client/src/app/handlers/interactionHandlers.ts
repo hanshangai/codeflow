@@ -150,7 +150,9 @@ export async function handleApprovalsRespond(ctx: ApiHandlerContext, req: ApiReq
 
 /** 维持原审批失效识别口径，仅输入已安全读取的消息。 */
 function isExpiredApprovalError(message: string): boolean {
-  return message.includes("Claude stdin 不可写") || message.includes("approval request 不存在或已处理");
+  return message.includes("Claude stdin 不可写")
+    || message.includes("approval request 不存在或已处理")
+    || message.includes("审批请求不存在或已失效");
 }
 
 /** 过期审批先等待原终态协调，失败交原请求而非遗失在 detached Promise。 */

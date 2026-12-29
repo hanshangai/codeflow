@@ -1185,8 +1185,9 @@
 }
 
 .thread-list__engine-icon--antigravity {
-  background: linear-gradient(135deg, #4f8cff, #7c5cff);
-  color: #ffffff;
+  padding: 3px;
+  background: #ffffff;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--app-border) 80%, transparent);
 }
 
 .thread-list__item-title {
@@ -1498,7 +1499,9 @@
 }
 
 .thread-list--v2 .thread-list__engine-icon--antigravity {
-  background: linear-gradient(135deg, #4f8cff, #7c5cff);
+  padding: 2px;
+  background: #ffffff;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--app-border) 80%, transparent);
 }
 
 @media (hover: hover) {

@@ -6,7 +6,7 @@ test("new conversation defaults to Codex and keeps Codex first", () => {
   const modalSource = fs.readFileSync("apps/web/src/features/threads/components/create-thread-modal.vue", "utf8");
   const listSource = fs.readFileSync("apps/web/src/features/threads/components/thread-list.vue", "utf8");
 
-  assert.match(modalSource, /const ENGINE_CREATE_ORDER: EngineType\[\] = \["codex", "claude"\]/u);
+  assert.match(modalSource, /const ENGINE_CREATE_ORDER: EngineType\[\] = \["codex", "claude", "antigravity"\]/u);
   assert.match(modalSource, /const engine = ref<EngineType>\("codex"\)/u);
   assert.match(modalSource, /resolveInitialEngine\(props\.defaultEngine \?\? "codex"\)/u);
   assert.ok(

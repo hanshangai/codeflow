@@ -1,4 +1,4 @@
-import type { ConversationEventInput, EngineModelProviderId, EngineType, ManagedServiceSnapshot, SessionId, ThreadId, ThreadSessionCapabilities, TurnId, WorkspaceId } from "@codeflowai/shared";
+import { CODEX_KEY_SWITCH_CONFLICT_REASONS, type ConversationEventInput, type EngineModelProviderId, type EngineType, type ManagedServiceSnapshot, type SessionId, type ThreadId, type ThreadSessionCapabilities, type TurnId, type WorkspaceId } from "@codeflowai/shared";
 
 import type { CodexRuntimeConfig, EngineCredentialConfig } from "../enginesConfig.js";
 import type { ThreadRuntime, ThreadStore } from "../threads/threadStore.js";
@@ -585,7 +585,7 @@ export class ThreadSessionManager {
       if (this.credentialLeasesByThread.has(threadId) || record.session.hasActiveTurn()) {
         throw Object.assign(new Error(`${engine} 回合尚未结束：threadId=${threadId}`), {
           code: "CONFLICT",
-          details: { reason: "builtin_session_turn_in_progress", threadId, engine },
+          details: { reason: CODEX_KEY_SWITCH_CONFLICT_REASONS.runningTurnsStopFailed, threadId, engine },
         });
       }
     }

@@ -140,6 +140,35 @@ readline.createInterface({ input: process.stdin }).on("line", () => {
   assert.notEqual(exit, null);
 });
 
+test("ACP client rejects malformed response envelopes and settles dispose", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "antigravity-acp-invalid-response-"));
+  const script = path.join(root, "invalid-response.cjs");
+  fs.writeFileSync(script, `
+const readline = require("node:readline");
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  const msg = JSON.parse(line);
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id }) + "\\n");
+  setInterval(() => {}, 1000);
+});
+`, "utf8");
+  const client = new AntigravityAcpClient({
+    cli: { command: process.execPath, argsPrefix: [script], label: "invalid-response" },
+    cwd: root,
+    env: process.env,
+    defaultTimeoutMs: 5_000,
+  });
+  t.after(async () => { await client.dispose(); fs.rmSync(root, { recursive: true, force: true }); });
+  await assert.rejects(
+    () => client.request("probe", {}),
+    (error: unknown) => error instanceof AcpClientClosedError && error.code === "ACP_PROTOCOL_INVALID",
+  );
+  const exit = await Promise.race([
+    client.dispose(),
+    new Promise<null>((resolve) => setTimeout(() => resolve(null), 2_000)),
+  ]);
+  assert.notEqual(exit, null);
+});
+
 test("ACP client ignores agent replies after the process exits without unhandled rejections", async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "antigravity-acp-exit-reply-"));
   const script = path.join(root, "exit-after-request.cjs");

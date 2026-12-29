@@ -5,6 +5,7 @@ import { Modal, message } from "ant-design-vue";
 import { BugOutlined, ClearOutlined, DeleteOutlined, EditOutlined, EyeInvisibleOutlined, EyeOutlined, InboxOutlined, Loading3QuartersOutlined, PlusOutlined, PushpinOutlined, ReloadOutlined, SearchOutlined, SettingOutlined, SortAscendingOutlined, SwapOutlined } from "@ant-design/icons-vue";
 import { matchesThreadListScope, normalizeThreadListSort } from "@codeflowai/shared";
 import type { EngineType, IntakeId, OrchestrationId, ThreadGroupId, ThreadId, ThreadListScope, ThreadListSort, ThreadSubtype, ThreadSummary, WorkspaceId } from "@codeflowai/shared";
+import IconAntigravity from "@/shared/icons/IconAntigravity.vue";
 import IconClaude from "@/shared/icons/IconClaude.vue";
 import IconCodex from "@/shared/icons/IconCodex.vue";
 
@@ -50,7 +51,7 @@ const route = useRoute();
 const router = useRouter();
 const { ctx } = useApiContext();
 const isMobileViewport = typeof window !== "undefined" && window.innerWidth <= 767;
-const { disabledEngines: createDisabledEngines, refreshEngineAvailability } = useCreateThreadEngineAvailability(computed(() => config.workspaceId));
+const { disabledEngines: createDisabledEngines, engineHints: createEngineHints, refreshEngineAvailability } = useCreateThreadEngineAvailability(computed(() => config.workspaceId));
 
 const createOpen = ref(false);
 const creating = ref(false);
@@ -1385,7 +1386,7 @@ function getThreadSubtypeLabel(subtype: ThreadSubtype | null): string {
                   <span class="thread-list__engine-icon" :class="`thread-list__engine-icon--${item.engine ?? 'codex'}`">
                     <IconClaude v-if="(item.engine ?? 'codex') === 'claude'" :size="16" />
                     <IconCodex v-else-if="(item.engine ?? 'codex') === 'codex'" :size="14" />
-                    <span v-else>AG</span>
+                    <IconAntigravity v-else :size="18" />
                   </span>
                   <div class="thread-list__item-body">
                     <div class="thread-list__item-top">
@@ -1496,7 +1497,7 @@ function getThreadSubtypeLabel(subtype: ThreadSubtype | null): string {
               <span class="thread-list__engine-icon" :class="`thread-list__engine-icon--${item.engine ?? 'codex'}`">
                 <IconClaude v-if="(item.engine ?? 'codex') === 'claude'" :size="16" />
                 <IconCodex v-else-if="(item.engine ?? 'codex') === 'codex'" :size="14" />
-                <span v-else>AG</span>
+                <IconAntigravity v-else :size="18" />
               </span>
               <div class="thread-list__item-body">
                 <div class="thread-list__item-top">
@@ -1539,7 +1540,7 @@ function getThreadSubtypeLabel(subtype: ThreadSubtype | null): string {
           <span class="thread-list__engine-icon" :class="`thread-list__engine-icon--${item.engine ?? 'codex'}`">
             <IconClaude v-if="(item.engine ?? 'codex') === 'claude'" :size="16" />
             <IconCodex v-else-if="(item.engine ?? 'codex') === 'codex'" :size="14" />
-            <span v-else>AG</span>
+            <IconAntigravity v-else :size="18" />
           </span>
           <div class="thread-list__item-body">
             <div class="thread-list__item-top">
@@ -1643,6 +1644,7 @@ function getThreadSubtypeLabel(subtype: ThreadSubtype | null): string {
       :group-options="createThreadGroupOptions"
       show-group-select
       :disabled-engines="createDisabledEngines"
+      :engine-hints="createEngineHints"
       @confirm="onCreateConfirm"
     />
     <RenameThreadModal

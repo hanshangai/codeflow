@@ -27,6 +27,7 @@ import UserInputRequestItem from "./items/user-input-request-item.vue";
 import SubagentItem from "./items/subagent-item.vue";
 import RequirementAnalysisItem from "./items/requirement-analysis-item.vue";
 import VirtualGroup from "./virtual-group.vue";
+import IconAntigravity from "@/shared/icons/IconAntigravity.vue";
 import IconClaude from "@/shared/icons/IconClaude.vue";
 import IconCodex from "@/shared/icons/IconCodex.vue";
 import { roleAvatarColor, roleAvatarInitial } from "@/shared/roleAvatar";
@@ -240,9 +241,9 @@ function getAssistantRenderNodes(groupKey: string): AssistantRenderNode[] {
       <!-- Assistant 分组：共享 avatar -->
       <div v-else class="msg-row msg-row--assistant">
         <div class="msg-avatar msg-avatar--assistant" :class="`msg-avatar--${engine ?? 'codex'}`">
-          <IconClaude v-if="engine === 'claude'" :size="18" />
-          <IconCodex v-else-if="engine === 'codex'" :size="16" />
-          <span v-else>AG</span>
+          <IconClaude v-if="(engine ?? 'codex') === 'claude'" :size="18" />
+          <IconCodex v-else-if="(engine ?? 'codex') === 'codex'" :size="16" />
+          <IconAntigravity v-else :size="20" />
         </div>
         <div class="msg-row__content">
           <template v-for="node in getAssistantRenderNodes(group.key)" :key="node.key">

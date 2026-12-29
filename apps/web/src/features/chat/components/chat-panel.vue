@@ -40,6 +40,7 @@ import { prepareConversationItemsForDisplay } from "../../messages/prepareConver
 import { dismissedSystemMessageIds, dismissSystemMessage } from "../../messages/dismissedSystemMessages";
 import { canLoadMoreHistoryOnUnscrollableWheel, canLoadMoreHistoryOnUserScroll, shouldAutofillInitialHistory } from "../historyLoadPolicy";
 import PendingInteractionStack from "./pending-interaction-stack.vue";
+import IconAntigravity from "../../../shared/icons/IconAntigravity.vue";
 import IconClaude from "../../../shared/icons/IconClaude.vue";
 import IconCodex from "../../../shared/icons/IconCodex.vue";
 import { isSharedWorkspaceSelectionId } from "../../../utils/workspaceId";
@@ -1906,7 +1907,7 @@ defineExpose({ locateMessage, prepareThreadSwitch });
                 <div class="msg-avatar msg-avatar--assistant" :class="`msg-avatar--${thread?.engine ?? 'codex'}`">
                   <IconClaude v-if="(thread?.engine ?? 'codex') === 'claude'" :size="18" />
                   <IconCodex v-else-if="(thread?.engine ?? 'codex') === 'codex'" :size="16" />
-                  <span v-else>AG</span>
+                  <IconAntigravity v-else :size="20" />
                 </div>
                 <div class="msg-row__content">
                   <div class="chat-panel__assistant-helper-row">

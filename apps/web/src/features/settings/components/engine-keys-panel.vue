@@ -8,6 +8,7 @@ import {
   ENGINE_PROVIDER_BASE_URLS,
   getDefaultEngineProviderId,
   type AntigravityAuthStatus,
+  type ClaudeAuthStatus,
   type CodexSubscriptionStatus,
   type EngineKeyEntry,
   type EngineModelProviderId,
@@ -16,21 +17,27 @@ import {
 } from "@codeflowai/shared";
 
 import { useApiContext } from "../../../composables/useApiContext";
-import { createCancelledRequestError, isCancelledRequestError, type ApiRequestContext } from "../../../api/request";
+import { createCancelledRequestError, isApiResultError, isCancelledRequestError, type ApiRequestContext } from "../../../api/request";
 import {
   cancelAntigravityLogin,
+  cancelClaudeLogin,
   cancelCodexSubscriptionLogin,
   getAntigravityAuthStatus,
+  getClaudeAuthStatus,
   getCodexSubscriptionStatus,
   logoutAntigravityAuth,
+  logoutClaudeAuth,
   logoutCodexSubscription,
   selectCodexSubscription,
   startAntigravityLogin,
+  startClaudeLogin,
   startCodexSubscriptionLogin,
+  submitClaudeLoginCode,
 } from "../../../api/engines";
 import { isDesktopWorkspace } from "../../../services/desktop";
 import { useConfigStore } from "../../../store/config";
 import { isUsableActiveEngineKey, useEngineKeysStore } from "../../../store/engineKeys";
+import { useEngineStore } from "../../../store/engine";
 import { usePresenceStore } from "../../../store/presence";
 import { useWorkspacesStore } from "../../../store/workspaces";
 import {
@@ -78,6 +85,7 @@ const props = withDefaults(defineProps<{
 const { ctx } = useApiContext();
 const config = useConfigStore();
 const engineKeys = useEngineKeysStore();
+const engineStore = useEngineStore();
 const presence = usePresenceStore();
 const workspaces = useWorkspacesStore();
 const builtInRelay = useBuiltInRelayKey();
@@ -109,6 +117,13 @@ const antigravityAuthError = ref<string | null>(null);
 const antigravityAuthBusy = ref<"login" | "cancel" | "logout" | null>(null);
 let antigravityAuthPollTimer: ReturnType<typeof setTimeout> | null = null;
 let antigravityAuthRequestSeq = 0;
+const claudeAuth = ref<ClaudeAuthStatus | null>(null);
+const claudeAuthLoading = ref(false);
+const claudeAuthError = ref<string | null>(null);
+const claudeAuthBusy = ref<"login" | "submit" | "cancel" | "logout" | null>(null);
+const claudeLoginCode = ref("");
+let claudeAuthPollTimer: ReturnType<typeof setTimeout> | null = null;
+let claudeAuthRequestSeq = 0;
 const cachedRelayAvailability = builtInRelay.getCachedBuiltInRelayAvailability();
 const relayAvailabilityLoading = ref<boolean>(false);
 const relayAvailabilityLoaded = ref<boolean>(Boolean(cachedRelayAvailability));
@@ -182,11 +197,18 @@ const testingKeyId = ref<string | null>(null);
 const testResult = ref<{ ok: boolean; message: string } | null>(null);
 const operating = computed(() => submitting.value || testingKey.value || !!testingKeyId.value || !!switchingId.value || !!deactivatingId.value || !!deletingId.value || !!relaySyncingProvider.value
   || codexSubscriptionBusy.value !== null
-  || codexSubscription.value?.login?.status === "starting"
-  || codexSubscription.value?.login?.status === "pending"
+  || (showCodexSubscriptionCard.value
+    && (codexSubscription.value?.login?.status === "starting"
+      || codexSubscription.value?.login?.status === "pending"))
   || antigravityAuthBusy.value !== null
-  || antigravityAuth.value?.login?.status === "starting"
-  || antigravityAuth.value?.login?.status === "pending");
+  || (showAntigravityAuthCard.value
+    && (antigravityAuth.value?.login?.status === "starting"
+      || antigravityAuth.value?.login?.status === "pending"))
+  || claudeAuthBusy.value !== null
+  || (showClaudeAuthCard.value
+    && (claudeAuth.value?.login?.status === "starting"
+      || claudeAuth.value?.login?.status === "pending"
+      || claudeAuth.value?.login?.status === "verifying")));
 const actionsDisabled = computed(() => operating.value || !canUseEngineKeyRoute.value);
 const canUseBuiltInRelay = computed(() => relayAvailability.value.available);
 const builtInRelayDisabled = computed(() => actionsDisabled.value || relayAvailabilityLoading.value || !config.isAccountSession
@@ -286,6 +308,8 @@ function providerKeyCount(p: ProviderDescriptor): number {
 /** sidebar 项是否存在可用的默认 Key 或选中的本机 ChatGPT 订阅。 */
 function providerHasActive(p: ProviderDescriptor): boolean {
   if (p.engine === "codex" && p.providerId === "openai" && codexSubscriptionSelected.value) return true;
+  if (p.engine === "claude" && p.providerId === "anthropic" && claudeSignedIn.value) return true;
+  if (p.engine === "antigravity" && p.providerId === "gemini" && antigravitySignedIn.value) return true;
   return scopedKeys.value.some((k) => k.engine === p.engine && k.providerId === p.providerId && isUsableActiveEngineKey(k));
 }
 
@@ -504,18 +528,22 @@ function readRunningCodexTurnConflict(failure: unknown): { message: string; runn
   if (details.reason !== CODEX_KEY_SWITCH_CONFLICT_REASONS.runningTurnsConfirmRequired) return null;
   const runningCount = Number(details.runningCount);
   return {
-    message: String(record.message ?? "").trim() || "当前有 Codex 回合运行中",
+    message: String(record.message ?? "").trim() || "当前有回合运行中",
     runningCount: Number.isSafeInteger(runningCount) && runningCount > 0 ? runningCount : 0,
   };
 }
 
 /** 等待用户确认正式停止普通回合；取消时不发起第二次切换请求。 */
-function confirmRunningCodexTurnStop(conflict: { message: string; runningCount: number }): Promise<boolean> {
+function confirmRunningCodexTurnStop(
+  conflict: { message: string; runningCount: number },
+  options: { title?: string; actionLabel?: string } = {},
+): Promise<boolean> {
+  const actionLabel = options.actionLabel ?? "切换";
   return new Promise((resolve) => {
     Modal.confirm({
-      title: "停止运行中的回合并切换凭据？",
+      title: options.title ?? "停止运行中的回合并切换凭据？",
       content: `${conflict.message}\n停止后普通回合会以手动中断结束，编排节点会进入待反馈。`,
-      okText: conflict.runningCount > 0 ? `停止 ${conflict.runningCount} 个回合并切换` : "停止并切换",
+      okText: conflict.runningCount > 0 ? `停止 ${conflict.runningCount} 个回合并${actionLabel}` : `停止并${actionLabel}`,
       cancelText: "取消",
       okType: "danger",
       onOk: () => resolve(true),
@@ -524,12 +552,16 @@ function confirmRunningCodexTurnStop(conflict: { message: string; runningCount: 
   });
 }
 
-/* Codex 本机 ChatGPT 官方订阅（Codex CLI OAuth）：仅本机工作区显示，共享工作区不开放。 */
+/* Codex 本机 ChatGPT 官方订阅（Codex CLI OAuth）：仅本机工作区可用，不因切换供应商丢弃订阅状态。 */
+const canLoadCodexSubscription = computed(() => Boolean(
+  effectiveWorkspaceId.value
+  && !isSharedWorkspace.value
+  && isDesktopWorkspace(config, effectiveWorkspaceId.value),
+));
 const showCodexSubscriptionCard = computed(() =>
   selectedProvider.value?.engine === "codex"
   && selectedProvider.value.providerId === "openai"
-  && !isSharedWorkspace.value
-  && isDesktopWorkspace(config, effectiveWorkspaceId.value),
+  && canLoadCodexSubscription.value,
 );
 const codexSubscriptionLoggedIn = computed(() =>
   codexSubscription.value?.authAvailable === true && codexSubscription.value.authSource === "local_oauth",
@@ -595,15 +627,18 @@ function scheduleCodexSubscriptionPoll(): void {
   const workspaceId = effectiveWorkspaceId.value;
   codexSubscriptionPollTimer = setTimeout(() => {
     codexSubscriptionPollTimer = null;
-    if (!props.active || !showCodexSubscriptionCard.value || effectiveWorkspaceId.value !== workspaceId) return;
+    if (!props.active || !canLoadCodexSubscription.value || effectiveWorkspaceId.value !== workspaceId) return;
     void refreshCodexSubscription({ silent: true });
   }, 1500);
 }
 
 /** 读取本机订阅状态；仅当前作用域与账号代次有效结果可提交。 */
 async function refreshCodexSubscription(options: { silent?: boolean } = {}): Promise<void> {
-  if (!showCodexSubscriptionCard.value) {
+  if (!canLoadCodexSubscription.value) {
     clearCodexSubscriptionPoll();
+    codexSubscriptionRequestSeq += 1;
+    codexSubscription.value = null;
+    codexSubscriptionLoading.value = false;
     codexSubscriptionError.value = null;
     return;
   }
@@ -798,15 +833,8 @@ async function doCodexSubscriptionLogout(): Promise<void> {
 }
 
 watch(showCodexSubscriptionCard, (show) => {
-  if (!show) {
-    clearCodexSubscriptionPoll();
-    if (props.active) invalidateCodexSubscriptionRequests();
-    codexSubscription.value = null;
-    codexSubscriptionLoading.value = false;
-    codexSubscriptionError.value = null;
-    return;
-  }
-  if (props.active) void refreshCodexSubscription();
+  // 切换供应商时保留订阅状态供 sidebar 活跃标记使用，并让进行中的登录轮询继续更新。
+  if (show && props.active) void refreshCodexSubscription();
 });
 
 /** 工作区/视图失效时递增请求序号，丢弃迟到订阅状态响应并结束旧加载态。 */
@@ -816,11 +844,15 @@ function invalidateCodexSubscriptionRequests(): void {
 }
 
 /* Antigravity 本机 Google 登录：仅个人本机工作区显示，共享工作区不开放。 */
+const canLoadAntigravityAuth = computed(() => Boolean(
+  effectiveWorkspaceId.value
+  && !isSharedWorkspace.value
+  && isDesktopWorkspace(config, effectiveWorkspaceId.value),
+));
 const showAntigravityAuthCard = computed(() =>
   selectedProvider.value?.engine === "antigravity"
   && selectedProvider.value.providerId === "gemini"
-  && !isSharedWorkspace.value
-  && isDesktopWorkspace(config, effectiveWorkspaceId.value),
+  && canLoadAntigravityAuth.value,
 );
 const antigravitySignedIn = computed(() => antigravityAuth.value?.signedIn === true);
 const antigravityLoginFlow = computed(() => antigravityAuth.value?.login ?? null);
@@ -860,14 +892,32 @@ function scheduleAntigravityAuthPoll(): void {
   const workspaceId = effectiveWorkspaceId.value;
   antigravityAuthPollTimer = setTimeout(() => {
     antigravityAuthPollTimer = null;
-    if (!props.active || !showAntigravityAuthCard.value || effectiveWorkspaceId.value !== workspaceId) return;
+    if (!props.active || !canLoadAntigravityAuth.value || effectiveWorkspaceId.value !== workspaceId) return;
     void refreshAntigravityAuth({ silent: true });
   }, 1500);
 }
 
+/** Google 登录态变化后同步刷新引擎状态，确保现有会话输入区立即解除/恢复禁用。 */
+function refreshEngineStatusAfterAntigravityAuth(workspaceId: string, requestContext: ApiRequestContext, shouldApply: () => boolean): void {
+  void engineStore.refresh(requestContext, workspaceId, { shouldApply }).catch((error) => {
+    if (isCancelledRequestError(error) || !shouldApply()) return;
+    const details = isApiResultError(error) ? error.details as { requestId?: unknown } | undefined : undefined;
+    console.error("[engine-keys.antigravity-auth.engine-refresh.failed]", {
+      code: "ENGINE_STATUS_REFRESH_FAILED",
+      requestId: typeof details?.requestId === "string" ? details.requestId : null,
+      workspaceId,
+      rootCause: error instanceof Error ? error.message : String(error),
+    });
+    message.warning("Antigravity 登录状态已更新，但引擎状态刷新失败，请稍后重试");
+  });
+}
+
 async function refreshAntigravityAuth(options: { silent?: boolean } = {}): Promise<void> {
-  if (!showAntigravityAuthCard.value) {
+  if (!canLoadAntigravityAuth.value) {
     clearAntigravityAuthPoll();
+    antigravityAuthRequestSeq += 1;
+    antigravityAuth.value = null;
+    antigravityAuthLoading.value = false;
     antigravityAuthError.value = null;
     return;
   }
@@ -878,11 +928,17 @@ async function refreshAntigravityAuth(options: { silent?: boolean } = {}): Promi
   const requestContext = captureKeyRequestContext(shouldApply);
   if (!options.silent || !antigravityAuth.value) antigravityAuthLoading.value = Boolean(props.active);
   try {
+    const wasSignedIn = antigravityAuth.value?.signedIn === true;
+    const previousLoginStatus = antigravityAuth.value?.login?.status;
     const res = await getAntigravityAuthStatus(requestContext, workspaceId);
     if (requestSeq !== antigravityAuthRequestSeq || !shouldApply()) return;
     if (!res.ok) throw new Error((res as { message?: string }).message ?? "读取 Antigravity 登录状态失败");
     antigravityAuth.value = res.auth;
     antigravityAuthError.value = null;
+    if ((res.auth.signedIn && !wasSignedIn)
+      || (res.auth.login?.status === "success" && previousLoginStatus !== "success")) {
+      refreshEngineStatusAfterAntigravityAuth(workspaceId, requestContext, shouldApply);
+    }
     scheduleAntigravityAuthPoll();
   } catch (error) {
     if (requestSeq !== antigravityAuthRequestSeq || !shouldApply() || isCancelledRequestError(error)) return;
@@ -911,7 +967,12 @@ async function doAntigravityLoginStart(): Promise<void> {
     if (!res.ok) throw new Error((res as { message?: string }).message ?? "启动 Antigravity 登录失败");
     antigravityAuth.value = res.auth;
     scheduleAntigravityAuthPoll();
-    message.info("请在弹出的浏览器中完成 Google 登录");
+    const flow = res.auth.login;
+    if (flow && (flow.status === "starting" || flow.status === "pending")) {
+      message.info("请在弹出的浏览器中完成 Google 登录");
+    } else if (flow?.status === "failed") {
+      message.error(flow.message || "启动 Antigravity 登录失败");
+    }
   } catch (error) {
     const failure = shouldApply() ? error : createCancelledRequestError("scope-change");
     if (isCancelledRequestError(failure)) return;
@@ -985,6 +1046,7 @@ async function doAntigravityLogout(): Promise<void> {
     antigravityAuthError.value = null;
     message.success("已退出 Google 登录");
     await refresh(workspaceId);
+    if (shouldApply()) refreshEngineStatusAfterAntigravityAuth(workspaceId, requestContext, shouldApply);
   } catch (error) {
     const failure = shouldApply() ? error : createCancelledRequestError("scope-change");
     if (isCancelledRequestError(failure)) return;
@@ -998,15 +1060,287 @@ async function doAntigravityLogout(): Promise<void> {
 }
 
 watch(showAntigravityAuthCard, (show) => {
-  if (!show) {
-    clearAntigravityAuthPoll();
-    antigravityAuthRequestSeq += 1;
-    antigravityAuth.value = null;
-    antigravityAuthLoading.value = false;
-    antigravityAuthError.value = null;
+  // 不在切换供应商时清空登录态：sidebar 的 Gemini 活跃标记依赖该状态，进行中的登录轮询也继续更新。
+  if (!show) return;
+  if (props.active) void refreshAntigravityAuth();
+});
+
+/* Claude 本机账号登录：仅个人本机工作区可用，不因切换供应商中断登录状态读取。 */
+const canLoadClaudeAuth = computed(() => Boolean(
+  effectiveWorkspaceId.value
+  && !isSharedWorkspace.value
+  && isDesktopWorkspace(config, effectiveWorkspaceId.value),
+));
+const showClaudeAuthCard = computed(() =>
+  selectedProvider.value?.engine === "claude"
+  && selectedProvider.value.providerId === "anthropic"
+  && canLoadClaudeAuth.value,
+);
+const claudeSignedIn = computed(() => claudeAuth.value?.signedIn === true);
+const claudeLoginFlow = computed(() => claudeAuth.value?.login ?? null);
+const claudeLoginPending = computed(() => {
+  const status = claudeLoginFlow.value?.status;
+  return status === "starting" || status === "pending" || status === "verifying";
+});
+const claudeLoginCodeStage = computed(() =>
+  claudeLoginFlow.value?.status === "pending");
+const claudeAuthActionDisabled = computed(() => !canUseEngineKeyRoute.value || claudeAuthBusy.value !== null);
+const claudeLoginSubmitDisabled = computed(() =>
+  claudeAuthActionDisabled.value || !claudeLoginCode.value.trim());
+const claudeAuthStatusText = computed(() => {
+  if (claudeAuthError.value) return claudeAuthError.value;
+  const status = claudeAuth.value;
+  if (!status) return claudeAuthLoading.value ? "正在读取本机 Claude CLI 状态..." : "";
+  const flow = status.login;
+  if (flow?.status === "starting") return flow.message || "正在启动 Claude 登录...";
+  if (flow?.status === "pending") return flow.message || "请在浏览器中登录 Claude 账号，然后粘贴授权码。";
+  if (flow?.status === "verifying") return flow.message || "正在验证授权码...";
+  if (claudeSignedIn.value) return "已登录本机 Claude 账号，可作为 Anthropic 凭据使用；不经过 CodeFlow 中转计费。";
+  if (flow?.status === "failed") return flow.message || "登录失败，请重试";
+  if (flow?.status === "cancelled") return flow.message || "已取消登录";
+  if (!status.installed) return "未检测到本机 Claude CLI，请先安装 Claude CLI 后再登录。";
+  if (status.authSource === "local_api_key") return "检测到本机 Claude API Key；登录 Claude 账号后可改用 OAuth。";
+  if (status.authIssue) return `本机 Claude CLI 登录态不可用：${status.authIssue}`;
+  return "登录本机 Claude 账号后，可直接使用 Claude CLI 的账号额度。";
+});
+
+function clearClaudeAuthPoll(): void {
+  if (claudeAuthPollTimer) {
+    clearTimeout(claudeAuthPollTimer);
+    claudeAuthPollTimer = null;
+  }
+}
+
+function scheduleClaudeAuthPoll(): void {
+  clearClaudeAuthPoll();
+  const flow = claudeLoginFlow.value;
+  if (!flow || (flow.status !== "starting" && flow.status !== "pending" && flow.status !== "verifying")) return;
+  const workspaceId = effectiveWorkspaceId.value;
+  claudeAuthPollTimer = setTimeout(() => {
+    claudeAuthPollTimer = null;
+    if (!props.active || !canLoadClaudeAuth.value || effectiveWorkspaceId.value !== workspaceId) return;
+    void refreshClaudeAuth({ silent: true });
+  }, 1500);
+}
+
+/** Claude 登录态变化后同步刷新引擎状态，确保现有会话输入区立即解除/恢复禁用。 */
+function refreshEngineStatusAfterClaudeAuth(workspaceId: string, requestContext: ApiRequestContext, shouldApply: () => boolean): void {
+  void engineStore.refresh(requestContext, workspaceId, { shouldApply }).catch((error) => {
+    if (isCancelledRequestError(error) || !shouldApply()) return;
+    const details = isApiResultError(error) ? error.details as { requestId?: unknown } | undefined : undefined;
+    console.error("[engine-keys.claude-auth.engine-refresh.failed]", {
+      code: "ENGINE_STATUS_REFRESH_FAILED",
+      requestId: typeof details?.requestId === "string" ? details.requestId : null,
+      workspaceId,
+      rootCause: error instanceof Error ? error.message : String(error),
+    });
+    message.warning("Claude 登录状态已更新，但引擎状态刷新失败，请稍后重试");
+  });
+}
+
+async function refreshClaudeAuth(options: { silent?: boolean } = {}): Promise<void> {
+  if (!canLoadClaudeAuth.value) {
+    clearClaudeAuthPoll();
+    claudeAuthRequestSeq += 1;
+    claudeAuth.value = null;
+    claudeAuthLoading.value = false;
+    claudeAuthError.value = null;
     return;
   }
-  if (props.active) void refreshAntigravityAuth();
+  const workspaceId = effectiveWorkspaceId.value;
+  if (!workspaceId) return;
+  const requestSeq = ++claudeAuthRequestSeq;
+  const shouldApply = captureRelayScope();
+  const requestContext = captureKeyRequestContext(shouldApply);
+  if (!options.silent || !claudeAuth.value) claudeAuthLoading.value = Boolean(props.active);
+  try {
+    const wasSignedIn = claudeAuth.value?.signedIn === true;
+    const previousLoginStatus = claudeAuth.value?.login?.status;
+    const res = await getClaudeAuthStatus(requestContext, workspaceId);
+    if (requestSeq !== claudeAuthRequestSeq || !shouldApply()) return;
+    if (!res.ok) throw new Error((res as { message?: string }).message ?? "读取 Claude 登录状态失败");
+    claudeAuth.value = res.auth;
+    claudeAuthError.value = null;
+    if ((res.auth.signedIn && !wasSignedIn)
+      || (res.auth.login?.status === "success" && previousLoginStatus !== "success")) {
+      refreshEngineStatusAfterClaudeAuth(workspaceId, requestContext, shouldApply);
+    }
+    scheduleClaudeAuthPoll();
+  } catch (error) {
+    if (requestSeq !== claudeAuthRequestSeq || !shouldApply() || isCancelledRequestError(error)) return;
+    const text = error instanceof Error ? error.message : String(error);
+    claudeAuthError.value = text;
+    if (!options.silent) message.error(text);
+    scheduleClaudeAuthPoll();
+  } finally {
+    if (requestSeq === claudeAuthRequestSeq) claudeAuthLoading.value = false;
+  }
+}
+
+async function doClaudeLoginStart(): Promise<void> {
+  if (!canUseEngineKeyRoute.value || claudeAuthBusy.value) return;
+  const workspaceId = effectiveWorkspaceId.value;
+  if (!workspaceId) return;
+  const shouldApply = captureRelayScope();
+  const requestContext = captureKeyRequestContext(shouldApply);
+  clearClaudeAuthPoll();
+  claudeAuthRequestSeq += 1;
+  claudeAuthBusy.value = "login";
+  claudeAuthError.value = null;
+  claudeLoginCode.value = "";
+  try {
+    const res = await startClaudeLogin(requestContext, workspaceId);
+    if (!shouldApply()) throw createCancelledRequestError("scope-change");
+    if (!res.ok) throw new Error((res as { message?: string }).message ?? "启动 Claude 登录失败");
+    claudeAuth.value = res.auth;
+    scheduleClaudeAuthPoll();
+    const flow = res.auth.login;
+    if (flow && (flow.status === "starting" || flow.status === "pending")) {
+      message.info("请在弹出的浏览器中登录 Claude 账号，然后粘贴页面显示的授权码");
+    } else if (flow?.status === "failed") {
+      message.error(flow.message || "启动 Claude 登录失败");
+    }
+  } catch (error) {
+    const failure = shouldApply() ? error : createCancelledRequestError("scope-change");
+    if (isCancelledRequestError(failure)) return;
+    const text = failure instanceof Error ? failure.message : String(failure);
+    claudeAuthError.value = text;
+    message.error(text);
+    if (shouldApply()) void refreshClaudeAuth({ silent: true });
+  } finally {
+    claudeAuthBusy.value = null;
+  }
+}
+
+async function doClaudeLoginSubmit(): Promise<void> {
+  if (!canUseEngineKeyRoute.value || claudeAuthBusy.value) return;
+  const workspaceId = effectiveWorkspaceId.value;
+  const code = claudeLoginCode.value.trim();
+  if (!workspaceId) return;
+  if (!code) {
+    message.warning("请粘贴浏览器显示的完整授权码");
+    return;
+  }
+  const shouldApply = captureRelayScope();
+  const requestContext = captureKeyRequestContext(shouldApply);
+  clearClaudeAuthPoll();
+  claudeAuthRequestSeq += 1;
+  claudeAuthBusy.value = "submit";
+  claudeAuthError.value = null;
+  const wasSignedIn = claudeAuth.value?.signedIn === true;
+  const previousLoginStatus = claudeAuth.value?.login?.status;
+  try {
+    const res = await submitClaudeLoginCode(requestContext, workspaceId, { code });
+    if (!shouldApply()) throw createCancelledRequestError("scope-change");
+    if (!res.ok) throw new Error((res as { message?: string }).message ?? "提交 Claude 授权码失败");
+    claudeAuth.value = res.auth;
+    claudeLoginCode.value = "";
+    if ((res.auth.signedIn && !wasSignedIn)
+      || (res.auth.login?.status === "success" && previousLoginStatus !== "success")) {
+      refreshEngineStatusAfterClaudeAuth(workspaceId, requestContext, shouldApply);
+    }
+    scheduleClaudeAuthPoll();
+    const flowStatus = res.auth.login?.status;
+    if (flowStatus === "success") {
+      message.success("Claude 账号登录成功");
+    } else if (flowStatus === "failed") {
+      message.error(res.auth.login?.message || "Claude 授权码验证失败");
+    } else {
+      message.info("已提交授权码，正在验证 Claude 登录");
+    }
+  } catch (error) {
+    const failure = shouldApply() ? error : createCancelledRequestError("scope-change");
+    if (isCancelledRequestError(failure)) return;
+    const text = failure instanceof Error ? failure.message : String(failure);
+    claudeAuthError.value = text;
+    message.error(text);
+    scheduleClaudeAuthPoll();
+  } finally {
+    claudeAuthBusy.value = null;
+  }
+}
+
+async function doClaudeLoginCancel(): Promise<void> {
+  if (!canUseEngineKeyRoute.value || claudeAuthBusy.value) return;
+  const workspaceId = effectiveWorkspaceId.value;
+  if (!workspaceId) return;
+  const shouldApply = captureRelayScope();
+  const requestContext = captureKeyRequestContext(shouldApply);
+  clearClaudeAuthPoll();
+  claudeAuthRequestSeq += 1;
+  claudeAuthBusy.value = "cancel";
+  try {
+    const res = await cancelClaudeLogin(requestContext, workspaceId);
+    if (!shouldApply()) throw createCancelledRequestError("scope-change");
+    if (!res.ok) throw new Error((res as { message?: string }).message ?? "取消 Claude 登录失败");
+    claudeAuth.value = res.auth;
+    claudeAuthError.value = null;
+    claudeLoginCode.value = "";
+    message.info("已取消 Claude 登录");
+  } catch (error) {
+    const failure = shouldApply() ? error : createCancelledRequestError("scope-change");
+    if (isCancelledRequestError(failure)) return;
+    const text = failure instanceof Error ? failure.message : String(failure);
+    claudeAuthError.value = text;
+    message.error(text);
+    scheduleClaudeAuthPoll();
+  } finally {
+    claudeAuthBusy.value = null;
+  }
+}
+
+async function doClaudeLogout(): Promise<void> {
+  if (!canUseEngineKeyRoute.value || claudeAuthBusy.value) return;
+  const workspaceId = effectiveWorkspaceId.value;
+  if (!workspaceId) return;
+  const shouldApply = captureRelayScope();
+  const requestContext = captureKeyRequestContext(shouldApply);
+  clearClaudeAuthPoll();
+  claudeAuthRequestSeq += 1;
+  claudeAuthBusy.value = "logout";
+  try {
+    let res = await logoutClaudeAuth(requestContext, workspaceId);
+    if (!shouldApply()) throw createCancelledRequestError("scope-change");
+    const conflict = !res.ok ? readRunningCodexTurnConflict(res) : null;
+    if (conflict) {
+      const confirmed = await new Promise<boolean>((resolve) => {
+        Modal.confirm({
+          title: "停止运行中的 Claude 回合并退出登录？",
+          content: `${conflict.message}\n停止后普通回合会以手动中断结束。`,
+          okText: "停止并退出登录",
+          cancelText: "取消",
+          okType: "danger",
+          onOk: () => resolve(true),
+          onCancel: () => resolve(false),
+        });
+      });
+      if (!confirmed) return;
+      if (!shouldApply()) throw createCancelledRequestError("scope-change");
+      res = await logoutClaudeAuth(requestContext, workspaceId, { stopRunningTurns: true });
+    }
+    if (!shouldApply()) throw createCancelledRequestError("scope-change");
+    if (!res.ok) throw new Error((res as { message?: string }).message ?? "退出 Claude 登录失败");
+    claudeAuth.value = res.auth;
+    claudeAuthError.value = null;
+    claudeLoginCode.value = "";
+    message.success("已退出 Claude 登录");
+    await refresh(workspaceId);
+    if (shouldApply()) refreshEngineStatusAfterClaudeAuth(workspaceId, requestContext, shouldApply);
+  } catch (error) {
+    const failure = shouldApply() ? error : createCancelledRequestError("scope-change");
+    if (isCancelledRequestError(failure)) return;
+    const text = failure instanceof Error ? failure.message : String(failure);
+    claudeAuthError.value = text;
+    message.error(text);
+    scheduleClaudeAuthPoll();
+  } finally {
+    claudeAuthBusy.value = null;
+  }
+}
+
+watch(showClaudeAuthCard, (show) => {
+  if (!show || !props.active) return;
+  void refreshClaudeAuth();
 });
 
 watch(() => scopeSnapshot.value.lastUpdatedAt, (updatedAt, previous) => {
@@ -1019,6 +1353,9 @@ onBeforeUnmount(() => {
   codexSubscriptionRequestSeq += 1;
   clearAntigravityAuthPoll();
   antigravityAuthRequestSeq += 1;
+  clearClaudeAuthPoll();
+  claudeAuthRequestSeq += 1;
+  claudeLoginCode.value = "";
 });
 
 /** 启用当前供应商的内置 Key，或重验当前记录并保留默认选择。 */
@@ -1355,7 +1692,15 @@ async function doDeactivate(id: string) {
   const requestContext = captureKeyRequestContext(shouldApply);
   deactivatingId.value = id;
   try {
-    const res = await deactivateEngineKey(requestContext, { id }, workspaceId);
+    let res = await deactivateEngineKey(requestContext, { id }, workspaceId);
+    if (!shouldApply()) throw createCancelledRequestError("scope-change");
+    const conflict = !res.ok ? readRunningCodexTurnConflict(res) : null;
+    if (conflict) {
+      const confirmed = await confirmRunningCodexTurnStop(conflict, { title: "停止运行中的回合并停用 Key？", actionLabel: "停用" });
+      if (!confirmed) return;
+      if (!shouldApply()) throw createCancelledRequestError("scope-change");
+      res = await deactivateEngineKey(requestContext, { id, stopRunningTurns: true }, workspaceId);
+    }
     if (!shouldApply()) throw createCancelledRequestError("scope-change");
     if (res.ok) {
       message.success("已取消启用");
@@ -1386,7 +1731,15 @@ async function doDelete(id: string) {
   const requestContext = captureKeyRequestContext(shouldApply);
   deletingId.value = id;
   try {
-    const res = await deleteEngineKey(requestContext, { id }, workspaceId);
+    let res = await deleteEngineKey(requestContext, { id }, workspaceId);
+    if (!shouldApply()) throw createCancelledRequestError("scope-change");
+    const conflict = !res.ok ? readRunningCodexTurnConflict(res) : null;
+    if (conflict) {
+      const confirmed = await confirmRunningCodexTurnStop(conflict, { title: "停止运行中的回合并删除 Key？", actionLabel: "删除" });
+      if (!confirmed) return;
+      if (!shouldApply()) throw createCancelledRequestError("scope-change");
+      res = await deleteEngineKey(requestContext, { id, stopRunningTurns: true }, workspaceId);
+    }
     if (!shouldApply()) throw createCancelledRequestError("scope-change");
     if (res.ok) {
       message.success("已删除");
@@ -1411,31 +1764,43 @@ onMounted(() => {
   if (props.active) {
     void refreshCodexSubscription();
     void refreshAntigravityAuth();
+    void refreshClaudeAuth();
     void loadBuiltInRelayAvailability({ refresh: true });
   }
 });
 
 watch(() => [props.active, effectiveWorkspaceId.value] as const, ([active, workspaceId], previous) => {
   const [prevActive, prevWorkspaceId] = previous ?? [undefined, undefined];
-  if (!active) {
-    clearCodexSubscriptionPoll();
-    invalidateCodexSubscriptionRequests();
-    clearAntigravityAuthPoll();
-    antigravityAuthRequestSeq += 1;
-    return;
-  }
-  if (prevActive === active && prevWorkspaceId === workspaceId) return;
-  if (prevWorkspaceId !== workspaceId) {
+  if (prevWorkspaceId !== undefined && prevWorkspaceId !== workspaceId) {
     invalidateCodexSubscriptionRequests();
     codexSubscription.value = null;
     codexSubscriptionError.value = null;
     antigravityAuthRequestSeq += 1;
     antigravityAuth.value = null;
     antigravityAuthError.value = null;
+    antigravityAuthLoading.value = false;
+    clearAntigravityAuthPoll();
+    claudeAuthRequestSeq += 1;
+    claudeAuth.value = null;
+    claudeAuthError.value = null;
+    claudeAuthLoading.value = false;
+    clearClaudeAuthPoll();
+    claudeLoginCode.value = "";
   }
+  if (!active) {
+    clearCodexSubscriptionPoll();
+    invalidateCodexSubscriptionRequests();
+    clearAntigravityAuthPoll();
+    antigravityAuthRequestSeq += 1;
+    clearClaudeAuthPoll();
+    claudeAuthRequestSeq += 1;
+    return;
+  }
+  if (prevActive === active && prevWorkspaceId === workspaceId) return;
   void refresh(workspaceId);
-  if (showCodexSubscriptionCard.value) void refreshCodexSubscription({ silent: true });
-  if (showAntigravityAuthCard.value) void refreshAntigravityAuth({ silent: true });
+  if (canLoadCodexSubscription.value) void refreshCodexSubscription({ silent: true });
+  if (canLoadAntigravityAuth.value) void refreshAntigravityAuth({ silent: true });
+  if (canLoadClaudeAuth.value) void refreshClaudeAuth({ silent: true });
   void loadBuiltInRelayAvailability({ refresh: !prevActive });
 });
 
@@ -1546,7 +1911,7 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
             <div class="ek-panel__detail-title">连接密钥 <span v-if="displayedKeys.length" class="ek-panel__key-count">{{ displayedKeys.length }}</span></div>
             <div class="ek-panel__detail-subtitle">{{ selectedProvider.label }} · 管理访问凭证与服务地址</div>
           </div>
-          <div v-if="displayedKeys.length || currentRelayTarget || showCodexSubscriptionCard || showAntigravityAuthCard" class="ek-panel__detail-actions">
+          <div v-if="displayedKeys.length || currentRelayTarget || showClaudeAuthCard || showCodexSubscriptionCard || showAntigravityAuthCard" class="ek-panel__detail-actions">
             <a-button
               type="primary"
               :disabled="!canUseEngineKeyRoute"
@@ -1558,7 +1923,7 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
           </div>
         </header>
 
-        <div v-if="!currentRelayTarget && !displayedKeys.length && !showCodexSubscriptionCard && !showAntigravityAuthCard" class="ek-panel__empty">
+        <div v-if="!currentRelayTarget && !displayedKeys.length && !showClaudeAuthCard && !showCodexSubscriptionCard && !showAntigravityAuthCard" class="ek-panel__empty">
           <div class="ek-panel__empty-icon"><KeyOutlined /></div>
           <h3>连接你的模型服务</h3>
           <p>添加 {{ selectedProvider.label }} API Key，即可在会话中选择模型。</p>
@@ -1570,6 +1935,85 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
         </div>
 
         <div v-else class="ek-panel__item-list">
+          <!-- Claude 本机账号登录：仅个人本机工作区 Anthropic 供应商展示，使用 Claude CLI 本地 OAuth 登录态 -->
+          <div
+            v-if="showClaudeAuthCard"
+            class="ek-panel__item"
+            :class="{ 'ek-panel__item--active': claudeSignedIn }"
+          >
+            <div class="ek-panel__item-main">
+              <div class="ek-panel__item-row ek-panel__item-title-row">
+                <span class="ek-panel__item-label">Claude 账号（Claude Code）</span>
+                <span class="ek-panel__item-tag">本机 Claude CLI</span>
+                <span v-if="claudeSignedIn" class="ek-panel__item-badge">
+                  <CheckCircleFilled />已登录
+                </span>
+              </div>
+              <div class="ek-panel__item-row">
+                <span class="ek-panel__item-hint">使用本机 Claude CLI 登录的 Claude 账号；仅个人本机工作区可用，不经过 CodeFlow 中转计费。未启用 Anthropic Key 时自动使用该账号。</span>
+              </div>
+              <div v-if="claudeAuthStatusText" class="ek-panel__item-row">
+                <span class="ek-panel__item-hint">{{ claudeAuthStatusText }}</span>
+              </div>
+              <div v-if="claudeLoginPending && claudeLoginFlow?.verificationUrl" class="ek-panel__item-row">
+                <span class="ek-panel__item-key-label">链接</span>
+                <a
+                  :href="claudeLoginFlow.verificationUrl"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="ek-panel__item-url"
+                >{{ claudeLoginFlow.verificationUrl }}</a>
+              </div>
+              <div v-if="claudeLoginCodeStage" class="ek-panel__item-row ek-panel__item-claude-code-row">
+                <a-input-password
+                  v-model:value="claudeLoginCode"
+                  class="ek-panel__item-claude-code-input"
+                  placeholder="粘贴浏览器显示的授权码（含 #）"
+                  autocomplete="off"
+                  :disabled="claudeAuthBusy !== null"
+                  @pressEnter="doClaudeLoginSubmit"
+                />
+                <a-button
+                  type="primary"
+                  size="small"
+                  :loading="claudeAuthBusy === 'submit'"
+                  :disabled="claudeLoginSubmitDisabled"
+                  data-analytics-event="engine_keys_panel_claude_login_submit"
+                  @click="doClaudeLoginSubmit"
+                >提交授权码</a-button>
+              </div>
+            </div>
+            <div class="ek-panel__item-actions">
+              <div class="ek-panel__item-actions-row">
+                <a-button
+                  v-if="!claudeLoginPending && !claudeSignedIn"
+                  type="primary"
+                  size="small"
+                  :loading="claudeAuthBusy === 'login'"
+                  :disabled="claudeAuthActionDisabled || claudeAuth?.installed === false"
+                  data-analytics-event="engine_keys_panel_claude_login"
+                  @click="doClaudeLoginStart"
+                >登录 Claude</a-button>
+                <a-button
+                  v-if="claudeLoginPending"
+                  size="small"
+                  :loading="claudeAuthBusy === 'cancel'"
+                  :disabled="!canUseEngineKeyRoute || (claudeAuthBusy !== null && claudeAuthBusy !== 'cancel')"
+                  data-analytics-event="engine_keys_panel_claude_login_cancel"
+                  @click="doClaudeLoginCancel"
+                >取消登录</a-button>
+                <a-button
+                  v-if="!claudeLoginPending && claudeSignedIn"
+                  size="small"
+                  :loading="claudeAuthBusy === 'logout'"
+                  :disabled="claudeAuthActionDisabled"
+                  data-analytics-event="engine_keys_panel_claude_logout"
+                  @click="doClaudeLogout"
+                >退出登录</a-button>
+              </div>
+            </div>
+          </div>
+
           <!-- Antigravity 本机 Google 登录：仅个人本机工作区展示，使用 Antigravity CLI 本地登录态 -->
           <div
             v-if="showAntigravityAuthCard"
@@ -2211,6 +2655,15 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
   align-items: center;
   gap: 8px;
   min-width: 0;
+}
+
+.ek-panel__item-claude-code-row {
+  flex-wrap: wrap;
+}
+
+.ek-panel__item-claude-code-input {
+  flex: 1 1 200px;
+  min-width: 180px;
 }
 
 .ek-panel__item-title-row {

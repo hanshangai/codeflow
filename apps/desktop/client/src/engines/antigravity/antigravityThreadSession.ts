@@ -550,7 +550,7 @@ export class AntigravityThreadSession implements ThreadEngineSession {
     sessionId: SessionId,
     sessionInfo: AcpRecord,
   ): Promise<void> {
-    const configOptions = Array.isArray(sessionInfo.configOptions) ? sessionInfo.configOptions.map((item) => asRecord(item)) : [];
+    let configOptions = Array.isArray(sessionInfo.configOptions) ? sessionInfo.configOptions.map((item) => asRecord(item)) : [];
     const model = String(active.input.model ?? "").trim();
     let modelChanged = false;
     if (model) {
@@ -560,13 +560,17 @@ export class AntigravityThreadSession implements ThreadEngineSession {
         if (!isSelectableOptionValue(modelOption, model)) {
           throw new Error(`Antigravity 当前不可用模型：${model}`);
         }
-        await client.setConfigOption(sessionId, "model", model);
+        const switched = await client.setConfigOption(sessionId, "model", model);
+        if (Array.isArray(switched.configOptions)) {
+          configOptions = switched.configOptions.map((item) => asRecord(item));
+        }
         modelChanged = true;
       }
     }
     const effort = String(active.input.effort ?? "").trim();
     if (effort) {
       const effortOption = configOptions.find((option) => option.id === "thought_level");
+      // 模型切换后以 CLI 返回的新配置选项为准，避免沿用旧模型的思考档位集合。
       if (!effortOption) throw new Error("当前 Antigravity CLI 不支持指定思考强度");
       if (!isSelectableOptionValue(effortOption, effort)) {
         throw new Error(`Antigravity 当前模型不支持思考强度：${effort}`);

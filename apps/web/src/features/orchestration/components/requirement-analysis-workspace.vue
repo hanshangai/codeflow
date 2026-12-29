@@ -46,7 +46,7 @@ const activeCandidateId = ref<RequirementCandidateId | null>(null);
 const clarificationDispatching = ref(false);
 const stagedClarificationReplies = ref<StagedClarificationEntryMap>({});
 const dispatchedClarificationBatchFingerprint = ref<string | null>(null);
-const { disabledEngines: baseCreateDisabledEngines, refreshEngineAvailability } = useCreateThreadEngineAvailability(computed(() => props.workspaceId));
+const { disabledEngines: baseCreateDisabledEngines, engineHints: createEngineHints, refreshEngineAvailability } = useCreateThreadEngineAvailability(computed(() => props.workspaceId));
 const createDisabledEngines = computed(() => ({ ...baseCreateDisabledEngines.value, antigravity: "需求分析暂不支持 Antigravity 引擎" }));
 
 type CandidateWorkflowChoiceLike = {
@@ -1038,6 +1038,7 @@ watch(
     :creating="creating"
     default-engine="codex"
     :disabled-engines="createDisabledEngines"
+    :engine-hints="createEngineHints"
     @confirm="onCreateConfirm"
   />
 
