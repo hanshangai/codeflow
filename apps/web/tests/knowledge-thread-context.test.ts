@@ -14,7 +14,7 @@ function run(active = false): KnowledgeGenerationRunView {
     ownerThreadId: owner.threadId, engine: "codex", model: "gpt-test", effort: "high", prompt: "",
     treeHash: null, proposedTree: null, rationale: "", gaps: [], phase: active ? "generating" : "completed",
     error: null, active, activeItemId: active ? "item" : null,
-    items: [{ id: "item", nodeId: "spec", title: "界面规范", status: "completed", revisionId: "revision",
+    items: [{ id: "item", nodeId: "spec", title: "UI 规范", status: "completed", revisionId: "revision",
       expectedHash: null, inheritedInstructions: "", instructions: "", error: null,
       executionThreadId: "generation", review: { status: "issues", reportId: "report", executionThreadId: "review", error: null } }],
   };
@@ -26,7 +26,7 @@ test("规格讨论与文件工作沿用原宿主、节点及授权；无关任�
   });
   const unrelated = { ...run(true), ownerThreadId: "other", items: [] };
   assert.deepEqual(resolveKnowledgeThreadContext("generation", [owner], [run(), unrelated]), {
-    ownerThreadId: "owner", nodeId: "spec", title: "界面规范", kind: "文件工作", active: true, busy: false, generationThreadId: "generation",
+    ownerThreadId: "owner", nodeId: "spec", title: "UI 规范", kind: "文件工作", active: true, busy: false, generationThreadId: "generation",
   });
   assert.equal(resolveKnowledgeThreadContext("ordinary", [owner], [run()]), null);
 });

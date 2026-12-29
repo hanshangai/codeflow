@@ -451,9 +451,10 @@ async function openKnowledgeMenu(page: Page, name: string): Promise<void> {
     return;
   }
   if (name === "高级生成") {
-    await page.locator(".header-actions").getByRole("button", { name: "更新项目规格", exact: true }).click();
+    await page.locator(".header-actions").getByRole("button", { name: /^(?:更新项目规格|更新所选（\d+）)$/u, exact: true }).click();
   } else {
   await page.getByRole("button", { name: "规格库更多操作", exact: true }).click();
+  if (name === "定时更新" || name === "复检所选知识") await page.getByText("高级维护", { exact: true }).hover();
   await page.getByRole("menuitem", { name: name === "复检所选知识" ? /^复检(全项目|所选)/u : name, exact: true }).click();
   }
   if (name === "复检所选知识") {
@@ -1037,7 +1038,7 @@ test.describe("项目知识库资产协作", () => {
     await expect.poll(() => scenario.applies.length).toBe(1);
     await expect(candidate).toBeEnabled();
     await candidate.check();
-    await page.locator(".header-actions").getByRole("button", { name: "更新项目规格", exact: true }).click();
+    await page.locator(".header-actions").getByRole("button", { name: "更新所选（1）", exact: true }).click();
     await expect(page.getByRole("dialog", { name: "更新项目规格", exact: true })).toContainText("已选 1 项及其后代");
   });
 
@@ -1063,7 +1064,7 @@ test.describe("项目知识库资产协作", () => {
     await expect(page.getByTestId("knowledge-updates")).toBeVisible();
     await expandKnowledgeDirectory(page, "规格约束");
     await tree.getByRole("checkbox", { name: "选择项目约定", exact: true }).check();
-    await expect(improve).toBeVisible();
+    await expect(header.getByRole("button", { name: "更新所选（1）", exact: true })).toBeVisible();
     await tree.getByRole("checkbox", { name: "选择项目约定", exact: true }).uncheck();
     await expect(improve).toBeVisible();
   });
@@ -1096,7 +1097,10 @@ test.describe("项目知识库资产协作", () => {
     await page.getByTestId("knowledge-tree").getByRole("button", { name: /^待确认更新/u }).click();
     await expect(page.getByTestId("knowledge-updates")).toContainText("暂无待确认更新");
     await expect(page.getByTestId("knowledge-updates")).not.toContainText("选择具体更新");
-    await expect(page.getByTestId("knowledge-assistant")).toHaveClass(/open/u);
+    const assistant = page.getByTestId("knowledge-assistant");
+    await expect(assistant).not.toHaveClass(/open/u);
+    await page.getByRole("button", { name: "展开会话面板", exact: true }).click();
+    await expect(assistant).toHaveClass(/open/u);
     await page.goto(`/knowledge?threadId=${scenario.threadId}`);
     await expect(page.locator(".composer__textarea")).toBeEnabled();
     await page.getByTestId("knowledge-tree").getByRole("button", { name: /^待确认更新/u }).click();
@@ -1105,12 +1109,14 @@ test.describe("项目知识库资产协作", () => {
     await expect(page.getByTestId("knowledge-assistant")).toHaveClass(/open/u);
   });
 
-  test("PK-workspace-tabs 在文档与待确认更新间切换并默认展开会话面板", async ({ page }) => {
+  test("PK-workspace-tabs 在文档与待确认更新间切换并默认收起会话面板", async ({ page }) => {
     await installSession(page);
     await installUnifiedUpdatesScenario(page, { proposal: true });
     await page.goto("/knowledge");
 
     const assistant = page.getByTestId("knowledge-assistant");
+    await expect(assistant).not.toHaveClass(/open/u);
+    await page.getByRole("button", { name: "展开会话面板", exact: true }).click();
     await expect(assistant).toHaveClass(/open/u);
     const tabs = page.getByRole("tablist", { name: "知识库工作区" });
     const documentTab = tabs.getByRole("tab", { name: "文档", exact: true });
@@ -1454,7 +1460,7 @@ test.describe("项目知识库资产协作", () => {
     await expect(tree.locator(".asset-tree-row.selected")).toContainText("编码规范");
     await expect(page.locator(".document-title h2")).toHaveText("规格约束 / 编码规范");
     await expect(page.locator(".overview, .directory-heading, .directory-file-list")).toHaveCount(0);
-    await expect(tree.getByLabel("规格库统计")).toContainText("已有 1");
+    await expect(tree.getByLabel("规格库统计")).toContainText("已生效 1");
     const body = (await page.locator(".reading-document").boundingBox())!, bounds = (await main.boundingBox())!;
     expect(body.width).toBeCloseTo(bounds.width, 0);
     await tree.getByRole("button", { name: "规格约束", exact: true }).click();
@@ -1651,7 +1657,7 @@ test.describe("项目知识库资产协作", () => {
     await page.getByTestId("knowledge-tree").getByRole("button", { name: "规格约束", exact: true }).click();
     await expect(page.locator("div.document")).toContainText("formal-a");
     await expect(main.getByRole("alert")).toHaveCount(0);
-    await expect(page.getByTestId("knowledge-tree").getByLabel("规格库统计")).toContainText("已有 2");
+    await expect(page.getByTestId("knowledge-tree").getByLabel("规格库统计")).toContainText("已生效 2");
   });
 
   test("PK-navigation-states-stale 已有正文时状态刷新失败仍可见，重试不会打断阅读", async ({ page }) => {
@@ -2520,6 +2526,7 @@ test.describe("项目知识库资产协作", () => {
     await expect(page.locator(".task-summary")).toContainText("维护设置尚未保存");
     await page.locator(".task-summary").getByRole("button", { name: "恢复未完成操作", exact: true }).click();
     const preview = page.getByTestId("knowledge-build-preview");
+    await preview.locator(".maintenance-options summary").click();
     await preview.getByRole("checkbox", { name: "采用后自动维护", exact: true }).uncheck();
     await preview.getByRole("button", { name: "重试保存计划", exact: true }).click();
     await expect.poll(() => scenario.saves.length).toBe(2);
@@ -3413,10 +3420,10 @@ test.describe("项目知识库资产协作", () => {
     await installSession(page);
     await installKnowledgeScenario(page, { empty: true, noKnowledge: true });
     const roots = KNOWLEDGE_CATEGORIES.map(category => ({ ...assetNode(category.id, category.title), contentMode: "directory", category: category.category, sourceScope: [] }));
-    const defaults = KNOWLEDGE_DEFAULT_DOCUMENTS.filter(document => ["knowledge-spec-project", "knowledge-spec-coding", "knowledge-spec-ui", "knowledge-architecture-overview", "knowledge-architecture-core-flows"].includes(document.id))
+    const defaults = KNOWLEDGE_DEFAULT_DOCUMENTS.filter(document => ["knowledge-spec-project", "knowledge-spec-coding", "knowledge-spec-ui", "knowledge-spec-testing", "knowledge-architecture-overview", "knowledge-architecture-core-flows"].includes(document.id))
       .map(document => document.id === "knowledge-spec-ui"
         ? { ...assetNode(document.id, document.title, document.parentId), contentMode: "reference" as const, reference: { path: "docs/ui.md", adoptedContentHash: "b".repeat(64) } }
-        : { ...assetNode(document.id, document.title, document.parentId), contentMode: "generated" as const });
+        : { ...assetNode(document.id, document.title, document.parentId), summary: document.summary, contentMode: "generated" as const });
     const nodes = [...roots, ...defaults];
     const emptySpec = defaults.find(node => node.id === "knowledge-spec-project")!;
     await page.route("**/api/knowledge/assets/snapshot?**", route => route.fulfill({ json: { ok: true, data: {
@@ -3433,10 +3440,18 @@ test.describe("项目知识库资产协作", () => {
     await expandKnowledgeDirectory(page, "项目规格");
     await expect(tree.getByRole("button", { name: "项目约定", exact: true })).toBeVisible();
     await expect(tree.getByRole("button", { name: "编码规范", exact: true })).toBeVisible();
-    await expect(tree.getByRole("button", { name: "界面规范", exact: true })).toBeVisible();
+    await expect(tree.getByRole("button", { name: "UI 规范", exact: true })).toBeVisible();
+    await expect(tree.getByRole("button", { name: "测试规范", exact: true })).toBeVisible();
     await tree.getByRole("button", { name: "项目约定", exact: true }).click();
-    await expect(page.getByRole("heading", { name: "这份知识还没有内容", exact: true })).toBeVisible();
-    await expect(page.getByRole("button", { name: "生成这份知识", exact: true })).toBeEnabled();
+    await expect(page.locator(".node-summary")).toContainText("项目特有的开发原则");
+    await expect(page.getByRole("heading", { name: "这份规格还没有补充", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "生成这份规格", exact: true })).toBeEnabled();
+    await page.getByRole("button", { name: "手工编辑", exact: true }).click();
+    await expect(page.getByRole("textbox", { name: "知识正文", exact: true })).toBeVisible();
+    await page.locator(".workspace-tabs__actions").getByRole("button", { name: /^取\s*消$/u }).click();
+    await tree.getByRole("button", { name: "项目约定文件操作", exact: true }).click();
+    await page.getByRole("menuitem", { name: "编辑文档", exact: true }).click();
+    await expect(page.getByRole("textbox", { name: "知识正文", exact: true })).toBeVisible();
     await expect(tree.getByRole("button", { name: "架构资料", exact: true })).toHaveCount(0);
     await expect(tree.getByRole("button", { name: "架构总览", exact: true })).toHaveCount(0);
     await expandKnowledgeDirectory(page, "项目知识库");
@@ -3548,17 +3563,17 @@ test.describe("项目知识库资产协作", () => {
     await expect(policy.getByRole("heading", { name: "架构资料", exact: true })).toHaveCount(0);
     await expect(policy).toContainText("架构说明不再自动生成或复检");
     await expect(policy).toContainText("临时任务要求和个人偏好不保存为共享规则");
-    for (const title of ["项目约定", "编码规范", "界面规范", "接口规范", "数据规范", "业务约束", "安全规范", "交付规范"]) await expect(policy.locator("li strong").getByText(title, { exact: true })).toBeVisible();
-    await expect(policy).toContainText("以上八份为内置默认规格文档及其作用");
+    for (const title of ["项目约定", "业务约束", "UI 规范", "编码规范", "测试规范", "接口规范", "数据规范", "安全规范", "交付规范"]) await expect(policy.locator("li strong").getByText(title, { exact: true })).toBeVisible();
+    await expect(policy).toContainText("以上九份为内置默认规格文档及其作用");
     for (const purpose of ["依赖引入要求", "错误处理", "响应式与无障碍要求", "接口兼容要求", "数据归属及一致性要求", "重复结算限制", "生产操作授权边界", "验收条件"]) await expect(policy).toContainText(purpose);
-    await expect(policy).toContainText("始终提供全部八份文档");
+    await expect(policy).toContainText("始终提供全部九份文档");
     await expect(policy).toContainText("一份原文可以支撑多份规格");
     await expect(policy).toContainText("空文档不作为已生效规格加载");
     await expectNoHorizontalOverflow(policy);
     await policy.getByRole("button", { name: "Close", exact: true }).click();
     await openKnowledgeMenu(page, "导入文档");
     const modal = page.getByRole("dialog", { name: "选择项目文档导入" });
-    await expect(modal).toContainText("文本文档导入后直接引用原文");
+    await expect(modal).toContainText("文本文档引用原文");
     await expect(modal.getByRole("radio", { name: "架构资料", exact: true })).toHaveCount(0);
     await expect(modal.getByRole("radio", { name: "项目知识库", exact: true })).toBeChecked();
     await modal.getByText("项目规格", { exact: true }).click();

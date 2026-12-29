@@ -251,22 +251,19 @@ onBeforeUnmount(() => {
                 >{{ durationLabel(item) }}</span>
               </span>
               <span class="svc-bar__actions">
-                <a-tooltip title="查看命令">
-                  <button type="button" class="fc-table__action svc-bar__icon-btn" @click.stop="emit('inspect', item.serviceId)" data-analytics-event="managed_services_panel_inspect">
-                    <EyeOutlined />
-                  </button>
-                </a-tooltip>
-                <a-tooltip title="停止进程">
-                  <button
-                    type="button"
-                    class="fc-table__action fc-table__action--danger svc-bar__icon-btn"
-                    :class="{ 'fc-table__action--disabled': !canStop(item) }"
-                    :disabled="!canStop(item)"
-                    @click.stop="emit('stop', item.serviceId)"
-                   data-analytics-event="managed_services_panel_stop">
-                    <PoweroffOutlined />
-                  </button>
-                </a-tooltip>
+                <button type="button" class="fc-table__action svc-bar__icon-btn" title="查看命令" @click.stop="emit('inspect', item.serviceId)" data-analytics-event="managed_services_panel_inspect">
+                  <EyeOutlined />
+                </button>
+                <button
+                  type="button"
+                  class="fc-table__action fc-table__action--danger svc-bar__icon-btn"
+                  title="停止进程"
+                  :class="{ 'fc-table__action--disabled': !canStop(item) }"
+                  :disabled="!canStop(item)"
+                  @click.stop="emit('stop', item.serviceId)"
+                 data-analytics-event="managed_services_panel_stop">
+                  <PoweroffOutlined />
+                </button>
               </span>
             </div>
           </div>

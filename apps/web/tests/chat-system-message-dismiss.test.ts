@@ -25,7 +25,7 @@ test("消息列表把提示条 close 转发为 closeSystemMessage", () => {
 test("会话面板按已关闭集合过滤提示条，并把关闭事件写进记忆", () => {
   assert.match(
     chatPanelSource,
-    /const displayItems = computed\(\(\) =>[\s\S]*?\.filter\(\(item\) => item\.kind !== "systemMessage" \|\| !dismissedSystemMessageIdsForThread\.value\.has\(String\(item\.id\)\)\)/u,
+    /const displayItems = computed\(\(\) =>[\s\S]*?\.filter\((?:item|\(item\)) => item\.kind !== "systemMessage" \|\| !dismissedSystemMessageIdsForThread\.value\.has\(String\(item\.id\)\)\)/u,
   );
   assert.match(
     chatPanelSource,

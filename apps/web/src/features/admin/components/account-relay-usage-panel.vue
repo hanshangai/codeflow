@@ -752,12 +752,10 @@ onBeforeUnmount(() => {
           </a-button>
         </div>
         <div class="relay-self-usage__filter-export-actions">
-          <a-tooltip title="导出当前页">
-            <a-button size="small" :disabled="logsLoading || logRows.length === 0" @click="exportCurrentPage">
-              <template #icon><DownloadOutlined /></template>
-              导出
-            </a-button>
-          </a-tooltip>
+          <a-button size="small" title="导出当前页" :disabled="logsLoading || logRows.length === 0" @click="exportCurrentPage">
+            <template #icon><DownloadOutlined /></template>
+            导出
+          </a-button>
         </div>
       </div>
 

@@ -112,6 +112,23 @@ test("reconciles stale input contracts when engine or raw prefix changes", () =>
     inputKind: "message",
     skillMentions: [{ skillId: SKILL_ID, name: "alpha", start: 4, end: 10 }],
   }), {});
+  assert.deepEqual(reconcileComposerInputContract({
+    enabled: true,
+    engine: "antigravity",
+    rawText: "/compact",
+    inputKind: "provider-slash",
+  }), { inputKind: "message" });
+  assert.deepEqual(reconcileComposerInputContract({
+    enabled: true,
+    engine: "antigravity",
+    rawText: "hello",
+    inputKind: "provider-slash",
+  }), {});
+  assert.deepEqual(resolveComposerInputSubmission({
+    enabled: true,
+    engine: "antigravity",
+    rawText: "/compact",
+  }), { mode: "message", text: "/compact", inputKind: "message" });
 });
 
 test("submission keeps raw Claude Slash and maps exact Codex CLI commands", () => {
@@ -506,7 +523,7 @@ test("composer guards catalog requests and carries contracts through draft and q
   assert.match(composerSource, /\.\.\.\(sendInputKind \? \{ inputKind: sendInputKind \} : \{\}\)/u);
   assert.match(composerSource, /surface: props\.surface/u);
   assert.match(composerSource, /Codex CLI 命令/u);
-  assert.match(composerSource, /engine\.value === "claude" \? "\/ 命令或技能" : "\/ 命令, \$ 技能"/u);
+  assert.match(composerSource, /engine\.value === "claude" \? "\/ 命令或技能" : engine\.value === "antigravity" \? "\/ 命令" : "\/ 命令, \$ 技能"/u);
   assert.match(composerSource, /:placeholder="composerPlaceholder"/u);
   assert.match(composerSource, /恢复 Codex 会话/u);
 });

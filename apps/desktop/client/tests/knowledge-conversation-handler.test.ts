@@ -475,7 +475,7 @@ test("独立知识会话通过普通发送链调用真实工具并保留 canonic
     assert.equal(runs[0]!.phase, "planned");
     assert.equal(runs[0]!.proposedTree?.nodes.find(node => node.id === "features")?.title, "业务功能");
     assert.ok(fs.existsSync(path.join(harness.workspacePath, "codeflow-docs", "规格知识库", "runs", runs[0]!.id, "plan.json")));
-    // 读取时会补齐八份默认规格文档，这里比较的是补齐后的默认导航。
+    // 读取时会补齐九份默认规格文档，这里比较的是补齐后的默认导航。
     assert.deepEqual(harness.store.readTree().tree.nodes, withKnowledgeDocumentDefaults({ schemaVersion: 3, instructions: "", nodes: knowledgeCategoryNodes() }).nodes, "工具提交后仅默认导航可见，候选仍需用户采用");
     assert.equal(harness.store.readTree().hash, null);
     const events = harness.db.conversationEvents.listByThread(THREAD_ID);

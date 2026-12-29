@@ -405,14 +405,14 @@ function resetProfilePanel(): void {
           <div class="ws-manager__card-id">{{ w.id }}</div>
         </button>
         <div class="ws-manager__card-actions">
-          <a-tooltip v-if="!isSharedWorkspace(w)" :title="migrationDisabledReason(w)">
-            <a-button
-              size="small"
-              type="text"
-              :disabled="migrationActionDisabled(w)"
-              @click="openMigration(w)"
-             data-analytics-event="workspace_manager_open_migration">{{ migrationActionLabel(w) }}</a-button>
-          </a-tooltip>
+          <a-button
+            v-if="!isSharedWorkspace(w)"
+            size="small"
+            type="text"
+            :title="migrationDisabledReason(w)"
+            :disabled="migrationActionDisabled(w)"
+            @click="openMigration(w)"
+           data-analytics-event="workspace_manager_open_migration">{{ migrationActionLabel(w) }}</a-button>
           <a-button size="small" type="text" :disabled="Boolean(w.activeDirectoryMigration)" @click="openEdit(w)" data-analytics-event="workspace_manager_open_edit">{{ isSharedWorkspace(w) ? "Profile" : "编辑" }}</a-button>
           <a-button size="small" type="text" danger :disabled="isSharedWorkspace(w)" @click="confirmDelete(w)" data-analytics-event="workspace_manager_confirm_delete">移除</a-button>
         </div>

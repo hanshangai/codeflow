@@ -1036,7 +1036,7 @@ watch(
   <CreateThreadModal
     v-model:open="createOpen"
     :creating="creating"
-    default-engine="codex"
+    default-engine="claude"
     :disabled-engines="createDisabledEngines"
     :engine-hints="createEngineHints"
     @confirm="onCreateConfirm"

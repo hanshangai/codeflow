@@ -34,7 +34,7 @@ async function settle(service: KnowledgeGenerationService, id: string) {
   return service.view(id);
 }
 
-test("空库直接提供三个目录、八份规格和三份架构文档，读取不初始化文件", t => {
+test("空库直接提供三个目录、九份规格和三份架构文档，读取不初始化文件", t => {
   const { root, store } = fixture(t);
   const snapshot = store.snapshot(true);
   assert.deepEqual(snapshot.tree.nodes, withKnowledgeDocumentDefaults({ schemaVersion: 3, instructions: "", nodes: knowledgeCategoryNodes() }).nodes);
@@ -53,6 +53,23 @@ test("空库直接提供三个目录、八份规格和三份架构文档，读�
     assert.deepEqual(store.revisions(node.id), []);
   }
   assert.equal(fs.existsSync(path.join(root, store.root)), false);
+});
+
+test("旧默认规格名称与排序按当前内置清单规范化，读取不改变原树内容", t => {
+  const { store } = fixture(t);
+  const oldDefaults = withKnowledgeDocumentDefaults({ schemaVersion: 3, instructions: "", nodes: knowledgeCategoryNodes() }).nodes.map(node => {
+    if (node.id === "knowledge-spec-ui") return { ...node, title: "界面规范", orderKey: "2" };
+    if (node.id === "knowledge-spec-business") return { ...node, orderKey: "5" };
+    return node;
+  });
+  const bytes = knowledgeJson({ schemaVersion: 3, instructions: "", nodes: [...knowledgeCategoryNodes(), ...oldDefaults.filter(node => node.parentId === "knowledge-specifications")] });
+  store.files.write(`${store.root}/knowledge.json`, knowledgeJson({ schemaVersion: 3, id: "kb_legacy_defaults" }));
+  store.files.write(`${store.root}/tree.json`, bytes);
+  const tree = store.readTree().tree;
+  assert.equal(tree.nodes.find(node => node.id === "knowledge-spec-ui")?.title, "UI 规范");
+  assert.deepEqual(tree.nodes.filter(node => node.parentId === "knowledge-specifications").sort((a, b) => a.orderKey.localeCompare(b.orderKey)).map(node => node.title), KNOWLEDGE_SPECIFICATION_DOCUMENTS.map(document => document.title));
+  assert.equal(store.readTree().hash, knowledgeHash(bytes));
+  assert.equal(store.files.read(`${store.root}/tree.json`).toString("utf8"), bytes);
 });
 
 test("已有架构文档复用原ID，核心流程旧名兼容且读取不改写文件", t => {
@@ -80,7 +97,7 @@ test("空库默认架构文档可以独立采用，其他默认节点保持空�
   store.adoptMany(drafts.map(draft => draft.nodeId));
   assert.deepEqual(store.readTree(false).tree.nodes.filter(node => node.parentId === "knowledge-architecture").map(node => node.id), drafts.map(draft => draft.nodeId));
   assert.ok(drafts.every(draft => store.currentRevisionId(draft.nodeId) === draft.id));
-  assert.equal(store.readTree().tree.nodes.filter(node => node.parentId === "knowledge-specifications").length, 8);
+  assert.equal(store.readTree().tree.nodes.filter(node => node.parentId === "knowledge-specifications").length, 9);
   assert.deepEqual(store.rules(), { rules: [], scoped: [] });
 });
 
@@ -108,7 +125,7 @@ test("空库手工编辑或独立采用默认规格后立即生效，保留其�
     const adopted = mode === "batch" ? 2 : 1;
     assert.equal(store.rules().rules.length, adopted);
     assert.equal(store.readTree(false).tree.nodes.filter(node => node.parentId === "knowledge-specifications").length, adopted);
-    assert.equal(store.readTree().tree.nodes.filter(node => node.parentId === "knowledge-specifications").length, 8);
+    assert.equal(store.readTree().tree.nodes.filter(node => node.parentId === "knowledge-specifications").length, 9);
     assert.ok(store.revisions(drafts[1]!.nodeId).some(revision => revision.id === drafts[1]!.id));
   }
 });
@@ -168,7 +185,7 @@ test("历史三类候选采用保留同名真实ID，不与读取投影的默认
   assert.equal(preview.items[0]?.canApply, true, JSON.stringify(preview.items));
   service.apply(run.id, { requestId: "historical-spec-apply", treeHash: preview.treeHash, planHash: preview.planHash, selections: [{ nodeId: reference.id, revisionId: null }] });
   assert.deepEqual(store.readTree().tree.nodes.filter(node => node.title === "项目约定").map(node => node.id), [reference.id]);
-  assert.equal(store.readTree().tree.nodes.filter(node => node.parentId === "knowledge-specifications").length, 8);
+  assert.equal(store.readTree().tree.nodes.filter(node => node.parentId === "knowledge-specifications").length, 9);
 });
 
 test("默认规格已落盘时，旧同名自定义候选须重新构建，不能重复采用", t => {

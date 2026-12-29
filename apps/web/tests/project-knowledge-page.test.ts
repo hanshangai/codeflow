@@ -77,7 +77,7 @@ test("阅读文档时不展示批次续跑提示，继续复检由当前文档�
 });
 
 test("生成入口集中顶部，待确认更新导航位于左侧并复用已有多选范围", () => {
-  assert.match(pageSource, /@click="openQuickGenerate">更新项目规格/u);
+  assert.match(pageSource, /@click="openQuickGenerate">\{\{ checkedIds\.length \? `更新所选（\$\{checkedIds\.length\}）` : '更新项目规格' \}\}/u);
   assert.match(pageSource, /quickScopeLabel/u);
   assert.match(pageSource, /@click="openUpdates\(null\)">待确认更新/u);
   assert.match(pageSource, /id="knowledge-document-tab-node"/u);

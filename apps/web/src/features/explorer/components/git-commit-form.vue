@@ -96,9 +96,7 @@ function onCancel() {
         placeholder="详细描述 (可选)"
         :auto-size="{ minRows: 4, maxRows: 8 }"
       />
-      <a-tooltip title="不产生新提交，而是把当前改动补充到上一次提交里">
-        <a-checkbox v-model:checked="amend">修订上次提交</a-checkbox>
-      </a-tooltip>
+      <a-checkbox v-model:checked="amend" title="不产生新提交，而是把当前改动补充到上一次提交里">修订上次提交</a-checkbox>
     </div>
   </a-modal>
 </template>

@@ -335,40 +335,36 @@ function formatMessageTime(ts: number | null | undefined, mode: "short" | "full"
       <!-- 底部操作栏：纯图标按钮 + 完整参数（右侧，移动端换行） -->
       <div v-if="showMetadataBar || showDelete" class="msg__actions">
         <template v-if="showActionBar">
-          <a-tooltip title="复制" placement="bottom">
-            <button type="button" class="msg__action-btn" :disabled="copying" @click="copyMessageText" data-analytics-event="message_item_copy_message_text">
-              <CopyOutlined />
-            </button>
-          </a-tooltip>
-          <a-tooltip v-if="item.role === 'assistant' && item.format !== 'plain'" :title="showRaw ? '渲染' : '原文'" placement="bottom">
-            <button
-              type="button"
-              class="msg__action-btn"
-              :class="{ 'msg__action-btn--active': showRaw }"
-              @click="showRaw = !showRaw"
-             data-analytics-event="message_item_show_raw">
-              <CodeOutlined v-if="!showRaw" />
-              <EyeOutlined v-else />
-            </button>
-          </a-tooltip>
-          <a-tooltip v-if="item.role === 'user' && item.turnId && props.canRollback" title="回滚" placement="bottom">
-            <button type="button" class="msg__action-btn" :disabled="props.busy" @click="requestRollback" data-analytics-event="message_item_request_rollback">
-              <RollbackOutlined />
-            </button>
-          </a-tooltip>
-        </template>
-        <a-tooltip v-if="showDelete" title="删除消息" placement="bottom">
-          <button
-            type="button"
-            class="msg__action-btn msg__action-btn--danger"
-            :disabled="deleteBusy"
-            :aria-label="deleteBusy ? '正在删除消息' : '删除消息'"
-            @click="emit('deleteMessage', String(item.id))"
-           data-analytics-event="message_item_delete_message">
-            <LoadingOutlined v-if="deleteBusy" spin />
-            <DeleteOutlined v-else />
+          <button type="button" class="msg__action-btn" title="复制" :disabled="copying" @click="copyMessageText" data-analytics-event="message_item_copy_message_text">
+            <CopyOutlined />
           </button>
-        </a-tooltip>
+          <button
+            v-if="item.role === 'assistant' && item.format !== 'plain'"
+            type="button"
+            class="msg__action-btn"
+            :class="{ 'msg__action-btn--active': showRaw }"
+            :title="showRaw ? '渲染' : '原文'"
+            @click="showRaw = !showRaw"
+           data-analytics-event="message_item_show_raw">
+            <CodeOutlined v-if="!showRaw" />
+            <EyeOutlined v-else />
+          </button>
+          <button v-if="item.role === 'user' && item.turnId && props.canRollback" type="button" class="msg__action-btn" title="回滚" :disabled="props.busy" @click="requestRollback" data-analytics-event="message_item_request_rollback">
+            <RollbackOutlined />
+          </button>
+        </template>
+        <button
+          v-if="showDelete"
+          type="button"
+          class="msg__action-btn msg__action-btn--danger"
+          title="删除消息"
+          :disabled="deleteBusy"
+          :aria-label="deleteBusy ? '正在删除消息' : '删除消息'"
+          @click="emit('deleteMessage', String(item.id))"
+         data-analytics-event="message_item_delete_message">
+          <LoadingOutlined v-if="deleteBusy" spin />
+          <DeleteOutlined v-else />
+        </button>
         <span v-if="messageTimeLabel" class="msg__timestamp" :title="messageTimeTitle">{{ messageTimeLabel }}</span>
         <!-- 完整参数：右侧对齐（仅在调试侧栏开启时显示） -->
         <button
@@ -411,16 +407,12 @@ function formatMessageTime(ts: number | null | undefined, mode: "short" | "full"
       <div class="message-attachment-preview__titlebar">
         <span>附件预览</span>
         <div class="message-attachment-preview__title-actions">
-          <a-tooltip :title="previewFullscreenTitle">
-            <a-button size="small" type="text" :aria-label="previewFullscreenTitle" @click.stop="togglePreviewFullscreen" data-analytics-event="message_item_toggle_preview_fullscreen">
-              <component :is="previewFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
-            </a-button>
-          </a-tooltip>
-          <a-tooltip title="关闭">
-            <a-button size="small" type="text" aria-label="关闭附件预览" @click.stop="closeTextFilePreview" data-analytics-event="message_item_close_preview">
-              <CloseOutlined />
-            </a-button>
-          </a-tooltip>
+          <a-button size="small" type="text" :title="previewFullscreenTitle" :aria-label="previewFullscreenTitle" @click.stop="togglePreviewFullscreen" data-analytics-event="message_item_toggle_preview_fullscreen">
+            <component :is="previewFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
+          </a-button>
+          <a-button size="small" type="text" title="关闭" aria-label="关闭附件预览" @click.stop="closeTextFilePreview" data-analytics-event="message_item_close_preview">
+            <CloseOutlined />
+          </a-button>
         </div>
       </div>
     </template>
@@ -436,9 +428,7 @@ function formatMessageTime(ts: number | null | undefined, mode: "short" | "full"
             {{ previewFile.name }}
           </div>
         </div>
-        <a-tooltip title="复制" placement="bottom">
-          <a-button size="small" type="text" aria-label="复制" :disabled="copyingFile" @click="copyFileText" data-analytics-event="message_item_copy_file_text"><CopyOutlined /></a-button>
-        </a-tooltip>
+        <a-button size="small" type="text" title="复制" aria-label="复制" :disabled="copyingFile" @click="copyFileText" data-analytics-event="message_item_copy_file_text"><CopyOutlined /></a-button>
       </div>
       <div v-if="previewFileKind === 'markdown' || previewFileKind === 'html'" class="message-attachment-preview__rendered">
         <MarkdownPreview

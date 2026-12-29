@@ -9,7 +9,7 @@ import { KnowledgeAssetStore, knowledgeCategoryNodes, withKnowledgeDocumentDefau
 import { isKnowledgeRateLimitError, KnowledgeAssetError, knowledgeFailure, knowledgeHash, knowledgeJson, requireKnowledgeAssetActorContext } from "../src/knowledge/knowledgeAssetFiles.js";
 import { executeKnowledgeAssetReadTool } from "../src/knowledge/knowledgeAssetTools.js";
 
-/** 默认知识树：三个固定分类、八份规格和三份架构文档，读取时自动补齐。 */
+/** 默认知识树：三个固定分类、九份规格和三份架构文档，读取时自动补齐。 */
 function defaultTreeNodes() {
   return withKnowledgeDocumentDefaults({ schemaVersion: 3, instructions: "", nodes: knowledgeCategoryNodes() }).nodes;
 }

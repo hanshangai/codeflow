@@ -340,43 +340,41 @@ function onWindowMousedown(e: MouseEvent) {
     <template v-if="!embedded" #title>
       <div class="preview-window__titlebar">
         <span class="preview-window__title-text" :title="win.filePath">{{ fileName }}</span>
-        <a-tooltip v-if="canDownloadPreviewFile" title="下载文件">
-          <a-button
-            class="preview-window__title-action"
-            type="text"
-            size="small"
-            aria-label="下载文件"
-            :loading="downloadingFile"
-            @mousedown.stop
-            @click.stop="downloadPreviewFile"
-           data-analytics-event="explorer_preview_window_download_preview_file">
-            <DownloadOutlined />
-          </a-button>
-        </a-tooltip>
-        <a-tooltip :title="previewFullscreenTitle">
-          <a-button
-            class="preview-window__title-action"
-            type="text"
-            size="small"
-            :aria-label="previewFullscreenTitle"
-            @mousedown.stop
-            @click.stop="togglePreviewFullscreen"
-           data-analytics-event="explorer_preview_window_toggle_preview_fullscreen">
-            <component :is="previewFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
-          </a-button>
-        </a-tooltip>
-        <a-tooltip title="关闭预览">
-          <a-button
-            class="preview-window__title-action"
-            type="text"
-            size="small"
-            aria-label="关闭预览"
-            @mousedown.stop
-            @click.stop="closeWindow"
-           data-analytics-event="explorer_preview_window_close_window">
-            <CloseOutlined />
-          </a-button>
-        </a-tooltip>
+        <a-button
+          v-if="canDownloadPreviewFile"
+          class="preview-window__title-action"
+          type="text"
+          size="small"
+          title="下载文件"
+          aria-label="下载文件"
+          :loading="downloadingFile"
+          @mousedown.stop
+          @click.stop="downloadPreviewFile"
+         data-analytics-event="explorer_preview_window_download_preview_file">
+          <DownloadOutlined />
+        </a-button>
+        <a-button
+          class="preview-window__title-action"
+          type="text"
+          size="small"
+          :title="previewFullscreenTitle"
+          :aria-label="previewFullscreenTitle"
+          @mousedown.stop
+          @click.stop="togglePreviewFullscreen"
+         data-analytics-event="explorer_preview_window_toggle_preview_fullscreen">
+          <component :is="previewFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
+        </a-button>
+        <a-button
+          class="preview-window__title-action"
+          type="text"
+          size="small"
+          title="关闭预览"
+          aria-label="关闭预览"
+          @mousedown.stop
+          @click.stop="closeWindow"
+         data-analytics-event="explorer_preview_window_close_window">
+          <CloseOutlined />
+        </a-button>
       </div>
     </template>
 
@@ -399,17 +397,17 @@ function onWindowMousedown(e: MouseEvent) {
             <SaveOutlined />
           </a-button>
         </template>
-        <a-tooltip v-if="canCopyPreviewContent" title="复制" placement="bottom" :overlay-style="{ zIndex: modalZIndex + 1 }">
-          <a-button
-            size="small"
-            type="text"
-            aria-label="复制"
-            :disabled="copyingContent"
-            @click="doCopy"
-           data-analytics-event="explorer_preview_window_do_copy">
-            <CopyOutlined />
-          </a-button>
-        </a-tooltip>
+        <a-button
+          v-if="canCopyPreviewContent"
+          size="small"
+          type="text"
+          title="复制"
+          aria-label="复制"
+          :disabled="copyingContent"
+          @click="doCopy"
+         data-analytics-event="explorer_preview_window_do_copy">
+          <CopyOutlined />
+        </a-button>
         <a-button
           v-if="isMarkdownPreview"
           size="small"

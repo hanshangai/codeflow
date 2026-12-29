@@ -4,9 +4,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import type { ConversationEventInput, ItemId, ThreadId, TurnId, WorkspaceId } from "@codeflowai/shared";
+import type { ConversationEventInput, ItemId, RawEngineEventInput, ThreadId, TurnId, WorkspaceId } from "@codeflowai/shared";
 
 import { AntigravityThreadSession, buildAntigravityEnv } from "../src/engines/antigravity/antigravityThreadSession.js";
+import { EngineTimeoutError } from "../src/engines/turnTimeoutController.js";
 import type { SendMessageInput, ThreadEventEmitters } from "../src/engines/threadSession.js";
 
 const FAKE_ACP_SERVER = `
@@ -74,7 +75,30 @@ rl.on("line", (line) => {
     const text = (msg.params.prompt || []).filter((block) => block.type === "text").map((block) => block.text).join("\\n");
     if (text.includes("wait-for-cancel")) {
       pendingPrompt = msg.id;
+      setTimeout(() => {
+        if (pendingPrompt === msg.id) {
+          send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+          pendingPrompt = null;
+        }
+      }, 150);
       return;
+    }
+    if (text.includes("duplicate-message-ids")) {
+      send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", messageId: "message-1", content: { type: "text", text: "same " } } } });
+      send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", messageId: "message-1", content: { type: "text", text: "answer" } } } });
+      send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", messageId: "message-2", content: { type: "text", text: "same answer" } } } });
+      return send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+    }
+    if (text.includes("similar-message-ids")) {
+      send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", messageId: "message-1", content: { type: "text", text: "answer is ready" } } } });
+      send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", messageId: "message-2", content: { type: "text", text: "answer is " } } } });
+      send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", messageId: "message-2", content: { type: "text", text: "different" } } } });
+      return send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+    }
+    if (text.includes("distinct-message-ids")) {
+      send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", messageId: "message-1", content: { type: "text", text: "first answer" } } } });
+      send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", messageId: "message-2", content: { type: "text", text: "second answer" } } } });
+      return send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
     }
     if (text.includes("platform-permission")) {
       const permissionId = nextAgentId++;
@@ -109,6 +133,7 @@ rl.on("line", (line) => {
       return;
     }
     if (text.includes("stream-tool")) {
+      send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "another-session", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "another-session" } } } });
       send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "thinking" } } } });
       send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "tool_call", toolCallId: "tool-9", title: "read_file", kind: "read", status: "pending", rawInput: { path: "a.ts" } } } });
       send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "tool_call_update", toolCallId: "tool-9", status: "in_progress", content: [{ type: "text", text: "part-1" }] } } });
@@ -120,6 +145,7 @@ rl.on("line", (line) => {
         { content: "实现修复", status: "in_progress" },
       ] } } });
       send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "usage_update", used: 321, size: 1048576 } } });
+      send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "future_update", diagnostic: true } } });
       return send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn", usage: { inputTokens: 900, outputTokens: 40, cachedReadTokens: 100, cachedWriteTokens: 0, thoughtTokens: 5, totalTokens: 940 } } });
     }
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", messageId: "step-1", content: { type: "text", text: "plain-ok" } } } });
@@ -183,11 +209,12 @@ function input(overrides: Partial<SendMessageInput> = {}): SendMessageInput {
 
 function collectors() {
   const events: ConversationEventInput[] = [];
+  const rawEvents: RawEngineEventInput[] = [];
   const emitters: ThreadEventEmitters = {
     conversation: (event) => { events.push(event); },
-    raw: () => {},
+    raw: (event) => { rawEvents.push(event); },
   };
-  return { events, emitters };
+  return { events, rawEvents, emitters };
 }
 
 test("Antigravity session maps ACP updates, context and tools into canonical events", async (t) => {
@@ -238,6 +265,103 @@ test("Antigravity session maps ACP updates, context and tools into canonical eve
   assert.ok(log.some((entry: any) => entry.method === "session/set_config_option" && entry.params.configId === "model" && entry.params.value === "gemini-4-carbon"));
   assert.ok(log.some((entry: any) => entry.method === "session/set_config_option" && entry.params.configId === "thought_level" && entry.params.value === "low"));
   assert.ok(log.some((entry: any) => entry.method === "session/set_mode" && entry.params.modeId === "plan"));
+});
+
+test("Antigravity records ACP updates for the current turn, excluding session replay and unrelated sessions", async (t) => {
+  const f = setup(t);
+  const { session } = f.createSession("saved-session");
+  t.after(async () => { await session.dispose(); });
+  const { rawEvents, emitters } = collectors();
+
+  const result = await session.sendMessage(input({ text: "stream-tool" }), emitters);
+
+  assert.equal(result.responseText, "hello world");
+  assert.equal(rawEvents.length, 9);
+  assert.ok(rawEvents.every(event => event.workspaceId === "local:test" && event.threadId === "thread-test"
+    && event.engine === "antigravity" && event.clientTurnId === "turn-1" && event.source === "antigravity.acp"));
+  assert.deepEqual(rawEvents[0]?.data, { method: "session/update", params: { sessionId: "session-antigravity",
+    update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "thinking" } } } });
+  assert.deepEqual(rawEvents[0]?.emittedTypes, ["item.reasoning.started", "item.reasoning.delta"]);
+  assert.equal(rawEvents[0]?.action, "mapped");
+  assert.deepEqual(rawEvents.at(-1)?.data, { method: "session/update", params: { sessionId: "session-antigravity",
+    update: { sessionUpdate: "future_update", diagnostic: true } } });
+  assert.deepEqual(rawEvents.at(-1)?.emittedTypes, []);
+  assert.equal(rawEvents.at(-1)?.handled, false);
+  assert.equal(rawEvents.at(-1)?.action, "unhandled");
+});
+
+test("Antigravity continues the turn if the raw event emitter fails", async (t) => {
+  const f = setup(t);
+  const { session } = f.createSession();
+  t.after(async () => { await session.dispose(); });
+  const { events, emitters } = collectors();
+  const failure = new Error("raw event admission failed");
+  let attempts = 0;
+  emitters.raw = () => { attempts++; throw failure; };
+
+  const result = await session.sendMessage(input({ text: "stream-tool" }), emitters);
+
+  assert.equal(result.responseText, "hello world");
+  assert.ok(attempts > 1);
+  assert.ok(events.some(event => event.type === "item.agentMessage.delta"));
+  assert.equal(events.some(event => event.type === "turn.error"), false);
+  assert.equal(session.hasActiveTurn(), false);
+});
+
+test("Antigravity session coalesces identical adjacent assistant messages from distinct ACP message IDs", async (t) => {
+  const f = setup(t);
+  const { session } = f.createSession();
+  t.after(async () => { await session.dispose(); });
+  const { events, emitters } = collectors();
+
+  const result = await session.sendMessage(input({ text: "duplicate-message-ids" }), emitters);
+  const started = events.filter((event) => event.type === "item.agentMessage.started");
+  const completed = events.filter((event) => event.type === "item.agentMessage.completed") as Array<Extract<ConversationEventInput, { type: "item.agentMessage.completed" }>>;
+
+  assert.equal(result.responseText, "same answer");
+  assert.equal(started.length, 1);
+  assert.deepEqual(completed.map((event) => event.payload.text), ["same answer"]);
+});
+
+test("Antigravity session keeps different assistant messages from one turn", async (t) => {
+  const f = setup(t);
+  const { session } = f.createSession();
+  t.after(async () => { await session.dispose(); });
+  const { events, emitters } = collectors();
+
+  const result = await session.sendMessage(input({ text: "distinct-message-ids" }), emitters);
+  const completed = events.filter((event) => event.type === "item.agentMessage.completed") as Array<Extract<ConversationEventInput, { type: "item.agentMessage.completed" }>>;
+
+  assert.equal(result.responseText, "second answer");
+  assert.deepEqual(completed.map((event) => event.payload.text), ["first answer", "second answer"]);
+});
+
+test("Antigravity session keeps a distinct message that shares a prefix with the prior answer", async (t) => {
+  const f = setup(t);
+  const { session } = f.createSession();
+  t.after(async () => { await session.dispose(); });
+  const { events, emitters } = collectors();
+
+  await session.sendMessage(input({ text: "similar-message-ids" }), emitters);
+  const completed = events.filter((event) => event.type === "item.agentMessage.completed") as Array<Extract<ConversationEventInput, { type: "item.agentMessage.completed" }>>;
+
+  assert.deepEqual(completed.map((event) => event.payload.text), ["answer is ready", "answer is different"]);
+});
+
+test("Antigravity session idle timeout cancels an ACP prompt that never reaches a terminal response", async (t) => {
+  const f = setup(t);
+  const { session } = f.createSession();
+  t.after(async () => { await session.dispose(); });
+  const { emitters } = collectors();
+
+  await assert.rejects(
+    session.sendMessage(input({
+      text: "wait-for-cancel",
+      timeoutPolicy: { mode: "activity", startupTimeoutMs: 1_000, engineIdleTimeoutMs: 30 },
+    }), emitters),
+    (error: unknown) => error instanceof EngineTimeoutError && error.code === "engine_idle_timeout",
+  );
+  assert.equal(session.hasActiveTurn(), false);
 });
 
 test("Antigravity session auto-approves in full-access and prompts in current mode", async (t) => {

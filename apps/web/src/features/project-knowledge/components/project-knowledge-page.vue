@@ -187,7 +187,7 @@ const busy = ref(false);
 const errorText = ref<string | null>(null);
 const errorDiagnostics = ref<{ code: string; source: string; requestId: string | null; operation: string | null; rootCause: string | null } | null>(null);
 const treeOpen = ref(true);
-const assistantOpen = ref(true);
+const assistantOpen = ref(false);
 const sessionMenuOpen = ref(false);
 const editing = ref(false);
 const editContent = ref("");
@@ -359,10 +359,10 @@ const snapshotStatesReady = computed(() => {
 });
 const visibleWorkTree = computed(() => knowledgeLibraryTree(snapshot.value?.tree.nodes ?? [], snapshot.value?.states ?? [], taskList.value, pendingChangeNodes.value, snapshot.value?.latestRevisionIds, { pendingReady: snapshotStatesReady.value }));
 const visibleTreeNodes = computed(() => visibleWorkTree.value.nodes);
-/** 空概览由中央引导承担主操作，顶部不再重复展示更新规格按钮。 */
+/** 尚无已生效规格且无待处理事项时由概览引导承担主操作，顶部不重复展示更新按钮。 */
 const overviewSummary = computed(() => knowledgeOverview(snapshot.value, taskList.value, pendingChangeNodes.value));
-const overviewOnboarding = computed(() => overviewOpen.value && !loading.value && snapshotStatesReady.value
-  && !(overviewSummary.value.adoptedCount || overviewSummary.value.pendingCount || overviewSummary.value.generatingCount || overviewSummary.value.issues.length));
+const overviewOnboarding = computed(() => overviewOpen.value && !loading.value && snapshotStatesReady.value && !checkedIds.value.length
+  && !overviewSummary.value.specificationCount && !overviewSummary.value.pendingCount && !overviewSummary.value.generatingCount && !overviewSummary.value.issues.length);
 /** 本次完成更新的待确认数量，供结果提示条展示。 */
 const completedResultCount = computed(() => completedResultRun.value ? visibleWorkTree.value.updates.filter(update => update.runId === completedResultRun.value!.id).length : 0);
 const nodeMap = computed(() => new Map(visibleTreeNodes.value.map(item => [item.id, item])));
@@ -385,6 +385,11 @@ const editableDocumentIds = computed(() => visibleTreeNodes.value.filter(item =>
 const deletableNodeIds = computed(() => visibleTreeNodes.value.filter(item => formalNodeIds.value.has(item.id)
   && !DEFAULT_DOCUMENT_IDS.has(item.id) && (item.contentMode !== "directory" || item.parentId !== null)).map(item => item.id));
 const RULES_ROOT_ID = "knowledge-specifications", ARCHITECTURE_ROOT_ID = "knowledge-architecture", PRODUCT_ROOT_ID = "knowledge-product";
+/** 项目规格目录下的文档统一使用规格术语，避免和项目知识库资料混淆。 */
+function isSpecificationNode(item: KnowledgeAssetNode | null): boolean {
+  const root = item ? ancestors(item)[0] : undefined;
+  return Boolean(root && (root.category === "specifications" || root.id === RULES_ROOT_ID));
+}
 /** 旧架构分类内容已并入项目知识库：隐藏原根目录，把其节点挂到项目知识库下展示。 */
 const displayTreeNodes = computed(() => {
   const nodes = visibleTreeNodes.value;
@@ -442,7 +447,7 @@ async function openImportForDirectory(nodeId: string): Promise<void> {
 const treeProjectionReady = computed(() => Boolean(snapshot.value) || taskList.value.length > 0 || visibleTreeNodes.value.length > 0);
 const treeLoading = computed(() => !treeProjectionReady.value && loading.value);
 const treeEmptyText = computed(() => snapshot.value || loading.value ? undefined : "规格库目录读取失败");
-const treeTitle = "规格知识库";
+const treeTitle = "目录";
 const visibleTreeCount = computed(() => displayTreeNodes.value.length);
 const currentUpdatesCount = computed(() => readingNodeId.value ? visibleWorkTree.value.updates.filter(update => update.nodeId === readingNodeId.value).length + (pendingChangeNodes.value.find(item => item.nodeId === readingNodeId.value)?.count ?? 0) : 0);
 const autoPreview = computed(() => Boolean(!editing.value && !documentReadError.value && node.value && node.value.contentMode !== "directory" && !detail.value?.reference && !nodeLoading.value && !detail.value?.current && currentUpdatesCount.value && suppressAutoPreview.value !== readingNodeId.value));
@@ -590,7 +595,17 @@ const previewReviewStatus = computed(() => {
   const report = previewReports.value[0];
   return report ? report.stale ? "复检已失效" : report.outcome === "passed" ? "复检通过" : report.outcome === "passed_with_warnings" ? "复检通过（有提醒）" : "发现问题" : previewReviewItem.value ? knowledgeReviewLabel(previewReviewItem.value) : "未复检";
 });
-const statusLabel = computed(() => node.value?.contentMode === "directory" ? "目录" : node.value?.contentMode === "reference" ? "实时引用" : detail.value?.drafts.length ? "有待采用版本" : detail.value?.current ? "已确认采用" : "待生成");
+const statusLabel = computed(() => {
+  const current = node.value;
+  if (!current) return "";
+  if (current.contentMode === "directory") return "目录";
+  if (current.contentMode === "reference") return "实时引用";
+  const state = statesById.value.get(current.id);
+  if (detail.value?.drafts.length || !detail.value && state?.draftCount) return "有待采用版本";
+  if (detail.value?.current || !detail.value && state?.revisionId) return "已确认采用";
+  if (nodeLoading.value) return "加载中";
+  return isSpecificationNode(current) ? "待补充" : "待生成";
+});
 /** 已入库启用用绿色标识；其余状态沿用默认标签样式。 */
 const statusColor = computed(() => statusLabel.value === "已确认采用" ? "green" : undefined);
 const thread = computed(() => assistantThreadId.value ? chat.threadSummaryById(assistantThreadId.value) : null);
@@ -1006,7 +1021,7 @@ function restorePageState(): KnowledgePageState | null {
     return { selectedId: typeof legacyNode === "string" ? legacyNode : typeof value.selectedId === "string" ? value.selectedId : null,
       directoryPreviewId: typeof value.directoryPreviewId === "string" ? value.directoryPreviewId : null,
       viewTab, overviewOpen: value.overviewOpen === true,
-      assistantOpen: value.assistantOpenExplicit === true ? value.assistantOpen === true : true, assistantOpenExplicit: true,
+      assistantOpen: value.assistantOpenExplicit === true ? value.assistantOpen === true : false, assistantOpenExplicit: true,
       selectedChangeId: typeof value.selectedChangeId === "string" ? value.selectedChangeId : null,
       updatesTarget: target ? { scopeNodeId: typeof target.scopeNodeId === "string" ? target.scopeNodeId : null, changeId: typeof target.changeId === "string" ? target.changeId : null, focusId: typeof target.focusId === "string" ? target.focusId : null, focusRunId: typeof target.focusRunId === "string" ? target.focusRunId : undefined, report: target.report === true, recoveryRunId: typeof target.recoveryRunId === "string" ? target.recoveryRunId : undefined }
         : value.updatesOpen === true || value.pageView === "results" || value.pageView === "approvals" ? { scopeNodeId: typeof legacyNode === "string" ? legacyNode : null } : null };
@@ -1248,7 +1263,7 @@ async function editDocumentFromTree(nodeId: string): Promise<void> {
     viewTab.value = "node";
   } else if (!await selectNode(nodeId) || readingNodeId.value !== nodeId) return;
   if (!node.value || node.value.contentMode === "directory" || node.value.contentMode === "reference") return;
-  if (previewIsDraft.value || !documentText.value) { message.info("当前文档有待确认版本，请先处理后再编辑正文"); return; }
+  if (previewIsDraft.value) { message.info("当前文档有待确认版本，请先处理后再编辑正文"); return; }
   startEditing();
 }
 /** 删除知识文件或目录时彻底清理节点及后代数据并退回父目录；原始项目文件保留。 */
@@ -1834,7 +1849,7 @@ async function load(): Promise<void> {
   importOpen.value = false; importLoading.value = false; importItems.value = []; importDirectories.value = [];
   importCategory.value = "product"; importAppliesTo.value = ""; importTargetNodeId.value = null;
   importNextOffset.value = null; selectedImportPaths.value = []; selectedImportFiles.value = {}; selectedImportDirectories.value = []; importProgress.value = ""; importDirectory.value = ""; importDirectoryInput.value = ""; importError.value = null; importSubmitError.value = null;
-  if (!narrowScreen.value) assistantOpen.value = restoredPage?.assistantOpen ?? true;
+  if (!narrowScreen.value) assistantOpen.value = restoredPage?.assistantOpen ?? false;
   if (!scope) { hydratingPageState = false; return; }
   // 有缓存时先交付目录和上次正文，首屏快照与状态补齐继续在后台进行。
   if (cachedSnapshot) {
@@ -2905,6 +2920,12 @@ async function uploadKnowledgeDocument(file: File, overwrite = false): Promise<b
 function beforeUploadKnowledgeDocument(file: File): Promise<boolean> {
   return uploadKnowledgeDocument(file);
 }
+/** 清空目录多选，恢复整个项目范围。 */
+function clearCheckedIds(): void {
+  if (!checkedIds.value.length) return;
+  checkedIds.value = [];
+  selectionResetKey.value += 1;
+}
 function openMobilePanel(panel: "tree" | "assistant"): void {
   if (panel === "tree") { treeOpen.value = !treeOpen.value; assistantOpen.value = false; }
   else { assistantOpen.value = !assistantOpen.value; treeOpen.value = false; }
@@ -3009,8 +3030,9 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
       </div>
       <div class="header-actions">
         <a-tag v-if="snapshot && !canWrite">只读</a-tag>
-        <a-button v-if="!overviewOnboarding" :title="`${checkedIds.length ? `所选 ${checkedIds.length} 项及其后代` : '整个项目'}：整理精简规格并自动检查，完成后由你确认应用。`" type="primary" :size="narrowScreen ? 'small' : 'middle'" :loading="buildStarting" :disabled="quickGenerateDisabled" @click="openQuickGenerate">更新项目规格</a-button>
-        <a-dropdown :trigger="['click']"><a-button :size="narrowScreen ? 'small' : 'middle'" type="text" shape="circle" aria-label="规格库更多操作"><template #icon><EllipsisOutlined /></template></a-button><template #overlay><a-menu><a-menu-item @click="changeHistoryOpen = true">修改记录</a-menu-item><a-menu-item :disabled="!canWrite || !nodeCount" @click="updateSettingsOpen = true">定时更新</a-menu-item><a-menu-divider /><a-menu-item :disabled="!canWrite || busy || updatesBusy || !nodeCount" @click="openReview()">{{ checkedIds.length ? `复检所选 · ${checkedIds.length}项` : '复检全项目' }}</a-menu-item></a-menu></template></a-dropdown>
+        <a-tag v-if="checkedIds.length" closable class="selection-tag" @close="clearCheckedIds">已选 {{ checkedIds.length }} 项</a-tag>
+        <a-button v-if="!overviewOnboarding" :title="`${checkedIds.length ? `所选 ${checkedIds.length} 项及其后代` : '整个项目'}：整理精简规格并自动检查，完成后由你确认应用。`" type="primary" :size="narrowScreen ? 'small' : 'middle'" :loading="buildStarting" :disabled="quickGenerateDisabled" @click="openQuickGenerate">{{ checkedIds.length ? `更新所选（${checkedIds.length}）` : '更新项目规格' }}</a-button>
+        <a-dropdown :trigger="['click']"><a-button :size="narrowScreen ? 'small' : 'middle'" type="text" shape="circle" aria-label="规格库更多操作"><template #icon><EllipsisOutlined /></template></a-button><template #overlay><a-menu><a-menu-item @click="changeHistoryOpen = true">修改记录</a-menu-item><a-sub-menu key="advanced" title="高级维护"><a-menu-item :disabled="!canWrite || !nodeCount" @click="updateSettingsOpen = true">定时更新</a-menu-item><a-menu-item :disabled="!canWrite || busy || updatesBusy || !nodeCount" @click="openReview()">{{ checkedIds.length ? `复检所选 · ${checkedIds.length}项` : '复检全项目' }}</a-menu-item></a-sub-menu></a-menu></template></a-dropdown>
       </div>
     </header>
     <nav class="mobile-panels" aria-label="规格库面板"><button type="button" aria-label="规格库目录" :aria-expanded="treeOpen" @click="openMobilePanel('tree')">{{ treeTitle }} <span>{{ visibleTreeCount }}</span></button><button v-if="!libraryNoAssistant" type="button" aria-label="会话面板" :aria-expanded="assistantOpen" @click="openMobilePanel('assistant')">✦ 会话面板 <span v-if="threadRunning || activeRun?.active" class="working-indicator" /></button></nav>
@@ -3053,7 +3075,7 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
         <a-button class="overview-link" type="text" :aria-pressed="showUpdates && !updatesScopeNodeId" :disabled="busy || updatesBusy" @click="openUpdates(null)">待确认更新<span v-if="visibleWorkTree.targetCount" class="overview-link__count" :title="`${visibleWorkTree.targetCount} 项待确认更新`">{{ visibleWorkTree.targetCount }}</span></a-button>
         <a-skeleton v-if="treeLoading" active :paragraph="{ rows: 7 }" />
         <KnowledgeAssetTree v-else :nodes="displayTreeNodes" :states="snapshot?.states ?? []" :selected-id="selectedId" :workspace-key="treeStorageKey()" :legacy-workspace-key="conversationStorageKey()" :can-write="canWrite && !busy && !updatesBusy" :busy="busy || updatesBusy" :counts="visibleWorkTree.documentCounts" :structure-counts="visibleWorkTree.structureCounts" :generating-counts="visibleWorkTree.generatingCounts" :importable-ids="importableDirectoryIds" :editable-ids="editableDocumentIds" :deletable-ids="deletableNodeIds" :new-node-ids="visibleWorkTree.newIds" :read-only-ids="[...legacyArchitectureIds]" :no-generate-ids="noAiDirectoryIds" :no-select-ids="productNodeIds" :empty-text="treeEmptyText" :selection-reset-key="selectionResetKey" @select="selectTreeNode" @checked-change="checkedIds = $event" @import="openImportForDirectory" @edit="editDocumentFromTree" @delete="deleteNodeById" @generate="startBuild([$event])" @review="reviewTreeNode" @updates="openUpdates($event)" />
-        <footer aria-label="规格库统计"><a-button v-if="snapshotStatesError" type="text" size="small" :disabled="resultsLoading || Boolean(activeRun?.active)" :title="snapshotStatesError" @click="refreshSnapshotStates(workspaceId, scopeEpoch, snapshot?.treeHash ?? null)">状态读取失败，重试</a-button><a-spin v-else-if="snapshot && !snapshotStatesReady" size="small" /><template v-else><span><i class="legend-dot ready" />已有 {{ readyCount }}</span><span><i class="legend-dot" />待补充规格 {{ emptyCount }}</span><span v-if="visibleWorkTree.generatingCount"><i class="legend-dot generating" />生成中 {{ visibleWorkTree.generatingCount }}</span><span><i class="legend-dot draft" />待确认 {{ draftCount }}</span></template></footer>
+        <footer aria-label="规格库统计"><a-button v-if="snapshotStatesError" type="text" size="small" :disabled="resultsLoading || Boolean(activeRun?.active)" :title="snapshotStatesError" @click="refreshSnapshotStates(workspaceId, scopeEpoch, snapshot?.treeHash ?? null)">状态读取失败，重试</a-button><a-spin v-else-if="snapshot && !snapshotStatesReady" size="small" /><template v-else><span title="已确认采用的规格正文或引用资料"><i class="legend-dot ready" />已生效 {{ readyCount }}</span><span title="内置默认规格或其他规格尚未补充正文，可按需初始化"><i class="legend-dot" />待补充规格 {{ emptyCount }}</span><span v-if="visibleWorkTree.generatingCount" title="正在生成或复检的文档"><i class="legend-dot generating" />生成中 {{ visibleWorkTree.generatingCount }}</span><span title="有候选更新等待确认采用"><i class="legend-dot draft" />待确认更新 {{ draftCount }}</span></template></footer>
         <DesktopPanelResizeHandle
           v-if="!narrowScreen"
           :value="treeEffectiveWidth"
@@ -3082,7 +3104,7 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
           </div>
           <div v-if="node && (!showUpdates || updatesScopeNodeId)" class="workspace-tabs__actions">
             <a-tag :color="statusColor">{{ statusLabel }}</a-tag>
-            <template v-if="!showUpdates && viewTab === 'node' && documentText && node.contentMode !== 'reference' && editing">
+            <template v-if="!showUpdates && viewTab === 'node' && (documentText || editing) && node.contentMode !== 'reference' && editing">
               <a-button size="small" @click="editing = false; editContent = documentText">取消</a-button>
               <a-button size="small" type="primary" :loading="busy" :disabled="!canWrite" @click="saveManual">保存到项目</a-button>
             </template>
@@ -3110,7 +3132,7 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
         <!-- 采用至结果定位完成前持续加载，保留组件执行请求和失败恢复。 -->
         <div v-if="showUpdates && updatesBusy" class="node-loading" role="status" aria-live="polite" aria-busy="true"><a-spin aria-hidden="true" /><span>加载中</span></div>
         <KnowledgeUpdates v-if="showUpdates" v-show="!updatesBusy" :workspace-id="workspaceId" :context="ctx()" :nodes="visibleTreeNodes" :formal-nodes="snapshot?.tree.nodes ?? []" :runs="taskList" :updates="visibleWorkTree.updates" :index-loading="resultsLoading" :index-error="resultsLoadError" :scope-node-id="updatesScopeNodeId" :change-id="updatesTarget?.changeId" :focus-id="updatesTarget?.focusId" :focus-run-id="updatesTarget?.focusRunId" v-model:view="candidateView" :recovery-run-id="updatesTarget?.recoveryRunId" :recheck-sources="recheckChangeSources" :retry-index="retryUpdatesIndex" :after-apply="afterApply" @stop-run="stopGeneration($event)" @focus="rememberUpdateFocus" @preview="updatePreview = $event" :can-write="canWrite" :actions-busy="busy || threadRunning || executionThreadRunning || Boolean(pendingBatch)" @recheck="recheckKnowledgeChange" @review="openReview([$event], false)" @resume-review="resumeCandidateReview" @repair="repairReport" @repair-issue="repairIssue" @return-to-generation="returnToGeneration" @close="closeUpdates" @changed="updatesChanged" @open-file="openWorkspaceFile" @busy="handleUpdatesBusy" @error="(cause, context) => errorText = reportError(cause, 'KNOWLEDGE_UPDATES_FAILED', context)" />
-        <KnowledgeOverview v-else-if="overviewOpen" :snapshot="snapshot" :runs="taskList" :changes="pendingChangeNodes" :loading="loading || Boolean(snapshot && !snapshotStatesReady && !snapshotStatesError)" :state-error="snapshotStatesError" :run-error="resultsLoadError" :can-write="canWrite" :busy="busy || updatesBusy || buildStarting || binding || conversationLoading || taskList.some(run => run.active)" @improve="openQuickGenerate" @discuss="openSpecificationConversation" @updates="openUpdates(null)" @import="openImport()" @select="selectTreeNode" @retry="retryOverview" @policy="policyOpen = true" />
+        <KnowledgeOverview v-else-if="overviewOpen" :snapshot="snapshot" :runs="taskList" :changes="pendingChangeNodes" :loading="loading || Boolean(snapshot && !snapshotStatesReady && !snapshotStatesError)" :state-error="snapshotStatesError" :run-error="resultsLoadError" :can-write="canWrite" :busy="busy || updatesBusy || buildStarting || binding || conversationLoading || taskList.some(run => run.active)" :selected-count="checkedIds.length" @improve="openQuickGenerate" @discuss="openSpecificationConversation" @updates="openUpdates(null)" @import="openImport()" @select="selectTreeNode" @retry="retryOverview" @policy="policyOpen = true" />
         <!-- 尚未确定正式正文或候选预览时保持加载，避免先渲染普通正文页。 -->
         <div v-else-if="documentReadError" class="empty" role="alert"><h3>文档读取失败</h3><p>{{ documentReadError.message }}</p><a-button :disabled="busy || updatesBusy" @click="retryReadDocument">重新读取文档</a-button></div>
         <div v-else-if="readingPending" class="node-loading" role="status" aria-live="polite" aria-busy="true"><a-spin aria-hidden="true" /><span>加载中</span></div>
@@ -3119,13 +3141,14 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
           <div id="knowledge-document-view-panel" :role="viewTab === 'review' ? undefined : 'tabpanel'" :aria-labelledby="viewTab === 'review' ? undefined : `knowledge-document-tab-${viewTab}`" class="content" :class="{ 'editing-content': editing && viewTab === 'node', 'document-loading': documentLoading }">
             <div v-if="documentLoading" class="node-loading" role="status" aria-live="polite" aria-busy="true"><a-spin aria-hidden="true" /><span>加载中</span></div>
             <template v-else>
+            <p v-if="viewTab === 'node' && node.summary && !editing && !isProductNode(node) && !isLegacyArchitecture(node)" class="node-summary">{{ node.summary }}</p>
             <div v-if="previewIsDraft && !currentUpdatesCount" class="revision-bar">
               <span v-if="previewDocument">待采用 · {{ dayjs(previewDocument.revision.createdAt).format('YYYY-MM-DD HH:mm:ss') }}</span>
               <span class="revision-review-status">{{ previewReviewStatus }}</span>
               <a-button v-if="previewIsDraft" size="small" :disabled="!canWrite || busy || revisionLoading || reportsLoading" @click="adopt(previewRevisionId!)">采用此版本</a-button>
             </div>
-            <div v-if="viewTab === 'node' && node.contentMode === 'directory'" class="empty node-empty"><h3>{{ isProductNode(node) ? '还没有项目知识库资料' : '此目录暂无内容' }}</h3><p>{{ isLegacyArchitecture(node) ? '架构说明已并入项目知识库，仅支持阅读、检索和手工编辑。' : isProductNode(node) ? '导入本地文档或选择项目内已有文件，保留原文并支持检索引用。' : node.id === RULES_ROOT_ID ? '使用右上角「更新项目规格」整理本目录的规格。' : '从项目代码和文档中整理此目录的规格与知识。' }}</p><a-button v-if="isProductNode(node)" type="primary" :disabled="!canWrite || busy || !snapshotStatesReady" @click="openImportForNode(node)">导入文档</a-button><a-button v-else-if="!isLegacyArchitecture(node) && node.id !== RULES_ROOT_ID" :disabled="!canWrite || busy || !snapshotStatesReady" @click="startBuild([node.id])">生成此目录知识</a-button></div>
-            <div v-else-if="viewTab === 'node' && (documentText || detail?.reference)" class="document" :class="{ 'document-editing': editing }">
+            <div v-if="viewTab === 'node' && node.contentMode === 'directory'" class="empty node-empty"><h3>{{ isProductNode(node) ? '还没有项目知识库资料' : isSpecificationNode(node) ? '此目录暂无规格' : '此目录暂无内容' }}</h3><p>{{ isLegacyArchitecture(node) ? '架构说明已并入项目知识库，仅支持阅读、检索和手工编辑。' : isProductNode(node) ? '导入本地文档或选择项目内已有文件，保留原文并支持检索引用。' : node.id === RULES_ROOT_ID ? '使用右上角「更新项目规格」整理本目录的规格。' : isSpecificationNode(node) ? '从项目代码和资料中整理此目录的规格。' : '从项目代码和文档中整理此目录的规格与知识。' }}</p><a-button v-if="isProductNode(node)" type="primary" :disabled="!canWrite || busy || !snapshotStatesReady" @click="openImportForNode(node)">导入文档</a-button><a-button v-else-if="!isLegacyArchitecture(node) && node.id !== RULES_ROOT_ID" :type="isSpecificationNode(node) ? 'primary' : undefined" :disabled="!canWrite || busy || !snapshotStatesReady" @click="startBuild([node.id])">{{ isSpecificationNode(node) ? '生成此目录规格' : '生成此目录知识' }}</a-button></div>
+            <div v-else-if="viewTab === 'node' && (documentText || detail?.reference || editing)" class="document" :class="{ 'document-editing': editing }">
               <div v-if="node.contentMode === 'reference'" class="reference-status"><strong>实时引用 · {{ detail?.reference?.state === 'changed' ? '原文已变化' : '原文未变化' }}</strong><a-button type="link" size="small" @click="openWorkspaceFile(node.reference!.path)">打开原文</a-button><code>{{ node.reference?.path }}</code><span>读取时间：{{ referenceReadAt }}</span><a-button size="small" :loading="nodeLoading" @click="readNode(node.id)">重新读取原文</a-button></div>
               <div v-if="searchLocation && !editing" ref="searchLocationElement">
                 <a-alert data-testid="knowledge-search-location" :type="searchLocation.warning ? 'warning' : 'info'" :message="searchLocation.warning || `命中章节：${searchLocation.hit.heading || node.title} · 第 ${searchLocation.hit.startLine}–${searchLocation.hit.endLine} 行`" show-icon>
@@ -3137,9 +3160,11 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
             </div>
             <div v-else-if="viewTab === 'node' && !nodeLoading && !revisionLoading" class="empty node-empty">
               <span class="empty-symbol" aria-hidden="true">▤</span>
-              <h3>{{ currentUpdatesCount ? '已有待确认变更' : node.contentMode === 'reference' ? '实时原文不可用' : isProductNode(node) ? '这份资料还没有内容' : '这份知识还没有内容' }}</h3>
-              <p v-if="!currentUpdatesCount">{{ node.contentMode === 'reference' ? '原文读取失败，请检查错误信息后重试。' : isProductNode(node) ? '请导入或上传资料后查看内容。' : '生成前会先判断内容价值，已有资料足够时直接引用。' }}</p>
-              <div class="quick-actions"><a-button v-if="currentUpdatesCount" @click="setWorkspaceView('diff')">查看变更</a-button><a-button v-else-if="node.contentMode === 'reference'" @click="readNode(node.id)">重新读取</a-button><a-button v-else-if="!isLegacyArchitecture(node) && !isProductNode(node)" :disabled="!canWrite || !snapshotStatesReady" @click="startBuild([node.id])">生成这份知识</a-button></div>
+              <h3>{{ currentUpdatesCount ? '已有待确认变更' : node.contentMode === 'reference' ? '实时原文不可用' : isProductNode(node) ? '这份资料还没有内容' : isSpecificationNode(node) ? '这份规格还没有补充' : '这份知识还没有内容' }}</h3>
+              <p v-if="!currentUpdatesCount">{{ node.contentMode === 'reference' ? '原文读取失败，请检查错误信息后重试。' : isProductNode(node) ? '请导入或上传资料后查看内容。' : isSpecificationNode(node) ? (DEFAULT_DOCUMENT_IDS.has(node.id) && !LEGACY_DEFAULT_DOCUMENT_IDS.has(node.id) ? '内置规格模板，可按需从项目代码和资料生成；没有依据的规则保持空白。' : '从项目代码和资料中整理这份规格；没有依据的规则保持空白。') : '生成前会先判断内容价值，已有资料足够时直接引用。' }}</p>
+              <div v-if="currentUpdatesCount" class="quick-actions"><a-button @click="setWorkspaceView('diff')">查看变更</a-button></div>
+              <div v-else-if="node.contentMode === 'reference'" class="quick-actions"><a-button @click="readNode(node.id)">重新读取</a-button></div>
+              <div v-else-if="!isLegacyArchitecture(node) && !isProductNode(node)" class="quick-actions"><a-button type="primary" :disabled="!canWrite || !snapshotStatesReady" @click="startBuild([node.id])">{{ isSpecificationNode(node) ? '生成这份规格' : '生成这份知识' }}</a-button><a-button :disabled="!canWrite || !snapshotStatesReady || !detail" @click="startEditing">手工编辑</a-button></div>
             </div>
             <template v-else-if="viewTab === 'review' && reportsReadError">
               <a-alert type="error" show-icon :message="reportsReadError" />
@@ -3187,7 +3212,7 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
         </div>
       </main>
 
-      <button v-if="!libraryNoAssistant && !assistantOpen" class="collapsed-rail assistant-rail" type="button" aria-label="展开会话面板" @click="assistantOpen = true">‹ 会话面板</button>
+      <button v-if="!libraryNoAssistant && !assistantOpen" class="collapsed-rail assistant-rail" type="button" aria-label="展开会话面板" @click="assistantOpen = true">‹ AI 助手</button>
       <div v-if="!libraryNoAssistant" ref="assistantContainer" class="assistant-container" :class="{ open: assistantOpen }">
         <DesktopPanelResizeHandle
           v-if="assistantOpen && !narrowScreen"
@@ -3444,6 +3469,7 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
 .workspace-tabs { display: flex; align-items: stretch; gap: 14px; min-width: 0; flex: 1 1 auto; }
 .workspace-tabs__actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
 .workspace-tabs__actions :deep(.ant-tag) { margin-inline-end: 0; }
+.node-summary { margin: 0 0 12px; color: var(--app-muted); font-size: 12px; line-height: 1.7; }
 .workspace-panel { display: flex; flex: 1 1 0; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
 .workspace-tabs button { position: relative; display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 2px; border: 0; background: transparent; color: var(--app-muted); font: inherit; font-size: 12px; cursor: pointer; }
 .workspace-tabs button.active { color: var(--app-accent); font-weight: 600; }

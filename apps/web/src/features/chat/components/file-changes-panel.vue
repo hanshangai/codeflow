@@ -524,21 +524,11 @@ function cancelPreviewRequest(reason: AbortKind): void {
                   </span>
                   <span class="fc-table__dir mono" :title="it.path">{{ fileDir(it.path) }}</span>
                   <span class="fc-table__actions">
-                    <a-tooltip title="预览文件" placement="top">
-                      <span class="fc-table__action" aria-label="预览文件" @click.stop="openPreview(it)"><LoadingOutlined v-if="previewLoadingPath === it.path" /><EyeOutlined v-else /></span>
-                    </a-tooltip>
-                    <a-tooltip title="查看差异" placement="top">
-                      <span class="fc-table__action" aria-label="查看差异" @click.stop="openView(it)"><LoadingOutlined v-if="viewLoadingPath === it.path" /><SwapOutlined v-else /></span>
-                    </a-tooltip>
-                    <a-tooltip v-if="it.isAccepted" title="已接受" placement="top">
-                      <span class="fc-table__action fc-table__action--accepted" aria-label="已接受"><CheckCircleOutlined /></span>
-                    </a-tooltip>
-                    <a-tooltip v-else title="接受变更" placement="top">
-                      <span class="fc-table__action fc-table__action--commit" :class="{ 'fc-table__action--disabled': props.disabled }" aria-label="接受变更" @click.stop="!props.disabled && handleAccept(it.path)"><CheckCircleOutlined /></span>
-                    </a-tooltip>
-                    <a-tooltip v-if="!it.isAccepted" title="撤销" placement="top">
-                      <span class="fc-table__action fc-table__action--danger" :class="{ 'fc-table__action--disabled': props.disabled || !it.canUndo }" aria-label="撤销" @click.stop="!props.disabled && it.canUndo && confirmUndo([it.path])"><UndoOutlined /></span>
-                    </a-tooltip>
+                    <span class="fc-table__action" title="预览文件" aria-label="预览文件" @click.stop="openPreview(it)"><LoadingOutlined v-if="previewLoadingPath === it.path" /><EyeOutlined v-else /></span>
+                    <span class="fc-table__action" title="查看差异" aria-label="查看差异" @click.stop="openView(it)"><LoadingOutlined v-if="viewLoadingPath === it.path" /><SwapOutlined v-else /></span>
+                    <span v-if="it.isAccepted" class="fc-table__action fc-table__action--accepted" title="已接受" aria-label="已接受"><CheckCircleOutlined /></span>
+                    <span v-else class="fc-table__action fc-table__action--commit" :class="{ 'fc-table__action--disabled': props.disabled }" title="接受变更" aria-label="接受变更" @click.stop="!props.disabled && handleAccept(it.path)"><CheckCircleOutlined /></span>
+                    <span v-if="!it.isAccepted" class="fc-table__action fc-table__action--danger" :class="{ 'fc-table__action--disabled': props.disabled || !it.canUndo }" title="撤销" aria-label="撤销" @click.stop="!props.disabled && it.canUndo && confirmUndo([it.path])"><UndoOutlined /></span>
                   </span>
                 </template>
               </div>
@@ -569,27 +559,15 @@ function cancelPreviewRequest(reason: AbortKind): void {
       <div class="diff-modal__header">
         <span class="diff-modal__path mono">{{ viewPath }}</span>
         <div class="diff-modal__tools">
-          <a-tooltip :title="viewFullscreenTitle">
-            <a-button size="small" type="text" :aria-label="viewFullscreenTitle" @click.stop="toggleViewFullscreen" data-analytics-event="file_changes_panel_toggle_view_fullscreen">
-              <component :is="viewFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
-            </a-button>
-          </a-tooltip>
-          <a-tooltip v-if="viewData && !viewData.isBinary" title="复制" placement="bottom">
-            <a-button size="small" type="text" aria-label="复制" :disabled="copyingDiff" @click="copyDiffContent" data-analytics-event="file_changes_panel_copy_diff_content"><CopyOutlined /></a-button>
-          </a-tooltip>
+          <a-button size="small" type="text" :title="viewFullscreenTitle" :aria-label="viewFullscreenTitle" @click.stop="toggleViewFullscreen" data-analytics-event="file_changes_panel_toggle_view_fullscreen">
+            <component :is="viewFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
+          </a-button>
+          <a-button v-if="viewData && !viewData.isBinary" size="small" type="text" title="复制" aria-label="复制" :disabled="copyingDiff" @click="copyDiffContent" data-analytics-event="file_changes_panel_copy_diff_content"><CopyOutlined /></a-button>
           <a-switch v-if="!viewAccepted" v-model:checked="inlineDiff" size="small" checked-children="单列" un-checked-children="对比" />
-          <a-tooltip title="缩小" placement="bottom">
-            <a-button size="small" type="text" aria-label="缩小" :disabled="!canZoomOut" @click="zoomOut" data-analytics-event="file_changes_panel_zoom_out"><MinusOutlined /></a-button>
-          </a-tooltip>
-          <a-tooltip title="重置缩放" placement="bottom">
-            <a-button size="small" type="text" aria-label="重置缩放" @click="resetZoom" data-analytics-event="file_changes_panel_reset_zoom">{{ scaleLabel }}</a-button>
-          </a-tooltip>
-          <a-tooltip title="放大" placement="bottom">
-            <a-button size="small" type="text" aria-label="放大" :disabled="!canZoomIn" @click="zoomIn" data-analytics-event="file_changes_panel_zoom_in"><PlusOutlined /></a-button>
-          </a-tooltip>
-          <a-tooltip title="关闭" placement="bottom">
-            <a-button size="small" type="text" aria-label="关闭文件差异弹框" @click.stop="closeView" data-analytics-event="file_changes_panel_close_view_modal"><CloseOutlined /></a-button>
-          </a-tooltip>
+          <a-button size="small" type="text" title="缩小" aria-label="缩小" :disabled="!canZoomOut" @click="zoomOut" data-analytics-event="file_changes_panel_zoom_out"><MinusOutlined /></a-button>
+          <a-button size="small" type="text" title="重置缩放" aria-label="重置缩放" @click="resetZoom" data-analytics-event="file_changes_panel_reset_zoom">{{ scaleLabel }}</a-button>
+          <a-button size="small" type="text" title="放大" aria-label="放大" :disabled="!canZoomIn" @click="zoomIn" data-analytics-event="file_changes_panel_zoom_in"><PlusOutlined /></a-button>
+          <a-button size="small" type="text" title="关闭" aria-label="关闭文件差异弹框" @click.stop="closeView" data-analytics-event="file_changes_panel_close_view_modal"><CloseOutlined /></a-button>
         </div>
       </div>
     </template>
@@ -621,31 +599,17 @@ function cancelPreviewRequest(reason: AbortKind): void {
       <div class="diff-modal__header">
         <span class="diff-modal__path mono">{{ previewData?.path }}</span>
         <div class="diff-modal__tools">
-          <a-tooltip :title="previewFullscreenTitle">
-            <a-button size="small" type="text" :aria-label="previewFullscreenTitle" @click.stop="togglePreviewFullscreen" data-analytics-event="file_changes_panel_toggle_preview_fullscreen">
-              <component :is="previewFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
-            </a-button>
-          </a-tooltip>
-          <a-tooltip v-if="previewData && (previewData.type === 'code' || previewData.type === 'markdown' || previewData.type === 'html')" title="复制" placement="bottom">
-            <a-button size="small" type="text" aria-label="复制" :disabled="copyingPreview" @click="copyPreviewContent" data-analytics-event="file_changes_panel_copy_preview_content"><CopyOutlined /></a-button>
-          </a-tooltip>
-          <a-tooltip v-if="previewData?.type === 'markdown'" :title="previewShowRaw ? '渲染预览' : '查看源码'">
-            <span class="fc-table__action" style="cursor: pointer; font-size: 16px;" @click="previewShowRaw = !previewShowRaw"><CodeOutlined /></span>
-          </a-tooltip>
+          <a-button size="small" type="text" :title="previewFullscreenTitle" :aria-label="previewFullscreenTitle" @click.stop="togglePreviewFullscreen" data-analytics-event="file_changes_panel_toggle_preview_fullscreen">
+            <component :is="previewFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
+          </a-button>
+          <a-button v-if="previewData && (previewData.type === 'code' || previewData.type === 'markdown' || previewData.type === 'html')" size="small" type="text" title="复制" aria-label="复制" :disabled="copyingPreview" @click="copyPreviewContent" data-analytics-event="file_changes_panel_copy_preview_content"><CopyOutlined /></a-button>
+          <span v-if="previewData?.type === 'markdown'" class="fc-table__action" :title="previewShowRaw ? '渲染预览' : '查看源码'" style="cursor: pointer; font-size: 16px;" @click="previewShowRaw = !previewShowRaw"><CodeOutlined /></span>
           <template v-if="canZoom">
-            <a-tooltip title="缩小" placement="bottom">
-              <a-button size="small" type="text" aria-label="缩小" :disabled="!canZoomOut" @click="zoomOut" data-analytics-event="file_changes_panel_zoom_out"><MinusOutlined /></a-button>
-            </a-tooltip>
-            <a-tooltip title="重置缩放" placement="bottom">
-              <a-button size="small" type="text" aria-label="重置缩放" @click="resetZoom" data-analytics-event="file_changes_panel_reset_zoom">{{ scaleLabel }}</a-button>
-            </a-tooltip>
-            <a-tooltip title="放大" placement="bottom">
-              <a-button size="small" type="text" aria-label="放大" :disabled="!canZoomIn" @click="zoomIn" data-analytics-event="file_changes_panel_zoom_in"><PlusOutlined /></a-button>
-            </a-tooltip>
+            <a-button size="small" type="text" title="缩小" aria-label="缩小" :disabled="!canZoomOut" @click="zoomOut" data-analytics-event="file_changes_panel_zoom_out"><MinusOutlined /></a-button>
+            <a-button size="small" type="text" title="重置缩放" aria-label="重置缩放" @click="resetZoom" data-analytics-event="file_changes_panel_reset_zoom">{{ scaleLabel }}</a-button>
+            <a-button size="small" type="text" title="放大" aria-label="放大" :disabled="!canZoomIn" @click="zoomIn" data-analytics-event="file_changes_panel_zoom_in"><PlusOutlined /></a-button>
           </template>
-          <a-tooltip title="关闭" placement="bottom">
-            <a-button size="small" type="text" aria-label="关闭文件预览弹框" @click.stop="closePreview" data-analytics-event="file_changes_panel_close_preview_modal"><CloseOutlined /></a-button>
-          </a-tooltip>
+          <a-button size="small" type="text" title="关闭" aria-label="关闭文件预览弹框" @click.stop="closePreview" data-analytics-event="file_changes_panel_close_preview_modal"><CloseOutlined /></a-button>
         </div>
       </div>
     </template>

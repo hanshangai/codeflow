@@ -2,18 +2,18 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
 
-test("new conversation defaults to Codex and keeps Codex first", () => {
+test("new conversation defaults to Claude and keeps Claude first", () => {
   const modalSource = fs.readFileSync("apps/web/src/features/threads/components/create-thread-modal.vue", "utf8");
   const listSource = fs.readFileSync("apps/web/src/features/threads/components/thread-list.vue", "utf8");
 
-  assert.match(modalSource, /const ENGINE_CREATE_ORDER: EngineType\[\] = \["codex", "claude", "antigravity"\]/u);
-  assert.match(modalSource, /const engine = ref<EngineType>\("codex"\)/u);
-  assert.match(modalSource, /resolveInitialEngine\(props\.defaultEngine \?\? "codex"\)/u);
+  assert.match(modalSource, /const ENGINE_CREATE_ORDER: EngineType\[\] = \["claude", "codex", "antigravity"\]/u);
+  assert.match(modalSource, /const engine = ref<EngineType>\("claude"\)/u);
+  assert.match(modalSource, /resolveInitialEngine\(props\.defaultEngine \?\? "claude"\)/u);
   assert.ok(
-    modalSource.indexOf('<a-radio value="codex"') < modalSource.indexOf('<a-radio value="claude"'),
-    "Codex should be listed before Claude in the create conversation modal",
+    modalSource.indexOf('<a-radio value="claude"') < modalSource.indexOf('<a-radio value="codex"'),
+    "Claude should be listed before Codex in the create conversation modal",
   );
-  assert.match(listSource, /<CreateThreadModal[\s\S]*?default-engine="codex"/u);
+  assert.match(listSource, /<CreateThreadModal[\s\S]*?default-engine="claude"/u);
 });
 
 test("composer settings uses an accessible icon button", () => {

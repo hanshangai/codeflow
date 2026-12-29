@@ -204,14 +204,14 @@ async function exportAllFiltered(): Promise<void> {
         matched += 1;
       }
 
-      message.loading({ content: `导出中：已扫描 ${scanned} 条，已匹配 ${matched} 条`, key, duration: 0 });
-
       beforeSeq = typeof res.nextBeforeSeq === "number" ? res.nextBeforeSeq : null;
       if (!beforeSeq || page.length === 0) break;
+      message.loading({ content: `导出中：已扫描 ${scanned} 条，已匹配 ${matched} 条`, key, duration: 0 });
     }
 
     if (!lines.length) {
-      message.warning({ content: "无匹配事件可导出", key, duration: 2 });
+      message.destroy(key);
+      message.warning({ content: "无匹配事件可导出", duration: 2 });
       return;
     }
 
@@ -221,9 +221,11 @@ async function exportAllFiltered(): Promise<void> {
       text: `${lines.join("\n")}\n`,
       mime: "application/x-ndjson;charset=utf-8",
     });
-    message.success({ content: `导出完成：${lines.length} 条（${filename}）`, key, duration: 2 });
+    message.destroy(key);
+    message.success({ content: `导出完成：${lines.length} 条（${filename}）`, duration: 2 });
   } catch (e) {
-    message.error({ content: e instanceof Error ? e.message : "导出失败", key, duration: 3 });
+    message.destroy(key);
+    message.error({ content: e instanceof Error ? e.message : "导出失败", duration: 3 });
   } finally {
     exporting.value = false;
   }

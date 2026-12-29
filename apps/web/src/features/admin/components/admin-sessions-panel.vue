@@ -423,9 +423,7 @@ function resolveTodayRange(): [number, number] {
               <span class="admin-card__field">
                 客户端版本:
                 <b>{{ formatSessionClientVersion(record) }}</b>
-                <a-tooltip v-if="resolveUnknownVersionHint(record)" :title="resolveUnknownVersionHint(record)">
-                  <InfoCircleOutlined class="admin-card__hint-icon" />
-                </a-tooltip>
+                <InfoCircleOutlined v-if="resolveUnknownVersionHint(record)" class="admin-card__hint-icon" :title="resolveUnknownVersionHint(record) ?? undefined" />
               </span>
             </div>
             <div class="admin-card__row" v-if="record.sessionKind === 'web'">
@@ -435,9 +433,7 @@ function resolveTodayRange(): [number, number] {
               <span class="admin-card__field">
                 客户端版本:
                 <b>{{ formatSessionClientVersion(record) }}</b>
-                <a-tooltip v-if="resolveUnknownVersionHint(record)" :title="resolveUnknownVersionHint(record)">
-                  <InfoCircleOutlined class="admin-card__hint-icon" />
-                </a-tooltip>
+                <InfoCircleOutlined v-if="resolveUnknownVersionHint(record)" class="admin-card__hint-icon" :title="resolveUnknownVersionHint(record) ?? undefined" />
               </span>
               <span class="admin-card__field">工作区: <b>{{ record.workspaceIds?.join(", ") || "-" }}</b></span>
             </div>
@@ -480,9 +476,7 @@ function resolveTodayRange(): [number, number] {
         <template #default="{ record }">
           <span class="admin-table__version-cell">
             <span>{{ formatSessionClientVersion(record) }}</span>
-            <a-tooltip v-if="resolveUnknownVersionHint(record)" :title="resolveUnknownVersionHint(record)">
-              <InfoCircleOutlined class="admin-table__hint-icon" />
-            </a-tooltip>
+            <InfoCircleOutlined v-if="resolveUnknownVersionHint(record)" class="admin-table__hint-icon" :title="resolveUnknownVersionHint(record) ?? undefined" />
           </span>
         </template>
       </a-table-column>

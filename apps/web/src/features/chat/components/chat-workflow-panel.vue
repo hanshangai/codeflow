@@ -764,7 +764,7 @@ async function prepareRework() {
       <template v-else>
         <div v-if="!props.compact" class="chat-workflow__title"><strong>{{ view.task.title }}</strong><a-button v-if="isFoldable(view)" size="small" aria-expanded="true" @click="toggleCardExpanded(view.task.id)" data-analytics-event="chat_workflow_panel_toggle_card_expanded"><ChevronUp :size="14" />收起</a-button></div>
         <div v-if="props.detailOnly" class="chat-workflow__meta">{{ props.focusedRoleId ? view.task.workflow.name + " · 角色详情" : view.task.workflow.name }}</div>
-        <div v-if="!props.compact" class="chat-workflow__stages"><template v-for="(stage, index) in stageItems(view)" :key="stage.nodeId"><span v-if="index > 0" class="chat-workflow__arrow" :class="{ 'chat-workflow__arrow--done': stage.arrowDone, 'chat-workflow__arrow--parallel': stage.parallelLink }" aria-hidden="true"></span><a-tooltip :title="stage.title" placement="bottom"><button type="button" class="chat-workflow__stage" :class="[`chat-workflow__stage--${stage.tone}`, { 'chat-workflow__stage--terminal': stage.terminal, 'chat-workflow__stage--alert': Boolean(stage.error) }]" @click="openStageDetail(view, stage)" data-analytics-event="chat_workflow_panel_open_stage_detail"><span class="chat-workflow__stage-head"><Check v-if="stage.tone === 'done'" :size="12" /><X v-else-if="stage.tone === 'failed'" :size="12" /><Ban v-else-if="stage.tone === 'cancelled'" :size="12" /><LoaderCircle v-else-if="stage.spinning" class="chat-workflow__spinner" :size="12" /><Circle v-else :size="12" /><span v-if="stage.branchBadge" class="chat-workflow__stage-branch">{{ stage.branchBadge }}</span><span class="chat-workflow__stage-label">{{ stage.label }}</span></span><span class="chat-workflow__stage-status">{{ stage.statusLine }}</span></button></a-tooltip></template></div>
+        <div v-if="!props.compact" class="chat-workflow__stages"><template v-for="(stage, index) in stageItems(view)" :key="stage.nodeId"><span v-if="index > 0" class="chat-workflow__arrow" :class="{ 'chat-workflow__arrow--done': stage.arrowDone, 'chat-workflow__arrow--parallel': stage.parallelLink }" aria-hidden="true"></span><button type="button" class="chat-workflow__stage" :class="[`chat-workflow__stage--${stage.tone}`, { 'chat-workflow__stage--terminal': stage.terminal, 'chat-workflow__stage--alert': Boolean(stage.error) }]" :title="stage.title" @click="openStageDetail(view, stage)" data-analytics-event="chat_workflow_panel_open_stage_detail"><span class="chat-workflow__stage-head"><Check v-if="stage.tone === 'done'" :size="12" /><X v-else-if="stage.tone === 'failed'" :size="12" /><Ban v-else-if="stage.tone === 'cancelled'" :size="12" /><LoaderCircle v-else-if="stage.spinning" class="chat-workflow__spinner" :size="12" /><Circle v-else :size="12" /><span v-if="stage.branchBadge" class="chat-workflow__stage-branch">{{ stage.branchBadge }}</span><span class="chat-workflow__stage-label">{{ stage.label }}</span></span><span class="chat-workflow__stage-status">{{ stage.statusLine }}</span></button></template></div>
         <div v-if="!props.compact" class="chat-workflow__actions">
           <a-tag :color="labelColor(view)">{{ label(view) }}</a-tag>
           <a-button v-if="!props.focusedRoleId" size="small" @click="openDetails(view)" data-analytics-event="chat_workflow_panel_open_details"><ExternalLink :size="14" />执行详情</a-button>
@@ -822,16 +822,17 @@ async function prepareRework() {
                 {{ branches[todoKey(view, todo)] === 'delivery' ? '授权并提交' : branches[todoKey(view, todo)] === 'end' ? '仅完成验证' : '确认选择' }}
               </a-button>
               <template v-else>
-                <a-tooltip v-for="choice in todo.actions" :key="choice.action" :title="choice.effect">
+                <template v-for="choice in todo.actions" :key="choice.action">
                   <a-popconfirm v-if="choice.action === 'override'" title="确认忽略门禁并通过该节点？后续流程可能因缺少可靠结果而失败。" ok-text="确认忽略门禁" cancel-text="取消"
                     @confirm="action(view, 'feedback', { ...todoActionPayload(view, todo), feedbackAction: choice.action })">
-                    <a-button danger :disabled="readOnly || busy" data-analytics-event="chat_workflow_panel_action_override"><Check :size="14" />{{ choice.label }}</a-button>
+                    <a-button danger :title="choice.effect" :disabled="readOnly || busy" data-analytics-event="chat_workflow_panel_action_override"><Check :size="14" />{{ choice.label }}</a-button>
                   </a-popconfirm>
                   <a-button v-else :type="choice.action === 'approve' ? 'primary' : 'default'"
+                    :title="choice.effect"
                     :disabled="readOnly || busy || (choice.action === 'choose_branch' && !branches[todoKey(view, todo)])"
                     @click="action(view, 'feedback', { ...todoActionPayload(view, todo), feedbackAction: choice.action })"
                     data-analytics-event="chat_workflow_panel_action_feedback"><Check :size="14" />{{ choice.label }}</a-button>
-                </a-tooltip>
+                </template>
               </template>
               <a-button :disabled="readOnly || busy" @click="startRework(view)" data-analytics-event="chat_workflow_panel_start_rework"><RotateCcw :size="14" />提出修改</a-button>
             </div>
@@ -882,16 +883,12 @@ async function prepareRework() {
         <div class="chat-workflow__node-detail-titlebar">
           <span class="chat-workflow__node-detail-titletext">{{ stageDetail?.title }}</span>
           <div class="chat-workflow__node-detail-actions">
-            <a-tooltip :title="stageDetailFullscreen ? '还原' : '全屏查看'">
-              <a-button size="small" type="text" :aria-label="stageDetailFullscreen ? '还原节点详情弹框' : '全屏查看节点详情弹框'" @click.stop="toggleStageDetailFullscreen" data-analytics-event="chat_workflow_panel_toggle_stage_detail_fullscreen">
-                <component :is="stageDetailFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
-              </a-button>
-            </a-tooltip>
-            <a-tooltip title="关闭预览">
-              <a-button size="small" type="text" aria-label="关闭节点详情弹框" @click.stop="stageDetail = null" data-analytics-event="chat_workflow_panel_close_stage_detail">
-                <X :size="14" />
-              </a-button>
-            </a-tooltip>
+            <a-button size="small" type="text" :title="stageDetailFullscreen ? '还原' : '全屏查看'" :aria-label="stageDetailFullscreen ? '还原节点详情弹框' : '全屏查看节点详情弹框'" @click.stop="toggleStageDetailFullscreen" data-analytics-event="chat_workflow_panel_toggle_stage_detail_fullscreen">
+              <component :is="stageDetailFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
+            </a-button>
+            <a-button size="small" type="text" title="关闭预览" aria-label="关闭节点详情弹框" @click.stop="stageDetail = null" data-analytics-event="chat_workflow_panel_close_stage_detail">
+              <X :size="14" />
+            </a-button>
           </div>
         </div>
       </template>

@@ -9,9 +9,8 @@ test("新建会话说明每个引擎支持的供应商", () => {
   const source = fs.readFileSync(path.join(root, "src/features/threads/components/create-thread-modal.vue"), "utf8");
   assert.match(source, /支持供应商/);
   assert.match(source, /OpenAI GPT/);
-  assert.match(source, /如需 DeepSeek、Kimi、GLM、Qwen，请选择 Claude 引擎/);
-  assert.match(source, /创建后可在输入框下方切换具体模型/);
   assert.match(source, /ENGINE_MODEL_PROVIDERS/);
+  assert.doesNotMatch(source, /engineProviderHint|创建后可在输入框下方切换具体模型|如需 DeepSeek/);
 });
 
 test("新建会话在引擎未安装时提示安装并保持后台自动更新", () => {

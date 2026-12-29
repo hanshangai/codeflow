@@ -540,30 +540,26 @@ const handleCompactSelect = (workspaceId: string) => {
       @change="switchWorkspaceFromUserAction"
     >
       <template #option="{ label, displayLabel, path, displayPath, clients, online, shared, kindLabel, kindClass, hostOwnerLabel, statusLabel, disabledReason, pendingActionCount, pendingReceiptCount, hostMaintenance }">
-        <a-tooltip :title="path" placement="right">
-          <div class="ws-option">
-            <div class="ws-option__title">
-              <span class="ws-option__name">{{ displayLabel }}</span>
-              <a-tag :color="kindClass === 'shared' ? 'blue' : 'default'">{{ kindLabel }}</a-tag>
-              <a-tag v-if="hostOwnerLabel">Host {{ hostOwnerLabel }}</a-tag>
-              <a-tag v-if="hostMaintenance?.active" color="orange">维护中</a-tag>
-              <template v-if="!shared && clients.length">
-                <span v-for="ci in clients" :key="ci.clientId" class="ws-option__client ws-option__client--online" :title="ci.clientId">{{ ci.name || ci.clientId }}</span>
-              </template>
-              <span v-else class="ws-option__client ws-option__client--offline">{{ shared ? statusLabel : "离线" }}</span>
-              <span v-if="pendingActionCount > 0" class="ws-option__reminder ws-option__reminder--action">{{ pendingActionCount }} 待处理</span>
-              <span v-if="pendingReceiptCount > 0" class="ws-option__reminder ws-option__reminder--receipt">{{ pendingReceiptCount }} 待查收</span>
-            </div>
-            <div class="ws-option__path">{{ shared ? displayPath : shortenPath(path) }}</div>
-            <div v-if="disabledReason" class="ws-option__hint">{{ disabledReason }}</div>
+        <div class="ws-option" :title="path">
+          <div class="ws-option__title">
+            <span class="ws-option__name">{{ displayLabel }}</span>
+            <a-tag :color="kindClass === 'shared' ? 'blue' : 'default'">{{ kindLabel }}</a-tag>
+            <a-tag v-if="hostOwnerLabel">Host {{ hostOwnerLabel }}</a-tag>
+            <a-tag v-if="hostMaintenance?.active" color="orange">维护中</a-tag>
+            <template v-if="!shared && clients.length">
+              <span v-for="ci in clients" :key="ci.clientId" class="ws-option__client ws-option__client--online" :title="ci.clientId">{{ ci.name || ci.clientId }}</span>
+            </template>
+            <span v-else class="ws-option__client ws-option__client--offline">{{ shared ? statusLabel : "离线" }}</span>
+            <span v-if="pendingActionCount > 0" class="ws-option__reminder ws-option__reminder--action">{{ pendingActionCount }} 待处理</span>
+            <span v-if="pendingReceiptCount > 0" class="ws-option__reminder ws-option__reminder--receipt">{{ pendingReceiptCount }} 待查收</span>
           </div>
-        </a-tooltip>
+          <div class="ws-option__path">{{ shared ? displayPath : shortenPath(path) }}</div>
+          <div v-if="disabledReason" class="ws-option__hint">{{ disabledReason }}</div>
+        </div>
       </template>
     </a-select>
     <a-space v-if="showActions">
-      <a-tooltip v-if="selectedPath" :title="selectedPath">
-        <a-tag color="blue">path</a-tag>
-      </a-tooltip>
+      <a-tag v-if="selectedPath" color="blue" :title="selectedPath">path</a-tag>
       <a-button size="small" :loading="refreshing" :disabled="!config.canManageWorkspaces" @click="refresh" data-analytics-event="workspace_selector_refresh">刷新</a-button>
       <a-button size="small" type="primary" :disabled="!canOperate" @click="openCreate" data-analytics-event="workspace_selector_open_create">新增</a-button>
       <a-dropdown :trigger="['click']">

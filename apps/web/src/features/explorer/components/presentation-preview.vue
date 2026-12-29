@@ -283,17 +283,16 @@ onBeforeUnmount(() => {
 <template>
   <div class="presentation-preview">
     <div class="presentation-preview__toolbar">
-      <a-tooltip :title="thumbnailsVisible ? '隐藏缩略图' : '显示缩略图'">
-        <a-button
-          class="presentation-preview__thumbnail-toggle"
-          size="small"
-          type="text"
-          :aria-label="thumbnailsVisible ? '隐藏缩略图' : '显示缩略图'"
-          @click="thumbnailsVisible = !thumbnailsVisible"
-         data-analytics-event="presentation_preview_thumbnails_visible">
-          <UnorderedListOutlined />
-        </a-button>
-      </a-tooltip>
+      <a-button
+        class="presentation-preview__thumbnail-toggle"
+        size="small"
+        type="text"
+        :title="thumbnailsVisible ? '隐藏缩略图' : '显示缩略图'"
+        :aria-label="thumbnailsVisible ? '隐藏缩略图' : '显示缩略图'"
+        @click="thumbnailsVisible = !thumbnailsVisible"
+       data-analytics-event="presentation_preview_thumbnails_visible">
+        <UnorderedListOutlined />
+      </a-button>
       <span class="presentation-preview__filename" :title="fileName">{{ fileName }}</span>
       <span class="presentation-preview__spacer" />
       <a-button size="small" type="text" title="上一页" :disabled="!canGoPrevious" @click="goToSlide(currentSlide - 1)" data-analytics-event="presentation_preview_go_to_slide">

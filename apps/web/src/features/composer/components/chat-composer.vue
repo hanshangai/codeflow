@@ -2177,8 +2177,8 @@ function resolveAutoCompactPctForSend(): number {
 
 const settingsHelp = {
   accessMode: '访问模式 (Permission Mode)\n控制 AI 对文件系统和工具的访问权限\n',
-  model: '模型 (Model)\nClaude → --model <id>\nCodex → turn/start.model\n留空使用引擎默认模型',
-  effort: '思考强度 (Reasoning Effort)\n可选项由当前模型配置动态决定\nClaude → --effort\nCodex → effort\n更高 = 更深入推理，消耗更多 token',
+  model: '模型 (Model)\nClaude → --model <id>\nCodex → turn/start.model\nAntigravity → session/set_config_option\n留空使用引擎默认模型',
+  effort: '思考强度 (Reasoning Effort)\n可选项由当前模型配置动态决定\nClaude → --effort\nCodex → effort\nAntigravity → thought_level\n更高 = 更深入推理，消耗更多 token',
   fastMode: 'Fast 模式\n请求响应会更快，但计费增加30%左右',
   recommendation: 'Super Agent 模式\n开启后Super Agent将驱动AI团队按预设分工完成开发任务。\n您在当前会话中可澄清需求、评审决策和验收结果等。',
   planMode: '计划模式\nAI 仅做分析和规划，不执行任何修改',
@@ -4462,10 +4462,7 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
                   <div class="composer__settings-row">
                     <div class="composer__settings-label">
                       执行模式
-                      <a-tooltip :title="settingsHelp.accessMode" placement="right"
-                        :overlay-style="{ whiteSpace: 'pre-line', maxWidth: '340px' }">
-                        <QuestionCircleOutlined class="composer__help-icon" />
-                      </a-tooltip>
+                      <QuestionCircleOutlined class="composer__help-icon" :title="settingsHelp.accessMode" />
                     </div>
                     <a-select
                       v-model:value="accessMode"
@@ -4484,10 +4481,7 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
                   <div class="composer__settings-row">
                     <div class="composer__settings-label">
                       计划模式
-                      <a-tooltip :title="settingsHelp.planMode" placement="right"
-                        :overlay-style="{ whiteSpace: 'pre-line', maxWidth: '340px' }">
-                        <QuestionCircleOutlined class="composer__help-icon" />
-                      </a-tooltip>
+                      <QuestionCircleOutlined class="composer__help-icon" :title="settingsHelp.planMode" />
                     </div>
                     <a-switch
                       v-model:checked="planMode"
@@ -4503,10 +4497,7 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
                     <div class="composer__ctx-header">
                       <div class="composer__settings-label">
                         压缩阈值
-                        <a-tooltip :title="settingsHelp.autoCompactPct" placement="right"
-                          :overlay-style="{ whiteSpace: 'pre-line', maxWidth: '340px' }">
-                          <QuestionCircleOutlined class="composer__help-icon" />
-                        </a-tooltip>
+                        <QuestionCircleOutlined class="composer__help-icon" :title="settingsHelp.autoCompactPct" />
                       </div>
                       <span class="composer__ctx-value">{{ autoCompactPct }}%</span>
                     </div>
@@ -4527,10 +4518,7 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
                     <div class="composer__ctx-header">
                       <div class="composer__settings-label">
                         上下文窗口
-                        <a-tooltip :title="contextWindowHelp" placement="right"
-                          :overlay-style="{ whiteSpace: 'pre-line', maxWidth: '340px' }">
-                          <QuestionCircleOutlined class="composer__help-icon" />
-                        </a-tooltip>
+                        <QuestionCircleOutlined class="composer__help-icon" :title="contextWindowHelp" />
                       </div>
                       <a-radio-group v-if="engine === 'codex' && contextWindowTiers.extensible" v-model:value="contextWindowTier"
                         size="small" option-type="button" button-style="solid" :disabled="threadConfigLocked">
@@ -4702,16 +4690,12 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
       <div class="composer-attachment-preview__titlebar">
         <span>附件预览</span>
         <div class="composer-attachment-preview__title-actions">
-          <a-tooltip :title="attachmentPreviewFullscreenTitle">
-            <a-button size="small" type="text" :aria-label="attachmentPreviewFullscreenTitle" @click.stop="toggleAttachmentPreviewFullscreen" data-analytics-event="chat_composer_toggle_attachment_preview_fullscreen">
-              <component :is="attachmentPreviewFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
-            </a-button>
-          </a-tooltip>
-          <a-tooltip title="关闭">
-            <a-button size="small" type="text" aria-label="关闭附件预览" @click.stop="handleCloseTextFilePreview" data-analytics-event="chat_composer_close_attachment_preview">
-              <CloseOutlined />
-            </a-button>
-          </a-tooltip>
+          <a-button size="small" type="text" :title="attachmentPreviewFullscreenTitle" :aria-label="attachmentPreviewFullscreenTitle" @click.stop="toggleAttachmentPreviewFullscreen" data-analytics-event="chat_composer_toggle_attachment_preview_fullscreen">
+            <component :is="attachmentPreviewFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
+          </a-button>
+          <a-button size="small" type="text" title="关闭" aria-label="关闭附件预览" @click.stop="handleCloseTextFilePreview" data-analytics-event="chat_composer_close_attachment_preview">
+            <CloseOutlined />
+          </a-button>
         </div>
       </div>
     </template>

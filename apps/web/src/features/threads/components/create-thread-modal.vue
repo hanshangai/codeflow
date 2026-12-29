@@ -50,14 +50,14 @@ const emit = defineEmits<{
   (e: "confirm", payload: { engine: EngineType; title: string; groupId?: ThreadGroupId | null }): void;
 }>();
 
-const ENGINE_CREATE_ORDER: EngineType[] = ["codex", "claude", "antigravity"];
+const ENGINE_CREATE_ORDER: EngineType[] = ["claude", "codex", "antigravity"];
 
 const { ctx } = useApiContext();
 const appModals = inject(APP_MODALS_KEY, null);
 const config = useConfigStore();
 const engines = useEngineStore();
 const workspaces = useWorkspacesStore();
-const engine = ref<EngineType>("codex");
+const engine = ref<EngineType>("claude");
 const title = ref("");
 const selectedGroupValue = ref<string>(UNGROUPED_GROUP_VALUE);
 const engineTouched = ref(false);
@@ -136,11 +136,6 @@ const engineProviderLabels = computed<string[]>(() =>
     })
     .map(provider => PROVIDER_DISPLAY_NAMES[provider.providerId] ?? provider.providerLabel),
 );
-const engineProviderHint = computed(() => engine.value === "codex"
-  ? "如需 DeepSeek、Kimi、GLM、Qwen，请选择 Claude 引擎。"
-  : engine.value === "antigravity"
-    ? "使用 Google 账号或 Gemini API Key；创建后可在输入框下方切换具体模型。"
-    : "创建后可在输入框下方切换具体模型。");
 const groupSelectOptions = computed<ThreadGroupOption[]>(() => {
   return props.groupOptions?.length ? props.groupOptions : [{ label: "未分组", value: UNGROUPED_GROUP_VALUE }];
 });
@@ -149,7 +144,7 @@ watch(
   () => props.open,
   (v) => {
     if (!v) return;
-    engine.value = resolveInitialEngine(props.defaultEngine ?? "codex");
+    engine.value = resolveInitialEngine(props.defaultEngine ?? "claude");
     engineTouched.value = false;
     selectedGroupValue.value = resolveInitialGroupValue(props.defaultGroupId ?? null);
     groupTouched.value = false;
@@ -338,15 +333,14 @@ async function installSelectedEngineCli(): Promise<void> {
         <div class="create-thread-modal__engine-row">
           <span class="create-thread-modal__engine-label">模型引擎</span>
           <a-radio-group v-model:value="engine" aria-label="模型引擎" :disabled="installingEngineCli" @change="markEngineTouched">
-            <a-radio value="codex" :disabled="Boolean(getEngineDisabledReason('codex'))">Codex</a-radio>
             <a-radio value="claude" :disabled="Boolean(getEngineDisabledReason('claude'))">Claude</a-radio>
+            <a-radio value="codex" :disabled="Boolean(getEngineDisabledReason('codex'))">Codex</a-radio>
             <a-radio value="antigravity" :disabled="Boolean(getEngineDisabledReason('antigravity'))">Antigravity</a-radio>
           </a-radio-group>
         </div>
         <div class="create-thread-modal__engine-help">
           <div class="create-thread-modal__engine-help-copy">
             <div class="create-thread-modal__engine-providers">支持供应商：{{ engineProviderLabels.join("、") }}</div>
-            <div class="create-thread-modal__engine-hint">{{ engineProviderHint }}</div>
           </div>
         </div>
         <a-alert

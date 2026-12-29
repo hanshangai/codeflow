@@ -90,16 +90,12 @@ defineExpose({ open });
       <div class="chat-workflow__preview-titlebar">
         <span class="chat-workflow__preview-titletext">{{ target?.title }}</span>
         <div class="chat-workflow__preview-actions">
-          <a-tooltip :title="artifactPreviewFullscreen ? '还原' : '全屏查看'">
-            <a-button size="small" type="text" :aria-label="artifactPreviewFullscreen ? '还原产物预览弹框' : '全屏查看产物预览弹框'" @click.stop="artifactPreviewFullscreen = !artifactPreviewFullscreen" data-analytics-event="chat_workflow_panel_toggle_artifact_preview_fullscreen">
-              <component :is="artifactPreviewFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
-            </a-button>
-          </a-tooltip>
-          <a-tooltip title="关闭预览">
-            <a-button size="small" type="text" aria-label="关闭产物预览弹框" @click.stop="close" data-analytics-event="chat_workflow_panel_close_artifact_preview">
-              <X :size="14" />
-            </a-button>
-          </a-tooltip>
+          <a-button size="small" type="text" :title="artifactPreviewFullscreen ? '还原' : '全屏查看'" :aria-label="artifactPreviewFullscreen ? '还原产物预览弹框' : '全屏查看产物预览弹框'" @click.stop="artifactPreviewFullscreen = !artifactPreviewFullscreen" data-analytics-event="chat_workflow_panel_toggle_artifact_preview_fullscreen">
+            <component :is="artifactPreviewFullscreen ? FullscreenExitOutlined : FullscreenOutlined" />
+          </a-button>
+          <a-button size="small" type="text" title="关闭预览" aria-label="关闭产物预览弹框" @click.stop="close" data-analytics-event="chat_workflow_panel_close_artifact_preview">
+            <X :size="14" />
+          </a-button>
         </div>
       </div>
     </template>

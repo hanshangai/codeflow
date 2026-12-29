@@ -1256,20 +1256,19 @@ function getThreadSubtypeLabel(subtype: ThreadSubtype | null): string {
             <span>{{ payload.name }}</span>
           </template>
         </a-segmented>
-        <a-tooltip :title="sharedOnlyRelatedToMe ? '关闭只看我' : '只看我'" placement="bottom">
-          <button
-            v-if="showSharedRelationFilter"
-            type="button"
-            class="thread-list__scope-chip thread-list__scope-chip-icon"
-            :class="{ 'thread-list__scope-chip--on': sharedOnlyRelatedToMe }"
-            :aria-pressed="sharedOnlyRelatedToMe"
-            :aria-label="sharedOnlyRelatedToMe ? '关闭只看我' : '只看我'"
-            @click="sharedOnlyRelatedToMe = !sharedOnlyRelatedToMe"
-           data-analytics-event="thread_list_shared_only_related_to_me">
-            <EyeOutlined v-if="!sharedOnlyRelatedToMe" aria-hidden="true" />
-            <EyeInvisibleOutlined v-else aria-hidden="true" />
-          </button>
-        </a-tooltip>
+        <button
+          v-if="showSharedRelationFilter"
+          type="button"
+          class="thread-list__scope-chip thread-list__scope-chip-icon"
+          :class="{ 'thread-list__scope-chip--on': sharedOnlyRelatedToMe }"
+          :title="sharedOnlyRelatedToMe ? '关闭只看我' : '只看我'"
+          :aria-pressed="sharedOnlyRelatedToMe"
+          :aria-label="sharedOnlyRelatedToMe ? '关闭只看我' : '只看我'"
+          @click="sharedOnlyRelatedToMe = !sharedOnlyRelatedToMe"
+         data-analytics-event="thread_list_shared_only_related_to_me">
+          <EyeOutlined v-if="!sharedOnlyRelatedToMe" aria-hidden="true" />
+          <EyeInvisibleOutlined v-else aria-hidden="true" />
+        </button>
         <slot name="sidebar-toggle" />
       </div>
 
@@ -1283,16 +1282,12 @@ function getThreadSubtypeLabel(subtype: ThreadSubtype | null): string {
           :disabled="!canRead"
           @dropdownVisibleChange="handleThreadGroupDropdownVisibleChange"
         />
-        <a-tooltip title="新建分组" placement="bottom">
-          <a-button size="small" class="thread-list__group-icon-btn" :disabled="!canOperate" @click="openGroupManager" data-analytics-event="thread_list_open_group_manager">
-            <template #icon><PlusOutlined /></template>
-          </a-button>
-        </a-tooltip>
-        <a-tooltip title="管理分组" placement="bottom">
-          <a-button size="small" class="thread-list__group-icon-btn" :disabled="!canOperate" @click="openGroupManager" data-analytics-event="thread_list_open_group_manager">
-            <template #icon><SettingOutlined /></template>
-          </a-button>
-        </a-tooltip>
+        <a-button size="small" class="thread-list__group-icon-btn" title="新建分组" :disabled="!canOperate" @click="openGroupManager" data-analytics-event="thread_list_open_group_manager">
+          <template #icon><PlusOutlined /></template>
+        </a-button>
+        <a-button size="small" class="thread-list__group-icon-btn" title="管理分组" :disabled="!canOperate" @click="openGroupManager" data-analytics-event="thread_list_open_group_manager">
+          <template #icon><SettingOutlined /></template>
+        </a-button>
       </div>
     </div>
 
@@ -1639,7 +1634,7 @@ function getThreadSubtypeLabel(subtype: ThreadSubtype | null): string {
     <CreateThreadModal
       v-model:open="createOpen"
       :creating="creating"
-      default-engine="codex"
+      default-engine="claude"
       :default-group-id="defaultCreateThreadGroupId"
       :group-options="createThreadGroupOptions"
       show-group-select

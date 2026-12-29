@@ -3381,16 +3381,11 @@ async function continueThreadTurnWithManagedServices(
                         if (!acceptingManagedTasks || !input.isThreadLifecycleCurrent()) throw new Error("MANAGED_TURN_TASK_SCOPE_EXPIRED");
                       },
                       onProgress: snapshot => {
+                        // 进度只更新进程状态，回合终态负责会话提示。
                         const emitted = emitConversation(ctx, { ts: Date.now(), workspaceId: input.workspaceId, threadId: input.threadId, engine: input.engine,
                           type: "thread.process.changed", payload: { serviceId: snapshot.serviceId, source: "platform", status: snapshot.status,
                             turnId: input.turnId, phase: snapshot.progress?.phase, exitCode: snapshot.exitCode } }, input.isThreadLifecycleCurrent);
                         if (emitted?.accepted === false) throw emitted;
-                        if (snapshot.status === "stopped") {
-                          const phase = snapshot.progress?.phase;
-                          emitConversation(ctx, { ts: Date.now(), workspaceId: input.workspaceId, threadId: input.threadId, engine: input.engine,
-                            type: "system.notice", payload: { level: "warning", text: `后台任务「${snapshot.serviceId}」已中断${phase ? `，最后阶段为 ${phase}` : ""}。` } },
-                          input.isThreadLifecycleCurrent);
-                        }
                       },
                     } : undefined,
                   }).finally(() => {
@@ -4000,7 +3995,22 @@ function emitConversation(ctx: ApiHandlerContext, event: ConversationEventInput,
 }
 
 function emitRaw(ctx: ApiHandlerContext, event: RawEngineEventInput): void {
-  ctx.send({ t: "raw.event", event });
+  try {
+    const result = ctx.send({ t: "raw.event", event });
+    if (result && !result.accepted) {
+      logger.warn("raw-events", "raw engine event dropped; continuing turn", {
+        code: "RAW_ENGINE_EVENT_DROPPED", requestId: event.clientTurnId ?? `thread:${event.threadId}`,
+        workspaceId: event.workspaceId, threadId: event.threadId, engine: event.engine, source: event.source,
+        reason: result.reason,
+      });
+    }
+  } catch (error) {
+    logger.warn("raw-events", "raw engine event dropped; continuing turn", {
+      code: "RAW_ENGINE_EVENT_DROPPED", requestId: event.clientTurnId ?? `thread:${event.threadId}`,
+      workspaceId: event.workspaceId, threadId: event.threadId, engine: event.engine, source: event.source,
+      rootCause: error instanceof Error ? error.message : String(error),
+    });
+  }
 }
 
 /** 将补充消息送入文件当前的引擎回合，收到确认并保存事件后才回复成功。 */

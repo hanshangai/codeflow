@@ -6,16 +6,17 @@ export const KNOWLEDGE_ASSETS_SCHEMA = 3;
 /** 单次读取适用正式规格的正文总量和可继续执行的超限错误码。 */
 export const KNOWLEDGE_SPECIFICATION_CHAR_LIMIT = 50_000;
 export const KNOWLEDGE_SPECIFICATION_LIMIT_EXCEEDED = "KNOWLEDGE_SPECIFICATION_LIMIT_EXCEEDED";
-/** 八份规格文档固定提供节点与职责，正文只保存有依据的项目要求。 */
+/** 九份规格文档固定提供节点与职责，正文只保存有依据的项目要求。 */
 export const KNOWLEDGE_SPECIFICATION_DOCUMENTS = [
   { id: "knowledge-spec-project", title: "项目约定", summary: "项目特有的开发原则、变更边界、依赖引入要求，以及用户确认的长期约定。" },
+  { id: "knowledge-spec-business", title: "业务约束", summary: "不允许破坏的业务条件，例如订单状态转换、金额精度和重复结算限制。" },
+  { id: "knowledge-spec-ui", title: "UI 规范", summary: "配色与明暗主题、字体与字号、间距、圆角与阴影，以及组件复用、布局、交互、空态、响应式与无障碍要求。" },
   { id: "knowledge-spec-coding", title: "编码规范", summary: "分层要求、错误处理、日志、异步处理等容易写错的项目规则。" },
-  { id: "knowledge-spec-ui", title: "界面规范", summary: "配色与明暗主题、字体与字号、间距、圆角与阴影，以及组件复用、布局、交互、空态、响应式与无障碍要求。" },
+  { id: "knowledge-spec-testing", title: "测试规范", summary: "测试分层与必测场景、断言强度与覆盖、测试数据与凭据隔离、回归及异常、边界、权限、并发、迁移和性能验证要求。" },
   { id: "knowledge-spec-api", title: "接口规范", summary: "参数校验、响应与错误约定、接口兼容要求。" },
   { id: "knowledge-spec-data", title: "数据规范", summary: "数据库设计、迁移、事务、数据归属及一致性要求。" },
-  { id: "knowledge-spec-business", title: "业务约束", summary: "不允许破坏的业务条件，例如订单状态转换、金额精度和重复结算限制。" },
   { id: "knowledge-spec-security", title: "安全规范", summary: "权限隔离、敏感信息处理、生产操作授权边界。" },
-  { id: "knowledge-spec-delivery", title: "交付规范", summary: "修改后必须执行的验证、验收条件、文档和提交要求。" },
+  { id: "knowledge-spec-delivery", title: "交付规范", summary: "修改完成后的验证证据、验收条件、文档和提交要求。" },
 ] as const;
 /** 架构默认文档共用名称与内容边界，其他专题由用户按需创建。 */
 export const KNOWLEDGE_ARCHITECTURE_DOCUMENTS = [
@@ -109,6 +110,12 @@ export type KnowledgeAssetTree = {
 
 /** 旧分类与默认文档名仅作显示兼容，保留节点身份、版本和文件指纹。 */
 export function normalizeKnowledgeCategoryNode(node: KnowledgeAssetNode): KnowledgeAssetNode {
+  // 旧默认规格名称兼容显示；默认规格排序以当前内置顺序为准。非旧名称仍保留原值供结构校验拒绝非法改名。
+  const specificationDefault = KNOWLEDGE_DEFAULT_DOCUMENTS.find(document => document.id === node.id && document.parentId === "knowledge-specifications");
+  if (specificationDefault) {
+    const title = node.id === "knowledge-spec-ui" && node.title === "界面规范" ? "UI 规范" : node.title;
+    return { ...node, title, orderKey: specificationDefault.orderKey };
+  }
   if (node.parentId === "knowledge-architecture" && node.contentMode !== "directory" && node.title === "核心业务流程") {
     return { ...node, title: "核心流程" };
   }

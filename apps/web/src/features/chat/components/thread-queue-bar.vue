@@ -279,36 +279,35 @@ async function pauseNow(): Promise<void> {
                 </div>
               </div>
               <span class="tq-bar__actions">
-                <a-tooltip title="查看详情" placement="top">
-                  <a-popover
-                    trigger="click"
-                    placement="leftTop"
-                    overlay-class-name="tq-bar__detail-popover"
-                    :get-popup-container="getDetailPopupContainer"
-                  >
-                    <template #title>队列详情</template>
-                    <template #content>
-                      <div class="tq-bar__detail-content">
-                        <div class="tq-bar__detail-label">完整内容</div>
-                        <div class="tq-bar__detail-text">{{ item.text || "（仅附件）" }}</div>
-                        <div v-if="formatAttachmentDetail(item)" class="tq-bar__detail-line">
-                          附件：{{ formatAttachmentDetail(item) }}
-                        </div>
-                        <div v-if="formatSendOptions(item)" class="tq-bar__detail-line">
-                          入队选项：{{ formatSendOptions(item) }}
-                        </div>
+                <a-popover
+                  trigger="click"
+                  placement="leftTop"
+                  overlay-class-name="tq-bar__detail-popover"
+                  :get-popup-container="getDetailPopupContainer"
+                >
+                  <template #title>队列详情</template>
+                  <template #content>
+                    <div class="tq-bar__detail-content">
+                      <div class="tq-bar__detail-label">完整内容</div>
+                      <div class="tq-bar__detail-text">{{ item.text || "（仅附件）" }}</div>
+                      <div v-if="formatAttachmentDetail(item)" class="tq-bar__detail-line">
+                        附件：{{ formatAttachmentDetail(item) }}
                       </div>
-                    </template>
-                    <button
-                      type="button"
-                      class="fc-table__action tq-bar__icon-btn"
-                      aria-label="查看队列详情"
-                      @click.stop
-                     data-analytics-event="thread_queue_bar_open_item_detail">
-                      <EyeOutlined />
-                    </button>
-                  </a-popover>
-                </a-tooltip>
+                      <div v-if="formatSendOptions(item)" class="tq-bar__detail-line">
+                        入队选项：{{ formatSendOptions(item) }}
+                      </div>
+                    </div>
+                  </template>
+                  <button
+                    type="button"
+                    class="fc-table__action tq-bar__icon-btn"
+                    title="查看详情"
+                    aria-label="查看队列详情"
+                    @click.stop
+                   data-analytics-event="thread_queue_bar_open_item_detail">
+                    <EyeOutlined />
+                  </button>
+                </a-popover>
                 <button
                   type="button"
                   class="fc-table__action tq-bar__icon-btn"
@@ -329,17 +328,16 @@ async function pauseNow(): Promise<void> {
                  data-analytics-event="thread_queue_bar_move_down">
                   <CaretDownOutlined />
                 </button>
-                <a-tooltip title="删除">
-                  <button
-                    type="button"
-                    class="fc-table__action fc-table__action--danger tq-bar__icon-btn"
-                    :class="{ 'fc-table__action--disabled': !canRemoveItem(item) }"
-                    :disabled="!canRemoveItem(item)"
-                    @click.stop="removeItem(item.id)"
-                   data-analytics-event="thread_queue_bar_remove_item">
-                    <DeleteOutlined />
-                  </button>
-                </a-tooltip>
+                <button
+                  type="button"
+                  class="fc-table__action fc-table__action--danger tq-bar__icon-btn"
+                  title="删除"
+                  :class="{ 'fc-table__action--disabled': !canRemoveItem(item) }"
+                  :disabled="!canRemoveItem(item)"
+                  @click.stop="removeItem(item.id)"
+                 data-analytics-event="thread_queue_bar_remove_item">
+                  <DeleteOutlined />
+                </button>
               </span>
             </li>
           </ul>

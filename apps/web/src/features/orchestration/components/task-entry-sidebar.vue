@@ -1496,7 +1496,7 @@ onBeforeUnmount(() => {
   <CreateThreadModal
     v-model:open="draftCreateOpen"
     :creating="draftCreating"
-    default-engine="codex"
+    default-engine="claude"
     :disabled-engines="draftDisabledEngines"
     :engine-hints="draftEngineHints"
     modal-title="新建 AI 需求草稿"

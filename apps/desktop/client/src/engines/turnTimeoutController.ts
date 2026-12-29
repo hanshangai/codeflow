@@ -42,7 +42,7 @@ type TimeoutDiagnosticSnapshot = {
 type TimeoutControllerOptions = {
   workspaceId: string;
   threadId: string;
-  engine: "claude" | "codex";
+  engine: "claude" | "codex" | "antigravity";
   turnId: string;
   policy: TurnTimeoutPolicy;
   emitConversation: ConversationEmitFn;

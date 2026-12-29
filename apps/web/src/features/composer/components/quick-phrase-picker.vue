@@ -159,7 +159,7 @@ onUnmounted(() => mediaQuery?.removeEventListener("change", syncMobile));
   <a-popover v-if="!mobile" :open="open" trigger="click" placement="topRight" overlay-class-name="quick-phrase-overlay" @open-change="setOpen">
     <template #content>
       <div class="quick-phrase-panel">
-        <div class="quick-phrase-head"><a-input v-model:value="query" allow-clear size="small" placeholder="搜索常用提示词..." /><a-tooltip title="新增常用提示词"><a-button size="small" type="text" @click="edit(null)" data-analytics-event="quick_phrase_picker_edit"><PlusOutlined /></a-button></a-tooltip></div>
+        <div class="quick-phrase-head"><a-input v-model:value="query" allow-clear size="small" placeholder="搜索常用提示词..." /><a-button size="small" type="text" title="新增常用提示词" @click="edit(null)" data-analytics-event="quick_phrase_picker_edit"><PlusOutlined /></a-button></div>
         <a-alert v-if="collectionError" type="error" show-icon :message="collectionError"><template #action><a-button size="small" @click="setOpen(true)" data-analytics-event="quick_phrase_picker_set_open">重试</a-button></template></a-alert>
         <a-spin :spinning="store.loading || store.refreshing"><div class="quick-phrase-list">
           <a-empty v-if="!filtered.length && !collectionError" description="暂无常用提示词" />
@@ -175,7 +175,7 @@ onUnmounted(() => mediaQuery?.removeEventListener("change", syncMobile));
   <a-button v-else size="small" type="text" aria-label="常用提示词" title="常用提示词" @click="setOpen(true)" data-analytics-event="quick_phrase_picker_set_open"><SnippetsOutlined /></a-button>
   <a-drawer v-if="mobile" :open="open" title="常用提示词" placement="bottom" height="70vh" @close="setOpen(false)">
     <div class="quick-phrase-panel quick-phrase-panel--mobile">
-      <div class="quick-phrase-head"><a-input v-model:value="query" allow-clear size="small" placeholder="搜索常用提示词..." /><a-tooltip title="新增常用提示词"><a-button size="small" type="text" @click="edit(null)" data-analytics-event="quick_phrase_picker_edit"><PlusOutlined /></a-button></a-tooltip></div>
+      <div class="quick-phrase-head"><a-input v-model:value="query" allow-clear size="small" placeholder="搜索常用提示词..." /><a-button size="small" type="text" title="新增常用提示词" @click="edit(null)" data-analytics-event="quick_phrase_picker_edit"><PlusOutlined /></a-button></div>
       <a-alert v-if="collectionError" type="error" show-icon :message="collectionError"><template #action><a-button size="small" @click="setOpen(true)" data-analytics-event="quick_phrase_picker_set_open">重试</a-button></template></a-alert>
       <a-spin :spinning="store.loading || store.refreshing"><div class="quick-phrase-list">
         <a-empty v-if="!filtered.length && !collectionError" description="暂无常用提示词" />

@@ -22,6 +22,7 @@ import { logger } from "../../logger.js";
 import { buildSharedWorkspaceProviderNativeDenyMessage, evaluateSharedWorkspaceProviderNativeToolPolicy } from "../../app/sharedWorkspaceToolPolicy.js";
 import { buildClientChildProcessEnv } from "../../runtime/clientProcessEnv.js";
 import { AssistantLifecycleTracker, buildAssistantCompletedEvent } from "../assistantLifecycle.js";
+import { normalizeTurnTimeoutPolicy, TurnTimeoutController } from "../turnTimeoutController.js";
 import { providerNativeInteractionToolsAllowed, providerNativeToolsDenied } from "../providerNativeToolPolicy.js";
 import {
   createActiveTurnConflictError,
@@ -86,10 +87,14 @@ type ActiveTurn = {
   nativeToolPolicy: SendMessageInput["providerNativeToolPolicy"];
   assistantItems: Map<string, ItemId>;
   currentAssistantMessageId: string | null;
+  lastCompletedAssistantText: string | null;
+  pendingAssistantMessage: { engineMessageId: string; previousText: string; chunks: string[]; text: string } | null;
+  timeoutController: TurnTimeoutController | null;
   toolCalls: Map<string, ToolCallState>;
   pendingApprovals: Map<string, PendingApproval>;
   reasoningStarted: boolean;
   latestAssistantText: string;
+  updateEmittedTypes?: Set<ConversationEventInput["type"]>;
   manualInterrupt: Error | null;
   fatalError: Error | null;
   cancelKillTimer: ReturnType<typeof setTimeout> | null;
@@ -215,6 +220,9 @@ export class AntigravityThreadSession implements ThreadEngineSession {
       nativeToolPolicy: input.providerNativeToolPolicy ?? "allow",
       assistantItems: new Map(),
       currentAssistantMessageId: null,
+      lastCompletedAssistantText: null,
+      pendingAssistantMessage: null,
+      timeoutController: null,
       toolCalls: new Map(),
       pendingApprovals: new Map(),
       reasoningStarted: false,
@@ -256,6 +264,8 @@ export class AntigravityThreadSession implements ThreadEngineSession {
     const active = this.active;
     if (!active || active.turnId !== turnId) return false;
     active.manualInterrupt ??= createManualInterruptError();
+    // 用户主动中断后，不再把等待 ACP 取消的时间计为引擎空闲超时。
+    active.timeoutController?.stop();
     this.expirePendingApprovals(active, "Antigravity 回合已中断，审批请求已失效。");
     options?.onStopConfirmed?.();
     if (active.client && active.sessionId) {
@@ -365,6 +375,30 @@ export class AntigravityThreadSession implements ThreadEngineSession {
     const cli = (this.opts.resolveCli ?? resolveAntigravityCli)();
     const env = buildAntigravityEnv(cli, credentialConfig);
     const input = active.input;
+    const timeoutController = new TurnTimeoutController({
+      workspaceId: this.workspaceId,
+      threadId: this.threadId,
+      engine: "antigravity",
+      turnId: String(active.turnId),
+      policy: normalizeTurnTimeoutPolicy(input.timeoutPolicy, input.timeoutMs),
+      emitConversation: event => this.emit(active, event),
+      emitRaw: event => active.emitters.raw(event),
+      onTimeout: error => {
+        active.fatalError ??= error;
+        if (!active.client || !active.sessionId) return;
+        try {
+          active.client.cancel(active.sessionId);
+        } catch {
+          void active.client.dispose();
+          return;
+        }
+        if (!active.cancelKillTimer) {
+          active.cancelKillTimer = setTimeout(() => { void active.client?.dispose(); }, CANCEL_KILL_DELAY_MS);
+          active.cancelKillTimer.unref?.();
+        }
+      },
+    });
+    active.timeoutController = timeoutController;
     const promptBody = String(input.userMessage ?? input.text ?? "");
     const cleanupErrors: unknown[] = [];
     let primaryError: unknown;
@@ -473,6 +507,7 @@ export class AntigravityThreadSession implements ThreadEngineSession {
       this.throwIfTurnAborted(active);
       // session/load 可能按 ACP 协议回放历史会话更新，只接收本轮 prompt 开始后的流式事件。
       active.acceptingUpdates = true;
+      timeoutController.start();
       try {
         result = await client.prompt(sessionId, blocks, 0);
       } catch (error) {
@@ -482,6 +517,7 @@ export class AntigravityThreadSession implements ThreadEngineSession {
         throw error;
       } finally {
         active.acceptingUpdates = false;
+        timeoutController.stop();
       }
       this.handlePromptResultUsage(active, result);
       if (active.fatalError) throw active.fatalError;
@@ -527,6 +563,8 @@ export class AntigravityThreadSession implements ThreadEngineSession {
           rootCause: cleanupErrors.map((error) => error instanceof Error ? error.message : String(error)).join("; ").slice(0, 500),
         });
       }
+      timeoutController.stop();
+      if (active.timeoutController === timeoutController) active.timeoutController = null;
     }
   }
 
@@ -665,58 +703,87 @@ export class AntigravityThreadSession implements ThreadEngineSession {
     });
   }
 
+  /** 只记录本回合收到的 ACP 通知，并标明该通知产生的会话事件。 */
   private handleSessionUpdate(active: ActiveTurn, notification: AcpSessionUpdateNotification): void {
-    if (!active.acceptingUpdates) return;
-    if (active.sessionId && notification.sessionId !== active.sessionId) return;
-    const update = notification.update;
+    if (!active.acceptingUpdates || notification.sessionId !== active.sessionId) return;
+    const ts = Date.now();
+    const emittedTypes = new Set<ConversationEventInput["type"]>();
+    active.updateEmittedTypes = emittedTypes;
+    const handled = this.mapSessionUpdate(active, notification.update) || emittedTypes.size > 0;
+    try {
+      active.emitters.raw({
+        ts, workspaceId: this.workspaceId, threadId: this.threadId, engine: "antigravity",
+        clientTurnId: active.turnId, source: "antigravity.acp",
+        data: { method: "session/update", params: notification }, handled,
+        action: emittedTypes.size > 0 ? "mapped" : handled ? "ignored" : "unhandled",
+        emittedTypes: [...emittedTypes],
+      });
+    } catch (error) {
+      logger.warn("antigravity-session", "raw ACP event dropped; continuing turn", {
+        code: "RAW_ENGINE_EVENT_DROPPED", workspaceId: this.workspaceId, threadId: this.threadId,
+        turnId: active.turnId, source: "antigravity.acp",
+        rootCause: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      active.updateEmittedTypes = undefined;
+    }
+  }
+
+  /** 将已识别的 ACP 通知映射为会话事件，标识未支持的新类型。 */
+  private mapSessionUpdate(active: ActiveTurn, update: AcpRecord): boolean {
     const kind = String(update.sessionUpdate ?? "").trim();
+    if (active.pendingAssistantMessage && kind !== "agent_message_chunk" && kind !== "usage_update") {
+      this.flushPendingAssistantMessage(active);
+    }
     if (kind === "agent_message_chunk") {
       const text = extractContentText(update.content);
-      if (!text) return;
+      if (!text) return true;
       const engineMessageId = String(update.messageId ?? "step-1").trim() || "step-1";
+      const pending = active.pendingAssistantMessage;
+      if (pending) {
+        if (pending.engineMessageId === engineMessageId) {
+          pending.chunks.push(text);
+          pending.text += text;
+          if (!pending.previousText.startsWith(pending.text)) this.flushPendingAssistantMessage(active);
+          return true;
+        }
+        this.flushPendingAssistantMessage(active);
+      }
       if (active.currentAssistantMessageId && active.currentAssistantMessageId !== engineMessageId) {
         this.completeAssistant(active, active.currentAssistantMessageId, "provider");
+        active.currentAssistantMessageId = null;
+      }
+      if (!active.currentAssistantMessageId) {
+        const previousText = active.lastCompletedAssistantText;
+        if (previousText && previousText.startsWith(text)) {
+          active.pendingAssistantMessage = { engineMessageId, previousText, chunks: [text], text };
+          return true;
+        }
+        this.startAssistantMessage(active, engineMessageId, [text]);
+        return true;
       }
       active.currentAssistantMessageId = engineMessageId;
-      let itemId = active.assistantItems.get(engineMessageId);
-      if (!itemId) {
-        itemId = active.assistantItems.size === 0
-          ? active.input.assistantItemId as ItemId
-          : `item_assistant_${crypto.randomUUID()}` as ItemId;
-        active.assistantItems.set(engineMessageId, itemId);
-        this.assistantLifecycle.ensureStarted({ itemId, engineMessageId, turnId: active.turnId });
-        this.emit(active, {
-          type: "item.agentMessage.started",
-          payload: { itemId, engineMessageId, turnId: active.turnId },
-        });
-      }
-      const record = this.assistantLifecycle.appendDelta(itemId, text);
-      if (!record) return;
-      active.latestAssistantText = record.text;
-      this.emit(active, {
-        type: "item.agentMessage.delta",
-        payload: { itemId, engineMessageId, turnId: active.turnId, delta: text },
-      });
-      return;
+      this.appendAssistantDelta(active, engineMessageId, text);
+      return true;
     }
     if (kind === "agent_thought_chunk") {
       const text = extractContentText(update.content);
-      if (!text) return;
+      if (!text) return true;
       const itemId = active.input.reasoningItemId as ItemId;
       if (!active.reasoningStarted) {
         active.reasoningStarted = true;
         this.emit(active, { type: "item.reasoning.started", payload: { itemId } });
       }
       this.emit(active, { type: "item.reasoning.delta", payload: { itemId, delta: text } });
-      return;
+      return true;
     }
     if (kind === "tool_call" || kind === "tool_call_update") {
       this.handleToolUpdate(active, update);
-      return;
+      return true;
     }
     if (kind === "usage_update") {
       this.handleUsageUpdate(active, update);
-      return;
+      return true;
     }
     if (kind === "plan") {
       const entries = Array.isArray(update.entries) ? update.entries.map((entry) => asRecord(entry)) : [];
@@ -724,7 +791,7 @@ export class AntigravityThreadSession implements ThreadEngineSession {
         step: String(entry.content ?? entry.title ?? "").trim(),
         status: String(entry.status ?? "").trim(),
       })).filter((item) => Boolean(item.step));
-      if (!todolistItems.length) return;
+      if (!todolistItems.length) return true;
       const inProgress = todolistItems.find((item) => /in[_-]?progress|doing|running/iu.test(item.status))?.step ?? "";
       this.emit(active, {
         type: "item.tool.completed",
@@ -737,7 +804,9 @@ export class AntigravityThreadSession implements ThreadEngineSession {
           todolistItems,
         },
       });
+      return true;
     }
+    return false;
   }
 
   private handleToolUpdate(active: ActiveTurn, update: AcpRecord): void {
@@ -865,6 +934,7 @@ export class AntigravityThreadSession implements ThreadEngineSession {
       completionSource: source,
     });
     if (!completed) return;
+    active.lastCompletedAssistantText = completed.text;
     this.emit(active, buildAssistantCompletedEvent({
       workspaceId: this.workspaceId,
       threadId: this.threadId,
@@ -880,9 +950,48 @@ export class AntigravityThreadSession implements ThreadEngineSession {
   }
 
   private completeAllAssistants(active: ActiveTurn, source: "provider" | "runtime_close_reconcile"): void {
+    this.flushPendingAssistantMessage(active);
     for (const engineMessageId of active.assistantItems.keys()) {
       this.completeAssistant(active, engineMessageId, source);
     }
+  }
+
+  /** 暂存相同前缀的后续消息，内容分叉时恢复为独立助手消息。 */
+  private flushPendingAssistantMessage(active: ActiveTurn): void {
+    const pending = active.pendingAssistantMessage;
+    if (!pending) return;
+    active.pendingAssistantMessage = null;
+    if (pending.text === pending.previousText) return;
+    this.startAssistantMessage(active, pending.engineMessageId, pending.chunks);
+  }
+
+  /** 为新 ACP 消息创建统一 item，并按原始分块顺序发出 delta。 */
+  private startAssistantMessage(active: ActiveTurn, engineMessageId: string, chunks: string[]): void {
+    const itemId = active.assistantItems.get(engineMessageId)
+      ?? (active.assistantItems.size === 0
+        ? active.input.assistantItemId as ItemId
+        : `item_assistant_${crypto.randomUUID()}` as ItemId);
+    active.assistantItems.set(engineMessageId, itemId);
+    active.currentAssistantMessageId = engineMessageId;
+    this.assistantLifecycle.ensureStarted({ itemId, engineMessageId, turnId: active.turnId });
+    this.emit(active, {
+      type: "item.agentMessage.started",
+      payload: { itemId, engineMessageId, turnId: active.turnId },
+    });
+    for (const chunk of chunks) this.appendAssistantDelta(active, engineMessageId, chunk);
+  }
+
+  /** 追加助手文本，并同步生命周期快照与 Web delta。 */
+  private appendAssistantDelta(active: ActiveTurn, engineMessageId: string, delta: string): void {
+    const itemId = active.assistantItems.get(engineMessageId);
+    if (!itemId) throw new Error(`Antigravity assistant message is not started: ${engineMessageId}`);
+    const record = this.assistantLifecycle.appendDelta(itemId, delta);
+    if (!record) return;
+    active.latestAssistantText = record.text;
+    this.emit(active, {
+      type: "item.agentMessage.delta",
+      payload: { itemId, engineMessageId, turnId: active.turnId, delta },
+    });
   }
 
   /** 在每个异步启动阶段后检查中断/致命失败，防止已停止的回合继续进入下一环节或 prompt。 */
@@ -912,6 +1021,7 @@ export class AntigravityThreadSession implements ThreadEngineSession {
     }
   }
 
+  /** 发出会话事件，并记录当前 ACP 通知的映射结果。 */
   private emit(
     active: ActiveTurn,
     event: { type: ConversationEventInput["type"] } & Record<string, unknown>,
@@ -923,7 +1033,9 @@ export class AntigravityThreadSession implements ThreadEngineSession {
       engine: "antigravity",
       ...event,
     } as unknown as ConversationEventInput;
+    active.timeoutController?.onConversationEvent(full);
     active.emitters.conversation(full);
+    active.updateEmittedTypes?.add(full.type);
   }
 
   private async withDatabase<T>(operation: () => T): Promise<T> {

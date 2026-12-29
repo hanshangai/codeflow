@@ -606,6 +606,13 @@ for (const engineName of ["claude", "codex"] as const) for (const [action, descr
     assert.equal(events.filter(item => item.type === "turn.completed").length, Number(succeeded));
     assert.deepEqual(events.filter(item => item.type === "turn.error").map(item => item.payload.code),
       interrupted ? [MANUAL_TURN_INTERRUPT_CODE] : failed ? [failureCode] : []);
+    if (action === "stop-one") {
+      assert.ok(events.some(item => item.type === "thread.process.changed"
+        && item.payload.serviceId === "local-job" && item.payload.status === "stopped"));
+      assert.ok(events.some(item => item.type === "turn.error" && item.payload.error.includes("local-job")));
+      assert.equal(events.filter(item => item.type === "system.notice" && item.payload.text.includes("local-job")).length, 0,
+        "回合终态已报告后台任务停止，进度事件不应再发一条会话提醒");
+    }
     assert.equal(h.queueTerminals.length, 1);
     assert.equal(h.queueTerminals[0]?.outcome, succeeded ? "completed" : "error");
   } finally {

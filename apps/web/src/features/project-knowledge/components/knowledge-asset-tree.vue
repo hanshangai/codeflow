@@ -9,8 +9,13 @@ const expanded = ref(new Set<string>()), checked = ref<string[]>([]);
 const viewport = ref<HTMLElement | null>(null), top = ref(0), height = ref(400);
 const rowHeight = 30;
 let observer: ResizeObserver | null = null;
+let hasSavedExpansion = false;
 function report(error: unknown): void { console.error("[knowledge-tree]", { code: "KNOWLEDGE_TREE_STATE_FAILED", requestId: null, workspaceKey: props.workspaceKey, rootCause: String(error) }); }
-function persist(): void { try { localStorage.setItem(`knowledge-tree:${props.workspaceKey}`, JSON.stringify([...expanded.value])); } catch (error) { report(error); } }
+/** 首次进入默认展开分类根目录，让默认规格文档直接可见；用户折叠后保存状态不再自动展开。 */
+function rootDirectoryIds(): string[] {
+  return props.nodes.filter(node => node.parentId === null && node.contentMode === "directory" && !node.archived).map(node => node.id);
+}
+function persist(): void { hasSavedExpansion = true; try { localStorage.setItem(`knowledge-tree:${props.workspaceKey}`, JSON.stringify([...expanded.value])); } catch (error) { report(error); } }
 watch(() => props.workspaceKey, () => {
   checked.value = []; emit("checkedChange", []); top.value = 0;
   try {
@@ -18,13 +23,25 @@ watch(() => props.workspaceKey, () => {
     const legacyKey = props.legacyWorkspaceKey ? `knowledge-tree:${props.legacyWorkspaceKey}` : null;
     const legacyValue = legacyKey ? localStorage.getItem(legacyKey) : null;
     const raw = localStorage.getItem(storageKey) ?? legacyValue;
-    const saved: unknown = JSON.parse(raw ?? "[]");
-    expanded.value = new Set(Array.isArray(saved) ? saved.filter((id): id is string => typeof id === "string") : []);
+    hasSavedExpansion = raw !== null;
+    if (raw === null) {
+      expanded.value = new Set(rootDirectoryIds());
+    } else {
+      const saved: unknown = JSON.parse(raw);
+      expanded.value = new Set(Array.isArray(saved) ? saved.filter((id): id is string => typeof id === "string") : []);
+    }
     if (localStorage.getItem(storageKey) === null && legacyValue !== null) localStorage.setItem(storageKey, legacyValue);
   }
-  catch (error) { expanded.value = new Set(); report(error); }
+  catch (error) { hasSavedExpansion = false; expanded.value = new Set(rootDirectoryIds()); report(error); }
   if (viewport.value) viewport.value.scrollTop = 0;
 }, { immediate: true });
+watch(() => props.nodes, () => {
+  if (hasSavedExpansion) return;
+  const next = new Set(expanded.value);
+  let changed = false;
+  for (const id of rootDirectoryIds()) if (!next.has(id)) { next.add(id); changed = true; }
+  if (changed) expanded.value = next;
+});
 watch(() => [props.nodes, props.newNodeIds], () => { updateChecked(checked.value); });
 watch(() => props.selectionResetKey, () => {
   if (!checked.value.length) return;
@@ -169,7 +186,7 @@ onBeforeUnmount(() => observer?.disconnect());
           <button v-if="row.hasChildren" class="disclosure" type="button" :aria-label="`${row.expanded ? '折叠' : '展开'}${displayTitle(row.node)}`" @click="toggle(row.node.id)"><CaretRightOutlined :rotate="row.expanded ? 90 : 0" /></button>
           <span v-else class="disclosure" aria-hidden="true" />
           <input v-if="canWrite && (row.node.contentMode !== 'directory' || row.hasChildren) && !noSelectIds?.includes(row.node.id)" type="checkbox" :disabled="newNodeIds?.includes(row.node.id) || readOnlyIds?.includes(row.node.id)" :title="readOnlyIds?.includes(row.node.id) ? '架构说明已并入项目知识库，仅支持阅读、检索和手工编辑。' : newNodeIds?.includes(row.node.id) ? '请先采用新候选，再完善或复检；修订请打开原工作会话。' : undefined" :checked="isChecked(row.node.id)" :indeterminate="isIndeterminate(row.node.id)" :aria-checked="isIndeterminate(row.node.id) ? 'mixed' : isChecked(row.node.id) ? 'true' : 'false'" :aria-label="`选择${displayTitle(row.node)}`" @change="check(row.node.id)">
-          <button class="node-label" type="button" :title="displayTitle(row.node)" @click="select(row.node.id)">
+          <button class="node-label" type="button" :title="row.node.summary ? `${displayTitle(row.node)}：${row.node.summary}` : displayTitle(row.node)" @click="select(row.node.id)">
             <component :is="row.node.contentMode === 'directory' || row.hasChildren ? (row.expanded ? FolderOpenOutlined : FolderOutlined) : FileMarkdownOutlined" class="node-icon" :class="{ document: row.node.contentMode !== 'directory' && !row.hasChildren }" aria-hidden="true" />
             <span class="node-title">{{ displayTitle(row.node) }}</span>
           </button>
@@ -178,7 +195,7 @@ onBeforeUnmount(() => observer?.disconnect());
           <span v-if="(counts?.[row.node.id] ?? 0) > 1" class="pending-count" :title="`${counts?.[row.node.id]} 篇文档待确认更新`">{{ counts?.[row.node.id] }}</span>
           <span v-else-if="counts?.[row.node.id] === 1 && !structureCounts?.[row.node.id]" class="pending-count" title="1 篇文档待确认更新">变更</span>
           <span v-if="structureCounts?.[row.node.id]" class="pending-count" :title="`${structureCounts[row.node.id]} 项变更待确认`">变更</span>
-          <span v-if="row.node.contentMode !== 'directory' && !generatingCounts?.[row.node.id]" class="state-dot" :class="{ reference: row.node.contentMode === 'reference', ready: states.get(row.node.id)?.revisionId, draft: counts?.[row.node.id] || states.get(row.node.id)?.draftCount, error: states.get(row.node.id)?.error }" :title="states.get(row.node.id)?.error?.message ?? (row.node.contentMode === 'reference' ? '实时引用原文' : counts?.[row.node.id] ? '有待确认更新' : states.get(row.node.id)?.revisionId ? '已入库启用' : '待生成')" />
+          <span v-if="row.node.contentMode !== 'directory' && !generatingCounts?.[row.node.id]" class="state-dot" :class="{ reference: row.node.contentMode === 'reference', ready: states.get(row.node.id)?.revisionId, draft: counts?.[row.node.id] || states.get(row.node.id)?.draftCount, error: states.get(row.node.id)?.error }" :title="states.get(row.node.id)?.error?.message ?? (row.node.contentMode === 'reference' ? '实时引用原文' : counts?.[row.node.id] ? '有待确认更新' : states.get(row.node.id)?.revisionId ? '已入库启用' : '待补充，可按需生成')" />
           <a-dropdown v-if="row.node.contentMode === 'directory' && (importableIds?.includes(row.node.id) || deletableIds?.includes(row.node.id) || !noGenerateIds?.includes(row.node.id) || counts?.[row.node.id] || structureCounts?.[row.node.id] || generatingCounts?.[row.node.id])" :trigger="['click']"><a-button class="node-actions" type="text" size="small" :aria-label="`${displayTitle(row.node)}目录操作`" :disabled="busy" @keydown.stop><template #icon><EllipsisOutlined /></template></a-button><template #overlay><a-menu><a-menu-item v-if="importableIds?.includes(row.node.id)" :disabled="!canWrite || busy" @click="emit('import', row.node.id)">导入文档</a-menu-item><a-menu-item v-if="counts?.[row.node.id] || structureCounts?.[row.node.id] || generatingCounts?.[row.node.id]" @click="emit('updates', row.node.id)">查看此目录更新</a-menu-item><a-menu-item v-if="!noGenerateIds?.includes(row.node.id)" :disabled="!canWrite || newNodeIds?.includes(row.node.id) || readOnlyIds?.includes(row.node.id)" @click="emit('generate', row.node.id)">生成此目录</a-menu-item><a-menu-item v-if="!noGenerateIds?.includes(row.node.id)" :disabled="!canWrite || newNodeIds?.includes(row.node.id) || readOnlyIds?.includes(row.node.id)" @click="emit('review', row.node.id, true)">复检此目录</a-menu-item><a-menu-item v-if="deletableIds?.includes(row.node.id)" :disabled="!canWrite || busy" @click="emit('delete', row.node.id)">删除</a-menu-item></a-menu></template></a-dropdown>
           <a-dropdown v-else-if="row.node.contentMode !== 'directory' && (editableIds?.includes(row.node.id) || deletableIds?.includes(row.node.id) || !noGenerateIds?.includes(row.node.id))" :trigger="['click']"><a-button class="node-actions" type="text" size="small" :aria-label="`${displayTitle(row.node)}文件操作`" :disabled="busy" @keydown.stop><template #icon><EllipsisOutlined /></template></a-button><template #overlay><a-menu><a-menu-item v-if="editableIds?.includes(row.node.id)" :disabled="!canWrite || busy" @click="emit('edit', row.node.id)">编辑文档</a-menu-item><a-menu-item v-if="!noGenerateIds?.includes(row.node.id)" :disabled="!canWrite || newNodeIds?.includes(row.node.id) || readOnlyIds?.includes(row.node.id)" @click="emit('generate', row.node.id)">重新生成</a-menu-item><a-menu-item v-if="!noGenerateIds?.includes(row.node.id)" :disabled="!canWrite || newNodeIds?.includes(row.node.id) || readOnlyIds?.includes(row.node.id)" @click="emit('review', row.node.id, false)">重新复检</a-menu-item><a-menu-item v-if="deletableIds?.includes(row.node.id)" :disabled="!canWrite || busy" @click="emit('delete', row.node.id)">删除</a-menu-item></a-menu></template></a-dropdown>
         </div>

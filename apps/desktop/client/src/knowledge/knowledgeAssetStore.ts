@@ -53,7 +53,7 @@ export function isKnowledgeDefaultDocumentSlot(nodeId: string): boolean {
   return KNOWLEDGE_DEFAULT_DOCUMENTS.some(document => document.id === nodeId);
 }
 
-/** 补齐八份规格和三份架构文档，复用分类内同名节点；读取不写正文或生效规则。 */
+/** 补齐九份规格和三份架构文档，复用分类内同名节点；读取不写正文或生效规则。 */
 export function withKnowledgeDocumentDefaults(tree: KnowledgeAssetTree): KnowledgeAssetTree {
   if (tree.schemaVersion !== 3) return tree;
   const nodes = [...tree.nodes];

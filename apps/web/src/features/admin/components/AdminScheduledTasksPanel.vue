@@ -1103,26 +1103,18 @@ function workflowStatusLabel(status: OrchestrationStatus): string {
         </template>
         <template v-else-if="column.key === 'actions'">
           <a-space class="scheduled-tasks__row-actions" :size="8">
-            <a-tooltip title="立即运行">
-              <a-button size="small" aria-label="立即运行" :disabled="record.requiresWorkflowRebind" @click="runTaskNow(record)">
-                <PlayCircleOutlined />
-              </a-button>
-            </a-tooltip>
-            <a-tooltip title="运行记录">
-              <a-button size="small" aria-label="运行记录" @click="openRunsView(record)">
-                <HistoryOutlined />
-              </a-button>
-            </a-tooltip>
-            <a-tooltip title="编辑">
-              <a-button size="small" aria-label="编辑" @click="openEditModal(record)">
-                <EditOutlined />
-              </a-button>
-            </a-tooltip>
-            <a-tooltip title="删除">
-              <a-button size="small" danger aria-label="删除" @click="confirmDeleteTask(record)">
-                <DeleteOutlined />
-              </a-button>
-            </a-tooltip>
+            <a-button size="small" title="立即运行" aria-label="立即运行" :disabled="record.requiresWorkflowRebind" @click="runTaskNow(record)">
+              <PlayCircleOutlined />
+            </a-button>
+            <a-button size="small" title="运行记录" aria-label="运行记录" @click="openRunsView(record)">
+              <HistoryOutlined />
+            </a-button>
+            <a-button size="small" title="编辑" aria-label="编辑" @click="openEditModal(record)">
+              <EditOutlined />
+            </a-button>
+            <a-button size="small" danger title="删除" aria-label="删除" @click="confirmDeleteTask(record)">
+              <DeleteOutlined />
+            </a-button>
           </a-space>
         </template>
       </template>

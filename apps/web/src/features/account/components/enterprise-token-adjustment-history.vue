@@ -303,11 +303,9 @@ watch(() => props.enterpriseId, () => {
       </a-table-column>
       <a-table-column title="详情" :width="64" fixed="right">
         <template #default="{ record }">
-          <a-tooltip title="查看操作详情">
-            <a-button type="text" size="small" aria-label="查看操作详情" @click="openDetail(record)" data-analytics-event="enterprise_token_adjustment_history_open_detail">
-              <template #icon><EyeOutlined /></template>
-            </a-button>
-          </a-tooltip>
+          <a-button type="text" size="small" title="查看操作详情" aria-label="查看操作详情" @click="openDetail(record)" data-analytics-event="enterprise_token_adjustment_history_open_detail">
+            <template #icon><EyeOutlined /></template>
+          </a-button>
         </template>
       </a-table-column>
       <template #emptyText>

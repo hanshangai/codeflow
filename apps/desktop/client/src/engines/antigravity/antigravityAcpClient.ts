@@ -305,12 +305,17 @@ export class AntigravityAcpClient {
     pending.resolve(message.result);
   }
 
+  /** 派发有效的会话通知，回调失败时拒绝在途请求并停止传输。 */
   private handleAgentNotification(method: string, params: AcpRecord): void {
     if (method !== "session/update") return;
     const sessionId = typeof params.sessionId === "string" ? params.sessionId : "";
     const update = asRecord(params.update);
     if (!sessionId || !Object.keys(update).length) return;
-    this.options.onSessionUpdate?.({ sessionId, update });
+    try {
+      this.options.onSessionUpdate?.({ sessionId, update });
+    } catch (cause) {
+      this.failProtocol(new AcpClientClosedError("ACP_SESSION_UPDATE_FAILED", "Antigravity ACP 会话事件处理失败", cause));
+    }
   }
 
   private async handleAgentRequest(id: AcpJsonRpcId, method: string, params: AcpRecord): Promise<void> {

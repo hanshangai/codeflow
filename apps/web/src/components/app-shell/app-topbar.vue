@@ -1185,12 +1185,12 @@ function openInAppNotice(notice: ActiveInAppNoticeItem): void {
           <img src="/favicon.svg" alt="" class="app-topbar__logo" />
         </span>
         CodeFlow
-        <a-tooltip v-if="environmentBadge" :title="environmentBadge.title">
-          <span
-            class="app-topbar__env-badge"
-            :class="`app-topbar__env-badge--${environmentBadge.label.toLowerCase()}`"
-          >{{ environmentBadge.label }}</span>
-        </a-tooltip>
+        <span
+          v-if="environmentBadge"
+          class="app-topbar__env-badge"
+          :class="`app-topbar__env-badge--${environmentBadge.label.toLowerCase()}`"
+          :title="environmentBadge.title"
+        >{{ environmentBadge.label }}</span>
       </div>
       <div v-if="canShowPrimaryNavigation" class="app-topbar__view-switch">
         <button class="app-topbar__view-tab" :class="{ 'app-topbar__view-tab--active': shell.ui.mainView === 'chat' }" @click="toggleChatEntry" data-analytics-event="app_topbar_toggle_chat_entry">

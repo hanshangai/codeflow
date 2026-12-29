@@ -26,6 +26,10 @@ const roleConversationSource = readFileSync(
   new URL("../src/features/chat/components/super-agent-role-conversation.vue", import.meta.url),
   "utf8",
 );
+const processDetailsSource = readFileSync(
+  new URL("../src/features/messages/components/process-details.vue", import.meta.url),
+  "utf8",
+);
 
 /** 执行真实 SFC setup 派生链；props仅浅层响应式，成员沿用调用方的真实响应性。 */
 function createList(items: any[], builds: string[][]) {
@@ -215,6 +219,13 @@ test("过程块折叠时只渲染摘要，展开后才渲染条目", () => {
   assert.match(listSource, /renderedProcessBatches\.value = markProcessBatchRendered\(/u);
 });
 
+test("会话折叠过程摘要不显示失败计数，Inspector 仍保留", () => {
+  assert.doesNotMatch(listSource, /node\.statusCounts\.failed/u);
+  assert.match(listSource, /suppress-failed-count/u);
+  assert.match(processDetailsSource, /suppressFailedCount\?: boolean/u);
+  assert.match(processDetailsSource, /item\.statusCounts\.failed && !props\.suppressFailedCount/u);
+});
+
 
 test("长 Markdown 消息按实际渲染高度进入折叠模式", () => {
   assert.match(longMarkdownContentSource, /measureContent\.value\.scrollHeight > props\.collapsedHeight/u);
@@ -239,7 +250,7 @@ test("长消息展开状态与原文切换状态相互独立且不会被正文�
   assert.match(longMarkdownContentSource, /@click="toggleExpanded"/u);
   assert.match(longMarkdownContentSource, /:aria-expanded="expanded"/u);
 
-  const rawToggle = messageItemSource.match(/<a-tooltip v-if="item\.role === 'assistant' && item\.format !== 'plain'"[\s\S]*?<\/a-tooltip>/u)?.[0];
+  const rawToggle = messageItemSource.match(/<button\s+v-if="item\.role === 'assistant' && item\.format !== 'plain'"[\s\S]*?<\/button>/u)?.[0];
   assert.ok(rawToggle);
   assert.doesNotMatch(rawToggle, /toggleExpanded|message-long-content/u);
   assert.equal((longMarkdownContentSource.match(/expanded\.value\s*=/gu) ?? []).length, 1);

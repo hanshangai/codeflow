@@ -6,6 +6,7 @@ import type { EngineEventEnvelope } from "@codeflowai/shared";
 import type { ThreadConversationState } from "../src/features/chat/chatTypes.ts";
 import { createConversationState as createBaseConversationState } from "../../../tests/support/conversation-fixture.ts";
 import { applyEngineEventToConversation } from "../src/features/chat/engineEventReducer.ts";
+import { prepareConversationItemsForDisplay } from "../src/features/messages/prepareConversationItems.ts";
 
 function createConversationState(): ThreadConversationState {
   return createBaseConversationState({ threadId: "thread-test-1" });
@@ -219,6 +220,34 @@ test("managed task reminder keeps its prefix for context-length errors", () => {
   assert.equal(state.items[0]?.kind === "systemMessage" ? state.items[0].type : null, "warning");
   assert.equal(state.items[0]?.kind === "systemMessage" ? state.items[0].text : null,
     "提醒：上下文过长，Claude 无法继续处理。请先点击“压缩”，若仍失败再使用“重置”。");
+});
+
+test("历史会话只合并同一任务相邻的中断提醒与停止终态", () => {
+  const state = createConversationState();
+  const notice = (seq: number, text: string) => applyEngineEventToConversation(state,
+    buildEvent("system.notice", seq, { level: "warning", text }));
+  const stopped = (seq: number, serviceId: string) => applyEngineEventToConversation(state,
+    buildEvent("turn.error", seq, {
+      turnId: `turn-${seq}`, error: `后台任务「${serviceId}」已停止`, code: "MANAGED_TURN_TASK_FAILED", terminationKind: "error",
+    }));
+
+  notice(1, "后台任务「old」job」已中断，最后阶段为 verify。");
+  applyEngineEventToConversation(state, buildEvent("item.agentMessage.completed", 2, { itemId: "assistant-2", text: "已保存结果" }));
+  stopped(3, "old」job");
+  notice(4, "后台任务「other-job」已中断。");
+  stopped(5, "another-job");
+  notice(6, "后台任务「repeat-job」已中断。");
+  applyEngineEventToConversation(state, buildEvent("item.userMessage.created", 7, { itemId: "user-7", turnId: "turn-8", text: "重新执行" }));
+  stopped(8, "repeat-job");
+  notice(9, "后台任务「standalone」已中断。");
+  applyEngineEventToConversation(state, buildEvent("item.userMessage.created", 10, { itemId: "user-10", turnId: "turn-10", text: "再次执行" }));
+  notice(11, "后台任务「repeat-job」已中断。");
+  stopped(12, "repeat-job");
+
+  const displayed = prepareConversationItemsForDisplay(state.items);
+  assert.deepEqual(displayed.filter(item => item.kind === "systemMessage").map(item => item.id),
+    ["sys_3", "sys_4", "sys_5", "sys_6", "sys_8", "sys_9", "sys_11", "sys_12"]);
+  assert.ok(state.items.some(item => item.id === "sys_1"), "原始历史保留");
 });
 
 test("unstructured interrupt text does not claim that the turn stopped", () => {

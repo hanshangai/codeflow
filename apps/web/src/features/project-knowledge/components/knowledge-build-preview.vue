@@ -458,7 +458,17 @@ defineExpose({ hasRecovery: () => Boolean(pendingApply.value || maintenancePendi
     <div v-if="pendingApply" class="maintenance-default" role="alert"><span>上次采用尚未完成，已锁定原来的 {{ pendingApply.selections.length }} 项；可以恢复原请求或终止未生效部分。</span><a-button type="primary" :loading="saving" :disabled="!canWrite || loading" @click="apply">重试未完成采用</a-button><a-button danger :disabled="!canWrite || loading || saving" @click="cancelPending">终止本次采用</a-button></div>
     <a-alert v-if="cancelledAdoption" type="warning" show-icon :message="`已终止，已生效 ${cancelledAdoption.appliedNodeIds?.length ?? 0} 项，其余可重新生成。`" />
     <a-alert v-if="preview && !preview.items.length && run.phase === 'completed'" type="info" show-icon :message="run.rationale || '分析已完成，本次无需新增内容。'" />
-    <div v-if="(!embedded || recoveryOnly) && batchAdoption && allowAdoption && updateView && !updateView.schedule" class="maintenance-default"><label><input v-model="maintenanceEnabled" type="checkbox" :disabled="saving" @change="rememberMaintenance">采用后自动维护</label><label>每天 <input v-model="maintenanceTime" type="time" aria-label="自动维护时间" :disabled="saving" @change="rememberMaintenance"></label><span>时区：{{ updateView.defaultTimezone }}</span><a-button v-if="maintenancePending" size="small" :loading="saving" @click="retryMaintenance">重试保存计划</a-button></div>
+    <div v-if="(!embedded || recoveryOnly) && batchAdoption && allowAdoption && updateView && !updateView.schedule" class="maintenance-default">
+      <details class="maintenance-options">
+        <summary>采用后自动维护：{{ maintenanceEnabled ? `已开启（每天 ${maintenanceTime}）` : '未开启' }}</summary>
+        <div class="maintenance-options-body">
+          <label><input v-model="maintenanceEnabled" type="checkbox" :disabled="saving" @change="rememberMaintenance">采用后自动维护</label>
+          <label>每天 <input v-model="maintenanceTime" type="time" aria-label="自动维护时间" :disabled="saving" @change="rememberMaintenance"></label>
+          <span>时区：{{ updateView.defaultTimezone }}</span>
+          <a-button v-if="maintenancePending" size="small" :loading="saving" @click="retryMaintenance">重试保存计划</a-button>
+        </div>
+      </details>
+    </div>
     <div v-else-if="!embedded && updateView?.schedule" class="maintenance-default">沿用项目自动维护计划：{{ updateView.schedule.enabled ? '已开启' : '已关闭' }} · {{ updateView.schedule.cronExpr }} · {{ updateView.schedule.timezone }}</div>
     <div v-else-if="maintenancePending" class="maintenance-default" role="alert"><span>内容已采用，自动维护计划尚未保存</span><a-button size="small" :loading="saving" @click="retryMaintenance">重试保存计划</a-button></div>
     <a-spin v-if="loading && (!displayNodes || recoveryOnly)" class="preview-loading" />
@@ -545,6 +555,9 @@ defineExpose({ hasRecovery: () => Boolean(pendingApply.value || maintenancePendi
 .maintenance-default { display: flex; flex: 0 0 auto; align-items: center; flex-wrap: wrap; gap: 6px 10px; padding: 6px 12px; font-size: 12px; color: var(--app-muted); border-bottom: 1px solid var(--app-divider); }
 .maintenance-default label { display: flex; align-items: center; gap: 6px; }
 .maintenance-default input[type="time"] { background: var(--app-bg); color: var(--app-text); border: 1px solid var(--app-border); border-radius: 4px; padding: 3px; }
+.maintenance-options { width: 100%; }
+.maintenance-options summary { cursor: pointer; }
+.maintenance-options-body { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 6px; }
 .preview-loading { margin: auto; }
 .revision-diff { flex: 1 1 0; min-height: 0; min-width: 0; overflow: hidden; }
 .revision-diff :deep(.diff-viewer) { min-height: 0; }

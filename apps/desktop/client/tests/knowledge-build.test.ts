@@ -177,9 +177,9 @@ test("空项目有普通生成提示但没有长期要求时可明确无需新�
   assert.equal((await settle(service, run.id)).phase, "completed");
 });
 
-test("八份默认规格沿用内置名称和职责，明确要求生成后独立复检并集中采用", async t => {
-  assert.deepEqual(KNOWLEDGE_SPECIFICATION_DOCUMENTS.map(document => document.title), ["项目约定", "编码规范", "界面规范", "接口规范", "数据规范", "业务约束", "安全规范", "交付规范"]);
-  const requirements = ["新增依赖前必须确认必要性。", "异步错误必须向调用方显式返回。", "空态与加载态必须保持相同的外层高度。", "接口参数必须在边界校验。", "涉及金额的写入必须使用事务。", "同一订单不得重复结算。", "日志禁止记录访问令牌。", "交付前必须验证实际变更范围。"];
+test("九份默认规格沿用内置名称和职责，明确要求生成后独立复检并集中采用", async t => {
+  assert.deepEqual(KNOWLEDGE_SPECIFICATION_DOCUMENTS.map(document => document.title), ["项目约定", "业务约束", "UI 规范", "编码规范", "测试规范", "接口规范", "数据规范", "安全规范", "交付规范"]);
+  const requirements = ["新增依赖前必须确认必要性。", "同一订单不得重复结算。", "空态与加载态必须保持相同的外层高度。", "异步错误必须向调用方显式返回。", "新增或修改行为必须补充并运行对应测试。", "接口参数必须在边界校验。", "涉及金额的写入必须使用事务。", "日志禁止记录访问令牌。", "交付前必须验证实际变更范围。"];
   for (const selectedNodeIds of [[], ["knowledge-specifications"]]) {
     const documents = KNOWLEDGE_SPECIFICATION_DOCUMENTS.map((definition, index) => ({
       ...node(definition.id, "generated", "knowledge-specifications"), title: definition.title, summary: definition.summary, sourceScope: [], instructions: requirements[index]!,
@@ -212,8 +212,8 @@ test("八份默认规格沿用内置名称和职责，明确要求生成后独�
     assert.equal(result.phase, "completed", JSON.stringify(result.error));
     assert.deepEqual(result.items.map(item => item.title), KNOWLEDGE_SPECIFICATION_DOCUMENTS.map(document => document.title));
     assert.equal(phases.filter(phase => phase === "planning").length, 1);
-    assert.equal(phases.filter(phase => phase === "generation").length, 8);
-    assert.equal(phases.filter(phase => phase === "review").length, 8);
+    assert.equal(phases.filter(phase => phase === "generation").length, 9);
+    assert.equal(phases.filter(phase => phase === "review").length, 9);
     assert.ok(result.items.every(item => item.review?.status === "passed"));
     assert.equal(store.rules().rules.length, 0);
     assert.equal(store.readTree().hash, null);
@@ -224,7 +224,7 @@ test("八份默认规格沿用内置名称和职责，明确要求生成后独�
   }
 });
 
-test("界面规范可规划集中视觉来源，生成与复检分别核对明暗主题且采用后才生效", async t => {
+test("UI 规范可规划集中视觉来源，生成与复检分别核对明暗主题且采用后才生效", async t => {
   const definition = KNOWLEDGE_SPECIFICATION_DOCUMENTS.find(document => document.id === "knowledge-spec-ui")!;
   const ui = { ...node(definition.id, "generated", "knowledge-specifications"), title: definition.title, summary: definition.summary, sourceScope: ["src/tokens.css"] };
   const phases: string[] = [];
@@ -238,13 +238,13 @@ test("界面规范可规划集中视觉来源，生成与复检分别核对明�
     if (input.purpose === "planning") {
       assert.match(input.instructions, /配色与明暗主题/);
       await tool(input, "knowledge.plan.submit", { nodes: [ui], generateNodeIds: [ui.id],
-        decisions: [{ nodeId: ui.id, question: "现有明暗主题的主色从哪里复用", whyGenerate: "补充已核验的集中视觉基线", sources: [evidence] }], rationale: "界面规范补充主题入口", gaps: [] });
+        decisions: [{ nodeId: ui.id, question: "现有明暗主题的主色从哪里复用", whyGenerate: "补充已核验的集中视觉基线", sources: [evidence] }], rationale: "UI 规范补充主题入口", gaps: [] });
     } else if (input.purpose === "review") {
       assert.match(input.instructions, /集中主题与设计令牌/);
       await tool(input, "knowledge.review.submit", { outcome: "passed", summary: "已核验明暗主色及集中入口", sources: [evidence], issues: [] });
     } else {
       assert.match(input.prompt, /配色与明暗主题/);
-      await tool(input, "knowledge.asset.submit", { content: "# 界面规范\n\n现有视觉基线：明暗主题主色由 src/tokens.css 的 --app-accent 集中定义。", summary: "明确主题主色的集中复用入口", sources: [evidence] });
+      await tool(input, "knowledge.asset.submit", { content: "# UI 规范\n\n现有视觉基线：明暗主题主色由 src/tokens.css 的 --app-accent 集中定义。", summary: "明确主题主色的集中复用入口", sources: [evidence] });
     }
   });
   fs.writeFileSync(path.join(root, "src", "tokens.css"), ':root { --app-accent: #c96442; }\n:root[data-theme="dark"] { --app-accent: #d97757; }\n', "utf8");
@@ -261,18 +261,18 @@ test("界面规范可规划集中视觉来源，生成与复检分别核对明�
   assert.equal(new KnowledgeReviewStore(store).list(ui.id)[0]!.stale, false);
 });
 
-test("同一权威原文按八份默认规格分别提取，独立核验来源且采用后才加载规则", async t => {
-  const rules = ["新增依赖先确认。", "错误必须显式返回。", "空态保持内容区域高度。", "接口说明不得歧义。", "数据库迁移必须可追踪。", "订单不得重复结算。", "日志不得记录令牌。", "修改后执行相关验证。"];
+test("同一权威原文按九份默认规格分别提取，独立核验来源且采用后才加载规则", async t => {
+  const rules = ["新增依赖先确认。", "订单不得重复结算。", "空态保持内容区域高度。", "错误必须显式返回。", "新增或修改行为必须补充断言测试。", "接口说明不得歧义。", "数据库迁移必须可追踪。", "日志不得记录令牌。", "修改后执行相关验证。"];
   const documents = KNOWLEDGE_SPECIFICATION_DOCUMENTS.map(document => ({ ...node(document.id, "generated", "knowledge-specifications"), title: document.title, sourceScope: ["AGENTS.md"] }));
   const { root, store, service, begin } = fixture(t, async input => {
     const index = documents.findIndex(document => document.title === input.title);
     if (input.purpose === "review") await tool(input, "knowledge.review.read");
-    const read = await tool<{ contentHash: string }>(input, "knowledge.source.read", { path: "AGENTS.md", startLine: index < 0 ? 1 : index + 1, count: index < 0 ? 8 : 1 });
+    const read = await tool<{ contentHash: string }>(input, "knowledge.source.read", { path: "AGENTS.md", startLine: index < 0 ? 1 : index + 1, count: index < 0 ? 9 : 1 });
     const evidence = (line: number) => ({ kind: "document", path: "AGENTS.md", contentHash: read.contentHash, startLine: line, endLine: line, relation: "本主题已确认规则" });
     if (input.purpose === "planning") {
       assert.match(input.instructions, /同一来源可以支撑多份文档/);
       await tool(input, "knowledge.plan.submit", { nodes: documents, generateNodeIds: documents.map(node => node.id),
-        decisions: documents.map((node, index) => ({ nodeId: node.id, question: "本主题要遵守什么规则", whyGenerate: "从混合规范按职责提取，避免全文重复", sources: [evidence(index + 1)] })), rationale: "一份原文按职责提取为八份文档", gaps: architectureGaps });
+        decisions: documents.map((node, index) => ({ nodeId: node.id, question: "本主题要遵守什么规则", whyGenerate: "从混合规范按职责提取，避免全文重复", sources: [evidence(index + 1)] })), rationale: "一份原文按职责提取为九份文档", gaps: architectureGaps });
     } else if (input.purpose === "review") await tool(input, "knowledge.review.submit", { outcome: "passed", summary: "已核对本篇规则与原文对应行", sources: [evidence(index + 1)], issues: [] });
     else await tool(input, "knowledge.asset.submit", { content: `# ${input.title}\n${rules[index]}`, summary: "本主题已确认规则", sources: [evidence(index + 1)] });
   });
@@ -280,23 +280,24 @@ test("同一权威原文按八份默认规格分别提取，独立核验来源�
   const run = begin({ selectedNodeIds: ["knowledge-specifications"], reviewConfig: undefined }); service.start(run.id);
   const result = await settle(service, run.id);
   assert.equal(result.phase, "completed", JSON.stringify(result.error));
-  assert.equal(result.items.length, 8);
+  assert.equal(result.items.length, 9);
   assert.ok(result.items.every(item => item.review?.status === "passed"));
-  assert.equal(result.proposedTree!.nodes.filter(node => node.parentId === "knowledge-specifications").length, 8);
+  assert.equal(result.proposedTree!.nodes.filter(node => node.parentId === "knowledge-specifications").length, 9);
   assert.equal(store.rules().rules.length, 0);
   service.apply(run.id, adoption(service.preview(run.id)));
   assert.deepEqual(documents.map(document => store.rules().rules.find(rule => rule.nodeId === document.id)?.content.split("\n")[1]), rules);
   for (const document of documents) assert.equal(store.detail(document.id).current!.sources[0]!.path, "AGENTS.md");
 });
 
-test("八份规格均可从代码和文档提取，旧AGENTS候选来源不阻断生成、复检与采用", async t => {
+test("九份规格均可从代码和文档提取，旧AGENTS候选来源不阻断生成、复检与采用", async t => {
   const baselines = [
     ["package.json", '{"packageManager":"pnpm@10.0.0"}', "项目使用pnpm管理工作区依赖。"],
-    ["src/errors.ts", "export function fail() { throw new Error('invalid'); }", "错误入口显式抛出失败。"],
+    ["src/orders.ts", "export const transitions = { pending: ['paid'], paid: [] };", "已支付订单不能再次支付。"],
     ["src/theme.css", ":root { --accent: #c96442; }", "主色从集中主题入口复用。"],
+    ["src/errors.ts", "export function fail() { throw new Error('invalid'); }", "错误入口显式抛出失败。"],
+    ["tests/orders.test.mjs", "assert.equal(total(2, 3), 5);", "核心行为必须由可执行断言覆盖。"],
     ["src/api.ts", "export const response = { ok: true, data: {} };", "接口使用ok和data表达成功结果。"],
     ["src/schema.sql", "CREATE TABLE orders (id TEXT PRIMARY KEY);", "订单标识使用主键保证唯一。"],
-    ["src/orders.ts", "export const transitions = { pending: ['paid'], paid: [] };", "已支付订单不能再次支付。"],
     ["src/security.ts", "export const redactedFields = ['token'];", "令牌字段在日志边界脱敏。"],
     ["scripts/check.mjs", "process.exitCode = 1;", "校验失败使用非零退出码。"],
   ];
@@ -306,7 +307,7 @@ test("八份规格均可从代码和文档提取，旧AGENTS候选来源不阻�
     const { root, store, service, begin } = fixture(t, async input => {
       assert.match(input.instructions, /不能限定只读AGENTS\.md/);
       if (input.purpose === "planning") {
-        const read = await tool<{ contentHash: string }>(input, "knowledge.source.read", { path: "docs/baselines.md", count: 8 });
+        const read = await tool<{ contentHash: string }>(input, "knowledge.source.read", { path: "docs/baselines.md", count: 9 });
         await tool(input, "knowledge.plan.submit", { nodes: documents, generateNodeIds: documents.map(document => document.id),
           decisions: documents.map((document, index) => ({ nodeId: document.id, question: "本专题有哪些稳定约束", whyGenerate: "结合代码和现行文档提取实现基线", sources: [{ kind: "document", path: "docs/baselines.md", contentHash: read.contentHash, startLine: index + 1, endLine: index + 1, relation: "专题基线说明" }] })), rationale: "按各篇职责提取项目规格", gaps: [] });
         return;
@@ -340,7 +341,7 @@ test("八份规格均可从代码和文档提取，旧AGENTS候选来源不阻�
     const run = begin({ mode, selectedNodeIds: ["knowledge-specifications"], reviewConfig: undefined }); service.start(run.id);
     const result = await settle(service, run.id);
     assert.equal(result.phase, "completed", JSON.stringify(result.error ?? result.items));
-    assert.equal(verified.length, 16);
+    assert.equal(verified.length, 18);
     assert.ok(result.items.every(item => item.review?.status === "passed"));
     assert.equal(store.rules().rules.length, 0);
     service.apply(run.id, adoption(service.preview(run.id)));
@@ -761,7 +762,7 @@ test("维护规划只需引用时不扫描全库，正文生成前仍核验完�
     assert.deepEqual(calls, ["planning"]);
     assert.equal(result.phase, generated ? "failed" : "completed");
     if (generated) assert.match(result.error?.message ?? "", /项目来源不是有效 UTF-8：src\/z-broken.ts/);
-    assert.equal(store.readTree().tree.nodes.length, 15);
+    assert.equal(store.readTree().tree.nodes.length, 16);
     assert.equal(store.currentHash("a"), null);
   }
 });
@@ -856,7 +857,7 @@ test("连续生成和独立复检完成后统一采用，采用前正式树与�
   assert.ok(preview.items.every(item => item.canApply), JSON.stringify(preview.items));
   const input = adoption(preview, ["a"]);
   assert.equal(service.apply(run.id, input).adoptions?.[0]?.completed, true);
-  assert.equal(store.readTree().tree.nodes.length, 14);
+  assert.equal(store.readTree().tree.nodes.length, 15);
   assert.equal(store.detail("a").current?.revision.id, result.items[0]?.revisionId);
   assert.doesNotThrow(() => service.apply(run.id, input), "同请求幂等");
 });
@@ -1576,7 +1577,7 @@ test("部分采用后可以续跑剩余失败项，原规划基线仍保留", as
   assert.equal(result.items.find(item => item.nodeId === "b")?.status, "completed");
   assert.equal(store.readRun(run.id).treeHash, null);
   service.apply(run.id, adoption(service.preview(run.id), ["b"]));
-  assert.equal(store.readTree().tree.nodes.length, 14);
+  assert.equal(store.readTree().tree.nodes.length, 15);
 });
 
 test("正式结果全生效而回执失败后，来源继续变化仍能补记历史采用事实", async t => {

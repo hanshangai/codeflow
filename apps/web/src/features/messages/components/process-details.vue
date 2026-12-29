@@ -16,7 +16,7 @@ import ExploreItem from "./items/explore-item.vue";
 import SubagentItem from "./items/subagent-item.vue";
 
 const props = defineProps<{ item: ConversationProcess; workspaceId?: WorkspaceId; threadId?: ThreadId; apiContext?: ApiRequestContext; toolsOnly?: boolean; statusOnly?: boolean;
-  expanded?: boolean; onExpandedChange?: (value: boolean) => void }>();
+  suppressFailedCount?: boolean; expanded?: boolean; onExpandedChange?: (value: boolean) => void }>();
 const opened = ref(false);
 const toolStatuses = { started: "进行中", completed: "成功", failed: "失败", incomplete: "未完成", unknown: "未知" };
 /** 初次请求使用摘要 ID，过程归并后沿服务端确认的 ID 继续读取。 */
@@ -84,7 +84,7 @@ onBeforeUnmount(loader.dispose);
       <div class="msg__summary-right process-statuses">
         <span class="msg__hint-inline">{{ item.itemCount }} 条</span>
         <span v-if="item.statusCounts.done" class="msg__hint-inline"><CheckCircleFilled class="msg__status-icon msg__status-icon--done" /> 成功 {{ item.statusCounts.done }}</span>
-        <span v-if="item.statusCounts.failed" class="msg__hint-inline"><CloseCircleFilled class="msg__status-icon msg__status-icon--failed" /> 失败 {{ item.statusCounts.failed }}</span>
+        <span v-if="item.statusCounts.failed && !props.suppressFailedCount" class="msg__hint-inline"><CloseCircleFilled class="msg__status-icon msg__status-icon--failed" /> 失败 {{ item.statusCounts.failed }}</span>
         <span v-if="item.statusCounts.running" class="msg__hint-inline"><SyncOutlined class="msg__status-icon msg__status-icon--running" :spin="true" /> 进行中 {{ item.statusCounts.running }}</span>
         <span v-if="item.statusCounts.warning" class="msg__hint-inline"><ClockCircleOutlined class="msg__status-icon msg__status-icon--warning" /> 收尾缺失 {{ item.statusCounts.warning }}</span>
       </div>

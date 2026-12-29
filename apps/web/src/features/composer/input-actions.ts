@@ -87,11 +87,16 @@ export function reconcileComposerInputContract(input: {
     // Provider Slash 只属于 Claude；过期字段不能随 Codex 草稿继续透传。
     if (inputKind === "provider-slash") inputKind = undefined;
     if (rawText[0] === "/" || leadingTrimmedSlash || skillMentions?.length) inputKind = "message";
-  } else {
+  } else if (input.engine === "claude") {
     // Claude 的 provider-slash 只能由原始首字符 `/` 触发。
     if (inputKind === "provider-slash" && rawText[0] !== "/") inputKind = undefined;
     if (rawText[0] === "/" && inputKind !== "message") inputKind = "provider-slash";
     if (leadingTrimmedSlash) inputKind = "message";
+    skillMentions = undefined;
+  } else {
+    // 其他引擎（如 Antigravity）不支持 Provider Slash，斜杠文本按普通消息发送。
+    if (inputKind === "provider-slash") inputKind = undefined;
+    if (rawText[0] === "/" || leadingTrimmedSlash) inputKind = "message";
     skillMentions = undefined;
   }
 
@@ -126,12 +131,17 @@ export function resolveComposerInputSubmission(input: {
   if (input.enabled && input.engine === "claude" && contract.inputKind === "provider-slash") {
     return { mode: "provider-slash", text: input.rawText, inputKind: "provider-slash" };
   }
+  // 非 Claude 引擎不接受 provider-slash，任何残留标记都降级为普通消息。
 
   const normalized = trimThreadTextWithSkillMentions(
     input.rawText,
     contract.skillMentions,
   );
-  const inputKind = normalized.skillMentions?.length ? "message" : contract.inputKind;
+  const inputKind = normalized.skillMentions?.length
+    ? "message"
+    : contract.inputKind === "provider-slash" && input.engine !== "claude"
+      ? "message"
+      : contract.inputKind;
   return {
     mode: "message",
     text: normalized.text,

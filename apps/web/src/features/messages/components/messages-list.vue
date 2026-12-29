@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, isReactive, provide, ref, type ComputedRef } from "vue";
-import { CheckCircleFilled, ClockCircleOutlined, CloseCircleFilled, SyncOutlined } from "@ant-design/icons-vue";
+import { CheckCircleFilled, ClockCircleOutlined, SyncOutlined } from "@ant-design/icons-vue";
 import type {
   ConversationActor,
   ConversationMessage,
@@ -269,6 +269,7 @@ function getAssistantRenderNodes(groupKey: string): AssistantRenderNode[] {
               :workspace-id="props.workspaceId"
               :thread-id="props.threadId"
               :api-context="props.apiContext"
+              suppress-failed-count
               :expanded="processExpansion.isExpanded(node.item.id)"
               :on-expanded-change="(open: boolean) => processExpansion.setExpanded(node.item.id, open)"
             />
@@ -282,9 +283,6 @@ function getAssistantRenderNodes(groupKey: string): AssistantRenderNode[] {
                   <span class="msg__hint-inline">{{ node.entries.length }} 条</span>
                   <span v-if="node.statusCounts.done" class="msg__hint-inline">
                     <CheckCircleFilled class="msg__status-icon msg__status-icon--done" /> 成功 {{ node.statusCounts.done }}
-                  </span>
-                  <span v-if="node.statusCounts.failed" class="msg__hint-inline">
-                    <CloseCircleFilled class="msg__status-icon msg__status-icon--failed" /> 失败 {{ node.statusCounts.failed }}
                   </span>
                   <span v-if="node.statusCounts.running" class="msg__hint-inline">
                     <SyncOutlined class="msg__status-icon msg__status-icon--running" :spin="true" /> 进行中 {{ node.statusCounts.running }}
