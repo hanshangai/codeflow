@@ -132,16 +132,14 @@ test("legacy panel deep links keep working across account scopes", () => {
 
 test("public settings expose read-only prices without Token pricing management", () => { for (const scope of SCOPES) { const keys = resolveAllowedSystemPanels(scope); assert.ok(keys.includes("relay-price-config")); assert.equal(keys.includes("relay-recharge-pricing"), false); } });
 
-test("purchased packages are visible and accessible only to enterprise admins", () => {
+test("已购套餐菜单和面板已移除", () => {
   setActivePinia(createPinia());
 
   for (const scope of SCOPES) {
-    const expected = scope === "enterprise_admin";
     const allowedPanelKeys = resolveAllowedSystemPanels(scope).map(String);
     const visiblePanelKeys = resolveAvailableSystemPanels(scope).map((panel) => String(panel.key));
-
-    assert.equal(allowedPanelKeys.includes("packages"), expected, `${scope} 已购套餐访问权限不正确`);
-    assert.equal(visiblePanelKeys.includes("packages"), expected, `${scope} 已购套餐菜单可见性不正确`);
+    assert.equal(allowedPanelKeys.includes("packages"), false, `${scope} 不应再允许已购套餐面板`);
+    assert.equal(visiblePanelKeys.includes("packages"), false, `${scope} 不应再展示已购套餐菜单`);
   }
 });
 
@@ -196,4 +194,4 @@ test("fallback panel without a session lands on a local desktop panel", () => {
     activePanel: "relay-self-usage", hasServerSession: false }), "settings");
 });
 
-test("legacy deployment metadata cannot restore platform management", () => { setActivePinia(createPinia()); Object.assign(useConfigStore(), { deployment: { edition: "private" } }); for (const scope of SCOPES) { const keys = resolveAllowedSystemPanels(scope); assert.ok(keys.includes("relay-self-usage")); assert.ok(keys.includes("payment-orders")); assert.equal(keys.includes("packages"), scope === "enterprise_admin"); for (const key of ["user-management", "relay-recharge-pricing", "best-practices"] as const) assert.equal(keys.includes(key), false); } });
+test("legacy deployment metadata cannot restore platform management", () => { setActivePinia(createPinia()); Object.assign(useConfigStore(), { deployment: { edition: "private" } }); for (const scope of SCOPES) { const keys = resolveAllowedSystemPanels(scope); assert.ok(keys.includes("relay-self-usage")); assert.ok(keys.includes("payment-orders")); assert.equal(keys.includes("packages"), false); for (const key of ["user-management", "relay-recharge-pricing", "best-practices"] as const) assert.equal(keys.includes(key), false); } });

@@ -21,7 +21,7 @@ function visiblePanels(panel: string, role: "super_admin" | "enterprise_admin" =
   const root = render({ admin: { activePanel: panel }, groupedMenuSections: [], adminGroupOpen: {},
     contentUsesInternalScroll: false, contentUsesCompactFlow: false, isMigratedSuperAdmin: isMigratedAdminPanel(role, query),
     activePanelNeedsLogin: false, config: { isDesktop: true }, hasServerSession: true, settingsPanelsScopeKey: "user",
-    AccountOrderInfoPackagesPanel: "AccountOrderInfoPackagesPanel", AccountOrderInfoPaymentOrdersPanel: "AccountOrderInfoPaymentOrdersPanel" }, []);
+    AccountOrderInfoPaymentOrdersPanel: "AccountOrderInfoPaymentOrdersPanel" }, []);
   const visit = (node: vue.VNode): string[] => {
     const children = Array.isArray(node.children) ? node.children : (node.children as { default?: () => vue.VNode[] } | null)?.default?.() ?? [];
     return [...(typeof node.type === "string" ? [node.type] : []), ...children.filter(vue.isVNode).flatMap(visit)];

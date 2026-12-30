@@ -16,7 +16,6 @@ import {
   MessageOutlined,
   RightOutlined,
   SettingOutlined,
-  ShoppingOutlined,
   TeamOutlined,
   ThunderboltOutlined,
   TransactionOutlined,
@@ -54,7 +53,6 @@ import {
 
 defineOptions({ name: "AdminLayout" });
 
-const AccountOrderInfoPackagesPanel = defineAsyncComponent(() => import("./account-order-info-packages-panel.vue"));
 const AccountOrderInfoPaymentOrdersPanel = defineAsyncComponent(() => import("./account-order-info-payment-orders-panel.vue"));
 const OrchestrationMetricsEntry = defineAsyncComponent(() => import("../../orchestration-metrics/OrchestrationMetricsEntry.vue"));
 
@@ -85,7 +83,6 @@ const iconMap: Partial<Record<AdminPanel, any>> = {
   "scheduled-tasks": ClockCircleOutlined,
   "orchestration-metrics": BarChartOutlined,
   sessions: UserSwitchOutlined,
-  packages: ShoppingOutlined,
   "payment-orders": TransactionOutlined,
   "enterprise-member-management": TeamOutlined,
   "enterprise-token": FundOutlined,
@@ -298,7 +295,7 @@ watch(
       <EnterpriseTokenPanel v-else-if="admin.activePanel === 'enterprise-token'" />
       <EnterpriseAuditPanel v-else-if="admin.activePanel === 'enterprise-audit'" />
       <AdminSessionsPanel v-else-if="admin.activePanel === 'sessions'" />
-      <AccountOrderInfoPackagesPanel v-else-if="AccountOrderInfoPackagesPanel && admin.activePanel === 'packages'" />      <!-- 度量面板需保活：KeepAlive 不能作为 v-else-if 分支（会随分支一起卸载而丢缓存），故独立于上方面板链渲染。 -->
+      <!-- 度量面板需保活：KeepAlive 不能作为 v-else-if 分支（会随分支一起卸载而丢缓存），故独立于上方面板链渲染。 -->
       <KeepAlive v-if="!isMigratedSuperAdmin">
         <OrchestrationMetricsEntry v-if="admin.activePanel === 'orchestration-metrics' && (config.isDesktop || hasServerSession)" />
       </KeepAlive>

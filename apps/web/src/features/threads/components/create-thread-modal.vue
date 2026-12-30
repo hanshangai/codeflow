@@ -114,11 +114,11 @@ const engineCliInstallUnavailableText = computed(() =>
   isSharedWorkspace.value ? "请联系 Host 管理员安装" : "本机 Client 未就绪，暂无法安装");
 /** 供应商展示名保持简短；新增供应商回退到目录中的正式名称。 */
 const PROVIDER_DISPLAY_NAMES: Record<string, string> = {
-  anthropic: "Anthropic",
+  anthropic: "Anthropic Claude",
   deepseek: "DeepSeek",
-  moonshot: "Kimi",
-  qwen: "Qwen",
-  zai: "GLM",
+  moonshot: "Kimi（Moonshot）",
+  qwen: "Qwen（阿里云）",
+  zai: "GLM（智谱）",
   openai: "OpenAI GPT",
   gemini: "Google Gemini",
 };
@@ -350,7 +350,7 @@ async function installSelectedEngineCli(): Promise<void> {
         </div>
         <div class="create-thread-modal__engine-help">
           <div class="create-thread-modal__engine-help-copy">
-            <div class="create-thread-modal__engine-providers">支持供应商：{{ engineProviderLabels.join("、") }}</div>
+            <div class="create-thread-modal__engine-providers">支持模型：{{ engineProviderLabels.join("、") }}</div>
           </div>
         </div>
         <a-alert

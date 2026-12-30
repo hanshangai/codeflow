@@ -519,8 +519,8 @@ export class AntigravityThreadSession implements ThreadEngineSession {
         active.acceptingUpdates = false;
         timeoutController.stop();
       }
-      this.handlePromptResultUsage(active, result);
       if (active.fatalError) throw active.fatalError;
+      this.handlePromptResultUsage(active, result);
       if (active.manualInterrupt) throw active.manualInterrupt;
       if (result.stopReason === "cancelled") throw active.manualInterrupt ?? createManualInterruptError();
       this.completeAllAssistants(active, "provider");
@@ -707,9 +707,17 @@ export class AntigravityThreadSession implements ThreadEngineSession {
   private handleSessionUpdate(active: ActiveTurn, notification: AcpSessionUpdateNotification): void {
     if (!active.acceptingUpdates || notification.sessionId !== active.sessionId) return;
     const ts = Date.now();
+    const { update } = notification;
+    const failure = update.sessionUpdate === "agent_message_chunk"
+      ? classifyAntigravityExecutorFailure(extractContentText(update.content)) : null;
     const emittedTypes = new Set<ConversationEventInput["type"]>();
+    let handled: boolean;
     active.updateEmittedTypes = emittedTypes;
-    const handled = this.mapSessionUpdate(active, notification.update) || emittedTypes.size > 0;
+    try {
+      handled = Boolean(failure) || this.mapSessionUpdate(active, update) || emittedTypes.size > 0;
+    } finally {
+      active.updateEmittedTypes = undefined;
+    }
     try {
       active.emitters.raw({
         ts, workspaceId: this.workspaceId, threadId: this.threadId, engine: "antigravity",
@@ -724,9 +732,16 @@ export class AntigravityThreadSession implements ThreadEngineSession {
         turnId: active.turnId, source: "antigravity.acp",
         rootCause: error instanceof Error ? error.message : String(error),
       });
-    } finally {
-      active.updateEmittedTypes = undefined;
     }
+    if (!failure) return;
+    active.acceptingUpdates = false;
+    active.bridge?.setExecutionEnabled(false);
+    this.failActiveTurn(active, Object.assign(new Error(failure.message), { code: failure.code }));
+    logger.warn("antigravity-session", "ACP executor failure reported as assistant chunk", {
+      code: failure.code, requestId: active.turnId, workspaceId: this.workspaceId, threadId: this.threadId,
+      turnId: active.turnId, sessionId: active.sessionId, model: active.input.model, effort: active.input.effort,
+      phase: "session/prompt", rootCause: failure.rootCause,
+    });
   }
 
   /** 将已识别的 ACP 通知映射为会话事件，标识未支持的新类型。 */
@@ -1000,11 +1015,11 @@ export class AntigravityThreadSession implements ThreadEngineSession {
     if (active.manualInterrupt) throw active.manualInterrupt;
   }
 
-  /** 平台工具报告致命失败后收口本轮审批并取消/终止 ACP 会话。 */
+  /** 本轮发生致命失败时收口审批，并请求取消 ACP 执行。 */
   private failActiveTurn(active: ActiveTurn, error: Error): void {
     if (active.fatalError) return;
     active.fatalError = error;
-    this.expirePendingApprovals(active, "平台工具回合失败，审批请求已失效。");
+    this.expirePendingApprovals(active, "Antigravity 回合失败，审批请求已失效。");
     if (active.cancelKillTimer) clearTimeout(active.cancelKillTimer);
     active.cancelKillTimer = setTimeout(() => { void active.client?.dispose(); }, CANCEL_KILL_DELAY_MS);
     active.cancelKillTimer.unref?.();
@@ -1043,6 +1058,23 @@ export class AntigravityThreadSession implements ThreadEngineSession {
       ? await this.opts.withLegacyDatabase(`antigravity:${this.threadId}`, operation)
       : operation();
   }
+}
+
+/** 识别 agy 以独立助手分块报告的已知执行器错误，只返回可安全展示的摘要。 */
+function classifyAntigravityExecutorFailure(text: string): { code: string; message: string; rootCause: string } | null {
+  const failureText = /^\s*\u26a0\ufe0f?\s+agent executor error: generating and executing: ([\s\S]+)$/u.exec(text)?.[1];
+  if (!failureText) return null;
+  if (/^iterateResponseStream: invalid stream chunk:\s*:\s*keepalive\s*$/u.test(failureText)) {
+    return { code: "ANTIGRAVITY_STREAM_KEEPALIVE_INVALID", message: "Antigravity 无法解析模型连接的心跳，本轮已中断。",
+      rootCause: "iterateResponseStream: invalid stream chunk: : keepalive" };
+  }
+  if (failureText.startsWith("mapToStruct: error unmarshalling input ")
+    && /\.thoughtSignature of type \[\]uint8: illegal base64 data at input byte \d+\s*$/u.test(failureText)) {
+    return { code: "ANTIGRAVITY_THOUGHT_SIGNATURE_INVALID", message: "Antigravity 无法解析模型工具调用的签名，本轮已中断。",
+      rootCause: "mapToStruct: invalid Base64 in thoughtSignature" };
+  }
+  return { code: "ANTIGRAVITY_EXECUTOR_FAILED", message: "Antigravity 执行失败，本轮已中断。",
+    rootCause: "Antigravity CLI reported an executor failure" };
 }
 
 /** 构造 agy 子进程环境：有托管凭据时清理冲突变量并注入本回合凭据，否则保留本机原生认证环境。 */

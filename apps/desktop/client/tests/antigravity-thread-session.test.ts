@@ -9,6 +9,7 @@ import type { ConversationEventInput, ItemId, RawEngineEventInput, ThreadId, Tur
 import { AntigravityThreadSession, buildAntigravityEnv } from "../src/engines/antigravity/antigravityThreadSession.js";
 import { EngineTimeoutError } from "../src/engines/turnTimeoutController.js";
 import type { SendMessageInput, ThreadEventEmitters } from "../src/engines/threadSession.js";
+import { logger } from "../src/logger.js";
 
 const FAKE_ACP_SERVER = `
 const fs = require("node:fs");
@@ -73,6 +74,16 @@ rl.on("line", (line) => {
   }
   if (msg.method === "session/prompt") {
     const text = (msg.params.prompt || []).filter((block) => block.type === "text").map((block) => block.text).join("\\n");
+    if (text.startsWith("acp-executor-")) {
+      const detail = text.endsWith("keepalive")
+        ? "iterateResponseStream: invalid stream chunk: : keepalive"
+        : text.endsWith("generic") ? "unexpected upstream executor failure"
+          : 'mapToStruct: error unmarshalling input map{"Path":"private-example","thoughtSignature":"skip_thought_signature_validator"}: json: cannot unmarshal string into Go struct field .candidates.0.content.parts.0.thoughtSignature of type []uint8: illegal base64 data at input byte 4';
+      const warning = "\\n\u26a0 agent executor error: generating and executing: " + detail + "\\n";
+      const quote = text.startsWith("acp-executor-quote-");
+      send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", messageId: "executor-1", content: { type: "text", text: quote ? "Example log:\\n" + warning : warning } } } });
+      return send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+    }
     if (text.includes("wait-for-cancel")) {
       pendingPrompt = msg.id;
       setTimeout(() => {
@@ -306,6 +317,41 @@ test("Antigravity continues the turn if the raw event emitter fails", async (t) 
   assert.ok(events.some(event => event.type === "item.agentMessage.delta"));
   assert.equal(events.some(event => event.type === "turn.error"), false);
   assert.equal(session.hasActiveTurn(), false);
+});
+
+for (const [scenario, code] of [
+  ["keepalive", "ANTIGRAVITY_STREAM_KEEPALIVE_INVALID"],
+  ["signature", "ANTIGRAVITY_THOUGHT_SIGNATURE_INVALID"],
+  ["generic", "ANTIGRAVITY_EXECUTOR_FAILED"],
+] as const) {
+  test(`Antigravity reports ${scenario} executor failures even when ACP returns end_turn`, async (t) => {
+    const f = setup(t);
+    const { session } = f.createSession();
+    t.after(async () => { await session.dispose(); });
+    const { events, rawEvents, emitters } = collectors();
+    const warn = t.mock.method(logger, "warn", () => {});
+
+    await assert.rejects(session.sendMessage(input({ text: `acp-executor-${scenario}` }), emitters), { code });
+
+    assert.ok(rawEvents.some(event => event.clientTurnId === "turn-1" && JSON.stringify(event.data).includes("agent executor error")));
+    assert.equal(events.some(event => event.type === "item.agentMessage.delta" || event.type === "item.agentMessage.completed"), false);
+    const diagnostics = warn.mock.calls.map(call => call.arguments[2] as Record<string, unknown> | undefined)
+      .filter(entry => entry?.code === code);
+    assert.equal(diagnostics.length, 1);
+    assert.equal(diagnostics[0]?.threadId, "thread-test");
+    assert.equal(diagnostics[0]?.turnId, "turn-1");
+    assert.doesNotMatch(JSON.stringify(diagnostics), /private-example|skip_thought_signature_validator/u);
+    assert.equal(session.hasActiveTurn(), false);
+  });
+}
+
+test("Antigravity preserves normal replies that quote an executor error", async (t) => {
+  const f = setup(t);
+  const { session } = f.createSession();
+  t.after(async () => { await session.dispose(); });
+  const { emitters } = collectors();
+  const result = await session.sendMessage(input({ text: "acp-executor-quote-keepalive" }), emitters);
+  assert.match(result.responseText, /^Example log:\s+.*invalid stream chunk: : keepalive/su);
 });
 
 test("Antigravity session coalesces identical adjacent assistant messages from distinct ACP message IDs", async (t) => {

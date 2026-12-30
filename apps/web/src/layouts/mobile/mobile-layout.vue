@@ -96,7 +96,6 @@ const EnterpriseTokenPanel = defineAsyncComponent(() => import("../../features/a
 const EnterpriseAuditPanel = defineAsyncComponent(() => import("../../features/admin/components/enterprise-audit-panel.vue"));
 const AdminSessionsPanel = defineAsyncComponent(() => import("../../features/admin/components/admin-sessions-panel.vue"));
 
-const AccountOrderInfoPackagesPanel = defineAsyncComponent(() => import("../../features/admin/components/account-order-info-packages-panel.vue"));
 const AccountOrderInfoPaymentOrdersPanel = defineAsyncComponent(() => import("../../features/admin/components/account-order-info-payment-orders-panel.vue"));
 const OrchestrationMetricsEntry = defineAsyncComponent(() => import("../../features/orchestration-metrics/OrchestrationMetricsEntry.vue"));
 
@@ -157,7 +156,6 @@ const h5AdminPanelLabel = computed(() => {
     "enterprise-token": "企业流量",
     "enterprise-audit": "操作审计",
     audit: "操作审计",
-    packages: "历史人月与 Token",
     "payment-orders": "支付订单",
   };
   return labels[admin.activePanel] ?? adminPanelLabel.value;
@@ -1023,7 +1021,6 @@ function confirmDelete(): void {
               <EnterpriseTokenPanel v-else-if="admin.activePanel === 'enterprise-token'" />
               <EnterpriseAuditPanel v-else-if="admin.activePanel === 'enterprise-audit'" />
               <AdminSessionsPanel v-else-if="admin.activePanel === 'sessions'" />
-              <AccountOrderInfoPackagesPanel v-else-if="admin.activePanel === 'packages'" />
               <AdminScheduledTasksPanel v-else-if="admin.activePanel === 'scheduled-tasks'" />
               <AccountOrderInfoPaymentOrdersPanel v-else-if="admin.activePanel === 'payment-orders'" />
               <RelayPricingReadonlyPanel v-else-if="admin.activePanel === 'relay-price-config'" />

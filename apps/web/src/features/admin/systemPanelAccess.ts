@@ -42,7 +42,6 @@ const PANEL_META: Partial<Record<AdminPanel, SystemPanelMeta>> = {
   "message-notifications": { key: "message-notifications", label: "待办通知", group: "settings" },
   "orchestration-metrics": { key: "orchestration-metrics", label: "编排度量", group: "settings" },
   sessions: { key: "sessions", label: "会话管理", group: "enterprise" },
-  packages: { key: "packages", label: "已购套餐", group: "platform" },
   "payment-orders": { key: "payment-orders", label: "支付订单", group: "platform" },
   "relay-price-config": { key: "relay-price-config", label: "模型价格", group: "settings" },
   "enterprise-member-management": { key: "enterprise-member-management", label: "企业成员", group: "enterprise" },
@@ -52,7 +51,7 @@ const PANEL_META: Partial<Record<AdminPanel, SystemPanelMeta>> = {
 };
 
 const PANELS_BY_SCOPE: Record<Exclude<SystemScope, "super_admin">, AdminPanel[]> = {
-  enterprise_admin: ["workspaces", "engine-keys", "relay-price-config", "relay-self-usage", "message-notifications", "scheduled-tasks", "completion-hook", "orchestration-metrics", "settings", "enterprise-member-management", "enterprise-token", "shared-workspaces", "sessions", "packages", "payment-orders", "enterprise-audit"],
+  enterprise_admin: ["workspaces", "engine-keys", "relay-price-config", "relay-self-usage", "message-notifications", "scheduled-tasks", "completion-hook", "orchestration-metrics", "settings", "enterprise-member-management", "enterprise-token", "shared-workspaces", "sessions", "payment-orders", "enterprise-audit"],
   enterprise_member: ["workspaces", "engine-keys", "relay-price-config", "relay-self-usage", "message-notifications", "scheduled-tasks", "completion-hook", "orchestration-metrics", "settings", "shared-workspaces", "payment-orders"],
   personal_user: ["workspaces", "engine-keys", "relay-price-config", "relay-self-usage", "message-notifications", "scheduled-tasks", "completion-hook", "orchestration-metrics", "settings", "payment-orders"],
 };
@@ -101,7 +100,7 @@ const MIGRATED_ADMIN_PANELS = [
   "account-settings", "feedback", "contact-info", "dashboard", "desktop-crash-reports", "tls-certificates", "email",
   "user-management", "payment-management", "redemption-codes", "invitations", "invoice-management", "relay-config",
   "relay-recharge-pricing", "relay-management", "relay-mapping", "best-practices", "in-app-notices", "wechat-official-account",
-  "audit", "client-db-devices", "sessions", "enterprise-member-management", "enterprise-token", "enterprise-audit", "packages", "shared-workspaces",
+  "audit", "client-db-devices", "sessions", "enterprise-member-management", "enterprise-token", "enterprise-audit", "shared-workspaces",
 ] as const;
 
 /** 只对超管显式访问已迁出的旧管理面板显示控制台入口。 */
