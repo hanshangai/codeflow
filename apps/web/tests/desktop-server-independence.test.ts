@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { createPinia, setActivePinia } from "pinia";
 import { effectScope, nextTick } from "vue";
 import type { DesktopApiRequest, WorkspaceId } from "@codeflowai/shared";
 import { requestJson, isCancelledRequestError } from "../src/api/request.ts";
 import { downloadWorkspaceFile } from "../src/api/fs/index.ts";
-import { listEngineCustomModels, upsertEngineCustomModel, deleteEngineCustomModel } from "../src/api/engineModels/index.ts";
+import { listEngineCustomModels, upsertEngineCustomModel, deleteEngineCustomModel, testEngineModel } from "../src/api/engineModels/index.ts";
 import { exportOrchAssetBundle, importOrchAssetBundle, listPendingMineItems, listBuiltinOrchAssets } from "../src/api/orchestration/index.ts";
 import { resolveDesktopApiRequest } from "../src/services/desktop.ts";
 import { useBuiltinAssetLibrary } from "../src/features/orchestration/composables/useBuiltinAssetLibrary.ts";
@@ -43,6 +44,26 @@ test("local model management and asset exchange bypass Server login through thei
   assert.deepEqual(f.requests.map(request => request.method), ["engineCustomModels.list", "engineCustomModels.upsert", "engineCustomModels.delete",
     "orch.assetBundles.export", "orch.assetBundles.import", "orch.pendingMine.list", "runtime.builtinAssets.list"]);
   assert.equal(f.requests[5]?.body?.limit, 20);
+});
+
+test("model test uses the local desktop bridge and submits only the target model", async t => {
+  const f = fixture(t);
+  f.bridge.request = async request => {
+    f.requests.push(request);
+    return { status: 200, body: { ok: true, model: "specific-model", latencyMs: 42 } } as never;
+  };
+  const result = await testEngineModel("local-audit:project", "codex", "specific-model");
+  assert.deepEqual(result, { ok: true, model: "specific-model", latencyMs: 42 });
+  assert.deepEqual(f.requests, [
+    { method: "engineKeys.testModel", body: { workspaceId: "local-audit:project", engine: "codex", modelId: "specific-model" } },
+  ]);
+});
+
+test("model test uses the same row action for built-in and custom models", () => {
+  const source = readFileSync(new URL("../src/features/settings/components/EngineCustomModelsPanel.vue", import.meta.url), "utf8");
+  assert.match(source, /title: "内置模型", rows: builtInRows\.value/u);
+  assert.match(source, /title: "自定义模型",\s+rows: scopedModels\.value\.map/u);
+  assert.match(source, /v-for="group in modelGroups"[\s\S]*?v-for="row in group\.rows"[\s\S]*?v-if="localWorkspace"[\s\S]*?@click="runModelTest\(row\)"/u);
 });
 
 test("new local routes preserve remote and shared targets and do not retry a failed local write", async t => {

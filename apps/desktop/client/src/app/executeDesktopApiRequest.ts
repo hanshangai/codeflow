@@ -78,6 +78,7 @@ const ALLOWED_FIELDS = {
   "engineKeys.list": ["workspaceId"],
   "engineKeys.upsert": ["workspaceId", "id", "label", "engine", "providerId", "apiKey", "baseUrl", "stopRunningTurns"],
   "engineKeys.test": ["workspaceId", "engine", "providerId", "apiKey", "baseUrl"],
+  "engineKeys.testModel": ["workspaceId", "engine", "modelId"],
   "engineKeys.delete": ["workspaceId", "id", "stopRunningTurns"],
   "engineKeys.activate": ["workspaceId", "id", "stopRunningTurns"],
   "engineKeys.deactivate": ["workspaceId", "id", "stopRunningTurns"],

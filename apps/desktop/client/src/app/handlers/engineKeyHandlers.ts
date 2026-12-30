@@ -1,6 +1,8 @@
 import {
   CODEX_KEY_SWITCH_CONFLICT_REASONS,
+  getEngineModels,
   getEngineProviderLabel,
+  isRetiredEngineModel,
   isRetiredEngineProvider,
   normalizeEngineKeyProviderId,
   type EngineModelProviderId,
@@ -9,6 +11,7 @@ import {
 
 import { writeEngineConfig } from "../../enginesConfig.js";
 import {
+  assertProviderModelReply,
   buildProviderKeyTestRequest,
   describeProviderTestError,
   PROVIDER_KEY_TEST_TIMEOUT_MS,
@@ -18,6 +21,7 @@ import {
 import { assertEngineKeySourceVerified, type PersistedEngineKey } from "../../db/repos/engineKeyRepo.js";
 import type { ThreadTurnRecord } from "../../db/repos/threadTurnRepo.js";
 import { logger } from "../../logger.js";
+import type { EngineCredentialLease } from "../../security/builtInRelayCredentialService.js";
 import type { ApiHandlerContext, ApiRequestMessage } from "../handleApiRequest.js";
 import { interruptTurnBestEffort } from "../turnInterrupt.js";
 
@@ -27,8 +31,8 @@ const CODEX_KEY_SWITCH_CONFLICT_CODE = "CONFLICT";
 const CODEX_KEY_SWITCH_PREVIEW_LIMIT = 10;
 
 /** Key操作只为同步仓储段持许可，停止与配置文件写入在许可外等待。 */
-async function database<T>(ctx: ApiHandlerContext, operation: () => T): Promise<T> {
-  return ctx.withDatabase ? ctx.withDatabase("engine-key-mutation", operation) : operation();
+async function database<T>(ctx: ApiHandlerContext, operation: () => T, requestId = "engine-key-mutation"): Promise<T> {
+  return ctx.withDatabase ? ctx.withDatabase(requestId, operation) : operation();
 }
 
 /** 处理 `engineKeys.list`：列出所有 Key。 */
@@ -107,6 +111,76 @@ export async function handleEngineKeysTest(ctx: ApiHandlerContext, req: ApiReque
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** 用本机目录和当前凭据测试指定模型，网络等待期间不持有数据库许可。 */
+export async function handleEngineModelTest(ctx: ApiHandlerContext, req: ApiRequestMessage): Promise<void> {
+  const body = req.body as { engine?: unknown; modelId?: unknown } | null;
+  const engine = body?.engine;
+  const modelId = typeof body?.modelId === "string" ? body.modelId.trim() : "";
+  let providerId: EngineModelProviderId | undefined;
+  let lease: EngineCredentialLease | undefined;
+  let apiKey = "";
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const startedAt = Date.now();
+  const controller = new AbortController();
+  try {
+    if ((engine !== "claude" && engine !== "codex" && engine !== "antigravity") || !modelId) {
+      throw Object.assign(new Error("请指定有效的引擎和模型 ID"), { code: "MODEL_TEST_BAD_REQUEST", status: 400 });
+    }
+    const target = await database(ctx, () => {
+      const model = getEngineModels(engine).find(item => item.id === modelId)
+        ?? ctx.db.engineCustomModels.getByEngineModel(engine, modelId);
+      if (!model?.providerId || isRetiredEngineModel(modelId, model.providerId)) {
+        throw Object.assign(new Error("模型不存在或已下架"), { code: "MODEL_TEST_NOT_FOUND", status: 404 });
+      }
+      const targetProviderId = model.providerId;
+      providerId = targetProviderId;
+      const acquired = ctx.builtInRelayCredentials?.acquire({ engine, providerId: targetProviderId, requestId: req.id });
+      if (acquired) return { providerId: targetProviderId, config: acquired.config, lease: acquired };
+
+      const key = ctx.db.engineKeys.getActive(engine, targetProviderId);
+      if (key) assertEngineKeySourceVerified(key);
+      if (key?.source === "builtin") throw new Error("内置中转凭据服务尚未就绪");
+      return { providerId: targetProviderId, config: key, lease: undefined };
+    }, req.id);
+    lease = target.lease;
+    apiKey = target.config?.apiKey?.trim() ?? "";
+    if (!apiKey) {
+      throw Object.assign(new Error("请启用该供应商的自配 Key 或内置中转。当前本机账号凭据暂不支持模型测试。"), {
+        code: "MODEL_TEST_KEY_REQUIRED", status: 409,
+      });
+    }
+    const request = buildProviderKeyTestRequest({ engine, providerId: target.providerId, apiKey, baseUrl: target.config?.baseUrl ?? null }, modelId);
+    await database(ctx, () => lease?.assertCurrent(), req.id);
+    timer = setTimeout(() => controller.abort(), PROVIDER_KEY_TEST_TIMEOUT_MS);
+    const response = await fetch(request.url, {
+      method: request.method, headers: request.headers, body: request.body, signal: controller.signal, redirect: "error",
+    });
+    const responseText = await readProviderTestResponseText(response);
+    await database(ctx, () => lease?.assertCurrent(), req.id);
+    if (!response.ok) {
+      throw Object.assign(new Error(summarizeProviderTestFailure(response.status, responseText, apiKey)), { code: "MODEL_TEST_PROVIDER_ERROR" });
+    }
+    assertProviderModelReply(engine, responseText, apiKey);
+  } catch (error) {
+    const failure = error as { code?: string; status?: number } | null;
+    const timedOut = controller.signal.aborted;
+    const code = timedOut ? "MODEL_TEST_TIMEOUT"
+      : readErrorCode(error) ?? (typeof failure?.code === "string" && failure.code.startsWith("MODEL_TEST_") ? failure.code : "MODEL_TEST_REQUEST_FAILED");
+    const detail = timedOut ? `模型测试超时（${PROVIDER_KEY_TEST_TIMEOUT_MS / 1000} 秒）` : describeProviderTestError(error);
+    const message = apiKey ? detail.replaceAll(apiKey, "***") : detail;
+    logger.warn("[engine-model-test.failed]", "模型测试失败", {
+      requestId: req.id, engine, providerId, modelId, code, rootCause: message,
+    });
+    ctx.onApiFailureLogged?.();
+    ctx.send({ t: "api.res", id: req.id, status: timedOut ? 504 : failure?.status ?? 502, body: { ok: false, code, message } });
+    return;
+  } finally {
+    clearTimeout(timer);
+    lease?.release();
+  }
+  ctx.send({ t: "api.res", id: req.id, status: 200, body: { ok: true, model: modelId, latencyMs: Date.now() - startedAt } });
 }
 
 /** 新增或更新 Key；影响激活 Codex 配置时必须先收口运行回合。 */

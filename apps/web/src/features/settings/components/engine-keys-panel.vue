@@ -1912,7 +1912,7 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
 
       <div v-if="props.surface === 'h5'" class="ek-panel__mobile-tabs" role="tablist" aria-label="模型与密钥内容">
         <button type="button" role="tab" :aria-selected="mobileSection === 'keys'" @click="mobileSection = 'keys'" data-analytics-event="engine_keys_panel_mobile_section">密钥管理</button>
-        <button type="button" role="tab" :aria-selected="mobileSection === 'models'" @click="mobileSection = 'models'" data-analytics-event="engine_keys_panel_mobile_section">自定义模型</button>
+        <button type="button" role="tab" :aria-selected="mobileSection === 'models'" @click="mobileSection = 'models'" data-analytics-event="engine_keys_panel_mobile_section">{{ isDesktopWorkspace(config, effectiveWorkspaceId) ? "模型" : "自定义模型" }}</button>
       </div>
 
       <!-- 右侧 provider 详情 -->
@@ -2290,11 +2290,13 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
 
       <EngineCustomModelsPanel
         class="ek-panel__custom-models"
-        v-show="selectedProvider?.engine !== 'antigravity' && (props.surface !== 'h5' || mobileSection === 'models')"
+        v-show="(selectedProvider?.engine !== 'antigravity' || isDesktopWorkspace(config, effectiveWorkspaceId)) && (props.surface !== 'h5' || mobileSection === 'models')"
         :active="props.active && (props.surface !== 'h5' || mobileSection === 'models')"
         :surface="props.surface"
         :engine-scope="selectedProvider?.engine ?? props.engineScope"
         :provider-scope="selectedProviderId ?? props.providerScope"
+        :workspace-id="effectiveWorkspaceId"
+        :credential-revision="scopeSnapshot.lastUpdatedAt"
         hide-disabled-reason-alert
         external-initial-loading-indicator
         @initial-loading-change="customModelsInitialLoading = $event"

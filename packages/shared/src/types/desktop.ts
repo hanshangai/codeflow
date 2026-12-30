@@ -197,6 +197,7 @@ export type DesktopApiMethod =
   | "engineKeys.list"
   | "engineKeys.upsert"
   | "engineKeys.test"
+  | "engineKeys.testModel"
   | "engineKeys.delete"
   | "engineKeys.activate"
   | "engineKeys.deactivate"

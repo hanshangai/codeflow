@@ -1,15 +1,17 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowReactive, watch } from "vue";
 import { message } from "ant-design-vue";
 import { AppstoreOutlined, DeleteOutlined, EditOutlined, PlusOutlined } from "@ant-design/icons-vue";
 import {
   ENGINE_MODEL_PROVIDERS,
   getActiveEngineModelProviders,
+  getEngineModels,
   isRetiredEngineModel,
   getSupportedReasoningEffortsForProvider,
   getModelContextWindowBounds,
   toEngineModelInfoFromCustomModel,
   type EngineCustomModelEntry,
+  type EngineModelInfo,
   type EngineModelProviderId,
   type EngineType,
   type InputModality,
@@ -18,7 +20,7 @@ import {
 
 import { useApiContext } from "../../../composables/useApiContext";
 import { createCancelledRequestError, isCancelledRequestError } from "../../../api/request";
-import { deleteEngineCustomModel, listEngineCustomModels, upsertEngineCustomModel } from "../../../api/engineModels";
+import { deleteEngineCustomModel, listEngineCustomModels, testEngineModel, upsertEngineCustomModel } from "../../../api/engineModels";
 import { useConfigStore } from "../../../store/config";
 import { useEngineStore } from "../../../store/engine";
 import { usePresenceStore } from "../../../store/presence";
@@ -34,6 +36,8 @@ const props = withDefaults(defineProps<{
   surface?: "default" | "h5";
   engineScope?: EngineType | null;
   providerScope?: EngineModelProviderId | null;
+  workspaceId?: string;
+  credentialRevision?: number | null;
   hideDisabledReasonAlert?: boolean;
   /** 由组合页面统一展示首次加载状态时，隐藏本组件的加载指示。 */
   externalInitialLoadingIndicator?: boolean;
@@ -62,6 +66,8 @@ type ModelForm = {
   supportsFastMode: boolean;
   enabled: boolean;
 };
+type ModelRow = { engine: EngineType; info: EngineModelInfo; custom?: EngineCustomModelEntry };
+type ModelTestResult = { status: "pending" | "passed" | "failed"; text: string };
 
 const { ctx } = useApiContext();
 const config = useConfigStore();
@@ -76,6 +82,7 @@ const models = ref<EngineCustomModelEntry[]>([]);
 const modalOpen = ref(false);
 const editingId = ref<string | null>(null);
 const loadError = ref("");
+const modelTests = shallowReactive(new Map<string, ModelTestResult>());
 let loadGeneration = 0;
 
 const form = reactive<ModelForm>({
@@ -91,9 +98,13 @@ const form = reactive<ModelForm>({
   enabled: true,
 });
 
-const currentWorkspace = computed(() => config.workspaceId ? workspaces.byId.get(config.workspaceId as any) ?? null : null);
+const workspaceId = computed(() => props.workspaceId ?? config.workspaceId);
+const localWorkspace = computed(() => isDesktopWorkspace(config, workspaceId.value));
+const supportsCustomModels = computed(() => props.engineScope !== "antigravity");
+const accountScope = computed(() => `${config.serverWsOrigin}|${config.userSummary?.userId ?? ""}|${config.desktopCloudAccount?.generation ?? ""}`);
+const currentWorkspace = computed(() => workspaceId.value ? workspaces.byId.get(workspaceId.value as any) ?? null : null);
 const isSharedWorkspace = computed(() =>
-  Boolean(currentWorkspace.value?.kind === "shared" || isSharedWorkspaceSelectionId(config.workspaceId)),
+  Boolean(currentWorkspace.value?.kind === "shared" || isSharedWorkspaceSelectionId(workspaceId.value)),
 );
 const canMaintainSharedHostKeys = computed(() =>
   Boolean(
@@ -104,22 +115,26 @@ const canMaintainSharedHostKeys = computed(() =>
 );
 /** 桌面本机工作区走本地桥，未登录 Server 也可管理自定义模型。 */
 const workspaceReady = computed(() => Boolean(
-  config.workspaceId && (config.connected || isDesktopWorkspace(config, config.workspaceId)),
+  workspaceId.value && (config.connected || localWorkspace.value),
 ));
+const clientOnline = computed(() => {
+  const runtime = presence.runtimeStateForWorkspace(workspaceId.value);
+  return runtime.kind === "local" && runtime.status === "online";
+});
 const canUseRoute = computed(() =>
   workspaceReady.value
-  && (isSharedWorkspace.value ? canMaintainSharedHostKeys.value : presence.isCurrentWorkspaceClientOnline),
+  && (isSharedWorkspace.value ? canMaintainSharedHostKeys.value : clientOnline.value),
 );
 const disabledReason = computed(() => {
-  if (!config.workspaceId) return "请先选择工作区后再管理自定义模型。";
+  if (!workspaceId.value) return "请先选择工作区后再管理自定义模型。";
   if (!workspaceReady.value) return "请先连接 Server 后再管理自定义模型。";
   if (isSharedWorkspace.value && !canMaintainSharedHostKeys.value) return "共享工作区成员不可维护自定义模型，请由共享工作区 Host 处理。";
-  if (!isSharedWorkspace.value && !presence.isCurrentWorkspaceClientOnline) return "请先启动当前工作区的 Client，自定义模型保存在本地 Client。";
+  if (!isSharedWorkspace.value && !clientOnline.value) return "请先启动当前工作区的 Client，自定义模型保存在本地 Client。";
   return "";
 });
 const operating = computed(() => loading.value || submitting.value || Boolean(deletingId.value));
 /** 仅空列表首次读取需要占位；已有数据刷新不阻断浏览和操作。 */
-const initialLoading = computed(() => props.active && loading.value && !models.value.length);
+const initialLoading = computed(() => props.active && supportsCustomModels.value && loading.value && !models.value.length);
 const scopedModels = computed(() =>
   models.value
     .filter((model) => !isRetiredEngineModel(model.modelId, model.providerId))
@@ -127,10 +142,48 @@ const scopedModels = computed(() =>
     .filter((model) => !props.providerScope || model.providerId === props.providerScope)
     .sort((left, right) => right.updatedAt - left.updatedAt),
 );
-/** 仅展示当前供应商的自定义模型，内置模型由会话选择器提供。 */
-const modelRows = computed(() => scopedModels.value.map(custom => ({
-  engine: custom.engine, info: toEngineModelInfoFromCustomModel(custom), custom,
-})));
+/** 复用会话内置目录，只展示当前引擎和供应商的可用型号。 */
+const builtInRows = computed<ModelRow[]>(() => {
+  const engine = props.engineScope;
+  if (!localWorkspace.value || !engine) return [];
+  return getEngineModels(engine)
+    .filter(model => (!props.providerScope || model.providerId === props.providerScope) && !isRetiredEngineModel(model.id, model.providerId))
+    .map(info => ({ engine, info }));
+});
+const modelGroups = computed(() => [
+  ...(builtInRows.value.length ? [{ title: "内置模型", rows: builtInRows.value }] : []),
+  ...(supportsCustomModels.value ? [{
+    title: "自定义模型",
+    rows: scopedModels.value.map<ModelRow>(custom => ({ engine: custom.engine, info: toEngineModelInfoFromCustomModel(custom), custom })),
+  }] : []),
+]);
+
+/** 同一型号的加载和测试结果留在当前行。 */
+function rowKey(row: ModelRow): string {
+  return `${row.engine}:${row.info.id}`;
+}
+
+/** 忽略切换范围或刷新配置前发起的测试结果。 */
+async function runModelTest(row: ModelRow): Promise<void> {
+  const key = rowKey(row);
+  if (!props.active || !localWorkspace.value || config.logoutInProgress || modelTests.get(key)?.status === "pending") return;
+  const pending: ModelTestResult = { status: "pending", text: "" };
+  modelTests.set(key, pending);
+  try {
+    const result = await testEngineModel(workspaceId.value, row.engine, row.info.id);
+    if (modelTests.get(key) !== pending) return;
+    modelTests.set(key, result.ok
+      ? { status: "passed", text: `测试通过 · ${result.latencyMs} ms` }
+      : { status: "failed", text: `测试失败 · ${result.message}` });
+  } catch (error) {
+    if (modelTests.get(key) !== pending) return;
+    if (isCancelledRequestError(error)) {
+      modelTests.delete(key);
+      return;
+    }
+    modelTests.set(key, { status: "failed", text: `测试失败 · ${error instanceof Error ? error.message : String(error)}` });
+  }
+}
 
 /** 紧凑展示窗口容量；精确 token 数通过 title 保留。 */
 function formatWindow(value: number): string {
@@ -191,16 +244,18 @@ function pruneUnsupportedEfforts(): void {
 /** 仅读取自定义模型，失败向调用方显式抛出。 */
 async function refresh(): Promise<void> {
   const generation = ++loadGeneration;
-  if (!props.active) return;
+  if (!props.active || !supportsCustomModels.value) {
+    loading.value = false;
+    return;
+  }
   loading.value = true;
   loadError.value = "";
-  const workspaceId = config.workspaceId;
-  const accountScope = `${config.serverWsOrigin}|${config.userSummary?.userId ?? ''}`;
-  const isCurrent = () => generation === loadGeneration && workspaceId === config.workspaceId
-    && accountScope === `${config.serverWsOrigin}|${config.userSummary?.userId ?? ''}`;
+  const targetWorkspace = workspaceId.value;
+  const account = accountScope.value;
+  const isCurrent = () => generation === loadGeneration && targetWorkspace === workspaceId.value && account === accountScope.value;
   try {
     if (canUseRoute.value) {
-      const res = await listEngineCustomModels(ctx.value, workspaceId);
+      const res = await listEngineCustomModels(ctx.value, targetWorkspace);
       if (!isCurrent()) throw createCancelledRequestError("scope-change");
       if (!res.ok) throw new Error((res as any).message ?? "读取自定义模型失败");
       models.value = res.models;
@@ -212,20 +267,20 @@ async function refresh(): Promise<void> {
 
 /** 自动加载在组件边界记录并显示失败，停止后续操作并提供重试。 */
 async function loadModels(): Promise<void> {
-  const workspaceId = config.workspaceId;
+  const targetWorkspace = workspaceId.value;
   const generation = loadGeneration + 1;
   try { await refresh(); }
   catch (error) {
     if (isCancelledRequestError(error) || generation !== loadGeneration) return;
     loadError.value = error instanceof Error ? error.message : String(error);
     console.error("[model_settings.load_failed]", { code: "MODEL_SETTINGS_LOAD_FAILED", requestId: `model-settings-${Date.now()}`,
-      workspaceId, userId: config.userSummary?.userId, rootCause: loadError.value });
+      workspaceId: targetWorkspace, userId: config.userSummary?.userId, rootCause: loadError.value });
   }
 }
 
 /** 刷新模型目录，使聊天和编排模型下拉立即使用最新自定义模型。 */
 async function refreshCatalog(): Promise<void> {
-  await engines.refresh(ctx.value, config.workspaceId);
+  await engines.refresh(ctx.value, workspaceId.value);
 }
 
 /** 打开新增模型弹窗。 */
@@ -296,7 +351,7 @@ async function submitModel(): Promise<void> {
       supportsFastMode: form.supportsFastMode,
       supports1MContext: false,
       enabled: form.enabled,
-    }, config.workspaceId);
+    }, workspaceId.value);
     if (!res.ok) throw new Error((res as any).message ?? "保存自定义模型失败");
     message.success(editingId.value ? "自定义模型已更新" : "自定义模型已添加");
     mutationSucceeded = true;
@@ -323,7 +378,7 @@ async function removeModel(id: string): Promise<void> {
   deletingId.value = id;
   let mutationSucceeded = false;
   try {
-    const res = await deleteEngineCustomModel(ctx.value, { id }, config.workspaceId);
+    const res = await deleteEngineCustomModel(ctx.value, { id }, workspaceId.value);
     if (!res.ok) throw new Error((res as any).message ?? "删除自定义模型失败");
     message.success("自定义模型已删除");
     mutationSucceeded = true;
@@ -342,10 +397,14 @@ async function removeModel(id: string): Promise<void> {
 
 onMounted(() => { void loadModels(); });
 
-watch(() => [props.active, config.workspaceId] as const, ([active, workspaceId], previous) => {
-  if (workspaceId !== previous?.[1]) models.value = [];
-  if (active) void loadModels();
+watch([() => props.active, workspaceId, accountScope, supportsCustomModels], ([, targetWorkspace, account], previous) => {
+  if (targetWorkspace !== previous?.[1] || account !== previous?.[2]) models.value = [];
+  void loadModels();
 });
+
+watch([() => props.active, workspaceId, localWorkspace, accountScope, () => config.sessionToken, () => config.logoutInProgress,
+  () => props.engineScope, () => props.providerScope, () => props.credentialRevision], () => modelTests.clear(), { flush: "sync" });
+onBeforeUnmount(() => modelTests.clear());
 
 watch(() => canUseRoute.value, (ready, previous) => {
   if (props.active && ready && ready !== previous) void loadModels();
@@ -388,10 +447,10 @@ watch(() => form.supportedReasoningEfforts.slice(), (efforts) => {
     />
     <header class="custom-models__header">
       <div>
-        <div class="custom-models__title">自定义模型 <span class="custom-models__count">{{ modelRows.length }}</span></div>
-        <div class="custom-models__subtitle">接入内置目录以外的模型</div>
+        <div class="custom-models__title">{{ localWorkspace ? "模型" : "自定义模型" }}</div>
+        <div v-if="!localWorkspace" class="custom-models__subtitle">接入内置目录以外的模型</div>
       </div>
-      <a-button size="small" :disabled="!canUseRoute" aria-label="添加自定义模型" @click="openAddModal" data-analytics-event="engine_custom_models_panel_open_add_modal">
+      <a-button v-if="supportsCustomModels" size="small" :disabled="!canUseRoute" aria-label="添加自定义模型" @click="openAddModal" data-analytics-event="engine_custom_models_panel_open_add_modal">
         <template #icon><PlusOutlined /></template>
         添加
       </a-button>
@@ -403,40 +462,57 @@ watch(() => form.supportedReasoningEfforts.slice(), (efforts) => {
         style="display: block; text-align: center; padding: 20px"
       />
     </template>
-    <a-alert v-if="loadError" type="error" :message="loadError" show-icon>
+    <a-alert v-if="supportsCustomModels && loadError" type="error" :message="loadError" show-icon>
       <template #action><a-button size="small" :loading="loading" @click="loadModels" data-analytics-event="engine_custom_models_panel_load_models">重试</a-button></template>
     </a-alert>
-    <div v-else-if="!loading && !modelRows.length" class="custom-models__empty">
-      <AppstoreOutlined class="custom-models__empty-icon" />
-      <strong>暂无自定义模型</strong>
-      <span>内置模型已可直接选择。<br />需要其他模型时，再按需添加。</span>
-    </div>
-    <div v-else class="custom-models__list" aria-label="自定义模型列表" :aria-busy="loading">
-      <div v-for="row in modelRows" :key="`${row.engine}:${row.info.id}`" class="custom-models__item" :class="{ 'is-disabled': !row.custom.enabled }">
-        <div class="custom-models__item-main">
-          <div class="custom-models__item-row">
-            <span class="custom-models__item-title">{{ row.info.displayName }}</span>
-            <span v-if="!row.custom.enabled" class="custom-models__tag is-muted">停用</span>
-          </div>
-          <div class="custom-models__item-row custom-models__meta">
-            <span class="mono">{{ row.info.id }}</span>
-          </div>
-          <div class="custom-models__item-row custom-models__meta">
-            <span class="custom-models__window" :title="`${getModelContextWindowBounds(row.engine, row.info).maxContextWindow.toLocaleString()} tokens`">上下文 {{ formatWindow(getModelContextWindowBounds(row.engine, row.info).maxContextWindow) }}</span>
-            <span v-if="row.info.defaultReasoningEffort">思考 {{ row.info.defaultReasoningEffort }}</span>
-          </div>
+    <div class="custom-models__list" aria-label="模型列表" :aria-busy="loading">
+      <section v-for="group in modelGroups" :key="group.title" :aria-label="group.title">
+        <div v-if="localWorkspace" class="custom-models__subtitle">{{ group.title }}</div>
+        <div v-if="!group.rows.length && !loading && !loadError" class="custom-models__empty">
+          <AppstoreOutlined class="custom-models__empty-icon" />
+          <strong>暂无自定义模型</strong>
         </div>
-        <div class="custom-models__actions">
-          <a-button size="small" type="text" :disabled="operating || !canUseRoute" aria-label="编辑自定义模型" @click="openEditModal(row.custom)" data-analytics-event="engine_custom_models_panel_open_edit_modal">
-            <template #icon><EditOutlined /></template>
-          </a-button>
-          <a-popconfirm title="确认删除该自定义模型？" ok-text="删除" cancel-text="取消" @confirm="removeModel(row.custom.id)">
-            <a-button size="small" type="text" danger :loading="deletingId === row.custom.id" :disabled="operating || !canUseRoute" aria-label="删除自定义模型" data-analytics-event="engine_custom_models_panel_remove_model">
-              <template #icon><DeleteOutlined /></template>
+        <div v-for="row in group.rows" :key="rowKey(row)" class="custom-models__item" :class="{ 'is-disabled': row.custom?.enabled === false }">
+          <div class="custom-models__item-main">
+            <div class="custom-models__item-row">
+              <span class="custom-models__item-title">{{ row.info.displayName }}</span>
+              <span v-if="row.custom?.enabled === false" class="custom-models__tag is-muted">停用</span>
+            </div>
+            <div v-if="row.info.displayName !== row.info.id" class="custom-models__item-row custom-models__meta">
+              <span class="mono">{{ row.info.id }}</span>
+            </div>
+            <div class="custom-models__item-row custom-models__meta">
+              <span class="custom-models__window" :title="`${getModelContextWindowBounds(row.engine, row.info).maxContextWindow.toLocaleString()} tokens`">上下文 {{ formatWindow(getModelContextWindowBounds(row.engine, row.info).maxContextWindow) }}</span>
+              <span v-if="row.info.defaultReasoningEffort">思考 {{ row.info.defaultReasoningEffort }}</span>
+            </div>
+            <div v-if="modelTests.get(rowKey(row))?.text" class="custom-models__meta" role="status">
+              {{ modelTests.get(rowKey(row))?.text }}
+            </div>
+          </div>
+          <div class="custom-models__actions">
+            <a-button
+              v-if="localWorkspace"
+              size="small"
+              :aria-label="`测试模型 ${row.info.displayName}`"
+              :loading="modelTests.get(rowKey(row))?.status === 'pending'"
+              :disabled="config.logoutInProgress"
+              @click="runModelTest(row)"
+            >
+              测试模型
             </a-button>
-          </a-popconfirm>
+            <template v-if="row.custom">
+              <a-button size="small" type="text" :disabled="operating || !canUseRoute" aria-label="编辑自定义模型" @click="openEditModal(row.custom)" data-analytics-event="engine_custom_models_panel_open_edit_modal">
+                <template #icon><EditOutlined /></template>
+              </a-button>
+              <a-popconfirm title="确认删除该自定义模型？" ok-text="删除" cancel-text="取消" @confirm="removeModel(row.custom.id)">
+                <a-button size="small" type="text" danger :loading="deletingId === row.custom.id" :disabled="operating || !canUseRoute" aria-label="删除自定义模型" data-analytics-event="engine_custom_models_panel_remove_model">
+                  <template #icon><DeleteOutlined /></template>
+                </a-button>
+              </a-popconfirm>
+            </template>
+          </div>
         </div>
-      </div>
+      </section>
     </div>
 
     <a-modal
@@ -572,7 +648,6 @@ watch(() => form.supportedReasoningEfforts.slice(), (efforts) => {
   overflow-y: auto;
 }
 
-.custom-models__count { margin-left: 6px; color: var(--app-muted); font-size: 12px; font-weight: 400; }
 .custom-models__item {
   display: flex;
   align-items: flex-start;
