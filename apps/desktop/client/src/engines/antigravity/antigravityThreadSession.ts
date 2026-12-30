@@ -87,8 +87,10 @@ type ActiveTurn = {
   nativeToolPolicy: SendMessageInput["providerNativeToolPolicy"];
   assistantItems: Map<string, ItemId>;
   currentAssistantMessageId: string | null;
-  lastCompletedAssistantText: string | null;
-  pendingAssistantMessage: { engineMessageId: string; previousText: string; chunks: string[]; text: string } | null;
+  completedAssistantTexts: Set<string>;
+  greetingOnly: boolean;
+  greetingReplySeen: boolean;
+  pendingAssistantMessage: { engineMessageId: string; chunks: string[]; text: string } | null;
   timeoutController: TurnTimeoutController | null;
   toolCalls: Map<string, ToolCallState>;
   pendingApprovals: Map<string, PendingApproval>;
@@ -110,6 +112,18 @@ type ActiveTurn = {
 const ACP_CLOSE_SESSION_TIMEOUT_MS = 10_000;
 const CANCEL_KILL_DELAY_MS = 2_000;
 const READ_ONLY_TOOL_KINDS = new Set(["read", "search", "think", "fetch"]);
+const GREETING_INPUT = /^(?:hi|hello|hey|嗨|你好|您好)[!！.。]?$/iu;
+const GREETING_REPLIES = [
+  "你好", "你好！", "你好。", "您好", "您好！", "您好。",
+  "你好！有什么我可以帮你的？",
+  "你好！有什么可以帮你的？",
+  "你好！有什么我可以帮你的吗？",
+  "你好！有什么可以帮你的吗？",
+  "你好！有什么我可以帮你的吗",
+  "hi", "hi!", "hello", "hello!", "hey", "hey!",
+  "hi! how can i help you?", "hello! how can i help you?",
+  "hi! how can i help?", "hello! how can i help?",
+];
 
 /** Antigravity ACP 会话适配器：按轮启动 ACP 进程，通过 session/load 续接，映射为统一对话事件。 */
 export class AntigravityThreadSession implements ThreadEngineSession {
@@ -220,7 +234,9 @@ export class AntigravityThreadSession implements ThreadEngineSession {
       nativeToolPolicy: input.providerNativeToolPolicy ?? "allow",
       assistantItems: new Map(),
       currentAssistantMessageId: null,
-      lastCompletedAssistantText: null,
+      completedAssistantTexts: new Set(),
+      greetingOnly: !input.images?.length && GREETING_INPUT.test((input.userMessage ?? input.text).trim()),
+      greetingReplySeen: false,
       pendingAssistantMessage: null,
       timeoutController: null,
       toolCalls: new Map(),
@@ -511,6 +527,7 @@ export class AntigravityThreadSession implements ThreadEngineSession {
       try {
         result = await client.prompt(sessionId, blocks, 0);
       } catch (error) {
+        this.flushPendingAssistantMessage(active);
         if (active.fatalError) throw active.fatalError;
         if (active.manualInterrupt) throw active.manualInterrupt;
         if (isAuthenticationRequired(error)) throw createLoginRequiredError(error);
@@ -519,6 +536,7 @@ export class AntigravityThreadSession implements ThreadEngineSession {
         active.acceptingUpdates = false;
         timeoutController.stop();
       }
+      this.flushPendingAssistantMessage(active);
       if (active.fatalError) throw active.fatalError;
       this.handlePromptResultUsage(active, result);
       if (active.manualInterrupt) throw active.manualInterrupt;
@@ -747,9 +765,6 @@ export class AntigravityThreadSession implements ThreadEngineSession {
   /** 将已识别的 ACP 通知映射为会话事件，标识未支持的新类型。 */
   private mapSessionUpdate(active: ActiveTurn, update: AcpRecord): boolean {
     const kind = String(update.sessionUpdate ?? "").trim();
-    if (active.pendingAssistantMessage && kind !== "agent_message_chunk" && kind !== "usage_update") {
-      this.flushPendingAssistantMessage(active);
-    }
     if (kind === "agent_message_chunk") {
       const text = extractContentText(update.content);
       if (!text) return true;
@@ -759,7 +774,7 @@ export class AntigravityThreadSession implements ThreadEngineSession {
         if (pending.engineMessageId === engineMessageId) {
           pending.chunks.push(text);
           pending.text += text;
-          if (!pending.previousText.startsWith(pending.text)) this.flushPendingAssistantMessage(active);
+          if (!this.couldRepeatAssistantText(active, pending.text)) this.flushPendingAssistantMessage(active);
           return true;
         }
         this.flushPendingAssistantMessage(active);
@@ -769,9 +784,8 @@ export class AntigravityThreadSession implements ThreadEngineSession {
         active.currentAssistantMessageId = null;
       }
       if (!active.currentAssistantMessageId) {
-        const previousText = active.lastCompletedAssistantText;
-        if (previousText && previousText.startsWith(text)) {
-          active.pendingAssistantMessage = { engineMessageId, previousText, chunks: [text], text };
+        if (this.couldRepeatAssistantText(active, text)) {
+          active.pendingAssistantMessage = { engineMessageId, chunks: [text], text };
           return true;
         }
         this.startAssistantMessage(active, engineMessageId, [text]);
@@ -935,6 +949,7 @@ export class AntigravityThreadSession implements ThreadEngineSession {
     });
   }
 
+  /** 完成助手消息，并登记本轮已展示的正文供后续回复去重。 */
   private completeAssistant(active: ActiveTurn, engineMessageId: string, source: "provider" | "runtime_close_reconcile"): void {
     const itemId = active.assistantItems.get(engineMessageId);
     if (!itemId) return;
@@ -949,7 +964,11 @@ export class AntigravityThreadSession implements ThreadEngineSession {
       completionSource: source,
     });
     if (!completed) return;
-    active.lastCompletedAssistantText = completed.text;
+    const text = completed.text.trim();
+    active.completedAssistantTexts.add(text);
+    if (active.greetingOnly && GREETING_REPLIES.includes(text.toLowerCase())) {
+      active.greetingReplySeen = true;
+    }
     this.emit(active, buildAssistantCompletedEvent({
       workspaceId: this.workspaceId,
       threadId: this.threadId,
@@ -964,19 +983,33 @@ export class AntigravityThreadSession implements ThreadEngineSession {
     }));
   }
 
+  /** 收口本轮已经产生的助手消息。 */
   private completeAllAssistants(active: ActiveTurn, source: "provider" | "runtime_close_reconcile"): void {
-    this.flushPendingAssistantMessage(active);
     for (const engineMessageId of active.assistantItems.keys()) {
       this.completeAssistant(active, engineMessageId, source);
     }
   }
 
-  /** 暂存相同前缀的后续消息，内容分叉时恢复为独立助手消息。 */
+  /** 仅暂存可能与本轮已有回复重复的前缀，保留原始分块用于恢复显示。 */
+  private couldRepeatAssistantText(active: ActiveTurn, text: string): boolean {
+    const prefix = text.trimStart();
+    if (active.completedAssistantTexts.has(prefix.trimEnd())) return true;
+    for (const previous of active.completedAssistantTexts) {
+      if (previous.startsWith(prefix)) return true;
+    }
+    if (!active.greetingReplySeen) return false;
+    const greetingPrefix = prefix.toLowerCase();
+    return GREETING_REPLIES.some((reply) => reply.startsWith(greetingPrefix) || greetingPrefix.trimEnd() === reply);
+  }
+
+  /** 在不同消息 ID 或回合结束时过滤完整的重复正文，其余原样发出。 */
   private flushPendingAssistantMessage(active: ActiveTurn): void {
     const pending = active.pendingAssistantMessage;
     if (!pending) return;
     active.pendingAssistantMessage = null;
-    if (pending.text === pending.previousText) return;
+    const text = pending.text.trim();
+    if (active.completedAssistantTexts.has(text)) return;
+    if (active.greetingReplySeen && GREETING_REPLIES.includes(text.toLowerCase())) return;
     this.startAssistantMessage(active, pending.engineMessageId, pending.chunks);
   }
 

@@ -100,6 +100,35 @@ rl.on("line", (line) => {
       send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", messageId: "message-2", content: { type: "text", text: "same answer" } } } });
       return send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
     }
+    if (text === "hi" || text === "Hi!" || text === "repeat-greetings" || text === "你好") {
+      const greetings = [
+        "你好！有什么我可以帮你的？",
+        "你好！有什么可以帮你的？",
+        "你好！有什么我可以帮你的吗？",
+        "\\n\\n你好！有什么可以帮你的？",
+        "你好！有什么可以帮你的？",
+        "你好！有什么我可以帮你的？",
+        "你好！有什么我可以帮你的？",
+        "你好！有什么我可以帮你的吗？",
+        "\\n你好！有什么可以帮你的？",
+      ];
+      const chunk = (messageId, text) => send({ jsonrpc: "2.0", method: "session/update",
+        params: { sessionId, update: { sessionUpdate: "agent_message_chunk", messageId, content: { type: "text", text } } } });
+      if (text === "你好") {
+        chunk("greeting-0", greetings[0]);
+        chunk("follow-up", "\\n你好！");
+        send({ jsonrpc: "2.0", method: "session/update", params: { sessionId,
+          update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "thinking" } } } });
+        chunk("follow-up", "有什么可以帮你的吗？");
+        chunk("follow-up", "\\n我可以帮你检查日志。");
+      } else {
+        greetings.forEach((greeting, i) => chunk("greeting-" + i, greeting));
+      }
+      if (text === "Hi!") {
+        chunk("executor-1", "⚠ agent executor error: generating and executing: mapToStruct: error unmarshalling input .thoughtSignature of type []uint8: illegal base64 data at input byte 4");
+      }
+      return send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+    }
     if (text.includes("similar-message-ids")) {
       send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", messageId: "message-1", content: { type: "text", text: "answer is ready" } } } });
       send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", messageId: "message-2", content: { type: "text", text: "answer is " } } } });
@@ -380,6 +409,85 @@ test("Antigravity session keeps different assistant messages from one turn", asy
 
   assert.equal(result.responseText, "second answer");
   assert.deepEqual(completed.map((event) => event.payload.text), ["first answer", "second answer"]);
+});
+
+test("Antigravity session keeps one reply for nine greeting variants in a greeting turn", async (t) => {
+  const f = setup(t);
+  const { session } = f.createSession();
+  t.after(async () => { await session.dispose(); });
+  const { events, rawEvents, emitters } = collectors();
+
+  const result = await session.sendMessage(input({ text: "hi" }), emitters);
+
+  assert.equal(rawEvents.length, 9);
+  assert.deepEqual(rawEvents[0]?.emittedTypes, ["item.agentMessage.started", "item.agentMessage.delta"]);
+  assert.equal(result.responseText, "你好！有什么我可以帮你的？");
+  assert.equal(events.filter((event) => event.type === "item.agentMessage.started").length, 1);
+  assert.equal(events.filter((event) => event.type === "item.agentMessage.delta").length, 1);
+});
+
+test("Antigravity session keeps one greeting and reports the subsequent signature error", async (t) => {
+  const f = setup(t);
+  const { session } = f.createSession();
+  t.after(async () => { await session.dispose(); });
+  const { events, rawEvents, emitters } = collectors();
+  t.mock.method(logger, "warn", () => {});
+
+  await assert.rejects(session.sendMessage(input({ text: "Hi!" }), emitters), {
+    code: "ANTIGRAVITY_THOUGHT_SIGNATURE_INVALID",
+  });
+
+  assert.equal(rawEvents.length, 10);
+  assert.equal(events.filter((event) => event.type === "item.agentMessage.started").length, 1);
+  assert.equal(events.filter((event) => event.type === "item.agentMessage.delta").length, 1);
+});
+
+test("Antigravity session deduplicates separated replies by trimmed text in a regular turn", async (t) => {
+  const f = setup(t);
+  const { session } = f.createSession();
+  t.after(async () => { await session.dispose(); });
+  const { events, emitters } = collectors();
+
+  await session.sendMessage(input({ text: "repeat-greetings" }), emitters);
+
+  const completed = events.filter((event) => event.type === "item.agentMessage.completed");
+  assert.deepEqual(completed.map((event) => event.payload.text), [
+    "你好！有什么我可以帮你的？",
+    "你好！有什么可以帮你的？",
+    "你好！有什么我可以帮你的吗？",
+  ]);
+});
+
+test("Antigravity session preserves greeting variants when input includes an image", async (t) => {
+  const f = setup(t);
+  const { session } = f.createSession();
+  t.after(async () => { await session.dispose(); });
+  const { events, emitters } = collectors();
+
+  await session.sendMessage(input({ text: "hi", images: ["data:image/png;base64,AAAA"] }), emitters);
+
+  const completed = events.filter((event) => event.type === "item.agentMessage.completed");
+  assert.deepEqual(completed.map((event) => event.payload.text), [
+    "你好！有什么我可以帮你的？",
+    "你好！有什么可以帮你的？",
+    "你好！有什么我可以帮你的吗？",
+  ]);
+});
+
+test("Antigravity session preserves new content after a split greeting variant and thought update", async (t) => {
+  const f = setup(t);
+  const { session } = f.createSession();
+  t.after(async () => { await session.dispose(); });
+  const { events, emitters } = collectors();
+
+  const result = await session.sendMessage(input({ text: "你好" }), emitters);
+
+  const completed = events.filter((event) => event.type === "item.agentMessage.completed");
+  assert.equal(result.responseText, "\n你好！有什么可以帮你的吗？\n我可以帮你检查日志。");
+  assert.deepEqual(completed.map((event) => event.payload.text), [
+    "你好！有什么我可以帮你的？",
+    result.responseText,
+  ]);
 });
 
 test("Antigravity session keeps a distinct message that shares a prefix with the prior answer", async (t) => {
