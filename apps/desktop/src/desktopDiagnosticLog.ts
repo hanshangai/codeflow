@@ -9,6 +9,25 @@ export const DESKTOP_DIAGNOSTIC_LOG_MAX_BYTES = 5 * 1024 * 1024;
 export const DESKTOP_DIAGNOSTIC_LOG_MAX_FILES = 5;
 
 export const THREAD_LIST_REFRESH_REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+const CHAT_HISTORY_LOAD_LINE = /^\[chat-history\.load\] ([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}) (request|skip|loaded|anchor|scroll) (-|[A-Za-z0-9_:.-]{1,128}) ([a-z0-9-]{1,40}) (-|\d{1,10}) (-|\d{1,10}) ([01]) ([01]) ([01]) (\d{1,10}) (\d{1,10}) (\d{1,10}) (\d{1,10}) (-|[A-Za-z0-9_:.-]{1,128}) (-|\d{1,10})$/u;
+
+/** 只持久化可信页面发出的历史分页诊断字段，缺省 INFO 级别即可收集。 */
+export function appendChatHistoryLoadDiagnostic(filePath: string, message: string): boolean {
+  const fields = CHAT_HISTORY_LOAD_LINE.exec(message);
+  if (!fields || fields[0] !== message) return false;
+  const [, traceId, phase, threadId, reason, beforePosition, oldestPosition, hasMore, loadingMore, blocking,
+    scrollTop, scrollHeight, clientHeight, displayCount, firstId, elapsedMs] = fields;
+  return appendDesktopDiagnosticRecord(filePath, "info", {
+    at: new Date().toISOString(), event: "chat_history_load", traceId, phase,
+    threadId: threadId === "-" ? null : threadId, reason,
+    beforePosition: beforePosition === "-" ? null : Number(beforePosition),
+    oldestPosition: oldestPosition === "-" ? null : Number(oldestPosition),
+    hasMore: hasMore === "1", loadingMore: loadingMore === "1", blocking: blocking === "1",
+    scrollTop: Number(scrollTop), scrollHeight: Number(scrollHeight), clientHeight: Number(clientHeight),
+    displayCount: Number(displayCount), firstId: firstId === "-" ? null : firstId,
+    elapsedMs: elapsedMs === "-" ? null : Number(elapsedMs),
+  });
+}
 
 /** 只持久化可信页面发出的固定会话刷新字段，其他控制台内容走原入口。 */
 export function appendThreadListRefreshDiagnostic(filePath: string, message: string): boolean {

@@ -706,6 +706,13 @@ export async function handleThreadsPresentation(ctx: ApiHandlerContext, req: Api
       presentationLimit?: number; presentationBeforePosition?: number };
     const presentationLimit = parsePresentationLimit(body.presentationLimit);
     const presentationBeforePosition = parseBeforeSeq(body.presentationBeforePosition);
+    if (req.method === "threads.presentation" && presentationBeforePosition != null) {
+      logger.info("api", "thread presentation page request", {
+        code: "THREAD_PRESENTATION_PAGE_REQUEST", requestId: req.id, workspaceId: thread.workspaceId, threadId: thread.id,
+        beforePosition: presentationBeforePosition, presentationLimit: presentationLimit ?? null,
+        prepareMs, databaseWaitMs,
+      });
+    }
     const readStartedAt = performance.now();
     const result = await access(() => req.method === "threads.process"
       ? ctx.db.conversationEvents.readProcess(thread.id, String(body.processId ?? ""), body)
@@ -722,13 +729,27 @@ export async function handleThreadsPresentation(ctx: ApiHandlerContext, req: Api
       tracePresentation("events_flush_after_completed", { flushMs: Math.round(flushAfterMs) });
     }
     const elapsedMs = performance.now() - startedAt;
+    const pagePresentation = "presentation" in result ? result.presentation : null;
     tracePresentation("response_ready", { totalMs: Math.round(elapsedMs), flushBeforeMs: Math.round(flushBeforeMs),
       flushAfterMs: Math.round(flushAfterMs), prepareMs: Math.round(prepareMs), readMs: Math.round(readMs),
       databaseWaitMs: Math.round(databaseWaitMs), itemCount: "presentation" in result ? result.presentation.items.length : result.items.length });
+    if (req.method === "threads.presentation" && presentationBeforePosition != null) {
+      // 向上分页单独记录请求游标与返回边界，用于定位滚动未继续加载时不产生失败日志的场景。
+      logger.info("api", "thread presentation page read", {
+        code: "THREAD_PRESENTATION_PAGE_READ", requestId: req.id, workspaceId: thread.workspaceId, threadId: thread.id,
+        beforePosition: presentationBeforePosition, presentationLimit: presentationLimit ?? null,
+        oldestPosition: pagePresentation?.oldestPosition ?? null, hasMoreOlder: pagePresentation?.hasMoreOlder ?? null,
+        itemCount: pagePresentation?.items.length ?? null, version: pagePresentation?.version ?? null,
+        elapsedMs, prepareMs, readMs, databaseWaitMs,
+      });
+    }
     if (elapsedMs >= 500) logger.warn("api", "thread presentation read slow", {
       code: "THREAD_PRESENTATION_READ_SLOW", requestId: req.id, workspaceId: thread.workspaceId, threadId: thread.id,
       method: req.method, elapsedMs, prepareMs, readMs, databaseWaitMs,
       presentationLimit: presentationLimit ?? null,
+      beforePosition: presentationBeforePosition ?? null,
+      oldestPosition: pagePresentation?.oldestPosition ?? null,
+      hasMoreOlder: pagePresentation?.hasMoreOlder ?? null,
       itemCount: "presentation" in result ? result.presentation.items.length : result.items.length,
     });
     ctx.send({ t: "api.res", id: req.id, status: 200, body: { ok: true, ...result } });

@@ -75,6 +75,17 @@ type ToolCallState = {
   lastOutput: string;
 };
 
+type AcpPromptProgress = {
+  startedAt: number;
+  lastUpdateElapsedMs: number | null;
+  lastAssistantMessageId: string | null;
+  assistantMessageStarts: number;
+  assistantChunks: number;
+  thoughtChunks: number;
+  toolUpdates: number;
+  permissionRequests: number;
+};
+
 type ActiveTurn = {
   turnId: TurnId;
   input: SendMessageInput;
@@ -103,6 +114,7 @@ type ActiveTurn = {
   approvalSequence: number;
   platformTools: boolean;
   acceptingUpdates: boolean;
+  promptProgress: AcpPromptProgress | null;
   contextWindowSize: number | null;
   contextUsed: number | null;
   settled: Promise<void>;
@@ -111,6 +123,7 @@ type ActiveTurn = {
 
 const ACP_CLOSE_SESSION_TIMEOUT_MS = 10_000;
 const CANCEL_KILL_DELAY_MS = 2_000;
+const ACP_STOP_REASONS = new Set(["end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled"]);
 const READ_ONLY_TOOL_KINDS = new Set(["read", "search", "think", "fetch"]);
 const GREETING_INPUT = /^(?:hi|hello|hey|嗨|你好|您好)[!！.。]?$/iu;
 const GREETING_REPLIES = [
@@ -249,6 +262,7 @@ export class AntigravityThreadSession implements ThreadEngineSession {
       approvalSequence: 0,
       platformTools: Boolean(input.toolRegistry?.tools.length),
       acceptingUpdates: false,
+      promptProgress: null,
       contextWindowSize: null,
       contextUsed: null,
       settled,
@@ -387,6 +401,7 @@ export class AntigravityThreadSession implements ThreadEngineSession {
     this.assistantLifecycle.clear();
   }
 
+  /** 启动 ACP 回合，并在提交 prompt 前记录脱敏的线路配置。 */
   private async runTurn(active: ActiveTurn, credentialConfig: EngineCredentialConfig | null): Promise<{ responseText: string }> {
     const cli = (this.opts.resolveCli ?? resolveAntigravityCli)();
     const env = buildAntigravityEnv(cli, credentialConfig);
@@ -439,7 +454,16 @@ export class AntigravityThreadSession implements ThreadEngineSession {
         env,
         defaultTimeoutMs: 30_000,
         onSessionUpdate: (notification) => this.handleSessionUpdate(active, notification),
-        onRequest: (method, params) => this.handleAgentRequest(active, method, params),
+        onRequest: (method, params) => {
+          if (method === "session/request_permission" && active.promptProgress) active.promptProgress.permissionRequests++;
+          return this.handleAgentRequest(active, method, params);
+        },
+        onExit: ({ code, signal, error }) => {
+          logger.info("antigravity-session", "ACP process exited", {
+            ...this.promptLogContext(active), code: "ANTIGRAVITY_ACP_PROCESS_EXIT",
+            exitCode: code, signal, spawnFailed: Boolean(error), promptPending: active.promptProgress !== null,
+          });
+        },
       });
       active.client = client;
 
@@ -474,6 +498,7 @@ export class AntigravityThreadSession implements ThreadEngineSession {
       const existingSessionId = this.sessionId;
       let sessionInfo: AcpRecord;
       let sessionId: SessionId;
+      let sessionMode: "new" | "resumed" | "new_after_load_error" = "new";
       if (existingSessionId) {
         try {
           sessionInfo = await client.loadSession({
@@ -484,6 +509,7 @@ export class AntigravityThreadSession implements ThreadEngineSession {
           });
           sessionId = requireSessionId(sessionInfo);
           if (sessionId !== existingSessionId) this.setSessionId(sessionId, active);
+          sessionMode = "resumed";
         } catch (error) {
           this.throwIfTurnAborted(active);
           if (isAuthenticationRequired(error)) throw createLoginRequiredError(error);
@@ -494,6 +520,7 @@ export class AntigravityThreadSession implements ThreadEngineSession {
           sessionInfo = await this.openNewSession(client, mcpServers, meta);
           sessionId = requireSessionId(sessionInfo);
           this.setSessionId(sessionId, active);
+          sessionMode = "new_after_load_error";
         }
       } else {
         sessionInfo = await this.openNewSession(client, mcpServers, meta);
@@ -521,12 +548,35 @@ export class AntigravityThreadSession implements ThreadEngineSession {
       const blocks = buildPromptBlocks(promptText, input.images);
       let result: AcpRecord;
       this.throwIfTurnAborted(active);
+      const agentVersion = asRecord(init.agentInfo).version;
+      logger.info("antigravity-session", "ACP prompt route configured", {
+        ...this.promptLogContext(active), code: "ANTIGRAVITY_PROMPT_ROUTE", sessionMode,
+        model: input.model ?? null, effort: input.effort ?? null,
+        credentialSource: credentialConfig?.credentialIdentity ? "builtin_relay"
+          : credentialConfig?.apiKey ? "user_configured" : "native_cli",
+        geminiBaseHost: readConfiguredEndpointHost(env.GOOGLE_GEMINI_BASE_URL),
+        agyGatewayHost: readConfiguredEndpointHost(env.AGY_LLM_GATEWAY_URL),
+        cliVersion: typeof agentVersion === "string" && /^\d{1,4}\.\d{1,4}\.\d{1,4}(?:[-+][0-9a-z.-]{1,32})?$/iu.test(agentVersion)
+          ? agentVersion : null,
+      });
+      const progress: AcpPromptProgress = {
+        startedAt: performance.now(), lastUpdateElapsedMs: null, lastAssistantMessageId: null,
+        assistantMessageStarts: 0, assistantChunks: 0, thoughtChunks: 0, toolUpdates: 0, permissionRequests: 0,
+      };
+      let promptResponseReceived = false;
+      let stopReason: string | null = null;
+      let rpcErrorCode: string | number | null = null;
+      active.promptProgress = progress;
       // session/load 可能按 ACP 协议回放历史会话更新，只接收本轮 prompt 开始后的流式事件。
       active.acceptingUpdates = true;
       timeoutController.start();
       try {
-        result = await client.prompt(sessionId, blocks, 0);
+        const promptResult = await client.prompt(sessionId, blocks, 0);
+        result = promptResult;
+        promptResponseReceived = true;
+        stopReason = promptResult.stopReason;
       } catch (error) {
+        rpcErrorCode = readAcpDiagnosticErrorCode(error);
         this.flushPendingAssistantMessage(active);
         if (active.fatalError) throw active.fatalError;
         if (active.manualInterrupt) throw active.manualInterrupt;
@@ -535,6 +585,18 @@ export class AntigravityThreadSession implements ThreadEngineSession {
       } finally {
         active.acceptingUpdates = false;
         timeoutController.stop();
+        active.promptProgress = null;
+        logger.info("antigravity-session", "ACP prompt settled", {
+          ...this.promptLogContext(active), code: "ANTIGRAVITY_ACP_PROMPT_SETTLED",
+          elapsedMs: Math.round(performance.now() - progress.startedAt),
+          lastUpdateElapsedMs: progress.lastUpdateElapsedMs,
+          assistantMessageStarts: progress.assistantMessageStarts, assistantChunks: progress.assistantChunks,
+          thoughtChunks: progress.thoughtChunks, toolUpdates: progress.toolUpdates, permissionRequests: progress.permissionRequests,
+          rpcOutcome: promptResponseReceived ? "response" : "rejected",
+          stopReason: stopReason && ACP_STOP_REASONS.has(stopReason) ? stopReason : stopReason === null ? null : "unknown",
+          rpcErrorCode, failureCode: readAcpDiagnosticErrorCode(active.fatalError),
+          manualInterrupt: active.manualInterrupt !== null,
+        });
       }
       this.flushPendingAssistantMessage(active);
       if (active.fatalError) throw active.fatalError;
@@ -721,13 +783,54 @@ export class AntigravityThreadSession implements ThreadEngineSession {
     });
   }
 
-  /** 只记录本回合收到的 ACP 通知，并标明该通知产生的会话事件。 */
+  /** 关联同一回合的线路、ACP 进度和进程退出记录。 */
+  private promptLogContext(active: ActiveTurn) {
+    return {
+      requestId: active.turnId, workspaceId: this.workspaceId, threadId: this.threadId,
+      turnId: active.turnId, sessionId: active.sessionId, phase: "session/prompt",
+    };
+  }
+
+  /** 按 ACP 消息边界计数，前十条及之后每十条记录一次进度。 */
+  private observePromptUpdate(active: ActiveTurn, update: AcpRecord, executorFailed: boolean): void {
+    const progress = active.promptProgress;
+    if (!progress) return;
+    progress.lastUpdateElapsedMs = Math.round(performance.now() - progress.startedAt);
+    switch (update.sessionUpdate) {
+      case "agent_thought_chunk":
+        progress.thoughtChunks++;
+        return;
+      case "tool_call":
+      case "tool_call_update":
+        progress.toolUpdates++;
+        return;
+      case "agent_message_chunk": {
+        if (executorFailed) return;
+        progress.assistantChunks++;
+        const messageId = typeof update.messageId === "string" ? update.messageId.trim() || null : null;
+        if (progress.assistantMessageStarts > 0 && progress.lastAssistantMessageId === messageId) return;
+        progress.lastAssistantMessageId = messageId;
+        const messageNumber = ++progress.assistantMessageStarts;
+        if (messageNumber <= 10 || messageNumber % 10 === 0) {
+          logger.info("antigravity-session", "ACP assistant message received", {
+            ...this.promptLogContext(active), code: "ANTIGRAVITY_ACP_ASSISTANT_MESSAGE",
+            elapsedMs: progress.lastUpdateElapsedMs, messageNumber, thoughtChunks: progress.thoughtChunks,
+            toolUpdates: progress.toolUpdates, permissionRequests: progress.permissionRequests,
+          });
+        }
+        return;
+      }
+    }
+  }
+
+  /** 记录本回合 ACP 通知的进度及其产生的会话事件。 */
   private handleSessionUpdate(active: ActiveTurn, notification: AcpSessionUpdateNotification): void {
     if (!active.acceptingUpdates || notification.sessionId !== active.sessionId) return;
     const ts = Date.now();
     const { update } = notification;
     const failure = update.sessionUpdate === "agent_message_chunk"
       ? classifyAntigravityExecutorFailure(extractContentText(update.content)) : null;
+    this.observePromptUpdate(active, update, failure !== null);
     const emittedTypes = new Set<ConversationEventInput["type"]>();
     let handled: boolean;
     active.updateEmittedTypes = emittedTypes;
@@ -758,7 +861,7 @@ export class AntigravityThreadSession implements ThreadEngineSession {
     logger.warn("antigravity-session", "ACP executor failure reported as assistant chunk", {
       code: failure.code, requestId: active.turnId, workspaceId: this.workspaceId, threadId: this.threadId,
       turnId: active.turnId, sessionId: active.sessionId, model: active.input.model, effort: active.input.effort,
-      phase: "session/prompt", rootCause: failure.rootCause,
+      phase: "session/prompt", rootCause: failure.rootCause, providerResponseId: failure.providerResponseId,
     });
   }
 
@@ -1094,7 +1197,9 @@ export class AntigravityThreadSession implements ThreadEngineSession {
 }
 
 /** 识别 agy 以独立助手分块报告的已知执行器错误，只返回可安全展示的摘要。 */
-function classifyAntigravityExecutorFailure(text: string): { code: string; message: string; rootCause: string } | null {
+function classifyAntigravityExecutorFailure(text: string): {
+  code: string; message: string; rootCause: string; providerResponseId?: string;
+} | null {
   const failureText = /^\s*\u26a0\ufe0f?\s+agent executor error: generating and executing: ([\s\S]+)$/u.exec(text)?.[1];
   if (!failureText) return null;
   if (/^iterateResponseStream: invalid stream chunk:\s*:\s*keepalive\s*$/u.test(failureText)) {
@@ -1103,8 +1208,9 @@ function classifyAntigravityExecutorFailure(text: string): { code: string; messa
   }
   if (failureText.startsWith("mapToStruct: error unmarshalling input ")
     && /\.thoughtSignature of type \[\]uint8: illegal base64 data at input byte \d+\s*$/u.test(failureText)) {
+    const providerResponseId = /"responseId"\s*:\s*"([A-Za-z0-9_-]{12,64})"/u.exec(failureText.slice(-4_096))?.[1];
     return { code: "ANTIGRAVITY_THOUGHT_SIGNATURE_INVALID", message: "Antigravity 无法解析模型工具调用的签名，本轮已中断。",
-      rootCause: "mapToStruct: invalid Base64 in thoughtSignature" };
+      rootCause: "mapToStruct: invalid Base64 in thoughtSignature", providerResponseId };
   }
   return { code: "ANTIGRAVITY_EXECUTOR_FAILED", message: "Antigravity 执行失败，本轮已中断。",
     rootCause: "Antigravity CLI reported an executor failure" };
@@ -1127,6 +1233,24 @@ export function buildAntigravityEnv(cli: ResolvedAntigravityCli, credentialConfi
     if (credentialConfig.baseUrl) env.GOOGLE_GEMINI_BASE_URL = credentialConfig.baseUrl;
   }
   return env;
+}
+
+/** 只提取 HTTP(S) 主机名，区分未设置和无法解析的地址。 */
+function readConfiguredEndpointHost(value: string | undefined): string | null {
+  const input = value?.trim();
+  if (!input) return null;
+  if (!URL.canParse(input)) return "invalid_url";
+  const url = new URL(input);
+  return url.protocol === "http:" || url.protocol === "https:" ? url.hostname : "invalid_url";
+}
+
+/** 仅记录 ACP 或本地回合错误码，避免把远端错误正文写入日志。 */
+function readAcpDiagnosticErrorCode(error: unknown): string | number | null {
+  if (error == null) return null;
+  if (error instanceof AcpRpcError) return error.code;
+  const code = error instanceof Error && "code" in error ? error.code : undefined;
+  return typeof code === "string" && /^(?:(?:ACP|ANTIGRAVITY)_[A-Z_]{1,48}|engine_idle_timeout|legacy_turn_timeout)$/u.test(code)
+    ? code : "unknown";
 }
 
 function requireSessionId(sessionInfo: AcpRecord): SessionId {

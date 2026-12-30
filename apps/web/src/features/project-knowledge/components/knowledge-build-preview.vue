@@ -23,7 +23,7 @@ const reportsReadError = ref<string | null>(null);
 const loading = ref(false), reading = ref(false), saving = ref(false), errorText = ref("");
 const view = defineModel<"diff" | "document" | "report">("view", { default: "document" });
 const updateView = shallowRef<KnowledgeUpdateView | null>(null);
-const maintenanceEnabled = ref(true), maintenanceTime = ref("03:00");
+const maintenanceEnabled = ref(false), maintenanceTime = ref("03:00");
 const maintenancePending = ref(false);
 const pendingApply = shallowRef<KnowledgeGenerationApplyInput | null>(null);
 const adoptions = shallowRef<KnowledgeGenerationAdoption[]>([]);

@@ -1807,10 +1807,13 @@ async function onThreadsSendMessage(ctx: ApiHandlerContext, req: ApiRequestMessa
   const turnId = (requestedTurnId || `turn_${crypto.randomUUID()}`) as TurnId;
   const debug = ctx.localWorkspaceOnly === true && logger.isDebugEnabled();
   const sendStartedAt = debug ? performance.now() : 0;
+  // 只关联输入框生成的 UUID 或兼容键，避免将任意请求字段写入日志。
+  const logClientItemId = debug && clientItemId
+    && /^(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|cid_\d{1,16}_[a-z0-9]{0,16})$/iu.test(clientItemId) ? clientItemId : null;
   /** 记录本机发送受理前的等待位置，日志不读取消息或附件。 */
   const traceSend = (phase: string): void => {
     if (debug) logger.debug("client-api", "desktop message send phase", { requestId: req.id, method: req.method,
-      workspaceId, threadId, turnId, phase, elapsedMs: Math.round(performance.now() - sendStartedAt) });
+      workspaceId, threadId, turnId, clientItemId: logClientItemId, phase, elapsedMs: Math.round(performance.now() - sendStartedAt) });
   };
   traceSend("handler_entered");
   const text = String(body?.text ?? "");

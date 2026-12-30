@@ -284,6 +284,13 @@ function ensureClientItemId(): string {
   return currentClientItemId.value;
 }
 const sending = ref(false);
+const hiddenSubmittedDraft = ref<{ workspaceId: WorkspaceId; threadId: ThreadId; text: string } | null>(null);
+/** 暂时隐藏已显示在会话流中的正文，草稿本身保留到受理结果返回。 */
+const composerDisplayText = computed(() => {
+  const submitted = hiddenSubmittedDraft.value;
+  return submitted && submitted.workspaceId === props.workspaceId && submitted.threadId === props.threadId
+    && submitted.text === text.value ? "" : text.value;
+});
 // 同一会话的原文重试复用启动请求，即使轮询已看到实例也继续核对原请求。
 const pendingSuperAgentStarts = new Map<string, { workflowId: string; goal: string; context: string; requestId: string; replyId?: string }>();
 const startingSuperAgent = ref(false);
@@ -3506,9 +3513,10 @@ async function startSuperAgent(expectedReplyId?: string): Promise<void> {
   }
 }
 
-/** 附件读取结束后冻结输入，再分流本机或已认证远程动作、普通发送及队列。 */
+/** 冻结待提交草稿，并记录直发和入队从预检到草稿清理的耗时。 */
 const send = async () => {
   if (sending.value || (!canSubmitDuringTurn.value && props.runningTurnId)) return;
+  const sendStartedAt = performance.now();
   // 等待同一输入事件的 watcher 收敛，避免 Slash 选中后立即执行时误判草稿代际已切换。
   await nextTick();
   if (pendingReads.value) {
@@ -3647,10 +3655,24 @@ const send = async () => {
   const sendServiceTier = resolveCodexServiceTierForSend();
   const resolvedModel = model.value || null;
 
+  let sendClientItemId: string | null = null;
+  /** 记录发送阶段的累计耗时，使用本次提交的会话和消息标识。 */
+  const traceSend = (phase: string): void => {
+    console.debug("[composer.send]", {
+      workspaceId: sendWorkspaceId, threadId: sendThreadId, clientItemId: sendClientItemId,
+      mode: sendShouldEnqueue ? "queue" : "direct", phase, elapsedMs: Math.round(performance.now() - sendStartedAt),
+    });
+  };
+
   sendingViaQueue.value = sendShouldEnqueue;
   sending.value = true;
   try {
-    if (await relayBalanceReminderRef.value?.ensureCanStartTurn() === false) return;
+    traceSend("preflight_started");
+    if (await relayBalanceReminderRef.value?.ensureCanStartTurn() === false) {
+      traceSend("balance_check_blocked");
+      return;
+    }
+    traceSend("balance_check_completed");
     const submitPathReferences = submission.mode === "provider-slash"
       ? []
       : await resolvePathReferencesForSubmit({
@@ -3658,6 +3680,7 @@ const send = async () => {
         workspaceId: sendWorkspaceId,
         existingReferences: existingPathReferences,
       });
+    traceSend("path_references_resolved");
     const payloadBudget = validateInlineThreadPayload(
       { text: sendText, images, files, pathReferences: submitPathReferences },
       { contextLabel: "当前消息" },
@@ -3677,10 +3700,12 @@ const send = async () => {
       return;
     }
     const clientItemId = ensureClientItemId();
+    sendClientItemId = clientItemId;
     if (!recoveryHandled && sendShouldEnqueue && superAgent) {
       message.warning("请等待当前澄清回复结束，再发送补充内容");
       return;
     }
+    traceSend(recoveryHandled ? "workflow_intent_accepted" : "submit_started");
     if (!recoveryHandled && sendShouldEnqueue) {
       // 节点线程始终经编排队列持久化；dispatcher 会在 idle 时开新 turn、active 时走追加投递。
       await threadQueueStore.append(ctx.value, sendWorkspaceId as any, sendThreadId as any, {
@@ -3724,8 +3749,15 @@ const send = async () => {
         autoCompactPct: sendAutoCompactPct,
         serviceTier: sendServiceTier,
         clientItemId,
+      }, () => {
+        if (props.workspaceId === sendWorkspaceId && props.threadId === sendThreadId
+          && chat.isThreadDraftWorkspaceScopeCurrent(sendDraftWorkspaceScopeToken)) {
+          hiddenSubmittedDraft.value = { workspaceId: sendWorkspaceId, threadId: sendThreadId, text: sendDraftSnapshot.text };
+          traceSend("submitted_text_hidden");
+        }
       });
     }
+    traceSend("submit_completed");
     // 提交成功后清空幂等键：下次输入会重新 generate（不同草稿生命周期不应共享）
     if (currentClientItemId.value === clientItemId) currentClientItemId.value = null;
     clearSubmittedDraftAfterSuccess({
@@ -3736,13 +3768,17 @@ const send = async () => {
       observedRevision: sendDraftRevision,
       successLabel: recoveryHandled ? "已请求继续执行" : "消息已发送",
     });
+    traceSend("local_draft_cleanup_returned");
   } catch (e) {
+    traceSend("submit_failed");
     if (handleWorkspaceClientOffline(e, { scope: "composer.send", workspaceId: sendWorkspaceId, threadId: sendThreadId })) return;
     console.error("[composer.send.failed]", { ...describeWorkflowFailure(e), workspaceId: sendWorkspaceId,
       threadId: sendThreadId, rootCause: e instanceof Error ? e.message : String(e) });
     if (!handleWorkspacePersistenceFailure(e, { workspaceId: sendWorkspaceId, operation: "composer.send" })) message.error(e instanceof Error ? e.message : String(e));
   } finally {
+    hiddenSubmittedDraft.value = null;
     sending.value = false;
+    traceSend("finished");
   }
 };
 
@@ -4619,7 +4655,8 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
       </div>
       <a-textarea
         ref="textareaRef"
-        v-model:value="text"
+        :value="composerDisplayText"
+        @update:value="text = $event"
         class="composer__textarea"
         :disabled="composerWriteBlocked"
         :bordered="false"

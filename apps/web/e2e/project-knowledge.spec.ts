@@ -3764,7 +3764,7 @@ test.describe("项目知识库资产协作", () => {
     await expect.poll(() => scenario.saves.length).toBe(1);
     expect(scenario.applies[0]).toMatchObject({ treeHash: null, planHash: "f".repeat(64), selections: expect.arrayContaining([{ nodeId: "project", revisionId: null }, { nodeId: "guide", revisionId: null }]) });
     expect(scenario.applies[0]!.selections).toHaveLength(2);
-    expect((scenario.saves[0]!.schedule as RequestBody)).toMatchObject({ enabled: true, cronExpr: "0 3 * * *", timezone: "Asia/Singapore" });
+    expect((scenario.saves[0]!.schedule as RequestBody)).toMatchObject({ enabled: false, cronExpr: "0 3 * * *", timezone: "Asia/Singapore" });
     expect(scenario.calls.connects).toHaveLength(0);
     expect(new URL(page.url()).searchParams.get("threadId")).toBeNull();
     await expect(updates).toHaveCount(0);

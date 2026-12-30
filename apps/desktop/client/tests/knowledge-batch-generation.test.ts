@@ -159,7 +159,7 @@ test("资产文档提示根据当前正文状态自动选择修改或生成", as
   await settle(service, run.id);
   assert.ok(prompts.some(prompt => prompt.includes("已有正式正文")));
   assert.ok(prompts.some(prompt => prompt.includes("没有正式正文")));
-  assert.ok(prompts.some(prompt => prompt.includes("子资产") && prompt.includes("不设置字数目标")));
+  assert.ok(prompts.some(prompt => prompt.includes("子资产") && prompt.includes("篇幅从简")));
   assert.ok(prompts.some(prompt => prompt.includes("本专题解决的具体问题")));
 });
 

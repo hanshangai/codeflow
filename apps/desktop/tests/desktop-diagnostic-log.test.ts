@@ -62,6 +62,25 @@ test("rotation failure is recorded in the same diagnostic log without recreating
   assert.equal(fs.existsSync(path.join(path.dirname(f.file), "desktop-runtime-errors.jsonl")), false);
 });
 
+test("历史分页诊断按 INFO 持久化固定字段", t => {
+  const f = fixture(t);
+  const traceId = "12345678-1234-4000-8000-123456789abc";
+  const line = `[chat-history.load] ${traceId} loaded thread_4f6b3f8f-38b9-4269-9d1a-5a72cd9230f0 near-top 6964 6935 1 0 0 10 500 400 97 process:reasoning_1 42`;
+  process.env.CODEFLOWAI_LOG_LEVEL = "warn";
+  assert.equal(diagnostics.appendChatHistoryLoadDiagnostic(f.file, line), false);
+  process.env.CODEFLOWAI_LOG_LEVEL = "info";
+  assert.equal(diagnostics.appendChatHistoryLoadDiagnostic(f.file, `${line} PRIVATE_BODY`), false);
+  assert.equal(diagnostics.appendChatHistoryLoadDiagnostic(f.file, line), true);
+  const record = JSON.parse(fs.readFileSync(f.file, "utf8"));
+  assert.deepEqual({ ...record, at: undefined }, {
+    at: undefined, event: "chat_history_load", traceId, phase: "loaded",
+    threadId: "thread_4f6b3f8f-38b9-4269-9d1a-5a72cd9230f0", reason: "near-top",
+    beforePosition: 6964, oldestPosition: 6935, hasMore: true, loadingMore: false, blocking: false,
+    scrollTop: 10, scrollHeight: 500, clientHeight: 400, displayCount: 97, firstId: "process:reasoning_1",
+    elapsedMs: 42, level: "info",
+  });
+});
+
 test("会话刷新诊断只在 DEBUG 持久化固定字段", t => {
   const f = fixture(t);
   const requestId = "12345678-1234-4000-8000-123456789abc";

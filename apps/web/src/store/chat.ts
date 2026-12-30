@@ -2743,16 +2743,19 @@ export const useChatStore = defineStore("chat", {
       return false;
     },
 
-    /** 直发消息前先识别团队协作指令；写权仍由服务端校验。 */
+    /** 先识别团队协作指令，再直发消息；待发送消息入流后通知调用方更新显示，发送结果以回执为准。 */
     async sendMessage(
       ctx: ApiRequestContext,
       body: SendMessageRequestBody,
+      onPendingMessageShown?: () => void,
     ): Promise<string | null> {
       if (await this.trySubmitChatWorkflowIntent(ctx, body)) return null;
       const threadKey = String(body.threadId);
       const sendStartedAt = performance.now();
+      /** 记录前端发送排队、请求回执和回执后的处理耗时。 */
       const traceSend = (phase: string, turnId?: string): void => {
-        console.debug("[chat.send]", { threadId: threadKey, ...(turnId ? { turnId } : {}), phase,
+        console.debug("[chat.send]", { workspaceId: body.workspaceId, threadId: threadKey,
+          clientItemId: body.clientItemId ?? null, ...(turnId ? { turnId } : {}), phase,
           elapsedMs: Math.round(performance.now() - sendStartedAt) });
       };
       traceSend("request_started");
@@ -2778,13 +2781,19 @@ export const useChatStore = defineStore("chat", {
         });
         pendingSendStartedAtByItemId.set(String(getConversationMessageItemId(pendingSendEvent) ?? ""), sendStartedAt);
         (this.pendingLocalUserMessageByThreadId[threadKey] ??= []).push(pendingSendEvent);
+        const state = this.ensureConversation(body.threadId);
         reapplyPendingLocalUserMessage(
-          this.ensureConversation(body.threadId),
+          state,
           this.pendingLocalUserMessageByThreadId[threadKey] ?? [],
           threadKey,
           this.pendingLocalUserMessageByThreadId,
           authoritativeUserMessageItemIdsBeforeSend,
         );
+        const pendingItemId = getConversationMessageItemId(pendingSendEvent);
+        if (pendingItemId && state._indexById.has(pendingItemId)) {
+          traceSend("pending_user_message_shown");
+          onPendingMessageShown?.();
+        }
       }
       const discardPendingSendEvent = (): void => {
         if (!pendingSendEvent) return;
@@ -2794,7 +2803,11 @@ export const useChatStore = defineStore("chat", {
       let res: Awaited<ReturnType<typeof sendMessage>>;
       try {
         const sendQueueKey = `${String(body.workspaceId)}:${threadKey}`;
-        const sendRequest = () => sendMessage(ctx, body);
+        /** 在实际调用 API 时记录排队已结束。 */
+        const sendRequest = () => {
+          traceSend("api_request_dispatched");
+          return sendMessage(ctx, body);
+        };
         res = skipPendingUserMessage || this.threadDisplayRunningStateForThread(body.threadId)
           ? await sendRequest()
           : await enqueueThreadSendRequest(sendQueueKey, sendRequest);
@@ -2815,6 +2828,7 @@ export const useChatStore = defineStore("chat", {
         body,
         readMutationRollbackMetadata(res),
       );
+      traceSend("rollback_reconciliation_returned", res.ok && res.turnId ? String(res.turnId) : undefined);
       if (!res.ok) {
         discardPendingSendEvent();
         traceSend("request_rejected");
@@ -2973,6 +2987,7 @@ export const useChatStore = defineStore("chat", {
         }
       }
       this.threadHasRealTurnActivityByThreadId[String(body.threadId)] = true;
+      traceSend("store_completed", res.turnId ? String(res.turnId) : undefined);
       return res.turnId ? String(res.turnId) : null;
     },
 

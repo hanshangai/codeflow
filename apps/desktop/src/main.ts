@@ -16,7 +16,7 @@ import { resolveClientCliRuntime } from "./clientRuntime.js";
 import { createLegacyClientMigration, resolveLegacyClientMigrationWorker, cancelLegacyMigrationAccountForUninstall } from "./legacyClientMigration.js";
 import { createDesktopCrashCapture } from "./crashReportCapture.js";
 import { exportDesktopDiagnosticBundle } from "./desktopDiagnosticBundle.js";
-import { appendDesktopDiagnosticRecord, appendThreadListRefreshDiagnostic } from "./desktopDiagnosticLog.js";
+import { appendChatHistoryLoadDiagnostic, appendDesktopDiagnosticRecord, appendThreadListRefreshDiagnostic } from "./desktopDiagnosticLog.js";
 import type { DesktopBridgeApi } from "./contracts.js";
 import { loadWeb, loadStartupWeb, updateStartupWeb } from "./webLoader.js";
 import { readDesktopRepairDownloadUrl, readInstalledUpdateOrigin } from './updateConfiguration.js';
@@ -1189,9 +1189,13 @@ if (process.versions.electron) {
               reason: ["clean-exit", "abnormal-exit", "killed", "crashed", "oom", "launch-failed"].includes(details.reason)
                 ? details.reason : "unknown", exitCode: Number.isInteger(details.exitCode) ? details.exitCode : null }) + "\n"));
             contents.on("console-message", ({ level, message, lineNumber, sourceId, frame }) => {
-              if (level === "debug" && message.startsWith("[thread-list.refresh] ")
-                && frame === contents.mainFrame && isTrustedDesktopUrl(frame.url, webEntry) && isTrustedDesktopUrl(sourceId, webEntry)) {
+              const trustedWebMessage = frame === contents.mainFrame
+                && isTrustedDesktopUrl(frame.url, webEntry) && isTrustedDesktopUrl(sourceId, webEntry);
+              if (level === "debug" && message.startsWith("[thread-list.refresh] ") && trustedWebMessage) {
                 appendThreadListRefreshDiagnostic(path.join(dataDir, "logs", "desktop-errors.jsonl"), message);
+              }
+              if (level === "info" && message.startsWith("[chat-history.load] ") && trustedWebMessage) {
+                appendChatHistoryLoadDiagnostic(path.join(dataDir, "logs", "desktop-errors.jsonl"), message);
               }
               if (level !== "error") return;
               webConsoleErrorCount++;

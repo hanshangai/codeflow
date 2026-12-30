@@ -892,17 +892,17 @@ export class KnowledgeGenerationService {
     const node = store.node(nodeId, tree);
     const category = store.category(nodeId, tree);
     const specification = category === "specifications" && KNOWLEDGE_SPECIFICATION_DOCUMENTS.find(document => document.title === node.title);
-    if (specification) return `本篇为${specification.title}：${specification.summary}从相关代码和现行文档提取本篇独有的项目约束，区分明确要求与已核验的稳定实现基线，标明现状和复用入口，保留适用范围、生效条件和直接依据，写成具体、可执行、可核验的约束；不把职责示例当作项目已有规则，不把局部写法或缺陷提升为全局规则，不重复其他规格或原文，不设置字数目标。`;
+    if (specification) return `本篇为${specification.title}：${specification.summary}从相关代码和现行文档提取本篇独有的项目约束，区分明确要求与已核验的稳定实现基线，标明现状和复用入口，保留适用范围、生效条件和直接依据，写成具体、可执行、可核验的约束；不把职责示例当作项目已有规则，不把局部写法或缺陷提升为全局规则，不重复其他规格或原文，严格控制在本篇精简预算内（目标 4000 字以内，硬上限 8000 字符）。`;
     const architecture = category === "architecture" && KNOWLEDGE_ARCHITECTURE_DOCUMENTS.find(document => document.title === node.title);
-    if (architecture) return `本篇为${architecture.title}：${architecture.summary}只写本篇独有的已核验事实，附必要直接来源；不重复其他默认文档，不推测设计理由，不设置字数目标。`;
+    if (architecture) return `本篇为${architecture.title}：${architecture.summary}只写本篇独有的已核验事实，附必要直接来源；不重复其他默认文档，不推测设计理由，控制在精简预算内（目标 6000 字以内，硬上限 12000 字符）。`;
     const children = tree.nodes.filter(candidate => candidate.parentId === node.id && !candidate.archived);
     if (!children.length) {
-      return "围绕本专题解决的具体问题解释有来源的长期事实，按内容选择必要结构，不设置字数目标。";
+      return "围绕本专题解决的具体问题解释有来源的长期事实，按内容选择必要结构，篇幅从简。";
     }
     const preview = children.slice(0, 80);
     const childList = preview.map(child => child.title + (child.summary && preview.length <= 20 ? "：" + child.summary : "")).join("；");
     const remainder = children.length > preview.length ? `；另有 ${children.length - preview.length} 个子资产，按目录读取，不要把它们的正文复制到父节点` : "";
-    return `本专题含 ${children.length} 个子资产：${childList}${remainder}。目录树负责导航；正文只解释本专题的必要机制，避免重复子资产，不设置字数目标。`;
+    return `本专题含 ${children.length} 个子资产：${childList}${remainder}。目录树负责导航；正文只解释本专题的必要机制，避免重复子资产，篇幅从简。`;
   }
   /** 提示候选来源及失效路径，允许在项目内补充相关代码和文档。 */
   private nodeSourceScopeInstructions(nodeId: string, store = this.store): string {

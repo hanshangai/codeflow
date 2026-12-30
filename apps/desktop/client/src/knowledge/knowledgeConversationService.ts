@@ -229,8 +229,8 @@ export function createKnowledgeConversationTurn(input: TurnInput) {
     const childList = preview.map(child => child.title + (child.summary && preview.length <= 20 ? "：" + child.summary : "")).join("；");
     const remainder = children.length > preview.length ? "；其余子资产按目录读取，不要把它们的正文复制到父节点" : "";
     return children.length
-      ? "本专题包含子资产：" + childList + remainder + "。目录负责导航，正文只解释本专题值得长期维护的关键机制，避免重复子资产，不设置字数目标。"
-      : "围绕本专题解决的具体问题归纳有直接证据的关键事实，不套固定章节或字数要求。";
+      ? "本专题包含子资产：" + childList + remainder + "。目录负责导航，正文只解释本专题值得长期维护的关键机制，避免重复子资产，篇幅从简。"
+      : "围绕本专题解决的具体问题归纳有直接证据的关键事实，不套固定章节，篇幅从简。";
   })() : "";
   const registry = execution?.kind === "review" ? buildKnowledgeAssetReadTools(true, true) : buildKnowledgeAssetGenerationTools("plan");
   if (execution?.kind !== "review") {

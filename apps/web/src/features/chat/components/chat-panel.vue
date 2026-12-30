@@ -26,6 +26,7 @@ import { useThreadQueueStore } from "../../../store/threadQueue";
 import { usePresenceStore } from "../../../store/presence";
 import { handleWorkspaceClientOffline, isNetworkFetchFailure, isWorkspaceClientOfflineError, NETWORK_FETCH_FAILURE_MESSAGE, reportSharedHostReadRetirement } from "../../../utils/clientOfflineNotice";
 import { handleWorkspacePersistenceFailure, isWorkspacePersistenceFailure } from "../../../utils/workspacePersistenceFailure";
+import { createBrowserUuid } from "../../../utils/browserUuid";
 import ManagedServicesModal from "./managed-services-drawer.vue";
 import ChatWorkflowPanel from "./chat-workflow-panel.vue";
 import ChatArtifactPreview from "./chat-artifact-preview.vue";
@@ -390,6 +391,41 @@ function isNearTop(el: HTMLElement): boolean {
   return el.scrollTop < thresholdPx;
 }
 
+type HistoryLoadPhase = "request" | "skip" | "loaded" | "anchor" | "scroll";
+
+/** 输出固定字段的历史分页诊断行，由桌面主进程按 INFO 级别落盘。 */
+function logHistoryLoadDiagnostic(input: {
+  traceId: string;
+  phase: HistoryLoadPhase;
+  reason: string;
+  threadId?: ThreadId | null;
+  beforePosition?: number | null;
+  oldestPosition?: number | null;
+  hasMore?: boolean;
+  loadingMore?: boolean;
+  blocking?: boolean;
+  scrollTop?: number;
+  scrollHeight?: number;
+  clientHeight?: number;
+  displayCount?: number;
+  firstId?: string | null;
+  elapsedMs?: number | null;
+}): void {
+  const el = messagesEl.value;
+  const meta = loadMeta.value;
+  const beforePosition = input.beforePosition !== undefined ? input.beforePosition : meta?.oldestPresentationPosition ?? null;
+  const oldestPosition = input.oldestPosition !== undefined ? input.oldestPosition : meta?.oldestPresentationPosition ?? null;
+  const firstId = input.firstId !== undefined ? input.firstId : displayItems.value[0]?.id ?? null;
+  const cleanId = (value: unknown): string => {
+    const text = String(value ?? "");
+    return /^[A-Za-z0-9_:.-]{1,128}$/u.test(text) ? text : "-";
+  };
+  const number = (value: number | null | undefined): string =>
+    value == null || !Number.isFinite(value) ? "-" : String(Math.max(0, Math.round(value)));
+  const flag = (value: boolean): string => value ? "1" : "0";
+  console.info(`[chat-history.load] ${input.traceId} ${input.phase} ${cleanId(input.threadId ?? activeThreadId.value)} ${input.reason} ${number(beforePosition)} ${number(oldestPosition)} ${flag(input.hasMore ?? Boolean(meta?.hasMore))} ${flag(input.loadingMore ?? Boolean(meta?.loadingMore))} ${flag(input.blocking ?? showBlockingThreadLoading.value)} ${number(input.scrollTop ?? el?.scrollTop ?? 0)} ${number(input.scrollHeight ?? el?.scrollHeight ?? 0)} ${number(input.clientHeight ?? el?.clientHeight ?? 0)} ${number(input.displayCount ?? displayItems.value.length)} ${cleanId(firstId)} ${number(input.elapsedMs ?? null)}`);
+}
+
 function isNearBottom(el: HTMLElement): boolean {
   const thresholdPx = 80;
   return el.scrollHeight - el.scrollTop - el.clientHeight < thresholdPx;
@@ -471,7 +507,16 @@ function onMessagesScroll(): void {
   if (suppressScrollEvents) return;
   userScrolledSinceSelect.value = true;
   stickToBottom.value = isNearBottom(el);
+  const wasNearTop = nearTop.value;
   nearTop.value = isNearTop(el);
+  if (nearTop.value !== wasNearTop) {
+    logHistoryLoadDiagnostic({
+      traceId: createBrowserUuid(),
+      phase: "scroll",
+      reason: nearTop.value ? "near-top-enter" : "near-top-leave",
+      elapsedMs: null,
+    });
+  }
 }
 
 /** 无滚动条时承接向上滚轮意图，避免历史分页失去触发入口。 */
@@ -490,7 +535,7 @@ function onMessagesWheel(event: WheelEvent): void {
 
   userScrolledSinceSelect.value = true;
   stickToBottom.value = false;
-  void autoLoadMoreHistory();
+  void autoLoadMoreHistory("wheel");
 }
 
 function scrollToBottom(): void {
@@ -1332,32 +1377,74 @@ const loadingMoreHistory = computed(() => {
 });
 
 /** 加载更早的消息：插入前记录当前可见消息组，避免覆盖请求期间的滚动。 */
-async function autoLoadMoreHistory(): Promise<void> {
+async function autoLoadMoreHistory(reason: "near-top" | "wheel" | "backfill" = "near-top"): Promise<void> {
   const id = activeThreadId.value;
   const workspaceId = props.workspaceId;
   const el = messagesEl.value;
-  if (!id || !el || !canLoadMoreHistory.value) return;
+  const traceId = createBrowserUuid();
+  if (!id || !el) {
+    logHistoryLoadDiagnostic({ traceId, phase: "skip", reason: !id ? "no-thread" : "no-element", threadId: id, elapsedMs: null });
+    return;
+  }
+  if (!canLoadMoreHistory.value) {
+    logHistoryLoadDiagnostic({ traceId, phase: "skip", reason: "not-loadable", threadId: id, elapsedMs: null });
+    return;
+  }
+
+  const requestedPosition = loadMeta.value?.oldestPresentationPosition ?? null;
+  const startedAt = performance.now();
+  logHistoryLoadDiagnostic({
+    traceId, phase: "request", reason, threadId: id, beforePosition: requestedPosition, elapsedMs: null,
+  });
 
   /** 迟到的分页结果不能调整其他会话的滚动位置。 */
   const isCurrent = () => activeThreadId.value === id && props.workspaceId === workspaceId && messagesEl.value === el;
   const stopPreserving = watch(() => displayItems.value[0]?.id, async () => {
-    if (!isCurrent() || stickToBottom.value) return;
+    const elapsedMs = performance.now() - startedAt;
+    if (!isCurrent() || stickToBottom.value) {
+      logHistoryLoadDiagnostic({
+        traceId, phase: "anchor", reason: "skip-unfocused", threadId: id, beforePosition: requestedPosition, elapsedMs,
+      });
+      return;
+    }
     const viewportTop = el.getBoundingClientRect().top;
     const anchor = Array.from(el.querySelectorAll(".messages > .virtual-group"))
       .find(group => group.getBoundingClientRect().bottom > viewportTop);
-    if (!anchor) return;
+    if (!anchor) {
+      logHistoryLoadDiagnostic({
+        traceId, phase: "anchor", reason: "anchor-missing", threadId: id, beforePosition: requestedPosition, elapsedMs,
+      });
+      return;
+    }
     const top = anchor.getBoundingClientRect().top;
     await nextTick();
-    if (!isCurrent() || stickToBottom.value || !el.contains(anchor)) return;
+    if (!isCurrent() || stickToBottom.value || !el.contains(anchor)) {
+      logHistoryLoadDiagnostic({
+        traceId, phase: "anchor", reason: "skip-after-tick", threadId: id, beforePosition: requestedPosition, elapsedMs,
+      });
+      return;
+    }
     // 只补偿浏览器保位后仍存在的偏移，不把末尾内容增高算进来。
     el.scrollTop += anchor.getBoundingClientRect().top - top;
     nearTop.value = isNearTop(el);
+    logHistoryLoadDiagnostic({
+      traceId, phase: "anchor", reason: nearTop.value ? "compensated-near-top" : "compensated-left-top",
+      threadId: id, beforePosition: requestedPosition, elapsedMs,
+    });
   });
 
   try {
     await chat.loadThreadPage(ctx.value, { workspaceId, threadId: id });
+    logHistoryLoadDiagnostic({
+      traceId, phase: "loaded", reason, threadId: id, beforePosition: requestedPosition,
+      firstId: displayItems.value[0]?.id ?? null, elapsedMs: performance.now() - startedAt,
+    });
     if (isCurrent()) scheduleAutoScrollToBottom();
   } catch (e) {
+    logHistoryLoadDiagnostic({
+      traceId, phase: "loaded", reason: `${reason}-failed`, threadId: id, beforePosition: requestedPosition,
+      elapsedMs: performance.now() - startedAt,
+    });
     showAsyncError(e);
   } finally {
     stopPreserving();
@@ -1382,7 +1469,7 @@ watch([userMessages, canLoadMoreHistory, loadingMoreHistory, thread], async () =
   await nextTick();
   if (!messagesEl.value) return;
   userMessageBackfillPages.value += 1;
-  void autoLoadMoreHistory();
+  void autoLoadMoreHistory("backfill");
 }, { flush: "post" });
 
 /** 正在为浮窗补载历史：先给占位，避免进会话时顶部一片空白。 */
@@ -1706,10 +1793,16 @@ watch(
       clearTimeout(nearTopDebounceTimer);
       nearTopDebounceTimer = null;
     }
-    if (!isNear || !canLoadMoreHistory.value) return;
+    if (!isNear) return;
+    if (!canLoadMoreHistory.value) {
+      logHistoryLoadDiagnostic({
+        traceId: createBrowserUuid(), phase: "skip", reason: "near-top-blocked", elapsedMs: null,
+      });
+      return;
+    }
     nearTopDebounceTimer = setTimeout(() => {
       nearTopDebounceTimer = null;
-      void autoLoadMoreHistory();
+      void autoLoadMoreHistory("near-top");
     }, 150);
   },
 );
