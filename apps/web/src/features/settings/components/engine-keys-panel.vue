@@ -583,24 +583,29 @@ const codexSubscriptionStatusText = computed(() => {
   }
   if (codexSubscriptionLoggedIn.value) {
     return status.selected
-      ? "正在使用本机 ChatGPT 订阅作为 Codex 凭据；不经过 CodeFlow 中转计费。"
-      : "本机 Codex CLI 已登录 ChatGPT，可设为当前凭据后使用订阅额度。";
+      ? "正在使用本机 ChatGPT 账号作为 Codex 凭据；不经过 CodeFlow 中转计费。"
+      : "本机 Codex CLI 已登录 ChatGPT 账号，可设为当前凭据后使用。";
   }
   if (flow?.status === "failed" || flow?.status === "expired") return flow.message || "登录失败，请重试";
   if (flow?.status === "cancelled") return flow.message || "已取消登录";
   if (status.selected) {
-    return status.authIssue
-      ? `已选择本机 ChatGPT 订阅，但登录态不可用：${status.authIssue}`
-      : "已选择本机 ChatGPT 订阅，但登录态不可用，请重新登录";
+    if (status.authIssue && !/尚未登录|not signed in/iu.test(status.authIssue)) {
+      return `已选择本机 ChatGPT 账号，但登录态不可用：${status.authIssue}`;
+    }
+    return "尚未登录 ChatGPT 账号";
   }
   if (!status.installed) return "未检测到本机 Codex CLI，请先安装 Codex CLI 后再登录。";
   if (status.authSource === "local_api_key") {
     return keys.value.some((key) => key.engine === "codex" && key.isActive)
-      ? "当前 Codex 正在使用 Key 登录；如需改用 ChatGPT 官方订阅，请登录 ChatGPT 后设为当前凭据。"
-      : "检测到本机 Codex CLI 使用 API Key 登录（非 ChatGPT 订阅），如需使用订阅请重新登录 ChatGPT。";
+      ? "当前 Codex 正在使用 Key 登录；如需改用 ChatGPT 账号，请登录 ChatGPT 后设为当前凭据。"
+      : "检测到本机 Codex CLI 使用 API Key 登录（非 ChatGPT 账号），如需使用账号请重新登录 ChatGPT。";
   }
-  if (status.authIssue) return `本机 Codex CLI 登录态不可用：${status.authIssue}`;
-  return "登录 ChatGPT 官方订阅后，可直接使用本机 Codex CLI 的订阅额度。";
+  if (status.authIssue) {
+    return /尚未登录|not signed in/iu.test(status.authIssue)
+      ? "尚未登录 ChatGPT 账号"
+      : `本机 Codex CLI 登录态不可用：${status.authIssue}`;
+  }
+  return "尚未登录 ChatGPT 账号";
 });
 const codexSubscriptionSelectedKeysCount = computed(() => keys.value.filter((key) => key.engine === "codex" && key.isActive).length);
 
@@ -874,8 +879,12 @@ const antigravityStatusText = computed(() => {
   if (flow?.status === "cancelled") return flow.message || "已取消登录";
   if (!status.installed) return "未检测到本机 Antigravity CLI（agy），请先安装后再登录。";
   if (status.authSource === "local_api_key") return "检测到 GEMINI_API_KEY 环境变量；登录 Google 账号后可改用 OAuth。";
-  if (status.authIssue) return `本机 Antigravity CLI 登录态不可用：${status.authIssue}`;
-  return "登录本机 Google 账号后，可直接使用 Antigravity CLI 的 Google 账号额度。";
+  if (status.authIssue) {
+    return /尚未登录|not signed in/iu.test(status.authIssue)
+      ? "尚未登录 Google 账号"
+      : `本机 Antigravity CLI 登录态不可用：${status.authIssue}`;
+  }
+  return "尚未登录 Google 账号";
 });
 
 function clearAntigravityAuthPoll(): void {
@@ -1095,13 +1104,17 @@ const claudeAuthStatusText = computed(() => {
   if (flow?.status === "starting") return flow.message || "正在启动 Claude 登录...";
   if (flow?.status === "pending") return flow.message || "请在浏览器中登录 Claude 账号，然后粘贴授权码。";
   if (flow?.status === "verifying") return flow.message || "正在验证授权码...";
-  if (claudeSignedIn.value) return "已登录本机 Claude 账号，可作为 Anthropic 凭据使用；不经过 CodeFlow 中转计费。";
+  if (claudeSignedIn.value) return "已登录本机 Claude 账号，可作为 Anthropic 凭据使用。";
   if (flow?.status === "failed") return flow.message || "登录失败，请重试";
   if (flow?.status === "cancelled") return flow.message || "已取消登录";
   if (!status.installed) return "未检测到本机 Claude CLI，请先安装 Claude CLI 后再登录。";
   if (status.authSource === "local_api_key") return "检测到本机 Claude API Key；登录 Claude 账号后可改用 OAuth。";
-  if (status.authIssue) return `本机 Claude CLI 登录态不可用：${status.authIssue}`;
-  return "登录本机 Claude 账号后，可直接使用 Claude CLI 的账号额度。";
+  if (status.authIssue) {
+    return /尚未登录|not signed in|缺少\s*refreshToken/iu.test(status.authIssue)
+      ? "尚未登录 Claude 账号"
+      : `本机 Claude CLI 登录态不可用：${status.authIssue}`;
+  }
+  return "尚未登录 Claude 账号";
 });
 
 function clearClaudeAuthPoll(): void {
@@ -1943,14 +1956,14 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
           >
             <div class="ek-panel__item-main">
               <div class="ek-panel__item-row ek-panel__item-title-row">
-                <span class="ek-panel__item-label">Claude 账号（Claude Code）</span>
+                <span class="ek-panel__item-label">Claude 账号</span>
                 <span class="ek-panel__item-tag">本机 Claude CLI</span>
                 <span v-if="claudeSignedIn" class="ek-panel__item-badge">
                   <CheckCircleFilled />已登录
                 </span>
               </div>
               <div class="ek-panel__item-row">
-                <span class="ek-panel__item-hint">使用本机 Claude CLI 登录的 Claude 账号；仅个人本机工作区可用，不经过 CodeFlow 中转计费。未启用 Anthropic Key 时自动使用该账号。</span>
+                <span class="ek-panel__item-hint">使用本机 Claude CLI 登录 Claude 账号。</span>
               </div>
               <div v-if="claudeAuthStatusText" class="ek-panel__item-row">
                 <span class="ek-panel__item-hint">{{ claudeAuthStatusText }}</span>
@@ -2022,14 +2035,14 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
           >
             <div class="ek-panel__item-main">
               <div class="ek-panel__item-row ek-panel__item-title-row">
-                <span class="ek-panel__item-label">Google 账号（Antigravity）</span>
+                <span class="ek-panel__item-label">Google 账号</span>
                 <span class="ek-panel__item-tag">本机 Antigravity CLI</span>
                 <span v-if="antigravitySignedIn" class="ek-panel__item-badge">
                   <CheckCircleFilled />已登录
                 </span>
               </div>
               <div class="ek-panel__item-row">
-                <span class="ek-panel__item-hint">使用本机 Antigravity CLI 登录的 Google 账号；仅个人本机工作区可用，不经过 CodeFlow 中转计费。</span>
+                <span class="ek-panel__item-hint">使用本机 Antigravity CLI 登录 Google 账号。</span>
               </div>
               <div v-if="antigravityStatusText" class="ek-panel__item-row">
                 <span class="ek-panel__item-hint">{{ antigravityStatusText }}</span>
@@ -2080,14 +2093,14 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
           >
             <div class="ek-panel__item-main">
               <div class="ek-panel__item-row ek-panel__item-title-row">
-                <span class="ek-panel__item-label">ChatGPT 官方订阅</span>
+                <span class="ek-panel__item-label">ChatGPT 账号</span>
                 <span class="ek-panel__item-tag">本机 Codex CLI</span>
                 <span v-if="codexSubscriptionSelected" class="ek-panel__item-badge">
                   <CheckCircleFilled />当前默认
                 </span>
               </div>
               <div class="ek-panel__item-row">
-                <span class="ek-panel__item-hint">使用本机 Codex CLI 登录的 ChatGPT 官方订阅；仅个人本机工作区可用，不经过 CodeFlow 中转计费。</span>
+                <span class="ek-panel__item-hint">使用本机 Codex CLI 登录 ChatGPT 账号。</span>
               </div>
               <div v-if="codexSubscriptionStatusText" class="ek-panel__item-row">
                 <span class="ek-panel__item-hint">{{ codexSubscriptionStatusText }}</span>
