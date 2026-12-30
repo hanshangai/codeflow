@@ -13,6 +13,7 @@ import { redactClientStartupText } from "../startup/clientStartupStatus.js";
 import { assertSkillRuntimeWorkingDirectory, type SkillRuntimeExecutionContext } from "./skillRuntimePackage.js";
 import { assertWorkspaceCodeflowaiDirectory, ensureWorkspaceCodeflowaiDirectory, isWorkspaceCodeflowaiFileDeviceMatch, type WorkspaceCodeflowaiDirectoryIdentity } from "../codeflowai/workspaceCodeflowaiDirectory.js";
 import { ensureWorkspacePrivateRuntimeGitExclude } from "../git/workspacePrivateRuntimeGitExclude.js";
+import { allowedExecutionWorkspaceRoots } from "./executionWorkspaceRoots.js";
 
 export type ToolExecutionResult =
   | {
@@ -313,12 +314,15 @@ export class ToolRuntimeService {
   private assertScriptWorkspace(): fs.Stats {
     const { db, workspaceId, threadId, instanceId } = this.builtinRuntimes;
     const workspace = workspaceId ? db.workspaces.get(workspaceId) : null;
+    const instance = instanceId ? db.orchInstances.get(instanceId as any) : null;
     const identity = fs.lstatSync(this.workspacePath);
-    /** Windows 注册根比较忽略大小写，真实路径仍必须与执行根一致。 */
+    /** Windows 注册根比较忽略大小写，真实路径仍必须与执行根一致；编排 worktree 属于同实例允许根。 */
     const key = (value: string) => process.platform === "win32" ? path.resolve(value).toLowerCase() : path.resolve(value);
-    if (!workspace || key(workspace.path) !== key(this.workspacePath) || key(fs.realpathSync.native(workspace.path)) !== key(this.workspacePath)
+    const allowedRoots = workspace ? allowedExecutionWorkspaceRoots(workspace.path, instance?.runtimeConfig?.worktree) : [];
+    if (!workspace || !allowedRoots.some(root => key(root) === key(this.workspacePath))
+      || !allowedRoots.some(root => key(fs.realpathSync.native(root)) === key(this.workspacePath))
       || threadId && db.threads.get(threadId as any)?.workspaceId !== workspace.id
-      || instanceId && db.orchInstances.get(instanceId as any)?.workspaceId !== workspace.id) {
+      || instanceId && instance?.workspaceId !== workspace.id) {
       throw new Error("工具工作区与持久归属或注册物理路径不一致");
     }
     return identity;

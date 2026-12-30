@@ -276,7 +276,7 @@ test("统一研发流程拒绝在启动计划中预跳过必经节点", async ()
   const harness = createHarness();
   try {
     harness.workflow.kind = "builtin";
-    harness.workflow.version = 85;
+    harness.workflow.version = 90;
     harness.workflow.id = buildLegacyBuiltinAssetId({ bundleId: "codeflow-default-assets", workspaceId: harness.workspaceId,
       assetType: "workflow", sourceId: "workflow.development.unified" }) as typeof harness.workflow.id;
     const { proposal } = createProposal(harness);
@@ -331,7 +331,7 @@ test("升级后的统一研发只允许当前成果契约的新提案确认和�
     assert.deepEqual(harness.launchCalls, []);
     assert.equal(countRows(harness, "orch_instances"), 0);
 
-    harness.workflow.version = 85;
+    harness.workflow.version = 90;
     const { proposal: current } = createProposal(harness);
     const started = await startProposal(harness, current);
     assert.equal(started.status, 200);

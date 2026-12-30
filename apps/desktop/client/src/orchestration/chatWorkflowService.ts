@@ -246,7 +246,7 @@ export class ChatWorkflowService {
           question: interrupted
             ? (state.errorCode === "client_restarted" ? "应用重启时此节点尚未完成，可以从这里继续。" : "此节点已停止，可以从这里继续。")
             : (state.status === "waiting-start" ? node.manualStartPrompt?.trim() : "") || humanizeTurnErrorMessage(state.error) || "请审阅当前结果并选择下一步操作。", actions,
-          branches: instance.workflowSnapshot.edges.filter(e => e.sourceNodeId === node.id).map(e => ({ nodeId: e.targetNodeId, label: e.conditionBranch?.trim() || displayWorkflow.nodes.find(n => n.id === e.targetNodeId)?.label || e.targetNodeId })),
+          branches: instance.workflowSnapshot.edges.filter(e => e.sourceNodeId === node.id).map(e => ({ edgeId: String(e.id ?? "").trim() || undefined, nodeId: e.targetNodeId, label: e.conditionBranch?.trim() || displayWorkflow.nodes.find(n => n.id === e.targetNodeId)?.label || e.targetNodeId })),
         }];
       }) : [],
       artifacts: artifacts.map(a => ({ id: a.id, title: a.title, nodeId: a.nodeId, version: a.version, summary: a.manifest?.summary ?? "",
@@ -551,7 +551,14 @@ export class ChatWorkflowService {
       if (input.action === "feedback") {
         const todo = view.todos.find(t => t.nodeId === input.nodeId);
         if (!todo || input.nodeVersion !== todo.version || !todo.actions.some(a => a.action === input.feedbackAction)) throw chatWorkflowError("CHAT_WORKFLOW_TODO_EXPIRED", "待办已处理或结果发生变化，请查看最新状态");
-        if (input.feedbackAction === "choose_branch" && !todo.branches.some(b => b.nodeId === input.targetNodeId)) throw chatWorkflowError("CHAT_WORKFLOW_BRANCH_INVALID", "请选择当前待办的有效分支", 400);
+        if (input.feedbackAction === "choose_branch") {
+          const matches = input.branchEdgeId
+            ? todo.branches.filter(b => b.edgeId === input.branchEdgeId)
+            : todo.branches.filter(b => b.nodeId === input.targetNodeId);
+          if (matches.length !== 1 || (input.targetNodeId && matches[0]?.nodeId !== input.targetNodeId)) {
+            throw chatWorkflowError("CHAT_WORKFLOW_BRANCH_INVALID", "请选择当前待办的有效分支", 400);
+          }
+        }
         if (input.feedbackAction === "resume_with_input" && !input.feedback?.trim()) throw chatWorkflowError("CHAT_WORKFLOW_FEEDBACK_REQUIRED", "请填写需要补充的内容", 400);
       }
       if (input.action === "confirm_rework" && (!task.rework || task.rework.resultVersion !== view.resultVersion)) throw chatWorkflowError("CHAT_WORKFLOW_REWORK_EXPIRED", "执行结果已变化，请重新查看返工范围");
@@ -603,6 +610,7 @@ export class ChatWorkflowService {
           const nodeAction = input.feedbackAction === "retry" ? "resume_with_input" : input.feedbackAction;
           await invokeHandler(this.ctx, nodeAction === "start_node" ? handleOrchNodesStart : handleOrchInstancesFeedback, {
             ...body, nodeId: input.nodeId, action: nodeAction, feedback: input.feedback, targetNodeId: input.targetNodeId,
+            branchEdgeId: input.branchEdgeId,
           });
           break;
         }

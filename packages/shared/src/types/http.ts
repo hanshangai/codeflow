@@ -2253,6 +2253,8 @@ export type OrchInstancesFeedbackRequestBody = {
   nodeId: string;
   action: FeedbackAction;
   targetNodeId?: string | null;
+  /** 条件节点选择出边；多个分支指向同一目标节点时必须提供。 */
+  branchEdgeId?: string | null;
   feedback?: string | null;
   /** 可选：人工审核意见中粘贴的图片 dataURL。 */
   images?: string[] | null;

@@ -568,6 +568,174 @@ export async function commit(workspacePath: string, message: string, amend: bool
   };
 }
 
+export type DeliveryWorktreeInfo = {
+  repoRoot: string;
+  path: string;
+  branch: string;
+  baseBranch: string;
+  baseCommit: string;
+};
+
+/** 基于当前干净工作区创建同级独立 worktree，分支固定为 codeflow/worktree/<实例短ID>。 */
+export async function createCleanDeliveryWorktree(workspacePath: string, shortId: string): Promise<DeliveryWorktreeInfo> {
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/u.test(shortId)) throw new Error(`worktree 实例短标识无效：${shortId}`);
+  const workspaceRoot = path.resolve(workspacePath);
+  const repo = await resolveRepositoryForOperation(workspaceRoot, "");
+  if (!repo.isDetectedRepo || repo.path) {
+    throw new Error("创建 worktree 要求工作区根目录本身是 Git 仓库");
+  }
+  const repoRoot = path.resolve(repo.absPath);
+  const gitText = async (args: string[]) => decodeTextBuffer(await runGitBuffer(repoRoot, args)).content.trim();
+  const baseBranch = await gitText(["branch", "--show-current"]);
+  if (!baseBranch) throw new Error("创建 worktree 要求工作区位于 Git 分支上（不能是 detached HEAD）");
+  const statusEntries = decodeTextBuffer(await runGitBuffer(repoRoot, [
+    "status", "--porcelain=v1", "-z", "--untracked-files=all",
+  ])).content.split("\0").filter(Boolean);
+  if (statusEntries.length > 0) {
+    const sample = statusEntries[0]?.slice(3).replace(/\\/gu, "/") || "未知文件";
+    throw new Error(`创建 worktree 需要工作区干净：存在未提交或未跟踪的变更（${statusEntries.length} 项，例如 ${sample}）`);
+  }
+  let baseCommit = "";
+  try {
+    baseCommit = await gitText(["rev-parse", "--verify", "HEAD"]);
+  } catch (error) {
+    if (error instanceof GitCommandExitError) throw new Error("创建 worktree 要求当前分支至少存在一个提交", { cause: error });
+    throw error;
+  }
+  if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/iu.test(baseCommit)) throw new Error("创建 worktree 缺少有效的 HEAD 提交");
+  const branch = `codeflow/worktree/${shortId}`;
+  if (await gitText(["for-each-ref", "--format=%(objectname)", `refs/heads/${branch}`])) {
+    throw new Error(`worktree 分支已存在：${branch}`);
+  }
+  const worktreePath = path.join(`${workspaceRoot}.codeflow-worktrees`, shortId);
+  const existing = await fs.lstat(worktreePath).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (existing) throw new Error(`worktree 目标目录已存在：${worktreePath}`);
+  await fs.mkdir(path.dirname(worktreePath), { recursive: true });
+  try {
+    await runGitBuffer(repoRoot, ["worktree", "add", "-b", branch, worktreePath, baseCommit]);
+  } catch (error) {
+    throw new Error(`创建 worktree 失败：${error instanceof Error ? error.message : String(error)}`, { cause: error });
+  }
+  const created = await fs.lstat(worktreePath);
+  if (!created.isDirectory()) throw new Error(`worktree 目录创建失败：${worktreePath}`);
+  try {
+    await copyWorkspaceConfigToWorktree(workspaceRoot, worktreePath);
+  } catch (error) {
+    try {
+      await removeDeliveryWorktreeAt(repoRoot, worktreePath, branch);
+    } catch (cleanupError) {
+      throw new Error(`复制工作区配置失败且清理 worktree 失败：${error instanceof Error ? error.message : String(error)}；清理失败：${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}`, { cause: error });
+    }
+    throw error;
+  }
+  return { repoRoot, path: worktreePath, branch, baseBranch, baseCommit };
+}
+
+/** 清理尚未写入实例状态的空白 worktree，仅用于创建后状态持久化失败的补偿。 */
+export async function removeUnpersistedDeliveryWorktree(worktree: DeliveryWorktreeInfo): Promise<void> {
+  await removeDeliveryWorktreeAt(path.resolve(worktree.repoRoot), worktree.path, worktree.branch);
+}
+
+async function removeDeliveryWorktreeAt(repoRoot: string, worktreePath: string, branch: string): Promise<void> {
+  // 仅用于尚未交给执行的空白 worktree，允许清理刚复制的忽略配置文件。
+  await runGitBuffer(repoRoot, ["worktree", "remove", "--force", worktreePath]);
+  await runGitBuffer(repoRoot, ["branch", "-D", branch]);
+}
+
+/** 复制工作区私有配置，保证 worktree 内产物根目录等设置与原工作区一致。 */
+async function copyWorkspaceConfigToWorktree(workspaceRoot: string, worktreePath: string): Promise<void> {
+  const lstatOptional = async (target: string) => fs.lstat(target).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  const sourceDirectory = path.join(workspaceRoot, ".codeflowai");
+  const source = path.join(sourceDirectory, "codeflowai.json");
+  const sourceStat = await lstatOptional(source);
+  if (!sourceStat) return;
+  const sourceDirectoryStat = await fs.lstat(sourceDirectory);
+  if (sourceDirectoryStat.isSymbolicLink() || !sourceDirectoryStat.isDirectory() || sourceStat.isSymbolicLink() || !sourceStat.isFile()) {
+    throw new Error("工作区配置文件不是普通文件，无法复制到 worktree");
+  }
+  const targetDirectory = path.join(worktreePath, ".codeflowai");
+  const targetDirectoryStat = await lstatOptional(targetDirectory);
+  if (targetDirectoryStat) {
+    if (targetDirectoryStat.isSymbolicLink() || !targetDirectoryStat.isDirectory()) throw new Error("worktree 配置目录不是普通目录，拒绝写入");
+  } else {
+    await fs.mkdir(targetDirectory);
+  }
+  const target = path.join(targetDirectory, "codeflowai.json");
+  const sourceContent = await fs.readFile(source);
+  const existingTarget = await lstatOptional(target);
+  if (existingTarget) {
+    if (existingTarget.isSymbolicLink() || !existingTarget.isFile()) throw new Error("worktree 配置路径不是普通文件，拒绝覆盖");
+    if (!(await fs.readFile(target)).equals(sourceContent)) throw new Error("worktree 已存在不同的工作区配置，拒绝覆盖");
+    return;
+  }
+  await fs.writeFile(target, sourceContent, { flag: "wx", mode: sourceStat.mode & 0o777 });
+}
+
+/** 合并前核对主工作区仍在原分支且干净、worktree 仍在约定分支。 */
+export async function assertDeliveryWorktreeMergeReady(worktree: DeliveryWorktreeInfo): Promise<void> {
+  const repoRoot = path.resolve(worktree.repoRoot);
+  const mainBranch = decodeTextBuffer(await runGitBuffer(repoRoot, ["branch", "--show-current"])).content.trim();
+  if (mainBranch !== worktree.baseBranch) {
+    throw new Error(`合并 worktree 要求原工作区位于分支 ${worktree.baseBranch}，当前为 ${mainBranch || "detached HEAD"}`);
+  }
+  const mainStatus = decodeTextBuffer(await runGitBuffer(repoRoot, [
+    "status", "--porcelain=v1", "-z", "--untracked-files=all",
+  ])).content.split("\0").filter(Boolean);
+  if (mainStatus.length > 0) {
+    const sample = mainStatus[0]?.slice(3).replace(/\\/gu, "/") || "未知文件";
+    throw new Error(`合并 worktree 前要求原工作区干净：存在未提交或未跟踪的变更（${mainStatus.length} 项，例如 ${sample}）`);
+  }
+  const stat = await fs.lstat(worktree.path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (!stat?.isDirectory()) throw new Error(`worktree 目录不存在：${worktree.path}`);
+  const worktreeBranch = decodeTextBuffer(await runGitBuffer(worktree.path, ["branch", "--show-current"])).content.trim();
+  if (worktreeBranch !== worktree.branch) {
+    throw new Error(`worktree 当前分支已变化：期望 ${worktree.branch}，实际 ${worktreeBranch || "detached HEAD"}`);
+  }
+  const branchCommit = decodeTextBuffer(await runGitBuffer(repoRoot, [
+    "for-each-ref", "--format=%(objectname)", `refs/heads/${worktree.branch}`,
+  ])).content.trim();
+  if (!branchCommit) throw new Error(`worktree 分支不存在：${worktree.branch}`);
+}
+
+/** 将 worktree 分支合并回启动时分支；冲突中止合并并保留 worktree 与分支。 */
+export async function mergeDeliveryWorktree(worktree: DeliveryWorktreeInfo): Promise<{ mergeCommit: string }> {
+  await assertDeliveryWorktreeMergeReady(worktree);
+  const repoRoot = path.resolve(worktree.repoRoot);
+  try {
+    await runGitBuffer(repoRoot, ["merge", "--no-ff", "--no-edit", worktree.branch]);
+  } catch (error) {
+    let mergeInProgress = false;
+    try {
+      const mergeHead = await runGitBuffer(repoRoot, ["rev-parse", "--verify", "-q", "MERGE_HEAD"]);
+      mergeInProgress = Boolean(decodeTextBuffer(mergeHead).content.trim());
+    } catch (probeError) {
+      if (!(probeError instanceof GitCommandExitError)) throw probeError;
+    }
+    if (mergeInProgress) {
+      try {
+        await runGitBuffer(repoRoot, ["merge", "--abort"]);
+      } catch (abortError) {
+        throw new Error(`合并 worktree 分支 ${worktree.branch} 失败且中止冲突合并失败：${error instanceof Error ? error.message : String(error)}；中止失败：${abortError instanceof Error ? abortError.message : String(abortError)}`, { cause: error });
+      }
+    }
+    const suffix = mergeInProgress ? "已中止冲突合并并保留 worktree 与分支" : "已保留 worktree 与分支";
+    throw new Error(`合并 worktree 分支 ${worktree.branch} 到 ${worktree.baseBranch} 失败，${suffix}：${error instanceof Error ? error.message : String(error)}`, { cause: error });
+  }
+  const mergeCommit = decodeTextBuffer(await runGitBuffer(repoRoot, ["rev-parse", "HEAD"])).content.trim();
+  if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/iu.test(mergeCommit)) throw new Error("worktree 合并后缺少有效的 HEAD 提交");
+  advanceGitMutationGeneration(repoRoot);
+  return { mergeCommit };
+}
+
 /** 冻结暂存树，逐项核对授权路径，再以原分支提交为条件推进引用。 */
 export async function commitAuthorizedStagedFiles(workspacePath: string, input: string, authorize: () => Promise<void>, deliveryId?: string): Promise<{ hash: string; paths: string[] }> {
   const paths = [...new Set(input.trim().split(/\r?\n/u).map(file => file.trim().replace(/\\/gu, "/")))].sort();

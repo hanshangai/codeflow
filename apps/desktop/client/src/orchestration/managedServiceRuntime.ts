@@ -14,6 +14,7 @@ import { logger } from "../logger.js";
 import { buildClientChildProcessEnv } from "../runtime/clientProcessEnv.js";
 import { redactClientStartupText } from "../startup/clientStartupStatus.js";
 import { mergeManagedServiceEnv, parseManagedCmdInvocation, resolveManagedServiceCommand } from "./managedServiceCommand.js";
+import { allowedExecutionWorkspaceRoots } from "./executionWorkspaceRoots.js";
 
 const MANAGED_SERVICE_TOOLSET_ID = "__runtime_managed_service__";
 export const MANAGED_SERVICE_TOOL_ID = "runtime.manageBackgroundService";
@@ -323,8 +324,9 @@ export class ManagedServiceRuntime {
       const workspace = thread ? this.options.db.workspaces.get(thread.workspaceId) : null;
       return { thread, instance, workspace };
     });
+    const allowedRoots = workspace ? allowedExecutionWorkspaceRoots(workspace.path, instance?.runtimeConfig?.worktree) : [];
     if (!thread || !workspace || (ctx.instanceId && (!instance || instance.workspaceId !== thread.workspaceId))
-      || path.resolve(workspace.path) !== path.resolve(ctx.workspacePath)) {
+      || !allowedRoots.some(root => path.resolve(root) === path.resolve(ctx.workspacePath))) {
       throw Object.assign(new Error("MANAGED_SERVICE_SCOPE_INVALID"), { code: "MANAGED_SERVICE_SCOPE_INVALID", threadId: ctx.threadId, instanceId: ctx.instanceId });
     }
     const turn = ctx.turnId ? { ...ctx, turnId: ctx.turnId } : undefined;

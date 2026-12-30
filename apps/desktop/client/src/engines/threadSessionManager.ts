@@ -240,8 +240,8 @@ export class ThreadSessionManager {
     this.managedServiceSnapshotProvider = provider;
   }
 
-  /** 获取或创建 thread 对应的引擎会话。 */
-  getOrCreate(thread: ThreadRuntime): ThreadEngineSession {
+  /** 获取或创建 thread 对应的引擎会话；编排 worktree 可通过 workspacePath 指定执行目录。 */
+  getOrCreate(thread: ThreadRuntime, options?: { workspacePath?: string }): ThreadEngineSession {
     this.assertNotStopping();
     this.assertThreadAvailable(thread.threadId, thread);
     if (thread.engine === "codex" && this.codexRestartInFlight
@@ -260,7 +260,7 @@ export class ThreadSessionManager {
       return existing.session;
     }
 
-    const workspacePath = this.opts.workspaces.get(thread.workspaceId);
+    const workspacePath = options?.workspacePath?.trim() || this.opts.workspaces.get(thread.workspaceId);
     if (!workspacePath) throw new Error(`未知 workspaceId：${thread.workspaceId}`);
 
     if (thread.engine === "claude") {

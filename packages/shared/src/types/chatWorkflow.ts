@@ -41,7 +41,7 @@ export type ChatWorkflowTodo = {
   summary: string;
   question: string;
   actions: Array<{ action: FeedbackAction | "start_node"; label: string; effect: string }>;
-  branches: Array<{ nodeId: string; label: string }>;
+  branches: Array<{ edgeId?: string; nodeId: string; label: string }>;
 };
 
 export type ChatWorkflowView = {
@@ -98,6 +98,8 @@ export type ChatWorkflowActionInput = {
   feedbackAction?: FeedbackAction | "start_node";
   feedback?: string;
   targetNodeId?: string;
+  /** 同一目标节点存在多个分支时用于区分出边。 */
+  branchEdgeId?: string;
 };
 
 /** 活跃态的唯一定义处：SQL 白名单与前端徽标判据都由它派生，避免口径漂移。数组顺序即多活跃团队协作合并时的优先级（越靠前越高）。 */
@@ -186,7 +188,7 @@ export function resolveChatWorkflowNaturalAction(
     const pending = active.flatMap(v => v.todos.filter(t => t.actions.some(a => a.action === "choose_branch")).flatMap(todo => todo.branches.filter(b => b.label === selectedLabel || b.nodeId === selectedLabel).map(branch => ({ view: v, todo, branch }))));
     if (pending.length === 1) {
       const selected = pending[0]!;
-      return { taskId: selected.view.task.id, expectedVersion: selected.view.task.version, action: "feedback", nodeId: selected.todo.nodeId, nodeVersion: selected.todo.version, feedbackAction: "choose_branch", targetNodeId: selected.branch.nodeId };
+      return { taskId: selected.view.task.id, expectedVersion: selected.view.task.version, action: "feedback", nodeId: selected.todo.nodeId, nodeVersion: selected.todo.version, feedbackAction: "choose_branch", targetNodeId: selected.branch.nodeId, ...(selected.branch.edgeId ? { branchEdgeId: selected.branch.edgeId } : {}) };
     }
   } else {
     const pending = active.flatMap(v => v.todos.filter(t => t.actions.some(a => a.action === "resume_with_input")).map(todo => ({ view: v, todo })));

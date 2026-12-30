@@ -127,3 +127,17 @@ test("实例级 resume 忽略旧会话策略并执行一次后台恢复", async 
   assert.equal(harness.submitCalls.length, 0);
   assert.deepEqual(harness.resumeCalls, [{ instanceId: INSTANCE_ID }]);
 });
+
+test("反馈 handler 透传条件分支出边 ID", async () => {
+  const harness = setup();
+  await handleOrchInstancesFeedback(harness.ctx, request({
+    action: "choose_branch",
+    targetNodeId: "req",
+    branchEdgeId: "worktree-decision-req-create",
+  }));
+
+  assert.equal(response(harness.sent)?.status, 200);
+  assert.equal(harness.submitCalls.length, 1);
+  assert.equal(harness.submitCalls[0]?.input.targetNodeId, "req");
+  assert.equal(harness.submitCalls[0]?.input.branchEdgeId, "worktree-decision-req-create");
+});

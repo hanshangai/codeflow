@@ -149,10 +149,12 @@ test("内置资产只发布通用工程角色和一套完整研发团队协作",
     "role.delivery-specialist",
   ]);
   assert.deepEqual([...nodeById.keys()], [
-    "start", "req", "dev", "engineering-review", "test", "delivery-authorization", "delivery", "end",
+    "start", "worktree-decision", "req", "dev", "engineering-review", "test", "delivery-authorization", "delivery", "end",
   ]);
   assert.deepEqual(workflow.edges.map(edge => [edge.sourceNodeId, edge.targetNodeId, edge.conditionBranch]), [
-    ["start", "req", null],
+    ["start", "worktree-decision", null],
+    ["worktree-decision", "req", "是"],
+    ["worktree-decision", "req", "否"],
     ["req", "dev", null],
     ["dev", "engineering-review", null],
     ["engineering-review", "test", null],
@@ -168,6 +170,8 @@ test("内置资产只发布通用工程角色和一套完整研发团队协作",
   assert.equal(nodeById.get("dev")?.outputArtifactMode, "file");
   assert.deepEqual(nodeById.get("engineering-review")?.reworkPolicy?.allowedTargetNodeIds, ["dev"]);
   assert.deepEqual(nodeById.get("test")?.reworkPolicy?.allowedTargetNodeIds, ["dev"]);
+  assert.equal(nodeById.get("worktree-decision")?.type, "condition");
+  assert.equal(nodeById.get("worktree-decision")?.conditionDecisionMode, "manual");
   assert.equal(nodeById.get("delivery-authorization")?.type, "condition");
   assert.equal(nodeById.get("delivery-authorization")?.conditionDecisionMode, "manual");
   assert.equal(nodeById.get("delivery")?.startMode, "manual");

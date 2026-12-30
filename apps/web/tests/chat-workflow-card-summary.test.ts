@@ -36,6 +36,19 @@ test("待办只提交当前任务及版本的分支选择和意见", () => {
   assert.equal(payload({ task: { id: "other-run" } }, todo).feedback, undefined);
   assert.equal(payload(view, { ...todo, version: "v2" }).targetNodeId, undefined);
   assert.equal(payload({ task: { id: "other-run" } }, todo).targetNodeId, undefined);
+
+  branches.value["run:worktree-decision:v1"] = "worktree-decision-req-create";
+  const branchTodo = {
+    nodeId: "worktree-decision",
+    version: "v1",
+    branches: [
+      { edgeId: "worktree-decision-req-create", nodeId: "req" },
+      { edgeId: "worktree-decision-req-direct", nodeId: "req" },
+    ],
+  };
+  const branchPayload = payload(view, branchTodo);
+  assert.equal(branchPayload.targetNodeId, "req");
+  assert.equal(branchPayload.branchEdgeId, "worktree-decision-req-create");
 });
 
 test("交付授权卡限定为主会话中的内置交付待办", () => {

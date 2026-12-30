@@ -2427,6 +2427,7 @@ export const useOrchestrationStore = defineStore("orchestration", {
       artifactIds?: ArtifactId[],
       targetNodeId?: string | null,
       images?: string[] | null,
+      branchEdgeId?: string | null,
     ) {
       const res = await submitOrchFeedback(ctx, {
         workspaceId,
@@ -2436,6 +2437,7 @@ export const useOrchestrationStore = defineStore("orchestration", {
         feedback,
         artifactIds,
         targetNodeId,
+        branchEdgeId,
         images,
       });
       assertApiOk(res, "提交节点反馈失败");

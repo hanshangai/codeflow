@@ -11,6 +11,7 @@ import {
 } from "../codeflowai/workspaceCodeflowaiDirectory.js";
 import { ensureWorkspacePrivateRuntimeGitExclude } from "../git/workspacePrivateRuntimeGitExclude.js";
 import { logger } from "../logger.js";
+import { allowedExecutionWorkspaceRoots } from "./executionWorkspaceRoots.js";
 import { redactClientStartupText } from "../startup/clientStartupStatus.js";
 
 const RUNTIME_DIRECTORY = ".codeflowai/skill-runtime";
@@ -21,7 +22,7 @@ export type SkillRuntimeExecutionContext = { skillId: string | null; toolId?: st
   db: Pick<ClientDb, "writeWorkspaceLog">; workspaceId: WorkspaceId; requestId: string; parentRequestId?: string | null;
   turnId?: string | null; nodeId?: string | null; attemptId?: string | null };
 export type SkillRuntimeMaterializationContext = {
-  db: Pick<ClientDb, "workspaces" | "writeWorkspaceLog">;
+  db: Pick<ClientDb, "workspaces" | "writeWorkspaceLog"> & { orchInstances?: ClientDb["orchInstances"] };
   workspaceId: WorkspaceId;
   requestId: string;
   threadId?: string | null;
@@ -37,8 +38,18 @@ export function materializeSkillRuntimePackage(workspacePath: string, folder: st
   if (!input || typeof input.requestId !== "string" || !input.requestId.trim() || !input.db
     || typeof input.db.workspaces?.get !== "function" || typeof input.db.writeWorkspaceLog !== "function") throw unsafe("Skill 运行副本缺少工作区日志上下文");
   const workspace = input.db.workspaces.get(input.workspaceId);
-  if (!workspace || skill.workspaceId !== workspace.id || pathKey(path.resolve(workspace.path)) !== pathKey(path.resolve(workspacePath))
-    || pathKey(fs.realpathSync.native(workspace.path)) !== pathKey(path.resolve(workspacePath))) throw unsafe("Skill 运行副本工作区与注册物理路径不一致");
+  const instance = input.instanceId && typeof input.db.orchInstances?.get === "function"
+    ? input.db.orchInstances.get(input.instanceId as never)
+    : null;
+  const resolvedWorkspacePath = path.resolve(workspacePath);
+  const allowedRoots = workspace && skill.workspaceId === workspace.id
+    ? allowedExecutionWorkspaceRoots(workspace.path, instance?.runtimeConfig?.worktree)
+    : [];
+  if (!workspace || skill.workspaceId !== workspace.id || input.instanceId && instance?.workspaceId !== workspace.id
+    || !allowedRoots.some(root => pathKey(path.resolve(root)) === pathKey(resolvedWorkspacePath))
+    || !allowedRoots.some(root => pathKey(fs.realpathSync.native(root)) === pathKey(resolvedWorkspacePath))) {
+    throw unsafe("Skill 运行副本工作区与注册物理路径不一致");
+  }
   const context: RuntimeContext = { skillId: String(skill.id), workspaceId: input.workspaceId, requestId: input.requestId,
     threadId: input.threadId, turnId: input.turnId, instanceId: input.instanceId, nodeId: input.nodeId, attemptId: input.attemptId };
   return atRuntimeBoundary(workspacePath, "materialize", context, () => {

@@ -1,7 +1,7 @@
 {
   "schemaVersion": "orch-asset-bundle/v1",
   "bundleId": "codeflow-default-assets",
-  "bundleVersion": 129,
+  "bundleVersion": 132,
   "title": "CodeFlow 通用软件工程角色与研发团队协作",
   "description": "通用软件工程角色及研发团队协作。需求澄清后完成方案、开发、代码评审与验证，需要用户决策时进入待补充。",
   "generatedAt": 1796957170728,
@@ -407,13 +407,27 @@
     {
       "sourceId": "workflow.development.unified",
       "workflow": {
-        "description": "产品经理澄清目标、约束和验收标准，技术专家在研发实现节点完成方案、开发和自测，随后进入代码评审和集成测试。明确问题退回研发实现，需要用户决策时进入待补充。本地提交须经用户明确授权。",
+        "description": "启动前由用户选择是否创建隔离 worktree，产品经理澄清目标、约束和验收标准，技术专家在研发实现节点完成方案、开发和自测，随后进入代码评审和集成测试。明确问题退回研发实现，需要用户决策时进入待补充。本地提交须经用户明确授权，创建 worktree 时在收尾阶段合并回原分支。",
         "edges": [
           {
-            "id": "start-req",
+            "id": "start-worktree-decision",
             "sourceNodeId": "start",
-            "targetNodeId": "req",
+            "targetNodeId": "worktree-decision",
             "conditionBranch": null,
+            "dataMappings": []
+          },
+          {
+            "id": "worktree-decision-req-create",
+            "sourceNodeId": "worktree-decision",
+            "targetNodeId": "req",
+            "conditionBranch": "是",
+            "dataMappings": []
+          },
+          {
+            "id": "worktree-decision-req-direct",
+            "sourceNodeId": "worktree-decision",
+            "targetNodeId": "req",
+            "conditionBranch": "否",
             "dataMappings": []
           },
           {
@@ -494,6 +508,29 @@
             "workItemPolicy": null
           },
           {
+            "approvalMode": null,
+            "conditionDecisionMode": "manual",
+            "conditionExpr": null,
+            "failPolicy": "wait-feedback",
+            "id": "worktree-decision",
+            "inputBindings": null,
+            "inputReferences": null,
+            "label": "是否创建 worktree？",
+            "manualStartPrompt": null,
+            "outputArtifactMode": null,
+            "outputResultKey": null,
+            "outputWritePolicy": null,
+            "position": {
+              "x": 330,
+              "y": 203
+            },
+            "reworkPolicy": null,
+            "roleId": null,
+            "startMode": null,
+            "type": "condition",
+            "workItemPolicy": null
+          },
+          {
             "approvalMode": "manual",
             "conditionDecisionMode": null,
             "conditionExpr": null,
@@ -507,7 +544,7 @@
             "outputResultKey": null,
             "outputWritePolicy": null,
             "position": {
-              "x": 330,
+              "x": 580,
               "y": 220
             },
             "reworkPolicy": null,
@@ -556,7 +593,7 @@
             "outputResultKey": null,
             "outputWritePolicy": null,
             "position": {
-              "x": 580,
+              "x": 830,
               "y": 220
             },
             "reworkPolicy": null,
@@ -617,7 +654,7 @@
             "outputResultKey": null,
             "outputWritePolicy": null,
             "position": {
-              "x": 830,
+              "x": 1080,
               "y": 220
             },
             "reworkPolicy": {
@@ -694,7 +731,7 @@
             "outputResultKey": null,
             "outputWritePolicy": null,
             "position": {
-              "x": 1080,
+              "x": 1330,
               "y": 220
             },
             "reworkPolicy": {
@@ -721,7 +758,7 @@
             "outputResultKey": null,
             "outputWritePolicy": null,
             "position": {
-              "x": 1330,
+              "x": 1580,
               "y": 203
             },
             "reworkPolicy": null,
@@ -744,7 +781,7 @@
             "outputResultKey": "delivery-report",
             "outputWritePolicy": null,
             "position": {
-              "x": 1630,
+              "x": 1880,
               "y": 64
             },
             "reworkPolicy": null,
@@ -767,7 +804,7 @@
             "outputResultKey": null,
             "outputWritePolicy": null,
             "position": {
-              "x": 1930,
+              "x": 2180,
               "y": 220
             },
             "reworkPolicy": null,
@@ -777,7 +814,7 @@
             "workItemPolicy": null
           }
         ],
-        "version": 89
+        "version": 90
       }
     }
   ]

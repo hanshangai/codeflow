@@ -9,6 +9,8 @@ export type WorkflowEdgeAnchorLayout = {
   sourceSlotCount: number;
   targetSlotIndex: number;
   targetSlotCount: number;
+  parallelIndex?: number;
+  parallelCount?: number;
 };
 
 type NodePositionLike = {
@@ -42,6 +44,8 @@ export const EDGE_SLOT_PADDING_RATIO = 0.18;
 const DETOUR_GAP = 26;
 /** 相邻两条绕行通道之间的间距。 */
 const DETOUR_LANE_GAP = 22;
+/** 同源同目标并行分支的中线间距，保证标签与连线不重叠。 */
+const PARALLEL_LANE_GAP = 36;
 /** 离开锚点后先直行一小段再转向，避免折线压在卡片边框上。 */
 const DETOUR_STUB = 16;
 
@@ -126,6 +130,25 @@ export function withWorkflowEdgeAnchorLayout<T extends Edge>(
       if (conditionNodeIds.has(edge.source)) { layout.sourceSlotIndex = 0; layout.sourceSlotCount = 1; }
       if (conditionNodeIds.has(edge.target)) { layout.targetSlotIndex = 0; layout.targetSlotCount = 1; }
     }
+  }
+
+  // 同一对源/目标之间的多条分支需要独立通道和标签位置，否则连线与文字会叠在一起。
+  const parallelGroups = new Map<string, string[]>();
+  for (const edge of edges) {
+    const key = `${edge.source}\u0000${edge.target}`;
+    const group = parallelGroups.get(key) ?? [];
+    group.push(edge.id);
+    parallelGroups.set(key, group);
+  }
+  for (const edgeIds of parallelGroups.values()) {
+    if (edgeIds.length <= 1) continue;
+    const ordered = [...edgeIds].sort((left, right) => left.localeCompare(right));
+    ordered.forEach((edgeId, index) => {
+      const layout = layoutByEdgeId.get(edgeId);
+      if (!layout) return;
+      layout.parallelIndex = index;
+      layout.parallelCount = ordered.length;
+    });
   }
 
   return edges.map((edge) => {
@@ -287,14 +310,60 @@ export function withWorkflowEdgeRouting<T extends Edge>(
   nodeSize: WorkflowNodeSizeSpec,
 ): T[] {
   return withWorkflowEdgeDetourRoutes(
-    withWorkflowEdgeRouteValidation(
-      withWorkflowEdgeAnchorLayout(edges, nodes, nodeSize),
+    withWorkflowParallelEdgeRoutes(
+      withWorkflowEdgeRouteValidation(
+        withWorkflowEdgeAnchorLayout(edges, nodes, nodeSize),
+        nodes,
+        nodeSize,
+      ),
       nodes,
       nodeSize,
     ),
     nodes,
     nodeSize,
   );
+}
+
+/** 同源同目标的多条分支使用错位中线，标签与连线随通道分离。 */
+function withWorkflowParallelEdgeRoutes<T extends Edge>(
+  edges: T[],
+  nodes: NodePositionLike[],
+  nodeSize: WorkflowNodeSizeSpec,
+): T[] {
+  if (edges.length === 0) return edges;
+  const boundsByNodeId = new Map<string, ReturnType<typeof normalizeNodeBounds>>();
+  for (const node of nodes) boundsByNodeId.set(node.id, normalizeNodeBounds(node, nodeSize));
+  return edges.map((edge) => {
+    const data = isRecord(edge.data) ? edge.data : null;
+    const layout = data ? (data as { anchorLayout?: WorkflowEdgeAnchorLayout }).anchorLayout : undefined;
+    const parallelCount = layout?.parallelCount ?? 0;
+    if (!data || !layout || parallelCount <= 1) return edge;
+    const sourceBounds = boundsByNodeId.get(edge.source);
+    const targetBounds = boundsByNodeId.get(edge.target);
+    if (!sourceBounds || !targetBounds) return edge;
+    const start = {
+      x: resolveAnchorX(sourceBounds, layout.sourcePosition, layout.sourceSlotIndex, layout.sourceSlotCount),
+      y: resolveAnchorY(sourceBounds, layout.sourcePosition, layout.sourceSlotIndex, layout.sourceSlotCount),
+    };
+    const end = {
+      x: resolveAnchorX(targetBounds, layout.targetPosition, layout.targetSlotIndex, layout.targetSlotCount),
+      y: resolveAnchorY(targetBounds, layout.targetPosition, layout.targetSlotIndex, layout.targetSlotCount),
+    };
+    const sourceHorizontal = layout.sourcePosition === Position.Left || layout.sourcePosition === Position.Right;
+    const targetHorizontal = layout.targetPosition === Position.Left || layout.targetPosition === Position.Right;
+    if (sourceHorizontal !== targetHorizontal) return edge;
+    const offset = ((layout.parallelIndex ?? 0) - (parallelCount - 1) / 2) * PARALLEL_LANE_GAP;
+    const middle = sourceHorizontal
+      ? { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 + offset }
+      : { x: (start.x + end.x) / 2 + offset, y: (start.y + end.y) / 2 };
+    return {
+      ...edge,
+      data: {
+        ...data,
+        routePoints: [start, middle, end],
+      },
+    };
+  });
 }
 
 /** 节点尺寸或位置变化后，旧路由的首尾点会离开锚点；这类缓存路由必须丢弃并由锚点重算。 */

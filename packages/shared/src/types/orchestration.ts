@@ -2022,6 +2022,18 @@ export type ActiveGateEvaluation = {
   startedAt: number;
 };
 
+export type OrchestrationWorktreeState = {
+  status: "active" | "merged";
+  repoRoot: string;
+  path: string;
+  branch: string;
+  baseBranch: string;
+  baseCommit: string;
+  createdAt: number;
+  mergedAt?: number | null;
+  mergeCommit?: string | null;
+};
+
 export type OrchestrationRuntimeConfig = {
   requireProposalConfirmation?: boolean;
   defaultNodeApprovalMode?: OrchestrationApprovalMode;
@@ -2038,6 +2050,8 @@ export type OrchestrationRuntimeConfig = {
   initiatorUserId?: string | null;
   /** 协作运行启动前冻结的处理人与 Profile 预检事实。 */
   assignmentSnapshot?: InstanceAssignmentSnapshot | null;
+  /** 人工选择创建 worktree 后记录的生命周期状态；未选择时为空。 */
+  worktree?: OrchestrationWorktreeState | null;
 };
 
 export type OrchestrationInteractionMode = "guided" | "unattended";

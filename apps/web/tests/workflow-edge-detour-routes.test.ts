@@ -95,6 +95,30 @@ test("按节点类型解析尺寸时，开始/结束的锚点落在正方形边�
   assert.ok(readHorizontalRail(points) > 126, "通道仍需绕开中间的卡片");
 });
 
+test("同源同目标的多条分支各占错位通道，连线与标签不再重叠", () => {
+  const nodes = [
+    { id: "condition", position: { x: 330, y: 203 }, type: "condition" },
+    { id: "req", position: { x: 580, y: 220 }, type: "role" },
+  ];
+  const routed = withWorkflowEdgeRouting(
+    [
+      buildEdge("create", "condition", "req"),
+      buildEdge("direct", "condition", "req"),
+    ],
+    nodes,
+    (node) => workflowNodeBoxSize(node.type, NODE_SIZE),
+  );
+  const routes = routed.map((edge) => readRoutePoints(edge));
+  for (const route of routes) {
+    assert.ok(route && route.length === 3, "并行分支应生成独立错位路由");
+    assert.deepEqual(route[0], { x: 330 + 168, y: 203 + 84 });
+    assert.equal(route.at(-1)?.x, 580);
+    assert.ok(route[1]!.x > 330 + 168 && route[1]!.x < 580, "折点应位于两节点之间的空隙");
+  }
+  assert.notEqual(routes[0]![1]!.y, routes[1]![1]!.y, "并行分支中线必须分离");
+  assert.ok(Math.abs(routes[0]![1]!.y - routes[1]![1]!.y) >= 36);
+});
+
 test("同一区间的多条绕行线各占一条通道，不互相重叠", () => {
   const nodes = [buildNode("start", 0), buildNode("mid", 300), buildNode("end", 600), buildNode("end2", 600, 160)];
   const routed = withWorkflowEdgeRouting(

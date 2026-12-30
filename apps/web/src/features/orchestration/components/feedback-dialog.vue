@@ -43,7 +43,7 @@ const { ctx } = useApiContext();
 const feedbackText = ref("");
 const reworkDialogOpen = ref(false);
 const reworkTargetNodeId = ref("");
-const branchTargetNodeId = ref("");
+const branchEdgeId = ref("");
 
 const workbench = computed(() => resolveNodeWorkbenchDescriptor(props.nodeState));
 const conclusion = computed(() => props.nodeState.conclusion ?? null);
@@ -147,14 +147,16 @@ const branchDecisionOptions = computed(() =>
   (props.workflowEdges ?? [])
     .filter((edge) => edge.sourceNodeId === props.nodeId)
     .map((edge) => {
+      const edgeId = String(edge.id ?? "").trim();
       const targetNodeId = String(edge.targetNodeId ?? "").trim();
       return {
+        edgeId,
         targetNodeId,
         branchLabel: String(edge.conditionBranch ?? "").trim() || "默认分支",
         targetLabel: resolveWorkflowNodeLabel(targetNodeId),
       };
     })
-    .filter((item) => item.targetNodeId),
+    .filter((item) => item.edgeId && item.targetNodeId),
 );
 const canReworkToTarget = computed(() =>
   !isExecutionRecovery.value
@@ -241,10 +243,10 @@ watch(
 );
 
 watch(
-  () => branchDecisionOptions.value.map((item) => item.targetNodeId).join("|"),
+  () => branchDecisionOptions.value.map((item) => item.edgeId).join("|"),
   () => {
-    if (branchDecisionOptions.value.some((item) => item.targetNodeId === branchTargetNodeId.value)) return;
-    branchTargetNodeId.value = branchDecisionOptions.value[0]?.targetNodeId ?? "";
+    if (branchDecisionOptions.value.some((item) => item.edgeId === branchEdgeId.value)) return;
+    branchEdgeId.value = branchDecisionOptions.value[0]?.edgeId ?? "";
   },
   { immediate: true },
 );
@@ -316,7 +318,7 @@ function resolveWorkflowNodeLabel(nodeId: string | null | undefined): string {
 }
 
 /** 提交反馈动作，并把补充文本与附图一并交给编排引擎。 */
-async function submitAction(action: FeedbackAction, options?: { targetNodeId?: string | null }): Promise<boolean> {
+async function submitAction(action: FeedbackAction, options?: { targetNodeId?: string | null; branchEdgeId?: string | null }): Promise<boolean> {
   const feedback = isBranchDecision.value ? "" : feedbackText.value.trim();
   const images = isBranchDecision.value ? [] : feedbackImages.value.map((item) => item.dataUrl);
   const budgetCheck = validateInlineThreadPayload(
@@ -338,6 +340,7 @@ async function submitAction(action: FeedbackAction, options?: { targetNodeId?: s
       feedbackArtifactIds.value,
       options?.targetNodeId ?? null,
       images.length ? images : null,
+      options?.branchEdgeId ?? null,
     );
     const threadId = String(props.nodeState.threadId ?? "").trim();
     if (threadId && (action === "retry" || action === "resume_with_input")) {
@@ -471,14 +474,15 @@ async function submitReworkToTarget() {
   if (succeeded) closeReworkDialog();
 }
 
-/** 提交人工分支选择；目标节点必须来自当前条件节点出边。 */
+/** 提交人工分支选择；出边 ID 用于区分指向同一目标节点的多分支。 */
 async function submitBranchChoice(): Promise<void> {
-  const targetNodeId = String(branchTargetNodeId.value ?? "").trim();
-  if (!targetNodeId) {
+  const selectedEdgeId = String(branchEdgeId.value ?? "").trim();
+  const option = branchDecisionOptions.value.find((item) => item.edgeId === selectedEdgeId);
+  if (!option) {
     message.warning("请先选择分支");
     return;
   }
-  await submitAction("choose_branch", { targetNodeId });
+  await submitAction("choose_branch", { targetNodeId: option.targetNodeId, branchEdgeId: option.edgeId });
 }
 
 /** 根据反馈动作生成提交后的短提示。 */
@@ -604,11 +608,11 @@ function resolveSuccessMessage(action: FeedbackAction, targetNodeId: string | nu
         <div v-if="branchDecisionOptions.length" class="feedback-dialog__branch-list">
           <label
             v-for="option in branchDecisionOptions"
-            :key="option.targetNodeId"
+            :key="option.edgeId"
             class="feedback-dialog__branch-option"
-            :class="{ 'feedback-dialog__branch-option--active': branchTargetNodeId === option.targetNodeId }"
+            :class="{ 'feedback-dialog__branch-option--active': branchEdgeId === option.edgeId }"
           >
-            <input v-model="branchTargetNodeId" type="radio" :value="option.targetNodeId" />
+            <input v-model="branchEdgeId" type="radio" :value="option.edgeId" />
             <span>
               <strong>{{ option.branchLabel }}</strong>
               <small>{{ option.targetLabel }}</small>
@@ -658,7 +662,7 @@ function resolveSuccessMessage(action: FeedbackAction, targetNodeId: string | nu
       <span class="feedback-dialog__footer-spacer" aria-hidden="true" />
       <button
         class="feedback-dialog__btn feedback-dialog__btn--primary"
-        :disabled="!branchTargetNodeId"
+        :disabled="!branchEdgeId"
         @click="submitBranchChoice"
        data-analytics-event="feedback_dialog_submit_branch_choice">
         确认选择

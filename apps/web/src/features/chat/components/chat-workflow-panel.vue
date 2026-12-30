@@ -598,7 +598,17 @@ const deliveryAuthorizationOptions = [
 /** 构造待办动作负载，只读取当前任务和节点版本的输入。 */
 function todoActionPayload(view: ChatWorkflowView, todo: ChatWorkflowTodo) {
   const key = todoKey(view, todo);
-  return { nodeId: todo.nodeId, nodeVersion: todo.version, feedback: feedback.value[key], targetNodeId: branches.value[key] };
+  const selected = String(branches.value[key] ?? "").trim();
+  const branch = (todo.branches ?? []).find(item => (item.edgeId && item.edgeId === selected) || item.nodeId === selected);
+  return { nodeId: todo.nodeId, nodeVersion: todo.version, feedback: feedback.value[key],
+    targetNodeId: branch?.nodeId ?? (selected || undefined),
+    ...(branch?.edgeId ? { branchEdgeId: branch.edgeId } : {}) };
+}
+
+/** 分支选项值：唯一目标沿用 nodeId，多分支指向同一目标时用 edgeId 区分。 */
+function branchOptionValue(todo: ChatWorkflowTodo, branch: ChatWorkflowTodo["branches"][number]): string {
+  const duplicate = (todo.branches ?? []).filter(item => item.nodeId === branch.nodeId).length > 1;
+  return duplicate && branch.edgeId ? branch.edgeId : branch.nodeId;
 }
 
 /** 等待编排工作区首屏需求列表加载完成，避免列表刷新把刚落下的选择清掉。 */
@@ -813,7 +823,7 @@ async function prepareRework() {
             <template v-else>
               <p v-if="isComposerApproval(view, todo)" class="chat-workflow__todo-hint">可在下方会话框输入「审核通过：审核意见」提交；要打回重跑请点「提出修改」</p>
               <a-textarea v-else v-model:value="feedback[todoKey(view, todo)]" placeholder="审核意见或补充内容" :rows="2" :disabled="readOnly || busy" />
-              <a-select v-if="todo.actions.some(a => a.action === 'choose_branch')" v-model:value="branches[todoKey(view, todo)]" placeholder="选择分支" :options="todo.branches.map(b => ({ label: b.label, value: b.nodeId }))" :disabled="readOnly || busy" />
+              <a-select v-if="todo.actions.some(a => a.action === 'choose_branch')" v-model:value="branches[todoKey(view, todo)]" placeholder="选择分支" :options="todo.branches.map(b => ({ label: b.label, value: branchOptionValue(todo, b) }))" :disabled="readOnly || busy" />
             </template>
             <div class="chat-workflow__actions">
               <a-button v-if="isDeliveryAuthorization(view, todo)" type="primary" data-analytics-event="chat_workflow_panel_action_feedback"
@@ -829,7 +839,7 @@ async function prepareRework() {
                   </a-popconfirm>
                   <a-button v-else :type="choice.action === 'approve' ? 'primary' : 'default'"
                     :title="choice.effect"
-                    :disabled="readOnly || busy || (choice.action === 'choose_branch' && !branches[todoKey(view, todo)])"
+                    :disabled="readOnly || busy || (choice.action === 'choose_branch' && !todo.branches.some(branch => branchOptionValue(todo, branch) === branches[todoKey(view, todo)]))"
                     @click="action(view, 'feedback', { ...todoActionPayload(view, todo), feedbackAction: choice.action })"
                     data-analytics-event="chat_workflow_panel_action_feedback"><Check :size="14" />{{ choice.label }}</a-button>
                 </template>

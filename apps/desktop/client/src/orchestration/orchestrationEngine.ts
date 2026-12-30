@@ -160,7 +160,7 @@ import {
   SKILL_PACKAGE_INSTALL_TOOL_ID,
 } from "./skillPackageService.js";
 import { logger } from "../logger.js";
-import { commitAuthorizedStagedFiles } from "../git/gitService.js";
+import { assertDeliveryWorktreeMergeReady, commitAuthorizedStagedFiles, createCleanDeliveryWorktree, mergeDeliveryWorktree, removeUnpersistedDeliveryWorktree } from "../git/gitService.js";
 import { redactClientStartupText } from "../startup/clientStartupStatus.js";
 import type { ReminderCompletionNotifier } from "../notifications/reminderNotificationTypes.js";
 import { readClaudeNativeAuthState, readCodexNativeAuthState } from "../enginesConfig.js";
@@ -1577,10 +1577,93 @@ export class OrchestrationEngine {
     (await this.withDatabase(() => this.scheduleActiveRunAfterManualStart(instanceId)));
   }
 
+  /** 当前实例执行目录：绑定 worktree 后所有节点（含收尾后的返工）在独立目录执行。 */
+  private resolveExecutionWorkspacePath(instance: OrchestrationInstance): string {
+    const base = this.ctx.workspaces.get(instance.workspaceId) ?? "";
+    const worktree = instance.runtimeConfig?.worktree;
+    return worktree && (worktree.status === "active" || worktree.status === "merged") && worktree.path ? worktree.path : base;
+  }
+
+  /** 使用 worktree 时跳过原工作区路径索引更新，避免把索引切换到临时目录。 */
+  private resolveArtifactWorkspacePathIndex(instance: OrchestrationInstance) {
+    const worktree = instance.runtimeConfig?.worktree;
+    return worktree && (worktree.status === "active" || worktree.status === "merged") && worktree.path
+      ? null : this.ctx.workspacePathIndex;
+  }
+
+  /** 人工选择“创建 worktree”分支时先创建干净 worktree 并持久化状态，失败则不推进分支。 */
+  private async ensureWorktreeForConditionBranch(
+    instance: OrchestrationInstance,
+    node: WorkflowNode,
+    selection: { edge: { id?: string | null; conditionBranch?: string | null } },
+  ): Promise<OrchestrationInstance> {
+    const existing = instance.runtimeConfig?.worktree;
+    const branchLabel = String(selection.edge.conditionBranch ?? "").trim();
+    const wantsCreate = node.id === "worktree-decision"
+      && (String(selection.edge.id ?? "").trim() === "worktree-decision-req-create"
+        || branchLabel === "是" || branchLabel === "创建 worktree");
+    if (!wantsCreate) {
+      if (existing?.status === "active") throw new Error("当前流程实例已创建 worktree，不能再切换到直接在当前工作区开发");
+      return instance;
+    }
+    if (existing?.status === "active") return instance;
+    if (existing) throw new Error("当前流程实例已处理过 worktree 选择，不能重复创建");
+    const workspacePath = this.ctx.workspaces.get(instance.workspaceId);
+    if (!workspacePath) throw new Error("创建 worktree 缺少工作区路径");
+    await this.withDatabase(() => this.ctx.assertWorkspaceWriteAvailable?.(instance.workspaceId, instance.id));
+    const shortId = instance.id.replace(/[^A-Za-z0-9]/gu, "").slice(0, 8);
+    if (!shortId) throw new Error(`无法从实例标识生成 worktree 短 ID：${instance.id}`);
+    const created = await createCleanDeliveryWorktree(workspacePath, shortId);
+    let runtimeConfig: NonNullable<OrchestrationInstance["runtimeConfig"]>;
+    try {
+      runtimeConfig = await this.withDatabase(() => {
+        const latest = this.ctx.db.orchInstances.get(instance.id);
+        if (!latest) throw new Error(`编排实例不存在：${instance.id}`);
+        const next = {
+          ...(latest.runtimeConfig ?? {}),
+          worktree: {
+            status: "active" as const,
+            repoRoot: created.repoRoot,
+            path: created.path,
+            branch: created.branch,
+            baseBranch: created.baseBranch,
+            baseCommit: created.baseCommit,
+            createdAt: Date.now(),
+            mergedAt: null,
+            mergeCommit: null,
+          },
+        };
+        this.ctx.db.orchInstances.updateRuntimeConfig(instance.id, next);
+        return next;
+      });
+    } catch (error) {
+      try {
+        await removeUnpersistedDeliveryWorktree(created);
+      } catch (cleanupError) {
+        throw new Error(
+          `保存 worktree 状态失败且清理新 worktree 失败：${error instanceof Error ? error.message : String(error)}；清理失败：${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}`,
+          { cause: error },
+        );
+      }
+      throw error;
+    }
+    instance.runtimeConfig = runtimeConfig;
+    return instance;
+  }
+
   /** 按指定暂存快照推进 Git 引用，持久化真实提交结果。 */
   private async completeUnifiedDelivery(instance: OrchestrationInstance, node: WorkflowNode, paths: string, actor: string | null): Promise<void> {
     const workspacePath = this.ctx.workspaces.get(instance.workspaceId);
     if (!workspacePath || !actor) throw new Error("本地交付缺少工作区或授权人");
+    const runtimeWorktree = instance.runtimeConfig?.worktree;
+    const activeWorktree = runtimeWorktree && (runtimeWorktree.status === "active" || runtimeWorktree.status === "merged")
+      ? runtimeWorktree : null;
+    if (activeWorktree) {
+      const key = (value: string) => process.platform === "win32" ? path.resolve(value).toLowerCase() : path.resolve(value);
+      if (key(activeWorktree.repoRoot) !== key(workspacePath)) throw new Error("worktree 所属仓库与当前工作区不一致，无法合并");
+      await assertDeliveryWorktreeMergeReady(activeWorktree);
+    }
+    const executionWorkspacePath = activeWorktree?.path ?? workspacePath;
     const attemptId = this.resolveNodeAttemptId(instance.nodeStates[node.id]);
     if (!attemptId) throw new Error("本地交付缺少本轮执行标识");
     const controlVersion = this.getInstanceControlVersion(instance.id);
@@ -1599,7 +1682,7 @@ export class OrchestrationEngine {
       const binding = this.ctx.resolveChatWorkflowBinding?.(instance.id, instance.workspaceId);
       return binding && node.roleId ? this.resolveSnapshotRoleDefinitionForAttempt(instance, node.roleId) : null;
     });
-    const commit = await commitAuthorizedStagedFiles(workspacePath, paths, async () => {
+    const commit = await commitAuthorizedStagedFiles(executionWorkspacePath, paths, async () => {
       if (reportRole) await this.waitForNodeReportCapacity(instance, node, attemptId);
       const reportThread = await this.withDatabase(() => {
         const { latest } = readAuthorizedDelivery();
@@ -1610,7 +1693,26 @@ export class OrchestrationEngine {
         await this.withDatabase(readAuthorizedDelivery);
       }
     }, attemptId);
-    const resultText = `本地提交 ${commit.hash}`;
+    let mergedWorktree: { branch: string; baseBranch: string; mergeCommit: string } | null = null;
+    if (activeWorktree) {
+      const merged = await mergeDeliveryWorktree(activeWorktree);
+      (await this.withDatabase(() => {
+        const latest = this.ctx.db.orchInstances.get(instance.id);
+        if (!latest) throw new Error(`编排实例不存在：${instance.id}`);
+        const latestWorktree = latest.runtimeConfig?.worktree;
+        if (!latestWorktree || latestWorktree.path !== activeWorktree.path || latestWorktree.branch !== activeWorktree.branch) {
+          throw new Error("worktree 状态已变化，无法记录合并结果");
+        }
+        this.ctx.db.orchInstances.updateRuntimeConfig(instance.id, {
+          ...(latest.runtimeConfig ?? {}),
+          worktree: { ...latestWorktree, status: "merged", mergedAt: Date.now(), mergeCommit: merged.mergeCommit },
+        });
+      }));
+      mergedWorktree = { branch: activeWorktree.branch, baseBranch: activeWorktree.baseBranch, mergeCommit: merged.mergeCommit };
+    }
+    const resultText = mergedWorktree
+      ? `本地提交 ${commit.hash}；已将 ${mergedWorktree.branch} 合并到 ${mergedWorktree.baseBranch}（合并提交 ${mergedWorktree.mergeCommit}）`
+      : `本地提交 ${commit.hash}`;
     if (reportRole) {
       // 先持久化回执消息。失败后仍可按同一个 Attempt 读取 Git 回执重试。
       await this.waitForNodeReportCapacity(instance, node, attemptId);
@@ -2083,6 +2185,7 @@ export class OrchestrationEngine {
       images?: string[] | null;
       artifactIds?: ArtifactId[] | null;
       targetNodeId?: string | null;
+      branchEdgeId?: string | null;
       executionOverride?: NodeFeedbackExecutionOverride | null;
     },
   ): Promise<void> {
@@ -2092,6 +2195,12 @@ export class OrchestrationEngine {
     if (!nodeState) throw new Error(`节点不存在: ${nodeId}`);
     const node = instance.workflowSnapshot.nodes.find((item) => item.id === nodeId) ?? null;
     this.validateFeedbackActionInput(instance, node, nodeState, action, input);
+    const branchSelection = action === "choose_branch" && node
+      ? this.resolveConditionBranchSelection(instance, node, String(input?.targetNodeId ?? "").trim(), String(input?.branchEdgeId ?? "").trim())
+      : null;
+    if (node && branchSelection) {
+      instance = await this.ensureWorktreeForConditionBranch(instance, node, branchSelection);
+    }
     const recoveryBinding = this.captureCodexRecoveryFenceBinding(nodeState);
     const normalizedArtifactIds = action === "retry" || action === "resume_with_input"
       ? (await this.withDatabase(() => this.resolveRetryBaselineArtifactIds(instance, nodeId, input?.artifactIds ?? null)))
@@ -2223,10 +2332,10 @@ export class OrchestrationEngine {
         settledNodeStatus = "completed";
         break;
       case "choose_branch": {
-        if (!node) {
+        if (!node || !branchSelection) {
           throw new Error(`节点不存在: ${nodeId}`);
         }
-        const selection = this.resolveConditionBranchSelection(instance, node, String(input?.targetNodeId ?? "").trim());
+        const selection = branchSelection;
         (await this.withDatabase(() => this.applyConditionBranchChoice(
           instanceId,
           node,
@@ -2431,8 +2540,8 @@ export class OrchestrationEngine {
       .listByNode(instance.id, nodeId)
       .filter((item) => item.kind === artifact.kind)
       .length + 1;
-    const workspacePath = this.ctx.workspaces.get(instance.workspaceId) ?? "";
-    const persistence = new ArtifactPersistenceService({ db: this.ctx.db, workspacePath, workspaceId: instance.workspaceId, workspacePathIndex: this.ctx.workspacePathIndex });
+    const workspacePath = this.resolveExecutionWorkspacePath(instance);
+    const persistence = new ArtifactPersistenceService({ db: this.ctx.db, workspacePath, workspaceId: instance.workspaceId, workspacePathIndex: this.resolveArtifactWorkspacePathIndex(instance) });
     if (!node.roleId) throw new Error(`节点 ${node.label} 缺少角色配置，不能修订产出物`);
     const role = this.resolveSnapshotRoleDefinitionForAttempt(instance, node.roleId as RoleId);
     const revisionResult = this.buildHumanRevisionFinalAnswer(input.answer);
@@ -2875,6 +2984,11 @@ export class OrchestrationEngine {
         this.completeConditionNodeWithBranch(instanceId, node, instance, rememberedBranchTaken);
         return;
       }
+      const unattendedBranch = this.resolveUnattendedWorktreeDefaultBranch(instance, node, outEdges);
+      if (unattendedBranch) {
+        this.completeConditionNodeWithBranch(instanceId, node, instance, unattendedBranch);
+        return;
+      }
       this.markConditionNodeWaitingBranchDecision(instanceId, node, instance, outEdges);
       return;
     }
@@ -2908,6 +3022,20 @@ export class OrchestrationEngine {
     void instance;
     void conditionExpr;
     return branchTaken;
+  }
+
+  /** 无人值守流程无法等待人工选择 worktree，默认保持直接在当前工作区开发。 */
+  private resolveUnattendedWorktreeDefaultBranch(
+    instance: OrchestrationInstance,
+    node: WorkflowNode,
+    outEdges: WorkflowEdge[],
+  ): string | null {
+    if (instance.runtimeConfig?.interactionMode !== "unattended" || node.id !== "worktree-decision") return null;
+    const directEdge = outEdges.find((edge) => {
+      const label = String(edge.conditionBranch ?? "").trim();
+      return String(edge.id ?? "").trim() === "worktree-decision-req-direct" || label === "否" || label === "直接在当前工作区开发";
+    });
+    return directEdge ? this.resolveConditionEdgeSelectionKey(directEdge) : null;
   }
 
   /** 人工条件重跑时沿用已保存的唯一分支选择，避免再次询问或恢复未选分支。 */
@@ -2964,6 +3092,7 @@ export class OrchestrationEngine {
       source: "branch_decision",
       reason,
       branchOptions: outEdges.map((edge) => ({
+        edgeId: edge.id,
         targetNodeId: edge.targetNodeId,
         conditionBranch: edge.conditionBranch ?? null,
       })),
@@ -3058,7 +3187,7 @@ export class OrchestrationEngine {
       const prepared = await this.withDatabase(() => {
       if (!this.canContinueNodeAttempt(instanceId, node, attempt.id, "prepare-after-report")) return;
       // 1. 渲染输入模板
-      const workspacePath = this.ctx.workspaces.get(instance.workspaceId) ?? "";
+      const workspacePath = this.resolveExecutionWorkspacePath(instance);
       const effectiveContext = this.buildRenderContext(instance);
       const inEdges = instance.workflowSnapshot.edges.filter((e) => e.targetNodeId === node.id);
       const allMappings = inEdges.flatMap((e) => e.dataMappings ?? []);
@@ -3317,9 +3446,9 @@ export class OrchestrationEngine {
       serviceTier: executionPrefs.serviceTier,
     })));
 
-    // 获取会话
-    let session = await this.withDatabase(() => this.ctx.sessions.getOrCreate(thread));
-    const workspacePath = this.ctx.workspaces.get(instance.workspaceId) ?? "";
+    const workspacePath = this.resolveExecutionWorkspacePath(instance);
+    // 获取会话：worktree 激活时引擎会话直接挂载在独立目录。
+    let session = await this.withDatabase(() => this.ctx.sessions.getOrCreate(thread, { workspacePath }));
     const projectStore = workspacePath ? new KnowledgeAssetStore(workspacePath) : null;
     const promptRenderer = new XmlNodePromptRenderer();
     let toolRuntime = new ToolRuntimeService(workspacePath, {
@@ -3616,7 +3745,7 @@ export class OrchestrationEngine {
                     }
                     if (shouldNameRequirementDocuments(instance, node, normalizedFinalAnswer)) {
                       const answer = normalizedFinalAnswer.answer;
-                      const title = resolveRequirementDocumentTitle(answer, this.ctx.workspaces.get(instance.workspaceId) ?? "");
+                      const title = resolveRequirementDocumentTitle(answer, this.resolveExecutionWorkspacePath(instance));
                       validateRequirementDocumentPaths(answer, prompt.promptEnvelope.role.outputDefinition,
                         buildDocumentTitlePathSegment(title, buildTaskTitlePathSegment(instance.intakeSnapshot)));
                       normalizedFinalAnswer.answer = { ...answer, summary: title };
@@ -3850,7 +3979,7 @@ export class OrchestrationEngine {
             })));
             threadId = nextThread.threadId;
             thread = nextThread.thread;
-            session = await this.withDatabase(() => this.ctx.sessions.getOrCreate(thread));
+            session = await this.withDatabase(() => this.ctx.sessions.getOrCreate(thread, { workspacePath }));
             const nextToolTransport = await this.withDatabase(() => session.resolvePlatformToolTransport(toolRegistry, "required"));
             if (toolRegistry?.tools.length && nextToolTransport !== "native-dynamic") {
               throw new Error(`当前 ${engine} 提供商未启用编排节点所需的真实工具提交流程，无法在上下文换段后继续执行当前节点。`);
@@ -5928,22 +6057,36 @@ export class OrchestrationEngine {
     nodeState.threadId = null;
   }
 
-  /** 根据目标节点定位条件出边，并返回需要写入 branchTaken 的稳定选择键。 */
+  /** 根据出边 ID 或唯一目标节点定位条件分支，并返回稳定选择键。 */
   private resolveConditionBranchSelection(
     instance: OrchestrationInstance,
     node: WorkflowNode,
     targetNodeId: string,
+    branchEdgeId = "",
   ): { branchTaken: string; branchLabel: string; edge: WorkflowEdge } {
     if (node.type !== "condition") {
       throw new Error(`节点不是条件分支节点: ${node.id}`);
     }
-    if (!targetNodeId) {
-      throw new Error("人工选择分支时必须选择目标节点");
-    }
     const outEdges = instance.workflowSnapshot.edges.filter((edge) => edge.sourceNodeId === node.id);
-    const edge = outEdges.find((item) => item.targetNodeId === targetNodeId) ?? null;
-    if (!edge) {
-      throw new Error(`人工选择分支目标不属于当前条件节点：${targetNodeId}`);
+    let edge: WorkflowEdge | null = null;
+    if (branchEdgeId) {
+      edge = outEdges.find((item) => String(item.id ?? "").trim() === branchEdgeId) ?? null;
+      if (!edge) throw new Error(`人工选择分支不属于当前条件节点：${branchEdgeId}`);
+      if (targetNodeId && edge.targetNodeId !== targetNodeId) {
+        throw new Error(`人工选择分支与目标节点不一致：${branchEdgeId} -> ${edge.targetNodeId}（目标=${targetNodeId}）`);
+      }
+    } else {
+      if (!targetNodeId) {
+        throw new Error("人工选择分支时必须选择目标节点");
+      }
+      const matched = outEdges.filter((item) => item.targetNodeId === targetNodeId);
+      if (matched.length > 1) {
+        throw new Error(`条件节点 ${node.id} 存在多个指向 ${targetNodeId} 的分支，请指定 branchEdgeId`);
+      }
+      edge = matched[0] ?? null;
+      if (!edge) {
+        throw new Error(`人工选择分支目标不属于当前条件节点：${targetNodeId}`);
+      }
     }
     return {
       branchTaken: this.resolveConditionEdgeSelectionKey(edge),
@@ -5962,7 +6105,9 @@ export class OrchestrationEngine {
     branchLabel: string,
     feedback: string | null | undefined,
   ): void {
-    const summary = String(feedback ?? "").trim() || `人工选择分支：${branchLabel}`;
+    const worktree = instance.runtimeConfig?.worktree?.status === "active" ? instance.runtimeConfig.worktree : null;
+    const worktreeSummary = worktree ? `；worktree：${worktree.path}（分支 ${worktree.branch}）` : "";
+    const summary = `${String(feedback ?? "").trim() || `人工选择分支：${branchLabel}`}${worktreeSummary}`;
     nodeState.branchTaken = branchTaken;
     nodeState.humanActionSource = null;
     nodeState.error = null;
@@ -6016,8 +6161,13 @@ export class OrchestrationEngine {
     instance: OrchestrationInstance,
     branchTaken: string,
   ): void {
-    for (const edge of instance.workflowSnapshot.edges.filter((item) => item.sourceNodeId === node.id)) {
-      if (!this.isConditionEdgeSelected(edge, branchTaken)) {
+    const outEdges = instance.workflowSnapshot.edges.filter((item) => item.sourceNodeId === node.id);
+    // 多个分支可能汇合到同一目标节点，只跳过没有选中出边指向的目标。
+    const selectedTargets = new Set(
+      outEdges.filter((edge) => this.isConditionEdgeSelected(edge, branchTaken)).map((edge) => edge.targetNodeId),
+    );
+    for (const edge of outEdges) {
+      if (!this.isConditionEdgeSelected(edge, branchTaken) && !selectedTargets.has(edge.targetNodeId)) {
         this.skipBranch(instanceId, edge.targetNodeId, instance);
       }
     }
@@ -6034,6 +6184,7 @@ export class OrchestrationEngine {
       images?: string[] | null;
       artifactIds?: ArtifactId[] | null;
       targetNodeId?: string | null;
+      branchEdgeId?: string | null;
     },
   ): void {
     const hasFeedbackImages = normalizeFeedbackImages(input?.images).length > 0;
@@ -6073,7 +6224,12 @@ export class OrchestrationEngine {
       if (nodeState.status !== "waiting-feedback" || nodeState.humanActionSource !== "branch_decision") {
         throw new Error("当前节点不在人工选择分支状态");
       }
-      this.resolveConditionBranchSelection(instance, node, String(input?.targetNodeId ?? "").trim());
+      this.resolveConditionBranchSelection(
+        instance,
+        node,
+        String(input?.targetNodeId ?? "").trim(),
+        String(input?.branchEdgeId ?? "").trim(),
+      );
       return;
     }
     const requiredMessage = this.resolveRequiredImprovementFeedbackMessage(nodeState, action);
@@ -6120,8 +6276,8 @@ export class OrchestrationEngine {
     nodeState: NodeExecutionState | null,
   ): void {
     if (!nodeState) return;
-    const workspacePath = this.ctx.workspaces.get(instance.workspaceId) ?? "";
-    const persistence = new ArtifactPersistenceService({ db: this.ctx.db, workspacePath, workspaceId: instance.workspaceId, workspacePathIndex: this.ctx.workspacePathIndex });
+    const workspacePath = this.resolveExecutionWorkspacePath(instance);
+    const persistence = new ArtifactPersistenceService({ db: this.ctx.db, workspacePath, workspaceId: instance.workspaceId, workspacePathIndex: this.resolveArtifactWorkspacePathIndex(instance) });
     const activeArtifacts = this.resolveLatestNodeOutputArtifacts(instance, nodeId, nodeState);
     const activeIds = new Set(activeArtifacts.map((artifact) => artifact.id));
     for (const artifactId of nodeState.outputArtifactIds ?? []) {
@@ -6158,8 +6314,8 @@ export class OrchestrationEngine {
     nodeState: NodeExecutionState | null,
   ): void {
     if (!nodeState) return;
-    const workspacePath = this.ctx.workspaces.get(instance.workspaceId) ?? "";
-    const persistence = new ArtifactPersistenceService({ db: this.ctx.db, workspacePath, workspaceId: instance.workspaceId, workspacePathIndex: this.ctx.workspacePathIndex });
+    const workspacePath = this.resolveExecutionWorkspacePath(instance);
+    const persistence = new ArtifactPersistenceService({ db: this.ctx.db, workspacePath, workspaceId: instance.workspaceId, workspacePathIndex: this.resolveArtifactWorkspacePathIndex(instance) });
     for (const artifactId of nodeState.outputArtifactIds ?? []) {
       const artifact = persistence.discardArtifact(artifactId);
       if (!artifact) continue;
@@ -8105,7 +8261,7 @@ export class OrchestrationEngine {
   private resolveKnowledgeContext(
     instance: OrchestrationInstance,
   ): { catalogs: KnowledgeCatalogSnapshot[]; warnings: NodePromptSnapshot["knowledgeWarnings"]; projectSpecifications: string | null } {
-    const workspacePath = this.ctx.workspaces.get(instance.workspaceId) ?? "";
+    const workspacePath = this.resolveExecutionWorkspacePath(instance);
     const catalogs: KnowledgeCatalogSnapshot[] = [];
     let projectSpecifications: string | null = null;
     const projectStore = workspacePath ? new KnowledgeAssetStore(workspacePath) : null;
@@ -8251,7 +8407,7 @@ export class OrchestrationEngine {
     if (!completion.verifyOutputPath) return { outputPath, outputSha256: null };
     if (!outputPath) throw new Error(`工作项 ${item.clientKey} 缺少 outputPath，不能验证真实产出`);
     if (path.isAbsolute(outputPath)) throw new Error(`工作项 ${item.clientKey} 的 outputPath 必须是工作区相对路径：${outputPath}`);
-    const workspacePath = String(this.ctx.workspaces.get(instance.workspaceId) ?? "").trim();
+    const workspacePath = String(this.resolveExecutionWorkspacePath(instance) ?? "").trim();
     if (!workspacePath) throw new Error(`工作项 ${item.clientKey} 无法解析工作区路径`);
     const workspaceAbs = fs.realpathSync(path.resolve(workspacePath));
     const candidateAbs = path.resolve(workspaceAbs, outputPath);
@@ -9638,7 +9794,7 @@ export class OrchestrationEngine {
     if (primaryKind !== "ui-spec") return;
     if (finalAnswer.control.nextAction !== "continue") return;
     if (finalAnswer.answer.mode !== "file-set") return;
-    const workspacePath = this.ctx.workspaces.get(instance.workspaceId) ?? "";
+    const workspacePath = this.resolveExecutionWorkspacePath(instance);
     if (!workspacePath) return;
 
     const workflowDocsRoot = readWorkflowDocsRootFromWorkspace(workspacePath);
@@ -9698,7 +9854,7 @@ export class OrchestrationEngine {
     }
     // 已登记成果的 Attempt 只重放收尾，不再读取模型写入的草稿。
     if (!finalizing.attempt.artifactId && shouldNameRequirementDocuments(instance, node, execution.finalAnswer)) {
-      const workspacePath = this.ctx.workspaces.get(instance.workspaceId) ?? "";
+      const workspacePath = this.resolveExecutionWorkspacePath(instance);
       const heading = resolveRequirementDocumentTitle(contractValidation.normalizedAnswer, workspacePath);
       const answer = applyDocumentTitleToRequirementFiles(
         contractValidation.normalizedAnswer, workspacePath, buildTaskTitlePathSegment(instance.intakeSnapshot), heading,
@@ -10024,8 +10180,8 @@ export class OrchestrationEngine {
       const existing = this.ctx.db.orchArtifacts.listByNode(instance.id, node.id);
       const { kind } = this.resolveOutputArtifactSpec(node, role);
       const nextVersion = existing.filter((item) => item.kind === kind).length + 1;
-      const workspacePath = this.ctx.workspaces.get(instance.workspaceId) ?? "";
-      const persistence = new ArtifactPersistenceService({ db: this.ctx.db, workspacePath, workspaceId: instance.workspaceId, workspacePathIndex: this.ctx.workspacePathIndex });
+      const workspacePath = this.resolveExecutionWorkspacePath(instance);
+      const persistence = new ArtifactPersistenceService({ db: this.ctx.db, workspacePath, workspaceId: instance.workspaceId, workspacePathIndex: this.resolveArtifactWorkspacePathIndex(instance) });
       const defaultBaseDir = this.resolveDefaultArtifactBaseDir(instance, node, role);
       const artifact = persistence.persist({
         instanceId: instance.id,
@@ -10129,7 +10285,7 @@ export class OrchestrationEngine {
     role: RoleDefinition,
     answer: NodeExecutionEnvelope,
   ): ArtifactOutputPathValidationIssue[] {
-    const workspacePath = this.ctx.workspaces.get(instance.workspaceId) ?? "";
+    const workspacePath = this.resolveExecutionWorkspacePath(instance);
     const defaultBaseDir = this.resolveDefaultArtifactBaseDir(instance, node, role);
     return validateArtifactWorkspaceOutput({
       workspacePath,
@@ -10145,7 +10301,7 @@ export class OrchestrationEngine {
     node: WorkflowNode,
     role: RoleDefinition,
   ): string | null {
-    const workspacePath = this.ctx.workspaces.get(instance.workspaceId) ?? "";
+    const workspacePath = this.resolveExecutionWorkspacePath(instance);
     return workspacePath
       ? buildDefaultArtifactBaseDir({
           workspacePath,
@@ -10167,7 +10323,7 @@ export class OrchestrationEngine {
     taskTitle: string,
     taskTitlePathSegment: string,
   ): Record<string, string> {
-    const workspacePath = this.ctx.workspaces.get(instance.workspaceId) ?? "";
+    const workspacePath = this.resolveExecutionWorkspacePath(instance);
     const producedCount = this.ctx.db.orchArtifacts
       .listSummariesByInstance(instance.id)
       .filter((artifact) => String(artifact.nodeId ?? "") === node.id).length;
@@ -10266,7 +10422,7 @@ export class OrchestrationEngine {
     if (typeof orchInstancesRepo?.get !== "function") return "";
     const instance = orchInstancesRepo.get(artifact.instanceId);
     if (!instance) return "";
-    const workspacePath = this.ctx?.workspaces?.get(instance.workspaceId) ?? "";
+    const workspacePath = this.ctx?.workspaces?.get(instance.workspaceId) ? this.resolveExecutionWorkspacePath(instance) : "";
     if (!workspacePath) return "";
     const orchArtifactFilesRepo = this.ctx?.db?.orchArtifactFiles as {
       listByArtifact?: (id: Artifact["id"]) => Array<any>;

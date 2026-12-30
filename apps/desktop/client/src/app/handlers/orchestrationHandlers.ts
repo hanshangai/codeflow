@@ -1814,7 +1814,15 @@ export async function handleOrchArtifactRevise(ctx: ApiHandlerContext, req: ApiR
   try {
     await ctx.orchEngine.ensureAssetRuntimeSnapshotForExecution(instanceId);
     const resolvedWorkspaceFiles = hydrateArtifactRevisionWorkspaceFiles(answer, workspaceFiles, artifact);
-    writeArtifactRevisionWorkspaceFiles(workspaceId, workspacePath, ctx.workspacePathIndex, resolvedWorkspaceFiles);
+    const worktree = instance.runtimeConfig?.worktree;
+    const worktreePath = worktree && (worktree.status === "active" || worktree.status === "merged") && worktree.path
+      ? worktree.path : null;
+    writeArtifactRevisionWorkspaceFiles(
+      workspaceId,
+      worktreePath ?? workspacePath,
+      worktreePath ? undefined : ctx.workspacePathIndex,
+      resolvedWorkspaceFiles,
+    );
     const revised = await withAssetDraftDatabase(ctx, req.id, () => ctx.orchEngine.reviseArtifact(instanceId, nodeId, artifactId, {
       note,
       answer,
@@ -2878,6 +2886,7 @@ export async function handleOrchInstancesFeedback(ctx: ApiHandlerContext, req: A
   const nodeId = str(req, "nodeId");
   const action = str(req, "action") as FeedbackAction;
   const targetNodeId = nullableString((req.body as any)?.targetNodeId);
+  const branchEdgeId = nullableString((req.body as any)?.branchEdgeId);
   const feedback = nullableString((req.body as any)?.feedback);
   const images = normalizeStringArray((req.body as any)?.images) ?? [];
   const artifactIds = normalizeStringArray((req.body as any)?.artifactIds) as ArtifactId[] | null;
@@ -2912,6 +2921,7 @@ export async function handleOrchInstancesFeedback(ctx: ApiHandlerContext, req: A
       feedback,
       artifactIds,
       targetNodeId,
+      branchEdgeId,
       images,
     });
   } catch (error) {
@@ -3164,13 +3174,13 @@ function createSessionRoleReader(session: OrchAssetAuthorityRuntimeReadSession):
   };
 }
 
-/** 未启动的旧提案只有流程图；v85 调整了研发成果契约，必须使用新图重新生成。 */
+/** 未启动的旧提案只有流程图；v90 增加 worktree 决策，必须使用新图重新生成。 */
 function resolveOutdatedDevelopmentProposal(proposal: WorkflowProposal): string | null {
   const workflow = proposal.draftWorkflow;
   if (isRetiredDevelopmentWorkflow(proposal.workspaceId, workflow.id)) {
     return "该提案使用已退役的内置团队协作，请选择当前团队协作重新生成并确认";
   }
-  if (isUnifiedDevelopmentWorkflow(workflow) && workflow.version < 85) {
+  if (isUnifiedDevelopmentWorkflow(workflow) && workflow.version < 90) {
     return "内置研发流程已更新，请使用当前流程重新生成并确认提案";
   }
   return null;
