@@ -1,6 +1,7 @@
 import {
   CODEX_KEY_SWITCH_CONFLICT_REASONS,
   getEngineProviderLabel,
+  isRetiredEngineProvider,
   normalizeEngineKeyProviderId,
   type EngineModelProviderId,
   type EngineType,
@@ -33,7 +34,7 @@ async function database<T>(ctx: ApiHandlerContext, operation: () => T): Promise<
 /** 处理 `engineKeys.list`：列出所有 Key。 */
 export function handleEngineKeysList(ctx: ApiHandlerContext, req: ApiRequestMessage): void {
   try {
-    const keys = ctx.db.engineKeys.list().map(key => projectEngineKey(ctx, key));
+    const keys = ctx.db.engineKeys.list().filter(key => !isRetiredEngineProvider(key.providerId)).map(key => projectEngineKey(ctx, key));
     const localSubscriptionSelected = ctx.db.engineKeys.isCodexLocalSubscriptionSelected();
     ctx.send({ t: "api.res", id: req.id, status: 200, body: { ok: true, keys, localSubscriptionSelected } });
   } catch (e) {
@@ -50,6 +51,10 @@ export async function handleEngineKeysTest(ctx: ApiHandlerContext, req: ApiReque
     return;
   }
   const providerId = normalizeEngineKeyProviderId(engineInput, typeof body?.providerId === "string" ? body.providerId : null);
+  if (isRetiredEngineProvider(providerId)) {
+    ctx.send({ t: "api.res", id: req.id, status: 400, body: { ok: false, code: "BAD_REQUEST", message: "该模型供应商已下架" } });
+    return;
+  }
   if (!providerId) {
     ctx.send({ t: "api.res", id: req.id, status: 400, body: { ok: false, message: "参数错误：供应商不支持当前引擎" } });
     return;
@@ -124,6 +129,10 @@ export async function handleEngineKeysUpsert(ctx: ApiHandlerContext, req: ApiReq
     return;
   }
   const providerId = normalizeEngineKeyProviderId(engine, providerIdInput);
+  if (isRetiredEngineProvider(providerId)) {
+    ctx.send({ t: "api.res", id: req.id, status: 400, body: { ok: false, code: "BAD_REQUEST", message: "该模型供应商已下架" } });
+    return;
+  }
   if (!providerId) {
     ctx.send({ t: "api.res", id: req.id, status: 400, body: { ok: false, message: "参数错误：供应商不支持当前引擎" } });
     return;
@@ -251,6 +260,9 @@ export async function handleEngineKeysActivate(ctx: ApiHandlerContext, req: ApiR
       return;
     }
     const engine = target.engine as EngineKeyEngine;
+    if (isRetiredEngineProvider(target.providerId)) {
+      throw Object.assign(new Error("该模型供应商已下架"), { code: "CONFLICT", details: { reason: "ENGINE_PROVIDER_RETIRED" } });
+    }
     if (target.source === 'builtin') {
       if (!ctx.builtInRelayCredentials) throw new Error('内置凭据服务尚未就绪');
       const prepareKeySwitch = engine === "codex"

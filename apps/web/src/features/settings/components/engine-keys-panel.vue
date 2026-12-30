@@ -7,6 +7,7 @@ import {
   ENGINE_MODEL_PROVIDERS,
   ENGINE_PROVIDER_BASE_URLS,
   getDefaultEngineProviderId,
+  getActiveEngineModelProviders,
   type AntigravityAuthStatus,
   type ClaudeAuthStatus,
   type CodexSubscriptionStatus,
@@ -53,7 +54,6 @@ import {
   CODEX_RELAY_TARGET,
   DEEPSEEK_RELAY_TARGET,
   GEMINI_RELAY_TARGET,
-  MOONSHOT_RELAY_TARGET,
   QWEN_RELAY_TARGET,
   ZAI_RELAY_TARGET,
   displayBuiltInRelayKeyLabel,
@@ -270,7 +270,6 @@ const PROVIDER_DESCRIPTORS: ProviderDescriptor[] = [
   { engine: "codex", providerId: "openai", label: "OpenAI Codex", engineLabel: "Codex 引擎", builtInTarget: CODEX_RELAY_TARGET },
   { engine: "claude", providerId: "anthropic", label: "Anthropic Claude", engineLabel: "Claude 引擎", builtInTarget: ANTHROPIC_RELAY_TARGET },
   { engine: "claude", providerId: "deepseek", label: "DeepSeek", engineLabel: "DeepSeek 兼容引擎", builtInTarget: DEEPSEEK_RELAY_TARGET },
-  { engine: "claude", providerId: "moonshot", label: "Moonshot / Kimi", engineLabel: "Moonshot 兼容引擎", builtInTarget: MOONSHOT_RELAY_TARGET },
   { engine: "claude", providerId: "zai", label: "Z.AI / 智谱", engineLabel: "Z.AI 兼容引擎", builtInTarget: ZAI_RELAY_TARGET },
   { engine: "claude", providerId: "qwen", label: "Qwen Cloud", engineLabel: "Qwen 兼容引擎", builtInTarget: QWEN_RELAY_TARGET },
   { engine: "antigravity", providerId: "gemini", label: "Google Gemini", engineLabel: "Antigravity 引擎", builtInTarget: GEMINI_RELAY_TARGET },
@@ -421,8 +420,7 @@ watch(sidebarProviders, (list) => {
 }, { immediate: true });
 
 const providerOptions = computed(() =>
-  Object.values(ENGINE_MODEL_PROVIDERS)
-    .filter((provider) => provider.engines.includes(formEngine.value))
+  getActiveEngineModelProviders(formEngine.value)
     .filter((provider) => !props.providerScope || provider.providerId === props.providerScope)
     .map((provider) => ({ value: provider.providerId, label: provider.providerLabel })),
 );

@@ -32,12 +32,6 @@ test.beforeEach(() => setEngineModelCatalogCustomModels([
     defaultReasoningEffort: defaultEffort, contextWindow, maxContextWindow: 1_000_000,
     supportsFastMode: true, supports1MContext: true, enabled: true, createdAt: 1, updatedAt: 1,
   })),
-  ...["kimi-k2.7-code", "kimi-k2.7-code-highspeed"].map(modelId => ({
-    id: `test:claude:${modelId}`, engine: "claude" as const, providerId: "moonshot" as const, modelId, displayName: modelId,
-    inputModalities: ["text" as const], supportedReasoningEfforts: [], defaultReasoningEffort: null,
-    contextWindow: 256_000, maxContextWindow: null, supportsFastMode: false, supports1MContext: false,
-    enabled: true, createdAt: 1, updatedAt: 1,
-  })),
 ]));
 test.afterEach(() => resetEngineModelCatalogRuntimeForTest());
 
@@ -1907,8 +1901,6 @@ test("新模型经聊天 API 保留所选窗口与 effort，并在发送前拒�
       ["claude-sonnet-5", 1_000_000, "high", "ultra"],
       ["glm-5.3", 1_000_000, "max", "medium"],
       ["glm-5.3-flash", 1_000_000, "max", "medium"],
-      ["kimi-k2.7-code", 256_000, null, "high"],
-      ["kimi-k2.7-code-highspeed", 256_000, null, "max"],
     ] as const;
     for (const [model, contextWindow, effort, rejectedEffort] of cases) {
       const threadId = `thread-new-model-${model}`;

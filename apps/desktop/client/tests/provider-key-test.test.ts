@@ -34,7 +34,7 @@ test("Claude 各供应商都按运行时 Bearer 约定发送鉴权头", () => {
   assert.equal(official.headers.authorization, "Bearer sk-ant-test");
   assert.equal(official.headers["x-api-key"], undefined);
   const compatible = buildProviderKeyTestRequest({
-    engine: "claude", providerId: "moonshot", apiKey: "sk-test", baseUrl: null,
+    engine: "claude", providerId: "zai", apiKey: "sk-test", baseUrl: null,
   });
   assert.equal(compatible.headers.authorization, "Bearer sk-test");
 });
@@ -129,6 +129,15 @@ test("engineKeys.test 成功时返回模型和耗时，且不回显 Key", async 
   assert.equal(sent[0].body.model, "deepseek-flash");
   assert.equal(typeof sent[0].body.latencyMs, "number");
   assert.equal(JSON.stringify(sent[0]).includes("sk-secret"), false);
+});
+
+test("engineKeys.test 拒绝已下架的供应商且不发请求", async () => {
+  const { sent, request } = await runEngineKeyTest(new Response(null, { status: 200 }), {
+    engine: "claude", providerId: "moonshot", apiKey: "test-key", baseUrl: "https://relay.example",
+  });
+  assert.equal(request, null);
+  assert.equal(sent[0].status, 400);
+  assert.equal(sent[0].body.message, "该模型供应商已下架");
 });
 
 test("engineKeys.test 供应商拒绝时返回脱敏失败原因", async () => {

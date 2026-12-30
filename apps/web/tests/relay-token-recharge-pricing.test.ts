@@ -84,11 +84,11 @@ test("关闭优惠后常用金额按钮不再提供折扣报价", () => {
 /** 充值面板展示的是「价格配置的前两条」，模型名与供应商都不参与筛选。 */
 test("充值面板按价格配置顺序取前两条，不受供应商限制", () => {
   const groups = buildCodeFlowFeaturedPriceGroups([
-    modelPrice("kimi-k3", "moonshot"),
+    modelPrice("deepseek-v4-pro", "deepseek"),
     modelPrice("claude-opus-5", "anthropic"),
     modelPrice("gpt-5.6-sol"),
   ]);
-  assert.deepEqual(groups.map((group) => group.title), ["Kimi K3", "Claude Opus 5"]);
+  assert.deepEqual(groups.map((group) => group.title), ["DeepSeek V4 Pro 1M", "Claude Opus 5"]);
   assert.deepEqual(groups.map((group) => group.configured), [true, true]);
   assert.equal(groups.length, 2, "最多展示两条");
 });

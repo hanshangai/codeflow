@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createPinia, setActivePinia } from "pinia";
+import { listEngineKeys } from "../src/api/engineKeys.ts";
 import { useEngineStore } from "../src/store/engine.ts";
 
 const ctx = { serverWsOrigin: "ws://127.0.0.1:39280", sessionToken: "test", webSessionId: "web" };
@@ -41,6 +42,37 @@ test("refresh 使用 status engines 与 customModelsByEngine 并刷新工作区�
   assert.deepEqual(engines.byWorkspaceId.ws?.engines.map(engine => engine.engineType), ["codex"]);
   assert.deepEqual(engines.byWorkspaceId.ws?.customModelsByEngine.codex?.map(model => model.id), ["custom-1"]);
   assert.equal(engines.lastError, null);
+});
+
+test("refresh 排除旧 Host 返回的 Moonshot 模型及凭据状态", async t => {
+  setActivePinia(createPinia());
+  const engines = useEngineStore();
+  const moonshot = { id: "kimi-k3", displayName: "Kimi K3", providerId: "moonshot", isDefault: false };
+  const anthropic = { id: "claude-sonnet-5", displayName: "Claude Sonnet 5", providerId: "anthropic", isDefault: true };
+  const custom = { id: "custom-model", displayName: "Custom model", providerId: "anthropic", isDefault: false };
+  t.mock.method(globalThis, "fetch", async () => engineStatus({
+    ok: true,
+    engines: [{
+      ...codexStatus(), engineType: "claude", models: [moonshot, anthropic],
+      providerCredentialStatus: [{ providerId: "moonshot", available: true }, { providerId: "anthropic", available: true }],
+    }],
+    customModelsByEngine: { claude: [moonshot, custom] },
+  }));
+  await engines.refresh(ctx, "old-host");
+
+  const claude = engines.byTypeForWorkspace("old-host").get("claude");
+  assert.deepEqual(claude?.models.map(model => model.id), [anthropic.id]);
+  assert.deepEqual(claude?.providerCredentialStatus?.map(status => status.providerId), ["anthropic"]);
+  assert.deepEqual(engines.customModelsByEngine.claude?.map(model => model.id), [custom.id]);
+});
+
+test("旧 Host 的 Moonshot Key 不参与 Web 可用凭据列表", async t => {
+  t.mock.method(globalThis, "fetch", async () => engineStatus({
+    ok: true, keys: [{ id: "legacy", providerId: "moonshot" }, { id: "current", providerId: "anthropic" }],
+  }));
+  const result = await listEngineKeys(ctx, "old-host");
+  assert.ok(result.ok);
+  assert.deepEqual(result.keys.map(key => key.id), ["current"]);
 });
 
 test("refresh 失败保留旧模型并记录错误", async t => {

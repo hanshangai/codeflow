@@ -79,7 +79,6 @@ test("installed Claude CLI sends supported model, context and thinking parameter
   const baseUrl = `http://127.0.0.1:${address.port}`;
   try {
     for (const model of [
-      "kimi-k2.7-code", "kimi-k2.7-code-highspeed", "kimi-k3",
       "glm-5.3", "glm-5.3-flash", "claude-sonnet-5",
       "claude-fable-5", "deepseek-flash[1m]",
     ]) {
@@ -88,7 +87,7 @@ test("installed Claude CLI sends supported model, context and thinking parameter
       const args = buildClaudeArgs({
         ...prefs, effort: null, text: "Reply OK only.", sessionId: null, inputFormat: "stream-json",
       });
-      // 故意保留“关闭思考”设置，验证 K2.7/GLM 强制思考不会被旧设置覆盖。
+      // 故意保留“关闭思考”设置，验证 GLM 强制思考不会被旧设置覆盖。
       const settingsIndex = args.indexOf("--settings") + 1;
       const settings = JSON.parse(args[settingsIndex]);
       settings.alwaysThinkingEnabled = false;
@@ -120,7 +119,7 @@ test("installed Claude CLI sends supported model, context and thinking parameter
         assert.ok(requests.length > 0, `${model}: no loopback request`);
         for (const request of requests) {
           assert.equal(request.model, model.replace(/\[1m\]$/, ""));
-          if (model.startsWith("kimi-k2.7") || model.startsWith("glm-5.3")) {
+          if (model.startsWith("glm-5.3")) {
             assert.equal(request.thinking?.type, "enabled", `${model}: thinking type`);
             assert.ok(Number(request.thinking?.budget_tokens) > 0);
             assert.equal(request.output_config?.effort, prefs.effort ?? undefined, `${model}: effort`);

@@ -12,7 +12,7 @@ const experts = [
 ];
 const resources = ["团队协作", "规格", "技能 Skills", "MCP", "工具"];
 const engines = ["Codex", "Claude"];
-const models = ["GPT", "Claude", "Deepseek", "GLM", "Kimi", "Qwen", "自定义"];
+const models = ["GPT", "Claude", "Deepseek", "GLM", "Qwen", "自定义"];
 </script>
 
 <template>

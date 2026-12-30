@@ -4,6 +4,8 @@ import { message } from "ant-design-vue";
 import { AppstoreOutlined, DeleteOutlined, EditOutlined, PlusOutlined } from "@ant-design/icons-vue";
 import {
   ENGINE_MODEL_PROVIDERS,
+  getActiveEngineModelProviders,
+  isRetiredEngineModel,
   getSupportedReasoningEffortsForProvider,
   getModelContextWindowBounds,
   toEngineModelInfoFromCustomModel,
@@ -120,6 +122,7 @@ const operating = computed(() => loading.value || submitting.value || Boolean(de
 const initialLoading = computed(() => props.active && loading.value && !models.value.length);
 const scopedModels = computed(() =>
   models.value
+    .filter((model) => !isRetiredEngineModel(model.modelId, model.providerId))
     .filter((model) => !props.engineScope || model.engine === props.engineScope)
     .filter((model) => !props.providerScope || model.providerId === props.providerScope)
     .sort((left, right) => right.updatedAt - left.updatedAt),
@@ -141,8 +144,7 @@ const engineOptions = computed(() =>
     .map((engine) => ({ value: engine, label: engine === "claude" ? "Claude" : "Codex" })),
 );
 const providerOptions = computed(() =>
-  Object.values(ENGINE_MODEL_PROVIDERS)
-    .filter((provider) => provider.engines.includes(form.engine))
+  getActiveEngineModelProviders(form.engine)
     .filter((provider) => !props.providerScope || provider.providerId === props.providerScope)
     .map((provider) => ({ value: provider.providerId, label: provider.providerLabel })),
 );
@@ -461,7 +463,7 @@ watch(() => form.supportedReasoningEfforts.slice(), (efforts) => {
           </a-form-item>
         </div>
         <a-form-item label="模型 ID">
-          <a-input v-model:value="form.modelId" :disabled="!!editingId" placeholder="例如：moonshot-k2-0711、provider/custom-model" />
+          <a-input v-model:value="form.modelId" :disabled="!!editingId" placeholder="例如：provider/custom-model" />
         </a-form-item>
         <a-form-item label="展示名称">
           <a-input v-model:value="form.displayName" placeholder="留空时使用模型 ID" />

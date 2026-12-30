@@ -30,6 +30,23 @@ function setup(t: test.TestContext) {
   return { db, dbPath, closeDb, service, secrets, writes, releasedSessions, failStore: (error: Error) => { storeFailure = error; }, getOwner: () => owner, setOwner: (next: typeof owner) => { owner = next; }, setResponse: (next: typeof response) => { response = next; } };
 }
 
+test('已下架的 Moonshot 凭据保留在本地，禁止重验、签发和使用', async t => {
+  const h = setup(t);
+  const owner = h.getOwner();
+  const stored = h.db.engineKeys.saveBuiltIn({
+    label: 'Moonshot', engine: 'claude', providerId: 'moonshot',
+    baseUrl: 'https://relay.example', serverOrigin: owner.serverOrigin,
+    ownerUserId: owner.ownerUserId, keyId: 'legacy-moonshot', secretRef: 'legacy-ref',
+  });
+  h.db.engineKeys.activate(stored.id);
+  h.setResponse(async () => { assert.fail('已下架供应商不能请求上游签发凭据'); });
+  assert.equal(await h.service.revalidateActive(owner, 'reconnect'), false);
+  await assert.rejects(h.service.ensure({ engine: 'claude', providerId: 'moonshot', requestId: 'enable' }),
+    { code: 'ENGINE_PROVIDER_RETIRED' });
+  assert.throws(() => h.service.acquire({ engine: 'claude', keyId: stored.id }), { code: 'ENGINE_PROVIDER_RETIRED' });
+  assert.equal(h.db.engineKeys.get(stored.id)?.providerId, 'moonshot');
+});
+
 for (const action of ['activate', 'auto'] as const) {
   test(`数据库许可等待后切换账号不能继续旧内置凭据操作：${action}`, async t => {
     const h = setup(t);

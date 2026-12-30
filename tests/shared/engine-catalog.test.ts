@@ -8,6 +8,7 @@ import {
   CLAUDE_MODELS,
   filterEngineModelsByProviderIds,
   getDefaultEngineModel,
+  getActiveEngineModelProviders,
   getDefaultEngineProviderId,
   getEngineModelInfo,
   getEngineModelProviderId,
@@ -20,6 +21,21 @@ import {
   toEngineModelInfoFromCustomModel,
 } from "../../packages/shared/src/engineCatalog.ts";
 import { calculateRelayCostMicros } from "../../packages/shared/src/types/relayPricing.ts";
+
+test("Moonshot is absent from the selectable catalog and saved Kimi thread IDs are preserved", () => {
+  assert.ok(CLAUDE_MODELS.every(model => model.providerId !== "moonshot"));
+  assert.ok(getActiveEngineModelProviders("claude").every(provider => provider.providerId !== "moonshot"));
+  for (const model of ["kimi-k3", "kimi-k3.1-pro", "kimi-k3.1-pro-highspeed", "kimi-k2.7-code", "kimi-k3[1m]"]) {
+    assert.equal(getEngineModelInfo("claude", model), null);
+    assert.equal(resolveThreadPrefsWithCatalogDefaults("claude", { model }).model, model);
+  }
+  assert.equal(getEngineModelProviderId("claude", "kimi-k3"), "moonshot");
+  const legacyModels = [
+    { id: "legacy-custom", displayName: "Legacy custom", providerId: "moonshot" as const, isDefault: false },
+    { id: "kimi-k3", displayName: "Kimi", providerId: "anthropic" as const, isDefault: false },
+  ];
+  assert.deepEqual(mergeEngineModelsWithCustomModels("claude", CLAUDE_MODELS, legacyModels), CLAUDE_MODELS);
+});
 
 test("Claude Fable 5.2 is the default 1M model", () => {
   const defaultModel = getDefaultEngineModel("claude");
@@ -160,18 +176,6 @@ test("Sonnet 5 exposes native 1M, images and the advanced effort ladder", () => 
   assert.throws(() => assertReasoningEffortSupportedForModel("claude", "claude-sonnet-5", "ultra"), /不支持/);
 });
 
-test("Kimi catalog includes K3.1 Pro variants and K3", () => {
-  assert.deepEqual(CLAUDE_MODELS.filter((model) => model.providerId === "moonshot").map((model) => model.id), [
-    "kimi-k3.1-pro", "kimi-k3.1-pro-highspeed", "kimi-k3",
-  ]);
-  for (const modelId of ["kimi-k3.1-pro", "kimi-k3.1-pro-highspeed", "kimi-k3"]) {
-    const model = getEngineModelInfo("claude", modelId);
-    assert.equal(model?.contextWindow, 1_000_000);
-    assert.deepEqual(model?.inputModalities, ["text", "image"]);
-    assert.equal(model?.defaultReasoningEffort, "max");
-  }
-});
-
 test("GLM 5.3 models expose 1M and documented efforts with vision limited to Flash", () => {
   for (const modelId of ["glm-5.3", "glm-5.3-flash"]) {
     const model = getEngineModelInfo("claude", modelId);
@@ -205,7 +209,7 @@ test("GLM and Qwen expose the two latest compatible versions", () => {
 test("model catalogs declare provider metadata for grouped selectors", () => {
   assert.deepEqual(
     [...new Set(CLAUDE_MODELS.map((item) => item.providerLabel))],
-    ["Anthropic Claude", "DeepSeek", "Moonshot / Kimi", "Z.AI / 智谱", "Qwen Cloud"],
+    ["Anthropic Claude", "DeepSeek", "Z.AI / 智谱", "Qwen Cloud"],
   );
   assert.deepEqual(
     [...new Set(CODEX_MODELS.map((item) => item.providerLabel))],
@@ -326,7 +330,6 @@ test("会话读取时迁移已知退役型号，并按目标模型解析偏好",
   assert.equal(gpt6Sol.contextWindow, 500_000);
   assert.equal(gpt6Sol.contextWindowTier, "standard");
   assert.equal(resolveThreadPrefsWithCatalogDefaults("claude", { model: "claude-fable-5[1m]" }).model, "claude-fable-5-2");
-  assert.equal(resolveThreadPrefsWithCatalogDefaults("claude", { model: "kimi-k2.7-code-highspeed" }).model, "kimi-k3.1-pro-highspeed");
   assert.equal(resolveThreadPrefsWithCatalogDefaults("codex", { model: "unknown-model" }).model, "unknown-model");
   const custom = [{ id: "gpt-5.6-sol", displayName: "Custom model", isDefault: false, contextWindow: 200_000 }];
   const matchingCustom = resolveThreadPrefsWithCatalogDefaults("codex", { model: "gpt-5.6-sol" }, [...CODEX_MODELS, ...custom]);
@@ -453,13 +456,12 @@ test("provider effort options follow engine/provider capabilities", () => {
     getSupportedReasoningEffortsForProvider("claude", "anthropic").map((item) => item.reasoningEffort),
     ["low", "medium", "high", "xhigh", "max"],
   );
-  assert.deepEqual(getSupportedReasoningEffortsForProvider("claude", "moonshot").map((item) => item.reasoningEffort), ["low", "medium", "high", "max"]);
+  assert.deepEqual(getSupportedReasoningEffortsForProvider("claude", "moonshot"), []);
   assert.deepEqual(getSupportedReasoningEffortsForProvider("claude", "zai").map((item) => item.reasoningEffort), ["low", "high", "max"]);
   assert.deepEqual(getSupportedReasoningEffortsForProvider("claude", "qwen"), []);
 });
 
 test("thread prefs resolver repairs stale or unsupported historical effort values", () => {
-  assert.equal(resolveThreadPrefsWithCatalogDefaults("claude", { model: "kimi-k3", effort: "medium" }).effort, "max");
   assert.equal(resolveThreadPrefsWithCatalogDefaults("claude", { model: "qwen4-max", effort: "max" }).effort, null);
   assert.equal(resolveThreadPrefsWithCatalogDefaults("claude", { model: "deepseek-v4-pro", effort: "medium" }).effort, "high");
 });
@@ -500,8 +502,8 @@ test("custom models merge into catalog with provider metadata", () => {
     id: "custom-1",
     engine: "claude",
     providerId: "anthropic",
-    modelId: "moonshot-k2-0711",
-    displayName: "Moonshot K2",
+    modelId: "custom-claude",
+    displayName: "Custom Claude",
     inputModalities: ["text"],
     supportedReasoningEfforts: [],
     defaultReasoningEffort: null,
@@ -515,8 +517,8 @@ test("custom models merge into catalog with provider metadata", () => {
   });
   const merged = mergeEngineModelsWithCustomModels("claude", CLAUDE_MODELS, [custom]);
 
-  assert.equal(getEngineModelInfo("claude", "moonshot-k2-0711", merged)?.displayName, "Moonshot K2");
-  assert.equal(getEngineModelProviderId("claude", "moonshot-k2-0711", merged), "anthropic");
+  assert.equal(getEngineModelInfo("claude", "custom-claude", merged)?.displayName, "Custom Claude");
+  assert.equal(getEngineModelProviderId("claude", "custom-claude", merged), "anthropic");
 });
 
 test("custom model without effort catalog does not fall back to engine default effort", () => {

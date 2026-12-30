@@ -29,19 +29,6 @@ const DEEPSEEK_EFFORTS: NonNullable<EngineModelInfo["supportedReasoningEfforts"]
   { reasoningEffort: "max", description: "最大思考强度，适合复杂代理与编码任务" },
 ];
 
-const KIMI_K3_EFFORTS: NonNullable<EngineModelInfo["supportedReasoningEfforts"]> = [
-  { reasoningEffort: "low", description: "低强度思考" },
-  { reasoningEffort: "high", description: "深度思考" },
-  { reasoningEffort: "max", description: "最大思考强度" },
-];
-
-const KIMI_K31_EFFORTS: NonNullable<EngineModelInfo["supportedReasoningEfforts"]> = [
-  { reasoningEffort: "low", description: "低强度思考" },
-  { reasoningEffort: "medium", description: "均衡思考与速度" },
-  { reasoningEffort: "high", description: "深度思考" },
-  { reasoningEffort: "max", description: "最大思考强度" },
-];
-
 const GLM_EFFORTS: NonNullable<EngineModelInfo["supportedReasoningEfforts"]> = [
   { reasoningEffort: "low", description: "轻量思考，适合简单任务" },
   { reasoningEffort: "high", description: "增强思考，适合日常编码" },
@@ -109,7 +96,6 @@ export const ENGINE_PROVIDER_BASE_URLS: Record<EngineModelProviderId, string> = 
 const MODEL_PROVIDER_ANTHROPIC = pickEngineModelProvider("anthropic");
 const MODEL_PROVIDER_DEEPSEEK = pickEngineModelProvider("deepseek");
 const MODEL_PROVIDER_GEMINI = pickEngineModelProvider("gemini");
-const MODEL_PROVIDER_MOONSHOT = pickEngineModelProvider("moonshot");
 const MODEL_PROVIDER_OPENAI = pickEngineModelProvider("openai");
 const MODEL_PROVIDER_QWEN = pickEngineModelProvider("qwen");
 const MODEL_PROVIDER_ZAI = pickEngineModelProvider("zai");
@@ -237,39 +223,6 @@ export const CLAUDE_MODELS: EngineModelInfo[] = [
     contextWindow: 1_000_000,
   },
   {
-    ...MODEL_PROVIDER_MOONSHOT,
-    id: "kimi-k3.1-pro",
-    displayName: "Kimi K3.1 Pro",
-    description: "适合长时间编码与多模态代理任务",
-    isDefault: false,
-    supportedReasoningEfforts: KIMI_K31_EFFORTS,
-    defaultReasoningEffort: "max",
-    inputModalities: ["text", "image"],
-    contextWindow: 1_000_000,
-  },
-  {
-    ...MODEL_PROVIDER_MOONSHOT,
-    id: "kimi-k3.1-pro-highspeed",
-    displayName: "Kimi K3.1 Pro Highspeed",
-    description: "Kimi K3.1 Pro 的高速版本",
-    isDefault: false,
-    supportedReasoningEfforts: KIMI_K31_EFFORTS,
-    defaultReasoningEffort: "max",
-    inputModalities: ["text", "image"],
-    contextWindow: 1_000_000,
-  },
-  {
-    ...MODEL_PROVIDER_MOONSHOT,
-    id: "kimi-k3",
-    displayName: "Kimi K3",
-    description: "Moonshot 旗舰模型，适合长程编码、视觉理解与工具调用任务",
-    isDefault: false,
-    supportedReasoningEfforts: KIMI_K3_EFFORTS,
-    defaultReasoningEffort: "max",
-    inputModalities: ["text", "image"],
-    contextWindow: 1_000_000,
-  },
-  {
     ...MODEL_PROVIDER_ZAI,
     id: "glm-5.4",
     displayName: "GLM-5.4",
@@ -376,9 +329,6 @@ const RETIRED_THREAD_MODELS: Record<EngineType, Readonly<Record<string, string>>
     "claude-opus-4-5-20251101": "claude-opus-5-5",
     "claude-sonnet-4-6": "claude-sonnet-5-5",
     "claude-sonnet-4-5-20250929": "claude-sonnet-5-5",
-    "kimi-k2.7-code": "kimi-k3.1-pro",
-    "kimi-k2.7-code-highspeed": "kimi-k3.1-pro-highspeed",
-    "kimi-k2.6": "kimi-k3",
     "glm-5.1": "glm-5.4",
     "glm-5-turbo": "glm-5.4",
     "glm-4.7": "glm-5.4",
@@ -616,6 +566,22 @@ export function getDefaultEngineProviderId(engine: EngineType): EngineModelProvi
   return DEFAULT_ENGINE_PROVIDER_IDS[engine];
 }
 
+/** 下架供应商仅保留历史数据解析。 */
+export function isRetiredEngineProvider(providerId: string | null | undefined): boolean {
+  return providerId?.trim() === "moonshot";
+}
+
+/** 判断供应商或模型 ID 是否属于已下架的模型。 */
+export function isRetiredEngineModel(modelId: string, providerId?: string | null): boolean {
+  return isRetiredEngineProvider(providerId) || /^(?:kimi|moonshot)(?:-|\[|\s|$)/iu.test(modelId.trim());
+}
+
+/** 列出引擎当前可配置的供应商。 */
+export function getActiveEngineModelProviders(engine: EngineType) {
+  return Object.values(ENGINE_MODEL_PROVIDERS)
+    .filter(provider => provider.engines.includes(engine) && !isRetiredEngineProvider(provider.providerId));
+}
+
 /** 校验供应商是否可用于指定执行引擎。 */
 export function isEngineProviderAllowed(engine: EngineType, providerId: string | null | undefined): providerId is EngineModelProviderId {
   const normalized = String(providerId ?? "").trim() as EngineModelProviderId;
@@ -772,7 +738,7 @@ export function mergeEngineModelsWithCustomModels(
   const seen = new Set(merged.map((model) => model.id));
   for (const model of customModels ?? []) {
     const modelId = String(model?.id ?? "").trim();
-    if (!modelId || seen.has(modelId)) continue;
+    if (!modelId || seen.has(modelId) || isRetiredEngineModel(modelId, model.providerId)) continue;
     seen.add(modelId);
     merged.push({ ...model, id: modelId, isDefault: false });
   }
