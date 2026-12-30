@@ -32,12 +32,13 @@ export function resolveProviderTestModel(engine: EngineType, providerId: EngineM
     ?? models.find((model) => model.providerId === providerId))?.id ?? null;
 }
 
-/** 构造一次最小请求，验证 Key、Base URL 与供应商连通性；路径与真实 SDK 追加规则一致。 */
-export function buildProviderKeyTestRequest(config: ProviderKeyTestConfig): ProviderKeyTestHttpRequest {
+/** 按供应商协议构造请求；指定型号时发送 hi，否则沿用连接探测。 */
+export function buildProviderKeyTestRequest(config: ProviderKeyTestConfig, modelId?: string): ProviderKeyTestHttpRequest {
   const baseUrl = (config.baseUrl?.trim() || ENGINE_PROVIDER_BASE_URLS[config.providerId]).replace(/\/+$/u, "");
   if (!baseUrl) throw new Error("缺少 Base URL，无法测试连接");
-  const model = resolveProviderTestModel(config.engine, config.providerId);
+  const model = modelId ?? resolveProviderTestModel(config.engine, config.providerId);
   if (!model) throw new Error(`供应商 ${getEngineProviderLabel(config.providerId)} 没有可用于测试的模型`);
+  const prompt = modelId ? "hi" : "ping";
   if (config.engine === "claude") {
     // 运行时把 Key 注入 ANTHROPIC_AUTH_TOKEN，SDK 固定追加 /v1/messages 并使用 Bearer。
     return {
@@ -49,7 +50,12 @@ export function buildProviderKeyTestRequest(config: ProviderKeyTestConfig): Prov
         "anthropic-version": "2023-06-01",
         authorization: `Bearer ${config.apiKey}`,
       },
-      body: JSON.stringify({ model, max_tokens: 1, messages: [{ role: "user", content: "ping" }] }),
+      body: JSON.stringify({
+        // [1m] 是 Claude CLI 的上下文选项，Messages API 使用基础型号。
+        model: modelId ? model.replace(/\[1m\]$/u, "") : model,
+        max_tokens: modelId ? 256 : 1,
+        messages: [{ role: "user", content: prompt }],
+      }),
     };
   }
   if (config.engine === "antigravity") {
@@ -64,8 +70,8 @@ export function buildProviderKeyTestRequest(config: ProviderKeyTestConfig): Prov
         "x-goog-api-key": config.apiKey,
       },
       body: JSON.stringify({
-        contents: [{ role: "user", parts: [{ text: "ping" }] }],
-        generationConfig: { maxOutputTokens: 1 },
+        contents: [{ role: "user", parts: [{ text: prompt }] }],
+        generationConfig: { maxOutputTokens: modelId ? 512 : 1 },
       }),
     };
   }
@@ -78,8 +84,46 @@ export function buildProviderKeyTestRequest(config: ProviderKeyTestConfig): Prov
       "content-type": "application/json",
       authorization: `Bearer ${config.apiKey}`,
     },
-    body: JSON.stringify({ model, input: "ping" }),
+    body: JSON.stringify(modelId ? { model, input: prompt, store: false, max_output_tokens: 512 } : { model, input: prompt }),
   };
+}
+
+type ProviderReplyPart = { type?: string; text?: unknown; thought?: boolean };
+type ProviderReply = {
+  type?: string;
+  status?: string;
+  error?: unknown;
+  content?: ProviderReplyPart[];
+  output?: Array<{ type?: string; role?: string; content?: ProviderReplyPart[] }>;
+  candidates?: Array<{ content?: { parts?: ProviderReplyPart[] } }>;
+};
+
+/** 各协议只认面向用户的可见文本，思考块和工具调用不能算作模型回复。 */
+export function assertProviderModelReply(engine: EngineType, responseText: string, apiKey: string): void {
+  let reply: ProviderReply | null;
+  try {
+    reply = responseText.trim() ? JSON.parse(responseText) : null;
+  } catch {
+    throw Object.assign(new Error("供应商响应不是有效的 JSON"), { code: "MODEL_TEST_BAD_RESPONSE" });
+  }
+  if (reply?.error != null || reply?.type === "error") {
+    throw Object.assign(new Error(summarizeProviderTestFailure(200, responseText, apiKey)), { code: "MODEL_TEST_PROVIDER_ERROR" });
+  }
+  const hasText = (part: ProviderReplyPart | null) => typeof part?.text === "string" && part.text.trim().length > 0;
+  let hasReply = false;
+  if (engine === "claude") {
+    hasReply = Array.isArray(reply?.content) && reply.content.some(part => part?.type === "text" && hasText(part));
+  } else if (engine === "codex") {
+    hasReply = (reply?.status == null || reply.status === "completed") && Array.isArray(reply?.output) && reply.output.some(item =>
+      item?.type === "message" && item.role === "assistant" && Array.isArray(item.content)
+      && item.content.some(part => part?.type === "output_text" && hasText(part)),
+    );
+  } else {
+    hasReply = Array.isArray(reply?.candidates) && reply.candidates.some(item =>
+      Array.isArray(item?.content?.parts) && item.content.parts.some(part => part?.thought !== true && hasText(part)),
+    );
+  }
+  if (!hasReply) throw Object.assign(new Error("模型没有返回可见文本"), { code: "MODEL_TEST_NO_REPLY" });
 }
 
 /** 有界读取测试响应，避免错误 Base URL 返回超大响应体占满内存。 */

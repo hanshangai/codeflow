@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import type { EngineModelProviderId, EngineType } from '@codeflowai/shared';
+import { isRetiredEngineProvider, type EngineModelProviderId, type EngineType } from '@codeflowai/shared';
 
 import { logger } from '../logger.js';
 
@@ -188,6 +188,7 @@ export function createBuiltInRelayCredentialService(input: {
 
   /** 启用使用调用时的账号，按 ID 重验时只接受原本已选中的 Key。 */
   async function ensure(request: BuiltInRelayEnsureInput): Promise<PersistedEngineKey> {
+    if (isRetiredEngineProvider(request.providerId)) throw denied('ENGINE_PROVIDER_RETIRED');
     const snapshot = owner();
     const keyId = request.revalidateKeyId;
     if (!keyId) return ensureForOwner(request, snapshot);
@@ -207,6 +208,7 @@ export function createBuiltInRelayCredentialService(input: {
   function activeKeysForOwner(snapshot: DesktopCloudAccountOwner): PersistedEngineKey[] {
     input.assertOwner(snapshot);
     return input.repo.list().filter(key => key.isActive && key.source === 'builtin'
+      && !isRetiredEngineProvider(key.providerId)
       && key.serverOrigin === snapshot.serverOrigin && key.ownerUserId === snapshot.ownerUserId);
   }
 
@@ -234,6 +236,7 @@ export function createBuiltInRelayCredentialService(input: {
 
   /** 已知自配保持原值；内置从内存许可取值，永不返回 null 触发认证回落。 */
   function resolveCredentials(key: PersistedEngineKey): EngineCredentialConfig {
+    if (isRetiredEngineProvider(key.providerId)) throw denied('ENGINE_PROVIDER_RETIRED', key.id);
     assertEngineKeySourceVerified(key);
     if (key.source !== 'builtin') return { apiKey: key.apiKey, baseUrl: key.baseUrl };
     return permission(key).config;
@@ -242,6 +245,7 @@ export function createBuiltInRelayCredentialService(input: {
   /** 新引擎操作取得冻结配置；回合内部连续 HTTP 使用同一份材料。 */
   function acquire(request: { engine: EngineType; providerId?: EngineModelProviderId; keyId?: string; threadId?: string; turnId?: string; requestId?: string }): EngineCredentialLease {
     const key = request.keyId ? input.repo.get(request.keyId) : request.providerId ? input.repo.getActive(request.engine, request.providerId) : input.repo.getFirstActiveForEngine(request.engine);
+    if (isRetiredEngineProvider(request.providerId) || isRetiredEngineProvider(key?.providerId)) throw denied('ENGINE_PROVIDER_RETIRED', key?.id);
     if (!key) {
       if (request.engine === 'codex' && (!request.providerId || request.providerId === 'openai') && input.repo.isCodexLocalSubscriptionSelected()) {
         const unavailableReason = input.getCodexLocalSubscriptionUnavailableReason?.() ?? null;
@@ -329,7 +333,7 @@ export function createBuiltInRelayCredentialService(input: {
 
   /** 仅供状态投影，当前许可检查失败不允许形成原生认证替代路径。 */
   function isAvailable(key: PersistedEngineKey): boolean {
-    if (key.source === 'unknown') return false;
+    if (key.source === 'unknown' || isRetiredEngineProvider(key.providerId)) return false;
     if (key.source !== 'builtin') return Boolean(key.apiKey);
     const permit = permissions.get(key.id), current = input.getOwner();
     if (!permit?.valid || !current || !sameOwner(permit.owner, current)) return false;

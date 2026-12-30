@@ -8,13 +8,16 @@ import type {
   TestEngineKeyResponseBody,
   UpsertEngineKeyRequestBody,
 } from "@codeflowai/shared";
+import { isRetiredEngineProvider } from "@codeflowai/shared";
 
 import { requestJson, type ApiRequestContext } from "./request";
 
-/** 列出所有引擎 Key。 */
-export function listEngineKeys(ctx: ApiRequestContext, workspaceId?: string) {
+/** 列出当前供应商的引擎 Key，兼容旧 Host 返回的历史记录。 */
+export async function listEngineKeys(ctx: ApiRequestContext, workspaceId?: string) {
   const qs = workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : "";
-  return requestJson<ListEngineKeysResponseBody>(ctx, { method: "GET", path: `/api/engine-keys${qs}` });
+  const result = await requestJson<ListEngineKeysResponseBody>(ctx, { method: "GET", path: `/api/engine-keys${qs}` });
+  if (!result.ok) return result;
+  return { ...result, keys: result.keys.filter(key => !isRetiredEngineProvider(key.providerId)) };
 }
 
 /** 新增或更新引擎 Key。 */

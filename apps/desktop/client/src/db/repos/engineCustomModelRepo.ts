@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import {
   getEngineModelInfo,
   getSupportedReasoningEffortsForProvider,
+  isRetiredEngineModel,
   normalizeEngineKeyProviderId,
   type EngineCustomModelEntry,
   type EngineModelProviderId,
@@ -228,6 +229,7 @@ function toEntry(row: Row): EngineCustomModelEntry {
   };
 }
 
+/** 校验新增或合并历史字段后的模型配置，不写入已下架供应商的模型。 */
 function normalizeUpsertData(input: EngineCustomModelUpsertData): EngineCustomModelEntry {
   const engine = input.engine === "claude" || input.engine === "codex" ? input.engine : null;
   if (!engine) throw new Error("参数错误：engine 必须为 claude 或 codex");
@@ -235,6 +237,7 @@ function normalizeUpsertData(input: EngineCustomModelUpsertData): EngineCustomMo
   if (!providerId) throw new Error("参数错误：供应商不支持当前引擎");
   const modelId = String(input.modelId ?? "").trim();
   if (!modelId) throw new Error("参数错误：modelId 不能为空");
+  if (isRetiredEngineModel(modelId, providerId)) throw new Error("参数错误：该模型供应商已下架");
   const supportedReasoningEfforts = normalizeReasoningEffortOptionsForRepo(input.supportedReasoningEfforts);
   assertReasoningEffortsSupportedForProvider(engine, providerId, supportedReasoningEfforts);
   const defaultReasoningEffort = normalizeDefaultReasoningEffort(input.defaultReasoningEffort, supportedReasoningEfforts);

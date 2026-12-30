@@ -3,7 +3,7 @@ import test from "node:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createDefaultRoleExecutionConfig, type DesktopApiRequest, type WorkspaceId } from "@codeflowai/shared";
+import { createDefaultRoleExecutionConfig, getEngineModels, type DesktopApiRequest, type WorkspaceId } from "@codeflowai/shared";
 import { openClientDb } from "../src/db/clientDb.ts";
 import { ThreadStore } from "../src/threads/threadStore.ts";
 import { executeDesktopApiRequest } from "../src/app/executeDesktopApiRequest.ts";
@@ -52,6 +52,91 @@ test("desktop custom model CRUD writes the real local catalog without a cloud ow
   assert.equal(f.db.engineCustomModels.get(model.id), null);
   assert.equal((await f.call({ method: "engineCustomModels.list", body: { workspaceId: "other:project" } })).status, 400);
   assert.deepEqual(f.sent, []);
+});
+
+test("desktop model test sends hi to the selected built-in or custom model using its active key", async t => {
+  const f = await fixture(t);
+  const claude = getEngineModels("claude").find(model => model.id.endsWith("[1m]"))!;
+  const gemini = getEngineModels("antigravity")[1]!;
+  f.db.engineCustomModels.insert({ engine: "codex", providerId: "openai", modelId: "audit-model", enabled: false });
+  f.db.engineKeys.insert({ engine: "claude", providerId: "anthropic", label: "Claude", apiKey: "test-claude", baseUrl: "https://claude.example" });
+  f.db.engineKeys.insert({ engine: "codex", providerId: "openai", label: "Codex", apiKey: "test-codex", baseUrl: "https://codex.example/v1" });
+  f.db.engineKeys.insert({ engine: "codex", providerId: "openai", label: "备用", apiKey: "test-inactive", baseUrl: "https://inactive.example/v1" });
+  f.db.engineKeys.insert({ engine: "antigravity", providerId: "gemini", label: "Gemini", apiKey: "test-gemini", baseUrl: "https://gemini.example" });
+  const requests: { url: string; headers: Headers; body: any }[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    requests.push({ url, headers: new Headers(init.headers), body: JSON.parse(String(init.body)) });
+    if (url.includes("/messages")) return Response.json({ content: [{ type: "text", text: "Hello" }] });
+    if (url.includes("/responses")) return Response.json({ status: "completed", output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "Hello" }] }] });
+    return Response.json({ candidates: [{ content: { parts: [{ text: "Hello" }] } }] });
+  });
+  for (const [engine, modelId] of [["claude", claude.id], ["codex", "audit-model"], ["antigravity", gemini.id]]) {
+    const result = await f.call({ method: "engineKeys.testModel", body: { workspaceId: f.workspaceId, engine, modelId } });
+    assert.equal(result.status, 200, JSON.stringify(result));
+    assert.equal((result.body as any).model, modelId);
+  }
+  assert.equal(requests[0]?.url, "https://claude.example/v1/messages");
+  assert.equal(requests[0]?.body.model, claude.id.replace(/\[1m\]$/u, ""));
+  assert.deepEqual(requests[0]?.body.messages, [{ role: "user", content: "hi" }]);
+  assert.equal(requests[1]?.url, "https://codex.example/v1/responses");
+  assert.equal(requests[1]?.headers.get("authorization"), "Bearer test-codex");
+  assert.equal(requests[1]?.body.model, "audit-model");
+  assert.equal(requests[1]?.body.input, "hi");
+  assert.equal(requests[2]?.url, `https://gemini.example/v1beta/models/${gemini.id}:generateContent`);
+  assert.equal(requests[2]?.headers.get("x-goog-api-key"), "test-gemini");
+  assert.deepEqual(requests[2]?.body.contents, [{ role: "user", parts: [{ text: "hi" }] }]);
+});
+
+test("desktop model test rejects missing credentials and blank, reasoning-only or failed replies", async t => {
+  const f = await fixture(t);
+  const modelId = getEngineModels("claude").find(model => model.providerId === "anthropic")!.id;
+  const call = () => f.call({ method: "engineKeys.testModel", body: { workspaceId: f.workspaceId, engine: "claude", modelId } });
+  let response = Response.json({});
+  const fetchMock = t.mock.method(globalThis, "fetch", async () => response);
+  assert.equal(((await call()).body as any).code, "MODEL_TEST_KEY_REQUIRED");
+  assert.equal((await f.call({ method: "engineKeys.testModel", body: { workspaceId: f.workspaceId, engine: "claude", modelId: "unknown-model" } })).status, 404);
+  assert.equal((await f.call({ method: "engineKeys.testModel", body: { workspaceId: f.workspaceId, engine: "claude", modelId, baseUrl: "https://other.example" } })).status, 400);
+  assert.equal(fetchMock.mock.callCount(), 0);
+  f.db.engineKeys.insert({ engine: "claude", providerId: "anthropic", label: "Claude", apiKey: "test-secret", baseUrl: "https://claude.example" });
+  response = Response.json({ content: [{ type: "text", text: " " }, { type: "thinking", thinking: "Hello" }] });
+  assert.equal(((await call()).body as any).code, "MODEL_TEST_NO_REPLY");
+  response = Response.json({ error: { message: "Invalid key test-secret" } }, { status: 401 });
+  const failed = await call();
+  assert.equal((failed.body as any).ok, false);
+  assert.match((failed.body as any).message, /Invalid key \*\*\*/u);
+  assert.doesNotMatch(JSON.stringify(failed), /test-secret/u);
+  assert.equal((await f.call({ method: "engineKeys.testModel", body: { workspaceId: "foreign:project", engine: "claude", modelId } })).status, 400);
+});
+
+test("desktop model test uses and releases the trusted built-in relay lease", async t => {
+  const f = await fixture(t);
+  const modelId = getEngineModels("codex")[0]!.id;
+  let acquired = 0, checked = 0, released = 0, invalidated = false;
+  f.ctx.builtInRelayCredentials = {
+    acquire(input: unknown) {
+      assert.deepEqual(input, { engine: "codex", providerId: "openai", requestId: `audit-${++acquired + 1}` });
+      return {
+        config: { apiKey: "test-relay", baseUrl: "https://relay.example/v1" },
+        assertCurrent() {
+          checked++;
+          if (invalidated) throw Object.assign(new Error("中转凭据已失效"), { code: "BUILT_IN_RELAY_REVALIDATION_REQUIRED" });
+        },
+        release() { released++; },
+      };
+    },
+  } as never;
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    assert.equal(url, "https://relay.example/v1/responses");
+    assert.equal(new Headers(init.headers).get("authorization"), "Bearer test-relay");
+    invalidated = acquired === 2;
+    return Response.json({ status: "completed", output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "Hello" }] }] });
+  });
+  const call = () => f.call({ method: "engineKeys.testModel", body: { workspaceId: f.workspaceId, engine: "codex", modelId } });
+  assert.equal((await call()).status, 200);
+  const result = await call();
+  assert.equal((result.body as any).code, "BUILT_IN_RELAY_REVALIDATION_REQUIRED");
+  assert.equal(checked, 4);
+  assert.equal(released, 2);
 });
 
 test("desktop asset exchange preserves personal assets and forbids forging builtin authority", async t => {

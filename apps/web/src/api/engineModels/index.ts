@@ -1,11 +1,20 @@
 import type {
   DeleteEngineCustomModelRequestBody,
   EngineCustomModelEntry,
+  EngineType,
   ListEngineCustomModelsResponseBody,
   UpsertEngineCustomModelRequestBody,
 } from "@codeflowai/shared";
 
 import { requestJson, type ApiRequestContext } from "../request";
+import { requestDesktopApi } from "../../services/desktop";
+
+/** 仅通过桌面本机桥测试指定模型，凭据由 Client 按目录读取。 */
+export function testEngineModel(workspaceId: string, engine: EngineType, modelId: string) {
+  return requestDesktopApi<{ model: string; latencyMs: number }>({
+    method: "engineKeys.testModel", body: { workspaceId, engine, modelId },
+  });
+}
 
 /** 列出当前 Client 的自定义模型目录。 */
 export function listEngineCustomModels(ctx: ApiRequestContext, workspaceId?: string) {

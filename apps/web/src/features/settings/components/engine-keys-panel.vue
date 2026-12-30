@@ -7,6 +7,7 @@ import {
   ENGINE_MODEL_PROVIDERS,
   ENGINE_PROVIDER_BASE_URLS,
   getDefaultEngineProviderId,
+  getActiveEngineModelProviders,
   type AntigravityAuthStatus,
   type ClaudeAuthStatus,
   type CodexSubscriptionStatus,
@@ -53,7 +54,6 @@ import {
   CODEX_RELAY_TARGET,
   DEEPSEEK_RELAY_TARGET,
   GEMINI_RELAY_TARGET,
-  MOONSHOT_RELAY_TARGET,
   QWEN_RELAY_TARGET,
   ZAI_RELAY_TARGET,
   displayBuiltInRelayKeyLabel,
@@ -270,7 +270,6 @@ const PROVIDER_DESCRIPTORS: ProviderDescriptor[] = [
   { engine: "codex", providerId: "openai", label: "OpenAI Codex", engineLabel: "Codex 引擎", builtInTarget: CODEX_RELAY_TARGET },
   { engine: "claude", providerId: "anthropic", label: "Anthropic Claude", engineLabel: "Claude 引擎", builtInTarget: ANTHROPIC_RELAY_TARGET },
   { engine: "claude", providerId: "deepseek", label: "DeepSeek", engineLabel: "DeepSeek 兼容引擎", builtInTarget: DEEPSEEK_RELAY_TARGET },
-  { engine: "claude", providerId: "moonshot", label: "Moonshot / Kimi", engineLabel: "Moonshot 兼容引擎", builtInTarget: MOONSHOT_RELAY_TARGET },
   { engine: "claude", providerId: "zai", label: "Z.AI / 智谱", engineLabel: "Z.AI 兼容引擎", builtInTarget: ZAI_RELAY_TARGET },
   { engine: "claude", providerId: "qwen", label: "Qwen Cloud", engineLabel: "Qwen 兼容引擎", builtInTarget: QWEN_RELAY_TARGET },
   { engine: "antigravity", providerId: "gemini", label: "Google Gemini", engineLabel: "Antigravity 引擎", builtInTarget: GEMINI_RELAY_TARGET },
@@ -421,8 +420,7 @@ watch(sidebarProviders, (list) => {
 }, { immediate: true });
 
 const providerOptions = computed(() =>
-  Object.values(ENGINE_MODEL_PROVIDERS)
-    .filter((provider) => provider.engines.includes(formEngine.value))
+  getActiveEngineModelProviders(formEngine.value)
     .filter((provider) => !props.providerScope || provider.providerId === props.providerScope)
     .map((provider) => ({ value: provider.providerId, label: provider.providerLabel })),
 );
@@ -1914,7 +1912,7 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
 
       <div v-if="props.surface === 'h5'" class="ek-panel__mobile-tabs" role="tablist" aria-label="模型与密钥内容">
         <button type="button" role="tab" :aria-selected="mobileSection === 'keys'" @click="mobileSection = 'keys'" data-analytics-event="engine_keys_panel_mobile_section">密钥管理</button>
-        <button type="button" role="tab" :aria-selected="mobileSection === 'models'" @click="mobileSection = 'models'" data-analytics-event="engine_keys_panel_mobile_section">自定义模型</button>
+        <button type="button" role="tab" :aria-selected="mobileSection === 'models'" @click="mobileSection = 'models'" data-analytics-event="engine_keys_panel_mobile_section">{{ isDesktopWorkspace(config, effectiveWorkspaceId) ? "模型" : "自定义模型" }}</button>
       </div>
 
       <!-- 右侧 provider 详情 -->
@@ -2292,11 +2290,13 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
 
       <EngineCustomModelsPanel
         class="ek-panel__custom-models"
-        v-show="selectedProvider?.engine !== 'antigravity' && (props.surface !== 'h5' || mobileSection === 'models')"
+        v-show="(selectedProvider?.engine !== 'antigravity' || isDesktopWorkspace(config, effectiveWorkspaceId)) && (props.surface !== 'h5' || mobileSection === 'models')"
         :active="props.active && (props.surface !== 'h5' || mobileSection === 'models')"
         :surface="props.surface"
         :engine-scope="selectedProvider?.engine ?? props.engineScope"
         :provider-scope="selectedProviderId ?? props.providerScope"
+        :workspace-id="effectiveWorkspaceId"
+        :credential-revision="scopeSnapshot.lastUpdatedAt"
         hide-disabled-reason-alert
         external-initial-loading-indicator
         @initial-loading-change="customModelsInitialLoading = $event"

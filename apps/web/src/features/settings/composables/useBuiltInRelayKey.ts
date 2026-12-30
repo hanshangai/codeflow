@@ -32,7 +32,6 @@ export type BuiltInRelaySyncOptions = {
 
 export const ANTHROPIC_RELAY_TARGET: BuiltInRelayTarget = { engine: "claude", providerId: "anthropic", label: "Claude" };
 export const DEEPSEEK_RELAY_TARGET: BuiltInRelayTarget = { engine: "claude", providerId: "deepseek", label: "DeepSeek" };
-export const MOONSHOT_RELAY_TARGET: BuiltInRelayTarget = { engine: "claude", providerId: "moonshot", label: "Moonshot / Kimi" };
 export const QWEN_RELAY_TARGET: BuiltInRelayTarget = { engine: "claude", providerId: "qwen", label: "Qwen" };
 export const ZAI_RELAY_TARGET: BuiltInRelayTarget = { engine: "claude", providerId: "zai", label: "Z.AI" };
 export const CODEX_RELAY_TARGET: BuiltInRelayTarget = { engine: "codex", providerId: "openai", label: "Codex" };

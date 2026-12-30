@@ -16,7 +16,7 @@ import { resetEngineModelCatalogRuntimeForTest, setEngineModelCatalogCustomModel
 /** 本机内置模型已覆盖主流 Claude 模型；历史兼容模型按自定义模型补齐用于传输断言。 */
 function legacyClaudeModel(input: {
   modelId: string;
-  providerId: "anthropic" | "deepseek" | "moonshot" | "qwen" | "zai";
+  providerId: "anthropic" | "deepseek" | "qwen" | "zai";
   contextWindow: number;
   supports1MContext?: boolean;
   supportedReasoningEfforts?: Array<"low" | "medium" | "high" | "xhigh" | "max">;
@@ -44,13 +44,9 @@ function legacyClaudeModel(input: {
 test.before(() => setEngineModelCatalogCustomModels([
   legacyClaudeModel({ modelId: "claude-opus-4-7", providerId: "anthropic", contextWindow: 200_000, supportedReasoningEfforts: ["high"], defaultReasoningEffort: "high" }),
   legacyClaudeModel({ modelId: "claude-fable-5", providerId: "anthropic", contextWindow: 200_000, supportedReasoningEfforts: ["high"], defaultReasoningEffort: "high" }),
-  legacyClaudeModel({ modelId: "kimi-k2.6", providerId: "moonshot", contextWindow: 256_000 }),
-  legacyClaudeModel({ modelId: "kimi-k2.7-code", providerId: "moonshot", contextWindow: 256_000 }),
-  legacyClaudeModel({ modelId: "kimi-k2.7-code-highspeed", providerId: "moonshot", contextWindow: 256_000 }),
   legacyClaudeModel({ modelId: "glm-5.1", providerId: "zai", contextWindow: 200_000 }),
   legacyClaudeModel({ modelId: "qwen3.7-max", providerId: "qwen", contextWindow: 1_000_000, supports1MContext: true, supportedReasoningEfforts: ["high", "max"], defaultReasoningEffort: "high" }),
   legacyClaudeModel({ modelId: "deepseek-v4-pro", providerId: "deepseek", contextWindow: 1_000_000, supports1MContext: true, supportedReasoningEfforts: ["high", "max"], defaultReasoningEffort: "high" }),
-  legacyClaudeModel({ modelId: "kimi-k3[1m]", providerId: "moonshot", contextWindow: 1_000_000, supports1MContext: true, supportedReasoningEfforts: ["low", "high", "max"], defaultReasoningEffort: "max" }),
   legacyClaudeModel({ modelId: "glm-5.3[1m]", providerId: "zai", contextWindow: 1_000_000, supports1MContext: true, supportedReasoningEfforts: ["low", "high", "max"], defaultReasoningEffort: "max" }),
   legacyClaudeModel({ modelId: "glm-5.3-flash[1m]", providerId: "zai", contextWindow: 1_000_000, supports1MContext: true, supportedReasoningEfforts: ["low", "high", "max"], defaultReasoningEffort: "max" }),
   legacyClaudeModel({ modelId: "claude-sonnet-5[1m]", providerId: "anthropic", contextWindow: 1_000_000, supports1MContext: true, supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"], defaultReasoningEffort: "high" }),
@@ -405,21 +401,19 @@ test("resolveClaudeModelRuntimeEnv maps DeepSeek V4 to Claude Code runtime env",
 });
 
 test("resolveClaudeModelRuntimeEnv maps single-model Claude-compatible providers", () => {
-  assert.equal(resolveClaudeModelRuntimeEnv("kimi-k3").ANTHROPIC_DEFAULT_OPUS_MODEL, "kimi-k3[1m]");
-  assert.equal(resolveClaudeModelRuntimeEnv("kimi-k3").CLAUDE_CODE_SUBAGENT_MODEL, "kimi-k3[1m]");
-  assert.deepEqual(resolveClaudeModelRuntimeEnv("kimi-k2.6"), {
-    CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST: "1",
-    ANTHROPIC_MODEL: "kimi-k2.6",
-    ANTHROPIC_REASONING_MODEL: "kimi-k2.6",
-    ANTHROPIC_DEFAULT_FABLE_MODEL: "kimi-k2.6",
-    ANTHROPIC_DEFAULT_OPUS_MODEL: "kimi-k2.6",
-    ANTHROPIC_DEFAULT_SONNET_MODEL: "kimi-k2.6",
-    ANTHROPIC_DEFAULT_HAIKU_MODEL: "kimi-k2.6",
-    ANTHROPIC_SMALL_FAST_MODEL: "kimi-k2.6",
-    CLAUDE_CODE_SUBAGENT_MODEL: "kimi-k2.6",
-  });
   assert.equal(resolveClaudeModelRuntimeEnv("glm-5.1").ANTHROPIC_DEFAULT_OPUS_MODEL, "glm-5.1");
   assert.equal(resolveClaudeModelRuntimeEnv("qwen3.7-max").CLAUDE_CODE_SUBAGENT_MODEL, "qwen3.7-max[1m]");
+});
+
+test("Claude refuses to launch a retired Moonshot model before reading credentials", () => {
+  for (const model of ["kimi-k2.6", "kimi-k2.7-code", "kimi-k3", "kimi-k3.1-pro[1m]"]) {
+    assert.throws(() => buildClaudeChildEnv({}, {
+      dangerouslySkipPermissions: false,
+      model,
+      hasConfiguredCredentials: () => { assert.fail("不应查询已下架模型的凭据"); },
+      readCredentials: () => { assert.fail("不应读取已下架模型的凭据"); },
+    }), { code: "ENGINE_MODEL_NOT_AVAILABLE" });
+  }
 });
 
 test("buildClaudeChildEnv injects DeepSeek runtime credentials into provider-managed env", () => {
@@ -464,22 +458,22 @@ test("buildClaudeChildEnv uses explicit provider for catalog Claude-compatible m
   const seenProviders: string[] = [];
   const env = buildClaudeChildEnv({}, {
     dangerouslySkipPermissions: false,
-    model: "kimi-k2.6",
-    providerId: "moonshot",
+    model: "glm-5.1",
+    providerId: "zai",
     hasConfiguredCredentials: () => true,
     readCredentials: (providerId) => {
       seenProviders.push(providerId);
       return {
-        apiKey: "moonshot-token",
+        apiKey: "zai-token",
         baseUrl: "https://proxy.example.com/anthropic",
       };
     },
   });
 
-  assert.deepEqual(seenProviders, ["moonshot"]);
-  assert.equal(env.ANTHROPIC_AUTH_TOKEN, "moonshot-token");
+  assert.deepEqual(seenProviders, ["zai"]);
+  assert.equal(env.ANTHROPIC_AUTH_TOKEN, "zai-token");
   assert.equal(env.ANTHROPIC_BASE_URL, "https://proxy.example.com/anthropic");
-  assert.equal(env.ANTHROPIC_DEFAULT_OPUS_MODEL, "kimi-k2.6");
+  assert.equal(env.ANTHROPIC_DEFAULT_OPUS_MODEL, "glm-5.1");
 });
 
 test("buildClaudeChildEnv fails fast when DeepSeek runtime credentials are missing", () => {
@@ -500,15 +494,6 @@ test("buildClaudeChildEnv fails fast when DeepSeek runtime credentials are missi
       readCredentials: () => ({ apiKey: "test-token", baseUrl: null }),
     }),
     /DeepSeek 需要先在 Claude 凭据中配置 Anthropic Base URL/,
-  );
-  assert.throws(
-    () => buildClaudeChildEnv({}, {
-      dangerouslySkipPermissions: false,
-      model: "kimi-k2.6",
-      hasConfiguredCredentials: () => true,
-      readCredentials: () => ({ apiKey: "test-token", baseUrl: null }),
-    }),
-    /Moonshot \/ Kimi 需要先在 Claude 凭据中配置 Anthropic Base URL/,
   );
 });
 
@@ -550,7 +535,7 @@ test("buildClaudeChildEnv clears inherited DeepSeek env for managed Anthropic mo
 });
 
 test("native 1M models keep their transport marker and directory window", () => {
-  for (const model of ["kimi-k3", "glm-5.3", "glm-5.3-flash", "claude-sonnet-5", "claude-fable-5-1", "claude-opus-5-5"]) {
+  for (const model of ["glm-5.3", "glm-5.3-flash", "claude-sonnet-5", "claude-fable-5-1", "claude-opus-5-5"]) {
     const args = buildClaudeArgs({
       text: "verify 1m",
       sessionId: null,
@@ -589,16 +574,15 @@ test("native 1M models keep their transport marker and directory window", () => 
   }
 });
 
-test("Kimi Code and GLM 5.3 enforce thinking without inventing Kimi effort levels", () => {
-  for (const model of ["kimi-k2.7-code", "kimi-k2.7-code-highspeed", "glm-5.3", "glm-5.3-flash"]) {
-    const isKimi = model.startsWith("kimi-");
+test("GLM 5.3 enforces thinking and preserves supported effort", () => {
+  for (const model of ["glm-5.3", "glm-5.3-flash"]) {
     const args = buildClaudeArgs({
       text: "verify thinking",
       sessionId: null,
       planMode: false,
       accessMode: "current",
       model,
-      effort: isKimi ? null : "max",
+      effort: "max",
       inputFormat: "text",
     });
     const env = buildClaudeChildEnv({ MAX_THINKING_TOKENS: "0" }, {
@@ -609,19 +593,12 @@ test("Kimi Code and GLM 5.3 enforce thinking without inventing Kimi effort level
     });
     assert.equal(readSettingsEnv(args).MAX_THINKING_TOKENS, "31999");
     assert.equal(env.MAX_THINKING_TOKENS, "31999");
-   assert.equal(args.includes("--effort"), !isKimi);
-    const expectedCapabilities = `${model}=thinking,interleaved_thinking,-adaptive_thinking,-xhigh_effort,${isKimi ? "-effort,-max_effort" : "effort,max_effort"}`;
+    assert.ok(args.includes("--effort"));
+    const expectedCapabilities = `${model}=thinking,interleaved_thinking,-adaptive_thinking,-xhigh_effort,effort,max_effort`;
     assert.equal(env.CLAUDE_CODE_MODEL_CAPABILITIES, expectedCapabilities);
     assert.equal(readSettingsEnv(args).CLAUDE_CODE_MODEL_CAPABILITIES, expectedCapabilities);
     assert.equal(env.CLAUDE_CODE_ALWAYS_ENABLE_EFFORT, "0");
-    if (isKimi) {
-      assert.equal(args[args.indexOf("--model") + 1], model);
-      assert.equal(env.ANTHROPIC_DEFAULT_FABLE_MODEL, model);
-      assert.equal(env.CLAUDE_CODE_MAX_CONTEXT_TOKENS, "256000");
-      assert.equal(env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, "256000");
-    }
   }
-  assert.equal(resolveClaudeModelSettingsEnv("kimi-k2.6").MAX_THINKING_TOKENS, undefined);
   assert.equal(resolveClaudeModelSettingsEnv("glm-5.1").MAX_THINKING_TOKENS, undefined);
 });
 
@@ -657,13 +634,10 @@ test("native Claude 1M launches do not require third-party credentials", () => {
   assert.equal(env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, "1000000");
 });
 
-test("missing effort uses catalog defaults without adding an unsupported Kimi Code effort", () => {
+test("missing effort uses catalog defaults", () => {
   assert.equal(resolveClaudeLaunchEffort("glm-5.3", null), "max");
   assert.equal(resolveClaudeLaunchEffort("glm-5.3-flash[1m]", null), "max");
-  assert.equal(resolveClaudeLaunchEffort("kimi-k3", null), "max");
   assert.equal(resolveClaudeLaunchEffort("claude-sonnet-5", null), "high");
-  assert.equal(resolveClaudeLaunchEffort("kimi-k2.7-code", null), null);
-  assert.equal(resolveClaudeLaunchEffort("kimi-k2.7-code", null), null);
   assert.equal(resolveClaudeLaunchEffort("glm-5.3", "low"), "low");
   const args = buildClaudeArgs({
     text: "default effort", sessionId: null, planMode: false, accessMode: "current",

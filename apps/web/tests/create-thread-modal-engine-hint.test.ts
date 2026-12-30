@@ -9,12 +9,12 @@ test("新建会话说明每个引擎支持的模型服务", () => {
   const source = fs.readFileSync(path.join(root, "src/features/threads/components/create-thread-modal.vue"), "utf8");
   assert.match(source, /支持模型：/);
   assert.match(source, /Anthropic Claude/);
-  assert.match(source, /Kimi（Moonshot）/);
+  assert.doesNotMatch(source, /Kimi|Moonshot/);
   assert.match(source, /GLM（智谱）/);
   assert.match(source, /Qwen（阿里云）/);
   assert.match(source, /OpenAI GPT/);
   assert.match(source, /Google Gemini/);
-  assert.match(source, /ENGINE_MODEL_PROVIDERS/);
+  assert.match(source, /getActiveEngineModelProviders/);
   assert.doesNotMatch(source, /engineProviderHint|创建后可在输入框下方切换具体模型|如需 DeepSeek/);
 });
 

@@ -12,10 +12,8 @@ import { privateCliEngineRoot, readPrivateCliRuntimeEntry } from "../../cli-runt
 
 const CLAUDE_DEEPSEEK_V4_PRO_TRANSPORT_MODEL = "deepseek-v4-pro[1m]";
 const CLAUDE_DEEPSEEK_FLASH_TRANSPORT_MODEL = "deepseek-flash[1m]";
-const CLAUDE_SINGLE_MODEL_PROVIDER_PREFIXES = ["deepseek-flash", "deepseek-v4-flash", "kimi-", "glm-", "qwen"] as const;
-const CLAUDE_REQUIRED_THINKING_MODELS = new Set([
-  "kimi-k2.7-code", "kimi-k2.7-code-highspeed", "glm-5.3", "glm-5.3-flash",
-]);
+const CLAUDE_SINGLE_MODEL_PROVIDER_PREFIXES = ["deepseek-flash", "deepseek-v4-flash", "glm-", "qwen"] as const;
+const CLAUDE_REQUIRED_THINKING_MODELS = new Set(["glm-5.3", "glm-5.3-flash"]);
 
 /** 固定 Claude Code prompt cache 为 1h，并关闭所有已知冲突开关。 */
 export const CLAUDE_FIXED_PROMPT_CACHING_ENV = {
@@ -193,10 +191,10 @@ export function resolveClaudeModelSettingsEnv(model: string | null | undefined, 
   }
   const baseModel = launchModel.replace(/\[1m\]$/, "");
   if (CLAUDE_REQUIRED_THINKING_MODELS.has(baseModel)) {
-    // 未识别模型默认输出上限为 32K；正预算开启思考，避免本地 0/关闭配置导致 K2.7 返回 400。
+    // 正预算开启思考，覆盖本地 0 或关闭配置。
     env.MAX_THINKING_TOKENS = "31999";
     // Claude Code 2.1.268 的 Anthropic 兼容通道不读取 family 的 SUPPORTED_CAPABILITIES。
-    // 使用实际 CLI 支持的逐模型能力覆盖：发送 enabled 思考，并阻止 K2.7 自动附带 effort。
+    // 使用实际 CLI 支持的逐模型能力覆盖，发送 enabled 思考。
     const hasEffort = Boolean(getRuntimeEngineModelInfo("claude", model)?.supportedReasoningEfforts?.length);
     env.CLAUDE_CODE_MODEL_CAPABILITIES = `${baseModel}=thinking,interleaved_thinking,-adaptive_thinking,-xhigh_effort,${hasEffort ? "effort,max_effort" : "-effort,-max_effort"}`;
     env.CLAUDE_CODE_ALWAYS_ENABLE_EFFORT = "0";

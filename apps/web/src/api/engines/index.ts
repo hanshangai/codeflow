@@ -1,21 +1,44 @@
-import type {
-  GetAntigravityAuthStatusResponseBody,
-  GetClaudeAuthStatusResponseBody,
-  GetCodexSubscriptionStatusResponseBody,
-  GetEnginesStatusResponseBody,
-  LogoutAntigravityAuthRequestBody,
-  LogoutClaudeAuthRequestBody,
-  LogoutCodexSubscriptionRequestBody,
-  SelectCodexSubscriptionRequestBody,
-  SubmitClaudeLoginCodeRequestBody,
+import {
+  isRetiredEngineModel,
+  isRetiredEngineProvider,
+  type EngineModelInfo,
+  type GetAntigravityAuthStatusResponseBody,
+  type GetClaudeAuthStatusResponseBody,
+  type GetCodexSubscriptionStatusResponseBody,
+  type GetEnginesStatusResponseBody,
+  type LogoutAntigravityAuthRequestBody,
+  type LogoutClaudeAuthRequestBody,
+  type LogoutCodexSubscriptionRequestBody,
+  type SelectCodexSubscriptionRequestBody,
+  type SubmitClaudeLoginCodeRequestBody,
 } from "@codeflowai/shared";
 
 import { requestJson, type ApiRequestContext } from "../request";
 
-/** 获取引擎状态（Claude/Codex 安装、版本、模型提示）。 */
-export function getEnginesStatus(ctx: ApiRequestContext, workspaceId?: string, opts?: { signal?: AbortSignal }) {
+/** 获取引擎状态，并排除旧 Host 返回的下架模型和凭据。 */
+export async function getEnginesStatus(ctx: ApiRequestContext, workspaceId?: string, opts?: { signal?: AbortSignal }) {
   const qs = workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : "";
-  return requestJson<GetEnginesStatusResponseBody>(ctx, { method: "GET", path: `/api/engines/status${qs}`, signal: opts?.signal });
+  const result = await requestJson<GetEnginesStatusResponseBody>(ctx, { method: "GET", path: `/api/engines/status${qs}`, signal: opts?.signal });
+  if (!result.ok) return result;
+  const customModelsByEngine = result.customModelsByEngine
+    ? Object.fromEntries(Object.entries(result.customModelsByEngine).map(([engine, models]) => [engine, models.filter(isAvailableModel)]))
+    : undefined;
+  return {
+    ...result,
+    engines: result.engines.map(status => ({
+      ...status,
+      models: status.models.filter(isAvailableModel),
+      ...(status.providerCredentialStatus && {
+        providerCredentialStatus: status.providerCredentialStatus.filter(provider => !isRetiredEngineProvider(provider.providerId)),
+      }),
+    })),
+    ...(customModelsByEngine && { customModelsByEngine }),
+  };
+}
+
+/** 保留可用模型的目录数据和排序。 */
+function isAvailableModel(model: EngineModelInfo): boolean {
+  return !isRetiredEngineModel(model.id, model.providerId);
 }
 
 /** 获取本机 Antigravity CLI 的 Google 登录态与登录进度。 */

@@ -1,4 +1,4 @@
-import { getEngineModelInfo, resolveEngineModelProvider, type EngineModelInfo, type EngineType } from "@codeflowai/shared";
+import { getEngineModelInfo, isRetiredEngineModel, resolveEngineModelProvider, type EngineModelInfo, type EngineType } from "@codeflowai/shared";
 
 export type ModelSelectOption = {
   value: string;
@@ -28,6 +28,7 @@ export function buildModelSelectOptionGroups(
     ? new Set(Array.from(options.allowedProviderIds, (item) => String(item).trim()).filter(Boolean))
     : null;
   for (const model of models) {
+    if (isRetiredEngineModel(model.id, model.providerId)) continue;
     const provider = resolveModelProvider(model);
     if (allowedProviderIds && !allowedProviderIds.has(provider.id)) continue;
     let group = groupById.get(provider.id);
@@ -41,9 +42,10 @@ export function buildModelSelectOptionGroups(
 
   const normalizedCurrent = String(currentModel ?? "").trim();
   // 先按引擎做别名归一：已合并的历史别名应命中目录条目，而不是退化成「当前值」兜底项。
-  const currentInfo = normalizedCurrent && options?.engine
+  const candidate = normalizedCurrent && options?.engine
     ? getEngineModelInfo(options.engine, normalizedCurrent, models)
     : null;
+  const currentInfo = isRetiredEngineModel(normalizedCurrent, candidate?.providerId) ? null : candidate;
   const currentOptionId = currentInfo?.id ?? normalizedCurrent;
   if (currentOptionId && !groups.some((group) => group.options.some((option) => option.value === currentOptionId))) {
     groups.unshift({

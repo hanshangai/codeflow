@@ -31,7 +31,6 @@ import {
   CODEX_RELAY_TARGET,
   DEEPSEEK_RELAY_TARGET,
   GEMINI_RELAY_TARGET,
-  MOONSHOT_RELAY_TARGET,
   QWEN_RELAY_TARGET,
   ZAI_RELAY_TARGET,
   type BuiltInRelayTarget,
@@ -47,15 +46,14 @@ type Props = {
 };
 
 const POLL_INTERVAL_MS = 60_000;
-const RELAY_TARGET_BY_PROVIDER = {
+const RELAY_TARGET_BY_PROVIDER: Partial<Record<RelayProviderId, BuiltInRelayTarget>> = {
   anthropic: ANTHROPIC_RELAY_TARGET,
   openai: CODEX_RELAY_TARGET,
   deepseek: DEEPSEEK_RELAY_TARGET,
   gemini: GEMINI_RELAY_TARGET,
-  moonshot: MOONSHOT_RELAY_TARGET,
   qwen: QWEN_RELAY_TARGET,
   zai: ZAI_RELAY_TARGET,
-} satisfies Record<RelayProviderId, BuiltInRelayTarget>;
+};
 
 const props = withDefaults(defineProps<Props>(), {
   triggerVisible: true,

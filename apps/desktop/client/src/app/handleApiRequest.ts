@@ -104,7 +104,7 @@ import { handleApprovalsRespond, handleUserInputRespond } from "./handlers/inter
 import { handleEnginesStatus } from "./handlers/engineHandlers.js";
 import { handleCodeflowaiConfigGet, handleCodeflowaiConfigSet } from "./handlers/codeflowaiHandlers.js";
 import { handleEnginesConfigGet, handleEnginesConfigSet } from "./handlers/enginesConfigHandlers.js";
-import { handleEngineKeysList, handleEngineKeysUpsert, handleEngineKeysDelete, handleEngineKeysActivate, handleEngineKeysDeactivate, handleEngineKeysTest } from "./handlers/engineKeyHandlers.js";
+import { handleEngineKeysList, handleEngineKeysUpsert, handleEngineKeysDelete, handleEngineKeysActivate, handleEngineKeysDeactivate, handleEngineKeysTest, handleEngineModelTest } from "./handlers/engineKeyHandlers.js";
 import {
   handleCodexSubscriptionLoginCancel,
   handleCodexSubscriptionLoginStart,
@@ -972,6 +972,7 @@ async function handleApiRequestInternal(ctx: ApiHandlerContext, req: ApiRequestM
     if (req.method === "engineKeys.activate") return await handleEngineKeysActivate(ctx, req);
     if (req.method === "engineKeys.deactivate") return await handleEngineKeysDeactivate(ctx, req);
     if (req.method === "engineKeys.test") return await handleEngineKeysTest(ctx, req);
+    if (req.method === "engineKeys.testModel" && ctx.localWorkspaceOnly === true) return await handleEngineModelTest(ctx, req);
     if (req.method === "codexSubscription.status") return await handleCodexSubscriptionStatus(ctx, req);
     if (req.method === "codexSubscription.login.start") return await handleCodexSubscriptionLoginStart(ctx, req);
     if (req.method === "codexSubscription.login.cancel") return await handleCodexSubscriptionLoginCancel(ctx, req);

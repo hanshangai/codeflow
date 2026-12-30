@@ -29,6 +29,19 @@ test("目录外的未知模型保留「当前模型（已移除）」兜底项",
   assert.equal(fallback.options[0]?.label, "unknown-model-x（已移除）");
 });
 
+test("旧 Client 返回的 Moonshot 模型不能新选，旧会话保留已移除标记", () => {
+  const models = [...CLAUDE_MODELS, {
+    id: "kimi-k3", displayName: "Kimi K3", providerId: "moonshot" as const, isDefault: false,
+  }];
+  const selectable = buildModelSelectOptionGroups(models, null, { engine: "claude" });
+  assert.ok(selectable.every(group => group.options.every(option => option.value !== "kimi-k3")));
+  const saved = buildModelSelectOptionGroups(models, "kimi-k3", { engine: "claude" });
+  assert.deepEqual(saved[0], {
+    label: "当前模型（已移除）",
+    options: [{ value: "kimi-k3", label: "kimi-k3（已移除）" }],
+  });
+});
+
 test("未提供引擎时不归一别名，历史别名落入「当前模型（已移除）」兜底", () => {
   const groups = buildModelSelectOptionGroups(CLAUDE_MODELS, "deepseek-flash[1m]");
   const fallback = groups.find((group) => group.label === "当前模型（已移除）");

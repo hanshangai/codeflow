@@ -3,7 +3,8 @@ import path from "node:path";
 import { TextDecoder } from "node:util";
 
 import {
-  ENGINE_MODEL_PROVIDERS,
+  getActiveEngineModelProviders,
+  isRetiredEngineModel,
   toEngineModelInfoFromCustomModel,
   getDefaultEngineProviderId,
   getEngineProviderLabel,
@@ -133,8 +134,7 @@ export async function handleEnginesStatus(ctx: ApiHandlerContext, req: ApiReques
         ? rawNative
         : { available: false, source: 'none' as const, issue: rawNative.issue ?? (rawNative.available ? '当前本机登录方式不是 ChatGPT 订阅，请使用 ChatGPT 账号登录' : '本机 ChatGPT 订阅未登录，请重新登录') })
       : mergeNativeAuthWithProcessEnv(engine, rawNative);
-    const blocked = Object.values(ENGINE_MODEL_PROVIDERS).filter(provider => {
-      if (!provider.engines.includes(engine)) return false;
+    const blocked = getActiveEngineModelProviders(engine).filter(provider => {
       if (subscriptionRoute && provider.providerId === 'openai') return false;
       if (ctx.builtInRelayCredentials) return ctx.builtInRelayCredentials.isScopeBlocked(engine, provider.providerId);
       const active = keys.find(key => key.providerId === provider.providerId && key.isActive);
@@ -170,7 +170,7 @@ export async function buildClaudeStatus(
       sessionContinuation: supported,
     },
     // 目录由调用边界选择：可信本机使用有效目录，远程仍由 Server 补充。
-    models,
+    models: models.filter(model => !isRetiredEngineModel(model.id, model.providerId)),
     detectionStatus: detected.detectionStatus,
     detectionDurationMs: detected.durationMs,
     credentialStatus: providerCredentialStatus ? resolveEngineCredentialStatus("claude", providerCredentialStatus) : undefined,
@@ -275,8 +275,7 @@ function resolveProviderCredentialStatuses(
   nativeAuth: NativeEngineAuthState,
   blockedProviderIds: EngineModelProviderId[] = [],
 ): EngineProviderCredentialStatus[] {
-  return Object.values(ENGINE_MODEL_PROVIDERS)
-    .filter((provider) => provider.engines.includes(engine))
+  return getActiveEngineModelProviders(engine)
     .map((provider) => {
       if (blockedProviderIds.includes(provider.providerId)) return { providerId: provider.providerId, available: false, sources: [], message: '内置中转凭据不可用，请重新关联账号并重验' };
       const sources: EngineCredentialSource[] = [];

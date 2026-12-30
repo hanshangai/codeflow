@@ -4,6 +4,7 @@ import { message } from "ant-design-vue";
 import { DownloadOutlined, ReloadOutlined, SearchOutlined, UndoOutlined } from "@ant-design/icons-vue";
 import {
   DEFAULT_RELAY_USD_TO_CNY_RATE,
+  isRetiredEngineProvider,
   type RelayIntegrationStatusResponseBody,
   type RelayProviderId,
   type RelaySelfUsageLogsQuery,
@@ -24,7 +25,6 @@ import {
   CODEX_RELAY_TARGET,
   DEEPSEEK_RELAY_TARGET,
   GEMINI_RELAY_TARGET,
-  MOONSHOT_RELAY_TARGET,
   QWEN_RELAY_TARGET,
   ZAI_RELAY_TARGET,
   type BuiltInRelayTarget,
@@ -48,15 +48,14 @@ const RELAY_USD_TO_CNY_RATE = DEFAULT_RELAY_USD_TO_CNY_RATE;
 const RELAY_PRICE_TOKEN_BASE = 1_000_000;
 const RELAY_IMPLEMENTATION_NAME_PATTERN = new RegExp(["sub2", "api"].join(""), "gi");
 const userTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Shanghai";
-const RELAY_TARGET_BY_PROVIDER = {
+const RELAY_TARGET_BY_PROVIDER: Partial<Record<RelayProviderId, BuiltInRelayTarget>> = {
   anthropic: ANTHROPIC_RELAY_TARGET,
   openai: CODEX_RELAY_TARGET,
   deepseek: DEEPSEEK_RELAY_TARGET,
   gemini: GEMINI_RELAY_TARGET,
-  moonshot: MOONSHOT_RELAY_TARGET,
   qwen: QWEN_RELAY_TARGET,
   zai: ZAI_RELAY_TARGET,
-} satisfies Record<RelayProviderId, BuiltInRelayTarget>;
+};
 
 const overviewScope = computed(() => config.userSummary?.userId && ctx.value.sessionToken && !config.logoutInProgress
   ? JSON.stringify([ctx.value.serverWsOrigin, config.userSummary.userId, config.userSummary.enterpriseId])
@@ -113,11 +112,14 @@ const personalBalanceText = computed(() => balances.value?.personal
 const enterpriseBalanceText = computed(() => resolveEnterpriseBalanceText(config.userSummary?.enterpriseId ?? null, balances.value));
 /** 未加入企业是状态提示，不按余额数字的强调样式展示。 */
 const enterpriseBalancePlaceholder = computed(() => !config.userSummary?.enterpriseId && !balances.value?.enterprise);
-const relayKeyActionVisible = computed(() => status.value?.state === "enabled" && isActionableRelayKeyStatus(usage.value?.integrationStatus));
+const currentRelayTarget = computed(() => RELAY_TARGET_BY_PROVIDER[usage.value?.providerId ?? "anthropic"]);
+const relayKeyActionVisible = computed(() => status.value?.state === "enabled"
+  && !!currentRelayTarget.value && isActionableRelayKeyStatus(usage.value?.integrationStatus));
 const relayKeyActionButtonText = computed(() => usage.value?.integrationStatus === "inactive" ? "启用" : "修复");
 const relayPurchaseDisabledReason = computed(() => {
   if (status.value?.state === "disabled") return "内置中转未启用";
   if (status.value?.state === "misconfigured") return "内置中转配置不完整";
+  if (isRetiredEngineProvider(usage.value?.providerId)) return null;
   if (usage.value?.integrationStatus === "instance_mismatch" || usage.value?.integrationStatus === "failed") {
     return "请先修复内置中转后再进行Token充值";
   }
@@ -433,12 +435,14 @@ function upstreamStatusColor(value: string | null | undefined): string {
 
 /** 展示当前账号可用 Key 状态；未同步时优先展示集成状态，避免误报未知。 */
 function relayKeyStatusLabel(item: RelayUsageItem | null): string {
+  if (isRetiredEngineProvider(item?.providerId)) return "已下架";
   if (!item || item.integrationStatus !== "synced") return integrationStatusLabel(item);
   return upstreamStatusLabel(item.upstreamStatus);
 }
 
 /** 当前账号可用 Key 状态标签颜色；未同步时沿用集成状态颜色。 */
 function relayKeyStatusColor(item: RelayUsageItem | null): string {
+  if (isRetiredEngineProvider(item?.providerId)) return "default";
   if (!item || item.integrationStatus !== "synced") return integrationStatusColor(item);
   return upstreamStatusColor(item.upstreamStatus);
 }
@@ -502,8 +506,11 @@ async function refreshAfterRelayPurchase(): Promise<void> {
 
 /** 按当前 Key 异常状态锚定 provider 修复或重新启用内置中转，并写入本地 Engine Key。 */
 async function repairOwnRelayKey(): Promise<void> {
-  const providerId = (usage.value?.providerId ?? "anthropic") as RelayProviderId;
-  const target = RELAY_TARGET_BY_PROVIDER[providerId] ?? ANTHROPIC_RELAY_TARGET;
+  const target = currentRelayTarget.value;
+  if (!target) {
+    message.error("该供应商已下架，无法启用内置中转");
+    return;
+  }
   if (status.value?.state !== "enabled") {
     message.info("内置中转未启用或配置不完整");
     return;

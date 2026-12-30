@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, ref, watch } from "vue";
 import { message } from "ant-design-vue";
-import { ENGINE_MODEL_PROVIDERS, type EngineType, type ThreadGroupId, type WorkspaceId } from "@codeflowai/shared";
+import { getActiveEngineModelProviders, type EngineType, type ThreadGroupId, type WorkspaceId } from "@codeflowai/shared";
 
 import { getSoftwareUpdateStatus, installAntigravityCli, npmInstall } from "../../../api/software";
 import { isApiResultError, isCancelledRequestError } from "../../../api/request";
@@ -116,16 +116,14 @@ const engineCliInstallUnavailableText = computed(() =>
 const PROVIDER_DISPLAY_NAMES: Record<string, string> = {
   anthropic: "Anthropic Claude",
   deepseek: "DeepSeek",
-  moonshot: "Kimi（Moonshot）",
   qwen: "Qwen（阿里云）",
   zai: "GLM（智谱）",
   openai: "OpenAI GPT",
   gemini: "Google Gemini",
 };
-const ENGINE_PROVIDER_ORDER = ["anthropic", "deepseek", "moonshot", "zai", "qwen", "openai", "gemini"];
+const ENGINE_PROVIDER_ORDER = ["anthropic", "deepseek", "zai", "qwen", "openai", "gemini"];
 const engineProviderLabels = computed<string[]>(() =>
-  Object.values(ENGINE_MODEL_PROVIDERS)
-    .filter(provider => provider.engines.includes(engine.value))
+  getActiveEngineModelProviders(engine.value)
     .sort((left, right) => {
       const leftIndex = ENGINE_PROVIDER_ORDER.indexOf(left.providerId);
       const rightIndex = ENGINE_PROVIDER_ORDER.indexOf(right.providerId);

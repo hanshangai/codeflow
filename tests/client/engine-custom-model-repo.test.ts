@@ -12,13 +12,14 @@ import { resetEngineModelCatalogRuntimeForTest, setEngineModelCatalogCustomModel
 
 test.afterEach(() => resetEngineModelCatalogRuntimeForTest());
 
-function withRepo(fn: (repo: EngineCustomModelRepo) => void): void {
+/** 用独立 SQLite 验证仓储，也可直接写入旧版本测试记录。 */
+function withRepo(fn: (repo: EngineCustomModelRepo, db: ReturnType<typeof openSqliteDb>) => void): void {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "codeflowai-engine-model-repo-"));
   const dbPath = path.join(tempDir, "client.db");
   const db = openSqliteDb(dbPath);
   try {
     migrateClientDb(db as any);
-    fn(new EngineCustomModelRepo(db as any));
+    fn(new EngineCustomModelRepo(db as any), db);
   } finally {
     db.close();
     fs.rmSync(tempDir, { recursive: true, force: true });
@@ -29,19 +30,31 @@ test("EngineCustomModelRepo inserts and resolves custom model metadata", () => {
   withRepo((repo) => {
     const created = repo.insert({
       engine: "claude",
-      providerId: "moonshot",
-      modelId: "moonshot-k2-0711",
-      displayName: "Moonshot K2",
+      providerId: "anthropic",
+      modelId: "custom-claude",
+      displayName: "Custom Claude",
       inputModalities: ["text", "image"],
       contextWindow: 200_000,
       enabled: true,
     });
 
-    assert.equal(created.modelId, "moonshot-k2-0711");
-    assert.equal(created.providerId, "moonshot");
+    assert.equal(created.modelId, "custom-claude");
+    assert.equal(created.providerId, "anthropic");
     assert.deepEqual(created.inputModalities, ["text", "image"]);
-    assert.equal(repo.getByEngineModel("claude", "moonshot-k2-0711")?.id, created.id);
-    assert.deepEqual(repo.listEnabledByEngine("claude").map((item) => item.modelId), ["moonshot-k2-0711"]);
+    assert.equal(repo.getByEngineModel("claude", "custom-claude")?.id, created.id);
+    assert.deepEqual(repo.listEnabledByEngine("claude").map((item) => item.modelId), ["custom-claude"]);
+  });
+});
+
+test("EngineCustomModelRepo preserves retired records and rejects partial re-enabling", () => {
+  withRepo((repo, db) => {
+    const row = repo.insert({ engine: "claude", providerId: "anthropic", modelId: "legacy-custom", enabled: false });
+    db.prepare("UPDATE engine_custom_models SET provider_id = 'moonshot' WHERE id = ?").run(row.id);
+
+    assert.throws(() => repo.update(row.id, { enabled: true }), /模型供应商已下架/);
+    assert.throws(() => repo.insert({ engine: "claude", providerId: "moonshot", modelId: "legacy-other" }), /模型供应商已下架/);
+    assert.equal(repo.get(row.id)?.providerId, "moonshot");
+    assert.equal(repo.get(row.id)?.enabled, false);
   });
 });
 
