@@ -86,11 +86,20 @@ export function requireKnowledgeAssetActorContext(value: unknown): KnowledgeAsse
   return record as unknown as KnowledgeAssetActorContext;
 }
 
+/** 规格库根自动生成的忽略规则：运行、复检与变更轨迹留在本地，不随正式规格进入版本控制。 */
+const KNOWLEDGE_GITIGNORE = "# CodeFlow 规格库：运行与复检轨迹（由 Client 自动维护）\n/runs/\n/assets/*/reviews/\n/changes/\n/update-state.json\n";
+
 /** 所有知识文件访问都从真实项目根解析；写入链禁止符号链接。 */
 export class KnowledgeAssetFiles {
   readonly root: string;
   private readCache: { paths: Map<string, string>; bodies: Map<string, Buffer>; bytes: number } | null = null;
+  private knowledgeAssetsRoot: string | null = null;
   constructor(workspacePath: string) { this.root = fs.realpathSync(path.resolve(workspacePath)); }
+
+  /** 绑定规格库根目录；首次写入库内文件时补齐忽略规则，已有 .gitignore 保持用户配置。 */
+  bindKnowledgeAssetsRoot(root: string): void {
+    this.knowledgeAssetsRoot = root;
+  }
 
   /** 仅在一次同步只读检查内复用安全路径及文件字节，退出或失败立即释放。 */
   withReadCache<T>(read: () => T): T {
@@ -176,6 +185,27 @@ export class KnowledgeAssetFiles {
   }
   /** 先关闭再发布或清理本次临时文件；资源失败保留双因，身份变化时保全现场。 */
   write(relative: string, value: string): void {
+    this.resolve(relative, true);
+    this.ensureKnowledgeGitignore(relative);
+    this.writeFile(relative, value);
+  }
+
+  /** 第一次向规格库写入文件时补齐 .gitignore，避免运行与复检轨迹进入版本控制。 */
+  private ensureKnowledgeGitignore(relative: string): void {
+    const root = this.knowledgeAssetsRoot;
+    if (!root || !relative.startsWith(`${root}/`)) return;
+    const gitignore = `${root}/.gitignore`;
+    if (relative === gitignore) return;
+    try {
+      fs.lstatSync(path.join(this.root, ...gitignore.split("/")));
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    this.writeFile(gitignore, KNOWLEDGE_GITIGNORE);
+  }
+
+  private writeFile(relative: string, value: string): void {
     const target = this.resolve(relative, true);
     fs.mkdirSync(path.dirname(target), { recursive: true });
     this.resolve(relative, true);

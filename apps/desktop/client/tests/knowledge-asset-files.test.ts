@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -30,6 +31,42 @@ function createProject(): { root: string; store: KnowledgeAssetStore } {
   fs.writeFileSync(path.join(root, "src", "members.ts"), "export function inviteMember() { return true; }\n", "utf8");
   return { root, store: new KnowledgeAssetStore(root) };
 }
+
+test("首次写入规格库生成 .gitignore 忽略运行、复检与变更轨迹，读取不创建文件", t => {
+  const { root, store } = createProject();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const gitignore = path.join(root, store.root, ".gitignore");
+  store.snapshot();
+  assert.equal(fs.existsSync(gitignore), false);
+  store.saveTree({ schemaVersion: 3, instructions: "", nodes: defaultTreeNodes() }, null);
+  assert.match(fs.readFileSync(gitignore, "utf8"), /^# CodeFlow 规格库/);
+  execFileSync("git", ["-C", root, "init", "-q"]);
+  const ignored = execFileSync("git", ["-c", "core.quotePath=false", "-C", root, "check-ignore", "--no-index", "--",
+    `${store.root}/runs/run_x/plan.json`,
+    `${store.root}/assets/knowledge-spec-ui/reviews/review_x.json`,
+    `${store.root}/changes/change_x/change.json`,
+    `${store.root}/update-state.json`,
+    `${store.root}/assets/knowledge-spec-ui/revisions/rev_x/content.md`,
+    `${store.root}/knowledge.json`,
+  ], { encoding: "utf8" }).trim().split(/\r?\n/);
+  assert.deepEqual(ignored, [
+    `${store.root}/runs/run_x/plan.json`,
+    `${store.root}/assets/knowledge-spec-ui/reviews/review_x.json`,
+    `${store.root}/changes/change_x/change.json`,
+    `${store.root}/update-state.json`,
+  ]);
+});
+
+test("规格库已有 .gitignore 时保留用户配置不被覆盖", t => {
+  const { root, store } = createProject();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const directory = path.join(root, store.root);
+  fs.mkdirSync(directory, { recursive: true });
+  const gitignore = path.join(directory, ".gitignore");
+  fs.writeFileSync(gitignore, "custom-ignore/\n", "utf8");
+  store.saveTree({ schemaVersion: 3, instructions: "", nodes: defaultTreeNodes() }, null);
+  assert.equal(fs.readFileSync(gitignore, "utf8"), "custom-ignore/\n");
+});
 
 /** 最小真实 DOCX，用于跨 Worker 的二进制文档提取测试。 */
 function docxBuffer(text: string): Buffer {

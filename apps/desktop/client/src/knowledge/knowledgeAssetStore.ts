@@ -151,6 +151,7 @@ export class KnowledgeAssetStore {
   constructor(workspacePath: string, files = new KnowledgeAssetFiles(workspacePath)) {
     this.files = files;
     this.root = resolveKnowledgeAssetsRoot(this.files.root);
+    this.files.bindKnowledgeAssetsRoot(this.root);
     this.treePath = `${this.root}/tree.json`;
     this.manifestPath = `${this.root}/knowledge.json`;
     this.searchIndex = new KnowledgeSearchIndex(this.files.root);
