@@ -11,7 +11,7 @@ English | [简体中文](README.md)
 
 Its Super Agent acts as the orchestrator, coordinating expert agents including the Product Manager, Tech Expert, Review Expert, Test Expert and Delivery Specialist — from requirement clarification all the way to verified delivery. You can also define your own experts and collaboration workflows, and let the Super Agent organize tasks around your team's engineering process.
 
-[Download desktop app](https://codeflowai.cn/download/) · [Run from source](#run-from-source) · [Contributing](CONTRIBUTING.md) · [简体中文](README.md)
+[Download desktop app](https://codeflowai.cn/download/) · [Run from source](#run-from-source) · [Wiki](https://github.com/hanshangai/codeflow/wiki) · [Contributing](CONTRIBUTING.md) · [简体中文](README.md)
 
 ![CodeFlow desktop workbench showing Super Agent task results and five experts at work](apps/web/public/images/landing/desktop-workbench.png)
 
@@ -83,7 +83,7 @@ VITE_CODEFLOWAI_SERVER_WS_ORIGIN=wss://codeflowai.cn pnpm dev:desktop:source
 
 This repository contains [Desktop](apps/desktop), [Client](apps/desktop/client), [Web](apps/web) and [shared](packages/shared) under the [Apache-2.0](LICENSE) license. The Server is maintained separately. Community builds follow the [license notes](LICENSES.md); official update signing and service releases remain managed by the maintainers.
 
-[Contributing](CONTRIBUTING.md) · [Security reports](SECURITY.md)
+[Wiki](https://github.com/hanshangai/codeflow/wiki) · [Contributing](CONTRIBUTING.md) · [Security reports](SECURITY.md)
 
 ## Support the project
 
@@ -91,6 +91,7 @@ If CodeFlow helps you, please give the repository a star on GitHub so more devel
 
 [![Star on GitHub](https://img.shields.io/github/stars/hanshangai/codeflow?style=social)](https://github.com/hanshangai/codeflow/stargazers)
 
+- Documentation: [Wiki](https://github.com/hanshangai/codeflow/wiki)
 - Questions and ideas: [open an issue](https://github.com/hanshangai/codeflow/issues)
 - Contribute code: [contributing guide](CONTRIBUTING.md)
 - Release notes: [Releases](https://github.com/hanshangai/codeflow/releases) · [Changelog](https://codeflowai.cn/upgrade)
