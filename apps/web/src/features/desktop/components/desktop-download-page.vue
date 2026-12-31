@@ -300,12 +300,12 @@ onBeforeUnmount(() => request?.abort());
 .desktop-download__arch-row small { color: var(--app-muted); font-size: 12px; }
 .desktop-download__arch-hint { margin: 0; font-size: 12px; }
 .download-steps { list-style: none; margin: 0; padding: 0; }
-.download-step { display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 360px); gap: 24px; align-items: start; padding: 20px 0; border-top: 1px solid var(--app-border); }
+.download-step { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 480px); gap: 24px; align-items: start; padding: 20px 0; border-top: 1px solid var(--app-border); }
 .download-step:first-child { border-top: 0; padding-top: 8px; }
 .download-step__body strong { display: block; margin-bottom: 4px; font-size: 15px; color: var(--app-text); }
 .download-step__body p { margin: 0; font-size: 13px; line-height: 1.75; }
 .download-step__shot { margin: 0; }
-.download-step__shot img { display: block; width: 100%; border: 1px solid var(--app-border); border-radius: 12px; background: #fff; }
+.download-step__shot img { display: block; box-sizing: border-box; width: 100%; border: 1px solid var(--app-border); border-radius: 12px; background: #fff; }
 .download-step__shot figcaption { margin-top: 6px; font-size: 11px; color: var(--app-muted); text-align: center; }
 .desktop-download__guide .ant-alert { margin-top: 16px; }
 .desktop-download__steps { margin-top: 24px; scroll-margin-top: 24px; }
