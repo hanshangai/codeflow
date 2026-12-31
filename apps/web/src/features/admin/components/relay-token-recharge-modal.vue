@@ -182,13 +182,13 @@ const rechargeQuote = computed(() => {
   const pricing = rechargePricing.value;
   const amountFen = customAmountFen.value;
   if (!pricing || amountFen == null || amountValidationMessage.value) return null;
-  return calculateRelayRechargePricingQuote(amountFen, pricing.tiers, pricing.discountEnabled);
+  return calculateRelayRechargePricingQuote(amountFen, pricing.tiers, pricing.giftEnabled);
 });
 const activityText = computed(() => {
   const pricing = rechargePricing.value;
   // 仅取显式 false 作为"已关闭"：该字段缺失（接口版本错配）时保留原有活动展示口径，
-  // 与同一份 pricing 的报价结果保持同步——缺少该字段时报价仍按有折扣处理，文案不能先消失。
-  if (!pricing || pricing.discountEnabled === false) return "";
+  // 与同一份 pricing 的报价结果保持同步——缺少该字段时报价仍按有赠送处理，文案不能先消失。
+  if (!pricing || pricing.giftEnabled === false) return "";
   return pricing.activityEnabled ? pricing.activityText.trim() : "";
 });
 const canSubmitOrder = computed(() => Boolean(
@@ -214,7 +214,7 @@ function resolveDisplayText(value: unknown, fallback: string): string {
   return text || fallback;
 }
 
-/** 格式化人民币分值，统一用于充值面额、节省金额和实际支付金额。 */
+/** 格式化人民币分值，统一用于充值面额、赠送金额和实际支付金额。 */
 function formatPriceFen(value: number): string {
   return `￥${(Number(value ?? 0) / 100).toFixed(2)}`;
 }
@@ -250,9 +250,17 @@ function resolveAmountBucketFromFen(value: number | null | undefined): string {
   return resolveRelayRechargeAmountBucket(value, presetAmountOptions.value);
 }
 
-/** 读取订单快照节省金额，历史无折扣订单自然返回零。 */
-function resolveOrderSavedAmountFen(value: RelayBalancePackBusinessOrderView): number {
-  return Math.max(0, value.balanceAmountFen - value.paidAmountFen);
+/** 读取订单快照赠送金额，历史无赠送订单自然返回零。 */
+function resolveOrderGiftAmountFen(value: RelayBalancePackBusinessOrderView): number {
+  return Math.max(0, Number(value.giftAmountFen ?? 0));
+}
+
+/** 读取订单快照总到账额度，兼容尚未返回总到账字段的历史订单。 */
+function resolveOrderTotalCreditAmountFen(value: RelayBalancePackBusinessOrderView): number {
+  const total = Number(value.totalCreditAmountFen);
+  return Number.isFinite(total) && total >= value.balanceAmountFen
+    ? total
+    : value.balanceAmountFen + resolveOrderGiftAmountFen(value);
 }
 
 /** 判断订单是否已经支付且 token 已到账。 */
@@ -704,7 +712,7 @@ async function submitOrder(): Promise<void> {
     if (!result.ok) {
       if (result.code === "RELAY_RECHARGE_PRICING_CHANGED" || result.code === "RELAY_RECHARGE_UI_OUTDATED") {
         const reloaded = await loadCheckoutContext(scope);
-        if (reloaded && isCurrentRequestScope(scope)) message.warning("充值优惠已更新，请确认实付金额后重新支付");
+        if (reloaded && isCurrentRequestScope(scope)) message.warning("充值赠送配置已更新，请确认后重新支付");
         return;
       }
       message.error(resolveDisplayText(result.message, "token下单失败"));
@@ -1076,11 +1084,11 @@ watch(
                   <span class="relay-token-pack__amount-label">
                     <span>充值金额（元）</span>
                     <span
-                      v-if="rechargeQuote && rechargeQuote.savedAmountFen > 0"
+                      v-if="rechargeQuote && rechargeQuote.giftAmountFen > 0"
                       class="relay-token-pack__amount-discount"
                       aria-live="polite"
                     >
-                      已享{{ rechargeQuote.discountLabel }}，本次节省 {{ formatPriceFen(rechargeQuote.savedAmountFen) }}
+                      预计赠送 {{ formatPriceFen(rechargeQuote.giftAmountFen) }}，到账 {{ formatPriceFen(rechargeQuote.totalCreditAmountFen) }}
                     </span>
                   </span>
                 </template>
@@ -1117,7 +1125,7 @@ watch(
                   @click="selectPresetAmount(preset.amountFen)"
                 >
                   <span>{{ preset.amountFen / 100 }}元</span>
-                  <small v-if="preset.discountLabel">{{ preset.discountLabel }}</small>
+                  <small v-if="preset.giftLabel">{{ preset.giftLabel }}</small>
                   <small v-else aria-hidden="true">&nbsp;</small>
                 </a-button>
               </div>
@@ -1139,7 +1147,7 @@ watch(
               <div>
                 <span>应付金额</span>
                 <strong>{{ formatPriceFen(order.paidAmountFen) }}</strong>
-                <small>到账 {{ formatPriceFen(order.balanceAmountFen) }}<template v-if="resolveOrderSavedAmountFen(order) > 0">，已节省 {{ formatPriceFen(resolveOrderSavedAmountFen(order)) }}</template></small>
+                <small>到账 {{ formatPriceFen(resolveOrderTotalCreditAmountFen(order)) }}<template v-if="resolveOrderGiftAmountFen(order) > 0">，含赠送 {{ formatPriceFen(resolveOrderGiftAmountFen(order)) }}</template></small>
               </div>
               <a-tag :bordered="false" :color="orderStatusColor(order)">
                 {{ orderStatusText(order) }}

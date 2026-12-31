@@ -15,16 +15,16 @@ export const RELAY_RECHARGE_ACTIVITY_TEXT_MAX_LENGTH = 20;
 
 export type RelayRechargePricingTierInput = {
   thresholdAmountFen: number;
-  payPercent: number;
+  giftPercent: number;
 };
 
 export type RelayRechargePricingTierView = RelayRechargePricingTierInput & {
-  discountLabel: string;
+  giftLabel: string;
 };
 
 export type RelayRechargePricingDraft = {
-  /** 优惠总开关：关闭后所有充值档位按面额原价支付，阶梯配置仍需保持合法。 */
-  discountEnabled: boolean;
+  /** 赠送总开关：关闭后所有充值档位不赠送，阶梯配置仍需保持合法。 */
+  giftEnabled: boolean;
   activityEnabled: boolean;
   activityText: string;
   tiers: RelayRechargePricingTierInput[];
@@ -39,20 +39,19 @@ export type RelayRechargePricingPublicView = RelayRechargePricingDraft & {
 export type RelayRechargePricingQuote = {
   balanceAmountFen: number;
   paidAmountFen: number;
-  savedAmountFen: number;
-  payPercent: number;
-  discountType: Extract<BillingDiscountType, "NONE" | "PERCENT_OFF">;
-  discountValue: number;
-  discountLabel: string;
-  discountThresholdAmountFen: number | null;
+  giftPercent: number;
+  giftAmountFen: number;
+  giftLabel: string;
+  giftThresholdAmountFen: number | null;
+  totalCreditAmountFen: number;
 };
 
 export const DEFAULT_RELAY_RECHARGE_PRICING_TIERS = [
-  { thresholdAmountFen: 5_000, payPercent: 98 },
-  { thresholdAmountFen: 10_000, payPercent: 95 },
-  { thresholdAmountFen: 20_000, payPercent: 92 },
-  { thresholdAmountFen: 50_000, payPercent: 90 },
-  { thresholdAmountFen: 100_000, payPercent: 88 },
+  { thresholdAmountFen: 5_000, giftPercent: 2 },
+  { thresholdAmountFen: 10_000, giftPercent: 5 },
+  { thresholdAmountFen: 20_000, giftPercent: 8 },
+  { thresholdAmountFen: 50_000, giftPercent: 10 },
+  { thresholdAmountFen: 100_000, giftPercent: 12 },
 ] as const satisfies readonly RelayRechargePricingTierInput[];
 
 export type BillingPlanType = "FREE" | "ENTERPRISE" | "PRIVATE_DEPLOY" | "RELAY_BALANCE_PACK";
@@ -177,6 +176,10 @@ export type RelayBalancePackBusinessOrderView = BillingBusinessOrderView & {
   paidAmountFen: number;
   rechargePricingVersion: number | null;
   discountThresholdAmountFen: number | null;
+  giftPercent: number | null;
+  giftThresholdAmountFen: number | null;
+  giftAmountFen: number;
+  totalCreditAmountFen: number;
   displayCurrency: RelayBalanceCurrency;
   exchangeRateSnapshot: number;
   grantedQuotaUsd: number;

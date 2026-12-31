@@ -4,7 +4,7 @@ import test from "node:test";
 
 import {
   DEFAULT_RELAY_RECHARGE_PRICING_TIERS,
-  formatRelayRechargeDiscountLabel,
+  formatRelayRechargeGiftLabel,
   type RelayModelPriceView,
   type RelayRechargePricingPublicView,
 } from "@codeflowai/shared";
@@ -32,13 +32,13 @@ const pricingComposableSource = readFileSync(
 function pricingConfig(): RelayRechargePricingPublicView {
   return {
     version: 7,
-    discountEnabled: true,
+    giftEnabled: true,
     activityEnabled: true,
     activityText: "818活动特价",
     basePresetAmountFen: 1_000,
     tiers: DEFAULT_RELAY_RECHARGE_PRICING_TIERS.map((tier) => ({
       ...tier,
-      discountLabel: formatRelayRechargeDiscountLabel(tier.payPercent),
+      giftLabel: formatRelayRechargeGiftLabel(Math.round(tier.thresholdAmountFen * tier.giftPercent / 100)),
     })),
   };
 }
@@ -63,22 +63,24 @@ function modelPrice(modelVersion: string, providerId: RelayModelPriceView["provi
   };
 }
 
-test("充值常用金额由基础档和后台五档生成并保留报价", () => {
+test("充值常用金额由基础档和后台五档生成并保留赠送报价", () => {
   const presets = buildRelayRechargePresetOptions(pricingConfig());
   assert.deepEqual(presets.map((item) => item.amountFen), [1_000, 5_000, 10_000, 20_000, 50_000, 100_000]);
-  assert.deepEqual(presets.map((item) => item.discountLabel), ["", "98折", "95折", "92折", "9折", "88折"]);
-  assert.equal(presets[3]?.savedAmountFen, 1_600);
-  assert.equal(presets[5]?.paidAmountFen, 88_000);
+  assert.deepEqual(presets.map((item) => item.giftLabel), ["", "赠1元", "赠5元", "赠16元", "赠50元", "赠120元"]);
+  assert.equal(presets[3]?.giftAmountFen, 1_600);
+  assert.equal(presets[5]?.totalCreditAmountFen, 112_000);
+  assert.equal(presets.every((item) => item.paidAmountFen === item.balanceAmountFen), true);
   assert.equal(resolveRelayRechargeAmountBucket(20_000, presets), "200");
   assert.equal(resolveRelayRechargeAmountBucket(26_800, presets), "custom");
 });
 
-test("关闭优惠后常用金额按钮不再提供折扣报价", () => {
-  const presets = buildRelayRechargePresetOptions({ ...pricingConfig(), discountEnabled: false });
+test("关闭赠送后常用金额按钮不再提供赠送报价", () => {
+  const presets = buildRelayRechargePresetOptions({ ...pricingConfig(), giftEnabled: false });
   assert.deepEqual(presets.map((item) => item.amountFen), [1_000, 5_000, 10_000, 20_000, 50_000, 100_000]);
-  assert.deepEqual(presets.map((item) => item.discountLabel), ["", "", "", "", "", ""]);
+  assert.deepEqual(presets.map((item) => item.giftLabel), ["", "", "", "", "", ""]);
   assert.deepEqual(presets.map((item) => item.paidAmountFen), [1_000, 5_000, 10_000, 20_000, 50_000, 100_000]);
-  assert.equal(presets.every((item) => item.savedAmountFen === 0), true);
+  assert.deepEqual(presets.map((item) => item.totalCreditAmountFen), [1_000, 5_000, 10_000, 20_000, 50_000, 100_000]);
+  assert.equal(presets.every((item) => item.giftAmountFen === 0), true);
 });
 
 /** 充值面板展示的是「价格配置的前两条」，模型名与供应商都不参与筛选。 */
@@ -131,12 +133,15 @@ test("模型价格与使用日志入口使用应用内后台路由", () => {
 
 test("充值弹框使用配置版本、充值面额和订单实付快照", () => {
   assert.match(modalSource, /rechargePricingVersion: pricing\.version/u);
-  assert.match(modalSource, /calculateRelayRechargePricingQuote\(amountFen, pricing\.tiers, pricing\.discountEnabled\)/u);
-  assert.match(modalSource, /pricing\.discountEnabled === false/u);
+  assert.match(modalSource, /calculateRelayRechargePricingQuote\(amountFen, pricing\.tiers, pricing\.giftEnabled\)/u);
+  assert.match(modalSource, /pricing\.giftEnabled === false/u);
   assert.match(modalSource, /if \(amountYuan == null\) return null/u);
   assert.match(modalSource, /order\.value\?\.balanceAmountFen !== amountFen/u);
   assert.match(modalSource, /resolveAmountBucketFromFen\(value\.balanceAmountFen\)/u);
   assert.match(modalSource, /formatPriceFen\(order\.paidAmountFen\)/u);
+  assert.match(modalSource, /预计赠送/u);
+  assert.match(modalSource, /formatPriceFen\(rechargeQuote\.giftAmountFen\)/u);
+  assert.match(modalSource, /resolveOrderGiftAmountFen\(order\)/u);
   assert.match(modalSource, /RELAY_RECHARGE_PRICING_CHANGED/u);
   assert.match(modalSource, /RELAY_RECHARGE_UI_OUTDATED/u);
   assert.match(modalSource, /pricingUnavailableReason/u);

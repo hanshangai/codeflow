@@ -2,7 +2,7 @@ import { expect, test, type Locator, type Page, type Route } from "@playwright/t
 import {
   calculateRelayRechargePricingQuote,
   DEFAULT_RELAY_RECHARGE_PRICING_TIERS,
-  formatRelayRechargeDiscountLabel,
+  formatRelayRechargeGiftLabel,
   type CreateRelayBalancePackBusinessOrderRequestBody,
   type PaymentOrderDetailView,
   type RelayBalancePackBusinessOrderView,
@@ -30,13 +30,13 @@ function createState(): PricingE2eState {
   return {
     config: {
       version: 1,
-      discountEnabled: true,
+      giftEnabled: true,
       activityEnabled: true,
       activityText: "818活动特价",
       basePresetAmountFen: 1_000,
       tiers: DEFAULT_RELAY_RECHARGE_PRICING_TIERS.map((tier) => ({
         ...tier,
-        discountLabel: formatRelayRechargeDiscountLabel(tier.payPercent),
+        giftLabel: formatRelayRechargeGiftLabel(Math.round(tier.thresholdAmountFen * tier.giftPercent / 100)),
       })),
     },
     createMode: "success",
@@ -115,7 +115,7 @@ function createOrder(
   balanceAmountFen: number,
   pricing: RelayRechargePricingPublicView,
 ): RelayBalancePackBusinessOrderView {
-  const quote = calculateRelayRechargePricingQuote(balanceAmountFen, pricing.tiers, pricing.discountEnabled);
+  const quote = calculateRelayRechargePricingQuote(balanceAmountFen, pricing.tiers, pricing.giftEnabled);
   const paymentOrderId = `payment-${businessOrderId}`;
   return {
     businessOrderId,
@@ -132,9 +132,9 @@ function createOrder(
     entrySource: "ACCOUNT_DRAWER",
     amountFen: quote.paidAmountFen,
     originalPriceFen: quote.balanceAmountFen,
-    discountType: quote.discountType,
-    discountValue: quote.discountValue,
-    discountLabel: quote.discountLabel || "无折扣",
+    discountType: "NONE",
+    discountValue: 0,
+    discountLabel: "",
     currency: "CNY",
     billingCycle: "NONE",
     durationMonths: 0,
@@ -181,10 +181,14 @@ function createOrder(
     balanceAmountFen: quote.balanceAmountFen,
     paidAmountFen: quote.paidAmountFen,
     rechargePricingVersion: pricing.version,
-    discountThresholdAmountFen: quote.discountThresholdAmountFen,
+    discountThresholdAmountFen: null,
+    giftPercent: quote.giftAmountFen > 0 ? quote.giftPercent : null,
+    giftThresholdAmountFen: quote.giftThresholdAmountFen,
+    giftAmountFen: quote.giftAmountFen,
+    totalCreditAmountFen: quote.totalCreditAmountFen,
     displayCurrency: "CNY",
     exchangeRateSnapshot: 1,
-    grantedQuotaUsd: quote.balanceAmountFen / 100,
+    grantedQuotaUsd: quote.totalCreditAmountFen / 100,
     quotaUnit: "USD",
     targetQuotaUsd: null,
     targetEnterpriseId: null,
@@ -246,7 +250,7 @@ async function fulfillPricingApi(route: Route, state: PricingE2eState): Promise<
       disabledReason: null,
       rechargePricing: state.pricingUnavailable ? null : {
         version: state.config.version,
-        discountEnabled: state.config.discountEnabled,
+        giftEnabled: state.config.giftEnabled,
         activityEnabled: state.config.activityEnabled,
         activityText: state.config.activityText,
         basePresetAmountFen: state.config.basePresetAmountFen,
@@ -262,7 +266,7 @@ async function fulfillPricingApi(route: Route, state: PricingE2eState): Promise<
     state.createRequests.push(body);
     if (state.createMode === "stale-once" && state.createRequests.length === 1) {
       const nextTiers = state.config.tiers.map((tier, index) => index === 2
-        ? { ...tier, payPercent: 91, discountLabel: "91折" }
+        ? { ...tier, giftPercent: 91, giftLabel: formatRelayRechargeGiftLabel(Math.round(tier.thresholdAmountFen * 91 / 100)) }
         : tier);
       state.config = { ...state.config, version: state.config.version + 1, tiers: nextTiers };
       await json(409, { ok: false, code: "RELAY_RECHARGE_PRICING_CHANGED", message: "充值优惠已更新，请确认后重新支付" });
@@ -358,7 +362,7 @@ async function openRechargeDialog(page: Page, state: PricingE2eState): Promise<L
   return dialog;
 }
 
-test.describe("个人 Token 折扣充值", () => {
+test.describe("个人 Token 赠送充值", () => {
   test("268 元试算、活动文案、双模型价格和版本变化人工重确认", async ({ page }) => {
     const state = createState();
     state.createMode = "stale-once";
@@ -366,7 +370,7 @@ test.describe("个人 Token 折扣充值", () => {
 
     await expect(dialog.getByText("请输入充值金额", { exact: true })).toHaveCount(0);
     await expect(dialog.getByRole("button", { name: "10元" })).toBeVisible();
-    await expect(dialog.getByRole("button", { name: "1000元 88折" })).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "1000元 赠120元" })).toBeVisible();
     await expect(dialog.getByText("818活动特价", { exact: true })).toBeVisible();
     const amountInput = dialog.getByPlaceholder("请输入充值金额");
     const inputBoxBeforeDiscount = await amountInput.evaluate(async (element) => {
@@ -382,14 +386,14 @@ test.describe("个人 Token 折扣充值", () => {
       return { y: rect.y, height: rect.height };
     });
     await amountInput.fill("268");
-    await expect(dialog.getByText("已享92折，本次节省 ￥21.44", { exact: true })).toBeVisible();
+    await expect(dialog.getByText("预计赠送 ￥21.44，到账 ￥289.44", { exact: true })).toBeVisible();
     const inputBoxAfterDiscount = await amountInput.boundingBox();
     expect(inputBoxAfterDiscount).not.toBeNull();
     expect(inputBoxAfterDiscount?.y).toBe(inputBoxBeforeDiscount.y);
     const presetGroupBox = await dialog.locator(".relay-token-pack__preset-group").boundingBox();
     expect(presetGroupBox).not.toBeNull();
     expect(presetGroupBox!.y - (inputBoxAfterDiscount!.y + inputBoxAfterDiscount!.height)).toBeLessThanOrEqual(24);
-    const payButton = dialog.getByRole("button", { name: "立即支付 ￥246.56" });
+    const payButton = dialog.getByRole("button", { name: "立即支付 ￥268.00" });
     await expect(payButton).toBeEnabled();
     const [amountCardBox, priceCardBox, payButtonBox] = await Promise.all([
       dialog.locator(".relay-token-pack__amount-card").boundingBox(),
@@ -408,41 +412,41 @@ test.describe("个人 Token 折扣充值", () => {
     await expect(dialog.getByText("GPT5.6-Terra", { exact: true })).toBeVisible();
     await expect(dialog.getByText("4.5元", { exact: true })).toBeVisible();
 
-    await dialog.getByRole("button", { name: "立即支付 ￥246.56" }).click();
+    await dialog.getByRole("button", { name: "立即支付 ￥268.00" }).click();
     await expect.poll(() => state.createRequests.length).toBe(1);
-    await expect(dialog.getByText("已享91折，本次节省 ￥24.12", { exact: true })).toBeVisible();
-    await expect(dialog.getByRole("button", { name: "立即支付 ￥243.88" })).toBeEnabled();
+    await expect(dialog.getByText("预计赠送 ￥243.88，到账 ￥511.88", { exact: true })).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "立即支付 ￥268.00" })).toBeEnabled();
     expect(state.createRequests[0]?.rechargePricingVersion).toBe(1);
 
-    await dialog.getByRole("button", { name: "立即支付 ￥243.88" }).click();
+    await dialog.getByRole("button", { name: "立即支付 ￥268.00" }).click();
     await expect.poll(() => state.createRequests.length).toBe(2);
     expect(state.createRequests[1]).toMatchObject({ amountFen: 26_800, rechargePricingVersion: 2, targetScope: "USER" });
     await expect(dialog.getByText("微信扫码支付", { exact: true })).toBeVisible();
     await expect(dialog.getByText("应付金额", { exact: true })).toBeVisible();
-    await expect(dialog.getByText("到账 ￥268.00，已节省 ￥24.12", { exact: true })).toBeVisible();
+    await expect(dialog.getByText("到账 ￥511.88，含赠送 ￥243.88", { exact: true })).toBeVisible();
     await expect(dialog.getByText("订单信息", { exact: true })).toHaveCount(0);
     await expect(dialog.getByText("本次订单已锁定", { exact: true })).toHaveCount(0);
     await expect(dialog.getByText("模型价格", { exact: true })).toHaveCount(0);
   });
 
-  test("关闭优惠后无折扣标签、无活动文案且按原价支付", async ({ page }) => {
+  test("关闭赠送后无赠送标签、无活动文案且按本金到账", async ({ page }) => {
     const state = createState();
-    state.config.discountEnabled = false;
+    state.config.giftEnabled = false;
     const dialog = await openRechargeDialog(page, state);
 
-    await expect(dialog.getByRole("button", { name: "1000元 88折" })).toHaveCount(0);
+    await expect(dialog.getByRole("button", { name: "1000元 赠120元" })).toHaveCount(0);
     await expect(dialog.getByRole("button", { name: "1000元" })).toBeVisible();
     await expect(dialog.getByText("818活动特价", { exact: true })).toHaveCount(0);
 
     await dialog.getByPlaceholder("请输入充值金额").fill("268");
-    await expect(dialog.getByText(/本次节省/u)).toHaveCount(0);
+    await expect(dialog.getByText(/预计赠送/u)).toHaveCount(0);
     await dialog.getByRole("button", { name: "立即支付 ￥268.00" }).click();
     await expect.poll(() => state.createRequests.length).toBe(1);
     expect(state.createRequests[0]).toMatchObject({ amountFen: 26_800, rechargePricingVersion: 1, targetScope: "USER" });
 
     await expect(dialog.getByText("应付金额", { exact: true })).toBeVisible();
     await expect(dialog.getByText("到账 ￥268.00", { exact: false })).toBeVisible();
-    await expect(dialog.getByText(/已节省/u)).toHaveCount(0);
+    await expect(dialog.getByText(/含赠送/u)).toHaveCount(0);
   });
 
   test("模型价格加载失败不误报未配置且不阻断支付", async ({ page }) => {
@@ -455,7 +459,7 @@ test.describe("个人 Token 折扣充值", () => {
     await expect(dialog.getByText("模型价格暂不可用", { exact: true })).toBeVisible();
     await expect(dialog.getByText("未配置", { exact: true })).toHaveCount(0);
     await expect(dialog.getByText("818活动特价", { exact: true })).toHaveCount(0);
-    await expect(dialog.getByRole("button", { name: "立即支付 ￥49.00" })).toBeEnabled();
+    await expect(dialog.getByRole("button", { name: "立即支付 ￥50.00" })).toBeEnabled();
 
     state.modelMode = "success";
     await dialog.getByRole("button", { name: "重试", exact: true }).click();
@@ -469,7 +473,7 @@ test.describe("个人 Token 折扣充值", () => {
     const dialog = await openRechargeDialog(page, state);
 
     await expect(dialog.getByText("微信扫码支付", { exact: true })).toBeVisible();
-    await expect(dialog.getByText("到账 ￥200.00，已节省 ￥16.00", { exact: true })).toBeVisible();
+    await expect(dialog.getByText("到账 ￥216.00，含赠送 ￥16.00", { exact: true })).toBeVisible();
     await expect(dialog.getByText("订单信息", { exact: true })).toHaveCount(0);
     await expect(dialog.getByText("模型价格", { exact: true })).toHaveCount(0);
     await expect(dialog.getByRole("img", { name: "微信支付二维码" })).toBeVisible();
@@ -508,7 +512,7 @@ for (const viewport of [
     const state = createState();
     const dialog = await openRechargeDialog(page, state);
     await dialog.getByPlaceholder("请输入充值金额").fill("268");
-    await expect(dialog.getByRole("button", { name: "立即支付 ￥246.56" })).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "立即支付 ￥268.00" })).toBeVisible();
 
     const layout = await dialog.evaluate((element) => {
       const body = element.querySelector<HTMLElement>(".ant-modal-body");
@@ -529,7 +533,7 @@ for (const viewport of [
       contentType: "image/png",
     });
 
-    await dialog.getByRole("button", { name: "立即支付 ￥246.56" }).click();
+    await dialog.getByRole("button", { name: "立即支付 ￥268.00" }).click();
     await expect(dialog.getByRole("img", { name: "微信支付二维码" })).toBeVisible();
     await expect(dialog.getByText("模型价格", { exact: true })).toHaveCount(0);
     const paymentLayout = await dialog.evaluate((element) => {

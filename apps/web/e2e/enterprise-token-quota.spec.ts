@@ -2,7 +2,7 @@ import { expect, test, type Locator, type Page, type Route } from "@playwright/t
 import {
   calculateRelayRechargePricingQuote,
   DEFAULT_RELAY_RECHARGE_PRICING_TIERS,
-  formatRelayRechargeDiscountLabel,
+  formatRelayRechargeGiftLabel,
   type CreateRelayBalancePackBusinessOrderRequestBody,
   type PaymentFinalSource,
   type PaymentOrderDetailView,
@@ -24,13 +24,13 @@ const now = Date.UTC(2026, 7, 2, 8, 30);
 const relayBalancePackSkuCode = "RELAY_BALANCE_PACK_CUSTOM";
 const rechargePricing = {
   version: 1,
-  discountEnabled: true,
+  giftEnabled: true,
   activityEnabled: true,
   activityText: "818活动特价",
   basePresetAmountFen: 1_000,
   tiers: DEFAULT_RELAY_RECHARGE_PRICING_TIERS.map((tier) => ({
     ...tier,
-    discountLabel: formatRelayRechargeDiscountLabel(tier.payPercent),
+    giftLabel: formatRelayRechargeGiftLabel(Math.round(tier.thresholdAmountFen * tier.giftPercent / 100)),
   })),
 };
 
@@ -434,7 +434,7 @@ function createRechargeOrderView(input: {
   fulfilledAt: number | null;
   targetQuotaUsd: number | null;
 }): RelayBalancePackBusinessOrderView {
-  const quote = calculateRelayRechargePricingQuote(input.balanceAmountFen, rechargePricing.tiers, rechargePricing.discountEnabled);
+  const quote = calculateRelayRechargePricingQuote(input.balanceAmountFen, rechargePricing.tiers, rechargePricing.giftEnabled);
   const paymentOrderId = `payment_${input.businessOrderId}`;
   const codeUrl = input.paymentStatus === "QR_READY" || input.paymentStatus === "PAYING"
     ? `https://pay.example.test/${input.businessOrderId}`
@@ -454,9 +454,9 @@ function createRechargeOrderView(input: {
     entrySource: "ACCOUNT_DRAWER",
     amountFen: quote.paidAmountFen,
     originalPriceFen: input.balanceAmountFen,
-    discountType: quote.discountType,
-    discountValue: quote.discountValue,
-    discountLabel: quote.discountLabel || "无折扣",
+    discountType: "NONE",
+    discountValue: 0,
+    discountLabel: "",
     currency: "CNY",
     billingCycle: "NONE",
     durationMonths: 0,
@@ -503,10 +503,14 @@ function createRechargeOrderView(input: {
     balanceAmountFen: input.balanceAmountFen,
     paidAmountFen: quote.paidAmountFen,
     rechargePricingVersion: 1,
-    discountThresholdAmountFen: quote.discountThresholdAmountFen,
+    discountThresholdAmountFen: null,
+    giftPercent: quote.giftAmountFen > 0 ? quote.giftPercent : null,
+    giftThresholdAmountFen: quote.giftThresholdAmountFen,
+    giftAmountFen: quote.giftAmountFen,
+    totalCreditAmountFen: quote.totalCreditAmountFen,
     displayCurrency: "CNY",
     exchangeRateSnapshot: 1,
-    grantedQuotaUsd: input.balanceAmountFen / 100,
+    grantedQuotaUsd: quote.totalCreditAmountFen / 100,
     quotaUnit: "USD",
     targetQuotaUsd: input.targetQuotaUsd,
     targetEnterpriseId: input.targetScope === "ENTERPRISE" ? enterpriseId : null,
@@ -677,7 +681,7 @@ async function fulfillEnterpriseTokenApi(route: Route, state: EnterpriseTokenSta
       return;
     }
     if (!state.rechargeOrderPaid) {
-      settleRechargeSuccess(state, currentOrder.balanceAmountFen);
+      settleRechargeSuccess(state, currentOrder.totalCreditAmountFen ?? currentOrder.balanceAmountFen);
     }
     const paidOrder = createRechargeOrderView({
       businessOrderId: currentOrder.businessOrderId,
@@ -1453,8 +1457,8 @@ test.describe("企业 Token 充值链路第二阶段", () => {
     await expect(dialog.getByText("企业可分配 Token 余额")).toBeVisible();
     await expect(dialog.getByText("￥60.00", { exact: true })).toBeVisible();
     await dialog.getByPlaceholder("请输入充值金额").fill("268");
-    await expect(dialog.getByText("已享92折，本次节省 ￥21.44", { exact: true })).toBeVisible();
-    await expect(dialog.getByRole("button", { name: "立即支付 ￥246.56" })).toBeEnabled();
+    await expect(dialog.getByText("预计赠送 ￥21.44，到账 ￥289.44", { exact: true })).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "立即支付 ￥268.00" })).toBeEnabled();
 
     await dialog.getByText("个人账户", { exact: true }).click();
     await expect.poll(() => state.checkoutQueries.length).toBe(2);
@@ -1467,7 +1471,7 @@ test.describe("企业 Token 充值链路第二阶段", () => {
     await expect(dialog.getByText("￥25.00", { exact: true })).toBeVisible();
     await expect(dialog.getByText("企业可分配 Token 余额")).toHaveCount(0);
     await expect(dialog.getByPlaceholder("请输入充值金额")).toHaveValue("268");
-    await expect(dialog.getByRole("button", { name: "立即支付 ￥246.56" })).toBeEnabled();
+    await expect(dialog.getByRole("button", { name: "立即支付 ￥268.00" })).toBeEnabled();
 
     await dialog.getByText("企业账户：额度自动化企业", { exact: true }).click();
     await expect.poll(() => state.checkoutQueries.length).toBe(3);
@@ -1476,7 +1480,7 @@ test.describe("企业 Token 充值链路第二阶段", () => {
     await expect(dialog.getByText("企业可分配 Token 余额")).toBeVisible();
     await expect(dialog.getByText("￥60.00", { exact: true })).toBeVisible();
     await expect(dialog.getByPlaceholder("请输入充值金额")).toHaveValue("268");
-    await expect(dialog.getByRole("button", { name: "立即支付 ￥246.56" })).toBeEnabled();
+    await expect(dialog.getByRole("button", { name: "立即支付 ￥268.00" })).toBeEnabled();
   });
 
   test("支付成功后企业池刷新并回写到企业 Token 页面", async ({ page }) => {
@@ -1487,8 +1491,8 @@ test.describe("企业 Token 充值链路第二阶段", () => {
     const dialog = rechargeDialog(page);
 
     await expect(dialog).toBeVisible();
-    await dialog.getByRole("button", { name: "200元 92折" }).click();
-    await dialog.getByRole("button", { name: "立即支付 ￥184.00" }).click();
+    await dialog.getByRole("button", { name: "200元 赠16元" }).click();
+    await dialog.getByRole("button", { name: "立即支付 ￥200.00" }).click();
 
     await expect.poll(() => state.rechargeCreateRequests.length).toBe(1);
     expect(state.rechargeCreateRequests[0]).toMatchObject({
@@ -1505,10 +1509,10 @@ test.describe("企业 Token 充值链路第二阶段", () => {
 
     await expect.poll(() => state.rechargeRefreshRequests.length).toBe(1);
     expect(state.rechargeRefreshRequests[0]?.triggerSource).toBe("ORDER_PANEL");
-    await expect.poll(() => state.pool.purchasedUsdUnits).toBe("30000000000");
-    await expect.poll(() => state.pool.availableUsdUnits).toBe("26000000000");
+    await expect.poll(() => state.pool.purchasedUsdUnits).toBe("31600000000");
+    await expect.poll(() => state.pool.availableUsdUnits).toBe("27600000000");
     await expect(page.getByRole("dialog", { name: "Token充值" })).toBeHidden();
-    await expect(page.locator(".enterprise-token-quota__metric").filter({ hasText: "累计购买" })).toContainText("￥300.00");
-    await expect(page.locator(".enterprise-token-quota__metric").filter({ hasText: "可分配" })).toContainText("￥260.00");
+    await expect(page.locator(".enterprise-token-quota__metric").filter({ hasText: "累计购买" })).toContainText("￥316.00");
+    await expect(page.locator(".enterprise-token-quota__metric").filter({ hasText: "可分配" })).toContainText("￥276.00");
   });
 });

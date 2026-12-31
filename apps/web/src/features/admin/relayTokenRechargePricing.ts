@@ -8,13 +8,13 @@ export type RelayRechargePresetOption = RelayRechargePricingQuote & {
   amountFen: number;
 };
 
-/** 由服务端配置生成固定基础档和五个优惠档，供个人与企业充值共用。 */
+/** 由服务端配置生成固定基础档和五个赠送档，供个人与企业充值共用。 */
 export function buildRelayRechargePresetOptions(
   pricing: RelayRechargePricingPublicView,
 ): RelayRechargePresetOption[] {
   return [pricing.basePresetAmountFen, ...pricing.tiers.map((tier) => tier.thresholdAmountFen)].map((amountFen) => ({
     amountFen,
-    ...calculateRelayRechargePricingQuote(amountFen, pricing.tiers, pricing.discountEnabled),
+    ...calculateRelayRechargePricingQuote(amountFen, pricing.tiers, pricing.giftEnabled),
   }));
 }
 
