@@ -5,7 +5,7 @@ import type {
   KnowledgeGenerationItem, KnowledgeGenerationRunView, KnowledgeConversationSummary, KnowledgeAssetDocument, KnowledgeAssetSource, KnowledgeReviewIssue, KnowledgeReviewReportView, KnowledgePendingChangeNode, ThreadId, ThreadSummary, WorkspaceId,
 } from "@codeflowai/shared";
 import { message, Modal } from "ant-design-vue";
-import { FileTextOutlined, FolderOutlined, RightOutlined, UploadOutlined, QuestionCircleOutlined, EllipsisOutlined } from "@ant-design/icons-vue";
+import { EllipsisOutlined, ExclamationCircleFilled, FileTextOutlined, FolderOutlined, InfoCircleFilled, QuestionCircleOutlined, RightOutlined, SearchOutlined, UploadOutlined } from "@ant-design/icons-vue";
 import dayjs from "dayjs";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter, type LocationQueryRaw } from "vue-router";
@@ -3145,10 +3145,14 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
             <div v-if="viewTab === 'node' && node.contentMode === 'directory'" class="empty node-empty"><h3>{{ isProductNode(node) ? '还没有项目知识库资料' : isSpecificationNode(node) ? '此目录暂无规格' : '此目录暂无内容' }}</h3><p>{{ isLegacyArchitecture(node) ? '架构说明已并入项目知识库，仅支持阅读、检索和手工编辑。' : isProductNode(node) ? '导入本地文档或选择项目内已有文件，保留原文并支持检索引用。' : node.id === RULES_ROOT_ID ? '从项目代码和资料中整理本目录的规格。' : isSpecificationNode(node) ? '从项目代码和资料中整理此目录的规格。' : '从项目代码和文档中整理此目录的规格与知识。' }}</p><a-button v-if="isProductNode(node)" type="primary" :disabled="!canWrite || busy || !snapshotStatesReady" @click="openImportForNode(node)">导入文档</a-button><a-button v-else-if="node.id === RULES_ROOT_ID" type="primary" :loading="buildStarting" :disabled="quickGenerateDisabled" @click="openQuickGenerate">{{ checkedIds.length ? `更新所选（${checkedIds.length}）` : '更新项目规格' }}</a-button><a-button v-else-if="!isLegacyArchitecture(node)" :type="isSpecificationNode(node) ? 'primary' : undefined" :disabled="!canWrite || busy || !snapshotStatesReady" @click="startBuild([node.id])">{{ isSpecificationNode(node) ? '生成此目录规格' : '生成此目录知识' }}</a-button></div>
             <div v-else-if="viewTab === 'node' && (documentText || detail?.reference || editing)" class="document" :class="{ 'document-editing': editing }">
               <div v-if="node.contentMode === 'reference'" class="reference-status"><strong>实时引用 · {{ detail?.reference?.state === 'changed' ? '原文已变化' : '原文未变化' }}</strong><a-button type="link" size="small" @click="openWorkspaceFile(node.reference!.path)">打开原文</a-button><code>{{ node.reference?.path }}</code><span>读取时间：{{ referenceReadAt }}</span><a-button size="small" :loading="nodeLoading" @click="readNode(node.id)">重新读取原文</a-button></div>
-              <div v-if="searchLocation && !editing" ref="searchLocationElement">
-                <a-alert data-testid="knowledge-search-location" :type="searchLocation.warning ? 'warning' : 'info'" :message="searchLocation.warning || `命中章节：${searchLocation.hit.heading || node.title} · 第 ${searchLocation.hit.startLine}–${searchLocation.hit.endLine} 行`" show-icon>
-                  <template #description><code>{{ searchLocation.hit.path }}</code><pre v-if="!searchLocation.warning" class="search-hit-preview">{{ searchLocation.content }}</pre></template>
-                </a-alert>
+              <div v-if="searchLocation && !editing" ref="searchLocationElement" class="search-location" :class="{ 'search-location--warning': searchLocation.warning }" :role="searchLocation.warning ? 'alert' : 'status'" data-testid="knowledge-search-location">
+                <ExclamationCircleFilled v-if="searchLocation.warning" class="search-location__icon" aria-hidden="true" />
+                <SearchOutlined v-else class="search-location__icon" aria-hidden="true" />
+                <div class="search-location__body">
+                  <div class="search-location__title">{{ searchLocation.warning || `命中章节：${searchLocation.hit.heading || node.title} · 第 ${searchLocation.hit.startLine}–${searchLocation.hit.endLine} 行` }}</div>
+                  <code class="search-location__path">{{ searchLocation.hit.path }}</code>
+                  <pre v-if="!searchLocation.warning" class="search-hit-preview">{{ searchLocation.content }}</pre>
+                </div>
               </div>
               <a-textarea v-if="editing" v-model:value="editContent" class="document-editor" :rows="1" :auto-size="false" aria-label="知识正文" />
               <MarkdownContent v-else :text="documentText" :workspace-id="workspaceId" :resource-file-path="detail?.reference?.path" @open-workspace-file="openWorkspaceFile" />
@@ -3252,7 +3256,10 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
             <template v-else-if="displayedExecutionSession && hydratedExecutionThreadId === displayedExecutionSession.threadId">
               <ChatPanel :key="displayedExecutionSession.threadId" :workspace-id="workspaceId" :thread-id="displayedExecutionSession.threadId as ThreadId" :interaction-active="assistantOpen" assistant-mode :allow-queue="false" :composer-disabled="!canWrite || updatesBusy" preserve-draft-on-disable>
                 <template #composer-notice>
-                  <a-alert v-if="executionInputRestriction" class="execution-input-restriction" type="info" show-icon :message="executionInputRestriction" data-testid="knowledge-session-restriction" />
+                  <div v-if="executionInputRestriction" class="execution-input-restriction" role="status" data-testid="knowledge-session-restriction">
+                    <InfoCircleFilled class="execution-input-restriction__icon" aria-hidden="true" />
+                    <span>{{ executionInputRestriction }}</span>
+                  </div>
                 </template>
               </ChatPanel>
             </template>
@@ -3480,7 +3487,42 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
 .reference-status { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin-bottom: 8px; font-size: 12px; }
 .reference-status code { min-width: 0; overflow-wrap: anywhere; }
 .reference-status span { color: var(--app-muted); }
-.search-hit-preview { max-height: 240px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0 0; }
+.search-location {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--app-accent) 18%, var(--app-divider));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--app-accent) 6%, var(--app-panel-bg));
+  color: var(--app-text);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.search-location--warning {
+  border-color: color-mix(in srgb, var(--app-warning) 26%, var(--app-divider));
+  background: color-mix(in srgb, var(--app-warning) 8%, var(--app-panel-bg));
+}
+.search-location__icon { flex: 0 0 auto; margin-top: 2px; font-size: 13px; color: color-mix(in srgb, var(--app-accent) 72%, var(--app-text)); }
+.search-location--warning .search-location__icon { color: var(--app-warning); }
+.search-location__body { display: grid; gap: 2px; flex: 1 1 0; min-width: 0; }
+.search-location__title { font-weight: 500; overflow-wrap: anywhere; }
+.search-location__path { color: var(--app-muted); font-size: 11px; overflow-wrap: anywhere; }
+.search-hit-preview {
+  max-height: 240px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  border: 1px solid var(--app-divider);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--app-bg) 82%, var(--app-panel-bg));
+  color: var(--app-text);
+  font-size: 11px;
+  line-height: 1.5;
+}
 .page-nav { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; min-width: 0; background: var(--app-bg); }
 .page-nav strong { font-size: 15px; white-space: nowrap; }
 .content { flex: 1; min-height: 0; min-width: 0; overflow: auto; padding: 12px 16px; }
@@ -3527,7 +3569,21 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
 .progress-row > span { flex: 0 0 auto; font-size: 10px; color: var(--app-muted); }
 .run-progress { flex: 1; min-width: 0; height: 3px; border-radius: 4px; background: var(--app-border); overflow: hidden; }
 .run-progress i { display: block; height: 100%; background: var(--app-accent); transition: width .2s ease; }
-.execution-input-restriction { margin-bottom: 8px; }
+.execution-input-restriction {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-bottom: 8px;
+  padding: 6px 10px;
+  border: 1px solid color-mix(in srgb, var(--app-accent) 16%, var(--app-divider));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--app-accent) 6%, var(--app-panel-bg));
+  color: var(--app-text);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.execution-input-restriction__icon { flex: 0 0 auto; margin-top: 2px; font-size: 13px; color: color-mix(in srgb, var(--app-accent) 72%, var(--app-text)); }
 .assistant-body { flex: 1; min-width: 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
 .assistant-body :deep(.chat-panel), .assistant-body :deep(.chat-panel__body), .assistant-body :deep(.chat-panel__messages), .assistant-body :deep(.chat-panel__composer) { min-width: 0; }
 .assistant-body :deep(.chat-panel__messages) { padding-inline: 14px; }

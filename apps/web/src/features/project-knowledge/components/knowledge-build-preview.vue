@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { KnowledgeAssetDetail, KnowledgeAssetDocument, KnowledgeAssetNode, KnowledgeGenerationAdoption, KnowledgeGenerationApplyInput, KnowledgeGenerationPreview, KnowledgeGenerationRunView, KnowledgeReviewIssue, KnowledgeReviewReportView, KnowledgeUpdateView } from "@codeflowai/shared";
 import { Modal } from "ant-design-vue";
-import { LoadingOutlined } from "@ant-design/icons-vue";
+import { CheckCircleFilled, ExclamationCircleFilled, LoadingOutlined } from "@ant-design/icons-vue";
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { requestKnowledgeAsset } from "../../../api/projectKnowledge";
 import { createApiResultError, isApiResultError, type ApiRequestContext } from "../../../api/request";
@@ -485,20 +485,21 @@ defineExpose({ hasRecovery: () => Boolean(pendingApply.value || maintenancePendi
         <template v-else-if="node">
           <div class="preview-toolbar">
             <h3 :title="node.title">{{ node.title }}</h3>
+            <span v-if="documentActivity" class="review-progress" role="status" aria-busy="true" :title="documentActivity" data-testid="knowledge-review-notice">
+              <LoadingOutlined spin aria-hidden="true" />
+              <span class="review-progress__text">{{ documentActivity }}</span>
+            </span>
             <p v-if="specificationPaths !== null" class="specification-scope" :title="specificationPaths.join('、')">规格适用范围：{{ specificationPaths.length ? specificationPaths.join('、') : '整个项目' }}</p>
             <span v-if="currentItem?.applied">已采用</span>
           </div>
-          <a-alert v-if="documentActivity || readyToAdopt || (currentItem?.reason || restrictionReason) && !currentItem?.applied" class="review-notice" :type="documentActivity ? 'info' : readyToAdopt ? 'success' : 'warning'" :role="documentActivity || readyToAdopt ? 'status' : 'alert'" :aria-busy="Boolean(documentActivity)" show-icon data-testid="knowledge-review-notice">
-            <template v-if="documentActivity" #icon><LoadingOutlined spin aria-hidden="true" /></template>
-            <template #message>
-              <div class="review-notice-row">
-                <span class="review-notice-text" :title="reportsReadError ?? executionItem?.review?.error?.message ?? currentItem?.reason ?? undefined">{{ documentActivity ?? (readyToAdopt ? readyMessage : reviewGuidance ?? currentItem?.reason ?? restrictionReason) }}</span>
-                <a-space v-if="showResumeReview && document" wrap :size="6">
-                  <a-button type="primary" size="small" :disabled="!canWrite || reviewBusy || reportsLoading || Boolean(reportsReadError)" @click="emit('resumeReview', { nodeId: node.id, runId: run.id, revisionId: document.revision.id })">{{ executionItem?.review?.status === 'failed' ? '重试复检' : '继续复检' }}</a-button>
-                </a-space>
-              </div>
-            </template>
-          </a-alert>
+          <div v-if="!documentActivity && (readyToAdopt || (currentItem?.reason || restrictionReason) && !currentItem?.applied)" class="review-notice" :class="readyToAdopt ? 'review-notice--ready' : 'review-notice--attention'" :role="readyToAdopt ? 'status' : 'alert'" :aria-busy="false" data-testid="knowledge-review-notice">
+            <CheckCircleFilled v-if="readyToAdopt" class="review-notice__icon" aria-hidden="true" />
+            <ExclamationCircleFilled v-else class="review-notice__icon" aria-hidden="true" />
+            <div class="review-notice__body">
+              <span class="review-notice__text" :title="reportsReadError ?? executionItem?.review?.error?.message ?? currentItem?.reason ?? undefined">{{ readyToAdopt ? readyMessage : reviewGuidance ?? currentItem?.reason ?? restrictionReason }}</span>
+              <a-button v-if="showResumeReview && document" type="primary" size="small" :disabled="!canWrite || reviewBusy || reportsLoading || Boolean(reportsReadError)" @click="emit('resumeReview', { nodeId: node.id, runId: run.id, revisionId: document.revision.id })">{{ executionItem?.review?.status === 'failed' ? '重试复检' : '继续复检' }}</a-button>
+            </div>
+          </div>
           <template v-if="document && node.contentMode !== 'reference'">
             <div v-if="view === 'diff'" class="preview-pane">
               <div class="preview-body showing-diff"><div class="revision-diff"><DiffViewer :original="detail?.current?.content ?? ''" :modified="document.content" :inline="!detail?.current" file-path="knowledge-asset.md" /></div></div>
@@ -546,9 +547,50 @@ defineExpose({ hasRecovery: () => Boolean(pendingApply.value || maintenancePendi
 .preview-toolbar h3 { flex: 0 1 auto; min-width: 0; margin: 0; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 规格适用范围紧跟标题显示，占据剩余宽度，放不下才省略。 */
 .specification-scope { flex: 1 1 auto; min-width: 0; margin: 0; font-size: 12px; color: var(--app-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.review-notice { align-self: stretch; }
-.review-notice-row { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; }
-.review-notice-text { flex: 1 1 180px; min-width: 0; font-size: 12px; line-height: 1.5; }
+.review-progress {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  padding: 2px 9px;
+  border: 1px solid color-mix(in srgb, var(--app-accent) 18%, var(--app-divider));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--app-accent) 7%, var(--app-panel-bg));
+  color: color-mix(in srgb, var(--app-accent) 72%, var(--app-text));
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.review-progress__text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.review-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0 12px 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--app-divider);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--app-panel-bg) 92%, var(--app-bg));
+  color: var(--app-text);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.review-notice--ready {
+  border-color: color-mix(in srgb, var(--app-success) 24%, var(--app-divider));
+  background: color-mix(in srgb, var(--app-success) 7%, var(--app-panel-bg));
+}
+.review-notice--attention {
+  border-color: color-mix(in srgb, var(--app-warning) 26%, var(--app-divider));
+  background: color-mix(in srgb, var(--app-warning) 8%, var(--app-panel-bg));
+}
+.review-notice__icon { flex: 0 0 auto; margin-top: 2px; font-size: 13px; }
+.review-notice--ready .review-notice__icon { color: var(--app-success); }
+.review-notice--attention .review-notice__icon { color: var(--app-warning); }
+.review-notice__body { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; flex: 1 1 0; min-width: 0; }
+.review-notice__text { flex: 1 1 180px; min-width: 0; overflow-wrap: anywhere; }
 .preview-empty { color: var(--app-muted); padding: 12px; font-size: 12px; line-height: 1.8; }
 .reference-status { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin-bottom: 8px; font-size: 12px; }
 .reference-status code { min-width: 0; overflow-wrap: anywhere; }

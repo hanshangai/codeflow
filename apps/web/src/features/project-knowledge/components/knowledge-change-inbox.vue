@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import type { KnowledgeChangeSummary, KnowledgeChangeDetail, KnowledgePendingChangeNode } from "@codeflowai/shared";
 import { message, Modal } from "ant-design-vue";
+import { ExclamationCircleFilled, InfoCircleFilled, LoadingOutlined } from "@ant-design/icons-vue";
 import { requestKnowledgeAsset } from "../../../api/projectKnowledge";
 import { createApiResultError, type ApiRequestContext } from "../../../api/request";
 import MarkdownContent from "../../markdown/MarkdownContent.vue";
@@ -26,6 +27,14 @@ let ready: Promise<void> = Promise.resolve();
 let sourceTimer: ReturnType<typeof setTimeout> | undefined;
 const checkedSources = new Set<string>();
 const sourceError = ref("");
+const sourceRecheckFailed = computed(() => Boolean(detail.value?.sourceRecheck?.failure || sourceError.value));
+const sourceRecheckMessage = computed(() => {
+  const recheck = detail.value?.sourceRecheck;
+  if (!recheck) return "";
+  if (recheck.failure) return `AI 核对失败：${recheck.failure.message}（请求 ID：${recheck.failure.requestId}）`;
+  if (sourceError.value) return `AI 核对未启动：${sourceError.value}`;
+  return props.canWrite || recheck.status === "running" ? "来源已变化，正在自动核对" : "来源已变化，等待维护者核对";
+});
 const labels = { pending: "待审批", approved: "已采用", rejected: "已拒绝", superseded: "已被新版替代" };
 const options = computed(() => detail.value && !items.value.some(item => item.id === detail.value?.id) ? [detail.value, ...items.value] : items.value);
 /** 审核边界保留建议、节点和请求标识，失败明确留在当前内容。 */
@@ -180,11 +189,18 @@ defineExpose({ confirm });
     <section class="change-detail">
       <div v-if="reading || loading && !detail" class="inbox-empty" role="status"><a-spin /><p>正在读取修改建议…</p></div>
       <template v-else-if="detail">
-        <a-alert v-if="detail.sourceRecheck" :type="detail.sourceRecheck.failure || sourceError ? 'warning' : 'info'" show-icon
-          :message="detail.sourceRecheck.failure ? `AI 核对失败：${detail.sourceRecheck.failure.message}（请求 ID：${detail.sourceRecheck.failure.requestId}）` : sourceError ? `AI 核对未启动：${sourceError}` : canWrite || detail.sourceRecheck.status === 'running' ? '来源已变化，正在自动核对' : '来源已变化，等待维护者核对'">
-          <template #description><a-button v-for="source in detail.sourceRecheck.sources" :key="source.path" size="small" type="link" @click="emit('openFile', source.path)">{{ source.path }}</a-button></template>
-          <template v-if="detail.sourceRecheck.status === 'failed' || sourceError" #action><a-button size="small" :disabled="!canWrite || busy" @click="confirmSourceReview">人工核对后采用</a-button></template>
-        </a-alert>
+        <div v-if="detail.sourceRecheck" class="recheck-notice" :class="sourceRecheckFailed ? 'recheck-notice--warning' : 'recheck-notice--info'" :role="sourceRecheckFailed ? 'alert' : 'status'" :aria-busy="detail.sourceRecheck.status === 'running'">
+          <LoadingOutlined v-if="detail.sourceRecheck.status === 'running'" spin class="recheck-notice__icon" aria-hidden="true" />
+          <ExclamationCircleFilled v-else-if="sourceRecheckFailed" class="recheck-notice__icon" aria-hidden="true" />
+          <InfoCircleFilled v-else class="recheck-notice__icon" aria-hidden="true" />
+          <div class="recheck-notice__body">
+            <span class="recheck-notice__text">{{ sourceRecheckMessage }}</span>
+            <div class="recheck-notice__sources">
+              <a-button v-for="source in detail.sourceRecheck.sources" :key="source.path" size="small" type="link" @click="emit('openFile', source.path)">{{ source.path }}</a-button>
+            </div>
+          </div>
+          <a-button v-if="detail.sourceRecheck.status === 'failed' || sourceError" size="small" class="recheck-notice__action" :disabled="!canWrite || busy" @click="confirmSourceReview">人工核对后采用</a-button>
+        </div>
         <div v-else-if="detail.stale && detail.status === 'pending'" class="stale-warning">依据已变化，无法直接批准：{{ detail.staleReasons.join('；') }}。<a-button size="small" :disabled="!canWrite || busy" @click="emit('recheck', detail)">对照最新正文重新整理</a-button></div>
         <div class="comparison-toolbar">
           <div class="detail-heading" :title="`${detail.origin === 'workflow' ? '协作会话' : '普通会话'}提出 · ${detail.createdAt.replace('T', ' ').slice(0, 16)}`"><h2>{{ detail.title }}</h2><p :title="detail.summary">{{ detail.summary }}</p></div>
@@ -240,6 +256,36 @@ footer { flex-shrink: 0; display: flex; gap: 8px; padding: 8px 12px; border-top:
 footer > .ant-input { flex: 1; min-width: 0; } footer > div { display: flex; gap: 8px; flex-shrink: 0; }
 .inbox-empty { flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: center; padding: 24px; text-align: center; color: var(--app-muted); font-size: 12px; }
 .inbox-error, .stale-warning { padding: 10px 20px; color: var(--app-danger); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; background: color-mix(in srgb, var(--app-danger) 6%, var(--app-bg)); }
+.recheck-notice {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  flex: 0 0 auto;
+  margin: 6px 12px 0;
+  padding: 6px 10px;
+  border: 1px solid var(--app-divider);
+  border-radius: 10px;
+  color: var(--app-text);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.recheck-notice--info {
+  border-color: color-mix(in srgb, var(--app-accent) 18%, var(--app-divider));
+  background: color-mix(in srgb, var(--app-accent) 7%, var(--app-panel-bg));
+}
+.recheck-notice--warning {
+  border-color: color-mix(in srgb, var(--app-warning) 26%, var(--app-divider));
+  background: color-mix(in srgb, var(--app-warning) 8%, var(--app-panel-bg));
+}
+.recheck-notice__icon { flex: 0 0 auto; margin-top: 2px; font-size: 13px; }
+.recheck-notice--info .recheck-notice__icon { color: color-mix(in srgb, var(--app-accent) 72%, var(--app-text)); }
+.recheck-notice--warning .recheck-notice__icon { color: var(--app-warning); }
+.recheck-notice__body { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 8px; flex: 1 1 0; min-width: 0; }
+.recheck-notice__text { min-width: 0; overflow-wrap: anywhere; }
+.recheck-notice__sources { display: flex; flex-wrap: wrap; gap: 0 4px; min-width: 0; }
+.recheck-notice__sources :deep(.ant-btn) { height: auto; padding: 0; font-size: 12px; line-height: 1.5; white-space: normal; text-align: left; }
+.recheck-notice__action { flex: 0 0 auto; }
 .muted { color: var(--app-muted); }
 @media (max-width: 560px) {
  .comparison-toolbar { flex-wrap: wrap; }
