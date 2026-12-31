@@ -11,6 +11,7 @@ import {
   FolderOpenOutlined,
   FolderOutlined,
   FundOutlined,
+  GiftOutlined,
   KeyOutlined,
   DownOutlined,
   MessageOutlined,
@@ -54,6 +55,7 @@ import {
 defineOptions({ name: "AdminLayout" });
 
 const AccountOrderInfoPaymentOrdersPanel = defineAsyncComponent(() => import("./account-order-info-payment-orders-panel.vue"));
+const AccountRedemptionVouchersPanel = defineAsyncComponent(() => import("./account-redemption-vouchers-panel.vue"));
 const OrchestrationMetricsEntry = defineAsyncComponent(() => import("../../orchestration-metrics/OrchestrationMetricsEntry.vue"));
 
 const admin = useAdminStore();
@@ -84,6 +86,7 @@ const iconMap: Partial<Record<AdminPanel, any>> = {
   "orchestration-metrics": BarChartOutlined,
   sessions: UserSwitchOutlined,
   "payment-orders": TransactionOutlined,
+  "redemption-vouchers": GiftOutlined,
   "enterprise-member-management": TeamOutlined,
   "enterprise-token": FundOutlined,
   "shared-workspaces": FolderOpenOutlined,
@@ -121,6 +124,7 @@ const internalScrollPanels = new Set<AdminPanel>([
   "enterprise-token",
   "enterprise-member-management",
   "payment-orders",
+  "redemption-vouchers",
   "payment-management",
   "audit",
   "enterprise-audit",
@@ -315,6 +319,7 @@ watch(
         <DesktopScheduledTasksPanel v-else-if="admin.activePanel === 'scheduled-tasks' && config.isDesktop" key="scheduled-tasks-desktop" />
         <AdminScheduledTasksPanel v-else-if="admin.activePanel === 'scheduled-tasks'" key="scheduled-tasks" />
           <AccountOrderInfoPaymentOrdersPanel v-else-if="admin.activePanel === 'payment-orders' && hasServerSession && AccountOrderInfoPaymentOrdersPanel" key="payment-orders" />
+        <AccountRedemptionVouchersPanel v-else-if="admin.activePanel === 'redemption-vouchers' && hasServerSession && AccountRedemptionVouchersPanel" key="redemption-vouchers" />
         <RelayPricingReadonlyPanel v-else-if="admin.activePanel === 'relay-price-config'" key="relay-price-config" />
       </KeepAlive>
     </div>

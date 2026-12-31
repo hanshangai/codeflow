@@ -1,6 +1,6 @@
 ﻿<script setup lang="ts">
 import { computed, nextTick, ref } from "vue";
-import { DownOutlined, GiftOutlined, GithubOutlined, MenuOutlined, MessageOutlined, PoweroffOutlined, ReloadOutlined, UserOutlined } from "@ant-design/icons-vue";
+import { DownOutlined, GithubOutlined, MenuOutlined, MessageOutlined, PoweroffOutlined, ReloadOutlined, UserOutlined } from "@ant-design/icons-vue";
 import type { AccessContext, AccountRole } from "@codeflowai/shared";
 
 import { formatAccountRole, formatAccountRoleTag } from "../accountDisplay";
@@ -11,7 +11,6 @@ defineOptions({ name: "UserMenuTrigger" });
 
 const COPY = {
   account: "个人信息",
-  redemption: "流量兑换",
   feedback: "意见反馈",
   star: "Star支持",
   checkUpdate: "检查更新",
@@ -26,7 +25,6 @@ const props = defineProps<{
   enterpriseName?: string | null;
   pendingInviteCount?: number;
   hideDisplayName?: boolean;
-  hideRedemption?: boolean;
   /** 仅桌面壳提供检查更新与退出应用；网页端不展示这两项。 */
   showCheckUpdate?: boolean;
   showExitApp?: boolean;
@@ -34,7 +32,6 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: "open-account"): void;
-  (e: "open-redemption"): void;
   (e: "open-feedback"): void;
   (e: "check-update"): void;
   (e: "exit-app"): void;
@@ -62,11 +59,10 @@ function handleOpenChange(next: boolean): void {
 }
 
 /** 普通菜单动作先关闭下拉层，避免后续弹框/抽屉与菜单浮层叠加。 */
-async function emitMenuAction(action: "open-account" | "open-redemption" | "open-feedback" | "check-update" | "exit-app"): Promise<void> {
+async function emitMenuAction(action: "open-account" | "open-feedback" | "check-update" | "exit-app"): Promise<void> {
   dropdownOpen.value = false;
   await nextTick();
   if (action === "open-account") emit("open-account");
-  else if (action === "open-redemption") emit("open-redemption");
   else if (action === "open-feedback") emit("open-feedback");
   else if (action === "check-update") emit("check-update");
   else emit("exit-app");
@@ -119,10 +115,6 @@ function openSourceRepository(): void {
         <a-menu-item key="account" @click="emitMenuAction('open-account')">
           <UserOutlined />
           {{ COPY.account }}
-        </a-menu-item>
-        <a-menu-item v-if="!hideRedemption" key="redemption" @click="emitMenuAction('open-redemption')">
-          <GiftOutlined />
-          {{ COPY.redemption }}
         </a-menu-item>
         <a-menu-item key="feedback" @click="emitMenuAction('open-feedback')">
           <MessageOutlined />

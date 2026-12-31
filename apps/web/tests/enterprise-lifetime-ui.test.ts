@@ -15,16 +15,16 @@ test("企业身份不再由历史套餐日期展示过期", () => {
 });
 
 test("兑换入口仅提交 Token 码", () => {
-  const modal = source("features/account/components/redemption-code-modal.vue");
-  assert.doesNotMatch(modal, /v-model:value="enterpriseName"|enterpriseName:/u);
-  assert.doesNotMatch(modal, /a-radio|UNIVERSAL/u);
+  const panel = source("features/admin/components/account-redemption-vouchers-panel.vue");
+  assert.doesNotMatch(panel, /v-model:value="enterpriseName"|enterpriseName:/u);
+  assert.doesNotMatch(panel, /a-radio|UNIVERSAL/u);
 });
 
 /** 运行组件原始提交方法，外部API边界受控以观察真实请求与副作用。 */
 function redemptionSubmit(result: { ok: boolean; message?: string } | Error) {
-  const component = source("features/account/components/redemption-code-modal.vue");
+  const component = source("features/admin/components/account-redemption-vouchers-panel.vue");
   const script = component.slice(component.indexOf(">") + 1, component.indexOf("</script>"));
-  const ast = ts.createSourceFile("redemption-modal.ts", script, ts.ScriptTarget.Latest, true);
+  const ast = ts.createSourceFile("redemption-panel.ts", script, ts.ScriptTarget.Latest, true);
   const handler = ast.statements.filter(ts.isFunctionDeclaration).find((node) => node.name?.text === "submit");
   assert.ok(handler);
   const requests: unknown[] = [], events: string[] = [];
@@ -33,7 +33,8 @@ function redemptionSubmit(result: { ok: boolean; message?: string } | Error) {
     code, submitting, current: { value: 2 }, ctx: { value: {} }, contentText: {},
     redeemCode: async (_ctx: unknown, body: unknown) => { requests.push(body); if (result instanceof Error) throw result; return result; },
     message: { warning: () => events.push("warning"), error: () => events.push("error"), success: () => events.push("success") },
-    loadRecords: async () => events.push("records"), emit: () => events.push("redeemed"),
+    loadRecords: async () => events.push("records"),
+    account: { loadMeSummary: async () => { events.push("account"); return null; } },
   };
   const invoke = new Function(...Object.keys(context), ts.transpile(handler.getText(ast), { target: ts.ScriptTarget.ES2022 }) + "\nreturn submit;")(...Object.values(context)) as () => Promise<void>;
   return { invoke, code, submitting, requests, events };
@@ -43,7 +44,7 @@ test("Token 码兑换成功后刷新记录与账号", async () => {
   const form = redemptionSubmit({ ok: true });
   await form.invoke();
   assert.deepEqual(form.requests, [{ code: "TOKEN-CODE" }]);
-  assert.deepEqual(form.events, ["success", "records", "redeemed"]);
+  assert.deepEqual(form.events, ["success", "records", "account"]);
   assert.equal(form.submitting.value, false);
 });
 

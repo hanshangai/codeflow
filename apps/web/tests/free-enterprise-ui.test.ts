@@ -86,8 +86,8 @@ test("账号入口接入免费建企 API，只收企业名称并刷新账号", (
 });
 
 test("兑换表单仅提交 code，管理页只生成个人 Token", () => {
-  const modal = source("features/account/components/redemption-code-modal.vue");
-  assert.match(modal, /redeemCode\(ctx.value, \{ code: text \}\)/);
-  assert.doesNotMatch(modal, /v-model:value="enterpriseName"/);
+  const panel = source("features/admin/components/account-redemption-vouchers-panel.vue");
+  assert.match(panel, /redeemCode\(ctx.value, \{ code: text \}\)/);
+  assert.doesNotMatch(panel, /v-model:value="enterpriseName"/);
 
 });

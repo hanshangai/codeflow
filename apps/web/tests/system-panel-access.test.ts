@@ -151,16 +151,31 @@ test("relay usage stays visible in every scope", () => {
   }
 });
 
-test("personal scope exposes ten allowed panels while the sidebar keeps metrics in the topbar entry", () => {
+test("personal scope exposes eleven allowed panels while the sidebar keeps metrics in the topbar entry", () => {
   setActivePinia(createPinia());
 
   const expected = ["workspaces", "engine-keys", "relay-price-config", "relay-self-usage",
-    "message-notifications", "scheduled-tasks", "completion-hook", "orchestration-metrics", "settings", "payment-orders"];
+    "message-notifications", "scheduled-tasks", "completion-hook", "orchestration-metrics", "settings", "payment-orders", "redemption-vouchers"];
   assert.deepEqual(resolveAllowedSystemPanels("personal_user"), expected);
 
   const menu = resolveAvailableSystemPanels("personal_user").map((panel) => panel.key);
   assert.deepEqual(menu, expected.filter((panel) => panel !== "orchestration-metrics"));
   assert.equal(menu.includes("client-db-devices"), false);
+});
+
+test("流量兑换券位于订单信息分组并紧跟支付订单", () => {
+  setActivePinia(createPinia());
+  for (const scope of SCOPES) {
+    const panels = resolveAvailableSystemPanels(scope);
+    const ordersIndex = panels.findIndex((panel) => panel.key === "payment-orders");
+    const vouchers = panels[ordersIndex + 1];
+    assert.equal(vouchers?.key, "redemption-vouchers", `${scope} 的流量兑换券应紧跟支付订单`);
+    assert.equal(vouchers?.label, "流量兑换券");
+    assert.equal(vouchers?.group, "platform");
+  }
+  assert.match(adminLayoutSource, /AccountRedemptionVouchersPanel/u);
+  const mobileLayoutSource = readFileSync(new URL("../src/layouts/mobile/mobile-layout.vue", import.meta.url), "utf8");
+  assert.match(mobileLayoutSource, /AccountRedemptionVouchersPanel/u);
 });
 
 test("local desktop panels cover only server-free settings and tasks", () => {

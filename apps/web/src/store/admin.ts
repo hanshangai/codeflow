@@ -23,6 +23,7 @@ export type AdminPanel =
   | "sessions"
   | "user-management"
   | "payment-orders"
+  | "redemption-vouchers"
   | "payment-management"
   | "redemption-codes"
   | "invitations"

@@ -97,6 +97,7 @@ const EnterpriseAuditPanel = defineAsyncComponent(() => import("../../features/a
 const AdminSessionsPanel = defineAsyncComponent(() => import("../../features/admin/components/admin-sessions-panel.vue"));
 
 const AccountOrderInfoPaymentOrdersPanel = defineAsyncComponent(() => import("../../features/admin/components/account-order-info-payment-orders-panel.vue"));
+const AccountRedemptionVouchersPanel = defineAsyncComponent(() => import("../../features/admin/components/account-redemption-vouchers-panel.vue"));
 const OrchestrationMetricsEntry = defineAsyncComponent(() => import("../../features/orchestration-metrics/OrchestrationMetricsEntry.vue"));
 
 const router = useRouter();
@@ -157,6 +158,7 @@ const h5AdminPanelLabel = computed(() => {
     "enterprise-audit": "操作审计",
     audit: "操作审计",
     "payment-orders": "支付订单",
+    "redemption-vouchers": "流量兑换券",
   };
   return labels[admin.activePanel] ?? adminPanelLabel.value;
 });
@@ -1023,6 +1025,7 @@ function confirmDelete(): void {
               <AdminSessionsPanel v-else-if="admin.activePanel === 'sessions'" />
               <AdminScheduledTasksPanel v-else-if="admin.activePanel === 'scheduled-tasks'" />
               <AccountOrderInfoPaymentOrdersPanel v-else-if="admin.activePanel === 'payment-orders'" />
+              <AccountRedemptionVouchersPanel v-else-if="admin.activePanel === 'redemption-vouchers'" />
               <RelayPricingReadonlyPanel v-else-if="admin.activePanel === 'relay-price-config'" />
               <!-- 度量面板需保活：KeepAlive 不能作为 v-else-if 分支（会随分支一起卸载而丢缓存），故独立于上方面板链渲染。 -->
               <KeepAlive>

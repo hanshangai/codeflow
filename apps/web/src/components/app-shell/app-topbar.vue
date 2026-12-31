@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, inject, onUnmounted, ref, watch } from "vue";
+import { computed, inject, onUnmounted, ref, watch } from "vue";
 import { BarChartOutlined, BellOutlined, BookOutlined, CloseOutlined, ClusterOutlined, DesktopOutlined, FolderOutlined, MessageOutlined, SettingOutlined, TeamOutlined } from "@ant-design/icons-vue";
 import { message, Modal } from "ant-design-vue";
 import type { AccountMeSummaryResponseBody, ActiveInAppNoticeItem, DesktopReminderNotificationClick, PackageSummary, ReminderItem, WorkspaceId } from "@codeflowai/shared";
@@ -133,10 +133,7 @@ watch(showDesktopLocalPopover, (visible) => {
   void loadDesktopAppVersion();
 }, { immediate: true });
 const pendingInviteCount = computed(() => account.meSummary?.pendingEnterpriseInvitations.length ?? 0);
-/** Load the redemption modal on demand. */
-const RedemptionCodeModal = defineAsyncComponent(() => import("../../features/account/components/redemption-code-modal.vue"));
 const loadActiveInAppNotices = () => import("../../api/in-app-notices");
-const redemptionModalOpen = ref(false);
 const orchestrationEntry = computed<OrchestrationEntry>(() =>
   resolveOrchestrationEntryFromRouteName(props.shell.router.currentRoute.name)
   ?? props.shell.ui.lastOrchestrationEntry,
@@ -1099,21 +1096,6 @@ async function exitDesktopApp(): Promise<void> {
   }
 }
 
-/** Open redemption code modal from account menu. */
-function openRedemptionModal(): void {
-  clientPopoverOpen.value = false;
-  reminderPopoverOpen.value = false;
-  trackProductEvent("redemption_modal_open", {
-    source: "account_menu",
-  });
-  redemptionModalOpen.value = true;
-}
-
-/** Refresh account summary so package or token balances are visible after redemption. */
-function handleRedemptionSuccess(): void {
-  void account.loadMeSummary(true, { silent: true, background: true });
-}
-
 /** 打开 Client 管理；离线启动提示打开时先收起提示层。 */
 function openClientManagement(): void {
   clientPopoverOpen.value = false;
@@ -1503,14 +1485,9 @@ function openInAppNotice(notice: ActiveInAppNoticeItem): void {
         :show-exit-app="shell.config.isDesktop"
         hide-display-name
         @open-account="openAccountCenter"
-        @open-redemption="openRedemptionModal"
         @open-feedback="appModals?.openFeedback()"
         @check-update="openAppUpdate"
         @exit-app="exitDesktopApp"
-      />
-      <RedemptionCodeModal
-        v-model:open="redemptionModalOpen"
-        @redeemed="handleRedemptionSuccess"
       />
       <AppWindowControls
         v-if="desktopWindowControls && !isMacDesktop"
