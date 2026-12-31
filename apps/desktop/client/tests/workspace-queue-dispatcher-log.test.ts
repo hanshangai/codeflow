@@ -40,8 +40,8 @@ function fixture(t: test.TestContext) {
     append() { return db.threadMessageQueue.appendItem({ workspaceId, threadId, text: "input", images: [], files: [],
       pathReferences: [], sendOptions: OPTIONS, clientItemId: "stable" }).item; },
     /** 读取固定W文件，不以应用logger替代实际writer。 */
-    logs() { return fs.readdirSync(path.join(directory, ".codeflowai")).filter(name => /^client-\d{8}\.[1-9]\d*\.log$/.test(name))
-      .flatMap(name => fs.readFileSync(path.join(directory, ".codeflowai", name), "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line))); },
+    logs() { return (fs.existsSync(path.join(directory, ".codeflowai", "logs")) ? fs.readdirSync(path.join(directory, ".codeflowai", "logs")) : []).filter(name => /^client-\d{8}\.[1-9]\d*\.log$/.test(name))
+      .flatMap(name => fs.readFileSync(path.join(directory, ".codeflowai", "logs", name), "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line))); },
   };
 }
 

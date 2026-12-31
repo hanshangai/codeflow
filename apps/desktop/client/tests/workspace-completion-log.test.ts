@@ -47,7 +47,7 @@ test("完成提醒保留未结束尾链，所属W与索引边界各记诊断并�
   const failure = assert.rejects(waiting, (error: unknown) => error === undefined);
   await Promise.resolve(); assert.equal(settled, false);
   reject(undefined); await failure;
-  const directory = path.join(f.directory, ".codeflowai");
+  const directory = path.join(f.directory, ".codeflowai", "logs");
   const rows = fs.readdirSync(directory).filter(name => /^client-.*\.log$/.test(name))
     .flatMap(name => fs.readFileSync(path.join(directory, name), "utf8").trim().split("\n").map(line => JSON.parse(line)));
   assert.equal(rows.length, 1); assert.equal(rows[0].workspaceId, "workspace");

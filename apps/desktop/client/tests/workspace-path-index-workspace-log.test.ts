@@ -77,7 +77,7 @@ test("D18 文件索引开始与完成续写可信 W 日志，保原 requestId", 
   f.workers[0]!.complete();
   await f.service.waitForIdle();
   assert.equal(f.service.search(f.workspaceId, f.workspace, "x").indexStatus, "ready");
-  const directory = path.join(f.workspace, ".codeflowai");
+  const directory = path.join(f.workspace, ".codeflowai", "logs");
   const content = fs.readdirSync(directory).filter(file => file.endsWith(".log")).map(file => fs.readFileSync(path.join(directory, file), "utf8")).join("");
   assert.match(content, /workspace path index build started/);
   assert.match(content, /workspace path index build finished/);

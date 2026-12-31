@@ -15,7 +15,7 @@ import { logger } from "../src/logger.js";
 
 /** 只读取固定工作区日志；没有日志文件就是没有发生该写入。 */
 function logs(root: string): Array<Record<string, unknown>> {
-  const directory = path.join(root, ".codeflowai");
+  const directory = path.join(root, ".codeflowai", "logs");
   return fs.existsSync(directory) ? fs.readdirSync(directory).filter(name => /^client-.*\.log$/.test(name))
     .flatMap(name => fs.readFileSync(path.join(directory, name), "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line))) : [];
 }

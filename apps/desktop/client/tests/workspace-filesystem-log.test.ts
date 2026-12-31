@@ -28,7 +28,7 @@ function fixture(t: test.TestContext) {
 
 /** 只读取本夹具生成的工作区日志，不读取应用或用户目录。 */
 function logLines(directory: string): any[] {
-  const logDirectory = path.join(directory, ".codeflowai");
+  const logDirectory = path.join(directory, ".codeflowai", "logs");
   if (!fs.existsSync(logDirectory)) return [];
   return fs.readdirSync(logDirectory).filter(name => /^client-.*\.log$/.test(name))
     .flatMap(name => fs.readFileSync(path.join(logDirectory, name), "utf8").trim().split("\n").map(line => JSON.parse(line)));

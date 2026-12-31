@@ -24,8 +24,8 @@ function fixture(t: test.TestContext) {
   t.after(() => { app.close(); fs.rmSync(root, { recursive: true, force: true }); });
   return { ctx, db, workspaceId, threadId, sent,
     /** 读取实际固定日志，应用logger不充当工作区writer替身。 */
-    rows() { return fs.readdirSync(path.join(workspacePath, ".codeflowai")).filter(name => /^client-\d{8}\.[1-9]\d*\.log$/.test(name))
-      .flatMap(name => fs.readFileSync(path.join(workspacePath, ".codeflowai", name), "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line))); },
+    rows() { return (fs.existsSync(path.join(workspacePath, ".codeflowai", "logs")) ? fs.readdirSync(path.join(workspacePath, ".codeflowai", "logs")) : []).filter(name => /^client-\d{8}\.[1-9]\d*\.log$/.test(name))
+      .flatMap(name => fs.readFileSync(path.join(workspacePath, ".codeflowai", "logs", name), "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line))); },
   };
 }
 

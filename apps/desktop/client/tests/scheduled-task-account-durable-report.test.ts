@@ -175,7 +175,7 @@ test("D18 账号工作区脚本失败日志落真实W且应用日志无同条", 
   f.remote.terminalFails = false;
   const run = await f.scheduler.runNow(TASK);
   assert.equal(run.status, "failed");
-  const directory = path.join(workspace.directory, ".codeflowai");
+  const directory = path.join(workspace.directory, ".codeflowai", "logs");
   const logs = fs.readdirSync(directory).filter(name => /^client-.*\.log$/.test(name))
     .flatMap(name => fs.readFileSync(path.join(directory, name), "utf8").trim().split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line)));
   assert.equal(logs.filter((entry: any) => entry.message === "scheduled script failed").length, 1);

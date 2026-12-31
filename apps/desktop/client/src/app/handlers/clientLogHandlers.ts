@@ -19,9 +19,16 @@ import type {
 import type { ApiHandlerContext, ApiRequestMessage } from "../handleApiRequest.js";
 import { cleanupClientLogRetention, CLIENT_LOG_DEFAULT_FILE, logger, resolveClientLogDir } from "../../logger.js";
 import {
-  assertWorkspaceCodeflowaiDirectory, inspectExistingWorkspaceCodeflowaiDirectory, inspectWorkspaceCodeflowaiFile,
+  assertWorkspaceCodeflowaiDirectory, assertWorkspaceLogDirectory, inspectExistingWorkspaceCodeflowaiDirectory,
+  inspectExistingWorkspaceLogDirectory, inspectWorkspaceCodeflowaiFile, inspectWorkspaceLogFile,
   isWorkspaceCodeflowaiFileDeviceMatch, WorkspaceCodeflowaiDirectoryError, type WorkspaceCodeflowaiDirectoryIdentity,
+  type WorkspaceLogDirectoryIdentity,
 } from "../../codeflowai/workspaceCodeflowaiDirectory.js";
+
+type WorkspaceLogContext = {
+  root: WorkspaceCodeflowaiDirectoryIdentity;
+  logs: WorkspaceLogDirectoryIdentity | null;
+};
 
 type LogFileCandidate = {
   fileName: string;
@@ -31,6 +38,7 @@ type LogFileCandidate = {
   dev: number;
   ino: number;
   directory?: WorkspaceCodeflowaiDirectoryIdentity;
+  logDirectory?: WorkspaceLogDirectoryIdentity;
 };
 
 const CLIENT_LOG_DOWNLOAD_LIMIT_BYTES = 20 * 1024 * 1024;
@@ -87,7 +95,7 @@ export async function handleClientLogsWorkspaces(ctx: ApiHandlerContext, req: Ap
 }
 
 /** 短许可内取得已验证记录，文件系统检查在释放 SQLite 许可之后执行。 */
-async function resolveLogWorkspace(ctx: ApiHandlerContext, req: ApiRequestMessage, workspaceId: unknown): Promise<WorkspaceCodeflowaiDirectoryIdentity | undefined> {
+async function resolveLogWorkspace(ctx: ApiHandlerContext, req: ApiRequestMessage, workspaceId: unknown): Promise<WorkspaceLogContext | undefined> {
   if (workspaceId === undefined) return undefined;
   if (!ctx.desktopCloudAccount || typeof workspaceId !== "string" || !workspaceId.trim()) {
     throw new ClientLogReadError(400, "BAD_REQUEST", "工作区日志请求参数无效");
@@ -99,9 +107,9 @@ async function resolveLogWorkspace(ctx: ApiHandlerContext, req: ApiRequestMessag
     }
     return workspace.path;
   });
-  const directory = inspectExistingWorkspaceCodeflowaiDirectory(workspacePath);
-  if (!directory) throw new ClientLogReadError(404, "NOT_FOUND", "工作区日志目录不可用");
-  return directory;
+  const root = inspectExistingWorkspaceCodeflowaiDirectory(workspacePath);
+  if (!root) throw new ClientLogReadError(404, "NOT_FOUND", "工作区日志目录不可用");
+  return { root, logs: inspectExistingWorkspaceLogDirectory(workspacePath) };
 }
 
 /** 复用 Client 的命名空间与运行态映射，拒绝历史别名和跨设备工作区。 */
@@ -138,7 +146,7 @@ export async function handleClientLogsTail(ctx: ApiHandlerContext, req: ApiReque
   await respondWithClientLogs(ctx, req, body.clientId, async () => readCurrentClientLogTail({
     clientId: ctx.clientId, desktop: Boolean(ctx.desktopCloudAccount), fileName: body.fileName,
     workspaceId: body.workspaceId,
-    directory: await resolveLogWorkspace(ctx, req, body.workspaceId),
+    workspace: await resolveLogWorkspace(ctx, req, body.workspaceId),
     lines: normalizeTailLines(body.lines), maxBytes: normalizeTailBytes(body.maxBytes),
   }));
 }
@@ -149,7 +157,7 @@ export async function handleClientLogsDownload(ctx: ApiHandlerContext, req: ApiR
   await respondWithClientLogs(ctx, req, body.clientId, async () => readClientLogDownload({
     clientId: ctx.clientId, desktop: Boolean(ctx.desktopCloudAccount), fileName: String(body.fileName ?? ""),
     workspaceId: body.workspaceId,
-    directory: await resolveLogWorkspace(ctx, req, body.workspaceId),
+    workspace: await resolveLogWorkspace(ctx, req, body.workspaceId),
   }));
 }
 
@@ -158,15 +166,15 @@ async function readCurrentClientLogTail(input: {
   clientId: string;
   desktop: boolean;
   workspaceId?: WorkspaceId;
-  directory?: WorkspaceCodeflowaiDirectoryIdentity;
+  workspace?: WorkspaceLogContext;
   fileName?: string | null;
   lines: number;
   maxBytes: number;
 }): Promise<ClientLogTailResponseBody> {
   const workspaceScope = input.workspaceId !== undefined ? { workspaceId: input.workspaceId } : {};
   const latest = input.fileName
-    ? await resolveClientLogFile(input.fileName, input.desktop, input.directory)
-    : await findLatestClientLogFile(input.desktop, input.directory);
+    ? await resolveClientLogFile(input.fileName, input.desktop, input.workspace)
+    : await findLatestClientLogFile(input.desktop, input.workspace);
   if (!latest) {
     return {
       clientId: input.clientId,
@@ -195,13 +203,13 @@ async function readCurrentClientLogTail(input: {
 async function readClientLogFileList(
   clientId: string,
   desktop: boolean,
-  directory?: WorkspaceCodeflowaiDirectoryIdentity,
+  workspace?: WorkspaceLogContext,
   workspaceId?: WorkspaceId,
 ): Promise<ClientLogFileListResponseBody> {
   return {
     clientId,
     ...(workspaceId !== undefined ? { workspaceId } : {}),
-    files: (await listClientLogFiles(desktop, directory)).map(toClientLogFileItem),
+    files: (await listClientLogFiles(desktop, workspace)).map(toClientLogFileItem),
     readAt: Date.now(),
   };
 }
@@ -211,10 +219,10 @@ async function readClientLogDownload(input: {
   clientId: string;
   desktop: boolean;
   workspaceId?: WorkspaceId;
-  directory?: WorkspaceCodeflowaiDirectoryIdentity;
+  workspace?: WorkspaceLogContext;
   fileName: string;
 }): Promise<ClientLogDownloadResponseBody> {
-  const file = await resolveClientLogFile(input.fileName, input.desktop, input.directory);
+  const file = await resolveClientLogFile(input.fileName, input.desktop, input.workspace);
   if (!file) throw new ClientLogReadError(400, "BAD_REQUEST", "日志文件不存在或不允许下载");
   const { buffer } = await readLogBytes(file, CLIENT_LOG_DOWNLOAD_LIMIT_BYTES, false);
   return {
@@ -228,9 +236,9 @@ async function readClientLogDownload(input: {
 }
 
 /** 桌面默认选最新可读日志，旧 Client 继续使用配置的主日志前缀。 */
-async function findLatestClientLogFile(desktop: boolean, directory?: WorkspaceCodeflowaiDirectoryIdentity): Promise<LogFileCandidate | null> {
-  const files = await listClientLogFiles(desktop, directory);
-  if (desktop || directory) return files[0] ?? null;
+async function findLatestClientLogFile(desktop: boolean, workspace?: WorkspaceLogContext): Promise<LogFileCandidate | null> {
+  const files = await listClientLogFiles(desktop, workspace);
+  if (desktop || workspace) return files[0] ?? null;
   const logFile = readFirstEnv(["CODEFLOWAI_CLIENT_LOG_FILE"], CLIENT_LOG_DEFAULT_FILE);
   const parsed = path.parse(logFile);
   const ext = parsed.ext || ".log";
@@ -239,8 +247,9 @@ async function findLatestClientLogFile(desktop: boolean, directory?: WorkspaceCo
 }
 
 /** 枚举日志目录内允许读取的普通文件。桌面查询只读，本地保留任务负责清理。 */
-async function listClientLogFiles(desktop: boolean, directory?: WorkspaceCodeflowaiDirectoryIdentity): Promise<LogFileCandidate[]> {
-  if (!desktop && !directory) {
+async function listClientLogFiles(desktop: boolean, workspace?: WorkspaceLogContext): Promise<LogFileCandidate[]> {
+  if (workspace) return listWorkspaceLogFiles(workspace);
+  if (!desktop) {
     const cleanup = cleanupClientLogRetention();
     if (cleanup.errors.length) {
       logger.warn("client-logs", "client log retention cleanup had errors before listing", {
@@ -252,8 +261,7 @@ async function listClientLogFiles(desktop: boolean, directory?: WorkspaceCodeflo
       });
     }
   }
-  const logDir = directory?.directoryPath ?? resolveClientLogDir();
-  if (directory) assertWorkspaceCodeflowaiDirectory(directory);
+  const logDir = resolveClientLogDir();
   let entries;
   try {
     if (desktop && !(await fs.lstat(logDir)).isDirectory()) {
@@ -261,36 +269,68 @@ async function listClientLogFiles(desktop: boolean, directory?: WorkspaceCodeflo
     }
     entries = await fs.readdir(logDir, { withFileTypes: true });
   } catch (error) {
-    if (!directory && (error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw error;
   }
   const candidates: LogFileCandidate[] = [];
   for (const entry of entries) {
-    if (!isAllowedClientLogFileName(entry.name, desktop, Boolean(directory))) continue;
-    if (directory) {
-      if (!inspectWorkspaceCodeflowaiFile(directory, entry.name)) throw changedLogFile();
-    } else if (!entry.isFile()) continue;
+    if (!isAllowedClientLogFileName(entry.name, desktop, false) || !entry.isFile()) continue;
     const filePath = path.join(logDir, entry.name);
     // 轮转时文件可能已经移走，下一次枚举即可取得新名字。
     let stat;
     try { stat = await fs.lstat(filePath); }
     catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") continue; throw error; }
     if (!stat.isFile()) continue;
-    candidates.push({ fileName: entry.name, filePath, sizeBytes: stat.size, mtimeMs: stat.mtimeMs, dev: stat.dev, ino: stat.ino, directory });
+    candidates.push({ fileName: entry.name, filePath, sizeBytes: stat.size, mtimeMs: stat.mtimeMs, dev: stat.dev, ino: stat.ino });
   }
-  if (directory) assertWorkspaceCodeflowaiDirectory(directory);
   return candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
 }
 
+/** 扫描工作区 logs 与迁移前根目录遗留日志，同名时优先 logs。 */
+async function listWorkspaceLogFiles(workspace: WorkspaceLogContext): Promise<LogFileCandidate[]> {
+  const candidates = new Map<string, LogFileCandidate>();
+  const collect = async (
+    directoryPath: string,
+    logDirectory: WorkspaceLogDirectoryIdentity | undefined,
+    legacyDirectory: WorkspaceCodeflowaiDirectoryIdentity | undefined,
+  ): Promise<void> => {
+    if (logDirectory) assertWorkspaceLogDirectory(logDirectory);
+    else if (legacyDirectory) assertWorkspaceCodeflowaiDirectory(legacyDirectory);
+    const entries = await fs.readdir(directoryPath, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!isAllowedClientLogFileName(entry.name, true, true)) continue;
+      if (legacyDirectory && candidates.has(entry.name)) continue;
+      const identity = logDirectory
+        ? inspectWorkspaceLogFile(logDirectory, entry.name)
+        : inspectWorkspaceCodeflowaiFile(legacyDirectory!, entry.name);
+      if (!identity) throw changedLogFile();
+      const filePath = path.join(directoryPath, entry.name);
+      let stat;
+      try { stat = await fs.lstat(filePath); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") continue; throw error; }
+      candidates.set(entry.name, {
+        fileName: entry.name, filePath, sizeBytes: stat.size, mtimeMs: stat.mtimeMs, dev: stat.dev, ino: stat.ino,
+        ...(logDirectory ? { logDirectory } : { directory: legacyDirectory! }),
+      });
+    }
+    if (logDirectory) assertWorkspaceLogDirectory(logDirectory);
+    else if (legacyDirectory) assertWorkspaceCodeflowaiDirectory(legacyDirectory);
+  };
+  assertWorkspaceCodeflowaiDirectory(workspace.root);
+  if (workspace.logs) await collect(workspace.logs.directoryPath, workspace.logs, undefined);
+  await collect(workspace.root.directoryPath, undefined, workspace.root);
+  return [...candidates.values()].sort((a, b) => b.mtimeMs - a.mtimeMs);
+}
+
 /** 找到白名单内的普通文件，旧 Client 的尾读可保留空结果。 */
-async function resolveClientLogFile(fileName: string, desktop: boolean, directory?: WorkspaceCodeflowaiDirectoryIdentity): Promise<LogFileCandidate | null> {
+async function resolveClientLogFile(fileName: string, desktop: boolean, workspace?: WorkspaceLogContext): Promise<LogFileCandidate | null> {
   const normalized = String(fileName ?? "").trim();
-  if (!isAllowedClientLogFileName(normalized, desktop, Boolean(directory))) {
-    if (!desktop && !directory) return null;
+  if (!isAllowedClientLogFileName(normalized, desktop, Boolean(workspace))) {
+    if (!desktop && !workspace) return null;
     throw new ClientLogReadError(400, "BAD_REQUEST", "日志文件名不在允许范围内");
   }
-  const file = (await listClientLogFiles(desktop, directory)).find(item => item.fileName === normalized);
-  if (!file && (desktop || directory)) throw new ClientLogReadError(404, "NOT_FOUND", "日志文件已不可用，请刷新文件列表");
+  const file = (await listClientLogFiles(desktop, workspace)).find(item => item.fileName === normalized);
+  if (!file && (desktop || workspace)) throw new ClientLogReadError(404, "NOT_FOUND", "日志文件已不可用，请刷新文件列表");
   return file ?? null;
 }
 
@@ -314,7 +354,11 @@ function toClientLogFileItem(item: LogFileCandidate): ClientLogFileItem {
 async function readLogBytes(file: LogFileCandidate, maxBytes: number, tail: boolean): Promise<{ buffer: Buffer; start: number }> {
   const flags = process.platform === "win32" ? constants.O_RDONLY : constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
   try {
-    if (file.directory) {
+    if (file.logDirectory) {
+      assertWorkspaceLogDirectory(file.logDirectory);
+      const expected = inspectWorkspaceLogFile(file.logDirectory, file.fileName);
+      if (!expected || expected.dev !== file.dev || expected.ino !== file.ino) throw changedLogFile();
+    } else if (file.directory) {
       assertWorkspaceCodeflowaiDirectory(file.directory);
       const expected = inspectWorkspaceCodeflowaiFile(file.directory, file.fileName);
       if (!expected || expected.dev !== file.dev || expected.ino !== file.ino) throw changedLogFile();
@@ -327,7 +371,11 @@ async function readLogBytes(file: LogFileCandidate, maxBytes: number, tail: bool
         || stat.dev !== current.dev || stat.ino !== current.ino) {
         throw changedLogFile();
       }
-      if (file.directory) {
+      if (file.logDirectory) {
+        assertWorkspaceLogDirectory(file.logDirectory);
+        const expected = inspectWorkspaceLogFile(file.logDirectory, file.fileName);
+        if (!expected || expected.ino !== stat.ino || !isWorkspaceCodeflowaiFileDeviceMatch(expected.dev, stat.dev)) throw changedLogFile();
+      } else if (file.directory) {
         assertWorkspaceCodeflowaiDirectory(file.directory);
         const expected = inspectWorkspaceCodeflowaiFile(file.directory, file.fileName);
         if (!expected || expected.ino !== stat.ino || !isWorkspaceCodeflowaiFileDeviceMatch(expected.dev, stat.dev)) throw changedLogFile();
@@ -344,7 +392,12 @@ async function readLogBytes(file: LogFileCandidate, maxBytes: number, tail: bool
         if (bytesRead === 0) throw changedLogFile();
         read += bytesRead;
       }
-      if (file.directory) {
+      if (file.logDirectory) {
+        assertWorkspaceLogDirectory(file.logDirectory);
+        const expected = inspectWorkspaceLogFile(file.logDirectory, file.fileName);
+        const finalStat = await handle.stat();
+        if (!expected || expected.ino !== finalStat.ino || !isWorkspaceCodeflowaiFileDeviceMatch(expected.dev, finalStat.dev)) throw changedLogFile();
+      } else if (file.directory) {
         assertWorkspaceCodeflowaiDirectory(file.directory);
         const expected = inspectWorkspaceCodeflowaiFile(file.directory, file.fileName);
         const finalStat = await handle.stat();

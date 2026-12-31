@@ -234,10 +234,10 @@ test("Reader诊断只用原lease可信W，worker伪造归属不改变真实固�
   });
   await reader.listIntakes({ requestId: "fixed-reader-w", workspaceId: a!.workspaceId });
   assert.deepEqual(seen, [a!.workspaceId]);
-  const logs = fs.readdirSync(path.join(a!.workspacePath, ".codeflowai")).filter(name => name.endsWith(".log"))
-    .map(name => fs.readFileSync(path.join(a!.workspacePath, ".codeflowai", name), "utf8")).join("");
+  const logs = fs.readdirSync(path.join(a!.workspacePath, ".codeflowai", "logs")).filter(name => name.endsWith(".log"))
+    .map(name => fs.readFileSync(path.join(a!.workspacePath, ".codeflowai", "logs", name), "utf8")).join("");
   assert.match(logs, /fixed-reader-w/);
-  assert.equal(fs.readdirSync(path.join(b!.workspacePath, ".codeflowai")).some(name => name.endsWith(".log")), false);
+  { const bLogs = path.join(b!.workspacePath, ".codeflowai", "logs"); assert.equal(fs.existsSync(bLogs) && fs.readdirSync(bLogs).some(name => name.endsWith(".log")), false); }
 });
 
 for (const diagnostic of [undefined, null, false, 0, { failure: "writer-failed" }]) {

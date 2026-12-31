@@ -235,8 +235,8 @@ for (const kind of ["raw", "canonical", "touch"] as const) {
     assert.equal(buffer.getPendingCount(), 0); assert.doesNotThrow(() => buffer.assertNoFailure("a"));
     if (kind === "raw") assert.deepEqual(db.forWorkspace("b").rawEvents.pageByThread("thread", { limit: 10 }).events.map(item => item.seq), [3]);
     else assert.deepEqual(db.forWorkspace("b").conversationEvents.listByThread("thread", { limit: 10 }).map(item => item.seq), [3]);
-    const logs = fs.readdirSync(path.join(workspaces.get("a")!, ".codeflowai")).filter(name => /^client-.*\.log$/.test(name))
-      .flatMap(name => fs.readFileSync(path.join(workspaces.get("a")!, ".codeflowai", name), "utf8").trim().split("\n").filter(Boolean));
+    const logs = fs.readdirSync(path.join(workspaces.get("a")!, ".codeflowai", "logs")).filter(name => /^client-.*\.log$/.test(name))
+      .flatMap(name => fs.readFileSync(path.join(workspaces.get("a")!, ".codeflowai", "logs", name), "utf8").trim().split("\n").filter(Boolean));
     assert.equal(logs.length, 1); assert.equal(JSON.parse(logs[0]!).workspaceId, "a");
   });
 }

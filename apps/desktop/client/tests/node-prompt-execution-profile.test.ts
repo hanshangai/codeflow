@@ -376,7 +376,7 @@ test("node missing Profile still reaches provider and persistent snapshot withou
   await f.execute();
   assert.equal(f.sent.length, 1); assert.equal(f.db.orchPromptSnapshots.listByNode(f.instance.id, f.node.id).length, 1);
   assert.doesNotMatch(f.sent[0]!.developerMessage ?? "", /actual workspace profile/);
-  assert.equal(profileNodeLogRows(path.join(f.root, ".codeflowai")).some(row => row.errorCode === "WORKSPACE_EXECUTION_PROFILE_STORAGE_FAILED"), false);
+  assert.equal(profileNodeLogRows(path.join(f.root, ".codeflowai", "logs")).some(row => row.errorCode === "WORKSPACE_EXECUTION_PROFILE_STORAGE_FAILED"), false);
 });
 
 test("node Profile legal log filtering keeps the original retry policy without dispatch", async t => {
@@ -388,7 +388,7 @@ test("node Profile legal log filtering keeps the original retry policy without d
   const state = f.db.orchInstances.get(f.instance.id)!.nodeStates[f.node.id]!;
   assert.equal(state.status, "ready"); assert.equal(state.retryCount, 1); assert.equal(state.attemptNo, 2);
   assert.equal(f.sent.length, 0); assert.equal(f.db.orchPromptSnapshots.listByNode(f.instance.id, f.node.id).length, 0);
-  assert.equal(profileNodeLogRows(path.join(f.root, ".codeflowai")).length, 0);
+  assert.equal(profileNodeLogRows(path.join(f.root, ".codeflowai", "logs")).length, 0);
 });
 
 /** 只读真实应用与工作区日志，未创建目录时没有副作用。 */
@@ -408,7 +408,7 @@ test("node Profile real read failure writes only physical workspace and retains 
     assert.equal(f.db.orchPromptSnapshots.listByNode(f.instance.id, f.node.id).length, 0);
     await flushClientLogger();
     assert.equal(profileNodeLogRows(process.env.CODEFLOWAI_CLIENT_LOG_DIR!).filter(row => row.instanceId === f.instance.id).length, 0);
-    const rows = profileNodeLogRows(path.join(f.root, ".codeflowai")); assert.equal(rows.length, 1);
+    const rows = profileNodeLogRows(path.join(f.root, ".codeflowai", "logs")); assert.equal(rows.length, 1);
     const payload = rows[0]!;
     assert.equal(payload.workspaceId, f.workspaceId); assert.deepEqual(payload.userIds, ["user-a"]);
     assert.equal(payload.scope.scopeId, "business-shared"); assert.ok(payload.requestId);
@@ -417,7 +417,7 @@ test("node Profile real read failure writes only physical workspace and retains 
     assert.equal(payload.rootCause.cause.reason, "WORKSPACE_DB_SCHEMA_INVALID");
     assert.equal(JSON.stringify(payload).includes("actual workspace profile"), false);
     assert.equal(JSON.stringify(payload).includes("NODE_SECRET"), false);
-    assert.equal(profileNodeLogRows(path.join(other, ".codeflowai")).length, 0);
+    assert.equal(profileNodeLogRows(path.join(other, ".codeflowai", "logs")).length, 0);
     assert.equal(fs.existsSync(path.join(f.root, "business-shared")), false);
     assert.equal(f.db.orchInstances.get(f.instance.id)!.nodeStates[f.node.id]!.status, "skipped");
 });
@@ -438,10 +438,10 @@ test("node Profile unconfirmed close preserves both failures and skips retry and
     assert.equal(f.sent.length, 0); assert.equal(f.db.orchPromptSnapshots.listByNode(f.instance.id, f.node.id).length, 0);
     const state = f.db.orchInstances.get(f.instance.id)!.nodeStates[f.node.id]!;
     assert.equal(state.status, "running"); assert.equal(state.retryCount, 0); assert.equal(state.attemptNo, 1);
-    assert.equal(profileNodeLogRows(path.join(f.root, ".codeflowai")).length, 0);
+    assert.equal(profileNodeLogRows(path.join(f.root, ".codeflowai", "logs")).length, 0);
     const b = path.join(f.root, "B"); fs.mkdirSync(b); const bId = "node-close-B" as any;
     f.db.workspaces.upsert({ id: bId, title: "B", path: b }); f.db.writeWorkspaceLog(bId, { level: "error", tag: "probe", message: "other workspace remains available" });
-    assert.equal(profileNodeLogRows(path.join(b, ".codeflowai")).length, 1);
+    assert.equal(profileNodeLogRows(path.join(b, ".codeflowai", "logs")).length, 1);
   } finally { blocked = false; }
 });
 
@@ -456,5 +456,5 @@ test("node Profile unsafe registered root rejects logging before retry or failur
   const state = f.db.orchInstances.get(f.instance.id)!.nodeStates[f.node.id]!;
   assert.equal(state.status, "running"); assert.equal(state.retryCount, 0); assert.equal(state.attemptNo, 1);
   assert.equal(f.sent.length, 0); assert.equal(f.db.orchPromptSnapshots.listByNode(f.instance.id, f.node.id).length, 0);
-  assert.equal(profileNodeLogRows(path.join(f.root, ".codeflowai")).length, 0);
+  assert.equal(profileNodeLogRows(path.join(f.root, ".codeflowai", "logs")).length, 0);
 });

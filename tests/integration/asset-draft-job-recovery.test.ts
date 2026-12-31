@@ -837,7 +837,7 @@ for (const diagnostic of [new Error("execution-log-write-failed"), undefined, nu
 
 /** 读取本例真实固定 W 整行日志。 */
 function readRecoveryAssetLogs(h: RecoveryHarness): any[] {
-  const directory = path.join(h.db.workspaces.get(h.workspaceId)!.path, ".codeflowai");
+  const directory = path.join(h.db.workspaces.get(h.workspaceId)!.path, ".codeflowai", "logs");
   if (!fs.existsSync(directory)) return [];
   return fs.readdirSync(directory).filter(name => /^client-\d{8}\.\d+\.log$/.test(name)).flatMap(name => fs.readFileSync(path.join(directory, name), "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line)));
 }
@@ -961,7 +961,7 @@ for (const fault of ["migration", "unsafe", "close"] as const) test(`资产工�
     const [result] = await Promise.allSettled([stopAssetDraftJobsForUpdate(h.db, input)]); assert.ok(result.status === "rejected"); assert.equal(result.reason.code, "ASSET_DRAFT_EXECUTION_LOG_FAILED"); assert.equal(result.reason.errors[0], business);
     assert.equal(h.db.orchAssetGenerationJobs.get(job.id)?.status, "generating"); assert.equal(hasInFlightAssetDraftWork(h.db), true);
     h.db.writeWorkspaceLog(otherId, { level: "error", tag: "orch-asset-draft", message: "independent B remains writable" });
-    assert.ok(fs.readdirSync(path.join(otherRoot, ".codeflowai")).some(name => name.endsWith(".log")));
+    assert.ok(fs.readdirSync(path.join(otherRoot, ".codeflowai", "logs")).some(name => name.endsWith(".log")));
     assert.throws(() => h.db.writeWorkspaceLog(h.workspaceId, { level: "error", tag: "orch-asset-draft", message: "same W still blocked" }));
     if (fault === "close") assert.equal(gate.hasActiveWrites(), true);
     else assert.equal(gate.hasActiveWrites(), false);

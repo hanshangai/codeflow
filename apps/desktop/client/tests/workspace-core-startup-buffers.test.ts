@@ -137,7 +137,7 @@ test("启动收口日志沿可信W真实落盘，不写应用同条", async t =>
   const application = t.mock.method(logger, "info", () => {});
   await finalizeDanglingTurnsOnStartup({ db: f.db });
   for (const workspaceId of f.ids) {
-    const directory = path.join(f.db.workspaces.get(workspaceId)!.path, ".codeflowai");
+    const directory = path.join(f.db.workspaces.get(workspaceId)!.path, ".codeflowai", "logs");
     const logs = fs.readdirSync(directory).filter(name => name.endsWith(".log"))
       .map(name => fs.readFileSync(path.join(directory, name), "utf8")).join("");
     assert.match(logs, /dangling turns finalized locally/);

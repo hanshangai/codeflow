@@ -10,6 +10,7 @@ import vm from "node:vm";
 import { createRequire } from "node:module";
 import { transformSync } from "esbuild";
 import { formatWorkspaceLogEntry, writeWorkspaceLogFile } from "../src/logger.js";
+import { WorkspaceCodeflowaiDirectoryError } from "../src/codeflowai/workspaceCodeflowaiDirectory.js";
 import { resolveCodeFlowNodeLogPolicy } from "@codeflowai/shared/node-logger";
 
 const loggerFile = fileURLToPath(new URL("../src/logger.ts", import.meta.url));
@@ -118,7 +119,7 @@ function workspaceLogs(t: test.TestContext, settings: Record<string, string> = {
     Object.assign(process.env, previous);
     fsSync.rmSync(directory, { recursive: true, force: true });
   });
-  const names = () => fsSync.existsSync(path.join(directory, ".codeflowai")) ? fsSync.readdirSync(path.join(directory, ".codeflowai")).filter(name => name.endsWith(".log")).sort() : [];
+  const names = () => fsSync.existsSync(path.join(directory, ".codeflowai", "logs")) ? fsSync.readdirSync(path.join(directory, ".codeflowai", "logs")).filter(name => name.endsWith(".log")).sort() : [];
   return { directory, names, write: (line = '{"message":"中文🙂"}\n') => writeWorkspaceLogFile(directory, line, () => { assert.fail("healthy write cannot report unconfirmed close"); }) };
 }
 
@@ -171,7 +172,7 @@ for (const frequency of ["daily", "hourly", "60000"]) {
     const now = new Date(2026, 9, 29, 12, 30, 15);
     t.mock.timers.enable({ apis: ["Date"], now: now.getTime() });
     const f = workspaceLogs(t, { CODEFLOWAI_CLIENT_LOG_ROTATE_FREQUENCY: frequency, CODEFLOWAI_CLIENT_LOG_ROTATE_SIZE: "0" });
-    const directory = path.join(f.directory, ".codeflowai"); fsSync.mkdirSync(directory);
+    const directory = path.join(f.directory, ".codeflowai", "logs"); fsSync.mkdirSync(directory, { recursive: true });
     const file = path.join(directory, "client-20261029.1.log"); fsSync.writeFileSync(file, "first\n");
     fsSync.utimesSync(file, now, now); f.write("second\n"); assert.equal(f.names().length, 1);
     const old = new Date(now.getTime() - (frequency === "daily" ? 86400000 : frequency === "hourly" ? 3600000 : 60000));
@@ -185,18 +186,55 @@ test("workspace full lines rotate by UTF-8 bytes and oversized lines remain whol
   const f = workspaceLogs(t, { CODEFLOWAI_CLIENT_LOG_ROTATE_SIZE: "8b", CODEFLOWAI_CLIENT_LOG_ROTATE_FREQUENCY: "daily" });
   f.write("中🙂\n"); f.write("complete oversized line🙂\n"); f.write("last\n");
   assert.equal(f.names().length, 3);
-  assert.deepEqual(f.names().map(name => fsSync.readFileSync(path.join(f.directory, ".codeflowai", name), "utf8")), ["中🙂\n", "complete oversized line🙂\n", "last\n"]);
+  assert.deepEqual(f.names().map(name => fsSync.readFileSync(path.join(f.directory, ".codeflowai", "logs", name), "utf8")), ["中🙂\n", "complete oversized line🙂\n", "last\n"]);
 });
 
 test("workspace count and calendar days clean only strict names after a completed write", t => {
   const now = new Date(2026, 9, 29, 12);
   t.mock.timers.enable({ apis: ["Date"], now: now.getTime() });
   const f = workspaceLogs(t, { CODEFLOWAI_CLIENT_LOG_ROTATE_SIZE: "1b", CODEFLOWAI_CLIENT_LOG_RETENTION_COUNT: "1", CODEFLOWAI_CLIENT_LOG_RETENTION_DAYS: "2" });
-  const directory = path.join(f.directory, ".codeflowai"); fsSync.mkdirSync(directory);
+  const directory = path.join(f.directory, ".codeflowai", "logs"); fsSync.mkdirSync(directory, { recursive: true });
   const originals = ["client-20261027.1.log", "client-20261028.1.log", "client-20261029.1.log", "client-20261029.01.log", "client-20261301.1.log", "other.log"];
   for (const name of originals) { const file = path.join(directory, name); fsSync.writeFileSync(file, "old\n"); fsSync.utimesSync(file, now, now); }
   f.write("new\n");
   assert.deepEqual(f.names(), ["client-20261029.01.log", "client-20261029.1.log", "client-20261029.2.log", "client-20261301.1.log", "other.log"]);
+});
+
+test("workspace logs live in logs directory and migrate legacy flat files without overwriting conflicts", t => {
+  const f = workspaceLogs(t, { CODEFLOWAI_CLIENT_LOG_RETENTION_DAYS: "3650", CODEFLOWAI_CLIENT_LOG_RETENTION_COUNT: "3650" });
+  const root = path.join(f.directory, ".codeflowai"), logs = path.join(root, "logs");
+  fsSync.mkdirSync(logs, { recursive: true });
+  fsSync.writeFileSync(path.join(root, "client-20260101.1.log"), "legacy-ok\n");
+  fsSync.writeFileSync(path.join(root, "client-20260102.1.log"), "legacy-conflict\n");
+  fsSync.writeFileSync(path.join(logs, "client-20260102.1.log"), "existing-logs-conflict\n");
+  f.write("new\n");
+  assert.equal(fsSync.existsSync(path.join(root, "client-20260101.1.log")), false);
+  assert.equal(fsSync.readFileSync(path.join(logs, "client-20260101.1.log"), "utf8"), "legacy-ok\n");
+  assert.equal(fsSync.readFileSync(path.join(root, "client-20260102.1.log"), "utf8"), "legacy-conflict\n");
+  assert.equal(fsSync.readFileSync(path.join(logs, "client-20260102.1.log"), "utf8"), "existing-logs-conflict\n");
+});
+
+test("workspace logs directory rejects linked directory without external writes", t => {
+  const f = workspaceLogs(t), root = path.join(f.directory, ".codeflowai"), outside = path.join(f.directory, "outside");
+  fsSync.mkdirSync(root); fsSync.mkdirSync(outside);
+  fsSync.symlinkSync(outside, path.join(root, "logs"), process.platform === "win32" ? "junction" : "dir");
+  assert.throws(() => f.write(), error => error instanceof WorkspaceCodeflowaiDirectoryError);
+  assert.deepEqual(fsSync.readdirSync(outside), []);
+});
+
+test("workspace logs reject hardlinked log files and legacy migration keeps protected content", t => {
+  const f = workspaceLogs(t), root = path.join(f.directory, ".codeflowai"), logs = path.join(root, "logs");
+  const protectedFile = path.join(f.directory, "protected"); fsSync.writeFileSync(protectedFile, "protected");
+  fsSync.mkdirSync(logs, { recursive: true });
+  const now = new Date(), suffix = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}${String(now.getDate()).padStart(2, "0")}`;
+  const logFile = path.join(logs, `client-${suffix}.1.log`); fsSync.linkSync(protectedFile, logFile);
+  assert.throws(() => f.write(), error => error instanceof WorkspaceCodeflowaiDirectoryError);
+  fsSync.unlinkSync(logFile);
+  const legacy = path.join(root, "client-20260101.1.log"); fsSync.linkSync(protectedFile, legacy);
+  assert.throws(() => f.write(), error => error instanceof WorkspaceCodeflowaiDirectoryError);
+  assert.equal(fsSync.readFileSync(protectedFile, "utf8"), "protected");
+  assert.equal(fsSync.existsSync(legacy), true);
+  assert.deepEqual(fsSync.readdirSync(logs), []);
 });
 
 test("workspace short writes finish remaining UTF-8 bytes before fsync and close", t => {
@@ -206,7 +244,7 @@ test("workspace short writes finish remaining UTF-8 bytes before fsync and close
     calls++; return original(fd, buffer, offset, Math.min(length, 2));
   }) as typeof fsSync.writeSync);
   f.write(); assert.ok(calls > 2);
-  assert.equal(fsSync.readFileSync(path.join(f.directory, ".codeflowai", f.names()[0]!), "utf8"), '{"message":"中文🙂"}\n');
+  assert.equal(fsSync.readFileSync(path.join(f.directory, ".codeflowai", "logs", f.names()[0]!), "utf8"), '{"message":"中文🙂"}\n');
 });
 
 test("workspace ordinary write verifies each side-effect boundary once", t => {
@@ -225,7 +263,7 @@ test("workspace ordinary write verifies each side-effect boundary once", t => {
   f.write();
   assert.equal(syncs, 1);
   assert.ok(checks <= 3, `无中间副作用的重复身份检查：${checks}`);
-  assert.equal(fsSync.readFileSync(path.join(f.directory, ".codeflowai", f.names()[0]!), "utf8"), '{"message":"中文🙂"}\n');
+  assert.equal(fsSync.readFileSync(path.join(f.directory, ".codeflowai", "logs", f.names()[0]!), "utf8"), '{"message":"中文🙂"}\n');
 });
 
 test("workspace replacement immediately after write fails before fsync", t => {
@@ -233,7 +271,7 @@ test("workspace replacement immediately after write fails before fsync", t => {
   let syncs = 0;
   t.mock.method(fsSync, "writeSync", ((...args: Parameters<typeof fsSync.writeSync>) => {
     const written = Reflect.apply(write, fsSync, args);
-    const file = path.join(f.directory, ".codeflowai", f.names()[0]!);
+    const file = path.join(f.directory, ".codeflowai", "logs", f.names()[0]!);
     fsSync.renameSync(file, `${file}.displaced`);
     fsSync.writeFileSync(file, "replacement\n");
     return written;

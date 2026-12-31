@@ -1,5 +1,6 @@
 ï»¿import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -458,8 +459,9 @@ for (const startupMode of ["automatic", "held"] as const) test(`desktop ready å
     const deadline = Date.now() + 5_000;
     let diagnostic = false;
     while (!diagnostic) {
-      const names = (await fs.readdir(path.join(directory, ".codeflowai"))).filter(name => name.endsWith(".log"));
-      const text = (await Promise.all(names.map(name => fs.readFile(path.join(directory, ".codeflowai", name), "utf8")))).join("\n");
+      const logDirectory = path.join(directory, ".codeflowai", "logs");
+      const names = existsSync(logDirectory) ? (await fs.readdir(logDirectory)).filter(name => name.endsWith(".log")) : [];
+      const text = (await Promise.all(names.map(name => fs.readFile(path.join(logDirectory, name), "utf8")))).join("\n");
       assert.doesNotMatch(text, /PRIVATE_BAD_TASK_BODY/);
       diagnostic = text.includes("SCHEDULED_TASK_CONFIG_CORRUPT") && text.includes("payload_json");
       assert.ok(Date.now() < deadline, `first tick configuration failure did not preserve safe diagnostic; IPC=${JSON.stringify(invalid.ipcTimeline)}; logs=${text}`);

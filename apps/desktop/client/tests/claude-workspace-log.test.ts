@@ -24,7 +24,7 @@ test("Claude交互拒绝沿固定W记录关联，应用无副本且答案不进�
   t.mock.method(logger, "info", (...args) => { application.push(args); });
   t.mock.method(logger, "error", (...args) => { application.push(args); });
   await assert.rejects(f.session.respondUserInput("missing", { [secret]: "secret answer" } as never), /request 不存在或已处理/);
-  const directory = path.join(f.workspacePath, ".codeflowai");
+  const directory = path.join(f.workspacePath, ".codeflowai", "logs");
   const names = fs.existsSync(directory) ? fs.readdirSync(directory).filter(name => /^client-.*\.log$/.test(name)) : [];
   assert.ok(names.length > 0);
   const logs = names.flatMap(name => fs.readFileSync(path.join(directory, name), "utf8").trim().split("\n").map(line => JSON.parse(line)));

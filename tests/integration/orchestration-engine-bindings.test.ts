@@ -463,7 +463,7 @@ test("public engine host callback follows every turn and checkpoint thread while
   assert.equal(identities[0].threadId, identities[1].threadId); assert.notEqual(identities[1].threadId, identities[2].threadId);
   assert.equal(new Set(identities.map(item => item.turnId)).size, 3);
   assert.equal(db.orchInstances.get(instance.id)!.nodeStates[node.id].status, "completed");
-  const entries = fs.readdirSync(path.join(root, ".codeflowai")).filter(name => name.endsWith(".log")).flatMap(name => fs.readFileSync(path.join(root, ".codeflowai", name), "utf8").trim().split("\n").map(line => JSON.parse(line))).filter(item => item.event?.category === "tool");
+  const entries = fs.readdirSync(path.join(root, ".codeflowai", "logs")).filter(name => name.endsWith(".log")).flatMap(name => fs.readFileSync(path.join(root, ".codeflowai", "logs", name), "utf8").trim().split("\n").map(line => JSON.parse(line))).filter(item => item.event?.category === "tool");
   assert.equal(entries.length, 3); assert.deepEqual(entries.map(item => ({ turnId: item.turnId, threadId: item.threadId })), identities);
 });
 
@@ -643,8 +643,8 @@ for (const mode of ["start", "background", "diagnostic", "inactive", "cleanup", 
   if (parallelMode) t.mock.method(engine as any, "executeSubThread", async () => { sequence.push("parallel-enter"); enteredParallel(); await parallel; sequence.push("parallel-finish"); return { responseText: "完成" }; });
   if (mode === "logged") {
     await engine.start(instance.id);
-    const allEntries = fs.readdirSync(path.join(root, ".codeflowai")).filter(name => name.endsWith(".log")).flatMap(name =>
-      fs.readFileSync(path.join(root, ".codeflowai", name), "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line)));
+    const allEntries = fs.readdirSync(path.join(root, ".codeflowai", "logs")).filter(name => name.endsWith(".log")).flatMap(name =>
+      fs.readFileSync(path.join(root, ".codeflowai", "logs", name), "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line)));
     const entries = allEntries.filter(entry => entry.event?.category === "skill");
     assert.equal(entries.length, 1, "节点准备必须写入持久 instance 的物理 W");
     assert.equal(entries[0].workspaceId, workflow.workspaceId); assert.equal(entries[0].instanceId, instance.id); assert.equal(entries[0].nodeId, node.id);

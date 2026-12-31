@@ -281,22 +281,22 @@ test("原 prefs 失败日志沿静态清单逐字节迁移、校验并在目标�
     const ctx = { db, workspaces: new Map([[workspaceId, "untrusted"]]), send: (response: unknown) => { responses.push(response); } } as unknown as ApiHandlerContext;
     const request = { t: "api.req", id: "before-migration", method: "workspacePrefs.get", body: { workspaceId } } as ApiRequestMessage;
     handleWorkspacePrefsGet(ctx, request); assert.equal(responses[0].status, 500);
-    const logName = fs.readdirSync(path.join(fixture.sourceRoot, ".codeflowai")).find(name => /^client-\d{8}\.[1-9]\d*\.log$/.test(name));
+    const logName = fs.readdirSync(path.join(fixture.sourceRoot, ".codeflowai", "logs")).find(name => /^client-\d{8}\.[1-9]\d*\.log$/.test(name));
     assert.ok(logName);
-    const before = fs.readFileSync(path.join(fixture.sourceRoot, ".codeflowai", logName));
+    const before = fs.readFileSync(path.join(fixture.sourceRoot, ".codeflowai", "logs", logName));
     const input = { sourceRoot: fixture.sourceRoot, targetRoot: fixture.targetRoot, ...TARGET_PROFILE, manifestMode: { operationId: "log-consumer" } };
     const scan = fixture.client.scan({ ...input, includeContentHashes: true }); const source = await scan.promise; await scan.closed;
     assert.ok(source.summary.manifestHash);
     const copy = fixture.client.copy({ ...input, stagingRoot: fixture.stagingRoot, finalTargetRoot: fixture.targetRoot, expectedSourceManifestHash: source.summary.manifestHash });
     await copy.promise; await copy.closed;
-    assert.deepEqual(fs.readFileSync(path.join(fixture.stagingRoot, ".codeflowai", logName)), before);
+    assert.deepEqual(fs.readFileSync(path.join(fixture.stagingRoot, ".codeflowai", "logs", logName)), before);
     const verify = fixture.client.verify({ ...input, targetRoot: fixture.stagingRoot, expectedSourceManifestHash: source.summary.manifestHash });
     const checked = await verify.promise; await verify.closed; assert.equal(checked.targetManifestHash, source.summary.manifestHash);
     db.workspaces.upsert({ id: workspaceId, title: "log", path: fixture.stagingRoot });
     handleWorkspacePrefsGet(ctx, { ...request, id: "after-migration" }); assert.equal(responses[1].status, 500);
-    const targetLogs = fs.readdirSync(path.join(fixture.stagingRoot, ".codeflowai")).filter(name => /^client-\d{8}\.[1-9]\d*\.log$/.test(name));
-    const rows = targetLogs.flatMap(name => fs.readFileSync(path.join(fixture.stagingRoot, ".codeflowai", name), "utf8").trim().split("\n").map(line => JSON.parse(line)));
+    const targetLogs = fs.readdirSync(path.join(fixture.stagingRoot, ".codeflowai", "logs")).filter(name => /^client-\d{8}\.[1-9]\d*\.log$/.test(name));
+    const rows = targetLogs.flatMap(name => fs.readFileSync(path.join(fixture.stagingRoot, ".codeflowai", "logs", name), "utf8").trim().split("\n").map(line => JSON.parse(line)));
     assert.deepEqual(rows.map(row => row.requestId), ["before-migration", "after-migration"]);
-    assert.deepEqual(fs.readFileSync(path.join(fixture.sourceRoot, ".codeflowai", logName)), before);
+    assert.deepEqual(fs.readFileSync(path.join(fixture.sourceRoot, ".codeflowai", "logs", logName)), before);
   } finally { db.close(); }
 });

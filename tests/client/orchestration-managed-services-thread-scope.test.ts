@@ -50,7 +50,7 @@ function workspaceServiceFixture(t: test.TestContext) {
     return { result, record };
   };
   /** 读取真实工作区日志，不用 logger mock 替代落盘断言。 */
-  const logs = (directory: string) => fs.existsSync(path.join(directory, ".codeflowai")) ? fs.readdirSync(path.join(directory, ".codeflowai")).filter(name => name.endsWith(".log")).flatMap(name => fs.readFileSync(path.join(directory, ".codeflowai", name), "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line))) : [];
+  const logs = (directory: string) => fs.existsSync(path.join(directory, ".codeflowai", "logs")) ? fs.readdirSync(path.join(directory, ".codeflowai", "logs")).filter(name => name.endsWith(".log")).flatMap(name => fs.readFileSync(path.join(directory, ".codeflowai", "logs", name), "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line))) : [];
   return { db, gate, engine, a, b, workspaceA, workspaceB, threadA, threadB, ensure, logs, fallback, children, expectCloseFailure: () => { closeFailureExpected = true; } };
 }
 

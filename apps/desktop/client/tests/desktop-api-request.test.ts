@@ -395,7 +395,7 @@ for (const engine of ["codex", "claude"] as const) for (const dispatched of [tru
 
 /** 桌面 Profile 诊断从真实物理工作区读取，不替换固定日志入口。 */
 function profileLogs(root: string): any[] {
-  const directory = path.join(root, ".codeflowai");
+  const directory = path.join(root, ".codeflowai", "logs");
   if (!fs.existsSync(directory)) return [];
   return fs.readdirSync(directory).filter(name => /^client-\d{8}\.[1-9]\d*\.log$/.test(name))
     .flatMap(name => fs.readFileSync(path.join(directory, name), "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line)));

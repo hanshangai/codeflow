@@ -21,6 +21,16 @@ export type WorkspaceCodeflowaiDirectoryIdentity = {
   directoryIno: number;
 };
 
+/** 工作区运行日志固定存放在 `.codeflowai/logs/`，不再平铺在控制目录根。 */
+export const WORKSPACE_LOGS_DIRECTORY = "logs";
+export type WorkspaceLogDirectoryIdentity = {
+  workspaceRoot: string;
+  codeflowaiDirectory: WorkspaceCodeflowaiDirectoryIdentity;
+  directoryPath: string;
+  directoryDev: number;
+  directoryIno: number;
+};
+
 type WorkspaceCodeflowaiFileIdentity = {
   path: string;
   dev: number;
@@ -116,6 +126,80 @@ export function assertWorkspaceCodeflowaiDirectory(
     throw unsafeDirectoryError("工作区或 codeflowai 目录在访问期间已被替换");
   }
   return current;
+}
+
+/** 创建并校验 `.codeflowai/logs/` 普通子目录，供工作区日志写入。 */
+export function ensureWorkspaceLogDirectory(workspacePath: string): WorkspaceLogDirectoryIdentity {
+  const codeflowai = ensureWorkspaceCodeflowaiDirectory(workspacePath);
+  const directoryPath = path.join(codeflowai.directoryPath, WORKSPACE_LOGS_DIRECTORY);
+  try {
+    fs.mkdirSync(directoryPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code !== "EEXIST") {
+      throw unsafeDirectoryError("无法创建工作区 logs 目录", error);
+    }
+  }
+  return inspectWorkspaceLogDirectory(codeflowai, directoryPath);
+}
+
+/** 只读检查现有日志子目录；缺失时返回 null，不产生文件系统写入。 */
+export function inspectExistingWorkspaceLogDirectory(workspacePath: string): WorkspaceLogDirectoryIdentity | null {
+  const codeflowai = inspectExistingWorkspaceCodeflowaiDirectory(workspacePath);
+  if (!codeflowai) return null;
+  const directoryPath = path.join(codeflowai.directoryPath, WORKSPACE_LOGS_DIRECTORY);
+  try {
+    fs.lstatSync(directoryPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") return null;
+    throw unsafeDirectoryError("无法确认工作区 logs 目录是否存在", error);
+  }
+  return inspectWorkspaceLogDirectory(codeflowai, directoryPath);
+}
+
+/** 复核 `.codeflowai/logs/` 及父控制目录仍是原物理目录。 */
+export function assertWorkspaceLogDirectory(expected: WorkspaceLogDirectoryIdentity): WorkspaceLogDirectoryIdentity {
+  const current = inspectWorkspaceLogDirectory(expected.codeflowaiDirectory, expected.directoryPath);
+  if (
+    current.workspaceRoot !== expected.workspaceRoot
+    || current.directoryPath !== expected.directoryPath
+    || current.directoryDev !== expected.directoryDev
+    || current.directoryIno !== expected.directoryIno
+  ) {
+    throw unsafeDirectoryError("工作区 logs 目录在访问期间已被替换");
+  }
+  return current;
+}
+
+/** 判断日志文件是否存在；存在时必须是 logs 目录内非链接普通文件。 */
+export function inspectWorkspaceLogFile(
+  directory: WorkspaceLogDirectoryIdentity,
+  fileName: string,
+): WorkspaceCodeflowaiFileIdentity | null {
+  assertWorkspaceLogDirectory(directory);
+  const filePath = resolveDirectChildFilePath(directory.directoryPath, fileName, "工作区日志文件名非法");
+  let fileStat: fs.Stats;
+  try {
+    fileStat = fs.lstatSync(filePath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") return null;
+    throw unsafeDirectoryError(`无法确认工作区日志文件类型：${fileName}`, error, { fileName, stage: "lstat", reason: "stat_failed" });
+  }
+  const isFile = fileStat.isFile(), isSymbolicLink = fileStat.isSymbolicLink(), nlink = fileStat.nlink;
+  const reason = isSymbolicLink ? "symbolic_link" : !isFile ? "not_regular_file" : nlink !== 1 ? "link_count" : null;
+  if (reason) {
+    throw unsafeDirectoryError(`工作区日志文件不是普通文件：${fileName}`, undefined, { fileName, isFile, isSymbolicLink, nlink, stage: "lstat", reason });
+  }
+  let realFilePath: string;
+  try {
+    realFilePath = fs.realpathSync.native(filePath);
+  } catch (error) {
+    throw unsafeDirectoryError(`无法确认工作区日志文件物理位置：${fileName}`, error, { fileName, isFile, isSymbolicLink, nlink, stage: "realpath", reason: "realpath_failed" });
+  }
+  if (fsPathKey(realFilePath) !== fsPathKey(filePath)) {
+    throw unsafeDirectoryError(`工作区日志文件位于 logs 目录之外：${fileName}`, undefined, { fileName, isFile, isSymbolicLink, nlink, stage: "realpath", reason: "outside_directory" });
+  }
+  assertWorkspaceLogDirectory(directory);
+  return { path: filePath, dev: fileStat.dev, ino: fileStat.ino };
 }
 
 /** 判断控制文件是否存在；存在时必须是当前 codeflowai 目录内的普通文件。 */
@@ -346,11 +430,38 @@ function resolveCanonicalWorkspaceRoot(workspacePath: string): string {
 }
 
 function resolveControlledFilePath(directory: WorkspaceCodeflowaiDirectoryIdentity, fileName: string): string {
+  return resolveDirectChildFilePath(directory.directoryPath, fileName, "codeflowai 控制文件名非法");
+}
+
+function resolveDirectChildFilePath(directoryPath: string, fileName: string, errorMessage: string): string {
   const normalizedName = String(fileName ?? "").trim();
   if (!normalizedName || path.basename(normalizedName) !== normalizedName || normalizedName === "." || normalizedName === "..") {
-    throw unsafeDirectoryError(`codeflowai 控制文件名非法：${fileName}`);
+    throw unsafeDirectoryError(`${errorMessage}：${fileName}`);
   }
-  return path.join(directory.directoryPath, normalizedName);
+  return path.join(directoryPath, normalizedName);
+}
+
+function inspectWorkspaceLogDirectory(codeflowai: WorkspaceCodeflowaiDirectoryIdentity, directoryPath: string): WorkspaceLogDirectoryIdentity {
+  const currentCodeflowai = assertWorkspaceCodeflowaiDirectory(codeflowai);
+  let stat: fs.Stats, realDirectory: string;
+  try {
+    stat = fs.lstatSync(directoryPath);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error("logs 不是工作区内的普通目录");
+    realDirectory = fs.realpathSync.native(directoryPath);
+  } catch (error) {
+    throw unsafeDirectoryError("无法确认工作区 logs 目录的物理身份", error);
+  }
+  const expectedDirectory = path.join(currentCodeflowai.directoryPath, WORKSPACE_LOGS_DIRECTORY);
+  if (fsPathKey(directoryPath) !== fsPathKey(expectedDirectory) || fsPathKey(realDirectory) !== fsPathKey(expectedDirectory)) {
+    throw unsafeDirectoryError("logs 目录不是 .codeflowai 下的直接子目录");
+  }
+  return {
+    workspaceRoot: currentCodeflowai.workspaceRoot,
+    codeflowaiDirectory: currentCodeflowai,
+    directoryPath: expectedDirectory,
+    directoryDev: stat.dev,
+    directoryIno: stat.ino,
+  };
 }
 
 function assertOpenedFileIdentity(fd: number, expected: WorkspaceCodeflowaiFileIdentity, fileName: string): void {

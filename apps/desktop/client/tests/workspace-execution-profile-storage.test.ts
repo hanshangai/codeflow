@@ -64,7 +64,7 @@ for (const [method, repositoryMethod] of [["get", "get"], ["update", "upsert"], 
     await f.call(`workspaceExecutionProfile.${method}`, id);
     await flushClientLogger();
     assert.equal(logRows(process.env.CODEFLOWAI_CLIENT_LOG_DIR!).filter(row => row.requestId === id).length, 0, "Profile business failure must leave application logs");
-    const rows = logRows(path.join(f.a, ".codeflowai")); assert.equal(rows.length, 1);
+    const rows = logRows(path.join(f.a, ".codeflowai", "logs")); assert.equal(rows.length, 1);
     const row = rows[0]!;
     assert.equal(row.module, "workspace-profile"); assert.equal(row.level, "ERROR");
     assert.equal(row.code, "WORKSPACE_EXECUTION_PROFILE_STORAGE_FAILED"); assert.equal(row.errorCode, row.code);
@@ -75,7 +75,7 @@ for (const [method, repositoryMethod] of [["get", "get"], ["update", "upsert"], 
     assert.equal(fs.existsSync(path.join(f.b, ".codeflowai")), false); assert.equal(fs.existsSync(path.join(f.root, "business-scope")), false);
     assert.equal(f.responses.length, 1); assert.equal(f.responses[0].status, 500); assert.equal(f.marked(), 1); assert.equal(f.gate.hasActiveWrites(), false);
     const release = await f.gate.acquireMigration(f.aId, id, { drainTimeoutMs: 100 }); release();
-    assert.deepEqual(logRows(path.join(f.a, ".codeflowai")), rows);
+    assert.deepEqual(logRows(path.join(f.a, ".codeflowai", "logs")), rows);
   });
 }
 
@@ -89,7 +89,7 @@ test("Profile API success missing Profile and legal validation responses create 
   await f.call("workspaceExecutionProfile.update", "invalid-profile", { profileText: "x".repeat(12_001) });
   await f.call("workspaceExecutionProfile.status", "unknown-workspace", { workspaceId: "not-hosted" });
   assert.deepEqual(f.responses.slice(3).map(row => row.status), [400, 400, 404]);
-  assert.equal(logRows(path.join(f.a, ".codeflowai")).length, 0); assert.equal(f.marked(), 0);
+  assert.equal(logRows(path.join(f.a, ".codeflowai", "logs")).length, 0); assert.equal(f.marked(), 0);
 });
 
 test("Profile API original migration rejection keeps 409 warn mark and zero workspace log", async t => {
@@ -99,7 +99,7 @@ test("Profile API original migration rejection keeps 409 warn mark and zero work
     for (const method of ["get", "update", "status"]) await f.call(`workspaceExecutionProfile.${method}`);
     assert.deepEqual(f.responses.map(row => row.status), [409, 409, 409]);
     assert.ok(f.responses.every(row => row.body.code === "WORKSPACE_MIGRATION_IN_PROGRESS"));
-    assert.equal(warnings.mock.callCount(), 3); assert.equal(f.marked(), 3); assert.equal(logRows(path.join(f.a, ".codeflowai")).length, 0);
+    assert.equal(warnings.mock.callCount(), 3); assert.equal(f.marked(), 3); assert.equal(logRows(path.join(f.a, ".codeflowai", "logs")).length, 0);
     for (const [index, method] of ["get", "update", "status"].entries()) {
       const call = warnings.mock.calls[index]!, data = call.arguments[2] as Record<string, any>;
       assert.equal(call.arguments[0], "workspace-migration");
@@ -153,7 +153,7 @@ test("Profile API legal log filtering still marks and sends its original failure
   t.after(() => { if (previous === undefined) delete process.env.CODEFLOWAI_LOG_LEVEL; else process.env.CODEFLOWAI_LOG_LEVEL = previous; });
   t.mock.method(WorkspaceExecutionProfileRepo.prototype, "get", () => { throw new Error("private"); });
   await f.call("workspaceExecutionProfile.get");
-  assert.equal(f.responses[0].status, 500); assert.equal(f.marked(), 1); assert.equal(logRows(path.join(f.a, ".codeflowai")).length, 0);
+  assert.equal(f.responses[0].status, 500); assert.equal(f.marked(), 1); assert.equal(logRows(path.join(f.a, ".codeflowai", "logs")).length, 0);
 });
 
 for (const original of [undefined, null, false, 0, "", new Error("PRIVATE_BUSINESS")] as const) {
@@ -198,7 +198,7 @@ for (const kind of ["success", "validation", "rejected-dispatch", "failure-respo
     });
     assert.equal(f.responses.length, 1); assert.equal(f.responses[0].status, kind === "failure-response" ? 500 : kind === "validation" ? 400 : 200);
     assert.equal(business, kind === "validation" ? 0 : 1); assert.equal(f.marked(), 1);
-    const rows = logRows(path.join(f.a, ".codeflowai"));
+    const rows = logRows(path.join(f.a, ".codeflowai", "logs"));
     assert.equal(rows.length, 1); assert.equal(rows[0]!.requestId, kind);
     assert.equal(rows[0]!.workspaceId, f.aId); assert.doesNotMatch(JSON.stringify(rows), /FIRST_SEND_PRIVATE|BUSINESS_PRIVATE|PRIVATE_PROFILE_BODY/);
     assert.equal(f.gate.hasActiveWrites(), false);
@@ -207,7 +207,7 @@ for (const kind of ["success", "validation", "rejected-dispatch", "failure-respo
     await f.call("workspaceExecutionProfile.update", `${kind}-next`);
     assert.equal(f.responses.length, 2); assert.equal(f.responses.at(-1).status, 200); assert.equal(f.marked(), 1);
     assert.equal(profiles(f.db, f.aId, repo => repo.get(scope, "用户😀"))?.profileText, "PRIVATE_PROFILE_BODY");
-    assert.equal(f.gate.hasActiveWrites(), false); assert.deepEqual(logRows(path.join(f.a, ".codeflowai")), rows);
+    assert.equal(f.gate.hasActiveWrites(), false); assert.deepEqual(logRows(path.join(f.a, ".codeflowai", "logs")), rows);
   });
 }
 
@@ -219,7 +219,7 @@ test("Profile API send error code accessor failure retains the original request 
     assert.ok(error instanceof AggregateError); assert.deepEqual(error.errors, [original, diagnostic]); assert.equal(error.cause, original); return true;
   });
   assert.equal(f.responses.length, 1); assert.equal(f.responses[0].status, 200); assert.equal(f.marked(), 0);
-  assert.equal(logRows(path.join(f.a, ".codeflowai")).length, 0); assert.equal(f.gate.hasActiveWrites(), false);
+  assert.equal(logRows(path.join(f.a, ".codeflowai", "logs")).length, 0); assert.equal(f.gate.hasActiveWrites(), false);
 });
 
 test("Profile API real workspace log fsync failure preserves both errors without retry", async t => {
@@ -230,7 +230,7 @@ test("Profile API real workspace log fsync failure preserves both errors without
     assert.ok(error instanceof AggregateError); assert.equal(error.errors[0].cause, business); assert.equal(error.errors[1], logging); return true;
   });
   assert.equal(attempts, 1); assert.equal(sync.mock.callCount(), 1); assert.equal(f.responses.length, 0); assert.equal(f.marked(), 0);
-  assert.equal(app.mock.callCount(), 0); assert.equal(f.gate.hasActiveWrites(), false); assert.equal(logRows(path.join(f.a, ".codeflowai")).length, 1);
+  assert.equal(app.mock.callCount(), 0); assert.equal(f.gate.hasActiveWrites(), false); assert.equal(logRows(path.join(f.a, ".codeflowai", "logs")).length, 1);
 });
 
 for (const unsafe of ["missing-root", "directory-link", "log-link", "log-hardlink", "tracked-log"] as const) {
@@ -266,7 +266,7 @@ test("Profile API workspace database hardlink failure can still use a safe works
   const f = apiFixture(t), directory = path.join(f.a, ".codeflowai"), protectedFile = path.join(f.root, "protected");
   fs.mkdirSync(directory); fs.writeFileSync(protectedFile, "protected", "utf8"); fs.linkSync(protectedFile, path.join(directory, "workspace.db"));
   await f.call("workspaceExecutionProfile.get"); assert.equal(f.responses[0].status, 500); assert.equal(f.marked(), 1);
-  assert.equal(logRows(directory).length, 1); assert.equal(fs.readFileSync(protectedFile, "utf8"), "protected");
+  assert.equal(logRows(path.join(directory, "logs")).length, 1); assert.equal(fs.readFileSync(protectedFile, "utf8"), "protected");
 });
 
 test("workspace Profiles persist only in their physical workspace and never adopt application rows", t => {

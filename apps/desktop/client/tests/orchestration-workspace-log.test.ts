@@ -22,7 +22,7 @@ function deferred<T>() {
 
 /** 只读物理日志；缺目录表示该工作区没有写入。 */
 function logs(root: string): any[] {
-  const directory = path.join(root, ".codeflowai");
+  const directory = path.join(root, ".codeflowai", "logs");
   if (!fs.existsSync(directory)) return [];
   return fs.readdirSync(directory).filter(name => /^client-.*\.log$/.test(name))
     .flatMap(name => fs.readFileSync(path.join(directory, name), "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line)));

@@ -431,7 +431,7 @@ test("AssetDraftService 在引擎请求补充信息时把 job 置为 awaiting_in
 
 /** 仅读实际工作区日志文件，不以 mock 调用代替物理归属断言。 */
 function readAssetWorkspaceLogs(workspacePath: string): any[] {
-  const directory = path.join(workspacePath, ".codeflowai");
+  const directory = path.join(workspacePath, ".codeflowai", "logs");
   if (!fs.existsSync(directory)) return [];
   return fs.readdirSync(directory).filter(name => /^client-\d{8}\.\d+\.log$/.test(name))
     .flatMap(name => fs.readFileSync(path.join(directory, name), "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line)));

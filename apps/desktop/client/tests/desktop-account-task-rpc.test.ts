@@ -128,8 +128,8 @@ test("桌面云账号列出、读取和下载本设备诊断日志", async t => 
 
 test("桌面云账号列出本机工作区并读取指定工作区Claude日志", async t => {
   const f = fixture(t);
-  const workspaceLogs = path.join(f.local, ".codeflowai");
-  fs.mkdirSync(workspaceLogs);
+  const workspaceLogs = path.join(f.local, ".codeflowai", "logs");
+  fs.mkdirSync(workspaceLogs, { recursive: true });
   const fileName = "client-20261209.1.log";
   fs.writeFileSync(path.join(workspaceLogs, fileName), "Claude diagnostic\n");
   const target = { clientId: f.ctx.clientId, deviceId: f.ctx.deviceId, workspaceId: f.workspaceId };
@@ -152,6 +152,15 @@ test("桌面云账号列出本机工作区并读取指定工作区Claude日志",
   const download = await f.call("client.logs.download", { ...target, fileName });
   assert.equal((download.body as any).workspaceId, f.workspaceId);
   assert.equal(Buffer.from((download.body as any).contentBase64, "base64").toString("utf8"), "Claude diagnostic\n");
+  const legacyDirectory = path.join(f.local, ".codeflowai"), legacyOnly = "client-20261208.1.log";
+  fs.writeFileSync(path.join(legacyDirectory, fileName), "Legacy shadow\n");
+  fs.writeFileSync(path.join(legacyDirectory, legacyOnly), "Legacy only\n");
+  const withLegacy = await f.call("client.logs.files", target);
+  assert.deepEqual((withLegacy.body as any).files.map((file: any) => file.fileName).sort(), [fileName, legacyOnly].sort());
+  const shadowed = await f.call("client.logs.tail", { ...target, fileName });
+  assert.deepEqual((shadowed.body as any).lines.map((line: any) => line.raw), ["Claude diagnostic"]);
+  const legacyTail = await f.call("client.logs.tail", { ...target, fileName: legacyOnly });
+  assert.deepEqual((legacyTail.body as any).lines.map((line: any) => line.raw), ["Legacy only"]);
   assert.equal((await f.call("client.logs.files", { ...target, workspaceId: f.other })).status, 404);
   assert.equal((await f.call("client.logs.files", { ...target, logDir: f.local })).status, 400);
   const linkedRoot = path.join(f.root, "linked-workspace");

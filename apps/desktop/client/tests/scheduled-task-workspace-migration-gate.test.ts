@@ -50,8 +50,9 @@ function localLogFixture(t: test.TestContext, unconfirmedLogClose = false) {
 
 /** 仅检查本例实际固定日志。 */
 function localLogText(root: string): string {
-  return fs.readdirSync(path.join(root, ".codeflowai")).filter(name => /^client-.*\.log$/.test(name))
-    .map(name => fs.readFileSync(path.join(root, ".codeflowai", name), "utf8")).join("");
+  if (!fs.existsSync(path.join(root, ".codeflowai", "logs"))) return "";
+  return fs.readdirSync(path.join(root, ".codeflowai", "logs")).filter(name => /^client-.*\.log$/.test(name))
+    .map(name => fs.readFileSync(path.join(root, ".codeflowai", "logs", name), "utf8")).join("");
 }
 
 test("LSLOG 同 W 迁移拒写保因、异 W 继续，注册新根后只写新根", async t => {

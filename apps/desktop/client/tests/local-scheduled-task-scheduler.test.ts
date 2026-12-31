@@ -48,7 +48,7 @@ test("定时脚本在真实 Writer 许可下认领和结算，运行等待不占
 
 /** 读取真实固定日志，缺少日志目录表示尚未写入。 */
 function workspaceLogs(root: string): string {
-  const directory = path.join(root, ".codeflowai");
+  const directory = path.join(root, ".codeflowai", "logs");
   return fs.existsSync(directory) ? fs.readdirSync(directory).filter(name => /^client-.*\.log$/.test(name))
     .map(name => fs.readFileSync(path.join(directory, name), "utf8")).join("") : "";
 }

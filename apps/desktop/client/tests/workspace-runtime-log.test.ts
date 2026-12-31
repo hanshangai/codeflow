@@ -131,7 +131,7 @@ test("真实Reader诊断callback固定租约W；拒写原值抛出且不向应�
   const diagnostic = { operation: "listIntakes", outcome: "failed", commandId: "command", requestId: "read-request",
     workspaceId: "a", errorCode: "CLIENT_DB_READER_QUERY_FAILED", queueMs: 1, dbMs: 2 };
   callback(diagnostic);
-  const directory = path.join(f.workspaces.get("a")!, ".codeflowai");
+  const directory = path.join(f.workspaces.get("a")!, ".codeflowai", "logs");
   const rows = fs.readdirSync(directory).filter(name => /^client-.*\.log$/.test(name))
     .flatMap(name => fs.readFileSync(path.join(directory, name), "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line)));
   assert.equal(rows.length, 1); assert.equal(rows[0].workspaceId, "a"); assert.equal(rows[0].requestId, "read-request");

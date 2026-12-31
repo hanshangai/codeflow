@@ -51,9 +51,9 @@ test("prefs failure consumer writes one closed workspace log and no application 
   const application = fs.readdirSync(applicationDir).filter(name => name.endsWith(".log"))
     .flatMap(name => fs.readFileSync(path.join(applicationDir, name), "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line)));
   assert.equal(application.filter(line => line.requestId === "prefs-workspace-consumer").length, 0, "business failure must leave the application destination");
-  const names = fs.readdirSync(path.join(f.a, ".codeflowai")).filter(name => /^client-\d{8}\.[1-9]\d*\.log$/.test(name));
+  const names = fs.readdirSync(path.join(f.a, ".codeflowai", "logs")).filter(name => /^client-\d{8}\.[1-9]\d*\.log$/.test(name));
   assert.equal(names.length, 1);
-  const bytes = fs.readFileSync(path.join(f.a, ".codeflowai", names[0]!));
+  const bytes = fs.readFileSync(path.join(f.a, ".codeflowai", "logs", names[0]!));
   const lines = bytes.toString("utf8").trim().split("\n");
   assert.equal(lines.length, 1);
   assert.deepEqual(Object.fromEntries(Object.entries(JSON.parse(lines[0]!)).filter(([key]) => ["errorCode", "requestId", "workspaceId", "module"].includes(key))), {
@@ -64,7 +64,7 @@ test("prefs failure consumer writes one closed workspace log and no application 
   assert.equal(responses.length, 1); assert.equal(responses[0].status, 500); assert.equal(marked, 1);
   assert.equal(f.gate.hasActiveWrites(), false);
   const release = await f.gate.acquireMigration(f.aId, "closed-log", { drainTimeoutMs: 100 }); release();
-  assert.deepEqual(fs.readFileSync(path.join(f.a, ".codeflowai", names[0]!)), bytes);
+  assert.deepEqual(fs.readFileSync(path.join(f.a, ".codeflowai", "logs", names[0]!)), bytes);
 });
 
 test("original prefs handler stores in physical workspace and leaves application rows untouched", t => {
@@ -79,7 +79,7 @@ test("original prefs handler stores in physical workspace and leaves application
   const second = openClientDb({ dbPath: f.dbPath });
   try { assert.deepEqual(request(second, f.aId).body.prefs, saved.body.prefs); }
   finally { second.close(); }
-  for (const root of [f.a, f.b]) assert.deepEqual(fs.readdirSync(path.join(root, ".codeflowai")).filter(name => name.endsWith(".log")), []);
+  for (const root of [f.a, f.b]) { const logs = path.join(root, ".codeflowai", "logs"); assert.deepEqual(fs.existsSync(logs) ? fs.readdirSync(logs).filter(name => name.endsWith(".log")) : [], []); }
 });
 
 test("original prefs handler does not read or migrate old application prefs with the same key", t => {
@@ -181,7 +181,8 @@ for (const unsafe of ["missing-root", "deleted", "main-hardlink", "directory-lin
       });
     }
     if (unsafe === "main-hardlink") {
-      const logs = fs.readdirSync(directory).filter(name => name.endsWith(".log")).flatMap(name => fs.readFileSync(path.join(directory, name), "utf8").trim().split("\n").map(line => JSON.parse(line)));
+      const logDirectory = path.join(directory, "logs");
+      const logs = fs.readdirSync(logDirectory).filter(name => name.endsWith(".log")).flatMap(name => fs.readFileSync(path.join(logDirectory, name), "utf8").trim().split("\n").map(line => JSON.parse(line)));
       assert.equal(logs.length, 2);
       for (const log of logs) assert.deepEqual({ errorCode: log.errorCode, requestId: log.requestId, workspaceId: log.workspaceId }, {
         errorCode: "WORKSPACE_PREFS_STORAGE_FAILED", requestId: "prefs-request", workspaceId: f.aId,
@@ -438,7 +439,7 @@ test("prefs legally filtered failure still marks and returns the original 500 wi
     { t: "api.req", id: "filtered-prefs", method: "workspacePrefs.get", body: { workspaceId: f.aId } } as ApiRequestMessage);
   } finally { if (previous === undefined) delete process.env.CODEFLOWAI_LOG_LEVEL; else process.env.CODEFLOWAI_LOG_LEVEL = previous; }
   assert.equal(marked, 1); assert.equal(responses.length, 1); assert.equal(responses[0].status, 500);
-  assert.deepEqual(fs.readdirSync(path.join(f.a, ".codeflowai")).filter(name => name.endsWith(".log")), []);
+  { const logs = path.join(f.a, ".codeflowai", "logs"); assert.deepEqual(fs.existsSync(logs) ? fs.readdirSync(logs).filter(name => name.endsWith(".log")) : [], []); }
 });
 
 test("nested same-workspace SQLite cleanup retains only the failed operation gate", t => {

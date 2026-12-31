@@ -322,7 +322,7 @@ async function verifyDesktopStartupRecovery(t: test.TestContext, damagedRa = fal
         assert.equal(failed?.failureCode, "ORCH_REQUIREMENT_ANALYSIS_DATA_INVALID");
         assert.equal(failed?.attemptCount, 0);
         assert.equal(reader.threadQueueStates.getState("damaged-ra" as any).paused, true);
-        const workspaceLogDir = path.join(project, ".codeflowai");
+        const workspaceLogDir = path.join(project, ".codeflowai", "logs");
         const lines = fs.readdirSync(workspaceLogDir).filter(name => name.endsWith(".log"))
           .flatMap(name => fs.readFileSync(path.join(workspaceLogDir, name), "utf8").split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line)));
         const failures = lines.filter(entry => entry.errorCode === "ORCH_REQUIREMENT_ANALYSIS_DATA_INVALID" && entry.threadId === "damaged-ra");

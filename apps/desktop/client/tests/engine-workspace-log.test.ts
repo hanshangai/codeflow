@@ -33,8 +33,8 @@ test("Codex图片准备与释放使用可信W固定日志，图片正文不进�
     writeWorkspaceLog: f.db.writeWorkspaceLog,
   });
   prepared.cleanup("test-complete");
-  const files = fs.readdirSync(path.join(directory, ".codeflowai"));
-  const logs = files.filter(name => name.endsWith(".log")).map(name => fs.readFileSync(path.join(directory, ".codeflowai", name), "utf8")).join("");
+  const files = fs.readdirSync(path.join(directory, ".codeflowai", "logs"));
+  const logs = files.filter(name => name.endsWith(".log")).map(name => fs.readFileSync(path.join(directory, ".codeflowai", "logs", name), "utf8")).join("");
   assert.match(logs, /codex_image_input_prepared/);
   assert.equal(logs.includes("cHJpdmF0ZS1pbWFnZS1ib2R5"), false);
   assert.equal(logs.includes("private-image-body"), false);
@@ -76,7 +76,7 @@ test("Codex独占进程诊断按构造W落盘，payload不能改写日志归属"
     processGeneration: 1, pendingMethods: [], workspaceId: "engine:a" });
   callbacks.onProcessFault({ code: "codex_app_server_process_error", message: "provider failed", requestId: "process:42" });
   await manager.killAllWorkspaces();
-  const directory = path.join(f.workspaces.get(workspaceId)!, ".codeflowai");
+  const directory = path.join(f.workspaces.get(workspaceId)!, ".codeflowai", "logs");
   const logs = fs.readdirSync(directory).filter(name => name.endsWith(".log")).map(name => fs.readFileSync(path.join(directory, name), "utf8")).join("");
   assert.match(logs, /process fault/);
   assert.match(logs, /request timeout/);

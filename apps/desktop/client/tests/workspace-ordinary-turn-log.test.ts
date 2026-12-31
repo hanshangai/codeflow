@@ -54,8 +54,8 @@ function fixture(t: test.TestContext) {
     request() { return handleApiRequest(ctx, { t: "api.req", id: "ordinary-log-request", method: "threads.sendMessage", path: "/send",
       body: { ...scope, text: "普通回合", model: "claude-sonnet-4-6", effort: "medium" } }); },
     wait() { return waitForOrdinaryTurnExecution(sessions, scope); },
-    logs() { return fs.readdirSync(path.join(directory, ".codeflowai")).filter(name => /^client-\d{8}\.[1-9]\d*\.log$/.test(name))
-      .flatMap(name => fs.readFileSync(path.join(directory, ".codeflowai", name), "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line))); },
+    logs() { return (fs.existsSync(path.join(directory, ".codeflowai", "logs")) ? fs.readdirSync(path.join(directory, ".codeflowai", "logs")) : []).filter(name => /^client-\d{8}\.[1-9]\d*\.log$/.test(name))
+      .flatMap(name => fs.readFileSync(path.join(directory, ".codeflowai", "logs", name), "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line))); },
   };
 }
 

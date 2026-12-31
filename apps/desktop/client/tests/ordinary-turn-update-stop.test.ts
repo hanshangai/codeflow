@@ -478,8 +478,8 @@ function apiFixture(t: TestContext) {
   return { scope, ctx, db, app, directory, threads, sessions, session, entered, sending, terminal, responses, request, errors,
     ownWriter(close: () => Promise<void>) { closeWriter = close; },
     /** 回归断言读取实际W日志，应用logger不再替代回合诊断。 */
-    logs() { return fs.readdirSync(path.join(directory, ".codeflowai")).filter(name => /^client-\d{8}\.[1-9]\d*\.log$/.test(name))
-      .flatMap(name => fs.readFileSync(path.join(directory, ".codeflowai", name), "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line))); },
+    logs() { return (fs.existsSync(path.join(directory, ".codeflowai", "logs")) ? fs.readdirSync(path.join(directory, ".codeflowai", "logs")) : []).filter(name => /^client-\d{8}\.[1-9]\d*\.log$/.test(name))
+      .flatMap(name => fs.readFileSync(path.join(directory, ".codeflowai", "logs", name), "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line))); },
     operations: () => operationCount, releases: () => releases, setPaused(value: boolean) { pause = value; }, waitTerminal(value: boolean) { awaitTerminal = value; },
     rejectRelease(error: unknown) { failRelease = true; releaseFailure = error; } };
 }
@@ -712,7 +712,8 @@ test("ordinary public API host callback preserves real tool-file preparation rej
       assert.equal(f.db.turns.get(turnId)?.status, "completed");
     }
     assert.equal(executions, 2); assert.equal(sends, 2); assert.equal(fs.existsSync(path.join(directory, "once.txt")), false);
-    const entries = fs.readdirSync(path.join(directory, ".codeflowai")).filter(name => name.endsWith(".log")).flatMap(name => fs.readFileSync(path.join(directory, ".codeflowai", name), "utf8").trim().split("\n").map(line => JSON.parse(line)));
+    const logDirectory = path.join(directory, ".codeflowai", "logs");
+    const entries = fs.existsSync(logDirectory) ? fs.readdirSync(logDirectory).filter(name => name.endsWith(".log")).flatMap(name => fs.readFileSync(path.join(logDirectory, name), "utf8").trim().split("\n").map(line => JSON.parse(line))) : [];
     assert.equal(entries.length, 1); assert.equal(entries[0].parentRequestId, "ordinary-execute-1"); assert.equal(entries[0].turnId, "execute-turn-1");
     assert.equal(f.operations(), 0); assert.equal(f.responses.filter(response => response.t === "api.res").length, 2);
   } finally { t.mock.restoreAll(); }

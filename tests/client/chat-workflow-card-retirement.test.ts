@@ -93,7 +93,7 @@ test("卡片回收成功诊断只写实际W，应用日志没有同条副本", t
   const application = t.mock.method(logger, "info", () => {});
   retireChatWorkflowCardsWithoutWorkflowAsset({ repo: new ChatWorkflowRepo(scoped.db),
     listVisibleWorkflowIds: () => new Set(), writeWorkspaceLog: db.writeWorkspaceLog });
-  const logDirectory = path.join(workspacePath, ".codeflowai");
+  const logDirectory = path.join(workspacePath, ".codeflowai", "logs");
   const logs = fs.readdirSync(logDirectory).filter(name => /^client-.*\.log$/.test(name))
     .flatMap(name => fs.readFileSync(path.join(logDirectory, name), "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line)));
   assert.equal(logs.length, 1); assert.equal(logs[0].workspaceId, workspaceId);

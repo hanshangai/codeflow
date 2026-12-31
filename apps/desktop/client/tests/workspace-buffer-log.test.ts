@@ -31,8 +31,8 @@ function fixture(t: test.TestContext, kind: "canonical" | "raw" | "touch", onErr
         engine: "codex", type: "turn.started", payload: { turnId: "turn" as TurnId } } as ConversationEventEnvelope & RawEngineEventEnvelope);
     },
     fail(cause: unknown) { return t.mock.method(original as any, method, () => { throw cause; }); },
-    logs() { return fs.readdirSync(path.join(directory, ".codeflowai")).filter(name => /^client-\d{8}\.[1-9]\d*\.log$/.test(name))
-      .flatMap(name => fs.readFileSync(path.join(directory, ".codeflowai", name), "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line))); },
+    logs() { return (fs.existsSync(path.join(directory, ".codeflowai", "logs")) ? fs.readdirSync(path.join(directory, ".codeflowai", "logs")) : []).filter(name => /^client-\d{8}\.[1-9]\d*\.log$/.test(name))
+      .flatMap(name => fs.readFileSync(path.join(directory, ".codeflowai", "logs", name), "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line))); },
   };
 }
 

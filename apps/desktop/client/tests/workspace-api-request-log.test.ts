@@ -34,8 +34,8 @@ function fixture(t: test.TestContext) {
       return handleApiRequest(ctx, { t: "api.req", id: "request-log", method, path: "/test", body } as ApiRequestMessage);
     },
     rows(id = workspaceId) {
-      const directory = path.join(workspaces.get(id)!, ".codeflowai");
-      return fs.readdirSync(directory).filter(name => /^client-\d{8}\.[1-9]\d*\.log$/.test(name))
+      const directory = path.join(workspaces.get(id)!, ".codeflowai", "logs");
+      return (fs.existsSync(directory) ? fs.readdirSync(directory) : []).filter(name => /^client-\d{8}\.[1-9]\d*\.log$/.test(name))
         .flatMap(name => fs.readFileSync(path.join(directory, name), "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line)));
     },
   };

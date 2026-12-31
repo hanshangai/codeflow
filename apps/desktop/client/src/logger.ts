@@ -5,8 +5,9 @@ import pino from "pino";
 
 import type { CodeFlowNodeLogger, CodeFlowNodeRotateFrequency } from "@codeflowai/shared/node-logger";
 import { createCodeFlowModuleLogger, createCodeFlowNodeLogger, resolveCodeFlowNodeLogPolicy } from "@codeflowai/shared/node-logger";
-import { ensureWorkspaceCodeflowaiDirectory, assertWorkspaceCodeflowaiDirectory, inspectWorkspaceCodeflowaiFile,
-  isWorkspaceCodeflowaiFileDeviceMatch, type WorkspaceCodeflowaiDirectoryIdentity } from "./codeflowai/workspaceCodeflowaiDirectory.js";
+import { ensureWorkspaceLogDirectory, assertWorkspaceLogDirectory, assertWorkspaceCodeflowaiDirectory,
+  inspectWorkspaceCodeflowaiFile, inspectWorkspaceLogFile, isWorkspaceCodeflowaiFileDeviceMatch,
+  type WorkspaceLogDirectoryIdentity } from "./codeflowai/workspaceCodeflowaiDirectory.js";
 import { ensureWorkspacePrivateRuntimeGitExclude } from "./git/workspacePrivateRuntimeGitExclude.js";
 
 type ClientLogLevel = "debug" | "info" | "warn" | "error";
@@ -107,7 +108,10 @@ export function formatWorkspaceLogEntry(entry: WorkspaceLogEntry): string | unde
 /** 同步追加整行并在写入、fsync 后复核身份；close 未确认交原 owner，不重试数字 fd。 */
 export function writeWorkspaceLogFile(workspacePath: string, line: string, onCloseUnconfirmed: (phase: string, error: unknown) => void): void {
   const policy = resolveCodeFlowNodeLogPolicy(clientLoggerOptions), now = new Date();
-  const directory = ensureWorkspaceCodeflowaiDirectory(workspacePath);
+  const directory = ensureWorkspaceLogDirectory(workspacePath);
+  // 规则覆盖整个 .codeflowai 目录；校验 logs 即可避免每次写入枚举历史日志。
+  ensureWorkspacePrivateRuntimeGitExclude(workspacePath, ["logs"], error => onCloseUnconfirmed("git-exclude-close", error));
+  migrateLegacyWorkspaceLogFiles(directory);
   const files = scanWorkspaceLogFiles(directory), suffix = formatDateSuffix(now), bytes = Buffer.from(line, "utf8");
   const today = files.filter(file => file.name.startsWith(`client-${suffix}.`)).sort((a, b) => b.segment - a.segment);
   const latest = today[0];
@@ -116,8 +120,7 @@ export function writeWorkspaceLogFile(workspacePath: string, line: string, onClo
   const segment = reuse ? latest.segment : (latest?.segment ?? 0) + 1;
   if (!Number.isSafeInteger(segment)) throw new Error("WORKSPACE_LOG_SEGMENT_EXHAUSTED");
   const name = `client-${suffix}.${segment}.log`;
-  ensureWorkspacePrivateRuntimeGitExclude(workspacePath, [...files.map(file => file.name), name], error => onCloseUnconfirmed("git-exclude-close", error));
-  const expected = inspectWorkspaceCodeflowaiFile(directory, name);
+  const expected = inspectWorkspaceLogFile(directory, name);
   if (reuse && (!expected || expected.ino !== latest.ino || !isWorkspaceCodeflowaiFileDeviceMatch(latest.dev, expected.dev))) {
     throw new Error("WORKSPACE_LOG_FILE_REPLACED");
   }
@@ -149,30 +152,53 @@ export function writeWorkspaceLogFile(workspacePath: string, line: string, onClo
       throw closeError;
     }
   }
-  const current = inspectWorkspaceCodeflowaiFile(directory, name);
+  const current = inspectWorkspaceLogFile(directory, name);
   if (!current || current.ino !== openedIdentity!.ino || !isWorkspaceCodeflowaiFileDeviceMatch(current.dev, openedIdentity!.dev)) throw new Error("WORKSPACE_LOG_FILE_REPLACED");
   const cutoff = policy.days == null ? -Infinity : resolveRetentionCutoffStartMs(policy.days, now);
   const ordered = files.filter(file => file.name !== name).sort((a, b) => b.date - a.date || b.segment - a.segment);
   const expired = ordered.filter(file => file.date < cutoff);
   const excess = ordered.filter(file => file.date >= cutoff).slice(policy.count);
   for (const file of [...expired, ...excess]) {
-    const identity = inspectWorkspaceCodeflowaiFile(directory, file.name);
+    const identity = inspectWorkspaceLogFile(directory, file.name);
     if (!identity || identity.ino !== file.ino || !isWorkspaceCodeflowaiFileDeviceMatch(file.dev, identity.dev)) throw new Error("WORKSPACE_LOG_FILE_REPLACED");
     fs.unlinkSync(identity.path);
-    assertWorkspaceCodeflowaiDirectory(directory);
+    assertWorkspaceLogDirectory(directory);
+  }
+}
+
+/** 将旧版平铺在 `.codeflowai` 根的历史日志原子移入 `logs/`，冲突文件不覆盖。 */
+function migrateLegacyWorkspaceLogFiles(directory: WorkspaceLogDirectoryIdentity): void {
+  const codeflowai = directory.codeflowaiDirectory;
+  assertWorkspaceCodeflowaiDirectory(codeflowai);
+  assertWorkspaceLogDirectory(directory);
+  const names = fs.readdirSync(codeflowai.directoryPath).filter(name => /^client-\d{8}\.[1-9]\d*\.log$/.test(name));
+  for (const name of names) {
+    assertWorkspaceCodeflowaiDirectory(codeflowai);
+    const legacy = inspectWorkspaceCodeflowaiFile(codeflowai, name);
+    if (!legacy) continue;
+    assertWorkspaceLogDirectory(directory);
+    if (inspectWorkspaceLogFile(directory, name)) continue;
+    fs.renameSync(legacy.path, path.join(directory.directoryPath, name));
+    assertWorkspaceLogDirectory(directory);
+    assertWorkspaceCodeflowaiDirectory(codeflowai);
+    const moved = inspectWorkspaceLogFile(directory, name);
+    if (!moved || moved.ino !== legacy.ino || !isWorkspaceCodeflowaiFileDeviceMatch(legacy.dev, moved.dev)
+      || inspectWorkspaceCodeflowaiFile(codeflowai, name)) {
+      throw new Error("WORKSPACE_LOG_MIGRATION_FAILED");
+    }
   }
 }
 
 /** 扫描固定命名空间并在轮转或删除前确认普通独占文件及有限元数据。 */
-function scanWorkspaceLogFiles(directory: WorkspaceCodeflowaiDirectoryIdentity): WorkspaceLogFile[] {
-  assertWorkspaceCodeflowaiDirectory(directory);
+function scanWorkspaceLogFiles(directory: WorkspaceLogDirectoryIdentity): WorkspaceLogFile[] {
+  assertWorkspaceLogDirectory(directory);
   const files: WorkspaceLogFile[] = [];
   for (const name of fs.readdirSync(directory.directoryPath)) {
     const match = /^client-(\d{8})\.([1-9]\d*)\.log$/.exec(name);
     if (!match) continue;
     const date = parseDateSuffixStartMs(match[1]!), segment = Number(match[2]);
     if (date == null || !Number.isSafeInteger(segment)) continue;
-    const identity = inspectWorkspaceCodeflowaiFile(directory, name);
+    const identity = inspectWorkspaceLogFile(directory, name);
     if (!identity) throw new Error("WORKSPACE_LOG_FILE_REPLACED");
     const stat = fs.lstatSync(identity.path);
     verifyWorkspaceLogFile(directory, name, stat, identity);
@@ -183,8 +209,8 @@ function scanWorkspaceLogFiles(directory: WorkspaceCodeflowaiDirectoryIdentity):
 }
 
 /** 同时复核根、目录、路径与已打开文件身份，沿用 Windows dev=0 规则。 */
-function verifyWorkspaceLogFile(directory: WorkspaceCodeflowaiDirectoryIdentity, name: string, opened: fs.Stats, expected: { dev: number; ino: number }): void {
-  const current = inspectWorkspaceCodeflowaiFile(directory, name);
+function verifyWorkspaceLogFile(directory: WorkspaceLogDirectoryIdentity, name: string, opened: fs.Stats, expected: { dev: number; ino: number }): void {
+  const current = inspectWorkspaceLogFile(directory, name);
   if (!opened.isFile() || opened.nlink !== 1 || !current || !isWorkspaceCodeflowaiFileDeviceMatch(opened.dev, expected.dev)
     || opened.ino !== expected.ino || !isWorkspaceCodeflowaiFileDeviceMatch(current.dev, opened.dev) || current.ino !== opened.ino) {
     throw new Error("WORKSPACE_LOG_FILE_REPLACED");

@@ -11643,7 +11643,7 @@ test("Codex public send reports real execute failure once after close and retain
     const retainedRuns = fs.readdirSync(runtimeRoot);
     assert.equal(retainedRuns.length, 1);
     assert.deepEqual(fs.readdirSync(path.join(runtimeRoot, retainedRuns[0]!)).sort(), ["input.json", "tool.mjs"]);
-    const entries = fs.readdirSync(path.join(root, ".codeflowai")).filter(name => name.endsWith(".log")).flatMap(name => fs.readFileSync(path.join(root, ".codeflowai", name), "utf8").trim().split("\n").map(line => JSON.parse(line)));
+    const entries = fs.readdirSync(path.join(root, ".codeflowai", "logs")).filter(name => name.endsWith(".log")).flatMap(name => fs.readFileSync(path.join(root, ".codeflowai", "logs", name), "utf8").trim().split("\n").map(line => JSON.parse(line)));
     assert.equal(entries.length, 1); assert.equal(entries[0].parentRequestId, "codex-parent");
     assert.equal(entries[0].errorCode, "TOOL_EXECUTION_FAILED");
   } finally {
