@@ -4,7 +4,7 @@ import { ArrowUpRight } from "lucide-vue-next";
 import { useRoute, useRouter } from "vue-router";
 import { useConfigStore } from "../../../store/config";
 import { useDesktopDownloadEntry } from "../../desktop/desktopDownloadEntry";
-import { SOURCE_REPOSITORY_URL } from "../landingLinks";
+import { SOURCE_REPOSITORY_URL, WIKI_URL } from "../landingLinks";
 
 defineOptions({ name: "LandingNav" });
 
@@ -42,6 +42,10 @@ const isDownload = computed(() => route.path === "/download");
         <RouterLink to="/best-practices" class="landing-nav__link" :class="{ 'landing-nav__link--active': isBestPractices }">最佳实践</RouterLink>
         <RouterLink to="/upgrade" class="landing-nav__link" :class="{ 'landing-nav__link--active': isUpgrade }">更新日志</RouterLink>
         <RouterLink to="/download" class="landing-nav__link" :class="{ 'landing-nav__link--active': isDownload }">软件下载</RouterLink>
+        <a :href="WIKI_URL" target="_blank" rel="noopener noreferrer" class="landing-nav__link" data-analytics-event="landing_nav_open_wiki">
+          使用文档
+          <ArrowUpRight :size="14" aria-hidden="true" />
+        </a>
         <a :href="SOURCE_REPOSITORY_URL" target="_blank" rel="noopener noreferrer" class="landing-nav__link">
           GitHub 开源
           <ArrowUpRight :size="14" aria-hidden="true" />

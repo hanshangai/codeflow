@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 电脑官网：研发效率展示与桌面下载；手机沿既有路由进入 H5。
 import { onMounted } from "vue";
-import { SOURCE_REPOSITORY_URL } from "../landingLinks";
+import { SOURCE_REPOSITORY_URL, WIKI_URL } from "../landingLinks";
 import LandingNav from "./LandingNav.vue";
 import LandingRecords from "./LandingRecords.vue";
 import LandingFloatingQr from "./LandingFloatingQr.vue";
@@ -49,7 +49,7 @@ onMounted(() => {
       <SecuritySection />
     </div>
 
-    <footer class="landing__footer"><strong>CodeFlow · 开源的 AI Native 开发工作台</strong><div><RouterLink to="/best-practices">最佳实践</RouterLink><RouterLink to="/upgrade">更新日志</RouterLink><RouterLink to="/data-security-commitment">数据安全</RouterLink><RouterLink to="/contact">联系我们</RouterLink><a :href="SOURCE_REPOSITORY_URL" target="_blank" rel="noopener noreferrer">查看源码</a><a :href="SOURCE_REPOSITORY_URL + '/stargazers'" target="_blank" rel="noopener noreferrer">在 GitHub 上 Star</a></div></footer>
+    <footer class="landing__footer"><strong>CodeFlow · 开源的 AI Native 开发工作台</strong><div><RouterLink to="/best-practices">最佳实践</RouterLink><RouterLink to="/upgrade">更新日志</RouterLink><a :href="WIKI_URL" target="_blank" rel="noopener noreferrer">使用文档</a><RouterLink to="/data-security-commitment">数据安全</RouterLink><RouterLink to="/contact">联系我们</RouterLink><a :href="SOURCE_REPOSITORY_URL" target="_blank" rel="noopener noreferrer">查看源码</a><a :href="SOURCE_REPOSITORY_URL + '/stargazers'" target="_blank" rel="noopener noreferrer">在 GitHub 上 Star</a></div></footer>
     <LandingRecords />
 
     <LandingFloatingQr />
