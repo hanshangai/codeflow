@@ -372,6 +372,29 @@ export type SendDefaultKeyResponseBody = {
   cooldownSec: number;
 };
 
+export type AccountRelayKeySummary = {
+  providerId: RelayProviderId;
+  providerLabel: string;
+  rawKey: string;
+  keyPrefix: string;
+  baseUrl: string;
+};
+
+export type GetMyRelayKeyDetailResponseBody = {
+  key: AccountRelayKeySummary | null;
+};
+
+export type SendRelayKeyRequestBody = {
+  providerId: RelayProviderId;
+};
+
+export type SendRelayKeyResponseBody = {
+  sentAt: number;
+  recipient: string;
+  cooldownSec: number;
+  providerId: RelayProviderId;
+};
+
 export type AccountWebSocketBridgeResponseBody = {
   bridgeToken: string;
   expiresAt: number;

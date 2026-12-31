@@ -10,8 +10,8 @@ test("新建会话说明每个引擎支持的模型服务", () => {
   assert.match(source, /支持模型：/);
   assert.match(source, /Anthropic Claude/);
   assert.doesNotMatch(source, /Kimi|Moonshot/);
-  assert.match(source, /GLM（智谱）/);
-  assert.match(source, /Qwen（阿里云）/);
+  assert.match(source, /zai: "GLM"/);
+  assert.match(source, /qwen: "Qwen"/);
   assert.match(source, /OpenAI GPT/);
   assert.match(source, /Google Gemini/);
   assert.match(source, /getActiveEngineModelProviders/);

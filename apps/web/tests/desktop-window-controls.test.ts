@@ -140,6 +140,23 @@ test("diagnostics omit arbitrary native error fields while the caller keeps the 
   assert.equal((f.logs[0]![1] as { rootCause: unknown }).rootCause, "native failure");
 });
 
+test("titlebar double click toggles maximize only on blank drag area", async t => {
+  const f = setup(t);
+  await nextTick();
+  const event = (overrides: { interactive?: boolean; y?: number } = {}) => ({
+    target: { closest: () => overrides.interactive ? {} : null },
+    currentTarget: { getBoundingClientRect: () => ({ top: 0, bottom: 44, left: 0, right: 1000 }) },
+    clientX: 500,
+    clientY: overrides.y ?? 22,
+  }) as unknown as MouseEvent;
+  f.api.handleTitlebarDoubleClick(event());
+  assert.deepEqual(f.calls, ["maximize"]);
+  f.calls.length = 0;
+  f.api.handleTitlebarDoubleClick(event({ interactive: true }));
+  f.api.handleTitlebarDoubleClick(event({ y: 60 }));
+  assert.deepEqual(f.calls, []);
+});
+
 test("subscription release failure is logged once and rethrown from its owning boundary", t => {
   const error = new Error("unsubscribe failed");
   const f = setup(t, { onStateChange: () => () => { throw error; } });

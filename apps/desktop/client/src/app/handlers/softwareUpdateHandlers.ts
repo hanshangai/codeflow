@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 
 import type {
+  CliInstallTrigger,
   EngineType,
   NpmInstallAttempt,
   NpmInstallNetworkOptions,
@@ -16,7 +17,7 @@ import type {
 } from "@codeflowai/shared";
 
 import { buildAntigravityStatus, buildClaudeStatus, buildCodexStatus, runCli } from "./engineHandlers.js";
-import { acquireGlobalNpmInstall } from "./globalNpmInstallLock.js";
+import { acquireGlobalNpmInstall, beginCliRequest, cliUpdateBusy, isCliActivationInProgress } from "./globalNpmInstallLock.js";
 import {
   assertPrivateInstallVersion,
   buildPrivateSoftwareUpdateItems,
@@ -35,6 +36,7 @@ import {
 import { resolveClaudeCli } from "../../engines/claude/claudeCli.js";
 import { resolveCliDisplayPath } from "../../engines/cliDisplayPath.js";
 import { resolveCodexCli } from "../../engines/codex-app-server/codexAppServerCli.js";
+import { resolveAntigravityCli } from "../../engines/antigravity/antigravityCli.js";
 import { buildClientChildProcessEnv } from "../../runtime/clientProcessEnv.js";
 import { readSelfVersion } from "../../version.js";
 import {
@@ -43,6 +45,7 @@ import {
 } from "../../update/windowsSelfUpgrade.js";
 import type { ApiHandlerContext, ApiRequestMessage } from "../handleApiRequest.js";
 import { logger } from "../../logger.js";
+import { redactClientStartupText } from "../../startup/clientStartupStatus.js";
 
 /** npm 包名映射；仅私有运行时打包的 Claude/Codex 走 npm 安装与升级。 */
 type NpmCliEngine = "claude" | "codex";
@@ -875,7 +878,34 @@ function readErrorCode(error: unknown, fallback: string): string {
 
 /** 从安装结果文本中提取首个 PRIVATE_CLI_* 错误码。 */
 function readPrivateCliErrorCode(error: string | null): string | null {
-  return /(PRIVATE_CLI_[A-Z0-9_]+)/u.exec(String(error ?? ""))?.[1] ?? null;
+  return /^(CLI_UPDATE_BUSY|PRIVATE_CLI_[A-Z0-9_]+)/u.exec(String(error ?? ""))?.[1] ?? null;
+}
+
+/** 安装来源只用于审计，不授予权限；兼容旧客户端。 */
+function cliInstallTrigger(req: ApiRequestMessage): CliInstallTrigger | "unknown" {
+  const trigger = (req.body as { trigger?: unknown } | null)?.trigger;
+  return trigger === "automatic" || trigger === "settings" || trigger === "conversation" ? trigger : "unknown";
+}
+
+/** 认领安装前检查空闲，繁忙明确返回给手动入口和自动重试。 */
+async function checkCliUpdateIdle(ctx: ApiHandlerContext, req: ApiRequestMessage, engine: EngineType): Promise<boolean> {
+  try {
+    await ctx.assertCliUpdateIdle?.(req.id);
+    return true;
+  } catch (error) {
+    if (readErrorCode(error, "") !== "CLI_UPDATE_BUSY") throw error;
+    return sendCliUpdateBusy(ctx, req, engine, error);
+  }
+}
+
+/** 记录本次延后原因及明确响应，后续不进入实际安装。 */
+function sendCliUpdateBusy(ctx: ApiHandlerContext, req: ApiRequestMessage, engine: EngineType | null, error: unknown): false {
+  const message = error instanceof Error ? error.message : String(error);
+  logger.info("software-update", "CLI 安装已延后", {
+    code: "CLI_UPDATE_BUSY", requestId: req.id, engine, trigger: cliInstallTrigger(req), rootCause: message,
+  });
+  ctx.send({ t: "api.res", id: req.id, status: 409, body: { ok: false, code: "CLI_UPDATE_BUSY", message } });
+  return false;
 }
 
 /** 私有运行时配置不可用时显式 503，禁止回退全局安装链路。 */
@@ -942,6 +972,7 @@ async function handlePrivateNpmInstall(
     return;
   }
 
+  if (!await checkCliUpdateIdle(ctx, req, engine)) return;
   const lock = acquireGlobalNpmInstall(`私有 CLI 安装：${engine}`);
   if (!lock.ok) {
     ctx.send({
@@ -954,6 +985,9 @@ async function handlePrivateNpmInstall(
   }
 
   try {
+    const audit = { requestId: req.id, engine, trigger: cliInstallTrigger(req), targetVersion: pinnedVersion };
+    const before = engine === "claude" ? await buildClaudeStatus([], undefined) : await buildCodexStatus([], undefined);
+    logger.info("software-update", "开始安装私有 CLI", { ...audit, previousVersion: extractCliVersion(before.version) });
     const attempts = buildNpmInstallAttemptPlan(input.network).map((source) => ({
       source,
       env: buildNpmInstallEnv(source, input.network.proxyUrl),
@@ -967,6 +1001,7 @@ async function handlePrivateNpmInstall(
         npmCliPath: input.config.npmCliPath,
         attempts,
         requestId: req.id,
+        acquireActivation: ctx.acquireCliActivation ? releaseIdle => ctx.acquireCliActivation!(req.id, releaseIdle ? engine : undefined) : undefined,
       });
     } catch (error) {
       const code = readErrorCode(error, "PRIVATE_CLI_INSTALL_FAILED");
@@ -987,17 +1022,22 @@ async function handlePrivateNpmInstall(
       return;
     }
 
+    if (!result.success && readPrivateCliErrorCode(result.error) === "CLI_UPDATE_BUSY") {
+      sendCliUpdateBusy(ctx, req, engine, result.error);
+      return;
+    }
     if (result.success) {
       // 安装完成后必须绕过 20 秒探测缓存，否则状态页仍会显示未安装。
       if (engine === "claude") await buildClaudeStatus([], undefined, { forceRefresh: true });
       else await buildCodexStatus([], undefined, { forceRefresh: true });
+      logger.info("software-update", "私有 CLI 切换验证完成", {
+        ...audit, previousVersion: extractCliVersion(before.version), installedVersion: result.installedVersion,
+      });
     } else {
       logger.error("private-cli", "私有 CLI 安装失败", {
-        requestId: req.id,
-        engine,
-        version: pinnedVersion,
+        ...audit, previousVersion: extractCliVersion(before.version),
         code: readPrivateCliErrorCode(result.error) ?? "PRIVATE_CLI_INSTALL_FAILED",
-        rootCause: result.error,
+        rootCause: redactClientStartupText(result.error ?? "").slice(0, 1000),
       });
     }
 
@@ -1035,16 +1075,31 @@ export async function handleSoftwareUpdateStatus(ctx: ApiHandlerContext, req: Ap
   }
   let privateConfig: PrivateCliRuntimeConfig | null;
   try {
-    privateConfig = await readPrivateCliRuntimeConfig(process.env, req.id);
+    privateConfig = await readPrivateCliRuntimeConfig(process.env, req.id, {
+      acquireRecovery: ctx.acquireCliActivation ? () => ctx.acquireCliActivation!(req.id) : undefined,
+    });
   } catch (error) {
+    if (readErrorCode(error, "") === "CLI_UPDATE_BUSY") {
+      sendCliUpdateBusy(ctx, req, null, error);
+      return;
+    }
     sendPrivateCliUnavailable(ctx, req, error, "读取状态");
     return;
   }
 
-  const [claude, codex] = await Promise.all([
+  if (isCliActivationInProgress()) {
+    sendCliUpdateBusy(ctx, req, null, cliUpdateBusy());
+    return;
+  }
+  const releaseProbe = beginCliRequest();
+  const [claudeProbe, codexProbe] = await Promise.allSettled([
     buildClaudeStatus([], undefined, { forceRefresh }),
     buildCodexStatus([], undefined, { forceRefresh }),
-  ]);
+  ]).finally(releaseProbe);
+  if (claudeProbe.status === "rejected") throw claudeProbe.reason;
+  if (codexProbe.status === "rejected") throw codexProbe.reason;
+  const claude = claudeProbe.value;
+  const codex = codexProbe.value;
 
   if (privateConfig) {
     // 私有模式不探测、不依赖 npm 全局目录，因此不执行 npm config get prefix。
@@ -1112,7 +1167,7 @@ export async function handleNpmInstall(ctx: ApiHandlerContext, req: ApiRequestMe
 
   let privateConfig: PrivateCliRuntimeConfig | null;
   try {
-    privateConfig = await readPrivateCliRuntimeConfig(process.env, req.id);
+    privateConfig = await readPrivateCliRuntimeConfig(process.env, req.id, { recover: false });
   } catch (error) {
     sendPrivateCliUnavailable(ctx, req, error, "安装");
     return;
@@ -1128,6 +1183,17 @@ export async function handleNpmInstall(ctx: ApiHandlerContext, req: ApiRequestMe
     return;
   }
 
+  if (ctx.isDesktopRuntime || ctx.localWorkspaceOnly || cliInstallTrigger(req) === "automatic") {
+    const code = "PRIVATE_CLI_RUNTIME_REQUIRED";
+    const message = "当前缺少应用私有 CLI 运行时配置，请更新桌面资源后再安装或修复。";
+    logger.warn("software-update", "拒绝桌面全局 CLI 覆盖", {
+      code, requestId: req.id, engine: PACKAGE_TO_ENGINE[npmPackage], trigger: cliInstallTrigger(req), rootCause: message,
+    });
+    ctx.send({ t: "api.res", id: req.id, status: 409, body: { ok: false, code, message } });
+    return;
+  }
+
+  if (!await checkCliUpdateIdle(ctx, req, PACKAGE_TO_ENGINE[npmPackage]!)) return;
   const environment = await resolveSoftwareInstallEnvironment();
   if (environment.requiresPrivilege) {
     ctx.send({
@@ -1168,7 +1234,9 @@ export async function handleNpmInstall(ctx: ApiHandlerContext, req: ApiRequestMe
   let error: string | null = null;
   let requiresPrivilege = false;
   let installVerificationFailed = false;
+  let releaseActivation: (() => Promise<void>) | undefined;
   try {
+    releaseActivation = await ctx.acquireCliActivation?.(req.id, PACKAGE_TO_ENGINE[npmPackage]);
     for (const source of installPlan) {
       const startedAt = Date.now();
       const env = buildNpmInstallEnv(source, network.proxyUrl);
@@ -1280,8 +1348,11 @@ export async function handleNpmInstall(ctx: ApiHandlerContext, req: ApiRequestMe
         }),
       },
     });
+  } catch (error) {
+    if (readErrorCode(error, "") !== "CLI_UPDATE_BUSY") throw error;
+    sendCliUpdateBusy(ctx, req, PACKAGE_TO_ENGINE[npmPackage]!, error);
   } finally {
-    lock.release();
+    try { await releaseActivation?.(); } finally { lock.release(); }
   }
 }
 
@@ -1326,6 +1397,7 @@ export async function handleAntigravityCliInstall(ctx: ApiHandlerContext, req: A
     ctx.send({ t: "api.res", id: req.id, status: 400, body: { ok: false, message: networkResult.message } });
     return;
   }
+  if (!await checkCliUpdateIdle(ctx, req, "antigravity")) return;
   const lock = acquireGlobalNpmInstall("Antigravity CLI 安装");
   if (!lock.ok) {
     ctx.send({
@@ -1337,6 +1409,8 @@ export async function handleAntigravityCliInstall(ctx: ApiHandlerContext, req: A
     return;
   }
   let directory: string | null = null;
+  let releaseActivation: (() => Promise<void>) | undefined;
+  const audit = { requestId: req.id, engine: "antigravity", trigger: cliInstallTrigger(req) };
   try {
     const before = await buildAntigravityStatus([], undefined, { forceRefresh: true });
     if (before.installed) {
@@ -1424,6 +1498,21 @@ export async function handleAntigravityCliInstall(ctx: ApiHandlerContext, req: A
         "utf8",
       );
     }
+    releaseActivation = await ctx.acquireCliActivation?.(req.id);
+    // 下载脚本不占会话准入；真正执行前再次探测，避免覆盖期间刚安装的版本。
+    const latest = await buildAntigravityStatus([], undefined, { forceRefresh: true });
+    if (latest.installed || latest.detectionStatus === "timeout") {
+      sendCliUpdateBusy(ctx, req, "antigravity", "Antigravity CLI 状态已变化，请刷新后重试。");
+      return;
+    }
+    if (path.isAbsolute(resolveAntigravityCli().command)) {
+      const code = "ANTIGRAVITY_EXISTING_CLI_UNAVAILABLE";
+      const message = "本机已有 Antigravity 程序但无法通过验证，已停止安装以保留原文件。";
+      logger.warn("software-update", "拒绝覆盖已有 Antigravity 程序", { ...audit, code, rootCause: message });
+      ctx.send({ t: "api.res", id: req.id, status: 409, body: { ok: false, code, message } });
+      return;
+    }
+    logger.info("software-update", "开始安装 Antigravity CLI", { ...audit, previousVersion: null, targetVersion: null });
     const install = await runCli({
       command: isWindows ? "powershell.exe" : "bash",
       args: isWindows
@@ -1466,6 +1555,9 @@ export async function handleAntigravityCliInstall(ctx: ApiHandlerContext, req: A
         rootCause: detectError ?? "安装后未检测到 Antigravity CLI",
       });
     }
+    if (after.installed) logger.info("software-update", "Antigravity CLI 安装验证完成", {
+      ...audit, installedVersion: extractCliVersion(after.version),
+    });
     ctx.send({
       t: "api.res",
       id: req.id,
@@ -1480,6 +1572,10 @@ export async function handleAntigravityCliInstall(ctx: ApiHandlerContext, req: A
       },
     });
   } catch (error) {
+    if (readErrorCode(error, "") === "CLI_UPDATE_BUSY") {
+      sendCliUpdateBusy(ctx, req, "antigravity", error);
+      return;
+    }
     const rootCause = boundAntigravityInstallOutput(error instanceof Error ? error.message : String(error));
     logger.error("software-update", "antigravity cli install failed", {
       code: "ANTIGRAVITY_CLI_INSTALL_FAILED",
@@ -1495,19 +1591,21 @@ export async function handleAntigravityCliInstall(ctx: ApiHandlerContext, req: A
       body: { ok: false, code: "INTERNAL_ERROR", message: rootCause },
     });
   } finally {
-    // 先释放安装互斥，避免响应已发出后清理临时目录期间的重试被误判为并发安装。
-    lock.release();
-    if (directory) {
-      try {
-        await fs.rm(directory, { recursive: true, force: true });
-      } catch (error) {
-        logger.warn("software-update", "antigravity install temp cleanup failed", {
-          code: "ANTIGRAVITY_INSTALL_TEMP_CLEANUP_FAILED",
-          requestId: req.id,
-          engine: "antigravity",
-          rootCause: boundAntigravityInstallOutput(error instanceof Error ? error.message : String(error)),
-        });
+    try {
+      if (directory) {
+        try {
+          await fs.rm(directory, { recursive: true, force: true });
+        } catch (error) {
+          logger.warn("software-update", "antigravity install temp cleanup failed", {
+            code: "ANTIGRAVITY_INSTALL_TEMP_CLEANUP_FAILED",
+            requestId: req.id,
+            engine: "antigravity",
+            rootCause: boundAntigravityInstallOutput(error instanceof Error ? error.message : String(error)),
+          });
+        }
       }
+    } finally {
+      try { await releaseActivation?.(); } finally { lock.release(); }
     }
   }
 }

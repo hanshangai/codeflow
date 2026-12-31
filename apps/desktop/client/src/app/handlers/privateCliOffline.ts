@@ -14,6 +14,7 @@ import {
 import {
   commitPrivateCliStaging,
   defaultPrivateCliProbe,
+  type PrivateCliInstallInput,
   type PrivateCliInstallResult,
   type PrivateCliProbe,
 } from "./privateCliRuntime.js";
@@ -143,7 +144,7 @@ export async function installPrivateCliFromOffline(
  * 离线导入的低层入口，允许内部调用方注入探测，保证与网络安装使用同一套收尾流程。
  */
 export async function installPrivateCliFromOfflineSource(
-  input: PrivateCliOfflineImportInput & { probe?: PrivateCliProbe },
+  input: PrivateCliOfflineImportInput & { probe?: PrivateCliProbe; acquireActivation?: PrivateCliInstallInput["acquireActivation"] },
 ): Promise<PrivateCliInstallResult> {
   const root = path.resolve(input.root);
   const probe = input.probe ?? defaultPrivateCliProbe;
@@ -185,6 +186,8 @@ export async function installPrivateCliFromOfflineSource(
       npmPackage: privateCliNpmPackage(input.engine),
       staging,
       probe,
+      acquireActivation: input.acquireActivation,
+      requestId: input.requestId,
     });
     staging = null;
 
@@ -205,6 +208,7 @@ export async function installPrivateCliFromOfflineSource(
       }
     }
     const message = error instanceof Error ? error.message : String(error);
+    if ((error as { code?: unknown } | null)?.code === "CLI_UPDATE_BUSY") return failure(`CLI_UPDATE_BUSY: ${message}`);
     return failure(isCodedCliError(error) ? message : `${PRIVATE_CLI_OFFLINE_INVALID}: ${message}`);
   }
 }

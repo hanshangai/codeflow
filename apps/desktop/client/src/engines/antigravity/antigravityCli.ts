@@ -2,11 +2,35 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import type { EngineCredentialConfig } from "../../enginesConfig.js";
+import { buildClientChildProcessEnv } from "../../runtime/clientProcessEnv.js";
+
+const MANAGED_AUTH_ENV_KEYS = new Set([
+  "GEMINI_API_KEY",
+  "GOOGLE_GEMINI_BASE_URL",
+  "GOOGLE_API_KEY",
+  "AGY_LLM_GATEWAY_URL",
+  "AGY_LLM_GATEWAY_API_KEY",
+]);
+
 export type ResolvedAntigravityCli = {
   command: string;
   argsPrefix: string[];
   label: string;
 };
+
+/** 隔离继承的 Gemini 密钥和中转配置，仅为明确选中的 API Key 注入对应配置。 */
+export function buildAntigravityEnv(cli: ResolvedAntigravityCli, credentialConfig: EngineCredentialConfig | null = null): NodeJS.ProcessEnv {
+  const env = buildClientChildProcessEnv(process.env, cli.command);
+  for (const key of Object.keys(env)) {
+    if (MANAGED_AUTH_ENV_KEYS.has(process.platform === "win32" ? key.toUpperCase() : key)) delete env[key];
+  }
+  if (credentialConfig?.apiKey) {
+    env.GEMINI_API_KEY = credentialConfig.apiKey;
+    if (credentialConfig.baseUrl) env.GOOGLE_GEMINI_BASE_URL = credentialConfig.baseUrl;
+  }
+  return env;
+}
 
 /**
  * 解析本机安装的 Antigravity CLI（agy）。

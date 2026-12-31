@@ -3,6 +3,12 @@ import { message } from "ant-design-vue";
 
 type WindowControlResult = { ok: true } | { ok: false; error: unknown };
 
+const TITLEBAR_INTERACTIVE_SELECTOR = [
+  "button", "a", "input", "textarea", "select", "[role='button']", "[contenteditable='true']",
+  ".ant-modal-wrap", ".ant-drawer", ".ant-popover", ".ant-dropdown", ".ant-select-dropdown", ".ant-picker-dropdown",
+  ".app-topbar__brand", ".app-titlebar__controls", ".user-menu-trigger",
+].join(",");
+
 /** 无边框桌面窗口控制；旧壳不提供时 controls 为 null，调用方不渲染按钮。 */
 export function useDesktopWindowControls() {
   const controls = typeof window !== "undefined" ? window.codeflowDesktop?.windowControls ?? null : null;
@@ -75,5 +81,17 @@ export function useDesktopWindowControls() {
     } catch (error) { return fail("CLOSE", "关闭窗口", error); }
   }
 
-  return { controls, maximized, minimize, toggleMaximize, close };
+  /** 双击标题栏空白拖拽区切换最大化；忽略交互控件和弹层，macOS 保留系统原生行为。 */
+  function handleTitlebarDoubleClick(event: MouseEvent): void {
+    if (!controls || disposed) return;
+    if (typeof window !== "undefined" && window.codeflowDesktop?.platform === "darwin") return;
+    const target = event.target as { closest?: (selector: string) => unknown } | null;
+    if (target?.closest?.(TITLEBAR_INTERACTIVE_SELECTOR)) return;
+    const bar = event.currentTarget as { getBoundingClientRect?: () => { top: number; bottom: number; left: number; right: number } } | null;
+    const rect = bar?.getBoundingClientRect?.();
+    if (!rect || event.clientY < rect.top || event.clientY > rect.bottom || event.clientX < rect.left || event.clientX > rect.right) return;
+    void toggleMaximize();
+  }
+
+  return { controls, maximized, minimize, toggleMaximize, close, handleTitlebarDoubleClick };
 }

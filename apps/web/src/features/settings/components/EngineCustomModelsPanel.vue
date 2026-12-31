@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowReactive, watch } from "vue";
 import { message } from "ant-design-vue";
 import { AppstoreOutlined, DeleteOutlined, EditOutlined, PlusOutlined } from "@ant-design/icons-vue";
+import { formatContextWindow } from "../../../utils/formatContextWindow";
 import {
   ENGINE_MODEL_PROVIDERS,
   getActiveEngineModelProviders,
@@ -183,12 +184,6 @@ async function runModelTest(row: ModelRow): Promise<void> {
     }
     modelTests.set(key, { status: "failed", text: `测试失败 · ${error instanceof Error ? error.message : String(error)}` });
   }
-}
-
-/** 紧凑展示窗口容量；精确 token 数通过 title 保留。 */
-function formatWindow(value: number): string {
-  return value >= 1_000_000 ? `${Number((value / 1_000_000).toFixed(2))}M`
-    : value >= 1000 ? `${Number((value / 1000).toFixed(2))}K` : String(value);
 }
 
 const engineOptions = computed(() =>
@@ -482,7 +477,7 @@ watch(() => form.supportedReasoningEfforts.slice(), (efforts) => {
               <span class="mono">{{ row.info.id }}</span>
             </div>
             <div class="custom-models__item-row custom-models__meta">
-              <span class="custom-models__window" :title="`${getModelContextWindowBounds(row.engine, row.info).maxContextWindow.toLocaleString()} tokens`">上下文 {{ formatWindow(getModelContextWindowBounds(row.engine, row.info).maxContextWindow) }}</span>
+              <span class="custom-models__window" :title="`${getModelContextWindowBounds(row.engine, row.info).maxContextWindow.toLocaleString()} tokens`">上下文 {{ formatContextWindow(getModelContextWindowBounds(row.engine, row.info).maxContextWindow) }}</span>
               <span v-if="row.info.defaultReasoningEffort">思考 {{ row.info.defaultReasoningEffort }}</span>
             </div>
             <div v-if="modelTests.get(rowKey(row))?.text" class="custom-models__meta" role="status">

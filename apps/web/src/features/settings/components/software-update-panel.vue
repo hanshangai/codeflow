@@ -475,7 +475,7 @@ async function doInstall(item: SoftwareUpdateStatus): Promise<void> {
     const autoRelayTarget = await resolveAutoRelayTargetBeforeInstall(item);
     if (!isCurrent()) return;
     installingPackage.value = item.npmPackage;
-    const res = await npmInstall(requestContext, { npmPackage: item.npmPackage, network }, workspaceId);
+    const res = await npmInstall(requestContext, { npmPackage: item.npmPackage, network, trigger: "settings" }, workspaceId);
     if (!isCurrent()) return;
     if (!res.ok) throw new Error(res.message);
     lastResult.value = {

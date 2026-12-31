@@ -105,6 +105,7 @@ import { handleEnginesStatus } from "./handlers/engineHandlers.js";
 import { handleCodeflowaiConfigGet, handleCodeflowaiConfigSet } from "./handlers/codeflowaiHandlers.js";
 import { handleEnginesConfigGet, handleEnginesConfigSet } from "./handlers/enginesConfigHandlers.js";
 import { handleEngineKeysList, handleEngineKeysUpsert, handleEngineKeysDelete, handleEngineKeysActivate, handleEngineKeysDeactivate, handleEngineKeysTest, handleEngineModelTest } from "./handlers/engineKeyHandlers.js";
+import { beginCliRequest, isCliActivationInProgress } from "./handlers/globalNpmInstallLock.js";
 import {
   handleCodexSubscriptionLoginCancel,
   handleCodexSubscriptionLoginStart,
@@ -434,6 +435,10 @@ export type ApiHandlerContext = {
   claudeAuth?: import("../engines/claude/claudeLogin.js").ClaudeLoginManager;
   /** 只读取桌面生命周期的单一暂停事实，不改变业务暂停原因。 */
   isTaskAdmissionPaused?: () => boolean;
+  assertCliUpdateIdle?: (requestId: string) => Promise<void>;
+  acquireCliActivation?: (requestId: string, engine?: EngineType) => Promise<() => Promise<void>>;
+  /** 由 Client 启动入口设置，所有传输共用桌面私有安装约束。 */
+  isDesktopRuntime?: boolean;
   /** 请求所属边界已记录失败；桌面适配器仅补记无 owner 的失败响应。 */
   onApiFailureLogged?: () => void;
   /** 仅可信入口装配，需求正文不能指定或变更持久归属。 */
@@ -679,15 +684,16 @@ export function rejectPausedTaskAdmission(ctx: ApiHandlerContext, req: ApiReques
   const startsTask = UPDATE_TASK_START_METHODS.has(req.method) || req.method === "orch.chat.action"
     && ["start", "resume", "feedback", "confirm_rework", "dismiss"].includes(String((req.body as any)?.action ?? ""));
   if (!startsTask || !ctx.isTaskAdmissionPaused?.()) return false;
-  const message = "桌面正在准备更新，暂时不能启动新任务";
+  const code = isCliActivationInProgress() ? "CLI_UPDATE_BUSY" : "DESKTOP_UPDATE_TASKS_PAUSED";
+  const message = code === "CLI_UPDATE_BUSY" ? "正在切换引擎 CLI，请稍后启动新任务" : "桌面正在准备更新，暂时不能启动新任务";
   logger.warn("desktop-update", "new task rejected while desktop update owns admission", {
-    code: "DESKTOP_UPDATE_TASKS_PAUSED", requestId: req.id, method: req.method,
+    code, requestId: req.id, method: req.method,
     workspaceId: String((req.body as any)?.workspaceId ?? "").trim() || null,
     threadId: String((req.body as any)?.threadId ?? "").trim() || null,
     instanceId: String((req.body as any)?.instanceId ?? "").trim() || null, rootCause: message,
   });
   ctx.onApiFailureLogged?.();
-  ctx.send({ t: "api.res", id: req.id, status: 409, body: { ok: false, code: "DESKTOP_UPDATE_TASKS_PAUSED", message } });
+  ctx.send({ t: "api.res", id: req.id, status: 409, body: { ok: false, code, message } });
   return true;
 }
 
@@ -833,6 +839,21 @@ type ApiRequestState = { failure: { error: unknown } | null };
 
 /** 统一记录每个客户端 API 请求的总耗时，覆盖提前返回和异常路径。 */
 export async function handleApiRequest(ctx: ApiHandlerContext, req: ApiRequestMessage): Promise<void> {
+  const usesCli = /^(?:engines\.status|engineKeys\.testModel|(?:claudeAuth|antigravityAuth|codexSubscription)\.(?:status|login\.start|logout))$/u.test(req.method);
+  if (usesCli && isCliActivationInProgress()) {
+    ctx.send({ t: "api.res", id: req.id, status: 409, body: { ok: false, code: "CLI_UPDATE_BUSY", message: "正在切换引擎 CLI，请稍后重试" } });
+    return;
+  }
+  const release = usesCli ? beginCliRequest() : undefined;
+  try {
+    await handleTrackedApiRequest(ctx, req);
+  } finally {
+    release?.();
+  }
+}
+
+/** 汇总请求响应与传递状态，供本机诊断关联。 */
+async function handleTrackedApiRequest(ctx: ApiHandlerContext, req: ApiRequestMessage): Promise<void> {
   if (!logger.isDebugEnabled()) return handleApiRequestInternal(ctx, req);
   const startedAt = performance.now();
   const requestState: ApiRequestState = { failure: null };

@@ -10,6 +10,7 @@ import {
 } from "@codeflowai/shared";
 
 import { writeEngineConfig } from "../../enginesConfig.js";
+import { AntigravityThreadSession } from "../../engines/antigravity/antigravityThreadSession.js";
 import {
   assertProviderModelReply,
   buildProviderKeyTestRequest,
@@ -22,6 +23,7 @@ import { assertEngineKeySourceVerified, type PersistedEngineKey } from "../../db
 import type { ThreadTurnRecord } from "../../db/repos/threadTurnRepo.js";
 import { logger } from "../../logger.js";
 import type { EngineCredentialLease } from "../../security/builtInRelayCredentialService.js";
+import { redactClientStartupText } from "../../startup/clientStartupStatus.js";
 import type { ApiHandlerContext, ApiRequestMessage } from "../handleApiRequest.js";
 import { interruptTurnBestEffort } from "../turnInterrupt.js";
 
@@ -121,6 +123,7 @@ export async function handleEngineModelTest(ctx: ApiHandlerContext, req: ApiRequ
   let providerId: EngineModelProviderId | undefined;
   let lease: EngineCredentialLease | undefined;
   let apiKey = "";
+  let accountTest = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const startedAt = Date.now();
   const controller = new AbortController();
@@ -146,30 +149,40 @@ export async function handleEngineModelTest(ctx: ApiHandlerContext, req: ApiRequ
     }, req.id);
     lease = target.lease;
     apiKey = target.config?.apiKey?.trim() ?? "";
-    if (!apiKey) {
-      throw Object.assign(new Error("请启用该供应商的自配 Key 或内置中转。当前本机账号凭据暂不支持模型测试。"), {
-        code: "MODEL_TEST_KEY_REQUIRED", status: 409,
+    if (!target.config && engine === "antigravity" && target.providerId === "gemini") {
+      accountTest = true;
+      timer = setTimeout(() => controller.abort(), PROVIDER_KEY_TEST_TIMEOUT_MS);
+      await AntigravityThreadSession.testAccountModel({ modelId, requestId: req.id, signal: controller.signal });
+      controller.signal.throwIfAborted();
+    } else {
+      if (!apiKey) {
+        throw Object.assign(new Error("请启用该供应商的自配 Key 或内置中转。"), {
+          code: "MODEL_TEST_KEY_REQUIRED", status: 409,
+        });
+      }
+      const request = buildProviderKeyTestRequest({ engine, providerId: target.providerId, apiKey, baseUrl: target.config?.baseUrl ?? null }, modelId);
+      await database(ctx, () => lease?.assertCurrent(), req.id);
+      timer = setTimeout(() => controller.abort(), PROVIDER_KEY_TEST_TIMEOUT_MS);
+      const response = await fetch(request.url, {
+        method: request.method, headers: request.headers, body: request.body, signal: controller.signal, redirect: "error",
       });
+      const responseText = await readProviderTestResponseText(response);
+      await database(ctx, () => lease?.assertCurrent(), req.id);
+      if (!response.ok) {
+        throw Object.assign(new Error(summarizeProviderTestFailure(response.status, responseText, apiKey)), { code: "MODEL_TEST_PROVIDER_ERROR" });
+      }
+      assertProviderModelReply(engine, responseText, apiKey);
     }
-    const request = buildProviderKeyTestRequest({ engine, providerId: target.providerId, apiKey, baseUrl: target.config?.baseUrl ?? null }, modelId);
-    await database(ctx, () => lease?.assertCurrent(), req.id);
-    timer = setTimeout(() => controller.abort(), PROVIDER_KEY_TEST_TIMEOUT_MS);
-    const response = await fetch(request.url, {
-      method: request.method, headers: request.headers, body: request.body, signal: controller.signal, redirect: "error",
-    });
-    const responseText = await readProviderTestResponseText(response);
-    await database(ctx, () => lease?.assertCurrent(), req.id);
-    if (!response.ok) {
-      throw Object.assign(new Error(summarizeProviderTestFailure(response.status, responseText, apiKey)), { code: "MODEL_TEST_PROVIDER_ERROR" });
-    }
-    assertProviderModelReply(engine, responseText, apiKey);
   } catch (error) {
     const failure = error as { code?: string; status?: number } | null;
     const timedOut = controller.signal.aborted;
     const code = timedOut ? "MODEL_TEST_TIMEOUT"
-      : readErrorCode(error) ?? (typeof failure?.code === "string" && failure.code.startsWith("MODEL_TEST_") ? failure.code : "MODEL_TEST_REQUEST_FAILED");
-    const detail = timedOut ? `模型测试超时（${PROVIDER_KEY_TEST_TIMEOUT_MS / 1000} 秒）` : describeProviderTestError(error);
-    const message = apiKey ? detail.replaceAll(apiKey, "***") : detail;
+      : readErrorCode(error) ?? (typeof failure?.code === "string"
+        && (failure.code.startsWith("MODEL_TEST_") || failure.code === "ANTIGRAVITY_LOGIN_REQUIRED") ? failure.code : "MODEL_TEST_REQUEST_FAILED");
+    const detail = timedOut ? `模型测试超时（${PROVIDER_KEY_TEST_TIMEOUT_MS / 1000} 秒）`
+      : accountTest ? (error instanceof Error ? error.message : "Antigravity 模型测试失败")
+      : describeProviderTestError(error);
+    const message = apiKey ? detail.replaceAll(apiKey, "***") : engine === "antigravity" ? redactClientStartupText(detail) : detail;
     logger.warn("[engine-model-test.failed]", "模型测试失败", {
       requestId: req.id, engine, providerId, modelId, code, rootCause: message,
     });

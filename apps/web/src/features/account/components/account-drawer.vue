@@ -15,6 +15,7 @@ import {
   DEFAULT_RELAY_USD_TO_CNY_RATE,
   type AccountCancellationReason,
   type AccountMeSummaryResponseBody,
+  type AccountRelayKeySummary,
   type CancelMyAccountRequestBody,
   type RelayUsageItem,
 } from "@codeflowai/shared";
@@ -24,8 +25,8 @@ import {
   formatTimestamp,
   maskEmail,
 } from "../accountDisplay";
-import { createMyEnterprise, getEnterpriseRelayBalancePool, getMyRelayBalances, getMyRelayUsage } from "../../../api/account";
-import { createCancelledRequestError, isCancelledRequestError } from "../../../api/request";
+import { createMyEnterprise, getEnterpriseRelayBalancePool, getMyRelayBalances, getMyRelayKeyDetail, getMyRelayUsage, sendMyRelayKeyToEmail } from "../../../api/account";
+import { createCancelledRequestError, isApiResultError, isCancelledRequestError } from "../../../api/request";
 import { useApiContext } from "../../../composables/useApiContext";
 import { APP_MODALS_KEY } from "../../../services/appModals";
 import { useConfigStore } from "../../../store/config";
@@ -290,35 +291,56 @@ const enterpriseProfileDirty = computed(() => {
     || enterpriseProfileForm.contactPhone !== (enterprise?.contactPhone ?? "");
 });
 
-const keyState = computed(() => {
-  const status = props.summary?.keySummary?.status;
-  if (!props.summary?.keySummary) {
-    return {
-      label: "未绑定 Key",
-      color: "default",
-      description: "当前账号还没有可发送的 Key",
-    };
+const relayKey = ref<AccountRelayKeySummary | null>(null);
+const relayKeyLoading = ref(false);
+const relayKeyError = ref<string | null>(null);
+const sendingRelayKey = ref(false);
+let relayKeyRequestSeq = 0;
+
+/** 读取当前账号的大模型中转 Key 与 URL，仅最新请求可更新面板。 */
+async function loadRelayKey(): Promise<void> {
+  if (config.isDesktop || !props.summary?.userId) return;
+  const requestSeq = ++relayKeyRequestSeq;
+  relayKeyLoading.value = true;
+  relayKeyError.value = null;
+  try {
+    const res = await getMyRelayKeyDetail(ctx.value);
+    if (requestSeq !== relayKeyRequestSeq) return;
+    if (!res.ok) throw new Error((res as { message?: string }).message ?? "读取大模型中转 Key 失败");
+    relayKey.value = res.key;
+  } catch (error) {
+    if (requestSeq !== relayKeyRequestSeq || isCancelledRequestError(error)) return;
+    relayKey.value = null;
+    relayKeyError.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    if (requestSeq === relayKeyRequestSeq) relayKeyLoading.value = false;
   }
-  if (status === "disabled") {
-    return {
-      label: "Key 已禁用",
-      color: "red",
-      description: "当前 Key 已被禁用，无法继续发送",
-    };
+}
+
+/** 将当前大模型中转 Key 和 URL 发送到账号注册邮箱。 */
+async function sendRelayKeyToEmail(): Promise<void> {
+  const key = relayKey.value;
+  if (!key || sendingRelayKey.value) return;
+  sendingRelayKey.value = true;
+  try {
+    const res = await sendMyRelayKeyToEmail(ctx.value, { providerId: key.providerId });
+    if (!res.ok) throw new Error((res as { message?: string }).message ?? "发送大模型中转 Key 失败");
+    message.success(`已发送至注册邮箱${res.recipient ? ` ${res.recipient}` : ""}`);
+  } catch (error) {
+    const text = error instanceof Error ? error.message : String(error);
+    console.error("[account-drawer.relay-key-send.failed]", {
+      code: "RELAY_KEY_SEND_FAILED",
+      requestId: isApiResultError(error) && typeof (error.details as { requestId?: unknown } | undefined)?.requestId === "string"
+        ? (error.details as { requestId: string }).requestId : null,
+      userId: props.summary?.userId ?? null,
+      providerId: key.providerId,
+      rootCause: text,
+    });
+    message.error(text);
+  } finally {
+    sendingRelayKey.value = false;
   }
-  if (status === "revoked") {
-    return {
-      label: "Key 已撤销",
-      color: "red",
-      description: "当前 Key 已撤销，需要重新分配",
-    };
-  }
-  return {
-    label: "Key 可用",
-    color: "green",
-    description: "可以直接将 Key 发送到注册邮箱",
-  };
-});
+}
 
 /** 个人信息页的身份标签颜色按套餐状态统一为绿/灰。 */
 function resolveAccountIdentityTone(role: AccountMeSummaryResponseBody["accountRole"] | null, accessCtx: typeof accessContext.value): "success" | "default" | "danger" {
@@ -344,7 +366,6 @@ function toneToTagColor(tone: "success" | "default" | "danger"): string {
   return "default";
 }
 
-const keyValueLabel = computed(() => props.summary?.keySummary?.rawKey || props.summary?.keySummary?.keyPrefix || "--");
 const invitationLink = computed(() => {
   const code = props.summary?.inviteCode?.trim();
   if (!code || typeof window === "undefined") return "";
@@ -553,7 +574,23 @@ watch(
   },
 );
 
+watch(
+  () => [props.open, props.summary?.userId ?? "", config.isDesktop, config.serverWsOrigin, config.sessionToken] as const,
+  ([open, userId, isDesktop]) => {
+    if (!open || isDesktop || !userId) {
+      relayKeyRequestSeq += 1;
+      relayKey.value = null;
+      relayKeyError.value = null;
+      relayKeyLoading.value = false;
+      return;
+    }
+    void loadRelayKey();
+  },
+  { immediate: true },
+);
+
 onBeforeUnmount(() => {
+  relayKeyRequestSeq += 1;
   cancelTokenBalanceRequest("component-unmount");
 });
 
@@ -916,50 +953,46 @@ function saveEnterpriseProfile(): void {
                 <section v-if="!config.isDesktop" class="account-drawer__panel account-drawer__key-panel">
                   <header class="account-drawer__panel-head">
                     <div>
-                      <strong>账号KEY</strong>
+                      <strong>大模型中转 KEY</strong>
                     </div>
-                    <a-tag :color="keyState.color" :bordered="false">{{ keyState.label }}</a-tag>
+                    <a-tag v-if="relayKey" color="green" :bordered="false">Key 可用</a-tag>
                   </header>
 
-                  <template v-if="summary.keySummary">
+                  <a-alert v-if="relayKeyError" type="error" show-icon :message="relayKeyError" />
+                  <a-skeleton v-else-if="relayKeyLoading && !relayKey" active :paragraph="{ rows: 3 }" />
+
+                  <template v-else-if="relayKey">
                     <div class="account-drawer__key-strip">
-                      <strong class="account-drawer__key-value">{{ keyValueLabel }}</strong>
+                      <span>{{ relayKey.providerLabel }} Key</span>
+                      <strong class="account-drawer__key-value">{{ relayKey.rawKey }}</strong>
+                    </div>
+
+                    <div class="account-drawer__key-strip">
+                      <span>中转 URL</span>
+                      <strong class="account-drawer__key-value">{{ relayKey.baseUrl }}</strong>
                     </div>
 
                     <div class="account-drawer__key-actions">
                       <div class="account-drawer__key-action-copy">
                         <strong>发送到邮箱</strong>
-                        <span>把当前 Key 投递到注册邮箱，不会生成新的 Key。</span>
+                        <span>把当前大模型中转 Key 和 URL 投递到注册邮箱，不会生成新的 Key。</span>
                       </div>
-                      <a-button type="primary" :loading="sendingKey" @click="emit('send-key')" data-analytics-event="account_drawer_send_key">
+                      <a-button type="primary" :loading="sendingRelayKey" @click="sendRelayKeyToEmail" data-analytics-event="account_drawer_send_relay_key">
                         发送 Key
                       </a-button>
-                      <div class="account-drawer__key-action-copy">
-                        <strong>更换 Key</strong>
-                        <span>旧 Key 会立即失效，Client需要使用新 Key 重新登录。</span>
-                      </div>
-                      <a-popconfirm
-                        title="确认更换 Key？"
-                        description="更换后旧 Key 将立即失效，当前在线 Client 会被断开。"
-                        ok-text="确认更换"
-                        cancel-text="取消"
-                        @confirm="emit('rotate-key')"
-                      >
-                        <a-button :loading="rotatingKey" data-analytics-event="account_drawer_rotate_key">更换 Key</a-button>
-                      </a-popconfirm>
                     </div>
 
                     <div class="account-drawer__notes account-drawer__notes--compact">
                       <div class="account-drawer__note-item">
                         <SafetyCertificateOutlined />
-                        <span>怀疑泄露时请立即更换！</span>
+                        <span>请妥善保管 Key，避免泄露。</span>
                       </div>
                     </div>
                   </template>
 
-                  <div v-else class="account-drawer__empty-panel">
-                    <strong>当前账号没有 Key</strong>
-                    <p>请先联系管理员为账号分配 Key。</p>
+                  <div v-else-if="!relayKeyLoading" class="account-drawer__empty-panel">
+                    <strong>当前账号未开通大模型中转 Key</strong>
+                    <p>请在“设置 → 模型配置”中启用内置中转后重试。</p>
                   </div>
                 </section>
               </div>

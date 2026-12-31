@@ -69,6 +69,7 @@ const {
   minimize: minimizeDesktopWindow,
   toggleMaximize: toggleDesktopWindowMaximize,
   close: closeDesktopWindow,
+  handleTitlebarDoubleClick: handleDesktopTitlebarDoubleClick,
 } = useDesktopWindowControls();
 /** macOS 使用原生红绿灯，不再渲染 Web 窗口按钮。 */
 const isMacDesktop = typeof window !== "undefined" && window.codeflowDesktop?.platform === "darwin";
@@ -1160,7 +1161,7 @@ function openInAppNotice(notice: ActiveInAppNoticeItem): void {
 </script>
 
 <template>
-  <div class="app-topbar" :class="{ 'app-topbar--desktop': !!desktopWindowControls, 'app-topbar--mac': isMacDesktop }">
+  <div class="app-topbar" :class="{ 'app-topbar--desktop': !!desktopWindowControls, 'app-topbar--mac': isMacDesktop }" @dblclick="handleDesktopTitlebarDoubleClick">
     <div class="app-topbar__row">
       <div class="app-topbar__brand app-topbar__brand--clickable" @click="shell.router.push('/')">
         <span class="app-topbar__brand-mark">

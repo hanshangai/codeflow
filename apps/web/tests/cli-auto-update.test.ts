@@ -89,6 +89,7 @@ test("CLI 自动更新支持启动、定时重试、开关立即触发与清理"
   const config = { isDesktop: true, localRuntimeReady: true, connected: false, workspaceId: "" };
   const statusCalls: Array<{ forceRefresh?: boolean; workspaceId: string }> = [];
   const installCalls: Array<{ npmPackage: string; workspaceId: string }> = [];
+  let installImpl = async () => ({ ok: true, success: true });
   const invalidated: string[] = [];
   let statusImpl = async () => ({
     ok: true as const,
@@ -109,7 +110,7 @@ test("CLI 自动更新支持启动、定时重试、开关立即触发与清理"
       },
       npmInstall: async (_ctx: unknown, input: { npmPackage: string }, workspaceId: string) => {
         installCalls.push({ npmPackage: input.npmPackage, workspaceId });
-        return { ok: true, success: true };
+        return installImpl();
       },
     };
     if (id === "../../../composables/useApiContext") return { useApiContext: () => ({ ctx: { value: {} } }) };
@@ -119,7 +120,7 @@ test("CLI 自动更新支持启动、定时重试、开关立即触发与清理"
       isCliAutoUpdateEnabled: () => enabled,
       subscribeCliAutoUpdate: (listener: (enabled: boolean) => void) => { toggleListener = listener; return () => { toggleListener = null; }; },
     };
-    if (id === "../softwareInstallPresentation") return { isPrivateInstallMode: () => false };
+    if (id === "../softwareInstallPresentation") return { isPrivateInstallMode: () => true };
     if (id === "../softwareUpdateScope") return { resolveSoftwareUpdateWorkspaceId: (scope: { workspaceId: string }) => scope.workspaceId };
     if (id === "../../../services/desktop") return { isDesktopWorkspace: () => false };
     if (id === "../components/softwareUpdateCache") return { invalidateSoftwareUpdateSnapshot: (workspaceId: string) => invalidated.push(workspaceId) };
@@ -150,6 +151,21 @@ test("CLI 自动更新支持启动、定时重试、开关立即触发与清理"
   await flush();
   assert.equal(statusCalls.length, 3, "重新开启自动更新后应立即触发一次");
   assert.equal(intervals.length, 2);
+
+  statusImpl = async () => ({
+    ok: true as const,
+    items: ["@anthropic-ai/claude-code", "@openai/codex"].map(npmPackage =>
+      ({ engineType: "", npmPackage, installed: true, updateAvailable: true })),
+    environment: { npmGlobalInstallWritable: true },
+  });
+  installImpl = async () => {
+    enabled = false;
+    toggleListener!(false);
+    return { ok: true, success: true };
+  };
+  intervals[1]!.fn();
+  await flush();
+  assert.deepEqual(installCalls.map(item => item.npmPackage), ["@anthropic-ai/claude-code", "@anthropic-ai/claude-code"]);
 
   disposeScope!();
   assert.equal(intervals[1]!.cleared, true);

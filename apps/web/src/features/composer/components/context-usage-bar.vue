@@ -4,6 +4,7 @@ import { Modal } from "ant-design-vue";
 import { BarChartOutlined, CompressOutlined, SyncOutlined } from "@ant-design/icons-vue";
 import type { EngineType, TokenUsageState } from "@codeflowai/shared";
 
+import { formatContextWindow } from "../../../utils/formatContextWindow";
 import { hasCurrentUsageData } from "../context-usage-snapshot";
 
 defineOptions({ name: "ContextUsageBar" });
@@ -152,14 +153,14 @@ const label = computed(() => {
   const cw = effectiveContextWindow.value;
   const rawTotal = cumulativeRawTotalTokens.value;
   if (total == null) {
-    if (cw && rawTotal != null) return `-- / ${formatTokens(cw)} / ${formatTokens(rawTotal)}`;
-    return cw ? `-- / ${formatTokens(cw)}` : "--";
+    if (cw && rawTotal != null) return `-- / ${formatContextWindow(cw)} / ${formatTokens(rawTotal)}`;
+    return cw ? `-- / ${formatContextWindow(cw)}` : "--";
   }
   if (cw) {
     const pct = contextPct.value != null ? `${Math.round(contextPct.value)}%` : "--";
     const usageText = rawTotal != null
-      ? `${formatTokens(total)} / ${formatTokens(cw)} / ${formatTokens(rawTotal)}`
-      : `${formatTokens(total)} / ${formatTokens(cw)}`;
+      ? `${formatTokens(total)} / ${formatContextWindow(cw)} / ${formatTokens(rawTotal)}`
+      : `${formatTokens(total)} / ${formatContextWindow(cw)}`;
     return `${pct} (${usageText})`;
   }
   if (rawTotal != null) return `${formatTokens(total)} / -- / ${formatTokens(rawTotal)}`;

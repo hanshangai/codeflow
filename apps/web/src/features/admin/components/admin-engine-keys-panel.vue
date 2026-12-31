@@ -60,13 +60,13 @@ function isTabActive(tab: EngineKeyTab): boolean {
     />
 
     <a-tabs v-model:activeKey="activeTab" class="admin-engine-keys-panel__tabs">
-      <a-tab-pane key="codex" tab="OpenAI" :disabled="!modelTabsAvailable">
+      <a-tab-pane key="codex" tab="OpenAI GPT" :disabled="!modelTabsAvailable">
         <div class="admin-engine-keys-panel__pane">
           <EngineKeysPanel fill-height engine-scope="codex" provider-scope="openai" :active="isTabActive('codex')" :hide-disabled-reason-alert="Boolean(statusMessage)" />
         </div>
       </a-tab-pane>
 
-      <a-tab-pane key="claude" tab="Anthropic" :disabled="!modelTabsAvailable">
+      <a-tab-pane key="claude" tab="Anthropic Claude" :disabled="!modelTabsAvailable">
         <div class="admin-engine-keys-panel__pane">
           <EngineKeysPanel fill-height engine-scope="claude" provider-scope="anthropic" :active="isTabActive('claude')" :hide-disabled-reason-alert="Boolean(statusMessage)" />
         </div>

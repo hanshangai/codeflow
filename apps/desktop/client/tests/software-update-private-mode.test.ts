@@ -12,9 +12,11 @@ import {
   readPrivateCliRuntimeConfig,
 } from "../src/app/handlers/privateCliRuntime.js";
 import {
+  handleAntigravityCliInstall,
   handleNpmInstall,
   handleSoftwareUpdateStatus,
 } from "../src/app/handlers/softwareUpdateHandlers.js";
+import { beginCliActivation, beginCliRequest, cliUpdateBusy, isCliActivationInProgress } from "../src/app/handlers/globalNpmInstallLock.js";
 
 const fixtureNpmCli = fileURLToPath(new URL("./fixtures/fake-npm-cli.cjs", import.meta.url));
 
@@ -55,13 +57,69 @@ async function installPrivateRuntimeEnv(tempRoot: string): Promise<() => void> {
 }
 
 /** 捕获 handler 发送的唯一响应，测试只关心状态码与响应体。 */
-function createCapturedContext(): { ctx: never; response: () => any } {
+function createCapturedContext(options: Record<string, unknown> = {}): { ctx: never; response: () => any } {
   let captured: any;
   return {
-    ctx: { send: (message: unknown) => { captured = message; } } as never,
+    ctx: { ...options, send: (message: unknown) => { captured = message; } } as never,
     response: () => captured,
   };
 }
+
+test("CLI activation and out-of-session CLI requests are mutually exclusive", () => {
+  const request = beginCliRequest();
+  try {
+    assert.throws(beginCliActivation, { code: "CLI_UPDATE_BUSY" });
+  } finally {
+    request();
+  }
+  const release = beginCliActivation();
+  try {
+    assert.equal(isCliActivationInProgress(), true);
+    assert.throws(beginCliRequest, { code: "CLI_UPDATE_BUSY" });
+  } finally {
+    release();
+  }
+  assert.equal(isCliActivationInProgress(), false);
+});
+
+test("all CLI installers defer when a local engine task is active", async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "cli-admission-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const restoreEnv = await installPrivateRuntimeEnv(root);
+  try {
+    const { ctx, response } = createCapturedContext({
+      async assertCliUpdateIdle() { throw cliUpdateBusy(); },
+    });
+    for (const npmPackage of ["@anthropic-ai/claude-code", "@openai/codex"]) {
+      await handleNpmInstall(ctx, { id: "req-cli-busy", body: { npmPackage, trigger: "automatic" } } as never);
+      assert.equal(response().status, 409);
+      assert.equal(response().body.code, "CLI_UPDATE_BUSY");
+    }
+    await handleAntigravityCliInstall(ctx, { id: "req-agy-busy", body: { trigger: "conversation" } } as never);
+    assert.equal(response().status, 409);
+    assert.equal(response().body.code, "CLI_UPDATE_BUSY");
+  } finally {
+    restoreEnv();
+  }
+});
+
+test("desktop declines global CLI install without a private runtime", async () => {
+  const previous = process.env.CODEFLOWAI_CLI_RUNTIME_ROOT;
+  delete process.env.CODEFLOWAI_CLI_RUNTIME_ROOT;
+  try {
+    for (const transport of [{ localWorkspaceOnly: true }, { isDesktopRuntime: true }]) {
+      const { ctx, response } = createCapturedContext({
+        ...transport,
+        async assertCliUpdateIdle() { throw new Error("全局安装链路不应执行"); },
+      });
+      await handleNpmInstall(ctx, { id: "req-global-denied", body: { npmPackage: "@anthropic-ai/claude-code", trigger: "settings" } } as never);
+      assert.equal(response().status, 409);
+      assert.equal(response().body.code, "PRIVATE_CLI_RUNTIME_REQUIRED");
+    }
+  } finally {
+    if (previous !== undefined) process.env.CODEFLOWAI_CLI_RUNTIME_ROOT = previous;
+  }
+});
 
 test("private update status pins versions, reports size and never requires sudo", () => {
   const items = buildPrivateSoftwareUpdateItems({
@@ -205,6 +263,30 @@ test("handleNpmInstall rejects a version different from the pinned manifest with
     assert.equal(sent.status, 400);
     assert.equal(sent.body.ok, false);
     assert.equal(sent.body.code, "PRIVATE_CLI_VERSION_MISMATCH");
+  } finally {
+    restoreEnv();
+  }
+});
+
+test("private staging cannot activate if a task arrived during preparation", async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "cli-switch-race-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const restoreEnv = await installPrivateRuntimeEnv(root);
+  try {
+    let activations = 0;
+    const { ctx, response } = createCapturedContext({
+      async acquireCliActivation() {
+        activations++;
+        throw cliUpdateBusy();
+      },
+    });
+    await handleNpmInstall(ctx, { id: "req-cli-switch-race", body: {
+      npmPackage: "@openai/codex", network: { mode: "official" },
+    } } as never);
+    assert.equal(response().status, 409);
+    assert.equal(response().body.code, "CLI_UPDATE_BUSY");
+    assert.equal(activations, 1);
+    assert.deepEqual(await fs.readdir(path.join(root, "cli-runtime")), []);
   } finally {
     restoreEnv();
   }

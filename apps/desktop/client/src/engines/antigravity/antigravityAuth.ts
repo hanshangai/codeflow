@@ -2,8 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
 import type { NativeEngineAuthState } from "../../enginesConfig.js";
-import { buildClientChildProcessEnv } from "../../runtime/clientProcessEnv.js";
-import { resolveAntigravityCli, type ResolvedAntigravityCli } from "./antigravityCli.js";
+import { buildAntigravityEnv, resolveAntigravityCli, type ResolvedAntigravityCli } from "./antigravityCli.js";
 
 const execFileAsync = promisify(execFile);
 const AUTH_STATUS_TIMEOUT_MS = 8_000;
@@ -20,7 +19,7 @@ export async function readAntigravityNativeAuthState(
       timeout: AUTH_STATUS_TIMEOUT_MS,
       windowsHide: true,
       maxBuffer: 64 * 1024,
-      env: buildClientChildProcessEnv(process.env, cli.command),
+      env: buildAntigravityEnv(cli),
     });
     return { available: true, source: "local_oauth", issue: null };
   } catch (error) {

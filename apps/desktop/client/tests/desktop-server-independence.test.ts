@@ -7,6 +7,7 @@ import { createDefaultRoleExecutionConfig, getEngineModels, type DesktopApiReque
 import { openClientDb } from "../src/db/clientDb.ts";
 import { ThreadStore } from "../src/threads/threadStore.ts";
 import { executeDesktopApiRequest } from "../src/app/executeDesktopApiRequest.ts";
+import { AntigravityThreadSession } from "../src/engines/antigravity/antigravityThreadSession.js";
 import type { ApiHandlerContext } from "../src/app/handleApiRequest.ts";
 import { getRuntimeEngineModels, resolveRuntimeThreadPrefsWithCatalogDefaults, initializeLocalEngineModelCatalog } from "../src/engines/engineModelCatalogRuntime.ts";
 import { buildLegacyBuiltinAssetId } from "../src/orchestration/assetBundleService.ts";
@@ -85,6 +86,30 @@ test("desktop model test sends hi to the selected built-in or custom model using
   assert.equal(requests[2]?.url, `https://gemini.example/v1beta/models/${gemini.id}:generateContent`);
   assert.equal(requests[2]?.headers.get("x-goog-api-key"), "test-gemini");
   assert.deepEqual(requests[2]?.body.contents, [{ role: "user", parts: [{ text: "hi" }] }]);
+});
+
+test("desktop model test uses Antigravity OAuth only when no Gemini key is selected", async t => {
+  const f = await fixture(t);
+  const modelId = getEngineModels("antigravity")[1]!.id;
+  const testAccount = t.mock.method(AntigravityThreadSession, "testAccountModel", async (input: { modelId: string; requestId: string; signal: AbortSignal }) => {
+    assert.equal(input.modelId, modelId);
+    assert.match(input.requestId, /^audit-/u);
+    assert.equal(input.signal.aborted, false);
+  });
+  const fetchMock = t.mock.method(globalThis, "fetch", async () => { throw new Error("unexpected HTTP test"); });
+  f.ctx.builtInRelayCredentials = {
+    acquire() { return { config: null, owner: null, assertCurrent() {}, release() {} }; },
+  } as never;
+  const call = () => f.call({ method: "engineKeys.testModel", body: { workspaceId: f.workspaceId, engine: "antigravity", modelId } });
+  const result = await call();
+  assert.equal(result.status, 200, JSON.stringify(result));
+  assert.equal((result.body as any).model, modelId);
+  f.ctx.builtInRelayCredentials = {
+    acquire() { throw Object.assign(new Error("中转凭据待验证"), { code: "BUILT_IN_RELAY_REVALIDATION_REQUIRED" }); },
+  } as never;
+  assert.equal(((await call()).body as any).code, "BUILT_IN_RELAY_REVALIDATION_REQUIRED");
+  assert.equal(testAccount.mock.callCount(), 1);
+  assert.equal(fetchMock.mock.callCount(), 0);
 });
 
 test("desktop model test rejects missing credentials and blank, reasoning-only or failed replies", async t => {

@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { readPrivateCliRuntimeEntry } from "../src/cli-runtime/privateCliPaths.js";
-import { commitPrivateCliStaging, installPrivateCli, readPrivateCliRuntimeConfig } from "../src/app/handlers/privateCliRuntime.js";
+import { commitPrivateCliStaging, installPrivateCli, readPrivateCliRuntimeConfig, recoverPrivateCliRuntime } from "../src/app/handlers/privateCliRuntime.js";
 import { acquireGlobalNpmInstall } from "../src/app/handlers/globalNpmInstallLock.js";
 
 const fixtureNpmCli = fileURLToPath(new URL("./fixtures/fake-npm-cli.cjs", import.meta.url));
@@ -359,6 +359,31 @@ test("status config read skips crash recovery while an install lock is held", as
   assert.equal((await fs.readdir(runtimeRoot)).some(name => name.startsWith(".previous-codex-")), true);
 });
 
+test("private CLI recovery waits for activation admission before touching the live directory", async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "private-cli-config-admission-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const manifestPath = path.join(root, "cli-runtime.json");
+  await fs.writeFile(manifestPath, JSON.stringify(manifest), "utf8");
+  const runtimeRoot = path.join(root, "cli-runtime");
+  const previous = await writePreviousRuntime(runtimeRoot);
+  const env = {
+    CODEFLOWAI_CLI_RUNTIME_ROOT: runtimeRoot,
+    CODEFLOWAI_CLI_NPM_CLI: path.join(root, "npm", "npm-cli.js"),
+    CODEFLOWAI_CLI_RUNTIME_MANIFEST: manifestPath,
+  } as NodeJS.ProcessEnv;
+  await assert.rejects(readPrivateCliRuntimeConfig(env, "recover-busy", {
+    async acquireRecovery() { throw Object.assign(new Error("busy"), { code: "CLI_UPDATE_BUSY" }); },
+  }), { code: "CLI_UPDATE_BUSY" });
+  assert.equal(readPrivateCliRuntimeEntry(runtimeRoot, "codex"), null);
+  assert.equal((await fs.stat(previous)).isDirectory(), true);
+  let released = false;
+  await readPrivateCliRuntimeConfig(env, "recover-idle", {
+    async acquireRecovery() { return async () => { released = true; }; },
+  });
+  assert.equal(readPrivateCliRuntimeEntry(runtimeRoot, "codex")?.version, "0.166.0");
+  assert.equal(released, true);
+});
+
 test("stale previous directories are removed only when the live runtime is valid", async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "private-cli-install-cleanup-"));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
@@ -370,6 +395,31 @@ test("stale previous directories are removed only when the live runtime is valid
     attempts: officialAttempt() });
   assert.equal(second.success, true, second.error ?? "");
   await assert.rejects(fs.access(stale), { code: "ENOENT" });
+});
+
+test("private CLI recovery reports both promotion and restoration failures", async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "private-cli-recovery-failure-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const previous = await writePreviousRuntime(root);
+  const live = path.join(root, "codex");
+  await fs.mkdir(live);
+  await fs.writeFile(path.join(live, "sentinel"), "original");
+  const rename = fs.rename.bind(fs);
+  t.mock.method(fs, "rename", async (source, target) => {
+    if (source === previous) throw new Error("promotion failed");
+    if (target === live) throw new Error("restoration failed");
+    await rename(source, target);
+  });
+  let released = false;
+  await assert.rejects(recoverPrivateCliRuntime(root, "codex", "recovery-failure", async () => async () => { released = true; }), {
+    code: "PRIVATE_CLI_RUNTIME_RECOVERY_FAILED",
+    message: /promotion failed.*restoration failed/u,
+  });
+  assert.equal(released, true);
+  assert.equal((await fs.stat(previous)).isDirectory(), true);
+  const displaced = (await fs.readdir(root)).find(entry => entry.startsWith(".staging-codex-recover-"));
+  assert.ok(displaced);
+  assert.equal(await fs.readFile(path.join(root, displaced, "sentinel"), "utf8"), "original");
 });
 
 test("previous directory cleanup failure is logged but does not fail the install", async t => {

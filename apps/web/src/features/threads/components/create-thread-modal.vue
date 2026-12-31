@@ -116,8 +116,8 @@ const engineCliInstallUnavailableText = computed(() =>
 const PROVIDER_DISPLAY_NAMES: Record<string, string> = {
   anthropic: "Anthropic Claude",
   deepseek: "DeepSeek",
-  qwen: "Qwen（阿里云）",
-  zai: "GLM（智谱）",
+  qwen: "Qwen",
+  zai: "GLM",
   openai: "OpenAI GPT",
   gemini: "Google Gemini",
 };
@@ -257,7 +257,7 @@ async function installSelectedEngineCli(): Promise<void> {
   try {
     let installMessage: string;
     if (engineId === "antigravity") {
-      const result = await installAntigravityCli(requestCtx, { network }, targetWorkspaceId);
+      const result = await installAntigravityCli(requestCtx, { network, trigger: "conversation" }, targetWorkspaceId);
       if (!result.ok) throw new Error(result.message || "Antigravity CLI 安装失败");
       if (!result.success) throw new Error(result.error || "Antigravity CLI 安装失败");
       invalidateSoftwareUpdateSnapshot(targetWorkspaceId);
@@ -269,7 +269,7 @@ async function installSelectedEngineCli(): Promise<void> {
       if (!status.ok) throw new Error(status.message || `无法读取 ${label} CLI 状态`);
       const item = status.items.find(entry => entry.engineType === engineId);
       if (!item) throw new Error(`未找到 ${label} CLI 安装信息`);
-      const result = await npmInstall(requestCtx, { npmPackage: item.npmPackage, network }, targetWorkspaceId);
+      const result = await npmInstall(requestCtx, { npmPackage: item.npmPackage, network, trigger: "conversation" }, targetWorkspaceId);
       if (!result.ok) throw new Error(result.message || `${label} CLI 安装失败`);
       if (!result.success) {
         if (result.requiresPrivilege) {

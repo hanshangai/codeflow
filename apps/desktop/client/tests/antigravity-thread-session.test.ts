@@ -6,7 +6,8 @@ import path from "node:path";
 
 import type { ConversationEventInput, ItemId, RawEngineEventInput, ThreadId, TurnId, WorkspaceId } from "@codeflowai/shared";
 
-import { AntigravityThreadSession, buildAntigravityEnv } from "../src/engines/antigravity/antigravityThreadSession.js";
+import { buildAntigravityEnv } from "../src/engines/antigravity/antigravityCli.js";
+import { AntigravityThreadSession, type AntigravityThreadSessionOptions } from "../src/engines/antigravity/antigravityThreadSession.js";
 import { EngineTimeoutError } from "../src/engines/turnTimeoutController.js";
 import type { SendMessageInput, ThreadEventEmitters } from "../src/engines/threadSession.js";
 import { logger } from "../src/logger.js";
@@ -21,6 +22,7 @@ const send = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
 let sessionId = "session-antigravity";
 let pendingPrompt = null;
 let nextAgentId = 500;
+let authenticated = false;
 const configOptions = [
   { id: "model", name: "Model", category: "model", type: "select", currentValue: "gemini-4-neon",
     options: [{ value: "gemini-4-neon", name: "Gemini 4 Neon" }, { value: "gemini-4-carbon", name: "Gemini 4 Carbon" }] },
@@ -50,8 +52,19 @@ rl.on("line", (line) => {
     if (process.env.CODEFLOW_TEST_ACP_SLOW_START === "1") return void setTimeout(() => send(result), 400);
     return send(result);
   }
-  if (msg.method === "authenticate") return send({ jsonrpc: "2.0", id: msg.id, result: {} });
+  if (msg.method === "authenticate") {
+    const failure = process.env.CODEFLOW_TEST_ACP_AUTH_FAILURE;
+    if (failure) return send({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: failure } });
+    authenticated = true;
+    return send({ jsonrpc: "2.0", id: msg.id, result: {} });
+  }
+  if ((msg.method === "session/new" || msg.method === "session/load") && !authenticated) {
+    return send({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "Authentication required" } });
+  }
   if (msg.method === "session/load") {
+    if (process.env.CODEFLOW_TEST_ACP_LOAD_FAILURE === "1") {
+      return send({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "session load timed out" } });
+    }
     if (msg.params.sessionId !== sessionId) {
       send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "agent_message_chunk", messageId: "replay-1", content: { type: "text", text: "replayed-history" } } } });
     }
@@ -64,7 +77,14 @@ rl.on("line", (line) => {
     if (option) option.currentValue = msg.params.value;
     return send({ jsonrpc: "2.0", id: msg.id, result: { configOptions } });
   }
-  if (msg.method === "session/close") return send({ jsonrpc: "2.0", id: msg.id, result: {} });
+  if (msg.method === "session/close") {
+    if (process.env.CODEFLOW_TEST_MODEL_TEST_SCENARIO === "close-timeout") {
+      process.on("SIGTERM", () => {});
+      setInterval(() => {}, 1000);
+      return;
+    }
+    return send({ jsonrpc: "2.0", id: msg.id, result: {} });
+  }
   if (msg.method === "session/cancel") {
     if (pendingPrompt) {
       send({ jsonrpc: "2.0", id: pendingPrompt, result: { stopReason: "cancelled" } });
@@ -74,6 +94,15 @@ rl.on("line", (line) => {
   }
   if (msg.method === "session/prompt") {
     const text = (msg.params.prompt || []).filter((block) => block.type === "text").map((block) => block.text).join("\\n");
+    if (text === "Reply with OK only. Do not use tools.") {
+      const scenario = process.env.CODEFLOW_TEST_MODEL_TEST_SCENARIO;
+      if (scenario === "tool-request") {
+        send({ jsonrpc: "2.0", id: nextAgentId++, method: "session/request_permission", params: { sessionId } });
+      }
+      const update = scenario === "blank" ? "agent_thought_chunk" : "agent_message_chunk";
+      send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: update, content: { type: "text", text: "OK" } } } });
+      return send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: scenario === "incomplete" ? "max_tokens" : "end_turn" } });
+    }
     if (text.startsWith("acp-executor-")) {
       const detail = text.endsWith("keepalive")
         ? "iterateResponseStream: invalid stream chunk: : keepalive"
@@ -217,10 +246,13 @@ function setup(t: { after: (fn: () => Promise<void> | void) => void }) {
   const readLog = () => fs.existsSync(logPath)
     ? fs.readFileSync(logPath, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line))
     : [];
+  const resolveCli = () => ({ command: process.execPath, argsPrefix: [script], label: "fake" });
   return {
     workspace,
     readLog,
-    createSession(initialSessionId: string | null = null) {
+    resolveCli,
+    /** 可注入凭据租约，以同一个 ACP 测试进程覆盖账号和 API Key。 */
+    createSession(initialSessionId: string | null = null, acquireCredential?: AntigravityThreadSessionOptions["acquireCredential"]) {
       const savedSessions: string[] = [];
       const session = new AntigravityThreadSession({
         workspacePath: workspace,
@@ -228,7 +260,8 @@ function setup(t: { after: (fn: () => Promise<void> | void) => void }) {
         threadId: "thread-test" as ThreadId,
         initialSessionId: initialSessionId as any,
         onSessionId: (id) => savedSessions.push(id),
-        resolveCli: () => ({ command: process.execPath, argsPrefix: [script], label: "fake" }),
+        resolveCli,
+        acquireCredential,
       });
       return { session, savedSessions };
     },
@@ -256,6 +289,69 @@ function collectors() {
   };
   return { events, rawEvents, emitters };
 }
+
+test("Antigravity OAuth model test uses the requested model in a temporary workspace", async t => {
+  const f = setup(t);
+  await AntigravityThreadSession.testAccountModel({
+    modelId: "gemini-4-carbon", requestId: "oauth-model-test", signal: new AbortController().signal, resolveCli: f.resolveCli,
+  });
+  const log = f.readLog();
+  assert.deepEqual(log.map(item => item.method), ["initialize", "authenticate", "session/new", "session/set_config_option", "session/prompt", "session/close"]);
+  assert.deepEqual(log[1].params, { methodId: "oauth-personal" });
+  assert.equal(log[3].params.value, "gemini-4-carbon");
+  assert.deepEqual(log[2].params.mcpServers, []);
+  assert.notEqual(log[2].params.cwd, f.workspace);
+  assert.equal(fs.existsSync(log[2].params.cwd), false);
+});
+
+test("Antigravity OAuth model test rejects incomplete replies, tools and missing login", async t => {
+  const f = setup(t);
+  const run = () => AntigravityThreadSession.testAccountModel({
+    modelId: "gemini-4-carbon", requestId: "oauth-model-test", signal: new AbortController().signal, resolveCli: f.resolveCli,
+  });
+  const previousScenario = process.env.CODEFLOW_TEST_MODEL_TEST_SCENARIO;
+  const previousAuthFailure = process.env.CODEFLOW_TEST_ACP_AUTH_FAILURE;
+  try {
+    for (const [scenario, code] of [["blank", "MODEL_TEST_NO_REPLY"], ["incomplete", "MODEL_TEST_INCOMPLETE_REPLY"], ["tool-request", "MODEL_TEST_TOOL_REQUEST"]]) {
+      process.env.CODEFLOW_TEST_MODEL_TEST_SCENARIO = scenario;
+      await assert.rejects(run(), { code });
+    }
+    process.env.CODEFLOW_TEST_ACP_AUTH_FAILURE = "Authentication required";
+    await assert.rejects(run(), { code: "ANTIGRAVITY_LOGIN_REQUIRED" });
+    process.env.CODEFLOW_TEST_ACP_AUTH_FAILURE = "upstream rejected 1//fake-private-oauth-value";
+    await assert.rejects(run(), {
+      code: "MODEL_TEST_ACP_ERROR",
+      message: "Antigravity 模型测试失败（authenticate，错误码 -32000）",
+    });
+  } finally {
+    if (previousScenario === undefined) delete process.env.CODEFLOW_TEST_MODEL_TEST_SCENARIO;
+    else process.env.CODEFLOW_TEST_MODEL_TEST_SCENARIO = previousScenario;
+    if (previousAuthFailure === undefined) delete process.env.CODEFLOW_TEST_ACP_AUTH_FAILURE;
+    else process.env.CODEFLOW_TEST_ACP_AUTH_FAILURE = previousAuthFailure;
+  }
+});
+
+test("Antigravity OAuth model test aborts and cleans up an unresponsive ACP close", { timeout: 5_000 }, async t => {
+  const f = setup(t);
+  process.env.CODEFLOW_TEST_MODEL_TEST_SCENARIO = "close-timeout";
+  t.after(() => { delete process.env.CODEFLOW_TEST_MODEL_TEST_SCENARIO; });
+  const controller = new AbortController();
+  const exit = AntigravityThreadSession.testAccountModel({
+    modelId: "gemini-4-carbon", requestId: "oauth-model-test", signal: controller.signal, resolveCli: f.resolveCli,
+  });
+  const poll = setInterval(() => {
+    if (f.readLog().some(item => item.method === "session/close")) controller.abort();
+  }, 25);
+  t.after(() => { clearInterval(poll); controller.abort(); });
+  try {
+    await assert.rejects(exit);
+  } finally {
+    clearInterval(poll);
+  }
+  const log = f.readLog();
+  assert.equal(log.at(-1)?.method, "session/close");
+  assert.equal(fs.existsSync(log.find(item => item.method === "session/new").params.cwd), false);
+});
 
 test("Antigravity session maps ACP updates, context and tools into canonical events", async (t) => {
   const f = setup(t);
@@ -296,6 +392,10 @@ test("Antigravity session maps ACP updates, context and tools into canonical eve
   const finalCumulativeUsage = events.find((event: any) => event.type === "tokenUsage.updated" && event.payload?.source === "cumulative") as any;
   assert.equal(finalCumulativeUsage?.payload?.tokenUsage?.totalTokens, 940);
   const log = f.readLog();
+  assert.equal(log[0]?.method, "initialize");
+  assert.equal(log[1]?.method, "authenticate");
+  assert.equal(log[1]?.params.methodId, "oauth-personal");
+  assert.equal(log[2]?.method, "session/new");
   const newSession = log.find((entry: any) => entry.method === "session/new");
   assert.equal(newSession.params._meta.antigravity.systemPrompt.append, "SYS\n\nDEV");
   assert.equal(newSession.params.cwd, f.workspace);
@@ -549,24 +649,55 @@ test("Antigravity session denies write/execute tools in read-only mode", async (
   assert.match(result.responseText, /reject-once/);
 });
 
-test("Antigravity child env preserves native credentials and overrides conflicting env for managed keys", () => {
-  const previous = {
-    GEMINI_API_KEY: process.env.GEMINI_API_KEY,
-    GOOGLE_GEMINI_BASE_URL: process.env.GOOGLE_GEMINI_BASE_URL,
-    GOOGLE_API_KEY: process.env.GOOGLE_API_KEY,
+test("Antigravity distinguishes missing OAuth login from other authentication failures", async (t) => {
+  const f = setup(t);
+  const previous = process.env.CODEFLOW_TEST_ACP_AUTH_FAILURE;
+  t.after(() => {
+    if (previous === undefined) delete process.env.CODEFLOW_TEST_ACP_AUTH_FAILURE;
+    else process.env.CODEFLOW_TEST_ACP_AUTH_FAILURE = previous;
+  });
+  const { emitters } = collectors();
+  const { session } = f.createSession();
+  t.after(async () => { await session.dispose(); });
+
+  process.env.CODEFLOW_TEST_ACP_AUTH_FAILURE = "Authentication required";
+  await assert.rejects(session.sendMessage(input(), emitters), { code: "ANTIGRAVITY_LOGIN_REQUIRED" });
+  process.env.CODEFLOW_TEST_ACP_AUTH_FAILURE = "login endpoint connection timed out";
+  await assert.rejects(session.sendMessage(input(), emitters), { code: -32000, message: "login endpoint connection timed out" });
+
+  const managed = f.createSession(null, () => ({
+    config: { apiKey: "managed-test-key" }, owner: null, assertCurrent() {}, release() {},
+  })).session;
+  t.after(async () => { await managed.dispose(); });
+  process.env.CODEFLOW_TEST_ACP_AUTH_FAILURE = "Authentication required";
+  await assert.rejects(managed.sendMessage(input(), emitters), { code: -32000, message: "Authentication required" });
+  const log = f.readLog();
+  assert.equal(log.some((entry) => entry.method === "session/new" || entry.method === "session/load"), false);
+  assert.equal(log.at(-1)?.params.methodId, "gemini-api-key");
+});
+
+test("Antigravity child env isolates account authorization from inherited Gemini overrides", () => {
+  const overrides = {
+    GEMINI_API_KEY: "native-env-key",
+    GOOGLE_GEMINI_BASE_URL: "https://inherited.example.test",
+    GOOGLE_API_KEY: "google-env-key",
+    AGY_LLM_GATEWAY_URL: "https://gateway.example.test",
+    AGY_LLM_GATEWAY_API_KEY: "gateway-env-key",
   };
-  process.env.GEMINI_API_KEY = "native-env-key";
-  process.env.GOOGLE_GEMINI_BASE_URL = "http://native-base";
-  process.env.GOOGLE_API_KEY = "google-env-key";
+  const previous = Object.fromEntries(Object.keys(overrides).map((key) => [key, process.env[key]]));
   try {
+    Object.assign(process.env, overrides);
     const cli = { command: "agy", argsPrefix: [], label: "antigravity" };
-    const nativeEnv = buildAntigravityEnv(cli, null);
-    assert.equal(nativeEnv.GEMINI_API_KEY, "native-env-key");
-    assert.equal(nativeEnv.GOOGLE_GEMINI_BASE_URL, "http://native-base");
+    const nativeEnv = buildAntigravityEnv(cli);
     const managedEnv = buildAntigravityEnv(cli, { apiKey: "managed-key", baseUrl: "http://relay-root" });
+    for (const [key, value] of Object.entries(overrides)) {
+      assert.equal(nativeEnv[key], undefined);
+      assert.equal(process.env[key], value);
+      if (key !== "GEMINI_API_KEY" && key !== "GOOGLE_GEMINI_BASE_URL") assert.equal(managedEnv[key], undefined);
+    }
     assert.equal(managedEnv.GEMINI_API_KEY, "managed-key");
     assert.equal(managedEnv.GOOGLE_GEMINI_BASE_URL, "http://relay-root");
-    assert.equal(managedEnv.GOOGLE_API_KEY, undefined);
+    assert.equal(buildAntigravityEnv(cli, { apiKey: "managed-key" }).GOOGLE_GEMINI_BASE_URL, undefined);
   } finally {
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[key];
@@ -626,6 +757,30 @@ test("Antigravity platform tool calls bypass native tool restrictions and host p
   }), emitters);
   assert.match(result.responseText, /result:allow-once/u);
   assert.equal(events.some((event: any) => event.type === "approval.request"), false);
+});
+
+test("Antigravity preserves the saved session when recovery fails and retries that session", async (t) => {
+  const f = setup(t);
+  const { session, savedSessions } = f.createSession("existing-session-id");
+  t.after(async () => { await session.dispose(); });
+  const { emitters } = collectors();
+  const previous = process.env.CODEFLOW_TEST_ACP_LOAD_FAILURE;
+  try {
+    process.env.CODEFLOW_TEST_ACP_LOAD_FAILURE = "1";
+    await assert.rejects(session.sendMessage(input(), emitters), { code: -32000, message: "session load timed out" });
+    assert.deepEqual(savedSessions, []);
+    assert.equal(session.hasActiveTurn(), false);
+    assert.equal(f.readLog().some((entry) => entry.method === "session/new" || entry.method === "session/prompt"), false);
+
+    delete process.env.CODEFLOW_TEST_ACP_LOAD_FAILURE;
+    const result = await session.sendMessage(input({ turnId: "turn-retry" as TurnId }), emitters);
+    assert.equal(result.responseText, "plain-ok");
+    const loads = f.readLog().filter((entry) => entry.method === "session/load");
+    assert.deepEqual(loads.map((entry) => entry.params.sessionId), ["existing-session-id", "existing-session-id"]);
+  } finally {
+    if (previous === undefined) delete process.env.CODEFLOW_TEST_ACP_LOAD_FAILURE;
+    else process.env.CODEFLOW_TEST_ACP_LOAD_FAILURE = previous;
+  }
 });
 
 test("Antigravity session resumes through session/load and supports interruption", async (t) => {

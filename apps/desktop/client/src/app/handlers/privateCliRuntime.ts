@@ -27,7 +27,7 @@ import {
 import { logger } from "../../logger.js";
 import { buildCodexNodeArgs } from "../../engines/codex-app-server/codexAppServerCli.js";
 import { runCli } from "./engineHandlers.js";
-import { getActiveGlobalNpmInstall } from "./globalNpmInstallLock.js";
+import { acquireGlobalNpmInstall } from "./globalNpmInstallLock.js";
 
 /** 磁盘预检不足：至少需要 staging 与旧版本同时存在的空间。 */
 export const PRIVATE_CLI_DISK_INSUFFICIENT = "PRIVATE_CLI_DISK_INSUFFICIENT";
@@ -114,6 +114,7 @@ export type PrivateCliInstallInput = {
   timeoutMs?: number;
   probe?: PrivateCliProbe;
   freeBytes?: () => Promise<number>;
+  acquireActivation?: (releaseIdleProcesses: boolean) => Promise<() => Promise<void>>;
 };
 
 /** 安装结果与软件更新接口的 NpmInstallResponseBody 保持同构。 */
@@ -160,6 +161,7 @@ function readRuntimeEnv(env: NodeJS.ProcessEnv, key: string): string {
 export async function readPrivateCliRuntimeConfig(
   env: NodeJS.ProcessEnv = process.env,
   requestId?: string,
+  options?: { recover?: boolean; acquireRecovery?: () => Promise<() => Promise<void>> },
 ): Promise<PrivateCliRuntimeConfig | null> {
   const root = readRuntimeEnv(env, "CODEFLOWAI_CLI_RUNTIME_ROOT");
   const npmCliPath = readRuntimeEnv(env, "CODEFLOWAI_CLI_NPM_CLI");
@@ -193,12 +195,17 @@ export async function readPrivateCliRuntimeConfig(
   } catch (error) {
     throw codedError(PRIVATE_CLI_RUNTIME_MANIFEST_INVALID, describeError(error), error);
   }
-  // 状态探测/安装读取配置时先做崩溃恢复；安装锁持有期间禁止并发 rename。
-  if (!getActiveGlobalNpmInstall()) {
-    await Promise.all([
-      recoverPrivateCliRuntime(root, "claude", requestId),
-      recoverPrivateCliRuntime(root, "codex", requestId),
-    ]);
+  // 状态探测与安装共享互斥；只有发现可恢复的旧目录才暂停引擎准入。
+  if (options?.recover !== false) {
+    const lock = acquireGlobalNpmInstall("检查私有 CLI 崩溃恢复");
+    if (lock.ok) {
+      try {
+        await recoverPrivateCliRuntime(root, "claude", requestId, options?.acquireRecovery);
+        await recoverPrivateCliRuntime(root, "codex", requestId, options?.acquireRecovery);
+      } finally {
+        lock.release();
+      }
+    }
   }
   return { root, npmCliPath, manifestPath, manifest };
 }
@@ -309,9 +316,11 @@ async function readValidRuntimeEntryAt(
 
 /**
  * 崩溃恢复：正式目录没有 runtime.json 时，把最新的、含有效运行时的
- * `.previous-<engine>-*` 恢复为正式目录。失败只记录错误码与根因，不阻塞状态/安装。
+ * `.previous-<engine>-*` 恢复为正式目录；在线恢复先取得准入，失败返回原原因。
  */
-export async function recoverPrivateCliRuntime(root: string, engine: PrivateCliEngine, requestId?: string): Promise<void> {
+export async function recoverPrivateCliRuntime(
+  root: string, engine: PrivateCliEngine, requestId?: string, acquireRecovery?: () => Promise<() => Promise<void>>,
+): Promise<void> {
   const resolvedRoot = path.resolve(root);
   const engineRoot = privateCliEngineRoot(resolvedRoot, engine);
   try {
@@ -338,6 +347,7 @@ export async function recoverPrivateCliRuntime(root: string, engine: PrivateCliE
     candidates.sort((left, right) => right.mtimeMs - left.mtimeMs);
     for (const candidate of candidates) {
       if (await readValidRuntimeEntryAt(candidate.directory, engine) === null) continue;
+      const release = await acquireRecovery?.();
       let displaced: string | null = null;
       try {
         if (await pathExists(engineRoot)) {
@@ -350,11 +360,17 @@ export async function recoverPrivateCliRuntime(root: string, engine: PrivateCliE
         if (displaced) {
           try {
             await fs.rename(displaced, engineRoot);
-          } catch {
-            // 恢复失败已在下方按恢复错误记录；尽力还原原目录。
+          } catch (rollbackError) {
+            throw codedError(
+              PRIVATE_CLI_RUNTIME_RECOVERY_FAILED,
+              `恢复旧运行时失败：${describeError(error)}；还原原目录失败：${describeError(rollbackError)}`,
+              new AggregateError([error, rollbackError], "私有 CLI 崩溃恢复与回退均失败", { cause: error }),
+            );
           }
         }
         throw error;
+      } finally {
+        await release?.();
       }
       if (displaced) {
         try {
@@ -368,9 +384,11 @@ export async function recoverPrivateCliRuntime(root: string, engine: PrivateCliE
       return;
     }
   } catch (error) {
+    if (acquireRecovery && (error as { code?: unknown } | null)?.code === "CLI_UPDATE_BUSY") throw error;
     recordRuntimeIssue(PRIVATE_CLI_RUNTIME_RECOVERY_FAILED, "私有 CLI 运行时崩溃恢复失败", {
       engine, root: resolvedRoot, requestId, rootCause: describeError(error),
     });
+    if (acquireRecovery) throw error;
   }
 }
 
@@ -706,6 +724,7 @@ async function swapIntoPlace(input: {
   engine: PrivateCliEngine;
   npmPackage: string;
   expectedVersion: string;
+  requestId?: string;
 }): Promise<void> {
   let previousMoved = false;
   let stagedMoved = false;
@@ -738,6 +757,13 @@ async function swapIntoPlace(input: {
         rollbackErrors.push(`restore previous runtime: ${describeError(rollbackError)}`);
       }
     }
+    if (input.requestId && (previousMoved || stagedMoved)) {
+      logger.warn("private-cli", "CLI 目录切换回退结算", {
+        requestId: input.requestId, engine: input.engine, targetVersion: input.expectedVersion,
+        code: rollbackErrors.length ? "PRIVATE_CLI_ROLLBACK_FAILED" : "PRIVATE_CLI_ROLLBACK_COMPLETED",
+        restoredPrevious: previousMoved && rollbackErrors.length === 0,
+      });
+    }
     if (rollbackErrors.length > 0) {
       throw codedError(
         PRIVATE_CLI_SWAP_FAILED,
@@ -769,6 +795,8 @@ export async function commitPrivateCliStaging(input: {
   npmPackage: string;
   staging: string;
   probe: PrivateCliProbe;
+  acquireActivation?: PrivateCliInstallInput["acquireActivation"];
+  requestId?: string;
 }): Promise<PrivateCliRuntimeEntry> {
   const root = path.resolve(input.root);
   const entry = await verifyRuntime(input.probe, {
@@ -778,15 +806,21 @@ export async function commitPrivateCliStaging(input: {
     expectedVersion: input.version,
   });
   await writeRuntimeEntry(input.staging, entry);
-  await swapIntoPlace({
-    staging: input.staging,
-    engineRoot: privateCliEngineRoot(root, input.engine),
-    previousPath: path.join(root, `.previous-${input.engine}-${randomUUID()}`),
-    probe: input.probe,
-    engine: input.engine,
-    npmPackage: input.npmPackage,
-    expectedVersion: input.version,
-  });
+  const release = await input.acquireActivation?.(true);
+  try {
+    await swapIntoPlace({
+      staging: input.staging,
+      engineRoot: privateCliEngineRoot(root, input.engine),
+      previousPath: path.join(root, `.previous-${input.engine}-${randomUUID()}`),
+      probe: input.probe,
+      engine: input.engine,
+      npmPackage: input.npmPackage,
+      expectedVersion: input.version,
+      requestId: input.requestId,
+    });
+  } finally {
+    await release?.();
+  }
   return entry;
 }
 
@@ -819,7 +853,8 @@ export async function installPrivateCli(input: PrivateCliInstallInput): Promise<
   try {
     await fs.mkdir(root, { recursive: true });
     // 先恢复崩溃遗留的旧运行时，再清理临时目录，避免删除唯一可用副本。
-    await recoverPrivateCliRuntime(root, input.engine, input.requestId);
+    const acquireActivation = input.acquireActivation;
+    await recoverPrivateCliRuntime(root, input.engine, input.requestId, acquireActivation && (() => acquireActivation(false)));
     await cleanupStaleDirectories(root, input.requestId);
 
     // 磁盘预检覆盖网络安装与离线导入，必须在复制/下载任何内容前完成。
@@ -840,6 +875,7 @@ export async function installPrivateCli(input: PrivateCliInstallInput): Promise<
         engine: input.engine,
         version,
         requestId: input.requestId,
+        acquireActivation: input.acquireActivation,
         probe,
       });
     }
@@ -915,6 +951,8 @@ export async function installPrivateCli(input: PrivateCliInstallInput): Promise<
       npmPackage,
       staging,
       probe,
+      acquireActivation: input.acquireActivation,
+      requestId: input.requestId,
     });
     if (successfulAttempt !== null) attempts[successfulAttempt]!.success = true;
     staging = null;
@@ -935,11 +973,12 @@ export async function installPrivateCli(input: PrivateCliInstallInput): Promise<
         // staging 清理失败不掩盖原始安装错误。
       }
     }
-    const message = describeError(error);
+    const message = (error as { code?: unknown } | null)?.code === "CLI_UPDATE_BUSY"
+      ? `CLI_UPDATE_BUSY: ${describeError(error)}` : describeError(error);
     if (successfulAttempt !== null && attempts[successfulAttempt]) {
       attempts[successfulAttempt]!.success = false;
       attempts[successfulAttempt]!.error = message;
     }
-    return failure(isCodedCliError(error) ? message : `${PRIVATE_CLI_INSTALL_FAILED}: ${message}`);
+    return failure(isCodedCliError(error) || message.startsWith("CLI_UPDATE_BUSY:") ? message : `${PRIVATE_CLI_INSTALL_FAILED}: ${message}`);
   }
 }

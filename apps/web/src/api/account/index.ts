@@ -1,4 +1,4 @@
-﻿import type { AccountLoginRequestBody, AccountLoginResponseBody, AccountOrderInfoPaymentOrdersQuery, AccountOrderInfoPaymentOrdersResponseBody, AccountWebSocketBridgeResponseBody, AdminSessionInfo, AdminStatsKeyDetailsResponseBody, AdminStatsUsageDetailsResponseBody, AuditLogFilters, AuditLogsResponseBody, AccountMeSummaryResponseBody, AccountRegisterRequestBody, AccountRegisterResponseBody, CheckEnterpriseNameRequestBody, CheckEnterpriseNameResponseBody, AddEnterpriseMemberRequestBody, AddEnterpriseMemberResponseBody, ApiResult, CaptchaChallengeResponseBody, NumericCaptchaChallengeResponseBody, ChangePasswordRequestBody, ChangePasswordResponseBody, CancelMyAccountRequestBody, CancelMyAccountResponseBody, CreateMyEnterpriseRequestBody, CreateEnterpriseResponseBody, CreateInvoiceApplicationRequestBody, CreateInvoiceApplicationResponseBody, EnterpriseCandidatesResponseBody, EnterpriseMembersResponseBody, EnterpriseResetPasswordRequestBody, EnterpriseResetPasswordResponseBody, EnterpriseSummaryResponseBody, ForgotPasswordRequestBody, ForgotPasswordResponseBody, GetInvoiceProfileResponseBody, PreviewRemoveEnterpriseMemberResponseBody, MyRedemptionRecordsResponseBody, MyInvitationInviteesResponseBody, MyInvitationListQuery, RemoveEnterpriseMemberResponseBody, RespondEnterpriseInvitationRequestBody, RespondEnterpriseInvitationResponseBody, RedeemCodeRequestBody, RedeemCodeResponseBody, RotateDefaultKeyResponseBody, SendDefaultKeyResponseBody, RelayEnsureKeyRequestBody, RelayEnsureKeyResponseBody, RelayEnterpriseBalanceOperationView, RelayEnterpriseBalancePoolResponseBody, RelayEnterpriseMemberAllocationListResponseBody, RelayEnterpriseQuotaAdjustmentRecordListQuery, RelayEnterpriseQuotaAdjustmentRecordListResponseBody, RelayAllocateMemberQuotaRequestBody, RelayAllocateMemberQuotaResponseBody, RelaySelfKeyStatusResponseBody, RelaySelfQuotaLedgerResponseBody, RelaySelfUsageLogStatsResponseBody, RelaySelfUsageLogsQuery, RelaySelfUsageLogsResponseBody, RelaySelfUsageSummaryQuery, RelaySelfUsageSummaryResponseBody, RelaySelfUsageQuery, RelaySelfUsageResponseBody, RelaySelfUsageSnapshotResponseBody, RelaySelfBalancesResponseBody, RelayUsageSyncResponseBody, SendVerificationCodeRequestBody, SendVerificationCodeResponseBody, VerificationEmailCheckRequestBody, VerificationEmailCheckResponseBody, UpdateEnterpriseMemberStatusRequestBody, UpdateEnterpriseMemberStatusResponseBody, UpdateEnterpriseProfileRequestBody, UpdateEnterpriseProfileResponseBody, UpdateInvoiceProfileRequestBody, UpdateInvoiceProfileResponseBody, UpdateMyProfileRequestBody, UpdateMyProfileResponseBody, UsageOverview } from "@codeflowai/shared";
+﻿import type { AccountLoginRequestBody, AccountLoginResponseBody, AccountOrderInfoPaymentOrdersQuery, AccountOrderInfoPaymentOrdersResponseBody, AccountWebSocketBridgeResponseBody, AdminSessionInfo, AdminStatsKeyDetailsResponseBody, AdminStatsUsageDetailsResponseBody, AuditLogFilters, AuditLogsResponseBody, AccountMeSummaryResponseBody, AccountRegisterRequestBody, AccountRegisterResponseBody, CheckEnterpriseNameRequestBody, CheckEnterpriseNameResponseBody, AddEnterpriseMemberRequestBody, AddEnterpriseMemberResponseBody, ApiResult, CaptchaChallengeResponseBody, NumericCaptchaChallengeResponseBody, ChangePasswordRequestBody, ChangePasswordResponseBody, CancelMyAccountRequestBody, CancelMyAccountResponseBody, CreateMyEnterpriseRequestBody, CreateEnterpriseResponseBody, CreateInvoiceApplicationRequestBody, CreateInvoiceApplicationResponseBody, EnterpriseCandidatesResponseBody, EnterpriseMembersResponseBody, EnterpriseResetPasswordRequestBody, EnterpriseResetPasswordResponseBody, EnterpriseSummaryResponseBody, ForgotPasswordRequestBody, ForgotPasswordResponseBody, GetInvoiceProfileResponseBody, PreviewRemoveEnterpriseMemberResponseBody, MyRedemptionRecordsResponseBody, MyInvitationInviteesResponseBody, MyInvitationListQuery, RemoveEnterpriseMemberResponseBody, RespondEnterpriseInvitationRequestBody, RespondEnterpriseInvitationResponseBody, RedeemCodeRequestBody, RedeemCodeResponseBody, RotateDefaultKeyResponseBody, SendDefaultKeyResponseBody, SendRelayKeyRequestBody, SendRelayKeyResponseBody, GetMyRelayKeyDetailResponseBody, RelayEnsureKeyRequestBody, RelayEnsureKeyResponseBody, RelayEnterpriseBalanceOperationView, RelayEnterpriseBalancePoolResponseBody, RelayEnterpriseMemberAllocationListResponseBody, RelayEnterpriseQuotaAdjustmentRecordListQuery, RelayEnterpriseQuotaAdjustmentRecordListResponseBody, RelayAllocateMemberQuotaRequestBody, RelayAllocateMemberQuotaResponseBody, RelaySelfKeyStatusResponseBody, RelaySelfQuotaLedgerResponseBody, RelaySelfUsageLogStatsResponseBody, RelaySelfUsageLogsQuery, RelaySelfUsageLogsResponseBody, RelaySelfUsageSummaryQuery, RelaySelfUsageSummaryResponseBody, RelaySelfUsageQuery, RelaySelfUsageResponseBody, RelaySelfUsageSnapshotResponseBody, RelaySelfBalancesResponseBody, RelayUsageSyncResponseBody, SendVerificationCodeRequestBody, SendVerificationCodeResponseBody, VerificationEmailCheckRequestBody, VerificationEmailCheckResponseBody, UpdateEnterpriseMemberStatusRequestBody, UpdateEnterpriseMemberStatusResponseBody, UpdateEnterpriseProfileRequestBody, UpdateEnterpriseProfileResponseBody, UpdateInvoiceProfileRequestBody, UpdateInvoiceProfileResponseBody, UpdateMyProfileRequestBody, UpdateMyProfileResponseBody, UsageOverview } from "@codeflowai/shared";
 
 import { requestBlob, requestJson, type ApiRequestContext, wsOriginToHttpOrigin } from "../request";
 
@@ -214,6 +214,26 @@ export function sendMyDefaultKey(ctx: ApiRequestContext): Promise<ApiResult<Send
   return requestJson<SendDefaultKeyResponseBody>(ctx, {
     method: "POST",
     path: "/api/account/me/default-key/send",
+  });
+}
+
+/** 读取当前账号的大模型中转 Key 与 URL 详情。 */
+export function getMyRelayKeyDetail(ctx: ApiRequestContext, providerId?: string): Promise<ApiResult<GetMyRelayKeyDetailResponseBody>> {
+  const query = providerId ? `?providerId=${encodeURIComponent(providerId)}` : "";
+  return requestJson<GetMyRelayKeyDetailResponseBody>(ctx, {
+    method: "GET",
+    path: `/api/account/me/relay/key/detail${query}`,
+    serverOnly: true,
+  });
+}
+
+/** 将指定供应商的内置中转 Key 发送到当前账号注册邮箱。 */
+export function sendMyRelayKeyToEmail(ctx: ApiRequestContext, body: SendRelayKeyRequestBody): Promise<ApiResult<SendRelayKeyResponseBody>> {
+  return requestJson<SendRelayKeyResponseBody>(ctx, {
+    method: "POST",
+    path: "/api/account/me/relay/key/send-email",
+    body,
+    serverOnly: true,
   });
 }
 

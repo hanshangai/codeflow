@@ -990,10 +990,13 @@ export type NpmInstallAttempt = {
   durationMs: number;
 };
 
+export type CliInstallTrigger = "automatic" | "settings" | "conversation";
+
 export type NpmInstallRequestBody = {
   npmPackage: string;
   version?: string | null;
   network?: NpmInstallNetworkOptions;
+  trigger?: CliInstallTrigger;
 };
 
 export type NpmInstallResponseBody = {
@@ -1011,6 +1014,7 @@ export type NpmInstallResponseBody = {
 
 export type InstallAntigravityCliRequestBody = {
   network?: NpmInstallNetworkOptions;
+  trigger?: CliInstallTrigger;
 };
 
 export type InstallAntigravityCliResponseBody = {

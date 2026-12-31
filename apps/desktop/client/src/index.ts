@@ -49,6 +49,7 @@ import { buildClientChildProcessEnv } from "./runtime/clientProcessEnv.js";
 import { assertDesktopDbSchemaVersion, createDesktopLifecycle, readDesktopClientHealth, type DesktopUpdateOperation } from "./runtime/desktopLifecycle.js";
 import { createDesktopStartupRecovery, createDesktopWorkspaceStartupRecovery, readDesktopStartupMode } from "./runtime/desktopStartupRecovery.js";
 import { createDesktopUpdateControl } from "./runtime/desktopUpdateControl.js";
+import { beginCliActivation, cliUpdateBusy, isCliActivationInProgress } from "./app/handlers/globalNpmInstallLock.js";
 import { interruptTurnBestEffort, getPendingTurnTerminalFailure } from "./app/turnInterrupt.js";
 import { hasActiveKnowledgeGeneration, stopKnowledgeGenerationForUpdate } from "./knowledge/knowledgeGenerationService.js";
 import { hasActiveKnowledgeUpdate, waitForKnowledgeUpdateCheck } from "./knowledge/knowledgeUpdateService.js";
@@ -1675,12 +1676,14 @@ async function main(options?: { apiKeyOverride?: unknown }) {
       });
     }
   };
+  /** CLI 切换与桌面更新共享新任务的准入检查。 */
+  const isTaskAdmissionPaused = () => isCliActivationInProgress() || (desktopLifecycle?.isTaskAdmissionPaused() ?? false);
   const controlledExperiments = new ControlledExperimentExecutor({
     db,
     withLegacyDatabase: withDatabase,
     workspaces,
     sessions,
-    isTaskAdmissionPaused: () => desktopLifecycle?.isTaskAdmissionPaused() ?? false,
+    isTaskAdmissionPaused,
     onFatalError: (error) => {
       logClientStep("error", "controlled_experiment.persistence_failed", "fail", "controlled experiment run settlement failed; shutting down", {
         target: { clientId: config.clientId },
@@ -1698,7 +1701,7 @@ async function main(options?: { apiKeyOverride?: unknown }) {
   const orchEngine = new OrchestrationEngine({
     completionHookRunner,
     withLegacyDatabase: withDatabase,
-    isTaskAdmissionPaused: () => desktopLifecycle?.isTaskAdmissionPaused() ?? false,
+    isTaskAdmissionPaused,
     /** 本地定义可执行；历史云端缓存快照始终拒绝恢复或新派发。 */
     assertAssetExecution(instance) {
       const authorization = instance.assetRuntimeSnapshot?.executionAuthorization ?? null;
@@ -1937,10 +1940,39 @@ async function main(options?: { apiKeyOverride?: unknown }) {
   // 持久 ApiHandlerContext：所有 api.req 共享同一份；ThreadQueueDispatcher 单例挂在上面
   const apiHandlerContext: ApiHandlerContext = {
     ...(desktopLifecycle ? { builtInRelayCredentials } : {}),
+    isDesktopRuntime: Boolean(desktopLifecycle),
     codexSubscription,
     antigravityAuth,
     claudeAuth,
-    isTaskAdmissionPaused: () => desktopLifecycle?.isTaskAdmissionPaused() ?? false,
+    isTaskAdmissionPaused,
+    async assertCliUpdateIdle(requestId) {
+      if (shutdownRequested || desktopLifecycle?.isTaskAdmissionPaused()
+        || (desktopUpdateControl ? await desktopUpdateControl.hasCliUpdateActivity(requestId) : sessions.hasCliUpdateActivity())
+        || shutdownRequested || desktopLifecycle?.isTaskAdmissionPaused()) throw cliUpdateBusy();
+    },
+    /** 验证空闲后释放目标引擎的驻留进程，给 Windows 目录切换让出文件句柄。 */
+    async acquireCliActivation(requestId, engine) {
+      const release = beginCliActivation();
+      const resume = async () => {
+        release();
+        if (!shutdownRequested && !isTaskAdmissionPaused()) {
+          await desktopUpdateControl?.resume({ requestId, signal: new AbortController().signal });
+        }
+      };
+      try {
+        await apiHandlerContext.assertCliUpdateIdle!(requestId);
+        if (engine) {
+          await sessions.releaseIdleSessionsForEngine(engine);
+          if (engine === "codex") await sessions.restartCodexProcesses();
+          await apiHandlerContext.assertCliUpdateIdle!(requestId);
+        }
+      } catch (error) {
+        try { await resume(); }
+        catch (resumeError) { throw new AggregateError([error, resumeError], "CLI 准入与任务恢复均失败", { cause: error }); }
+        throw error;
+      }
+      return resume;
+    },
     db,
     /** 单次认证请求拥有归因扫描；不启动timer，取消需求后停止后续claim。 */
     async syncCodeAttribution(workspaceId, roundId) {
@@ -2313,7 +2345,7 @@ async function main(options?: { apiKeyOverride?: unknown }) {
       return desktopCloudAccount!.requestScheduledTasks(current, action, payload, requestId);
     } : undefined,
     localApiContext: desktopLifecycle ? { ...desktopApiHandlerContext, localWorkspaceOnly: true } : undefined,
-    isTaskAdmissionPaused: () => desktopLifecycle?.isTaskAdmissionPaused() ?? false,
+    isTaskAdmissionPaused,
     isWorkspaceStartupRecoveryPending: workspaceId => isWorkspaceStartupRecoveryPending(workspaceId),
     // 桌面项目计划在本机执行；传统 Client 的共享计划继续经 Server 鉴权及锁。
     tickProjectTasks: () => desktopLifecycle
@@ -2796,7 +2828,7 @@ async function main(options?: { apiKeyOverride?: unknown }) {
         if (message.t !== "conversation.event" && message.t !== "raw.event") desktopCloudAccount!.assertOwner(owner);
         return sendToServer(message);
       },
-      isTaskAdmissionPaused: () => { desktopCloudAccount!.assertOwner(owner); return desktopLifecycle.isTaskAdmissionPaused(); },
+      isTaskAdmissionPaused: () => { desktopCloudAccount!.assertOwner(owner); return isTaskAdmissionPaused(); },
       /** 共享 Host 请求于已校验本机工作区进入仓储前沿用启动恢复准入。 */
       assertWorkspacePersistenceAvailable(workspaceId) {
         if (isWorkspaceStartupRecoveryPending(workspaceId)) {

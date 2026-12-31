@@ -21,7 +21,7 @@ type UpdateControlInput = {
 };
 
 /** 只组合既有活动和停止入口；可逆准入事实始终由 desktopLifecycle 持有。 */
-export function createDesktopUpdateControl(input: UpdateControlInput): DesktopUpdateHooks {
+export function createDesktopUpdateControl(input: UpdateControlInput): DesktopUpdateHooks & { hasCliUpdateActivity(requestId: string): Promise<boolean> } {
   const ctx = input.context, timeoutMs = input.timeoutMs ?? 10_000;
   /** 活动快照与恢复写入仅占同步短许可，停止资源和等待provider由原owner执行。 */
   const database = <T>(operation: DesktopUpdateOperation, run: () => T): Promise<T> => ctx.withDatabase ? ctx.withDatabase(operation.requestId, run) : Promise.resolve(run());
@@ -101,6 +101,15 @@ export function createDesktopUpdateControl(input: UpdateControlInput): DesktopUp
     || await database(operation, () => runningServices().length > 0)
     || input.queueDispatcher.hasInFlightWork() || input.scheduledTaskScheduler.hasInFlightWork();
   return {
+    /** CLI 维护只检查活动，不中断回合，也不把等人工处理的流程视作正在执行。 */
+    async hasCliUpdateActivity(requestId) {
+      const operation = { requestId, signal: new AbortController().signal };
+      return await input.hasBlockingTransaction()
+        || input.hasKnowledgeWork() || ctx.controlledExperiments.hasInFlightWork()
+        || input.queueDispatcher.hasInFlightWork() || input.scheduledTaskScheduler.hasInFlightWork()
+        || await database(operation, () => runningTurns().length > 0 || runningServices().length > 0)
+        || hasOrdinaryTurnExecutions(ctx.sessions) || ctx.sessions.hasCliUpdateActivity() || ctx.orchEngine.hasInFlightWork();
+    },
     /** 冻结后的事务安全点重新读取真实活动，空闲由壳静默切换。 */
     async prepare(operation = { requestId: input.requestId, signal: new AbortController().signal }) {
       assertPrepared(operation);

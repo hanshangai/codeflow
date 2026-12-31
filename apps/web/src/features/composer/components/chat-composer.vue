@@ -2,6 +2,7 @@
 import { computed, inject, nextTick, onUnmounted, ref, watch } from "vue";
 import { Modal, message } from "ant-design-vue";
 import { useRouter } from "vue-router";
+import { formatContextWindow } from "../../../utils/formatContextWindow";
 import {
   CloseOutlined,
   FullscreenExitOutlined,
@@ -2148,14 +2149,6 @@ function formatTokens(n: number): string {
   return String(n);
 }
 
-/** 档位标签使用紧凑写法：500K / 872K / 1M / 1.05M，省略无意义的小数零。 */
-function formatTierTokens(n: number): string {
-  if (n % 1_000_000 === 0) return `${n / 1_000_000}M`;
-  if (n > 1_000_000) return `${String(Number((n / 1_000_000).toFixed(2)))}M`;
-  if (n % 1_000 === 0) return `${n / 1_000}K`;
-  return `${String(Number((n / 1_000).toFixed(1)))}K`;
-}
-
 /** 按执行端模型目录派生最大窗口。 */
 function normalizeThreadContextWindowForModel(modelId: string | null): number {
   return normalizeThreadContextWindow(engine.value, modelId, null, engineStatus.value?.models);
@@ -2200,8 +2193,8 @@ const baseContextWindowHint = computed(() => {
     : "";
 });
 const contextWindowHelp = computed(() => engine.value === "codex" && contextWindowTiers.value.extensible
-  ? `标准档 ${formatTierTokens(contextWindowTiers.value.standard)}，扩展档 ${formatTierTokens(contextWindowTiers.value.extended)}；扩展档使用模型最大窗口，超过基础窗口的请求按长上下文计费。`
-  : "自动使用当前模型支持的最大上下文窗口：" + formatTokens(effectiveContextWindow.value) + "。"
+  ? `标准档 ${formatContextWindow(contextWindowTiers.value.standard)}，扩展档 ${formatContextWindow(contextWindowTiers.value.extended)}；扩展档使用模型最大窗口，超过基础窗口的请求按长上下文计费。`
+  : "自动使用当前模型支持的最大上下文窗口：" + formatContextWindow(effectiveContextWindow.value) + "。"
 );
 
 const threadConfigLockHint = computed(() =>
@@ -4258,7 +4251,7 @@ async function repairEngineCli(): Promise<void> {
     if (!status.ok) throw new Error(status.message);
     const item = status.items.find((entry) => entry.engineType === engineId);
     if (!item) throw new Error(`未找到 ${label} CLI 安装信息`);
-    const result = await npmInstall(requestCtx, { npmPackage: item.npmPackage, network }, targetWorkspaceId);
+    const result = await npmInstall(requestCtx, { npmPackage: item.npmPackage, network, trigger: "conversation" }, targetWorkspaceId);
     if (!result.ok) throw new Error(result.message);
     if (!result.success) {
       throw new Error(result.requiresPrivilege
@@ -4558,10 +4551,10 @@ defineExpose({ prefill, appendText, attachTextFile, attachImage, sendExternalTex
                       </div>
                       <a-radio-group v-if="engine === 'codex' && contextWindowTiers.extensible" v-model:value="contextWindowTier"
                         size="small" option-type="button" button-style="solid" :disabled="threadConfigLocked">
-                        <a-radio-button value="standard">标准 {{ formatTierTokens(contextWindowTiers.standard) }}</a-radio-button>
-                        <a-radio-button value="extended">扩展 {{ formatTierTokens(contextWindowTiers.extended) }}</a-radio-button>
+                        <a-radio-button value="standard">标准 {{ formatContextWindow(contextWindowTiers.standard) }}</a-radio-button>
+                        <a-radio-button value="extended">扩展 {{ formatContextWindow(contextWindowTiers.extended) }}</a-radio-button>
                       </a-radio-group>
-                      <span v-else class="composer__ctx-value">{{ formatTokens(effectiveContextWindow) }}</span>
+                      <span v-else class="composer__ctx-value">{{ formatContextWindow(effectiveContextWindow) }}</span>
                     </div>
                     <div v-if="baseContextWindowHint" class="composer__ctx-bound">
                       <template v-if="contextWindowTier === 'extended'">超过标准档窗口的请求按长上下文计费，费用约 2 倍。</template>

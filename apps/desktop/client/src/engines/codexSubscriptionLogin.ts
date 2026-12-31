@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { startTrackedCliProcess } from "../app/handlers/globalNpmInstallLock.js";
 import fs from "node:fs";
 import path from "node:path";
 import { TextDecoder } from "node:util";
@@ -245,7 +246,7 @@ export function createCodexSubscriptionLoginManager(options: CodexSubscriptionLo
     const args = [...cli.argsPrefix, "login", "--device-auth"];
     let child: ChildProcess;
     try {
-      child = spawnLoginProcess(cli, args, spawnProcess);
+      child = startTrackedCliProcess(() => spawnLoginProcess(cli, args, spawnProcess));
     } catch (error) {
       await settleOrphanStart("failed", `无法启动 Codex CLI：${describeError(error)}`);
       return snapshot()!;

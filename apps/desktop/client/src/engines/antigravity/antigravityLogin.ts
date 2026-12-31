@@ -1,11 +1,11 @@
 import { spawn, type ChildProcessByStdio } from "node:child_process";
+import { startTrackedCliProcess } from "../../app/handlers/globalNpmInstallLock.js";
 import type { Readable } from "node:stream";
 
 import type { AntigravityLoginFlow } from "@codeflowai/shared";
 
 import { runCli, terminateCliProcessTree } from "../../app/handlers/engineHandlers.js";
-import { buildClientChildProcessEnv } from "../../runtime/clientProcessEnv.js";
-import { resolveAntigravityCli, type ResolvedAntigravityCli } from "./antigravityCli.js";
+import { buildAntigravityEnv, resolveAntigravityCli, type ResolvedAntigravityCli } from "./antigravityCli.js";
 
 const LOGIN_OUTPUT_LIMIT = 16_384;
 const LOGOUT_TIMEOUT_MS = 20_000;
@@ -33,19 +33,20 @@ export function createAntigravityLoginManager(opts?: {
   let active: ActiveLogin | null = null;
   const resolveCli = opts?.resolveCli ?? resolveAntigravityCli;
 
+  /** 使用账号授权环境启动登录。 */
   async function start(): Promise<AntigravityLoginFlow> {
     if (active && (flow?.status === "starting" || flow?.status === "pending")) return flow;
     const cli = resolveCli();
     const startedAt = Date.now();
     flow = { status: "starting", verificationUrl: null, message: "正在启动 Antigravity 登录", startedAt, finishedAt: null };
-    const env = buildClientChildProcessEnv(process.env, cli.command);
+    const env = buildAntigravityEnv(cli);
     let child: ChildProcessByStdio<null, Readable, Readable>;
     try {
-      child = spawn(cli.command, [...cli.argsPrefix, "login"], {
+      child = startTrackedCliProcess(() => spawn(cli.command, [...cli.argsPrefix, "login"], {
         env,
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
-      });
+      }));
     } catch (error) {
       flow = { status: "failed", verificationUrl: null, message: sanitizeLoginMessage(errorMessage(error)), startedAt, finishedAt: Date.now() };
       return flow;
@@ -110,6 +111,7 @@ export function createAntigravityLoginManager(opts?: {
     await current.exited;
   }
 
+  /** 使用与登录相同的环境退出本机账号。 */
   async function logout(): Promise<void> {
     if (active) await cancel();
     const cli = resolveCli();
@@ -117,7 +119,7 @@ export function createAntigravityLoginManager(opts?: {
       command: cli.command,
       args: [...cli.argsPrefix, "logout"],
       timeoutMs: LOGOUT_TIMEOUT_MS,
-      env: buildClientChildProcessEnv(process.env, cli.command),
+      env: buildAntigravityEnv(cli),
     });
     if (!result.ok) {
       throw new Error(`Antigravity 退出登录失败：${sanitizeLoginMessage(result.error ?? "未知错误")}`);

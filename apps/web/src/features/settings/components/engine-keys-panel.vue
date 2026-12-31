@@ -46,6 +46,7 @@ import {
   useBuiltInRelayAutoEnableStore,
 } from "../../../store/builtInRelayAutoEnable";
 import { upsertEngineKey, deleteEngineKey, activateEngineKey, deactivateEngineKey, testEngineKey } from "../../../api/engineKeys";
+import { sendMyRelayKeyToEmail } from "../../../api/account";
 import { isSharedWorkspaceSelectionId } from "../../../utils/workspaceId";
 import { trackProductEvent } from "../../../analytics/analytics";
 import EngineCustomModelsPanel from "./EngineCustomModelsPanel.vue";
@@ -104,6 +105,7 @@ const initialLoading = computed(() => (loading.value && !keys.value.length && sc
 const switchingId = ref<string | null>(null);
 const deactivatingId = ref<string | null>(null);
 const deletingId = ref<string | null>(null);
+const sendingRelayKeyId = ref<string | null>(null);
 const relaySyncingProvider = ref<EngineModelProviderId | null>(null);
 const codexSubscription = ref<CodexSubscriptionStatus | null>(null);
 const codexSubscriptionLoading = ref(false);
@@ -195,7 +197,7 @@ const apiKeyInputReadonly = ref(true);
 const testingKey = ref(false);
 const testingKeyId = ref<string | null>(null);
 const testResult = ref<{ ok: boolean; message: string } | null>(null);
-const operating = computed(() => submitting.value || testingKey.value || !!testingKeyId.value || !!switchingId.value || !!deactivatingId.value || !!deletingId.value || !!relaySyncingProvider.value
+const operating = computed(() => submitting.value || testingKey.value || !!testingKeyId.value || !!switchingId.value || !!deactivatingId.value || !!deletingId.value || !!sendingRelayKeyId.value || !!relaySyncingProvider.value
   || codexSubscriptionBusy.value !== null
   || (showCodexSubscriptionCard.value
     && (codexSubscription.value?.login?.status === "starting"
@@ -570,27 +572,26 @@ const codexSubscriptionLoginPending = computed(() => {
   const status = codexSubscriptionLoginFlow.value?.status;
   return status === "starting" || status === "pending";
 });
-const codexSubscriptionActionDisabled = computed(() => !canUseEngineKeyRoute.value || codexSubscriptionBusy.value !== null);
+const codexSubscriptionActionDisabled = computed(() =>
+  !canUseEngineKeyRoute.value
+  || codexSubscriptionBusy.value !== null
+  || (codexSubscriptionLoading.value && !codexSubscription.value));
 const codexSubscriptionStatusText = computed(() => {
   if (codexSubscriptionError.value) return codexSubscriptionError.value;
   const status = codexSubscription.value;
-  if (!status) return codexSubscriptionLoading.value ? "正在读取本机 Codex CLI 状态..." : "";
+  if (!status) return "";
   const flow = status.login;
   if (flow && (flow.status === "starting" || flow.status === "pending")) {
     return flow.status === "starting" ? "正在请求一次性登录代码..." : "等待在浏览器中完成 ChatGPT 登录，登录完成后自动更新状态。";
   }
-  if (codexSubscriptionLoggedIn.value) {
-    return status.selected
-      ? "正在使用本机 ChatGPT 账号作为 Codex 凭据；不经过 CodeFlow 中转计费。"
-      : "本机 Codex CLI 已登录 ChatGPT 账号，可设为当前凭据后使用。";
-  }
+  if (codexSubscriptionLoggedIn.value || flow?.status === "success") return "";
   if (flow?.status === "failed" || flow?.status === "expired") return flow.message || "登录失败，请重试";
   if (flow?.status === "cancelled") return flow.message || "已取消登录";
   if (status.selected) {
     if (status.authIssue && !/尚未登录|not signed in/iu.test(status.authIssue)) {
       return `已选择本机 ChatGPT 账号，但登录态不可用：${status.authIssue}`;
     }
-    return "尚未登录 ChatGPT 账号";
+    return "";
   }
   if (!status.installed) return "未检测到本机 Codex CLI，请先安装 Codex CLI 后再登录。";
   if (status.authSource === "local_api_key") {
@@ -600,10 +601,10 @@ const codexSubscriptionStatusText = computed(() => {
   }
   if (status.authIssue) {
     return /尚未登录|not signed in/iu.test(status.authIssue)
-      ? "尚未登录 ChatGPT 账号"
+      ? ""
       : `本机 Codex CLI 登录态不可用：${status.authIssue}`;
   }
-  return "尚未登录 ChatGPT 账号";
+  return "";
 });
 const codexSubscriptionSelectedKeysCount = computed(() => keys.value.filter((key) => key.engine === "codex" && key.isActive).length);
 
@@ -863,26 +864,29 @@ const antigravityLoginPending = computed(() => {
   const status = antigravityLoginFlow.value?.status;
   return status === "starting" || status === "pending";
 });
-const antigravityActionDisabled = computed(() => !canUseEngineKeyRoute.value || antigravityAuthBusy.value !== null);
+const antigravityActionDisabled = computed(() =>
+  !canUseEngineKeyRoute.value
+  || antigravityAuthBusy.value !== null
+  || (antigravityAuthLoading.value && !antigravityAuth.value));
 const antigravityStatusText = computed(() => {
   if (antigravityAuthError.value) return antigravityAuthError.value;
   const status = antigravityAuth.value;
-  if (!status) return antigravityAuthLoading.value ? "正在读取本机 Antigravity CLI 状态..." : "";
+  if (!status) return "";
   const flow = status.login;
   if (flow && (flow.status === "starting" || flow.status === "pending")) {
     return flow.message || "等待在浏览器中完成 Google 登录，登录完成后自动更新状态。";
   }
-  if (antigravitySignedIn.value) return "已登录本机 Google 账号，可作为 Antigravity 凭据使用。";
+  if (antigravitySignedIn.value || flow?.status === "success") return "";
   if (flow?.status === "failed") return flow.message || "登录失败，请重试";
   if (flow?.status === "cancelled") return flow.message || "已取消登录";
   if (!status.installed) return "未检测到本机 Antigravity CLI（agy），请先安装后再登录。";
   if (status.authSource === "local_api_key") return "检测到 GEMINI_API_KEY 环境变量；登录 Google 账号后可改用 OAuth。";
   if (status.authIssue) {
     return /尚未登录|not signed in/iu.test(status.authIssue)
-      ? "尚未登录 Google 账号"
+      ? ""
       : `本机 Antigravity CLI 登录态不可用：${status.authIssue}`;
   }
-  return "尚未登录 Google 账号";
+  return "";
 });
 
 function clearAntigravityAuthPoll(): void {
@@ -1091,28 +1095,31 @@ const claudeLoginPending = computed(() => {
 });
 const claudeLoginCodeStage = computed(() =>
   claudeLoginFlow.value?.status === "pending");
-const claudeAuthActionDisabled = computed(() => !canUseEngineKeyRoute.value || claudeAuthBusy.value !== null);
+const claudeAuthActionDisabled = computed(() =>
+  !canUseEngineKeyRoute.value
+  || claudeAuthBusy.value !== null
+  || (claudeAuthLoading.value && !claudeAuth.value));
 const claudeLoginSubmitDisabled = computed(() =>
   claudeAuthActionDisabled.value || !claudeLoginCode.value.trim());
 const claudeAuthStatusText = computed(() => {
   if (claudeAuthError.value) return claudeAuthError.value;
   const status = claudeAuth.value;
-  if (!status) return claudeAuthLoading.value ? "正在读取本机 Claude CLI 状态..." : "";
+  if (!status) return "";
   const flow = status.login;
   if (flow?.status === "starting") return flow.message || "正在启动 Claude 登录...";
   if (flow?.status === "pending") return flow.message || "请在浏览器中登录 Claude 账号，然后粘贴授权码。";
   if (flow?.status === "verifying") return flow.message || "正在验证授权码...";
-  if (claudeSignedIn.value) return "已登录本机 Claude 账号，可作为 Anthropic 凭据使用。";
+  if (claudeSignedIn.value || flow?.status === "success") return "";
   if (flow?.status === "failed") return flow.message || "登录失败，请重试";
   if (flow?.status === "cancelled") return flow.message || "已取消登录";
   if (!status.installed) return "未检测到本机 Claude CLI，请先安装 Claude CLI 后再登录。";
   if (status.authSource === "local_api_key") return "检测到本机 Claude API Key；登录 Claude 账号后可改用 OAuth。";
   if (status.authIssue) {
     return /尚未登录|not signed in|缺少\s*refreshToken/iu.test(status.authIssue)
-      ? "尚未登录 Claude 账号"
+      ? ""
       : `本机 Claude CLI 登录态不可用：${status.authIssue}`;
   }
-  return "尚未登录 Claude 账号";
+  return "";
 });
 
 function clearClaudeAuthPoll(): void {
@@ -1693,6 +1700,41 @@ async function doActivate(id: string) {
 }
 
 /** 取消启用当前 Key；迟到响应只影响发起时的账号所有者。 */
+/** 将内置中转 Key 发送到当前账号注册邮箱，不在界面暴露明文。 */
+async function sendBuiltInRelayKeyToEmail(k: EngineKeyEntry): Promise<void> {
+  const target = getKeyRelayTarget(k);
+  if (!target || sendingRelayKeyId.value) return;
+  if (!canUseEngineKeyRoute.value || !config.isAccountSession) {
+    message.info(disabledReason.value || "请先登录账号后再发送内置中转 Key");
+    return;
+  }
+  const shouldApply = captureRelayScope();
+  const requestContext = captureKeyRequestContext(shouldApply);
+  sendingRelayKeyId.value = k.id;
+  try {
+    const res = await sendMyRelayKeyToEmail(requestContext, { providerId: target.providerId });
+    if (!shouldApply()) return;
+    if (!res.ok) throw new Error((res as { message?: string }).message ?? "发送内置中转 Key 失败");
+    message.success(`已将 ${target.label} 内置中转 Key 发送至注册邮箱${res.recipient ? ` ${res.recipient}` : ""}`);
+  } catch (error) {
+    const failure = shouldApply() ? error : createCancelledRequestError("scope-change");
+    if (isCancelledRequestError(failure)) return;
+    const text = failure instanceof Error ? failure.message : String(failure);
+    console.error("[engine-keys.relay-key-send.failed]", {
+      code: "RELAY_KEY_SEND_FAILED",
+      requestId: isApiResultError(failure) && typeof (failure.details as { requestId?: unknown } | undefined)?.requestId === "string"
+        ? (failure.details as { requestId: string }).requestId : null,
+      workspaceId: effectiveWorkspaceId.value,
+      keyId: k.id,
+      providerId: target.providerId,
+      rootCause: text,
+    });
+    message.error(text);
+  } finally {
+    sendingRelayKeyId.value = null;
+  }
+}
+
 async function doDeactivate(id: string) {
   const workspaceId = effectiveWorkspaceId.value;
   if (!canUseEngineKeyRoute.value || !workspaceId) {
@@ -1960,9 +2002,6 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
                   <CheckCircleFilled />已登录
                 </span>
               </div>
-              <div class="ek-panel__item-row">
-                <span class="ek-panel__item-hint">使用本机 Claude CLI 登录 Claude 账号。</span>
-              </div>
               <div v-if="claudeAuthStatusText" class="ek-panel__item-row">
                 <span class="ek-panel__item-hint">{{ claudeAuthStatusText }}</span>
               </div>
@@ -2000,7 +2039,7 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
                   v-if="!claudeLoginPending && !claudeSignedIn"
                   type="primary"
                   size="small"
-                  :loading="claudeAuthBusy === 'login'"
+                  :loading="claudeAuthBusy === 'login' || (claudeAuthLoading && !claudeAuth)"
                   :disabled="claudeAuthActionDisabled || claudeAuth?.installed === false"
                   data-analytics-event="engine_keys_panel_claude_login"
                   @click="doClaudeLoginStart"
@@ -2039,9 +2078,6 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
                   <CheckCircleFilled />已登录
                 </span>
               </div>
-              <div class="ek-panel__item-row">
-                <span class="ek-panel__item-hint">使用本机 Antigravity CLI 登录 Google 账号。</span>
-              </div>
               <div v-if="antigravityStatusText" class="ek-panel__item-row">
                 <span class="ek-panel__item-hint">{{ antigravityStatusText }}</span>
               </div>
@@ -2061,7 +2097,7 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
                   v-if="!antigravityLoginPending && !antigravitySignedIn"
                   type="primary"
                   size="small"
-                  :loading="antigravityAuthBusy === 'login'"
+                  :loading="antigravityAuthBusy === 'login' || (antigravityAuthLoading && !antigravityAuth)"
                   :disabled="antigravityActionDisabled || antigravityAuth?.installed === false"
                   @click="doAntigravityLoginStart"
                 >登录 Google</a-button>
@@ -2093,12 +2129,12 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
               <div class="ek-panel__item-row ek-panel__item-title-row">
                 <span class="ek-panel__item-label">ChatGPT 账号</span>
                 <span class="ek-panel__item-tag">本机 Codex CLI</span>
+                <span v-if="codexSubscriptionLoggedIn" class="ek-panel__item-badge">
+                  <CheckCircleFilled />已登录
+                </span>
                 <span v-if="codexSubscriptionSelected" class="ek-panel__item-badge">
                   <CheckCircleFilled />当前默认
                 </span>
-              </div>
-              <div class="ek-panel__item-row">
-                <span class="ek-panel__item-hint">使用本机 Codex CLI 登录 ChatGPT 账号。</span>
               </div>
               <div v-if="codexSubscriptionStatusText" class="ek-panel__item-row">
                 <span class="ek-panel__item-hint">{{ codexSubscriptionStatusText }}</span>
@@ -2137,7 +2173,7 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
                   v-if="!codexSubscriptionLoginPending && !codexSubscriptionLoggedIn"
                   type="primary"
                   size="small"
-                  :loading="codexSubscriptionBusy === 'login'"
+                  :loading="codexSubscriptionBusy === 'login' || (codexSubscriptionLoading && !codexSubscription)"
                   :disabled="codexSubscriptionActionDisabled || codexSubscription?.installed === false"
                   @click="doCodexSubscriptionLoginStart"
                   data-analytics-event="engine_keys_panel_codex_subscription_login"
@@ -2248,6 +2284,16 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
                   @click="doActivate(k.id)"
                  data-analytics-event="engine_keys_panel_do_activate">
                   启用
+                </a-button>
+                <a-button
+                  v-if="isKeyBuiltInRelay(k)"
+                  size="small"
+                  :loading="sendingRelayKeyId === k.id"
+                  :disabled="actionsDisabled || !config.isAccountSession"
+                  @click="sendBuiltInRelayKeyToEmail(k)"
+                  data-analytics-event="engine_keys_panel_send_built_in_key_email"
+                >
+                  发送到邮箱
                 </a-button>
                 <a-button
                   v-if="!isKeyBuiltInRelay(k)"

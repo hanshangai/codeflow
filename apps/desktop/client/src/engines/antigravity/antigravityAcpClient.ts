@@ -33,7 +33,8 @@ export class AcpRpcError extends Error {
   readonly code: number;
   readonly data: unknown;
 
-  constructor(code: number, message: string, data?: unknown) {
+  /** 保留本机请求方法供诊断，远端错误正文由调用方决定是否展示。 */
+  constructor(code: number, message: string, data?: unknown, readonly requestMethod?: string) {
     super(message);
     this.name = "AcpRpcError";
     this.code = code;
@@ -210,14 +211,16 @@ export class AntigravityAcpClient {
     await this.request("session/close", { sessionId }, timeoutMs);
   }
 
-  /** 关闭 stdin 并终止子进程；已结算的退出状态保持不变。 */
-  async dispose(): Promise<AcpClientExitInfo> {
-    if (this.disposed) return await this.exitPromise;
-    this.disposed = true;
-    try { this.child.stdin.end(); } catch { /* stdin 可能已关闭，退出状态由 exitPromise 结算。 */ }
+  /** 终止子进程并等待退出；强制停止可升级已开始的普通关闭。 */
+  async dispose(force = false): Promise<AcpClientExitInfo> {
+    if (this.disposed && !force) return await this.exitPromise;
+    if (!this.disposed) {
+      this.disposed = true;
+      try { this.child.stdin.end(); } catch { /* stdin 可能已关闭，退出状态由 exitPromise 结算。 */ }
+    }
     // 请求已因协议错误关闭不代表进程已退出，仍按真实退出状态决定是否终止。
     if (this.child.exitCode === null && this.child.signalCode === null) {
-      try { this.child.kill(); } catch { /* 退出竞态由 exitPromise 结算。 */ }
+      try { this.child.kill(force ? "SIGKILL" : "SIGTERM"); } catch { /* 退出竞态由 exitPromise 结算。 */ }
     }
     return await this.exitPromise;
   }
@@ -299,7 +302,7 @@ export class AntigravityAcpClient {
     if (message.error !== undefined) {
       const code = typeof error.code === "number" ? error.code : -32603;
       const text = typeof error.message === "string" ? error.message : "Antigravity ACP 请求失败";
-      pending.reject(new AcpRpcError(code, text, error.data));
+      pending.reject(new AcpRpcError(code, text, error.data, pending.method));
       return;
     }
     pending.resolve(message.result);

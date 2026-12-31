@@ -797,6 +797,12 @@ export class ThreadSessionManager {
     };
   }
 
+  /** 安装前检查运行、写入收尾及会话资源回收。 */
+  hasCliUpdateActivity(): boolean {
+    return this.activeOperationCountByThreadId.size > 0 || this.disposingByThreadId.size > 0
+      || this.codexRestartInFlight !== null || this.listActiveTurns().length > 0;
+  }
+
   /** 只读汇总运行中的回合，供退出确认与运行态展示使用。 */
   listActiveTurns(): Array<{ threadId: ThreadId; turnId: TurnId | null; engine: EngineType }> {
     const turns: Array<{ threadId: ThreadId; turnId: TurnId | null; engine: EngineType }> = [];

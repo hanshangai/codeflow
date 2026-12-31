@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessByStdio } from "node:child_process";
+import { startTrackedCliProcess } from "../../app/handlers/globalNpmInstallLock.js";
 import type { Readable, Writable } from "node:stream";
 
 import type { ClaudeLoginFlow } from "@codeflowai/shared";
@@ -140,7 +141,7 @@ export function createClaudeLoginManager(opts?: {
     }
     let child: ChildProcessByStdio<Writable, Readable, Readable>;
     try {
-      child = spawnLoginProcess(cli, [...cli.argsPrefix, "auth", "login"], loginEnv(cli.command));
+      child = startTrackedCliProcess(() => spawnLoginProcess(cli, [...cli.argsPrefix, "auth", "login"], loginEnv(cli.command)));
     } catch (error) {
       flow = { status: "failed", verificationUrl: null, message: `无法启动 Claude CLI：${sanitizeMessage(errorMessage(error))}`, startedAt, finishedAt: now() };
       return snapshot()!;

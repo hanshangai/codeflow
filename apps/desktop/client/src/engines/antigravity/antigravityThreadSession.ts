@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 import {
@@ -20,7 +21,6 @@ import {
 
 import { logger } from "../../logger.js";
 import { buildSharedWorkspaceProviderNativeDenyMessage, evaluateSharedWorkspaceProviderNativeToolPolicy } from "../../app/sharedWorkspaceToolPolicy.js";
-import { buildClientChildProcessEnv } from "../../runtime/clientProcessEnv.js";
 import { AssistantLifecycleTracker, buildAssistantCompletedEvent } from "../assistantLifecycle.js";
 import { normalizeTurnTimeoutPolicy, TurnTimeoutController } from "../turnTimeoutController.js";
 import { providerNativeInteractionToolsAllowed, providerNativeToolsDenied } from "../providerNativeToolPolicy.js";
@@ -36,7 +36,7 @@ import {
 } from "../threadSession.js";
 import { AntigravityAcpClient, AcpRpcError, type AcpRecord, type AcpSessionUpdateNotification } from "./antigravityAcpClient.js";
 import { ANTIGRAVITY_PLATFORM_MCP_SERVER_NAME, createAntigravityPlatformToolBridge, type AntigravityPlatformToolBridge } from "./antigravityPlatformTools.js";
-import { resolveAntigravityCli, type ResolvedAntigravityCli } from "./antigravityCli.js";
+import { buildAntigravityEnv, resolveAntigravityCli, type ResolvedAntigravityCli } from "./antigravityCli.js";
 import type { EngineCredentialConfig } from "../../enginesConfig.js";
 import type { EngineCredentialLease } from "../../security/builtInRelayCredentialService.js";
 
@@ -52,6 +52,7 @@ export type AntigravityThreadSessionOptions = {
   onEngineProcessSnapshot?: (snapshot: ManagedServiceSnapshot) => boolean;
   acquireCredential?: (input: { model?: string | null; turnId?: string }) => EngineCredentialLease;
   resolveCli?: () => ResolvedAntigravityCli;
+  modelTest?: { requestId: string; signal: AbortSignal };
 };
 
 type AcpPermissionOption = {
@@ -155,6 +156,44 @@ export class AntigravityThreadSession implements ThreadEngineSession {
     this.workspaceId = opts.workspaceId;
     this.threadId = opts.threadId;
     this.sessionId = opts.initialSessionId ?? null;
+  }
+
+  /** 用现有 Google 登录态验证指定模型，测试事件不进入工作区会话。 */
+  static async testAccountModel(input: {
+    modelId: string;
+    requestId: string;
+    signal: AbortSignal;
+    resolveCli?: AntigravityThreadSessionOptions["resolveCli"];
+  }): Promise<void> {
+    input.signal.throwIfAborted();
+    const id = `model-test-${crypto.randomUUID()}`;
+    const workspacePath = await fs.promises.mkdtemp(path.join(os.tmpdir(), "codeflow-model-test-"));
+    const session = new AntigravityThreadSession({
+      workspacePath,
+      workspaceId: id as WorkspaceId,
+      threadId: id as ThreadId,
+      onSessionId: () => {},
+      resolveCli: input.resolveCli,
+      modelTest: { requestId: input.requestId, signal: input.signal },
+    });
+    try {
+      await session.sendMessage({
+        turnId: id as TurnId, userItemId: `${id}-user` as ItemId,
+        assistantItemId: `${id}-assistant`, reasoningItemId: `${id}-reasoning`, images: [],
+        model: input.modelId, text: "Reply with OK only. Do not use tools.",
+        accessMode: "read-only", providerNativeToolPolicy: "deny",
+      }, { conversation: () => {}, raw: () => {} });
+    } catch (error) {
+      if (error instanceof AcpRpcError) {
+        throw Object.assign(new Error(`Antigravity 模型测试失败（${error.requestMethod ?? "ACP"}，错误码 ${error.code}）`, { cause: error }), {
+          code: "MODEL_TEST_ACP_ERROR",
+        });
+      }
+      throw error;
+    } finally {
+      await session.dispose();
+      await fs.promises.rm(workspacePath, { recursive: true, force: true, maxRetries: 3 });
+    }
   }
 
   getSessionId(): SessionId | null {
@@ -401,11 +440,14 @@ export class AntigravityThreadSession implements ThreadEngineSession {
     this.assistantLifecycle.clear();
   }
 
-  /** 启动 ACP 回合，并在提交 prompt 前记录脱敏的线路配置。 */
+  /** 启动并认证 ACP 进程，提交 prompt 前记录脱敏的线路配置。 */
   private async runTurn(active: ActiveTurn, credentialConfig: EngineCredentialConfig | null): Promise<{ responseText: string }> {
+    const testSignal = this.opts.modelTest?.signal;
+    testSignal?.throwIfAborted();
     const cli = (this.opts.resolveCli ?? resolveAntigravityCli)();
     const env = buildAntigravityEnv(cli, credentialConfig);
     const input = active.input;
+    const authMethod = credentialConfig?.apiKey ? "gemini-api-key" : "oauth-personal";
     const timeoutController = new TurnTimeoutController({
       workspaceId: this.workspaceId,
       threadId: this.threadId,
@@ -433,6 +475,8 @@ export class AntigravityThreadSession implements ThreadEngineSession {
     const promptBody = String(input.userMessage ?? input.text ?? "");
     const cleanupErrors: unknown[] = [];
     let primaryError: unknown;
+    // 测试的同一时间预算覆盖 ACP 初始化、认证、发送和关闭请求。
+    const abortModelTest = () => { void active.client?.dispose(true); };
     try {
       this.throwIfTurnAborted(active);
       if (active.platformTools) {
@@ -453,8 +497,18 @@ export class AntigravityThreadSession implements ThreadEngineSession {
         cwd: this.opts.workspacePath,
         env,
         defaultTimeoutMs: 30_000,
-        onSessionUpdate: (notification) => this.handleSessionUpdate(active, notification),
+        onSessionUpdate: (notification) => {
+          if (testSignal && active.acceptingUpdates && ["tool_call", "tool_call_update"].includes(String(notification.update.sessionUpdate))) {
+            this.failActiveTurn(active, Object.assign(new Error("模型测试触发了工具调用"), { code: "MODEL_TEST_TOOL_REQUEST" }));
+            return;
+          }
+          this.handleSessionUpdate(active, notification);
+        },
         onRequest: (method, params) => {
+          if (testSignal) {
+            this.failActiveTurn(active, Object.assign(new Error("模型测试触发了客户端工具或审批请求"), { code: "MODEL_TEST_TOOL_REQUEST" }));
+            throw new AcpRpcError(-32601, "模型测试不允许客户端工具或审批请求");
+          }
           if (method === "session/request_permission" && active.promptProgress) active.promptProgress.permissionRequests++;
           return this.handleAgentRequest(active, method, params);
         },
@@ -466,19 +520,20 @@ export class AntigravityThreadSession implements ThreadEngineSession {
         },
       });
       active.client = client;
+      testSignal?.addEventListener("abort", abortModelTest, { once: true });
+      testSignal?.throwIfAborted();
 
       const init = await client.initialize();
       this.throwIfTurnAborted(active);
       const agentCapabilities = asRecord(init.agentCapabilities);
       const appendSupported = asRecord(asRecord(asRecord(agentCapabilities._meta).antigravity).systemPrompt).append === true;
       const authMethods = Array.isArray(init.authMethods) ? init.authMethods.map((method) => asRecord(method)) : [];
-      if (credentialConfig?.apiKey) {
-        if (!authMethods.some((method) => method.id === "gemini-api-key")) {
-          throw new Error("当前 Antigravity CLI 不支持 gemini-api-key 登录方式");
-        }
-        await client.authenticate("gemini-api-key");
-        this.throwIfTurnAborted(active);
+      if (!authMethods.some((method) => method.id === authMethod)) {
+        throw new Error(`当前 Antigravity CLI 不支持 ${authMethod} 登录方式`);
       }
+      // 已保存的 Google 登录态仍需在每个新 ACP 进程中显式选择认证方式。
+      await client.authenticate(authMethod);
+      this.throwIfTurnAborted(active);
 
       const contextAppend = [input.systemMessage, input.developerMessage]
         .map((value) => String(value ?? "").trim())
@@ -496,39 +551,16 @@ export class AntigravityThreadSession implements ThreadEngineSession {
       const mcpServers = active.bridge?.mcpServers ?? [];
 
       const existingSessionId = this.sessionId;
-      let sessionInfo: AcpRecord;
-      let sessionId: SessionId;
-      let sessionMode: "new" | "resumed" | "new_after_load_error" = "new";
-      if (existingSessionId) {
-        try {
-          sessionInfo = await client.loadSession({
-            sessionId: existingSessionId,
-            cwd: this.opts.workspacePath,
-            mcpServers,
-            ...(meta ? { meta } : {}),
-          });
-          sessionId = requireSessionId(sessionInfo);
-          if (sessionId !== existingSessionId) this.setSessionId(sessionId, active);
-          sessionMode = "resumed";
-        } catch (error) {
-          this.throwIfTurnAborted(active);
-          if (isAuthenticationRequired(error)) throw createLoginRequiredError(error);
-          logger.warn("antigravity-session", "session load failed; creating new session", {
-            workspaceId: this.workspaceId, threadId: this.threadId, turnId: active.turnId,
-            sessionId: existingSessionId, rootCause: error instanceof Error ? error.message : String(error),
-          });
-          sessionInfo = await this.openNewSession(client, mcpServers, meta);
-          sessionId = requireSessionId(sessionInfo);
-          this.setSessionId(sessionId, active);
-          sessionMode = "new_after_load_error";
-        }
-      } else {
-        sessionInfo = await this.openNewSession(client, mcpServers, meta);
-        sessionId = requireSessionId(sessionInfo);
-        this.setSessionId(sessionId, active);
-      }
+      const sessionMode = existingSessionId ? "resumed" : "new";
+      const sessionOptions = { cwd: this.opts.workspacePath, mcpServers, ...(meta ? { meta } : {}) };
+      // 恢复失败由原回合报告，保留原会话 ID 供重试。
+      const sessionInfo = existingSessionId
+        ? await client.loadSession({ ...sessionOptions, sessionId: existingSessionId })
+        : await client.newSession(sessionOptions);
+      const sessionId = requireSessionId(sessionInfo);
       active.sessionId = sessionId;
       this.throwIfTurnAborted(active);
+      if (sessionId !== existingSessionId) this.setSessionId(sessionId, active);
 
       await this.applyRuntimeConfiguration(active, client, sessionId, sessionInfo);
       this.throwIfTurnAborted(active);
@@ -580,7 +612,6 @@ export class AntigravityThreadSession implements ThreadEngineSession {
         this.flushPendingAssistantMessage(active);
         if (active.fatalError) throw active.fatalError;
         if (active.manualInterrupt) throw active.manualInterrupt;
-        if (isAuthenticationRequired(error)) throw createLoginRequiredError(error);
         throw error;
       } finally {
         active.acceptingUpdates = false;
@@ -604,10 +635,20 @@ export class AntigravityThreadSession implements ThreadEngineSession {
       if (active.manualInterrupt) throw active.manualInterrupt;
       if (result.stopReason === "cancelled") throw active.manualInterrupt ?? createManualInterruptError();
       this.completeAllAssistants(active, "provider");
+      if (testSignal) {
+        if (stopReason !== "end_turn") {
+          const reason = stopReason && ACP_STOP_REASONS.has(stopReason) ? stopReason : "unknown";
+          throw Object.assign(new Error(`模型测试未正常结束（${reason}）`), { code: "MODEL_TEST_INCOMPLETE_REPLY" });
+        }
+        if (!active.latestAssistantText.trim()) {
+          throw Object.assign(new Error("模型测试未收到有效回复"), { code: "MODEL_TEST_NO_REPLY" });
+        }
+      }
       return { responseText: active.latestAssistantText };
     } catch (error) {
-      primaryError = error;
-      throw error;
+      primaryError = authMethod === "oauth-personal" && isAuthenticationRequired(error)
+        ? createLoginRequiredError(error) : error;
+      throw primaryError;
     } finally {
       this.expirePendingApprovals(active, "Antigravity 回合已结束，审批请求已失效。");
       if (active.bridge) {
@@ -634,31 +675,19 @@ export class AntigravityThreadSession implements ThreadEngineSession {
           cleanupErrors.push(error);
         }
       }
+      testSignal?.removeEventListener("abort", abortModelTest);
       if (cleanupErrors.length) {
         if (!primaryError) {
           throw new AggregateError(cleanupErrors, "Antigravity 会话资源释放失败");
         }
         logger.warn("antigravity-session", "session cleanup failed after turn error", {
-          workspaceId: this.workspaceId, threadId: this.threadId, turnId: active.turnId,
-          rootCause: cleanupErrors.map((error) => error instanceof Error ? error.message : String(error)).join("; ").slice(0, 500),
+          ...this.promptLogContext(active), phase: "session/close",
+          rootCause: testSignal ? cleanupErrors.map(readAcpDiagnosticErrorCode)
+            : cleanupErrors.map((error) => error instanceof Error ? error.message : String(error)).join("; ").slice(0, 500),
         });
       }
       timeoutController.stop();
       if (active.timeoutController === timeoutController) active.timeoutController = null;
-    }
-  }
-
-  /** 创建 ACP 会话；把未登录/认证失效错误统一转换为可操作提示码。 */
-  private async openNewSession(client: AntigravityAcpClient, mcpServers: unknown[], meta: AcpRecord | undefined): Promise<AcpRecord> {
-    try {
-      return await client.newSession({
-        cwd: this.opts.workspacePath,
-        mcpServers,
-        ...(meta ? { meta } : {}),
-      });
-    } catch (error) {
-      if (isAuthenticationRequired(error)) throw createLoginRequiredError(error);
-      throw error;
     }
   }
 
@@ -681,6 +710,9 @@ export class AntigravityThreadSession implements ThreadEngineSession {
         const switched = await client.setConfigOption(sessionId, "model", model);
         if (Array.isArray(switched.configOptions)) {
           configOptions = switched.configOptions.map((item) => asRecord(item));
+        }
+        if (this.opts.modelTest && configOptions.find(option => option.id === "model")?.currentValue !== model) {
+          throw Object.assign(new Error(`Antigravity 未确认切换到目标模型：${model}`), { code: "MODEL_TEST_MODEL_MISMATCH" });
         }
         modelChanged = true;
       }
@@ -786,7 +818,7 @@ export class AntigravityThreadSession implements ThreadEngineSession {
   /** 关联同一回合的线路、ACP 进度和进程退出记录。 */
   private promptLogContext(active: ActiveTurn) {
     return {
-      requestId: active.turnId, workspaceId: this.workspaceId, threadId: this.threadId,
+      requestId: this.opts.modelTest?.requestId ?? active.turnId, workspaceId: this.workspaceId, threadId: this.threadId,
       turnId: active.turnId, sessionId: active.sessionId, phase: "session/prompt",
     };
   }
@@ -1216,25 +1248,6 @@ function classifyAntigravityExecutorFailure(text: string): {
     rootCause: "Antigravity CLI reported an executor failure" };
 }
 
-/** 构造 agy 子进程环境：有托管凭据时清理冲突变量并注入本回合凭据，否则保留本机原生认证环境。 */
-export function buildAntigravityEnv(cli: ResolvedAntigravityCli, credentialConfig: EngineCredentialConfig | null): NodeJS.ProcessEnv {
-  const env = buildClientChildProcessEnv(process.env, cli.command);
-  if (credentialConfig?.apiKey) {
-    for (const key of [
-      "GEMINI_API_KEY",
-      "GOOGLE_GEMINI_BASE_URL",
-      "GOOGLE_API_KEY",
-      "AGY_LLM_GATEWAY_URL",
-      "AGY_LLM_GATEWAY_API_KEY",
-    ]) {
-      delete env[key];
-    }
-    env.GEMINI_API_KEY = credentialConfig.apiKey;
-    if (credentialConfig.baseUrl) env.GOOGLE_GEMINI_BASE_URL = credentialConfig.baseUrl;
-  }
-  return env;
-}
-
 /** 只提取 HTTP(S) 主机名，区分未设置和无法解析的地址。 */
 function readConfiguredEndpointHost(value: string | undefined): string | null {
   const input = value?.trim();
@@ -1259,9 +1272,10 @@ function requireSessionId(sessionInfo: AcpRecord): SessionId {
   return id as SessionId;
 }
 
+/** 仅将明确要求登录的 ACP 错误映射为未登录提示。 */
 function isAuthenticationRequired(error: unknown): boolean {
   if (!(error instanceof AcpRpcError)) return false;
-  return /authentication required|not signed in|login/iu.test(error.message);
+  return /\b(?:authentication required|not signed in|not logged in|login required|please (?:log in|sign in))\b/iu.test(error.message);
 }
 
 function createLoginRequiredError(cause: unknown): Error {

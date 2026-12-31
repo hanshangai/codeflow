@@ -7,6 +7,7 @@ import { useChatStore } from "../src/store/chat.ts";
 import { useEngineStore } from "../src/store/engine.ts";
 import { useEngineKeysStore } from "../src/store/engineKeys.ts";
 import { useConfigStore } from "../src/store/config.ts";
+import { formatContextWindow } from "../src/utils/formatContextWindow.ts";
 
 for (const engine of ["codex", "claude"] as EngineType[]) {
   test(`${engine} 新会话按目录标准档或最大窗口创建且不请求账号偏好`, async t => {
@@ -51,7 +52,15 @@ for (const engine of ["codex", "claude"] as EngineType[]) {
 test("聊天输入框提供标准/扩展两档窗口并在首条消息后锁定", () => {
   const source = readFileSync(new URL("../src/features/composer/components/chat-composer.vue", import.meta.url), "utf8");
   assert.match(source, /getModelContextWindowTiers/u);
-  assert.match(source, /标准 \{\{ formatTierTokens\(contextWindowTiers\.standard\) \}\}/u);
-  assert.match(source, /扩展 \{\{ formatTierTokens\(contextWindowTiers\.extended\) \}\}/u);
+  assert.match(source, /标准 \{\{ formatContextWindow\(contextWindowTiers\.standard\) \}\}/u);
+  assert.match(source, /扩展 \{\{ formatContextWindow\(contextWindowTiers\.extended\) \}\}/u);
   assert.match(source, /:disabled="threadConfigLocked"/u);
+});
+
+test("上下文窗口缩写统一保留两位小数", () => {
+  assert.equal(formatContextWindow(1_048_576), "1.05M");
+  assert.equal(formatContextWindow(1_000_000), "1.00M");
+  assert.equal(formatContextWindow(500_000), "500.00K");
+  assert.equal(formatContextWindow(258_456), "258.46K");
+  assert.equal(formatContextWindow(512), "512");
 });
