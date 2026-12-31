@@ -5110,9 +5110,8 @@ onBeforeUnmount(() => {
             type="info"
             show-icon
             closable
-            class="settings-inline-note"
+            class="orchestration-metrics__evidence-alert settings-inline-note"
             :message="`Prompt Snapshot 目录仅展示最近 ${evidenceData.promptSnapshots.length} / ${evidenceData.promptSnapshotTotal} 条。`"
-            class="orchestration-metrics__evidence-alert"
           />
 
           <section v-if="evidenceData.traceDetail" class="orchestration-metrics__evidence-section">
@@ -5143,9 +5142,8 @@ onBeforeUnmount(() => {
                   type="info"
                   show-icon
                   closable
-                  class="settings-inline-note"
+                  class="orchestration-metrics__evidence-alert settings-inline-note"
                   :message="`当前只返回最近 ${evidenceData.traceDetail.conversationEvents.length} / ${evidenceData.traceDetail.conversationEventCount} 条 canonical 事件。`"
-                  class="orchestration-metrics__evidence-alert"
                 />
                 <a-collapse v-if="evidenceData.traceDetail.conversationEvents.length" :bordered="false">
                   <a-collapse-panel v-for="event in evidenceData.traceDetail.conversationEvents" :key="event.seq" :header="conversationEvidenceLabel(event)">
@@ -5160,9 +5158,8 @@ onBeforeUnmount(() => {
                   type="info"
                   show-icon
                   closable
-                  class="settings-inline-note"
+                  class="orchestration-metrics__evidence-alert settings-inline-note"
                   :message="`当前只返回最近 ${evidenceData.traceDetail.rawEngineEvents.length} / ${evidenceData.traceDetail.rawEngineEventCount} 条 raw 事件。`"
-                  class="orchestration-metrics__evidence-alert"
                 />
                 <a-collapse v-if="evidenceData.traceDetail.rawEngineEvents.length" :bordered="false">
                   <a-collapse-panel v-for="event in evidenceData.traceDetail.rawEngineEvents" :key="event.seq" :header="rawEvidenceLabel(event)">
