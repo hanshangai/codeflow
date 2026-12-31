@@ -12,8 +12,8 @@ import type {
 } from "@codeflowai/shared";
 
 export const auditOperationTypeOptions: Array<{ value: AuditOperationType; label: string }> = [
-  { value: "package_purchase", label: "套餐购买/续费" },
-  { value: "package_adjustment", label: "套餐调整" },
+  { value: "package_purchase", label: "历史订单购买/续费" },
+  { value: "package_adjustment", label: "历史额度调整" },
   { value: "password_change", label: "密码变更" },
   { value: "member_management", label: "成员管理" },
   { value: "user_profile_change", label: "个人信息变更" },
@@ -101,7 +101,7 @@ export function formatEnterpriseMemberDisplayRole(role: EnterpriseMemberDisplayR
 export function formatPackageSource(summary: PackageSummary | null | undefined): string {
   if (!summary) return "-";
   if (!summary.sourceType) {
-    return summary.isEnterprise ? "企业套餐" : "个人用户";
+    return summary.isEnterprise ? "企业版" : "个人用户";
   }
   if (summary.sourceType === "renew") return "续费";
   if (summary.sourceType === "manual_adjust") return "人工调整";

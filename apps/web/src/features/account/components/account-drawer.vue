@@ -5,6 +5,7 @@ import { useRouter } from "vue-router";
 import {
   BankOutlined,
   CopyOutlined,
+  EditOutlined,
   LinkOutlined,
   LeftOutlined,
   PlusOutlined,
@@ -55,7 +56,7 @@ const CANCEL_COPY = {
   tab: "账户注销",
   action: "注销账号",
   modalTitle: "确认注销账号",
-  modalIntro: "请再次确认注销操作。注销后你将无法再使用当前账号登录，且已有套餐权益将按规则处理。",
+  modalIntro: "请再次确认注销操作。注销后你将无法再使用当前账号登录。",
   reasonLabel: "注销原因",
   otherPlaceholder: "可填写其他原因说明（非必填）",
   reasonRequired: "请选择注销原因",
@@ -299,7 +300,7 @@ let relayKeyRequestSeq = 0;
 
 /** 读取当前账号的大模型中转 Key 与 URL，仅最新请求可更新面板。 */
 async function loadRelayKey(): Promise<void> {
-  if (config.isDesktop || !props.summary?.userId) return;
+  if (!props.summary?.userId) return;
   const requestSeq = ++relayKeyRequestSeq;
   relayKeyLoading.value = true;
   relayKeyError.value = null;
@@ -575,9 +576,9 @@ watch(
 );
 
 watch(
-  () => [props.open, props.summary?.userId ?? "", config.isDesktop, config.serverWsOrigin, config.sessionToken] as const,
-  ([open, userId, isDesktop]) => {
-    if (!open || isDesktop || !userId) {
+  () => [props.open, props.summary?.userId ?? "", config.serverWsOrigin, config.sessionToken] as const,
+  ([open, userId]) => {
+    if (!open || !userId) {
       relayKeyRequestSeq += 1;
       relayKey.value = null;
       relayKeyError.value = null;
@@ -944,54 +945,51 @@ function saveEnterpriseProfile(): void {
                       </div>
                     </div>
                     <div ref="passwordSectionRef" class="account-drawer__profile-buttons">
-                      <a-button size="small" :disabled="profileBusy" @click="openProfileEditModal" data-analytics-event="account_drawer_open_profile_modal">编辑资料</a-button>
-                      <a-button size="small" :loading="changingPassword" @click="openPasswordModal" data-analytics-event="account_drawer_open_password_modal">修改密码</a-button>
+                      <a-button size="small" :disabled="profileBusy" aria-label="编辑资料" title="编辑资料" @click="openProfileEditModal" data-analytics-event="account_drawer_open_profile_modal">
+                        <template #icon><EditOutlined /></template>
+                      </a-button>
+                      <a-button v-if="isH5Surface" size="small" :loading="changingPassword" @click="openPasswordModal" data-analytics-event="account_drawer_open_password_modal">修改密码</a-button>
                     </div>
                   </div>
                 </section>
 
-                <section v-if="!config.isDesktop" class="account-drawer__panel account-drawer__key-panel">
+                <section class="account-drawer__panel account-drawer__panel--wide account-drawer__key-panel">
                   <header class="account-drawer__panel-head">
                     <div>
-                      <strong>大模型中转 KEY</strong>
+                      <strong>CodeFlow中转</strong>
                     </div>
                     <a-tag v-if="relayKey" color="green" :bordered="false">Key 可用</a-tag>
                   </header>
 
                   <a-alert v-if="relayKeyError" type="error" show-icon :message="relayKeyError" />
-                  <a-skeleton v-else-if="relayKeyLoading && !relayKey" active :paragraph="{ rows: 3 }" />
+                  <a-skeleton v-else-if="relayKeyLoading && !relayKey" active :paragraph="{ rows: 2 }" />
 
                   <template v-else-if="relayKey">
-                    <div class="account-drawer__key-strip">
-                      <span>{{ relayKey.providerLabel }} Key</span>
-                      <strong class="account-drawer__key-value">{{ relayKey.rawKey }}</strong>
-                    </div>
-
-                    <div class="account-drawer__key-strip">
-                      <span>中转 URL</span>
-                      <strong class="account-drawer__key-value">{{ relayKey.baseUrl }}</strong>
-                    </div>
-
-                    <div class="account-drawer__key-actions">
-                      <div class="account-drawer__key-action-copy">
-                        <strong>发送到邮箱</strong>
-                        <span>把当前大模型中转 Key 和 URL 投递到注册邮箱，不会生成新的 Key。</span>
+                    <div class="account-drawer__key-strips">
+                      <div class="account-drawer__key-strip">
+                        <span>Key</span>
+                        <strong class="account-drawer__key-value">{{ relayKey.rawKey }}</strong>
                       </div>
-                      <a-button type="primary" :loading="sendingRelayKey" @click="sendRelayKeyToEmail" data-analytics-event="account_drawer_send_relay_key">
-                        发送 Key
-                      </a-button>
+
+                      <div class="account-drawer__key-strip">
+                        <span>URL</span>
+                        <strong class="account-drawer__key-value">{{ relayKey.baseUrl }}</strong>
+                      </div>
                     </div>
 
-                    <div class="account-drawer__notes account-drawer__notes--compact">
-                      <div class="account-drawer__note-item">
+                    <div class="account-drawer__key-footer">
+                      <span class="account-drawer__key-hint">
                         <SafetyCertificateOutlined />
-                        <span>请妥善保管 Key，避免泄露。</span>
-                      </div>
+                        请妥善保管 Key，避免泄露
+                      </span>
+                      <a-button type="primary" :loading="sendingRelayKey" @click="sendRelayKeyToEmail" data-analytics-event="account_drawer_send_relay_key">
+                        发送到邮箱
+                      </a-button>
                     </div>
                   </template>
 
                   <div v-else-if="!relayKeyLoading" class="account-drawer__empty-panel">
-                    <strong>当前账号未开通大模型中转 Key</strong>
+                    <strong>当前账号未开通 CodeFlow 中转 Key</strong>
                     <p>请在“设置 → 模型配置”中启用内置中转后重试。</p>
                   </div>
                 </section>
@@ -1105,6 +1103,7 @@ function saveEnterpriseProfile(): void {
 
               <section v-if="!isH5Surface" ref="cancelSectionRef" class="account-drawer__panel">
                 <div class="account-drawer__account-actions">
+                  <a-button :loading="changingPassword" @click="openPasswordModal" data-analytics-event="account_drawer_open_password_modal">修改密码</a-button>
                   <a-button :loading="loggingOut" @click="emit('logout')" data-analytics-event="account_drawer_logout">退出登录</a-button>
                   <a-button type="primary" danger :loading="cancellingAccount" @click="openCancellationModal" data-analytics-event="account_drawer_open_cancellation_modal">
                     {{ CANCEL_COPY.action }}
@@ -1736,14 +1735,21 @@ function saveEnterpriseProfile(): void {
 }
 
 .account-drawer__key-panel {
-  gap: 14px;
+  gap: 12px;
+}
+
+.account-drawer__key-strips {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+  gap: 12px;
 }
 
 .account-drawer__key-strip {
   display: grid;
-  gap: 6px;
-  padding: 14px;
-  border-radius: 14px;
+  gap: 5px;
+  min-width: 0;
+  padding: 11px 14px;
+  border-radius: 12px;
   border: 1px solid color-mix(in srgb, var(--app-accent) 12%, var(--app-border));
   background: color-mix(in srgb, var(--app-accent) 7%, var(--app-panel-bg));
 }
@@ -1758,37 +1764,32 @@ function saveEnterpriseProfile(): void {
 .account-drawer__key-value {
   font-family: Consolas, "SFMono-Regular", monospace;
   color: var(--app-text);
-  font-size: 16px;
-  line-height: 1.45;
+  font-size: 13px;
+  line-height: 1.5;
   word-break: break-all;
 }
 
-.account-drawer__key-action-copy span {
+.account-drawer__key-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--app-accent) 8%, var(--app-border));
+}
+
+.account-drawer__key-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   color: var(--app-muted);
   font-size: 12px;
   line-height: 1.5;
 }
 
-.account-drawer__key-actions {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 10px 14px;
-  align-items: center;
-  padding: 14px;
-  border-radius: 14px;
-  border: 1px solid color-mix(in srgb, var(--app-accent) 8%, var(--app-border));
-  background: color-mix(in srgb, var(--app-panel-bg) 96%, #fffaf5);
-}
-
-.account-drawer__key-action-copy {
-  display: grid;
-  gap: 4px;
-  min-width: 0;
-}
-
-.account-drawer__key-action-copy strong {
-  color: var(--app-text);
-  font-size: 14px;
+.account-drawer__key-hint :deep(svg) {
+  color: var(--app-accent);
 }
 
 .account-drawer__detail-grid {
@@ -2056,11 +2057,15 @@ function saveEnterpriseProfile(): void {
     grid-template-columns: 1fr;
   }
 
-  .account-drawer__key-actions {
+  .account-drawer__key-strips {
     grid-template-columns: 1fr;
   }
 
-  .account-drawer__key-actions :deep(.ant-btn) {
+  .account-drawer__key-footer {
+    align-items: stretch;
+  }
+
+  .account-drawer__key-footer :deep(.ant-btn) {
     width: 100%;
   }
 

@@ -3,7 +3,7 @@ import { DEFAULT_RELAY_USD_TO_CNY_RATE } from "@codeflowai/shared";
 
 export const ORDER_KIND_OPTIONS = [
   { value: "ALL", label: "订单类型" },
-  { value: "PACKAGE", label: "套餐订单" },
+  { value: "PACKAGE", label: "历史订单" },
   { value: "TOKEN", label: "Token充值" },
 ] as const;
 
@@ -24,7 +24,7 @@ export function formatPaymentStatus(status: PaymentOrderStatus | null | undefine
 
 export function formatOrderKind(kind: PaymentOrderKind | null | undefined): string {
   if (kind === "TOKEN") return "Token 充值";
-  if (kind === "PACKAGE") return "套餐订单";
+  if (kind === "PACKAGE") return "历史订单";
   return "-";
 }
 

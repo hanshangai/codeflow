@@ -164,7 +164,7 @@ const connect = async () => {
       <button class="mobile-action-item" :disabled="!isAccountLoggedIn" @click="account.openAccountDrawer()" data-analytics-event="mobile_settings_tab_open_account_drawer">
         <UserOutlined class="mobile-action-item__icon" />
         <span class="mobile-action-item__label">账号中心</span>
-        <span class="mobile-action-item__desc">{{ isAccountLoggedIn ? '查看套餐、Key 与密码修改' : '请先使用邮箱账号登录' }}</span>
+        <span class="mobile-action-item__desc">{{ isAccountLoggedIn ? '查看账号信息、Key 与密码修改' : '请先使用邮箱账号登录' }}</span>
         <span class="mobile-action-item__arrow">→</span>
       </button>
 

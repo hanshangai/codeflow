@@ -251,7 +251,7 @@ function handleDelete(record: AuditLogItem) {
         <div v-if="packageAuditRows(record).length" class="audit-log-table__package-detail">
           <article class="audit-log-table__detail-card audit-log-table__package-card">
             <header>
-              <strong>套餐调整摘要</strong>
+              <strong>历史额度调整摘要</strong>
               <span>关键字段</span>
             </header>
             <div class="audit-log-table__package-grid">

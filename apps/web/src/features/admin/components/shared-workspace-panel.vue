@@ -426,7 +426,7 @@ function disabledReasonLabel(reason: SharedWorkspaceUsageEligibilityReason | nul
     enterprise_member_inactive: "企业成员不可用",
     account_disabled: "账号已禁用",
     api_key_missing: "缺少可用 API Key",
-    enterprise_unavailable: "企业权益不可用",
+    enterprise_unavailable: "企业服务不可用",
     usage_unknown: "使用资格未知",
   };
   return reason ? map[reason] : "可邀请";

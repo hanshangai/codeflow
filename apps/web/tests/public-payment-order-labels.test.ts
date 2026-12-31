@@ -8,7 +8,7 @@ test("公开订单帮助仅导出普通订单实际消费的八项能力", () =>
 
 test("普通订单类型、状态、历史周期与金额保持原展示语义", () => {
   assert.deepEqual(labels.ORDER_KIND_OPTIONS.map(item => item.value), ["ALL", "PACKAGE", "TOKEN"]);
-  assert.equal(labels.formatOrderKind("PACKAGE"), "套餐订单");
+  assert.equal(labels.formatOrderKind("PACKAGE"), "历史订单");
   assert.equal(labels.formatOrderKind("TOKEN"), "Token 充值");
   assert.equal(labels.formatOrderKind(null), "-");
   assert.equal(labels.formatPaymentStatus("PAID"), "已支付");

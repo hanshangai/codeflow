@@ -1186,11 +1186,11 @@ function firstTextLine(value: string): string {
   return String(value ?? "").split(/\r?\n/)[0]?.trim().slice(0, 32) ?? "";
 }
 
-/** 已过期的付费能力点击时统一弹出续费提示。 */
+/** 企业停用或归属无效时统一弹出不可用提示。 */
 function showExpiredFeaturePrompt() {
   Modal.warning({
-    title: "套餐已到期",
-    content: "该功能暂无法使用。如需使用请尽快续费。",
+    title: "企业已停用或归属无效",
+    content: "当前企业已停用或归属无效，该功能暂无法使用。",
     okText: "知道了",
   });
 }
@@ -1752,8 +1752,8 @@ function summaryToneClass(tone: string | null | undefined): string {
 
             <div v-if="activeAssetView === 'assets' && knowledgeToolsetLocked && (activeAssetTab === 'skills' || activeAssetTab === 'tools')" class="orch-layout__locked-mask">
               <div class="orch-layout__locked-card">
-                <strong>套餐已到期</strong>
-                <p>该功能暂无法使用。如需使用请尽快续费。</p>
+                <strong>企业已停用或归属无效</strong>
+                <p>当前企业已停用或归属无效，该功能暂无法使用。</p>
               </div>
             </div>
           </div>

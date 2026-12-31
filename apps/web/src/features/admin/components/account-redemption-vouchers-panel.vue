@@ -22,11 +22,11 @@ const pageSizeOptions = ["5", "10", "20", "50", "100"];
 
 const contentText = {
   title: "流量兑换券",
-  description: "输入流量兑换券码兑换权益，并查看兑换记录",
+  description: "输入流量兑换券码兑换 Token，并查看兑换记录",
   codeLabel: "请输入流量兑换券码",
   submit: "立即兑换",
   empty: "暂无兑换记录",
-  success: "兑换成功，权益已更新",
+  success: "兑换成功，Token 已更新",
   inputRequired: "请输入流量兑换券码",
 } as const;
 
@@ -50,7 +50,7 @@ function formatTime(value: number | null | undefined): string {
 function formatContent(record: RedemptionRecordItem): string {
   const owner = record.enterpriseId ? `企业${record.enterpriseName ? `（${record.enterpriseName}）` : ""}` : "个人";
   if (record.redeemedChoice === "ENTERPRISE") return `${owner} 永久企业版`;
-  if (record.redeemedChoice === "PACKAGE") return `${owner} ${record.packageDeltaPersonMonths} 人月套餐`;
+  if (record.redeemedChoice === "PACKAGE") return `${owner} ${record.packageDeltaPersonMonths} 人月（历史）`;
   return `${owner} ${record.tokenDeltaAmountYuan} 元 Token`;
 }
 
@@ -58,7 +58,7 @@ function formatContent(record: RedemptionRecordItem): string {
 function formatBalance(record: RedemptionRecordItem): string {
   if (record.redeemedChoice === "ENTERPRISE") return "永久企业版已开通，Token 另计";
   if (record.redeemedChoice === "PACKAGE") {
-    return record.after.packageExpiresAt > 0 ? `套餐到期：${formatTime(record.after.packageExpiresAt)}` : "套餐余额已更新";
+    return record.after.packageExpiresAt > 0 ? `历史到期时间：${formatTime(record.after.packageExpiresAt)}` : "历史额度已更新";
   }
   const owner = record.enterpriseId ? "企业 Token 池" : "Token 余额";
   return `${owner}：${formatYuanAmount(record.after.tokenQuotaUsd * record.exchangeRateSnapshot)} 元`;

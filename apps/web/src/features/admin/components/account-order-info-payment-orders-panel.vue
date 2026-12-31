@@ -380,7 +380,7 @@ onMounted(() => {
     <header v-if="props.h5" class="account-order-info-payment-orders__h5-header">
       <div>
         <h1>订单</h1>
-        <p>套餐与账单</p>
+        <p>Token 充值与账单</p>
       </div>
       <span>{{ total }} 笔</span>
     </header>
@@ -388,7 +388,7 @@ onMounted(() => {
     <div v-if="!props.h5" class="account-order-info-payment-orders__header">
       <div>
         <h2 class="admin-panel__title">支付订单</h2>
-        <p class="admin-panel__description">当前账号可见的套餐和 Token 支付订单</p>
+        <p class="admin-panel__description">当前账号可见的支付订单</p>
       </div>
       <span class="account-order-info-payment-orders__query-summary">{{ paymentOrderQuerySummary }}</span>
     </div>

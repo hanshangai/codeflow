@@ -33,7 +33,7 @@ function confirmCancel(orderId: string) {
         <p class="payment-verification__eyebrow">微信支付核心能力一期</p>
         <h1>浏览器验证页</h1>
         <p class="payment-verification__intro">
-          这一页只验证固定商品下单、二维码支付、支付回调、主动查单和证据闭环，不承担套餐购买和权益开通。
+          这一页只验证固定商品下单、二维码支付、支付回调、主动查单和证据闭环，不承担正式商品购买和开通。
         </p>
       </div>
       <div class="payment-verification__masthead-facts">
