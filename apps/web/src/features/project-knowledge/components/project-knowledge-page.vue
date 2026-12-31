@@ -3101,7 +3101,7 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
             <a-tag v-if="statusLabel" :color="statusColor">{{ statusLabel }}</a-tag>
             <template v-if="!showUpdates && viewTab === 'node' && (documentText || editing) && node.contentMode !== 'reference' && editing">
               <a-button size="small" @click="editing = false; editContent = documentText">取消</a-button>
-              <a-button size="small" type="primary" :loading="busy" :disabled="!canWrite" @click="saveManual">保存到项目</a-button>
+              <a-button size="small" type="primary" :loading="busy" :disabled="!canWrite" @click="saveManual">保存</a-button>
             </template>
           </div>
         </div>
