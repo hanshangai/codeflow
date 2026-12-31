@@ -10,7 +10,7 @@ import { trackProductEvent } from "../analytics/analytics";
 import { applyPageSeo } from "../seo/pageSeo";
 import { resolveLegacyMobileRedirect } from "../features/account/legacyMobileRedirect";
 import { getDesktopBridge } from "../services/desktop";
-import { isDesktopLocalAccessView, requiresWorkspaceAccess } from "./workspaceAccess";
+import { isDesktopLocalAccessView, requiresWorkspaceAccess, shouldRedirectMobileHomeToChat } from "./workspaceAccess";
 import { getDesktopMigrationRedirect, markDesktopMigrationShown, shouldShowDesktopMigration } from "../features/desktop/desktopMigrationGuidance";
 
 const routes: RouteRecordRaw[] = [
@@ -71,8 +71,11 @@ router.beforeEach(async (to, from) => {
   const config = useConfigStore(pinia);
   const desktop = Boolean(getDesktopBridge());
   if (desktop && to.path === "/") return { path: "/chat" };
-  // Route mobile root through the existing chat login guard and return to /chat after authentication.
-  if (to.path === "/" && window.innerWidth < 768) {
+  // 移动端已登录直达会话；未登录留在首页，由首页提供登录入口。
+  if (to.path === "/" && shouldRedirectMobileHomeToChat({
+    isMobile: window.innerWidth < 768,
+    hasAccountSession: config.authMode === "account" && config.hasActiveSession,
+  })) {
     return { path: "/chat" };
   }
   const view = to.meta.mainView as MainView | undefined;

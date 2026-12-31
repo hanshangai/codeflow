@@ -246,7 +246,12 @@ function normalizeMobileStateForSurface(): void {
   if (currentSettingsTab === "office-bindings") {
     ui.clearMobilePages();
   }
-  const normalized = isH5Surface.value && ["home", "workspace", "orders"].includes(ui.activeMobileTab) ? "sessions" : resolveMobileTabForEntrySurface("standard", ui.activeMobileTab);
+  const landingForVisitor = ui.mainView === "landing" && !(config.authMode === "account" && config.hasActiveSession);
+  const normalized = isH5Surface.value && ["home", "workspace", "orders"].includes(ui.activeMobileTab)
+    ? "sessions"
+    : landingForVisitor
+      ? "home"
+      : resolveMobileTabForEntrySurface("standard", ui.activeMobileTab);
   if (normalized !== ui.activeMobileTab) ui.setActiveMobileTab(normalized);
 }
 
@@ -564,7 +569,8 @@ watch(
 watch(
   () => [ui.mainView, route.path] as const,
   async ([view]) => {
-    const normalizedTab = resolveMobileTabForMainView(view, activeTab.value);
+    const landingForVisitor = view === "landing" && !(config.authMode === "account" && config.hasActiveSession);
+    const normalizedTab = landingForVisitor ? "home" : resolveMobileTabForMainView(view, activeTab.value);
     if (normalizedTab !== activeTab.value) {
       activeTab.value = normalizedTab;
       await nextTick();
@@ -1039,7 +1045,7 @@ function confirmDelete(): void {
 
     <!-- 主内容区（Tab内容） -->
     <div v-show="!ui.currentMobilePage" class="app-content app-content--mobile" :class="{ 'app-content--h5': isH5Surface }">
-      <div v-if="!isH5Surface" v-show="activeTab === 'home'" class="mobile-tab-scroll">
+      <div v-if="!isH5Surface" v-show="ui.mainView === 'landing' || activeTab === 'home'" class="mobile-tab-scroll">
         <LandingPage @open-settings="appModals?.openSettings()" @enter-app="enterApplication" />
       </div>
 
@@ -1069,8 +1075,8 @@ function confirmDelete(): void {
       </div>
     </div>
 
-    <!-- 底部导航栏 -->
-    <div class="mobile-tabs">
+    <!-- 底部导航栏；未登录首页保留官网导航与登录入口，不展示工作台 Tab。 -->
+    <div v-if="ui.mainView !== 'landing'" class="mobile-tabs">
       <template v-if="isH5Surface">
         <button aria-label="会话" class="tab-btn tab-btn--h5" :class="{ active: activeTab === 'sessions' }" @click="activeTab = 'sessions'" data-analytics-event="mobile_layout_active_tab"><MessageOutlined /><span>会话</span></button>
         <button aria-label="文件" class="tab-btn tab-btn--h5" :class="{ active: activeTab === 'explorer' }" @click="activeTab = 'explorer'" data-analytics-event="mobile_layout_active_tab"><FolderOutlined /><span>文件</span></button>

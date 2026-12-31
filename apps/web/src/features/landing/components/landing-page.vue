@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 电脑官网：研发效率展示与桌面下载；手机沿既有路由进入 H5。
+// 官网首页：移动端未登录先展示首页并保留登录入口，已登录直接进入 H5 工作台。
 import { onMounted } from "vue";
 import { SOURCE_REPOSITORY_URL, WIKI_URL } from "../landingLinks";
 import LandingNav from "./LandingNav.vue";

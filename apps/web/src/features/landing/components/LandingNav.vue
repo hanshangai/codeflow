@@ -215,7 +215,46 @@ const isDownload = computed(() => route.path === "/download");
 
 @media (max-width: 767px) {
   .landing-nav {
+    padding: 10px 0 0;
+  }
+  .landing-nav__inner {
+    width: calc(100% - 24px);
+    min-height: 54px;
+    flex-wrap: nowrap;
+    gap: 8px;
+    padding: 6px 10px 6px 12px;
+    border-radius: 18px;
+  }
+  .landing-nav__logo {
+    width: 28px;
+    height: 28px;
+  }
+  .landing-nav__brand {
+    gap: 8px;
+    min-width: 0;
+  }
+  .landing-nav__brand-copy strong {
+    font-size: 14px;
+  }
+  .landing-nav__brand-copy small {
     display: none;
+  }
+  .landing-nav__links {
+    display: none;
+  }
+  .landing-nav__actions {
+    gap: 4px;
+  }
+  .landing-nav__actions :deep(.ant-btn) {
+    min-height: 36px;
+    padding: 0 10px;
+    font-size: 13px;
+  }
+  .landing-nav__action {
+    min-height: 36px;
+    padding: 0 12px;
+    font-size: 12px;
+    white-space: nowrap;
   }
 }
 </style>

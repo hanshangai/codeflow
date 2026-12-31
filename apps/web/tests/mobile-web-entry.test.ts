@@ -6,6 +6,7 @@ import ts from "typescript";
 import * as vue from "vue";
 import { resolveLegacyMobileRedirect } from "../src/features/account/legacyMobileRedirect.ts";
 import { buildLoginRouteLocation, resolvePostLoginTarget } from "../src/features/account/loginRedirect.ts";
+import { shouldRedirectMobileHomeToChat } from "../src/router/workspaceAccess.ts";
 
 /** 执行真实启动状态和模板，只隔离异步应用壳的加载。 */
 function applicationEntry(hasMigrationBridge: boolean) {
@@ -35,6 +36,13 @@ function applicationEntry(hasMigrationBridge: boolean) {
   const state = vue.proxyRefs(context);
   return () => visibleNodes(render(state, []));
 }
+
+test("移动端未登录先展示首页，已登录直达会话", () => {
+  assert.equal(shouldRedirectMobileHomeToChat({ isMobile: true, hasAccountSession: true }), true);
+  assert.equal(shouldRedirectMobileHomeToChat({ isMobile: true, hasAccountSession: false }), false);
+  assert.equal(shouldRedirectMobileHomeToChat({ isMobile: false, hasAccountSession: true }), false);
+  assert.equal(shouldRedirectMobileHomeToChat({ isMobile: false, hasAccountSession: false }), false);
+});
 
 test("retired office links retain business targets and discard authorization secrets", () => {
   const target = resolveLegacyMobileRedirect({

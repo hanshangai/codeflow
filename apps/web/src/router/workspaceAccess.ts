@@ -26,3 +26,11 @@ export function requiresWorkspaceAccess(view: MainView | undefined): boolean {
 export function isDesktopLocalAccessView(desktop: boolean, view: MainView | undefined): boolean {
   return desktop && Boolean(view && DESKTOP_LOCAL_ACCESS_VIEWS.has(view));
 }
+
+/** 移动端仅已登录用户直达会话；未登录留在首页展示登录入口。 */
+export function shouldRedirectMobileHomeToChat(input: {
+  isMobile: boolean;
+  hasAccountSession: boolean;
+}): boolean {
+  return input.isMobile && input.hasAccountSession;
+}
