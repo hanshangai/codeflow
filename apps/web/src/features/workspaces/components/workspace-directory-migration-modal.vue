@@ -824,7 +824,7 @@ function resolveStep(phase: WorkspaceDirectoryMigrationOperation["phase"]): numb
           <span>迁移后目录</span>
           <code>{{ targetPathPreview || "待填写" }}</code>
         </div>
-        <a-alert type="info" show-icon message="迁移成功后源目录仍会保留，不会自动删除。" />
+        <a-alert type="info" show-icon class="settings-inline-note" message="迁移成功后源目录仍会保留，不会自动删除。" />
         <a-alert
           v-if="hostedSharedName"
           type="warning"
@@ -886,7 +886,7 @@ function resolveStep(phase: WorkspaceDirectoryMigrationOperation["phase"]): numb
             <span>{{ formatBytes(operation?.copiedBytes ?? 0) }} / {{ formatBytes(operation?.sourceTotalBytes ?? 0) }}</span>
           </div>
           <a-progress :percent="Math.max(0, Math.min(100, operation?.progressPct ?? 0))" :status="isRecoveryRequired ? 'exception' : 'active'" />
-          <a-alert type="info" show-icon :message="`当前生效目录：${operation?.currentPath || currentPath}`" />
+          <a-alert type="info" show-icon class="settings-inline-note" :message="`当前生效目录：${operation?.currentPath || currentPath}`" />
         </template>
 
         <template v-else-if="isRecoveryRequired">
@@ -915,7 +915,7 @@ function resolveStep(phase: WorkspaceDirectoryMigrationOperation["phase"]): numb
             message="请重新安装依赖并重新构建项目"
             :description="excludedDependencyDescription"
           />
-          <a-alert type="info" show-icon message="请在外部 IDE 和终端重新打开新目录，确认项目正常后再自行处理源目录。" />
+          <a-alert type="info" show-icon class="settings-inline-note" message="请在外部 IDE 和终端重新打开新目录，确认项目正常后再自行处理源目录。" />
         </template>
 
         <template v-else-if="isFailed">

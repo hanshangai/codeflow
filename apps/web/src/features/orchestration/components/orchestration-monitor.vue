@@ -2808,6 +2808,7 @@ defineExpose({
             <a-alert
               type="info"
               show-icon
+              class="settings-inline-note"
               message="修改运行配置会自动为重跑起点和已有下游会话新建会话，确保新模型不会继承旧模型上下文。"
             />
           </template>

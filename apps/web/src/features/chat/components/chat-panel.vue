@@ -1923,6 +1923,7 @@ defineExpose({ locateMessage, prepareThreadSwitch });
             <a-alert
               v-else-if="activeThreadId && chat.threadLoadMetaByThreadId[activeThreadId]?.presentationPending"
               type="info"
+              class="settings-inline-note"
               message="会话历史已打开，正在准备完整索引；较早历史可继续分页读取。"
               show-icon
             />
@@ -2109,6 +2110,7 @@ defineExpose({ locateMessage, prepareThreadSwitch });
             <a-alert
               type="info"
               show-icon
+              class="settings-inline-note"
               :closable="false"
               message="此共享会话仅可查看：你不是该会话的创建者或参与人，不能输入或执行操作。"
             />

@@ -560,7 +560,7 @@ watch([filteredSuites, listFilter], ([list]) => {
     </Teleport>
 
     <a-alert v-if="loadError && suites.length" class="skill-market-panel__notice" type="warning" show-icon message="技能状态刷新失败" :description="`${loadError} 当前显示上次成功加载的数据，可点击刷新重试。`" />
-    <a-alert v-if="catalogOnly" class="skill-market-panel__notice" type="info" show-icon message="当前仅展示公共市场目录" description="当前没有可用的专属 Client 或工作区上下文，安装和操作已禁用。" />
+    <a-alert v-if="catalogOnly" class="skill-market-panel__notice settings-inline-note" type="info" show-icon message="当前仅展示公共市场目录" description="当前没有可用的专属 Client 或工作区上下文，安装和操作已禁用。" />
     <a-alert v-if="sharedWorkspaceMaintenanceLocked" class="skill-market-panel__notice" type="warning" show-icon :message="sharedWorkspaceMaintenanceLockedMessage" :description="sharedWorkspaceMaintenanceLockedDescription" />
 
     <section v-if="loading && !suites.length" class="skill-market-panel__loading"><a-spin size="small" /> <span>正在加载技能...</span></section>

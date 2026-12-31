@@ -1660,7 +1660,7 @@ function summaryToneClass(tone: string | null | undefined): string {
               type="error" show-icon message="部分资产加载失败，已显示可用资产" :description="assetPageLoadError">
               <template #action><a-button size="small" @click="retryAssetPageLoad">重新加载</a-button></template>
             </a-alert>
-            <a-alert v-if="selectedHostAsset && !selectedBuiltinAsset" type="info" show-icon
+            <a-alert v-if="selectedHostAsset && !selectedBuiltinAsset" type="info" show-icon class="settings-inline-note"
               message="此资产来自工作区所在电脑，仅供查看；请在该电脑上维护原定义。" />
             <div v-if="assetPageLoading && !activeAssetDataAvailable && !isSkillMarketView" class="orch-layout__asset-state">
               <a-spin size="large" />

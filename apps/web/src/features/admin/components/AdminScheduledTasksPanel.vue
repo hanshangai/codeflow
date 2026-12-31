@@ -1127,7 +1127,7 @@ function workflowStatusLabel(status: OrchestrationStatus): string {
       <a-tab-pane key="runs" tab="运行记录">
         <div class="scheduled-tasks__view">
           <a-alert v-if="runsError" type="error" show-icon :message="runsError" />
-          <a-alert v-if="!isOnDevice && !selectedRunsTask" type="info" show-icon message="请从定时任务列表选择任务查看运行记录" />
+          <a-alert v-if="!isOnDevice && !selectedRunsTask" type="info" show-icon class="settings-inline-note" message="请从定时任务列表选择任务查看运行记录" />
           <a-table
             class="scheduled-tasks__table scheduled-tasks__runs"
             row-key="id"

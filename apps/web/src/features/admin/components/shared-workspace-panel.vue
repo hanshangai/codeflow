@@ -884,6 +884,7 @@ onBeforeUnmount(() => {
       v-if="!managedEnterpriseId"
       type="info"
       show-icon
+      class="settings-inline-note"
       message="当前账号不在企业中，无法使用共享工作区"
     />
     <a-alert
@@ -986,6 +987,7 @@ onBeforeUnmount(() => {
       <a-alert
         type="info"
         show-icon
+        class="settings-inline-note"
         message="当前只允许工作区管理员绑定自己的在线本地端；绑定后共享工作区内的资料读取、流程使用和维护动作都会经 Server 鉴权后路由到该执行主机。"
       />
       <a-form class="shared-workspace-panel__modal-form" layout="vertical">
@@ -1122,6 +1124,7 @@ onBeforeUnmount(() => {
               <a-alert
                 type="info"
                 show-icon
+                class="settings-inline-note"
                 message="企业管理员和工作区管理员默认可维护共享资产；普通成员可按全员编辑或指定成员编辑获得维护权限。"
               />
               <a-form class="shared-workspace-panel__transfer-form" layout="vertical">
@@ -1250,6 +1253,7 @@ onBeforeUnmount(() => {
               <a-alert
                 type="info"
                 show-icon
+                class="settings-inline-note"
                 message="上传和下载只支持单文件；权限关闭时成员无法传输文件，拒绝记录会写入传输明细。"
               />
               <a-form class="shared-workspace-panel__transfer-form" layout="vertical">

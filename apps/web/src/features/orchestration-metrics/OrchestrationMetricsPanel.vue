@@ -3591,6 +3591,7 @@ onBeforeUnmount(() => {
       v-if="requiresCandidate && !selectedScopeId"
       type="info"
       show-icon
+      class="settings-inline-note"
       message="请选择统计范围"
       :description="candidateKind === 'enterprise' ? '选择企业后展示该企业授权范围内的编排度量。' : '选择用户后展示该用户自己的编排度量。'"
     />
@@ -3605,6 +3606,7 @@ onBeforeUnmount(() => {
       :type="freshnessStatus === 'fresh' ? 'success' : freshnessStatus === 'offline' ? 'info' : 'warning'"
       show-icon
       closable
+      class="settings-inline-note"
       :message="freshnessNoticeMessage"
       @close="dismissFreshnessNotice"
     />
@@ -4103,7 +4105,7 @@ onBeforeUnmount(() => {
       <section v-else-if="activeTab === 'conformance' && summary" class="orchestration-metrics__deep-view">
         <div class="orchestration-metrics__section-head"><h3>流程符合性</h3><div class="orchestration-metrics__section-actions"><span>逐节点对照冻结团队协作</span><a-popover trigger="click" placement="bottomRight"><template #content><div class="orchestration-metrics__metric-definition"><strong>流程符合性口径</strong><dl><div><dt>符合率</dt><dd>严格符合节点数 ÷（严格符合节点数 + 流程偏离节点数）。</dd></div><div><dt>合法跳过</dt><dd>冻结团队协作允许的条件分支未执行，不计为偏离。</dd></div><div><dt>人工覆盖</dt><dd>有明确人工授权的覆盖执行，单独展示且不计入严格符合率。</dd></div><div><dt>流程偏离</dt><dd>必需节点缺失、重复执行、非法分支或意外执行。</dd></div></dl></div></template><a-button type="text" size="small" aria-label="查看流程符合性口径"><template #icon><InfoCircleOutlined /></template></a-button></a-popover></div></div>
         <a-skeleton v-if="conformanceLoading && !conformance" active :paragraph="{ rows: 6 }" />
-        <a-alert v-else-if="conformanceCompatibilityUnavailable" type="info" show-icon closable message="当前服务尚未提供流程符合性数据，请完成服务端升级后刷新快照。" />
+        <a-alert v-else-if="conformanceCompatibilityUnavailable" type="info" show-icon closable class="settings-inline-note" message="当前服务尚未提供流程符合性数据，请完成服务端升级后刷新快照。" />
         <a-alert v-else-if="conformanceError" type="error" show-icon :message="conformanceError" />
         <template v-else-if="conformance">
           <div class="orchestration-metrics__flow-summary">
@@ -4262,7 +4264,7 @@ onBeforeUnmount(() => {
 
       <section v-else-if="activeTab === 'bottleneck' && summary" class="orchestration-metrics__deep-view">
         <div class="orchestration-metrics__section-head"><h3>多信号节点异常</h3><span>同一流程版本内，六项信号完整且各至少 5 个样本后排名</span></div>
-        <a-alert type="info" show-icon closable message="综合分用于发现异常线索，不代表节点直接导致交付问题。" />
+        <a-alert type="info" show-icon closable class="settings-inline-note" message="综合分用于发现异常线索，不代表节点直接导致交付问题。" />
         <div class="orchestration-metrics__rank-list">
           <div v-for="item in bottlenecks?.items ?? []" :key="item.key" class="orchestration-metrics__rank-row">
             <div class="orchestration-metrics__rank-head">
@@ -4271,7 +4273,7 @@ onBeforeUnmount(() => {
               <span>最小有效样本 {{ item.sampleCount }}</span>
               <em :class="{ 'is-ranked': item.rankingStatus === 'ranked' }">{{ bottleneckRankingText(item) }}</em>
             </div>
-            <a-alert v-if="item.privacy?.status === 'suppressed'" type="info" show-icon message="当前节点桶受小群体保护，仅保留版本、节点和样本量。" />
+            <a-alert v-if="item.privacy?.status === 'suppressed'" type="info" show-icon class="settings-inline-note" message="当前节点桶受小群体保护，仅保留版本、节点和样本量。" />
             <div v-else class="orchestration-metrics__bottleneck-components">
               <div v-for="component in bottleneckComponentRows(item)" :key="component.signal">
                 <strong>{{ component.label }}</strong>
@@ -4320,6 +4322,7 @@ onBeforeUnmount(() => {
           :type="correlationLoading ? 'info' : correlations?.pearson == null ? 'warning' : 'info'"
           show-icon
           closable
+          class="settings-inline-note"
           :message="correlationLoading ? '正在加载所选指标' : correlations?.warning ?? '暂无关联样本'"
         />
         <div class="orchestration-metrics__correlation-method">
@@ -5107,6 +5110,7 @@ onBeforeUnmount(() => {
             type="info"
             show-icon
             closable
+            class="settings-inline-note"
             :message="`Prompt Snapshot 目录仅展示最近 ${evidenceData.promptSnapshots.length} / ${evidenceData.promptSnapshotTotal} 条。`"
             class="orchestration-metrics__evidence-alert"
           />
@@ -5139,6 +5143,7 @@ onBeforeUnmount(() => {
                   type="info"
                   show-icon
                   closable
+                  class="settings-inline-note"
                   :message="`当前只返回最近 ${evidenceData.traceDetail.conversationEvents.length} / ${evidenceData.traceDetail.conversationEventCount} 条 canonical 事件。`"
                   class="orchestration-metrics__evidence-alert"
                 />
@@ -5155,6 +5160,7 @@ onBeforeUnmount(() => {
                   type="info"
                   show-icon
                   closable
+                  class="settings-inline-note"
                   :message="`当前只返回最近 ${evidenceData.traceDetail.rawEngineEvents.length} / ${evidenceData.traceDetail.rawEngineEventCount} 条 raw 事件。`"
                   class="orchestration-metrics__evidence-alert"
                 />

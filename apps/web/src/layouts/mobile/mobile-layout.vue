@@ -934,7 +934,7 @@ function confirmDelete(): void {
                       <a-input :value="config.serverWsOrigin" readonly />
                     </a-form-item>
                   </a-form>
-                  <a-alert v-if="!config.hasActiveSession" type="info" message="Web 端仅支持账号登录，请先登录账号后再建立连接。" show-icon />
+                  <a-alert v-if="!config.hasActiveSession" type="info" class="settings-inline-note" message="Web 端仅支持账号登录，请先登录账号后再建立连接。" show-icon />
                   <a-alert v-if="settingsConnectError" type="error" :message="settingsConnectError" show-icon closable @close="settingsConnectError = null" />
                   <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
                     <a-button
@@ -962,6 +962,7 @@ function confirmDelete(): void {
                 v-else-if="settingsPageTab === 'codeflowai-config'"
                 type="info"
                 show-icon
+                class="settings-inline-note"
                 message="请先创建或选择工作区"
                 description="工作区创建后才能维护 CodeFlow 功能参数。"
               />

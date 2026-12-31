@@ -334,6 +334,7 @@ onBeforeUnmount(() => resizeObserver?.disconnect());
         v-if="showPrivacyNotice"
         type="info"
         show-icon
+        class="settings-inline-note"
         closable
         message="当前范围已启用隐私保护"
         description="样本未达到群体展示条件，指标和代码提交明细已隐藏。"
@@ -344,6 +345,7 @@ onBeforeUnmount(() => resizeObserver?.disconnect());
         :type="data.coverageStatus === 'partial' ? 'warning' : 'info'"
         show-icon
         closable
+        class="settings-inline-note"
         :message="`${coverageMessage}。${coverageDescription}`"
         @close="dismissedCoverage = coverageSignature"
       />

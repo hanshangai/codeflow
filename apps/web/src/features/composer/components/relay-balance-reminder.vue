@@ -594,7 +594,7 @@ onUnmounted(() => {
             <p>消费时优先使用企业额度</p>
             <a-alert
               v-if="enterpriseFallbackNotice"
-              class="relay-balance-reminder__enterprise-alert"
+              class="relay-balance-reminder__enterprise-alert settings-inline-note"
               type="info"
               :message="enterpriseFallbackNotice"
             />

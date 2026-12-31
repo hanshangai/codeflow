@@ -85,7 +85,13 @@ onActivated(() => {
       <a-button :loading="state.loading" :disabled="!selectedWorkspaceId" @click="refresh" data-analytics-event="desktop_orchestration_metrics_panel_refresh">刷新</a-button>
     </div>
     <div class="desktop-metrics__scroll">
-      <a-alert type="info" show-icon message="本机运行事实" description="仅统计此设备、所选工作区已加载的编排记录。可在未登录或 Server 断连时读取；Token 为已记录用量，账单与账号汇总请切换云端分析。" />
+      <a-alert
+        type="info"
+        show-icon
+        class="settings-inline-note"
+        message="本机运行事实"
+        description="仅统计此设备、所选工作区已加载的编排记录。可在未登录或 Server 断连时读取；Token 为已记录用量，账单与账号汇总请切换云端分析。"
+      />
       <a-alert v-if="state.error" type="error" show-icon message="本机度量采集失败，请刷新重试" :description="`${state.error.message}（${state.error.code}；requestId: ${state.error.requestId}）已加载事实仅代表此前成功的分页。`" />
       <a-empty v-if="!config.localRuntimeReady" description="本机运行时尚未就绪" />
       <a-empty v-else-if="!selectedWorkspaceId" description="暂无可读取的本机工作区；共享或其他设备的数据请进入云端分析" />

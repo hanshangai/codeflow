@@ -637,7 +637,7 @@ onMounted(() => {
           </div>
         </a-spin>
 
-        <a-alert type="info" show-icon message="提交后平台将在1个工作日内处理，并发送到上述接收邮箱。" />
+        <a-alert type="info" show-icon class="settings-inline-note" message="提交后平台将在1个工作日内处理，并发送到上述接收邮箱。" />
       </div>
     </a-modal>
   </div>

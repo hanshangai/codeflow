@@ -648,6 +648,7 @@ watch(() => [configStore.serverWsOrigin, configStore.sessionToken, configStore.u
       v-if="installingPackage"
       type="info"
       show-icon
+      class="settings-inline-note"
       :message="`正在安装/更新 ${installingPackage}，其它 CLI 更新已暂时禁用。`"
     />
 
@@ -655,6 +656,7 @@ watch(() => [configStore.serverWsOrigin, configStore.sessionToken, configStore.u
       v-if="relaySyncingEngine"
       type="info"
       show-icon
+      class="settings-inline-note"
       :message="`正在同步 ${relaySyncingEngine === 'codex' ? 'Codex CLI' : 'Claude Code'} 内置中转 Key。`"
     />
 

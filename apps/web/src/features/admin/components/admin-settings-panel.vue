@@ -55,6 +55,7 @@ const themeMode = computed<ThemeMode>({
           v-else-if="props.view === 'workspaces'"
           type="info"
           show-icon
+          class="settings-inline-note"
           message="请先连接 Server 或启动本机 Client"
         />
         <CodeflowaiConfigPanel
@@ -66,6 +67,7 @@ const themeMode = computed<ThemeMode>({
           v-else
           type="info"
           show-icon
+          class="settings-inline-note"
           message="请先创建或选择工作区"
           description="工作区创建后才能维护基础配置。"
         />

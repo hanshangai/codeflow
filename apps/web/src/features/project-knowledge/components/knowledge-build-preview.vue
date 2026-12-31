@@ -457,7 +457,7 @@ defineExpose({ hasRecovery: () => Boolean(pendingApply.value || maintenancePendi
     <a-alert v-if="errorText" type="error" show-icon :message="errorText" />
     <div v-if="pendingApply" class="maintenance-default" role="alert"><span>上次采用尚未完成，已锁定原来的 {{ pendingApply.selections.length }} 项；可以恢复原请求或终止未生效部分。</span><a-button type="primary" :loading="saving" :disabled="!canWrite || loading" @click="apply">重试未完成采用</a-button><a-button danger :disabled="!canWrite || loading || saving" @click="cancelPending">终止本次采用</a-button></div>
     <a-alert v-if="cancelledAdoption" type="warning" show-icon :message="`已终止，已生效 ${cancelledAdoption.appliedNodeIds?.length ?? 0} 项，其余可重新生成。`" />
-    <a-alert v-if="preview && !preview.items.length && run.phase === 'completed'" type="info" show-icon :message="run.rationale || '分析已完成，本次无需新增内容。'" />
+    <a-alert v-if="preview && !preview.items.length && run.phase === 'completed'" type="info" show-icon class="settings-inline-note" :message="run.rationale || '分析已完成，本次无需新增内容。'" />
     <div v-if="(!embedded || recoveryOnly) && batchAdoption && allowAdoption && updateView && !updateView.schedule" class="maintenance-default">
       <details class="maintenance-options">
         <summary>采用后自动维护：{{ maintenanceEnabled ? `已开启（每天 ${maintenanceTime}）` : '未开启' }}</summary>

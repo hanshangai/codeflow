@@ -231,7 +231,7 @@ onBeforeUnmount(() => request?.abort());
         <li>非内置模型 Key 不迁移，需要在桌面版中重新录入。</li>
         <li>迁移失败时原数据保留，可重试；提示允许时可暂不迁移先进入新桌面。确认新桌面正常后再卸载旧 Client。</li>
       </ul>
-      <a-alert type="info" show-icon message="未检测到可迁移数据或迁移失败时，请先不要清理旧 Client 与项目目录；可联系支持协助排查。" />
+      <a-alert type="info" show-icon class="settings-inline-note" message="未检测到可迁移数据或迁移失败时，请先不要清理旧 Client 与项目目录；可联系支持协助排查。" />
       <a-button type="link" @click="router.push('/contact')" data-analytics-event="desktop_download_page_push">获取迁移帮助</a-button>
     </section>
     </main>
