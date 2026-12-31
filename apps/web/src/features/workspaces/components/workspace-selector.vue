@@ -290,19 +290,27 @@ const switchWorkspaceFromUserAction = (workspaceId: string): void => {
   config.switchWorkspace(workspaceId, { flushDrafts: true, source: "workspace_selector" });
 };
 
-/** 桌面直接选择本机创建，其他环境沿现有在线 Client 选择。 */
-const openCreate = () => {
+/** 桌面直接选择本机创建，其他环境沿现有在线 Client 选择；返回是否实际打开弹窗。 */
+const openCreate = (): boolean => {
   if (!config.canManageWorkspaces) {
     message.warning(config.isDesktop ? "本地运行时尚未就绪" : "请先连接 Server");
-    return;
+    return false;
   }
   if (!createClients.value.length) {
     message.warning("请先让至少一个 Client 在线");
-    return;
+    return false;
   }
   modalMode.value = "create";
   modalInitial.value = { title: "", path: "", clientId: resolveDefaultCreateClientId() ?? undefined };
   createOpen.value = true;
+  return true;
+};
+
+/** 弹层头部快捷新建：成功打开弹窗后再关闭切换弹层，失败保留原面板与搜索词。 */
+const openCompactCreate = (): void => {
+  if (!openCreate()) return;
+  compactOpen.value = false;
+  compactQuery.value = "";
 };
 
 /** 编辑当前本地工作区，共享关系继续由共享入口维护。 */
@@ -419,10 +427,25 @@ const handleCompactSelect = (workspaceId: string) => {
       <div class="ws-compact-panel">
         <div class="ws-compact-panel__header">
           <div class="ws-compact-panel__title">切换工作区</div>
-          <a-button type="text" size="small" :loading="refreshing" :disabled="!canOperate" aria-label="刷新工作区列表" @click.stop="refresh" data-analytics-event="workspace_selector_refresh">
-            <template #icon><ReloadOutlined /></template>
-            刷新
-          </a-button>
+          <div class="ws-compact-panel__actions">
+            <a-button
+              type="text"
+              size="small"
+              class="ws-compact-panel__create"
+              :disabled="!canOperate"
+              aria-label="新建工作区"
+              title="新建工作区"
+              @click="openCompactCreate"
+              data-analytics-event="workspace_selector_open_create"
+            >
+              <template #icon><PlusOutlined /></template>
+              新建工作区
+            </a-button>
+            <a-button type="text" size="small" :loading="refreshing" :disabled="!canOperate" aria-label="刷新工作区列表" @click.stop="refresh" data-analytics-event="workspace_selector_refresh">
+              <template #icon><ReloadOutlined /></template>
+              刷新
+            </a-button>
+          </div>
         </div>
         <a-alert v-if="refreshError" type="error" :message="refreshError" show-icon />
         <a-input
@@ -754,10 +777,26 @@ const handleCompactSelect = (workspaceId: string) => {
   gap: 8px;
 }
 
+.ws-compact-panel__actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
 .ws-compact-panel__title {
   font-size: 14px;
   font-weight: 700;
   color: var(--app-text);
+}
+
+.ws-compact-panel__create {
+  color: var(--app-accent);
+}
+
+.ws-compact-panel__create:not(:disabled):hover {
+  color: var(--app-accent);
+  background: color-mix(in srgb, var(--app-accent) 8%, transparent);
 }
 
 .ws-compact-panel__list {
