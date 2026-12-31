@@ -212,7 +212,7 @@ function groupStatus(tools: ConversationTool[]): { label: string; color: string 
                 @click="openToolDetail(t)"
               >
                 <div class="inspector__tool-title">
-                  <span>{{ t.title }}</span>
+                  <span>{{ formatManagedServiceToolName(t.title) }}</span>
                   <a-tag :color="statusTag(t).color">{{ statusTag(t).label }}</a-tag>
                 </div>
                 <div class="inspector__tool-sub mono">#{{ t.id }}</div>
