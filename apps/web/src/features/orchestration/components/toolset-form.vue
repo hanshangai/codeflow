@@ -384,10 +384,10 @@ function summarizeTool(tool: ToolDefinition): string {
         <h3>{{ form.name || "未命名工具" }}</h3>
         <p class="toolset-form__subhead">把一组平台工具集中维护，Agent 只需要多选引用，不用反复在角色页里配置细节。</p>
       </div>
-      <button class="toolset-form__save-btn" type="button" :disabled="isBuiltinReadonly" @click="onSave" data-analytics-event="toolset_form_on_save">
+      <button v-if="!isBuiltinReadonly" class="toolset-form__save-btn" type="button" @click="onSave" data-analytics-event="toolset_form_on_save">
         <SaveOutlined /> {{ props.saveLabel || "保存" }}
       </button>
-      <span v-if="isBuiltinReadonly" class="toolset-form__readonly-badge">内置只读</span>
+      <span v-else class="toolset-form__readonly-badge">内置只读</span>
     </div>
 
     <div class="toolset-form__grid">
@@ -648,7 +648,18 @@ function summarizeTool(tool: ToolDefinition): string {
   margin-bottom: 14px;
 }
 .toolset-form__readonly-fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
-.toolset-form__readonly-badge { color: var(--app-muted, #666); font-size: 12px; white-space: nowrap; }
+.toolset-form__readonly-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: color-mix(in srgb, #94a3b8 14%, #fff);
+  color: #475569;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
 
 .toolset-form__header h3,
 .toolset-form__navigator-head strong,
@@ -693,11 +704,19 @@ function summarizeTool(tool: ToolDefinition): string {
   transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease, background-color 0.16s ease;
 }
 
-.toolset-form__save-btn:hover,
-.toolset-form__add-btn:hover,
-.toolset-form__ghost-btn:hover,
-.toolset-form__delete-btn:hover {
+.toolset-form__save-btn:not(:disabled):hover,
+.toolset-form__add-btn:not(:disabled):hover,
+.toolset-form__ghost-btn:not(:disabled):hover,
+.toolset-form__delete-btn:not(:disabled):hover {
   transform: translateY(-1px);
+}
+
+.toolset-form__save-btn:disabled,
+.toolset-form__add-btn:disabled,
+.toolset-form__ghost-btn:disabled,
+.toolset-form__delete-btn:disabled {
+  opacity: 0.58;
+  cursor: not-allowed;
 }
 
 .toolset-form__save-btn {
@@ -1291,6 +1310,11 @@ function summarizeTool(tool: ToolDefinition): string {
 :root[data-theme="dark"] .toolset-form__select,
 :root[data-theme="dark"] .toolset-form__textarea {
   background: color-mix(in srgb, var(--app-panel-bg, #30302e) 92%, #1e1a16);
+}
+
+:root[data-theme="dark"] .toolset-form__readonly-badge {
+  background: rgba(148, 163, 184, 0.16);
+  color: #cbd5e1;
 }
 
 :root[data-theme="dark"] .toolset-form__header h3,

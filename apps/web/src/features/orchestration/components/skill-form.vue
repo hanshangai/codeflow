@@ -803,7 +803,7 @@ defineExpose({
         <span>{{ form.slug || "skill" }} · {{ form.packageHash ? form.packageHash.slice(0, 12) : "未保存" }}</span>
       </div>
       <span v-if="isBuiltinReadonly" class="skill-form__readonly-badge">内置只读</span>
-      <button class="skill-form__save-btn" :disabled="saving || isBuiltinReadonly" @click="onSave" data-analytics-event="skill_form_on_save">
+      <button v-else class="skill-form__save-btn" :disabled="saving" @click="onSave" data-analytics-event="skill_form_on_save">
         <SaveOutlined /> {{ saving ? "保存中" : (props.saveLabel || "保存") }}
       </button>
     </header>

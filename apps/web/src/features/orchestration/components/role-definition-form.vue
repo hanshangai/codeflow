@@ -1623,7 +1623,7 @@ watch(
   color:color-mix(in srgb, var(--app-muted,#666) 82%, #826850);
 }
 .role-form__chip-btn :deep(.anticon) { font-size:16px; }
-.role-form__chip-btn:hover {
+.role-form__chip-btn:not(:disabled):hover {
   border-color:var(--role-form-chip-border-hover);
   background:var(--role-form-chip-bg-hover);
   box-shadow:var(--role-form-chip-shadow-hover);
@@ -1666,9 +1666,19 @@ watch(
   color:#cf3f3f;
   cursor:pointer;
 }
-.role-form__danger-btn:hover {
+.role-form__danger-btn:not(:disabled):hover {
   border-color:#e98d8d;
   background:#ffeded;
+}
+
+.role-form__save-btn:disabled,
+.role-form__ghost-btn:disabled,
+.role-form__danger-btn:disabled,
+.role-form__add-field:disabled,
+.role-form__icon-btn:disabled,
+.role-form__chip-btn:disabled {
+  opacity: 0.58;
+  cursor: not-allowed;
 }
 @media (max-width: 767px) {
   .role-form__field-grid,
@@ -1710,7 +1720,7 @@ watch(
 :root[data-theme="dark"] .role-form__select,
 :root[data-theme="dark"] .role-form__textarea { color:#ece7df; }
 :root[data-theme="dark"] .role-form__choice span { color:#ece7df; }
-:root[data-theme="dark"] .role-form__chip-btn:hover { border-color:#4f78ad; background:linear-gradient(180deg, #1a2940 0%, #17304f 100%); box-shadow:none; }
+:root[data-theme="dark"] .role-form__chip-btn:not(:disabled):hover { border-color:#4f78ad; background:linear-gradient(180deg, #1a2940 0%, #17304f 100%); box-shadow:none; }
 :root[data-theme="dark"] .role-form__danger-btn { background:#35191c; border-color:#6c3037; color:#ffb5b5; }
 
 .role-form__field {
@@ -1962,7 +1972,7 @@ watch(
   background:linear-gradient(180deg, color-mix(in srgb, var(--app-panel-bg,#fff) 90%, #fbf7f0), color-mix(in srgb, var(--app-bg,#fff) 98%, #fffdf9));
 }
 
-:deep(.role-form-modal .role-form__ghost-btn:hover) {
+:deep(.role-form-modal .role-form__ghost-btn:not(:disabled):hover) {
   border-color:var(--role-form-modal-control-border-hover);
   background:linear-gradient(180deg, #fffefb, #f9efe4);
 }
@@ -1973,7 +1983,7 @@ watch(
   box-shadow:0 12px 24px rgba(201,100,66,0.2);
 }
 
-:deep(.role-form-modal .role-form__save-btn:hover) {
+:deep(.role-form-modal .role-form__save-btn:not(:disabled):hover) {
   filter:brightness(1.03);
 }
 
@@ -2232,7 +2242,7 @@ watch(
   background:linear-gradient(180deg, color-mix(in srgb, var(--app-panel-bg,#fff) 90%, #fbf7f0), color-mix(in srgb, var(--app-bg,#fff) 98%, #fffdf9));
 }
 
-.role-form-modal .role-form__ghost-btn:hover {
+.role-form-modal .role-form__ghost-btn:not(:disabled):hover {
   border-color:var(--role-form-modal-control-border-hover);
   background:linear-gradient(180deg, #fffefb, #f9efe4);
 }
@@ -2243,7 +2253,7 @@ watch(
   box-shadow:0 12px 24px rgba(201,100,66,0.2);
 }
 
-.role-form-modal .role-form__save-btn:hover {
+.role-form-modal .role-form__save-btn:not(:disabled):hover {
   filter:brightness(1.03);
 }
 

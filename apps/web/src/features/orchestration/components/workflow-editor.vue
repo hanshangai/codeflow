@@ -2587,7 +2587,18 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
 <style scoped>
 .wf-editor { display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; }
 .wf-editor__readonly-fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
-.wf-editor__readonly-badge { color: var(--app-muted, #6b7280); font-size: 12px; white-space: nowrap; }
+.wf-editor__readonly-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: color-mix(in srgb, #94a3b8 14%, #fff);
+  color: #475569;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
 .wf-editor__toolbar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--app-border, #e8e8e8); flex-wrap: wrap; }
 .wf-editor__input, .wf-editor__select, .wf-editor__textarea { padding: 6px 8px; border: 1px solid var(--app-border, #d9d9d9); border-radius: 4px; font-size: 13px; outline: none; background: var(--app-bg, #fff); color: var(--app-text, #333); }
 /* 流程名称加粗展示；用占位元素把右侧状态推到最右。 */
@@ -2938,7 +2949,7 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
 .wf-editor__context-menu { position: fixed; z-index: 2200; min-width: 180px; padding: 8px; border: 1px solid var(--app-border, #d9d9d9); border-radius: 14px; background: color-mix(in srgb, var(--app-bg, #fff) 98%, #f7f9fc); box-shadow: 0 16px 34px rgba(15, 23, 42, 0.18); }
 .wf-editor__context-title { padding: 4px 8px 8px; font-size: 12px; font-weight: 600; color: var(--app-text, #1f2937); line-height: 1.5; }
 .wf-editor__context-item { width: 100%; border: 0; border-radius: 10px; background: transparent; color: var(--app-text, #1f2937); padding: 9px 10px; text-align: left; font-size: 13px; cursor: pointer; appearance: none; -webkit-appearance: none; transition: background-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease; }
-.wf-editor__context-item:hover { background: color-mix(in srgb, var(--app-accent) 10%, var(--app-panel-bg)); }
+.wf-editor__context-item:not(:disabled):hover { background: color-mix(in srgb, var(--app-accent) 10%, var(--app-panel-bg)); }
 .wf-editor__context-item:focus-visible { outline: none; background: color-mix(in srgb, var(--app-accent) 12%, var(--app-panel-bg)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--app-accent) 36%, var(--app-border)); }
 .wf-editor__context-item--danger { color: #cf1322; }
 .wf-editor__inspector-header, .wf-editor__section-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
@@ -3064,6 +3075,10 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
 :deep(.wf-editor__settings-dialog .ant-modal-content) { display: flex; flex-direction: column; max-height: calc(100vh - 48px); overflow: hidden; }
 :deep(.wf-editor__settings-dialog .ant-modal-body) { min-height: 0; overflow: auto; }
 @media (max-width: 1400px) { .wf-editor__body { grid-template-columns: 112px 1fr; } }
+:root[data-theme="dark"] .wf-editor__readonly-badge {
+  background: rgba(148, 163, 184, 0.16);
+  color: #cbd5e1;
+}
 :root[data-theme="dark"] .wf-editor__toolbar, :root[data-theme="dark"] .wf-editor__palette, :root[data-theme="dark"] .wf-editor__canvas-toolbar, :root[data-theme="dark"] .wf-editor__binding-chip, :root[data-theme="dark"] .wf-editor__palette-btn, :root[data-theme="dark"] .wf-editor__check-card, :root[data-theme="dark"] .wf-editor__list-card, :root[data-theme="dark"] .wf-editor__context-menu { border-color: #303030; }
 :root[data-theme="dark"] .wf-editor__node-copy strong { color: #f3f4f6; }
 :root[data-theme="dark"] .wf-editor__node-status--neutral,
@@ -3164,7 +3179,7 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
 :root[data-theme="dark"] .wf-editor__context-title { color: #d6dbe4; }
 
 :root[data-theme="dark"] .wf-editor__context-item { color: #d6dbe4; }
-:root[data-theme="dark"] .wf-editor__context-item:hover,
+:root[data-theme="dark"] .wf-editor__context-item:not(:disabled):hover,
 :root[data-theme="dark"] .wf-editor__context-item:focus-visible,
 :root[data-theme="dark"] .wf-editor__context-item:active {
   background: color-mix(in srgb, var(--app-accent, #d97757) 18%, rgba(255, 255, 255, 0.07));
@@ -3350,6 +3365,16 @@ async function applyAutoLayout(direction: WorkflowAutoLayoutDirection) {
 .wf-editor__danger-btn:hover:not(:disabled) {
   border-color: color-mix(in srgb, #ff4d4f 46%, #cf9d9d);
   background: linear-gradient(180deg, #fff6f5, #ffece9);
+}
+
+.wf-editor__save-btn:disabled,
+.wf-editor__ghost-btn:disabled,
+.wf-editor__danger-btn:disabled,
+.wf-editor__palette-btn:disabled,
+.wf-editor__context-item:disabled,
+.wf-editor__danger-link:disabled {
+  opacity: 0.58;
+  cursor: not-allowed;
 }
 
 :root[data-theme="dark"] .wf-editor {
