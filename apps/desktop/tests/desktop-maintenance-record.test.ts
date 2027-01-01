@@ -851,6 +851,22 @@ test("remove clears owned private CLI runtime while preserving projects", async 
   assert.equal(await fs.readFile(path.join(f.project, "keep.txt"), "utf8"), "项目始终保留\n");
 });
 
+test("remove clears hard-linked Claude binaries inside CLI runtime without affecting external links", async t => {
+  const f = await removeInstallation(t), runtime = path.join(f.location.dataDir, "cli-runtime", "claude", "node_modules");
+  const bin = path.join(runtime, "@anthropic-ai", "claude-code", "bin"), platform = path.join(runtime, "@anthropic-ai", "claude-code-win32-x64");
+  await fs.mkdir(bin, { recursive: true }); await fs.mkdir(platform, { recursive: true });
+  const original = path.join(bin, "claude.exe"), linked = path.join(platform, "claude.exe"), external = path.join(f.root, "external-cli-link.exe");
+  await fs.writeFile(original, "claude binary");
+  await fs.link(original, linked);
+  await fs.link(original, external);
+  const started = await f.api.beginDesktopMaintenance(f), authorized = await f.api.authorizeDesktopMaintenance(f, started);
+  await f.api.completeDesktopMaintenance(f, authorized);
+  assert.deepEqual(await fs.readdir(f.location.dataDir), []);
+  assert.equal(await fs.readFile(external, "utf8"), "claude binary");
+  assert.equal((await fs.lstat(external)).nlink, 1);
+  assert.equal(await fs.readFile(path.join(f.project, "keep.txt"), "utf8"), "项目始终保留\n");
+});
+
 test("remove refuses a CLI runtime junction without deleting its target or private data", async t => {
   const f = await removeInstallation(t), db = path.join(f.location.dataDir, "codeflowai.db"), before = await fs.readFile(db);
   await fs.symlink(f.project, path.join(f.location.dataDir, "cli-runtime"), "junction");

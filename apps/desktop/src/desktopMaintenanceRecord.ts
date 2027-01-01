@@ -420,11 +420,17 @@ function inspectRemovalInventory(input: MaintenanceInput, record: MaintenanceRec
     || REMOVE_DIRECTORIES.some(name => name !== ".shell-update-file-auth" && removalStat(path.join(record.dataDir, name))))) {
     throw new DesktopMaintenanceStartupError("DESKTOP_MAINTENANCE_OWNERSHIP_MISMATCH", details);
   }
+  // Claude 官方安装器在 cli-runtime 内用硬链接放置 bin 与平台包二进制；删除链接节点不影响外部链接。
+  const cliRuntimeRoot = path.join(record.dataDir, "cli-runtime");
+  const allowHardLink = (target: string): boolean => {
+    const relative = path.relative(cliRuntimeRoot, target);
+    return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+  };
   /** 根内固定目录才能递归；不跟随链接或接受工作区元数据目录。 */
   const inspect = (target: string, directory: boolean): void => {
     guard(); const stat = removalStat(target); entries.set(target, stat);
     if (!stat) return;
-    if (stat.isSymbolicLink() || (directory ? !stat.isDirectory() : !stat.isFile() || stat.nlink !== 1n)) {
+    if (stat.isSymbolicLink() || (directory ? !stat.isDirectory() : !stat.isFile() || (!allowHardLink(target) && stat.nlink !== 1n))) {
       throw new DesktopMaintenanceStartupError("DESKTOP_MAINTENANCE_FILE_INVALID", details);
     }
     if (directory) {
@@ -460,7 +466,7 @@ function inspectRemovalInventory(input: MaintenanceInput, record: MaintenanceRec
     if (currentNames.some(name => !names.includes(name))) throw new DesktopMaintenanceStartupError("DESKTOP_MAINTENANCE_UNKNOWN_ENTRY", details);
     for (const [target, before] of entries) {
       const current = removalStat(target);
-      if (before ? !current || !sameRemovalEntry(before, current) : current !== undefined) throw new DesktopMaintenanceStartupError("DESKTOP_MAINTENANCE_FILE_CHANGED", details);
+      if (before ? !current || !sameRemovalEntry(before, current, allowHardLink(target)) : current !== undefined) throw new DesktopMaintenanceStartupError("DESKTOP_MAINTENANCE_FILE_CHANGED", details);
       const expected = children.get(target);
       if (expected) {
         const actual = syncFs.readdirSync(target);
@@ -473,7 +479,7 @@ function inspectRemovalInventory(input: MaintenanceInput, record: MaintenanceRec
     guard();
     for (let current = target; current !== record.dataDir; current = path.dirname(current)) {
       const before = entries.get(current), actual = removalStat(current);
-      if (!before || !actual || !sameRemovalEntry(before, actual)) throw new DesktopMaintenanceStartupError("DESKTOP_MAINTENANCE_FILE_CHANGED", details);
+      if (!before || !actual || !sameRemovalEntry(before, actual, allowHardLink(current))) throw new DesktopMaintenanceStartupError("DESKTOP_MAINTENANCE_FILE_CHANGED", details);
     }
     const expected = children.get(target);
     if (expected) {
@@ -513,11 +519,13 @@ async function verifyRemovalIdentity(input: MaintenanceInput, record: Maintenanc
     || !current || !sameRemovalEntry(before, current)) throw new DesktopMaintenanceStartupError("DESKTOP_MAINTENANCE_OWNERSHIP_MISMATCH", context(record));
 }
 
-/** 目录内容会随本轮删除变化，文件仍核正文元数据及单链接身份。 */
-function sameRemovalEntry(before: BigIntStats, after: BigIntStats): boolean {
-  return !after.isSymbolicLink() && before.dev === after.dev && before.ino === after.ino && before.birthtimeNs === after.birthtimeNs
-    && (before.isDirectory() ? after.isDirectory() : after.isFile() && after.nlink === 1n && before.nlink === 1n
-      && before.size === after.size && before.mtimeNs === after.mtimeNs && before.ctimeNs === after.ctimeNs);
+/** 目录内容会随本轮删除变化，文件仍核正文元数据及单链接身份；cli-runtime 删除硬链接时链接数与 ctime 会变化。 */
+function sameRemovalEntry(before: BigIntStats, after: BigIntStats, allowHardLink = false): boolean {
+  if (after.isSymbolicLink() || before.dev !== after.dev || before.ino !== after.ino || before.birthtimeNs !== after.birthtimeNs) return false;
+  if (before.isDirectory()) return after.isDirectory();
+  if (!before.isFile() || !after.isFile() || before.size !== after.size || before.mtimeNs !== after.mtimeNs) return false;
+  if (allowHardLink && (before.nlink !== 1n || after.nlink !== 1n)) return true;
+  return before.nlink === 1n && after.nlink === 1n && before.ctimeNs === after.ctimeNs;
 }
 
 /** 固定快照后序删除；每次 await 后核原两根，目录非空或目标替换立即失败。 */
