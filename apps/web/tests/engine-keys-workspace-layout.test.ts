@@ -27,7 +27,7 @@ test("模型配置单栏空态不保留隐藏模型面板的空白网格列", ()
 test("模型配置统一标题栏添加密钥并区分远程 Gemini 能力边界", () => {
   assert.match(panelSource, /<div v-if="canUseEngineKeyRoute" class="ek-panel__detail-actions">/u);
   assert.match(panelSource, /当前为远程登录工作区，Google 账号登录和内置 Gemini 模型仅支持桌面端本地工作区/u);
-  assert.match(panelSource, /<p>\{\{ emptyStateDescription \}\}<\/p>/u);
+  assert.doesNotMatch(panelSource, /emptyStateDescription|<h3>连接你的模型服务<\/h3>/u);
 });
 
 test("下载步骤无截图时正文占满两列", () => {

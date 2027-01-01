@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { message, Modal } from "ant-design-vue";
-import { CheckCircleFilled, DeleteOutlined, EditOutlined, KeyOutlined, PlusOutlined, SyncOutlined } from "@ant-design/icons-vue";
+import { CheckCircleFilled, DeleteOutlined, EditOutlined, PlusOutlined, SyncOutlined, ThunderboltOutlined } from "@ant-design/icons-vue";
 import {
   CODEX_KEY_SWITCH_CONFLICT_REASONS,
   ENGINE_MODEL_PROVIDERS,
@@ -343,6 +343,7 @@ const currentRelayTarget = computed<BuiltInRelayTarget | null>(() =>
 
 /** 当前 provider 空列表时展示的提示，区分普通无 Key 和中转未配置。 */
 const emptyStateHint = computed<string>(() => {
+  if (antigravityCapabilityMessage.value) return antigravityCapabilityMessage.value;
   const target = selectedRelayTarget.value;
   if (!target) return "密钥仅用于当前 Client 的模型连接。";
   if (!config.isAccountSession) return "登录账号后，也可使用内置中转服务。";
@@ -877,10 +878,6 @@ const antigravityCapabilityMessage = computed(() => {
     : "当前为远程登录工作区，Google 账号登录和内置 Gemini 模型仅支持桌面端本地工作区";
   return canUseEngineKeyRoute.value ? `${prefix}；可添加自配 API Key 使用。` : `${prefix}。`;
 });
-const emptyStateDescription = computed(() =>
-  antigravityCapabilityMessage.value
-  || `添加 ${selectedProvider.value?.label ?? ""} API Key，即可在会话中选择模型。`,
-);
 const antigravitySignedIn = computed(() => antigravityAuth.value?.signedIn === true);
 const antigravityLoginFlow = computed(() => antigravityAuth.value?.login ?? null);
 const antigravityLoginPending = computed(() => {
@@ -2000,9 +1997,6 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
         </header>
 
         <div v-if="!currentRelayTarget && !displayedKeys.length && !showClaudeAuthCard && !showCodexSubscriptionCard && !showAntigravityAuthCard" class="ek-panel__empty">
-          <div class="ek-panel__empty-icon"><KeyOutlined /></div>
-          <h3>连接你的模型服务</h3>
-          <p>{{ emptyStateDescription }}</p>
           <a-button :disabled="!canUseEngineKeyRoute" @click="openAddModal(selectedProvider.engine, selectedProvider.providerId)" data-analytics-event="engine_keys_panel_open_add_modal">
             <template #icon><PlusOutlined /></template>
             添加密钥
@@ -2349,6 +2343,7 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
                 :title="!k.apiKey.trim() ? '请先编辑并重新录入 API Key' : '测试当前 Key 的连接'"
                 @click="doTestSavedKey(k)"
                data-analytics-event="engine_keys_panel_do_test_saved_key">
+                <template #icon><ThunderboltOutlined /></template>
                 测试连接
               </a-button>
             </div>
@@ -2439,6 +2434,7 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
       <template #footer>
         <div class="ek-panel__modal-footer">
           <a-button :loading="testingKey" :disabled="submitting || !canUseEngineKeyRoute" @click="doTestKey" data-analytics-event="engine_keys_panel_do_test_key">
+            <template #icon><ThunderboltOutlined /></template>
             测试连接
           </a-button>
           <div class="ek-panel__modal-footer-actions">
@@ -2664,10 +2660,6 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
   min-height: 0;
   overflow-y: auto;
 }
-.ek-panel__empty-icon { display: grid; place-items: center; width: 56px; height: 56px; margin-bottom: 6px; border-radius: 18px; background: color-mix(in srgb, var(--app-accent) 9%, transparent); color: var(--app-accent); font-size: 25px; }
-.ek-panel__empty h3 { margin: 0; font-size: 17px; font-weight: 600; color: var(--app-text); }
-.ek-panel__empty > .ant-btn { margin-top: 8px; }
-
 .ek-panel__empty p {
   margin: 0;
 }

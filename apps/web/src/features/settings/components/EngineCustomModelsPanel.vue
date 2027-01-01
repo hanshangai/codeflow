@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowReactive, watch } from "vue";
 import { message } from "ant-design-vue";
-import { AppstoreOutlined, DeleteOutlined, EditOutlined, PlusOutlined } from "@ant-design/icons-vue";
+import { AppstoreOutlined, DeleteOutlined, EditOutlined, PlusOutlined, ThunderboltOutlined } from "@ant-design/icons-vue";
 import { formatContextWindow } from "../../../utils/formatContextWindow";
 import {
   ENGINE_MODEL_PROVIDERS,
@@ -493,6 +493,7 @@ watch(() => form.supportedReasoningEfforts.slice(), (efforts) => {
               :disabled="config.logoutInProgress"
               @click="runModelTest(row)"
             >
+              <template #icon><ThunderboltOutlined /></template>
               测试模型
             </a-button>
             <template v-if="row.custom">
