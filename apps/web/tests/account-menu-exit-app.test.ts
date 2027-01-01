@@ -44,9 +44,9 @@ test("账号菜单改为退出应用，退出登录迁入个人信息抽屉", ()
   assert.match(modals, /await shell\.logout\(\)/u);
 });
 
-test("账号菜单提供 Star支持 入口并直接打开公开仓库", () => {
+test("账号菜单提供 Star 支持 入口并直接打开公开仓库", () => {
   const menu = read("../src/features/account/components/user-menu-trigger.vue");
-  assert.match(menu, /Star支持/u);
+  assert.match(menu, /Star 支持/u);
   assert.match(menu, /SOURCE_REPOSITORY_URL/u);
   assert.match(menu, /window\.open\(SOURCE_REPOSITORY_URL/u);
 
@@ -58,4 +58,7 @@ test("账号菜单提供 Star支持 入口并直接打开公开仓库", () => {
 
   const main = read("../../desktop/src/main.ts");
   assert.doesNotMatch(main, /关于 CodeFlow|desktop:about-requested/u);
+  assert.match(main, /Star 支持/u);
+  assert.match(main, /SOURCE_REPOSITORY_URL/u);
+  assert.match(main, /shell\.openExternal\(SOURCE_REPOSITORY_URL\)/u);
 });

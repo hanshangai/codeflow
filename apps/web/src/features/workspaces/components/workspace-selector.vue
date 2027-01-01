@@ -429,7 +429,6 @@ const handleCompactSelect = (workspaceId: string) => {
           <div class="ws-compact-panel__title">切换工作区</div>
           <div class="ws-compact-panel__actions">
             <a-button
-              type="text"
               size="small"
               class="ws-compact-panel__create"
               :disabled="!canOperate"
@@ -441,7 +440,7 @@ const handleCompactSelect = (workspaceId: string) => {
               <template #icon><PlusOutlined /></template>
               新建工作区
             </a-button>
-            <a-button type="text" size="small" :loading="refreshing" :disabled="!canOperate" aria-label="刷新工作区列表" @click.stop="refresh" data-analytics-event="workspace_selector_refresh">
+            <a-button size="small" :loading="refreshing" :disabled="!canOperate" aria-label="刷新工作区列表" @click.stop="refresh" data-analytics-event="workspace_selector_refresh">
               <template #icon><ReloadOutlined /></template>
               刷新
             </a-button>

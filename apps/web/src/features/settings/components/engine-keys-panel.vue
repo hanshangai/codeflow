@@ -352,6 +352,12 @@ const emptyStateHint = computed<string>(() => {
   return "密钥仅用于当前 Client 的模型连接。";
 });
 
+/** 右侧模型面板仅在支持展示时占用网格列。 */
+const showCustomModelsPanel = computed(() => (
+  (selectedProvider.value?.engine !== "antigravity" || isDesktopWorkspace(config, effectiveWorkspaceId.value))
+  && (props.surface !== "h5" || mobileSection.value === "models")
+));
+
 /** 判断一把 Key 是否为内置中转生成（用于在卡片上加 badge 区分）。 */
 function isKeyBuiltInRelay(k: EngineKeyEntry): boolean {
   const target = PROVIDER_DESCRIPTORS.find((p) => p.engine === k.engine && p.providerId === k.providerId)?.builtInTarget;
@@ -857,6 +863,23 @@ const showAntigravityAuthCard = computed(() =>
   selectedProvider.value?.engine === "antigravity"
   && selectedProvider.value.providerId === "gemini"
   && canLoadAntigravityAuth.value,
+);
+/** 非本机个人工作区无法读取 Antigravity CLI 登录态和内置模型，按工作区类型给出原因。 */
+const antigravityCapabilityMessage = computed(() => {
+  if (
+    !effectiveWorkspaceId.value
+    || selectedProvider.value?.engine !== "antigravity"
+    || selectedProvider.value.providerId !== "gemini"
+    || canLoadAntigravityAuth.value
+  ) return "";
+  const prefix = isSharedWorkspace.value
+    ? "共享工作区不支持本机 Google 账号登录和内置 Gemini 模型"
+    : "当前为远程登录工作区，Google 账号登录和内置 Gemini 模型仅支持桌面端本地工作区";
+  return canUseEngineKeyRoute.value ? `${prefix}；可添加自配 API Key 使用。` : `${prefix}。`;
+});
+const emptyStateDescription = computed(() =>
+  antigravityCapabilityMessage.value
+  || `添加 ${selectedProvider.value?.label ?? ""} API Key，即可在会话中选择模型。`,
 );
 const antigravitySignedIn = computed(() => antigravityAuth.value?.signedIn === true);
 const antigravityLoginFlow = computed(() => antigravityAuth.value?.login ?? null);
@@ -1929,7 +1952,7 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
       :spinning="initialLoading"
       wrapper-class-name="ek-panel__initial-loading"
     >
-      <div class="ek-panel__body">
+      <div class="ek-panel__body" :class="{ 'is-models-hidden': !showCustomModelsPanel }">
       <div class="ek-panel__layout" :class="{ 'is-single': !showSidebar, 'is-models': props.surface === 'h5' && mobileSection === 'models' }">
       <!-- 左侧 provider 列表（单 scope 场景下隐藏） -->
       <aside v-if="showSidebar" class="ek-panel__sidebar">
@@ -1964,7 +1987,7 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
             <div class="ek-panel__detail-title">连接密钥 <span v-if="displayedKeys.length" class="ek-panel__key-count">{{ displayedKeys.length }}</span></div>
             <div class="ek-panel__detail-subtitle">{{ selectedProvider.label }} · 管理访问凭证与服务地址</div>
           </div>
-          <div v-if="displayedKeys.length || currentRelayTarget || showClaudeAuthCard || showCodexSubscriptionCard || showAntigravityAuthCard" class="ek-panel__detail-actions">
+          <div v-if="canUseEngineKeyRoute" class="ek-panel__detail-actions">
             <a-button
               type="primary"
               :disabled="!canUseEngineKeyRoute"
@@ -1979,8 +2002,8 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
         <div v-if="!currentRelayTarget && !displayedKeys.length && !showClaudeAuthCard && !showCodexSubscriptionCard && !showAntigravityAuthCard" class="ek-panel__empty">
           <div class="ek-panel__empty-icon"><KeyOutlined /></div>
           <h3>连接你的模型服务</h3>
-          <p>添加 {{ selectedProvider.label }} API Key，即可在会话中选择模型。</p>
-          <a-button type="primary" :disabled="!canUseEngineKeyRoute" @click="openAddModal(selectedProvider.engine, selectedProvider.providerId)" data-analytics-event="engine_keys_panel_open_add_modal">
+          <p>{{ emptyStateDescription }}</p>
+          <a-button :disabled="!canUseEngineKeyRoute" @click="openAddModal(selectedProvider.engine, selectedProvider.providerId)" data-analytics-event="engine_keys_panel_open_add_modal">
             <template #icon><PlusOutlined /></template>
             添加密钥
           </a-button>
@@ -2336,7 +2359,7 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
 
       <EngineCustomModelsPanel
         class="ek-panel__custom-models"
-        v-show="(selectedProvider?.engine !== 'antigravity' || isDesktopWorkspace(config, effectiveWorkspaceId)) && (props.surface !== 'h5' || mobileSection === 'models')"
+        v-show="showCustomModelsPanel"
         :active="props.active && (props.surface !== 'h5' || mobileSection === 'models')"
         :surface="props.surface"
         :engine-scope="selectedProvider?.engine ?? props.engineScope"
@@ -2491,6 +2514,9 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
 .ek-panel--fill .ek-panel__initial-loading :deep(.ant-spin-container) { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; overflow: hidden; }
 .ek-panel__body { display: flex; flex-direction: column; gap: 20px; min-width: 0; min-height: 0; }
 .ek-panel--fill .ek-panel__body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 340px); grid-template-rows: minmax(0, 1fr); flex: 1 1 0; overflow: hidden; }
+.ek-panel--fill .ek-panel__body.is-models-hidden { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; align-content: start; }
+.ek-panel--fill .ek-panel__body.is-models-hidden .ek-panel__layout { min-height: 320px; }
+.ek-panel--fill .ek-panel__body.is-models-hidden .ek-panel__empty { flex: 0 1 auto; width: 100%; max-width: 560px; margin: auto; }
 .ek-panel--fill .ek-panel__layout { min-height: 0; overflow: hidden; padding: 24px; border: 1px solid var(--app-border); border-radius: 16px; background: var(--app-panel-bg); align-items: stretch; }
 .ek-panel--fill .ek-panel__detail { min-height: 0; overflow: hidden; }
 .ek-panel--fill .ek-panel__item-list { flex: 1 1 0; min-height: 0; overflow-y: auto; padding: 2px; }

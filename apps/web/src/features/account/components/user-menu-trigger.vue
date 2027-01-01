@@ -12,7 +12,7 @@ defineOptions({ name: "UserMenuTrigger" });
 const COPY = {
   account: "个人信息",
   feedback: "意见反馈",
-  star: "Star支持",
+  star: "Star 支持",
   checkUpdate: "检查更新",
   exitApp: "退出应用",
 } as const;
@@ -116,13 +116,13 @@ function openSourceRepository(): void {
           <UserOutlined />
           {{ COPY.account }}
         </a-menu-item>
-        <a-menu-item key="feedback" @click="emitMenuAction('open-feedback')">
-          <MessageOutlined />
-          {{ COPY.feedback }}
-        </a-menu-item>
         <a-menu-item key="github" @click="openSourceRepository">
           <GithubOutlined />
           {{ COPY.star }}
+        </a-menu-item>
+        <a-menu-item key="feedback" @click="emitMenuAction('open-feedback')">
+          <MessageOutlined />
+          {{ COPY.feedback }}
         </a-menu-item>
         <a-menu-item v-if="showCheckUpdate" key="check-update" @click="emitMenuAction('check-update')">
           <ReloadOutlined />

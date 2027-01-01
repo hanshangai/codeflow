@@ -41,6 +41,7 @@ import { resolveActiveRelease, resolveBaselineRelease } from "./releaseBundleCoo
 import { supersedeDesktopInstallationAttempt } from "./installationRepair.js";
 
 const currentDirectory = path.dirname(fileURLToPath(import.meta.url));
+const SOURCE_REPOSITORY_URL = "https://github.com/hanshangai/codeflow";
 
 /** 系统通知沿用应用图标；资源缺失时退回平台默认图标，不阻断通知。 */
 function notificationIconPath(): string | undefined {
@@ -165,7 +166,7 @@ function createDefaultWindow(webEntry: string, onError: (error: unknown) => void
 
 /** 托盘命令交给应用唯一 owner；失败保留应用并展示原因。 */
 function createTray(open: () => void, exit: () => Promise<void>, onExitError: (error: unknown) => void, checkForUpdates?: () => void, openFeedback?: () => void,
-  uninstall?: () => void, retryClient?: () => void) {
+  uninstall?: () => void, retryClient?: () => void, openStarSupport?: () => void) {
   const iconPath = app.isPackaged ? path.join(process.resourcesPath, "shell-icon.png")
     : path.resolve(currentDirectory, "../build/icon.png");
   const image = nativeImage.createFromPath(iconPath);
@@ -183,6 +184,7 @@ function createTray(open: () => void, exit: () => Promise<void>, onExitError: (e
     tray.setToolTip(status ? `CodeFlow · ${status}` : "CodeFlow");
     tray.setContextMenu(Menu.buildFromTemplate([
       { label: "打开窗口", click: open },
+      { label: "Star 支持", click: openStarSupport ?? (() => {}) },
       { label: "意见反馈", click: openFeedback ?? (() => {}) },
       { label: "检查更新", enabled: !!checkForUpdates && !exitPhase, click: checkForUpdates },
       ...(status ? [{ label: status, enabled: false }] : []),
@@ -1240,7 +1242,8 @@ if (process.versions.electron) {
             ? () => { open(); requestRendererUpdateCheck(); }
             : undefined, () => { open(); requestRendererFeedback(); },
             process.platform === "darwin" && app.isPackaged ? () => { void uninstallMacOSApplication().catch(showError); } : undefined,
-            retryClient ? () => { try { retryClient(); } catch (error) { showError(error); } } : undefined),
+            retryClient ? () => { try { retryClient(); } catch (error) { showError(error); } } : undefined,
+            () => { void shell.openExternal(SOURCE_REPOSITORY_URL).catch(showError); }),
           /** 每个恢复周期保留退出事实。终态失败通过原生对话框告知手动入口。 */
           onClientRecovery: ({ requestId, releaseId, phase, error, expected: _expected, ...clientRecovery }) => {
             const code = `DESKTOP_CLIENT_RECOVERY_${phase.toUpperCase()}`;

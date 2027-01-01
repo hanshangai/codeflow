@@ -270,6 +270,7 @@ onBeforeUnmount(() => request?.abort());
 .download-steps { list-style: none; margin: 0; padding: 0; }
 .download-step { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 480px); gap: 24px; align-items: start; padding: 20px 0; border-top: 1px solid var(--app-border); }
 .download-step:first-child { border-top: 0; padding-top: 8px; }
+.download-step__body:only-child { grid-column: 1 / -1; }
 .download-step__body strong { display: block; margin-bottom: 4px; font-size: 15px; color: var(--app-text); }
 .download-step__body p { margin: 0; font-size: 13px; line-height: 1.75; }
 .download-step__shot { margin: 0; }
