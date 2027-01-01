@@ -426,7 +426,9 @@ export function applyClaudeStreamLine(opts: {
   /** Claude Code 通过 system.status 通知 permissionMode 变更（auto-approve 场景）。 */
   onPermissionModeChanged?: (mode: string) => void;
   onBackgroundShellTaskStarted?: (input: ClaudeBackgroundShellTaskMeta, facts: { backgroundToolUse: boolean }) => void;
-  onBackgroundShellTaskCompleted?: (input: ClaudeBackgroundShellTaskMeta & { status: "completed" | "failed" | "stopped"; summary: string }) => void;
+  onBackgroundShellTaskCompleted?: (input: ClaudeBackgroundShellTaskMeta & {
+    status: "completed" | "failed" | "stopped" | "unconfirmed"; reportedStatus: string; summary: string;
+  }) => void;
 }): void {
   const parsed = opts.parsed === undefined ? safeJson(opts.line) : opts.parsed;
   if (!parsed) return;
@@ -1246,7 +1248,7 @@ function handleSystemEvent(
     providerSlash?: boolean;
     onPermissionModeChanged?: (mode: string) => void;
     onBackgroundShellTaskStarted?: (input: ClaudeBackgroundShellTaskMeta, facts: { backgroundToolUse: boolean }) => void;
-    onBackgroundShellTaskCompleted?: (input: ClaudeBackgroundShellTaskMeta & { status: "completed" | "failed" | "stopped"; summary: string }) => void;
+    onBackgroundShellTaskCompleted?: Parameters<typeof applyClaudeStreamLine>[0]["onBackgroundShellTaskCompleted"];
   },
   parsed: any,
 ): void {
@@ -1264,10 +1266,16 @@ function handleSystemEvent(
   if (subtype === "task_started" || subtype === "task_progress" || subtype === "task_notification" || subtype === "task_updated") {
     const pending = opts.state.pendingBackgroundShellEventsByTaskId.get(taskId);
     const toolName = opts.tool.toolNameById.get(toolUseId)?.toLowerCase();
+    const reportedStatus = String(parsed.status ?? "").trim().toLowerCase();
+    const confirmedTerminal = ["completed", "failed", "stopped", "killed"].includes(reportedStatus);
+    const reportsTerminal = subtype === "task_notification" || (subtype === "task_updated" && confirmedTerminal);
     if (!isSubagentTask && taskId && (taskType === "local_bash" || !taskType && (!toolName || toolName === "bash"))) {
-      if (pending && (subtype === "task_notification" || subtype === "task_updated"
-        && ["completed", "failed", "stopped", "killed"].includes(String(parsed.status ?? "").trim().toLowerCase()))) {
-        pending.terminal ??= parsed;
+      if (pending && reportsTerminal) {
+        // 完整输入补齐前保留通知，明确终态优先于未知状态。
+        const previousStatus = String(pending.terminal?.status ?? "").trim().toLowerCase();
+        if (!pending.terminal || (confirmedTerminal && !["completed", "failed", "stopped", "killed"].includes(previousStatus))) {
+          pending.terminal = parsed;
+        }
         return;
       }
       if (toolUseId && !isClaudeBackgroundShellEvent(opts, taskId, taskType, toolUseId)) {
@@ -1281,14 +1289,15 @@ function handleSystemEvent(
         const backgroundToolUse = Boolean(toolUseId) && hasClaudeBackgroundFlag(opts.tool.toolInputById.get(toolUseId) ?? "");
         opts.onBackgroundShellTaskStarted?.(backgroundShellMeta, { backgroundToolUse });
       }
-      const reportedStatus = String(parsed.status ?? "").trim().toLowerCase();
-      if (subtype === "task_notification" || (subtype === "task_updated" && ["completed", "failed", "stopped", "killed"].includes(reportedStatus))) {
-        const status = opts.input.monitorNativeBackgroundTasks && !["completed", "failed", "stopped", "killed"].includes(reportedStatus)
-          ? "failed" : normalizeClaudeBackgroundTaskStatus(reportedStatus);
+      if (reportsTerminal) {
+        // 未知通知不能释放在途任务，交由会话限制等待时间。
+        const status = opts.input.monitorNativeBackgroundTasks && !confirmedTerminal
+          ? "unconfirmed" : normalizeClaudeBackgroundTaskStatus(reportedStatus);
         const summary = String(parsed.summary ?? "").trim();
         opts.onBackgroundShellTaskCompleted?.({
           ...backgroundShellMeta,
           status,
+          reportedStatus,
           summary,
         });
       }

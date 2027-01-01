@@ -8,7 +8,7 @@ import path from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import test, { type TestContext } from "node:test";
 import { setImmediate as nextTick } from "node:timers/promises";
-import type { ConversationEventInput, RawEngineEventInput } from "@codeflowai/shared";
+import type { ConversationEventInput, ManagedServiceSnapshot, RawEngineEventInput } from "@codeflowai/shared";
 import { ClaudeThreadSession } from "../src/engines/claude/claudeThreadSession.js";
 import { initializeLocalEngineModelCatalog, resetEngineModelCatalogRuntimeForTest } from "../src/engines/engineModelCatalogRuntime.js";
 import { createLocalEventPipeline } from "../src/runtime/localEventPersistence.js";
@@ -73,6 +73,7 @@ async function fixture(t: TestContext, hooks: {
   onSessionId?: () => void;
   threadId?: string;
   monitorNativeBackgroundTasks?: boolean;
+  onEngineProcessSnapshot?: (snapshot: ManagedServiceSnapshot) => void;
   subscribeManagedTaskActivity?: (listener: (running: boolean) => void) => () => void;
 } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "cf-claude-stdout-"));
@@ -119,7 +120,11 @@ async function fixture(t: TestContext, hooks: {
   const logs: unknown[] = [];
   const session = new ClaudeThreadSession({
     workspacePath: root, workspaceId: "stdout-probe:workspace", threadId: hooks.threadId ?? "stdout-thread", initialSessionId: null,
-    onEngineProcessSnapshot: () => false, onSessionId: hooks.onSessionId ?? (() => {}),
+    onEngineProcessSnapshot(snapshot) {
+      hooks.onEngineProcessSnapshot?.(snapshot);
+      return false;
+    },
+    onSessionId: hooks.onSessionId ?? (() => {}),
     withLegacyDatabase: hooks.withLegacyDatabase,
     waitForEventCapacity: hooks.waitForEventCapacity,
     writeWorkspaceLog(_workspaceId, entry) { logs.push(entry); },
@@ -407,6 +412,100 @@ for (const inputFormat of ["block", "delta", "json-delta", "alias"] as const) {
     assert.equal((await f.outcome).ok, true);
   });
 }
+
+for (const scenario of ["retry", "notification-result", "unrelated-result", "undelivered", "unknown", "stopped"] as const) {
+  test(`Claude 原生后台 Bash 失败后按交付状态收尾 ${scenario}`, async t => {
+    const snapshots: ManagedServiceSnapshot[] = [];
+    const f = await fixture(t, { monitorNativeBackgroundTasks: true, onEngineProcessSnapshot: value => snapshots.push(value) });
+    /** 发送真实会话解析器所需的 JSONL 帧。 */
+    const write = (...frames: object[]) => f.child.stdout.write(frames.map(frame => JSON.stringify(frame)).join("\n") + "\n");
+    const terminalStatus = scenario === "unknown" ? "unknown" : scenario === "stopped" ? "stopped" : "failed";
+    write(
+      { type: "assistant", message: { id: "original", content: [
+        { type: "tool_use", id: "bash-original", name: "Bash", input: { command: "build", run_in_background: true } },
+      ] } },
+      { type: "system", subtype: "task_started", task_id: "original-task", task_type: "local_bash", tool_use_id: "bash-original" },
+      { type: "result", subtype: "success", is_error: false, result_index: 0, result: "started" },
+      { type: "system", subtype: "task_notification", task_id: "original-task", status: terminalStatus, summary: "first attempt failed" },
+    );
+    for (let tick = 0; tick < 100 && !f.raw.some(event => (event.data as any)?.subtype === "task_notification"); tick++) await nextTick();
+    assert.ok(f.raw.some(event => (event.data as any)?.subtype === "task_notification"));
+    assert.equal(f.child.stdin.writable, scenario !== "stopped");
+
+    if (scenario === "retry") {
+      write(
+        { type: "assistant", message: { id: "retry", content: [
+          { type: "tool_use", id: "bash-retry", name: "Bash", input: { command: "build", run_in_background: true } },
+        ] } },
+        { type: "system", subtype: "task_started", task_id: "retry-task", task_type: "local_bash", tool_use_id: "bash-retry" },
+        { type: "system", subtype: "task_notification", task_id: "retry-task", status: "completed" },
+        { type: "assistant", message: { id: "answer", content: [{ type: "text", text: "Retry passed" }] } },
+        { type: "result", subtype: "success", is_error: false, result_index: 1, result: "Retry passed" },
+      );
+      for (let tick = 0; tick < 100 && f.child.stdin.writable; tick++) await nextTick();
+      assert.equal(f.child.stdin.writable, false);
+    } else if (scenario === "notification-result" || scenario === "unrelated-result") {
+      write({ type: "result", subtype: "success", is_error: false, result_index: 1, result: "handled",
+        origin: { kind: "task-notification", task_id: scenario === "notification-result" ? "original-task" : "different-task" } });
+      for (let tick = 0; tick < 100 && !f.raw.some(event => (event.data as any)?.result_index === 1); tick++) await nextTick();
+      assert.ok(f.raw.some(event => (event.data as any)?.result_index === 1));
+      assert.equal(f.child.stdin.writable, scenario === "unrelated-result");
+    }
+    if (terminalStatus === "failed") {
+      assert.ok(snapshots.some(snapshot => snapshot.serviceId === "engine:claude:original-task" && snapshot.progress?.outcome === "failed"));
+    }
+    f.child.close();
+    const outcome = await f.outcome;
+    if (scenario === "retry") {
+      if (!outcome.ok) throw outcome.error;
+      assert.equal(outcome.value.responseText, "Retry passed");
+    } else if (scenario === "notification-result") {
+      assert.equal(outcome.ok, true);
+    } else {
+      if (outcome.ok) assert.fail("未交付、未确认或已停止的任务应使回合失败");
+      assert.equal(outcome.error.code, scenario === "unknown" ? "CLAUDE_BACKGROUND_TASK_UNCONFIRMED"
+        : scenario === "stopped" ? "CLAUDE_BACKGROUND_TASK_FAILED" : "CLAUDE_BACKGROUND_TASK_RESULT_UNDELIVERED");
+    }
+  });
+}
+
+for (const scenario of ["after-input", "before-input", "confirmed-later"] as const) test(`Claude 原生后台 Bash 未知终态恢复回合计时 ${scenario}`, async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const f = await fixture(t, { monitorNativeBackgroundTasks: true });
+  const input = { type: "assistant", message: { id: "unknown-terminal", content: [
+      { type: "tool_use", id: "unknown-bash", name: "Bash", input: { command: "build", run_in_background: true } },
+  ] } };
+  const started = { type: "system", subtype: "task_started", task_id: "unknown-task", task_type: "local_bash", tool_use_id: "unknown-bash" };
+  const unknown = { type: "system", subtype: "task_notification", task_id: "unknown-task", status: "unknown" };
+  /** 按场景写入工具、进程和结果帧。 */
+  const write = (...frames: object[]) => f.child.stdout.write(frames.map(frame => JSON.stringify(frame)).join("\n") + "\n");
+  if (scenario === "before-input") write(started, unknown, input);
+  else write(input, started);
+  write({ type: "result", subtype: "success", is_error: false, result: "started" });
+  for (let tick = 0; tick < 100 && !f.raw.some(event => (event.data as any)?.type === "result"); tick++) await nextTick();
+  assert.ok(f.raw.some(event => (event.data as any)?.type === "result"));
+  if (scenario !== "before-input") {
+    t.mock.timers.tick(20_000);
+    assert.equal(f.child.killed, false);
+    write(unknown);
+  }
+  for (let tick = 0; tick < 100 && !f.raw.some(event => (event.data as any)?.subtype === "task_notification"); tick++) await nextTick();
+  assert.ok(f.raw.some(event => (event.data as any)?.subtype === "task_notification"));
+  assert.equal(f.child.stdin.writable, true);
+  if (scenario === "confirmed-later") {
+    const stdinClosed = new Promise<void>(resolve => f.child.stdin.once("finish", resolve));
+    write({ ...unknown, status: "completed" });
+    await stdinClosed;
+    f.child.close();
+    assert.equal((await f.outcome).ok, true);
+    return;
+  }
+  t.mock.timers.tick(10_000);
+  assert.equal(f.child.killed, true);
+  const outcome = await f.outcome;
+  if (outcome.ok) assert.fail("未知终态后未收到确认应明确超时");
+  assert.equal(outcome.error.code, "legacy_turn_timeout");
+});
 
 test("Claude 失败根结果在后台任务终态后关闭输入并保留原错误", async t => {
   const f = await fixture(t, { monitorNativeBackgroundTasks: true });

@@ -535,6 +535,7 @@ test("Antigravity session keeps one greeting and reports the subsequent signatur
 
   await assert.rejects(session.sendMessage(input({ text: "Hi!" }), emitters), {
     code: "ANTIGRAVITY_THOUGHT_SIGNATURE_INVALID",
+    message: "Antigravity 无法解析模型响应中的签名，本轮已中断。",
   });
 
   assert.equal(rawEvents.length, 10);

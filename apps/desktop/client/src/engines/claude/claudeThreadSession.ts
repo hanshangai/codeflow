@@ -1201,21 +1201,21 @@ export class ClaudeThreadSession implements ThreadEngineSession {
             this.handleBackgroundShellTaskStarted(task, input.monitorNativeBackgroundTasks ? input.turnId : undefined);
           },
           onBackgroundShellTaskCompleted: (task) => {
-            const reported = String((rawEvent as { status?: unknown } | null)?.status ?? "").trim().toLowerCase();
-            const status = task.status;
-            const matched = !input.monitorNativeBackgroundTasks || stdinLifecycle.finishMonitoredShell(task.taskId, status);
+            const { status, reportedStatus } = task;
+            const matched = status === "unconfirmed" ? stdinLifecycle.markMonitoredShellUnconfirmed(task.taskId)
+              : !input.monitorNativeBackgroundTasks || stdinLifecycle.finishMonitoredShell(task.taskId, status);
             this.logInteraction("background_task.terminal", child, () => ({
-              requestId, taskId: engineProtocolIdentifier(task.taskId), reportedStatus: engineProtocolIdentifier(reported), status,
+              requestId, taskId: engineProtocolIdentifier(task.taskId), reportedStatus: engineProtocolIdentifier(reportedStatus), status,
               matched, monitored: Boolean(input.monitorNativeBackgroundTasks), pendingMonitoredShells: stdinLifecycle.pendingMonitoredShells,
             }));
-            if (!matched) return;
+            if (!matched || status === "unconfirmed") return;
             this.handleBackgroundShellTaskCompleted({ ...task, status }, input.monitorNativeBackgroundTasks ? input.turnId : undefined);
           },
         });
       }
 
       if (input.monitorNativeBackgroundTasks) {
-        const waiting = stdinLifecycle.pendingMonitoredShells > 0;
+        const waiting = stdinLifecycle.shouldPauseForMonitoredShells;
         const changed = waiting ? timeoutController.pause(backgroundTaskTimeoutOwner) : timeoutController.resume(backgroundTaskTimeoutOwner);
         if (changed) this.logInteraction(waiting ? "timeout.pause" : "timeout.resume", child, () => ({
           requestId, reason: "claude-native-background", pendingMonitoredShells: stdinLifecycle.pendingMonitoredShells,
@@ -1612,7 +1612,7 @@ export class ClaudeThreadSession implements ThreadEngineSession {
       && !activeTurn.killReason && !activeTurn.failed && !boundary.cancellation && activeTurn.sessionIdentityConfirmed
       && !state.errorFromEvent && !requiredSkillFailure && (!requiredSkillGate.requiredNames.length || requiredSkillGate.confirmed)
       && pendingManagedToolResults.size === 0 && !managedToolDeliveryFailure
-      && !stdinLifecycle.hasPendingWork && !stdinLifecycle.failedMonitoredShell && pendingInteractiveCount() === 0
+      && !stdinLifecycle.hasPendingWork && !stdinLifecycle.stoppedMonitoredShell && pendingInteractiveCount() === 0
       && (!providerSlash || providerSlashState.finalResult?.kind === "success");
     try {
       const ready = await Promise.race([successfulResult.then(() => true), activeTurnSettled.then(() => false)]);
@@ -1718,9 +1718,10 @@ export class ClaudeThreadSession implements ThreadEngineSession {
       postExitError = withErrorCode(new Error("Claude 已退出，但引擎尚未收到管理进程的结果。"), "MANAGED_TASK_RESULT_UNDELIVERED");
     } else if (stdinLifecycle.pendingMonitoredShells) {
       postExitError = withErrorCode(new Error("Claude 已退出，但后台命令尚未报告终态。"), "CLAUDE_BACKGROUND_TASK_UNCONFIRMED");
-    } else if (stdinLifecycle.failedMonitoredShell) {
-      const { taskId, status } = stdinLifecycle.failedMonitoredShell;
-      postExitError = withErrorCode(new Error(`Claude 后台命令 ${taskId} ${status === "stopped" ? "已停止" : "执行失败"}。`), "CLAUDE_BACKGROUND_TASK_FAILED");
+    } else if (stdinLifecycle.stoppedMonitoredShell) {
+      postExitError = withErrorCode(new Error(`Claude 后台命令 ${stdinLifecycle.stoppedMonitoredShell} 已停止。`), "CLAUDE_BACKGROUND_TASK_FAILED");
+    } else if (stdinLifecycle.hasUndeliveredShellFailure) {
+      postExitError = withErrorCode(new Error("Claude 已退出，但后台命令的失败结果尚未由引擎处理。"), "CLAUDE_BACKGROUND_TASK_RESULT_UNDELIVERED");
     } else if (stdinLifecycle.pendingLocalInputTurns > 0) {
       postExitError = withErrorCode(new Error("Claude 已退出，但仍有用户输入未完成确认；为避免重复执行，不会自动重发。"), "CLAUDE_STDIN_INPUT_UNSETTLED_ON_EXIT");
       this.writeEngineLog("error", "child exited before queued stdin inputs settled", {
@@ -1787,7 +1788,7 @@ export class ClaudeThreadSession implements ThreadEngineSession {
         try {
           const task = this.tool.backgroundShellMetaByTaskId.get(taskId);
           if (!task) throw withErrorCode(new Error("Claude 后台任务身份缺失。"), "CLAUDE_BACKGROUND_TASK_SCOPE_MISSING");
-          stdinLifecycle.finishMonitoredShell(taskId, status);
+          stdinLifecycle.finishMonitoredShell(taskId, status, false);
           this.handleBackgroundShellTaskCompleted({ ...task, status,
             summary: status === "stopped" ? "会话已停止" : "引擎已关闭，任务退出未确认" }, input.turnId);
         } catch (error) { secondaryErrors.push(error); }

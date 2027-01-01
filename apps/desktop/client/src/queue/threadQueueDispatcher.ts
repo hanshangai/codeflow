@@ -1293,7 +1293,7 @@ export class ThreadQueueDispatcher {
     });
   }
 
-  /** 仅在仍有活跃队列项时写暂停态，避免历史终止污染下一次新入队。 */
+  /** 只暂停有活跃项的队列，保留显式暂停及直发前已有的回合失败暂停。 */
   private pauseQueueIfActiveItemsRemain(input: {
     workspaceId: WorkspaceId;
     threadId: ThreadId;
@@ -1311,6 +1311,11 @@ export class ThreadQueueDispatcher {
         source: input.source,
       });
       return false;
+    }
+    if (input.pauseReason !== "session_invalidated") {
+      const state = this.ctx.db.threadQueueStates.getState(input.threadId);
+      if (state.paused && (state.pausedReason === "user_pause"
+        || (input.source === "user_send" && state.pausedReason === "turn_error"))) return false;
     }
     this.ctx.db.threadQueueStates.pause(input.threadId, input.workspaceId, input.pauseReason);
     this.writeLog("info", "queue paused after turn error", {

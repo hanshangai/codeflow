@@ -857,6 +857,40 @@ test("Dispatcher.notifyTurnTerminal(error, transient_cleanup): pause 为 transie
   }
 });
 
+for (const [source, pausedReason, terminationKind] of [
+  ["user_send", "turn_error", "manual_interrupt"],
+  ["user_send", "turn_error", "transient_cleanup"],
+  ["user_send", "user_pause", "error"],
+  ["queue_consume", "user_pause", "error"],
+] as const) {
+  test(`回合终止后保留旧队列暂停 ${pausedReason} (${source}, ${terminationKind})`, () => {
+    const { db, queueRepo, stateRepo, dispatcher } = setup();
+    try {
+      const runningItem = source === "queue_consume" ? appendOne(queueRepo, "执行中消息") : null;
+      if (runningItem) queueRepo.claimNextPending(THREAD_ID);
+      const item = appendOne(queueRepo, "旧消息");
+      stateRepo.pause(THREAD_ID, WORKSPACE_ID, pausedReason);
+      const oldState = stateRepo.getState(THREAD_ID);
+
+      dispatcher.notifyTurnTerminal({
+        workspaceId: WORKSPACE_ID,
+        threadId: THREAD_ID,
+        turnId: "turn_new_input" as any,
+        source,
+        queueItemId: runningItem?.id ?? null,
+        outcome: "error",
+        terminationKind,
+      });
+
+      assert.deepEqual(stateRepo.getState(THREAD_ID), oldState);
+      assert.equal(queueRepo.getById(item.id)?.status, "pending");
+      if (runningItem) assert.equal(queueRepo.getById(runningItem.id)?.status, "failed");
+    } finally {
+      db.close();
+    }
+  });
+}
+
 test("Dispatcher.notifyTurnTerminal(error, error, queue_consume): markFailed + pause turn_error", () => {
   const { db, queueRepo, stateRepo, dispatcher } = setup();
   try {
@@ -888,10 +922,11 @@ test("Dispatcher.notifyTurnTerminal(error, error, queue_consume): markFailed + p
   }
 });
 
-test("Dispatcher.notifyTurnTerminal(error, errorCode=session_invalidated): pause 为 session_invalidated", () => {
+test("Dispatcher.notifyTurnTerminal(error, errorCode=session_invalidated): 旧暂停更新为会话失效", () => {
   const { db, queueRepo, stateRepo, dispatcher } = setup();
   try {
     appendOne(queueRepo, "A");
+    stateRepo.pause(THREAD_ID, WORKSPACE_ID, "turn_error");
     dispatcher.notifyTurnTerminal({
       workspaceId: WORKSPACE_ID,
       threadId: THREAD_ID,

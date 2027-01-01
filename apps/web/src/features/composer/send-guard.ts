@@ -48,12 +48,9 @@ export function shouldSubmitOnEnter(input: {
 }
 
 /**
- * 当前 send 是否应该走"入队"而不是"立即发送"。
- * 规则：节点线程始终入队；其他线程在 runningTurnId 存在或队列非空时入队，否则直接 send。
- *
- * 例外：队列因「用户中断」暂停时，用户再次发消息说明要继续执行这个会话——
- * 此时走直发，由宿主端先恢复队列并投递待发送项，避免新消息也排在被暂停的队列后面。
- * 只认 user_stop：用户显式暂停（user_pause）或失败类暂停不允许被新输入解除。
+ * 根据回合和队列状态决定是否入队。编排节点和运行中的会话始终入队。
+ * 空闲会话因用户中断暂停时走直发，由 Client 恢复队列。
+ * 普通会话和节点讨论因回合失败暂停时只直发新消息，旧队列继续暂停。
  */
 export function shouldEnqueueInsteadOfSend(input: {
   threadSubtype?: string | null;
@@ -64,6 +61,9 @@ export function shouldEnqueueInsteadOfSend(input: {
 }): boolean {
   if (input.threadSubtype === "node") return true;
   if (input.runningTurnId) return true;
-  if (input.queueLength > 0) return input.queuePausedReason !== "user_stop";
-  return false;
+  if (input.queuePausedReason === "user_stop") return false;
+  if (input.queuePausedReason === "turn_error" && (input.threadSubtype == null || input.threadSubtype === "node-discussion")) {
+    return false;
+  }
+  return input.queueLength > 0;
 }

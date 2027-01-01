@@ -90,7 +90,7 @@ test("node thread always enqueues while idle chat and node discussion keep direc
   }), true);
 });
 
-test("interrupted queue yields to new user input while other pauses keep enqueueing", () => {
+test("user interruption and turn errors allow new input in idle chat", () => {
   // 队列因用户中断暂停：再次发消息表示要继续会话，走直发让宿主端恢复队列并投递待发送项。
   assert.equal(shouldEnqueueInsteadOfSend({
     threadSubtype: null,
@@ -99,29 +99,41 @@ test("interrupted queue yields to new user input while other pauses keep enqueue
     queuePausedReason: "user_stop",
   }), false);
 
-  // 显式暂停与失败类暂停不允许被新输入解除，仍需入队。
+  // 回合失败后主动发出的新消息直发，旧队列仍由 Client 保持暂停。
+  for (const threadSubtype of [null, "node-discussion"] as const) {
+    assert.equal(shouldEnqueueInsteadOfSend({
+      threadSubtype,
+      runningTurnId: null,
+      queueLength: 2,
+      queuePausedReason: "turn_error",
+    }), false);
+  }
+});
+
+test("busy turns, workflow nodes and other paused queues keep enqueueing", () => {
   for (const reason of ["user_pause", "send_failed", "session_invalidated", "rollback", "transient_cleanup"] as const) {
     assert.equal(shouldEnqueueInsteadOfSend({
       threadSubtype: null,
       runningTurnId: null,
       queueLength: 2,
       queuePausedReason: reason,
-    }), true, `${reason} 不应被新输入解除`);
+    }), true, `${reason} 暂停期间的新输入仍应入队`);
   }
 
-  // 运行中的 turn 与节点线程语义不变：仍然入队。
-  assert.equal(shouldEnqueueInsteadOfSend({
-    threadSubtype: null,
-    runningTurnId: "turn-running",
-    queueLength: 2,
-    queuePausedReason: "user_stop",
-  }), true);
-  assert.equal(shouldEnqueueInsteadOfSend({
-    threadSubtype: "node",
-    runningTurnId: null,
-    queueLength: 0,
-    queuePausedReason: "user_stop",
-  }), true);
+  for (const queuePausedReason of ["user_stop", "turn_error"] as const) {
+    assert.equal(shouldEnqueueInsteadOfSend({
+      threadSubtype: null,
+      runningTurnId: "turn-running",
+      queueLength: 2,
+      queuePausedReason,
+    }), true);
+    assert.equal(shouldEnqueueInsteadOfSend({
+      threadSubtype: "node",
+      runningTurnId: null,
+      queueLength: 2,
+      queuePausedReason,
+    }), true);
+  }
 });
 
 test("composer passes thread subtype into the enqueue decision", () => {

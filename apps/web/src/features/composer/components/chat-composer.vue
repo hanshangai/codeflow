@@ -2355,7 +2355,7 @@ watch(
 
 /** 文件工作会话走直发，由 Client 将补充消息交给对应的运行回合。 */
 const canSubmitDuringTurn = computed(() => props.allowQueue || thread.value?.threadSubtype === "knowledge-assets");
-/** 节点线程始终入队；其他线程在运行中或队列非空时入队；队列因中断暂停时走直发以继续会话。 */
+/** 发送按钮和提交入口共用同一入队判断。 */
 const enqueueMode = computed(() => {
   if (!props.allowQueue) return false;
   return shouldEnqueueInsteadOfSend({

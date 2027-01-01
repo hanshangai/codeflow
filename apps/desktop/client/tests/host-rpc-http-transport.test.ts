@@ -92,6 +92,103 @@ test("上传超时后429再成功，原结果只执行及序列化一次", async
   assert.ok(f.state().polls >= 2);
 });
 
+for (const fallbackStatus of [200, 413, 502, 401, 409]) {
+  test(`结果上传收到413后仅回传一次小错误，回传状态 ${fallbackStatus}`, async t => {
+    const diagnostics: DiagnosticEntry[] = [];
+    const posted: Array<{ pathname: string; body: string }> = [];
+    const executed: string[] = [];
+    const payload = "private-image-content".repeat(100);
+    let fatal: Error | null = null;
+    let polls = 0;
+    let oversizedRequestSignal: AbortSignal | null = null;
+    const transport = new HostRpcHttpTransport({
+      serverWsUrl: "ws://127.0.0.1:39280/ws/client", apiKey: "test-key", clientId: "host",
+      maxConcurrency: 1,
+      fetchImpl: async (url, init) => {
+        const { pathname } = new URL(String(url));
+        if (pathname.endsWith("/next")) {
+          if (++polls <= 2) return Response.json({ operationId: `op-${polls}`,
+            message: { t: "api.req", id: `req-${polls}`, method: "fs.readFile", path: "/api/fs/readFile", body: {} } });
+          return await new Promise<Response>((_resolve, reject) => {
+            init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason), { once: true });
+          });
+        }
+        posted.push({ pathname, body: String(init!.body) });
+        if (posted.length === 1) {
+          oversizedRequestSignal = init!.signal!;
+          return createCancelableResponse(413, () => new Promise<void>(() => undefined));
+        }
+        if (posted.length === 2 && fallbackStatus === 409) {
+          return Response.json({ code: "HOST_RPC_SESSION_MISMATCH" }, { status: 409 });
+        }
+        return new Response(null, { status: posted.length === 2 ? fallbackStatus : 200 });
+      },
+      execute: async ({ message }) => {
+        assert.equal(message.t, "api.req");
+        executed.push(message.id);
+        return [{ t: "api.res", id: message.id, status: 200,
+          body: { ok: true, ...(message.id === "req-1" ? { base64: payload } : {}) } }];
+      },
+      events: { onFatal: error => { fatal = error; }, onDiagnostic: (level, message, data) => diagnostics.push({ level, message, data }) },
+    });
+    t.after(() => transport.stopAndDrain());
+    transport.start("session");
+    await waitFor(() => fatal !== null || diagnostics.some(e => e.data?.requestId === "req-2" && e.data?.outcome === "accepted"));
+    const connectionFailed = fallbackStatus === 401 || fallbackStatus === 409;
+    assert.equal(Boolean(fatal), connectionFailed);
+    assert.equal((oversizedRequestSignal as AbortSignal | null)?.aborted, true);
+    assert.deepEqual(executed, connectionFailed ? ["req-1"] : ["req-1", "req-2"]);
+    assert.equal(posted.length, connectionFailed ? 2 : 3);
+    assert.equal(posted[1]?.pathname, posted[0]?.pathname);
+    const errorResponse = JSON.parse(posted[1]!.body).messages[0];
+    assert.equal(errorResponse.id, "req-1");
+    assert.equal(errorResponse.status, 413);
+    assert.equal(errorResponse.body.ok, false);
+    assert.equal(errorResponse.body.code, "HOST_RPC_RESULT_TOO_LARGE");
+    assert.ok(posted[1]!.body.length < posted[0]!.body.length);
+    assert.ok(diagnostics.some(e => e.data?.status === 413 && e.data?.resultBytes === Buffer.byteLength(posted[0]!.body)));
+    assertSensitiveTextAbsent(diagnostics, [payload]);
+  });
+}
+
+test("共享工作区结果上传收到413时保留路由和操作编号", async t => {
+  const bodies: string[] = [];
+  let poll = 0;
+  let executions = 0;
+  let fatal: Error | null = null;
+  const transport = new HostRpcHttpTransport({
+    serverWsUrl: "ws://127.0.0.1:39280/ws/client", apiKey: "test-key", clientId: "host",
+    fetchImpl: async (url, init) => {
+      if (String(url).includes("/next")) {
+        if (++poll === 1) return Response.json({ operationId: "host-op",
+          message: { t: "sharedWorkspace.command", envelope: { routeEventId: "route-id", operationId: "shared-op" } } });
+        return await new Promise<Response>((_resolve, reject) => {
+          init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason), { once: true });
+        });
+      }
+      bodies.push(String(init!.body));
+      return new Response(null, { status: bodies.length === 1 ? 413 : 200 });
+    },
+    execute: async () => {
+      executions++;
+      return [{ t: "sharedWorkspace.route.result", message: {
+        routeEventId: "route-id", operationId: "shared-op", status: "succeeded", completedAt: Date.now(), result: { ok: true },
+      } }] as any;
+    },
+    events: { onFatal: error => { fatal = error; } },
+  });
+  t.after(() => transport.stopAndDrain());
+  transport.start("session");
+  await waitFor(() => bodies.length >= 2 || fatal !== null);
+  assert.equal(fatal, null);
+  assert.equal(executions, 1);
+  const { message } = JSON.parse(bodies[1]!).messages[0];
+  assert.equal(message.routeEventId, "route-id");
+  assert.equal(message.operationId, "shared-op");
+  assert.equal(message.status, "failed");
+  assert.equal(message.error.code, "HOST_RPC_RESULT_TOO_LARGE");
+});
+
 test("上传408和非法Retry-After按原退避恢复", async t => {
   const f = createUploadRetryFixture(t, async attempt => attempt === 1
     ? Response.json({ code: "HOST_RPC_RESULT_UPLOAD_TIMEOUT" }, { status: 408, headers: { "Retry-After": "invalid" } })

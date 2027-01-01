@@ -1241,7 +1241,7 @@ function classifyAntigravityExecutorFailure(text: string): {
   if (failureText.startsWith("mapToStruct: error unmarshalling input ")
     && /\.thoughtSignature of type \[\]uint8: illegal base64 data at input byte \d+\s*$/u.test(failureText)) {
     const providerResponseId = /"responseId"\s*:\s*"([A-Za-z0-9_-]{12,64})"/u.exec(failureText.slice(-4_096))?.[1];
-    return { code: "ANTIGRAVITY_THOUGHT_SIGNATURE_INVALID", message: "Antigravity 无法解析模型工具调用的签名，本轮已中断。",
+    return { code: "ANTIGRAVITY_THOUGHT_SIGNATURE_INVALID", message: "Antigravity 无法解析模型响应中的签名，本轮已中断。",
       rootCause: "mapToStruct: invalid Base64 in thoughtSignature", providerResponseId };
   }
   return { code: "ANTIGRAVITY_EXECUTOR_FAILED", message: "Antigravity 执行失败，本轮已中断。",

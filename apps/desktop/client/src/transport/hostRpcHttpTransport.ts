@@ -479,6 +479,7 @@ export class HostRpcHttpTransport {
       timing.resultBytes = Buffer.byteLength(serializedBody, "utf8");
       timing.postStartedAt = performance.now();
       timing.activePhase = "post";
+      let sendingSizeError = false;
       while (!this.stopped) {
         const remainingMs = this.resultSubmissionTimeoutMs - (performance.now() - timing.postStartedAt);
         if (remainingMs <= 0) {
@@ -495,10 +496,23 @@ export class HostRpcHttpTransport {
           const outcome = await this.postResult(leased.task.operationId, serializedBody, leased.sessionId, context,
             Math.min(this.resultRequestTimeoutMs, remainingMs));
           timing.postMs = elapsedMs(timing.postStartedAt);
+          if (outcome === "too_large") {
+            const failureData = { ...buildTaskTimingData(context, timing), phase: "complete" as const, outcome: "failed" as const };
+            this.opts.events?.onDiagnostic?.("warn", "Host RPC result exceeds upload limit", {
+              ...failureData, errorCode: "HOST_RPC_RESULT_TOO_LARGE", status: 413, sendingSizeError,
+            });
+            if (sendingSizeError) {
+              this.reportSlowTask(failureData);
+              return;
+            }
+            serializedBody = serializeResultSizeError(leased.task, messages);
+            sendingSizeError = true;
+            continue;
+          }
           const completionData = {
             ...buildTaskTimingData(context, timing),
             phase: "complete" as const,
-            outcome,
+            outcome: sendingSizeError && outcome === "accepted" ? "failed" as const : outcome,
           };
           this.opts.events?.onDiagnostic?.("info", "Host RPC task completed", {
             ...completionData,
@@ -514,9 +528,15 @@ export class HostRpcHttpTransport {
             ...timingData,
             phase: "post",
             errorCode: HOST_RPC_DIAGNOSTIC_ERROR_CODE.post,
-            outcome: error instanceof HostRpcHttpFatalError ? "failed" : "retrying",
+            outcome: sendingSizeError || error instanceof HostRpcHttpFatalError ? "failed" : "retrying",
             ...safeErrorDiagnosticData(error),
           };
+          if (sendingSizeError && !(error instanceof HostRpcHttpFatalError
+            && [401, 403, 409].includes(error.responseMetadata?.status ?? 0))) {
+            this.opts.events?.onDiagnostic?.("error", "Host RPC result size error could not be delivered", data);
+            this.reportSlowTask({ ...timingData, phase: "complete", outcome: "failed" });
+            return;
+          }
           if (error instanceof HostRpcHttpFatalError) {
             this.opts.events?.onDiagnostic?.("error", "Host RPC result submit failed", data);
             this.reportSlowTask({ ...timingData, phase: "complete", outcome: "failed" });
@@ -629,14 +649,14 @@ export class HostRpcHttpTransport {
     );
   }
 
-  /** 受剩余总预算约束提交原结果，410 或 session 退役结束，旧版 409 重新握手。 */
+  /** 受剩余总预算约束提交结果；413 属于当前任务，410 或 session 退役结束。 */
   private async postResult(
     operationId: string,
     serializedBody: string,
     sessionId: string,
     context: HostRpcTaskDiagnosticContext,
     timeoutMs: number,
-  ): Promise<"accepted" | "gone"> {
+  ): Promise<"accepted" | "gone" | "too_large"> {
     if (sessionId !== this.sessionId) return "gone";
     const query = new URLSearchParams({ clientId: this.opts.clientId });
     return await this.request(
@@ -647,7 +667,12 @@ export class HostRpcHttpTransport {
         body: serializedBody,
       },
       timeoutMs,
-      async (response, signal) => {
+      async (response, signal, abortRequest) => {
+        if (response.status === 413) {
+          // 状态码已确定失败，立即中止本次 HTTP 流，给小错误留出原提交预算。
+          abortRequest();
+          return "too_large";
+        }
         if (response.status === 410) {
           await cancelResponseBody(response, signal, true);
           return "gone";
@@ -698,12 +723,12 @@ export class HostRpcHttpTransport {
     this.pendingSessionRecovery = true;
   }
 
-  /** 执行带总 deadline 的请求，直到响应正文消费完成前都可由 stop 中断。 */
+  /** 请求与响应流共用单次预算，停止或已知终态可中止本次 HTTP 请求。 */
   private async request<T>(
     url: string,
     init: RequestInit,
     timeoutMs: number,
-    consume: (response: Response, signal: AbortSignal) => Promise<T>,
+    consume: (response: Response, signal: AbortSignal, abortRequest: () => void) => Promise<T>,
   ): Promise<T> {
     const controller = new AbortController();
     this.activeRequests.add(controller);
@@ -714,7 +739,7 @@ export class HostRpcHttpTransport {
         this.fetchImpl(url, { ...init, signal: controller.signal }),
         controller.signal,
       );
-      return await consume(response, controller.signal);
+      return await consume(response, controller.signal, () => controller.abort());
     } finally {
       clearTimeout(timeout);
       this.activeRequests.delete(controller);
@@ -904,6 +929,27 @@ function buildTaskTimingData(
 /** 合并排队与 Client 耗时并限制浮点误差。 */
 function sumElapsedMs(queueMs: number, clientTotalMs: number): number {
   return Math.max(0, Number((queueMs + clientTotalMs).toFixed(2)));
+}
+
+/** 只用原请求标识回传小错误，写操作可能已完成，禁止重执。 */
+function serializeResultSizeError(task: HostRpcHttpTask, messages: HostRpcHttpResultMessage[]): string {
+  const code = "HOST_RPC_RESULT_TOO_LARGE";
+  const request = task.message;
+  const readsFile = request.t === "api.req" ? request.method === "fs.readFile" : request.envelope.operationKey === "workspace.fs.read";
+  const message = readsFile ? "文件预览结果超过传输上限。"
+    : "操作结果超过传输上限。如涉及写入，请先确认实际结果再决定是否重试。";
+  if (request.t === "api.req") {
+    const response: HostRpcHttpResultMessage = { t: "api.res", id: request.id, status: 413, body: { ok: false, code, message } };
+    return JSON.stringify({ messages: [response] } satisfies HostRpcHttpResultRequest);
+  }
+  const original = messages.find(item => item.t === "sharedWorkspace.route.result");
+  if (!original) throw new HostRpcHttpFatalError("Host RPC shared command result missing");
+  const { routeEventId, operationId } = original.message;
+  const response: HostRpcHttpResultMessage = { t: "sharedWorkspace.route.result", message: {
+    routeEventId, operationId,
+    status: "failed", completedAt: Date.now(), error: { code, status: 413, message },
+  } };
+  return JSON.stringify({ messages: [response] } satisfies HostRpcHttpResultRequest);
 }
 
 /** 执行器必须为每条命令生成唯一最终响应，避免 HTTP 提交伪成功。 */

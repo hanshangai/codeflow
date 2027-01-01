@@ -9,9 +9,11 @@ export class ClaudeStdinLifecycle {
   private readonly pendingNotifications = new Set<string>();
   private readonly seenResults = new Set<string>();
   private readonly monitoredShellTasks = new Set<string>();
+  private readonly unconfirmedShellTasks = new Set<string>();
+  private readonly pendingFailedShellNotifications = new Set<string>();
   private readonly awaitingShellToolUses = new Set<string>();
   private readonly knownShellToolUses = new Set<string>();
-  failedMonitoredShell: { taskId: string; status: "failed" | "stopped" } | null = null;
+  stoppedMonitoredShell: string | null = null;
   /** Claude 2.1.274 会通过 task_updated/background_tasks_changed 汇报后台任务，通知结果可能合并进 root result。 */
   private modernBackgroundTaskLifecycle = false;
   private queuedTurns = 0;
@@ -39,11 +41,27 @@ export class ClaudeStdinLifecycle {
       || this.pendingNotificationTurns > 0
       || this.queuedTurns > 0
       || this.localInputTurns > 0
+      || this.pendingFailedShellNotifications.size > 0
       || this.pendingMonitoredShells > 0;
   }
 
+  /** 已知失败终态但尚无后续模型结果，不能拿之前的根回复收口。 */
+  get hasUndeliveredShellFailure(): boolean { return this.pendingFailedShellNotifications.size > 0; }
+
   /** 原生后台任务以引擎任务 ID 等待，根回复不代表退出。 */
   get pendingMonitoredShells(): number { return this.monitoredShellTasks.size + this.awaitingShellToolUses.size; }
+
+  /** 无法确认终态时保持收尾门禁，但恢复回合计时以限制等待。 */
+  get shouldPauseForMonitoredShells(): boolean {
+    return this.pendingMonitoredShells > 0 && this.unconfirmedShellTasks.size === 0;
+  }
+
+  /** 只对已登记的任务恢复计时，允许后续明确终态完成结算。 */
+  markMonitoredShellUnconfirmed(taskId: string): boolean {
+    if (!this.monitoredShellTasks.has(taskId)) return false;
+    this.unconfirmedShellTasks.add(taskId);
+    return true;
+  }
 
   /** 关闭后取仍欠终态的精确任务身份。 */
   listPendingMonitoredShells(): string[] { return [...this.monitoredShellTasks]; }
@@ -70,10 +88,12 @@ export class ClaudeStdinLifecycle {
     return true;
   }
 
-  /** 不用其它任务的通知清理当前命令，并保留首个失败。 */
-  finishMonitoredShell(taskId: string, status: "completed" | "failed" | "stopped"): boolean {
+  /** 确认匹配任务的终态，命令失败仍等模型处理，停止继续中止回合。 */
+  finishMonitoredShell(taskId: string, status: "completed" | "failed" | "stopped", awaitDelivery = true): boolean {
     if (!this.monitoredShellTasks.delete(taskId)) return false;
-    if (status !== "completed") this.failedMonitoredShell ??= { taskId, status };
+    this.unconfirmedShellTasks.delete(taskId);
+    if (status === "stopped") this.stoppedMonitoredShell ??= taskId;
+    if (status === "failed" && awaitDelivery) this.pendingFailedShellNotifications.add(taskId);
     return true;
   }
 
@@ -141,8 +161,14 @@ export class ClaudeStdinLifecycle {
     }
     if (event.origin?.kind === "task-notification") {
       // 新 CLI 每条通知各有一个 result；queued_turn_count=0 也不能跳过其他通知。
-      const next = this.pendingNotifications.values().next();
-      if (!next.done) this.pendingNotifications.delete(next.value);
+      const taskId = String(event.origin.task_id ?? event.origin.taskId ?? "").trim();
+      if (taskId) {
+        this.pendingNotifications.delete(taskId);
+        this.pendingFailedShellNotifications.delete(taskId);
+      } else {
+        const next = this.pendingNotifications.values().next();
+        if (!next.done) this.pendingNotifications.delete(next.value);
+      }
     } else if (this.modernBackgroundTaskLifecycle
       && this.pendingNotifications.size > 0
       && this.pendingBackgroundTasks === 0
@@ -156,6 +182,8 @@ export class ClaudeStdinLifecycle {
       // 旧 CLI 无通知轮次元数据，通知可能合并进同一次调用。
       this.pendingNotifications.clear();
     }
+    // CLI 也会把通知合并到后续根结果中，队列排空才可收口。
+    if (!event.origin && this.queuedTurns === 0) this.pendingFailedShellNotifications.clear();
     return true;
   }
 }
