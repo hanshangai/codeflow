@@ -16,11 +16,8 @@ type Props = {
 const props = defineProps<Props>();
 const ui = useUiStore();
 
-/** summary 行预览：取审查文本前 45 字符。 */
-const reviewPreview = computed(() => {
-  const text = (props.item.text ?? "").replace(/\n+/g, " ").trim();
-  return text.length > 45 ? text.slice(0, 45) + "…" : text;
-});
+/** summary 行预览：完整保留审查文本，按可用宽度自然省略。 */
+const reviewPreview = computed(() => (props.item.text ?? "").replace(/\n+/g, " ").trim());
 
 /* ---- 完整参数 ---- */
 const detailsOpen = ref(false);

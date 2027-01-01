@@ -105,8 +105,7 @@ const exitPlanInfo = computed(() => {
 const planPreview = computed(() => {
   const text = exitPlanInfo.value?.plan?.trim() ?? "";
   if (!text) return "";
-  const first = text.split(/\r?\n/g).find((line: string) => line.trim()) ?? "";
-  return first.length > 60 ? `${first.slice(0, 57)}...` : first;
+  return text.split(/\r?\n/g).find((line: string) => line.trim()) ?? "";
 });
 const planModalOpen = ref(false);
 
@@ -317,6 +316,8 @@ const decline = async () => {
 }
 
 .msg__approval-plan-preview {
+  flex: 1 1 auto;
+  min-width: 0;
   color: var(--app-text);
   font-size: 12px;
   overflow: hidden;

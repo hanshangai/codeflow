@@ -16,13 +16,11 @@ type Props = {
 const props = defineProps<Props>();
 const ui = useUiStore();
 
-/** summary 行预览：取前 3 个 entry 的 label，逗号拼接，超出截断。 */
+/** summary 行预览：完整拼接 entry label，按可用宽度自然省略。 */
 const explorePreview = computed(() => {
   const entries = props.item.entries;
   if (!entries?.length) return "";
-  const labels = entries.slice(0, 3).map((e) => e.label).filter(Boolean);
-  const text = labels.join("、");
-  return entries.length > 3 ? `${text}…` : text;
+  return entries.map((e) => e.label).filter(Boolean).join("、");
 });
 
 /* ---- 完整参数 ---- */
