@@ -60,7 +60,7 @@ const unavailableDescription = computed(() => workspaceId.value
 }
 
 .h5-files__header {
-  min-height: calc(56px + var(--safe-top));
+  min-height: calc(58px + var(--safe-top));
   flex: 0 0 auto;
   display: flex;
   align-items: center;
@@ -74,7 +74,7 @@ const unavailableDescription = computed(() => workspaceId.value
 .h5-files__header h1 {
   margin: 0;
   letter-spacing: 0;
-  font-size: 21px;
+  font-size: 20px;
   line-height: 1.25;
   font-weight: 720;
 }
@@ -96,17 +96,17 @@ const unavailableDescription = computed(() => workspaceId.value
 }
 
 .h5-files__empty-icon {
-  width: 68px;
-  height: 68px;
+  width: 60px;
+  height: 60px;
   display: grid;
   place-items: center;
-  margin-bottom: 18px;
+  margin-bottom: 14px;
   border: 1px solid color-mix(in srgb, var(--app-accent) 18%, var(--app-divider));
-  border-radius: 22px;
+  border-radius: 20px;
   color: var(--app-accent);
-  background: color-mix(in srgb, var(--app-accent) 9%, var(--app-surface));
-  font-size: 29px;
-  box-shadow: 0 14px 32px color-mix(in srgb, #000 8%, transparent);
+  background: color-mix(in srgb, var(--app-accent) 9%, var(--app-panel-bg));
+  font-size: 26px;
+  box-shadow: 0 12px 28px color-mix(in srgb, var(--app-text) 8%, transparent);
 }
 
 .h5-files__unavailable strong {
@@ -115,11 +115,12 @@ const unavailableDescription = computed(() => workspaceId.value
 }
 
 .h5-files__unavailable p {
-  max-width: 285px;
-  margin: 8px 0 20px;
+  max-width: 260px;
+  margin: 8px 0 18px;
   color: var(--app-muted);
   font-size: 13px;
-  line-height: 1.65;
+  line-height: 1.6;
+  text-wrap: balance;
 }
 
 .h5-files__unavailable button {

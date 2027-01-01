@@ -61,7 +61,7 @@ type HomeFilter = Exclude<ThreadListScope, "all"> | "pending";
 
 const FILTER_OPTIONS: Array<{ key: HomeFilter; label: string }> = [
   { key: "current", label: "自建会话" },
-  { key: "orchestration", label: "编排会话" },
+  { key: "orchestration", label: "协作会话" },
   { key: "archived", label: "归档会话" },
   { key: "pending", label: "待办" },
 ];
@@ -419,16 +419,12 @@ onBeforeUnmount(() => {
         <i aria-hidden="true" />
       </button>
       <div class="h5-workbench-home__title">
-        <strong>会话</strong>
+        <strong>{{ activeFilter === "pending" ? "待办" : "会话" }}</strong>
         <span>{{ workspaceLabel }}</span>
       </div>
       <div class="h5-workbench-home__actions">
         <button type="button" aria-label="切换工作区" title="切换工作区" @click="workspaceOpen = true" data-analytics-event="h5_workbench_home_workspace_open">
           <SwapOutlined />
-        </button>
-        <button type="button" class="h5-workbench-home__group-switch" aria-label="分组管理与切换" :title="`当前分组：${selectedGroupLabel}`" aria-haspopup="dialog" :aria-expanded="groupsOpen" :disabled="!workspaceReady" @click="groupsOpen = true; refreshGroups()" data-analytics-event="h5_workbench_home_groups_open">
-          <Layers2 :size="20" :stroke-width="1.75" />
-          <span>{{ selectedGroupLabel }}</span>
         </button>
         <button type="button" aria-label="新建会话" title="新建会话" @click="openCreate" data-analytics-event="h5_workbench_home_open_create">
           <PlusOutlined />
@@ -437,17 +433,22 @@ onBeforeUnmount(() => {
     </header>
 
     <div class="h5-workbench-home__toolbar">
-      <label class="h5-workbench-home__search">
-        <SearchOutlined />
-        <input
-          v-model="query"
-          type="search"
-          autocomplete="off"
-          :disabled="activeFilter === 'pending'"
-          :placeholder="activeFilter === 'pending' ? '待办可在列表中直接处理' : '搜索会话与流程'"
-        />
-        <button v-if="query" type="button" aria-label="清空搜索" @click="query = ''" data-analytics-event="h5_workbench_home_query">清除</button>
-      </label>
+      <div v-if="activeFilter !== 'pending'" class="h5-workbench-home__search-row">
+        <label class="h5-workbench-home__search">
+          <SearchOutlined />
+          <input
+            v-model="query"
+            type="search"
+            autocomplete="off"
+            placeholder="搜索会话与流程"
+          />
+          <button v-if="query" type="button" aria-label="清空搜索" @click="query = ''" data-analytics-event="h5_workbench_home_query">清除</button>
+        </label>
+        <button type="button" class="h5-workbench-home__group-switch" aria-label="分组管理与切换" :title="`当前分组：${selectedGroupLabel}`" aria-haspopup="dialog" :aria-expanded="groupsOpen" :disabled="!workspaceReady" @click="groupsOpen = true; refreshGroups()" data-analytics-event="h5_workbench_home_groups_open">
+          <Layers2 :size="20" :stroke-width="1.75" />
+          <span>{{ selectedGroupLabel }}</span>
+        </button>
+      </div>
       <div class="h5-workbench-home__filters" role="tablist" aria-label="会话类型筛选">
         <button
           v-for="filter in FILTER_OPTIONS"
@@ -586,8 +587,6 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .h5-workbench-home {
-  --h5-brand: #16825d;
-  --h5-brand-soft: color-mix(in srgb, var(--h5-brand) 10%, var(--app-panel-bg));
   height: 100%;
   min-height: 0;
   display: flex;
@@ -653,13 +652,13 @@ onBeforeUnmount(() => {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: flex-start;
   line-height: 1.2;
 }
 
 .h5-workbench-home__title strong {
-  font-size: 17px;
-  font-weight: 750;
+  font-size: 20px;
+  font-weight: 720;
 }
 
 .h5-workbench-home__title span {
@@ -667,7 +666,7 @@ onBeforeUnmount(() => {
   margin-top: 3px;
   overflow: hidden;
   color: var(--app-muted);
-  font-size: 10px;
+  font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -685,8 +684,8 @@ onBeforeUnmount(() => {
 }
 
 .h5-workbench-home__actions button:active {
-  background: var(--h5-brand-soft);
-  color: var(--h5-brand);
+  background: color-mix(in srgb, var(--app-accent) 10%, transparent);
+  color: var(--app-accent);
 }
 
 .h5-workbench-home__toolbar {
@@ -696,13 +695,26 @@ onBeforeUnmount(() => {
   background: color-mix(in srgb, var(--app-panel-bg) 76%, var(--app-bg));
 }
 
-.h5-workbench-home__actions .h5-workbench-home__group-switch {
+.h5-workbench-home__search-row {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.h5-workbench-home__group-switch {
+  flex: 0 0 auto;
+  min-width: 52px;
+  height: 44px;
+  padding: 0 8px;
+  border: 1px solid color-mix(in srgb, var(--app-border) 72%, transparent);
+  border-radius: 14px;
   display: flex;
   flex-direction: column;
+  align-items: center;
   justify-content: center;
   gap: 2px;
-  padding: 3px 0;
-  color: var(--h5-brand);
+  color: var(--app-muted);
+  background: color-mix(in srgb, var(--app-bg-secondary) 80%, var(--app-panel-bg));
 }
 
 .h5-workbench-home__group-switch span {
@@ -710,15 +722,18 @@ onBeforeUnmount(() => {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  font-size: 9px;
+  font-size: 11px;
   line-height: 12px;
   font-weight: 600;
 }
-.h5-thread-row__group { max-width: 40%; padding: 2px 6px; border-radius: 5px; background: var(--h5-brand-soft); color: var(--h5-brand); font-size: 11px; }
-.h5-workbench-home__actions button:disabled { opacity: .4; }
+.h5-thread-row__group { max-width: 40%; padding: 2px 6px; border-radius: 5px; background: color-mix(in srgb, var(--app-accent) 10%, var(--app-panel-bg)); color: var(--app-accent); font-size: 11px; }
+.h5-workbench-home__actions button:disabled,
+.h5-workbench-home__group-switch:disabled { opacity: .4; }
 
 .h5-workbench-home__search {
-  height: 42px;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 44px;
   padding: 0 12px;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
@@ -731,8 +746,8 @@ onBeforeUnmount(() => {
 }
 
 .h5-workbench-home__search:focus-within {
-  border-color: color-mix(in srgb, var(--h5-brand) 42%, var(--app-border));
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--h5-brand) 10%, transparent);
+  border-color: color-mix(in srgb, var(--app-accent) 42%, var(--app-border));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--app-accent) 10%, transparent);
 }
 
 .h5-workbench-home__search input {
@@ -750,15 +765,17 @@ onBeforeUnmount(() => {
 
 .h5-workbench-home__search button {
   min-width: 44px;
-  min-height: 36px;
+  min-height: 44px;
   border: 0;
   color: var(--app-muted);
   background: transparent;
   font-size: 12px;
 }
 
+.h5-workbench-home__toolbar > .h5-workbench-home__filters:first-child { margin-top: 0; }
+
 .h5-workbench-home__filters {
-  height: 42px;
+  height: 44px;
   margin-top: 8px;
   padding: 3px;
   display: grid;
@@ -779,7 +796,7 @@ onBeforeUnmount(() => {
 }
 
 .h5-workbench-home__filters button.active {
-  color: var(--h5-brand);
+  color: var(--app-accent);
   background: var(--app-panel-bg);
   box-shadow: 0 2px 9px rgba(24, 53, 45, 0.08);
 }
@@ -819,7 +836,7 @@ onBeforeUnmount(() => {
 
 .h5-workbench-home__notice button {
   min-width: 44px;
-  min-height: 36px;
+  min-height: 44px;
   border: 0;
   color: inherit;
   background: transparent;
@@ -846,7 +863,7 @@ onBeforeUnmount(() => {
 }
 
 .h5-thread-row:active {
-  background: color-mix(in srgb, var(--h5-brand) 7%, var(--app-panel-bg));
+  background: color-mix(in srgb, var(--app-accent) 7%, var(--app-panel-bg));
 }
 
 .h5-thread-row__icon {
@@ -924,12 +941,12 @@ onBeforeUnmount(() => {
 }
 
 .h5-thread-row__status {
-  color: #c87127;
+  color: color-mix(in srgb, var(--app-warning) 66%, var(--app-text));
 }
 
 .h5-thread-row__status--warning,
 .h5-thread-row__status--info {
-  color: var(--h5-brand);
+  color: var(--app-accent);
 }
 
 .h5-thread-row__status--neutral {
@@ -940,17 +957,17 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  color: var(--h5-brand);
+  color: var(--app-accent);
 }
 
 .h5-workbench-home__more {
   width: calc(100% - 28px);
   min-height: 44px;
   margin: 10px 14px 0;
-  border: 1px solid color-mix(in srgb, var(--h5-brand) 20%, var(--app-border));
+  border: 1px solid color-mix(in srgb, var(--app-accent) 20%, var(--app-border));
   border-radius: 12px;
-  color: var(--h5-brand);
-  background: var(--h5-brand-soft);
+  color: var(--app-accent);
+  background: color-mix(in srgb, var(--app-accent) 9%, var(--app-panel-bg));
   font-weight: 700;
 }
 
@@ -970,27 +987,29 @@ onBeforeUnmount(() => {
 }
 
 .h5-workbench-home__empty > div {
-  width: 54px;
-  height: 54px;
+  width: 60px;
+  height: 60px;
   margin-bottom: 14px;
   display: grid;
   place-items: center;
-  border-radius: 18px;
-  color: var(--h5-brand);
-  background: var(--h5-brand-soft);
-  font-size: 22px;
+  border: 1px solid color-mix(in srgb, var(--app-accent) 18%, var(--app-divider));
+  border-radius: 20px;
+  color: var(--app-accent);
+  background: color-mix(in srgb, var(--app-accent) 9%, var(--app-panel-bg));
+  font-size: 26px;
 }
 
 .h5-workbench-home__empty strong {
   color: var(--app-text);
-  font-size: 16px;
+  font-size: 17px;
 }
 
 .h5-workbench-home__empty p {
   max-width: 260px;
-  margin: 7px 0 16px;
+  margin: 8px 0 18px;
   font-size: 13px;
-  line-height: 1.55;
+  line-height: 1.6;
+  text-wrap: balance;
 }
 
 .h5-workbench-home__empty button {
@@ -999,7 +1018,7 @@ onBeforeUnmount(() => {
   border: 0;
   border-radius: 13px;
   color: #fff;
-  background: var(--h5-brand);
+  background: var(--app-accent);
   font-weight: 700;
 }
 
@@ -1073,8 +1092,8 @@ onBeforeUnmount(() => {
 }
 
 .h5-profile__identity small {
-  color: #21855f;
-  font-size: 11px;
+  color: color-mix(in srgb, var(--app-success) 68%, var(--app-text));
+  font-size: 12px;
 }
 
 .h5-workspace-sheet {
@@ -1112,7 +1131,7 @@ onBeforeUnmount(() => {
   min-width: 48px;
   min-height: 44px;
   border: 0;
-  color: var(--h5-brand);
+  color: var(--app-accent);
   background: transparent;
   font-weight: 700;
 }
@@ -1140,8 +1159,8 @@ onBeforeUnmount(() => {
 }
 
 .h5-workspace-sheet__list > button.active {
-  color: var(--h5-brand);
-  background: color-mix(in srgb, var(--h5-brand) 6%, transparent);
+  color: var(--app-accent);
+  background: color-mix(in srgb, var(--app-accent) 6%, transparent);
 }
 
 .h5-workspace-sheet__mark {
@@ -1210,6 +1229,11 @@ onBeforeUnmount(() => {
     width: 44px;
     height: 44px;
   }
+}
+
+.h5-workbench-home button:focus-visible {
+  outline: 2px solid var(--app-accent);
+  outline-offset: -2px;
 }
 
 @media (prefers-reduced-motion: reduce) {

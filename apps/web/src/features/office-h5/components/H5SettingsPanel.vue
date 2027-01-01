@@ -148,7 +148,10 @@ function setTheme(mode: ThemeMode): void {
 
 .h5-settings__header {
   flex: 0 0 auto;
-  padding: 14px 16px 12px;
+  min-height: calc(58px + var(--safe-top));
+  display: flex;
+  align-items: center;
+  padding: calc(12px + var(--safe-top)) 16px 10px;
   border-bottom: 1px solid color-mix(in srgb, var(--app-divider) 70%, transparent);
   background: color-mix(in srgb, var(--app-bg) 86%, transparent);
   backdrop-filter: blur(22px) saturate(145%);
@@ -156,10 +159,12 @@ function setTheme(mode: ThemeMode): void {
 }
 
 .h5-settings__header > div:first-child {
+  min-width: 0;
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 2px;
 }
 
 .h5-settings__header h1,
@@ -170,7 +175,7 @@ function setTheme(mode: ThemeMode): void {
 }
 
 .h5-settings__header h1 {
-  font-size: 21px;
+  font-size: 20px;
   line-height: 1.25;
   font-weight: 720;
 }
@@ -195,7 +200,7 @@ function setTheme(mode: ThemeMode): void {
 
 .h5-settings__row-copy small {
   color: var(--app-muted);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.35;
 }
 
@@ -220,7 +225,7 @@ function setTheme(mode: ThemeMode): void {
   border: 1px solid color-mix(in srgb, var(--app-divider) 80%, transparent);
   border-radius: 17px;
   background: color-mix(in srgb, var(--app-panel-bg) 94%, transparent);
-  box-shadow: 0 10px 26px color-mix(in srgb, #000 5%, transparent);
+  box-shadow: 0 10px 26px color-mix(in srgb, var(--app-text) 5%, transparent);
 }
 
 .h5-settings__group > button {
@@ -308,7 +313,7 @@ function setTheme(mode: ThemeMode): void {
 .h5-settings__theme button.active {
   color: var(--app-accent);
   background: color-mix(in srgb, var(--app-accent) 10%, var(--app-panel-bg));
-  box-shadow: 0 4px 12px color-mix(in srgb, #000 7%, transparent);
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--app-text) 7%, transparent);
   font-weight: 650;
 }
 
@@ -319,10 +324,10 @@ function setTheme(mode: ThemeMode): void {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  border: 1px solid color-mix(in srgb, #b42318 20%, var(--app-divider));
+  border: 1px solid color-mix(in srgb, var(--app-danger) 20%, var(--app-divider));
   border-radius: 15px;
-  color: #b42318;
-  background: color-mix(in srgb, #b42318 4%, var(--app-panel-bg));
+  color: color-mix(in srgb, var(--app-danger) 76%, var(--app-text));
+  background: color-mix(in srgb, var(--app-danger) 4%, var(--app-panel-bg));
   font-size: 14px;
   font-weight: 620;
 }

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { Modal } from "ant-design-vue";
-import { LeftOutlined, ReloadOutlined, RightOutlined } from "@ant-design/icons-vue";
+import { FolderOpenOutlined, InboxOutlined, LeftOutlined, ReloadOutlined, RightOutlined } from "@ant-design/icons-vue";
 import { useRoute, useRouter } from "vue-router";
 import type {
   Artifact,
@@ -696,18 +696,21 @@ onBeforeUnmount(() => {
     </template>
 
     <template v-else>
-      <header class="h5-pending-panel__toolbar">
-        <div v-if="workspaceId" class="h5-pending-panel__summary">
-          <span>待办 {{ totalPendingCount }}</span>
-          <span>需操作 {{ actionRequiredCount }}</span>
-        </div>
-        <button type="button" class="h5-pending-panel__refresh" :disabled="loading" @click="refreshVisiblePending" data-analytics-event="h5_pending_panel_refresh_visible_pending">
-          <ReloadOutlined :class="{ spinning: loading }" />
-          <span>{{ loading ? "刷新中" : "刷新" }}</span>
-        </button>
-      </header>
+      <template v-if="workspaceId && (totalPendingCount > 0 || Boolean(errorMessage))">
+        <header class="h5-pending-panel__toolbar">
+          <div v-if="totalPendingCount > 0" class="h5-pending-panel__summary" aria-live="polite">
+            <span>待办 {{ totalPendingCount }}</span>
+            <span>需操作 {{ actionRequiredCount }}</span>
+          </div>
+          <button type="button" class="h5-pending-panel__refresh" :disabled="loading" @click="refreshVisiblePending" data-analytics-event="h5_pending_panel_refresh_visible_pending">
+            <ReloadOutlined :class="{ spinning: loading }" />
+            <span>{{ loading ? "刷新中" : "刷新" }}</span>
+          </button>
+        </header>
+      </template>
 
       <div v-if="!workspaceId" class="h5-pending-panel__empty">
+        <div class="h5-pending-panel__empty-icon" aria-hidden="true"><FolderOpenOutlined /></div>
         <strong>请先选择工作区</strong>
         <p>选择工作区后，H5 才能加载与该工作区关联的流程待办。</p>
         <button type="button" @click="openWorkspaceManager" data-analytics-event="h5_pending_panel_open_workspace_manager">选择工作区</button>
@@ -726,13 +729,17 @@ onBeforeUnmount(() => {
         {{ targetNotice }}
       </div>
 
-      <div v-if="loading && totalPendingCount === 0" class="h5-pending-panel__empty">
-        <strong>正在加载待办</strong>
-        <p>请稍候，不会在工作区切换后写回旧请求结果。</p>
+      <div v-if="loading && totalPendingCount === 0" class="h5-pending-panel__skeleton" aria-label="正在加载待办" aria-busy="true">
+        <span v-for="index in 3" :key="index" />
       </div>
       <div v-else-if="totalPendingCount === 0 && !errorMessage" class="h5-pending-panel__empty">
+        <div class="h5-pending-panel__empty-icon" aria-hidden="true"><InboxOutlined /></div>
         <strong>当前没有待处理事项</strong>
-        <p>新的审核、反馈或会话完成提醒出现后会显示在这里。</p>
+        <p>审核、反馈或会话完成提醒会显示在这里。</p>
+        <button type="button" class="h5-pending-panel__refresh h5-pending-panel__empty-refresh" :disabled="loading" @click="refreshVisiblePending" data-analytics-event="h5_pending_panel_refresh_visible_pending">
+          <ReloadOutlined :class="{ spinning: loading }" />
+          <span>{{ loading ? "刷新中" : "刷新待办" }}</span>
+        </button>
       </div>
 
         <section v-for="group in pendingRequirementGroups" :key="group.id" class="h5-pending-group">
@@ -794,7 +801,7 @@ onBeforeUnmount(() => {
 <style scoped>
 .h5-pending-panel {
   min-height: 100%;
-  padding: 4px 2px calc(20px + env(safe-area-inset-bottom));
+  padding: 4px 2px 20px;
   color: var(--app-text);
 }
 
@@ -822,8 +829,7 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
-.h5-pending-panel__notice,
-.h5-pending-panel__empty {
+.h5-pending-panel__notice {
   margin-top: 10px;
   border: 1px solid var(--app-divider);
   border-radius: 18px;
@@ -848,7 +854,7 @@ onBeforeUnmount(() => {
 }
 
 .h5-pending-panel__notice--info {
-  border-color: color-mix(in srgb, #2c6b58 30%, var(--app-divider));
+  border-color: color-mix(in srgb, var(--app-accent) 30%, var(--app-divider));
   color: var(--app-text);
 }
 
@@ -858,25 +864,71 @@ onBeforeUnmount(() => {
 }
 
 .h5-pending-panel__empty {
+  min-height: min(440px, 58vh);
   padding: 28px 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
   text-align: center;
 }
 
+.h5-pending-panel__empty-icon {
+  width: 60px;
+  height: 60px;
+  display: grid;
+  place-items: center;
+  margin-bottom: 14px;
+  border: 1px solid color-mix(in srgb, var(--app-accent) 18%, var(--app-divider));
+  border-radius: 20px;
+  color: var(--app-accent);
+  background: color-mix(in srgb, var(--app-accent) 9%, var(--app-panel-bg));
+  font-size: 26px;
+}
+
 .h5-pending-panel__empty strong {
-  font-size: 16px;
+  font-size: 17px;
 }
 
 .h5-pending-panel__empty p {
-  margin: 8px auto 16px;
+  max-width: 260px;
+  margin: 8px auto 18px;
   color: var(--app-muted);
+  font-size: 13px;
   line-height: 1.6;
+  text-wrap: balance;
 }
 
 .h5-pending-panel__empty button {
   padding: 0 16px;
   border: 0;
-  color: #fffdf7;
-  background: #245f4e;
+  color: #fff;
+  background: var(--app-accent);
+}
+
+.h5-pending-panel__empty .h5-pending-panel__empty-refresh {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1px solid var(--app-divider);
+  color: var(--app-text);
+  background: color-mix(in srgb, var(--app-panel-bg) 88%, var(--app-bg));
+  font-weight: 600;
+}
+
+.h5-pending-panel__skeleton {
+  display: grid;
+  gap: 10px;
+  padding: 2px;
+}
+
+.h5-pending-panel__skeleton span {
+  height: 72px;
+  border-radius: 18px;
+  background: linear-gradient(90deg, var(--app-bg-secondary), var(--app-panel-bg), var(--app-bg-secondary));
+  background-size: 200% 100%;
+  animation: h5-pending-skeleton 1.2s ease infinite;
 }
 
 .h5-pending-card__topline {
@@ -891,8 +943,8 @@ onBeforeUnmount(() => {
 .h5-pending-card__topline span {
   padding: 5px 9px;
   border-radius: 999px;
-  color: #875223;
-  background: #f4e2c5;
+  color: color-mix(in srgb, var(--app-warning) 66%, var(--app-text));
+  background: color-mix(in srgb, var(--app-warning) 16%, var(--app-panel-bg));
   font-weight: 800;
 }
 
@@ -921,7 +973,7 @@ onBeforeUnmount(() => {
   justify-content: center;
   gap: 6px;
   min-width: 44px;
-  min-height: 40px;
+  min-height: 44px;
   padding: 0 10px;
   border: 1px solid var(--app-divider);
   border-radius: 12px;
@@ -993,7 +1045,7 @@ onBeforeUnmount(() => {
 
 .h5-pending-row:active,
 .h5-pending-row--target {
-  background: color-mix(in srgb, #2c6b58 9%, var(--app-panel-bg));
+  background: color-mix(in srgb, var(--app-accent) 9%, var(--app-panel-bg));
 }
 
 .h5-pending-row__status {
@@ -1001,16 +1053,16 @@ onBeforeUnmount(() => {
   margin-top: 1px;
   padding: 5px 7px;
   border-radius: 8px;
-  color: #875223;
-  background: #f4e2c5;
-  font-size: 11px;
+  color: color-mix(in srgb, var(--app-warning) 66%, var(--app-text));
+  background: color-mix(in srgb, var(--app-warning) 16%, var(--app-panel-bg));
+  font-size: 12px;
   font-weight: 800;
   white-space: nowrap;
 }
 
 .h5-pending-row__status--chat {
-  color: #21634f;
-  background: #dff1e9;
+  color: color-mix(in srgb, var(--app-success) 68%, var(--app-text));
+  background: color-mix(in srgb, var(--app-success) 14%, var(--app-panel-bg));
 }
 
 .h5-pending-row__body {
@@ -1226,7 +1278,7 @@ onBeforeUnmount(() => {
 }
 
 .h5-pending-detail__section--input textarea:focus {
-  outline: 2px solid color-mix(in srgb, #2c6b58 38%, transparent);
+  outline: 2px solid color-mix(in srgb, var(--app-accent) 38%, transparent);
   outline-offset: 1px;
 }
 
@@ -1237,7 +1289,7 @@ onBeforeUnmount(() => {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(64px, 1fr));
   gap: 6px;
-  padding: 10px 2px calc(8px + env(safe-area-inset-bottom));
+  padding: 10px 2px 8px;
   border-top: 1px solid color-mix(in srgb, var(--app-divider) 72%, transparent);
   background: color-mix(in srgb, var(--app-bg) 94%, transparent);
   box-shadow: 0 -8px 20px color-mix(in srgb, var(--app-text) 6%, transparent);
@@ -1266,10 +1318,10 @@ onBeforeUnmount(() => {
 }
 
 .h5-pending-detail__actions button.h5-pending-detail__action--primary {
-  border-color: #245f4e;
-  color: #fffdf7;
-  background: #2c6b58;
-  box-shadow: 0 3px 8px color-mix(in srgb, #2c6b58 24%, transparent);
+  border-color: var(--app-accent);
+  color: #fff;
+  background: var(--app-accent);
+  box-shadow: 0 3px 8px color-mix(in srgb, var(--app-accent) 24%, transparent);
 }
 
 .h5-pending-detail__actions button.h5-pending-detail__action--danger {
@@ -1300,8 +1352,26 @@ onBeforeUnmount(() => {
   opacity: 0.55;
 }
 
+.h5-pending-panel__refresh:focus-visible,
+.h5-pending-row:focus-visible,
+.h5-pending-panel__empty button:focus-visible {
+  outline: 2px solid var(--app-accent);
+  outline-offset: -2px;
+}
+
 @keyframes h5-pending-spin {
   to { transform: rotate(360deg); }
+}
+
+@keyframes h5-pending-skeleton {
+  from { background-position: 100% 0; }
+  to { background-position: -100% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .h5-pending-panel__skeleton span {
+    animation: none;
+  }
 }
 
 </style>

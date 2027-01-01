@@ -85,7 +85,7 @@ test("H5 pending detail gives each mobile action a distinct semantic color", () 
   assert.match(pendingPanelSource, /action--danger[\s\S]*var\(--app-danger\)/u);
   assert.match(pendingPanelSource, /action--warning[\s\S]*var\(--app-warning\)/u);
   assert.match(pendingPanelSource, /action--neutral[\s\S]*var\(--app-muted\)/u);
-  assert.match(pendingPanelSource, /action--primary[\s\S]*background: #2c6b58;/u);
+  assert.match(pendingPanelSource, /action--primary[\s\S]*background: var\(--app-accent\);/u);
   assert.match(pendingPanelSource, /\.h5-pending-detail__actions button \{[\s\S]*appearance: none;/u);
   assert.match(pendingPanelSource, /\.h5-pending-detail__actions button:focus-visible/u);
 });

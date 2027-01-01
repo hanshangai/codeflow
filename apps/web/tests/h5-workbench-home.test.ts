@@ -17,7 +17,7 @@ const layoutSource = fs.readFileSync("apps/web/src/layouts/mobile/mobile-layout.
 
 test("H5 workbench keeps the confirmed information architecture", () => {
   // 分类与桌面侧对齐：下线「全部」，保留移动端独有的「待办」。
-  for (const label of ["自建会话", "编排会话", "归档会话", "待办"]) {
+  for (const label of ["自建会话", "协作会话", "归档会话", "待办"]) {
     assert.match(homeSource, new RegExp(`label: "${label}"`, "u"));
   }
   assert.doesNotMatch(homeSource, /label: "全部"/u);
@@ -102,11 +102,10 @@ test("H5 account pages preserve the selected destination and restore the avatar 
   assert.doesNotMatch(homeSource, /所属企业/u);
 });
 
-test("mobile header owns the only group switch and orders workspace, groups and creation", () => {
+test("mobile header owns workspace and creation actions while group switch stays with search", () => {
   const header = homeSource.slice(homeSource.indexOf('<div class="h5-workbench-home__actions">'), homeSource.indexOf('</header>'));
-  assert.deepEqual([...header.matchAll(/aria-label="([^"]+)"/gu)].map(match => match[1]), ['切换工作区', '分组管理与切换', '新建会话']);
-  assert.match(header, /<Layers2/u);
-  assert.match(header, /selectedGroupLabel/u);
+  assert.deepEqual([...header.matchAll(/aria-label="([^"]+)"/gu)].map(match => match[1]), ['切换工作区', '新建会话']);
+  assert.match(homeSource, /class="h5-workbench-home__search-row"[\s\S]*aria-label="分组管理与切换"[\s\S]*<Layers2[\s\S]*selectedGroupLabel/u);
   assert.doesNotMatch(homeSource, /h5-workbench-home__group-filter|FolderOutlined/u);
 });
 

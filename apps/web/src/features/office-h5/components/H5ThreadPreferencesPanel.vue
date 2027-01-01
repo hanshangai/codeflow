@@ -194,12 +194,12 @@ onMounted(() => {
 <style scoped>
 .h5-thread-prefs { height: 100%; min-height: 0; overflow-y: auto; padding: 14px 12px 28px; color: var(--app-text); background: color-mix(in srgb, var(--app-bg) 94%, var(--app-surface)); }
 .h5-thread-prefs__summary { min-height: 78px; display: grid; grid-template-columns: 46px minmax(0, 1fr) auto; align-items: center; gap: 11px; margin-bottom: 14px; padding: 12px; border: 1px solid color-mix(in srgb, var(--app-accent) 18%, var(--app-border)); border-radius: 18px; background: color-mix(in srgb, var(--app-panel-bg) 92%, var(--app-accent) 8%); box-shadow: 0 10px 24px rgba(20, 20, 19, 0.06); }
-.h5-thread-prefs__summary-icon { width: 46px; height: 46px; display: grid; place-items: center; border-radius: 15px; color: #fff; background: #258466; font-size: 21px; }
+.h5-thread-prefs__summary-icon { width: 46px; height: 46px; display: grid; place-items: center; border-radius: 15px; color: #fff; background: var(--app-accent); font-size: 21px; }
 .h5-thread-prefs__summary small, .h5-thread-prefs__summary strong { display: block; }
-.h5-thread-prefs__summary small { color: var(--app-muted); font-size: 11px; }
+.h5-thread-prefs__summary small { color: var(--app-muted); font-size: 12px; }
 .h5-thread-prefs__summary strong { margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; }
-.h5-thread-prefs__state { color: var(--app-muted); font-size: 11px; white-space: nowrap; }
-.h5-thread-prefs__state.saved { color: #258466; }
+.h5-thread-prefs__state { color: var(--app-muted); font-size: 12px; white-space: nowrap; }
+.h5-thread-prefs__state.saved { color: color-mix(in srgb, var(--app-success) 72%, var(--app-text)); }
 .h5-thread-prefs__state.error { color: var(--app-danger); }
 .h5-thread-prefs :deep(.ant-alert) { margin-bottom: 12px; border-radius: 14px; }
 .h5-thread-prefs__group { overflow: hidden; border: 1px solid var(--app-border); border-radius: 18px; background: var(--app-panel-bg); box-shadow: 0 10px 24px rgba(20, 20, 19, 0.045); }
@@ -213,7 +213,7 @@ onMounted(() => {
 .h5-thread-prefs__copy { min-width: 0; }
 .h5-thread-prefs__copy strong, .h5-thread-prefs__copy small { display: block; }
 .h5-thread-prefs__copy strong { font-size: 14px; }
-.h5-thread-prefs__copy small { margin-top: 2px; color: var(--app-muted); font-size: 11px; }
+.h5-thread-prefs__copy small { margin-top: 2px; color: var(--app-muted); font-size: 12px; }
 .h5-thread-prefs__row :deep(.ant-select) { width: 100%; min-width: 0; }
 .h5-thread-prefs__row :deep(.ant-select-selector) { min-height: 44px !important; align-items: center; border-radius: 13px !important; background: color-mix(in srgb, var(--app-bg) 72%, var(--app-panel-bg)) !important; }
 .h5-thread-prefs__row :deep(.ant-switch) { justify-self: end; min-width: 50px; min-height: 28px; }

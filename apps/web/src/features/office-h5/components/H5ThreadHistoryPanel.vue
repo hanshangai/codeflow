@@ -130,18 +130,18 @@ async function loadEarlierMessages(): Promise<void> {
 .h5-thread-history__search input { min-width: 0; border: 0; outline: 0; color: var(--app-text); background: transparent; font-size: 14px; }
 .h5-thread-history__search button { min-height: 44px; border: 0; color: var(--app-accent); background: transparent; }
 .h5-thread-history__scopes { display: flex; gap: 7px; overflow-x: auto; scrollbar-width: none; }
-.h5-thread-history__scopes button { flex: 0 0 auto; min-height: 40px; padding: 0 12px; border: 1px solid var(--app-border); border-radius: 12px; color: var(--app-muted); background: var(--app-panel-bg); }
+.h5-thread-history__scopes button { flex: 0 0 auto; min-height: 44px; padding: 0 12px; border: 1px solid var(--app-border); border-radius: 12px; color: var(--app-muted); background: var(--app-panel-bg); }
 .h5-thread-history__scopes button.active { color: var(--app-accent); border-color: color-mix(in srgb, var(--app-accent) 45%, var(--app-border)); background: color-mix(in srgb, var(--app-accent) 9%, var(--app-panel-bg)); font-weight: 650; }
 .h5-thread-history__dates { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 8px; }
 .h5-thread-history__dates input { min-width: 0; min-height: 44px; padding: 0 8px; border: 1px solid var(--app-border); border-radius: 12px; color: var(--app-text); background: var(--app-panel-bg); }
 .h5-thread-history__results { flex: 1; min-height: 0; overflow-y: auto; padding: 12px; }
 .h5-thread-history__range { min-height: 44px; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 4px 8px; color: var(--app-muted); font-size: 12px; }
-.h5-thread-history__range button { flex: 0 0 auto; min-height: 40px; padding: 0 10px; border: 0; border-radius: 11px; color: var(--app-accent); background: color-mix(in srgb, var(--app-accent) 9%, transparent); font-weight: 650; }
+.h5-thread-history__range button { flex: 0 0 auto; min-height: 44px; padding: 0 10px; border: 0; border-radius: 11px; color: var(--app-accent); background: color-mix(in srgb, var(--app-accent) 9%, transparent); font-weight: 650; }
 .h5-thread-history__range button:disabled { opacity: 0.55; }
 .h5-thread-history__results > button { width: 100%; min-height: 92px; display: grid; grid-template-columns: 38px minmax(0, 1fr); gap: 10px; padding: 12px 4px; border: 0; border-bottom: 1px solid var(--app-divider); color: var(--app-text); background: transparent; text-align: left; }
-.h5-thread-history__avatar { width: 38px; height: 38px; display: grid; place-items: center; border-radius: 12px; color: #fff; background: #258466; font-size: 12px; font-weight: 700; }
+.h5-thread-history__avatar { width: 38px; height: 38px; display: grid; place-items: center; border-radius: 12px; color: #fff; background: color-mix(in srgb, var(--app-accent) 72%, var(--app-text)); font-size: 12px; font-weight: 700; }
 .h5-thread-history__avatar.user { background: var(--app-accent); }
 .h5-thread-history__results strong, .h5-thread-history__results small { display: block; }
-.h5-thread-history__results small { margin-top: 2px; color: var(--app-muted); font-size: 11px; }
+.h5-thread-history__results small { margin-top: 2px; color: var(--app-muted); font-size: 12px; }
 .h5-thread-history__results p { display: -webkit-box; overflow: hidden; margin: 7px 0 0; color: var(--app-text); font-size: 13px; line-height: 1.55; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 </style>
