@@ -1,5 +1,4 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from "vue-router";
-import { message } from "ant-design-vue";
 
 import { pinia } from "../store/pinia";
 import { useConfigStore } from "../store/config";
@@ -11,15 +10,14 @@ import { applyPageSeo } from "../seo/pageSeo";
 import { resolveLegacyMobileRedirect } from "../features/account/legacyMobileRedirect";
 import { getDesktopBridge } from "../services/desktop";
 import { isDesktopLocalAccessView, requiresWorkspaceAccess, shouldRedirectMobileHomeToChat } from "./workspaceAccess";
-import { getDesktopMigrationRedirect, markDesktopMigrationShown, shouldShowDesktopMigration } from "../features/desktop/desktopMigrationGuidance";
 
 const routes: RouteRecordRaw[] = [
   { path: "/", name: "landing", component: { render: () => null }, meta: { mainView: "landing" satisfies MainView } },
   { path: "/best-practices", name: "best-practices", component: { render: () => null }, meta: { mainView: "best-practices" satisfies MainView } },
   { path: "/best-practices/:slug", name: "best-practice-detail", component: { render: () => null }, meta: { mainView: "best-practices" satisfies MainView } },
-  { path: "/guide", name: "guide", redirect: "/download#migration" },
+  { path: "/guide", name: "guide", redirect: "/download" },
   { path: "/download", name: "desktop-download", component: { render: () => null }, meta: { mainView: "download" satisfies MainView } },
-  { path: "/desktop-migration", name: "desktop-migration", component: { render: () => null }, meta: { mainView: "desktop-migration" satisfies MainView } },
+  { path: "/desktop-migration", redirect: "/chat" },
   { path: "/contact", name: "contact", component: { render: () => null }, meta: { mainView: "contact" satisfies MainView } },
   { path: "/upgrade", name: "upgrade", component: { render: () => null }, meta: { mainView: "upgrade" satisfies MainView } },
   { path: "/data-security-commitment", name: "data-security-commitment", component: { render: () => null }, meta: { mainView: "guide" satisfies MainView } },
@@ -67,7 +65,7 @@ const router = createRouter({
   routes,
 });
 
-router.beforeEach(async (to, from) => {
+router.beforeEach(async (to) => {
   const config = useConfigStore(pinia);
   const desktop = Boolean(getDesktopBridge());
   if (desktop && to.path === "/") return { path: "/chat" };
@@ -86,28 +84,8 @@ router.beforeEach(async (to, from) => {
     return resolvePostLoginTarget(config.homePath || "/chat", to.query as Record<string, unknown>);
   }
 
-  if (to.name === "desktop-migration" && (desktop || window.innerWidth < 768 || /Android|iPhone|iPad|Mobile|MicroMessenger|wxwork|DingTalk/iu.test(navigator.userAgent))) {
-    return getDesktopMigrationRedirect(to.query.redirect);
-  }
   if (requiresWorkspaceAccess(view) && !config.canConnectServer && !isDesktopLocalAccessView(desktop, view)) {
     return buildLoginRouteLocation(to.fullPath);
-  }
-  const entry = { serverOrigin: config.serverWsOrigin, userId: config.authMode === "account" && config.hasActiveSession ? config.userSummary?.userId ?? "" : "",
-    desktop, mobile: window.innerWidth < 768, userAgent: navigator.userAgent, to: to.fullPath, from: from.fullPath, now: new Date() };
-  try {
-    // 延迟读取存储，保证后台、办公与移动入口不受浏览器存储权限影响。
-    if (shouldShowDesktopMigration(entry, {
-      getItem: key => window.localStorage.getItem(key),
-    })) {
-      markDesktopMigrationShown(entry, window.localStorage);
-      trackProductEvent("desktop_migration_shown", { source: "research_entry" });
-      return { path: "/desktop-migration", query: { redirect: to.fullPath } };
-    }
-  } catch (cause) {
-    console.error("[DESKTOP_MIGRATION_STORAGE_FAILED]", { errorCode: "DESKTOP_MIGRATION_STORAGE_FAILED", requestId: `migration-entry-${Date.now()}`,
-      userId: entry.userId, serverOrigin: entry.serverOrigin, rootCause: cause instanceof Error ? cause.message : String(cause) });
-    // 存储不可用只跳过本次引导，不能阻断首屏挂载或后续导航。
-    message.warning("无法记录桌面迁移引导，已跳过本次引导。请检查浏览器存储权限。");
   }
 });
 

@@ -20,7 +20,6 @@ export type MainView =
   | "best-practices"
   | "guide"
   | "download"
-  | "desktop-migration"
   | "contact"
   | "upgrade"
   | "admin"

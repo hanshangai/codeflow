@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { useRoute, useRouter } from "vue-router";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { getDesktopDownload, resolveDesktopDownloadBase, type DesktopDownloadInfo, type DesktopDownloadPackage } from "../../../api/desktopDownload";
 import { trackProductEvent } from "../../../analytics/analytics";
 import { useConfigStore } from "../../../store/config";
@@ -12,9 +11,6 @@ const emit = defineEmits<{
   (e: "enter-app"): void;
 }>();
 const config = useConfigStore();
-const router = useRouter();
-const route = useRoute();
-const migrationSection = ref<HTMLElement | null>(null);
 const info = ref<DesktopDownloadInfo | null>(null);
 const loading = ref(false);
 const error = ref("");
@@ -90,18 +86,10 @@ async function load(): Promise<void> {
   }
 }
 
-/** 仅记录下载点击，安装与迁移结果由桌面端真实流程决定。 */
+/** 仅记录下载点击，安装结果由桌面端真实流程决定。 */
 function trackDownload(item: DesktopDownloadPackage): void {
   trackProductEvent("desktop_download_clicked", { source: "download_page", platform: item.platform, arch: item.arch, download_type: "full_installer" });
 }
-/** 异步页面挂载后定位内滚动区，兼容直达链接和旧 guide 重定向。 */
-async function scrollToMigration(): Promise<void> {
-  if (route.hash !== "#migration") return;
-  await nextTick();
-  migrationSection.value?.scrollIntoView({ block: "start" });
-}
-onMounted(scrollToMigration);
-watch(() => route.hash, scrollToMigration, { flush: "post" });
 watch(() => config.serverWsOrigin, load, { immediate: true });
 onBeforeUnmount(() => request?.abort());
 </script>
@@ -215,25 +203,6 @@ onBeforeUnmount(() => request?.abort());
         </ol>
       </article>
     </section>
-    <section id="migration" ref="migrationSection" class="desktop-download__steps">
-      <h2>从旧 Client 迁移</h2>
-      <ol class="desktop-download__migration-steps">
-        <li><strong>原机安装</strong>在旧 Client 所在电脑、同一系统用户下安装桌面版。迁移前不要卸载旧 Client，也不要删除旧 Client 数据目录（用户目录下的 .codeflowai）或移动项目目录。</li>
-        <li><strong>首次启动确认</strong>启动后会自动检测可迁移的工作区数量，核对后点击“开始迁移”。迁移会自动停止旧 Client 的后台服务，期间请保持桌面版运行。</li>
-        <li><strong>等待迁移完成</strong>工作区、会话与本地配置会一并迁移；数据量较大时需要等待一段时间，旧数据会保留备份。</li>
-        <li><strong>核对并继续</strong>迁移后会自动恢复原账号登录；若旧登录凭据已失效，用原账号重新登录，核对工作区、会话和配置后继续使用。</li>
-      </ol>
-      <h3>注意事项</h3>
-      <ul class="desktop-download__migration-notes">
-        <li>仅在原电脑、原系统用户下支持自动检测；跨电脑或更换系统用户不会自动迁移。</li>
-        <li>迁移需要能连接旧 Client 使用的 Server 核对账号；连接不可用时本次会跳过迁移并保留旧数据。</li>
-        <li>新桌面一旦已有使用数据（工作区、登录账号等），不再提供迁移；请先完成迁移再使用新桌面。</li>
-        <li>非内置模型 Key 不迁移，需要在桌面版中重新录入。</li>
-        <li>迁移失败时原数据保留，可重试；提示允许时可暂不迁移先进入新桌面。确认新桌面正常后再卸载旧 Client。</li>
-      </ul>
-      <a-alert type="info" show-icon class="settings-inline-note" message="未检测到可迁移数据或迁移失败时，请先不要清理旧 Client 与项目目录；可联系支持协助排查。" />
-      <a-button type="link" @click="router.push('/contact')" data-analytics-event="desktop_download_page_push">获取迁移帮助</a-button>
-    </section>
     </main>
   </div>
 </template>
@@ -262,15 +231,14 @@ onBeforeUnmount(() => request?.abort());
 .desktop-download__tabs button:focus-visible { outline: 2px solid var(--app-accent); outline-offset: 2px; }
 .desktop-download__panel { display: grid; gap: 24px; }
 .desktop-download__package,
-.desktop-download__guide,
-.desktop-download__steps {
+.desktop-download__guide {
   border: 1px solid var(--app-border);
   border-radius: 22px;
   padding: 28px;
   background: var(--app-panel-bg);
   box-shadow: 0 12px 30px rgba(92, 64, 38, 0.05);
 }
-.desktop-download__package h2, .desktop-download__guide h2, .desktop-download__steps h2 { margin: 0 0 10px; font-size: 22px; }
+.desktop-download__package h2, .desktop-download__guide h2 { margin: 0 0 10px; font-size: 22px; }
 .desktop-download__package > p:first-of-type { margin-top: 0; }
 .desktop-download__package > p { margin: 8px 0; }
 .desktop-download__platform-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
@@ -308,12 +276,6 @@ onBeforeUnmount(() => request?.abort());
 .download-step__shot img { display: block; box-sizing: border-box; width: 100%; border: 1px solid var(--app-border); border-radius: 12px; background: #fff; }
 .download-step__shot figcaption { margin-top: 6px; font-size: 11px; color: var(--app-muted); text-align: center; }
 .desktop-download__guide .ant-alert { margin-top: 16px; }
-.desktop-download__steps { margin-top: 24px; scroll-margin-top: 24px; }
-.desktop-download__steps h3 { margin: 22px 0 8px; font-size: 16px; }
-.desktop-download__migration-steps, .desktop-download__migration-notes { display: grid; gap: 8px; margin: 0; padding-left: 22px; }
-.desktop-download__migration-steps li, .desktop-download__migration-notes li { font-size: 13px; }
-.desktop-download__migration-steps strong { margin-right: 6px; color: var(--app-text); }
-.desktop-download__steps .ant-alert { margin-top: 16px; }
 @media (max-width: 900px) {
   .download-step { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .download-step__shot { max-width: 520px; }
@@ -324,7 +286,7 @@ onBeforeUnmount(() => request?.abort());
   .desktop-download__tabs { display: flex; width: 100%; }
   .desktop-download__tabs button { flex: 1; justify-content: center; padding: 0 12px; }
   .desktop-download__releases-link { margin-left: auto; }
-  .desktop-download__package, .desktop-download__guide, .desktop-download__steps { padding: 20px; border-radius: 16px; }
+  .desktop-download__package, .desktop-download__guide { padding: 20px; border-radius: 16px; }
   .desktop-download__arch-row { flex-direction: column; align-items: stretch; }
   .desktop-download__arch-row .ant-btn { width: 100%; }
 }

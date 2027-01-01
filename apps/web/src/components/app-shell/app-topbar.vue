@@ -189,9 +189,9 @@ const clientIconClass = computed(() => {
   };
 });
 
-/** 下载与迁移说明使用应用内路由，避免新开浏览器页面。 */
-function openDownloadPage(hash = ""): void {
-  void props.shell.router.push({ path: "/download", hash });
+/** 下载使用应用内路由，避免新开浏览器页面。 */
+function openDownloadPage(): void {
+  void props.shell.router.push("/download");
 }
 
 const TOPBAR_ME_SUMMARY_BACKGROUND_MAX_AGE_MS = 120_000;
@@ -1271,7 +1271,6 @@ function openInAppNotice(notice: ActiveInAppNoticeItem): void {
               <div class="topbar-client-popover__tip">独立 Client 已停止安装和更新。请在原电脑上安装桌面版，并按启动提示确认迁移。</div>
               <div class="topbar-client-popover__actions">
                 <a-button type="primary" size="small" @click="openDownloadPage()" data-analytics-event="app_topbar_open_download_page">下载桌面版</a-button>
-                <a href="/download#migration" @click.prevent="openDownloadPage('#migration')">迁移说明</a>
                 <a-button size="small" @click="openClientManagement" data-analytics-event="app_topbar_open_client_management">Client 管理</a-button>
               </div>
             </div>

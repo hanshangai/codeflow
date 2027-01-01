@@ -6,7 +6,6 @@ const WORKSPACE_ACCESS_VIEWS = new Set<MainView>([
   "knowledge",
   "admin",
   "payment-verification",
-  "desktop-migration",
 ]);
 
 /** 桌面未登录仍可使用的纯本机视图；共享与支付类视图仍需 Server 或账号。 */

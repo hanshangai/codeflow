@@ -37,7 +37,7 @@ test("功能演示、公开内容导航与统一源码入口可操作", async ({
   });
   await page.goto("/");
   const nav = page.locator(".landing-nav");
-  await expect(nav.getByRole("link", { name: "最佳实践", exact: true })).toBeVisible();
+  await expect(nav.getByRole("link", { name: "最佳实践", exact: true })).toHaveCount(0);
   await expect(nav.getByRole("link", { name: "更新日志", exact: true })).toBeVisible();
   const demo = page.getByRole("region", { name: "从需求到交付，看看专家如何协作" });
   await demo.getByRole("button", { name: "发起协作" }).click();
@@ -51,9 +51,9 @@ test("功能演示、公开内容导航与统一源码入口可操作", async ({
     await expect(link).toHaveAttribute("href", "https://github.com/hanshangai/codeflow");
     await expect(link).toHaveAttribute("rel", "noopener noreferrer");
   }
-  await nav.getByRole("link", { name: "最佳实践", exact: true }).click();
+  await page.goto("/best-practices");
   await expect(page).toHaveURL(/\/best-practices$/u);
-  await expect(nav.getByRole("link", { name: "最佳实践", exact: true })).toHaveClass(/landing-nav__link--active/u);
+  await expect(nav.getByRole("link", { name: "最佳实践", exact: true })).toHaveCount(0);
   await nav.getByRole("link", { name: "更新日志", exact: true }).click();
   await expect(page).toHaveURL(/\/upgrade$/u);
   await expect(nav.getByRole("link", { name: "更新日志", exact: true })).toHaveClass(/landing-nav__link--active/u);

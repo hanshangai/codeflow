@@ -54,7 +54,6 @@ const LocalModelSetupModal = defineAsyncComponent(() => import("./features/setti
 const FeedbackModal = defineAsyncComponent(() => import("./features/feedback/components/feedback-modal.vue"));
 const PendingPanel = defineAsyncComponent(() => import("./features/office-h5/components/H5PendingPanel.vue"));
 const DesktopDownloadPage = defineAsyncComponent(() => import("./features/desktop/components/desktop-download-page.vue"));
-const DesktopMigrationPage = defineAsyncComponent(() => import("./features/desktop/components/desktop-migration-page.vue"));
 const DesktopMigrationBanner = defineAsyncComponent(() => import("./features/desktop/components/desktop-migration-banner.vue"));
 
 /** 官网导航页共用缓存边界，避免切换时重复挂载和初始化请求。 */
@@ -65,7 +64,6 @@ const PUBLIC_SITE_MAIN_VIEWS = new Set([
   "contact",
   "upgrade",
   "download",
-  "desktop-migration",
 ]);
 
 defineOptions({ name: "StandardApp" });
@@ -224,7 +222,7 @@ function closeNotificationPending(): void {
 /** 仅桌面官网页面切换时启用缓存，移动端继续交由现有布局管理。 */
 const isPublicSiteViewActive = computed(() => (
   shell.mode !== "mobile" && PUBLIC_SITE_MAIN_VIEWS.has(shell.ui.mainView)
-  && shell.ui.mainView !== "download" && shell.ui.mainView !== "desktop-migration"
+  && shell.ui.mainView !== "download"
 ));
 
 /** 桌面直接回到应用页，浏览器继续使用原账号入口。 */
@@ -295,7 +293,7 @@ const authComponent = computed(() => {
     <Suspense v-else @resolve="emitDesktopBusinessReady">
     <div class="app-shell">
       <AppTopbar
-        v-if="shell.mode !== 'mobile' && shell.ui.mainView !== 'landing' && shell.ui.mainView !== 'download' && shell.ui.mainView !== 'desktop-migration' && shell.ui.mainView !== 'best-practices' && shell.ui.mainView !== 'guide' && shell.ui.mainView !== 'contact' && shell.ui.mainView !== 'upgrade' && shell.ui.mainView !== 'auth' && shell.ui.mainView !== 'payment-verification' && shell.ui.mainView !== 'h5' && shell.ui.mainView !== 'office-h5'"
+        v-if="shell.mode !== 'mobile' && shell.ui.mainView !== 'landing' && shell.ui.mainView !== 'download' && shell.ui.mainView !== 'best-practices' && shell.ui.mainView !== 'guide' && shell.ui.mainView !== 'contact' && shell.ui.mainView !== 'upgrade' && shell.ui.mainView !== 'auth' && shell.ui.mainView !== 'payment-verification' && shell.ui.mainView !== 'h5' && shell.ui.mainView !== 'office-h5'"
         :shell="shell"
       />
       <DesktopWindowBar v-else />
@@ -344,7 +342,6 @@ const authComponent = computed(() => {
         @open-settings="shell.openSettingsOrWizard"
         @enter-app="enterApplication"
       />
-      <DesktopMigrationPage v-else-if="shell.ui.mainView === 'desktop-migration'" />
       <PaymentVerificationPage v-else-if="shell.ui.mainView === 'payment-verification'" />
       <ProjectKnowledgePage v-else-if="shell.ui.mainView === 'knowledge'" />
       <component v-else :is="layoutNode" v-on="layoutListeners" />

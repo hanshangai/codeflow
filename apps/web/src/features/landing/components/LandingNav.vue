@@ -21,8 +21,7 @@ const { download } = useDesktopDownloadEntry("landing_nav");
 const hasAccountSession = computed(() => config.authMode === "account" && config.hasActiveSession);
 /** Web 是辅助入口，账号状态只影响文案，登录流程由应用壳处理。 */
 const primaryActionLabel = computed(() => hasAccountSession.value ? "Web 工作台" : "Web 登录");
-/** 公开内容页沿既有路由高亮，文章详情也归属最佳实践入口。 */
-const isBestPractices = computed(() => route.path === "/best-practices" || route.path.startsWith("/best-practices/"));
+/** 公开内容页沿既有路由高亮。 */
 const isUpgrade = computed(() => route.path === "/upgrade");
 const isDownload = computed(() => route.path === "/download");
 </script>
@@ -39,9 +38,6 @@ const isDownload = computed(() => route.path === "/download");
       </button>
 
       <div class="landing-nav__links">
-        <RouterLink to="/best-practices" class="landing-nav__link" :class="{ 'landing-nav__link--active': isBestPractices }">最佳实践</RouterLink>
-        <RouterLink to="/upgrade" class="landing-nav__link" :class="{ 'landing-nav__link--active': isUpgrade }">更新日志</RouterLink>
-        <RouterLink to="/download" class="landing-nav__link" :class="{ 'landing-nav__link--active': isDownload }">软件下载</RouterLink>
         <a :href="WIKI_URL" target="_blank" rel="noopener noreferrer" class="landing-nav__link" data-analytics-event="landing_nav_open_wiki">
           使用文档
           <ArrowUpRight :size="14" aria-hidden="true" />
@@ -50,6 +46,8 @@ const isDownload = computed(() => route.path === "/download");
           GitHub 开源
           <ArrowUpRight :size="14" aria-hidden="true" />
         </a>
+        <RouterLink to="/upgrade" class="landing-nav__link" :class="{ 'landing-nav__link--active': isUpgrade }">更新日志</RouterLink>
+        <RouterLink to="/download" class="landing-nav__link" :class="{ 'landing-nav__link--active': isDownload }">软件下载</RouterLink>
       </div>
 
       <div class="landing-nav__actions">
