@@ -524,7 +524,7 @@ FunctionEnd
     ? "CURRENT_SCOPE_REGISTRATION_NOT_CONFIRMED" : "OTHER_SCOPE_REGISTRATION_RETIRE_FAILED");
 });
 
-for (const interruption of ["copy-failure", "shells-publish-failure", "commit-interrupted", "preparation-interrupted", "publish-interrupted", "uninstaller-interrupted"] as const) {
+for (const interruption of ["copy-failure", "shells-publish-failure", "shells-temporarily-in-use", "commit-interrupted", "preparation-interrupted", "publish-interrupted", "uninstaller-interrupted"] as const) {
   test(`real NSIS replacement retries a full overwrite without rollback after ${interruption}`, { skip }, async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "nsis-transaction-"));
     const app = path.join(root, "app"), payload = path.join(root, "payload");
@@ -578,18 +578,47 @@ SectionEnd`);
     const original = (await fs.readFile(include, "utf8")).replaceAll("\r\n", "\n");
     const anchor = {
       "copy-failure": "    System::Call 'kernel32::CopyFileW(w \"$d16UpgradePath\"",
-      "shells-publish-failure": "  System::Call 'kernel32::MoveFileExW(w \"$d16UpgradePrepared\\shells\"",
+      "shells-publish-failure": '  StrCpy $d16UpgradePath "$d16UpgradeRoot\\shells"',
+      "shells-temporarily-in-use": '  StrCpy $d16UpgradePath "$d16UpgradeRoot\\shells"',
       "commit-interrupted": "  StrCpy $d16UpgradeMode install\n  !insertmacro D16UpgradeOwnedFiles",
       "preparation-interrupted": "      Call D16CommitPreparedProgram",
       "publish-interrupted": "  System::Call 'kernel32::MoveFileExW(w \"$d16UpgradePrepared\\Uninstall CodeFlowAI.exe\"",
       "uninstaller-interrupted": "  System::Call 'kernel32::MoveFileExW(w \"$d16UpgradeRoot\\.codeflow-install-uninstaller.exe\"",
     }[interruption];
     assert.equal(original.split(anchor).length, 2, "fault must target exactly one production transaction boundary");
-    const injection = interruption === "copy-failure"
+    let injection = interruption === "copy-failure"
       ? '    ${If} $d16UpgradeEntry == "new.txt"\n      StrCpy $d16UpgradePath "$PLUGINSDIR\\missing-copy-source"\n    ${EndIf}\n'
       : interruption === "shells-publish-failure"
         ? '  CreateDirectory "$d16UpgradeRoot\\shells"\n'
       : '  FileOpen $0 "$EXEDIR\\commit-waiting.txt" w\n  FileClose $0\n  Sleep 20000\n';
+    if (interruption === "shells-temporarily-in-use") {
+      await compile("hold-staged-shell", `Section
+  System::Call 'kernel32::CreateFileW(w "$EXEDIR\\app\\.codeflow-install-staging\\shells\\installation\\CodeFlowAI.exe", i 0x80000000, i 1, p 0, i 3, i 0, p 0) p.r1'
+  IntCmp $1 -1 lock_failed
+  FileOpen $0 "$EXEDIR\\shell-locked.txt" w
+  FileClose $0
+  Sleep 1200
+  System::Call 'kernel32::CloseHandle(p r1)'
+  Goto lock_done
+  lock_failed:
+    SetErrorLevel 91
+  lock_done:
+SectionEnd`);
+      injection = [
+        `  Exec '"$EXEDIR\\hold-staged-shell.exe"'`,
+        "  StrCpy $4 100",
+        "  wait_for_shell_lock:",
+        '  IfFileExists "$EXEDIR\\shell-locked.txt" shell_lock_ready',
+        "  Sleep 20",
+        "  IntOp $4 $4 - 1",
+        "  IntCmp $4 0 shell_lock_timeout wait_for_shell_lock wait_for_shell_lock",
+        "  shell_lock_timeout:",
+        "    SetErrorLevel 92",
+        "    Quit",
+        "  shell_lock_ready:",
+        "",
+      ].join("\n");
+    }
     const fault = path.join(root, "fault-upgrade.nsh");
     let interruptedSource = original.replace(anchor, injection + anchor);
     if (interruption === "publish-interrupted") {
@@ -639,6 +668,16 @@ Function .onInstFailed
 FunctionEnd`);
     }
     const executable = await installer("fault-install", fault);
+    if (interruption === "shells-temporarily-in-use") {
+      const result = await execute(executable, []);
+      const failure = await fs.readFile(path.join(root, "failed.txt"), "ascii").catch(() => "");
+      const nativeError = await fs.readFile(path.join(root, "native-error.txt"), "ascii").catch(() => "");
+      assert.equal(result.code, 0, `${root}: ${failure} ${nativeError}`);
+      assert.deepEqual(await fs.readFile(path.join(app, shellExecutable)), await fs.readFile(next));
+      await fs.access(path.join(app, "installation-completed.ini"));
+      await assert.rejects(fs.access(path.join(app, ".codeflow-install-staging")), { code: "ENOENT" });
+      return;
+    }
     const retry = await installer("retry-install", include);
     if (interruption === "copy-failure") {
       const result = await execute(executable, []);
