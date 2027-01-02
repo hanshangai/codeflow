@@ -110,7 +110,7 @@ function adminLayoutFixture(t: test.TestContext) {
 
 test("desktop admin panel sync reruns when the kept-alive view becomes active", async t => {
   const f = adminLayoutFixture(t);
-  assert.equal(f.admin.activePanel, "settings", "离开管理视图时不得同步后台路由");
+  assert.equal(f.admin.activePanel, "engine-keys", "离开管理视图时不得同步后台路由");
   assert.deepEqual(f.replacements, []);
   f.ui._syncMainView("admin");
   await vue.nextTick();
@@ -130,8 +130,8 @@ test("desktop admin panel sync reruns when the kept-alive view becomes active", 
 
   f.route.query = { panel: "user-management" };
   await vue.nextTick();
-  assert.equal(f.admin.activePanel, "settings", "个人范围拒绝管理员深链并回退设置");
-  assert.equal(f.route.query.panel, "settings");
+  assert.equal(f.admin.activePanel, "engine-keys", "个人范围拒绝管理员深链并回退首个设置菜单");
+  assert.equal(f.route.query.panel, "engine-keys");
 });
 
 /** 从真实 SFC 的语法树执行轮询职责及原始生命周期回调，仅隔离外部请求和时钟。 */

@@ -42,22 +42,24 @@ test("system menu removes statistics group and places relay price before relay u
 
     assert.ok(engineIndex >= 0, `${scope} 应展示模型配置`);
     assert.equal(relayPriceIndex, engineIndex + 1, `${scope} 的模型价格应紧跟模型配置`);
-    assert.equal(relayUsageIndex, relayPriceIndex + 1, `${scope} 的 Token统计应位于模型价格之后`);
+    assert.equal(relayUsageIndex, relayPriceIndex + 1, `${scope} 的 Token 统计应位于模型价格之后`);
     assert.equal(panels[relayUsageIndex]?.group, "settings");
   }
 });
 
-test("workspace management is the first settings menu and other settings is last", () => {
+test("模型配置为设置首个菜单，工作区位于 Token 统计之后，其他设置保持最后", () => {
   setActivePinia(createPinia());
 
   for (const scope of SCOPES) {
     const panels = resolveAvailableSystemPanels(scope);
     const settingsPanels = panels.filter((panel) => panel.group === "settings");
     const workspacesIndex = panels.findIndex((panel) => panel.key === "workspaces");
+    const relayUsageIndex = panels.findIndex((panel) => panel.key === "relay-self-usage");
 
-    assert.equal(settingsPanels[0]?.key, "workspaces", `${scope} 的工作区管理应位于基础设置分组首位`);
-    assert.equal(panels[workspacesIndex]?.label, "工作区");
+    assert.equal(settingsPanels[0]?.key, "engine-keys", `${scope} 的模型配置应位于基础设置分组首位`);
+    assert.equal(panels[workspacesIndex]?.label, "工作区管理");
     assert.equal(panels[workspacesIndex]?.group, "settings");
+    assert.equal(workspacesIndex, relayUsageIndex + 1, `${scope} 的工作区应紧跟 Token 统计`);
     assert.equal(settingsPanels.at(-1)?.key, "settings", `${scope} 的其他设置应位于基础设置分组最后`);
     assert.equal(settingsPanels.at(-1)?.label, "其他设置");
   }
@@ -147,14 +149,14 @@ test("relay usage stays visible in every scope", () => {
   setActivePinia(createPinia());
   for (const scope of SCOPES) {
     const panels = resolveAvailableSystemPanels(scope, { relayManagementEnabled: scope === "super_admin" });
-    assert.ok(panels.some((panel) => panel.key === "relay-self-usage"), `${scope} 应保留 Token统计入口`);
+    assert.ok(panels.some((panel) => panel.key === "relay-self-usage"), `${scope} 应保留 Token 统计入口`);
   }
 });
 
 test("personal scope exposes eleven allowed panels while the sidebar keeps metrics in the topbar entry", () => {
   setActivePinia(createPinia());
 
-  const expected = ["workspaces", "engine-keys", "relay-price-config", "relay-self-usage",
+  const expected = ["engine-keys", "relay-price-config", "relay-self-usage", "workspaces",
     "message-notifications", "scheduled-tasks", "completion-hook", "orchestration-metrics", "settings", "payment-orders", "redemption-vouchers"];
   assert.deepEqual(resolveAllowedSystemPanels("personal_user"), expected);
 

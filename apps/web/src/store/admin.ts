@@ -49,8 +49,9 @@ export type PaymentOrderPanelPreset = {
 
 export const useAdminStore = defineStore("admin", {
   state: () => ({
-    activePanel: "settings" as AdminPanel,
-    lastMenuPanel: "settings" as AdminPanel,
+    /** 设置页默认进入模型配置。 */
+    activePanel: "engine-keys" as AdminPanel,
+    lastMenuPanel: "engine-keys" as AdminPanel,
     paymentOrderPreset: null as PaymentOrderPanelPreset | null,
   }),
 
