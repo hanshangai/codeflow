@@ -1969,7 +1969,9 @@ async function main(options?: { apiKeyOverride?: unknown }) {
       return async () => {
         releaseActivation?.();
         releaseEngineUpdate();
-        for (const workspaceId of workspaces.keys()) apiHandlerContext.queueDispatcher?.resumeWorkspace?.(workspaceId);
+        for (const workspaceId of workspaces.keys()) {
+          await withDatabase(`queue:resume:${workspaceId}`, () => apiHandlerContext.queueDispatcher?.resumeWorkspace?.(workspaceId));
+        }
       };
     },
     isCliUpdateInProgress: engine => isCliActivationInProgress(engine),
