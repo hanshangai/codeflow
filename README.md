@@ -25,15 +25,15 @@
 
 ## AI团队协作架构
 
-![四层 AI 团队协作架构，从 Super Agent、五位产研专家、协作资源到 Codex 和 Claude 执行引擎](apps/web/public/images/landing/ai-team-architecture.svg)
+![四层 AI 团队协作架构，从 Super Agent、五位产研专家、协作资源到 Claude、Codex、Antigravity 与 DSH 执行引擎](apps/web/public/images/landing/ai-team-architecture.svg)
 
-Super Agent 按团队协作模式分派任务。专家使用项目规格、技能、MCP 和工具，通过 Codex 或 Claude 引擎执行。可选模型取决于所用引擎、渠道和配置。
+Super Agent 按团队协作模式分派任务。专家使用项目规格、技能、MCP 和工具，通过 Claude、Codex、Antigravity 或 DSH 引擎执行，可选 GPT、Claude、Gemini、DeepSeek、GLM、Qwen 等模型，也支持自定义模型；可选模型取决于所用引擎、渠道和配置。
 
 ## 核心能力
 
 - **自定义专家和协作模式**。在画布中设置专家、任务节点和人工确认点，为专家绑定规格、技能与工具。
 - **可视化规格管理**。集中维护需求、项目约束和验收标准，执行时按规格约束，交付后可回看依据。
-- **切换引擎与模型**。按任务选择 Codex 或 Claude 引擎，从可用渠道选用模型。
+- **切换引擎与模型**。按任务选择 Claude、Codex、Antigravity 或 DSH 引擎，从可用渠道选用模型。
 - **协作度量**。查看任务耗时、模型用量和执行记录，复盘一次任务如何完成。
 
 ![CodeFlow 协作画布，展示内置研发流程中的角色节点、返工路径和人工确认点](apps/web/public/images/landing/desktop-workflow.png)

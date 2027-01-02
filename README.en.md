@@ -25,15 +25,15 @@ Take "add permission checks to the export feature" as an example.
 
 ## AI team collaboration architecture
 
-![Four-layer AI team collaboration architecture: Super Agent, five built-in experts, collaboration resources, and Codex and Claude execution engines](apps/web/public/images/landing/ai-team-architecture.svg)
+![Four-layer AI team collaboration architecture: Super Agent, five built-in experts, collaboration resources, and Claude, Codex, Antigravity and DSH execution engines](apps/web/public/images/landing/ai-team-architecture.svg)
 
-The Super Agent dispatches tasks according to the team workflow. Experts use project specifications, skills, MCP servers and tools, and execute through the Codex or Claude engine. Available models depend on the engine, channel and configuration.
+The Super Agent dispatches tasks according to the team workflow. Experts use project specifications, skills, MCP servers and tools, and execute through the Claude, Codex, Antigravity or DSH engine. Supported models include GPT, Claude, Gemini, DeepSeek, GLM and Qwen, plus custom models; available models depend on the engine, channel and configuration.
 
 ## Core capabilities
 
 - **Custom experts and workflows.** Configure experts, task nodes and human confirmation gates on a canvas, and bind specifications, skills and tools to each expert.
 - **Visual specification management.** Keep requirements, project constraints and acceptance criteria in one place; execution follows these specifications, and the evidence stays reviewable after delivery.
-- **Switch engines and models.** Choose the Codex or Claude engine per task and pick models from available channels.
+- **Switch engines and models.** Choose the Claude, Codex, Antigravity or DSH engine per task and pick models from available channels.
 - **Collaboration metrics.** Review task duration, model usage and execution records to see how a task was completed.
 
 ![CodeFlow collaboration canvas showing role nodes, rework paths and human confirmation gates in the built-in workflow](apps/web/public/images/landing/desktop-workflow.png)
