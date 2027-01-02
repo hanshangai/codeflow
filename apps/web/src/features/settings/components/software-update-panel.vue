@@ -88,6 +88,7 @@ const loading = ref(false);
 const statusReady = ref(Boolean(cachedSnapshot));
 const items = ref<SoftwareUpdateStatus[]>(cachedSnapshot?.items ?? []);
 const installEnvironment = ref<SoftwareInstallEnvironment | null>(cachedSnapshot?.environment ?? null);
+const updatingEngineTypes = ref<EngineType[]>(cachedSnapshot?.updatingEngineTypes ?? []);
 /** 正在执行 npm install 的包名（null 表示未执行） */
 const installingPackage = ref<string | null>(null);
 const relaySyncingEngine = ref<EngineType | null>(null);
@@ -436,10 +437,18 @@ async function load(options: { forceRefresh?: boolean } = {}): Promise<boolean> 
     );
     if (softwareWorkspaceId.value !== targetWorkspaceId) return false;
     if (!res.ok) throw new Error(res.message);
-    items.value = res.items;
+    const updatingEngines = new Set(res.updatingEngineTypes ?? []);
+    updatingEngineTypes.value = [...updatingEngines];
+    const retainedItems = items.value.filter(item => updatingEngines.has(item.engineType));
+    const updatedEngineTypes = new Set(res.items.map(item => item.engineType));
+    items.value = [...retainedItems.filter(item => !updatedEngineTypes.has(item.engineType)), ...res.items];
     installEnvironment.value = res.environment;
     statusReady.value = true;
-    softwareUpdateSnapshots.set(targetWorkspaceId, { items: res.items, environment: res.environment });
+    softwareUpdateSnapshots.set(targetWorkspaceId, {
+      items: items.value,
+      environment: res.environment,
+      updatingEngineTypes: updatingEngineTypes.value,
+    });
     // Key、内置中转和引擎状态属于账号/工作区能力，不能阻塞本机 CLI 检测与安装。
     // 无工作区时显式清空 Key 作用域，避免复用上一个工作区的标签。
     await refreshEngineKeys(targetWorkspaceId);
@@ -572,6 +581,7 @@ watch(
       if (!cached) return false;
       items.value = cached.items;
       installEnvironment.value = cached.environment;
+      updatingEngineTypes.value = cached.updatingEngineTypes ?? [];
       statusReady.value = true;
       return true;
     };
@@ -681,11 +691,11 @@ watch(() => [configStore.serverWsOrigin, configStore.sessionToken, configStore.u
             <a-button
               style="margin-left: auto; flex-shrink: 0"
               :type="item.pending ? 'default' : (!item.installed || item.updateAvailable || isPrivateMode ? 'primary' : 'default')"
-              :disabled="item.pending || !canLoadSoftwareStatus || installInProgress || relaySyncInProgress || (!isPrivateMode && item.installed && !item.updateAvailable)"
+              :disabled="item.pending || updatingEngineTypes.includes(item.engineType) || !canLoadSoftwareStatus || installInProgress || relaySyncInProgress || (!isPrivateMode && item.installed && !item.updateAvailable)"
               :loading="installingPackage === item.npmPackage"
               @click="handleInstallAction(item)"
              data-analytics-event="software_update_panel_handle_install_action">
-              {{ item.pending ? "检测中" : actionLabel(item) }}
+              {{ item.pending ? "检测中" : updatingEngineTypes.includes(item.engineType) ? "正在切换" : actionLabel(item) }}
             </a-button>
           </div>
 

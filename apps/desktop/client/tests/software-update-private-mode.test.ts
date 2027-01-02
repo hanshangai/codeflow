@@ -243,6 +243,29 @@ test("handleSoftwareUpdateStatus reports private install mode without sudo", asy
   }
 });
 
+test("software update status keeps the other CLI available during an engine update", async t => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "private-cli-status-isolated-"));
+  t.after(() => fs.rm(tempRoot, { recursive: true, force: true }));
+  const restoreEnv = await installPrivateRuntimeEnv(tempRoot);
+  const releaseClaudeUpdate = beginCliActivation("claude");
+  try {
+    const { ctx, response } = createCapturedContext();
+    await handleSoftwareUpdateStatus(ctx, {
+      id: "req-private-status-isolated",
+      body: { forceRefresh: true },
+    } as never);
+
+    const sent = response();
+    assert.equal(sent.status, 200);
+    assert.deepEqual(sent.body.updatingEngineTypes, ["claude"]);
+    assert.equal(sent.body.items.some((item: any) => item.engineType === "claude"), false);
+    assert.ok(sent.body.items.some((item: any) => item.engineType === "codex"));
+  } finally {
+    releaseClaudeUpdate();
+    restoreEnv();
+  }
+});
+
 test("handleNpmInstall installs into the private runtime without sudo or global prefix probing", async t => {
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "private-cli-handler-"));
   t.after(() => fs.rm(tempRoot, { recursive: true, force: true }));

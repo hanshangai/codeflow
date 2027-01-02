@@ -27,7 +27,6 @@ type DisplayRow = {
 type DisplaySection = {
   key: string;
   supplier: string;
-  mergeModel: boolean;
   rows: DisplayRow[];
 };
 
@@ -172,7 +171,6 @@ const sections = computed<DisplaySection[]>(() => {
       officialSections.push({
         key: `official:${row.id}`,
         supplier: row.providerId ? providerLabel(row.providerId) : row.modelVendor || "待补齐",
-        mergeModel: true,
         rows: items,
       });
       continue;
@@ -204,7 +202,6 @@ const sections = computed<DisplaySection[]>(() => {
     regularSections.push({
       key: providerKey,
       supplier: group.first.providerId ? providerLabel(group.first.providerId) : group.first.modelVendor || "待补齐",
-      mergeModel: false,
       rows: items,
     });
   }
@@ -296,7 +293,7 @@ onBeforeUnmount(() => {
               :class="['relay-pricing-readonly-panel__row', `relay-pricing-readonly-panel__row--${row.kind}`]"
             >
               <td v-if="rowIndex === 0" :rowspan="section.rows.length" class="relay-pricing-readonly-panel__supplier-cell">{{ section.supplier }}</td>
-              <td v-if="rowIndex === 0 || !section.mergeModel" :rowspan="section.mergeModel ? section.rows.length : undefined" class="relay-pricing-readonly-panel__model-cell" :title="row.model">{{ row.model }}</td>
+              <td class="relay-pricing-readonly-panel__model-cell" :title="row.model">{{ row.model }}</td>
               <td class="relay-pricing-readonly-panel__tier-cell">
                 <div class="relay-pricing-readonly-panel__row-label">
                   {{ row.tier }}<span v-if="row.tierDetail" class="relay-pricing-readonly-panel__row-detail">{{ row.tierDetail }}</span><span v-if="row.badge" class="relay-pricing-readonly-panel__row-badge">{{ row.badge }}</span>

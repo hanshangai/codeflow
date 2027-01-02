@@ -287,6 +287,10 @@ async function loadEngineCatalog(workspaceId: string): Promise<void> {
       engineError.value = result.message || "引擎模型目录加载失败";
       return;
     }
+    if (result.updatingEngineTypes?.includes(draft.engine)) {
+      engineError.value = "所选引擎正在安装或更新，请稍后重试";
+      return;
+    }
     engineStatuses.value = result.engines;
     const preferred = result.engines.find((item) => item.engineType === draft.engine && item.installed && !item.error)
       ?? result.engines.find((item) => item.installed && !item.error)

@@ -27,6 +27,7 @@ import { handleGitStatus, handleGitDiff, handleGitDiffFiles } from "../src/app/h
 import * as gitService from "../src/git/gitService.js";
 import { WorkspaceOperationGate } from "../src/workspace-migration/workspaceOperationGate.js";
 import { createLocalEventPipeline } from "../src/runtime/localEventPersistence.js";
+import { beginCliActivation } from "../src/app/handlers/globalNpmInstallLock.js";
 
 for (const kind of ["getter", "proxy", "head"] as const) test(`GITW metadata ${kind} preserves original evidence without unsafe access or re-read`, async t => {
   const f = await gitLogFixture(t), native = fsPromises.stat, reflection = new Error("REFLECTION_FAILED"), logging = false;
@@ -1410,6 +1411,26 @@ test("desktop engine status returns the effective local catalog without cloud au
     assert.ok((await f.call({ method: "engines.status" as DesktopApiRequest["method"], body: { workspaceId, ...invalid } })).status >= 400);
   }
   assert.deepEqual(f.sent, []);
+});
+
+test("desktop engine status keeps other engines available during a DSH CLI update", async t => {
+  const f = fixture(t);
+  initializeLocalEngineModelCatalog();
+  t.after(resetEngineModelCatalogRuntimeForTest);
+  const created = await f.call({ method: "workspaces.upsert", body: { title: "Local", path: f.root } });
+  const workspaceId = (created.body as any).workspace.id;
+  const releaseDshUpdate = beginCliActivation("dsh");
+  try {
+    const result = await f.call({ method: "engines.status" as DesktopApiRequest["method"], body: { workspaceId } });
+    assert.equal(result.status, 200);
+    const response = result.body as any;
+    assert.deepEqual(response.updatingEngineTypes, ["dsh"]);
+    assert.ok(response.engines.some((engine: any) => engine.engineType === "claude"));
+    assert.ok(response.engines.some((engine: any) => engine.engineType === "codex"));
+    assert.equal(response.engines.some((engine: any) => engine.engineType === "dsh"), false);
+  } finally {
+    releaseDshUpdate();
+  }
 });
 
 test('desktop engine status rejects unvalidated builtin permission and native fallback after deletion', async t => {

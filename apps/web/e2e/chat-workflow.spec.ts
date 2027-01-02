@@ -90,7 +90,6 @@ async function setup(page: Page, snapshot = createSnapshot(), expectPanelVisible
       accessContext: { identityType: "ENTERPRISE_ADMIN", editionType: "COMMUNITY", editionStatus: "ACTIVE", effectiveAccessScope: "ENTERPRISE_ADMIN", enterpriseId: "enterprise_chat_core_e2e", enterpriseName: "E2E 企业" } }));
   });
   await page.goto("/chat");
-  await page.getByRole("button", { name: "暂时继续使用 Web" }).click();
   await page.getByText("+ 新建").click();
   await page.getByRole("dialog").getByPlaceholder("请输入会话名称").fill("团队协作会话");
   await page.getByRole("dialog").getByRole("button", { name: /确\s*定/ }).click();
@@ -607,10 +606,27 @@ test("会话贴底时跟随回复增高，上翻后保留阅读位置", async ({
   await expect(jump).toBeHidden();
 });
 
+/** 直接打开刚创建的会话，避免初次路由同步干扰历史分页断言。 */
+async function openHistoryThread(page: Page) {
+  const snapshot = createSnapshot();
+  snapshot.recommendationEnabled = false;
+  await page.route("**/api/threads/summary", async route => {
+    const { threadId, workspaceId } = route.request().postDataJSON() as { threadId: string; workspaceId: string };
+    const ts = Date.now();
+    await route.fulfill({ json: { ok: true, running: null,
+      thread: { id: threadId, workspaceId, title: "团队协作会话", engine: "codex", sessionId: null, threadType: "chat", createdAt: ts, updatedAt: ts },
+      visibility: { routeDeepLink: true, threadList: true, embeddedDetail: true, internalRestore: true },
+    } });
+  });
+  const created = page.waitForResponse(response => new URL(response.url()).pathname === "/api/threads/create");
+  await setup(page, snapshot, false);
+  const { threadId } = await (await created).json() as { threadId: string };
+  await page.goto(`/chat?threadId=${encodeURIComponent(threadId)}`);
+  return page.locator(".chat-panel__messages");
+}
+
 for (const action of ["停在顶部", "继续阅读", "回到底部"] as const) {
   test(`慢速历史分页返回时保留用户选择：${action}`, async ({ page }) => {
-    const snapshot = createSnapshot();
-    snapshot.recommendationEnabled = false;
     const history = createReadGate();
     await page.route("**/api/threads/load", async route => {
       const { threadId, beforeSeq } = route.request().postDataJSON() as { threadId: string; beforeSeq?: number };
@@ -628,14 +644,20 @@ for (const action of ["停在顶部", "继续阅读", "回到底部"] as const) 
         thread: { ...scope, id: threadId, title: "历史分页滚动测试", sessionId: null, threadType: "chat", createdAt: ts, updatedAt: ts },
       } });
     });
-    await setup(page, snapshot, false);
-    const viewport = page.locator(".chat-panel__messages");
+    const viewport = await openHistoryThread(page);
     const jump = page.getByRole("button", { name: /回到底部/u });
     const bottomGap = () => viewport.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop);
     await expect(viewport.locator("#message-content-history-40")).toBeVisible();
     await expect.poll(bottomGap).toBeLessThan(2);
-    await viewport.evaluate(el => { el.scrollTop = 0; });
-    await expect(page.getByText("正在加载历史...")).toBeVisible();
+    const loadingHistory = page.getByText("正在加载历史...");
+    await expect.poll(async () => {
+      if (await loadingHistory.isVisible()) return true;
+      await viewport.evaluate(el => {
+        el.scrollTop = 0;
+        el.dispatchEvent(new Event("scroll"));
+      });
+      return false;
+    }).toBe(true);
 
     if (action === "回到底部") {
       await jump.click();
@@ -665,6 +687,74 @@ for (const action of ["停在顶部", "继续阅读", "回到底部"] as const) 
     }
   });
 }
+
+test("消息区停在顶部时向上滚轮继续翻历史", async ({ page }) => {
+  const olderRequests: number[] = [];
+  const lastPage = createReadGate();
+  await page.route("**/api/threads/load", async route => {
+    const { threadId, workspaceId, beforeSeq } = route.request().postDataJSON() as { threadId: string; workspaceId: string; beforeSeq?: number };
+    const ts = Date.now();
+    const scope = { schema: 1, ts, workspaceId, threadId, engine: "codex" };
+    if (beforeSeq != null) olderRequests.push(beforeSeq);
+    if (beforeSeq === 10) await lastPage.promise;
+    const oldestSeq = beforeSeq == null ? 11 : beforeSeq === 11 ? 10 : 1;
+    const events = beforeSeq === 11
+      // 这页只有进程状态，没有新增可见消息，视口会继续停在顶部。
+      ? [{ ...scope, seq: 10, type: "thread.process.changed", payload: { serviceId: "job", source: "platform", status: "exited" } }]
+      : Array.from({ length: beforeSeq == null ? 30 : 9 }, (_, index) => {
+        const seq = oldestSeq + index;
+        return { ...scope, seq, type: "item.userMessage.created", payload: { itemId: `history-${seq}`, turnId: `turn-${seq}`, text: `历史消息 ${seq}` } };
+      });
+    await route.fulfill({ json: {
+      ok: true, events, oldestSeq, latestSeq: events.at(-1)!.seq, hasMore: beforeSeq !== 10,
+      thread: { ...scope, id: threadId, title: "团队协作会话", sessionId: null, threadType: "chat", createdAt: ts, updatedAt: ts },
+    } });
+  });
+  const viewport = await openHistoryThread(page);
+  await expect(viewport.locator("#message-content-history-40")).toBeVisible();
+  // 固定复现停在顶部的场景，避免浏览器为加载提示做自动保位。
+  await viewport.evaluate(el => { el.style.overflowAnchor = "none"; });
+  await expect.poll(async () => {
+    if (!olderRequests.length) await viewport.evaluate(el => {
+      el.scrollTop = 0;
+      el.dispatchEvent(new Event("scroll"));
+    });
+    return olderRequests.slice();
+  }).toEqual([11]);
+  await expect(page.getByText("正在加载历史...")).toBeHidden();
+  await expect.poll(() => viewport.evaluate(el => el.scrollTop)).toBe(0);
+  expect(await viewport.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(24);
+
+  try {
+    // 模拟消息内可独立滚动的工具输出，内层滚动不应触发历史分页。
+    const nestedScrollTop = await viewport.evaluate(el => {
+      const output = document.createElement("div");
+      output.style.cssText = "position:absolute;top:0;left:0;width:120px;height:24px;overflow-y:auto";
+      const content = document.createElement("div");
+      content.style.height = "100px";
+      output.appendChild(content);
+      el.appendChild(output);
+      output.scrollTop = 50;
+      const top = output.scrollTop;
+      content.dispatchEvent(new WheelEvent("wheel", { deltaY: -20, bubbles: true }));
+      output.remove();
+      return top;
+    });
+    expect(nestedScrollTop).toBe(50);
+    await expect(page.getByText("正在加载历史...")).toHaveCount(0);
+    await viewport.dispatchEvent("wheel", { deltaY: -120 });
+    await expect.poll(() => olderRequests.slice()).toEqual([11, 10]);
+    await expect(page.getByText("正在加载历史...")).toBeVisible();
+    await viewport.dispatchEvent("wheel", { deltaY: -120 });
+    expect(olderRequests).toEqual([11, 10]);
+  } finally {
+    lastPage.release();
+  }
+  await expect(page.getByText("正在加载历史...")).toBeHidden();
+  await viewport.evaluate(el => { el.scrollTop = 0; });
+  await expect(viewport.locator("#message-content-history-1")).toBeVisible();
+  expect(olderRequests).toEqual([11, 10]);
+});
 
 test("带标题、短代码块和列表的 AI 回复默认完整显示", async ({ page }) => {
   const snapshot = createSnapshot();

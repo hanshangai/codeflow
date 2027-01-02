@@ -849,8 +849,7 @@ export async function handleApiRequest(ctx: ApiHandlerContext, req: ApiRequestMe
     ? (req.body as { engine?: EngineType } | null)?.engine ?? null
     : req.method.startsWith("claudeAuth.") ? "claude"
     : req.method.startsWith("antigravityAuth.") ? "antigravity"
-    : req.method.startsWith("codexSubscription.") ? "codex"
-    : req.method === "engines.status" ? "global" : null;
+    : req.method.startsWith("codexSubscription.") ? "codex" : null;
   if (cliEngine && isCliActivationInProgress(cliEngine)) {
     ctx.send({ t: "api.res", id: req.id, status: 409, body: { ok: false, code: "CLI_UPDATE_BUSY", message: "正在切换引擎 CLI，请稍后重试" } });
     return;

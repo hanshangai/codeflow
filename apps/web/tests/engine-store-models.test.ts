@@ -44,6 +44,21 @@ test("refresh 使用 status engines 与 customModelsByEngine 并刷新工作区�
   assert.equal(engines.lastError, null);
 });
 
+test("refresh 保留更新中而被服务端跳过的引擎上次状态", async t => {
+  setActivePinia(createPinia());
+  const engines = useEngineStore();
+  let response = engineStatus({ ok: true, engines: [codexStatus(), { ...codexStatus(), engineType: "dsh" }] });
+  t.mock.method(globalThis, "fetch", async () => response);
+  await engines.refresh(ctx, "ws");
+  const dshBeforeUpdate = engines.byTypeForWorkspace("ws").get("dsh");
+
+  response = engineStatus({ ok: true, engines: [codexStatus()], updatingEngineTypes: ["dsh"] });
+  await engines.refresh(ctx, "ws");
+
+  assert.equal(engines.byTypeForWorkspace("ws").get("dsh"), dshBeforeUpdate);
+  assert.ok(engines.byTypeForWorkspace("ws").get("codex"));
+});
+
 test("refresh 排除旧 Host 返回的 Moonshot 模型及凭据状态", async t => {
   setActivePinia(createPinia());
   const engines = useEngineStore();

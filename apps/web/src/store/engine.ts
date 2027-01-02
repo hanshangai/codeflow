@@ -75,8 +75,11 @@ export const useEngineStore = defineStore("engine", {
         if (this.refreshGenerationByWorkspace[key] !== requestGeneration) return;
         const now = Date.now();
         const previousByType = buildEngineTypeMap(previousEngines);
-        const resolvedEngines = res.engines.map((status) =>
-          mergeEngineStatusAfterDetection(previousByType.get(status.engineType), status));
+        const resolvedByType = new Map(previousByType);
+        for (const status of res.engines) {
+          resolvedByType.set(status.engineType, mergeEngineStatusAfterDetection(previousByType.get(status.engineType), status));
+        }
+        const resolvedEngines = [...resolvedByType.values()];
         const customModelsByEngine = res.customModelsByEngine ?? {};
         this.byWorkspaceId[key] = {
           localModels,

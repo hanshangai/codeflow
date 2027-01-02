@@ -39,7 +39,7 @@ import MessagesList from "../../messages/components/messages-list.vue";
 import RollbackConfirmModal from "./rollback-confirm-modal.vue";
 import { prepareConversationItemsForDisplay } from "../../messages/prepareConversationItems";
 import { dismissedSystemMessageIds, dismissSystemMessage } from "../../messages/dismissedSystemMessages";
-import { canLoadMoreHistoryOnUnscrollableWheel, canLoadMoreHistoryOnUserScroll, shouldAutofillInitialHistory } from "../historyLoadPolicy";
+import { canLoadMoreHistoryOnUserScroll, canLoadMoreHistoryOnWheel, shouldAutofillInitialHistory } from "../historyLoadPolicy";
 import PendingInteractionStack from "./pending-interaction-stack.vue";
 import IconAntigravity from "../../../shared/icons/IconAntigravity.vue";
 import IconDsh from "../../../shared/icons/IconDsh.vue";
@@ -520,23 +520,35 @@ function onMessagesScroll(): void {
   }
 }
 
-/** 无滚动条时承接向上滚轮意图，避免历史分页失去触发入口。 */
+/** 内层仍能上滚或禁止滚动传递时，滚轮留给内层内容。 */
+function hasNestedWheelTarget(target: EventTarget | null, viewport: HTMLElement): boolean {
+  for (let el = target instanceof Element ? target : null; el && el !== viewport; el = el.parentElement) {
+    if (el.scrollHeight <= el.clientHeight) continue;
+    const style = getComputedStyle(el);
+    if (style.overflowY !== "auto" && style.overflowY !== "scroll") continue;
+    if (el.scrollTop > 0 || style.overscrollBehaviorY === "contain" || style.overscrollBehaviorY === "none") return true;
+  }
+  return false;
+}
+
+/** 在顶部或内容不足一屏时承接向上滚轮，复用已排队的滚动翻页。 */
 function onMessagesWheel(event: WheelEvent): void {
   const el = messagesEl.value;
   const meta = loadMeta.value;
-  if (!el || !meta) return;
-  if (!canLoadMoreHistoryOnUnscrollableWheel({
+  if (!el || !meta || event.ctrlKey || event.defaultPrevented) return;
+  if (!canLoadMoreHistoryOnWheel({
     deltaY: event.deltaY,
+    scrollTop: el.scrollTop,
     scrollHeight: el.scrollHeight,
     clientHeight: el.clientHeight,
     hasMore: Boolean(meta.hasMore),
     loadingMore: Boolean(meta.loadingMore),
     blockingThreadLoading: showBlockingThreadLoading.value,
-  })) return;
+  }) || hasNestedWheelTarget(event.target, el)) return;
 
   userScrolledSinceSelect.value = true;
   stickToBottom.value = false;
-  void autoLoadMoreHistory("wheel");
+  if (nearTopDebounceTimer == null) void autoLoadMoreHistory("wheel");
 }
 
 function scrollToBottom(): void {

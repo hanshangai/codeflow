@@ -20,8 +20,9 @@ export type UserScrollHistoryLoadInput = {
   blockingThreadLoading: boolean;
 };
 
-export type UnscrollableWheelHistoryLoadInput = UserScrollHistoryLoadInput & {
+export type WheelHistoryLoadInput = UserScrollHistoryLoadInput & {
   deltaY: number;
+  scrollTop: number;
   scrollHeight: number;
   clientHeight: number;
 };
@@ -34,10 +35,10 @@ export function canLoadMoreHistoryOnUserScroll(input: UserScrollHistoryLoadInput
   return true;
 }
 
-/** 无滚动条时，用户向上滚轮是否应直接触发历史分页。 */
-export function canLoadMoreHistoryOnUnscrollableWheel(input: UnscrollableWheelHistoryLoadInput): boolean {
+/** 向上滚轮无法再移动视口时，使用现有门禁继续加载历史。 */
+export function canLoadMoreHistoryOnWheel(input: WheelHistoryLoadInput): boolean {
   if (input.deltaY >= 0) return false;
-  if (isHistoryScrollable(input.scrollHeight, input.clientHeight)) return false;
+  if (input.scrollTop > 0 && isHistoryScrollable(input.scrollHeight, input.clientHeight)) return false;
   return canLoadMoreHistoryOnUserScroll(input);
 }
 

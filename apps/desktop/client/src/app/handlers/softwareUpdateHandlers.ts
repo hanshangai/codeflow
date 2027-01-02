@@ -6,6 +6,7 @@ import path from "node:path";
 
 import type {
   CliInstallTrigger,
+  EngineStatus,
   EngineType,
   NpmInstallAttempt,
   NpmInstallNetworkOptions,
@@ -17,7 +18,7 @@ import type {
 } from "@codeflowai/shared";
 
 import { buildAntigravityStatus, buildClaudeStatus, buildCodexStatus, buildDshStatus, runCli } from "./engineHandlers.js";
-import { acquireGlobalNpmInstall, beginCliRequest } from "./globalNpmInstallLock.js";
+import { acquireGlobalNpmInstall, beginCliRequest, isCliActivationInProgress } from "./globalNpmInstallLock.js";
 import {
   assertPrivateInstallVersion,
   buildPrivateSoftwareUpdateItems,
@@ -1095,28 +1096,24 @@ export async function handleSoftwareUpdateStatus(ctx: ApiHandlerContext, req: Ap
     return;
   }
 
-  let releaseClaudeProbe: (() => void) | null = null;
-  let releaseCodexProbe: (() => void) | null = null;
+  const engineTypes = ["claude", "codex"] as const;
+  const updatingEngineTypes = engineTypes.filter(engine => isCliActivationInProgress(engine));
+  const releaseRequests = engineTypes
+    .filter(engine => !updatingEngineTypes.includes(engine))
+    .map(engine => beginCliRequest(engine));
+  let statusByEngine: Partial<Record<"claude" | "codex", EngineStatus>>;
   try {
-    releaseClaudeProbe = beginCliRequest("claude");
-    releaseCodexProbe = beginCliRequest("codex");
-  } catch (error) {
-    releaseClaudeProbe?.();
-    releaseCodexProbe?.();
-    if (readErrorCode(error, "") === "CLI_UPDATE_BUSY") {
-      sendCliUpdateBusy(ctx, req, releaseClaudeProbe ? "codex" : "claude", error);
-      return;
-    }
-    throw error;
+    const statusResults = await Promise.all(engineTypes
+      .filter(engine => !updatingEngineTypes.includes(engine))
+      .map(async engine => [engine, engine === "claude"
+        ? await buildClaudeStatus([], undefined, { forceRefresh })
+        : await buildCodexStatus([], undefined, { forceRefresh })] as const));
+    statusByEngine = Object.fromEntries(statusResults) as Partial<Record<"claude" | "codex", EngineStatus>>;
+  } finally {
+    for (const release of releaseRequests) release();
   }
-  const [claudeProbe, codexProbe] = await Promise.allSettled([
-    buildClaudeStatus([], undefined, { forceRefresh }),
-    buildCodexStatus([], undefined, { forceRefresh }),
-  ]).finally(() => { releaseClaudeProbe?.(); releaseCodexProbe?.(); });
-  if (claudeProbe.status === "rejected") throw claudeProbe.reason;
-  if (codexProbe.status === "rejected") throw codexProbe.reason;
-  const claude = claudeProbe.value;
-  const codex = codexProbe.value;
+  const claude = statusByEngine.claude;
+  const codex = statusByEngine.codex;
 
   if (privateConfig) {
     // 私有模式不探测、不依赖 npm 全局目录，因此不执行 npm config get prefix。
@@ -1128,7 +1125,10 @@ export async function handleSoftwareUpdateStatus(ctx: ApiHandlerContext, req: Ap
       installMode: "private",
     };
     const items = buildPrivateSoftwareUpdateItems({ manifest: privateConfig.manifest, claude, codex });
-    ctx.send({ t: "api.res", id: req.id, status: 200, body: { ok: true, items, environment } });
+    ctx.send({ t: "api.res", id: req.id, status: 200, body: {
+      ok: true, items, environment,
+      ...(updatingEngineTypes.length ? { updatingEngineTypes } : {}),
+    } });
     return;
   }
 
@@ -1136,7 +1136,7 @@ export async function handleSoftwareUpdateStatus(ctx: ApiHandlerContext, req: Ap
   const network = networkResult.network;
 
   const items: SoftwareUpdateStatus[] = await Promise.all(
-    ([[claude, "claude"], [codex, "codex"]] as const).map(async ([engine, engineType]) => {
+    (Object.entries(statusByEngine) as Array<["claude" | "codex", EngineStatus]>).map(async ([engineType, engine]) => {
       const npmPackage = NPM_PACKAGES[engineType];
       const latest = await resolveLatestNpmPackageVersion(npmPackage, network);
 
@@ -1160,7 +1160,10 @@ export async function handleSoftwareUpdateStatus(ctx: ApiHandlerContext, req: Ap
     }),
   );
 
-  ctx.send({ t: "api.res", id: req.id, status: 200, body: { ok: true, items, environment } });
+  ctx.send({ t: "api.res", id: req.id, status: 200, body: {
+    ok: true, items, environment,
+    ...(updatingEngineTypes.length ? { updatingEngineTypes } : {}),
+  } });
 }
 
 /** 处理 `software.npm.install`：npm install -g 白名单包。 */

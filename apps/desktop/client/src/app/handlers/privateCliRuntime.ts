@@ -238,26 +238,28 @@ function extractEngineVersion(rawVersion: string | null | undefined): string | n
  */
 export function buildPrivateSoftwareUpdateItems(input: {
   manifest: PrivateCliManifest;
-  claude: EngineStatus;
-  codex: EngineStatus;
+  claude?: EngineStatus;
+  codex?: EngineStatus;
 }): SoftwareUpdateStatus[] {
-  return ([[input.claude, "claude"], [input.codex, "codex"]] as const).map(([status, engineType]) => {
-    const entry = input.manifest.engines[engineType];
-    const currentVersion = extractEngineVersion(status.version);
-    return {
-      engineType,
-      installed: status.installed,
-      currentVersion,
-      latestVersion: entry.version,
-      binPath: status.binPath,
-      npmPackage: entry.npmPackage,
-      // 私有模式统一按清单固定版本安装；不把系统 CLI 的版本差异显示成“更新/降级”。
-      updateAvailable: false,
-      error: status.error,
-      installMode: "private",
-      installSizeBytes: entry.estimatedBytes,
-    };
-  });
+  return ([[input.claude, "claude"], [input.codex, "codex"]] as const)
+    .filter((entry): entry is readonly [EngineStatus, "claude" | "codex"] => entry[0] !== undefined)
+    .map(([status, engineType]) => {
+      const entry = input.manifest.engines[engineType];
+      const currentVersion = extractEngineVersion(status.version);
+      return {
+        engineType,
+        installed: status.installed,
+        currentVersion,
+        latestVersion: entry.version,
+        binPath: status.binPath,
+        npmPackage: entry.npmPackage,
+        // 私有模式统一按清单固定版本安装；不把系统 CLI 的版本差异显示成“更新/降级”。
+        updateAvailable: false,
+        error: status.error,
+        installMode: "private",
+        installSizeBytes: entry.estimatedBytes,
+      };
+    });
 }
 
 /** 判断路径是否存在；仅把 ENOENT 当作不存在。 */

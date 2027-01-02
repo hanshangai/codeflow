@@ -4,8 +4,8 @@ import assert from "node:assert/strict";
 import {
   INITIAL_HISTORY_MAX_AUTO_PAGES,
   INITIAL_HISTORY_MIN_VISIBLE_ITEMS,
-  canLoadMoreHistoryOnUnscrollableWheel,
   canLoadMoreHistoryOnUserScroll,
+  canLoadMoreHistoryOnWheel,
   isHistoryScrollable,
   shouldAutofillInitialHistory,
 } from "../../apps/web/src/features/chat/historyLoadPolicy.ts";
@@ -87,17 +87,22 @@ test("canLoadMoreHistoryOnUserScroll allows manual pagination while a thread is 
   }), false);
 });
 
-test("canLoadMoreHistoryOnUnscrollableWheel handles upward intent without a scroll event", () => {
+test("canLoadMoreHistoryOnWheel handles upward intent without a scroll event", () => {
   const base = {
     hasMore: true,
     loadingMore: false,
     blockingThreadLoading: false,
     scrollHeight: 835,
     clientHeight: 835,
+    scrollTop: 0,
   };
 
-  assert.equal(canLoadMoreHistoryOnUnscrollableWheel({ ...base, deltaY: -100 }), true);
-  assert.equal(canLoadMoreHistoryOnUnscrollableWheel({ ...base, deltaY: 100 }), false);
-  assert.equal(canLoadMoreHistoryOnUnscrollableWheel({ ...base, deltaY: -100, scrollHeight: 1200 }), false);
-  assert.equal(canLoadMoreHistoryOnUnscrollableWheel({ ...base, deltaY: -100, loadingMore: true }), false);
+  assert.equal(canLoadMoreHistoryOnWheel({ ...base, deltaY: -100 }), true);
+  assert.equal(canLoadMoreHistoryOnWheel({ ...base, deltaY: 100 }), false);
+  assert.equal(canLoadMoreHistoryOnWheel({ ...base, deltaY: -100, scrollHeight: 1200 }), true);
+  assert.equal(canLoadMoreHistoryOnWheel({ ...base, deltaY: -100, scrollHeight: 1200, scrollTop: 1 }), false);
+  assert.equal(canLoadMoreHistoryOnWheel({ ...base, deltaY: -100, scrollHeight: 847, scrollTop: 8 }), true);
+  assert.equal(canLoadMoreHistoryOnWheel({ ...base, deltaY: -100, loadingMore: true }), false);
+  assert.equal(canLoadMoreHistoryOnWheel({ ...base, deltaY: -100, hasMore: false }), false);
+  assert.equal(canLoadMoreHistoryOnWheel({ ...base, deltaY: -100, blockingThreadLoading: true }), false);
 });

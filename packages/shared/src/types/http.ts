@@ -872,6 +872,8 @@ export type EngineCustomModelsByEngine = Partial<Record<EngineType, EngineModelI
 /** 引擎状态：用于 Web 展示"安装/版本/能力/可选模型"等信息。 */
 export type GetEnginesStatusResponseBody = {
   engines: EngineStatus[];
+  /** 正在切换 CLI 的引擎未参与本次探测；客户端保留其上次确认状态。 */
+  updatingEngineTypes?: EngineType[];
   customModelsByEngine?: EngineCustomModelsByEngine;
 };
 
@@ -968,6 +970,8 @@ export type SoftwareInstallEnvironment = {
 
 export type GetSoftwareUpdateStatusResponseBody = {
   items: SoftwareUpdateStatus[];
+  /** 正在切换 CLI 的引擎未参与本次探测；客户端保留其上次确认状态。 */
+  updatingEngineTypes?: EngineType[];
   environment: SoftwareInstallEnvironment;
 };
 

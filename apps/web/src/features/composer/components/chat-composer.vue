@@ -4257,7 +4257,9 @@ async function repairEngineCli(): Promise<void> {
     const status = await getSoftwareUpdateStatus(requestCtx, { network, forceRefresh: true }, targetWorkspaceId);
     if (!status.ok) throw new Error(status.message);
     const item = status.items.find((entry) => entry.engineType === engineId);
-    if (!item) throw new Error(`未找到 ${label} CLI 安装信息`);
+    if (!item) throw new Error(status.updatingEngineTypes?.includes(engineId)
+      ? `${label} CLI 正在安装或更新，请完成后重试`
+      : `未找到 ${label} CLI 安装信息`);
     const result = await npmInstall(requestCtx, { npmPackage: item.npmPackage, network, trigger: "conversation" }, targetWorkspaceId);
     if (!result.ok) throw new Error(result.message);
     if (!result.success) {

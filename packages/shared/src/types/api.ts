@@ -2,6 +2,7 @@ import type { WorkspaceDirectoryMigrationErrorCode } from "./workspaceDirectoryM
 import type { KnowledgeAssetErrorCode } from "./knowledgeAssets.js";
 
 export type ApiErrorCode =
+  | "CLI_UPDATE_BUSY"
   | "CHAT_WORKFLOW_RECOVERY_AMBIGUOUS"
   | "WORKSPACE_PERSISTENCE_FAILED"
   | "CLIENT_DB_LOCK_TIMEOUT"

@@ -22,8 +22,6 @@ const pageSizeOptions = ["5", "10", "20", "50", "100"];
 
 const contentText = {
   title: "流量兑换券",
-  description: "输入流量兑换券码兑换 Token，并查看兑换记录",
-  codeLabel: "请输入流量兑换券码",
   submit: "立即兑换",
   empty: "暂无兑换记录",
   success: "兑换成功，Token 已更新",
@@ -144,15 +142,12 @@ onMounted(() => {
 <template>
   <div class="admin-panel account-redemption-vouchers">
     <header class="account-redemption-vouchers__header">
-      <div>
-        <h2 class="admin-panel__title">{{ contentText.title }}</h2>
-        <p class="admin-panel__description">{{ contentText.description }}</p>
-      </div>
+      <h2 class="admin-panel__title">{{ contentText.title }}</h2>
       <span class="account-redemption-vouchers__summary">共 {{ total }} 条兑换记录</span>
     </header>
 
     <a-form layout="vertical" class="account-redemption-vouchers__form" @submit.prevent="submit">
-      <a-form-item class="account-redemption-vouchers__code-field" :label="contentText.codeLabel">
+      <a-form-item class="account-redemption-vouchers__code-field">
         <a-input
           v-model:value="code"
           autocomplete="off"
@@ -243,13 +238,6 @@ onMounted(() => {
   font-size: 18px;
 }
 
-.admin-panel__description {
-  margin: 6px 0 0;
-  color: var(--app-muted);
-  font-size: 12px;
-  line-height: 1.5;
-}
-
 .account-redemption-vouchers__summary {
   color: var(--app-muted);
   font-size: 12px;
@@ -269,10 +257,6 @@ onMounted(() => {
   flex: 0 1 420px;
   min-width: min(100%, 280px);
   margin-bottom: 0;
-}
-
-.account-redemption-vouchers__code-field :deep(.ant-form-item-label) {
-  padding-bottom: 6px;
 }
 
 .account-redemption-vouchers__code-field :deep(.ant-input) {
