@@ -22,6 +22,8 @@ export type DshAcpClientOptions = {
   cli: ResolvedDshCli;
   cwd: string;
   env: NodeJS.ProcessEnv;
+  /** 额外附加到 `--profile acp` 后的 patch 覆盖层文件。 */
+  acpPatchFiles?: string[];
   defaultTimeoutMs?: number;
   onSessionUpdate?: (notification: DshAcpSessionUpdateNotification) => void;
   onRequest?: DshAcpClientRequestHandler;
@@ -83,7 +85,8 @@ export class DshAcpClient {
     this.exitPromise = new Promise((resolve) => {
       this.resolveExit = resolve;
     });
-    this.child = spawn(options.cli.command, [...options.cli.argsPrefix, "--profile", "acp"], {
+    const patchArgs = (options.acpPatchFiles ?? []).flatMap((file) => ["--patch", file]);
+    this.child = spawn(options.cli.command, [...options.cli.argsPrefix, "--profile", "acp", ...patchArgs], {
       cwd: options.cwd,
       env: options.env,
       stdio: ["pipe", "pipe", "pipe"],

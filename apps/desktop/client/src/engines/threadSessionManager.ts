@@ -6,6 +6,7 @@ import { EngineProcessRuntime } from "./engineProcessRuntime.js";
 import { buildAssistantCompletedEvent } from "./assistantLifecycle.js";
 import { AntigravityThreadSession } from "./antigravity/antigravityThreadSession.js";
 import { DshThreadSession } from "./dsh/dshThreadSession.js";
+import { resolveEngineKeyOwnerEngine } from "./engineKeyOwnership.js";
 import { ClaudeThreadSession } from "./claude/claudeThreadSession.js";
 import { CodexAppServerManager, type CodexAppServerThreadManager } from "./codex-app-server/codexAppServerManager.js";
 import { CODEX_APP_SERVER_RECOVERY_REQUEST_TIMEOUT_MS } from "./codex-app-server/codexAppServerWorkspace.js";
@@ -586,7 +587,8 @@ export class ThreadSessionManager {
     const providerId = engine === "claude"
       ? this.opts.resolveClaudeModelProvider?.(input.model) ?? undefined
       : engine === "antigravity" ? "gemini" : engine === "dsh" ? "deepseek" : undefined;
-    const lease = service.acquire({ engine, providerId, threadId, turnId: input.turnId });
+    // DSH 的 DeepSeek 配置复用 Claude 引擎的 DeepSeek Key，租约与停用范围沿用所有者引擎。
+    const lease = service.acquire({ engine: resolveEngineKeyOwnerEngine(engine), providerId, threadId, turnId: input.turnId });
     const prior = this.credentialOwnersByThread.get(threadId);
     if (prior && (!lease.owner || prior.generation !== lease.owner.generation || prior.accountSessionId !== lease.owner.accountSessionId || prior.ownerUserId !== lease.owner.ownerUserId || prior.serverOrigin !== lease.owner.serverOrigin)) {
       lease.release();

@@ -54,7 +54,6 @@ import {
   ANTHROPIC_RELAY_TARGET,
   CODEX_RELAY_TARGET,
   DEEPSEEK_RELAY_TARGET,
-  DSH_DEEPSEEK_RELAY_TARGET,
   GEMINI_RELAY_TARGET,
   QWEN_RELAY_TARGET,
   ZAI_RELAY_TARGET,
@@ -272,11 +271,10 @@ type ProviderDescriptor = {
 const PROVIDER_DESCRIPTORS: ProviderDescriptor[] = [
   { engine: "codex", providerId: "openai", label: "OpenAI Codex", engineLabel: "Codex 引擎", builtInTarget: CODEX_RELAY_TARGET },
   { engine: "claude", providerId: "anthropic", label: "Anthropic Claude", engineLabel: "Claude 引擎", builtInTarget: ANTHROPIC_RELAY_TARGET },
-  { engine: "claude", providerId: "deepseek", label: "DeepSeek", engineLabel: "DeepSeek 兼容引擎", builtInTarget: DEEPSEEK_RELAY_TARGET },
+  { engine: "claude", providerId: "deepseek", label: "DeepSeek", engineLabel: "Claude / DSH 引擎", builtInTarget: DEEPSEEK_RELAY_TARGET },
   { engine: "claude", providerId: "zai", label: "Z.AI / 智谱", engineLabel: "Z.AI 兼容引擎", builtInTarget: ZAI_RELAY_TARGET },
   { engine: "claude", providerId: "qwen", label: "Qwen Cloud", engineLabel: "Qwen 兼容引擎", builtInTarget: QWEN_RELAY_TARGET },
   { engine: "antigravity", providerId: "gemini", label: "Google Gemini", engineLabel: "Antigravity 引擎", builtInTarget: GEMINI_RELAY_TARGET },
-  { engine: "dsh", providerId: "deepseek", label: "DeepSeek", engineLabel: "DSH 引擎", builtInTarget: DSH_DEEPSEEK_RELAY_TARGET },
 ];
 
 /** 侧栏项以 engine:providerId 唯一标识，避免同供应商出现在多个引擎时相互覆盖。 */
@@ -2393,7 +2391,6 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
             <a-select-option value="claude">Claude</a-select-option>
             <a-select-option value="codex">Codex</a-select-option>
             <a-select-option value="antigravity">Antigravity</a-select-option>
-            <a-select-option value="dsh">DSH</a-select-option>
           </a-select>
         </a-form-item>
         <a-form-item label="供应商">

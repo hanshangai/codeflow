@@ -35,7 +35,7 @@ import {
 } from "../threadSession.js";
 import { DshAcpClient, DshAcpRpcError, type DshAcpRecord, type DshAcpSessionUpdateNotification } from "./dshAcpClient.js";
 import { ANTIGRAVITY_PLATFORM_MCP_SERVER_NAME, createAntigravityPlatformToolBridge, type AntigravityPlatformToolBridge } from "../antigravity/antigravityPlatformTools.js";
-import { buildDshEnv, resolveDshCli, type ResolvedDshCli } from "./dshCli.js";
+import { buildDshEnv, prepareDshAcpImagePatch, resolveDshCli, type ResolvedDshCli } from "./dshCli.js";
 import type { EngineCredentialConfig } from "../../enginesConfig.js";
 import type { EngineCredentialLease } from "../../security/builtInRelayCredentialService.js";
 
@@ -390,6 +390,7 @@ export class DshThreadSession implements ThreadEngineSession {
     }
     const cli = (this.opts.resolveCli ?? resolveDshCli)();
     const env = buildDshEnv(cli, credentialConfig);
+    const acpPatchFile = prepareDshAcpImagePatch(env);
     const input = active.input;
     const timeoutController = new TurnTimeoutController({
       workspaceId: this.workspaceId,
@@ -438,6 +439,7 @@ export class DshThreadSession implements ThreadEngineSession {
         cli,
         cwd: this.opts.workspacePath,
         env,
+        acpPatchFiles: [acpPatchFile],
         defaultTimeoutMs: 30_000,
         onSessionUpdate: (notification) => this.handleSessionUpdate(active, notification),
         onRequest: (method, params) => {

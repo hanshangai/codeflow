@@ -23,6 +23,7 @@ import { readClaudeNativeAuthState, readCodexNativeAuthState, type NativeEngineA
 import { readAntigravityNativeAuthState } from "../../engines/antigravity/antigravityAuth.js";
 import { resolveAntigravityCli } from "../../engines/antigravity/antigravityCli.js";
 import { resolveDshCli } from "../../cli-runtime/dshRuntime.js";
+import { resolveEngineKeyOwnerEngine } from "../../engines/engineKeyOwnership.js";
 import { resolveClaudeCli } from "../../engines/claude/claudeCli.js";
 import { resolveCliDisplayPath } from "../../engines/cliDisplayPath.js";
 import { resolveCodexCli } from "../../engines/codex-app-server/codexAppServerCli.js";
@@ -130,7 +131,9 @@ export async function handleEnginesStatus(ctx: ApiHandlerContext, req: ApiReques
     : { available: false, source: "none", issue: null };
   const noNativeAuth: NativeEngineAuthState = { available: false, source: "none", issue: null };
   await database(() => { for (const [status, engine] of [[claude, 'claude'], [codex, 'codex'], [antigravity, 'antigravity'], [dsh, 'dsh']] as const) {
-    const keys = ctx.db.engineKeys.list().filter(key => key.engine === engine);
+    const keyEngine = resolveEngineKeyOwnerEngine(engine);
+    // DSH 的 DeepSeek 配置读取 Claude 引擎的 DeepSeek Key，其他供应商行不参与 DSH 判定。
+    const keys = ctx.db.engineKeys.list().filter(key => key.engine === keyEngine && (engine !== 'dsh' || key.providerId === 'deepseek'));
     const rawNative = engine === 'claude' ? readClaudeNativeAuthState()
       : engine === 'codex' ? readCodexNativeAuthState()
       : engine === 'antigravity' ? antigravityNative : noNativeAuth;
@@ -145,9 +148,9 @@ export async function handleEnginesStatus(ctx: ApiHandlerContext, req: ApiReques
       : engine === 'dsh' ? rawNative : mergeNativeAuthWithProcessEnv(engine, rawNative);
     const blocked = getActiveEngineModelProviders(engine).filter(provider => {
       if (subscriptionRoute && provider.providerId === 'openai') return false;
-      if (ctx.builtInRelayCredentials) return ctx.builtInRelayCredentials.isScopeBlocked(engine, provider.providerId);
+      if (ctx.builtInRelayCredentials) return ctx.builtInRelayCredentials.isScopeBlocked(keyEngine, provider.providerId);
       const active = keys.find(key => key.providerId === provider.providerId && key.isActive);
-      return active ? active.source !== 'user_configured' : ctx.db.engineKeys.isNativeFallbackBlocked(engine, provider.providerId) || keys.some(key => key.providerId === provider.providerId && key.source !== 'user_configured');
+      return active ? active.source !== 'user_configured' : ctx.db.engineKeys.isNativeFallbackBlocked(keyEngine, provider.providerId) || keys.some(key => key.providerId === provider.providerId && key.source !== 'user_configured');
     }).map(provider => provider.providerId);
     status.providerCredentialStatus = resolveProviderCredentialStatuses(engine, listActiveProviderIds(ctx, engine), getDefaultEngineProviderId(engine), native, blocked);
     status.credentialStatus = resolveEngineCredentialStatus(engine, status.providerCredentialStatus);
@@ -266,8 +269,8 @@ export async function buildDshStatus(
       streaming: supported,
       reasoning: supported,
       toolUse: supported,
-      // DSH ACP 当前 deepseek-official 路由未公布图片输入能力。
-      imageInput: false,
+      // 启动 patch 将 ACP 默认模型设为多模态 deepseek-flash 以公布图片能力，具体是否可附图由模型目录模态决定。
+      imageInput: supported,
       sessionContinuation: supported,
     },
     // 目录由调用边界选择：可信本机使用有效目录，远程仍由 Server 补充。
@@ -283,8 +286,10 @@ export async function buildDshStatus(
 /** 读取指定引擎已启用 Key 覆盖的 provider，供模型过滤使用。 */
 function listActiveProviderIds(ctx: ApiHandlerContext, engine: EngineType): EngineModelProviderId[] {
   const ids = new Set<EngineModelProviderId>();
+  const keyEngine = resolveEngineKeyOwnerEngine(engine);
   for (const key of ctx.db.engineKeys.list()) {
-    if (key.engine !== engine || !key.isActive) continue;
+    if (key.engine !== keyEngine || !key.isActive) continue;
+    if (engine === "dsh" && key.providerId !== "deepseek") continue;
     if (key.source === 'unknown') continue;
     if (key.source === 'builtin' && !ctx.builtInRelayCredentials?.isAvailable(key)) continue;
     ids.add(key.providerId);

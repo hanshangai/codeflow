@@ -350,3 +350,19 @@ test("历史默认和待验证 Key 不算作可用的会话供应商", () => {
   assert.deepEqual(store.providerIdsForEngine("codex"), ["openai"]);
   assert.equal(store.hasActiveKeyForWorkspace(workspaceId), true);
 });
+
+test("DSH 复用 Claude 引擎的 DeepSeek Key 作为可用供应商，忽略旧独立 DSH 行", () => {
+  setActivePinia(createPinia());
+  const store = useEngineKeysStore();
+  const base: EngineKeyEntry = { id: "key", label: "Key", engine: "claude", providerId: "deepseek", baseUrl: "", apiKey: "", isActive: true, source: "user_configured", createdAt: 1, updatedAt: 1 };
+  store.keys = [
+    { ...base, id: "anthropic", providerId: "anthropic" },
+    { ...base, id: "legacy-dsh", engine: "dsh", providerId: "deepseek" },
+  ];
+  assert.deepEqual(store.providerIdsForEngine("dsh"), []);
+  assert.equal(store.hasKeysForEngine("dsh"), false);
+  store.keys.push({ ...base, id: "shared-deepseek" });
+  assert.deepEqual(store.providerIdsForEngine("dsh"), ["deepseek"]);
+  assert.deepEqual(store.providerIdsForEngine("claude").sort(), ["anthropic", "deepseek"]);
+  assert.equal(store.hasKeysForEngine("dsh"), true);
+});

@@ -149,7 +149,10 @@ export const useEngineKeysStore = defineStore("engineKeys", {
   }),
   getters: {
     hasAnyKeys: (state): boolean => state.keys.length > 0,
-    hasKeysForEngine: (state) => (engine: EngineType): boolean => state.keys.some((key) => key.engine === engine),
+    /** DSH 的 DeepSeek 配置复用 Claude 引擎的 DeepSeek Key，其余引擎仍按自身归属判断。 */
+    hasKeysForEngine: (state) => (engine: EngineType): boolean => engine === "dsh"
+      ? state.keys.some((key) => key.engine === "claude" && key.providerId === "deepseek")
+      : state.keys.some((key) => key.engine === engine),
     scopeSnapshotForWorkspace: (state) => (workspaceId: string | null | undefined): EngineKeysScopeSnapshot => {
       const normalizedWorkspaceId = String(workspaceId ?? "").trim();
       if (!normalizedWorkspaceId) return createUnknownEngineKeysScope("");
@@ -161,11 +164,13 @@ export const useEngineKeysStore = defineStore("engineKeys", {
         return scope.phase === "success" && scope.keys.some(isUsableActiveEngineKey);
       };
     },
-    /** 当前有可用默认 Key 的供应商列表。 */
+    /** 当前有可用默认 Key 的供应商列表；DSH 只读取 Claude 引擎下的 DeepSeek Key。 */
     providerIdsForEngine: (state) => (engine: EngineType): string[] => {
       const ids = new Set<string>();
+      const keyEngine = engine === "dsh" ? "claude" : engine;
       for (const key of state.keys) {
-        if (key.engine !== engine || !isUsableActiveEngineKey(key)) continue;
+        if (key.engine !== keyEngine || !isUsableActiveEngineKey(key)) continue;
+        if (engine === "dsh" && key.providerId !== "deepseek") continue;
         const providerId = normalizeEngineKeyProviderId(engine, key.providerId);
         if (providerId) ids.add(providerId);
       }

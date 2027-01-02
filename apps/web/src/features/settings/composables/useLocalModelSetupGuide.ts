@@ -93,13 +93,13 @@ export function useLocalModelSetupGuide(options: LocalModelSetupGuideOptions): L
       antigravity: keyScope.value.keys.some((key) => key.engine === "antigravity"),
       claude: keyScope.value.keys.some((key) => key.engine === "claude"),
       codex: keyScope.value.keys.some((key) => key.engine === "codex"),
-      dsh: keyScope.value.keys.some((key) => key.engine === "dsh"),
+      dsh: keyScope.value.keys.some((key) => key.engine === "claude" && key.providerId === "deepseek"),
     },
     activeProviderIdsByEngine: {
       antigravity: activeProviderIdsFor("antigravity"),
       claude: activeProviderIdsFor("claude"),
       codex: activeProviderIdsFor("codex"),
-      dsh: activeProviderIdsFor("dsh"),
+      dsh: activeProviderIdsFor("claude").filter((providerId) => providerId === "deepseek"),
     },
     statuses: {
       antigravity: statuses.value.get("antigravity"),

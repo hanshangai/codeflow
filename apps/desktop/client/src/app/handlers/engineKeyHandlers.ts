@@ -1,5 +1,6 @@
 import {
   CODEX_KEY_SWITCH_CONFLICT_REASONS,
+  ENGINE_PROVIDER_BASE_URLS,
   getEngineModels,
   getEngineProviderLabel,
   isRetiredEngineModel,
@@ -11,6 +12,7 @@ import {
 
 import { writeEngineConfig } from "../../enginesConfig.js";
 import { AntigravityThreadSession } from "../../engines/antigravity/antigravityThreadSession.js";
+import { resolveEngineKeyOwnerEngine } from "../../engines/engineKeyOwnership.js";
 import {
   assertProviderModelReply,
   buildProviderKeyTestRequest,
@@ -37,10 +39,10 @@ async function database<T>(ctx: ApiHandlerContext, operation: () => T, requestId
   return ctx.withDatabase ? ctx.withDatabase(requestId, operation) : operation();
 }
 
-/** 处理 `engineKeys.list`：列出所有 Key。 */
+/** 处理 `engineKeys.list`：列出所有 Key；旧 engine=dsh 独立行忽略不展示。 */
 export function handleEngineKeysList(ctx: ApiHandlerContext, req: ApiRequestMessage): void {
   try {
-    const keys = ctx.db.engineKeys.list().filter(key => !isRetiredEngineProvider(key.providerId)).map(key => projectEngineKey(ctx, key));
+    const keys = ctx.db.engineKeys.list().filter(key => key.engine !== "dsh" && !isRetiredEngineProvider(key.providerId)).map(key => projectEngineKey(ctx, key));
     const localSubscriptionSelected = ctx.db.engineKeys.isCodexLocalSubscriptionSelected();
     ctx.send({ t: "api.res", id: req.id, status: 200, body: { ok: true, keys, localSubscriptionSelected } });
   } catch (e) {
@@ -139,10 +141,12 @@ export async function handleEngineModelTest(ctx: ApiHandlerContext, req: ApiRequ
       }
       const targetProviderId = model.providerId;
       providerId = targetProviderId;
-      const acquired = ctx.builtInRelayCredentials?.acquire({ engine, providerId: targetProviderId, requestId: req.id });
+      // DSH 的 DeepSeek 配置与 Claude 引擎共用，模型测试也读取同一份 Key。
+      const keyEngine = resolveEngineKeyOwnerEngine(engine);
+      const acquired = ctx.builtInRelayCredentials?.acquire({ engine: keyEngine, providerId: targetProviderId, requestId: req.id });
       if (acquired) return { providerId: targetProviderId, config: acquired.config, lease: acquired };
 
-      const key = ctx.db.engineKeys.getActive(engine, targetProviderId);
+      const key = ctx.db.engineKeys.getActive(keyEngine, targetProviderId);
       if (key) assertEngineKeySourceVerified(key);
       if (key?.source === "builtin") throw new Error("内置中转凭据服务尚未就绪");
       return { providerId: targetProviderId, config: key, lease: undefined };
@@ -232,6 +236,9 @@ export async function handleEngineKeysUpsert(ctx: ApiHandlerContext, req: ApiReq
     ctx.send({ t: "api.res", id: req.id, status: 400, body: { ok: false, message: `参数错误：${getEngineProviderLabel(providerId)} 供应商必须配置 Base URL` } });
     return;
   }
+  // DSH 的 DeepSeek 配置写入 Claude 引擎的共享 Key；缺少 Base URL 时落官方 DeepSeek 地址。
+  const storageEngine = resolveEngineKeyOwnerEngine(engine);
+  const storedBaseUrl = baseUrl ?? (engine === "dsh" && providerId === "deepseek" ? ENGINE_PROVIDER_BASE_URLS.deepseek : null);
 
   try {
     if (id) {
@@ -240,6 +247,8 @@ export async function handleEngineKeysUpsert(ctx: ApiHandlerContext, req: ApiReq
       const targetEngine = existing.engine as EngineKeyEngine;
       const updated = await runEngineKeyMutationExclusive(targetEngine, async () => {
         const current = await database(ctx, () => requireEngineKeyInScope(ctx, id, targetEngine));
+        const sharedDshChange = targetEngine === "claude" && current.isActive
+          && (current.providerId === "deepseek" || providerId === "deepseek");
         if (
           targetEngine === "codex"
           && await database(ctx, () => shouldSyncCodexNativeConfigAfterUpsert(ctx, current, providerId))
@@ -249,12 +258,14 @@ export async function handleEngineKeysUpsert(ctx: ApiHandlerContext, req: ApiReq
           await prepareAntigravityKeySwitch(ctx, stopRunningTurns);
         } else if (targetEngine === "dsh" && current.isActive) {
           await prepareDshKeySwitch(ctx, stopRunningTurns);
+        } else if (sharedDshChange) {
+          await prepareDshKeySwitch(ctx, stopRunningTurns);
         }
         return await mutateEngineKeysWithNativeSync(
           ctx,
           targetEngine,
           () => {
-            ctx.db.engineKeys.update(current.id, { label, providerId, apiKey, baseUrl });
+            ctx.db.engineKeys.update(current.id, { label, providerId, apiKey, baseUrl: storedBaseUrl });
             return requireEngineKeyInScope(ctx, current.id, targetEngine);
           },
           (value) => value.isActive,
@@ -262,18 +273,18 @@ export async function handleEngineKeysUpsert(ctx: ApiHandlerContext, req: ApiReq
       });
       ctx.send({ t: "api.res", id: req.id, status: 200, body: { ok: true, key: updated } });
     } else {
-      const created = await runEngineKeyMutationExclusive(engine, async () => {
-        if (engine === "codex" && !await database(ctx, () => ctx.db.engineKeys.getActive(engine, providerId))) {
+      const created = await runEngineKeyMutationExclusive(storageEngine, async () => {
+        if (storageEngine === "codex" && !await database(ctx, () => ctx.db.engineKeys.getActive(storageEngine, providerId))) {
           await prepareCodexKeySwitch(ctx, stopRunningTurns);
-        } else if (engine === "antigravity" && !await database(ctx, () => ctx.db.engineKeys.getActive(engine, providerId))) {
+        } else if (storageEngine === "antigravity" && !await database(ctx, () => ctx.db.engineKeys.getActive(storageEngine, providerId))) {
           await prepareAntigravityKeySwitch(ctx, stopRunningTurns);
-        } else if (engine === "dsh" && !await database(ctx, () => ctx.db.engineKeys.getActive(engine, providerId))) {
+        } else if (storageEngine === "claude" && providerId === "deepseek" && !await database(ctx, () => ctx.db.engineKeys.getActive("claude", "deepseek"))) {
           await prepareDshKeySwitch(ctx, stopRunningTurns);
         }
         return await mutateEngineKeysWithNativeSync(
           ctx,
-          engine,
-          () => ctx.db.engineKeys.insert({ label, engine, providerId, apiKey, baseUrl }),
+          storageEngine,
+          () => ctx.db.engineKeys.insert({ label, engine: storageEngine, providerId, apiKey, baseUrl: storedBaseUrl }),
           (value) => value.isActive,
         );
       });
@@ -311,6 +322,7 @@ export async function handleEngineKeysDelete(ctx: ApiHandlerContext, req: ApiReq
         if (!ctx.builtInRelayCredentials) throw new Error('内置凭据服务尚未就绪');
         if (existing.engine === "antigravity" && existing.isActive) await prepareAntigravityKeySwitch(ctx, stopRunningTurns);
         if (existing.engine === "dsh" && existing.isActive) await prepareDshKeySwitch(ctx, stopRunningTurns);
+        if (existing.engine === "claude" && existing.providerId === "deepseek" && existing.isActive) await prepareDshKeySwitch(ctx, stopRunningTurns);
         await ctx.builtInRelayCredentials.delete(id, req.id);
         ctx.send({ t: 'api.res', id: req.id, status: 200, body: { ok: true } });
         return;
@@ -318,6 +330,7 @@ export async function handleEngineKeysDelete(ctx: ApiHandlerContext, req: ApiReq
       const targetEngine = existing.engine as EngineKeyEngine;
       if (targetEngine === "antigravity" && existing.isActive) await prepareAntigravityKeySwitch(ctx, stopRunningTurns);
       if (targetEngine === "dsh" && existing.isActive) await prepareDshKeySwitch(ctx, stopRunningTurns);
+      if (targetEngine === "claude" && existing.providerId === "deepseek" && existing.isActive) await prepareDshKeySwitch(ctx, stopRunningTurns);
       await runEngineKeyMutationExclusive(targetEngine, async () => {
         const current = await database(ctx, () => ctx.db.engineKeys.get(id));
         if (!current) return;
@@ -364,7 +377,9 @@ export async function handleEngineKeysActivate(ctx: ApiHandlerContext, req: ApiR
           ? async () => { await prepareAntigravityKeySwitch(ctx, stopRunningTurns); }
           : engine === "dsh"
             ? async () => { await prepareDshKeySwitch(ctx, stopRunningTurns); }
-            : undefined;
+            : engine === "claude" && target.providerId === "deepseek"
+              ? async () => { await prepareDshKeySwitch(ctx, stopRunningTurns); }
+              : undefined;
       const activated = await ctx.builtInRelayCredentials.activate(id, req.id, prepareKeySwitch);
       ctx.send({ t: 'api.res', id: req.id, status: 200, body: { ok: true, key: projectEngineKey(ctx, activated) } });
       return;
@@ -374,6 +389,7 @@ export async function handleEngineKeysActivate(ctx: ApiHandlerContext, req: ApiR
       if (engine === "codex") await prepareCodexKeySwitch(ctx, stopRunningTurns);
       else if (engine === "antigravity") await prepareAntigravityKeySwitch(ctx, stopRunningTurns);
       else if (engine === "dsh") await prepareDshKeySwitch(ctx, stopRunningTurns);
+      else if (engine === "claude" && target.providerId === "deepseek") await prepareDshKeySwitch(ctx, stopRunningTurns);
       return await mutateEngineKeysWithNativeSync(
         ctx,
         engine,
@@ -662,6 +678,7 @@ export async function handleEngineKeysDeactivate(ctx: ApiHandlerContext, req: Ap
     const engine = target.engine as EngineKeyEngine;
     if (engine === "antigravity" && target.isActive) await prepareAntigravityKeySwitch(ctx, stopRunningTurns);
     if (engine === "dsh" && target.isActive) await prepareDshKeySwitch(ctx, stopRunningTurns);
+    if (engine === "claude" && target.providerId === "deepseek" && target.isActive) await prepareDshKeySwitch(ctx, stopRunningTurns);
     if (target.source === 'builtin') {
       if (!ctx.builtInRelayCredentials) throw new Error('内置凭据服务尚未就绪');
       const deactivated = await ctx.builtInRelayCredentials.deactivate(id, req.id);

@@ -151,7 +151,7 @@ export function createBuiltInRelayCredentialService(input: {
           if (revalidate && !activeRevalidationKey(revalidate, snapshot)) return null;
           credentialStore().set(ref, response.rawKey);
           stored = true;
-          const key = input.repo.saveBuiltIn({ ...(existing ? { id: existing.id } : {}), label: `CodeFlow 内置中转（${request.engine === 'codex' ? 'Codex' : request.engine === 'antigravity' ? 'Antigravity' : request.engine === 'dsh' ? 'DSH' : 'Claude'}）`, engine: request.engine, providerId: request.providerId, baseUrl: response.baseUrl, serverOrigin: snapshot.serverOrigin, ownerUserId: snapshot.ownerUserId, keyId: response.keyId, secretRef: ref, preserveUpdatedAt: !!revalidate });
+          const key = input.repo.saveBuiltIn({ ...(existing ? { id: existing.id } : {}), label: `CodeFlow 内置中转（${request.engine === 'codex' ? 'Codex' : request.engine === 'antigravity' ? 'Antigravity' : 'Claude'}）`, engine: request.engine, providerId: request.providerId, baseUrl: response.baseUrl, serverOrigin: snapshot.serverOrigin, ownerUserId: snapshot.ownerUserId, keyId: response.keyId, secretRef: ref, preserveUpdatedAt: !!revalidate });
           input.assertOwner(snapshot);
           const next = revalidate ? key : input.repo.activate(key.id);
           input.assertOwner(snapshot);
@@ -208,6 +208,7 @@ export function createBuiltInRelayCredentialService(input: {
   function activeKeysForOwner(snapshot: DesktopCloudAccountOwner): PersistedEngineKey[] {
     input.assertOwner(snapshot);
     return input.repo.list().filter(key => key.isActive && key.source === 'builtin'
+      && key.engine !== 'dsh'
       && !isRetiredEngineProvider(key.providerId)
       && key.serverOrigin === snapshot.serverOrigin && key.ownerUserId === snapshot.ownerUserId);
   }

@@ -24,6 +24,7 @@ import { handleApiRequest, scopeApiHandlerContext, isWorkspaceCoreApiRequest, is
 import { canInterruptRuntimeTurnWithoutDatabase } from "./turnInterrupt.js";
 import { logger } from "../logger.js";
 import { prepareAntigravityKeySwitch, prepareCodexKeySwitch, prepareDshKeySwitch } from "./handlers/engineKeyHandlers.js";
+import { resolveEngineKeyOwnerEngine } from "../engines/engineKeyOwnership.js";
 import { DesktopBuiltInRelayRequestError, type DesktopCloudAccountOwner } from "../runtime/desktopCloudAccount.js";
 import { isDesktopLocalThreadAssetExecution } from "../orchestration/orchAssetAuthorityRuntimeReadService.js";
 import { getUploadWorkspacePath } from "../fs/fsService.js";
@@ -391,11 +392,14 @@ export async function executeDesktopApiRequest(ctx: ApiHandlerContext, request: 
     if (!owner) throw new Error("DESKTOP_CLOUD_OWNER_STALE_OR_UNAVAILABLE");
     let key: Awaited<ReturnType<typeof ctx.builtInRelayCredentials.ensure>>;
     try {
-      key = await ctx.builtInRelayCredentials.ensure({ engine: body.engine as EngineType, providerId: body.providerId as string, intent: body.intent as "manual" | "auto" | "reset", requestId: input.requestId,
+      // DSH 与 Claude 共用 DeepSeek 配置，内置中转 Key 统一写入 Claude 引擎的 DeepSeek 目标。
+      const ensureEngine = resolveEngineKeyOwnerEngine(body.engine as EngineType);
+      key = await ctx.builtInRelayCredentials.ensure({ engine: ensureEngine, providerId: body.providerId as string, intent: body.intent as "manual" | "auto" | "reset", requestId: input.requestId,
         ...(typeof body.revalidateKeyId === "string" ? { revalidateKeyId: body.revalidateKeyId }
-          : body.engine === "codex" ? { prepareKeySwitch: async () => { await prepareCodexKeySwitch(ctx, body.stopRunningTurns === true); await ctx.sessions.restartCodexProcesses(); } }
-            : body.engine === "antigravity" ? { prepareKeySwitch: async () => { await prepareAntigravityKeySwitch(ctx, body.stopRunningTurns === true); } }
-            : body.engine === "dsh" ? { prepareKeySwitch: async () => { await prepareDshKeySwitch(ctx, body.stopRunningTurns === true); } } : {}) });
+          : ensureEngine === "codex" ? { prepareKeySwitch: async () => { await prepareCodexKeySwitch(ctx, body.stopRunningTurns === true); await ctx.sessions.restartCodexProcesses(); } }
+            : ensureEngine === "antigravity" ? { prepareKeySwitch: async () => { await prepareAntigravityKeySwitch(ctx, body.stopRunningTurns === true); } }
+            : ensureEngine === "claude" && body.providerId === "deepseek" ? { prepareKeySwitch: async () => { await prepareDshKeySwitch(ctx, body.stopRunningTurns === true); } }
+            : {}) });
     } catch (error) {
       if (error instanceof DesktopBuiltInRelayRequestError) {
         logger[error.status >= 500 ? "error" : "warn"]("desktop-api", "builtin credential request rejected", { errorCode: error.code, requestId: input.requestId, clientId: ctx.clientId, workspaceId: body.workspaceId, providerId: body.providerId, status: error.status, rootCause: error.message });
@@ -605,6 +609,7 @@ function prepareRequestBody(ctx: ApiHandlerContext, request: DesktopApiRequest, 
     const workspaceId = requiredText(body.workspaceId, "workspaceId");
     if (!isLocalWorkspaceId(ctx, workspaceId) || !ctx.workspaces.has(workspaceId as WorkspaceId)) throw new DesktopRequestError(403, "内置中转仅接收已知本机工作区");
     if (body.engine !== "codex" && body.engine !== "claude" && body.engine !== "antigravity" && body.engine !== "dsh") throw new DesktopRequestError(400, "engine 无效");
+    if (body.engine === "dsh" && body.providerId !== "deepseek") throw new DesktopRequestError(400, "DSH 仅支持 DeepSeek 供应商");
     if (!["manual", "auto", "reset"].includes(String(body.intent))) throw new DesktopRequestError(400, "intent 无效");
     if (body.stopRunningTurns != null && typeof body.stopRunningTurns !== "boolean") throw new DesktopRequestError(400, "stopRunningTurns 必须是布尔值");
     const revalidateKeyId = body.revalidateKeyId === undefined ? undefined : requiredText(body.revalidateKeyId, "revalidateKeyId");

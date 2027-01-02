@@ -14,6 +14,7 @@ const fs = require("node:fs");
 const readline = require("node:readline");
 const logPath = process.env.CODEFLOW_TEST_ACP_LOG;
 const log = (entry) => fs.appendFileSync(logPath, JSON.stringify(entry) + "\\n");
+log({ side: "argv", argv: process.argv.slice(2) });
 const send = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
 const rl = readline.createInterface({ input: process.stdin });
 let configOptions = [];
@@ -48,7 +49,7 @@ rl.on("line", (line) => {
     return send({ jsonrpc: "2.0", id: msg.id, result: {
       protocolVersion: 1,
       agentInfo: { name: "deepseek-harness-acp", version: "0.0.1" },
-      agentCapabilities: { mcpCapabilities: { http: true }, promptCapabilities: { image: false, audio: false, embeddedContext: false }, sessionCapabilities: { close: {}, list: {}, resume: {} } },
+      agentCapabilities: { mcpCapabilities: { http: true }, promptCapabilities: { image: process.env.CODEFLOW_TEST_DSH_IMAGE === "1", audio: false, embeddedContext: false }, sessionCapabilities: { close: {}, list: {}, resume: {} } },
       authMethods: [],
     } });
   }
@@ -140,6 +141,7 @@ function createFakeDsh(t: { after: (fn: () => void) => void }): FakeHarness {
   t.after(() => {
     delete process.env.CODEFLOW_TEST_ACP_LOG;
     delete process.env.CODEFLOWAI_DSH_HOME;
+    delete process.env.CODEFLOW_TEST_DSH_IMAGE;
     fs.rmSync(root, { recursive: true, force: true });
   });
   return {
@@ -347,6 +349,31 @@ test("DSH 路由未公布图片能力时显式拒绝图片输入", async (t) => 
     session.sendMessage(baseInput({ images: ["data:image/png;base64,AAAA"] }), emitters),
     (error: unknown) => (error as { code?: string }).code === "DSH_IMAGE_UNSUPPORTED",
   );
+});
+
+test("DSH 公布图片能力时携带 ACP 默认多模态模型 patch 并提交图片提示", async (t) => {
+  const fake = createFakeDsh(t);
+  process.env.CODEFLOW_TEST_DSH_IMAGE = "1";
+  const { session, emitters } = createSession(fake);
+  t.after(async () => { await session.dispose(); });
+
+  const result = await session.sendMessage(baseInput({
+    model: "deepseek-flash",
+    images: ["data:image/png;base64,AAAA"],
+  }), emitters);
+  assert.equal(result.responseText, "hello world");
+  const log = readLog(fake.logPath);
+  const argvEntry = log.find((entry) => entry.side === "argv") as unknown as { argv?: string[] } | undefined;
+  const argv = argvEntry?.argv ?? [];
+  const patchIndex = argv.indexOf("--patch");
+  assert.ok(patchIndex >= 0, argv.join(" "));
+  assert.match(argv[patchIndex + 1] ?? "", /codeflow-acp-image\.patch\.yml$/u);
+  const prompt = log.find((entry) => entry.method === "session/prompt");
+  const blocks = prompt?.params?.prompt as Array<Record<string, unknown>>;
+  assert.ok(blocks.some((block) => block.type === "image" && block.data === "AAAA" && block.mimeType === "image/png"));
+  const patchFile = argv[patchIndex + 1] ?? "";
+  const patchContent = fs.readFileSync(patchFile, "utf8");
+  assert.match(patchContent, /model: deepseek-flash/u);
 });
 
 test("DSH 计划模式显式拒绝，访问模式更新只影响运行中会话", async () => {

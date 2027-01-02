@@ -10,7 +10,7 @@ import { isSharedWorkspaceSelectionId } from "../../../utils/workspaceId";
 
 defineOptions({ name: "AdminEngineKeysPanel" });
 
-type EngineKeyTab = "claude" | "codex" | "gemini" | "deepseek" | "dsh" | "qwen" | "zai";
+type EngineKeyTab = "claude" | "codex" | "gemini" | "deepseek" | "qwen" | "zai";
 
 const config = useConfigStore();
 const presence = usePresenceStore();
@@ -81,12 +81,6 @@ function isTabActive(tab: EngineKeyTab): boolean {
       <a-tab-pane key="deepseek" tab="DeepSeek" :disabled="!modelTabsAvailable">
         <div class="admin-engine-keys-panel__pane">
           <EngineKeysPanel fill-height engine-scope="claude" provider-scope="deepseek" :active="isTabActive('deepseek')" :hide-disabled-reason-alert="Boolean(statusMessage)" />
-        </div>
-      </a-tab-pane>
-
-      <a-tab-pane key="dsh" tab="DeepSeek (DSH)" :disabled="!modelTabsAvailable">
-        <div class="admin-engine-keys-panel__pane">
-          <EngineKeysPanel fill-height engine-scope="dsh" provider-scope="deepseek" :active="isTabActive('dsh')" :hide-disabled-reason-alert="Boolean(statusMessage)" />
         </div>
       </a-tab-pane>
 

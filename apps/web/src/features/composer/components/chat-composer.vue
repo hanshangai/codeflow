@@ -2430,13 +2430,13 @@ const localModelSetupActive = computed(() => needsLocalModelSetup({
     antigravity: workspaceKeyScope.value.keys.some((key) => key.engine === "antigravity"),
     claude: workspaceKeyScope.value.keys.some((key) => key.engine === "claude"),
     codex: workspaceKeyScope.value.keys.some((key) => key.engine === "codex"),
-    dsh: workspaceKeyScope.value.keys.some((key) => key.engine === "dsh"),
+    dsh: workspaceKeyScope.value.keys.some((key) => key.engine === "claude" && key.providerId === "deepseek"),
   },
   activeProviderIdsByEngine: {
     antigravity: activeProviderIdsForSetup("antigravity"),
     claude: activeProviderIdsForSetup("claude"),
     codex: activeProviderIdsForSetup("codex"),
-    dsh: activeProviderIdsForSetup("dsh"),
+    dsh: activeProviderIdsForSetup("claude").filter((providerId) => providerId === "deepseek"),
   },
   statuses: {
     antigravity: engines.byTypeForWorkspace(props.workspaceId).get("antigravity"),
