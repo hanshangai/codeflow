@@ -47,8 +47,23 @@ async function existingPlanVersions(directory) {
   catch (error) { if (error.code === "ENOENT") return []; throw error; }
 }
 
+function compareShellVersion(left, right) {
+  const a = left.split(".").map(Number), b = right.split(".").map(Number);
+  for (let index = 0; index < Math.max(a.length, b.length); index++) {
+    const diff = (a[index] ?? 0) - (b[index] ?? 0);
+    if (diff) return diff;
+  }
+  return 0;
+}
+
+function bumpShellVersion(value) {
+  const parts = value.split(".").map(Number);
+  if (!Number.isSafeInteger(++parts[parts.length - 1])) throw new Error("DESKTOP_SHELL_VERSION_EXHAUSTED");
+  return parts.join(".");
+}
+
 /** 生成一次可共享的桌面发布计划；Windows 协调机负责分配，Mac 只消费。 */
-export async function createDesktopReleasePlan({ root, platforms, keyId, expiresAt, environment = "test", now = new Date(), planDir = null, allowDirty = false }) {
+export async function createDesktopReleasePlan({ root, platforms, keyId, expiresAt, environment = "test", now = new Date(), planDir = null, allowDirty = false, minimumShellVersion = null }) {
   if (typeof keyId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(keyId)) throw new Error("DESKTOP_PLAN_KEY_ID_INVALID");
   if (!["test", "production"].includes(environment)) throw new Error("DESKTOP_PLAN_ENVIRONMENT_INVALID");
   const normalizedPlatforms = normalizePlatforms(platforms);
@@ -68,7 +83,12 @@ export async function createDesktopReleasePlan({ root, platforms, keyId, expires
     const inputs = await readDesktopShellInputs(root);
     const versions = await existingPlanVersions(directory);
     const history = await Promise.all(versions.map(async version => JSON.parse(await fs.readFile(path.join(directory, `${version}.json`), "utf8"))));
-    const shellVersion = allocateDesktopShellVersion({ ...inputs, plans: history });
+    let shellVersion = allocateDesktopShellVersion({ ...inputs, plans: history });
+    if (minimumShellVersion !== null) {
+      const minimum = assertShellVersion(minimumShellVersion);
+      // 本地计划历史可能缺失远端已发布的壳版本，分配结果不得低于远端。
+      if (compareShellVersion(shellVersion, minimum) <= 0) shellVersion = bumpShellVersion(minimum);
+    }
     const packageJson = JSON.parse(await fs.readFile(path.join(root, "package.json"), "utf8"));
     let version = releaseVersioning.computeNextReleaseVersion(packageJson.version, now);
     const used = new Set(versions);
