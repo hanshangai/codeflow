@@ -128,7 +128,7 @@ test("匿名价格页通过公共HTTP接口读取，无Bearer并展示精简价�
   await until(() => visibleText(f.root).includes("model-before") || f.errors.length > 0, () => ({ requests: f.requests, text: visibleText(f.root), logs: f.logs }));
   assert.deepEqual(f.requests, [{ path: "/api/public/relay/pricing/current", authorization: undefined }]);
   const text = visibleText(f.root);
-  for (const field of ["模型 Token 价格", "OpenAI 模型", "model-before", "¥1.25", "¥7.50", "¥12.00"]) assert.ok(text.includes(field), field);
+  for (const field of ["模型 Token 价格", "模型厂商", "模型ID", "价格", "OpenAI", "CodeFlow 补贴价", "model-before", "¥1.25", "¥7.50", "¥12.00"]) assert.ok(text.includes(field), field);
   assert.equal(f.errors.length, 0);
 });
 
@@ -150,11 +150,26 @@ test("官方参考价、折扣标签与展示说明按模型分组展示", async
   await until(() => visibleText(f.root).includes("官方 4 折") || f.errors.length > 0, () => ({ requests: f.requests, text: visibleText(f.root), errors: f.errors.map(String), logs: f.logs }));
   const text = visibleText(f.root);
   for (const field of [
-    "DeepSeek 补贴价", "官方 4 折", "deepseek-v4.1-flash", "官方价与 CodeFlow 补贴价对比",
-    "官方原价", "高峰时段（北京时间 08:30–次日 00:30）", "空闲时段", "¥0.04", "¥2.00", "¥8.00", "¥0.02", "¥1.00", "¥4.00",
-    "CodeFlow 补贴价", "（不区分高峰和空闲时段）", "¥0.016", "¥0.80", "¥3.20",
+    "DeepSeek 补贴价", "官方 4 折", "元 / 百万 Token", "模型厂商", "DeepSeek", "模型ID", "价格", "deepseek-v4.1-flash",
+    "DeepSeek 官方原价", "高峰时段", "工作日 9:00–12:00、14:00–18:00", "空闲时段",
+    "¥0.04", "¥2.00", "¥8.00", "¥0.02", "¥1.00", "¥4.00",
+    "CodeFlow 补贴价", "较官方价省 60%", "不区分高峰和空闲时段", "¥0.016", "¥0.80", "¥3.20",
   ]) assert.ok(text.includes(field), field);
-  assert.ok(!text.includes("空闲时段（北京时间"), "仅高峰时段展示时间段");
+  assert.equal((text.match(/工作日 9:00–12:00/g) ?? []).length, 1, "仅高峰时段展示时段说明");
+  assert.ok(!text.includes("官方价与 CodeFlow 补贴价对比"), "已移除分组副标题");
+  assert.equal(f.errors.length, 0);
+});
+
+test("价格配置的模型版本大小写与目录不一致时仍展示目录名称", async (t) => {
+  const f = await fixture(t, 200, false, [{
+    id: "case-row", providerId: "openai", supplier: "codeflow", modelVendor: "OpenAI", currency: "CNY", multimodal: true,
+    modelVersion: "gpt-6.1-Sol", remark: "", sortOrder: 1,
+    inputCachedPriceMilliYuanPerMillionTokens: 30, inputUncachedPriceMilliYuanPerMillionTokens: 600, outputPriceMilliYuanPerMillionTokens: 3000,
+  }]);
+  await until(() => visibleText(f.root).includes("GPT-6.1 Sol") || f.errors.length > 0, () => ({ text: visibleText(f.root), errors: f.errors.map(String) }));
+  const text = visibleText(f.root);
+  assert.ok(text.includes("GPT-6.1 Sol"));
+  assert.ok(!text.includes("gpt-6.1-Sol"));
   assert.equal(f.errors.length, 0);
 });
 
@@ -167,7 +182,8 @@ test("同厂商同价模型合并展示，不同价格保持独立行", async (t
   ]);
   await until(() => visibleText(f.root).includes("GPT-6.3 Astra") || f.errors.length > 0, () => ({ requests: f.requests, text: visibleText(f.root), errors: f.errors.map(String), logs: f.logs }));
   const text = visibleText(f.root);
-  assert.ok(text.includes("GPT 模型"));
+  assert.ok(text.includes("OpenAI"));
+  assert.ok(text.includes("CodeFlow 补贴价"));
   assert.ok(text.includes("GPT-6.3 Astra / GPT-6.2 Astra"));
   assert.equal((text.match(/¥0\.12/g) ?? []).length, 1);
   assert.equal((text.match(/¥12\.00/g) ?? []).length, 1);

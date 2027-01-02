@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
-import { ENGINE_MODEL_PROVIDERS, getEngineModelInfo, type EngineModelProviderId, type RelayModelPriceView, type RelayOfficialPricePeriod, type RelayOfficialPriceReference } from "@codeflowai/shared";
+import { ENGINE_MODEL_PROVIDERS, getEngineModelInfo, resolveEngineModels, type EngineModelProviderId, type RelayModelPriceView, type RelayOfficialPricePeriod, type RelayOfficialPriceReference } from "@codeflowai/shared";
 import { getPublicRelayPricingCurrent } from "../../../api/relay-pricing";
 import { createApiResultError, isApiResultError, isCancelledRequestError } from "../../../api/request";
 import { useApiContext } from "../../../composables/useApiContext";
@@ -16,16 +16,18 @@ type PriceValues = {
 type DisplayRow = {
   key: string;
   kind: "official" | "subsidized" | "regular";
-  label: string;
-  detail?: string;
-  note?: string;
+  model: string;
+  tier: string;
+  tierDetail?: string;
+  badge?: string;
+  subNote?: string;
   prices: PriceValues;
 };
 
 type DisplaySection = {
   key: string;
-  title: string;
-  subtitle?: string;
+  supplier: string;
+  mergeModel: boolean;
   rows: DisplayRow[];
 };
 
@@ -72,10 +74,14 @@ function providerLabel(value: unknown): string {
   return ENGINE_MODEL_PROVIDERS[String(value ?? "") as EngineModelProviderId]?.providerLabel ?? "待补齐";
 }
 
-/** 优先展示模型目录里的中文名，目录缺失或已下线时回退到配置的模型版本。 */
+/** 优先展示模型目录里的中文名，目录缺失或已下线时回退到配置的模型版本；目录 ID 大小写不一致也按目录名展示。 */
 function resolveDisplayName(row: RelayModelPriceView): string {
   const engine = row.providerId ? ENGINE_MODEL_PROVIDERS[row.providerId]?.engines[0] : undefined;
-  const displayName = engine ? getEngineModelInfo(engine, row.modelVersion)?.displayName : null;
+  if (!engine) return row.modelVersion;
+  const modelId = row.modelVersion.trim();
+  const model = getEngineModelInfo(engine, modelId)
+    ?? resolveEngineModels(engine).find(item => item.id.toLowerCase() === modelId.toLowerCase());
+  const displayName = model?.displayName;
   if (!displayName || displayName.includes("（已下线）")) return row.modelVersion;
   return displayName;
 }
@@ -97,12 +103,21 @@ function officialReferenceOf(row: RelayModelPriceView & { officialPriceReference
   return { discountLabel, billingNote, periods };
 }
 
-/** 官方参考价的高峰时间段（北京时间）；时段配置无时间字段，由用户端固定补充展示。 */
-const OFFICIAL_PEAK_TIME_RANGE = "北京时间 08:30–次日 00:30";
+/** 官方参考价高峰时段说明（时段下方小字）；时段配置无时间字段，由用户端固定补充展示。 */
+const OFFICIAL_PEAK_TIME_NOTE = "工作日 9:00–12:00、14:00–18:00";
 
-/** 仅「高峰」时段附带时间段说明，其余时段保持原名称。 */
-function officialPeriodDetail(label: string): string {
-  return label.includes("高峰") ? `${label}（${OFFICIAL_PEAK_TIME_RANGE}）` : label;
+/** 仅「高峰」时段附带时段说明，其余时段保持原名称。 */
+function officialPeakNote(label: string): string | undefined {
+  return label.includes("高峰") ? OFFICIAL_PEAK_TIME_NOTE : undefined;
+}
+
+/** 按「官方4折」等折扣标签推算相对官方价的节省百分比；无法解析时不展示徽标。 */
+function savingsLabel(discountLabel: string): string | undefined {
+  const match = discountLabel.match(/(\d+(?:\.\d+)?)\s*折/u);
+  if (!match) return undefined;
+  const rate = Number(match[1]);
+  const saved = Math.round((1 - rate / 10) * 100);
+  return Number.isFinite(rate) && saved > 0 ? `较官方价省 ${saved}%` : undefined;
 }
 
 function priceValues(row: RelayModelPriceView): PriceValues {
@@ -130,11 +145,15 @@ const sections = computed<DisplaySection[]>(() => {
   for (const row of rows.value as Array<RelayModelPriceView & { officialPriceReference?: RelayOfficialPriceReference | null }>) {
     const reference = officialReferenceOf(row);
     if (reference) {
+      const modelName = resolveDisplayName(row);
+      const vendorName = row.modelVendor.trim() || (row.providerId ? providerLabel(row.providerId) : "待补齐");
       const items: DisplayRow[] = reference.periods.map((period, index) => ({
         key: `${row.id}:official:${index}`,
         kind: "official",
-        label: "官方原价",
-        detail: officialPeriodDetail(period.label),
+        model: modelName,
+        tier: `${vendorName} 官方原价`,
+        tierDetail: period.label,
+        subNote: officialPeakNote(period.label),
         prices: {
           cached: period.inputCachedPriceMilliYuanPerMillionTokens,
           uncached: period.inputUncachedPriceMilliYuanPerMillionTokens,
@@ -144,14 +163,16 @@ const sections = computed<DisplaySection[]>(() => {
       items.push({
         key: `${row.id}:codeflow`,
         kind: "subsidized",
-        label: "CodeFlow 补贴价",
-        note: reference.billingNote ? `（${reference.billingNote}）` : undefined,
+        model: modelName,
+        tier: "CodeFlow 补贴价",
+        badge: savingsLabel(reference.discountLabel),
+        subNote: reference.billingNote || undefined,
         prices: priceValues(row),
       });
       officialSections.push({
         key: `official:${row.id}`,
-        title: resolveDisplayName(row),
-        subtitle: reference.periods.length ? "官方价与 CodeFlow 补贴价对比" : undefined,
+        supplier: row.providerId ? providerLabel(row.providerId) : row.modelVendor || "待补齐",
+        mergeModel: true,
         rows: items,
       });
       continue;
@@ -169,20 +190,23 @@ const sections = computed<DisplaySection[]>(() => {
   }
   const regularSections: DisplaySection[] = [];
   for (const [providerKey, group] of regularGroups) {
-    const allRows = [...group.rows.values()].flat();
-    const isGpt = allRows.length > 0 && allRows.every(row => row.modelVersion.toLowerCase().startsWith("gpt-"));
-    const title = isGpt ? "GPT 模型" : `${providerLabel(group.first.providerId)} 模型`;
     const items: DisplayRow[] = [];
     for (const [priceKey, list] of group.rows) {
       const first = list[0]!;
       items.push({
         key: `${providerKey}:${priceKey}`,
         kind: "regular",
-        label: list.map(resolveDisplayName).join(" / "),
+        model: list.map(resolveDisplayName).join(" / "),
+        tier: "CodeFlow 补贴价",
         prices: priceValues(first),
       });
     }
-    regularSections.push({ key: providerKey, title, rows: items });
+    regularSections.push({
+      key: providerKey,
+      supplier: group.first.providerId ? providerLabel(group.first.providerId) : group.first.modelVendor || "待补齐",
+      mergeModel: false,
+      rows: items,
+    });
   }
   return [...officialSections, ...regularSections];
 });
@@ -237,16 +261,13 @@ onBeforeUnmount(() => {
           <span v-if="promo" class="relay-pricing-readonly-panel__chip">Token 补贴</span>
         </div>
         <h2>模型 Token 价格</h2>
-        <p class="relay-pricing-readonly-panel__sub">CodeFlow 内置模型服务 · 无需自备 Key · 按实际用量计费</p>
       </div>
       <div class="relay-pricing-readonly-panel__heading-side">
         <div v-if="promo" class="relay-pricing-readonly-panel__promo">
           <span class="relay-pricing-readonly-panel__promo-label">{{ promo.label }}</span>
           <span class="relay-pricing-readonly-panel__promo-main">{{ promo.main }}</span>
         </div>
-        <div class="relay-pricing-readonly-panel__meta">
-          单位：元 / 百万 Token<span v-if="updatedDate"> · 更新于 {{ updatedDate }}</span>
-        </div>
+        <div v-if="updatedDate" class="relay-pricing-readonly-panel__meta">更新于 {{ updatedDate }}</div>
       </div>
     </header>
 
@@ -256,41 +277,44 @@ onBeforeUnmount(() => {
     <div v-else-if="loading" class="relay-pricing-readonly-panel__state">加载中…</div>
     <div v-else class="relay-pricing-readonly-panel__scroll">
       <table v-if="sections.length" class="relay-pricing-readonly-panel__table">
-        <thead>
-          <tr>
-            <th class="relay-pricing-readonly-panel__model-cell">模型 / 价格</th>
-            <th>缓存命中输入</th>
-            <th>输入（未命中缓存）</th>
-            <th>输出</th>
-          </tr>
-        </thead>
         <tbody>
-          <template v-for="section in sections" :key="section.key">
-            <tr class="relay-pricing-readonly-panel__group">
-              <td colspan="4">
-                <div class="relay-pricing-readonly-panel__group-title">{{ section.title }}</div>
-                <div v-if="section.subtitle" class="relay-pricing-readonly-panel__group-sub">{{ section.subtitle }}</div>
-              </td>
+          <template v-for="(section, sectionIndex) in sections" :key="section.key">
+            <tr v-if="sectionIndex > 0" class="relay-pricing-readonly-panel__section-gap" aria-hidden="true">
+              <td colspan="6"></td>
+            </tr>
+            <tr class="relay-pricing-readonly-panel__columns">
+              <th class="relay-pricing-readonly-panel__supplier-cell">模型厂商</th>
+              <th class="relay-pricing-readonly-panel__model-cell">模型ID</th>
+              <th class="relay-pricing-readonly-panel__tier-cell">价格</th>
+              <th class="relay-pricing-readonly-panel__price-cell relay-pricing-readonly-panel__price-cell--start">输入（缓存命中）<span class="relay-pricing-readonly-panel__price-unit">元 / 百万 Token</span></th>
+              <th class="relay-pricing-readonly-panel__price-cell">输入（缓存未命中）<span class="relay-pricing-readonly-panel__price-unit">元 / 百万 Token</span></th>
+              <th class="relay-pricing-readonly-panel__price-cell">输出<span class="relay-pricing-readonly-panel__price-unit">元 / 百万 Token</span></th>
             </tr>
             <tr
-              v-for="row in section.rows"
+              v-for="(row, rowIndex) in section.rows"
               :key="row.key"
               :class="['relay-pricing-readonly-panel__row', `relay-pricing-readonly-panel__row--${row.kind}`]"
             >
-              <td class="relay-pricing-readonly-panel__model-cell">
+              <td v-if="rowIndex === 0" :rowspan="section.rows.length" class="relay-pricing-readonly-panel__supplier-cell">{{ section.supplier }}</td>
+              <td v-if="rowIndex === 0 || !section.mergeModel" :rowspan="section.mergeModel ? section.rows.length : undefined" class="relay-pricing-readonly-panel__model-cell" :title="row.model">{{ row.model }}</td>
+              <td class="relay-pricing-readonly-panel__tier-cell">
                 <div class="relay-pricing-readonly-panel__row-label">
-                  {{ row.label }}<span v-if="row.detail" class="relay-pricing-readonly-panel__row-detail">{{ row.detail }}</span>
+                  {{ row.tier }}<span v-if="row.tierDetail" class="relay-pricing-readonly-panel__row-detail">{{ row.tierDetail }}</span><span v-if="row.badge" class="relay-pricing-readonly-panel__row-badge">{{ row.badge }}</span>
                 </div>
-                <div v-if="row.note" class="relay-pricing-readonly-panel__row-note">{{ row.note }}</div>
+                <div v-if="row.subNote" class="relay-pricing-readonly-panel__row-note">{{ row.subNote }}</div>
               </td>
-              <td>{{ formatPrice(row.prices.cached) }}</td>
-              <td>{{ formatPrice(row.prices.uncached) }}</td>
-              <td>{{ formatPrice(row.prices.output) }}</td>
+              <td class="relay-pricing-readonly-panel__price-cell relay-pricing-readonly-panel__price-cell--start">{{ formatPrice(row.prices.cached) }}</td>
+              <td class="relay-pricing-readonly-panel__price-cell">{{ formatPrice(row.prices.uncached) }}</td>
+              <td class="relay-pricing-readonly-panel__price-cell">{{ formatPrice(row.prices.output) }}</td>
             </tr>
           </template>
         </tbody>
       </table>
-      <div v-else class="relay-pricing-readonly-panel__state">暂无模型价格</div>
+      <div v-else class="relay-pricing-readonly-panel__state relay-pricing-readonly-panel__state--empty">
+        <div>暂无模型价格</div>
+        <div class="relay-pricing-readonly-panel__state-hint">价格尚未发布，可稍后刷新查看</div>
+        <a-button size="small" @click="load">刷新</a-button>
+      </div>
     </div>
   </section>
 </template>
@@ -343,12 +367,6 @@ onBeforeUnmount(() => {
   line-height: 1.3;
 }
 
-.relay-pricing-readonly-panel__sub {
-  margin: 5px 0 0;
-  color: var(--app-muted, rgba(0, 0, 0, 0.55));
-  font-size: 12px;
-}
-
 .relay-pricing-readonly-panel__heading-side {
   display: flex;
   flex-direction: column;
@@ -362,11 +380,11 @@ onBeforeUnmount(() => {
   flex-direction: column;
   align-items: center;
   gap: 2px;
-  padding: 8px 18px 7px;
-  border-radius: 12px;
+  padding: 6px 14px 5px;
+  border-radius: 10px;
   background: linear-gradient(135deg, #e8886a 0%, #d97757 52%, #b85a3b 100%);
   color: #fff;
-  box-shadow: 0 8px 18px rgba(180, 85, 50, 0.22);
+  box-shadow: 0 6px 14px rgba(180, 85, 50, 0.2);
 }
 
 .relay-pricing-readonly-panel__promo-label {
@@ -376,7 +394,7 @@ onBeforeUnmount(() => {
 }
 
 .relay-pricing-readonly-panel__promo-main {
-  font-size: 20px;
+  font-size: 17px;
   font-weight: 900;
   line-height: 1.2;
   white-space: nowrap;
@@ -400,7 +418,7 @@ onBeforeUnmount(() => {
 
 .relay-pricing-readonly-panel__table {
   width: 100%;
-  min-width: 720px;
+  min-width: 880px;
   border: 1px solid var(--app-border, rgba(0, 0, 0, 0.08));
   border-collapse: collapse;
   background: var(--app-panel-bg, #fff);
@@ -422,28 +440,38 @@ onBeforeUnmount(() => {
   font-weight: 800;
 }
 
-.relay-pricing-readonly-panel__table th.relay-pricing-readonly-panel__model-cell,
-.relay-pricing-readonly-panel__table td.relay-pricing-readonly-panel__model-cell {
-  text-align: left;
-}
+/* 表头与内容全部居中显示；左侧信息列收窄，价格列占主要宽度。 */
+.relay-pricing-readonly-panel__table th.relay-pricing-readonly-panel__supplier-cell { width: 9%; }
+.relay-pricing-readonly-panel__table th.relay-pricing-readonly-panel__model-cell { width: 16%; }
+.relay-pricing-readonly-panel__table th.relay-pricing-readonly-panel__tier-cell { width: 20%; }
+.relay-pricing-readonly-panel__table th.relay-pricing-readonly-panel__price-cell { width: 18.33%; }
 
-.relay-pricing-readonly-panel__group td {
-  padding: 9px 14px 8px;
-  background: var(--app-bg-subtle, #faf8f5);
-  text-align: left;
-}
-
-.relay-pricing-readonly-panel__group-title {
-  color: var(--app-text, #1a140d);
-  font-size: 13px;
-  font-weight: 900;
-}
-
-.relay-pricing-readonly-panel__group-sub {
-  margin-top: 2px;
+.relay-pricing-readonly-panel__price-unit {
+  display: block;
+  margin-top: 1px;
   color: var(--app-muted, rgba(0, 0, 0, 0.55));
-  font-size: 11px;
+  font-size: 10px;
+  font-weight: 400;
+  line-height: 1.4;
+  white-space: nowrap;
 }
+
+/* 信息区与价格区之间的浅色竖线。 */
+.relay-pricing-readonly-panel__table th.relay-pricing-readonly-panel__price-cell--start,
+.relay-pricing-readonly-panel__row td.relay-pricing-readonly-panel__price-cell--start {
+  border-left: 1px solid var(--app-border, rgba(0, 0, 0, 0.08));
+}
+
+.relay-pricing-readonly-panel__section-gap td {
+  height: 20px;
+  padding: 0;
+  background: var(--app-bg-secondary, #f5f4f0);
+  border-top: 1px solid var(--app-border, rgba(0, 0, 0, 0.08));
+  border-bottom: 1px solid var(--app-border, rgba(0, 0, 0, 0.08));
+}
+
+/* 统一数据行高度，两行说明行与单行内容视觉齐整。 */
+.relay-pricing-readonly-panel__row { height: 56px; }
 
 .relay-pricing-readonly-panel__row td {
   color: var(--app-text, #1a140d);
@@ -454,14 +482,26 @@ onBeforeUnmount(() => {
 .relay-pricing-readonly-panel__row-label {
   display: flex;
   align-items: baseline;
-  gap: 8px;
+  justify-content: center;
   font-weight: 800;
 }
 
 .relay-pricing-readonly-panel__row-detail {
-  color: var(--app-muted, rgba(0, 0, 0, 0.55));
+  margin-left: 8px;
   font-size: 11.5px;
   font-weight: 700;
+}
+
+.relay-pricing-readonly-panel__row-badge {
+  margin-left: 8px;
+  padding: 1px 6px;
+  border: 1px solid rgba(201, 100, 66, 0.3);
+  border-radius: 999px;
+  background: #fff1ea;
+  color: #b8502d;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.5;
 }
 
 .relay-pricing-readonly-panel__row-note {
@@ -472,9 +512,13 @@ onBeforeUnmount(() => {
 }
 
 .relay-pricing-readonly-panel__row--official td {
-  color: var(--app-muted, rgba(0, 0, 0, 0.62));
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
+}
+
+/* 常规模型行的档位同样是 CodeFlow 补贴价，与官方参考价组的补贴价行使用同一底色。 */
+.relay-pricing-readonly-panel__row--regular td {
+  background: #fff8f4;
 }
 
 .relay-pricing-readonly-panel__row--subsidized td {
@@ -500,6 +544,16 @@ onBeforeUnmount(() => {
   min-height: 140px;
   color: var(--app-muted, rgba(0, 0, 0, 0.55));
   font-size: 13px;
+}
+
+.relay-pricing-readonly-panel__state--empty {
+  flex-direction: column;
+  gap: 8px;
+}
+
+.relay-pricing-readonly-panel__state-hint {
+  color: var(--app-muted, rgba(0, 0, 0, 0.55));
+  font-size: 12px;
 }
 
 @media (max-width: 720px) {
