@@ -11,7 +11,9 @@ import type {
 import {
   buildStandaloneRoleWorkflowId,
   createDefaultRoleExecutionConfig,
+  normalizeRoleExecutionConfig,
   resolveRoleExecutionConfigForEngine,
+  resolveRoleExecutionConfigForStrategy,
 } from "../../packages/shared/src/index.ts";
 import {
   createProposalFromIntake,
@@ -132,13 +134,35 @@ test("createDefaultRoleExecutionConfig enables both engines and keeps the prefer
   assert.equal(claudePreferred.preferredEngine, "claude");
   assert.equal(codexPreferred.preferredEngine, "codex");
   assert.deepEqual(claudePreferred.engineProfiles, {
+    antigravity: { enabled: false, mode: "auto", customConfig: null },
     claude: { enabled: true, mode: "auto", customConfig: null },
     codex: { enabled: true, mode: "auto", customConfig: null },
+    dsh: { enabled: false, mode: "auto", customConfig: null },
   });
   assert.deepEqual(codexPreferred.engineProfiles, {
+    antigravity: { enabled: false, mode: "auto", customConfig: null },
     claude: { enabled: true, mode: "auto", customConfig: null },
     codex: { enabled: true, mode: "auto", customConfig: null },
+    dsh: { enabled: false, mode: "auto", customConfig: null },
   });
+});
+
+test("role execution config allows enabled antigravity and dsh profiles with force strategies", () => {
+  const base = createDefaultRoleExecutionConfig("codex");
+  const normalized = normalizeRoleExecutionConfig({
+    preferredEngine: "codex",
+    engineProfiles: {
+      ...base.engineProfiles,
+      antigravity: { enabled: true, mode: "auto", customConfig: null },
+      dsh: { enabled: true, mode: "auto", customConfig: null },
+    },
+  });
+  assert.equal(resolveRoleExecutionConfigForEngine(normalized, "antigravity").engine, "antigravity");
+  assert.equal(resolveRoleExecutionConfigForEngine(normalized, "dsh").engine, "dsh");
+  assert.equal(resolveRoleExecutionConfigForEngine(normalized, "dsh").model, "deepseek-flash");
+  assert.equal(resolveRoleExecutionConfigForStrategy(normalized, "force-antigravity").engine, "antigravity");
+  assert.equal(resolveRoleExecutionConfigForStrategy(normalized, "force-dsh").engine, "dsh");
+  assert.throws(() => resolveRoleExecutionConfigForEngine(base, "dsh"), /目标引擎未启用/u);
 });
 
 test("createDefaultRoleExecutionConfig keeps orchestration roles on automatic execution and sets Codex to high", () => {

@@ -65,6 +65,7 @@ async function fixture(t: TestContext, hooks: {
   conversation?: (event: ConversationEventInput) => void;
   startupTimeoutMs?: number;
   treeExitCode?: number;
+  providerChildren?: FakeClaudeChild[];
   processSnapshots?: Array<Array<{ pid: number; parentPid: number; created: number }> | Error>;
   processSnapshotDurationMs?: number;
   flush?: () => Promise<void>;
@@ -80,11 +81,15 @@ async function fixture(t: TestContext, hooks: {
   resetEngineModelCatalogRuntimeForTest();
   initializeLocalEngineModelCatalog();
   const child = new FakeClaudeChild();
-  fakeChildren.set(child.pid, child);
+  const providerChildren = [child, ...(hooks.providerChildren ?? [])];
+  for (const providerChild of providerChildren) fakeChildren.set(providerChild.pid, providerChild);
+  let providerSpawnCount = 0;
   let treeStops = 0;
   const previousSpawn = childProcess.spawn;
   t.mock.method(childProcess, "spawn", (command: string, args: readonly string[], options?: childProcess.SpawnOptions) => {
-    if (path.basename(command).toLowerCase() !== "taskkill.exe") return child as unknown as childProcess.ChildProcess;
+    if (path.basename(command).toLowerCase() !== "taskkill.exe") {
+      return (providerChildren[providerSpawnCount++] ?? child) as unknown as childProcess.ChildProcess;
+    }
     if (args[1] !== String(child.pid)) return previousSpawn(command, args, options);
     assert.deepEqual(args, ["/PID", String(child.pid), "/T", "/F"]);
     treeStops++;
@@ -132,22 +137,28 @@ async function fixture(t: TestContext, hooks: {
     readProviderCredentials: () => ({ apiKey: "synthetic-test-key", baseUrl: "http://invalid.local" }),
   });
   let settled = false;
-  const outcome = session.sendMessage({ turnId: "stdout-turn", userItemId: "user", assistantItemId: "assistant", reasoningItemId: "reasoning",
-    text: "synthetic", images: [], monitorNativeBackgroundTasks: hooks.monitorNativeBackgroundTasks,
-    subscribeManagedTaskActivity: hooks.subscribeManagedTaskActivity,
-    timeoutPolicy: { mode: "legacy-turn", timeoutMs: 10_000, startupTimeoutMs: hooks.startupTimeoutMs ?? 1_000 },
-  }, {
+  const emitters = {
     flush: hooks.flush,
-    raw(event) { hooks.raw?.(event); raw.push(event); events.push(`raw:${String((event.data as any)?.event?.delta?.thinking ?? (event.data as any)?.type)}`); },
-    conversation(event) {
+    raw(event: RawEngineEventInput) { hooks.raw?.(event); raw.push(event); events.push(`raw:${String((event.data as any)?.event?.delta?.thinking ?? (event.data as any)?.type)}`); },
+    conversation(event: ConversationEventInput) {
       hooks.conversation?.(event);
       if (event.type === "item.reasoning.delta") events.push(`canonical:${event.payload.delta}`);
     },
-  }).then(value => ({ ok: true as const, value }), error => ({ ok: false as const, error })).finally(() => { settled = true; });
+  };
+  const inputFor = (turnId: Parameters<ClaudeThreadSession["sendMessage"]>[0]["turnId"]) => ({
+    turnId, userItemId: "user", assistantItemId: "assistant", reasoningItemId: "reasoning",
+    text: "synthetic", images: [], monitorNativeBackgroundTasks: hooks.monitorNativeBackgroundTasks,
+    subscribeManagedTaskActivity: hooks.subscribeManagedTaskActivity,
+    timeoutPolicy: { mode: "legacy-turn" as const, timeoutMs: 10_000, startupTimeoutMs: hooks.startupTimeoutMs ?? 1_000 },
+  });
+  const outcome = session.sendMessage(inputFor("stdout-turn"), emitters)
+    .then(value => ({ ok: true as const, value }), error => ({ ok: false as const, error })).finally(() => { settled = true; });
   t.after(async () => {
-    child.close();
+    for (const providerChild of providerChildren) {
+      providerChild.close();
+      fakeChildren.delete(providerChild.pid);
+    }
     await outcome;
-    fakeChildren.delete(child.pid);
     fs.rmSync(root, { recursive: true, force: false });
     resetEngineModelCatalogRuntimeForTest();
     t.mock.restoreAll();
@@ -155,7 +166,8 @@ async function fixture(t: TestContext, hooks: {
   });
   for (let attempt = 0; child.stdout.listenerCount("data") === 0 && !settled && attempt < 100; attempt++) await nextTick();
   assert.ok(child.stdout.listenerCount("data") > 0, `实际 session 必须完成 stdout 监听；outcome=${JSON.stringify(await Promise.race([outcome, Promise.resolve("pending")]))}`);
-  return { child, session, raw, events, logs, outcome, isSettled: () => settled, treeStops: () => treeStops };
+  return { child, session, raw, events, logs, outcome, emitters, inputFor, providerChildren,
+    providerSpawns: () => providerSpawnCount, isSettled: () => settled, treeStops: () => treeStops };
 }
 
 /** 聚合及 cause 中仍必须能找到原始异常，包括 falsy 值。 */
@@ -1131,6 +1143,147 @@ for (const retry of ["interrupt", "dispose"] as const) {
     assert.equal(f.session.hasActiveTurn(), true, "未确认的失败 owner 必须保留");
   });
 }
+
+
+test("Windows Claude 新回合先复核上一轮未确认的进程树并恢复派发", { skip: process.platform !== "win32" }, async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const diagnostics: Array<{ action: string; fields: Record<string, unknown> }> = [];
+  t.mock.method(logger, "isDebugEnabled", () => true);
+  t.mock.method(logger, "debug", (tag: string, action: string, fields: Record<string, unknown>) => {
+    if (tag === "engine-interaction") diagnostics.push({ action, fields });
+  });
+  const secondChild = new FakeClaudeChild();
+  const snapshots: Array<Array<{ pid: number; parentPid: number; created: number }> | Error> = [];
+  const f = await fixture(t, { treeExitCode: 255, processSnapshots: snapshots, providerChildren: [secondChild] });
+  const descendant = { pid: f.child.pid + 100_000, parentPid: f.child.pid, created: 2 };
+  const unrelated = { pid: 123, parentPid: 1, created: 1 };
+  snapshots.push(
+    [{ pid: f.child.pid, parentPid: process.pid, created: 1 }, descendant],
+    [descendant],
+    [unrelated],
+    [{ pid: secondChild.pid, parentPid: process.pid, created: 1 }],
+    [unrelated],
+  );
+  f.child.stdout.write(output());
+  assert.equal((await f.outcome).ok, true);
+  await nextTick();
+  t.mock.timers.tick(3_000);
+  for (let attempt = 0; !f.child.closed && attempt < 20; attempt++) await nextTick();
+  assert.equal(f.child.closed, true);
+  const next = f.session.sendMessage(f.inputFor("next-turn"), f.emitters);
+  for (let attempt = 0; secondChild.stdout.listenerCount("data") === 0 && attempt < 100; attempt++) await nextTick();
+  assert.ok(secondChild.stdout.listenerCount("data") > 0);
+  assert.equal(f.providerSpawns(), 2);
+  secondChild.stdout.write(output());
+  assert.equal((await next).responseText, "");
+  secondChild.close();
+  assert.ok(diagnostics.some(log => log.action === "process.tree_stop.started"));
+  assert.ok(diagnostics.some(log => log.action === "process.tree_stop.snapshot"));
+  assert.ok(diagnostics.some(log => log.action === "process.tree_stop.verified"));
+  assert.ok(diagnostics.some(log => log.action === "turn.cleanup_retry.completed"));
+});
+
+test("Windows Claude 清理重试仍未确认时阻止新回合派发", { skip: process.platform !== "win32" }, async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const diagnostics: Array<{ action: string }> = [];
+  t.mock.method(logger, "isDebugEnabled", () => true);
+  t.mock.method(logger, "debug", (tag: string, action: string) => {
+    if (tag === "engine-interaction") diagnostics.push({ action });
+  });
+  const secondChild = new FakeClaudeChild();
+  const snapshots: Array<Array<{ pid: number; parentPid: number; created: number }> | Error> = [];
+  const f = await fixture(t, { treeExitCode: 255, providerChildren: [secondChild], processSnapshots: snapshots });
+  const descendant = { pid: f.child.pid + 100_000, parentPid: f.child.pid, created: 2 };
+  snapshots.push(
+    [{ pid: f.child.pid, parentPid: process.pid, created: 1 }, descendant],
+    [descendant],
+    [descendant],
+  );
+  f.child.stdout.write(output());
+  assert.equal((await f.outcome).ok, true);
+  await nextTick();
+  t.mock.timers.tick(3_000);
+  for (let attempt = 0; !f.child.closed && attempt < 20; attempt++) await nextTick();
+  assert.equal(f.child.closed, true);
+
+  await assert.rejects(f.session.sendMessage(f.inputFor("blocked-next-turn"), f.emitters), {
+    code: "claude_interrupt_unconfirmed", verification: "CLAUDE_POST_RESULT_DESCENDANTS_REMAIN",
+  });
+  assert.equal(f.providerSpawns(), 1, "进程树未确认时不得启动新 provider 回合");
+  assert.ok(diagnostics.some(log => log.action === "process.tree_stop.started"));
+  assert.ok(diagnostics.some(log => log.action === "process.tree_stop.snapshot"));
+  assert.ok(diagnostics.some(log => log.action === "process.tree_stop.unconfirmed"));
+  assert.ok(diagnostics.some(log => log.action === "turn.cleanup_retry.failed"));
+});
+
+test("Windows Claude 进程查询异常只记录安全错误码和指纹", { skip: process.platform !== "win32" }, async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const diagnostics: Array<{ action: string; fields: Record<string, unknown> }> = [];
+  t.mock.method(logger, "isDebugEnabled", () => true);
+  t.mock.method(logger, "debug", (tag: string, action: string, fields: Record<string, unknown>) => {
+    if (tag === "engine-interaction") diagnostics.push({ action, fields });
+  });
+  const snapshots: Array<Array<{ pid: number; parentPid: number; created: number }> | Error> = [];
+  const f = await fixture(t, { treeExitCode: 255, processSnapshots: snapshots });
+  const descendant = { pid: f.child.pid + 100_000, parentPid: f.child.pid, created: 2 };
+  snapshots.push(
+    [{ pid: f.child.pid, parentPid: process.pid, created: 1 }, descendant],
+    [descendant],
+    new Error("SENSITIVE_PROCESS_QUERY_DETAIL"),
+  );
+  f.child.stdout.write(output());
+  assert.equal((await f.outcome).ok, true);
+  await nextTick();
+  t.mock.timers.tick(3_000);
+  for (let attempt = 0; !f.child.closed && attempt < 20; attempt++) await nextTick();
+  await assert.rejects(f.session.sendMessage(f.inputFor("query-error-next-turn"), f.emitters), {
+    code: "claude_interrupt_unconfirmed", verification: "CLAUDE_POST_RESULT_PROCESS_QUERY_FAILED",
+  });
+  const failed = diagnostics.filter(log => log.action === "process.tree_stop.unconfirmed").at(-1);
+  assert.ok(failed);
+  assert.equal(failed.fields.verification, "CLAUDE_POST_RESULT_PROCESS_QUERY_FAILED");
+  assert.equal(JSON.stringify(failed.fields).includes("SENSITIVE_PROCESS_QUERY_DETAIL"), false);
+  assert.equal(typeof (failed.fields.rootCause as Record<string, unknown>).fingerprint, "string");
+});
+
+test("Windows Claude 关闭操作可取消清理恢复期间待派发的新回合", { skip: process.platform !== "win32" }, async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let f!: Awaited<ReturnType<typeof fixture>>;
+  let disposePromise: Promise<void> | null = null;
+  const diagnostics: Array<{ action: string }> = [];
+  t.mock.method(logger, "isDebugEnabled", () => true);
+  t.mock.method(logger, "debug", (tag: string, action: string) => {
+    if (tag !== "engine-interaction") return;
+    diagnostics.push({ action });
+    if (action === "turn.cleanup_retry.started" && !disposePromise) {
+      queueMicrotask(() => { disposePromise = f.session.dispose(); });
+    }
+  });
+  const secondChild = new FakeClaudeChild();
+  const snapshots: Array<Array<{ pid: number; parentPid: number; created: number }> | Error> = [];
+  f = await fixture(t, { treeExitCode: 255, processSnapshots: snapshots, providerChildren: [secondChild] });
+  const descendant = { pid: f.child.pid + 100_000, parentPid: f.child.pid, created: 2 };
+  const unrelated = { pid: 123, parentPid: 1, created: 1 };
+  snapshots.push(
+    [{ pid: f.child.pid, parentPid: process.pid, created: 1 }, descendant],
+    [descendant],
+    [unrelated],
+  );
+  f.child.stdout.write(output());
+  assert.equal((await f.outcome).ok, true);
+  await nextTick();
+  t.mock.timers.tick(3_000);
+  for (let attempt = 0; !f.child.closed && attempt < 20; attempt++) await nextTick();
+  assert.equal(f.child.closed, true);
+
+  await assert.rejects(f.session.sendMessage(f.inputFor("cancelled-next-turn"), f.emitters), { code: "turn_interrupted" });
+  assert.ok(disposePromise, "关闭操作应与自动清理恢复并发执行");
+  await disposePromise;
+  assert.equal(f.providerSpawns(), 1, "关闭操作发生后不得派发新 provider 回合");
+  assert.ok(diagnostics.some(log => log.action === "turn.cleanup_retry.completed"));
+  assert.equal(diagnostics.some(log => log.action === "turn.cleanup_retry.failed"), false,
+    "清理成功但派发被取消不能记成清理失败");
+});
 
 test("Windows Claude 可在进程快照耗时 6 秒时确认手动终止", { skip: process.platform !== "win32" }, async t => {
   const f = await fixture(t, { processSnapshotDurationMs: 6_000, treeExitCode: 255 });

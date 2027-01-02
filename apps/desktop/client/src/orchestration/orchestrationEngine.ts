@@ -116,6 +116,7 @@ import { NodeWorkItemRepoError, type NodeWorkItemUpdatePatch } from "../db/repos
 import type { ThreadStore } from "../threads/threadStore.js";
 import type { ThreadSessionManager } from "../engines/threadSessionManager.js";
 import type { HostToolExecutionResult, TurnTimeoutPolicy } from "../engines/threadSession.js";
+import { resolveEngineKeyOwnerEngine } from "../engines/engineKeyOwnership.js";
 import { ThreadEventFlushError } from "../engines/threadSession.js";
 import { KnowledgeAssetStore, KnowledgeSpecificationLimitError } from "../knowledge/knowledgeAssetStore.js";
 import { buildKnowledgeAssetReadTools, KNOWLEDGE_SPECIFICATION_READ_RULE, renderKnowledgeSpecificationRules } from "../knowledge/knowledgeAssetTools.js";
@@ -4209,7 +4210,8 @@ export class OrchestrationEngine {
     ) ?? getDefaultEngineProviderId(engine);
     const credentialSource = this.resolveNodeCredentialSource(engine, providerId);
     const capturedAt = Date.now();
-    const priceSnapshot = credentialSource === "codeflow_key"
+    // Antigravity/DSH 暂无稳定的输入/输出明细 token 口径，不生成 Relay 成本快照避免 0 成本误导。
+    const priceSnapshot = credentialSource === "codeflow_key" && (engine === "claude" || engine === "codex")
       ? resolveRelayInvocationPriceSnapshot({
           catalog: this.ctx.getRelayPricingCatalog?.() ?? null,
           providerId,
@@ -4222,12 +4224,14 @@ export class OrchestrationEngine {
 
   /** Mirrors engine credential precedence without exposing credential values. */
   private resolveNodeCredentialSource(engine: EngineType, providerId: EngineModelProviderId): EngineCredentialSource {
-    if (this.ctx.db.engineKeys.getActive(engine, providerId)) return "codeflow_key";
+    const keyEngine = resolveEngineKeyOwnerEngine(engine);
+    if (this.ctx.db.engineKeys.getActive(keyEngine, providerId)) return "codeflow_key";
     if (providerId !== getDefaultEngineProviderId(engine)) return "none";
     if (engine === "codex" && this.ctx.db.engineKeys.isCodexLocalSubscriptionSelected()) {
       const native = readCodexNativeAuthState();
       return native.available && native.source === "local_oauth" ? "local_oauth" : "none";
     }
+    if (engine === "antigravity" || engine === "dsh") return "none";
     const native = engine === "claude" ? readClaudeNativeAuthState() : readCodexNativeAuthState();
     return native.available ? native.source : "none";
   }
@@ -9087,6 +9091,7 @@ export class OrchestrationEngine {
     const resolved: SkillDefinition[] = [];
     const seen = new Set<string>();
     const targetEngine = engine === "claude" || engine === "codex" ? engine : null;
+    const acpSkillOwner = engine === "antigravity" || engine === "dsh";
     for (const rawSkillId of role.defaultSkillIds ?? []) {
       const skillId = String(rawSkillId ?? "").trim() as SkillId;
       if (!skillId || seen.has(skillId)) continue;
@@ -9096,7 +9101,11 @@ export class OrchestrationEngine {
         throw new Error(`实例运行快照缺少角色「${role.name}」绑定的 Skill：${skillId}`);
       }
       const skill = materializeSnapshotDefinition(entry.definition, entry.source) as SkillDefinition;
-      if (!targetEngine || !skill.targetEngines.includes(targetEngine)) {
+      // Antigravity/DSH 的技能说明直接内嵌在角色提示词中，兼容 Claude/Codex 目标技能定义。
+      const compatible = acpSkillOwner
+        ? skill.targetEngines.some((target) => target === "claude" || target === "codex")
+        : Boolean(targetEngine && skill.targetEngines.includes(targetEngine));
+      if (!compatible) {
         throw new Error(`角色「${role.name}」绑定的 Skill 不支持当前执行引擎 ${engine}：${skill.name}`);
       }
       resolved.push(skill);
@@ -9225,7 +9234,9 @@ export class OrchestrationEngine {
     const raw = instance.runtimeConfig?.roleExecutionOverrides?.[role.id] ?? null;
     if (!raw || typeof raw !== "object") return null;
     const override: OrchestrationRoleExecutionOverride = {};
-    if (raw.engine === "claude" || raw.engine === "codex") override.engine = raw.engine;
+    if (raw.engine === "claude" || raw.engine === "codex" || raw.engine === "antigravity" || raw.engine === "dsh") {
+      override.engine = raw.engine;
+    }
     const model = String(raw.model ?? "").trim();
     if (model) override.model = model;
     if (Object.prototype.hasOwnProperty.call(raw, "effort")) {

@@ -151,9 +151,10 @@ test("官方参考价、折扣标签与展示说明按模型分组展示", async
   const text = visibleText(f.root);
   for (const field of [
     "DeepSeek 补贴价", "官方 4 折", "deepseek-v4.1-flash", "官方价与 CodeFlow 补贴价对比",
-    "官方原价", "高峰时段", "空闲时段", "¥0.04", "¥2.00", "¥8.00", "¥0.02", "¥1.00", "¥4.00",
+    "官方原价", "高峰时段（北京时间 08:30–次日 00:30）", "空闲时段", "¥0.04", "¥2.00", "¥8.00", "¥0.02", "¥1.00", "¥4.00",
     "CodeFlow 补贴价", "（不区分高峰和空闲时段）", "¥0.016", "¥0.80", "¥3.20",
   ]) assert.ok(text.includes(field), field);
+  assert.ok(!text.includes("空闲时段（北京时间"), "仅高峰时段展示时间段");
   assert.equal(f.errors.length, 0);
 });
 

@@ -97,6 +97,14 @@ function officialReferenceOf(row: RelayModelPriceView & { officialPriceReference
   return { discountLabel, billingNote, periods };
 }
 
+/** 官方参考价的高峰时间段（北京时间）；时段配置无时间字段，由用户端固定补充展示。 */
+const OFFICIAL_PEAK_TIME_RANGE = "北京时间 08:30–次日 00:30";
+
+/** 仅「高峰」时段附带时间段说明，其余时段保持原名称。 */
+function officialPeriodDetail(label: string): string {
+  return label.includes("高峰") ? `${label}（${OFFICIAL_PEAK_TIME_RANGE}）` : label;
+}
+
 function priceValues(row: RelayModelPriceView): PriceValues {
   return {
     cached: row.inputCachedPriceMilliYuanPerMillionTokens,
@@ -126,7 +134,7 @@ const sections = computed<DisplaySection[]>(() => {
         key: `${row.id}:official:${index}`,
         kind: "official",
         label: "官方原价",
-        detail: period.label,
+        detail: officialPeriodDetail(period.label),
         prices: {
           cached: period.inputCachedPriceMilliYuanPerMillionTokens,
           uncached: period.inputUncachedPriceMilliYuanPerMillionTokens,

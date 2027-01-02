@@ -173,6 +173,8 @@ type ClaudeSendBoundary = {
   facts: ClaudeChildFacts | null;
   platformToolBridge: ClaudePlatformToolBridge | null;
   stopping: Promise<void> | null;
+  cleanupRecovery?: Promise<void> | null;
+  cleanupRecoveryToken?: number;
   stopFailed?: boolean;
   stopConfirmed?: boolean;
   windowsStopSnapshot?: { root: ClaudeWindowsProcess; processes: ClaudeWindowsProcess[] };
@@ -408,8 +410,40 @@ export class ClaudeThreadSession implements ThreadEngineSession {
     if (previous?.completed) {
       const token = this.lifecycleToken;
       const result = await previous.settled;
-      if (result.status === "rejected") throw result.reason;
-      if (token !== this.lifecycleToken) throw createClaudeManualInterruptError();
+      if (result.status === "rejected") {
+        if (!previous.stopFailed || !previous.child) throw result.reason;
+        const retryStartedAt = performance.now();
+        const requestId = this.promptOwner?.turnId === previous.turnId
+          ? this.promptOwner.requestId : `claude-cleanup:${previous.turnId}`;
+        this.logInteraction("turn.cleanup_retry.started", previous.child, () => ({
+          requestId, previousTurnId: previous.turnId, nextTurnId: input.turnId,
+          rootCause: engineDiagnosticCause(result.reason),
+        }));
+        let recovery = previous.cleanupRecovery;
+        if (!recovery) {
+          recovery = this.dispose();
+          previous.cleanupRecovery = recovery;
+          previous.cleanupRecoveryToken = this.lifecycleToken;
+        }
+        try {
+          await recovery;
+        } catch (error) {
+          if (previous.cleanupRecovery === recovery) {
+            previous.cleanupRecovery = null;
+            previous.cleanupRecoveryToken = undefined;
+          }
+          this.logInteraction("turn.cleanup_retry.failed", previous.child, () => ({
+            requestId, previousTurnId: previous.turnId, nextTurnId: input.turnId,
+            elapsedMs: performance.now() - retryStartedAt, rootCause: engineDiagnosticCause(error),
+          }));
+          throw error;
+        }
+        this.logInteraction("turn.cleanup_retry.completed", previous.child, () => ({
+          requestId, previousTurnId: previous.turnId, nextTurnId: input.turnId,
+          elapsedMs: performance.now() - retryStartedAt,
+        }));
+        if (previous.cleanupRecoveryToken !== this.lifecycleToken) throw createClaudeManualInterruptError();
+      } else if (token !== this.lifecycleToken) throw createClaudeManualInterruptError();
     }
     if (this.promptOwner) throw Object.assign(new Error("Claude 提示文件尚未释放，请显式关闭后重试"), { code: "CLAUDE_PROMPT_RELEASE_PENDING", retryable: false });
     if (this.callbackFailed || this.sendBoundary) throw new Error("Claude 回合尚未收口，请显式关闭后重试");
@@ -1981,21 +2015,40 @@ export class ClaudeThreadSession implements ThreadEngineSession {
     if (process.platform !== "win32" || !pid) return this.terminateActiveProcess(child, facts);
     const boundary = this.sendBoundary?.child === child ? this.sendBoundary : null;
     const snapshot = boundary?.windowsStopSnapshot;
+    const stopReason = boundary?.completed ? "post_result_close_timeout" : this.active?.killReason ?? "send_cleanup";
+    const logUnconfirmed = (verification: string, cause?: unknown) => this.logInteraction("process.tree_stop.unconfirmed", child, () => ({
+      requestId: this.promptOwner?.requestId ?? `claude-stop:${pid}`,
+      rootClosed: facts.closed, rootExitCode: child.exitCode ?? null, verification,
+      ...(cause ? { rootCause: engineDiagnosticCause(cause) } : {}),
+    }));
+    this.logInteraction("process.tree_stop.started", child, () => ({
+      requestId: this.promptOwner?.requestId ?? `claude-stop:${pid ?? "unknown"}`,
+      stopReason, rootClosed: facts.closed, rootExitCode: child.exitCode ?? null,
+      priorSnapshot: Boolean(snapshot),
+    }));
     let before: ClaudeWindowsProcess[];
     try { before = snapshot?.processes ?? await readClaudeWindowsProcessSnapshot(); }
     catch (cause) {
       const verification = "CLAUDE_POST_RESULT_PROCESS_QUERY_FAILED";
+      logUnconfirmed(verification, cause);
       throw Object.assign(new Error(verification, { cause }), { code: "claude_interrupt_unconfirmed", pid, verification });
     }
     const root = before.find(row => row.pid === pid);
     if (!snapshot && root && (!root.created || root.parentPid !== process.pid)) {
       const verification = "CLAUDE_POST_RESULT_PROCESS_IDENTITY_INVALID";
+      logUnconfirmed(verification);
       throw Object.assign(new Error(verification), { code: "claude_interrupt_unconfirmed", pid, verification });
     }
     const originalRoot = snapshot?.root ?? { pid, parentPid: process.pid, created: root?.created ?? 0 };
     const known = claudeWindowsDescendants(before, [originalRoot]);
+    this.logInteraction("process.tree_stop.snapshot", child, () => ({
+      requestId: this.promptOwner?.requestId ?? `claude-stop:${pid}`,
+      stage: "before", processCount: before.length, rootObserved: Boolean(root),
+      knownDescendantCount: known.length, unknownIdentityCount: known.filter(row => !row.created).length,
+    }));
     if (!snapshot && known.some(row => !row.created)) {
       const verification = "CLAUDE_POST_RESULT_PROCESS_IDENTITY_INVALID";
+      logUnconfirmed(verification);
       throw Object.assign(new Error(verification), { code: "claude_interrupt_unconfirmed", pid, verification });
     }
     if (boundary) boundary.windowsStopSnapshot = { root: originalRoot, processes: before };
@@ -2003,9 +2056,16 @@ export class ClaudeThreadSession implements ThreadEngineSession {
     try {
       if (!root || facts.closed) throw Object.assign(new Error(`Claude 进程树终止未确认：${rootGone}`), { detail: rootGone });
       await this.terminateActiveProcess(child, facts);
+      this.logInteraction("process.tree_stop.verified", child, () => ({
+        requestId: this.promptOwner?.requestId ?? `claude-stop:${pid}`,
+        rootClosed: facts.closed, rootExitCode: child.exitCode ?? null, fallbackAfterRootExit: false,
+      }));
     } catch (error) {
       if (!(error instanceof Error) || !("detail" in error) ||
-        (error.detail !== "taskkill exit code=128" && error.detail !== "taskkill exit code=255" && error.detail !== rootGone)) throw error;
+        (error.detail !== "taskkill exit code=128" && error.detail !== "taskkill exit code=255" && error.detail !== rootGone)) {
+        logUnconfirmed("CLAUDE_POST_RESULT_STOP_FAILED", error);
+        throw error;
+      }
       try {
         if (!facts.closed && !await waitForClaudeTurnClose(facts.close.then(() => undefined), CLAUDE_INTERRUPT_GRACE_MS)) {
           throw new Error("CLAUDE_POST_RESULT_CLOSE_UNCONFIRMED");
@@ -2025,6 +2085,15 @@ export class ClaudeThreadSession implements ThreadEngineSession {
           return { ...row, reusedAt: current.created };
         });
         const remaining = claudeWindowsDescendants(after, exitedParents);
+        this.logInteraction("process.tree_stop.snapshot", child, () => ({
+          requestId: this.promptOwner?.requestId ?? `claude-stop:${pid}`,
+          stage: "after", processCount: after.length, rootObserved: afterByPid.has(pid),
+          knownDescendantCount: known.length, remainingDescendantCount: remaining.length,
+          knownRemaining, outcome: knownRemaining || remaining.length ? "unconfirmed" : "confirmed",
+          verification: remaining.some(row => !row.created) ? "CLAUDE_POST_RESULT_PROCESS_IDENTITY_INVALID"
+            : knownRemaining || remaining.length ? "CLAUDE_POST_RESULT_DESCENDANTS_REMAIN" : undefined,
+          remainingPids: remaining.slice(0, 32).map(row => row.pid),
+        }));
         if (boundary) boundary.windowsStopSnapshot = {
           root: exitedParents[0]!,
           processes: [
@@ -2040,13 +2109,22 @@ export class ClaudeThreadSession implements ThreadEngineSession {
           throw new Error("CLAUDE_POST_RESULT_DESCENDANTS_REMAIN");
         }
       } catch (verificationError) {
+        const verificationCodes = ["CLAUDE_POST_RESULT_CLOSE_UNCONFIRMED", "CLAUDE_POST_RESULT_PROCESS_IDENTITY_INVALID",
+          "CLAUDE_POST_RESULT_PROCESS_QUERY_INVALID", "CLAUDE_POST_RESULT_DESCENDANTS_REMAIN"] as const;
+        const verification = verificationError instanceof Error && verificationCodes.includes(
+          verificationError.message as typeof verificationCodes[number])
+          ? verificationError.message : "CLAUDE_POST_RESULT_PROCESS_QUERY_FAILED";
+        logUnconfirmed(verification, verificationError);
         throw Object.assign(new Error(error.message, { cause: new AggregateError([error, verificationError],
           "CLAUDE_POST_RESULT_STOP_VERIFICATION_FAILED", { cause: error }) }), {
           code: "claude_interrupt_unconfirmed", pid, detail: error.detail,
-          verification: verificationError instanceof Error && /^[A-Z_]+$/u.test(verificationError.message)
-            ? verificationError.message : "CLAUDE_POST_RESULT_PROCESS_QUERY_FAILED",
+          verification,
         });
       }
+      this.logInteraction("process.tree_stop.verified", child, () => ({
+        requestId: this.promptOwner?.requestId ?? `claude-stop:${pid}`,
+        rootClosed: facts.closed, rootExitCode: child.exitCode ?? null, fallbackAfterRootExit: true,
+      }));
       if (onVerified) onVerified(error.detail);
       else this.writeEngineLog("warn", "Claude termination independently confirmed", {
         code: "CLAUDE_STOP_VERIFIED", requestId: this.promptOwner?.requestId ?? `claude-stop:${child.pid}`,

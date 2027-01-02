@@ -101,9 +101,6 @@ export function buildChatSessionExecutionOverride(
   roleExecutionOverrides?: Record<string, OrchestrationRoleExecutionOverride>;
 } {
   if (!thread?.engine) return {};
-  if (thread.engine === "antigravity" || thread.engine === "dsh") {
-    throw chatWorkflowError("CHAT_WORKFLOW_ENGINE_UNSUPPORTED", `${thread.engine === "dsh" ? "DSH" : "Antigravity"} 会话暂不支持团队协作`, 400);
-  }
   const roleIds = new Set(nodes
     .filter((node) => node.type === "role" && node.roleId)
     .map((node) => String(node.roleId)));
@@ -114,8 +111,15 @@ export function buildChatSessionExecutionOverride(
   };
   const roleExecutionOverrides: Record<string, OrchestrationRoleExecutionOverride> = {};
   for (const roleId of roleIds) roleExecutionOverrides[roleId] = { ...override };
+  const executionEngineStrategy: OrchestrationExecutionEngineStrategy = thread.engine === "claude"
+    ? "force-claude"
+    : thread.engine === "antigravity"
+      ? "force-antigravity"
+      : thread.engine === "dsh"
+        ? "force-dsh"
+        : "force-codex";
   return {
-    executionEngineStrategy: thread.engine === "claude" ? "force-claude" : "force-codex",
+    executionEngineStrategy,
     roleExecutionOverrides,
   };
 }

@@ -185,7 +185,7 @@ const threadReadOnly = computed(() =>
 /** 主动推荐开关与团队协作面板同源可见性：仅普通 chat 会话且非助手模式。 */
 const chatWorkflowVisible = computed(() => {
   const current = thread.value;
-  return Boolean(current && current.engine !== "antigravity" && current.engine !== "dsh" && current.threadType === "chat" && !current.threadSubtype && !props.assistantMode);
+  return Boolean(current && current.threadType === "chat" && !current.threadSubtype && !props.assistantMode);
 });
 /** WorkFlow 开关只在桌面普通会话工具栏提供入口，H5 不渲染。 */
 const chatWorkflowToggleVisible = computed(() => chatWorkflowVisible.value && props.surface !== "h5");

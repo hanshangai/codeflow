@@ -2060,6 +2060,8 @@ export type OrchestrationExecutionEngineStrategy =
   | "follow-role"
   | "force-codex"
   | "force-claude"
+  | "force-antigravity"
+  | "force-dsh"
   | "smart-planning";
 
 export type OrchestrationRoleExecutionOverride = {
@@ -2532,7 +2534,8 @@ export function normalizeOrchestrationExecutionEngineStrategy(
   fallback: OrchestrationExecutionEngineStrategy = "follow-role",
 ): OrchestrationExecutionEngineStrategy {
   const value = String(raw ?? "").trim();
-  if (value === "follow-role" || value === "force-codex" || value === "force-claude" || value === "smart-planning") {
+  if (value === "follow-role" || value === "force-codex" || value === "force-claude"
+    || value === "force-antigravity" || value === "force-dsh" || value === "smart-planning") {
     return value;
   }
   return fallback;
@@ -2753,13 +2756,11 @@ export function normalizeRoleExecutionConfig(
     ? raw.preferredEngine
     : fallbackEngine;
   const rawProfiles = raw?.engineProfiles ?? null;
-  const antigravityProfile = normalizeRoleExecutionProfile(rawProfiles?.antigravity, "antigravity", false);
-  const dshProfile = normalizeRoleExecutionProfile(rawProfiles?.dsh, "dsh", false);
   const engineProfiles: Record<EngineType, RoleExecutionEngineProfile> = {
-    antigravity: { ...antigravityProfile, enabled: false },
+    antigravity: normalizeRoleExecutionProfile(rawProfiles?.antigravity, "antigravity", false),
     claude: normalizeRoleExecutionProfile(rawProfiles?.claude, "claude", true),
     codex: normalizeRoleExecutionProfile(rawProfiles?.codex, "codex", true),
-    dsh: { ...dshProfile, enabled: false },
+    dsh: normalizeRoleExecutionProfile(rawProfiles?.dsh, "dsh", false),
   };
 
   if (!engineProfiles.claude.enabled && !engineProfiles.codex.enabled) {
@@ -2786,7 +2787,11 @@ export function resolveRoleExecutionConfigForStrategy(
       ? "codex"
       : normalizedStrategy === "force-claude"
         ? "claude"
-        : normalized.preferredEngine;
+        : normalizedStrategy === "force-antigravity"
+          ? "antigravity"
+          : normalizedStrategy === "force-dsh"
+            ? "dsh"
+            : normalized.preferredEngine;
   return resolveRoleExecutionConfigForEngine(normalized, targetEngine);
 }
 
@@ -2795,7 +2800,8 @@ export function getEnabledRoleExecutionEngines(
   fallbackPreferredEngine: EngineType = "codex",
 ): EngineType[] {
   const normalized = normalizeRoleExecutionConfig(raw, fallbackPreferredEngine);
-  return (["claude", "codex"] as EngineType[]).filter((engine) => normalized.engineProfiles[engine].enabled);
+  return (["claude", "codex", "antigravity", "dsh"] as EngineType[])
+    .filter((engine) => normalized.engineProfiles[engine].enabled);
 }
 
 export function isRoleExecutionEngineEnabled(
@@ -2812,12 +2818,6 @@ export function resolveRoleExecutionConfigForEngine(
   engine: EngineType,
   fallbackPreferredEngine: EngineType = "codex",
 ): ResolvedRoleExecutionConfig {
-  if (engine === "antigravity") {
-    throw new Error("编排执行首期不支持 Antigravity 引擎");
-  }
-  if (engine === "dsh") {
-    throw new Error("编排执行首期不支持 DSH 引擎");
-  }
   const normalized = normalizeRoleExecutionConfig(raw, fallbackPreferredEngine);
   const targetEngine = engine;
   const profile = normalized.engineProfiles[targetEngine];

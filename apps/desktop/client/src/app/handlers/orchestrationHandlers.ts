@@ -89,6 +89,8 @@ import {
   normalizeTaskAcceptanceCriteria,
   normalizeTaskIntakeTitle,
   normalizeRoleExecutionConfig,
+  createDefaultRoleExecutionCustomConfig,
+  resolveRoleExecutionConfigForEngine,
   normalizeOrchAssetBundleImportMode,
   isOrchestrationRuntimeConflictError,
   toOrchestrationRuntimeConflictBody,
@@ -2597,6 +2599,7 @@ export async function handleOrchInstancesStart(
     rawOverrides: (req.body as any)?.roleExecutionOverrides,
   }));
   const effectiveExecutionEngineStrategy = executionDefault.strategy;
+  enableLaunchForcedExecutionEngines(workflow, roleDefinitions, effectiveExecutionEngineStrategy, executionDefault.rawOverrides);
   const strategyValidationIssue = validateExecutionStrategyForWorkflow(workflow, roleDefinitions, effectiveExecutionEngineStrategy);
   if (strategyValidationIssue) {
     ctx.send({
@@ -3358,11 +3361,11 @@ function parseRoleExecutionOverride(
   const rawEngine = raw.engine;
   if (rawEngine != null && String(rawEngine).trim()) {
     const engine = String(rawEngine).trim();
-    if (engine !== "claude" && engine !== "codex") {
+    if (engine !== "claude" && engine !== "codex" && engine !== "antigravity" && engine !== "dsh") {
       return { ok: false, message: `参数错误：roleExecutionOverrides.${roleId}.engine` };
     }
     if (!isRoleExecutionEngineEnabled(role.executionConfig, engine, role.executionConfig.preferredEngine)) {
-      return { ok: false, message: `角色「${role.name}」未启用 ${engine === "codex" ? "Codex" : "Claude"}，不能在本次流程中覆盖到该引擎` };
+      return { ok: false, message: `角色「${role.name}」未启用 ${engineExecutionLabel(engine as EngineType)}，不能在本次流程中覆盖到该引擎` };
     }
     override.engine = engine as EngineType;
   }
@@ -3446,14 +3449,96 @@ function parseDownstreamThreadReusePolicy(
   return { ok: false };
 }
 
+/** 强制策略对应的目标引擎；非强制策略返回 null。 */
+function forcedEngineForStrategy(strategy: OrchestrationExecutionEngineStrategy): EngineType | null {
+  switch (strategy) {
+    case "force-codex": return "codex";
+    case "force-claude": return "claude";
+    case "force-antigravity": return "antigravity";
+    case "force-dsh": return "dsh";
+    default: return null;
+  }
+}
+
+function engineExecutionLabel(engine: EngineType): string {
+  return engine === "codex" ? "Codex" : engine === "claude" ? "Claude" : engine === "antigravity" ? "Antigravity" : "DSH";
+}
+
+/** 启动时为强制策略或显式角色覆盖请求的 antigravity/dsh 启用角色 profile，并沿用原首选引擎约束。 */
+function enableLaunchForcedExecutionEngines(
+  workflow: WorkflowRuntimeDefinition,
+  roleDefinitions: Record<string, RuntimeRoleDefinition>,
+  strategy: OrchestrationExecutionEngineStrategy,
+  rawOverrides: unknown,
+): void {
+  const engines = new Set<EngineType>();
+  const strategyEngine = forcedEngineForStrategy(strategy);
+  if (strategyEngine === "antigravity" || strategyEngine === "dsh") engines.add(strategyEngine);
+  if (rawOverrides && typeof rawOverrides === "object" && !Array.isArray(rawOverrides)) {
+    for (const item of Object.values(rawOverrides as Record<string, unknown>)) {
+      const rawEngine = item && typeof item === "object" && !Array.isArray(item)
+        ? String((item as Record<string, unknown>).engine ?? "").trim()
+        : "";
+      if (rawEngine === "antigravity" || rawEngine === "dsh") engines.add(rawEngine);
+    }
+  }
+  if (!engines.size) return;
+  for (const node of workflow.nodes) {
+    if (node.type !== "role" || !node.roleId) continue;
+    const role = roleDefinitions[node.roleId];
+    if (!role) continue;
+    for (const engine of engines) enableLaunchRoleExecutionEngine(role, engine);
+  }
+}
+
+/** 为启动快照启用 antigravity/dsh 角色 profile；访问模式等约束沿用角色原首选引擎配置。 */
+function enableLaunchRoleExecutionEngine(role: RuntimeRoleDefinition, engine: EngineType): void {
+  const normalized = normalizeRoleExecutionConfig(role.executionConfig, role.executionConfig.preferredEngine);
+  if (normalized.engineProfiles[engine].enabled) return;
+  let sourceAccessMode: AccessMode = "full-access";
+  let sourceAutoCompactPct: number | null = null;
+  let sourceContextWindow: number | null = null;
+  let sourceMaxRetries = 0;
+  for (const candidate of [normalized.preferredEngine, "claude", "codex"] as const) {
+    try {
+      const resolved = resolveRoleExecutionConfigForEngine(normalized, candidate, normalized.preferredEngine);
+      sourceAccessMode = resolved.accessMode;
+      sourceAutoCompactPct = resolved.autoCompactPct ?? null;
+      sourceContextWindow = resolved.contextWindow ?? null;
+      sourceMaxRetries = resolved.maxRetries ?? 0;
+      break;
+    } catch {
+      // 角色未启用该候选引擎时继续回退到其它已启用引擎。
+    }
+  }
+  const defaults = createDefaultRoleExecutionCustomConfig(engine);
+  role.executionConfig = {
+    ...normalized,
+    engineProfiles: {
+      ...normalized.engineProfiles,
+      [engine]: {
+        enabled: true,
+        mode: "custom",
+        customConfig: {
+          ...defaults,
+          accessMode: sourceAccessMode,
+          autoCompactPct: sourceAutoCompactPct,
+          contextWindow: sourceContextWindow,
+          maxRetries: sourceMaxRetries,
+        },
+      },
+    },
+  };
+}
+
 /** 校验强制引擎策略能被完整图中的全部角色执行。 */
 function validateExecutionStrategyForWorkflow(
   workflow: WorkflowRuntimeDefinition,
   roleDefinitions: Record<string, RuntimeRoleDefinition>,
   strategy: ReturnType<typeof normalizeOrchestrationExecutionEngineStrategy>,
 ): string | null {
-  if (strategy !== "force-codex" && strategy !== "force-claude") return null;
-  const targetEngine = strategy === "force-codex" ? "codex" : "claude";
+  const targetEngine = forcedEngineForStrategy(strategy);
+  if (!targetEngine) return null;
   const missingRoles: string[] = [];
   for (const node of workflow.nodes) {
     if (node.type !== "role" || !node.roleId) continue;
@@ -3464,7 +3549,7 @@ function validateExecutionStrategyForWorkflow(
     }
   }
   if (!missingRoles.length) return null;
-  return `当前流程存在未启用 ${targetEngine === "codex" ? "Codex" : "Claude"} 的角色，不能强制切换该引擎：${missingRoles.join("、")}`;
+  return `当前流程存在未启用 ${engineExecutionLabel(targetEngine)} 的角色，不能强制切换该引擎：${missingRoles.join("、")}`;
 }
 
 /**
@@ -3493,9 +3578,8 @@ export function applyWorkflowExecutionDefault(input: {
     return { strategy: input.requestedStrategy, rawOverrides: manualOverrides };
   }
 
-  const requestedForcesEngine = input.requestedStrategy === "force-codex" || input.requestedStrategy === "force-claude";
-  const requestedEngine: EngineType = input.requestedStrategy === "force-codex" ? "codex" : "claude";
-  if (requestedForcesEngine && requestedEngine !== configured.engine) {
+  const requestedForcesEngine = forcedEngineForStrategy(input.requestedStrategy);
+  if (requestedForcesEngine && requestedForcesEngine !== configured.engine) {
     // 本次显式指定的引擎与流程级配置不同，流程级模型无法套用，整体让位给本次选择。
     return { strategy: input.requestedStrategy, rawOverrides: manualOverrides };
   }
@@ -3975,7 +4059,8 @@ function parseSavedExecutionEngineStrategy(
 ): { ok: true; value: OrchestrationExecutionEngineStrategy } | { ok: false; message: string } {
   if (raw == null || raw === "") return { ok: true, value: "follow-role" };
   const value = String(raw).trim();
-  if (value === "follow-role" || value === "force-codex" || value === "force-claude" || value === "smart-planning") {
+  if (value === "follow-role" || value === "force-codex" || value === "force-claude"
+    || value === "force-antigravity" || value === "force-dsh" || value === "smart-planning") {
     return { ok: true, value };
   }
   return { ok: false, message: "参数错误：intake.executionPlan.executionEngineStrategy" };
@@ -4011,7 +4096,7 @@ function parseSavedRoleExecutionOverride(
   const override: OrchestrationRoleExecutionOverride = {};
   const rawEngine = raw.engine;
   if (rawEngine != null && rawEngine !== "") {
-    if (rawEngine !== "claude" && rawEngine !== "codex") {
+    if (rawEngine !== "claude" && rawEngine !== "codex" && rawEngine !== "antigravity" && rawEngine !== "dsh") {
       return { ok: false, message: `参数错误：intake.executionPlan.roleExecutionOverrides.${roleId}.engine` };
     }
     override.engine = rawEngine;

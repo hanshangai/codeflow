@@ -23,14 +23,14 @@ const threadId = "desktop-workflow" as ThreadId;
 const actorUserId = "local:desktop";
 
 /** 只替代引擎执行，保留真实团队协作建卡、准备、实例持久化与请求处理。 */
-function fixture(t: test.TestContext, options?: { extraRole?: boolean }) {
+function fixture(t: test.TestContext, options?: { extraRole?: boolean; threadEngine?: "codex" | "antigravity" | "dsh" }) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "desktop-workflow-"));
   const rootDb = openClientDb({ dbPath: path.join(directory, "test.db") });
   let writer: ClientDbWriterService | undefined;
   t.after(async () => { try { await writer?.close(); } finally { rootDb.close(); fs.rmSync(directory, { recursive: true, force: true }); } });
   rootDb.workspaces.upsert({ id: workspaceId, title: "本机", path: directory });
   const db = rootDb.forWorkspace(workspaceId);
-  db.threads.create({ id: threadId, workspaceId, engine: "codex", title: "本机流程" });
+  db.threads.create({ id: threadId, workspaceId, engine: options?.threadEngine ?? "codex", title: "本机流程" });
   const asset = {
     authorityMode: "legacy",
     workflow: { assetId: "local-workflow", assetType: "workflow", source: { authorityMode: "legacy", createdAt: 1, updatedAt: 1 }, definition: {
@@ -539,11 +539,30 @@ test("会话启动的团队协作继承当前会话的引擎/模型/思考强度
   assert.ok(defaults.roleExecutionOverrides?.developer?.model, "未显式选模型时应使用会话目录的默认模型");
   assert.deepEqual(defaults.roleExecutionOverrides?.developer, defaults.roleExecutionOverrides?.reviewer);
   assert.deepEqual(buildChatSessionExecutionOverride(null, nodes), {});
-  assert.throws(
-    () => buildChatSessionExecutionOverride({ engine: "antigravity", model: null, effort: null }, nodes),
-    (error: any) => error?.code === "CHAT_WORKFLOW_ENGINE_UNSUPPORTED",
-  );
+  const antigravity = buildChatSessionExecutionOverride({ engine: "antigravity", model: "gemini-4-carbon", effort: "high" }, nodes);
+  assert.equal(antigravity.executionEngineStrategy, "force-antigravity");
+  assert.equal(antigravity.roleExecutionOverrides?.developer?.engine, "antigravity");
+  assert.equal(antigravity.roleExecutionOverrides?.developer?.model, "gemini-4-carbon");
+  const dsh = buildChatSessionExecutionOverride({ engine: "dsh", model: "deepseek-flash", effort: "high" }, nodes);
+  assert.equal(dsh.executionEngineStrategy, "force-dsh");
+  assert.equal(dsh.roleExecutionOverrides?.reviewer?.engine, "dsh");
+  assert.equal(dsh.roleExecutionOverrides?.reviewer?.model, "deepseek-flash");
 });
+
+for (const [engine, strategy] of [["antigravity", "force-antigravity"], ["dsh", "force-dsh"]] as const) {
+  test(`会话启动的团队协作支持 ${engine} 引擎并启用角色 profile`, async t => {
+    const h = fixture(t, { threadEngine: engine });
+    h.recommend();
+    const started = await h.request("orch.chat.natural", { text: "确认启动团队协作", requestId: `start-${engine}` });
+    assert.equal(started.status, 200, JSON.stringify(started.body));
+    const view = started.body.view as ChatWorkflowView;
+    const instance = h.db.orchInstances.get(view.task.instanceId as never);
+    assert.ok(instance);
+    assert.equal(instance.runtimeConfig?.executionEngineStrategy, strategy);
+    assert.equal(instance.runtimeConfig?.roleExecutionOverrides?.developer?.engine, engine);
+    assert.equal(instance.roleSnapshots?.developer?.executionConfig.engineProfiles[engine].enabled, true);
+  });
+}
 
 test("主会话按钮和继续文字都把中断的节点交给同一个重试动作", async t => {
   const h = fixture(t);

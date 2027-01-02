@@ -1141,9 +1141,11 @@ function buildTraceFact(
     userMessage: snapshot.user_message,
   });
   const engine = String(snapshot.engine ?? "").trim();
-  if (priceSnapshot && engine !== "claude" && engine !== "codex") throw new Error(`Prompt Snapshot ${snapshot.id} 的计价引擎无效`);
+  if (priceSnapshot && engine !== "claude" && engine !== "codex" && engine !== "antigravity" && engine !== "dsh") {
+    throw new Error(`Prompt Snapshot ${snapshot.id} 的计价引擎无效`);
+  }
   const estimatedCostMicros = priceSnapshot && tokenUsages.length > 0
-    ? calculateRelayCostMicros(engine as "claude" | "codex", tokenTotals, priceSnapshot)
+    ? calculateRelayCostMicros(engine as "claude" | "codex" | "antigravity" | "dsh", tokenTotals, priceSnapshot)
     : null;
   const priceSnapshotJson = estimatedCostMicros === null ? null : JSON.stringify(priceSnapshot);
   const fields = {
