@@ -72,6 +72,7 @@ import type {
   UndoThreadFileChangesResponseBody,
   UpdateThreadPrefsRequestBody,
   UpdateThreadPrefsResponseBody,
+  ThreadId,
   WorkspaceId,
 } from "@codeflowai/shared";
 
@@ -252,6 +253,13 @@ export function getThreadPresentation(
   ctx: ApiRequestContext, body: ReadThreadPresentationRequestBody, opts?: RequestOptions,
 ): Promise<ApiResult<ReadThreadPresentationResponseBody>> {
   return requestJson(ctx, { method: "POST", path: "/api/threads/presentation", body, signal: opts?.signal });
+}
+
+/** 只预热并持久化展示投影，不返回正文；供会话列表空闲预取使用。 */
+export function warmThreadPresentation(
+  ctx: ApiRequestContext, body: { workspaceId: WorkspaceId; threadId: ThreadId }, opts?: RequestOptions,
+): Promise<ApiResult<{ ok: true }>> {
+  return requestJson(ctx, { method: "POST", path: "/api/threads/presentation", body: { ...body, warmOnly: true }, signal: opts?.signal });
 }
 
 /** 按过程及固定版本分页读取完整条目快照，后续使用 afterSeq 补读。 */

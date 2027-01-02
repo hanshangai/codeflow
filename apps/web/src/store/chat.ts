@@ -114,8 +114,8 @@ import { useUiStore } from "./ui";
 import { useConfigStore } from "./config";
 import { isDesktopWorkspace } from "../services/desktop";
 
-/** 首次打开会话拉取的对话事件条数；不足时按 INCREMENTAL_PAGE_SIZE 继续向前翻页。 */
-const DEFAULT_THREAD_LOAD_LIMIT = 2_000;
+/** 首次打开会话拉取的对话事件条数；控制冷会话首屏成本，不足时按 INCREMENTAL_PAGE_SIZE 继续向前翻页。 */
+const DEFAULT_THREAD_LOAD_LIMIT = 500;
 const INCREMENTAL_PAGE_SIZE = 1_000;
 const MAX_THREAD_LOAD_LIMIT = 200_000;
 /** 首屏展示窗口与向上增量窗口的可见消息数。 */

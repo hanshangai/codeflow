@@ -437,7 +437,9 @@ export type ReadThreadPresentationRequestBody = { workspaceId: WorkspaceId; thre
   /** 可见消息窗口大小；省略时读取全部消息。 */
   presentationLimit?: number | null;
   /** 返回位置早于该游标的更早消息窗口；省略时取最新窗口。 */
-  presentationBeforePosition?: number | null };
+  presentationBeforePosition?: number | null;
+  /** 只预热并持久化展示投影、不返回正文；供会话列表空闲预取使用。 */
+  warmOnly?: boolean };
 export type ReadThreadPresentationResponseBody = { presentation: import("../conversation/presentation.js").ThreadPresentation };
 export type LoadThreadProcessRequestBody = {
   workspaceId: WorkspaceId;

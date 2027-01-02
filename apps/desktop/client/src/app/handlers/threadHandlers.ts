@@ -702,6 +702,14 @@ export async function handleThreadsPresentation(ctx: ApiHandlerContext, req: Api
     await ctx.db.ensureThreadPresentation(thread.workspaceId, thread.id, { withDatabase: access });
     prepareMs = performance.now() - prepareStartedAt;
     tracePresentation("presentation_prepare_completed", { prepareMs: Math.round(prepareMs), databaseWaitMs: Math.round(databaseWaitMs) });
+    if (req.method === "threads.presentation" && (req.body as { warmOnly?: unknown })?.warmOnly === true) {
+      const elapsedMs = performance.now() - startedAt;
+      tracePresentation("warm_only_completed", { totalMs: Math.round(elapsedMs), prepareMs: Math.round(prepareMs), databaseWaitMs: Math.round(databaseWaitMs) });
+      if (elapsedMs >= 500) logger.warn("api", "thread presentation warm slow", { code: "THREAD_PRESENTATION_WARM_SLOW", requestId: req.id,
+        workspaceId: thread.workspaceId, threadId: thread.id, elapsedMs, prepareMs, databaseWaitMs });
+      ctx.send({ t: "api.res", id: req.id, status: 200, body: { ok: true } });
+      return;
+    }
     const body = req.body as { processId?: string; afterSeq?: number; cursor?: string; throughSeq?: number; limit?: number;
       presentationLimit?: number; presentationBeforePosition?: number };
     const presentationLimit = parsePresentationLimit(body.presentationLimit);

@@ -1070,7 +1070,9 @@ async function readContextDetail(
     if (payload.detailMode === "presentation" || payload.detailMode === "process" || payload.presentation === "lazy") {
       try {
         await ctx.db.conversationEvents.ensurePresentation(thread.id, { withDatabase: operation => withSharedDatabase(ctx, envelope.operationId, operation) });
-        if (payload.detailMode === "process") {
+        if (payload.detailMode === "presentation" && payload.warmOnly === true) {
+          // 只预热展示投影，不读取正文。
+        } else if (payload.detailMode === "process") {
           Object.assign(response, await withSharedDatabase(ctx, envelope.operationId, () => ctx.db.conversationEvents.readProcess(thread.id, String(payload.processId ?? ""), {
             afterSeq: payload.afterSeq as number | undefined, cursor: payload.cursor as string | undefined,
             throughSeq: payload.throughSeq as number | undefined, limit: payload.limit as number | undefined,

@@ -62,6 +62,20 @@ test("冷投影首次threads.load只回放有界历史并标记后台准备，�
   assert.equal(f.db.forWorkspace(f.workspaceId, { readonly: true }).conversationEvents.readPresentation(f.threadId).version, body.latestSeq);
 });
 
+test("threads.presentation warmOnly 只构建展示投影并返回轻量成功", async t => {
+  const f = fixture(t, 120);
+  f.writer.db.prepare("DELETE FROM conversation_presentations WHERE thread_id = ?").run(f.threadId);
+  const ready = () => f.db.forWorkspace(f.workspaceId, { readonly: true }).conversationEvents.isPresentationReady(f.threadId);
+  assert.equal(ready(), false);
+  const response = await f.load({ warmOnly: true }, "threads.presentation");
+  assert.equal(response.status, 200, JSON.stringify(response.body));
+  assert.deepEqual(response.body, { ok: true });
+  assert.equal(ready(), true);
+  const rejected = await f.load({ warmOnly: "yes" }, "threads.presentation");
+  assert.equal(rejected.status, 400, JSON.stringify(rejected.body));
+  assert.match(String((rejected.body as { message?: unknown }).message ?? ""), /warmOnly/u);
+});
+
 /** 真实 Git/SQLite 夹具只写临时目录，读取经桌面或通用 API 入口。 */
 function fixture(t: test.TestContext, count = 600) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "thread-readonly-"));
@@ -87,7 +101,7 @@ function fixture(t: test.TestContext, count = 600) {
   return { db, writer, ctx, sent, root, workspaceId, threadId,
     filename: path.join(root, ".codeflowai", "workspace.db"), exclude: path.join(root, ".git", "info", "exclude"),
     /** 固定可信归属，只允许测试指定分页参数。 */
-    load(body: Record<string, unknown> = {}, method: "threads.load" | "threads.events" = "threads.load") {
+    load(body: Record<string, unknown> = {}, method: "threads.load" | "threads.events" | "threads.presentation" = "threads.load") {
       return executeDesktopApiRequest(ctx, { method, body: { workspaceId, threadId, ...body } } as DesktopApiRequest,
         { requestId: "readonly-history", startedAt: 1, clientVersion: "1.0.0" });
     },

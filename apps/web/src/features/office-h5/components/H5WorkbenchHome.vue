@@ -18,6 +18,7 @@ import {
   normalizeThreadListSort,
   type EngineType,
   type ThreadGroupId,
+  type ThreadId,
   type ThreadListScope,
   type ThreadSummary,
   type WorkspaceId,
@@ -30,6 +31,8 @@ import IconCodex from "@/shared/icons/IconCodex.vue";
 
 import { getPendingInteractionState, isConversationActivelyProcessing } from "../../chat/chatTypes";
 import { resolveThreadRowStatusBadge, type ThreadListStatusBadge } from "../../threads/threadStatusBadge";
+import { resetThreadPresentationWarmup, scheduleThreadPresentationWarmup } from "../../threads/threadPresentationWarmup";
+import { isSharedWorkspaceSelectionId } from "../../../utils/workspaceId";
 import { useApiContext } from "../../../composables/useApiContext";
 import { useChatStore } from "../../../store/chat";
 import { useConfigStore } from "../../../store/config";
@@ -382,11 +385,35 @@ function restoreProfileSettings(): void {
 
 defineExpose({ restoreProfileSettings });
 
+/** 仅普通会话参与 H5 首页空闲预热，跳过共享空间、运行中与已加载会话。 */
+function canWarmH5ThreadPresentation(thread: ThreadSummary): boolean {
+  const workspaceId = config.workspaceId;
+  if (!workspaceId || isSharedWorkspaceSelectionId(workspaceId)) return false;
+  if (activeFilter.value !== "current") return false;
+  if (chat.loadedThreads[String(thread.id)]) return false;
+  if (chat.threadDisplayRunningStateForThread(thread.id)?.runningTurnId) return false;
+  return (thread.threadType ?? "chat") === "chat";
+}
+
 watch(query, scheduleSearch);
-watch(() => config.workspaceId, () => {
+watch(() => config.workspaceId, (workspaceId) => {
+  resetThreadPresentationWarmup(workspaceId);
   chat.setActiveThreadGroupId(null);
   groupsOpen.value = false;
 });
+
+watch(
+  () => JSON.stringify([
+    String(config.workspaceId ?? ""),
+    visibleThreads.value.filter(canWarmH5ThreadPresentation).slice(0, 3).map(thread => String(thread.id)),
+  ]),
+  (serialized) => {
+    const [workspaceId, threadIds] = JSON.parse(serialized) as [string, string[]];
+    if (!workspaceId) return;
+    scheduleThreadPresentationWarmup(ctx.value, workspaceId as WorkspaceId, threadIds as ThreadId[]);
+  },
+  { immediate: true },
+);
 
 watch(
   () => [route.query.tab, route.query.targetId] as const,
@@ -408,6 +435,7 @@ onBeforeUnmount(() => {
   if (searchTimer) clearTimeout(searchTimer);
   requestSequence += 1;
   createEngineAvailabilityGeneration += 1;
+  resetThreadPresentationWarmup();
 });
 </script>
 

@@ -133,7 +133,7 @@ const ALLOWED_FIELDS = {
   "clientDb.cleanup.start": ["clientId", "inactiveBefore"],
   "turns.interrupt": ["workspaceId", "threadId", "turnId"],
   "threads.load": ["workspaceId", "threadId", "limit", "beforeSeq", "presentation", "presentationLimit", "presentationBeforePosition"],
-  "threads.presentation": ["workspaceId", "threadId", "presentationLimit", "presentationBeforePosition"],
+  "threads.presentation": ["workspaceId", "threadId", "presentationLimit", "presentationBeforePosition", "warmOnly"],
   "threads.process": ["workspaceId", "threadId", "processId", "afterSeq", "cursor", "throughSeq", "limit"],
   "threads.events": ["workspaceId", "threadId", "limit", "beforeSeq"],
   "threads.summary": ["workspaceId", "threadId"],
@@ -987,7 +987,9 @@ function prepareScopedThreadRequestBody(ctx: ApiHandlerContext, method: DesktopA
   if (method === "threads.presentation") {
     validateHistoryInteger(body.presentationLimit, "presentationLimit");
     validateHistoryInteger(body.presentationBeforePosition, "presentationBeforePosition");
-    return { workspaceId, threadId, presentationLimit: body.presentationLimit, presentationBeforePosition: body.presentationBeforePosition };
+    if (body.warmOnly !== undefined && typeof body.warmOnly !== "boolean") throw new DesktopRequestError(400, "warmOnly 必须是布尔值");
+    return { workspaceId, threadId, presentationLimit: body.presentationLimit, presentationBeforePosition: body.presentationBeforePosition,
+      ...(body.warmOnly === true ? { warmOnly: true } : {}) };
   }
   if (method === "threads.process") {
     for (const field of ["afterSeq", "throughSeq", "limit"]) validateHistoryInteger(body[field], field);

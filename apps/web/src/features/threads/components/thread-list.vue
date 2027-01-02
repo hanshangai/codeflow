@@ -33,6 +33,7 @@ import CreateThreadModal from "./create-thread-modal.vue";
 import RenameThreadModal from "./rename-thread-modal.vue";
 import { useCreateThreadEngineAvailability } from "../useCreateThreadEngineAvailability";
 import { isKnowledgeConversation, isKnowledgeExecution, isKnowledgeThread, resolveKnowledgeThreadLocation, shouldClearPrimarySelectionForListFilter } from "../thread-list-navigation";
+import { cancelThreadPresentationWarmupHover, resetThreadPresentationWarmup, scheduleThreadPresentationWarmup, warmThreadPresentationOnHover } from "../threadPresentationWarmup";
 
 defineOptions({ name: "ThreadList" });
 
@@ -801,7 +802,45 @@ onMounted(() => {
 onBeforeUnmount(() => {
   clearSearchRefreshTimer();
   listRef.value?.removeEventListener("scroll", onListScroll);
+  resetThreadPresentationWarmup();
 });
+
+/** 仅普通会话参与展示投影预热；共享空间、运行中、已加载和编排/规格会话不预热。 */
+function canWarmThreadPresentation(item: ThreadSummary): boolean {
+  const workspaceId = config.workspaceId;
+  if (!workspaceId || isSharedWorkspaceSelectionId(workspaceId)) return false;
+  if (chat.loadedThreads[String(item.id)]) return false;
+  if (chat.threadDisplayRunningStateForThread(item.id)?.runningTurnId) return false;
+  return (item.threadType ?? "chat") === "chat";
+}
+
+/** 悬停会话行 150ms 后预热展示投影，移出时取消尚未触发的预热。 */
+function onThreadItemHover(item: ThreadSummary): void {
+  if (!canWarmThreadPresentation(item)) return;
+  warmThreadPresentationOnHover(ctx.value, config.workspaceId, item.id);
+}
+
+function onThreadItemLeave(item: ThreadSummary): void {
+  cancelThreadPresentationWarmupHover(item.id);
+}
+
+watch(
+  () => config.workspaceId,
+  (workspaceId) => { resetThreadPresentationWarmup(workspaceId); },
+);
+
+watch(
+  () => JSON.stringify([
+    String(config.workspaceId ?? ""),
+    visibleThreads.value.filter(canWarmThreadPresentation).slice(0, 3).map(item => String(item.id)),
+  ]),
+  (serialized) => {
+    const [workspaceId, threadIds] = JSON.parse(serialized) as [string, string[]];
+    if (!workspaceId) return;
+    scheduleThreadPresentationWarmup(ctx.value, workspaceId as WorkspaceId, threadIds as ThreadId[]);
+  },
+  { immediate: true },
+);
 
 /** 规格会话通过主会话路由直开，刷新及前进后退沿用原线程。 */
 const selectThread = (thread: ThreadSummary) => {
@@ -1378,6 +1417,8 @@ function getThreadSubtypeLabel(subtype: ThreadSubtype | null): string {
                     'thread-list__item--pinned': Boolean(item.pinnedAt),
                   }"
                   @click="selectThread(item)"
+                  @mouseenter="onThreadItemHover(item)"
+                  @mouseleave="onThreadItemLeave(item)"
                 >
                   <span class="thread-list__engine-icon" :class="`thread-list__engine-icon--${item.engine ?? 'codex'}`">
                     <IconClaude v-if="(item.engine ?? 'codex') === 'claude'" :size="16" />
@@ -1490,6 +1531,8 @@ function getThreadSubtypeLabel(subtype: ThreadSubtype | null): string {
                 'thread-list__item--pinned': Boolean(item.pinnedAt),
               }"
               @click="selectThread(item)"
+              @mouseenter="onThreadItemHover(item)"
+              @mouseleave="onThreadItemLeave(item)"
             >
               <span class="thread-list__engine-icon" :class="`thread-list__engine-icon--${item.engine ?? 'codex'}`">
                 <IconClaude v-if="(item.engine ?? 'codex') === 'claude'" :size="16" />
@@ -1534,6 +1577,8 @@ function getThreadSubtypeLabel(subtype: ThreadSubtype | null): string {
             'thread-list__item--pinned': Boolean(item.pinnedAt),
           }"
           @click="selectThread(item)"
+          @mouseenter="onThreadItemHover(item)"
+          @mouseleave="onThreadItemLeave(item)"
         >
           <span class="thread-list__engine-icon" :class="`thread-list__engine-icon--${item.engine ?? 'codex'}`">
             <IconClaude v-if="(item.engine ?? 'codex') === 'claude'" :size="16" />
