@@ -66,6 +66,12 @@ function isTabActive(tab: EngineKeyTab): boolean {
         </div>
       </a-tab-pane>
 
+      <a-tab-pane key="deepseek" tab="DeepSeek" :disabled="!modelTabsAvailable">
+        <div class="admin-engine-keys-panel__pane">
+          <EngineKeysPanel fill-height engine-scope="claude" provider-scope="deepseek" :active="isTabActive('deepseek')" :hide-disabled-reason-alert="Boolean(statusMessage)" />
+        </div>
+      </a-tab-pane>
+
       <a-tab-pane key="claude" tab="Anthropic Claude" :disabled="!modelTabsAvailable">
         <div class="admin-engine-keys-panel__pane">
           <EngineKeysPanel fill-height engine-scope="claude" provider-scope="anthropic" :active="isTabActive('claude')" :hide-disabled-reason-alert="Boolean(statusMessage)" />
@@ -75,12 +81,6 @@ function isTabActive(tab: EngineKeyTab): boolean {
       <a-tab-pane key="gemini" tab="Google Gemini" :disabled="!modelTabsAvailable">
         <div class="admin-engine-keys-panel__pane">
           <EngineKeysPanel fill-height engine-scope="antigravity" provider-scope="gemini" :active="isTabActive('gemini')" :hide-disabled-reason-alert="Boolean(statusMessage)" />
-        </div>
-      </a-tab-pane>
-
-      <a-tab-pane key="deepseek" tab="DeepSeek" :disabled="!modelTabsAvailable">
-        <div class="admin-engine-keys-panel__pane">
-          <EngineKeysPanel fill-height engine-scope="claude" provider-scope="deepseek" :active="isTabActive('deepseek')" :hide-disabled-reason-alert="Boolean(statusMessage)" />
         </div>
       </a-tab-pane>
 

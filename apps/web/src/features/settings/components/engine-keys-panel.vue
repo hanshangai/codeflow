@@ -46,7 +46,6 @@ import {
   useBuiltInRelayAutoEnableStore,
 } from "../../../store/builtInRelayAutoEnable";
 import { upsertEngineKey, deleteEngineKey, activateEngineKey, deactivateEngineKey, testEngineKey } from "../../../api/engineKeys";
-import { sendMyRelayKeyToEmail } from "../../../api/account";
 import { isSharedWorkspaceSelectionId } from "../../../utils/workspaceId";
 import { trackProductEvent } from "../../../analytics/analytics";
 import EngineCustomModelsPanel from "./EngineCustomModelsPanel.vue";
@@ -105,7 +104,6 @@ const initialLoading = computed(() => (loading.value && !keys.value.length && sc
 const switchingId = ref<string | null>(null);
 const deactivatingId = ref<string | null>(null);
 const deletingId = ref<string | null>(null);
-const sendingRelayKeyId = ref<string | null>(null);
 const relaySyncingProvider = ref<EngineModelProviderId | null>(null);
 const codexSubscription = ref<CodexSubscriptionStatus | null>(null);
 const codexSubscriptionLoading = ref(false);
@@ -197,7 +195,7 @@ const apiKeyInputReadonly = ref(true);
 const testingKey = ref(false);
 const testingKeyId = ref<string | null>(null);
 const testResult = ref<{ ok: boolean; message: string } | null>(null);
-const operating = computed(() => submitting.value || testingKey.value || !!testingKeyId.value || !!switchingId.value || !!deactivatingId.value || !!deletingId.value || !!sendingRelayKeyId.value || !!relaySyncingProvider.value
+const operating = computed(() => submitting.value || testingKey.value || !!testingKeyId.value || !!switchingId.value || !!deactivatingId.value || !!deletingId.value || !!relaySyncingProvider.value
   || codexSubscriptionBusy.value !== null
   || (showCodexSubscriptionCard.value
     && (codexSubscription.value?.login?.status === "starting"
@@ -1725,41 +1723,6 @@ async function doActivate(id: string) {
 }
 
 /** 取消启用当前 Key；迟到响应只影响发起时的账号所有者。 */
-/** 将内置中转 Key 发送到当前账号注册邮箱，不在界面暴露明文。 */
-async function sendBuiltInRelayKeyToEmail(k: EngineKeyEntry): Promise<void> {
-  const target = getKeyRelayTarget(k);
-  if (!target || sendingRelayKeyId.value) return;
-  if (!canUseEngineKeyRoute.value || !config.isAccountSession) {
-    message.info(disabledReason.value || "请先登录账号后再发送内置中转 Key");
-    return;
-  }
-  const shouldApply = captureRelayScope();
-  const requestContext = captureKeyRequestContext(shouldApply);
-  sendingRelayKeyId.value = k.id;
-  try {
-    const res = await sendMyRelayKeyToEmail(requestContext, { providerId: target.providerId });
-    if (!shouldApply()) return;
-    if (!res.ok) throw new Error((res as { message?: string }).message ?? "发送内置中转 Key 失败");
-    message.success(`已将 ${target.label} 内置中转 Key 发送至注册邮箱${res.recipient ? ` ${res.recipient}` : ""}`);
-  } catch (error) {
-    const failure = shouldApply() ? error : createCancelledRequestError("scope-change");
-    if (isCancelledRequestError(failure)) return;
-    const text = failure instanceof Error ? failure.message : String(failure);
-    console.error("[engine-keys.relay-key-send.failed]", {
-      code: "RELAY_KEY_SEND_FAILED",
-      requestId: isApiResultError(failure) && typeof (failure.details as { requestId?: unknown } | undefined)?.requestId === "string"
-        ? (failure.details as { requestId: string }).requestId : null,
-      workspaceId: effectiveWorkspaceId.value,
-      keyId: k.id,
-      providerId: target.providerId,
-      rootCause: text,
-    });
-    message.error(text);
-  } finally {
-    sendingRelayKeyId.value = null;
-  }
-}
-
 async function doDeactivate(id: string) {
   const workspaceId = effectiveWorkspaceId.value;
   if (!canUseEngineKeyRoute.value || !workspaceId) {
@@ -2306,16 +2269,6 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
                   @click="doActivate(k.id)"
                  data-analytics-event="engine_keys_panel_do_activate">
                   启用
-                </a-button>
-                <a-button
-                  v-if="isKeyBuiltInRelay(k)"
-                  size="small"
-                  :loading="sendingRelayKeyId === k.id"
-                  :disabled="actionsDisabled || !config.isAccountSession"
-                  @click="sendBuiltInRelayKeyToEmail(k)"
-                  data-analytics-event="engine_keys_panel_send_built_in_key_email"
-                >
-                  发送到邮箱
                 </a-button>
                 <a-button
                   v-if="!isKeyBuiltInRelay(k)"
