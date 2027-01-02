@@ -53,7 +53,6 @@ test("H5 thread subpages keep a fixed back header and internal scrolling", () =>
 test("H5 thread detail uses its dedicated header, action sheet and compact composer", () => {
   assert.match(layoutSource, /mobile-page--h5-chat/u);
   assert.match(layoutSource, /h5-thread-menu-drawer/u);
-  assert.match(layoutSource, /模型、强度与计划模式/u);
   assert.match(layoutSource, /:surface="isH5Surface \? 'h5' : 'default'"/u);
   assert.match(chatPanelSource, /chat-panel--h5/u);
   assert.match(chatPanelSource, /:surface="props\.surface"/u);
@@ -61,4 +60,14 @@ test("H5 thread detail uses its dedicated header, action sheet and compact compo
   assert.match(composerSource, /props\.surface !== 'h5'/u);
   assert.match(composerSource, /PaperClipOutlined/u);
   assert.match(composerSource, /SendOutlined/u);
+});
+
+test("H5 thread action sheet summarizes real model prefs and closes with correct analytics", () => {
+  assert.doesNotMatch(layoutSource, /模型、强度与计划模式/u, "不再使用与设置入口重复的说明文案");
+  assert.match(layoutSource, /resolveThreadPrefsWithCatalogDefaults\(engine, prefs\)/u);
+  assert.match(layoutSource, /getEngineModelInfo\(engine, modelId\)\?\.displayName/u);
+  assert.match(layoutSource, /class="h5-thread-menu__context"[\s\S]*?aria-label="会话设置"[\s\S]*?openH5ThreadTool\('thread-preferences'\)/u);
+  assert.match(layoutSource, /<IconClaude[\s\S]*?<IconCodex[\s\S]*?<IconDsh[\s\S]*?<IconAntigravity/u);
+  assert.match(layoutSource, /data-analytics-event="mobile_layout_thread_menu_close"/u);
+  assert.doesNotMatch(layoutSource, /threadMenuOpen = false" data-analytics-event="mobile_layout_thread_menu_open"/u);
 });

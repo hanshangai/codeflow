@@ -27,8 +27,21 @@ test("H5 files header keeps only the title", () => {
   assert.doesNotMatch(header, /<button|workspaceTitle|CloudServerOutlined|RightOutlined/u);
 });
 
-test("H5 files header reserves the top safe area", () => {
-  assert.match(panelSource, /\.h5-files__header \{[\s\S]*?min-height: calc\(56px \+ var\(--safe-top\)\);[\s\S]*?padding: calc\(12px \+ var\(--safe-top\)\) 16px 10px;/u);
+test("H5 files header reserves the top safe area and stays compact", () => {
+  assert.match(panelSource, /\.h5-files__header \{[\s\S]*?min-height: calc\(48px \+ var\(--safe-top\)\);[\s\S]*?padding: calc\(8px \+ var\(--safe-top\)\) 16px 4px;/u);
+});
+
+test("H5 file tree hides default excluded dirs, compacts rows and shows folder icons", () => {
+  assert.match(explorerSidebarSource, /:item-height="props\.surface === 'h5' \? 42 : undefined"/u);
+  assert.match(explorerSidebarSource, /:hide-default-excluded-dirs="props\.surface === 'h5'"/u);
+  assert.match(explorerSidebarSource, /props\.surface === 'h5' \? '搜索文件名' : '输入文件名，回车搜索'/u);
+  assert.match(explorerSidebarSource, /@change="onSearchInputChange"/u);
+  assert.match(explorerSidebarSource, /searchDebounceTimer = setTimeout/u);
+  const fileTreeSource = fs.readFileSync("apps/web/src/features/explorer/components/file-tree.vue", "utf8");
+  assert.match(fileTreeSource, /WORKSPACE_PATH_INDEX_DEFAULT_EXCLUSION_GROUPS/u);
+  assert.match(fileTreeSource, /hideDefaultExcludedDirs \? filterExcludedDirectories\(explorer\.treeNodes\)/u);
+  const nodeSource = fs.readFileSync("apps/web/src/features/explorer/components/file-tree-node.vue", "utf8");
+  assert.match(nodeSource, /<FolderOpenOutlined\s+v-if="node\.isDir"/u);
 });
 
 test("mobile bottom tabs never surface above an open full-screen page", () => {

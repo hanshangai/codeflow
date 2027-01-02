@@ -170,12 +170,39 @@ function goBackToLog() {
 }
 
 function doSearch() {
+  if (searchDebounceTimer) {
+    clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = null;
+  }
   searchKeyword.value = searchInput.value;
 }
 
 function onSearchClear() {
+  if (searchDebounceTimer) {
+    clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = null;
+  }
   searchInput.value = "";
   searchKeyword.value = "";
+}
+
+let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** H5 输入停顿后自动搜索，桌面端仍按回车或点击搜索按钮触发。 */
+function onSearchInputChange(): void {
+  if (searchDebounceTimer) {
+    clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = null;
+  }
+  if (!searchInput.value) {
+    onSearchClear();
+    return;
+  }
+  if (props.surface !== "h5") return;
+  searchDebounceTimer = setTimeout(() => {
+    searchDebounceTimer = null;
+    searchKeyword.value = searchInput.value;
+  }, 350);
 }
 
 /** 切换隐藏文件展示状态；搜索结果由 FileTree 按关键词重新拉取。 */
@@ -577,6 +604,10 @@ async function onUploadFileSelected(event: Event): Promise<void> {
 onBeforeUnmount(() => {
   clearGitAheadRefreshTimer();
   clearFileIndexStatusTimer();
+  if (searchDebounceTimer) {
+    clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = null;
+  }
 });
 </script>
 
@@ -597,6 +628,7 @@ onBeforeUnmount(() => {
           class="explorer-sidebar__toolbar-icon-btn explorer-sidebar__hidden-toggle"
           :class="{ 'explorer-sidebar__hidden-toggle--active': explorer.showHiddenFiles }"
           :title="explorer.showHiddenFiles ? '隐藏点文件' : '显示隐藏文件'"
+          :aria-label="explorer.showHiddenFiles ? '隐藏点文件' : '显示隐藏文件'"
           :aria-pressed="explorer.showHiddenFiles"
           @click="toggleHiddenFiles"
          data-analytics-event="explorer_sidebar_toggle_hidden_files">
@@ -631,10 +663,10 @@ onBeforeUnmount(() => {
       </a-button>
       <a-input-search
         v-model:value="searchInput"
-        placeholder="输入文件名，回车搜索"
+        :placeholder="props.surface === 'h5' ? '搜索文件名' : '输入文件名，回车搜索'"
         allow-clear
         @search="doSearch"
-        @change="() => { if (!searchInput) onSearchClear(); }"
+        @change="onSearchInputChange"
       />
     </div>
 
@@ -717,14 +749,15 @@ onBeforeUnmount(() => {
       </template>
     </GitStatusBar>
 
-    <!-- H5 文件行高为 44px，加上树组件的 4px 底部间距。 -->
+    <!-- H5 文件行高为 42px，加上树组件的 4px 底部间距。 -->
     <div v-if="viewMode === 'files'" class="explorer-sidebar__tree">
       <FileTree
         :workspace-id="workspaceId"
         :ctx="ctx"
         :search-keyword="searchKeyword"
         :search-revision="searchRevision"
-        :item-height="props.surface === 'h5' ? 48 : undefined"
+        :item-height="props.surface === 'h5' ? 42 : undefined"
+        :hide-default-excluded-dirs="props.surface === 'h5'"
         @select-file="onSelectFile"
         @upload-to-directory="onUploadToDirectory"
       />
@@ -1035,7 +1068,7 @@ onBeforeUnmount(() => {
 }
 
 .explorer-sidebar--h5 .explorer-sidebar__toolbar {
-  padding: 10px 0 8px;
+  padding: 6px 0 6px;
   border-bottom: 0;
 }
 
@@ -1091,13 +1124,13 @@ onBeforeUnmount(() => {
 }
 
 .explorer-sidebar--h5 .explorer-sidebar__search {
-  padding: 0 0 9px;
+  padding: 0 0 6px;
   border-bottom: 0;
 }
 
 .explorer-sidebar--h5 .explorer-sidebar__search :deep(.ant-input-affix-wrapper),
 .explorer-sidebar--h5 .explorer-sidebar__search :deep(.ant-input-group-addon .ant-btn) {
-  min-height: 44px;
+  min-height: 40px;
   border-color: color-mix(in srgb, var(--app-divider) 78%, transparent);
   color: var(--app-text);
   background: color-mix(in srgb, var(--app-panel-bg) 94%, var(--app-bg));
@@ -1159,20 +1192,20 @@ onBeforeUnmount(() => {
 }
 
 .explorer-sidebar--h5 .explorer-sidebar__tree :deep(.ant-tree-treenode) {
-  min-height: 44px;
+  min-height: 42px;
   align-items: center;
 }
 
 .explorer-sidebar--h5 .explorer-sidebar__tree :deep(.ant-tree-node-content-wrapper) {
-  min-height: 38px;
+  min-height: 36px;
   display: inline-flex;
   align-items: center;
   border-radius: 10px;
 }
 
 .explorer-sidebar--h5 .explorer-sidebar__tree :deep(.ant-tree-switcher) {
-  height: 44px;
-  line-height: 44px;
+  height: 42px;
+  line-height: 42px;
 }
 </style>
 

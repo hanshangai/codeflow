@@ -60,11 +60,11 @@ const unavailableDescription = computed(() => workspaceId.value
 }
 
 .h5-files__header {
-  min-height: calc(58px + var(--safe-top));
+  min-height: calc(48px + var(--safe-top));
   flex: 0 0 auto;
   display: flex;
   align-items: center;
-  padding: calc(12px + var(--safe-top)) 16px 10px;
+  padding: calc(8px + var(--safe-top)) 16px 4px;
   border-bottom: 1px solid color-mix(in srgb, var(--app-divider) 72%, transparent);
   background: color-mix(in srgb, var(--app-bg) 88%, transparent);
   backdrop-filter: blur(22px) saturate(145%);
@@ -74,7 +74,7 @@ const unavailableDescription = computed(() => workspaceId.value
 .h5-files__header h1 {
   margin: 0;
   letter-spacing: 0;
-  font-size: 20px;
+  font-size: 18px;
   line-height: 1.25;
   font-weight: 720;
 }

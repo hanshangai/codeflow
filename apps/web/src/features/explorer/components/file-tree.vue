@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { message } from "ant-design-vue";
 import { DownloadOutlined, FileTextOutlined, FolderOpenOutlined, PlusOutlined, UploadOutlined } from "@ant-design/icons-vue";
-import { describeUserFacingError, type FsSearchIndexStatus, type FsSearchResult, type FsTreeNode, type GitFileStatus, type ThreadId, type WorkspaceId } from "@codeflowai/shared";
+import { WORKSPACE_PATH_INDEX_DEFAULT_EXCLUSION_GROUPS, describeUserFacingError, type FsSearchIndexStatus, type FsSearchResult, type FsTreeNode, type GitFileStatus, type ThreadId, type WorkspaceId } from "@codeflowai/shared";
 import { createCancelledRequestError, isCancelledRequestError, type ApiRequestContext } from "../../../api/request";
 import { downloadWorkspaceFile, fetchFsReadFile, fetchFsSearch, fetchFsStat } from "../../../api/fs";
 import { trackProductEvent } from "../../../analytics/analytics";
@@ -26,6 +26,8 @@ const props = withDefaults(defineProps<{
   searchKeyword?: string;
   searchRevision?: number;
   itemHeight?: number;
+  /** 移动端默认隐藏文件索引排除目录，减少依赖与产物目录噪音。 */
+  hideDefaultExcludedDirs?: boolean;
 }>(), {
   // 虚拟行高须包含树组件的行间距，否则首次滚到末尾时会裁掉文件。
   itemHeight: 30,
@@ -54,6 +56,38 @@ let searchSeq = 0;
 
 const MAX_TEXT_FILE_BYTES = 200 * 1024;
 const EXPLORER_SEARCH_LIMIT = 100;
+const DEFAULT_EXCLUDED_DIR_NAMES = new Set(
+  WORKSPACE_PATH_INDEX_DEFAULT_EXCLUSION_GROUPS.flatMap((group) => group.directoryNames ?? []).map((name) => name.toLowerCase()),
+);
+const DEFAULT_EXCLUDED_ROOT_DIR_NAMES = new Set(
+  WORKSPACE_PATH_INDEX_DEFAULT_EXCLUSION_GROUPS.flatMap((group) => group.rootDirectoryNames ?? []).map((name) => name.toLowerCase()),
+);
+const DEFAULT_EXCLUDED_PATHS = new Set(
+  WORKSPACE_PATH_INDEX_DEFAULT_EXCLUSION_GROUPS.flatMap((group) => group.paths ?? []).map((path) => path.toLowerCase()),
+);
+const DEFAULT_EXCLUDED_PATH_PREFIXES = WORKSPACE_PATH_INDEX_DEFAULT_EXCLUSION_GROUPS
+  .flatMap((group) => group.pathPrefixes ?? []).map((path) => path.toLowerCase());
+
+/** 判断目录是否命中文件索引的内置排除规则（与默认排除清单同源）。 */
+function isDefaultExcludedDirectory(node: FsTreeNode): boolean {
+  if (!node.isDir) return false;
+  const normalizedPath = String(node.path ?? "").trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "").toLowerCase();
+  const name = String(node.name ?? "").trim().toLowerCase();
+  if (DEFAULT_EXCLUDED_DIR_NAMES.has(name)) return true;
+  if (!normalizedPath.includes("/") && DEFAULT_EXCLUDED_ROOT_DIR_NAMES.has(name)) return true;
+  if (DEFAULT_EXCLUDED_PATHS.has(normalizedPath)) return true;
+  return DEFAULT_EXCLUDED_PATH_PREFIXES.some((prefix) => normalizedPath === prefix || normalizedPath.startsWith(`${prefix}/`));
+}
+
+/** 递归过滤命中默认排除规则的目录，保留其余节点结构。 */
+function filterExcludedDirectories(nodes: FsTreeNode[]): FsTreeNode[] {
+  const result: FsTreeNode[] = [];
+  for (const node of nodes) {
+    if (isDefaultExcludedDirectory(node)) continue;
+    result.push(node.children ? { ...node, children: filterExcludedDirectories(node.children) } : node);
+  }
+  return result;
+}
 
 function toDotRelativePath(path: string): string {
   const normalized = String(path ?? "").trim().replace(/\\/g, "/").replace(/^\.\/+/, "");
@@ -232,7 +266,9 @@ function collectDirKeys(nodes: TreeDataItem[]): string[] {
   return keys;
 }
 
-const rawTreeData = computed(() => compactTreeData(toTreeData(explorer.treeNodes)));
+const rawTreeData = computed(() => compactTreeData(toTreeData(
+  props.hideDefaultExcludedDirs ? filterExcludedDirectories(explorer.treeNodes) : explorer.treeNodes,
+)));
 const searchTreeData = computed(() => compactTreeData(toTreeData(searchNodes.value)));
 const treeLoadRevision = ref(0);
 const treeRenderKey = computed(() => `${props.workspaceId}:${explorer.treeVersion}:${treeLoadRevision.value}`);

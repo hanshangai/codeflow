@@ -15,9 +15,7 @@ import {
   MoreOutlined,
   PushpinOutlined,
   RightOutlined,
-  RobotOutlined,
   SearchOutlined,
-  SettingOutlined,
 } from "@ant-design/icons-vue";
 
 import {
@@ -50,6 +48,11 @@ import { useViewport } from "../../composables/useViewport";
 import { getMyRelayKeyStatus } from "../../api/account";
 import { pushLoginRoute } from "../../features/account/loginRedirect";
 import { isConversationActivelyProcessing, isConversationAwaitingInteraction, getPendingInteractionState } from "../../features/chat/chatTypes";
+import { getEngineModelInfo, resolveThreadPrefsWithCatalogDefaults } from "@codeflowai/shared";
+import IconAntigravity from "@/shared/icons/IconAntigravity.vue";
+import IconClaude from "@/shared/icons/IconClaude.vue";
+import IconCodex from "@/shared/icons/IconCodex.vue";
+import IconDsh from "@/shared/icons/IconDsh.vue";
 import { isSharedWorkspaceSelectionId } from "../../utils/workspaceId";
 import { buildThreadUrl, getThreadIdFromUrl, THREAD_URL_CHANGED_EVENT } from "../../features/threads/thread-url";
 import { useMobilePageHistory } from "./useMobilePageHistory";
@@ -282,9 +285,24 @@ const h5ThreadStatusLabel = computed(() => {
   if (showPendingTag.value) return pendingInteraction.value === "approval" ? "等待确认" : "等待补充输入";
   return config.connected ? "CodeFlow 在线" : "CodeFlow 未连接";
 });
+const h5ThreadMenuEngine = computed(() => selectedThread.value?.engine ?? "codex");
+const h5ThreadMenuEngineLabel = computed(() => {
+  const engine = h5ThreadMenuEngine.value;
+  return engine === "claude" ? "Claude" : engine === "antigravity" ? "Antigravity" : engine === "dsh" ? "DSH" : "Codex";
+});
+/** 顶部上下文摘要展示当前会话实际模型与运行配置，避免只重复设置入口说明。 */
 const h5ThreadMenuSummary = computed(() => {
-  const engine = selectedThread.value?.engine === "claude" ? "Claude" : selectedThread.value?.engine === "antigravity" ? "Antigravity" : selectedThread.value?.engine === "dsh" ? "DSH" : "Codex";
-  return `${engine} · 模型、强度与计划模式`;
+  const thread = selectedThread.value;
+  const engine = h5ThreadMenuEngine.value;
+  const prefs = thread ? chat.threadPrefsByThreadId[String(thread.id)] ?? {} : {};
+  const resolved = resolveThreadPrefsWithCatalogDefaults(engine, prefs);
+  const modelId = String(resolved.model ?? "");
+  const modelLabel = getEngineModelInfo(engine, modelId)?.displayName ?? modelId;
+  const parts = [h5ThreadMenuEngineLabel.value];
+  if (modelLabel) parts.push(modelLabel);
+  if (resolved.effort) parts.push(resolved.effort);
+  if (resolved.planMode) parts.push("计划模式");
+  return parts.join(" · ");
 });
 // ── 设置页面 ──
 const settingsPageTab = computed(() => {
@@ -1094,46 +1112,53 @@ function confirmDelete(): void {
       v-if="isH5Surface"
       v-model:open="threadMenuOpen"
       placement="bottom"
-      height="min(72dvh, 610px)"
+      height="min(78dvh, 680px)"
       :closable="false"
       root-class-name="h5-thread-menu-drawer"
     >
       <section class="h5-thread-menu" aria-label="会话操作">
         <header class="h5-thread-menu__header">
           <strong>会话操作</strong>
-          <button type="button" @click="threadMenuOpen = false" data-analytics-event="mobile_layout_thread_menu_open">完成</button>
+          <button type="button" @click="threadMenuOpen = false" data-analytics-event="mobile_layout_thread_menu_close">完成</button>
         </header>
-        <div class="h5-thread-menu__context">
-          <span><RobotOutlined /></span>
-          <div>
+        <button
+          type="button"
+          class="h5-thread-menu__context"
+          aria-label="会话设置"
+          @click="openH5ThreadTool('thread-preferences')"
+          data-analytics-event="mobile_layout_open_h5_thread_tool_thread_preferences"
+        >
+          <span class="h5-thread-menu__context-icon" :class="`h5-thread-menu__context-icon--${h5ThreadMenuEngine}`">
+            <IconClaude v-if="h5ThreadMenuEngine === 'claude'" :size="20" />
+            <IconCodex v-else-if="h5ThreadMenuEngine === 'codex'" :size="18" />
+            <IconDsh v-else-if="h5ThreadMenuEngine === 'dsh'" :size="22" />
+            <IconAntigravity v-else :size="22" />
+          </span>
+          <span class="h5-thread-menu__context-copy">
             <strong>{{ selectedThread?.title || '当前会话' }}</strong>
             <small>{{ h5ThreadMenuSummary }}</small>
-          </div>
-        </div>
+          </span>
+          <RightOutlined class="h5-thread-menu__chevron" aria-hidden="true" />
+        </button>
         <div class="h5-thread-menu__group">
           <button type="button" @click="openH5ThreadTool('thread-history')" data-analytics-event="mobile_layout_open_h5_thread_tool_thread_history">
-            <span class="h5-thread-menu__icon search"><SearchOutlined /></span>
+            <span class="h5-thread-menu__icon"><SearchOutlined /></span>
             <span class="h5-thread-menu__copy"><strong>搜索会话历史</strong><small>按关键词与日期查找消息</small></span>
-            <RightOutlined class="h5-thread-menu__chevron" aria-hidden="true" />
-          </button>
-          <button type="button" @click="openH5ThreadTool('thread-preferences')" data-analytics-event="mobile_layout_open_h5_thread_tool_thread_preferences">
-            <span class="h5-thread-menu__icon settings"><SettingOutlined /></span>
-            <span class="h5-thread-menu__copy"><strong>会话设置</strong><small>模型、强度与计划模式</small></span>
             <RightOutlined class="h5-thread-menu__chevron" aria-hidden="true" />
           </button>
         </div>
         <div class="h5-thread-menu__group">
           <button type="button" @click="openRename" data-analytics-event="mobile_layout_open_rename">
-            <span class="h5-thread-menu__icon edit"><EditOutlined /></span>
+            <span class="h5-thread-menu__icon"><EditOutlined /></span>
             <span class="h5-thread-menu__copy"><strong>重命名</strong><small>修改当前会话名称</small></span>
             <span class="h5-thread-menu__chevron" aria-hidden="true">›</span>
           </button>
           <button type="button" :disabled="pinning || selectedThread?.readOnly" @click="togglePinned" data-analytics-event="mobile_layout_toggle_pinned">
-            <span class="h5-thread-menu__icon pin"><PushpinOutlined /></span>
+            <span class="h5-thread-menu__icon"><PushpinOutlined /></span>
             <span class="h5-thread-menu__copy"><strong>{{ selectedThread?.pinnedAt ? '取消置顶' : '置顶会话' }}</strong><small>调整会话在列表中的位置</small></span>
           </button>
           <button type="button" :disabled="archiving || selectedThread?.readOnly" @click="toggleArchive" data-analytics-event="mobile_layout_toggle_archive">
-            <span class="h5-thread-menu__icon archive"><InboxOutlined /></span>
+            <span class="h5-thread-menu__icon"><InboxOutlined /></span>
             <span class="h5-thread-menu__copy"><strong>{{ selectedThread?.archived ? '取消归档' : '归档会话' }}</strong><small>从默认列表中收起当前会话</small></span>
           </button>
         </div>
@@ -1319,31 +1344,51 @@ function confirmDelete(): void {
 }
 
 .h5-thread-menu__context {
-  min-height: 72px;
+  width: 100%;
+  min-height: 68px;
   display: grid;
-  grid-template-columns: 44px minmax(0, 1fr);
+  grid-template-columns: 44px minmax(0, 1fr) 18px;
   align-items: center;
   gap: 11px;
   margin-bottom: 10px;
-  padding: 12px 14px;
+  padding: 10px 14px;
   border: 1px solid color-mix(in srgb, var(--app-border) 76%, transparent);
   border-radius: 18px;
+  color: var(--app-text);
   background: color-mix(in srgb, var(--app-panel-bg) 94%, transparent);
   box-shadow: 0 9px 24px rgba(20, 20, 19, 0.055);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
 }
 
-.h5-thread-menu__context > span {
+.h5-thread-menu__context:active {
+  background: color-mix(in srgb, var(--h5-chat-brand, #16825d) 7%, var(--app-panel-bg));
+}
+
+.h5-thread-menu__context-icon {
   width: 44px;
   height: 44px;
   display: grid;
   place-items: center;
-  border-radius: 14px;
+  border-radius: 50%;
   color: #fff;
   background: #287f69;
   font-size: 20px;
+  overflow: hidden;
 }
 
-.h5-thread-menu__context div,
+.h5-thread-menu__context-icon--claude { background: var(--app-accent); }
+.h5-thread-menu__context-icon--codex { background: linear-gradient(135deg, #10b981, #0d9488); }
+.h5-thread-menu__context-icon--antigravity,
+.h5-thread-menu__context-icon--dsh {
+  padding: 5px;
+  background: #ffffff;
+  border: 1px solid color-mix(in srgb, var(--app-border) 80%, transparent);
+}
+.h5-thread-menu__context-icon--dsh { color: #4d6bfe; }
+
+.h5-thread-menu__context-copy,
 .h5-thread-menu__copy {
   min-width: 0;
 }
@@ -1370,6 +1415,12 @@ function confirmDelete(): void {
   line-height: 1.35;
 }
 
+.h5-thread-menu__context small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .h5-thread-menu__group {
   overflow: hidden;
   margin-top: 10px;
@@ -1381,12 +1432,12 @@ function confirmDelete(): void {
 
 .h5-thread-menu__group > button {
   width: 100%;
-  min-height: 62px;
+  min-height: 54px;
   display: grid;
-  grid-template-columns: 38px minmax(0, 1fr) 18px;
+  grid-template-columns: 36px minmax(0, 1fr) 18px;
   align-items: center;
   gap: 10px;
-  padding: 8px 13px;
+  padding: 6px 13px;
   border: 0;
   border-bottom: 1px solid var(--app-divider);
   color: var(--app-text);
@@ -1407,21 +1458,15 @@ function confirmDelete(): void {
 }
 
 .h5-thread-menu__icon {
-  width: 38px;
-  height: 38px;
+  width: 36px;
+  height: 36px;
   display: grid;
   place-items: center;
   border-radius: 12px;
   color: #fff;
   background: #66717d;
-  font-size: 17px;
+  font-size: 16px;
 }
-
-.h5-thread-menu__icon.search { background: #3977c6; }
-.h5-thread-menu__icon.settings { background: #287f69; }
-.h5-thread-menu__icon.edit { background: #3f7b68; }
-.h5-thread-menu__icon.pin { background: #a66b1f; }
-.h5-thread-menu__icon.archive { background: #657383; }
 
 .h5-thread-menu__copy strong {
   font-size: 14px;

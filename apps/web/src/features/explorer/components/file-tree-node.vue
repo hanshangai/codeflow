@@ -127,9 +127,13 @@ const mtimeTitle = computed(() => {
 
 <template>
   <span v-if="node" class="file-tree-node" :title="node.path">
+    <FolderOpenOutlined
+      v-if="node.isDir"
+      class="file-tree-node__icon file-tree-node__icon--folder"
+    />
     <component
       :is="fileIcon.component"
-      v-if="fileIcon && !node.isDir"
+      v-else-if="fileIcon"
       class="file-tree-node__icon"
       :class="`file-tree-node__icon--${fileIcon.kind}`"
     />
@@ -160,6 +164,7 @@ const mtimeTitle = computed(() => {
 <style scoped>
 .file-tree-node {
   --file-icon-default: var(--app-muted);
+  --file-icon-folder: #b7873a;
   --file-icon-image: #9b659f;
   --file-icon-markdown: #527a9d;
   --file-icon-code: #6670a8;
@@ -184,6 +189,7 @@ const mtimeTitle = computed(() => {
   flex-shrink: 0;
 }
 
+.file-tree-node__icon--folder { color: var(--file-icon-folder); }
 .file-tree-node__icon--image { color: var(--file-icon-image); }
 .file-tree-node__icon--markdown { color: var(--file-icon-markdown); }
 .file-tree-node__icon--code { color: var(--file-icon-code); }
@@ -197,6 +203,7 @@ const mtimeTitle = computed(() => {
 .file-tree-node__icon--config { color: var(--file-icon-config); }
 
 :global(:root[data-theme="dark"]) .file-tree-node {
+  --file-icon-folder: #d2a55c;
   --file-icon-image: #c58ac9;
   --file-icon-markdown: #7fa8ca;
   --file-icon-code: #929bd0;
