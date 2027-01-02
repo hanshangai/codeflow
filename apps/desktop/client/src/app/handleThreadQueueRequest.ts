@@ -49,6 +49,7 @@ import {
  */
 export interface ThreadQueueKickAdapter {
   forWorkspace?(workspaceId: WorkspaceId): ThreadQueueKickAdapter;
+  resumeWorkspace?(workspaceId: WorkspaceId): void;
   kickIfIdle(threadId: ThreadId): void;
   kickAtActiveTurnBoundary(threadId: ThreadId): void;
   /** 对已持久化但唤醒失败的节点输入只重试唤醒，不重复写入反馈。 */

@@ -141,7 +141,7 @@ export function createClaudeLoginManager(opts?: {
     }
     let child: ChildProcessByStdio<Writable, Readable, Readable>;
     try {
-      child = startTrackedCliProcess(() => spawnLoginProcess(cli, [...cli.argsPrefix, "auth", "login"], loginEnv(cli.command)));
+      child = startTrackedCliProcess("claude", () => spawnLoginProcess(cli, [...cli.argsPrefix, "auth", "login"], loginEnv(cli.command)));
     } catch (error) {
       flow = { status: "failed", verificationUrl: null, message: `无法启动 Claude CLI：${sanitizeMessage(errorMessage(error))}`, startedAt, finishedAt: now() };
       return snapshot()!;

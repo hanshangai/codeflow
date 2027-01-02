@@ -42,7 +42,7 @@ export function createAntigravityLoginManager(opts?: {
     const env = buildAntigravityEnv(cli);
     let child: ChildProcessByStdio<null, Readable, Readable>;
     try {
-      child = startTrackedCliProcess(() => spawn(cli.command, [...cli.argsPrefix, "login"], {
+      child = startTrackedCliProcess("antigravity", () => spawn(cli.command, [...cli.argsPrefix, "login"], {
         env,
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,

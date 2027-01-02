@@ -391,8 +391,7 @@ test("already dispatched pending-node wake remains visible until its acknowledge
     assert.equal(h.resumeInBackgroundCalls.length, 1);
     assert.equal(h.dispatcher.hasInFlightWork(), true);
     finishWake();
-    await new Promise(resolve => setTimeout(resolve, 10));
-    assert.equal(h.dispatcher.hasInFlightWork(), false);
+    await waitFor(() => !h.dispatcher.hasInFlightWork(), "节点唤醒结束后后台工作仍未收口");
   } finally { finishWake(); await new Promise(resolve => setTimeout(resolve, 10)); h.db.close(); }
 });
 
@@ -413,6 +412,61 @@ test("ordinary queue update rejection releases its claim without marking send fa
     assert.equal(saved.failureCode, null);
     assert.equal(h.stateRepo.getState(THREAD_ID).paused, false);
     assert.equal(dispatcher.hasInFlightWork(), false);
+  } finally {
+    if (dispatcher) for (const timer of (dispatcher as any).scheduledKickTimers.values()) clearTimeout(timer);
+    h.db.close();
+  }
+});
+
+test("engine CLI update defers its queue before claim and resumes it after installation", async () => {
+  const h = setup();
+  try {
+    const item = appendOne(h.queueRepo, "等待同引擎 CLI 更新完成");
+    const engineChecks: Array<string | undefined> = [];
+    let updating = true;
+    const ctx = (h.dispatcher as any).ctx;
+    ctx.isTaskAdmissionPaused = (engine?: string) => {
+      engineChecks.push(engine);
+      return engine === "claude" && updating;
+    };
+
+    h.dispatcher.kickIfIdle(THREAD_ID);
+
+    assert.deepEqual(engineChecks, [undefined, "claude"]);
+    assert.equal(h.queueRepo.getById(item.id)?.status, "pending");
+    assert.equal(h.dispatcher.hasInFlightWork(), false);
+
+    let resumedKickCount = 0;
+    (h.dispatcher as any).kick = () => { resumedKickCount += 1; return "empty_node"; };
+    updating = false;
+    h.dispatcher.resumeWorkspace(WORKSPACE_ID);
+    await waitFor(() => resumedKickCount === 1, "安装结束后同引擎队列未重新触发");
+    assert.equal(h.queueRepo.getById(item.id)?.status, "pending");
+  } finally {
+    h.db.close();
+  }
+});
+
+test("CLI update starting after queue claim releases the item back to pending", async () => {
+  const h = setup();
+  let dispatcher: ThreadQueueDispatcher | undefined;
+  try {
+    let updating = false;
+    const ctx = (h.dispatcher as any).ctx;
+    ctx.isTaskAdmissionPaused = (engine?: string) => engine === "claude" && updating;
+    ctx.isCliUpdateInProgress = () => false;
+    dispatcher = new ThreadQueueDispatcher(ctx, () => {
+      updating = true;
+      return { ...ctx, isCliUpdateInProgress: (engine: string) => engine === "claude" };
+    });
+    const item = appendOne(h.queueRepo, "CLI 更新开始前已认领");
+
+    dispatcher.kickIfIdle(THREAD_ID);
+
+    await waitFor(() => h.sentMessages.some(message => message.reason === "appended"), "CLI 更新拒绝后队列项未退回");
+    assert.equal(h.queueRepo.getById(item.id)?.status, "pending");
+    assert.equal(h.stateRepo.getState(THREAD_ID).paused, false);
+    assert.equal(h.queueRepo.getById(item.id)?.failureCode, null);
   } finally {
     if (dispatcher) for (const timer of (dispatcher as any).scheduledKickTimers.values()) clearTimeout(timer);
     h.db.close();
@@ -594,7 +648,7 @@ test("Dispatcher.recoverOnStartup: 退役资产授权显式失败且不占用更
     assert.equal(h.appendPendingNodeInputCalls.length, 1);
     assert.equal(h.resumeInBackgroundCalls.length, 1);
     assert.equal(h.queueRepo.getById(h.retiredItem.id)?.status, "failed");
-    assert.equal(h.dispatcher.hasInFlightWork(), false);
+    await waitFor(() => !h.dispatcher.hasInFlightWork(), "本地队列完成后仍有待调度工作");
     assert.doesNotThrow(() => h.dispatcher.assertNoFailure());
   } finally { h.db.close(); }
 });
@@ -605,7 +659,10 @@ test("Dispatcher.recoverOnStartup: 非退役资产拒绝仍保留后台失败", 
   try {
     (h.dispatcher as any).ctx.assertAssetExecution = () => { throw failure; };
     h.dispatcher.recoverOnStartup();
-    await waitFor(() => h.dispatcher.hasInFlightWork(), "非退役拒绝未保留后台失败");
+    await waitFor(() => {
+      try { h.dispatcher.assertNoFailure(); return false; }
+      catch (error) { return error === failure; }
+    }, "非退役拒绝未保留后台失败");
     assert.equal(h.queueRepo.getById(h.retiredItem.id)?.status, "pending");
     assert.throws(() => h.dispatcher.assertNoFailure(), error => error === failure);
     await assert.rejects(h.dispatcher.waitForIdle(), error => error === failure);
@@ -621,7 +678,10 @@ for (const boundary of ["persistence", "logging"] as const) {
       if (boundary === "persistence") t.mock.method(h.queueRepo, "markFailed", () => { throw failure; });
       else t.mock.method((h.dispatcher as any).ctx.db, "writeWorkspaceLog", () => { throw failure; });
       h.dispatcher.recoverOnStartup();
-      await waitFor(() => h.dispatcher.hasInFlightWork(), "退役拒绝收尾失败被错误释放");
+      await waitFor(() => {
+        try { h.dispatcher.assertNoFailure(); return false; }
+        catch { return true; }
+      }, "退役拒绝收尾失败被错误释放");
       assert.throws(() => h.dispatcher.assertNoFailure());
       await assert.rejects(h.dispatcher.waitForIdle(), error => {
         if (boundary === "persistence") assert.equal(error, failure);

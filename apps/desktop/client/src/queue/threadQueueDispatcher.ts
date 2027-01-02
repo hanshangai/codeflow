@@ -581,6 +581,7 @@ export class ThreadQueueDispatcher {
       this.writeLog("warn", "queue kick skipped: thread not found", { threadId, allowActiveAppend: opts.allowActiveAppend });
       return;
     }
+    if (this.ctx.isTaskAdmissionPaused?.(persistedThread.engine)) return;
     const workspaceId = persistedThread.workspaceId as WorkspaceId;
     const migrationOperationId = this.ctx.workspaceOperationGate?.getMigrationOperationId(workspaceId) ?? null;
     if (migrationOperationId) {
@@ -866,21 +867,21 @@ export class ThreadQueueDispatcher {
 
     let task: Promise<void>;
     let admissionPaused: boolean;
-    try { admissionPaused = this.ctx.isTaskAdmissionPaused?.() === true; }
+    try { admissionPaused = this.ctx.isTaskAdmissionPaused?.(persistedThread.engine) === true; }
     catch (error) {
       let failure = error;
       try {
-        try { this.releaseUpdateClaim(next, workspaceId, threadId); }
-        catch (cleanupError) { failure = new AggregateError([error, cleanupError], "DESKTOP_UPDATE_QUEUE_CLAIM_CLEANUP_FAILED", { cause: error }); }
-        this.writeLog("error", "desktop update admission query failed after queue claim", {
-          code: "DESKTOP_UPDATE_ADMISSION_QUERY_FAILED", requestId: `queue-update:${next.id}`, workspaceId, threadId,
+        try { this.releaseAdmissionClaim(next, workspaceId, threadId); }
+        catch (cleanupError) { failure = new AggregateError([error, cleanupError], "TASK_ADMISSION_QUEUE_CLAIM_CLEANUP_FAILED", { cause: error }); }
+        this.writeLog("error", "task admission query failed after queue claim", {
+          code: "TASK_ADMISSION_QUERY_FAILED", requestId: `queue-admission:${next.id}`, workspaceId, threadId,
           queueItemId: next.id, attemptCount: next.attemptCount,
         }, { error: failure });
         throw failure;
       } finally { this.inFlight.delete(tid); }
     }
     if (admissionPaused) {
-      try { this.releaseUpdateClaim(next, workspaceId, threadId); }
+      try { this.releaseAdmissionClaim(next, workspaceId, threadId); }
       finally { this.inFlight.delete(tid); }
       return;
     }
@@ -896,6 +897,7 @@ export class ThreadQueueDispatcher {
       task = this.executeQueueSend(next, workspaceId, threadId);
     }
     this.trackBackgroundOperation(threadId, task, () => {
+      if (this.ctx.isTaskAdmissionPaused?.(persistedThread.engine)) return;
       if (this.ctx.db.threadQueueStates.getState(threadId).paused) return;
       if (activeTurn && opts.allowActiveAppend) {
         this.scheduleKickIfIdle(threadId, 0, true);
@@ -1132,7 +1134,10 @@ export class ThreadQueueDispatcher {
 
     const task = Promise.resolve()
       .then(async () => {
-        if (this.ctx.isTaskAdmissionPaused?.()) { this.orchestrationWakeRequests.delete(wakeKey); return false; }
+        if (this.ctx.isTaskAdmissionPaused?.(this.ctx.db.threads.get(threadId)?.engine)) {
+          this.orchestrationWakeRequests.delete(wakeKey);
+          return false;
+        }
         const context = await this.withDatabase(() => this.requireReadyExecutionContext(threadId));
         await context.orchEngine.resumeInBackground(binding.instanceId);
         return true;
@@ -1372,6 +1377,7 @@ export class ThreadQueueDispatcher {
         if (attempt >= delays.length - 1) return;
         const persistedThread = this.ctx.db.threads.get(threadId);
         if (!persistedThread) return;
+        if (this.ctx.isTaskAdmissionPaused?.(persistedThread.engine)) return;
         const state = this.ctx.db.threadQueueStates.getState(threadId);
         const hasPending = this.ctx.db.threadMessageQueue.listActiveByThread(threadId).some((item) => item.status === "pending");
         if (hasPending && !state.paused && !this.inFlight.has(tid)) {
@@ -1947,8 +1953,8 @@ export class ThreadQueueDispatcher {
       // RPC 协议层 ack 失败（参数错误 / active turn 冲突 / subtype 拒绝 / 其他 4xx-5xx）
       // 失败必同时暂停消费；用单次 reason="failed" 通知前端，避免重复 list 拉取
       const reason = ackError ?? { code: "send_failed", message: "send failed" };
-      if (reason.code === "DESKTOP_UPDATE_TASKS_PAUSED") {
-        this.releaseUpdateClaim(item, workspaceId, threadId);
+      if (reason.code === "DESKTOP_UPDATE_TASKS_PAUSED" || reason.code === "CLI_UPDATE_BUSY") {
+        this.releaseAdmissionClaim(item, workspaceId, threadId);
         return;
       }
       if (this.deferFreshTurnReservationConflict(item, workspaceId, threadId, reason)) return;
@@ -1979,12 +1985,12 @@ export class ThreadQueueDispatcher {
     });
   }
 
-  /** 更新尚未派发的认领按 attempt 退回 pending，保留原业务暂停；冲突显式失败。 */
-  private releaseUpdateClaim(item: Pick<ThreadMessageQueueItem, "id" | "attemptCount">, workspaceId: WorkspaceId, threadId: ThreadId): void {
+  /** 安装或更新期间尚未派发的认领按 attempt 退回 pending；冲突显式失败。 */
+  private releaseAdmissionClaim(item: Pick<ThreadMessageQueueItem, "id" | "attemptCount">, workspaceId: WorkspaceId, threadId: ThreadId): void {
     if (!this.ctx.db.threadMessageQueue.releaseClaim(item.id, item.attemptCount)) {
-      const message = `更新暂停队列认领释放失败：queueItemId=${item.id}`;
-      this.writeLog("error", "desktop update could not release queue claim", {
-        code: "DESKTOP_UPDATE_QUEUE_CLAIM_CONFLICT", requestId: `queue-update:${item.id}`, workspaceId, threadId,
+      const message = `准入暂停队列认领释放失败：queueItemId=${item.id}`;
+      this.writeLog("error", "task admission could not release queue claim", {
+        code: "TASK_ADMISSION_QUEUE_CLAIM_CONFLICT", requestId: `queue-admission:${item.id}`, workspaceId, threadId,
         queueItemId: item.id, attemptCount: item.attemptCount, rootCause: message,
       });
       throw new Error(message);

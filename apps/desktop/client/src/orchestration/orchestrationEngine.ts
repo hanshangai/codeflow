@@ -173,7 +173,7 @@ export type OrchestrationEngineContext = {
   /** 恢复及每次真实派发前复验固定资产来源，不影响已开始的回合收尾。 */
   assertAssetExecution?: (instance: OrchestrationInstance) => void;
   /** 读取 Client 生命周期准入；更新询问期间仅等待后续派发，不改变实例暂停态。 */
-  isTaskAdmissionPaused?: () => boolean;
+  isTaskAdmissionPaused?: (engine?: EngineType) => boolean;
   assertWorkspaceWriteAvailable?: (workspaceId: WorkspaceId, instanceId: OrchestrationId) => void;
   /** 目录被占用时等待其释放；未注入时退化为同步断言。 */
   waitWorkspaceWriteAvailable?: (
@@ -3330,8 +3330,22 @@ export class OrchestrationEngine {
       });
       if (!prepared) return;
 
-      // 2. 创建子线程并执行
-      const execution = await this.executeSubThread(instance, node, role, prepared.builtPrompt, prepared.executionPrefs, prepared.runtimeEvidence, prepared.roleSkills, attempt.id);
+      // CLI 更新只暂停目标引擎节点，其他引擎的工作流节点继续执行。
+      const engine = prepared.executionPrefs.engine;
+      while (this.ctx.isTaskAdmissionPaused?.(engine)) {
+        if (this.stopping || !this.runningInstances.has(instanceId) || this.runningInstances.get(instanceId)?.cancelled
+          || !(await this.withDatabase(() => this.canContinueNodeAttempt(instanceId, node, attempt.id, "model-dispatch")))) return;
+        await new Promise<void>(resolve => setTimeout(resolve, 25));
+      }
+
+      // 节点准备期间登记目标引擎活动，安装方据此拒绝切换其运行时。
+      const releaseEngineOperation = this.ctx.sessions.beginEngineOperation?.(engine);
+      let execution: Awaited<ReturnType<typeof this.executeSubThread>>;
+      try {
+        execution = await this.executeSubThread(instance, node, role, prepared.builtPrompt, prepared.executionPrefs, prepared.runtimeEvidence, prepared.roleSkills, attempt.id);
+      } finally {
+        releaseEngineOperation?.();
+      }
       if (!await this.withDatabase(() => this.canContinueNodeAttempt(instanceId, node, attempt.id, "execution-completed"))) return;
       await this.finalizeRoleExecution(instanceId, node, instance, role, execution, attempt.id);
     } catch (e) {

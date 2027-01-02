@@ -165,6 +165,8 @@ export class ThreadSessionManager {
   private readonly disposingByThreadId = new Map<ThreadId, ThreadDisposal>();
   private readonly deletingThreadIds = new Set<ThreadId>();
   private readonly activeOperationCountByThreadId = new Map<ThreadId, number>();
+  private readonly activeEngineOperationCount = new Map<EngineType, number>();
+  private readonly cliUpdateEngines = new Set<EngineType>();
   private readonly engineProcesses = new EngineProcessRuntime();
   private readonly codexAppServer: CodexAppServerManager;
   private readonly idleCleanup: NormalizedSessionIdleCleanupOptions;
@@ -245,6 +247,7 @@ export class ThreadSessionManager {
   /** 获取或创建 thread 对应的引擎会话；编排 worktree 可通过 workspacePath 指定执行目录。 */
   getOrCreate(thread: ThreadRuntime, options?: { workspacePath?: string }): ThreadEngineSession {
     this.assertNotStopping();
+    this.assertCliUpdateAllowed(thread.engine, thread.threadId);
     this.assertThreadAvailable(thread.threadId, thread);
     if (thread.engine === "codex" && this.codexRestartInFlight
       && (!this.codexRestartInFlight.threadId || this.codexRestartInFlight.threadId === thread.threadId)) {
@@ -485,6 +488,7 @@ export class ThreadSessionManager {
     onSessionBindingDropped?: () => void;
   }): IsolatedThreadSessionHandle {
     this.assertNotStopping();
+    this.assertCliUpdateAllowed(input.engine, input.sessionKey as ThreadId);
     if (input.engine === "codex" && this.codexRestartInFlight) {
       throw new Error("Codex app-server 正在重启，请稍后重试");
     }
@@ -810,6 +814,22 @@ export class ThreadSessionManager {
     };
   }
 
+  /** 记录尚未创建引擎会话的工作流节点准备，避免 CLI 更新释放其空闲会话。 */
+  beginEngineOperation(engine: EngineType): () => void {
+    if (this.cliUpdateEngines.has(engine)) {
+      throw Object.assign(new Error(`${engine} CLI 正在安装或更新，请稍后重试`), { code: "CLI_UPDATE_BUSY", engine });
+    }
+    this.activeEngineOperationCount.set(engine, (this.activeEngineOperationCount.get(engine) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const next = (this.activeEngineOperationCount.get(engine) ?? 1) - 1;
+      if (next > 0) this.activeEngineOperationCount.set(engine, next);
+      else this.activeEngineOperationCount.delete(engine);
+    };
+  }
+
   /** 锁住一组待删会话，直到资源释放、事务提交和内存清理全部结束。 */
   beginThreadDeletion(threadIds: ReadonlyArray<ThreadId>): () => void {
     const ids = [...new Set(threadIds)].sort((left, right) => String(left).localeCompare(String(right)));
@@ -831,10 +851,45 @@ export class ThreadSessionManager {
     };
   }
 
-  /** 安装前检查运行、写入收尾及会话资源回收。 */
-  hasCliUpdateActivity(): boolean {
-    return this.activeOperationCountByThreadId.size > 0 || this.disposingByThreadId.size > 0
+  /** 检查目标引擎的回合、会话写入和释放活动。 */
+  hasCliUpdateActivity(engine?: EngineType): boolean {
+    if (!engine) return this.activeEngineOperationCount.size > 0 || this.activeOperationCountByThreadId.size > 0 || this.disposingByThreadId.size > 0
       || this.codexRestartInFlight !== null || this.listActiveTurns().length > 0;
+    const threadEngine = (threadId: ThreadId): EngineType | null =>
+      this.sessions.get(threadId)?.session.engine ?? this.opts.threads.get(threadId)?.engine ?? null;
+    return this.listActiveTurns().some(turn => turn.engine === engine)
+      || (this.activeEngineOperationCount.get(engine) ?? 0) > 0
+      || [...this.activeOperationCountByThreadId.keys()].some(threadId => threadEngine(threadId) === engine)
+      || [...this.disposingByThreadId].some(([threadId, disposal]) =>
+        (disposal.record?.session.engine ?? threadEngine(threadId)) === engine)
+      || (engine === "codex" && this.codexRestartInFlight !== null);
+  }
+
+  /** 独占目标引擎运行时，避免安装期间创建或复用该引擎会话。 */
+  beginCliUpdate(engine: EngineType): () => void {
+    if (this.cliUpdateEngines.has(engine) || this.hasCliUpdateActivity(engine)) {
+      throw Object.assign(new Error(`${engine} 引擎仍有活动任务，不能安装或更新`), {
+        code: "CLI_UPDATE_BUSY",
+        engine,
+      });
+    }
+    this.cliUpdateEngines.add(engine);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.cliUpdateEngines.delete(engine);
+    };
+  }
+
+  /** 拒绝安装或更新期间触发目标引擎的新会话操作。 */
+  private assertCliUpdateAllowed(engine: EngineType, threadId: ThreadId): void {
+    if (!this.cliUpdateEngines.has(engine)) return;
+    throw Object.assign(new Error(`${engine} CLI 正在安装或更新，请稍后重试：threadId=${threadId}`), {
+      code: "CLI_UPDATE_BUSY",
+      engine,
+      threadId,
+    });
   }
 
   /** 只读汇总运行中的回合，供退出确认与运行态展示使用。 */

@@ -93,6 +93,37 @@ test("ThreadSessionManager 区分回合存活与追加通道，且不改变未�
   assert.equal(manager.canAppendInput(threadId), true);
 });
 
+test("CLI 更新只锁定目标引擎并拒绝其新会话", async () => {
+  const workspaceId = "ws-engine-update-gate" as WorkspaceId;
+  const threads = new ThreadStore();
+  const manager = new ThreadSessionManager({
+    writeWorkspaceLog: testEngineWorkspaceLog,
+    workspaces: new Map([[workspaceId, "D:/isolated"]]),
+    threads,
+    sessionIdleCleanup: { enabled: false },
+  });
+  const claudeThread = threads.create({ threadId: "thread-update-claude" as ThreadId, workspaceId, engine: "claude", title: "Claude" });
+  const dshThread = threads.create({ threadId: "thread-update-dsh" as ThreadId, workspaceId, engine: "dsh", title: "DSH" });
+  const releaseDshUpdate = manager.beginCliUpdate("dsh");
+  let claudeSession: ThreadEngineSession | null = null;
+  try {
+    assert.equal(manager.hasCliUpdateActivity("claude"), false);
+    assert.throws(() => manager.getOrCreate(dshThread), { code: "CLI_UPDATE_BUSY" });
+    assert.throws(() => manager.createIsolatedSession({ sessionKey: "isolated-update-dsh", workspaceId, engine: "dsh", onSessionId() {} }), { code: "CLI_UPDATE_BUSY" });
+    claudeSession = manager.getOrCreate(claudeThread);
+    assert.equal(claudeSession.engine, "claude");
+    const releaseClaudeOperation = manager.beginEngineOperation("claude");
+    try { assert.throws(() => manager.beginCliUpdate("claude"), { code: "CLI_UPDATE_BUSY" }); }
+    finally { releaseClaudeOperation(); }
+    (claudeSession as any).hasActiveTurn = () => true;
+    assert.throws(() => manager.beginCliUpdate("claude"), { code: "CLI_UPDATE_BUSY" });
+  } finally {
+    if (claudeSession) (claudeSession as any).hasActiveTurn = () => false;
+    releaseDshUpdate();
+    await manager.stopAndDrain();
+  }
+});
+
 test("普通及隔离 Claude 会话沿原工作区接收事件容量等待入口", async () => {
   const workspaceId = "ws-claude-event-capacity" as WorkspaceId;
   const threadId = "thread-claude-event-capacity" as ThreadId;

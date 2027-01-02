@@ -16,7 +16,7 @@ import {
   handleNpmInstall,
   handleSoftwareUpdateStatus,
 } from "../src/app/handlers/softwareUpdateHandlers.js";
-import { beginCliActivation, beginCliRequest, cliUpdateBusy, isCliActivationInProgress } from "../src/app/handlers/globalNpmInstallLock.js";
+import { acquireGlobalNpmInstall, beginCliActivation, beginCliRequest, cliUpdateBusy, isCliActivationInProgress } from "../src/app/handlers/globalNpmInstallLock.js";
 
 const fixtureNpmCli = fileURLToPath(new URL("./fixtures/fake-npm-cli.cjs", import.meta.url));
 
@@ -80,6 +80,28 @@ test("CLI activation and out-of-session CLI requests are mutually exclusive", ()
     release();
   }
   assert.equal(isCliActivationInProgress(), false);
+});
+
+test("CLI install locks and activation gates are isolated by engine", () => {
+  const claudeInstall = acquireGlobalNpmInstall("Claude install", "claude");
+  assert.equal(claudeInstall.ok, true);
+  const dshInstall = acquireGlobalNpmInstall("DSH install", "dsh");
+  assert.equal(dshInstall.ok, true, "另一个引擎可并行安装");
+  assert.equal(acquireGlobalNpmInstall("Claude update", "claude").ok, false, "同一引擎安装互斥");
+  assert.equal(acquireGlobalNpmInstall("Client update").ok, false, "全局客户端更新仍与引擎安装互斥");
+  if (claudeInstall.ok) claudeInstall.release();
+  if (dshInstall.ok) dshInstall.release();
+
+  const releaseClaude = beginCliActivation("claude");
+  try {
+    assert.equal(isCliActivationInProgress("claude"), true);
+    assert.equal(isCliActivationInProgress("dsh"), false);
+    const releaseDshRequest = beginCliRequest("dsh");
+    releaseDshRequest();
+    assert.throws(() => beginCliRequest("claude"), { code: "CLI_UPDATE_BUSY" });
+  } finally {
+    releaseClaude();
+  }
 });
 
 test("all CLI installers defer when a local engine task is active", async t => {

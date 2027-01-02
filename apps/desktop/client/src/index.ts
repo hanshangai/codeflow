@@ -1676,8 +1676,9 @@ async function main(options?: { apiKeyOverride?: unknown }) {
       });
     }
   };
-  /** CLI 切换与桌面更新共享新任务的准入检查。 */
-  const isTaskAdmissionPaused = () => isCliActivationInProgress() || (desktopLifecycle?.isTaskAdmissionPaused() ?? false);
+  /** 桌面更新暂停所有新任务；CLI 安装只暂停目标引擎。 */
+  const isTaskAdmissionPaused = (engine?: EngineType) => (engine ? isCliActivationInProgress(engine) : false)
+    || (desktopLifecycle?.isTaskAdmissionPaused() ?? false);
   const controlledExperiments = new ControlledExperimentExecutor({
     db,
     withLegacyDatabase: withDatabase,
@@ -1945,34 +1946,33 @@ async function main(options?: { apiKeyOverride?: unknown }) {
     antigravityAuth,
     claudeAuth,
     isTaskAdmissionPaused,
-    async assertCliUpdateIdle(requestId) {
-      if (shutdownRequested || desktopLifecycle?.isTaskAdmissionPaused()
-        || (desktopUpdateControl ? await desktopUpdateControl.hasCliUpdateActivity(requestId) : sessions.hasCliUpdateActivity())
-        || shutdownRequested || desktopLifecycle?.isTaskAdmissionPaused()) throw cliUpdateBusy();
+    async assertCliUpdateIdle(requestId, engine) {
+      if (!engine || shutdownRequested || desktopLifecycle?.isTaskAdmissionPaused()
+        || sessions.hasCliUpdateActivity(engine)) throw cliUpdateBusy();
     },
-    /** 验证空闲后释放目标引擎的驻留进程，给 Windows 目录切换让出文件句柄。 */
+    /** 只冻结并释放目标引擎，避免 CLI 安装影响其他引擎任务。 */
     async acquireCliActivation(requestId, engine) {
-      const release = beginCliActivation();
-      const resume = async () => {
-        release();
-        if (!shutdownRequested && !isTaskAdmissionPaused()) {
-          await desktopUpdateControl?.resume({ requestId, signal: new AbortController().signal });
-        }
-      };
+      if (!engine) throw cliUpdateBusy();
+      const releaseEngineUpdate = sessions.beginCliUpdate(engine);
+      let releaseActivation: (() => void) | null = null;
       try {
-        await apiHandlerContext.assertCliUpdateIdle!(requestId);
-        if (engine) {
-          await sessions.releaseIdleSessionsForEngine(engine);
-          if (engine === "codex") await sessions.restartCodexProcesses();
-          await apiHandlerContext.assertCliUpdateIdle!(requestId);
-        }
+        releaseActivation = beginCliActivation(engine);
+        await apiHandlerContext.assertCliUpdateIdle!(requestId, engine);
+        await sessions.releaseIdleSessionsForEngine(engine);
+        if (engine === "codex") await sessions.restartCodexProcesses();
+        await apiHandlerContext.assertCliUpdateIdle!(requestId, engine);
       } catch (error) {
-        try { await resume(); }
-        catch (resumeError) { throw new AggregateError([error, resumeError], "CLI 准入与任务恢复均失败", { cause: error }); }
+        releaseActivation?.();
+        releaseEngineUpdate();
         throw error;
       }
-      return resume;
+      return async () => {
+        releaseActivation?.();
+        releaseEngineUpdate();
+        for (const workspaceId of workspaces.keys()) apiHandlerContext.queueDispatcher?.resumeWorkspace?.(workspaceId);
+      };
     },
+    isCliUpdateInProgress: engine => isCliActivationInProgress(engine),
     db,
     /** 单次认证请求拥有归因扫描；不启动timer，取消需求后停止后续claim。 */
     async syncCodeAttribution(workspaceId, roundId) {

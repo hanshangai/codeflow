@@ -161,7 +161,7 @@ function readRuntimeEnv(env: NodeJS.ProcessEnv, key: string): string {
 export async function readPrivateCliRuntimeConfig(
   env: NodeJS.ProcessEnv = process.env,
   requestId?: string,
-  options?: { recover?: boolean; acquireRecovery?: () => Promise<() => Promise<void>> },
+  options?: { recover?: boolean; acquireRecovery?: (engine: PrivateCliEngine) => Promise<() => Promise<void>> },
 ): Promise<PrivateCliRuntimeConfig | null> {
   const root = readRuntimeEnv(env, "CODEFLOWAI_CLI_RUNTIME_ROOT");
   const npmCliPath = readRuntimeEnv(env, "CODEFLOWAI_CLI_NPM_CLI");
@@ -197,11 +197,12 @@ export async function readPrivateCliRuntimeConfig(
   }
   // 状态探测与安装共享互斥；只有发现可恢复的旧目录才暂停引擎准入。
   if (options?.recover !== false) {
-    const lock = acquireGlobalNpmInstall("检查私有 CLI 崩溃恢复");
-    if (lock.ok) {
+    for (const engine of ["claude", "codex"] as const) {
+      const lock = acquireGlobalNpmInstall(`检查 ${engine} CLI 崩溃恢复`, engine);
+      if (!lock.ok) continue;
       try {
-        await recoverPrivateCliRuntime(root, "claude", requestId, options?.acquireRecovery);
-        await recoverPrivateCliRuntime(root, "codex", requestId, options?.acquireRecovery);
+        await recoverPrivateCliRuntime(root, engine, requestId,
+          options?.acquireRecovery ? () => options.acquireRecovery!(engine) : undefined);
       } finally {
         lock.release();
       }

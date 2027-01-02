@@ -246,7 +246,7 @@ export function createCodexSubscriptionLoginManager(options: CodexSubscriptionLo
     const args = [...cli.argsPrefix, "login", "--device-auth"];
     let child: ChildProcess;
     try {
-      child = startTrackedCliProcess(() => spawnLoginProcess(cli, args, spawnProcess));
+      child = startTrackedCliProcess("codex", () => spawnLoginProcess(cli, args, spawnProcess));
     } catch (error) {
       await settleOrphanStart("failed", `无法启动 Codex CLI：${describeError(error)}`);
       return snapshot()!;

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { handleApiRequest, type ApiHandlerContext, type ApiRequestMessage } from "../src/app/handleApiRequest.js";
+import { handleApiRequest, rejectPausedTaskAdmission, type ApiHandlerContext, type ApiRequestMessage } from "../src/app/handleApiRequest.js";
 import { logger } from "../src/logger.js";
 
 const startMethods = [
@@ -75,4 +75,16 @@ test("admission callback failure is observable and does not dispatch", async () 
   const f = fixture(() => { throw failure; });
   await assert.rejects(() => handleApiRequest(f.ctx, f.request("threads.sendMessage")), error => error === failure);
   assert.deepEqual(f.sent, []);
+});
+
+test("CLI install admission blocks only the thread using that engine", () => {
+  const f = fixture(() => false);
+  f.ctx.db.threads = { get: () => ({ engine: "dsh" }) } as never;
+  f.ctx.isCliUpdateInProgress = engine => engine === "dsh";
+
+  assert.equal(rejectPausedTaskAdmission(f.ctx, f.request("threads.sendMessage")), true);
+  assert.equal(f.sent[0].body.code, "CLI_UPDATE_BUSY");
+
+  f.ctx.db.threads = { get: () => ({ engine: "claude" }) } as never;
+  assert.equal(rejectPausedTaskAdmission(f.ctx, f.request("threads.sendMessage")), false);
 });

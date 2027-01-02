@@ -17,7 +17,7 @@ import type {
 } from "@codeflowai/shared";
 
 import { buildAntigravityStatus, buildClaudeStatus, buildCodexStatus, buildDshStatus, runCli } from "./engineHandlers.js";
-import { acquireGlobalNpmInstall, beginCliRequest, cliUpdateBusy, isCliActivationInProgress } from "./globalNpmInstallLock.js";
+import { acquireGlobalNpmInstall, beginCliRequest } from "./globalNpmInstallLock.js";
 import {
   assertPrivateInstallVersion,
   buildPrivateSoftwareUpdateItems,
@@ -981,7 +981,7 @@ async function handlePrivateNpmInstall(
   }
 
   if (!await checkCliUpdateIdle(ctx, req, engine)) return;
-  const lock = acquireGlobalNpmInstall(`私有 CLI 安装：${engine}`);
+  const lock = acquireGlobalNpmInstall(`私有 CLI 安装：${engine}`, engine);
   if (!lock.ok) {
     ctx.send({
       t: "api.res",
@@ -1009,7 +1009,7 @@ async function handlePrivateNpmInstall(
         npmCliPath: input.config.npmCliPath,
         attempts,
         requestId: req.id,
-        acquireActivation: ctx.acquireCliActivation ? releaseIdle => ctx.acquireCliActivation!(req.id, releaseIdle ? engine : undefined) : undefined,
+        acquireActivation: ctx.acquireCliActivation ? () => ctx.acquireCliActivation!(req.id, engine) : undefined,
       });
     } catch (error) {
       const code = readErrorCode(error, "PRIVATE_CLI_INSTALL_FAILED");
@@ -1084,7 +1084,7 @@ export async function handleSoftwareUpdateStatus(ctx: ApiHandlerContext, req: Ap
   let privateConfig: PrivateCliRuntimeConfig | null;
   try {
     privateConfig = await readPrivateCliRuntimeConfig(process.env, req.id, {
-      acquireRecovery: ctx.acquireCliActivation ? () => ctx.acquireCliActivation!(req.id) : undefined,
+      acquireRecovery: ctx.acquireCliActivation ? engine => ctx.acquireCliActivation!(req.id, engine) : undefined,
     });
   } catch (error) {
     if (readErrorCode(error, "") === "CLI_UPDATE_BUSY") {
@@ -1095,15 +1095,24 @@ export async function handleSoftwareUpdateStatus(ctx: ApiHandlerContext, req: Ap
     return;
   }
 
-  if (isCliActivationInProgress()) {
-    sendCliUpdateBusy(ctx, req, null, cliUpdateBusy());
-    return;
+  let releaseClaudeProbe: (() => void) | null = null;
+  let releaseCodexProbe: (() => void) | null = null;
+  try {
+    releaseClaudeProbe = beginCliRequest("claude");
+    releaseCodexProbe = beginCliRequest("codex");
+  } catch (error) {
+    releaseClaudeProbe?.();
+    releaseCodexProbe?.();
+    if (readErrorCode(error, "") === "CLI_UPDATE_BUSY") {
+      sendCliUpdateBusy(ctx, req, releaseClaudeProbe ? "codex" : "claude", error);
+      return;
+    }
+    throw error;
   }
-  const releaseProbe = beginCliRequest();
   const [claudeProbe, codexProbe] = await Promise.allSettled([
     buildClaudeStatus([], undefined, { forceRefresh }),
     buildCodexStatus([], undefined, { forceRefresh }),
-  ]).finally(releaseProbe);
+  ]).finally(() => { releaseClaudeProbe?.(); releaseCodexProbe?.(); });
   if (claudeProbe.status === "rejected") throw claudeProbe.reason;
   if (codexProbe.status === "rejected") throw codexProbe.reason;
   const claude = claudeProbe.value;
@@ -1222,7 +1231,8 @@ export async function handleNpmInstall(ctx: ApiHandlerContext, req: ApiRequestMe
     return;
   }
 
-  const lock = acquireGlobalNpmInstall(`大模型 CLI 更新：${npmPackage}`);
+  const engine = PACKAGE_TO_ENGINE[npmPackage]!;
+  const lock = acquireGlobalNpmInstall(`大模型 CLI 更新：${npmPackage}`, engine);
   if (!lock.ok) {
     ctx.send({
       t: "api.res",
@@ -1406,7 +1416,7 @@ export async function handleAntigravityCliInstall(ctx: ApiHandlerContext, req: A
     return;
   }
   if (!await checkCliUpdateIdle(ctx, req, "antigravity")) return;
-  const lock = acquireGlobalNpmInstall("Antigravity CLI 安装");
+  const lock = acquireGlobalNpmInstall("Antigravity CLI 安装", "antigravity");
   if (!lock.ok) {
     ctx.send({
       t: "api.res",
@@ -1506,7 +1516,7 @@ export async function handleAntigravityCliInstall(ctx: ApiHandlerContext, req: A
         "utf8",
       );
     }
-    releaseActivation = await ctx.acquireCliActivation?.(req.id);
+    releaseActivation = await ctx.acquireCliActivation?.(req.id, "antigravity");
     // 下载脚本不占会话准入；真正执行前再次探测，避免覆盖期间刚安装的版本。
     const latest = await buildAntigravityStatus([], undefined, { forceRefresh: true });
     if (latest.installed || latest.detectionStatus === "timeout") {
@@ -1626,7 +1636,7 @@ export async function handleDshCliInstall(ctx: ApiHandlerContext, req: ApiReques
     return;
   }
   if (!await checkCliUpdateIdle(ctx, req, "dsh")) return;
-  const lock = acquireGlobalNpmInstall("DSH CLI 安装");
+  const lock = acquireGlobalNpmInstall("DSH CLI 安装", "dsh");
   if (!lock.ok) {
     ctx.send({
       t: "api.res",
@@ -1691,7 +1701,7 @@ export async function handleDshCliInstall(ctx: ApiHandlerContext, req: ApiReques
       });
       return;
     }
-    releaseActivation = await ctx.acquireCliActivation?.(req.id);
+    releaseActivation = await ctx.acquireCliActivation?.(req.id, "dsh");
     const attempts = buildNpmInstallAttemptPlan(networkResult.network).map((source) => ({
       source,
       env: buildNpmInstallEnv(source, networkResult.network.proxyUrl),
