@@ -898,7 +898,7 @@ function cliInstallTrigger(req: ApiRequestMessage): CliInstallTrigger | "unknown
 /** 认领安装前检查空闲，繁忙明确返回给手动入口和自动重试。 */
 async function checkCliUpdateIdle(ctx: ApiHandlerContext, req: ApiRequestMessage, engine: EngineType): Promise<boolean> {
   try {
-    await ctx.assertCliUpdateIdle?.(req.id);
+    await ctx.assertCliUpdateIdle?.(req.id, engine);
     return true;
   } catch (error) {
     if (readErrorCode(error, "") !== "CLI_UPDATE_BUSY") throw error;
