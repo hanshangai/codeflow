@@ -7,6 +7,7 @@ const reasoningSource = fs.readFileSync("apps/web/src/features/messages/componen
 const reviewSource = fs.readFileSync("apps/web/src/features/messages/components/items/review-item.vue", "utf8");
 const exploreSource = fs.readFileSync("apps/web/src/features/messages/components/items/explore-item.vue", "utf8");
 const approvalSource = fs.readFileSync("apps/web/src/features/messages/components/items/approval-request-item.vue", "utf8");
+const processDetailsSource = fs.readFileSync("apps/web/src/features/messages/components/process-details.vue", "utf8");
 
 /** 读取样式声明块，验证摘要行不再使用固定宽度限制。 */
 function ruleBody(source: string, selector: string): string {
@@ -26,6 +27,15 @@ test("消息摘要预览按可用空间展示，空间不足时才省略", () =>
   assert.match(preview, /text-overflow: ellipsis/u);
   const planPreview = ruleBody(approvalSource, ".msg__approval-plan-preview");
   assert.match(planPreview, /flex: 1 1 auto/u);
+});
+
+test("过程摘要状态区宽屏不收缩不折行，仅窄屏允许折行", () => {
+  const statuses = ruleBody(processDetailsSource, ".process-statuses");
+  assert.match(statuses, /flex-shrink:\s*0/u);
+  assert.match(statuses, /flex-wrap:\s*nowrap/u);
+  const mediaStart = processDetailsSource.indexOf("@media (max-width: 767px)");
+  assert.ok(mediaStart > 0, "应保留窄屏断点");
+  assert.match(ruleBody(processDetailsSource.slice(mediaStart), ".process-statuses"), /flex-wrap:\s*wrap/u);
 });
 
 test("推理、审查、探索和计划摘要不再按固定字符数截断", () => {

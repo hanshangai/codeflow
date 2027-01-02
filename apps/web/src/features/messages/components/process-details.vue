@@ -110,7 +110,11 @@ onBeforeUnmount(loader.dispose);
 </template>
 
 <style scoped>
-.process-statuses { flex-shrink: 1; flex-wrap: wrap; justify-content: flex-end; row-gap: 4px; }
+/* 宽屏状态区保持整行宽度，由左侧预览省略；窄屏才允许折行。 */
+.process-statuses { flex-shrink: 0; flex-wrap: nowrap; justify-content: flex-end; }
 .process-statuses > span { white-space: nowrap; }
+@media (max-width: 767px) {
+  .process-statuses { flex-shrink: 1; flex-wrap: wrap; row-gap: 4px; }
+}
 .process-tool-status { display: flex; justify-content: space-between; gap: 12px; padding: 4px 8px; overflow-wrap: anywhere; }
 </style>
