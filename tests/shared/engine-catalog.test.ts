@@ -636,15 +636,15 @@ test("Antigravity relay cost treats cached input as part of prompt tokens", () =
 
 test("DSH catalog exposes DeepSeek models and provider mapping", () => {
   const defaultModel = getDefaultEngineModel("dsh");
-  assert.equal(defaultModel?.id, "deepseek-v4-flash");
+  assert.equal(defaultModel?.id, "deepseek-flash");
   assert.equal(defaultModel?.providerId, "deepseek");
   assert.equal(defaultModel?.providerLabel, "DeepSeek");
   assert.equal(defaultModel?.contextWindow, 1_000_000);
   assert.equal(defaultModel?.defaultReasoningEffort, "high");
-  assert.deepEqual(defaultModel?.inputModalities, ["text"]);
-  assert.deepEqual(DSH_MODELS.map((model) => model.id), ["deepseek-v4-flash", "deepseek-flash", "deepseek-v4-pro"]);
+  assert.deepEqual(defaultModel?.inputModalities, ["text", "image"]);
+  assert.deepEqual(DSH_MODELS.map((model) => model.id), ["deepseek-flash", "deepseek-v4-pro"]);
   assert.deepEqual(
-    getEngineModelInfo("dsh", "deepseek-v4-flash")?.supportedReasoningEfforts?.map((item) => item.reasoningEffort),
+    getEngineModelInfo("dsh", "deepseek-flash")?.supportedReasoningEfforts?.map((item) => item.reasoningEffort),
     ["none", "low", "high", "max"],
   );
   assert.equal(getDefaultEngineProviderId("dsh"), "deepseek");
@@ -655,7 +655,10 @@ test("DSH catalog exposes DeepSeek models and provider mapping", () => {
   assert.equal(isEngineProviderAllowed("dsh", "deepseek"), true);
   assert.equal(isEngineProviderAllowed("dsh", "anthropic"), false);
   assert.equal(isEngineProviderAllowed("claude", "deepseek"), true);
-  assert.equal(resolveCatalogDefaultThreadPrefs("dsh").model, "deepseek-v4-flash");
+  assert.equal(resolveCatalogDefaultThreadPrefs("dsh").model, "deepseek-flash");
+  // 旧默认 deepseek-v4-flash 已下线，历史 DSH 会话偏好归一到多模态 deepseek-flash。
+  assert.equal(resolveThreadPrefsWithCatalogDefaults("dsh", { model: "deepseek-v4-flash" }).model, "deepseek-flash");
+  assert.equal(resolveThreadPrefsWithCatalogDefaults("dsh", { model: "deepseek-v4-flash[1m]" }).model, "deepseek-flash");
   assert.equal(resolveThreadPrefsWithCatalogDefaults("dsh", { model: "deepseek-v4-pro", effort: "none" }).effort, "none");
-  assert.throws(() => assertReasoningEffortSupportedForModel("dsh", "deepseek-v4-flash", "medium"), /不支持/);
+  assert.throws(() => assertReasoningEffortSupportedForModel("dsh", "deepseek-flash", "medium"), /不支持/);
 });

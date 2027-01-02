@@ -325,7 +325,10 @@ const RETIRED_THREAD_MODELS: Record<EngineType, Readonly<Record<string, string>>
     "gpt-6-luna": "gpt-6.2-sol",
   },
   antigravity: {},
-  dsh: {},
+  dsh: {
+    "deepseek-v4-flash": "deepseek-flash",
+    "deepseek-v4-flash[1m]": "deepseek-flash",
+  },
   claude: {
     "claude-fable-5": "claude-fable-5-2",
     "claude-fable-5[1m]": "claude-fable-5-2",
@@ -512,28 +515,17 @@ export const ANTIGRAVITY_MODELS: EngineModelInfo[] = [
   },
 ];
 
-/** DSH 引擎模型目录：对应当前 deepseek-official 路由与 ACP 会话返回的 model 选项。 */
+/** DSH 引擎模型目录：对应当前 deepseek-official 路由与 ACP 会话返回的 model 选项，已下线旧 Flash 不再作为候选。 */
 export const DSH_MODELS: EngineModelInfo[] = [
-  {
-    ...MODEL_PROVIDER_DEEPSEEK,
-    id: "deepseek-v4-flash",
-    displayName: "DeepSeek V4 Flash",
-    description: "DSH 默认模型，适合日常编码与代理任务",
-    isDefault: true,
-    supportedReasoningEfforts: DSH_EFFORTS,
-    defaultReasoningEffort: "high",
-    inputModalities: ["text"],
-    contextWindow: 1_000_000,
-  },
   {
     ...MODEL_PROVIDER_DEEPSEEK,
     id: "deepseek-flash",
     displayName: "DeepSeek V4.1 Flash 1M",
-    description: "DeepSeek 多模态模型，官方上下文 1M，适合长程代理任务",
-    isDefault: false,
+    description: "DSH 默认模型，DeepSeek 多模态模型，官方上下文 1M，适合长程代理任务",
+    isDefault: true,
     supportedReasoningEfforts: DSH_EFFORTS,
     defaultReasoningEffort: "high",
-    inputModalities: ["text"],
+    inputModalities: ["text", "image"],
     contextWindow: 1_000_000,
   },
   {
