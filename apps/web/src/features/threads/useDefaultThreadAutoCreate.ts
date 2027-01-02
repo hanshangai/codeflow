@@ -85,15 +85,16 @@ export function useDefaultThreadAutoCreate(options: DefaultThreadAutoCreateOptio
     antigravity: engineKeys.providerIdsForEngine("antigravity"),
     codex: engineKeys.providerIdsForEngine("codex"),
     claude: engineKeys.providerIdsForEngine("claude"),
+    dsh: engineKeys.providerIdsForEngine("dsh"),
   }));
   /** 启用中 Key 集合签名：内置中转自动启用会写 Key，此处用它唤醒本次评估。 */
   const activeProviderSignature = computed(() => (
-    `${activeProviderIdsByEngine.value.antigravity.join(",")}|${activeProviderIdsByEngine.value.codex.join(",")}|${activeProviderIdsByEngine.value.claude.join(",")}`
+    `${activeProviderIdsByEngine.value.antigravity.join(",")}|${activeProviderIdsByEngine.value.codex.join(",")}|${activeProviderIdsByEngine.value.claude.join(",")}|${activeProviderIdsByEngine.value.dsh.join(",")}`
   ));
   /** 引擎禁用原因签名：避免直接 watch computed 对象导致逐次引用变化。 */
   const disabledEngineSignature = computed(() => {
     const disabled = engineAvailability.disabledEngines.value;
-    return `${disabled.antigravity ?? ""}|${disabled.codex ?? ""}|${disabled.claude ?? ""}`;
+    return `${disabled.antigravity ?? ""}|${disabled.codex ?? ""}|${disabled.claude ?? ""}|${disabled.dsh ?? ""}`;
   });
 
   let activeRun: DefaultThreadAutoCreateRun | null = null;

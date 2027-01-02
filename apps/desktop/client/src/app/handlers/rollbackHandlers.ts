@@ -219,7 +219,7 @@ async function validateRollbackInputs(
     ctx.send({ t: "api.res", id: req.id, status: 409, body: { ok: false, message: "workspace 不匹配" } });
     return null;
   }
-  if ((thread.engine as string) === "antigravity") {
+  if ((thread.engine as string) === "antigravity" || (thread.engine as string) === "dsh") {
     logger.warn("rollback", "rollback request rejected because engine does not support history rollback", {
       errorCode: "rollback_engine_unsupported",
       ...readRollbackRequestLogContext(req),
@@ -232,7 +232,7 @@ async function validateRollbackInputs(
       body: {
         ok: false,
         code: "rollback_engine_unsupported",
-        message: "Antigravity 首期暂不支持会话回滚，请使用清空会话或新建会话",
+        message: `${thread.engine === "dsh" ? "DSH" : "Antigravity"} 首期暂不支持会话回滚，请使用清空会话或新建会话`,
       },
     });
     return null;

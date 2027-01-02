@@ -42,6 +42,7 @@ import { dismissedSystemMessageIds, dismissSystemMessage } from "../../messages/
 import { canLoadMoreHistoryOnUnscrollableWheel, canLoadMoreHistoryOnUserScroll, shouldAutofillInitialHistory } from "../historyLoadPolicy";
 import PendingInteractionStack from "./pending-interaction-stack.vue";
 import IconAntigravity from "../../../shared/icons/IconAntigravity.vue";
+import IconDsh from "../../../shared/icons/IconDsh.vue";
 import IconClaude from "../../../shared/icons/IconClaude.vue";
 import IconCodex from "../../../shared/icons/IconCodex.vue";
 import { isSharedWorkspaceSelectionId } from "../../../utils/workspaceId";
@@ -184,7 +185,7 @@ const threadReadOnly = computed(() =>
 /** 主动推荐开关与团队协作面板同源可见性：仅普通 chat 会话且非助手模式。 */
 const chatWorkflowVisible = computed(() => {
   const current = thread.value;
-  return Boolean(current && current.engine !== "antigravity" && current.threadType === "chat" && !current.threadSubtype && !props.assistantMode);
+  return Boolean(current && current.engine !== "antigravity" && current.engine !== "dsh" && current.threadType === "chat" && !current.threadSubtype && !props.assistantMode);
 });
 /** WorkFlow 开关只在桌面普通会话工具栏提供入口，H5 不渲染。 */
 const chatWorkflowToggleVisible = computed(() => chatWorkflowVisible.value && props.surface !== "h5");
@@ -2001,6 +2002,7 @@ defineExpose({ locateMessage, prepareThreadSwitch });
                 <div class="msg-avatar msg-avatar--assistant" :class="`msg-avatar--${thread?.engine ?? 'codex'}`">
                   <IconClaude v-if="(thread?.engine ?? 'codex') === 'claude'" :size="18" />
                   <IconCodex v-else-if="(thread?.engine ?? 'codex') === 'codex'" :size="16" />
+                  <IconDsh v-else-if="(thread?.engine ?? 'codex') === 'dsh'" :size="18" />
                   <IconAntigravity v-else :size="20" />
                 </div>
                 <div class="msg-row__content">

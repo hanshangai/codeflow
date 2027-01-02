@@ -47,7 +47,11 @@ const clarificationDispatching = ref(false);
 const stagedClarificationReplies = ref<StagedClarificationEntryMap>({});
 const dispatchedClarificationBatchFingerprint = ref<string | null>(null);
 const { disabledEngines: baseCreateDisabledEngines, engineHints: createEngineHints, refreshEngineAvailability } = useCreateThreadEngineAvailability(computed(() => props.workspaceId));
-const createDisabledEngines = computed(() => ({ ...baseCreateDisabledEngines.value, antigravity: "需求分析暂不支持 Antigravity 引擎" }));
+const createDisabledEngines = computed(() => ({
+  ...baseCreateDisabledEngines.value,
+  antigravity: "需求分析暂不支持 Antigravity 引擎",
+  dsh: "需求分析暂不支持 DSH 引擎",
+}));
 
 type CandidateWorkflowChoiceLike = {
   id?: string | null;

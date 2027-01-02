@@ -8,8 +8,8 @@ import type { EngineKeysScopePhase } from "./engineKeys";
 export const DEFAULT_THREAD_AUTO_CREATE_STORAGE_PREFIX = "codeflowai.default-thread.auto-create";
 /** 自动创建的会话标题固定，便于用户识别与后续排查。 */
 export const DEFAULT_THREAD_AUTO_CREATE_TITLE = "默认会话";
-/** 引擎优先级：优先 Codex，回落 Claude，最后 Antigravity。 */
-const ENGINE_ORDER: readonly EngineType[] = ["codex", "claude", "antigravity"];
+/** 引擎优先级：优先 Codex，回落 Claude、Antigravity，最后 DSH。 */
+const ENGINE_ORDER: readonly EngineType[] = ["codex", "claude", "antigravity", "dsh"];
 const REASON_MAX_LENGTH = 120;
 
 export type DefaultThreadAutoCreateMarkerInput = {

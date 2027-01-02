@@ -60,7 +60,7 @@ export function evaluateSharedWorkspaceHostToolPolicy(input: {
 /** 判定原生工具是否需要共享写锁；工具审批仍由会话处理。 */
 export function evaluateSharedWorkspaceProviderNativeToolPolicy(input: {
   context: SharedWorkspaceToolExecutionContext | null | undefined;
-  provider: "codex" | "claude" | "antigravity";
+  provider: "codex" | "claude" | "antigravity" | "dsh";
   toolName: string;
   toolInput?: unknown;
   toolKind?: string | null;
@@ -74,7 +74,7 @@ export function evaluateSharedWorkspaceProviderNativeToolPolicy(input: {
     return { allowed: true, reason: "read-only-tool" };
   }
   const toolKind = String(input.toolKind ?? "").trim().toLowerCase();
-  if (input.provider === "antigravity" && ["read", "search", "think", "fetch"].includes(toolKind)) {
+  if ((input.provider === "antigravity" || input.provider === "dsh") && ["read", "search", "think", "fetch"].includes(toolKind)) {
     return { allowed: true, reason: "read-only-tool" };
   }
   const nativeKind = classifyProviderNativeTool(`${input.toolName} ${toolKind}`, input.toolInput);

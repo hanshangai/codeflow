@@ -121,11 +121,12 @@ export function selectLatestRelayPricingCatalogSnapshot(
   return next;
 }
 
-/** 输入 token 是否包含缓存读取：Claude 不含，Codex 与 Gemini 的 prompt/input 总量包含缓存。 */
+/** 输入 token 是否包含缓存读取：Claude/DSH 不含，Codex 与 Gemini 的 prompt/input 总量包含缓存。 */
 const ENGINE_INPUT_INCLUDES_CACHED: Record<EngineType, boolean> = {
   antigravity: true,
   claude: false,
   codex: true,
+  dsh: false,
 };
 
 /** 以人民币微元计算成本；Claude 输入 token 不含缓存，Codex/Gemini 输入 token 包含缓存。 */
@@ -140,7 +141,7 @@ export function calculateRelayCostMicros(
   const cacheCreationInputTokens = requireNonNegativeSafeInteger(usage.cacheCreationInputTokens, "cacheCreationInputTokens");
   const inputIncludesCached = ENGINE_INPUT_INCLUDES_CACHED[engine];
   if (inputIncludesCached && cachedInputTokens > inputTokens) {
-    const label = engine === "codex" ? "Codex" : engine === "antigravity" ? "Antigravity" : "Claude";
+    const label = engine === "codex" ? "Codex" : engine === "antigravity" ? "Antigravity" : engine === "dsh" ? "DSH" : "Claude";
     throw new Error(`${label} cachedInputTokens 不能大于 inputTokens`);
   }
   const uncachedInputTokens = inputIncludesCached

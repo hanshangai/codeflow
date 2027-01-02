@@ -29,6 +29,14 @@ const DEEPSEEK_EFFORTS: NonNullable<EngineModelInfo["supportedReasoningEfforts"]
   { reasoningEffort: "max", description: "最大思考强度，适合复杂代理与编码任务" },
 ];
 
+/** DSH ACP 的 reasoning_effort 选项为 off/low/high/max；off 对应本目录的 none。 */
+const DSH_EFFORTS: NonNullable<EngineModelInfo["supportedReasoningEfforts"]> = [
+  { reasoningEffort: "none", description: "关闭思考，快速响应" },
+  { reasoningEffort: "low", description: "快速响应，减少思考" },
+  { reasoningEffort: "high", description: "标准深度思考，适合常规工程任务" },
+  { reasoningEffort: "max", description: "最大思考强度，适合复杂代理与编码任务" },
+];
+
 const GLM_EFFORTS: NonNullable<EngineModelInfo["supportedReasoningEfforts"]> = [
   { reasoningEffort: "low", description: "轻量思考，适合简单任务" },
   { reasoningEffort: "high", description: "增强思考，适合日常编码" },
@@ -74,7 +82,7 @@ const REASONING_EFFORT_ORDER: ReasoningEffort[] = ["none", "minimal", "low", "me
 
 export const ENGINE_MODEL_PROVIDERS: Record<EngineModelProviderId, { providerId: EngineModelProviderId; providerLabel: string; engines: EngineType[] }> = {
   anthropic: { providerId: "anthropic", providerLabel: "Anthropic Claude", engines: ["claude"] },
-  deepseek: { providerId: "deepseek", providerLabel: "DeepSeek", engines: ["claude"] },
+  deepseek: { providerId: "deepseek", providerLabel: "DeepSeek", engines: ["claude", "dsh"] },
   gemini: { providerId: "gemini", providerLabel: "Google Gemini", engines: ["antigravity"] },
   moonshot: { providerId: "moonshot", providerLabel: "Moonshot / Kimi", engines: ["claude"] },
   openai: { providerId: "openai", providerLabel: "OpenAI", engines: ["codex"] },
@@ -317,6 +325,7 @@ const RETIRED_THREAD_MODELS: Record<EngineType, Readonly<Record<string, string>>
     "gpt-6-luna": "gpt-6.2-sol",
   },
   antigravity: {},
+  dsh: {},
   claude: {
     "claude-fable-5": "claude-fable-5-2",
     "claude-fable-5[1m]": "claude-fable-5-2",
@@ -503,6 +512,43 @@ export const ANTIGRAVITY_MODELS: EngineModelInfo[] = [
   },
 ];
 
+/** DSH 引擎模型目录：对应当前 deepseek-official 路由与 ACP 会话返回的 model 选项。 */
+export const DSH_MODELS: EngineModelInfo[] = [
+  {
+    ...MODEL_PROVIDER_DEEPSEEK,
+    id: "deepseek-v4-flash",
+    displayName: "DeepSeek V4 Flash",
+    description: "DSH 默认模型，适合日常编码与代理任务",
+    isDefault: true,
+    supportedReasoningEfforts: DSH_EFFORTS,
+    defaultReasoningEffort: "high",
+    inputModalities: ["text"],
+    contextWindow: 1_000_000,
+  },
+  {
+    ...MODEL_PROVIDER_DEEPSEEK,
+    id: "deepseek-flash",
+    displayName: "DeepSeek V4.1 Flash 1M",
+    description: "DeepSeek 多模态模型，官方上下文 1M，适合长程代理任务",
+    isDefault: false,
+    supportedReasoningEfforts: DSH_EFFORTS,
+    defaultReasoningEffort: "high",
+    inputModalities: ["text"],
+    contextWindow: 1_000_000,
+  },
+  {
+    ...MODEL_PROVIDER_DEEPSEEK,
+    id: "deepseek-v4-pro",
+    displayName: "DeepSeek V4 Pro 1M",
+    description: "DeepSeek V4 Pro 正式版（0813），适合复杂代理与编码任务",
+    isDefault: false,
+    supportedReasoningEfforts: DSH_EFFORTS,
+    defaultReasoningEffort: "high",
+    inputModalities: ["text"],
+    contextWindow: 1_000_000,
+  },
+];
+
 export const PRODUCT_DEFAULT_AUTO_COMPACT_PCT = 95;
 
 export type ResolvedThreadPrefs = {
@@ -559,9 +605,10 @@ const DEFAULT_ENGINE_PROVIDER_IDS: Record<EngineType, EngineModelProviderId> = {
   antigravity: "gemini",
   claude: "anthropic",
   codex: "openai",
+  dsh: "deepseek",
 };
 
-/** 返回引擎默认供应商：Claude→Anthropic，Codex→OpenAI，Antigravity→Gemini。 */
+/** 返回引擎默认供应商：Claude→Anthropic，Codex→OpenAI，Antigravity→Gemini，DSH→DeepSeek。 */
 export function getDefaultEngineProviderId(engine: EngineType): EngineModelProviderId {
   return DEFAULT_ENGINE_PROVIDER_IDS[engine];
 }
@@ -749,6 +796,7 @@ const ENGINE_BUILTIN_MODELS: Record<EngineType, EngineModelInfo[]> = {
   antigravity: ANTIGRAVITY_MODELS,
   claude: CLAUDE_MODELS,
   codex: CODEX_MODELS,
+  dsh: DSH_MODELS,
 };
 
 export function getEngineModels(engine: EngineType): EngineModelInfo[] {

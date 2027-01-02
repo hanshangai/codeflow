@@ -52,8 +52,8 @@ export function handleEngineKeysList(ctx: ApiHandlerContext, req: ApiRequestMess
 export async function handleEngineKeysTest(ctx: ApiHandlerContext, req: ApiRequestMessage): Promise<void> {
   const body = req.body as any;
   const engineInput = String(body?.engine ?? "").trim();
-  if (engineInput !== "claude" && engineInput !== "codex" && engineInput !== "antigravity") {
-    ctx.send({ t: "api.res", id: req.id, status: 400, body: { ok: false, message: "参数错误：engine 必须为 claude、codex 或 antigravity" } });
+  if (engineInput !== "claude" && engineInput !== "codex" && engineInput !== "antigravity" && engineInput !== "dsh") {
+    ctx.send({ t: "api.res", id: req.id, status: 400, body: { ok: false, message: "参数错误：engine 必须为 claude、codex、antigravity 或 dsh" } });
     return;
   }
   const providerId = normalizeEngineKeyProviderId(engineInput, typeof body?.providerId === "string" ? body.providerId : null);
@@ -128,7 +128,7 @@ export async function handleEngineModelTest(ctx: ApiHandlerContext, req: ApiRequ
   const startedAt = Date.now();
   const controller = new AbortController();
   try {
-    if ((engine !== "claude" && engine !== "codex" && engine !== "antigravity") || !modelId) {
+    if ((engine !== "claude" && engine !== "codex" && engine !== "antigravity" && engine !== "dsh") || !modelId) {
       throw Object.assign(new Error("请指定有效的引擎和模型 ID"), { code: "MODEL_TEST_BAD_REQUEST", status: 400 });
     }
     const target = await database(ctx, () => {
@@ -211,8 +211,8 @@ export async function handleEngineKeysUpsert(ctx: ApiHandlerContext, req: ApiReq
     ctx.send({ t: "api.res", id: req.id, status: 400, body: { ok: false, message: "参数错误：label" } });
     return;
   }
-  if (engine !== "claude" && engine !== "codex" && engine !== "antigravity") {
-    ctx.send({ t: "api.res", id: req.id, status: 400, body: { ok: false, message: "参数错误：engine 必须为 claude、codex 或 antigravity" } });
+  if (engine !== "claude" && engine !== "codex" && engine !== "antigravity" && engine !== "dsh") {
+    ctx.send({ t: "api.res", id: req.id, status: 400, body: { ok: false, message: "参数错误：engine 必须为 claude、codex、antigravity 或 dsh" } });
     return;
   }
   const providerId = normalizeEngineKeyProviderId(engine, providerIdInput);
@@ -247,6 +247,8 @@ export async function handleEngineKeysUpsert(ctx: ApiHandlerContext, req: ApiReq
           await prepareCodexKeySwitch(ctx, stopRunningTurns);
         } else if (targetEngine === "antigravity" && current.isActive) {
           await prepareAntigravityKeySwitch(ctx, stopRunningTurns);
+        } else if (targetEngine === "dsh" && current.isActive) {
+          await prepareDshKeySwitch(ctx, stopRunningTurns);
         }
         return await mutateEngineKeysWithNativeSync(
           ctx,
@@ -265,6 +267,8 @@ export async function handleEngineKeysUpsert(ctx: ApiHandlerContext, req: ApiReq
           await prepareCodexKeySwitch(ctx, stopRunningTurns);
         } else if (engine === "antigravity" && !await database(ctx, () => ctx.db.engineKeys.getActive(engine, providerId))) {
           await prepareAntigravityKeySwitch(ctx, stopRunningTurns);
+        } else if (engine === "dsh" && !await database(ctx, () => ctx.db.engineKeys.getActive(engine, providerId))) {
+          await prepareDshKeySwitch(ctx, stopRunningTurns);
         }
         return await mutateEngineKeysWithNativeSync(
           ctx,
@@ -306,12 +310,14 @@ export async function handleEngineKeysDelete(ctx: ApiHandlerContext, req: ApiReq
       if (existing.source === 'builtin') {
         if (!ctx.builtInRelayCredentials) throw new Error('内置凭据服务尚未就绪');
         if (existing.engine === "antigravity" && existing.isActive) await prepareAntigravityKeySwitch(ctx, stopRunningTurns);
+        if (existing.engine === "dsh" && existing.isActive) await prepareDshKeySwitch(ctx, stopRunningTurns);
         await ctx.builtInRelayCredentials.delete(id, req.id);
         ctx.send({ t: 'api.res', id: req.id, status: 200, body: { ok: true } });
         return;
       }
       const targetEngine = existing.engine as EngineKeyEngine;
       if (targetEngine === "antigravity" && existing.isActive) await prepareAntigravityKeySwitch(ctx, stopRunningTurns);
+      if (targetEngine === "dsh" && existing.isActive) await prepareDshKeySwitch(ctx, stopRunningTurns);
       await runEngineKeyMutationExclusive(targetEngine, async () => {
         const current = await database(ctx, () => ctx.db.engineKeys.get(id));
         if (!current) return;
@@ -356,7 +362,9 @@ export async function handleEngineKeysActivate(ctx: ApiHandlerContext, req: ApiR
         ? async () => { await prepareCodexKeySwitch(ctx, stopRunningTurns); await ctx.sessions.restartCodexProcesses(); }
         : engine === "antigravity"
           ? async () => { await prepareAntigravityKeySwitch(ctx, stopRunningTurns); }
-          : undefined;
+          : engine === "dsh"
+            ? async () => { await prepareDshKeySwitch(ctx, stopRunningTurns); }
+            : undefined;
       const activated = await ctx.builtInRelayCredentials.activate(id, req.id, prepareKeySwitch);
       ctx.send({ t: 'api.res', id: req.id, status: 200, body: { ok: true, key: projectEngineKey(ctx, activated) } });
       return;
@@ -365,6 +373,7 @@ export async function handleEngineKeysActivate(ctx: ApiHandlerContext, req: ApiR
       await database(ctx, () => requireEngineKeyInScope(ctx, id, engine));
       if (engine === "codex") await prepareCodexKeySwitch(ctx, stopRunningTurns);
       else if (engine === "antigravity") await prepareAntigravityKeySwitch(ctx, stopRunningTurns);
+      else if (engine === "dsh") await prepareDshKeySwitch(ctx, stopRunningTurns);
       return await mutateEngineKeysWithNativeSync(
         ctx,
         engine,
@@ -465,6 +474,11 @@ async function releaseIdleSessionsForCredentialSwitch(
 /** 检查并收口运行中的 Antigravity 普通回合；通过后才能切换其 Credential。 */
 export async function prepareAntigravityKeySwitch(ctx: ApiHandlerContext, stopRunningTurns: boolean): Promise<void> {
   await prepareEngineCredentialSwitch(ctx, "antigravity", "Antigravity", "切换 Key", stopRunningTurns);
+}
+
+/** 检查并收口运行中的 DSH 普通回合；通过后才能切换其 Credential。 */
+export async function prepareDshKeySwitch(ctx: ApiHandlerContext, stopRunningTurns: boolean): Promise<void> {
+  await prepareEngineCredentialSwitch(ctx, "dsh", "DSH", "切换 Key", stopRunningTurns);
 }
 
 /** 退出 Claude 账号登录前检查运行中的普通回合，确认后复用正式中断链。 */
@@ -647,6 +661,7 @@ export async function handleEngineKeysDeactivate(ctx: ApiHandlerContext, req: Ap
     }
     const engine = target.engine as EngineKeyEngine;
     if (engine === "antigravity" && target.isActive) await prepareAntigravityKeySwitch(ctx, stopRunningTurns);
+    if (engine === "dsh" && target.isActive) await prepareDshKeySwitch(ctx, stopRunningTurns);
     if (target.source === 'builtin') {
       if (!ctx.builtInRelayCredentials) throw new Error('内置凭据服务尚未就绪');
       const deactivated = await ctx.builtInRelayCredentials.deactivate(id, req.id);
@@ -685,8 +700,8 @@ async function syncEngineNativeConfigAfterActiveChange(ctx: ApiHandlerContext, e
     }
     return false;
   }
-  // Antigravity 每次回合通过进程环境注入 Key，不写入原生配置文件；运行中回合已在切换前收口。
-  if (engine === "antigravity") return false;
+  // Antigravity 与 DSH 每次回合通过进程环境注入 Key，不写入原生配置文件；运行中回合已在切换前收口。
+  if (engine === "antigravity" || engine === "dsh") return false;
 
   const active = await database(ctx, () => ctx.db.engineKeys.getFirstActiveForEngine(engine));
   if (active) assertEngineKeySourceVerified(active);
@@ -778,7 +793,7 @@ async function mutateEngineKeysWithNativeSync<T>(
         failures.push(toEngineKeyError(restoreCause, "恢复 Codex 原生配置失败"));
       }
     }
-    const detail = failures.map((failure) => failure.message).join("；"), label = engine === "codex" ? "Codex" : engine === "antigravity" ? "Antigravity" : "Claude";
+    const detail = failures.map((failure) => failure.message).join("；"), label = engine === "codex" ? "Codex" : engine === "antigravity" ? "Antigravity" : engine === "dsh" ? "DSH" : "Claude";
     const aggregate = new AggregateError(
       failures,
       `${failures.length === 1

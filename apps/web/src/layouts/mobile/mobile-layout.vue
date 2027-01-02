@@ -283,7 +283,7 @@ const h5ThreadStatusLabel = computed(() => {
   return config.connected ? "CodeFlow 在线" : "CodeFlow 未连接";
 });
 const h5ThreadMenuSummary = computed(() => {
-  const engine = selectedThread.value?.engine === "claude" ? "Claude" : selectedThread.value?.engine === "antigravity" ? "Antigravity" : "Codex";
+  const engine = selectedThread.value?.engine === "claude" ? "Claude" : selectedThread.value?.engine === "antigravity" ? "Antigravity" : selectedThread.value?.engine === "dsh" ? "DSH" : "Codex";
   return `${engine} · 模型、强度与计划模式`;
 });
 // ── 设置页面 ──

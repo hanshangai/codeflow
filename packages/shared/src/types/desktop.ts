@@ -185,6 +185,7 @@ export type DesktopApiMethod =
   | "software.update.status"
   | "software.npm.install"
   | "software.antigravity.install"
+  | "software.dsh.install"
   | "workspaceDirectoryMigration.prepare"
   | "workspaceDirectoryMigration.get"
   | "workspaceDirectoryMigration.prepareStart"

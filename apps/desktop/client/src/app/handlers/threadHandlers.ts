@@ -78,12 +78,12 @@ export function handleThreadsCreate(ctx: ApiHandlerContext, req: ApiRequestMessa
   const groupId = normalizeThreadGroupId((req.body as any)?.groupId);
   const initialPrefs = normalizeInitialThreadPrefs(threadSubtype, (req.body as any)?.initialPrefs);
   const sharedAcl = normalizeSharedThreadAclInput((req.body as any)?.sharedThreadAcl);
-  if (!requestedWorkspaceId || !threadId || (engine !== "claude" && engine !== "codex" && engine !== "antigravity") || !title) {
+  if (!requestedWorkspaceId || !threadId || (engine !== "claude" && engine !== "codex" && engine !== "antigravity" && engine !== "dsh") || !title) {
     ctx.send({ t: "api.res", id: req.id, status: 400, body: { ok: false, message: "参数错误：workspaceId/threadId/engine/title" } });
     return;
   }
-  if (engine === "antigravity" && (threadType !== "chat" || threadSubtype !== null)) {
-    ctx.send({ t: "api.res", id: req.id, status: 400, body: { ok: false, message: "Antigravity 首期仅支持普通会话" } });
+  if ((engine === "antigravity" || engine === "dsh") && (threadType !== "chat" || threadSubtype !== null)) {
+    ctx.send({ t: "api.res", id: req.id, status: 400, body: { ok: false, message: `${engine === "dsh" ? "DSH" : "Antigravity"} 首期仅支持普通会话` } });
     return;
   }
   if (!workspaceId) {
@@ -1687,7 +1687,7 @@ export function handleThreadsLatestPrefs(ctx: ApiHandlerContext, req: ApiRequest
   const requestedWorkspaceId = String((req.body as any)?.workspaceId ?? "").trim() as WorkspaceId;
   const workspaceId = resolveExistingWorkspaceId(ctx, requestedWorkspaceId);
   const engine = String((req.body as any)?.engine ?? "").trim() as EngineType;
-  if (!requestedWorkspaceId || (engine !== "claude" && engine !== "codex" && engine !== "antigravity")) {
+  if (!requestedWorkspaceId || (engine !== "claude" && engine !== "codex" && engine !== "antigravity" && engine !== "dsh")) {
     ctx.send({ t: "api.res", id: req.id, status: 400, body: { ok: false, message: "参数错误：workspaceId/engine" } });
     return;
   }

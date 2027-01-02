@@ -435,14 +435,15 @@ export function resolveDesktopApiRequest(input: { method: string; path: string; 
     const stopRunningTurns = localBody.stopRunningTurns;
     return { method, body: { workspaceId: target, ...(typeof stopRunningTurns === "boolean" ? { stopRunningTurns } : {}) } };
   }
-  if (input.method === "POST" && (pathname === "/api/software/update-status" || pathname === "/api/software/npm-install" || pathname === "/api/software/antigravity-install")) {
+  if (input.method === "POST" && (pathname === "/api/software/update-status" || pathname === "/api/software/npm-install" || pathname === "/api/software/antigravity-install" || pathname === "/api/software/dsh-install")) {
     const query = Object.fromEntries(new URLSearchParams(input.path.split("?")[1] ?? ""));
     const target = String(query.workspaceId ?? "").trim();
     // CLI 安装属于本机 Client 全局能力；无工作区或失效工作区仍走本机，远程/共享工作区保留 Server 路由。
     if (!localClientId || target && (!target.startsWith(`${localClientId}:`) || isRemoteWorkspace(target, localClientId))) return null;
     const method = pathname === "/api/software/update-status"
       ? "software.update.status"
-      : pathname === "/api/software/npm-install" ? "software.npm.install" : "software.antigravity.install";
+      : pathname === "/api/software/npm-install" ? "software.npm.install"
+      : pathname === "/api/software/antigravity-install" ? "software.antigravity.install" : "software.dsh.install";
     return { method, body: localBody };
   }
   if ((input.method === "GET" || input.method === "POST") && pathname === "/api/codeflowai/config") {

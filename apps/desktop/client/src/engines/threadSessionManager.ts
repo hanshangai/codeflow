@@ -5,6 +5,7 @@ import type { ThreadRuntime, ThreadStore } from "../threads/threadStore.js";
 import { EngineProcessRuntime } from "./engineProcessRuntime.js";
 import { buildAssistantCompletedEvent } from "./assistantLifecycle.js";
 import { AntigravityThreadSession } from "./antigravity/antigravityThreadSession.js";
+import { DshThreadSession } from "./dsh/dshThreadSession.js";
 import { ClaudeThreadSession } from "./claude/claudeThreadSession.js";
 import { CodexAppServerManager, type CodexAppServerThreadManager } from "./codex-app-server/codexAppServerManager.js";
 import { CODEX_APP_SERVER_RECOVERY_REQUEST_TIMEOUT_MS } from "./codex-app-server/codexAppServerWorkspace.js";
@@ -342,6 +343,25 @@ export class ThreadSessionManager {
       return created;
     }
 
+    if (thread.engine === "dsh") {
+      const created = new DshThreadSession({
+        withLegacyDatabase: this.opts.withLegacyDatabase,
+        waitForEventCapacity: () => this.opts.waitForEventCapacity?.(thread.workspaceId),
+        writeWorkspaceLog: this.opts.writeWorkspaceLog,
+        workspacePath,
+        workspaceId: thread.workspaceId,
+        threadId: thread.threadId,
+        initialSessionId: thread.sessionId,
+        onEngineProcessSnapshot: (snapshot) => this.engineProcesses.upsertThreadService(thread.threadId, snapshot),
+        onSessionId: (sid) => {
+          this.opts.threads.setSessionId(thread.threadId, sid);
+        },
+        acquireCredential: input => this.acquireCredentialForThread(thread.threadId, "dsh", input),
+      });
+      this.sessions.set(thread.threadId, { session: created, lastUsedAt: this.idleCleanup.now() });
+      return created;
+    }
+
     throw new Error(`engine 未支持：${thread.engine}`);
   }
 
@@ -471,18 +491,30 @@ export class ThreadSessionManager {
     if (!workspacePath) throw new Error(`未知 workspaceId：${input.workspaceId}`);
     const isolatedThreadId = input.sessionKey as ThreadId;
     if (this.sessions.has(isolatedThreadId) || this.disposingByThreadId.has(isolatedThreadId)) throw new Error(`隔离会话已存在或正在释放：threadId=${isolatedThreadId}`);
-    if (input.engine === "antigravity") {
-      const session = new AntigravityThreadSession({
-        withLegacyDatabase: this.opts.withLegacyDatabase,
-        writeWorkspaceLog: this.opts.writeWorkspaceLog,
-        workspacePath,
-        workspaceId: input.workspaceId,
-        threadId: isolatedThreadId,
-        initialSessionId: input.initialSessionId ?? null,
-        onEngineProcessSnapshot: () => false,
-        onSessionId: (sessionId) => input.onSessionId(sessionId),
-        acquireCredential: leaseInput => this.acquireCredentialForThread(isolatedThreadId, "antigravity", leaseInput),
-      });
+    if (input.engine === "antigravity" || input.engine === "dsh") {
+      const session = input.engine === "antigravity"
+        ? new AntigravityThreadSession({
+            withLegacyDatabase: this.opts.withLegacyDatabase,
+            writeWorkspaceLog: this.opts.writeWorkspaceLog,
+            workspacePath,
+            workspaceId: input.workspaceId,
+            threadId: isolatedThreadId,
+            initialSessionId: input.initialSessionId ?? null,
+            onEngineProcessSnapshot: () => false,
+            onSessionId: (sessionId) => input.onSessionId(sessionId),
+            acquireCredential: leaseInput => this.acquireCredentialForThread(isolatedThreadId, "antigravity", leaseInput),
+          })
+        : new DshThreadSession({
+            withLegacyDatabase: this.opts.withLegacyDatabase,
+            writeWorkspaceLog: this.opts.writeWorkspaceLog,
+            workspacePath,
+            workspaceId: input.workspaceId,
+            threadId: isolatedThreadId,
+            initialSessionId: input.initialSessionId ?? null,
+            onEngineProcessSnapshot: () => false,
+            onSessionId: (sessionId) => input.onSessionId(sessionId),
+            acquireCredential: leaseInput => this.acquireCredentialForThread(isolatedThreadId, "dsh", leaseInput),
+          });
       const record = { session, lastUsedAt: this.idleCleanup.now() };
       this.sessions.set(isolatedThreadId, record);
       return {
@@ -553,7 +585,7 @@ export class ThreadSessionManager {
     if (!service) return { config: null, owner: null, assertCurrent() {}, release() {} };
     const providerId = engine === "claude"
       ? this.opts.resolveClaudeModelProvider?.(input.model) ?? undefined
-      : engine === "antigravity" ? "gemini" : undefined;
+      : engine === "antigravity" ? "gemini" : engine === "dsh" ? "deepseek" : undefined;
     const lease = service.acquire({ engine, providerId, threadId, turnId: input.turnId });
     const prior = this.credentialOwnersByThread.get(threadId);
     if (prior && (!lease.owner || prior.generation !== lease.owner.generation || prior.accountSessionId !== lease.owner.accountSessionId || prior.ownerUserId !== lease.owner.ownerUserId || prior.serverOrigin !== lease.owner.serverOrigin)) {

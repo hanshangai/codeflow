@@ -56,7 +56,7 @@ const visible = computed(() => {
 const totalContextTokens = computed<number | null>(() => {
   const cur = props.tokenUsage?.current;
   if (!cur) return null;
-  if (props.engine === "codex" || props.engine === "antigravity") {
+  if (props.engine === "codex" || props.engine === "antigravity" || props.engine === "dsh") {
     return cur.totalTokens ?? null;
   }
   return (cur.inputTokens ?? 0) + (cur.cachedInputTokens ?? 0) + (cur.cacheCreationInputTokens ?? 0);

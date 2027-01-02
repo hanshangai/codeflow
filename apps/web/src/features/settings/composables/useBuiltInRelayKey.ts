@@ -36,6 +36,7 @@ export const QWEN_RELAY_TARGET: BuiltInRelayTarget = { engine: "claude", provide
 export const ZAI_RELAY_TARGET: BuiltInRelayTarget = { engine: "claude", providerId: "zai", label: "Z.AI" };
 export const CODEX_RELAY_TARGET: BuiltInRelayTarget = { engine: "codex", providerId: "openai", label: "Codex" };
 export const GEMINI_RELAY_TARGET: BuiltInRelayTarget = { engine: "antigravity", providerId: "gemini", label: "Antigravity" };
+export const DSH_DEEPSEEK_RELAY_TARGET: BuiltInRelayTarget = { engine: "dsh", providerId: "deepseek", label: "DSH" };
 
 /** 按已识别的中转目标显示供应商名称，兼容已有存储标签。 */
 export function displayBuiltInRelayKeyLabel(key: EngineKeyEntry, target: BuiltInRelayTarget | null): string {

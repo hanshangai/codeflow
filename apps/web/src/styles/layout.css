@@ -1190,6 +1190,12 @@
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--app-border) 80%, transparent);
 }
 
+.thread-list__engine-icon--dsh {
+  padding: 2px;
+  background: #ffffff;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--app-border) 80%, transparent);
+}
+
 .thread-list__item-title {
   flex: 1 1 auto;
   font-size: 14px;
@@ -1499,6 +1505,12 @@
 }
 
 .thread-list--v2 .thread-list__engine-icon--antigravity {
+  padding: 2px;
+  background: #ffffff;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--app-border) 80%, transparent);
+}
+
+.thread-list--v2 .thread-list__engine-icon--dsh {
   padding: 2px;
   background: #ffffff;
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--app-border) 80%, transparent);

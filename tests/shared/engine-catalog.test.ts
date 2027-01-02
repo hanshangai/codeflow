@@ -6,6 +6,7 @@ import {
   assertReasoningEffortSupportedForModel,
   CODEX_MODELS,
   CLAUDE_MODELS,
+  DSH_MODELS,
   filterEngineModelsByProviderIds,
   getDefaultEngineModel,
   getActiveEngineModelProviders,
@@ -631,4 +632,30 @@ test("Antigravity relay cost treats cached input as part of prompt tokens", () =
     () => calculateRelayCostMicros("antigravity", { ...usage, cachedInputTokens: 1_001 }, snapshot),
     /cachedInputTokens 不能大于 inputTokens/,
   );
+});
+
+test("DSH catalog exposes DeepSeek models and provider mapping", () => {
+  const defaultModel = getDefaultEngineModel("dsh");
+  assert.equal(defaultModel?.id, "deepseek-v4-flash");
+  assert.equal(defaultModel?.providerId, "deepseek");
+  assert.equal(defaultModel?.providerLabel, "DeepSeek");
+  assert.equal(defaultModel?.contextWindow, 1_000_000);
+  assert.equal(defaultModel?.defaultReasoningEffort, "high");
+  assert.deepEqual(defaultModel?.inputModalities, ["text"]);
+  assert.deepEqual(DSH_MODELS.map((model) => model.id), ["deepseek-v4-flash", "deepseek-flash", "deepseek-v4-pro"]);
+  assert.deepEqual(
+    getEngineModelInfo("dsh", "deepseek-v4-flash")?.supportedReasoningEfforts?.map((item) => item.reasoningEffort),
+    ["none", "low", "high", "max"],
+  );
+  assert.equal(getDefaultEngineProviderId("dsh"), "deepseek");
+  assert.equal(getEngineModelProviderId("dsh", "deepseek-v4-pro"), "deepseek");
+  assert.equal(normalizeEngineKeyProviderId("dsh", null), "deepseek");
+  assert.equal(normalizeEngineKeyProviderId("dsh", "deepseek"), "deepseek");
+  assert.equal(normalizeEngineKeyProviderId("dsh", "anthropic"), null);
+  assert.equal(isEngineProviderAllowed("dsh", "deepseek"), true);
+  assert.equal(isEngineProviderAllowed("dsh", "anthropic"), false);
+  assert.equal(isEngineProviderAllowed("claude", "deepseek"), true);
+  assert.equal(resolveCatalogDefaultThreadPrefs("dsh").model, "deepseek-v4-flash");
+  assert.equal(resolveThreadPrefsWithCatalogDefaults("dsh", { model: "deepseek-v4-pro", effort: "none" }).effort, "none");
+  assert.throws(() => assertReasoningEffortSupportedForModel("dsh", "deepseek-v4-flash", "medium"), /不支持/);
 });

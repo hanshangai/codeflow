@@ -22,7 +22,7 @@ export function useCreateThreadEngineAvailability(workspaceId: MaybeRef<string>)
 
   const normalizedWorkspaceId = computed(() => String(unref(workspaceId) ?? "").trim());
   const isSharedWorkspace = computed(() => isSharedWorkspaceSelectionId(normalizedWorkspaceId.value));
-  const ENGINE_ORDER: EngineType[] = ["claude", "codex", "antigravity"];
+  const ENGINE_ORDER: EngineType[] = ["claude", "codex", "antigravity", "dsh"];
   function engineStatus(engine: EngineType) {
     return engines.byTypeForWorkspace(normalizedWorkspaceId.value).get(engine) ?? null;
   }
@@ -45,6 +45,10 @@ export function useCreateThreadEngineAvailability(workspaceId: MaybeRef<string>)
       const status = engineStatus(engine);
       if (engine === "antigravity" && !status) {
         result[engine] = "当前 Client 未返回 Antigravity 引擎状态，请更新或启动对应 Client 后重试";
+        continue;
+      }
+      if (engine === "dsh" && !status) {
+        result[engine] = "当前 Client 未返回 DSH 引擎状态，请更新或启动对应 Client 后重试";
         continue;
       }
       if (!keyStatusError.value) continue;

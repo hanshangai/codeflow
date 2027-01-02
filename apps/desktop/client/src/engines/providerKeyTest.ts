@@ -39,8 +39,8 @@ export function buildProviderKeyTestRequest(config: ProviderKeyTestConfig, model
   const model = modelId ?? resolveProviderTestModel(config.engine, config.providerId);
   if (!model) throw new Error(`供应商 ${getEngineProviderLabel(config.providerId)} 没有可用于测试的模型`);
   const prompt = modelId ? "hi" : "ping";
-  if (config.engine === "claude") {
-    // 运行时把 Key 注入 ANTHROPIC_AUTH_TOKEN，SDK 固定追加 /v1/messages 并使用 Bearer。
+  if (config.engine === "claude" || config.engine === "dsh") {
+    // Claude/DSH 的 DeepSeek 路由均为 Anthropic Messages 兼容协议，固定追加 /v1/messages 并使用 Bearer。
     return {
       url: `${baseUrl}/v1/messages`,
       model,
@@ -111,7 +111,7 @@ export function assertProviderModelReply(engine: EngineType, responseText: strin
   }
   const hasText = (part: ProviderReplyPart | null) => typeof part?.text === "string" && part.text.trim().length > 0;
   let hasReply = false;
-  if (engine === "claude") {
+  if (engine === "claude" || engine === "dsh") {
     hasReply = Array.isArray(reply?.content) && reply.content.some(part => part?.type === "text" && hasText(part));
   } else if (engine === "codex") {
     hasReply = (reply?.status == null || reply.status === "completed") && Array.isArray(reply?.output) && reply.output.some(item =>

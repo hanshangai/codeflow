@@ -54,6 +54,7 @@ import {
   ANTHROPIC_RELAY_TARGET,
   CODEX_RELAY_TARGET,
   DEEPSEEK_RELAY_TARGET,
+  DSH_DEEPSEEK_RELAY_TARGET,
   GEMINI_RELAY_TARGET,
   QWEN_RELAY_TARGET,
   ZAI_RELAY_TARGET,
@@ -275,7 +276,13 @@ const PROVIDER_DESCRIPTORS: ProviderDescriptor[] = [
   { engine: "claude", providerId: "zai", label: "Z.AI / 智谱", engineLabel: "Z.AI 兼容引擎", builtInTarget: ZAI_RELAY_TARGET },
   { engine: "claude", providerId: "qwen", label: "Qwen Cloud", engineLabel: "Qwen 兼容引擎", builtInTarget: QWEN_RELAY_TARGET },
   { engine: "antigravity", providerId: "gemini", label: "Google Gemini", engineLabel: "Antigravity 引擎", builtInTarget: GEMINI_RELAY_TARGET },
+  { engine: "dsh", providerId: "deepseek", label: "DeepSeek", engineLabel: "DSH 引擎", builtInTarget: DSH_DEEPSEEK_RELAY_TARGET },
 ];
+
+/** 侧栏项以 engine:providerId 唯一标识，避免同供应商出现在多个引擎时相互覆盖。 */
+function providerDescriptorKey(p: ProviderDescriptor): string {
+  return `${p.engine}:${p.providerId}`;
+}
 
 /** 按 props 上的 scope 过滤左侧 sidebar 中可见的 provider 集合。 */
 const sidebarProviders = computed<ProviderDescriptor[]>(() =>
@@ -284,9 +291,9 @@ const sidebarProviders = computed<ProviderDescriptor[]>(() =>
     .filter((p) => !props.providerScope || p.providerId === props.providerScope),
 );
 
-const selectedProviderId = ref<EngineModelProviderId | null>(sidebarProviders.value[0]?.providerId ?? null);
+const selectedProviderKey = ref<string | null>(sidebarProviders.value[0] ? providerDescriptorKey(sidebarProviders.value[0]) : null);
 const selectedProvider = computed<ProviderDescriptor | null>(
-  () => sidebarProviders.value.find((p) => p.providerId === selectedProviderId.value) ?? null,
+  () => sidebarProviders.value.find((p) => providerDescriptorKey(p) === selectedProviderKey.value) ?? null,
 );
 /** sidebar 只有 1 项时（admin 单 tab 场景）隐藏导航列，detail 全宽。 */
 const showSidebar = computed<boolean>(() => sidebarProviders.value.length > 1);
@@ -423,8 +430,8 @@ function toBuiltInRelayDisplayText(value: unknown): string {
 }
 
 watch(sidebarProviders, (list) => {
-  if (!list.some((p) => p.providerId === selectedProviderId.value)) {
-    selectedProviderId.value = list[0]?.providerId ?? null;
+  if (!list.some((p) => providerDescriptorKey(p) === selectedProviderKey.value)) {
+    selectedProviderKey.value = list[0] ? providerDescriptorKey(list[0]) : null;
   }
 }, { immediate: true });
 
@@ -1955,11 +1962,11 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
       <aside v-if="showSidebar" class="ek-panel__sidebar">
         <button
           v-for="p in sidebarProviders"
-          :key="p.providerId"
+          :key="providerDescriptorKey(p)"
           type="button"
           class="ek-panel__sidebar-item"
-          :class="{ 'is-selected': selectedProviderId === p.providerId }"
-          @click="selectedProviderId = p.providerId"
+          :class="{ 'is-selected': selectedProviderKey === providerDescriptorKey(p) }"
+          @click="selectedProviderKey = providerDescriptorKey(p)"
          data-analytics-event="engine_keys_panel_selected_provider_id">
           <div class="ek-panel__sidebar-item-header">
             <span class="ek-panel__sidebar-item-dot" :class="{ 'is-active': providerHasActive(p) }" />
@@ -2358,7 +2365,7 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
         :active="props.active && (props.surface !== 'h5' || mobileSection === 'models')"
         :surface="props.surface"
         :engine-scope="selectedProvider?.engine ?? props.engineScope"
-        :provider-scope="selectedProviderId ?? props.providerScope"
+        :provider-scope="selectedProvider?.providerId ?? props.providerScope"
         :workspace-id="effectiveWorkspaceId"
         :credential-revision="scopeSnapshot.lastUpdatedAt"
         hide-disabled-reason-alert
@@ -2386,6 +2393,7 @@ watch([formEngine, formProviderId, formApiKey, formBaseUrl], () => {
             <a-select-option value="claude">Claude</a-select-option>
             <a-select-option value="codex">Codex</a-select-option>
             <a-select-option value="antigravity">Antigravity</a-select-option>
+            <a-select-option value="dsh">DSH</a-select-option>
           </a-select>
         </a-form-item>
         <a-form-item label="供应商">

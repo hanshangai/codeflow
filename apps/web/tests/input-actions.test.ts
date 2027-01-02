@@ -523,7 +523,7 @@ test("composer guards catalog requests and carries contracts through draft and q
   assert.match(composerSource, /\.\.\.\(sendInputKind \? \{ inputKind: sendInputKind \} : \{\}\)/u);
   assert.match(composerSource, /surface: props\.surface/u);
   assert.match(composerSource, /Codex CLI 命令/u);
-  assert.match(composerSource, /engine\.value === "claude" \? "\/ 命令或技能" : engine\.value === "antigravity" \? "\/ 命令" : "\/ 命令, \$ 技能"/u);
+  assert.match(composerSource, /engine\.value === "claude" \? "\/ 命令或技能" : engine\.value === "antigravity" \|\| engine\.value === "dsh" \? "\/ 命令" : "\/ 命令, \$ 技能"/u);
   assert.match(composerSource, /:placeholder="composerPlaceholder"/u);
   assert.match(composerSource, /恢复 Codex 会话/u);
 });

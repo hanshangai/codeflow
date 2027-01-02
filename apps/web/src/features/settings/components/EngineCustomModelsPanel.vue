@@ -101,7 +101,7 @@ const form = reactive<ModelForm>({
 
 const workspaceId = computed(() => props.workspaceId ?? config.workspaceId);
 const localWorkspace = computed(() => isDesktopWorkspace(config, workspaceId.value));
-const supportsCustomModels = computed(() => props.engineScope !== "antigravity");
+const supportsCustomModels = computed(() => props.engineScope !== "antigravity" && props.engineScope !== "dsh");
 const accountScope = computed(() => `${config.serverWsOrigin}|${config.userSummary?.userId ?? ""}|${config.desktopCloudAccount?.generation ?? ""}`);
 const currentWorkspace = computed(() => workspaceId.value ? workspaces.byId.get(workspaceId.value as any) ?? null : null);
 const isSharedWorkspace = computed(() =>

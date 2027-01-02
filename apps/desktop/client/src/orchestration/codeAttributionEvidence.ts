@@ -345,11 +345,11 @@ function resolveExecutionAssociation(
     }) };
   }
 
-  if (snapshot.engine === "antigravity") {
+  if (snapshot.engine === "antigravity" || snapshot.engine === "dsh") {
     return { issue: createIssue({
       code: "execution_association_mismatch",
       qualityReason: "ambiguous_attribution",
-      message: `Prompt Snapshot 暂不支持 Antigravity 引擎归属：promptSnapshotId=${snapshot.id}, threadId=${threadId}, turnId=${turnId}`,
+      message: `Prompt Snapshot 暂不支持 ${snapshot.engine === "dsh" ? "DSH" : "Antigravity"} 引擎归属：promptSnapshotId=${snapshot.id}, threadId=${threadId}, turnId=${turnId}`,
       promptSnapshotId: snapshot.id,
       threadId,
       turnId,

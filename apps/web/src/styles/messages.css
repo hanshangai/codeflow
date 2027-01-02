@@ -80,6 +80,12 @@
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--app-border) 80%, transparent);
 }
 
+.msg-avatar--dsh {
+  padding: 2px;
+  background: #ffffff;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--app-border) 80%, transparent);
+}
+
 .msg-avatar--role {
   color: #ffffff;
   font-size: 12px;

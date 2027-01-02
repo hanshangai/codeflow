@@ -28,7 +28,7 @@ const emit = defineEmits<{ dismiss: []; configure: []; login: [] }>();
             配置自己的模型 Key
             <span class="local-model-guide__tag">不上传</span>
           </span>
-          <span class="local-model-guide__option-desc">支持 Claude / Codex / Antigravity（Gemini Key），使用已有 Key 或自定义供应商。Key 只保存在本机。</span>
+          <span class="local-model-guide__option-desc">支持 Claude / Codex / Antigravity（Gemini Key）/ DSH（DeepSeek Key），使用已有 Key 或自定义供应商。Key 只保存在本机。</span>
         </span>
         <RightOutlined class="local-model-guide__arrow" />
       </button>

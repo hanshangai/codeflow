@@ -3,7 +3,7 @@ import { computed, inject, ref, watch } from "vue";
 import { message } from "ant-design-vue";
 import { getActiveEngineModelProviders, type EngineType, type ThreadGroupId, type WorkspaceId } from "@codeflowai/shared";
 
-import { getSoftwareUpdateStatus, installAntigravityCli, npmInstall } from "../../../api/software";
+import { getSoftwareUpdateStatus, installAntigravityCli, installDshCli, npmInstall } from "../../../api/software";
 import { isApiResultError, isCancelledRequestError } from "../../../api/request";
 import { useApiContext } from "../../../composables/useApiContext";
 import { isDesktopWorkspace } from "../../../services/desktop";
@@ -50,7 +50,7 @@ const emit = defineEmits<{
   (e: "confirm", payload: { engine: EngineType; title: string; groupId?: ThreadGroupId | null }): void;
 }>();
 
-const ENGINE_CREATE_ORDER: EngineType[] = ["claude", "codex", "antigravity"];
+const ENGINE_CREATE_ORDER: EngineType[] = ["claude", "codex", "antigravity", "dsh"];
 
 const { ctx } = useApiContext();
 const appModals = inject(APP_MODALS_KEY, null);
@@ -96,6 +96,7 @@ const selectedEngineWarningMessage = computed(() => {
   if (/已维护 Key 但未启用/u.test(hint)) return `${selectedEngineLabel.value} Key 已添加但尚未启用`;
   if (engine.value === "antigravity") return "尚未登录 Google 账号，也未启用 Gemini Key";
   if (engine.value === "codex") return "尚未登录 ChatGPT 账号，也未启用 OpenAI Key";
+  if (engine.value === "dsh") return "尚未启用 DeepSeek Key 或内置中转";
   return "尚未登录 Claude 账号，也未启用 Anthropic Key";
 });
 const softwareUpdateScope = computed(() => {
@@ -264,6 +265,14 @@ async function installSelectedEngineCli(): Promise<void> {
       installMessage = result.noUpgradeNeeded
         ? (result.message ?? "Antigravity CLI 已安装，无需重复安装")
         : (result.message ?? "Antigravity CLI 安装完成");
+    } else if (engineId === "dsh") {
+      const result = await installDshCli(requestCtx, { network, trigger: "conversation" }, targetWorkspaceId);
+      if (!result.ok) throw new Error(result.message || "DSH CLI 安装失败");
+      if (!result.success) throw new Error(result.error || "DSH CLI 安装失败");
+      invalidateSoftwareUpdateSnapshot(targetWorkspaceId);
+      installMessage = result.noUpgradeNeeded
+        ? (result.message ?? "DSH CLI 已安装，无需重复安装")
+        : (result.message ?? "DSH CLI 安装完成");
     } else {
       const status = await getSoftwareUpdateStatus(requestCtx, { network, forceRefresh: true }, targetWorkspaceId);
       if (!status.ok) throw new Error(status.message || `无法读取 ${label} CLI 状态`);
@@ -344,6 +353,7 @@ async function installSelectedEngineCli(): Promise<void> {
             <a-radio value="claude" :disabled="Boolean(getEngineDisabledReason('claude'))">Claude</a-radio>
             <a-radio value="codex" :disabled="Boolean(getEngineDisabledReason('codex'))">Codex</a-radio>
             <a-radio value="antigravity" :disabled="Boolean(getEngineDisabledReason('antigravity'))">Antigravity</a-radio>
+            <a-radio value="dsh" :disabled="Boolean(getEngineDisabledReason('dsh'))">DSH</a-radio>
           </a-radio-group>
         </div>
         <div class="create-thread-modal__engine-help">

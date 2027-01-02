@@ -93,16 +93,19 @@ export function useLocalModelSetupGuide(options: LocalModelSetupGuideOptions): L
       antigravity: keyScope.value.keys.some((key) => key.engine === "antigravity"),
       claude: keyScope.value.keys.some((key) => key.engine === "claude"),
       codex: keyScope.value.keys.some((key) => key.engine === "codex"),
+      dsh: keyScope.value.keys.some((key) => key.engine === "dsh"),
     },
     activeProviderIdsByEngine: {
       antigravity: activeProviderIdsFor("antigravity"),
       claude: activeProviderIdsFor("claude"),
       codex: activeProviderIdsFor("codex"),
+      dsh: activeProviderIdsFor("dsh"),
     },
     statuses: {
       antigravity: statuses.value.get("antigravity"),
       claude: statuses.value.get("claude"),
       codex: statuses.value.get("codex"),
+      dsh: statuses.value.get("dsh"),
     },
   }));
   /** 已结算的配置结论；加载期间沿用上一次结论，避免周期刷新让空态和引导反复闪动。 */

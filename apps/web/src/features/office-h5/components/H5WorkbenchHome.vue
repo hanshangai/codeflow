@@ -24,6 +24,7 @@ import {
 } from "@codeflowai/shared";
 
 import IconAntigravity from "@/shared/icons/IconAntigravity.vue";
+import IconDsh from "@/shared/icons/IconDsh.vue";
 import IconClaude from "@/shared/icons/IconClaude.vue";
 import IconCodex from "@/shared/icons/IconCodex.vue";
 
@@ -496,6 +497,7 @@ onBeforeUnmount(() => {
           <span class="h5-thread-row__icon" :class="`h5-thread-row__icon--${thread.engine ?? 'codex'}`">
             <IconClaude v-if="(thread.engine ?? 'codex') === 'claude'" :size="26" />
             <IconCodex v-else-if="(thread.engine ?? 'codex') === 'codex'" :size="24" />
+            <IconDsh v-else-if="(thread.engine ?? 'codex') === 'dsh'" :size="26" />
             <IconAntigravity v-else :size="30" />
           </span>
           <span class="h5-thread-row__body">
@@ -891,6 +893,12 @@ onBeforeUnmount(() => {
   padding: 5px;
   background: #ffffff;
   box-shadow: 0 8px 16px rgba(49, 134, 255, 0.16);
+}
+
+.h5-thread-row__icon--dsh {
+  padding: 4px;
+  background: #ffffff;
+  box-shadow: 0 8px 16px rgba(77, 107, 254, 0.18);
 }
 
 .h5-thread-row__body {

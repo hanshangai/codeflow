@@ -2481,6 +2481,7 @@ export const DEFAULT_ROLE_EXECUTION_CUSTOM_CONFIG: Record<EngineType, RoleExecut
   antigravity: buildDefaultRoleExecutionCustomConfig("antigravity"),
   claude: buildDefaultRoleExecutionCustomConfig("claude"),
   codex: buildDefaultRoleExecutionCustomConfig("codex"),
+  dsh: buildDefaultRoleExecutionCustomConfig("dsh"),
 };
 
 export function createDefaultRoleExecutionCustomConfig(engine: EngineType): RoleExecutionCustomConfig {
@@ -2508,6 +2509,7 @@ export function createDefaultRoleExecutionConfig(preferredEngine: EngineType = "
       antigravity: createDefaultRoleExecutionProfile("antigravity", { enabled: false }),
       claude: createDefaultRoleExecutionProfile("claude", { enabled: true }),
       codex: createDefaultRoleExecutionProfile("codex", { enabled: true }),
+      dsh: createDefaultRoleExecutionProfile("dsh", { enabled: false }),
     },
   };
 }
@@ -2752,10 +2754,12 @@ export function normalizeRoleExecutionConfig(
     : fallbackEngine;
   const rawProfiles = raw?.engineProfiles ?? null;
   const antigravityProfile = normalizeRoleExecutionProfile(rawProfiles?.antigravity, "antigravity", false);
+  const dshProfile = normalizeRoleExecutionProfile(rawProfiles?.dsh, "dsh", false);
   const engineProfiles: Record<EngineType, RoleExecutionEngineProfile> = {
     antigravity: { ...antigravityProfile, enabled: false },
     claude: normalizeRoleExecutionProfile(rawProfiles?.claude, "claude", true),
     codex: normalizeRoleExecutionProfile(rawProfiles?.codex, "codex", true),
+    dsh: { ...dshProfile, enabled: false },
   };
 
   if (!engineProfiles.claude.enabled && !engineProfiles.codex.enabled) {
@@ -2810,6 +2814,9 @@ export function resolveRoleExecutionConfigForEngine(
 ): ResolvedRoleExecutionConfig {
   if (engine === "antigravity") {
     throw new Error("编排执行首期不支持 Antigravity 引擎");
+  }
+  if (engine === "dsh") {
+    throw new Error("编排执行首期不支持 DSH 引擎");
   }
   const normalized = normalizeRoleExecutionConfig(raw, fallbackPreferredEngine);
   const targetEngine = engine;

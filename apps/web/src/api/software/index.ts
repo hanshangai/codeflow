@@ -6,6 +6,8 @@ import type {
   GetSoftwareUpdateStatusResponseBody,
   InstallAntigravityCliRequestBody,
   InstallAntigravityCliResponseBody,
+  InstallDshCliRequestBody,
+  InstallDshCliResponseBody,
   NpmInstallRequestBody,
   NpmInstallResponseBody,
 } from "@codeflowai/shared";
@@ -51,6 +53,12 @@ export function npmInstall(ctx: ApiRequestContext, body: NpmInstallRequestBody, 
 export function installAntigravityCli(ctx: ApiRequestContext, body: InstallAntigravityCliRequestBody = {}, workspaceId?: string) {
   const qs = workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : "";
   return requestJson<InstallAntigravityCliResponseBody>(ctx, { method: "POST", path: `/api/software/antigravity-install${qs}`, body });
+}
+
+/** 安装 DSH 引擎运行时（独立 Node + @deepseek-ai/dsh）。 */
+export function installDshCli(ctx: ApiRequestContext, body: InstallDshCliRequestBody = {}, workspaceId?: string) {
+  const qs = workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : "";
+  return requestJson<InstallDshCliResponseBody>(ctx, { method: "POST", path: `/api/software/dsh-install${qs}`, body });
 }
 
 /** 查询最新 client 安装包版本（无需鉴权）。 */

@@ -470,7 +470,7 @@ async function startAssistantSession(): Promise<boolean> {
         selectedPaths: [],
       },
       enginePreference: {
-        engine: engine.value && engine.value !== "antigravity" ? engine.value : null,
+        engine: engine.value && engine.value !== "antigravity" && engine.value !== "dsh" ? engine.value : null,
         model: null,
         effort: null,
       },

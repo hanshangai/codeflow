@@ -146,7 +146,7 @@ export const useComposerStore = defineStore("composer", {
           this.contextWindowByWorkspaceEngine[keyOf(workspaceId, eng)] = "contextWindow" in p ? (p.contextWindow ?? null) : null;
           this.autoCompactPctByWorkspaceEngine[keyOf(workspaceId, eng)] = "autoCompactPct" in p ? (p.autoCompactPct ?? null) : null;
         }
-        for (const engine of ["claude", "codex", "antigravity"] as EngineType[]) {
+        for (const engine of ["claude", "codex", "antigravity", "dsh"] as EngineType[]) {
           if (seenEngines.has(engine)) continue;
           this.contextWindowByWorkspaceEngine[keyOf(workspaceId, engine)] = null;
           this.autoCompactPctByWorkspaceEngine[keyOf(workspaceId, engine)] = null;

@@ -1026,6 +1026,20 @@ export type InstallAntigravityCliResponseBody = {
   noUpgradeNeeded?: boolean;
 };
 
+export type InstallDshCliRequestBody = {
+  network?: NpmInstallNetworkOptions;
+  trigger?: CliInstallTrigger;
+};
+
+export type InstallDshCliResponseBody = {
+  success: boolean;
+  installedVersion: string | null;
+  output: string;
+  error: string | null;
+  message?: string | null;
+  noUpgradeNeeded?: boolean;
+};
+
 export type ClientExitRequestBody = {
   clientId: string;
 };

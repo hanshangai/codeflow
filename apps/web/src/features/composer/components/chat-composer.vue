@@ -1554,7 +1554,7 @@ const composerPlaceholder = computed(() => {
   if (props.workflowToggleVisible && recommendationEnabled.value && !superAgentActiveView.value) {
     return "先在主会话澄清需求，完成后可在回复下方确认启动";
   }
-  const actionHint = engine.value === "claude" ? "/ 命令或技能" : engine.value === "antigravity" ? "/ 命令" : "/ 命令, $ 技能";
+  const actionHint = engine.value === "claude" ? "/ 命令或技能" : engine.value === "antigravity" || engine.value === "dsh" ? "/ 命令" : "/ 命令, $ 技能";
   if (isMobile) return `${actionHint}, @ 文件`;
   return `${actionHint}, @ 文件, Enter发送, Shift / Ctrl / Alt + Enter换行`;
 });
@@ -2430,16 +2430,19 @@ const localModelSetupActive = computed(() => needsLocalModelSetup({
     antigravity: workspaceKeyScope.value.keys.some((key) => key.engine === "antigravity"),
     claude: workspaceKeyScope.value.keys.some((key) => key.engine === "claude"),
     codex: workspaceKeyScope.value.keys.some((key) => key.engine === "codex"),
+    dsh: workspaceKeyScope.value.keys.some((key) => key.engine === "dsh"),
   },
   activeProviderIdsByEngine: {
     antigravity: activeProviderIdsForSetup("antigravity"),
     claude: activeProviderIdsForSetup("claude"),
     codex: activeProviderIdsForSetup("codex"),
+    dsh: activeProviderIdsForSetup("dsh"),
   },
   statuses: {
     antigravity: engines.byTypeForWorkspace(props.workspaceId).get("antigravity"),
     claude: engines.byTypeForWorkspace(props.workspaceId).get("claude"),
     codex: engines.byTypeForWorkspace(props.workspaceId).get("codex"),
+    dsh: engines.byTypeForWorkspace(props.workspaceId).get("dsh"),
   },
 }));
 
@@ -3847,6 +3850,10 @@ watch(
  */
 async function handleCompactContext(): Promise<void> {
   if (composerWriteBlocked.value || props.runningTurnId) return;
+  if (engine.value === "dsh") {
+    message.warning("DSH 引擎暂不支持手动压缩上下文");
+    return;
+  }
   if (inputActionsEnabled.value && threadQueueStore.itemCountFor(props.threadId) > 0) {
     message.error("消息队列清空后才能压缩上下文");
     return;

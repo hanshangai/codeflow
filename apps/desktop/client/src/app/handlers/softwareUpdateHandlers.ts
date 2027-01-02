@@ -16,7 +16,7 @@ import type {
   SoftwareUpdateStatus,
 } from "@codeflowai/shared";
 
-import { buildAntigravityStatus, buildClaudeStatus, buildCodexStatus, runCli } from "./engineHandlers.js";
+import { buildAntigravityStatus, buildClaudeStatus, buildCodexStatus, buildDshStatus, runCli } from "./engineHandlers.js";
 import { acquireGlobalNpmInstall, beginCliRequest, cliUpdateBusy, isCliActivationInProgress } from "./globalNpmInstallLock.js";
 import {
   assertPrivateInstallVersion,
@@ -27,6 +27,14 @@ import {
   type PrivateCliInstallResult,
 } from "./privateCliRuntime.js";
 import type { PrivateCliRuntimeConfig } from "../../cli-runtime/privateCliManifest.js";
+import {
+  DSH_PINNED_NODE_VERSION,
+  DSH_PINNED_VERSION,
+  DSH_RUNTIME_CONFIG_INVALID,
+  installDshRuntime,
+  resolveDshRuntimeRoot,
+  resolveFallbackNpmCliPath,
+} from "../../cli-runtime/dshRuntime.js";
 import { resolveClientEntryPrefixCandidates } from "../clientInstallEntry.js";
 import {
   buildClientRestartEnv,
@@ -1607,6 +1615,152 @@ export async function handleAntigravityCliInstall(ctx: ApiHandlerContext, req: A
     } finally {
       try { await releaseActivation?.(); } finally { lock.release(); }
     }
+  }
+}
+
+/** 处理 `software.dsh.install`：安装独立 Node 运行时与固定版本 @deepseek-ai/dsh。 */
+export async function handleDshCliInstall(ctx: ApiHandlerContext, req: ApiRequestMessage): Promise<void> {
+  const networkResult = normalizeNpmInstallNetwork((req.body as any)?.network);
+  if (!networkResult.ok) {
+    ctx.send({ t: "api.res", id: req.id, status: 400, body: { ok: false, message: networkResult.message } });
+    return;
+  }
+  if (!await checkCliUpdateIdle(ctx, req, "dsh")) return;
+  const lock = acquireGlobalNpmInstall("DSH CLI 安装");
+  if (!lock.ok) {
+    ctx.send({
+      t: "api.res",
+      id: req.id,
+      status: 409,
+      body: { ok: false, code: "CONFLICT", message: `当前已有安装任务正在进行中：${lock.activeTask.label}` },
+    });
+    return;
+  }
+  let releaseActivation: (() => Promise<void>) | undefined;
+  const audit = { requestId: req.id, engine: "dsh", trigger: cliInstallTrigger(req) };
+  try {
+    const before = await buildDshStatus([], undefined, { forceRefresh: true });
+    if (before.installed && extractCliVersion(before.version) === DSH_PINNED_VERSION) {
+      ctx.send({
+        t: "api.res",
+        id: req.id,
+        status: 200,
+        body: {
+          ok: true,
+          success: true,
+          installedVersion: extractCliVersion(before.version) ?? before.version,
+          output: "",
+          error: null,
+          message: "DSH CLI 已安装，无需重复安装",
+          noUpgradeNeeded: true,
+        },
+      });
+      return;
+    }
+    const explicitRuntimeRoot = String(process.env.CODEFLOWAI_CLI_RUNTIME_ROOT ?? "").trim();
+    const explicitNpmCli = String(process.env.CODEFLOWAI_CLI_NPM_CLI ?? "").trim();
+    const explicitManifest = String(process.env.CODEFLOWAI_CLI_RUNTIME_MANIFEST ?? "").trim();
+    let runtimeRoot: string;
+    let npmCliPath: string;
+    if (explicitRuntimeRoot && explicitNpmCli) {
+      runtimeRoot = explicitRuntimeRoot;
+      npmCliPath = explicitNpmCli;
+    } else if (!explicitRuntimeRoot && !explicitNpmCli && !explicitManifest) {
+      // 开发态桌面不注入私有 CLI 运行时资源：沿用数据目录 cli-runtime 与系统 npm，执行同一套下载、校验与固定版本安装。
+      const fallbackNpmCli = resolveFallbackNpmCliPath(process.env);
+      if (!fallbackNpmCli) {
+        ctx.send({
+          t: "api.res",
+          id: req.id,
+          status: 409,
+          body: { ok: false, code: DSH_RUNTIME_CONFIG_INVALID, message: "未找到可用的 npm，无法安装 DSH 引擎：请确认 npm 在 PATH 中" },
+        });
+        return;
+      }
+      runtimeRoot = resolveDshRuntimeRoot(process.env);
+      npmCliPath = fallbackNpmCli;
+      logger.info("software-update", "DSH 使用开发态运行时回退", {
+        ...audit, code: "DSH_DEV_RUNTIME_FALLBACK", runtimeRoot, npmCliPath,
+      });
+    } else {
+      ctx.send({
+        t: "api.res",
+        id: req.id,
+        status: 409,
+        body: { ok: false, code: DSH_RUNTIME_CONFIG_INVALID, message: "私有 CLI 运行时配置不完整，无法安装 DSH 引擎" },
+      });
+      return;
+    }
+    releaseActivation = await ctx.acquireCliActivation?.(req.id);
+    const attempts = buildNpmInstallAttemptPlan(networkResult.network).map((source) => ({
+      source,
+      env: buildNpmInstallEnv(source, networkResult.network.proxyUrl),
+    }));
+    logger.info("software-update", "开始安装 DSH 运行时", {
+      ...audit, nodeVersion: DSH_PINNED_NODE_VERSION, dshVersion: DSH_PINNED_VERSION,
+    });
+    const result = await installDshRuntime({ runtimeRoot, npmCliPath, attempts, runCli });
+    if (!result.success) {
+      const rootCause = boundAntigravityInstallOutput(result.error ?? "未知错误");
+      logger.warn("software-update", "dsh cli install failed", {
+        code: "DSH_CLI_INSTALL_FAILED", ...audit, rootCause,
+      });
+      ctx.send({
+        t: "api.res",
+        id: req.id,
+        status: 200,
+        body: {
+          ok: true,
+          success: false,
+          installedVersion: null,
+          output: boundAntigravityInstallOutput(result.output),
+          error: `DSH CLI 安装失败：${rootCause}`,
+        },
+      });
+      return;
+    }
+    const after = await buildDshStatus([], undefined, { forceRefresh: true });
+    const detectError = after.installed ? null : boundAntigravityInstallOutput(after.error ?? "安装后未检测到 DSH CLI");
+    if (after.installed) {
+      logger.info("software-update", "DSH CLI 安装验证完成", {
+        ...audit, installedVersion: extractCliVersion(after.version) ?? after.version,
+      });
+    } else {
+      logger.warn("software-update", "dsh cli install finished but not detected", {
+        code: "DSH_CLI_POST_INSTALL_DETECT_FAILED", ...audit, rootCause: detectError ?? "安装后未检测到 DSH CLI",
+      });
+    }
+    ctx.send({
+      t: "api.res",
+      id: req.id,
+      status: 200,
+      body: {
+        ok: true,
+        success: after.installed,
+        installedVersion: extractCliVersion(after.version) ?? after.version,
+        output: boundAntigravityInstallOutput(result.output),
+        error: detectError,
+        message: after.installed ? (before.installed ? "DSH CLI 更新完成" : "DSH CLI 安装完成") : null,
+      },
+    });
+  } catch (error) {
+    if (readErrorCode(error, "") === "CLI_UPDATE_BUSY") {
+      sendCliUpdateBusy(ctx, req, "dsh", error);
+      return;
+    }
+    const rootCause = boundAntigravityInstallOutput(error instanceof Error ? error.message : String(error));
+    logger.error("software-update", "dsh cli install failed", {
+      code: "DSH_CLI_INSTALL_FAILED", ...audit, rootCause,
+    });
+    ctx.onApiFailureLogged?.();
+    ctx.send({
+      t: "api.res",
+      id: req.id,
+      status: 500,
+      body: { ok: false, code: "INTERNAL_ERROR", message: rootCause },
+    });
+  } finally {
+    try { await releaseActivation?.(); } finally { lock.release(); }
   }
 }
 

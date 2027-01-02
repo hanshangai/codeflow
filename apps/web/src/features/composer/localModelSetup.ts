@@ -38,7 +38,11 @@ export function needsLocalModelSetup(input: LocalModelSetupInput): boolean {
 
   // Claude/Codex 状态未知时保持静默，避免把未加载完的状态当作“未配置”；旧 Client 不返回新引擎时忽略它。
   if (BASE_ENGINES.some((engine) => !input.statuses[engine])) return false;
-  const engines: EngineType[] = [...BASE_ENGINES, ...(input.statuses.antigravity ? ["antigravity" as const] : [])];
+  const engines: EngineType[] = [
+    ...BASE_ENGINES,
+    ...(input.statuses.antigravity ? ["antigravity" as const] : []),
+    ...(input.statuses.dsh ? ["dsh" as const] : []),
+  ];
   // 未安装引擎的残留 Key/旧凭据不代表可用配置；至少一个引擎可执行才提示。
   const installedEngines = engines.filter((engine) => input.statuses[engine]?.installed);
   if (installedEngines.length === 0) return false;

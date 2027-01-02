@@ -52,11 +52,14 @@ export async function createAntigravityPlatformToolBridge(opts: {
   executeHostTool: HostToolExecutor | null | undefined;
   accessMode: AccessMode;
   onFatalError: (error: Error) => void;
+  /** 错误提示中的引擎名称；默认 Antigravity，DSH 等 ACP 引擎复用同一桥接。 */
+  engineLabel?: string;
 }): Promise<AntigravityPlatformToolBridge | null> {
-  const specs = buildPlatformToolSpecs(opts.toolRegistry);
+  const label = String(opts.engineLabel ?? "").trim() || "Antigravity";
+  const specs = buildPlatformToolSpecs(opts.toolRegistry, label);
   if (!specs.length) return null;
   if (!opts.executeHostTool) {
-    throw new Error("Antigravity 平台工具 bridge 缺少 executeHostTool，无法注册真实平台工具。");
+    throw new Error(`${label} 平台工具 bridge 缺少 executeHostTool，无法注册真实平台工具。`);
   }
   const token = crypto.randomBytes(24).toString("hex");
   const bridge = new PlatformToolMcpServer({
@@ -83,7 +86,7 @@ export async function createAntigravityPlatformToolBridge(opts: {
   };
 }
 
-function buildPlatformToolSpecs(toolRegistry: ExecutableToolRegistry | null | undefined): PlatformToolSpec[] {
+function buildPlatformToolSpecs(toolRegistry: ExecutableToolRegistry | null | undefined, engineLabel = "Antigravity"): PlatformToolSpec[] {
   if (!toolRegistry?.tools.length) return [];
   const nameByToolId = new Map<string, string>();
   const usedNames = new Set<string>();
@@ -102,12 +105,12 @@ function buildPlatformToolSpecs(toolRegistry: ExecutableToolRegistry | null | un
   return toolRegistry.tools.map((tool) => {
     const toolId = String(tool.toolId ?? "").trim();
     const name = nameByToolId.get(toolId);
-    if (!toolId || !name) throw new Error("Antigravity 平台工具注册表包含无效 toolId。");
+    if (!toolId || !name) throw new Error(`${engineLabel} 平台工具注册表包含无效 toolId。`);
     return {
       toolId,
       name,
       description: buildToolDescription(tool),
-      inputSchema: parseToolSchema(tool.inputSchema),
+      inputSchema: parseToolSchema(tool.inputSchema, engineLabel),
     };
   });
 }
@@ -135,17 +138,17 @@ function buildToolDescription(tool: ExecutableToolRegistry["tools"][number]): st
   return lines.join("\n");
 }
 
-function parseToolSchema(raw: string | null | undefined): unknown {
+function parseToolSchema(raw: string | null | undefined, engineLabel = "Antigravity"): unknown {
   const text = String(raw ?? "").trim();
   if (!text) return { type: "object", additionalProperties: true };
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
   } catch (error) {
-    throw new Error("Antigravity 平台工具 inputSchema 不是合法 JSON。", { cause: error });
+    throw new Error(`${engineLabel} 平台工具 inputSchema 不是合法 JSON。`, { cause: error });
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error("Antigravity 平台工具 inputSchema 必须为对象。");
+    throw new Error(`${engineLabel} 平台工具 inputSchema 必须为对象。`);
   }
   return parsed;
 }

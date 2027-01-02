@@ -28,6 +28,7 @@ import SubagentItem from "./items/subagent-item.vue";
 import RequirementAnalysisItem from "./items/requirement-analysis-item.vue";
 import VirtualGroup from "./virtual-group.vue";
 import IconAntigravity from "@/shared/icons/IconAntigravity.vue";
+import IconDsh from "@/shared/icons/IconDsh.vue";
 import IconClaude from "@/shared/icons/IconClaude.vue";
 import IconCodex from "@/shared/icons/IconCodex.vue";
 import { roleAvatarColor, roleAvatarInitial } from "@/shared/roleAvatar";
@@ -82,7 +83,7 @@ function onProcessBatchToggle(key: string, event: Event): void {
 
 const engineLabel = computed(() => {
   const eng = props.engine ?? "codex";
-  return eng === "claude" ? "CC" : eng === "antigravity" ? "AG" : "CX";
+  return eng === "claude" ? "CC" : eng === "antigravity" ? "AG" : eng === "dsh" ? "DS" : "CX";
 });
 
 /**
@@ -191,7 +192,7 @@ function getAssistantRenderNodes(groupKey: string): AssistantRenderNode[] {
         :item="group.item"
         :engine="engine"
         :workspace-id="props.workspaceId ?? null"
-        :can-rollback="Boolean(engine !== 'antigravity' && group.item.turnId && props.completedTurnIds?.[String(group.item.turnId)])"
+        :can-rollback="Boolean(engine !== 'antigravity' && engine !== 'dsh' && group.item.turnId && props.completedTurnIds?.[String(group.item.turnId)])"
         :busy="props.busy"
         :can-delete="props.canDelete"
         :delete-busy="props.deletingMessageId === String(group.item.id)"
@@ -243,6 +244,7 @@ function getAssistantRenderNodes(groupKey: string): AssistantRenderNode[] {
         <div class="msg-avatar msg-avatar--assistant" :class="`msg-avatar--${engine ?? 'codex'}`">
           <IconClaude v-if="(engine ?? 'codex') === 'claude'" :size="18" />
           <IconCodex v-else-if="(engine ?? 'codex') === 'codex'" :size="16" />
+          <IconDsh v-else-if="(engine ?? 'codex') === 'dsh'" :size="18" />
           <IconAntigravity v-else :size="20" />
         </div>
         <div class="msg-row__content">

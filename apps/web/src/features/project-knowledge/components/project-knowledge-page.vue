@@ -3292,7 +3292,7 @@ onBeforeUnmount(() => { scopeEpoch += 1; nodeEpoch += 1; readController?.abort()
       </div>
     </div>
 
-    <KnowledgeUpdateSettings v-model:open="updateSettingsOpen" :workspace-id="workspaceId" :context="ctx()" :snapshot="snapshot" :selected-node-ids="checkedIds" :initial-engine="knowledgeModelPrefs.engine === 'antigravity' ? undefined : knowledgeModelPrefs.engine" :initial-model="knowledgeModelPrefs.model" :initial-effort="knowledgeModelPrefs.effort" @view-run="openUpdateResult" />
+    <KnowledgeUpdateSettings v-model:open="updateSettingsOpen" :workspace-id="workspaceId" :context="ctx()" :snapshot="snapshot" :selected-node-ids="checkedIds" :initial-engine="knowledgeModelPrefs.engine === 'antigravity' || knowledgeModelPrefs.engine === 'dsh' ? undefined : knowledgeModelPrefs.engine" :initial-model="knowledgeModelPrefs.model" :initial-effort="knowledgeModelPrefs.effort" @view-run="openUpdateResult" />
     <a-modal v-model:open="quickGenerateOpen" title="更新项目规格" :width="480" :footer="null" :closable="!quickSubmitting" :mask-closable="!quickSubmitting" :keyboard="!quickSubmitting">
       <div class="quick-generate">
         <p class="batch-explanation">本次范围：{{ quickScopeLabel }}。自动整理精简规格并检查；完成后由你确认应用，有异常的会单独列出。</p>

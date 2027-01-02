@@ -22,6 +22,7 @@ import {
 import { readClaudeNativeAuthState, readCodexNativeAuthState, type NativeEngineAuthState } from "../../enginesConfig.js";
 import { readAntigravityNativeAuthState } from "../../engines/antigravity/antigravityAuth.js";
 import { resolveAntigravityCli } from "../../engines/antigravity/antigravityCli.js";
+import { resolveDshCli } from "../../cli-runtime/dshRuntime.js";
 import { resolveClaudeCli } from "../../engines/claude/claudeCli.js";
 import { resolveCliDisplayPath } from "../../engines/cliDisplayPath.js";
 import { resolveCodexCli } from "../../engines/codex-app-server/codexAppServerCli.js";
@@ -52,12 +53,14 @@ export type EngineCliDetections = {
   antigravity: CliDetectionResult;
   claude: CliDetectionResult;
   codex: CliDetectionResult;
+  dsh: CliDetectionResult;
 };
 
 const ENGINE_DISPLAY_NAMES: Record<EngineType, string> = {
   antigravity: "Antigravity",
   claude: "Claude",
   codex: "Codex",
+  dsh: "DSH",
 };
 
 /** 控制 CLI 探测缓存复用策略。 */
@@ -108,23 +111,29 @@ export function createEngineCliDetectionLoader<T>(
 export async function handleEnginesStatus(ctx: ApiHandlerContext, req: ApiRequestMessage): Promise<void> {
   /** 探测进程期间释放数据库许可，只为目录与凭据快照持短段。 */
   const database = async <T>(run: () => T): Promise<T> => ctx.withDatabase ? ctx.withDatabase(req.id, run) : run();
-  const [customClaudeModels, customCodexModels, customAntigravityModels] = await database(() => [ctx.localWorkspaceOnly ? getRuntimeEngineModels("claude")
+  const [customClaudeModels, customCodexModels, customAntigravityModels, customDshModels] = await database(() => [ctx.localWorkspaceOnly ? getRuntimeEngineModels("claude")
     : ctx.db.engineCustomModels.listEnabledByEngine("claude").map(toEngineModelInfoFromCustomModel),
     ctx.localWorkspaceOnly ? getRuntimeEngineModels("codex")
     : ctx.db.engineCustomModels.listEnabledByEngine("codex").map(toEngineModelInfoFromCustomModel),
     ctx.localWorkspaceOnly ? getRuntimeEngineModels("antigravity")
-    : ctx.db.engineCustomModels.listEnabledByEngine("antigravity").map(toEngineModelInfoFromCustomModel)]);
-  const [claude, codex, antigravity] = await Promise.all([
+    : ctx.db.engineCustomModels.listEnabledByEngine("antigravity").map(toEngineModelInfoFromCustomModel),
+    ctx.localWorkspaceOnly ? getRuntimeEngineModels("dsh")
+    : ctx.db.engineCustomModels.listEnabledByEngine("dsh").map(toEngineModelInfoFromCustomModel)]);
+  const [claude, codex, antigravity, dsh] = await Promise.all([
     buildClaudeStatus(customClaudeModels),
     buildCodexStatus(customCodexModels),
     buildAntigravityStatus(customAntigravityModels),
+    buildDshStatus(customDshModels),
   ]);
   const antigravityNative: NativeEngineAuthState = antigravity.installed
     ? await readAntigravityNativeAuthState()
     : { available: false, source: "none", issue: null };
-  await database(() => { for (const [status, engine] of [[claude, 'claude'], [codex, 'codex'], [antigravity, 'antigravity']] as const) {
+  const noNativeAuth: NativeEngineAuthState = { available: false, source: "none", issue: null };
+  await database(() => { for (const [status, engine] of [[claude, 'claude'], [codex, 'codex'], [antigravity, 'antigravity'], [dsh, 'dsh']] as const) {
     const keys = ctx.db.engineKeys.list().filter(key => key.engine === engine);
-    const rawNative = engine === 'claude' ? readClaudeNativeAuthState() : engine === 'codex' ? readCodexNativeAuthState() : antigravityNative;
+    const rawNative = engine === 'claude' ? readClaudeNativeAuthState()
+      : engine === 'codex' ? readCodexNativeAuthState()
+      : engine === 'antigravity' ? antigravityNative : noNativeAuth;
     // 显式选择本机 ChatGPT 订阅时只认 OAuth 登录态，并覆盖内置中转回落阻断。
     const subscriptionRoute = engine === 'codex'
       && ctx.db.engineKeys.isCodexLocalSubscriptionSelected()
@@ -133,7 +142,7 @@ export async function handleEnginesStatus(ctx: ApiHandlerContext, req: ApiReques
       ? (rawNative.available && rawNative.source === 'local_oauth'
         ? rawNative
         : { available: false, source: 'none' as const, issue: rawNative.issue ?? (rawNative.available ? '当前本机登录方式不是 ChatGPT 订阅，请使用 ChatGPT 账号登录' : '本机 ChatGPT 订阅未登录，请重新登录') })
-      : mergeNativeAuthWithProcessEnv(engine, rawNative);
+      : engine === 'dsh' ? rawNative : mergeNativeAuthWithProcessEnv(engine, rawNative);
     const blocked = getActiveEngineModelProviders(engine).filter(provider => {
       if (subscriptionRoute && provider.providerId === 'openai') return false;
       if (ctx.builtInRelayCredentials) return ctx.builtInRelayCredentials.isScopeBlocked(engine, provider.providerId);
@@ -146,7 +155,8 @@ export async function handleEnginesStatus(ctx: ApiHandlerContext, req: ApiReques
   logEngineDetectionFailure(req.id, claude);
   logEngineDetectionFailure(req.id, codex);
   logEngineDetectionFailure(req.id, antigravity);
-  ctx.send({ t: "api.res", id: req.id, status: 200, body: { ok: true, engines: [claude, codex, antigravity] } });
+  logEngineDetectionFailure(req.id, dsh);
+  ctx.send({ t: "api.res", id: req.id, status: 200, body: { ok: true, engines: [claude, codex, antigravity, dsh] } });
 }
 
 export async function buildClaudeStatus(
@@ -239,6 +249,37 @@ export async function buildAntigravityStatus(
   };
 }
 
+export async function buildDshStatus(
+  models: EngineModelInfo[] = [],
+  providerCredentialStatus?: EngineProviderCredentialStatus[],
+  options?: EngineCliDetectionLoadOptions,
+): Promise<EngineStatus> {
+  const detected = (await loadEngineCliDetections(options)).dsh;
+  const supported = detected.installed;
+
+  return {
+    engineType: "dsh",
+    installed: detected.installed,
+    version: detected.version,
+    binPath: detected.binPath,
+    features: {
+      streaming: supported,
+      reasoning: supported,
+      toolUse: supported,
+      // DSH ACP 当前 deepseek-official 路由未公布图片输入能力。
+      imageInput: false,
+      sessionContinuation: supported,
+    },
+    // 目录由调用边界选择：可信本机使用有效目录，远程仍由 Server 补充。
+    models,
+    detectionStatus: detected.detectionStatus,
+    detectionDurationMs: detected.durationMs,
+    credentialStatus: providerCredentialStatus ? resolveEngineCredentialStatus("dsh", providerCredentialStatus) : undefined,
+    providerCredentialStatus,
+    error: detected.error,
+  };
+}
+
 /** 读取指定引擎已启用 Key 覆盖的 provider，供模型过滤使用。 */
 function listActiveProviderIds(ctx: ApiHandlerContext, engine: EngineType): EngineModelProviderId[] {
   const ids = new Set<EngineModelProviderId>();
@@ -262,7 +303,7 @@ export function mergeNativeAuthWithProcessEnv(
     ? ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"]
     : engine === "codex"
       ? ["OPENAI_API_KEY"]
-      : ["GEMINI_API_KEY"];
+      : engine === "antigravity" ? ["GEMINI_API_KEY"] : [];
   const available = keyNames.some((name) => Boolean(String(env[name] ?? "").trim()));
   return available ? { available: true, source: "local_api_key", issue: null } : native;
 }
@@ -313,6 +354,7 @@ function resolveProviderCredentialIssue(
   nativeAuth: NativeEngineAuthState,
 ): string {
   const providerLabel = getEngineProviderLabel(providerId);
+  if (engine === "dsh") return `未检测到已启用的 ${providerLabel} Key 或内置中转`;
   if (providerId !== nativeProviderId) return `未检测到已启用的 ${providerLabel} Key`;
   if (nativeAuth.issue) return `本机 ${ENGINE_DISPLAY_NAMES[engine]} 原生登录不可用：${nativeAuth.issue}`;
   return `未检测到已启用的 ${providerLabel} Key 或本机 ${ENGINE_DISPLAY_NAMES[engine]} 原生登录`;
@@ -377,6 +419,7 @@ function readCliVersionOutput(engineType: EngineType, stdout: string): string | 
     antigravity: /(?:^|\s)\d+\.\d+\.\d+(?:[-+][\w.-]+)?(?:\s|$)/u,
     claude: /\b\d+\.\d+\.\d+(?:[-+][\w.-]+)?\s+\(Claude Code\)/iu,
     codex: /\bcodex-cli\s+v?\d+\.\d+\.\d+(?:[-+][\w.-]+)?\b/iu,
+    dsh: /(?:^|\s)v?\d+\.\d+\.\d+(?:[-+][\w.-]+)?(?:\s|$)/u,
   };
   return versionPatterns[engineType].test(output) ? output : null;
 }
@@ -397,7 +440,10 @@ function describeDetectionError(error: unknown): string {
 async function detectSingleEngineCli(engine: EngineType): Promise<CliDetectionResult> {
   const startedAt = Date.now();
   try {
-    const resolved = engine === "claude" ? resolveClaudeCli() : engine === "codex" ? resolveCodexCli() : resolveAntigravityCli();
+    const resolved = engine === "claude" ? resolveClaudeCli()
+      : engine === "codex" ? resolveCodexCli()
+      : engine === "antigravity" ? resolveAntigravityCli()
+      : resolveDshCli();
     return await detectCli({
       engineType: engine,
       command: resolved.command,
@@ -416,14 +462,15 @@ async function detectSingleEngineCli(engine: EngineType): Promise<CliDetectionRe
   }
 }
 
-/** 并行探测 Claude/Codex/Antigravity；每个引擎独立结算，失败只影响自身。 */
+/** 并行探测 Claude/Codex/Antigravity/DSH；每个引擎独立结算，失败只影响自身。 */
 export async function detectEngineClis(): Promise<EngineCliDetections> {
-  const [claude, codex, antigravity] = await Promise.all([
+  const [claude, codex, antigravity, dsh] = await Promise.all([
     detectSingleEngineCli("claude"),
     detectSingleEngineCli("codex"),
     detectSingleEngineCli("antigravity"),
+    detectSingleEngineCli("dsh"),
   ]);
-  return { antigravity, claude, codex };
+  return { antigravity, claude, codex, dsh };
 }
 
 export type CliRunFailureKind = "timeout" | "spawn_error" | "nonzero_exit";

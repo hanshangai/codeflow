@@ -6,6 +6,7 @@ import { BugOutlined, ClearOutlined, DeleteOutlined, EditOutlined, EyeInvisibleO
 import { matchesThreadListScope, normalizeThreadListSort } from "@codeflowai/shared";
 import type { EngineType, IntakeId, OrchestrationId, ThreadGroupId, ThreadId, ThreadListScope, ThreadListSort, ThreadSubtype, ThreadSummary, WorkspaceId } from "@codeflowai/shared";
 import IconAntigravity from "@/shared/icons/IconAntigravity.vue";
+import IconDsh from "@/shared/icons/IconDsh.vue";
 import IconClaude from "@/shared/icons/IconClaude.vue";
 import IconCodex from "@/shared/icons/IconCodex.vue";
 
@@ -1381,6 +1382,7 @@ function getThreadSubtypeLabel(subtype: ThreadSubtype | null): string {
                   <span class="thread-list__engine-icon" :class="`thread-list__engine-icon--${item.engine ?? 'codex'}`">
                     <IconClaude v-if="(item.engine ?? 'codex') === 'claude'" :size="16" />
                     <IconCodex v-else-if="(item.engine ?? 'codex') === 'codex'" :size="14" />
+                    <IconDsh v-else-if="(item.engine ?? 'codex') === 'dsh'" :size="16" />
                     <IconAntigravity v-else :size="18" />
                   </span>
                   <div class="thread-list__item-body">
@@ -1492,6 +1494,7 @@ function getThreadSubtypeLabel(subtype: ThreadSubtype | null): string {
               <span class="thread-list__engine-icon" :class="`thread-list__engine-icon--${item.engine ?? 'codex'}`">
                 <IconClaude v-if="(item.engine ?? 'codex') === 'claude'" :size="16" />
                 <IconCodex v-else-if="(item.engine ?? 'codex') === 'codex'" :size="14" />
+                <IconDsh v-else-if="(item.engine ?? 'codex') === 'dsh'" :size="16" />
                 <IconAntigravity v-else :size="18" />
               </span>
               <div class="thread-list__item-body">
@@ -1535,6 +1538,7 @@ function getThreadSubtypeLabel(subtype: ThreadSubtype | null): string {
           <span class="thread-list__engine-icon" :class="`thread-list__engine-icon--${item.engine ?? 'codex'}`">
             <IconClaude v-if="(item.engine ?? 'codex') === 'claude'" :size="16" />
             <IconCodex v-else-if="(item.engine ?? 'codex') === 'codex'" :size="14" />
+            <IconDsh v-else-if="(item.engine ?? 'codex') === 'dsh'" :size="16" />
             <IconAntigravity v-else :size="18" />
           </span>
           <div class="thread-list__item-body">

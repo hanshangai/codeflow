@@ -1,4 +1,4 @@
-export type EngineType = "claude" | "codex" | "antigravity";
+export type EngineType = "claude" | "codex" | "antigravity" | "dsh";
 
 export type AccessMode = "read-only" | "current" | "full-access";
 

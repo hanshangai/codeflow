@@ -13,6 +13,7 @@ import HtmlPreview from "../../../explorer/components/html-preview.vue";
 import MarkdownPreview from "../../../explorer/components/markdown-preview.vue";
 import { loadWorkspaceFilePreview, type WorkspaceFilePreviewResult } from "../../../explorer/workspaceFilePreview";
 import IconAntigravity from "@/shared/icons/IconAntigravity.vue";
+import IconDsh from "@/shared/icons/IconDsh.vue";
 import IconClaude from "@/shared/icons/IconClaude.vue";
 import IconCodex from "@/shared/icons/IconCodex.vue";
 import AccountAvatar from "../../../account/components/account-avatar.vue";
@@ -57,7 +58,7 @@ const { ctx } = useApiContext();
 
   const engineLabel = computed(() => {
     const eng = props.engine ?? "codex";
-    return eng === "claude" ? "CC" : eng === "antigravity" ? "AG" : "CX";
+    return eng === "claude" ? "CC" : eng === "antigravity" ? "AG" : eng === "dsh" ? "DS" : "CX";
   });
 
   const copying = ref(false);
@@ -293,6 +294,7 @@ function formatMessageTime(ts: number | null | undefined, mode: "short" | "full"
     <div v-if="!bare && item.role !== 'user'" class="msg-avatar msg-avatar--assistant" :class="`msg-avatar--${engine ?? 'codex'}`">
       <IconClaude v-if="(engine ?? 'codex') === 'claude'" :size="18" />
       <IconCodex v-else-if="(engine ?? 'codex') === 'codex'" :size="16" />
+      <IconDsh v-else-if="(engine ?? 'codex') === 'dsh'" :size="18" />
       <IconAntigravity v-else :size="20" />
     </div>
     <div v-if="!bare && item.role === 'user'" class="msg-avatar msg-avatar--user">
