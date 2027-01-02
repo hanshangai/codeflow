@@ -896,7 +896,8 @@ onBeforeUnmount(() => {
 }
 
 .h5-thread-row__icon--dsh {
-  padding: 4px;
+  padding: 5px;
+  color: #4d6bfe;
   background: #ffffff;
   box-shadow: 0 8px 16px rgba(77, 107, 254, 0.18);
 }

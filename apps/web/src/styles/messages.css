@@ -81,7 +81,8 @@
 }
 
 .msg-avatar--dsh {
-  padding: 2px;
+  padding: 3px;
+  color: #4d6bfe;
   background: #ffffff;
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--app-border) 80%, transparent);
 }
