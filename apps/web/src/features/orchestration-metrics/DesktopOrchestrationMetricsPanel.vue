@@ -214,7 +214,6 @@ onActivated(() => {
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
-  padding-inline: max(0px, calc((100% - 1200px) / 2));
 }
 .desktop-metrics__workspace { flex: 0 1 260px; min-width: 160px; width: 260px; }
 .desktop-metrics__summary { margin-left: auto; color: var(--app-muted); font-size: 12px; }
@@ -226,7 +225,6 @@ onActivated(() => {
   grid-auto-rows: max-content;
   align-content: start;
   gap: 12px;
-  padding-inline: max(0px, calc((100% - 1200px) / 2));
   padding-bottom: 12px;
 }
 .desktop-metrics__note { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--app-muted); font-size: 12px; }
