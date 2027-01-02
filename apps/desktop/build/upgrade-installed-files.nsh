@@ -326,9 +326,24 @@ Function D16CommitPreparedProgram
   StrCmp $d16UpgradeFailure "" 0 upgrade_commit_failed
   ; The staged tree and the absent destination share a volume. Move before publishing the launcher.
   StrCpy $d16UpgradePath "$d16UpgradeRoot\shells"
+  StrCpy $4 20
+  upgrade_publish_shells:
   System::Call 'kernel32::MoveFileExW(w "$d16UpgradePrepared\shells", w "$d16UpgradePath", i 8) i.r0 ?e'
   Pop $d16InstallNativeError
   ${If} $0 == 0
+    ; A reader of a staged descendant can make the directory rename return ACCESS_DENIED.
+    ${If} $4 > 0
+      ${If} $d16InstallNativeError == 5
+      ${OrIf} $d16InstallNativeError == 32
+      ${OrIf} $d16InstallNativeError == 33
+        ${If} $4 == 20
+          DetailPrint "PROGRAM_SHELLS_PUBLISH_RETRY: requestId=$d16InstallRequestId win32Error=$d16InstallNativeError"
+        ${EndIf}
+        IntOp $4 $4 - 1
+        Sleep 250
+        Goto upgrade_publish_shells
+      ${EndIf}
+    ${EndIf}
     StrCpy $d16UpgradeFailure PROGRAM_SHELLS_PUBLISH_FAILED
     Goto upgrade_commit_failed
   ${EndIf}
